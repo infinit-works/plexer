@@ -225,52 +225,45 @@ export function analyzeGitHistory(root, contextDir = null, opts = {}) {
  * partners that were NOT modified in the diff, annotated with whether a
  * static graph edge exists between the pair.
  */
+function buildStaticFilePairSet(graph) {
+    const staticFilePairs = new Set();
+    if (!graph?.edges || !graph?.nodes) return staticFilePairs;
+    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
+    for (const e of graph.edges) {
+        if (e.relation === "contains") continue;
+        const sf = byId.get(e.source)?.path ?? (byId.has(e.source) ? e.source : null);
+        const tf = byId.get(e.target)?.path ?? (byId.has(e.target) ? e.target : null);
+        if (sf && tf && sf !== tf) {
+            staticFilePairs.add(`${sf}\0${tf}`);
+            staticFilePairs.add(`${tf}\0${sf}`);
+        }
+    }
+    return staticFilePairs;
+}
+
+function isBetterCoChangePartner(entry, prev) {
+    return !prev || entry.couplingRatio > prev.couplingRatio ||
+        (entry.couplingRatio === prev.couplingRatio && entry.coCommits > prev.coCommits);
+}
+
 export function untouchedCoChanges(history, changedPaths, graph = null) {
     if (!history?.coChanges) return [];
     const changedSet = new Set(changedPaths);
-    const staticFilePairs = new Set();
-    if (graph?.edges && graph?.nodes) {
-        const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
-        for (const e of graph.edges) {
-            if (e.relation === "contains") continue;
-            const sf = byId.get(e.source)?.path ?? (byId.has(e.source) ? e.source : null);
-            const tf = byId.get(e.target)?.path ?? (byId.has(e.target) ? e.target : null);
-            if (sf && tf && sf !== tf) {
-                staticFilePairs.add(`${sf}\0${tf}`);
-                staticFilePairs.add(`${tf}\0${sf}`);
-            }
-        }
-    }
-
+    const staticFilePairs = buildStaticFilePairSet(graph);
     const byPartner = new Map();
     for (const src of changedSet) {
-        const partners = history.coChanges[src] ?? [];
-        for (const entry of partners) {
+        for (const entry of history.coChanges[src] ?? []) {
             if (changedSet.has(entry.partner)) continue;
-            const hasStaticEdge = staticFilePairs.has(`${src}\0${entry.partner}`);
-            const prev = byPartner.get(entry.partner);
-            if (
-                !prev ||
-                entry.couplingRatio > prev.couplingRatio ||
-                (entry.couplingRatio === prev.couplingRatio && entry.coCommits > prev.coCommits)
-            ) {
-                byPartner.set(entry.partner, {
-                    source: src,
-                    partner: entry.partner,
-                    coCommits: entry.coCommits,
-                    totalCommits: entry.totalCommits,
-                    couplingRatio: entry.couplingRatio,
-                    hasStaticEdge,
-                });
-            }
+            if (!isBetterCoChangePartner(entry, byPartner.get(entry.partner))) continue;
+            byPartner.set(entry.partner, {
+                source: src, partner: entry.partner, coCommits: entry.coCommits,
+                totalCommits: entry.totalCommits, couplingRatio: entry.couplingRatio,
+                hasStaticEdge: staticFilePairs.has(`${src}\0${entry.partner}`),
+            });
         }
     }
-
     return [...byPartner.values()].sort(
-        (a, b) =>
-            Number(a.hasStaticEdge) - Number(b.hasStaticEdge) ||
-            b.couplingRatio - a.couplingRatio ||
-            b.coCommits - a.coCommits ||
-            a.partner.localeCompare(b.partner),
+        (a, b) => Number(a.hasStaticEdge) - Number(b.hasStaticEdge) || b.couplingRatio - a.couplingRatio ||
+            b.coCommits - a.coCommits || a.partner.localeCompare(b.partner),
     );
 }

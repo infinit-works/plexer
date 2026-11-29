@@ -103,23 +103,17 @@ export function extractLeadingSummary(lines, startRow, bodyText = "", lang = "")
 
 const ENCLOSING_DEF_INDEX = new WeakMap();
 
-function buildEnclosingSegments(defs) {
+function indexDefSweepPoints(defs) {
     const points = new Set();
-    const valid = [];
-    for (let i = 0; i < defs.length; i++) {
-        const d = defs[i];
-        if (d.startIndex < d.endIndex) {
-            points.add(d.startIndex);
-            points.add(d.endIndex);
-            valid.push({ def: d, start: d.startIndex, end: d.endIndex, span: d.endIndex - d.startIndex, idx: i });
-        }
-    }
-    const coords = [...points].sort((a, b) => a - b);
-    if (coords.length < 2)
-        return [];
     const starts = new Map();
     const ends = new Map();
-    for (const item of valid) {
+    for (let i = 0; i < defs.length; i++) {
+        const d = defs[i];
+        if (d.startIndex >= d.endIndex)
+            continue;
+        points.add(d.startIndex);
+        points.add(d.endIndex);
+        const item = { def: d, start: d.startIndex, end: d.endIndex, span: d.endIndex - d.startIndex, idx: i };
         let sList = starts.get(item.start);
         if (!sList)
             starts.set(item.start, (sList = []));
@@ -129,6 +123,22 @@ function buildEnclosingSegments(defs) {
             ends.set(item.end, (eList = []));
         eList.push(item);
     }
+    return { coords: [...points].sort((a, b) => a - b), starts, ends };
+}
+
+function pickInnermostActiveDef(active) {
+    let bestItem = null;
+    for (const item of active) {
+        if (!bestItem || item.span < bestItem.span || (item.span === bestItem.span && item.idx < bestItem.idx))
+            bestItem = item;
+    }
+    return bestItem;
+}
+
+function buildEnclosingSegments(defs) {
+    const { coords, starts, ends } = indexDefSweepPoints(defs);
+    if (coords.length < 2)
+        return [];
     const active = new Set();
     const segments = [];
     for (let i = 0; i < coords.length - 1; i++) {
@@ -137,24 +147,15 @@ function buildEnclosingSegments(defs) {
             active.delete(item);
         for (const item of starts.get(pos) ?? [])
             active.add(item);
-        if (active.size === 0)
+        const bestItem = active.size > 0 ? pickInnermostActiveDef(active) : null;
+        if (!bestItem)
             continue;
-        let bestItem = null;
-        for (const item of active) {
-            if (!bestItem || item.span < bestItem.span || (item.span === bestItem.span && item.idx < bestItem.idx)) {
-                bestItem = item;
-            }
-        }
-        if (bestItem) {
-            const nextPos = coords[i + 1];
-            const prev = segments[segments.length - 1];
-            if (prev && prev.end === pos && prev.def === bestItem.def) {
-                prev.end = nextPos;
-            }
-            else {
-                segments.push({ start: pos, end: nextPos, def: bestItem.def });
-            }
-        }
+        const nextPos = coords[i + 1];
+        const prev = segments[segments.length - 1];
+        if (prev && prev.end === pos && prev.def === bestItem.def)
+            prev.end = nextPos;
+        else
+            segments.push({ start: pos, end: nextPos, def: bestItem.def });
     }
     return segments;
 }

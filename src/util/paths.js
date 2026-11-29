@@ -31,7 +31,8 @@ export function normalizePathPrefix(p) {
     let out = toPosixPath(p);
     while (out.startsWith("./"))
         out = out.slice(2);
-    return stripTrailingSlashes(out);
+    out = stripTrailingSlashes(out);
+    return out === "." ? "" : out;
 }
 
 /** Segment-aware "is `path` at or under `prefix`?". */

@@ -55,55 +55,50 @@ export function readPreImageFile(root, baseRef, filePath) {
     return git(resolve(root), ["show", "--end-of-options", `${baseRef}:./${normPath}`]);
 }
 
-/** Batch-read multiple pre-image files at `baseRef` via a single `git cat-file --batch` call. */
-export function readPreImageFilesBatch(root, baseRef, filePaths) {
-    const out = new Map();
-    if (!root || !baseRef || baseRef.startsWith("-") || !Array.isArray(filePaths) || filePaths.length === 0)
-        return out;
+function collectSafeCatFileSpecs(baseRef, filePaths) {
     const requested = [];
     const seen = new Set();
     for (const filePath of filePaths) {
-        if (!filePath || filePath.startsWith("-") || seen.has(filePath))
-            continue;
+        if (!filePath || filePath.startsWith("-") || seen.has(filePath)) continue;
         const normPath = filePath.replace(/^\/+/, "");
-        if (!normPath || normPath.split("/").includes("..") || /[\0\r\n]/.test(normPath))
-            continue;
+        if (!normPath || normPath.split("/").includes("..") || /[\0\r\n]/.test(normPath)) continue;
         seen.add(filePath);
         requested.push({ filePath, spec: `${baseRef}:./${normPath}` });
     }
-    if (requested.length === 0)
-        return out;
-    const res = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "--batch"], {
-        cwd: resolve(root),
-        input: `${requested.map((r) => r.spec).join("\n")}\n`,
-        encoding: null,
-        maxBuffer: 64 * 1024 * 1024,
-        timeout: 30_000,
-    });
-    if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout))
-        return out;
-    const buf = res.stdout;
+    return requested;
+}
+
+function parseCatFileBatchOutput(buf, requested) {
+    const out = new Map();
     let pos = 0;
     for (let idx = 0; idx < requested.length && pos < buf.length; idx++) {
         const nl = buf.indexOf(0x0a, pos);
-        if (nl < 0)
-            break;
+        if (nl < 0) break;
         const header = buf.subarray(pos, nl).toString("utf8");
         pos = nl + 1;
-        if (header.endsWith(" missing"))
-            continue;
+        if (header.endsWith(" missing")) continue;
         const parts = header.split(" ");
-        if (parts.length < 3)
-            continue;
-        const type = parts[1];
+        if (parts.length < 3) continue;
         const size = Number(parts[2]);
-        if (!Number.isFinite(size) || size < 0 || pos + size > buf.length)
-            break;
-        if (type === "blob")
-            out.set(requested[idx].filePath, buf.subarray(pos, pos + size).toString("utf8"));
+        if (!Number.isFinite(size) || size < 0 || pos + size > buf.length) break;
+        if (parts[1] === "blob") out.set(requested[idx].filePath, buf.subarray(pos, pos + size).toString("utf8"));
         pos += size + 1;
     }
     return out;
+}
+
+/** Batch-read multiple pre-image files at `baseRef` via a single `git cat-file --batch` call. */
+export function readPreImageFilesBatch(root, baseRef, filePaths) {
+    if (!root || !baseRef || baseRef.startsWith("-") || !Array.isArray(filePaths) || filePaths.length === 0)
+        return new Map();
+    const requested = collectSafeCatFileSpecs(baseRef, filePaths);
+    if (requested.length === 0) return new Map();
+    const res = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "--batch"], {
+        cwd: resolve(root), input: `${requested.map((r) => r.spec).join("\n")}\n`,
+        encoding: null, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
+    });
+    if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) return new Map();
+    return parseCatFileBatchOutput(res.stdout, requested);
 }
 
 export function changedFiles(root, base) {
@@ -135,6 +130,20 @@ function diffFiles(dir, range) {
     const files = parseNameStatus(status);
     if (files.length === 0)
         return files;
+    // Scope the second hunk pass to the changed/renamed paths so large repositories do not re-stat thousands of untouched files.
+    const diffPaths = [];
+    const seenPath = new Set();
+    for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (f.oldPath && !seenPath.has(f.oldPath)) {
+            seenPath.add(f.oldPath);
+            diffPaths.push(f.oldPath);
+        }
+        if (f.path && !seenPath.has(f.path)) {
+            seenPath.add(f.path);
+            diffPaths.push(f.path);
+        }
+    }
     const patch = git(dir, [
         "diff",
         "--relative",
@@ -148,6 +157,7 @@ function diffFiles(dir, range) {
         "--end-of-options",
         ...range,
         "--",
+        ...(diffPaths.length > 0 && diffPaths.length <= 200 ? diffPaths : []),
     ]);
     if (patch !== null)
         applyHunks(files, patch);
@@ -211,38 +221,34 @@ function openDiffHunk(line, current) {
     return { hunk, next: start };
 }
 
+function resolveHunkTargetFile(raw, prevMinusPath, byOldPath, byPath) {
+    return raw === "/dev/null"
+        ? (prevMinusPath ? byOldPath.get(prevMinusPath) : undefined)
+        : byPath.get(stripPrefix(raw));
+}
+
 /** Attach each hunk's post-image & pre-image ranges — and its text — to its file. */
 export function applyHunks(files, patch) {
     const byPath = new Map(files.map((f) => [f.path, f]));
     const byOldPath = new Map(files.map((f) => [f.oldPath ?? f.path, f]));
-    let current;
-    let prevMinusPath;
-    let hunk;
-    let next = 0;
-    let kept = 0;
+    const state = { current: undefined, prevMinusPath: undefined, hunk: undefined, next: 0, kept: 0 };
     for (const line of patch.split("\n")) {
         if (line.startsWith("diff --git ")) {
-            current = undefined;
-            prevMinusPath = undefined;
-            hunk = undefined;
-        } else if (!hunk && line.startsWith("--- ")) {
+            state.current = undefined; state.prevMinusPath = undefined; state.hunk = undefined;
+        } else if (!state.hunk && line.startsWith("--- ")) {
             const raw = line.slice(4);
-            prevMinusPath = raw === "/dev/null" ? undefined : stripPrefix(raw);
-        } else if (!hunk && line.startsWith("+++ ")) {
-            const raw = line.slice(4);
-            current = raw === "/dev/null" ? (prevMinusPath ? byOldPath.get(prevMinusPath) : undefined) : byPath.get(stripPrefix(raw));
-            hunk = undefined;
-            kept = 0;
+            state.prevMinusPath = raw === "/dev/null" ? undefined : stripPrefix(raw);
+        } else if (!state.hunk && line.startsWith("+++ ")) {
+            state.current = resolveHunkTargetFile(line.slice(4), state.prevMinusPath, byOldPath, byPath);
+            state.hunk = undefined; state.kept = 0;
         } else if (line.startsWith("@@")) {
-            const opened = openDiffHunk(line, current);
-            hunk = opened?.hunk;
-            if (opened) next = opened.next;
-        } else if (hunk && line.startsWith("+")) {
-            if (pushLine(hunk, { n: next++, sign: "+", text: line.slice(1) }, kept < MAX_FILE_LINES))
-                kept++;
-        } else if (hunk && line.startsWith("-")) {
-            if (pushLine(hunk, { n: null, sign: "-", text: line.slice(1) }, kept < MAX_FILE_LINES))
-                kept++;
+            const opened = openDiffHunk(line, state.current);
+            state.hunk = opened?.hunk;
+            if (opened) state.next = opened.next;
+        } else if (state.hunk && (line.startsWith("+") || line.startsWith("-"))) {
+            const sign = line[0];
+            if (pushLine(state.hunk, { n: sign === "+" ? state.next++ : null, sign, text: line.slice(1) }, state.kept < MAX_FILE_LINES))
+                state.kept++;
         }
     }
 }

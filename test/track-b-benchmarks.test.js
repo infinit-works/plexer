@@ -24,7 +24,7 @@ import { verifyPatchAgainstBase, verifyTaskExecution } from "../bench/verify-exe
 import { runHardRetrievalSuite } from "../bench/hard-retrieval.js";
 import { runScaleStress } from "../bench/scale-stress.js";
 import { renderChart } from "../bench/chart.js";
-import { buildV2PreflightSummary } from "../bench/run-v2-ab.js";
+import { buildV2PreflightSummary, loadResumedState } from "../bench/run-v2-ab.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const CLEANUP_DIRS = [];
@@ -315,7 +315,9 @@ describe("Track B: De-leaked v2 Benchmarks, Verifiers, Stats, and Scale Stress",
         const smallSvg = renderChart(false, join(REPO_ROOT, "bench"));
         const fullSvg = renderChart(true, join(REPO_ROOT, "bench"));
         assert.ok(smallSvg.includes("<svg") && smallSvg.includes("$") && smallSvg.includes("wall time"));
-        assert.ok(fullSvg.includes("N=1 (unreplicated)"));
+        assert.match(fullSvg, /N=(?:1 \(unreplicated\)|[2-9]\d* · 95% CI)/);
+        assert.ok(fullSvg.includes("v2 Scale Ladder per-model"), "full chart must render v2 per-model breakdown");
+        assert.ok(fullSvg.includes("neon-high") && fullSvg.includes("neon-xhigh"), "full chart must include neon-high and neon-xhigh");
 
         const fakeBench = makeTempDir("plexer-tb-chart-v2-");
         writeFileSync(
@@ -347,5 +349,66 @@ describe("Track B: De-leaked v2 Benchmarks, Verifiers, Stats, and Scale Stress",
         );
         const v2Chart = renderChart(false, fakeBench);
         assert.ok(v2Chart.includes("v2 Scale Ladder") && v2Chart.includes("N=3") && v2Chart.includes("exec-verified"));
+    });
+
+    it("reconstructs completed trials cleanly in loadResumedState for --resume", () => {
+        const fakeTasks = [
+            { id: "V1", category: "diagnosis", prompt: () => "p1", verifier: { kind: "rubric" } },
+            { id: "V2", category: "code-edit", prompt: () => "p2", verifier: { kind: "native" } },
+        ];
+        const existingPayload = {
+            suite: "v2",
+            model: "opus",
+            trials: 3,
+            useDocker: true,
+            spentUsd: 1.5,
+            tasks: [
+                {
+                    id: "V1",
+                    cold: {
+                        trials: 3,
+                        trialStats: {
+                            score: { samples: [8, 8, 8] },
+                            cumulativeInputTokens: { samples: [1000, 1100, 1200] },
+                            apiCostUsd: { samples: [0.3, 0.3, 0.3] },
+                        },
+                    },
+                    plexer: {
+                        trials: 3,
+                        trialStats: {
+                            score: { samples: [8, 8, 6] },
+                            cumulativeInputTokens: { samples: [700, 800, 900] },
+                            apiCostUsd: { samples: [0.2, 0.2, 0.2] },
+                        },
+                    },
+                },
+                {
+                    id: "V2",
+                    cold: {
+                        trials: 2,
+                        trialStats: {
+                            score: { samples: [8, 8] },
+                            cumulativeInputTokens: { samples: [2000, 2100] },
+                            apiCostUsd: { samples: [0.4, 0.4] },
+                        },
+                    },
+                    plexer: {
+                        trials: 2,
+                        trialStats: {
+                            score: { samples: [8, 8] },
+                            cumulativeInputTokens: { samples: [1400, 1500] },
+                            apiCostUsd: { samples: [0.3, 0.3] },
+                        },
+                    },
+                },
+            ],
+        };
+        const res = loadResumedState({ existingPayload, selectedTasks: fakeTasks, trials: 3, useDocker: true, modelAlias: "opus" });
+        assert.equal(res.completedPairs.size, 5);
+        assert.equal(res.completedPairs.has("V2#3"), false);
+        assert.equal(res.rawRuns.length, 10);
+        assert.equal(res.priorSpentUsd, 1.5);
+        const v1PlexerRuns = res.rawRuns.filter((r) => r.taskId === "V1" && r.arm === "plexer");
+        assert.deepEqual(v1PlexerRuns.map((r) => r.metrics.resolved), [true, true, false]);
     });
 });

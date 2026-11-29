@@ -1,0 +1,34 @@
+{
+  "language": "astro",
+  "tier": "container",
+  "symbols": [
+    { "path": "src/lib/format.ts", "name": "TitleFormatter", "kind": "class", "startLine": 1 },
+    { "path": "src/lib/format.ts", "name": "formatTitle", "kind": "method", "owner": "TitleFormatter", "startLine": 2 },
+    { "path": "src/lib/format.ts", "name": "createFormatter", "kind": "function", "startLine": 4 },
+
+    { "path": "src/components/DecoyTile.astro", "name": "formatTitle", "kind": "function", "startLine": 2 },
+    { "path": "src/components/MetricTile.astro", "name": "buildMetric", "kind": "function", "startLine": 2 },
+    { "path": "src/pages/Dashboard.astro", "name": "loadPage", "kind": "function", "startLine": 4 },
+    { "path": "src/pages/Dashboard.astro", "name": "initClient", "kind": "function", "startLine": 13 }
+  ],
+  "edges": [
+    { "relation": "calls", "source": { "path": "src/lib/format.ts", "name": "createFormatter" }, "target": { "path": "src/lib/format.ts", "name": "TitleFormatter", "kind": "class" }, "callSiteLines": [5] },
+    { "relation": "calls", "source": { "path": "src/components/MetricTile.astro" }, "target": { "path": "src/components/MetricTile.astro", "name": "buildMetric" }, "callSiteLines": [4] },
+
+    { "relation": "imports", "source": { "path": "src/pages/Dashboard.astro" }, "target": { "path": "src/components/MetricTile.astro" } },
+    { "relation": "imports", "source": { "path": "src/pages/Dashboard.astro" }, "target": { "path": "src/lib/format.ts" } },
+    { "relation": "references", "source": { "path": "src/pages/Dashboard.astro" }, "target": { "path": "src/components/MetricTile.astro" } },
+    { "relation": "calls", "source": { "path": "src/pages/Dashboard.astro" }, "target": { "path": "src/pages/Dashboard.astro", "name": "loadPage" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/pages/Dashboard.astro" }, "target": { "path": "src/pages/Dashboard.astro", "name": "initClient" }, "callSiteLines": [14] },
+    { "relation": "calls", "source": { "path": "src/pages/Dashboard.astro", "name": "loadPage" }, "target": { "path": "src/lib/format.ts", "name": "createFormatter" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "src/pages/Dashboard.astro", "name": "loadPage" }, "target": { "path": "src/lib/format.ts", "name": "formatTitle", "owner": "TitleFormatter" }, "callSiteLines": [7] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/pages/Dashboard.astro", "name": "loadPage" }, "target": { "path": "src/components/DecoyTile.astro", "name": "formatTitle" }, "reason": "untyped unknownDep.formatTitle must not link to DecoyTile" },
+    { "relation": "references", "source": { "path": "src/pages/Dashboard.astro", "anySymbol": true }, "target": { "path": "src/components/DecoyTile.astro", "anySymbol": true }, "reason": "comment mention must not reference DecoyTile" },
+    { "relation": "imports", "source": { "path": "src/pages/Dashboard.astro" }, "target": { "path": "src/components/DecoyTile.astro" }, "reason": "DecoyTile is never imported" },
+    { "relation": "calls", "source": { "path": "src/components/MetricTile.astro", "anySymbol": true }, "target": { "path": "src/components/DecoyTile.astro", "anySymbol": true }, "reason": "MetricTile must not link to DecoyTile" },
+    { "relation": "calls", "source": { "path": "src/lib/format.ts", "anySymbol": true }, "target": { "path": "src/components/DecoyTile.astro", "anySymbol": true }, "reason": "format must not link to DecoyTile" },
+    { "relation": "calls", "source": { "path": "src/pages/Dashboard.astro" }, "target": { "path": "src/components/DecoyTile.astro", "anySymbol": true }, "reason": "Dashboard template must not link to DecoyTile" }
+  ]
+}

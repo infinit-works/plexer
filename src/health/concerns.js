@@ -148,24 +148,16 @@ function appendSystemicPatternConcerns(byFile, dismissals, seenFp, concerns) {
     }
 }
 
-/**
- * Generate synthesized structural & systemic concerns from open mechanical findings.
- * Bridges mechanical detectors to `design_coherence` and holistic subjective review.
- */
-export function generateConcerns(state, graph = null, zoneMap = null) {
-    const dismissals = state.concern_dismissals || {};
+function groupScoredOpenIssuesByFile(state, zoneMap) {
     const openIssues = Object.values(state.issues || {}).filter((i) => {
         if (i.status !== "open" || i.suppressed) return false;
         if (i.file && i.file !== "repo") {
-            const z =
-                (zoneMap && typeof zoneMap.get === "function" ? zoneMap.get(i.file) : null) ||
-                i.zone;
+            const z = (zoneMap && typeof zoneMap.get === "function" ? zoneMap.get(i.file) : null) || i.zone;
             if (z && !SCORED_ZONES.has(z)) return false;
         }
         return true;
     });
     const byFile = new Map();
-
     for (const iss of openIssues) {
         const f = iss.file || "repo";
         if (f === "repo") continue;
@@ -176,19 +168,16 @@ export function generateConcerns(state, graph = null, zoneMap = null) {
         }
         list.push(iss);
     }
+    return { openIssues, byFile };
+}
 
-    const concerns = [];
-    const seenFp = new Set();
-
-    // 1. Per-file multi-detector concerns
+function appendFileHotspotConcerns(byFile, dismissals, seenFp, concerns) {
     for (const [file, fileIssues] of byFile.entries()) {
         const judgment = fileIssues.filter((i) => JUDGMENT_DETECTORS.has(i.detector));
         if (judgment.length === 0) continue;
 
         const detSet = [...new Set(judgment.map((i) => i.detector))].sort();
-        if (detSet.length < 2 && !(detSet.length >= 1 && fileIssues.length >= 3)) {
-            continue;
-        }
+        if (detSet.length < 2 && !(detSet.length >= 1 && fileIssues.length >= 3)) continue;
 
         const sourceIds = (judgment.length >= 2 ? judgment : fileIssues).map((i) => i.id).sort();
         const fp = concernFingerprint("file_hotspot", file, detSet);
@@ -207,8 +196,19 @@ export function generateConcerns(state, graph = null, zoneMap = null) {
             question: `Does \`${file}\` mix multiple distinct responsibilities that should be split along clearer domain seams, or is this complexity inherent to one cohesive domain?`,
         });
     }
+}
 
-    // 2. Cross-file detector-combination patterns (>= 3 files sharing the same >= 2 judgment detectors)
+/**
+ * Generate synthesized structural & systemic concerns from open mechanical findings.
+ * Bridges mechanical detectors to `design_coherence` and holistic subjective review.
+ */
+export function generateConcerns(state, graph = null, zoneMap = null) {
+    const dismissals = state.concern_dismissals || {};
+    const { openIssues, byFile } = groupScoredOpenIssuesByFile(state, zoneMap);
+    const concerns = [];
+    const seenFp = new Set();
+
+    appendFileHotspotConcerns(byFile, dismissals, seenFp, concerns);
     appendSystemicPatternConcerns(byFile, dismissals, seenFp, concerns);
     appendSystemicSmellConcerns(openIssues, dismissals, seenFp, concerns);
     return concerns;
@@ -284,15 +284,31 @@ function filterHolisticOpenIssues(state, zoneMap) {
  * Build the objective Holistic Context packet (`architecture`, `conventions`, `errors`,
  * `testing`, `structure`, `codebase_stats`, `concerns`) for `review_packet_blind.json`.
  */
+function recordDirStatsForProdFile(nodePath, loc, fanIn, fanOut, namingByDir, dirProfiles) {
+    const dir = dirname(nodePath);
+    const conv = classifyStemConvention(basename(nodePath), true);
+    if (conv) {
+        if (!namingByDir[dir]) namingByDir[dir] = Object.create(null);
+        namingByDir[dir][conv] = (namingByDir[dir][conv] || 0) + 1;
+    }
+    if (!dirProfiles[dir]) dirProfiles[dir] = { file_count: 0, total_loc: 0, total_fan_in: 0, total_fan_out: 0 };
+    dirProfiles[dir].file_count += 1;
+    dirProfiles[dir].total_loc += loc;
+    dirProfiles[dir].total_fan_in += fanIn;
+    dirProfiles[dir].total_fan_out += fanOut;
+}
+
 function collectHolisticFileStats(graph, zoneMap, readLines, inDeg, outDeg) {
     const prodFiles = [];
     const testFiles = [];
     let totalProdLoc = 0;
     const namingByDir = Object.create(null);
     const dirProfiles = Object.create(null);
+    const getZone = zoneMap && typeof zoneMap.get === "function" ? (p) => zoneMap.get(p) : () => null;
+
     for (const node of graph.nodes) {
         if (node.kind !== "file") continue;
-        const zone = (zoneMap && typeof zoneMap.get === "function" ? zoneMap.get(node.path) : null) || "production";
+        const zone = getZone(node.path) || "production";
         const lines = typeof readLines === "function" ? readLines(node.path) : null;
         const loc = Array.isArray(lines) && lines.length > 0 ? lines.length : Number(node.lineCount) || 0;
         if (zone === "test") {
@@ -304,17 +320,7 @@ function collectHolisticFileStats(graph, zoneMap, readLines, inDeg, outDeg) {
         const fanOut = outDeg.get(node.id) || 0;
         totalProdLoc += loc;
         prodFiles.push({ path: node.path, loc, fan_in: fanIn, fan_out: fanOut });
-        const dir = dirname(node.path);
-        const conv = classifyStemConvention(basename(node.path), true);
-        if (conv) {
-            if (!namingByDir[dir]) namingByDir[dir] = Object.create(null);
-            namingByDir[dir][conv] = (namingByDir[dir][conv] || 0) + 1;
-        }
-        if (!dirProfiles[dir]) dirProfiles[dir] = { file_count: 0, total_loc: 0, total_fan_in: 0, total_fan_out: 0 };
-        dirProfiles[dir].file_count += 1;
-        dirProfiles[dir].total_loc += loc;
-        dirProfiles[dir].total_fan_in += fanIn;
-        dirProfiles[dir].total_fan_out += fanOut;
+        recordDirStatsForProdFile(node.path, loc, fanIn, fanOut, namingByDir, dirProfiles);
     }
     return { prodFiles, testFiles, totalProdLoc, namingByDir, dirProfiles };
 }

@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { contextDirFor, relPosix, stripTrailingSlashes } from "../util/paths.js";
-import { appendGitignoreEntry, readJson } from "../util/state.js";
+import { appendGitignoreEntry, readJson } from "../util/fs.js";
 
 export { contextDirFor };
 

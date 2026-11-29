@@ -29,6 +29,7 @@ import { computeApiCostUsd } from "./cost-model.js";
 import { summarizePairedSuite } from "./stats.js";
 import { buildGraph } from "../src/graph/build.js";
 import { readFingerprint } from "../src/graph/fingerprint.js";
+import { sqliteHasGraph } from "../src/storage/sqlite-store.js";
 import { ensureFreshGraph } from "../src/graph/refresh.js";
 import {
     attachProcessTimeout,
@@ -126,38 +127,52 @@ const agyHooksJson = buildPlexerAgyHooksJson(plexerHookClient);
 /**
  * Ensure a clean base checkout and a plexer-indexed base checkout exist for `task`.
  */
+const baseRepoPending = new Map();
+
 async function ensureBaseTaskRepo(task, forceReindex = false) {
-    const repoCacheSlug = task.repo.replace("/", "__");
-    const bareMirror = join(BASE_CACHE_DIR, "mirrors", `${repoCacheSlug}.git`);
-    const cleanDir = join(BASE_CACHE_DIR, "clean", task.id);
-    const indexedDir = join(BASE_CACHE_DIR, "indexed", task.id);
+    const key = `${task.id}:${forceReindex ? "1" : "0"}`;
+    if (baseRepoPending.has(key)) return baseRepoPending.get(key);
+    const p = (async () => {
+        const repoCacheSlug = task.repo.replace("/", "__");
+        const bareMirror = join(BASE_CACHE_DIR, "mirrors", `${repoCacheSlug}.git`);
+        const cleanDir = join(BASE_CACHE_DIR, "clean", task.id);
+        const indexedDir = join(BASE_CACHE_DIR, "indexed", task.id);
 
-    if (!existsSync(cleanDir) && !(forceReindex && existsSync(indexedDir))) {
-        mkdirSync(join(BASE_CACHE_DIR, "mirrors"), { recursive: true });
-        mkdirSync(cleanDir, { recursive: true });
-        console.log(`[swebench] cloning ${task.repo} @ ${task.base_commit.slice(0, 8)} for ${task.id}...`);
-        execFileSync("git", ["init", "-q"], { cwd: cleanDir });
-        execFileSync("git", ["remote", "add", "origin", `https://github.com/${task.repo}.git`], { cwd: cleanDir });
-        execFileSync("git", ["fetch", "--depth", "1", "origin", task.base_commit], {
-            cwd: cleanDir,
-            stdio: "inherit",
-        });
-        execFileSync("git", ["checkout", "-q", "FETCH_HEAD"], { cwd: cleanDir });
-    }
-
-    if (forceReindex || !existsSync(join(indexedDir, "plexer", ".graph", "wiring.json")) || !readFingerprint(join(indexedDir, "plexer"))) {
-        if (existsSync(cleanDir)) {
-            rmSync(indexedDir, { recursive: true, force: true });
-            mkdirSync(join(BASE_CACHE_DIR, "indexed"), { recursive: true });
-            execFileSync("cp", ["-a", cleanDir, indexedDir]);
-        } else {
-            rmSync(join(indexedDir, "plexer"), { recursive: true, force: true });
+        if (!existsSync(cleanDir) && !(forceReindex && existsSync(indexedDir))) {
+            mkdirSync(join(BASE_CACHE_DIR, "mirrors"), { recursive: true });
+            mkdirSync(cleanDir, { recursive: true });
+            console.log(`[swebench] cloning ${task.repo} @ ${task.base_commit.slice(0, 8)} for ${task.id}...`);
+            execFileSync("git", ["init", "-q"], { cwd: cleanDir });
+            execFileSync("git", ["remote", "add", "origin", `https://github.com/${task.repo}.git`], { cwd: cleanDir });
+            execFileSync("git", ["fetch", "--depth", "1", "origin", task.base_commit], {
+                cwd: cleanDir,
+                stdio: "inherit",
+            });
+            execFileSync("git", ["checkout", "-q", "FETCH_HEAD"], { cwd: cleanDir });
         }
-        console.log(`[swebench] building plexer index for ${task.id} (${task.repo})...`);
-        await buildGraph(indexedDir, { force: true });
-    }
 
-    return { cleanDir, indexedDir };
+        const pDir = join(indexedDir, "plexer");
+        const hasGraph = sqliteHasGraph(pDir) || existsSync(join(pDir, ".graph", "wiring.json"));
+        if (forceReindex || !hasGraph || !readFingerprint(pDir)) {
+            if (existsSync(cleanDir)) {
+                rmSync(indexedDir, { recursive: true, force: true });
+                mkdirSync(join(BASE_CACHE_DIR, "indexed"), { recursive: true });
+                execFileSync("cp", ["-a", cleanDir, indexedDir]);
+            } else {
+                rmSync(pDir, { recursive: true, force: true });
+            }
+            console.log(`[swebench] building plexer index for ${task.id} (${task.repo})...`);
+            await buildGraph(indexedDir, { force: true });
+        }
+
+        return { cleanDir, indexedDir };
+    })();
+    baseRepoPending.set(key, p);
+    try {
+        return await p;
+    } finally {
+        baseRepoPending.delete(key);
+    }
 }
 
 async function prepareWorktree(task, arm) {

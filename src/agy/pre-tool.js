@@ -22,6 +22,7 @@ import {
     parsePlexerCommandTokens,
     quoteShellToken,
     readTextLinesSafe,
+    recordBlockedKey,
     resolvePlexerFallbackBin,
     rewriteShellExplorationCommand,
     splitSafeChainedCommands,
@@ -70,8 +71,8 @@ const TOP_PAGE_WIDEN_LINES = 240;
 const TOP_PAGE_WIDEN_MAX_BYTES = 11000;
 const FAST_TOP_PAGE_WIDEN_LINES = 200;
 const FAST_TOP_PAGE_WIDEN_MAX_BYTES = 9500;
-const CLAUDE_TOP_PAGE_WIDEN_LINES = 360;
-const CLAUDE_TOP_PAGE_WIDEN_MAX_BYTES = 16000;
+const CLAUDE_TOP_PAGE_WIDEN_LINES = 260;
+const CLAUDE_TOP_PAGE_WIDEN_MAX_BYTES = 12000;
 const MIN_EDGE_TRIM_LINES = 25;
 const SURGICAL_EDGE_TRIM_MIN_LINES = 35;
 const DUPLICATE_BLOCK_MIN_LINES = 90;
@@ -188,43 +189,47 @@ function computeUnboundedReadEndLine(lines, startLine = 1) {
     return Math.max(startLine, end);
 }
 
+function adjustWindowOuterBoundsForInterval(win, s, e, totalLines, reqStart, reqEnd, seenPrefixSubstantial, seenSuffixSubstantial) {
+    if (s <= 1 && e < reqStart && e + 1 > win.winStart)
+        win.winStart = e + 1;
+    else if (seenPrefixSubstantial && e < win.trimmedEnd && e >= reqStart) {
+        const tailCandidate = (win.trimmedEnd - e) >= MIN_WIDEN_ADD_LINES ? e + 1 : Math.min(e + 1, reqStart);
+        if (tailCandidate > win.winStart) win.winStart = tailCandidate;
+    }
+    if (e >= totalLines && s > reqEnd && s - 1 < win.winEnd)
+        win.winEnd = s - 1;
+    else if (seenSuffixSubstantial && s > win.trimmedStart && s <= reqEnd) {
+        const headCandidate = (s - win.trimmedStart) >= MIN_WIDEN_ADD_LINES ? s - 1 : Math.max(s - 1, reqEnd);
+        if (headCandidate < win.winEnd) win.winEnd = headCandidate;
+    }
+}
+
+function applySeenIntervalToWindow(win, s, e, totalLines, reqStart, reqEnd, allowPartialEdgeTrim, minEdgeTrimLines) {
+    const seenLen = e - s + 1;
+    const seenPrefixSubstantial = s <= 1 && seenLen >= minEdgeTrimLines;
+    const seenSuffixSubstantial = e >= totalLines && seenLen >= minEdgeTrimLines;
+    adjustWindowOuterBoundsForInterval(win, s, e, totalLines, reqStart, reqEnd, seenPrefixSubstantial, seenSuffixSubstantial);
+    if (!allowPartialEdgeTrim) return;
+    if (s <= win.trimmedStart && e >= win.trimmedStart && e < win.trimmedEnd) {
+        if (((e - win.trimmedStart + 1) >= minEdgeTrimLines || seenPrefixSubstantial) && (win.trimmedEnd - e) >= MIN_WIDEN_ADD_LINES)
+            win.trimmedStart = e + 1;
+    }
+    if (s > win.trimmedStart && s <= win.trimmedEnd && e >= win.trimmedEnd) {
+        if (((win.trimmedEnd - s + 1) >= minEdgeTrimLines || seenSuffixSubstantial) && (s - win.trimmedStart) >= MIN_WIDEN_ADD_LINES)
+            win.trimmedEnd = s - 1;
+    }
+}
+
 function uncoveredWindowAround(totalLines, reqStart, reqEnd, seenIntervals, allowPartialEdgeTrim = false, minEdgeTrimLines = MIN_EDGE_TRIM_LINES) {
-    let winStart = 1;
-    let winEnd = totalLines;
-    let trimmedStart = reqStart;
-    let trimmedEnd = reqEnd;
+    const win = { winStart: 1, winEnd: totalLines, trimmedStart: reqStart, trimmedEnd: reqEnd };
     for (const [s, e] of seenIntervals) {
-        const seenLen = e - s + 1;
-        const seenPrefixSubstantial = s <= 1 && seenLen >= minEdgeTrimLines;
-        const seenSuffixSubstantial = e >= totalLines && seenLen >= minEdgeTrimLines;
-        if (s <= 1 && e < reqStart && e + 1 > winStart)
-            winStart = e + 1;
-        else if (seenPrefixSubstantial && e < trimmedEnd && e >= reqStart) {
-            const tailCandidate = (trimmedEnd - e) >= MIN_WIDEN_ADD_LINES ? e + 1 : Math.min(e + 1, reqStart);
-            if (tailCandidate > winStart)
-                winStart = tailCandidate;
-        }
-        if (e >= totalLines && s > reqEnd && s - 1 < winEnd)
-            winEnd = s - 1;
-        else if (seenSuffixSubstantial && s > trimmedStart && s <= reqEnd) {
-            const headCandidate = (s - trimmedStart) >= MIN_WIDEN_ADD_LINES ? s - 1 : Math.max(s - 1, reqEnd);
-            if (headCandidate < winEnd)
-                winEnd = headCandidate;
-        }
-        if (allowPartialEdgeTrim && s <= trimmedStart && e >= trimmedStart && e < trimmedEnd) {
-            if (((e - trimmedStart + 1) >= minEdgeTrimLines || seenPrefixSubstantial) && (trimmedEnd - e) >= MIN_WIDEN_ADD_LINES)
-                trimmedStart = e + 1;
-        }
-        if (allowPartialEdgeTrim && s > trimmedStart && s <= trimmedEnd && e >= trimmedEnd) {
-            if (((trimmedEnd - s + 1) >= minEdgeTrimLines || seenSuffixSubstantial) && (s - trimmedStart) >= MIN_WIDEN_ADD_LINES)
-                trimmedEnd = s - 1;
-        }
+        applySeenIntervalToWindow(win, s, e, totalLines, reqStart, reqEnd, allowPartialEdgeTrim, minEdgeTrimLines);
     }
     return {
-        winStart: Math.min(winStart, trimmedStart),
-        winEnd: Math.max(winEnd, trimmedEnd),
-        trimmedStart,
-        trimmedEnd,
+        winStart: Math.min(win.winStart, win.trimmedStart),
+        winEnd: Math.max(win.winEnd, win.trimmedEnd),
+        trimmedStart: win.trimmedStart,
+        trimmedEnd: win.trimmedEnd,
     };
 }
 
@@ -291,14 +296,7 @@ function consumeBlockedReadKey(agyState, blockKey) {
 }
 
 function recordBlockedReadKey(agyState, blockKey) {
-    if (!agyState || !blockKey) return;
-    const list = Array.isArray(agyState.blockedReadKeys)
-        ? agyState.blockedReadKeys.filter((k) => k !== blockKey)
-        : [];
-    list.push(blockKey);
-    if (list.length > BLOCKED_KEYS_CAP) list.splice(0, list.length - BLOCKED_KEYS_CAP);
-    agyState.blockedReadKeys = list;
-    agyState.lastBlockedReadKey = blockKey;
+    recordBlockedKey(agyState, 'blockedReadKeys', 'lastBlockedReadKey', blockKey);
 }
 
 function getSeenIntervalsExact(seenSpans, spanKey) {
@@ -417,6 +415,175 @@ function computeLargeFileSliceWindow(absRepo, relNorm, lines, baseStart, baseEnd
     return { start: bStart, end: bEnd };
 }
 
+function resolveReadWidenLimits(opts) {
+    const geminiProfile = opts.geminiProfile ?? true;
+    const fastProfile = Boolean(geminiProfile && opts.fastProfile);
+    if (!geminiProfile) {
+        return {
+            geminiProfile,
+            fullMaxLines: CLAUDE_FULL_WIDEN_MAX_LINES,
+            fullMaxBytes: CLAUDE_FULL_WIDEN_MAX_BYTES,
+            uncoveredMaxLines: CLAUDE_UNCOVERED_WIDEN_MAX_LINES,
+            uncoveredMaxBytes: CLAUDE_UNCOVERED_WIDEN_MAX_BYTES,
+            sliceWindowLines: CLAUDE_SLICE_WINDOW_LINES,
+            sliceMaxBytes: CLAUDE_SLICE_MAX_BYTES,
+            astSnapMaxLines: CLAUDE_AST_SNAP_MAX_LINES,
+            astSnapMaxBytes: CLAUDE_AST_SNAP_MAX_BYTES,
+            topPageWidenLines: CLAUDE_TOP_PAGE_WIDEN_LINES,
+            topPageWidenMaxBytes: CLAUDE_TOP_PAGE_WIDEN_MAX_BYTES,
+        };
+    }
+    return {
+        geminiProfile,
+        fullMaxLines: fastProfile ? FAST_FULL_WIDEN_MAX_LINES : FULL_WIDEN_MAX_LINES,
+        fullMaxBytes: fastProfile ? FAST_FULL_WIDEN_MAX_BYTES : FULL_WIDEN_MAX_BYTES,
+        uncoveredMaxLines: fastProfile ? FAST_UNCOVERED_WIDEN_MAX_LINES : UNCOVERED_WIDEN_MAX_LINES,
+        uncoveredMaxBytes: fastProfile ? FAST_UNCOVERED_WIDEN_MAX_BYTES : UNCOVERED_WIDEN_MAX_BYTES,
+        sliceWindowLines: fastProfile ? FAST_SLICE_WINDOW_LINES : LARGE_FILE_SLICE_WINDOW_LINES,
+        sliceMaxBytes: fastProfile ? FAST_SLICE_MAX_BYTES : LARGE_FILE_SLICE_MAX_BYTES,
+        astSnapMaxLines: fastProfile ? FAST_AST_SNAP_MAX_LINES : AST_SNAP_MAX_LINES,
+        astSnapMaxBytes: fastProfile ? FAST_AST_SNAP_MAX_BYTES : AST_SNAP_MAX_BYTES,
+        topPageWidenLines: fastProfile ? FAST_TOP_PAGE_WIDEN_LINES : TOP_PAGE_WIDEN_LINES,
+        topPageWidenMaxBytes: fastProfile ? FAST_TOP_PAGE_WIDEN_MAX_BYTES : TOP_PAGE_WIDEN_MAX_BYTES,
+    };
+}
+
+function evictStaleSpanCacheForMtime(agyState, spanKey, mtimeMs) {
+    if (
+        !agyState?.seenMtimes
+        || typeof agyState.seenMtimes[spanKey] !== 'number'
+        || typeof mtimeMs !== 'number'
+        || Math.abs(agyState.seenMtimes[spanKey] - mtimeMs) <= 1
+    ) {
+        return;
+    }
+    if (agyState.seenSpans) delete agyState.seenSpans[spanKey];
+    if (agyState.fileSliceCounts) delete agyState.fileSliceCounts[spanKey];
+    if (agyState.lastFileReadEnd) delete agyState.lastFileReadEnd[spanKey];
+    delete agyState.seenMtimes[spanKey];
+}
+
+function widenUnboundedRead(agyState, spanKey, relNorm, lines, seenIntervals, totalLines, mtimeMs, hasByteOffset, geminiProfile) {
+    if (hasByteOffset)
+        return null;
+    const effEnd = computeUnboundedReadEndLine(lines, 1);
+    const dup = checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, 1, effEnd, 'unbounded', geminiProfile);
+    if (dup.blocked)
+        return dup;
+    if (!dup.retryAllowed && agyState)
+        consumeBlockedReadKey(agyState, `${spanKey}:unbounded`);
+    if (!agyState)
+        return null;
+    const trimmed = dup.retryAllowed ? null : computeUnboundedGapTrim(seenIntervals, totalLines, effEnd);
+    recordSeenWithMtime(agyState, spanKey, relNorm, 1, effEnd, mtimeMs, lines);
+    agyState.lastFileReadEnd[spanKey] = trimmed ? Number(trimmed.endLine) : effEnd;
+    if (!trimmed) {
+        return dup.softHint ? { noOverwrite: true, additionalContext: dup.softHint } : null;
+    }
+    return {
+        relNorm,
+        startLine: Number(trimmed.startLine),
+        endLine: Number(trimmed.endLine),
+        limit: Number(trimmed.endLine - trimmed.startLine + 1),
+        ...(dup.softHint ? { additionalContext: dup.softHint } : {}),
+    };
+}
+
+function widenSurgicalMidFileRead(absRepo, relNorm, spanKey, lines, seenIntervals, totalLines, reqStart, reqEnd, mtimeMs, agyState, opts) {
+    if (!agyState.fileSliceCounts || typeof agyState.fileSliceCounts !== 'object')
+        agyState.fileSliceCounts = {};
+    agyState.fileSliceCounts[spanKey] = (agyState.fileSliceCounts[spanKey] ?? 0) + 1;
+    const { winStart, winEnd, trimmedStart, trimmedEnd } = uncoveredWindowAround(
+        totalLines, reqStart, reqEnd, seenIntervals, true, SURGICAL_EDGE_TRIM_MIN_LINES,
+    );
+    const trimmed = trimmedStart > reqStart || trimmedEnd < reqEnd;
+    const baseStart = trimmed ? trimmedStart : reqStart;
+    const baseEnd = trimmed ? trimmedEnd : reqEnd;
+    const ast = (reqEnd - reqStart + 1) < 60
+        ? computeAstSnapBounds(
+            absRepo, relNorm, lines, baseStart, baseEnd,
+            { ...opts, clampWindow: { winStart, winEnd } },
+            SURGICAL_AST_SNAP_MAX_LINES, SURGICAL_AST_SNAP_MAX_BYTES,
+        )
+        : { start: baseStart, end: baseEnd, snappedAst: false };
+    const effStart = ast.snappedAst ? ast.start : baseStart;
+    const effEnd = ast.snappedAst ? ast.end : baseEnd;
+    if (effStart === reqStart && effEnd === reqEnd) {
+        recordSeenWithMtime(agyState, spanKey, relNorm, reqStart, reqEnd, mtimeMs, lines);
+        return null;
+    }
+    recordSeenWithMtime(agyState, spanKey, relNorm, effStart, effEnd, mtimeMs, lines);
+    return {
+        relNorm,
+        startLine: Number(effStart),
+        endLine: Number(effEnd),
+        limit: Number(effEnd - effStart + 1),
+    };
+}
+
+function computePageOneFallbackWindow(absRepo, relNorm, lines, baseStart, baseEnd, winEnd, snapOpts, limits) {
+    let pageEnd = Math.min(winEnd, Math.max(baseEnd, limits.topPageWidenLines));
+    while (pageEnd > baseEnd && byteLengthOfLines(lines, baseStart, pageEnd) > limits.topPageWidenMaxBytes) {
+        pageEnd = Math.max(baseEnd, pageEnd - 10);
+    }
+    if (pageEnd <= baseEnd)
+        return null;
+    const pageSnap = computeAstSnapBounds(
+        absRepo, relNorm, lines, baseStart, pageEnd, snapOpts, limits.topPageWidenLines, limits.topPageWidenMaxBytes,
+    );
+    return { start: baseStart, end: Math.max(pageEnd, pageSnap.end), snappedAst: pageSnap.snappedAst };
+}
+
+function computeSequentialReadSnapBounds(target, lines, seenIntervals, reqStart, reqEnd, sliceCount, limits, agyState, opts) {
+    const { absRepo, relNorm, bytes: fileBytes } = target;
+    const totalLines = lines.length;
+    const hasSubstantialSeen = seenIntervals.some(([s, e]) => (e - s + 1) >= MIN_EDGE_TRIM_LINES);
+    const allowEdgeTrim = totalLines > limits.fullMaxLines || hasSubstantialSeen;
+    const { winStart, winEnd, trimmedStart, trimmedEnd } = uncoveredWindowAround(totalLines, reqStart, reqEnd, seenIntervals, allowEdgeTrim);
+    const edgeTrimmed = trimmedStart > reqStart || trimmedEnd < reqEnd;
+    const baseStart = edgeTrimmed ? trimmedStart : reqStart;
+    const baseEnd = edgeTrimmed ? trimmedEnd : reqEnd;
+    const snapOpts = { ...opts, clampWindow: { winStart, winEnd } };
+    if (reqStart === 1 && reqEnd <= HEADER_PEEK_MAX_LINES && totalLines > HEADER_PEEK_MIN_FILE_LINES) {
+        const res = computeAstSnapBounds(absRepo, relNorm, lines, baseStart, baseEnd, snapOpts, HEADER_SNAP_MAX_LINES);
+        return { newStart: res.start, newEnd: res.end, snappedAst: res.snappedAst, edgeTrimmed };
+    }
+    const winLines = winEnd - winStart + 1;
+    const winBytes = (winStart === 1 && winEnd === totalLines) ? fileBytes : byteLengthOfLines(lines, winStart, winEnd);
+    const smallFileWiden = totalLines <= limits.fullMaxLines && fileBytes <= limits.fullMaxBytes;
+    const repeatedSliceWiden = sliceCount >= 2 && winLines <= limits.uncoveredMaxLines && winBytes <= limits.uncoveredMaxBytes;
+    if (smallFileWiden || repeatedSliceWiden) {
+        return { newStart: winStart, newEnd: winEnd, snappedAst: false, edgeTrimmed };
+    }
+    if (sliceCount >= 2 && winLines > limits.uncoveredMaxLines) {
+        const res = computeLargeFileSliceWindow(absRepo, relNorm, lines, baseStart, baseEnd, winStart, winEnd, opts, limits.sliceWindowLines, limits.sliceMaxBytes);
+        return { newStart: res.start, newEnd: res.end, snappedAst: false, edgeTrimmed };
+    }
+    let { start: newStart, end: newEnd, snappedAst } = computeAstSnapBounds(
+        absRepo, relNorm, lines, baseStart, baseEnd, snapOpts, limits.astSnapMaxLines, limits.astSnapMaxBytes,
+    );
+    const eligiblePageOne = !snappedAst && Boolean(agyState?.isEditPrompt) && sliceCount === 1
+        && reqStart === 1 && reqEnd >= TOP_PAGE_MIN_LINES && reqEnd <= TOP_PAGE_MAX_LINES && totalLines > limits.fullMaxLines;
+    if (eligiblePageOne) {
+        const fallback = computePageOneFallbackWindow(absRepo, relNorm, lines, baseStart, baseEnd, winEnd, snapOpts, limits);
+        if (fallback) {
+            newStart = fallback.start;
+            newEnd = fallback.end;
+            snappedAst = fallback.snappedAst;
+        }
+    }
+    return { newStart, newEnd, snappedAst, edgeTrimmed };
+}
+
+function isSequentialPageRead(agyState, spanKey, reqStart, seenIntervals) {
+    if (!agyState.lastFileReadEnd || typeof agyState.lastFileReadEnd !== 'object')
+        agyState.lastFileReadEnd = {};
+    const prevEnd = agyState.lastFileReadEnd[spanKey];
+    return reqStart === 1
+        || (typeof prevEnd === 'number' && reqStart >= prevEnd - 5 && reqStart <= prevEnd + 20)
+        || seenIntervals.some(([s, e]) => s <= 1 && (e - s + 1) >= 100 && reqStart >= e - 5 && reqStart <= e + 20);
+}
+
 export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = {}) {
     const hasByteOffset = toolArgs?.ByteOffset !== undefined && toolArgs?.ByteOffset !== null && toolArgs?.ByteOffset !== '';
     const bounds = extractRequestedReadBounds(toolArgs, opts?.hostKind === 'gemini');
@@ -424,122 +591,28 @@ export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = 
     if (!target)
         return null;
 
-    const geminiProfile = opts.geminiProfile ?? true;
-    const fastProfile = Boolean(geminiProfile && opts.fastProfile);
-    const fullMaxLines = !geminiProfile ? CLAUDE_FULL_WIDEN_MAX_LINES : (fastProfile ? FAST_FULL_WIDEN_MAX_LINES : FULL_WIDEN_MAX_LINES);
-    const fullMaxBytes = !geminiProfile ? CLAUDE_FULL_WIDEN_MAX_BYTES : (fastProfile ? FAST_FULL_WIDEN_MAX_BYTES : FULL_WIDEN_MAX_BYTES);
-    const uncoveredMaxLines = !geminiProfile ? CLAUDE_UNCOVERED_WIDEN_MAX_LINES : (fastProfile ? FAST_UNCOVERED_WIDEN_MAX_LINES : UNCOVERED_WIDEN_MAX_LINES);
-    const uncoveredMaxBytes = !geminiProfile ? CLAUDE_UNCOVERED_WIDEN_MAX_BYTES : (fastProfile ? FAST_UNCOVERED_WIDEN_MAX_BYTES : UNCOVERED_WIDEN_MAX_BYTES);
-    const sliceWindowLines = !geminiProfile ? CLAUDE_SLICE_WINDOW_LINES : (fastProfile ? FAST_SLICE_WINDOW_LINES : LARGE_FILE_SLICE_WINDOW_LINES);
-    const sliceMaxBytes = !geminiProfile ? CLAUDE_SLICE_MAX_BYTES : (fastProfile ? FAST_SLICE_MAX_BYTES : LARGE_FILE_SLICE_MAX_BYTES);
-    const astSnapMaxLines = !geminiProfile ? CLAUDE_AST_SNAP_MAX_LINES : (fastProfile ? FAST_AST_SNAP_MAX_LINES : AST_SNAP_MAX_LINES);
-    const astSnapMaxBytes = !geminiProfile ? CLAUDE_AST_SNAP_MAX_BYTES : (fastProfile ? FAST_AST_SNAP_MAX_BYTES : AST_SNAP_MAX_BYTES);
-    const topPageWidenLines = !geminiProfile ? CLAUDE_TOP_PAGE_WIDEN_LINES : (fastProfile ? FAST_TOP_PAGE_WIDEN_LINES : TOP_PAGE_WIDEN_LINES);
-    const topPageWidenMaxBytes = !geminiProfile ? CLAUDE_TOP_PAGE_WIDEN_MAX_BYTES : (fastProfile ? FAST_TOP_PAGE_WIDEN_MAX_BYTES : TOP_PAGE_WIDEN_MAX_BYTES);
-
+    const limits = resolveReadWidenLimits(opts);
     const { absRepo, relNorm, bytes: fileBytes, mtimeMs, lines } = target;
     const totalLines = lines.length;
     const spanKey = opts.relPrefix ? `${opts.relPrefix}${relNorm}` : relNorm;
-    if (
-        agyState?.seenMtimes
-        && typeof agyState.seenMtimes[spanKey] === 'number'
-        && typeof mtimeMs === 'number'
-        && Math.abs(agyState.seenMtimes[spanKey] - mtimeMs) > 1
-    ) {
-        if (agyState.seenSpans) delete agyState.seenSpans[spanKey];
-        if (agyState.fileSliceCounts) delete agyState.fileSliceCounts[spanKey];
-        if (agyState.lastFileReadEnd) delete agyState.lastFileReadEnd[spanKey];
-        delete agyState.seenMtimes[spanKey];
-    }
+    evictStaleSpanCacheForMtime(agyState, spanKey, mtimeMs);
     const seenIntervals = getSeenIntervalsExact(agyState?.seenSpans, spanKey);
 
     if (!bounds) {
-        if (hasByteOffset)
-            return null;
-        const effEnd = computeUnboundedReadEndLine(lines, 1);
-        const dup = checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, 1, effEnd, 'unbounded', geminiProfile);
-        if (dup.blocked)
-            return dup;
-        if (!dup.retryAllowed && agyState)
-            consumeBlockedReadKey(agyState, `${spanKey}:unbounded`);
-        if (!agyState)
-            return null;
-        const trimmed = dup.retryAllowed ? null : computeUnboundedGapTrim(seenIntervals, totalLines, effEnd);
-        recordSeenWithMtime(agyState, spanKey, relNorm, 1, effEnd, mtimeMs, lines);
-        agyState.lastFileReadEnd[spanKey] = trimmed ? Number(trimmed.endLine) : effEnd;
-        if (!trimmed) {
-            return dup.softHint ? { noOverwrite: true, additionalContext: dup.softHint } : null;
-        }
-        return {
-            relNorm,
-            startLine: Number(trimmed.startLine),
-            endLine: Number(trimmed.endLine),
-            limit: Number(trimmed.endLine - trimmed.startLine + 1),
-            ...(dup.softHint ? { additionalContext: dup.softHint } : {}),
-        };
+        return widenUnboundedRead(agyState, spanKey, relNorm, lines, seenIntervals, totalLines, mtimeMs, hasByteOffset, limits.geminiProfile);
     }
-
     const reqStart = parsePositiveInt(bounds.rawStart) ?? 1;
     const reqEnd = Math.min(totalLines, Math.max(reqStart, parsePositiveInt(bounds.rawEnd) ?? totalLines));
+    const dup = checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, reqStart, reqEnd, `${reqStart}-${reqEnd}`, limits.geminiProfile);
+    if (dup.blocked) return dup;
+    if (dup.covered) return dup.softHint ? { noOverwrite: true, additionalContext: dup.softHint } : null;
+    if (agyState) consumeBlockedReadKey(agyState, `${spanKey}:${reqStart}-${reqEnd}`);
 
-    const dup = checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, reqStart, reqEnd, `${reqStart}-${reqEnd}`, geminiProfile);
-    if (dup.blocked)
-        return dup;
-    if (dup.covered)
-        return dup.softHint ? { noOverwrite: true, additionalContext: dup.softHint } : null;
-    if (agyState)
-        consumeBlockedReadKey(agyState, `${spanKey}:${reqStart}-${reqEnd}`);
-
-    if (!agyState.lastFileReadEnd || typeof agyState.lastFileReadEnd !== 'object')
-        agyState.lastFileReadEnd = {};
-    const reqLines = reqEnd - reqStart + 1;
-    const prevEnd = agyState.lastFileReadEnd[spanKey];
-    const isSequentialPage = reqStart === 1
-        || (typeof prevEnd === 'number' && reqStart >= prevEnd - 5 && reqStart <= prevEnd + 20)
-        || seenIntervals.some(([s, e]) => s <= 1 && (e - s + 1) >= 100 && reqStart >= e - 5 && reqStart <= e + 20);
-    const isSmallFile = totalLines <= fullMaxLines && fileBytes <= fullMaxBytes;
-    const isTopOrMajorityRead = reqStart <= 10 || reqLines >= Math.ceil(totalLines * 0.6) || totalLines <= 90;
-    const isSurgicalMidFileRead = !isSequentialPage && (!isSmallFile || !isTopOrMajorityRead);
-    if (isSurgicalMidFileRead) {
-        if (!agyState.fileSliceCounts || typeof agyState.fileSliceCounts !== 'object')
-            agyState.fileSliceCounts = {};
-        agyState.fileSliceCounts[spanKey] = (agyState.fileSliceCounts[spanKey] ?? 0) + 1;
-        const { winStart, winEnd, trimmedStart, trimmedEnd } = uncoveredWindowAround(
-            totalLines,
-            reqStart,
-            reqEnd,
-            seenIntervals,
-            true,
-            SURGICAL_EDGE_TRIM_MIN_LINES,
-        );
-        const trimmed = trimmedStart > reqStart || trimmedEnd < reqEnd;
-        const baseStart = trimmed ? trimmedStart : reqStart;
-        const baseEnd = trimmed ? trimmedEnd : reqEnd;
-        const ast = reqLines < 60
-            ? computeAstSnapBounds(
-                absRepo,
-                relNorm,
-                lines,
-                baseStart,
-                baseEnd,
-                { ...opts, clampWindow: { winStart, winEnd } },
-                SURGICAL_AST_SNAP_MAX_LINES,
-                SURGICAL_AST_SNAP_MAX_BYTES,
-            )
-            : { start: baseStart, end: baseEnd, snappedAst: false };
-        const effStart = ast.snappedAst ? ast.start : baseStart;
-        const effEnd = ast.snappedAst ? ast.end : baseEnd;
-        if (effStart === reqStart && effEnd === reqEnd) {
-            recordSeenWithMtime(agyState, spanKey, relNorm, reqStart, reqEnd, mtimeMs, lines);
-            return null;
-        }
-        recordSeenWithMtime(agyState, spanKey, relNorm, effStart, effEnd, mtimeMs, lines);
-        return {
-            relNorm,
-            startLine: Number(effStart),
-            endLine: Number(effEnd),
-            limit: Number(effEnd - effStart + 1),
-        };
+    const isSequential = isSequentialPageRead(agyState, spanKey, reqStart, seenIntervals);
+    const isSmallFile = totalLines <= limits.fullMaxLines && fileBytes <= limits.fullMaxBytes;
+    const isTopOrMajority = reqStart <= 10 || (reqEnd - reqStart + 1) >= Math.ceil(totalLines * 0.6) || totalLines <= 90;
+    if (!isSequential && (!isSmallFile || !isTopOrMajority)) {
+        return widenSurgicalMidFileRead(absRepo, relNorm, spanKey, lines, seenIntervals, totalLines, reqStart, reqEnd, mtimeMs, agyState, opts);
     }
 
     if (!agyState.fileSliceCounts || typeof agyState.fileSliceCounts !== 'object')
@@ -547,77 +620,17 @@ export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = 
     const sliceCount = (agyState.fileSliceCounts[spanKey] ?? 0) + 1;
     agyState.fileSliceCounts[spanKey] = sliceCount;
 
-    const hasSubstantialSeenInterval = seenIntervals.some(([s, e]) => (e - s + 1) >= MIN_EDGE_TRIM_LINES);
-    const allowEdgeTrim = totalLines > fullMaxLines || hasSubstantialSeenInterval;
-    const { winStart, winEnd, trimmedStart, trimmedEnd } = uncoveredWindowAround(totalLines, reqStart, reqEnd, seenIntervals, allowEdgeTrim);
-    const edgeTrimmed = trimmedStart > reqStart || trimmedEnd < reqEnd;
-    const baseStart = edgeTrimmed ? trimmedStart : reqStart;
-    const baseEnd = edgeTrimmed ? trimmedEnd : reqEnd;
-    const snapOpts = { ...opts, clampWindow: { winStart, winEnd } };
-    const isHeaderPeek = reqStart === 1 && reqEnd <= HEADER_PEEK_MAX_LINES && totalLines > HEADER_PEEK_MIN_FILE_LINES;
-    let newStart = baseStart;
-    let newEnd = baseEnd;
-    let snappedAst = false;
-    if (isHeaderPeek) {
-        ({ start: newStart, end: newEnd, snappedAst } = computeAstSnapBounds(absRepo, relNorm, lines, baseStart, baseEnd, snapOpts, HEADER_SNAP_MAX_LINES));
-    }
-    else {
-        const winLines = winEnd - winStart + 1;
-        const winBytes = (winStart === 1 && winEnd === totalLines)
-            ? fileBytes
-            : byteLengthOfLines(lines, winStart, winEnd);
-        const smallFileWiden = totalLines <= fullMaxLines && fileBytes <= fullMaxBytes;
-        const repeatedSliceWiden = sliceCount >= 2 && winLines <= uncoveredMaxLines && winBytes <= uncoveredMaxBytes;
-        if (smallFileWiden || repeatedSliceWiden) {
-            newStart = winStart;
-            newEnd = winEnd;
-        }
-        else if (sliceCount >= 2 && winLines > uncoveredMaxLines) {
-            ({ start: newStart, end: newEnd } = computeLargeFileSliceWindow(absRepo, relNorm, lines, baseStart, baseEnd, winStart, winEnd, opts, sliceWindowLines, sliceMaxBytes));
-        }
-        else {
-            ({ start: newStart, end: newEnd, snappedAst } = computeAstSnapBounds(absRepo, relNorm, lines, baseStart, baseEnd, snapOpts, astSnapMaxLines, astSnapMaxBytes));
-            if (
-                !snappedAst
-                && Boolean(agyState?.isEditPrompt)
-                && sliceCount === 1
-                && reqStart === 1
-                && reqEnd >= TOP_PAGE_MIN_LINES
-                && reqEnd <= TOP_PAGE_MAX_LINES
-                && totalLines > fullMaxLines
-            ) {
-                let pageEnd = Math.min(winEnd, Math.max(baseEnd, topPageWidenLines));
-                while (pageEnd > baseEnd && byteLengthOfLines(lines, baseStart, pageEnd) > topPageWidenMaxBytes) {
-                    pageEnd = Math.max(baseEnd, pageEnd - 10);
-                }
-                if (pageEnd > baseEnd) {
-                    const pageSnap = computeAstSnapBounds(absRepo, relNorm, lines, baseStart, pageEnd, snapOpts, topPageWidenLines, topPageWidenMaxBytes);
-                    newStart = baseStart;
-                    newEnd = Math.max(pageEnd, pageSnap.end);
-                    snappedAst = pageSnap.snappedAst;
-                }
-            }
-        }
-    }
-
+    const { newStart, newEnd, snappedAst, edgeTrimmed } = computeSequentialReadSnapBounds(
+        target, lines, seenIntervals, reqStart, reqEnd, sliceCount, limits, agyState, opts,
+    );
     const addedLines = (reqStart - newStart) + (newEnd - reqEnd);
     const shouldReturnOverwrite = !(newStart === reqStart && newEnd === reqEnd)
-        && ((newStart > reqStart || newEnd < reqEnd)
-            ? edgeTrimmed
-            : (addedLines >= MIN_WIDEN_ADD_LINES || snappedAst));
-
-    if (!shouldReturnOverwrite) {
-        recordSeenWithMtime(agyState, spanKey, relNorm, reqStart, reqEnd, mtimeMs, lines);
-        return null;
-    }
-
-    recordSeenWithMtime(agyState, spanKey, relNorm, newStart, newEnd, mtimeMs, lines);
-    return {
-        relNorm,
-        startLine: Number(newStart),
-        endLine: Number(newEnd),
-        limit: Number(newEnd - newStart + 1),
-    };
+        && ((newStart > reqStart || newEnd < reqEnd) ? edgeTrimmed : (addedLines >= MIN_WIDEN_ADD_LINES || snappedAst));
+    const effStart = shouldReturnOverwrite ? newStart : reqStart;
+    const effEnd = shouldReturnOverwrite ? newEnd : reqEnd;
+    recordSeenWithMtime(agyState, spanKey, relNorm, effStart, effEnd, mtimeMs, lines);
+    if (!shouldReturnOverwrite) return null;
+    return { relNorm, startLine: Number(effStart), endLine: Number(effEnd), limit: Number(effEnd - effStart + 1) };
 }
 
 function handleReadPreTool(toolArgs, repoRoot, agyState, opts) {
@@ -673,16 +686,7 @@ function stripMultiSpanReadFullArgv(argv) {
     return argv.filter((tok) => tok !== '--full');
 }
 
-export function rewriteChainedPlexerCommand(cmd, sessionId = null) {
-    if (typeof cmd !== 'string' || (!cmd.includes('&&') && !cmd.includes(';')))
-        return null;
-    if (!/\bplexer\b/.test(cmd))
-        return null;
-    const segments = splitSafeChainedCommands(cmd);
-    if (!segments || segments.length < 2)
-        return null;
-
-    const cleanSid = normalizeSessionId(sessionId);
+function collectChainedBatchItems(segments, cleanSid) {
     const batchItems = [];
     let prefix = null;
     let sharedEnvCwd;
@@ -699,48 +703,51 @@ export function rewriteChainedPlexerCommand(cmd, sessionId = null) {
             const offPathBare = (parsed.prefix === 'plexer' || parsed.prefix === 'npx plexer') && !hasPlexerOnPath();
             prefix = offPathBare ? resolvePlexerFallbackBin() : parsed.prefix;
             sharedEnvCwd = parsed.envCwd ?? null;
-        }
-        else if ((parsed.envCwd ?? null) !== sharedEnvCwd) {
+        } else if ((parsed.envCwd ?? null) !== sharedEnvCwd) {
             return null;
         }
         const strippedArgv = stripMultiSpanReadFullArgv(parsed.argv) ?? parsed.argv;
         const hasSession = strippedArgv.some((a) => a === '--session' || a.startsWith('--session='));
-        const subArgv = cleanSid && !hasSession ? [...strippedArgv, '--session', cleanSid] : strippedArgv;
-        batchItems.push(subArgv);
+        batchItems.push(cleanSid && !hasSession ? [...strippedArgv, '--session', cleanSid] : strippedArgv);
     }
-    if (batchItems.length < 2 || !prefix)
-        return null;
-    const encoded = Buffer.from(JSON.stringify(batchItems), 'utf8').toString('base64url');
-    const envPart = sharedEnvCwd ? `env -C ${quoteShellToken(sharedEnvCwd)} ` : '';
-    return `${envPart}${prefix} _batch ${encoded}`;
+    return batchItems.length >= 2 && prefix ? { batchItems, prefix, sharedEnvCwd } : null;
 }
 
-export function rewriteSingleNpxPlexerCommand(cmd, sessionId = null) {
-    if (typeof cmd !== 'string' || !/\bplexer(?:\.js)?\b/.test(cmd))
+export function rewriteChainedPlexerCommand(cmd, sessionId = null) {
+    if (typeof cmd !== 'string' || (!cmd.includes('&&') && !cmd.includes(';')))
+        return null;
+    if (!/\bplexer\b/.test(cmd))
         return null;
     const segments = splitSafeChainedCommands(cmd);
-    if (!segments || segments.length !== 1)
+    if (!segments || segments.length < 2)
         return null;
-    const tokens = tokenizeShellSegment(segments[0]);
-    const parsed = parsePlexerCommandTokens(tokens, { allowAnySub: true });
-    if (!parsed)
+    const collected = collectChainedBatchItems(segments, normalizeSessionId(sessionId));
+    if (!collected)
         return null;
-    const strippedArgv = stripMultiSpanReadFullArgv(parsed.argv);
-    let finalArgv = strippedArgv ?? parsed.argv;
-    const cleanSid = normalizeSessionId(sessionId);
-    const hasSession = finalArgv.some((a) => a === '--session' || a.startsWith('--session='));
-    const sessionEligible = finalArgv[0] === 'read' || finalArgv[0] === 'ask' || finalArgv[0] === 'callers' || finalArgv[0] === 'callees' || finalArgv[0] === 'impact' || finalArgv[0] === 'grep';
-    const appendSession = Boolean(cleanSid && sessionEligible && !finalArgv.includes('--full') && !finalArgv.includes('--json') && !hasSession);
-    if (appendSession)
-        finalArgv = [...finalArgv, '--session', cleanSid];
+    const encoded = Buffer.from(JSON.stringify(collected.batchItems), 'utf8').toString('base64url');
+    const envPart = collected.sharedEnvCwd ? `env -C ${quoteShellToken(collected.sharedEnvCwd)} ` : '';
+    return `${envPart}${collected.prefix} _batch ${encoded}`;
+}
 
+function hasClaudeTurn0ReadOverlap(sub, finalArgv, opts) {
+    if (opts?.geminiProfile !== false || sub !== 'read' || !opts?.agyState?.turn0SeenKeys?.length)
+        return false;
+    return finalArgv.slice(1).some((arg) => {
+        const f = normalizeRelFile(String(arg).split(':')[0]);
+        return f && opts.agyState.turn0SeenKeys.some((k) => {
+            const nk = normalizeRelFile(String(k ?? '').split(':')[0]);
+            return nk && (nk === f || nk.endsWith(`/${f}`) || f.endsWith(`/${nk}`));
+        });
+    });
+}
+
+function formatSinglePlexerRewrite(parsed, finalArgv, strippedArgv, appendSession) {
     const onPath = hasPlexerOnPath();
     const hasFallbackBin = existsSync(PKG_BIN_PLEXER);
+    const envPart = parsed.envCwd ? `env -C ${quoteShellToken(parsed.envCwd)} ` : '';
+    const argsStr = finalArgv.map(quoteShellToken).join(' ');
     if (parsed.prefix !== 'npx plexer' && parsed.prefix !== 'plexer') {
-        if (!strippedArgv && !appendSession)
-            return null;
-        const envPart = parsed.envCwd ? `env -C ${quoteShellToken(parsed.envCwd)} ` : '';
-        return `${envPart}${parsed.prefix} ${finalArgv.map(quoteShellToken).join(' ')}`;
+        return strippedArgv || appendSession ? `${envPart}${parsed.prefix} ${argsStr}` : null;
     }
     if (parsed.prefix === 'plexer' && onPath && !strippedArgv && !appendSession)
         return null;
@@ -749,8 +756,30 @@ export function rewriteSingleNpxPlexerCommand(cmd, sessionId = null) {
     const binPart = onPath
         ? 'plexer'
         : (hasFallbackBin ? resolvePlexerFallbackBin() : (parsed.prefix === 'npx plexer' ? 'npx plexer' : 'plexer'));
-    const envPart = parsed.envCwd ? `env -C ${quoteShellToken(parsed.envCwd)} ` : '';
-    return `${envPart}${binPart} ${finalArgv.map(quoteShellToken).join(' ')}`;
+    return `${envPart}${binPart} ${argsStr}`;
+}
+
+const SESSION_ELIGIBLE_SUBCOMMANDS = new Set(['ask', 'callers', 'callees', 'impact', 'grep']);
+
+export function rewriteSingleNpxPlexerCommand(cmd, sessionId = null, opts = {}) {
+    if (typeof cmd !== 'string' || !/\bplexer(?:\.js)?\b/.test(cmd))
+        return null;
+    const segments = splitSafeChainedCommands(cmd);
+    if (!segments || segments.length !== 1)
+        return null;
+    const parsed = parsePlexerCommandTokens(tokenizeShellSegment(segments[0]), { allowAnySub: true });
+    if (!parsed)
+        return null;
+    const strippedArgv = stripMultiSpanReadFullArgv(parsed.argv);
+    let finalArgv = strippedArgv ?? parsed.argv;
+    const cleanSid = normalizeSessionId(sessionId);
+    const hasSession = finalArgv.some((a) => a === '--session' || a.startsWith('--session='));
+    const sub = finalArgv[0];
+    const sessionEligible = (sub === 'read' && !hasClaudeTurn0ReadOverlap(sub, finalArgv, opts)) || SESSION_ELIGIBLE_SUBCOMMANDS.has(sub);
+    const appendSession = Boolean(cleanSid && sessionEligible && !finalArgv.includes('--full') && !finalArgv.includes('--json') && !hasSession);
+    if (appendSession)
+        finalArgv = [...finalArgv, '--session', cleanSid];
+    return formatSinglePlexerRewrite(parsed, finalArgv, strippedArgv, appendSession);
 }
 
 const PRETOOL_EDIT_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|Write|MultiEdit|apply_patch|replace)$/i;
@@ -768,9 +797,10 @@ function maybePreToolSwarmWarning(sid, repoRoot, toolArgs, agyState) {
 
 function handleRunCommandPreTool(toolArgs, sid = null, ctx = {}) {
     const cmd = unquoteCommandLine(toolArgs?.CommandLine ?? toolArgs?.command);
+    const geminiProfile = ctx.geminiProfile ?? true;
     const rewritten = rewriteChainedPlexerCommand(cmd, sid)
-        ?? rewriteSingleNpxPlexerCommand(cmd, sid)
-        ?? rewriteShellExplorationCommand(cmd, { repoRoot: ctx.repoRoot, sessionId: sid, getGraph: ctx.getGraph, agyState: ctx.agyState });
+        ?? rewriteSingleNpxPlexerCommand(cmd, sid, { geminiProfile, agyState: ctx.agyState })
+        ?? rewriteShellExplorationCommand(cmd, { repoRoot: ctx.repoRoot, sessionId: sid, getGraph: ctx.getGraph, agyState: ctx.agyState, geminiProfile });
     const effectiveCmd = rewritten ?? cmd;
     const gated = evaluateSearchAndGatePreTool({
         toolName: 'run_command',
@@ -808,6 +838,31 @@ function handleRunCommandPreTool(toolArgs, sid = null, ctx = {}) {
     };
 }
 
+function resolveAgyPreToolSessionId(input, ctx) {
+    return (
+        ctx.sessionId ||
+        input?.conversationId ||
+        input?.sessionId ||
+        input?.session_id ||
+        ctx?.envFlags?.plexerSessionId ||
+        ctx?.envFlags?.antigravityConversationId ||
+        null
+    );
+}
+
+function handleReadToolWithSwarmWarn(name, args, sid, ctx, nextCtx) {
+    trackPreEditTurn(ctx.agyState, name, Date.now());
+    const readRes = handleReadPreTool(args, ctx.repoRoot, ctx.agyState, nextCtx);
+    if (readRes?.decision !== 'deny') {
+        const swarmWarn = maybePreToolSwarmWarning(sid, ctx.repoRoot, args, ctx.agyState);
+        if (swarmWarn) {
+            const combined = readRes.additionalContext ? `${readRes.additionalContext}\n${swarmWarn}` : swarmWarn;
+            return { ...readRes, additionalContext: combined };
+        }
+    }
+    return readRes;
+}
+
 /**
  * Process an Antigravity `PreToolUse` event and return a decision payload (`{ decision: "allow" | "deny", overwrite?, reason? }`).
  */
@@ -822,37 +877,17 @@ export function evaluateAgyPreTool(input, ctx = {}) {
         const nextCtx = (ctx.geminiProfile === geminiProfile && ctx.fastProfile === fastProfile)
             ? ctx
             : { ...ctx, geminiProfile, fastProfile };
-        const sid =
-            ctx.sessionId ||
-            input?.conversationId ||
-            input?.sessionId ||
-            input?.session_id ||
-            ctx?.envFlags?.plexerSessionId ||
-            ctx?.envFlags?.antigravityConversationId ||
-            null;
+        const sid = resolveAgyPreToolSessionId(input, ctx);
         if (name === 'read_file' || name === 'view_file' || name === 'Read' || name === 'read') {
-            trackPreEditTurn(ctx.agyState, name, Date.now());
-            const readRes = handleReadPreTool(args, ctx.repoRoot, ctx.agyState, nextCtx);
-            if (readRes?.decision !== 'deny') {
-                const swarmWarn = maybePreToolSwarmWarning(sid, ctx.repoRoot, args, ctx.agyState);
-                if (swarmWarn) {
-                    const combined = readRes.additionalContext ? `${readRes.additionalContext}\n${swarmWarn}` : swarmWarn;
-                    return { ...readRes, additionalContext: combined };
-                }
-            }
-            return readRes;
+            return handleReadToolWithSwarmWarn(name, args, sid, ctx, nextCtx);
         }
         if (name === 'run_command' || name === 'Bash' || name === 'run_shell_command' || name === 'shell') {
             return handleRunCommandPreTool(args, sid, nextCtx);
         }
         if (/^(?:grep_search|Grep|find_by_name|Glob)$/i.test(name)) {
             return evaluateSearchAndGatePreTool({
-                toolName: name,
-                toolArgs: args,
-                repoRoot: ctx.repoRoot ?? '',
-                relPrefix: ctx.relPrefix ?? '',
-                agyState: ctx.agyState ?? null,
-                geminiProfile,
+                toolName: name, toolArgs: args, repoRoot: ctx.repoRoot ?? '',
+                relPrefix: ctx.relPrefix ?? '', agyState: ctx.agyState ?? null, geminiProfile,
             }) ?? ALLOW_RESULT;
         }
         if (PRETOOL_EDIT_RE.test(name)) {

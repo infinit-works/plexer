@@ -46,7 +46,7 @@ function readHeaderPreviewText(rootDir, relPath) {
     }
 }
 
-function stepGeneratedHeaderCommentLine(trimmed, state) {
+function stepActiveHeaderBlockComment(trimmed, state) {
     if (state.luauClosePat) {
         if (GENERATED_TAG_RE.test(trimmed)) return "generated";
         if (trimmed.includes(state.luauClosePat)) state.luauClosePat = null;
@@ -57,6 +57,13 @@ function stepGeneratedHeaderCommentLine(trimmed, state) {
         if (trimmed.includes("*/")) state.inCBlock = false;
         return "continue";
     }
+    return null;
+}
+
+function stepGeneratedHeaderCommentLine(trimmed, state) {
+    const activeRes = stepActiveHeaderBlockComment(trimmed, state);
+    if (activeRes) return activeRes;
+
     if (trimmed.startsWith("--[")) {
         const m = /^--\[(=*)\[/.exec(trimmed);
         if (m) {
@@ -856,7 +863,7 @@ export function createCodeStripState() {
     };
 }
 
-function consumeQuotedOnLine(rawLine, startIdx, quoteCh) {
+export function consumeQuotedOnLine(rawLine, startIdx, quoteCh) {
     let i = startIdx + 1;
     while (i < rawLine.length) {
         if (rawLine[i] === "\\") { i += 2; continue; }
@@ -905,12 +912,25 @@ function tryConsumeRustCharOrLifetime(rawLine, startIdx) {
     return -1;
 }
 
+function stepPyTripleQuoteFStringBrace(rawLine, st, state, quote, preserveStrings) {
+    if (rawLine[st.i + 1] === "{") {
+        if (preserveStrings) st.out += "{{";
+        st.i += 2;
+        return false;
+    }
+    state.pyFStringStack.push({ braceDepth: 0, quote });
+    state.pyTripleQuote = null;
+    st.out += preserveStrings ? "{" : " ${";
+    st.i += 1;
+    st.lastTokenType = "op";
+    return true;
+}
+
 function stepPyTripleQuoteState(rawLine, st, state, preserveStrings) {
     const { quote, isFString } = state.pyTripleQuote;
     while (st.i < rawLine.length) {
         if (rawLine.startsWith(quote, st.i)) {
-            if (preserveStrings) st.out += quote;
-            else st.out += isFString ? '"' : '""';
+            st.out += preserveStrings ? quote : isFString ? '"' : '""';
             st.i += quote.length;
             state.pyTripleQuote = null;
             st.lastTokenType = "string";
@@ -922,17 +942,8 @@ function stepPyTripleQuoteState(rawLine, st, state, preserveStrings) {
             continue;
         }
         if (isFString && rawLine[st.i] === "{") {
-            if (rawLine[st.i + 1] === "{") {
-                if (preserveStrings) st.out += "{{";
-                st.i += 2;
-                continue;
-            }
-            state.pyFStringStack.push({ braceDepth: 0, quote });
-            state.pyTripleQuote = null;
-            st.out += preserveStrings ? "{" : " ${";
-            st.i += 1;
-            st.lastTokenType = "op";
-            return true;
+            if (stepPyTripleQuoteFStringBrace(rawLine, st, state, quote, preserveStrings)) return true;
+            continue;
         }
         if (preserveStrings) st.out += rawLine[st.i];
         st.i += 1;
@@ -940,36 +951,22 @@ function stepPyTripleQuoteState(rawLine, st, state, preserveStrings) {
     return false;
 }
 
-function stepJsTemplateTextState(rawLine, st, state, preserveStrings) {
-    while (st.i < rawLine.length) {
-        const ch = rawLine[st.i];
-        if (ch === "\\") {
-            if (preserveStrings) st.out += rawLine.slice(st.i, st.i + 2);
-            st.i += 2;
-            continue;
-        }
-        if (ch === "`") {
-            st.out += preserveStrings ? "`" : '"';
-            st.i += 1;
-            state.inJsTemplateText = false;
-            st.lastTokenType = "string";
-            return true;
-        }
-        if (ch === "$" && rawLine[st.i + 1] === "{") {
-            state.tplStack.push({ braceDepth: 0 });
-            state.inJsTemplateText = false;
-            st.out += preserveStrings ? "${" : " ${";
-            st.i += 2;
-            st.lastTokenType = "op";
-            return true;
-        }
-        if (preserveStrings) st.out += ch;
+function enterTemplateInterpolation(st, state, preserveStrings, isLuau) {
+    if (isLuau) {
+        state.luauInterpStack.push(0);
+        state.luauBacktick = false;
+        st.out += preserveStrings ? "{" : " ";
         st.i += 1;
+    } else {
+        state.tplStack.push({ braceDepth: 0 });
+        state.inJsTemplateText = false;
+        st.out += preserveStrings ? "${" : " ${";
+        st.i += 2;
     }
-    return false;
+    st.lastTokenType = "op";
 }
 
-function stepLuauBacktickTextState(rawLine, st, state, preserveStrings) {
+function stepTemplateTextState(rawLine, st, state, preserveStrings, isLuau) {
     while (st.i < rawLine.length) {
         const ch = rawLine[st.i];
         if (ch === "\\") {
@@ -980,16 +977,14 @@ function stepLuauBacktickTextState(rawLine, st, state, preserveStrings) {
         if (ch === "`") {
             st.out += preserveStrings ? "`" : '"';
             st.i += 1;
-            state.luauBacktick = false;
+            if (isLuau) state.luauBacktick = false;
+            else state.inJsTemplateText = false;
             st.lastTokenType = "string";
             return true;
         }
-        if (ch === "{") {
-            state.luauInterpStack.push(0);
-            state.luauBacktick = false;
-            st.out += preserveStrings ? "{" : " ";
-            st.i += 1;
-            st.lastTokenType = "op";
+        const isInterpStart = isLuau ? ch === "{" : ch === "$" && rawLine[st.i + 1] === "{";
+        if (isInterpStart) {
+            enterTemplateInterpolation(st, state, preserveStrings, isLuau);
             return true;
         }
         if (preserveStrings) st.out += ch;
@@ -1025,74 +1020,192 @@ function stepActiveMultilineStripState(rawLine, st, state, cfg) {
         return true;
     }
     if (state.inJsTemplateText) {
-        stepJsTemplateTextState(rawLine, st, state, cfg.preserveStrings);
+        stepTemplateTextState(rawLine, st, state, cfg.preserveStrings, false);
         return true;
     }
     if (state.luauBacktick) {
-        stepLuauBacktickTextState(rawLine, st, state, cfg.preserveStrings);
+        stepTemplateTextState(rawLine, st, state, cfg.preserveStrings, true);
         return true;
     }
     return false;
 }
 
+function stepObjectBraceInterpStack(ch, st, stack, onPop, preserveStrings) {
+    const top = stack[stack.length - 1];
+    if (ch === "{") {
+        top.braceDepth += 1;
+        st.out += "{";
+        st.lastTokenType = "op";
+    } else if (top.braceDepth > 0) {
+        top.braceDepth -= 1;
+        st.out += "}";
+        st.lastTokenType = "close";
+    } else {
+        stack.pop();
+        onPop(top);
+        st.out += preserveStrings ? "}" : "} ";
+        st.lastTokenType = "close";
+    }
+    st.i += 1;
+    return true;
+}
+
 function stepInterpCloseOrOpen(ch, st, state, cfg) {
-    if (state.tplStack.length > 0 && (ch === "{" || ch === "}")) {
-        const top = state.tplStack[state.tplStack.length - 1];
-        if (ch === "{") {
-            top.braceDepth += 1;
-            st.out += "{";
-            st.lastTokenType = "op";
-        } else if (top.braceDepth > 0) {
-            top.braceDepth -= 1;
-            st.out += "}";
-            st.lastTokenType = "close";
-        } else {
-            state.tplStack.pop();
-            state.inJsTemplateText = true;
-            st.out += cfg.preserveStrings ? "}" : "} ";
-            st.lastTokenType = "close";
-        }
-        st.i += 1;
-        return true;
+    if (ch !== "{" && ch !== "}") return false;
+    if (state.tplStack.length > 0) {
+        return stepObjectBraceInterpStack(ch, st, state.tplStack, () => { state.inJsTemplateText = true; }, cfg.preserveStrings);
     }
-    if (state.pyFStringStack.length > 0 && (ch === "{" || ch === "}")) {
-        const top = state.pyFStringStack[state.pyFStringStack.length - 1];
-        if (ch === "{") {
-            top.braceDepth += 1;
-            st.out += "{";
-            st.lastTokenType = "op";
-        } else if (top.braceDepth > 0) {
-            top.braceDepth -= 1;
-            st.out += "}";
-            st.lastTokenType = "close";
-        } else {
-            state.pyFStringStack.pop();
-            if (top.quote.length === 3) {
-                state.pyTripleQuote = { quote: top.quote, isFString: true };
-            }
-            st.out += cfg.preserveStrings ? "}" : "} ";
-            st.lastTokenType = "close";
-        }
-        st.i += 1;
-        return true;
+    if (state.pyFStringStack.length > 0) {
+        return stepObjectBraceInterpStack(
+            ch, st, state.pyFStringStack,
+            (top) => {
+                if (top.quote.length === 3) state.pyTripleQuote = { quote: top.quote, isFString: true };
+            },
+            cfg.preserveStrings,
+        );
     }
-    if (state.luauInterpStack.length > 0 && (ch === "{" || ch === "}")) {
+    if (state.luauInterpStack.length > 0) {
         const topIdx = state.luauInterpStack.length - 1;
-        if (ch === "{") {
-            state.luauInterpStack[topIdx] += 1;
-            st.out += "{";
-        } else if (state.luauInterpStack[topIdx] === 0) {
+        if (ch === "{") state.luauInterpStack[topIdx] += 1;
+        else if (state.luauInterpStack[topIdx] === 0) {
             state.luauInterpStack.pop();
             state.luauBacktick = true;
             st.out += cfg.preserveStrings ? "}" : " ";
-        } else {
-            state.luauInterpStack[topIdx] -= 1;
-            st.out += "}";
-        }
+            st.i += 1;
+            return true;
+        } else state.luauInterpStack[topIdx] -= 1;
+        st.out += ch;
         st.i += 1;
         return true;
     }
     return false;
+}
+
+function tryStripCommentOrLuauLong(rawLine, ch, st, state, cfg) {
+    if (cfg.isSlashComment && ch === "/" && rawLine[st.i + 1] === "/") return "break";
+    if (cfg.isSlashComment && ch === "/" && rawLine[st.i + 1] === "*") {
+        state.blockCommentClose = "*/";
+        st.out += " ";
+        st.i += 2;
+        return "continue";
+    }
+    if (cfg.isLuau && ch === "-" && rawLine[st.i + 1] === "-") {
+        const lb = readLongBracketPrefix(rawLine, st.i + 2);
+        if (!lb) return "break";
+        state.blockCommentClose = lb.close;
+        st.out += " ";
+        st.i += 2 + lb.openLen;
+        return "continue";
+    }
+    if (cfg.isLuau && ch === "[") {
+        const lb = readLongBracketPrefix(rawLine, st.i);
+        if (lb) {
+            state.longStringClose = lb.close;
+            if (cfg.preserveStrings) st.out += rawLine.slice(st.i, st.i + lb.openLen);
+            st.i += lb.openLen;
+            return "continue";
+        }
+    }
+    if (cfg.isHashComment && ch === "#") return "break";
+    return null;
+}
+
+function tryStripPythonStringLiteral(rawLine, len, st, state, cfg) {
+    const spec = matchPythonStringPrefix(rawLine, st.i);
+    if (!spec) return false;
+    if (spec.quote.length === 3) {
+        if (cfg.preserveStrings) st.out += rawLine.slice(st.i, st.i + spec.prefixLen + 3);
+        else if (spec.isFString) st.out += '"';
+        state.pyTripleQuote = { quote: spec.quote, isFString: spec.isFString };
+        st.i += spec.prefixLen + 3;
+        return true;
+    }
+    const strStart = st.i;
+    st.i += spec.prefixLen + spec.quote.length;
+    if (spec.isFString) {
+        const lineF = { out: "", len, fStringStack: [], activeFQuote: spec.quote, i: st.i };
+        lineF.activeFQuote = consumePythonFStringLiteral(rawLine, lineF, spec.quote);
+        while (lineF.i < len && (lineF.activeFQuote || lineF.fStringStack.length > 0)) {
+            if (lineF.activeFQuote) lineF.activeFQuote = consumePythonFStringLiteral(rawLine, lineF, lineF.activeFQuote);
+            else if (!stepPythonFStringBrace(rawLine[lineF.i], lineF)) {
+                lineF.out += rawLine[lineF.i];
+                lineF.i += 1;
+            }
+        }
+        st.out += cfg.preserveStrings ? rawLine.slice(strStart, lineF.i) : `"${lineF.out}`;
+        st.i = lineF.i;
+    } else {
+        const endIdx = consumeQuotedOnLine(rawLine, st.i - 1, spec.quote);
+        st.out += cfg.preserveStrings ? rawLine.slice(strStart, endIdx) : '""';
+        st.i = endIdx;
+    }
+    st.lastTokenType = "string";
+    return true;
+}
+
+function tryStripJsRegexOrRustChar(rawLine, ch, st, cfg) {
+    if (cfg.isJsTs && ch === "/" && rawLine[st.i + 1] !== "/" && rawLine[st.i + 1] !== "*") {
+        if (st.lastTokenType !== "start" && st.lastTokenType !== "op") return false;
+        const regexEnd = tryConsumeJsRegexLiteral(rawLine, st.i);
+        if (regexEnd <= st.i) return false;
+        st.out += cfg.preserveStrings ? rawLine.slice(st.i, regexEnd) : '""';
+        st.i = regexEnd;
+        st.lastTokenType = "string";
+        return true;
+    }
+    if (cfg.isRust && ch === "'") {
+        const charEnd = tryConsumeRustCharOrLifetime(rawLine, st.i);
+        const isChar = charEnd > st.i;
+        st.out += isChar ? (cfg.preserveStrings ? rawLine.slice(st.i, charEnd) : '""') : "'";
+        st.i = isChar ? charEnd : st.i + 1;
+        st.lastTokenType = isChar ? "string" : "ident";
+        return true;
+    }
+    return false;
+}
+
+function tryStripQuotedOrTemplateToken(rawLine, ch, st, state, cfg) {
+    if (tryStripJsRegexOrRustChar(rawLine, ch, st, cfg)) return true;
+    if (ch === "`") {
+        if (cfg.isJsTs || (!cfg.isLuau && !cfg.isPy && !cfg.isGo && !cfg.isRust)) state.inJsTemplateText = true;
+        else if (cfg.isLuau) state.luauBacktick = true;
+        else if (cfg.isGo) state.longStringClose = "`";
+        else return false;
+        st.out += cfg.preserveStrings ? "`" : (cfg.isGo ? "" : '"');
+        st.i += 1;
+        return true;
+    }
+    if (ch === '"' || ch === "'") {
+        const endIdx = consumeQuotedOnLine(rawLine, st.i, ch);
+        st.out += cfg.preserveStrings ? rawLine.slice(st.i, endIdx) : '""';
+        st.i = endIdx;
+        st.lastTokenType = "string";
+        return true;
+    }
+    return false;
+}
+
+function consumeIdentOrNumberOrPunct(rawLine, ch, len, st) {
+    if (/[A-Za-z_$]/.test(ch)) {
+        let j = st.i + 1;
+        while (j < len && /[A-Za-z0-9_$]/.test(rawLine[j])) j += 1;
+        const word = rawLine.slice(st.i, j);
+        st.out += word;
+        st.lastTokenType = REGEX_PREFIX_KEYWORDS.has(word) ? "op" : "ident";
+        st.i = j;
+        return;
+    }
+    if (/[0-9]/.test(ch)) {
+        let j = st.i + 1;
+        while (j < len && /[0-9a-fA-FxXoObB_.]/.test(rawLine[j])) j += 1;
+        st.out += rawLine.slice(st.i, j);
+        st.lastTokenType = "num";
+        st.i = j;
+        return;
+    }
+    st.out += ch;
+    if (!/\s/.test(ch)) st.lastTokenType = ch === ")" || ch === "]" || ch === "}" ? "close" : "op";
+    st.i += 1;
 }
 
 export function stripCodeLineWithState(rawLine, state, relPathOrOpts = "") {
@@ -1108,148 +1221,12 @@ export function stripCodeLineWithState(rawLine, state, relPathOrOpts = "") {
         const ch = rawLine[st.i];
         if (stepInterpCloseOrOpen(ch, st, state, cfg)) continue;
 
-        if (cfg.isSlashComment && ch === "/" && rawLine[st.i + 1] === "/") break;
-        if (cfg.isSlashComment && ch === "/" && rawLine[st.i + 1] === "*") {
-            state.blockCommentClose = "*/";
-            st.out += " ";
-            st.i += 2;
-            continue;
-        }
-        if (cfg.isLuau && ch === "-" && rawLine[st.i + 1] === "-") {
-            const lb = readLongBracketPrefix(rawLine, st.i + 2);
-            if (lb) {
-                state.blockCommentClose = lb.close;
-                st.out += " ";
-                st.i += 2 + lb.openLen;
-                continue;
-            }
-            break;
-        }
-        if (cfg.isLuau && ch === "[") {
-            const lb = readLongBracketPrefix(rawLine, st.i);
-            if (lb) {
-                state.longStringClose = lb.close;
-                if (cfg.preserveStrings) st.out += rawLine.slice(st.i, st.i + lb.openLen);
-                st.i += lb.openLen;
-                continue;
-            }
-        }
-        if (cfg.isHashComment && ch === "#") break;
-
-        if (cfg.isJsTs && ch === "/" && rawLine[st.i + 1] !== "/" && rawLine[st.i + 1] !== "*") {
-            if (st.lastTokenType === "start" || st.lastTokenType === "op") {
-                const regexEnd = tryConsumeJsRegexLiteral(rawLine, st.i);
-                if (regexEnd > st.i) {
-                    st.out += cfg.preserveStrings ? rawLine.slice(st.i, regexEnd) : '""';
-                    st.i = regexEnd;
-                    st.lastTokenType = "string";
-                    continue;
-                }
-            }
-        }
-
-        if (cfg.isPy) {
-            const spec = matchPythonStringPrefix(rawLine, st.i);
-            if (spec) {
-                if (spec.quote.length === 3) {
-                    if (cfg.preserveStrings) st.out += rawLine.slice(st.i, st.i + spec.prefixLen + 3);
-                    else if (spec.isFString) st.out += '"';
-                    state.pyTripleQuote = { quote: spec.quote, isFString: spec.isFString };
-                    st.i += spec.prefixLen + 3;
-                    continue;
-                }
-                const strStart = st.i;
-                st.i += spec.prefixLen + spec.quote.length;
-                if (spec.isFString) {
-                    const lineF = { out: "", len, fStringStack: [], activeFQuote: spec.quote, i: st.i };
-                    lineF.activeFQuote = consumePythonFStringLiteral(rawLine, lineF, spec.quote);
-                    while (lineF.i < len && (lineF.activeFQuote || lineF.fStringStack.length > 0)) {
-                        if (lineF.activeFQuote) lineF.activeFQuote = consumePythonFStringLiteral(rawLine, lineF, lineF.activeFQuote);
-                        else if (!stepPythonFStringBrace(rawLine[lineF.i], lineF)) {
-                            lineF.out += rawLine[lineF.i];
-                            lineF.i += 1;
-                        }
-                    }
-                    st.out += cfg.preserveStrings ? rawLine.slice(strStart, lineF.i) : `"${lineF.out}`;
-                    st.i = lineF.i;
-                    st.lastTokenType = "string";
-                    continue;
-                }
-                const endIdx = consumeQuotedOnLine(rawLine, st.i - 1, spec.quote);
-                st.out += cfg.preserveStrings ? rawLine.slice(strStart, endIdx) : '""';
-                st.i = endIdx;
-                st.lastTokenType = "string";
-                continue;
-            }
-        }
-
-        if (cfg.isRust && ch === "'") {
-            const charEnd = tryConsumeRustCharOrLifetime(rawLine, st.i);
-            if (charEnd > st.i) {
-                st.out += cfg.preserveStrings ? rawLine.slice(st.i, charEnd) : '""';
-                st.i = charEnd;
-                st.lastTokenType = "string";
-                continue;
-            }
-            st.out += "'";
-            st.i += 1;
-            st.lastTokenType = "ident";
-            continue;
-        }
-
-        if (ch === "`") {
-            if (cfg.isJsTs || (!cfg.isLuau && !cfg.isPy && !cfg.isGo && !cfg.isRust)) {
-                state.inJsTemplateText = true;
-                st.out += cfg.preserveStrings ? "`" : '"';
-                st.i += 1;
-                continue;
-            }
-            if (cfg.isLuau) {
-                state.luauBacktick = true;
-                st.out += cfg.preserveStrings ? "`" : '"';
-                st.i += 1;
-                continue;
-            }
-            if (cfg.isGo) {
-                state.longStringClose = "`";
-                if (cfg.preserveStrings) st.out += "`";
-                st.i += 1;
-                continue;
-            }
-        }
-
-        if (ch === '"' || ch === "'") {
-            const endIdx = consumeQuotedOnLine(rawLine, st.i, ch);
-            st.out += cfg.preserveStrings ? rawLine.slice(st.i, endIdx) : '""';
-            st.i = endIdx;
-            st.lastTokenType = "string";
-            continue;
-        }
-
-        if (/[A-Za-z_$]/.test(ch)) {
-            let j = st.i + 1;
-            while (j < len && /[A-Za-z0-9_$]/.test(rawLine[j])) j += 1;
-            const word = rawLine.slice(st.i, j);
-            st.out += word;
-            st.lastTokenType = REGEX_PREFIX_KEYWORDS.has(word) ? "op" : "ident";
-            st.i = j;
-            continue;
-        }
-        if (/[0-9]/.test(ch)) {
-            let j = st.i + 1;
-            while (j < len && /[0-9a-fA-FxXoObB_.]/.test(rawLine[j])) j += 1;
-            st.out += rawLine.slice(st.i, j);
-            st.lastTokenType = "num";
-            st.i = j;
-            continue;
-        }
-
-        st.out += ch;
-        if (!/\s/.test(ch)) {
-            if (ch === ")" || ch === "]" || ch === "}") st.lastTokenType = "close";
-            else st.lastTokenType = "op";
-        }
-        st.i += 1;
+        const commentAction = tryStripCommentOrLuauLong(rawLine, ch, st, state, cfg);
+        if (commentAction === "break") break;
+        if (commentAction === "continue") continue;
+        if (cfg.isPy && tryStripPythonStringLiteral(rawLine, len, st, state, cfg)) continue;
+        if (tryStripQuotedOrTemplateToken(rawLine, ch, st, state, cfg)) continue;
+        consumeIdentOrNumberOrPunct(rawLine, ch, len, st);
     }
     return st.out;
 }

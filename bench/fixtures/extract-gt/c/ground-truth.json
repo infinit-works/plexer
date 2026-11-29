@@ -1,0 +1,42 @@
+{
+  "language": "c",
+  "tier": "breadth",
+  "symbols": [
+    { "path": "src/store.h", "name": "STORE_H", "kind": "constant", "startLine": 2 },
+    { "path": "src/store.h", "name": "MemStore", "kind": "type", "startLine": 3 },
+    { "path": "src/store.h", "name": "TransformFn", "kind": "type", "startLine": 4 },
+    { "path": "src/store.h", "name": "MemStore", "kind": "struct", "startLine": 5 },
+    { "path": "src/store.h", "name": "create_store", "kind": "function", "startLine": 8 },
+    { "path": "src/store.h", "name": "store_put", "kind": "function", "startLine": 9 },
+    { "path": "src/store.h", "name": "apply_cb", "kind": "function", "startLine": 10 },
+
+    { "path": "src/store.c", "name": "create_store", "kind": "function", "startLine": 2 },
+    { "path": "src/store.c", "name": "store_put", "kind": "function", "startLine": 6 },
+    { "path": "src/store.c", "name": "apply_cb", "kind": "function", "startLine": 10 },
+
+    { "path": "src/decoy.h", "name": "decoy_put", "kind": "function", "startLine": 1 },
+    { "path": "src/decoy.c", "name": "decoy_put", "kind": "function", "startLine": 2 },
+    { "path": "src/decoy.c", "name": "store_put_decoy", "kind": "function", "startLine": 3 },
+
+    { "path": "src/main.c", "name": "double_val", "kind": "function", "startLine": 2 },
+    { "path": "src/main.c", "name": "run_app", "kind": "function", "startLine": 3 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/store.c" }, "target": { "path": "src/store.h" } },
+    { "relation": "imports", "source": { "path": "src/decoy.c" }, "target": { "path": "src/decoy.h" } },
+    { "relation": "imports", "source": { "path": "src/main.c" }, "target": { "path": "src/store.h" } },
+
+    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.c", "name": "create_store" }, "callSiteLines": [5] },
+    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.c", "name": "apply_cb" }, "callSiteLines": [6] },
+    { "relation": "references", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/main.c", "name": "double_val" } },
+    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.c", "name": "store_put" }, "callSiteLines": [7] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/decoy.c", "name": "decoy_put" }, "reason": "comment mention decoy_put must not link" },
+    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/decoy.h", "name": "decoy_put" }, "reason": "comment mention decoy_put must not link to header" },
+    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/decoy.c", "name": "store_put_decoy" }, "reason": "similarly named store_put_decoy must not link" },
+    { "relation": "imports", "source": { "path": "src/main.c" }, "target": { "path": "src/decoy.h" }, "reason": "decoy.h is never included" },
+    { "relation": "calls", "source": { "path": "src/store.c", "anySymbol": true }, "target": { "path": "src/decoy.c", "anySymbol": true }, "reason": "store.c must not link to decoy.c" },
+    { "relation": "references", "source": { "path": "src/main.c", "anySymbol": true }, "target": { "path": "src/decoy.c", "anySymbol": true }, "reason": "main.c must not reference decoy.c" }
+  ]
+}

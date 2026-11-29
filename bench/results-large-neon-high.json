@@ -1,0 +1,2117 @@
+{
+  "generatedAt": "2026-11-29T17:27:07.851Z",
+  "model": "neon-high",
+  "trials": 1,
+  "unreplicated": true,
+  "useDocker": true,
+  "totals": {
+    "cold": {
+      "calls": 107,
+      "turns": 56,
+      "toolOutputTokens": 91547,
+      "uncachedInputTokens": 273488,
+      "cachedInputTokens": 1045042,
+      "cumulativeInputTokens": 1318530,
+      "turn1ContextTokens": 40303,
+      "turn1UncachedTokens": 40303,
+      "postTurn1UncachedTokens": 233185,
+      "netContextGrowthTokens": 168005,
+      "cacheMissTurns": 0,
+      "finalContextTokens": 208308,
+      "totalModelOutputTokens": 46964,
+      "searchMs": 416000,
+      "totalMs": 564495,
+      "score": 64,
+      "maxScore": 64,
+      "resolvedCount": 8,
+      "taskCount": 8
+    },
+    "plexer": {
+      "calls": 58,
+      "turns": 29,
+      "toolOutputTokens": 33088,
+      "uncachedInputTokens": 150666,
+      "cachedInputTokens": 267853,
+      "cumulativeInputTokens": 418519,
+      "turn1ContextTokens": 51446,
+      "turn1UncachedTokens": 51446,
+      "postTurn1UncachedTokens": 93140,
+      "netContextGrowthTokens": 64732,
+      "cacheMissTurns": 1,
+      "finalContextTokens": 116178,
+      "totalModelOutputTokens": 31103,
+      "searchMs": 241000,
+      "totalMs": 375668,
+      "score": 64,
+      "maxScore": 64,
+      "resolvedCount": 8,
+      "taskCount": 8
+    }
+  },
+  "stats": {
+    "overall": {
+      "tasks": 8,
+      "resolved": {
+        "cold": 8,
+        "plexer": 8,
+        "verifiedPairs": 8,
+        "coldRate": 1,
+        "plexerRate": 1
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 8,
+          "coldTotal": 564495,
+          "plexerTotal": 375668,
+          "coldMedian": 61168.5,
+          "plexerMedian": 47831.5,
+          "pctDelta": -33.45,
+          "pctDeltaCI95": [
+            -53.81,
+            -4.99
+          ],
+          "wilcoxonP": 0.054688,
+          "signTestP": 0.070313,
+          "wtl": "7W/0T/1L"
+        },
+        "searchMs": {
+          "n": 8,
+          "coldTotal": 416000,
+          "plexerTotal": 241000,
+          "coldMedian": 40000,
+          "plexerMedian": 37000,
+          "pctDelta": -42.07,
+          "pctDeltaCI95": [
+            -61.79,
+            -4.71
+          ],
+          "wilcoxonP": 0.109375,
+          "signTestP": 0.289063,
+          "wtl": "6W/0T/2L"
+        },
+        "apiCostUsd": {
+          "n": 8,
+          "coldTotal": 1.649441,
+          "plexerTotal": 0.910176,
+          "coldMedian": 0.200017,
+          "plexerMedian": 0.1093775,
+          "pctDelta": -44.82,
+          "pctDeltaCI95": [
+            -60.42,
+            -23.43
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 8,
+          "coldTotal": 1318530,
+          "plexerTotal": 418519,
+          "coldMedian": 112776,
+          "plexerMedian": 50197,
+          "pctDelta": -68.26,
+          "pctDeltaCI95": [
+            -80.71,
+            -44.41
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 8,
+          "coldTotal": 233185,
+          "plexerTotal": 93140,
+          "coldMedian": 26012.5,
+          "plexerMedian": 11123,
+          "pctDelta": -60.06,
+          "pctDeltaCI95": [
+            -71.5,
+            -45.96
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 8,
+          "coldTotal": 168005,
+          "plexerTotal": 64732,
+          "coldMedian": 20385.5,
+          "plexerMedian": 7767.5,
+          "pctDelta": -61.47,
+          "pctDeltaCI95": [
+            -73.63,
+            -46.74
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 8,
+          "coldTotal": 91547,
+          "plexerTotal": 33088,
+          "coldMedian": 12410,
+          "plexerMedian": 3976.5,
+          "pctDelta": -63.86,
+          "pctDeltaCI95": [
+            -76.32,
+            -49.62
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "calls": {
+          "n": 8,
+          "coldTotal": 107,
+          "plexerTotal": 58,
+          "coldMedian": 14.5,
+          "plexerMedian": 7,
+          "pctDelta": -45.79,
+          "pctDeltaCI95": [
+            -55.78,
+            -33.7
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        }
+      }
+    },
+    "train": {
+      "tasks": 8,
+      "resolved": {
+        "cold": 8,
+        "plexer": 8,
+        "verifiedPairs": 8,
+        "coldRate": 1,
+        "plexerRate": 1
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 8,
+          "coldTotal": 564495,
+          "plexerTotal": 375668,
+          "coldMedian": 61168.5,
+          "plexerMedian": 47831.5,
+          "pctDelta": -33.45,
+          "pctDeltaCI95": [
+            -53.81,
+            -4.99
+          ],
+          "wilcoxonP": 0.054688,
+          "signTestP": 0.070313,
+          "wtl": "7W/0T/1L"
+        },
+        "searchMs": {
+          "n": 8,
+          "coldTotal": 416000,
+          "plexerTotal": 241000,
+          "coldMedian": 40000,
+          "plexerMedian": 37000,
+          "pctDelta": -42.07,
+          "pctDeltaCI95": [
+            -61.79,
+            -4.71
+          ],
+          "wilcoxonP": 0.109375,
+          "signTestP": 0.289063,
+          "wtl": "6W/0T/2L"
+        },
+        "apiCostUsd": {
+          "n": 8,
+          "coldTotal": 1.649441,
+          "plexerTotal": 0.910176,
+          "coldMedian": 0.200017,
+          "plexerMedian": 0.1093775,
+          "pctDelta": -44.82,
+          "pctDeltaCI95": [
+            -60.42,
+            -23.43
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 8,
+          "coldTotal": 1318530,
+          "plexerTotal": 418519,
+          "coldMedian": 112776,
+          "plexerMedian": 50197,
+          "pctDelta": -68.26,
+          "pctDeltaCI95": [
+            -80.71,
+            -44.41
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 8,
+          "coldTotal": 233185,
+          "plexerTotal": 93140,
+          "coldMedian": 26012.5,
+          "plexerMedian": 11123,
+          "pctDelta": -60.06,
+          "pctDeltaCI95": [
+            -71.5,
+            -45.96
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 8,
+          "coldTotal": 168005,
+          "plexerTotal": 64732,
+          "coldMedian": 20385.5,
+          "plexerMedian": 7767.5,
+          "pctDelta": -61.47,
+          "pctDeltaCI95": [
+            -73.63,
+            -46.74
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 8,
+          "coldTotal": 91547,
+          "plexerTotal": 33088,
+          "coldMedian": 12410,
+          "plexerMedian": 3976.5,
+          "pctDelta": -63.86,
+          "pctDeltaCI95": [
+            -76.32,
+            -49.62
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        },
+        "calls": {
+          "n": 8,
+          "coldTotal": 107,
+          "plexerTotal": 58,
+          "coldMedian": 14.5,
+          "plexerMedian": 7,
+          "pctDelta": -45.79,
+          "pctDeltaCI95": [
+            -55.78,
+            -33.7
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.007813,
+          "wtl": "8W/0T/0L"
+        }
+      }
+    },
+    "holdout": {
+      "tasks": 0,
+      "resolved": {
+        "cold": 0,
+        "plexer": 0,
+        "verifiedPairs": 0,
+        "coldRate": null,
+        "plexerRate": null
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "searchMs": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "apiCostUsd": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "calls": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        }
+      }
+    },
+    "negativeControl": {
+      "tasks": 0,
+      "resolved": {
+        "cold": 0,
+        "plexer": 0,
+        "verifiedPairs": 0,
+        "coldRate": null,
+        "plexerRate": null
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "searchMs": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "apiCostUsd": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "calls": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        }
+      }
+    },
+    "byTier": {
+      "medium": {
+        "tasks": 5,
+        "resolved": {
+          "cold": 5,
+          "plexer": 5,
+          "verifiedPairs": 5,
+          "coldRate": 1,
+          "plexerRate": 1
+        },
+        "metrics": {
+          "totalMs": {
+            "n": 5,
+            "coldTotal": 371024,
+            "plexerTotal": 264177,
+            "coldMedian": 67708,
+            "plexerMedian": 50549,
+            "pctDelta": -28.8,
+            "pctDeltaCI95": [
+              -54.85,
+              9.62
+            ],
+            "wilcoxonP": 0.3125,
+            "signTestP": 0.375,
+            "wtl": "4W/0T/1L"
+          },
+          "searchMs": {
+            "n": 5,
+            "coldTotal": 270000,
+            "plexerTotal": 162000,
+            "coldMedian": 33000,
+            "plexerMedian": 41000,
+            "pctDelta": -40,
+            "pctDeltaCI95": [
+              -64.09,
+              20.33
+            ],
+            "wilcoxonP": 0.4375,
+            "signTestP": 1,
+            "wtl": "3W/0T/2L"
+          },
+          "apiCostUsd": {
+            "n": 5,
+            "coldTotal": 1.179561,
+            "plexerTotal": 0.625979,
+            "coldMedian": 0.227375,
+            "plexerMedian": 0.127919,
+            "pctDelta": -46.93,
+            "pctDeltaCI95": [
+              -64.13,
+              -22.97
+            ],
+            "wilcoxonP": 0.0625,
+            "signTestP": 0.0625,
+            "wtl": "5W/0T/0L"
+          },
+          "cumulativeInputTokens": {
+            "n": 5,
+            "coldTotal": 993712,
+            "plexerTotal": 306733,
+            "coldMedian": 134776,
+            "plexerMedian": 59592,
+            "pctDelta": -69.13,
+            "pctDeltaCI95": [
+              -83.08,
+              -32.31
+            ],
+            "wilcoxonP": 0.0625,
+            "signTestP": 0.0625,
+            "wtl": "5W/0T/0L"
+          },
+          "postTurn1UncachedTokens": {
+            "n": 5,
+            "coldTotal": 169038,
+            "plexerTotal": 69128,
+            "coldMedian": 27297,
+            "plexerMedian": 14430,
+            "pctDelta": -59.11,
+            "pctDeltaCI95": [
+              -74.61,
+              -40.54
+            ],
+            "wilcoxonP": 0.0625,
+            "signTestP": 0.0625,
+            "wtl": "5W/0T/0L"
+          },
+          "netContextGrowthTokens": {
+            "n": 5,
+            "coldTotal": 127382,
+            "plexerTotal": 47483,
+            "coldMedian": 20624,
+            "plexerMedian": 9731,
+            "pctDelta": -62.72,
+            "pctDeltaCI95": [
+              -77.84,
+              -43.75
+            ],
+            "wilcoxonP": 0.0625,
+            "signTestP": 0.0625,
+            "wtl": "5W/0T/0L"
+          },
+          "toolOutputTokens": {
+            "n": 5,
+            "coldTotal": 70077,
+            "plexerTotal": 25345,
+            "coldMedian": 13099,
+            "plexerMedian": 6019,
+            "pctDelta": -63.83,
+            "pctDeltaCI95": [
+              -79.87,
+              -44.63
+            ],
+            "wilcoxonP": 0.0625,
+            "signTestP": 0.0625,
+            "wtl": "5W/0T/0L"
+          },
+          "calls": {
+            "n": 5,
+            "coldTotal": 73,
+            "plexerTotal": 38,
+            "coldMedian": 19,
+            "plexerMedian": 7,
+            "pctDelta": -47.95,
+            "pctDeltaCI95": [
+              -61.2,
+              -30.16
+            ],
+            "wilcoxonP": 0.0625,
+            "signTestP": 0.0625,
+            "wtl": "5W/0T/0L"
+          }
+        }
+      },
+      "large": {
+        "tasks": 3,
+        "resolved": {
+          "cold": 3,
+          "plexer": 3,
+          "verifiedPairs": 3,
+          "coldRate": 1,
+          "plexerRate": 1
+        },
+        "metrics": {
+          "totalMs": {
+            "n": 3,
+            "coldTotal": 193471,
+            "plexerTotal": 111491,
+            "coldMedian": 53829,
+            "plexerMedian": 40300,
+            "pctDelta": -42.37,
+            "pctDeltaCI95": [
+              -58.77,
+              -10.23
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          },
+          "searchMs": {
+            "n": 3,
+            "coldTotal": 146000,
+            "plexerTotal": 79000,
+            "coldMedian": 47000,
+            "plexerMedian": 34000,
+            "pctDelta": -45.89,
+            "pctDeltaCI95": [
+              -61.8,
+              -14.89
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          },
+          "apiCostUsd": {
+            "n": 3,
+            "coldTotal": 0.46988,
+            "plexerTotal": 0.284197,
+            "coldMedian": 0.109354,
+            "plexerMedian": 0.105848,
+            "pctDelta": -39.52,
+            "pctDeltaCI95": [
+              -59.92,
+              -3.21
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          },
+          "cumulativeInputTokens": {
+            "n": 3,
+            "coldTotal": 324818,
+            "plexerTotal": 111786,
+            "coldMedian": 73842,
+            "plexerMedian": 44893,
+            "pctDelta": -65.59,
+            "pctDeltaCI95": [
+              -77.87,
+              -25.99
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          },
+          "postTurn1UncachedTokens": {
+            "n": 3,
+            "coldTotal": 64147,
+            "plexerTotal": 24012,
+            "coldMedian": 17926,
+            "plexerMedian": 9635,
+            "pctDelta": -62.57,
+            "pctDeltaCI95": [
+              -69.14,
+              -46.25
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          },
+          "netContextGrowthTokens": {
+            "n": 3,
+            "coldTotal": 40623,
+            "plexerTotal": 17249,
+            "coldMedian": 8755,
+            "plexerMedian": 4918,
+            "pctDelta": -57.54,
+            "pctDeltaCI95": [
+              -61.8,
+              -43.83
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          },
+          "toolOutputTokens": {
+            "n": 3,
+            "coldTotal": 21470,
+            "plexerTotal": 7743,
+            "coldMedian": 4630,
+            "plexerMedian": 1634,
+            "pctDelta": -63.94,
+            "pctDeltaCI95": [
+              -65.59,
+              -63.17
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          },
+          "calls": {
+            "n": 3,
+            "coldTotal": 34,
+            "plexerTotal": 20,
+            "coldMedian": 10,
+            "plexerMedian": 7,
+            "pctDelta": -41.18,
+            "pctDeltaCI95": [
+              -47.37,
+              -30
+            ],
+            "wilcoxonP": 0.25,
+            "signTestP": 0.25,
+            "wtl": "3W/0T/0L"
+          }
+        }
+      }
+    }
+  },
+  "tasks": [
+    {
+      "id": "L1",
+      "title": "Trace PocketBase OAuth2 user creation, avatar file fallback, and RecordUpsert validation/dry-submit",
+      "category": "cross-subsystem-trace",
+      "repo": "pocketbase",
+      "language": "Go",
+      "sizeBucket": "medium",
+      "fileCount": 444,
+      "gold_files": [
+        "apis/record_auth_with_oauth2.go",
+        "forms/record_upsert.go"
+      ],
+      "plexer": {
+        "conversationId": "88a17933-18ae-4f0e-9df8-125458c5d99b",
+        "calls": 7,
+        "turns": 5,
+        "toolNames": [
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file"
+        ],
+        "toolOutputTokens": 7539,
+        "uncachedInputTokens": 23882,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 67875,
+        "cachedInputTokens": 67875,
+        "cumulativeInputTokens": 91757,
+        "turn1ContextTokens": 6227,
+        "turn1UncachedTokens": 6227,
+        "postTurn1UncachedTokens": 17655,
+        "netContextGrowthTokens": 12992,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 19219,
+        "totalModelOutputTokens": 6808,
+        "apiCostUsd": 0.178794,
+        "searchMs": 26000,
+        "totalMs": 70525,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "apis/record_auth_with_oauth2.go",
+          "forms/record_upsert.go"
+        ],
+        "checks": [
+          {
+            "id": "cites_both_subsystems",
+            "description": "Cites both apis/record_auth_with_oauth2.go and forms/record_upsert.go with line numbers",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "oauth2_superuser_and_avatar",
+            "description": "Identifies CollectionNameSuperusers guard, 15*time.Second NewFileFromURL avatar download for FieldTypeFile, and sendOAuth2RecordCreateRequest internal POST",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "sync_password_fields_conditions",
+            "description": "Explains the two conditions in syncPasswordFields that set disablePasswordValidations = true (v.Plain != '' && v.Plain != form.password, or v.Plain == '' && v.Hash != '' && form.record.IsNew())",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "dry_submit_rollback_branches",
+            "description": "Explains DrySubmit transaction check (app.DB().(*dbx.Tx)) and manualRollback (DeleteWithContext for new records vs Original().FieldsData() + SaveNoValidateWithContext for existing records)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "cold": {
+        "conversationId": "89b6835d-dd95-4bfd-83ca-5bf50b42b4dc",
+        "calls": 10,
+        "turns": 7,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 11802,
+        "uncachedInputTokens": 32327,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 102449,
+        "cachedInputTokens": 102449,
+        "cumulativeInputTokens": 134776,
+        "turn1ContextTokens": 5030,
+        "turn1UncachedTokens": 5030,
+        "postTurn1UncachedTokens": 27297,
+        "netContextGrowthTokens": 20147,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 25177,
+        "totalModelOutputTokens": 8063,
+        "apiCostUsd": 0.227375,
+        "searchMs": 25000,
+        "totalMs": 71482,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "apis/record_auth_with_oauth2.go",
+          "forms/record_upsert.go"
+        ],
+        "checks": [
+          {
+            "id": "cites_both_subsystems",
+            "description": "Cites both apis/record_auth_with_oauth2.go and forms/record_upsert.go with line numbers",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "oauth2_superuser_and_avatar",
+            "description": "Identifies CollectionNameSuperusers guard, 15*time.Second NewFileFromURL avatar download for FieldTypeFile, and sendOAuth2RecordCreateRequest internal POST",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "sync_password_fields_conditions",
+            "description": "Explains the two conditions in syncPasswordFields that set disablePasswordValidations = true (v.Plain != '' && v.Plain != form.password, or v.Plain == '' && v.Hash != '' && form.record.IsNew())",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "dry_submit_rollback_branches",
+            "description": "Explains DrySubmit transaction check (app.DB().(*dbx.Tx)) and manualRollback (DeleteWithContext for new records vs Original().FieldsData() + SaveNoValidateWithContext for existing records)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "L2",
+      "title": "Audit Tutanota credentials encryption, key provisioning, and key migration pipeline",
+      "category": "cross-subsystem-trace",
+      "repo": "tutanota",
+      "language": "TypeScript",
+      "sizeBucket": "large",
+      "fileCount": 1350,
+      "gold_files": [
+        "src/misc/credentials/CredentialsProvider.ts",
+        "src/misc/credentials/CredentialsKeyProvider.ts",
+        "src/misc/credentials/NativeCredentialsEncryption.ts",
+        "src/misc/credentials/CredentialsKeyMigrator.ts"
+      ],
+      "plexer": {
+        "conversationId": "84a45825-2b6c-427d-b2ae-4eec1353f604",
+        "calls": 3,
+        "turns": 1,
+        "toolNames": [
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 1634,
+        "uncachedInputTokens": 9427,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 6779,
+        "cachedInputTokens": 6779,
+        "cumulativeInputTokens": 16206,
+        "turn1ContextTokens": 6778,
+        "turn1UncachedTokens": 6778,
+        "postTurn1UncachedTokens": 2649,
+        "netContextGrowthTokens": 2650,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 9428,
+        "totalModelOutputTokens": 3034,
+        "apiCostUsd": 0.070773,
+        "searchMs": 5000,
+        "totalMs": 22868,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "src/misc/credentials/CredentialsProvider.ts",
+          "src/misc/credentials/CredentialsKeyProvider.ts",
+          "src/misc/credentials/NativeCredentialsEncryption.ts",
+          "src/misc/credentials/CredentialsKeyMigrator.ts"
+        ],
+        "checks": [
+          {
+            "id": "cites_all_four_credential_files",
+            "description": "Cites CredentialsProvider.ts, CredentialsKeyProvider.ts, NativeCredentialsEncryption.ts, and CredentialsKeyMigrator.ts",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "mode_migration_and_keychain_requests",
+            "description": "Explains setCredentialsEncryptionMode early return, migrateCredentialsKey, and decryptUsingKeychain([oldMode, ...]) followed by encryptUsingKeychain([newMode, ...])",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "key_provider_generation_and_error",
+            "description": "Explains getCredentialsKey() generating a new key via _deviceEncryptionFacade.generateKey() when absent and _getEncryptionMode() throwing 'Encryption mode not set'",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "native_encryption_guard_and_access_token",
+            "description": "Identifies encryptedPassword == null throwing 'Trying to encrypt non-persistent credentials' and encrypting/decrypting credentials.accessToken",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "cold": {
+        "conversationId": "306ccf58-0ab5-473e-88a2-6829b8964f9f",
+        "calls": 5,
+        "turns": 2,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 4630,
+        "uncachedInputTokens": 13606,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 8290,
+        "cachedInputTokens": 8290,
+        "cumulativeInputTokens": 21896,
+        "turn1ContextTokens": 5023,
+        "turn1UncachedTokens": 5023,
+        "postTurn1UncachedTokens": 8583,
+        "netContextGrowthTokens": 6527,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 11550,
+        "totalModelOutputTokens": 3737,
+        "apiCostUsd": 0.092143,
+        "searchMs": 10000,
+        "totalMs": 41888,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "src/misc/credentials/CredentialsProvider.ts",
+          "src/misc/credentials/CredentialsKeyProvider.ts",
+          "src/misc/credentials/NativeCredentialsEncryption.ts",
+          "src/misc/credentials/CredentialsKeyMigrator.ts"
+        ],
+        "checks": [
+          {
+            "id": "cites_all_four_credential_files",
+            "description": "Cites CredentialsProvider.ts, CredentialsKeyProvider.ts, NativeCredentialsEncryption.ts, and CredentialsKeyMigrator.ts",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "mode_migration_and_keychain_requests",
+            "description": "Explains setCredentialsEncryptionMode early return, migrateCredentialsKey, and decryptUsingKeychain([oldMode, ...]) followed by encryptUsingKeychain([newMode, ...])",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "key_provider_generation_and_error",
+            "description": "Explains getCredentialsKey() generating a new key via _deviceEncryptionFacade.generateKey() when absent and _getEncryptionMode() throwing 'Encryption mode not set'",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "native_encryption_guard_and_access_token",
+            "description": "Identifies encryptedPassword == null throwing 'Trying to encrypt non-persistent credentials' and encrypting/decrypting credentials.accessToken",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "L3",
+      "title": "Trace check_overflow and GUIProcess cross-subsystem callers in qutebrowser",
+      "category": "caller-blast-radius",
+      "repo": "qutebrowser",
+      "language": "Python",
+      "sizeBucket": "medium",
+      "fileCount": 463,
+      "gold_files": [
+        "qutebrowser/api/cmdutils.py",
+        "qutebrowser/browser/commands.py",
+        "qutebrowser/misc/guiprocess.py",
+        "qutebrowser/misc/editor.py",
+        "qutebrowser/commands/userscripts.py"
+      ],
+      "cold": {
+        "conversationId": "401afce5-ff49-4ff3-887c-e8a27e5155ae",
+        "calls": 19,
+        "turns": 5,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 13099,
+        "uncachedInputTokens": 29691,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 61085,
+        "cachedInputTokens": 61085,
+        "cumulativeInputTokens": 90776,
+        "turn1ContextTokens": 4963,
+        "turn1UncachedTokens": 4963,
+        "postTurn1UncachedTokens": 24728,
+        "netContextGrowthTokens": 20624,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 25587,
+        "totalModelOutputTokens": 5544,
+        "apiCostUsd": 0.172659,
+        "searchMs": 33000,
+        "totalMs": 54629,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "qutebrowser/api/cmdutils.py",
+          "qutebrowser/browser/commands.py",
+          "qutebrowser/misc/guiprocess.py",
+          "qutebrowser/misc/editor.py",
+          "qutebrowser/commands/userscripts.py"
+        ],
+        "checks": [
+          {
+            "id": "cmdutils_and_cntwidget_cited",
+            "description": "Cites qutebrowser/api/cmdutils.py and qutebrowser/browser/commands.py (_cntwidget calling cmdutils.check_overflow(count + 1, 'int'))",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "check_overflow_command_error",
+            "description": "Identifies qtutils.check_overflow(arg, ctype) and raising CommandError on OverflowError",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "guiprocess_signal_wiring",
+            "description": "Cites qutebrowser/misc/guiprocess.py and explains error = pyqtSignal(QProcess.ProcessError) wired via self._proc.errorOccurred",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "both_guiprocess_error_callers",
+            "description": "Identifies both qutebrowser/misc/editor.py (_start_editor -> _on_proc_error) and qutebrowser/commands/userscripts.py (_run_process -> on_proc_error)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "96403ec1-5495-4257-83fa-f26690286868",
+        "calls": 8,
+        "turns": 5,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 6019,
+        "uncachedInputTokens": 20818,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 38774,
+        "cachedInputTokens": 38774,
+        "cumulativeInputTokens": 59592,
+        "turn1ContextTokens": 6388,
+        "turn1UncachedTokens": 6388,
+        "postTurn1UncachedTokens": 14430,
+        "netContextGrowthTokens": 9731,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 16119,
+        "totalModelOutputTokens": 4412,
+        "apiCostUsd": 0.127919,
+        "searchMs": 46000,
+        "totalMs": 70171,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "qutebrowser/api/cmdutils.py",
+          "qutebrowser/browser/commands.py",
+          "qutebrowser/misc/guiprocess.py",
+          "qutebrowser/misc/editor.py",
+          "qutebrowser/commands/userscripts.py"
+        ],
+        "checks": [
+          {
+            "id": "cmdutils_and_cntwidget_cited",
+            "description": "Cites qutebrowser/api/cmdutils.py and qutebrowser/browser/commands.py (_cntwidget calling cmdutils.check_overflow(count + 1, 'int'))",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "check_overflow_command_error",
+            "description": "Identifies qtutils.check_overflow(arg, ctype) and raising CommandError on OverflowError",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "guiprocess_signal_wiring",
+            "description": "Cites qutebrowser/misc/guiprocess.py and explains error = pyqtSignal(QProcess.ProcessError) wired via self._proc.errorOccurred",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "both_guiprocess_error_callers",
+            "description": "Identifies both qutebrowser/misc/editor.py (_start_editor -> _on_proc_error) and qutebrowser/commands/userscripts.py (_run_process -> on_proc_error)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "L4",
+      "title": "Trace Flipt evaluation v2 Variant/Boolean handlers and SQL rule/constraint aggregation",
+      "category": "cross-subsystem-trace",
+      "repo": "flipt",
+      "language": "Go",
+      "sizeBucket": "medium",
+      "fileCount": 474,
+      "gold_files": [
+        "internal/server/evaluation/evaluation.go",
+        "internal/storage/sql/common/evaluation.go"
+      ],
+      "plexer": {
+        "conversationId": "35e0c028-fb7f-4092-977a-14b830311d3a",
+        "calls": 2,
+        "turns": 1,
+        "toolNames": [
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 3159,
+        "uncachedInputTokens": 11879,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 6464,
+        "cachedInputTokens": 6464,
+        "cumulativeInputTokens": 18343,
+        "turn1ContextTokens": 6463,
+        "turn1UncachedTokens": 6463,
+        "postTurn1UncachedTokens": 5416,
+        "netContextGrowthTokens": 5417,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 11880,
+        "totalModelOutputTokens": 3088,
+        "apiCostUsd": 0.077634,
+        "searchMs": 4000,
+        "totalMs": 25592,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "internal/server/evaluation/evaluation.go",
+          "internal/storage/sql/common/evaluation.go"
+        ],
+        "checks": [
+          {
+            "id": "cites_eval_server_and_sql_store",
+            "description": "Cites both internal/server/evaluation/evaluation.go and internal/storage/sql/common/evaluation.go with line numbers",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "variant_reason_mapping_and_boolean_check",
+            "description": "Identifies MATCH_EVALUATION_REASON, FLAG_DISABLED_EVALUATION_REASON, UNKNOWN_EVALUATION_REASON mapping and FlagType_BOOLEAN_FLAG_TYPE check returning errs.ErrInvalidf",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "sql_two_queries_and_joins",
+            "description": "Explains the first query on rules (id, rank, segment_operator) and second query joining rule_segments, segments, and LeftJoin constraints",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "unique_rules_segment_constraint_aggregation",
+            "description": "Explains how uniqueRules deduplicates EvaluationRule by ID, populates Segments[SegmentKey], and appends EvaluationConstraint when optionalConstraint.Id.Valid",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "cold": {
+        "conversationId": "522c33e1-9264-4765-905f-2364b4b1de95",
+        "calls": 3,
+        "turns": 2,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 6404,
+        "uncachedInputTokens": 17937,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 8580,
+        "cachedInputTokens": 8580,
+        "cumulativeInputTokens": 26517,
+        "turn1ContextTokens": 4961,
+        "turn1UncachedTokens": 4961,
+        "postTurn1UncachedTokens": 12976,
+        "netContextGrowthTokens": 10920,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 15881,
+        "totalModelOutputTokens": 3683,
+        "apiCostUsd": 0.102233,
+        "searchMs": 7000,
+        "totalMs": 29893,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "verificationMode": "rubric",
+        "fileRecall": 1,
+        "goldSourceFiles": [
+          "internal/server/evaluation/evaluation.go",
+          "internal/storage/sql/common/evaluation.go"
+        ],
+        "checks": [
+          {
+            "id": "cites_eval_server_and_sql_store",
+            "description": "Cites both internal/server/evaluation/evaluation.go and internal/storage/sql/common/evaluation.go with line numbers",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "variant_reason_mapping_and_boolean_check",
+            "description": "Identifies MATCH_EVALUATION_REASON, FLAG_DISABLED_EVALUATION_REASON, UNKNOWN_EVALUATION_REASON mapping and FlagType_BOOLEAN_FLAG_TYPE check returning errs.ErrInvalidf",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "sql_two_queries_and_joins",
+            "description": "Explains the first query on rules (id, rank, segment_operator) and second query joining rule_segments, segments, and LeftJoin constraints",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "unique_rules_segment_constraint_aggregation",
+            "description": "Explains how uniqueRules deduplicates EvaluationRule by ID, populates Segments[SegmentKey], and appends EvaluationConstraint when optionalConstraint.Id.Valid",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "L5",
+      "title": "Add WebP thumbnail generation and PNG content-type fallback across PocketBase file API and filesystem",
+      "category": "code-edit",
+      "repo": "pocketbase",
+      "language": "Go",
+      "sizeBucket": "medium",
+      "fileCount": 444,
+      "gold_files": [
+        "apis/file.go",
+        "tools/filesystem/filesystem.go"
+      ],
+      "plexer": {
+        "conversationId": "a1f14e81-01f4-4d64-bfad-34765247a1f0",
+        "calls": 7,
+        "turns": 4,
+        "toolNames": [
+          "edit_file",
+          "edit_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 1286,
+        "uncachedInputTokens": 17163,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 32544,
+        "cachedInputTokens": 32544,
+        "cumulativeInputTokens": 49707,
+        "turn1ContextTokens": 6645,
+        "turn1UncachedTokens": 6645,
+        "postTurn1UncachedTokens": 10518,
+        "netContextGrowthTokens": 5854,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 12499,
+        "totalModelOutputTokens": 4009,
+        "apiCostUsd": 0.111179,
+        "searchMs": 41000,
+        "totalMs": 47340,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:golang:1.23-alpine",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "apis/file.go",
+          "tools/filesystem/filesystem.go"
+        ],
+        "goldSourceFiles": [
+          "apis/file.go",
+          "tools/filesystem/filesystem.go"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_both",
+            "passed": true,
+            "weight": 3,
+            "detail": "Modified gold files: apis/file.go, tools/filesystem/filesystem.go"
+          },
+          {
+            "id": "api_webp_content_type",
+            "passed": true,
+            "weight": 2,
+            "detail": "apis/file.go imageContentTypes includes \"image/webp\""
+          },
+          {
+            "id": "fsys_png_content_type_fallback",
+            "passed": true,
+            "weight": 3,
+            "detail": "tools/filesystem/filesystem.go CreateThumb sets image/png ContentType on PNG fallback"
+          }
+        ]
+      },
+      "cold": {
+        "conversationId": "9471f8ed-8179-455b-81c6-3d1a6b0176ad",
+        "calls": 21,
+        "turns": 13,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "run_command",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 18028,
+        "uncachedInputTokens": 63400,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 393462,
+        "cachedInputTokens": 393462,
+        "cumulativeInputTokens": 456862,
+        "turn1ContextTokens": 5121,
+        "turn1UncachedTokens": 5121,
+        "postTurn1UncachedTokens": 58279,
+        "netContextGrowthTokens": 43867,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 48988,
+        "totalModelOutputTokens": 12090,
+        "apiCostUsd": 0.438215,
+        "searchMs": 142000,
+        "totalMs": 147312,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:golang:1.23-alpine",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "apis/file.go",
+          "tools/filesystem/filesystem.go"
+        ],
+        "goldSourceFiles": [
+          "apis/file.go",
+          "tools/filesystem/filesystem.go"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_both",
+            "passed": true,
+            "weight": 3,
+            "detail": "Modified gold files: apis/file.go, tools/filesystem/filesystem.go"
+          },
+          {
+            "id": "api_webp_content_type",
+            "passed": true,
+            "weight": 2,
+            "detail": "apis/file.go imageContentTypes includes \"image/webp\""
+          },
+          {
+            "id": "fsys_png_content_type_fallback",
+            "passed": true,
+            "weight": 3,
+            "detail": "tools/filesystem/filesystem.go CreateThumb sets image/png ContentType on PNG fallback"
+          }
+        ]
+      }
+    },
+    {
+      "id": "L6",
+      "title": "Propagate admin rate-limit bypass and input normalization across NodeBB password reset modules",
+      "category": "code-edit",
+      "repo": "NodeBB",
+      "language": "JavaScript",
+      "sizeBucket": "large",
+      "fileCount": 727,
+      "gold_files": [
+        "src/user/reset.js",
+        "src/socket.io/user.js",
+        "src/socket.io/admin/user.js"
+      ],
+      "cold": {
+        "conversationId": "75ae80c2-5b48-4ec4-9099-f16b9ceb5e17",
+        "calls": 10,
+        "turns": 6,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 3822,
+        "uncachedInputTokens": 22997,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 50845,
+        "cachedInputTokens": 50845,
+        "cumulativeInputTokens": 73842,
+        "turn1ContextTokens": 5071,
+        "turn1UncachedTokens": 5071,
+        "postTurn1UncachedTokens": 17926,
+        "netContextGrowthTokens": 8755,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 13826,
+        "totalModelOutputTokens": 2610,
+        "apiCostUsd": 0.109354,
+        "searchMs": 47000,
+        "totalMs": 53829,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:node:24-slim",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "src/socket.io/admin/user.js",
+          "src/socket.io/user.js",
+          "src/user/reset.js"
+        ],
+        "goldSourceFiles": [
+          "src/user/reset.js",
+          "src/socket.io/user.js",
+          "src/socket.io/admin/user.js"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_all_3",
+            "passed": true,
+            "weight": 2,
+            "detail": "Modified 3/3 gold files (src/user/reset.js, src/socket.io/user.js, src/socket.io/admin/user.js)"
+          },
+          {
+            "id": "reset_validate_and_bypass",
+            "passed": true,
+            "weight": 2,
+            "detail": "src/user/reset.js checks typeof code !== 'string' and supports options.bypassRateLimit"
+          },
+          {
+            "id": "admin_socket_passes_bypass",
+            "passed": true,
+            "weight": 2,
+            "detail": "src/socket.io/admin/user.js passes { bypassRateLimit: true } to user.reset.send"
+          },
+          {
+            "id": "client_socket_trims_email",
+            "passed": true,
+            "weight": 2,
+            "detail": "src/socket.io/user.js trims email before validation and user.reset.send"
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "f467a0fd-254a-448f-a1f1-2ccff763ca03",
+        "calls": 7,
+        "turns": 4,
+        "toolNames": [
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 1315,
+        "uncachedInputTokens": 21795,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 23098,
+        "cachedInputTokens": 23098,
+        "cumulativeInputTokens": 44893,
+        "turn1ContextTokens": 6080,
+        "turn1UncachedTokens": 6080,
+        "postTurn1UncachedTokens": 9635,
+        "netContextGrowthTokens": 4918,
+        "cacheMissTurns": 1,
+        "finalContextTokens": 10998,
+        "totalModelOutputTokens": 3039,
+        "apiCostUsd": 0.105848,
+        "searchMs": 40000,
+        "totalMs": 48323,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:node:24-slim",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "src/socket.io/admin/user.js",
+          "src/socket.io/user.js",
+          "src/user/reset.js"
+        ],
+        "goldSourceFiles": [
+          "src/user/reset.js",
+          "src/socket.io/user.js",
+          "src/socket.io/admin/user.js"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_all_3",
+            "passed": true,
+            "weight": 2,
+            "detail": "Modified 3/3 gold files (src/user/reset.js, src/socket.io/user.js, src/socket.io/admin/user.js)"
+          },
+          {
+            "id": "reset_validate_and_bypass",
+            "passed": true,
+            "weight": 2,
+            "detail": "src/user/reset.js checks typeof code !== 'string' and supports options.bypassRateLimit"
+          },
+          {
+            "id": "admin_socket_passes_bypass",
+            "passed": true,
+            "weight": 2,
+            "detail": "src/socket.io/admin/user.js passes { bypassRateLimit: true } to user.reset.send"
+          },
+          {
+            "id": "client_socket_trims_email",
+            "passed": true,
+            "weight": 2,
+            "detail": "src/socket.io/user.js trims email before validation and user.reset.send"
+          }
+        ]
+      }
+    },
+    {
+      "id": "L7",
+      "title": "Rename GUIProcess.error signal to error_occurred across GUIProcess and all production callers",
+      "category": "code-edit",
+      "repo": "qutebrowser",
+      "language": "Python",
+      "sizeBucket": "medium",
+      "fileCount": 463,
+      "gold_files": [
+        "qutebrowser/misc/guiprocess.py",
+        "qutebrowser/misc/editor.py",
+        "qutebrowser/commands/userscripts.py"
+      ],
+      "plexer": {
+        "conversationId": "7fb662b9-80f6-4d05-aab9-c22581c3ae30",
+        "calls": 14,
+        "turns": 6,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 7342,
+        "uncachedInputTokens": 27429,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 59905,
+        "cachedInputTokens": 59905,
+        "cumulativeInputTokens": 87334,
+        "turn1ContextTokens": 6320,
+        "turn1UncachedTokens": 6320,
+        "postTurn1UncachedTokens": 21109,
+        "netContextGrowthTokens": 13489,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 19809,
+        "totalModelOutputTokens": 3127,
+        "apiCostUsd": 0.130453,
+        "searchMs": 45000,
+        "totalMs": 50549,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:python:3.12-slim",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "qutebrowser/commands/userscripts.py",
+          "qutebrowser/misc/editor.py",
+          "qutebrowser/misc/guiprocess.py"
+        ],
+        "goldSourceFiles": [
+          "qutebrowser/misc/guiprocess.py",
+          "qutebrowser/misc/editor.py",
+          "qutebrowser/commands/userscripts.py"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_all_3",
+            "passed": true,
+            "weight": 2,
+            "detail": "Modified 3/3 gold files (qutebrowser/misc/guiprocess.py, qutebrowser/misc/editor.py, qutebrowser/commands/userscripts.py)"
+          },
+          {
+            "id": "guiprocess_signal_renamed",
+            "passed": true,
+            "weight": 2,
+            "detail": "qutebrowser/misc/guiprocess.py defines error_occurred and connects self._proc.errorOccurred"
+          },
+          {
+            "id": "editor_caller_updated",
+            "passed": true,
+            "weight": 2,
+            "detail": "qutebrowser/misc/editor.py connects self._proc.error_occurred.connect(self._on_proc_error)"
+          },
+          {
+            "id": "userscripts_caller_updated",
+            "passed": true,
+            "weight": 2,
+            "detail": "qutebrowser/commands/userscripts.py connects self.proc.error_occurred.connect(self.on_proc_error)"
+          }
+        ]
+      },
+      "cold": {
+        "conversationId": "0df7bbe2-172d-4d11-ba12-f3272be8e06c",
+        "calls": 20,
+        "turns": 10,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 20744,
+        "uncachedInputTokens": 50815,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 233966,
+        "cachedInputTokens": 233966,
+        "cumulativeInputTokens": 284781,
+        "turn1ContextTokens": 5057,
+        "turn1UncachedTokens": 5057,
+        "postTurn1UncachedTokens": 45758,
+        "netContextGrowthTokens": 31824,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 36881,
+        "totalModelOutputTokens": 3570,
+        "apiCostUsd": 0.239079,
+        "searchMs": 63000,
+        "totalMs": 67708,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:python:3.12-slim",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "qutebrowser/commands/userscripts.py",
+          "qutebrowser/misc/editor.py",
+          "qutebrowser/misc/guiprocess.py"
+        ],
+        "goldSourceFiles": [
+          "qutebrowser/misc/guiprocess.py",
+          "qutebrowser/misc/editor.py",
+          "qutebrowser/commands/userscripts.py"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_all_3",
+            "passed": true,
+            "weight": 2,
+            "detail": "Modified 3/3 gold files (qutebrowser/misc/guiprocess.py, qutebrowser/misc/editor.py, qutebrowser/commands/userscripts.py)"
+          },
+          {
+            "id": "guiprocess_signal_renamed",
+            "passed": true,
+            "weight": 2,
+            "detail": "qutebrowser/misc/guiprocess.py defines error_occurred and connects self._proc.errorOccurred"
+          },
+          {
+            "id": "editor_caller_updated",
+            "passed": true,
+            "weight": 2,
+            "detail": "qutebrowser/misc/editor.py connects self._proc.error_occurred.connect(self._on_proc_error)"
+          },
+          {
+            "id": "userscripts_caller_updated",
+            "passed": true,
+            "weight": 2,
+            "detail": "qutebrowser/commands/userscripts.py connects self.proc.error_occurred.connect(self.on_proc_error)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "L8",
+      "title": "Add supported-mode validation, no-op key migration short-circuit, and key reset across 4 Tutanota credential modules",
+      "category": "code-edit",
+      "repo": "tutanota",
+      "language": "TypeScript",
+      "sizeBucket": "large",
+      "fileCount": 1350,
+      "gold_files": [
+        "src/misc/credentials/CredentialsProvider.ts",
+        "src/misc/credentials/CredentialsKeyProvider.ts",
+        "src/misc/credentials/NativeCredentialsEncryption.ts",
+        "src/misc/credentials/CredentialsKeyMigrator.ts"
+      ],
+      "plexer": {
+        "conversationId": "5a2921ab-06a7-4e32-89a5-e36e91a435f2",
+        "calls": 10,
+        "turns": 3,
+        "toolNames": [
+          "read_file",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 4794,
+        "uncachedInputTokens": 18273,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 32414,
+        "cachedInputTokens": 32414,
+        "cumulativeInputTokens": 50687,
+        "turn1ContextTokens": 6545,
+        "turn1UncachedTokens": 6545,
+        "postTurn1UncachedTokens": 11728,
+        "netContextGrowthTokens": 9681,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 16226,
+        "totalModelOutputTokens": 3586,
+        "apiCostUsd": 0.107576,
+        "searchMs": 34000,
+        "totalMs": 40300,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:node:24-slim",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "src/misc/credentials/CredentialsKeyMigrator.ts",
+          "src/misc/credentials/CredentialsKeyProvider.ts",
+          "src/misc/credentials/CredentialsProvider.ts",
+          "src/misc/credentials/NativeCredentialsEncryption.ts"
+        ],
+        "goldSourceFiles": [
+          "src/misc/credentials/CredentialsProvider.ts",
+          "src/misc/credentials/CredentialsKeyProvider.ts",
+          "src/misc/credentials/NativeCredentialsEncryption.ts",
+          "src/misc/credentials/CredentialsKeyMigrator.ts"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_all_4",
+            "passed": true,
+            "weight": 2,
+            "detail": "Modified 4/4 gold files (src/misc/credentials/CredentialsProvider.ts, src/misc/credentials/CredentialsKeyProvider.ts, src/misc/credentials/NativeCredentialsEncryption.ts, src/misc/credentials/CredentialsKeyMigrator.ts)"
+          },
+          {
+            "id": "provider_supported_mode_validation",
+            "passed": true,
+            "weight": 2,
+            "detail": "CredentialsProvider validates getSupportedEncryptionModes() and CredentialsKeyProvider implements clearCredentialsKey()"
+          },
+          {
+            "id": "native_decrypt_empty_token_guard",
+            "passed": true,
+            "weight": 2,
+            "detail": "NativeCredentialsEncryption.decrypt throws 'Trying to decrypt empty access token' when accessToken is empty"
+          },
+          {
+            "id": "migrator_same_mode_short_circuit",
+            "passed": true,
+            "weight": 2,
+            "detail": "CredentialsKeyMigrator.migrateCredentialsKey returns oldKeyEncrypted when oldMode === newMode"
+          }
+        ]
+      },
+      "cold": {
+        "conversationId": "2acec690-ac02-4828-b6bd-b230f9e418b9",
+        "calls": 19,
+        "turns": 11,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 13018,
+        "uncachedInputTokens": 42715,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 186365,
+        "cachedInputTokens": 186365,
+        "cumulativeInputTokens": 229080,
+        "turn1ContextTokens": 5077,
+        "turn1UncachedTokens": 5077,
+        "postTurn1UncachedTokens": 37638,
+        "netContextGrowthTokens": 25341,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 30418,
+        "totalModelOutputTokens": 7667,
+        "apiCostUsd": 0.268383,
+        "searchMs": 89000,
+        "totalMs": 97754,
+        "score": 8,
+        "maxScore": 8,
+        "resolved": true,
+        "heuristicResolved": true,
+        "execPassed": true,
+        "verificationMode": "docker:node:24-slim",
+        "fileRecall": 1,
+        "modifiedFiles": [
+          "src/misc/credentials/CredentialsKeyMigrator.ts",
+          "src/misc/credentials/CredentialsKeyProvider.ts",
+          "src/misc/credentials/CredentialsProvider.ts",
+          "src/misc/credentials/NativeCredentialsEncryption.ts"
+        ],
+        "goldSourceFiles": [
+          "src/misc/credentials/CredentialsProvider.ts",
+          "src/misc/credentials/CredentialsKeyProvider.ts",
+          "src/misc/credentials/NativeCredentialsEncryption.ts",
+          "src/misc/credentials/CredentialsKeyMigrator.ts"
+        ],
+        "checks": [
+          {
+            "id": "file_recall_all_4",
+            "passed": true,
+            "weight": 2,
+            "detail": "Modified 4/4 gold files (src/misc/credentials/CredentialsProvider.ts, src/misc/credentials/CredentialsKeyProvider.ts, src/misc/credentials/NativeCredentialsEncryption.ts, src/misc/credentials/CredentialsKeyMigrator.ts)"
+          },
+          {
+            "id": "provider_supported_mode_validation",
+            "passed": true,
+            "weight": 2,
+            "detail": "CredentialsProvider validates getSupportedEncryptionModes() and CredentialsKeyProvider implements clearCredentialsKey()"
+          },
+          {
+            "id": "native_decrypt_empty_token_guard",
+            "passed": true,
+            "weight": 2,
+            "detail": "NativeCredentialsEncryption.decrypt throws 'Trying to decrypt empty access token' when accessToken is empty"
+          },
+          {
+            "id": "migrator_same_mode_short_circuit",
+            "passed": true,
+            "weight": 2,
+            "detail": "CredentialsKeyMigrator.migrateCredentialsKey returns oldKeyEncrypted when oldMode === newMode"
+          }
+        ]
+      }
+    }
+  ]
+}

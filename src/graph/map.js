@@ -318,64 +318,60 @@ function droppedNote(dropped) {
         return null;
     return `… +${plural(dropped, "more directory", "more directories")} not shown (raise max-dirs to see more)`;
 }
+function renderRepoMapDirs(dirs, dropped, maxDirsPerGroup, lines) {
+    const shown = dirs.slice(0, maxDirsPerGroup);
+    for (const d of shown)
+        lines.push(formatDirLine(d));
+    const note = droppedNote(dropped + (dirs.length - shown.length));
+    if (note)
+        lines.push(note);
+    lines.push("");
+}
+
+function renderRepoMapBody(map, header, maxDirsPerGroup) {
+    const lines = [header, ""];
+    if (map.scopes) {
+        for (const sg of map.scopes) {
+            lines.push(`## ${sg.scope}`);
+            renderRepoMapDirs(sg.dirs, sg.dropped, maxDirsPerGroup, lines);
+        }
+    }
+    else {
+        renderRepoMapDirs(map.dirs, map.dropped, maxDirsPerGroup, lines);
+    }
+    lines.push(`hotspots: ${map.hotspots.map(formatHotspot).join("  ")}`);
+    if (Array.isArray(map.churnHotspots) && map.churnHotspots.length > 0)
+        lines.push(`churn hotspots: ${map.churnHotspots.map(formatChurnHotspot).join("  ")}`);
+    if (Array.isArray(map.coupling) && map.coupling.length > 0)
+        lines.push(`coupling: ${map.coupling.map((c) => `${c.a} ↔ ${c.b} (${c.weight})`).join("  ")}`);
+    return lines.join("\n") + "\n";
+}
+
+function truncateRepoMapByBytes(out, maxBytes) {
+    const lines = out.trimEnd().split("\n");
+    const kept = [];
+    let bytes = 0;
+    for (const ln of lines) {
+        const lb = Buffer.byteLength(ln, "utf8") + 1;
+        if (kept.length > 0 && bytes + lb > maxBytes)
+            break;
+        kept.push(ln);
+        bytes += lb;
+    }
+    const omitted = lines.length - kept.length;
+    if (omitted > 0)
+        kept.push(`… (+${omitted} more lines omitted — narrow with --in)`);
+    return `${kept.join("\n")}\n`;
+}
+
 export function formatRepoMap(map) {
     const { totals } = map;
     const header = `repo map — ${totals.files} files · ${totals.symbols} symbols · ${totals.edges} edges · ${totals.languages.join(", ")}`;
-    const render = (maxDirsPerGroup = Infinity) => {
-        const lines = [header, ""];
-        if (map.scopes) {
-            for (const sg of map.scopes) {
-                lines.push(`## ${sg.scope}`);
-                const shown = sg.dirs.slice(0, maxDirsPerGroup);
-                for (const d of shown)
-                    lines.push(formatDirLine(d));
-                const extraDropped = sg.dropped + (sg.dirs.length - shown.length);
-                const note = droppedNote(extraDropped);
-                if (note)
-                    lines.push(note);
-                lines.push("");
-            }
-        }
-        else {
-            const shown = map.dirs.slice(0, maxDirsPerGroup);
-            for (const d of shown)
-                lines.push(formatDirLine(d));
-            const extraDropped = map.dropped + (map.dirs.length - shown.length);
-            const note = droppedNote(extraDropped);
-            if (note)
-                lines.push(note);
-            lines.push("");
-        }
-        lines.push(`hotspots: ${map.hotspots.map(formatHotspot).join("  ")}`);
-        if (Array.isArray(map.churnHotspots) && map.churnHotspots.length > 0) {
-            lines.push(`churn hotspots: ${map.churnHotspots.map(formatChurnHotspot).join("  ")}`);
-        }
-        if (Array.isArray(map.coupling) && map.coupling.length > 0) {
-            lines.push(`coupling: ${map.coupling.map((c) => `${c.a} ↔ ${c.b} (${c.weight})`).join("  ")}`);
-        }
-        return lines.join("\n") + "\n";
-    };
-    let out = render(Infinity);
+    let out = renderRepoMapBody(map, header, Infinity);
     for (const cap of [12, 8, 5, 3, 2, 1]) {
         if (Buffer.byteLength(out, "utf8") <= 8800)
             break;
-        out = render(cap);
+        out = renderRepoMapBody(map, header, cap);
     }
-    if (Buffer.byteLength(out, "utf8") > 8800) {
-        const lines = out.trimEnd().split("\n");
-        const kept = [];
-        let bytes = 0;
-        for (const ln of lines) {
-            const lb = Buffer.byteLength(ln, "utf8") + 1;
-            if (kept.length > 0 && bytes + lb > 8680)
-                break;
-            kept.push(ln);
-            bytes += lb;
-        }
-        const omitted = lines.length - kept.length;
-        if (omitted > 0)
-            kept.push(`… (+${omitted} more lines omitted — narrow with --in)`);
-        out = `${kept.join("\n")}\n`;
-    }
-    return out;
+    return Buffer.byteLength(out, "utf8") > 8800 ? truncateRepoMapByBytes(out, 8680) : out;
 }

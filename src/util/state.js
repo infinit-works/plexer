@@ -2,13 +2,15 @@
  * The `plexer/.cache/` sidecar state: statusline stats snapshot, per-session state,
  * persisted repository walk settings (`config.json`), and the build lock that serializes rebuilds.
  */
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync, mkdirSync, renameSync, rmSync, statSync, readdirSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, dirname, isAbsolute, relative, resolve } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { discoverManifestMounts } from "../graph/manifest-mounts.js";
 import { readGraphFromSqlite, sqliteHasGraph } from "../storage/sqlite-store.js";
-import { normalizeWalkIncludes } from "./fs.js";
+import { appendGitignoreEntry, normalizeWalkIncludes, readJson, resolveGitExcludePath } from "./fs.js";
 import { contextDirFor } from "./paths.js";
+
+export { appendGitignoreEntry, readJson, resolveGitExcludePath };
 
 const LOCK_STALE_MS = 300000;
 const SESSION_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -37,17 +39,6 @@ export function cacheDir(projectDir, override) {
 
 function statsPath(d) {
     return join(cacheDir(d), "stats.json");
-}
-
-export function readJson(p) {
-    let parsed = null;
-    try {
-        parsed = JSON.parse(readFileSync(p, "utf8"));
-    }
-    catch {
-        /* absent or invalid JSON */
-    }
-    return parsed;
 }
 
 /**
@@ -171,100 +162,6 @@ export function projectDir(input) {
     return process.env.CLAUDE_PROJECT_DIR || input?.cwd || process.cwd();
 }
 
-/**
- * Resolve `<gitCommonDir>/info/exclude` for a Git checkout (standard `.git` dir,
- * linked worktree with `commondir`, or submodule `.git` file). Returns `null`
- * when `root` is not a Git repository root.
- */
-export function resolveGitExcludePath(root) {
-    try {
-        const dot = join(root, ".git");
-        if (!existsSync(dot) || lstatSync(dot).isSymbolicLink())
-            return null;
-        const st = statSync(dot);
-        if (st.isDirectory())
-            return join(dot, "info", "exclude");
-        if (!st.isFile())
-            return null;
-        const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith("gitdir:"));
-        if (line === undefined)
-            return null;
-        const target = line.slice("gitdir:".length).trim();
-        if (!target)
-            return null;
-        const gitdir = isAbsolute(target) ? target : resolve(root, target);
-        const realRoot = realpathSync(resolve(root));
-        const commondirFile = join(gitdir, "commondir");
-        if (existsSync(commondirFile)) {
-            const rel = readFileSync(commondirFile, "utf8").trim();
-            if (rel) {
-                const common = isAbsolute(rel) ? rel : resolve(gitdir, rel);
-                if (
-                    basename(common) === ".git" &&
-                    existsSync(common) &&
-                    statSync(common).isDirectory() &&
-                    basename(dirname(gitdir)) === "worktrees" &&
-                    realpathSync(join(common, "worktrees", basename(gitdir))) === realpathSync(gitdir)
-                ) {
-                    return join(common, "info", "exclude");
-                }
-            }
-        }
-        if (existsSync(gitdir) && statSync(gitdir).isDirectory()) {
-            const realGitdir = realpathSync(gitdir);
-            const relToRoot = relative(realRoot, realGitdir);
-            if (relToRoot && !relToRoot.startsWith("..") && !isAbsolute(relToRoot)) {
-                return join(gitdir, "info", "exclude");
-            }
-        }
-        return null;
-    }
-    catch (err) {
-        if (err && typeof err === "object" && "code" in err && typeof err.code === "string") {
-            return null;
-        }
-        throw err;
-    }
-}
-
-function hasIgnoreLine(content, bareDir, entry) {
-    return content.split(/\r?\n/).some((line) => {
-        const value = line.trim();
-        return value === entry || value === `${bareDir}/` || value === bareDir;
-    });
-}
-
-/**
- * Append an anchored `/<bareDir>/` entry to `<root>`'s `.git/info/exclude` if not
- * already ignored in `.gitignore` or `.git/info/exclude`. Never creates or dirties
- * a tracked `.gitignore`, and skips non-git directories entirely.
- */
-export function appendGitignoreEntry(root, bareDir, note) {
-    const entry = `/${bareDir}/`;
-    try {
-        const gitignore = readFileSync(join(root, ".gitignore"), "utf8");
-        if (hasIgnoreLine(gitignore, bareDir, entry))
-            return;
-    }
-    catch { /* no .gitignore */ }
-    const excludePath = resolveGitExcludePath(root);
-    if (!excludePath)
-        return;
-    let current = "";
-    try {
-        current = readFileSync(excludePath, "utf8");
-    }
-    catch { /* no info/exclude yet */ }
-    if (hasIgnoreLine(current, bareDir, entry))
-        return;
-    const gap = current === "" ? "" : current.endsWith("\n") ? "\n" : "\n\n";
-    try {
-        mkdirSync(dirname(excludePath), { recursive: true });
-        writeFileSync(excludePath, `${current}${gap}# ${note}\n${entry}\n`);
-    }
-    catch { /* best-effort */ }
-}
-
 export function buildConfigPath(d, override) {
     return join(cacheDir(d, override), "config.json");
 }
@@ -361,6 +258,27 @@ function pidAlive(pid) {
     }
 }
 
+function tryClearStaleLockFile(p) {
+    let st;
+    try {
+        st = statSync(p);
+    } catch (statErr) {
+        if (statErr?.code === "ENOENT") return true;
+        throw statErr;
+    }
+    const holder = readJson(p);
+    const stale = holder && typeof holder.pid === "number" ? !pidAlive(holder.pid) : Date.now() - st.mtimeMs >= LOCK_STALE_MS;
+    if (!stale) return false;
+    try {
+        const st2 = statSync(p);
+        if (st2.dev !== st.dev || st2.ino !== st.ino) return true;
+        unlinkSync(p);
+        return true;
+    } catch (unlinkErr) {
+        return unlinkErr?.code === "ENOENT";
+    }
+}
+
 export function acquireLockIn(cache) {
     const p = join(cache, LOCK_FILE);
     mkdirSync(cache, { recursive: true });
@@ -369,42 +287,9 @@ export function acquireLockIn(cache) {
         try {
             writeFileSync(p, payload, { flag: "wx" });
             return true;
-        }
-        catch (e) {
-            if (e?.code !== "EEXIST")
-                throw e;
-            let st;
-            try {
-                st = statSync(p);
-            }
-            catch (statErr) {
-                if (statErr?.code === "ENOENT")
-                    continue;
-                throw statErr;
-            }
-            const age = Date.now() - st.mtimeMs;
-            const holder = readJson(p);
-            let stale = false;
-            if (holder && typeof holder.pid === "number") {
-                stale = !pidAlive(holder.pid);
-            }
-            else {
-                stale = age >= LOCK_STALE_MS;
-            }
-            if (!stale)
-                return false;
-            try {
-                const st2 = statSync(p);
-                if (st2.dev !== st.dev || st2.ino !== st.ino) {
-                    continue;
-                }
-                unlinkSync(p);
-            }
-            catch (unlinkErr) {
-                if (unlinkErr?.code === "ENOENT")
-                    continue;
-                return false;
-            }
+        } catch (e) {
+            if (e?.code !== "EEXIST") throw e;
+            if (!tryClearStaleLockFile(p)) return false;
         }
     }
     return false;

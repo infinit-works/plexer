@@ -9,16 +9,20 @@ const STOP = new Set([
     "from", "via", "into", "between", "based", "by", "as", "at", "be",
 ]);
 
+function normalizeIdentifierBoundaries(text) {
+    return text
+        .replace(/([A-Z]+)([A-Z](?:[a-rt-z]|s[a-z]))/g, "$1 $2")
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .toLowerCase();
+}
+
 /**
- * Split prose + identifiers into lowercased subword tokens (ACRONYMWord, camelCase, snake, kebab).
+ * Split prose + identifiers into lowercased subword tokens (ACRONYMWord, acronymPlurals, camelCase, snake, kebab).
  */
 export function tokenize(text) {
     if (!text || typeof text !== "string")
         return [];
-    return text
-        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-        .toLowerCase()
+    return normalizeIdentifierBoundaries(text)
         .split(/[^a-z0-9]+/)
         .filter((t) => t.length > 1 && !STOP.has(t));
 }
@@ -30,21 +34,22 @@ export function tokenize(text) {
 export function tokenizeExact(text) {
     if (!text || typeof text !== "string")
         return [];
-    return text
-        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-        .toLowerCase()
+    return normalizeIdentifierBoundaries(text)
         .split(/[^a-z0-9]+/)
         .filter((t) => t.length >= 2);
 }
 
-function hasLowerAscii(tok) {
-    for (let i = 0; i < tok.length; i++) {
-        const c = tok.charCodeAt(i);
-        if (c >= 97 && c <= 122)
+function hasAsciiCodeInRange(text, minCode, maxCode) {
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        if (c >= minCode && c <= maxCode)
             return true;
     }
     return false;
+}
+
+function hasLowerAscii(tok) {
+    return hasAsciiCodeInRange(tok, 97, 122);
 }
 
 /**
@@ -55,7 +60,7 @@ export function tokenizeRegularAndExact(text, regularMap = null, exactMap = null
     if (!text || typeof text !== "string")
         return;
     const norm = hasUpperAsciiOrUnderscore(text)
-        ? text.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase()
+        ? normalizeIdentifierBoundaries(text)
         : text.toLowerCase();
     const parts = norm.split(/[^a-z0-9]+/);
     for (let i = 0; i < parts.length; i++) {
@@ -85,12 +90,7 @@ const STRUCTURED_PATTERNS = [
 ];
 
 function hasUpperAsciiOrUnderscore(text) {
-    for (let i = 0; i < text.length; i++) {
-        const c = text.charCodeAt(i);
-        if (c >= 65 && c <= 90)
-            return true;
-    }
-    return false;
+    return hasAsciiCodeInRange(text, 65, 90);
 }
 
 function structuredPatternEligible(text, pIdx) {
@@ -153,32 +153,28 @@ function isInsideLineComment(text, matchOffset) {
     return /(?:^|\s)(?:\/\/|--(?:\s|$))/.test(prefix);
 }
 
+function collectPatternStructuredLiterals(text, pIdx, record) {
+    const re = STRUCTURED_PATTERNS[pIdx];
+    re.lastIndex = 0;
+    for (const m of text.matchAll(re)) {
+        const raw = m[1];
+        if (!raw || raw.startsWith("//") || /^https?:$/.test(raw)) continue;
+        if (pIdx === 2 && PRIMITIVE_TYPE_ANN_RE.test(raw)) continue;
+        const matchOffset = (m.index ?? 0) + m[0].indexOf(raw);
+        if ((pIdx === 0 || pIdx === 3) && isInsideLineComment(text, matchOffset)) continue;
+        if (pIdx === 3) {
+            if (raw.includes("/*") || raw.includes("*/")) continue;
+            if (!isWrappedInQuotes(text, matchOffset, raw.length) && REGEX_LITERAL_RE.test(raw)) continue;
+        }
+        record(matchOffset, raw);
+        const fmt = raw.match(/^\{[^}\s]+(![rsa])\}$/);
+        if (fmt) record(matchOffset + 1, `{${fmt[1]}}`);
+    }
+}
+
 function recordStructuredLiterals(text, record) {
     for (let pIdx = 0; pIdx < STRUCTURED_PATTERNS.length; pIdx++) {
-        if (!structuredPatternEligible(text, pIdx))
-            continue;
-        const re = STRUCTURED_PATTERNS[pIdx];
-        re.lastIndex = 0;
-        for (const m of text.matchAll(re)) {
-            const raw = m[1];
-            if (!raw || raw.startsWith("//") || /^https?:$/.test(raw))
-                continue;
-            if (pIdx === 2 && PRIMITIVE_TYPE_ANN_RE.test(raw))
-                continue;
-            const matchOffset = (m.index ?? 0) + m[0].indexOf(raw);
-            if ((pIdx === 0 || pIdx === 3) && isInsideLineComment(text, matchOffset))
-                continue;
-            if (pIdx === 3) {
-                if (raw.startsWith("/*") || raw.endsWith("*/") || raw.includes("/*") || raw.includes("*/"))
-                    continue;
-                if (!isWrappedInQuotes(text, matchOffset, raw.length) && REGEX_LITERAL_RE.test(raw))
-                    continue;
-            }
-            record(matchOffset, raw);
-            const fmt = raw.match(/^\{[^}\s]+(![rsa])\}$/);
-            if (fmt)
-                record(matchOffset + 1, `{${fmt[1]}}`);
-        }
+        if (structuredPatternEligible(text, pIdx)) collectPatternStructuredLiterals(text, pIdx, record);
     }
 }
 
@@ -233,42 +229,42 @@ export function stripPluralSuffix(w) {
     return w;
 }
 
-/** Fast, deterministic morphological stemmer for code identifiers and natural-language queries. */
-export function stemToken(raw) {
-    let w = raw;
-    if (w.length <= 3)
-        return w;
-    w = stripPluralSuffix(w);
+const STEM_MEMO_MAX = 16384;
+const STEM_MEMO = new Map();
+
+function stripStemInflection(rawWord) {
+    let w = stripPluralSuffix(rawWord);
     if (w.length > 5 && w.endsWith("ing") && !PROTECTED_ING.has(w) && /[aeiouy]/.test(w.slice(0, -3))) {
         w = w.slice(0, -3);
-        if (/([bcdgklmnprstvz])\1$/.test(w))
-            w = w.slice(0, -1);
+        if (/([bcdgklmnprstvz])\1$/.test(w)) w = w.slice(0, -1);
+        return w;
     }
-    else if (w.length > 5 && w.endsWith("tion")) {
-        w = w.slice(0, -3);
-    }
-    else if (w.length > 4 && w.endsWith("ed")) {
+    if (w.length > 5 && w.endsWith("tion")) return w.slice(0, -3);
+    if (w.length > 4 && w.endsWith("ed")) {
         w = w.slice(0, -2);
-        if (w.endsWith("i"))
-            w = `${w.slice(0, -1)}y`;
-        else if (/([bcdgklmnprstvz])\1$/.test(w))
-            w = w.slice(0, -1);
+        if (w.endsWith("i")) return `${w.slice(0, -1)}y`;
+        if (/([bcdgklmnprstvz])\1$/.test(w)) return w.slice(0, -1);
+        return w;
     }
-    else if (w.length > 5 && /(er|or)$/.test(w) && !PROTECTED_ER_OR.has(w)) {
+    if (w.length > 5 && /(er|or)$/.test(w) && !PROTECTED_ER_OR.has(w)) {
         w = w.slice(0, -2);
         // Porter double-consonant rule after -er/-or: exclude l, s, z so caller->call, processor->process, accessor->access.
-        if (/([bdgkmnprt])\1$/.test(w))
-            w = w.slice(0, -1);
+        if (/([bdgkmnprt])\1$/.test(w)) w = w.slice(0, -1);
     }
-    if (w.length > 4 && w.endsWith("e") && !w.endsWith("ee")) {
-        w = w.slice(0, -1);
-    }
-    if (w.length > 6 && w.endsWith("icat")) {
-        w = `${w.slice(0, -4)}y`;
-    }
-    else if (w.length > 5 && w.endsWith("at")) {
-        w = w.slice(0, -2);
-    }
+    return w;
+}
+
+/** Fast, deterministic morphological stemmer for code identifiers and natural-language queries. */
+export function stemToken(raw) {
+    if (!raw || raw.length <= 3) return raw;
+    const cached = STEM_MEMO.get(raw);
+    if (cached !== undefined) return cached;
+    let w = stripStemInflection(raw);
+    if (w.length > 4 && w.endsWith("e") && !w.endsWith("ee")) w = w.slice(0, -1);
+    if (w.length > 6 && w.endsWith("icat")) w = `${w.slice(0, -4)}y`;
+    else if (w.length > 5 && w.endsWith("at")) w = w.slice(0, -2);
+    if (STEM_MEMO.size >= STEM_MEMO_MAX) STEM_MEMO.clear();
+    STEM_MEMO.set(raw, w);
     return w;
 }
 

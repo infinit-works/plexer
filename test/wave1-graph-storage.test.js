@@ -20,11 +20,30 @@ import { loadGraphCached, invalidateGraphCaches, statOf } from "../src/context/g
 import {
     closeSqliteStores,
     DatabaseSync,
+    decodeSitesBlob,
+    dequantizeInt8ToFloat32,
+    deleteAskEmbeddingsByNodeIds,
+    encodeSitesBlob,
+    flushWiringJsonIfDirty,
+    getAllAskEmbeddings,
+    getAskEmbedding,
+    getAskEmbeddingsByNodeIds,
+    GRAPH_RELATIONS,
     openSqliteStore,
     prepareArrayStmt,
     prepareStmt,
+    quantizeFloat32ToInt8,
+    queryEdgesBySourcePathFromSqlite,
+    queryIncomingEdgesFromSqlite,
+    queryNodesByIdsFromSqlite,
+    queryNodesByPathFromSqlite,
+    queryOutgoingEdgesFromSqlite,
+    readGraphFromSqlite,
     SQLITE_SCHEMA_VERSION,
     sqliteStorePath,
+    upsertAskEmbedding,
+    upsertAskEmbeddingsBatch,
+    writeGraphToSqlite,
 } from "../src/storage/sqlite-store.js";
 import {
     acquireLockIn,
@@ -54,8 +73,8 @@ after(() => {
 });
 
 describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractors & Workspace Dispatch", () => {
-    it("bumps SQLITE_SCHEMA_VERSION=3, rebuilds v1 DBs cleanly, and enforces LRU caps on openStores (12) and store.stmts (64)", () => {
-        assert.equal(SQLITE_SCHEMA_VERSION, 3);
+    it("bumps SQLITE_SCHEMA_VERSION=4, auto-rebuilds v1/v2/v3 DBs cleanly, omits eager wiring.json, persists sites/confidence/embeddings, and enforces LRU caps", async () => {
+        assert.equal(SQLITE_SCHEMA_VERSION, 4);
         const dirs = [];
         const stores = [];
         for (let i = 0; i < 15; i++) {
@@ -72,21 +91,143 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
         assert.equal(stores[2].closed, true);
         assert.equal(stores[14].closed, false);
 
-        // Verify v1 schema gets dropped and recreated cleanly as v3 on open
-        const upgradeDir = makeTempDir("sqlite-v1-upgrade-");
-        mkdirSync(join(upgradeDir, ".cache"), { recursive: true });
-        const v1Path = sqliteStorePath(upgradeDir);
-        const rawDb = new DatabaseSync(v1Path);
-        rawDb.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta VALUES ('schema_version', '1'), ('stale_key', 'old');");
-        rawDb.close();
+        // Verify v1, v2, and v3 schemas get dropped and recreated cleanly as v4 on open
+        for (const legacyVer of ["1", "2", "3"]) {
+            const upgradeDir = makeTempDir(`sqlite-v${legacyVer}-upgrade-`);
+            mkdirSync(join(upgradeDir, ".cache"), { recursive: true });
+            const oldPath = sqliteStorePath(upgradeDir);
+            const rawDb = new DatabaseSync(oldPath);
+            rawDb.exec(
+                `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);` +
+                `CREATE TABLE graph_edges (source TEXT NOT NULL, target TEXT NOT NULL, relation TEXT NOT NULL, confidence TEXT, weight REAL, data_json TEXT, PRIMARY KEY (source, target, relation));` +
+                `INSERT INTO meta VALUES ('schema_version', '${legacyVer}'), ('stale_key', 'old');`,
+            );
+            rawDb.close();
 
-        const upgraded = openSqliteStore(upgradeDir, { create: true });
-        const verRow = prepareStmt(upgraded, "SELECT value FROM meta WHERE key = 'schema_version'").get();
-        const staleRow = prepareStmt(upgraded, "SELECT value FROM meta WHERE key = 'stale_key'").get();
-        assert.equal(verRow?.value, "3");
-        assert.equal(staleRow, undefined);
+            const upgraded = openSqliteStore(upgradeDir, { create: true });
+            const verRow = prepareStmt(upgraded, "SELECT value FROM meta WHERE key = 'schema_version'").get();
+            const staleRow = prepareStmt(upgraded, "SELECT value FROM meta WHERE key = 'stale_key'").get();
+            assert.equal(verRow?.value, "4", `schema v${legacyVer} must auto-upgrade to v4`);
+            assert.equal(staleRow, undefined, `stale metadata from v${legacyVer} must be wiped on rebuild`);
+
+            // Verify v4 columns and ask_embeddings table exist on rebuilt DB
+            const edgeCols = upgraded.db.prepare("PRAGMA table_info(graph_edges)").all().map((c) => c.name);
+            assert.ok(edgeCols.includes("sites_blob"), "v4 graph_edges must include sites_blob");
+            const embCols = upgraded.db.prepare("PRAGMA table_info(ask_embeddings)").all().map((c) => c.name);
+            assert.ok(embCols.includes("vector") && embCols.includes("scale") && embCols.includes("model") && embCols.includes("dim"));
+        }
+
+        // Verify full buildGraph auto-rebuilds a repo containing a legacy v3 index.sqlite without crashing
+        const staleV3Repo = makeTempDir("repo-v3-auto-rebuild-");
+        mkdirSync(join(staleV3Repo, "src"), { recursive: true });
+        writeFileSync(join(staleV3Repo, "src", "entry.ts"), "export function helper() { return 1; }\nexport function main() { return helper(); }\n");
+        initGitCommit(staleV3Repo);
+        mkdirSync(join(staleV3Repo, "plexer", ".cache"), { recursive: true });
+        const staleDb = new DatabaseSync(sqliteStorePath(join(staleV3Repo, "plexer")));
+        staleDb.exec(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);" +
+            "CREATE TABLE graph_nodes (id TEXT PRIMARY KEY, name TEXT, kind TEXT, path TEXT, span TEXT, sig TEXT, lang TEXT, exported INTEGER, origin TEXT, summary TEXT, data_json TEXT);" +
+            "CREATE TABLE graph_edges (source TEXT NOT NULL, target TEXT NOT NULL, relation TEXT NOT NULL, confidence TEXT, weight REAL, data_json TEXT, PRIMARY KEY (source, target, relation));" +
+            "INSERT INTO meta VALUES ('schema_version', '3'), ('config_hash', 'legacy');",
+        );
+        staleDb.close();
+
+        const rebuilt = await buildGraph(staleV3Repo);
+        assert.ok(rebuilt.nodes >= 3 && rebuilt.edges >= 1, "v3->v4 auto-rebuild must rebuild full graph cleanly");
+        assert.equal(existsSync(join(staleV3Repo, "plexer", ".graph", "wiring.json")), false, "default build must not emit .graph/wiring.json");
+        assert.equal(flushWiringJsonIfDirty(join(staleV3Repo, "plexer")), true, "flushWiringJsonIfDirty must materialize dirty wiring.json");
+        assert.equal(existsSync(join(staleV3Repo, "plexer", ".graph", "wiring.json")), true);
+        assert.equal(flushWiringJsonIfDirty(join(staleV3Repo, "plexer")), false, "flushWiringJsonIfDirty is a no-op once clean");
+
+        // Verify v4 richer edge fields (sites, confidence defaults, all 11 relations), targeted queries & ask_embeddings
+        const v4Dir = makeTempDir("sqlite-v4-features-");
+        const v4Store = openSqliteStore(v4Dir, { create: true });
+        const sampleGraph = {
+            meta: { version: 1, languages: ["typescript"] },
+            nodes: [
+                { id: "src/a.ts", name: "a.ts", kind: "file", path: "src/a.ts", span: "L1-L20", exported: true },
+                { id: "src/a.ts#Caller", name: "Caller", kind: "function", path: "src/a.ts", span: "L5-L18", exported: true },
+                { id: "src/b.ts", name: "b.ts", kind: "file", path: "src/b.ts", span: "L1-L10", exported: true },
+                { id: "src/b.ts#Callee", name: "Callee", kind: "function", path: "src/b.ts", span: "L2-L8", exported: true },
+            ],
+            edges: [
+                { source: "src/a.ts#Caller", target: "src/b.ts#Callee", relation: "calls", confidence: "extracted", sites: [6, 12, 17] },
+                { source: "src/a.ts", target: "src/b.ts", relation: "imports", sites: [1] },
+                { source: "src/a.ts#Caller", target: "src/b.ts#Callee", relation: "schema_link", confidence: "ambiguous" },
+            ],
+        };
+        assert.ok(GRAPH_RELATIONS.size >= 11 && GRAPH_RELATIONS.has("schema_link") && GRAPH_RELATIONS.has("decorates"));
+        assert.deepEqual(decodeSitesBlob(encodeSitesBlob([6, 12, 17])), [6, 12, 17]);
+        writeGraphToSqlite(v4Store, sampleGraph, { configHash: "testcfg" });
+        const loadedV4 = readGraphFromSqlite(v4Dir, { store: v4Store })?.graph;
+        const callEdge = loadedV4.edges.find((e) => e.relation === "calls");
+        assert.deepEqual(callEdge?.sites, [6, 12, 17], "sites must round-trip cleanly");
+        assert.equal(callEdge?.confidence, "extracted");
+        const impEdge = loadedV4.edges.find((e) => e.relation === "imports");
+        assert.equal(impEdge?.confidence, "extracted", "missing confidence must default to extracted");
+        assert.deepEqual(impEdge?.sites, [1]);
+
+        assert.equal(queryNodesByPathFromSqlite(v4Store, "src/a.ts").length, 2);
+        assert.equal(queryNodesByIdsFromSqlite(v4Store, ["src/b.ts#Callee"]).length, 1);
+        assert.equal(queryEdgesBySourcePathFromSqlite(v4Store, "src/a.ts").length, 3);
+        assert.equal(queryIncomingEdgesFromSqlite(v4Store, ["src/b.ts#Callee"], ["calls"]).length, 1);
+        assert.equal(queryOutgoingEdgesFromSqlite(v4Store, ["src/a.ts#Caller"], ["schema_link"]).length, 1);
+
+        const q1 = quantizeFloat32ToInt8([0.5, -1.0, 0.25, 0.0]);
+        const dq1 = dequantizeInt8ToFloat32(q1.vector, q1.scale);
+        assert.equal(dq1.length, 4);
+        assert.ok(Math.abs(dq1[1] - (-1.0)) < 0.02);
+        upsertAskEmbedding(v4Store, { nodeId: "src/b.ts#Callee", model: "local-minilm", floatVector: [0.5, -1.0, 0.25, 0.0], bodyHash: "bh1" });
+        upsertAskEmbeddingsBatch(v4Store, [{ nodeId: "src/a.ts#Caller", model: "local-minilm", floatVector: [0.1, 0.2, -0.3, 0.4], bodyHash: "bh2" }]);
+        const gotEmb = getAskEmbedding(v4Store, "src/b.ts#Callee");
+        assert.equal(gotEmb?.model, "local-minilm");
+        assert.equal(gotEmb?.dim, 4);
+        assert.equal(gotEmb?.vector?.length, 4);
+        const dqEmb = dequantizeInt8ToFloat32(gotEmb.vector, gotEmb.scale, gotEmb.dim);
+        assert.ok(Math.abs(dqEmb[0] - 0.5) < 0.02 && Math.abs(dqEmb[1] - (-1.0)) < 0.02 && Math.abs(dqEmb[2] - 0.25) < 0.02);
+        const batchMap = getAskEmbeddingsByNodeIds(v4Store, ["src/a.ts#Caller", "src/b.ts#Callee"]);
+        assert.equal(batchMap.size, 2);
+        assert.equal(batchMap.get("src/a.ts#Caller")?.dim, 4);
+        assert.equal(batchMap.get("src/a.ts#Caller")?.vector?.length, 4);
+        const dqBatch = dequantizeInt8ToFloat32(batchMap.get("src/a.ts#Caller").vector, batchMap.get("src/a.ts#Caller").scale, 4);
+        assert.ok(Math.abs(dqBatch[3] - 0.4) < 0.02);
+        assert.equal(getAllAskEmbeddings(v4Store, "local-minilm").length, 2);
+        deleteAskEmbeddingsByNodeIds(v4Store, ["src/a.ts#Caller"]);
+        assert.equal(getAllAskEmbeddings(v4Store).length, 1);
+
+        // Verify cross-process fingerprint.delta.jsonl invalidation & config/doc snapshot updates
+        const fpRepo = makeTempDir("fp-cross-proc-");
+        mkdirSync(join(fpRepo, "src"), { recursive: true });
+        writeFileSync(join(fpRepo, "src", "a.ts"), "export function alpha() { return 1; }\n");
+        writeFileSync(join(fpRepo, "README.md"), "# Doc v1\n");
+        initGitCommit(fpRepo);
+        await buildGraph(fpRepo, { graphOnly: true });
+        const fpBefore = readFingerprint(join(fpRepo, "plexer"));
+        assert.ok(fpBefore?.files["src/a.ts"]);
+        const hashV1 = fpBefore.files["src/a.ts"][2];
+
+        // Simulate Process A appending an incremental dirty-cone fingerprint delta in a separate OS process
+        writeFileSync(join(fpRepo, "src", "a.ts"), "export function alpha() { return 2; }\nexport function beta() { return 3; }\n");
+        const childBuild = `
+            import { ensureFreshGraph } from ${JSON.stringify(new URL("../src/graph/refresh.js", import.meta.url).href)};
+            await ensureFreshGraph(process.argv[1]);
+        `;
+        execFileSync(process.execPath, ["--input-type=module", "-e", childBuild, fpRepo]);
+
+        // Process B (with warm fingerprintCache) must immediately observe the delta written by Process A
+        const fpAfter = readFingerprint(join(fpRepo, "plexer"));
+        assert.notEqual(fpAfter?.files["src/a.ts"]?.[2], hashV1, "cross-process delta must invalidate warm fingerprintCache");
+        const probeAfterChild = probeDrift(fpRepo, join(fpRepo, "plexer"));
+        assert.equal(probeAfterChild.changed.length + probeAfterChild.added.length + probeAfterChild.removed.length, 0, "probeDrift in Process B must see clean working tree after Process A delta");
+
+        // Doc snapshot change must fall back from delta append to full fingerprint write cleanly
+        writeFileSync(join(fpRepo, "README.md"), "# Doc v2 updated\n");
+        await buildGraph(fpRepo, { graphOnly: true });
+        const probeAfterDoc = probeDrift(fpRepo, join(fpRepo, "plexer"));
+        assert.equal(probeAfterDoc.changed.length, 0, "doc update must persist updated docSnapshots in fingerprint");
 
         // Verify store.stmts LRU cap at 64
+        const upgraded = openSqliteStore(dirs[14], { create: true });
         for (let i = 0; i < 80; i++) {
             prepareStmt(upgraded, `SELECT ${i} AS n`);
             if (i < 10)
@@ -238,8 +379,8 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
                 writeFileSync(join(repo, rel), txt, "utf8");
             }
         }
-        await buildGraph(incRepo);
-        await buildGraph(coldRepo, { force: true, reuse: false });
+        await buildGraph(incRepo, { exportWiring: true });
+        await buildGraph(coldRepo, { force: true, reuse: false, exportWiring: true });
 
         const norm = (g) => ({
             nodes: g.nodes.map((n) => n.id).sort(),
@@ -255,11 +396,11 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
         writeFileSync(join(incRepo, "src", "addedLater.ts"), "export function addedLaterFn() { return 42; }\n");
         chmodSync(graphDir, 0o555);
         try {
-            await assert.rejects(() => buildGraph(incRepo));
+            await assert.rejects(() => buildGraph(incRepo, { exportWiring: true }));
         } finally {
             chmodSync(graphDir, 0o755);
         }
-        await buildGraph(incRepo);
+        await buildGraph(incRepo, { exportWiring: true });
         const recoveredG = JSON.parse(readFileSync(join(graphDir, "wiring.json"), "utf8"));
         assert.equal(recoveredG.nodes.some((n) => n.path === "src/addedLater.ts"), true, "post-crash rebuild must recover addedLater.ts into wiring.json");
 
@@ -485,7 +626,7 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
             "return Comp.render()",
         ].join("\n"));
         await buildGraph(luauRepo);
-        const luauG = JSON.parse(readFileSync(join(luauRepo, "plexer", ".graph", "wiring.json"), "utf8"));
+        const luauG = readGraphFromSqlite(join(luauRepo, "plexer"))?.graph;
         assert.equal(luauG.edges.some((e) => e.source === "client/main.luau" && e.target === "client/dead.luau"), false, "string/comment typeof(require) must be ignored");
         assert.equal(luauG.edges.some((e) => e.source === "client/main.luau" && e.target === "client/live.luau"), true, "typeof(require) after 'a--b' must be kept");
         assert.equal(luauG.edges.some((e) => e.source === "client/main.luau" && e.target === "client/ui/Comp.luau"), true, "nearest client/.luaurc @shared must resolve to client/ui/Comp.luau");
@@ -511,7 +652,7 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
         writeFileSync(join(isoRepo, "src", "calc.c"), "int calc_sum(int a, int b) { return a + b; }\n");
         writeFileSync(join(isoRepo, "src", "main.c"), '#include "calc.h"\nint main() { return calc_sum(1, 2); }\n');
         await buildGraph(isoRepo);
-        const isoG = JSON.parse(readFileSync(join(isoRepo, "plexer", ".graph", "wiring.json"), "utf8"));
+        const isoG = readGraphFromSqlite(join(isoRepo, "plexer"))?.graph;
         assert.equal(isoG.edges.some((e) => e.source.startsWith("src.py") && e.relation === "calls" && e.target.endsWith("#uniqueHelper")), false, "Python unresolved import must neither hit same-file nor cross into TS");
         assert.equal(isoG.edges.some((e) => e.source.startsWith("index.php") && e.relation === "calls" && e.target.endsWith("#uniqueHelper")), false, "PHP unresolved import must neither hit same-file nor cross into TS");
         assert.equal(isoG.edges.some((e) => e.source.startsWith("caller.ts") && e.target.includes("privateHelper")), false, "unexported TS standalone fn must not resolve repo-wide via member call");

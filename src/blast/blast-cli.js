@@ -16,15 +16,37 @@ import { changedFiles, git, refExists } from "./diff.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
 const DEFAULT_DEPTH = 2;
 const ALLOWED_FORMATS = ["text", "markdown", "mermaid", "json"];
+function collectBlastReexportImporters(graph, reexportTargets, deletedOrRenamed, addWarmLang) {
+    if (graph._inEdges && deletedOrRenamed.length === 0) {
+        const frontier = [...reexportTargets];
+        for (let fi = 0; fi < frontier.length; fi++) {
+            for (const e of graph._inEdges.get(frontier[fi]) ?? []) {
+                if (e.relation !== "imports" && e.relation !== "reexports") continue;
+                addWarmLang(e.source);
+                if (e.relation === "reexports" && !reexportTargets.has(e.source)) {
+                    reexportTargets.add(e.source);
+                    frontier.push(e.source);
+                }
+            }
+        }
+        return;
+    }
+    for (const e of graph.edges ?? []) {
+        if (e.relation !== "imports" && e.relation !== "reexports") continue;
+        if (!reexportTargets.has(e.target) && !deletedOrRenamed.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
+        addWarmLang(e.source);
+        if (e.relation === "reexports") reexportTargets.add(e.source);
+    }
+    for (const e of graph.edges ?? []) {
+        if ((e.relation === "imports" || e.relation === "reexports") && reexportTargets.has(e.target)) addWarmLang(e.source);
+    }
+}
+
 function collectWarmBlastLanguageSets(diff, graph) {
-    const depthWarm = new Set();
-    const genericWarm = new Set();
-    const containerWarm = new Set();
+    const depthWarm = new Set(), genericWarm = new Set(), containerWarm = new Set();
     const addWarmLang = (rel) => {
         if (!rel) return;
-        const c = containerLangOf(rel);
-        const d = languageLabelOf(rel);
-        const g = genericLangOf(rel);
+        const c = containerLangOf(rel), d = languageLabelOf(rel), g = genericLangOf(rel);
         if (c) containerWarm.add(c.name);
         else if (d) depthWarm.add(d);
         else if (g) genericWarm.add(g.name);
@@ -39,32 +61,7 @@ function collectWarmBlastLanguageSets(diff, graph) {
         if (f.oldPath) changedTargets.add(f.oldPath);
         if (f.status === "deleted" || f.status === "renamed") deletedOrRenamed.push(rel);
     }
-    const reexportTargets = new Set(changedTargets);
-    if (graph._inEdges && deletedOrRenamed.length === 0) {
-        const frontier = [...reexportTargets];
-        for (let fi = 0; fi < frontier.length; fi++) {
-            const target = frontier[fi];
-            for (const e of graph._inEdges.get(target) ?? []) {
-                if (e.relation !== "imports" && e.relation !== "reexports")
-                    continue;
-                addWarmLang(e.source);
-                if (e.relation === "reexports" && !reexportTargets.has(e.source)) {
-                    reexportTargets.add(e.source);
-                    frontier.push(e.source);
-                }
-            }
-        }
-        return { containerWarm, depthWarm, genericWarm };
-    }
-    for (const e of graph.edges ?? []) {
-        if (e.relation !== "imports" && e.relation !== "reexports") continue;
-        if (!reexportTargets.has(e.target) && !deletedOrRenamed.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
-        addWarmLang(e.source);
-        if (e.relation === "reexports") reexportTargets.add(e.source);
-    }
-    for (const e of graph.edges ?? []) {
-        if ((e.relation === "imports" || e.relation === "reexports") && reexportTargets.has(e.target)) addWarmLang(e.source);
-    }
+    collectBlastReexportImporters(graph, new Set(changedTargets), deletedOrRenamed, addWarmLang);
     return { containerWarm, depthWarm, genericWarm };
 }
 

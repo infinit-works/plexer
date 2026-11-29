@@ -14,16 +14,39 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync, existsSync, statSync, watch } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { deflateSync, gzipSync } from "node:zlib";
 import { loadGraphCached } from "../context/graph-store.js";
 import { sqliteHasGraph, sqliteWalRevision } from "../storage/sqlite-store.js";
 import { computeScoreSnapshot } from "../health/scoring.js";
 import { loadHealthConfig, loadHealthState, stateFilePath } from "../health/state.js";
 import { buildZoneMap } from "../health/health.js";
-import { generateHealthTreemapHtml } from "../health/viz.js";
+import { buildCompactTreemapData, generateHealthTreemapHtml } from "../health/viz.js";
 import { tryRealpath } from "../util/fs.js";
 import { relPosix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { fileReader, isSensitiveOrDotPath, MAX_SOURCE_READ_BYTES } from "../util/span.js";
+
+const HEALTH_SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
+const HEALTH_TIER_URGENCY = { T1: 4, T2: 3, T3: 2, T4: 1 };
+
+function recordHealthIssueForFile(byFile, iss) {
+    const entry = (byFile[iss.file] ??= {
+        count: 0, max_severity: "low", max_tier: iss.tier || "T4",
+        zone: iss.zone || "production", issues: [],
+    });
+    entry.count += 1;
+    if (!entry.zone && iss.zone) entry.zone = iss.zone;
+    if ((HEALTH_SEV_RANK[iss.severity] || 1) > (HEALTH_SEV_RANK[entry.max_severity] || 1))
+        entry.max_severity = iss.severity || "medium";
+    if ((HEALTH_TIER_URGENCY[iss.tier] || 0) > (HEALTH_TIER_URGENCY[entry.max_tier] || 0))
+        entry.max_tier = iss.tier || "T2";
+    if (entry.issues.length < 15) {
+        entry.issues.push({
+            id: iss.id, detector: iss.detector, tier: iss.tier, severity: iss.severity,
+            span: iss.span, zone: iss.zone || entry.zone || "production", summary: iss.summary,
+        });
+    }
+}
 
 export function buildVizHealthPayload(contextDir) {
     if (!contextDir || !existsSync(stateFilePath(contextDir))) return null;
@@ -31,51 +54,15 @@ export function buildVizHealthPayload(contextDir) {
     const scores = computeScoreSnapshot(state);
     const byFile = Object.create(null);
     let openCount = 0;
-    const sevRank = { critical: 4, high: 3, medium: 2, low: 1 };
-    const tierUrgency = { T1: 4, T2: 3, T3: 2, T4: 1 };
     for (const iss of Object.values(state.issues || {})) {
         if (!iss || typeof iss !== "object" || iss.status !== "open" || iss.suppressed || typeof iss.file !== "string" || !iss.file) continue;
         openCount += 1;
-        let entry = byFile[iss.file];
-        if (!entry) {
-            entry = {
-                count: 0,
-                max_severity: "low",
-                max_tier: iss.tier || "T4",
-                zone: iss.zone || "production",
-                issues: [],
-            };
-            byFile[iss.file] = entry;
-        }
-        entry.count += 1;
-        if (!entry.zone && iss.zone) entry.zone = iss.zone;
-        if ((sevRank[iss.severity] || 1) > (sevRank[entry.max_severity] || 1)) {
-            entry.max_severity = iss.severity || "medium";
-        }
-        if ((tierUrgency[iss.tier] || 0) > (tierUrgency[entry.max_tier] || 0)) {
-            entry.max_tier = iss.tier || "T2";
-        }
-        if (entry.issues.length < 15) {
-            entry.issues.push({
-                id: iss.id,
-                detector: iss.detector,
-                tier: iss.tier,
-                severity: iss.severity,
-                span: iss.span,
-                zone: iss.zone || entry.zone || "production",
-                summary: iss.summary,
-            });
-        }
+        recordHealthIssueForFile(byFile, iss);
     }
     return {
         scan_count: state.scan_count || 0,
         open_count: openCount,
-        scores: {
-            strict: scores.strict,
-            overall: scores.overall,
-            objective: scores.objective,
-            verified: scores.verified,
-        },
+        scores: { strict: scores.strict, overall: scores.overall, objective: scores.objective, verified: scores.verified },
         by_file: byFile,
     };
 }
@@ -103,6 +90,16 @@ const STATIC_FILES = {
     "/": { file: "index.html", type: "text/html; charset=utf-8" },
     "/index.html": { file: "index.html", type: "text/html; charset=utf-8" },
     "/app.js": { file: "app.js", type: "text/javascript; charset=utf-8" },
+    "/state.js": { file: "state.js", type: "text/javascript; charset=utf-8" },
+    "/transport.js": { file: "transport.js", type: "text/javascript; charset=utf-8" },
+    "/spatial.js": { file: "spatial.js", type: "text/javascript; charset=utf-8" },
+    "/layout-worker.js": { file: "layout-worker.js", type: "text/javascript; charset=utf-8" },
+    "/lod.js": { file: "lod.js", type: "text/javascript; charset=utf-8" },
+    "/renderer.js": { file: "renderer.js", type: "text/javascript; charset=utf-8" },
+    "/outline.js": { file: "outline.js", type: "text/javascript; charset=utf-8" },
+    "/inspector.js": { file: "inspector.js", type: "text/javascript; charset=utf-8" },
+    "/treemap.js": { file: "treemap.js", type: "text/javascript; charset=utf-8" },
+    "/sidecar.js": { file: "sidecar.js", type: "text/javascript; charset=utf-8" },
     "/style.css": { file: "style.css", type: "text/css; charset=utf-8" },
 };
 function sendJson(res, status, body) {
@@ -214,6 +211,108 @@ export function readJailedSourceExcerpt(repoRoot, realRepoRoot, contextDir, opts
 const MAX_VIZ_PAYLOAD_CACHE = 8;
 const codeGraphPayloadCache = new Map();
 const treemapPayloadCache = new Map();
+const treemapDataPayloadCache = new Map();
+
+function internStringTable(table, indexMap, val) {
+    const str = val == null ? "" : String(val);
+    let idx = indexMap.get(str);
+    if (idx === undefined) {
+        idx = table.length;
+        table.push(str);
+        indexMap.set(str, idx);
+    }
+    return idx;
+}
+
+const COMPACT_CORE_NODE_KEYS = new Set(["id", "path", "kind", "name", "span", "signature", "summary", "exported", "chars"]);
+
+function extractNodeExtraProps(nd) {
+    let nodeExtra = null;
+    for (const k in nd) {
+        if (COMPACT_CORE_NODE_KEYS.has(k) || nd[k] === undefined || !Object.hasOwn(nd, k)) continue;
+        (nodeExtra ??= {})[k] = nd[k];
+    }
+    return nodeExtra;
+}
+
+function encodeCompactNodesColumnar(rawNodes, paths, pathMap, kinds, kindMap) {
+    const n = rawNodes.length;
+    const nodeIdxById = new Map();
+    const id = new Array(n);
+    const pathIdx = new Array(n);
+    const kindIdx = new Array(n);
+    const name = new Array(n);
+    const span = new Array(n);
+    const sig = new Array(n);
+    const sum = new Array(n);
+    const exp = new Array(n);
+    const chars = new Array(n);
+    let hasSig = false, hasSum = false, hasChars = false, extra = null;
+    for (let i = 0; i < n; i++) {
+        const nd = rawNodes[i];
+        id[i] = nd.id ?? "";
+        nodeIdxById.set(id[i], i);
+        pathIdx[i] = nd.path ? internStringTable(paths, pathMap, nd.path) : -1;
+        kindIdx[i] = internStringTable(kinds, kindMap, nd.kind ?? "symbol");
+        name[i] = nd.name ?? "";
+        span[i] = nd.span ?? "";
+        sig[i] = nd.signature ?? "";
+        if (sig[i]) hasSig = true;
+        sum[i] = nd.summary ?? "";
+        if (sum[i]) hasSum = true;
+        exp[i] = nd.exported ? 1 : 0;
+        chars[i] = nd.chars ?? 0;
+        if (chars[i]) hasChars = true;
+        const nodeExtra = extractNodeExtraProps(nd);
+        if (nodeExtra) (extra ??= {})[i] = nodeExtra;
+    }
+    const nodesCol = { n, id, pathIdx, kindIdx, name, span, exp };
+    if (hasSig) nodesCol.sig = sig;
+    if (hasSum) nodesCol.sum = sum;
+    if (hasChars) nodesCol.chars = chars;
+    if (extra) nodesCol.extra = extra;
+    return { nodesCol, nodeIdxById };
+}
+
+function encodeCompactEdgesColumnar(rawEdges, nodeIdxById, rels, relMap, confs, confMap) {
+    const m = rawEdges.length;
+    const src = new Array(m), tgt = new Array(m), relIdx = new Array(m), confIdx = new Array(m), typeOnly = new Array(m);
+    let hasTypeOnly = false, extSrc = null, extTgt = null, sites = null;
+    for (let i = 0; i < m; i++) {
+        const e = rawEdges[i];
+        const sIdx = nodeIdxById.get(e.source);
+        src[i] = sIdx ?? -1;
+        if (sIdx === undefined) (extSrc ??= {})[i] = e.source;
+        const tIdx = nodeIdxById.get(e.target);
+        tgt[i] = tIdx ?? -1;
+        if (tIdx === undefined) (extTgt ??= {})[i] = e.target;
+        relIdx[i] = internStringTable(rels, relMap, e.relation ?? "calls");
+        confIdx[i] = internStringTable(confs, confMap, e.confidence ?? "extracted");
+        typeOnly[i] = e.typeOnly ? 1 : 0;
+        if (typeOnly[i]) hasTypeOnly = true;
+        if (Array.isArray(e.sites) && e.sites.length > 0) (sites ??= {})[i] = e.sites;
+    }
+    const edgesCol = { m, src, tgt, relIdx, confIdx };
+    if (extSrc) edgesCol.extSrc = extSrc;
+    if (extTgt) edgesCol.extTgt = extTgt;
+    if (hasTypeOnly) edgesCol.typeOnly = typeOnly;
+    if (sites) edgesCol.sites = sites;
+    return edgesCol;
+}
+
+/**
+ * Encode a GraphV1 payload into compact columnar `plexer-cg-v2` JSON structure
+ * deduplicating paths, kinds, relations, confidence tiers, and edge endpoints.
+ */
+export function encodeCompactCodeGraph(graph) {
+    const rawNodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+    const rawEdges = Array.isArray(graph?.edges) ? graph.edges : [];
+    const paths = [], pathMap = new Map(), kinds = [], kindMap = new Map();
+    const rels = [], relMap = new Map(), confs = [], confMap = new Map();
+    const { nodesCol, nodeIdxById } = encodeCompactNodesColumnar(rawNodes, paths, pathMap, kinds, kindMap);
+    const edgesCol = encodeCompactEdgesColumnar(rawEdges, nodeIdxById, rels, relMap, confs, confMap);
+    return { format: "plexer-cg-v2", meta: graph?.meta ?? {}, paths, kinds, rels, confs, nodes: nodesCol, edges: edgesCol };
+}
 
 function statStamp(filePath) {
     try {
@@ -247,7 +346,7 @@ function graphRevStamp(absDir) {
     return statStamp(join(absDir, ".graph", "wiring.json"));
 }
 
-/** Return cached serialized `/api/code-graph` JSON and ETag keyed by SQLite WAL or `wiring.json` stat. */
+/** Return cached compact columnar `/api/code-graph` JSON + gzip/deflate buffers and ETag. */
 export function getCachedCodeGraphPayload(contextDir) {
     if (!contextDir) return null;
     const absDir = resolve(contextDir);
@@ -259,7 +358,22 @@ export function getCachedCodeGraphPayload(contextDir) {
         return hit.value;
     }
     const parsed = loadGraphCached(absDir);
-    const value = parsed ? { rev, json: JSON.stringify(parsed), etag: makeVizEtag("cg", rev) } : null;
+    if (!parsed) {
+        lruSetViz(codeGraphPayloadCache, absDir, { rev, value: null });
+        return null;
+    }
+    const compact = encodeCompactCodeGraph(parsed);
+    const json = JSON.stringify(compact);
+    const gzip = gzipSync(json, { level: 6 });
+    const deflate = deflateSync(json, { level: 6 });
+    const value = {
+        rev,
+        format: "plexer-cg-v2",
+        json,
+        gzip,
+        deflate,
+        etag: makeVizEtag("cg2", rev),
+    };
     lruSetViz(codeGraphPayloadCache, absDir, { rev, value });
     return value;
 }
@@ -283,11 +397,48 @@ export function getCachedTreemapPayload(repoRoot, contextDir) {
     return value;
 }
 
+/** Return cached compact JSON `/api/treemap-data` payload and ETag keyed by graph + health stats. */
+export function getCachedTreemapDataPayload(repoRoot, contextDir) {
+    if (!repoRoot || !contextDir) return null;
+    const absRoot = resolve(repoRoot);
+    const absCtx = resolve(contextDir);
+    const key = `${absRoot}|${absCtx}`;
+    const rev = `${graphRevStamp(absCtx)}|${statStamp(join(absCtx, ".health", "state.json"))}|${statStamp(join(absCtx, ".health", "config.json"))}`;
+    const hit = treemapDataPayloadCache.get(key);
+    if (hit && hit.rev === rev) {
+        treemapDataPayloadCache.delete(key);
+        treemapDataPayloadCache.set(key, hit);
+        return hit.value;
+    }
+    const data = renderHealthTreemapData(absRoot, absCtx);
+    if (!data) {
+        lruSetViz(treemapDataPayloadCache, key, { rev, value: null });
+        return null;
+    }
+    const json = JSON.stringify(data);
+    const gzip = gzipSync(json, { level: 6 });
+    const deflate = deflateSync(json, { level: 6 });
+    const value = { rev, data, json, gzip, deflate, etag: makeVizEtag("tmd", rev) };
+    lruSetViz(treemapDataPayloadCache, key, { rev, value });
+    return value;
+}
+
 function etagMatches(req, etag) {
     const raw = String(req?.headers?.["if-none-match"] ?? "").trim();
     if (!raw) return false;
     if (raw === "*") return true;
     return raw.split(",").some((part) => part.trim().replace(/^W\//, "") === etag);
+}
+
+export function renderHealthTreemapData(repoRoot, contextDir) {
+    if (!repoRoot || !contextDir) return null;
+    const graph = loadGraphCached(contextDir);
+    if (!graph) return null;
+    const state = loadHealthState(contextDir);
+    const config = loadHealthConfig(contextDir);
+    const zoneMap = buildZoneMap(graph, config, repoRoot);
+    const readLines = fileReader(repoRoot);
+    return buildCompactTreemapData(contextDir, graph, state, zoneMap, readLines, { rootDir: repoRoot });
 }
 
 export function renderHealthTreemapHtml(repoRoot, contextDir) {
@@ -391,164 +542,233 @@ function serveVizStaticAsset(path, method, res, viewerDir) {
     return true;
 }
 
-function dispatchVizApiRoute(parsedUrl, method, req, res, opts, repoRoot, realRepoRoot, sseClients) {
-    const path = parsedUrl.pathname;
-    if (path === "/api/context-graph") {
-        sendJson(res, 200, { nodes: [], edges: [], meta: { repoName: opts.repoName } });
+function selectNegotiatedBody(req, cached) {
+    const ae = String(req?.headers?.["accept-encoding"] ?? "").toLowerCase();
+    if (cached.gzip && /\bgzip\b/.test(ae)) {
+        return { body: cached.gzip, encoding: "gzip" };
+    }
+    if (cached.deflate && /\bdeflate\b/.test(ae)) {
+        return { body: cached.deflate, encoding: "deflate" };
+    }
+    return { body: cached.json, encoding: null };
+}
+
+function sendCachedJsonResponse(req, method, res, cached) {
+    if (etagMatches(req, cached.etag)) {
+        res.writeHead(304, { etag: cached.etag, "cache-control": "no-cache", vary: "Accept-Encoding", ...SECURITY_HEADERS });
+        res.end();
         return;
     }
+    const { body, encoding } = selectNegotiatedBody(req, cached);
+    const headers = {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-cache",
+        vary: "Accept-Encoding",
+        etag: cached.etag,
+        ...SECURITY_HEADERS,
+    };
+    if (encoding) headers["content-encoding"] = encoding;
+    res.writeHead(200, headers);
+    res.end(method === "HEAD" ? undefined : body);
+}
+
+function serveTreemapHtmlApi(req, method, res, repoRoot, contextDir) {
+    const cached = getCachedTreemapPayload(repoRoot, contextDir);
+    if (!cached?.html) {
+        res.writeHead(404, { "content-type": "text/plain; charset=utf-8", ...TREEMAP_FRAME_HEADERS });
+        res.end(method === "HEAD" ? undefined : "treemap unavailable — build index first");
+        return;
+    }
+    if (etagMatches(req, cached.etag)) {
+        res.writeHead(304, { ...TREEMAP_FRAME_HEADERS, "cache-control": "no-cache", etag: cached.etag });
+        res.end();
+        return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", ...TREEMAP_FRAME_HEADERS, "cache-control": "no-cache", etag: cached.etag });
+    res.end(method === "HEAD" ? undefined : cached.html);
+}
+
+function serveTreemapDataApi(req, method, res, repoRoot, contextDir) {
+    const cached = getCachedTreemapDataPayload(repoRoot, contextDir);
+    if (!cached?.json) sendJson(res, 404, { error: "treemap unavailable — build index first" });
+    else sendCachedJsonResponse(req, method, res, cached);
+}
+
+function dispatchVizApiRoute(parsedUrl, method, req, res, opts, repoRoot, realRepoRoot, sseClients, onGraphServed) {
+    const path = parsedUrl.pathname;
+    if (path === "/api/context-graph") { sendJson(res, 200, { nodes: [], edges: [], meta: { repoName: opts.repoName } }); return; }
     if (path === "/api/code-graph") {
         const cached = getCachedCodeGraphPayload(opts.contextDir);
-        if (!cached) {
-            sendJson(res, 404, { error: "no wiring graph in this context dir — run `plexer build` first" });
-            return;
-        }
-        if (etagMatches(req, cached.etag)) {
-            res.writeHead(304, { etag: cached.etag, "cache-control": "no-cache", ...SECURITY_HEADERS });
-            res.end();
-            return;
-        }
-        res.writeHead(200, {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-cache",
-            etag: cached.etag,
-            ...SECURITY_HEADERS,
-        });
-        res.end(method === "HEAD" ? undefined : cached.json);
+        if (!cached) { sendJson(res, 404, { error: "no wiring graph in this context dir — run `plexer build` first" }); return; }
+        onGraphServed?.(cached.rev);
+        sendCachedJsonResponse(req, method, res, cached);
         return;
     }
-    if (path === "/api/source") {
-        handleSourceApiRequest(parsedUrl, res, repoRoot, realRepoRoot, opts.contextDir);
+    if (path === "/api/source") { handleSourceApiRequest(parsedUrl, res, repoRoot, realRepoRoot, opts.contextDir); return; }
+    if (path === "/api/health") { sendJson(res, 200, buildVizHealthPayload(opts.contextDir) ?? { open_count: 0, by_file: {}, scores: null }); return; }
+    if (path === "/api/treemap-data" || (path === "/api/treemap" && parsedUrl.searchParams.get("format") === "json")) {
+        serveTreemapDataApi(req, method, res, repoRoot, opts.contextDir);
         return;
     }
-    if (path === "/api/health") {
-        sendJson(res, 200, buildVizHealthPayload(opts.contextDir) ?? { open_count: 0, by_file: {}, scores: null });
-        return;
-    }
-    if (path === "/api/treemap") {
-        const cached = getCachedTreemapPayload(repoRoot, opts.contextDir);
-        if (!cached?.html) {
-            res.writeHead(404, { "content-type": "text/plain; charset=utf-8", ...TREEMAP_FRAME_HEADERS });
-            res.end(method === "HEAD" ? undefined : "treemap unavailable — build index first");
-            return;
-        }
-        if (etagMatches(req, cached.etag)) {
-            res.writeHead(304, { ...TREEMAP_FRAME_HEADERS, "cache-control": "no-cache", etag: cached.etag });
-            res.end();
-            return;
-        }
-        res.writeHead(200, {
-            "content-type": "text/html; charset=utf-8",
-            ...TREEMAP_FRAME_HEADERS,
-            "cache-control": "no-cache",
-            etag: cached.etag,
-        });
-        res.end(method === "HEAD" ? undefined : cached.html);
-        return;
-    }
-    if (path === "/events") {
-        handleVizEventsRequest(req, res, method, sseClients);
-        return;
-    }
+    if (path === "/api/treemap") { serveTreemapHtmlApi(req, method, res, repoRoot, opts.contextDir); return; }
+    if (path === "/events") { handleVizEventsRequest(req, res, method, sseClients); return; }
     res.writeHead(404, { "content-type": "text/plain", ...SECURITY_HEADERS });
     res.end(method === "HEAD" ? undefined : "not found");
 }
 
-function handleVizHttpRequest(req, res, opts, repoRoot, realRepoRoot, sseClients, boundPort) {
+function handleVizHttpRequest(req, res, opts, repoRoot, realRepoRoot, sseClients, boundPort, onGraphServed) {
     const validated = acceptVizHttpRequest(req, res, boundPort);
     if (!validated) return;
     if (serveVizStaticAsset(validated.parsedUrl.pathname, validated.method, res, opts.viewerDir)) return;
-    dispatchVizApiRoute(validated.parsedUrl, validated.method, req, res, opts, repoRoot, realRepoRoot, sseClients);
+    dispatchVizApiRoute(validated.parsedUrl, validated.method, req, res, opts, repoRoot, realRepoRoot, sseClients, onGraphServed);
+}
+
+function snapshotGraphForDelta(graph, rev) {
+    if (!graph) return null;
+    const nodesById = new Map();
+    for (const n of graph.nodes ?? []) {
+        nodesById.set(n.id, [
+            n.id,
+            n.path ?? "",
+            n.kind ?? "",
+            n.name ?? "",
+            n.span ?? "",
+            n.signature ?? "",
+            n.summary ?? "",
+            n.exported ? 1 : 0,
+            n.chars ?? 0,
+            JSON.stringify(n),
+        ]);
+    }
+    const edgesByKey = new Map();
+    for (const e of graph.edges ?? []) {
+        const key = `${e.source}\0${e.relation ?? ""}\0${e.target}`;
+        edgesByKey.set(key, e);
+    }
+    return { rev, nodesById, edgesByKey };
+}
+
+function nodeSnapshotChanged(prev, n) {
+    return prev[1] !== (n.path ?? "") || prev[2] !== (n.kind ?? "") || prev[3] !== (n.name ?? "") ||
+        prev[4] !== (n.span ?? "") || prev[5] !== (n.signature ?? "") || prev[6] !== (n.summary ?? "") ||
+        prev[7] !== (n.exported ? 1 : 0) || prev[8] !== (n.chars ?? 0);
+}
+
+function diffGraphNodesForDelta(prevNodesById, nextNodes) {
+    const addedNodes = [], updatedNodes = [], removedNodeIds = [], nextIds = new Set();
+    for (const n of nextNodes ?? []) {
+        nextIds.add(n.id);
+        const prev = prevNodesById.get(n.id);
+        if (!prev) addedNodes.push(n);
+        else if (nodeSnapshotChanged(prev, n)) updatedNodes.push(n);
+    }
+    for (const id of prevNodesById.keys()) {
+        if (!nextIds.has(id)) removedNodeIds.push(id);
+    }
+    return { addedNodes, updatedNodes, removedNodeIds };
+}
+
+function diffGraphEdgesForDelta(prevEdgesByKey, nextEdges) {
+    const addedEdges = [], removedEdges = [], nextEdgeKeys = new Set();
+    for (const e of nextEdges ?? []) {
+        const key = `${e.source}\0${e.relation ?? ""}\0${e.target}`;
+        nextEdgeKeys.add(key);
+        if (!prevEdgesByKey.has(key)) addedEdges.push(e);
+    }
+    for (const [key, e] of prevEdgesByKey) {
+        if (!nextEdgeKeys.has(key)) removedEdges.push({ source: e.source, target: e.target, relation: e.relation });
+    }
+    return { addedEdges, removedEdges };
+}
+
+function computeGraphDelta(prevSnap, nextGraph, nextRev) {
+    if (!prevSnap || !nextGraph) return null;
+    const { addedNodes, updatedNodes, removedNodeIds } = diffGraphNodesForDelta(prevSnap.nodesById, nextGraph.nodes);
+    const { addedEdges, removedEdges } = diffGraphEdgesForDelta(prevSnap.edgesByKey, nextGraph.edges);
+    if (addedNodes.length + updatedNodes.length + removedNodeIds.length > 250 || addedEdges.length + removedEdges.length > 1000)
+        return null;
+    return { rev: nextRev, addedNodes, updatedNodes, removedNodeIds, addedEdges, removedEdges };
+}
+
+async function bindVizPortWithFallback(server, requestedPort) {
+    const basePort = Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort <= 65535 ? requestedPort : 4400;
+    for (let i = 0; i < PORT_ATTEMPTS && basePort + i <= 65535; i++) {
+        const candidate = basePort + i;
+        if (await listen(server, candidate)) return candidate;
+    }
+    const maxTried = Math.min(65535, basePort + PORT_ATTEMPTS - 1);
+    throw new Error(`no free port in ${basePort}–${maxTried}`);
+}
+
+function broadcastVizSseFrame(sseClients, frame) {
+    for (const client of sseClients) {
+        if (client.destroyed || client.writableEnded) { sseClients.delete(client); continue; }
+        try { client.write(frame); } catch { sseClients.delete(client); }
+    }
+}
+
+function watchDirSafe(watchers, dir, onEvent) {
+    if (watchers.has(dir) || !existsSync(dir)) return;
+    try {
+        const w = watch(dir, onEvent);
+        w.on("error", () => {});
+        watchers.set(dir, w);
+    } catch { /* ignore watch errors */ }
 }
 
 export async function startVizServer(opts) {
     const repoRoot = resolve(opts.root ?? dirname(opts.contextDir));
     const realRepoRoot = tryRealpath(repoRoot);
     const sseClients = new Set();
-    let port = 0;
+    let port = 0, lastDeltaSnap = null;
+    let lastHealthStamp = statStamp(join(opts.contextDir, ".health", "state.json"));
+    const refreshDeltaBaseline = (rev) => {
+        if (lastDeltaSnap?.rev === rev) return;
+        const g = loadGraphCached(opts.contextDir);
+        if (g) lastDeltaSnap = snapshotGraphForDelta(g, rev);
+    };
     const server = createServer((req, res) => {
-        try {
-            handleVizHttpRequest(req, res, opts, repoRoot, realRepoRoot, sseClients, port);
-        }
+        try { handleVizHttpRequest(req, res, opts, repoRoot, realRepoRoot, sseClients, port, refreshDeltaBaseline); }
         catch {
-            if (!res.headersSent) {
-                sendJson(res, 500, { error: "internal server error" });
-            }
-            else {
-                res.destroy();
-            }
+            if (!res.headersSent) sendJson(res, 500, { error: "internal server error" });
+            else res.destroy();
         }
     });
-    const basePort =
-        Number.isInteger(opts?.port) && opts.port > 0 && opts.port <= 65535 ? opts.port : 4400;
-    port = basePort;
-    let bound = false;
-    for (let i = 0; i < PORT_ATTEMPTS && !bound && basePort + i <= 65535; i++) {
-        port = basePort + i;
-        bound = await listen(server, port);
-    }
-    if (!bound) {
-        const maxTried = Math.min(65535, basePort + PORT_ATTEMPTS - 1);
-        throw new Error(`no free port in ${basePort}–${maxTried}`);
-    }
+    port = await bindVizPortWithFallback(server, opts?.port);
     const watchers = new Map();
     let debounce;
-    const notifyChange = () => {
-        clearTimeout(debounce);
-        debounce = setTimeout(() => {
-            for (const client of sseClients) {
-                if (client.destroyed || client.writableEnded) {
-                    sseClients.delete(client);
-                    continue;
-                }
-                try {
-                    client.write("data: change\n\n");
-                }
-                catch {
-                    sseClients.delete(client);
-                }
-            }
-        }, WATCH_DEBOUNCE_MS);
-        debounce.unref?.();
+    const emitDeltaOrChange = () => {
+        if (sseClients.size === 0) return;
+        const nextRev = graphRevStamp(resolve(opts.contextDir));
+        const nextHealthStamp = statStamp(join(opts.contextDir, ".health", "state.json"));
+        const healthChanged = nextHealthStamp !== lastHealthStamp;
+        lastHealthStamp = nextHealthStamp;
+        if (lastDeltaSnap && nextRev !== lastDeltaSnap.rev) {
+            const nextGraph = loadGraphCached(opts.contextDir);
+            const delta = computeGraphDelta(lastDeltaSnap, nextGraph, nextRev);
+            if (nextGraph) lastDeltaSnap = snapshotGraphForDelta(nextGraph, nextRev);
+            if (delta) { broadcastVizSseFrame(sseClients, `event: delta\ndata: ${JSON.stringify({ ...delta, healthChanged })}\n\n`); return; }
+        } else if (lastDeltaSnap && healthChanged) {
+            broadcastVizSseFrame(sseClients, `event: delta\ndata: ${JSON.stringify({ rev: nextRev, addedNodes: [], updatedNodes: [], removedNodeIds: [], addedEdges: [], removedEdges: [], healthChanged: true })}\n\n`);
+            return;
+        }
+        broadcastVizSseFrame(sseClients, "data: change\n\n");
     };
+    const notifyChange = () => { clearTimeout(debounce); debounce = setTimeout(emitDeltaOrChange, WATCH_DEBOUNCE_MS); debounce.unref?.(); };
     const ensureSubWatchers = () => {
-        for (const subDir of [join(opts.contextDir, ".graph"), join(opts.contextDir, ".health")]) {
-            if (!watchers.has(subDir) && existsSync(subDir)) {
-                try {
-                    const w = watch(subDir, notifyChange);
-                    w.on("error", () => {});
-                    watchers.set(subDir, w);
-                }
-                catch { /* ignore watch errors */ }
-            }
-        }
+        for (const subDir of [join(opts.contextDir, ".graph"), join(opts.contextDir, ".health")]) watchDirSafe(watchers, subDir, notifyChange);
     };
-    const rootWatchDir = existsSync(opts.contextDir) ? opts.contextDir : dirname(opts.contextDir);
-    if (existsSync(rootWatchDir)) {
-        try {
-            const w = watch(rootWatchDir, () => {
-                ensureSubWatchers();
-                notifyChange();
-            });
-            w.on("error", () => {});
-            watchers.set(rootWatchDir, w);
-        }
-        catch { /* ignore watch errors */ }
-    }
+    watchDirSafe(watchers, existsSync(opts.contextDir) ? opts.contextDir : dirname(opts.contextDir), () => { ensureSubWatchers(); notifyChange(); });
     ensureSubWatchers();
     let closePromise = null;
     return {
-        url: `http://127.0.0.1:${port}`,
-        port,
+        url: `http://127.0.0.1:${port}`, port,
         close() {
-            if (closePromise)
-                return closePromise;
+            if (closePromise) return closePromise;
             clearTimeout(debounce);
-            for (const w of watchers.values())
-                w.close();
+            for (const w of watchers.values()) w.close();
             watchers.clear();
-            for (const client of sseClients)
-                client.end();
+            for (const client of sseClients) client.end();
             sseClients.clear();
             server.closeAllConnections?.();
             closePromise = new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));

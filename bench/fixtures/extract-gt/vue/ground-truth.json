@@ -1,0 +1,34 @@
+{
+  "language": "vue",
+  "tier": "container",
+  "symbols": [
+    { "path": "src/composables/useCart.ts", "name": "CartClient", "kind": "class", "startLine": 1 },
+    { "path": "src/composables/useCart.ts", "name": "withCurrency", "kind": "method", "owner": "CartClient", "startLine": 2 },
+    { "path": "src/composables/useCart.ts", "name": "checkout", "kind": "method", "owner": "CartClient", "startLine": 3 },
+    { "path": "src/composables/useCart.ts", "name": "useCart", "kind": "function", "startLine": 5 },
+
+    { "path": "src/components/DecoyCard.vue", "name": "checkout", "kind": "function", "startLine": 2 },
+    { "path": "src/components/LineItem.vue", "name": "formatPrice", "kind": "function", "startLine": 2 },
+    { "path": "src/components/CartView.vue", "name": "handleSubmit", "kind": "function", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "calls", "source": { "path": "src/composables/useCart.ts", "name": "useCart" }, "target": { "path": "src/composables/useCart.ts", "name": "CartClient", "kind": "class" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "src/components/LineItem.vue" }, "target": { "path": "src/components/LineItem.vue", "name": "formatPrice" }, "callSiteLines": [6] },
+
+    { "relation": "imports", "source": { "path": "src/components/CartView.vue" }, "target": { "path": "src/components/LineItem.vue" } },
+    { "relation": "imports", "source": { "path": "src/components/CartView.vue" }, "target": { "path": "src/composables/useCart.ts" } },
+    { "relation": "references", "source": { "path": "src/components/CartView.vue" }, "target": { "path": "src/components/LineItem.vue" } },
+    { "relation": "calls", "source": { "path": "src/components/CartView.vue" }, "target": { "path": "src/components/CartView.vue", "name": "handleSubmit" }, "callSiteLines": [2] },
+    { "relation": "calls", "source": { "path": "src/components/CartView.vue", "name": "handleSubmit" }, "target": { "path": "src/composables/useCart.ts", "name": "useCart" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/components/CartView.vue", "name": "handleSubmit" }, "target": { "path": "src/composables/useCart.ts", "name": "withCurrency", "owner": "CartClient" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/components/CartView.vue", "name": "handleSubmit" }, "target": { "path": "src/composables/useCart.ts", "name": "checkout", "owner": "CartClient" }, "callSiteLines": [9] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/components/CartView.vue", "name": "handleSubmit" }, "target": { "path": "src/components/DecoyCard.vue", "name": "checkout" }, "reason": "untyped unknownDep.checkout must not link to DecoyCard" },
+    { "relation": "references", "source": { "path": "src/components/CartView.vue", "anySymbol": true }, "target": { "path": "src/components/DecoyCard.vue", "anySymbol": true }, "reason": "comment mention must not reference DecoyCard" },
+    { "relation": "imports", "source": { "path": "src/components/CartView.vue" }, "target": { "path": "src/components/DecoyCard.vue" }, "reason": "DecoyCard is never imported" },
+    { "relation": "calls", "source": { "path": "src/components/LineItem.vue", "anySymbol": true }, "target": { "path": "src/components/DecoyCard.vue", "anySymbol": true }, "reason": "LineItem must not link to DecoyCard" },
+    { "relation": "calls", "source": { "path": "src/composables/useCart.ts", "anySymbol": true }, "target": { "path": "src/components/DecoyCard.vue", "anySymbol": true }, "reason": "useCart must not link to DecoyCard" },
+    { "relation": "calls", "source": { "path": "src/components/CartView.vue" }, "target": { "path": "src/components/DecoyCard.vue", "anySymbol": true }, "reason": "CartView template must not link to DecoyCard" }
+  ]
+}

@@ -22,6 +22,11 @@
 
 (type_definition declarator: (type_identifier) @name) @definition.type
 
+(type_definition
+  declarator: (function_declarator
+    declarator: (parenthesized_declarator
+      (pointer_declarator declarator: (type_identifier) @name)))) @definition.type
+
 (enum_specifier name: (type_identifier) @name) @definition.enum
 
 (class_specifier name: (type_identifier) @name) @definition.class

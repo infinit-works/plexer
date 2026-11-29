@@ -156,6 +156,16 @@ export const RESULT_FILES = {
 };
 
 export const OPTIONAL_RESULT_FILES = {
+    "neon-xhigh": [
+        "results-neon-xhigh.json",
+        "results-swebench-neon-xhigh.json",
+        "results-large-neon-xhigh.json",
+    ],
+    "neon-high": [
+        "results-neon-high.json",
+        "results-swebench-neon-high.json",
+        "results-large-neon-high.json",
+    ],
     "neon-medium": [
         "results-neon-medium.json",
         "results-swebench-neon-medium.json",
@@ -188,8 +198,19 @@ export const OPTIONAL_RESULT_FILES = {
     ],
 };
 
+export const V2_RESULT_FILES = {
+    opus: ["results-v2-opus.json"],
+    sonnet: ["results-v2-sonnet.json"],
+    "neon-xhigh": ["results-v2-neon-xhigh.json"],
+    "neon-high": ["results-v2-neon-high.json"],
+    "neon-medium": ["results-v2-neon-medium.json"],
+    "hydrogen-medium": ["results-v2-hydrogen-medium.json"],
+    "orch-neon-high-hydrogen-high": ["results-v2-orch-neon-high-hydrogen-high.json"],
+};
+
 /** Ordinary least squares via normal equations (Gauss-Jordan). Returns coefficient array. */
 export function ols(X, y, ridge = 1e-9) {
+    if (!X?.length || !y?.length) return [];
     const n = X[0].length;
     const A = Array.from({ length: n }, () => Array(n + 1).fill(0));
     X.forEach((x, i) => {
@@ -218,7 +239,13 @@ export const dot = (c, x) => c.reduce((a, ci, i) => a + ci * x[i], 0);
 
 /** R² and leave-one-out mean absolute percentage error of a linear fit. */
 export function fitStats(X, y, ridge = 1e-9) {
+    if (!X?.length || !y?.length) {
+        return { c: [], r2: 0, looMape: 0 };
+    }
     const c = ols(X, y, ridge);
+    if (y.length === 1) {
+        return { c, r2: 1, looMape: 0 };
+    }
     const my = y.reduce((a, v) => a + v, 0) / y.length;
     const ssr = y.reduce((a, v, i) => a + (v - dot(c, X[i])) ** 2, 0);
     const sst = y.reduce((a, v) => a + (v - my) ** 2, 0);
@@ -227,7 +254,7 @@ export function fitStats(X, y, ridge = 1e-9) {
         const ci = ols(X.filter((_, k) => k !== i), y.filter((_, k) => k !== i), ridge);
         ape += Math.abs(dot(ci, X[i]) - y[i]) / Math.max(1, Math.abs(y[i]));
     }
-    return { c, r2: 1 - ssr / sst, looMape: ape / y.length };
+    return { c, r2: sst > 0 ? 1 - ssr / sst : ssr === 0 ? 1 : 0, looMape: ape / y.length };
 }
 
 const WARM_PREFIX_TOKENS = {
@@ -284,8 +311,19 @@ function extractUsdBreakdown(x, family, fallbackUnc, fallbackCacheRead) {
  * while optional families (`neon-medium`, `carbon-medium`, `hydrogen-medium`, `orch-neon-high-hydrogen-high`, `orch-neon-high-hydrogen-xhigh`, `orch-neon-xhigh-hydrogen-xhigh`) are loaded when present.
  */
 export function loadRows(benchDir = import.meta.dirname, options = {}) {
-    const { includeOptional = true, families = null } = options;
-    const fileMap = includeOptional ? { ...RESULT_FILES, ...OPTIONAL_RESULT_FILES } : RESULT_FILES;
+    const { includeOptional = true, includeV2 = true, families = null } = options;
+    const baseMap = includeOptional ? { ...RESULT_FILES, ...OPTIONAL_RESULT_FILES } : { ...RESULT_FILES };
+    const fileMap = {};
+    for (const [family, files] of Object.entries(baseMap)) {
+        fileMap[family] = includeV2 && V2_RESULT_FILES[family]
+            ? [...files, ...V2_RESULT_FILES[family]]
+            : [...files];
+    }
+    if (includeV2) {
+        for (const [family, files] of Object.entries(V2_RESULT_FILES)) {
+            if (!fileMap[family]) fileMap[family] = [...files];
+        }
+    }
     const selectedFamilies = families ? new Set(families) : null;
     const rows = [];
     for (const [family, files] of Object.entries(fileMap)) {
@@ -301,7 +339,7 @@ export function loadRows(benchDir = import.meta.dirname, options = {}) {
                     const x = t[arm];
                     if (!x) continue;
                     const unc =
-                        !isClaudeDefault && (x.uncachedInputTokens || 0) > 1000
+                        !isClaudeDefault && typeof x.uncachedInputTokens === "number" && x.uncachedInputTokens >= 0
                             ? x.uncachedInputTokens
                             : Math.max(0, x.finalContextTokens - warmPrefix + 2 * (x.turns + 1));
                     const cacheRead = Math.max(0, x.cumulativeInputTokens - unc);
@@ -311,7 +349,7 @@ export function loadRows(benchDir = import.meta.dirname, options = {}) {
                         : usdInfo.usd * 1e6;
                     rows.push({
                         family,
-                        suite: f.includes("swebench") ? "S" : f.includes("large") ? "L" : "T",
+                        suite: f.includes("results-v2-") ? "V2" : f.includes("swebench") ? "S" : f.includes("large") ? "L" : "T",
                         id: t.id,
                         arm,
                         turns: x.turns,

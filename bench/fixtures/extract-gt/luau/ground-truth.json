@@ -1,0 +1,40 @@
+{
+  "language": "luau",
+  "tier": "luau",
+  "symbols": [
+    { "path": "src/Barrel/Leaf.luau", "name": "Box", "kind": "type", "startLine": 2 },
+    { "path": "src/Barrel/Leaf.luau", "name": "unwrap", "kind": "function", "startLine": 3 },
+    { "path": "src/Barrel/Leaf.luau", "name": "formatTag", "kind": "function", "startLine": 6 },
+    { "path": "src/Barrel/init.luau", "name": "formatTag", "kind": "function", "startLine": 4 },
+
+    { "path": "src/Client.luau", "name": "new", "kind": "function", "startLine": 3 },
+    { "path": "src/Client.luau", "name": "withTag", "kind": "method", "startLine": 6 },
+    { "path": "src/Client.luau", "name": "send", "kind": "method", "startLine": 9 },
+
+    { "path": "src/Decoy.luau", "name": "send", "kind": "function", "startLine": 2 },
+
+    { "path": "src/App.luau", "name": "applyCb", "kind": "function", "startLine": 4 },
+    { "path": "src/App.luau", "name": "run", "kind": "function", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/Barrel/init.luau" }, "target": { "path": "src/Barrel/Leaf.luau" } },
+    { "relation": "calls", "source": { "path": "src/Barrel/init.luau", "name": "formatTag" }, "target": { "path": "src/Barrel/Leaf.luau", "name": "formatTag" } },
+    { "relation": "imports", "source": { "path": "src/App.luau" }, "target": { "path": "src/Barrel/init.luau" } },
+    { "relation": "imports", "source": { "path": "src/App.luau" }, "target": { "path": "src/Barrel/Leaf.luau" } },
+    { "relation": "imports", "source": { "path": "src/App.luau" }, "target": { "path": "src/Client.luau" } },
+
+    { "relation": "calls", "source": { "path": "src/App.luau", "name": "run" }, "target": { "path": "src/Client.luau", "name": "new" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/App.luau", "name": "run" }, "target": { "path": "src/Client.luau", "name": "withTag" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/App.luau", "name": "run" }, "target": { "path": "src/Client.luau", "name": "send" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/App.luau", "name": "run" }, "target": { "path": "src/App.luau", "name": "applyCb" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/App.luau", "name": "run" }, "target": { "path": "src/Barrel/Leaf.luau", "name": "unwrap" }, "callSiteLines": [12] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/App.luau", "name": "run" }, "target": { "path": "src/Decoy.luau", "name": "send" }, "reason": "untyped unknownObj:send must not link to Decoy.send" },
+    { "relation": "calls", "source": { "path": "src/App.luau", "name": "applyCb" }, "target": { "path": "src/Decoy.luau", "anySymbol": true }, "reason": "applyCb must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/Client.luau", "anySymbol": true }, "target": { "path": "src/Decoy.luau", "anySymbol": true }, "reason": "Client must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/Barrel/Leaf.luau", "anySymbol": true }, "target": { "path": "src/Decoy.luau", "anySymbol": true }, "reason": "Leaf must not link to decoy" },
+    { "relation": "references", "source": { "path": "src/App.luau", "anySymbol": true }, "target": { "path": "src/Decoy.luau", "anySymbol": true }, "reason": "comment mention must not reference decoy" },
+    { "relation": "imports", "source": { "path": "src/App.luau" }, "target": { "path": "src/Decoy.luau" }, "reason": "Decoy is never imported" }
+  ]
+}

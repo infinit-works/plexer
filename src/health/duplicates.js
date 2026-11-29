@@ -129,6 +129,34 @@ function extractDeclaredLocalsAndParams(headerLines, bodyLines) {
     return locals;
 }
 
+function mapDuplicateTokenSymbol(tok, isMemberProp, declaredLocals, state) {
+    if (STOP_KEYWORDS.has(tok) && !isMemberProp) {
+        state.exactTokens.push(tok);
+        state.structuralTokens.push(tok);
+        return;
+    }
+    if (!isMemberProp && declaredLocals.has(tok)) {
+        let mappedLocal = state.localIdMap.get(tok);
+        if (!mappedLocal) {
+            state.localSeq += 1;
+            mappedLocal = `$LOC${state.localSeq}`;
+            state.localIdMap.set(tok, mappedLocal);
+        }
+        state.exactTokens.push(mappedLocal);
+    } else {
+        // Preserve non-local callees, external globals, and member property names in exact clones.
+        state.exactTokens.push(tok);
+        state.externalVocab.add(tok);
+    }
+    let mappedStruct = state.structIdMap.get(tok);
+    if (!mappedStruct) {
+        state.structSeq += 1;
+        mappedStruct = `$ID${state.structSeq}`;
+        state.structIdMap.set(tok, mappedStruct);
+    }
+    state.structuralTokens.push(mappedStruct);
+}
+
 function buildExactAndStructuralTokens(lines, declaredLocals) {
     const rawText = lines.join("\n");
     const rawTokens =
@@ -136,13 +164,15 @@ function buildExactAndStructuralTokens(lines, declaredLocals) {
             /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|[A-Za-z_$][A-Za-z0-9_$]*|[{}()[\].,:;+\-/*%=<>!&|?~]+/g,
         ) || [];
 
-    const exactTokens = [];
-    const structuralTokens = [];
-    const externalVocab = new Set();
-    const localIdMap = new Map();
-    const structIdMap = new Map();
-    let localSeq = 0;
-    let structSeq = 0;
+    const state = {
+        exactTokens: [],
+        structuralTokens: [],
+        externalVocab: new Set(),
+        localIdMap: new Map(),
+        structIdMap: new Map(),
+        localSeq: 0,
+        structSeq: 0,
+    };
 
     for (let i = 0; i < rawTokens.length; i++) {
         const tok = rawTokens[i];
@@ -150,48 +180,20 @@ function buildExactAndStructuralTokens(lines, declaredLocals) {
         const isMemberProp = prevTok === "." || prevTok === ":" || prevTok === "::";
 
         if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
-            exactTokens.push(tok);
-            structuralTokens.push("$STR");
-            continue;
+            state.exactTokens.push(tok);
+            state.structuralTokens.push("$STR");
+        } else if (/^\d/.test(tok)) {
+            state.exactTokens.push(tok);
+            state.structuralTokens.push("$NUM");
+        } else if (/^[A-Za-z_$]/.test(tok)) {
+            mapDuplicateTokenSymbol(tok, isMemberProp, declaredLocals, state);
+        } else {
+            state.exactTokens.push(tok);
+            state.structuralTokens.push(tok);
         }
-        if (/^\d/.test(tok)) {
-            exactTokens.push(tok);
-            structuralTokens.push("$NUM");
-            continue;
-        }
-        if (/^[A-Za-z_$]/.test(tok)) {
-            if (STOP_KEYWORDS.has(tok) && !isMemberProp) {
-                exactTokens.push(tok);
-                structuralTokens.push(tok);
-                continue;
-            }
-            if (!isMemberProp && declaredLocals.has(tok)) {
-                let mappedLocal = localIdMap.get(tok);
-                if (!mappedLocal) {
-                    localSeq += 1;
-                    mappedLocal = `$LOC${localSeq}`;
-                    localIdMap.set(tok, mappedLocal);
-                }
-                exactTokens.push(mappedLocal);
-            } else {
-                // Preserve non-local callees, external globals, and member property names in exact clones.
-                exactTokens.push(tok);
-                externalVocab.add(tok);
-            }
-            let mappedStruct = structIdMap.get(tok);
-            if (!mappedStruct) {
-                structSeq += 1;
-                mappedStruct = `$ID${structSeq}`;
-                structIdMap.set(tok, mappedStruct);
-            }
-            structuralTokens.push(mappedStruct);
-            continue;
-        }
-        exactTokens.push(tok);
-        structuralTokens.push(tok);
     }
 
-    return { exactTokens, structuralTokens, externalVocab };
+    return { exactTokens: state.exactTokens, structuralTokens: state.structuralTokens, externalVocab: state.externalVocab };
 }
 
 function externalVocabOverlap(setA, setB) {
@@ -279,61 +281,53 @@ function sliceFunctionBodyAfterSignature(bodyLines) {
     return bodyLines.slice(1);
 }
 
+function buildDuplicateCandidate(node, readLines, zoneMap, ignoreRules, seenFileSpan) {
+    if (node.aliasOf || (node.kind !== "function" && node.kind !== "method")) return null;
+    if (!SCORED_ZONES.has(zoneMap.get(node.path) || "production") || ignoreRules.isIgnored(node.path, "duplicates")) {
+        return null;
+    }
+    const range = spanRange(node.span);
+    if (!range) return null;
+    const spanKey = `${node.path}::${range.start}-${range.end}`;
+    if (seenFileSpan.has(spanKey)) return null;
+    seenFileSpan.add(spanKey);
+
+    const loc = range.end - range.start + 1;
+    if (loc < MIN_DUP_LINES) return null;
+    const fileLines = readLines(node.path);
+    if (!fileLines || hasInlineSuppression(fileLines, range.start, "duplicates")) return null;
+
+    const bodyLines = fileLines.slice(range.start - 1, range.end);
+    const bodyAfterSig = sliceFunctionBodyAfterSignature(bodyLines);
+    const headerCount = Math.max(1, bodyLines.length - bodyAfterSig.length);
+    const innerLines = stripCommentsPreserveStrings(bodyAfterSig, node.path);
+    if (innerLines.length < MIN_DUP_LINES - 2) return null;
+
+    const declaredLocals = extractDeclaredLocalsAndParams(bodyLines.slice(0, headerCount), innerLines);
+    const { exactTokens, structuralTokens, externalVocab } = buildExactAndStructuralTokens(innerLines, declaredLocals);
+    if (structuralTokens.length < MIN_DUP_TOKENS) return null;
+
+    return {
+        node,
+        path: node.path,
+        name: node.name,
+        span: node.span,
+        start: range.start,
+        end: range.end,
+        loc,
+        exactHash: fnv1aHex16(exactTokens.join(" ")),
+        structHash: fnv1aHex16(structuralTokens.join(" ")).slice(0, 8),
+        shingles: buildShingles(structuralTokens, 4),
+        externalVocab,
+    };
+}
+
 function collectDuplicateCandidates(graph, readLines, zoneMap, ignoreRules) {
     const candidates = [];
     const seenFileSpan = new Set();
     for (const node of graph.nodes) {
-        if (node.aliasOf) continue;
-        if (node.kind !== "function" && node.kind !== "method") continue;
-        const zone = zoneMap.get(node.path) || "production";
-        if (!SCORED_ZONES.has(zone)) continue;
-        if (ignoreRules.isIgnored(node.path, "duplicates")) continue;
-
-        const range = spanRange(node.span);
-        if (!range) continue;
-        const spanKey = `${node.path}::${range.start}-${range.end}`;
-        if (seenFileSpan.has(spanKey)) continue;
-        seenFileSpan.add(spanKey);
-        const loc = range.end - range.start + 1;
-        if (loc < MIN_DUP_LINES) continue;
-
-        const fileLines = readLines(node.path);
-        if (!fileLines) continue;
-        if (hasInlineSuppression(fileLines, range.start, "duplicates")) continue;
-
-        const bodyLines = fileLines.slice(range.start - 1, range.end);
-        const bodyAfterSig = sliceFunctionBodyAfterSignature(bodyLines);
-        const headerCount = Math.max(1, bodyLines.length - bodyAfterSig.length);
-        const innerLines = stripCommentsPreserveStrings(bodyAfterSig, node.path);
-        if (innerLines.length < MIN_DUP_LINES - 2) continue;
-
-        const declaredLocals = extractDeclaredLocalsAndParams(
-            bodyLines.slice(0, headerCount),
-            innerLines,
-        );
-        const { exactTokens, structuralTokens, externalVocab } = buildExactAndStructuralTokens(
-            innerLines,
-            declaredLocals,
-        );
-        if (structuralTokens.length < MIN_DUP_TOKENS) continue;
-
-        const exactHash = fnv1aHex16(exactTokens.join(" "));
-        const structHash = fnv1aHex16(structuralTokens.join(" ")).slice(0, 8);
-        const shingles = buildShingles(structuralTokens, 4);
-
-        candidates.push({
-            node,
-            path: node.path,
-            name: node.name,
-            span: node.span,
-            start: range.start,
-            end: range.end,
-            loc,
-            exactHash,
-            structHash,
-            shingles,
-            externalVocab,
-        });
+        const cand = buildDuplicateCandidate(node, readLines, zoneMap, ignoreRules, seenFileSpan);
+        if (cand) candidates.push(cand);
     }
     return candidates;
 }
@@ -380,7 +374,7 @@ function findCloneDrift(members, gitHistory) {
     return best;
 }
 
-function unionNearDuplicatePairs(remaining, uf, maxSimByIdx, maxVocabOverlapByIdx) {
+function buildCandidateShingleIndex(remaining) {
     const shingleIndex = new Map();
     for (let i = 0; i < remaining.length; i++) {
         for (const sh of remaining[i].c.shingles) {
@@ -392,58 +386,64 @@ function unionNearDuplicatePairs(remaining, uf, maxSimByIdx, maxVocabOverlapById
             list.push(i);
         }
     }
+    return shingleIndex;
+}
 
+function collectMatchingPeerIndices(base, i, shingleIndex) {
+    const minShared = Math.max(1, Math.ceil(JACCARD_THRESHOLD * base.shingles.size));
+    const hitCounts = new Map();
+    for (const sh of base.shingles) {
+        for (const j of shingleIndex.get(sh) || []) {
+            if (j > i) hitCounts.set(j, (hitCounts.get(j) || 0) + 1);
+        }
+    }
+    const candJs = [];
+    for (const [j, hits] of hitCounts.entries()) {
+        if (hits >= minShared) candJs.push(j);
+    }
+    return candJs.sort((a, b) => a - b);
+}
+
+function tryMergeDuplicatePair(i, j, remaining, uf, repIdxByRoot, maxSimByIdx, maxVocabOverlapByIdx) {
+    const base = remaining[i].c;
+    const other = remaining[j].c;
+    if (other.path === base.path && other.name === base.name && other.start === base.start) return;
+    const sim = jaccard(base.shingles, other.shingles);
+    if (sim < JACCARD_THRESHOLD) return;
+    const vocabOverlap = externalVocabOverlap(base.externalVocab, other.externalVocab);
+    if (vocabOverlap < 0.5) return;
+
+    const rootA = uf.find(i);
+    const rootB = uf.find(j);
+    if (rootA !== rootB) {
+        const repA = remaining[repIdxByRoot.get(rootA) ?? rootA].c;
+        const repB = remaining[repIdxByRoot.get(rootB) ?? rootB].c;
+        const repSim = jaccard(repA.shingles, repB.shingles);
+        const repVocab = externalVocabOverlap(repA.externalVocab, repB.externalVocab);
+        const minRepLoc = Math.min(repA.loc, repB.loc);
+        const maxRepLoc = Math.max(repA.loc, repB.loc);
+        if (repSim < JACCARD_THRESHOLD || repVocab < 0.5 || maxRepLoc > Math.ceil(minRepLoc / 0.7)) return;
+        const chosenRep = repIdxByRoot.get(rootA) ?? rootA;
+        uf.union(i, j);
+        repIdxByRoot.set(uf.find(i), chosenRep);
+    }
+    maxSimByIdx.set(i, Math.max(maxSimByIdx.get(i) || 0, sim));
+    maxSimByIdx.set(j, Math.max(maxSimByIdx.get(j) || 0, sim));
+    maxVocabOverlapByIdx.set(i, Math.max(maxVocabOverlapByIdx.get(i) || 0, vocabOverlap));
+    maxVocabOverlapByIdx.set(j, Math.max(maxVocabOverlapByIdx.get(j) || 0, vocabOverlap));
+}
+
+function unionNearDuplicatePairs(remaining, uf, maxSimByIdx, maxVocabOverlapByIdx) {
+    const shingleIndex = buildCandidateShingleIndex(remaining);
     const repIdxByRoot = new Map();
     for (let i = 0; i < remaining.length; i++) repIdxByRoot.set(i, i);
 
     for (let i = 0; i < remaining.length; i++) {
         const base = remaining[i].c;
         const maxLoc = Math.ceil(base.loc / 0.7);
-        const minShared = Math.max(1, Math.ceil(JACCARD_THRESHOLD * base.shingles.size));
-        const hitCounts = new Map();
-        for (const sh of base.shingles) {
-            const postings = shingleIndex.get(sh);
-            if (!postings) continue;
-            for (const j of postings) {
-                if (j <= i) continue;
-                hitCounts.set(j, (hitCounts.get(j) || 0) + 1);
-            }
-        }
-        const candJs = [];
-        for (const [j, hits] of hitCounts.entries()) {
-            if (hits >= minShared) candJs.push(j);
-        }
-        candJs.sort((a, b) => a - b);
-
-        for (const j of candJs) {
-            const other = remaining[j].c;
-            if (other.loc > maxLoc) break;
-            if (other.path === base.path && other.name === base.name && other.start === base.start) continue;
-            const sim = jaccard(base.shingles, other.shingles);
-            if (sim < JACCARD_THRESHOLD) continue;
-            const vocabOverlap = externalVocabOverlap(base.externalVocab, other.externalVocab);
-            if (vocabOverlap < 0.5) continue;
-
-            const rootA = uf.find(i);
-            const rootB = uf.find(j);
-            if (rootA !== rootB) {
-                const repA = remaining[repIdxByRoot.get(rootA) ?? rootA].c;
-                const repB = remaining[repIdxByRoot.get(rootB) ?? rootB].c;
-                const repSim = jaccard(repA.shingles, repB.shingles);
-                const repVocab = externalVocabOverlap(repA.externalVocab, repB.externalVocab);
-                const minRepLoc = Math.min(repA.loc, repB.loc);
-                const maxRepLoc = Math.max(repA.loc, repB.loc);
-                if (repSim < JACCARD_THRESHOLD || repVocab < 0.5 || maxRepLoc > Math.ceil(minRepLoc / 0.7)) {
-                    continue;
-                }
-                const chosenRep = repIdxByRoot.get(rootA) ?? rootA;
-                uf.union(i, j);
-                repIdxByRoot.set(uf.find(i), chosenRep);
-            }
-            maxSimByIdx.set(i, Math.max(maxSimByIdx.get(i) || 0, sim));
-            maxSimByIdx.set(j, Math.max(maxSimByIdx.get(j) || 0, sim));
-            maxVocabOverlapByIdx.set(i, Math.max(maxVocabOverlapByIdx.get(i) || 0, vocabOverlap));
-            maxVocabOverlapByIdx.set(j, Math.max(maxVocabOverlapByIdx.get(j) || 0, vocabOverlap));
+        for (const j of collectMatchingPeerIndices(base, i, shingleIndex)) {
+            if (remaining[j].c.loc > maxLoc) break;
+            tryMergeDuplicatePair(i, j, remaining, uf, repIdxByRoot, maxSimByIdx, maxVocabOverlapByIdx);
         }
     }
 }

@@ -1,0 +1,66 @@
+{
+  "language": "c_sharp",
+  "tier": "breadth",
+  "symbols": [
+    { "path": "src/Contracts.cs", "name": "Acme.Contracts", "kind": "module", "startLine": 2 },
+    { "path": "src/Contracts.cs", "name": "AuditedAttribute", "kind": "class" },
+    { "path": "src/Contracts.cs", "name": "IStore", "kind": "interface", "startLine": 5 },
+    { "path": "src/Contracts.cs", "name": "Put", "kind": "method", "owner": "IStore", "startLine": 6 },
+    { "path": "src/Contracts.cs", "name": "BoxTarget", "kind": "class", "startLine": 8 },
+    { "path": "src/Contracts.cs", "name": "Deliver", "kind": "method", "owner": "BoxTarget", "startLine": 9 },
+    { "path": "src/Contracts.cs", "name": "Box", "kind": "class", "startLine": 11 },
+    { "path": "src/Contracts.cs", "name": "_item", "kind": ["field", "variable"], "owner": "Box", "startLine": 12 },
+    { "path": "src/Contracts.cs", "name": "Box", "kind": "method", "owner": "Box", "startLine": 13 },
+    { "path": "src/Contracts.cs", "name": "Unwrap", "kind": "method", "owner": "Box", "startLine": 14 },
+
+    { "path": "src/Impl.cs", "name": "Acme.Impl", "kind": "module", "startLine": 2 },
+    { "path": "src/Impl.cs", "name": "MemStore", "kind": "class" },
+    { "path": "src/Impl.cs", "name": "Put", "kind": "method", "owner": "MemStore", "startLine": 5 },
+    { "path": "src/Impl.cs", "name": "FluentTarget", "kind": "class", "startLine": 7 },
+    { "path": "src/Impl.cs", "name": "Commit", "kind": "method", "owner": "FluentTarget", "startLine": 8 },
+    { "path": "src/Impl.cs", "name": "StoreBuilder", "kind": "class", "startLine": 10 },
+    { "path": "src/Impl.cs", "name": "WithTag", "kind": "method", "owner": "StoreBuilder", "startLine": 11 },
+    { "path": "src/Impl.cs", "name": "Build", "kind": "method", "owner": "StoreBuilder", "startLine": 12 },
+    { "path": "src/Impl.cs", "name": "Create", "kind": "method", "owner": "StoreBuilder", "startLine": 13 },
+
+    { "path": "src/Decoy.cs", "name": "Acme.Decoy", "kind": "module", "startLine": 1 },
+    { "path": "src/Decoy.cs", "name": "DecoyStore", "kind": "class", "startLine": 2 },
+    { "path": "src/Decoy.cs", "name": "Put", "kind": "method", "owner": "DecoyStore", "startLine": 3 },
+
+    { "path": "src/Runner.cs", "name": "Acme.App", "kind": "module", "startLine": 4 },
+    { "path": "src/Runner.cs", "name": "Runner", "kind": "class", "startLine": 5 },
+    { "path": "src/Runner.cs", "name": "FormatKey", "kind": "method", "owner": "Runner", "startLine": 6 },
+    { "path": "src/Runner.cs", "name": "ApplyCb", "kind": "method", "owner": "Runner", "startLine": 7 },
+    { "path": "src/Runner.cs", "name": "Execute", "kind": "method", "owner": "Runner", "startLine": 8 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/Impl.cs" }, "target": { "path": "src/Contracts.cs" } },
+    { "relation": "extends", "source": { "path": "src/Impl.cs", "name": "MemStore", "kind": "class" }, "target": { "path": "src/Contracts.cs", "name": "IStore", "kind": "interface" } },
+    { "relation": "references", "source": { "path": "src/Impl.cs", "name": "MemStore", "kind": "class" }, "target": { "path": "src/Contracts.cs", "name": "AuditedAttribute", "kind": "class" } },
+    { "relation": "calls", "source": { "path": "src/Impl.cs", "name": "Build", "owner": "StoreBuilder" }, "target": { "path": "src/Impl.cs", "name": "FluentTarget", "kind": "class" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "src/Impl.cs", "name": "Create", "owner": "StoreBuilder" }, "target": { "path": "src/Impl.cs", "name": "StoreBuilder", "kind": "class" }, "callSiteLines": [13] },
+
+    { "relation": "imports", "source": { "path": "src/Runner.cs" }, "target": { "path": "src/Contracts.cs" } },
+    { "relation": "imports", "source": { "path": "src/Runner.cs" }, "target": { "path": "src/Impl.cs" } },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Contracts.cs", "name": "Box", "kind": "class" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Contracts.cs", "name": "BoxTarget", "kind": "class" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Contracts.cs", "name": "Unwrap", "owner": "Box" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Contracts.cs", "name": "Deliver", "owner": "BoxTarget" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "Create", "owner": "StoreBuilder" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "WithTag", "owner": "StoreBuilder" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "Build", "owner": "StoreBuilder" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "Commit", "owner": "FluentTarget" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Runner.cs", "name": "ApplyCb", "owner": "Runner" }, "callSiteLines": [13] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Runner.cs", "name": "FormatKey", "owner": "Runner" }, "callSiteLines": [13] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Contracts.cs", "name": "Put", "owner": "IStore" }, "callSiteLines": [14] },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "Put", "owner": "MemStore" }, "callSiteLines": [14] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Decoy.cs", "name": "Put", "owner": "DecoyStore" }, "reason": "unrelated DecoyStore.Put must not link" },
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Decoy.cs", "name": "DecoyStore" }, "reason": "comment mention must not link" },
+    { "relation": "extends", "source": { "path": "src/Decoy.cs", "name": "DecoyStore" }, "target": { "path": "src/Contracts.cs", "name": "IStore" }, "reason": "DecoyStore does not implement IStore" },
+    { "relation": "imports", "source": { "path": "src/Runner.cs" }, "target": { "path": "src/Decoy.cs" }, "reason": "Decoy namespace is never imported" },
+    { "relation": "calls", "source": { "path": "src/Impl.cs", "anySymbol": true }, "target": { "path": "src/Decoy.cs", "anySymbol": true }, "reason": "Impl must not link to decoy" },
+    { "relation": "references", "source": { "path": "src/Runner.cs", "anySymbol": true }, "target": { "path": "src/Decoy.cs", "anySymbol": true }, "reason": "Runner must not reference decoy" }
+  ]
+}

@@ -50,7 +50,7 @@ export interface GraphEdge {
     source: string;
     target: string;
     relation: EdgeRelation;
-    confidence?: "extracted" | "inferred" | "interface_dispatch";
+    confidence?: "extracted" | "inferred" | "interface_dispatch" | "ambiguous";
     line?: number;
     typeOnly?: boolean;
 }
@@ -94,6 +94,9 @@ export interface BuildGraphOptions {
     onlyDirs?: string[];
     cards?: boolean;
     graphOnly?: boolean;
+    semantic?: boolean;
+    semanticModel?: string;
+    semanticEndpoint?: string;
     onProgress?: (event: BuildProgressEvent) => void;
 }
 
@@ -112,6 +115,11 @@ export interface BuildGraphResult {
     languages: string[];
     errors: string[];
     skipped?: boolean;
+    semantic?: {
+        vectors?: number;
+        model?: string;
+        [key: string]: unknown;
+    };
 }
 
 export interface CheckGraphOptions {
@@ -138,6 +146,9 @@ export interface AskOptions {
     full?: boolean;
     in?: string;
     graphRank?: boolean;
+    semantic?: boolean;
+    semanticModel?: string;
+    semanticEndpoint?: string;
     fileFirst?: boolean;
     fileComplement?: boolean;
     fileTopLock?: boolean;
@@ -398,6 +409,8 @@ export interface BlastImpactedSymbol {
     span: string;
     relation: EdgeRelation;
     depth: number;
+    siteCount?: number;
+    confidence?: "extracted" | "inferred" | "interface_dispatch" | "ambiguous";
     behavioral?: boolean;
     typeOnly?: boolean;
 }
@@ -466,6 +479,20 @@ export interface BlastHealthHotspot {
     }>;
 }
 
+export interface BlastRisk {
+    score: number;
+    level: "low" | "medium" | "high" | "critical";
+    siteCount: number;
+    confidenceWeightedSites: number;
+    directDependents: number;
+    transitiveDependents: number;
+    impactedFiles: number;
+    untestedAreas: number;
+    staleAreas: number;
+    layerViolations: number;
+    coChanges: number;
+}
+
 export interface BlastResult {
     basis: string;
     depth: number;
@@ -477,6 +504,7 @@ export interface BlastResult {
     modules: BlastModuleGroup[];
     testModules: BlastModuleGroup[];
     areas: BlastArea[];
+    risk?: BlastRisk;
     owners?: Array<{ name: string; commits: number }>;
     coChanges?: BlastCoChange[];
     untouchedCoChanges?: BlastCoChange[];

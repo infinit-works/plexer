@@ -6,7 +6,16 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { isWithinRoot, tryRealpath } from '../util/fs.js';
-import { applySeenSpansFilter, invalidateEditedSpans, isSpanCovered, mergeSpan, parsePointerSpan, recordRetrievalSpans } from '../agy/spans.js';
+import {
+    applySeenSpansFilter,
+    invalidateEditedSpans,
+    invalidateSpanIfModified,
+    isSpanCovered,
+    mergeSpan,
+    parsePointerSpan,
+    recordRetrievalSpans,
+    stampSeenMtime,
+} from '../agy/spans.js';
 import { resolveAgyWorkspaceDirs } from '../agy/multi-workspace.js';
 import { loadGraphCached } from '../context/graph-store.js';
 import { ensureFreshChildren, ensureFreshGraph, refreshNote } from '../graph/refresh.js';
@@ -376,9 +385,9 @@ async function renderMatches(root, direction, showDepth, matches, hitsFor, graph
     const testLinks = graph ? linkTestsForGraph(graph) : null;
     const seenSourceIds = new Set();
     const shownTargetSpans = seenSpans ? [] : null;
-    const maxCap = MCP_HARD_MAX_BYTES;
-    const singleCap = full ? 8000 : 5400;
-    const maxBytesPerSymbol = matches.length > 1 ? Math.max(1200, Math.floor(maxCap / matches.length)) : singleCap;
+    const maxCap = full ? MCP_HARD_MAX_BYTES : Math.min(MCP_HARD_MAX_BYTES, matches.length > 1 ? 5600 : 3800);
+    const singleCap = full ? 8000 : 3800;
+    const maxBytesPerSymbol = matches.length > 1 ? Math.max(1100, Math.floor(maxCap / matches.length)) : singleCap;
     let totalBytes = 0;
     const rendered = matches
         .map((m) => {
@@ -399,9 +408,13 @@ async function renderMatches(root, direction, showDepth, matches, hitsFor, graph
         })
         .join('\n\n');
     const finalText = capMcpText(rendered, MCP_HARD_MAX_BYTES);
-    if (seenSpans && shownTargetSpans && Buffer.byteLength(finalText, 'utf8') <= MCP_HARD_MAX_BYTES) {
+    if (seenSpans && shownTargetSpans) {
+        const wasTruncated = finalText !== rendered;
         for (const sp of shownTargetSpans) {
-            mergeSpan(seenSpans, sp.file, sp.start, sp.end);
+            if (!wasTruncated || finalText.includes(sp.file)) {
+                mergeSpan(seenSpans, sp.file, sp.start, sp.end);
+                stampMtimeForSpan(seenSpans, sp.file, root);
+            }
         }
     }
     return finalText;
@@ -436,7 +449,7 @@ async function runBlastOnRepo(root, dirOverride, args) {
     return { text: capMcpText(text), isError: false };
 }
 
-async function workspaceFindAll(root, dirOverride, args) {
+async function workspaceFindAll(root, dirOverride, args, seenSpans = null) {
     const patterns = parsePatternList(args.pattern);
     if (patterns.length === 0)
         return { text: 'plexer_find_all requires a pattern', isError: true };
@@ -444,14 +457,18 @@ async function workspaceFindAll(root, dirOverride, args) {
         getWorkspaceMod(),
         getGrepMods(),
     ]);
+    const isFull = args.full === true;
+    const explicitContext = isFull || (typeof args.context === 'number' && Number.isFinite(args.context) && args.context > 2);
     const contextLines = typeof args.context === 'number' && Number.isFinite(args.context)
         ? Math.max(0, Math.min(50, Math.trunc(args.context)))
         : args.source === false
             ? 0
-            : args.full === true
+            : isFull
                 ? 4
                 : 2;
-    const perPatternBudget = patterns.length >= 2 ? Math.max(950, Math.floor(8600 / patterns.length)) : 4800;
+    const totalBudget = isFull ? 8600 : 4800;
+    const perPatternBudget = patterns.length >= 2 ? Math.max(900, Math.floor(totalBudget / patterns.length)) : (isFull ? 4800 : 3600);
+    const results = [];
     const chunks = patterns.map((pat) => {
         const { result, coverage } = federateGrep(root, dirOverride, pat, {
             ignoreCase: typeof args.ignore_case === 'boolean' ? args.ignore_case : undefined,
@@ -460,10 +477,19 @@ async function workspaceFindAll(root, dirOverride, args) {
             source: contextLines > 0,
             in: optIn(args),
         });
-        const text = result.totalHits === 0 ? zeroHitNote(result) : formatGrepResult(result, { maxBytes: perPatternBudget });
+        results.push(result);
+        const text = result.totalHits === 0
+            ? zeroHitNote(result)
+            : formatGrepResult(result, {
+                maxBytes: perPatternBudget,
+                seenSpans: !isFull ? seenSpans : null,
+                explicitContext,
+            });
         return coverage ? `${text}\n${coverage}` : text;
     });
-    return { text: capMcpText(chunks.join('\n\n')), isError: false };
+    const finalText = capMcpText(chunks.join('\n\n'));
+    if (seenSpans) recordGrepShownSpans(seenSpans, results, finalText, root);
+    return { text: finalText, isError: false };
 }
 
 async function workspaceBlast(root, dirOverride, args) {
@@ -538,9 +564,12 @@ async function workspaceRead(root, dirOverride, args, seenSpans = null) {
             }
         }
     }
-    applyReadSeenSpans(r, seenSpans, args.full === true);
+    applyReadSeenSpans(r, seenSpans, args.full === true, root);
+    const rawText = formatReadSpans(r);
+    const text = args.full === true ? rawText : capMcpText(rawText);
+    commitReadSeenSpans(r, seenSpans, args.full === true, root, text, rawText);
     return {
-        text: formatReadSpans(r),
+        text,
         isError: r.blocks.length > 0 && r.blocks.every((b) => Boolean(b.error)),
     };
 }
@@ -591,16 +620,22 @@ async function workspaceTraceCalls(root, dirOverride, args, seenSpans = null) {
         seenSpans: args.full === true ? null : seenSpans,
         shownTargetSpans,
     });
-    if (seenSpans && shownTargetSpans && Buffer.byteLength(text, 'utf8') <= MCP_HARD_MAX_BYTES) {
-        for (const sp of shownTargetSpans)
-            mergeSpan(seenSpans, sp.file, sp.start, sp.end);
+    const finalText = capMcpText(text);
+    if (seenSpans && shownTargetSpans) {
+        const wasTruncated = finalText !== text;
+        for (const sp of shownTargetSpans) {
+            if (!wasTruncated || finalText.includes(sp.file)) {
+                mergeSpan(seenSpans, sp.file, sp.start, sp.end);
+                stampMtimeForSpan(seenSpans, sp.file, root);
+            }
+        }
     }
     if (!found && !text.includes('did you mean:')) {
         const hints = await suggestWorkspaceSymbols(root, dirOverride, symbols);
         if (hints.length)
             return { text: `${text.trimEnd()} — did you mean: ${hints.join(', ')}?\n`, isError: true };
     }
-    return { text: capMcpText(text), isError: !found };
+    return { text: finalText, isError: !found };
 }
 
 /** When the MCP server is rooted at a workspace parent, the ask/read/callers/grep/
@@ -616,11 +651,31 @@ async function callWorkspaceTool(root, dirOverride, name, args, seenSpans = null
                 return { text: parsedLimit.error, isError: true };
             const { limit } = parsedLimit;
             const [{ federateAsk }, { formatAsk }] = await Promise.all([getWorkspaceMod(), getAskMod()]);
+            const isFull = args.full === true;
+            const seenPointers = queries.length > 1 ? new Set() : undefined;
+            const maxHitsToInline = !isFull && queries.length > 1 ? 1 : undefined;
+            const maxSourceBytes = isFull
+                ? (queries.length > 1 ? 2800 : undefined)
+                : (queries.length > 1 ? Math.max(1200, Math.floor(4800 / queries.length)) : 3800);
+            const results = [];
             const blocks = queries.map((q) => {
-                const r = federateAsk(root, dirOverride, q, { limit, source: true, full: args.full === true, in: optIn(args) });
-                return formatAskWithSeenSpans(r, seenSpans, args.full === true, formatAsk);
+                const r = federateAsk(root, dirOverride, q, {
+                    limit,
+                    source: true,
+                    full: isFull,
+                    in: optIn(args),
+                    seenPointers,
+                    maxSourceBytes,
+                    maxHitsToInline,
+                });
+                const filtered = seenSpans && !isFull ? (applySeenSpansFilter(r, seenSpans)?.ask ?? r) : r;
+                results.push(filtered);
+                return formatAsk(filtered).trimEnd();
             });
-            return { text: capMcpText(`${blocks.join('\n\n')}\n`), isError: false };
+            const rawText = `${blocks.join('\n\n')}\n`;
+            const finalText = capMcpText(rawText);
+            if (seenSpans) recordSurvivingAskSpans(seenSpans, results, finalText, rawText, root);
+            return { text: finalText, isError: false };
         }
         case 'plexer_read':
             return workspaceRead(root, dirOverride, args, seenSpans);
@@ -629,7 +684,7 @@ async function callWorkspaceTool(root, dirOverride, name, args, seenSpans = null
         case 'plexer_trace_calls':
             return workspaceTraceCalls(root, dirOverride, args, seenSpans);
         case 'plexer_find_all':
-            return workspaceFindAll(root, dirOverride, args);
+            return workspaceFindAll(root, dirOverride, args, seenSpans);
         case 'plexer_repo_map': {
             const [{ federateMap }, { analyzeGitHistory }] = await Promise.all([getWorkspaceMod(), getHistoryMod()]);
             return {
@@ -676,6 +731,32 @@ function extractCandidateAbsPath(args) {
     return existsSync(parent) ? parent : null;
 }
 
+function ensureSeenMtimeState(seenSpans) {
+    if (!seenSpans || typeof seenSpans !== 'object') return null;
+    if (!seenSpans._seenMtimes) {
+        Object.defineProperty(seenSpans, '_seenMtimes', {
+            value: {},
+            enumerable: false,
+            configurable: true,
+        });
+    }
+    return { seenSpans, seenMtimes: seenSpans._seenMtimes };
+}
+
+function stampMtimeForSpan(seenSpans, spanKey, rootDir) {
+    const st = ensureSeenMtimeState(seenSpans);
+    if (st && spanKey && rootDir) stampSeenMtime(st, spanKey, [rootDir]);
+}
+
+function invalidateDriftedSeenSpans(seenSpans, rootDir) {
+    const st = ensureSeenMtimeState(seenSpans);
+    if (!st || !rootDir) return;
+    const dirs = [rootDir];
+    for (const key of Object.keys(st.seenMtimes)) {
+        invalidateSpanIfModified(st, key, dirs);
+    }
+}
+
 function sessionSeenSpansFor(sessionState, targetRoot) {
     if (!sessionState || typeof sessionState !== 'object') return null;
     const key = tryRealpath(targetRoot);
@@ -690,25 +771,68 @@ function sessionSeenSpansFor(sessionState, targetRoot) {
     return sessionState.seenSpansByRepo[key];
 }
 
-function formatAskWithSeenSpans(askResult, seenSpans, forceFull, formatAsk) {
-    let cur = askResult;
-    if (seenSpans && !forceFull) {
-        cur = applySeenSpansFilter(askResult, seenSpans)?.ask ?? askResult;
+function recordSurvivingAskSpans(seenSpans, askResults, finalText, rawText, rootDir) {
+    if (!seenSpans || !Array.isArray(askResults)) return;
+    const wasTruncated = finalText !== rawText;
+    const survivingHits = [];
+    for (const r of askResults) {
+        for (const h of r?.hits ?? []) {
+            if (!h?.code || h.alreadySeen) continue;
+            if (wasTruncated && h.pointer && !finalText.includes(h.pointer.split(',')[0])) continue;
+            survivingHits.push(h);
+        }
     }
-    if (seenSpans) recordRetrievalSpans(seenSpans, cur);
-    return formatAsk(cur).trimEnd();
+    if (survivingHits.length === 0) return;
+    recordRetrievalSpans(seenSpans, { hits: survivingHits });
+    for (const h of survivingHits) {
+        const parsed = parsePointerSpan(h.pointer);
+        if (parsed) stampMtimeForSpan(seenSpans, parsed.file, rootDir);
+    }
 }
 
-function applyReadSeenSpans(readResult, seenSpans, forceFull = false) {
+function applyReadSeenSpans(readResult, seenSpans, forceFull = false, rootDir = null) {
     if (!seenSpans || !Array.isArray(readResult?.blocks)) return;
+    const st = ensureSeenMtimeState(seenSpans);
     for (const b of readResult.blocks) {
         if (!b || b.error || !b.file || !b.span) continue;
+        if (st && rootDir) invalidateSpanIfModified(st, b.file, [rootDir]);
         const parsed = parsePointerSpan(`${b.file}:${b.span}`);
         if (!parsed) continue;
         if (!forceFull && isSpanCovered(seenSpans, parsed.file, parsed.start, parsed.end)) {
             b.code = `// [seen: ${parsed.file}:L${parsed.start}-L${parsed.end}; full:true]`;
-        } else {
+        }
+    }
+}
+
+function commitReadSeenSpans(readResult, seenSpans, forceFull, rootDir, finalText, rawText) {
+    if (!seenSpans || !Array.isArray(readResult?.blocks)) return;
+    const wasTruncated = finalText !== rawText;
+    for (const b of readResult.blocks) {
+        if (!b || b.error || !b.file || !b.span) continue;
+        if (wasTruncated && !finalText.includes(b.file)) continue;
+        const parsed = parsePointerSpan(`${b.file}:${b.span}`);
+        if (!parsed) continue;
+        if (forceFull || !isSpanCovered(seenSpans, parsed.file, parsed.start, parsed.end)) {
             mergeSpan(seenSpans, parsed.file, parsed.start, parsed.end);
+            stampMtimeForSpan(seenSpans, parsed.file, rootDir);
+        }
+    }
+}
+
+function recordGrepShownSpans(seenSpans, results, finalText, rootDir) {
+    if (!seenSpans || !Array.isArray(results) || !finalText) return;
+    for (const res of results) {
+        for (const g of res?.groups ?? []) {
+            if (!g?.path || !Array.isArray(g.contextBlocks) || g.contextBlocks.length === 0) continue;
+            if (!finalText.includes(g.path)) continue;
+            for (const cb of g.contextBlocks) {
+                const start = cb?.lines?.[0]?.line;
+                const end = cb?.lines?.[cb.lines.length - 1]?.line;
+                if (Number.isInteger(start) && Number.isInteger(end) && end >= start) {
+                    mergeSpan(seenSpans, g.path, start, end);
+                    stampMtimeForSpan(seenSpans, g.path, rootDir);
+                }
+            }
         }
     }
 }
@@ -719,42 +843,34 @@ function isFilesystemRoot(p) {
     return c === parse(c).root;
 }
 
-function resolveMcpRoot(root, args, dirOverride, sessionState = null, getAgyRoots = null) {
-    if (typeof args?.dir === 'string' && args.dir.trim()) {
-        return nearestPlexerRoot(args.dir.trim(), dirOverride).root;
+function firstIndexedRoot(candidates, dirOverride, requireIndexed = true) {
+    for (const raw of candidates) {
+        if (!raw || isFilesystemRoot(raw)) continue;
+        const resolved = nearestPlexerRoot(raw, dirOverride).root;
+        if (isFilesystemRoot(resolved)) continue;
+        if (!requireIndexed || hasPlexerIndex(resolved) || isAutoBuildableRepo(resolved)) return resolved;
     }
+    return null;
+}
+
+function resolveMcpRoot(root, args, dirOverride, sessionState = null, getAgyRoots = null) {
+    if (typeof args?.dir === 'string' && args.dir.trim())
+        return nearestPlexerRoot(args.dir.trim(), dirOverride).root;
     if (dirOverride === undefined) {
-        const absDir = extractCandidateAbsPath(args);
-        if (absDir) {
-            const fromAbs = nearestPlexerRoot(absDir, dirOverride).root;
-            if (!isFilesystemRoot(fromAbs) && (hasPlexerIndex(fromAbs) || isAutoBuildableRepo(fromAbs))) {
-                return fromAbs;
-            }
-        }
+        const fromAbs = firstIndexedRoot([extractCandidateAbsPath(args)], dirOverride, true);
+        if (fromAbs) return fromAbs;
     }
     if (root && !isFilesystemRoot(root)) {
         const candidate = nearestPlexerRoot(root, dirOverride).root;
-        if (!isFilesystemRoot(candidate) && (dirOverride !== undefined || hasPlexerIndex(candidate) || isAutoBuildableRepo(candidate))) {
+        if (!isFilesystemRoot(candidate) && (dirOverride !== undefined || hasPlexerIndex(candidate) || isAutoBuildableRepo(candidate)))
             return candidate;
-        }
     }
     const mcpRoots = Array.isArray(sessionState?.roots) ? sessionState.roots : [];
-    for (const mr of mcpRoots) {
-        if (!mr || isFilesystemRoot(mr)) continue;
-        const rc = nearestPlexerRoot(mr, dirOverride).root;
-        if (!isFilesystemRoot(rc) && (hasPlexerIndex(rc) || isAutoBuildableRepo(rc))) return rc;
-    }
-    for (const mr of mcpRoots) {
-        if (mr && !isFilesystemRoot(mr)) return nearestPlexerRoot(mr, dirOverride).root;
-    }
-    const agyCandidates = getAgyRoots
-        ? getAgyRoots()
-        : [readAgyLastRepo(), ...resolveAgyWorkspaceDirs({})].filter(Boolean);
-    for (const ac of agyCandidates) {
-        if (isFilesystemRoot(ac)) continue;
-        const ra = nearestPlexerRoot(ac, dirOverride).root;
-        if (!isFilesystemRoot(ra)) return ra;
-    }
+    const indexedMcp = firstIndexedRoot(mcpRoots, dirOverride, true) ?? firstIndexedRoot(mcpRoots, dirOverride, false);
+    if (indexedMcp) return indexedMcp;
+    const agyCandidates = getAgyRoots ? getAgyRoots() : [readAgyLastRepo(), ...resolveAgyWorkspaceDirs({})].filter(Boolean);
+    const agyHit = firstIndexedRoot(agyCandidates, dirOverride, false);
+    if (agyHit) return agyHit;
     return root ? nearestPlexerRoot(root, dirOverride).root : process.cwd();
 }
 
@@ -764,64 +880,55 @@ function isInsideRoot(base, target) {
     return isWithinRoot(target, base);
 }
 
-export async function callTool(root, name, args, dirOverride, sessionState = null) {
-    if (!isCanonicalMcpTool(name)) {
-        return { text: `unknown tool: ${name}`, isError: true };
+function isTrustedMcpTargetRoot(root, targetRoot, sessionState, getAgyRoots) {
+    const startupRoot = root ? resolve(root) : '';
+    const mcpRoots = Array.isArray(sessionState?.roots) ? sessionState.roots : [];
+    const hasStartupRoot = Boolean(startupRoot && !isFilesystemRoot(startupRoot));
+    const isTmpStartupWithMcpRoots = mcpRoots.length > 0 && startupRoot === resolve(tmpdir());
+    const trustedViaStartup = hasStartupRoot && !isTmpStartupWithMcpRoots && isInsideRoot(startupRoot, targetRoot);
+    const trustedViaMcp = mcpRoots.some((r) => isInsideRoot(r, targetRoot));
+    if (hasStartupRoot || mcpRoots.length > 0) return trustedViaStartup || trustedViaMcp;
+    return hasPlexerIndex(targetRoot) || getAgyRoots().some((d) => isInsideRoot(d, targetRoot));
+}
+
+function invalidateRefreshedMcpSpans(seenSpans, r) {
+    if (!seenSpans || !r?.refreshed) return;
+    for (const rel of [...(r.drift?.changed ?? []), ...(r.drift?.removed ?? [])]) {
+        invalidateEditedSpans(seenSpans, rel, 1);
     }
+    for (const ch of Array.isArray(r.children) ? r.children : []) {
+        const childPrefix = ch?.child ? `${ch.child}/` : '';
+        for (const rel of [...(ch?.drift?.changed ?? []), ...(ch?.drift?.removed ?? [])]) {
+            invalidateEditedSpans(seenSpans, `${childPrefix}${rel}`, 1);
+            invalidateEditedSpans(seenSpans, rel, 1);
+        }
+    }
+}
+
+export async function callTool(root, name, args, dirOverride, sessionState = null) {
+    if (!isCanonicalMcpTool(name)) return { text: `unknown tool: ${name}`, isError: true };
     try {
         if (sessionState?.pendingRoots) await sessionState.pendingRoots;
         let cachedAgyRoots = null;
         const getAgyRoots = () => (cachedAgyRoots ??= [readAgyLastRepo(), ...resolveAgyWorkspaceDirs({})].filter(Boolean));
         const targetRoot = resolveMcpRoot(root, args, dirOverride, sessionState, getAgyRoots);
-        if (isFilesystemRoot(targetRoot)) {
+        if (isFilesystemRoot(targetRoot) || !isTrustedMcpTargetRoot(root, targetRoot, sessionState, getAgyRoots))
             return { text: NO_GRAPH, isError: true };
-        }
-        const startupRoot = root ? resolve(root) : '';
-        const mcpRoots = Array.isArray(sessionState?.roots) ? sessionState.roots : [];
-        const hasStartupRoot = Boolean(startupRoot && !isFilesystemRoot(startupRoot));
-        const isTmpStartupWithMcpRoots = mcpRoots.length > 0 && startupRoot === resolve(tmpdir());
-        const trustedViaStartup = hasStartupRoot && !isTmpStartupWithMcpRoots && isInsideRoot(startupRoot, targetRoot);
-        const trustedViaMcp = mcpRoots.some((r) => isInsideRoot(r, targetRoot));
-        const isTrustedRoot = (hasStartupRoot || mcpRoots.length > 0)
-            ? (trustedViaStartup || trustedViaMcp)
-            : (hasPlexerIndex(targetRoot) || getAgyRoots().some((d) => isInsideRoot(d, targetRoot)));
-        if (!isTrustedRoot) {
-            return { text: NO_GRAPH, isError: true };
-        }
         const ws = readWorkspaceMeta(targetRoot, dirOverride);
         let note = null;
         const seenSpans = sessionSeenSpansFor(sessionState, targetRoot);
+        if (seenSpans) invalidateDriftedSeenSpans(seenSpans, targetRoot);
         if (!NO_REFRESH_TOOLS.has(name)) {
             const r = ws
-                ? await ensureFreshChildren(targetRoot, ws.children, { contextDir: dirOverride, autoBuild: isTrustedRoot })
-                : await ensureFreshGraphCoalesced(targetRoot, { contextDir: dirOverride, autoBuild: isTrustedRoot });
-            if (r?.refreshed) {
-                const changedFiles = [
-                    ...(Array.isArray(r.drift?.changed) ? r.drift.changed : []),
-                    ...(Array.isArray(r.drift?.removed) ? r.drift.removed : []),
-                ];
-                if (seenSpans && changedFiles.length > 0) {
-                    for (const rel of changedFiles) {
-                        invalidateEditedSpans(seenSpans, rel, 1);
-                    }
-                }
-                if (seenSpans && Array.isArray(r.children)) {
-                    for (const ch of r.children) {
-                        const childPrefix = ch?.child ? `${ch.child}/` : '';
-                        for (const rel of [...(ch?.drift?.changed ?? []), ...(ch?.drift?.removed ?? [])]) {
-                            invalidateEditedSpans(seenSpans, `${childPrefix}${rel}`, 1);
-                            invalidateEditedSpans(seenSpans, rel, 1);
-                        }
-                    }
-                }
-            }
+                ? await ensureFreshChildren(targetRoot, ws.children, { contextDir: dirOverride, autoBuild: true })
+                : await ensureFreshGraphCoalesced(targetRoot, { contextDir: dirOverride, autoBuild: true });
+            invalidateRefreshedMcpSpans(seenSpans, r);
             note = refreshNote(r);
         }
         const fed = ws ? await callWorkspaceTool(targetRoot, dirOverride, name, args, seenSpans) : null;
         const res = fed ?? (await callSingleTool(targetRoot, name, args, dirOverride, seenSpans));
         return note ? { ...res, text: `${note}\n${res.text}` } : res;
-    }
-    catch (err) {
+    } catch (err) {
         return { text: err instanceof Error ? err.message : String(err), isError: true };
     }
 }
@@ -835,25 +942,32 @@ async function singleFindCode(root, args, dirOverride, seenSpans = null) {
         return { text: parsedLimit.error, isError: true };
     const { limit } = parsedLimit;
     const { ask, formatAsk } = await getAskMod();
+    const isFull = args.full === true;
     const seenPointers = queries.length > 1 ? new Set() : undefined;
+    const results = [];
     const blocks = queries.map((q) => {
-        const maxHitsToInline = queries.length > 1 ? 1 : undefined;
-        const maxSourceBytes = queries.length > 1
-            ? (args.full === true ? 2800 : queries.length >= 3 ? 1700 : 2100)
-            : undefined;
+        const maxHitsToInline = !isFull && queries.length > 1 ? 1 : undefined;
+        const maxSourceBytes = isFull
+            ? (queries.length > 1 ? 2800 : undefined)
+            : (queries.length > 1 ? Math.max(1200, Math.floor(4800 / queries.length)) : 3800);
         const r = ask(root, q, {
             contextDir: dirOverride,
             limit,
             source: true,
-            full: args.full === true,
+            full: isFull,
             in: optIn(args),
             seenPointers,
             maxSourceBytes,
             maxHitsToInline,
         });
-        return formatAskWithSeenSpans(r, seenSpans, args.full === true, formatAsk);
+        const filtered = seenSpans && !isFull ? (applySeenSpansFilter(r, seenSpans)?.ask ?? r) : r;
+        results.push(filtered);
+        return formatAsk(filtered).trimEnd();
     });
-    return { text: capMcpText(`${blocks.join('\n\n')}\n`), isError: false };
+    const rawText = `${blocks.join('\n\n')}\n`;
+    const finalText = capMcpText(rawText);
+    if (seenSpans) recordSurvivingAskSpans(seenSpans, results, finalText, rawText, root);
+    return { text: finalText, isError: false };
 }
 
 async function singleTraceCalls(root, args, dirOverride, seenSpans = null) {
@@ -890,7 +1004,7 @@ async function singleTraceCalls(root, args, dirOverride, seenSpans = null) {
     return { text, isError: false };
 }
 
-async function singleFindAll(root, args, dirOverride) {
+async function singleFindAll(root, args, dirOverride, seenSpans = null) {
     const patterns = parsePatternList(args.pattern);
     if (patterns.length === 0)
         return { text: 'plexer_find_all requires a pattern', isError: true };
@@ -898,14 +1012,18 @@ async function singleFindAll(root, args, dirOverride) {
     if (!w)
         return { text: NO_GRAPH, isError: true };
     const [{ grepGraph }, { formatGrepResult, zeroHitNote }] = await getGrepMods();
+    const isFull = args.full === true;
+    const explicitContext = isFull || (typeof args.context === 'number' && Number.isFinite(args.context) && args.context > 2);
     const contextLines = typeof args.context === 'number' && Number.isFinite(args.context)
         ? Math.max(0, Math.min(50, Math.trunc(args.context)))
         : args.source === false
             ? 0
-            : args.full === true
+            : isFull
                 ? 4
                 : 2;
-    const perPatternBudget = patterns.length >= 2 ? Math.max(950, Math.floor(8600 / patterns.length)) : 4800;
+    const totalBudget = isFull ? 8600 : 4800;
+    const perPatternBudget = patterns.length >= 2 ? Math.max(900, Math.floor(totalBudget / patterns.length)) : (isFull ? 4800 : 3600);
+    const results = [];
     const chunks = patterns.map((pat) => {
         const result = grepGraph(w, root, pat, {
             ignoreCase: typeof args.ignore_case === 'boolean' ? args.ignore_case : undefined,
@@ -914,9 +1032,18 @@ async function singleFindAll(root, args, dirOverride) {
             source: contextLines > 0,
             in: optIn(args),
         });
-        return result.totalHits === 0 ? zeroHitNote(result) : formatGrepResult(result, { maxBytes: perPatternBudget });
+        results.push(result);
+        return result.totalHits === 0
+            ? zeroHitNote(result)
+            : formatGrepResult(result, {
+                maxBytes: perPatternBudget,
+                seenSpans: !isFull ? seenSpans : null,
+                explicitContext,
+            });
     });
-    return { text: capMcpText(chunks.join('\n\n')), isError: false };
+    const finalText = capMcpText(chunks.join('\n\n'));
+    if (seenSpans) recordGrepShownSpans(seenSpans, results, finalText, root);
+    return { text: finalText, isError: false };
 }
 
 const ALLOWED_MCP_HEALTH_ACTIONS = new Set([
@@ -1001,51 +1128,48 @@ function formatMcpHealthMutationResult(rawAction, res, fmt) {
     };
 }
 
+function parseHealthTargetPatterns(args) {
+    if (args.pattern) return [String(args.pattern)];
+    if (Array.isArray(args.patterns)) return args.patterns.map(String);
+    if (typeof args.patterns === 'string') return [args.patterns];
+    return typeof args.target === 'string' && args.target.trim() ? [args.target.trim()] : undefined;
+}
+
+const HEALTH_SUBACTION_MAP = {
+    skip: { engineAction: 'plan', subAction: 'skip' },
+    wontfix: { engineAction: 'plan', subAction: 'skip', permanent: true },
+    reopen: { engineAction: 'plan', subAction: 'reopen' },
+};
+
+const HEALTH_MUTATING_ACTIONS = new Set(['resolve', 'skip', 'wontfix', 'reopen']);
+
+function formatMcpHealthOutput(rawAction, res, fmt, formatHealthMarkdown, formatHealthText) {
+    if (rawAction === 'prompt') return { text: res.prompt, isError: false };
+    if (rawAction === 'tree') return { text: res.tree_text, isError: false };
+    if (rawAction === 'detect')
+        return { text: fmt === 'json' ? JSON.stringify(res, null, 2) : formatDetectHealthText(res), isError: false };
+    if (HEALTH_MUTATING_ACTIONS.has(rawAction)) return formatMcpHealthMutationResult(rawAction, res, fmt);
+    if (rawAction === 'show' && fmt !== 'json') return { text: formatShowHealthText(res), isError: false };
+    const text = fmt === 'json'
+        ? JSON.stringify(res, null, 2)
+        : fmt === 'markdown' ? formatHealthMarkdown(res) : formatHealthText(res);
+    return { text, isError: false };
+}
+
 async function singleHealth(root, rawArgs, dirOverride) {
-    const args = {
-        ...(rawArgs?.options && typeof rawArgs.options === 'object' ? rawArgs.options : {}),
-        ...(rawArgs ?? {}),
-    };
+    const args = { ...(rawArgs?.options && typeof rawArgs.options === 'object' ? rawArgs.options : {}), ...(rawArgs ?? {}) };
     const rawAction = typeof args.action === 'string' ? args.action.toLowerCase() : 'status';
-    if (!ALLOWED_MCP_HEALTH_ACTIONS.has(rawAction)) {
-        return {
-            text: `invalid health action "${rawAction}" — allowed: ${[...ALLOWED_MCP_HEALTH_ACTIONS].join(', ')}`,
-            isError: true,
-        };
-    }
-    const w = loadGraphCached(contextDirFor(root, dirOverride));
-    if (!w)
-        return { text: NO_GRAPH, isError: true };
-    const patterns = args.pattern
-        ? [String(args.pattern)]
-        : Array.isArray(args.patterns)
-            ? args.patterns.map(String)
-            : typeof args.patterns === 'string'
-                ? [args.patterns]
-                : (typeof args.target === 'string' && args.target.trim() ? [args.target.trim()] : undefined);
+    if (!ALLOWED_MCP_HEALTH_ACTIONS.has(rawAction))
+        return { text: `invalid health action "${rawAction}" — allowed: ${[...ALLOWED_MCP_HEALTH_ACTIONS].join(', ')}`, isError: true };
+    if (!loadGraphCached(contextDirFor(root, dirOverride))) return { text: NO_GRAPH, isError: true };
 
-    let engineAction = rawAction;
-    let subAction;
-    let permanent = Boolean(args.permanent);
-    const falsePositive = Boolean(args.false_positive);
-    if (rawAction === 'skip') {
-        engineAction = 'plan';
-        subAction = 'skip';
-    } else if (rawAction === 'wontfix') {
-        engineAction = 'plan';
-        subAction = 'skip';
-        permanent = true;
-    } else if (rawAction === 'reopen') {
-        engineAction = 'plan';
-        subAction = 'reopen';
-    }
-
+    const mapped = HEALTH_SUBACTION_MAP[rawAction];
     const [{ health }, { formatHealthMarkdown, formatHealthText }] = await getHealthMods();
     const res = health(root, {
         contextDir: dirOverride,
-        action: engineAction,
-        subAction,
-        patterns,
+        action: mapped?.engineAction ?? rawAction,
+        subAction: mapped?.subAction,
+        patterns: parseHealthTargetPatterns(args),
         count: typeof args.count === 'number' ? args.count : undefined,
         cluster: typeof args.cluster === 'string' ? args.cluster : undefined,
         group: typeof args.group === 'string' ? args.group : undefined,
@@ -1057,8 +1181,8 @@ async function singleHealth(root, rawArgs, dirOverride) {
         note: typeof args.note === 'string' ? args.note : undefined,
         attest: typeof args.attest === 'string' ? args.attest : undefined,
         confirm: args.confirm === true,
-        permanent,
-        falsePositive,
+        permanent: mapped?.permanent ?? Boolean(args.permanent),
+        falsePositive: Boolean(args.false_positive),
         detector: typeof args.detector === 'string' ? args.detector : (rawAction === 'detect' && typeof args.target === 'string' ? args.target : undefined),
         diff: args.diff === true ? (typeof args.base === 'string' ? args.base : true) : undefined,
         base: typeof args.base === 'string' ? args.base : undefined,
@@ -1067,30 +1191,9 @@ async function singleHealth(root, rawArgs, dirOverride) {
         skip: typeof args.skip === 'string' ? args.skip : undefined,
         max: typeof args.max === 'number' ? args.max : 10,
     });
-    if (rawAction === 'resolve' || rawAction === 'skip' || rawAction === 'wontfix' || rawAction === 'reopen' || rawAction === 'scan') {
-        invalidateMcpFreshnessCache(root);
-    }
-    if (rawAction === 'prompt') return { text: res.prompt, isError: false };
-    if (rawAction === 'tree') return { text: res.tree_text, isError: false };
+    if (HEALTH_MUTATING_ACTIONS.has(rawAction) || rawAction === 'scan') invalidateMcpFreshnessCache(root);
     const fmt = args.format === 'json' ? 'json' : args.format === 'markdown' ? 'markdown' : 'text';
-    if (rawAction === 'detect') {
-        return {
-            text: fmt === 'json' ? JSON.stringify(res, null, 2) : formatDetectHealthText(res),
-            isError: false,
-        };
-    }
-    if (rawAction === 'resolve' || rawAction === 'skip' || rawAction === 'wontfix' || rawAction === 'reopen') {
-        return formatMcpHealthMutationResult(rawAction, res, fmt);
-    }
-    if (rawAction === 'show' && fmt !== 'json') {
-        return { text: formatShowHealthText(res), isError: false };
-    }
-    const text = fmt === 'json'
-        ? JSON.stringify(res, null, 2)
-        : fmt === 'markdown'
-            ? formatHealthMarkdown(res)
-            : formatHealthText(res);
-    return { text, isError: false };
+    return formatMcpHealthOutput(rawAction, res, fmt, formatHealthMarkdown, formatHealthText);
 }
 
 /** The single-graph path: every tool, answered from one repo's graph. */
@@ -1104,9 +1207,12 @@ async function callSingleTool(root, name, args, dirOverride, seenSpans = null) {
                 return { text: 'plexer_read requires spans', isError: true };
             const { readSpans, formatReadSpans } = await getReadSpansMod();
             const r = readSpans(root, specs, { contextDir: dirOverride, full: args.full === true, callers: args.include_callers === true });
-            applyReadSeenSpans(r, seenSpans, args.full === true);
+            applyReadSeenSpans(r, seenSpans, args.full === true, root);
+            const rawText = formatReadSpans(r);
+            const text = args.full === true ? rawText : capMcpText(rawText);
+            commitReadSeenSpans(r, seenSpans, args.full === true, root, text, rawText);
             return {
-                text: formatReadSpans(r),
+                text,
                 isError: r.blocks.length > 0 && r.blocks.every((b) => Boolean(b.error)),
             };
         }
@@ -1131,7 +1237,7 @@ async function callSingleTool(root, name, args, dirOverride, seenSpans = null) {
         case 'plexer_trace_calls':
             return singleTraceCalls(root, args, dirOverride, seenSpans);
         case 'plexer_find_all':
-            return singleFindAll(root, args, dirOverride);
+            return singleFindAll(root, args, dirOverride, seenSpans);
         case 'plexer_repo_map': {
             const w = loadGraphCached(contextDirFor(root, dirOverride));
             if (!w)

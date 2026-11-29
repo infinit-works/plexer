@@ -237,6 +237,42 @@ function checkoutFromObjectsDir(objDir, cloneRoot, root) {
     return null;
 }
 
+function findOriginFromAlternates(dirs, root) {
+    const altCandidates = [join(dirs.gitdir, "objects", "info", "alternates")];
+    const commonAlt = join(dirs.commonDir, "objects", "info", "alternates");
+    if (commonAlt !== altCandidates[0])
+        altCandidates.push(commonAlt);
+    for (const altPath of altCandidates) {
+        if (!existsSync(altPath))
+            continue;
+        const objectsBase = dirname(dirname(altPath));
+        for (const raw of readFileSync(altPath, "utf8").split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line || line.startsWith("#"))
+                continue;
+            const objDir = isAbsolute(line) ? resolve(line) : resolve(objectsBase, line);
+            const hit = checkoutFromObjectsDir(objDir, root, root);
+            if (hit)
+                return hit;
+        }
+    }
+    return null;
+}
+
+function findOriginFromGitConfigs(dirs, root) {
+    for (const cfgPath of [join(dirs.commonDir, "config"), join(dirs.gitdir, "config")]) {
+        if (!existsSync(cfgPath))
+            continue;
+        const originUrl = parseOriginUrlFromGitConfig(readFileSync(cfgPath, "utf8"));
+        if (!originUrl)
+            continue;
+        const hit = resolveCandidateCheckout(originUrl, dirname(join(root, ".git")), root);
+        if (hit)
+            return hit;
+    }
+    return null;
+}
+
 /**
  * The local parent checkout `root` was cloned from (e.g. `workspace: "branch"`
  * subagent/swarm clones), or null when `root` is a primary checkout or remote clone.
@@ -248,38 +284,7 @@ export function localCloneOriginRoot(root) {
         const dirs = resolveGitDirs(root);
         if (!dirs)
             return null;
-        const altCandidates = [join(dirs.gitdir, "objects", "info", "alternates")];
-        const commonAlt = join(dirs.commonDir, "objects", "info", "alternates");
-        if (commonAlt !== altCandidates[0])
-            altCandidates.push(commonAlt);
-
-        for (const altPath of altCandidates) {
-            if (!existsSync(altPath))
-                continue;
-            const objectsBase = dirname(dirname(altPath));
-            const altLines = readFileSync(altPath, "utf8").split(/\r?\n/);
-            for (const raw of altLines) {
-                const line = raw.trim();
-                if (!line || line.startsWith("#"))
-                    continue;
-                const objDir = isAbsolute(line) ? resolve(line) : resolve(objectsBase, line);
-                const hit = checkoutFromObjectsDir(objDir, root, root);
-                if (hit)
-                    return hit;
-            }
-        }
-        const cfgCandidates = [join(dirs.commonDir, "config"), join(dirs.gitdir, "config")];
-        for (const cfgPath of cfgCandidates) {
-            if (!existsSync(cfgPath))
-                continue;
-            const originUrl = parseOriginUrlFromGitConfig(readFileSync(cfgPath, "utf8"));
-            if (originUrl) {
-                const hit = resolveCandidateCheckout(originUrl, dirname(join(root, ".git")), root);
-                if (hit)
-                    return hit;
-            }
-        }
-        return null;
+        return findOriginFromAlternates(dirs, root) ?? findOriginFromGitConfigs(dirs, root);
     }
     catch {
         return null;

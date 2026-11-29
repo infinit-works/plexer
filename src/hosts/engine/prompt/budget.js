@@ -1,4 +1,4 @@
-import { cleanPromptBoilerplate } from './intent.js';
+import { cleanPromptBoilerplate, stripRuntimeTechNames } from './intent.js';
 
 export const HOOK_BUDGETS = {
     qaSingleHitBytes: 2000, qaMultiHitBytes: 2000, qaMergedBytes: 2600, qaMaxInlined: 3,
@@ -38,10 +38,10 @@ export const GEMINI_HOOK_BUDGETS = {
 };
 
 export const XHIGH_GEMINI_HOOK_BUDGETS = {
-    qaSingleHitBytes: 3600, qaMultiHitBytes: 3200, qaMergedBytes: 5800, qaMaxInlined: 4,
-    editSingleHitBytes: 3400, editMultiHitBytes: 2600, editMergedBytes: 5000, editMaxInlined: 3,
-    singleQueryInline: 3, multiQueryInline: 2, pinBytes: 4600, pinMax: 3, editTotalBytes: 5400,
-    qaMultiSubsystemMergedBytes: 4000,
+    qaSingleHitBytes: 3400, qaMultiHitBytes: 3000, qaMergedBytes: 5800, qaMaxInlined: 4,
+    editSingleHitBytes: 3200, editMultiHitBytes: 2400, editMergedBytes: 5000, editMaxInlined: 3,
+    singleQueryInline: 3, multiQueryInline: 2, pinBytes: 4400, pinMax: 3, editTotalBytes: 5000,
+    qaMultiSubsystemMergedBytes: 3800,
 };
 
 export function isFastGeminiModelProfile(input) {
@@ -59,7 +59,7 @@ export function isNarrowPrompt(prompt) {
     if (text.length <= 280) return true;
     if (text.length > 520) return false;
     if (/(?:^|\n)\s*(?:\d+\.|[-*])\s+[\s\S]*\n\s*(?:\d+\.|[-*])\s+/.test(text)) return false;
-    const files = new Set(text.match(NARROW_PROMPT_FILE_RE) ?? []);
+    const files = new Set(stripRuntimeTechNames(text).match(NARROW_PROMPT_FILE_RE) ?? []);
     return files.size <= 1;
 }
 
@@ -101,13 +101,13 @@ export function isOrchestratorInput(input, agyState = null) {
     return Boolean(agyState?.isOrchestratorModel);
 }
 
-export function mergeMultiQueryHits(results, editEnvelope, opts = {}) {
+function createMultiQueryHitMerger() {
     const mergedSeen = new Set();
     const mergedSymbolTitles = new Set();
     const mergedFileCounts = new Map();
     const mergedHits = [];
     const minDistinctTarget = 4;
-    const pushHit = (h, rank, maxPerFile = 2) => {
+    const pushHit = (h, rank, maxPerFile = 2, editEnvelope = false) => {
         if (!h || mergedSeen.has(h.pointer)) return false;
         const fileKey = (h.pointer || '').split(':')[0];
         const titleKey = `${fileKey}:${h.title ?? ''}`;
@@ -119,23 +119,35 @@ export function mergeMultiQueryHits(results, editEnvelope, opts = {}) {
         mergedHits.push(h);
         return true;
     };
-    for (const r of results) if (!pushHit(r?.hits?.[0], 0, 1) && editEnvelope) pushHit(r?.hits?.[1], 1, 1);
-    if (editEnvelope) {
-        for (let rank = 1; rank < 3; rank++) for (const r of results) pushHit(r?.hits?.[rank], rank, 1);
-        for (const r of results) if (r?.hits?.[0]?.code) pushHit(r.hits[0], 0, 2);
-    } else {
-        for (const r of results) if (r?.hits?.[0]?.code) pushHit(r.hits[0], 0, 2);
-        for (let rank = 1; rank < 3; rank++) for (const r of results) pushHit(r?.hits?.[rank], rank, 1);
-    }
-    if (mergedHits.length < minDistinctTarget) for (let rank = 0; rank < 3; rank++) for (const r of results) pushHit(r?.hits?.[rank], rank, 2);
+    return { mergedSeen, mergedHits, minDistinctTarget, pushHit };
+}
+
+function fillFallbackMultiQueryHits(results, mergedSeen, mergedHits, minDistinctTarget, editEnvelope, pushHit) {
     if (mergedHits.length < minDistinctTarget) {
-        for (let rank = 0; rank < 3; rank++) {
-            for (const r of results) {
-                const h = r?.hits?.[rank];
-                if (h && !mergedSeen.has(h.pointer)) { mergedSeen.add(h.pointer); mergedHits.push(h); }
-            }
+        for (let rank = 0; rank < 3; rank++) for (const r of results) pushHit(r?.hits?.[rank], rank, 2, editEnvelope);
+    }
+    if (mergedHits.length >= minDistinctTarget) return;
+    for (let rank = 0; rank < 3; rank++) {
+        for (const r of results) {
+            const h = r?.hits?.[rank];
+            if (h && !mergedSeen.has(h.pointer)) { mergedSeen.add(h.pointer); mergedHits.push(h); }
         }
     }
+}
+
+export function mergeMultiQueryHits(results, editEnvelope, _opts = {}) {
+    const { mergedSeen, mergedHits, minDistinctTarget, pushHit } = createMultiQueryHitMerger();
+    for (const r of results) {
+        if (!pushHit(r?.hits?.[0], 0, 1, editEnvelope) && editEnvelope) pushHit(r?.hits?.[1], 1, 1, editEnvelope);
+    }
+    if (editEnvelope) {
+        for (let rank = 1; rank < 3; rank++) for (const r of results) pushHit(r?.hits?.[rank], rank, 1, true);
+        for (const r of results) if (r?.hits?.[0]?.code) pushHit(r.hits[0], 0, 2, true);
+    } else {
+        for (const r of results) if (r?.hits?.[0]?.code) pushHit(r.hits[0], 0, 2, false);
+        for (let rank = 1; rank < 3; rank++) for (const r of results) pushHit(r?.hits?.[rank], rank, 1, false);
+    }
+    fillFallbackMultiQueryHits(results, mergedSeen, mergedHits, minDistinctTarget, editEnvelope, pushHit);
     return mergedHits;
 }
 
@@ -273,24 +285,60 @@ export function countHitSubsystemDirs(hits, limit = 5) {
     return dirs.size;
 }
 
-export function enforceMergedHitsBudget(mergedHits, intent, queryCount, budgets = HOOK_BUDGETS) {
-    const activeBudgets = budgets ?? HOOK_BUDGETS;
+function resolveMergedHitsBytesCap(mergedHits, intent, queryCount, activeBudgets) {
     const isGemini = activeBudgets === GEMINI_HOOK_BUDGETS
         || activeBudgets === XHIGH_GEMINI_HOOK_BUDGETS
         || activeBudgets === FAST_GEMINI_HOOK_BUDGETS
         || activeBudgets === GEMINI_NARROW_HOOK_BUDGETS;
-    const isMultiSubsystemQa = !intent.editEnvelope && countHitSubsystemDirs(mergedHits) >= 3;
+    if (intent.editEnvelope) {
+        const maxMergedBytes = isGemini ? activeBudgets.editMergedBytes : (queryCount >= 3 ? Math.min(activeBudgets.editMergedBytes, 2400) : activeBudgets.editMergedBytes);
+        return { isGemini, maxMergedBytes };
+    }
+    const isMultiSubsystemQa = countHitSubsystemDirs(mergedHits) >= 3;
     const geminiCallSiteCap = activeBudgets === FAST_GEMINI_HOOK_BUDGETS
         ? 4200
         : (activeBudgets === GEMINI_NARROW_HOOK_BUDGETS ? 3400 : 5200);
-    const maxMergedBytes = intent.editEnvelope
-        ? (isGemini ? activeBudgets.editMergedBytes : (queryCount >= 3 ? Math.min(activeBudgets.editMergedBytes, 2400) : activeBudgets.editMergedBytes))
-        : (isMultiSubsystemQa
-            ? Math.min(activeBudgets.qaMergedBytes, activeBudgets.qaMultiSubsystemMergedBytes ?? 2200)
-            : (intent.wantsCallSites ? Math.min(activeBudgets.qaMergedBytes, isGemini ? geminiCallSiteCap : 3600) : activeBudgets.qaMergedBytes));
+    const maxMergedBytes = isMultiSubsystemQa
+        ? Math.min(activeBudgets.qaMergedBytes, activeBudgets.qaMultiSubsystemMergedBytes ?? 2200)
+        : (intent.wantsCallSites ? Math.min(activeBudgets.qaMergedBytes, isGemini ? geminiCallSiteCap : 3600) : activeBudgets.qaMergedBytes);
+    const callSiteReserve = (!isGemini && intent.wantsCallSites && (mergedHits?.[0]?.callSites?.length ?? 0) > 4)
+        ? Math.min(900, (mergedHits[0].callSites.length ?? 0) * 45)
+        : 0;
+    return { isGemini, maxMergedBytes: callSiteReserve > 0 ? Math.max(1200, maxMergedBytes - callSiteReserve) : maxMergedBytes };
+}
+
+function hasUnseenLaterEditHitFile(mergedHits, idx, fileKey, inlinedFiles, isGemini, editEnvelope) {
+    if (isGemini || !editEnvelope || !fileKey || !inlinedFiles.has(fileKey)) return false;
+    return mergedHits.slice(idx + 1).some((oh) => {
+        const of = String(oh?.pointer ?? '').split(':')[0];
+        return oh?.code && of && !inlinedFiles.has(of);
+    });
+}
+
+function tryInlineMergedHit(mergedHits, idx, h, fileKey, state, maxInlinedHits, effMergedCap) {
+    if (state.inlinedCount >= maxInlinedHits) return false;
+    const b = Buffer.byteLength(h.code, 'utf8');
+    if (state.inlinedCount === 0 || state.inlinedBytes + b <= effMergedCap) {
+        state.inlinedBytes += b;
+        state.inlinedCount++;
+        if (fileKey) state.inlinedFiles.add(fileKey);
+        return true;
+    }
+    const nextTotal = tryInlineTrimmedOrReclaimedHit(mergedHits, idx, h, state.inlinedBytes, effMergedCap);
+    if (nextTotal !== null) {
+        state.inlinedBytes = nextTotal;
+        state.inlinedCount++;
+        if (fileKey) state.inlinedFiles.add(fileKey);
+        return true;
+    }
+    return false;
+}
+
+export function enforceMergedHitsBudget(mergedHits, intent, queryCount, budgets = HOOK_BUDGETS) {
+    const activeBudgets = budgets ?? HOOK_BUDGETS;
+    const { isGemini, maxMergedBytes } = resolveMergedHitsBytesCap(mergedHits, intent, queryCount, activeBudgets);
     const maxInlinedHits = intent.editEnvelope ? activeBudgets.editMaxInlined : activeBudgets.qaMaxInlined;
-    let inlinedBytes = 0, inlinedCount = 0;
-    const inlinedFiles = new Set();
+    const state = { inlinedBytes: 0, inlinedCount: 0, inlinedFiles: new Set() };
     for (let idx = 0; idx < mergedHits.length; idx++) {
         const h = mergedHits[idx];
         if (idx > 0 && h.wantsCallSites && (h.callSites?.length ?? 0) > 10) h.wantsCallSites = false;
@@ -300,30 +348,10 @@ export function enforceMergedHitsBudget(mergedHits, intent, queryCount, budgets 
             trimFirstHitHelpersForNext(h, mergedHits, maxMergedBytes);
         }
         const fileKey = String(h.pointer ?? '').split(':')[0];
-        const hasUnseenLaterFile = Boolean(
-            !isGemini
-            && intent.editEnvelope
-            && fileKey
-            && inlinedFiles.has(fileKey)
-            && mergedHits.slice(idx + 1).some((oh) => {
-                const of = String(oh?.pointer ?? '').split(':')[0];
-                return oh?.code && of && !inlinedFiles.has(of);
-            }),
-        );
-        const effMergedCap = hasUnseenLaterFile ? Math.max(0, maxMergedBytes - Math.min(900, Math.floor(maxMergedBytes * 0.45))) : maxMergedBytes;
-        const b = Buffer.byteLength(h.code, 'utf8');
-        if (inlinedCount < maxInlinedHits && (inlinedCount === 0 || inlinedBytes + b <= effMergedCap)) {
-            inlinedBytes += b; inlinedCount++;
-            if (fileKey) inlinedFiles.add(fileKey);
-            continue;
-        }
-        const nextTotal = inlinedCount < maxInlinedHits
-            ? tryInlineTrimmedOrReclaimedHit(mergedHits, idx, h, inlinedBytes, effMergedCap) : null;
-        if (nextTotal !== null) {
-            inlinedBytes = nextTotal; inlinedCount++;
-            if (fileKey) inlinedFiles.add(fileKey);
-            continue;
-        }
+        const effMergedCap = hasUnseenLaterEditHitFile(mergedHits, idx, fileKey, state.inlinedFiles, isGemini, intent.editEnvelope)
+            ? Math.max(0, maxMergedBytes - Math.min(900, Math.floor(maxMergedBytes * 0.45)))
+            : maxMergedBytes;
+        if (tryInlineMergedHit(mergedHits, idx, h, fileKey, state, maxInlinedHits, effMergedCap)) continue;
         const oldFooter = h.code.match(/\n\/\/ other symbols in [^\n]+:\s*(.+)$/);
         if (oldFooter && !h.otherSymbols) h.otherSymbols = oldFooter[1];
         delete h.code;

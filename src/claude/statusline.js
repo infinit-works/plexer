@@ -1,5 +1,7 @@
 import { renderStatusline, renderSubagent } from './format.js';
+import { contextDirFor } from '../context/node-file.js';
 import { nearestPlexerRoot } from '../graph/root.js';
+import { openSqliteStore, readGraphCountsFromSqlite, readGraphMetaFromSqlite } from '../storage/sqlite-store.js';
 import {
     readStats,
     readSession,
@@ -12,17 +14,30 @@ import {
 /**
  * The statusline's fast path is the hook-maintained cache (plexer/.cache/stats.json).
  * When it's absent — a fresh checkout, or a plain `plexer build` that doesn't write the
- * cache — fall back to reading the graph itself (wiring.json) so the bar reflects reality
- * immediately instead of showing "not built". An empty wiring.json is still a graph
- * (docs-only repos legitimately have 0 nodes); "not built" is only when the artifact
- * is missing. The graph carries no drift signal, so it reads as synced until the next
- * edit repopulates the cache. Still a pure read (no subprocess): the cache is preferred
- * because it carries live dirty/stale state.
+ * cache — fall back to reading the canonical SQLite graph (or wiring.json) so the bar
+ * reflects reality immediately instead of showing "not built". Still a pure read (no
+ * subprocess): the cache is preferred because it carries live dirty/stale state.
  */
 export function resolveStats(dir) {
     const cached = readStats(dir);
     if (cached && cached.nodeCount > 0)
         return cached;
+    const outDir = contextDirFor(dir);
+    const store = openSqliteStore(outDir, { create: false, readOnly: true });
+    if (store) {
+        const meta = readGraphMetaFromSqlite(store);
+        if (meta) {
+            const counts = readGraphCountsFromSqlite(store);
+            return {
+                ...emptyStats(),
+                ...(cached ?? {}),
+                nodeCount: counts.nodeCount,
+                edgeCount: counts.edgeCount,
+                languages: Array.isArray(meta.languages) ? meta.languages : [],
+                totalCount: counts.nodeCount,
+            };
+        }
+    }
     const wiring = readWiring(dir);
     if (wiring)
         return { ...emptyStats(), ...(cached ?? {}), ...computeStats(wiring) };

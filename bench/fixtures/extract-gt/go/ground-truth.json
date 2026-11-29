@@ -1,0 +1,59 @@
+{
+  "language": "go",
+  "tier": "depth",
+  "symbols": [
+    { "path": "pkg/store/store.go", "name": "Store", "kind": "interface", "startLine": 2 },
+    { "path": "pkg/store/store.go", "name": "Put", "kind": "method", "owner": "Store", "startLine": 3 },
+    { "path": "pkg/store/store.go", "name": "Has", "kind": "method", "owner": "Store", "startLine": 4 },
+    { "path": "pkg/store/store.go", "name": "MemStore", "kind": "struct", "startLine": 6 },
+    { "path": "pkg/store/store.go", "name": "Put", "kind": "method", "owner": "MemStore", "startLine": 7 },
+    { "path": "pkg/store/store.go", "name": "Has", "kind": "method", "owner": "MemStore", "startLine": 10 },
+    { "path": "pkg/store/store.go", "name": "BoxTarget", "kind": "struct", "startLine": 13 },
+    { "path": "pkg/store/store.go", "name": "Deliver", "kind": "method", "owner": "BoxTarget", "startLine": 14 },
+    { "path": "pkg/store/store.go", "name": "Box", "kind": "struct", "startLine": 17 },
+    { "path": "pkg/store/store.go", "name": "Val", "kind": "field", "owner": "Box", "startLine": 18 },
+    { "path": "pkg/store/store.go", "name": "Get", "kind": "method", "owner": "Box", "startLine": 20 },
+    { "path": "pkg/store/store.go", "name": "NewStore", "kind": "function", "startLine": 23 },
+
+    { "path": "pkg/builder/builder.go", "name": "FluentTarget", "kind": "struct", "startLine": 2 },
+    { "path": "pkg/builder/builder.go", "name": "Commit", "kind": "method", "owner": "FluentTarget", "startLine": 3 },
+    { "path": "pkg/builder/builder.go", "name": "Builder", "kind": "struct", "startLine": 6 },
+    { "path": "pkg/builder/builder.go", "name": "tag", "kind": "field", "owner": "Builder", "startLine": 7 },
+    { "path": "pkg/builder/builder.go", "name": "NewBuilder", "kind": "function", "startLine": 9 },
+    { "path": "pkg/builder/builder.go", "name": "WithTag", "kind": "method", "owner": "Builder", "startLine": 12 },
+    { "path": "pkg/builder/builder.go", "name": "Build", "kind": "method", "owner": "Builder", "startLine": 16 },
+
+    { "path": "pkg/decoy/decoy.go", "name": "DecoyStore", "kind": "struct", "startLine": 2 },
+    { "path": "pkg/decoy/decoy.go", "name": "Put", "kind": "method", "owner": "DecoyStore", "startLine": 3 },
+    { "path": "pkg/decoy/decoy.go", "name": "DecoyBox", "kind": "struct", "startLine": 6 },
+    { "path": "pkg/decoy/decoy.go", "name": "Get", "kind": "method", "owner": "DecoyBox", "startLine": 7 },
+
+    { "path": "cmd/app/main.go", "name": "formatKey", "kind": "function", "startLine": 6 },
+    { "path": "cmd/app/main.go", "name": "applyFn", "kind": "function", "startLine": 9 },
+    { "path": "cmd/app/main.go", "name": "Run", "kind": "function", "startLine": 12 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "cmd/app/main.go" }, "target": { "path": "pkg/builder/builder.go" } },
+    { "relation": "imports", "source": { "path": "cmd/app/main.go" }, "target": { "path": "pkg/store/store.go" } },
+    { "relation": "references", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "cmd/app/main.go", "name": "formatKey" } },
+
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/store/store.go", "name": "Get", "owner": "Box" }, "callSiteLines": [15] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/store/store.go", "name": "Deliver", "owner": "BoxTarget" }, "callSiteLines": [15] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/builder/builder.go", "name": "NewBuilder" }, "callSiteLines": [16] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/builder/builder.go", "name": "WithTag", "owner": "Builder" }, "callSiteLines": [16] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/builder/builder.go", "name": "Build", "owner": "Builder" }, "callSiteLines": [16] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/builder/builder.go", "name": "Commit", "owner": "FluentTarget" }, "callSiteLines": [16] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/store/store.go", "name": "NewStore" }, "callSiteLines": [17] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/store/store.go", "name": "Put", "owner": "Store" }, "callSiteLines": [18, 20] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/store/store.go", "name": "Put", "owner": "MemStore" }, "callSiteLines": [18, 20] },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "cmd/app/main.go", "name": "applyFn" }, "callSiteLines": [19] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/decoy/decoy.go", "name": "Put", "owner": "DecoyStore" }, "reason": "DecoyStore lacks Has() so does not implement Store and must not link" },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "Run" }, "target": { "path": "pkg/decoy/decoy.go", "name": "Get", "owner": "DecoyBox" }, "reason": "unrelated DecoyBox.Get must not link" },
+    { "relation": "calls", "source": { "path": "cmd/app/main.go", "name": "applyFn" }, "target": { "path": "pkg/decoy/decoy.go", "anySymbol": true }, "reason": "applyFn must not link to decoy" },
+    { "relation": "calls", "source": { "path": "pkg/builder/builder.go", "anySymbol": true }, "target": { "path": "pkg/decoy/decoy.go", "anySymbol": true }, "reason": "builder must not link to decoy" },
+    { "relation": "references", "source": { "path": "cmd/app/main.go", "anySymbol": true }, "target": { "path": "pkg/decoy/decoy.go", "anySymbol": true }, "reason": "decoy must not be referenced" },
+    { "relation": "implements", "source": { "path": "pkg/decoy/decoy.go", "name": "DecoyStore" }, "target": { "path": "pkg/store/store.go", "name": "Store" }, "reason": "DecoyStore does not implement Store" }
+  ]
+}

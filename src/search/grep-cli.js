@@ -13,7 +13,7 @@ import { isSpanCovered } from "../agy/spans.js";
 import { fmtLine, plural, spanRange } from "../util/span.js";
 import { contextDirFor } from "../context/node-file.js";
 import { loadGraphCached } from "../context/graph-store.js";
-import { grepGraph, grepGraphMany } from "./grep.js";
+import { grepGraphMany } from "./grep.js";
 import { compileSafeUserRegex } from "./user-regexp.js";
 function groupHeader(g) {
     const edgeSuffix = g.inDegree > 0 ? ` · ${g.inDegree} in-edges` : "";
@@ -166,48 +166,56 @@ function prepareCompiledPatternSpec(pattern, opts) {
     return { pattern, fixed: true, ignoreCase: Boolean(opts.ignoreCase) };
 }
 
+function recordInitialSeenGroups(groups, seen) {
+    for (const g of groups) {
+        const symKey = g.symbol?.id ?? `file:${g.path}`;
+        if (g.contextBlocks?.length) {
+            for (const b of g.contextBlocks) seen.add(`${symKey}:${b.start}-${b.end}`);
+        } else if (g.hits.length) {
+            seen.add(`${symKey}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`);
+        }
+    }
+}
+
+function filterGroupAgainstSeen(g, seen) {
+    const symKey = g.symbol?.id ?? `file:${g.path}`;
+    if (g.contextBlocks?.length) {
+        const blocks = g.contextBlocks.filter((b) => {
+            const key = `${symKey}:${b.start}-${b.end}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        });
+        return blocks.length > 0 ? { ...g, contextBlocks: blocks } : null;
+    }
+    if (!g.hits.length) return null;
+    const key = `${symKey}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+    return g;
+}
+
 function dedupeCrossPatternGroups(hitResults) {
-    if (hitResults.length < 2)
-        return hitResults;
+    if (hitResults.length < 2) return hitResults;
     const seen = new Set();
     return hitResults.map((res, idx) => {
         if (idx === 0) {
-            for (const g of res.groups) {
-                const symKey = g.symbol?.id ?? `file:${g.path}`;
-                if (g.contextBlocks?.length) {
-                    for (const b of g.contextBlocks)
-                        seen.add(`${symKey}:${b.start}-${b.end}`);
-                }
-                else if (g.hits.length) {
-                    seen.add(`${symKey}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`);
-                }
-            }
+            recordInitialSeenGroups(res.groups, seen);
             return res;
         }
-        const filteredGroups = [];
-        for (const g of res.groups) {
-            const symKey = g.symbol?.id ?? `file:${g.path}`;
-            if (g.contextBlocks?.length) {
-                const blocks = g.contextBlocks.filter((b) => {
-                    const key = `${symKey}:${b.start}-${b.end}`;
-                    if (seen.has(key))
-                        return false;
-                    seen.add(key);
-                    return true;
-                });
-                if (blocks.length > 0)
-                    filteredGroups.push({ ...g, contextBlocks: blocks });
-            }
-            else if (g.hits.length) {
-                const key = `${symKey}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`;
-                if (!seen.has(key)) {
-                    seen.add(key);
-                    filteredGroups.push(g);
-                }
-            }
-        }
+        const filteredGroups = res.groups.map((g) => filterGroupAgainstSeen(g, seen)).filter(Boolean);
         return filteredGroups.length === res.groups.length ? res : { ...res, groups: filteredGroups };
     });
+}
+
+function printGrepMisses(missResults, patternCount, hitCount) {
+    if (missResults.length === 0) return;
+    if (patternCount >= 2 && hitCount > 0) {
+        const labels = missResults.map((r) => `"${r.pattern}"`).join(", ");
+        console.error(`no hits in ${missResults[0].filesSearched} indexed files for: ${labels}`);
+        return;
+    }
+    for (const r of missResults) console.error(zeroHitNote(r));
 }
 
 /**
@@ -218,8 +226,7 @@ function dedupeCrossPatternGroups(hitResults) {
  */
 export function runGrepCommand(patternInput, dir, opts) {
     const root = resolve(dir);
-    const contextDir = contextDirFor(root, opts.globalDir);
-    const graph = loadGraphCached(contextDir);
+    const graph = loadGraphCached(contextDirFor(root, opts.globalDir));
     if (!graph) {
         console.error("✗ no graph — run plexer build first");
         process.exit(1);
@@ -229,20 +236,14 @@ export function runGrepCommand(patternInput, dir, opts) {
     try {
         const specs = patterns.map((p) => prepareCompiledPatternSpec(p, opts));
         results = grepGraphMany(graph, root, specs, {
-            ignoreCase: opts.ignoreCase,
-            fixed: opts.fixed,
-            in: opts.in,
+            ignoreCase: opts.ignoreCase, fixed: opts.fixed, in: opts.in,
             context: opts.context !== undefined ? Number(opts.context) : undefined,
-            source: opts.source,
-            skipIgnoredScan: Boolean(opts.skipIgnoredScan),
+            source: opts.source, skipIgnoredScan: Boolean(opts.skipIgnoredScan),
             includeIgnoredDirsOnMultiHit: Boolean(opts.json),
         });
-    }
-    catch (err) {
-        // ReDoS or unindexed `--in` prefix errors still exit 1 loudly.
+    } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        const patLabel = patterns[0] ?? "";
-        console.error(err instanceof SyntaxError ? `✗ invalid pattern "${patLabel}": ${message}` : `✗ ${message}`);
+        console.error(err instanceof SyntaxError ? `✗ invalid pattern "${patterns[0] ?? ""}": ${message}` : `✗ ${message}`);
         process.exit(1);
         return;
     }
@@ -251,24 +252,11 @@ export function runGrepCommand(patternInput, dir, opts) {
         return;
     }
     const hitResults = results.filter((r) => r.totalHits > 0);
-    const missResults = results.filter((r) => r.totalHits === 0);
-    if (missResults.length > 0) {
-        if (patterns.length >= 2 && hitResults.length > 0) {
-            const labels = missResults.map((r) => `"${r.pattern}"`).join(", ");
-            console.error(`no hits in ${missResults[0].filesSearched} indexed files for: ${labels}`);
-        }
-        else {
-            for (const r of missResults)
-                console.error(zeroHitNote(r));
-        }
-    }
-    if (hitResults.length > 0) {
-        const seenSpans = !opts.explicitContext && opts.sessionId ? readAgySession(opts.sessionId)?.seenSpans : null;
-        const singleBudget = opts.explicitContext ? 4800 : 3000;
-        const dedupedHits = dedupeCrossPatternGroups(hitResults).filter((r) => r.groups.length > 0);
-        const perPatternBudget = dedupedHits.length >= 2 ? Math.max(850, Math.floor(7200 / dedupedHits.length)) : singleBudget;
-        const outBlocks = dedupedHits.map((r) => formatGrepResult(r, { maxBytes: perPatternBudget, explicitContext: Boolean(opts.explicitContext), seenSpans }).trimEnd());
-        if (outBlocks.length > 0)
-            process.stdout.write(`${outBlocks.join("\n\n")}\n`);
-    }
+    printGrepMisses(results.filter((r) => r.totalHits === 0), patterns.length, hitResults.length);
+    if (hitResults.length === 0) return;
+    const seenSpans = !opts.explicitContext && opts.sessionId ? readAgySession(opts.sessionId)?.seenSpans : null;
+    const dedupedHits = dedupeCrossPatternGroups(hitResults).filter((r) => r.groups.length > 0);
+    const perPatternBudget = dedupedHits.length >= 2 ? Math.max(850, Math.floor(7200 / dedupedHits.length)) : (opts.explicitContext ? 4800 : 3000);
+    const outBlocks = dedupedHits.map((r) => formatGrepResult(r, { maxBytes: perPatternBudget, explicitContext: Boolean(opts.explicitContext), seenSpans }).trimEnd());
+    if (outBlocks.length > 0) process.stdout.write(`${outBlocks.join("\n\n")}\n`);
 }

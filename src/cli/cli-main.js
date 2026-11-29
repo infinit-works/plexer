@@ -9,6 +9,21 @@ import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../graph
 import { readCurrentVersion } from "../util/cli-meta.js";
 import { normalizePathPrefix } from "../util/paths.js";
 
+let cachedCliVersion = null;
+function getCliVersion() {
+    return (cachedCliVersion ??= readCurrentVersion(import.meta.url));
+}
+
+let cachedAskMod = null;
+async function loadAskMod() {
+    return (cachedAskMod ??= await import("../ask/ask.js"));
+}
+
+let cachedWorkspacePathMod = null;
+async function loadWorkspacePathMod() {
+    return (cachedWorkspacePathMod ??= await import("../graph/workspace-path.js"));
+}
+
 const DIR_ARG = ["[dir]", "repository root (default: nearest ancestor with a plexer/ index)"];
 const ROOT_LOOKUP_TTL_MS = 2000;
 const ROOT_LOOKUP_CACHE_MAX = 64;
@@ -35,7 +50,34 @@ function cachedNearestPlexerRoot(dirPath, globalDir) {
 }
 const NO_REFRESH_FLAG = ["--no-refresh", "skip the freshness check — answer from the graph as-is"];
 const VIZ_TABS = ["context", "code", "modules", "symbols", "outline", "treemap"];
-const KNOWN_AGENT_LIST = "agents, adal, cursor, gemini, grok, hermes, antigravity, copilot, kiro, windsurf, claude, opencode";
+const KNOWN_AGENT_LIST = "codex (agents), adal, cursor, gemini, grok, hermes, antigravity, copilot, kiro, windsurf, claude, opencode";
+const AGENT_ID_ALIASES = {
+    codex: "agents",
+    "openai-codex": "agents",
+    agy: "antigravity",
+    "claude-code": "claude",
+    claude_code: "claude",
+};
+
+function parseAndNormalizeAgentIds(rawAgents, validIds) {
+    if (!Array.isArray(rawAgents) || rawAgents.length === 0) return { ids: null, unknown: [] };
+    const tokens = rawAgents
+        .flatMap((item) => String(item ?? "").split(/[\s,]+/))
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+    const ids = [];
+    const unknown = [];
+    const allowed = validIds ? new Set(validIds) : null;
+    for (const tok of tokens) {
+        const canonical = AGENT_ID_ALIASES[tok] || tok;
+        if (allowed && !allowed.has(canonical)) {
+            if (!unknown.includes(tok)) unknown.push(tok);
+            continue;
+        }
+        if (!ids.includes(canonical)) ids.push(canonical);
+    }
+    return { ids, unknown };
+}
 const CLI_BIN_PATH = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
 const VIEWER_DIR = fileURLToPath(new URL("../viewer/", import.meta.url));
 
@@ -190,25 +232,22 @@ const DASH_POS_CMD_OPTS = {
         values: new Set(["--dir", "--session", "--in", "-C", "--context"]),
     },
     ask: {
-        bools: new Set(["--source", "--no-source", "--full", "--json", "--no-graph-rank", "--graph-rank", "--no-refresh", "--refresh", "--no-daemon", "-h", "--help"]),
-        values: new Set(["--dir", "--session", "--in", "-n", "--limit"]),
+        bools: new Set(["--source", "--no-source", "--full", "--json", "--no-graph-rank", "--graph-rank", "--semantic", "--no-refresh", "--refresh", "--no-daemon", "-h", "--help"]),
+        values: new Set(["--dir", "--session", "--in", "-n", "--limit", "--semantic-model", "--semantic-endpoint"]),
     },
 };
 
-function normalizeLeadingDashPositionalArgs(argv) {
-    if (!Array.isArray(argv) || argv.length <= 3) return argv;
-    let cmdIdx = -1;
+function findSubcommandTokenIndex(argv) {
     for (let i = 2; i < argv.length; i++) {
         const a = String(argv[i]);
         if (a === "--no-daemon" || a === "-v" || a === "-V" || a === "--version" || a === "-h" || a === "--help" || a.startsWith("--dir=") || a.startsWith("--session=")) continue;
         if ((a === "--dir" || a === "--session") && i + 1 < argv.length) { i++; continue; }
-        if (!a.startsWith("-")) cmdIdx = i;
-        break;
+        return a.startsWith("-") ? -1 : i;
     }
-    if (cmdIdx === -1) return argv;
-    const spec = DASH_POS_CMD_OPTS[String(argv[cmdIdx])];
-    if (!spec) return argv;
-    const rest = argv.slice(cmdIdx + 1);
+    return -1;
+}
+
+function partitionSubcommandTokens(rest, spec) {
     const optTokens = [];
     const posTokens = [];
     let tailAfterDash = null;
@@ -226,6 +265,16 @@ function normalizeLeadingDashPositionalArgs(argv) {
         }
         posTokens.push(tok);
     }
+    return { optTokens, posTokens, tailAfterDash };
+}
+
+function normalizeLeadingDashPositionalArgs(argv) {
+    if (!Array.isArray(argv) || argv.length <= 3) return argv;
+    const cmdIdx = findSubcommandTokenIndex(argv);
+    if (cmdIdx === -1) return argv;
+    const spec = DASH_POS_CMD_OPTS[String(argv[cmdIdx])];
+    if (!spec) return argv;
+    const { optTokens, posTokens, tailAfterDash } = partitionSubcommandTokens(argv.slice(cmdIdx + 1), spec);
     if (!posTokens.some((t) => t.startsWith("-"))) return argv;
     return [...argv.slice(0, cmdIdx + 1), ...optTokens, "--", ...posTokens, ...(tailAfterDash ? tailAfterDash.slice(1) : [])];
 }
@@ -264,26 +313,18 @@ function installCapturedStdioBridge() {
     const origOut = process.stdout.write.bind(process.stdout);
     const origErr = process.stderr.write.bind(process.stderr);
     const origExit = process.exit.bind(process);
-    process.stdout.write = (chunk, enc, cb) => {
+    const makeCapturedWrite = (origWrite, channelKey) => (chunk, enc, cb) => {
         const io = capturedIoStorage.getStore();
         if (!io)
-            return origOut(chunk, enc, cb);
+            return origWrite(chunk, enc, cb);
         const text = Buffer.isBuffer(chunk) ? chunk.toString(typeof enc === "string" ? enc : "utf8") : String(chunk ?? "");
-        io.writeOut(text);
+        io[channelKey](text);
         if (typeof enc === "function") enc();
         else if (typeof cb === "function") cb();
         return true;
     };
-    process.stderr.write = (chunk, enc, cb) => {
-        const io = capturedIoStorage.getStore();
-        if (!io)
-            return origErr(chunk, enc, cb);
-        const text = Buffer.isBuffer(chunk) ? chunk.toString(typeof enc === "string" ? enc : "utf8") : String(chunk ?? "");
-        io.writeErr(text);
-        if (typeof enc === "function") enc();
-        else if (typeof cb === "function") cb();
-        return true;
-    };
+    process.stdout.write = makeCapturedWrite(origOut, "writeOut");
+    process.stderr.write = makeCapturedWrite(origErr, "writeErr");
     process.exit = (code = 0) => {
         if (capturedIoStorage.getStore())
             throw new ExternalCliExitSignal(Number(code) || 0);
@@ -311,115 +352,112 @@ async function withCapturedExternalCli(io, fn) {
     }
 }
 
+function splitTrailingDirFromArg(io, getGlobalDir, arg, { requirePlexerDir = true } = {}) {
+    const rawList = Array.isArray(arg) ? [...arg] : [arg];
+    let dirArg;
+    if (rawList.length >= 2) {
+        const candidateDir = rawList[rawList.length - 1];
+        try {
+            const absCand = resolve(io.cwd, candidateDir);
+            if (existsSync(absCand) && statSync(absCand).isDirectory()) {
+                const hasIndex = hasPlexerIndex(absCand) || existsSync(join(absCand, "plexer")) || Boolean(getGlobalDir());
+                if (hasIndex || (!requirePlexerDir && isAutoBuildableRepo(absCand))) {
+                    dirArg = rawList.pop();
+                }
+            }
+        } catch {
+            // treat as argument
+        }
+    }
+    return { rawList, dirArg };
+}
+
+function resolveQueryRootDir(io, getGlobalDir, dir) {
+    if (dir !== undefined) {
+        const resolved = resolve(io.cwd, dir);
+        let isDir = false;
+        try { isDir = statSync(resolved).isDirectory(); } catch { isDir = false; }
+        if (!isDir) {
+            io.errLine(`✗ directory not found: ${dir}`);
+            io.exit(1);
+        }
+        const { root, levels } = cachedNearestPlexerRoot(resolved, getGlobalDir());
+        if (levels > 0) io.errLine(`[plexer] no plexer/ in ${dir} — answering from ${root}/plexer`);
+        return root;
+    }
+    const { root, levels } = cachedNearestPlexerRoot(io.cwd, getGlobalDir());
+    if (levels > 0) io.errLine(`[plexer] no plexer/ here — answering from ${root}/plexer`);
+    return root;
+}
+
+async function runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote) {
+    const outDir = contextDirFor(root, globalDir);
+    const [{ wiringPath }, { sqliteHasGraph }, { probeDrift, isClean, driftCount }, { triggerBackgroundSync }] = await Promise.all([
+        import("../context/node-file.js"),
+        import("../storage/sqlite-store.js"),
+        import("../graph/fingerprint.js"),
+        import("../claude/edit-hooks.js"),
+    ]);
+    if (!sqliteHasGraph(outDir) && !existsSync(wiringPath(outDir)))
+        return false;
+    const drift = io.probeDrift ? io.probeDrift(root, outDir) : probeDrift(root, outDir);
+    if (drift !== null && isClean(drift)) return true;
+    if (drift === null || driftCount(drift) > 3) {
+        if (!globalDir) triggerBackgroundSync(root);
+        return true;
+    }
+    let timedOut = false;
+    let timer = null;
+    const timeoutPromise = new Promise((resolveTimeout) => {
+        timer = setTimeout(() => { timedOut = true; resolveTimeout({ timedOut: true }); }, 400);
+        if (typeof timer.unref === "function") timer.unref();
+    });
+    const refreshPromise = ensureFreshGraph(root, { contextDir: globalDir, disabled: false });
+    refreshPromise.catch(() => {});
+    const winner = await Promise.race([refreshPromise, timeoutPromise]);
+    if (timer) clearTimeout(timer);
+    if (winner?.timedOut || timedOut) {
+        if (!globalDir) triggerBackgroundSync(root);
+        return true;
+    }
+    const note = refreshNote(winner);
+    if (note) io.errLine(note);
+    return true;
+}
+
+async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded = false } = {}) {
+    if (opts.refresh === false) return;
+    const globalDir = getGlobalDir();
+    const root = resolve(io.cwd, dir);
+    const [{ readWorkspaceMeta }, { ensureFreshChildren, ensureFreshGraph, refreshNote }] = await Promise.all([
+        import("../graph/workspace-path.js"),
+        import("../graph/refresh.js"),
+    ]);
+    const ws = readWorkspaceMeta(root, globalDir);
+    if (ws) {
+        const r = await ensureFreshChildren(root, ws.children, { contextDir: globalDir, disabled: false });
+        const note = refreshNote(r);
+        if (note) io.errLine(note);
+        return;
+    }
+    if (bounded && await runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote))
+        return;
+    const r = await ensureFreshGraph(root, { contextDir: globalDir, disabled: false });
+    const note = refreshNote(r);
+    if (note) io.errLine(note);
+}
+
 function createCliContext(program, currentVersion, ioCtx = null) {
     const io = createIoContext(ioCtx);
     const getGlobalDir = () => program.opts().dir;
     const getSessionId = () => program.opts().session || io.sessionId || resolveSessionIdFromEnv() || null;
-    const cliConfig = () => ({ contextDir: getGlobalDir() });
-    const splitTrailingDir = (arg, { requirePlexerDir = true } = {}) => {
-        const rawList = Array.isArray(arg) ? [...arg] : [arg];
-        let dirArg;
-        if (rawList.length >= 2) {
-            const candidateDir = rawList[rawList.length - 1];
-            try {
-                const absCand = resolve(io.cwd, candidateDir);
-                if (existsSync(absCand) && statSync(absCand).isDirectory()) {
-                    const hasIndex = hasPlexerIndex(absCand) || existsSync(join(absCand, "plexer")) || Boolean(getGlobalDir());
-                    if (hasIndex || (!requirePlexerDir && isAutoBuildableRepo(absCand))) {
-                        dirArg = rawList.pop();
-                    }
-                }
-            } catch {
-                // treat as argument
-            }
-        }
-        return { rawList, dirArg };
-    };
-    const queryRoot = (dir) => {
-        if (dir !== undefined) {
-            const resolved = resolve(io.cwd, dir);
-            let isDir = false;
-            try {
-                isDir = statSync(resolved).isDirectory();
-            } catch {
-                isDir = false;
-            }
-            if (!isDir) {
-                io.errLine(`✗ directory not found: ${dir}`);
-                io.exit(1);
-            }
-            const { root, levels } = cachedNearestPlexerRoot(resolved, getGlobalDir());
-            if (levels > 0) io.errLine(`[plexer] no plexer/ in ${dir} — answering from ${root}/plexer`);
-            return root;
-        }
-        const { root, levels } = cachedNearestPlexerRoot(io.cwd, getGlobalDir());
-        if (levels > 0) io.errLine(`[plexer] no plexer/ here — answering from ${root}/plexer`);
-        return root;
-    };
     const isBlastRepoDir = (candidate) => {
         try {
             const abs = resolve(io.cwd, candidate);
-            if (!statSync(abs).isDirectory()) return false;
-            return Boolean(getGlobalDir()) || hasPlexerIndex(abs) || isAutoBuildableRepo(abs);
+            return statSync(abs).isDirectory() && (Boolean(getGlobalDir()) || hasPlexerIndex(abs) || isAutoBuildableRepo(abs));
         } catch {
             return false;
         }
-    };
-    const refreshBefore = async (dir, opts, { bounded = false } = {}) => {
-        if (opts.refresh === false) return;
-        const globalDir = getGlobalDir();
-        const root = resolve(io.cwd, dir);
-        const [{ readWorkspaceMeta }, { ensureFreshChildren, ensureFreshGraph, refreshNote }] = await Promise.all([
-            import("../graph/workspace-path.js"),
-            import("../graph/refresh.js"),
-        ]);
-        const ws = readWorkspaceMeta(root, globalDir);
-        if (ws) {
-            const r = await ensureFreshChildren(root, ws.children, { contextDir: globalDir, disabled: false });
-            const note = refreshNote(r);
-            if (note) io.errLine(note);
-            return;
-        }
-        if (bounded) {
-            const outDir = contextDirFor(root, globalDir);
-            const [{ wiringPath }, { sqliteHasGraph }, { probeDrift, isClean, driftCount }, { triggerBackgroundSync }] = await Promise.all([
-                import("../context/node-file.js"),
-                import("../storage/sqlite-store.js"),
-                import("../graph/fingerprint.js"),
-                import("../claude/edit-hooks.js"),
-            ]);
-            if (sqliteHasGraph(outDir) || existsSync(wiringPath(outDir))) {
-                const drift = io.probeDrift ? io.probeDrift(root, outDir) : probeDrift(root, outDir);
-                if (drift !== null && isClean(drift)) return;
-                if (drift === null || driftCount(drift) > 3) {
-                    if (!globalDir) triggerBackgroundSync(root);
-                    return;
-                }
-                let timedOut = false;
-                let timer = null;
-                const timeoutPromise = new Promise((resolveTimeout) => {
-                    timer = setTimeout(() => {
-                        timedOut = true;
-                        resolveTimeout({ timedOut: true });
-                    }, 400);
-                    if (typeof timer.unref === "function") timer.unref();
-                });
-                const refreshPromise = ensureFreshGraph(root, { contextDir: globalDir, disabled: false });
-                refreshPromise.catch(() => {});
-                const winner = await Promise.race([refreshPromise, timeoutPromise]);
-                if (timer) clearTimeout(timer);
-                if (winner?.timedOut || timedOut) {
-                    if (!globalDir) triggerBackgroundSync(root);
-                    return;
-                }
-                const note = refreshNote(winner);
-                if (note) io.errLine(note);
-                return;
-            }
-        }
-        const r = await ensureFreshGraph(root, { contextDir: globalDir, disabled: false });
-        const note = refreshNote(r);
-        if (note) io.errLine(note);
     };
     return {
         program,
@@ -434,11 +472,11 @@ function createCliContext(program, currentVersion, ioCtx = null) {
         runExternal: (fn) => withCapturedExternalCli(io, fn),
         getGlobalDir,
         getSessionId,
-        cliConfig,
-        splitTrailingDir,
-        queryRoot,
+        cliConfig: () => ({ contextDir: getGlobalDir() }),
+        splitTrailingDir: (arg, opts) => splitTrailingDirFromArg(io, getGlobalDir, arg, opts),
+        queryRoot: (dir) => resolveQueryRootDir(io, getGlobalDir, dir),
         isBlastRepoDir,
-        refreshBefore,
+        refreshBefore: (dir, opts, refOpts) => refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, refOpts),
     };
 }
 
@@ -481,6 +519,49 @@ function parseBuildConfigOptions(opts, command, ctx) {
     return { buildConfigPatch, onlyDirs, followSubmodulesWasExplicit, followNestedReposWasExplicit };
 }
 
+async function runOptionalSemanticIndex(opts, buildRoot, g, ctx) {
+    if (!opts.semantic || g.semantic) return g.semantic ?? null;
+    let builder = null;
+    try {
+        const askMod = await loadAskMod();
+        builder = askMod?.buildAskEmbeddings || askMod?.buildAskEmbeddingsSync || null;
+    } catch {
+        // Optional semantic module lookup only
+    }
+    if (typeof builder !== "function") return null;
+    try {
+        return await builder(buildRoot, {
+            contextDir: g.contextDir,
+            semanticModel: opts.semanticModel,
+            semanticEndpoint: opts.semanticEndpoint,
+        });
+    } catch (err) {
+        ctx.errLine(`✗ semantic indexing failed: ${err instanceof Error ? err.message : String(err)}`);
+        ctx.exit(1);
+        return null;
+    }
+}
+
+function printBuildReport(g, semanticSummary, ctx) {
+    const fmt = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
+    ctx.writeErr("\n");
+    ctx.outLine(`✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
+    ctx.outLine(`  parsed: ${g.parsed} of ${g.files} files (${g.reused} replayed from cache)`);
+    if (semanticSummary && typeof semanticSummary === "object") {
+        const count = semanticSummary.embedded ?? semanticSummary.vectors ?? semanticSummary.count ?? 0;
+        ctx.outLine(`  semantic: ${count} vector(s) (${semanticSummary.model || ctx.semanticModel || "default"})`);
+    }
+    if (g.seededFrom) ctx.outLine(`  seeded: copied a starting graph from ${g.seededFrom} (git worktree)`);
+    ctx.outLine(`  → ${g.contextDir}`);
+    for (const e of g.errors) ctx.errLine(`✗ ${e}`);
+    const rel = relative(ctx.cwd, g.contextDir) || "plexer";
+    if (process.env.PLEXER_NO_GITIGNORE) {
+        ctx.outLine(`  ${rel}/ is a local cache — add it to your gitignore if you want it untracked.`);
+    } else {
+        ctx.outLine(`  ${rel}/ is git-ignored (added automatically) — a local cache; teammates run \`plexer build\` to get their own.`);
+    }
+}
+
 async function executeBuildCommand(ctx, dir, opts, command) {
     if (opts.gitignore === false) process.env.PLEXER_NO_GITIGNORE = "1";
     if (opts.ignore === false) process.env.PLEXER_NO_IGNORE = "1";
@@ -496,39 +577,25 @@ async function executeBuildCommand(ctx, dir, opts, command) {
     if (isWorkspaceBuildRoot(buildRoot, buildGlobalDir)) {
         const { runWorkspaceBuild } = await import("../graph/workspace-cli.js");
         await ctx.runExternal(() => runWorkspaceBuild(buildRoot, {
-            extensions: opts.extensions,
-            reuse: opts.reuse,
-            childConfig: ctx.cliConfig(),
-            override: buildGlobalDir,
-            includeDirs: opts.includeDir,
+            extensions: opts.extensions, reuse: opts.reuse, exportWiring: Boolean(opts.exportWiring),
+            childConfig: ctx.cliConfig(), override: buildGlobalDir, includeDirs: opts.includeDir,
             followSubmodules: followSubmodulesWasExplicit ? opts.followSubmodules : undefined,
             followNestedRepos: followNestedReposWasExplicit ? opts.followNestedRepos : undefined,
         }));
         return;
     }
     const { buildGraph } = await import("../graph/build.js");
-    const fmt = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
     const g = await buildGraph(buildRoot, {
-        contextDir: buildGlobalDir,
-        extensions: opts.extensions,
-        reuse: opts.reuse,
-        onlyDirs,
-        cards: Boolean(opts.cards),
+        contextDir: buildGlobalDir, extensions: opts.extensions, reuse: opts.reuse,
+        onlyDirs, cards: Boolean(opts.cards), exportWiring: Boolean(opts.exportWiring),
+        ...(opts.semantic ? { semantic: true } : {}),
+        ...(opts.semanticModel ? { semanticModel: opts.semanticModel } : {}),
+        ...(opts.semanticEndpoint ? { semanticEndpoint: opts.semanticEndpoint } : {}),
         onProgress: ({ index, total, file }) =>
             ctx.writeErr(`\rparsing ${index + 1}/${total}: ${file.slice(0, 50).padEnd(50)}`),
     });
-    ctx.writeErr("\n");
-    ctx.outLine(`✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
-    ctx.outLine(`  parsed: ${g.parsed} of ${g.files} files (${g.reused} replayed from cache)`);
-    if (g.seededFrom) ctx.outLine(`  seeded: copied a starting graph from ${g.seededFrom} (git worktree)`);
-    ctx.outLine(`  → ${g.contextDir}`);
-    for (const e of g.errors) ctx.errLine(`✗ ${e}`);
-    const rel = relative(ctx.cwd, g.contextDir) || "plexer";
-    if (process.env.PLEXER_NO_GITIGNORE) {
-        ctx.outLine(`  ${rel}/ is a local cache — add it to your gitignore if you want it untracked.`);
-    } else {
-        ctx.outLine(`  ${rel}/ is git-ignored (added automatically) — a local cache; teammates run \`plexer build\` to get their own.`);
-    }
+    const semanticSummary = await runOptionalSemanticIndex(opts, buildRoot, g, ctx);
+    printBuildReport(g, semanticSummary, { ...ctx, semanticModel: opts.semanticModel });
 }
 
 async function executeCheckCommand(ctx, dirArg, opts) {
@@ -574,6 +641,10 @@ function registerBuildAndCheckCommands(program, ctx) {
         .option("--include-dir <name>", "override SKIP_DIRS for this repo's walks — repeatable", (val, prev) => [...prev, val], [])
         .option("--only-dir <path>", "only index files under this repo-relative path — repeatable", (val, prev) => [...prev, val], [])
         .option("--cards", "also write passive per-file markdown cards (plexer/<dir>/<file>.md and INDEX.md)")
+        .option("--export-wiring", "emit <dir>/.graph/wiring.json alongside the canonical SQLite store")
+        .option("--semantic", "build optional semantic embedding index alongside the graph for `ask --semantic`")
+        .option("--semantic-model <model>", "override embedding model used by `--semantic`")
+        .option("--semantic-endpoint <url>", "override embedding endpoint URL used by `--semantic`")
         .option("--no-gitignore", "skip writing plexer/ into .gitignore (same as PLEXER_NO_GITIGNORE=1)")
         .option("--no-ignore", "skip writing .ignore for ripgrep re-admit (same as PLEXER_NO_IGNORE=1)")
         .action((dir, opts, command) => executeBuildCommand(ctx, dir, opts, command));
@@ -609,6 +680,9 @@ async function executeWorkspaceAsk(ctx, dir, askGlobalDir, queries, limitOpt, us
             for (const query of queries) {
                 runWorkspaceAsk(dir, askGlobalDir, query, {
                     limit: limitOpt, source: useSource, full: opts.full, in: opts.in, graphRank: opts.graphRank, json: opts.json,
+                    ...(opts.semantic ? { semantic: true } : {}),
+                    ...(opts.semanticModel ? { semanticModel: opts.semanticModel } : {}),
+                    ...(opts.semanticEndpoint ? { semanticEndpoint: opts.semanticEndpoint } : {}),
                     seenSpans: agyState?.seenSpans ?? null,
                 });
             }
@@ -623,18 +697,22 @@ async function executeWorkspaceAsk(ctx, dir, askGlobalDir, queries, limitOpt, us
     }
 }
 
-function collectLocalAskResults(ctx, dir, askGlobalDir, askFn, queries, limitOpt, useSource, opts) {
+async function collectLocalAskResults(ctx, dir, askGlobalDir, askMod, queries, limitOpt, useSource, opts) {
     const results = [];
     const perQueryLimit = limitOpt !== undefined ? limitOpt : queries.length > 1 ? 3 : undefined;
     const seenPointers = queries.length > 1 ? new Set() : undefined;
+    const askFn = opts.semantic && typeof askMod.askAsync === "function" ? askMod.askAsync : askMod.ask;
     try {
         for (let i = 0; i < queries.length; i++) {
             const maxHitsToInline = queries.length > 1 ? 1 : undefined;
             const maxSourceBytes = queries.length > 1
                 ? (opts.full ? 2800 : Math.max(950, Math.min(2100, Math.floor(7200 / queries.length))))
                 : undefined;
-            results.push(askFn(dir, queries[i], {
+            results.push(await askFn(dir, queries[i], {
                 limit: perQueryLimit, source: useSource, full: opts.full, in: opts.in, graphRank: opts.graphRank,
+                ...(opts.semantic ? { semantic: true } : {}),
+                ...(opts.semanticModel ? { semanticModel: opts.semanticModel } : {}),
+                ...(opts.semanticEndpoint ? { semanticEndpoint: opts.semanticEndpoint } : {}),
                 seenPointers, maxSourceBytes, maxHitsToInline, contextDir: askGlobalDir,
             }));
         }
@@ -691,14 +769,14 @@ async function executeAskAction(ctx, queriesArg, opts) {
         ctx.exit(1);
     }
     const useSource = opts.full ? true : opts.source !== false;
-    const { readWorkspaceMeta } = await import("../graph/workspace-path.js");
+    const { readWorkspaceMeta } = await loadWorkspacePathMod();
     if (readWorkspaceMeta(dir, askGlobalDir)) {
         await executeWorkspaceAsk(ctx, dir, askGlobalDir, queries, limitOpt, useSource, opts);
         return;
     }
-    const { ask, formatAsk } = await import("../ask/ask.js");
-    const results = collectLocalAskResults(ctx, dir, askGlobalDir, ask, queries, limitOpt, useSource, opts);
-    if (results) await renderLocalAskOutput(ctx, results, queries, opts, formatAsk);
+    const askMod = await loadAskMod();
+    const results = await collectLocalAskResults(ctx, dir, askGlobalDir, askMod, queries, limitOpt, useSource, opts);
+    if (results) await renderLocalAskOutput(ctx, results, queries, opts, askMod.formatAsk);
 }
 
 function formatBatchedSkeletons(rawResults, formatSkeleton) {
@@ -769,6 +847,48 @@ async function executeSkeletonAction(ctx, filesArg, opts) {
     if (results.every((r) => !r.entries?.length && (r.note || r.error))) ctx.exit(1);
 }
 
+function computeCappedFirstBlockEnd(first) {
+    let bytes = Buffer.byteLength(`${first.file}:${first.span} (of ${first.totalLines} lines)\n\`\`\`\n`, "utf8");
+    let safeEnd = first.startLine - 1;
+    for (const ln of String(first.code).split("\n")) {
+        const lb = Buffer.byteLength(ln, "utf8") + 1;
+        if (bytes + lb > 4200) break;
+        const m = /^L?(\d+):/.exec(ln);
+        if (m) safeEnd = Number(m[1]);
+        bytes += lb;
+    }
+    return safeEnd;
+}
+
+async function recordReadSeenSpans(sessionId, r, agyState, rendered, agyPipeCap, ctx) {
+    if (!sessionId || !Array.isArray(r?.blocks)) return;
+    const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
+        import("../hosts/engine/agy-context.js"),
+        import("../agy/spans.js"),
+    ]);
+    const targetState = agyState ?? readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
+    if (!targetState.seenSpans || typeof targetState.seenSpans !== "object")
+        targetState.seenSpans = {};
+    const overAgyPipe = (agyPipeCap || process.env.ANTIGRAVITY_AGENT === "1") && rendered && Buffer.byteLength(rendered, "utf8") > 9500;
+    let touched = false;
+    if (!overAgyPipe) {
+        for (const blk of r.blocks) {
+            if (!blk?.error && !blk.alreadySeen && blk.file && blk.startLine && blk.endLine) {
+                mergeSpan(targetState.seenSpans, blk.file, blk.startLine, blk.endLine);
+                touched = true;
+            }
+        }
+    } else {
+        const first = r.blocks.find((b) => b && !b.error && !b.alreadySeen && b.file && b.code);
+        const safeEnd = first ? computeCappedFirstBlockEnd(first) : 0;
+        if (first && safeEnd >= first.startLine) {
+            mergeSpan(targetState.seenSpans, first.file, first.startLine, safeEnd);
+            touched = true;
+        }
+    }
+    if (touched) saveAgyContext(sessionId, targetState, { sessionCache: ctx.io.sessionCache });
+}
+
 async function executeReadAction(ctx, spansArg, opts) {
     const { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
     const dir = ctx.queryRoot(dirArg);
@@ -795,48 +915,9 @@ async function executeReadAction(ctx, spansArg, opts) {
         ? federateRead(dir, globalDir, rawList, { full, callers, seenSpans: agyState?.seenSpans, antigravityPipeCap: agyPipeCap })
         : readSpans(dir, rawList, { contextDir: globalDir, full, callers, seenSpans: agyState?.seenSpans, antigravityPipeCap: agyPipeCap });
     const rendered = opts.json ? "" : formatReadSpans(r);
-    if (sessionId && Array.isArray(r?.blocks)) {
-        const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
-            import("../hosts/engine/agy-context.js"),
-            import("../agy/spans.js"),
-        ]);
-        const targetState = agyState ?? readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
-        if (!targetState.seenSpans || typeof targetState.seenSpans !== "object")
-            targetState.seenSpans = {};
-        const overAgyPipe = (agyPipeCap || process.env.ANTIGRAVITY_AGENT === "1") && rendered && Buffer.byteLength(rendered, "utf8") > 9500;
-        let touched = false;
-        if (!overAgyPipe) {
-            for (const blk of r.blocks) {
-                if (!blk?.error && !blk.alreadySeen && blk.file && blk.startLine && blk.endLine) {
-                    mergeSpan(targetState.seenSpans, blk.file, blk.startLine, blk.endLine);
-                    touched = true;
-                }
-            }
-        } else {
-            const first = r.blocks.find((b) => b && !b.error && !b.alreadySeen && b.file && b.code);
-            if (first) {
-                let bytes = Buffer.byteLength(`${first.file}:${first.span} (of ${first.totalLines} lines)\n\`\`\`\n`, "utf8");
-                let safeEnd = first.startLine - 1;
-                for (const ln of String(first.code).split("\n")) {
-                    const lb = Buffer.byteLength(ln, "utf8") + 1;
-                    if (bytes + lb > 4200) break;
-                    const m = /^L?(\d+):/.exec(ln);
-                    if (m) safeEnd = Number(m[1]);
-                    bytes += lb;
-                }
-                if (safeEnd >= first.startLine) {
-                    mergeSpan(targetState.seenSpans, first.file, first.startLine, safeEnd);
-                    touched = true;
-                }
-            }
-        }
-        if (touched) saveAgyContext(sessionId, targetState, { sessionCache: ctx.io.sessionCache });
-    }
-    if (opts.json) {
-        ctx.outLine(JSON.stringify(r, null, 2));
-    } else {
-        ctx.writeOut(rendered);
-    }
+    await recordReadSeenSpans(sessionId, r, agyState, rendered, agyPipeCap, ctx);
+    if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
+    else ctx.writeOut(rendered);
     if (r.blocks.every((b) => b.error)) ctx.exit(1);
 }
 
@@ -882,78 +963,90 @@ async function runBatchSubcommandCaptured(ctx, subArgv, extraIo = {}) {
     return { stdout, stderr, exitCode };
 }
 
+const BATCH_GREP_BOOL_FLAGS = {
+    "-F": ["fixed", true], "--fixed": ["fixed", true],
+    "-i": ["ignoreCase", true], "--ignore-case": ["ignoreCase", true],
+    "--source": ["source", true], "--no-source": ["source", false],
+    "--full": ["full", true], "--no-refresh": ["noRefresh", true], "--refresh": ["forceRefresh", true],
+};
+
+const BATCH_GREP_VAL_FLAGS = new Map([
+    ["--in", "in"], ["-C", "context"], ["--context", "context"], ["--dir", "dir"], ["--session", "session"],
+]);
+
+function readBatchGrepToken(tok, argv, i, state) {
+    if (tok === "--") return -1;
+    const boolPair = BATCH_GREP_BOOL_FLAGS[tok];
+    if (boolPair) { state[boolPair[0]] = boolPair[1]; return i + 1; }
+    if (/^-[iF]{2,}$/.test(tok)) {
+        if (tok.includes("F")) state.fixed = true;
+        if (tok.includes("i")) state.ignoreCase = true;
+        return i + 1;
+    }
+    const eq = tok.indexOf("=");
+    const flagName = eq > 0 ? tok.slice(0, eq) : tok;
+    const valKey = BATCH_GREP_VAL_FLAGS.get(flagName);
+    if (valKey) {
+        const val = eq > 0 ? tok.slice(eq + 1) : (i + 1 < argv.length ? String(argv[i + 1]) : null);
+        if (val === null) return -1;
+        if (valKey === "in") state.inScopes.push(...val.split(",").map((s) => s.trim()).filter(Boolean));
+        else state[valKey] = val;
+        return eq > 0 ? i + 1 : i + 2;
+    }
+    if (tok.startsWith("-")) return -1;
+    state.positionals.push(tok);
+    return i + 1;
+}
+
 function parseBatchCoalescibleGrep(argv) {
     if (!Array.isArray(argv) || argv[0] !== "grep")
         return null;
-    let fixed = false;
-    let ignoreCase = false;
-    let context = null;
-    let source = null;
-    let full = false;
-    let noRefresh = false;
-    let forceRefresh = false;
-    let dir = null;
-    let session = null;
-    const inScopes = [];
-    const positionals = [];
-    const readVal = (tok, i) => {
-        const eq = tok.indexOf("=");
-        if (eq > 0) return { val: tok.slice(eq + 1), nextIdx: i };
-        if (i + 1 >= argv.length) return null;
-        return { val: String(argv[i + 1]), nextIdx: i + 1 };
+    const state = {
+        fixed: false, ignoreCase: false, context: null, source: null, full: false,
+        noRefresh: false, forceRefresh: false, dir: null, session: null, inScopes: [], positionals: [],
     };
-    for (let i = 1; i < argv.length; i++) {
+    for (let i = 1; i < argv.length;) {
         const tok = String(argv[i] ?? "");
-        if (!tok) continue;
-        if (tok === "--") return null;
-        if (tok === "-F" || tok === "--fixed") { fixed = true; continue; }
-        if (tok === "-i" || tok === "--ignore-case") { ignoreCase = true; continue; }
-        if (/^-[iF]{2,}$/.test(tok)) {
-            if (tok.includes("F")) fixed = true;
-            if (tok.includes("i")) ignoreCase = true;
-            continue;
-        }
-        if (tok === "--source") { source = true; continue; }
-        if (tok === "--no-source") { source = false; continue; }
-        if (tok === "--full") { full = true; continue; }
-        if (tok === "--no-refresh") { noRefresh = true; continue; }
-        if (tok === "--refresh") { forceRefresh = true; continue; }
-        if (tok === "--in" || tok.startsWith("--in=")) {
-            const r = readVal(tok, i);
-            if (!r) return null;
-            inScopes.push(...r.val.split(",").map((s) => s.trim()).filter(Boolean));
-            i = r.nextIdx;
-            continue;
-        }
-        if (tok === "-C" || tok === "--context" || tok.startsWith("--context=")) {
-            const r = readVal(tok, i);
-            if (!r) return null;
-            context = r.val;
-            i = r.nextIdx;
-            continue;
-        }
-        if (tok === "--dir" || tok.startsWith("--dir=")) {
-            const r = readVal(tok, i);
-            if (!r) return null;
-            dir = r.val;
-            i = r.nextIdx;
-            continue;
-        }
-        if (tok === "--session" || tok.startsWith("--session=")) {
-            const r = readVal(tok, i);
-            if (!r) return null;
-            session = r.val;
-            i = r.nextIdx;
-            continue;
-        }
-        if (tok.startsWith("-")) return null;
-        positionals.push(tok);
+        if (!tok) { i++; continue; }
+        const nextIdx = readBatchGrepToken(tok, argv, i, state);
+        if (nextIdx < 0) return null;
+        i = nextIdx;
     }
-    if (positionals.length !== 1 || positionals[0].startsWith("-"))
+    if (state.positionals.length !== 1 || state.positionals[0].startsWith("-"))
         return null;
-    const normIn = [...new Set(inScopes)].sort();
+    const normIn = [...new Set(state.inScopes)].sort();
+    const { fixed, ignoreCase, context, source, full, noRefresh, forceRefresh, dir, session } = state;
     const key = JSON.stringify({ fixed, ignoreCase, context, source, full, dir, session, in: normIn });
-    return { key, fixed, ignoreCase, context, source, full, noRefresh, forceRefresh, dir, session, inScopes: normIn, pattern: positionals[0] };
+    return { key, fixed, ignoreCase, context, source, full, noRefresh, forceRefresh, dir, session, inScopes: normIn, pattern: state.positionals[0] };
+}
+
+function buildSingleBatchQueueItem(raw, firstIdx, parentSessionId, parentDir) {
+    const subArgv = [];
+    const hasSession = raw.some((a) => a === "--session" || a.startsWith("--session="));
+    const hasDir = raw.some((a) => a === "--dir" || a.startsWith("--dir="));
+    if (parentSessionId && !hasSession) subArgv.push("--session", parentSessionId);
+    if (parentDir && !hasDir) subArgv.push("--dir", parentDir);
+    subArgv.push(...raw);
+    if (firstIdx > 0 && !subArgv.includes("--no-refresh") && !subArgv.includes("--refresh"))
+        subArgv.push("--no-refresh");
+    return { subArgv, skipPeelScopes: false };
+}
+
+function buildCoalescedGrepQueueItem(e, parentSessionId, parentDir) {
+    const subArgv = ["grep"];
+    if (e.session || parentSessionId) subArgv.push("--session", e.session || parentSessionId);
+    if (e.dir || parentDir) subArgv.push("--dir", e.dir || parentDir);
+    if (e.fixed) subArgv.push("-F");
+    if (e.ignoreCase) subArgv.push("-i");
+    if (e.context !== null) subArgv.push("-C", String(e.context));
+    if (e.source === true) subArgv.push("--source");
+    else if (e.source === false) subArgv.push("--no-source");
+    if (e.full) subArgv.push("--full");
+    for (const sc of e.inScopes) subArgv.push("--in", sc);
+    if (e.noRefresh || (e.firstIdx > 0 && !e.forceRefresh)) subArgv.push("--no-refresh");
+    else if (e.forceRefresh) subArgv.push("--refresh");
+    subArgv.push(...e.patterns);
+    return { subArgv, skipPeelScopes: true };
 }
 
 function buildCoalescedBatchQueue(commands, parentSessionId, parentDir) {
@@ -976,35 +1069,9 @@ function buildCoalescedBatchQueue(commands, parentSessionId, parentDir) {
             entries.push(group);
         }
     }
-    return entries.map((e) => {
-        if (!e.isGroup || e.patterns.length < 2) {
-            const subArgv = [];
-            const raw = e.isGroup ? commands[e.firstIdx] : e.argv;
-            const hasSession = raw.some((a) => a === "--session" || a.startsWith("--session="));
-            const hasDir = raw.some((a) => a === "--dir" || a.startsWith("--dir="));
-            if (parentSessionId && !hasSession) subArgv.push("--session", parentSessionId);
-            if (parentDir && !hasDir) subArgv.push("--dir", parentDir);
-            subArgv.push(...raw);
-            if (e.firstIdx > 0 && !subArgv.includes("--no-refresh") && !subArgv.includes("--refresh")) {
-                subArgv.push("--no-refresh");
-            }
-            return { subArgv, skipPeelScopes: false };
-        }
-        const subArgv = ["grep"];
-        if (e.session || parentSessionId) subArgv.push("--session", e.session || parentSessionId);
-        if (e.dir || parentDir) subArgv.push("--dir", e.dir || parentDir);
-        if (e.fixed) subArgv.push("-F");
-        if (e.ignoreCase) subArgv.push("-i");
-        if (e.context !== null) subArgv.push("-C", String(e.context));
-        if (e.source === true) subArgv.push("--source");
-        else if (e.source === false) subArgv.push("--no-source");
-        if (e.full) subArgv.push("--full");
-        for (const sc of e.inScopes) subArgv.push("--in", sc);
-        if (e.noRefresh || (e.firstIdx > 0 && !e.forceRefresh)) subArgv.push("--no-refresh");
-        else if (e.forceRefresh) subArgv.push("--refresh");
-        subArgv.push(...e.patterns);
-        return { subArgv, skipPeelScopes: true };
-    });
+    return entries.map((e) => (!e.isGroup || e.patterns.length < 2)
+        ? buildSingleBatchQueueItem(e.isGroup ? commands[e.firstIdx] : e.argv, e.firstIdx, parentSessionId, parentDir)
+        : buildCoalescedGrepQueueItem(e, parentSessionId, parentDir));
 }
 
 async function executeBatchAction(ctx, payloadArgs) {
@@ -1055,6 +1122,9 @@ function registerQueryCommands(program, ctx) {
         .option("--in <path>", "narrow to nodes under this path prefix — repeatable", collectRepeatableIn)
         .option("--json", "output the result as JSON")
         .option("--no-graph-rank", "rank by lexical relevance only, without the graph-connectivity re-rank")
+        .option("--semantic", "blend semantic vector similarity into `ask` ranking (requires `--semantic` build)")
+        .option("--semantic-model <model>", "override embedding model for `--semantic` query scoring")
+        .option("--semantic-endpoint <url>", "override embedding endpoint URL for `--semantic` query scoring")
         .option(...NO_REFRESH_FLAG)
         .action((queriesArg, opts) => executeAskAction(ctx, queriesArg, opts));
 
@@ -1227,15 +1297,9 @@ function resolveGrepArgsAndDir(ctx, patternsArg) {
     return ctx.splitTrailingDir(patternsArg);
 }
 
-async function executeGrepAction(ctx, patternsArg, opts) {
-    const { rawList, dirArg } = ctx.io.skipPeelScopes
-        ? { rawList: patternsArg, dirArg: undefined }
-        : resolveGrepArgsAndDir(ctx, patternsArg);
-    const patterns = rawList.map((p) => String(p)).filter(Boolean);
-    const dir = ctx.queryRoot(dirArg);
+function peelTrailingGrepScopes(patterns, absDir, skipPeelScopes) {
     const peeledScopes = [];
-    const absDir = resolve(dir);
-    while (!ctx.io.skipPeelScopes && patterns.length >= 2) {
+    while (!skipPeelScopes && patterns.length >= 2) {
         const tail = patterns[patterns.length - 1];
         if (/[*?^${}()|[\]\\]/.test(tail)) break;
         const absTail = resolve(absDir, tail);
@@ -1247,6 +1311,26 @@ async function executeGrepAction(ctx, patternsArg, opts) {
         patterns.pop();
         peeledScopes.unshift(relCheck);
     }
+    return peeledScopes;
+}
+
+function parseGrepContextOption(opts, ctx) {
+    if (opts.context === undefined) return undefined;
+    const parsed = Number(opts.context);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+        ctx.errLine(`✗ invalid --context "${opts.context}" — expected a non-negative integer`);
+        ctx.exit(1);
+    }
+    return parsed;
+}
+
+async function executeGrepAction(ctx, patternsArg, opts) {
+    const { rawList, dirArg } = ctx.io.skipPeelScopes
+        ? { rawList: patternsArg, dirArg: undefined }
+        : resolveGrepArgsAndDir(ctx, patternsArg);
+    const patterns = rawList.map((p) => String(p)).filter(Boolean);
+    const dir = ctx.queryRoot(dirArg);
+    const peeledScopes = peelTrailingGrepScopes(patterns, resolve(dir), ctx.io.skipPeelScopes);
     const optScopes = Array.isArray(opts.in)
         ? opts.in.map((s) => String(s).trim()).filter(Boolean)
         : (opts.in ? String(opts.in).split(",").map((s) => s.trim()).filter(Boolean) : []);
@@ -1255,45 +1339,43 @@ async function executeGrepAction(ctx, patternsArg, opts) {
     const patternOrList = patterns.length === 1 ? patterns[0] : patterns;
     await ctx.refreshBefore(dir, opts, { bounded: true });
     const globalDir = ctx.getGlobalDir();
-    let parsedContext;
-    if (opts.context !== undefined) {
-        parsedContext = Number(opts.context);
-        if (!Number.isInteger(parsedContext) || parsedContext < 0) {
-            ctx.errLine(`✗ invalid --context "${opts.context}" — expected a non-negative integer`);
-            ctx.exit(1);
-        }
-    }
+    const parsedContext = parseGrepContextOption(opts, ctx);
     const explicitContext = parsedContext !== undefined || Boolean(opts.full);
     const contextLines = parsedContext !== undefined ? parsedContext : opts.source === false ? 0 : opts.full ? 4 : undefined;
     const sourceEnabled = opts.source !== false && (contextLines === undefined || contextLines > 0);
     const { readWorkspaceMeta } = await import("../graph/workspace-path.js");
     if (readWorkspaceMeta(dir, globalDir)) {
-        const { runWorkspaceGrep } = await import("../graph/workspace-cli.js");
-        const sessionId = ctx.getSessionId();
-        let agyState = null;
-        if (!explicitContext && sessionId && !opts.json) {
-            const { readEngineSession } = await import("../hosts/engine/agy-context.js");
-            agyState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
-        }
-        try {
-            await ctx.runExternal(() => {
-                for (const pat of patterns) {
-                    runWorkspaceGrep(dir, globalDir, pat, {
-                        ignoreCase: opts.ignoreCase, fixed: opts.fixed, context: contextLines, source: sourceEnabled, explicitContext, in: inScope, json: opts.json,
-                        seenSpans: agyState?.seenSpans ?? null,
-                    });
-                }
-            });
-        } catch (err) {
-            ctx.errLine(`✗ ${err instanceof Error ? err.message : String(err)}`);
-            ctx.exit(1);
-        }
+        await executeWorkspaceGrep(ctx, dir, globalDir, patterns, opts, { explicitContext, contextLines, sourceEnabled, inScope });
         return;
     }
     const { runGrepCommand } = await import("../search/grep-cli.js");
     await ctx.runExternal(() => runGrepCommand(patternOrList, dir, {
-        ignoreCase: opts.ignoreCase, fixed: opts.fixed, context: contextLines, source: sourceEnabled, explicitContext, in: inScope, json: opts.json, globalDir, sessionId: ctx.getSessionId(), skipIgnoredScan: Boolean(ctx.io?.skipIgnoredScan),
+        ignoreCase: opts.ignoreCase, fixed: opts.fixed, context: contextLines, source: sourceEnabled,
+        explicitContext, in: inScope, json: opts.json, globalDir, sessionId: ctx.getSessionId(), skipIgnoredScan: Boolean(ctx.io?.skipIgnoredScan),
     }));
+}
+
+async function executeWorkspaceGrep(ctx, dir, globalDir, patterns, opts, { explicitContext, contextLines, sourceEnabled, inScope }) {
+    const { runWorkspaceGrep } = await import("../graph/workspace-cli.js");
+    const sessionId = ctx.getSessionId();
+    let agyState = null;
+    if (!explicitContext && sessionId && !opts.json) {
+        const { readEngineSession } = await import("../hosts/engine/agy-context.js");
+        agyState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
+    }
+    try {
+        await ctx.runExternal(() => {
+            for (const pat of patterns) {
+                runWorkspaceGrep(dir, globalDir, pat, {
+                    ignoreCase: opts.ignoreCase, fixed: opts.fixed, context: contextLines, source: sourceEnabled,
+                    explicitContext, in: inScope, json: opts.json, seenSpans: agyState?.seenSpans ?? null,
+                });
+            }
+        });
+    } catch (err) {
+        ctx.errLine(`✗ ${err instanceof Error ? err.message : String(err)}`);
+        ctx.exit(1);
+    }
 }
 
 async function executeMapAction(ctx, dirArg, opts) {
@@ -1487,9 +1569,21 @@ function registerHealthCommand(program, ctx) {
     cmd.action((positionalArgs, opts) => executeHealthAction(ctx, positionalArgs, opts));
 }
 
+async function resolveValidatedAgentIds(ctx, rawAgents) {
+    if (!Array.isArray(rawAgents) || rawAgents.length === 0) return null;
+    const { allHostIds } = await import("../hosts/registry.js");
+    const validIds = [...allHostIds(), "claude"];
+    const { ids, unknown } = parseAndNormalizeAgentIds(rawAgents, validIds);
+    if (unknown.length > 0) {
+        ctx.errLine(`✗ unknown agent(s): ${unknown.join(", ")} (known: ${KNOWN_AGENT_LIST})`);
+        ctx.exit(1);
+    }
+    return ids;
+}
+
 async function runGlobalOnlyInit(ctx, home, opts, explicitMcp) {
     const { globalSetupTargets, runGlobalSetup } = await import("../hosts/setup.js");
-    const globalAgents = Array.isArray(opts.agents) ? opts.agents : opts.agents === false ? ["claude"] : undefined;
+    const globalAgents = await resolveValidatedAgentIds(ctx, opts.agents);
     if (opts.dryRun) {
         for (const w of globalSetupTargets({ home, agents: globalAgents, bin: opts.bin, skills: opts.skills, hooks: opts.hooks, mcp: explicitMcp })) {
             ctx.outLine(`${w.hostId}: ${w.path} (${w.what})`);
@@ -1568,7 +1662,8 @@ async function executeInitCommand(ctx, dir, opts, command) {
     const repo = resolve(ctx.cwd, dir);
     const plan = planInit(repo, { home });
     const detectedIds = plan.filter((p) => p.detected).map((p) => p.id);
-    const ids = Array.isArray(opts.agents) ? opts.agents : opts.allAgents ? plan.map((p) => p.id) : opts.agents === false ? ["claude"] : detectedIds;
+    const parsedAgents = await resolveValidatedAgentIds(ctx, opts.agents);
+    const ids = parsedAgents ?? (opts.allAgents ? plan.map((p) => p.id) : detectedIds);
     if (opts.dryRun) {
         const seen = new Set();
         if (allowGlobal && ids.length > 0) {
@@ -1630,14 +1725,12 @@ function registerHostLifecycleCommands(program, ctx) {
         .option("--no-build", "skip building the graph (wire files only)")
         .option("--agents <ids...>", `only these agents (${KNOWN_AGENT_LIST})`)
         .option("--all-agents", "write instruction files for every known agent, detected or not")
-        .option("--no-agents", "Claude Code wiring only; skip other agents")
         .option("--list-agents", "list known agent ids and exit")
         .option("--mcp", "register the plexer MCP server (opt-in on CLI/skill hosts)")
         .option("--no-mcp", "skip MCP server registration")
         .option("--no-hooks", "skip hook installation")
         .option("--no-statusline", "skip writing Claude Code statusLine")
         .option("--dry-run", "print every file init would touch, then exit without writing")
-        .option("-y, --yes", "accept defaults without prompting (non-interactive compatibility)")
         .action((dir, opts, command) => executeInitCommand(ctx, dir, opts, command));
 
     program
@@ -1722,184 +1815,117 @@ function consumeFlagValue(args, idx, tok) {
     return { value: args[idx + 1], nextIdx: idx + 1 };
 }
 
+const FAST_READ_DEFAULTS = {
+    ask: () => ({ source: true, graphRank: true }),
+    callers: () => ({ source: true }),
+    callees: () => ({ depth: 1, source: true }),
+    grep: () => ({ source: true }),
+    read: () => ({}),
+    skeleton: () => ({}),
+};
+
+const FAST_READ_HELP_FLAGS = new Set(["-h", "--help", "-v", "-V", "--version"]);
+const SOURCE_CAPABLE_FAST_CMDS = new Set(["ask", "callers", "callees", "grep"]);
+
+function parseGlobalFastFlag(args, i, tok, globalOpts) {
+    if (tok === "--no-daemon") { globalOpts.daemon = false; return i + 1; }
+    if (tok === "--dir" || tok.startsWith("--dir=")) {
+        const parsed = consumeFlagValue(args, i, tok);
+        if (!parsed) return -1;
+        globalOpts.dir = parsed.value;
+        return parsed.nextIdx + 1;
+    }
+    if (tok === "--session" || tok.startsWith("--session=")) {
+        const parsed = consumeFlagValue(args, i, tok);
+        if (!parsed) return -1;
+        globalOpts.session = parsed.value;
+        return parsed.nextIdx + 1;
+    }
+    return null;
+}
+
+function findFastReadCommandIndex(args, globalOpts) {
+    for (let i = 0; i < args.length;) {
+        const tok = args[i];
+        if (tok === "--" || FAST_READ_HELP_FLAGS.has(tok)) return -1;
+        const nextIdx = parseGlobalFastFlag(args, i, tok, globalOpts);
+        if (nextIdx !== null) {
+            if (nextIdx < 0) return -1;
+            i = nextIdx;
+            continue;
+        }
+        return tok.startsWith("-") ? -1 : i;
+    }
+    return -1;
+}
+
+const FAST_CMD_SPEC_BOOLS = {
+    ask: { "--no-graph-rank": ["graphRank", false], "--semantic": ["semantic", true] },
+    skeleton: { "--all-matches": ["allMatches", true] },
+    grep: { "-i": ["ignoreCase", true], "--ignore-case": ["ignoreCase", true], "-F": ["fixed", true], "--fixed": ["fixed", true] },
+};
+
+const FAST_CMD_SPEC_VALS = {
+    ask: { "-n": "limit", "--limit": "limit", "--semantic-model": "semanticModel", "--semantic-endpoint": "semanticEndpoint" },
+    callers: { "-d": "depth", "--depth": "depth", "--direction": "direction" },
+    callees: { "-d": "depth", "--depth": "depth" },
+    grep: { "-C": "context", "--context": "context" },
+};
+
+function parseFastReadSubcommandFlag(cmd, tok, args, i, globalOpts, opts) {
+    if (FAST_READ_HELP_FLAGS.has(tok)) return -1;
+    const globalNext = parseGlobalFastFlag(args, i, tok, globalOpts);
+    if (globalNext !== null) return globalNext;
+    if (tok === "--json") { opts.json = true; return i + 1; }
+    if (tok === "--no-refresh") { opts.refresh = false; return i + 1; }
+    if (tok === "--full" && cmd !== "skeleton") { opts.full = true; return i + 1; }
+    if (tok === "--callers" && cmd === "read") { opts.callers = true; return i + 1; }
+    if (tok === "--source" && SOURCE_CAPABLE_FAST_CMDS.has(cmd)) { opts.source = true; return i + 1; }
+    if (tok === "--no-source" && SOURCE_CAPABLE_FAST_CMDS.has(cmd)) { opts.source = false; return i + 1; }
+    if ((tok === "--in" || tok.startsWith("--in=")) && SOURCE_CAPABLE_FAST_CMDS.has(cmd)) {
+        const parsed = consumeFlagValue(args, i, tok);
+        if (!parsed) return -1;
+        opts.in = collectRepeatableIn(parsed.value, opts.in);
+        return parsed.nextIdx + 1;
+    }
+    const boolPair = FAST_CMD_SPEC_BOOLS[cmd]?.[tok];
+    if (boolPair) { opts[boolPair[0]] = boolPair[1]; return i + 1; }
+    const eqIdx = tok.indexOf("=");
+    const flagName = eqIdx >= 0 ? tok.slice(0, eqIdx) : tok;
+    const valKey = FAST_CMD_SPEC_VALS[cmd]?.[flagName];
+    if (valKey) {
+        const parsed = consumeFlagValue(args, i, tok);
+        if (!parsed) return -1;
+        opts[valKey] = parsed.value;
+        return parsed.nextIdx + 1;
+    }
+    return -1;
+}
+
 function parseFastReadInvocation(normalizedArgv) {
-    if (!Array.isArray(normalizedArgv) || normalizedArgv.length <= 2)
-        return null;
+    if (!Array.isArray(normalizedArgv) || normalizedArgv.length <= 2) return null;
     const args = normalizedArgv.slice(2).map(String);
     const globalOpts = { dir: undefined, session: undefined, daemon: true };
-    let cmdIdx = -1;
-    for (let i = 0; i < args.length; i++) {
-        const tok = args[i];
-        if (tok === "--")
-            return null;
-        if (tok === "-h" || tok === "--help" || tok === "-v" || tok === "-V" || tok === "--version")
-            return null;
-        if (tok === "--no-daemon") {
-            globalOpts.daemon = false;
-            continue;
-        }
-        if (tok === "--dir" || tok.startsWith("--dir=")) {
-            const parsed = consumeFlagValue(args, i, tok);
-            if (!parsed) return null;
-            globalOpts.dir = parsed.value;
-            i = parsed.nextIdx;
-            continue;
-        }
-        if (tok === "--session" || tok.startsWith("--session=")) {
-            const parsed = consumeFlagValue(args, i, tok);
-            if (!parsed) return null;
-            globalOpts.session = parsed.value;
-            i = parsed.nextIdx;
-            continue;
-        }
-        if (tok.startsWith("-"))
-            return null;
-        cmdIdx = i;
-        break;
-    }
-    if (cmdIdx < 0)
-        return null;
+    const cmdIdx = findFastReadCommandIndex(args, globalOpts);
+    if (cmdIdx < 0) return null;
     const cmd = args[cmdIdx];
-    if (!FAST_READ_COMMANDS.has(cmd))
-        return null;
-    const opts = {};
-    if (cmd === "ask") {
-        opts.source = true;
-        opts.graphRank = true;
-        opts.in = [];
-    }
-    else if (cmd === "callers") {
-        opts.source = true;
-        opts.in = [];
-    }
-    else if (cmd === "callees") {
-        opts.depth = 1;
-        opts.source = true;
-        opts.in = [];
-    }
-    else if (cmd === "grep") {
-        opts.source = true;
-        opts.in = [];
-    }
+    if (!FAST_READ_COMMANDS.has(cmd)) return null;
+    const opts = FAST_READ_DEFAULTS[cmd]();
     const positionals = [];
     let afterDashDash = false;
-    for (let i = cmdIdx + 1; i < args.length; i++) {
+    for (let i = cmdIdx + 1; i < args.length;) {
         const tok = args[i];
-        if (!afterDashDash && tok === "--") {
-            afterDashDash = true;
+        if (!afterDashDash && tok === "--") { afterDashDash = true; i++; continue; }
+        if (!afterDashDash && tok.startsWith("-")) {
+            const nextIdx = parseFastReadSubcommandFlag(cmd, tok, args, i, globalOpts, opts);
+            if (nextIdx < 0) return null;
+            i = nextIdx;
             continue;
         }
-        if (!afterDashDash && tok.startsWith("-")) {
-            if (tok === "-h" || tok === "--help" || tok === "-v" || tok === "-V" || tok === "--version")
-                return null;
-            if (tok === "--no-daemon") {
-                globalOpts.daemon = false;
-                continue;
-            }
-            if (tok === "--dir" || tok.startsWith("--dir=")) {
-                const parsed = consumeFlagValue(args, i, tok);
-                if (!parsed) return null;
-                globalOpts.dir = parsed.value;
-                i = parsed.nextIdx;
-                continue;
-            }
-            if (tok === "--session" || tok.startsWith("--session=")) {
-                const parsed = consumeFlagValue(args, i, tok);
-                if (!parsed) return null;
-                globalOpts.session = parsed.value;
-                i = parsed.nextIdx;
-                continue;
-            }
-            if (tok === "--json") {
-                opts.json = true;
-                continue;
-            }
-            if (tok === "--no-refresh") {
-                opts.refresh = false;
-                continue;
-            }
-            if (tok === "--full" && cmd !== "skeleton") {
-                opts.full = true;
-                continue;
-            }
-            if (tok === "--callers" && cmd === "read") {
-                opts.callers = true;
-                continue;
-            }
-            if (tok === "--source" && (cmd === "ask" || cmd === "callers" || cmd === "callees" || cmd === "grep")) {
-                opts.source = true;
-                continue;
-            }
-            if (tok === "--no-source" && (cmd === "ask" || cmd === "callers" || cmd === "callees" || cmd === "grep")) {
-                opts.source = false;
-                continue;
-            }
-            if ((tok === "--in" || tok.startsWith("--in=")) && (cmd === "ask" || cmd === "callers" || cmd === "callees" || cmd === "grep")) {
-                const parsed = consumeFlagValue(args, i, tok);
-                if (!parsed) return null;
-                opts.in = collectRepeatableIn(parsed.value, opts.in);
-                i = parsed.nextIdx;
-                continue;
-            }
-            if (cmd === "ask") {
-                if (tok === "-n" || tok === "--limit" || tok.startsWith("--limit=")) {
-                    const parsed = consumeFlagValue(args, i, tok);
-                    if (!parsed) return null;
-                    opts.limit = parsed.value;
-                    i = parsed.nextIdx;
-                    continue;
-                }
-                if (tok === "--no-graph-rank") {
-                    opts.graphRank = false;
-                    continue;
-                }
-            }
-            else if (cmd === "skeleton") {
-                if (tok === "--all-matches") {
-                    opts.allMatches = true;
-                    continue;
-                }
-            }
-            else if (cmd === "callers" || cmd === "callees") {
-                if (tok === "-d" || tok === "--depth" || tok.startsWith("--depth=")) {
-                    const parsed = consumeFlagValue(args, i, tok);
-                    if (!parsed) return null;
-                    opts.depth = parsed.value;
-                    i = parsed.nextIdx;
-                    continue;
-                }
-                if (cmd === "callers" && (tok === "--direction" || tok.startsWith("--direction="))) {
-                    const parsed = consumeFlagValue(args, i, tok);
-                    if (!parsed) return null;
-                    opts.direction = parsed.value;
-                    i = parsed.nextIdx;
-                    continue;
-                }
-            }
-            else if (cmd === "grep") {
-                if (tok === "-i" || tok === "--ignore-case") {
-                    opts.ignoreCase = true;
-                    continue;
-                }
-                if (tok === "-F" || tok === "--fixed") {
-                    opts.fixed = true;
-                    continue;
-                }
-                if (tok === "-C" || tok === "--context" || tok.startsWith("--context=")) {
-                    const parsed = consumeFlagValue(args, i, tok);
-                    if (!parsed) return null;
-                    opts.context = parsed.value;
-                    i = parsed.nextIdx;
-                    continue;
-                }
-            }
-            return null;
-        }
         positionals.push(tok);
+        i++;
     }
-    if (positionals.length === 0)
-        return null;
-    return { cmd, globalOpts, opts, positionals };
+    return positionals.length > 0 ? { cmd, globalOpts, opts, positionals } : null;
 }
 
 async function tryRunFastReadSubcommand(normalizedArgv, currentVersion, ioCtx = null) {
@@ -1927,7 +1953,7 @@ async function tryRunFastReadSubcommand(normalizedArgv, currentVersion, ioCtx = 
 }
 
 export async function runCli(argv = process.argv, ioCtx = null) {
-    const currentVersion = readCurrentVersion(import.meta.url);
+    const currentVersion = getCliVersion();
     const normalizedArgv = normalizeLeadingDashPositionalArgs(argv);
     if (await tryRunFastReadSubcommand(normalizedArgv, currentVersion, ioCtx))
         return;

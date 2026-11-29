@@ -8,9 +8,9 @@ import { contextDirFor, fileUriToPath } from '../../src/util/paths.js';
 import {
     buildVizHealthPayload,
     getCachedCodeGraphPayload,
+    getCachedTreemapDataPayload,
     getCachedTreemapPayload,
     readJailedSourceExcerpt,
-    renderHealthTreemapHtml,
 } from '../../src/viz/serve.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { readAgySession, readAgyLastRepo } from '../../src/agy/session.js';
@@ -234,14 +234,26 @@ export function createSidecarHandlers({
         { contentType: 'text/html; charset=utf-8', status: 200 },
     );
 
+    const serveJs = (name) => () => makeResponse(ResponseClass, readViewerAsset(name), {
+        contentType: 'text/javascript; charset=utf-8',
+        status: 200,
+    });
+
     return {
         pages: {
             '/': serveIndex,
             '/index.html': serveIndex,
-            '/app.js': () => makeResponse(ResponseClass, readViewerAsset('app.js'), {
-                contentType: 'text/javascript; charset=utf-8',
-                status: 200,
-            }),
+            '/app.js': serveJs('app.js'),
+            '/state.js': serveJs('state.js'),
+            '/transport.js': serveJs('transport.js'),
+            '/spatial.js': serveJs('spatial.js'),
+            '/layout-worker.js': serveJs('layout-worker.js'),
+            '/lod.js': serveJs('lod.js'),
+            '/renderer.js': serveJs('renderer.js'),
+            '/outline.js': serveJs('outline.js'),
+            '/inspector.js': serveJs('inspector.js'),
+            '/treemap.js': serveJs('treemap.js'),
+            '/sidecar.js': serveJs('sidecar.js'),
             '/style.css': () => makeResponse(ResponseClass, readViewerAsset('style.css'), {
                 contentType: 'text/css; charset=utf-8',
                 status: 200,
@@ -296,6 +308,26 @@ export function createSidecarHandlers({
                 return makeResponse(ResponseClass, JSON.stringify(body), {
                     contentType: 'application/json; charset=utf-8',
                     status,
+                });
+            },
+            '/api/treemap-data': (data) => {
+                const auth = authorizeRepoOf(data);
+                if (!auth.ok) return forbiddenResponse();
+                const cached = hasPlexerIndex(auth.repo) ? getCachedTreemapDataPayload(auth.repo, contextDirFor(auth.repo)) : null;
+                if (!cached?.json) {
+                    return makeResponse(
+                        ResponseClass,
+                        JSON.stringify({ error: 'treemap unavailable — build index first' }),
+                        { contentType: 'application/json; charset=utf-8', status: 404 },
+                    );
+                }
+                return makeResponse(ResponseClass, cached.json, {
+                    contentType: 'application/json; charset=utf-8',
+                    status: 200,
+                    headers: {
+                        etag: cached.etag,
+                        'cache-control': 'no-cache',
+                    },
                 });
             },
             '/api/treemap': (data) => {

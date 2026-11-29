@@ -16,112 +16,80 @@ export const BATCHABLE_SUBCOMMANDS = new Set([
     'blast',
 ]);
 
+function stepBatchTokenChar(src, i, state) {
+    const ch = src[i];
+    if (state.quote === "'") {
+        if (ch === "'") state.quote = null;
+        else state.current += ch;
+        state.inToken = true;
+        return i + 1;
+    }
+    if (state.quote === '"') {
+        if (ch === '"') state.quote = null;
+        else if (ch === '\\' && i + 1 < src.length && '"\\$`'.includes(src[i + 1])) {
+            state.current += src[i + 1];
+            state.inToken = true;
+            return i + 2;
+        } else {
+            state.current += ch;
+        }
+        state.inToken = true;
+        return i + 1;
+    }
+    if (ch === "'" || ch === '"') { state.quote = ch; state.inToken = true; return i + 1; }
+    if (ch === '\\' && i + 1 < src.length) { state.current += src[i + 1]; state.inToken = true; return i + 2; }
+    if (/\s/.test(ch)) {
+        if (state.inToken) {
+            state.tokens.push(state.current);
+            state.current = '';
+            state.inToken = false;
+        }
+        return i + 1;
+    }
+    state.current += ch;
+    state.inToken = true;
+    return i + 1;
+}
+
 /**
  * Quote-preserving shell-like tokenization for batched CLI arguments.
  * Preserves spaces inside '...' and "..." as well as backslash escapes outside single quotes.
  */
 function tokenizeBatchSegment(segment) {
     const src = String(segment ?? '');
-    const tokens = [];
-    let current = '';
-    let inToken = false;
-    let quote = null;
+    const state = { tokens: [], current: '', inToken: false, quote: null };
+    for (let i = 0; i < src.length;) i = stepBatchTokenChar(src, i, state);
+    if (state.inToken) state.tokens.push(state.current);
+    return state.tokens;
+}
 
-    for (let i = 0; i < src.length; i++) {
-        const ch = src[i];
-        if (quote === "'") {
-            if (ch === "'")
-                quote = null;
-            else
-                current += ch;
-            inToken = true;
-            continue;
+function stepBatchSplitChar(joined, i, state) {
+    const ch = joined[i];
+    if (state.quote) {
+        if (state.quote === '"' && ch === '\\' && i + 1 < joined.length) {
+            state.cur += ch + joined[i + 1];
+            return i + 2;
         }
-        if (quote === '"') {
-            if (ch === '"') {
-                quote = null;
-            }
-            else if (ch === '\\' && i + 1 < src.length && '"\\$`'.includes(src[i + 1])) {
-                i += 1;
-                current += src[i];
-            }
-            else {
-                current += ch;
-            }
-            inToken = true;
-            continue;
-        }
-        if (ch === "'" || ch === '"') {
-            quote = ch;
-            inToken = true;
-            continue;
-        }
-        if (ch === '\\' && i + 1 < src.length) {
-            i += 1;
-            current += src[i];
-            inToken = true;
-            continue;
-        }
-        if (/\s/.test(ch)) {
-            if (inToken) {
-                tokens.push(current);
-                current = '';
-                inToken = false;
-            }
-            continue;
-        }
-        current += ch;
-        inToken = true;
+        if (ch === state.quote) state.quote = null;
+        state.cur += ch;
+        return i + 1;
     }
-    if (inToken)
-        tokens.push(current);
-    return tokens;
+    if (ch === "'" || ch === '"') { state.quote = ch; state.cur += ch; return i + 1; }
+    if (ch === '\\' && i + 1 < joined.length) { state.cur += ch + joined[i + 1]; return i + 2; }
+    if (ch === ';' && joined[i + 1] === ';') {
+        state.segments.push(state.cur);
+        state.cur = '';
+        return i + 2;
+    }
+    state.cur += ch;
+    return i + 1;
 }
 
 function splitBatchSegments(joined) {
-    const segments = [];
-    let cur = '';
-    let quote = null;
-    for (let i = 0; i < joined.length; i++) {
-        const ch = joined[i];
-        if (quote === "'") {
-            if (ch === "'")
-                quote = null;
-            cur += ch;
-            continue;
-        }
-        if (quote === '"') {
-            if (ch === '\\' && i + 1 < joined.length) {
-                cur += ch + joined[i + 1];
-                i += 1;
-                continue;
-            }
-            if (ch === '"')
-                quote = null;
-            cur += ch;
-            continue;
-        }
-        if (ch === "'" || ch === '"') {
-            quote = ch;
-            cur += ch;
-            continue;
-        }
-        if (ch === '\\' && i + 1 < joined.length) {
-            cur += ch + joined[i + 1];
-            i += 1;
-            continue;
-        }
-        if (ch === ';' && joined[i + 1] === ';') {
-            segments.push(cur);
-            cur = '';
-            i += 1;
-            continue;
-        }
-        cur += ch;
-    }
-    if (cur.trim())
-        segments.push(cur);
-    return segments;
+    const state = { segments: [], cur: '', quote: null };
+    for (let i = 0; i < joined.length;) i = stepBatchSplitChar(joined, i, state);
+    if (state.cur.trim()) state.segments.push(state.cur);
+    return state.segments;
 }
 
 function normalizeDecodedList(parsed) {

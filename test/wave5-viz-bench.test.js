@@ -127,7 +127,7 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
             tabs: ["context"],
         });
         const pageNoTm = readFileSync(resNoTm.file, "utf8");
-        assert.ok(pageNoTm.includes("treemapHtml: null"), "non-treemap export must not embed treemap HTML");
+        assert.ok(pageNoTm.includes("treemapData: null"), "non-treemap export must not embed treemap data");
         assert.equal(pageNoTm.includes('id="tree-data"'), false, "non-treemap export must not duplicate treemap tree-data JSON");
     });
 
@@ -269,11 +269,18 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         assert.ok(cg2.edges.some((e) => e.source.includes("src/a.js") && e.target.includes("src/b.js")), "_outEdges must link active files");
     });
 
-    it("uses iterative Tarjan SCC in src/viewer/app.js without stack overflow on deep chains", () => {
-        const appSrc = readFileSync(new URL("../src/viewer/app.js", import.meta.url), "utf8");
-        const match = appSrc.match(/function computeGraphCycles\(\) \{[\s\S]*?\n\}/);
-        assert.ok(match, "computeGraphCycles must exist in src/viewer/app.js");
+    it("uses iterative Tarjan SCC in decomposed viewer ESM modules without stack overflow on deep chains", () => {
+        const stateSrc = readFileSync(new URL("../src/viewer/state.js", import.meta.url), "utf8");
+        const transportSrc = readFileSync(new URL("../src/viewer/transport.js", import.meta.url), "utf8");
+        const spatialSrc = readFileSync(new URL("../src/viewer/spatial.js", import.meta.url), "utf8");
+        const rendererSrc = readFileSync(new URL("../src/viewer/renderer.js", import.meta.url), "utf8");
+        const outlineSrc = readFileSync(new URL("../src/viewer/outline.js", import.meta.url), "utf8");
+        const sidecarSrc = readFileSync(new URL("../src/viewer/sidecar.js", import.meta.url), "utf8");
+
+        const match = stateSrc.match(/export function computeGraphCycles\(\) \{[\s\S]*?\n\}/);
+        assert.ok(match, "computeGraphCycles must exist in src/viewer/state.js");
         assert.equal(/function strongConnect\b/.test(match[0]), false, "recursive strongConnect must be replaced with iterative stack");
+        const sccFnSrc = match[0].replace(/^export\s+/, "");
 
         const N = 3500;
         const nodes = [];
@@ -297,23 +304,33 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
             cycleEdgeKeys: new Set(),
             highlightCycles: true,
         };
-        const ctx = vm.createContext({ state, Map, Set });
-        vm.runInContext(`${match[0]}; computeGraphCycles();`, ctx);
+        const ctx = vm.createContext({ state, Map, Set, Array });
+        vm.runInContext(`${sccFnSrc}; computeGraphCycles();`, ctx);
         assert.equal(state.cycleNodeIds.size, 3, "iterative Tarjan SCC must find the 3-node cycle at depth 3500");
         assert.ok(state.cycleNodeIds.has(`n${N - 1}`));
         assert.ok(state.cycleNodeIds.has(`n${N - 2}`));
         assert.ok(state.cycleNodeIds.has(`n${N - 3}`));
         assert.equal(state.cycleEdgeKeys.size, 3);
 
-        // Verify viewer polling in-flight guard, EventSource teardown, LRU caps, spatialGrid physics rebuild, and lazy outline
-        assert.match(appSrc, /if \(!sidecarState\.active \|\| document\.hidden \|\| sidecarState\.revInFlight\) return;/);
-        assert.match(appSrc, /window\.addEventListener\("beforeunload", closeEs\)/);
-        assert.match(appSrc, /window\.addEventListener\("pagehide", closeEs\)/);
-        assert.match(appSrc, /const MAX_LAYOUT_CACHE = \d+;/);
-        assert.match(appSrc, /const MAX_SOURCE_CACHE = \d+;/);
-        assert.match(appSrc, /const MAX_LABEL_WIDTH_CACHE = \d+;/);
-        assert.match(appSrc, /function stepPhysics\(\) \{[\s\S]*?const maxDist2 = cellSize \* cellSize;\s+populateSpatialGrid\(\);/);
-        assert.match(appSrc, /function buildOutlineDirBodyHtml[\s\S]*?if \(!fileCollapsed\) \{\s*html\.push\(buildOutlineFileSymbolsHtml\(syms\)\);/);
+        // Also verify computeGraphCycles works when state.adjOut holds Set values (as in app.js)
+        const setAdjOut = new Map();
+        for (const [k, list] of adjOut) setAdjOut.set(k, new Set(list));
+        state.adjOut = setAdjOut;
+        state.highlightCycles = true;
+        vm.runInContext(`computeGraphCycles();`, ctx);
+        assert.equal(state.cycleNodeIds.size, 3, "computeGraphCycles must support Set neighbors in live viewer");
+        assert.equal(state.cycleEdgeKeys.size, 3);
+
+        // Verify viewer polling in-flight guard, EventSource teardown, LRU caps, quadtree physics rebuild, and lazy outline
+        assert.match(sidecarSrc, /if \(!sidecarState\.active \|\| document\.hidden \|\| sidecarState\.revInFlight\) return;/);
+        assert.match(transportSrc, /window\.addEventListener\("beforeunload", closeEs\)/);
+        assert.match(transportSrc, /window\.addEventListener\("pagehide", closeEs\)/);
+        assert.match(stateSrc, /const MAX_LAYOUT_CACHE = \d+;/);
+        assert.match(stateSrc, /const MAX_SOURCE_CACHE = \d+;/);
+        assert.match(stateSrc, /const MAX_LABEL_WIDTH_CACHE = \d+;/);
+        assert.match(spatialSrc, /export function stepPhysics\(\) \{[\s\S]*?buildSpatialQuadtree\(nodes\);/);
+        assert.match(rendererSrc, /initOptionalWebGL2Pass/);
+        assert.match(outlineSrc, /export function buildOutlineDirBodyHtml[\s\S]*?if \(!fileCollapsed\) \{\s*html\.push\(buildOutlineFileSymbolsHtml\(syms\)\);/);
     });
 
     it("fixes extractPatchSymbols, grade.js planReviews, needcov.js, cost-model.js, replay.js, and eval-fast T5 oracle", async () => {
@@ -424,5 +441,104 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         // 6. eval-fast.js T_ORACLE.T5 points to src/mcp/tools.js
         const evalFastSrc = readFileSync(new URL("../bench/eval-fast.js", import.meta.url), "utf8");
         assert.match(evalFastSrc, /T5:\s*\{[\s\S]*?"src\/mcp\/tools\.js"/);
+    });
+
+    it("serves compact columnar gzip payload, /api/treemap-data JSON, ESM routes, and SSE incremental delta updates", async () => {
+        const repo = makeTempDir("plexer-w5-delta-");
+        mkdirSync(join(repo, "src"), { recursive: true });
+        writeFileSync(
+            join(repo, "src", "alpha.js"),
+            "export function alphaOne() { return 1; }\n",
+            "utf8",
+        );
+        writeFileSync(
+            join(repo, "src", "beta.js"),
+            'import { alphaOne } from "./alpha.js";\nexport function betaCall() { return alphaOne(); }\n',
+            "utf8",
+        );
+        initGitCommit(repo);
+        await buildGraph(repo, { force: true });
+        health(repo, { action: "scan" });
+
+        const srv = await startVizServer({
+            root: repo,
+            contextDir: join(repo, "plexer"),
+            viewerDir: VIEWER_DIR,
+            port: 0,
+        });
+        try {
+            // 1. All decomposed ESM viewer modules must be served with CSP default-src 'self'
+            for (const mod of ["state.js", "transport.js", "spatial.js", "layout-worker.js", "lod.js", "renderer.js", "outline.js", "inspector.js", "treemap.js", "sidecar.js", "app.js"]) {
+                const r = await rawHttpGet(srv.port, `/${mod}`, { Host: `127.0.0.1:${srv.port}` });
+                assert.equal(r.status, 200, `/${mod} must return 200`);
+                assert.match(r.headers["content-type"] || "", /javascript/);
+            }
+
+            // 2. Columnar plexer-cg-v2 payload + round-trip decode fidelity
+            const cgPlain = await rawHttpGet(srv.port, "/api/code-graph", { Host: `127.0.0.1:${srv.port}` });
+            assert.equal(cgPlain.status, 200);
+            const columnar = JSON.parse(cgPlain.body);
+            assert.equal(columnar.format, "plexer-cg-v2");
+            assert.ok(Array.isArray(columnar.paths) && columnar.nodes.n > 0);
+
+            const { decodeCompactCodeGraph } = await import("../src/viewer/transport.js").catch(() => ({ decodeCompactCodeGraph: null }));
+            // Note transport.js imports state.js which touches document.getElementById; test decoder via VM with minimal DOM stub
+            const vmCtx = vm.createContext({
+                document: { getElementById: () => ({ getContext: () => ({}) }), documentElement: { classList: { contains: () => false } } },
+                window: { innerWidth: 1200 },
+                Map, Set, Array, Object, Number, String, Boolean, Math, Float32Array, Uint32Array, Uint16Array, Uint8Array, Int32Array, URLSearchParams,
+            });
+            const stateSrc = readFileSync(join(VIEWER_DIR, "state.js"), "utf8")
+                .replace(/^\s*import\s+[\s\S]*?;\s*$/gm, "")
+                .replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, "");
+            const transportSrc = readFileSync(join(VIEWER_DIR, "transport.js"), "utf8")
+                .replace(/^\s*import\s+[\s\S]*?;\s*$/gm, "")
+                .replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, "");
+            vm.runInContext(`${stateSrc}\n${transportSrc}\nglobalThis.__decode = decodeCompactCodeGraph;`, vmCtx);
+            const decoded = vmCtx.__decode(columnar);
+            assert.ok(decoded.nodes.some((n) => n.name === "alphaOne"), "decoded graph must preserve symbol names");
+            assert.ok(decoded.edges.some((e) => e.relation === "calls"), "decoded graph must preserve call edges");
+
+            // 3. /api/treemap-data returns compact JSON with ETag/304
+            const tmd1 = await rawHttpGet(srv.port, "/api/treemap-data", { Host: `127.0.0.1:${srv.port}` });
+            assert.equal(tmd1.status, 200);
+            assert.ok(tmd1.headers.etag);
+            const tmJson = JSON.parse(tmd1.body);
+            assert.ok(tmJson.tree && tmJson.tree.file_count >= 2);
+            const tmd304 = await rawHttpGet(srv.port, "/api/treemap-data", {
+                Host: `127.0.0.1:${srv.port}`,
+                "If-None-Match": tmd1.headers.etag,
+            });
+            assert.equal(tmd304.status, 304);
+
+            // 4. Live SSE incremental delta event on file edit + rebuild
+            const sseChunks = [];
+            let gotDelta = false;
+            const sseReq = httpRequest({ hostname: "127.0.0.1", port: srv.port, path: "/events", method: "GET" }, (res) => {
+                res.setEncoding("utf8");
+                res.on("data", (chunk) => {
+                    sseChunks.push(chunk);
+                    if (chunk.includes("event: delta")) gotDelta = true;
+                });
+            });
+            sseReq.end();
+            await new Promise((r) => setTimeout(r, 120));
+
+            writeFileSync(
+                join(repo, "src", "alpha.js"),
+                "export function alphaOne() { return 1; }\nexport function alphaTwo() { return 2; }\n",
+                "utf8",
+            );
+            await buildGraph(repo);
+            for (let i = 0; i < 25 && !gotDelta; i++) {
+                await new Promise((r) => setTimeout(r, 100));
+            }
+            sseReq.destroy();
+            const sseText = sseChunks.join("");
+            assert.ok(sseText.includes("event: delta"), `expected SSE event: delta, got: ${sseText}`);
+            assert.ok(sseText.includes("alphaTwo"), "SSE delta payload must include newly added symbol alphaTwo");
+        } finally {
+            await srv.close();
+        }
     });
 });

@@ -1,0 +1,47 @@
+{
+  "language": "ruby",
+  "tier": "breadth",
+  "symbols": [
+    { "path": "lib/contracts.rb", "name": "Auditable", "kind": "module", "startLine": 1 },
+    { "path": "lib/contracts.rb", "name": "audit_log", "kind": "method", "owner": "Auditable", "startLine": 2 },
+    { "path": "lib/contracts.rb", "name": "BaseStore", "kind": "class", "startLine": 6 },
+    { "path": "lib/contracts.rb", "name": "save", "kind": "method", "owner": "BaseStore", "startLine": 7 },
+
+    { "path": "lib/mem_store.rb", "name": "MemStore", "kind": "class", "startLine": 2 },
+    { "path": "lib/mem_store.rb", "name": "save", "kind": "method", "owner": "MemStore", "startLine": 4 },
+    { "path": "lib/mem_store.rb", "name": "StoreBuilder", "kind": "class", "startLine": 9 },
+    { "path": "lib/mem_store.rb", "name": "with_tag", "kind": "method", "owner": "StoreBuilder", "startLine": 10 },
+    { "path": "lib/mem_store.rb", "name": "build", "kind": "method", "owner": "StoreBuilder", "startLine": 13 },
+    { "path": "lib/mem_store.rb", "name": "create", "kind": "method", "owner": "StoreBuilder", "startLine": 16 },
+
+    { "path": "lib/decoy.rb", "name": "DecoyStore", "kind": "class", "startLine": 1 },
+    { "path": "lib/decoy.rb", "name": "save", "kind": "method", "owner": "DecoyStore", "startLine": 2 },
+
+    { "path": "lib/app.rb", "name": "normalize_key", "kind": ["function", "method"], "startLine": 2 },
+    { "path": "lib/app.rb", "name": "run_with_block", "kind": ["function", "method"], "startLine": 5 },
+    { "path": "lib/app.rb", "name": "execute", "kind": ["function", "method"], "startLine": 8 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "lib/mem_store.rb" }, "target": { "path": "lib/contracts.rb" } },
+    { "relation": "extends", "source": { "path": "lib/mem_store.rb", "name": "MemStore", "kind": "class" }, "target": { "path": "lib/contracts.rb", "name": "BaseStore", "kind": "class" } },
+    { "relation": "implements", "source": { "path": "lib/mem_store.rb", "name": "MemStore", "kind": "class" }, "target": { "path": "lib/contracts.rb", "name": "Auditable", "kind": "module" } },
+    { "relation": "calls", "source": { "path": "lib/mem_store.rb", "name": "save", "owner": "MemStore" }, "target": { "path": "lib/contracts.rb", "name": "audit_log", "owner": "Auditable" }, "callSiteLines": [5] },
+    { "relation": "calls", "source": { "path": "lib/mem_store.rb", "name": "build", "owner": "StoreBuilder" }, "target": { "path": "lib/mem_store.rb", "name": "MemStore", "kind": "class" }, "callSiteLines": [14] },
+
+    { "relation": "imports", "source": { "path": "lib/app.rb" }, "target": { "path": "lib/mem_store.rb" } },
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/mem_store.rb", "name": "create", "owner": "StoreBuilder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/mem_store.rb", "name": "with_tag", "owner": "StoreBuilder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/mem_store.rb", "name": "build", "owner": "StoreBuilder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/mem_store.rb", "name": "save", "owner": "MemStore" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/app.rb", "name": "run_with_block" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/app.rb", "name": "normalize_key" }, "callSiteLines": [11] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/decoy.rb", "name": "save", "owner": "DecoyStore" }, "reason": "untyped unknown_dep.save must not link to DecoyStore" },
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/decoy.rb", "name": "DecoyStore" }, "reason": "comment mention must not link" },
+    { "relation": "extends", "source": { "path": "lib/decoy.rb", "name": "DecoyStore" }, "target": { "path": "lib/contracts.rb", "name": "BaseStore" }, "reason": "DecoyStore does not inherit BaseStore" },
+    { "relation": "imports", "source": { "path": "lib/app.rb" }, "target": { "path": "lib/decoy.rb" }, "reason": "decoy.rb is never required" },
+    { "relation": "calls", "source": { "path": "lib/mem_store.rb", "anySymbol": true }, "target": { "path": "lib/decoy.rb", "anySymbol": true }, "reason": "mem_store must not link to decoy" },
+    { "relation": "references", "source": { "path": "lib/app.rb", "anySymbol": true }, "target": { "path": "lib/decoy.rb", "anySymbol": true }, "reason": "app must not reference decoy" }
+  ]
+}

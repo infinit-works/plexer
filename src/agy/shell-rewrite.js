@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadGraphCached } from '../context/graph-store.js';
-import { hasPlexerIndex, nearestPlexerRoot } from '../graph/root.js';
+import { nearestPlexerRoot } from '../graph/root.js';
 import { contextDirFor, isLexicallyWithin } from '../util/paths.js';
 import { unquoteArg } from '../util/span.js';
 import { normalizeRelFile, invalidateSpanIfModified } from './spans.js';
@@ -82,28 +82,6 @@ export function readTextLinesSafe(absPath, maxStatBytes = MAX_READ_STAT_BYTES) {
     if (lines.length > 1 && lines[lines.length - 1] === '')
         lines.pop();
     return { bytes: st.size, mtimeMs: st.mtimeMs, lines };
-}
-
-export function getSeenIntervalsForFile(seenSpans, relNorm) {
-    if (!seenSpans || typeof seenSpans !== 'object' || !relNorm)
-        return [];
-    const intervals = [];
-    for (const [k, list] of Object.entries(seenSpans)) {
-        if (!Array.isArray(list))
-            continue;
-        const normKey = normalizeRelFile(k);
-        if (normKey !== relNorm && !normKey.endsWith(`/${relNorm}`))
-            continue;
-        for (const pair of list) {
-            if (!Array.isArray(pair) || pair.length < 2)
-                continue;
-            const s = Number(pair[0]);
-            const e = Number(pair[1]);
-            if (Number.isFinite(s) && Number.isFinite(e) && s >= 1 && e >= s)
-                intervals.push([s, e]);
-        }
-    }
-    return intervals;
 }
 
 export function stepQuotedCommandChar(state, s, i) {
@@ -429,118 +407,128 @@ function buildPlexerReadShellCmd(graphRepo, rel, startLine, endLine, cleanSid) {
     return `env -C ${quoteShellToken(graphRepo)} ${bin} read ${quoteShellToken(span)}${sessPart}`;
 }
 
-function tryRewriteFileSliceCommand(tokens, execRepo, graphRepo, cleanSid) {
+function parseCatSliceCommand(tokens, geminiProfile) {
+    const files = [];
+    for (let i = 1; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t === '--number' || t === '--number-nonblank' || (t.startsWith('-') && /^-[nbu]+$/.test(t))) continue;
+        if (t.startsWith('-')) return null;
+        files.push(t);
+    }
+    if (files.length === 0 || files.length > 5) return null;
+    const capPerFile = files.length === 1 ? DEFAULT_SHELL_CAT_MAX_LINES : 120;
+    const range = (total) => {
+        // Never silently truncate single-file `cat` on Claude (>220L files like S6 queue.js).
+        if (geminiProfile === false && files.length === 1 && total > capPerFile) return null;
+        return [1, Math.min(total, capPerFile)];
+    };
+    return { files, range };
+}
+
+function parseNlSliceCommand(tokens) {
+    const files = [];
+    for (let i = 1; i < tokens.length; i++) {
+        const t = tokens[i];
+        if ((t === '-b' || t === '-n' || t === '-v' || t === '-w') && i + 1 < tokens.length) {
+            const val = tokens[++i];
+            if (t === '-b' && !/^[atn]$/.test(val)) return null;
+            if (t === '-n' && !/^(?:ln|rn|rz)$/.test(val)) return null;
+            if ((t === '-v' || t === '-w') && !/^\d+$/.test(val)) return null;
+            continue;
+        }
+        if (/^-(?:ba|bt|bn|nln|nrn|nrz)$/.test(t) || t.startsWith('--body-numbering=') || t.startsWith('--number-format=')) continue;
+        if (t.startsWith('-')) return null;
+        files.push(t);
+    }
+    return files.length === 1 ? { files, range: (total) => [1, Math.min(total, DEFAULT_SHELL_CAT_MAX_LINES)] } : null;
+}
+
+function stepHeadTailToken(tokens, i, prog, state) {
+    const t = tokens[i];
+    if (t === '-n' && i + 1 < tokens.length) {
+        const raw = tokens[i + 1];
+        if (prog === 'tail' && /^\+(\d+)$/.test(raw)) state.plusStart = Number(raw.slice(1));
+        else if (/^\d+$/.test(raw)) state.nVal = Number(raw);
+        else return -1;
+        return i + 2;
+    }
+    if (/^--lines=(\+?\d+)$/.test(t)) {
+        const raw = t.slice('--lines='.length);
+        if (prog === 'tail' && raw.startsWith('+')) state.plusStart = Number(raw.slice(1));
+        else state.nVal = Number(raw);
+        return i + 1;
+    }
+    if (/^-(\d+)$/.test(t)) { state.nVal = Number(t.slice(1)); return i + 1; }
+    if (t.startsWith('-')) return -1;
+    state.files.push(t);
+    return i + 1;
+}
+
+function parseHeadTailSliceCommand(tokens, prog) {
+    const state = { files: [], nVal: 10, plusStart: null };
+    for (let i = 1; i < tokens.length;) {
+        const nextIdx = stepHeadTailToken(tokens, i, prog, state);
+        if (nextIdx < 0) return null;
+        i = nextIdx;
+    }
+    if (state.files.length !== 1 || state.nVal <= 0) return null;
+    const range = (total) => {
+        if (prog === 'head') return [1, Math.min(total, state.nVal)];
+        if (state.plusStart !== null) {
+            if (state.plusStart > total) return null;
+            const s = Math.max(1, state.plusStart);
+            return [s, Math.min(total, s + DEFAULT_SHELL_CAT_MAX_LINES - 1)];
+        }
+        return [Math.max(1, total - state.nVal + 1), total];
+    };
+    return { files: state.files, range };
+}
+
+function parseSedSliceCommand(tokens) {
+    const files = [];
+    let quiet = false;
+    let script = null;
+    for (let i = 1; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t === '-n' || t === '--quiet' || t === '--silent') quiet = true;
+        else if (t === '-e' && i + 1 < tokens.length && script === null) script = tokens[++i];
+        else if (t.startsWith('-')) return null;
+        else if (script === null) script = t;
+        else files.push(t);
+    }
+    if (!quiet || !script || files.length !== 1) return null;
+    const m = /^(\d+)\s*(?:,\s*(\d+|\$))?\s*p$/.exec(script.trim());
+    if (!m) return null;
+    const reqA = Math.max(1, Number(m[1]));
+    const reqB = m[2] === '$' ? Infinity : (m[2] ? Number(m[2]) : reqA);
+    if (reqB < reqA) return null;
+    const range = (total) => {
+        if (reqA > total) return null;
+        const e = Number.isFinite(reqB) ? Math.min(total, reqB) : Math.min(total, reqA + DEFAULT_SHELL_CAT_MAX_LINES);
+        return [reqA, Math.max(reqA, e)];
+    };
+    return { files, range };
+}
+
+function tryRewriteFileSliceCommand(tokens, execRepo, graphRepo, cleanSid, geminiProfile = true) {
     const prog = tokens[0];
-    let files = [];
-    let range = null;
+    let spec = null;
+    if (prog === 'cat') spec = parseCatSliceCommand(tokens, geminiProfile);
+    else if (prog === 'nl') spec = parseNlSliceCommand(tokens);
+    else if (prog === 'head' || prog === 'tail') spec = parseHeadTailSliceCommand(tokens, prog);
+    else if (prog === 'sed') spec = parseSedSliceCommand(tokens);
+    if (!spec) return null;
 
-    if (prog === 'cat') {
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (t === '--number' || t === '--number-nonblank') continue;
-            if (t.startsWith('-') && /^-[nbu]+$/.test(t)) continue;
-            if (t.startsWith('-')) return null;
-            files.push(t);
-        }
-        if (files.length === 0 || files.length > 5) return null;
-        const capPerFile = files.length === 1 ? DEFAULT_SHELL_CAT_MAX_LINES : 120;
-        range = (total) => [1, Math.min(total, capPerFile)];
-    }
-    else if (prog === 'nl') {
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if ((t === '-b' || t === '-n' || t === '-v' || t === '-w') && i + 1 < tokens.length) {
-                const val = tokens[++i];
-                if (t === '-b' && !/^[atn]$/.test(val)) return null;
-                if (t === '-n' && !/^(?:ln|rn|rz)$/.test(val)) return null;
-                if ((t === '-v' || t === '-w') && !/^\d+$/.test(val)) return null;
-                continue;
-            }
-            if (/^-(?:ba|bt|bn|nln|nrn|nrz)$/.test(t)) continue;
-            if (t.startsWith('--body-numbering=') || t.startsWith('--number-format=')) continue;
-            if (t.startsWith('-')) return null;
-            files.push(t);
-        }
-        if (files.length !== 1) return null;
-        range = (total) => [1, Math.min(total, DEFAULT_SHELL_CAT_MAX_LINES)];
-    }
-    else if (prog === 'head' || prog === 'tail') {
-        let nVal = 10;
-        let plusStart = null;
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (t === '-n' && i + 1 < tokens.length) {
-                const raw = tokens[++i];
-                if (prog === 'tail' && /^\+(\d+)$/.test(raw)) plusStart = Number(raw.slice(1));
-                else if (/^\d+$/.test(raw)) nVal = Number(raw);
-                else return null;
-            }
-            else if (/^--lines=(\+?\d+)$/.test(t)) {
-                const raw = t.slice('--lines='.length);
-                if (prog === 'tail' && raw.startsWith('+')) plusStart = Number(raw.slice(1));
-                else nVal = Number(raw);
-            }
-            else if (/^-(\d+)$/.test(t)) {
-                nVal = Number(t.slice(1));
-            }
-            else if (t.startsWith('-')) {
-                return null;
-            }
-            else {
-                files.push(t);
-            }
-        }
-        if (files.length !== 1 || nVal <= 0) return null;
-        range = (total) => {
-            if (prog === 'head') return [1, Math.min(total, nVal)];
-            if (plusStart !== null) {
-                if (plusStart > total) return null;
-                const s = Math.max(1, plusStart);
-                return [s, Math.min(total, s + DEFAULT_SHELL_CAT_MAX_LINES - 1)];
-            }
-            return [Math.max(1, total - nVal + 1), total];
-        };
-    }
-    else if (prog === 'sed') {
-        let quiet = false;
-        let script = null;
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (t === '-n' || t === '--quiet' || t === '--silent') quiet = true;
-            else if (t === '-e' && i + 1 < tokens.length && script === null) script = tokens[++i];
-            else if (t.startsWith('-')) return null;
-            else if (script === null) script = t;
-            else files.push(t);
-        }
-        if (!quiet || !script || files.length !== 1) return null;
-        const m = /^(\d+)\s*(?:,\s*(\d+|\$))?\s*p$/.exec(script.trim());
-        if (!m) return null;
-        const reqA = Math.max(1, Number(m[1]));
-        const reqB = m[2] === '$' ? Infinity : (m[2] ? Number(m[2]) : reqA);
-        if (reqB < reqA) return null;
-        range = (total) => {
-            if (reqA > total) return null;
-            const s = reqA;
-            const e = Number.isFinite(reqB) ? Math.min(total, reqB) : Math.min(total, s + DEFAULT_SHELL_CAT_MAX_LINES);
-            return [s, Math.max(s, e)];
-        };
-    }
-    else {
-        return null;
-    }
-
-    if (files.length === 1) {
-        const target = resolveSafeTargetInGraphRepo(files[0], execRepo, graphRepo);
+    if (spec.files.length === 1) {
+        const target = resolveSafeTargetInGraphRepo(spec.files[0], execRepo, graphRepo);
         if (!target) return null;
-        const bounds = range(target.totalLines);
-        if (!bounds) return null;
-        return buildPlexerReadShellCmd(graphRepo, target.rel, bounds[0], bounds[1], cleanSid);
+        const bounds = spec.range(target.totalLines);
+        return bounds ? buildPlexerReadShellCmd(graphRepo, target.rel, bounds[0], bounds[1], cleanSid) : null;
     }
     const spanArgs = [];
-    for (const f of files) {
+    for (const f of spec.files) {
         const target = resolveSafeTargetInGraphRepo(f, execRepo, graphRepo);
-        if (!target) return null;
-        const bounds = range(target.totalLines);
+        const bounds = target ? spec.range(target.totalLines) : null;
         if (!bounds) return null;
         spanArgs.push(quoteShellToken(`${target.rel}:L${bounds[0]}-L${bounds[1]}`));
     }
@@ -578,82 +566,89 @@ const SKIP_UNINDEXED_SCAN_DIRS = new Set([
     '__pycache__', '.next', '.cache', '.venv', 'venv', 'target',
 ]);
 
+function dirContainsUnindexedSearchExt(rootDir) {
+    const stack = [rootDir];
+    let visited = 0;
+    while (stack.length > 0 && visited < 500) {
+        const dir = stack.pop();
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            visited += 1;
+            if (entry.isDirectory()) {
+                if (!SKIP_UNINDEXED_SCAN_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
+                    stack.push(join(dir, entry.name));
+                }
+            } else if (entry.isFile() && UNINDEXED_SEARCH_EXTS.has(extname(entry.name).toLowerCase())) {
+                return true;
+            }
+            if (visited >= 500) break;
+        }
+    }
+    return false;
+}
+
 function hasUnindexedEntriesInTarget(absP, graph) {
     try {
         const st = statSync(absP);
-        if (st.isFile()) {
-            return UNINDEXED_SEARCH_EXTS.has(extname(absP).toLowerCase());
-        }
-        if (st.isDirectory()) {
-            const stack = [absP];
-            let visited = 0;
-            while (stack.length > 0 && visited < 500) {
-                const dir = stack.pop();
-                for (const entry of readdirSync(dir, { withFileTypes: true })) {
-                    visited += 1;
-                    if (entry.isDirectory()) {
-                        if (!SKIP_UNINDEXED_SCAN_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-                            stack.push(join(dir, entry.name));
-                        }
-                    } else if (entry.isFile() && UNINDEXED_SEARCH_EXTS.has(extname(entry.name).toLowerCase())) {
-                        return true;
-                    }
-                    if (visited >= 500) break;
-                }
-            }
-        }
+        if (st.isFile()) return UNINDEXED_SEARCH_EXTS.has(extname(absP).toLowerCase());
+        if (st.isDirectory() && dirContainsUnindexedSearchExt(absP)) return true;
     } catch { /* ignore */ }
     return !graph;
 }
 
+function applyShortGrepFlags(flagStr, state) {
+    for (const ch of flagStr) {
+        if (UNSAFE_GREP_FLAGS.has(ch) || !ALLOWED_SHORT_GREP_FLAGS.has(ch)) return false;
+        if (ch === 'i') state.ignoreCase = true;
+        if (ch === 'F') state.fixed = true;
+        if (ch === 'E') state.extended = true;
+    }
+    return true;
+}
+
+const IGNORED_GREP_LONG_FLAGS = new Set(['--recursive', '--line-number', '--with-filename', '--no-filename', '--no-heading']);
+
+function parseGrepToken(tokens, idx, state) {
+    const t = tokens[idx];
+    if (t === '--') {
+        for (let j = idx + 1; j < tokens.length; j++) state.positionals.push(tokens[j]);
+        return tokens.length;
+    }
+    if (t === '-i' || t === '--ignore-case') { state.ignoreCase = true; return idx + 1; }
+    if (t === '-F' || t === '--fixed-strings') { state.fixed = true; return idx + 1; }
+    if (t === '-E' || t === '--extended-regexp') { state.extended = true; return idx + 1; }
+    if ((t === '-e' || t === '--regexp') && idx + 1 < tokens.length) { state.patterns.push(tokens[idx + 1]); return idx + 2; }
+    if (t === '-C' && idx + 1 < tokens.length && /^\d+$/.test(tokens[idx + 1])) { state.ctxLines = Number(tokens[idx + 1]); return idx + 2; }
+    if (/^--context=(\d+)$/.test(t)) { state.ctxLines = Number(t.split('=')[1]); return idx + 1; }
+    if (IGNORED_GREP_LONG_FLAGS.has(t)) return idx + 1;
+    if (t.startsWith('--')) return -1;
+    if (t.startsWith('-') && t.length > 1) return applyShortGrepFlags(t.slice(1), state) ? idx + 1 : -1;
+    state.positionals.push(t);
+    return idx + 1;
+}
+
 function parseGrepLikeArgs(tokens) {
     let startIdx = 1;
-    let fixed = tokens[0] === 'fgrep';
-    let ignoreCase = false;
-    let extended = tokens[0] === 'egrep' || tokens[0] === 'rg';
-    let ctxLines = null;
-    if (tokens[0] === 'git' && tokens[1] === 'grep') {
-        startIdx = 2;
-    }
-    else if (tokens[0] !== 'grep' && tokens[0] !== 'egrep' && tokens[0] !== 'fgrep' && tokens[0] !== 'rg') {
-        return null;
-    }
+    if (tokens[0] === 'git' && tokens[1] === 'grep') startIdx = 2;
+    else if (tokens[0] !== 'grep' && tokens[0] !== 'egrep' && tokens[0] !== 'fgrep' && tokens[0] !== 'rg') return null;
 
-    const patterns = [];
-    const positionals = [];
-    for (let i = startIdx; i < tokens.length; i++) {
-        const t = tokens[i];
-        if (t === '--') {
-            for (let j = i + 1; j < tokens.length; j++) positionals.push(tokens[j]);
-            break;
-        }
-        if (t === '-i' || t === '--ignore-case') { ignoreCase = true; continue; }
-        if (t === '-F' || t === '--fixed-strings') { fixed = true; continue; }
-        if (t === '-E' || t === '--extended-regexp') { extended = true; continue; }
-        if ((t === '-e' || t === '--regexp') && i + 1 < tokens.length) { patterns.push(tokens[++i]); continue; }
-        if (t === '-C' && i + 1 < tokens.length && /^\d+$/.test(tokens[i + 1])) { ctxLines = Number(tokens[++i]); continue; }
-        if (/^--context=(\d+)$/.test(t)) { ctxLines = Number(t.split('=')[1]); continue; }
-        if (t === '--recursive' || t === '--line-number' || t === '--with-filename' || t === '--no-filename' || t === '--no-heading') continue;
-        if (t.startsWith('--')) return null;
-        if (t.startsWith('-') && t.length > 1) {
-            for (const ch of t.slice(1)) {
-                if (UNSAFE_GREP_FLAGS.has(ch) || !ALLOWED_SHORT_GREP_FLAGS.has(ch)) return null;
-                if (ch === 'i') ignoreCase = true;
-                if (ch === 'F') fixed = true;
-                if (ch === 'E') extended = true;
-            }
-            continue;
-        }
-        positionals.push(t);
+    const state = {
+        fixed: tokens[0] === 'fgrep',
+        ignoreCase: false,
+        extended: tokens[0] === 'egrep' || tokens[0] === 'rg',
+        ctxLines: null,
+        patterns: [],
+        positionals: [],
+    };
+    for (let i = startIdx; i < tokens.length;) {
+        const nextIdx = parseGrepToken(tokens, i, state);
+        if (nextIdx < 0) return null;
+        i = nextIdx;
     }
-
-    const pat = patterns.length > 0 ? patterns : (positionals.length > 0 ? [positionals.shift()] : []);
-    if (pat.length !== 1 || !pat[0])
-        return null;
+    const pat = state.patterns.length > 0 ? state.patterns : (state.positionals.length > 0 ? [state.positionals.shift()] : []);
+    if (pat.length !== 1 || !pat[0]) return null;
     // POSIX BRE (plain grep / git grep without -E/-F) uses different escaping for | ( ) + ? { }.
-    if (!fixed && !extended && /[\\()|?+{}]/.test(pat[0]))
-        return null;
-    return { pattern: pat[0], paths: positionals, fixed, ignoreCase, ctxLines };
+    if (!state.fixed && !state.extended && /[\\()|?+{}]/.test(pat[0])) return null;
+    return { pattern: pat[0], paths: state.positionals, fixed: state.fixed, ignoreCase: state.ignoreCase, ctxLines: state.ctxLines };
 }
 
 function hasAlreadyRanPlexerGrep(agyState, absGraph, pattern) {
@@ -669,19 +664,9 @@ function hasAlreadyRanPlexerGrep(agyState, absGraph, pattern) {
     return false;
 }
 
-function tryRewriteSearchCommand(tokens, execRepo, graphRepo, cleanSid, getGraph, agyState = null) {
-    const parsed = parseGrepLikeArgs(tokens);
-    if (!parsed)
-        return null;
-    const absGraph = resolve(graphRepo);
-    if (hasAlreadyRanPlexerGrep(agyState, absGraph, parsed.pattern))
-        return null;
-    const graph = typeof getGraph === 'function' ? getGraph(graphRepo) : loadGraphCached(contextDirFor(graphRepo));
-    if (!graph?.nodes?.length)
-        return null;
-
+function collectGrepTargetScopes(parsedPaths, execRepo, graphRepo, absGraph, graph) {
     const scopes = [];
-    if (parsed.paths.length === 0) {
+    if (parsedPaths.length === 0) {
         const absExec = resolve(execRepo);
         const relExec = normalizeRelFile(relative(absGraph, absExec));
         if (relExec && relExec !== '.' && !relExec.startsWith('..')) {
@@ -691,23 +676,32 @@ function tryRewriteSearchCommand(tokens, execRepo, graphRepo, cleanSid, getGraph
         } else if (hasUnindexedEntriesInTarget(absGraph, graph)) {
             return null;
         }
+        return scopes;
     }
-    for (const rawPath of parsed.paths) {
-        if (/[*?[\]]/.test(rawPath))
-            return null;
+    for (const rawPath of parsedPaths) {
+        if (/[*?[\]]/.test(rawPath)) return null;
         const absP = resolve(execRepo, unquoteArg(rawPath));
         const rel = normalizeRelFile(relative(absGraph, absP));
         if (rel === '.' || rel === '') {
             if (hasUnindexedEntriesInTarget(absP, graph)) return null;
             continue;
         }
-        if (isIgnoredRepoSubpath(rel)) return null;
-        if (!existsSync(absP)) return null;
-        if (hasUnindexedEntriesInTarget(absP, graph)) return null;
-        if (!pathHasIndexedMatches(graph, rel))
+        if (isIgnoredRepoSubpath(rel) || !existsSync(absP) || hasUnindexedEntriesInTarget(absP, graph) || !pathHasIndexedMatches(graph, rel))
             return null;
         scopes.push(rel);
     }
+    return scopes;
+}
+
+function tryRewriteSearchCommand(tokens, execRepo, graphRepo, cleanSid, getGraph, agyState = null) {
+    const parsed = parseGrepLikeArgs(tokens);
+    if (!parsed) return null;
+    const absGraph = resolve(graphRepo);
+    if (hasAlreadyRanPlexerGrep(agyState, absGraph, parsed.pattern)) return null;
+    const graph = typeof getGraph === 'function' ? getGraph(graphRepo) : loadGraphCached(contextDirFor(graphRepo));
+    if (!graph?.nodes?.length) return null;
+    const scopes = collectGrepTargetScopes(parsed.paths, execRepo, graphRepo, absGraph, graph);
+    if (!scopes) return null;
 
     const bin = resolvePlexerBinPart();
     const parts = [`env -C ${quoteShellToken(graphRepo)} ${bin} grep ${quoteShellToken(parsed.pattern)}`];
@@ -766,7 +760,7 @@ function tryRewriteGitLogCommand(tokens, execRepo = null, repoRoot = null) {
  * repo grep searches (`grep`/`rg`/`git grep`), and unbounded `git log -p`
  * into compact, `seenSpans`-aware `plexer` invocations when safe.
  */
-export function rewriteShellExplorationCommand(cmd, { repoRoot, sessionId = null, getGraph = null, agyState = null } = {}) {
+export function rewriteShellExplorationCommand(cmd, { repoRoot, sessionId = null, getGraph = null, agyState = null, geminiProfile = true } = {}) {
     if (typeof cmd !== 'string' || !cmd.trim() || cmd.includes('\n'))
         return null;
     const resolved = resolveLeadingCdAndExecTokens(cmd, repoRoot);
@@ -775,7 +769,7 @@ export function rewriteShellExplorationCommand(cmd, { repoRoot, sessionId = null
     const cleanSid = normalizeSessionId(sessionId);
     const { execRepo, graphRepo, tokens } = resolved;
     return (
-        tryRewriteFileSliceCommand(tokens, execRepo, graphRepo, cleanSid)
+        tryRewriteFileSliceCommand(tokens, execRepo, graphRepo, cleanSid, geminiProfile)
         ?? tryRewriteSearchCommand(tokens, execRepo, graphRepo, cleanSid, getGraph, agyState)
         ?? tryRewriteGitLogCommand(tokens, execRepo, repoRoot)
     );
@@ -926,15 +920,19 @@ function consumeBlockedSearchKey(agyState, key) {
     if (agyState.lastBlockedSearchKey === key) agyState.lastBlockedSearchKey = null;
 }
 
-function recordBlockedSearchKey(agyState, key) {
-    if (!agyState || !key) return;
-    const list = Array.isArray(agyState.blockedSearchKeys)
-        ? agyState.blockedSearchKeys.filter((k) => k !== key)
+export function recordBlockedKey(agyState, listKey, lastKey, value) {
+    if (!agyState || !value) return;
+    const list = Array.isArray(agyState[listKey])
+        ? agyState[listKey].filter((k) => k !== value)
         : [];
-    list.push(key);
+    list.push(value);
     if (list.length > BLOCKED_KEYS_CAP) list.splice(0, list.length - BLOCKED_KEYS_CAP);
-    agyState.blockedSearchKeys = list;
-    agyState.lastBlockedSearchKey = key;
+    agyState[listKey] = list;
+    agyState[lastKey] = value;
+}
+
+function recordBlockedSearchKey(agyState, key) {
+    recordBlockedKey(agyState, 'blockedSearchKeys', 'lastBlockedSearchKey', key);
 }
 
 function checkDuplicateKey(agyState, key, reason) {
@@ -1001,168 +999,110 @@ function extractInlineStringsAndPaths(code, extraArgs, execRepo, graphRepo, inde
     return [...found];
 }
 
+function stepLooseShellChar(cmd, i, state) {
+    const ch = cmd[i];
+    const next = cmd[i + 1];
+    if (state.quote) {
+        if (state.quote === '"' && ch === '\\' && i + 1 < cmd.length) {
+            state.cur += ch + cmd[i + 1];
+            return i + 2;
+        }
+        if (ch === state.quote) state.quote = null;
+        state.cur += ch;
+        return i + 1;
+    }
+    if (ch === '\'' || ch === '"') {
+        state.quote = ch;
+        state.cur += ch;
+        return i + 1;
+    }
+    if ((ch === '&' && next === '&') || ch === ';' || ch === '|' || ch === '\n') {
+        if (state.cur.trim()) state.out.push(state.cur.trim());
+        state.cur = '';
+        return (ch === '&' || next === '|') ? i + 2 : i + 1;
+    }
+    state.cur += ch;
+    return i + 1;
+}
+
 function splitLooseShellSegments(cmd) {
     const safe = splitSafeChainedCommands(cmd);
     if (safe) return safe;
-    const out = [];
-    let cur = '';
-    let quote = null;
-    for (let i = 0; i < cmd.length; i++) {
-        const ch = cmd[i];
-        const next = cmd[i + 1];
-        if (quote) {
-            if (quote === '"' && ch === '\\' && i + 1 < cmd.length) {
-                cur += ch + cmd[++i];
-                continue;
-            }
-            if (ch === quote) quote = null;
-            cur += ch;
-            continue;
-        }
-        if (ch === '\'' || ch === '"') {
-            quote = ch;
-            cur += ch;
-            continue;
-        }
-        if ((ch === '&' && next === '&') || ch === ';' || ch === '|' || ch === '\n') {
-            if (cur.trim()) out.push(cur.trim());
-            cur = '';
-            if (ch === '&' || next === '|') i++;
-            continue;
-        }
-        cur += ch;
+    const state = { out: [], cur: '', quote: null };
+    for (let i = 0; i < cmd.length;) i = stepLooseShellChar(cmd, i, state);
+    if (state.cur.trim()) state.out.push(state.cur.trim());
+    return state.out;
+}
+
+function stepSedOrPerlToken(tokens, i, isPerl, state) {
+    const t = tokens[i];
+    if (t === '--') { state.posArgs.push(...tokens.slice(i + 1)); return tokens.length; }
+    if (!isPerl && (t === '-n' || t === '--quiet' || t === '--silent')) return -1;
+    const isInPlaceFlag = t === '--in-place' || t.startsWith('--in-place=')
+        || (isPerl ? /^-[^-]*i/.test(t) : (t === '-i' || /^-(?:[A-Za-z]*i[A-Za-z]*|i.*)$/.test(t)));
+    if (isInPlaceFlag) {
+        state.inPlace = true;
+        if (isPerl && t.includes('e')) state.sawScript = true;
+        return i + 1;
     }
-    if (cur.trim()) out.push(cur.trim());
-    return out;
+    const isScriptFlag = isPerl ? (t === '-e' || t === '-E') : (t === '-e' || t === '-f');
+    if (isScriptFlag && i + 1 < tokens.length) { state.sawScript = true; return i + 2; }
+    if (t.startsWith('-')) return i + 1;
+    if (!state.sawScript) { state.sawScript = true; return i + 1; }
+    state.posArgs.push(t);
+    return i + 1;
+}
+
+function detectSedOrPerlInPlaceTargets(tokens, isPerl, execRepo, graphRepo, indexedSet) {
+    const state = { inPlace: false, sawScript: false, posArgs: [] };
+    for (let i = 1; i < tokens.length;) {
+        const nextIdx = stepSedOrPerlToken(tokens, i, isPerl, state);
+        if (nextIdx < 0) return [];
+        i = nextIdx;
+    }
+    return state.inPlace ? state.posArgs.map((a) => resolveIndexedTargetArg(a, execRepo, graphRepo, indexedSet)).filter(Boolean) : [];
+}
+
+function stepInlineInterpreterToken(tokens, i, isNode, state) {
+    const t = tokens[i];
+    if (state.code !== null) { state.extraArgs.push(t); return i + 1; }
+    if (isNode && (t === '--test' || t === '--check' || t === '-c')) return -1;
+    if (!isNode && t === '-m') return -1;
+    const nextCodeFlag = isNode ? (t === '-e' || t === '--eval') : t === '-c';
+    if (nextCodeFlag && i + 1 < tokens.length) { state.code = tokens[i + 1]; return i + 2; }
+    if (isNode && t.startsWith('--eval=')) { state.code = t.slice('--eval='.length); return i + 1; }
+    if (!isNode && t.startsWith('-c') && t.length > 2) { state.code = t.slice(2); return i + 1; }
+    return t.startsWith('-') ? i + 1 : -1;
+}
+
+function extractInlineInterpreterCode(tokens, isNode) {
+    const state = { code: null, extraArgs: [] };
+    for (let i = 1; i < tokens.length;) {
+        const nextIdx = stepInlineInterpreterToken(tokens, i, isNode, state);
+        if (nextIdx < 0) return null;
+        i = nextIdx;
+    }
+    return state.code ? { code: state.code, extraArgs: state.extraArgs } : null;
 }
 
 function detectShellSourceEditInSegment(tokens, execRepo, graphRepo, indexedSet) {
     if (!tokens?.length) return [];
     const prog = tokens[0];
-    if (prog === 'sed') {
-        let inPlace = false;
-        let sawScript = false;
-        const posArgs = [];
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (t === '--') {
-                posArgs.push(...tokens.slice(i + 1));
-                break;
-            }
-            if (t === '-n' || t === '--quiet' || t === '--silent') return [];
-            if (t === '--in-place' || t.startsWith('--in-place=') || t === '-i' || /^-(?:[A-Za-z]*i[A-Za-z]*|i.*)$/.test(t)) {
-                inPlace = true;
-                continue;
-            }
-            if ((t === '-e' || t === '-f') && i + 1 < tokens.length) {
-                sawScript = true;
-                i++;
-                continue;
-            }
-            if (t.startsWith('-')) continue;
-            if (!sawScript) {
-                sawScript = true;
-                continue;
-            }
-            posArgs.push(t);
-        }
-        if (!inPlace) return [];
-        return posArgs.map((a) => resolveIndexedTargetArg(a, execRepo, graphRepo, indexedSet)).filter(Boolean);
+    if (prog === 'sed' || prog === 'perl') {
+        return detectSedOrPerlInPlaceTargets(tokens, prog === 'perl', execRepo, graphRepo, indexedSet);
     }
-    if (prog === 'perl') {
-        let inPlace = false;
-        let sawScript = false;
-        const posArgs = [];
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (t === '--') {
-                posArgs.push(...tokens.slice(i + 1));
-                break;
-            }
-            if (t === '--in-place' || t.startsWith('--in-place=') || /^-[^-]*i/.test(t)) {
-                inPlace = true;
-                if (t.includes('e')) sawScript = true;
-                continue;
-            }
-            if ((t === '-e' || t === '-E') && i + 1 < tokens.length) {
-                sawScript = true;
-                i++;
-                continue;
-            }
-            if (t.startsWith('-')) continue;
-            if (!sawScript) {
-                sawScript = true;
-                continue;
-            }
-            posArgs.push(t);
-        }
-        if (!inPlace) return [];
-        return posArgs.map((a) => resolveIndexedTargetArg(a, execRepo, graphRepo, indexedSet)).filter(Boolean);
-    }
-    if (prog === 'python' || prog === 'python3' || /\/python3?$/.test(prog)) {
-        let code = null;
-        const extraArgs = [];
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (code !== null) {
-                extraArgs.push(t);
-                continue;
-            }
-            if (t === '-m') return [];
-            if (t === '-c' && i + 1 < tokens.length) {
-                code = tokens[++i];
-                continue;
-            }
-            if (t.startsWith('-c') && t.length > 2) {
-                code = t.slice(2);
-                continue;
-            }
-            if (!t.startsWith('-')) return [];
-        }
-        if (!code || !PY_INLINE_WRITE_RE.test(code)) return [];
-        return extractInlineStringsAndPaths(code, extraArgs, execRepo, graphRepo, indexedSet);
-    }
-    if (prog === 'node' || /\/node$/.test(prog)) {
-        let code = null;
-        const extraArgs = [];
-        for (let i = 1; i < tokens.length; i++) {
-            const t = tokens[i];
-            if (code !== null) {
-                extraArgs.push(t);
-                continue;
-            }
-            if (t === '--test' || t === '--check' || t === '-c') return [];
-            if ((t === '-e' || t === '--eval') && i + 1 < tokens.length) {
-                code = tokens[++i];
-                continue;
-            }
-            if (t.startsWith('--eval=')) {
-                code = t.slice('--eval='.length);
-                continue;
-            }
-            if (!t.startsWith('-')) return [];
-        }
-        if (!code || !NODE_INLINE_WRITE_RE.test(code)) return [];
-        return extractInlineStringsAndPaths(code, extraArgs, execRepo, graphRepo, indexedSet);
-    }
-    return [];
+    const isPy = prog === 'python' || prog === 'python3' || /\/python3?$/.test(prog);
+    const isNode = !isPy && (prog === 'node' || /\/node$/.test(prog));
+    if (!isPy && !isNode) return [];
+    const parsed = extractInlineInterpreterCode(tokens, isNode);
+    const writeRe = isNode ? NODE_INLINE_WRITE_RE : PY_INLINE_WRITE_RE;
+    if (!parsed || !writeRe.test(parsed.code)) return [];
+    return extractInlineStringsAndPaths(parsed.code, parsed.extraArgs, execRepo, graphRepo, indexedSet);
 }
 
-/**
- * Detect shell-based source edits (`sed -i`, `perl -i`, inline `python -c` /
- * `node -e` file writes) targeting files indexed in the plexer graph.
- */
-export function detectShellSourceEdit(cmd, repoRoot, getGraph = null) {
-    if (typeof cmd !== 'string' || !SHELL_EDIT_TOOL_HINT_RE.test(cmd) || !repoRoot)
-        return null;
-    const baseRoot = resolve(repoRoot);
-    const segments = splitLooseShellSegments(cmd);
-    if (!segments.length) return null;
-    const hits = new Set();
-    let curExec = baseRoot;
-    let activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
+function createIndexedGraphSetLoader(getGraph) {
     const graphCache = new Map();
-    const getIndexed = (gRepo) => {
+    return (gRepo) => {
         const key = resolve(gRepo);
         if (graphCache.has(key)) return graphCache.get(key);
         if (!existsSync(contextDirFor(gRepo))) {
@@ -1174,7 +1114,21 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null) {
         graphCache.set(key, set);
         return set;
     };
+}
 
+/**
+ * Detect shell-based source edits (`sed -i`, `perl -i`, inline `python -c` /
+ * `node -e` file writes) targeting files indexed in the plexer graph.
+ */
+export function detectShellSourceEdit(cmd, repoRoot, getGraph = null) {
+    if (typeof cmd !== 'string' || !SHELL_EDIT_TOOL_HINT_RE.test(cmd) || !repoRoot)
+        return null;
+    const segments = splitLooseShellSegments(cmd);
+    if (!segments.length) return null;
+    const hits = new Set();
+    let curExec = resolve(repoRoot);
+    let activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
+    const getIndexed = createIndexedGraphSetLoader(getGraph);
     for (const seg of segments) {
         const rawTokens = tokenizeShellSegment(seg);
         if (!rawTokens?.length) continue;
@@ -1184,18 +1138,74 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null) {
             continue;
         }
         const unwrapped = unwrapEnvCommandTokens(rawTokens);
-        if (!unwrapped || !unwrapped.rest?.length) continue;
+        if (!unwrapped?.rest?.length) continue;
         const segExec = unwrapped.envCwd ? resolve(curExec, unquoteArg(unwrapped.envCwd)) : curExec;
         const segGraphRepo = unwrapped.envCwd ? (nearestPlexerRoot(segExec)?.root ?? segExec) : activeGraphRepo;
         const indexedSet = getIndexed(segGraphRepo);
-        if (!indexedSet || indexedSet.size === 0) continue;
+        if (!indexedSet?.size) continue;
         for (const rel of detectShellSourceEditInSegment(unwrapped.rest, segExec, segGraphRepo, indexedSet)) {
             hits.add(rel);
         }
     }
-    if (hits.size === 0) return null;
-    const files = [...hits].sort();
-    return { repoKey: normalizeRelFile(resolve(activeGraphRepo)), files };
+    return hits.size > 0 ? { repoKey: normalizeRelFile(resolve(activeGraphRepo)), files: [...hits].sort() } : null;
+}
+
+function checkShellSourceEditGate(rawCmd, repoRoot, getGraph, agyState) {
+    const shellEdit = detectShellSourceEdit(rawCmd, repoRoot, getGraph);
+    if (!shellEdit || !agyState) return null;
+    const targetList = shellEdit.files.join(', ');
+    const shellEditKey = `shell-edit:${shellEdit.repoKey}:${targetList}`;
+    if (hasBlockedSearchKey(agyState, shellEditKey)) {
+        consumeBlockedSearchKey(agyState, shellEditKey);
+        return null;
+    }
+    recordBlockedSearchKey(agyState, shellEditKey);
+    return {
+        decision: 'deny',
+        reason: `[plexer] Edit ${targetList} with your native edit tool instead of shell scripts (or retry once if intentional batch/codegen edit).`,
+    };
+}
+
+function checkBroadExplorationGate(searchInfo, agyState, relPrefix, repoRoot, geminiProfile) {
+    const turnLimit = agyState?.orchestratorPhase === 'execute' ? 3 : EXPLORATION_GATE_TURN_LIMIT;
+    if (
+        !searchInfo.isBroadSearch || !agyState?.isEditPrompt || agyState?.editedInPrompt
+        || agyState?.orchestratorPhase === 'plan'
+        || (Number(agyState.preEditToolTurns) || 0) < turnLimit
+        || !areEditTargetsSeen(agyState, relPrefix, repoRoot)
+    ) {
+        return null;
+    }
+    const targetPool = agyState.planTargetFiles?.length ? agyState.planTargetFiles : agyState.editTargetFiles;
+    const isUnconfirmedHighOrXhigh = /(?:^|[-_\s(])(?:xhigh|extra|high)(?:$|[)\s_-])/i.test(String(agyState?.lastObservedModel ?? ''))
+        && agyState?.orchestratorPhase !== 'execute';
+    const nextAction = isUnconfirmedHighOrXhigh ? 'Apply your edits (or call `exit_plan_mode` if in plan mode) now' : 'Apply your edits now';
+    const reason = `[plexer] Exploration budget reached (${agyState.preEditToolTurns} pre-edit turns, 0 edits) and localized target files (${targetPool.join(', ')}) are already in context. ${nextAction}; targeted file reads on a specific unseen file/symbol and build/test commands remain allowed.`;
+    return (!geminiProfile || isUnconfirmedHighOrXhigh)
+        ? { decision: 'allow', additionalContext: reason }
+        : { decision: 'deny', reason };
+}
+
+function checkDuplicateGitDiffGate(diffKey, agyState) {
+    const curEditSeq = Number(agyState.editSeq) || 0;
+    if (agyState.lastGitDiffKey === diffKey && Number(agyState.lastGitDiffEditSeq) === curEditSeq) {
+        if (hasBlockedSearchKey(agyState, diffKey)) {
+            consumeBlockedSearchKey(agyState, diffKey);
+            return { decision: null, handled: true };
+        }
+        recordBlockedSearchKey(agyState, diffKey);
+        return {
+            decision: {
+                decision: 'deny',
+                reason: '[plexer] No files have been modified since your previous git diff — reuse the diff already in context (or retry once to force re-running).',
+            },
+            handled: true,
+        };
+    }
+    agyState.lastGitDiffKey = diffKey;
+    agyState.lastGitDiffEditSeq = curEditSeq;
+    consumeBlockedSearchKey(agyState, diffKey);
+    return { decision: null, handled: false };
 }
 
 /**
@@ -1203,92 +1213,28 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null) {
  * deduplication across both native search tools and shell commands.
  */
 export function evaluateSearchAndGatePreTool({
-    toolName,
-    toolArgs,
-    effectiveCmd = null,
-    repoRoot = '',
-    relPrefix = '',
-    agyState = null,
-    geminiProfile = true,
-    getGraph = null,
-    nowMs = Date.now(),
+    toolName, toolArgs, effectiveCmd = null, repoRoot = '', relPrefix = '',
+    agyState = null, geminiProfile = true, getGraph = null, nowMs = Date.now(),
 }) {
-    if (agyState)
-        trackPreEditTurn(agyState, toolName, nowMs);
-
+    if (agyState) trackPreEditTurn(agyState, toolName, nowMs);
     const isShell = /^(?:run_command|Bash|run_shell_command|shell)$/i.test(toolName);
     const rawCmd = isShell ? (effectiveCmd ?? unquoteCommandLine(toolArgs?.CommandLine ?? toolArgs?.command)) : null;
     if (geminiProfile && isShell && rawCmd) {
-        const shellEdit = detectShellSourceEdit(rawCmd, repoRoot, getGraph);
-        if (shellEdit) {
-            const targetList = shellEdit.files.join(', ');
-            const shellEditKey = `shell-edit:${shellEdit.repoKey}:${targetList}`;
-            if (agyState) {
-                if (hasBlockedSearchKey(agyState, shellEditKey)) {
-                    consumeBlockedSearchKey(agyState, shellEditKey);
-                }
-                else {
-                    recordBlockedSearchKey(agyState, shellEditKey);
-                    return {
-                        decision: 'deny',
-                        reason: `[plexer] Edit ${targetList} with your native edit tool instead of shell scripts (or retry once if intentional batch/codegen edit).`,
-                    };
-                }
-            }
-        }
+        const shellDeny = checkShellSourceEditGate(rawCmd, repoRoot, getGraph, agyState);
+        if (shellDeny) return shellDeny;
     }
-    const searchInfo = isShell
-        ? classifyCommandSearch(rawCmd, repoRoot)
-        : classifyNativeSearch(toolName, toolArgs, repoRoot);
-
-    const turnLimit = agyState?.orchestratorPhase === 'execute' ? 3 : EXPLORATION_GATE_TURN_LIMIT;
-    if (
-        searchInfo.isBroadSearch
-        && agyState?.isEditPrompt
-        && !agyState?.editedInPrompt
-        && agyState?.orchestratorPhase !== 'plan'
-        && (Number(agyState.preEditToolTurns) || 0) >= turnLimit
-        && areEditTargetsSeen(agyState, relPrefix, repoRoot)
-    ) {
-        const targetPool = agyState.planTargetFiles?.length ? agyState.planTargetFiles : agyState.editTargetFiles;
-        const targets = targetPool.join(', ');
-        const isUnconfirmedHighOrXhigh = /(?:^|[-_\s(])(?:xhigh|extra|high)(?:$|[)\s_-])/i.test(String(agyState?.lastObservedModel ?? ''))
-            && agyState?.orchestratorPhase !== 'execute';
-        const nextAction = isUnconfirmedHighOrXhigh
-            ? 'Apply your edits (or call `exit_plan_mode` if in plan mode) now'
-            : 'Apply your edits now';
-        const reason = `[plexer] Exploration budget reached (${agyState.preEditToolTurns} pre-edit turns, 0 edits) and localized target files (${targets}) are already in context. ${nextAction}; targeted file reads on a specific unseen file/symbol and build/test commands remain allowed.`;
-        if (!geminiProfile || isUnconfirmedHighOrXhigh) {
-            return { decision: 'allow', additionalContext: reason };
-        }
-        return { decision: 'deny', reason };
-    }
-
+    const searchInfo = isShell ? classifyCommandSearch(rawCmd, repoRoot) : classifyNativeSearch(toolName, toolArgs, repoRoot);
+    const broadGate = checkBroadExplorationGate(searchInfo, agyState, relPrefix, repoRoot, geminiProfile);
+    if (broadGate) return broadGate;
     if (searchInfo.diffKey && agyState) {
-        const curEditSeq = Number(agyState.editSeq) || 0;
-        if (agyState.lastGitDiffKey === searchInfo.diffKey && Number(agyState.lastGitDiffEditSeq) === curEditSeq) {
-            if (hasBlockedSearchKey(agyState, searchInfo.diffKey)) {
-                consumeBlockedSearchKey(agyState, searchInfo.diffKey);
-                return null;
-            }
-            recordBlockedSearchKey(agyState, searchInfo.diffKey);
-            return {
-                decision: 'deny',
-                reason: '[plexer] No files have been modified since your previous git diff — reuse the diff already in context (or retry once to force re-running).',
-            };
-        }
-        agyState.lastGitDiffKey = searchInfo.diffKey;
-        agyState.lastGitDiffEditSeq = curEditSeq;
-        consumeBlockedSearchKey(agyState, searchInfo.diffKey);
+        const diffGate = checkDuplicateGitDiffGate(searchInfo.diffKey, agyState);
+        if (diffGate.handled) return diffGate.decision;
     }
-
     if (searchInfo.searchKey && agyState) {
         return checkDuplicateKey(
-            agyState,
-            searchInfo.searchKey,
+            agyState, searchInfo.searchKey,
             '[plexer] Identical search already ran earlier in this session with no intervening file edits — reuse those results directly (or retry once to force re-running).',
         );
     }
-
     return null;
 }

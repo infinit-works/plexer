@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, lstatSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { installAntigravitySkill } from "../src/hosts/antigravity.js";
 import { installCodexHooks } from "../src/hosts/codex-hooks.js";
 import { mergePlexerHooks } from "../src/claude/settings-merge.js";
@@ -12,6 +12,7 @@ import { runGlobalSetup } from "../src/hosts/setup.js";
 import { buildGraph } from "../src/index.js";
 import { agySessionPath } from "../src/agy/session.js";
 import { readStats } from "../src/util/state.js";
+import { startDaemon } from "../src/daemon/plexerd.js";
 
 const HOOKS_PATH = new URL("../src/claude/hooks.js", import.meta.url).pathname;
 
@@ -350,7 +351,8 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                     }),
                 );
 
-                assert.equal(existsSync(join(coldRepo, "plexer", ".graph", "wiring.json")), true, "cold repo must auto-build wiring.json on Turn 1");
+                assert.equal(existsSync(join(coldRepo, "plexer", ".cache", "index.sqlite")), true, "cold repo must auto-build index.sqlite on Turn 1");
+                assert.equal(existsSync(join(coldRepo, "plexer", ".graph", "wiring.json")), false, "Turn 1 must not eagerly write .graph/wiring.json");
                 assert.equal(existsSync(join(coldRepo, "plexer", "INDEX.md")), true, "cold repo must auto-build INDEX.md on Turn 1");
                 assert.equal(existsSync(join(coldRepo, ".gitignore")), false, "auto-build must not create or dirty tracked .gitignore");
                 assert.equal(existsSync(join(coldRepo, ".ignore")), false, "auto-build without --cards must not create .ignore");
@@ -459,6 +461,114 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         } finally {
             rmSync(tmp, { recursive: true, force: true });
             rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("routes plexer-hook-run.sh through zero-Node socat+jq fast IPC when plexerd is live and falls back cleanly", async () => {
+        if (process.platform === "win32") return;
+        const hasSocat = spawnSync("sh", ["-c", "command -v socat >/dev/null 2>&1 && command -v jq >/dev/null 2>&1"]).status === 0;
+        if (!hasSocat) return;
+
+        const tmp = mkdtempSync(join(tmpdir(), "plexer-socat-fast-"));
+        const sockPath = join(tmp, "plexerd.sock");
+        const pkgRoot = new URL("..", import.meta.url).pathname;
+        const pkgVer = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).version;
+        const runnerPath = join(pkgRoot, "bin", "plexer-hook-run.sh");
+        const clientPath = join(pkgRoot, "bin", "plexer-hook-client.cjs");
+
+        const fakeBinDir = join(tmp, "fake-bin");
+        mkdirSync(fakeBinDir, { recursive: true });
+        const fakeNode = join(fakeBinDir, "node");
+        writeFileSync(fakeNode, "#!/bin/sh\necho 'fake-node-invoked' >&2\nexit 127\n");
+        chmodSync(fakeNode, 0o755);
+
+        const runAsync = (cmd, args, opts) => new Promise((resolveRun, rejectRun) => {
+            const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+            let stdout = "";
+            let stderr = "";
+            child.stdout.setEncoding("utf8");
+            child.stderr.setEncoding("utf8");
+            child.stdout.on("data", (d) => { stdout += d; });
+            child.stderr.on("data", (d) => { stderr += d; });
+            child.on("error", rejectRun);
+            child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+            if (opts.input !== undefined) child.stdin.end(opts.input);
+            else child.stdin.end();
+        });
+
+        const daemon = await startDaemon({
+            socketPath: sockPath,
+            idleTimeoutMs: 5000,
+            codeStamp: "socat-test-stamp",
+            pkgRoot,
+            version: pkgVer,
+        });
+        try {
+            const baseEnv = {
+                ...process.env,
+                PATH: `${fakeBinDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+                XDG_DATA_HOME: tmp,
+                PLEXER_DAEMON_SOCK: sockPath,
+                PLEXER_NO_DAEMON: "0",
+            };
+            delete baseEnv.AGENT_HOOK_NODE;
+            delete baseEnv.PLEXER_TEST_STDIN;
+            delete baseEnv.PLEXER_NO_SOCAT;
+
+            // 1. Live daemon + matching version -> zero-Node fast path succeeds without touching fakeNode
+            const fastRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
+                cwd: pkgRoot,
+                input: JSON.stringify({ conversation_id: "socat-fast-1", prompt: "hello" }),
+                env: baseEnv,
+            });
+            assert.equal(fastRes.status, 0, `fast path failed: ${fastRes.stderr}`);
+            assert.doesNotMatch(fastRes.stderr, /fake-node-invoked|warning:/, "fast path must bypass Node");
+            assert.doesNotThrow(() => JSON.parse(fastRes.stdout), "fast path stdout must be valid JSON");
+
+            // 2. PLEXER_NO_SOCAT=1 -> bypasses fast path and falls back to Node (hitting fakeNode -> fail-open warning)
+            const noSocatRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
+                cwd: pkgRoot,
+                input: JSON.stringify({ conversation_id: "socat-fast-2", prompt: "hello" }),
+                env: { ...baseEnv, PLEXER_NO_SOCAT: "1" },
+            });
+            assert.equal(noSocatRes.status, 0);
+            assert.match(noSocatRes.stderr, /warning:/, "PLEXER_NO_SOCAT=1 must fall back to Node");
+            assert.deepEqual(JSON.parse(noSocatRes.stdout), {});
+        } finally {
+            await daemon.close();
+        }
+
+        // 3. Version mismatch on live daemon -> fast path declines and falls back to Node
+        const mismatchSock = join(tmp, "plexerd-mismatch.sock");
+        const mismatchDaemon = await startDaemon({
+            socketPath: mismatchSock,
+            idleTimeoutMs: 5000,
+            codeStamp: "socat-mismatch-stamp",
+            pkgRoot,
+            version: "0.0.0-other",
+        });
+        try {
+            const mismatchEnv = {
+                ...process.env,
+                PATH: `${fakeBinDir}:${process.env.PATH || "/usr/bin:/bin"}`,
+                XDG_DATA_HOME: tmp,
+                PLEXER_DAEMON_SOCK: mismatchSock,
+                PLEXER_NO_DAEMON: "0",
+            };
+            delete mismatchEnv.AGENT_HOOK_NODE;
+            delete mismatchEnv.PLEXER_TEST_STDIN;
+            delete mismatchEnv.PLEXER_NO_SOCAT;
+
+            const misRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
+                cwd: pkgRoot,
+                input: JSON.stringify({ conversation_id: "socat-mis", prompt: "hello" }),
+                env: mismatchEnv,
+            });
+            assert.equal(misRes.status, 0);
+            assert.match(misRes.stderr, /warning:/, "version mismatch must decline fast path and fall back to Node");
+        } finally {
+            await mismatchDaemon.close();
+            rmSync(tmp, { recursive: true, force: true });
         }
     });
 });

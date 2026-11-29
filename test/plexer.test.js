@@ -786,7 +786,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             );
             writeFileSync(join(tmp, ".luaurc"), JSON.stringify({ aliases: { pkg: "src/other" } }));
 
-            await buildGraph(tmp);
+            await buildGraph(tmp, { exportWiring: true });
             const gBefore = JSON.parse(readFileSync(join(tmp, "plexer", ".graph", "wiring.json"), "utf8"));
             assert.equal(
                 gBefore.edges.some((e) => e.source.includes("main.luau") && e.target.includes("val.luau")),
@@ -796,7 +796,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             // Update .luaurc alias without touching source files: buildGraph must not skip via noSourceChanges
             writeFileSync(join(tmp, ".luaurc"), JSON.stringify({ aliases: { pkg: "src/lib" } }));
-            const rebuildRes = await buildGraph(tmp);
+            const rebuildRes = await buildGraph(tmp, { exportWiring: true });
             assert.equal(rebuildRes.skipped, undefined, ".luaurc change must invalidate config_hash");
             const gAfter = JSON.parse(readFileSync(join(tmp, "plexer", ".graph", "wiring.json"), "utf8"));
             assert.equal(
@@ -851,7 +851,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             );
             writeFileSync(join(tmp, "src", "sub", "index.ts"), "export function subEntry(): number { return 2; }\n");
 
-            await buildGraph(tmp, { cards: true });
+            await buildGraph(tmp, { cards: true, exportWiring: true });
             assert.equal(existsSync(join(tmp, "plexer", "index.md")), true, "root index.ts card exists");
 
             // Editing src/sub/index.ts must not report callers of root index.ts
@@ -863,7 +863,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             // Deleting root index.ts and rebuilding must prune plexer/index.md
             rmSync(join(tmp, "index.ts"));
-            await buildGraph(tmp, { cards: true });
+            await buildGraph(tmp, { cards: true, exportWiring: true });
             assert.equal(existsSync(join(tmp, "plexer", "index.md")), false, "stale root-level file card must be pruned");
 
             // sessionPath sanitization
@@ -1481,7 +1481,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 "from py_pkg import compute_metric as cm\n\ndef run_py():\n    return cm(10)\n",
             );
 
-            await buildGraph(tmp);
+            await buildGraph(tmp, { exportWiring: true });
             const g = JSON.parse(readFileSync(join(tmp, "plexer", ".graph", "wiring.json"), "utf8"));
 
             const callToParseA = g.edges.find(
@@ -1596,7 +1596,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 'import { handleRpc } from "../server/rpc";\nexport function renderView(): number { return handleRpc() + 1; }\n',
             );
 
-            await buildGraph(tmp);
+            await buildGraph(tmp, { exportWiring: true });
             const g = JSON.parse(readFileSync(join(tmp, "plexer", ".graph", "wiring.json"), "utf8"));
 
             // 1. Grep git-ignored zero-hit diagnostic
@@ -2183,7 +2183,7 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
                 ].join("\n"),
             );
 
-            await buildGraph(tmp);
+            await buildGraph(tmp, { exportWiring: true });
             const g = readGraph(wiringPath(contextDirFor(tmp)));
             const byId = new Map(g.nodes.map((n) => [n.id, n]));
 

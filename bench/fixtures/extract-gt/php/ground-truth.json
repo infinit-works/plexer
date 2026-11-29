@@ -1,0 +1,51 @@
+{
+  "language": "php",
+  "tier": "depth",
+  "symbols": [
+    { "path": "src/Boot.php", "name": "bootHelper", "kind": "function", "startLine": 2 },
+
+    { "path": "src/Contracts.php", "name": "Route", "kind": "class" },
+    { "path": "src/Contracts.php", "name": "__construct", "kind": "method", "owner": "Route", "startLine": 5 },
+    { "path": "src/Contracts.php", "name": "CacheDriver", "kind": "interface", "startLine": 7 },
+    { "path": "src/Contracts.php", "name": "put", "kind": "method", "owner": "CacheDriver", "startLine": 8 },
+    { "path": "src/Contracts.php", "name": "MetricsTrait", "kind": "trait", "startLine": 10 },
+    { "path": "src/Contracts.php", "name": "recordMetric", "kind": "method", "owner": "MetricsTrait", "startLine": 11 },
+
+    { "path": "src/RedisCache.php", "name": "RedisCache", "kind": "class" },
+    { "path": "src/RedisCache.php", "name": "put", "kind": "method", "owner": "RedisCache", "startLine": 6 },
+    { "path": "src/RedisCache.php", "name": "CacheBuilder", "kind": "class", "startLine": 11 },
+    { "path": "src/RedisCache.php", "name": "withTtl", "kind": "method", "owner": "CacheBuilder", "startLine": 12 },
+    { "path": "src/RedisCache.php", "name": "build", "kind": "method", "owner": "CacheBuilder", "startLine": 15 },
+    { "path": "src/RedisCache.php", "name": "create", "kind": "method", "owner": "CacheBuilder", "startLine": 18 },
+
+    { "path": "src/DecoyCache.php", "name": "DecoyCache", "kind": "class", "startLine": 3 },
+    { "path": "src/DecoyCache.php", "name": "put", "kind": "method", "owner": "DecoyCache", "startLine": 4 },
+
+    { "path": "src/Runner.php", "name": "runPipeline", "kind": "function", "startLine": 4 },
+    { "path": "src/Runner.php", "name": "fn", "kind": "function", "owner": "runPipeline", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "implements", "source": { "path": "src/RedisCache.php", "name": "RedisCache", "kind": "class" }, "target": { "path": "src/Contracts.php", "name": "CacheDriver", "kind": "interface" } },
+    { "relation": "implements", "source": { "path": "src/RedisCache.php", "name": "RedisCache", "kind": "class" }, "target": { "path": "src/Contracts.php", "name": "MetricsTrait", "kind": "trait" } },
+    { "relation": "references", "source": { "path": "src/RedisCache.php", "name": "RedisCache", "kind": "class" }, "target": { "path": "src/Contracts.php", "name": "Route", "kind": "class" } },
+    { "relation": "calls", "source": { "path": "src/RedisCache.php", "name": "put", "owner": "RedisCache" }, "target": { "path": "src/Contracts.php", "name": "recordMetric", "owner": "MetricsTrait" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "src/RedisCache.php", "name": "build", "owner": "CacheBuilder" }, "target": { "path": "src/RedisCache.php", "name": "RedisCache", "kind": "class" }, "callSiteLines": [16] },
+    { "relation": "calls", "source": { "path": "src/RedisCache.php", "name": "create", "owner": "CacheBuilder" }, "target": { "path": "src/RedisCache.php", "name": "CacheBuilder", "kind": "class" }, "callSiteLines": [19] },
+
+    { "relation": "imports", "source": { "path": "src/Runner.php" }, "target": { "path": "src/Boot.php" } },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "create", "owner": "CacheBuilder" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "withTtl", "owner": "CacheBuilder" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "build", "owner": "CacheBuilder" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "fn", "owner": "runPipeline" }, "target": { "path": "src/Boot.php", "name": "bootHelper" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/Contracts.php", "name": "put", "owner": "CacheDriver" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "put", "owner": "RedisCache" }, "callSiteLines": [6, 9] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/DecoyCache.php", "name": "put", "owner": "DecoyCache" }, "reason": "unrelated DecoyCache->put must not link" },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/DecoyCache.php", "name": "DecoyCache" }, "reason": "comment mention must not link" },
+    { "relation": "implements", "source": { "path": "src/DecoyCache.php", "name": "DecoyCache" }, "target": { "path": "src/Contracts.php", "name": "CacheDriver" }, "reason": "DecoyCache does not implement CacheDriver" },
+    { "relation": "references", "source": { "path": "src/Runner.php", "anySymbol": true }, "target": { "path": "src/DecoyCache.php", "anySymbol": true }, "reason": "decoy must not be referenced" },
+    { "relation": "calls", "source": { "path": "src/RedisCache.php", "anySymbol": true }, "target": { "path": "src/DecoyCache.php", "anySymbol": true }, "reason": "RedisCache must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/Boot.php", "anySymbol": true }, "target": { "path": "src/DecoyCache.php", "anySymbol": true }, "reason": "Boot must not link to decoy" }
+  ]
+}

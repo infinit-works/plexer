@@ -10,9 +10,8 @@
  * Note: Must NOT import `../util/state.js` (which imports this module).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
-import { registerGraphCacheClearer } from "../context/graph-store.js";
-import { isWithinRoot } from "../util/fs.js";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { isWithinRoot, registerGraphCacheClearer } from "../util/fs.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { isLexicallyWithin, pathUnderPrefix, toPosixPath } from "../util/paths.js";
 
@@ -101,7 +100,7 @@ function statSafe(absPath) {
     }
 }
 
-function globToRegexBody(glob) {
+export function globToRegexBody(glob) {
     let out = "";
     for (let i = 0; i < glob.length; i++) {
         const ch = glob[i];
@@ -315,57 +314,46 @@ function addCandidate(state, absRoot, baseDirAbs, rawTarget, opts = {}) {
     return contained;
 }
 
+function recordRojoPathMount(treePath, projDirAbs, absRoot, state, depth) {
+    const contained = resolveContainedTarget(absRoot, projDirAbs, treePath);
+    if (!contained)
+        return;
+    const st = statSafe(contained.absTarget);
+    const candOpts = {
+        isRojo: true,
+        isDep: hasDependencySegment(contained.relPosix),
+        requireSourceExt: true,
+        priority: 1,
+    };
+    if (st?.isDirectory()) {
+        const subProj = join(contained.absTarget, "default.project.json");
+        const visitedKey = resolve(subProj);
+        if (existsSync(subProj) && !state.visitedRojoProjects.has(visitedKey)) {
+            state.visitedRojoProjects.add(visitedKey);
+            recordManifestFile(state, subProj);
+            const subData = readJsonSafe(subProj, false);
+            const beforeCount = state.rojoMountTargets.size + state.candidates.size;
+            if (subData?.tree && typeof subData.tree === "object")
+                walkRojoJsonTree(subData.tree, contained.absTarget, absRoot, state, depth + 1);
+            if (state.rojoMountTargets.size + state.candidates.size === beforeCount)
+                addCandidate(state, absRoot, projDirAbs, treePath, candOpts);
+            return;
+        }
+        addCandidate(state, absRoot, projDirAbs, treePath, candOpts);
+        return;
+    }
+    if (st?.isFile())
+        addCandidate(state, absRoot, projDirAbs, treePath, candOpts);
+}
+
 function walkRojoJsonTree(treeNode, projDirAbs, absRoot, state, depth = 0) {
     if (!treeNode || typeof treeNode !== "object" || depth > 16)
         return;
-    if (typeof treeNode.$path === "string") {
-        const contained = resolveContainedTarget(absRoot, projDirAbs, treeNode.$path);
-        if (contained) {
-            const st = statSafe(contained.absTarget);
-            if (st?.isDirectory()) {
-                const subProj = join(contained.absTarget, "default.project.json");
-                const visitedKey = resolve(subProj);
-                if (existsSync(subProj) && !state.visitedRojoProjects.has(visitedKey)) {
-                    state.visitedRojoProjects.add(visitedKey);
-                    recordManifestFile(state, subProj);
-                    const subData = readJsonSafe(subProj, false);
-                    const beforeCount = state.rojoMountTargets.size + state.candidates.size;
-                    if (subData?.tree && typeof subData.tree === "object") {
-                        walkRojoJsonTree(subData.tree, contained.absTarget, absRoot, state, depth + 1);
-                    }
-                    const afterCount = state.rojoMountTargets.size + state.candidates.size;
-                    if (afterCount === beforeCount) {
-                        addCandidate(state, absRoot, projDirAbs, treeNode.$path, {
-                            isRojo: true,
-                            isDep: hasDependencySegment(contained.relPosix),
-                            requireSourceExt: true,
-                            priority: 1,
-                        });
-                    }
-                }
-                else {
-                    addCandidate(state, absRoot, projDirAbs, treeNode.$path, {
-                        isRojo: true,
-                        isDep: hasDependencySegment(contained.relPosix),
-                        requireSourceExt: true,
-                        priority: 1,
-                    });
-                }
-            }
-            else if (st?.isFile()) {
-                addCandidate(state, absRoot, projDirAbs, treeNode.$path, {
-                    isRojo: true,
-                    isDep: hasDependencySegment(contained.relPosix),
-                    requireSourceExt: true,
-                    priority: 1,
-                });
-            }
-        }
-    }
+    if (typeof treeNode.$path === "string")
+        recordRojoPathMount(treeNode.$path, projDirAbs, absRoot, state, depth);
     for (const [k, v] of Object.entries(treeNode)) {
-        if (k.startsWith("$") || !v || typeof v !== "object")
-            continue;
-        walkRojoJsonTree(v, projDirAbs, absRoot, state, depth + 1);
+        if (!k.startsWith("$") && v && typeof v === "object")
+            walkRojoJsonTree(v, projDirAbs, absRoot, state, depth + 1);
     }
 }
 
@@ -423,12 +411,55 @@ function stripTrailingGlobWildcard(raw) {
         .replace(/\/+$/, "");
 }
 
+function collectTsConfigPathMounts(parsed, baseUrl, absRoot, state) {
+    const pathsObj = parsed.compilerOptions?.paths;
+    if (!pathsObj || typeof pathsObj !== "object")
+        return;
+    for (const targets of Object.values(pathsObj)) {
+        if (!Array.isArray(targets))
+            continue;
+        for (const t of targets) {
+            const clean = stripTrailingGlobWildcard(t);
+            if (!clean || clean === ".")
+                continue;
+            addCandidate(state, absRoot, baseUrl, clean, { checkGitignore: true, requireSourceExt: true, priority: 3 });
+        }
+    }
+}
+
+function enqueueTsConfigRefAndExtends(parsed, cfgDir, absRoot, queue, state) {
+    if (Array.isArray(parsed.references)) {
+        for (const ref of parsed.references) {
+            if (typeof ref?.path !== "string")
+                continue;
+            addCandidate(state, absRoot, cfgDir, ref.path, { checkGitignore: true, priority: 3 });
+            const refAbs = resolve(cfgDir, ref.path);
+            const refCfg = statSafe(refAbs)?.isFile() ? refAbs : join(refAbs, "tsconfig.json");
+            if (existsSync(refCfg) && isLexicallyWithin(absRoot, refCfg, { allowEqual: false }))
+                queue.push(refCfg);
+        }
+    }
+    const exts = typeof parsed.extends === "string"
+        ? [parsed.extends]
+        : Array.isArray(parsed.extends) ? parsed.extends.filter((x) => typeof x === "string") : [];
+    for (const ext of exts) {
+        if (!ext.startsWith(".") && !ext.startsWith("/"))
+            continue;
+        const cand = resolve(cfgDir, ext);
+        for (const c of [cand, `${cand}.json`, join(cand, "tsconfig.json")]) {
+            if (existsSync(c) && statSafe(c)?.isFile() && isLexicallyWithin(absRoot, c, { allowEqual: false })) {
+                queue.push(c);
+                break;
+            }
+        }
+    }
+}
+
 function extractTsConfigMounts(absRoot, state) {
     const names = ["tsconfig.json", "tsconfig.base.json", "tsconfig.app.json", "jsconfig.json", ".jsconfig"];
     const queue = names.map((n) => join(absRoot, n)).filter((p) => existsSync(p));
     const visited = new Set();
-    let depth = 0;
-    while (queue.length > 0 && depth < 16) {
+    for (let depth = 0; queue.length > 0 && depth < 16;) {
         const cfgPath = resolve(queue.shift());
         if (visited.has(cfgPath))
             continue;
@@ -442,54 +473,8 @@ function extractTsConfigMounts(absRoot, state) {
         const baseUrl = typeof parsed.compilerOptions?.baseUrl === "string"
             ? resolve(cfgDir, parsed.compilerOptions.baseUrl)
             : cfgDir;
-        const pathsObj = parsed.compilerOptions?.paths;
-        if (pathsObj && typeof pathsObj === "object") {
-            for (const targets of Object.values(pathsObj)) {
-                if (!Array.isArray(targets))
-                    continue;
-                for (const t of targets) {
-                    const clean = stripTrailingGlobWildcard(t);
-                    if (!clean || clean === ".")
-                        continue;
-                    addCandidate(state, absRoot, baseUrl, clean, {
-                        checkGitignore: true,
-                        requireSourceExt: true,
-                        priority: 3,
-                    });
-                }
-            }
-        }
-        if (Array.isArray(parsed.references)) {
-            for (const ref of parsed.references) {
-                if (typeof ref?.path !== "string")
-                    continue;
-                addCandidate(state, absRoot, cfgDir, ref.path, {
-                    checkGitignore: true,
-                    priority: 3,
-                });
-                const refAbs = resolve(cfgDir, ref.path);
-                const refCfg = statSafe(refAbs)?.isFile() ? refAbs : join(refAbs, "tsconfig.json");
-                if (existsSync(refCfg) && isLexicallyWithin(absRoot, refCfg, { allowEqual: false })) {
-                    queue.push(refCfg);
-                }
-            }
-        }
-        const exts = typeof parsed.extends === "string"
-            ? [parsed.extends]
-            : Array.isArray(parsed.extends)
-                ? parsed.extends.filter((x) => typeof x === "string")
-                : [];
-        for (const ext of exts) {
-            if (!ext.startsWith(".") && !ext.startsWith("/"))
-                continue;
-            const cand = resolve(cfgDir, ext);
-            for (const c of [cand, `${cand}.json`, join(cand, "tsconfig.json")]) {
-                if (existsSync(c) && statSafe(c)?.isFile() && isLexicallyWithin(absRoot, c, { allowEqual: false })) {
-                    queue.push(c);
-                    break;
-                }
-            }
-        }
+        collectTsConfigPathMounts(parsed, baseUrl, absRoot, state);
+        enqueueTsConfigRefAndExtends(parsed, cfgDir, absRoot, queue, state);
     }
 }
 
@@ -532,77 +517,75 @@ function collectLeafStrings(val, out) {
         collectLeafStrings(item, out);
 }
 
-function extractJsPackageMounts(absRoot, state) {
+function extractPackageDependencyMounts(pkg, absRoot, state) {
+    for (const secName of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
+        const sec = pkg[secName];
+        if (!sec || typeof sec !== "object")
+            continue;
+        for (const ver of Object.values(sec)) {
+            if (typeof ver !== "string")
+                continue;
+            const localM = /^(?:file|link|portal):(.+)$/.exec(ver.trim());
+            if (localM)
+                addCandidate(state, absRoot, absRoot, localM[1], { checkGitignore: true, isDep: true, priority: 2 });
+        }
+    }
+}
+
+function extractPackageJsonMounts(absRoot, state) {
     const pkgPath = join(absRoot, "package.json");
-    if (existsSync(pkgPath)) {
-        recordManifestFile(state, pkgPath);
-        const pkg = readJsonSafe(pkgPath, false);
-        if (pkg && typeof pkg === "object") {
-            const wsList = Array.isArray(pkg.workspaces)
-                ? pkg.workspaces
-                : Array.isArray(pkg.workspaces?.packages)
-                    ? pkg.workspaces.packages
-                    : [];
-            for (const wsPat of wsList) {
-                for (const target of expandOneLevelGlobTargets(absRoot, wsPat)) {
-                    addCandidate(state, absRoot, absRoot, target, { checkGitignore: true, priority: 2 });
-                }
-            }
-            if (pkg.imports && typeof pkg.imports === "object") {
-                const impLeaves = [];
-                collectLeafStrings(pkg.imports, impLeaves);
-                for (const leaf of impLeaves) {
-                    const clean = stripTrailingGlobWildcard(leaf);
-                    if (clean && clean !== ".") {
-                        addCandidate(state, absRoot, absRoot, clean, {
-                            checkGitignore: true,
-                            requireSourceExt: true,
-                            priority: 3,
-                        });
-                    }
-                }
-            }
-            for (const secName of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
-                const sec = pkg[secName];
-                if (!sec || typeof sec !== "object")
-                    continue;
-                for (const ver of Object.values(sec)) {
-                    if (typeof ver !== "string")
-                        continue;
-                    const localM = /^(?:file|link|portal):(.+)$/.exec(ver.trim());
-                    if (localM) {
-                        addCandidate(state, absRoot, absRoot, localM[1], {
-                            checkGitignore: true,
-                            isDep: true,
-                            priority: 2,
-                        });
-                    }
-                }
-            }
+    if (!existsSync(pkgPath))
+        return;
+    recordManifestFile(state, pkgPath);
+    const pkg = readJsonSafe(pkgPath, false);
+    if (!pkg || typeof pkg !== "object")
+        return;
+    const wsList = Array.isArray(pkg.workspaces)
+        ? pkg.workspaces
+        : Array.isArray(pkg.workspaces?.packages) ? pkg.workspaces.packages : [];
+    for (const wsPat of wsList) {
+        for (const target of expandOneLevelGlobTargets(absRoot, wsPat))
+            addCandidate(state, absRoot, absRoot, target, { checkGitignore: true, priority: 2 });
+    }
+    if (pkg.imports && typeof pkg.imports === "object") {
+        const impLeaves = [];
+        collectLeafStrings(pkg.imports, impLeaves);
+        for (const leaf of impLeaves) {
+            const clean = stripTrailingGlobWildcard(leaf);
+            if (clean && clean !== ".")
+                addCandidate(state, absRoot, absRoot, clean, { checkGitignore: true, requireSourceExt: true, priority: 3 });
         }
     }
+    extractPackageDependencyMounts(pkg, absRoot, state);
+}
+
+function extractPnpmWorkspaceMounts(absRoot, state) {
     const pnpmPath = join(absRoot, "pnpm-workspace.yaml");
-    if (existsSync(pnpmPath)) {
-        recordManifestFile(state, pnpmPath);
-        const raw = readTextSafe(pnpmPath);
-        if (raw) {
-            const lines = raw.split(/\r?\n/);
-            const idx = lines.findIndex((l) => /^packages\s*:/.test(l.trim()));
-            if (idx !== -1) {
-                for (let i = idx + 1; i < lines.length; i++) {
-                    const line = lines[i];
-                    if (line.trim() === "")
-                        continue;
-                    if (!/^\s*-\s*/.test(line))
-                        break;
-                    const val = line.replace(/^\s*-\s*/, "").trim().replace(/^['"]|['"]$/g, "");
-                    for (const target of expandOneLevelGlobTargets(absRoot, val)) {
-                        addCandidate(state, absRoot, absRoot, target, { checkGitignore: true, priority: 2 });
-                    }
-                }
-            }
-        }
+    if (!existsSync(pnpmPath))
+        return;
+    recordManifestFile(state, pnpmPath);
+    const raw = readTextSafe(pnpmPath);
+    if (!raw)
+        return;
+    const lines = raw.split(/\r?\n/);
+    const idx = lines.findIndex((l) => /^packages\s*:/.test(l.trim()));
+    if (idx === -1)
+        return;
+    for (let i = idx + 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.trim() === "")
+            continue;
+        if (!/^\s*-\s*/.test(line))
+            break;
+        const val = line.replace(/^\s*-\s*/, "").trim().replace(/^['"]|['"]$/g, "");
+        for (const target of expandOneLevelGlobTargets(absRoot, val))
+            addCandidate(state, absRoot, absRoot, target, { checkGitignore: true, priority: 2 });
     }
+}
+
+function extractJsPackageMounts(absRoot, state) {
+    extractPackageJsonMounts(absRoot, state);
+    extractPnpmWorkspaceMounts(absRoot, state);
 }
 
 function parseTomlArrayFromSection(rawText, sectionName, key) {
@@ -656,6 +639,35 @@ function extractCargoMounts(absRoot, state) {
     }
 }
 
+function parseDirectGoModRequires(raw) {
+    const directReqs = [];
+    let inRequireBlock = false;
+    for (const line of raw.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t || t.startsWith("//"))
+            continue;
+        if (/^require\s*\($/.test(t)) {
+            inRequireBlock = true;
+            continue;
+        }
+        if (inRequireBlock && t === ")") {
+            inRequireBlock = false;
+            continue;
+        }
+        if (inRequireBlock) {
+            if (!t.includes("// indirect")) {
+                const mod = t.split(/\s+/)[0];
+                if (mod) directReqs.push(mod);
+            }
+            continue;
+        }
+        const single = /^require\s+(\S+)\s+\S+(.*)$/.exec(t);
+        if (single && !single[2].includes("// indirect"))
+            directReqs.push(single[1]);
+    }
+    return directReqs;
+}
+
 function extractGoModMounts(absRoot, state) {
     const goModPath = join(absRoot, "go.mod");
     if (!existsSync(goModPath))
@@ -664,59 +676,18 @@ function extractGoModMounts(absRoot, state) {
     const raw = readTextSafe(goModPath);
     if (!raw)
         return;
-    for (const m of raw.matchAll(/=>\s*(\.{1,2}\/[^\s/][^\s]*|\.{1,2})(?:\s|$)/gm)) {
-        addCandidate(state, absRoot, absRoot, m[1], {
-            checkGitignore: true,
-            isDep: true,
-            priority: 2,
-        });
-    }
+    for (const m of raw.matchAll(/=>\s*(\.{1,2}\/[^\s/][^\s]*|\.{1,2})(?:\s|$)/gm))
+        addCandidate(state, absRoot, absRoot, m[1], { checkGitignore: true, isDep: true, priority: 2 });
     const modulesTxt = join(absRoot, "vendor", "modules.txt");
-    if (existsSync(modulesTxt) && !isRelPathGitignored("vendor", state.gitignoreRules)) {
-        const vendorCount = countMountFilesBounded(join(absRoot, "vendor"), MAX_FILES_PER_MOUNT);
-        if (vendorCount > 0 && vendorCount <= MAX_FILES_PER_MOUNT) {
-            addCandidate(state, absRoot, absRoot, "vendor", {
-                isDep: true,
-                priority: 2,
-            });
-        }
-        else if (vendorCount > MAX_FILES_PER_MOUNT) {
-            const directReqs = [];
-            let inRequireBlock = false;
-            for (const line of raw.split(/\r?\n/)) {
-                const t = line.trim();
-                if (!t || t.startsWith("//"))
-                    continue;
-                if (/^require\s*\($/.test(t)) {
-                    inRequireBlock = true;
-                    continue;
-                }
-                if (inRequireBlock && t === ")") {
-                    inRequireBlock = false;
-                    continue;
-                }
-                if (inRequireBlock) {
-                    if (!t.includes("// indirect")) {
-                        const mod = t.split(/\s+/)[0];
-                        if (mod)
-                            directReqs.push(mod);
-                    }
-                }
-                else {
-                    const single = /^require\s+(\S+)\s+\S+(.*)$/.exec(t);
-                    if (single && !single[2].includes("// indirect")) {
-                        directReqs.push(single[1]);
-                    }
-                }
-            }
-            for (const modPath of directReqs) {
-                addCandidate(state, absRoot, absRoot, `vendor/${modPath}`, {
-                    checkGitignore: true,
-                    isDep: true,
-                    priority: 3,
-                });
-            }
-        }
+    if (!existsSync(modulesTxt) || isRelPathGitignored("vendor", state.gitignoreRules))
+        return;
+    const vendorCount = countMountFilesBounded(join(absRoot, "vendor"), MAX_FILES_PER_MOUNT);
+    if (vendorCount > 0 && vendorCount <= MAX_FILES_PER_MOUNT) {
+        addCandidate(state, absRoot, absRoot, "vendor", { isDep: true, priority: 2 });
+    }
+    else if (vendorCount > MAX_FILES_PER_MOUNT) {
+        for (const modPath of parseDirectGoModRequires(raw))
+            addCandidate(state, absRoot, absRoot, `vendor/${modPath}`, { checkGitignore: true, isDep: true, priority: 3 });
     }
 }
 

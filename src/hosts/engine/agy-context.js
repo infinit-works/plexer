@@ -166,12 +166,27 @@ export function labelPrefixForRepo(workspaceDirs, repoRoot) {
 }
 
 function pruneStaleAgySessions() {
+    const dir = agyTempDir();
+    if (!existsSync(dir)) return;
+    const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+    let entries;
     try {
-        const dir = agyTempDir(), cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
-        for (const f of readdirSync(dir)) {
-            if (f.endsWith('.json')) try { if (statSync(join(dir, f)).mtimeMs < cutoff) unlinkSync(join(dir, f)); } catch {}
+        entries = readdirSync(dir);
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'EACCES') return;
+        throw err;
+    }
+    for (const f of entries) {
+        if (!f.endsWith('.json')) continue;
+        const filePath = join(dir, f);
+        const st = statSync(filePath, { throwIfNoEntry: false });
+        if (!st || st.mtimeMs >= cutoff) continue;
+        try {
+            unlinkSync(filePath);
+        } catch (err) {
+            if (err?.code !== 'ENOENT') throw err;
         }
-    } catch {}
+    }
 }
 
 const sessionJsonByCache = new WeakMap();

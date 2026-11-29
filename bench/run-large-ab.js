@@ -17,6 +17,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readFingerprint } from "../src/graph/fingerprint.js";
+import { sqliteHasGraph } from "../src/storage/sqlite-store.js";
 import { LARGE_TASKS } from "./large-tasks.js";
 import { ALL_V2_TASKS } from "./v2-tasks.js";
 import { ensureSwebenchBaseRepos } from "./ensure-base.js";
@@ -119,19 +120,32 @@ function initRuntimeFiles() {
 const agyHooksJson = buildPlexerAgyHooksJson(plexerHookClient);
 
 const reindexedBaseIds = new Set();
+const largeBasePending = new Map();
 
 async function ensureBaseLargeRepo(task, forceReindex = false) {
-    const cleanDir = join(BASE_CACHE_DIR, "clean", task.baseId);
-    const indexedDir = join(BASE_CACHE_DIR, "indexed", task.baseId);
-    const missingGraph = !existsSync(join(indexedDir, "plexer", ".graph", "wiring.json")) || !readFingerprint(join(indexedDir, "plexer"));
-    const shouldReindex = (forceReindex || missingGraph) && !reindexedBaseIds.has(task.baseId);
+    const key = `${task.baseId}:${forceReindex ? "1" : "0"}`;
+    if (largeBasePending.has(key)) return largeBasePending.get(key);
+    const p = (async () => {
+        const cleanDir = join(BASE_CACHE_DIR, "clean", task.baseId);
+        const indexedDir = join(BASE_CACHE_DIR, "indexed", task.baseId);
+        const pDir = join(indexedDir, "plexer");
+        const hasGraph = sqliteHasGraph(pDir) || existsSync(join(pDir, ".graph", "wiring.json"));
+        const missingGraph = !hasGraph || !readFingerprint(pDir);
+        const shouldReindex = (forceReindex || missingGraph) && !reindexedBaseIds.has(task.baseId);
 
-    if (shouldReindex || !existsSync(cleanDir) || missingGraph) {
-        await ensureSwebenchBaseRepos(new Set([task.baseId]), { reindex: shouldReindex });
-        reindexedBaseIds.add(task.baseId);
+        if (shouldReindex || !existsSync(cleanDir) || missingGraph) {
+            await ensureSwebenchBaseRepos(new Set([task.baseId]), { reindex: shouldReindex });
+            reindexedBaseIds.add(task.baseId);
+        }
+
+        return { cleanDir, indexedDir };
+    })();
+    largeBasePending.set(key, p);
+    try {
+        return await p;
+    } finally {
+        largeBasePending.delete(key);
     }
-
-    return { cleanDir, indexedDir };
 }
 
 export async function prepareWorktree(task, arm) {

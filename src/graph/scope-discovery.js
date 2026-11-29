@@ -175,32 +175,33 @@ function resolveGlob(dirs, pattern) {
     });
 }
 
+function applyNegatedGlob(dirs, pattern, matches, excluded) {
+    const neg = pattern.slice(1).trim();
+    for (const dir of resolveGlob(dirs, neg)) {
+        matches.delete(dir);
+        excluded.add(dir);
+    }
+    // If `!dir/**` or `!dir` is given, also strip subdirs under `dir/`
+    const cleanNeg = stripTrailingSlashes(toPosixPath(neg)).replace(/\/\*\*?$/, "");
+    if (!cleanNeg || cleanNeg.includes("*"))
+        return;
+    for (const d of dirs) {
+        if (d === cleanNeg || d.startsWith(`${cleanNeg}/`)) {
+            matches.delete(d);
+            excluded.add(d);
+        }
+    }
+}
+
 function applyWorkspaceGlobs(dirs, globs) {
     const matches = new Set();
     const excluded = new Set();
-    if (!globs)
-        return { matches, excluded };
-    for (const raw of globs) {
+    for (const raw of globs ?? []) {
         const pattern = String(raw).trim();
         if (!pattern)
             continue;
-        if (pattern.startsWith("!")) {
-            const neg = pattern.slice(1).trim();
-            for (const dir of resolveGlob(dirs, neg)) {
-                matches.delete(dir);
-                excluded.add(dir);
-            }
-            // If `!dir/**` or `!dir` is given, also strip subdirs under `dir/`
-            const cleanNeg = stripTrailingSlashes(toPosixPath(neg)).replace(/\/\*\*?$/, "");
-            if (cleanNeg && !cleanNeg.includes("*")) {
-                for (const d of dirs) {
-                    if (d === cleanNeg || d.startsWith(`${cleanNeg}/`)) {
-                        matches.delete(d);
-                        excluded.add(d);
-                    }
-                }
-            }
-        }
+        if (pattern.startsWith("!"))
+            applyNegatedGlob(dirs, pattern, matches, excluded);
         else {
             for (const dir of resolveGlob(dirs, pattern))
                 matches.add(dir);
@@ -209,22 +210,24 @@ function applyWorkspaceGlobs(dirs, globs) {
     return { matches, excluded };
 }
 
-function collectScopeCandidates(absRoot, dirs, repoFiles = null) {
+function indexRepoFilesByDir(absRoot, repoFiles) {
     const filesByDir = new Map();
-    if (Array.isArray(repoFiles)) {
-        for (const abs of repoFiles) {
-            const rel = toPosixPath(relPosix(absRoot, abs));
-            const slash = rel.lastIndexOf("/");
-            const relDir = slash === -1 ? "" : rel.slice(0, slash);
-            const name = slash === -1 ? rel : rel.slice(slash + 1);
-            let set = filesByDir.get(relDir);
-            if (!set) {
-                set = new Set();
-                filesByDir.set(relDir, set);
-            }
-            set.add(name);
-        }
+    if (!Array.isArray(repoFiles))
+        return filesByDir;
+    for (const abs of repoFiles) {
+        const rel = toPosixPath(relPosix(absRoot, abs));
+        const slash = rel.lastIndexOf("/");
+        const relDir = slash === -1 ? "" : rel.slice(0, slash);
+        const name = slash === -1 ? rel : rel.slice(slash + 1);
+        let set = filesByDir.get(relDir);
+        if (!set)
+            filesByDir.set(relDir, (set = new Set()));
+        set.add(name);
     }
+    return filesByDir;
+}
+
+function collectMarkerMap(absRoot, dirs, repoFiles, filesByDir) {
     const markerMap = new Map();
     for (const dir of dirs) {
         const dirFiles = filesByDir.get(dir);
@@ -236,31 +239,29 @@ function collectScopeCandidates(absRoot, dirs, repoFiles = null) {
         if (found.length)
             markerMap.set(dir, found);
     }
+    return markerMap;
+}
+
+function collectScopeCandidates(absRoot, dirs, repoFiles = null) {
+    const filesByDir = indexRepoFilesByDir(absRoot, repoFiles);
+    const markerMap = collectMarkerMap(absRoot, dirs, repoFiles, filesByDir);
     const jsGlobs = readJsWorkspaceGlobs(absRoot);
-    const cargoGlobs = readCargoWorkspaceGlobs(absRoot);
     const jsWs = applyWorkspaceGlobs(dirs, jsGlobs);
-    const cargoWs = applyWorkspaceGlobs(dirs, cargoGlobs);
+    const cargoWs = applyWorkspaceGlobs(dirs, readCargoWorkspaceGlobs(absRoot));
     const workspaceMatches = new Set([...jsWs.matches, ...cargoWs.matches]);
     const candidates = new Map();
     for (const [dir, rawMarkers] of markerMap) {
         const isWorkspace = workspaceMatches.has(dir);
-        let markers = rawMarkers;
-        // Rule 2: with JS workspace config present, a non-matched dir's package.json
-        // marker doesn't count — the globs are the only JS-family intent honored.
-        if (jsGlobs && !jsWs.matches.has(dir) && markers.includes("package.json"))
-            markers = markers.filter((m) => m !== "package.json");
-        // Negated Cargo workspace patterns (`!crates/foo` or `exclude`) drop Cargo.toml as well.
-        if (cargoWs.excluded.has(dir) && markers.includes("Cargo.toml"))
+        let markers = jsGlobs && !jsWs.matches.has(dir) ? rawMarkers.filter((m) => m !== "package.json") : rawMarkers;
+        if (cargoWs.excluded.has(dir))
             markers = markers.filter((m) => m !== "Cargo.toml");
         if (markers.length === 0)
             continue;
-        // Rule 3: depth guard (workspace matches are exempt).
         const depth = dir === "" ? 0 : dir.split("/").length;
         if (depth > 2 && !isWorkspace)
             continue;
         candidates.set(dir, { markers, isWorkspace });
     }
-    // Workspace-matched dirs are candidates even without a marker file of their own.
     for (const dir of workspaceMatches) {
         if (!candidates.has(dir))
             candidates.set(dir, { markers: [], isWorkspace: true });

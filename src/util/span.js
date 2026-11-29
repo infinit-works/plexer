@@ -140,11 +140,7 @@ function collectSpanLineHits(lines, start, end, needles, isExcluded, maxMatches)
     return matched;
 }
 
-function attachMatchHeaderContext(lines, m, start, end, contextRadius, allowAboveSpan, isExcluded) {
-    const winStart = Math.max(start, m.n - Math.max(0, contextRadius));
-    const winEnd = Math.min(end, m.n + Math.max(0, contextRadius));
-    const windowLines = [];
-    let headerLine = null;
+function findEnclosingMatchHeader(lines, m, start, winStart, allowAboveSpan, isExcluded) {
     const searchTop = allowAboveSpan ? Math.max(1, m.n - 110) : Math.max(start, m.n - 75);
     const startIndent = (lines[start - 1] ?? "").match(/^\s*/)?.[0]?.length ?? 0;
     for (let k = winStart - 1; k >= searchTop; k--) {
@@ -152,17 +148,23 @@ function attachMatchHeaderContext(lines, m, start, end, contextRadius, allowAbov
         const candidate = lines[k - 1];
         const isAboveMatch = k < start && (candidate.match(/^\s*/)?.[0]?.length ?? 0) <= startIndent && /^\s*name\s*=\s*["'][^"']+["']/.test(candidate);
         const isHeaderMatch = k >= start && !(k === start && /^\s*run\s*=\s*function\b/.test(candidate)) && HEADER_CONTEXT_RE.test(candidate);
-        if (isAboveMatch || isHeaderMatch) {
-            headerLine = { n: k, text: candidate };
-            windowLines.push(headerLine);
-            if (k + 1 < winStart) windowLines.push({ n: 0, text: `… (lines L${k + 1}-L${winStart - 1} omitted)` });
-            break;
-        }
+        if (isAboveMatch || isHeaderMatch) return { n: k, text: candidate };
+    }
+    return null;
+}
+
+function attachMatchHeaderContext(lines, m, start, end, contextRadius, allowAboveSpan, isExcluded) {
+    const winStart = Math.max(start, m.n - Math.max(0, contextRadius));
+    const winEnd = Math.min(end, m.n + Math.max(0, contextRadius));
+    const windowLines = [];
+    const headerLine = findEnclosingMatchHeader(lines, m, start, winStart, allowAboveSpan, isExcluded);
+    if (headerLine) {
+        windowLines.push(headerLine);
+        if (headerLine.n + 1 < winStart) windowLines.push({ n: 0, text: `… (lines L${headerLine.n + 1}-L${winStart - 1} omitted)` });
     }
     if (contextRadius > 0 || windowLines.length > 0) {
         for (let k = winStart; k <= winEnd; k++) {
-            if (k !== m.n && isExcluded(k)) continue;
-            windowLines.push({ n: k, text: lines[k - 1] });
+            if (k === m.n || !isExcluded(k)) windowLines.push({ n: k, text: lines[k - 1] });
         }
         return { ...m, ...(headerLine ? { header: headerLine } : {}), window: windowLines };
     }

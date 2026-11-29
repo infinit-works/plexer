@@ -22,7 +22,9 @@ import {
     computeScoreSnapshot,
     createFastScoreImpactEstimator,
 } from "./scoring.js";
-import { emptyLivingPlan, wildcardToRegExp } from "./state.js";
+import { emptyLivingPlan, isTriageStale, wildcardToRegExp } from "./state.js";
+
+export { isTriageStale };
 
 function resolveClusterRepoRoots(rootDir) {
     const absRoot = resolve(rootDir || process.cwd());
@@ -667,6 +669,56 @@ export function unskipIssues(state, plan, patterns) {
     };
 }
 
+function markSuppressedIssuesInState(state, matchedIds, targetStatus, attestation, reason, note, nowIso) {
+    const fingerprints = [];
+    for (const id of matchedIds) {
+        const iss = state.issues[id];
+        const fp = createHash("sha1")
+            .update(`${iss.detector}::${iss.identifier || ""}::${iss.summary || ""}`)
+            .digest("hex")
+            .slice(0, 12);
+        fingerprints.push(fp);
+        iss.status = targetStatus;
+        iss.suppressed = true;
+        iss.attestation = attestation;
+        if (reason) iss.reason = reason;
+        iss.note = note;
+        iss.suppressed_at = nowIso;
+    }
+    return fingerprints;
+}
+
+function recordSuppressionLogs(state, config, plan, pat, targetStatus, fingerprints, attestation, reason, note, matchedIds, nowIso) {
+    if (!config.suppressions) config.suppressions = {};
+    config.suppressions[pat] = {
+        pattern: pat,
+        kind: targetStatus,
+        fingerprints,
+        note,
+        ...(reason ? { reason } : {}),
+        attestation,
+        added_at: nowIso,
+    };
+    config.needs_rescan = true;
+
+    if (!Array.isArray(state.attestation_log)) state.attestation_log = [];
+    state.attestation_log.push({
+        timestamp: nowIso,
+        command: "suppress",
+        kind: targetStatus,
+        pattern: pat,
+        ...(reason ? { reason } : {}),
+        attestation,
+        affected: matchedIds.length,
+    });
+    if (plan) {
+        plan.log = [...(plan.log || []), {
+            action: "suppress", kind: targetStatus, pattern: pat, issue_ids: matchedIds,
+            ...(reason ? { reason } : {}), at: nowIso,
+        }];
+    }
+}
+
 /**
  * Permanently suppress issues matching a pattern with mandatory attestation (`plexer health suppress <pattern> --attest "..."`).
  */
@@ -689,80 +741,19 @@ export function suppressIssues(state, config, plan, pattern, opts = {}) {
     }
 
     const pat = String(pattern || "").trim();
-    if (!pat) {
-        return {
-            status: "error",
-            suppressed_ids: [],
-            message: "Suppress requires a non-empty pattern.",
-        };
-    }
+    if (!pat) return { status: "error", suppressed_ids: [], message: "Suppress requires a non-empty pattern." };
 
     const matchedIds = matchIssueIds(state, [pat]);
-    const fingerprints = [];
     const nowIso = new Date().toISOString();
     const defaultNote = isFalsePositive
         ? "Attested false positive via plexer health suppress"
         : "Permanently suppressed via plexer health suppress";
+    const issueNote = opts.note || reason || defaultNote;
+    const fingerprints = markSuppressedIssuesInState(state, matchedIds, targetStatus, attestation, reason, issueNote, nowIso);
+    const configNote = opts.note || reason || "Path-independent suppression fingerprint";
+    recordSuppressionLogs(state, config, plan, pat, targetStatus, fingerprints, attestation, reason, configNote, matchedIds, nowIso);
 
-    for (const id of matchedIds) {
-        const iss = state.issues[id];
-        const fp = createHash("sha1")
-            .update(`${iss.detector}::${iss.identifier || ""}::${iss.summary || ""}`)
-            .digest("hex")
-            .slice(0, 12);
-        fingerprints.push(fp);
-        iss.status = targetStatus;
-        iss.suppressed = true;
-        iss.attestation = attestation;
-        if (reason) iss.reason = reason;
-        iss.note = opts.note || reason || defaultNote;
-        iss.suppressed_at = nowIso;
-    }
-
-    if (!config.suppressions) config.suppressions = {};
-    config.suppressions[pat] = {
-        pattern: pat,
-        kind: targetStatus,
-        fingerprints,
-        note: opts.note || reason || "Path-independent suppression fingerprint",
-        ...(reason ? { reason } : {}),
-        attestation,
-        added_at: nowIso,
-    };
-    config.needs_rescan = true;
-
-    if (!Array.isArray(state.attestation_log)) state.attestation_log = [];
-    state.attestation_log.push({
-        timestamp: nowIso,
-        command: "suppress",
-        kind: targetStatus,
-        pattern: pat,
-        ...(reason ? { reason } : {}),
-        attestation,
-        affected: matchedIds.length,
-    });
-
-    if (plan) {
-        plan.log = [
-            ...(plan.log || []),
-            {
-                action: "suppress",
-                kind: targetStatus,
-                pattern: pat,
-                issue_ids: matchedIds,
-                ...(reason ? { reason } : {}),
-                at: nowIso,
-            },
-        ];
-    }
-
-    return {
-        status: "suppressed",
-        kind: targetStatus,
-        pattern: pat,
-        suppressed_ids: matchedIds,
-        fingerprints,
-    };
+    return { status: "suppressed", kind: targetStatus, pattern: pat, suppressed_ids: matchedIds, fingerprints };
 }
 
 /**
@@ -908,6 +899,25 @@ function applyClusterStepMutations(cluster, opts = {}) {
     return mutated;
 }
 
+function formatClusterYamlExport(clean) {
+    const lines = [
+        `name: ${JSON.stringify(clean.name)}`,
+        `auto: ${clean.auto}`,
+        `depends_on: ${JSON.stringify(clean.depends_on)}`,
+        `issue_ids: ${JSON.stringify(clean.issue_ids)}`,
+        clean.steps.length === 0 ? "steps: []" : "steps:",
+    ];
+    for (const s of clean.steps) {
+        lines.push(`  - index: ${s.index}`);
+        lines.push(`    title: ${JSON.stringify(s.title)}`);
+        lines.push(`    detail: ${JSON.stringify(s.detail)}`);
+        lines.push(`    effort: ${JSON.stringify(s.effort)}`);
+        lines.push(`    issue_refs: ${JSON.stringify(s.issue_refs)}`);
+        lines.push(`    done: ${s.done}`);
+    }
+    return lines.join("\n") + "\n";
+}
+
 function serializeClusterExport(cluster, format = "json") {
     const fmt = String(format || "json").toLowerCase();
     const clean = {
@@ -925,28 +935,7 @@ function serializeClusterExport(cluster, format = "json") {
             status: s.done ? "done" : "pending",
         })),
     };
-    if (fmt === "yaml" || fmt === "yml") {
-        const lines = [
-            `name: ${JSON.stringify(clean.name)}`,
-            `auto: ${clean.auto}`,
-            `depends_on: ${JSON.stringify(clean.depends_on)}`,
-            `issue_ids: ${JSON.stringify(clean.issue_ids)}`,
-            "steps:",
-        ];
-        if (clean.steps.length === 0) {
-            lines[lines.length - 1] = "steps: []";
-        } else {
-            for (const s of clean.steps) {
-                lines.push(`  - index: ${s.index}`);
-                lines.push(`    title: ${JSON.stringify(s.title)}`);
-                lines.push(`    detail: ${JSON.stringify(s.detail)}`);
-                lines.push(`    effort: ${JSON.stringify(s.effort)}`);
-                lines.push(`    issue_refs: ${JSON.stringify(s.issue_refs)}`);
-                lines.push(`    done: ${s.done}`);
-            }
-        }
-        return lines.join("\n") + "\n";
-    }
+    if (fmt === "yaml" || fmt === "yml") return formatClusterYamlExport(clean);
     if (fmt === "text" || fmt === "markdown" || fmt === "md") {
         const lines = [
             `# Cluster: ${clean.name}`,
@@ -956,98 +945,72 @@ function serializeClusterExport(cluster, format = "json") {
             "## Steps",
         ];
         for (const s of clean.steps) {
-            lines.push(
-                `- [${s.done ? "x" : " "}] ${s.title} (${s.effort})${s.detail ? ` — ${s.detail}` : ""}`,
-            );
+            lines.push(`- [${s.done ? "x" : " "}] ${s.title} (${s.effort})${s.detail ? ` — ${s.detail}` : ""}`);
         }
         return lines.join("\n") + "\n";
     }
     return JSON.stringify(clean, null, 2);
 }
 
+function parseYamlJsonArrayField(trimmed, regex) {
+    const match = regex.exec(trimmed);
+    if (!match) return [];
+    try {
+        const parsed = JSON.parse(match[1]);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function decodeYamlScalar(rawVal) {
+    const s = String(rawVal || "").trim();
+    if (!s.startsWith('"')) return s.replace(/^'|'$/g, "");
+    try {
+        return String(JSON.parse(s));
+    } catch {
+        return s.replace(/^"|"$/g, "").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    }
+}
+
+function parseYamlClusterSteps(yamlStepBlocks) {
+    const steps = [];
+    for (let i = 1; i < yamlStepBlocks.length; i++) {
+        const blk = yamlStepBlocks[i];
+        const tMatch = /title:\s*(.+)/m.exec(blk);
+        const dMatch = /detail:\s*(.+)/m.exec(blk);
+        const eMatch = /effort:\s*(.+)/m.exec(blk);
+        const doneMatch = /done:\s*(true|false)/m.exec(blk);
+        const isDone = doneMatch ? doneMatch[1] === "true" : false;
+        steps.push({
+            index: i,
+            title: decodeYamlScalar(tMatch?.[1] || `Step ${i}`),
+            detail: decodeYamlScalar(dMatch?.[1] || ""),
+            effort: decodeYamlScalar(eMatch?.[1] || "medium"),
+            issue_refs: parseYamlJsonArrayField(blk, /issue_refs:\s*(\[[^\n]*\])/m),
+            done: isDone,
+            status: isDone ? "done" : "pending",
+        });
+    }
+    return steps;
+}
+
 function parseClusterImportPayload(rawInput, rootDir = null) {
     if (rawInput && typeof rawInput === "object") return rawInput;
     const text = readSafeClusterRepoInput(
-        rawInput,
-        rootDir,
-        "Cluster import",
+        rawInput, rootDir, "Cluster import",
         [(t) => t.startsWith("# Cluster:") || t.startsWith("name:")],
     );
     const trimmed = text.trim();
-    if (trimmed.startsWith("{")) {
-        return JSON.parse(trimmed);
-    }
-    // Parse YAML or Markdown export format
+    if (trimmed.startsWith("{")) return JSON.parse(trimmed);
+
     const nameMatch = /^(?:name:\s*(.+)|#\s*Cluster:\s*(.+))$/m.exec(trimmed);
     const rawName = (nameMatch?.[1] || nameMatch?.[2] || "imported_cluster").trim();
     const name = rawName.replace(/^["']|["']$/g, "");
-
-    let dependsOn = [];
-    const depMatch = /^depends_on:\s*(\[.*\])$/m.exec(trimmed);
-    if (depMatch) {
-        try {
-            dependsOn = JSON.parse(depMatch[1]);
-        } catch {
-            dependsOn = [];
-        }
-    }
-
-    let issueIds = [];
-    const issMatch = /^issue_ids:\s*(\[.*\])$/m.exec(trimmed);
-    if (issMatch) {
-        try {
-            issueIds = JSON.parse(issMatch[1]);
-        } catch {
-            issueIds = [];
-        }
-    }
-
-    const decodeYamlScalar = (rawVal) => {
-        const s = String(rawVal || "").trim();
-        if (s.startsWith('"')) {
-            try {
-                return String(JSON.parse(s));
-            } catch {
-                return s.replace(/^"|"$/g, "").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
-            }
-        }
-        return s.replace(/^'|'$/g, "");
-    };
-
-    const steps = [];
+    const dependsOn = parseYamlJsonArrayField(trimmed, /^depends_on:\s*(\[.*\])$/m);
+    const issueIds = parseYamlJsonArrayField(trimmed, /^issue_ids:\s*(\[.*\])$/m);
     const yamlStepBlocks = trimmed.split(/\n\s*-\s+index:\s*/);
-    if (yamlStepBlocks.length > 1) {
-        for (let i = 1; i < yamlStepBlocks.length; i++) {
-            const blk = yamlStepBlocks[i];
-            const tMatch = /title:\s*(.+)/m.exec(blk);
-            const dMatch = /detail:\s*(.+)/m.exec(blk);
-            const eMatch = /effort:\s*(.+)/m.exec(blk);
-            const refsMatch = /issue_refs:\s*(\[[^\n]*\])/m.exec(blk);
-            const doneMatch = /done:\s*(true|false)/m.exec(blk);
-            let issueRefs = [];
-            if (refsMatch) {
-                try {
-                    const parsedRefs = JSON.parse(refsMatch[1]);
-                    if (Array.isArray(parsedRefs)) issueRefs = parsedRefs;
-                } catch {
-                    issueRefs = [];
-                }
-            }
-            const isDone = doneMatch ? doneMatch[1] === "true" : false;
-            steps.push({
-                index: i,
-                title: decodeYamlScalar(tMatch?.[1] || `Step ${i}`),
-                detail: decodeYamlScalar(dMatch?.[1] || ""),
-                effort: decodeYamlScalar(eMatch?.[1] || "medium"),
-                issue_refs: issueRefs,
-                done: isDone,
-                status: isDone ? "done" : "pending",
-            });
-        }
-    } else {
-        steps.push(...parseStepsMarkdownText(trimmed));
-    }
-
+    const steps = yamlStepBlocks.length > 1 ? parseYamlClusterSteps(yamlStepBlocks) : parseStepsMarkdownText(trimmed);
     return { name, auto: false, depends_on: dependsOn, issue_ids: issueIds, steps };
 }
 
@@ -1287,77 +1250,49 @@ function resolveMovingQueueIds(state, plan, patterns, currentOrder) {
     return movingIds;
 }
 
+function computeRelativeReorderedQueue(currentOrder, movingSet, rest, pos, targetPattern, opts) {
+    const firstIdx = currentOrder.findIndex((id) => movingSet.has(id));
+    if (firstIdx === -1) return pos === "up" ? [...movingSet, ...rest] : [...rest, ...movingSet];
+    const isIntTarget = typeof targetPattern === "number" || (typeof targetPattern === "string" && /^\d+$/.test(targetPattern));
+    const offset = Math.max(1, Number(opts?.offset ?? (isIntTarget ? Number(targetPattern) : 1)) || 1);
+    const nonMovingBefore = currentOrder.slice(0, firstIdx).filter((id) => !movingSet.has(id)).length;
+    const insertAt = pos === "up"
+        ? Math.max(0, nonMovingBefore - offset)
+        : Math.min(rest.length, nonMovingBefore + offset);
+    rest.splice(insertAt, 0, ...movingSet);
+    return rest;
+}
+
 /**
  * Reorder items or clusters in `plan.queue_order` (`top`, `bottom`, `before`, `after`, `up`, `down`).
  */
 export function reorderPlanQueue(arg1, arg2, arg3 = "top", arg4 = null, arg5 = null, arg6 = {}) {
-    const { state, plan, patterns, position, targetPattern, opts } = normalizeReorderQueueArgs(
-        arg1,
-        arg2,
-        arg3,
-        arg4,
-        arg5,
-        arg6,
-    );
+    const { state, plan, patterns, position, targetPattern, opts } = normalizeReorderQueueArgs(arg1, arg2, arg3, arg4, arg5, arg6);
+    const currentOrder = plan.queue_order && plan.queue_order.length > 0
+        ? [...plan.queue_order]
+        : Object.values(state?.issues || {}).filter((i) => i.status === "open").sort((a, b) => compareIssuesByPriority(a, b)).map((i) => i.id);
 
-    const currentOrder =
-        plan.queue_order && plan.queue_order.length > 0
-            ? [...plan.queue_order]
-            : Object.values(state?.issues || {})
-                  .filter((i) => i.status === "open")
-                  .sort((a, b) => compareIssuesByPriority(a, b))
-                  .map((i) => i.id);
-
-    const movingIds = resolveMovingQueueIds(state, plan, patterns, currentOrder);
-    const movingSet = new Set(movingIds);
-    const firstIdx = currentOrder.findIndex((id) => movingSet.has(id));
+    const movingSet = new Set(resolveMovingQueueIds(state, plan, patterns, currentOrder));
     const rest = currentOrder.filter((id) => !movingSet.has(id));
     const pos = String(position || "top").toLowerCase();
 
     if (pos === "bottom") {
         plan.queue_order = [...rest, ...movingSet];
     } else if (pos === "up" || pos === "down") {
-        const rawOffset =
-            opts?.offset ??
-            (typeof targetPattern === "number" ||
-            (typeof targetPattern === "string" && /^\d+$/.test(targetPattern))
-                ? Number(targetPattern)
-                : 1);
-        const offset = Math.max(1, Number(rawOffset) || 1);
-        if (firstIdx === -1) {
-            plan.queue_order = pos === "up" ? [...movingSet, ...rest] : [...rest, ...movingSet];
-        } else {
-            const nonMovingBefore = currentOrder
-                .slice(0, firstIdx)
-                .filter((id) => !movingSet.has(id)).length;
-            const insertAt =
-                pos === "up"
-                    ? Math.max(0, nonMovingBefore - offset)
-                    : Math.min(rest.length, nonMovingBefore + offset);
-            rest.splice(insertAt, 0, ...movingSet);
-            plan.queue_order = rest;
-        }
+        plan.queue_order = computeRelativeReorderedQueue(currentOrder, movingSet, rest, pos, targetPattern, opts);
     } else if ((pos === "before" || pos === "after") && targetPattern) {
-        const targetIds = matchIssueIds(state, [targetPattern]);
-        const anchor = targetIds[0] || targetPattern;
+        const anchor = matchIssueIds(state, [targetPattern])[0] || targetPattern;
         const idx = rest.indexOf(anchor);
-        if (idx === -1) {
-            plan.queue_order = [...movingSet, ...rest];
-        } else {
-            const insertAt = pos === "after" ? idx + 1 : idx;
-            rest.splice(insertAt, 0, ...movingSet);
+        if (idx === -1) plan.queue_order = [...movingSet, ...rest];
+        else {
+            rest.splice(pos === "after" ? idx + 1 : idx, 0, ...movingSet);
             plan.queue_order = rest;
         }
     } else {
         plan.queue_order = [...movingSet, ...rest];
     }
 
-    return {
-        ok: true,
-        moved_count: movingSet.size,
-        position: pos,
-        queue_order: plan.queue_order,
-    };
+    return { ok: true, moved_count: movingSet.size, position: pos, queue_order: plan.queue_order };
 }
 
 /**
@@ -1436,47 +1371,74 @@ export function demotePlanItemsToBacklog(state, plan, patterns) {
     };
 }
 
+function applyAnnotationToSingleIssue(iss, plan, id, hasDesc, description, hasNote, note, nowIso) {
+    if (hasDesc) {
+        iss.custom_description = String(description);
+        iss.description = iss.custom_description;
+    }
+    if (hasNote) {
+        const noteStr = String(note);
+        iss.note = iss.note && iss.note !== "Fixed in code" ? `${iss.note}\n${noteStr}` : noteStr;
+    }
+    if (!plan?.annotations) return;
+    plan.annotations[id] = {
+        ...(plan.annotations[id] || {}),
+        ...(hasDesc ? { description: iss.custom_description, custom_description: iss.custom_description } : {}),
+        ...(hasNote ? { note: iss.note } : {}),
+        updated_at: nowIso,
+    };
+}
+
 /**
  * Annotate issues with custom description (`plan describe`) or note (`plan note`).
  */
 export function annotatePlanIssues(state, plan, patterns, { description, note } = {}) {
     const matchedIds = matchIssueIds(state, patterns);
-    if (plan && (!plan.annotations || typeof plan.annotations !== "object")) {
-        plan.annotations = {};
-    }
+    if (plan && (!plan.annotations || typeof plan.annotations !== "object")) plan.annotations = {};
     const nowIso = new Date().toISOString();
+    const hasDesc = description !== undefined && description !== null;
+    const hasNote = note !== undefined && note !== null;
 
     for (const id of matchedIds) {
         const iss = state.issues[id];
-        if (!iss) continue;
-        if (description !== undefined && description !== null) {
-            iss.custom_description = String(description);
-            iss.description = iss.custom_description;
-        }
-        if (note !== undefined && note !== null) {
-            const noteStr = String(note);
-            iss.note = iss.note && iss.note !== "Fixed in code" ? `${iss.note}\n${noteStr}` : noteStr;
-        }
-        if (plan?.annotations) {
-            plan.annotations[id] = {
-                ...(plan.annotations[id] || {}),
-                ...(description !== undefined && description !== null
-                    ? {
-                          description: iss.custom_description,
-                          custom_description: iss.custom_description,
-                      }
-                    : {}),
-                ...(note !== undefined && note !== null ? { note: iss.note } : {}),
-                updated_at: nowIso,
-            };
-        }
+        if (iss) applyAnnotationToSingleIssue(iss, plan, id, hasDesc, description, hasNote, note, nowIso);
     }
+    return { ok: true, updated_ids: matchedIds, annotations: plan?.annotations || {} };
+}
 
-    return {
-        ok: true,
-        updated_ids: matchedIds,
-        annotations: plan?.annotations || {},
-    };
+function addPlanPolicyEntry(plan, ruleOrIdx, config) {
+    const text = String(ruleOrIdx).trim();
+    if (text && !plan.policies.includes(text)) plan.policies.push(text);
+    const parsedRule = parsePolicyLayerRule(text);
+    if (!parsedRule || !config) return;
+    if (!Array.isArray(config.layer_rules)) config.layer_rules = [];
+    if (!config.layer_rules.some((r) => r.from === parsedRule.from && r.to === parsedRule.to)) {
+        config.layer_rules.push(parsedRule);
+    }
+}
+
+function removePlanPolicyEntry(plan, ruleOrIdx, config) {
+    const raw = String(ruleOrIdx).trim();
+    const removedPolicies = [];
+    if (/^\d+$/.test(raw)) {
+        const idx = normalizeOneBasedIndex(Number(raw), plan.policies.length);
+        if (idx >= 0) removedPolicies.push(...plan.policies.splice(idx, 1));
+    } else {
+        plan.policies = plan.policies.filter((p) => {
+            if (p !== raw) return true;
+            removedPolicies.push(p);
+            return false;
+        });
+    }
+    if (!config || !Array.isArray(config.layer_rules) || removedPolicies.length === 0) return;
+    const removedSpecs = removedPolicies.map(parsePolicyLayerRule).filter(Boolean);
+    const directRule = parsePolicyLayerRule(raw);
+    if (directRule) removedSpecs.push(directRule);
+    if (removedSpecs.length > 0) {
+        config.layer_rules = config.layer_rules.filter(
+            (r) => !removedSpecs.some((rm) => rm.from === r.from && rm.to === r.to),
+        );
+    }
 }
 
 /**
@@ -1485,55 +1447,13 @@ export function annotatePlanIssues(state, plan, patterns, { description, note } 
 export function managePlanPolicy(plan, subAction = "list", ruleOrIdx = null, config = null) {
     if (!Array.isArray(plan.policies)) plan.policies = [];
     const sub = String(subAction || "list").toLowerCase();
-
-    if (sub === "add" && ruleOrIdx) {
-        const text = String(ruleOrIdx).trim();
-        if (text && !plan.policies.includes(text)) {
-            plan.policies.push(text);
-        }
-        const parsedRule = parsePolicyLayerRule(text);
-        if (parsedRule && config) {
-            if (!Array.isArray(config.layer_rules)) config.layer_rules = [];
-            const exists = config.layer_rules.some(
-                (r) => r.from === parsedRule.from && r.to === parsedRule.to,
-            );
-            if (!exists) config.layer_rules.push(parsedRule);
-        }
-    } else if (sub === "remove" && ruleOrIdx !== null && ruleOrIdx !== undefined) {
-        const raw = String(ruleOrIdx).trim();
-        const removedPolicies = [];
-        if (/^\d+$/.test(raw)) {
-            const idx = normalizeOneBasedIndex(Number(raw), plan.policies.length);
-            if (idx >= 0) {
-                removedPolicies.push(...plan.policies.splice(idx, 1));
-            }
-        } else {
-            plan.policies = plan.policies.filter((p) => {
-                if (p === raw) {
-                    removedPolicies.push(p);
-                    return false;
-                }
-                return true;
-            });
-        }
-        if (config && Array.isArray(config.layer_rules) && removedPolicies.length > 0) {
-            const removedSpecs = removedPolicies.map(parsePolicyLayerRule).filter(Boolean);
-            const directRule = parsePolicyLayerRule(raw);
-            if (directRule) removedSpecs.push(directRule);
-            if (removedSpecs.length > 0) {
-                config.layer_rules = config.layer_rules.filter(
-                    (r) => !removedSpecs.some((rm) => rm.from === r.from && rm.to === r.to),
-                );
-            }
-        }
-    }
-
-    const layerRules = plan.policies.map(parsePolicyLayerRule).filter(Boolean);
+    if (sub === "add" && ruleOrIdx) addPlanPolicyEntry(plan, ruleOrIdx, config);
+    else if (sub === "remove" && ruleOrIdx !== null && ruleOrIdx !== undefined) removePlanPolicyEntry(plan, ruleOrIdx, config);
     return {
         ok: true,
         sub_action: sub,
         policies: plan.policies,
-        layer_rules: layerRules,
+        layer_rules: plan.policies.map(parsePolicyLayerRule).filter(Boolean),
     };
 }
 
@@ -1697,34 +1617,6 @@ export function repairStateFromPlan(state, plan) {
     };
 }
 
-/**
- * Check whether a completed triage in `plan` has become stale due to new open review findings
- * or >10% growth in open mechanical defects (`is_triage_stale` in upstream desloppify).
- */
-export function isTriageStale(plan, state, mechanicalGrowthThreshold = 0.1) {
-    if (!plan?.triage?.completed) return false;
-    const allIssues = Object.values(state?.issues || {});
-    const openReviewIds = allIssues
-        .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
-        .map((i) => i.id);
-    const knownReviewIds = new Set(plan.triage.triaged_review_ids || []);
-    if (openReviewIds.some((id) => !knownReviewIds.has(id))) {
-        return true;
-    }
-
-    const lastMech = Number(plan.triage.last_mechanical_count || 0);
-    const currentMech = allIssues.filter(
-        (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
-    ).length;
-    if (lastMech > 0) {
-        const growth = (currentMech - lastMech) / lastMech;
-        if (growth > mechanicalGrowthThreshold) return true;
-    } else if (currentMech > 0 && knownReviewIds.size === 0) {
-        return true;
-    }
-    return false;
-}
-
 const STAGE_GUIDANCE = {
     strategize:
         "Assess overall score drag across mechanical and subjective dimensions, identify high-leverage architectural root causes, and define the overarching remediation strategy.",
@@ -1774,17 +1666,44 @@ export function buildTriageStagePrompt(stage, state = null, plan = null) {
     ].join("\n");
 }
 
+function snapshotTriageStateCounts(plan, state) {
+    if (!state?.issues) return;
+    const allIssues = Object.values(state.issues);
+    plan.triage.triaged_review_ids = allIssues
+        .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
+        .map((i) => i.id);
+    plan.triage.last_mechanical_count = allIssues.filter(
+        (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
+    ).length;
+}
+
+function completeTriagePlanStage(plan, state, rawStage, opts) {
+    const nowIso = new Date().toISOString();
+    if (rawStage === "commit") {
+        plan.triage.stages.commit = {
+            report: opts.report || opts.strategy || "Committed triage plan",
+            updated_at: nowIso,
+        };
+    }
+    plan.triage.completed = true;
+    plan.triage.strategy = opts.strategy || opts.report || "Completed triage strategy";
+    plan.triage.completed_at = nowIso;
+    snapshotTriageStateCounts(plan, state);
+    return {
+        ok: true,
+        stage: rawStage === "commit" ? "commit" : "complete",
+        triage: plan.triage,
+        stale: false,
+    };
+}
+
 /**
  * Update a triage stage (`strategize`, `observe`, `reflect`, `organize`, `enrich`,
  * `sense-check`, `commit`, or `complete`).
  */
 export function updateTriageStage(plan, opts = {}, state = null) {
-    if (!plan.triage) {
-        plan.triage = emptyLivingPlan().triage;
-    }
-    if (!plan.triage.stages) {
-        plan.triage.stages = {};
-    }
+    if (!plan.triage) plan.triage = emptyLivingPlan().triage;
+    if (!plan.triage.stages) plan.triage.stages = {};
 
     if (opts.stagePrompt) {
         const prompt = buildTriageStagePrompt(opts.stagePrompt, state, plan);
@@ -1797,72 +1716,25 @@ export function updateTriageStage(plan, opts = {}, state = null) {
             stale: state ? isTriageStale(plan, state) : false,
         };
     }
-
-    const snapshotStateCounts = () => {
-        if (!state?.issues) return;
-        const allIssues = Object.values(state.issues);
-        plan.triage.triaged_review_ids = allIssues
-            .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
-            .map((i) => i.id);
-        plan.triage.last_mechanical_count = allIssues.filter(
-            (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
-        ).length;
-    };
-
     if (opts.confirmExisting) {
-        const nowIso = new Date().toISOString();
         plan.triage.completed = true;
-        plan.triage.confirmed_at = nowIso;
-        if (!plan.triage.strategy) {
-            plan.triage.strategy = opts.strategy || opts.report || "Confirmed existing triage plan";
-        }
-        snapshotStateCounts();
-        return {
-            ok: true,
-            stage: "confirm-existing",
-            confirmed: true,
-            triage: plan.triage,
-            stale: false,
-        };
+        plan.triage.confirmed_at = new Date().toISOString();
+        if (!plan.triage.strategy) plan.triage.strategy = opts.strategy || opts.report || "Confirmed existing triage plan";
+        snapshotTriageStateCounts(plan, state);
+        return { ok: true, stage: "confirm-existing", confirmed: true, triage: plan.triage, stale: false };
     }
 
     const rawStage = opts.stage ? String(opts.stage).toLowerCase() : null;
     if (opts.complete || rawStage === "complete" || rawStage === "commit") {
-        const nowIso = new Date().toISOString();
-        if (rawStage === "commit") {
-            plan.triage.stages.commit = {
-                report: opts.report || opts.strategy || "Committed triage plan",
-                updated_at: nowIso,
-            };
-        }
-        plan.triage.completed = true;
-        plan.triage.strategy = opts.strategy || opts.report || "Completed triage strategy";
-        plan.triage.completed_at = nowIso;
-        snapshotStateCounts();
-        return {
-            ok: true,
-            stage: rawStage === "commit" ? "commit" : "complete",
-            triage: plan.triage,
-            stale: false,
-        };
+        return completeTriagePlanStage(plan, state, rawStage, opts);
     }
 
     const stage = rawStage || "observe";
     if (!TRIAGE_STAGES.includes(stage)) {
-        throw new Error(
-            `Invalid triage stage "${stage}" — must be one of: ${TRIAGE_STAGES.join(", ")}`,
-        );
+        throw new Error(`Invalid triage stage "${stage}" — must be one of: ${TRIAGE_STAGES.join(", ")}`);
     }
-    plan.triage.stages[stage] = {
-        report: opts.report || "Completed stage",
-        updated_at: new Date().toISOString(),
-    };
-    return {
-        ok: true,
-        stage,
-        triage: plan.triage,
-        stale: state ? isTriageStale(plan, state) : false,
-    };
+    plan.triage.stages[stage] = { report: opts.report || "Completed stage", updated_at: new Date().toISOString() };
+    return { ok: true, stage, triage: plan.triage, stale: state ? isTriageStale(plan, state) : false };
 }
 
 /**
@@ -1876,13 +1748,40 @@ function excludedFileMatchesPattern(filePath, pat, wildcardRe) {
     return f === pat || f.startsWith(`${pat}/`) || f.includes(`/${pat}/`) || f.endsWith(`/${pat}`);
 }
 
+function purgeIdsFromPlanSkippedAndMaps(plan, rmSet) {
+    let count = 0;
+    if (Array.isArray(plan.skipped)) {
+        const before = plan.skipped.length;
+        plan.skipped = plan.skipped.filter((entry) => {
+            const id = typeof entry === "string" ? entry : entry?.id;
+            return !id || !rmSet.has(id);
+        });
+        count += before - plan.skipped.length;
+    } else if (plan.skipped && typeof plan.skipped === "object") {
+        for (const id of rmSet) {
+            if (Object.prototype.hasOwnProperty.call(plan.skipped, id)) {
+                delete plan.skipped[id];
+                count += 1;
+            }
+        }
+    }
+    if (plan.annotations && typeof plan.annotations === "object") {
+        for (const id of rmSet) {
+            if (Object.prototype.hasOwnProperty.call(plan.annotations, id)) {
+                delete plan.annotations[id];
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
 function purgeIdsFromPlan(plan, rmSet) {
     let purgedPlanCount = 0;
     const filterList = (list) => {
         if (!Array.isArray(list)) return list;
-        const before = list.length;
         const filtered = list.filter((id) => !rmSet.has(id));
-        purgedPlanCount += before - filtered.length;
+        purgedPlanCount += list.length - filtered.length;
         return filtered;
     };
     plan.queue_order = filterList(plan.queue_order);
@@ -1891,42 +1790,14 @@ function purgeIdsFromPlan(plan, rmSet) {
     if (Array.isArray(plan.uncommitted_resolved)) {
         plan.uncommitted_resolved = plan.uncommitted_resolved.filter((id) => !rmSet.has(id));
     }
-    if (Array.isArray(plan.skipped)) {
-        const before = plan.skipped.length;
-        plan.skipped = plan.skipped.filter((entry) => {
-            const id = typeof entry === "string" ? entry : entry?.id;
-            return !id || !rmSet.has(id);
-        });
-        purgedPlanCount += before - plan.skipped.length;
-    } else if (plan.skipped && typeof plan.skipped === "object") {
-        for (const id of rmSet) {
-            if (Object.prototype.hasOwnProperty.call(plan.skipped, id)) {
-                delete plan.skipped[id];
-                purgedPlanCount += 1;
-            }
-        }
-    }
-    if (plan.annotations && typeof plan.annotations === "object") {
-        for (const id of rmSet) {
-            if (Object.prototype.hasOwnProperty.call(plan.annotations, id)) {
-                delete plan.annotations[id];
-                purgedPlanCount += 1;
-            }
-        }
-    }
+    purgedPlanCount += purgeIdsFromPlanSkippedAndMaps(plan, rmSet);
     if (plan.triage && Array.isArray(plan.triage.triaged_review_ids)) {
         plan.triage.triaged_review_ids = plan.triage.triaged_review_ids.filter((id) => !rmSet.has(id));
     }
-    if (plan.clusters && typeof plan.clusters === "object") {
-        for (const c of Object.values(plan.clusters)) {
-            if (Array.isArray(c?.issue_ids)) {
-                c.issue_ids = filterList(c.issue_ids);
-            }
-            for (const s of c?.steps || []) {
-                if (s && Array.isArray(s.issue_refs)) {
-                    s.issue_refs = s.issue_refs.filter((id) => !rmSet.has(id));
-                }
-            }
+    for (const c of Object.values(plan.clusters || {})) {
+        if (Array.isArray(c?.issue_ids)) c.issue_ids = filterList(c.issue_ids);
+        for (const s of c?.steps || []) {
+            if (s && Array.isArray(s.issue_refs)) s.issue_refs = s.issue_refs.filter((id) => !rmSet.has(id));
         }
     }
     return purgedPlanCount;
@@ -2028,6 +1899,15 @@ function remapStateIssueKeys(state, moveMap) {
     return { idMap, mutatedCount };
 }
 
+function remapPlanClusterIssueRefs(clusters, remapArr) {
+    for (const c of Object.values(clusters || {})) {
+        if (Array.isArray(c.issue_ids)) c.issue_ids = remapArr(c.issue_ids);
+        for (const s of c.steps || []) {
+            if (s && Array.isArray(s.issue_refs)) s.issue_refs = remapArr(s.issue_refs);
+        }
+    }
+}
+
 function remapPlanIssueReferences(plan, idMap) {
     const remapArr = (arr) => (Array.isArray(arr) ? arr.map((id) => idMap.get(id) || id) : arr);
     plan.queue_order = remapArr(plan.queue_order);
@@ -2037,26 +1917,19 @@ function remapPlanIssueReferences(plan, idMap) {
     if (plan.triage && Array.isArray(plan.triage.triaged_review_ids)) {
         plan.triage.triaged_review_ids = remapArr(plan.triage.triaged_review_ids);
     }
-    for (const c of Object.values(plan.clusters || {})) {
-        if (Array.isArray(c.issue_ids)) c.issue_ids = remapArr(c.issue_ids);
-        for (const s of c.steps || []) {
-            if (s && Array.isArray(s.issue_refs)) s.issue_refs = remapArr(s.issue_refs);
-        }
-    }
+    remapPlanClusterIssueRefs(plan.clusters, remapArr);
     if (plan.skipped && typeof plan.skipped === "object" && !Array.isArray(plan.skipped)) {
         for (const [oldId, newId] of idMap.entries()) {
-            if (plan.skipped[oldId]) {
-                plan.skipped[newId] = { ...plan.skipped[oldId], id: newId };
-                delete plan.skipped[oldId];
-            }
+            if (!plan.skipped[oldId]) continue;
+            plan.skipped[newId] = { ...plan.skipped[oldId], id: newId };
+            delete plan.skipped[oldId];
         }
     }
     if (plan.annotations && typeof plan.annotations === "object") {
         for (const [oldId, newId] of idMap.entries()) {
-            if (plan.annotations[oldId]) {
-                plan.annotations[newId] = plan.annotations[oldId];
-                delete plan.annotations[oldId];
-            }
+            if (!plan.annotations[oldId]) continue;
+            plan.annotations[newId] = plan.annotations[oldId];
+            delete plan.annotations[oldId];
         }
     }
 }

@@ -81,6 +81,45 @@ function directWalk(graph, symbol, direction) {
 
 export const MAX_CLOSURE_NODES = 100;
 
+function recordImpactFrontierEntry(entry, current, viaNode, depth, ctx, next, addedAtDepth) {
+    const { byId, edgeMap, direction, visited, hits, cap } = ctx;
+    const relation = entry.relation;
+    if (edgeMap && !WALK_RELATIONS.has(relation))
+        return false;
+    const other = edgeMap ? (direction === "in" ? entry.source : entry.target) : entry.other;
+    if (visited.has(other)) {
+        const idx = addedAtDepth.get(other);
+        if (idx !== undefined && relationRank(relation) < relationRank(hits[idx].relation)) {
+            hits[idx].relation = relation;
+            if (viaNode)
+                hits[idx].via = viaNode;
+        }
+        return false;
+    }
+    if (hits.length >= cap)
+        return true;
+    visited.add(other);
+    addedAtDepth.set(other, hits.length);
+    hits.push({ node: byId.get(other) ?? null, id: other, ...(viaNode ? { via: viaNode } : {}), relation, depth });
+    next.push(other);
+    return false;
+}
+
+function expandImpactFrontierStep(frontier, depth, ctx) {
+    const { byId, edgeMap, adj } = ctx;
+    const next = [];
+    const addedAtDepth = new Map();
+    for (const current of frontier) {
+        const viaNode = byId.get(current) ?? null;
+        const list = edgeMap ? (edgeMap.get(current) ?? []) : (adj.get(current) ?? []);
+        for (const entry of list) {
+            if (recordImpactFrontierEntry(entry, current, viaNode, depth, ctx, next, addedAtDepth))
+                return { next, truncated: true };
+        }
+    }
+    return { next, truncated: false };
+}
+
 export function impactOfMany(graph, seeds, maxDepth = 2, direction = "in") {
     if (seeds.length === 0)
         return [];
@@ -93,44 +132,9 @@ export function impactOfMany(graph, seeds, maxDepth = 2, direction = "in") {
     let truncated = false;
     let frontier = [...visited];
     for (let depth = 1; depth <= maxDepth && frontier.length > 0 && !truncated; depth++) {
-        const next = [];
-        const addedAtDepth = new Map();
-        for (const current of frontier) {
-            const viaNode = byId.get(current) ?? null;
-            const list = edgeMap ? (edgeMap.get(current) ?? []) : (adj.get(current) ?? []);
-            for (const entry of list) {
-                const relation = entry.relation;
-                if (edgeMap && !WALK_RELATIONS.has(relation))
-                    continue;
-                const other = edgeMap ? (direction === "in" ? entry.source : entry.target) : entry.other;
-                if (visited.has(other)) {
-                    const idx = addedAtDepth.get(other);
-                    if (idx !== undefined && relationRank(relation) < relationRank(hits[idx].relation)) {
-                        hits[idx].relation = relation;
-                        if (viaNode)
-                            hits[idx].via = viaNode;
-                    }
-                    continue;
-                }
-                if (hits.length >= cap) {
-                    truncated = true;
-                    break;
-                }
-                visited.add(other);
-                addedAtDepth.set(other, hits.length);
-                hits.push({
-                    node: byId.get(other) ?? null,
-                    id: other,
-                    ...(viaNode ? { via: viaNode } : {}),
-                    relation,
-                    depth,
-                });
-                next.push(other);
-            }
-            if (truncated)
-                break;
-        }
-        frontier = next;
+        const step = expandImpactFrontierStep(frontier, depth, { byId, edgeMap, adj, direction, visited, hits, cap });
+        frontier = step.next;
+        truncated = step.truncated;
     }
     if (truncated)
         Object.defineProperty(hits, "truncated", { value: true, enumerable: false, configurable: true });

@@ -38,6 +38,17 @@ export const PROMPT_BOILERPLATE_NOISE = new Set([
 const corpusVocabCache = new Map();
 
 function deriveVocabFromHydrated(vh) {
+    if (vh.isLazy) {
+        return {
+            dfMap: vh.dfMap,
+            stemDf: vh.stemDf,
+            nameTokens: { has: (t) => t.length >= 3 && !PROMPT_BOILERPLATE_NOISE.has(t) && vh.nameTokens.has(t) },
+            nameStems: vh.nameStems,
+            pathTokens: { has: (t) => t.length >= 3 && !PROMPT_BOILERPLATE_NOISE.has(t) && vh.pathTokens.has(t) },
+            compoundSymbols: vh.compoundSymbols,
+            nDocs: vh.nDocs,
+        };
+    }
     const nameTokens = new Set();
     const validStems = new Set();
     for (const t of vh.nameTokens) {
@@ -79,6 +90,15 @@ function addGraphVocab(graph, buildDf, vocab) {
     }
 }
 
+function populateAskIndexStemDf(docs, stemDf) {
+    if (!docs) return;
+    for (const d of docs) {
+        const docStems = new Set();
+        for (const [t] of [...(d.name ?? []), ...(d.path ?? []), ...(d.body ?? [])]) docStems.add(stemToken(t));
+        for (const s of docStems) stemDf.set(s, (stemDf.get(s) ?? 0) + 1);
+    }
+}
+
 export function buildCorpusVocab(outDir) {
     const cached = corpusVocabCache.get(outDir);
     const vh = loadAskVocabCached(outDir);
@@ -104,13 +124,7 @@ export function buildCorpusVocab(outDir) {
         compoundSymbols: new Map(), nDocs: idx?.docCount || graph?.nodes?.length || 100,
     };
     if (graph) addGraphVocab(graph, !idx, vocab);
-    if (idx?.docs) {
-        for (const d of idx.docs) {
-            const docStems = new Set();
-            for (const [t] of [...(d.name ?? []), ...(d.path ?? []), ...(d.body ?? [])]) docStems.add(stemToken(t));
-            for (const s of docStems) vocab.stemDf.set(s, (vocab.stemDf.get(s) ?? 0) + 1);
-        }
-    }
+    populateAskIndexStemDf(idx?.docs, vocab.stemDf);
     corpusVocabCache.set(outDir, { idxRef: idx, graphRef: graph, fromHydrated: false, vocab });
     return vocab;
 }
@@ -124,19 +138,21 @@ function addPhraseTokens(targetSet, phrase) {
 export function extractBacktickPhrases(cleaned) {
     const backtickPhrases = [];
     const backticked = new Set();
+    const cliExampleArgs = new Set();
     for (const m of cleaned.matchAll(/`([^`\n]{2,80})`/g)) {
         const inner = m[1].trim().replace(/^\/app\//, '');
         if (/^(?:\/tmp\/|\/home\/|\/var\/)/i.test(inner)) continue;
         if (inner.includes('@') && !inner.startsWith('@')) continue;
         if (/^(?:src|bin|test|pkg|internal|lib)\/?$/i.test(inner)) continue;
         const fnCall = inner.match(/^([A-Za-z_][A-Za-z0-9_.:]*)\s*\(/);
-        const cliCmd = !fnCall ? inner.match(/^plexer\s+([a-z][a-z0-9_-]*)\b/i) : null;
+        const cliCmd = !fnCall ? inner.match(/^plexer\s+([a-z][a-z0-9_-]*)(?:\s+(\S+))?/i) : null;
+        if (cliCmd?.[2] && !cliCmd[2].startsWith('-')) cliExampleArgs.add(cliCmd[2]);
         const phrase = fnCall?.[1] ?? cliCmd?.[1] ?? inner;
         if (!fnCall && !cliCmd && inner.includes(' ') && !/^[A-Za-z0-9_.:/-]+\s+[A-Za-z0-9_.:/-]+$/.test(inner)) continue;
         backtickPhrases.push(phrase);
         addPhraseTokens(backticked, phrase);
     }
-    return { backtickPhrases, backticked };
+    return { backtickPhrases, backticked, cliExampleArgs };
 }
 
 function matchBigramCompound(w1, w2, w3, compoundSymbols) {
@@ -158,7 +174,7 @@ function matchBigramCompound(w1, w2, w3, compoundSymbols) {
     return null;
 }
 
-export function extractCamelAndCompoundPhrases(cleaned, compoundSymbols) {
+export function extractCamelAndCompoundPhrases(cleaned, compoundSymbols, skipPhrases = null) {
     const camelOrCodePhrases = [];
     const camelOrCode = new Set();
     const codeRe = /\b([a-z]+[A-Z][A-Za-z0-9_]*|[A-Z][a-z0-9]+[A-Z][A-Za-z0-9_]*|[a-z0-9_]+(?:_[a-z0-9_]+)+|[A-Za-z0-9_/-]+\.(?:py|go|js|ts|tsx|jsx|luau|rs))\b/g;
@@ -166,10 +182,12 @@ export function extractCamelAndCompoundPhrases(cleaned, compoundSymbols) {
         if (cleaned[(m.index ?? 0) + m[0].length] === '@') continue;
         const phrase = m[1].replace(/^\/app\//, '');
         if (/^(?:tmp|plexer_swebench|plexer_ab|pr_description)\b/i.test(phrase)) continue;
+        if (skipPhrases?.has(phrase)) continue;
         camelOrCodePhrases.push(phrase);
         addPhraseTokens(camelOrCode, phrase);
     }
-    if (!compoundSymbols?.size) return { camelOrCodePhrases, camelOrCode };
+    const hasCompounds = typeof compoundSymbols?.hasAny === 'function' ? compoundSymbols.hasAny() : Boolean(compoundSymbols?.size);
+    if (!hasCompounds) return { camelOrCodePhrases, camelOrCode };
     const words = [...cleaned.matchAll(/\b([A-Za-z]{3,})\b/g)].map((m) => m[1].toLowerCase());
     for (let i = 0; i < words.length - 1; i++) {
         const [w1, w2, w3 = ''] = [words[i], words[i + 1], words[i + 2]];

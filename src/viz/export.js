@@ -1,13 +1,14 @@
 /**
  * `plexer viz --export <dir>`: the interactive canvas viewer as one self-contained HTML file.
  *
- * Inlines CSS, JS, and graph data into a single `index.html` that can be opened
- * directly via `file://`, published to GitHub Pages, or attached to a CI build.
+ * Inlines CSS, zero-dependency ESM modules, and graph data into a single `index.html`
+ * that can be opened directly via `file://`, published to GitHub Pages, or attached to a CI build.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { buildVizHealthPayload, renderHealthTreemapHtml } from "./serve.js";
+import { buildVizHealthPayload, renderHealthTreemapData } from "./serve.js";
+
 /**
  * JSON safe to drop inside a `<script>` element.
  */
@@ -18,16 +19,58 @@ function inlineJson(value) {
         .replace(/\u2028/g, "\\u2028")
         .replace(/\u2029/g, "\\u2029");
 }
+
+/** Topological order of native zero-dep ESM modules under `src/viewer/`. */
+export const VIEWER_ESM_ORDER = [
+    "state.js",
+    "transport.js",
+    "spatial.js",
+    "layout-worker.js",
+    "lod.js",
+    "renderer.js",
+    "outline.js",
+    "inspector.js",
+    "treemap.js",
+    "sidecar.js",
+    "app.js",
+];
+
+function stripModuleDirectives(src) {
+    return src
+        .replace(/^\s*import\s+(?:[\s\S]*?\s+from\s+)?["']\.\/[^"']+["'];?\s*$/gm, "")
+        .replace(/^\s*export\s+\{[^}]*\};?\s*$/gm, "")
+        .replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, "");
+}
+
+function buildInlineViewerBundle(viewerDir) {
+    const parts = [];
+    let workerSrc = "";
+    for (const file of VIEWER_ESM_ORDER) {
+        const full = join(viewerDir, file);
+        if (!existsSync(full)) continue;
+        const raw = readFileSync(full, "utf8");
+        if (file === "layout-worker.js") {
+            workerSrc = stripModuleDirectives(raw);
+        }
+        parts.push(`// --- ${file} ---\n${stripModuleDirectives(raw)}`);
+    }
+    return {
+        bundleJs: parts.join("\n\n"),
+        workerSrc,
+    };
+}
+
 /** The two tags this exporter rewrites, verbatim from viewer/index.html. */
 const LINK_TAG = '<link rel="stylesheet" href="/style.css">';
 const SCRIPT_TAG = '<script type="module" src="/app.js"></script>';
+
 export function exportViz(opts) {
     const html = readFileSync(join(opts.viewerDir, "index.html"), "utf8");
     if (!html.includes(LINK_TAG) || !html.includes(SCRIPT_TAG)) {
         throw new Error("viz export: viewer/index.html no longer matches the asset tags this exporter rewrites");
     }
     const css = readFileSync(join(opts.viewerDir, "style.css"), "utf8");
-    const js = readFileSync(join(opts.viewerDir, "app.js"), "utf8");
+    const { bundleJs, workerSrc } = buildInlineViewerBundle(opts.viewerDir);
     const tabs = opts.tabs ?? ["context", "code", "outline"];
     const wantContext = Boolean(opts.contextGraph) || tabs.includes("context");
     const context = opts.contextGraph ?? { nodes: [], edges: [], meta: {} };
@@ -38,8 +81,8 @@ export function exportViz(opts) {
     const health = buildVizHealthPayload(opts.contextDir);
     const repoRoot = opts.rootDir ?? dirname(opts.contextDir);
     const wantTreemap = !opts.tabs || tabs.includes("treemap");
-    const treemapHtml = wantTreemap && health ? renderHealthTreemapHtml(repoRoot, opts.contextDir) : null;
-    const effectiveTabs = treemapHtml && !tabs.includes("treemap") ? [...tabs, "treemap"] : tabs.filter((t) => t !== "treemap" || Boolean(treemapHtml));
+    const treemapData = wantTreemap && health ? renderHealthTreemapData(repoRoot, opts.contextDir) : null;
+    const effectiveTabs = treemapData && !tabs.includes("treemap") ? [...tabs, "treemap"] : tabs.filter((t) => t !== "treemap" || Boolean(treemapData));
     const contextGraph = {
         ...context,
         meta: { ...context.meta, repoName: opts.repoName, subtitle: opts.subtitle, defaultTab, tabs: effectiveTabs },
@@ -47,13 +90,14 @@ export function exportViz(opts) {
     const data = [
         "<script>window.__PLEXER_DATA__ = {",
         `  health: ${inlineJson(health)},`,
-        `  treemapHtml: ${inlineJson(treemapHtml)},`,
+        `  treemapData: ${inlineJson(treemapData)},`,
+        `  workerSrc: ${inlineJson(workerSrc)},`,
         `  contextGraph: ${inlineJson(contextGraph)},`,
         `  codeGraph: ${inlineJson(code)}`,
         "};</script>",
     ].join("\n");
     const safeCss = css.replace(/<\/style/gi, "<\\/style");
-    const safeJs = js.replace(/<\/script/gi, "<\\/script");
+    const safeJs = bundleJs.replace(/<\/script/gi, "<\\/script");
     const page = html
         .replace(LINK_TAG, () => `<style>\n${safeCss}\n</style>`)
         .replace(SCRIPT_TAG, () => `${data}\n<script type="module">\n${safeJs}\n</script>`);

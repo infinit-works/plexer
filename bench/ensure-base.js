@@ -17,9 +17,8 @@ import { sqliteHasGraph, sqliteStoreExists } from "../src/storage/sqlite-store.j
 function isIndexedDirReady(idxDir) {
     const pDir = join(idxDir, "plexer");
     return (
-        existsSync(join(pDir, ".graph", "wiring.json")) &&
-        Boolean(readFingerprint(pDir)) &&
-        (!sqliteStoreExists(pDir) || sqliteHasGraph(pDir))
+        (sqliteHasGraph(pDir) || existsSync(join(pDir, ".graph", "wiring.json"))) &&
+        Boolean(readFingerprint(pDir))
     );
 }
 
@@ -221,13 +220,66 @@ export async function ensureSwebenchBaseRepos(onlyIds = null, opts = {}) {
             execFileSync("cp", ["-a", cleanDir, indexedDir]);
             await buildGraph(indexedDir, { force: true });
         }
+        if (task.id === "pocketbase") {
+            const goModCache = join(SWEBENCH_BASE_DIR, ".gomodcache");
+            if (!existsSync(join(goModCache, "cache")) && existsSync(join(cleanDir, "go.mod"))) {
+                mkdirSync(goModCache, { recursive: true });
+                try {
+                    execFileSync(
+                        "docker",
+                        [
+                            "run",
+                            "--rm",
+                            "-v",
+                            `${cleanDir}:/work:ro`,
+                            "-v",
+                            `${goModCache}:/go/pkg/mod`,
+                            "-w",
+                            "/work",
+                            "golang:1.23-alpine",
+                            "sh",
+                            "-ec",
+                            "go mod download",
+                        ],
+                        { stdio: "ignore" }
+                    );
+                } catch {
+                    // Best-effort offline cache population
+                }
+            }
+        }
     }
 }
 
+function stripIsolationEntries(repoDir) {
+    let removed = false;
+    for (const s of STRIP) {
+        const target = join(repoDir, s);
+        if (existsSync(target)) {
+            rmSync(target, { recursive: true, force: true });
+            removed = true;
+        }
+    }
+    if (removed && existsSync(join(repoDir, ".git"))) {
+        const status = execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim();
+        if (status) {
+            execFileSync("git", ["add", "-A"], { cwd: repoDir });
+            execFileSync(
+                "git",
+                ["-c", "commit.gpgsign=false", "-c", "user.name=plexer-bench", "-c", "user.email=bench@plexer.invalid", "commit", "-qm", "strip benchmark isolation dirs", "--no-verify"],
+                { cwd: repoDir }
+            );
+        }
+    }
+    return removed;
+}
+
+const V2_PLEXER_REF = "c96ccf0";
+
 /**
  * Populate `/tmp/plexer-v2-base/{clean,indexed}/<id>` for `bench/v2-tasks.js`.
- * Reuses `ab:*` / `swe:*` local bases when mapped, and shallow-clones remote OSS
- * targets (`git fetch --depth 1`) on demand.
+ * Reuses `ab:*` / `swe:*` local bases when mapped, pins `v2:plexer` separately from v1
+ * `ab:plexer` (`0362ee2`), and shallow-clones remote OSS targets (`git fetch --depth 1`) on demand.
  */
 export async function ensureV2BaseRepos(onlyTaskIds = null, opts = {}) {
     const forceReindex = Boolean(opts?.reindex || opts?.force);
@@ -258,7 +310,37 @@ export async function ensureV2BaseRepos(onlyTaskIds = null, opts = {}) {
     for (const t of v2Tasks) {
         let cleanDir;
         let indexedDir;
-        if (typeof t.baseId === "string" && t.baseId.startsWith("ab:")) {
+        if (t.baseId === "v2:plexer") {
+            cleanDir = join(V2_BASE_DIR, "clean", "plexer-v2");
+            indexedDir = join(V2_BASE_DIR, "indexed", "plexer-v2");
+            const plexerSrc = resolve(import.meta.dirname, "..");
+            const pinStampPath = join(indexedDir, "plexer", ".pinned_ref");
+            const currentPin = existsSync(pinStampPath) ? readFileSync(pinStampPath, "utf8").trim() : "";
+            if (!existsSync(cleanDir) || currentPin !== V2_PLEXER_REF) {
+                rmSync(cleanDir, { recursive: true, force: true });
+                rmSync(indexedDir, { recursive: true, force: true });
+                mkdirSync(cleanDir, { recursive: true });
+                execFileSync("bash", ["-c", `git -C "${plexerSrc}" archive ${V2_PLEXER_REF} | tar -x -C "${cleanDir}"`]);
+                stripIsolationEntries(cleanDir);
+                symlinkSync(join(plexerSrc, "node_modules"), join(cleanDir, "node_modules"));
+                writeFileSync(
+                    join(cleanDir, "SKILL.md"),
+                    "---\nname: plexer\ndescription: Codebase index package.\n---\n\n# plexer\n",
+                    "utf8"
+                );
+                execFileSync("git", ["init", "-q"], { cwd: cleanDir });
+                execFileSync("git", ["add", "-A"], { cwd: cleanDir });
+                execFileSync(
+                    "git",
+                    ["-c", "commit.gpgsign=false", "-c", "user.name=plexer-bench", "-c", "user.email=bench@plexer.invalid", "commit", "-qm", "init", "--no-verify"],
+                    { cwd: cleanDir }
+                );
+            }
+            if (forceReindex || !isIndexedDirReady(indexedDir) || currentPin !== V2_PLEXER_REF) {
+                await buildIndexedFromClean(cleanDir, indexedDir, { graphOnly: false });
+                writeFileSync(pinStampPath, `${V2_PLEXER_REF}\n`, "utf8");
+            }
+        } else if (typeof t.baseId === "string" && t.baseId.startsWith("ab:")) {
             const name = t.baseId.slice(3);
             cleanDir = join(AB_BASE_DIR, "clean", name);
             indexedDir = join(AB_BASE_DIR, "indexed", name);
@@ -284,9 +366,11 @@ export async function ensureV2BaseRepos(onlyTaskIds = null, opts = {}) {
                 });
                 execFileSync("git", ["checkout", "-q", "FETCH_HEAD"], { cwd: cleanDir });
             }
+            const stripped = existsSync(cleanDir) ? stripIsolationEntries(cleanDir) : false;
+            const indexedHasLeak = existsSync(join(indexedDir, ".claude"));
             if (
                 existsSync(cleanDir) &&
-                (forceReindex || !isIndexedDirReady(indexedDir))
+                (forceReindex || stripped || indexedHasLeak || !isIndexedDirReady(indexedDir))
             ) {
                 await buildIndexedFromClean(cleanDir, indexedDir, { graphOnly: true });
             }

@@ -95,7 +95,7 @@ describe("Blast Pre-Image Deletion/Rename & Static ExportViz Treemap Sandbox", (
         assert.ok(exportedHtml.includes("PR Tax Migration"), "exported page must include subtitle");
     });
 
-    it("embeds Treemap srcdoc payload and strict sandbox=\"allow-scripts\" on #treemap-frame in static exportViz", async () => {
+    it("embeds compact treemapData JSON and native in-app treemap renderer in static exportViz without iframe or external ESM fetches", async () => {
         const repo = makeTempDir("plexer-export-treemap-");
         mkdirSync(join(repo, "src"), { recursive: true });
         writeFileSync(
@@ -121,15 +121,15 @@ describe("Blast Pre-Image Deletion/Rename & Static ExportViz Treemap Sandbox", (
         });
         const page = readFileSync(res.file, "utf8");
 
-        // Verify iframe markup in exported page uses sandbox="allow-scripts" ONLY (no allow-same-origin)
-        const iframeMatch = page.match(/<iframe[^>]*id="treemap-frame"[^>]*>/i);
-        assert.ok(iframeMatch, "exported HTML must include #treemap-frame iframe");
-        assert.match(iframeMatch[0], /sandbox="allow-scripts"/, '#treemap-frame must enforce sandbox="allow-scripts"');
-        assert.equal(/allow-same-origin/i.test(iframeMatch[0]), false, "#treemap-frame must NOT include allow-same-origin");
+        // Verify native in-app treemap container (zero iframe rebuilds) and zero external <script type="module" src="..."> fetches
+        assert.ok(page.includes('id="treemap-root"'), "exported HTML must include native #treemap-root container");
+        assert.equal(/<iframe[^>]*id="treemap-frame"/i.test(page), false, "exported HTML must not use legacy treemap iframe");
+        assert.equal(/<script[^>]+type="module"[^>]+src=/i.test(page), false, "exported HTML must inline all ESM modules without external src fetches");
 
-        // Verify viewer app wires treemapHtml into el.treemapFrame.srcdoc & payload embeds real treemap HTML
-        assert.ok(page.includes("treemapHtml:"), "__PLEXER_DATA__ must embed treemapHtml");
-        assert.ok(page.includes("el.treemapFrame.srcdoc = window.__PLEXER_DATA__.treemapHtml"), "exported app JS must hydrate #treemap-frame via srcdoc");
-        assert.ok(page.includes("plexer-treemap-select"), "embedded treemapHtml must contain interactive treemap selector script");
+        // Verify __PLEXER_DATA__ embeds compact treemapData JSON + native squarify renderer + safe HTML escaping
+        assert.ok(page.includes("treemapData:"), "__PLEXER_DATA__ must embed treemapData");
+        assert.ok(page.includes("function squarifyTreemap"), "exported HTML must inline native squarifyTreemap renderer");
+        assert.ok(page.includes("escapeHtml(iss.summary)"), "native treemap tooltip must escape issue text safely");
+        assert.ok(page.includes("src/worker.ts"), "embedded treemapData must include indexed file nodes");
     });
 });

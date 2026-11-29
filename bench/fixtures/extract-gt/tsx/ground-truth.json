@@ -1,0 +1,40 @@
+{
+  "language": "tsx",
+  "tier": "depth",
+  "symbols": [
+    { "path": "src/hooks.ts", "name": "withMemo", "kind": "function", "startLine": 1 },
+    { "path": "src/hooks.ts", "name": "LabelFormatter", "kind": "class", "startLine": 2 },
+    { "path": "src/hooks.ts", "name": "formatLabel", "kind": "method", "owner": "LabelFormatter", "startLine": 3 },
+    { "path": "src/hooks.ts", "name": "createFormatter", "kind": "function", "startLine": 7 },
+
+    { "path": "src/Badge.tsx", "name": "Badge", "kind": "function", "startLine": 1 },
+
+    { "path": "src/decoy.tsx", "name": "DecoyFormatter", "kind": "class", "startLine": 1 },
+    { "path": "src/decoy.tsx", "name": "formatLabel", "kind": "method", "owner": "DecoyFormatter", "startLine": 2 },
+    { "path": "src/decoy.tsx", "name": "DecoyBadge", "kind": "function", "startLine": 6 },
+
+    { "path": "src/Panel.tsx", "name": "renderItem", "kind": "function", "startLine": 3 },
+    { "path": "src/Panel.tsx", "name": "DashboardPanel", "kind": "class", "startLine": 7 },
+    { "path": "src/Panel.tsx", "name": "render", "kind": "method", "owner": "DashboardPanel", "startLine": 8 }
+  ],
+  "edges": [
+    { "relation": "calls", "source": { "path": "src/hooks.ts", "name": "createFormatter" }, "target": { "path": "src/hooks.ts", "name": "LabelFormatter", "kind": "class" }, "callSiteLines": [8] },
+
+    { "relation": "imports", "source": { "path": "src/Panel.tsx" }, "target": { "path": "src/hooks.ts" } },
+    { "relation": "imports", "source": { "path": "src/Panel.tsx" }, "target": { "path": "src/Badge.tsx" } },
+    { "relation": "references", "source": { "path": "src/Panel.tsx", "name": "renderItem" }, "target": { "path": "src/Badge.tsx", "name": "Badge" } },
+    { "relation": "references", "source": { "path": "src/Panel.tsx", "name": "DashboardPanel", "kind": "class" }, "target": { "path": "src/hooks.ts", "name": "withMemo" } },
+    { "relation": "references", "source": { "path": "src/Panel.tsx", "name": "render", "owner": "DashboardPanel" }, "target": { "path": "src/Badge.tsx", "name": "Badge" } },
+    { "relation": "calls", "source": { "path": "src/Panel.tsx", "name": "render", "owner": "DashboardPanel" }, "target": { "path": "src/hooks.ts", "name": "createFormatter" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/Panel.tsx", "name": "render", "owner": "DashboardPanel" }, "target": { "path": "src/hooks.ts", "name": "formatLabel", "owner": "LabelFormatter" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/Panel.tsx", "name": "render", "owner": "DashboardPanel" }, "target": { "path": "src/Panel.tsx", "name": "renderItem" }, "callSiteLines": [15] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/Panel.tsx", "name": "render", "owner": "DashboardPanel" }, "target": { "path": "src/decoy.tsx", "name": "formatLabel", "owner": "DecoyFormatter" }, "reason": "untyped unknownFmt.formatLabel must not link to DecoyFormatter" },
+    { "relation": "calls", "source": { "path": "src/Panel.tsx", "name": "render", "owner": "DashboardPanel" }, "target": { "path": "src/decoy.tsx", "name": "DecoyFormatter" }, "reason": "comment mention must not link" },
+    { "relation": "references", "source": { "path": "src/Panel.tsx", "anySymbol": true }, "target": { "path": "src/decoy.tsx", "anySymbol": true }, "reason": "decoy components must never be referenced" },
+    { "relation": "calls", "source": { "path": "src/Panel.tsx", "name": "renderItem" }, "target": { "path": "src/decoy.tsx", "anySymbol": true }, "reason": "renderItem must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/hooks.ts", "anySymbol": true }, "target": { "path": "src/decoy.tsx", "anySymbol": true }, "reason": "hooks must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/Panel.tsx", "name": "render", "owner": "DashboardPanel" }, "target": { "path": "src/decoy.tsx", "name": "DecoyBadge" }, "reason": "unrelated DecoyBadge must not link" }
+  ]
+}

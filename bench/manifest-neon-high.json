@@ -1,0 +1,122 @@
+{
+  "T1": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T1-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/kohls-admin"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T1-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/kohls-admin"
+    }
+  },
+  "T2": {
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T2-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/flux"
+    },
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T2-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/flux"
+    }
+  },
+  "T3": {
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T3-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/sert"
+    },
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T3-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/sert"
+    }
+  },
+  "T4": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T4-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/z"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T4-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/z"
+    }
+  },
+  "T5": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T5-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/plexer"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T5-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/plexer"
+    }
+  },
+  "T6": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T6-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/kohls-admin"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T6-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/kohls-admin"
+    }
+  },
+  "T7": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T7-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/flux"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T7-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/flux"
+    }
+  },
+  "T8": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T8-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/building-tools"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T8-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/building-tools"
+    }
+  },
+  "T9": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T9-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/plexer"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T9-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/plexer"
+    }
+  },
+  "T10": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T10-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/flux"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T10-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/flux"
+    }
+  },
+  "T11": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T11-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/sert"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T11-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/sert"
+    }
+  },
+  "T12": {
+    "plexer": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T12-plexer.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-plexer/building-tools"
+    },
+    "cold": {
+      "conversationId": "/tmp/plexer-agy-logs/neon-high/T12-cold.jsonl",
+      "cloneDir": "/tmp/plexer-ab-neon-high-cold/building-tools"
+    }
+  }
+}

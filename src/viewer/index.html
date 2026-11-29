@@ -9,12 +9,13 @@
 <body>
   <main class="workspace">
     <section id="canvas-stage" class="canvas-stage">
+      <canvas id="graph-gl-canvas" class="graph-gl-canvas hidden"></canvas>
       <canvas id="graph-canvas"></canvas>
       <div id="canvas-empty" class="empty-state hidden"></div>
     </section>
 
     <section id="treemap-stage" class="treemap-stage hidden">
-      <iframe id="treemap-frame" class="treemap-frame" title="Codebase Health Treemap" sandbox="allow-scripts"></iframe>
+      <div id="treemap-root" class="treemap-root" aria-label="Codebase Health Treemap"></div>
     </section>
 
     <aside id="outline-sidebar" class="outline-sidebar">

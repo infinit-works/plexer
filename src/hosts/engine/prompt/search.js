@@ -71,26 +71,27 @@ function appendLinkedTestPointer(graph, targetNodes, primaryFiles, seenCandFiles
     } catch { /* optional test link enrichment */ }
 }
 
+function addCallPeerFromEdges(edges, otherKey, arrow, targetName, byId, seenCandFiles, pointers) {
+    for (const e of edges ?? []) {
+        if (e.relation !== 'calls' || e.typeOnly) continue;
+        const peer = byId.get(e[otherKey]);
+        if (!peer?.path || peer.kind === 'file' || isTestPath(peer.path) || seenCandFiles.has(peer.path)) continue;
+        seenCandFiles.add(peer.path);
+        pointers.push(`${peer.span ? `${peer.path}:${peer.span}` : peer.path} (${arrow} ${targetName})`);
+        if (pointers.length >= 2) return true;
+    }
+    return false;
+}
+
 function appendCallPeerPointers(graph, targetNodes, byId, seenCandFiles, pointers) {
-    const addPeer = (edges, otherKey, arrow, targetName) => {
-        for (const e of edges ?? []) {
-            if (e.relation !== 'calls' || e.typeOnly) continue;
-            const peer = byId.get(e[otherKey]);
-            if (!peer?.path || peer.kind === 'file' || isTestPath(peer.path) || seenCandFiles.has(peer.path)) continue;
-            seenCandFiles.add(peer.path);
-            pointers.push(`${peer.span ? `${peer.path}:${peer.span}` : peer.path} (${arrow} ${targetName})`);
-            if (pointers.length >= 2) return true;
-        }
-        return false;
-    };
     for (const tn of targetNodes) {
         const inEdges = graph._inEdges ? graph._inEdges.get(tn.id) : (graph.edges ?? []).filter((e) => e.target === tn.id);
-        if (addPeer(inEdges, 'source', '←', tn.name)) break;
+        if (addCallPeerFromEdges(inEdges, 'source', '←', tn.name, byId, seenCandFiles, pointers)) break;
     }
     if (pointers.length < 2) {
         for (const tn of targetNodes) {
             const outEdges = graph._outEdges ? graph._outEdges.get(tn.id) : (graph.edges ?? []).filter((e) => e.source === tn.id);
-            if (addPeer(outEdges, 'target', '→', tn.name)) break;
+            if (addCallPeerFromEdges(outEdges, 'target', '→', tn.name, byId, seenCandFiles, pointers)) break;
         }
     }
 }
@@ -123,6 +124,31 @@ export function computeCoEditPointers(ctxDir, graph, hits) {
     return pointers.slice(0, 4);
 }
 
+function buildMultiQueryPromptResponse(queries, results, topHits, intent) {
+    const fileQueryCount = new Map();
+    for (const r of results) {
+        for (const f of new Set((r?.hits ?? []).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean))) {
+            fileQueryCount.set(f, (fileQueryCount.get(f) ?? 0) + 1);
+        }
+    }
+    const multiQueryFiles = [...fileQueryCount.entries()].filter(([, c]) => c >= 2).map(([f]) => f);
+    const highSubQueries = results.filter((r) => r?.confidenceTier === 'high').length;
+    const hasPinnedHits = topHits.some((h) => h.pinned);
+    const multiSubsystem = countHitSubsystemDirs(topHits) >= 3;
+    const maxStrong = Math.max(0, ...results.map((r) => r?.coverageStrong ?? 0));
+    const confidenceTier = (multiSubsystem && !hasPinnedHits ? (highSubQueries >= 2 || (highSubQueries >= 1 && maxStrong >= 0.30)) : highSubQueries >= 1)
+        ? 'high'
+        : 'exploratory';
+    const subQueryTopFiles = results.map((r) => (r?.hits?.[0]?.pointer ?? '').split(':')[0]).filter(Boolean);
+    return {
+        query: queries.join(' ; '), mode: 'lexical', hits: topHits, isEditPrompt: intent.editEnvelope,
+        confidenceTier,
+        allFiles: [...new Set([...subQueryTopFiles, ...topHits.filter((h) => h.code || !h.title?.includes(' · type')).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean), ...multiQueryFiles])],
+        coverage: Math.max(...results.map((r) => r?.coverage ?? 0)),
+        coverageStrong: Math.max(...results.map((r) => r?.coverageStrong ?? 0)),
+    };
+}
+
 function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts = {}) {
     if (readWorkspace(root, contextDir)) {
         return federateAsk(root, contextDir, queries[0], { limit: 3, source: true, in: scope ?? undefined });
@@ -131,10 +157,10 @@ function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts =
     const geminiProfile = Boolean(opts?.geminiProfile);
     if (queries.length === 1) {
         const single = runAsk(root, queries[0], {
-            limit: (geminiProfile && !opts?.fastProfile && !opts?.narrowPrompt && intent.editEnvelope) ? 4 : 3, source: true, maxHitsToInline: budgets.singleQueryInline,
+            limit: (geminiProfile && !opts?.narrowPrompt && intent.editEnvelope) ? 4 : 3, source: true, maxHitsToInline: budgets.singleQueryInline,
             maxSourceBytes: intent.editEnvelope ? budgets.editSingleHitBytes : budgets.qaSingleHitBytes,
             wantsCallSites: intent.wantsCallSites, editEnvelope: intent.editEnvelope, geminiProfile,
-            suppressExploratorySource: true, includeRankingMetadata: false, contextDir, in: scope ?? undefined,
+            suppressExploratorySource: !intent.editEnvelope, includeRankingMetadata: false, contextDir, in: scope ?? undefined,
         });
         if (single) single.isEditPrompt = intent.editEnvelope;
         return single;
@@ -152,42 +178,40 @@ function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts =
     const mergedHits = mergeMultiQueryHits(results, intent.editEnvelope, { geminiProfile });
     enforceMergedHitsBudget(mergedHits, intent, queries.length, budgets);
     const topHits = mergedHits.slice(0, geminiProfile ? 4 : (queries.length >= 4 ? 5 : 4));
-    const fileQueryCount = new Map();
-    for (const r of results) {
-        for (const f of new Set((r?.hits ?? []).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean))) {
-            fileQueryCount.set(f, (fileQueryCount.get(f) ?? 0) + 1);
+    return buildMultiQueryPromptResponse(queries, results, topHits, intent);
+}
+
+function getRepoFileCount(root, contextDir) {
+    try {
+        const g = loadGraphCached(contextDir ?? contextDirFor(root));
+        if (!g?.nodes) return 0;
+        if (typeof g._fileCount !== 'number') {
+            let cnt = 0;
+            for (const n of g.nodes) if (n.kind === 'file') cnt++;
+            Object.defineProperty(g, '_fileCount', { value: cnt, enumerable: false, configurable: true, writable: true });
         }
+        return g._fileCount;
+    } catch {
+        return 0;
     }
-    const multiQueryFiles = [...fileQueryCount.entries()].filter(([, c]) => c >= 2).map(([f]) => f);
-    const highSubQueries = results.filter((r) => r?.confidenceTier === 'high').length;
-    const hasPinnedHits = topHits.some((h) => h.pinned);
-    const multiSubsystem = countHitSubsystemDirs(topHits) >= 3;
-    const confidenceTier = (multiSubsystem && !hasPinnedHits ? highSubQueries >= 2 : highSubQueries >= 1)
-        ? 'high'
-        : 'exploratory';
-    return {
-        query: queries.join(' ; '), mode: 'lexical', hits: topHits, isEditPrompt: intent.editEnvelope,
-        confidenceTier,
-        allFiles: [...new Set([...topHits.filter((h) => h.code || !h.title?.includes(' · type')).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean), ...multiQueryFiles])],
-        coverage: Math.max(...results.map((r) => r?.coverage ?? 0)),
-        coverageStrong: Math.max(...results.map((r) => r?.coverageStrong ?? 0)),
-    };
 }
 
 export function searchPromptContext(dir, prompt, opts = {}) {
     const root = nearestPlexerRoot(dir)?.root ?? dir;
     const scopeHint = lastFileScopeHint(root, readStats(root)?.lastFile);
     const contextDir = process.env.PLEXER_DIR ? contextDirFor(root) : undefined;
+    const repoFileCount = getRepoFileCount(root, contextDir);
     try {
         const intent = detectPromptIntent(prompt, opts);
         const queries = distillPromptQueries(root, contextDir, prompt);
-        const scoped = runScopedPromptQueries(root, contextDir, queries, intent, scopeHint, opts);
-        if (scopeHint && (!scoped?.hits?.length || (scoped.coverageStrong ?? 0) < 0.25)) {
+        let chosen = runScopedPromptQueries(root, contextDir, queries, intent, scopeHint, opts);
+        if (scopeHint && (!chosen?.hits?.length || (chosen.coverageStrong ?? 0) < 0.25)) {
             const unscoped = runScopedPromptQueries(root, contextDir, queries, intent, null, opts);
-            const uS = unscoped?.coverageStrong ?? 0, sS = scoped?.coverageStrong ?? 0;
-            if (unscoped?.hits?.length && (!scoped?.hits?.length || uS > sS || (uS === sS && (unscoped.coverage ?? 0) > (scoped.coverage ?? 0)))) return unscoped;
+            const uS = unscoped?.coverageStrong ?? 0, sS = chosen?.coverageStrong ?? 0;
+            if (unscoped?.hits?.length && (!chosen?.hits?.length || uS > sS || (uS === sS && (unscoped.coverage ?? 0) > (chosen.coverage ?? 0)))) chosen = unscoped;
         }
-        return scoped;
+        if (chosen && typeof chosen === 'object') chosen.repoFileCount = repoFileCount;
+        return chosen;
     } catch (err) {
         if (process.env.PLEXER_DEBUG) console.error(`[plexer] prompt hook: searchPromptContext failed (${err?.message ?? err})`);
         return null;

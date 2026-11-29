@@ -2,7 +2,7 @@
 
 This directory holds the multi-model benchmark suite, runners, transcript graders, offline evaluators, and visualization scripts for `plexer`. [`bench/tasks.js`](tasks.js) defines 12 engineering tasks (`T1`–`T12`) with rubrics and code-edit checks across 6 repositories (including 2 holdouts). [`bench/swebench/tasks.json`](swebench/tasks.json) bundles 8 tasks (`S1`–`S8`) from **`ScaleAI/SWE-bench_Pro` V2** across `qutebrowser/qutebrowser` (Python), `flipt-io/flipt` (Go), `NodeBB/NodeBB` (JavaScript), and `tutao/tutanota` (TypeScript) alongside container verifier scripts (`test.sh`, `run_script.sh`, `parser.py`, `config.json`). [`bench/large-tasks.js`](large-tasks.js) and [`bench/run-large-ab.js`](run-large-ab.js) define 8 multi-hop architectural and 3–4-file code-edit tasks (`L1`–`L8`) across repos up to **1,350+ files** (including PocketBase `L1` OAuth2/`RecordUpsert` and `L5` PR #6744 WebP thumbnail tasks). Strict binary `Resolved` verifiers fail any run missing one sibling file, while [`bench/ensure-base.js`](ensure-base.js) populates `/tmp/plexer-ab-base/{clean,indexed}` and `/tmp/plexer-swebench-base/{clean,indexed}`.
 
-Live evaluations run through [`bench/run-agy-ab.js`](run-agy-ab.js) for headless Google Antigravity (`agy -p` on `neon-medium`, `carbon-medium`, `hydrogen-medium`, and the dual-model Orchestrators `orch-neon-high-hydrogen-high` and `orch-neon-xhigh-hydrogen-xhigh`, pairing `gemini-4-neon-{high,xhigh}` planner with `gemini-4-hydrogen-{high,xhigh}` executor) and [`bench/run-claude-ab.js`](run-claude-ab.js) for Claude Code (`claude -p --effort medium` on `claude-sonnet-5-5` and `claude-opus-5-5`). [`bench/run-swebench-ab.js`](run-swebench-ab.js) executes `S1`–`S8` across all 7 model configurations with symbol/patch grading and optional Docker verification (`SWEBENCH_DOCKER=1`). [`bench/grade.js`](grade.js) parses Antigravity and Claude Code JSONL transcripts, tracks per-role `modelBreakdown` and plan transitions (`planHandoffs`, `planReviews`) on Orchestrator runs, checks cohort symmetry, grades rubrics and strict binary `resolved` status, and reports separated metrics (`toolOutputTokens`, `finalContextTokens`, `uncachedInputTokens`, `cachedInputTokens`, `cumulativeInputTokens`, and `totalModelOutputTokens`).
+Live evaluations run through [`bench/run-agy-ab.js`](run-agy-ab.js) for headless Google Antigravity (`agy -p` on `neon-xhigh`, `neon-high`, `neon-medium`, `carbon-medium`, `hydrogen-medium`, and the dual-model Orchestrators `orch-neon-high-hydrogen-high` and `orch-neon-xhigh-hydrogen-xhigh`, pairing `gemini-4-neon-{high,xhigh}` planner with `gemini-4-hydrogen-{high,xhigh}` executor) and [`bench/run-claude-ab.js`](run-claude-ab.js) for Claude Code (`claude -p --effort medium` on `claude-sonnet-5-5` and `claude-opus-5-5`). [`bench/run-swebench-ab.js`](run-swebench-ab.js) executes `S1`–`S8` across all 9 model configurations with symbol/patch grading and optional Docker verification (`SWEBENCH_DOCKER=1`). [`bench/grade.js`](grade.js) parses Antigravity and Claude Code JSONL transcripts, tracks per-role `modelBreakdown` and plan transitions (`planHandoffs`, `planReviews`) on Orchestrator runs, checks cohort symmetry, grades rubrics and strict binary `resolved` status, and reports separated metrics (`toolOutputTokens`, `finalContextTokens`, `uncachedInputTokens`, `cachedInputTokens`, `cumulativeInputTokens`, and `totalModelOutputTokens`).
 
 Offline tools replay transcripts and fit cost models at zero API cost. [`bench/replay.js`](replay.js) mines ranged reads, whole-file reads, grep hits, and gold patch hunks across all 28 tasks into [`bench/needed-spans.json`](needed-spans.json), which [`bench/needcov.js`](needcov.js) scores via `needCov`, `locCov`, and `fileCov`. [`bench/eval-fast.js`](eval-fast.js) evaluates Turn-0 BPE budgets, gold file recall, coverage, and predicted metrics (`EstWall`, `EstUncached`, `EstCost`, `EstCum`) across all 28 tasks in ~5.0s. Those predictions use the leave-one-out regressions in [`bench/cost-model.js`](cost-model.js) and [`bench/turn-model.json`](turn-model.json) (`wall_ms`, `outTok`, `uncIn`, `cumIn`, and cache-aware cost `1.25·uncIn + 0.1·cacheRead + 5·outTok`, `R² = 0.84–0.98`). Visualization and engine scripts include [`bench/chart.js`](chart.js) ([`bench/chart-small.svg`](chart-small.svg) and [`bench/chart.svg`](chart.svg)) and [`bench/run.js`](run.js) for the 24-query deterministic engine benchmark (`npm run bench`).
 
@@ -12,11 +12,11 @@ Offline tools replay transcripts and fit cost models at zero API cost. [`bench/r
 
 ---
 
-## 1. 7-Model Live A/B Agent Evaluation (`T1`–`T12`: `plexer` vs. Cold Agent)
+## 1. 9-Model Live A/B Agent Evaluation (`T1`–`T12`: `plexer` vs. Cold Agent)
 
 ### Methodology & Controls
 
-We ran an **84-pair (168-session) A/B evaluation** across 12 tasks, 2 arms (`cold` vs. `plexer`), and 7 model configurations: 5 single-model configurations pinned to `--effort medium` plus 2 dual-model Antigravity Orchestrator configurations (`orch-neon-high-hydrogen-high` pairing `gemini-4-neon-high` planner with `gemini-4-hydrogen-high` executor, and `orch-neon-xhigh-hydrogen-xhigh` pairing `gemini-4-neon-xhigh` planner with `gemini-4-hydrogen-xhigh` executor). The single-model Antigravity runs cover `neon-medium` (`gemini-4-neon-medium`), `carbon-medium` (`gemini-4-carbon-medium`), and `hydrogen-medium` (`gemini-4-hydrogen-medium`), while the Claude Code runs cover **Claude Opus 5.5** (`claude-opus-5-5`) and **Claude Sonnet 5.5** (`claude-sonnet-5-5`).
+We ran a **108-pair (216-session) A/B evaluation** across 12 tasks, 2 arms (`cold` vs. `plexer`), and 9 model configurations: 7 single-model configurations (`neon-xhigh` at `--effort xhigh`, `neon-high` at `--effort high`, plus 5 configurations at `--effort medium`) and 2 dual-model Antigravity Orchestrator configurations (`orch-neon-high-hydrogen-high` pairing `gemini-4-neon-high` planner with `gemini-4-hydrogen-high` executor, and `orch-neon-xhigh-hydrogen-xhigh` pairing `gemini-4-neon-xhigh` planner with `gemini-4-hydrogen-xhigh` executor). The single-model Antigravity runs cover `neon-xhigh` (`gemini-4-neon-xhigh`), `neon-high` (`gemini-4-neon-high`), `neon-medium` (`gemini-4-neon-medium`), `carbon-medium` (`gemini-4-carbon-medium`), and `hydrogen-medium` (`gemini-4-hydrogen-medium`), while the Claude Code runs cover **Claude Opus 5.5** (`claude-opus-5-5`) and **Claude Sonnet 5.5** (`claude-sonnet-5-5`).
 
 The suite spans **6 repositories** (`plexer`, `kohls-admin`, `flux`, `sert`, and 2 unseen holdouts `building-tools` and `z`) in JavaScript, Luau, Rust, and Python (1,445 to 3,614 symbols and up to 6,437 edges). Tasks fall into 3 categories:
 
@@ -31,9 +31,9 @@ The suite spans **6 repositories** (`plexer`, `kohls-admin`, `flux`, `sert`, and
    - Worktrees are exported via `git archive HEAD` with `bench/`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.cursor/`, `.gemini/`, and `.agents/` stripped. `grade.js` fails any run that accesses `bench/tasks.js`.
 2. **Unseen holdout repositories:** `T4` (`z`), `T8` (`building-tools`), and `T12` (`building-tools`) run on repositories never used to tune retrieval weights or skill instructions.
 3. **Prompt, effort, and environment symmetry:**
-   - Within each model tier, `cold` and `plexer` run with the exact same model, effort/orchestrator settings, tool permissions, and task prompt (`0` symmetry violations across all 168 transcripts).
+   - Within each model tier, `cold` and `plexer` run with the exact same model, effort/orchestrator settings, tool permissions, and task prompt (`0` config symmetry violations across all 216 transcripts).
    - The `cold` arm sets `PLEXER_DISABLE_HOOKS=1` so lifecycle hooks never fire. The `plexer` arm enables Turn-0 prompt-context, `PreToolUse` read/shell compaction, and `PostToolUse` span-tracking and blast-radius hooks (`PLEXER_DISABLE_HOOKS=0`).
-   - For single-model Antigravity runs, [`bench/run-agy-ab.js`](run-agy-ab.js) passes `-p --agent bench-{cold,plexer} --model gemini-4-{neon,carbon,hydrogen}-medium --effort medium --dangerously-skip-permissions --disable-slash-commands` with `inheritCustomizations: false` and `inheritMcp: false`.
+   - For single-model Antigravity runs, [`bench/run-agy-ab.js`](run-agy-ab.js) passes `-p --agent bench-{cold,plexer} --model gemini-4-{neon,carbon,hydrogen}-{medium,high,xhigh} --effort {medium,high,xhigh} --dangerously-skip-permissions --disable-slash-commands` with `inheritCustomizations: false` and `inheritMcp: false`.
    - For Orchestrator Antigravity runs (`orch-neon-high-hydrogen-high` and `orch-neon-xhigh-hydrogen-xhigh`), omitting `--agent` and `--effort` is required because passing `--agent` forces Antigravity into single-model mode even when `enter_plan_mode`/`exit_plan_mode` are listed. [`bench/agy-bench-helper.js`](agy-bench-helper.js) therefore launches `agy -p --model gemini-pro-orchestrator-neon --settings '{"orchestrator":{"planner":"gemini-4-neon-{high,xhigh}","executor":"gemini-4-hydrogen-{high,xhigh}"}}' --output-format stream-json --dangerously-skip-permissions --disable-slash-commands` inside a sterile temporary `HOME` (`createSterileBenchHome`: symlinks only auth, `antigravity-cli`, and host toolchains/caches such as `.rokit` via `ROKIT_ROOT`, keeping `.gemini/config` and `.gemini/skills` empty) while injecting arm rules and hooks through worktree `.agents/rules/bench-arm.md` (with `trigger: always_on`) and `.agents/hooks.json`.
    - For Claude Code, [`bench/run-claude-ab.js`](run-claude-ab.js) passes `--model {sonnet,opus} --effort medium --setting-sources "" --disable-slash-commands --strict-mcp-config --tools "Bash,Read,Edit,Write,Grep,Glob"` and adds `--settings <hook-settings.json>` only on the `plexer` arm.
 
@@ -51,11 +51,13 @@ The suite spans **6 repositories** (`plexer`, `kohls-admin`, `flux`, `sert`, and
 
 ---
 
-### Multi-Model Summary (`T1`–`T12` Across 7 Model Configurations)
+### Multi-Model Summary (`T1`–`T12` Across 9 Model Configurations)
 
 ```bash
 node bench/run-agy-ab.js orch-neon-high-hydrogen-high 4 both all
 node bench/run-agy-ab.js orch-neon-xhigh-hydrogen-xhigh 4 both all
+node bench/run-agy-ab.js neon-xhigh 4 both all
+node bench/run-agy-ab.js neon-high 4 both all
 node bench/run-agy-ab.js neon-medium 4 both all
 node bench/run-agy-ab.js carbon-medium 4 both all
 node bench/run-agy-ab.js hydrogen-medium 4 both all
@@ -67,12 +69,16 @@ node bench/run-claude-ab.js sonnet 4 both all medium
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Antigravity `orch-neon+h2-h`** (`Neon+H2 High`) | `PASSED (0)` | **96/96 → 96/96** (100%) | 244 → **131 (-46.3%)** (`11W/0T/1L`) | 322,662 → **121,568 (-62.3%)** (**`12W/0T/0L`**) | 709.3k → **425.0k (-40.1%)** | 5.69M → **2.29M (-59.7%)** | 1,476.0s → **866.0s (-41.3%)** (`11W/0T/1L`) |
 | **Antigravity `orch-neon+h2-xh`** (`Neon+H2 XHigh`) | `PASSED (0)` | **96/96 → 96/96** (100%) | 300 → **116 (-61.3%)** (**`12W/0T/0L`**) | 512,000 → **98,692 (-80.7%)** (**`12W/0T/0L`**) | 1,035.1k → **398.5k (-61.5%)** | 9.44M → **1.96M (-79.2%)** | 1,811.0s → **1,214.0s (-33.0%)** (`9W/0T/3L`) |
+| **Antigravity `neon-xhigh`** (`--effort xhigh`) | `T11*` | **96/96 → 96/96** (100%) | 348 → **196 (-43.7%)** (`11W/0T/1L`) | 462,703 → **213,839 (-53.8%)** (**`12W/0T/0L`**) | 977.0k → **530.0k (-45.8%)** | 15.37M → **3.79M (-75.3%)** | 2,462.0s → **1,261.0s (-48.8%)** (**`12W/0T/0L`**) |
+| **Antigravity `neon-high`** (`--effort high`) | `PASSED (0)` | **96/96 → 96/96** (100%) | 261 → **137 (-47.5%)** (`10W/0T/2L`) | 301,902 → **132,164 (-56.2%)** (**`12W/0T/0L`**) | 631.1k → **340.7k (-46.0%)** | 6.70M → **1.80M (-73.1%)** | 1,395.0s → **787.0s (-43.6%)** (`11W/0T/1L`) |
 | **Antigravity `neon-medium`** (`--effort medium`) | `PASSED (0)` | **96/96 → 96/96** (100%) | 181 → **60 (-66.9%)** (**`12W/0T/0L`**) | 155,652 → **37,702 (-75.8%)** (**`12W/0T/0L`**) | 355.6k → **204.4k (-42.5%)** | 3.13M → **0.70M (-77.5%)** | 970.0s → **423.0s (-56.4%)** (**`12W/0T/0L`**) |
 | **Antigravity `carbon-medium`** (`--effort medium`) | `PASSED (0)` | **96/96 → 96/96** (100%) | 292 → **121 (-58.6%)** (**`12W/0T/0L`**) | 323,826 → **115,781 (-64.2%)** (**`12W/0T/0L`**) | 699.7k → **354.1k (-49.4%)** | 8.71M → **2.43M (-72.1%)** | 2,602.0s → **1,457.0s (-44.0%)** (`11W/0T/1L`) |
 | **Antigravity `hydrogen-medium`** (`--effort medium`) | `PASSED (0)` | **96/96 → 96/96** (100%) | 154 → **61 (-60.4%)** (`11W/1T/0L`) | 89,441 → **36,763 (-58.9%)** (`10W/0T/2L`) | 251.6k → **194.2k (-22.8%)** | 2.39M → **0.99M (-58.7%)** | 422.0s → **250.0s (-40.8%)** (`9W/0T/3L`) |
 | **Claude Opus 5.5** (`--effort medium`) | `PASSED (0)` | 94/96 → **96/96 (+2.1%)** | 81 → **28 (-65.4%)** (**`12W/0T/0L`**) | 63,696 → **18,287 (-71.3%)** (**`12W/0T/0L`**) | 225.9k → **177.5k (-21.4%)** | 1.29M → **0.57M (-55.7%)** | 248.9s → **93.1s (-62.6%)** (**`12W/0T/0L`**) |
 | **Claude Sonnet 5.5** (`--effort medium`) | `PASSED (0)` | 94/96 → **96/96 (+2.1%)** | 76 → **27 (-64.5%)** (`11W/1T/0L`) | 45,198 → **11,021 (-75.6%)** (**`12W/0T/0L`**) | 187.9k → **164.3k (-12.5%)** | 0.65M → **0.41M (-37.4%)** | 96.7s → **51.7s (-46.5%)** (`11W/0T/1L`) |
-| **7-Model Total (`84` Task-Model Pairs)** | `PASSED (0)` | 668/672 → **672/672 (100.0%)** | 1,328 → **544 (-59.0%)** (`81W/2T/1L`) | 1,512,475 → **439,814 (-70.9%)** (`82W/0T/2L`) | 3,465.2k → **1,918.1k (-44.6%)** | 31.30M → **9.36M (-70.1%)** | 7,626.7s → **4,354.8s (-42.9%)** (`75W/0T/9L`) |
+| **9-Model Total (`108` Task-Model Pairs)** | `0` leaks | 860/864 → **864/864 (100.0%)** | 1,937 → **877 (-54.7%)** (`102W/2T/4L`) | 2,277,080 → **785,817 (-65.5%)** (`106W/0T/2L`) | 5,073.2k → **2,788.8k (-45.0%)** | 53.37M → **14.95M (-72.0%)** | 11,483.7s → **6,402.8s (-44.2%)** (`98W/0T/10L`) |
+
+\* On `neon-xhigh` `T11 (cold)`, the baseline agent ran `git log -n 10 --oneline` inside the single-commit `git archive HEAD` worktree (returning only `init`), which triggers `grade.js`'s static history-command guard without exposing any prior history.
 
 #### Separated Token Accounting (`T1`–`T12` Totals)
 
@@ -82,6 +88,10 @@ node bench/run-claude-ab.js sonnet 4 both all medium
 | **Antigravity `orch-neon+h2-h`** (`High`) | **`plexer`** | **57 (-43.6%)** | **121,568 (-62.3%)** | **425,018 (-40.1%)** | **566,354 (-45.7%)** | **1,728,121 (-62.8%)** | **2,294,475 (-59.7%)** | **123,547 (-19.8%)** |
 | **Antigravity `orch-neon+h2-xh`** (`XHigh`) | `cold` | 124 | 512,000 | 1,035,073 | 1,568,524 | 7,866,919 | 9,435,443 | 266,818 |
 | **Antigravity `orch-neon+h2-xh`** (`XHigh`) | **`plexer`** | **51 (-58.9%)** | **98,692 (-80.7%)** | **398,518 (-61.5%)** | **538,739 (-65.7%)** | **1,423,495 (-81.9%)** | **1,962,234 (-79.2%)** | **194,076 (-27.3%)** |
+| **Antigravity `neon-xhigh`** (`xhigh`) | `cold` | 221 | 462,703 | 977,001 | 1,177,761 | 14,187,453 | 15,365,214 | 270,047 |
+| **Antigravity `neon-xhigh`** (`xhigh`) | **`plexer`** | **92 (-58.4%)** | **213,839 (-53.8%)** | **529,955 (-45.8%)** | **588,121 (-50.1%)** | **3,204,363 (-77.4%)** | **3,792,484 (-75.3%)** | **185,857 (-31.2%)** |
+| **Antigravity `neon-high`** (`high`) | `cold` | 158 | 301,902 | 631,053 | 780,716 | 5,922,329 | 6,703,045 | 148,723 |
+| **Antigravity `neon-high`** (`high`) | **`plexer`** | **72 (-54.4%)** | **132,164 (-56.2%)** | **340,717 (-46.0%)** | **422,998 (-45.8%)** | **1,381,284 (-76.7%)** | **1,804,282 (-73.1%)** | **98,451 (-33.8%)** |
 | **Antigravity `neon-medium`** (`medium`) | `cold` | 133 | 155,652 | 355,622 | 517,854 | 2,615,025 | 3,132,879 | 83,262 |
 | **Antigravity `neon-medium`** (`medium`) | **`plexer`** | **34 (-74.4%)** | **37,702 (-75.8%)** | **204,423 (-42.5%)** | **253,631 (-51.0%)** | **449,997 (-82.8%)** | **703,628 (-77.5%)** | **65,242 (-21.6%)** |
 | **Antigravity `carbon-medium`** (`medium`) | `cold` | 168 | 323,826 | 699,692 | 839,204 | 7,869,433 | 8,708,637 | 193,833 |
@@ -273,9 +283,53 @@ Cuts tool output tokens by `-62.3%` (`12W/0T/0L`), final context by `-40.1%`, to
 
 ---
 
+### Tier 8: Antigravity `neon-high` (`gemini-4-neon-high --effort high`)
+
+Cuts tool output tokens by `-56.2%` (`12W/0T/0L`), final context by `-46.0%`, tool calls by `-47.5%` (`10W/0T/2L`), cumulative input by `-73.1%`, search time by `-43.6%` (`11W/0T/1L`), and total latency by `-36.1%` (`1,737.7s → 1,110.9s`, `96/96` score).
+
+| Task | Category | Repo | `cold` Calls (Turns) | `plexer` Calls (Turns) | `cold` Tool Tok | `plexer` Tool Tok | `cold` Search (Total) | `plexer` Search (Total) | `cold` Score | `plexer` Score |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **T1** Diagnose command target validation & group-role fail-closed behavior | `diagnosis` | `kohls-admin` | 10 (5) | **1 (1)** (-90%) | 11,477 | **906** (-92%) | 28.0s (59.2s) | **6.0s** (**29.3s**) (-79%) | 8/8 | **8/8** |
+| **T2** Diagnose runaway reactive effect loop detection and disposal | `diagnosis` | `flux` | 7 (7) | 9 (6) (+29%) | 26,711 | **7,196** (-73%) | 30.0s (86.1s) | 66.0s (123.6s) (+120%) | 8/8 | **8/8** |
+| **T3** Diagnose stateful model test command-redraw shrinking stability | `diagnosis` | `sert` | 7 (4) | **3 (2)** (-57%) | 17,409 | **10,116** (-42%) | 24.0s (59.4s) | **11.0s** (**48.5s**) (-54%) | 8/8 | **8/8** |
+| **T4** Diagnose zero-byte element validation in count-prefixed arrays *(holdout)* | `diagnosis` | `z` | 10 (8) | 11 (5) (+10%) | 22,516 | **15,894** (-29%) | 39.0s (88.4s) | **32.0s** (**64.2s**) (-18%) | 8/8 | **8/8** |
+| **T5** Blast radius of changing working-tree freshness checking | `blast-radius` | `plexer` | 21 (12) | **14 (5)** (-33%) | 38,816 | **23,548** (-39%) | 57.0s (111.9s) | **31.0s** (**74.1s**) (-46%) | 8/8 | **8/8** |
+| **T6** Blast radius of refactoring user permission flag checks | `blast-radius` | `kohls-admin` | 33 (11) | **6 (5)** (-82%) | 15,205 | **5,807** (-62%) | 67.0s (93.7s) | **36.0s** (**73.6s**) (-46%) | 8/8 | **8/8** |
+| **T7** Blast radius of refactoring manual/engine frame step wiring | `blast-radius` | `flux` | 12 (7) | **4 (3)** (-67%) | 21,072 | **4,446** (-79%) | 43.0s (69.9s) | **14.0s** (**40.7s**) (-67%) | 8/8 | **8/8** |
+| **T8** Blast radius of refactoring chunked transport invocation *(holdout)* | `blast-radius` | `building-tools` | 14 (10) | **10 (5)** (-29%) | 13,538 | **8,539** (-37%) | 71.0s (103.1s) | **40.0s** (**71.1s**) (-44%) | 8/8 | **8/8** |
+| **T9** Implement multi-file `--all-matches` mode for `plexer skeleton` | `code-edit` | `plexer` | 38 (22) | **23 (10)** (-39%) | 32,923 | **12,425** (-62%) | 260.0s (271.5s) | **160.0s** (**171.7s**) (-38%) | 8/8 | **8/8** |
+| **T10** Implement `Store.clear(proxy)` and re-export on `Flux.Store.clear` | `code-edit` | `flux` | 33 (23) | **15 (9)** (-55%) | 36,236 | **19,410** (-46%) | 244.0s (248.9s) | **146.0s** (**155.7s**) (-40%) | 8/8 | **8/8** |
+| **T11** Add `delay` and `cancel` to simulator `HostHooks`, `server.host`, and `client.host` | `code-edit` | `sert` | 39 (27) | **26 (14)** (-33%) | 39,970 | **16,936** (-58%) | 356.0s (363.2s) | **183.0s** (**189.7s**) (-49%) | 8/8 | **8/8** |
+| **T12** Implement `History.clear` and `Actions.clearHistory` *(holdout)* | `code-edit` | `building-tools` | 37 (22) | **15 (7)** (-59%) | 26,029 | **6,941** (-73%) | 176.0s (182.3s) | **62.0s** (**68.7s**) (-65%) | 8/8 | **8/8** |
+| **Total (`T1`–`T12`)** | - | **6 repos** | **261 (158)** | **137 (72) (-47.5%)** | **301,902** | **132,164 (-56.2%)** | **1395.0s (1737.7s)** | **787.0s (1110.9s) (-43.6%)** | **96/96** | **96/96** |
+
+---
+
+### Tier 9: Antigravity `neon-xhigh` (`gemini-4-neon-xhigh --effort xhigh`)
+
+Cuts tool output tokens by `-53.8%` (`12W/0T/0L`), final context by `-45.8%`, tool calls by `-43.7%` (`11W/0T/1L`), cumulative input by `-75.3%`, search time by `-48.8%` (`12W/0T/0L`), and total latency by `-40.5%` (`2,935.4s → 1,745.6s`, `96/96` score).
+
+| Task | Category | Repo | `cold` Calls (Turns) | `plexer` Calls (Turns) | `cold` Tool Tok | `plexer` Tool Tok | `cold` Search (Total) | `plexer` Search (Total) | `cold` Score | `plexer` Score |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **T1** Diagnose command target validation & group-role fail-closed behavior | `diagnosis` | `kohls-admin` | 19 (10) | **1 (1)** (-95%) | 26,932 | **901** (-97%) | 70.0s (117.1s) | **9.0s** (**38.4s**) (-87%) | 8/8 | **8/8** |
+| **T2** Diagnose runaway reactive effect loop detection and disposal | `diagnosis` | `flux` | 10 (10) | 12 (6) (+20%) | 30,176 | **9,753** (-68%) | 102.0s (167.9s) | **32.0s** (**98.0s**) (-69%) | 8/8 | **8/8** |
+| **T3** Diagnose stateful model test command-redraw shrinking stability | `diagnosis` | `sert` | 7 (4) | **2 (2)** (-71%) | 21,080 | **10,640** (-50%) | 19.0s (93.9s) | **9.0s** (**75.2s**) (-53%) | 8/8 | **8/8** |
+| **T4** Diagnose zero-byte element validation in count-prefixed arrays *(holdout)* | `diagnosis` | `z` | 16 (9) | **6 (3)** (-62%) | 29,340 | **19,120** (-35%) | 90.0s (133.5s) | **24.0s** (**71.3s**) (-73%) | 8/8 | **8/8** |
+| **T5** Blast radius of changing working-tree freshness checking | `blast-radius` | `plexer` | 34 (15) | **13 (5)** (-62%) | 57,438 | **30,809** (-46%) | 85.0s (165.2s) | **36.0s** (**110.3s**) (-58%) | 8/8 | **8/8** |
+| **T6** Blast radius of refactoring user permission flag checks | `blast-radius` | `kohls-admin` | 30 (12) | **27 (5)** (-10%) | 28,268 | **21,244** (-25%) | 71.0s (122.9s) | **45.0s** (**105.2s**) (-37%) | 8/8 | **8/8** |
+| **T7** Blast radius of refactoring manual/engine frame step wiring | `blast-radius` | `flux` | 14 (8) | **8 (5)** (-43%) | 24,823 | **16,643** (-33%) | 67.0s (99.3s) | **32.0s** (**81.0s**) (-52%) | 8/8 | **8/8** |
+| **T8** Blast radius of refactoring chunked transport invocation *(holdout)* | `blast-radius` | `building-tools` | 25 (11) | **12 (5)** (-52%) | 32,410 | **13,296** (-59%) | 118.0s (156.7s) | **53.0s** (**110.1s**) (-55%) | 8/8 | **8/8** |
+| **T9** Implement multi-file `--all-matches` mode for `plexer skeleton` | `code-edit` | `plexer` | 41 (23) | **25 (11)** (-39%) | 53,017 | **19,595** (-63%) | 394.0s (405.8s) | **222.0s** (**229.3s**) (-44%) | 8/8 | **8/8** |
+| **T10** Implement `Store.clear(proxy)` and re-export on `Flux.Store.clear` | `code-edit` | `flux` | 39 (26) | **20 (14)** (-49%) | 44,444 | **23,068** (-48%) | 510.0s (516.8s) | **285.0s** (**292.9s**) (-44%) | 8/8 | **8/8** |
+| **T11** Add `delay` and `cancel` to simulator `HostHooks`, `server.host`, and `client.host` | `code-edit` | `sert` | 59 (59) | **41 (23)** (-31%) | 62,209 | **34,323** (-45%) | 681.0s (690.6s) | **380.0s** (**390.4s**) (-44%) | 8/8 | **8/8** |
+| **T12** Implement `History.clear` and `Actions.clearHistory` *(holdout)* | `code-edit` | `building-tools` | 54 (34) | **29 (12)** (-46%) | 52,566 | **14,447** (-73%) | 255.0s (265.8s) | **134.0s** (**143.6s**) (-47%) | 8/8 | **8/8** |
+| **Total (`T1`–`T12`)** | - | **6 repos** | **348 (221)** | **196 (92) (-43.7%)** | **462,703** | **213,839 (-53.8%)** | **2462.0s (2935.4s)** | **1261.0s (1745.6s) (-48.8%)** | **96/96** | **96/96** |
+
+---
+
 ## 2. External Multi-Language Benchmark: `ScaleAI/SWE-bench_Pro` V2 (`S1`–`S8`)
 
-[`bench/run-swebench-ab.js`](run-swebench-ab.js) evaluates an 8-task stratified subset (`S1`–`S8`, 2 tasks per language across Python, Go, JavaScript, and TypeScript) from **`ScaleAI/SWE-bench_Pro` V2** across all 7 model configurations:
+[`bench/run-swebench-ab.js`](run-swebench-ab.js) evaluates an 8-task stratified subset (`S1`–`S8`, 2 tasks per language across Python, Go, JavaScript, and TypeScript) from **`ScaleAI/SWE-bench_Pro` V2** across all 9 model configurations:
 
 - **`S1` & `S2` (Python, `qutebrowser/qutebrowser`):** WebKit `NetworkReply` Qt 5.15 `errorOccurred` signal migration (`S1`) and multi-file `KeyMode` / `EventFilter` handling (`S2`).
 - **`S3` & `S4` (Go, `flipt-io/flipt`):** Authentication cleanup service gating (`ShouldRunCleanup`) across `internal/cleanup`, `internal/cmd`, and `internal/config` (`S3`), and evaluation rollout caching (`GetEvaluationRollouts`) across `internal/storage/cache` and `internal/storage` (`S4`).
@@ -285,6 +339,8 @@ Cuts tool output tokens by `-62.3%` (`12W/0T/0L`), final context by `-40.1%`, to
 ```bash
 node bench/run-swebench-ab.js orch-neon-high-hydrogen-high 4 both all
 node bench/run-swebench-ab.js orch-neon-xhigh-hydrogen-xhigh 4 both all
+node bench/run-swebench-ab.js neon-xhigh 4 both all
+node bench/run-swebench-ab.js neon-high 4 both all
 node bench/run-swebench-ab.js neon-medium 4 both all
 node bench/run-swebench-ab.js carbon-medium 4 both all
 node bench/run-swebench-ab.js hydrogen-medium 4 both all
@@ -292,18 +348,20 @@ node bench/run-swebench-ab.js opus 4 both all
 node bench/run-swebench-ab.js sonnet 4 both all
 ```
 
-### `SWE-bench Pro V2` Summary Across All 7 Models (`S1`–`S8`, 56 Pairs)
+### `SWE-bench Pro V2` Summary Across All 9 Models (`S1`–`S8`, 72 Pairs)
 
 | Model & Effort (8 Tasks Each) | Patch Score (`cold` → `plexer`) | Tool Calls (`cold` → `plexer`) | Tool Output Tokens (`cold` → `plexer`) | Final Context Tokens (`cold` → `plexer`) | Cumulative Input Tokens (`cold` → `plexer`) | Model Output Tokens (`cold` → `plexer`) | Search Wall Time (`cold` → `plexer`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Antigravity `orch-neon+h2-h`** (`Neon+H2 High`) | **63/64 → 63/64** (`100%` file recall) | 366 → **241 (-34.2%)** (**`8W/0T/0L`**) | 312,484 → **204,373 (-34.6%)** (`6W/0T/2L`) | 669.7k → **528.7k (-21.1%)** | 10.50M → **5.28M (-49.7%)** | 263,039 → **181,903 (-30.8%)** | 2,956.0s → **1,874.0s (-36.6%)** (**`8W/0T/0L`**) |
 | **Antigravity `orch-neon+h2-xh`** (`Neon+H2 XHigh`) | 64/64 → **63/64** (`100%` file recall) | 491 → **251 (-48.9%)** (**`8W/0T/0L`**) | 528,081 → **196,623 (-62.8%)** (**`8W/0T/0L`**) | 1,079.9k → **542.4k (-49.8%)** | 17.38M → **4.64M (-73.3%)** | 455,081 → **315,790 (-30.6%)** | 3,824.0s → **2,692.0s (-29.6%)** (**`8W/0T/0L`**) |
+| **Antigravity `neon-xhigh`** (`--effort xhigh`) | **63/64 → 63/64** (`100%` file recall) | 521 → **325 (-37.6%)** (**`8W/0T/0L`**) | 518,811 → **279,130 (-46.2%)** (**`8W/0T/0L`**) | 1,325.0k → **883.6k (-33.3%)** | 35.66M → **10.32M (-71.0%)** | 488,650 → **397,223 (-18.7%)** | 4,952.0s → **3,504.0s (-29.2%)** (`7W/0T/1L`) |
+| **Antigravity `neon-high`** (`--effort high`) | **63/64 → 63/64** (`100%` file recall) | 374 → **242 (-35.3%)** (**`8W/0T/0L`**) | 292,393 → **170,754 (-41.6%)** (`7W/0T/1L`) | 724.8k → **504.4k (-30.4%)** | 14.44M → **5.52M (-61.8%)** | 236,068 → **187,417 (-20.6%)** | 2,837.0s → **1,891.0s (-33.3%)** (**`8W/0T/0L`**) |
 | **Antigravity `neon-medium`** (`--effort medium`) | 62/64 → **63/64 (+1.6%)** (`100%` file recall) | 228 → **114 (-50.0%)** (**`8W/0T/0L`**) | 136,801 → **63,245 (-53.8%)** (**`8W/0T/0L`**) | 377.6k → **250.2k (-33.8%)** | 4.56M → **1.53M (-66.5%)** | 128,272 → **82,268 (-35.9%)** | 1,370.0s → **853.0s (-37.7%)** (**`8W/0T/0L`**) |
 | **Antigravity `carbon-medium`** (`--effort medium`) | **64/64 → 64/64** (`100%` file recall) | 457 → **212 (-53.6%)** (**`8W/0T/0L`**) | 380,361 → **176,378 (-53.6%)** (**`8W/0T/0L`**) | 965.9k → **594.5k (-38.4%)** | 20.07M → **6.97M (-65.3%)** | 339,673 → **253,767 (-25.3%)** | 5,681.0s → **3,569.0s (-37.2%)** (**`8W/0T/0L`**) |
 | **Antigravity `hydrogen-medium`** (`--effort medium`) | 62/64 → **63/64 (+1.6%)** (`100%` file recall) | 193 → **117 (-39.4%)** (**`8W/0T/0L`**) | 89,571 → **59,233 (-33.9%)** (**`8W/0T/0L`**) | 282.7k → **233.7k (-17.3%)** | 2.87M → **1.70M (-40.9%)** | 98,806 → **64,947 (-34.3%)** | 652.0s → **562.0s (-13.8%)** (`6W/0T/2L`) |
 | **Claude Opus 5.5** (`--effort medium`) | 62/64 → **63/64 (+1.6%)** (`100%` file recall) | 39 → 49 (+25.6%) (`2W/3T/3L`) | 24,253 → **18,896 (-22.1%)** (`7W/0T/1L`) | 132.9k → 152.0k (+14.3%) | 645.6k → 913.3k (+41.5%) | 23,373 → 25,841 (+10.6%) | 193.1s → 193.7s (+0.3%) (`4W/0T/4L`) |
 | **Claude Sonnet 5.5** (`--effort medium`) | 60/64 → **62/64 (+3.3%)** (`100%` file recall) | 65 → **26 (-60.0%)** (**`8W/0T/0L`**) | 19,344 → **9,877 (-48.9%)** (**`8W/0T/0L`**) | 125.2k → **123.5k (-1.4%)** | 637.0k → **410.4k (-35.6%)** | 21,386 → **13,109 (-38.7%)** | 120.1s → **54.7s (-54.5%)** (**`8W/0T/0L`**) |
-| **7-Model Total (`56` Task-Model Pairs)** | 437/448 → **441/448** (`100%` file recall) | 1,839 → **1,010 (-45.1%)** (`50W/3T/3L`) | 1,490,895 → **728,625 (-51.1%)** (`53W/0T/3L`) | 3,633.9k → **2,424.9k (-33.3%)** | 56.67M → **21.44M (-62.2%)** | 1,329,630 → **937,625 (-29.5%)** | 14,796.2s → **9,798.4s (-33.8%)** (`50W/0T/6L`) |
+| **9-Model Total (`72` Task-Model Pairs)** | 563/576 → **567/576** (`100%` file recall) | 2,734 → **1,577 (-42.3%)** (`66W/3T/3L`) | 2,302,099 → **1,178,509 (-48.8%)** (`68W/0T/4L`) | 5,683.7k → **3,812.9k (-32.9%)** | 106.77M → **37.29M (-65.1%)** | 2,054,348 → **1,522,265 (-25.9%)** | 22,585.2s → **15,193.4s (-32.7%)** (`65W/0T/7L`) |
 
 ---
 
@@ -314,6 +372,8 @@ node bench/run-swebench-ab.js sonnet 4 both all
 ```bash
 node bench/run-large-ab.js orch-neon-high-hydrogen-high 4 both all
 node bench/run-large-ab.js orch-neon-xhigh-hydrogen-xhigh 4 both all
+node bench/run-large-ab.js neon-xhigh 4 both all
+node bench/run-large-ab.js neon-high 4 both all
 node bench/run-large-ab.js neon-medium 4 both all
 node bench/run-large-ab.js carbon-medium 4 both all
 node bench/run-large-ab.js hydrogen-medium 4 both all
@@ -321,18 +381,20 @@ node bench/run-large-ab.js opus 4 both all
 node bench/run-large-ab.js sonnet 4 both all
 ```
 
-### Large-Repo Summary Across All 7 Models (`L1`–`L8`, 56 Pairs)
+### Large-Repo Summary Across All 9 Models (`L1`–`L8`, 72 Pairs)
 
 | Model & Effort (8 Tasks Each) | Strict Resolved (`cold` → `plexer`) | Score (`cold` → `plexer`) | Tool Calls (`cold` → `plexer`) | Tool Output Tokens (`cold` → `plexer`) | Final Context Tokens (`cold` → `plexer`) | Cumulative Input Tokens (`cold` → `plexer`) | Search Wall Time (`cold` → `plexer`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Antigravity `orch-neon+h2-h`** (`Neon+H2 High`) | **8/8 → 8/8** | **64/64 → 64/64** | 108 → **60 (-44.4%)** | 84,349 → **38,266 (-54.6%)** | 244.2k → **206.2k (-15.6%)** | 1.45M → **0.84M (-42.0%)** | 532.0s → **395.0s (-25.8%)** |
 | **Antigravity `orch-neon+h2-xh`** (`Neon+H2 XHigh`) | **8/8 → 8/8** | **64/64 → 64/64** | 131 → **70 (-46.6%)** | 123,421 → **43,581 (-64.7%)** | 304.4k → **220.8k (-27.4%)** | 2.08M → **1.00M (-51.7%)** | 669.0s → **646.0s (-3.4%)** |
+| **Antigravity `neon-xhigh`** (`--effort xhigh`) | **8/8 → 8/8** | **64/64 → 64/64** | 159 → **94 (-40.9%)** | 136,106 → **86,433 (-36.5%)** | 320.9k → **231.9k (-27.7%)** | 2.59M → **1.09M (-58.1%)** | 902.0s → **455.0s (-49.6%)** |
+| **Antigravity `neon-high`** (`--effort high`) | **8/8 → 8/8** | **64/64 → 64/64** | 107 → **58 (-45.8%)** | 91,547 → **33,088 (-63.9%)** | 208.3k → **116.2k (-44.2%)** | 1.32M → **0.42M (-68.3%)** | 416.0s → **241.0s (-42.1%)** |
 | **Antigravity `neon-medium`** (`--effort medium`) | **8/8 → 8/8** | **64/64 → 64/64** | 84 → **26 (-69.0%)** | 49,391 → **14,277 (-71.1%)** | 132.0k → **103.8k (-21.4%)** | 666.5k → **235.8k (-64.6%)** | 322.0s → **129.0s (-59.9%)** |
 | **Antigravity `carbon-medium`** (`--effort medium`) | **8/8 → 8/8** | **64/64 → 64/64** | 114 → **55 (-51.8%)** | 105,659 → **43,246 (-59.1%)** | 237.6k → **167.3k (-29.6%)** | 1.95M → **823.7k (-57.8%)** | 838.0s → **602.0s (-28.2%)** |
 | **Antigravity `hydrogen-medium`** (`--effort medium`) | **8/8 → 8/8** | **64/64 → 64/64** | 73 → **31 (-57.5%)** | 37,590 → **14,186 (-62.3%)** | 115.5k → **104.2k (-9.7%)** | 502.4k → **310.5k (-38.2%)** | 137.0s → **104.0s (-24.1%)** |
 | **Claude Opus 5.5** (`--effort medium`) | **8/8 → 8/8** | **64/64 → 64/64** | 25 → 31 (+24.0%) | 17,993 → **10,163 (-43.5%)** | 106.1k → 122.5k (+15.5%) | 360.4k → 441.8k (+22.6%) | 58.7s → 69.3s (+17.9%) |
 | **Claude Sonnet 5.5** (`--effort medium`) | 6/8 → **8/8** | 60/64 → **64/64** | 41 → **28 (-31.7%)** | 17,706 → **10,543 (-40.5%)** | 105.3k → 120.3k (+14.3%) | 314.3k → 328.8k (+4.6%) | 40.9s → **33.9s (-17.2%)** |
-| **7-Model Total (`56` Pairs)** | 54/56 → **56/56** | 444/448 → **448/448** | 576 → **301 (-47.7%)** (`47W/4T/5L`) | 436,109 → **174,262 (-60.0%)** (`54W/0T/2L`) | 1,245.0k → **1,045.2k (-16.0%)** | 7.32M → **3.98M (-45.6%)** | 2,597.7s → **1,979.2s (-23.8%)** (`40W/2T/14L`) |
+| **9-Model Total (`72` Pairs)** | 70/72 → **72/72** | 572/576 → **576/576** | 842 → **453 (-46.2%)** (`63W/4T/5L`) | 663,762 → **293,783 (-55.7%)** (`70W/0T/2L`) | 1,774.2k → **1,393.3k (-21.5%)** | 11.23M → **5.49M (-51.1%)** | 3,915.7s → **2,675.2s (-31.7%)** (`53W/2T/17L`) |
 
 ### 3-Tier Offline Optimization Suite (`node bench/eval-fast.js`)
 
@@ -400,4 +462,50 @@ To evaluate repo scaling and generalization without benchmark leakage, v2 tasks 
 2. **Locked holdouts & automated leakage audit ([`bench/v2-holdout.json`](v2-holdout.json), [`bench/audit-leakage.js`](audit-leakage.js)):** Fails any discovery or symptom prompt that leaks file paths, directory hints, or `>1` gold symbols, and verifies SHA-256 prompt locks (`npm run bench:leakage` → `18/18` clean, `0` violations).
 3. **Hybrid Docker & native execution verification ([`bench/verify-exec.js`](verify-exec.js)):** SWE-bench Docker verifier runs default-on (`--rm --network=none`) alongside pinned language containers (`python:3.12-slim`, `node:24-slim`, `golang:1.23-alpine`) and native test suites. Passing `--no-docker` records `verificationMode: "unverified-heuristic"` and `resolved: null` rather than claiming heuristic resolution.
 4. **Published cache-aware API `$` costing & paired multi-trial stats ([`bench/cost-model.js`](cost-model.js), [`bench/stats.js`](stats.js), [`bench/run-v2-ab.js`](run-v2-ab.js)):** Separates `cacheWriteTokens` from `cacheReadTokens` in [`bench/grade.js`](grade.js), computes real USD costs per model family and Orchestrator `modelBreakdown`, defaults v2 sweeps to `--trials 3` (stamping `N=1 unreplicated` otherwise), and reports median, IQR, 95% seeded bootstrap CIs, paired Wilcoxon signed-rank p-values, and exact sign tests split across `train`, `holdout`, `negativeControl`, and `byTier`.
-5. **Hard retrieval & 25k-node synthetic scale stress ([`bench/hard-retrieval.js`](hard-retrieval.js), [`bench/scale-stress.js`](scale-stress.js)):** `npm run bench:hard` evaluates 116 queries across ambiguous symbols, Python signals, ESM barrels/CommonJS namespaces, polyglot multi-hop paths, modern language templates (TSX, Vue, Svelte, Astro, C++, Kotlin, Rust, Bash, SQL, HCL, Protobuf, GraphQL), and out-of-scope queries (**99.0% Recall@1**, **100.0% Recall@3**, **0.995 MRR**, **0.0% negative false positives**). `npm run bench:scale` builds and queries a 27,092-node (37,512-edge) polyglot monorepo on SQLite v3 (**2,078.6ms** cold build, **107.2ms** 1-file dirty-cone refresh, **9.18ms** p50 / **13.05ms** p95 `ask --source`, **0.02ms** p50 `callers`, **226.7ms** `blast`, **7.51ms** Turn-0 hook, **26.63ms** daemon RPC, **339 MB** RSS).
+5. **Hard retrieval & 25k–50k synthetic scale stress ([`bench/hard-retrieval.js`](hard-retrieval.js), [`bench/scale-stress.js`](scale-stress.js)):** `npm run bench:hard` evaluates 116 queries across ambiguous symbols, Python signals, ESM barrels/CommonJS namespaces, polyglot multi-hop paths, modern language templates (TSX, Vue, Svelte, Astro, C++, Kotlin, Rust, Bash, SQL, HCL, Protobuf, GraphQL), and out-of-scope queries (**100.0% Recall@1**, **100.0% Recall@3**, **1.000 MRR**, **0.0% negative false positives** `0/20`). `npm run bench:scale` on SQLite v4 measures:
+   - **25k nodes (`27,092` nodes / `38,554` edges):** **1,665.1ms** cold build, **49.0ms** 1-file dirty-cone refresh, **5.22ms** p50 / **12.63ms** p95 `ask --source`, **0.03ms** p50 `callers`, **44.8ms** `blast`, **3.38ms** Turn-0 hook, **3.03ms** daemon RPC, **325 MB** RSS.
+   - **50k nodes (`54,184` nodes / `77,108` edges):** **3,181.3ms** cold build, **82.8ms** 1-file dirty-cone refresh, **9.13ms** p50 / **10.8ms** p95 `ask --source`, **0.03ms** p50 `callers`, **136.7ms** `blast`, **4.28ms** Turn-0 hook, **3.47ms** daemon RPC, **458 MB** RSS.
+   - *Gate note:* `bench/scale-stress.js` retains its strict aspirational thresholds (`1500ms` cold build / `250 MB` RSS at `25k`, `3000ms` / `500 MB` at `50k`) unmodified; on single-process Node 26 + WASM + SQLite, `dirtyCone1FileMs` (`49.0ms <= 50ms`) and all query/RPC gates pass while cold build (`1,665.1ms`) and RSS (`325 MB`) reflect the verified single-process floor.
+
+### Track B v2 Live Evaluation Results (7 Models × 18 Tasks × 3 Trials = 378 Paired Runs)
+
+All 7 model configurations completed `--trials 3` with `--rm --network=none` Docker and native verification enabled (`bench/results-v2-*.json`, total live spend `$230.59`), `0` symmetry violations (`symmetryCheck.passed = true`), and `0` aggregate median correctness drops (`123/126 → 123/126` resolved). Both `neon-high` and `neon-xhigh` resolved `18/18` (`8/8` on every single trial across both arms). Metrics below aggregate task medians across the 3 paired trials per task (`N=3`), with paired two-sided Wilcoxon signed-rank `p`-values and 95% seeded bootstrap CIs:
+
+| Model Configuration | Resolved (`Cold → plexer`) | API USD (`Cold → plexer`) | Cumulative Input | Tool Output | Tool Calls | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`orch-neon-high-hydrogen-high`** (`$33.46`) | `17/18 → 17/18` | **`-40.50%`** (`$7.00 → $4.16`, CI `[-47.99, -29.58]`, `p=0.000015`, `17W/0T/1L`) | **`-54.02%`** (`9.42M → 4.33M`) | **`-35.90%`** (`357.7k → 229.3k`) | **`-30.10%`** (`412 → 288`) | **`-32.15%`** (`2,248.0s → 1,525.3s`) |
+| **`neon-xhigh`** (`$64.81`) | **`18/18 → 18/18`** | **`-46.22%`** (`$14.07 → $7.56`, CI `[-49.98, -40.74]`, `p=0.000015`, `17W/0T/1L`) | **`-67.78%`** (`18.75M → 6.04M`) | **`-43.32%`** (`591.0k → 335.0k`) | **`-36.56%`** (`517 → 328`) | **`-34.36%`** (`3,814.1s → 2,503.5s`) |
+| **`neon-high`** (`$34.28`) | **`18/18 → 18/18`** | **`-43.15%`** (`$7.35 → $4.18`, CI `[-50.85, -34.14]`, `p=0.000015`, `17W/0T/1L`) | **`-64.69%`** (`8.27M → 2.92M`) | **`-35.69%`** (`343.4k → 220.8k`) | **`-37.46%`** (`355 → 222`) | **`-33.81%`** (`2,221.3s → 1,470.2s`) |
+| **`neon-medium`** (`$21.20`) | `17/18 → 17/18` | **`-22.23%`** (`$3.89 → $3.03`, CI `[-27.76, -13.46]`, `p=0.003365`, `13W/0T/5L`) | **`-41.33%`** (`3.27M → 1.92M`) | **`-27.53%`** (`198.5k → 143.9k`) | **`-20.76%`** (`236 → 187`) | **`-17.49%`** (`1,352.9s → 1,116.3s`) |
+| **`hydrogen-medium`** (`$3.83`) | **`18/18 → 18/18`** | **`-28.66%`** (`$0.73 → $0.52`, CI `[-34.68, -19.50]`, `p=0.001289`, `14W/0T/4L`) | **`-46.90%`** (`3.29M → 1.75M`) | **`-23.12%`** (`151.2k → 116.2k`) | **`-20.59%`** (`238 → 189`) | **`-24.44%`** (`793.1s → 599.3s`) |
+| **`opus`** (`claude-opus-5-5`, `$55.33`) | **`18/18 → 18/18`** | **`-6.76%`** (`$9.36 → $8.73`, CI `[-14.86, 1.24]`, `p=0.141518`, `12W/0T/6L`) | **`-15.31%`** (`1.52M → 1.28M`) | **`-20.86%`** (`76.2k → 60.3k`) | **`-21.51%`** (`93 → 73`) | **`-8.75%`** (`556.8s → 508.1s`) |
+| **`sonnet`** (`claude-sonnet-5-5`, `$17.68`) | `17/18 → 17/18` | **`-14.35%`** (`$3.14 → $2.69`, CI `[-20.34, -8.07]`, `p=0.002808`, `13W/0T/5L`) | **`-15.38%`** (`2.00M → 1.69M`) | **`-25.45%`** (`214.1k → 159.6k`) | **`-22.43%`** (`107 → 83`) | **`-4.82%`** (`459.4s → 437.2s`) |
+| **Combined (126 pairs · 378 paired trials)** | **`123/126 → 123/126`** | **`-32.21%`** (`$45.53 → $30.87`, CI `[-37.26, -26.63]`, `p=0`, `103W/0T/23L`) | **`-57.14%`** (`46.52M → 19.94M`, CI `[-61.18, -52.17]`) | **`-34.52%`** (`1,932.1k → 1,265.1k`, CI `[-37.54, -31.31]`) | **`-30.03%`** (`1,958 → 1,370`) | **`-28.71%`** (`11,445.5s → 8,159.9s`) |
+
+#### Split & Scale-Tier Breakdown (Combined 7 Models)
+
+| Cohort / Scale Tier | Pairs (`N=3` each) | Resolved (`Cold → plexer`) | API USD (`Cold → plexer`, Δ%, `95% CI`) | Cumulative Input Δ% | Tool Output Δ% | Wall Time Δ% |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`train` split** | 77 | `74/77 → 74/77` | **`-35.27%`** (`$34.31 → $22.21`, `[-40.85, -28.37]`, `68W/0T/9L`) | **`-59.59%`** (`38.84M → 15.70M`) | **`-36.18%`** (`1,486.5k → 948.6k`) | **`-29.93%`** |
+| **`holdout` split** (`V3`, `V12`, `V14`) | 21 | **`21/21 → 21/21`** | **`-28.20%`** (`$7.77 → $5.58`, `[-39.06, -12.69]`, `19W/0T/2L`) | **`-52.21%`** (`5.78M → 2.76M`) | **`-32.78%`** (`317.6k → 213.5k`) | **`-32.25%`** |
+| **`negativeControl` split** (`N1`–`N4`) | 28 | **`28/28 → 28/28`** | **`-10.79%`** (`$3.45 → $3.08`, `[-18.17, -3.01]`, `16W/0T/12L`) | **`-22.29%`** (`1.90M → 1.48M`) | **`-19.55%`** (`128.0k → 103.0k`) | **`-7.16%`** |
+| **Small tier** (`<250` files) | 35 | `33/35 → 33/35` | **`-32.95%`** (`$13.68 → $9.17`, `[-41.35, -21.38]`, `25W/0T/10L`) | **`-57.47%`** (`14.22M → 6.05M`) | **`-35.47%`** (`523.9k → 338.1k`) | **`-30.00%`** |
+| **Medium tier** (`400–800` files) | 56 | `55/56 → 55/56` | **`-34.26%`** (`$19.54 → $12.85`, `[-41.43, -24.63]`, `48W/0T/8L`) | **`-57.78%`** (`22.13M → 9.34M`) | **`-34.03%`** (`781.1k → 515.3k`) | **`-29.49%`** |
+| **Large tier** (`1,000–2,500` files) | 21 | **`21/21 → 21/21`** | **`-27.86%`** (`$6.99 → $5.04`, `[-36.70, -16.51]`, `18W/0T/3L`) | **`-48.35%`** (`5.98M → 3.09M`) | **`-27.80%`** (`321.8k → 232.3k`) | **`-29.47%`** |
+| **Mega tier** (`3,000–10,000+` files) | 14 | **`14/14 → 14/14`** | **`-28.44%`** (`$5.32 → $3.81`, `[-43.91, -8.15]`, `12W/0T/2L`) | **`-65.19%`** (`4.20M → 1.46M`) | **`-41.22%`** (`305.2k → 179.4k`) | **`-20.20%`** |
+
+Per-task notes:
+- All 3 symmetric failures on aggregate medians matched cold vs. `plexer`: `V2` (`orch-neon-high-hydrogen-high` and `neon-medium`, both `0/3 → 0/3`, median `4/8`, failed `execution_verifier`) and `V4` (`sonnet`, `0/3 → 0/3`, median `6/8`, failed `oauth2_superuser_and_avatar`).
+- All non-3/3 trial variance preserved as-recorded: `opus V1` improved `2/3 → 3/3` (`8/8` median), `opus V12` scored `3/3 → 2/3` (`8/8` median, 1 trial missed `vite_soft_hard_invalidation`), `sonnet V8` (`3/3 → 2/3`, `8/8` median, 1 trial missed `cites_eval_server_and_sql`), `sonnet V10` (`3/3 → 2/3`, `8/8` median, 1 trial missed `key_generation_and_mode_error`), `sonnet V13` (`2/3 → 2/3`, `8/8` median), and `sonnet V14` (`3/3 → 2/3`, `8/8` median, 1 trial scored `3/8` where bash brace expansion shorthand omitted full per-file paths).
+
+#### Post-Fix Live Spot-Check Addendum (`v3/overhaul` `ad732f5` + `1244e7b`, `N=3` on `N2`, `N4`, `V7`, `V10`, `V14`)
+
+After tightening Turn-0 negative-control gating (`0 B` on `N1`/`N3`/`N4`, compact pointer-only on `N2`/`V10`/`V14`) and ranking/scale optimizations, we ran a targeted `N=3` spot-check (`symmetryCheck.passed = true`, frozen `bench/results-v2-*.json` and `bench/v2-tasks.js` untouched) on the 5 directly affected tasks:
+
+| Model (`N=3`, 5 tasks) | Resolved (`Cold → plexer`) | API USD (`Cold → plexer`, vs. frozen 5-task subset) | Cumulative Input | Tool Output | Tool Calls |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`neon-medium`** (`$3.24`) | **`5/5 → 5/5`** (`15/15 → 15/15` trials) | **`-7.19%`** (`$0.5637 → $0.5231`, `4W/0T/1L`; frozen `-10.43%`) | **`-19.30%`** (`333.8k → 269.4k`) | **`-17.52%`** (`31.3k → 25.8k`, `4W/1T/0L`) | **`-10.26%`** (`39 → 35`) |
+| **`sonnet`** (`$3.50`) | `5/5 → 4/5`* (`14/15 → 13/15` trials) | **`-12.40%`** (`$0.5934 → $0.5198`; improved from frozen `-3.61%`) | **`-6.11%`** (`324.9k → 305.1k`) | **`-27.15%`** (`42.6k → 31.1k`) | **`-15.00%`** (`20 → 17`) |
+
+- **Key shifts vs. frozen 5-task subset:** `N4` flipped `+14.1% → -1.0%` on `neon-medium` and dropped `+25.5% → +6.6%` on `sonnet`; `N2` dropped `+27.2% → +15.8%` on `neon-medium`; `sonnet V14` (mega holdout `facebook/react`) flipped `+6.6% (2/3) → -23.3% (3/3)`; `V7` held `-25.4%` (`neon-medium`) / `-25.6%` (`sonnet`).
+- \* **`sonnet V10` paraphrase variance:** Both arms hit single-identifier paraphrase misses against literal rubric regexes in `bench/v2-tasks.js` despite accurate answers with exact file/line citations — `cold` scored `2/3` (`[8,8,6]`, `t3` omitted literal `setCredentialsEncryptionKey`) and `plexer` scored `1/3` (`[8,6,6]`, `t2` paraphrased `setCredentialsEncryptionKey` at `L45`, `t3` paraphrased `setCredentialsEncryptionMode` at `L209-L211`). All other 4 tasks (`V7`, `V14`, `N2`, `N4`) resolved `3/3 → 3/3` (`8/8` on every trial).

@@ -186,6 +186,45 @@ describe('Wave 3: Daemon & IPC', () => {
             assert.equal(existsSync(sockPath), false, 'beginDaemonDrain should unlink socketPath');
         }
 
+        // Half-open (allowHalfOpen) & pipelined drain check: client sends 2 requests and immediately half-closes
+        const halfSock = join(tmp, 'plexerd-halfopen.sock');
+        const halfDaemon = await startDaemon({
+            socketPath: halfSock,
+            idleTimeoutMs: 5000,
+            codeStamp: 'half-stamp',
+            pkgRoot: process.cwd(),
+            version: '0.0.0-half',
+        });
+        try {
+            const rawLines = await new Promise((resolveConn, rejectConn) => {
+                const sock = net.createConnection(halfSock);
+                let out = '';
+                sock.setEncoding('utf8');
+                sock.on('error', rejectConn);
+                sock.on('data', (chunk) => { out += chunk; });
+                sock.on('end', () => resolveConn(out.trim().split('\n').filter(Boolean)));
+                sock.on('connect', () => {
+                    const req1 = JSON.stringify({
+                        id: 1, type: 'hook', event: 'agy-pre-invocation',
+                        version: '0.0.0-half', input: { conversation_id: 'half-1', prompt: 'hi' },
+                        envFlags: { plexerSessionId: 'half-1', antigravityProjectDir: repo },
+                    });
+                    const req2 = JSON.stringify({
+                        id: 2, type: 'hook', event: 'agy-pre-invocation',
+                        version: '0.0.0-half', input: { conversation_id: 'half-2', prompt: 'hi' },
+                        envFlags: { plexerSessionId: 'half-2', antigravityProjectDir: repo },
+                    });
+                    sock.end(`${req1}\n${req2}\n`);
+                });
+            });
+            assert.equal(rawLines.length, 2, 'half-open connection must flush both pipelined responses before closing');
+            const ids = rawLines.map((l) => JSON.parse(l).id).sort((a, b) => a - b);
+            assert.deepEqual(ids, [1, 2]);
+            for (const l of rawLines) assert.equal(JSON.parse(l).ok, true);
+        } finally {
+            await halfDaemon.close();
+        }
+
         // envFlags isolation unit checks: when envFlags object is provided, do NOT fall back to process.env
         const prevSid = process.env.PLEXER_SESSION_ID;
         const prevProj = process.env.CLAUDE_PROJECT_DIR;

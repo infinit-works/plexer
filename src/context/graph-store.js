@@ -3,6 +3,7 @@
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
+import { registerGraphCacheClearer, runGraphCacheClearers } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import {
     readGraphFromSqlite,
@@ -11,13 +12,26 @@ import {
 } from "../storage/sqlite-store.js";
 import { readGraph, wiringPath } from "./node-file.js";
 
-const MAX_GRAPH_CACHE = 12;
+const MAX_GRAPH_CACHE = 4;
 const graphCache = new Map();
-var extraCacheClearers;
+var graphLoadListeners;
 let externalNodesLookup = null;
 
 export function registerExternalNodesLookup(fn) {
     externalNodesLookup = typeof fn === "function" ? fn : null;
+}
+
+export function registerGraphLoadedHook(fn) {
+    (graphLoadListeners ??= new Set()).add(fn);
+}
+
+export function peekGraphCache(outDir) {
+    const absDir = resolve(outDir);
+    const rev = sqliteWalRevision(absDir);
+    if (!rev)
+        return null;
+    const cached = graphCache.get(sqliteCacheKey(absDir));
+    return cached && sameWalRevision(cached.rev, rev) ? cached : null;
 }
 
 export function statOf(path) {
@@ -58,9 +72,7 @@ export function loadFileCached(cache, path, parse, maxEntries = 0) {
     return value;
 }
 
-export function registerGraphCacheClearer(fn) {
-    (extraCacheClearers ??= new Set()).add(fn);
-}
+export { registerGraphCacheClearer };
 
 function pushBucket(map, key, node) {
     if (!key)
@@ -98,58 +110,69 @@ function buildNameIndices(g) {
     return { byName, byBareName };
 }
 
-function buildEdgeIndices(g) {
-    const inEdges = new Map();
-    const outEdges = new Map();
+function buildSingleDirectionEdgeIndex(g, isIn) {
+    const map = new Map();
     for (const e of g.edges ?? []) {
-        let inList = inEdges.get(e.target);
-        if (!inList) {
-            inList = [];
-            inEdges.set(e.target, inList);
+        const key = isIn ? e.target : e.source;
+        let list = map.get(key);
+        if (!list) {
+            list = [];
+            map.set(key, list);
         }
-        inList.push(e);
-        let outList = outEdges.get(e.source);
-        if (!outList) {
-            outList = [];
-            outEdges.set(e.source, outList);
-        }
-        outList.push(e);
+        list.push(e);
     }
-    Object.defineProperties(g, {
-        _inEdges: { value: inEdges, enumerable: false, configurable: true },
-        _outEdges: { value: outEdges, enumerable: false, configurable: true },
+    Object.defineProperty(g, isIn ? "_inEdges" : "_outEdges", {
+        value: map,
+        enumerable: false,
+        configurable: true,
     });
-    return { inEdges, outEdges };
+    return map;
+}
+
+function buildNodesByPath(g) {
+    const nodesByPath = new Map();
+    for (const n of g.nodes) {
+        if (n.path)
+            pushBucket(nodesByPath, n.path, n);
+    }
+    Object.defineProperty(g, "_nodesByPath", {
+        value: nodesByPath,
+        enumerable: false,
+        configurable: true,
+    });
+    return nodesByPath;
 }
 
 function attachGraphIndices(g) {
     if (!g || !Array.isArray(g.nodes))
         return g;
-    if (g._byId && g._nodesByPath)
+    if (g._byId)
         return g;
     const byId = new Map();
-    const nodesByPath = new Map();
     for (const n of g.nodes) {
         byId.set(n.id, n);
-        if (n.path) {
-            pushBucket(nodesByPath, n.path, n);
-        }
     }
     Object.defineProperties(g, {
         _byId: { value: byId, enumerable: false, configurable: true },
-        _nodesByPath: { value: nodesByPath, enumerable: false, configurable: true },
+        _nodesByPath: {
+            configurable: true,
+            enumerable: false,
+            get() {
+                return buildNodesByPath(g);
+            },
+        },
         _inEdges: {
             configurable: true,
             enumerable: false,
             get() {
-                return buildEdgeIndices(g).inEdges;
+                return buildSingleDirectionEdgeIndex(g, true);
             },
         },
         _outEdges: {
             configurable: true,
             enumerable: false,
             get() {
-                return buildEdgeIndices(g).outEdges;
+                return buildSingleDirectionEdgeIndex(g, false);
             },
         },
         byName: {
@@ -211,6 +234,11 @@ export function loadGraphCached(outDir) {
         if (loaded?.graph) {
             const g = attachGraphIndices(loaded.graph);
             lruSetGraph(sKey, { rev, graphVersion: loaded.version, value: g });
+            if (graphLoadListeners) {
+                for (const onLoaded of graphLoadListeners) {
+                    try { onLoaded(absDir, loaded.version, g); } catch { /* ignore */ }
+                }
+            }
             return g;
         }
         graphCache.delete(sKey);
@@ -228,9 +256,5 @@ export function invalidateGraphCaches(outDir, opts = {}) {
     else {
         graphCache.clear();
     }
-    if (extraCacheClearers) {
-        for (const clear of extraCacheClearers) {
-            clear(outDir, opts);
-        }
-    }
+    runGraphCacheClearers(outDir, opts);
 }

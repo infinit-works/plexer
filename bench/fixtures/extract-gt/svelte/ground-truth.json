@@ -1,0 +1,32 @@
+{
+  "language": "svelte",
+  "tier": "container",
+  "symbols": [
+    { "path": "src/stores/orders.ts", "name": "OrderService", "kind": "class", "startLine": 1 },
+    { "path": "src/stores/orders.ts", "name": "submit", "kind": "method", "owner": "OrderService", "startLine": 2 },
+    { "path": "src/stores/orders.ts", "name": "createOrderService", "kind": "function", "startLine": 4 },
+
+    { "path": "src/components/DecoyBadge.svelte", "name": "submit", "kind": "function", "startLine": 2 },
+    { "path": "src/components/Badge.svelte", "name": "renderLabel", "kind": "function", "startLine": 2 },
+    { "path": "src/components/OrderPanel.svelte", "name": "submitOrder", "kind": "function", "startLine": 4 }
+  ],
+  "edges": [
+    { "relation": "calls", "source": { "path": "src/stores/orders.ts", "name": "createOrderService" }, "target": { "path": "src/stores/orders.ts", "name": "OrderService", "kind": "class" }, "callSiteLines": [5] },
+    { "relation": "calls", "source": { "path": "src/components/Badge.svelte" }, "target": { "path": "src/components/Badge.svelte", "name": "renderLabel" }, "callSiteLines": [4] },
+
+    { "relation": "imports", "source": { "path": "src/components/OrderPanel.svelte" }, "target": { "path": "src/components/Badge.svelte" } },
+    { "relation": "imports", "source": { "path": "src/components/OrderPanel.svelte" }, "target": { "path": "src/stores/orders.ts" } },
+    { "relation": "references", "source": { "path": "src/components/OrderPanel.svelte" }, "target": { "path": "src/components/Badge.svelte" } },
+    { "relation": "calls", "source": { "path": "src/components/OrderPanel.svelte" }, "target": { "path": "src/components/OrderPanel.svelte", "name": "submitOrder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/components/OrderPanel.svelte", "name": "submitOrder" }, "target": { "path": "src/stores/orders.ts", "name": "createOrderService" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "src/components/OrderPanel.svelte", "name": "submitOrder" }, "target": { "path": "src/stores/orders.ts", "name": "submit", "owner": "OrderService" }, "callSiteLines": [6] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/components/OrderPanel.svelte", "name": "submitOrder" }, "target": { "path": "src/components/DecoyBadge.svelte", "name": "submit" }, "reason": "untyped unknownDep.submit must not link to DecoyBadge" },
+    { "relation": "references", "source": { "path": "src/components/OrderPanel.svelte", "anySymbol": true }, "target": { "path": "src/components/DecoyBadge.svelte", "anySymbol": true }, "reason": "comment mention must not reference DecoyBadge" },
+    { "relation": "imports", "source": { "path": "src/components/OrderPanel.svelte" }, "target": { "path": "src/components/DecoyBadge.svelte" }, "reason": "DecoyBadge is never imported" },
+    { "relation": "calls", "source": { "path": "src/components/Badge.svelte", "anySymbol": true }, "target": { "path": "src/components/DecoyBadge.svelte", "anySymbol": true }, "reason": "Badge must not link to DecoyBadge" },
+    { "relation": "calls", "source": { "path": "src/stores/orders.ts", "anySymbol": true }, "target": { "path": "src/components/DecoyBadge.svelte", "anySymbol": true }, "reason": "orders must not link to DecoyBadge" },
+    { "relation": "calls", "source": { "path": "src/components/OrderPanel.svelte" }, "target": { "path": "src/components/DecoyBadge.svelte", "anySymbol": true }, "reason": "OrderPanel template must not link to DecoyBadge" }
+  ]
+}

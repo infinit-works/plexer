@@ -427,38 +427,28 @@ function askAcrossRepos(repos, missingLabels, query, opts, contextDir) {
     return buildAcrossRepoResult(query, repos, missingLabels, survivors, gatedOut, fused, hits, multiRoot, federatedRepos);
 }
 
-function skeletonAcrossRepos(repos, missingLabels, file, opts, contextDir) {
-    if (repos.length === 0)
-        return { file, entries: [], note: "no wiring graph — run `plexer build` first" };
-    const norm = String(file ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
-    const missingMatch = matchRepoLabelPrefix(norm, missingLabels);
-    if (missingMatch && missingMatch.rest) {
-        return { file, entries: [], note: `workspace repo "${missingMatch.label}" is not built — run \`plexer build\` in ${missingMatch.label}/` };
-    }
-    const directMatch = matchRepoLabelPrefix(norm, repos.map((r) => r.label));
-    const directRepo = directMatch && directMatch.rest ? repos.find((r) => r.label === directMatch.label) : null;
-    if (directRepo) {
-        const r = skeleton(directRepo.dir, directMatch.rest, { ...opts, contextDir });
-        if (Array.isArray(r.files)) {
-            return {
-                files: r.files.map((f) => `${directRepo.label}/${f}`),
-                entries: r.entries.map((e) => ({ ...e, file: `${directRepo.label}/${e.file}` })),
-            };
-        }
+function formatDirectSkeletonResult(directRepo, directMatch, rawFile, opts, contextDir) {
+    const r = skeleton(directRepo.dir, directMatch.rest, { ...opts, contextDir });
+    if (Array.isArray(r.files)) {
         return {
-            ...r,
-            file: r.entries.length > 0 ? `${directRepo.label}/${r.file}` : file,
-            entries: r.entries.map((e) => (e.file ? { ...e, file: `${directRepo.label}/${e.file}` } : e)),
+            files: r.files.map((f) => `${directRepo.label}/${f}`),
+            entries: r.entries.map((e) => ({ ...e, file: `${directRepo.label}/${e.file}` })),
         };
     }
+    return {
+        ...r,
+        file: r.entries.length > 0 ? `${directRepo.label}/${r.file}` : rawFile,
+        entries: r.entries.map((e) => (e.file ? { ...e, file: `${directRepo.label}/${e.file}` } : e)),
+    };
+}
+
+function collectWorkspaceSkeletonHits(repos, norm, opts, contextDir) {
     const matches = [];
     const ambiguousNotes = [];
     for (const { label, dir } of repos) {
         const r = skeleton(dir, norm, { ...opts, contextDir });
         if (Array.isArray(r.files)) {
-            for (const f of r.files) {
-                matches.push({ label, r: { file: f, entries: r.entries.filter((e) => e.file === f) } });
-            }
+            for (const f of r.files) matches.push({ label, r: { file: f, entries: r.entries.filter((e) => e.file === f) } });
         } else if (r.entries.length > 0) {
             matches.push({ label, r });
         } else if (r.note?.startsWith("ambiguous — matches:")) {
@@ -466,31 +456,34 @@ function skeletonAcrossRepos(repos, missingLabels, file, opts, contextDir) {
             ambiguousNotes.push(...subs);
         }
     }
+    return { matches, ambiguousNotes };
+}
+
+function skeletonAcrossRepos(repos, missingLabels, file, opts, contextDir) {
+    if (repos.length === 0) return { file, entries: [], note: "no wiring graph — run `plexer build` first" };
+    const norm = String(file ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const missingMatch = matchRepoLabelPrefix(norm, missingLabels);
+    if (missingMatch?.rest)
+        return { file, entries: [], note: `workspace repo "${missingMatch.label}" is not built — run \`plexer build\` in ${missingMatch.label}/` };
+    const directMatch = matchRepoLabelPrefix(norm, repos.map((r) => r.label));
+    const directRepo = directMatch?.rest ? repos.find((r) => r.label === directMatch.label) : null;
+    if (directRepo) return formatDirectSkeletonResult(directRepo, directMatch, file, opts, contextDir);
+
+    const { matches, ambiguousNotes } = collectWorkspaceSkeletonHits(repos, norm, opts, contextDir);
     if (matches.length === 1 && ambiguousNotes.length === 0) {
         const { label, r } = matches[0];
+        return { ...r, file: `${label}/${r.file}`, entries: r.entries.map((e) => (e.file ? { ...e, file: `${label}/${e.file}` } : e)) };
+    }
+    if (matches.length === 0 && ambiguousNotes.length === 0) return { file, entries: [], note: "no definitions indexed for this file" };
+    if (opts.allMatches && ambiguousNotes.length === 0) {
+        const sorted = [...matches].sort((a, b) => `${a.label}/${a.r.file}`.localeCompare(`${b.label}/${b.r.file}`));
         return {
-            ...r,
-            file: `${label}/${r.file}`,
-            entries: r.entries.map((e) => (e.file ? { ...e, file: `${label}/${e.file}` } : e)),
+            files: sorted.map(({ label, r }) => `${label}/${r.file}`),
+            entries: sorted.flatMap(({ label, r }) => r.entries.map((e) => ({ ...e, file: `${label}/${e.file ?? r.file}` }))),
         };
     }
-    if (matches.length > 1 || ambiguousNotes.length > 0) {
-        if (opts.allMatches && ambiguousNotes.length === 0) {
-            const sorted = [...matches].sort((a, b) => `${a.label}/${a.r.file}`.localeCompare(`${b.label}/${b.r.file}`));
-            return {
-                files: sorted.map(({ label, r }) => `${label}/${r.file}`),
-                entries: sorted.flatMap(({ label, r }) => r.entries.map((e) => ({ ...e, file: `${label}/${e.file ?? r.file}` }))),
-            };
-        }
-        const allPaths = [...matches.map(({ label, r }) => `${label}/${r.file}`), ...ambiguousNotes].sort();
-        return {
-            file,
-            entries: [],
-            note: `ambiguous — matches: ${allPaths.join(", ")}`,
-            error: `ambiguous path "${file}" — matches: ${allPaths.join(", ")}`,
-        };
-    }
-    return { file, entries: [], note: "no definitions indexed for this file" };
+    const allPaths = [...matches.map(({ label, r }) => `${label}/${r.file}`), ...ambiguousNotes].sort();
+    return { file, entries: [], note: `ambiguous — matches: ${allPaths.join(", ")}`, error: `ambiguous path "${file}" — matches: ${allPaths.join(", ")}` };
 }
 
 function grepAcrossRepos(repos, missingLabels, pattern, opts) {
@@ -534,49 +527,185 @@ function grepAcrossRepos(repos, missingLabels, pattern, opts) {
     return { pattern, filesSearched, totalHits, groups, truncated };
 }
 
+function readSingleWorkspaceSpanSpec(rawSpec, repos, missingLabels, loadedLabels, opts, contextDir) {
+    const norm = rawSpec.replace(/\\/g, "/").replace(/^\/+/, "");
+    const missingMatch = matchRepoLabelPrefix(norm, missingLabels);
+    if (missingMatch?.rest) {
+        return [{ spec: rawSpec, error: `workspace repo "${missingMatch.label}" is not built — run \`plexer build\` in ${missingMatch.label}/` }];
+    }
+    const directMatch = matchRepoLabelPrefix(norm, loadedLabels);
+    const directRepo = directMatch?.rest ? repos.find((r) => r.label === directMatch.label) : null;
+    if (directRepo) {
+        const r = readSpans(directRepo.dir, [directMatch.rest], { ...opts, contextDir });
+        return r.blocks.map((b) => (b.error ? { ...b, spec: rawSpec } : { ...b, spec: rawSpec, file: `${directRepo.label}/${b.file}` }));
+    }
+    const hits = [];
+    for (const { label, dir } of repos) {
+        const b = readSpans(dir, [norm], { ...opts, contextDir }).blocks[0];
+        if (b && !b.error) hits.push({ label, b });
+    }
+    if (hits.length === 1) return [{ ...hits[0].b, spec: rawSpec, file: `${hits[0].label}/${hits[0].b.file}` }];
+    if (hits.length > 1) {
+        const allPaths = hits.map(({ label, b }) => `${label}/${b.file}`).sort();
+        return [{ spec: rawSpec, error: `ambiguous span "${rawSpec}" — matches: ${allPaths.join(", ")}` }];
+    }
+    return [{ spec: rawSpec, error: `cannot read "${rawSpec}" in any workspace repo` }];
+}
+
 function readAcrossRepos(repos, missingLabels, spanSpecs, opts, contextDir) {
     const specs = (Array.isArray(spanSpecs) ? spanSpecs : [spanSpecs])
         .flatMap((s) => String(s).split(","))
         .map((s) => s.trim())
         .filter(Boolean);
-    if (repos.length === 0) {
+    if (repos.length === 0)
         return { blocks: specs.map((spec) => ({ spec, error: "no wiring graph — run `plexer build` first" })) };
-    }
-    const blocks = [];
     const loadedLabels = repos.map((r) => r.label);
-    for (const rawSpec of specs) {
-        const norm = rawSpec.replace(/\\/g, "/").replace(/^\/+/, "");
-        const missingMatch = matchRepoLabelPrefix(norm, missingLabels);
-        if (missingMatch && missingMatch.rest) {
-            blocks.push({ spec: rawSpec, error: `workspace repo "${missingMatch.label}" is not built — run \`plexer build\` in ${missingMatch.label}/` });
-            continue;
-        }
-        const directMatch = matchRepoLabelPrefix(norm, loadedLabels);
-        const directRepo = directMatch && directMatch.rest ? repos.find((r) => r.label === directMatch.label) : null;
-        if (directRepo) {
-            const r = readSpans(directRepo.dir, [directMatch.rest], { ...opts, contextDir });
-            for (const b of r.blocks) {
-                blocks.push(b.error ? { ...b, spec: rawSpec } : { ...b, spec: rawSpec, file: `${directRepo.label}/${b.file}` });
-            }
-            continue;
-        }
-        const hits = [];
-        for (const { label, dir } of repos) {
-            const r = readSpans(dir, [norm], { ...opts, contextDir });
-            const b = r.blocks[0];
-            if (b && !b.error)
-                hits.push({ label, b });
-        }
-        if (hits.length === 1) {
-            blocks.push({ ...hits[0].b, spec: rawSpec, file: `${hits[0].label}/${hits[0].b.file}` });
-        } else if (hits.length > 1) {
-            const allPaths = hits.map(({ label, b }) => `${label}/${b.file}`).sort();
-            blocks.push({ spec: rawSpec, error: `ambiguous span "${rawSpec}" — matches: ${allPaths.join(", ")}` });
-        } else {
-            blocks.push({ spec: rawSpec, error: `cannot read "${rawSpec}" in any workspace repo` });
-        }
-    }
+    const blocks = specs.flatMap((rawSpec) => readSingleWorkspaceSpanSpec(rawSpec, repos, missingLabels, loadedLabels, opts, contextDir));
     return { blocks };
+}
+
+function requireSingleGraph(dir, cfgContextDir) {
+    const root = resolve(dir);
+    const contextDir = contextDirFor(root, cfgContextDir);
+    const graph = loadGraphCached(contextDir);
+    if (!graph)
+        throw new Error(`no graph found at ${contextDir} — run \`plexer build\` first`);
+    return { root, contextDir, graph };
+}
+
+function resolvePlexerTarget(dir, cfgContextDir) {
+    const abs = resolve(dir);
+    const st = existsSync(abs) ? statSync(abs, { throwIfNoEntry: false }) : null;
+    if (st?.isFile() && abs.toLowerCase().endsWith(".code-workspace")) {
+        const cw = parseCodeWorkspaceFile(abs);
+        if (!cw)
+            throw new Error(`invalid .code-workspace file: ${abs}`);
+        return { kind: "code-workspace", ...cw };
+    }
+    if (readWorkspace(abs, cfgContextDir))
+        return { kind: "workspace", root: abs };
+    const directGraph = loadGraphCached(contextDirFor(abs, cfgContextDir));
+    if (!directGraph && st?.isDirectory()) {
+        const cw = readCodeWorkspace(abs);
+        if (cw)
+            return { kind: "code-workspace", ...cw };
+    }
+    return { kind: "single", root: abs };
+}
+
+function childContextDirOf(cfgContextDir) {
+    return cfgContextDir && isAbsolute(cfgContextDir) ? undefined : cfgContextDir;
+}
+
+function loadCodeWorkspaceReposHelper(target, cfgContextDir, requireBuilt = false) {
+    const childCtxDir = childContextDirOf(cfgContextDir);
+    const loaded = [];
+    const missing = [];
+    for (const repo of target.repos) {
+        const graph = loadGraphCached(contextDirFor(repo.dir, childCtxDir));
+        if (graph) loaded.push({ label: repo.label, dir: repo.dir, graph });
+        else missing.push(repo.label);
+    }
+    if (requireBuilt && loaded.length === 0)
+        throw new Error(`no wiring graph found for workspace ${target.file} — run \`plexer build\` in its folders`);
+    return { loaded, missing };
+}
+
+function loadWorkspaceDirReposHelper(root, cfgContextDir, requireBuilt = false) {
+    const wg = loadWorkspaceGraphs(root, cfgContextDir);
+    if (requireBuilt && wg.loaded.length === 0)
+        throw new Error(`no wiring graph found in workspace ${root} — run \`plexer build\` first`);
+    return {
+        loaded: wg.loaded.map(({ child, graph }) => ({ label: child, dir: join(root, child), graph })),
+        missing: wg.missing,
+    };
+}
+
+async function checkCodeWorkspaceHelper(target, cfgContextDir, opts) {
+    const childCtxDir = childContextDirOf(cfgContextDir);
+    const lines = [`workspace check — ${target.repos.length} repo(s)`, ""];
+    let ok = true;
+    const repos = {};
+    const missing = [];
+    for (const repo of target.repos) {
+        const outDir = contextDirFor(repo.dir, childCtxDir);
+        if (!sqliteHasGraph(outDir) && !existsSync(wiringPath(outDir))) {
+            ok = false;
+            missing.push(repo.label);
+            repos[repo.label] = null;
+            lines.push(`${repo.label}/: not built (run plexer build)`);
+            continue;
+        }
+        const g = await checkGraph(repo.dir, { extensions: opts.extensions, strict: opts.strict, contextDir: childCtxDir });
+        repos[repo.label] = g;
+        if (g.ok) {
+            lines.push(`${repo.label}/: OK`);
+            continue;
+        }
+        ok = false;
+        const bits = ["added", "removed", "changed", "stale"].filter((k) => g[k].length).map((k) => `${g[k].length} ${k}`);
+        lines.push(`${repo.label}/: STALE (${bits.join(", ")})`);
+    }
+    return { text: lines.join("\n") + "\n", ok, repos, missing };
+}
+
+function mapCodeWorkspaceHelper(target, cfgContextDir, opts) {
+    const childCtxDir = childContextDirOf(cfgContextDir);
+    const { loaded, missing } = loadCodeWorkspaceReposHelper(target, cfgContextDir, true);
+    const perChild = opts.maxDirs !== undefined && loaded.length > 0
+        ? Math.max(1, Math.floor(opts.maxDirs / loaded.length))
+        : undefined;
+    const repos = [];
+    const sections = loaded.map(({ label, dir: repoDir, graph }) => {
+        const gitHistory = opts.churn && !opts.gitHistory
+            ? analyzeGitHistory(repoDir, contextDirFor(repoDir, childCtxDir), opts.since ? { since: opts.since } : undefined)
+            : opts.gitHistory;
+        const map = buildRepoMap(graph, {
+            ...opts,
+            ...(perChild !== undefined ? { maxDirs: perChild } : {}),
+            ...(gitHistory ? { gitHistory } : {}),
+        });
+        repos.push({ repo: label, ...map });
+        return `## ${label}/\n${formatRepoMap(map).trimEnd()}`;
+    });
+    const cov = missing.length > 0
+        ? `${loaded.length} of ${loaded.length + missing.length} workspace repos have graphs; run plexer build to cover ${missing.join(", ")}`
+        : null;
+    if (opts.json) return { repos, missing, ...(cov ? { note: cov } : {}) };
+    const parts = [`workspace map — ${loaded.length} repo(s)`, "", sections.join("\n\n")];
+    if (cov) parts.push("", cov);
+    return parts.join("\n") + "\n";
+}
+
+function askSingleTarget(target, cfgContextDir, query, opts) {
+    if (target.kind === "single")
+        return ask(target.root, query, { ...opts, contextDir: cfgContextDir });
+    if (target.kind === "workspace")
+        return dedupeAskSeenPointers(federateAsk(target.root, cfgContextDir, query, opts), opts.seenPointers, Boolean(opts.source));
+    const { loaded, missing } = loadCodeWorkspaceReposHelper(target, cfgContextDir, false);
+    return dedupeAskSeenPointers(askAcrossRepos(loaded, missing, query, opts, childContextDirOf(cfgContextDir)), opts.seenPointers, Boolean(opts.source));
+}
+
+function skeletonSingleTarget(target, cfgContextDir, file, opts) {
+    if (target.kind === "single")
+        return skeleton(target.root, file, { ...opts, contextDir: cfgContextDir });
+    if (target.kind === "workspace")
+        return federateSkeleton(target.root, cfgContextDir, file, opts);
+    const { loaded, missing } = loadCodeWorkspaceReposHelper(target, cfgContextDir, false);
+    return skeletonAcrossRepos(loaded, missing, file, opts, childContextDirOf(cfgContextDir));
+}
+
+function grepSingleTarget(target, cfgContextDir, pattern, opts) {
+    if (target.kind === "single") {
+        const { root, graph } = requireSingleGraph(target.root, cfgContextDir);
+        return grepGraph(graph, root, pattern, opts);
+    }
+    if (target.kind === "workspace") {
+        loadWorkspaceDirReposHelper(target.root, cfgContextDir, true);
+        return federateGrep(target.root, cfgContextDir, pattern, opts).result;
+    }
+    const { loaded, missing } = loadCodeWorkspaceReposHelper(target, cfgContextDir, true);
+    return grepAcrossRepos(loaded, missing, pattern, opts);
 }
 
 export class Plexer {
@@ -584,265 +713,86 @@ export class Plexer {
     constructor(config = {}) {
         this.cfg = { contextDir: config.contextDir };
     }
-    #requireGraph(dir) {
-        const root = resolve(dir);
-        const contextDir = contextDirFor(root, this.cfg.contextDir);
-        const graph = loadGraphCached(contextDir);
-        if (!graph)
-            throw new Error(`no graph found at ${contextDir} — run \`plexer build\` first`);
-        return { root, contextDir, graph };
-    }
-    #resolveTarget(dir) {
-        const abs = resolve(dir);
-        let st = null;
-        if (existsSync(abs)) {
-            try {
-                st = statSync(abs);
-            } catch {
-                st = null;
-            }
-        }
-        if (st?.isFile() && abs.toLowerCase().endsWith(".code-workspace")) {
-            const cw = parseCodeWorkspaceFile(abs);
-            if (!cw)
-                throw new Error(`invalid .code-workspace file: ${abs}`);
-            return { kind: "code-workspace", ...cw };
-        }
-        if (readWorkspace(abs, this.cfg.contextDir)) {
-            return { kind: "workspace", root: abs };
-        }
-        const directGraph = loadGraphCached(contextDirFor(abs, this.cfg.contextDir));
-        if (!directGraph && st?.isDirectory()) {
-            const cw = readCodeWorkspace(abs);
-            if (cw)
-                return { kind: "code-workspace", ...cw };
-        }
-        return { kind: "single", root: abs };
-    }
-    #childContextDir() {
-        return this.cfg.contextDir && isAbsolute(this.cfg.contextDir) ? undefined : this.cfg.contextDir;
-    }
-    #loadCodeWorkspaceRepos(target, requireBuilt = false) {
-        const childCtxDir = this.#childContextDir();
-        const loaded = [];
-        const missing = [];
-        for (const repo of target.repos) {
-            const graph = loadGraphCached(contextDirFor(repo.dir, childCtxDir));
-            if (graph)
-                loaded.push({ label: repo.label, dir: repo.dir, graph });
-            else
-                missing.push(repo.label);
-        }
-        if (requireBuilt && loaded.length === 0) {
-            throw new Error(`no wiring graph found for workspace ${target.file} — run \`plexer build\` in its folders`);
-        }
-        return { loaded, missing };
-    }
-    #loadWorkspaceDirRepos(root, requireBuilt = false) {
-        const wg = loadWorkspaceGraphs(root, this.cfg.contextDir);
-        if (requireBuilt && wg.loaded.length === 0) {
-            throw new Error(`no wiring graph found in workspace ${root} — run \`plexer build\` first`);
-        }
-        return {
-            loaded: wg.loaded.map(({ child, graph }) => ({ label: child, dir: join(root, child), graph })),
-            missing: wg.missing,
-        };
-    }
-    async #checkCodeWorkspace(target, opts) {
-        const childCtxDir = this.#childContextDir();
-        const lines = [`workspace check — ${target.repos.length} repo(s)`, ""];
-        let ok = true;
-        const repos = {};
-        const missing = [];
-        for (const repo of target.repos) {
-            const outDir = contextDirFor(repo.dir, childCtxDir);
-            if (!sqliteHasGraph(outDir) && !existsSync(wiringPath(outDir))) {
-                ok = false;
-                missing.push(repo.label);
-                repos[repo.label] = null;
-                lines.push(`${repo.label}/: not built (run plexer build)`);
-                continue;
-            }
-            const g = await checkGraph(repo.dir, { extensions: opts.extensions, strict: opts.strict, contextDir: childCtxDir });
-            repos[repo.label] = g;
-            if (g.ok) {
-                lines.push(`${repo.label}/: OK`);
-            }
-            else {
-                ok = false;
-                const bits = [];
-                if (g.added.length)
-                    bits.push(`${g.added.length} added`);
-                if (g.removed.length)
-                    bits.push(`${g.removed.length} removed`);
-                if (g.changed.length)
-                    bits.push(`${g.changed.length} changed`);
-                if (g.stale.length)
-                    bits.push(`${g.stale.length} stale`);
-                lines.push(`${repo.label}/: STALE (${bits.join(", ")})`);
-            }
-        }
-        return { text: lines.join("\n") + "\n", ok, repos, missing };
-    }
-    #mapCodeWorkspace(target, opts) {
-        const childCtxDir = this.#childContextDir();
-        const { loaded, missing } = this.#loadCodeWorkspaceRepos(target, true);
-        const perChild = opts.maxDirs !== undefined && loaded.length > 0
-            ? Math.max(1, Math.floor(opts.maxDirs / loaded.length))
-            : undefined;
-        const repos = [];
-        const sections = loaded.map(({ label, dir: repoDir, graph }) => {
-            const gitHistory = opts.churn && !opts.gitHistory
-                ? analyzeGitHistory(repoDir, contextDirFor(repoDir, childCtxDir), opts.since ? { since: opts.since } : undefined)
-                : opts.gitHistory;
-            const map = buildRepoMap(graph, {
-                ...opts,
-                ...(perChild !== undefined ? { maxDirs: perChild } : {}),
-                ...(gitHistory ? { gitHistory } : {}),
-            });
-            repos.push({ repo: label, ...map });
-            return `## ${label}/\n${formatRepoMap(map).trimEnd()}`;
-        });
-        const cov = missing.length > 0
-            ? `${loaded.length} of ${loaded.length + missing.length} workspace repos have graphs; run plexer build to cover ${missing.join(", ")}`
-            : null;
-        if (opts.json) {
-            return { repos, missing, ...(cov ? { note: cov } : {}) };
-        }
-        const head = `workspace map — ${loaded.length} repo(s)`;
-        const parts = [head, "", sections.join("\n\n")];
-        if (cov)
-            parts.push("", cov);
-        return parts.join("\n") + "\n";
-    }
     check(dir, opts = {}) {
         return this.checkGraph(dir, opts);
     }
     checkGraph(dir, opts = {}) {
-        const target = this.#resolveTarget(dir);
-        if (target.kind === "single") {
+        const target = resolvePlexerTarget(dir, this.cfg.contextDir);
+        if (target.kind === "single")
             return checkGraph(target.root, { ...opts, contextDir: this.cfg.contextDir });
-        }
-        if (target.kind === "workspace") {
+        if (target.kind === "workspace")
             return federateCheck(target.root, this.cfg.contextDir, opts);
-        }
-        return this.#checkCodeWorkspace(target, opts);
+        return checkCodeWorkspaceHelper(target, this.cfg.contextDir, opts);
     }
     graph(dir, opts = {}) {
         return buildGraph(dir, {
             contextDir: this.cfg.contextDir,
-            extensions: opts.extensions,
-            reuse: opts.reuse,
-            onlyDirs: opts.onlyDirs,
-            cards: opts.cards,
-            graphOnly: opts.graphOnly,
+            extensions: opts.extensions, reuse: opts.reuse, onlyDirs: opts.onlyDirs,
+            cards: opts.cards, graphOnly: opts.graphOnly, semantic: opts.semantic,
+            semanticModel: opts.semanticModel, semanticEndpoint: opts.semanticEndpoint,
             onProgress: opts.onProgress,
         });
     }
-    #askOne(target, query, opts) {
-        if (target.kind === "single") {
-            return ask(target.root, query, { ...opts, contextDir: this.cfg.contextDir });
-        }
-        if (target.kind === "workspace") {
-            const res = federateAsk(target.root, this.cfg.contextDir, query, opts);
-            return dedupeAskSeenPointers(res, opts.seenPointers, Boolean(opts.source));
-        }
-        const { loaded, missing } = this.#loadCodeWorkspaceRepos(target, false);
-        const res = askAcrossRepos(loaded, missing, query, opts, this.#childContextDir());
-        return dedupeAskSeenPointers(res, opts.seenPointers, Boolean(opts.source));
-    }
     ask(dir, query, opts = {}) {
-        const target = this.#resolveTarget(dir);
+        const target = resolvePlexerTarget(dir, this.cfg.contextDir);
         if (Array.isArray(query)) {
             const seenPointers = opts.seenPointers ?? (opts.source ? new Set() : undefined);
             const batchOpts = seenPointers ? { ...opts, seenPointers } : opts;
-            return query.map((q) => this.#askOne(target, String(q), batchOpts));
+            return query.map((q) => askSingleTarget(target, this.cfg.contextDir, String(q), batchOpts));
         }
-        return this.#askOne(target, String(query), opts);
-    }
-    #skeletonOne(target, file, opts) {
-        if (target.kind === "single") {
-            return skeleton(target.root, file, { ...opts, contextDir: this.cfg.contextDir });
-        }
-        if (target.kind === "workspace") {
-            return federateSkeleton(target.root, this.cfg.contextDir, file, opts);
-        }
-        const { loaded, missing } = this.#loadCodeWorkspaceRepos(target, false);
-        return skeletonAcrossRepos(loaded, missing, file, opts, this.#childContextDir());
+        return askSingleTarget(target, this.cfg.contextDir, String(query), opts);
     }
     skeleton(dir, file, opts = {}) {
-        const target = this.#resolveTarget(dir);
-        if (Array.isArray(file)) {
-            return file.map((f) => this.#skeletonOne(target, String(f), opts));
-        }
-        return this.#skeletonOne(target, String(file), opts);
+        const target = resolvePlexerTarget(dir, this.cfg.contextDir);
+        return Array.isArray(file)
+            ? file.map((f) => skeletonSingleTarget(target, this.cfg.contextDir, String(f), opts))
+            : skeletonSingleTarget(target, this.cfg.contextDir, String(file), opts);
     }
     read(dir, spans, opts = {}) {
-        const target = this.#resolveTarget(dir);
-        if (target.kind === "single") {
+        const target = resolvePlexerTarget(dir, this.cfg.contextDir);
+        if (target.kind === "single")
             return readSpans(target.root, spans, { ...opts, contextDir: this.cfg.contextDir });
-        }
-        if (target.kind === "workspace") {
+        if (target.kind === "workspace")
             return federateRead(target.root, this.cfg.contextDir, spans, opts);
-        }
-        const { loaded, missing } = this.#loadCodeWorkspaceRepos(target, false);
-        return readAcrossRepos(loaded, missing, spans, opts, this.#childContextDir());
+        const { loaded, missing } = loadCodeWorkspaceReposHelper(target, this.cfg.contextDir, false);
+        return readAcrossRepos(loaded, missing, spans, opts, childContextDirOf(this.cfg.contextDir));
     }
     blast(dir, opts = {}) {
         return blastRadius(dir, { ...opts, contextDir: this.cfg.contextDir });
     }
-    #grepOne(target, pattern, opts) {
-        if (target.kind === "single") {
-            const { root, graph } = this.#requireGraph(target.root);
-            return grepGraph(graph, root, pattern, opts);
-        }
-        if (target.kind === "workspace") {
-            this.#loadWorkspaceDirRepos(target.root, true);
-            return federateGrep(target.root, this.cfg.contextDir, pattern, opts).result;
-        }
-        const { loaded, missing } = this.#loadCodeWorkspaceRepos(target, true);
-        return grepAcrossRepos(loaded, missing, pattern, opts);
-    }
     grep(dir, pattern, opts = {}) {
-        const target = this.#resolveTarget(dir);
-        if (Array.isArray(pattern)) {
-            return pattern.map((p) => this.#grepOne(target, String(p), opts));
-        }
-        return this.#grepOne(target, String(pattern), opts);
+        const target = resolvePlexerTarget(dir, this.cfg.contextDir);
+        return Array.isArray(pattern)
+            ? pattern.map((p) => grepSingleTarget(target, this.cfg.contextDir, String(p), opts))
+            : grepSingleTarget(target, this.cfg.contextDir, String(pattern), opts);
     }
     callers(dir, symbol, opts = {}) {
         const direction = opts.direction === "out" ? "out" : "in";
         const depth = parseWalkDepth(opts.depth, 1);
         if (Number.isNaN(depth))
             throw new RangeError("depth must be a positive integer or 'all'");
-        const queries = Array.isArray(symbol)
-            ? symbol.map((s) => String(s).trim()).filter(Boolean)
-            : [symbol];
-        if (queries.length === 0)
-            return [];
-        const target = this.#resolveTarget(dir);
-        if (target.kind === "single") {
-            const { graph } = this.#requireGraph(target.root);
-            return callersInGraph(graph, queries, direction, depth, opts.in, opts.includeTests, null);
-        }
+        const queries = Array.isArray(symbol) ? symbol.map((s) => String(s).trim()).filter(Boolean) : [symbol];
+        if (queries.length === 0) return [];
+        const target = resolvePlexerTarget(dir, this.cfg.contextDir);
+        if (target.kind === "single")
+            return callersInGraph(requireSingleGraph(target.root, this.cfg.contextDir).graph, queries, direction, depth, opts.in, opts.includeTests, null);
         const { loaded, missing } = target.kind === "workspace"
-            ? this.#loadWorkspaceDirRepos(target.root, true)
-            : this.#loadCodeWorkspaceRepos(target, true);
+            ? loadWorkspaceDirReposHelper(target.root, this.cfg.contextDir, true)
+            : loadCodeWorkspaceReposHelper(target, this.cfg.contextDir, true);
         return callersAcrossRepos(loaded, missing, queries, direction, depth, opts);
     }
     map(dir, opts = {}) {
-        const target = this.#resolveTarget(dir);
+        const target = resolvePlexerTarget(dir, this.cfg.contextDir);
         if (target.kind === "single") {
-            const { root, contextDir, graph } = this.#requireGraph(target.root);
+            const { root, contextDir, graph } = requireSingleGraph(target.root, this.cfg.contextDir);
             const mapOpts = opts.churn && !opts.gitHistory
                 ? { ...opts, gitHistory: analyzeGitHistory(root, contextDir, { since: opts.since }) }
                 : opts;
             return buildRepoMap(graph, mapOpts);
         }
-        if (target.kind === "workspace") {
+        if (target.kind === "workspace")
             return federateMap(target.root, this.cfg.contextDir, { ...opts, analyzeGitHistory });
-        }
-        return this.#mapCodeWorkspace(target, opts);
+        return mapCodeWorkspaceHelper(target, this.cfg.contextDir, opts);
     }
     health(dir, opts = {}) {
         return health(dir, { ...opts, contextDir: this.cfg.contextDir });

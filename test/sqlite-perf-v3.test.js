@@ -177,7 +177,7 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
             const childScript = `
                 import { buildGraph } from ${JSON.stringify(join(REPO_ROOT, "src/graph/build.js"))};
                 const repo = process.argv[1];
-                const out = await buildGraph(repo, { force: true });
+                const out = await buildGraph(repo, { force: true, exportWiring: true });
                 console.log(JSON.stringify({ nodes: out.nodes, edges: out.edges }));
             `;
             const baseEnv = { ...process.env };

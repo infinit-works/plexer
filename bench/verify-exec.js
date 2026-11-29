@@ -142,6 +142,8 @@ export function verifyDockerTask(task, workDir, opts = {}) {
     const vDir = mkdtempSync(join(tmpdir(), `plexer-docker-verify-${task.id || "task"}-`));
     const t0 = performance.now();
     try {
+        const isNodeImage = /^node(?::|$)/.test(String(image));
+        let runCheckInNodeContainer = false;
         let entryCmd = spec.command || "true";
         if (spec.pythonScript) {
             writeFileSync(join(vDir, "verify.py"), spec.pythonScript, "utf8");
@@ -151,33 +153,59 @@ export function verifyDockerTask(task, workDir, opts = {}) {
             entryCmd = "node /verify/verify.mjs";
         } else if (spec.checkScript) {
             writeFileSync(join(vDir, "check.mjs"), spec.checkScript, "utf8");
-            entryCmd = `${spec.command ? `${spec.command} && ` : ""}node /verify/check.mjs`;
+            if (isNodeImage) {
+                entryCmd = `${spec.command ? `${spec.command} && ` : ""}node /verify/check.mjs`;
+            } else {
+                entryCmd = spec.command || "true";
+                runCheckInNodeContainer = true;
+            }
         }
 
-        const res = spawnSync(
-            "docker",
-            [
-                "run",
-                "--rm",
-                "--network=none",
-                "-v",
-                `${workDir}:/work:ro`,
-                "-v",
-                `${vDir}:/verify:ro`,
-                "-w",
-                "/work",
-                image,
-                "sh",
-                "-ec",
-                entryCmd,
-            ],
-            {
-                encoding: "utf8",
-                timeout: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-                maxBuffer: 8 * 1024 * 1024,
+        const extraDockerArgs = [];
+        if (spec.language === "go" || String(image).startsWith("golang:")) {
+            const modCandidates = [
+                process.env.GOMODCACHE,
+                "/tmp/plexer-swebench-base/.gomodcache",
+                join(process.env.HOME || "", "go", "pkg", "mod"),
+            ].filter(Boolean);
+            const goModDir = modCandidates.find((d) => existsSync(d));
+            if (goModDir) {
+                extraDockerArgs.push("-v", `${goModDir}:/go/pkg/mod:ro`, "-e", "GOPROXY=off", "-e", "GOCACHE=/tmp/gocache");
             }
-        );
-        const combined = `${res.stdout || ""}\n${res.stderr || ""}`;
+        }
+
+        const runDocker = (img, cmd, extra = []) =>
+            spawnSync(
+                "docker",
+                [
+                    "run",
+                    "--rm",
+                    "--network=none",
+                    "-v",
+                    `${workDir}:/work:ro`,
+                    "-v",
+                    `${vDir}:/verify:ro`,
+                    ...extra,
+                    "-w",
+                    "/work",
+                    img,
+                    "sh",
+                    "-ec",
+                    cmd,
+                ],
+                {
+                    encoding: "utf8",
+                    timeout: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+                    maxBuffer: 8 * 1024 * 1024,
+                }
+            );
+
+        let res = runDocker(image, entryCmd, extraDockerArgs);
+        let combined = `${res.stdout || ""}\n${res.stderr || ""}`;
+        if (res.status === 0 && runCheckInNodeContainer) {
+            res = runDocker("node:24-slim", "node /verify/check.mjs");
+            combined = `${combined}\n${res.stdout || ""}\n${res.stderr || ""}`.trim();
+        }
         const passed = res.status === 0;
         return {
             verificationMode: `docker:${image}`,

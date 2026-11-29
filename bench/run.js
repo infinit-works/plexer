@@ -28,6 +28,7 @@ import {
     skeleton,
 } from "../src/index.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
+import { sqliteHasGraph, sqliteStorePath } from "../src/storage/sqlite-store.js";
 
 const BENCH_REPOS_DIR = process.env.PLEXER_BENCH_REPOS_DIR || join(homedir(), "Projects", "roblox", "libraries");
 const FIXTURES_DIR = resolve(import.meta.dirname, "fixtures");
@@ -532,7 +533,9 @@ async function benchRepo(r) {
         tMap += performance.now() - t0;
     }
 
-    const wiringBytes = statSync(join(outDir, ".graph", "wiring.json")).size;
+    const wFile = join(outDir, ".graph", "wiring.json");
+    const dbFile = sqliteStorePath(outDir);
+    const wiringBytes = existsSync(wFile) ? statSync(wFile).size : (existsSync(dbFile) ? statSync(dbFile).size : 0);
 
     return {
         name: r.name,
@@ -571,7 +574,7 @@ function evaluateRetrieval() {
         if (!repo || !existsSync(repo.dir))
             continue;
         const outDir = repoContextDir(repo);
-        if (!existsSync(join(outDir, ".graph", "wiring.json")))
+        if (!sqliteHasGraph(outDir) && !existsSync(join(outDir, ".graph", "wiring.json")))
             continue;
         total++;
         const res = ask(repo.dir, q.query, { contextDir: outDir, limit: 5 });

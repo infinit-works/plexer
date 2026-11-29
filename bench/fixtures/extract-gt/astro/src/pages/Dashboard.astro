@@ -1,0 +1,15 @@
+---
+import MetricTile from "../components/MetricTile.astro";
+import { createFormatter } from "../lib/format";
+export function loadPage(unknownDep: any) {
+    // DecoyTile.formatTitle("ignored")
+    unknownDep.formatTitle("trap");
+    return createFormatter().formatTitle("dash");
+}
+---
+<MetricTile />
+<main>{loadPage(null)}</main>
+<script>
+  function initClient() { return true; }
+  initClient();
+</script>

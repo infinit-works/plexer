@@ -87,24 +87,7 @@ function isWholeFileSeen(agyState, label, relPath, totalLines = 0) {
     );
 }
 
-function extractPlanReferences(planText, workspaceDirs) {
-    const fileCandidates = new Set();
-    const symbolCandidates = new Set();
-    const rangeCandidates = [];
-    const seenRanges = new Set();
-    const addRange = (fileRel, rawStart, rawEnd) => {
-        const start = Number.parseInt(rawStart, 10);
-        const end = rawEnd ? Number.parseInt(rawEnd, 10) : start;
-        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start) return;
-        const normFile = normalizeRelFile(fileRel);
-        if (!normFile) return;
-        const rk = `${normFile}:${start}-${end}`;
-        if (seenRanges.has(rk)) return;
-        seenRanges.add(rk);
-        rangeCandidates.push({ file: normFile, start, end });
-    };
-
-    // `[label](file:///abs/path#Lx-Ly)` or `file:///abs/path`
+function extractFileUrlReferences(planText, workspaceDirs, fileCandidates, addRange) {
     for (const m of planText.matchAll(/file:\/\/([^\s)#`"'<>]+)(?:#([^\s)`"'<>]+))?/g)) {
         let p = m[1];
         try { p = decodeURIComponent(p); } catch { /* ignore */ }
@@ -123,12 +106,9 @@ function extractPlanReferences(planText, workspaceDirs) {
             if (rm) addRange(matchedRel || normP, rm[1], rm[2]);
         }
     }
+}
 
-    // Backticked `path:sym`, `path`, or `sym` (skipping analogy/comparison prose for symbols)
-    const symbolProse = planText.replace(
-        /\b(?:matching|mirroring|like|similar to|unlike|versus|vs\.?|already exists(?:\s+in)?)\s+(?:`[^`\n]{2,120}`(?:\s*(?:,|and|or|\/)\s*`[^`\n]{2,120}`)*)/gi,
-        ' ',
-    );
+function extractBacktickFileReferences(planText, fileCandidates, addRange) {
     for (const m of planText.matchAll(/`([^`\n]{2,120})`/g)) {
         const raw = m[1].trim();
         const colon = raw.indexOf(':');
@@ -144,36 +124,56 @@ function extractPlanReferences(planText, workspaceDirs) {
             fileCandidates.add(normalizeRelFile(raw.replace(/^\.\//, '')));
         }
     }
-    for (const m of symbolProse.matchAll(/`([^`\n]{2,120})`/g)) {
-        const raw = m[1].trim();
-        const colon = raw.indexOf(':');
-        if (colon > 0 && /[./]/.test(raw.slice(0, colon))) {
-            const rest = raw.slice(colon + 1).trim();
-            if (rest && !/^L?\d+(?:-L?\d+)?$/.test(rest) && !TOOL_SYMBOL_NAMES.has(rest.toLowerCase()))
-                symbolCandidates.add(rest);
-            continue;
-        }
-        if (!(/\.[A-Za-z0-9]{1,8}$/.test(raw) && !raw.includes(' ')) && /^[A-Za-z_][A-Za-z0-9_.]{2,80}$/.test(raw)) {
-            const dot = raw.indexOf('.');
-            if (dot > 0) {
-                const owner = raw.slice(0, dot).toLowerCase();
-                const member = raw.slice(dot + 1).toLowerCase();
-                if (!TOOL_SYMBOL_NAMES.has(member) && !HANDOFF_STOP_SYMBOLS.has(owner) && !GENERIC_MEMBER_NAMES.has(owner))
-                    symbolCandidates.add(raw);
-            }
-            else {
-                const lower = raw.toLowerCase();
-                if (!HANDOFF_STOP_SYMBOLS.has(lower) && !GENERIC_MEMBER_NAMES.has(lower))
-                    symbolCandidates.add(raw);
-            }
-        }
-    }
+}
 
-    // Bare relative file paths with extensions in prose
+function classifyBacktickSymbolCandidate(raw) {
+    const colon = raw.indexOf(':');
+    if (colon > 0 && /[./]/.test(raw.slice(0, colon))) {
+        const rest = raw.slice(colon + 1).trim();
+        return rest && !/^L?\d+(?:-L?\d+)?$/.test(rest) && !TOOL_SYMBOL_NAMES.has(rest.toLowerCase()) ? rest : null;
+    }
+    if ((/\.[A-Za-z0-9]{1,8}$/.test(raw) && !raw.includes(' ')) || !/^[A-Za-z_][A-Za-z0-9_.]{2,80}$/.test(raw))
+        return null;
+    const dot = raw.indexOf('.');
+    if (dot > 0) {
+        const owner = raw.slice(0, dot).toLowerCase();
+        const member = raw.slice(dot + 1).toLowerCase();
+        return !TOOL_SYMBOL_NAMES.has(member) && !HANDOFF_STOP_SYMBOLS.has(owner) && !GENERIC_MEMBER_NAMES.has(owner) ? raw : null;
+    }
+    const lower = raw.toLowerCase();
+    return !HANDOFF_STOP_SYMBOLS.has(lower) && !GENERIC_MEMBER_NAMES.has(lower) ? raw : null;
+}
+
+function extractPlanReferences(planText, workspaceDirs) {
+    const fileCandidates = new Set();
+    const symbolCandidates = new Set();
+    const rangeCandidates = [];
+    const seenRanges = new Set();
+    const addRange = (fileRel, rawStart, rawEnd) => {
+        const start = Number.parseInt(rawStart, 10);
+        const end = rawEnd ? Number.parseInt(rawEnd, 10) : start;
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end < start) return;
+        const normFile = normalizeRelFile(fileRel);
+        if (!normFile) return;
+        const rk = `${normFile}:${start}-${end}`;
+        if (seenRanges.has(rk)) return;
+        seenRanges.add(rk);
+        rangeCandidates.push({ file: normFile, start, end });
+    };
+
+    extractFileUrlReferences(planText, workspaceDirs, fileCandidates, addRange);
+    extractBacktickFileReferences(planText, fileCandidates, addRange);
+    const symbolProse = planText.replace(
+        /\b(?:matching|mirroring|like|similar to|unlike|versus|vs\.?|already exists(?:\s+in)?)\s+(?:`[^`\n]{2,120}`(?:\s*(?:,|and|or|\/)\s*`[^`\n]{2,120}`)*)/gi,
+        ' ',
+    );
+    for (const m of symbolProse.matchAll(/`([^`\n]{2,120})`/g)) {
+        const sym = classifyBacktickSymbolCandidate(m[1].trim());
+        if (sym) symbolCandidates.add(sym);
+    }
     for (const m of planText.matchAll(/(?:^|[\s([{"'])((?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|luau|lua|java|rb|c|cpp|h|hpp))\b/g)) {
         fileCandidates.add(normalizeRelFile(m[1]));
     }
-
     return { fileCandidates: [...fileCandidates], symbolCandidates: [...symbolCandidates], rangeCandidates };
 }
 
@@ -219,6 +219,27 @@ function fitToBytes(text, maxBytes) {
     return out;
 }
 
+function addMatchedSymbolNode(n, seenNodeKeys, matchedSymbols) {
+    const nodeKey = n.id ?? `${n.path}:${n.span || n.name}`;
+    if (seenNodeKeys.has(nodeKey))
+        return false;
+    seenNodeKeys.add(nodeKey);
+    matchedSymbols.push(n);
+    return true;
+}
+
+function matchSymbolsWithinFiles(nodes, symbolCandidates, matchedFiles, seenNodeKeys, matchedSymbols) {
+    for (const symName of symbolCandidates) {
+        const shortName = symName.split('.').pop();
+        for (const n of nodes) {
+            if (n.kind === 'file' || !n.name || !matchedFiles.has(n.path))
+                continue;
+            if (n.name === symName || n.name === shortName)
+                addMatchedSymbolNode(n, seenNodeKeys, matchedSymbols);
+        }
+    }
+}
+
 function matchPlanRepoTargets(graph, fileCandidates, symbolCandidates) {
     const matchedFiles = new Set();
     for (const cand of fileCandidates) {
@@ -226,41 +247,17 @@ function matchPlanRepoTargets(graph, fileCandidates, symbolCandidates) {
         if (rel)
             matchedFiles.add(rel);
     }
-
     const matchedSymbols = [];
     const seenNodeKeys = new Set();
     if (matchedFiles.size > 0) {
-        for (const symName of symbolCandidates) {
-            const shortName = symName.split('.').pop();
-            for (const n of graph.nodes) {
-                if (n.kind === 'file' || !n.name)
-                    continue;
-                if (n.name !== symName && n.name !== shortName)
-                    continue;
-                if (matchedFiles.has(n.path)) {
-                    const nodeKey = n.id ?? `${n.path}:${n.span || n.name}`;
-                    if (seenNodeKeys.has(nodeKey))
-                        continue;
-                    seenNodeKeys.add(nodeKey);
-                    matchedSymbols.push(n);
-                }
-            }
-        }
+        matchSymbolsWithinFiles(graph.nodes, symbolCandidates, matchedFiles, seenNodeKeys, matchedSymbols);
+        return { matchedFiles, matchedSymbols };
     }
-    else {
-        for (const symName of symbolCandidates) {
-            const shortName = symName.split('.').pop();
-            const cands = graph.nodes.filter((n) => n.kind !== 'file' && n.name && (n.name === symName || n.name === shortName));
-            if (cands.length === 1) {
-                const n = cands[0];
-                const nodeKey = n.id ?? `${n.path}:${n.span || n.name}`;
-                if (!seenNodeKeys.has(nodeKey)) {
-                    seenNodeKeys.add(nodeKey);
-                    matchedSymbols.push(n);
-                    if (n.path)
-                        matchedFiles.add(n.path);
-                }
-            }
+    for (const symName of symbolCandidates) {
+        const shortName = symName.split('.').pop();
+        const cands = graph.nodes.filter((n) => n.kind !== 'file' && n.name && (n.name === symName || n.name === shortName));
+        if (cands.length === 1 && addMatchedSymbolNode(cands[0], seenNodeKeys, matchedSymbols) && cands[0].path) {
+            matchedFiles.add(cands[0].path);
         }
     }
     return { matchedFiles, matchedSymbols };
@@ -289,6 +286,50 @@ function selectPlanMatchedWindow(lines, start, end, matchTokens = [], maxWindowL
     return { winStart, winEnd };
 }
 
+function hasOverlappingEmittedSpan(state, fileKey, start, end) {
+    const list = state.emittedRangesByFile?.get(fileKey);
+    if (!list?.length) return false;
+    const total = Math.max(1, end - start + 1);
+    let covered = 0;
+    for (const [s, e] of list) {
+        if (e < start || s > end) continue;
+        covered += Math.min(end, e) - Math.max(start, s) + 1;
+    }
+    return covered / total >= 0.75;
+}
+
+function recordEmittedRange(state, fileKey, start, end) {
+    if (!state.emittedRangesByFile) state.emittedRangesByFile = new Map();
+    const list = state.emittedRangesByFile.get(fileKey) ?? [];
+    list.push([start, end]);
+    state.emittedRangesByFile.set(fileKey, list);
+}
+
+function tryPushMatchedSymbolSnippet(sym, start, end, ptrPrefix, fileKey, readLines, state, inlineMaxLines) {
+    const spanLen = end - start + 1;
+    if (spanLen > inlineMaxLines && spanLen <= 90)
+        return false;
+    const lines = readLines(sym.path) || [];
+    const win = spanLen <= inlineMaxLines
+        ? { winStart: start, winEnd: Math.min(lines.length, end) }
+        : selectPlanMatchedWindow(lines, start, end, state.matchTokens, 55);
+    if (!win || win.winEnd < win.winStart)
+        return false;
+    const snippet = [];
+    for (let ln = win.winStart; ln <= win.winEnd; ln++)
+        snippet.push(fmtLine(ln, lines[ln - 1]));
+    if (snippet.length === 0)
+        return false;
+    if (win.winEnd < end)
+        snippet.push(`… (+${end - win.winEnd} more lines; open ${ptrPrefix}${sym.path}:L${win.winEnd + 1}-L${end})`);
+    state.targetBlocks.push(
+        ` • ${sym.name} (${ptrPrefix}${sym.path}:L${win.winStart}-L${win.winEnd})\n\`\`\`\n${snippet.join('\n')}\n\`\`\``,
+    );
+    state.spansToRecord.push({ key: fileKey, start: win.winStart, end: win.winEnd });
+    recordEmittedRange(state, fileKey, win.winStart, win.winEnd);
+    return true;
+}
+
 function appendMatchedSymbolBlock(sym, label, multiRoot, agyState, readLines, state, inlineMaxLines = INLINE_SPAN_MAX_LINES) {
     const sp = parseNodeSpan(sym);
     const start = sp?.start ?? 1;
@@ -296,32 +337,16 @@ function appendMatchedSymbolBlock(sym, label, multiRoot, agyState, readLines, st
     if (isFileOrSpanSeen(agyState, label, sym.path, start, end))
         return false;
     const ptrPrefix = multiRoot ? `${label}/` : '';
-    const blockKey = `${ptrPrefix}${sym.path}:${start}-${end}`;
-    if (state.seenBlockKeys?.has(blockKey))
+    const fileKey = `${ptrPrefix}${sym.path}`;
+    const blockKey = `${fileKey}:${start}-${end}`;
+    if (state.seenBlockKeys?.has(blockKey) || hasOverlappingEmittedSpan(state, fileKey, start, end))
         return false;
     state.seenBlockKeys?.add(blockKey);
-    const spanLen = end - start + 1;
-    if (sp && (spanLen <= inlineMaxLines || spanLen > 90)) {
-        const lines = readLines(sym.path) || [];
-        const win = spanLen <= inlineMaxLines
-            ? { winStart: start, winEnd: Math.min(lines.length, end) }
-            : selectPlanMatchedWindow(lines, start, end, state.matchTokens, 55);
-        if (win && win.winEnd >= win.winStart) {
-            const snippet = [];
-            for (let ln = win.winStart; ln <= win.winEnd; ln++)
-                snippet.push(fmtLine(ln, lines[ln - 1]));
-            if (snippet.length > 0) {
-                if (win.winEnd < end) snippet.push(`… (+${end - win.winEnd} more lines; open ${ptrPrefix}${sym.path}:L${win.winEnd + 1}-L${end})`);
-                state.targetBlocks.push(
-                    ` • ${sym.name} (${ptrPrefix}${sym.path}:L${win.winStart}-L${win.winEnd})\n\`\`\`\n${snippet.join('\n')}\n\`\`\``,
-                );
-                state.spansToRecord.push({ key: `${ptrPrefix}${sym.path}`, start: win.winStart, end: win.winEnd });
-                return true;
-            }
-        }
-    }
+    if (sp && tryPushMatchedSymbolSnippet(sym, start, end, ptrPrefix, fileKey, readLines, state, inlineMaxLines))
+        return true;
     const sig = sym.signature ? ` — ${sym.signature}` : '';
     state.targetBlocks.push(` • ${sym.name} (${ptrPrefix}${sym.path}:${sym.span || `L${start}`})${sig}`);
+    recordEmittedRange(state, fileKey, start, end);
     return true;
 }
 
@@ -336,8 +361,9 @@ function appendMatchedRangeBlock(rel, reqStart, reqEnd, label, multiRoot, agySta
     if ((end - start + 1) > inlineMaxLines)
         return false;
     const ptrPrefix = multiRoot ? `${label}/` : '';
-    const blockKey = `${ptrPrefix}${rel}:${start}-${end}`;
-    if (state.seenBlockKeys?.has(blockKey))
+    const fileKey = `${ptrPrefix}${rel}`;
+    const blockKey = `${fileKey}:${start}-${end}`;
+    if (state.seenBlockKeys?.has(blockKey) || hasOverlappingEmittedSpan(state, fileKey, start, end))
         return false;
     state.seenBlockKeys?.add(blockKey);
     const snippet = [];
@@ -346,7 +372,8 @@ function appendMatchedRangeBlock(rel, reqStart, reqEnd, label, multiRoot, agySta
     if (snippet.length === 0)
         return false;
     state.targetBlocks.push(` • ${ptrPrefix}${rel}:L${start}-L${end}\n\`\`\`\n${snippet.join('\n')}\n\`\`\``);
-    state.spansToRecord.push({ key: `${ptrPrefix}${rel}`, start, end });
+    state.spansToRecord.push({ key: fileKey, start, end });
+    recordEmittedRange(state, fileKey, start, end);
     return true;
 }
 
@@ -377,7 +404,7 @@ function fileLineCountForPath(graph, readLines, relPath) {
     return Array.isArray(lines) ? lines.length : 0;
 }
 
-function collectCallersAndTestsForFile(rel, dir, label, multiRoot, graph, byId, testLinks, agyState, state, readLines) {
+function collectCallerItemsForFile(rel, dir, label, ptrPrefix, graph, byId, agyState, state, readLines) {
     const absFile = resolve(dir, rel);
     for (const e of incomingEdges(graph, absFile, dir)) {
         if (state.callerItems.length >= 4)
@@ -389,16 +416,34 @@ function collectCallersAndTestsForFile(rel, dir, label, multiRoot, graph, byId, 
         if (state.seenCallers.has(key) || isWholeFileSeen(agyState, label, src.path, fileLineCountForPath(graph, readLines, src.path)))
             continue;
         state.seenCallers.add(key);
-        state.callerItems.push(`${src.name} (${multiRoot ? `${label}/` : ''}${basename(src.path)})`);
+        const sites = Array.isArray(e.sites)
+            ? e.sites.filter((ln) => typeof ln === 'number' && Number.isFinite(ln) && ln >= 1)
+            : [];
+        const loc = sites.length > 0
+            ? `${ptrPrefix}${src.path}:L${sites.slice(0, 2).join(',L')}`
+            : `${ptrPrefix}${basename(src.path)}`;
+        state.callerItems.push(`${src.name} (${loc})`);
+    }
+}
+
+function collectCallersAndTestsForFile(rel, dir, label, multiRoot, graph, byId, testLinks, agyState, state, readLines, fileSymbols = []) {
+    const ptrPrefix = multiRoot ? `${label}/` : '';
+    collectCallerItemsForFile(rel, dir, label, ptrPrefix, graph, byId, agyState, state, readLines);
+    const pushTest = (tf) => {
+        if (!tf || state.testItems.length >= 3 || state.seenTests.has(tf)) return;
+        if (isWholeFileSeen(agyState, label, tf, fileLineCountForPath(graph, readLines, tf))) return;
+        state.seenTests.add(tf);
+        state.testItems.push(`${ptrPrefix}${tf}`);
+    };
+    if (typeof testLinks.testsForSymbol === 'function') {
+        for (const sym of fileSymbols) {
+            if (state.testItems.length >= 3) break;
+            for (const t of testLinks.testsForSymbol(sym.id, sym.path, true)) pushTest(t.testFile);
+        }
     }
     for (const t of testLinks.testsForFile(rel)) {
-        if (state.testItems.length >= 3)
-            break;
-        const tf = t.testFile;
-        if (!tf || state.seenTests.has(tf) || isWholeFileSeen(agyState, label, tf, fileLineCountForPath(graph, readLines, tf)))
-            continue;
-        state.seenTests.add(tf);
-        state.testItems.push(`${multiRoot ? `${label}/` : ''}${tf}`);
+        if (state.testItems.length >= 3) break;
+        pushTest(t.testFile);
     }
 }
 
@@ -444,6 +489,49 @@ function extractSurvivingHandoffSpans(fitText) {
     return spans;
 }
 
+function sortAndPreferImplTargets(matchedFiles, matchedSymbols) {
+    const isDecl = (p) => /\.d\.[cm]?ts$/i.test(String(p ?? ''));
+    const rawFiles = [...matchedFiles].sort();
+    const implFiles = rawFiles.filter((f) => !isDecl(f));
+    const sortedMatchedFiles = implFiles.length > 0 ? implFiles : rawFiles;
+    const rawSyms = [...matchedSymbols].sort((a, b) =>
+        (a.path ?? '').localeCompare(b.path ?? '')
+        || (parseNodeSpan(a)?.start ?? 0) - (parseNodeSpan(b)?.start ?? 0)
+        || String(a.name ?? '').localeCompare(String(b.name ?? '')));
+    const implSyms = rawSyms.filter((s) => !isDecl(s.path));
+    return { sortedMatchedFiles, sortedMatchedSymbols: implSyms.length > 0 ? implSyms : rawSyms };
+}
+
+function appendRepoTargetBlocks(
+    sortedMatchedFiles, sortedMatchedSymbols, matchedRanges,
+    label, multiRoot, graph, readLines, agyState, opts, state, maxTargetBlocks, inlineMaxLines,
+) {
+    const handledFiles = new Set();
+    for (const mr of matchedRanges) {
+        if (state.targetBlocks.length >= maxTargetBlocks) break;
+        if (appendMatchedRangeBlock(mr.rel, mr.start, mr.end, label, multiRoot, agyState, readLines, state, inlineMaxLines)
+            || hasAnySeenSpanInFile(agyState, label, mr.rel)) {
+            handledFiles.add(mr.rel);
+        }
+    }
+    for (const sym of sortedMatchedSymbols) {
+        if (state.targetBlocks.length >= maxTargetBlocks) break;
+        if (appendMatchedSymbolBlock(sym, label, multiRoot, agyState, readLines, state, inlineMaxLines)
+            || hasAnySeenSpanInFile(agyState, label, sym.path)) {
+            handledFiles.add(sym.path);
+        }
+    }
+    for (const rel of sortedMatchedFiles) {
+        if (state.targetBlocks.length >= maxTargetBlocks) break;
+        if (handledFiles.has(rel)) continue;
+        const totalFileLines = fileLineCountForPath(graph, readLines, rel);
+        if ((opts.geminiProfile || totalFileLines > inlineMaxLines) && hasAnySeenSpanInFile(agyState, label, rel))
+            continue;
+        if (!isWholeFileSeen(agyState, label, rel, totalFileLines))
+            appendMatchedFileBlock(rel, label, multiRoot, graph, readLines, state, inlineMaxLines);
+    }
+}
+
 function collectRepoHandoffItems(dir, label, multiRoot, fileCandidates, symbolCandidates, rangeCandidates, agyState, opts, state) {
     const ctxDir = contextDirFor(dir);
     if (!existsSync(ctxDir))
@@ -474,41 +562,15 @@ function collectRepoHandoffItems(dir, label, multiRoot, fileCandidates, symbolCa
     const isExpandedGemini = Boolean(opts.geminiProfile && (opts.xhighProfile || opts.highProfile));
     const maxTargetBlocks = opts.maxTargetBlocks ?? (isExpandedGemini ? XHIGH_MAX_TARGET_BLOCKS : 4);
     const inlineMaxLines = opts.inlineMaxLines ?? (isExpandedGemini ? XHIGH_GEMINI_INLINE_SPAN_MAX_LINES : (opts.geminiProfile ? GEMINI_INLINE_SPAN_MAX_LINES : INLINE_SPAN_MAX_LINES));
-    const sortedMatchedFiles = [...matchedFiles].sort();
-    const sortedMatchedSymbols = [...matchedSymbols].sort((a, b) =>
-        (a.path ?? '').localeCompare(b.path ?? '')
-        || (parseNodeSpan(a)?.start ?? 0) - (parseNodeSpan(b)?.start ?? 0)
-        || String(a.name ?? '').localeCompare(String(b.name ?? '')));
-    const handledFiles = new Set();
-    for (const mr of matchedRanges) {
-        if (state.targetBlocks.length >= maxTargetBlocks)
-            break;
-        if (appendMatchedRangeBlock(mr.rel, mr.start, mr.end, label, multiRoot, agyState, readLines, state, inlineMaxLines)
-            || hasAnySeenSpanInFile(agyState, label, mr.rel)) {
-            handledFiles.add(mr.rel);
-        }
-    }
-    for (const sym of sortedMatchedSymbols) {
-        if (state.targetBlocks.length >= maxTargetBlocks)
-            break;
-        if (appendMatchedSymbolBlock(sym, label, multiRoot, agyState, readLines, state, inlineMaxLines)
-            || hasAnySeenSpanInFile(agyState, label, sym.path)) {
-            handledFiles.add(sym.path);
-        }
-    }
+    const { sortedMatchedFiles, sortedMatchedSymbols } = sortAndPreferImplTargets(matchedFiles, matchedSymbols);
+    appendRepoTargetBlocks(
+        sortedMatchedFiles, sortedMatchedSymbols, matchedRanges,
+        label, multiRoot, graph, readLines, agyState, opts, state, maxTargetBlocks, inlineMaxLines,
+    );
     for (const rel of sortedMatchedFiles) {
-        if (state.targetBlocks.length >= maxTargetBlocks)
-            break;
-        if (handledFiles.has(rel))
-            continue;
-        const totalFileLines = fileLineCountForPath(graph, readLines, rel);
-        if ((opts.geminiProfile || totalFileLines > inlineMaxLines) && hasAnySeenSpanInFile(agyState, label, rel))
-            continue;
-        if (!isWholeFileSeen(agyState, label, rel, totalFileLines))
-            appendMatchedFileBlock(rel, label, multiRoot, graph, readLines, state, inlineMaxLines);
+        const symsForFile = sortedMatchedSymbols.filter((s) => s.path === rel);
+        collectCallersAndTestsForFile(rel, dir, label, multiRoot, graph, byId, testLinks, agyState, state, readLines, symsForFile);
     }
-    for (const rel of sortedMatchedFiles)
-        collectCallersAndTestsForFile(rel, dir, label, multiRoot, graph, byId, testLinks, agyState, state, readLines);
 }
 
 /**
@@ -569,6 +631,7 @@ export function buildPlanExecutionHandoff(workspaceDirs, planText, agyState, opt
         seenCallers: new Set(),
         seenTests: new Set(),
         seenBlockKeys: new Set(),
+        emittedRangesByFile: new Map(),
         matchedFiles: new Set(),
         matchTokens,
     };
@@ -585,14 +648,14 @@ export function buildPlanExecutionHandoff(workspaceDirs, planText, agyState, opt
             return null;
         const targetSummary = targetFiles.length > 0 ? targetFiles.slice(0, 4).join(', ') : 'planned files';
         return {
-            text: `[plexer] execution handoff: planned targets (${targetSummary}) are already in context — apply planned edits directly in 1 parallel turn without re-reading; run one narrow verification check and finish.`,
+            text: `[plexer] execution handoff: planned targets (${targetSummary}) are already in context — batch planned edits directly in 1 parallel turn without re-reading or returning to plan review; run 1 narrow check and finish.`,
             spans: [],
             targetFiles,
         };
     }
 
     const header = opts.includeExecuteDirective
-        ? '[plexer] execution handoff (unseen plan targets below; already-read files are in context — edit directly in 1 parallel turn without re-reading):'
+        ? '[plexer] execution handoff (unseen plan spans below; already-read files are in context — batch planned edits in 1 parallel turn without re-reading or returning to plan review):'
         : '[plexer] execution handoff (unseen plan targets & callers):';
     const sections = [header];
     if (state.targetBlocks.length > 0)

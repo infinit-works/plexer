@@ -51,6 +51,8 @@ async function loadRuntimeMods() {
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 const SESSION_CACHE_MAX_ENTRIES = 64;
 const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
+const ROOT_CACHE_MAX_ENTRIES = 64;
+const ROOT_CACHE_TTL_MS = 5000;
 const CODE_STAMP_THROTTLE_MS = 3000;
 const DRIFT_COALESCE_TTL_MS = 300;
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
@@ -242,10 +244,45 @@ function probeDriftCached(state, repoRoot, outDir) {
 function invalidateDriftCache(state, repoRoot) {
     if (!repoRoot)
         return;
-    const prefix = `${resolve(repoRoot)}::`;
+    const abs = resolve(repoRoot);
+    const prefix = `${abs}::`;
     for (const k of state.driftCache.keys()) {
         if (k.startsWith(prefix))
             state.driftCache.delete(k);
+    }
+    state.repoRootCache?.clear();
+}
+
+function resolveCachedRepoRoot(state, rt, baseCwd) {
+    if (!baseCwd)
+        return null;
+    const now = Date.now();
+    const hit = state.repoRootCache.get(baseCwd);
+    if (hit && now - hit.ts < ROOT_CACHE_TTL_MS) {
+        state.repoRootCache.delete(baseCwd);
+        state.repoRootCache.set(baseCwd, hit);
+        return hit.root;
+    }
+    const root = rt.nearestPlexerRoot(baseCwd)?.root ?? baseCwd;
+    if (!state.repoRootCache.has(baseCwd) && state.repoRootCache.size >= ROOT_CACHE_MAX_ENTRIES) {
+        const oldest = state.repoRootCache.keys().next().value;
+        if (oldest !== undefined)
+            state.repoRootCache.delete(oldest);
+    }
+    state.repoRootCache.delete(baseCwd);
+    state.repoRootCache.set(baseCwd, { root, ts: now });
+    return root;
+}
+
+function pruneIdleDaemonCaches(state) {
+    const now = Date.now();
+    for (const [k, v] of state.driftCache) {
+        if (now - v.ts > DRIFT_COALESCE_TTL_MS * 10)
+            state.driftCache.delete(k);
+    }
+    for (const [k, v] of state.repoRootCache) {
+        if (now - v.ts > ROOT_CACHE_TTL_MS)
+            state.repoRootCache.delete(k);
     }
 }
 
@@ -305,6 +342,15 @@ async function closeDaemonServer(state) {
         for (const c of state.activeConns) {
             try { if (!c.destroyed) c.end(); } catch { /* ignore */ }
         }
+        if (state.activeConns.size > 0) {
+            const killTimer = setTimeout(() => {
+                for (const c of state.activeConns) {
+                    try { if (!c.destroyed) c.destroy(); } catch { /* ignore */ }
+                }
+            }, 250);
+            if (typeof killTimer.unref === 'function')
+                killTimer.unref();
+        }
         await closed;
     })();
     return state.closePromise;
@@ -316,6 +362,7 @@ function resetDaemonIdleTimer(state) {
     if (state.idleTimer)
         clearTimeout(state.idleTimer);
     state.idleTimer = setTimeout(() => {
+        pruneIdleDaemonCaches(state);
         if (state.inFlight === 0)
             void closeDaemonServer(state);
     }, state.idleTimeoutMs);
@@ -408,67 +455,54 @@ function mergeSeenSpansFromSnapshot(rt, state, sid, postState) {
     }
 }
 
+async function awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli) {
+    const pending = targetRoot ? state.repoRefreshChains.get(resolve(targetRoot)) : null;
+    if (!pending) return;
+    const targetCtxDir = contextDirFor(targetRoot);
+    const hasGraph = Boolean(targetRoot && (rt.sqliteHasGraph(targetCtxDir) || existsSync(rt.wiringPath(targetCtxDir))));
+    if (!hasGraph) await pending.catch(() => {});
+    else if (!isReadOnlyCli) await Promise.race([pending.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+}
+
+async function runReadOnlyCliMessage(state, rt, msg, argv, sid, sub) {
+    const snap = sid ? snapshotSessionForCli(state.sessionCache.get(sid)) : null;
+    const reqSessionCache = sid ? new Map(snap ? [[sid, snap]] : []) : null;
+    const res = await runCliInProcess(
+        argv, msg.cwd, state.runCliCached, msg.sessionId || null, reqSessionCache,
+        (repoRoot, outDir) => probeDriftCached(state, repoRoot, outDir),
+    );
+    if (sid && SPAN_WRITING_CLI_SUBS.has(sub)) {
+        await runSerializedForSession(state, sid, () => {
+            try {
+                mergeSeenSpansFromSnapshot(rt, state, sid, reqSessionCache?.get(sid) ?? rt.readAgySession(sid));
+            } catch { /* best-effort snapshot merge */ }
+        });
+    }
+    return { id: msg.id, ...res, version: state.version, codeStamp: state.codeStamp };
+}
+
 async function handleCliMessage(state, msg) {
     const [rt] = await Promise.all([
         loadRuntimeMods(),
         state.runCliCached
             ? Promise.resolve(state.runCliCached)
-            : import('../cli/cli-main.js').then((mod) => {
-                state.runCliCached = mod.runCli;
-                return state.runCliCached;
-            }),
+            : import('../cli/cli-main.js').then((mod) => { state.runCliCached = mod.runCli; return state.runCliCached; }),
     ]);
     const baseCwd = msg.cwd && existsSync(msg.cwd) ? resolve(msg.cwd) : null;
-    const targetRoot = baseCwd ? (rt.nearestPlexerRoot(baseCwd)?.root ?? baseCwd) : null;
-    const pending = targetRoot ? state.repoRefreshChains.get(resolve(targetRoot)) : null;
-    if (pending) {
-        const targetCtxDir = contextDirFor(targetRoot);
-        if (targetRoot && (rt.sqliteHasGraph(targetCtxDir) || existsSync(rt.wiringPath(targetCtxDir)))) {
-            await Promise.race([pending.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
-        }
-        else {
-            await pending.catch(() => {});
-        }
-    }
+    const targetRoot = resolveCachedRepoRoot(state, rt, baseCwd);
     const argv = Array.isArray(msg.argv) ? msg.argv.map(String) : [];
     const sid = extractCliSessionId(argv, msg.sessionId);
     const sub = argv.find((a) => !a.startsWith('-')) || argv[0];
     const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub);
-    if (isReadOnlyCli) {
-        const snap = sid ? snapshotSessionForCli(state.sessionCache.get(sid)) : null;
-        const reqSessionCache = sid ? new Map(snap ? [[sid, snap]] : []) : null;
-        const res = await runCliInProcess(
-            argv,
-            msg.cwd,
-            state.runCliCached,
-            msg.sessionId || null,
-            reqSessionCache,
-            (repoRoot, outDir) => probeDriftCached(state, repoRoot, outDir),
-        );
-        if (sid && SPAN_WRITING_CLI_SUBS.has(sub)) {
-            await runSerializedForSession(state, sid, () => {
-                try {
-                    const postState = reqSessionCache?.get(sid) ?? rt.readAgySession(sid);
-                    mergeSeenSpansFromSnapshot(rt, state, sid, postState);
-                }
-                catch { /* ignore */ }
-            });
-        }
-        return { id: msg.id, ...res, version: state.version, codeStamp: state.codeStamp };
-    }
-    const res = await runSerializedForSession(state, sid, () => runCliInProcess(
-        argv,
-        msg.cwd,
-        state.runCliCached,
-        msg.sessionId || null,
-        state.sessionCache,
+    await awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli);
+    if (isReadOnlyCli) return runReadOnlyCliMessage(state, rt, msg, argv, sid, sub);
+    const execMutatingCli = () => runSerializedForSession(state, sid, () => runCliInProcess(
+        argv, msg.cwd, state.runCliCached, msg.sessionId || null, state.sessionCache,
         (repoRoot, outDir) => probeDriftCached(state, repoRoot, outDir),
     ));
+    const res = targetRoot ? await runSerializedForRepo(state, targetRoot, execMutatingCli) : await execMutatingCli();
     if (sid && SPAN_WRITING_CLI_SUBS.has(sub)) {
-        try {
-            state.sessionCache.set(sid, rt.readAgySession(sid));
-        }
-        catch { /* ignore */ }
+        try { state.sessionCache.set(sid, rt.readAgySession(sid)); } catch { /* ignore */ }
     }
     return { id: msg.id, ...res, version: state.version, codeStamp: state.codeStamp };
 }
@@ -498,7 +532,17 @@ const DAEMON_MSG_HANDLERS = {
         }
         else {
             state.driftCache.clear();
+            state.repoRootCache.clear();
             rt.invalidateGraphCaches();
+        }
+        if (Array.isArray(msg.children)) {
+            for (const child of msg.children) {
+                if (child) {
+                    const absChild = msg.repoRoot ? resolve(msg.repoRoot, child) : resolve(child);
+                    invalidateDriftCache(state, absChild);
+                    rt.invalidateGraphCaches(contextDirFor(absChild));
+                }
+            }
         }
         return { ...meta, ok: true };
     },
@@ -539,22 +583,34 @@ async function processDaemonMessage(state, msg) {
     return { ...meta, ok: false, exitCode: 1, stdout: '', stderr: `unknown request type: ${msg.type}` };
 }
 
-function enqueueDaemonRequest(state, conn, msg) {
+function enqueueDaemonRequest(state, conn, msg, onDone = null) {
     resetDaemonIdleTimer(state);
     state.inFlight += 1;
+    const shouldCloseAfterReply = Boolean(msg?.close);
     Promise.resolve()
         .then(() => processDaemonMessage(state, msg))
         .then((res) => {
-            if (!conn.destroyed)
-                conn.write(`${JSON.stringify(res)}\n`);
+            if (!conn.destroyed) {
+                const line = `${JSON.stringify(res)}\n`;
+                if (shouldCloseAfterReply)
+                    conn.end(line);
+                else
+                    conn.write(line);
+            }
         })
         .catch((err) => {
             if (!conn.destroyed) {
                 const errMsg = err instanceof Error ? err.message : String(err);
-                conn.write(`${JSON.stringify({ id: msg?.id ?? null, ok: false, exitCode: 1, stdout: '', stderr: errMsg })}\n`);
+                const line = `${JSON.stringify({ id: msg?.id ?? null, ok: false, exitCode: 1, stdout: '', stderr: errMsg })}\n`;
+                if (shouldCloseAfterReply)
+                    conn.end(line);
+                else
+                    conn.write(line);
             }
         })
         .finally(() => {
+            if (typeof onDone === 'function')
+                onDone();
             state.inFlight -= 1;
             if (state.draining && state.inFlight === 0) {
                 if (!conn.destroyed)
@@ -567,7 +623,7 @@ function enqueueDaemonRequest(state, conn, msg) {
         });
 }
 
-function handleDaemonRawLine(state, conn, rawLine) {
+function handleDaemonRawLine(state, conn, rawLine, onStart = null, onDone = null) {
     if (state.draining || state.closing) {
         try {
             const parsed = JSON.parse(rawLine);
@@ -587,10 +643,16 @@ function handleDaemonRawLine(state, conn, rawLine) {
         msg = JSON.parse(rawLine);
     }
     catch {
-        try { conn.write(`${JSON.stringify({ id: null, ok: false, stderr: 'invalid json' })}\n`); } catch { /* ignore */ }
+        try {
+            const line = `${JSON.stringify({ id: null, ok: false, stderr: 'invalid json' })}\n`;
+            if (conn.readableEnded) conn.end(line);
+            else conn.write(line);
+        } catch { /* ignore */ }
         return;
     }
-    enqueueDaemonRequest(state, conn, msg);
+    if (typeof onStart === 'function')
+        onStart();
+    enqueueDaemonRequest(state, conn, msg, onDone);
 }
 
 function endOversizedConnection(conn) {
@@ -607,6 +669,17 @@ function attachDaemonConnection(state, conn) {
     const decoder = new StringDecoder('utf8');
     let buf = '';
     let tooBig = false;
+    let connPending = 0;
+    const onReqStart = () => { connPending += 1; };
+    const onReqDone = () => {
+        connPending = Math.max(0, connPending - 1);
+        if (connPending === 0 && conn.readableEnded && !conn.destroyed)
+            conn.end();
+    };
+    conn.on('end', () => {
+        if (connPending === 0 && !conn.destroyed)
+            conn.end();
+    });
     conn.on('data', (chunk) => {
         if (tooBig || state.closing)
             return;
@@ -622,7 +695,7 @@ function attachDaemonConnection(state, conn) {
                 return;
             }
             if (rawLine.trim())
-                handleDaemonRawLine(state, conn, rawLine.trim());
+                handleDaemonRawLine(state, conn, rawLine.trim(), onReqStart, onReqDone);
         }
         if (Buffer.byteLength(buf, 'utf8') > MAX_LINE_BYTES) {
             tooBig = true;
@@ -632,8 +705,8 @@ function attachDaemonConnection(state, conn) {
     });
 }
 
-function listenDaemonSocket(server, socketPath) {
-    return new Promise((resolveListen, rejectListen) => {
+async function listenDaemonSocket(server, socketPath) {
+    const attemptListen = () => new Promise((resolveListen, rejectListen) => {
         server.once('error', rejectListen);
         server.listen(socketPath, () => {
             server.off('error', rejectListen);
@@ -643,6 +716,16 @@ function listenDaemonSocket(server, socketPath) {
             resolveListen();
         });
     });
+    try {
+        await attemptListen();
+    }
+    catch (err) {
+        if (err?.code === 'EADDRINUSE' && !(await cleanStaleSocketOrDetectLive(socketPath))) {
+            await attemptListen();
+            return;
+        }
+        throw err;
+    }
 }
 
 function isPidAlive(pid) {
@@ -657,61 +740,59 @@ function isPidAlive(pid) {
     }
 }
 
+function createDaemonLockHandle(lockPath) {
+    const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+    let dev = null;
+    let ino = null;
+    try {
+        writeSync(fd, `${process.pid}\n`);
+        const st = statSync(lockPath);
+        dev = st.dev;
+        ino = st.ino;
+    } catch { /* ignore */ }
+    try { closeSync(fd); } catch { /* ignore */ }
+    return {
+        acquired: true,
+        alreadyRunning: false,
+        release: () => {
+            try {
+                if (dev !== null && ino !== null) {
+                    const cur = statSync(lockPath);
+                    if (cur.dev !== dev || cur.ino !== ino) return;
+                }
+                unlinkSync(lockPath);
+            } catch { /* ignore */ }
+        },
+    };
+}
+
+function tryEvictStaleDaemonLock(lockPath) {
+    try {
+        const st = statSync(lockPath);
+        const rawPid = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10);
+        const stale = Date.now() - st.mtimeMs > 5000 || (Number.isInteger(rawPid) && rawPid > 0 && !isPidAlive(rawPid));
+        if (!stale) return false;
+        const cur = statSync(lockPath);
+        if (cur.dev === st.dev && cur.ino === st.ino) {
+            unlinkSync(lockPath);
+            return true;
+        }
+    } catch { /* lock vanished or unreadable */ }
+    return false;
+}
+
 async function acquireDaemonBindLock(socketPath, timeoutMs = 2000) {
-    if (process.platform === 'win32' || socketPath.startsWith('\\\\.\\pipe\\')) {
+    if (process.platform === 'win32' || socketPath.startsWith('\\\\.\\pipe\\'))
         return { acquired: true, alreadyRunning: false, release: () => {} };
-    }
     const lockPath = `${socketPath}.lock`;
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         try {
-            const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-            let dev = null;
-            let ino = null;
-            try {
-                writeSync(fd, `${process.pid}\n`);
-                const st = statSync(lockPath);
-                dev = st.dev;
-                ino = st.ino;
-            }
-            catch { /* ignore */ }
-            try { closeSync(fd); } catch { /* ignore */ }
-            return {
-                acquired: true,
-                alreadyRunning: false,
-                release: () => {
-                    try {
-                        if (dev !== null && ino !== null) {
-                            const cur = statSync(lockPath);
-                            if (cur.dev !== dev || cur.ino !== ino)
-                                return;
-                        }
-                        unlinkSync(lockPath);
-                    }
-                    catch { /* ignore */ }
-                },
-            };
-        }
-        catch (err) {
-            if (err?.code !== 'EEXIST')
-                throw err;
-            try {
-                const st = statSync(lockPath);
-                const rawPid = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10);
-                const ageMs = Date.now() - st.mtimeMs;
-                const stale = ageMs > 5000 || (Number.isInteger(rawPid) && rawPid > 0 && !isPidAlive(rawPid));
-                if (stale) {
-                    const cur = statSync(lockPath);
-                    if (cur.dev === st.dev && cur.ino === st.ino) {
-                        unlinkSync(lockPath);
-                        continue;
-                    }
-                }
-            }
-            catch { /* lock vanished or unreadable */ }
-            if (await isSocketAlive(socketPath, 40)) {
-                return { acquired: false, alreadyRunning: true, release: () => {} };
-            }
+            return createDaemonLockHandle(lockPath);
+        } catch (err) {
+            if (err?.code !== 'EEXIST') throw err;
+            if (tryEvictStaleDaemonLock(lockPath)) continue;
+            if (await isSocketAlive(socketPath, 40)) return { acquired: false, alreadyRunning: true, release: () => {} };
             await new Promise((r) => setTimeout(r, 20));
         }
     }
@@ -753,6 +834,7 @@ export async function startDaemon(opts = {}) {
             sessionCache: createSessionLru(SESSION_CACHE_MAX_ENTRIES, SESSION_CACHE_TTL_MS),
             sessionChains: new Map(),
             driftCache: new Map(),
+            repoRootCache: new Map(),
             pendingRefreshTimers: new Map(),
             repoRefreshChains: new Map(),
             activeConns: new Set(),
@@ -765,7 +847,7 @@ export async function startDaemon(opts = {}) {
             inFlight: 0,
             server: null,
         };
-        state.server = createServer((conn) => attachDaemonConnection(state, conn));
+        state.server = createServer({ allowHalfOpen: true }, (conn) => attachDaemonConnection(state, conn));
         await listenDaemonSocket(state.server, socketPath);
         resetDaemonIdleTimer(state);
         if (!state.codeStamp) {

@@ -101,14 +101,21 @@ function resolveForkSourceConversationId(roster, coordinatorId, forkRef) {
     return /^[0-9a-f-]{8,}$/i.test(ref) ? ref : null;
 }
 
-/**
- * Inherit `seenSpans` and `orientedDirs` once when a `/swarm` worker starts from `fork`.
- * Fresh subagents and un-forked workers keep empty `seenSpans`.
- */
-export function seedForkedSwarmSession(conversationId, agyState, opts = {}) {
-    if (!conversationId || !agyState || typeof agyState !== 'object' || agyState.swarmForkChecked)
-        return false;
-    agyState.swarmForkChecked = true;
+function copyForkedSeenSpans(agyState, srcState) {
+    if (Object.keys(agyState.seenSpans ?? {}).length > 0 || !srcState.seenSpans || typeof srcState.seenSpans !== 'object')
+        return;
+    agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === 'object' ? agyState.seenSpans : {};
+    for (const [k, ranges] of Object.entries(srcState.seenSpans)) {
+        if (!Array.isArray(ranges))
+            continue;
+        for (const pair of ranges) {
+            if (Array.isArray(pair) && pair.length >= 2)
+                mergeSpan(agyState.seenSpans, k, pair[0], pair[1]);
+        }
+    }
+}
+
+function resolveSwarmForkSourceState(conversationId, agyState, opts) {
     const skipBrainScan = Boolean(
         opts.skipBrainScan
         || agyState.isSwarmMember === false
@@ -117,37 +124,32 @@ export function seedForkedSwarmSession(conversationId, agyState, opts = {}) {
     const found = resolveSwarmLookup(conversationId, { ...opts, agyState, skipBrainScan });
     if (!found) {
         agyState.isSwarmMember = false;
-        return false;
+        return null;
     }
     agyState.isSwarmMember = true;
     if (found.coordinatorId === conversationId)
-        return false;
-
+        return null;
     const entry = findSwarmMemberEntry(found.roster, conversationId);
-    if (!entry)
-        return false;
-    const forkRef = entry.member?.fork ?? entry.member?.forked_from ?? entry.member?.forkedFrom;
-    const srcConvId = resolveForkSourceConversationId(found.roster, found.coordinatorId, forkRef);
+    const forkRef = entry?.member?.fork ?? entry?.member?.forked_from ?? entry?.member?.forkedFrom;
+    const srcConvId = entry ? resolveForkSourceConversationId(found.roster, found.coordinatorId, forkRef) : null;
     if (!srcConvId || srcConvId === conversationId)
-        return false;
+        return null;
+    const srcState = typeof opts.readSessionFn === 'function' ? opts.readSessionFn(srcConvId) : readAgySession(srcConvId);
+    return srcState && typeof srcState === 'object' ? srcState : null;
+}
 
-    const srcState = typeof opts.readSessionFn === 'function'
-        ? opts.readSessionFn(srcConvId)
-        : readAgySession(srcConvId);
-    if (!srcState || typeof srcState !== 'object')
+/**
+ * Inherit `seenSpans` and `orientedDirs` once when a `/swarm` worker starts from `fork`.
+ * Fresh subagents and un-forked workers keep empty `seenSpans`.
+ */
+export function seedForkedSwarmSession(conversationId, agyState, opts = {}) {
+    if (!conversationId || !agyState || typeof agyState !== 'object' || agyState.swarmForkChecked)
         return false;
-
-    if (Object.keys(agyState.seenSpans ?? {}).length === 0 && srcState.seenSpans && typeof srcState.seenSpans === 'object') {
-        agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === 'object' ? agyState.seenSpans : {};
-        for (const [k, ranges] of Object.entries(srcState.seenSpans)) {
-            if (!Array.isArray(ranges))
-                continue;
-            for (const pair of ranges) {
-                if (Array.isArray(pair) && pair.length >= 2)
-                    mergeSpan(agyState.seenSpans, k, pair[0], pair[1]);
-            }
-        }
-    }
+    agyState.swarmForkChecked = true;
+    const srcState = resolveSwarmForkSourceState(conversationId, agyState, opts);
+    if (!srcState)
+        return false;
+    copyForkedSeenSpans(agyState, srcState);
     if ((!Array.isArray(agyState.orientedDirs) || agyState.orientedDirs.length === 0) && Array.isArray(srcState.orientedDirs)) {
         agyState.orientedDirs = [...srcState.orientedDirs];
     }

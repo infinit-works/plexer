@@ -314,6 +314,8 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         { label: "orch-neon+h2-h", file: "results-orch-neon-high-hydrogen-high.json", pricingModel: "gemini-4-neon", isClaude: false, isOrchHigh: true },
         { label: "orch-neon-h+h2-xh", file: "results-orch-neon-high-hydrogen-xhigh.json", pricingModel: "gemini-4-neon", isClaude: false, isOrchHybrid: true },
         { label: "orch-neon+h2-xh", file: "results-orch-neon-xhigh-hydrogen-xhigh.json", pricingModel: "gemini-4-neon", isClaude: false, isOrchXhigh: true },
+        { label: "neon-xhigh", file: "results-neon-xhigh.json", pricingModel: "gemini-4-neon", isClaude: false, isNeon: true, isNeonXhigh: true },
+        { label: "neon-high", file: "results-neon-high.json", pricingModel: "gemini-4-neon", isClaude: false, isNeon: true, isNeonHigh: true },
         { label: "neon-medium", file: "results-neon-medium.json", pricingModel: "gemini-4-neon", isClaude: false, isNeon: true },
         { label: "carbon-medium", file: "results-carbon-medium.json", pricingModel: "gemini-4-carbon", isClaude: false, isCarbon: true },
         { label: "hydrogen-medium", file: "results-hydrogen-medium.json", pricingModel: "gemini-4-hydrogen", isClaude: false },
@@ -419,6 +421,8 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         { label: "orch-neon+h2-h", file: "results-swebench-orch-neon-high-hydrogen-high.json", pricingModel: "gemini-4-neon", isClaude: false, isOrchHigh: true },
         { label: "orch-neon-h+h2-xh", file: "results-swebench-orch-neon-high-hydrogen-xhigh.json", pricingModel: "gemini-4-neon", isClaude: false, isOrchHybrid: true },
         { label: "orch-neon+h2-xh", file: "results-swebench-orch-neon-xhigh-hydrogen-xhigh.json", pricingModel: "gemini-4-neon", isClaude: false, isOrchXhigh: true },
+        { label: "neon-xhigh", file: "results-swebench-neon-xhigh.json", pricingModel: "gemini-4-neon", isClaude: false, isNeon: true, isNeonXhigh: true },
+        { label: "neon-high", file: "results-swebench-neon-high.json", pricingModel: "gemini-4-neon", isClaude: false, isNeon: true, isNeonHigh: true },
         { label: "neon-medium", file: "results-swebench-neon-medium.json", pricingModel: "gemini-4-neon", isClaude: false, isNeon: true },
         { label: "carbon-medium", file: "results-swebench-carbon-medium.json", pricingModel: "gemini-4-carbon", isClaude: false, isCarbon: true },
         { label: "hydrogen-medium", file: "results-swebench-hydrogen-medium.json", pricingModel: "gemini-4-hydrogen", isClaude: false },
@@ -512,6 +516,8 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         { label: "orch-neon+h2-h", file: "results-large-orch-neon-high-hydrogen-high.json", pricingModel: "gemini-4-neon", isOrchHigh: true, isCarbon: false },
         { label: "orch-neon-h+h2-xh", file: "results-large-orch-neon-high-hydrogen-xhigh.json", pricingModel: "gemini-4-neon", isOrchHybrid: true, isCarbon: false },
         { label: "orch-neon+h2-xh", file: "results-large-orch-neon-xhigh-hydrogen-xhigh.json", pricingModel: "gemini-4-neon", isOrchXhigh: true, isCarbon: false },
+        { label: "neon-xhigh", file: "results-large-neon-xhigh.json", pricingModel: "gemini-4-neon", isNeon: true, isNeonXhigh: true, isCarbon: false },
+        { label: "neon-high", file: "results-large-neon-high.json", pricingModel: "gemini-4-neon", isNeon: true, isNeonHigh: true, isCarbon: false },
         { label: "neon-medium", file: "results-large-neon-medium.json", pricingModel: "gemini-4-neon", isNeon: true, isCarbon: false },
         { label: "carbon-medium", file: "results-large-carbon-medium.json", pricingModel: "gemini-4-carbon", isCarbon: true },
         { label: "hydrogen-medium", file: "results-large-hydrogen-medium.json", pricingModel: "gemini-4-hydrogen", isCarbon: false },
@@ -587,15 +593,56 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
     }
 
     // 4. Optional v2 Scale Ladder & Train vs Holdout suite (auto-detected results-v2-*.json)
+    const V2_MODEL_ORDER = [
+        "orch-neon-high-hydrogen-high",
+        "orch-neon-high-hydrogen-xhigh",
+        "orch-neon-xhigh-hydrogen-xhigh",
+        "neon-xhigh",
+        "neon-high",
+        "neon-medium",
+        "carbon-medium",
+        "hydrogen-medium",
+        "opus",
+        "sonnet",
+    ];
+    const V2_LABEL_MAP = {
+        "orch-neon-high-hydrogen-high": "orch-neon+h2-h",
+        "orch-neon-high-hydrogen-xhigh": "orch-neon-h+h2-xh",
+        "orch-neon-xhigh-hydrogen-xhigh": "orch-neon+h2-xh",
+        opus: "opus-5.5",
+        sonnet: "sonnet-5.5",
+    };
     const v2Files = readdirSync(benchDir).filter((f) => /^results-v2-.*\.json$/i.test(f)).sort();
     const v2Models = [];
     for (const file of v2Files) {
         const j = readJsonIfExists(benchDir, file);
-        const rows = (j?.tasks || []).filter((t) => t.cold && t.plexer).map((t) => ({ ...t, _pricingModel: j?.model || "claude-sonnet-5-5" }));
-        if (rows.length > 0) v2Models.push({ label: j?.model || file, file, rows, trials: j?.trials || 1, useDocker: j?.useDocker !== false });
+        const modelKey = j?.model || file.replace(/^results-v2-|\.json$/gi, "");
+        const rows = (j?.tasks || []).filter((t) => t.cold && t.plexer).map((t) => ({ ...t, _pricingModel: modelKey || "claude-sonnet-5-5" }));
+        if (rows.length > 0) {
+            v2Models.push({
+                modelKey,
+                label: V2_LABEL_MAP[modelKey] || modelKey,
+                file,
+                rows,
+                trials: j?.trials || 1,
+                useDocker: j?.useDocker !== false,
+                isNeon: modelKey.includes("neon") && !modelKey.startsWith("orch-"),
+                isNeonHigh: modelKey === "neon-high",
+                isNeonXhigh: modelKey === "neon-xhigh",
+            });
+        }
     }
+    v2Models.sort((a, b) => {
+        const ia = V2_MODEL_ORDER.indexOf(a.modelKey);
+        const ib = V2_MODEL_ORDER.indexOf(b.modelKey);
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return a.label.localeCompare(b.label);
+    });
     const v2AllRows = v2Models.flatMap((m) => m.rows);
     let v2Headline = null;
+    let v2Detail = null;
     if (v2AllRows.length > 0) {
         const v2PlexerTok = sum(v2AllRows, "plexer", (x) => x.toolOutputTokens || 0);
         const v2ColdTok = sum(v2AllRows, "cold", (x) => x.toolOutputTokens || 0);
@@ -630,16 +677,54 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
                 },
             ],
         };
+
+        v2Detail = {
+            title: "v2 Scale Ladder per-model",
+            sub: `18 tasks across Small → Mega (N=${maxTrials} medians: tool output, calls, API cost $, wall time, resolved)`,
+            groups: v2Models.map((m) => {
+                const pTok = sum(m.rows, "plexer", (x) => x.toolOutputTokens || 0);
+                const cTok = sum(m.rows, "cold", (x) => x.toolOutputTokens || 0);
+                const pCalls = Math.round(sum(m.rows, "plexer", (x) => x.calls || 0));
+                const cCalls = Math.round(sum(m.rows, "cold", (x) => x.calls || 0));
+                const pUsd = m.rows.reduce((a, r) => a + rowApiCostUsd(r, "plexer"), 0);
+                const cUsd = m.rows.reduce((a, r) => a + rowApiCostUsd(r, "cold"), 0);
+                const pWall = sum(m.rows, "plexer", (x) => x.totalMs || x.searchMs || 0);
+                const cWall = sum(m.rows, "cold", (x) => x.totalMs || x.searchMs || 0);
+                const pRes = sum(m.rows, "plexer", isStrictResolved);
+                const cRes = sum(m.rows, "cold", isStrictResolved);
+                return {
+                    label: m.label,
+                    baseline: fmtTok(pTok),
+                    bars: [
+                        { arm: "plexer", val: pTok, delta: pctDelta(cTok, pTok), amount: fmtTok(pTok), extra: `${pCalls} calls · ${fmtUsd(pUsd)} (${pctDeltaInt(cUsd, pUsd)}) · ${fmtSec(pWall)} · ${pRes}/${m.rows.length}` },
+                        { arm: "cold", val: cTok, amount: fmtTok(cTok), extra: `${cCalls} calls · ${fmtUsd(cUsd)} · ${fmtSec(cWall)} · ${cRes}/${m.rows.length}` },
+                    ],
+                };
+            }),
+        };
     }
 
     const headlineSuites = [tHeadline, sweHeadline, ...(largeHeadline ? [largeHeadline] : []), ...(v2Headline ? [v2Headline] : [])];
-    const liveDetailSuites = [tDetail, sweDetail, ...(largeDetail ? [largeDetail] : [])];
+    const liveDetailSuites = [tDetail, sweDetail, ...(largeDetail ? [largeDetail] : []), ...(v2Detail ? [v2Detail] : [])];
     const detailSuites = [...liveDetailSuites, COMPACTION_SUITE];
 
     const hasNeon =
         tModels.some((m) => m.isNeon) ||
         sweModels.some((m) => m.isNeon) ||
-        largeModels.some((m) => m.isNeon);
+        largeModels.some((m) => m.isNeon) ||
+        v2Models.some((m) => m.isNeon);
+
+    const hasNeonHigh =
+        tModels.some((m) => m.isNeonHigh) ||
+        sweModels.some((m) => m.isNeonHigh) ||
+        largeModels.some((m) => m.isNeonHigh) ||
+        v2Models.some((m) => m.isNeonHigh);
+
+    const hasNeonXhigh =
+        tModels.some((m) => m.isNeonXhigh) ||
+        sweModels.some((m) => m.isNeonXhigh) ||
+        largeModels.some((m) => m.isNeonXhigh) ||
+        v2Models.some((m) => m.isNeonXhigh);
 
     const hasCarbon =
         tModels.some((m) => m.isCarbon) ||
@@ -691,6 +776,8 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         geo,
         rowCount: allAgentGroups.length,
         hasNeon,
+        hasNeonHigh,
+        hasNeonXhigh,
         hasCarbon,
         hasOrchHigh,
         hasOrchHybrid,
@@ -704,7 +791,7 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
 }
 
 export function renderChart(includeDetail, benchDir = import.meta.dirname) {
-    const { headlineSuites, detailSuites, geo, rowCount, hasNeon, hasCarbon, hasOrchHigh, hasOrchHybrid, hasOrchXhigh, totalPairedCount, hasLarge, hasV2, trialBadge, verificationBadge } = buildBenchmarkData(benchDir);
+    const { headlineSuites, detailSuites, geo, rowCount, hasNeon, hasNeonHigh, hasNeonXhigh, hasCarbon, hasOrchHigh, hasOrchHybrid, hasOrchXhigh, totalPairedCount, hasLarge, hasV2, trialBadge, verificationBadge } = buildBenchmarkData(benchDir);
     const front = [];
     const behind = [];
 
@@ -786,15 +873,19 @@ export function renderChart(includeDetail, benchDir = import.meta.dirname) {
 
     // ---- hero: overall geometric mean (doubles as the legend) ------------------
     y = axisTop + 18;
+    const neonTiers = [hasNeon && "M", hasNeonHigh && "H", hasNeonXhigh && "XH"].filter(Boolean);
+    const neonLabel = hasNeon
+        ? (neonTiers.length > 1 ? `Neon (${neonTiers.join("/")})` : "Neon")
+        : null;
     const geminiModels = [
-        hasNeon && "Neon",
+        neonLabel,
         hasCarbon && "Carbon",
         "Hydrogen",
     ].filter(Boolean);
-    const orchTiers = [hasOrchHigh && "High", hasOrchHybrid && "High+XHigh", hasOrchXhigh && "XHigh"].filter(Boolean);
+    const orchTiers = [hasOrchHigh && "H", hasOrchHybrid && "H+XH", hasOrchXhigh && "XH"].filter(Boolean);
     const modelLineup = [
         geminiModels.length ? `Gemini 4 ${geminiModels.join("/")}` : null,
-        orchTiers.length ? `Orchestrator (Neon+H2 ${orchTiers.join("/")})` : null,
+        orchTiers.length ? `Orchestrator (${orchTiers.join("/")})` : null,
         "Claude Opus/Sonnet 5.5",
     ]
         .filter(Boolean)
@@ -866,7 +957,7 @@ export function renderChart(includeDetail, benchDir = import.meta.dirname) {
         `<text x="${M_L}" y="${totalH - 11}" class="tm s95">` +
         (includeDetail
             ? `Engine compaction measured across 24 natural-language intent queries on 6 pinned repositories (14,475 nodes, 29,088 edges) · reproduce via <tspan class="mono">npm run bench</tspan> and <tspan class="mono">node bench/eval-fast.js</tspan>.</text>`
-            : `Full per-model and per-task tables (<tspan class="mono">T1–T12</tspan>, <tspan class="mono">S1–S8</tspan>, and <tspan class="mono">L1–L8</tspan>) are in <tspan class="mono">bench/README.md</tspan>.</text>`);
+            : `Full per-model and per-task tables (<tspan class="mono">T1–T12</tspan>, <tspan class="mono">S1–S8</tspan>, <tspan class="mono">L1–L8</tspan>${hasV2 ? ', and <tspan class="mono">V1–V14</tspan>' : ""}) are in <tspan class="mono">bench/README.md</tspan>.</text>`);
 
     return documentSvg(behind.join("") + front.join("") + footerSvg, totalH);
 }

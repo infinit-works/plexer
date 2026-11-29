@@ -165,46 +165,41 @@ export function matchLuauSymbol(nodes, lowerQuery, edges, graph) {
     return [];
 }
 
+function selectIndexedSymbolCandidates(nodes, lowerQuery, graph) {
+    if (!graph?.byBareName || !lowerQuery) return nodes;
+    const tailIdx = Math.max(lowerQuery.lastIndexOf("."), lowerQuery.lastIndexOf("#"), lowerQuery.lastIndexOf(":"));
+    const tail = tailIdx >= 0 ? lowerQuery.slice(tailIdx + 1) : lowerQuery;
+    if (!tail || tail.includes("/")) return nodes;
+    const byNameHits = tailIdx < 0 && graph.byName ? graph.byName.get(lowerQuery) : null;
+    const byBareHits = graph.byBareName.get(tail);
+    if (!byNameHits && !byBareHits) return null;
+    if (byNameHits && !byBareHits) return byNameHits;
+    if (byBareHits && (!byNameHits || byBareHits === byNameHits)) return byBareHits;
+    const seen = new Set(byNameHits);
+    const merged = [...byNameHits];
+    for (const n of byBareHits) {
+        if (!seen.has(n)) {
+            seen.add(n);
+            merged.push(n);
+        }
+    }
+    return merged;
+}
+
 function symbolMatches(nodes, lowerQuery, graph) {
+    const candidates = selectIndexedSymbolCandidates(nodes, lowerQuery, graph);
+    if (!candidates) return [];
     const hasHash = lowerQuery.includes("#");
     const suffixHash = "#" + lowerQuery;
     const suffixDot = "." + lowerQuery;
-    let candidates = nodes;
-    if (graph?.byBareName && lowerQuery) {
-        const tailIdx = Math.max(lowerQuery.lastIndexOf("."), lowerQuery.lastIndexOf("#"), lowerQuery.lastIndexOf(":"));
-        const tail = tailIdx >= 0 ? lowerQuery.slice(tailIdx + 1) : lowerQuery;
-        if (tail && !tail.includes("/")) {
-            const byNameHits = tailIdx < 0 && graph.byName ? graph.byName.get(lowerQuery) : null;
-            const byBareHits = graph.byBareName.get(tail);
-            if (!byNameHits && !byBareHits)
-                return [];
-            if (byNameHits && !byBareHits)
-                candidates = byNameHits;
-            else if (byBareHits && (!byNameHits || byBareHits === byNameHits))
-                candidates = byBareHits;
-            else {
-                const seen = new Set(byNameHits);
-                const merged = [...byNameHits];
-                for (const n of byBareHits) {
-                    if (!seen.has(n)) {
-                        seen.add(n);
-                        merged.push(n);
-                    }
-                }
-                candidates = merged;
-            }
-        }
-    }
     return candidates.filter((n) => {
-        if (n.kind === "file")
-            return false;
+        if (n.kind === "file") return false;
         const lowerName = n._lowerName ?? (Object.defineProperty(n, "_lowerName", { value: n.name.toLowerCase(), enumerable: false, configurable: true, writable: true }), n._lowerName);
-        if (lowerName === lowerQuery)
-            return true;
+        if (lowerName === lowerQuery) return true;
         const candidateId = stripNodeOrdinals(n);
-        if (hasHash)
-            return candidateId === lowerQuery || candidateId.endsWith("/" + lowerQuery);
-        return candidateId.endsWith(suffixHash) || candidateId.endsWith(suffixDot);
+        return hasHash
+            ? candidateId === lowerQuery || candidateId.endsWith("/" + lowerQuery)
+            : candidateId.endsWith(suffixHash) || candidateId.endsWith(suffixDot);
     });
 }
 
@@ -251,6 +246,23 @@ function matchDottedOwnerFallback(graph, trimmed) {
         n.path.toLowerCase().includes(prefix.replace(/\./g, "/")));
 }
 
+function mergeLuauSymbolMatches(graph, lowerQuery, matches) {
+    const hasLuau = !graph.meta?.languages || graph.meta.languages.includes("luau") || graph.meta.languages.includes("lua");
+    if (!hasLuau || (matches.length > 0 && !lowerQuery.includes(".") && !lowerQuery.includes(":"))) return matches;
+    const luauMatches = matchLuauSymbol(graph.nodes, lowerQuery, graph.edges, graph);
+    if (luauMatches.length === 0 || (matches.length > 0 && !luauMatches.some((m) => m.exported))) return matches;
+    if (matches.length === 0) return luauMatches;
+    const seenIds = new Set(matches.map((m) => m.id));
+    const merged = [...matches];
+    for (const m of luauMatches) {
+        if (!seenIds.has(m.id)) {
+            seenIds.add(m.id);
+            merged.push(m);
+        }
+    }
+    return merged;
+}
+
 export function resolveSymbol(graph, query, opts = {}) {
     const trimmed = query.trim();
     const lowerQuery = trimmed.toLowerCase();
@@ -258,26 +270,7 @@ export function resolveSymbol(graph, query, opts = {}) {
     let matches = symbolMatches(graph.nodes, lowerQuery, graph);
     if (matches.length === 0 && (trimmed.includes(":") || trimmed.includes("#")))
         matches = matchColonOrHashSymbol(graph.nodes, lowerQuery, graph);
-    const hasLuau = !graph.meta?.languages || graph.meta.languages.includes("luau") || graph.meta.languages.includes("lua");
-    if (hasLuau && (matches.length === 0 || lowerQuery.includes(".") || lowerQuery.includes(":"))) {
-        const luauMatches = matchLuauSymbol(graph.nodes, lowerQuery, graph.edges, graph);
-        if (luauMatches.length > 0 && (matches.length === 0 || luauMatches.some((m) => m.exported))) {
-            if (matches.length === 0) {
-                matches = luauMatches;
-            }
-            else {
-                const seenIds = new Set(matches.map((m) => m.id));
-                const merged = [...matches];
-                for (const m of luauMatches) {
-                    if (!seenIds.has(m.id)) {
-                        seenIds.add(m.id);
-                        merged.push(m);
-                    }
-                }
-                matches = merged;
-            }
-        }
-    }
+    matches = mergeLuauSymbolMatches(graph, lowerQuery, matches);
     if (matches.length === 0 && looksLikeFilename)
         matches = matchFileNodeFallback(graph, trimmed, lowerQuery);
     if (matches.length === 0 && (trimmed.includes(".") || trimmed.includes(":")))
@@ -287,8 +280,7 @@ export function resolveSymbol(graph, query, opts = {}) {
         assertPrefixIndexed(graph, prefix);
         matches = matches.filter((n) => pathUnderPrefix(n.path, prefix));
     }
-    if (matches.length > 1) {
-        matches = [...matches].sort((a, b) => Number(Boolean(b.exported)) - Number(Boolean(a.exported)));
-    }
-    return matches;
+    return matches.length > 1
+        ? [...matches].sort((a, b) => Number(Boolean(b.exported)) - Number(Boolean(a.exported)))
+        : matches;
 }

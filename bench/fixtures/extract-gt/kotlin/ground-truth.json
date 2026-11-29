@@ -1,0 +1,58 @@
+{
+  "language": "kotlin",
+  "tier": "depth",
+  "symbols": [
+    { "path": "src/Contracts.kt", "name": "Tracked", "kind": "interface", "startLine": 2 },
+    { "path": "src/Contracts.kt", "name": "Encoder", "kind": "interface", "startLine": 3 },
+    { "path": "src/Contracts.kt", "name": "encode", "kind": "method", "owner": "Encoder", "startLine": 4 },
+    { "path": "src/Contracts.kt", "name": "BoxTarget", "kind": "class", "startLine": 6 },
+    { "path": "src/Contracts.kt", "name": "deliver", "kind": "method", "owner": "BoxTarget", "startLine": 7 },
+    { "path": "src/Contracts.kt", "name": "Box", "kind": "class", "startLine": 9 },
+    { "path": "src/Contracts.kt", "name": "value", "kind": "field", "owner": "Box", "startLine": 9 },
+    { "path": "src/Contracts.kt", "name": "unwrap", "kind": "method", "owner": "Box", "startLine": 10 },
+
+    { "path": "src/Impl.kt", "name": "JsonEncoder", "kind": "class" },
+    { "path": "src/Impl.kt", "name": "encode", "kind": "method", "owner": "JsonEncoder", "startLine": 4 },
+    { "path": "src/Impl.kt", "name": "FluentTarget", "kind": "class", "startLine": 6 },
+    { "path": "src/Impl.kt", "name": "commit", "kind": "method", "owner": "FluentTarget", "startLine": 7 },
+    { "path": "src/Impl.kt", "name": "Builder", "kind": "class", "startLine": 9 },
+    { "path": "src/Impl.kt", "name": "withMode", "kind": "method", "owner": "Builder", "startLine": 10 },
+    { "path": "src/Impl.kt", "name": "build", "kind": "method", "owner": "Builder", "startLine": 11 },
+    { "path": "src/Impl.kt", "name": "Companion", "kind": "class", "startLine": 12 },
+    { "path": "src/Impl.kt", "name": "create", "kind": "method", "owner": "Companion", "startLine": 13 },
+
+    { "path": "src/Decoy.kt", "name": "DecoyEncoder", "kind": "class", "startLine": 2 },
+    { "path": "src/Decoy.kt", "name": "encode", "kind": "method", "owner": "DecoyEncoder", "startLine": 3 },
+
+    { "path": "src/App.kt", "name": "normalize", "kind": "function", "startLine": 2 },
+    { "path": "src/App.kt", "name": "runBlock", "kind": "function", "startLine": 3 },
+    { "path": "src/App.kt", "name": "execute", "kind": "function", "startLine": 4 }
+  ],
+  "edges": [
+    { "relation": "implements", "source": { "path": "src/Impl.kt", "name": "JsonEncoder", "kind": "class" }, "target": { "path": "src/Contracts.kt", "name": "Encoder", "kind": "interface" } },
+    { "relation": "references", "source": { "path": "src/Impl.kt", "name": "JsonEncoder", "kind": "class" }, "target": { "path": "src/Contracts.kt", "name": "Tracked", "kind": "interface" } },
+    { "relation": "calls", "source": { "path": "src/Impl.kt", "name": "build", "owner": "Builder" }, "target": { "path": "src/Impl.kt", "name": "FluentTarget", "kind": "class" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/Impl.kt", "name": "create", "owner": "Companion" }, "target": { "path": "src/Impl.kt", "name": "Builder", "kind": "class" }, "callSiteLines": [13] },
+
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Contracts.kt", "name": "Box", "kind": "class" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Contracts.kt", "name": "BoxTarget", "kind": "class" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Contracts.kt", "name": "unwrap", "owner": "Box" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Contracts.kt", "name": "deliver", "owner": "BoxTarget" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "create", "owner": "Companion" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "withMode", "owner": "Builder" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "build", "owner": "Builder" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/App.kt", "name": "runBlock" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/App.kt", "name": "normalize" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Contracts.kt", "name": "encode", "owner": "Encoder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "encode", "owner": "JsonEncoder" }, "callSiteLines": [10] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Decoy.kt", "name": "encode", "owner": "DecoyEncoder" }, "reason": "unrelated DecoyEncoder.encode must not link" },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Decoy.kt", "name": "DecoyEncoder" }, "reason": "comment mention must not link" },
+    { "relation": "implements", "source": { "path": "src/Decoy.kt", "name": "DecoyEncoder" }, "target": { "path": "src/Contracts.kt", "name": "Encoder" }, "reason": "DecoyEncoder does not implement Encoder" },
+    { "relation": "references", "source": { "path": "src/App.kt", "anySymbol": true }, "target": { "path": "src/Decoy.kt", "anySymbol": true }, "reason": "decoy must not be referenced" },
+    { "relation": "calls", "source": { "path": "src/Impl.kt", "anySymbol": true }, "target": { "path": "src/Decoy.kt", "anySymbol": true }, "reason": "Impl must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "runBlock" }, "target": { "path": "src/Decoy.kt", "anySymbol": true }, "reason": "runBlock must not link to decoy" }
+  ]
+}

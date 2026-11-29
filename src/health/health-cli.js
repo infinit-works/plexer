@@ -3,7 +3,7 @@
  * `show`, `resolve`, `suppress`, `plan`, `review`, `autofix`, `move`, `tree`, `viz`,
  * `detect`, `zone`, `exclude`, `directives`, `config`, `prompt`).
  */
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { nearestPlexerRoot } from "../graph/root.js";
 import { health, healthAsync } from "./health.js";
@@ -38,9 +38,8 @@ function resolveDirArg(candidate, baseDir = process.cwd()) {
         ? [resolve(baseDir, candidate), resolve(candidate)]
         : [resolve(candidate), resolve(baseDir, candidate)];
     for (const p of candidates) {
-        try {
-            if (existsSync(p) && statSync(p).isDirectory()) return p;
-        } catch {}
+        const st = statSync(p, { throwIfNoEntry: false });
+        if (st?.isDirectory()) return p;
     }
     return null;
 }
@@ -138,6 +137,29 @@ function assignTextTailField(rest, callOpts, field) {
 
 const PLAN_PATTERN_SUBCOMMANDS = new Set(["resolve", "skip", "reopen", "unskip", "backlog"]);
 
+const PLAN_SUBARG_HANDLERS = {
+    policy(rest, callOpts) {
+        callOpts.policyAction = (rest[0] || "list").toLowerCase();
+        if (rest.length > 1) callOpts.rule = rest.slice(1).join(" ");
+    },
+    "scan-gate"(rest, callOpts) {
+        if (rest[0] === "reset" || callOpts.resetGate) callOpts.reset = true;
+        if (rest[0] === "skip" || callOpts.skipGate) callOpts.skip = true;
+    },
+    scangate(rest, callOpts) {
+        PLAN_SUBARG_HANDLERS["scan-gate"](rest, callOpts);
+    },
+    triage(rest, callOpts) {
+        if (rest[0] && !callOpts.stagePrompt && !callOpts["stage-prompt"]) callOpts.stagePrompt = rest[0];
+    },
+    focus(rest, callOpts) {
+        callOpts.clusterName = rest[0] || null;
+    },
+    "commit-log"(rest, callOpts) {
+        callOpts.commitAction = rest[0] || "status";
+    },
+};
+
 function parsePlanCliSubargs(args, callOpts) {
     const sub = (args[0] || "show").toLowerCase();
     callOpts.subAction = sub;
@@ -146,23 +168,13 @@ function parsePlanCliSubargs(args, callOpts) {
     if (sub === "promote" || sub === "reorder") { assignPositionTailArgs(rest, callOpts, sub === "reorder"); return; }
     if (sub === "describe" || sub === "note") { assignTextTailField(rest, callOpts, sub === "describe" ? "description" : "note"); return; }
     if (sub === "cluster") { parseClusterPlanSubargs(rest, callOpts); return; }
-    if (sub === "policy") {
-        callOpts.policyAction = (rest[0] || "list").toLowerCase();
-        if (rest.length > 1) callOpts.rule = rest.slice(1).join(" ");
-    } else if (sub === "scan-gate" || sub === "scangate") {
-        if (rest[0] === "reset" || callOpts.resetGate) callOpts.reset = true;
-        if (rest[0] === "skip" || callOpts.skipGate) callOpts.skip = true;
-    } else if (sub === "triage") {
-        if (rest[0] && !callOpts.stagePrompt && !callOpts["stage-prompt"]) callOpts.stagePrompt = rest[0];
-    } else if (sub === "focus") {
-        callOpts.clusterName = rest[0] || null;
-    } else if (sub === "commit-log") {
-        callOpts.commitAction = rest[0] || "status";
-    }
+    const handler = PLAN_SUBARG_HANDLERS[sub];
+    if (handler) handler(rest, callOpts);
 }
 
 const ZONE_CLI_SUBACTIONS = new Set(["set", "clear"]);
 const CONFIG_CLI_SUBACTIONS = new Set(["set", "unset"]);
+const DIR_SCOPED_CLI_ACTIONS = new Set(["scan", "next", "backlog", "status", "tree", "viz"]);
 
 function applySubActionCliArgs(callOpts, args, validSub, secondField, thirdField, fallbackSecond = undefined, joinThird = false) {
     callOpts.subAction = validSub.has(args[0]) ? args[0] : "show";
@@ -172,29 +184,35 @@ function applySubActionCliArgs(callOpts, args, validSub, secondField, thirdField
     }
 }
 
-function parseActionSpecificCliArgs(action, args, dir, opts, callOpts) {
-    if (["scan", "next", "backlog", "status", "tree", "viz"].includes(action)) {
-        return args.length > 0 && isDirArg(args[0], dir) ? applyTargetCandidate(args.shift(), dir, callOpts) : dir;
-    }
-    if (action === "show" || action === "resolve") { callOpts.patterns = args; }
-    else if (action === "suppress") { callOpts.pattern = args[0]; callOpts.patterns = args; }
-    else if (action === "detect") {
+const ACTION_ARG_PARSERS = {
+    show: (args, _dir, _opts, callOpts) => { callOpts.patterns = args; },
+    resolve: (args, _dir, _opts, callOpts) => { callOpts.patterns = args; },
+    suppress: (args, _dir, _opts, callOpts) => { callOpts.pattern = args[0]; callOpts.patterns = args; },
+    detect: (args, dir, opts, callOpts) => {
         callOpts.detector = args[0] || opts.detector || "all";
         if (args[1] && isDirArg(args[1], dir)) return applyTargetCandidate(args[1], dir, callOpts);
-    } else if (action === "exclude") { callOpts.target = args[0] || opts.target; }
-    else if (action === "autofix") { callOpts.fixer = args[0] || "all"; }
-    else if (action === "move") { callOpts.src = args[0]; callOpts.dst = args[1]; }
-    else if (action === "zone") {
-        applySubActionCliArgs(callOpts, args, ZONE_CLI_SUBACTIONS, "target", "zone", opts.target);
-    } else if (action === "config" || action === "directives") {
-        const isConfig = action === "config";
-        applySubActionCliArgs(callOpts, args, CONFIG_CLI_SUBACTIONS, isConfig ? "key" : "phase", isConfig ? "value" : "message", undefined, true);
-    } else if (action === "plan") { parsePlanCliSubargs(args, callOpts); }
-    else if (action === "review") {
+        return undefined;
+    },
+    exclude: (args, _dir, opts, callOpts) => { callOpts.target = args[0] || opts.target; },
+    autofix: (args, _dir, _opts, callOpts) => { callOpts.fixer = args[0] || "all"; },
+    move: (args, _dir, _opts, callOpts) => { callOpts.src = args[0]; callOpts.dst = args[1]; },
+    zone: (args, _dir, opts, callOpts) => { applySubActionCliArgs(callOpts, args, ZONE_CLI_SUBACTIONS, "target", "zone", opts.target); },
+    config: (args, _dir, _opts, callOpts) => { applySubActionCliArgs(callOpts, args, CONFIG_CLI_SUBACTIONS, "key", "value", undefined, true); },
+    directives: (args, _dir, _opts, callOpts) => { applySubActionCliArgs(callOpts, args, CONFIG_CLI_SUBACTIONS, "phase", "message", undefined, true); },
+    plan: (args, _dir, _opts, callOpts) => { parsePlanCliSubargs(args, callOpts); },
+    review: (_args, _dir, opts, callOpts) => {
         if (opts.import) callOpts.importFile = opts.import;
         if (opts.merge && typeof opts.merge === "string") callOpts.mergeDir = opts.merge;
+    },
+};
+
+function parseActionSpecificCliArgs(action, args, dir, opts, callOpts) {
+    if (DIR_SCOPED_CLI_ACTIONS.has(action)) {
+        return args.length > 0 && isDirArg(args[0], dir) ? applyTargetCandidate(args.shift(), dir, callOpts) : dir;
     }
-    return dir;
+    const handler = ACTION_ARG_PARSERS[action];
+    const nextDir = handler ? handler(args, dir, opts, callOpts) : undefined;
+    return nextDir !== undefined ? nextDir : dir;
 }
 
 function parseHealthCliArgs(defaultDir, positionalArgs, opts) {
@@ -222,6 +240,15 @@ function parseHealthCliArgs(defaultDir, positionalArgs, opts) {
     return { action, dir, callOpts };
 }
 
+function printShowIssueItems(items) {
+    for (const it of items) {
+        console.log(`  [${it.status} · ${it.tier} · ${it.severity}] ${it.id} (${it.file}:${it.span}) — ${it.summary}`);
+        if (it.code_excerpt) {
+            for (const line of it.code_excerpt.split("\n")) console.log(`    ${line}`);
+        }
+    }
+}
+
 function printHealthShowResult(result) {
     if (result.view === "concerns") {
         console.log(`plexer health show concerns — ${result.count} design concern signal(s):`);
@@ -241,21 +268,11 @@ function printHealthShowResult(result) {
         if (d.judgment?.score_rationale || d.judgment?.dimension_character) {
             console.log(`  Rationale: ${d.judgment.score_rationale || d.judgment.dimension_character}`);
         }
-        for (const it of result.items) {
-            console.log(`  [${it.status} · ${it.tier} · ${it.severity}] ${it.id} (${it.file}:${it.span}) — ${it.summary}`);
-            if (it.code_excerpt) {
-                for (const line of it.code_excerpt.split("\n")) console.log(`    ${line}`);
-            }
-        }
+        printShowIssueItems(result.items);
         return result;
     }
     console.log(`plexer health show — ${result.count} matching finding(s):`);
-    for (const it of result.items) {
-        console.log(`  [${it.status} · ${it.tier} · ${it.severity}] ${it.id} (${it.file}:${it.span}) — ${it.summary}`);
-        if (it.code_excerpt) {
-            for (const line of it.code_excerpt.split("\n")) console.log(`    ${line}`);
-        }
-    }
+    printShowIssueItems(result.items);
     return result;
 }
 
@@ -361,31 +378,23 @@ function printPlanSubcommandResult(action, result) {
     return false;
 }
 
-function printHealthMutationResult(action, result) {
-    if (printPlanSubcommandResult(action, result)) return true;
-    if (action === "autofix") {
-        if (result.git_dirty_warning) console.log(`  ⚠ ${result.git_dirty_warning}`);
-        console.log(
-            `plexer health autofix (${result.fixer}${result.dry_run ? ", dry-run" : ""}) — ${result.total_edits} edit(s) across ${result.files_changed} file(s)` +
-                (result.reconciled_issue_ids?.length > 0 ? ` (${result.reconciled_issue_ids.length} state issue(s) marked fixed)` : ""),
-        );
-        for (const c of result.changes) {
-            for (const e of c.edits) console.log(`  ${c.file}:L${e.line} [${e.fixer}] ${e.before} → ${e.after}`);
-        }
-        return true;
+function printAutofixCliResult(result) {
+    if (result.git_dirty_warning) console.log(`  ⚠ ${result.git_dirty_warning}`);
+    const reconciled = result.reconciled_issue_ids?.length > 0 ? ` (${result.reconciled_issue_ids.length} state issue(s) marked fixed)` : "";
+    console.log(`plexer health autofix (${result.fixer}${result.dry_run ? ", dry-run" : ""}) — ${result.total_edits} edit(s) across ${result.files_changed} file(s)${reconciled}`);
+    for (const c of result.changes) {
+        for (const e of c.edits) console.log(`  ${c.file}:L${e.line} [${e.fixer}] ${e.before} → ${e.after}`);
     }
+}
+
+function printReviewCliResult(result) {
     if (result.action === "review_run_batches") {
         if (result.status === "failed" || result.status === "error") {
             console.error(`✗ review --run-batches failed (${result.batches_completed}/${result.batches_attempted} completed)`);
             process.exitCode = 1;
-            return true;
+        } else {
+            console.log(`✓ Completed ${result.batches_completed}/${result.batches_attempted} review batch(es) via ${result.runner}. Strict score: ${result.scores?.strict}%`);
         }
-        console.log(`✓ Completed ${result.batches_completed}/${result.batches_attempted} review batch(es) via ${result.runner}. Strict score: ${result.scores?.strict}%`);
-        return true;
-    }
-    if (action === "move") {
-        console.log(`plexer health move${result.dry_run ? " (dry-run)" : ""}: ${result.from} → ${result.to} (${result.updated_importers.length} file(s) updated)`);
-        for (const f of result.updated_importers) console.log(`  updated imports in ${f}`);
         return true;
     }
     if (result.action === "review_prepare") {
@@ -402,12 +411,26 @@ function printHealthMutationResult(action, result) {
         if (result.status === "error" || result.status === "target_anchored_reset") {
             console.error(`✗ ${result.message}`);
             process.exitCode = 1;
-            return true;
+        } else {
+            console.log(`✓ Imported ${result.imported_dimensions} dimension score(s) and ${result.imported_findings} review finding(s). Strict score: ${result.scores.strict}%`);
         }
-        console.log(`✓ Imported ${result.imported_dimensions} dimension score(s) and ${result.imported_findings} review finding(s). Strict score: ${result.scores.strict}%`);
         return true;
     }
     return false;
+}
+
+function printHealthMutationResult(action, result) {
+    if (printPlanSubcommandResult(action, result)) return true;
+    if (action === "autofix") {
+        printAutofixCliResult(result);
+        return true;
+    }
+    if (action === "move") {
+        console.log(`plexer health move${result.dry_run ? " (dry-run)" : ""}: ${result.from} → ${result.to} (${result.updated_importers.length} file(s) updated)`);
+        for (const f of result.updated_importers) console.log(`  updated imports in ${f}`);
+        return true;
+    }
+    return printReviewCliResult(result);
 }
 
 export async function runHealthCommand(defaultDir, positionalArgs = [], opts = {}) {

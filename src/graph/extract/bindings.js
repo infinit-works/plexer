@@ -4,12 +4,18 @@
  * lexical position. */
 class FileBindings {
     map = new Map();
+    typeArgsMap = new Map();
     factoryMap = new Map();
     nodeReturnTypes = new Map();
-    set(scopePath, name, type) {
+    nodeReturnTypeArgs = new Map();
+    set(scopePath, name, type, typeArgs = null) {
         const key = `${scopePath}|${name}`;
         this.map.set(key, type);
         this.factoryMap.delete(key);
+        if (Array.isArray(typeArgs) && typeArgs.length > 0)
+            this.typeArgsMap.set(key, typeArgs);
+        else
+            this.typeArgsMap.delete(key);
     }
     setFactory(scopePath, name, factoryInfo, force = false) {
         if (!name)
@@ -21,12 +27,26 @@ class FileBindings {
     getNodeReturnType(node) {
         return node ? (this.nodeReturnTypes.get(node.startIndex) ?? null) : null;
     }
+    getNodeReturnTypeArgs(node) {
+        return node ? (this.nodeReturnTypeArgs.get(node.startIndex) ?? null) : null;
+    }
     /** Innermost-first: for scope ["a","b"] name "x", tries `a.b|x`, `a|x`, `|x`. */
     lookup(scope, name) {
         for (let i = scope.length; i >= 0; i--) {
             const hit = this.map.get(`${scope.slice(0, i).join(".")}|${name}`);
             if (hit)
                 return hit;
+        }
+        return null;
+    }
+    lookupTypeArgs(scope, name) {
+        for (let i = scope.length; i >= 0; i--) {
+            const key = `${scope.slice(0, i).join(".")}|${name}`;
+            const hit = this.typeArgsMap.get(key);
+            if (hit)
+                return hit;
+            if (this.map.has(key))
+                return null;
         }
         return null;
     }
@@ -43,9 +63,11 @@ class FileBindings {
         return null;
     }
 }
-function recordNodeReturnType(bindings, node, typeName) {
+function recordNodeReturnType(bindings, node, typeName, typeArgs = null) {
     if (node && typeName)
         bindings.nodeReturnTypes.set(node.startIndex, typeName);
+    if (node && Array.isArray(typeArgs) && typeArgs.length > 0)
+        bindings.nodeReturnTypeArgs.set(node.startIndex, typeArgs);
 }
 const FN_VALUE_TYPES = new Set(["arrow_function", "function", "function_expression", "generator_function"]);
 const PHP_DEF_TYPES = new Set([
@@ -94,37 +116,43 @@ function phpDefName(node) {
         return phpClosureName(node);
     return node.type === "anonymous_class" ? "{anonymous}" : null;
 }
+const MODULE_EXPORT_DEF_TYPES = new Set([
+    ...FN_VALUE_TYPES,
+    "class",
+    "class_declaration",
+    "function_declaration",
+    "generator_function_declaration",
+]);
+
+function tsAssignmentDefName(node) {
+    const left = node.childForFieldName("left");
+    const right = node.childForFieldName("right");
+    if (left?.type !== "member_expression" || !right)
+        return null;
+    if (left.text === "module.exports" && MODULE_EXPORT_DEF_TYPES.has(right.type))
+        return right.childForFieldName("name")?.text ?? "default";
+    if (!FN_VALUE_TYPES.has(right.type))
+        return null;
+    const prop = left.childForFieldName("property")?.text;
+    if (!prop || prop === "exports" || !/^[A-Za-z_$][\w$]*$/.test(prop))
+        return null;
+    const objText = left.childForFieldName("object")?.text;
+    const rawOwner = objText && objText !== "exports" && objText !== "module.exports" && objText !== "this"
+        ? objText.replace(/^(?:module\.)?exports\./, "").replace(/\.prototype$/, "")
+        : null;
+    const owner = rawOwner && rawOwner !== "exports" && rawOwner !== "module" ? rawOwner : null;
+    return owner && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? `${owner}.${prop}` : prop;
+}
+
 function tsSpecialDefName(node) {
-    if (node.type === "variable_declarator") {
+    if (node.type === "variable_declarator" || node.type === "public_field_definition") {
         const value = node.childForFieldName("value");
         if (value && FN_VALUE_TYPES.has(value.type))
             return node.childForFieldName("name")?.text ?? null;
+        return null;
     }
-    if (node.type === "public_field_definition") {
-        const value = node.childForFieldName("value");
-        if (value && FN_VALUE_TYPES.has(value.type))
-            return node.childForFieldName("name")?.text ?? null;
-    }
-    if (node.type === "assignment_expression") {
-        const left = node.childForFieldName("left");
-        const right = node.childForFieldName("right");
-        if (left?.type === "member_expression" && right) {
-            if (left.text === "module.exports" && (FN_VALUE_TYPES.has(right.type) || right.type === "class" || right.type === "class_declaration" || right.type === "function_declaration" || right.type === "generator_function_declaration")) {
-                return right.childForFieldName("name")?.text ?? "default";
-            }
-            if (FN_VALUE_TYPES.has(right.type)) {
-                const prop = left.childForFieldName("property")?.text;
-                if (prop && prop !== "exports" && /^[A-Za-z_$][\w$]*$/.test(prop)) {
-                    const objText = left.childForFieldName("object")?.text;
-                    const rawOwner = objText && objText !== "exports" && objText !== "module.exports" && objText !== "this"
-                        ? objText.replace(/^(?:module\.)?exports\./, "").replace(/\.prototype$/, "")
-                        : null;
-                    const owner = rawOwner && rawOwner !== "exports" && rawOwner !== "module" ? rawOwner : null;
-                    return owner && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? `${owner}.${prop}` : prop;
-                }
-            }
-        }
-    }
+    if (node.type === "assignment_expression")
+        return tsAssignmentDefName(node);
     return null;
 }
 
@@ -371,15 +399,32 @@ export function collectBindings(root, lang) {
 }
 /** Import aliases (`... as F`) can be declared anywhere relative to their use
  * textually, so this scans the whole tree once, ahead of the scope-aware walk. */
-function collectAliases(node, lang, aliases) {
-    if ((lang === "typescript" || lang === "tsx") && (
-        node.type === "function_declaration" ||
-        node.type === "generator_function_declaration" ||
-        node.type === "method_definition" ||
-        FN_VALUE_TYPES.has(node.type)
-    )) {
+const TS_ALIAS_STOP_TYPES = new Set([
+    "function_declaration",
+    "generator_function_declaration",
+    "method_definition",
+    ...FN_VALUE_TYPES,
+]);
+
+function recordPhpOrKotlinAlias(node, lang, aliases) {
+    if (lang === "php" && node.type === "namespace_use_clause") {
+        const names = node.namedChildren.filter((c) => c.type === "name");
+        const q = node.namedChildren.find((c) => c.type === "qualified_name");
+        const orig = q ? q.text.replace(/^.*\\/, "") : names[0]?.text;
+        const alias = q && names.length >= 1 ? names.at(-1)?.text : names.length >= 2 ? names[1]?.text : null;
+        if (orig && alias)
+            aliases.set(alias, orig);
         return;
     }
+    if (lang === "kotlin" && node.type === "import_header") {
+        const id = node.namedChildren.find((c) => c.type === "identifier")?.text;
+        const alias = node.namedChildren.find((c) => c.type === "import_alias")?.namedChildren.find((c) => c.type === "type_identifier")?.text;
+        if (id && alias)
+            aliases.set(alias, id.split(".").pop());
+    }
+}
+
+function recordLangAliasNode(node, lang, aliases) {
     if (lang === "python" && node.type === "aliased_import") {
         const nameNode = node.childForFieldName("name");
         const aliasNode = node.childForFieldName("alias");
@@ -387,27 +432,24 @@ function collectAliases(node, lang, aliases) {
             const orig = nameNode.type === "dotted_name" ? (nameNode.namedChildren.at(-1)?.text ?? nameNode.text) : nameNode.text;
             aliases.set(aliasNode.text, orig);
         }
+        return;
     }
-    else if ((lang === "typescript" || lang === "tsx") && node.type === "import_specifier") {
+    if ((lang === "typescript" || lang === "tsx") && node.type === "import_specifier") {
         const nameNode = node.childForFieldName("name");
         const aliasNode = node.childForFieldName("alias");
         if (nameNode && aliasNode)
             aliases.set(aliasNode.text, nameNode.text);
+        return;
     }
-    else if (lang === "php" && node.type === "namespace_use_clause") {
-        const names = node.namedChildren.filter((c) => c.type === "name");
-        const q = node.namedChildren.find((c) => c.type === "qualified_name");
-        const orig = q ? q.text.replace(/^.*\\/, "") : names[0]?.text;
-        const alias = q && names.length >= 1 ? names.at(-1)?.text : names.length >= 2 ? names[1]?.text : null;
-        if (orig && alias)
-            aliases.set(alias, orig);
-    }
-    else if (lang === "kotlin" && node.type === "import_header") {
-        const id = node.namedChildren.find((c) => c.type === "identifier")?.text;
-        const alias = node.namedChildren.find((c) => c.type === "import_alias")?.namedChildren.find((c) => c.type === "type_identifier")?.text;
-        if (id && alias)
-            aliases.set(alias, id.split(".").pop());
-    }
+    recordPhpOrKotlinAlias(node, lang, aliases);
+}
+
+function collectAliases(node, lang, aliases) {
+    if (node.namedChildCount === 0)
+        return;
+    if ((lang === "typescript" || lang === "tsx") && TS_ALIAS_STOP_TYPES.has(node.type))
+        return;
+    recordLangAliasNode(node, lang, aliases);
     for (const child of node.namedChildren)
         collectAliases(child, lang, aliases);
 }
@@ -451,38 +493,88 @@ function collectGoReturnTypes(node, classScope, returnTypes, bindings) {
         }
     }
 }
+function inferTsBodyReturnType(fnNode, classScope, aliases) {
+    const body = fnNode?.childForFieldName?.("body");
+    if (!body)
+        return null;
+    let found = null;
+    const scan = (n) => {
+        if (found)
+            return;
+        if (n.type === "function_declaration" || n.type === "class_declaration" || FN_VALUE_TYPES.has(n.type))
+            return;
+        if (n.type === "return_statement") {
+            const expr = unwrapAwaitExpr(n.namedChildren[0]);
+            if (expr?.type === "this" && classScope) {
+                found = { type: classScope.split(".").pop(), typeArgs: null };
+                return;
+            }
+            const nt = tsNewTypeInfo(expr, aliases);
+            if (nt) {
+                found = nt;
+                return;
+            }
+        }
+        for (const c of n.namedChildren)
+            scan(c);
+    };
+    scan(body);
+    return found;
+}
 function collectTsReturnTypes(node, classScope, aliases, returnTypes, bindings) {
     if (node.type === "class_declaration" || node.type === "abstract_class_declaration")
         return node.childForFieldName("name")?.text ?? classScope;
     if (node.type === "function_declaration" || node.type === "generator_function_declaration" || node.type === "method_definition" ||
         node.type === "function_signature" || node.type === "method_signature") {
         const name = node.childForFieldName("name")?.text;
-        const ret = tsAnnotationTypeName(node.childForFieldName("return_type"), aliases);
-        if (name && ret)
-            recordReturnTypeEntry(name, [ret], node, classScope, returnTypes, bindings);
+        const retInfo = tsAnnotationTypeInfo(node.childForFieldName("return_type"), aliases, classScope)
+            ?? inferTsBodyReturnType(node, classScope, aliases);
+        if (name && retInfo?.type) {
+            recordReturnTypeEntry(name, [retInfo.type], node, classScope, returnTypes, bindings);
+            if (retInfo.typeArgs?.length)
+                recordNodeReturnType(bindings, node, retInfo.type, retInfo.typeArgs);
+        }
     }
     else if (node.type === "variable_declarator" || node.type === "public_field_definition") {
         const value = node.childForFieldName("value");
         const name = value && FN_VALUE_TYPES.has(value.type) ? node.childForFieldName("name")?.text : null;
-        const ret = name ? tsAnnotationTypeName(value.childForFieldName("return_type"), aliases) : null;
-        if (name && ret)
-            recordReturnTypeEntry(name, [ret], node, classScope, returnTypes, bindings);
+        const retInfo = name
+            ? (tsAnnotationTypeInfo(value.childForFieldName("return_type"), aliases, classScope) ?? inferTsBodyReturnType(value, classScope, aliases))
+            : null;
+        if (name && retInfo?.type) {
+            recordReturnTypeEntry(name, [retInfo.type], node, classScope, returnTypes, bindings);
+            if (retInfo.typeArgs?.length)
+                recordNodeReturnType(bindings, node, retInfo.type, retInfo.typeArgs);
+        }
     }
     return classScope;
 }
-function kotlinTypeName(node, aliases = null) {
+function kotlinTypeInfo(node, aliases = null) {
     if (!node)
         return null;
     if (node.type === "nullable_type") {
         const inner = node.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type");
-        return kotlinTypeName(inner, aliases);
+        return kotlinTypeInfo(inner, aliases);
     }
     if (node.type === "user_type") {
         const st = node.namedChildren.filter((c) => c.type === "simple_user_type");
-        const raw = st.at(-1)?.namedChildren.find((c) => c.type === "type_identifier")?.text
-            ?? node.namedChildren.filter((c) => c.type === "type_identifier").at(-1)?.text
-            ?? null;
-        return raw ? (aliases?.get(raw) ?? raw) : null;
+        const leaf = st.at(-1) ?? node;
+        const raw = leaf.namedChildren.find((c) => c.type === "type_identifier")?.text ?? null;
+        if (!raw)
+            return null;
+        const tArgsNode = leaf.namedChildren.find((c) => c.type === "type_arguments");
+        const typeArgs = [];
+        if (tArgsNode) {
+            for (const proj of tArgsNode.namedChildren) {
+                const ut = proj.type === "type_projection"
+                    ? proj.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type")
+                    : proj;
+                const argName = kotlinTypeInfo(ut, aliases)?.type;
+                if (argName)
+                    typeArgs.push(argName);
+            }
+        }
+        return { type: aliases?.get(raw) ?? raw, typeArgs };
     }
     return null;
 }
@@ -491,9 +583,12 @@ function collectJavaReturnTypes(node, classScope, returnTypes, bindings) {
         return node.childForFieldName("name")?.text ?? classScope;
     if (node.type === "method_declaration") {
         const name = node.childForFieldName("name")?.text;
-        const ret = javaTypeName(node.childForFieldName("type"));
-        if (name && ret)
-            recordReturnTypeEntry(name, [ret], node, classScope, returnTypes, bindings);
+        const retInfo = javaTypeInfo(node.childForFieldName("type"));
+        if (name && retInfo?.type) {
+            recordReturnTypeEntry(name, [retInfo.type], node, classScope, returnTypes, bindings);
+            if (retInfo.typeArgs?.length)
+                recordNodeReturnType(bindings, node, retInfo.type, retInfo.typeArgs);
+        }
     }
     return classScope;
 }
@@ -503,9 +598,12 @@ function collectKotlinReturnTypes(node, classScope, aliases, returnTypes, bindin
     if (node.type === "function_declaration") {
         const name = kotlinDefName(node);
         const typeNode = node.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type");
-        const ret = kotlinTypeName(typeNode, aliases);
-        if (name && ret)
-            recordReturnTypeEntry(name, [ret], node, classScope, returnTypes, bindings);
+        const retInfo = kotlinTypeInfo(typeNode, aliases);
+        if (name && retInfo?.type) {
+            recordReturnTypeEntry(name, [retInfo.type], node, classScope, returnTypes, bindings);
+            if (retInfo.typeArgs?.length)
+                recordNodeReturnType(bindings, node, retInfo.type, retInfo.typeArgs);
+        }
     }
     return classScope;
 }
@@ -516,9 +614,12 @@ function collectSwiftReturnTypes(node, classScope, returnTypes, bindings) {
         const name = swiftDefName(node);
         const retNode = node.namedChildren.find((c) => c.type === "function_result")
             ?.namedChildren.find((c) => c.type === "user_type" || c.type === "optional_type");
-        const ret = swiftTypeName(retNode);
-        if (name && ret)
-            recordReturnTypeEntry(name, [ret], node, classScope, returnTypes, bindings);
+        const retInfo = swiftTypeInfo(retNode);
+        if (name && retInfo?.type) {
+            recordReturnTypeEntry(name, [retInfo.type], node, classScope, returnTypes, bindings);
+            if (retInfo.typeArgs?.length)
+                recordNodeReturnType(bindings, node, retInfo.type, retInfo.typeArgs);
+        }
     }
     return classScope;
 }
@@ -527,7 +628,7 @@ function collectPhpReturnTypes(node, classScope, aliases, returnTypes, bindings)
         return node.childForFieldName("name")?.text ?? classScope;
     if (node.type === "method_declaration" || node.type === "function_definition") {
         const name = node.childForFieldName("name")?.text;
-        const rawRet = phpTypeName(node.childForFieldName("return_type"));
+        const rawRet = phpTypeName(node.childForFieldName("return_type"), classScope);
         const ret = rawRet ? (aliases.get(rawRet) ?? rawRet) : null;
         if (name && ret)
             recordReturnTypeEntry(name, [ret], node, classScope, returnTypes, bindings);
@@ -535,6 +636,8 @@ function collectPhpReturnTypes(node, classScope, aliases, returnTypes, bindings)
     return classScope;
 }
 function collectReturnTypes(node, lang, classScope, aliases, returnTypes, bindings) {
+    if (node.namedChildCount === 0)
+        return;
     let nextClassScope = classScope;
     if (lang === "python")
         nextClassScope = collectPyReturnTypes(node, classScope, aliases, returnTypes, bindings);
@@ -559,6 +662,8 @@ function collectReturnTypes(node, lang, classScope, aliases, returnTypes, bindin
  * path (distinct from `scope` once we're inside one of its methods) — that's
  * where `self.attr`/`this.attr` bindings live. */
 function visit(node, lang, scope, scopePath, classScope, bindings, aliases, returnTypes) {
+    if (node.namedChildCount === 0)
+        return;
     if (lang === "python")
         handlePy(node, scope, scopePath, classScope, bindings, aliases, returnTypes);
     else if (lang === "go")
@@ -626,24 +731,46 @@ function unwindMemberChain(obj, spec, depth = 0) {
     return null;
 }
 
+function extractNavCallTarget(cur) {
+    if (cur.type !== "call_expression")
+        return null;
+    const target = cur.namedChildren[0];
+    if (target?.type === "simple_identifier")
+        return { callee: target.text };
+    if (target?.type === "navigation_expression") {
+        const member = target.namedChildren.find((c) => c.type === "navigation_suffix")
+            ?.namedChildren.find((c) => c.type === "simple_identifier")?.text;
+        const recv = target.namedChildren[0]?.text;
+        return member && recv ? { callee: member, viaMember: true, receiver: recv } : null;
+    }
+    return null;
+}
+
+function extractPhpCallTarget(cur) {
+    if (cur.type === "function_call_expression") {
+        const fn = cur.childForFieldName("function");
+        return fn?.type === "name" ? { callee: fn.text } : null;
+    }
+    if (cur.type === "member_call_expression" || cur.type === "nullsafe_member_call_expression") {
+        const nameNode = cur.childForFieldName("name");
+        const obj = cur.childForFieldName("object");
+        const recv = obj?.type === "variable_name" ? (obj.text === "$this" ? "this" : obj.text) : obj?.text;
+        return nameNode && recv ? { callee: nameNode.text, viaMember: true, receiver: recv } : null;
+    }
+    if (cur.type === "scoped_call_expression") {
+        const nameNode = cur.childForFieldName("name");
+        const sc = cur.childForFieldName("scope")?.text?.replace(/^.*\\/, "");
+        return nameNode && sc ? { callee: nameNode.text, viaMember: true, receiver: sc } : null;
+    }
+    return null;
+}
+
 function extractCallTarget(expr, lang) {
     const cur = unwrapAwaitExpr(expr);
     if (!cur)
         return null;
-    if (lang === "kotlin" || lang === "swift") {
-        if (cur.type !== "call_expression")
-            return null;
-        const target = cur.namedChildren[0];
-        if (target?.type === "simple_identifier")
-            return { callee: target.text };
-        if (target?.type === "navigation_expression") {
-            const member = target.namedChildren.find((c) => c.type === "navigation_suffix")
-                ?.namedChildren.find((c) => c.type === "simple_identifier")?.text;
-            const recv = target.namedChildren[0]?.text?.replace(/^self$/, "self");
-            return member && recv ? { callee: member, viaMember: true, receiver: recv } : null;
-        }
-        return null;
-    }
+    if (lang === "kotlin" || lang === "swift")
+        return extractNavCallTarget(cur);
     if (lang === "java" && cur.type === "method_invocation") {
         const nameNode = cur.childForFieldName("name");
         const obj = cur.childForFieldName("object");
@@ -654,24 +781,8 @@ function extractCallTarget(expr, lang) {
         const recv = unwindMemberChain(obj, CALL_TARGET_SPECS.java) ?? obj.text;
         return { callee: nameNode.text, viaMember: true, receiver: recv };
     }
-    if (lang === "php") {
-        if (cur.type === "function_call_expression") {
-            const fn = cur.childForFieldName("function");
-            return fn?.type === "name" ? { callee: fn.text } : null;
-        }
-        if (cur.type === "member_call_expression" || cur.type === "nullsafe_member_call_expression") {
-            const nameNode = cur.childForFieldName("name");
-            const obj = cur.childForFieldName("object");
-            const recv = obj?.type === "variable_name" ? (obj.text === "$this" ? "this" : obj.text) : obj?.text;
-            return nameNode && recv ? { callee: nameNode.text, viaMember: true, receiver: recv } : null;
-        }
-        if (cur.type === "scoped_call_expression") {
-            const nameNode = cur.childForFieldName("name");
-            const sc = cur.childForFieldName("scope")?.text?.replace(/^.*\\/, "");
-            return nameNode && sc ? { callee: nameNode.text, viaMember: true, receiver: sc } : null;
-        }
-        return null;
-    }
+    if (lang === "php")
+        return extractPhpCallTarget(cur);
     const spec = CALL_TARGET_SPECS[lang];
     if (!spec || cur.type !== spec.callType)
         return null;
@@ -719,54 +830,83 @@ function collectPyUnionParts(n, parts) {
         parts.push(n);
 }
 
-function pyGenericTypeName(node, aliases) {
+function pyGenericTypeInfo(node, aliases) {
     const base = node.namedChildren[0];
     const baseLeaf = base?.type === "attribute" ? base.childForFieldName("attribute")?.text : base?.text;
-    const tp = (baseLeaf === "Optional" || baseLeaf === "Union")
-        ? node.namedChildren.find((c) => c.type === "type_parameter")
-        : null;
+    const tp = node.namedChildren.find((c) => c.type === "type_parameter");
     if (!tp)
-        return null;
-    const nonNone = tp.namedChildren.filter((c) => c.type !== "none" && c.text.trim() !== "None");
-    return nonNone.length === 1 ? pyTypeName(nonNone[0], aliases) : null;
+        return baseLeaf ? { type: resolveAlias(baseLeaf, aliases), typeArgs: null } : null;
+    if (baseLeaf === "Optional" || baseLeaf === "Union") {
+        const nonNone = tp.namedChildren.filter((c) => c.type !== "none" && c.text.trim() !== "None");
+        return nonNone.length === 1 ? pyTypeInfo(nonNone[0], aliases) : null;
+    }
+    const typeArgs = tp.namedChildren.map((c) => pyTypeName(c, aliases)).filter(Boolean);
+    return baseLeaf ? { type: resolveAlias(baseLeaf, aliases), typeArgs } : null;
 }
 
-function pyTypeName(node, aliases) {
+function pyTypeInfo(node, aliases) {
     if (!node || node.type === "none" || node.text === "None")
         return null;
     if (node.type === "type")
-        return pyTypeName(node.namedChildren[0] ?? null, aliases);
+        return pyTypeInfo(node.namedChildren[0] ?? null, aliases);
+    if (node.type === "string") {
+        const sc = node.namedChildren.find((c) => c.type === "string_content")?.text?.trim()
+            ?? node.text.replace(/^["']|["']$/g, "").trim();
+        if (!sc || sc === "None")
+            return null;
+        const gen = /^([A-Za-z_]\w*)\[([^\]]+)\]$/.exec(sc);
+        if (gen) {
+            return {
+                type: resolveAlias(gen[1], aliases),
+                typeArgs: gen[2].split(",").map((s) => resolveAlias(s.trim(), aliases)).filter(Boolean),
+            };
+        }
+        return /^[A-Za-z_]\w*$/.test(sc) ? { type: resolveAlias(sc, aliases), typeArgs: null } : null;
+    }
     if (node.type === "identifier")
-        return resolveAlias(node.text, aliases);
+        return { type: resolveAlias(node.text, aliases), typeArgs: null };
     if (node.type === "attribute") {
         const attr = node.childForFieldName("attribute") ?? node.namedChildren.at(-1);
-        return attr?.type === "identifier" ? resolveAlias(attr.text, aliases) : null;
+        return attr?.type === "identifier" ? { type: resolveAlias(attr.text, aliases), typeArgs: null } : null;
     }
     if (node.type === "binary_operator" || node.type === "union_type") {
         const parts = [];
         collectPyUnionParts(node, parts);
-        return parts.length === 1 ? pyTypeName(parts[0], aliases) : null;
+        return parts.length === 1 ? pyTypeInfo(parts[0], aliases) : null;
     }
     if (node.type === "generic_type")
-        return pyGenericTypeName(node, aliases);
+        return pyGenericTypeInfo(node, aliases);
     return null;
 }
-function callTypeName(node, aliases) {
+function pyTypeName(node, aliases) {
+    return pyTypeInfo(node, aliases)?.type ?? null;
+}
+function callTypeInfo(node, aliases) {
     const rhs = unwrapAwaitExpr(node);
     if (rhs?.type !== "call")
         return null;
     const fn = rhs.childForFieldName("function");
     let name = null;
+    let typeArgs = null;
     if (fn?.type === "identifier") {
         name = fn.text;
-    } else if (fn?.type === "attribute") {
+    }
+    else if (fn?.type === "attribute") {
         const attr = fn.childForFieldName("attribute") ?? fn.namedChildren.at(-1);
         if (attr?.type === "identifier")
             name = attr.text;
     }
+    else if (fn?.type === "subscript") {
+        const val = fn.childForFieldName("value") ?? fn.namedChildren[0];
+        if (val?.type === "identifier")
+            name = val.text;
+        else if (val?.type === "attribute")
+            name = (val.childForFieldName("attribute") ?? val.namedChildren.at(-1))?.text ?? null;
+        typeArgs = fn.namedChildren.slice(1).map((c) => pyTypeName(c, aliases)).filter(Boolean);
+    }
     if (!name || !/^[A-Z]/.test(name))
         return null;
-    return aliases.get(name) ?? name;
+    return { type: aliases.get(name) ?? name, typeArgs };
 }
 /** Swift variable->type bindings from the confident, syntax-local clues:
  * a typed parameter (`func feed(animal: Animal)`, `init(keeper k: Keeper)` —
@@ -778,30 +918,20 @@ function callTypeName(node, aliases) {
  * convention is trusted in handleGo). A property directly inside a type body is
  * a field: bound at the type's scope, both bare (`repo.save()`) and
  * `self.`-prefixed (`self.repo.save()`), like Java's fields. */
-function handleSwift(node, scopePath, classScope, bindings, returnTypes) {
-    if (node.type === "parameter") {
-        const ids = node.namedChildren.filter((c) => c.type === "simple_identifier");
-        const name = ids.at(-1)?.text;
-        const type = swiftTypeName(node.namedChildren.find((c) => c.type === "user_type" || c.type === "optional_type"));
-        if (name && type)
-            bindings.set(scopePath, name, type);
+function handleSwiftOptionalBinding(node, scopePath, classScope, bindings, returnTypes) {
+    const name = node.namedChildren.find((c) => c.type === "pattern")?.namedChildren.find((c) => c.type === "simple_identifier")?.text;
+    const val = node.namedChildren.find((c) => c.type === "call_expression" || c.type === "simple_identifier");
+    if (!name || !val)
         return;
-    }
-    if (node.type === "optional_binding_condition" || node.type === "implicitly_unwrapped_optional") {
-        const name = node.namedChildren.find((c) => c.type === "pattern")?.namedChildren.find((c) => c.type === "simple_identifier")?.text;
-        const val = node.namedChildren.find((c) => c.type === "call_expression" || c.type === "simple_identifier");
-        if (name && val) {
-            const ct = val.type === "call_expression" ? extractCallTarget(val, "swift") : null;
-            const t = swiftCtorTypeName(val) ?? lookupIntraReturnTypes(ct, classScope, returnTypes)?.[0] ?? null;
-            if (t)
-                bindings.set(scopePath, name, t);
-            else if (ct)
-                bindings.setFactory(scopePath, name, ct);
-        }
-        return;
-    }
-    if (node.type !== "property_declaration")
-        return;
+    const ct = val.type === "call_expression" ? extractCallTarget(val, "swift") : null;
+    const t = swiftCtorTypeName(val) ?? lookupIntraReturnTypes(ct, classScope, returnTypes)?.[0] ?? null;
+    if (t)
+        bindings.set(scopePath, name, t);
+    else if (ct)
+        bindings.setFactory(scopePath, name, ct);
+}
+
+function handleSwiftProperty(node, scopePath, classScope, bindings, returnTypes) {
     const name = node.namedChildren
         .find((c) => c.type === "pattern")
         ?.namedChildren.find((c) => c.type === "simple_identifier")?.text;
@@ -812,42 +942,62 @@ function handleSwift(node, scopePath, classScope, bindings, returnTypes) {
         ?.namedChildren.find((c) => c.type === "user_type" || c.type === "optional_type");
     const initCall = node.namedChildren.find((c) => c.type === "call_expression");
     const callTarget = initCall ? extractCallTarget(initCall, "swift") : null;
-    const type = swiftTypeName(annotated) ??
+    const annInfo = swiftTypeInfo(annotated);
+    const type = annInfo?.type ??
         swiftCtorTypeName(initCall) ??
         lookupIntraReturnTypes(callTarget, classScope, returnTypes)?.[0] ?? null;
     const isField = node.parent?.type === "class_body" || node.parent?.type === "protocol_body";
     const target = isField ? (classScope ?? scopePath) : scopePath;
-    if (type) {
-        bindings.set(target, name, type);
-        if (isField) {
-            bindings.set(target, `self.${name}`, type);
-            if (classScope)
-                bindings.set(target, `${classScope}.${name}`, type);
-        }
+    if (!type) {
+        if (callTarget)
+            bindings.setFactory(target, isField ? `self.${name}` : name, callTarget);
+        return;
     }
-    else if (callTarget) {
-        bindings.setFactory(target, isField ? `self.${name}` : name, callTarget);
+    bindings.set(target, name, type, annInfo?.typeArgs);
+    if (isField) {
+        bindings.set(target, `self.${name}`, type, annInfo?.typeArgs);
+        if (classScope)
+            bindings.set(target, `${classScope}.${name}`, type, annInfo?.typeArgs);
     }
 }
-/** A Swift type node's bare name: a `user_type`'s LAST type_identifier (so a
- * module-qualified `Foundation.Date` binds as `Date`, generic arguments live in
- * nested nodes and never leak in), unwrapping one level of optional (`Animal?`).
- * Collections, tuples, and function types bind nothing — no single confident
- * receiver type to name. */
-function swiftTypeName(node) {
+
+function handleSwift(node, scopePath, classScope, bindings, returnTypes) {
+    if (node.type === "parameter") {
+        const name = node.namedChildren.filter((c) => c.type === "simple_identifier").at(-1)?.text;
+        const info = swiftTypeInfo(node.namedChildren.find((c) => c.type === "user_type" || c.type === "optional_type"));
+        if (name && info?.type)
+            bindings.set(scopePath, name, info.type, info.typeArgs);
+        return;
+    }
+    if (node.type === "optional_binding_condition" || node.type === "implicitly_unwrapped_optional") {
+        handleSwiftOptionalBinding(node, scopePath, classScope, bindings, returnTypes);
+        return;
+    }
+    if (node.type === "property_declaration")
+        handleSwiftProperty(node, scopePath, classScope, bindings, returnTypes);
+}
+function swiftTypeInfo(node) {
     if (!node)
         return null;
-    if (node.type === "optional_type") {
-        return swiftTypeName(node.namedChildren.find((c) => c.type === "user_type"));
-    }
+    if (node.type === "optional_type")
+        return swiftTypeInfo(node.namedChildren.find((c) => c.type === "user_type"));
     if (node.type !== "user_type")
         return null;
     const ids = node.namedChildren.filter((c) => c.type === "type_identifier");
-    return ids.at(-1)?.text ?? null;
+    const type = ids.at(-1)?.text ?? null;
+    if (!type)
+        return null;
+    const taNode = node.namedChildren.find((c) => c.type === "type_arguments");
+    const typeArgs = [];
+    if (taNode) {
+        for (const c of taNode.namedChildren) {
+            const arg = swiftTypeInfo(c)?.type;
+            if (arg)
+                typeArgs.push(arg);
+        }
+    }
+    return { type, typeArgs };
 }
-/** The type constructed by an initializer call (`Vet()` → `Vet`), or null when
- * the callee isn't a bare UpperCamelCase name — a lowercase callee is an
- * ordinary function whose return type a single-file pass cannot know. */
 function swiftCtorTypeName(call) {
     if (call?.type !== "call_expression")
         return null;
@@ -859,15 +1009,15 @@ function swiftCtorTypeName(call) {
 function handleKotlin(node, scopePath, classScope, bindings, aliases, returnTypes) {
     if (node.type === "parameter" || node.type === "class_parameter") {
         const name = node.namedChildren.find((c) => c.type === "simple_identifier")?.text;
-        const type = kotlinTypeName(node.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type"), aliases);
-        if (!name || !type)
+        const info = kotlinTypeInfo(node.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type"), aliases);
+        if (!name || !info?.type)
             return;
-        bindings.set(scopePath, name, type);
+        bindings.set(scopePath, name, info.type, info.typeArgs);
         if (node.type === "class_parameter" && classScope) {
-            bindings.set(classScope, name, type);
-            bindings.set(classScope, `this.${name}`, type);
-            bindings.set(classScope, `self.${name}`, type);
-            bindings.set(classScope, `${classScope}.${name}`, type);
+            bindings.set(classScope, name, info.type, info.typeArgs);
+            bindings.set(classScope, `this.${name}`, info.type, info.typeArgs);
+            bindings.set(classScope, `self.${name}`, info.type, info.typeArgs);
+            bindings.set(classScope, `${classScope}.${name}`, info.type, info.typeArgs);
         }
         return;
     }
@@ -877,22 +1027,22 @@ function handleKotlin(node, scopePath, classScope, bindings, aliases, returnType
     const name = vd?.namedChildren.find((c) => c.type === "simple_identifier")?.text;
     if (!name)
         return;
-    const annotated = kotlinTypeName(vd?.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type"), aliases);
+    const annInfo = kotlinTypeInfo(vd?.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type"), aliases);
     const initCall = node.namedChildren.find((c) => c.type === "call_expression");
     const callTarget = initCall ? extractCallTarget(initCall, "kotlin") : null;
     const ctorName = initCall?.namedChildren[0]?.type === "simple_identifier" && /^[A-Z]/.test(initCall.namedChildren[0].text)
         ? (aliases.get(initCall.namedChildren[0].text) ?? initCall.namedChildren[0].text)
         : null;
-    const type = annotated ?? ctorName ?? lookupIntraReturnTypes(callTarget, classScope, returnTypes)?.[0] ?? null;
+    const type = annInfo?.type ?? ctorName ?? lookupIntraReturnTypes(callTarget, classScope, returnTypes)?.[0] ?? null;
     const isField = node.parent?.type === "class_body";
     const target = isField ? (classScope ?? scopePath) : scopePath;
     if (type) {
-        bindings.set(target, name, type);
+        bindings.set(target, name, type, annInfo?.typeArgs);
         if (isField) {
-            bindings.set(target, `this.${name}`, type);
-            bindings.set(target, `self.${name}`, type);
+            bindings.set(target, `this.${name}`, type, annInfo?.typeArgs);
+            bindings.set(target, `self.${name}`, type, annInfo?.typeArgs);
             if (classScope)
-                bindings.set(target, `${classScope}.${name}`, type);
+                bindings.set(target, `${classScope}.${name}`, type, annInfo?.typeArgs);
         }
     }
     else if (callTarget) {
@@ -916,70 +1066,77 @@ function handleR(node, scopePath, bindings) {
             bindings.set(scopePath, lhs.text, cls);
     }
 }
+function bindPhpPropertyField(classScope, prop, type, bindings) {
+    bindings.set(classScope, `this.${prop}`, type);
+    bindings.set(classScope, `self.${prop}`, type);
+    bindings.set(classScope, `${classScope}.${prop}`, type);
+}
+
+function handlePhpParameter(node, scopePath, classScope, bindings, aliases) {
+    const rawType = phpTypeName(node.childForFieldName("type"));
+    const type = rawType ? (aliases.get(rawType) ?? rawType) : null;
+    const name = node.childForFieldName("name");
+    if (!type || name?.type !== "variable_name")
+        return;
+    bindings.set(scopePath, name.text, type);
+    if (node.type === "property_promotion_parameter" && classScope)
+        bindPhpPropertyField(classScope, name.text.replace(/^\$/, ""), type, bindings);
+}
+
+function handlePhpPropertyDecl(node, classScope, bindings, aliases) {
+    const rawType = phpTypeName(node.childForFieldName("type"));
+    const type = rawType ? (aliases.get(rawType) ?? rawType) : null;
+    if (!type)
+        return;
+    for (const el of node.namedChildren) {
+        if (el.type !== "property_element")
+            continue;
+        const v = el.namedChildren.find((c) => c.type === "variable_name")?.text?.replace(/^\$/, "");
+        if (v)
+            bindPhpPropertyField(classScope, v, type, bindings);
+    }
+}
+
+function handlePhpAssignment(node, scopePath, classScope, bindings, aliases, returnTypes) {
+    const left = node.childForFieldName("left");
+    const right = node.childForFieldName("right");
+    let type = right?.type === "object_creation_expression" ? phpNewType(right) : null;
+    if (type)
+        type = aliases.get(type) ?? type;
+    const callTarget = !type ? extractCallTarget(right, "php") : null;
+    if (!type && callTarget)
+        type = lookupIntraReturnTypes(callTarget, classScope, returnTypes)?.[0] ?? null;
+    if (left?.type === "variable_name") {
+        if (type)
+            bindings.set(scopePath, left.text, type);
+        else if (callTarget)
+            bindings.setFactory(scopePath, left.text, callTarget);
+        return;
+    }
+    if (left?.type === "member_access_expression" && left.childForFieldName("object")?.text === "$this" && classScope) {
+        const prop = left.childForFieldName("name")?.text;
+        const rhsVarType = !type && right?.type === "variable_name" ? bindings.lookup(scopePath ? scopePath.split(".") : [], right.text) : null;
+        const resolved = type ?? rhsVarType;
+        if (prop && resolved)
+            bindPhpPropertyField(classScope, prop, resolved, bindings);
+        else if (prop && callTarget)
+            bindings.setFactory(classScope, `this.${prop}`, callTarget);
+    }
+}
+
 /** PHP variable->type bindings from typed parameters, ctor property promotion,
  * typed class properties, `new Foo()`, and `$this->prop` assignments. */
 function handlePhp(node, scopePath, classScope, bindings, aliases, returnTypes) {
     if (node.type === "simple_parameter" || node.type === "property_promotion_parameter") {
-        const rawType = phpTypeName(node.childForFieldName("type"));
-        const type = rawType ? (aliases.get(rawType) ?? rawType) : null;
-        const name = node.childForFieldName("name");
-        if (type && name?.type === "variable_name") {
-            bindings.set(scopePath, name.text, type);
-            if (node.type === "property_promotion_parameter" && classScope) {
-                const prop = name.text.replace(/^\$/, "");
-                bindings.set(classScope, `this.${prop}`, type);
-                bindings.set(classScope, `self.${prop}`, type);
-                bindings.set(classScope, `${classScope}.${prop}`, type);
-            }
-        }
+        handlePhpParameter(node, scopePath, classScope, bindings, aliases);
         return;
     }
     if (node.type === "property_declaration" && classScope) {
-        const rawType = phpTypeName(node.childForFieldName("type"));
-        const type = rawType ? (aliases.get(rawType) ?? rawType) : null;
-        if (!type)
-            return;
-        for (const el of node.namedChildren) {
-            if (el.type === "property_element") {
-                const v = el.namedChildren.find((c) => c.type === "variable_name")?.text?.replace(/^\$/, "");
-                if (v) {
-                    bindings.set(classScope, `this.${v}`, type);
-                    bindings.set(classScope, `self.${v}`, type);
-                    bindings.set(classScope, `${classScope}.${v}`, type);
-                }
-            }
-        }
+        handlePhpPropertyDecl(node, classScope, bindings, aliases);
         return;
     }
-    if (node.type === "assignment_expression") {
-        const left = node.childForFieldName("left");
-        const right = node.childForFieldName("right");
-        let type = right?.type === "object_creation_expression" ? phpNewType(right) : null;
-        if (type)
-            type = aliases.get(type) ?? type;
-        const callTarget = !type ? extractCallTarget(right, "php") : null;
-        if (!type && callTarget)
-            type = lookupIntraReturnTypes(callTarget, classScope, returnTypes)?.[0] ?? null;
-        if (left?.type === "variable_name") {
-            if (type)
-                bindings.set(scopePath, left.text, type);
-            else if (callTarget)
-                bindings.setFactory(scopePath, left.text, callTarget);
-        }
-        else if (left?.type === "member_access_expression" && left.childForFieldName("object")?.text === "$this" && classScope) {
-            const prop = left.childForFieldName("name")?.text;
-            const rhsVarType = !type && right?.type === "variable_name" ? bindings.lookup(scopePath ? scopePath.split(".") : [], right.text) : null;
-            const resolved = type ?? rhsVarType;
-            if (prop && resolved) {
-                bindings.set(classScope, `this.${prop}`, resolved);
-                bindings.set(classScope, `self.${prop}`, resolved);
-                bindings.set(classScope, `${classScope}.${prop}`, resolved);
-            }
-            else if (prop && callTarget) {
-                bindings.setFactory(classScope, `this.${prop}`, callTarget);
-            }
-        }
-    }
+    if (node.type === "assignment_expression")
+        handlePhpAssignment(node, scopePath, classScope, bindings, aliases, returnTypes);
 }
 /** Closure name, shared with extract.js so the two scope stacks agree on the
  * segment a closure pushes. The right-hand-side check compares node `.id` rather
@@ -997,14 +1154,19 @@ export function phpClosureName(node) {
 /** A PHP type hint's class name: unwrap `?T` (optional_type) and `named_type`,
  * de-qualify a namespaced name to its trailing segment. Null for primitives,
  * unions, and intersections (no single confident class to bind). */
-function phpTypeName(node) {
+function phpTypeName(node, classScope = null) {
     if (!node)
         return null;
     if (node.type === "named_type" || node.type === "optional_type") {
-        return phpTypeName(node.namedChildren[0] ?? null);
+        return phpTypeName(node.namedChildren[0] ?? null, classScope);
     }
-    if (node.type === "name")
+    if (node.type === "name") {
+        if (node.text === "self" || node.text === "static")
+            return classScope ? classScope.split(".").pop() : "self";
         return node.text;
+    }
+    if (node.type === "relative_scope" && (node.text === "self" || node.text === "static"))
+        return classScope ? classScope.split(".").pop() : "self";
     if (node.type === "qualified_name")
         return node.text.replace(/^.*\\/, "");
     return null;
@@ -1020,16 +1182,16 @@ const TS_NULLABLE_PRIMITIVES = new Set(["null", "undefined", "void", "never"]);
 function resolvePyAssignmentRhs(node, right, classScope, aliases, returnTypes) {
     const typeField = node.childForFieldName("type");
     if (typeField) {
-        const explicit = pyTypeName(typeField, aliases);
-        if (explicit)
-            return { typeName: explicit, callTarget: null };
+        const explicit = pyTypeInfo(typeField, aliases);
+        if (explicit?.type)
+            return { typeName: explicit.type, typeArgs: explicit.typeArgs, callTarget: null };
     }
     const callTarget = extractCallTarget(right, "python");
     const retHit = lookupIntraReturnTypes(callTarget, classScope, returnTypes)?.[0] ?? null;
     if (retHit)
-        return { typeName: retHit, callTarget: null };
-    const ctor = callTypeName(right, aliases);
-    return ctor ? { typeName: ctor, callTarget: null } : { typeName: null, callTarget };
+        return { typeName: retHit, typeArgs: null, callTarget: null };
+    const ctor = callTypeInfo(right, aliases);
+    return ctor ? { typeName: ctor.type, typeArgs: ctor.typeArgs, callTarget: null } : { typeName: null, typeArgs: null, callTarget };
 }
 function handlePyAttrAssignment(node, left, right, scope, scopePath, classScope, bindings, aliases, returnTypes) {
     const obj = left.childForFieldName("object");
@@ -1038,21 +1200,21 @@ function handlePyAttrAssignment(node, left, right, scope, scopePath, classScope,
         return;
     const attrKey = `self.${attr.text}`;
     const targetScope = classScope ?? scopePath;
-    const { typeName, callTarget } = resolvePyAssignmentRhs(node, right, classScope, aliases, returnTypes);
+    const { typeName, typeArgs, callTarget } = resolvePyAssignmentRhs(node, right, classScope, aliases, returnTypes);
     const assignedVarType = !typeName && !callTarget && right?.type === "identifier"
         ? bindings.lookup(scope, right.text)
         : null;
     if (typeName || assignedVarType)
-        bindings.set(targetScope, attrKey, typeName ?? assignedVarType);
+        bindings.set(targetScope, attrKey, typeName ?? assignedVarType, typeArgs);
     else if (callTarget)
         bindings.setFactory(targetScope, attrKey, callTarget);
 }
 function handlePy(node, scope, scopePath, classScope, bindings, aliases, returnTypes) {
     if (node.type === "typed_parameter" || node.type === "typed_default_parameter") {
         const nameNode = node.childForFieldName("name") ?? node.namedChildren.find((c) => c.type === "identifier");
-        const typeName = pyTypeName(node.childForFieldName("type"), aliases);
-        if (nameNode && typeName)
-            bindings.set(scopePath, nameNode.text, typeName);
+        const info = pyTypeInfo(node.childForFieldName("type"), aliases);
+        if (nameNode && info?.type)
+            bindings.set(scopePath, nameNode.text, info.type, info.typeArgs);
         return;
     }
     if (node.type !== "assignment")
@@ -1062,9 +1224,9 @@ function handlePy(node, scope, scopePath, classScope, bindings, aliases, returnT
     if (!left)
         return;
     if (left.type === "identifier") {
-        const { typeName, callTarget } = resolvePyAssignmentRhs(node, right, classScope, aliases, returnTypes);
+        const { typeName, typeArgs, callTarget } = resolvePyAssignmentRhs(node, right, classScope, aliases, returnTypes);
         if (typeName)
-            bindings.set(scopePath, left.text, typeName);
+            bindings.set(scopePath, left.text, typeName, typeArgs);
         else if (callTarget)
             bindings.setFactory(scopePath, left.text, callTarget);
         return;
@@ -1087,58 +1249,75 @@ function collectTsUnionNonNullParts(n, nonNull) {
         return;
     nonNull.push(n);
 }
-function tsGenericWrapperTypeName(t, aliases) {
+function tsGenericTypeInfo(t, aliases, classScope = null) {
     const base = t.childForFieldName("name");
     const baseName = base?.type === "nested_type_identifier"
         ? base.namedChildren.findLast((c) => c.type === "type_identifier")?.text
         : base?.text;
-    if (!baseName || !TS_WRAPPER_GENERICS.has(baseName))
+    if (!baseName)
         return null;
-    const firstArg = t.childForFieldName("type_arguments")?.namedChildren[0];
-    return firstArg ? tsTypeNodeName(firstArg, aliases) : null;
+    const typeArgNodes = t.childForFieldName("type_arguments")?.namedChildren ?? [];
+    if (TS_WRAPPER_GENERICS.has(baseName)) {
+        return typeArgNodes[0] ? tsTypeNodeInfo(typeArgNodes[0], aliases, classScope) : null;
+    }
+    const typeArgs = typeArgNodes.map((a) => tsTypeNodeInfo(a, aliases, classScope)?.type).filter(Boolean);
+    return { type: resolveAlias(baseName, aliases), typeArgs };
 }
-function tsTypeNodeName(t, aliases) {
+function tsTypeNodeInfo(t, aliases, classScope = null) {
     if (!t)
         return null;
     if (t.type === "type_annotation" || t.type === "parenthesized_type")
-        return tsTypeNodeName(t.namedChildren[0] ?? null, aliases);
+        return tsTypeNodeInfo(t.namedChildren[0] ?? null, aliases, classScope);
+    if (t.type === "this_type")
+        return { type: classScope ? classScope.split(".").pop() : "this", typeArgs: null };
     if (t.type === "type_identifier")
-        return resolveAlias(t.text, aliases);
+        return { type: resolveAlias(t.text, aliases), typeArgs: null };
     if (t.type === "nested_type_identifier") {
         const tail = t.namedChildren.findLast((c) => c.type === "type_identifier");
-        return tail ? resolveAlias(tail.text, aliases) : null;
+        return tail ? { type: resolveAlias(tail.text, aliases), typeArgs: null } : null;
     }
     if (t.type === "union_type") {
         const nonNull = [];
         collectTsUnionNonNullParts(t, nonNull);
-        return nonNull.length === 1 ? tsTypeNodeName(nonNull[0], aliases) : null;
+        return nonNull.length === 1 ? tsTypeNodeInfo(nonNull[0], aliases, classScope) : null;
     }
     if (t.type === "generic_type")
-        return tsGenericWrapperTypeName(t, aliases);
+        return tsGenericTypeInfo(t, aliases, classScope);
     return null;
 }
-function tsAnnotationTypeName(typeAnn, aliases) {
+function tsAnnotationTypeInfo(typeAnn, aliases, classScope = null) {
     if (!typeAnn || typeAnn.type !== "type_annotation")
         return null;
-    return tsTypeNodeName(typeAnn.namedChildren[0] ?? null, aliases);
+    return tsTypeNodeInfo(typeAnn.namedChildren[0] ?? null, aliases, classScope);
 }
-function tsNewTypeName(value, aliases) {
+function tsNewTypeInfo(value, aliases) {
     const rhs = unwrapAwaitExpr(value);
     if (rhs?.type !== "new_expression")
         return null;
     const ctor = rhs.childForFieldName("constructor");
-    if (ctor?.type !== "identifier")
+    let typeName = null;
+    let taNode = rhs.childForFieldName("type_arguments");
+    if (ctor?.type === "identifier") {
+        typeName = aliases.get(ctor.text) ?? ctor.text;
+    }
+    else if (ctor?.type === "generic_type") {
+        const info = tsGenericTypeInfo(ctor, aliases);
+        return info;
+    }
+    if (!typeName)
         return null;
-    return aliases.get(ctor.text) ?? ctor.text;
+    const typeArgs = taNode ? taNode.namedChildren.map((a) => tsTypeNodeInfo(a, aliases)?.type).filter(Boolean) : null;
+    return { type: typeName, typeArgs };
 }
 function bindTsValueOrField(targetScope, key, value, typeNode, classScope, bindings, aliases, returnTypes, annFirst) {
     const callTarget = extractCallTarget(value, "typescript");
     const retType = lookupIntraReturnTypes(callTarget, classScope, returnTypes)?.[0] ?? null;
-    const newType = tsNewTypeName(value, aliases);
-    const annType = tsAnnotationTypeName(typeNode, aliases);
-    const typeName = (annFirst ? (annType ?? newType) : (newType ?? annType)) ?? retType;
+    const newInfo = tsNewTypeInfo(value, aliases);
+    const annInfo = tsAnnotationTypeInfo(typeNode, aliases, classScope);
+    const typeName = (annFirst ? (annInfo?.type ?? newInfo?.type) : (newInfo?.type ?? annInfo?.type)) ?? retType;
+    const typeArgs = (annFirst ? (annInfo?.typeArgs ?? newInfo?.typeArgs) : (newInfo?.typeArgs ?? annInfo?.typeArgs)) ?? null;
     if (typeName)
-        bindings.set(targetScope, key, typeName);
+        bindings.set(targetScope, key, typeName, typeArgs);
     else if (callTarget)
         bindings.setFactory(targetScope, key, callTarget);
 }
@@ -1151,72 +1330,83 @@ function handleTsParameter(node, scopePath, classScope, bindings, aliases) {
     }
     if (pattern?.type !== "identifier")
         return;
-    const typeName = tsAnnotationTypeName(node.childForFieldName("type"), aliases) ?? tsNewTypeName(defaultVal, aliases);
+    const annInfo = tsAnnotationTypeInfo(node.childForFieldName("type"), aliases, classScope);
+    const defInfo = tsNewTypeInfo(defaultVal, aliases);
+    const typeName = annInfo?.type ?? defInfo?.type;
+    const typeArgs = annInfo?.typeArgs ?? defInfo?.typeArgs ?? null;
     if (!typeName)
         return;
-    bindings.set(scopePath, pattern.text, typeName);
-    // A parameter PROPERTY (`constructor(private readonly svc: Svc){}`) is a parameter
-    // AND a class field, so `this.svc` must resolve to its type — the default DI idiom
-    // in NestJS/Angular.
+    bindings.set(scopePath, pattern.text, typeName, typeArgs);
     const isParamProperty = node.children.some((c) => c.type === "accessibility_modifier" || c.type === "readonly" || c.type === "override_modifier");
     if (isParamProperty)
-        bindings.set(classScope ?? scopePath, `this.${pattern.text}`, typeName);
+        bindings.set(classScope ?? scopePath, `this.${pattern.text}`, typeName, typeArgs);
 }
+function handleTsObjectPatternBinding(name, value, scope, scopePath, bindings) {
+    const rhsType = value.type === "identifier"
+        ? bindings.lookup(scope, value.text)
+        : (value.type === "member_expression" && value.childForFieldName("object")?.text === "this"
+            ? bindings.lookup(scope, `this.${value.childForFieldName("property")?.text}`)
+            : null);
+    if (!rhsType)
+        return;
+    for (const prop of name.namedChildren) {
+        const key = prop.type === "shorthand_property_identifier_pattern"
+            ? prop.text
+            : prop.type === "pair_pattern" ? prop.childForFieldName("key")?.text : null;
+        const local = prop.type === "pair_pattern" ? prop.childForFieldName("value")?.text : key;
+        const fType = key ? bindings.lookup([], `${rhsType}.${key}`) : null;
+        if (local && fType)
+            bindings.set(scopePath, local, fType);
+    }
+}
+
+function handleTsFieldBinding(node, scopePath, classScope, bindings, aliases, returnTypes) {
+    const value = node.childForFieldName("value");
+    if (value && FN_VALUE_TYPES.has(value.type))
+        return;
+    const name = node.childForFieldName("name");
+    if (!name)
+        return;
+    const target = classScope ?? scopePath;
+    bindTsValueOrField(target, `this.${name.text}`, value, node.childForFieldName("type"), classScope, bindings, aliases, returnTypes, true);
+    if (classScope)
+        bindTsValueOrField(target, `${classScope}.${name.text}`, value, node.childForFieldName("type"), classScope, bindings, aliases, returnTypes, true);
+}
+
+function handleTsThisAssignment(node, scope, classScope, bindings, aliases, returnTypes) {
+    const left = node.childForFieldName("left");
+    const right = node.childForFieldName("right");
+    if (left?.type !== "member_expression" || left.childForFieldName("object")?.text !== "this" || !right)
+        return;
+    const prop = left.childForFieldName("property")?.text;
+    if (!prop)
+        return;
+    const rhsVarType = right.type === "identifier" ? bindings.lookup(scope, right.text) : null;
+    if (rhsVarType) {
+        bindings.set(classScope, `this.${prop}`, rhsVarType);
+        bindings.set(classScope, `${classScope}.${prop}`, rhsVarType);
+        return;
+    }
+    bindTsValueOrField(classScope, `this.${prop}`, right, null, classScope, bindings, aliases, returnTypes, false);
+    bindTsValueOrField(classScope, `${classScope}.${prop}`, right, null, classScope, bindings, aliases, returnTypes, false);
+}
+
 function handleTs(node, scope, scopePath, classScope, bindings, aliases, returnTypes) {
     if (node.type === "variable_declarator") {
         const value = node.childForFieldName("value");
         const name = value && FN_VALUE_TYPES.has(value.type) ? null : node.childForFieldName("name");
-        if (name?.type === "identifier") {
+        if (name?.type === "identifier")
             bindTsValueOrField(scopePath, name.text, value, node.childForFieldName("type"), classScope, bindings, aliases, returnTypes, false);
-        }
-        else if (name?.type === "object_pattern" && value) {
-            const rhsType = value.type === "identifier"
-                ? bindings.lookup(scope, value.text)
-                : (value.type === "member_expression" && value.childForFieldName("object")?.text === "this"
-                    ? bindings.lookup(scope, `this.${value.childForFieldName("property")?.text}`)
-                    : null);
-            if (rhsType) {
-                for (const prop of name.namedChildren) {
-                    const key = prop.type === "shorthand_property_identifier_pattern"
-                        ? prop.text
-                        : prop.type === "pair_pattern" ? prop.childForFieldName("key")?.text : null;
-                    const local = prop.type === "pair_pattern" ? prop.childForFieldName("value")?.text : key;
-                    const fType = key ? bindings.lookup([], `${rhsType}.${key}`) : null;
-                    if (local && fType)
-                        bindings.set(scopePath, local, fType);
-                }
-            }
-        }
+        else if (name?.type === "object_pattern" && value)
+            handleTsObjectPatternBinding(name, value, scope, scopePath, bindings);
         return;
     }
     if (node.type === "public_field_definition") {
-        const value = node.childForFieldName("value");
-        if (value && FN_VALUE_TYPES.has(value.type))
-            return;
-        const name = node.childForFieldName("name");
-        if (name) {
-            const target = classScope ?? scopePath;
-            bindTsValueOrField(target, `this.${name.text}`, value, node.childForFieldName("type"), classScope, bindings, aliases, returnTypes, true);
-            if (classScope)
-                bindTsValueOrField(target, `${classScope}.${name.text}`, value, node.childForFieldName("type"), classScope, bindings, aliases, returnTypes, true);
-        }
+        handleTsFieldBinding(node, scopePath, classScope, bindings, aliases, returnTypes);
         return;
     }
     if (node.type === "assignment_expression" && classScope) {
-        const left = node.childForFieldName("left");
-        const right = node.childForFieldName("right");
-        if (left?.type === "member_expression" && left.childForFieldName("object")?.text === "this" && right) {
-            const prop = left.childForFieldName("property")?.text;
-            const rhsVarType = right.type === "identifier" ? bindings.lookup(scope, right.text) : null;
-            if (prop && rhsVarType) {
-                bindings.set(classScope, `this.${prop}`, rhsVarType);
-                bindings.set(classScope, `${classScope}.${prop}`, rhsVarType);
-            }
-            else if (prop) {
-                bindTsValueOrField(classScope, `this.${prop}`, right, null, classScope, bindings, aliases, returnTypes, false);
-                bindTsValueOrField(classScope, `${classScope}.${prop}`, right, null, classScope, bindings, aliases, returnTypes, false);
-            }
-        }
+        handleTsThisAssignment(node, scope, classScope, bindings, aliases, returnTypes);
         return;
     }
     if (node.type === "required_parameter" || node.type === "optional_parameter")
@@ -1250,39 +1440,45 @@ function handleJavaDeclBindings(node, scopePath, classScope, bindings, returnTyp
             continue;
         const val = d.childForFieldName("value");
         const ct = val ? extractCallTarget(val, "java") : null;
-        const type = javaTypeName(node.childForFieldName("type")) ??
-            javaNewTypeName(val) ??
+        const annInfo = javaTypeInfo(node.childForFieldName("type"));
+        const newInfo = javaNewTypeInfo(val);
+        const type = annInfo?.type ??
+            newInfo?.type ??
             lookupIntraReturnTypes(ct, classScope, returnTypes)?.[0] ?? null;
+        const typeArgs = (annInfo?.typeArgs?.length ? annInfo.typeArgs : newInfo?.typeArgs) ?? null;
         if (!type) {
             if (ct)
                 bindings.setFactory(target, name.text, ct);
             continue;
         }
-        bindings.set(target, name.text, type);
+        bindings.set(target, name.text, type, typeArgs);
         if (isField) {
-            bindings.set(target, `self.${name.text}`, type);
+            bindings.set(target, `self.${name.text}`, type, typeArgs);
             if (classScope)
-                bindings.set(target, `${classScope}.${name.text}`, type);
+                bindings.set(target, `${classScope}.${name.text}`, type, typeArgs);
         }
     }
 }
 function handleJava(node, scopePath, classScope, bindings, returnTypes) {
     if (node.type === "formal_parameter" || node.type === "enhanced_for_statement") {
-        const type = javaTypeName(node.childForFieldName("type"));
+        const info = javaTypeInfo(node.childForFieldName("type"));
         const name = node.childForFieldName("name");
-        if (type && name?.type === "identifier")
-            bindings.set(scopePath, name.text, type);
+        if (info?.type && name?.type === "identifier")
+            bindings.set(scopePath, name.text, info.type, info.typeArgs);
         return;
     }
     if (node.type === "resource") {
         const name = node.childForFieldName("name");
         const val = node.childForFieldName("value");
         const ct = val ? extractCallTarget(val, "java") : null;
-        const type = javaTypeName(node.childForFieldName("type")) ??
-            javaNewTypeName(val) ??
+        const annInfo = javaTypeInfo(node.childForFieldName("type"));
+        const newInfo = javaNewTypeInfo(val);
+        const type = annInfo?.type ??
+            newInfo?.type ??
             lookupIntraReturnTypes(ct, classScope, returnTypes)?.[0] ?? null;
+        const typeArgs = (annInfo?.typeArgs?.length ? annInfo.typeArgs : newInfo?.typeArgs) ?? null;
         if (type && name?.type === "identifier")
-            bindings.set(scopePath, name.text, type);
+            bindings.set(scopePath, name.text, type, typeArgs);
         return;
     }
     if (node.type === "spread_parameter" || node.type === "catch_formal_parameter") {
@@ -1292,38 +1488,37 @@ function handleJava(node, scopePath, classScope, bindings, returnTypes) {
     if (node.type === "local_variable_declaration" || node.type === "field_declaration")
         handleJavaDeclBindings(node, scopePath, classScope, bindings, returnTypes);
 }
-/** A Java type node's bare name. `var` is the inferred-local keyword and states no
- * type, so it binds nothing. A generic binds to its erasure (`List<Order>` → `List`),
- * a qualified type to its final segment (`java.util.List` → `List`), and an array
- * to its element type (`Foo[]` → `Foo`). */
-function javaTypeName(node) {
+function javaTypeInfo(node) {
     if (!node)
         return null;
     if (node.type === "type_identifier")
-        return node.text === "var" ? null : node.text;
+        return node.text === "var" ? null : { type: node.text, typeArgs: null };
     if (node.type === "generic_type") {
         const base = node.namedChildren[0];
-        return base ? javaTypeName(base) : null;
+        const baseInfo = base ? javaTypeInfo(base) : null;
+        if (!baseInfo)
+            return null;
+        const ta = node.namedChildren.find((c) => c.type === "type_arguments");
+        const typeArgs = ta ? ta.namedChildren.map((c) => javaTypeInfo(c)?.type).filter(Boolean) : null;
+        return { type: baseInfo.type, typeArgs };
     }
     if (node.type === "scoped_type_identifier") {
-        return node.namedChildren.at(-1)?.text ?? null;
+        const t = node.namedChildren.at(-1)?.text ?? null;
+        return t ? { type: t, typeArgs: null } : null;
     }
     if (node.type === "array_type") {
         const el = node.childForFieldName("element") ?? node.namedChildren.find((c) => c.type !== "dimensions");
-        return el ? javaTypeName(el) : null;
+        return el ? javaTypeInfo(el) : null;
     }
     return null;
 }
-/** The type constructed by a `new X(...)` expression, or null when the value is
- * not an `object_creation_expression` (or the constructed type isn't a bare
- * `type_identifier`/`scoped_type_identifier`/`generic_type`). Used as the
- * fallback for a `var`-typed or untyped local/field/resource whose initializer
- * is a construction — the one shape a single-file pass can infer with no
- * return-type analysis. */
-function javaNewTypeName(value) {
+function javaTypeName(node) {
+    return javaTypeInfo(node)?.type ?? null;
+}
+function javaNewTypeInfo(value) {
     if (value?.type !== "object_creation_expression")
         return null;
-    return javaTypeName(value.childForFieldName("type"));
+    return javaTypeInfo(value.childForFieldName("type"));
 }
 function goTypeName(typeNode) {
     if (!typeNode)
@@ -1410,19 +1605,35 @@ function bindGoShortVarExpr(nameNode, rawExpr, scopePath, bindings, returnTypes)
     if (typeName)
         bindings.set(scopePath, nameNode.text, typeName);
 }
+function handleGoFieldDecl(node, bindings) {
+    let cur = node.parent;
+    while (cur && cur.type !== "type_spec" && cur.type !== "source_file")
+        cur = cur.parent;
+    const structName = cur?.type === "type_spec" ? cur.childForFieldName("name")?.text : null;
+    const fieldType = goTypeName(node.childForFieldName("type"));
+    if (!structName || !fieldType)
+        return;
+    for (const f of node.childrenForFieldName("name")) {
+        if (f.type === "field_identifier" || f.type === "identifier")
+            bindings.set("", `${structName}.${f.text}`, fieldType);
+    }
+}
+
+function handleGoVarSpec(node, scopePath, bindings, returnTypes) {
+    const typeName = goTypeName(node.childForFieldName("type"));
+    if (typeName) {
+        bindGoNamedIds(node, scopePath, typeName, bindings);
+        return;
+    }
+    const names = node.childrenForFieldName("name");
+    const vals = node.childForFieldName("value")?.namedChildren ?? [];
+    for (let i = 0; i < names.length && i < vals.length; i++)
+        bindGoShortVarExpr(names[i], vals[i], scopePath, bindings, returnTypes);
+}
+
 function handleGo(node, scopePath, classScope, bindings, returnTypes) {
     if (node.type === "field_declaration") {
-        let cur = node.parent;
-        while (cur && cur.type !== "type_spec" && cur.type !== "source_file")
-            cur = cur.parent;
-        const structName = cur?.type === "type_spec" ? cur.childForFieldName("name")?.text : null;
-        const fieldType = goTypeName(node.childForFieldName("type"));
-        if (structName && fieldType) {
-            for (const f of node.childrenForFieldName("name")) {
-                if (f.type === "field_identifier" || f.type === "identifier")
-                    bindings.set("", `${structName}.${f.text}`, fieldType);
-            }
-        }
+        handleGoFieldDecl(node, bindings);
         return;
     }
     if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration") {
@@ -1433,15 +1644,7 @@ function handleGo(node, scopePath, classScope, bindings, returnTypes) {
         return;
     }
     if (node.type === "var_spec") {
-        const typeName = goTypeName(node.childForFieldName("type"));
-        if (typeName) {
-            bindGoNamedIds(node, scopePath, typeName, bindings);
-            return;
-        }
-        const names = node.childrenForFieldName("name");
-        const vals = node.childForFieldName("value")?.namedChildren ?? [];
-        for (let i = 0; i < names.length && i < vals.length; i++)
-            bindGoShortVarExpr(names[i], vals[i], scopePath, bindings, returnTypes);
+        handleGoVarSpec(node, scopePath, bindings, returnTypes);
         return;
     }
     if (node.type !== "short_var_declaration")

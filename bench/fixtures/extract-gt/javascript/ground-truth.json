@@ -1,0 +1,59 @@
+{
+  "language": "javascript",
+  "tier": "depth",
+  "symbols": [
+    { "path": "src/cjs-core.cjs", "name": "PipelineClient", "kind": "class", "startLine": 1 },
+    { "path": "src/cjs-core.cjs", "name": "send", "kind": "method", "owner": "PipelineClient", "startLine": 2 },
+    { "path": "src/cjs-core.cjs", "name": "createPipeline", "kind": "function", "startLine": 6 },
+    { "path": "src/cjs-core.cjs", "name": "VERSION", "kind": "constant", "startLine": 9 },
+
+    { "path": "src/esm-helper.mjs", "name": "normalizeKey", "kind": "function", "startLine": 1 },
+    { "path": "src/esm-helper.mjs", "name": "FluentQuery", "kind": "class", "startLine": 4 },
+    { "path": "src/esm-helper.mjs", "name": "where", "kind": "method", "owner": "FluentQuery", "startLine": 5 },
+    { "path": "src/esm-helper.mjs", "name": "execute", "kind": "method", "owner": "FluentQuery", "startLine": 8 },
+    { "path": "src/esm-helper.mjs", "name": "makeQuery", "kind": "function", "startLine": 12 },
+
+    { "path": "src/lazy-plugin.mjs", "name": "initPlugin", "kind": "function", "startLine": 1 },
+
+    { "path": "src/decoy.js", "name": "DecoyClient", "kind": "class", "startLine": 1 },
+    { "path": "src/decoy.js", "name": "send", "kind": "method", "owner": "DecoyClient", "startLine": 2 },
+    { "path": "src/decoy.js", "name": "DecoyQuery", "kind": "class", "startLine": 6 },
+    { "path": "src/decoy.js", "name": "execute", "kind": "method", "owner": "DecoyQuery", "startLine": 7 },
+
+    { "path": "src/esm-caller.mjs", "name": "mapWith", "kind": "function", "startLine": 3 },
+    { "path": "src/esm-caller.mjs", "name": "runEsmEntry", "kind": "function", "startLine": 6 },
+
+    { "path": "src/cjs-caller.cjs", "name": "runCjsEntry", "kind": "function", "startLine": 3 }
+  ],
+  "edges": [
+    { "relation": "calls", "source": { "path": "src/cjs-core.cjs", "name": "createPipeline" }, "target": { "path": "src/cjs-core.cjs", "name": "PipelineClient", "kind": "class" }, "callSiteLines": [7] },
+    { "relation": "reexports", "source": { "path": "src/cjs-barrel.cjs" }, "target": { "path": "src/cjs-core.cjs" } },
+    { "relation": "calls", "source": { "path": "src/esm-helper.mjs", "name": "makeQuery" }, "target": { "path": "src/esm-helper.mjs", "name": "FluentQuery", "kind": "class" }, "callSiteLines": [13] },
+
+    { "relation": "imports", "source": { "path": "src/esm-caller.mjs" }, "target": { "path": "src/cjs-barrel.cjs" } },
+    { "relation": "imports", "source": { "path": "src/esm-caller.mjs" }, "target": { "path": "src/esm-helper.mjs" } },
+    { "relation": "imports", "source": { "path": "src/esm-caller.mjs" }, "target": { "path": "src/lazy-plugin.mjs" } },
+    { "relation": "references", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "normalizeKey" } },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "createPipeline" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "send", "owner": "PipelineClient" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "makeQuery" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "where", "owner": "FluentQuery" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "execute", "owner": "FluentQuery" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/esm-caller.mjs", "name": "mapWith" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/lazy-plugin.mjs", "name": "initPlugin" }, "callSiteLines": [13] },
+
+    { "relation": "imports", "source": { "path": "src/cjs-caller.cjs" }, "target": { "path": "src/cjs-barrel.cjs" } },
+    { "relation": "imports", "source": { "path": "src/cjs-caller.cjs" }, "target": { "path": "src/esm-helper.mjs" } },
+    { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "createPipeline" }, "callSiteLines": [4] },
+    { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "send", "owner": "PipelineClient" }, "callSiteLines": [5] },
+    { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "normalizeKey" }, "callSiteLines": [5] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/decoy.js", "name": "send", "owner": "DecoyClient" }, "reason": "untyped unknownObj.send() must not link to DecoyClient.send" },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/decoy.js", "name": "execute", "owner": "DecoyQuery" }, "reason": "untyped unknownObj.execute() must not link to DecoyQuery.execute" },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/decoy.js", "name": "DecoyClient" }, "reason": "comment mention must not link" },
+    { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/decoy.js", "anySymbol": true }, "reason": "cjs caller must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "mapWith" }, "target": { "path": "src/decoy.js", "anySymbol": true }, "reason": "HOF helper must not link to decoy" },
+    { "relation": "references", "source": { "path": "src/esm-caller.mjs", "anySymbol": true }, "target": { "path": "src/decoy.js", "anySymbol": true }, "reason": "decoy module must never be referenced" }
+  ]
+}

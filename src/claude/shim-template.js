@@ -13,7 +13,7 @@ export function skillTemplate() {
     return cachedSkill;
 }
 
-function buildShimDedupBlock() {
+function buildShimLocalHookHelperSnippet() {
     return `const homeResolved = path.resolve(os.homedir());
 function hasLocalPlexerHook(startDir, relConfigPath, checkFile) {
   let cur = path.resolve(startDir);
@@ -23,43 +23,44 @@ function hasLocalPlexerHook(startDir, relConfigPath, checkFile) {
       if ((!checkFile || fs.existsSync(path.join(cur, checkFile))) && fs.existsSync(cfg) && fs.readFileSync(cfg, 'utf8').includes('plexer')) {
         return true;
       }
-    } catch {}
+    } catch (err) {
+      if (err && err.code !== 'ENOENT' && err.code !== 'EISDIR' && err.code !== 'EACCES' && err.code !== 'ENOTDIR') throw err;
+    }
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
   }
   return false;
 }
-const ev = process.argv[2] || '';
-const dedupOut = (ev === 'agy-pre-tool' || ev === 'agy-stop' || ev === 'agy-post-cascade-response')
-  ? '{"decision":"allow"}\\n'
-  : '{}\\n';
-const globalClaudeHelpers = path.join(homeResolved, '.claude', 'helpers') + path.sep;
-const globalGeminiHooks = path.join(homeResolved, '.gemini', 'hooks', 'plexer') + path.sep;
-const globalGeminiHelpers = path.join(homeResolved, '.gemini', 'config', 'helpers') + path.sep;
-const globalCodexHooks = path.join(homeResolved, '.codex', 'hooks', 'plexer') + path.sep;
-if (__filename.startsWith(globalClaudeHelpers)) {
-  if (hasLocalPlexerHook(process.env.CLAUDE_PROJECT_DIR || process.cwd(), path.join('.claude', 'settings.json'), path.join('.claude', 'helpers', 'plexer-hooks.cjs'))) {
-    process.stdout.write(dedupOut);
-    process.exit(0);
-  }
-} else if (__filename.startsWith(globalGeminiHooks)) {
-  if (hasLocalPlexerHook(process.env.GEMINI_PROJECT_DIR || process.cwd(), path.join('.gemini', 'settings.json'), path.join('.gemini', 'helpers', 'plexer-hooks.cjs'))) {
-    process.stdout.write(dedupOut);
-    process.exit(0);
-  }
-} else if (__filename.startsWith(globalGeminiHelpers)) {
-  if (hasLocalPlexerHook(process.env.ANTIGRAVITY_PROJECT_DIR || process.cwd(), path.join('.agents', 'hooks.json'))) {
-    process.stdout.write(dedupOut);
-    process.exit(0);
-  }
-} else if (__filename.startsWith(globalCodexHooks)) {
-  if (hasLocalPlexerHook(process.env.CODEX_PROJECT_DIR || process.cwd(), path.join('.codex', 'hooks.json'))) {
-    process.stdout.write(dedupOut);
-    process.exit(0);
-  }
-}
 `;
+}
+
+const SHIM_GLOBAL_DEDUP_TARGETS = [
+    { varName: 'globalClaudeHelpers', envVar: 'CLAUDE_PROJECT_DIR', cfgExpr: "path.join('.claude', 'settings.json')", checkExpr: ", path.join('.claude', 'helpers', 'plexer-hooks.cjs')" },
+    { varName: 'globalGeminiHooks', envVar: 'GEMINI_PROJECT_DIR', cfgExpr: "path.join('.gemini', 'settings.json')", checkExpr: ", path.join('.gemini', 'helpers', 'plexer-hooks.cjs')" },
+    { varName: 'globalGeminiHelpers', envVar: 'ANTIGRAVITY_PROJECT_DIR', cfgExpr: "path.join('.agents', 'hooks.json')", checkExpr: '' },
+    { varName: 'globalCodexHooks', envVar: 'CODEX_PROJECT_DIR', cfgExpr: "path.join('.codex', 'hooks.json')", checkExpr: '' },
+];
+
+function buildShimDedupBlock() {
+    const branches = SHIM_GLOBAL_DEDUP_TARGETS.map((t, idx) => {
+        const kw = idx === 0 ? 'if' : '} else if';
+        return `${kw} (__filename.startsWith(${t.varName})) {\n`
+            + `  if (hasLocalPlexerHook(process.env.${t.envVar} || process.cwd(), ${t.cfgExpr}${t.checkExpr})) {\n`
+            + `    process.stdout.write(dedupOut);\n`
+            + `    process.exit(0);\n`
+            + `  }`;
+    }).join('\n');
+    return buildShimLocalHookHelperSnippet()
+        + `const ev = process.argv[2] || '';\n`
+        + `const dedupOut = (ev === 'agy-pre-tool' || ev === 'agy-stop' || ev === 'agy-post-cascade-response')\n`
+        + `  ? '{"decision":"allow"}\\n'\n`
+        + `  : '{}\\n';\n`
+        + `const globalClaudeHelpers = path.join(homeResolved, '.claude', 'helpers') + path.sep;\n`
+        + `const globalGeminiHooks = path.join(homeResolved, '.gemini', 'hooks', 'plexer') + path.sep;\n`
+        + `const globalGeminiHelpers = path.join(homeResolved, '.gemini', 'config', 'helpers') + path.sep;\n`
+        + `const globalCodexHooks = path.join(homeResolved, '.codex', 'hooks', 'plexer') + path.sep;\n`
+        + `${branches}\n}\n`;
 }
 
 function buildShimInvokeBlock(entryFile, call, preferHookClient) {
@@ -93,10 +94,15 @@ function buildShimEntryBlock() {
   }
   const home = os.homedir();
   let binClaudeDir = null;
-  try {
-    const realBin = fs.realpathSync(path.join(home, '.local', 'bin', 'plexer'));
-    binClaudeDir = path.resolve(path.dirname(realBin), '..', 'src', 'claude');
-  } catch {}
+  const binLink = path.join(home, '.local', 'bin', 'plexer');
+  if (fs.existsSync(binLink)) {
+    try {
+      const realBin = fs.realpathSync(binLink);
+      binClaudeDir = path.resolve(path.dirname(realBin), '..', 'src', 'claude');
+    } catch (err) {
+      if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+    }
+  }
   const skillLinks = [
     path.join(home, '.agents', 'skills', 'plexer'),
     path.join(home, '.claude', 'skills', 'plexer'),
@@ -104,7 +110,12 @@ function buildShimEntryBlock() {
   ];
   const realSkillDirs = [];
   for (const s of skillLinks) {
-    try { realSkillDirs.push(path.join(fs.realpathSync(s), 'src', 'claude')); } catch {}
+    if (!fs.existsSync(s)) continue;
+    try {
+      realSkillDirs.push(path.join(fs.realpathSync(s), 'src', 'claude'));
+    } catch (err) {
+      if (err && err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+    }
   }
   const candidates = [
     BAKED,

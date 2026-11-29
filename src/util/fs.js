@@ -1,8 +1,8 @@
 /**
  * Filesystem walking used by `init`/`check` to enumerate a repo's source files.
  */
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { git } from "./git.js";
 import { isLexicallyWithin, toPosixPath } from "./paths.js";
 
@@ -60,62 +60,38 @@ export const SKIP_DIRS = new Set([
 ]);
 /** Files above this size are generated/vendored in practice, not hand-written code. */
 export const MAX_FILE_BYTES = 1_000_000;
+function appendNormalizedWalkEntry(raw, isExact, bareNames, pathPrefixes, exactFiles, ancestorDirs) {
+    if (typeof raw !== "string") return;
+    const norm = toPosixPath(raw).trim().replace(/^\.\//, "").replace(/\/+$/, "");
+    if (!norm || norm === "." || norm.startsWith("..") || isAbsolute(norm)) return;
+    if (isExact) exactFiles.add(norm);
+    else if (norm.includes("/")) pathPrefixes.add(norm);
+    else { bareNames.add(norm); return; }
+    const parts = norm.split("/").filter(Boolean);
+    for (let i = 1; i < parts.length; i++) ancestorDirs.add(parts.slice(0, i).join("/"));
+}
+
 /** Normalize bare names, relative directory prefixes, and exact files into a shared walk filter. */
 export function normalizeWalkIncludes(includes, extraExactFiles = null) {
-    if (includes && includes._normalized === true && !extraExactFiles)
-        return includes;
+    if (includes && includes._normalized === true && !extraExactFiles) return includes;
     const bareNames = new Set(includes?._normalized ? includes.bareNames : []);
     const pathPrefixes = new Set(includes?._normalized ? includes.pathPrefixes : []);
     const exactFiles = new Set(includes?._normalized ? includes.exactFiles : []);
     const ancestorDirs = new Set(includes?._normalized ? includes.ancestorDirs : []);
-
-    const addEntry = (raw, isExact = false) => {
-        if (typeof raw !== "string")
-            return;
-        const norm = toPosixPath(raw).trim().replace(/^\.\//, "").replace(/\/+$/, "");
-        if (!norm || norm === "." || norm.startsWith("..") || isAbsolute(norm))
-            return;
-        if (isExact) {
-            exactFiles.add(norm);
-        }
-        else if (norm.includes("/")) {
-            pathPrefixes.add(norm);
-        }
-        else {
-            bareNames.add(norm);
-            return;
-        }
-        const parts = norm.split("/").filter(Boolean);
-        for (let i = 1; i < parts.length; i++) {
-            ancestorDirs.add(parts.slice(0, i).join("/"));
-        }
-    };
+    const addEntry = (raw, isExact = false) => appendNormalizedWalkEntry(raw, isExact, bareNames, pathPrefixes, exactFiles, ancestorDirs);
 
     if (includes && !includes._normalized) {
         if (includes instanceof Set || Array.isArray(includes)) {
-            for (const entry of includes)
-                addEntry(entry, false);
-        }
-        else if (typeof includes === "object") {
-            for (const entry of includes.bareNames ?? [])
-                addEntry(entry, false);
-            for (const entry of includes.pathPrefixes ?? includes.includePrefixes ?? [])
-                addEntry(entry, false);
-            for (const entry of includes.exactFiles ?? [])
-                addEntry(entry, true);
+            for (const entry of includes) addEntry(entry, false);
+        } else if (typeof includes === "object") {
+            for (const entry of includes.bareNames ?? []) addEntry(entry, false);
+            for (const entry of includes.pathPrefixes ?? includes.includePrefixes ?? []) addEntry(entry, false);
+            for (const entry of includes.exactFiles ?? []) addEntry(entry, true);
         }
     }
-    for (const f of extraExactFiles ?? [])
-        addEntry(f, true);
-
+    for (const f of extraExactFiles ?? []) addEntry(f, true);
     const sortedPrefixes = [...pathPrefixes].sort((a, b) => b.length - a.length || a.localeCompare(b));
-    return {
-        _normalized: true,
-        bareNames,
-        pathPrefixes: sortedPrefixes,
-        exactFiles,
-        ancestorDirs,
-    };
+    return { _normalized: true, bareNames, pathPrefixes: sortedPrefixes, exactFiles, ancestorDirs };
 }
 
 function findMatchingIncludePrefix(relPosixPath, normIncludes) {
@@ -399,14 +375,26 @@ function skippedPath(path, includes, isDir = false) {
         return false;
     return segments.some((segment) => shouldSkipDirSegment(segment, norm.bareNames));
 }
+function shouldWalkRegularFile(full, name, childRel, parentMode, normIncludes) {
+    if (name.startsWith(".") || MINIFIED_BUNDLE_RE.test(name)) return false;
+    if (parentMode === "traverse" && !normIncludes.exactFiles.has(childRel)) return false;
+    try {
+        const st = statSync(full);
+        if (st.size > MAX_FILE_BYTES) return false;
+        recentStatCache.set(full, { size: st.size, mtimeMs: st.mtimeMs });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = "include") {
     const normIncludes = normalizeWalkIncludes(includes);
     const out = [];
     let entries;
     try {
         entries = readdirSync(dir, { withFileTypes: true });
-    }
-    catch {
+    } catch {
         return out;
     }
     for (const entry of entries) {
@@ -414,26 +402,115 @@ function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = 
         const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
             const mode = dirVisitMode(childRel, entry.name, normIncludes, parentMode);
-            if (mode === "skip")
-                continue;
-            out.push(...walkFilesystem(full, normIncludes, rootDir, childRel, mode));
-        }
-        else if (entry.isFile()) {
-            if (entry.name.startsWith(".") || MINIFIED_BUNDLE_RE.test(entry.name))
-                continue; // dot-files and minified vendor bundles are not source either
-            if (parentMode === "traverse" && !normIncludes.exactFiles.has(childRel))
-                continue;
-            try {
-                const st = statSync(full);
-                if (st.size > MAX_FILE_BYTES)
-                    continue;
-                recentStatCache.set(full, { size: st.size, mtimeMs: st.mtimeMs });
-            }
-            catch {
-                continue;
-            }
+            if (mode !== "skip") out.push(...walkFilesystem(full, normIncludes, rootDir, childRel, mode));
+        } else if (entry.isFile() && shouldWalkRegularFile(full, entry.name, childRel, parentMode, normIncludes)) {
             out.push(full);
         }
     }
     return out;
+}
+
+const graphCacheClearers = new Set();
+
+/** Register a cache clearer invoked when `invalidateGraphCaches` runs. */
+export function registerGraphCacheClearer(fn) {
+    if (typeof fn === "function")
+        graphCacheClearers.add(fn);
+}
+
+/** Run all registered graph cache clearers. */
+export function runGraphCacheClearers(outDir, opts) {
+    for (const clear of graphCacheClearers) {
+        clear(outDir, opts);
+    }
+}
+
+/** Read and parse JSON from `p`, returning `null` if absent or malformed. */
+export function readJson(p) {
+    let parsed = null;
+    try {
+        parsed = JSON.parse(readFileSync(p, "utf8"));
+    }
+    catch {
+        /* absent or invalid JSON */
+    }
+    return parsed;
+}
+
+function resolveLinkedGitWorktreeExclude(root, dot) {
+    const line = readFileSync(dot, "utf8").split("\n").find((l) => l.startsWith("gitdir:"));
+    const target = line?.slice("gitdir:".length).trim();
+    if (!target) return null;
+    const gitdir = isAbsolute(target) ? target : resolve(root, target);
+    const commondirFile = join(gitdir, "commondir");
+    if (existsSync(commondirFile)) {
+        const rel = readFileSync(commondirFile, "utf8").trim();
+        const common = rel ? (isAbsolute(rel) ? rel : resolve(gitdir, rel)) : null;
+        if (
+            common && basename(common) === ".git" && existsSync(common) && statSync(common).isDirectory() &&
+            basename(dirname(gitdir)) === "worktrees" &&
+            realpathSync(join(common, "worktrees", basename(gitdir))) === realpathSync(gitdir)
+        ) {
+            return join(common, "info", "exclude");
+        }
+    }
+    if (!existsSync(gitdir) || !statSync(gitdir).isDirectory()) return null;
+    const relToRoot = relative(realpathSync(resolve(root)), realpathSync(gitdir));
+    return relToRoot && !relToRoot.startsWith("..") && !isAbsolute(relToRoot) ? join(gitdir, "info", "exclude") : null;
+}
+
+/**
+ * Resolve `<gitCommonDir>/info/exclude` for a Git checkout (standard `.git` dir,
+ * linked worktree with `commondir`, or submodule `.git` file). Returns `null`
+ * when `root` is not a Git repository root.
+ */
+export function resolveGitExcludePath(root) {
+    try {
+        const dot = join(root, ".git");
+        if (!existsSync(dot) || lstatSync(dot).isSymbolicLink()) return null;
+        const st = statSync(dot);
+        if (st.isDirectory()) return join(dot, "info", "exclude");
+        return st.isFile() ? resolveLinkedGitWorktreeExclude(root, dot) : null;
+    } catch (err) {
+        if (err && typeof err === "object" && "code" in err && typeof err.code === "string") return null;
+        throw err;
+    }
+}
+
+function hasIgnoreLine(content, bareDir, entry) {
+    return content.split(/\r?\n/).some((line) => {
+        const value = line.trim();
+        return value === entry || value === `${bareDir}/` || value === bareDir;
+    });
+}
+
+/**
+ * Append an anchored `/<bareDir>/` entry to `<root>`'s `.git/info/exclude` if not
+ * already ignored in `.gitignore` or `.git/info/exclude`. Never creates or dirties
+ * a tracked `.gitignore`, and skips non-git directories entirely.
+ */
+export function appendGitignoreEntry(root, bareDir, note) {
+    const entry = `/${bareDir}/`;
+    try {
+        const gitignore = readFileSync(join(root, ".gitignore"), "utf8");
+        if (hasIgnoreLine(gitignore, bareDir, entry))
+            return;
+    }
+    catch { /* no .gitignore */ }
+    const excludePath = resolveGitExcludePath(root);
+    if (!excludePath)
+        return;
+    let current = "";
+    try {
+        current = readFileSync(excludePath, "utf8");
+    }
+    catch { /* no info/exclude yet */ }
+    if (hasIgnoreLine(current, bareDir, entry))
+        return;
+    const gap = current === "" ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+    try {
+        mkdirSync(dirname(excludePath), { recursive: true });
+        writeFileSync(excludePath, `${current}${gap}# ${note}\n${entry}\n`);
+    }
+    catch { /* best-effort */ }
 }

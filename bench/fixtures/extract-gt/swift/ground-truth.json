@@ -1,0 +1,55 @@
+{
+  "language": "swift",
+  "tier": "depth",
+  "symbols": [
+    { "path": "Sources/Contracts.swift", "name": "Transport", "kind": "interface", "startLine": 1 },
+    { "path": "Sources/Contracts.swift", "name": "send", "kind": "method", "owner": "Transport", "startLine": 2 },
+    { "path": "Sources/Contracts.swift", "name": "BoxTarget", "kind": "class", "startLine": 4 },
+    { "path": "Sources/Contracts.swift", "name": "deliver", "kind": "method", "owner": "BoxTarget", "startLine": 5 },
+    { "path": "Sources/Contracts.swift", "name": "Box", "kind": "struct", "startLine": 9 },
+    { "path": "Sources/Contracts.swift", "name": "item", "kind": "field", "owner": "Box", "startLine": 10 },
+    { "path": "Sources/Contracts.swift", "name": "unwrap", "kind": "method", "owner": "Box", "startLine": 11 },
+
+    { "path": "Sources/HttpTransport.swift", "name": "HttpTransport", "kind": "class", "startLine": 1 },
+    { "path": "Sources/HttpTransport.swift", "name": "send", "kind": "method", "owner": "HttpTransport", "startLine": 2 },
+    { "path": "Sources/HttpTransport.swift", "name": "FluentTarget", "kind": "class", "startLine": 6 },
+    { "path": "Sources/HttpTransport.swift", "name": "commit", "kind": "method", "owner": "FluentTarget", "startLine": 7 },
+    { "path": "Sources/HttpTransport.swift", "name": "Builder", "kind": "class", "startLine": 11 },
+    { "path": "Sources/HttpTransport.swift", "name": "withRetry", "kind": "method", "owner": "Builder", "startLine": 12 },
+    { "path": "Sources/HttpTransport.swift", "name": "build", "kind": "method", "owner": "Builder", "startLine": 15 },
+    { "path": "Sources/HttpTransport.swift", "name": "create", "kind": "method", "owner": "Builder", "startLine": 18 },
+
+    { "path": "Sources/Decoy.swift", "name": "DecoyTransport", "kind": "class", "startLine": 1 },
+    { "path": "Sources/Decoy.swift", "name": "send", "kind": "method", "owner": "DecoyTransport", "startLine": 2 },
+
+    { "path": "Sources/App.swift", "name": "formatTag", "kind": "function", "startLine": 1 },
+    { "path": "Sources/App.swift", "name": "applyClosure", "kind": "function", "startLine": 4 },
+    { "path": "Sources/App.swift", "name": "runApp", "kind": "function", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "extends", "source": { "path": "Sources/HttpTransport.swift", "name": "HttpTransport", "kind": "class" }, "target": { "path": "Sources/Contracts.swift", "name": "Transport", "kind": "interface" } },
+    { "relation": "calls", "source": { "path": "Sources/HttpTransport.swift", "name": "build", "owner": "Builder" }, "target": { "path": "Sources/HttpTransport.swift", "name": "FluentTarget", "kind": "class" }, "callSiteLines": [16] },
+    { "relation": "calls", "source": { "path": "Sources/HttpTransport.swift", "name": "create", "owner": "Builder" }, "target": { "path": "Sources/HttpTransport.swift", "name": "Builder", "kind": "class" }, "callSiteLines": [19] },
+
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Contracts.swift", "name": "Box", "kind": "struct" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Contracts.swift", "name": "BoxTarget", "kind": "class" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Contracts.swift", "name": "unwrap", "owner": "Box" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Contracts.swift", "name": "deliver", "owner": "BoxTarget" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "create", "owner": "Builder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "withRetry", "owner": "Builder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "build", "owner": "Builder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/App.swift", "name": "applyClosure" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/App.swift", "name": "formatTag" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Contracts.swift", "name": "send", "owner": "Transport" }, "callSiteLines": [13] },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [13] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Decoy.swift", "name": "send", "owner": "DecoyTransport" }, "reason": "unrelated DecoyTransport.send must not link" },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Decoy.swift", "name": "DecoyTransport" }, "reason": "comment mention must not link" },
+    { "relation": "implements", "source": { "path": "Sources/Decoy.swift", "name": "DecoyTransport" }, "target": { "path": "Sources/Contracts.swift", "name": "Transport" }, "reason": "DecoyTransport does not conform to Transport" },
+    { "relation": "references", "source": { "path": "Sources/App.swift", "anySymbol": true }, "target": { "path": "Sources/Decoy.swift", "anySymbol": true }, "reason": "decoy must not be referenced" },
+    { "relation": "calls", "source": { "path": "Sources/HttpTransport.swift", "anySymbol": true }, "target": { "path": "Sources/Decoy.swift", "anySymbol": true }, "reason": "HttpTransport must not link to decoy" },
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "applyClosure" }, "target": { "path": "Sources/Decoy.swift", "anySymbol": true }, "reason": "applyClosure must not link to decoy" }
+  ]
+}

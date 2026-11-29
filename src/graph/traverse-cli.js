@@ -223,46 +223,43 @@ function getGraphSpansCache(graph) {
     return cache;
 }
 
-function collectReceiverScanContext(graph, symbol, hits) {
-    const leaf = String(symbol.name ?? "").split(/[.:#]/).pop() ?? "";
+function collectReceiverHomonymIds(graph, leaf) {
     const homonymIds = new Set();
-    const { fileNodes, spansByPath } = getGraphSpansCache(graph);
-    const candidateFiles = [];
-    for (const fn of fileNodes) {
-        if (reachable(fn.path, symbol.path))
-            candidateFiles.push(fn);
+    const list = graph.byBareName ? (graph.byBareName.get(leaf.toLowerCase()) ?? []) : graph.nodes;
+    for (const n of list) {
+        if (!n.path || n.kind === "file")
+            continue;
+        const nLeaf = String(n.name ?? "").split(/[.:#]/).pop();
+        if (nLeaf === leaf && (n.kind === "method" || n.kind === "function"))
+            homonymIds.add(n.id);
     }
-    if (graph.byBareName) {
-        for (const n of graph.byBareName.get(leaf.toLowerCase()) ?? []) {
-            const nLeaf = String(n.name ?? "").split(/[.:#]/).pop();
-            if (nLeaf === leaf && (n.kind === "method" || n.kind === "function"))
-                homonymIds.add(n.id);
-        }
-    }
-    else {
-        for (const n of graph.nodes) {
-            if (!n.path || n.kind === "file")
-                continue;
-            const nLeaf = String(n.name ?? "").split(/[.:#]/).pop();
-            if (nLeaf === leaf && (n.kind === "method" || n.kind === "function"))
-                homonymIds.add(n.id);
-        }
-    }
-    const alreadyLinkedCallerIds = new Set([symbol.id, ...hits.map((h) => h.id)]);
+    return homonymIds;
+}
+
+function collectAlreadyLinkedCallerIds(graph, symbol, hits, homonymIds) {
+    const ids = new Set([symbol.id, ...hits.map((h) => h.id)]);
     if (graph._inEdges) {
         for (const hid of homonymIds) {
             for (const e of graph._inEdges.get(hid) ?? []) {
                 if (e.relation === "calls")
-                    alreadyLinkedCallerIds.add(e.source);
+                    ids.add(e.source);
             }
         }
+        return ids;
     }
-    else {
-        for (const e of graph.edges ?? []) {
-            if (e.relation === "calls" && homonymIds.has(e.target))
-                alreadyLinkedCallerIds.add(e.source);
-        }
+    for (const e of graph.edges ?? []) {
+        if (e.relation === "calls" && homonymIds.has(e.target))
+            ids.add(e.source);
     }
+    return ids;
+}
+
+function collectReceiverScanContext(graph, symbol, hits) {
+    const leaf = String(symbol.name ?? "").split(/[.:#]/).pop() ?? "";
+    const { fileNodes, spansByPath } = getGraphSpansCache(graph);
+    const candidateFiles = fileNodes.filter((fn) => reachable(fn.path, symbol.path));
+    const homonymIds = collectReceiverHomonymIds(graph, leaf);
+    const alreadyLinkedCallerIds = collectAlreadyLinkedCallerIds(graph, symbol, hits, homonymIds);
     return { leaf, candidateFiles, byPath: spansByPath, alreadyLinkedCallerIds, homonymIds };
 }
 
@@ -393,6 +390,32 @@ function stripQuotedStringLiterals(line) {
     return line.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "$1$1");
 }
 
+function matchReceiverCallSiteLine(rawLine, ln, fn, symsInFile, ctx, state) {
+    if (!rawLine.includes(ctx.leaf))
+        return null;
+    const trimmed = rawLine.trim();
+    if (isCommentOnlyLine(trimmed))
+        return null;
+    const codeLine = stripQuotedStringLiterals(rawLine);
+    if (!ctx.callRe.test(codeLine) || ctx.defLineRe.test(codeLine) || ctx.methodDefRe?.test(codeLine))
+        return null;
+    const encNode = findEnclosingCallNode(symsInFile, ln, fn);
+    const isHomonymStart = encNode.kind !== "file" && ctx.homonymIds?.has(encNode.id) && spanRange(encNode.span)?.start === ln;
+    if (isHomonymStart || ctx.alreadyLinkedCallerIds.has(encNode.id))
+        return null;
+    const siteKey = `${encNode.id}:${ln}`;
+    if (state.seenEnclosing.has(encNode.id) || state.seenEnclosing.has(siteKey))
+        return null;
+    state.seenEnclosing.add(encNode.id);
+    return {
+        path: fn.path,
+        line: ln,
+        enclosing: encNode.kind !== "file" ? encNode.name : null,
+        span: encNode.kind !== "file" ? encNode.span : null,
+        text: trimmed.length > 120 ? `${trimmed.slice(0, 117)}…` : trimmed,
+    };
+}
+
 function scanSingleFileReceiverSites(fn, symsInFile, ctx, state) {
     const lines = ctx.read(fn.path);
     if (!lines)
@@ -402,35 +425,10 @@ function scanSingleFileReceiverSites(fn, symsInFile, ctx, state) {
         const ln = idx + 1;
         if (isSelfFile && ln >= ctx.symRange.start && ln <= ctx.symRange.end)
             continue;
-        const rawLine = lines[idx];
-        if (!rawLine.includes(ctx.leaf))
+        const site = matchReceiverCallSiteLine(lines[idx], ln, fn, symsInFile, ctx, state);
+        if (!site)
             continue;
-        const trimmed = rawLine.trim();
-        if (isCommentOnlyLine(trimmed))
-            continue;
-        const codeLine = stripQuotedStringLiterals(rawLine);
-        if (!ctx.callRe.test(codeLine) || ctx.defLineRe.test(codeLine) || ctx.methodDefRe?.test(codeLine))
-            continue;
-        const encNode = findEnclosingCallNode(symsInFile, ln, fn);
-        if (
-            encNode.kind !== "file" &&
-            ctx.homonymIds?.has(encNode.id) &&
-            spanRange(encNode.span)?.start === ln
-        )
-            continue;
-        if (ctx.alreadyLinkedCallerIds.has(encNode.id))
-            continue;
-        const siteKey = `${encNode.id}:${ln}`;
-        if (state.seenEnclosing.has(encNode.id) || state.seenEnclosing.has(siteKey))
-            continue;
-        state.seenEnclosing.add(encNode.id);
-        state.sites.push({
-            path: fn.path,
-            line: ln,
-            enclosing: encNode.kind !== "file" ? encNode.name : null,
-            span: encNode.kind !== "file" ? encNode.span : null,
-            text: trimmed.length > 120 ? `${trimmed.slice(0, 117)}…` : trimmed,
-        });
+        state.sites.push(site);
         if (state.sites.length > 16)
             return true;
     }
@@ -553,46 +551,35 @@ function appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, te
         lines.push(footer);
 }
 
-export function renderMatchBlock(symbol, hits, direction, showDepth, candidateCount, read, opts = {}) {
-    const testLinks = opts.testLinks ?? (opts.graph ? linkTestsForGraph(opts.graph) : null);
-    const unlinked = opts.unlinked ?? (opts.graph ? collectUnlinkedReceiverCallSites(opts.graph, symbol, hits, direction, read, opts.contextDir, opts.askIndex) : null);
-    const seenSourceIds = opts.seenSourceIds ?? new Set();
-    const sourceBudget = opts.sourceBudget ?? { bytes: 0, maxBytes: 5400 };
-    const head = headerOf(symbol);
-    const lines = [head];
-    sourceBudget.bytes += Buffer.byteLength(head, "utf8") + 1;
-    if (opts.source && !seenSourceIds.has(symbol.id) && sourceBudget.bytes < sourceBudget.maxBytes) {
-        const sr = symbol.kind !== "file" ? spanRange(symbol.span) : null;
-        const symLines = sr ? sr.end - sr.start + 1 : 0;
-        if (!opts.full && opts.seenSpans && sr && symLines >= 15 && isSpanCovered(opts.seenSpans, symbol.path, sr.start, sr.end)) {
-            seenSourceIds.add(symbol.id);
-            const marker = `// [seen: ${symbol.path}:${symbol.span}; --full]`;
-            lines.push(marker);
-            sourceBudget.bytes += Buffer.byteLength(marker, "utf8") + 1;
-        }
-        else {
-            const src = formatSymbolSource(symbol, read);
-            if (src) {
-                seenSourceIds.add(symbol.id);
-                lines.push(src);
-                sourceBudget.bytes += Buffer.byteLength(src, "utf8") + 1;
-                if (opts.shownTargetSpans && sr) {
-                    if (symLines <= MAX_SUBJECT_SOURCE_LINES) {
-                        opts.shownTargetSpans.push({ file: symbol.path, start: sr.start, end: sr.end });
-                    }
-                    else {
-                        opts.shownTargetSpans.push({ file: symbol.path, start: sr.start, end: sr.start + 23 });
-                        opts.shownTargetSpans.push({ file: symbol.path, start: Math.max(sr.start, sr.end - 5), end: sr.end });
-                    }
-                }
-            }
-        }
+function appendTargetSymbolSource(symbol, read, opts, seenSourceIds, sourceBudget, lines) {
+    if (!opts.source || seenSourceIds.has(symbol.id) || sourceBudget.bytes >= sourceBudget.maxBytes)
+        return;
+    const sr = symbol.kind !== "file" ? spanRange(symbol.span) : null;
+    const symLines = sr ? sr.end - sr.start + 1 : 0;
+    if (!opts.full && opts.seenSpans && sr && symLines >= 15 && isSpanCovered(opts.seenSpans, symbol.path, sr.start, sr.end)) {
+        seenSourceIds.add(symbol.id);
+        const marker = `// [seen: ${symbol.path}:${symbol.span}; --full]`;
+        lines.push(marker);
+        sourceBudget.bytes += Buffer.byteLength(marker, "utf8") + 1;
+        return;
     }
-    if (hits.length === 0) {
-        lines.push(looseNoteFor(direction, symbol.name, candidateCount));
-        appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks);
-        return lines.join("\n");
+    const src = formatSymbolSource(symbol, read);
+    if (!src)
+        return;
+    seenSourceIds.add(symbol.id);
+    lines.push(src);
+    sourceBudget.bytes += Buffer.byteLength(src, "utf8") + 1;
+    if (!opts.shownTargetSpans || !sr)
+        return;
+    if (symLines <= MAX_SUBJECT_SOURCE_LINES) {
+        opts.shownTargetSpans.push({ file: symbol.path, start: sr.start, end: sr.end });
+        return;
     }
+    opts.shownTargetSpans.push({ file: symbol.path, start: sr.start, end: sr.start + 23 });
+    opts.shownTargetSpans.push({ file: symbol.path, start: Math.max(sr.start, sr.end - 5), end: sr.end });
+}
+
+function appendHitMatchLines(symbol, hits, direction, showDepth, read, opts, seenSourceIds, sourceBudget, lines) {
     const needles = needlesForName(symbol.name);
     const rootIsFile = symbol.kind === "file";
     // When a file-level caller appears alongside named callers in the same file,
@@ -628,6 +615,23 @@ export function renderMatchBlock(symbol, hits, direction, showDepth, candidateCo
         sourceBudget.bytes += Buffer.byteLength(rendered, "utf8") + 1;
         lines.push(rendered);
     }
+}
+
+export function renderMatchBlock(symbol, hits, direction, showDepth, candidateCount, read, opts = {}) {
+    const testLinks = opts.testLinks ?? (opts.graph ? linkTestsForGraph(opts.graph) : null);
+    const unlinked = opts.unlinked ?? (opts.graph ? collectUnlinkedReceiverCallSites(opts.graph, symbol, hits, direction, read, opts.contextDir, opts.askIndex) : null);
+    const seenSourceIds = opts.seenSourceIds ?? new Set();
+    const sourceBudget = opts.sourceBudget ?? { bytes: 0, maxBytes: 5400 };
+    const head = headerOf(symbol);
+    const lines = [head];
+    sourceBudget.bytes += Buffer.byteLength(head, "utf8") + 1;
+    appendTargetSymbolSource(symbol, read, opts, seenSourceIds, sourceBudget, lines);
+    if (hits.length === 0) {
+        lines.push(looseNoteFor(direction, symbol.name, candidateCount));
+        appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks);
+        return lines.join("\n");
+    }
+    appendHitMatchLines(symbol, hits, direction, showDepth, read, opts, seenSourceIds, sourceBudget, lines);
     if (opts.sharedTransitiveNote)
         lines.push(opts.sharedTransitiveNote);
     appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks);

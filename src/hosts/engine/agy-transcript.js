@@ -1,5 +1,5 @@
 import {
-    closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync,
+    closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -136,6 +136,34 @@ export function stripUserRequestTags(text) {
 const FULL_HYDRATE_CHUNK_BYTES = 65536;
 const FULL_HYDRATE_MAX_SCAN_BYTES = 4 * 1024 * 1024;
 
+function readFullTranscriptChunk(fd, readPos, len) {
+    const buf = Buffer.allocUnsafe(len);
+    let total = 0;
+    while (total < len) {
+        const n = readSync(fd, buf, total, len - total, readPos + total);
+        if (n <= 0) break;
+        total += n;
+    }
+    return total > 0 ? buf.subarray(0, total).toString('utf8') : null;
+}
+
+function collectHydratedStepEntries(lines, remaining, found) {
+    for (let i = lines.length - 1; i >= 0 && remaining.size > 0; i--) {
+        const raw = lines[i];
+        if (!raw || !raw.trim() || !raw.includes('"step_index"')) continue;
+        try {
+            const o = JSON.parse(raw);
+            if (o?.step_index !== undefined) {
+                const key = `${o.step_index}:${o.type ?? ''}`;
+                if (remaining.has(key)) {
+                    found.set(key, o);
+                    remaining.delete(key);
+                }
+            }
+        } catch { /* ignore malformed line */ }
+    }
+}
+
 function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
     if (!neededKeys || neededKeys.size === 0 || basename(transcriptPath) !== 'transcript.jsonl')
         return new Map();
@@ -154,42 +182,15 @@ function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
         let carry = '';
         while (endPos > minPos && remaining.size > 0) {
             const readPos = Math.max(minPos, endPos - FULL_HYDRATE_CHUNK_BYTES);
-            const len = endPos - readPos;
-            const buf = Buffer.allocUnsafe(len);
-            let total = 0;
-            while (total < len) {
-                const n = readSync(fd, buf, total, len - total, readPos + total);
-                if (n <= 0) break;
-                total += n;
-            }
-            if (total <= 0) break;
-            const text = buf.subarray(0, total).toString('utf8') + carry;
-            const lines = text.split('\n');
+            const chunkText = readFullTranscriptChunk(fd, readPos, endPos - readPos);
+            if (!chunkText) break;
+            const lines = (chunkText + carry).split('\n');
             carry = readPos > 0 ? (lines.shift() ?? '') : '';
-            for (let i = lines.length - 1; i >= 0 && remaining.size > 0; i--) {
-                const raw = lines[i];
-                if (!raw || !raw.trim() || !raw.includes('"step_index"')) continue;
-                try {
-                    const o = JSON.parse(raw);
-                    if (o?.step_index !== undefined) {
-                        const key = `${o.step_index}:${o.type ?? ''}`;
-                        if (remaining.has(key)) {
-                            found.set(key, o);
-                            remaining.delete(key);
-                        }
-                    }
-                } catch { /* ignore malformed line */ }
-            }
+            collectHydratedStepEntries(lines, remaining, found);
             endPos = readPos;
         }
-        if (remaining.size > 0 && endPos === 0 && carry.trim() && carry.includes('"step_index"')) {
-            try {
-                const o = JSON.parse(carry);
-                if (o?.step_index !== undefined) {
-                    const key = `${o.step_index}:${o.type ?? ''}`;
-                    if (remaining.has(key)) found.set(key, o);
-                }
-            } catch { /* ignore */ }
+        if (remaining.size > 0 && endPos === 0 && carry.trim()) {
+            collectHydratedStepEntries([carry], remaining, found);
         }
         return found;
     } catch {
@@ -295,6 +296,53 @@ function resetTranscriptCompactionState(sessionState) {
     sessionState.orchestratorPhase = sessionState.isOrchestratorModel ? 'plan' : null;
 }
 
+function applyPlannerResponseEntry(parsed, sessionState) {
+    const calls = [...(parsed?.tool_calls ?? []), ...(parsed?.toolCalls ?? [])];
+    const stepModel = typeof parsed?.model === 'string' ? parsed.model.trim() : '';
+    const hasExitPlan = calls.some((c) => c?.name === 'exit_plan_mode' || c?.name === 'ExitPlanMode');
+    const hasEnterPlan = calls.some((c) => c?.name === 'enter_plan_mode' || c?.name === 'EnterPlanMode');
+    if (hasExitPlan) {
+        sessionState.isOrchestratorModel = true;
+        sessionState.orchestratorExplicitlyDisabled = false;
+        if (stepModel) sessionState.plannerModel = stepModel;
+        sessionState.orchestratorPhase = 'execute';
+    } else if (hasEnterPlan) {
+        sessionState.isOrchestratorModel = true;
+        sessionState.orchestratorExplicitlyDisabled = false;
+        if (stepModel) sessionState.executorModel = stepModel;
+        sessionState.orchestratorPhase = 'plan';
+    }
+    if (!stepModel) return;
+    sessionState.lastObservedModel = stepModel;
+    if (!sessionState.isOrchestratorModel || sessionState.orchestratorPhase !== 'execute' || !sessionState.plannerModel || hasExitPlan)
+        return;
+    if (stepModel !== sessionState.plannerModel && !hasEnterPlan) {
+        sessionState.executorModel = stepModel;
+    } else if (sessionState.executorModel && stepModel === sessionState.plannerModel && stepModel !== sessionState.executorModel) {
+        sessionState.orchestratorPhase = 'plan';
+    }
+}
+
+function resolveTranscriptUserInputPayload(parsed, stepType, stepSrc, sessionState) {
+    if (stepType === 'SYSTEM_MESSAGE' || stepSrc === 'SYSTEM') {
+        const rawSysText = extractRawTextContent(parsed);
+        if (/\[plan review(?:\s+due)?\]/i.test(rawSysText)) {
+            sessionState.isOrchestratorModel = true;
+            sessionState.orchestratorExplicitlyDisabled = false;
+            sessionState.orchestratorPhase = 'plan';
+            return null;
+        }
+        const subagentMsg = extractSubagentSystemMessage(parsed, sessionState);
+        return subagentMsg ? { subagentMsg, text: subagentMsg } : null;
+    }
+    const subagentMsg = extractSubagentSystemMessage(parsed, sessionState);
+    if (subagentMsg) return { subagentMsg, text: subagentMsg };
+    const role = parsed?.role ?? parsed?.type ?? parsed?.author ?? parsed?.message?.role;
+    if (role !== 'user' && role !== 'human' && role !== 'USER_INPUT' && !parsed?.user_input && !parsed?.userPrompt)
+        return null;
+    return { subagentMsg: '', text: extractRawTextContent(parsed) };
+}
+
 function applyTranscriptEntry(parsed, stepFallback, sessionState) {
     extractPathsFromEntry(parsed, sessionState);
     const stepType = String(parsed?.type ?? '').toUpperCase();
@@ -310,59 +358,17 @@ function applyTranscriptEntry(parsed, stepFallback, sessionState) {
         return;
     }
     if (stepType === 'PLANNER_RESPONSE') {
-        const calls = [...(parsed?.tool_calls ?? []), ...(parsed?.toolCalls ?? [])];
-        const stepModel = typeof parsed?.model === 'string' ? parsed.model.trim() : '';
-        const hasExitPlan = calls.some((c) => c?.name === 'exit_plan_mode' || c?.name === 'ExitPlanMode');
-        const hasEnterPlan = calls.some((c) => c?.name === 'enter_plan_mode' || c?.name === 'EnterPlanMode');
-        if (hasExitPlan) {
-            sessionState.isOrchestratorModel = true;
-            sessionState.orchestratorExplicitlyDisabled = false;
-            if (stepModel) sessionState.plannerModel = stepModel;
-            sessionState.orchestratorPhase = 'execute';
-        }
-        else if (hasEnterPlan) {
-            sessionState.isOrchestratorModel = true;
-            sessionState.orchestratorExplicitlyDisabled = false;
-            if (stepModel) sessionState.executorModel = stepModel;
-            sessionState.orchestratorPhase = 'plan';
-        }
-        if (stepModel) {
-            sessionState.lastObservedModel = stepModel;
-            if (sessionState.isOrchestratorModel && sessionState.orchestratorPhase === 'execute'
-                && sessionState.plannerModel && stepModel !== sessionState.plannerModel && !hasExitPlan && !hasEnterPlan) {
-                sessionState.executorModel = stepModel;
-            }
-            else if (sessionState.isOrchestratorModel && sessionState.plannerModel && sessionState.executorModel
-                && stepModel === sessionState.plannerModel && stepModel !== sessionState.executorModel
-                && sessionState.orchestratorPhase === 'execute' && !hasExitPlan) {
-                sessionState.orchestratorPhase = 'plan';
-            }
-        }
+        applyPlannerResponseEntry(parsed, sessionState);
         return;
     }
     if (stepSrc === 'SYSTEM_SDK') return;
-    if (stepType === 'SYSTEM_MESSAGE' || stepSrc === 'SYSTEM') {
-        const rawSysText = extractRawTextContent(parsed);
-        if (/\[plan review(?:\s+due)?\]/i.test(rawSysText)) {
-            sessionState.isOrchestratorModel = true;
-            sessionState.orchestratorExplicitlyDisabled = false;
-            sessionState.orchestratorPhase = 'plan';
-            return;
-        }
-    }
-    const subagentMsg = extractSubagentSystemMessage(parsed, sessionState);
-    if (stepType === 'SYSTEM_MESSAGE' || stepSrc === 'SYSTEM') {
-        if (!subagentMsg) return;
-    } else {
-        const role = parsed?.role ?? parsed?.type ?? parsed?.author ?? parsed?.message?.role;
-        if (role !== 'user' && role !== 'human' && role !== 'USER_INPUT' && !parsed?.user_input && !parsed?.userPrompt) return;
-    }
-    const text = subagentMsg || extractRawTextContent(parsed);
-    if (!subagentMsg) {
+    const resolved = resolveTranscriptUserInputPayload(parsed, stepType, stepSrc, sessionState);
+    if (!resolved) return;
+    if (!resolved.subagentMsg) {
         sessionState.hasDirectUserInput = true;
-        extractMetadataContext(text, sessionState);
+        extractMetadataContext(resolved.text, sessionState);
     }
-    const cleaned = subagentMsg || stripUserRequestTags(text);
+    const cleaned = resolved.subagentMsg || stripUserRequestTags(resolved.text);
     if (!cleaned) return;
     const normCleaned = normalizePromptKey(cleaned);
     const normPrev = normalizePromptKey(sessionState.lastUserPrompt);

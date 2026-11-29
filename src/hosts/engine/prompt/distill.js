@@ -36,8 +36,8 @@ function scoreToken(t, tokCounts, vocab, backticked, camelOrCode) {
 export function distillSegment(vocab, text, maxWords = 10, maxCompounds = 4) {
     const cleaned = cleanPromptBoilerplate(text);
     if (!vocab) return cleaned;
-    const { backtickPhrases, backticked } = extractBacktickPhrases(cleaned);
-    const { camelOrCodePhrases, camelOrCode } = extractCamelAndCompoundPhrases(cleaned, vocab.compoundSymbols);
+    const { backtickPhrases, backticked, cliExampleArgs } = extractBacktickPhrases(cleaned);
+    const { camelOrCodePhrases, camelOrCode } = extractCamelAndCompoundPhrases(cleaned, vocab.compoundSymbols, cliExampleArgs);
     const rawCompounds = [...new Set([...backtickPhrases, ...camelOrCodePhrases])];
     const { compounds, exactSingleCompounds } = selectTopCompounds(vocab, rawCompounds, maxCompounds);
     const rawToks = tokenize(cleaned);
@@ -178,6 +178,32 @@ export function distillMultiBulletReqQueries(vocab, bullets, uniqueFiles, headSe
     return [...new Set([g1, g2, g3].filter(Boolean))].slice(0, 3);
 }
 
+function extractStructuredIfaceNames(ifaceText) {
+    return new Set([
+        ...[...ifaceText.matchAll(/\b(?:New\s+(?:error\s+)?(?:class|type|interface|struct)\s+)([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]),
+        ...[...ifaceText.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`\s+added\s+to\s+`([A-Za-z_][A-Za-z0-9_]*)`/gi)].flatMap((m) => [m[1], m[2]]),
+        ...[...ifaceText.matchAll(/(?:^|\n)\s*[-*]\s*Name:\s*`?([A-Za-z_][A-Za-z0-9_]*)`?/gi)].map((m) => m[1]),
+    ]);
+}
+
+function distillTwoBulletReqQueries(vocab, bullets, ifaceText, ifaceTypeNames) {
+    let [b1Text, b2Text] = bullets;
+    for (const tn of ifaceTypeNames) { b1Text = b1Text.replaceAll(tn, ''); b2Text = b2Text.replaceAll(tn, ''); }
+    const queries = [];
+    for (const g of [distillSegment(vocab, `${ifaceText}\n${b1Text}`, 8, 4), distillSegment(vocab, b2Text, 8, 4)]) {
+        if (g && !queries.includes(g)) queries.push(g);
+    }
+    for (const bText of [b1Text, b2Text]) {
+        const sub = distillSegment(vocab, bText.replace(/`[^`\n]+`/g, ''), 6, 2);
+        const lead = (sub || '').split(/\s+/)[0];
+        if (lead && lead.length >= 12 && /[a-z][A-Z]/.test(lead) && !queries.some((q) => q.startsWith(lead))) {
+            queries.push(sub);
+            break;
+        }
+    }
+    return queries.slice(0, 3);
+}
+
 function distillStructuredReqQueries(vocab, outDir, cleaned) {
     const strippedRepro = cleaned.replace(/(?:^|\n)(?:##+\s*|\*\*)Steps\s+to\s+Reproduce([\s\S]*?)(?=\n(?:##+\s+|\*\*[A-Z]))/i, (_m, body) => {
         const bt = [...String(body).matchAll(/`([^`\n]{3,60})`/g)].map((x) => `\`${x[1]}\``).join(' ');
@@ -188,31 +214,16 @@ function distillStructuredReqQueries(vocab, outDir, cleaned) {
     const headSection = strippedRepro.split(/\n##+\s+Requirements\b/i)[0] ?? strippedRepro;
     const reqText = reqMatch ? reqMatch[1].trim() : '';
     const ifaceText = ifaceMatch && !/no new interfaces/i.test(ifaceMatch[1]) ? ifaceMatch[1].trim() : '';
-    const ifaceTypeNames = new Set([
-        ...[...ifaceText.matchAll(/\b(?:New\s+(?:error\s+)?(?:class|type|interface|struct)\s+)([A-Za-z_][A-Za-z0-9_]*)/gi)].map((m) => m[1]),
-        ...[...ifaceText.matchAll(/`([A-Za-z_][A-Za-z0-9_]*)`\s+added\s+to\s+`([A-Za-z_][A-Za-z0-9_]*)`/gi)].flatMap((m) => [m[1], m[2]]),
-        ...[...ifaceText.matchAll(/(?:^|\n)\s*[-*]\s*Name:\s*`?([A-Za-z_][A-Za-z0-9_]*)`?/gi)].map((m) => m[1]),
-    ]);
-    const queries = [];
+    const ifaceTypeNames = extractStructuredIfaceNames(ifaceText);
     if (reqText) {
         const bullets = reqText.split(/\n(?=\s*[-*]\s+)/).map((b) => b.trim()).filter(Boolean);
         const uniqueFiles = [...new Set([...strippedRepro.matchAll(/\b([A-Za-z0-9_/-]+\.(?:py|go|js|ts|tsx|jsx|luau|rs))\b/g)].map((m) => m[1].replace(/^\/app\//, '')))];
         if (uniqueFiles.length >= 2) return distillMultiFileReqQueries(vocab, outDir, cleaned, uniqueFiles, ifaceTypeNames);
         if (bullets.length >= 3) return distillMultiBulletReqQueries(vocab, bullets, uniqueFiles, headSection, ifaceText, ifaceTypeNames);
-        if (bullets.length === 2) {
-            let [b1Text, b2Text] = bullets;
-            for (const tn of ifaceTypeNames) { b1Text = b1Text.replaceAll(tn, ''); b2Text = b2Text.replaceAll(tn, ''); }
-            for (const g of [distillSegment(vocab, `${ifaceText}\n${b1Text}`, 8, 4), distillSegment(vocab, b2Text, 8, 4)]) if (g && !queries.includes(g)) queries.push(g);
-            for (const bText of [b1Text, b2Text]) {
-                const sub = distillSegment(vocab, bText.replace(/`[^`\n]+`/g, ''), 6, 2), lead = (sub || '').split(/\s+/)[0];
-                if (lead && lead.length >= 12 && /[a-z][A-Z]/.test(lead) && !queries.some((q) => q.startsWith(lead))) { queries.push(sub); break; }
-            }
-            return queries.slice(0, 3);
-        }
+        if (bullets.length === 2) return distillTwoBulletReqQueries(vocab, bullets, ifaceText, ifaceTypeNames);
     }
     const q1 = distillSegment(vocab, `${headSection}\n${ifaceText}\n${reqText}`, 10, 5);
-    if (q1) queries.push(q1);
-    return queries.slice(0, 3);
+    return q1 ? [q1] : [];
 }
 
 export function distillPromptQueries(root, contextDir, prompt) {

@@ -1,0 +1,70 @@
+{
+  "language": "python",
+  "tier": "depth",
+  "symbols": [
+    { "path": "pkg/contracts.py", "name": "T", "kind": "constant", "startLine": 3 },
+    { "path": "pkg/contracts.py", "name": "trace_call", "kind": "function", "startLine": 4 },
+    { "path": "pkg/contracts.py", "name": "Storage", "kind": "class", "startLine": 6 },
+    { "path": "pkg/contracts.py", "name": "save", "kind": "method", "owner": "Storage", "startLine": 8 },
+    { "path": "pkg/contracts.py", "name": "BoxTarget", "kind": "class", "startLine": 10 },
+    { "path": "pkg/contracts.py", "name": "deliver", "kind": "method", "owner": "BoxTarget", "startLine": 11 },
+    { "path": "pkg/contracts.py", "name": "Box", "kind": "class", "startLine": 13 },
+    { "path": "pkg/contracts.py", "name": "__init__", "kind": "method", "owner": "Box", "startLine": 14 },
+    { "path": "pkg/contracts.py", "name": "unwrap", "kind": "method", "owner": "Box", "startLine": 16 },
+
+    { "path": "pkg/impl.py", "name": "DiskStorage", "kind": "class", "startLine": 2 },
+    { "path": "pkg/impl.py", "name": "save", "kind": "method", "owner": "DiskStorage", "startLine": 4 },
+    { "path": "pkg/impl.py", "name": "FluentTarget", "kind": "class", "startLine": 6 },
+    { "path": "pkg/impl.py", "name": "commit", "kind": "method", "owner": "FluentTarget", "startLine": 7 },
+    { "path": "pkg/impl.py", "name": "QueryBuilder", "kind": "class", "startLine": 9 },
+    { "path": "pkg/impl.py", "name": "limit", "kind": "method", "owner": "QueryBuilder", "startLine": 10 },
+    { "path": "pkg/impl.py", "name": "build", "kind": "method", "owner": "QueryBuilder", "startLine": 12 },
+    { "path": "pkg/impl.py", "name": "create_builder", "kind": "function", "startLine": 14 },
+
+    { "path": "pkg/sub/worker.py", "name": "normalize_item", "kind": "function", "startLine": 1 },
+
+    { "path": "pkg/decoy.py", "name": "DecoyStorage", "kind": "class", "startLine": 1 },
+    { "path": "pkg/decoy.py", "name": "save", "kind": "method", "owner": "DecoyStorage", "startLine": 2 },
+    { "path": "pkg/decoy.py", "name": "ShadowBox", "kind": "class", "startLine": 4 },
+    { "path": "pkg/decoy.py", "name": "unwrap", "kind": "method", "owner": "ShadowBox", "startLine": 5 },
+
+    { "path": "pkg/app.py", "name": "apply_all", "kind": "function", "startLine": 4 },
+    { "path": "pkg/app.py", "name": "run_pipeline", "kind": "function", "startLine": 6 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "pkg/impl.py" }, "target": { "path": "pkg/contracts.py" } },
+    { "relation": "extends", "source": { "path": "pkg/impl.py", "name": "DiskStorage", "kind": "class" }, "target": { "path": "pkg/contracts.py", "name": "Storage", "kind": "class" } },
+    { "relation": "references", "source": { "path": "pkg/impl.py", "name": "save", "owner": "DiskStorage" }, "target": { "path": "pkg/contracts.py", "name": "trace_call" } },
+    { "relation": "calls", "source": { "path": "pkg/impl.py", "name": "build", "owner": "QueryBuilder" }, "target": { "path": "pkg/impl.py", "name": "FluentTarget", "kind": "class" }, "callSiteLines": [13] },
+    { "relation": "calls", "source": { "path": "pkg/impl.py", "name": "create_builder" }, "target": { "path": "pkg/impl.py", "name": "QueryBuilder", "kind": "class" }, "callSiteLines": [15] },
+
+    { "relation": "reexports", "source": { "path": "pkg/sub/__init__.py" }, "target": { "path": "pkg/sub/worker.py" } },
+    { "relation": "reexports", "source": { "path": "pkg/__init__.py" }, "target": { "path": "pkg/sub/__init__.py" } },
+
+    { "relation": "imports", "source": { "path": "pkg/app.py" }, "target": { "path": "pkg/contracts.py" } },
+    { "relation": "imports", "source": { "path": "pkg/app.py" }, "target": { "path": "pkg/impl.py" } },
+    { "relation": "imports", "source": { "path": "pkg/app.py" }, "target": { "path": "pkg/__init__.py" } },
+    { "relation": "references", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/contracts.py", "name": "Storage", "kind": "class" } },
+    { "relation": "references", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/sub/worker.py", "name": "normalize_item" } },
+
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/contracts.py", "name": "Box", "kind": "class" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/contracts.py", "name": "BoxTarget", "kind": "class" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/contracts.py", "name": "unwrap", "owner": "Box" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/contracts.py", "name": "deliver", "owner": "BoxTarget" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "create_builder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "limit", "owner": "QueryBuilder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "build", "owner": "QueryBuilder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/app.py", "name": "apply_all" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/contracts.py", "name": "save", "owner": "Storage" }, "callSiteLines": [13] },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "save", "owner": "DiskStorage" }, "callSiteLines": [13] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/decoy.py", "name": "save", "owner": "DecoyStorage" }, "reason": "untyped unknown_dep.save must not link to DecoyStorage" },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/decoy.py", "name": "unwrap", "owner": "ShadowBox" }, "reason": "ambiguous unwrap() on ShadowBox must not link" },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/decoy.py", "name": "DecoyStorage" }, "reason": "comment mention must not link" },
+    { "relation": "references", "source": { "path": "pkg/app.py", "anySymbol": true }, "target": { "path": "pkg/decoy.py", "anySymbol": true }, "reason": "decoy module must never be referenced" },
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "apply_all" }, "target": { "path": "pkg/decoy.py", "anySymbol": true }, "reason": "HOF apply_all must not link to decoy" },
+    { "relation": "calls", "source": { "path": "pkg/impl.py", "anySymbol": true }, "target": { "path": "pkg/decoy.py", "anySymbol": true }, "reason": "impl must not link to decoy" }
+  ]
+}

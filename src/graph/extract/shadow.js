@@ -75,49 +75,6 @@ function collectPythonTargetIds(target, shadowed) {
     }
 }
 
-function collectPythonParameterNode(paramNode, shadowed) {
-    if (paramNode.type === "default_parameter" || paramNode.type === "typed_default_parameter") {
-        collectPythonTargetIds(paramNode.childForFieldName("name"), shadowed);
-        return;
-    }
-    if (paramNode.type === "typed_parameter") {
-        const typeNode = paramNode.childForFieldName("type");
-        for (const child of paramNode.namedChildren) {
-            if (!sameSyntaxNode(child, typeNode) && child.type !== "type")
-                collectPythonTargetIds(child, shadowed);
-        }
-        return;
-    }
-    collectPythonTargetIds(paramNode, shadowed);
-}
-
-function collectGoDeclIdentifiers(declNode, shadowed) {
-    const typeNode = declNode.childForFieldName("type");
-    const valueNode = declNode.childForFieldName("value");
-    for (const child of declNode.namedChildren) {
-        if (sameSyntaxNode(child, typeNode) || sameSyntaxNode(child, valueNode))
-            continue;
-        if (child.type === "identifier" && child.text !== "_")
-            shadowed.add(child.text);
-    }
-}
-
-function collectGoLhsIdentifiers(lhs, shadowed) {
-    if (!lhs)
-        return;
-    if (lhs.type === "identifier") {
-        if (lhs.text !== "_")
-            shadowed.add(lhs.text);
-        return;
-    }
-    if (lhs.type === "expression_list") {
-        for (const child of lhs.namedChildren) {
-            if (child.type === "identifier" && child.text !== "_")
-                shadowed.add(child.text);
-        }
-    }
-}
-
 function collectRustPatternIds(pat, shadowed) {
     if (!pat)
         return;
@@ -166,62 +123,66 @@ function addBothTargets(target, shadowed, nonCallableShadowed) {
     }
 }
 
-function collectPythonOrGoShadowed(node, lang, shadowed, nonCallableShadowed = shadowed) {
-    if (lang === "python") {
-        if (node.type === "parameters") {
-            for (const p of node.namedChildren) {
-                if (p.type === "default_parameter" || p.type === "typed_default_parameter") {
-                    addBothTargets(p.childForFieldName("name"), shadowed, nonCallableShadowed);
-                }
-                else if (p.type === "typed_parameter") {
-                    const typeNode = p.childForFieldName("type");
-                    for (const child of p.namedChildren) {
-                        if (!sameSyntaxNode(child, typeNode) && child.type !== "type")
-                            addBothTargets(child, shadowed, nonCallableShadowed);
-                    }
-                }
-                else {
-                    addBothTargets(p, shadowed, nonCallableShadowed);
+function collectPythonShadowed(node, shadowed, nonCallableShadowed) {
+    if (node.type === "parameters") {
+        for (const p of node.namedChildren) {
+            if (p.type === "default_parameter" || p.type === "typed_default_parameter") {
+                addBothTargets(p.childForFieldName("name"), shadowed, nonCallableShadowed);
+            }
+            else if (p.type === "typed_parameter") {
+                const typeNode = p.childForFieldName("type");
+                for (const child of p.namedChildren) {
+                    if (!sameSyntaxNode(child, typeNode) && child.type !== "type")
+                        addBothTargets(child, shadowed, nonCallableShadowed);
                 }
             }
-        }
-        else if (node.type === "assignment" || node.type === "for_statement") {
-            addBothTargets(node.childForFieldName("left"), shadowed, nonCallableShadowed);
+            else {
+                addBothTargets(p, shadowed, nonCallableShadowed);
+            }
         }
         return;
     }
+    if (node.type === "assignment" || node.type === "for_statement")
+        addBothTargets(node.childForFieldName("left"), shadowed, nonCallableShadowed);
+}
+
+function addGoShadowedIdent(child, shadowed, nonCallableShadowed) {
+    if (child.type === "identifier" && child.text !== "_") {
+        shadowed.add(child.text);
+        nonCallableShadowed.add(child.text);
+    }
+}
+
+function collectGoShadowed(node, shadowed, nonCallableShadowed) {
     if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration" || node.type === "var_spec") {
         const typeNode = node.childForFieldName("type");
         const valueNode = node.childForFieldName("value");
         for (const child of node.namedChildren) {
-            if (sameSyntaxNode(child, typeNode) || sameSyntaxNode(child, valueNode))
-                continue;
-            if (child.type === "identifier" && child.text !== "_") {
-                shadowed.add(child.text);
-                nonCallableShadowed.add(child.text);
-            }
+            if (!sameSyntaxNode(child, typeNode) && !sameSyntaxNode(child, valueNode))
+                addGoShadowedIdent(child, shadowed, nonCallableShadowed);
         }
+        return;
     }
-    else if (node.type === "short_var_declaration" || node.type === "range_clause") {
-        const lhs = node.childForFieldName("left");
-        if (!lhs)
-            return;
-        if (lhs.type === "identifier") {
-            if (lhs.text !== "_") {
-                shadowed.add(lhs.text);
-                nonCallableShadowed.add(lhs.text);
-            }
-            return;
-        }
-        if (lhs.type === "expression_list") {
-            for (const child of lhs.namedChildren) {
-                if (child.type === "identifier" && child.text !== "_") {
-                    shadowed.add(child.text);
-                    nonCallableShadowed.add(child.text);
-                }
-            }
-        }
+    if (node.type !== "short_var_declaration" && node.type !== "range_clause")
+        return;
+    const lhs = node.childForFieldName("left");
+    if (!lhs)
+        return;
+    if (lhs.type === "identifier") {
+        addGoShadowedIdent(lhs, shadowed, nonCallableShadowed);
+        return;
     }
+    if (lhs.type === "expression_list") {
+        for (const child of lhs.namedChildren)
+            addGoShadowedIdent(child, shadowed, nonCallableShadowed);
+    }
+}
+
+function collectPythonOrGoShadowed(node, lang, shadowed, nonCallableShadowed = shadowed) {
+    if (lang === "python")
+        collectPythonShadowed(node, shadowed, nonCallableShadowed);
+    else
+        collectGoShadowed(node, shadowed, nonCallableShadowed);
 }
 
 const CALLABLE_INIT_TYPES = new Set([

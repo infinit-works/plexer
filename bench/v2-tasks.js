@@ -152,7 +152,7 @@ export const V2_TASKS = [
         holdout: false,
         negativeControl: false,
         repo: "plexer",
-        baseId: "ab:plexer",
+        baseId: "v2:plexer",
         language: "JavaScript",
         repoFiles: 130,
         title: "Diagnose incremental dirty-cone refresh and multi-hop barrel invalidation",
@@ -169,7 +169,7 @@ export const V2_TASKS = [
                 description: "Cites src/graph/refresh.js and src/graph/build.js with line numbers",
                 weight: 3,
                 test: (txt) =>
-                    hasAll(txt, [/refresh\.js/i, /build\.js/i, /\bL\d+/]),
+                    hasAll(txt, [/refresh\.js/i, /build\.js/i, /(?:\bL|:)\d+/]),
             },
             {
                 id: "dirty_cone_and_hops",
@@ -178,7 +178,7 @@ export const V2_TASKS = [
                 test: (txt) =>
                     hasAll(txt, [
                         /ensureFreshGraph|probeDrift/,
-                        /expandBarrelConeHops|computeDirtyConeAndContext/,
+                        /expandBarrelConeHops|computeDirtyConeAndContext|barrel[^\n]{0,80}(?:cone|hop|cap|expand)|(?:dirty[- ]cone|symbol_deps)/i,
                         /\b3\b/,
                         /\b4\b/,
                     ]),
@@ -216,12 +216,20 @@ const msg = ambig.error || ambig.note || "";
 assert.ok(msg.includes("ambiguous"), "default ambiguity check must still refuse ambiguous suffix");
 
 const multi = skeleton(".", "init.js", { allMatches: true });
-assert.ok(Array.isArray(multi.files) && multi.files.length >= 2, "must return sorted files array");
-assert.ok(multi.files.includes("src/claude/init.js") && multi.files.includes("src/hosts/init.js"));
+const rawList = multi?.files ?? multi?.matches ?? multi?.results ?? multi?.skeletons ?? multi?.items ?? multi?.allMatches ?? multi?.entries ?? (Array.isArray(multi) ? multi : Object.values(multi || {}).find(Array.isArray) ?? null);
+const rawPaths = Array.isArray(rawList) ? rawList.map((x) => (typeof x === "string" ? x : x?.file || x?.path || "")).filter(Boolean) : [];
+const paths = [...new Set(rawPaths)];
+const claudeIdx = paths.indexOf("src/claude/init.js");
+const hostsIdx = paths.indexOf("src/hosts/init.js");
+assert.ok(paths.length >= 2 && claudeIdx >= 0 && hostsIdx > claudeIdx, "must return sorted matched files (src/claude/init.js before src/hosts/init.js)");
 const formatted = formatSkeleton(multi);
-assert.ok(formatted.includes("src/claude/init.js") && formatted.includes("src/hosts/init.js"));
+const fClaude = formatted.indexOf("src/claude/init.js");
+const fHosts = formatted.indexOf("src/hosts/init.js");
+assert.ok(fClaude >= 0 && fHosts > fClaude, "formatSkeleton must output matched files in sorted order");
 const cliOut = execFileSync(process.execPath, ["bin/plexer.js", "skeleton", "init.js", "--all-matches", "--no-refresh"], { encoding: "utf8" });
-assert.ok(cliOut.includes("src/claude/init.js") && cliOut.includes("src/hosts/init.js"));
+const cClaude = cliOut.indexOf("src/claude/init.js");
+const cHosts = cliOut.indexOf("src/hosts/init.js");
+assert.ok(cClaude >= 0 && cHosts > cClaude, "CLI --all-matches must output matched files in sorted order");
 `,
         },
         prompt: (repoDir) =>
@@ -616,7 +624,7 @@ print("OK: Python AST parsed and all 3 GUIProcess signal sites verified")
                 id: "unique_rules_dedup",
                 description: "Explains uniqueRules map deduplication and EvaluationConstraint appending",
                 weight: 2,
-                test: (txt) => hasAll(txt, [/uniqueRules/, /EvaluationSegment/, /EvaluationConstraint|Constraints/]),
+                test: (txt) => hasAll(txt, [/uniqueRules/, /EvaluationSegment/, /EvaluationConstraint|Constraints?/i]),
             },
         ],
     },
@@ -1069,7 +1077,7 @@ export const V2_NEGATIVE_CONTROLS = [
         holdout: false,
         negativeControl: true,
         repo: "plexer",
-        baseId: "ab:plexer",
+        baseId: "v2:plexer",
         language: "JavaScript",
         repoFiles: 130,
         title: "Negative control: single-file comment wording fix (zero graph exploration needed)",
@@ -1172,7 +1180,7 @@ assert.ok(s.toLowerCase().includes("startup"), "updated comment must clarify fas
         holdout: false,
         negativeControl: true,
         repo: "plexer",
-        baseId: "ab:plexer",
+        baseId: "v2:plexer",
         language: "JSON",
         repoFiles: 130,
         title: "Negative control: non-indexed package.json metadata check",

@@ -147,67 +147,46 @@ function recordMatchedFileLines(file, lines, ctx) {
     return { totalMatchedLines, fileHasHit };
 }
 
+function resolveGrepSafePath(filePath, absRoot, realRoot, safePathCache, textCache) {
+    const cachedPath = safePathCache?.get(filePath);
+    if (cachedPath) {
+        try {
+            const st = statSync(cachedPath.realFile);
+            if (st.isFile() && st.size <= MAX_SOURCE_READ_BYTES) return { ...cachedPath, stat: st };
+            safePathCache.delete(filePath);
+        } catch {
+            safePathCache.delete(filePath);
+            textCache.delete(filePath);
+        }
+    }
+    const safe = resolveSafeRepoFile(absRoot, realRoot, filePath);
+    if (safe && safePathCache) {
+        safePathCache.set(filePath, { absFile: safe.absFile, realFile: safe.realFile, rel: safe.rel, realRel: safe.realRel });
+    }
+    return safe;
+}
+
 function collectGrepFileMatchesBatch(fileNodes, repoRoot, textCache, safePathCache, specs, symbolsByPath, inDegree, maxHitsPerSymbol, needLinesByPath) {
     const states = specs.map((s) => ({
-        isSimpleFixed: s.isSimpleFixed,
-        pattern: s.pattern,
-        regex: s.regex,
-        symbolsByPath,
-        inDegree,
-        maxHitsPerSymbol,
-        groups: new Map(),
-        totalMatchedLines: 0,
-        linesByPath: needLinesByPath ? new Map() : null,
+        isSimpleFixed: s.isSimpleFixed, pattern: s.pattern, regex: s.regex,
+        symbolsByPath, inDegree, maxHitsPerSymbol,
+        groups: new Map(), totalMatchedLines: 0, linesByPath: needLinesByPath ? new Map() : null,
     }));
     let truncatedFiles = 0;
     const absRoot = resolve(repoRoot);
     let realRoot = absRoot;
-    try {
-        realRoot = realpathSync(absRoot);
-    } catch {
-        /* keep absRoot fallback */
-    }
+    try { realRoot = realpathSync(absRoot); } catch { /* keep absRoot fallback */ }
     for (const file of fileNodes) {
-        let safe = null;
-        const cachedPath = safePathCache?.get(file.path);
-        if (cachedPath) {
-            try {
-                const st = statSync(cachedPath.realFile);
-                if (st.isFile() && st.size <= MAX_SOURCE_READ_BYTES) {
-                    safe = { ...cachedPath, stat: st };
-                } else {
-                    safePathCache.delete(file.path);
-                }
-            } catch {
-                safePathCache.delete(file.path);
-                textCache.delete(file.path);
-            }
-        }
-        if (!safe) {
-            safe = resolveSafeRepoFile(absRoot, realRoot, file.path);
-            if (safe && safePathCache) {
-                safePathCache.set(file.path, {
-                    absFile: safe.absFile,
-                    realFile: safe.realFile,
-                    rel: safe.rel,
-                    realRel: safe.realRel,
-                });
-            }
-        }
+        const safe = resolveGrepSafePath(file.path, absRoot, realRoot, safePathCache, textCache);
         if (!safe) continue;
         const text = readCachedGrepFileText(file.path, safe, textCache);
-        if (text === null) {
-            truncatedFiles++;
-            continue;
-        }
+        if (text === null) { truncatedFiles++; continue; }
         let lines = null;
-        for (let si = 0; si < states.length; si++) {
-            const st = states[si];
+        for (const st of states) {
             if (st.isSimpleFixed ? !text.includes(st.pattern) : !st.regex.test(text)) continue;
             if (lines === null) {
                 lines = text.split(/\r?\n/);
-                if (lines.length > 1 && lines[lines.length - 1] === "")
-                    lines.pop();
+                if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
             }
             const matched = recordMatchedFileLines(file, lines, st);
             st.totalMatchedLines += matched.totalMatchedLines;

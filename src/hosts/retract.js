@@ -423,27 +423,46 @@ function collectKeptRetractPaths(repo, home, exclude, targetSets) {
     return keptPaths;
 }
 
-function enqueueGlobalRetractTargets(home, exclude, targetSets, opts, enqueueTarget) {
+function enqueueGlobalRuntimeRetractTargets(home, opts, enqueueTarget) {
+    const binLink = join(home, '.local', 'bin', 'plexer');
+    enqueueTarget({ hostId: 'global', path: binLink, what: 'plexer CLI symlink', scope: 'global', run: (a) => removeSymlink(binLink, a) });
     const cleanRuntime = !opts.home || resolve(opts.home) === resolve(homedir()) || opts.cleanRuntime === true;
-    if (exclude.size === 0) {
-        const binLink = join(home, '.local', 'bin', 'plexer');
-        enqueueTarget({ hostId: 'global', path: binLink, what: 'plexer CLI symlink', scope: 'global', run: (a) => removeSymlink(binLink, a) });
-        if (cleanRuntime) {
-            for (const sockPath of resolveRetractSocketPaths(home, opts)) {
-                enqueueTarget({ hostId: 'global', path: sockPath, what: 'plexerd IPC socket', scope: 'global', run: (a) => stopDaemonSocket(sockPath, a) });
-            }
-            const agyTmp = agyTempDir();
-            enqueueTarget({ hostId: 'global', path: agyTmp, what: 'plexer temporary session directory', scope: 'global', run: (a) => removeDir(agyTmp, a) });
-        }
+    if (!cleanRuntime) return;
+    for (const sockPath of resolveRetractSocketPaths(home, opts)) {
+        enqueueTarget({ hostId: 'global', path: sockPath, what: 'plexerd IPC socket', scope: 'global', run: (a) => stopDaemonSocket(sockPath, a) });
     }
+    const agyTmp = agyTempDir();
+    enqueueTarget({ hostId: 'global', path: agyTmp, what: 'plexer temporary session directory', scope: 'global', run: (a) => removeDir(agyTmp, a) });
+}
+
+function enqueueGlobalAntigravityRetractTargets(home, targetSets, enqueueTarget) {
+    for (const t of targetSets.agySkillTargets) {
+        enqueueTarget({
+            hostId: t.hostId, path: t.path, what: t.what, scope: 'global',
+            run: (a) => {
+                if (t.id === 'antigravity-plugin') {
+                    const sym = removeSymlink(t.path, a);
+                    return sym !== 'absent' ? sym : removeDir(t.path, a);
+                }
+                return t.path.endsWith('hooks.json') ? removeTopLevelJsonKey(t.path, 'plexer-hooks', a) : removeFile(t.path, a);
+            },
+        });
+    }
+    const cfgSkill = join(home, '.gemini', 'config', 'skills', 'plexer');
+    const agySkill = join(home, '.gemini', 'antigravity', 'skills', 'plexer');
+    const geminiSkillLink = join(home, '.gemini', 'skills', 'plexer');
+    enqueueTarget({ hostId: 'antigravity', path: cfgSkill, what: 'legacy config skill', scope: 'global', run: (a) => removeSkillEntrySafe(cfgSkill, a) });
+    enqueueTarget({ hostId: 'antigravity', path: agySkill, what: 'legacy antigravity skill', scope: 'global', run: (a) => removeSkillEntrySafe(agySkill, a) });
+    enqueueTarget({ hostId: 'antigravity', path: geminiSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSkillEntrySafe(geminiSkillLink, a) });
+}
+
+function enqueueGlobalRetractTargets(home, exclude, targetSets, opts, enqueueTarget) {
+    if (exclude.size === 0) enqueueGlobalRuntimeRetractTargets(home, opts, enqueueTarget);
     if (!exclude.has('claude')) {
         const [shim, settings, mcp] = targetSets.globalClaudeTargets;
-        for (const t of [
-            { hostId: 'claude', path: shim.path, what: shim.what, scope: 'global', run: (a) => removeFile(shim.path, a) },
-            { hostId: 'claude', path: settings.path, what: settings.what, scope: 'global', run: (a) => stripClaudeSettings(settings.path, a) },
-            { hostId: 'claude', path: mcp.path, what: mcp.what, scope: 'global', run: (a) => removeJsonKey(mcp.path, 'mcpServers', a) },
-        ])
-            enqueueTarget(t);
+        enqueueTarget({ hostId: 'claude', path: shim.path, what: shim.what, scope: 'global', run: (a) => removeFile(shim.path, a) });
+        enqueueTarget({ hostId: 'claude', path: settings.path, what: settings.what, scope: 'global', run: (a) => stripClaudeSettings(settings.path, a) });
+        enqueueTarget({ hostId: 'claude', path: mcp.path, what: mcp.what, scope: 'global', run: (a) => removeJsonKey(mcp.path, 'mcpServers', a) });
         const claudeSkillLink = join(home, '.claude', 'skills', 'plexer');
         enqueueTarget({ hostId: 'claude', path: claudeSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSymlink(claudeSkillLink, a) });
     }
@@ -465,25 +484,47 @@ function enqueueGlobalRetractTargets(home, exclude, targetSets, opts, enqueueTar
         enqueueTarget({ hostId: 'gemini', path: geminiGlobalSettings, what: 'global Gemini CLI hooks and MCP', scope: 'global', run: (a) => stripGeminiSettings(geminiGlobalSettings, a) });
         enqueueTarget({ hostId: 'gemini', path: geminiSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSkillEntrySafe(geminiSkillLink, a) });
     }
-    if (!exclude.has('antigravity')) {
-        for (const t of targetSets.agySkillTargets) {
-            enqueueTarget({
-                hostId: t.hostId, path: t.path, what: t.what, scope: 'global',
-                run: (a) => {
-                    if (t.id === 'antigravity-plugin') {
-                        const sym = removeSymlink(t.path, a);
-                        return sym !== 'absent' ? sym : removeDir(t.path, a);
-                    }
-                    return t.path.endsWith('hooks.json') ? removeTopLevelJsonKey(t.path, 'plexer-hooks', a) : removeFile(t.path, a);
-                },
-            });
-        }
-        const cfgSkill = join(home, '.gemini', 'config', 'skills', 'plexer');
-        const agySkill = join(home, '.gemini', 'antigravity', 'skills', 'plexer');
-        const geminiSkillLink = join(home, '.gemini', 'skills', 'plexer');
-        enqueueTarget({ hostId: 'antigravity', path: cfgSkill, what: 'legacy config skill', scope: 'global', run: (a) => removeSkillEntrySafe(cfgSkill, a) });
-        enqueueTarget({ hostId: 'antigravity', path: agySkill, what: 'legacy antigravity skill', scope: 'global', run: (a) => removeSkillEntrySafe(agySkill, a) });
-        enqueueTarget({ hostId: 'antigravity', path: geminiSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSkillEntrySafe(geminiSkillLink, a) });
+    if (!exclude.has('antigravity')) enqueueGlobalAntigravityRetractTargets(home, targetSets, enqueueTarget);
+}
+
+function enqueueRepoHostHookTargets(repo, exclude, targetSets, enqueueTarget) {
+    if (!exclude.has('claude')) {
+        const [settings, statusline, hooks, skill, mcp] = targetSets.repoClaudeTargets.map((t) => t.path);
+        for (const t of [
+            { hostId: 'claude', path: settings, what: 'statusline + hooks + allowlist + footer regex', scope: 'repo', run: (a) => stripClaudeSettings(settings, a) },
+            { hostId: 'claude', path: statusline, what: 'statusline shim', scope: 'repo', run: (a) => removeFile(statusline, a) },
+            { hostId: 'claude', path: hooks, what: 'hooks shim', scope: 'repo', run: (a) => removeFile(hooks, a) },
+            { hostId: 'claude', path: skill, what: 'plexer skill', scope: 'repo', run: (a) => removeFile(skill, a) },
+            { hostId: 'claude', path: mcp, what: 'mcpServers.plexer', scope: 'repo', run: (a) => removeJsonKey(mcp, 'mcpServers', a) },
+        ]) enqueueTarget(t);
+    }
+    if (!exclude.has('gemini')) {
+        const gShim = join(repo, '.gemini', 'helpers', 'plexer-hooks.cjs');
+        const gSettings = join(repo, '.gemini', 'settings.json');
+        enqueueTarget({ hostId: 'gemini', path: gShim, what: 'repo Gemini hook shim', scope: 'repo', run: (a) => removeFile(gShim, a) });
+        enqueueTarget({ hostId: 'gemini', path: gSettings, what: 'repo Gemini hooks and MCP', scope: 'repo', run: (a) => stripGeminiSettings(gSettings, a) });
+    }
+    if (!exclude.has('cursor')) {
+        const cShim = join(repo, '.cursor', 'helpers', 'plexer-hooks.cjs');
+        const cHooks = join(repo, '.cursor', 'hooks.json');
+        enqueueTarget({ hostId: 'cursor', path: cShim, what: 'Cursor hook shim', scope: 'repo', run: (a) => removeFile(cShim, a) });
+        enqueueTarget({ hostId: 'cursor', path: cHooks, what: 'Cursor hooks', scope: 'repo', run: (a) => stripCodexHooks(cHooks, a) });
+    }
+}
+
+function enqueueRepoCacheTargets(repo, enqueueTarget) {
+    const cache = contextDirFor(repo);
+    const gitignore = join(repo, '.gitignore');
+    const gitExclude = resolveGitExcludePath(repo);
+    const ignore = join(repo, '.ignore');
+    enqueueTarget({ hostId: 'graph', path: cache, what: 'local graph cache', scope: 'repo', run: (a) => removePlexerCacheDir(cache, a) });
+    enqueueTarget({ hostId: 'graph', path: gitignore, what: 'plexer/ ignore entry', scope: 'repo', run: (a) => stripIgnoreEntries(gitignore, [/^\/?plexer\/?$/], a) });
+    enqueueTarget({ hostId: 'graph', path: ignore, what: 'plexer/ search re-admit entries', scope: 'repo', run: (a) => stripIgnoreEntries(ignore, [/^!?plexer\/?$/, /^plexer\/\.(cache|graph)\/?$/], a) });
+    if (gitExclude) {
+        enqueueTarget({
+            hostId: 'graph', path: gitExclude, what: 'plexer/ git exclude entry', scope: 'repo',
+            run: (a) => stripIgnoreEntries(gitExclude, [/^\/?plexer\/?$/], a, { deleteIfBlank: false }),
+        });
     }
 }
 
@@ -509,95 +550,27 @@ function targets(repo, opts) {
         agySkillTargets: antigravitySkillTargets(home),
     };
     const keptPaths = collectKeptRetractPaths(repo, home, exclude, targetSets);
-    /** Queue a target unless a kept host owns that path, or it's already queued. */
     const seen = new Set();
     const enqueueTarget = (t) => {
-        if (keptPaths.has(t.path) || seen.has(t.path))
-            return;
-        seen.add(t.path);
-        out.push(t);
+        if (!keptPaths.has(t.path) && !seen.has(t.path)) { seen.add(t.path); out.push(t); }
     };
-    // 1. Instruction files, one per host. Owned files go wholesale; shared files
-    //    lose only their fenced block.
     for (const host of HOSTS) {
-        if (exclude.has(host.id))
-            continue;
+        if (exclude.has(host.id)) continue;
         const path = join(repo, host.relPath);
         enqueueTarget(host.kind === 'owned'
             ? { hostId: host.id, path, what: 'plexer-owned instruction file', scope: 'repo', run: (a) => removeFile(path, a) }
             : { hostId: host.id, path, what: 'fenced plexer section', scope: 'repo', run: (a) => stripSection(path, a) });
     }
-    // 2. MCP registrations. Asking for every host id at once yields the union of
-    //    config files, each already carrying its format and top-level key.
     const allIds = HOSTS.map((h) => h.id).filter((id) => !exclude.has(id));
     for (const t of mcpTargets(repo, allIds, { home })) {
-        if (opts.global === false && t.scope === 'global')
-            continue;
-        if (t.hostId === 'gemini' && t.scope === 'repo') {
-            enqueueTarget({
-                hostId: 'gemini', path: t.path, what: 'repo Gemini hooks and MCP', scope: 'repo',
-                run: (a) => stripGeminiSettings(t.path, a),
-            });
-            continue;
-        }
-        enqueueTarget({
-            hostId: t.hostId, path: t.path, what: t.what, scope: t.scope,
-            run: (a) => (t.format === 'toml' ? removeTomlSection(t.path, a) : removeJsonKey(t.path, t.topKey, a)),
-        });
+        if (opts.global === false && t.scope === 'global') continue;
+        enqueueTarget(t.hostId === 'gemini' && t.scope === 'repo'
+            ? { hostId: 'gemini', path: t.path, what: 'repo Gemini hooks and MCP', scope: 'repo', run: (a) => stripGeminiSettings(t.path, a) }
+            : { hostId: t.hostId, path: t.path, what: t.what, scope: t.scope, run: (a) => (t.format === 'toml' ? removeTomlSection(t.path, a) : removeJsonKey(t.path, t.topKey, a)) });
     }
-    // 3. Claude Code: settings fragments, both shims, the skill, and the .mcp.json key.
-    if (!exclude.has('claude')) {
-        const [settings, statusline, hooks, skill, mcp] = targetSets.repoClaudeTargets.map((t) => t.path);
-        for (const t of [
-            { hostId: 'claude', path: settings, what: 'statusline + hooks + allowlist + footer regex', scope: 'repo', run: (a) => stripClaudeSettings(settings, a) },
-            { hostId: 'claude', path: statusline, what: 'statusline shim', scope: 'repo', run: (a) => removeFile(statusline, a) },
-            { hostId: 'claude', path: hooks, what: 'hooks shim', scope: 'repo', run: (a) => removeFile(hooks, a) },
-            { hostId: 'claude', path: skill, what: 'plexer skill', scope: 'repo', run: (a) => removeFile(skill, a) },
-            { hostId: 'claude', path: mcp, what: 'mcpServers.plexer', scope: 'repo', run: (a) => removeJsonKey(mcp, 'mcpServers', a) },
-        ])
-            enqueueTarget(t);
-    }
-    if (!exclude.has('gemini')) {
-        const gShim = join(repo, '.gemini', 'helpers', 'plexer-hooks.cjs');
-        const gSettings = join(repo, '.gemini', 'settings.json');
-        enqueueTarget({ hostId: 'gemini', path: gShim, what: 'repo Gemini hook shim', scope: 'repo', run: (a) => removeFile(gShim, a) });
-        enqueueTarget({ hostId: 'gemini', path: gSettings, what: 'repo Gemini hooks and MCP', scope: 'repo', run: (a) => stripGeminiSettings(gSettings, a) });
-    }
-    if (!exclude.has('cursor')) {
-        const cShim = join(repo, '.cursor', 'helpers', 'plexer-hooks.cjs');
-        const cHooks = join(repo, '.cursor', 'hooks.json');
-        enqueueTarget({ hostId: 'cursor', path: cShim, what: 'Cursor hook shim', scope: 'repo', run: (a) => removeFile(cShim, a) });
-        enqueueTarget({ hostId: 'cursor', path: cHooks, what: 'Cursor hooks', scope: 'repo', run: (a) => stripCodexHooks(cHooks, a) });
-    }
-    // 4. Global: Claude Code's user-level copy, Codex's hook shim + entries,
-    //    Gemini/Antigravity shared skill + plugin + hooks, and global bin/skill symlinks.
-    if (opts.global !== false) {
-        enqueueGlobalRetractTargets(home, exclude, targetSets, opts, enqueueTarget);
-    }
-    // 5. The graph cache and the ignore entries that admit it. Last, so a failure
-    //    here can't strand the wiring half-retracted.
-    if (opts.cache !== false) {
-        const cache = contextDirFor(repo);
-        const gitignore = join(repo, '.gitignore');
-        const gitExclude = resolveGitExcludePath(repo);
-        const ignore = join(repo, '.ignore');
-        const cacheTargets = [
-            { hostId: 'graph', path: cache, what: 'local graph cache', scope: 'repo', run: (a) => removePlexerCacheDir(cache, a) },
-            { hostId: 'graph', path: gitignore, what: 'plexer/ ignore entry', scope: 'repo', run: (a) => stripIgnoreEntries(gitignore, [/^\/?plexer\/?$/], a) },
-            { hostId: 'graph', path: ignore, what: 'plexer/ search re-admit entries', scope: 'repo', run: (a) => stripIgnoreEntries(ignore, [/^!?plexer\/?$/, /^plexer\/\.(cache|graph)\/?$/], a) },
-        ];
-        if (gitExclude) {
-            cacheTargets.push({
-                hostId: 'graph',
-                path: gitExclude,
-                what: 'plexer/ git exclude entry',
-                scope: 'repo',
-                run: (a) => stripIgnoreEntries(gitExclude, [/^\/?plexer\/?$/], a, { deleteIfBlank: false }),
-            });
-        }
-        for (const t of cacheTargets)
-            enqueueTarget(t);
-    }
+    enqueueRepoHostHookTargets(repo, exclude, targetSets, enqueueTarget);
+    if (opts.global !== false) enqueueGlobalRetractTargets(home, exclude, targetSets, opts, enqueueTarget);
+    if (opts.cache !== false) enqueueRepoCacheTargets(repo, enqueueTarget);
     return out;
 }
 // ---------------------------------------------------------------------------

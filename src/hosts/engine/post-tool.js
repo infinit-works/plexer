@@ -132,21 +132,29 @@ export function isPlanToolCall(toolName, toolInput, input, targetPath = '') {
         || isInsideArtifactDir(targetPath, input?.artifactDirectoryPath ?? '');
 }
 
+function readBoundedPlanFile(filePath) {
+    if (!filePath || !existsSync(filePath)) return '';
+    try {
+        const raw = readFileSync(filePath, 'utf8');
+        return raw.length <= 65536 ? raw : '';
+    } catch {
+        return '';
+    }
+}
+
 function extractPlanText(toolName, toolInput, input, targetPath) {
     if (toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode') {
         const direct = toolInput?.plan ?? toolInput?.Plan ?? toolInput?.planContent ?? toolInput?.Instructions
+            ?? toolInput?.ImplementationPlan ?? toolInput?.summary ?? toolInput?.Summary
             ?? input?.toolCall?.output ?? input?.tool_response ?? '';
-        return typeof direct === 'string' ? direct : '';
+        if (typeof direct === 'string' && direct.trim()) return direct;
+        const artDir = typeof input?.artifactDirectoryPath === 'string' ? input.artifactDirectoryPath.trim() : '';
+        const disk = artDir ? readBoundedPlanFile(join(artDir, 'implementation_plan.md')) : '';
+        return disk.trim() ? disk : '';
     }
     const inline = toolInput?.CodeContent ?? toolInput?.Content ?? toolInput?.content
         ?? toolInput?.ReplacementContent ?? toolInput?.new_string ?? '';
-    let diskText = '';
-    if (targetPath && existsSync(targetPath)) {
-        try {
-            const raw = readFileSync(targetPath, 'utf8');
-            if (raw.length <= 65536) diskText = raw;
-        } catch { /* ignore unreadable artifact */ }
-    }
+    const diskText = readBoundedPlanFile(targetPath);
     return diskText && diskText.length >= String(inline).length ? diskText : String(inline || diskText);
 }
 
@@ -154,7 +162,9 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
     const resolvedTarget = targetPath || unquoteArg(toolInput?.Path ?? toolInput?.TargetFile ?? toolInput?.AbsolutePath ?? toolInput?.file_path ?? '');
     if (!isPlanToolCall(toolName, toolInput, input, resolvedTarget)) return null;
     const isExitPlan = toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode';
-    const planText = extractPlanText(toolName, toolInput, input, resolvedTarget);
+    const rawPlanText = extractPlanText(toolName, toolInput, input, resolvedTarget);
+    if (rawPlanText) agyState.lastPlanText = rawPlanText;
+    const planText = rawPlanText || (isExitPlan ? (agyState.lastPlanText ?? '') : '');
     const planTargetFiles = resolvePlanTargetFiles(workspaceDirs, planText, { getGraph: opts.getGraph });
     if (planTargetFiles.length > 0) {
         agyState.planTargetFiles = [...new Set([...(agyState.planTargetFiles ?? []), ...planTargetFiles])];
@@ -173,12 +183,15 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
         agyState.exploreGuardStage = 0;
         agyState.exploreGuardEmitted = false;
         agyState.pendingPlanAwaitApproval = false;
+        agyState.pendingBlastRadius = null;
     }
     if (opts.deferHandoffBuild && isExitPlan) {
-        agyState.pendingPlanText = planText || null;
-        agyState.pendingPlanWorkspaceDirs = Array.isArray(workspaceDirs) ? [...workspaceDirs] : [];
-        agyState.pendingPlanHandoff = null;
-        agyState.pendingPlanSpans = [];
+        if (planText) {
+            agyState.pendingPlanText = planText;
+            agyState.pendingPlanWorkspaceDirs = Array.isArray(workspaceDirs) ? [...workspaceDirs] : [];
+            agyState.pendingPlanHandoff = null;
+            agyState.pendingPlanSpans = [];
+        }
         return { deferred: true, targetFiles: planTargetFiles };
     }
     const geminiProfile = isGeminiModelProfile(input, opts.hostKind || 'agy');
@@ -201,16 +214,11 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
     return handoff;
 }
 
-export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input = null, recordMidLoop = true, hostKind = null }) {
-    if (!repoRoot || !targetPath || !existsSync(contextDirFor(repoRoot))) return null;
-    const rel = normalizeRelFile(relative(resolve(repoRoot), resolve(targetPath)));
-    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
-    const hasByteOffset = toolArgs?.ByteOffset !== undefined && toolArgs?.ByteOffset !== null && toolArgs?.ByteOffset !== '';
-    const outputRange = extractToolOutputLineRange(input);
-    if (hasByteOffset && !outputRange) return null;
-    const absTarget = resolve(repoRoot, rel);
-    const hasExplicitLineStart = toolArgs?.StartLine !== undefined && toolArgs?.StartLine !== null && toolArgs?.StartLine !== ''
-        || (toolArgs?.start_line !== undefined && toolArgs?.start_line !== null && toolArgs?.start_line !== '');
+function resolveReadPostToolBounds(toolArgs, absTarget, outputRange, hostKind) {
+    const hasExplicitLineStart = Boolean(
+        (toolArgs?.StartLine !== undefined && toolArgs?.StartLine !== null && toolArgs?.StartLine !== '')
+        || (toolArgs?.start_line !== undefined && toolArgs?.start_line !== null && toolArgs?.start_line !== ''),
+    );
     const hasOffset = toolArgs?.offset !== undefined && toolArgs?.offset !== null && toolArgs?.offset !== '';
     let parsedStart = Number(toolArgs?.StartLine ?? toolArgs?.start_line ?? 1);
     if (!hasExplicitLineStart && hasOffset) {
@@ -219,16 +227,24 @@ export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPa
             ? Math.floor(offNum) + 1
             : offNum;
     }
-    const startLine = outputRange
-        ? outputRange.start
-        : Math.max(1, Number(parsedStart) || 1);
+    const startLine = outputRange ? outputRange.start : Math.max(1, Number(parsedStart) || 1);
     const limit = Number(toolArgs?.limit ?? 0);
     const explicitEnd = Number(toolArgs?.EndLine ?? toolArgs?.end_line ?? (limit > 0 ? startLine + limit - 1 : 0));
     const requestedCap = Number.isFinite(explicitEnd) && explicitEnd >= startLine ? explicitEnd : Infinity;
     let endLine = computeEffectiveReadEndLine(absTarget, startLine, requestedCap);
-    if (outputRange) {
-        endLine = Math.min(endLine, outputRange.end);
-    }
+    if (outputRange) endLine = Math.min(endLine, outputRange.end);
+    return { startLine, endLine };
+}
+
+export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input = null, recordMidLoop = true, hostKind = null }) {
+    if (!repoRoot || !targetPath || !existsSync(contextDirFor(repoRoot))) return null;
+    const rel = normalizeRelFile(relative(resolve(repoRoot), resolve(targetPath)));
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+    const hasByteOffset = toolArgs?.ByteOffset !== undefined && toolArgs?.ByteOffset !== null && toolArgs?.ByteOffset !== '';
+    const outputRange = extractToolOutputLineRange(input);
+    if (hasByteOffset && !outputRange) return null;
+    const absTarget = resolve(repoRoot, rel);
+    const { startLine, endLine } = resolveReadPostToolBounds(toolArgs, absTarget, outputRange, hostKind);
     if (endLine < startLine) return null;
     const key = `${labelPrefixForRepo(workspaceDirs, repoRoot)}${rel}`;
     agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === 'object' ? agyState.seenSpans : {};
@@ -250,40 +266,36 @@ export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPa
 const SIG_OR_EXPORT_RE = /^\s*(?:export\b|module\.exports\b|exports\.|__all__\b|pub(?:\([^)]*\))?\s+(?:async\s+|unsafe\s+|const\s+)*(?:fn|struct|enum|trait|type|mod|const|static|use)\b|(?:async\s+)?function\*?\b|class\b|interface\b|enum\b|type\s+[A-Za-z_$][\w$]*\s*[=<{]|(?:async\s+)?def\s+|func\s+|(?:local\s+)?function\s+|(?:public|private|protected|internal|static|virtual|override|abstract)\s+[^;=]*\()/;
 const HEADER_BODY_OPEN_RE = /(?:[{;]\s*(?:\/\/.*)?$|:\s*(?:#.*)?$|\bthen\s*(?:--.*)?$|\bdo\s*(?:--.*)?$)/;
 
+function extractPatchEditChunk(patch) {
+    const removed = [];
+    const added = [];
+    for (const line of patch.split(/\r?\n/)) {
+        if (line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@')) continue;
+        if (line.startsWith('-')) removed.push(line.slice(1));
+        else if (line.startsWith('+')) added.push(line.slice(1));
+    }
+    return [{ oldText: removed.join('\n'), newText: added.join('\n'), startLine: 0 }];
+}
+
 function extractEditChunks(toolArgs) {
     if (!toolArgs || typeof toolArgs !== 'object') return null;
     if (Array.isArray(toolArgs.ReplacementChunks) && toolArgs.ReplacementChunks.length > 0) {
         return toolArgs.ReplacementChunks.map((c) => ({
-            oldText: String(c?.TargetContent ?? ''),
-            newText: String(c?.ReplacementContent ?? ''),
-            startLine: Number(c?.StartLine) || 0,
+            oldText: String(c?.TargetContent ?? ''), newText: String(c?.ReplacementContent ?? ''), startLine: Number(c?.StartLine) || 0,
         }));
     }
     if (Array.isArray(toolArgs.edits) && toolArgs.edits.length > 0) {
         return toolArgs.edits.map((e) => ({
-            oldText: String(e?.old_string ?? e?.Target ?? ''),
-            newText: String(e?.new_string ?? e?.Replacement ?? ''),
-            startLine: Number(e?.StartLine) || 0,
+            oldText: String(e?.old_string ?? e?.Target ?? ''), newText: String(e?.new_string ?? e?.Replacement ?? ''), startLine: Number(e?.StartLine) || 0,
         }));
     }
     const directOld = toolArgs.Target ?? toolArgs.TargetContent ?? toolArgs.old_string ?? toolArgs.oldText;
     const directNew = toolArgs.Replacement ?? toolArgs.ReplacementContent ?? toolArgs.new_string ?? toolArgs.newText;
     if (typeof directOld === 'string' || typeof directNew === 'string') {
-        return [{
-            oldText: String(directOld ?? ''),
-            newText: String(directNew ?? ''),
-            startLine: Number(toolArgs.StartLine ?? toolArgs.start_line) || 0,
-        }];
+        return [{ oldText: String(directOld ?? ''), newText: String(directNew ?? ''), startLine: Number(toolArgs.StartLine ?? toolArgs.start_line) || 0 }];
     }
     if (typeof toolArgs.patch === 'string' && toolArgs.patch.trim()) {
-        const removed = [];
-        const added = [];
-        for (const line of toolArgs.patch.split(/\r?\n/)) {
-            if (line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@')) continue;
-            if (line.startsWith('-')) removed.push(line.slice(1));
-            else if (line.startsWith('+')) added.push(line.slice(1));
-        }
-        return [{ oldText: removed.join('\n'), newText: added.join('\n'), startLine: 0 }];
+        return extractPatchEditChunk(toolArgs.patch);
     }
     return null;
 }
@@ -380,20 +392,40 @@ function hasSeenFileInState(seenSpans, relNorm, prefix = '') {
     return false;
 }
 
-export function editTouchesSignatureOrExport(repoRoot, editedFile, rel, toolArgs, opts = {}) {
-    const chunks = extractEditChunks(toolArgs);
-    if (!chunks || chunks.length === 0) {
-        const graph = typeof opts.getGraph === 'function' ? opts.getGraph(repoRoot) : loadGraphCached(contextDirFor(repoRoot));
-        return Boolean(graph?._nodesByPath?.has(rel) || (graph?.nodes ?? []).some((n) => n.path === rel));
-    }
-    const graph = typeof opts.getGraph === 'function' ? opts.getGraph(repoRoot) : loadGraphCached(contextDirFor(repoRoot));
+function collectNonFileNodeStarts(graph, rel) {
     const nodeStarts = [];
     for (const n of graph?._nodesByPath?.get(rel) ?? []) {
         if (n.kind === 'file') continue;
         const r = spanRange(n.span);
         if (r?.start) nodeStarts.push(r.start);
     }
+    return nodeStarts;
+}
+
+function chunkTouchesNodeHeader(chunk, prefixLen, changedOld, changedNew, nodeStarts, getDiskLines) {
+    if (!(chunk.startLine > 0) || nodeStarts.length === 0) return false;
+    const chgStart = chunk.startLine + prefixLen;
+    const chgEnd = chgStart + Math.max(changedOld.length, changedNew.length, 1) - 1;
+    if (nodeStarts.some((ns) => ns >= chgStart && ns <= chgEnd)) return true;
+    for (const ns of nodeStarts) {
+        if (ns < chgStart && chgStart <= ns + 3) {
+            const diskLines = getDiskLines();
+            const headerSlice = diskLines ? diskLines.slice(ns - 1, chgStart - 1) : [];
+            if (headerSlice.length > 0 && !headerSlice.some((l) => HEADER_BODY_OPEN_RE.test(l))) return true;
+        }
+    }
+    return false;
+}
+
+export function editTouchesSignatureOrExport(repoRoot, editedFile, rel, toolArgs, opts = {}) {
+    const chunks = extractEditChunks(toolArgs);
+    const graph = typeof opts.getGraph === 'function' ? opts.getGraph(repoRoot) : loadGraphCached(contextDirFor(repoRoot));
+    if (!chunks || chunks.length === 0) {
+        return Boolean(graph?._nodesByPath?.has(rel) || (graph?.nodes ?? []).some((n) => n.path === rel));
+    }
+    const nodeStarts = collectNonFileNodeStarts(graph, rel);
     let diskLines = null;
+    const getDiskLines = () => (diskLines ??= readDiskLinesSafe(editedFile));
     for (const chunk of chunks) {
         const { prefixLen, changedOld, changedNew } = diffChunkLines(chunk.oldText, chunk.newText);
         if (changedOld.length === 0 && changedNew.length === 0) continue;
@@ -401,19 +433,7 @@ export function editTouchesSignatureOrExport(repoRoot, editedFile, rel, toolArgs
         const sigChanged = changedOld.some((line) => SIG_OR_EXPORT_RE.test(line))
             || (oldHasCode && changedNew.some((line) => SIG_OR_EXPORT_RE.test(line)));
         if (sigChanged) return true;
-        if (chunk.startLine > 0 && nodeStarts.length > 0 && oldHasCode) {
-            const chgStart = chunk.startLine + prefixLen;
-            const spanLen = Math.max(changedOld.length, changedNew.length, 1);
-            const chgEnd = chgStart + spanLen - 1;
-            if (nodeStarts.some((ns) => ns >= chgStart && ns <= chgEnd)) return true;
-            for (const ns of nodeStarts) {
-                if (ns < chgStart && chgStart <= ns + 3) {
-                    if (!diskLines) diskLines = readDiskLinesSafe(editedFile);
-                    const headerSlice = diskLines ? diskLines.slice(ns - 1, chgStart - 1) : [];
-                    if (headerSlice.length > 0 && !headerSlice.some((l) => HEADER_BODY_OPEN_RE.test(l))) return true;
-                }
-            }
-        }
+        if (oldHasCode && chunkTouchesNodeHeader(chunk, prefixLen, changedOld, changedNew, nodeStarts, getDiskLines)) return true;
     }
     return false;
 }
@@ -437,6 +457,32 @@ function clearTurn0SeenKey(agyState, ...paths) {
     });
 }
 
+function isEditedFileKnownToTurn0OrPlan(agyState, rel, key) {
+    const alreadyInTurn0 = (agyState.injectedPointers ?? []).some((p) => {
+        const pFile = String(p).split(':')[0].replace(/\\/g, '/');
+        return pFile === rel || pFile === key || rel.endsWith(`/${pFile}`);
+    });
+    if (alreadyInTurn0) return true;
+    return [
+        ...(Array.isArray(agyState.editTargetFiles) ? agyState.editTargetFiles : []),
+        ...(Array.isArray(agyState.planTargetFiles) ? agyState.planTargetFiles : []),
+    ].some((tf) => {
+        const nt = normalizeRelFile(tf);
+        return Boolean(nt && (nt === rel || nt === key || rel.endsWith(`/${nt}`)));
+    });
+}
+
+function clearEditFileReadTrackers(agyState, rel, key) {
+    if (agyState.fileSliceCounts && typeof agyState.fileSliceCounts === 'object') {
+        delete agyState.fileSliceCounts[rel];
+        delete agyState.fileSliceCounts[key];
+    }
+    if (agyState.lastFileReadEnd && typeof agyState.lastFileReadEnd === 'object') {
+        delete agyState.lastFileReadEnd[rel];
+        delete agyState.lastFileReadEnd[key];
+    }
+}
+
 export function recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agyState, opts = {}, toolArgs = null) {
     if (!repoRoot || !targetPath || isIgnoredTouchedPath(targetPath, repoRoot) || !existsSync(contextDirFor(repoRoot))) return;
     markEditMutationOnState(agyState);
@@ -448,29 +494,15 @@ export function recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agySt
     const prefix = labelPrefixForRepo(workspaceDirs, repoRoot);
     const key = `${prefix}${rel}`;
     agyState.emittedBlastFiles = Array.isArray(agyState.emittedBlastFiles) ? agyState.emittedBlastFiles : [];
-    const alreadyInTurn0 = (agyState.injectedPointers ?? []).some((p) => {
-        const pFile = String(p).split(':')[0].replace(/\\/g, '/');
-        return pFile === rel || pFile === key || rel.endsWith(`/${pFile}`);
-    });
-    const chunks = extractEditChunks(toolArgs);
-    invalidateSpansForEditChunks(agyState.seenSpans, key, editedFile, chunks);
+    invalidateSpansForEditChunks(agyState.seenSpans, key, editedFile, extractEditChunks(toolArgs));
     clearTurn0SeenKey(agyState, rel, key);
-    if (agyState.fileSliceCounts && typeof agyState.fileSliceCounts === 'object') {
-        delete agyState.fileSliceCounts[rel];
-        delete agyState.fileSliceCounts[key];
-    }
-    if (agyState.lastFileReadEnd && typeof agyState.lastFileReadEnd === 'object') {
-        delete agyState.lastFileReadEnd[rel];
-        delete agyState.lastFileReadEnd[key];
-    }
-    if (!agyState.emittedBlastFiles.includes(key) && !alreadyInTurn0 && editTouchesSignatureOrExport(repoRoot, editedFile, rel, toolArgs, opts)) {
+    clearEditFileReadTrackers(agyState, rel, key);
+    if (!agyState.emittedBlastFiles.includes(key) && !isEditedFileKnownToTurn0OrPlan(agyState, rel, key) && editTouchesSignatureOrExport(repoRoot, editedFile, rel, toolArgs, opts)) {
         const graph = typeof opts.getGraph === 'function' ? opts.getGraph(repoRoot) : loadGraphCached(contextDirFor(repoRoot));
-        const br = graph
-            ? formatBlastRadius(graph, editedFile, 8, repoRoot, {
-                maxBytes: 600,
-                isPathSeen: (callerRel) => hasSeenFileInState(agyState.seenSpans, normalizeRelFile(callerRel), prefix),
-            })
-            : null;
+        const br = graph ? formatBlastRadius(graph, editedFile, 8, repoRoot, {
+            maxBytes: 600,
+            isPathSeen: (callerRel) => hasSeenFileInState(agyState.seenSpans, normalizeRelFile(callerRel), prefix),
+        }) : null;
         if (br) {
             agyState.emittedBlastFiles.push(key);
             agyState.pendingBlastRadius = agyState.pendingBlastRadius && !agyState.pendingBlastRadius.includes(br)
@@ -480,6 +512,32 @@ export function recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agySt
     const sid = opts.sessionId || opts.sid || null;
     if (sid) checkSwarmEditCollision(sid, repoRoot, editedFile, agyState, opts);
     if (typeof opts.onFileEdited === 'function') opts.onFileEdited(repoRoot, editedFile);
+}
+
+function hasToolErrorPayload(input) {
+    return Boolean(
+        input?.is_error
+        || (typeof input?.error === 'string' && input.error.trim().length > 0)
+        || (input?.error && typeof input.error === 'object')
+        || input?.tool_response?.is_error,
+    );
+}
+
+function clearFailedAgyEditSpans(agyState, workspaceDirs, repoRoot, targetPath) {
+    if (!repoRoot || !targetPath || isIgnoredTouchedPath(targetPath, repoRoot)) return;
+    const editedFile = isAbsolute(targetPath) ? targetPath : join(repoRoot, targetPath);
+    const rel = normalizeRelFile(relative(resolve(repoRoot), resolve(editedFile)));
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return;
+    const prefix = labelPrefixForRepo(workspaceDirs, repoRoot);
+    invalidateEditedSpans(agyState.seenSpans, `${prefix}${rel}`, 1);
+    if (prefix) invalidateEditedSpans(agyState.seenSpans, rel, 1);
+    clearTurn0SeenKey(agyState, rel, `${prefix}${rel}`);
+    if (Array.isArray(agyState.blockedReadKeys)) {
+        agyState.blockedReadKeys = agyState.blockedReadKeys.filter((k) => !k.startsWith(`${rel}:`));
+    }
+    if (typeof agyState.lastBlockedReadKey === 'string' && agyState.lastBlockedReadKey.startsWith(`${rel}:`)) {
+        agyState.lastBlockedReadKey = null;
+    }
 }
 
 export function handleAgyPostTool(input, opts = {}) {
@@ -507,31 +565,11 @@ export function handleAgyPostTool(input, opts = {}) {
     const staged = stagePlanHandoff({ workspaceDirs, toolName, toolInput: toolArgs, input, targetPath, agyState, opts: { ...callOpts, deferHandoffBuild: true } });
     if (staged) { saveAgyContext(sid, agyState, opts); return emitHookPayload('{}\n', opts); }
     if (!isIsolatedBenchDir(repoRoot, opts.envFlags)) {
-        if (READ_TOOLS_RE.test(toolName)) recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input });
-        else if (EDIT_TOOLS_RE.test(toolName)) {
-            const hasEditError = Boolean(
-                input?.is_error
-                || (typeof input?.error === 'string' && input.error.trim().length > 0)
-                || (input?.error && typeof input.error === 'object')
-                || input?.tool_response?.is_error,
-            );
-            if (hasEditError) {
-                if (repoRoot && targetPath && !isIgnoredTouchedPath(targetPath, repoRoot)) {
-                    const editedFile = isAbsolute(targetPath) ? targetPath : join(repoRoot, targetPath);
-                    const rel = normalizeRelFile(relative(resolve(repoRoot), resolve(editedFile)));
-                    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-                        const prefix = labelPrefixForRepo(workspaceDirs, repoRoot);
-                        invalidateEditedSpans(agyState.seenSpans, `${prefix}${rel}`, 1);
-                        if (prefix) invalidateEditedSpans(agyState.seenSpans, rel, 1);
-                        clearTurn0SeenKey(agyState, rel, `${prefix}${rel}`);
-                        if (Array.isArray(agyState.blockedReadKeys)) {
-                            agyState.blockedReadKeys = agyState.blockedReadKeys.filter((k) => !k.startsWith(`${rel}:`));
-                        }
-                        if (typeof agyState.lastBlockedReadKey === 'string' && agyState.lastBlockedReadKey.startsWith(`${rel}:`)) {
-                            agyState.lastBlockedReadKey = null;
-                        }
-                    }
-                }
+        if (READ_TOOLS_RE.test(toolName)) {
+            recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input });
+        } else if (EDIT_TOOLS_RE.test(toolName)) {
+            if (hasToolErrorPayload(input)) {
+                clearFailedAgyEditSpans(agyState, workspaceDirs, repoRoot, targetPath);
             } else {
                 agyState.editedInPrompt = true;
                 recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agyState, callOpts, toolArgs);
@@ -611,6 +649,34 @@ function handleHostReadPostTool(hostKind, root, targetPath, toolInput, sid, opts
 
 const GIT_MUTATION_RE = /\bgit\s+(?:checkout|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b/;
 
+function invalidateShellTouchedRelFiles(agyState, relFiles) {
+    for (const rel of relFiles) {
+        invalidateEditedSpans(agyState.seenSpans, rel, 1);
+        clearTurn0SeenKey(agyState, rel);
+        if (agyState.seenMtimes) delete agyState.seenMtimes[rel];
+    }
+}
+
+function invalidateGitMutationSpans(agyState, cmd, root) {
+    const toks = tokenizeShellSegment(cmd) ?? [];
+    const dashDash = toks.indexOf('--');
+    const pathArgs = dashDash >= 0 ? toks.slice(dashDash + 1).filter((t) => t && t !== '.' && !t.startsWith('-')) : [];
+    if (pathArgs.length > 0 && /\bgit\s+(?:checkout|restore)\b/.test(cmd)) {
+        const relFiles = [];
+        for (const rawArg of pathArgs) {
+            const absP = isAbsolute(rawArg) ? rawArg : join(root, rawArg);
+            const rel = normalizeRelFile(relative(resolve(root), resolve(absP)));
+            if (rel && !rel.startsWith('..') && !isAbsolute(rel)) relFiles.push(rel);
+        }
+        invalidateShellTouchedRelFiles(agyState, relFiles);
+    } else {
+        agyState.seenSpans = {};
+        agyState.seenMtimes = {};
+        agyState.turn0SeenKeys = [];
+    }
+    markEditMutationOnState(agyState);
+}
+
 function handleHostShellPostTool(hostKind, root, toolInput, sid, opts) {
     const cmd = unquoteArg(toolInput?.command ?? toolInput?.CommandLine ?? '');
     if (!cmd) return emitContextIfAny(hostKind, '', opts);
@@ -620,38 +686,75 @@ function handleHostShellPostTool(hostKind, root, toolInput, sid, opts) {
     const agyState = readEngineSession(sid, opts);
     if (!agyState.seenSpans || typeof agyState.seenSpans !== 'object') agyState.seenSpans = {};
     if (shellEdit?.files?.length) {
-        for (const rel of shellEdit.files) {
-            invalidateEditedSpans(agyState.seenSpans, rel, 1);
-            clearTurn0SeenKey(agyState, rel);
-            if (agyState.seenMtimes) delete agyState.seenMtimes[rel];
-        }
+        invalidateShellTouchedRelFiles(agyState, shellEdit.files);
         markEditMutationOnState(agyState);
         agyState.editedInPrompt = true;
     } else if (isGitMut) {
-        const toks = tokenizeShellSegment(cmd) ?? [];
-        const dashDash = toks.indexOf('--');
-        const pathArgs = dashDash >= 0
-            ? toks.slice(dashDash + 1).filter((t) => t && t !== '.' && !t.startsWith('-'))
-            : [];
-        if (pathArgs.length > 0 && /\bgit\s+(?:checkout|restore)\b/.test(cmd)) {
-            for (const rawArg of pathArgs) {
-                const absP = isAbsolute(rawArg) ? rawArg : join(root, rawArg);
-                const rel = normalizeRelFile(relative(resolve(root), resolve(absP)));
-                if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-                    invalidateEditedSpans(agyState.seenSpans, rel, 1);
-                    clearTurn0SeenKey(agyState, rel);
-                    if (agyState.seenMtimes) delete agyState.seenMtimes[rel];
-                }
-            }
-        } else {
-            agyState.seenSpans = {};
-            agyState.seenMtimes = {};
-            agyState.turn0SeenKeys = [];
-        }
-        markEditMutationOnState(agyState);
+        invalidateGitMutationSpans(agyState, cmd, root);
     }
     saveAgyContext(sid, agyState, opts);
     return emitContextIfAny(hostKind, '', opts);
+}
+
+function handleHostEditErrorPostTool(hostKind, root, edited, sid, opts) {
+    if (edited && !isIgnoredTouchedPath(edited, root)) {
+        const agyState = readEngineSession(sid, opts);
+        const absEdited = isAbsolute(edited) ? edited : join(root, edited);
+        const rel = normalizeRelFile(relative(resolve(root), resolve(absEdited)));
+        if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+            invalidateEditedSpans(agyState.seenSpans, rel, 1);
+            clearTurn0SeenKey(agyState, rel);
+        }
+        saveAgyContext(sid, agyState, opts);
+    }
+    return hostKind === 'cursor' ? emitHookPayload('{}\n', opts) : emitContextIfAny(hostKind, '', opts);
+}
+
+function handleCursorPostEditTool(root, edited, sid, toolInput, opts) {
+    if (edited && !isIgnoredTouchedPath(edited, root)) {
+        const agyState = readEngineSession(sid, opts);
+        markEditMutationOnState(agyState);
+        const absEdited = isAbsolute(edited) ? edited : join(root, edited);
+        const rel = normalizeRelFile(relative(resolve(root), resolve(absEdited)));
+        if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+            invalidateSpansForEditChunks(agyState.seenSpans, rel, absEdited, extractEditChunks(toolInput));
+        }
+        saveAgyContext(sid, agyState, opts);
+        recordFileEdit(root, edited, { skipBlast: true });
+        if (typeof opts.onFileEdited === 'function') opts.onFileEdited(root, absEdited);
+    }
+    return emitHookPayload('{}\n', opts);
+}
+
+function recordAndEmitHostEditBlast(hostKind, root, absEdited, rel, agyState, sid, toolInput, opts) {
+    const agyOrientedInRoot = Array.isArray(agyState.orientedDirs) && agyState.orientedDirs.includes(resolve(root));
+    const matchesRel = (p) => {
+        const pf = String(p).split(':')[0].replace(/\\/g, '/');
+        return pf === rel || rel.endsWith(`/${pf}`);
+    };
+    const agyInTurn0 = agyOrientedInRoot && (agyState.injectedPointers ?? []).some(matchesRel);
+    const targetKnownForClaude = hostKind === 'claude' && (
+        (Array.isArray(agyState.editTargetFiles) && agyState.editTargetFiles.some((tf) => tf === rel || rel.endsWith(`/${tf}`)))
+        || (Array.isArray(agyState.planTargetFiles) && agyState.planTargetFiles.some((tf) => tf === rel || rel.endsWith(`/${tf}`)))
+    );
+    if (agyInTurn0 || targetKnownForClaude || !editTouchesSignatureOrExport(root, absEdited, rel, toolInput, opts))
+        return null;
+    const legacySess = readSession(root, sid);
+    const legacyEmitted = Array.isArray(legacySess.emittedBlastFiles) ? legacySess.emittedBlastFiles : [];
+    if (legacyEmitted.includes(rel) || (legacySess.injectedPointers ?? []).some(matchesRel))
+        return null;
+    const graph = typeof opts.getGraph === 'function' ? opts.getGraph(root) : loadGraphCached(contextDirFor(root));
+    const blastCap = hostKind === 'claude' ? 4 : 8;
+    const blastMaxBytes = hostKind === 'claude' ? 350 : 600;
+    const gatedBr = graph ? formatBlastRadius(graph, absEdited, blastCap, root, {
+        maxBytes: blastMaxBytes,
+        isPathSeen: (callerRel) => hasSeenFileInState(agyState.seenSpans, normalizeRelFile(callerRel), ''),
+    }) : null;
+    if (gatedBr) {
+        legacySess.emittedBlastFiles = [...legacyEmitted, rel];
+        writeSession(root, sid, legacySess);
+    }
+    return gatedBr;
 }
 
 export function handleHostPostTool(hostKind, input, opts = {}) {
@@ -673,41 +776,10 @@ export function handleHostPostTool(hostKind, input, opts = {}) {
         return emitContextIfAny(hostKind, handoff?.text ?? '', opts);
     }
     const edited = editedFilePath(input, root) || targetPath;
-    const hasEditError = Boolean(
-        input?.is_error
-        || (typeof input?.error === 'string' && input.error.trim().length > 0)
-        || (input?.error && typeof input.error === 'object')
-        || input?.tool_response?.is_error,
-    );
-    if (hasEditError) {
-        if (edited && !isIgnoredTouchedPath(edited, root)) {
-            const agyState = readEngineSession(sid, opts);
-            const absEdited = isAbsolute(edited) ? edited : join(root, edited);
-            const rel = normalizeRelFile(relative(resolve(root), resolve(absEdited)));
-            if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-                invalidateEditedSpans(agyState.seenSpans, rel, 1);
-                clearTurn0SeenKey(agyState, rel);
-            }
-            saveAgyContext(sid, agyState, opts);
-        }
-        return hostKind === 'cursor' ? emitHookPayload('{}\n', opts) : emitContextIfAny(hostKind, '', opts);
-    }
-    if (hostKind === 'cursor') {
-        if (edited && !isIgnoredTouchedPath(edited, root)) {
-            const agyState = readEngineSession(sid, opts);
-            markEditMutationOnState(agyState);
-            const absEdited = isAbsolute(edited) ? edited : join(root, edited);
-            const rel = normalizeRelFile(relative(resolve(root), resolve(absEdited)));
-            if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-                invalidateSpansForEditChunks(agyState.seenSpans, rel, absEdited, extractEditChunks(toolInput));
-            }
-            saveAgyContext(sid, agyState, opts);
-            recordFileEdit(root, edited, { skipBlast: true });
-            if (typeof opts.onFileEdited === 'function') opts.onFileEdited(root, absEdited);
-        }
-        return emitHookPayload('{}\n', opts);
-    }
+    if (hasToolErrorPayload(input)) return handleHostEditErrorPostTool(hostKind, root, edited, sid, opts);
+    if (hostKind === 'cursor') return handleCursorPostEditTool(root, edited, sid, toolInput, opts);
     if (!edited || isIgnoredTouchedPath(edited, root)) return emitContextIfAny(hostKind, '', opts);
+
     const agyState = readEngineSession(sid, opts);
     markEditMutationOnState(agyState);
     const absEdited = isAbsolute(edited) ? edited : join(root, edited);
@@ -717,39 +789,9 @@ export function handleHostPostTool(hostKind, input, opts = {}) {
         clearTurn0SeenKey(agyState, rel);
     }
     const touched = recordFileEdit(root, edited, { skipBlast: true });
-    let gatedBr = null;
-    if (touched && rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-        const agyOrientedInRoot = Array.isArray(agyState.orientedDirs) && agyState.orientedDirs.includes(resolve(root));
-        const agyInTurn0 = agyOrientedInRoot && (agyState.injectedPointers ?? []).some((p) => {
-            const pf = String(p).split(':')[0].replace(/\\/g, '/');
-            return pf === rel || rel.endsWith(`/${pf}`);
-        });
-        const targetKnownForClaude = hostKind === 'claude' && Array.isArray(agyState.editTargetFiles)
-            && agyState.editTargetFiles.some((tf) => tf === rel || rel.endsWith(`/${tf}`));
-        if (!agyInTurn0 && !targetKnownForClaude && editTouchesSignatureOrExport(root, absEdited, rel, toolInput, opts)) {
-            const legacySess = readSession(root, sid);
-            const legacyEmitted = Array.isArray(legacySess.emittedBlastFiles) ? legacySess.emittedBlastFiles : [];
-            const legacyInTurn0 = (legacySess.injectedPointers ?? []).some((p) => {
-                const pf = String(p).split(':')[0].replace(/\\/g, '/');
-                return pf === rel || rel.endsWith(`/${pf}`);
-            });
-            if (!legacyEmitted.includes(rel) && !legacyInTurn0) {
-                const graph = typeof opts.getGraph === 'function' ? opts.getGraph(root) : loadGraphCached(contextDirFor(root));
-                const blastCap = hostKind === 'claude' ? 4 : 8;
-                const blastMaxBytes = hostKind === 'claude' ? 350 : 600;
-                gatedBr = graph
-                    ? formatBlastRadius(graph, absEdited, blastCap, root, {
-                        maxBytes: blastMaxBytes,
-                        isPathSeen: (callerRel) => hasSeenFileInState(agyState.seenSpans, normalizeRelFile(callerRel), ''),
-                    })
-                    : null;
-                if (gatedBr) {
-                    legacySess.emittedBlastFiles = [...legacyEmitted, rel];
-                    writeSession(root, sid, legacySess);
-                }
-            }
-        }
-    }
+    const gatedBr = touched && rel && !rel.startsWith('..') && !isAbsolute(rel)
+        ? recordAndEmitHostEditBlast(hostKind, root, absEdited, rel, agyState, sid, toolInput, opts)
+        : null;
     if (typeof opts.onFileEdited === 'function') opts.onFileEdited(root, absEdited);
     saveAgyContext(sid, agyState, opts);
     return emitContextIfAny(hostKind, gatedBr, opts);

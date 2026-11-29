@@ -88,7 +88,8 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
         const res = seedGraph(clone);
         assert.equal(res.seeded, true);
         assert.equal(resolve(res.from), resolve(origin));
-        assert.equal(existsSync(join(clone, 'plexer', '.graph', 'wiring.json')), true);
+        assert.equal(existsSync(join(clone, 'plexer', '.cache', 'index.sqlite')), true);
+        assert.equal(existsSync(join(clone, 'plexer', '.graph', 'wiring.json')), false);
 
         // Remote origin URL with no alternates must return null (zero network probes)
         const remoteRepo = makeTempDir('plexer-w2-remote-');

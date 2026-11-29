@@ -188,21 +188,25 @@ async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts)
         }
         const fp = readFingerprint(outDir);
         const { buildGraph } = await loadBuildMod();
+        const needWalked = !(activeDrift?._configsUnchanged && activeDrift?._docsUnchanged && activeDrift?._noFileAddRemove);
         await buildGraph(dir, {
             contextDir: opts.contextDir,
             graphOnly: true,
             skipAggregateCounts: true,
             onlyDirs: fp?.onlyDirs,
             extensions: fp?.extensions,
-            walked: activeDrift?._walked,
+            skipWalk: !needWalked,
+            walked: needWalked ? activeDrift?._walked : undefined,
             sourceStats: activeDrift?._sourceStats,
             dirMtimes: activeDrift?._dirMtimes,
             configsUnchanged: activeDrift?._configsUnchanged,
             docsUnchanged: activeDrift?._docsUnchanged,
             noFileAddRemove: activeDrift?._noFileAddRemove,
+            knownDrift: activeDrift ?? undefined,
+            skipSeed: true,
             _lockHeld: true,
         });
-        invalidateGraphCaches(outDir, { keepSqlite: true, keepPriorNodes: true });
+        invalidateGraphCaches(outDir, { keepSqlite: true, keepPriorNodes: true, keepFingerprint: true });
         return { refreshed: true, drift: activeDrift ?? undefined, note: seedNote };
     }
     finally {

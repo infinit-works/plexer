@@ -1,0 +1,77 @@
+{
+  "language": "typescript",
+  "tier": "depth",
+  "symbols": [
+    { "path": "src/contracts.ts", "name": "Tracked", "kind": "function", "startLine": 1 },
+    { "path": "src/contracts.ts", "name": "Transport", "kind": "interface", "startLine": 2 },
+    { "path": "src/contracts.ts", "name": "send", "kind": "method", "owner": "Transport", "startLine": 3 },
+    { "path": "src/contracts.ts", "name": "BoxTarget", "kind": "class", "startLine": 5 },
+    { "path": "src/contracts.ts", "name": "deliver", "kind": "method", "owner": "BoxTarget", "startLine": 6 },
+    { "path": "src/contracts.ts", "name": "Box", "kind": "class", "startLine": 10 },
+    { "path": "src/contracts.ts", "name": "constructor", "kind": "method", "owner": "Box", "startLine": 11 },
+    { "path": "src/contracts.ts", "name": "unwrap", "kind": "method", "owner": "Box", "startLine": 12 },
+
+    { "path": "src/transports.ts", "name": "HttpTransport", "kind": "class", "startLine": 2 },
+    { "path": "src/transports.ts", "name": "send", "kind": "method", "owner": "HttpTransport", "startLine": 3 },
+    { "path": "src/transports.ts", "name": "FluentTarget", "kind": "class", "startLine": 7 },
+    { "path": "src/transports.ts", "name": "commit", "kind": "method", "owner": "FluentTarget", "startLine": 8 },
+    { "path": "src/transports.ts", "name": "FluentBuilder", "kind": "class", "startLine": 13 },
+    { "path": "src/transports.ts", "name": "prefix", "kind": "field", "owner": "FluentBuilder", "startLine": 14 },
+    { "path": "src/transports.ts", "name": "withPrefix", "kind": "method", "owner": "FluentBuilder", "startLine": 15 },
+    { "path": "src/transports.ts", "name": "build", "kind": "method", "owner": "FluentBuilder", "startLine": 19 },
+    { "path": "src/transports.ts", "name": "createBuilder", "kind": "function", "startLine": 23 },
+
+    { "path": "src/metrics.ts", "name": "recordLatency", "kind": "function", "startLine": 1 },
+    { "path": "src/metrics.ts", "name": "formatTag", "kind": "function", "startLine": 4 },
+
+    { "path": "src/lazy.ts", "name": "runLazyTask", "kind": "function", "startLine": 1 },
+
+    { "path": "src/decoy.ts", "name": "DecoyTransport", "kind": "class", "startLine": 1 },
+    { "path": "src/decoy.ts", "name": "send", "kind": "method", "owner": "DecoyTransport", "startLine": 2 },
+    { "path": "src/decoy.ts", "name": "ShadowBox", "kind": "class", "startLine": 6 },
+    { "path": "src/decoy.ts", "name": "unwrap", "kind": "method", "owner": "ShadowBox", "startLine": 7 },
+
+    { "path": "src/app.ts", "name": "runWithCallback", "kind": "function", "startLine": 4 },
+    { "path": "src/app.ts", "name": "orchestrate", "kind": "function", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/transports.ts" }, "target": { "path": "src/contracts.ts" } },
+    { "relation": "implements", "source": { "path": "src/transports.ts", "name": "HttpTransport", "kind": "class" }, "target": { "path": "src/contracts.ts", "name": "Transport", "kind": "interface" } },
+    { "relation": "references", "source": { "path": "src/transports.ts", "name": "FluentBuilder", "kind": "class" }, "target": { "path": "src/contracts.ts", "name": "Tracked", "kind": "function" } },
+    { "relation": "calls", "source": { "path": "src/transports.ts", "name": "build", "owner": "FluentBuilder" }, "target": { "path": "src/transports.ts", "name": "FluentTarget", "kind": "class" }, "callSiteLines": [20] },
+    { "relation": "calls", "source": { "path": "src/transports.ts", "name": "createBuilder" }, "target": { "path": "src/transports.ts", "name": "FluentBuilder", "kind": "class" }, "callSiteLines": [24] },
+
+    { "relation": "reexports", "source": { "path": "src/barrel/mid.ts" }, "target": { "path": "src/metrics.ts" } },
+    { "relation": "reexports", "source": { "path": "src/barrel/index.ts" }, "target": { "path": "src/barrel/mid.ts" } },
+
+    { "relation": "imports", "source": { "path": "src/app.ts" }, "target": { "path": "src/contracts.ts" } },
+    { "relation": "imports", "source": { "path": "src/app.ts" }, "target": { "path": "src/transports.ts" } },
+    { "relation": "imports", "source": { "path": "src/app.ts" }, "target": { "path": "src/barrel/index.ts" } },
+    { "relation": "imports", "source": { "path": "src/app.ts" }, "target": { "path": "src/lazy.ts" } },
+
+    { "relation": "references", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "FluentTarget", "kind": "class" } },
+    { "relation": "references", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/metrics.ts", "name": "formatTag", "kind": "function" } },
+
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/contracts.ts", "name": "Box", "kind": "class" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/contracts.ts", "name": "BoxTarget", "kind": "class" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/contracts.ts", "name": "unwrap", "owner": "Box" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/contracts.ts", "name": "deliver", "owner": "BoxTarget" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "createBuilder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "withPrefix", "owner": "FluentBuilder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "build", "owner": "FluentBuilder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/app.ts", "name": "runWithCallback" }, "callSiteLines": [13] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/metrics.ts", "name": "recordLatency" }, "callSiteLines": [14] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/lazy.ts", "name": "runLazyTask" }, "callSiteLines": [16] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/contracts.ts", "name": "send", "owner": "Transport" }, "callSiteLines": [18] },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [18] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/decoy.ts", "name": "send", "owner": "DecoyTransport" }, "reason": "ambiguous send() on DecoyTransport must not link" },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/decoy.ts", "name": "unwrap", "owner": "ShadowBox" }, "reason": "ambiguous unwrap() on ShadowBox must not link" },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/decoy.ts", "name": "DecoyTransport" }, "reason": "comment mention of DecoyTransport must not link" },
+    { "relation": "references", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/decoy.ts", "name": "send", "owner": "DecoyTransport" }, "reason": "comment mention must not create reference" },
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "runWithCallback" }, "target": { "path": "src/decoy.ts", "anySymbol": true }, "reason": "callback wrapper must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/transports.ts", "anySymbol": true }, "target": { "path": "src/decoy.ts", "anySymbol": true }, "reason": "unrelated decoy module must not link" }
+  ]
+}

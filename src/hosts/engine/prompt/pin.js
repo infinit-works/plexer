@@ -85,6 +85,30 @@ function trimOneOverflowHit(h, mp, totalCodeBytes, maxTotalBytes) {
     return 0;
 }
 
+function runRestHitPass(rest, rawPins, matchPin, inlinedFiles, state, maxTotalBytes, maxRestInlined, distinctFirst, pass) {
+    for (const h of rest) {
+        const mp = matchPin(h);
+        if (h.pinned || !h.code || Boolean(mp) !== pass) continue;
+        const hFile = (h.pointer ?? '').split(':')[0];
+        const isNewFile = Boolean(hFile && !inlinedFiles.has(hFile));
+        if (distinctFirst !== isNewFile) continue;
+        if (state.restInlined >= maxRestInlined) { delete h.code; continue; }
+        const hb = Buffer.byteLength(h.code, 'utf8');
+        if (state.totalCodeBytes + hb <= maxTotalBytes) {
+            state.totalCodeBytes += hb;
+            state.restInlined++;
+            if (hFile) inlinedFiles.add(hFile);
+            continue;
+        }
+        const added = trimOneOverflowHit(h, mp, state.totalCodeBytes, maxTotalBytes);
+        if (added > 0) {
+            state.totalCodeBytes += added;
+            state.restInlined++;
+            if (hFile) inlinedFiles.add(hFile);
+        }
+    }
+}
+
 export function trimRestHitCodeToBudget(rest, pins, rawPins, { pointerCovers, pointersOverlap }, opts = {}) {
     const budgets = resolveHookBudgets(opts);
     for (const h of rest) {
@@ -94,34 +118,18 @@ export function trimRestHitCodeToBudget(rest, pins, rawPins, { pointerCovers, po
         if (coveredPinBytes >= 1200 || pins.some((p) => hasDuplicateInlinedSpan(h, p, pointersOverlap))) delete h.code;
     }
     const pinnedRestCount = rest.filter((h) => h.pinned).length;
-    let totalCodeBytes = pins.reduce((a, p) => a + Buffer.byteLength(p.code ?? '', 'utf8'), 0)
-        + rest.filter((h) => h.pinned && h.code).reduce((a, h) => a + Buffer.byteLength(h.code, 'utf8'), 0);
+    const state = {
+        totalCodeBytes: pins.reduce((a, p) => a + Buffer.byteLength(p.code ?? '', 'utf8'), 0)
+            + rest.filter((h) => h.pinned && h.code).reduce((a, h) => a + Buffer.byteLength(h.code, 'utf8'), 0),
+        restInlined: 0,
+    };
     const maxTotalBytes = opts?.maxTotalBytesOverride ?? budgets.editTotalBytes ?? 4600;
     const maxRestInlined = opts?.geminiProfile ? (opts?.narrowPrompt ? 1 : 2) : ((pins.length + pinnedRestCount) >= 2 ? 2 : 3);
-    let restInlined = 0;
     const inlinedFiles = new Set([...pins, ...rest.filter((h) => h.pinned)].map((p) => (p.pointer ?? '').split(':')[0]).filter(Boolean));
     const matchPin = (h) => h.code ? rawPins.find((p) => p.a && p.b && (h.pointer ?? '').split(':')[0] === (p.pointer ?? '').split(':')[0] && hasInlinedLine(h.code, p.a) && hasInlinedLine(h.code, p.b)) : null;
     for (const distinctFirst of [true, false]) {
         for (const pass of [true, false]) {
-            for (const h of rest) {
-                const mp = matchPin(h);
-                if (h.pinned || !h.code || Boolean(mp) !== pass) continue;
-                const hFile = (h.pointer ?? '').split(':')[0];
-                const isNewFile = Boolean(hFile && !inlinedFiles.has(hFile));
-                if (distinctFirst !== isNewFile) continue;
-                if (restInlined >= maxRestInlined) { delete h.code; continue; }
-                const hb = Buffer.byteLength(h.code, 'utf8');
-                if (totalCodeBytes + hb <= maxTotalBytes) {
-                    totalCodeBytes += hb; restInlined++;
-                    if (hFile) inlinedFiles.add(hFile);
-                    continue;
-                }
-                const added = trimOneOverflowHit(h, mp, totalCodeBytes, maxTotalBytes);
-                if (added > 0) {
-                    totalCodeBytes += added; restInlined++;
-                    if (hFile) inlinedFiles.add(hFile);
-                }
-            }
+            runRestHitPass(rest, rawPins, matchPin, inlinedFiles, state, maxTotalBytes, maxRestInlined, distinctFirst, pass);
         }
     }
 }
@@ -142,17 +150,12 @@ function loadCachedFileLines(root, file, fileLinesCache) {
     return lines;
 }
 
-export function backfillCompactPointerHits(root, hits, maxTotalBytes, pointerCovers, opts = {}) {
-    const resolvedOpts = opts && typeof opts === 'object' ? opts : {};
-    if (resolvedOpts.narrowPrompt || !root || !Array.isArray(hits) || hits.length === 0) return;
-    let totalBytes = hits.reduce((a, h) => a + (h?.code ? Buffer.byteLength(h.code, 'utf8') : 0), 0);
-    if (totalBytes >= Math.floor(maxTotalBytes * 0.72)) return;
-    const fileLinesCache = new Map();
+function collectCompactBackfillCandidates(hits, pointerCovers) {
     const candidates = [];
-    for (const h of hits.slice(0, 3)) {
+    for (const h of hits.slice(0, 5)) {
         if (!h || h.code || !h.pointer) continue;
         const m = /^([^:,]+):L(\d+)(?:-L(\d+))?/.exec(String(h.pointer).split(',')[0].trim());
-        if (!m) continue;
+        if (!m || /\.d\.[cm]?ts$/i.test(m[1])) continue;
         const file = m[1];
         const a = Number(m[2]);
         const b = m[3] ? Number(m[3]) : a;
@@ -161,10 +164,18 @@ export function backfillCompactPointerHits(root, hits, maxTotalBytes, pointerCov
         const alreadyCovered = hits.some((other) => other?.code
             && (pointerCovers(other.pointer, normPtr)
                 || ((other.pointer ?? '').split(':')[0] === file && hasInlinedLine(other.code, a) && hasInlinedLine(other.code, b))));
-        if (alreadyCovered) continue;
-        candidates.push({ h, file, a, b, spanLen: b - a + 1 });
+        if (!alreadyCovered) candidates.push({ h, file, a, b, spanLen: b - a + 1 });
     }
-    for (const c of candidates) {
+    return candidates;
+}
+
+export function backfillCompactPointerHits(root, hits, maxTotalBytes, pointerCovers, opts = {}) {
+    const resolvedOpts = opts && typeof opts === 'object' ? opts : {};
+    if (resolvedOpts.narrowPrompt || !root || !Array.isArray(hits) || hits.length === 0) return;
+    let totalBytes = hits.reduce((a, h) => a + (h?.code ? Buffer.byteLength(h.code, 'utf8') : 0), 0);
+    if (totalBytes >= Math.floor(maxTotalBytes * 0.90)) return;
+    const fileLinesCache = new Map();
+    for (const c of collectCompactBackfillCandidates(hits, pointerCovers)) {
         if (c.spanLen > 24) continue;
         const lines = loadCachedFileLines(root, c.file, fileLinesCache);
         if (!lines) continue;
@@ -174,25 +185,26 @@ export function backfillCompactPointerHits(root, hits, maxTotalBytes, pointerCov
         for (let ln = c.a; ln <= end; ln++) snippet.push(fmtLine(ln, lines[ln - 1]));
         const block = snippet.join('\n');
         const bytes = Buffer.byteLength(block, 'utf8');
-        if (bytes > 900 || totalBytes + bytes > maxTotalBytes) continue;
+        if (bytes > 1050 || totalBytes + bytes > maxTotalBytes) continue;
         c.h.code = block;
         totalBytes += bytes;
     }
 }
 
-export function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
-    opts = opts ?? {};
+function attachRawPrompt(res, prompt) {
+    if (res && typeof res === 'object' && typeof prompt === 'string') {
+        Object.defineProperty(res, '_rawPrompt', { value: prompt, enumerable: false, configurable: true, writable: true });
+    }
+    return res;
+}
+
+function resolvePromptPinnedHits(dir, prompt, res, isEdit, rankedHits, budgets, opts, pinApi) {
     const { pinnedHits, pointerCovers, pointersOverlap } = pinApi;
     const geminiProfile = Boolean(opts?.geminiProfile);
     const fastProfile = Boolean(opts?.fastProfile);
     const narrowPrompt = Boolean(opts?.narrowPrompt);
-    const res = searchPromptContext(dir, prompt, opts);
-    const isEdit = !opts.forceReadOnly && (res?.isEditPrompt ?? detectPromptIntent(prompt, opts).editEnvelope);
-    const rankedHits = res?.hits ?? [];
-    const distinctRankedFiles = new Set(rankedHits.map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean)).size;
-    const multiFileEdit = Boolean(isEdit && !opts?.narrowPrompt && (res?.multiQuery || distinctRankedFiles >= 3));
-    const budgets = resolveHookBudgets({ ...opts, multiFileEdit });
-    let pins = [], rawPins = [], graph = null, ctxDir = null, root = dir;
+    const pins = [];
+    let rawPins = [], graph = null, ctxDir = null, root = dir;
     try {
         root = nearestPlexerRoot(dir)?.root ?? dir;
         ctxDir = contextDirFor(root);
@@ -214,36 +226,56 @@ export function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
             inheritRankedHitEnrichments(p, rankedHits, pointersOverlap);
             pins.push(p);
         }
-    } catch { pins = []; }
-    const maxTotalBytes = isEdit ? budgets.editTotalBytes : budgets.qaMergedBytes;
-    if (!pins.length) {
-        if (geminiProfile && res?.hits?.length) backfillCompactPointerHits(root, res.hits, maxTotalBytes, pointerCovers, { narrowPrompt });
-        if (isEdit && res?.hits?.length && graph) {
-            const coEditPointers = computeCoEditPointers(ctxDir, graph, res.hits);
-            if (coEditPointers.length > 0) res.coEditPointers = coEditPointers;
-        }
-        return res;
+    } catch { /* fallback to unpinned hits */ }
+    return { pins, rawPins, graph, ctxDir, root };
+}
+
+function finalizeUnpinnedPromptContext(res, prompt, root, ctxDir, graph, isEdit, maxTotalBytes, pointerCovers, narrowPrompt) {
+    if (res?.hits?.length) backfillCompactPointerHits(root, res.hits, maxTotalBytes, pointerCovers, { narrowPrompt });
+    if (isEdit && res?.hits?.length && graph) {
+        const coEditPointers = computeCoEditPointers(ctxDir, graph, res.hits);
+        if (coEditPointers.length > 0) res.coEditPointers = coEditPointers;
     }
-    const rest = (res?.hits ?? []).filter((h) => !pins.some((p) => pointerCovers(p.pointer, h.pointer)));
-    const isMultiSubsystemQa = !geminiProfile && !isEdit && countHitSubsystemDirs(res?.hits) >= 3;
-    const qaCap = isMultiSubsystemQa
-        ? Math.min(budgets.qaMergedBytes, budgets.qaMultiSubsystemMergedBytes ?? 4600)
-        : budgets.qaMergedBytes;
-    trimRestHitCodeToBudget(rest, pins, rawPins, { pointerCovers, pointersOverlap }, !isEdit ? { ...opts, maxTotalBytesOverride: qaCap } : opts);
+    return attachRawPrompt(res, prompt);
+}
+
+function selectRemainingPromptHits(rest, pins, geminiProfile, fastProfile, narrowPrompt) {
     const pinnedRestCount = rest.filter((h) => h.pinned).length;
     const pinnedFiles = new Set([...pins, ...rest.filter((h) => h.pinned)].map((p) => (p.pointer ?? '').split(':')[0]).filter(Boolean));
     const novelRest = rest.filter((h) => h.pinned || !pinnedFiles.has((h.pointer ?? '').split(':')[0]));
-    const baseKeepCap = geminiProfile ? (!fastProfile && !narrowPrompt ? 2 : 1) : 2;
-    const keepCap = baseKeepCap + pinnedRestCount;
-    const keptRest = ((pins.length + pinnedRestCount) >= (geminiProfile ? 4 : 3) && !rest.some((h) => !h.pinned && h.code))
+    const keepCap = (geminiProfile ? (!fastProfile && !narrowPrompt ? 2 : 1) : 2) + pinnedRestCount;
+    return ((pins.length + pinnedRestCount) >= (geminiProfile ? 4 : 3) && !rest.some((h) => !h.pinned && h.code))
         ? novelRest.slice(0, keepCap)
         : rest;
-    const finalHits = [...pins, ...keptRest];
-    if (geminiProfile) backfillCompactPointerHits(root, finalHits, maxTotalBytes, pointerCovers, { narrowPrompt });
+}
+
+export function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
+    opts = opts ?? {};
+    const { pointerCovers, pointersOverlap } = pinApi;
+    const geminiProfile = Boolean(opts?.geminiProfile);
+    const fastProfile = Boolean(opts?.fastProfile);
+    const narrowPrompt = Boolean(opts?.narrowPrompt);
+    const res = searchPromptContext(dir, prompt, opts);
+    const isEdit = !opts.forceReadOnly && (res?.isEditPrompt ?? detectPromptIntent(prompt, opts).editEnvelope);
+    const rankedHits = res?.hits ?? [];
+    const distinctRankedFiles = new Set(rankedHits.map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean)).size;
+    const multiFileEdit = Boolean(isEdit && !narrowPrompt && (res?.multiQuery || distinctRankedFiles >= 3));
+    const budgets = resolveHookBudgets({ ...opts, multiFileEdit });
+    const { pins, rawPins, graph, ctxDir, root } = resolvePromptPinnedHits(dir, prompt, res, isEdit, rankedHits, budgets, opts, pinApi);
+    const maxTotalBytes = isEdit ? budgets.editTotalBytes : budgets.qaMergedBytes;
+    if (!pins.length) {
+        return finalizeUnpinnedPromptContext(res, prompt, root, ctxDir, graph, isEdit, maxTotalBytes, pointerCovers, narrowPrompt);
+    }
+    const rest = (res?.hits ?? []).filter((h) => !pins.some((p) => pointerCovers(p.pointer, h.pointer)));
+    const isMultiSubsystemQa = !geminiProfile && !isEdit && countHitSubsystemDirs(res?.hits) >= 3;
+    const qaCap = isMultiSubsystemQa ? Math.min(budgets.qaMergedBytes, budgets.qaMultiSubsystemMergedBytes ?? 4600) : budgets.qaMergedBytes;
+    trimRestHitCodeToBudget(rest, pins, rawPins, { pointerCovers, pointersOverlap }, !isEdit ? { ...opts, maxTotalBytesOverride: qaCap } : opts);
+    const finalHits = [...pins, ...selectRemainingPromptHits(rest, pins, geminiProfile, fastProfile, narrowPrompt)];
+    backfillCompactPointerHits(root, finalHits, maxTotalBytes, pointerCovers, { narrowPrompt });
     const coEditPointers = isEdit && graph ? computeCoEditPointers(ctxDir, graph, finalHits) : [];
-    return {
+    return attachRawPrompt({
         ...(res ?? { query: prompt, mode: 'lexical', isEditPrompt: isEdit }),
         hits: finalHits,
         ...(coEditPointers.length > 0 ? { coEditPointers } : {}),
-    };
+    }, prompt);
 }

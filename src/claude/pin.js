@@ -56,6 +56,24 @@ function extractBacktickSpanIdentifiers(span, recordIdentifier) {
     }
 }
 
+function collectDottedAndCallIdentifiers(text, recordIdentifier) {
+    for (const m of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)\b/g)) {
+        const full = m[1];
+        if (FILE_EXT_SPAN_RE.test(full) || !/[A-Z]/.test(full)) continue;
+        const dot = full.lastIndexOf('.');
+        recordIdentifier(full.slice(dot + 1), 1, null, full.slice(0, dot));
+    }
+    for (const m of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\(/g)) {
+        const idx = m.index ?? 0;
+        const after = text.slice(idx + m[0].length - 1);
+        if (idx > 0 && /[/:]/.test(text[idx - 1])) continue;
+        recordIdentifier(m[1], /^\([^)\n]{0,80}\)/.test(after) ? 1 : 0);
+    }
+    for (const m of text.matchAll(/\b([A-Z][A-Z0-9]*_[A-Z0-9_]+)\b/g)) {
+        if (m[1].length >= 4) recordIdentifier(m[1], 1);
+    }
+}
+
 /** Identifiers the prompt names as code, in order of first appearance, with mention counts. */
 export function namedIdentifiers(prompt) {
     const text = String(prompt ?? '')
@@ -77,23 +95,7 @@ export function namedIdentifiers(prompt) {
         const span = m[1].trim();
         if (!isIgnorableBacktickSpan(span)) extractBacktickSpanIdentifiers(span, recordIdentifier);
     }
-    for (const m of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)\b/g)) {
-        const full = m[1];
-        if (FILE_EXT_SPAN_RE.test(full) || !/[A-Z]/.test(full)) continue;
-        const dot = full.lastIndexOf('.');
-        const qual = full.slice(0, dot);
-        const leaf = full.slice(dot + 1);
-        recordIdentifier(leaf, 1, null, qual);
-    }
-    for (const m of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\(/g)) {
-        const idx = m.index ?? 0;
-        const after = text.slice(idx + m[0].length - 1);
-        if (idx > 0 && /[/:]/.test(text[idx - 1])) continue;
-        recordIdentifier(m[1], /^\([^)\n]{0,80}\)/.test(after) ? 1 : 0);
-    }
-    for (const m of text.matchAll(/\b([A-Z][A-Z0-9]*_[A-Z0-9_]+)\b/g)) {
-        if (m[1].length >= 4) recordIdentifier(m[1], 1);
-    }
+    collectDottedAndCallIdentifiers(text, recordIdentifier);
     return [...found.values()].filter((x) => x.strength > 0);
 }
 
@@ -236,38 +238,55 @@ function filterDefsByQualifier(defs, id) {
     };
 }
 
-function narrowPinDefsForId(id, byBare, graph, fileNamedInPrompt, topHints, hints, hasHintFiles) {
-    let defs = byBare.get(id.name) ?? [];
-    if (defs.length > 1) {
-        const codeDefs = defs.filter((n) => n.kind !== 'doc');
-        if (codeDefs.length > 0) defs = codeDefs;
-    }
-    if (id.owner) defs = defs.filter((n) => n.owner === id.owner);
-    if (!defs.length) return [];
+function isDeclPath(p) {
+    return /\.d\.[cm]?ts$/i.test(String(p ?? ''));
+}
+
+function preferCodeAndImplDefs(rawDefs) {
+    if (rawDefs.length <= 1) return rawDefs;
+    const codeDefs = rawDefs.filter((n) => n.kind !== 'doc');
+    const step1 = codeDefs.length > 0 ? codeDefs : rawDefs;
+    const implDefs = step1.filter((n) => !isDeclPath(n.path));
+    return implDefs.length > 0 ? implDefs : step1;
+}
+
+function filterPinDefsByQualifierAndKind(defs, id) {
     let qualMatched = false;
+    let filtered = defs;
     if (id.qual) {
-        const qRes = filterDefsByQualifier(defs, id);
+        const qRes = filterDefsByQualifier(filtered, id);
         qualMatched = qRes.matched;
-        if (defs.length > 1 && !qualMatched && (!isCompoundId(id.name) || GENERIC_MEMBER_NAMES.has(id.name.toLowerCase()))) return [];
-        if (defs.length > 1) defs = qRes.defs;
+        if (filtered.length > 1 && !qualMatched && (!isCompoundId(id.name) || GENERIC_MEMBER_NAMES.has(id.name.toLowerCase()))) {
+            return { defs: [], qualMatched };
+        }
+        if (filtered.length > 1) filtered = qRes.defs;
     }
     if (!qualMatched && !id.owner) {
-        defs = defs.filter((n) => {
+        filtered = filtered.filter((n) => {
             if (!VALUE_KINDS.has(n.kind)) return true;
             const sp = spanRange(n.span);
             return Boolean(sp && sp.end - sp.start >= 2);
         });
-        if (!defs.length) return [];
     }
-    const compound = isCompoundId(id.name) || Boolean(id.owner || qualMatched || defs.length === 1 && id.qual);
+    return { defs: filtered, qualMatched };
+}
+
+function narrowPinDefsForId(id, byBare, graph, fileNamedInPrompt, topHints, hints, hasHintFiles) {
+    let defs = preferCodeAndImplDefs(byBare.get(id.name) ?? []);
+    if (id.owner) {
+        defs = defs.filter((n) => n.owner === id.owner || (!n.owner && typeof n.id === 'string' && n.id.endsWith(`#${id.owner}.${id.name}`)));
+    }
+    if (!defs.length) return [];
+    const { defs: narrowed, qualMatched } = filterPinDefsByQualifierAndKind(defs, id);
+    defs = narrowed;
+    if (!defs.length) return [];
+    const compound = isCompoundId(id.name) || Boolean(id.owner || qualMatched || (defs.length === 1 && id.qual));
     if (defs.length > 1) {
         defs = disambiguateOverloadedDefs(graph, defs, fileNamedInPrompt, topHints, hints, compound);
         return defs.length > 0 && defs.length <= 2 ? defs : [];
     }
-    if (hasHintFiles) {
-        const n = defs[0];
-        const allowedHints = compound ? hints : topHints;
-        if (!fileNamedInPrompt(n.path, n) && !allowedHints.has(n.path)) return [];
+    if (hasHintFiles && !fileNamedInPrompt(defs[0].path, defs[0]) && !(compound ? hints : topHints).has(defs[0].path)) {
+        return [];
     }
     return defs;
 }
@@ -321,6 +340,21 @@ export function resolveNamedDefinitions(graph, prompt, { maxPins = 3, hintFiles 
     return orderResolvedPins(pruneOverlappingPinContainers(out, hints), maxPins);
 }
 
+function buildCrossFileCallerSnippet(dLines, dsp, callRe, path) {
+    let callLine = dsp.start;
+    for (let ln = dsp.start; ln <= Math.min(dsp.end, dLines.length); ln++) {
+        const txt = (dLines[ln - 1] ?? '').trim();
+        if (!txt.startsWith('//') && !txt.startsWith('#') && !txt.startsWith('--') && callRe.test(txt)) {
+            callLine = ln;
+            break;
+        }
+    }
+    const cStart = dsp.end - dsp.start <= 12 ? dsp.start : Math.max(dsp.start, callLine - 4);
+    const cEnd = dsp.end - dsp.start <= 12 ? Math.min(dLines.length, dsp.end) : Math.min(dLines.length, dsp.end, callLine + 4);
+    const cBody = dLines.slice(cStart - 1, cEnd).map((l, i) => fmtLine(cStart + i, l)).join('\n');
+    return `\n\n// caller in ${path}:L${cStart}-L${cEnd}\n${cBody}`;
+}
+
 function appendCrossFileCallersForPin(root, pinNode, crossFileCallers, fileCache, seenDelegators, pinnedFileSet, code, used, budgetBytes, geminiProfile = false, narrowPrompt = false) {
     if ((geminiProfile && narrowPrompt) || crossFileCallers.length < 1 || (!geminiProfile && crossFileCallers.length > 3) || !pinNode.name || pinNode.name.length < 3) {
         return { code, used };
@@ -331,31 +365,15 @@ function appendCrossFileCallersForPin(root, pinNode, crossFileCallers, fileCache
     const MAX_CALLER_INLINE_BYTES = geminiProfile ? 750 : Infinity;
     let addedCallerBytes = 0;
     let addedCallers = 0;
-    const escaped = pinNode.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const callRe = new RegExp(`\\b${escaped}\\b`);
+    const callRe = new RegExp(`\\b${pinNode.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
     for (const sn of crossFileCallers) {
         if (geminiProfile && addedCallers >= 2) break;
         if (pinnedFileSet?.has(sn.path) || seenDelegators.has(sn.path)) continue;
         const dsp = spanRange(sn.span);
         if (!dsp) continue;
         try {
-            let dLines = fileCache.get(sn.path);
-            if (!dLines) {
-                dLines = readFileSync(join(root, sn.path), 'utf8').split('\n');
-                fileCache.set(sn.path, dLines);
-            }
-            let callLine = dsp.start;
-            for (let ln = dsp.start; ln <= Math.min(dsp.end, dLines.length); ln++) {
-                const txt = (dLines[ln - 1] ?? '').trim();
-                if (!txt.startsWith('//') && !txt.startsWith('#') && !txt.startsWith('--') && callRe.test(txt)) {
-                    callLine = ln;
-                    break;
-                }
-            }
-            const cStart = dsp.end - dsp.start <= 12 ? dsp.start : Math.max(dsp.start, callLine - 4);
-            const cEnd = dsp.end - dsp.start <= 12 ? Math.min(dLines.length, dsp.end) : Math.min(dLines.length, dsp.end, callLine + 4);
-            const cBody = dLines.slice(cStart - 1, cEnd).map((l, i) => fmtLine(cStart + i, l)).join('\n');
-            const cBlock = `\n\n// caller in ${sn.path}:L${cStart}-L${cEnd}\n${cBody}`;
+            const dLines = readCachedPinFileLines(root, sn.path, fileCache);
+            const cBlock = buildCrossFileCallerSnippet(dLines, dsp, callRe, sn.path);
             const cBytes = Buffer.byteLength(cBlock, 'utf8');
             if (used + cBytes <= budgetBytes && addedCallerBytes + cBytes <= MAX_CALLER_INLINE_BYTES) {
                 seenDelegators.add(sn.path);
@@ -452,6 +470,30 @@ function collectIncomingPinRelations(root, pinNode, inList, byId, fileCache, see
     return { crossFileCallers, code, used };
 }
 
+function isCalleeEligibleForPinInline(tn, sp, pinNode, pBounds, code, pinnedFileSet, seenDelegators) {
+    const spanLines = sp.end - sp.start + 1;
+    if (spanLines <= 3) return false;
+    if (tn.path === pinNode.path) {
+        return !(sp.start <= pBounds.b && pBounds.a <= sp.end) && spanLines <= 35 && !hasInlinedLine(code, sp.start);
+    }
+    return !pinnedFileSet?.has(tn.path) && !seenDelegators.has(tn.path)
+        && spanLines <= 36 && !(code.includes('// cross-file callee:') && code.includes(`(${tn.path}:L${sp.start}`));
+}
+
+function tryBuildCalleeInlineBlock(root, tn, sp, pinNode, fileCache) {
+    try {
+        const cLines = readCachedPinFileLines(root, tn.path, fileCache);
+        const cEnd = Math.min(cLines.length, sp.end);
+        if (sp.start > cEnd) return null;
+        const isSameFile = tn.path === pinNode.path;
+        const body = cLines.slice(sp.start - 1, cEnd).map((l, i) => fmtLine(sp.start + i, l)).join('\n');
+        const block = `\n\n// ${isSameFile ? 'same-file helper' : 'cross-file callee'}: ${tn.name} (${tn.path}:L${sp.start}-L${cEnd})\n${body}`;
+        return { block, bytes: Buffer.byteLength(block, 'utf8'), isSameFile };
+    } catch {
+        return null;
+    }
+}
+
 function appendCompactCalleesForPin(root, pinNode, pBounds, outList, byId, fileCache, pinnedFileSet, seenDelegators, code, used, budgetBytes, { fastProfile = false, narrowPrompt = false } = {}) {
     if (fastProfile || narrowPrompt) return { code, used };
     const MAX_CALLEE_INLINE_BYTES = 650;
@@ -465,34 +507,14 @@ function appendCompactCalleesForPin(root, pinNode, pBounds, outList, byId, fileC
         if (!tn?.path || !tn?.span || tn.kind === 'file' || seenIds.has(tn.id) || isTestPath(tn.path)) continue;
         seenIds.add(tn.id);
         const sp = spanRange(tn.span);
-        if (!sp) continue;
-        const spanLines = sp.end - sp.start + 1;
-        if (spanLines <= 3) continue;
-        const isSameFile = tn.path === pinNode.path;
-        if (isSameFile) {
-            if (sp.start <= pBounds.b && pBounds.a <= sp.end) continue;
-            if (spanLines > 35 || hasInlinedLine(code, sp.start)) continue;
-        } else {
-            if (pinnedFileSet?.has(tn.path) || seenDelegators.has(tn.path)) continue;
-            if (spanLines > 36 || code.includes(`// cross-file callee:`) && code.includes(`(${tn.path}:L${sp.start}`)) continue;
-        }
-        try {
-            const cLines = readCachedPinFileLines(root, tn.path, fileCache);
-            const cEnd = Math.min(cLines.length, sp.end);
-            if (sp.start > cEnd) continue;
-            const label = isSameFile ? 'same-file helper' : 'cross-file callee';
-            const body = cLines.slice(sp.start - 1, cEnd).map((l, i) => fmtLine(sp.start + i, l)).join('\n');
-            const cBlock = `\n\n// ${label}: ${tn.name} (${tn.path}:L${sp.start}-L${cEnd})\n${body}`;
-            const bLen = Buffer.byteLength(cBlock, 'utf8');
-            if (addedBytes + bLen <= MAX_CALLEE_INLINE_BYTES && used + bLen <= budgetBytes) {
-                code += cBlock;
-                used += bLen;
-                addedBytes += bLen;
-                addedCount++;
-                if (!isSameFile) seenDelegators.add(tn.path);
-            }
-        } catch {
-            // ignore unreadable callee
+        if (!sp || !isCalleeEligibleForPinInline(tn, sp, pinNode, pBounds, code, pinnedFileSet, seenDelegators)) continue;
+        const built = tryBuildCalleeInlineBlock(root, tn, sp, pinNode, fileCache);
+        if (built && addedBytes + built.bytes <= MAX_CALLEE_INLINE_BYTES && used + built.bytes <= budgetBytes) {
+            code += built.block;
+            used += built.bytes;
+            addedBytes += built.bytes;
+            addedCount++;
+            if (!built.isSameFile) seenDelegators.add(tn.path);
         }
     }
     return { code, used };
@@ -630,42 +652,52 @@ function buildPinnedBodyLines(p, lines, graph, promptIds, start, end, maxLinesPe
     return body;
 }
 
-/**
- * Turn pinned definitions into hook hits with inlined `L<n>:` bodies, within `budgetBytes`.
- * Long bodies are cut at `MAX_PIN_LINES` with an explicit continuation pointer.
- */
-export function pinnedHits(root, graph, prompt, { budgetBytes = 4000, maxPins = 3, hintFiles = [], geminiProfile = false, fastProfile = false, narrowPrompt = false, contiguous = false } = {}) {
-    const pins = resolveNamedDefinitions(graph, prompt, { maxPins, hintFiles });
-    const upperConstants = [...String(prompt ?? '').matchAll(/\b[A-Z][A-Z0-9_]{2,}\b/g)].map((m) => m[0]);
-    const promptIds = [...new Set([...namedIdentifiers(prompt).map((x) => x.name).filter((n) => n.length >= 4), ...upperConstants])];
-    const hits = [];
-    let used = 0;
-    const fileCache = new Map();
-    const seenDelegators = new Set();
-    const pinnedFileSet = new Set(pins.map((p) => p.node.path));
-    const byId = graph?._byId ?? new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
+function fitPinnedBodyToBudget(p, body, start, pinCap) {
+    let code = body.join('\n');
+    let bytes = Buffer.byteLength(code, 'utf8');
+    if (bytes <= pinCap)
+        return { code, bytes, skipCode: false };
+    if (pinCap < 280)
+        return { code: undefined, bytes: 0, skipCode: true };
+    const keep = [];
+    let b = 0;
+    for (const l of body) {
+        const lb = Buffer.byteLength(l, 'utf8') + 1;
+        if (b + lb > pinCap - 80) break;
+        keep.push(l);
+        b += lb;
+    }
+    if (keep.length < Math.min(4, body.length) || (body.length > 35 && keep.length < Math.min(10, Math.ceil(body.length * 0.20)))) {
+        return { code: undefined, bytes: 0, skipCode: true };
+    }
+    const lastMatch = keep.findLast((l) => LINE_PREFIX_RE.test(l));
+    const lastLine = lastMatch ? Number(LINE_PREFIX_RE.exec(lastMatch)[1]) : start + keep.length - 1;
+    if (lastLine < p.b)
+        keep.push(`… (+${p.b - lastLine} more lines; open ${p.node.path}:L${lastLine + 1}-L${p.b})`);
+    code = keep.join('\n');
+    return { code, bytes: Buffer.byteLength(code, 'utf8'), skipCode: false };
+}
+
+function stagePinnedPrimaryBodies(root, graph, pins, promptIds, budgetBytes, fileCache, contiguous) {
+    const staged = [];
     const inlinedPinFiles = new Set();
+    let used = 0;
     for (let idx = 0; idx < pins.length; idx++) {
         const p = pins[idx];
-        const spanLines = p.b - p.a + 1;
-        let lines = fileCache.get(p.node.path);
-        if (!lines) {
-            try {
-                lines = readFileSync(join(root, p.node.path), 'utf8').split('\n');
-            }
-            catch {
-                continue;
-            }
-            fileCache.set(p.node.path, lines);
+        let lines;
+        try {
+            lines = readCachedPinFileLines(root, p.node.path, fileCache);
+        } catch {
+            continue;
         }
+        const spanLines = p.b - p.a + 1;
         const isWholeShortFile = p.a > 1 && p.a <= 25 && lines.length <= 66 && p.b >= lines.length - 2;
         const maxLinesPerPin = isWholeShortFile ? 66 : spanLines > MAX_PIN_LINES ? 35 : (spanLines > 60 ? 44 : (pins.length >= 2 ? 54 : MAX_PIN_LINES));
         let start = p.a;
         const prevSameFile = pins.find((q) => q !== p && q.node.path === p.node.path && q.b < p.a && p.a - q.b <= 6);
         if (prevSameFile) {
             start = prevSameFile.b + 1;
-        }
-        else if (
+        } else if (
             (isWholeShortFile || (p.a > 1 && p.a <= 25 && p.b <= 54)) &&
             lines.slice(0, p.a - 1).some((l) => /^\s*(?:import|from|package|use|const\s+.*=\s*require|#include)\b/.test(l))
         ) {
@@ -675,40 +707,40 @@ export function pinnedHits(root, graph, prompt, { budgetBytes = 4000, maxPins = 
         if (p.b - end <= 8) end = Math.min(p.b, lines.length);
         const body = buildPinnedBodyLines(p, lines, graph, promptIds, start, end, maxLinesPerPin, contiguous);
         const remainingDistinct = new Set(pins.slice(idx).map((q) => q.node.path).filter((f) => !inlinedPinFiles.has(f))).size;
+        const remainingSlots = Math.max(1, pins.length - idx);
         const rawRoom = budgetBytes - used;
-        const pinCap = remainingDistinct > 1 ? Math.min(rawRoom, Math.max(950, Math.floor(rawRoom / remainingDistinct))) : rawRoom;
-        let code = body.join('\n');
-        let bytes = Buffer.byteLength(code, 'utf8');
-        let skipCode = false;
-        if (bytes > pinCap) {
-            if (pinCap < 280) {
-                skipCode = true;
-                code = undefined;
-                bytes = 0;
-            } else {
-                const keep = [];
-                let b = 0;
-                for (const l of body) {
-                    const lb = Buffer.byteLength(l, 'utf8') + 1;
-                    if (b + lb > pinCap - 80) break;
-                    keep.push(l);
-                    b += lb;
-                }
-                if (keep.length < Math.min(4, body.length) || (body.length > 35 && keep.length < Math.min(10, Math.ceil(body.length * 0.20)))) {
-                    skipCode = true;
-                    code = undefined;
-                    bytes = 0;
-                } else {
-                    const lastMatch = keep.findLast((l) => LINE_PREFIX_RE.test(l));
-                    const lastLine = lastMatch ? Number(LINE_PREFIX_RE.exec(lastMatch)[1]) : start + keep.length - 1;
-                    if (lastLine < p.b) keep.push(`… (+${p.b - lastLine} more lines; open ${p.node.path}:L${lastLine + 1}-L${p.b})`);
-                    code = keep.join('\n');
-                    bytes = Buffer.byteLength(code, 'utf8');
-                }
-            }
-        }
-        used += bytes;
+        const divisor = Math.max(remainingDistinct, remainingSlots > 1 ? Math.min(remainingSlots, 2) : 1);
+        const pinCap = divisor > 1 ? Math.min(rawRoom, Math.max(850, Math.floor(rawRoom / divisor))) : rawRoom;
+        const fit = fitPinnedBodyToBudget(p, body, start, pinCap);
+        used += fit.bytes;
         inlinedPinFiles.add(p.node.path);
+        staged.push({ p, lines, code: fit.code, skipCode: fit.skipCode });
+    }
+    return { staged, used };
+}
+
+/**
+ * Turn pinned definitions into hook hits with inlined `L<n>:` bodies, within `budgetBytes`.
+ * Long bodies are cut at `MAX_PIN_LINES` with an explicit continuation pointer.
+ */
+export function pinnedHits(root, graph, prompt, { budgetBytes = 4000, maxPins = 3, hintFiles = [], geminiProfile = false, fastProfile = false, narrowPrompt = false, contiguous = false } = {}) {
+    const pins = resolveNamedDefinitions(graph, prompt, { maxPins, hintFiles });
+    const upperConstants = [...String(prompt ?? '').matchAll(/\b[A-Z][A-Z0-9_]{2,}\b/g)].map((m) => m[0]);
+    const promptIds = [...new Set([...namedIdentifiers(prompt).map((x) => x.name).filter((n) => n.length >= 4), ...upperConstants])];
+    const fileCache = new Map();
+    const seenDelegators = new Set();
+    const pinnedFileSet = new Set(pins.map((p) => p.node.path));
+    const byId = graph?._byId ?? new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
+    // Phase 1: inline primary bodies for all resolved pins first so Pin #0's callers/delegators
+    // cannot starve Pin #1 / Pin #2 of their own function bodies.
+    const stagedRes = stagePinnedPrimaryBodies(root, graph, pins, promptIds, budgetBytes, fileCache, contiguous);
+    let used = stagedRes.used;
+
+    // Phase 2: enrich remaining budget with delegators, cross-file callers/callees, and constructor sites.
+    const hits = [];
+    for (const item of stagedRes.staged) {
+        const { p, lines, skipCode } = item;
+        let { code } = item;
         const relRes = !skipCode && code
             ? collectPinRelationsAndDelegators(root, p.node, p, graph, byId, fileCache, seenDelegators, pinnedFileSet, code, used, budgetBytes, geminiProfile, { fastProfile, narrowPrompt })
             : { code, used, related: [] };

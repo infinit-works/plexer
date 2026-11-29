@@ -1,0 +1,43 @@
+{
+  "language": "elixir",
+  "tier": "breadth",
+  "symbols": [
+    { "path": "lib/app/store.ex", "name": "App.Store", "kind": "module", "startLine": 1 },
+    { "path": "lib/app/store.ex", "name": "format_key", "kind": ["function", "method"], "owner": "App.Store", "startLine": 3 },
+
+    { "path": "lib/app/mem_store.ex", "name": "App.MemStore", "kind": "module", "startLine": 1 },
+    { "path": "lib/app/mem_store.ex", "name": "struct", "kind": "struct", "owner": "App.MemStore", "startLine": 3 },
+    { "path": "lib/app/mem_store.ex", "name": "put", "kind": ["function", "method"], "owner": "App.MemStore", "startLine": 5 },
+    { "path": "lib/app/mem_store.ex", "name": "with_tag", "kind": ["function", "method"], "owner": "App.MemStore", "startLine": 6 },
+    { "path": "lib/app/mem_store.ex", "name": "commit", "kind": ["function", "method"], "owner": "App.MemStore", "startLine": 7 },
+    { "path": "lib/app/mem_store.ex", "name": "secret_check", "kind": ["function", "method"], "owner": "App.MemStore", "startLine": 8 },
+
+    { "path": "lib/app/decoy.ex", "name": "App.Decoy", "kind": "module", "startLine": 1 },
+    { "path": "lib/app/decoy.ex", "name": "put", "kind": ["function", "method"], "owner": "App.Decoy", "startLine": 2 },
+    { "path": "lib/app/decoy.ex", "name": "commit", "kind": ["function", "method"], "owner": "App.Decoy", "startLine": 3 },
+
+    { "path": "lib/app/runner.ex", "name": "App.Runner", "kind": "module", "startLine": 1 },
+    { "path": "lib/app/runner.ex", "name": "run", "kind": ["function", "method"], "owner": "App.Runner", "startLine": 4 }
+  ],
+  "edges": [
+    { "relation": "implements", "source": { "path": "lib/app/mem_store.ex", "name": "App.MemStore", "kind": "module" }, "target": { "path": "lib/app/store.ex", "name": "App.Store", "kind": "module" } },
+    { "relation": "calls", "source": { "path": "lib/app/mem_store.ex", "name": "commit", "owner": "App.MemStore" }, "target": { "path": "lib/app/mem_store.ex", "name": "put", "owner": "App.MemStore" }, "callSiteLines": [7] },
+
+    { "relation": "imports", "source": { "path": "lib/app/runner.ex" }, "target": { "path": "lib/app/mem_store.ex" } },
+    { "relation": "imports", "source": { "path": "lib/app/runner.ex" }, "target": { "path": "lib/app/store.ex" } },
+    { "relation": "references", "source": { "path": "lib/app/runner.ex", "name": "App.Runner", "kind": "module" }, "target": { "path": "lib/app/mem_store.ex", "name": "App.MemStore", "kind": "module" } },
+    { "relation": "references", "source": { "path": "lib/app/runner.ex", "name": "App.Runner", "kind": "module" }, "target": { "path": "lib/app/store.ex", "name": "App.Store", "kind": "module" } },
+    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "with_tag", "owner": "App.MemStore" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "commit", "owner": "App.MemStore" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/store.ex", "name": "format_key", "owner": "App.Store" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "put", "owner": "App.MemStore" }, "callSiteLines": [10] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/decoy.ex", "name": "put", "owner": "App.Decoy" }, "reason": "unrelated App.Decoy.put must not link" },
+    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/decoy.ex", "name": "commit", "owner": "App.Decoy" }, "reason": "unrelated App.Decoy.commit must not link" },
+    { "relation": "implements", "source": { "path": "lib/app/decoy.ex", "name": "App.Decoy" }, "target": { "path": "lib/app/store.ex", "name": "App.Store" }, "reason": "App.Decoy does not implement App.Store" },
+    { "relation": "imports", "source": { "path": "lib/app/runner.ex" }, "target": { "path": "lib/app/decoy.ex" }, "reason": "decoy is never aliased or imported" },
+    { "relation": "calls", "source": { "path": "lib/app/mem_store.ex", "anySymbol": true }, "target": { "path": "lib/app/decoy.ex", "anySymbol": true }, "reason": "mem_store must not link to decoy" },
+    { "relation": "references", "source": { "path": "lib/app/runner.ex", "anySymbol": true }, "target": { "path": "lib/app/decoy.ex", "anySymbol": true }, "reason": "comment mention must not reference decoy" }
+  ]
+}

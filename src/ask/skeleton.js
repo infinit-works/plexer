@@ -127,51 +127,44 @@ function resolveSkeletonDirectoryPrefix(file, normFile, byPath) {
     return res;
 }
 
+function toSingleSkeletonFileResult(resolvedPath, byPath) {
+    const onlyDefs = byPath.get(resolvedPath) ?? [];
+    if (!onlyDefs.length) return { file: resolvedPath, entries: [], note: "no definitions indexed for this file" };
+    return { file: resolvedPath, entries: onlyDefs.map(toSkeletonEntry) };
+}
+
+function resolveSkeletonStemMatch(file, normStem, allPaths, byPath, allMatches) {
+    let stemPaths = filterPathsByStem(allPaths, normStem, false);
+    if (!stemPaths.length) stemPaths = filterPathsByStem(allPaths, normStem, true);
+    if (stemPaths.length === 1) return toSingleSkeletonFileResult(stemPaths[0], byPath);
+    if (stemPaths.length <= 1) return null;
+    const stemMap = new Map(stemPaths.map((p) => [p, byPath.get(p) ?? []]));
+    if (allMatches) return resolveMultipleSkeletonSuffixMatches(file, stemMap, allMatches);
+    return {
+        file,
+        entries: [],
+        note: `ambiguous — matches: ${stemPaths.join(", ")}`,
+        error: `ambiguous path "${file}" — did you mean: ${stemPaths.join(", ")}?`,
+    };
+}
+
 function resolveSkeletonStemFallback(file, normFile, byPath, allMatches) {
     if (String(file ?? "").endsWith("/") || normFile.endsWith("/")) {
         const dirHit = resolveSkeletonDirectoryPrefix(file, normFile, byPath);
-        if (dirHit)
-            return dirHit;
+        if (dirHit) return dirHit;
     }
     const allPaths = [...byPath.keys()].sort();
     const normStem = stripFileExtension(normFile.replace(/^\.?\/+/, "").replace(/\/+$/, ""));
     if (normStem) {
-        const exactStem = allPaths.filter((p) => stripFileExtension(p) === normStem || stripFileExtension(p).toLowerCase() === normStem.toLowerCase());
-        if (exactStem.length === 1) {
-            const onlyDefs = byPath.get(exactStem[0]) ?? [];
-            if (!onlyDefs.length)
-                return { file: exactStem[0], entries: [], note: "no definitions indexed for this file" };
-            return { file: exactStem[0], entries: onlyDefs.map(toSkeletonEntry) };
-        }
+        const exactStem = allPaths.filter((p) => stripFileExtension(p).toLowerCase() === normStem.toLowerCase());
+        if (exactStem.length === 1) return toSingleSkeletonFileResult(exactStem[0], byPath);
         const dirBeforeSuffix = resolveSkeletonDirectoryPrefix(file, normFile, byPath);
-        if (dirBeforeSuffix)
-            return dirBeforeSuffix;
-
-        let stemPaths = filterPathsByStem(allPaths, normStem, false);
-        if (!stemPaths.length)
-            stemPaths = filterPathsByStem(allPaths, normStem, true);
-        if (stemPaths.length === 1) {
-            const onlyDefs = byPath.get(stemPaths[0]) ?? [];
-            if (!onlyDefs.length)
-                return { file: stemPaths[0], entries: [], note: "no definitions indexed for this file" };
-            return { file: stemPaths[0], entries: onlyDefs.map(toSkeletonEntry) };
-        }
-        if (stemPaths.length > 1) {
-            const stemMap = new Map(stemPaths.map((p) => [p, byPath.get(p) ?? []]));
-            const multi = resolveMultipleSkeletonSuffixMatches(file, stemMap, allMatches);
-            if (allMatches)
-                return multi;
-            return {
-                file,
-                entries: [],
-                note: `ambiguous — matches: ${stemPaths.join(", ")}`,
-                error: `ambiguous path "${file}" — did you mean: ${stemPaths.join(", ")}?`,
-            };
-        }
+        if (dirBeforeSuffix) return dirBeforeSuffix;
+        const stemHit = resolveSkeletonStemMatch(file, normStem, allPaths, byPath, allMatches);
+        if (stemHit) return stemHit;
     }
     const dirFallback = resolveSkeletonDirectoryPrefix(file, normFile, byPath);
-    if (dirFallback)
-        return dirFallback;
+    if (dirFallback) return dirFallback;
     const suggestions = suggestClosestFiles(normFile || file, allPaths, 3);
     if (suggestions.length > 0) {
         const hint = `did you mean: ${suggestions.join(", ")}?`;
@@ -245,105 +238,95 @@ function renderMultiFileSkeletonSections(r, compactMode, renderLines) {
 }
 
 /** Render a {@link SkeletonResult} as compact markdown. */
-export function formatSkeleton(r, opts = {}) {
-    const renderLines = (entries, maxSigLen, maxSumLen, exportedSumOnly) =>
-        entries.map((e) => {
-            const showSum = maxSumLen > 0 && e.summary && (!exportedSumOnly || e.exported);
-            const sum = showSum
-                ? ` — ${e.summary.length > maxSumLen ? `${e.summary.slice(0, maxSumLen - 1)}…` : e.summary}`
-                : "";
-            const rawSig = e.signature
-                ? (e.signature.length > maxSigLen ? `${e.signature.slice(0, maxSigLen - 1)}…` : e.signature)
-                : "";
-            const expPrefix = e.exported && !/^(?:export|pub)\b/.test(rawSig) ? "export " : "";
-            if (!e.name.includes("#") && rawSig && rawSig.includes(e.name)) {
-                const selfDescribing = /^(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|type|class|interface|enum|struct|def|fn)\b/.test(rawSig);
-                const kindTag = selfDescribing ? "" : `[${e.kind}] `;
-                return `- ${e.span}  ${expPrefix}${kindTag}${rawSig}${sum}`;
-            }
-            const sig = rawSig ? `  ${rawSig}` : "";
-            return `- ${e.span}  ${expPrefix}${e.kind} ${e.name}${sig}${sum}`;
-        });
-    if (Array.isArray(r.files)) {
-        let rendered = renderMultiFileSkeletonSections(r, Boolean(opts.compact), renderLines);
-        if (Buffer.byteLength(rendered.text, "utf8") > 6000 && !opts.compact) {
-            rendered = renderMultiFileSkeletonSections(r, true, renderLines);
+function renderSkeletonEntryLines(entries, maxSigLen, maxSumLen, exportedSumOnly) {
+    return entries.map((e) => {
+        const showSum = maxSumLen > 0 && e.summary && (!exportedSumOnly || e.exported);
+        const sum = showSum ? ` — ${e.summary.length > maxSumLen ? `${e.summary.slice(0, maxSumLen - 1)}…` : e.summary}` : "";
+        const rawSig = e.signature ? (e.signature.length > maxSigLen ? `${e.signature.slice(0, maxSigLen - 1)}…` : e.signature) : "";
+        const expPrefix = e.exported && !/^(?:export|pub)\b/.test(rawSig) ? "export " : "";
+        if (!e.name.includes("#") && rawSig && rawSig.includes(e.name)) {
+            const selfDescribing = /^(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|type|class|interface|enum|struct|def|fn)\b/.test(rawSig);
+            return `- ${e.span}  ${expPrefix}${selfDescribing ? "" : `[${e.kind}] `}${rawSig}${sum}`;
         }
-        if (Buffer.byteLength(rendered.text, "utf8") <= 8800)
-            return rendered.text;
-        const keptSections = [];
-        let bytes = 0;
-        let truncated = false;
-        let droppedFiles = r.omittedFiles ?? 0;
-        let droppedSymbols = 0;
-        for (let si = 0; si < rendered.sections.length; si++) {
-            const sec = rendered.sections[si];
-            const sepBytes = keptSections.length > 0 ? 2 : 0;
-            const headBytes = Buffer.byteLength(`${sec.secHead}\n`, "utf8");
-            if (keptSections.length > 0 && bytes + sepBytes + headBytes > 8550) {
+        return `- ${e.span}  ${expPrefix}${e.kind} ${e.name}${rawSig ? `  ${rawSig}` : ""}${sum}`;
+    });
+}
+
+function truncateMultiFileSkeletonSections(sections, omittedFiles) {
+    const keptSections = [];
+    let bytes = 0;
+    let truncated = false;
+    let droppedFiles = omittedFiles ?? 0;
+    let droppedSymbols = 0;
+    for (let si = 0; si < sections.length; si++) {
+        const sec = sections[si];
+        const sepBytes = keptSections.length > 0 ? 2 : 0;
+        const headBytes = Buffer.byteLength(`${sec.secHead}\n`, "utf8");
+        if (keptSections.length > 0 && bytes + sepBytes + headBytes > 8550) {
+            truncated = true;
+            droppedFiles += sections.length - si;
+            break;
+        }
+        const keptLines = [];
+        let secBytes = sepBytes + headBytes;
+        for (let li = 0; li < sec.lines.length; li++) {
+            const lb = Buffer.byteLength(`${sec.lines[li]}\n`, "utf8");
+            if ((keptSections.length > 0 || keptLines.length > 0) && bytes + secBytes + lb > 8550) {
                 truncated = true;
-                droppedFiles += rendered.sections.length - si;
+                droppedSymbols += sec.lines.length - li;
                 break;
             }
-            const keptLines = [];
-            let secBytes = sepBytes + headBytes;
-            for (let li = 0; li < sec.lines.length; li++) {
-                const lb = Buffer.byteLength(`${sec.lines[li]}\n`, "utf8");
-                if ((keptSections.length > 0 || keptLines.length > 0) && bytes + secBytes + lb > 8550) {
-                    truncated = true;
-                    droppedSymbols += sec.lines.length - li;
-                    break;
-                }
-                keptLines.push(sec.lines[li]);
-                secBytes += lb;
-            }
-            keptSections.push([sec.secHead, ...keptLines].join("\n"));
-            bytes += secBytes;
-            if (truncated) {
-                droppedFiles += rendered.sections.length - si - 1;
-                break;
-            }
+            keptLines.push(sec.lines[li]);
+            secBytes += lb;
         }
-        const notices = [];
-        if (droppedSymbols > 0)
-            notices.push(`+${droppedSymbols} more symbols`);
-        if (droppedFiles > 0)
-            notices.push(`+${droppedFiles} more files`);
-        const suffix = notices.length > 0 ? `\n\n… (truncated: ${notices.join(", ")} — narrow path or run \`plexer skeleton <file>\`)` : "";
-        return `${keptSections.join("\n\n")}${suffix}\n`;
+        keptSections.push([sec.secHead, ...keptLines].join("\n"));
+        bytes += secBytes;
+        if (truncated) { droppedFiles += sections.length - si - 1; break; }
+    }
+    const notices = [];
+    if (droppedSymbols > 0) notices.push(`+${droppedSymbols} more symbols`);
+    if (droppedFiles > 0) notices.push(`+${droppedFiles} more files`);
+    const suffix = notices.length > 0 ? `\n\n… (truncated: ${notices.join(", ")} — narrow path or run \`plexer skeleton <file>\`)` : "";
+    return `${keptSections.join("\n\n")}${suffix}\n`;
+}
+
+export function formatSkeleton(r, opts = {}) {
+    if (Array.isArray(r.files)) {
+        let rendered = renderMultiFileSkeletonSections(r, Boolean(opts.compact), renderSkeletonEntryLines);
+        if (Buffer.byteLength(rendered.text, "utf8") > 6000 && !opts.compact) {
+            rendered = renderMultiFileSkeletonSections(r, true, renderSkeletonEntryLines);
+        }
+        if (Buffer.byteLength(rendered.text, "utf8") <= 8800) return rendered.text;
+        return truncateMultiFileSkeletonSections(rendered.sections, r.omittedFiles);
     }
     const head = `plexer skeleton — ${r.file}`;
-    if (!r.entries?.length)
-        return `${head}\n\n${r.note ?? r.error ?? "no definitions."}\n`;
+    if (!r.entries?.length) return `${head}\n\n${r.note ?? r.error ?? "no definitions."}\n`;
     if (opts.summaryOnly) {
         const preview = r.entries.slice(0, 8).map((e) => `${e.name}(${e.span})`).join(", ");
         const more = r.entries.length > 8 ? `, +${r.entries.length - 8} more` : "";
         return `${head} (${r.entries.length} symbols: ${preview}${more} — run \`plexer skeleton ${r.file}\` for full signatures)\n`;
     }
     const lines = opts.compact
-        ? renderLines(r.entries, 72, 0, true)
+        ? renderSkeletonEntryLines(r.entries, 72, 0, true)
         : r.entries.length > 30
-            ? renderLines(r.entries, 90, 60, true)
-            : renderLines(r.entries, 110, 90, false);
+            ? renderSkeletonEntryLines(r.entries, 90, 60, true)
+            : renderSkeletonEntryLines(r.entries, 110, 90, false);
     let out = `${head}\n${lines.join("\n")}\n`;
     if (out.length > 6000 && !opts.compact) {
-        out = `${head}\n${renderLines(r.entries, 72, 0, true).join("\n")}\n`;
+        out = `${head}\n${renderSkeletonEntryLines(r.entries, 72, 0, true).join("\n")}\n`;
     }
-    if (Buffer.byteLength(out, "utf8") > 8800) {
-        const compactLines = renderLines(r.entries, 72, 0, true);
-        const kept = [];
-        let bytes = Buffer.byteLength(`${head}\n`, "utf8");
-        for (const ln of compactLines) {
-            const lb = Buffer.byteLength(ln, "utf8") + 1;
-            if (kept.length > 0 && bytes + lb > 8650)
-                break;
-            kept.push(ln);
-            bytes += lb;
-        }
-        const omitted = compactLines.length - kept.length;
-        if (omitted > 0)
-            kept.push(`- … (+${omitted} more symbols — run \`plexer read ${r.file}:Lx-Ly\`)`);
-        out = `${head}\n${kept.join("\n")}\n`;
+    if (Buffer.byteLength(out, "utf8") <= 8800) return out;
+    const compactLines = renderSkeletonEntryLines(r.entries, 72, 0, true);
+    const kept = [];
+    let bytes = Buffer.byteLength(`${head}\n`, "utf8");
+    for (const ln of compactLines) {
+        const lb = Buffer.byteLength(ln, "utf8") + 1;
+        if (kept.length > 0 && bytes + lb > 8650) break;
+        kept.push(ln);
+        bytes += lb;
     }
-    return out;
+    if (compactLines.length > kept.length) {
+        kept.push(`- … (+${compactLines.length - kept.length} more symbols — run \`plexer read ${r.file}:Lx-Ly\`)`);
+    }
+    return `${head}\n${kept.join("\n")}\n`;
 }

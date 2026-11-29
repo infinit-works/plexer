@@ -369,30 +369,30 @@ function defaultReadBudgetForSpanCount(spanCount) {
     return 9200;
 }
 
-function collectCallersForReadBlock(graph, block, byId, inEdges) {
-    if (!graph || !block || block.error || block.alreadySeen || !block.file || !block.startLine)
-        return [];
+function findOverlappingFileSymbols(graph, block) {
     const fileNodes = graph._nodesByPath?.get(block.file) ?? (graph.nodes ?? []).filter((n) => n.path === block.file);
-    const matchingSyms = fileNodes.filter((n) => {
+    return fileNodes.filter((n) => {
         if (!n || n.kind === "file") return false;
         const sr = spanRange(n.span);
         return sr ? (sr.start <= block.endLine && sr.end >= block.startLine) : false;
     });
-    if (matchingSyms.length === 0)
-        return [];
+}
+
+function collectCallersForReadBlock(graph, block, byId, inEdges) {
+    if (!graph || !block || block.error || block.alreadySeen || !block.file || !block.startLine) return [];
+    const matchingSyms = findOverlappingFileSymbols(graph, block);
+    if (matchingSyms.length === 0) return [];
     const seen = new Set();
     const out = [];
     for (const sym of matchingSyms) {
-        const edges = inEdges.get(sym.id) ?? [];
-        for (const e of edges) {
+        for (const e of inEdges.get(sym.id) ?? []) {
             if (!e || e.source === sym.id) continue;
             const src = byId.get(e.source);
             if (!src || src.kind === "file" || !src.path || src.path === block.file) continue;
             const key = `${src.name}@${src.path}`;
             if (seen.has(key)) continue;
             seen.add(key);
-            const loc = e.line ? `${src.path}:L${e.line}` : `${src.path}:${src.span || "L1"}`;
-            out.push(`${src.name} (${loc})`);
+            out.push(`${src.name} (${e.line ? `${src.path}:L${e.line}` : `${src.path}:${src.span || "L1"}`})`);
             if (out.length >= 4) return out;
         }
     }
@@ -422,6 +422,45 @@ function attachCallersToBlocks(blocks, graph) {
     }
 }
 
+function computeWaterFillByteCap(activeIndices, fullResults, totalPool) {
+    const sortedEntries = activeIndices
+        .map((idx) => ({ idx, bytes: fullResults[idx].bytes }))
+        .sort((a, b) => a.bytes - b.bytes);
+    let remainingPool = totalPool;
+    for (let i = 0; i < sortedEntries.length; i++) {
+        const share = Math.floor(remainingPool / (sortedEntries.length - i));
+        if (sortedEntries[i].bytes <= share) remainingPool -= sortedEntries[i].bytes;
+        else return share;
+    }
+    return totalPool;
+}
+
+function fitReadBlocksToBudget(fullResults, activeIndices, maxBytes) {
+    const fixedOverhead = fullResults
+        .filter((r) => r.item.error || r.item.alreadySeen)
+        .reduce((a, r) => a + r.bytes, 0);
+    const totalPool = Math.max(1200, maxBytes - fixedOverhead);
+    const finalBlocks = fullResults.map((r) => r.block);
+    const waterCap = computeWaterFillByteCap(activeIndices, fullResults, totalPool);
+    const orderedForFit = activeIndices
+        .map((idx, pos) => ({ idx, pos, bytes: fullResults[idx].bytes }))
+        .sort((a, b) => a.bytes - b.bytes || a.pos - b.pos);
+    let budgetLeft = totalPool;
+    for (let i = 0; i < orderedForFit.length; i++) {
+        const { idx, bytes } = orderedForFit[i];
+        const target = Math.max(400, Math.max(waterCap, Math.floor(budgetLeft / (orderedForFit.length - i))));
+        if (bytes <= target) {
+            finalBlocks[idx] = fullResults[idx].block;
+            budgetLeft = Math.max(0, budgetLeft - bytes);
+            continue;
+        }
+        const fitted = fitItemToByteShare(fullResults[idx].item, Math.min(budgetLeft, target), 5);
+        finalBlocks[idx] = fitted.block;
+        budgetLeft = Math.max(0, budgetLeft - fitted.bytes);
+    }
+    return finalBlocks;
+}
+
 /** Read one or more `<file>[:L<start>[-L<end>] | :<symbol>]` spans with `L<n>:` line prefixes. */
 export function readSpans(dir, spanSpecs, opts = {}) {
     const root = resolve(dir);
@@ -431,8 +470,7 @@ export function readSpans(dir, spanSpecs, opts = {}) {
         .flatMap((s) => String(s ?? "").split(","))
         .map((s) => s.trim())
         .filter(Boolean);
-    const fastExplicit = !opts.callers && canFastSliceExplicitSpans(root, specs);
-    const graph = fastExplicit ? null : loadGraphCached(outDir);
+    const graph = (!opts.callers && canFastSliceExplicitSpans(root, specs)) ? null : loadGraphCached(outDir);
     const indexedPaths = graph
         ? (graph._nodesByPath
             ? [...graph._nodesByPath.keys()].sort()
@@ -440,8 +478,7 @@ export function readSpans(dir, spanSpecs, opts = {}) {
         : [];
     const rootPrefix = `${root.replace(/\\/g, "/").replace(/^\/+/, "")}/`;
     const resolvePath = (fileQuery) => resolveIndexedReadPath(fileQuery, indexedPaths, rootPrefix, read);
-    const rawResolved = specs.map((rawSpec) => resolveSpanBlockRequest(rawSpec, resolvePath, read, graph, indexedPaths, opts));
-    const items = coalesceResolvedSpanRequests(rawResolved);
+    const items = coalesceResolvedSpanRequests(specs.map((s) => resolveSpanBlockRequest(s, resolvePath, read, graph, indexedPaths, opts)));
     if (!opts.full && opts.seenSpans) {
         for (const it of items) applySeenSpansToReadItem(it, opts.seenSpans);
     }
@@ -450,64 +487,16 @@ export function readSpans(dir, spanSpecs, opts = {}) {
             ? { block: it, bytes: Buffer.byteLength(`✗ ${it.error}\n\n`, "utf8"), item: it }
             : { ...materializeSpanBlock(it, it.unpooledEnd), item: it },
     );
-    const activeIndices = fullResults
-        .map((r, idx) => (!r.item.error && !r.item.alreadySeen ? idx : -1))
-        .filter((idx) => idx >= 0);
-    const agyMultiFullCap = Boolean(
-        opts.full &&
-        activeIndices.length >= 2 &&
-        opts.antigravityPipeCap === true,
-    );
+    const activeIndices = fullResults.map((r, idx) => (!r.item.error && !r.item.alreadySeen ? idx : -1)).filter((i) => i >= 0);
+    const agyMultiFullCap = Boolean(opts.full && activeIndices.length >= 2 && opts.antigravityPipeCap === true);
     const maxBytes = opts.full
         ? (agyMultiFullCap ? 9100 : Infinity)
         : (opts.maxBytes ?? defaultReadBudgetForSpanCount(activeIndices.length));
-    const totalBytes = fullResults.reduce((acc, r) => acc + r.bytes, 0);
-    if (totalBytes <= maxBytes) {
-        const blocks = fullResults.map((r) => r.block);
-        if (opts.callers && graph) attachCallersToBlocks(blocks, graph);
-        return { blocks };
-    }
-    const fixedOverhead = fullResults
-        .filter((r) => r.item.error || r.item.alreadySeen)
-        .reduce((a, r) => a + r.bytes, 0);
-    const minLinesFloor = 5;
-    const totalPool = Math.max(1200, maxBytes - fixedOverhead);
-    const finalBlocks = fullResults.map((r) => r.block);
-    const sortedEntries = activeIndices
-        .map((idx) => ({ idx, bytes: fullResults[idx].bytes }))
-        .sort((a, b) => a.bytes - b.bytes);
-    let remainingPool = totalPool;
-    let waterCap = totalPool;
-    for (let i = 0; i < sortedEntries.length; i++) {
-        const leftCount = sortedEntries.length - i;
-        const share = Math.floor(remainingPool / leftCount);
-        if (sortedEntries[i].bytes <= share) {
-            remainingPool -= sortedEntries[i].bytes;
-        }
-        else {
-            waterCap = share;
-            break;
-        }
-    }
-    const orderedForFit = activeIndices
-        .map((idx, pos) => ({ idx, pos, bytes: fullResults[idx].bytes }))
-        .sort((a, b) => a.bytes - b.bytes || a.pos - b.pos);
-    let budgetLeft = totalPool;
-    for (let i = 0; i < orderedForFit.length; i++) {
-        const { idx, bytes } = orderedForFit[i];
-        const leftCount = orderedForFit.length - i;
-        const target = Math.max(400, Math.max(waterCap, Math.floor(budgetLeft / leftCount)));
-        if (bytes <= target) {
-            finalBlocks[idx] = fullResults[idx].block;
-            budgetLeft = Math.max(0, budgetLeft - bytes);
-            continue;
-        }
-        const fitted = fitItemToByteShare(fullResults[idx].item, Math.min(budgetLeft, target), minLinesFloor);
-        finalBlocks[idx] = fitted.block;
-        budgetLeft = Math.max(0, budgetLeft - fitted.bytes);
-    }
-    if (opts.callers && graph) attachCallersToBlocks(finalBlocks, graph);
-    return { blocks: finalBlocks };
+    const blocks = fullResults.reduce((acc, r) => acc + r.bytes, 0) <= maxBytes
+        ? fullResults.map((r) => r.block)
+        : fitReadBlocksToBudget(fullResults, activeIndices, maxBytes);
+    if (opts.callers && graph) attachCallersToBlocks(blocks, graph);
+    return { blocks };
 }
 
 export function formatReadSpans(result) {

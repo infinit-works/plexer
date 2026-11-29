@@ -60,6 +60,43 @@ export function computeFixerLeverage(openIssues = []) {
     };
 }
 
+function unionFileAdjacencyIssues(uf, issueFiles, fileToFirstIssueIdx, fileAdjacency) {
+    for (let i = 0; i < issueFiles.length; i++) {
+        for (const f of issueFiles[i]) {
+            const neighbors = fileAdjacency?.get(f);
+            if (!neighbors) continue;
+            for (const nb of neighbors) {
+                const peerIdx = fileToFirstIssueIdx.get(nb);
+                if (peerIdx !== undefined && peerIdx !== i) uf.union(i, peerIdx);
+            }
+        }
+    }
+}
+
+function buildWorkLaneEntry(indices, active, issueFiles) {
+    const laneIssues = indices.map((i) => active[i]);
+    const files = [...new Set(indices.flatMap((i) => issueFiles[i]))].sort();
+    const dirs = [...new Set(files.map((f) => dirname(f)))].sort();
+    const detectors = [...new Set(laneIssues.map((iss) => iss.detector))].sort();
+    const totalImpact = laneIssues.reduce(
+        (sum, iss) => sum + Number(iss.score_impact ?? iss.score_impact_detail?.deltaStrict ?? 0),
+        0,
+    );
+    const primaryDir = dirs[0] && dirs[0] !== "." ? dirs[0] : files[0] || "repo";
+    return {
+        label: `${primaryDir} (${detectors.slice(0, 2).join(", ")})`,
+        files,
+        directories: dirs,
+        detectors,
+        issue_count: laneIssues.length,
+        issue_ids: laneIssues.map((iss) => iss.id),
+        score_impact: Number(totalImpact.toFixed(1)),
+        top_command: `plexer health show "${laneIssues[0].id}" --code`,
+        resolve_command: `plexer health resolve "${laneIssues[0].id}" --note "<fix summary>" --confirm`,
+        subagent_hint: `Dispatch a scoped worker subagent on ${files.slice(0, 3).join(", ")} (${laneIssues.length} finding(s), +${totalImpact.toFixed(1)}% strict)`,
+    };
+}
+
 /**
  * Partition open findings into non-overlapping parallel subagent workstream lanes
  * using `UnionFind` over touched files + 1-hop undirected import/call adjacency.
@@ -83,57 +120,19 @@ export function computeWorkLanes(openIssues = [], fileAdjacency = new Map(), opt
         uf.makeSet(idx);
         const touched = extractIssueTouchedFiles(iss);
         for (const f of touched) {
-            if (fileToFirstIssueIdx.has(f)) {
-                uf.union(idx, fileToFirstIssueIdx.get(f));
-            } else {
-                fileToFirstIssueIdx.set(f, idx);
-            }
+            if (fileToFirstIssueIdx.has(f)) uf.union(idx, fileToFirstIssueIdx.get(f));
+            else fileToFirstIssueIdx.set(f, idx);
         }
         return touched;
     });
 
-    // Union issues whose touched files share a 1-hop edge in `fileAdjacency`
-    for (let i = 0; i < active.length; i++) {
-        for (const f of issueFiles[i]) {
-            const neighbors = fileAdjacency?.get(f);
-            if (!neighbors) continue;
-            for (const nb of neighbors) {
-                const peerIdx = fileToFirstIssueIdx.get(nb);
-                if (peerIdx !== undefined && peerIdx !== i) {
-                    uf.union(i, peerIdx);
-                }
-            }
-        }
-    }
+    unionFileAdjacencyIssues(uf, issueFiles, fileToFirstIssueIdx, fileAdjacency);
 
-    const rawComponents = uf.components();
     const maxLanes = Math.max(1, Number(opts.maxLanes) || 6);
-
-    const lanes = rawComponents.map((indices) => {
-        const laneIssues = indices.map((i) => active[i]);
-        const files = [...new Set(indices.flatMap((i) => issueFiles[i]))].sort();
-        const dirs = [...new Set(files.map((f) => dirname(f)))].sort();
-        const detectors = [...new Set(laneIssues.map((iss) => iss.detector))].sort();
-        const totalImpact = laneIssues.reduce(
-            (sum, iss) => sum + Number(iss.score_impact ?? iss.score_impact_detail?.deltaStrict ?? 0),
-            0,
-        );
-        const primaryDir = dirs[0] && dirs[0] !== "." ? dirs[0] : files[0] || "repo";
-        return {
-            label: `${primaryDir} (${detectors.slice(0, 2).join(", ")})`,
-            files,
-            directories: dirs,
-            detectors,
-            issue_count: laneIssues.length,
-            issue_ids: laneIssues.map((iss) => iss.id),
-            score_impact: Number(totalImpact.toFixed(1)),
-            top_command: `plexer health show "${laneIssues[0].id}" --code`,
-            resolve_command: `plexer health resolve "${laneIssues[0].id}" --note "<fix summary>" --confirm`,
-            subagent_hint: `Dispatch a scoped worker subagent on ${files.slice(0, 3).join(", ")} (${laneIssues.length} finding(s), +${totalImpact.toFixed(1)}% strict)`,
-        };
-    });
-
-    lanes.sort((a, b) => b.score_impact - a.score_impact || b.issue_count - a.issue_count);
+    const lanes = uf
+        .components()
+        .map((indices) => buildWorkLaneEntry(indices, active, issueFiles))
+        .sort((a, b) => b.score_impact - a.score_impact || b.issue_count - a.issue_count);
     const boundedLanes = lanes.slice(0, maxLanes).map((lane, idx) => ({
         lane_id: `lane_${idx + 1}`,
         ...lane,

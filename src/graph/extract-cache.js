@@ -24,17 +24,21 @@
  * {@link extractorStamp}. Neither asks anyone to remember to bump anything.
  */
 import { fork } from "node:child_process";
-import { readdirSync, rmSync, statSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { randomBytes } from "node:crypto";
+import { readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerGraphCacheClearer } from "../context/graph-store.js";
 import { CACHE_DIR } from "../context/node-file.js";
 import {
     checkpointSqliteStore,
+    createBatchInserter,
     getSqliteMeta,
     openSqliteStore,
     prepareStmt,
+    queryNodesByPathFromSqlite,
+    readGraphNodesFromSqlite,
     sameWalRevision,
     setSqliteMeta,
     sqliteWalRevision,
@@ -45,10 +49,14 @@ import { contentHash } from "../util/id.js";
 import { pathUnderPrefix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { readJson } from "../util/state.js";
-import { containerLangOf, extractContainer, warmContainerGrammars } from "./container.js";
-import { extractFile, languageLabelOf, languageOf, warmDepthGrammars } from "./extract.js";
-import { extractGeneric, genericLangOf, warmGenericGrammars } from "./generic.js";
+import { extractFile, warmDepthGrammars } from "./extract.js";
+import { containerLangOf, genericLangOf, languageLabelOf, languageOf } from "./languages.js";
 import { extractorStamp, pruneSidecars } from "./extractor-stamp.js";
+
+let genericExtractModPromise = null;
+let containerExtractModPromise = null;
+const loadGenericExtractMod = () => (genericExtractModPromise ??= import("./generic.js"));
+const loadContainerExtractMod = () => (containerExtractModPromise ??= import("./container.js"));
 export { extractorStamp, pruneSidecars };
 /** Bump when the on-disk shape below changes. */
 const CACHE_VERSION = 2;
@@ -197,7 +205,7 @@ function readLegacyExtractCache(outDir, stamp) {
 /**
  * Load parsed `nodes` and `rawEdges` from SQLite `files` for only the requested relative paths.
  */
-export function loadExtractCacheFiles(outDir, paths) {
+export function loadExtractCacheFiles(outDir, paths, opts = {}) {
     const out = new Map();
     const list = Array.isArray(paths) ? paths : [...paths];
     if (list.length === 0)
@@ -205,23 +213,27 @@ export function loadExtractCacheFiles(outDir, paths) {
     const store = openSqliteStore(outDir, { create: false });
     if (!store)
         return out;
+    const rawEdgesOnly = Boolean(opts?.rawEdgesOnly);
     const CHUNK = 250;
     for (let off = 0; off < list.length; off += CHUNK) {
         const slice = list.slice(off, off + CHUNK);
         const placeholders = slice.map(() => "?").join(",");
-        const rows = store.db
-            .prepare(
-                `SELECT path, mtime_ms, size, content_hash, nodes_json, raw_edges_json
-                 FROM files WHERE path IN (${placeholders})`
-            )
-            .all(...slice);
+        const cols = rawEdgesOnly
+            ? "path, mtime_ms, size, content_hash, raw_edges_json"
+            : "path, mtime_ms, size, content_hash, nodes_json, raw_edges_json";
+        const rows = slice.length === 1
+            ? prepareStmt(store, `SELECT ${cols} FROM files WHERE path = ?`).all(slice[0])
+            : store.db.prepare(`SELECT ${cols} FROM files WHERE path IN (${placeholders})`).all(...slice);
         for (const r of rows) {
             try {
+                const nodes = rawEdgesOnly
+                    ? []
+                    : (r.nodes_json ? JSON.parse(r.nodes_json) : queryNodesByPathFromSqlite(store, r.path));
                 out.set(r.path, {
                     size: Number(r.size),
                     mtimeMs: Number(r.mtime_ms),
                     hash: String(r.content_hash),
-                    nodes: JSON.parse(r.nodes_json),
+                    nodes,
                     rawEdges: JSON.parse(r.raw_edges_json),
                 });
             }
@@ -237,107 +249,91 @@ export function loadExtractCacheFiles(outDir, paths) {
  * The cache for `outDir`, backed by `<outDir>/.cache/index.sqlite` (or an empty one
  * when absent, written by a different extractor stamp, or lacking an identity).
  */
+function indexSqliteNodesByPath(store) {
+    const map = new Map();
+    for (const n of readGraphNodesFromSqlite(store)) {
+        let arr = map.get(n.path);
+        if (!arr) map.set(n.path, (arr = []));
+        arr.push(n);
+    }
+    return map;
+}
+
 export function readExtractCache(outDir) {
     const stamp = extractorStamp();
-    if (stamp === null)
-        return emptyExtractCache();
+    if (stamp === null) return emptyExtractCache();
     const store = openSqliteStore(outDir, { create: false });
     if (store) {
         try {
-            const dbStamp = getSqliteMeta(store, "extractor_stamp");
-            if (dbStamp === stamp) {
-                const rows = prepareStmt(
-                    store,
-                    "SELECT path, mtime_ms, size, content_hash, nodes_json, raw_edges_json FROM files"
-                ).all();
+            if (getSqliteMeta(store, "extractor_stamp") === stamp) {
+                const rows = prepareStmt(store, "SELECT path, mtime_ms, size, content_hash, nodes_json, raw_edges_json FROM files").all();
                 const files = {};
+                let nodesByPathFallback = null;
                 for (const r of rows) {
                     try {
+                        const nodes = r.nodes_json
+                            ? JSON.parse(r.nodes_json)
+                            : ((nodesByPathFallback ??= indexSqliteNodesByPath(store)).get(r.path) ?? []);
                         files[r.path] = {
-                            size: Number(r.size),
-                            mtimeMs: Number(r.mtime_ms),
-                            hash: String(r.content_hash),
-                            nodes: JSON.parse(r.nodes_json),
-                            rawEdges: JSON.parse(r.raw_edges_json),
+                            size: Number(r.size), mtimeMs: Number(r.mtime_ms),
+                            hash: String(r.content_hash), nodes, rawEdges: JSON.parse(r.raw_edges_json),
                         };
-                    }
-                    catch {
-                        /* skip corrupt row */
-                    }
+                    } catch { /* skip corrupt row */ }
                 }
-                if (rows.length > 0 || !readdirLegacyExtractExists(outDir)) {
-                    return { version: CACHE_VERSION, extractor: stamp, files };
-                }
+                if (rows.length > 0 || !readdirLegacyExtractExists(outDir)) return { version: CACHE_VERSION, extractor: stamp, files };
             }
-        }
-        catch {
-            /* fall back to legacy JSON */
-        }
+        } catch { /* fall back to legacy JSON */ }
     }
     return readLegacyExtractCache(outDir, stamp) ?? emptyExtractCache();
+}
+
+function serializeExtractNodesJson(nodes) {
+    const list = nodes ?? [];
+    for (let i = 0; i < list.length; i++) {
+        if (list[i] && list[i].body_text !== undefined) return JSON.stringify(list.map(stripNodeBodyText));
+    }
+    return JSON.stringify(list);
+}
+
+function updateInMemoryExtractStatsCache(outDir, store, stamp, delta) {
+    const absOut = resolve(outDir);
+    const cached = extractStatsCache.get(absOut);
+    if (!cached || cached.stamp !== stamp) return;
+    for (const rel of delta.deletePaths ?? []) cached.stats.delete(rel);
+    for (const u of delta.updateStats ?? []) cached.stats.set(u.rel, { mtimeMs: u.mtimeMs ?? 0, size: u.size ?? 0, hash: u.hash ?? "" });
+    for (const [rel, entry] of Object.entries(delta.upsertEntries ?? {})) {
+        if (entry) cached.stats.set(rel, { mtimeMs: entry.mtimeMs ?? 0, size: entry.size ?? 0, hash: entry.hash ?? "" });
+    }
+    if (store.txDepth === 0) cached.rev = sqliteWalRevision(absOut);
 }
 
 /**
  * Apply incremental `files` table mutations (`upsertEntries`, `updateStats`, `deletePaths`)
  * inside SQLite in one atomic transaction (stripping `body_text` from persisted nodes).
  */
-export function writeExtractCacheIncremental(outDir, delta = {}) {
+export function writeExtractCacheIncremental(outDir, delta = {}, opts = {}) {
     const stamp = extractorStamp();
-    if (stamp === null)
-        return false;
+    if (stamp === null) return false;
     const store = openSqliteStore(outDir, { create: true });
     withSqliteTransaction(store, () => {
         setSqliteMeta(store, "extractor_stamp", stamp);
         const delStmt = prepareStmt(store, "DELETE FROM files WHERE path = ?");
-        for (const rel of delta.deletePaths ?? []) {
-            delStmt.run(rel);
-        }
-        const statStmt = prepareStmt(
-            store,
-            "UPDATE files SET mtime_ms = ?, size = ?, content_hash = ? WHERE path = ?"
-        );
-        for (const u of delta.updateStats ?? []) {
-            statStmt.run(u.mtimeMs ?? 0, u.size ?? 0, u.hash ?? "", u.rel);
-        }
-        const upsertStmt = prepareStmt(
-            store,
-            `INSERT OR REPLACE INTO files(
-                path, mtime_ms, size, content_hash, nodes_json, raw_edges_json
-            ) VALUES (?, ?, ?, ?, ?, ?)`
-        );
-        const entries = delta.upsertEntries ?? {};
-        for (const [rel, entry] of Object.entries(entries)) {
-            if (!entry)
-                continue;
-            const compactNodes = (entry.nodes ?? []).map(stripNodeBodyText);
+        for (const rel of delta.deletePaths ?? []) delStmt.run(rel);
+        const statStmt = prepareStmt(store, "UPDATE files SET mtime_ms = ?, size = ?, content_hash = ? WHERE path = ?");
+        for (const u of delta.updateStats ?? []) statStmt.run(u.mtimeMs ?? 0, u.size ?? 0, u.hash ?? "", u.rel);
+        const upsertStmt = prepareStmt(store, "INSERT OR REPLACE INTO files(path, mtime_ms, size, content_hash, nodes_json, raw_edges_json) VALUES (?, ?, ?, ?, ?, ?)");
+        const skipNodes = Boolean(delta.skipNodesJson || opts.skipNodesJson);
+        for (const [rel, entry] of Object.entries(delta.upsertEntries ?? {})) {
+            if (!entry) continue;
             upsertStmt.run(
-                rel,
-                entry.mtimeMs ?? 0,
-                entry.size ?? 0,
-                entry.hash ?? "",
-                JSON.stringify(compactNodes),
-                JSON.stringify(entry.rawEdges ?? [])
+                rel, entry.mtimeMs ?? 0, entry.size ?? 0, entry.hash ?? "",
+                skipNodes ? "" : serializeExtractNodesJson(entry.nodes), JSON.stringify(entry.rawEdges ?? []),
             );
         }
     });
-    if (store.txDepth === 0) {
-        checkpointSqliteStore(outDir, "PASSIVE");
-    }
-    const absOut = resolve(outDir);
-    const cached = extractStatsCache.get(absOut);
-    if (cached && cached.stamp === stamp) {
-        for (const rel of delta.deletePaths ?? [])
-            cached.stats.delete(rel);
-        for (const u of delta.updateStats ?? [])
-            cached.stats.set(u.rel, { mtimeMs: u.mtimeMs ?? 0, size: u.size ?? 0, hash: u.hash ?? "" });
-        for (const [rel, entry] of Object.entries(delta.upsertEntries ?? {})) {
-            if (entry)
-                cached.stats.set(rel, { mtimeMs: entry.mtimeMs ?? 0, size: entry.size ?? 0, hash: entry.hash ?? "" });
-        }
-        if (store.txDepth === 0)
-            cached.rev = sqliteWalRevision(absOut);
-    }
-    unlinkLegacyExtractFiles(outDir);
+    if (!opts.skipCheckpoint && store.txDepth === 0) checkpointSqliteStore(outDir, "PASSIVE");
+    updateInMemoryExtractStatsCache(outDir, store, stamp, delta);
+    if (!delta.skipLegacyCleanup) unlinkLegacyExtractFiles(outDir);
     return true;
 }
 
@@ -346,46 +342,64 @@ export function writeExtractCacheIncremental(outDir, delta = {}) {
  * from `nodes_json` to keep disk storage compact and below V8's 512MB JSON limit) and
  * unlink any legacy `.cache/extract.*.json` files.
  */
-export function writeExtractCache(outDir, cache) {
+export function writeExtractCache(outDir, cache, opts = {}) {
     const stamp = extractorStamp();
     if (stamp === null)
         return false;
     const store = openSqliteStore(outDir, { create: true });
     const entries = cache?.files ?? {};
     const nextStats = new Map();
+    const hasExistingFiles = Boolean(store.db.prepare("SELECT 1 FROM files LIMIT 1").get());
     withSqliteTransaction(store, () => {
         setSqliteMeta(store, "extractor_stamp", stamp);
-        store.db.exec("DELETE FROM files");
-        const upsertStmt = prepareStmt(
+        if (hasExistingFiles)
+            store.db.exec("DELETE FROM files");
+        const batch = createBatchInserter(
             store,
-            `INSERT INTO files(
-                path, mtime_ms, size, content_hash, nodes_json, raw_edges_json
-            ) VALUES (?, ?, ?, ?, ?, ?)`
+            "INSERT INTO files(path, mtime_ms, size, content_hash, nodes_json, raw_edges_json)",
+            6,
+            140
         );
-        for (const [rel, entry] of Object.entries(entries)) {
+        const skipNodesJson = Boolean(opts.skipNodesJson);
+        for (const rel in entries) {
+            if (!Object.hasOwn(entries, rel)) continue;
+            const entry = entries[rel];
             if (!entry)
                 continue;
-            const compactNodes = (entry.nodes ?? []).map(stripNodeBodyText);
+            let nodesJson = "";
+            if (!skipNodesJson) {
+                const nodes = entry.nodes ?? [];
+                let compactNodes = nodes;
+                for (let i = 0; i < nodes.length; i++) {
+                    if (nodes[i] && nodes[i].body_text !== undefined) {
+                        compactNodes = nodes.map(stripNodeBodyText);
+                        break;
+                    }
+                }
+                nodesJson = JSON.stringify(compactNodes);
+            }
             const mtimeMs = entry.mtimeMs ?? 0;
             const size = entry.size ?? 0;
             const hash = entry.hash ?? "";
             nextStats.set(rel, { mtimeMs, size, hash });
-            upsertStmt.run(
+            batch.push(
                 rel,
                 mtimeMs,
                 size,
                 hash,
-                JSON.stringify(compactNodes),
+                nodesJson,
                 JSON.stringify(entry.rawEdges ?? [])
             );
         }
+        batch.flush();
     });
-    if (store.txDepth === 0) {
+    if (!opts.skipCheckpoint && store.txDepth === 0) {
         checkpointSqliteStore(outDir, "PASSIVE");
     }
     const absOut = resolve(outDir);
     setCachedExtractStats(absOut, stamp, sqliteWalRevision(absOut), nextStats);
-    unlinkLegacyExtractFiles(outDir);
+    if (!opts.skipLegacyCleanup)
+        unlinkLegacyExtractFiles(outDir);
     return true;
 }
 function isRojoLuauFile(rel, opts) {
@@ -448,110 +462,264 @@ function buildCleanWorkerEnv() {
     return env;
 }
 
-async function parseQueuedWithWorkers(toParse, state) {
-    const sorted = [...toParse].sort((a, b) => compareUtf16Local(a.label, b.label) || compareUtf16Local(a.rel, b.rel));
-    const envWorkers = Number.parseInt(process.env.PLEXER_WORKERS ?? "", 10);
-    const maxWorkers = Number.isInteger(envWorkers) && envWorkers >= 1
-        ? Math.min(4, envWorkers)
-        : Math.min(4, Math.max(1, availableParallelism() - 1));
-    const workerCount = Math.min(maxWorkers, Math.floor(sorted.length / 32));
-    if (workerCount <= 1)
-        return false;
+function itemParseWeight(it) {
+    if (it.containerName)
+        return 0.15;
+    if (it.lang === "python")
+        return 3.0;
+    if (it.lang === "typescript" || it.lang === "tsx" || it.lang === "javascript" || it.lang === "jsx")
+        return 2.8;
+    if (it.lang === "go")
+        return 1.8;
+    if (it.lang)
+        return 2.2;
+    return 1.5;
+}
 
-    const chunkSize = Math.ceil(sorted.length / workerCount);
-    const workerEnv = buildCleanWorkerEnv();
-    const children = [];
-    const promises = [];
-    try {
-        for (let off = 0; off < sorted.length; off += chunkSize) {
-            const slice = sorted.slice(off, off + chunkSize).map((it) => ({
-                abs: it.f.abs,
-                rel: it.rel,
-                size: it.f.size,
-                mtimeMs: it.f.mtimeMs,
-                lang: it.lang ?? null,
-                genericName: it.generic?.name ?? null,
-                containerName: it.container?.name ?? null,
-                label: it.label,
-                luauMode: Boolean(it.luauMode),
-            }));
-            promises.push(new Promise((resolveDone, rejectDone) => {
-                const child = fork(EXTRACT_WORKER_PATH, [], {
-                    execArgv: [],
-                    serialization: "advanced",
-                    stdio: ["ignore", "ignore", "pipe", "ipc"],
-                    env: workerEnv,
-                });
-                children.push(child);
-                let stderrText = "";
-                child.stderr?.on("data", (d) => {
-                    stderrText += String(d);
-                });
-                let settled = false;
-                child.once("message", (msg) => {
-                    if (settled)
-                        return;
-                    settled = true;
-                    if (msg?.fatal) {
-                        rejectDone(new Error(msg.fatal));
-                        return;
-                    }
-                    resolveDone(Array.isArray(msg?.results) ? msg.results : []);
-                });
-                child.once("error", (err) => {
-                    if (settled)
-                        return;
-                    settled = true;
-                    rejectDone(err);
-                });
-                child.once("exit", (code) => {
-                    if (!settled) {
-                        settled = true;
-                        rejectDone(new Error(`extract-worker exited with code ${code}${stderrText ? `: ${stderrText.trim()}` : ""}`));
-                    }
-                });
-                child.send({ items: slice });
-            }));
+function buildWeightedWorkerBuckets(sorted, workerCount) {
+    const groups = new Map();
+    let totalWeight = 0;
+    for (let i = 0; i < sorted.length; i++) {
+        const it = sorted[i];
+        const w = itemParseWeight(it);
+        totalWeight += w;
+        const key = it.label || it.lang || it.containerName || it.genericName || "other";
+        let g = groups.get(key);
+        if (!g) {
+            g = { weight: 0, items: [] };
+            groups.set(key, g);
         }
+        g.weight += w;
+        g.items.push(it);
+    }
+    const targetPiece = Math.max(15, (totalWeight / workerCount) * 0.65);
+    const pieces = [];
+    for (const g of groups.values()) {
+        if (g.weight <= targetPiece || g.items.length <= 16) {
+            pieces.push(g);
+            continue;
+        }
+        const splitCount = Math.max(2, Math.min(workerCount, Math.ceil(g.weight / targetPiece)));
+        const step = Math.ceil(g.items.length / splitCount);
+        for (let off = 0; off < g.items.length; off += step) {
+            const sub = g.items.slice(off, off + step);
+            let sw = 0;
+            for (let k = 0; k < sub.length; k++)
+                sw += itemParseWeight(sub[k]);
+            pieces.push({ weight: sw, items: sub });
+        }
+    }
+    pieces.sort((a, b) => b.weight - a.weight);
+    const buckets = Array.from({ length: workerCount }, () => ({ weight: 0, items: [] }));
+    for (const p of pieces) {
+        let best = 0;
+        for (let b = 1; b < workerCount; b++) {
+            if (buckets[b].weight < buckets[best].weight)
+                best = b;
+        }
+        buckets[best].weight += p.weight;
+        for (let k = 0; k < p.items.length; k++)
+            buckets[best].items.push(p.items[k]);
+    }
+    return buckets.map((b) => b.items).filter((arr) => arr.length > 0);
+}
 
-        const batchLists = await Promise.all(promises);
-        const merged = [];
-        for (const list of batchLists) {
-            for (const r of list)
-                merged.push(r);
-        }
-        merged.sort((a, b) => compareUtf16Local(a.rel, b.rel));
-        for (const r of merged) {
-            if (!r.hash && r.error) {
-                state.errors.push(r.error);
-                state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: "", nodes: [], rawEdges: [], error: r.error };
-                state.mtimeDirty = true;
-                continue;
+function spawnExtractWorkerTask(bucket, workerEnv, collectAskPayloads, askChunkPath, children, onBatch = null) {
+    const slice = bucket.map((it) => ({
+        abs: it.f.abs, rel: it.rel, size: it.f.size, mtimeMs: it.f.mtimeMs,
+        lang: it.lang ?? null, genericName: it.generic?.name ?? null,
+        containerName: it.container?.name ?? null, label: it.label, luauMode: Boolean(it.luauMode),
+    }));
+    return new Promise((resolveDone, rejectDone) => {
+        const child = fork(EXTRACT_WORKER_PATH, [], {
+            execArgv: ["--v8-pool-size=2"], serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"], env: workerEnv,
+        });
+        children.push(child);
+        let stderrText = "";
+        child.stderr?.on("data", (d) => { stderrText += String(d); });
+        let settled = false;
+        child.once("message", (msg) => {
+            if (settled) return;
+            settled = true;
+            try { child.disconnect(); } catch { /* ignore */ }
+            if (msg?.fatal) { rejectDone(new Error(msg.fatal)); return; }
+            const payload = {
+                results: Array.isArray(msg?.results) ? msg.results : [],
+                vocabPairs: Array.isArray(msg?.vocabPairs) ? msg.vocabPairs : null,
+                askChunkPath: msg?.askChunkPath ?? null,
+                termDict: Array.isArray(msg?.termDict) ? msg.termDict : null,
+            };
+            if (onBatch) {
+                onBatch(payload);
+                resolveDone();
+                return;
             }
-            if (!r.hash) {
-                state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: "", nodes: [], rawEdges: [] };
-                state.mtimeDirty = true;
+            resolveDone(payload);
+        });
+        child.once("error", (err) => { if (!settled) { settled = true; rejectDone(err); } });
+        child.once("close", (code) => {
+            if (!settled) { settled = true; rejectDone(new Error(`extract-worker closed with code ${code}${stderrText ? `: ${stderrText.trim()}` : ""}`)); }
+        });
+        child.send({ items: slice, collectAskPayloads, askChunkPath });
+    });
+}
+
+function attachWorkerAskNodeMeta(askNodeMeta, r) {
+    if (!askNodeMeta || r.nodes.length === 0) return;
+    if (r.askOffs && r._fi >= 0) {
+        for (let ni = 0; ni < r.nodes.length && ni < r.askOffs.length; ni++) {
+            askNodeMeta.set(r.nodes[ni], { fi: r._fi, off: r.askOffs[ni] });
+        }
+        return;
+    }
+    if (!r.askBuf) return;
+    const buf = Buffer.from(r.askBuf.buffer, r.askBuf.byteOffset, r.askBuf.byteLength);
+    for (let ni = 0, off = 0; ni < r.nodes.length && off + 22 <= buf.length; ni++) {
+        const tLen = (buf[off + 14] | (buf[off + 15] << 8) | (buf[off + 16] << 16) | (buf[off + 17] << 24)) >>> 0;
+        const tfCount = (buf[off + 18] | (buf[off + 19] << 8) | (buf[off + 20] << 16) | (buf[off + 21] << 24)) >>> 0;
+        askNodeMeta.set(r.nodes[ni], { buf, off });
+        off += 22 + tLen + (tfCount << 1);
+    }
+}
+
+function createWorkerStreamIntegrator(bucketCount, state, collectAskPayloads) {
+    const askNodeMeta = collectAskPayloads ? (state.askNodeMeta ??= new WeakMap()) : null;
+    const chunkFiles = collectAskPayloads ? new Array(bucketCount).fill(null) : null;
+    const chunkTermDicts = collectAskPayloads ? new Array(bucketCount).fill(null) : null;
+    const vocabSlots = new Array(bucketCount).fill(null);
+    const bucketRawEdges = new Array(bucketCount);
+    const ingestBatch = (batch, wi) => {
+        let fi = -1;
+        if (chunkFiles && batch.askChunkPath) {
+            fi = wi;
+            chunkFiles[wi] = batch.askChunkPath;
+            chunkTermDicts[wi] = batch.termDict;
+        }
+        if (batch.vocabPairs) vocabSlots[wi] = batch.vocabPairs;
+        const rawList = [];
+        const results = batch.results;
+        batch.results = null;
+        for (let i = 0; i < results.length; i++) {
+            const r = results[i];
+            results[i] = null;
+            if (!r.hash || r.error) {
+                if (r.error) state.errors.push(r.error);
+                if (!r.hash) state.mtimeDirty = true;
+                else state.parsed++;
+                state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: r.hash || "", nodes: [], rawEdges: [], ...(r.error ? { error: r.error } : {}) };
                 continue;
             }
             state.parsed++;
-            if (r.error) {
-                state.errors.push(r.error);
-                state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: r.hash, nodes: [], rawEdges: [], error: r.error };
-                continue;
+            if (askNodeMeta) {
+                r._fi = fi;
+                attachWorkerAskNodeMeta(askNodeMeta, r);
             }
-            state.nodes.push(...r.nodes);
-            state.rawEdges.push(...r.rawEdges);
+            for (let ni = 0; ni < r.nodes.length; ni++) state.nodes.push(r.nodes[ni]);
+            rawList.push(r.rawEdges);
             state.langs.add(r.label);
             state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: r.hash, nodes: r.nodes, rawEdges: r.rawEdges };
         }
-        return true;
-    }
-    finally {
-        for (const child of children) {
-            if (child.exitCode === null && !child.killed) {
-                try { child.kill(); } catch { /* ignore */ }
+        bucketRawEdges[wi] = rawList;
+    };
+    const finalize = () => {
+        const vocabList = vocabSlots.filter(Boolean);
+        if (vocabList.length > 0) state.workerVocabCounts = vocabList;
+        if (askNodeMeta && chunkFiles) {
+            askNodeMeta.chunkFiles = chunkFiles.filter(Boolean);
+            askNodeMeta.chunkTermDicts = chunkTermDicts;
+        }
+        for (let wi = 0; wi < bucketRawEdges.length; wi++) {
+            const list = bucketRawEdges[wi];
+            bucketRawEdges[wi] = null;
+            if (!list) continue;
+            for (let j = 0; j < list.length; j++) {
+                const re = list[j];
+                for (let k = 0; k < re.length; k++) state.rawEdges.push(re[k]);
             }
         }
+    };
+    return { ingestBatch, finalize };
+}
+
+function cleanupWorkerParseArtifacts(allocatedChunkPaths, completedCleanly, state, children) {
+    const used = completedCleanly ? new Set(state.askNodeMeta?.chunkFiles ?? []) : null;
+    for (const p of allocatedChunkPaths) {
+        if (!used || !used.has(p)) try { unlinkSync(p); } catch { /* ignore */ }
+    }
+    for (const child of children) {
+        if (child.exitCode === null && !child.killed) try { child.kill(); } catch { /* ignore */ }
+    }
+}
+
+const mainWarmedDepthLangs = new Set();
+
+function pickPrimaryDepthLang(sorted) {
+    const counts = new Map();
+    let best = null;
+    let bestCnt = 0;
+    for (let i = 0; i < sorted.length; i++) {
+        const l = sorted[i].lang;
+        if (!l)
+            continue;
+        const c = (counts.get(l) ?? 0) + 1;
+        counts.set(l, c);
+        if (c > bestCnt) {
+            bestCnt = c;
+            best = l;
+        }
+    }
+    return best;
+}
+
+async function parseQueuedWithWorkers(toParse, state, collectAskPayloads = false, onWorkersStarted = null) {
+    const sorted = [...toParse].sort((a, b) => compareUtf16Local(a.label, b.label) || compareUtf16Local(a.rel, b.rel));
+    const envWorkers = Number.parseInt(process.env.PLEXER_WORKERS ?? "", 10);
+    const defaultCap = 8;
+    const maxWorkers = Number.isInteger(envWorkers) && envWorkers >= 1
+        ? Math.min(16, envWorkers)
+        : Math.min(defaultCap, Math.max(1, availableParallelism() - 1));
+    const workerCount = Math.min(maxWorkers, Math.floor(sorted.length / 32));
+    if (workerCount <= 1) return false;
+
+    const buckets = buildWeightedWorkerBuckets(sorted, workerCount);
+    const workerEnv = buildCleanWorkerEnv();
+    const children = [];
+    const promises = [];
+    const allocatedChunkPaths = [];
+    const runNonce = `${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
+    let completedCleanly = false;
+    const stream = createWorkerStreamIntegrator(buckets.length, state, collectAskPayloads);
+    const primaryLang = pickPrimaryDepthLang(sorted);
+    let warmPromise = null;
+    let warmTimer = null;
+    try {
+        for (let wi = 0; wi < buckets.length; wi++) {
+            const askChunkPath = collectAskPayloads ? join(tmpdir(), `plexer-ask-${runNonce}-${wi}.bin`) : null;
+            if (askChunkPath) allocatedChunkPaths.push(askChunkPath);
+            const bucketIdx = wi;
+            promises.push(spawnExtractWorkerTask(buckets[wi], workerEnv, collectAskPayloads, askChunkPath, children, (batch) => stream.ingestBatch(batch, bucketIdx)));
+        }
+        if (onWorkersStarted) try { onWorkersStarted(); } catch { /* ignore */ }
+        if (primaryLang && !mainWarmedDepthLangs.has(primaryLang)) {
+            mainWarmedDepthLangs.add(primaryLang);
+            warmTimer = setTimeout(() => {
+                warmTimer = null;
+                warmPromise = warmDepthGrammars([primaryLang]).then(() => {
+                    try { extractFile(sorted.find((it) => it.lang === primaryLang)?.rel ?? "__warmup__.ts", "import { x } from './x'; export class _W { m(a: number) { return x(a); } }", primaryLang); }
+                    catch { /* best-effort warmup */ }
+                }).catch(() => {});
+            }, 250);
+            warmTimer.unref?.();
+        }
+        await Promise.all(promises);
+        if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; }
+        if (warmPromise) await warmPromise;
+        stream.finalize();
+        completedCleanly = true;
+        return true;
+    } finally {
+        if (warmTimer) clearTimeout(warmTimer);
+        cleanupWorkerParseArtifacts(allocatedChunkPaths, completedCleanly, state, children);
     }
 }
 
@@ -599,72 +767,74 @@ function inspectOrQueueSourceFile(f, prevCache, trustStat, state, opts = null, d
     state.toParse.push({ f, rel, source, hash, ...classified });
 }
 
-function runSingleFileExtractor(item, source) {
+function runSingleFileExtractor(item, source, mods) {
     if (item.lang)
         return extractFile(item.rel, source, item.lang);
     if (item.container)
-        return extractContainer(item.rel, source, item.container);
+        return mods.container.extractContainer(item.rel, source, item.container);
     if (item.generic)
-        return extractGeneric(item.rel, source, item.generic.name, item.luauMode ? { luauMode: true } : null);
+        return mods.generic.extractGeneric(item.rel, source, item.generic.name, item.luauMode ? { luauMode: true } : null);
     return null;
 }
 
-async function parseQueuedSourceFiles(state) {
+function parseQueuedItemSerial(item, state, mods) {
+    const { f, rel, label } = item;
+    let source = item.source;
+    let hash = item.hash;
+    item.source = null;
+    if (source === null) {
+        try { source = readSourceFile(f.abs); }
+        catch (err) {
+            const message = `${rel}: ${err instanceof Error ? err.message : String(err)}`;
+            state.errors.push(message);
+            state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [], error: message };
+            state.mtimeDirty = true;
+            return;
+        }
+        if (source === null) {
+            state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [] };
+            state.mtimeDirty = true;
+            return;
+        }
+        hash = contentHash(source);
+    }
+    state.parsed++;
+    try {
+        const extracted = runSingleFileExtractor(item, source, mods);
+        if (!extracted) return;
+        appendCachedResult(extracted, label, state);
+        state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash, nodes: extracted.nodes, rawEdges: extracted.rawEdges };
+    } catch (err) {
+        const message = `${rel}: parse failed — ${err instanceof Error ? err.message : String(err)}`;
+        state.errors.push(message);
+        state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash, nodes: [], rawEdges: [], error: message };
+    }
+}
+
+async function parseQueuedSourceFiles(state, collectAskPayloads = false, onWorkersStarted = null) {
     const { toParse } = state;
-    if (toParse.length === 0)
-        return;
+    if (toParse.length === 0) return;
     if (toParse.length >= WORKER_PARALLEL_THRESHOLD && process.env.PLEXER_NO_WORKERS !== "1") {
-        const handled = await parseQueuedWithWorkers(toParse, state);
-        if (handled) {
+        if (await parseQueuedWithWorkers(toParse, state, collectAskPayloads, onWorkersStarted)) {
             toParse.length = 0;
             return;
         }
     }
+    const depthLangs = new Set(toParse.map((p) => p.lang).filter(Boolean));
     const genericLangs = new Set(toParse.map((p) => p.generic?.name).filter(Boolean));
-    if (toParse.some((p) => p.luauMode))
-        genericLangs.add("luau");
-    await Promise.all([
-        warmDepthGrammars(new Set(toParse.map((p) => p.lang).filter(Boolean))),
-        warmGenericGrammars(genericLangs),
-        warmContainerGrammars(new Set(toParse.map((p) => p.container?.name).filter(Boolean))),
+    if (toParse.some((p) => p.luauMode)) genericLangs.add("luau");
+    const containerLangs = new Set(toParse.map((p) => p.container?.name).filter(Boolean));
+    const [genericMod, containerMod] = await Promise.all([
+        genericLangs.size ? loadGenericExtractMod() : Promise.resolve(null),
+        containerLangs.size ? loadContainerExtractMod() : Promise.resolve(null),
     ]);
-    for (const item of toParse) {
-        const { f, rel, label } = item;
-        let source = item.source;
-        let hash = item.hash;
-        item.source = null;
-        if (source === null) {
-            try {
-                source = readSourceFile(f.abs);
-            }
-            catch (err) {
-                const message = `${rel}: ${err instanceof Error ? err.message : String(err)}`;
-                state.errors.push(message);
-                state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [], error: message };
-                state.mtimeDirty = true;
-                continue;
-            }
-            if (source === null) {
-                state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [] };
-                state.mtimeDirty = true;
-                continue;
-            }
-            hash = contentHash(source);
-        }
-        state.parsed++;
-        try {
-            const extracted = runSingleFileExtractor(item, source);
-            if (!extracted)
-                continue;
-            appendCachedResult(extracted, label, state);
-            state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash, nodes: extracted.nodes, rawEdges: extracted.rawEdges };
-        }
-        catch (err) {
-            const message = `${rel}: parse failed — ${err instanceof Error ? err.message : String(err)}`;
-            state.errors.push(message);
-            state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash, nodes: [], rawEdges: [], error: message };
-        }
-    }
+    await Promise.all([
+        depthLangs.size ? warmDepthGrammars(depthLangs) : Promise.resolve(),
+        genericLangs.size ? genericMod.warmGenericGrammars(genericLangs) : Promise.resolve(),
+        containerLangs.size ? containerMod.warmContainerGrammars(containerLangs) : Promise.resolve(),
+    ]);
+    const mods = { generic: genericMod, container: containerMod };
+    for (const item of toParse) parseQueuedItemSerial(item, state, mods);
     toParse.length = 0;
 }
 
@@ -690,9 +860,75 @@ export async function extractSourceFiles(files, prevCache, opts = {}) {
         opts.onProgress?.({ phase: "parse", index: i, total: files.length, file: files[i].rel });
         inspectOrQueueSourceFile(files[i], prevCache, trustStat, state, opts, deferColdRead);
     }
+    await parseQueuedSourceFiles(state, Boolean(opts.collectAskPayloads), opts.onWorkersStarted ?? null);
+    const { nodes, rawEdges, langs, errors, entries, parsed, reused, mtimeDirty, askNodeMeta, workerVocabCounts } = state;
+    return { nodes, rawEdges, langs, errors, entries, parsed, reused, mtimeDirty, askNodeMeta, workerVocabCounts };
+}
+
+/**
+ * Metadata-first incremental extractor backed by SQLite `files`.
+ * Only reads & parses modified/added files (`dirtyPaths`), deferring AST deserialization of
+ * unchanged files unless downstream callers request specific `loadExtractCacheFiles` paths.
+ */
+function readPriorRojoLuaMode(outDir, statsInfo) {
+    if (statsInfo.source !== "sqlite") return null;
+    const store = openSqliteStore(outDir, { create: false });
+    if (!store) return null;
+    try { return getSqliteMeta(store, "rojo_lua_mode") === "1"; }
+    catch { return null; }
+}
+
+function readIncrementalCandidateFile(f, classified, st, checkHashMatch, dirtyPaths, mtimeUpdates, cleanPaths, state) {
+    const rel = f.rel;
+    let source;
+    try {
+        source = readSourceFile(f.abs);
+    } catch (err) {
+        const message = `${rel}: ${err instanceof Error ? err.message : String(err)}`;
+        state.errors.push(message);
+        state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [], error: message };
+        dirtyPaths.add(rel);
+        state.mtimeDirty = true;
+        return;
+    }
+    if (source === null) {
+        state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [] };
+        dirtyPaths.add(rel);
+        state.mtimeDirty = true;
+        return;
+    }
+    const hash = contentHash(source);
+    if (st && st.hash && hash === st.hash && checkHashMatch) {
+        mtimeUpdates.push({ rel, size: f.size, mtimeMs: f.mtimeMs, hash });
+        state.mtimeDirty = true;
+        state.reused++;
+        cleanPaths?.add(rel);
+        state.langs.add(classified.label);
+        return;
+    }
+    dirtyPaths.add(rel);
+    state.toParse.push({ f, rel, source, hash, ...classified });
+}
+
+async function extractWithKnownSmallDrift(files, knownDrift, statsMap, opts) {
+    const targetRels = new Set([...knownDrift.changed, ...knownDrift.added]);
+    const targetFiles = files.filter((f) => targetRels.has(f.rel));
+    const dirtyPaths = new Set();
+    const mtimeUpdates = [];
+    const state = {
+        nodes: [], rawEdges: [], langs: new Set(), errors: [], entries: {}, toParse: [],
+        parsed: 0, reused: Math.max(0, files.length - targetFiles.length), mtimeDirty: false,
+    };
+    for (const f of targetFiles) {
+        readIncrementalCandidateFile(f, classifySourceFile(f.rel, opts), statsMap.get(f.rel), true, dirtyPaths, mtimeUpdates, null, state);
+    }
     await parseQueuedSourceFiles(state);
-    const { nodes, rawEdges, langs, errors, entries, parsed, reused, mtimeDirty } = state;
-    return { nodes, rawEdges, langs, errors, entries, parsed, reused, mtimeDirty };
+    return {
+        mode: "sqlite", usedKnownDrift: true,
+        nodes: state.nodes, rawEdges: state.rawEdges, langs: state.langs, errors: state.errors,
+        entries: state.entries, parsed: state.parsed, reused: state.reused, mtimeDirty: state.mtimeDirty,
+        dirtyPaths, deletedPaths: [], cleanPaths: new Set(), mtimeUpdates,
+    };
 }
 
 /**
@@ -703,52 +939,25 @@ export async function extractSourceFiles(files, prevCache, opts = {}) {
 export async function extractSourceFilesIncremental(files, outDir, opts = {}) {
     const useCache = opts.reuse !== false;
     const statsInfo = useCache ? readExtractCacheStats(outDir) : { source: "none", stats: new Map(), cache: emptyExtractCache() };
-    let priorRojoMode = null;
-    if (statsInfo.source === "sqlite") {
-        const store = openSqliteStore(outDir, { create: false });
-        if (store) {
-            try {
-                priorRojoMode = getSqliteMeta(store, "rojo_lua_mode") === "1";
-            }
-            catch {
-                priorRojoMode = null;
-            }
-        }
-    }
-    const wantRojoMode = Boolean(opts.hasRojoProject);
-    const luaModeMismatch = priorRojoMode !== null && priorRojoMode !== wantRojoMode;
+    const priorRojoMode = readPriorRojoLuaMode(outDir, statsInfo);
+    const luaModeMismatch = priorRojoMode !== null && priorRojoMode !== Boolean(opts.hasRojoProject);
     if (statsInfo.source !== "sqlite") {
         const prevCache = statsInfo.source === "legacy" ? statsInfo.cache : emptyExtractCache();
         const full = await extractSourceFiles(files, prevCache, opts);
-        return {
-            mode: "full",
-            ...full,
-            dirtyPaths: new Set(files.map((f) => f.rel)),
-            deletedPaths: [],
-            cleanPaths: new Set(),
-            mtimeUpdates: [],
-        };
+        return { mode: "full", ...full, dirtyPaths: new Set(files.map((f) => f.rel)), deletedPaths: [], cleanPaths: new Set(), mtimeUpdates: [] };
     }
-
     const trustStat = (opts.trustStat ?? true) && process.env.PLEXER_REFRESH !== "hash";
     const statsMap = statsInfo.stats;
+    const kd = opts.knownDrift;
+    if (kd && trustStat && !luaModeMismatch && Array.isArray(kd.removed) && kd.removed.length === 0 && Array.isArray(kd.changed) && Array.isArray(kd.added) && kd.changed.length + kd.added.length <= 32 && statsMap.size > 0) {
+        return extractWithKnownSmallDrift(files, kd, statsMap, opts);
+    }
+
     const seenPaths = new Set();
     const cleanPaths = new Set();
     const dirtyPaths = new Set();
     const mtimeUpdates = [];
-
-    const state = {
-        nodes: [],
-        rawEdges: [],
-        langs: new Set(),
-        errors: [],
-        entries: {},
-        toParse: [],
-        parsed: 0,
-        reused: 0,
-        mtimeDirty: false,
-    };
-
+    const state = { nodes: [], rawEdges: [], langs: new Set(), errors: [], entries: {}, toParse: [], parsed: 0, reused: 0, mtimeDirty: false };
     const deferColdRead = files.length >= WORKER_PARALLEL_THRESHOLD && process.env.PLEXER_NO_WORKERS !== "1";
     for (let i = 0; i < files.length; i++) {
         const f = files[i];
@@ -757,75 +966,27 @@ export async function extractSourceFilesIncremental(files, outDir, opts = {}) {
         opts.onProgress?.({ phase: "parse", index: i, total: files.length, file: rel });
         const classified = classifySourceFile(rel, opts);
         const st = statsMap.get(rel);
-        const canTrustFileStat = trustStat && !(luaModeMismatch && rel.endsWith(".lua"));
-
-        if (canTrustFileStat && st && st.hash && st.size === f.size && st.mtimeMs === f.mtimeMs) {
+        const luaMismatchFile = luaModeMismatch && rel.endsWith(".lua");
+        if (trustStat && !luaMismatchFile && st && st.hash && st.size === f.size && st.mtimeMs === f.mtimeMs) {
             state.reused++;
             cleanPaths.add(rel);
             state.langs.add(classified.label);
             continue;
         }
-        if (deferColdRead && (!st?.hash || (luaModeMismatch && rel.endsWith(".lua")))) {
+        if (deferColdRead && (!st?.hash || luaMismatchFile)) {
             dirtyPaths.add(rel);
             state.toParse.push({ f, rel, source: null, hash: null, ...classified });
             continue;
         }
-
-        let source;
-        try {
-            source = readSourceFile(f.abs);
-        }
-        catch (err) {
-            const message = `${rel}: ${err instanceof Error ? err.message : String(err)}`;
-            state.errors.push(message);
-            state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [], error: message };
-            dirtyPaths.add(rel);
-            state.mtimeDirty = true;
-            continue;
-        }
-        if (source === null) {
-            state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash: "", nodes: [], rawEdges: [] };
-            dirtyPaths.add(rel);
-            state.mtimeDirty = true;
-            continue;
-        }
-
-        const hash = contentHash(source);
-        if (st && st.hash && hash === st.hash && !(luaModeMismatch && rel.endsWith(".lua"))) {
-            mtimeUpdates.push({ rel, size: f.size, mtimeMs: f.mtimeMs, hash });
-            state.mtimeDirty = true;
-            state.reused++;
-            cleanPaths.add(rel);
-            state.langs.add(classified.label);
-            continue;
-        }
-
-        dirtyPaths.add(rel);
-        state.toParse.push({ f, rel, source, hash, ...classified });
+        readIncrementalCandidateFile(f, classified, st, !luaMismatchFile, dirtyPaths, mtimeUpdates, cleanPaths, state);
     }
-
-    const deletedPaths = [];
-    for (const oldPath of statsMap.keys()) {
-        if (!seenPaths.has(oldPath)) {
-            deletedPaths.push(oldPath);
-        }
-    }
-
-    await parseQueuedSourceFiles(state);
-
+    const deletedPaths = [...statsMap.keys()].filter((oldPath) => !seenPaths.has(oldPath));
+    await parseQueuedSourceFiles(state, Boolean(opts.collectAskPayloads), opts.onWorkersStarted ?? null);
     return {
         mode: "sqlite",
-        nodes: state.nodes,
-        rawEdges: state.rawEdges,
-        langs: state.langs,
-        errors: state.errors,
-        entries: state.entries,
-        parsed: state.parsed,
-        reused: state.reused,
-        mtimeDirty: state.mtimeDirty,
-        dirtyPaths,
-        deletedPaths,
-        cleanPaths,
-        mtimeUpdates,
+        nodes: state.nodes, rawEdges: state.rawEdges, langs: state.langs, errors: state.errors,
+        entries: state.entries, parsed: state.parsed, reused: state.reused, mtimeDirty: state.mtimeDirty,
+        askNodeMeta: state.askNodeMeta ?? null, workerVocabCounts: state.workerVocabCounts ?? null,
+        dirtyPaths, deletedPaths, cleanPaths, mtimeUpdates,
     };
 }

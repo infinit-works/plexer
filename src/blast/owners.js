@@ -181,65 +181,48 @@ function saveOwnerHistoryCache(cachePath, cache, headSha, fetchedPaths, fileComm
     }
 }
 
-function collectCommitsByFile(dir, uniquePaths, now, maxCommits, contextDir = null, explicitHeadSha = null) {
+function hydrateCachedFileCommits(uniquePaths, cachedBucket, now) {
     const fileCommits = new Map();
-    if (uniquePaths.length === 0)
-        return { fileCommits, multiChunk: false };
+    const missingPaths = [];
+    let seq = 0;
+    for (const p of uniquePaths) {
+        const hit = cachedBucket && Array.isArray(cachedBucket[p]) ? cachedBucket[p] : null;
+        if (!hit) { missingPaths.push(p); continue; }
+        if (hit.length > 0) {
+            fileCommits.set(p, hydrateCachedCommits(hit, now, seq));
+            seq += hit.length;
+        }
+    }
+    return { fileCommits, missingPaths, seq };
+}
+
+function collectCommitsByFile(dir, uniquePaths, now, maxCommits, contextDir = null, explicitHeadSha = null) {
+    if (uniquePaths.length === 0) return { fileCommits: new Map(), multiChunk: false };
     const headSha = explicitHeadSha ?? (contextDir ? git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])?.trim() : null);
     const cachePath = contextDir && headSha ? join(contextDir, ".cache", "owners.json") : null;
     const cache = cachePath ? loadOwnerHistoryCache(cachePath) : null;
     const cachedBucket = cache && headSha ? cache.heads[headSha] : null;
-    let seq = 0;
-    const missingPaths = [];
-    for (const p of uniquePaths) {
-        const hit = cachedBucket && Array.isArray(cachedBucket[p]) ? cachedBucket[p] : null;
-        if (hit) {
-            if (hit.length > 0) {
-                fileCommits.set(p, hydrateCachedCommits(hit, now, seq));
-                seq += hit.length;
-            }
-        }
-        else {
-            missingPaths.push(p);
-        }
-    }
-    if (missingPaths.length === 0)
-        return { fileCommits, multiChunk: false };
-    let chunks = 0;
+    const { fileCommits, missingPaths, seq: startSeq } = hydrateCachedFileCommits(uniquePaths, cachedBucket, now);
+    if (missingPaths.length === 0) return { fileCommits, multiChunk: false };
+
+    let seq = startSeq, chunks = 0;
     const starvedPaths = new Set();
     for (let i = 0; i < missingPaths.length; i += BATCH_PATHSPEC) {
         const slice = missingPaths.slice(i, i + BATCH_PATHSPEC);
         const out = git(dir, [
-            "log",
-            "--no-merges",
-            "--no-textconv",
-            `--since=${SINCE}`,
-            "-n",
-            String(maxCommits),
-            "--format=\x1e%H\x1f%at\x1f%aN\x1f%aE",
-            "--name-only",
-            "--",
-            ...slice,
+            "log", "--no-merges", "--no-textconv", `--since=${SINCE}`, "-n", String(maxCommits),
+            "--format=\x1e%H\x1f%at\x1f%aN\x1f%aE", "--name-only", "--", ...slice,
         ]);
         chunks += 1;
-        if (out === null) {
-            for (const p of slice)
-                starvedPaths.add(p);
-            continue;
-        }
+        if (out === null) { for (const p of slice) starvedPaths.add(p); continue; }
         const nextSeq = parseGitOwnerLog(out, new Set(slice), now, fileCommits, seq);
         const batchCommits = nextSeq - seq;
         seq = nextSeq;
         if (batchCommits >= maxCommits) {
-            for (const p of slice) {
-                if (!(fileCommits.get(p)?.length > 0))
-                    starvedPaths.add(p);
-            }
+            for (const p of slice) { if (!(fileCommits.get(p)?.length > 0)) starvedPaths.add(p); }
         }
     }
-    const cacheablePaths = starvedPaths.size > 0
-        ? missingPaths.filter((p) => !starvedPaths.has(p))
-        : missingPaths;
+    const cacheablePaths = starvedPaths.size > 0 ? missingPaths.filter((p) => !starvedPaths.has(p)) : missingPaths;
     if (cachePath && cache && headSha && cacheablePaths.length > 0)
         saveOwnerHistoryCache(cachePath, cache, headSha, cacheablePaths, fileCommits);
     return { fileCommits, multiChunk: chunks > 1 || (cachedBucket !== null && missingPaths.length > 0) };

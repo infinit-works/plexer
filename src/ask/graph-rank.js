@@ -1,27 +1,56 @@
 import { WALK_RELATIONS } from "../context/symbol-query.js";
-import { pushMap } from "../util/paths.js";
+import { openSqliteStore, prepareArrayStmt, prepareStmt } from "../storage/sqlite-store.js";
 
 const BASE_RELATION_WEIGHTS = new Map([
     ["calls", 1.0],
     ["reexports", 0.9],
     ["extends", 0.8],
     ["implements", 0.8],
+    ["overrides", 0.75],
     ["interface_dispatch", 0.65],
+    ["instantiates", 0.65],
+    ["schema_link", 0.6],
     ["references", 0.5],
+    ["decorates", 0.45],
     ["imports", 0.35],
     ["types", 0.25],
 ]);
 const TYPE_ONLY_SCALE = 0.35;
 const REVERSE_EDGE_SCALE = 0.45;
 
-function edgeBaseWeight(edge) {
-    let base = BASE_RELATION_WEIGHTS.get(edge.relation);
+function relationBaseWeight(relation, typeOnly) {
+    let base = BASE_RELATION_WEIGHTS.get(relation);
     if (base === undefined) {
-        if (!WALK_RELATIONS.has(edge.relation))
+        if (!WALK_RELATIONS.has(relation))
             return 0;
         base = 0.5;
     }
-    return edge.typeOnly ? base * TYPE_ONLY_SCALE : base;
+    return typeOnly ? base * TYPE_ONLY_SCALE : base;
+}
+
+function iterateGraphWalkEdges(graph, onEdge) {
+    if (graph?._sqliteOutDir && typeof Object.getOwnPropertyDescriptor(graph, "edges")?.get === "function") {
+        const store = openSqliteStore(graph._sqliteOutDir, { create: false, readOnly: true });
+        if (store) {
+            const sql = "SELECT source, target, relation, type_only FROM graph_edges";
+            const arrStmt = prepareArrayStmt(store, sql);
+            if (arrStmt) {
+                for (const r of arrStmt.iterate()) {
+                    onEdge(r[0], r[1], r[2], Boolean(r[3]));
+                }
+                return;
+            }
+            for (const r of prepareStmt(store, sql).iterate()) {
+                onEdge(r.source, r.target, r.relation, Boolean(r.type_only));
+            }
+            return;
+        }
+    }
+    const edges = graph?.edges ?? [];
+    for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        onEdge(e.source, e.target, e.relation, Boolean(e.typeOnly));
+    }
 }
 
 const emptyTopology = () => ({
@@ -29,30 +58,62 @@ const emptyTopology = () => ({
     adjacency: new Map(),
     inDegree: new Map(),
 });
-function parseLineSpan(span) {
+function parseSpanBoundsPacked(span) {
     if (!span)
-        return null;
-    const m = /^L?(\d+)(?:-L?(\d+))?$/.exec(span);
-    if (!m)
-        return null;
-    const a = Number(m[1]);
-    const b = m[2] !== undefined ? Number(m[2]) : a;
-    return [a, b];
+        return -1;
+    let i = span.charCodeAt(0) === 76 ? 1 : 0; // 'L'
+    const n = span.length;
+    if (i >= n) return -1;
+    let a = 0;
+    let sawA = false;
+    while (i < n) {
+        const c = span.charCodeAt(i);
+        if (c >= 48 && c <= 57) {
+            a = a * 10 + (c - 48);
+            sawA = true;
+            i++;
+        } else {
+            break;
+        }
+    }
+    if (!sawA) return -1;
+    if (i === n) return a * 1048576 + a;
+    if (span.charCodeAt(i) !== 45) return -1; // '-'
+    i++;
+    if (i < n && span.charCodeAt(i) === 76) i++;
+    let b = 0;
+    let sawB = false;
+    while (i < n) {
+        const c = span.charCodeAt(i);
+        if (c >= 48 && c <= 57) {
+            b = b * 10 + (c - 48);
+            sawB = true;
+            i++;
+        } else {
+            return -1;
+        }
+    }
+    if (!sawB) return -1;
+    return a * 1048576 + b;
 }
 function isContainedSymbolEdge(nodeById, srcId, tgtId) {
     const u = nodeById.get(srcId);
     const v = nodeById.get(tgtId);
     if (!u || !v || u.kind === "file" || v.kind === "file" || !u.path || u.path !== v.path)
         return false;
-    const su = u._parsedSpan ?? (u._parsedSpan = parseLineSpan(u.span));
-    const sv = v._parsedSpan ?? (v._parsedSpan = parseLineSpan(v.span));
-    if (!su || !sv)
-        return false;
-    return (su[0] <= sv[0] && su[1] >= sv[1]) || (sv[0] <= su[0] && sv[1] >= su[1]);
+    const pu = parseSpanBoundsPacked(u.span);
+    if (pu < 0) return false;
+    const pv = parseSpanBoundsPacked(v.span);
+    if (pv < 0) return false;
+    const ua = Math.trunc(pu / 1048576);
+    const ub = pu - ua * 1048576;
+    const va = Math.trunc(pv / 1048576);
+    const vb = pv - va * 1048576;
+    return (ua <= va && ub >= vb) || (va <= ua && vb >= ub);
 }
 function finalizeCsrBuffers(nodeIds, indexOfId, inDegArr, offsets, targets, weights, rawWeights) {
     const n = nodeIds.length;
-    const outWeightSum = new Float64Array(n);
+    const outWeightSum = new Float32Array(n);
     for (let u = 0; u < n; u++) {
         const rowStart = offsets[u];
         const rowEnd = offsets[u + 1];
@@ -76,8 +137,8 @@ function finalizeCsrBuffers(nodeIds, indexOfId, inDegArr, offsets, targets, weig
         targets,
         weights,
         outWeightSum,
-        rankBuf: new Float64Array(n),
-        nextBuf: new Float64Array(n),
+        rankBuf: new Float32Array(n),
+        nextBuf: new Float32Array(n),
         activeBuf: new Int32Array(n),
         nextActiveBuf: new Int32Array(n),
         inActive: new Uint8Array(n),
@@ -87,30 +148,49 @@ function finalizeCsrBuffers(nodeIds, indexOfId, inDegArr, offsets, targets, weig
     };
 }
 
-function buildCsrFromIndexedEdges(nodeIds, indexOfId, edges, nodeById) {
+function buildCsrFromIndexedEdges(nodeIds, indexOfId, edges, nodeById, graphForStream = null) {
     const n = nodeIds.length;
     const inDegArr = new Int32Array(n);
     const outDeg = new Int32Array(n);
-    const validSrc = [];
-    const validTgt = [];
-    const validWt = [];
-    for (let i = 0; i < edges.length; i++) {
-        const edge = edges[i];
-        const rawWeight = edgeBaseWeight(edge);
+    let cap = edges
+        ? Math.max(64, edges.length)
+        : Math.max(256, graphForStream?._sqliteEdgeCount ?? graphForStream?.meta?.edgeCount ?? 1024);
+    let validSrc = new Int32Array(cap);
+    let validTgt = new Int32Array(cap);
+    let validWt = new Float32Array(cap);
+    let validLen = 0;
+    const recordEdge = (source, target, relation, typeOnly) => {
+        const rawWeight = relationBaseWeight(relation, typeOnly);
         if (rawWeight <= 0)
-            continue;
-        const u = indexOfId.get(edge.source);
-        const v = indexOfId.get(edge.target);
+            return;
+        const u = indexOfId.get(source);
+        const v = indexOfId.get(target);
         if (u === undefined || v === undefined)
-            continue;
-        if (isContainedSymbolEdge(nodeById, edge.source, edge.target))
-            continue;
+            return;
+        if (isContainedSymbolEdge(nodeById, source, target))
+            return;
         inDegArr[v]++;
         outDeg[u]++;
         outDeg[v]++;
-        validSrc.push(u);
-        validTgt.push(v);
-        validWt.push(rawWeight);
+        if (validLen >= cap) {
+            cap <<= 1;
+            const ns = new Int32Array(cap); ns.set(validSrc); validSrc = ns;
+            const nt = new Int32Array(cap); nt.set(validTgt); validTgt = nt;
+            const nw = new Float32Array(cap); nw.set(validWt); validWt = nw;
+        }
+        validSrc[validLen] = u;
+        validTgt[validLen] = v;
+        validWt[validLen] = rawWeight;
+        validLen++;
+    };
+    if (graphForStream) {
+        iterateGraphWalkEdges(graphForStream, recordEdge);
+    }
+    else {
+        for (let i = 0; i < edges.length; i++) {
+            const edge = edges[i];
+            recordEdge(edge.source, edge.target, edge.relation, Boolean(edge.typeOnly));
+        }
     }
     const offsets = new Int32Array(n + 1);
     let edgeTotal = 0;
@@ -121,9 +201,9 @@ function buildCsrFromIndexedEdges(nodeIds, indexOfId, edges, nodeById) {
     offsets[n] = edgeTotal;
     const cursor = new Int32Array(offsets);
     const targets = new Int32Array(edgeTotal);
-    const weights = new Float64Array(edgeTotal);
-    const rawWeights = new Float64Array(edgeTotal);
-    for (let i = 0; i < validSrc.length; i++) {
+    const weights = new Float32Array(edgeTotal);
+    const rawWeights = new Float32Array(edgeTotal);
+    for (let i = 0; i < validLen; i++) {
         const u = validSrc[i];
         const v = validTgt[i];
         const w = validWt[i];
@@ -137,11 +217,6 @@ function buildCsrFromIndexedEdges(nodeIds, indexOfId, edges, nodeById) {
     return finalizeCsrBuffers(nodeIds, indexOfId, inDegArr, offsets, targets, weights, rawWeights);
 }
 
-function addWeightedWalkEdge(topology, edge, rawWeight) {
-    topology.inDegree.set(edge.target, (topology.inDegree.get(edge.target) ?? 0) + 1);
-    pushMap(topology.adjacency, edge.source, [edge.target, rawWeight]);
-    pushMap(topology.adjacency, edge.target, [edge.source, rawWeight * REVERSE_EDGE_SCALE]);
-}
 function attachCsr(topology) {
     if (topology._csr)
         return topology._csr;
@@ -160,8 +235,8 @@ function attachCsr(topology) {
     }
     offsets[n] = edgeTotal;
     const targets = new Int32Array(edgeTotal);
-    const weights = new Float64Array(edgeTotal);
-    const outWeightSum = new Float64Array(n);
+    const weights = new Float32Array(edgeTotal);
+    const outWeightSum = new Float32Array(n);
     const inDegree = topology.inDegree;
     let cursor = 0;
     for (let i = 0; i < n; i++) {
@@ -196,8 +271,8 @@ function attachCsr(topology) {
         targets,
         weights,
         outWeightSum,
-        rankBuf: new Float64Array(n),
-        nextBuf: new Float64Array(n),
+        rankBuf: new Float32Array(n),
+        nextBuf: new Float32Array(n),
         activeBuf: new Int32Array(n),
         nextActiveBuf: new Int32Array(n),
         inActive: new Uint8Array(n),
@@ -228,12 +303,12 @@ export function preparePageRankPartitions(graph, partitionOfId) {
         p.indexOfId.set(node.id, p.nodeIds.length);
         p.nodeIds.push(node.id);
     }
-    for (const edge of graph.edges) {
-        const partition = partitionById.get(edge.source);
-        if (partition === undefined || partitionById.get(edge.target) !== partition)
-            continue;
-        parts.get(partition).edges.push(edge);
-    }
+    iterateGraphWalkEdges(graph, (source, target, relation, typeOnly) => {
+        const partition = partitionById.get(source);
+        if (partition === undefined || partitionById.get(target) !== partition)
+            return;
+        parts.get(partition).edges.push({ source, target, relation, typeOnly });
+    });
     const out = new Map();
     for (const [partition, p] of parts) {
         const ids = new Set(p.nodeIds);
@@ -262,9 +337,8 @@ export function preparePageRankTopology(graph, nodeFilter) {
     }
     if (nodeIds.length === 0)
         return emptyTopology();
-    const ids = new Set(nodeIds);
-    const csr = buildCsrFromIndexedEdges(nodeIds, indexOfId, graph.edges, nodeById);
-    const topology = { ids };
+    const csr = buildCsrFromIndexedEdges(nodeIds, indexOfId, null, nodeById, graph);
+    const topology = { ids: indexOfId };
     Object.defineProperty(topology, "_csr", { value: csr, enumerable: false, configurable: true });
     if (!nodeFilter) {
         Object.defineProperty(graph, "_csrTopology", {
@@ -396,62 +470,22 @@ function normalizePprRankMapSparse(rank, nodeIds, activeBuf, activeCount, seeds,
     return out;
 }
 
-function stepPprIterationSparse(csr, rank, next, seedIdx, seedWeight, alpha, state, computeDelta) {
-    const { offsets, targets, weights, outWeightSum, activeBuf, nextActiveBuf, inActive, inNext } = csr;
-    const oneMinusAlpha = 1 - alpha;
-    let nextCount = 0;
-    for (let k = 0; k < seedIdx.length; k++) {
-        const v = seedIdx[k];
-        if (!inNext[v]) {
-            inNext[v] = 1;
-            nextActiveBuf[nextCount++] = v;
-        }
-        next[v] += alpha * seedWeight[k];
-    }
-    let dangling = 0;
-    const activeCount = state.activeCount;
+function computeSparsePprDelta(rank, next, activeBuf, activeCount, nextActiveBuf, nextCount, inActive) {
+    let l1Delta = 0;
     for (let i = 0; i < activeCount; i++) {
         const u = activeBuf[i];
-        const mass = rank[u];
-        if (mass === 0)
-            continue;
-        const start = offsets[u];
-        const end = offsets[u + 1];
-        const wSum = outWeightSum[u];
-        if (start === end || wSum <= 0) {
-            dangling += mass;
-            continue;
-        }
-        const factor = oneMinusAlpha * mass;
-        for (let e = start; e < end; e++) {
-            const v = targets[e];
-            if (!inNext[v]) {
-                inNext[v] = 1;
-                nextActiveBuf[nextCount++] = v;
-            }
-            next[v] += factor * weights[e];
-        }
+        l1Delta += Math.abs(next[u] - rank[u]);
     }
-    if (dangling > 0) {
-        const dm = oneMinusAlpha * dangling;
-        for (let k = 0; k < seedIdx.length; k++) {
-            const v = seedIdx[k];
-            next[v] += dm * seedWeight[k];
-        }
+    for (let j = 0; j < nextCount; j++) {
+        const v = nextActiveBuf[j];
+        if (!inActive[v]) l1Delta += Math.abs(next[v]);
     }
-    let l1Delta = computeDelta ? 0 : 1;
-    if (computeDelta) {
-        for (let i = 0; i < activeCount; i++) {
-            const u = activeBuf[i];
-            l1Delta += Math.abs(next[u] - rank[u]);
-        }
-        for (let j = 0; j < nextCount; j++) {
-            const v = nextActiveBuf[j];
-            if (!inActive[v])
-                l1Delta += Math.abs(next[v]);
-        }
-    }
-    for (let i = 0; i < activeCount; i++) {
+    return l1Delta;
+}
+
+function finalizeSparseActiveSet(csr, rank, next, state, nextCount) {
+    const { activeBuf, nextActiveBuf, inActive, inNext } = csr;
+    for (let i = 0; i < state.activeCount; i++) {
         const u = activeBuf[i];
         rank[u] = 0;
         inActive[u] = 0;
@@ -466,15 +500,12 @@ function stepPprIterationSparse(csr, rank, next, seedIdx, seedWeight, alpha, sta
         }
         picked.sort((a, b) => next[b] - next[a]);
         for (let j = 0; j < maxActive; j++) {
-            const v = picked[j];
-            activeBuf[j] = v;
-            inActive[v] = 1;
+            activeBuf[j] = picked[j];
+            inActive[picked[j]] = 1;
         }
-        for (let j = maxActive; j < picked.length; j++) {
-            next[picked[j]] = 0;
-        }
+        for (let j = maxActive; j < picked.length; j++) next[picked[j]] = 0;
         state.activeCount = maxActive;
-        return l1Delta;
+        return;
     }
     for (let j = 0; j < nextCount; j++) {
         const v = nextActiveBuf[j];
@@ -483,96 +514,99 @@ function stepPprIterationSparse(csr, rank, next, seedIdx, seedWeight, alpha, sta
         inNext[v] = 0;
     }
     state.activeCount = nextCount;
+}
+
+function stepPprIterationSparse(csr, rank, next, seedIdx, seedWeight, alpha, state, computeDelta) {
+    const { offsets, targets, weights, outWeightSum, activeBuf, nextActiveBuf, inActive, inNext } = csr;
+    const oneMinusAlpha = 1 - alpha;
+    let nextCount = 0;
+    for (let k = 0; k < seedIdx.length; k++) {
+        const v = seedIdx[k];
+        if (!inNext[v]) { inNext[v] = 1; nextActiveBuf[nextCount++] = v; }
+        next[v] += alpha * seedWeight[k];
+    }
+    let dangling = 0;
+    for (let i = 0; i < state.activeCount; i++) {
+        const u = activeBuf[i];
+        const mass = rank[u];
+        if (mass === 0) continue;
+        const start = offsets[u];
+        const end = offsets[u + 1];
+        if (start === end || outWeightSum[u] <= 0) { dangling += mass; continue; }
+        const factor = oneMinusAlpha * mass;
+        for (let e = start; e < end; e++) {
+            const v = targets[e];
+            if (!inNext[v]) { inNext[v] = 1; nextActiveBuf[nextCount++] = v; }
+            next[v] += factor * weights[e];
+        }
+    }
+    if (dangling > 0) {
+        const dm = oneMinusAlpha * dangling;
+        for (let k = 0; k < seedIdx.length; k++) next[seedIdx[k]] += dm * seedWeight[k];
+    }
+    const l1Delta = computeDelta ? computeSparsePprDelta(rank, next, activeBuf, state.activeCount, nextActiveBuf, nextCount, inActive) : 1;
+    finalizeSparseActiveSet(csr, rank, next, state, nextCount);
     return l1Delta;
+}
+
+function runDensePprLoop(csr, rank, next, seedIdx, seedWeight, alpha, iters) {
+    csr.dirtyDense = true;
+    rank.fill(0);
+    for (let k = 0; k < seedIdx.length; k++) rank[seedIdx[k]] = seedWeight[k];
+    for (let iter = 0; iter < iters; iter++) {
+        const l1Delta = stepPprIteration(csr, rank, next, seedIdx, seedWeight, alpha);
+        const tmp = rank; rank = next; next = tmp;
+        if (l1Delta < 1e-6) break;
+    }
+    return rank;
 }
 
 export function personalizedPageRankPrepared(topology, seeds, opts = {}) {
     const alpha = opts.alpha ?? 0.25;
     const rescueFloor = opts.rescueFloor ?? 0;
-    if (topology.ids.size === 0)
-        return new Map();
+    if (topology.ids.size === 0) return new Map();
     const csr = attachCsr(topology);
     const prepared = preparePprSeedVectors(seeds, csr.indexOfId);
-    if (!prepared)
-        return new Map();
+    if (!prepared) return new Map();
     const { seedIdx, seedWeight } = prepared;
     const n = csr.nodeIds.length;
     const iters = opts.iters ?? (n > 4096 ? 12 : 25);
     const maxActive = opts.maxActive ?? (n > 4096 ? 2048 : 0);
-    let rank = csr.rankBuf;
-    let next = csr.nextBuf;
-    if (csr.dirtyDense) {
-        rank.fill(0);
-        next.fill(0);
-        csr.dirtyDense = false;
-    }
-    const useSparseInit = (maxActive > 0 || seedIdx.length * 3 < n) && csr.activeBuf;
-    if (!useSparseInit) {
-        csr.dirtyDense = true;
-        rank.fill(0);
-        for (let k = 0; k < seedIdx.length; k++)
-            rank[seedIdx[k]] = seedWeight[k];
-        for (let iter = 0; iter < iters; iter++) {
-            const l1Delta = stepPprIteration(csr, rank, next, seedIdx, seedWeight, alpha);
-            const tmp = rank;
-            rank = next;
-            next = tmp;
-            if (l1Delta < 1e-6)
-                break;
-        }
-        return normalizePprRankMap(rank, csr.nodeIds, seeds, rescueFloor);
+    let { rankBuf: rank, nextBuf: next } = csr;
+    if (csr.dirtyDense) { rank.fill(0); next.fill(0); csr.dirtyDense = false; }
+    if (!((maxActive > 0 || seedIdx.length * 3 < n) && csr.activeBuf)) {
+        const finalRank = runDensePprLoop(csr, rank, next, seedIdx, seedWeight, alpha, iters);
+        return normalizePprRankMap(finalRank, csr.nodeIds, seeds, rescueFloor);
     }
     const { activeBuf, inActive } = csr;
     let activeCount = 0;
     for (let k = 0; k < seedIdx.length; k++) {
         const u = seedIdx[k];
-        if (!inActive[u]) {
-            inActive[u] = 1;
-            activeBuf[activeCount++] = u;
-        }
+        if (!inActive[u]) { inActive[u] = 1; activeBuf[activeCount++] = u; }
         rank[u] = seedWeight[k];
-    }
-    if (csr.edgeTotal === 0) {
-        const out = normalizePprRankMapSparse(rank, csr.nodeIds, activeBuf, activeCount, seeds, rescueFloor);
-        for (let i = 0; i < activeCount; i++) {
-            const u = activeBuf[i];
-            rank[u] = 0;
-            inActive[u] = 0;
-        }
-        return out;
     }
     const state = { activeCount, maxActive };
     let isDense = false;
-    for (let iter = 0; iter < iters; iter++) {
-        if (!isDense && (maxActive > 0 || state.activeCount * 3 < n)) {
-            const l1Delta = stepPprIterationSparse(csr, rank, next, seedIdx, seedWeight, alpha, state, iter >= 6);
-            const tmp = rank;
-            rank = next;
-            next = tmp;
-            if (l1Delta < 1e-6)
-                break;
-            continue;
+    if (csr.edgeTotal > 0) {
+        for (let iter = 0; iter < iters; iter++) {
+            if (!isDense && (maxActive > 0 || state.activeCount * 3 < n)) {
+                const l1Delta = stepPprIterationSparse(csr, rank, next, seedIdx, seedWeight, alpha, state, iter >= 6);
+                const tmp = rank; rank = next; next = tmp;
+                if (l1Delta < 1e-6) break;
+                continue;
+            }
+            if (!isDense) {
+                isDense = true;
+                csr.dirtyDense = true;
+                for (let i = 0; i < state.activeCount; i++) inActive[activeBuf[i]] = 0;
+            }
+            const l1Delta = stepPprIteration(csr, rank, next, seedIdx, seedWeight, alpha);
+            const tmp = rank; rank = next; next = tmp;
+            if (l1Delta < 1e-6) break;
         }
-        if (!isDense) {
-            isDense = true;
-            csr.dirtyDense = true;
-            for (let i = 0; i < state.activeCount; i++)
-                inActive[activeBuf[i]] = 0;
-        }
-        const l1Delta = stepPprIteration(csr, rank, next, seedIdx, seedWeight, alpha);
-        const tmp = rank;
-        rank = next;
-        next = tmp;
-        if (l1Delta < 1e-6)
-            break;
     }
-    if (isDense)
-        return normalizePprRankMap(rank, csr.nodeIds, seeds, rescueFloor);
+    if (isDense) return normalizePprRankMap(rank, csr.nodeIds, seeds, rescueFloor);
     const out = normalizePprRankMapSparse(rank, csr.nodeIds, activeBuf, state.activeCount, seeds, rescueFloor);
-    for (let i = 0; i < state.activeCount; i++) {
-        const u = activeBuf[i];
-        rank[u] = 0;
-        inActive[u] = 0;
-    }
+    for (let i = 0; i < state.activeCount; i++) { rank[activeBuf[i]] = 0; inActive[activeBuf[i]] = 0; }
     return out;
 }

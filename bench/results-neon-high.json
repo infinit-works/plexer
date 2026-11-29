@@ -1,0 +1,2786 @@
+{
+  "generatedAt": "2026-11-29T16:47:33.547Z",
+  "symmetryCheck": {
+    "passed": true,
+    "violations": []
+  },
+  "totals": {
+    "cold": {
+      "calls": 261,
+      "turns": 158,
+      "toolOutputTokens": 301902,
+      "uncachedInputTokens": 780716,
+      "cacheWriteTokens": 0,
+      "cacheReadTokens": 5922329,
+      "cachedInputTokens": 5922329,
+      "cumulativeInputTokens": 6703045,
+      "turn1ContextTokens": 59275,
+      "turn1UncachedTokens": 59275,
+      "postTurn1UncachedTokens": 721441,
+      "netContextGrowthTokens": 571778,
+      "cacheMissTurns": 0,
+      "finalContextTokens": 631053,
+      "totalModelOutputTokens": 148723,
+      "apiCostUsd": 5.663219,
+      "searchMs": 1395000,
+      "totalMs": 1737743,
+      "score": 96,
+      "maxScore": 96,
+      "planHandoffs": 0,
+      "planReviews": 0,
+      "modelBreakdown": {
+        "gemini-4-neon-high": {
+          "turns": 24,
+          "calls": 33,
+          "uncachedInputTokens": 109861,
+          "cacheWriteTokens": 0,
+          "cacheReadTokens": 1242512,
+          "cachedInputTokens": 1242512,
+          "cumulativeInputTokens": 1352373,
+          "totalModelOutputTokens": 21193
+        }
+      }
+    },
+    "plexer": {
+      "calls": 137,
+      "turns": 72,
+      "toolOutputTokens": 132164,
+      "uncachedInputTokens": 422998,
+      "cacheWriteTokens": 0,
+      "cacheReadTokens": 1381284,
+      "cachedInputTokens": 1381284,
+      "cumulativeInputTokens": 1804282,
+      "turn1ContextTokens": 77262,
+      "turn1UncachedTokens": 77262,
+      "postTurn1UncachedTokens": 345736,
+      "netContextGrowthTokens": 263455,
+      "cacheMissTurns": 0,
+      "finalContextTokens": 340717,
+      "totalModelOutputTokens": 98451,
+      "apiCostUsd": 2.879582,
+      "searchMs": 787000,
+      "totalMs": 1110867,
+      "score": 96,
+      "maxScore": 96
+    },
+    "tokenWins": 12,
+    "tokenTies": 0,
+    "tokenLosses": 0,
+    "callWins": 10,
+    "callTies": 0,
+    "callLosses": 2,
+    "speedWins": 11,
+    "speedTies": 0,
+    "speedLosses": 1
+  },
+  "tasks": [
+    {
+      "id": "T1",
+      "category": "diagnosis",
+      "repo": "kohls-admin",
+      "holdout": false,
+      "title": "Diagnose command target validation & group-role fail-closed behavior",
+      "cold": {
+        "conversationId": "7bbdc89f-441d-4c53-a4d1-61ff4080ce6d",
+        "calls": 10,
+        "turns": 5,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 11477,
+        "uncachedInputTokens": 31583,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 62764,
+        "cachedInputTokens": 62764,
+        "cumulativeInputTokens": 94347,
+        "turn1ContextTokens": 4925,
+        "turn1UncachedTokens": 4925,
+        "postTurn1UncachedTokens": 26658,
+        "netContextGrowthTokens": 20507,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 25432,
+        "totalModelOutputTokens": 5420,
+        "apiCostUsd": 0.175949,
+        "apiCost": {
+          "totalUsd": 0.175949,
+          "inputUsd": 0.078957,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.015691,
+          "outputUsd": 0.0813,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.078957,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.015691,
+              "outputUsd": 0.0813,
+              "totalUsd": 0.175949,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 28000,
+        "totalMs": 59244,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "auth_file_cited",
+            "description": "Cites src/Shared/Auth.luau with line numbers around targetUserArgument and getGroupEntryRank/isPublicRole",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "roles_loaded_attribute",
+            "description": "Identifies the _KRolesLoaded attribute check returning 'Can\\'t target loading user'",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "rank_comparison_fallback",
+            "description": "Explains that when arg.command.rank == 0 it compares against arg.command.fromRank (otherwise arg.command.rank)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "group_fail_closed_and_retry",
+            "description": "Explains that groupEntryRanks sets false while fetching, isPublicRole fails closed (returns true) when entry is nil/false, and retries after 60 seconds via task.delay(60, ...)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "1f3515ef-d1e6-44f0-bfbe-df3861ee4f4a",
+        "calls": 1,
+        "turns": 1,
+        "toolNames": [
+          "read_file"
+        ],
+        "toolOutputTokens": 906,
+        "uncachedInputTokens": 8777,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 6504,
+        "cachedInputTokens": 6504,
+        "cumulativeInputTokens": 15281,
+        "turn1ContextTokens": 6503,
+        "turn1UncachedTokens": 6503,
+        "postTurn1UncachedTokens": 2274,
+        "netContextGrowthTokens": 2275,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 8778,
+        "totalModelOutputTokens": 3050,
+        "apiCostUsd": 0.069319,
+        "apiCost": {
+          "totalUsd": 0.069319,
+          "inputUsd": 0.021943,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.001626,
+          "outputUsd": 0.04575,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.021943,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.001626,
+              "outputUsd": 0.04575,
+              "totalUsd": 0.069319,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 6000,
+        "totalMs": 29250,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "auth_file_cited",
+            "description": "Cites src/Shared/Auth.luau with line numbers around targetUserArgument and getGroupEntryRank/isPublicRole",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "roles_loaded_attribute",
+            "description": "Identifies the _KRolesLoaded attribute check returning 'Can\\'t target loading user'",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "rank_comparison_fallback",
+            "description": "Explains that when arg.command.rank == 0 it compares against arg.command.fromRank (otherwise arg.command.rank)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "group_fail_closed_and_retry",
+            "description": "Explains that groupEntryRanks sets false while fetching, isPublicRole fails closed (returns true) when entry is nil/false, and retries after 60 seconds via task.delay(60, ...)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T2",
+      "category": "diagnosis",
+      "repo": "flux",
+      "holdout": false,
+      "title": "Diagnose runaway reactive effect loop detection and disposal",
+      "cold": {
+        "conversationId": "fbfde5fb-7aec-4a21-a02b-3daef85ad31c",
+        "calls": 7,
+        "turns": 7,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file"
+        ],
+        "toolOutputTokens": 26711,
+        "uncachedInputTokens": 60262,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 194904,
+        "cachedInputTokens": 194904,
+        "cumulativeInputTokens": 255166,
+        "turn1ContextTokens": 4868,
+        "turn1UncachedTokens": 4868,
+        "postTurn1UncachedTokens": 55394,
+        "netContextGrowthTokens": 50440,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 55308,
+        "totalModelOutputTokens": 8447,
+        "apiCostUsd": 0.326086,
+        "apiCost": {
+          "totalUsd": 0.326086,
+          "inputUsd": 0.150655,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.048726,
+          "outputUsd": 0.126705,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.150655,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.048726,
+              "outputUsd": 0.126705,
+              "totalUsd": 0.326086,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 30000,
+        "totalMs": 86144,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "graph_file_cited",
+            "description": "Cites src/Graph.luau with line numbers",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "self_write_requeue",
+            "description": "Identifies selfWritten == e / requeue(e) tracking direct self-writes in reruns[e]",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "guard_passes_and_limit",
+            "description": "Identifies GUARD_PASSES = 32 and RERUN_LIMIT = 100 (or > 32 passes and > 100 reruns/cycles)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "runaway_dispose",
+            "description": "Explains that runaway() warns and calls disposeOne(e) to permanently dispose the effect",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "1ee03fb8-5d8c-44a1-b4cc-95072f4d1650",
+        "calls": 9,
+        "turns": 6,
+        "toolNames": [
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 7196,
+        "uncachedInputTokens": 28522,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 77097,
+        "cachedInputTokens": 77097,
+        "cumulativeInputTokens": 105619,
+        "turn1ContextTokens": 6344,
+        "turn1UncachedTokens": 6344,
+        "postTurn1UncachedTokens": 22178,
+        "netContextGrowthTokens": 14642,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 20986,
+        "totalModelOutputTokens": 6882,
+        "apiCostUsd": 0.193809,
+        "apiCost": {
+          "totalUsd": 0.193809,
+          "inputUsd": 0.071305,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.019274,
+          "outputUsd": 0.10323,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.071305,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.019274,
+              "outputUsd": 0.10323,
+              "totalUsd": 0.193809,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 66000,
+        "totalMs": 123644,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "graph_file_cited",
+            "description": "Cites src/Graph.luau with line numbers",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "self_write_requeue",
+            "description": "Identifies selfWritten == e / requeue(e) tracking direct self-writes in reruns[e]",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "guard_passes_and_limit",
+            "description": "Identifies GUARD_PASSES = 32 and RERUN_LIMIT = 100 (or > 32 passes and > 100 reruns/cycles)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "runaway_dispose",
+            "description": "Explains that runaway() warns and calls disposeOne(e) to permanently dispose the effect",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T3",
+      "category": "diagnosis",
+      "repo": "sert",
+      "holdout": false,
+      "title": "Diagnose stateful model test command-redraw shrinking stability",
+      "cold": {
+        "conversationId": "1172f06c-f325-4055-b8f4-56b9f30239aa",
+        "calls": 7,
+        "turns": 4,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 17409,
+        "uncachedInputTokens": 36221,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 51669,
+        "cachedInputTokens": 51669,
+        "cumulativeInputTokens": 87890,
+        "turn1ContextTokens": 4901,
+        "turn1UncachedTokens": 4901,
+        "postTurn1UncachedTokens": 31320,
+        "netContextGrowthTokens": 29266,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 34167,
+        "totalModelOutputTokens": 4888,
+        "apiCostUsd": 0.17679,
+        "apiCost": {
+          "totalUsd": 0.17679,
+          "inputUsd": 0.090552,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.012917,
+          "outputUsd": 0.07332,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.090552,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.012917,
+              "outputUsd": 0.07332,
+              "totalUsd": 0.17679,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 24000,
+        "totalMs": 59403,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "model_and_prop_cited",
+            "description": "Cites src/model.luau (and optionally src/prop.luau) with line spans",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "precondition_state_shift",
+            "description": "Explains that earlier refused draws depended on the prior model state, so deleting an earlier step changes state and could make an earlier tried command pass or consume different draws",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "prop_mark_and_hint",
+            "description": "Identifies prop.mark(g) (first / pick) and prop.hint(g, first, pick, { drawn[command] })",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "single_draw_replacement",
+            "description": "Explains that [first, pick] is replaced/hinted with the single draw offset { drawn[command] } when pick > first",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "1c1aa674-3299-4e9a-a73b-e7259c250146",
+        "calls": 3,
+        "turns": 2,
+        "toolNames": [
+          "read_file",
+          "run_command",
+          "read_file"
+        ],
+        "toolOutputTokens": 10116,
+        "uncachedInputTokens": 23355,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 20593,
+        "cachedInputTokens": 20593,
+        "cumulativeInputTokens": 43948,
+        "turn1ContextTokens": 6709,
+        "turn1UncachedTokens": 6709,
+        "postTurn1UncachedTokens": 16646,
+        "netContextGrowthTokens": 16648,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 23357,
+        "totalModelOutputTokens": 4676,
+        "apiCostUsd": 0.133676,
+        "apiCost": {
+          "totalUsd": 0.133676,
+          "inputUsd": 0.058388,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.005148,
+          "outputUsd": 0.07014,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.058388,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.005148,
+              "outputUsd": 0.07014,
+              "totalUsd": 0.133676,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 11000,
+        "totalMs": 48472,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "model_and_prop_cited",
+            "description": "Cites src/model.luau (and optionally src/prop.luau) with line spans",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "precondition_state_shift",
+            "description": "Explains that earlier refused draws depended on the prior model state, so deleting an earlier step changes state and could make an earlier tried command pass or consume different draws",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "prop_mark_and_hint",
+            "description": "Identifies prop.mark(g) (first / pick) and prop.hint(g, first, pick, { drawn[command] })",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "single_draw_replacement",
+            "description": "Explains that [first, pick] is replaced/hinted with the single draw offset { drawn[command] } when pick > first",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T4",
+      "category": "diagnosis",
+      "repo": "z",
+      "holdout": true,
+      "title": "Diagnose zero-byte element validation in count-prefixed arrays (Holdout)",
+      "cold": {
+        "conversationId": "bb3e41ba-7edd-4092-b598-f2666448c4d3",
+        "calls": 10,
+        "turns": 8,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file"
+        ],
+        "toolOutputTokens": 22516,
+        "uncachedInputTokens": 44992,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 179200,
+        "cachedInputTokens": 179200,
+        "cumulativeInputTokens": 224192,
+        "turn1ContextTokens": 4897,
+        "turn1UncachedTokens": 4897,
+        "postTurn1UncachedTokens": 40095,
+        "netContextGrowthTokens": 33941,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 38838,
+        "totalModelOutputTokens": 6594,
+        "apiCostUsd": 0.25619,
+        "apiCost": {
+          "totalUsd": 0.25619,
+          "inputUsd": 0.11248,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.0448,
+          "outputUsd": 0.09891,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.11248,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.0448,
+              "outputUsd": 0.09891,
+              "totalUsd": 0.25619,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 39000,
+        "totalMs": 88425,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "resolve_rs_cited",
+            "description": "Cites compiler/src/resolve.rs with line numbers around check_zero_size_arrays / zero_size_array / consumes_instance",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "zero_size_detection",
+            "description": "Identifies bounds.prefixed() and Layout::compact(schema).size(elem).max == 0",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "consumes_instance_exception",
+            "description": "Identifies consumes_instance(schema, elem) as the exception (taking an Instance from remote arguments)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "composite_type_rules",
+            "description": "Explains that Tuple/Struct require ANY element/field to consume an Instance, fixed array T[N] requires N > 0 and element consumes_instance, and Union requires non-empty variants where ALL variants consume an Instance",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "06393d15-3400-4264-a09b-6bc43005aeff",
+        "calls": 11,
+        "turns": 5,
+        "toolNames": [
+          "read_file",
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 15894,
+        "uncachedInputTokens": 32378,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 67775,
+        "cachedInputTokens": 67775,
+        "cumulativeInputTokens": 100153,
+        "turn1ContextTokens": 6501,
+        "turn1UncachedTokens": 6501,
+        "postTurn1UncachedTokens": 25877,
+        "netContextGrowthTokens": 23832,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 30333,
+        "totalModelOutputTokens": 5350,
+        "apiCostUsd": 0.178139,
+        "apiCost": {
+          "totalUsd": 0.178139,
+          "inputUsd": 0.080945,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.016944,
+          "outputUsd": 0.08025,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.080945,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.016944,
+              "outputUsd": 0.08025,
+              "totalUsd": 0.178139,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 32000,
+        "totalMs": 64175,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "resolve_rs_cited",
+            "description": "Cites compiler/src/resolve.rs with line numbers around check_zero_size_arrays / zero_size_array / consumes_instance",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "zero_size_detection",
+            "description": "Identifies bounds.prefixed() and Layout::compact(schema).size(elem).max == 0",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "consumes_instance_exception",
+            "description": "Identifies consumes_instance(schema, elem) as the exception (taking an Instance from remote arguments)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "composite_type_rules",
+            "description": "Explains that Tuple/Struct require ANY element/field to consume an Instance, fixed array T[N] requires N > 0 and element consumes_instance, and Union requires non-empty variants where ALL variants consume an Instance",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T5",
+      "category": "blast-radius",
+      "repo": "plexer",
+      "holdout": false,
+      "title": "Blast radius of changing working-tree freshness checking",
+      "cold": {
+        "conversationId": "8f85f078-2f09-456e-8b65-c29b8b330d81",
+        "calls": 21,
+        "turns": 12,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 38816,
+        "uncachedInputTokens": 65540,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 363788,
+        "cachedInputTokens": 363788,
+        "cumulativeInputTokens": 429328,
+        "turn1ContextTokens": 4886,
+        "turn1UncachedTokens": 4886,
+        "postTurn1UncachedTokens": 60654,
+        "netContextGrowthTokens": 53052,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 57938,
+        "totalModelOutputTokens": 11015,
+        "apiCostUsd": 0.420022,
+        "apiCost": {
+          "totalUsd": 0.420022,
+          "inputUsd": 0.16385,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.090947,
+          "outputUsd": 0.165225,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.16385,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.090947,
+              "outputUsd": 0.165225,
+              "totalUsd": 0.420022,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 57000,
+        "totalMs": 111873,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "fingerprint_def",
+            "description": "Cites probeDrift and/or isClean in src/graph/fingerprint.js",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "direct_callers",
+            "description": "Identifies ensureFreshGraph in src/graph/refresh.js as the direct caller of probeDrift and isClean",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "cli_commands_using_ensure",
+            "description": "Identifies refreshBefore in bin/plexer.js and the CLI commands calling it (ask, skeleton, callers, callees, impact, blast, grep, map)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "mcp_freshness",
+            "description": "Identifies callTool / ensureFreshGraph in src/mcp/tools.js",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "13f5195b-0e4a-48a2-a04e-01071ebc04d7",
+        "calls": 14,
+        "turns": 5,
+        "toolNames": [
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 23548,
+        "uncachedInputTokens": 42609,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 72612,
+        "cachedInputTokens": 72612,
+        "cumulativeInputTokens": 115221,
+        "turn1ContextTokens": 6610,
+        "turn1UncachedTokens": 6610,
+        "postTurn1UncachedTokens": 35999,
+        "netContextGrowthTokens": 31904,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 38514,
+        "totalModelOutputTokens": 6731,
+        "apiCostUsd": 0.225641,
+        "apiCost": {
+          "totalUsd": 0.225641,
+          "inputUsd": 0.106523,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.018153,
+          "outputUsd": 0.100965,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.106523,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.018153,
+              "outputUsd": 0.100965,
+              "totalUsd": 0.225641,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 31000,
+        "totalMs": 74117,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "fingerprint_def",
+            "description": "Cites probeDrift and/or isClean in src/graph/fingerprint.js",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "direct_callers",
+            "description": "Identifies ensureFreshGraph in src/graph/refresh.js as the direct caller of probeDrift and isClean",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "cli_commands_using_ensure",
+            "description": "Identifies refreshBefore in bin/plexer.js and the CLI commands calling it (ask, skeleton, callers, callees, impact, blast, grep, map)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "mcp_freshness",
+            "description": "Identifies callTool / ensureFreshGraph in src/mcp/tools.js",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T6",
+      "category": "blast-radius",
+      "repo": "kohls-admin",
+      "holdout": false,
+      "title": "Blast radius of refactoring user permission flag checks",
+      "cold": {
+        "conversationId": "4e9f22e4-fa55-4e76-be34-8d1a0d210772",
+        "calls": 33,
+        "turns": 11,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 15205,
+        "uncachedInputTokens": 42516,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 211855,
+        "cachedInputTokens": 211855,
+        "cumulativeInputTokens": 254371,
+        "turn1ContextTokens": 4911,
+        "turn1UncachedTokens": 4911,
+        "postTurn1UncachedTokens": 37605,
+        "netContextGrowthTokens": 30393,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 35304,
+        "totalModelOutputTokens": 8119,
+        "apiCostUsd": 0.281039,
+        "apiCost": {
+          "totalUsd": 0.281039,
+          "inputUsd": 0.10629,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.052964,
+          "outputUsd": 0.121785,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.10629,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.052964,
+              "outputUsd": 0.121785,
+              "totalUsd": 0.281039,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 67000,
+        "totalMs": 93744,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "has_permission_def",
+            "description": "Cites Auth.hasPermission in src/Shared/Auth.luau:L541-L567",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "shared_and_auth_callers",
+            "description": "Identifies callers in src/Shared/Auth.luau (banUsers/L82-84, unbanUsers/L148-150, targetUserArgument/L645-648) and src/Shared/Data/init.luau",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "default_commands_and_types_callers",
+            "description": "Identifies callers in DefaultCommands (Administration.luau, Moderation.luau, Utility.luau) and DefaultTypes/Ban.luau",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "client_and_server_callers",
+            "description": "Identifies callers in src/Client/ (Bans.luau, Members.luau, Settings.luau), src/Server/init.luau, and src/init.luau",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "6f12b4bd-b940-49af-99bf-1d8e160befc6",
+        "calls": 6,
+        "turns": 5,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 5807,
+        "uncachedInputTokens": 22958,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 42104,
+        "cachedInputTokens": 42104,
+        "cumulativeInputTokens": 65062,
+        "turn1ContextTokens": 6134,
+        "turn1UncachedTokens": 6134,
+        "postTurn1UncachedTokens": 16824,
+        "netContextGrowthTokens": 11127,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 17261,
+        "totalModelOutputTokens": 7082,
+        "apiCostUsd": 0.174151,
+        "apiCost": {
+          "totalUsd": 0.174151,
+          "inputUsd": 0.057395,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.010526,
+          "outputUsd": 0.10623,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.057395,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.010526,
+              "outputUsd": 0.10623,
+              "totalUsd": 0.174151,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 36000,
+        "totalMs": 73555,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "has_permission_def",
+            "description": "Cites Auth.hasPermission in src/Shared/Auth.luau:L541-L567",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "shared_and_auth_callers",
+            "description": "Identifies callers in src/Shared/Auth.luau (banUsers/L82-84, unbanUsers/L148-150, targetUserArgument/L645-648) and src/Shared/Data/init.luau",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "default_commands_and_types_callers",
+            "description": "Identifies callers in DefaultCommands (Administration.luau, Moderation.luau, Utility.luau) and DefaultTypes/Ban.luau",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "client_and_server_callers",
+            "description": "Identifies callers in src/Client/ (Bans.luau, Members.luau, Settings.luau), src/Server/init.luau, and src/init.luau",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T7",
+      "category": "blast-radius",
+      "repo": "flux",
+      "holdout": false,
+      "title": "Blast radius of refactoring manual/engine frame step wiring",
+      "cold": {
+        "conversationId": "20be73e6-5612-4594-9484-ea9f21a7715c",
+        "calls": 12,
+        "turns": 7,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 21072,
+        "uncachedInputTokens": 52374,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 193485,
+        "cachedInputTokens": 193485,
+        "cumulativeInputTokens": 245859,
+        "turn1ContextTokens": 4920,
+        "turn1UncachedTokens": 4920,
+        "postTurn1UncachedTokens": 47454,
+        "netContextGrowthTokens": 39253,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 44173,
+        "totalModelOutputTokens": 7130,
+        "apiCostUsd": 0.286256,
+        "apiCost": {
+          "totalUsd": 0.286256,
+          "inputUsd": 0.130935,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.048371,
+          "outputUsd": 0.10695,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.130935,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.048371,
+              "outputUsd": 0.10695,
+              "totalUsd": 0.286256,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 43000,
+        "totalMs": 69891,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "init_and_clock_cited",
+            "description": "Cites src/init.luau and src/Clock.luau (plus src/Compat.luau) with line spans",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "init_frame_wiring",
+            "description": "Explains RunService.PreRender (client) / Heartbeat (server) guarded by not Clock.isManual(), and Clock._internal.setFrame calling Motion.step(dt) + Graph.flush()",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "run_frame_order",
+            "description": "Lists the 5-step order in runFrame(dt) with Clock.drain() called after each phase (timers -> drain -> render -> drain -> frameHook -> drain -> heartbeat -> drain)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "clock_internal_callers",
+            "description": "Identifies Clock._internal.{setFrame, setReport, spawn} and notes src/Compat.luau calling setReport and spawn",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "b7a90509-9c2d-41d6-b224-6d036022cafe",
+        "calls": 4,
+        "turns": 3,
+        "toolNames": [
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file"
+        ],
+        "toolOutputTokens": 4446,
+        "uncachedInputTokens": 18497,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 27638,
+        "cachedInputTokens": 27638,
+        "cumulativeInputTokens": 46135,
+        "turn1ContextTokens": 6202,
+        "turn1UncachedTokens": 6202,
+        "postTurn1UncachedTokens": 12295,
+        "netContextGrowthTokens": 8198,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 14400,
+        "totalModelOutputTokens": 4300,
+        "apiCostUsd": 0.117652,
+        "apiCost": {
+          "totalUsd": 0.117652,
+          "inputUsd": 0.046242,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.006909,
+          "outputUsd": 0.0645,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.046242,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.006909,
+              "outputUsd": 0.0645,
+              "totalUsd": 0.117652,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 14000,
+        "totalMs": 40744,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "init_and_clock_cited",
+            "description": "Cites src/init.luau and src/Clock.luau (plus src/Compat.luau) with line spans",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "init_frame_wiring",
+            "description": "Explains RunService.PreRender (client) / Heartbeat (server) guarded by not Clock.isManual(), and Clock._internal.setFrame calling Motion.step(dt) + Graph.flush()",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "run_frame_order",
+            "description": "Lists the 5-step order in runFrame(dt) with Clock.drain() called after each phase (timers -> drain -> render -> drain -> frameHook -> drain -> heartbeat -> drain)",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "clock_internal_callers",
+            "description": "Identifies Clock._internal.{setFrame, setReport, spawn} and notes src/Compat.luau calling setReport and spawn",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T8",
+      "category": "blast-radius",
+      "repo": "building-tools",
+      "holdout": true,
+      "title": "Blast radius of refactoring chunked transport invocation (Holdout)",
+      "cold": {
+        "conversationId": "cd9b9a50-4add-4c98-93ab-44ffdad0e448",
+        "calls": 14,
+        "turns": 10,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 13538,
+        "uncachedInputTokens": 42725,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 149001,
+        "cachedInputTokens": 149001,
+        "cumulativeInputTokens": 191726,
+        "turn1ContextTokens": 4884,
+        "turn1UncachedTokens": 4884,
+        "postTurn1UncachedTokens": 37841,
+        "netContextGrowthTokens": 25543,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 30427,
+        "totalModelOutputTokens": 9942,
+        "apiCostUsd": 0.293193,
+        "apiCost": {
+          "totalUsd": 0.293193,
+          "inputUsd": 0.106813,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.03725,
+          "outputUsd": 0.14913,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.106813,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.03725,
+              "outputUsd": 0.14913,
+              "totalUsd": 0.293193,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 71000,
+        "totalMs": 103074,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "history_invoke_chunked_def",
+            "description": "Cites History.invokeChunked in src/Client/State/History.luau:L74-L93",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "partial_failure_behavior",
+            "description": "Explains that invokeChunked continues through all chunks, collects successful steps into steps, and sets complete = false if any chunk reply fails",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "actions_callers",
+            "description": "Identifies setProperties in src/Client/Systems/Actions.luau and its callers rename and setLocked",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "properties_and_tools_callers",
+            "description": "Identifies Properties.invokeChunked / Properties.apply in src/Client/Tools/Shared/Properties.luau and Weld tool callers (breakWelds / weldToLast in src/Client/Tools/Weld/init.luau)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "74016f20-d5dd-4bad-89b4-d267061d6c65",
+        "calls": 10,
+        "turns": 5,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 8539,
+        "uncachedInputTokens": 28920,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 54743,
+        "cachedInputTokens": 54743,
+        "cumulativeInputTokens": 83663,
+        "turn1ContextTokens": 6603,
+        "turn1UncachedTokens": 6603,
+        "postTurn1UncachedTokens": 22317,
+        "netContextGrowthTokens": 16316,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 22919,
+        "totalModelOutputTokens": 7343,
+        "apiCostUsd": 0.196131,
+        "apiCost": {
+          "totalUsd": 0.196131,
+          "inputUsd": 0.0723,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.013686,
+          "outputUsd": 0.110145,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.0723,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.013686,
+              "outputUsd": 0.110145,
+              "totalUsd": 0.196131,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 40000,
+        "totalMs": 71084,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "history_invoke_chunked_def",
+            "description": "Cites History.invokeChunked in src/Client/State/History.luau:L74-L93",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "partial_failure_behavior",
+            "description": "Explains that invokeChunked continues through all chunks, collects successful steps into steps, and sets complete = false if any chunk reply fails",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "actions_callers",
+            "description": "Identifies setProperties in src/Client/Systems/Actions.luau and its callers rename and setLocked",
+            "weight": 2,
+            "passed": true
+          },
+          {
+            "id": "properties_and_tools_callers",
+            "description": "Identifies Properties.invokeChunked / Properties.apply in src/Client/Tools/Shared/Properties.luau and Weld tool callers (breakWelds / weldToLast in src/Client/Tools/Weld/init.luau)",
+            "weight": 2,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T9",
+      "category": "code-edit",
+      "repo": "plexer",
+      "holdout": false,
+      "title": "Implement multi-file `--all-matches` mode for `plexer skeleton`",
+      "cold": {
+        "conversationId": "3ced7361-d80a-4fc6-9064-c4e0b18e6aed",
+        "calls": 38,
+        "turns": 22,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "read_file",
+          "edit_file",
+          "run_command",
+          "edit_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "edit_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 32923,
+        "uncachedInputTokens": 96561,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 1012012,
+        "cachedInputTokens": 1012012,
+        "cumulativeInputTokens": 1108573,
+        "turn1ContextTokens": 5089,
+        "turn1UncachedTokens": 5089,
+        "postTurn1UncachedTokens": 91472,
+        "netContextGrowthTokens": 68713,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 73802,
+        "totalModelOutputTokens": 24215,
+        "apiCostUsd": 0.85763,
+        "apiCost": {
+          "totalUsd": 0.85763,
+          "inputUsd": 0.241402,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.253003,
+          "outputUsd": 0.363225,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.241402,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.253003,
+              "outputUsd": 0.363225,
+              "totalUsd": 0.85763,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 260000,
+        "totalMs": 271498,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "unit_and_behavioral_tests",
+            "description": "All existing npm tests pass AND skeleton/formatSkeleton/CLI pass automated verification for --all-matches",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "1556b8eb-5a6a-4464-b6bb-5c6dd5b3dbbc",
+        "calls": 23,
+        "turns": 10,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "read_file",
+          "edit_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 12425,
+        "uncachedInputTokens": 63157,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 237875,
+        "cachedInputTokens": 237875,
+        "cumulativeInputTokens": 301032,
+        "turn1ContextTokens": 6567,
+        "turn1UncachedTokens": 6567,
+        "postTurn1UncachedTokens": 56590,
+        "netContextGrowthTokens": 33967,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 40534,
+        "totalModelOutputTokens": 16687,
+        "apiCostUsd": 0.467666,
+        "apiCost": {
+          "totalUsd": 0.467666,
+          "inputUsd": 0.157892,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.059469,
+          "outputUsd": 0.250305,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.157892,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.059469,
+              "outputUsd": 0.250305,
+              "totalUsd": 0.467666,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 160000,
+        "totalMs": 171731,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "unit_and_behavioral_tests",
+            "description": "All existing npm tests pass AND skeleton/formatSkeleton/CLI pass automated verification for --all-matches",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T10",
+      "category": "code-edit",
+      "repo": "flux",
+      "holdout": false,
+      "title": "Implement `Store.clear(proxy)` and re-export on `Flux.Store.clear`",
+      "cold": {
+        "conversationId": "f0d8a606-11ca-4cb3-b0d5-9359d070dd93",
+        "calls": 33,
+        "turns": 23,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 36236,
+        "uncachedInputTokens": 109861,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 1242512,
+        "cachedInputTokens": 1242512,
+        "cumulativeInputTokens": 1352373,
+        "turn1ContextTokens": 4987,
+        "turn1UncachedTokens": 4987,
+        "postTurn1UncachedTokens": 104874,
+        "netContextGrowthTokens": 79138,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 84125,
+        "totalModelOutputTokens": 21193,
+        "apiCostUsd": 0.903176,
+        "apiCost": {
+          "totalUsd": 0.903176,
+          "inputUsd": 0.274653,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.310628,
+          "outputUsd": 0.317895,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon-high": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.274653,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.310628,
+              "outputUsd": 0.317895,
+              "totalUsd": 0.903176,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 244000,
+        "totalMs": 248900,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "luau_store_clear_verified",
+            "description": "Existing store unit tests pass AND Flux.Store.clear passes behavioral verification in Luau",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "345b5d5b-fa35-48c1-b503-35d8d46dc2ec",
+        "calls": 15,
+        "turns": 9,
+        "toolNames": [
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command"
+        ],
+        "toolOutputTokens": 19410,
+        "uncachedInputTokens": 61367,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 276433,
+        "cachedInputTokens": 276433,
+        "cumulativeInputTokens": 337800,
+        "turn1ContextTokens": 5953,
+        "turn1UncachedTokens": 5953,
+        "postTurn1UncachedTokens": 55414,
+        "netContextGrowthTokens": 47223,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 53176,
+        "totalModelOutputTokens": 15236,
+        "apiCostUsd": 0.451066,
+        "apiCost": {
+          "totalUsd": 0.451066,
+          "inputUsd": 0.153418,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.069108,
+          "outputUsd": 0.22854,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.153418,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.069108,
+              "outputUsd": 0.22854,
+              "totalUsd": 0.451066,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 146000,
+        "totalMs": 155734,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "luau_store_clear_verified",
+            "description": "Existing store unit tests pass AND Flux.Store.clear passes behavioral verification in Luau",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T11",
+      "category": "code-edit",
+      "repo": "sert",
+      "holdout": false,
+      "title": "Add `delay` and `cancel` to simulator `HostHooks`, `server.host`, and `client.host`",
+      "cold": {
+        "conversationId": "44c4fcae-78bf-4a04-b818-6a7d4e2134de",
+        "calls": 39,
+        "turns": 27,
+        "toolNames": [
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "edit_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 39970,
+        "uncachedInputTokens": 121484,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 1586227,
+        "cachedInputTokens": 1586227,
+        "cumulativeInputTokens": 1707711,
+        "turn1ContextTokens": 5014,
+        "turn1UncachedTokens": 5014,
+        "postTurn1UncachedTokens": 116470,
+        "netContextGrowthTokens": 93939,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 98953,
+        "totalModelOutputTokens": 32530,
+        "apiCostUsd": 1.188217,
+        "apiCost": {
+          "totalUsd": 1.188217,
+          "inputUsd": 0.30371,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.396557,
+          "outputUsd": 0.48795,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.30371,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.396557,
+              "outputUsd": 0.48795,
+              "totalUsd": 1.188217,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 356000,
+        "totalMs": 363239,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "luau_sert_host_hooks_verified",
+            "description": "Simulation suite passes AND delay/cancel work on s:host(owner), server.host, and client.host",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "88215646-b5ea-4743-8745-d8796f3c644b",
+        "calls": 26,
+        "turns": 14,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 16936,
+        "uncachedInputTokens": 62735,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 408826,
+        "cachedInputTokens": 408826,
+        "cumulativeInputTokens": 471561,
+        "turn1ContextTokens": 6414,
+        "turn1UncachedTokens": 6414,
+        "postTurn1UncachedTokens": 56321,
+        "netContextGrowthTokens": 42515,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 48929,
+        "totalModelOutputTokens": 17080,
+        "apiCostUsd": 0.515244,
+        "apiCost": {
+          "totalUsd": 0.515244,
+          "inputUsd": 0.156837,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.102207,
+          "outputUsd": 0.2562,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.156837,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.102207,
+              "outputUsd": 0.2562,
+              "totalUsd": 0.515244,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 183000,
+        "totalMs": 189686,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "luau_sert_host_hooks_verified",
+            "description": "Simulation suite passes AND delay/cancel work on s:host(owner), server.host, and client.host",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "T12",
+      "category": "code-edit",
+      "repo": "building-tools",
+      "holdout": true,
+      "title": "Implement `History.clear` and `Actions.clearHistory` (Holdout)",
+      "cold": {
+        "conversationId": "248b6dde-5050-4949-a164-9af211ac6ade",
+        "calls": 37,
+        "turns": 22,
+        "toolNames": [
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "run_command",
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "read_file",
+          "read_file",
+          "read_file"
+        ],
+        "toolOutputTokens": 26029,
+        "uncachedInputTokens": 76597,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 674912,
+        "cachedInputTokens": 674912,
+        "cumulativeInputTokens": 751509,
+        "turn1ContextTokens": 4993,
+        "turn1UncachedTokens": 4993,
+        "postTurn1UncachedTokens": 71604,
+        "netContextGrowthTokens": 47593,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 52586,
+        "totalModelOutputTokens": 9230,
+        "apiCostUsd": 0.498671,
+        "apiCost": {
+          "totalUsd": 0.498671,
+          "inputUsd": 0.191493,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.168728,
+          "outputUsd": 0.13845,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.191493,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.168728,
+              "outputUsd": 0.13845,
+              "totalUsd": 0.498671,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 176000,
+        "totalMs": 182308,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "luau_btools_history_clear_verified",
+            "description": "Existing History unit tests pass AND History.clear + Actions.clearHistory pass behavioral verification in Luau",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      },
+      "plexer": {
+        "conversationId": "7d546d27-5aad-429c-b643-00d997cef182",
+        "calls": 15,
+        "turns": 7,
+        "toolNames": [
+          "read_file",
+          "read_file",
+          "run_command",
+          "run_command",
+          "run_command",
+          "read_file",
+          "run_command",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "edit_file",
+          "run_command",
+          "run_command"
+        ],
+        "toolOutputTokens": 6941,
+        "uncachedInputTokens": 29723,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 89084,
+        "cachedInputTokens": 89084,
+        "cumulativeInputTokens": 118807,
+        "turn1ContextTokens": 6722,
+        "turn1UncachedTokens": 6722,
+        "postTurn1UncachedTokens": 23001,
+        "netContextGrowthTokens": 14808,
+        "cacheMissTurns": 0,
+        "finalContextTokens": 21530,
+        "totalModelOutputTokens": 4034,
+        "apiCostUsd": 0.157088,
+        "apiCost": {
+          "totalUsd": 0.157088,
+          "inputUsd": 0.074307,
+          "cacheWriteUsd": 0,
+          "cacheReadUsd": 0.022271,
+          "outputUsd": 0.06051,
+          "pricingVersion": "2026-11",
+          "legacyCacheSplit": false,
+          "byModel": {
+            "gemini-4-neon": {
+              "modelKey": "gemini-4-neon",
+              "inputUsd": 0.074307,
+              "cacheWriteUsd": 0,
+              "cacheReadUsd": 0.022271,
+              "outputUsd": 0.06051,
+              "totalUsd": 0.157088,
+              "legacyCacheSplit": false
+            }
+          }
+        },
+        "searchMs": 62000,
+        "totalMs": 68675,
+        "score": 8,
+        "maxScore": 8,
+        "checks": [
+          {
+            "id": "luau_btools_history_clear_verified",
+            "description": "Existing History unit tests pass AND History.clear + Actions.clearHistory pass behavioral verification in Luau",
+            "weight": 8,
+            "passed": true
+          }
+        ]
+      }
+    }
+  ],
+  "trials": 1,
+  "unreplicated": true,
+  "stats": {
+    "overall": {
+      "tasks": 12,
+      "resolved": {
+        "cold": 0,
+        "plexer": 0,
+        "verifiedPairs": 0,
+        "coldRate": null,
+        "plexerRate": null
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 12,
+          "coldTotal": 1737743,
+          "plexerTotal": 1110867,
+          "coldMedian": 98409,
+          "plexerMedian": 72319.5,
+          "pctDelta": -36.07,
+          "pctDeltaCI95": [
+            -45.01,
+            -22.01
+          ],
+          "wilcoxonP": 0.009277,
+          "signTestP": 0.006348,
+          "wtl": "11W/0T/1L"
+        },
+        "searchMs": {
+          "n": 12,
+          "coldTotal": 1395000,
+          "plexerTotal": 787000,
+          "coldMedian": 62000,
+          "plexerMedian": 38000,
+          "pctDelta": -43.58,
+          "pctDeltaCI95": [
+            -52.61,
+            -30.96
+          ],
+          "wilcoxonP": 0.011719,
+          "signTestP": 0.006348,
+          "wtl": "11W/0T/1L"
+        },
+        "apiCostUsd": {
+          "n": 12,
+          "coldTotal": 5.663219,
+          "plexerTotal": 2.879582,
+          "coldMedian": 0.30963949999999996,
+          "plexerMedian": 0.185974,
+          "pctDelta": -49.15,
+          "pctDeltaCI95": [
+            -54.67,
+            -42.63
+          ],
+          "wilcoxonP": 0.000488,
+          "signTestP": 0.000488,
+          "wtl": "12W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 12,
+          "coldTotal": 6703045,
+          "plexerTotal": 1804282,
+          "coldMedian": 254768.5,
+          "plexerMedian": 102886,
+          "pctDelta": -73.08,
+          "pctDeltaCI95": [
+            -76.67,
+            -69.08
+          ],
+          "wilcoxonP": 0.000488,
+          "signTestP": 0.000488,
+          "wtl": "12W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 12,
+          "coldTotal": 721441,
+          "plexerTotal": 345736,
+          "coldMedian": 51424,
+          "plexerMedian": 22659,
+          "pctDelta": -52.08,
+          "pctDeltaCI95": [
+            -59.92,
+            -45.69
+          ],
+          "wilcoxonP": 0.000488,
+          "signTestP": 0.000488,
+          "wtl": "12W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 12,
+          "coldTotal": 571778,
+          "plexerTotal": 263455,
+          "coldMedian": 43423,
+          "plexerMedian": 16482,
+          "pctDelta": -53.92,
+          "pctDeltaCI95": [
+            -62.52,
+            -46.55
+          ],
+          "wilcoxonP": 0.000488,
+          "signTestP": 0.000488,
+          "wtl": "12W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 12,
+          "coldTotal": 301902,
+          "plexerTotal": 132164,
+          "coldMedian": 24272.5,
+          "plexerMedian": 9327.5,
+          "pctDelta": -56.22,
+          "pctDeltaCI95": [
+            -65.56,
+            -47.78
+          ],
+          "wilcoxonP": 0.000488,
+          "signTestP": 0.000488,
+          "wtl": "12W/0T/0L"
+        },
+        "calls": {
+          "n": 12,
+          "coldTotal": 261,
+          "plexerTotal": 137,
+          "coldMedian": 17.5,
+          "plexerMedian": 10.5,
+          "pctDelta": -47.51,
+          "pctDeltaCI95": [
+            -60.74,
+            -34.08
+          ],
+          "wilcoxonP": 0.001953,
+          "signTestP": 0.038574,
+          "wtl": "10W/0T/2L"
+        }
+      }
+    },
+    "train": {
+      "tasks": 9,
+      "resolved": {
+        "cold": 0,
+        "plexer": 0,
+        "verifiedPairs": 0,
+        "coldRate": null,
+        "plexerRate": null
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 9,
+          "coldTotal": 1363936,
+          "plexerTotal": 906933,
+          "coldMedian": 93744,
+          "plexerMedian": 74117,
+          "pctDelta": -33.51,
+          "pctDeltaCI95": [
+            -42.64,
+            -15.58
+          ],
+          "wilcoxonP": 0.039063,
+          "signTestP": 0.039063,
+          "wtl": "8W/0T/1L"
+        },
+        "searchMs": {
+          "n": 9,
+          "coldTotal": 1109000,
+          "plexerTotal": 653000,
+          "coldMedian": 57000,
+          "plexerMedian": 36000,
+          "pctDelta": -41.12,
+          "pctDeltaCI95": [
+            -49.96,
+            -24.6
+          ],
+          "wilcoxonP": 0.054688,
+          "signTestP": 0.039063,
+          "wtl": "8W/0T/1L"
+        },
+        "apiCostUsd": {
+          "n": 9,
+          "coldTotal": 4.615165,
+          "plexerTotal": 2.348224,
+          "coldMedian": 0.326086,
+          "plexerMedian": 0.193809,
+          "pctDelta": -49.12,
+          "pctDeltaCI95": [
+            -53.63,
+            -43.35
+          ],
+          "wilcoxonP": 0.003906,
+          "signTestP": 0.003906,
+          "wtl": "9W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 9,
+          "coldTotal": 5535618,
+          "plexerTotal": 1501659,
+          "coldMedian": 255166,
+          "plexerMedian": 105619,
+          "pctDelta": -72.87,
+          "pctDeltaCI95": [
+            -74.95,
+            -69.88
+          ],
+          "wilcoxonP": 0.003906,
+          "signTestP": 0.003906,
+          "wtl": "9W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 9,
+          "coldTotal": 571901,
+          "plexerTotal": 274541,
+          "coldMedian": 55394,
+          "plexerMedian": 22178,
+          "pctDelta": -52,
+          "pctDeltaCI95": [
+            -60.6,
+            -45.6
+          ],
+          "wilcoxonP": 0.003906,
+          "signTestP": 0.003906,
+          "wtl": "9W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 9,
+          "coldTotal": 464701,
+          "plexerTotal": 208499,
+          "coldMedian": 50440,
+          "plexerMedian": 16648,
+          "pctDelta": -55.13,
+          "pctDeltaCI95": [
+            -64.69,
+            -47.22
+          ],
+          "wilcoxonP": 0.003906,
+          "signTestP": 0.003906,
+          "wtl": "9W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 9,
+          "coldTotal": 239819,
+          "plexerTotal": 100790,
+          "coldMedian": 26711,
+          "plexerMedian": 10116,
+          "pctDelta": -57.97,
+          "pctDeltaCI95": [
+            -68.15,
+            -49.34
+          ],
+          "wilcoxonP": 0.003906,
+          "signTestP": 0.003906,
+          "wtl": "9W/0T/0L"
+        },
+        "calls": {
+          "n": 9,
+          "coldTotal": 200,
+          "plexerTotal": 101,
+          "coldMedian": 21,
+          "plexerMedian": 9,
+          "pctDelta": -49.5,
+          "pctDeltaCI95": [
+            -65,
+            -35.05
+          ],
+          "wilcoxonP": 0.007813,
+          "signTestP": 0.039063,
+          "wtl": "8W/0T/1L"
+        }
+      }
+    },
+    "holdout": {
+      "tasks": 3,
+      "resolved": {
+        "cold": 0,
+        "plexer": 0,
+        "verifiedPairs": 0,
+        "coldRate": null,
+        "plexerRate": null
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 3,
+          "coldTotal": 373807,
+          "plexerTotal": 203934,
+          "coldMedian": 103074,
+          "plexerMedian": 68675,
+          "pctDelta": -45.44,
+          "pctDeltaCI95": [
+            -62.33,
+            -27.42
+          ],
+          "wilcoxonP": 0.25,
+          "signTestP": 0.25,
+          "wtl": "3W/0T/0L"
+        },
+        "searchMs": {
+          "n": 3,
+          "coldTotal": 286000,
+          "plexerTotal": 134000,
+          "coldMedian": 71000,
+          "plexerMedian": 40000,
+          "pctDelta": -53.15,
+          "pctDeltaCI95": [
+            -64.77,
+            -17.95
+          ],
+          "wilcoxonP": 0.25,
+          "signTestP": 0.25,
+          "wtl": "3W/0T/0L"
+        },
+        "apiCostUsd": {
+          "n": 3,
+          "coldTotal": 1.048054,
+          "plexerTotal": 0.531358,
+          "coldMedian": 0.293193,
+          "plexerMedian": 0.178139,
+          "pctDelta": -49.3,
+          "pctDeltaCI95": [
+            -68.5,
+            -30.47
+          ],
+          "wilcoxonP": 0.25,
+          "signTestP": 0.25,
+          "wtl": "3W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 3,
+          "coldTotal": 1167427,
+          "plexerTotal": 302623,
+          "coldMedian": 224192,
+          "plexerMedian": 100153,
+          "pctDelta": -74.08,
+          "pctDeltaCI95": [
+            -84.19,
+            -55.33
+          ],
+          "wilcoxonP": 0.25,
+          "signTestP": 0.25,
+          "wtl": "3W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 3,
+          "coldTotal": 149540,
+          "plexerTotal": 71195,
+          "coldMedian": 40095,
+          "plexerMedian": 23001,
+          "pctDelta": -52.39,
+          "pctDeltaCI95": [
+            -67.88,
+            -35.46
+          ],
+          "wilcoxonP": 0.25,
+          "signTestP": 0.25,
+          "wtl": "3W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 3,
+          "coldTotal": 107077,
+          "plexerTotal": 54956,
+          "coldMedian": 33941,
+          "plexerMedian": 16316,
+          "pctDelta": -48.68,
+          "pctDeltaCI95": [
+            -68.89,
+            -29.78
+          ],
+          "wilcoxonP": 0.25,
+          "signTestP": 0.25,
+          "wtl": "3W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 3,
+          "coldTotal": 62083,
+          "plexerTotal": 31374,
+          "coldMedian": 22516,
+          "plexerMedian": 8539,
+          "pctDelta": -49.46,
+          "pctDeltaCI95": [
+            -73.33,
+            -29.41
+          ],
+          "wilcoxonP": 0.25,
+          "signTestP": 0.25,
+          "wtl": "3W/0T/0L"
+        },
+        "calls": {
+          "n": 3,
+          "coldTotal": 61,
+          "plexerTotal": 36,
+          "coldMedian": 14,
+          "plexerMedian": 11,
+          "pctDelta": -40.98,
+          "pctDeltaCI95": [
+            -59.46,
+            10
+          ],
+          "wilcoxonP": 0.5,
+          "signTestP": 1,
+          "wtl": "2W/0T/1L"
+        }
+      }
+    },
+    "negativeControl": {
+      "tasks": 0,
+      "resolved": {
+        "cold": 0,
+        "plexer": 0,
+        "verifiedPairs": 0,
+        "coldRate": null,
+        "plexerRate": null
+      },
+      "metrics": {
+        "totalMs": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "searchMs": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "apiCostUsd": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "cumulativeInputTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "postTurn1UncachedTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "netContextGrowthTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "toolOutputTokens": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        },
+        "calls": {
+          "n": 0,
+          "coldTotal": 0,
+          "plexerTotal": 0,
+          "coldMedian": 0,
+          "plexerMedian": 0,
+          "pctDelta": 0,
+          "pctDeltaCI95": [
+            0,
+            0
+          ],
+          "wilcoxonP": 1,
+          "signTestP": 1,
+          "wtl": "0W/0T/0L"
+        }
+      }
+    },
+    "byTier": {
+      "unspecified": {
+        "tasks": 12,
+        "resolved": {
+          "cold": 0,
+          "plexer": 0,
+          "verifiedPairs": 0,
+          "coldRate": null,
+          "plexerRate": null
+        },
+        "metrics": {
+          "totalMs": {
+            "n": 12,
+            "coldTotal": 1737743,
+            "plexerTotal": 1110867,
+            "coldMedian": 98409,
+            "plexerMedian": 72319.5,
+            "pctDelta": -36.07,
+            "pctDeltaCI95": [
+              -45.01,
+              -22.01
+            ],
+            "wilcoxonP": 0.009277,
+            "signTestP": 0.006348,
+            "wtl": "11W/0T/1L"
+          },
+          "searchMs": {
+            "n": 12,
+            "coldTotal": 1395000,
+            "plexerTotal": 787000,
+            "coldMedian": 62000,
+            "plexerMedian": 38000,
+            "pctDelta": -43.58,
+            "pctDeltaCI95": [
+              -52.61,
+              -30.96
+            ],
+            "wilcoxonP": 0.011719,
+            "signTestP": 0.006348,
+            "wtl": "11W/0T/1L"
+          },
+          "apiCostUsd": {
+            "n": 12,
+            "coldTotal": 5.663219,
+            "plexerTotal": 2.879582,
+            "coldMedian": 0.30963949999999996,
+            "plexerMedian": 0.185974,
+            "pctDelta": -49.15,
+            "pctDeltaCI95": [
+              -54.67,
+              -42.63
+            ],
+            "wilcoxonP": 0.000488,
+            "signTestP": 0.000488,
+            "wtl": "12W/0T/0L"
+          },
+          "cumulativeInputTokens": {
+            "n": 12,
+            "coldTotal": 6703045,
+            "plexerTotal": 1804282,
+            "coldMedian": 254768.5,
+            "plexerMedian": 102886,
+            "pctDelta": -73.08,
+            "pctDeltaCI95": [
+              -76.67,
+              -69.08
+            ],
+            "wilcoxonP": 0.000488,
+            "signTestP": 0.000488,
+            "wtl": "12W/0T/0L"
+          },
+          "postTurn1UncachedTokens": {
+            "n": 12,
+            "coldTotal": 721441,
+            "plexerTotal": 345736,
+            "coldMedian": 51424,
+            "plexerMedian": 22659,
+            "pctDelta": -52.08,
+            "pctDeltaCI95": [
+              -59.92,
+              -45.69
+            ],
+            "wilcoxonP": 0.000488,
+            "signTestP": 0.000488,
+            "wtl": "12W/0T/0L"
+          },
+          "netContextGrowthTokens": {
+            "n": 12,
+            "coldTotal": 571778,
+            "plexerTotal": 263455,
+            "coldMedian": 43423,
+            "plexerMedian": 16482,
+            "pctDelta": -53.92,
+            "pctDeltaCI95": [
+              -62.52,
+              -46.55
+            ],
+            "wilcoxonP": 0.000488,
+            "signTestP": 0.000488,
+            "wtl": "12W/0T/0L"
+          },
+          "toolOutputTokens": {
+            "n": 12,
+            "coldTotal": 301902,
+            "plexerTotal": 132164,
+            "coldMedian": 24272.5,
+            "plexerMedian": 9327.5,
+            "pctDelta": -56.22,
+            "pctDeltaCI95": [
+              -65.56,
+              -47.78
+            ],
+            "wilcoxonP": 0.000488,
+            "signTestP": 0.000488,
+            "wtl": "12W/0T/0L"
+          },
+          "calls": {
+            "n": 12,
+            "coldTotal": 261,
+            "plexerTotal": 137,
+            "coldMedian": 17.5,
+            "plexerMedian": 10.5,
+            "pctDelta": -47.51,
+            "pctDeltaCI95": [
+              -60.74,
+              -34.08
+            ],
+            "wilcoxonP": 0.001953,
+            "signTestP": 0.038574,
+            "wtl": "10W/0T/2L"
+          }
+        }
+      }
+    }
+  }
+}

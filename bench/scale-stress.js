@@ -3,7 +3,7 @@
  * Synthetic 25k–100k-node Multi-Language Monorepo Scale & Latency Stress Suite (`bench/scale-stress.js`).
  *
  * Usage:
- *   node bench/scale-stress.js [--nodes 25000] [--gate] [--json]
+ *   node bench/scale-stress.js [--nodes 25000|50000|100000] [--gate] [--json]
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -14,6 +14,7 @@ import { ask, buildGraph, blastRadius, checkGraph, edgeWalk, formatAsk, resolveS
 import { ensureFreshGraph } from "../src/graph/refresh.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
 import { contextDirFor } from "../src/context/node-file.js";
+import { closeSqliteStores } from "../src/storage/sqlite-store.js";
 import { queryPromptContext } from "../src/claude/hooks.js";
 import { relevantRetrieval } from "../src/claude/format.js";
 import { startDaemon } from "../src/daemon/plexerd.js";
@@ -26,18 +27,37 @@ function percentile(xs, q) {
     return Number(s[idx].toFixed(2));
 }
 
+function sampleRssBytes(currentPeak) {
+    return Math.max(currentPeak, process.memoryUsage().rss);
+}
+
 /**
  * Generate a deterministic polyglot monorepo targeting `targetNodes` graph nodes.
+ * Supports 25k, 50k, and 100k+ mega-repo scales.
  */
 export function generateSyntheticMonorepo(dir, { targetNodes = 25000, seed = 42 } = {}) {
     // 24 extracted nodes per 5-file polyglot package => exact node scaling around targetNodes
     const NODES_PER_PKG = 24;
     const pkgCount = Math.max(6, Math.ceil(targetNodes / NODES_PER_PKG));
+    const padWidth = Math.max(4, String(pkgCount).length);
+    const formatTag = (idx) => String(idx).padStart(padWidth, "0");
+    const sampleIndices = new Set([
+        0,
+        1,
+        2,
+        Math.floor(pkgCount * 0.25),
+        Math.floor(pkgCount * 0.5),
+        Math.floor(pkgCount * 0.75),
+        Math.max(0, pkgCount - 3),
+        Math.max(0, pkgCount - 2),
+        Math.max(0, pkgCount - 1),
+    ]);
+    for (let k = 0; k < Math.min(12, pkgCount); k++) sampleIndices.add(k);
     const touchedSamples = [];
 
     for (let i = 0; i < pkgCount; i++) {
-        const tag = String(i).padStart(4, "0");
-        const nextTag = String((i + 1) % pkgCount).padStart(4, "0");
+        const tag = formatTag(i);
+        const nextTag = formatTag((i + 1) % pkgCount);
         const pkgDir = join(dir, "packages", `svc_${tag}`);
         mkdirSync(pkgDir, { recursive: true });
 
@@ -137,10 +157,26 @@ export function generateSyntheticMonorepo(dir, { targetNodes = 25000, seed = 42 
             "utf8"
         );
 
-        if (i < 12) touchedSamples.push(tsService);
+        if (sampleIndices.has(i)) touchedSamples.push(tsService);
     }
 
-    return { pkgCount, touchedSamples };
+    return { pkgCount, padWidth, formatTag, touchedSamples };
+}
+
+/**
+ * Compute strict v3 scale gates anchored at 25k nodes and scaled cleanly for 50k/100k mega-repos.
+ */
+export function computeScaleThresholds(targetNodes = 25000) {
+    const scale = Math.max(1, targetNodes / 25000);
+    return {
+        coldBuildMs: Math.round(1500 * scale),
+        dirtyCone1FileMs: Math.round(50 * scale),
+        askSourceP50Ms: Number((8.0 * scale).toFixed(2)),
+        callersD2P50Ms: Math.round(25 * scale),
+        turn0HookMs: Math.round(90 * scale),
+        daemonRpcMs: Number((12.0 * scale).toFixed(2)),
+        peakRssMb: Math.round(250 * scale),
+    };
 }
 
 /**
@@ -149,8 +185,10 @@ export function generateSyntheticMonorepo(dir, { targetNodes = 25000, seed = 42 
  */
 export async function runScaleStress({ targetNodes = 25000, gate = false, json = false } = {}) {
     const repoDir = mkdtempSync(join(tmpdir(), "plexer-scale-repo-"));
-    const daemonSock = `/tmp/plexer-scale-${process.pid}.sock`;
+    const daemonSock = `/tmp/plexer-scale-${process.pid}-${Date.now()}.sock`;
+    const scale = Math.max(1, targetNodes / 25000);
     let daemon = null;
+    let peakRssBytes = process.memoryUsage().rss;
 
     try {
         const gen = generateSyntheticMonorepo(repoDir, { targetNodes });
@@ -164,36 +202,47 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
         const tBuild0 = performance.now();
         await buildGraph(repoDir, { contextDir: outDir, graphOnly: true, force: true });
         const coldBuildMs = Number((performance.now() - tBuild0).toFixed(1));
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
         const tCheck0 = performance.now();
         await checkGraph(repoDir, { contextDir: outDir });
         const checkMs = Number((performance.now() - tCheck0).toFixed(1));
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
         // 1-file dirty-cone refresh
         appendFileSync(gen.touchedSamples[0], "\n// scale dirty 1-file probe\n", "utf8");
         const tDirty1 = performance.now();
         await ensureFreshGraph(repoDir, { contextDir: outDir });
         const dirtyCone1FileMs = Number((performance.now() - tDirty1).toFixed(1));
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
-        // 10-file dirty-cone refresh
+        // 10-file dirty-cone refresh across distributed packages
         for (let k = 1; k <= 10 && k < gen.touchedSamples.length; k++) {
             appendFileSync(gen.touchedSamples[k], `\n// scale dirty probe ${k}\n`, "utf8");
         }
         const tDirty10 = performance.now();
         await ensureFreshGraph(repoDir, { contextDir: outDir });
         const dirtyCone10FilesMs = Number((performance.now() - tDirty10).toFixed(1));
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
         const graph = loadGraphCached(outDir);
         const nodes = graph?.nodes?.length || 0;
         const edges = graph?.edges?.length || 0;
 
+        const t1 = gen.formatTag(Math.min(1, gen.pkgCount - 1));
+        const t2 = gen.formatTag(Math.min(2, gen.pkgCount - 1));
+        const t3 = gen.formatTag(Math.min(3, gen.pkgCount - 1));
+        const t4 = gen.formatTag(Math.min(4, gen.pkgCount - 1));
+        const tMid = gen.formatTag(Math.floor(gen.pkgCount * 0.5));
+        const tTail = gen.formatTag(Math.max(0, gen.pkgCount - 1));
+
         const queries = [
-            "token validation quota service 0001",
-            "downstream legacy reset send 0002",
-            "worker python error signal connect 0003",
-            "go store validate evaluate flag 0004",
-            "handle request downstream 0005",
-            "build audit secret length verify",
+            `token validation quota service ${t1}`,
+            `downstream legacy reset send ${t2}`,
+            `worker python error signal connect ${t3}`,
+            `go store validate evaluate flag ${t4}`,
+            `handle request downstream ${tMid}`,
+            `build audit secret length verify ${tTail}`,
             "signal emitter connect fail",
             "evaluate flag store validate",
             "token service realm secret",
@@ -207,17 +256,18 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
             formatAsk(ask(repoDir, q, { contextDir: outDir, source: true }));
             askTimes.push(performance.now() - t0);
         }
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
         const callerSyms = [
-            "validateToken_0001",
-            "validateToken_0002",
-            "buildAudit_0003",
-            "checkQuota_0004",
-            "dispatchDownstream_0002",
-            "JobProcess_0003.error_signal",
-            "EvaluateFlag_0004",
-            "handleRequest_0001",
-            "TokenService_0001",
+            `validateToken_${t1}`,
+            `validateToken_${t2}`,
+            `buildAudit_${t3}`,
+            `checkQuota_${t4}`,
+            `dispatchDownstream_${tMid}`,
+            `JobProcess_${t3}.error_signal`,
+            `EvaluateFlag_${tTail}`,
+            `handleRequest_${t1}`,
+            `TokenService_${t1}`,
         ];
         const callerTimes = [];
         for (const s of callerSyms) {
@@ -230,24 +280,28 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
         const tBlast0 = performance.now();
         blastRadius(repoDir, { contextDir: outDir });
         const blastMs = Number((performance.now() - tBlast0).toFixed(1));
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
         // Warm Turn-0 once before timing
-        const warmT0 = queryPromptContext(repoDir, "Fix authentication token quota check in svc_0001");
+        const warmT0 = queryPromptContext(repoDir, `Fix authentication token quota check in svc_${t1}`);
         if (warmT0) relevantRetrieval(warmT0, {});
         const t0Times = [];
-        for (let i = 0; i < 3; i++) {
+        for (const tag of [t1, tMid, tTail]) {
             const t0 = performance.now();
-            const ctxObj = queryPromptContext(repoDir, `Fix authentication token quota check in svc_000${i + 1}`);
+            const ctxObj = queryPromptContext(repoDir, `Fix authentication token quota check in svc_${tag}`);
             if (ctxObj) relevantRetrieval(ctxObj, {});
             t0Times.push(performance.now() - t0);
         }
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
         // Isolated daemon RPC benchmark
-        daemon = await startDaemon({ socketPath: daemonSock, idleTimeoutMs: 60_000 });
+        const rpcTimeoutMs = Math.max(5000, Math.round(5000 * scale));
+        const idleTimeoutMs = Math.max(60_000, Math.round(60_000 * scale));
+        daemon = await startDaemon({ socketPath: daemonSock, idleTimeoutMs });
         await sendDaemonRpc(
             daemonSock,
             { id: 1, type: "cli", version: daemon.version, argv: ["ask", queries[0], "--source", "--no-refresh"], cwd: repoDir },
-            { connectTimeoutMs: 500, rpcTimeoutMs: 5000 }
+            { connectTimeoutMs: 1000, rpcTimeoutMs }
         );
         const rpcTimes = [];
         for (let i = 0; i < 5; i++) {
@@ -255,14 +309,18 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
             await sendDaemonRpc(
                 daemonSock,
                 { id: i + 2, type: "cli", version: daemon.version, argv: ["ask", queries[i], "--source", "--no-refresh"], cwd: repoDir },
-                { connectTimeoutMs: 500, rpcTimeoutMs: 5000 }
+                { connectTimeoutMs: 1000, rpcTimeoutMs }
             );
             rpcTimes.push(performance.now() - t0);
         }
+        peakRssBytes = sampleRssBytes(peakRssBytes);
 
-        const peakRssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+        const peakRssMb = Math.round(peakRssBytes / (1024 * 1024));
+        const osMaxRssMb = Math.round((process.resourceUsage().maxRSS || 0) / 1024);
         const metrics = {
             targetNodes,
+            megaRepo: targetNodes >= 50000,
+            packages: gen.pkgCount,
             nodes,
             edges,
             coldBuildMs,
@@ -276,18 +334,10 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
             turn0HookMs: percentile(t0Times, 0.5),
             daemonRpcMs: percentile(rpcTimes, 0.5),
             peakRssMb,
+            osMaxRssMb,
         };
 
-        const scale = Math.max(1, targetNodes / 25000);
-        const thresholds = {
-            coldBuildMs: Math.round(2200 * scale),
-            dirtyCone1FileMs: Math.round(120 * scale),
-            askSourceP50Ms: Math.round(35 * scale),
-            callersD2P50Ms: Math.round(25 * scale),
-            turn0HookMs: Math.round(90 * scale),
-            daemonRpcMs: Math.round(45 * scale),
-            peakRssMb: Math.round(420 * scale),
-        };
+        const thresholds = computeScaleThresholds(targetNodes);
         const gateFailures = [];
         for (const [k, limit] of Object.entries(thresholds)) {
             if (metrics[k] > limit) {
@@ -298,7 +348,7 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
         const result = { ...metrics, thresholds, gate: { enforced: gate, passed, failures: gateFailures } };
 
         if (!json) {
-            console.log(`# Scale Stress Benchmark (${nodes.toLocaleString()} nodes, ${edges.toLocaleString()} edges)`);
+            console.log(`# Scale Stress Benchmark (${nodes.toLocaleString()} nodes, ${edges.toLocaleString()} edges, target=${targetNodes.toLocaleString()})`);
             console.log(
                 `coldBuild=${coldBuildMs}ms | check=${checkMs}ms | dirty1=${dirtyCone1FileMs}ms | dirty10=${dirtyCone10FilesMs}ms | ` +
                     `ask p50=${metrics.askSourceP50Ms}ms p95=${metrics.askSourceP95Ms}ms | callers p50=${metrics.callersD2P50Ms}ms | ` +
@@ -317,6 +367,11 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
         } catch {
             // ignore shutdown race
         }
+        try {
+            closeSqliteStores();
+        } catch {
+            // ignore sqlite teardown error
+        }
         rmSync(daemonSock, { force: true });
         rmSync(`${daemonSock}.lock`, { force: true });
         rmSync(repoDir, { recursive: true, force: true });
@@ -325,6 +380,10 @@ export async function runScaleStress({ targetNodes = 25000, gate = false, json =
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
     const args = process.argv.slice(2);
+    if (args.includes("--help") || args.includes("-h")) {
+        console.log("Usage: node bench/scale-stress.js [--nodes 25000|50000|100000] [--gate] [--json]");
+        process.exit(0);
+    }
     const nIdx = args.indexOf("--nodes");
     const targetNodes = nIdx >= 0 && Number(args[nIdx + 1]) > 0 ? Number(args[nIdx + 1]) : 25000;
     const gate = args.includes("--gate");

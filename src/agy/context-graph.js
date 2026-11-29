@@ -137,6 +137,29 @@ function extractStepToolTouches(step, touches) {
     }
 }
 
+function readFdRange(fd, startOffset, byteLen) {
+    const buf = Buffer.allocUnsafe(byteLen);
+    let totalRead = 0;
+    while (totalRead < byteLen) {
+        const n = readSync(fd, buf, totalRead, byteLen - totalRead, startOffset + totalRead);
+        if (n <= 0)
+            break;
+        totalRead += n;
+    }
+    return totalRead === 0 ? null : { slice: totalRead === byteLen ? buf : buf.subarray(0, totalRead), totalRead };
+}
+
+function tryExtractTranscriptLineTouches(line, touches) {
+    if (!line)
+        return false;
+    try {
+        extractStepToolTouches(JSON.parse(line), touches);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function parseTranscriptDelta(transcriptPath, startOffset, endOffset, touches) {
     const byteLen = endOffset - startOffset;
     if (byteLen <= 0)
@@ -144,44 +167,24 @@ function parseTranscriptDelta(transcriptPath, startOffset, endOffset, touches) {
     let fd = null;
     try {
         fd = openSync(transcriptPath, 'r');
-        const buf = Buffer.allocUnsafe(byteLen);
-        let totalRead = 0;
-        while (totalRead < byteLen) {
-            const n = readSync(fd, buf, totalRead, byteLen - totalRead, startOffset + totalRead);
-            if (n <= 0)
-                break;
-            totalRead += n;
-        }
-        if (totalRead === 0)
+        const readRes = readFdRange(fd, startOffset, byteLen);
+        if (!readRes)
             return startOffset;
-        const slice = totalRead === byteLen ? buf : buf.subarray(0, totalRead);
+        const { slice, totalRead } = readRes;
         const lastNewline = slice.lastIndexOf(0x0a);
         let parsedEnd = startOffset;
         if (lastNewline !== -1) {
             const completeText = slice.subarray(0, lastNewline + 1).toString('utf8');
             for (const line of completeText.split('\n')) {
-                if (!line.trim())
-                    continue;
-                try {
-                    extractStepToolTouches(JSON.parse(line), touches);
-                } catch {
-                    continue;
-                }
+                if (line.trim()) tryExtractTranscriptLineTouches(line, touches);
             }
             parsedEnd = startOffset + lastNewline + 1;
         }
         const tailBuf = slice.subarray(lastNewline + 1);
         if (tailBuf.length > 0) {
             const tailText = tailBuf.toString('utf8').trim();
-            if (!tailText) {
+            if (!tailText || tryExtractTranscriptLineTouches(tailText, touches)) {
                 parsedEnd = startOffset + totalRead;
-            } else {
-                try {
-                    extractStepToolTouches(JSON.parse(tailText), touches);
-                    parsedEnd = startOffset + totalRead;
-                } catch {
-                    // Partial line still flushing; keep offset at last complete newline.
-                }
             }
         }
         return parsedEnd;
@@ -195,13 +198,8 @@ function parseTranscriptDelta(transcriptPath, startOffset, endOffset, touches) {
 }
 
 function touchTranscriptCacheLru(transcriptPath, entry) {
-    if (transcriptTouchCache.has(transcriptPath)) {
-        transcriptTouchCache.delete(transcriptPath);
-    } else if (transcriptTouchCache.size >= MAX_TRANSCRIPT_CACHE) {
-        const oldestKey = transcriptTouchCache.keys().next().value;
-        if (oldestKey !== undefined)
-            transcriptTouchCache.delete(oldestKey);
-    }
+    if (transcriptTouchCache.has(transcriptPath)) transcriptTouchCache.delete(transcriptPath);
+    else if (transcriptTouchCache.size >= MAX_TRANSCRIPT_CACHE) transcriptTouchCache.delete(transcriptTouchCache.keys().next().value);
     transcriptTouchCache.set(transcriptPath, entry);
 }
 
@@ -677,14 +675,11 @@ function recordIncomingCallerEdge(callerRel, src, targetNode, relFile, affectedM
     slot.descriptions.set(targetNode.id, `${symLabel} calls edited code in ${relFile}`);
 }
 
-function appendAffectedCallerNodes(graph, resolvedRoot, editedOrCollisionRels, activity, ctx) {
-    if (!graph || editedOrCollisionRels.length === 0)
-        return;
-    const { nodes, edges, edgeSeen, nodeByRel } = ctx;
+function collectAffectedCallersMap(graph, resolvedRoot, editedOrCollisionRels, ctx) {
     const byId = graph?._byId ?? new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
     const affectedMap = new Map();
     for (const relFile of editedOrCollisionRels) {
-        const targetNode = nodeByRel.get(relFile);
+        const targetNode = ctx.nodeByRel.get(relFile);
         let callers = [];
         try { callers = incomingEdges(graph, join(resolvedRoot, relFile), resolvedRoot) || []; }
         catch { callers = []; }
@@ -695,6 +690,14 @@ function appendAffectedCallerNodes(graph, resolvedRoot, editedOrCollisionRels, a
                 recordIncomingCallerEdge(callerRel, src, targetNode, relFile, affectedMap, ctx);
         }
     }
+    return affectedMap;
+}
+
+function appendAffectedCallerNodes(graph, resolvedRoot, editedOrCollisionRels, activity, ctx) {
+    if (!graph || editedOrCollisionRels.length === 0)
+        return;
+    const { nodes, edges, edgeSeen, nodeByRel } = ctx;
+    const affectedMap = collectAffectedCallersMap(graph, resolvedRoot, editedOrCollisionRels, ctx);
     for (const [callerRel, info] of affectedMap.entries()) {
         const id = `affected:${callerRel}`;
         const act = activity.get(callerRel);
@@ -739,56 +742,56 @@ function appendRetrievedNodes(sortedEntries, nodes, nodeByRel) {
     }
 }
 
-function appendIndexedFileEdges(graph, nodeByRel, edges, edgeSeen) {
-    if (!graph?.edges || nodeByRel.size <= 1)
-        return;
+function buildNodeBySymbolIdMap(graph, nodeByRel) {
     const nodeBySymbolId = new Map();
     if (graph._nodesByPath instanceof Map) {
         for (const [rel, node] of nodeByRel) {
-            const syms = graph._nodesByPath.get(rel);
-            if (!syms)
-                continue;
-            for (const sym of syms)
+            for (const sym of graph._nodesByPath.get(rel) ?? [])
                 nodeBySymbolId.set(sym.id, node);
         }
-    } else {
-        for (const sym of graph.nodes ?? []) {
-            const rel = normalizeRelFile(sym.path);
-            if (rel && nodeByRel.has(rel))
-                nodeBySymbolId.set(sym.id, nodeByRel.get(rel));
-        }
+        return nodeBySymbolId;
     }
+    for (const sym of graph.nodes ?? []) {
+        const rel = normalizeRelFile(sym.path);
+        if (rel && nodeByRel.has(rel))
+            nodeBySymbolId.set(sym.id, nodeByRel.get(rel));
+    }
+    return nodeBySymbolId;
+}
+
+function tryPushIndexedFileEdge(e, nodeBySymbolId, edges, edgeSeen) {
+    const srcNode = nodeBySymbolId.get(e.source);
+    const dstNode = nodeBySymbolId.get(e.target);
+    if (!srcNode || !dstNode || srcNode.id === dstNode.id)
+        return false;
+    const key = `${srcNode.id}->${dstNode.id}`;
+    if (edgeSeen.has(key))
+        return false;
+    edgeSeen.add(key);
+    edges.push({
+        source: srcNode.id, target: dstNode.id, relation: e.relation || 'references',
+        description: `${srcNode.relFile} references ${dstNode.relFile}`,
+    });
+    return edges.length >= 160;
+}
+
+function appendIndexedFileEdges(graph, nodeByRel, edges, edgeSeen) {
+    if (!graph?.edges || nodeByRel.size <= 1)
+        return;
+    const nodeBySymbolId = buildNodeBySymbolIdMap(graph, nodeByRel);
     if (nodeBySymbolId.size === 0)
         return;
-    const tryPushEdge = (e) => {
-        const srcNode = nodeBySymbolId.get(e.source);
-        const dstNode = nodeBySymbolId.get(e.target);
-        if (!srcNode || !dstNode || srcNode.id === dstNode.id)
-            return false;
-        const key = `${srcNode.id}->${dstNode.id}`;
-        if (edgeSeen.has(key))
-            return false;
-        edgeSeen.add(key);
-        edges.push({
-            source: srcNode.id, target: dstNode.id, relation: e.relation || 'references',
-            description: `${srcNode.relFile} references ${dstNode.relFile}`,
-        });
-        return edges.length >= 160;
-    };
     if (graph._outEdges instanceof Map) {
         for (const symId of nodeBySymbolId.keys()) {
-            const outList = graph._outEdges.get(symId);
-            if (!outList)
-                continue;
-            for (const e of outList) {
-                if (tryPushEdge(e))
+            for (const e of graph._outEdges.get(symId) ?? []) {
+                if (tryPushIndexedFileEdge(e, nodeBySymbolId, edges, edgeSeen))
                     return;
             }
         }
         return;
     }
     for (const e of graph.edges) {
-        if (tryPushEdge(e))
+        if (tryPushIndexedFileEdge(e, nodeBySymbolId, edges, edgeSeen))
             return;
     }
 }

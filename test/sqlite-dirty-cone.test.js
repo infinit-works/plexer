@@ -65,7 +65,7 @@ describe("SQLite WAL Persistence, Postings, Dirty-Cone Parity, & Drift/Seed Edge
             initGitCommit(repo);
         }
 
-        await buildGraph(incRepo, { force: true });
+        await buildGraph(incRepo, { force: true, exportWiring: true });
         const cacheDir = join(incRepo, "plexer", ".cache");
         assert.equal(existsSync(sqliteStorePath(join(incRepo, "plexer"))), true, "index.sqlite must be created");
         const extractJsonFiles = readdirSync(cacheDir).filter((f) => f.startsWith("extract.") && f.endsWith(".json"));
@@ -126,8 +126,8 @@ describe("SQLite WAL Persistence, Postings, Dirty-Cone Parity, & Drift/Seed Edge
             }
         }
 
-        await buildGraph(incRepo); // incremental dirty-cone rebuild
-        await buildGraph(coldRepo, { force: true, reuse: false }); // clean cold build
+        await buildGraph(incRepo, { exportWiring: true }); // incremental dirty-cone rebuild + exportWiring
+        await buildGraph(coldRepo, { force: true, reuse: false, exportWiring: true }); // clean cold build + exportWiring
 
         const incWiring = normalizeGraphSnapshot(JSON.parse(readFileSync(wiringFile, "utf8")));
         const coldWiring = normalizeGraphSnapshot(JSON.parse(readFileSync(join(coldRepo, "plexer", ".graph", "wiring.json"), "utf8")));
@@ -188,7 +188,7 @@ describe("SQLite WAL Persistence, Postings, Dirty-Cone Parity, & Drift/Seed Edge
 
         // 2. .gitignore pruning removes newly ignored files from graph
         writeFileSync(join(origin, ".gitignore"), "src/ephemeral.ts\n", "utf8");
-        await buildGraph(origin);
+        await buildGraph(origin, { exportWiring: true });
         const afterIgnore = JSON.parse(readFileSync(join(origin, "plexer", ".graph", "wiring.json"), "utf8"));
         assert.equal(afterIgnore.nodes.some((n) => n.path === "src/ephemeral.ts"), false, "newly gitignored file must be pruned from graph");
 

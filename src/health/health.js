@@ -5,7 +5,6 @@ import { resolve } from "node:path";
 import { changedFiles } from "../blast/diff.js";
 import { analyzeGitHistory } from "../blast/history.js";
 import { contextDirFor } from "../context/node-file.js";
-import { loadGraphCached } from "../context/graph-store.js";
 import { fileReader, fmtLine } from "../util/span.js";
 import { moveFileOrDir, runAutofix, warmAutofixGrammars } from "./autofix.js";
 import { generateConcerns } from "./concerns.js";
@@ -20,6 +19,13 @@ import {
 } from "./constants.js";
 import { detectDuplicates } from "./duplicates.js";
 import { buildUndirectedFileAdjacency, runGraphChecks } from "./graph-checks.js";
+import {
+    computeHealthConfigSignature,
+    loadHealthGraph,
+    loadHealthScanCache,
+    readSqliteFileHashes,
+    saveHealthScanCache,
+} from "./incremental.js";
 import {
     computeFixerLeverage,
     computeHeadline,
@@ -267,86 +273,70 @@ function shouldComputeGitHistory(enabledCategories, detectorFilter) {
     );
 }
 
+function prepareIncrementalScanCache(graph, rootDir, config, zoneMap, ignoreRules, scope, opts) {
+    const canUseIncrementalCache = Boolean(
+        rootDir && opts.contextDir && !opts.stateless && !opts.readOnly && !opts.only && !opts.skip && !scope.detectorFilter && !scope.fileFilter,
+    );
+    if (!canUseIncrementalCache) return null;
+
+    const sqliteMeta = readSqliteFileHashes(opts.contextDir);
+    if (sqliteMeta && sqliteMeta.fileHashes.size > 0) {
+        if (!graph.fileHashes) {
+            Object.defineProperty(graph, "fileHashes", { value: sqliteMeta.fileHashes, configurable: true });
+        }
+        for (const n of graph.nodes || []) {
+            if (n.kind === "file" && !n.body_hash) {
+                const bh = sqliteMeta.fileHashes.get(n.path);
+                if (bh) n.body_hash = bh;
+            }
+        }
+    }
+    const scanCache = loadHealthScanCache(opts.contextDir, computeHealthConfigSignature(config, zoneMap, ignoreRules));
+    if (scanCache && sqliteMeta) scanCache.graphVersion = sqliteMeta.graphVersion;
+    return scanCache;
+}
+
 export function runMechanicalDetectors(graph, rootDir, config, opts = {}) {
     const scope = buildMechanicalScopeFilter(rootDir, opts);
-    const enabledCategories = narrowCategoriesForDetectorFilter(
-        parseCategorySet(opts.only, opts.skip),
-        scope.detectorFilter,
-        Boolean(opts.only),
-    );
+    const enabledCategories = narrowCategoriesForDetectorFilter(parseCategorySet(opts.only, opts.skip), scope.detectorFilter, Boolean(opts.only));
     const zoneMap = opts.zoneMap || buildZoneMap(graph, config, rootDir);
     const suppressionLedger = opts.suppressionLedger || createSuppressionLedger();
     const ignoreRules = loadIgnoreRules(rootDir, config?.excludes || [], suppressionLedger);
     const readLines = createTrackedLineReader(rootDir, suppressionLedger);
 
-    if (scope.diffFileSet && scope.diffFileSet.size === 0) {
-        return {
-            issues: [],
-            potentials: {},
-            zoneMap,
-            ignoreRules,
-            readLines,
-            suppressionLedger,
-            scannedCategories: enabledCategories,
-            scannedDetectors: scope.detectorFilter,
-            fileFilter: scope.fileFilter,
-        };
-    }
+    const baseOut = {
+        zoneMap, ignoreRules, readLines, suppressionLedger,
+        scannedCategories: enabledCategories, scannedDetectors: scope.detectorFilter, fileFilter: scope.fileFilter,
+    };
+    if (scope.diffFileSet && scope.diffFileSet.size === 0) return { issues: [], potentials: {}, ...baseOut };
 
-    const gitHistory =
-        opts.gitHistory ||
-        (rootDir && shouldComputeGitHistory(enabledCategories, scope.detectorFilter)
-            ? analyzeGitHistory(rootDir, opts.contextDir || null)
-            : null);
-
+    const gitHistory = opts.gitHistory ||
+        (rootDir && shouldComputeGitHistory(enabledCategories, scope.detectorFilter) ? analyzeGitHistory(rootDir, opts.contextDir || null) : null);
     const allIssues = [];
     const potentials = {};
 
-    const wantDuplicates =
-        enabledCategories.has("duplicates") &&
-        (!scope.detectorFilter || scope.detectorFilter.has("duplicates"));
-    if (wantDuplicates) {
+    if (enabledCategories.has("duplicates") && (!scope.detectorFilter || scope.detectorFilter.has("duplicates"))) {
         const dupRes = detectDuplicates(graph, readLines, zoneMap, ignoreRules, gitHistory, scope.fileFilter);
         allIssues.push(...dupRes.issues);
         potentials.duplicates = dupRes.potential;
     }
 
+    const scanCache = prepareIncrementalScanCache(graph, rootDir, config, zoneMap, ignoreRules, scope, opts);
     const graphRes = runGraphChecks(graph, readLines, zoneMap, ignoreRules, enabledCategories, config, {
-        rootDir,
-        contextDir: opts.contextDir || null,
-        plan: opts.plan || null,
-        fileFilter: scope.fileFilter,
-        detectorFilter: scope.detectorFilter,
-        gitHistory,
+        rootDir, contextDir: opts.contextDir || null, plan: opts.plan || null,
+        fileFilter: scope.fileFilter, detectorFilter: scope.detectorFilter, gitHistory, scanCache,
     });
     allIssues.push(...graphRes.issues);
     Object.assign(potentials, graphRes.potentials);
 
     if (scope.fileFilter) scaleScopedPotentials(graph, zoneMap, scope.fileFilter, potentials);
 
-    const srcRes = runSourceChecks(
-        graph,
-        readLines,
-        zoneMap,
-        ignoreRules,
-        enabledCategories,
-        scope.fileFilter,
-        scope.detectorFilter,
-    );
+    const srcRes = runSourceChecks(graph, readLines, zoneMap, ignoreRules, enabledCategories, scope.fileFilter, scope.detectorFilter, { scanCache, rootDir });
     allIssues.push(...srcRes.issues);
     Object.assign(potentials, srcRes.potentials);
+    if (scanCache) saveHealthScanCache(opts.contextDir, scanCache);
 
-    return {
-        issues: allIssues.filter((iss) => issueMatchesMechanicalScope(iss, scope)),
-        potentials,
-        zoneMap,
-        ignoreRules,
-        readLines,
-        suppressionLedger,
-        scannedCategories: enabledCategories,
-        scannedDetectors: scope.detectorFilter,
-        fileFilter: scope.fileFilter,
-    };
+    return { issues: allIssues.filter((iss) => issueMatchesMechanicalScope(iss, scope)), potentials, ...baseOut };
 }
 
 /**
@@ -424,11 +414,20 @@ function handleHealthConfigAction(action, contextDir, config, state, plan, opts)
     return null;
 }
 
+function restampZoneOnStateIssues(state, cleanTarget, resolveNextZone) {
+    let restampedCount = 0;
+    for (const iss of Object.values(state.issues || {})) {
+        if (iss.file && (iss.file === cleanTarget || iss.file.startsWith(`${cleanTarget}/`))) {
+            iss.zone = resolveNextZone(iss.file);
+            restampedCount += 1;
+        }
+    }
+    return restampedCount;
+}
+
 function handleHealthZoneAction(contextDir, rootDir, graph, config, state, opts) {
     const sub = (opts.subAction || "show").toLowerCase();
     let restampedCount = 0;
-    const matchesTargetPath = (filePath, cleanTarget) =>
-        Boolean(filePath && (filePath === cleanTarget || filePath.startsWith(`${cleanTarget}/`)));
 
     if (sub === "set" && opts.target && opts.zone) {
         if (!VALID_ZONES.has(opts.zone)) {
@@ -437,12 +436,7 @@ function handleHealthZoneAction(contextDir, rootDir, graph, config, state, opts)
         const cleanTarget = opts.target.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
         config.zones[cleanTarget] = opts.zone;
         saveHealthConfig(contextDir, config);
-        for (const iss of Object.values(state.issues || {})) {
-            if (matchesTargetPath(iss.file, cleanTarget)) {
-                iss.zone = opts.zone;
-                restampedCount += 1;
-            }
-        }
+        restampedCount = restampZoneOnStateIssues(state, cleanTarget, () => opts.zone);
         if (restampedCount > 0) saveHealthState(contextDir, state);
     } else if (sub === "clear" && opts.target) {
         const normTarget = opts.target.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -450,14 +444,10 @@ function handleHealthZoneAction(contextDir, rootDir, graph, config, state, opts)
         delete config.zones[normTarget];
         delete config.zones[cleanTarget];
         saveHealthConfig(contextDir, config);
-        for (const iss of Object.values(state.issues || {})) {
-            if (matchesTargetPath(iss.file, cleanTarget)) {
-                iss.zone = classifyZone(iss.file, config.zones, rootDir);
-                restampedCount += 1;
-            }
-        }
+        restampedCount = restampZoneOnStateIssues(state, cleanTarget, (f) => classifyZone(f, config.zones, rootDir));
         if (restampedCount > 0) saveHealthState(contextDir, state);
     }
+
     const updatedZoneMap = buildZoneMap(graph, config, rootDir);
     const counts = {};
     const filesByZone = {};
@@ -466,14 +456,7 @@ function handleHealthZoneAction(contextDir, rootDir, graph, config, state, opts)
         if (!filesByZone[z]) filesByZone[z] = [];
         filesByZone[z].push(f);
     }
-    return {
-        action: "zone",
-        sub_action: sub,
-        restamped_issues: restampedCount,
-        counts,
-        overrides: config.zones,
-        files_by_zone: filesByZone,
-    };
+    return { action: "zone", sub_action: sub, restamped_issues: restampedCount, counts, overrides: config.zones, files_by_zone: filesByZone };
 }
 
 function handlePlanCommitLogSubAction(root, contextDir, state, plan, config, opts) {
@@ -520,13 +503,13 @@ function handlePlanCommitLogSubAction(root, contextDir, state, plan, config, opt
     };
 }
 
-function handlePlanQueueMutationSubAction(sub, contextDir, state, plan, opts) {
-    if (sub === "reset") {
+const PLAN_QUEUE_MUTATION_HANDLERS = {
+    reset: (contextDir, state, plan) => {
         const res = resetLivingPlan(state, plan);
         saveLivingPlan(contextDir, plan);
         return { action: "plan_reset", ...res };
-    }
-    if (sub === "resolve") {
+    },
+    resolve: (contextDir, state, plan, opts) => {
         const res = resolveIssues(state, plan, opts.patterns || [], opts);
         const scores = computeScoreSnapshot(state);
         if (res.status === "resolved") {
@@ -535,8 +518,8 @@ function handlePlanQueueMutationSubAction(sub, contextDir, state, plan, opts) {
             saveLivingPlan(contextDir, plan);
         }
         return { action: "plan_resolve", ...res, scores };
-    }
-    if (sub === "skip") {
+    },
+    skip: (contextDir, state, plan, opts) => {
         const res = skipIssues(state, plan, opts.patterns || [], opts);
         const scores = computeScoreSnapshot(state);
         if (res.skipped_ids && res.skipped_ids.length > 0) {
@@ -545,60 +528,50 @@ function handlePlanQueueMutationSubAction(sub, contextDir, state, plan, opts) {
             saveLivingPlan(contextDir, plan);
         }
         return { action: "plan_skip", ...res, scores };
-    }
-    if (sub === "reopen") {
+    },
+    reopen: (contextDir, state, plan, opts) => {
         const res = reopenIssues(state, plan, opts.patterns || []);
         const scores = computeScoreSnapshot(state);
         saveHealthState(contextDir, state);
         saveLivingPlan(contextDir, plan);
         return { action: "plan_reopen", ...res, scores };
-    }
-    if (sub === "unskip") {
+    },
+    unskip: (contextDir, state, plan, opts) => {
         const res = unskipIssues(state, plan, opts.patterns || []);
         const scores = computeScoreSnapshot(state);
         saveHealthState(contextDir, state);
         saveLivingPlan(contextDir, plan);
         return { action: "plan_unskip", ...res, scores };
-    }
-    if (sub === "promote") {
-        const res = promotePlanItems(
-            state,
-            plan,
-            opts.patterns || [],
-            opts.position || "top",
-            opts.target || null,
-        );
+    },
+    promote: (contextDir, state, plan, opts) => {
+        const res = promotePlanItems(state, plan, opts.patterns || [], opts.position || "top", opts.target || null);
         saveLivingPlan(contextDir, plan);
         return { action: "plan_promote", ...res };
-    }
-    if (sub === "backlog") {
+    },
+    backlog: (contextDir, state, plan, opts) => {
         const res = demotePlanItemsToBacklog(state, plan, opts.patterns || []);
         saveLivingPlan(contextDir, plan);
         return { action: "plan_backlog", ...res };
-    }
+    },
+    reorder: (contextDir, state, plan, opts) => {
+        const res = reorderPlanQueue(state, plan, opts.patterns || [], opts.position || "top", opts.target, opts);
+        saveLivingPlan(contextDir, plan);
+        return { action: "plan_reorder", ...res };
+    },
+};
+
+function handlePlanQueueMutationSubAction(sub, contextDir, state, plan, opts) {
     if (sub === "describe" || sub === "note") {
-        const payload =
-            sub === "describe"
-                ? { description: opts.description ?? opts.text ?? opts.note ?? "" }
-                : { note: opts.note ?? opts.text ?? opts.description ?? "" };
+        const payload = sub === "describe"
+            ? { description: opts.description ?? opts.text ?? opts.note ?? "" }
+            : { note: opts.note ?? opts.text ?? opts.description ?? "" };
         const res = annotatePlanIssues(state, plan, opts.patterns || [], payload);
         saveHealthState(contextDir, state);
         saveLivingPlan(contextDir, plan);
         return { action: `plan_${sub}`, ...res };
     }
-    if (sub === "reorder") {
-        const res = reorderPlanQueue(
-            state,
-            plan,
-            opts.patterns || [],
-            opts.position || "top",
-            opts.target,
-            opts,
-        );
-        saveLivingPlan(contextDir, plan);
-        return { action: "plan_reorder", ...res };
-    }
-    return null;
+    const handler = PLAN_QUEUE_MUTATION_HANDLERS[sub];
+    return handler ? handler(contextDir, state, plan, opts) : null;
 }
 
 function handleHealthPlanAction(root, contextDir, state, plan, config, totalProdFiles, opts) {
@@ -1114,69 +1087,45 @@ function runSuppressOrResolveAction(action, contextDir, config, state, plan, tot
     return { action: "resolve", ...res, scores, reminders };
 }
 
-function handleHealthToolAction(
-    action,
-    root,
-    contextDir,
-    graph,
-    config,
-    state,
-    plan,
-    zoneMap,
-    readLines,
-    totalProdFiles,
-    opts,
-) {
-    if (action === "autofix") {
-        const ignoreRules = loadIgnoreRules(root, config.excludes);
-        const afRes = runAutofix(root, graph, zoneMap, ignoreRules, opts.fixer || "all", {
-            dryRun: opts.dryRun,
-            state,
-            plan,
-        });
-        const scores = computeScoreSnapshot(state);
-        if (!opts.dryRun && (afRes.reconciled_issue_ids?.length > 0 || afRes.files_changed > 0)) {
-            if (afRes.reconciled_issue_ids?.length > 0) appendScoreHistory(state, scores, "autofix");
-            saveHealthState(contextDir, state);
-            saveLivingPlan(contextDir, plan);
-            if (afRes.reconciled_issue_ids?.length > 0 && !opts.noBadge) emitScorecardBadge(contextDir, scores, state);
-        }
-        return { action: "autofix", ...afRes, scores };
+function runHealthAutofixTool(root, contextDir, graph, config, state, plan, zoneMap, opts) {
+    const ignoreRules = loadIgnoreRules(root, config.excludes);
+    const afRes = runAutofix(root, graph, zoneMap, ignoreRules, opts.fixer || "all", {
+        dryRun: opts.dryRun, state, plan,
+    });
+    const scores = computeScoreSnapshot(state);
+    if (!opts.dryRun && (afRes.reconciled_issue_ids?.length > 0 || afRes.files_changed > 0)) {
+        if (afRes.reconciled_issue_ids?.length > 0) appendScoreHistory(state, scores, "autofix");
+        saveHealthState(contextDir, state);
+        saveLivingPlan(contextDir, plan);
+        if (afRes.reconciled_issue_ids?.length > 0 && !opts.noBadge) emitScorecardBadge(contextDir, scores, state);
     }
-    if (action === "move") {
-        const mvRes = moveFileOrDir(root, graph, opts.src, opts.dst, {
-            dryRun: opts.dryRun,
-            contextDir,
-            rebuildGraph: opts.rebuildGraph,
-            state,
-            plan,
-        });
-        if (!opts.dryRun && mvRes.remapped_issues > 0) {
-            saveHealthState(contextDir, state);
-            saveLivingPlan(contextDir, plan);
-        }
-        const out = { action: "move", ...mvRes };
-        if (mvRes._rebuildPromise) {
-            Object.defineProperty(out, "_rebuildPromise", { value: mvRes._rebuildPromise, enumerable: false });
-        }
-        return out;
+    return { action: "autofix", ...afRes, scores };
+}
+
+function runHealthMoveTool(root, contextDir, graph, state, plan, opts) {
+    const mvRes = moveFileOrDir(root, graph, opts.src, opts.dst, {
+        dryRun: opts.dryRun, contextDir, rebuildGraph: opts.rebuildGraph, state, plan,
+    });
+    if (!opts.dryRun && mvRes.remapped_issues > 0) {
+        saveHealthState(contextDir, state);
+        saveLivingPlan(contextDir, plan);
     }
+    const out = { action: "move", ...mvRes };
+    if (mvRes._rebuildPromise) {
+        Object.defineProperty(out, "_rebuildPromise", { value: mvRes._rebuildPromise, enumerable: false });
+    }
+    return out;
+}
+
+function handleHealthToolAction(action, root, contextDir, graph, config, state, plan, zoneMap, readLines, totalProdFiles, opts) {
+    if (action === "autofix") return runHealthAutofixTool(root, contextDir, graph, config, state, plan, zoneMap, opts);
+    if (action === "move") return runHealthMoveTool(root, contextDir, graph, state, plan, opts);
     if (action === "detect") {
         const detName = opts.detector || (opts.patterns && opts.patterns[0]) || "all";
         const detRes = runMechanicalDetectors(graph, root, config, {
-            ...opts,
-            contextDir,
-            plan,
-            zoneMap,
-            detector: detName === "all" ? null : detName,
+            ...opts, contextDir, plan, zoneMap, detector: detName === "all" ? null : detName,
         });
-        return {
-            action: "detect",
-            detector: detName,
-            count: detRes.issues.length,
-            potentials: detRes.potentials,
-            items: detRes.issues,
-        };
+        return { action: "detect", detector: detName, count: detRes.issues.length, potentials: detRes.potentials, items: detRes.issues };
     }
     if (action === "tree") {
         ensureInitialHealthScan(graph, root, contextDir, config, state, plan, { ...opts, zoneMap }, false);
@@ -1184,10 +1133,7 @@ function handleHealthToolAction(
     }
     if (action === "viz") {
         ensureInitialHealthScan(graph, root, contextDir, config, state, plan, { ...opts, zoneMap }, false);
-        return {
-            action: "viz",
-            ...generateHealthTreemapHtml(contextDir, graph, state, zoneMap, readLines, { ...opts, rootDir: root }),
-        };
+        return { action: "viz", ...generateHealthTreemapHtml(contextDir, graph, state, zoneMap, readLines, { ...opts, rootDir: root }) };
     }
     if (action === "suppress" || action === "resolve") {
         return runSuppressOrResolveAction(action, contextDir, config, state, plan, totalProdFiles, opts);
@@ -1211,7 +1157,7 @@ export function health(dir, opts = {}) {
     const cfgRes = handleHealthConfigAction(action, contextDir, config, state, plan, opts);
     if (cfgRes) return cfgRes;
 
-    const graph = loadGraphCached(contextDir);
+    const graph = loadHealthGraph(contextDir);
     if (!graph) {
         throw new Error(`no graph found at ${contextDir} — run \`plexer build\` first`);
     }
@@ -1263,7 +1209,7 @@ export async function healthAsync(dir, opts = {}) {
     if (action === "autofix") {
         const root = resolve(dir || ".");
         const ctxDir = contextDirFor(root, opts.contextDir);
-        const g = loadGraphCached(ctxDir);
+        const g = loadHealthGraph(ctxDir);
         if (g?.nodes) {
             await warmAutofixGrammars(g.nodes.filter((n) => n.kind === "file" && n.path).map((n) => n.path));
         }

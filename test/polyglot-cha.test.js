@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { buildGraph } from "../src/index.js";
 import { agySessionPath } from "../src/agy/session.js";
 import { computeCodeStamp, sendDaemonRpc } from "../src/daemon/socket-path.js";
+import { closeSqliteStores, readGraphFromSqlite } from "../src/storage/sqlite-store.js";
 import { createSidecarHandlers } from "../sidecars/viz/main.mjs";
 
 const CLI_PATH = new URL("../bin/plexer.js", import.meta.url).pathname;
@@ -26,10 +27,11 @@ function trackAgySid(sid) {
 }
 
 function readWiring(repo) {
-    return JSON.parse(readFileSync(join(repo, "plexer", ".graph", "wiring.json"), "utf8"));
+    return readGraphFromSqlite(join(repo, "plexer"))?.graph ?? null;
 }
 
 after(() => {
+    closeSqliteStores();
     for (const f of CLEANUP_FILES) {
         try { rmSync(f, { force: true }); } catch {}
     }

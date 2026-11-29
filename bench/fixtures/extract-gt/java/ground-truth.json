@@ -1,0 +1,66 @@
+{
+  "language": "java",
+  "tier": "depth",
+  "symbols": [
+    { "path": "src/com/acme/Audited.java", "name": "Audited", "kind": "interface", "startLine": 2 },
+    { "path": "src/com/acme/Audited.java", "name": "value", "kind": "method", "owner": "Audited", "startLine": 3 },
+
+    { "path": "src/com/acme/Notifier.java", "name": "Notifier", "kind": "interface", "startLine": 2 },
+    { "path": "src/com/acme/Notifier.java", "name": "send", "kind": "method", "owner": "Notifier", "startLine": 3 },
+
+    { "path": "src/com/acme/BoxTarget.java", "name": "BoxTarget", "kind": "class", "startLine": 2 },
+    { "path": "src/com/acme/BoxTarget.java", "name": "deliver", "kind": "method", "owner": "BoxTarget", "startLine": 3 },
+
+    { "path": "src/com/acme/FluentTarget.java", "name": "FluentTarget", "kind": "class", "startLine": 2 },
+    { "path": "src/com/acme/FluentTarget.java", "name": "commit", "kind": "method", "owner": "FluentTarget", "startLine": 3 },
+
+    { "path": "src/com/acme/Holder.java", "name": "Holder", "kind": "class", "startLine": 2 },
+    { "path": "src/com/acme/Holder.java", "name": "item", "kind": "field", "owner": "Holder", "startLine": 3 },
+    { "path": "src/com/acme/Holder.java", "name": "Holder", "kind": "method", "owner": "Holder", "startLine": 4 },
+    { "path": "src/com/acme/Holder.java", "name": "get", "kind": "method", "owner": "Holder", "startLine": 5 },
+
+    { "path": "src/com/acme/SlackNotifier.java", "name": "SlackNotifier", "kind": "class" },
+    { "path": "src/com/acme/SlackNotifier.java", "name": "send", "kind": "method", "owner": "SlackNotifier" },
+
+    { "path": "src/com/acme/Builder.java", "name": "Builder", "kind": "class", "startLine": 2 },
+    { "path": "src/com/acme/Builder.java", "name": "withTag", "kind": "method", "owner": "Builder", "startLine": 3 },
+    { "path": "src/com/acme/Builder.java", "name": "build", "kind": "method", "owner": "Builder", "startLine": 4 },
+    { "path": "src/com/acme/Builder.java", "name": "create", "kind": "method", "owner": "Builder", "startLine": 5 },
+
+    { "path": "src/com/acme/DecoyNotifier.java", "name": "DecoyNotifier", "kind": "class", "startLine": 2 },
+    { "path": "src/com/acme/DecoyNotifier.java", "name": "send", "kind": "method", "owner": "DecoyNotifier", "startLine": 3 },
+
+    { "path": "src/com/acme/Runner.java", "name": "Runner", "kind": "class", "startLine": 3 },
+    { "path": "src/com/acme/Runner.java", "name": "notifier", "kind": "field", "owner": "Runner", "startLine": 4 },
+    { "path": "src/com/acme/Runner.java", "name": "Runner", "kind": "method", "owner": "Runner", "startLine": 5 },
+    { "path": "src/com/acme/Runner.java", "name": "formatTag", "kind": "method", "owner": "Runner", "startLine": 6 },
+    { "path": "src/com/acme/Runner.java", "name": "run", "kind": "method", "owner": "Runner", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "implements", "source": { "path": "src/com/acme/SlackNotifier.java", "name": "SlackNotifier", "kind": "class" }, "target": { "path": "src/com/acme/Notifier.java", "name": "Notifier", "kind": "interface" } },
+    { "relation": "references", "source": { "path": "src/com/acme/SlackNotifier.java", "name": "SlackNotifier", "kind": "class" }, "target": { "path": "src/com/acme/Audited.java", "name": "Audited", "kind": "interface" } },
+
+    { "relation": "calls", "source": { "path": "src/com/acme/Builder.java", "name": "build", "owner": "Builder" }, "target": { "path": "src/com/acme/FluentTarget.java", "name": "FluentTarget", "kind": "class" }, "callSiteLines": [4] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Builder.java", "name": "create", "owner": "Builder" }, "target": { "path": "src/com/acme/Builder.java", "name": "Builder", "kind": "class" }, "callSiteLines": [5] },
+
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Holder.java", "name": "Holder", "kind": "class" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/BoxTarget.java", "name": "BoxTarget", "kind": "class" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Holder.java", "name": "get", "owner": "Holder" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/BoxTarget.java", "name": "deliver", "owner": "BoxTarget" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Builder.java", "name": "create", "owner": "Builder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Builder.java", "name": "withTag", "owner": "Builder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Builder.java", "name": "build", "owner": "Builder" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/FluentTarget.java", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [11] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Runner.java", "name": "formatTag", "owner": "Runner" }, "callSiteLines": [12] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Notifier.java", "name": "send", "owner": "Notifier" }, "callSiteLines": [13] },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/SlackNotifier.java", "name": "send", "owner": "SlackNotifier" }, "callSiteLines": [13] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/DecoyNotifier.java", "name": "send", "owner": "DecoyNotifier" }, "reason": "DecoyNotifier does not implement Notifier and must not link" },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/DecoyNotifier.java", "name": "DecoyNotifier" }, "reason": "comment mention must not link" },
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "anySymbol": true }, "target": { "path": "src/com/acme/DecoyNotifier.java", "anySymbol": true }, "reason": "decoy must not be referenced" },
+    { "relation": "implements", "source": { "path": "src/com/acme/DecoyNotifier.java", "name": "DecoyNotifier" }, "target": { "path": "src/com/acme/Notifier.java", "name": "Notifier" }, "reason": "DecoyNotifier does not implement Notifier" },
+    { "relation": "calls", "source": { "path": "src/com/acme/Builder.java", "anySymbol": true }, "target": { "path": "src/com/acme/DecoyNotifier.java", "anySymbol": true }, "reason": "Builder must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "formatTag", "owner": "Runner" }, "target": { "path": "src/com/acme/DecoyNotifier.java", "anySymbol": true }, "reason": "formatTag must not link to decoy" }
+  ]
+}

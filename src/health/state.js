@@ -539,6 +539,42 @@ function resolveMissingSeenIssueTransition(id, prev, scanNum, suspectDetectors, 
     out.autoResolvedIds.push(id);
 }
 
+function remapPlanSkippedEntries(plan, idMap) {
+    if (Array.isArray(plan.skipped)) {
+        plan.skipped = plan.skipped.map((entry) => {
+            if (typeof entry === "string") return idMap.get(entry) || entry;
+            if (entry && typeof entry === "object" && entry.id && idMap.has(entry.id)) {
+                return { ...entry, id: idMap.get(entry.id) };
+            }
+            return entry;
+        });
+        return;
+    }
+    if (plan.skipped && typeof plan.skipped === "object") {
+        for (const [oldId, newId] of idMap.entries()) {
+            if (!plan.skipped[oldId]) continue;
+            plan.skipped[newId] = { ...plan.skipped[oldId], id: newId };
+            delete plan.skipped[oldId];
+        }
+    }
+}
+
+function remapPlanClustersAndAnnotations(plan, idMap, remapArr) {
+    for (const c of Object.values(plan.clusters || {})) {
+        if (Array.isArray(c?.issue_ids)) c.issue_ids = remapArr(c.issue_ids);
+        for (const s of c?.steps || []) {
+            if (s && Array.isArray(s.issue_refs)) s.issue_refs = remapArr(s.issue_refs);
+        }
+    }
+    if (plan.annotations && typeof plan.annotations === "object") {
+        for (const [oldId, newId] of idMap.entries()) {
+            if (!plan.annotations[oldId]) continue;
+            plan.annotations[newId] = plan.annotations[oldId];
+            delete plan.annotations[oldId];
+        }
+    }
+}
+
 function remapPlanIdsInPlace(plan, idMap) {
     if (!plan || typeof plan !== "object" || !idMap || idMap.size === 0) return;
     const remapArr = (arr) => (Array.isArray(arr) ? [...new Set(arr.map((id) => idMap.get(id) || id))] : arr);
@@ -549,36 +585,8 @@ function remapPlanIdsInPlace(plan, idMap) {
     if (plan.triage && Array.isArray(plan.triage.triaged_review_ids)) {
         plan.triage.triaged_review_ids = remapArr(plan.triage.triaged_review_ids);
     }
-    for (const c of Object.values(plan.clusters || {})) {
-        if (Array.isArray(c?.issue_ids)) c.issue_ids = remapArr(c.issue_ids);
-        for (const s of c?.steps || []) {
-            if (s && Array.isArray(s.issue_refs)) s.issue_refs = remapArr(s.issue_refs);
-        }
-    }
-    if (Array.isArray(plan.skipped)) {
-        plan.skipped = plan.skipped.map((entry) => {
-            if (typeof entry === "string") return idMap.get(entry) || entry;
-            if (entry && typeof entry === "object" && entry.id && idMap.has(entry.id)) {
-                return { ...entry, id: idMap.get(entry.id) };
-            }
-            return entry;
-        });
-    } else if (plan.skipped && typeof plan.skipped === "object") {
-        for (const [oldId, newId] of idMap.entries()) {
-            if (plan.skipped[oldId]) {
-                plan.skipped[newId] = { ...plan.skipped[oldId], id: newId };
-                delete plan.skipped[oldId];
-            }
-        }
-    }
-    if (plan.annotations && typeof plan.annotations === "object") {
-        for (const [oldId, newId] of idMap.entries()) {
-            if (plan.annotations[oldId]) {
-                plan.annotations[newId] = plan.annotations[oldId];
-                delete plan.annotations[oldId];
-            }
-        }
-    }
+    remapPlanSkippedEntries(plan, idMap);
+    remapPlanClustersAndAnnotations(plan, idMap, remapArr);
 }
 
 function isIssueReferencedInPlan(plan, id) {
@@ -620,14 +628,7 @@ function isCarryOverEligiblePrev(prev, oldId, catSet, detSet, fileFilter, plan) 
     );
 }
 
-function matchCarryOverMigrations(detectedItems, prevIssues, directMatchedIds, catSet, detSet, fileFilter, plan) {
-    const unmatchedNew = [];
-    for (let i = 0; i < detectedItems.length; i++) {
-        const entry = detectedItems[i];
-        if (!prevIssues[entry.id]) unmatchedNew.push({ idx: i, ...entry });
-    }
-    if (unmatchedNew.length === 0) return { migratedByNewId: new Map(), migratedOldIds: new Set(), idMigrationMap: new Map() };
-
+function indexEligibleCarryOverPrev(prevIssues, directMatchedIds, catSet, detSet, fileFilter, plan) {
     const eligibleByKey = new Map();
     for (const [oldId, prev] of Object.entries(prevIssues)) {
         if (directMatchedIds.has(oldId)) continue;
@@ -646,8 +647,10 @@ function matchCarryOverMigrations(detectedItems, prevIssues, directMatchedIds, c
             line: Number(prev.line || 1),
         });
     }
-    if (eligibleByKey.size === 0) return { migratedByNewId: new Map(), migratedOldIds: new Set(), idMigrationMap: new Map() };
+    return eligibleByKey;
+}
 
+function collectCarryOverMatchCandidates(unmatchedNew, eligibleByKey) {
     const candidates = [];
     for (const nw of unmatchedNew) {
         const normFile = String(nw.item.file || "").replace(/\\/g, "/");
@@ -659,21 +662,26 @@ function matchCarryOverMigrations(detectedItems, prevIssues, directMatchedIds, c
             const symMatch = Boolean(newSym && oldEntry.sym && newSym === oldEntry.sym);
             const lineDist = Math.abs(newLine - oldEntry.line);
             if (!symMatch && lineDist > 15) continue;
-            candidates.push({
-                newId: nw.id,
-                oldId: oldEntry.oldId,
-                prev: oldEntry.prev,
-                symRank: symMatch ? 0 : 1,
-                lineDist,
-            });
+            candidates.push({ newId: nw.id, oldId: oldEntry.oldId, prev: oldEntry.prev, symRank: symMatch ? 0 : 1, lineDist });
         }
     }
+    return candidates.sort((a, b) => a.symRank - b.symRank || a.lineDist - b.lineDist || (a.oldId < b.oldId ? -1 : a.oldId > b.oldId ? 1 : 0));
+}
 
-    candidates.sort((a, b) => a.symRank - b.symRank || a.lineDist - b.lineDist || (a.oldId < b.oldId ? -1 : a.oldId > b.oldId ? 1 : 0));
+function matchCarryOverMigrations(detectedItems, prevIssues, directMatchedIds, catSet, detSet, fileFilter, plan) {
+    const unmatchedNew = [];
+    for (let i = 0; i < detectedItems.length; i++) {
+        if (!prevIssues[detectedItems[i].id]) unmatchedNew.push({ idx: i, ...detectedItems[i] });
+    }
+    if (unmatchedNew.length === 0) return { migratedByNewId: new Map(), migratedOldIds: new Set(), idMigrationMap: new Map() };
+
+    const eligibleByKey = indexEligibleCarryOverPrev(prevIssues, directMatchedIds, catSet, detSet, fileFilter, plan);
+    if (eligibleByKey.size === 0) return { migratedByNewId: new Map(), migratedOldIds: new Set(), idMigrationMap: new Map() };
+
     const migratedByNewId = new Map();
     const migratedOldIds = new Set();
     const idMigrationMap = new Map();
-    for (const c of candidates) {
+    for (const c of collectCarryOverMatchCandidates(unmatchedNew, eligibleByKey)) {
         if (migratedByNewId.has(c.newId) || migratedOldIds.has(c.oldId)) continue;
         migratedByNewId.set(c.newId, c.prev);
         migratedOldIds.add(c.oldId);
@@ -776,6 +784,23 @@ function buildReopenedScanIssue(item, id, prev, scanNum) {
     };
 }
 
+function mergePreservedIssueFields(item, id, prev, scanNum, status, suppressed, extra = {}) {
+    const customDesc = item.custom_description ?? prev.custom_description;
+    return {
+        ...prev,
+        ...item,
+        id,
+        status,
+        suspect_hold: false,
+        suppressed,
+        last_seen_scan: scanNum,
+        note: item.note ?? prev.note ?? null,
+        attestation: item.attestation ?? prev.attestation ?? null,
+        ...(customDesc ? { custom_description: customDesc } : {}),
+        ...extra,
+    };
+}
+
 function upsertDetectedScanIssue(item, id, prev, scanNum, nextIssues, newIds, reopenedIds, resurfacedIds = [], suppressions = null) {
     const matchedEntry = suppressions ? findMatchingSuppressionEntry({ ...item, id }, suppressions) : null;
     if (!prev) {
@@ -784,19 +809,9 @@ function upsertDetectedScanIssue(item, id, prev, scanNum, nextIssues, newIds, re
         return;
     }
     if (matchedEntry) {
-        nextIssues[id] = {
-            ...prev,
-            ...item,
-            id,
-            status: prev.status === "false_positive" || matchedEntry.kind === "false_positive" ? "false_positive" : "wontfix",
-            suspect_hold: false,
-            suppressed: true,
-            last_seen_scan: scanNum,
-            note: item.note ?? prev.note ?? null,
-            attestation: item.attestation ?? prev.attestation ?? null,
-            ...(item.custom_description ?? prev.custom_description ? { custom_description: item.custom_description ?? prev.custom_description } : {}),
-            ...(matchedEntry.reason && !prev.reason ? { reason: matchedEntry.reason } : {}),
-        };
+        const status = prev.status === "false_positive" || matchedEntry.kind === "false_positive" ? "false_positive" : "wontfix";
+        const extra = matchedEntry.reason && !prev.reason ? { reason: matchedEntry.reason } : {};
+        nextIssues[id] = mergePreservedIssueFields(item, id, prev, scanNum, status, true, extra);
         return;
     }
     if (prev.status === "fixed" || prev.status === "auto_resolved") {
@@ -804,7 +819,11 @@ function upsertDetectedScanIssue(item, id, prev, scanNum, nextIssues, newIds, re
         reopenedIds.push(id);
         return;
     }
-    const shouldResurface = prev.status === "deferred" && prev.resurface_after_scan !== undefined && prev.resurface_after_scan !== null && scanNum >= Number(prev.resurface_after_scan);
+    const shouldResurface =
+        prev.status === "deferred" &&
+        prev.resurface_after_scan !== undefined &&
+        prev.resurface_after_scan !== null &&
+        scanNum >= Number(prev.resurface_after_scan);
     if (shouldResurface) {
         const resurfaced = buildReopenedScanIssue(item, id, prev, scanNum);
         delete resurfaced.resurface_after_scan;
@@ -814,18 +833,8 @@ function upsertDetectedScanIssue(item, id, prev, scanNum, nextIssues, newIds, re
         return;
     }
     const isSupp = Boolean(prev.suppressed);
-    nextIssues[id] = {
-        ...prev,
-        ...item,
-        id,
-        status: isSupp ? (prev.status === "false_positive" ? "false_positive" : "wontfix") : prev.status,
-        suspect_hold: false,
-        suppressed: isSupp,
-        last_seen_scan: scanNum,
-        note: item.note ?? prev.note ?? null,
-        attestation: item.attestation ?? prev.attestation ?? null,
-        ...(item.custom_description ?? prev.custom_description ? { custom_description: item.custom_description ?? prev.custom_description } : {}),
-    };
+    const preservedStatus = isSupp ? (prev.status === "false_positive" ? "false_positive" : "wontfix") : prev.status;
+    nextIssues[id] = mergePreservedIssueFields(item, id, prev, scanNum, preservedStatus, isSupp);
 }
 
 /**
@@ -1049,6 +1058,38 @@ function buildActiveScanDiff(scanNum, nextIssues, rec, newlyStaleDims) {
     };
 }
 
+function countReconcileTransitions(rec) {
+    return (
+        rec.newIds.length +
+        rec.autoResolvedIds.length +
+        rec.reopenedIds.length +
+        rec.verifiedFixedIds.length +
+        rec.suspectHeldIds.length +
+        rec.resurfacedIds.length +
+        rec.suppressedIds.length +
+        (rec.migratedIds?.length || 0)
+    );
+}
+
+function resetSubjectiveAssessmentsForScan(nextSubjective, nowIso) {
+    for (const sDef of Object.values(SUBJECTIVE_DIMENSIONS)) {
+        if (sDef.reset_on_scan !== false && nextSubjective[sDef.id]) {
+            nextSubjective[sDef.id] = {
+                score: 0,
+                placeholder: true,
+                reset_by: "scan_reset_subjective",
+                updated_at: nowIso,
+            };
+        }
+    }
+}
+
+function syncPlanScanCursor(plan, scanCount) {
+    if (!plan) return;
+    plan.resolves_since_last_scan = 0;
+    if (!plan.scan_count_at_plan_start) plan.scan_count_at_plan_start = scanCount;
+}
+
 /**
  * Merge newly detected mechanical issues into persistent `state`, computing the scan diff
  * (`newIssues`, `autoResolved`, `reopened`, `remainingOpen`, `suspectHeld`) and updating scan counters.
@@ -1068,49 +1109,25 @@ export function mergeScanIntoState(state, detectedIssues, potentials, plan, opts
         scanNum,
     });
     const nextIssues = rec.issues;
-    const transitions =
-        rec.newIds.length +
-        rec.autoResolvedIds.length +
-        rec.reopenedIds.length +
-        rec.verifiedFixedIds.length +
-        rec.suspectHeldIds.length +
-        rec.resurfacedIds.length +
-        rec.suppressedIds.length +
-        (rec.migratedIds?.length || 0);
     const hasPendingDeferredResurface = Object.values(state.issues || {}).some(
         (i) => i.status === "deferred" && i.resurface_after_scan !== undefined && i.resurface_after_scan !== null,
     );
-
-    if (
+    const isNoopScan =
         !opts.force &&
         !opts.forceResolve &&
         !opts.resetSubjective &&
         prevScanCount > 0 &&
-        state.last_scan_fingerprint &&
         state.last_scan_fingerprint === fingerprint &&
-        transitions === 0 &&
-        !hasPendingDeferredResurface
-    ) {
-        if (plan) {
-            plan.resolves_since_last_scan = 0;
-            if (!plan.scan_count_at_plan_start) plan.scan_count_at_plan_start = prevScanCount;
-        }
+        countReconcileTransitions(rec) === 0 &&
+        !hasPendingDeferredResurface;
+
+    if (isNoopScan) {
+        syncPlanScanCursor(plan, prevScanCount);
         return buildNoopScanResult(state, prevScanCount, nowIso, ignoreSummary);
     }
 
     const nextSubjective = { ...(state.subjective_assessments || {}) };
-    if (opts.resetSubjective) {
-        for (const sDef of Object.values(SUBJECTIVE_DIMENSIONS)) {
-            if (sDef.reset_on_scan !== false && nextSubjective[sDef.id]) {
-                nextSubjective[sDef.id] = {
-                    score: 0,
-                    placeholder: true,
-                    reset_by: "scan_reset_subjective",
-                    updated_at: nowIso,
-                };
-            }
-        }
-    }
+    if (opts.resetSubjective) resetSubjectiveAssessmentsForScan(nextSubjective, nowIso);
     const newlyStaleDims =
         !opts.resetSubjective && (rec.newIds.length > 0 || rec.reopenedIds.length > 0)
             ? markStaleSubjectiveAssessments(nextSubjective, nextIssues, [...rec.newIds, ...rec.reopenedIds], scanNum)
@@ -1130,10 +1147,7 @@ export function mergeScanIntoState(state, detectedIssues, potentials, plan, opts
     };
 
     cleanupStaleDismissals(nextState);
-    if (plan) {
-        plan.resolves_since_last_scan = 0;
-        if (!plan.scan_count_at_plan_start) plan.scan_count_at_plan_start = scanNum;
-    }
+    syncPlanScanCursor(plan, scanNum);
 
     return {
         state: nextState,
@@ -1340,4 +1354,32 @@ export function wildcardToRegExp(pattern) {
         .replace(/\*/g, ".*")
         .replace(/\?/g, ".");
     return new RegExp(`^${escaped}$`, "i");
+}
+
+/**
+ * Check whether a completed triage in `plan` has become stale due to new open review findings
+ * or >10% growth in open mechanical defects (`is_triage_stale` in upstream desloppify).
+ */
+export function isTriageStale(plan, state, mechanicalGrowthThreshold = 0.1) {
+    if (!plan?.triage?.completed) return false;
+    const allIssues = Object.values(state?.issues || {});
+    const openReviewIds = allIssues
+        .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
+        .map((i) => i.id);
+    const knownReviewIds = new Set(plan.triage.triaged_review_ids || []);
+    if (openReviewIds.some((id) => !knownReviewIds.has(id))) {
+        return true;
+    }
+
+    const lastMech = Number(plan.triage.last_mechanical_count || 0);
+    const currentMech = allIssues.filter(
+        (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
+    ).length;
+    if (lastMech > 0) {
+        const growth = (currentMech - lastMech) / lastMech;
+        if (growth > mechanicalGrowthThreshold) return true;
+    } else if (currentMech > 0 && knownReviewIds.size === 0) {
+        return true;
+    }
+    return false;
 }

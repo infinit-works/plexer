@@ -25,8 +25,7 @@ import {
     normalizeDimensionKey,
 } from "./constants.js";
 import { buildDimensionPromptsForLangs, buildReviewSystemPrompt } from "./dimensions.js";
-import { isTriageStale } from "./queue.js";
-import { emptyLivingPlan, healthDir, loadLivingPlan, mintIssueId } from "./state.js";
+import { emptyLivingPlan, healthDir, isTriageStale, loadLivingPlan, mintIssueId } from "./state.js";
 import { SCORED_ZONES } from "./zones.js";
 
 export { REVIEWER_PERSONAS };
@@ -39,44 +38,17 @@ export function blindPacketFilePath(contextDir) {
     return join(healthDir(contextDir), BLIND_PACKET_FILE);
 }
 
-/**
- * Check whether the holistic subjective review is unassessed, stale (> `maxAgeDays`),
- * or has experienced >20% file-count drift since the last review.
- */
-export function detectReviewCoverage(state, totalProdFiles, maxAgeDays = 30) {
-    if (totalProdFiles <= 0) {
-        return { status: "not_applicable", stale: false, reason: null };
-    }
-    const holistic = state.review_cache?.holistic;
-    const hasSubjective = Object.keys(state.subjective_assessments || {}).length > 0;
-    if (!holistic && !hasSubjective) {
-        return {
-            status: "unreviewed",
-            stale: true,
-            reason: "No holistic codebase review on record — run `plexer health review --prepare`",
-        };
-    }
-
+function collectStaleSubjectiveDimensions(state) {
     const staleDimensions = [];
     for (const [k, v] of Object.entries(state.subjective_assessments || {})) {
-        if (v && typeof v === "object" && v.stale) {
-            const norm = normalizeDimensionKey(k);
-            if (norm && !staleDimensions.includes(norm)) staleDimensions.push(norm);
-        }
+        if (!v || typeof v !== "object" || !v.stale) continue;
+        const norm = normalizeDimensionKey(k);
+        if (norm && !staleDimensions.includes(norm)) staleDimensions.push(norm);
     }
-    if (staleDimensions.length > 0) {
-        return {
-            status: "stale_dimensions",
-            stale: true,
-            stale_dimensions: staleDimensions,
-            reason: `Subjective dimension(s) marked stale by new mechanical findings (${staleDimensions.join(", ")}) — re-review recommended`,
-        };
-    }
+    return staleDimensions;
+}
 
-    if (maxAgeDays === 0) {
-        return { status: "fresh", stale: false, stale_dimensions: [], reason: null };
-    }
-
+function checkHolisticAgeOrDrift(holistic, totalProdFiles, maxAgeDays) {
     if (holistic?.reviewed_at) {
         const reviewedMs = Date.parse(holistic.reviewed_at);
         if (Number.isFinite(reviewedMs)) {
@@ -92,7 +64,6 @@ export function detectReviewCoverage(state, totalProdFiles, maxAgeDays = 30) {
             }
         }
     }
-
     if (holistic?.total_files && holistic.total_files > 0) {
         const drift = Math.abs(totalProdFiles - holistic.total_files) / holistic.total_files;
         if (drift > 0.2) {
@@ -105,8 +76,39 @@ export function detectReviewCoverage(state, totalProdFiles, maxAgeDays = 30) {
             };
         }
     }
+    return null;
+}
 
-    return { status: "fresh", stale: false, stale_dimensions: [], reason: null };
+/**
+ * Check whether the holistic subjective review is unassessed, stale (> `maxAgeDays`),
+ * or has experienced >20% file-count drift since the last review.
+ */
+export function detectReviewCoverage(state, totalProdFiles, maxAgeDays = 30) {
+    if (totalProdFiles <= 0) return { status: "not_applicable", stale: false, reason: null };
+    const holistic = state.review_cache?.holistic;
+    const hasSubjective = Object.keys(state.subjective_assessments || {}).length > 0;
+    if (!holistic && !hasSubjective) {
+        return {
+            status: "unreviewed",
+            stale: true,
+            reason: "No holistic codebase review on record — run `plexer health review --prepare`",
+        };
+    }
+
+    const staleDimensions = collectStaleSubjectiveDimensions(state);
+    if (staleDimensions.length > 0) {
+        return {
+            status: "stale_dimensions",
+            stale: true,
+            stale_dimensions: staleDimensions,
+            reason: `Subjective dimension(s) marked stale by new mechanical findings (${staleDimensions.join(", ")}) — re-review recommended`,
+        };
+    }
+    if (maxAgeDays === 0) return { status: "fresh", stale: false, stale_dimensions: [], reason: null };
+
+    return checkHolisticAgeOrDrift(holistic, totalProdFiles, maxAgeDays) || {
+        status: "fresh", stale: false, stale_dimensions: [], reason: null,
+    };
 }
 
 function buildRequiredReviewOutputSchema(sessionId, token, selectedDimIds = null) {
@@ -158,48 +160,39 @@ function buildRequiredReviewOutputSchema(sessionId, token, selectedDimIds = null
     };
 }
 
-function resolveScopedBatches(state, dimensionPrompts, holisticContext, opts = {}) {
-    let allowedBatches = null;
-    if (opts.batches) {
-        const rawList = Array.isArray(opts.batches) ? opts.batches.join(",") : String(opts.batches);
-        const nums = rawList
-            .split(",")
-            .map((s) => Number(s.trim()))
-            .filter((n) => Number.isInteger(n) && n >= 1);
-        if (nums.length > 0) allowedBatches = new Set(nums);
-    }
+function resolveAllowedReviewBatchSet(batchesOpt) {
+    if (!batchesOpt) return null;
+    const rawList = Array.isArray(batchesOpt) ? batchesOpt.join(",") : String(batchesOpt);
+    const nums = rawList.split(",").map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n >= 1);
+    return nums.length > 0 ? new Set(nums) : null;
+}
 
-    let allowedDims = null;
+function resolveAllowedReviewDimSet(state, opts) {
     if (opts.dimensions) {
-        const rawList = Array.isArray(opts.dimensions)
-            ? opts.dimensions.join(",")
-            : String(opts.dimensions);
-        const dims = rawList
-            .split(",")
-            .map((s) => normalizeDimensionKey(s))
-            .filter((d) => Boolean(SUBJECTIVE_DIMENSIONS[d]));
-        if (dims.length > 0) allowedDims = new Set(dims);
-    } else if (opts.staleOnly) {
-        const subAssess = state.subjective_assessments || {};
-        const staleOrUnassessed = Object.keys(SUBJECTIVE_DIMENSIONS).filter((dimId) => {
-            const entry = subAssess[dimId] || subAssess[SUBJECTIVE_DIMENSIONS[dimId].short_id];
-            if (!entry || typeof entry.score !== "number" || entry.placeholder) return true;
-            return Boolean(entry.stale);
-        });
-        allowedDims = new Set(
-            staleOrUnassessed.length > 0 ? staleOrUnassessed : Object.keys(SUBJECTIVE_DIMENSIONS),
-        );
+        const rawList = Array.isArray(opts.dimensions) ? opts.dimensions.join(",") : String(opts.dimensions);
+        const dims = rawList.split(",").map((s) => normalizeDimensionKey(s)).filter((d) => Boolean(SUBJECTIVE_DIMENSIONS[d]));
+        return dims.length > 0 ? new Set(dims) : null;
     }
+    if (!opts.staleOnly) return null;
+    const subAssess = state.subjective_assessments || {};
+    const staleOrUnassessed = Object.keys(SUBJECTIVE_DIMENSIONS).filter((dimId) => {
+        const entry = subAssess[dimId] || subAssess[SUBJECTIVE_DIMENSIONS[dimId].short_id];
+        return !entry || typeof entry.score !== "number" || entry.placeholder || Boolean(entry.stale);
+    });
+    return new Set(staleOrUnassessed.length > 0 ? staleOrUnassessed : Object.keys(SUBJECTIVE_DIMENSIONS));
+}
 
+function resolveScopedBatches(state, dimensionPrompts, holisticContext, opts = {}) {
+    const allowedBatches = resolveAllowedReviewBatchSet(opts.batches);
+    const allowedDims = resolveAllowedReviewDimSet(state, opts);
     const filteredBatches = [];
     const selectedDimIds = [];
+
     for (const b of DIMENSION_BATCHES) {
         if (allowedBatches && !allowedBatches.has(b.batch)) continue;
-        const dimsInBatch = allowedDims
-            ? b.dimensions.filter((d) => allowedDims.has(d))
-            : b.dimensions;
+        const dimsInBatch = allowedDims ? b.dimensions.filter((d) => allowedDims.has(d)) : b.dimensions;
         if (dimsInBatch.length === 0) continue;
-        for (const d of dimsInBatch) selectedDimIds.push(d);
+        selectedDimIds.push(...dimsInBatch);
         const persona = REVIEWER_PERSONAS[(b.batch - 1) % REVIEWER_PERSONAS.length];
         filteredBatches.push({
             batch: b.batch,
@@ -207,9 +200,7 @@ function resolveScopedBatches(state, dimensionPrompts, holisticContext, opts = {
             persona,
             output_file: `batch-${b.batch}.raw.txt`,
             dimensions: dimsInBatch.map((d) => dimensionPrompts[d]),
-            concern_signals: dimsInBatch.includes("design_coherence")
-                ? holisticContext.concerns
-                : [],
+            concern_signals: dimsInBatch.includes("design_coherence") ? holisticContext.concerns : [],
         });
     }
     return { filteredBatches, selectedDimIds };
@@ -871,56 +862,54 @@ function validateReviewPayload(rawAssessments, rawFindings, dimensionJudgment, o
     return { errors, normalizedAssessments, validFindings };
 }
 
+const PRESERVED_TRIAGED_REVIEW_STATUSES = new Set(["false_positive", "wontfix", "deferred", "triaged_out"]);
+
+function buildImportedReviewIssueRecord(f, id, primaryFile, prev, scanNum) {
+    const keepTriaged = Boolean(prev && (PRESERVED_TRIAGED_REVIEW_STATUSES.has(prev.status) || prev.suppressed));
+    const wasResolved = Boolean(prev && (prev.status === "fixed" || prev.status === "auto_resolved"));
+    return {
+        ...(prev || {}),
+        id,
+        detector: "review",
+        category: "review",
+        dimension: f.dimension,
+        tier: "T3",
+        confidence: ["high", "medium", "low"].includes(f.confidence) ? f.confidence : "medium",
+        severity: f.confidence === "high" ? "high" : "medium",
+        file: primaryFile,
+        line: 1,
+        end_line: 1,
+        span: "L1-L1",
+        identifier: f.identifier,
+        summary: `[${SUBJECTIVE_DIMENSIONS[f.dimension]?.name || f.dimension}] ${f.summary}`,
+        suggestion: f.suggestion,
+        evidence: f.evidence,
+        related_files: f.related_files,
+        status: keepTriaged ? prev.status : "open",
+        suppressed: keepTriaged ? Boolean(prev.suppressed) : false,
+        verified: keepTriaged ? Boolean(prev.verified) : false,
+        first_seen_scan: prev?.first_seen_scan || scanNum,
+        last_seen_scan: scanNum,
+        ...(wasResolved ? { reopen_count: (prev.reopen_count || 0) + 1, reopened_at_scan: scanNum } : {}),
+    };
+}
+
 function storeImportedReviewFindings(state, validFindings, importedDimSet, nowIso) {
     const newFindingIds = new Set();
     let importedFindings = 0;
     const scanNum = state.scan_count || 1;
-    const preservedTriagedStatuses = new Set(["false_positive", "wontfix", "deferred", "triaged_out"]);
 
     for (const f of validFindings) {
         const primaryFile = f.related_files[0] || "repo";
         const id = mintIssueId("review", primaryFile, `${f.dimension}_${f.identifier}`);
         newFindingIds.add(id);
-        const prev = state.issues[id];
-        const keepTriaged = Boolean(
-            prev && (preservedTriagedStatuses.has(prev.status) || prev.suppressed),
-        );
-        const wasResolved = Boolean(
-            prev && (prev.status === "fixed" || prev.status === "auto_resolved"),
-        );
-
-        state.issues[id] = {
-            ...(prev || {}),
-            id,
-            detector: "review",
-            category: "review",
-            dimension: f.dimension,
-            tier: "T3",
-            confidence: ["high", "medium", "low"].includes(f.confidence) ? f.confidence : "medium",
-            severity: f.confidence === "high" ? "high" : "medium",
-            file: primaryFile,
-            line: 1,
-            end_line: 1,
-            span: "L1-L1",
-            identifier: f.identifier,
-            summary: `[${SUBJECTIVE_DIMENSIONS[f.dimension]?.name || f.dimension}] ${f.summary}`,
-            suggestion: f.suggestion,
-            evidence: f.evidence,
-            related_files: f.related_files,
-            status: keepTriaged ? prev.status : "open",
-            suppressed: keepTriaged ? Boolean(prev.suppressed) : false,
-            verified: keepTriaged ? Boolean(prev.verified) : false,
-            first_seen_scan: prev?.first_seen_scan || scanNum,
-            last_seen_scan: scanNum,
-            ...(wasResolved ? { reopen_count: (prev.reopen_count || 0) + 1, reopened_at_scan: scanNum } : {}),
-        };
+        state.issues[id] = buildImportedReviewIssueRecord(f, id, primaryFile, state.issues[id], scanNum);
         importedFindings += 1;
     }
 
     for (const [id, iss] of Object.entries(state.issues || {})) {
         if (iss.detector !== "review" || iss.status !== "open") continue;
-        const normDim = normalizeDimensionKey(iss.dimension);
-        if (importedDimSet.has(normDim) && !newFindingIds.has(id)) {
+        if (importedDimSet.has(normalizeDimensionKey(iss.dimension)) && !newFindingIds.has(id)) {
             iss.status = "auto_resolved";
             iss.verified = true;
             iss.resolved_at = nowIso;
@@ -929,27 +918,39 @@ function storeImportedReviewFindings(state, validFindings, importedDimSet, nowIs
     return importedFindings;
 }
 
+function cleanDimensionJudgment(rawJudgment) {
+    if (!rawJudgment || typeof rawJudgment !== "object") return null;
+    return {
+        dimension_character: String(rawJudgment.dimension_character || "").trim(),
+        score_rationale: String(rawJudgment.score_rationale || "").trim(),
+        strengths: Array.isArray(rawJudgment.strengths) ? rawJudgment.strengths.slice(0, 5).map(String) : [],
+    };
+}
+
+function applyImportedDismissedConcerns(state, dismissedConcerns, nowIso) {
+    if (dismissedConcerns.length === 0) return;
+    if (!state.concern_dismissals) state.concern_dismissals = {};
+    const concernMap = new Map(generateConcerns(state).map((c) => [c.fingerprint, c]));
+    for (const d of dismissedConcerns) {
+        if (!d?.fingerprint) continue;
+        const matched = concernMap.get(d.fingerprint);
+        state.concern_dismissals[d.fingerprint] = {
+            dismissed_at: nowIso,
+            reasoning: String(d.reasoning || "Dismissed during holistic review"),
+            source_issue_ids: matched ? matched.source_issues : [],
+        };
+    }
+}
+
 function applyImportedSubjectiveAssessments(state, normalizedAssessments, dimensionJudgment, dismissedConcerns, payload, opts, nowIso) {
     if (!state.subjective_assessments) state.subjective_assessments = {};
     let importedDims = 0;
+    const attested = Boolean(opts.attestedExternal || opts.manualOverride || payload.session?.id);
 
     for (const [dim, num] of Object.entries(normalizedAssessments)) {
         const sDef = SUBJECTIVE_DIMENSIONS[dim];
-        const rawJudgment =
-            dimensionJudgment[dim] ||
-            (sDef?.short_id ? dimensionJudgment[sDef.short_id] : null) ||
-            null;
-        const cleanedJudgment =
-            rawJudgment && typeof rawJudgment === "object"
-                ? {
-                      dimension_character: String(rawJudgment.dimension_character || "").trim(),
-                      score_rationale: String(rawJudgment.score_rationale || "").trim(),
-                      strengths: Array.isArray(rawJudgment.strengths)
-                          ? rawJudgment.strengths.slice(0, 5).map(String)
-                          : [],
-                  }
-                : null;
-
+        const rawJudgment = dimensionJudgment[dim] || (sDef?.short_id ? dimensionJudgment[sDef.short_id] : null) || null;
+        const cleanedJudgment = cleanDimensionJudgment(rawJudgment);
         if (sDef?.short_id && state.subjective_assessments[sDef.short_id]) {
             delete state.subjective_assessments[sDef.short_id];
         }
@@ -959,27 +960,13 @@ function applyImportedSubjectiveAssessments(state, normalizedAssessments, dimens
             assessed_at: nowIso,
             stale: false,
             stale_reason: null,
-            attested: Boolean(opts.attestedExternal || opts.manualOverride || payload.session?.id),
+            attested,
             ...(cleanedJudgment ? { judgment: cleanedJudgment } : {}),
         };
         importedDims += 1;
     }
 
-    if (dismissedConcerns.length > 0) {
-        if (!state.concern_dismissals) state.concern_dismissals = {};
-        const currentConcerns = generateConcerns(state);
-        const concernMap = new Map(currentConcerns.map((c) => [c.fingerprint, c]));
-        for (const d of dismissedConcerns) {
-            if (!d?.fingerprint) continue;
-            const matched = concernMap.get(d.fingerprint);
-            state.concern_dismissals[d.fingerprint] = {
-                dismissed_at: nowIso,
-                reasoning: String(d.reasoning || "Dismissed during holistic review"),
-                source_issue_ids: matched ? matched.source_issues : [],
-            };
-        }
-    }
-
+    applyImportedDismissedConcerns(state, dismissedConcerns, nowIso);
     return importedDims;
 }
 
@@ -1586,6 +1573,41 @@ export async function runReviewBatches(
     };
 }
 
+function summarizeTopTriageDetectors(openIssues) {
+    const byDet = new Map();
+    for (const iss of openIssues) byDet.set(iss.detector, (byDet.get(iss.detector) || 0) + 1);
+    return [...byDet.entries()].sort((a, b) => b[1] - a[1]).map(([d, c]) => `${d} (${c})`).join(", ");
+}
+
+function recordCompletedTriageStages(plan, state, openIssues, parsed, nowIso) {
+    delete plan.triage.last_error;
+    const topDets = summarizeTopTriageDetectors(openIssues);
+    plan.triage.stages.observe = {
+        report: parsed.observe || `Observed ${openIssues.length} open findings across: ${topDets || "none"}.`,
+        updated_at: nowIso,
+    };
+    plan.triage.stages.reflect = {
+        report: parsed.reflect || "Reviewed root causes and cross-module dependencies across open findings.",
+        updated_at: nowIso,
+    };
+    plan.triage.stages.organize = {
+        report: parsed.organize || "Prioritized high-tier architectural and boundary issues before local cleanup.",
+        updated_at: nowIso,
+    };
+    plan.triage.completed = true;
+    plan.triage.strategy = parsed.strategy || "Execute top-ranked clusters in order, verifying callers and tests after each batch.";
+    plan.triage.completed_at = nowIso;
+    if (state?.issues) {
+        const allIssues = Object.values(state.issues);
+        plan.triage.triaged_review_ids = allIssues
+            .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
+            .map((i) => i.id);
+        plan.triage.last_mechanical_count = allIssues.filter(
+            (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
+        ).length;
+    }
+}
+
 /**
  * Automate living plan triage stages (`observe`, `reflect`, `organize`, `complete`)
  * via the configured CLI runner (`plexer health plan triage --run-stages`).
@@ -1608,20 +1630,13 @@ export async function runTriageStages(rootDir, contextDir, state, plan, opts = {
         "",
         JSON.stringify(openIssues, null, 2),
     ].join("\n");
-
     const promptPath = join(hDir, "triage.prompt.md");
     writeFileSync(promptPath, promptText, "utf8");
 
     let parsed = null;
     let runnerError = null;
     try {
-        const rawOut = await invokeRunnerSubprocess(
-            rootDir,
-            runner,
-            runnerCmd,
-            promptPath,
-            promptText,
-        );
+        const rawOut = await invokeRunnerSubprocess(rootDir, runner, runnerCmd, promptPath, promptText);
         parsed = parseReviewRawText(rawOut);
     } catch (err) {
         runnerError = err?.message || String(err || "Triage runner failed");
@@ -1632,63 +1647,14 @@ export async function runTriageStages(rootDir, contextDir, state, plan, opts = {
     if (!plan.triage.stages) plan.triage.stages = {};
 
     if (runnerError || !parsed) {
-        plan.triage.last_error = {
-            message: runnerError || "Triage runner returned empty output",
-            runner: runnerCmd || runner,
-            at: nowIso,
-        };
+        plan.triage.last_error = { message: runnerError || "Triage runner returned empty output", runner: runnerCmd || runner, at: nowIso };
         return {
-            ok: false,
-            action: "plan_triage_run_stages",
-            status: "error",
-            error: plan.triage.last_error.message,
-            runner: runnerCmd || runner,
-            stage: "error",
-            triage: plan.triage,
-            stale: state ? isTriageStale(plan, state) : false,
+            ok: false, action: "plan_triage_run_stages", status: "error",
+            error: plan.triage.last_error.message, runner: runnerCmd || runner, stage: "error",
+            triage: plan.triage, stale: state ? isTriageStale(plan, state) : false,
         };
     }
 
-    delete plan.triage.last_error;
-    const byDet = new Map();
-    for (const iss of openIssues) {
-        byDet.set(iss.detector, (byDet.get(iss.detector) || 0) + 1);
-    }
-    const topDets = [...byDet.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([d, c]) => `${d} (${c})`)
-        .join(", ");
-
-    const observeReport =
-        parsed.observe || `Observed ${openIssues.length} open findings across: ${topDets || "none"}.`;
-    const reflectReport =
-        parsed.reflect || "Reviewed root causes and cross-module dependencies across open findings.";
-    const organizeReport =
-        parsed.organize || "Prioritized high-tier architectural and boundary issues before local cleanup.";
-    const strategyReport =
-        parsed.strategy || "Execute top-ranked clusters in order, verifying callers and tests after each batch.";
-
-    plan.triage.stages.observe = { report: observeReport, updated_at: nowIso };
-    plan.triage.stages.reflect = { report: reflectReport, updated_at: nowIso };
-    plan.triage.stages.organize = { report: organizeReport, updated_at: nowIso };
-    plan.triage.completed = true;
-    plan.triage.strategy = strategyReport;
-    plan.triage.completed_at = nowIso;
-    if (state?.issues) {
-        const allIssues = Object.values(state.issues);
-        plan.triage.triaged_review_ids = allIssues
-            .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
-            .map((i) => i.id);
-        plan.triage.last_mechanical_count = allIssues.filter(
-            (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
-        ).length;
-    }
-
-    return {
-        action: "plan_triage_run_stages",
-        runner: runnerCmd || runner,
-        stage: "complete",
-        triage: plan.triage,
-        stale: false,
-    };
+    recordCompletedTriageStages(plan, state, openIssues, parsed, nowIso);
+    return { action: "plan_triage_run_stages", runner: runnerCmd || runner, stage: "complete", triage: plan.triage, stale: false };
 }

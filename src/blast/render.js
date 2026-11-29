@@ -85,88 +85,73 @@ export function mermaidDiagram(r) {
  * from the same helper. Without it the list is unchanged, so a caller that has no
  * checkout (a test, a piped report) loses nothing but the snippet.
  */
+function riskSummaryLine(r, markdown = false) {
+    if (!r.risk) return null;
+    const { score, level, siteCount, untestedAreas, staleAreas } = r.risk;
+    const bits = [`${score}/100`];
+    if (siteCount > 0) bits.push(plural(siteCount, "AST site"));
+    if (untestedAreas > 0) bits.push(plural(untestedAreas, "untested area"));
+    else if (staleAreas > 0) bits.push(`${staleAreas} stale test area${staleAreas === 1 ? "" : "s"}`);
+    if (markdown) return `Risk: **${String(level || "low").toUpperCase()}** (${bits.join(" · ")})`;
+    return `  risk: ${level} (${bits.join(", ")})`;
+}
+
+function appendMarkdownDetailsSection(out, summaryHtml, rows) {
+    out.push("", "<details>", `<summary>${summaryHtml}</summary>`, "", ...rows, "", "</details>");
+}
+
+function appendMarkdownExtraSections(out, r) {
+    if (Array.isArray(r.coChanges) && r.coChanges.length > 0) {
+        const rows = r.coChanges.map((c) => {
+            const pct = Math.round((c.couplingRatio ?? (c.totalCommits ? c.coCommits / c.totalCommits : 0)) * 100);
+            const edgeTag = !c.hasStaticEdge ? " `[no static edge]`" : "";
+            return `- **\`${c.partner}\`** ← \`${c.source}\` — ${c.coCommits}/${c.totalCommits} (${pct}%)${edgeTag}`;
+        });
+        appendMarkdownDetailsSection(out, `<strong>Co-change warnings (untouched partners)</strong> — ${plural(r.coChanges.length, "file")}`, rows);
+    }
+    if (Array.isArray(r.layerViolations) && r.layerViolations.length > 0) {
+        const rows = r.layerViolations.map((v) =>
+            `- **\`${v.sourceFile}\`** → **\`${v.targetFile}\`** (${v.relation}, rule \`${v.ruleFrom}\` → \`${v.ruleTo}\`)${v.reason ? ` — ${v.reason}` : ""}`,
+        );
+        appendMarkdownDetailsSection(out, `<strong>Layer boundary violations</strong> — ${plural(r.layerViolations.length, "violation")}`, rows);
+    }
+    if (Array.isArray(r.healthHotspots) && r.healthHotspots.length > 0) {
+        const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
+        const rows = r.healthHotspots.flatMap((h) => [
+            `- **\`${h.file}\`** (${h.role}, ${plural(h.count, "finding")}, max ${h.max_tier})`,
+            ...h.issues.map((iss) => `  - \`[${iss.tier} · ${iss.detector}]\` \`${iss.span || "L1"}\` — ${iss.summary}`),
+        ]);
+        appendMarkdownDetailsSection(out, `<strong>Health hotspots on touched/impacted files</strong> — ${plural(totalIssues, "open finding")} across ${plural(r.healthHotspots.length, "file")}`, rows);
+    }
+}
+
 export function markdownReport(r, opts = {}) {
     const out = [];
     const symbols = r.modules.reduce((n, m) => n + m.symbols.length, 0);
-    out.push("### 🌱 plexer blast radius");
-    out.push("");
-    out.push(headline(r, symbols));
+    out.push("### 🌱 plexer blast radius", "", headline(r, symbols));
+    const riskLine = riskSummaryLine(r, true);
+    if (riskLine) out.push(riskLine);
     const testLine = testHeadline(r);
-    if (testLine)
-        out.push(testLine);
+    if (testLine) out.push(testLine);
     // Above the diagram on purpose: it is the one line in this comment the author
     // ACTS on rather than reads, and it costs a single row before the picture.
     const tag = tagLine(r);
-    if (tag)
-        out.push(tag);
+    if (tag) out.push(tag);
     if (symbols > 0) {
         const diagram = mermaidDiagram(r);
-        if (diagram) {
-            out.push("");
-            out.push("```mermaid");
-            out.push(diagram);
-            out.push("```");
-        }
-        out.push("");
-        out.push(...impactTable(r));
+        if (diagram) out.push("", "```mermaid", diagram, "```");
+        out.push("", ...impactTable(r));
     }
     const owners = ownerSection(r);
-    if (owners.length > 0) {
-        out.push("");
-        out.push(...owners);
-    }
+    if (owners.length > 0) out.push("", ...owners);
     out.push("");
     const reach = reachTerms(r.seeds, r.changed);
     const read = fileReader(opts.root);
     out.push(...detailSections(r, symbols, (s) => impactedEvidence(s, reach, read)));
     const caveats = caveatLines(r);
-    if (caveats.length > 0) {
-        out.push("");
-        for (const line of caveats)
-            out.push(line);
-    }
-    if (Array.isArray(r.coChanges) && r.coChanges.length > 0) {
-        out.push("");
-        out.push("<details>");
-        out.push(`<summary><strong>Co-change warnings (untouched partners)</strong> — ${plural(r.coChanges.length, "file")}</summary>`);
-        out.push("");
-        for (const c of r.coChanges) {
-            const pct = Math.round((c.couplingRatio ?? (c.totalCommits ? c.coCommits / c.totalCommits : 0)) * 100);
-            const edgeTag = !c.hasStaticEdge ? " `[no static edge]`" : "";
-            out.push(`- **\`${c.partner}\`** ← \`${c.source}\` — ${c.coCommits}/${c.totalCommits} (${pct}%)${edgeTag}`);
-        }
-        out.push("");
-        out.push("</details>");
-    }
-    if (Array.isArray(r.layerViolations) && r.layerViolations.length > 0) {
-        out.push("");
-        out.push("<details>");
-        out.push(`<summary><strong>Layer boundary violations</strong> — ${plural(r.layerViolations.length, "violation")}</summary>`);
-        out.push("");
-        for (const v of r.layerViolations) {
-            const reason = v.reason ? ` — ${v.reason}` : "";
-            out.push(`- **\`${v.sourceFile}\`** → **\`${v.targetFile}\`** (${v.relation}, rule \`${v.ruleFrom}\` → \`${v.ruleTo}\`)${reason}`);
-        }
-        out.push("");
-        out.push("</details>");
-    }
-    if (Array.isArray(r.healthHotspots) && r.healthHotspots.length > 0) {
-        const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
-        out.push("");
-        out.push("<details>");
-        out.push(`<summary><strong>Health hotspots on touched/impacted files</strong> — ${plural(totalIssues, "open finding")} across ${plural(r.healthHotspots.length, "file")}</summary>`);
-        out.push("");
-        for (const h of r.healthHotspots) {
-            out.push(`- **\`${h.file}\`** (${h.role}, ${plural(h.count, "finding")}, max ${h.max_tier})`);
-            for (const iss of h.issues) {
-                out.push(`  - \`[${iss.tier} · ${iss.detector}]\` \`${iss.span || "L1"}\` — ${iss.summary}`);
-            }
-        }
-        out.push("");
-        out.push("</details>");
-    }
-    out.push("");
-    out.push(`<sub>\`plexer blast\` · ${r.basis} · ${depthLabel(r.depth)} · ${plural(r.changed.length, "changed file")}</sub>`);
+    if (caveats.length > 0) out.push("", ...caveats);
+    appendMarkdownExtraSections(out, r);
+    out.push("", `<sub>\`plexer blast\` · ${r.basis} · ${depthLabel(r.depth)} · ${plural(r.changed.length, "changed file")}</sub>`);
     return out.join("\n") + "\n";
 }
 function headline(r, symbols) {
@@ -504,8 +489,10 @@ export function textReport(r) {
         `blast radius — ${r.basis} (${depthLabel(r.depth)})`,
         `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")}`,
         `  impacted: ${plural(symbols, "symbol")} in ${plural(r.modules.length, "area")}`,
-        "",
     ];
+    const riskLine = riskSummaryLine(r, false);
+    if (riskLine) lines.push(riskLine);
+    lines.push("");
     for (const line of caveatLines(r))
         lines.push(line.replace(/⚠️ /, "⚠ "), "");
     appendBlastModules(lines, r, symbols);

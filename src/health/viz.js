@@ -9,12 +9,10 @@ import { dirname, join, resolve } from "node:path";
 const gitHistoryCache = new Map();
 
 function gitHistoryStamp(rootDir, contextDir) {
-    let headMtime = 0;
-    let indexMtime = 0;
-    let refsMtime = 0;
-    try { headMtime = Math.round(statSync(join(rootDir, ".git/HEAD")).mtimeMs); } catch {}
-    try { indexMtime = Math.round(statSync(join(rootDir, ".git/logs/HEAD")).mtimeMs); } catch {}
-    try { refsMtime = Math.round(statSync(join(rootDir, ".git/packed-refs")).mtimeMs); } catch {}
+    const safeMtime = (rel) => Math.round(statSync(join(rootDir, rel), { throwIfNoEntry: false })?.mtimeMs || 0);
+    const headMtime = safeMtime(".git/HEAD");
+    const indexMtime = safeMtime(".git/logs/HEAD");
+    const refsMtime = safeMtime(".git/packed-refs");
     return `${resolve(rootDir)}::${resolve(contextDir || rootDir)}::${headMtime}:${indexMtime}:${refsMtime}`;
 }
 import { analyzeGitHistory } from "../blast/history.js";
@@ -639,58 +637,55 @@ function buildTreemapHtmlDocument(tree, scores) {
 </html>\n`;
 }
 
+function resolveCachedGitHistory(contextDir, opts = {}) {
+    if (opts.gitHistory) return opts.gitHistory;
+    try {
+        const rootDir = opts.rootDir || dirname(resolve(contextDir));
+        const cacheKey = gitHistoryStamp(rootDir, contextDir);
+        if (gitHistoryCache.has(cacheKey)) {
+            return gitHistoryCache.get(cacheKey);
+        }
+        const gitHistory = analyzeGitHistory(rootDir, contextDir);
+        if (gitHistoryCache.size > 24) gitHistoryCache.clear();
+        gitHistoryCache.set(cacheKey, gitHistory);
+        return gitHistory;
+    } catch {
+        return null;
+    }
+}
+
+function resolveTreemapInputs(arg1, arg2, arg3, arg4, arg5, opts) {
+    if (typeof arg1 === "object" && arg1 !== null) {
+        const directOpts = arg3 || {};
+        return {
+            isDirectTreeCall: true,
+            tree: arg1,
+            scores: arg2 || { strict: 100, overall: 100, objective: 100, verified: 100 },
+            outPath: directOpts.output ? resolve(directOpts.output) : null,
+        };
+    }
+    const contextDir = arg1;
+    const gitHistory = resolveCachedGitHistory(contextDir, opts);
+    return {
+        isDirectTreeCall: false,
+        tree: buildHealthTreeData(arg2, arg3, arg4, arg5, { ...opts, gitHistory }),
+        scores: opts.scores || computeScoreSnapshot(arg3),
+        outPath: opts.output ? resolve(opts.output) : join(healthDir(contextDir), "treemap.html"),
+    };
+}
+
 /**
  * Generate a 100% offline, zero-CDN self-contained interactive HTML squarified treemap (`plexer health viz`).
  */
 export function generateHealthTreemapHtml(arg1, arg2, arg3, arg4, arg5, opts = {}) {
-    const isDirectTreeCall = typeof arg1 === "object" && arg1 !== null;
-    let tree;
-    let scores;
-    let outPath = null;
-
-    if (isDirectTreeCall) {
-        tree = arg1;
-        scores = arg2 || { strict: 100, overall: 100, objective: 100, verified: 100 };
-        const directOpts = arg3 || {};
-        if (directOpts.output) outPath = resolve(directOpts.output);
-    } else {
-        const contextDir = arg1;
-        const graph = arg2;
-        const state = arg3;
-        const zoneMap = arg4;
-        const readLines = arg5;
-        let gitHistory = opts.gitHistory || null;
-        if (!gitHistory) {
-            try {
-                const rootDir = opts.rootDir || dirname(resolve(contextDir));
-                const cacheKey = gitHistoryStamp(rootDir, contextDir);
-                if (gitHistoryCache.has(cacheKey)) {
-                    gitHistory = gitHistoryCache.get(cacheKey);
-                } else {
-                    gitHistory = analyzeGitHistory(rootDir, contextDir);
-                    if (gitHistoryCache.size > 24) gitHistoryCache.clear();
-                    gitHistoryCache.set(cacheKey, gitHistory);
-                }
-            } catch {
-                gitHistory = null;
-            }
-        }
-        tree = buildHealthTreeData(graph, state, zoneMap, readLines, { ...opts, gitHistory });
-        scores = opts.scores || computeScoreSnapshot(state);
-        outPath = opts.output
-            ? resolve(opts.output)
-            : join(healthDir(contextDir), "treemap.html");
-    }
-
+    const { isDirectTreeCall, tree, scores, outPath } = resolveTreemapInputs(arg1, arg2, arg3, arg4, arg5, opts);
     const html = buildTreemapHtmlDocument(tree, scores);
 
     if (outPath && opts.write !== false) {
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, html, "utf8");
     }
-    if (isDirectTreeCall) {
-        return html;
-    }
+    if (isDirectTreeCall) return html;
     return {
         output_path: outPath,
         total_files: tree.file_count,
@@ -699,5 +694,31 @@ export function generateHealthTreemapHtml(arg1, arg2, arg3, arg4, arg5, opts = {
         open_issues: tree.open_issues,
         scores,
         html,
+    };
+}
+
+/**
+ * Build compact JSON treemap payload (tree + scores + totals) for native in-app rendering
+ * without constructing an HTML iframe document.
+ */
+export function buildCompactTreemapData(contextDir, graph, state, zoneMap, readLines, opts = {}) {
+    if (!graph || !state) return null;
+    const gitHistory = resolveCachedGitHistory(contextDir, opts);
+    const tree = buildHealthTreeData(graph, state, zoneMap, readLines, { ...opts, gitHistory });
+    const scores = opts.scores || computeScoreSnapshot(state);
+    return {
+        tree,
+        scores: {
+            strict: Number(scores?.strict ?? 100),
+            overall: Number(scores?.overall ?? 100),
+            objective: Number(scores?.objective ?? 100),
+            verified: Number(scores?.verified ?? 100),
+        },
+        meta: {
+            total_files: tree.file_count,
+            total_loc: tree.loc,
+            total_churn: tree.total_churn || 0,
+            open_issues: tree.open_issues,
+        },
     };
 }

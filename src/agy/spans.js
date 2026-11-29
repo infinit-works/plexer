@@ -381,6 +381,36 @@ export function applySeenSpansFilter(askResult, seenSpans, relPrefix = '') {
     return { ask: { ...askResult, hits }, dedupedCount };
 }
 
+function trimSeenSpanPairsForEdit(prev, cutoff, hasEndCutoff, endCutoff) {
+    const kept = [];
+    for (const pair of prev) {
+        if (!Array.isArray(pair) || pair.length < 2)
+            continue;
+        const s = Number(pair[0]);
+        const e = Number(pair[1]);
+        if (hasEndCutoff) {
+            if (e < cutoff || s > endCutoff) {
+                kept.push([s, e]);
+                continue;
+            }
+            if (s < cutoff)
+                kept.push([s, cutoff - 1]);
+            if (e > endCutoff)
+                kept.push([endCutoff + 1, e]);
+        } else if (s < cutoff) {
+            kept.push([s, Math.min(e, cutoff - 1)]);
+        }
+    }
+    return kept;
+}
+
+function matchesSpanTargetKey(key, normTarget) {
+    const normKey = normalizeRelFile(key);
+    return normKey === normTarget
+        || normKey.endsWith(`/${normTarget}`)
+        || normTarget.endsWith(`/${normKey}`);
+}
+
 /**
  * Invalidate or truncate `seenSpans` entries for `relFile` at or after `firstChangedLine`
  * after an edit so post-edit reads and `[plan review]` handoffs are never marked seen.
@@ -397,11 +427,7 @@ export function invalidateEditedSpans(seenSpans, relFile, firstChangedLine = 1, 
     const endCutoff = hasEndCutoff ? Math.floor(Number(lastChangedLine)) : null;
     let changed = false;
     for (const key of Object.keys(seenSpans)) {
-        const normKey = normalizeRelFile(key);
-        const matches = normKey === normTarget
-            || normKey.endsWith(`/${normTarget}`)
-            || normTarget.endsWith(`/${normKey}`);
-        if (!matches)
+        if (!matchesSpanTargetKey(key, normTarget))
             continue;
         changed = true;
         if (cutoff <= 1 && !hasEndCutoff) {
@@ -409,26 +435,7 @@ export function invalidateEditedSpans(seenSpans, relFile, firstChangedLine = 1, 
             continue;
         }
         const prev = Array.isArray(seenSpans[key]) ? seenSpans[key] : [];
-        const kept = [];
-        for (const pair of prev) {
-            if (!Array.isArray(pair) || pair.length < 2)
-                continue;
-            const s = Number(pair[0]);
-            const e = Number(pair[1]);
-            if (hasEndCutoff) {
-                if (e < cutoff || s > endCutoff) {
-                    kept.push([s, e]);
-                    continue;
-                }
-                if (s < cutoff)
-                    kept.push([s, cutoff - 1]);
-                if (e > endCutoff)
-                    kept.push([endCutoff + 1, e]);
-            }
-            else if (s < cutoff) {
-                kept.push([s, Math.min(e, cutoff - 1)]);
-            }
-        }
+        const kept = trimSeenSpanPairsForEdit(prev, cutoff, hasEndCutoff, endCutoff);
         if (kept.length > 0)
             seenSpans[key] = kept;
         else

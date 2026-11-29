@@ -27,7 +27,7 @@ export async function runWorkspaceBuild(root, opts) {
         if (Object.keys(childConfigPatch).length > 0) {
             patchBuildConfig(childDir, childConfigPatch);
         }
-        const g = await buildGraph(childDir, { reuse: opts.reuse, extensions: opts.extensions });
+        const g = await buildGraph(childDir, { reuse: opts.reuse, extensions: opts.extensions, exportWiring: Boolean(opts.exportWiring) });
         console.log(`✓ ${childName}/: ${g.nodes} nodes, ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
         for (const e of g.errors)
             console.error(`✗ ${childName}/: ${e}`);

@@ -96,6 +96,35 @@ function handleMcpToolCall(id, params, root, dirOverride, sessionState, lifecycl
         });
 }
 
+const MCP_METHOD_HANDLERS = {
+    initialize: (id, params, ctx) => {
+        if (id === undefined) return;
+        const hasTools = advertised().length > 0;
+        reply(id, {
+            protocolVersion: params?.protocolVersion ?? '2024-11-05',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'plexer', version: ctx.version },
+            ...(hasTools ? { instructions: mcpInstructions() } : {}),
+        });
+    },
+    'notifications/initialized': (_id, _params, ctx) => ctx.requestRoots(),
+    'notifications/roots/list_changed': (_id, _params, ctx) => ctx.requestRoots(),
+    'notifications/cancelled': () => {},
+    ping: (id) => { if (id !== undefined) reply(id, {}); },
+    'tools/list': (id) => {
+        if (id === undefined) return;
+        reply(id, {
+            tools: advertised().map((t) => ({
+                name: t.name, description: t.description, inputSchema: t.inputSchema,
+                ...(t.annotations ? { annotations: t.annotations } : {}),
+            })),
+        });
+    },
+    'tools/call': (id, params, ctx) => {
+        if (id !== undefined) handleMcpToolCall(id, params, ctx.root, ctx.dirOverride, ctx.sessionState, ctx.lifecycle);
+    },
+};
+
 function dispatchMcpMessage(msg, ctx) {
     const { id, method, params } = msg;
     if (method === undefined && id !== undefined) {
@@ -105,45 +134,9 @@ function dispatchMcpMessage(msg, ctx) {
     }
     const isNotification = id === undefined;
     try {
-        switch (method) {
-            case 'initialize': {
-                if (isNotification) return;
-                const hasTools = advertised().length > 0;
-                reply(id, {
-                    protocolVersion: params?.protocolVersion ?? '2024-11-05',
-                    capabilities: { tools: {} },
-                    serverInfo: { name: 'plexer', version: ctx.version },
-                    ...(hasTools ? { instructions: mcpInstructions() } : {}),
-                });
-                return;
-            }
-            case 'notifications/initialized':
-            case 'notifications/roots/list_changed':
-                ctx.requestRoots();
-                return;
-            case 'notifications/cancelled':
-                return;
-            case 'ping':
-                if (!isNotification) reply(id, {});
-                return;
-            case 'tools/list': {
-                if (isNotification) return;
-                reply(id, {
-                    tools: advertised().map((t) => ({
-                        name: t.name,
-                        description: t.description,
-                        inputSchema: t.inputSchema,
-                        ...(t.annotations ? { annotations: t.annotations } : {}),
-                    })),
-                });
-                return;
-            }
-            case 'tools/call':
-                if (!isNotification) handleMcpToolCall(id, params, ctx.root, ctx.dirOverride, ctx.sessionState, ctx.lifecycle);
-                return;
-            default:
-                if (!isNotification) replyError(id, -32601, `method not found: ${method}`);
-        }
+        const handler = MCP_METHOD_HANDLERS[method];
+        if (handler) handler(id, params, ctx);
+        else if (!isNotification) replyError(id, -32601, `method not found: ${method}`);
     } catch (err) {
         if (!isNotification) replyError(id ?? null, -32603, err instanceof Error ? err.message : String(err));
     }

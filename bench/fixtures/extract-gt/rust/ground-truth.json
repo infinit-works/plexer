@@ -1,0 +1,66 @@
+{
+  "language": "rust",
+  "tier": "breadth",
+  "symbols": [
+    { "path": "src/contracts.rs", "name": "Store", "kind": ["interface", "trait"], "startLine": 1 },
+    { "path": "src/contracts.rs", "name": "put", "kind": "method", "owner": "Store", "startLine": 2 },
+    { "path": "src/contracts.rs", "name": "BoxTarget", "kind": "struct", "startLine": 4 },
+    { "path": "src/contracts.rs", "name": "deliver", "kind": "method", "owner": "BoxTarget", "startLine": 6 },
+    { "path": "src/contracts.rs", "name": "Boxed", "kind": "struct", "startLine": 10 },
+    { "path": "src/contracts.rs", "name": "unwrap", "kind": "method", "owner": "Boxed", "startLine": 14 },
+
+    { "path": "src/impls.rs", "name": "MemStore", "kind": "struct", "startLine": 3 },
+    { "path": "src/impls.rs", "name": "put", "kind": "method", "owner": "MemStore", "startLine": 5 },
+    { "path": "src/impls.rs", "name": "FluentTarget", "kind": "struct", "startLine": 9 },
+    { "path": "src/impls.rs", "name": "commit", "kind": "method", "owner": "FluentTarget", "startLine": 11 },
+    { "path": "src/impls.rs", "name": "Builder", "kind": "struct", "startLine": 15 },
+    { "path": "src/impls.rs", "name": "new", "kind": "method", "owner": "Builder", "startLine": 17 },
+    { "path": "src/impls.rs", "name": "with_tag", "kind": "method", "owner": "Builder", "startLine": 18 },
+    { "path": "src/impls.rs", "name": "build", "kind": "method", "owner": "Builder", "startLine": 19 },
+
+    { "path": "src/inner/leaf.rs", "name": "format_key", "kind": "function", "startLine": 1 },
+    { "path": "src/inner/mod.rs", "name": "leaf", "kind": "module", "startLine": 1 },
+
+    { "path": "src/decoy.rs", "name": "DecoyStore", "kind": "struct", "startLine": 1 },
+    { "path": "src/decoy.rs", "name": "put", "kind": "method", "owner": "DecoyStore", "startLine": 3 },
+    { "path": "src/decoy.rs", "name": "ShadowBox", "kind": "struct", "startLine": 5 },
+    { "path": "src/decoy.rs", "name": "unwrap", "kind": "method", "owner": "ShadowBox", "startLine": 7 },
+
+    { "path": "src/lib.rs", "name": "contracts", "kind": "module", "startLine": 1 },
+    { "path": "src/lib.rs", "name": "impls", "kind": "module", "startLine": 2 },
+    { "path": "src/lib.rs", "name": "inner", "kind": "module", "startLine": 3 },
+    { "path": "src/lib.rs", "name": "decoy", "kind": "module", "startLine": 4 },
+    { "path": "src/lib.rs", "name": "apply_cb", "kind": "function", "startLine": 8 },
+    { "path": "src/lib.rs", "name": "run_all", "kind": "function", "startLine": 11 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/impls.rs" }, "target": { "path": "src/contracts.rs" } },
+    { "relation": "implements", "source": { "path": "src/impls.rs", "name": "MemStore", "kind": "struct" }, "target": { "path": "src/contracts.rs", "name": "Store" } },
+
+    { "relation": "imports", "source": { "path": "src/inner/mod.rs" }, "target": { "path": "src/inner/leaf.rs" } },
+    { "relation": "reexports", "source": { "path": "src/inner/mod.rs" }, "target": { "path": "src/inner/leaf.rs" } },
+    { "relation": "reexports", "source": { "path": "src/lib.rs" }, "target": { "path": "src/inner/mod.rs" } },
+    { "relation": "imports", "source": { "path": "src/lib.rs" }, "target": { "path": "src/contracts.rs" } },
+    { "relation": "imports", "source": { "path": "src/lib.rs" }, "target": { "path": "src/impls.rs" } },
+    { "relation": "imports", "source": { "path": "src/lib.rs" }, "target": { "path": "src/decoy.rs" } },
+
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/contracts.rs", "name": "unwrap", "owner": "Boxed" }, "callSiteLines": [14] },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/contracts.rs", "name": "deliver", "owner": "BoxTarget" }, "callSiteLines": [14] },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "new", "owner": "Builder" }, "callSiteLines": [15] },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "with_tag", "owner": "Builder" }, "callSiteLines": [15] },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "build", "owner": "Builder" }, "callSiteLines": [15] },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [15] },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/lib.rs", "name": "apply_cb" }, "callSiteLines": [16] },
+    { "relation": "references", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/inner/leaf.rs", "name": "format_key" } },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/contracts.rs", "name": "put", "owner": "Store" }, "callSiteLines": [17] },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "put", "owner": "MemStore" }, "callSiteLines": [17] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/decoy.rs", "name": "put", "owner": "DecoyStore" }, "reason": "unrelated DecoyStore::put must not link" },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/decoy.rs", "name": "unwrap", "owner": "ShadowBox" }, "reason": "unrelated ShadowBox::unwrap must not link" },
+    { "relation": "implements", "source": { "path": "src/decoy.rs", "name": "DecoyStore" }, "target": { "path": "src/contracts.rs", "name": "Store" }, "reason": "DecoyStore does not implement Store" },
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "apply_cb" }, "target": { "path": "src/decoy.rs", "anySymbol": true }, "reason": "apply_cb must not link to decoy" },
+    { "relation": "calls", "source": { "path": "src/impls.rs", "anySymbol": true }, "target": { "path": "src/decoy.rs", "anySymbol": true }, "reason": "impls must not link to decoy" },
+    { "relation": "references", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/decoy.rs", "anySymbol": true }, "reason": "comment mention must not reference decoy" }
+  ]
+}

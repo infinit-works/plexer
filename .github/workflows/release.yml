@@ -73,7 +73,7 @@ jobs:
           git -C "$smoke/repo" add .
           git -C "$smoke/repo" -c commit.gpgsign=false commit -q -m "init"
 
-          HOME="$smoke/home" node "$pkg/bin/plexer.js" init --no-agents "$smoke/repo"
+          HOME="$smoke/home" node "$pkg/bin/plexer.js" init --no-global --no-hooks --no-mcp "$smoke/repo"
           ask_out="$(node "$pkg/bin/plexer.js" ask "hello" "$smoke/repo" --source --dir "$smoke/repo/plexer")"
           echo "$ask_out"
           grep -q "hello" <<<"$ask_out"

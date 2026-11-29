@@ -451,151 +451,104 @@ export async function federateCheck(root, override, opts = {}) {
         lines.push("", cov);
     return { text: lines.join("\n") + "\n", ok, repos, missing: wg.missing };
 }
-export function federateSkeleton(root, override, file, opts = {}) {
-    const wg = loadWorkspaceGraphs(root, override);
-    if (wg.loaded.length === 0) {
-        return { file, entries: [], note: "no wiring graph — run `plexer build` first" };
-    }
-    const norm = String(file ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
-    const [firstSeg, ...rest] = norm.split("/");
-    if (wg.missing.includes(firstSeg) && rest.length > 0) {
-        return { file, entries: [], note: `workspace repo "${firstSeg}" is not built — run \`plexer build\` in ${firstSeg}/` };
-    }
-    const loadedChild = wg.loaded.find((l) => l.child === firstSeg);
-    if (loadedChild && rest.length > 0) {
-        const subFile = rest.join("/");
-        const r = skeleton(join(root, loadedChild.child), subFile, opts);
-        if (Array.isArray(r.files)) {
-            return {
-                files: r.files.map((f) => `${loadedChild.child}/${f}`),
-                entries: r.entries.map((e) => ({ ...e, file: `${loadedChild.child}/${e.file}` })),
-            };
-        }
+function prefixChildSkeletonResult(child, r, fallbackFile) {
+    if (Array.isArray(r.files)) {
         return {
-            ...r,
-            file: r.entries.length > 0 ? `${loadedChild.child}/${r.file}` : file,
-            entries: r.entries.map((e) => (e.file ? { ...e, file: `${loadedChild.child}/${e.file}` } : e)),
+            files: r.files.map((f) => `${child}/${f}`),
+            entries: r.entries.map((e) => ({ ...e, file: `${child}/${e.file}` })),
         };
     }
+    return {
+        ...r,
+        file: r.entries.length > 0 ? `${child}/${r.file}` : fallbackFile,
+        entries: r.entries.map((e) => (e.file ? { ...e, file: `${child}/${e.file}` } : e)),
+    };
+}
+
+function collectCrossChildSkeletonMatches(root, wg, norm, opts) {
     const matches = [];
     const ambiguousNotes = [];
     for (const { child } of wg.loaded) {
         const r = skeleton(join(root, child), norm, opts);
         if (Array.isArray(r.files)) {
-            for (const f of r.files) {
-                matches.push({
-                    child,
-                    r: {
-                        file: f,
-                        entries: r.entries.filter((e) => e.file === f),
-                    },
-                });
-            }
+            for (const f of r.files)
+                matches.push({ child, r: { file: f, entries: r.entries.filter((e) => e.file === f) } });
         }
         else if (r.entries.length > 0) {
             matches.push({ child, r });
         }
         else if (r.note?.startsWith("ambiguous — matches:")) {
-            const subMatches = r.note
-                .slice("ambiguous — matches:".length)
-                .split(",")
-                .map((s) => `${child}/${s.trim()}`);
-            ambiguousNotes.push(...subMatches);
+            ambiguousNotes.push(...r.note.slice("ambiguous — matches:".length).split(",").map((s) => `${child}/${s.trim()}`));
         }
     }
+    return { matches, ambiguousNotes };
+}
+
+export function federateSkeleton(root, override, file, opts = {}) {
+    const wg = loadWorkspaceGraphs(root, override);
+    if (wg.loaded.length === 0)
+        return { file, entries: [], note: "no wiring graph — run `plexer build` first" };
+    const norm = String(file ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const [firstSeg, ...rest] = norm.split("/");
+    if (wg.missing.includes(firstSeg) && rest.length > 0)
+        return { file, entries: [], note: `workspace repo "${firstSeg}" is not built — run \`plexer build\` in ${firstSeg}/` };
+    const loadedChild = wg.loaded.find((l) => l.child === firstSeg);
+    if (loadedChild && rest.length > 0)
+        return prefixChildSkeletonResult(loadedChild.child, skeleton(join(root, loadedChild.child), rest.join("/"), opts), file);
+    const { matches, ambiguousNotes } = collectCrossChildSkeletonMatches(root, wg, norm, opts);
     if (matches.length === 1 && ambiguousNotes.length === 0) {
         const { child, r } = matches[0];
-        return {
-            ...r,
-            file: `${child}/${r.file}`,
-            entries: r.entries.map((e) => (e.file ? { ...e, file: `${child}/${e.file}` } : e)),
-        };
+        return { ...r, file: `${child}/${r.file}`, entries: r.entries.map((e) => (e.file ? { ...e, file: `${child}/${e.file}` } : e)) };
     }
     if (matches.length > 1 || ambiguousNotes.length > 0) {
         if (opts.allMatches && ambiguousNotes.length === 0) {
-            const sortedMatches = [...matches].sort((a, b) =>
-                `${a.child}/${a.r.file}`.localeCompare(`${b.child}/${b.r.file}`),
-            );
+            const sortedMatches = [...matches].sort((a, b) => `${a.child}/${a.r.file}`.localeCompare(`${b.child}/${b.r.file}`));
             return {
                 files: sortedMatches.map(({ child, r }) => `${child}/${r.file}`),
-                entries: sortedMatches.flatMap(({ child, r }) =>
-                    r.entries.map((e) => ({ ...e, file: `${child}/${e.file ?? r.file}` })),
-                ),
+                entries: sortedMatches.flatMap(({ child, r }) => r.entries.map((e) => ({ ...e, file: `${child}/${e.file ?? r.file}` }))),
             };
         }
-        const allPaths = [
-            ...matches.map(({ child, r }) => `${child}/${r.file}`),
-            ...ambiguousNotes,
-        ].sort();
-        return {
-            file,
-            entries: [],
-            note: `ambiguous — matches: ${allPaths.join(", ")}`,
-            error: `ambiguous path "${file}" — matches: ${allPaths.join(", ")}`,
-        };
+        const allPaths = [...matches.map(({ child, r }) => `${child}/${r.file}`), ...ambiguousNotes].sort();
+        return { file, entries: [], note: `ambiguous — matches: ${allPaths.join(", ")}`, error: `ambiguous path "${file}" — matches: ${allPaths.join(", ")}` };
     }
     return { file, entries: [], note: "no definitions indexed for this file" };
 }
+
+function federateSingleReadSpec(root, wg, rawSpec, opts) {
+    const norm = rawSpec.replace(/\\/g, "/").replace(/^\/+/, "");
+    const [firstSeg, ...rest] = norm.split("/");
+    if (wg.missing.includes(firstSeg) && rest.length > 0)
+        return [{ spec: rawSpec, error: `workspace repo "${firstSeg}" is not built — run \`plexer build\` in ${firstSeg}/` }];
+    const loadedChild = wg.loaded.find((l) => l.child === firstSeg);
+    if (loadedChild && rest.length > 0) {
+        return readSpans(join(root, loadedChild.child), [rest.join("/")], opts).blocks.map((b) =>
+            b.error ? { ...b, spec: rawSpec } : { ...b, spec: rawSpec, file: `${loadedChild.child}/${b.file}` },
+        );
+    }
+    const childHits = [];
+    for (const { child } of wg.loaded) {
+        const b = readSpans(join(root, child), [norm], opts).blocks[0];
+        if (b && !b.error)
+            childHits.push({ child, b });
+    }
+    if (childHits.length === 1)
+        return [{ ...childHits[0].b, spec: rawSpec, file: `${childHits[0].child}/${childHits[0].b.file}` }];
+    if (childHits.length > 1) {
+        const allPaths = childHits.map(({ child, b }) => `${child}/${b.file}`).sort();
+        return [{ spec: rawSpec, error: `ambiguous span "${rawSpec}" — matches: ${allPaths.join(", ")}` }];
+    }
+    return [{ spec: rawSpec, error: `cannot read "${rawSpec}" in any workspace repo` }];
+}
+
 export function federateRead(root, override, spanSpecs, opts = {}) {
     const wg = loadWorkspaceGraphs(root, override);
     const specs = (Array.isArray(spanSpecs) ? spanSpecs : [spanSpecs])
         .flatMap((s) => String(s).split(","))
         .map((s) => s.trim())
         .filter(Boolean);
-    if (wg.loaded.length === 0) {
+    if (wg.loaded.length === 0)
         return { blocks: specs.map((spec) => ({ spec, error: "no wiring graph — run `plexer build` first" })) };
-    }
-    const blocks = [];
-    for (const rawSpec of specs) {
-        const norm = rawSpec.replace(/\\/g, "/").replace(/^\/+/, "");
-        const [firstSeg, ...rest] = norm.split("/");
-        if (wg.missing.includes(firstSeg) && rest.length > 0) {
-            blocks.push({
-                spec: rawSpec,
-                error: `workspace repo "${firstSeg}" is not built — run \`plexer build\` in ${firstSeg}/`,
-            });
-            continue;
-        }
-        const loadedChild = wg.loaded.find((l) => l.child === firstSeg);
-        if (loadedChild && rest.length > 0) {
-            const subSpec = rest.join("/");
-            const r = readSpans(join(root, loadedChild.child), [subSpec], opts);
-            for (const b of r.blocks) {
-                blocks.push(
-                    b.error
-                        ? { ...b, spec: rawSpec }
-                        : { ...b, spec: rawSpec, file: `${loadedChild.child}/${b.file}` },
-                );
-            }
-            continue;
-        }
-        const childHits = [];
-        for (const { child } of wg.loaded) {
-            const r = readSpans(join(root, child), [norm], opts);
-            const b = r.blocks[0];
-            if (b && !b.error) {
-                childHits.push({ child, b });
-            }
-        }
-        if (childHits.length === 1) {
-            const { child, b } = childHits[0];
-            blocks.push({ ...b, spec: rawSpec, file: `${child}/${b.file}` });
-        }
-        else if (childHits.length > 1) {
-            const allPaths = childHits.map(({ child, b }) => `${child}/${b.file}`).sort();
-            blocks.push({
-                spec: rawSpec,
-                error: `ambiguous span "${rawSpec}" — matches: ${allPaths.join(", ")}`,
-            });
-        }
-        else {
-            blocks.push({
-                spec: rawSpec,
-                error: `cannot read "${rawSpec}" in any workspace repo`,
-            });
-        }
-    }
-    return { blocks };
+    return { blocks: specs.flatMap((rawSpec) => federateSingleReadSpec(root, wg, rawSpec, opts)) };
 }
 function resolveUniqueCallersMatches(graph, queries, childIn) {
     const matches = [];

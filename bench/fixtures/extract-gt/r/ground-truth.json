@@ -1,0 +1,45 @@
+{
+  "language": "r",
+  "tier": "depth",
+  "symbols": [
+    { "path": "R/helpers.R", "name": "normalize_val", "kind": "function", "startLine": 1 },
+    { "path": "R/helpers.R", "name": "apply_cb", "kind": "function", "startLine": 4 },
+
+    { "path": "R/classes.R", "name": "BaseRepo", "kind": "class", "startLine": 1 },
+    { "path": "R/classes.R", "name": "save", "kind": "method", "owner": "BaseRepo", "startLine": 3 },
+    { "path": "R/classes.R", "name": "DiskRepo", "kind": "class", "startLine": 6 },
+    { "path": "R/classes.R", "name": "save", "kind": "method", "owner": "DiskRepo", "startLine": 9 },
+    { "path": "R/classes.R", "name": "Builder", "kind": "class", "startLine": 14 },
+    { "path": "R/classes.R", "name": "with_tag", "kind": "method", "owner": "Builder", "startLine": 16 },
+    { "path": "R/classes.R", "name": "build", "kind": "method", "owner": "Builder", "startLine": 17 },
+    { "path": "R/classes.R", "name": "create_builder", "kind": "function", "startLine": 20 },
+
+    { "path": "R/decoy.R", "name": "DecoyRepo", "kind": "class", "startLine": 1 },
+    { "path": "R/decoy.R", "name": "save", "kind": "method", "owner": "DecoyRepo", "startLine": 3 },
+
+    { "path": "R/app.R", "name": "run_pipeline", "kind": "function", "startLine": 3 }
+  ],
+  "edges": [
+    { "relation": "extends", "source": { "path": "R/classes.R", "name": "DiskRepo", "kind": "class" }, "target": { "path": "R/classes.R", "name": "BaseRepo", "kind": "class" } },
+    { "relation": "calls", "source": { "path": "R/classes.R", "name": "save", "owner": "DiskRepo" }, "target": { "path": "R/classes.R", "name": "save", "owner": "BaseRepo" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "R/classes.R", "name": "build", "owner": "Builder" }, "target": { "path": "R/classes.R", "name": "DiskRepo", "kind": "class" }, "callSiteLines": [17] },
+    { "relation": "calls", "source": { "path": "R/classes.R", "name": "create_builder" }, "target": { "path": "R/classes.R", "name": "Builder", "kind": "class" }, "callSiteLines": [21] },
+
+    { "relation": "imports", "source": { "path": "R/app.R" }, "target": { "path": "R/helpers.R" } },
+    { "relation": "imports", "source": { "path": "R/app.R" }, "target": { "path": "R/classes.R" } },
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "DiskRepo", "kind": "class" }, "callSiteLines": [5] },
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "save", "owner": "DiskRepo" }, "callSiteLines": [6, 7] },
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "create_builder" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "with_tag", "owner": "Builder" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "build", "owner": "Builder" }, "callSiteLines": [7] },
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/helpers.R", "name": "apply_cb" }, "callSiteLines": [8] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/decoy.R", "name": "save", "owner": "DecoyRepo" }, "reason": "unrelated DecoyRepo$save must not link" },
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/decoy.R", "name": "DecoyRepo" }, "reason": "comment mention must not link" },
+    { "relation": "extends", "source": { "path": "R/decoy.R", "name": "DecoyRepo" }, "target": { "path": "R/classes.R", "name": "BaseRepo" }, "reason": "DecoyRepo does not inherit BaseRepo" },
+    { "relation": "references", "source": { "path": "R/app.R", "anySymbol": true }, "target": { "path": "R/decoy.R", "anySymbol": true }, "reason": "decoy must not be referenced" },
+    { "relation": "calls", "source": { "path": "R/helpers.R", "anySymbol": true }, "target": { "path": "R/decoy.R", "anySymbol": true }, "reason": "helpers must not link to decoy" },
+    { "relation": "calls", "source": { "path": "R/classes.R", "anySymbol": true }, "target": { "path": "R/decoy.R", "anySymbol": true }, "reason": "classes must not link to decoy" }
+  ]
+}
