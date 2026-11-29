@@ -1,6 +1,6 @@
 {
 	"name": "@plexer/cli",
-	"version": "2.1.0",
+	"version": "3.0.0",
 	"description": "Offline structural code graph for AI coding agents.",
 	"type": "module",
 	"bin": {
@@ -59,7 +59,9 @@
 		"bench": "node bench/run.js",
 		"bench:hard": "node bench/run.js --fixtures --hard --gate",
 		"bench:scale": "node bench/scale-stress.js --nodes 25000 --gate",
-		"bench:leakage": "node bench/audit-leakage.js"
+		"bench:leakage": "node bench/audit-leakage.js",
+		"bench:extract": "node bench/extract-ground-truth.js --gate",
+		"bench:viz": "node bench/viz-bench.js --gate"
 	},
 	"dependencies": {
 		"commander": "^15.0.0",
