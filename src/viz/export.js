@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { buildVizHealthPayload, renderHealthTreemapData } from "./serve.js";
+import { buildVizHealthPayload, encodeCompactCodeGraph, renderHealthTreemapData } from "./serve.js";
 
 /**
  * JSON safe to drop inside a `<script>` element.
@@ -25,8 +25,8 @@ export const VIEWER_ESM_ORDER = [
     "state.js",
     "transport.js",
     "spatial.js",
-    "layout-worker.js",
     "lod.js",
+    "gl-renderer.js",
     "renderer.js",
     "outline.js",
     "inspector.js",
@@ -37,27 +37,23 @@ export const VIEWER_ESM_ORDER = [
 
 function stripModuleDirectives(src) {
     return src
-        .replace(/^\s*import\s+(?:[\s\S]*?\s+from\s+)?["']\.\/[^"']+["'];?\s*$/gm, "")
-        .replace(/^\s*export\s+\{[^}]*\};?\s*$/gm, "")
-        .replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, "");
+        .replace(/^[ \t]*import\s+(?:[^;"'\n]*?\s+from\s+)?["']\.\/[^"']+["'];?[ \t]*$/gm, "")
+        .replace(/^[ \t]*import\s*\{[\s\S]*?\}\s*from\s*["']\.\/[^"']+["'];?[ \t]*$/gm, "")
+        .replace(/^[ \t]*export\s+\*\s+from\s+["']\.\/[^"']+["'];?[ \t]*$/gm, "")
+        .replace(/^[ \t]*export\s+\{[^}]*\};?[ \t]*$/gm, "")
+        .replace(/^[ \t]*export\s+default\s+/gm, "")
+        .replace(/^[ \t]*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, "");
 }
 
 function buildInlineViewerBundle(viewerDir) {
     const parts = [];
-    let workerSrc = "";
     for (const file of VIEWER_ESM_ORDER) {
         const full = join(viewerDir, file);
         if (!existsSync(full)) continue;
         const raw = readFileSync(full, "utf8");
-        if (file === "layout-worker.js") {
-            workerSrc = stripModuleDirectives(raw);
-        }
         parts.push(`// --- ${file} ---\n${stripModuleDirectives(raw)}`);
     }
-    return {
-        bundleJs: parts.join("\n\n"),
-        workerSrc,
-    };
+    return { bundleJs: parts.join("\n\n") };
 }
 
 /** The two tags this exporter rewrites, verbatim from viewer/index.html. */
@@ -70,19 +66,27 @@ export function exportViz(opts) {
         throw new Error("viz export: viewer/index.html no longer matches the asset tags this exporter rewrites");
     }
     const css = readFileSync(join(opts.viewerDir, "style.css"), "utf8");
-    const { bundleJs, workerSrc } = buildInlineViewerBundle(opts.viewerDir);
+    const { bundleJs } = buildInlineViewerBundle(opts.viewerDir);
     const tabs = opts.tabs ?? ["context", "code", "outline"];
     const wantContext = Boolean(opts.contextGraph) || tabs.includes("context");
     const context = opts.contextGraph ?? { nodes: [], edges: [], meta: {} };
-    const wanted = tabs.includes("code") || tabs.includes("modules") || tabs.includes("symbols") || tabs.includes("outline");
-    const code = wanted ? loadGraphCached(opts.contextDir) : null;
-    const codeNodes = code?.nodes?.length ?? 0;
-    const defaultTab = wantContext && (opts.contextGraph || context.nodes.length > 0 || codeNodes === 0) ? "context" : "code";
+    const wantedCode = tabs.includes("code") || tabs.includes("modules") || tabs.includes("symbols") || tabs.includes("outline");
+    const rawCode = wantedCode ? loadGraphCached(opts.contextDir) : null;
+    const codeNodes = rawCode?.nodes?.length ?? 0;
+    const compactCode = rawCode ? encodeCompactCodeGraph(rawCode) : null;
     const health = buildVizHealthPayload(opts.contextDir);
     const repoRoot = opts.rootDir ?? dirname(opts.contextDir);
     const wantTreemap = !opts.tabs || tabs.includes("treemap");
-    const treemapData = wantTreemap && health ? renderHealthTreemapData(repoRoot, opts.contextDir) : null;
-    const effectiveTabs = treemapData && !tabs.includes("treemap") ? [...tabs, "treemap"] : tabs.filter((t) => t !== "treemap" || Boolean(treemapData));
+    const treemapData = wantTreemap ? renderHealthTreemapData(repoRoot, opts.contextDir) : null;
+    const effectiveTabs = treemapData && !tabs.includes("treemap")
+        ? [...tabs, "treemap"]
+        : tabs.filter((t) => t !== "treemap" || Boolean(treemapData));
+    let defaultTab = "code";
+    if (wantContext && (opts.contextGraph || context.nodes.length > 0 || (codeNodes === 0 && !treemapData))) {
+        defaultTab = "context";
+    } else if (codeNodes === 0 && treemapData && effectiveTabs.includes("treemap")) {
+        defaultTab = "treemap";
+    }
     const contextGraph = {
         ...context,
         meta: { ...context.meta, repoName: opts.repoName, subtitle: opts.subtitle, defaultTab, tabs: effectiveTabs },
@@ -91,9 +95,8 @@ export function exportViz(opts) {
         "<script>window.__PLEXER_DATA__ = {",
         `  health: ${inlineJson(health)},`,
         `  treemapData: ${inlineJson(treemapData)},`,
-        `  workerSrc: ${inlineJson(workerSrc)},`,
         `  contextGraph: ${inlineJson(contextGraph)},`,
-        `  codeGraph: ${inlineJson(code)}`,
+        `  codeGraph: ${inlineJson(compactCode)}`,
         "};</script>",
     ].join("\n");
     const safeCss = css.replace(/<\/style/gi, "<\\/style");
@@ -104,5 +107,13 @@ export function exportViz(opts) {
     mkdirSync(opts.outDir, { recursive: true });
     const file = join(opts.outDir, "index.html");
     writeFileSync(file, page);
-    return { file, bytes: Buffer.byteLength(page), contextNodes: contextGraph.nodes.length, codeNodes, defaultTab, tabs };
+    return {
+        file,
+        bytes: Buffer.byteLength(page),
+        contextNodes: contextGraph.nodes.length,
+        codeNodes,
+        hasTreemap: Boolean(treemapData),
+        defaultTab,
+        tabs: effectiveTabs,
+    };
 }

@@ -28,24 +28,29 @@ import { fileReader, isSensitiveOrDotPath, MAX_SOURCE_READ_BYTES } from "../util
 
 const HEALTH_SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 const HEALTH_TIER_URGENCY = { T1: 4, T2: 3, T3: 2, T4: 1 };
+const MAX_HEALTH_ISSUES_PER_FILE = 100;
+
+function normalizeHealthRelPath(filePath) {
+    return String(filePath ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
+}
 
 function recordHealthIssueForFile(byFile, iss) {
-    const entry = (byFile[iss.file] ??= {
-        count: 0, max_severity: "low", max_tier: iss.tier || "T4",
+    const fileKey = normalizeHealthRelPath(iss.file);
+    if (!fileKey) return;
+    const entry = (byFile[fileKey] ??= {
+        count: 0, total_issues: 0, max_severity: "low", max_tier: iss.tier || "T4",
         zone: iss.zone || "production", issues: [],
     });
     entry.count += 1;
-    if (!entry.zone && iss.zone) entry.zone = iss.zone;
+    entry.total_issues = entry.count;
     if ((HEALTH_SEV_RANK[iss.severity] || 1) > (HEALTH_SEV_RANK[entry.max_severity] || 1))
         entry.max_severity = iss.severity || "medium";
     if ((HEALTH_TIER_URGENCY[iss.tier] || 0) > (HEALTH_TIER_URGENCY[entry.max_tier] || 0))
         entry.max_tier = iss.tier || "T2";
-    if (entry.issues.length < 15) {
-        entry.issues.push({
-            id: iss.id, detector: iss.detector, tier: iss.tier, severity: iss.severity,
-            span: iss.span, zone: iss.zone || entry.zone || "production", summary: iss.summary,
-        });
-    }
+    entry.issues.push({
+        id: iss.id, detector: iss.detector, tier: iss.tier, severity: iss.severity,
+        span: iss.span, zone: iss.zone || entry.zone || "production", summary: iss.summary,
+    });
 }
 
 export function buildVizHealthPayload(contextDir) {
@@ -59,6 +64,17 @@ export function buildVizHealthPayload(contextDir) {
         openCount += 1;
         recordHealthIssueForFile(byFile, iss);
     }
+    for (const entry of Object.values(byFile)) {
+        if (entry.issues.length > 1) {
+            entry.issues.sort((a, b) =>
+                (HEALTH_SEV_RANK[b.severity] || 0) - (HEALTH_SEV_RANK[a.severity] || 0) ||
+                (HEALTH_TIER_URGENCY[b.tier] || 0) - (HEALTH_TIER_URGENCY[a.tier] || 0),
+            );
+        }
+        if (entry.issues.length > MAX_HEALTH_ISSUES_PER_FILE) {
+            entry.issues.length = MAX_HEALTH_ISSUES_PER_FILE;
+        }
+    }
     return {
         scan_count: state.scan_count || 0,
         open_count: openCount,
@@ -69,8 +85,29 @@ export function buildVizHealthPayload(contextDir) {
 const PORT_ATTEMPTS = 10;
 const MAX_SSE_CLIENTS = 32;
 const WATCH_DEBOUNCE_MS = 300;
+const SSE_HEARTBEAT_MS = 25000;
 const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i;
 const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i;
+const SECRET_DIR_SEGMENTS = new Set([".git", ".aws", ".ssh", ".gnupg", ".kube"]);
+const SECRET_BASENAME_RE = /^(?:\.env(?:\..+)?|\.npmrc|\.pypirc|\.netrc|id_rsa|id_ed25519|id_ecdsa|id_dsa|credentials(?:\..+)?|secrets?(?:\..+)?)$|\.(?:pem|key|p12|pfx|jks|keystore)$/i;
+
+/**
+ * True when a repo-relative path targets VCS internals, credential stores, `.env*`, or key files.
+ * Unlike `isSensitiveOrDotPath`, legitimately indexed config/CI dotfiles (`.eslintrc.js`, `.github/...`)
+ * remain readable when they are explicitly indexed in the codebase graph.
+ */
+export function isSensitiveSecretPath(relPath) {
+    const raw = String(relPath ?? "").replace(/^\.\//, "");
+    if (!raw) return true;
+    const parts = raw.split(/[\\/]+/).filter(Boolean);
+    if (parts.length === 0) return true;
+    for (let i = 0; i < parts.length; i++) {
+        const seg = parts[i].toLowerCase();
+        if (SECRET_DIR_SEGMENTS.has(seg)) return true;
+    }
+    const base = parts[parts.length - 1];
+    return SECRET_BASENAME_RE.test(base) || isSensitiveOrDotPath(`safe/${base}`) && SECRET_BASENAME_RE.test(base);
+}
 const SECURITY_HEADERS = {
     "content-security-policy":
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'",
@@ -93,8 +130,8 @@ const STATIC_FILES = {
     "/state.js": { file: "state.js", type: "text/javascript; charset=utf-8" },
     "/transport.js": { file: "transport.js", type: "text/javascript; charset=utf-8" },
     "/spatial.js": { file: "spatial.js", type: "text/javascript; charset=utf-8" },
-    "/layout-worker.js": { file: "layout-worker.js", type: "text/javascript; charset=utf-8" },
     "/lod.js": { file: "lod.js", type: "text/javascript; charset=utf-8" },
+    "/gl-renderer.js": { file: "gl-renderer.js", type: "text/javascript; charset=utf-8" },
     "/renderer.js": { file: "renderer.js", type: "text/javascript; charset=utf-8" },
     "/outline.js": { file: "outline.js", type: "text/javascript; charset=utf-8" },
     "/inspector.js": { file: "inspector.js", type: "text/javascript; charset=utf-8" },
@@ -141,7 +178,7 @@ export function readJailedSourceExcerpt(repoRoot, realRepoRoot, contextDir, opts
     }
     const absFile = resolve(repoRoot, relPath);
     const relCheck = relPosix(repoRoot, absFile);
-    if (!relCheck || relCheck.startsWith("..") || isAbsolute(relCheck) || isSensitiveOrDotPath(relCheck)) {
+    if (!relCheck || relCheck.startsWith("..") || isAbsolute(relCheck) || isSensitiveSecretPath(relCheck)) {
         return { status: 403, body: { error: "path outside repository root or restricted" } };
     }
     const graph = contextDir ? loadGraphCached(contextDir) : null;
@@ -155,7 +192,7 @@ export function readJailedSourceExcerpt(repoRoot, realRepoRoot, contextDir, opts
         }
         const realFile = tryRealpath(absFile);
         const realRel = relPosix(realRepoRoot, realFile);
-        if (!realRel || realRel.startsWith("..") || isAbsolute(realRel) || isSensitiveOrDotPath(realRel)) {
+        if (!realRel || realRel.startsWith("..") || isAbsolute(realRel) || isSensitiveSecretPath(realRel)) {
             return { status: 403, body: { error: "path outside repository root or restricted" } };
         }
         const realStat = statSync(realFile);
@@ -169,6 +206,21 @@ export function readJailedSourceExcerpt(repoRoot, realRepoRoot, contextDir, opts
         if (raw === null) {
             return { status: 500, body: { error: "unable to read source file" } };
         }
+        if (raw.length === 0) {
+            return {
+                status: 200,
+                body: {
+                    path: relCheck,
+                    span: spanParam || "0-0",
+                    startLine: 0,
+                    endLine: 0,
+                    spanEndLine: 0,
+                    totalLines: 0,
+                    truncated: false,
+                    lines: [],
+                },
+            };
+        }
         const allLines = raw.split(/\r?\n/);
         if (allLines.length > 1 && allLines[allLines.length - 1] === "") {
             allLines.pop();
@@ -176,7 +228,7 @@ export function readJailedSourceExcerpt(repoRoot, realRepoRoot, contextDir, opts
         const totalLines = allLines.length;
         let startLine = 1;
         let endLine = Math.min(totalLines, full ? 250 : 45);
-        const m = /^[Ll]?(\d+)(?:[-:][Ll]?(\d+))?/.exec(spanParam);
+        const m = /^[Ll]?(\d+)(?:[-:][Ll]?(\d+))?$/.exec(spanParam);
         if (m) {
             startLine = Math.max(1, Math.min(totalLines || 1, Number(m[1])));
             endLine = m[2]
@@ -378,13 +430,17 @@ export function getCachedCodeGraphPayload(contextDir) {
     return value;
 }
 
-/** Return cached `/api/treemap` HTML and ETag keyed by graph + health state/config stats. */
+function treemapRevStamp(absRoot, absCtx) {
+    return `${graphRevStamp(absCtx)}|${statStamp(join(absCtx, ".health", "state.json"))}|${statStamp(join(absCtx, ".health", "config.json"))}|${statStamp(join(absRoot, ".git", "HEAD"))}|${statStamp(join(absRoot, ".git", "logs", "HEAD"))}|${statStamp(join(absRoot, ".git", "packed-refs"))}`;
+}
+
+/** Return cached `/api/treemap` HTML and ETag keyed by graph + health state/config + git stats. */
 export function getCachedTreemapPayload(repoRoot, contextDir) {
     if (!repoRoot || !contextDir) return null;
     const absRoot = resolve(repoRoot);
     const absCtx = resolve(contextDir);
     const key = `${absRoot}|${absCtx}`;
-    const rev = `${graphRevStamp(absCtx)}|${statStamp(join(absCtx, ".health", "state.json"))}|${statStamp(join(absCtx, ".health", "config.json"))}`;
+    const rev = treemapRevStamp(absRoot, absCtx);
     const hit = treemapPayloadCache.get(key);
     if (hit && hit.rev === rev) {
         treemapPayloadCache.delete(key);
@@ -397,13 +453,13 @@ export function getCachedTreemapPayload(repoRoot, contextDir) {
     return value;
 }
 
-/** Return cached compact JSON `/api/treemap-data` payload and ETag keyed by graph + health stats. */
+/** Return cached compact JSON `/api/treemap-data` payload and ETag keyed by graph + health + git stats. */
 export function getCachedTreemapDataPayload(repoRoot, contextDir) {
     if (!repoRoot || !contextDir) return null;
     const absRoot = resolve(repoRoot);
     const absCtx = resolve(contextDir);
     const key = `${absRoot}|${absCtx}`;
-    const rev = `${graphRevStamp(absCtx)}|${statStamp(join(absCtx, ".health", "state.json"))}|${statStamp(join(absCtx, ".health", "config.json"))}`;
+    const rev = treemapRevStamp(absRoot, absCtx);
     const hit = treemapDataPayloadCache.get(key);
     if (hit && hit.rev === rev) {
         treemapDataPayloadCache.delete(key);
@@ -528,7 +584,9 @@ function acceptVizHttpRequest(req, res, boundPort) {
     }
 }
 
-function serveVizStaticAsset(path, method, res, viewerDir) {
+const staticAssetCache = new Map();
+
+function serveVizStaticAsset(path, method, req, res, viewerDir) {
     const asset = Object.hasOwn(STATIC_FILES, path) ? STATIC_FILES[path] : null;
     if (!asset) return false;
     const file = join(viewerDir, asset.file);
@@ -537,8 +595,31 @@ function serveVizStaticAsset(path, method, res, viewerDir) {
         res.end(method === "HEAD" ? undefined : "viewer bundle missing — run the package build");
         return true;
     }
-    res.writeHead(200, { "content-type": asset.type, ...SECURITY_HEADERS });
-    res.end(method === "HEAD" ? undefined : readFileSync(file));
+    let stamp = "0";
+    try {
+        const st = statSync(file);
+        stamp = `${st.size}:${Math.round(st.mtimeMs)}`;
+    } catch { /* fallback */ }
+    let cached = staticAssetCache.get(file);
+    if (!cached || cached.stamp !== stamp) {
+        const buf = readFileSync(file);
+        cached = { stamp, buf, etag: makeVizEtag("st", `${file}|${stamp}`) };
+        if (staticAssetCache.size > 64) staticAssetCache.clear();
+        staticAssetCache.set(file, cached);
+    }
+    if (etagMatches(req, cached.etag)) {
+        res.writeHead(304, { etag: cached.etag, "cache-control": "no-cache", ...SECURITY_HEADERS });
+        res.end();
+        return true;
+    }
+    res.writeHead(200, {
+        "content-type": asset.type,
+        "content-length": cached.buf.byteLength,
+        "cache-control": "no-cache",
+        etag: cached.etag,
+        ...SECURITY_HEADERS,
+    });
+    res.end(method === "HEAD" ? undefined : cached.buf);
     return true;
 }
 
@@ -619,8 +700,13 @@ function dispatchVizApiRoute(parsedUrl, method, req, res, opts, repoRoot, realRe
 function handleVizHttpRequest(req, res, opts, repoRoot, realRepoRoot, sseClients, boundPort, onGraphServed) {
     const validated = acceptVizHttpRequest(req, res, boundPort);
     if (!validated) return;
-    if (serveVizStaticAsset(validated.parsedUrl.pathname, validated.method, res, opts.viewerDir)) return;
+    if (serveVizStaticAsset(validated.parsedUrl.pathname, validated.method, req, res, opts.viewerDir)) return;
     dispatchVizApiRoute(validated.parsedUrl, validated.method, req, res, opts, repoRoot, realRepoRoot, sseClients, onGraphServed);
+}
+
+function edgeDeltaKey(e) {
+    const siteCount = Array.isArray(e.sites) ? e.sites.length : 0;
+    return `${e.source}\0${e.relation ?? ""}\0${e.target}\0${e.confidence ?? ""}\0${e.typeOnly ? 1 : 0}\0${siteCount}`;
 }
 
 function snapshotGraphForDelta(graph, rev) {
@@ -637,13 +723,12 @@ function snapshotGraphForDelta(graph, rev) {
             n.summary ?? "",
             n.exported ? 1 : 0,
             n.chars ?? 0,
-            JSON.stringify(n),
+            n.lineCount ?? 0,
         ]);
     }
     const edgesByKey = new Map();
     for (const e of graph.edges ?? []) {
-        const key = `${e.source}\0${e.relation ?? ""}\0${e.target}`;
-        edgesByKey.set(key, e);
+        edgesByKey.set(edgeDeltaKey(e), e);
     }
     return { rev, nodesById, edgesByKey };
 }
@@ -651,7 +736,7 @@ function snapshotGraphForDelta(graph, rev) {
 function nodeSnapshotChanged(prev, n) {
     return prev[1] !== (n.path ?? "") || prev[2] !== (n.kind ?? "") || prev[3] !== (n.name ?? "") ||
         prev[4] !== (n.span ?? "") || prev[5] !== (n.signature ?? "") || prev[6] !== (n.summary ?? "") ||
-        prev[7] !== (n.exported ? 1 : 0) || prev[8] !== (n.chars ?? 0);
+        prev[7] !== (n.exported ? 1 : 0) || prev[8] !== (n.chars ?? 0) || prev[9] !== (n.lineCount ?? 0);
 }
 
 function diffGraphNodesForDelta(prevNodesById, nextNodes) {
@@ -671,7 +756,7 @@ function diffGraphNodesForDelta(prevNodesById, nextNodes) {
 function diffGraphEdgesForDelta(prevEdgesByKey, nextEdges) {
     const addedEdges = [], removedEdges = [], nextEdgeKeys = new Set();
     for (const e of nextEdges ?? []) {
-        const key = `${e.source}\0${e.relation ?? ""}\0${e.target}`;
+        const key = edgeDeltaKey(e);
         nextEdgeKeys.add(key);
         if (!prevEdgesByKey.has(key)) addedEdges.push(e);
     }
@@ -691,6 +776,12 @@ function computeGraphDelta(prevSnap, nextGraph, nextRev) {
 }
 
 async function bindVizPortWithFallback(server, requestedPort) {
+    if (requestedPort === 0) {
+        if (await listen(server, 0)) {
+            const addr = server.address();
+            if (addr && typeof addr === "object" && addr.port) return addr.port;
+        }
+    }
     const basePort = Number.isInteger(requestedPort) && requestedPort > 0 && requestedPort <= 65535 ? requestedPort : 4400;
     for (let i = 0; i < PORT_ATTEMPTS && basePort + i <= 65535; i++) {
         const candidate = basePort + i;
@@ -707,12 +798,31 @@ function broadcastVizSseFrame(sseClients, frame) {
     }
 }
 
-function watchDirSafe(watchers, dir, onEvent) {
-    if (watchers.has(dir) || !existsSync(dir)) return;
+function dirInodeKey(dir) {
     try {
-        const w = watch(dir, onEvent);
-        w.on("error", () => {});
-        watchers.set(dir, w);
+        const st = statSync(dir);
+        return `${st.dev}:${st.ino}`;
+    } catch {
+        return null;
+    }
+}
+
+function watchDirSafe(watchers, dir, onEvent) {
+    const ino = dirInodeKey(dir);
+    const existing = watchers.get(dir);
+    if (existing) {
+        if (ino && existing.ino === ino) return;
+        try { existing.watcher.close(); } catch { /* ignore */ }
+        watchers.delete(dir);
+    }
+    if (!ino) return;
+    try {
+        const w = watch(dir, (eventType, filename) => onEvent(eventType, filename));
+        w.on("error", () => {
+            try { w.close(); } catch { /* ignore */ }
+            if (watchers.get(dir)?.watcher === w) watchers.delete(dir);
+        });
+        watchers.set(dir, { watcher: w, ino });
     } catch { /* ignore watch errors */ }
 }
 
@@ -755,18 +865,35 @@ export async function startVizServer(opts) {
         broadcastVizSseFrame(sseClients, "data: change\n\n");
     };
     const notifyChange = () => { clearTimeout(debounce); debounce = setTimeout(emitDeltaOrChange, WATCH_DEBOUNCE_MS); debounce.unref?.(); };
-    const ensureSubWatchers = () => {
-        for (const subDir of [join(opts.contextDir, ".graph"), join(opts.contextDir, ".health")]) watchDirSafe(watchers, subDir, notifyChange);
+    const ensureAllWatchers = () => {
+        const ctxDir = opts.contextDir;
+        if (existsSync(ctxDir)) {
+            watchDirSafe(watchers, ctxDir, () => { ensureAllWatchers(); notifyChange(); });
+        } else {
+            watchDirSafe(watchers, dirname(ctxDir), () => { ensureAllWatchers(); notifyChange(); });
+        }
+        for (const subDir of [join(ctxDir, ".graph"), join(ctxDir, ".health")]) {
+            watchDirSafe(watchers, subDir, (eventType) => {
+                if (eventType === "rename") ensureAllWatchers();
+                notifyChange();
+            });
+        }
     };
-    watchDirSafe(watchers, existsSync(opts.contextDir) ? opts.contextDir : dirname(opts.contextDir), () => { ensureSubWatchers(); notifyChange(); });
-    ensureSubWatchers();
+    ensureAllWatchers();
+    const heartbeatTimer = setInterval(() => {
+        if (sseClients.size > 0) broadcastVizSseFrame(sseClients, ": ping\n\n");
+    }, SSE_HEARTBEAT_MS);
+    heartbeatTimer.unref?.();
     let closePromise = null;
     return {
         url: `http://127.0.0.1:${port}`, port,
         close() {
             if (closePromise) return closePromise;
             clearTimeout(debounce);
-            for (const w of watchers.values()) w.close();
+            clearInterval(heartbeatTimer);
+            for (const entry of watchers.values()) {
+                try { entry.watcher.close(); } catch { /* ignore */ }
+            }
             watchers.clear();
             for (const client of sseClients) client.end();
             sseClients.clear();

@@ -210,11 +210,27 @@ export function createSidecarHandlers({
     strictWs = false,
     env = null,
 } = {}) {
-    const readViewerAsset = (name) => readFileSync(resolve(viewerDir, name), 'utf8');
+    const staticCache = new Map();
+    const readViewerAsset = (name) => {
+        const full = resolve(viewerDir, name);
+        let mtimeMs = 0, size = 0;
+        try {
+            const st = statSync(full);
+            mtimeMs = st.mtimeMs;
+            size = st.size;
+        } catch { /* fallback read */ }
+        const hit = staticCache.get(name);
+        if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit;
+        const body = readFileSync(full, 'utf8');
+        const etag = `"sv-${Math.round(mtimeMs).toString(36)}-${size.toString(36)}"`;
+        const entry = { body, mtimeMs, size, etag };
+        staticCache.set(name, entry);
+        return entry;
+    };
     const hostEnv = env ?? {};
-    const hasExplicitScope = strictWs || Array.isArray(allowedRoots);
+    const hasPinnedRoots = Array.isArray(allowedRoots);
     const envSid = () => String(hostEnv.ANTIGRAVITY_CONVERSATION_ID || '');
-    const sessionIdOf = (data) => (hasExplicitScope ? envSid() : String(data?.sid || envSid()));
+    const sessionIdOf = (data) => (hasPinnedRoots ? envSid() : String(data?.sid || envSid()));
     const authorizeRepoOf = (data) => authorizeSidecarRepo(data, {
         allowedRoots,
         strictWs,
@@ -222,22 +238,34 @@ export function createSidecarHandlers({
         envSid: envSid(),
         sid: sessionIdOf(data),
     });
+    const baseSecHeaders = { 'x-content-type-options': 'nosniff' };
     const forbiddenResponse = () => makeResponse(
         ResponseClass,
         JSON.stringify({ error: 'workspace outside active scope' }),
-        { contentType: 'application/json; charset=utf-8', status: 403 },
+        { contentType: 'application/json; charset=utf-8', status: 403, headers: baseSecHeaders },
     );
 
-    const serveIndex = () => makeResponse(
-        ResponseClass,
-        injectPreloadScript(readViewerAsset('index.html')),
-        { contentType: 'text/html; charset=utf-8', status: 200 },
-    );
+    const serveIndex = () => {
+        const asset = readViewerAsset('index.html');
+        return makeResponse(
+            ResponseClass,
+            injectPreloadScript(asset.body),
+            {
+                contentType: 'text/html; charset=utf-8',
+                status: 200,
+                headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
+            },
+        );
+    };
 
-    const serveJs = (name) => () => makeResponse(ResponseClass, readViewerAsset(name), {
-        contentType: 'text/javascript; charset=utf-8',
-        status: 200,
-    });
+    const serveJs = (name) => () => {
+        const asset = readViewerAsset(name);
+        return makeResponse(ResponseClass, asset.body, {
+            contentType: 'text/javascript; charset=utf-8',
+            status: 200,
+            headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
+        });
+    };
 
     return {
         pages: {
@@ -247,17 +275,21 @@ export function createSidecarHandlers({
             '/state.js': serveJs('state.js'),
             '/transport.js': serveJs('transport.js'),
             '/spatial.js': serveJs('spatial.js'),
-            '/layout-worker.js': serveJs('layout-worker.js'),
             '/lod.js': serveJs('lod.js'),
+            '/gl-renderer.js': serveJs('gl-renderer.js'),
             '/renderer.js': serveJs('renderer.js'),
             '/outline.js': serveJs('outline.js'),
             '/inspector.js': serveJs('inspector.js'),
             '/treemap.js': serveJs('treemap.js'),
             '/sidecar.js': serveJs('sidecar.js'),
-            '/style.css': () => makeResponse(ResponseClass, readViewerAsset('style.css'), {
-                contentType: 'text/css; charset=utf-8',
-                status: 200,
-            }),
+            '/style.css': () => {
+                const asset = readViewerAsset('style.css');
+                return makeResponse(ResponseClass, asset.body, {
+                    contentType: 'text/css; charset=utf-8',
+                    status: 200,
+                    headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
+                });
+            },
         },
         apis: {
             '/api/rev': (data) => {
@@ -347,9 +379,10 @@ export function createSidecarHandlers({
                     headers: {
                         etag: cached.etag,
                         'cache-control': 'no-cache',
+                        'x-content-type-options': 'nosniff',
                         'x-frame-options': 'SAMEORIGIN',
                         'content-security-policy':
-                            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'self'",
+                            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
                     },
                 });
             },
@@ -391,17 +424,8 @@ async function runMain() {
         try {
             const { SidecarApp, Response } = await import('sidecar_sdk');
             const app = new SidecarApp();
-            const startupRoots = collectActiveWorkspaceRoots({
-                sessionId: process.env.ANTIGRAVITY_CONVERSATION_ID || '',
-                env: process.env,
-            });
-            if (startupRoots.length === 0) {
-                const fallbackRepo = resolveSidecarRepo(null, process.env.ANTIGRAVITY_CONVERSATION_ID || '');
-                if (fallbackRepo) startupRoots.push(fallbackRepo);
-            }
             const handlers = createSidecarHandlers({
                 ResponseClass: Response,
-                allowedRoots: startupRoots,
                 strictWs: true,
                 env: process.env,
             });
@@ -418,8 +442,7 @@ async function runMain() {
         return;
     }
     if (process.argv.includes('--daemon')) {
-        const persistent = process.argv.includes('--persistent') || true;
-        const daemon = await startDaemon({ persistent, argv: ['--persistent'] });
+        const daemon = await startDaemon({ persistent: true, argv: ['--persistent'] });
         attachDaemonShutdownHooks(daemon);
     }
 }
