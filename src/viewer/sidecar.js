@@ -12,7 +12,7 @@ import {
   requestDraw,
 } from "./state.js";
 import { apiFetch } from "./transport.js";
-import { syncTreemapFocus } from "./treemap.js";
+import { resetTreemapCache } from "./treemap.js";
 
 let loadGraphsHandler = async () => {};
 
@@ -20,27 +20,62 @@ export function registerSidecarLoadGraphsHandler(fn) {
   loadGraphsHandler = typeof fn === "function" ? fn : async () => {};
 }
 
+function parseCssColorLuminance(raw) {
+  const bg = String(raw ?? "").trim().toLowerCase();
+  if (!bg || bg === "transparent") return null;
+  const rgba = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(bg);
+  if (rgba) {
+    if (rgba[4] !== undefined) {
+      const a = rgba[4].endsWith("%") ? parseFloat(rgba[4]) / 100 : parseFloat(rgba[4]);
+      if (Number.isFinite(a) && a <= 0.01) return null;
+    }
+    return (0.2126 * Number(rgba[1]) + 0.7152 * Number(rgba[2]) + 0.0722 * Number(rgba[3])) / 255;
+  }
+  const hex6 = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(bg);
+  if (hex6) {
+    const h = hex6[1];
+    const r = parseInt(h.slice(0, 2), 16);
+    const g = parseInt(h.slice(2, 4), 16);
+    const b = parseInt(h.slice(4, 6), 16);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+  const hex3 = /^#([0-9a-f]{3})$/i.exec(bg);
+  if (hex3) {
+    const h = hex3[1];
+    const r = parseInt(h[0] + h[0], 16);
+    const g = parseInt(h[1] + h[1], 16);
+    const b = parseInt(h[2] + h[2], 16);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+  const hsl = /^hsla?\(\s*[\d.]+(?:deg)?[,\s]+[\d.]+%[,\s]+([\d.]+)%/i.exec(bg);
+  if (hsl) return parseFloat(hsl[1]) / 100;
+  const oklch = /^oklch\(\s*([\d.]+)(%?)/i.exec(bg);
+  if (oklch) return oklch[2] === "%" ? parseFloat(oklch[1]) / 100 : parseFloat(oklch[1]);
+  return null;
+}
+
 export function applySidecarTheme() {
   if (!sidecarState.active) return;
   const root = document.documentElement;
   root.classList.add("sidecar-host");
   const style = getComputedStyle(root);
-  const bg = style.getPropertyValue("--background").trim() || getComputedStyle(document.body).backgroundColor || "";
+  const bodyStyle = document.body ? getComputedStyle(document.body) : null;
+  let lum = parseCssColorLuminance(style.getPropertyValue("--background"));
+  if (lum === null && bodyStyle) lum = parseCssColorLuminance(bodyStyle.backgroundColor);
   let isLight = false;
-  const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(bg);
-  if (m) {
-    const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+  if (lum !== null) {
     isLight = lum > 0.55;
-  } else if (/^#[0-9a-f]{6}$/i.test(bg)) {
-    const r = parseInt(bg.slice(1, 3), 16);
-    const g = parseInt(bg.slice(3, 5), 16);
-    const b = parseInt(bg.slice(5, 7), 16);
-    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-    isLight = lum > 0.55;
+  } else if (root.dataset?.theme === "light" || root.classList.contains("light")) {
+    isLight = true;
+  } else if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    isLight = window.matchMedia("(prefers-color-scheme: light)").matches;
   }
+  const prev = root.classList.contains("sidecar-light");
   root.classList.toggle("sidecar-light", isLight);
-  syncTreemapFocus();
-  requestDraw();
+  if (el.btnTheme) {
+    el.btnTheme.textContent = isLight ? "☾" : "☀";
+  }
+  if (prev !== isLight) requestDraw();
 }
 
 export function renderWorkspaceSelectOptions(uris) {
@@ -63,12 +98,35 @@ export function renderWorkspaceSelectOptions(uris) {
   }
 }
 
+export function resetWorkspaceScopedState() {
+  sidecarState.treemapLoadedKey = "";
+  sidecarState.lastRev = "";
+  state.scopeFilter = "";
+  state.legendFilter = null;
+  state.selectedId = null;
+  state.focusedClusterKey = null;
+  state.sourceCache.clear();
+  state.layoutCache.clear();
+  state.collapsedDirs.clear();
+  state.collapsedFiles.clear();
+  state.filesCollapseInitialized = false;
+  state.outlineCachedGraph = null;
+  state.lastOutlineKey = "";
+  resetTreemapCache();
+}
+
+let revErrorStreak = 0;
+
 export async function pollSidecarRev() {
   if (!sidecarState.active || document.hidden || sidecarState.revInFlight) return;
   sidecarState.revInFlight = true;
   try {
     const res = await apiFetch("/api/rev");
-    if (!res?.ok) return;
+    if (!res?.ok) {
+      revErrorStreak = Math.min(5, revErrorStreak + 1);
+      return;
+    }
+    revErrorStreak = 0;
     const data = await res.json();
     const rev = String(data?.rev ?? "");
     if (!rev) return;
@@ -80,7 +138,7 @@ export async function pollSidecarRev() {
       sidecarState.lastRev = rev;
     }
   } catch {
-    // Sidecar polling is best-effort.
+    revErrorStreak = Math.min(5, revErrorStreak + 1);
   } finally {
     sidecarState.revInFlight = false;
   }
@@ -91,7 +149,14 @@ export async function initSidecarIntegration() {
   applySidecarTheme();
   if (typeof MutationObserver !== "undefined") {
     const mo = new MutationObserver(() => applySidecarTheme());
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
+    if (document.body) {
+      mo.observe(document.body, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
+    }
+  }
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    mq.addEventListener?.("change", () => applySidecarTheme());
   }
   try {
     const initialUris = await window.sidecar.getWorkspaceUris?.();
@@ -103,28 +168,47 @@ export async function initSidecarIntegration() {
     window.sidecar.onWorkspaceChange((uris) => {
       renderWorkspaceSelectOptions(uris);
       if (!sidecarState.pinnedWs) {
-        sidecarState.treemapLoadedKey = "";
-        loadGraphsHandler(false);
+        resetWorkspaceScopedState();
+        loadGraphsHandler(true);
       }
     });
   }
   await pollSidecarRev();
-  if (!sidecarState.revTimer) {
+
+  const startRevTimer = () => {
+    if (sidecarState.revTimer) return;
     sidecarState.revTimer = setInterval(() => {
+      if (revErrorStreak > 0 && Math.random() > 1 / (revErrorStreak + 1)) return;
       pollSidecarRev();
     }, 2000);
-  }
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pollSidecarRev();
-  });
+  };
   const stopRevTimer = () => {
     if (sidecarState.revTimer) {
       clearInterval(sidecarState.revTimer);
       sidecarState.revTimer = 0;
     }
   };
+  startRevTimer();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pollSidecarRev();
+  });
   window.addEventListener("beforeunload", stopRevTimer);
   window.addEventListener("pagehide", stopRevTimer);
+  window.addEventListener("pageshow", (ev) => {
+    if (ev.persisted) {
+      startRevTimer();
+      pollSidecarRev();
+    }
+  });
+}
+
+export function canOpenSidecarFile(relPath = "") {
+  if (!sidecarState.active) return false;
+  const repoRoot = (state.contextGraph?.meta?.repoRoot || "").replace(/\/$/, "");
+  const cleanRel = String(relPath || state.selectedRelFile || "").replace(/^\//, "");
+  if (repoRoot && cleanRel && typeof window.sidecar?.openFile === "function") return true;
+  if ((state.selectedFileUri || (state.contextGraph?.meta?.repoUri && cleanRel)) && typeof window.sidecar?.ui?.toggleAuxPane === "function") return true;
+  return false;
 }
 
 export function openSidecarFileAt(relPath, spanText = "") {
@@ -137,10 +221,14 @@ export function openSidecarFileAt(relPath, spanText = "") {
     : state.selectedFileUri;
   const range = parseSpanRange(spanText || state.selectedSpan || "");
   const startLine = range?.start ?? 1;
-  if (absPath && typeof window.sidecar?.openFile === "function") {
-    window.sidecar.openFile(absPath, startLine);
-  } else if (fileUri && window.sidecar?.ui?.toggleAuxPane) {
-    window.sidecar.ui.toggleAuxPane({ tabType: "fileView", uri: fileUri, line: startLine });
+  try {
+    if (absPath && typeof window.sidecar?.openFile === "function") {
+      window.sidecar.openFile(absPath, startLine);
+    } else if (fileUri && typeof window.sidecar?.ui?.toggleAuxPane === "function") {
+      window.sidecar.ui.toggleAuxPane({ tabType: "fileView", uri: fileUri, line: startLine });
+    }
+  } catch {
+    // Host openFile bridge unavailable or rejected
   }
 }
 

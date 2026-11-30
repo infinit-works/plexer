@@ -1,6 +1,7 @@
 /**
  * Zero-dependency ESM entrypoint for `plexer viz`.
- * Coordinates view builders, camera controls, Web Worker physics, and event wiring.
+ * Coordinates view builders, camera & input controls, theme & HUD wiring,
+ * and resilient live reload updates.
  */
 import {
   el,
@@ -19,8 +20,12 @@ import {
   toggleSet,
   registerDrawScheduler,
   requestDraw,
+  requestOverlayDraw,
+  getCanvasRect,
+  refreshCanvasRect,
   createSoABuffers,
   syncSoAPositionsFromNodes,
+  prefersReducedMotion,
 } from "./state.js";
 import {
   indexWiringGraph,
@@ -30,11 +35,11 @@ import {
 } from "./transport.js";
 import {
   buildSpatialQuadtree,
-  populateSpatialGrid,
   screenToWorld,
   hitTestNode,
   hitTestClusterHeader,
-  rebuildPhysicsClusters,
+  hitTestClusterContainer,
+  clampNodeToContainer,
   stepPhysics,
   rebuildClusterHulls,
   updateClusterHullsFast,
@@ -42,7 +47,6 @@ import {
   runWarmLayout,
   restoreOrComputeLayout,
 } from "./spatial.js";
-import { createLayoutWorkerClient } from "./layout-worker.js";
 import {
   assignLabelZoomThresholds,
   buildBundledEdges,
@@ -56,6 +60,8 @@ import {
   renderOutlineView,
   hydrateOutlineDirEl,
   hydrateOutlineFileEl,
+  expandOutlineDirCap,
+  expandOutlineFileCap,
   renderQuickFilterPopover,
   updateSearchMatches,
   cycleSearchMatch,
@@ -66,12 +72,16 @@ import {
   centerOnNode,
   ensureNodeComfortableInView,
   focusClusterByKey,
+  clearFocusedCluster,
+  renderCanvasBreadcrumbs,
   clearShortestPath,
   traceShortestPathTo,
+  renderTracePickerResults,
   fetchAndRenderSource,
   closeInspector,
   openInspector,
   focusInSymbolsView,
+  expandInspectorEdgeSection,
   renderLegend,
   syncUrlHash,
   applyUrlHash,
@@ -85,21 +95,78 @@ import {
 import {
   registerSidecarLoadGraphsHandler,
   renderWorkspaceSelectOptions,
+  resetWorkspaceScopedState,
   initSidecarIntegration,
   openSidecarFileAt,
   buildSidecarContextBundle,
 } from "./sidecar.js";
 
-const layoutWorkerClient = typeof Worker !== "undefined" ? createLayoutWorkerClient() : null;
+const THEME_STORAGE_KEY = "plexer-viz-theme";
+
+function applyStandaloneTheme(mode) {
+  const isLight = mode === "light";
+  document.documentElement.classList.toggle("theme-light", isLight);
+  if (el.btnTheme) {
+    el.btnTheme.textContent = isLight ? "☾" : "☀";
+    el.btnTheme.title = isLight ? "Switch to dark theme" : "Switch to light theme";
+  }
+  requestDraw();
+}
+
+function initStandaloneTheme() {
+  if (sidecarState.active) return;
+  let saved = "";
+  try { saved = localStorage.getItem(THEME_STORAGE_KEY) || ""; } catch { /* ignore */ }
+  applyStandaloneTheme(saved === "light" ? "light" : "dark");
+}
+
+function toggleColorTheme() {
+  const root = document.documentElement;
+  const currentlyLight = root.classList.contains("theme-light") || root.classList.contains("sidecar-light");
+  const nextLight = !currentlyLight;
+  if (sidecarState.active) {
+    root.classList.toggle("sidecar-light", nextLight);
+    if (el.btnTheme) el.btnTheme.textContent = nextLight ? "☾" : "☀";
+    requestDraw();
+    return;
+  }
+  try { localStorage.setItem(THEME_STORAGE_KEY, nextLight ? "light" : "dark"); } catch { /* ignore */ }
+  applyStandaloneTheme(nextLight ? "light" : "dark");
+}
+
+function syncTopbarHeightVar() {
+  if (!el.topbar) return;
+  const rect = el.topbar.getBoundingClientRect();
+  if (rect.height > 0) {
+    document.documentElement.style.setProperty("--topbar-h", `${Math.ceil(rect.bottom)}px`);
+  }
+}
+
+function updateSseConnectionBadge(status) {
+  if (!el.hudConn) return;
+  if (status === "connected") {
+    el.hudConn.classList.add("hidden");
+    el.hudConn.classList.remove("is-error");
+    el.hudConn.textContent = "";
+    return;
+  }
+  el.hudConn.textContent = status === "reconnecting" ? "Reconnecting…" : "Disconnected";
+  el.hudConn.classList.toggle("is-error", status !== "reconnecting");
+  el.hudConn.classList.remove("hidden");
+}
 
 export function buildModulesView() {
   const cg = state.codeGraph;
   if (!cg?.nodes?.length) {
-    return { nodes: [], edges: [], legend: [], empty: "No wiring graph found — run `plexer build` first." };
+    const emptyMsg = state.loadError
+      ? `${state.loadError}. Check the plexer viz server and reload.`
+      : "No wiring graph found — run `plexer build` first.";
+    return { nodes: [], edges: [], legend: [], empty: emptyMsg };
   }
   const allMatchingFiles = cg.nodes.filter((n) => n.kind === "file" && matchesScope(n.path));
-  const { legend, filtered: fileNodes } = applyLegendFilter(allMatchingFiles, (f) => dirGroupOf(f.path), colorForDir, 10);
+  const { legend, filtered: fileNodes } = applyLegendFilter(allMatchingFiles, (f) => dirGroupOf(f.path), colorForDir, 12);
   const allowedFiles = new Set(fileNodes.map((n) => n.path));
+  const fileIdByPath = new Map(fileNodes.map((n) => [n.path, n.id]));
   const edgeWeights = new Map();
 
   for (const e of cg.edges ?? []) {
@@ -109,8 +176,10 @@ export function buildModulesView() {
     const tgtFile = tgtNode?.path;
     if (!srcFile || !tgtFile || srcFile === tgtFile) continue;
     if (!allowedFiles.has(srcFile) || !allowedFiles.has(tgtFile)) continue;
-    const key = `${srcFile}→${tgtFile}`;
-    const prev = edgeWeights.get(key) ?? { source: srcFile, target: tgtFile, weight: 0, relations: new Set() };
+    const srcId = fileIdByPath.get(srcFile) ?? srcFile;
+    const tgtId = fileIdByPath.get(tgtFile) ?? tgtFile;
+    const key = `${srcId}→${tgtId}`;
+    const prev = edgeWeights.get(key) ?? { source: srcId, target: tgtId, weight: 0, relations: new Set() };
     prev.weight++;
     prev.relations.add(e.relation);
     edgeWeights.set(key, prev);
@@ -125,7 +194,7 @@ export function buildModulesView() {
   const nodes = fileNodes.map((f) => {
     const group = dirGroupOf(f.path);
     const symCount = (state.fileSymbols.get(f.path) ?? []).length;
-    const d = deg.get(f.path) ?? 0;
+    const d = deg.get(f.id) ?? 0;
     return {
       id: f.id,
       label: f.name,
@@ -156,7 +225,10 @@ export function buildModulesView() {
 export function buildSymbolsView() {
   const cg = state.codeGraph;
   if (!cg?.nodes?.length) {
-    return { nodes: [], edges: [], legend: [], empty: "No wiring graph found — run `plexer build` first." };
+    const emptyMsg = state.loadError
+      ? `${state.loadError}. Check the plexer viz server and reload.`
+      : "No wiring graph found — run `plexer build` first.";
+    return { nodes: [], edges: [], legend: [], empty: emptyMsg };
   }
   const baseSyms = cg.nodes.filter((n) => n.kind !== "file" && matchesScope(n.path));
   const { legend, filtered: allSyms } = applyLegendFilter(baseSyms, (n) => n.kind, (k) => KIND_COLORS[k] ?? "#546fff");
@@ -273,7 +345,7 @@ function snapshotPreviousNodePositions() {
 }
 
 function seedAnimatedNodeMorphPositions(prevPosById, prevFileAcc, prevDirAcc) {
-  if (state.hullGroups.length <= 250) rebuildClusterHulls();
+  rebuildClusterHulls();
   for (let i = 0; i < state.nodes.length; i++) {
     const n = state.nodes[i];
     n.targetX = n.x;
@@ -313,7 +385,7 @@ function seedAnimatedNodeMorphPositions(prevPosById, prevFileAcc, prevDirAcc) {
     }
   }
   syncSoAPositionsFromNodes();
-  if (state.hullGroups.length <= 250) updateClusterHullsFast();
+  updateClusterHullsFast();
   state.hullsDirty = false;
   state.isMorphingPositions = true;
   state.channelsAreNeutral = false;
@@ -323,20 +395,17 @@ function seedAnimatedNodeMorphPositions(prevPosById, prevFileAcc, prevDirAcc) {
 }
 
 function preservePositionsOnLiveReload(prevPosById) {
-  let needsLayout = false;
+  let needsLayout = !state.clusterTree || state.clusterContainers.length === 0;
   for (const n of state.nodes) {
     const prev = prevPosById.get(n.id);
     if (prev) {
       n.x = prev.x;
       n.y = prev.y;
-      n.anchorX = prev.anchorX ?? prev.x;
-      n.anchorY = prev.anchorY ?? prev.y;
-      n.homeOffsetX = prev.homeOffsetX ?? 0;
-      n.homeOffsetY = prev.homeOffsetY ?? 0;
-      n.clusterRadius = prev.clusterRadius ?? 32;
-      n.dirRadius = prev.dirRadius ?? 48;
-      n.vx = 0;
-      n.vy = 0;
+      n.containerKey = prev.containerKey ?? null;
+      n.containerCx = prev.containerCx;
+      n.containerCy = prev.containerCy;
+      n.containerR = prev.containerR;
+      n._containers = prev._containers ?? [];
       n.renderAlpha = prev.renderAlpha;
       n.labelAlpha = prev.labelAlpha;
       n.focusMix = prev.focusMix;
@@ -346,9 +415,26 @@ function preservePositionsOnLiveReload(prevPosById) {
   }
   syncSoAPositionsFromNodes();
   if (needsLayout) {
-    runWarmLayout(layoutWorkerClient);
+    runWarmLayout();
   } else {
-    rebuildPhysicsClusters();
+    for (let i = 0; i < state.clusterContainers.length; i++) {
+      state.clusterContainers[i].members = [];
+      state.clusterContainers[i].memberIds = new Set();
+    }
+    for (let i = 0; i < state.nodes.length; i++) {
+      const n = state.nodes[i];
+      const c = n.containerKey ? state.clusterContainerByKey.get(n.containerKey) : null;
+      const ancestors = [];
+      let anc = c;
+      while (anc) {
+        ancestors.push(anc);
+        anc.members.push(n);
+        anc.memberIds.add(n.id);
+        anc.memberCount = anc.members.length;
+        anc = anc.parent;
+      }
+      n._containers = ancestors;
+    }
   }
   state.hullsDirty = true;
   buildSpatialQuadtree(state.nodes);
@@ -358,14 +444,14 @@ function preservePositionsOnLiveReload(prevPosById) {
 
 export function rebuildActiveView(resetLayout = true, forceRelayout = false) {
   clearShortestPath();
-  clearTimeout(state.hoverTimer);
+  clearFocusedCluster();
   state.hoveredId = null;
-  state.activeHoverId = null;
   state.hoveredClusterKey = null;
   invalidateFocusCache();
 
   const isTreemap = state.activeTab === "treemap";
   document.body.classList.toggle("treemap-active", isTreemap);
+  el.inspControlsRow?.classList.toggle("hidden", isTreemap);
   if (isTreemap) {
     el.canvasStage.classList.add("hidden");
     el.canvasHud?.classList.add("hidden");
@@ -377,10 +463,12 @@ export function rebuildActiveView(resetLayout = true, forceRelayout = false) {
   }
 
   el.outlineSidebar?.classList.toggle("collapsed", !state.outlineOpen);
+  document.body.classList.toggle("outline-open", state.outlineOpen);
   el.treemapStage?.classList.add("hidden");
   el.canvasStage.classList.remove("hidden");
   el.canvasHud?.classList.remove("hidden");
   el.zoomHud?.classList.remove("hidden");
+  refreshCanvasRect();
 
   const { prevPosById, prevFileAcc, prevDirAcc } = snapshotPreviousNodePositions();
 
@@ -399,6 +487,10 @@ export function rebuildActiveView(resetLayout = true, forceRelayout = false) {
   state.adjOut = new Map();
   state.bundledEdges = [];
   state.channelsAreNeutral = true;
+
+  if (state.activeTab === "context" && state.selectedId && !state.nodeById.has(state.selectedId)) {
+    closeInspector(false);
+  }
 
   assignLabelZoomThresholds(state.nodes);
 
@@ -430,13 +522,13 @@ export function rebuildActiveView(resetLayout = true, forceRelayout = false) {
     el.canvasEmpty.classList.add("hidden");
   }
 
-  el.hudStats.textContent = `${built.nodes.length} nodes · ${built.edges.length} edges`;
+  el.hudStats.textContent = `${built.nodes.length.toLocaleString()} nodes · ${built.edges.length.toLocaleString()} edges`;
   renderLegend();
 
   if (resetLayout) {
-    restoreOrComputeLayout(forceRelayout, layoutWorkerClient);
+    restoreOrComputeLayout(forceRelayout);
     buildBundledEdges();
-    const shouldAnimate = state.hasInitialLoad && prevPosById.size > 0 && state.nodes.length <= 2500;
+    const shouldAnimate = state.hasInitialLoad && prevPosById.size > 0 && state.nodes.length <= 2500 && !prefersReducedMotion();
     state.hasInitialLoad = true;
     if (shouldAnimate) {
       seedAnimatedNodeMorphPositions(prevPosById, prevFileAcc, prevDirAcc);
@@ -463,7 +555,9 @@ export function setActiveTab(tab, pushHistory = false) {
   }
   state.activeTab = tab;
   for (const btn of el.tabs.querySelectorAll(".tab")) {
-    btn.classList.toggle("active", btn.dataset.tab === tab);
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
   }
   rebuildActiveView(true);
   syncUrlHash(pushHistory);
@@ -491,7 +585,7 @@ registerDrawScheduler(() => {
   }
 });
 
-registerOutlineNavigation({ openInspector, centerOnNode });
+registerOutlineNavigation({ openInspector, centerOnNode, closeInspector });
 registerInspectorViewActions({ setActiveTab, rebuildActiveView });
 registerTreemapSelectHandler((path) => {
   if (path && state.wiringById.has(path)) {
@@ -500,14 +594,14 @@ registerTreemapSelectHandler((path) => {
 });
 
 function zoomToScale(nextK) {
-  const rect = el.canvas.getBoundingClientRect();
+  const rect = getCanvasRect();
   const bounds = getUnobstructedViewportBounds(rect);
   const mx = bounds.centerX;
   const my = bounds.centerY;
   const baseK = state.camTarget.active ? state.camTarget.k : state.cam.k;
   const baseX = state.camTarget.active ? state.camTarget.x : state.cam.x;
   const baseY = state.camTarget.active ? state.camTarget.y : state.cam.y;
-  const clampedK = Math.min(5, Math.max(0.08, nextK));
+  const clampedK = Math.min(5, Math.max(0.03, nextK));
   const tx = mx - ((mx - baseX) / baseK) * clampedK;
   const ty = my - ((my - baseY) / baseK) * clampedK;
   setCameraTarget(tx, ty, clampedK, true);
@@ -522,19 +616,31 @@ function resetZoomTo100() {
   zoomToScale(1.0);
 }
 
+function copyTextWithFeedback(text, btn, idleLabel, doneLabel = "Copied") {
+  if (!btn) return;
+  const finish = () => {
+    btn.textContent = doneLabel;
+    setTimeout(() => { btn.textContent = idleLabel; }, 1200);
+  };
+  if (!navigator.clipboard?.writeText) return;
+  navigator.clipboard.writeText(text).then(finish).catch(() => {});
+}
+
 function handleCollapseAllOutlineFiles() {
   const files = (state.codeGraph?.nodes ?? []).filter((n) => n.kind === "file");
   let anyExpandedFile = false;
   for (const f of files) {
     const hasSyms = (state.fileSymbols.get(f.path) ?? []).length > 0;
-    if (hasSyms && !state.collapsedDirs.has(dirGroupOf(f.path)) && !state.collapsedFiles.has(f.id)) {
+    if (hasSyms && !state.collapsedFiles.has(f.id)) {
       anyExpandedFile = true;
       break;
     }
   }
-  for (const f of files) {
-    state.collapsedFiles.add(f.id);
-    if (!anyExpandedFile) state.collapsedDirs.add(dirGroupOf(f.path));
+  for (const f of files) state.collapsedFiles.add(f.id);
+  if (!anyExpandedFile) {
+    for (const dirKey of state.outlineByDir?.keys() ?? []) {
+      state.collapsedDirs.add(dirKey);
+    }
   }
   renderOutlineView(true);
 }
@@ -598,6 +704,19 @@ function handleSearchInputKeyDown(ev) {
   el.searchInput.blur();
 }
 
+function toggleLegendPopover(forceOpen) {
+  if (!el.hudLegendPopover || !el.hudLegendToggle) return;
+  const open = typeof forceOpen === "boolean" ? forceOpen : el.hudLegendPopover.classList.contains("hidden");
+  el.hudLegendPopover.classList.toggle("hidden", !open);
+  el.hudLegendToggle.setAttribute("aria-expanded", String(open));
+}
+
+function toggleShortcutsModal(forceOpen) {
+  if (!el.shortcutsModal) return;
+  const open = typeof forceOpen === "boolean" ? forceOpen : el.shortcutsModal.classList.contains("hidden");
+  el.shortcutsModal.classList.toggle("hidden", !open);
+}
+
 function wireOutlineAndSearchEvents() {
   el.tabs.addEventListener("click", (ev) => {
     const btn = ev.target.closest(".tab");
@@ -607,7 +726,6 @@ function wireOutlineAndSearchEvents() {
   el.outlineClose?.addEventListener("click", () => toggleOutlineSidebar(false));
   el.outlineExpandAll?.addEventListener("click", () => {
     state.collapsedDirs.clear();
-    state.collapsedFiles.clear();
     renderOutlineView(true);
   });
   el.outlineCollapseAll?.addEventListener("click", handleCollapseAllOutlineFiles);
@@ -623,7 +741,12 @@ function wireOutlineAndSearchEvents() {
   });
   el.searchInput.addEventListener("focus", () => renderQuickFilterPopover());
   el.searchInput.addEventListener("blur", () => {
-    setTimeout(() => { if (document.activeElement !== el.searchInput) el.quickFilterPopover?.classList.add("hidden"); }, 150);
+    setTimeout(() => {
+      if (document.activeElement !== el.searchInput) {
+        el.quickFilterPopover?.classList.add("hidden");
+        el.searchInput?.setAttribute("aria-expanded", "false");
+      }
+    }, 150);
   });
   el.quickFilterPopover?.addEventListener("mousedown", handleQuickFilterPopoverMouseDown);
   el.searchInput.addEventListener("keydown", handleSearchInputKeyDown);
@@ -632,14 +755,8 @@ function wireOutlineAndSearchEvents() {
 function wireToolbarAndInspectorEvents() {
   el.workspaceSelect?.addEventListener("change", () => {
     sidecarState.pinnedWs = el.workspaceSelect.value;
-    sidecarState.treemapLoadedKey = "";
-    sidecarState.lastRev = "";
-    state.scopeFilter = "";
-    state.legendFilter = null;
-    state.sourceCache.clear();
-    state.layoutCache.clear();
-    state.lastOutlineKey = "";
-    loadGraphs(false);
+    resetWorkspaceScopedState();
+    loadGraphs(true);
   });
 
   el.scopeSelect.addEventListener("change", () => {
@@ -648,23 +765,56 @@ function wireToolbarAndInspectorEvents() {
     syncUrlHash(false);
   });
 
-  el.hudLegend.addEventListener("click", (ev) => {
-    const cycleBtn = ev.target.closest("[data-cycle-toggle]");
-    if (cycleBtn) {
-      state.highlightCycles = !state.highlightCycles;
-      renderLegend();
-      requestDraw();
-      return;
-    }
+  el.hudLegendToggle?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    toggleLegendPopover();
+  });
+
+  el.hudActiveFilter?.addEventListener("click", () => {
+    state.legendFilter = null;
+    rebuildActiveView(true);
+  });
+
+  el.hudCyclesSlot?.addEventListener("click", (ev) => {
+    if (!ev.target.closest("[data-cycle-toggle]")) return;
+    state.highlightCycles = !state.highlightCycles;
+    renderLegend();
+    requestDraw();
+  });
+
+  el.hudLegend?.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-legend-key]");
     if (!btn) return;
     const key = btn.dataset.legendKey;
     state.legendFilter = state.legendFilter === key ? null : key;
+    toggleLegendPopover(false);
     rebuildActiveView(true);
   });
 
-  el.btnFit.addEventListener("click", () => fitToScreen(true));
-  el.btnRelayout.addEventListener("click", () => rebuildActiveView(true, true));
+  el.canvasBreadcrumbs?.addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-crumb-fit]")) {
+      fitToScreen(true);
+      return;
+    }
+    const btn = ev.target.closest("[data-crumb-key]");
+    if (btn) focusClusterByKey(btn.dataset.crumbKey);
+  });
+
+  document.addEventListener("click", (ev) => {
+    if (el.hudLegendPopover && !el.hudLegendPopover.classList.contains("hidden")) {
+      if (!ev.target.closest(".hud-legend-wrap")) toggleLegendPopover(false);
+    }
+  });
+
+  el.btnFit?.addEventListener("click", () => fitToScreen(true));
+  el.btnRelayout?.addEventListener("click", () => rebuildActiveView(true, true));
+  el.btnTheme?.addEventListener("click", () => toggleColorTheme());
+  el.btnHelp?.addEventListener("click", () => toggleShortcutsModal());
+  el.shortcutsClose?.addEventListener("click", () => toggleShortcutsModal(false));
+  el.shortcutsModal?.addEventListener("click", (ev) => {
+    if (ev.target === el.shortcutsModal) toggleShortcutsModal(false);
+  });
+
   el.zoomInBtn?.addEventListener("click", () => zoomByFactor(1.25));
   el.zoomOutBtn?.addEventListener("click", () => zoomByFactor(0.8));
   el.zoomResetBtn?.addEventListener("click", () => resetZoomTo100());
@@ -676,9 +826,7 @@ function wireToolbarAndInspectorEvents() {
   });
 
   el.inspCopy.addEventListener("click", () => {
-    navigator.clipboard?.writeText(el.inspLoc.textContent ?? "");
-    el.inspCopy.textContent = "Copied!";
-    setTimeout(() => (el.inspCopy.textContent = "Copy"), 1200);
+    copyTextWithFeedback(el.inspLoc.textContent ?? "", el.inspCopy, "Copy", "Copied");
   });
 
   el.inspFocusSymbols.addEventListener("click", () => {
@@ -713,20 +861,20 @@ function wireToolbarAndInspectorEvents() {
     const bundle = buildSidecarContextBundle();
     const loc = el.inspLoc.textContent || state.selectedRelFile;
     const repoLabel = state.contextGraph?.meta?.repoName || "plexer";
-    if (state.selectedFileUri && window.sidecar?.ui?.addArtifactComment) {
+    if (sidecarState.active && state.selectedFileUri && window.sidecar?.ui?.addArtifactComment) {
       window.sidecar.ui.addArtifactComment({
         uri: state.selectedFileUri,
         pageTitle: `${repoLabel}:${state.selectedRelFile}`,
         selection: loc,
         comment: bundle,
       });
+      el.inspPinBundle.textContent = "Pinned";
+      setTimeout(() => {
+        if (el.inspPinBundle) el.inspPinBundle.textContent = "Pin context";
+      }, 1400);
     } else {
-      navigator.clipboard?.writeText(bundle);
+      copyTextWithFeedback(bundle, el.inspPinBundle, "Copy context", "Copied");
     }
-    el.inspPinBundle.textContent = "Context pinned";
-    setTimeout(() => {
-      if (el.inspPinBundle) el.inspPinBundle.textContent = "Pin context";
-    }, 1400);
   });
 
   el.inspHops?.addEventListener("click", (ev) => {
@@ -737,9 +885,40 @@ function wireToolbarAndInspectorEvents() {
     for (const pill of el.inspHops.querySelectorAll(".hop-pill")) {
       pill.classList.toggle("active", pill === btn);
     }
-    state.flowUntil = performance.now() + FLOW_DURATION_MS;
-    state.flowIntensity = 1;
+    if (!prefersReducedMotion()) {
+      state.flowUntil = performance.now() + FLOW_DURATION_MS;
+      state.flowIntensity = 1;
+    }
     requestDraw();
+  });
+
+  el.inspTraceBtn?.addEventListener("click", () => {
+    if (!el.inspTracePicker) return;
+    const opening = el.inspTracePicker.classList.contains("hidden");
+    el.inspTracePicker.classList.toggle("hidden", !opening);
+    if (opening) {
+      if (el.inspTraceInput) el.inspTraceInput.value = "";
+      renderTracePickerResults("");
+      el.inspTraceInput?.focus();
+    }
+  });
+
+  el.inspTraceInput?.addEventListener("input", () => {
+    renderTracePickerResults(el.inspTraceInput.value);
+  });
+
+  el.inspTraceInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      el.inspTracePicker?.classList.add("hidden");
+    } else if (ev.key === "Enter") {
+      const first = el.inspTraceResults?.querySelector("[data-trace-target]");
+      if (first) traceShortestPathTo(first.dataset.traceTarget);
+    }
+  });
+
+  el.inspTraceResults?.addEventListener("click", (ev) => {
+    const hit = ev.target.closest("[data-trace-target]");
+    if (hit) traceShortestPathTo(hit.dataset.traceTarget);
   });
 
   el.inspPathBox?.addEventListener("click", (ev) => {
@@ -753,18 +932,35 @@ function wireToolbarAndInspectorEvents() {
   });
 }
 
+function resolveCurrentPreviewNode(nodeId) {
+  const target = nodeId || state.selectedId;
+  return state.wiringById.get(target) ?? (state.selectedRelFile ? state.wiringById.get(state.selectedRelFile) : null);
+}
+
 function handleInspectorSourceClick(ev) {
+  const retryBtn = ev.target.closest("[data-source-retry]");
+  if (retryBtn) {
+    const wNode = resolveCurrentPreviewNode(retryBtn.dataset.sourceRetry);
+    if (wNode) fetchAndRenderSource(wNode, null, true);
+    return;
+  }
   const expandBtn = ev.target.closest("[data-source-expand]");
   if (expandBtn) {
     const nodeId = expandBtn.dataset.sourceExpand;
-    toggleSet(state.sourceExpanded, nodeId);
-    const wNode = state.wiringById.get(nodeId);
+    const isCurrentlyExpanded = state.sourceExpanded.has(nodeId) || Boolean(state.focusedIssue);
+    if (isCurrentlyExpanded) {
+      state.sourceExpanded.delete(nodeId);
+      state.focusedIssue = null;
+    } else {
+      state.sourceExpanded.add(nodeId);
+    }
+    const wNode = resolveCurrentPreviewNode(nodeId);
     if (wNode) fetchAndRenderSource(wNode);
     return;
   }
   if (ev.target.closest("[data-source-collapse]")) {
     state.sourceCollapsed = !state.sourceCollapsed;
-    const wNode = state.wiringById.get(state.selectedId);
+    const wNode = resolveCurrentPreviewNode(state.selectedId);
     if (wNode) fetchAndRenderSource(wNode);
     return;
   }
@@ -772,12 +968,15 @@ function handleInspectorSourceClick(ev) {
   if (!copyBtn) return;
   const codeEl = el.inspSourceBox.querySelector(".insp-source-code");
   const lines = [...(codeEl?.querySelectorAll(".insp-code-line") ?? [])].map((row) => row.lastElementChild?.textContent ?? "");
-  navigator.clipboard?.writeText(lines.join("\n"));
-  copyBtn.textContent = "Copied!";
-  setTimeout(() => (copyBtn.textContent = "Copy Code"), 1200);
+  copyTextWithFeedback(lines.join("\n"), copyBtn, "Copy code", "Copied");
 }
 
 function handleInspectorSectionsClick(ev) {
+  const moreEdgesBtn = ev.target.closest("[data-expand-edges]");
+  if (moreEdgesBtn) {
+    expandInspectorEdgeSection(moreEdgesBtn.dataset.expandEdges);
+    return;
+  }
   const convBtn = ev.target.closest("[data-worker-conv]");
   if (convBtn) {
     const convId = convBtn.dataset.workerConv;
@@ -805,6 +1004,10 @@ function handleInspectorSectionsClick(ev) {
 }
 
 function handleOutlineListClick(ev) {
+  const moreDir = ev.target.closest("[data-outline-more-dir]");
+  if (moreDir) { expandOutlineDirCap(moreDir.dataset.outlineMoreDir); return; }
+  const moreFile = ev.target.closest("[data-outline-more-file]");
+  if (moreFile) { expandOutlineFileCap(moreFile.dataset.outlineMoreFile); return; }
   const focusBtn = ev.target.closest("[data-focus-cluster]");
   if (focusBtn) { ev.stopPropagation(); focusClusterByKey(focusBtn.dataset.focusCluster); return; }
   const fileChevron = ev.target.closest("[data-toggle-file]");
@@ -814,6 +1017,7 @@ function handleOutlineListClick(ev) {
     const collapsed = toggleSet(state.collapsedFiles, fid);
     const fileWrap = fileChevron.closest(".outline-file");
     fileWrap?.classList.toggle("collapsed", collapsed);
+    fileWrap?.setAttribute("aria-expanded", String(!collapsed));
     if (!collapsed) hydrateOutlineFileEl(fileWrap, fid);
     return;
   }
@@ -823,21 +1027,13 @@ function handleOutlineListClick(ev) {
     const collapsed = toggleSet(state.collapsedDirs, dir);
     const dirWrap = dirHeader.closest(".outline-dir");
     dirWrap?.classList.toggle("collapsed", collapsed);
+    dirWrap?.setAttribute("aria-expanded", String(!collapsed));
     if (!collapsed) hydrateOutlineDirEl(dirWrap, dir);
     return;
   }
   const row = ev.target.closest("[data-node-id]");
   if (!row) return;
-  const nodeId = row.dataset.nodeId;
-  if (row.classList.contains("outline-file-row")) {
-    const fileWrap = row.closest(".outline-file");
-    if (fileWrap && (state.fileSymbols.get(row.dataset.filePath) ?? []).length > 0) {
-      const collapsed = toggleSet(state.collapsedFiles, nodeId);
-      fileWrap.classList.toggle("collapsed", collapsed);
-      if (!collapsed) hydrateOutlineFileEl(fileWrap, nodeId);
-    }
-  }
-  jumpToNodeId(nodeId, false);
+  jumpToNodeId(row.dataset.nodeId, false);
 }
 
 function handleOutlineListPointerOver(ev) {
@@ -848,32 +1044,40 @@ function handleOutlineListPointerOver(ev) {
     const clusterKey = row.dataset.filePath ?? null;
     if (state.hoveredId !== canvasId || state.hoveredClusterKey !== clusterKey) {
       state.hoveredId = canvasId;
-      state.activeHoverId = canvasId;
       state.hoveredClusterKey = clusterKey;
-      requestDraw();
+      requestOverlayDraw();
     }
     return;
   }
   const dirHeader = ev.target.closest("[data-toggle-dir]");
   if (dirHeader && state.hoveredClusterKey !== dirHeader.dataset.toggleDir) {
     state.hoveredId = null;
-    state.activeHoverId = null;
     state.hoveredClusterKey = dirHeader.dataset.toggleDir;
-    requestDraw();
+    requestOverlayDraw();
   }
+}
+
+function activateOnEnterOrSpace(ev) {
+  if (ev.key !== "Enter" && ev.key !== " ") return;
+  const target = ev.target.closest("[data-jump-id], [data-issue-span], [data-node-id], [data-toggle-dir]");
+  if (!target || target.tagName === "BUTTON") return;
+  ev.preventDefault();
+  target.click();
 }
 
 function wireInspectorSourceAndOutlineEvents() {
   el.inspSourceBox?.addEventListener("click", handleInspectorSourceClick);
   el.inspSections.addEventListener("click", handleInspectorSectionsClick);
+  el.inspSections.addEventListener("keydown", activateOnEnterOrSpace);
+  el.inspPathBox?.addEventListener("keydown", activateOnEnterOrSpace);
   el.outlineList.addEventListener("click", handleOutlineListClick);
+  el.outlineList.addEventListener("keydown", activateOnEnterOrSpace);
   el.outlineList.addEventListener("pointerover", handleOutlineListPointerOver);
   el.outlineList.addEventListener("pointerleave", () => {
-    if (state.hoveredId || state.activeHoverId || state.hoveredClusterKey) {
+    if (state.hoveredId || state.hoveredClusterKey) {
       state.hoveredId = null;
-      state.activeHoverId = null;
       state.hoveredClusterKey = null;
-      requestDraw();
+      requestOverlayDraw();
     }
   });
 }
@@ -891,49 +1095,88 @@ function handleCanvasPointerDragMove(ev) {
     syncSoAPositionsFromNodes();
   }
   const pos = screenToWorld(ev.clientX, ev.clientY);
-  const nx = pos.x + (state.dragOffset?.x ?? 0);
-  const ny = pos.y + (state.dragOffset?.y ?? 0);
-  state.draggingNode.x = nx;
-  state.draggingNode.y = ny;
+  const rawX = pos.x + (state.dragOffset?.x ?? 0);
+  const rawY = pos.y + (state.dragOffset?.y ?? 0);
+  const clamped = clampNodeToContainer(state.draggingNode, rawX, rawY);
+  state.draggingNode.x = clamped.x;
+  state.draggingNode.y = clamped.y;
   if (state.soa && state.draggingNode._idx !== undefined) {
-    state.soa.x[state.draggingNode._idx] = nx;
-    state.soa.y[state.draggingNode._idx] = ny;
+    state.soa.x[state.draggingNode._idx] = clamped.x;
+    state.soa.y[state.draggingNode._idx] = clamped.y;
   }
-  state.hullsDirty = true;
-  populateSpatialGrid();
-  state.alpha = Math.max(state.alpha, 0.25);
-  requestDraw();
+  // Only bump lightweight node position VBO during drag; incident edges render in Canvas2D overlay
+  state.glNodesPosVer++;
+  requestOverlayDraw();
 }
 
-function handleCanvasPointerHover(ev) {
-  const worldPos = screenToWorld(ev.clientX, ev.clientY);
-  const hit = hitTestNode(ev.clientX, ev.clientY, worldPos);
+let pendingHoverClientX = 0;
+let pendingHoverClientY = 0;
+let hoverRafId = 0;
+let lastCanvasCursor = "grab";
+let activePointerId = null;
+
+function setCanvasCursor(next) {
+  if (next !== lastCanvasCursor) {
+    lastCanvasCursor = next;
+    el.canvas.style.cursor = next;
+  }
+}
+
+function processPendingCanvasHover() {
+  hoverRafId = 0;
+  if (state.draggingNode || state.panning) return;
+  const worldPos = screenToWorld(pendingHoverClientX, pendingHoverClientY);
+  const hit = hitTestNode(pendingHoverClientX, pendingHoverClientY, worldPos);
   const nextHover = hit ? hit.id : null;
-  const hullHit = !hit ? hitTestClusterHeader(ev.clientX, ev.clientY, worldPos) : null;
-  const nextHullHover = hullHit ? hullHit.key : null;
+  const headerHit = !hit ? hitTestClusterHeader(pendingHoverClientX, pendingHoverClientY, worldPos) : null;
+  const containerHit = !hit && !headerHit ? hitTestClusterContainer(pendingHoverClientX, pendingHoverClientY, worldPos) : null;
+  const nextHullHover = headerHit ? headerHit.key : containerHit ? containerHit.key : null;
+  setCanvasCursor(nextHover || headerHit ? "pointer" : "grab");
   if (nextHover === state.hoveredId && nextHullHover === state.hoveredClusterKey) return;
   state.hoveredId = nextHover;
   state.hoveredClusterKey = nextHullHover;
-  el.canvas.style.cursor = nextHover || nextHullHover ? "pointer" : "grab";
-  clearTimeout(state.hoverTimer);
-  if (nextHover) {
-    state.hoverTimer = setTimeout(() => {
-      if (state.hoveredId === nextHover && state.activeHoverId !== nextHover) { state.activeHoverId = nextHover; requestDraw(); }
-    }, 65);
-  } else {
-    state.activeHoverId = null;
+  requestOverlayDraw();
+}
+
+function handleCanvasPointerHover(ev) {
+  pendingHoverClientX = ev.clientX;
+  pendingHoverClientY = ev.clientY;
+  if (!hoverRafId) {
+    hoverRafId = requestAnimationFrame(processPendingCanvasHover);
   }
-  requestDraw();
+}
+
+function cancelActiveCanvasPointer() {
+  const wasDragging = Boolean(state.draggingNode && state.dragMoved);
+  activePointerId = null;
+  state.dragMoved = false;
+  state.draggingNode = null;
+  state.panning = false;
+  state.clickedHullHeader = null;
+  if (wasDragging) {
+    buildSpatialQuadtree(state.nodes);
+    buildBundledEdges();
+    state.glEdgesVer++;
+    snapshotLayoutToCache();
+    requestOverlayDraw();
+  }
 }
 
 function handleCanvasPointerUp(ev) {
+  if (activePointerId !== null && ev.pointerId !== activePointerId) return;
+  activePointerId = null;
   const wasDragged = state.dragMoved;
   state.dragMoved = false;
   if (state.draggingNode) {
     const clicked = state.draggingNode;
     state.draggingNode = null;
-    if (wasDragged) snapshotLayoutToCache();
-    else if (ev.shiftKey && state.selectedId && state.selectedId !== clicked.id) traceShortestPathTo(clicked.id);
+    if (wasDragged) {
+      buildSpatialQuadtree(state.nodes);
+      buildBundledEdges();
+      state.glEdgesVer++;
+      snapshotLayoutToCache();
+      requestOverlayDraw();
+    } else if (ev.shiftKey && state.selectedId && state.selectedId !== clicked.id) traceShortestPathTo(clicked.id);
     else { openInspector(clicked.id, true); ensureNodeComfortableInView(clicked); }
     return;
   }
@@ -953,6 +1196,9 @@ function handleCanvasPointerUp(ev) {
 
 function wireCanvasPointerEvents() {
   el.canvas.addEventListener("pointerdown", (ev) => {
+    if (activePointerId !== null) return;
+    if (ev.button !== 0) return;
+    activePointerId = ev.pointerId;
     state.pointerDownPos = { x: ev.clientX, y: ev.clientY };
     state.dragMoved = false;
     state.clickedHullHeader = null;
@@ -967,9 +1213,10 @@ function wireCanvasPointerEvents() {
       state.panning = true;
       state.panStart = { x: ev.clientX, y: ev.clientY, camX: state.cam.x, camY: state.cam.y };
     }
-    el.canvas.setPointerCapture(ev.pointerId);
+    try { el.canvas.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
   });
   el.canvas.addEventListener("pointermove", (ev) => {
+    if (activePointerId !== null && ev.pointerId !== activePointerId) return;
     if (state.draggingNode) { handleCanvasPointerDragMove(ev); return; }
     if (state.panning) {
       if (!state.dragMoved && Math.hypot(ev.clientX - state.pointerDownPos.x, ev.clientY - state.pointerDownPos.y) < 3) return;
@@ -977,71 +1224,134 @@ function wireCanvasPointerEvents() {
       state.cam.x = state.panStart.camX + (ev.clientX - state.panStart.x);
       state.cam.y = state.panStart.camY + (ev.clientY - state.panStart.y);
       state.camTarget.x = state.cam.x; state.camTarget.y = state.cam.y;
-      requestDraw();
+      requestOverlayDraw();
       return;
     }
     handleCanvasPointerHover(ev);
   });
   el.canvas.addEventListener("pointerleave", () => {
-    clearTimeout(state.hoverTimer);
-    if (state.hoveredId || state.activeHoverId || state.hoveredClusterKey) {
-      state.hoveredId = null; state.activeHoverId = null; state.hoveredClusterKey = null;
-      el.canvas.style.cursor = "grab"; requestDraw();
+    if (hoverRafId) {
+      cancelAnimationFrame(hoverRafId);
+      hoverRafId = 0;
+    }
+    if (state.hoveredId || state.hoveredClusterKey) {
+      state.hoveredId = null; state.hoveredClusterKey = null;
+      setCanvasCursor("grab");
+      requestOverlayDraw();
     }
   });
   el.canvas.addEventListener("pointerup", handleCanvasPointerUp);
+  el.canvas.addEventListener("pointercancel", cancelActiveCanvasPointer);
   el.canvas.addEventListener("dblclick", (ev) => {
-    const hit = hitTestNode(ev.clientX, ev.clientY);
-    if (!hit) return;
-    if (state.activeTab === "modules" || state.activeTab === "symbols") focusInSymbolsView(hit.id);
-    else { openInspector(hit.id, true); centerOnNode(hit, true); }
+    const worldPos = screenToWorld(ev.clientX, ev.clientY);
+    const hit = hitTestNode(ev.clientX, ev.clientY, worldPos);
+    if (hit) {
+      if (state.activeTab === "modules" || state.activeTab === "symbols") focusInSymbolsView(hit.id);
+      else { openInspector(hit.id, true); centerOnNode(hit, true); }
+      return;
+    }
+    const containerHit =
+      hitTestClusterHeader(ev.clientX, ev.clientY, worldPos) ??
+      hitTestClusterContainer(ev.clientX, ev.clientY, worldPos);
+    if (containerHit) {
+      focusClusterByKey(containerHit.key);
+      if (state.wiringById.has(containerHit.key)) openInspector(containerHit.key, true);
+    }
   });
   el.canvas.addEventListener("wheel", (ev) => {
     ev.preventDefault();
-    const rect = el.canvas.getBoundingClientRect();
+    const modeScale = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;
+    const dx = ev.deltaX * modeScale;
+    const dy = ev.deltaY * modeScale;
+
+    // Two-finger trackpad pan when horizontal delta is present without pinch modifier
+    if (!ev.ctrlKey && Math.abs(dx) > 0.5) {
+      state.camTarget.active = false;
+      state.cam.x -= dx;
+      state.cam.y -= dy;
+      state.camTarget.x = state.cam.x;
+      state.camTarget.y = state.cam.y;
+      requestOverlayDraw();
+      return;
+    }
+
+    const rect = getCanvasRect();
     const mx = ev.clientX - rect.left;
     const my = ev.clientY - rect.top;
     const baseK = state.camTarget.active ? state.camTarget.k : state.cam.k;
     const baseX = state.camTarget.active ? state.camTarget.x : state.cam.x;
     const baseY = state.camTarget.active ? state.camTarget.y : state.cam.y;
-    const nextK = Math.min(5, Math.max(0.08, baseK * Math.exp(-ev.deltaY * 0.0014)));
+    const zoomRate = ev.ctrlKey ? 0.0085 : 0.0014;
+    const nextK = Math.min(5, Math.max(0.03, baseK * Math.exp(-dy * zoomRate)));
     setCameraTarget(mx - ((mx - baseX) / baseK) * nextK, my - ((my - baseY) / baseK) * nextK, nextK, true, 38);
   }, { passive: false });
 }
 
 function handleViewerEscapeShortcut() {
-  if (state.pathTargetId) { clearShortestPath(); requestDraw(); }
+  if (el.shortcutsModal && !el.shortcutsModal.classList.contains("hidden")) {
+    toggleShortcutsModal(false);
+  } else if (el.hudLegendPopover && !el.hudLegendPopover.classList.contains("hidden")) {
+    toggleLegendPopover(false);
+  } else if (el.inspTracePicker && !el.inspTracePicker.classList.contains("hidden")) {
+    el.inspTracePicker.classList.add("hidden");
+  } else if (state.pathTargetId) { clearShortestPath(); requestDraw(); }
   else if (state.selectedId) closeInspector(true);
   else if (state.search) { state.search = ""; el.searchInput.value = ""; updateSearchMatches(); syncUrlHash(false); }
   else if (state.highlightCycles) { state.highlightCycles = false; renderLegend(); requestDraw(); }
   else if (state.legendFilter) { state.legendFilter = null; rebuildActiveView(true); }
+  else if (state.focusedClusterKey) { fitToScreen(true); }
 }
 
 function wireGlobalWindowAndKeyboardEvents() {
-  window.addEventListener("resize", () => (state.activeTab === "treemap" ? renderNativeTreemap() : requestDraw()));
-  window.addEventListener("popstate", () => applyUrlHash());
+  if (typeof ResizeObserver !== "undefined") {
+    if (el.canvas) {
+      const ro = new ResizeObserver(() => {
+        refreshCanvasRect();
+        if (state.activeTab !== "treemap") requestOverlayDraw();
+      });
+      ro.observe(el.canvas);
+    }
+    if (el.topbar) {
+      const topbarRo = new ResizeObserver(() => syncTopbarHeightVar());
+      topbarRo.observe(el.topbar);
+      syncTopbarHeightVar();
+    }
+  }
+  window.addEventListener("resize", () => {
+    refreshCanvasRect();
+    syncTopbarHeightVar();
+    if (state.activeTab === "treemap") renderNativeTreemap();
+    else requestOverlayDraw();
+  });
+  window.addEventListener("popstate", () => applyUrlHash(true));
   window.addEventListener("keydown", (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
       ev.preventDefault(); el.searchInput.focus(); el.searchInput.select(); renderQuickFilterPopover(); return;
     }
-    if (ev.target === el.searchInput || ev.target === el.scopeSelect || ev.target === el.workspaceSelect) return;
-    if (ev.key === "/") { ev.preventDefault(); el.searchInput.focus(); el.searchInput.select(); renderQuickFilterPopover(); }
+    if (ev.key === "Escape") { handleViewerEscapeShortcut(); return; }
+    // Never hijack browser shortcuts (Ctrl+F, Ctrl+R, Ctrl+0, Cmd++, etc.)
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (ev.target?.closest?.("input, textarea, select, [contenteditable='true']")) return;
+
+    if (ev.key === "?") { ev.preventDefault(); toggleShortcutsModal(); }
+    else if (ev.key === "/") { ev.preventDefault(); el.searchInput.focus(); el.searchInput.select(); renderQuickFilterPopover(); }
     else if (ev.key === "[" || ev.key === "o" || ev.key === "O") { ev.preventDefault(); toggleOutlineSidebar(); }
-    else if (ev.key === "Escape") handleViewerEscapeShortcut();
-    else if (ev.key === "f" || ev.key === "F") fitToScreen(true);
-    else if (ev.key === "r" || ev.key === "R") rebuildActiveView(true, true);
-    else if (ev.key === "0") resetZoomTo100();
-    else if (ev.key === "=" || ev.key === "+") zoomByFactor(1.25);
-    else if (ev.key === "-" || ev.key === "_") zoomByFactor(0.8);
     else if (ev.key >= "1" && ev.key <= "4") {
       const targetTab = ["modules", "symbols", "context", "treemap"][Number(ev.key) - 1];
       const btn = el.tabs.querySelector(`[data-tab="${targetTab}"]`);
       if (btn && !btn.classList.contains("hidden")) setActiveTab(targetTab, true);
+    } else if (state.activeTab !== "treemap") {
+      if (ev.key === "f" || ev.key === "F") fitToScreen(true);
+      else if (ev.key === "r" || ev.key === "R") rebuildActiveView(true, true);
+      else if (ev.key === "0") resetZoomTo100();
+      else if (ev.key === "=" || ev.key === "+") zoomByFactor(1.25);
+      else if (ev.key === "-" || ev.key === "_") zoomByFactor(0.8);
     }
   });
 }
 
 export function wireEvents() {
+  initStandaloneTheme();
   initOptionalWebGL2Pass();
   wireOutlineAndSearchEvents();
   wireToolbarAndInspectorEvents();
@@ -1058,10 +1368,12 @@ function syncLoadedGraphTabVisibility(meta) {
   const showModulesTab = hasCodeNodes && (!allowedTabs || allowedTabs.has("code") || allowedTabs.has("modules"));
   const showSymbolsTab = hasCodeNodes && (!allowedTabs || allowedTabs.has("code") || allowedTabs.has("symbols"));
   const showOutline = hasCodeNodes && (!allowedTabs || allowedTabs.has("outline") || allowedTabs.has("code"));
-  const showContextTab = (hasContextNodes || !hasCodeNodes || sidecarState.active) && (!allowedTabs || allowedTabs.has("context"));
+  const showContextTab = (hasContextNodes || (!hasCodeNodes && !window.__PLEXER_DATA__?.treemapData) || sidecarState.active) && (!allowedTabs || allowedTabs.has("context"));
   const isEmbeddedExport = Boolean(window.__PLEXER_DATA__);
   const hasEmbeddedTreemap = Boolean(window.__PLEXER_DATA__?.treemapData);
-  const showTreemapTab = hasCodeNodes && (isEmbeddedExport ? hasEmbeddedTreemap : (!allowedTabs || allowedTabs.has("treemap") || allowedTabs.has("code")));
+  const showTreemapTab = isEmbeddedExport
+    ? hasEmbeddedTreemap && (!allowedTabs || allowedTabs.has("treemap") || allowedTabs.has("code"))
+    : hasCodeNodes && (!allowedTabs || allowedTabs.has("treemap") || allowedTabs.has("code"));
 
   el.tabModules?.classList.toggle("hidden", !showModulesTab);
   el.tabSymbols?.classList.toggle("hidden", !showSymbolsTab);
@@ -1069,18 +1381,22 @@ function syncLoadedGraphTabVisibility(meta) {
   el.tabTreemap?.classList.toggle("hidden", !showTreemapTab);
   el.outlineToggleBtn?.classList.toggle("hidden", !showOutline);
   toggleOutlineSidebar(showOutline ? state.outlineOpen : false);
-  return { showModulesTab, showSymbolsTab, showContextTab, showCodeTabs: showModulesTab || showSymbolsTab, showOutline };
+  return { showModulesTab, showSymbolsTab, showContextTab, showTreemapTab, showCodeTabs: showModulesTab || showSymbolsTab, showOutline };
 }
 
 function applyInitialGraphTab(meta, flags) {
-  if (applyUrlHash()) return;
-  const { showModulesTab, showSymbolsTab, showContextTab, showCodeTabs, showOutline } = flags;
-  if ((!showCodeTabs || meta.defaultTab === "context") && showContextTab) {
+  if (applyUrlHash(false)) return;
+  const { showModulesTab, showSymbolsTab, showContextTab, showTreemapTab, showCodeTabs, showOutline } = flags;
+  if (meta.defaultTab === "treemap" && showTreemapTab) {
+    setActiveTab("treemap", false);
+  } else if ((!showCodeTabs || meta.defaultTab === "context") && showContextTab) {
     setActiveTab("context", false);
   } else if (showModulesTab) {
     setActiveTab("modules", false);
   } else if (showSymbolsTab) {
     setActiveTab("symbols", false);
+  } else if (showTreemapTab) {
+    setActiveTab("treemap", false);
   } else if (showOutline) {
     renderOutlineView(false);
     rebuildActiveView(true);
@@ -1088,22 +1404,31 @@ function applyInitialGraphTab(meta, flags) {
 }
 
 export async function loadGraphs(isReload = false) {
-  await fetchOrReadEmbeddedGraphs();
+  const prevHadCode = (state.codeGraph?.nodes?.length ?? 0) > 0;
+  const completed = await fetchOrReadEmbeddedGraphs();
+  if (!completed) return;
   const meta = state.contextGraph?.meta ?? {};
   el.repoName.textContent = meta.repoName ?? "repository";
   el.repoSubtitle.textContent = meta.subtitle ?? "";
+  el.repoSubtitle.classList.toggle("hidden", !meta.subtitle);
   if (meta.repoName) document.title = `${meta.repoName} — plexer viz`;
   if (sidecarState.active && sidecarState.workspaces.length >= 2) {
     renderWorkspaceSelectOptions(sidecarState.workspaces);
   }
   indexWiringGraph(state.codeGraph);
   const tabFlags = syncLoadedGraphTabVisibility(meta);
+  const nowHasCode = (state.codeGraph?.nodes?.length ?? 0) > 0;
 
   if (isReload) {
     state.sourceCache.clear();
     state.layoutCache.clear();
     state.lastOutlineKey = "";
     sidecarState.treemapLoadedKey = "";
+    // Auto-switch off an empty fallback Blast tab when an unindexed repo finishes `plexer build`
+    if (!prevHadCode && nowHasCode && state.activeTab === "context" && (state.contextGraph?.nodes?.length ?? 0) === 0 && tabFlags.showModulesTab) {
+      setActiveTab("modules", false);
+      return;
+    }
     rebuildActiveView(false);
     if (state.selectedId) openInspector(state.selectedId, false, false);
     return;
@@ -1120,27 +1445,34 @@ if (sidecarState.active) {
   loadGraphs(false);
 }
 
+// Serialize SSE delta updates so async /api/health fetches never apply out of order
+let sseDeltaQueue = Promise.resolve();
+
 connectSseUpdates(
-  async (delta) => {
-    if (delta?.healthChanged) {
-      try {
-        const res = await fetch("/api/health");
-        if (res.ok) state.health = await res.json();
-      } catch { /* ignore */ }
-    }
-    if (applyCodeGraphDelta(delta)) {
-      state.sourceCache.clear();
-      state.layoutCache.clear();
-      state.outlineCachedGraph = null;
-      state.outlineCachedNodes = null;
-      state.lastOutlineKey = "";
-      sidecarState.treemapLoadedKey = "";
-      rebuildActiveView(false);
-      if (state.activeTab === "treemap") ensureTreemapLoaded(true);
-      if (state.selectedId) openInspector(state.selectedId, false, false);
-    } else {
-      loadGraphs(true);
-    }
+  (delta) => {
+    sseDeltaQueue = sseDeltaQueue.then(async () => {
+      if (delta?.healthChanged) {
+        try {
+          const res = await fetch("/api/health");
+          if (res.ok) state.health = await res.json();
+        } catch { /* ignore */ }
+      }
+      if (applyCodeGraphDelta(delta)) {
+        state.sourceCache.clear();
+        state.layoutCache.clear();
+        state.outlineCachedGraph = null;
+        state.lastOutlineKey = "";
+        sidecarState.treemapLoadedKey = "";
+        rebuildActiveView(false);
+        if (state.activeTab === "treemap") ensureTreemapLoaded(true);
+        if (state.selectedId) openInspector(state.selectedId, false, false);
+      } else {
+        await loadGraphs(true);
+      }
+    }).catch(() => {});
   },
-  () => loadGraphs(true)
+  () => {
+    sseDeltaQueue = sseDeltaQueue.then(() => loadGraphs(true)).catch(() => {});
+  },
+  (status) => updateSseConnectionBadge(status)
 );

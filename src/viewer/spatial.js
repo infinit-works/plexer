@@ -1,11 +1,12 @@
 /**
  * Flat typed-array Viewport Quadtree (`O(log N)` frustum culling & hit-testing),
- * hierarchical circle-packing (`O(M)` spatial-hashed at scale), cluster hulls,
- * and physics driver delegating to `layout-worker.js`.
+ * deterministic edge-aware nested circle packing over a path-compressed folder tree,
+ * container circle hit-testing, and bounded node drag clamping.
  */
 import {
   el,
   state,
+  KIND_COLORS,
   dirGroupOf,
   colorForDir,
   getLruMap,
@@ -13,14 +14,8 @@ import {
   MAX_LAYOUT_CACHE,
   ensureSoABuffers,
   syncSoAPositionsFromNodes,
-  syncNodesPositionsFromSoA,
-  requestDraw,
+  getCanvasRect,
 } from "./state.js";
-import {
-  stepBarnesHutForceAtlas2,
-  loadWarmLayoutFromDb,
-  saveWarmLayoutToDb,
-} from "./layout-worker.js";
 
 const QT_LEAF_CAP = 16;
 const QT_MAX_DEPTH = 12;
@@ -134,7 +129,7 @@ export class Quadtree {
     while (sp > 0) {
       const cid = _qStack[--sp], pad = maxR[cid], cnt = count[cid];
       if (cnt <= 0 || cx[cid] + halfW[cid] + pad < minX || cx[cid] - halfW[cid] - pad > maxX || cy[cid] + halfH[cid] + pad < minY || cy[cid] - halfH[cid] - pad > maxY) continue;
-      if (minCellPx > 0 && cnt > 2 && halfW[cid] * 2 * k < minCellPx && child0[cid] >= 0) {
+      if (minCellPx > 0 && cnt > 2 && halfW[cid] * 2 * k < minCellPx) {
         if (repIdx[cid] >= 0) outMacroIndices.push(repIdx[cid]);
         continue;
       }
@@ -151,12 +146,12 @@ export class Quadtree {
   }
 
   /**
-   * O(log N) point hit-test against node circles in world coordinates.
+   * O(log N) nearest-node point hit-test against node circles in world coordinates.
    */
   hitTest(x, y, pad, xs, ys, radii) {
     if (this.cellCount === 0) return -1;
     const { cx, cy, halfW, halfH, child0, start, end, maxR, count, order, _qStack } = this;
-    let sp = 1, bestIdx = -1;
+    let sp = 1, bestIdx = -1, bestD2 = Infinity;
     _qStack[0] = 0;
     while (sp > 0) {
       const cid = _qStack[--sp], rPad = maxR[cid] + pad;
@@ -168,9 +163,13 @@ export class Quadtree {
       }
       for (let i = start[cid], e = end[cid]; i < e; i++) {
         const idx = order[i];
-        if (idx <= bestIdx) continue;
         const r = radii[idx] + pad, dx = x - xs[idx], dy = y - ys[idx];
-        if (dx <= r && dx >= -r && dy <= r && dy >= -r && dx * dx + dy * dy <= r * r) bestIdx = idx;
+        if (dx > r || dx < -r || dy > r || dy < -r) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= r * r && (d2 < bestD2 - 1e-4 || (Math.abs(d2 - bestD2) <= 1e-4 && idx > bestIdx))) {
+          bestD2 = d2;
+          bestIdx = idx;
+        }
       }
     }
     return bestIdx;
@@ -194,12 +193,8 @@ export function buildSpatialQuadtree(nodes = state.nodes) {
   return state.quadtree;
 }
 
-export function populateSpatialGrid() {
-  buildSpatialQuadtree(state.nodes);
-}
-
 export function screenToWorld(clientX, clientY) {
-  const rect = el.canvas.getBoundingClientRect();
+  const rect = getCanvasRect();
   const sx = clientX - rect.left;
   const sy = clientY - rect.top;
   return {
@@ -208,45 +203,220 @@ export function screenToWorld(clientX, clientY) {
   };
 }
 
-function pointHitsNode(n, x, y, pad) {
-  const r = n.radius + pad;
-  const dx = x - n.x;
-  if (dx > r || dx < -r) return false;
-  const dy = y - n.y;
-  if (dy > r || dy < -r) return false;
-  return dx * dx + dy * dy <= r * r;
-}
-
 export function hitTestNode(clientX, clientY, worldPos) {
   const { x, y } = worldPos ?? screenToWorld(clientX, clientY);
-  const pad = 4 / state.cam.k;
+  const k = Math.max(0.02, state.cam.k || 1);
+  const pad = Math.min(18, 6 / k);
 
   if (state.quadtree && state.quadtree.cellCount > 0 && state.soa) {
-    const idx = state.quadtree.hitTest(x, y, pad, state.soa.x, state.soa.y, state.soa.radius);
+    const radii = state.soa.drawR?.length === state.soa.count ? state.soa.drawR : state.soa.radius;
+    const idx = state.quadtree.hitTest(x, y, pad, state.soa.x, state.soa.y, radii);
     return idx >= 0 ? state.nodes[idx] ?? null : null;
   }
 
+  let best = null;
+  let bestD2 = Infinity;
   for (let i = state.nodes.length - 1; i >= 0; i--) {
     const n = state.nodes[i];
-    if (pointHitsNode(n, x, y, pad)) return n;
+    const r = (n.radius ?? 6) + pad;
+    const dx = x - n.x, dy = y - n.y;
+    if (dx > r || dx < -r || dy > r || dy < -r) continue;
+    const d2 = dx * dx + dy * dy;
+    if (d2 <= r * r && d2 < bestD2) {
+      bestD2 = d2;
+      best = n;
+    }
   }
-  return null;
+  return best;
 }
 
 export function hitTestClusterHeader(clientX, clientY, worldPos) {
   const { x, y } = worldPos ?? screenToWorld(clientX, clientY);
-  for (let i = state.clusterHulls.length - 1; i >= 0; i--) {
-    const h = state.clusterHulls[i];
-    const box = h.headerBox;
+  const placed = state.placedPillContainers?.length > 0 ? state.placedPillContainers : state.clusterContainers;
+  for (let i = placed.length - 1; i >= 0; i--) {
+    const c = placed[i];
+    const box = c.headerBox;
     if (!box) continue;
     if (x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY) {
-      return h;
+      return c;
     }
   }
   return null;
 }
 
-function findBestCirclePlacement(items, k, pad, overlapsAny) {
+/**
+ * Hierarchical O(depth) point hit-test against nested circular containers.
+ * Returns the deepest visible container whose circle encloses `(x, y)`.
+ */
+export function hitTestClusterContainer(clientX, clientY, worldPos, minScreenDiam = 24) {
+  const root = state.clusterTree;
+  if (!root || !root.children?.length) return null;
+  const { x, y } = worldPos ?? screenToWorld(clientX, clientY);
+  const k = state.cam.k || 1;
+
+  let best = null;
+  let list = root.children;
+  while (list && list.length > 0) {
+    let matched = null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const c = list[i];
+      if (c.r * 2 * k < minScreenDiam) continue;
+      const dx = x - c.cx;
+      const dy = y - c.cy;
+      if (dx * dx + dy * dy <= c.r * c.r) {
+        matched = c;
+        break;
+      }
+    }
+    if (!matched) break;
+    best = matched;
+    list = matched.children;
+  }
+  return best;
+}
+
+/**
+ * Clamp a dragged node's world position strictly inside its immediate enclosing container circle.
+ */
+export function clampNodeToContainer(node, x, y) {
+  if (!node || !Number.isFinite(node.containerCx) || !Number.isFinite(node.containerCy) || !Number.isFinite(node.containerR)) {
+    return { x, y };
+  }
+  const cx = node.containerCx;
+  const cy = node.containerCy;
+  const maxDist = Math.max(0, node.containerR - (node.radius ?? 6) - 4);
+  const dx = x - cx;
+  const dy = y - cy;
+  const d2 = dx * dx + dy * dy;
+  if (d2 <= maxDist * maxDist) return { x, y };
+  const d = Math.sqrt(d2) || 1;
+  return {
+    x: cx + (dx / d) * maxDist,
+    y: cy + (dy / d) * maxDist,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Edge-Aware Circle Packing
+// ---------------------------------------------------------------------------
+
+function orderItemsByEdgeAffinity(items, adjMap) {
+  const M = items.length;
+  if (M <= 2 || !adjMap || adjMap.size === 0) {
+    items.sort(
+      (a, b) =>
+        (b.weight ?? 0) - (a.weight ?? 0) ||
+        (b.r ?? 0) - (a.r ?? 0) ||
+        String(a.sortKey ?? "").localeCompare(String(b.sortKey ?? ""))
+    );
+    return items;
+  }
+
+  const idxById = new Map();
+  const totalCoupling = new Float64Array(M);
+  for (let i = 0; i < M; i++) {
+    const id = items[i].packId;
+    if (id !== undefined) idxById.set(id, i);
+  }
+  for (let i = 0; i < M; i++) {
+    const nbs = adjMap.get(items[i].packId);
+    if (!nbs) continue;
+    let sum = 0;
+    for (const [nbId, w] of nbs) {
+      if (idxById.has(nbId)) sum += w;
+    }
+    totalCoupling[i] = sum;
+  }
+
+  // Greedy max-affinity ordering for small/medium sibling sets (exact O(M^2) <= 128)
+  if (M <= 128) {
+    const used = new Uint8Array(M);
+    const affinity = new Float64Array(M);
+    const ordered = new Array(M);
+
+    let seed = 0;
+    for (let i = 1; i < M; i++) {
+      const diffC = totalCoupling[i] - totalCoupling[seed];
+      if (
+        diffC > 1e-6 ||
+        (Math.abs(diffC) <= 1e-6 &&
+          ((items[i].weight ?? 0) > (items[seed].weight ?? 0) ||
+            ((items[i].weight ?? 0) === (items[seed].weight ?? 0) && (items[i].r ?? 0) > (items[seed].r ?? 0))))
+      ) {
+        seed = i;
+      }
+    }
+
+    for (let step = 0; step < M; step++) {
+      let pick = seed;
+      if (step > 0) {
+        pick = -1;
+        for (let i = 0; i < M; i++) {
+          if (used[i]) continue;
+          if (pick === -1) { pick = i; continue; }
+          const diffA = affinity[i] - affinity[pick];
+          if (diffA > 1e-6) {
+            pick = i;
+          } else if (Math.abs(diffA) <= 1e-6) {
+            const diffW = (items[i].weight ?? 0) - (items[pick].weight ?? 0);
+            if (diffW > 1e-6 || (Math.abs(diffW) <= 1e-6 && (items[i].r ?? 0) > (items[pick].r ?? 0))) {
+              pick = i;
+            }
+          }
+        }
+      }
+      used[pick] = 1;
+      ordered[step] = items[pick];
+      const nbs = adjMap.get(items[pick].packId);
+      if (nbs) {
+        for (const [nbId, w] of nbs) {
+          const j = idxById.get(nbId);
+          if (j !== undefined && !used[j]) affinity[j] += w;
+        }
+      }
+    }
+    for (let i = 0; i < M; i++) items[i] = ordered[i];
+    return items;
+  }
+
+  // Fast O(M log M + E) degree-seeded BFS clustering for large sibling sets (M > 128)
+  const rankIdx = new Array(M);
+  for (let i = 0; i < M; i++) rankIdx[i] = i;
+  rankIdx.sort(
+    (a, b) =>
+      totalCoupling[b] * 2 + (items[b].weight ?? 0) - (totalCoupling[a] * 2 + (items[a].weight ?? 0)) ||
+      (items[b].r ?? 0) - (items[a].r ?? 0) ||
+      String(items[a].sortKey ?? "").localeCompare(String(items[b].sortKey ?? ""))
+  );
+  const visited = new Uint8Array(M);
+  const ordered = [];
+  const queue = [];
+  for (let r = 0; r < M; r++) {
+    const start = rankIdx[r];
+    if (visited[start]) continue;
+    visited[start] = 1;
+    queue.length = 0;
+    queue.push(start);
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      ordered.push(items[cur]);
+      const nbs = adjMap.get(items[cur].packId);
+      if (!nbs) continue;
+      for (const [nbId] of nbs) {
+        const j = idxById.get(nbId);
+        if (j !== undefined && !visited[j]) {
+          visited[j] = 1;
+          queue.push(j);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < M; i++) items[i] = ordered[i];
+  return items;
+}
+
+function findBestCirclePlacement(items, k, pad, overlapsAny, adjMap, placedIdxById) {
   const item = items[k];
   const r = item.r;
   let bestX = 0;
@@ -254,13 +424,48 @@ function findBestCirclePlacement(items, k, pad, overlapsAny) {
   let bestScore = Infinity;
   let found = false;
 
-  const startIdx = Math.max(0, k - 16);
-  for (let i = startIdx; i < k; i++) {
-    const a = items[i];
-    const ra = a.r + r + pad;
-    for (let j = i + 1; j < k; j++) {
-      const b = items[j];
-      const rb = b.r + r + pad;
+  // Compute edge-weighted preferred centroid among already-placed siblings
+  let prefX = 0;
+  let prefY = 0;
+  let prefW = 0;
+  if (adjMap && placedIdxById && item.packId !== undefined) {
+    const nbs = adjMap.get(item.packId);
+    if (nbs) {
+      for (const [nbId, w] of nbs) {
+        const j = placedIdxById.get(nbId);
+        if (j !== undefined && j < k) {
+          prefX += items[j].x * w;
+          prefY += items[j].y * w;
+          prefW += w;
+        }
+      }
+    }
+  }
+  const hasPref = prefW > 0;
+  if (hasPref) {
+    prefX /= prefW;
+    prefY /= prefW;
+  }
+
+  // Candidate reference indices: all placed for k <= 14, otherwise core hubs + recent frontier
+  const candIndices = [];
+  if (k <= 14) {
+    for (let i = 0; i < k; i++) candIndices.push(i);
+  } else {
+    const coreEnd = 4;
+    const frontierStart = Math.max(coreEnd, k - 10);
+    for (let i = 0; i < coreEnd; i++) candIndices.push(i);
+    for (let i = frontierStart; i < k; i++) candIndices.push(i);
+  }
+
+  const cLen = candIndices.length;
+  const epsPad = pad + 0.05;
+  for (let ai = 0; ai < cLen; ai++) {
+    const a = items[candIndices[ai]];
+    const ra = a.r + r + epsPad;
+    for (let bi = ai + 1; bi < cLen; bi++) {
+      const b = items[candIndices[bi]];
+      const rb = b.r + r + epsPad;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const d2 = dx * dx + dy * dy;
@@ -278,7 +483,10 @@ function findBestCirclePlacement(items, k, pad, overlapsAny) {
       for (let sign = -1; sign <= 1; sign += 2) {
         const cx = mx + sign * ox;
         const cy = my + sign * oy;
-        const score = cx * cx + cy * cy;
+        const originD2 = cx * cx + cy * cy;
+        const score = hasPref
+          ? 0.62 * ((cx - prefX) * (cx - prefX) + (cy - prefY) * (cy - prefY)) + 0.38 * originD2
+          : originD2;
         if (score < bestScore && !overlapsAny(cx, cy, r, k)) {
           bestScore = score;
           bestX = cx;
@@ -290,12 +498,12 @@ function findBestCirclePlacement(items, k, pad, overlapsAny) {
   }
 
   if (!found) {
-    const angle = k * 2.399963229728653;
+    const angle = hasPref ? Math.atan2(prefY, prefX) : k * 2.399963229728653;
     const ux = Math.cos(angle);
     const uy = Math.sin(angle);
-    let stepR = items[0].r + r + pad;
+    let stepR = items[0].r + r + epsPad;
     while (overlapsAny(ux * stepR, uy * stepR, r, k)) {
-      stepR += Math.max(6, r * 0.55);
+      stepR += Math.max(4, r * 0.45);
     }
     bestX = ux * stepR;
     bestY = uy * stepR;
@@ -305,15 +513,15 @@ function findBestCirclePlacement(items, k, pad, overlapsAny) {
   item.y = bestY;
 }
 
-function centerPackedCircles(items, pad) {
+function centerPackedCircles(items) {
   const M = items.length;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (let i = 0; i < M; i++) {
     const it = items[i];
-    minX = Math.min(minX, it.x - it.r);
-    maxX = Math.max(maxX, it.x + it.r);
-    minY = Math.min(minY, it.y - it.r);
-    maxY = Math.max(maxY, it.y + it.r);
+    if (it.x - it.r < minX) minX = it.x - it.r;
+    if (it.x + it.r > maxX) maxX = it.x + it.r;
+    if (it.y - it.r < minY) minY = it.y - it.r;
+    if (it.y + it.r > maxY) maxY = it.y + it.r;
   }
   const shiftX = (minX + maxX) * 0.5;
   const shiftY = (minY + maxY) * 0.5;
@@ -325,7 +533,7 @@ function centerPackedCircles(items, pad) {
     const ext = Math.hypot(it.x, it.y) + it.r;
     if (ext > maxExtent) maxExtent = ext;
   }
-  return { enclosingRadius: maxExtent + pad * 0.5 };
+  return { enclosingRadius: maxExtent };
 }
 
 function packCirclesGridSpiral(items, pad) {
@@ -359,7 +567,7 @@ function packCirclesGridSpiral(items, pad) {
         if (!list) continue;
         for (let b = 0; b < list.length; b++) {
           const other = items[list[b]];
-          const minD = r + other.r + pad - 0.1;
+          const minD = r + other.r + pad;
           const ddx = cx - other.x;
           const ddy = cy - other.y;
           if (ddx * ddx + ddy * ddy < minD * minD) return true;
@@ -372,7 +580,7 @@ function packCirclesGridSpiral(items, pad) {
   items[0].x = 0;
   items[0].y = 0;
   insertItem(0);
-  items[1].x = items[0].r + items[1].r + pad;
+  items[1].x = items[0].r + items[1].r + pad + 0.05;
   items[1].y = 0;
   insertItem(1);
 
@@ -383,47 +591,64 @@ function packCirclesGridSpiral(items, pad) {
     const angle = k * 2.399963229728653;
     const ux = Math.cos(angle);
     const uy = Math.sin(angle);
-    let stepR = Math.max(ringR * 0.72, items[0].r + r + pad);
-    while (overlapsGrid(ux * stepR, uy * stepR, r)) {
-      stepR += Math.max(8, r * 0.65);
+    const step = Math.max(8, r * 0.65);
+    let hi = Math.max(ringR * 0.55, items[0].r + r + pad + 0.05);
+    let lo = 0;
+    while (overlapsGrid(ux * hi, uy * hi, r)) {
+      lo = hi;
+      hi += step;
     }
-    item.x = ux * stepR;
-    item.y = uy * stepR;
-    if (stepR > ringR) ringR = stepR;
+    // Tight binary-search pull-in while preserving strict non-overlap
+    if (lo > 0) {
+      for (let iter = 0; iter < 5; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (overlapsGrid(ux * mid, uy * mid, r)) lo = mid;
+        else hi = mid;
+      }
+    }
+    item.x = ux * hi;
+    item.y = uy * hi;
+    if (hi > ringR) ringR = hi;
     insertItem(k);
   }
-  return centerPackedCircles(items, pad);
+  return centerPackedCircles(items);
 }
 
 /**
- * Hierarchical circle packing: exact front-chain tangent placement for M <= 64
- * and O(M) spatial-hash spiral packing for large cluster counts.
+ * Deterministic circle packing: exact edge-aware tangent placement for M <= 64
+ * and binary-search-tightened spatial-hash golden-angle spiral for M > 64.
  */
-export function packCircles(items, pad = 12) {
+export function packCircles(items, pad = 12, adjMap = null) {
   const M = items.length;
   if (M === 0) return { enclosingRadius: 0 };
 
-  items.sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (b.r ?? 0) - (a.r ?? 0));
+  orderItemsByEdgeAffinity(items, adjMap);
 
   if (M === 1) {
     items[0].x = 0;
     items[0].y = 0;
-    return { enclosingRadius: items[0].r + pad * 0.5 };
+    return { enclosingRadius: items[0].r };
   }
 
-  if (M > 64) {
+  if (M > 36) {
     return packCirclesGridSpiral(items, pad);
   }
 
   items[0].x = 0;
   items[0].y = 0;
-  items[1].x = items[0].r + items[1].r + pad;
+  items[1].x = items[0].r + items[1].r + pad + 0.05;
   items[1].y = 0;
+
+  const placedIdxById = adjMap ? new Map() : null;
+  if (placedIdxById) {
+    if (items[0].packId !== undefined) placedIdxById.set(items[0].packId, 0);
+    if (items[1].packId !== undefined) placedIdxById.set(items[1].packId, 1);
+  }
 
   const overlapsAny = (cx, cy, r, count) => {
     for (let i = count - 1; i >= 0; i--) {
       const other = items[i];
-      const minD = r + other.r + pad - 0.1;
+      const minD = r + other.r + pad;
       const dx = cx - other.x;
       const dy = cy - other.y;
       if (dx * dx + dy * dy < minD * minD) return true;
@@ -432,470 +657,554 @@ export function packCircles(items, pad = 12) {
   };
 
   for (let k = 2; k < M; k++) {
-    findBestCirclePlacement(items, k, pad, overlapsAny);
+    findBestCirclePlacement(items, k, pad, overlapsAny, adjMap, placedIdxById);
+    if (placedIdxById && items[k].packId !== undefined) {
+      placedIdxById.set(items[k].packId, k);
+    }
   }
 
-  return centerPackedCircles(items, pad);
+  return centerPackedCircles(items);
 }
 
-function groupNodesByDirAndFile(nodes) {
-  const dirMap = new Map();
+// ---------------------------------------------------------------------------
+// Path-Compressed Folder Tree & Nested Circle Hierarchy
+// ---------------------------------------------------------------------------
+
+function normalizeRelPath(raw) {
+  return String(raw || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+}
+
+function makeTreeDir(key, label, parent) {
+  return {
+    packId: 0,
+    kind: "dir",
+    key,
+    label,
+    parent,
+    childrenDirs: new Map(),
+    childrenFiles: new Map(),
+    leafNodes: [],
+    packedChildren: [],
+    r: 0,
+    x: 0,
+    y: 0,
+    worldX: 0,
+    worldY: 0,
+    weight: 0,
+    depth: 0,
+  };
+}
+
+function makeTreeFile(key, label, parent) {
+  return {
+    packId: 0,
+    kind: "file",
+    key,
+    label,
+    parent,
+    childrenDirs: null,
+    childrenFiles: null,
+    leafNodes: [],
+    packedChildren: [],
+    r: 0,
+    x: 0,
+    y: 0,
+    worldX: 0,
+    worldY: 0,
+    weight: 0,
+    depth: 0,
+  };
+}
+
+function compressDirTree(dir) {
+  for (const childDir of dir.childrenDirs.values()) {
+    compressDirTree(childDir);
+  }
+  if (dir.kind !== "dir" || !dir.parent) return;
+  while (
+    dir.leafNodes.length === 0 &&
+    dir.childrenFiles.size === 0 &&
+    dir.childrenDirs.size === 1
+  ) {
+    const onlyChild = dir.childrenDirs.values().next().value;
+    dir.key = onlyChild.key;
+    dir.label = `${dir.label}/${onlyChild.label}`;
+    dir.childrenDirs = onlyChild.childrenDirs;
+    dir.childrenFiles = onlyChild.childrenFiles;
+    dir.leafNodes = onlyChild.leafNodes;
+    for (const sub of dir.childrenDirs.values()) sub.parent = dir;
+    for (const f of dir.childrenFiles.values()) f.parent = dir;
+  }
+}
+
+export function buildHierarchyTree(nodes, activeTab = state.activeTab) {
+  const root = makeTreeDir("", "", null);
+  root.kind = "root";
+  const isSymbols = activeTab === "symbols";
+  const isContext = activeTab === "context";
+
+  if (isContext) {
+    for (const n of nodes) {
+      const gKey = n.dirGroup ?? n.kind ?? "concept";
+      let dir = root.childrenDirs.get(gKey);
+      if (!dir) {
+        dir = makeTreeDir(gKey, gKey, root);
+        root.childrenDirs.set(gKey, dir);
+      }
+      dir.leafNodes.push(n);
+    }
+    return root;
+  }
+
   for (const n of nodes) {
-    const d = n.dirGroup ?? n.sublabel ?? "default";
-    let fileMap = dirMap.get(d);
-    if (!fileMap) {
-      fileMap = new Map();
-      dirMap.set(d, fileMap);
-    }
-    const f = n.fileGroup ?? n.path ?? n.id;
-    let list = fileMap.get(f);
-    if (!list) {
-      list = [];
-      fileMap.set(f, list);
-    }
-    list.push(n);
-  }
-  return dirMap;
-}
+    const norm = normalizeRelPath(n.path ?? n.fileGroup ?? n.id);
+    const parts = norm.split("/").filter(Boolean);
+    const dirParts = parts.length > 1 ? parts.slice(0, -1) : ["(root)"];
+    const fileName = parts.length > 0 ? parts[parts.length - 1] : n.label || n.id;
 
-function applyPackedClusterLayout(dirClusters) {
-  for (const dCluster of dirClusters) {
-    for (const fCluster of dCluster.fileClusters) {
-      const fCx = dCluster.x + fCluster.x;
-      const fCy = dCluster.y + fCluster.y;
-      for (const n of fCluster.members) {
-        n.x = fCx + (n.homeOffsetX ?? 0);
-        n.y = fCy + (n.homeOffsetY ?? 0);
-        n.anchorX = fCx;
-        n.anchorY = fCy;
-        n.dirAnchorX = dCluster.x;
-        n.dirAnchorY = dCluster.y;
-        n.clusterRadius = fCluster.r;
-        n.dirRadius = dCluster.r;
-        n.vx = 0;
-        n.vy = 0;
+    let cur = root;
+    let prefix = "";
+    for (let i = 0; i < dirParts.length; i++) {
+      const seg = dirParts[i];
+      prefix = seg === "(root)" ? "(root)" : (prefix ? `${prefix}/${seg}` : seg);
+      let next = cur.childrenDirs.get(seg);
+      if (!next) {
+        next = makeTreeDir(prefix, seg, cur);
+        cur.childrenDirs.set(seg, next);
       }
+      cur = next;
+    }
+
+    if (isSymbols) {
+      const fileKey = norm || fileName;
+      let fNode = cur.childrenFiles.get(fileKey);
+      if (!fNode) {
+        fNode = makeTreeFile(fileKey, fileName, cur);
+        cur.childrenFiles.set(fileKey, fNode);
+      }
+      fNode.leafNodes.push(n);
+    } else {
+      cur.leafNodes.push(n);
     }
   }
+
+  compressDirTree(root);
+  return root;
 }
 
-export function layoutGraph(nodes) {
-  const N = nodes.length;
-  if (N === 0) return;
+function assignTreeIdsAndAncestors(root, nodeLeafParentMap) {
+  let nextId = 1;
+  const assign = (treeNode, depth) => {
+    treeNode.packId = nextId++;
+    treeNode.depth = depth;
+    if (treeNode.childrenDirs) {
+      for (const ch of treeNode.childrenDirs.values()) assign(ch, depth + 1);
+    }
+    if (treeNode.childrenFiles) {
+      for (const f of treeNode.childrenFiles.values()) assign(f, depth + 1);
+    }
+    for (const leaf of treeNode.leafNodes) {
+      leaf._packId = nextId++;
+      nodeLeafParentMap.set(leaf.id, treeNode);
+    }
+  };
+  assign(root, -1);
+}
 
-  const dirMap = groupNodesByDirAndFile(nodes);
-  const isSymbols = state.activeTab === "symbols";
-  const nodePad = N > 150 ? 10 : 14;
-  const dirClusters = [];
+function buildSiblingEdgeCoupling(edges, nodeById, nodeLeafParentMap) {
+  // Maps parentTreeNode.packId -> Map<childPackIdA, Map<childPackIdB, weight>>
+  const couplingByParent = new Map();
+  if (!edges || edges.length === 0) return couplingByParent;
 
-  for (const [dKey, fileMap] of dirMap) {
-    const fileClusters = [];
-    let dirWeight = 0;
+  const addPair = (parentId, aId, bId, w) => {
+    if (aId === bId) return;
+    let adj = couplingByParent.get(parentId);
+    if (!adj) {
+      adj = new Map();
+      couplingByParent.set(parentId, adj);
+    }
+    let mapA = adj.get(aId);
+    if (!mapA) { mapA = new Map(); adj.set(aId, mapA); }
+    mapA.set(bId, (mapA.get(bId) ?? 0) + w);
 
-    for (const [fKey, members] of fileMap) {
-      let fileDegree = 0;
-      const symItems = members.map((n) => {
-        const deg = n.degree ?? 0;
-        fileDegree += deg;
-        return {
-          node: n,
-          r: n.radius + (isSymbols ? nodePad : 12),
-          weight: deg * 2 + n.radius,
-          x: 0,
-          y: 0,
-        };
-      });
+    let mapB = adj.get(bId);
+    if (!mapB) { mapB = new Map(); adj.set(bId, mapB); }
+    mapB.set(aId, (mapB.get(aId) ?? 0) + w);
+  };
 
-      const packedSyms = packCircles(symItems, isSymbols ? 10 : 14);
-      for (const item of symItems) {
-        item.node.homeOffsetX = item.x;
-        item.node.homeOffsetY = item.y;
-      }
+  const chainA = [];
+  const chainB = [];
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const s = e.sourceNode ?? nodeById?.get(e.source);
+    const t = e.targetNode ?? nodeById?.get(e.target);
+    if (!s || !t || s === t) continue;
+    const pA = nodeLeafParentMap.get(s.id);
+    const pB = nodeLeafParentMap.get(t.id);
+    if (!pA || !pB) continue;
+    const w = e.weight ?? 1;
 
-      const filePackR = Math.max(20, packedSyms.enclosingRadius + (isSymbols ? 14 : 8));
-      const fWeight = fileDegree * 1.5 + members.length * 3;
-      dirWeight += fWeight;
-      fileClusters.push({
-        key: fKey,
-        members,
-        r: filePackR,
-        weight: fWeight,
+    if (pA === pB) {
+      addPair(pA.packId, s._packId, t._packId, w);
+      continue;
+    }
+
+    // Build root->leaf chains of { treeNode, childPackId }
+    chainA.length = 0;
+    chainB.length = 0;
+    let curA = pA;
+    let childAId = s._packId;
+    while (curA) {
+      chainA.push({ node: curA, childId: childAId });
+      childAId = curA.packId;
+      curA = curA.parent;
+    }
+    let curB = pB;
+    let childBId = t._packId;
+    while (curB) {
+      chainB.push({ node: curB, childId: childBId });
+      childBId = curB.packId;
+      curB = curB.parent;
+    }
+
+    let ia = chainA.length - 1;
+    let ib = chainB.length - 1;
+    let lcaEntryA = null;
+    let lcaEntryB = null;
+    while (ia >= 0 && ib >= 0 && chainA[ia].node === chainB[ib].node) {
+      lcaEntryA = chainA[ia];
+      lcaEntryB = chainB[ib];
+      ia--;
+      ib--;
+    }
+    if (lcaEntryA && lcaEntryB) {
+      addPair(lcaEntryA.node.packId, lcaEntryA.childId, lcaEntryB.childId, w);
+    }
+  }
+  return couplingByParent;
+}
+
+function packHierarchyNode(treeNode, isSymbols, leafPad, couplingByParent) {
+  const items = [];
+  let totalWeight = 0;
+
+  if (treeNode.childrenDirs) {
+    for (const subDir of treeNode.childrenDirs.values()) {
+      packHierarchyNode(subDir, isSymbols, leafPad, couplingByParent);
+      totalWeight += subDir.weight;
+      items.push({
+        packId: subDir.packId,
+        sortKey: subDir.key,
+        r: subDir.r,
+        weight: subDir.weight,
+        treeChild: subDir,
+        leafNode: null,
         x: 0,
         y: 0,
       });
     }
+  }
 
-    const packedFiles = packCircles(fileClusters, isSymbols ? 24 : 18);
-    const dirPackR = Math.max(36, packedFiles.enclosingRadius + 22);
-    dirClusters.push({
-      key: dKey,
-      fileClusters,
-      r: dirPackR,
-      weight: dirWeight,
+  if (treeNode.childrenFiles) {
+    for (const fileNode of treeNode.childrenFiles.values()) {
+      packHierarchyNode(fileNode, isSymbols, leafPad, couplingByParent);
+      totalWeight += fileNode.weight;
+      items.push({
+        packId: fileNode.packId,
+        sortKey: fileNode.key,
+        r: fileNode.r,
+        weight: fileNode.weight,
+        treeChild: fileNode,
+        leafNode: null,
+        x: 0,
+        y: 0,
+      });
+    }
+  }
+
+  for (let i = 0; i < treeNode.leafNodes.length; i++) {
+    const n = treeNode.leafNodes[i];
+    const deg = n.degree ?? 0;
+    const w = deg * 2 + (n.radius ?? 6);
+    totalWeight += w;
+    items.push({
+      packId: n._packId,
+      sortKey: n.id,
+      r: (n.radius ?? 6) + leafPad,
+      weight: w,
+      treeChild: null,
+      leafNode: n,
       x: 0,
       y: 0,
     });
   }
 
-  packCircles(dirClusters, isSymbols ? 48 : 36);
-  applyPackedClusterLayout(dirClusters);
+  const isFile = treeNode.kind === "file";
+  const isRoot = treeNode.kind === "root";
+  const siblingPad = isFile ? 8 : isRoot ? 34 : isSymbols ? 18 : 16;
+  const rimPad = isFile
+    ? (items.length === 1 ? 8 : 12)
+    : isRoot
+      ? 24
+      : (items.length === 1 ? 12 : 18);
+  const minR = isFile ? 18 : 26;
 
-  state.hullsDirty = true;
-  state.edgeCacheDirty = true;
+  const adjMap = couplingByParent.get(treeNode.packId) ?? null;
+  const packed = packCircles(items, siblingPad, adjMap);
+
+  treeNode.packedChildren = items;
+  treeNode.weight = totalWeight + items.length * 2;
+  treeNode.r = Math.max(minR, packed.enclosingRadius + rimPad);
+}
+
+function finalizeNestedContainers(root, isSymbols) {
+  const containers = [];
+  const containerByKey = new Map();
+
+  const buildContainer = (treeNode, offsetX, offsetY, parentContainer, topDirColor, topDirAnchor) => {
+    const wx = offsetX + treeNode.x;
+    const wy = offsetY + treeNode.y;
+    treeNode.worldX = wx;
+    treeNode.worldY = wy;
+
+    let container = parentContainer;
+    let curColor = topDirColor;
+    let curTopAnchor = topDirAnchor;
+
+    if (treeNode.kind !== "root") {
+      if (treeNode.depth === 0) {
+        curTopAnchor = { x: wx, y: wy, r: treeNode.r };
+      }
+      const isFile = treeNode.kind === "file";
+      const isContext = state.activeTab === "context";
+      const colorGroupKey =
+        treeNode.key === "(root)"
+          ? "(root)"
+          : isFile
+            ? dirGroupOf(treeNode.key)
+            : dirGroupOf(`${treeNode.key}/_`);
+      curColor = isContext
+        ? (KIND_COLORS[treeNode.key] ?? colorForDir(treeNode.key))
+        : colorForDir(colorGroupKey);
+      const displayLabel = isFile || isContext
+        ? treeNode.label
+        : treeNode.key === "(root)"
+          ? "(root)"
+          : `${treeNode.label}/`;
+
+      const uniqueKey = isFile && containerByKey.has(treeNode.key) ? `file:${treeNode.key}` : treeNode.key;
+      container = {
+        id: containers.length,
+        key: uniqueKey,
+        rawKey: treeNode.key,
+        label: displayLabel,
+        kind: treeNode.kind,
+        depth: treeNode.depth,
+        color: curColor || colorForDir(dirGroupOf(treeNode.key)),
+        cx: wx,
+        cy: wy,
+        r: treeNode.r,
+        minX: wx - treeNode.r,
+        maxX: wx + treeNode.r,
+        minY: wy - treeNode.r,
+        maxY: wy + treeNode.r,
+        labelX: wx,
+        labelY: wy - treeNode.r,
+        parent: parentContainer,
+        children: [],
+        members: [],
+        memberIds: new Set(),
+        memberCount: 0,
+        headerBox: null,
+        alpha: 1,
+        focusMix: state.hullFocusByKey.get(uniqueKey) ?? 0,
+      };
+      containers.push(container);
+      containerByKey.set(container.key, container);
+      if (parentContainer) parentContainer.children.push(container);
+    }
+
+    for (let i = 0; i < treeNode.packedChildren.length; i++) {
+      const it = treeNode.packedChildren[i];
+      if (it.treeChild) {
+        it.treeChild.x = it.x;
+        it.treeChild.y = it.y;
+        const childC = buildContainer(it.treeChild, wx, wy, container, curColor, curTopAnchor);
+        if (container && childC) {
+          for (let m = 0; m < childC.members.length; m++) {
+            const mn = childC.members[m];
+            container.members.push(mn);
+            container.memberIds.add(mn.id);
+          }
+          container.memberCount = container.members.length;
+        }
+      } else if (it.leafNode) {
+        const n = it.leafNode;
+        n.x = wx + it.x;
+        n.y = wy + it.y;
+        n.containerKey = container ? container.key : null;
+        n.containerCx = container ? container.cx : wx;
+        n.containerCy = container ? container.cy : wy;
+        n.containerR = container ? container.r : treeNode.r;
+
+        const ancestors = [];
+        let anc = container;
+        while (anc) {
+          ancestors.push(anc);
+          anc = anc.parent;
+        }
+        n._containers = ancestors;
+
+        if (container) {
+          container.members.push(n);
+          container.memberIds.add(n.id);
+          container.memberCount = container.members.length;
+        }
+      }
+    }
+
+    return container;
+  };
+
+  const virtualRoot = {
+    id: -1,
+    key: "",
+    label: "",
+    kind: "root",
+    depth: -1,
+    cx: 0,
+    cy: 0,
+    r: root.r,
+    children: [],
+    members: [],
+    memberIds: new Set(),
+    memberCount: 0,
+  };
+
+  for (let i = 0; i < root.packedChildren.length; i++) {
+    const it = root.packedChildren[i];
+    if (it.treeChild) {
+      it.treeChild.x = it.x;
+      it.treeChild.y = it.y;
+      const topC = buildContainer(it.treeChild, 0, 0, null, null, null);
+      if (topC) virtualRoot.children.push(topC);
+    } else if (it.leafNode) {
+      const n = it.leafNode;
+      n.x = it.x;
+      n.y = it.y;
+      n.containerKey = null;
+      n.containerCx = 0;
+      n.containerCy = 0;
+      n.containerR = root.r;
+      n._containers = [];
+    }
+  }
+
+  // Keep top-level dir clusters consistent with color assignment in Modules view
+  if (!isSymbols && state.activeTab === "modules") {
+    for (let i = 0; i < containers.length; i++) {
+      const c = containers[i];
+      for (let m = 0; m < c.members.length; m++) {
+        const mn = c.members[m];
+        if (!mn.color) mn.color = c.color;
+      }
+    }
+  }
+
+  return { clusterTree: virtualRoot, clusterContainers: containers, clusterContainerByKey: containerByKey };
+}
+
+export function layoutGraph(nodes = state.nodes) {
+  const N = nodes.length;
+  if (N === 0) {
+    state.clusterTree = null;
+    state.clusterContainers = [];
+    state.clusterContainerByKey = new Map();
+    state.placedPillContainers = [];
+    state.hullsDirty = false;
+    state.glContainersVer++;
+    state.glNodesPosVer++;
+    state.glNodesVisVer++;
+    state.glEdgesVer++;
+    return;
+  }
+
+  const isSymbols = state.activeTab === "symbols";
+  const leafPad = isSymbols ? (N > 300 ? 6 : 9) : (N > 150 ? 9 : 12);
+
+  const treeRoot = buildHierarchyTree(nodes, state.activeTab);
+  const nodeLeafParentMap = new Map();
+  assignTreeIdsAndAncestors(treeRoot, nodeLeafParentMap);
+  const couplingByParent = buildSiblingEdgeCoupling(state.edges, state.nodeById, nodeLeafParentMap);
+
+  packHierarchyNode(treeRoot, isSymbols, leafPad, couplingByParent);
+
+  const { clusterTree, clusterContainers, clusterContainerByKey } = finalizeNestedContainers(treeRoot, isSymbols);
+  state.clusterTree = clusterTree;
+  state.clusterContainers = clusterContainers;
+  state.clusterContainerByKey = clusterContainerByKey;
+
+  state.hullsDirty = false;
+  state.glContainersVer++;
   syncSoAPositionsFromNodes();
-  rebuildPhysicsClusters();
   buildSpatialQuadtree(nodes);
 }
 
-function attachNodePhysicsCluster(n, idx, isSymbols, clusterByKey, clusters, soa) {
-  const g = isSymbols ? (n.fileGroup ?? n.dirGroup) : (n.dirGroup ?? n.fileGroup);
-  if (!g) {
-    n._physCluster = null;
-    if (soa) soa.clusterIdx[idx] = -1;
-    return;
-  }
-  let c = clusterByKey.get(g);
-  if (!c) {
-    c = {
-      idx: clusters.length,
-      key: g,
-      members: [],
-      memberIndices: [],
-      ax: n.anchorX ?? 0,
-      ay: n.anchorY ?? 0,
-      radius: isSymbols ? (n.clusterRadius ?? 32) : (n.dirRadius ?? 48),
-      cx: 0,
-      cy: 0,
-      pushX: 0,
-      pushY: 0,
-    };
-    clusterByKey.set(g, c);
-    clusters.push(c);
-  }
-  c.members.push(n);
-  c.memberIndices.push(idx);
-  n._physCluster = c;
-  if (soa) soa.clusterIdx[idx] = c.idx;
-}
-
-function attachNodeHullGroup(n, isSymbols, hullGroupMap) {
-  const hullKey = isSymbols ? n.fileGroup : n.dirGroup;
-  if (!hullKey || hullKey === "(root)" || hullKey === "root") return;
-  let hg = hullGroupMap.get(hullKey);
-  if (!hg) {
-    const dir = isSymbols ? dirGroupOf(hullKey) : hullKey;
-    hg = {
-      key: hullKey,
-      label: isSymbols ? hullKey.split("/").pop() : `${hullKey}/`,
-      color: colorForDir(dir),
-      members: [],
-      memberIds: new Set(),
-    };
-    hullGroupMap.set(hullKey, hg);
-  }
-  hg.members.push(n);
-  hg.memberIds.add(n.id);
-}
-
-export function rebuildPhysicsClusters() {
-  const nodes = state.nodes;
-  const soa = ensureSoABuffers();
-  const isSymbols = state.activeTab === "symbols";
-  const clusterByKey = new Map();
-  const clusters = [];
-  const hullGroupMap = new Map();
-  for (let i = 0; i < nodes.length; i++) {
-    attachNodePhysicsCluster(nodes[i], i, isSymbols, clusterByKey, clusters, soa);
-    attachNodeHullGroup(nodes[i], isSymbols, hullGroupMap);
-  }
-  state.physicsClusters = clusters;
-  state.hullGroups = [];
-  for (const hg of hullGroupMap.values()) {
-    if (hg.members.length >= 2) state.hullGroups.push(hg);
-  }
-}
-
-const clusterGrid = new Map();
-const clusterBucketPool = [];
-
-function applyClusterPairSeparation(cA, cB, i, j, clusterGap, alpha) {
-  let dx = cB.cx - cA.cx;
-  let dy = cB.cy - cA.cy;
-  const d2 = dx * dx + dy * dy;
-  const minD = cA.radius + cB.radius + clusterGap;
-  if (d2 >= minD * minD) return;
-  let dist = Math.sqrt(d2);
-  if (dist < 0.1) {
-    dx = i % 2 === 0 ? 1 : -1;
-    dy = j % 2 === 0 ? 1 : -1;
-    dist = Math.SQRT2;
-  }
-  const push = ((minD - dist) / dist) * 0.36 * alpha;
-  const px = dx * push;
-  const py = dy * push;
-  cA.pushX -= px;
-  cA.pushY -= py;
-  cB.pushX += px;
-  cB.pushY += py;
-}
-
-function separateClustersInSpatialGrid(clusters, maxRadius, clusterGap, alpha) {
-  const C = clusters.length;
-  const cellSize = Math.max(80, maxRadius * 2 + clusterGap);
-  for (const bucket of clusterGrid.values()) { bucket.length = 0; clusterBucketPool.push(bucket); }
-  clusterGrid.clear();
-  for (let i = 0; i < C; i++) {
-    const gx = Math.floor(clusters[i].cx / cellSize), gy = Math.floor(clusters[i].cy / cellSize);
-    const key = ((gx & 0xffff) << 16) | (gy & 0xffff);
-    let bucket = clusterGrid.get(key);
-    if (!bucket) clusterGrid.set(key, (bucket = clusterBucketPool.pop() ?? []));
-    bucket.push(i);
-  }
-  for (let i = 0; i < C; i++) {
-    const cA = clusters[i], gx = Math.floor(cA.cx / cellSize), gy = Math.floor(cA.cy / cellSize);
-    for (let dxCell = -1; dxCell <= 1; dxCell++) {
-      const nx = (gx + dxCell) & 0xffff;
-      for (let dyCell = -1; dyCell <= 1; dyCell++) {
-        const bucket = clusterGrid.get((nx << 16) | ((gy + dyCell) & 0xffff));
-        if (!bucket) continue;
-        for (const j of bucket) if (j > i) applyClusterPairSeparation(cA, clusters[j], i, j, clusterGap, alpha);
-      }
-    }
-  }
-}
-
-function prepareClusterStats(clusters, xs, ys, isSymbols, alpha) {
-  const C = clusters.length;
-  const cCx = new Float32Array(C), cCy = new Float32Array(C), cAx = new Float32Array(C), cAy = new Float32Array(C), cPx = new Float32Array(C), cPy = new Float32Array(C);
-  if (C === 0) return { cCx, cCy, cAx, cAy, cPx, cPy, C };
-  let maxRadius = 0;
-  for (let i = 0; i < C; i++) {
-    const c = clusters[i], mIdx = c.memberIndices;
-    let sx = 0, sy = 0;
-    for (const ni of mIdx) { sx += xs[ni]; sy += ys[ni]; }
-    c.cx = sx / mIdx.length; c.cy = sy / mIdx.length; c.pushX = 0; c.pushY = 0;
-    cAx[i] = c.ax; cAy[i] = c.ay;
-    if (c.radius > maxRadius) maxRadius = c.radius;
-  }
-  const clusterGap = isSymbols ? 26 : 34;
-  if (C <= 32) {
-    for (let i = 0; i < C; i++) for (let j = i + 1; j < C; j++) applyClusterPairSeparation(clusters[i], clusters[j], i, j, clusterGap, alpha);
-  } else {
-    separateClustersInSpatialGrid(clusters, maxRadius, clusterGap, alpha);
-  }
-  for (let i = 0; i < C; i++) {
-    cCx[i] = clusters[i].cx; cCy[i] = clusters[i].cy; cPx[i] = clusters[i].pushX; cPy[i] = clusters[i].pushY;
-  }
-  return { cCx, cCy, cAx, cAy, cPx, cPy, C };
-}
-
+/**
+ * Deterministic nested circle packing keeps nodes accurately inside their containers
+ * with zero post-pack physics drift. `stepPhysics` settles immediately and keeps the
+ * spatial quadtree synchronized.
+ */
 export function stepPhysics() {
   const nodes = state.nodes;
-  const N = nodes.length;
-  if (N <= 1 || state.alpha <= 0.005) {
+  if (state.alpha <= 0.005 || nodes.length <= 1) {
     state.alpha = 0;
     return false;
   }
-
-  const soa = ensureSoABuffers();
-  const isSymbols = state.activeTab === "symbols";
-  const dragIdx = state.draggingNode?._idx ?? -1;
-  const { cCx, cCy, cAx, cAy, cPx, cPy, C } = prepareClusterStats(
-    state.physicsClusters,
-    soa.x,
-    soa.y,
-    isSymbols,
-    state.alpha
-  );
-
-  const nextAlpha = stepBarnesHutForceAtlas2({
-    xs: soa.x,
-    ys: soa.y,
-    vxs: soa.vx,
-    vys: soa.vy,
-    radii: soa.radius,
-    anchorXs: soa.anchorX,
-    anchorYs: soa.anchorY,
-    homeOffXs: soa.homeOffsetX,
-    homeOffYs: soa.homeOffsetY,
-    degs: soa.degree,
-    edgeSrc: soa.edgeSrcIdx,
-    edgeTgt: soa.edgeTgtIdx,
-    edgeFlags: soa.edgeFlags,
-    clusterIdx: soa.clusterIdx,
-    clusterCx: cCx,
-    clusterCy: cCy,
-    clusterAx: cAx,
-    clusterAy: cAy,
-    clusterPushX: cPx,
-    clusterPushY: cPy,
-    clusterCount: C,
-    N: soa.count,
-    E: soa.edgeCount,
-    alpha: state.alpha,
-    isSymbols,
-    dragIdx,
-  });
-
-  syncNodesPositionsFromSoA();
-  state.hullsDirty = true;
-  state.alpha = nextAlpha;
-  const stillMoving = state.alpha > 0.005;
-  if (!stillMoving) {
-    state.alpha = 0;
-    buildSpatialQuadtree(nodes);
-  }
-  return stillMoving;
+  state.alpha = 0;
+  buildSpatialQuadtree(nodes);
+  return false;
 }
-
-export function computeConvexHull(pts) {
-  if (pts.length <= 2) return pts;
-  const sorted = [...pts].sort((a, b) => a.x - b.x || a.y - b.y);
-  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-  const lower = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const p = sorted[i];
-    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-      lower.pop();
-    }
-    lower.push(p);
-  }
-  const upper = [];
-  for (let i = sorted.length - 1; i >= 0; i--) {
-    const p = sorted[i];
-    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-      upper.pop();
-    }
-    upper.push(p);
-  }
-  lower.pop();
-  upper.pop();
-  return lower.concat(upper);
-}
-
-const OCTANT_DIRS = [
-  [1, 0],
-  [0.7071, 0.7071],
-  [0, 1],
-  [-0.7071, 0.7071],
-  [-1, 0],
-  [-0.7071, -0.7071],
-  [0, -1],
-  [0.7071, -0.7071],
-];
 
 export function rebuildClusterHulls() {
   state.hullsDirty = false;
-  state.clusterHulls = [];
-  if (state.activeTab !== "symbols" && state.activeTab !== "modules") return;
-
-  const isSymbols = state.activeTab === "symbols";
-  const pad = isSymbols ? 16 : 22;
-  const hullGroups = state.hullGroups;
-
-  for (let g = 0; g < hullGroups.length; g++) {
-    const hg = hullGroups[g];
-    const members = hg.members;
-    const mLen = members.length;
-    if (mLen < 2) continue;
-
-    const samplePts = [];
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    let alphaSum = 0;
-    let cxSum = 0;
-    let cySum = 0;
-    for (let i = 0; i < mLen; i++) {
-      const m = members[i];
-      alphaSum += m.renderAlpha ?? 1;
-      cxSum += m.x;
-      cySum += m.y;
-      const r = m.radius + pad;
-      minX = Math.min(minX, m.x - r);
-      maxX = Math.max(maxX, m.x + r);
-      minY = Math.min(minY, m.y - r);
-      maxY = Math.max(maxY, m.y + r);
-      for (let d = 0; d < OCTANT_DIRS.length; d++) {
-        samplePts.push({
-          x: m.x + OCTANT_DIRS[d][0] * r,
-          y: m.y + OCTANT_DIRS[d][1] * r,
-        });
-      }
-    }
-    const hull = computeConvexHull(samplePts);
-    if (hull.length < 3) continue;
-    state.clusterHulls.push({
-      key: hg.key,
-      label: hg.label,
-      color: hg.color,
-      hull,
-      members,
-      memberIds: hg.memberIds,
-      cx: cxSum / mLen,
-      cy: cySum / mLen,
-      minX,
-      maxX,
-      minY,
-      maxY,
-      labelX: (minX + maxX) * 0.5,
-      labelY: minY + 4,
-      headerBox: null,
-      alpha: alphaSum / mLen,
-      focusMix: state.hullFocusByKey.get(hg.key) ?? 0,
-    });
+  if (state.activeTab !== "symbols" && state.activeTab !== "modules" && state.activeTab !== "context") {
+    state.clusterContainers = [];
+    state.glContainersVer++;
+    return;
   }
+  updateClusterHullsFast();
 }
 
 export function updateClusterHullsFast() {
-  const hulls = state.clusterHulls;
-  if (hulls.length === 0) {
-    rebuildClusterHulls();
-    return;
-  }
-  const pad = state.activeTab === "symbols" ? 16 : 22;
-  for (let i = 0; i < hulls.length; i++) {
-    const h = hulls[i];
-    const members = h.members;
+  const containers = state.clusterContainers;
+  const soa = state.soa;
+  const alphas = soa?.renderAlpha;
+  for (let i = 0; i < containers.length; i++) {
+    const c = containers[i];
+    const members = c.members;
     const mLen = members.length;
-    let cxSum = 0;
-    let cySum = 0;
+    if (mLen === 0) {
+      c.alpha = 1;
+      continue;
+    }
     let alphaSum = 0;
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (let m = 0; m < mLen; m++) {
-      const node = members[m];
-      cxSum += node.x;
-      cySum += node.y;
-      alphaSum += node.renderAlpha ?? 1;
-      const r = node.radius + pad;
-      if (node.x - r < minX) minX = node.x - r;
-      if (node.x + r > maxX) maxX = node.x + r;
-      if (node.y - r < minY) minY = node.y - r;
-      if (node.y + r > maxY) maxY = node.y + r;
-    }
-    const newCx = cxSum / mLen;
-    const newCy = cySum / mLen;
-    const dx = newCx - h.cx;
-    const dy = newCy - h.cy;
-    if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-      const pts = h.hull;
-      for (let p = 0; p < pts.length; p++) {
-        pts[p].x += dx;
-        pts[p].y += dy;
+    if (alphas) {
+      for (let m = 0; m < mLen; m++) {
+        const idx = members[m]._idx;
+        alphaSum += idx !== undefined ? alphas[idx] : (members[m].renderAlpha ?? 1);
       }
-      h.cx = newCx;
-      h.cy = newCy;
+    } else {
+      for (let m = 0; m < mLen; m++) alphaSum += members[m].renderAlpha ?? 1;
     }
-    h.minX = minX;
-    h.maxX = maxX;
-    h.minY = minY;
-    h.maxY = maxY;
-    h.labelX = (minX + maxX) * 0.5;
-    h.labelY = minY + 4;
-    h.alpha = alphaSum / mLen;
+    c.alpha = alphaSum / mLen;
   }
+  state.hullsDirty = false;
+  state.glContainersVer++;
 }
 
 export function getLayoutCacheKey() {
-  return `${state.activeTab}::${state.scopeFilter || ""}::${state.legendFilter || ""}::${state.nodes.length}::${state.edges.length}`;
+  return `v2::${state.activeTab}::${state.scopeFilter || ""}::${state.legendFilter || ""}::${state.nodes.length}::${state.edges.length}`;
 }
 
 export function snapshotLayoutToCache() {
@@ -906,89 +1215,86 @@ export function snapshotLayoutToCache() {
     snap.set(n.id, {
       x: n.targetX ?? n.x,
       y: n.targetY ?? n.y,
-      anchorX: n.anchorX,
-      anchorY: n.anchorY,
-      dirAnchorX: n.dirAnchorX,
-      dirAnchorY: n.dirAnchorY,
-      homeOffsetX: n.homeOffsetX,
-      homeOffsetY: n.homeOffsetY,
-      clusterRadius: n.clusterRadius,
-      dirRadius: n.dirRadius,
+      containerKey: n.containerKey,
+      containerCx: n.containerCx,
+      containerCy: n.containerCy,
+      containerR: n.containerR,
     });
   }
-  setLruMap(state.layoutCache, key, snap, MAX_LAYOUT_CACHE);
-  if (state.soa && state.soa.count > 0) {
-    void saveWarmLayoutToDb(key, state.soa.x, state.soa.y);
-  }
+  setLruMap(
+    state.layoutCache,
+    key,
+    {
+      nodes: snap,
+      clusterTree: state.clusterTree,
+      clusterContainers: state.clusterContainers,
+      clusterContainerByKey: state.clusterContainerByKey,
+    },
+    MAX_LAYOUT_CACHE
+  );
 }
 
-export function runWarmLayout(workerClient = null) {
+export function runWarmLayout() {
   layoutGraph(state.nodes);
-  const warmSteps = state.activeTab === "symbols" ? (state.nodes.length > 180 ? 6 : 12) : 22;
-  state.alpha = 1.0;
-  for (let i = 0; i < Math.min(4, warmSteps); i++) stepPhysics();
   state.alpha = 0;
   snapshotLayoutToCache();
-
-  if (workerClient && state.nodes.length > 120 && state.soa) {
-    const cacheKey = getLayoutCacheKey();
-    workerClient.runSteps(state.soa, warmSteps, state.activeTab === "symbols", (xs, ys) => {
-      if (getLayoutCacheKey() !== cacheKey || !state.soa || state.soa.count !== xs.length) return;
-      state.soa.x.set(xs);
-      state.soa.y.set(ys);
-      syncNodesPositionsFromSoA();
-      state.hullsDirty = true;
-      state.edgeCacheDirty = true;
-      state.bundledEdges = [];
-      buildSpatialQuadtree(state.nodes);
-      snapshotLayoutToCache();
-      requestDraw(false);
-    });
-  }
 }
 
-export function restoreOrComputeLayout(forceRelayout, workerClient = null) {
+export function restoreOrComputeLayout(forceRelayout) {
   const cacheKey = getLayoutCacheKey();
-  const cachedLayout = !forceRelayout ? getLruMap(state.layoutCache, cacheKey) : null;
-  if (cachedLayout && cachedLayout.size === state.nodes.length) {
+  const cached = !forceRelayout ? getLruMap(state.layoutCache, cacheKey) : null;
+  let cacheValid = Boolean(cached && cached.nodes?.size === state.nodes.length && cached.clusterTree);
+  if (cacheValid) {
+    for (let i = 0; i < state.nodes.length; i++) {
+      if (!cached.nodes.has(state.nodes[i].id)) {
+        cacheValid = false;
+        break;
+      }
+    }
+  }
+  if (cacheValid) {
+    state.clusterTree = cached.clusterTree;
+    state.clusterContainers = cached.clusterContainers;
+    state.clusterContainerByKey = cached.clusterContainerByKey;
+
+    // Refresh member node references on cached containers so new node objects stay linked
+    for (let i = 0; i < state.clusterContainers.length; i++) {
+      state.clusterContainers[i].members = [];
+      state.clusterContainers[i].memberIds = new Set();
+    }
+
     for (let i = 0; i < state.nodes.length; i++) {
       const n = state.nodes[i];
-      const saved = cachedLayout.get(n.id);
+      const saved = cached.nodes.get(n.id);
       if (saved) {
         n.x = saved.x;
         n.y = saved.y;
-        n.anchorX = saved.anchorX;
-        n.anchorY = saved.anchorY;
-        n.dirAnchorX = saved.dirAnchorX;
-        n.dirAnchorY = saved.dirAnchorY;
-        n.homeOffsetX = saved.homeOffsetX;
-        n.homeOffsetY = saved.homeOffsetY;
-        n.clusterRadius = saved.clusterRadius;
-        n.dirRadius = saved.dirRadius;
-        n.vx = 0;
-        n.vy = 0;
+        n.containerKey = saved.containerKey;
+        n.containerCx = saved.containerCx;
+        n.containerCy = saved.containerCy;
+        n.containerR = saved.containerR;
+
+        const c = saved.containerKey ? state.clusterContainerByKey.get(saved.containerKey) : null;
+        const ancestors = [];
+        let anc = c;
+        while (anc) {
+          ancestors.push(anc);
+          anc.members.push(n);
+          anc.memberIds.add(n.id);
+          anc.memberCount = anc.members.length;
+          anc = anc.parent;
+        }
+        n._containers = ancestors;
       }
     }
     state.alpha = 0;
+    state.hullsDirty = false;
+    state.edgeCacheDirty = true;
     syncSoAPositionsFromNodes();
-    rebuildPhysicsClusters();
+    state.glContainersVer++;
     buildSpatialQuadtree(state.nodes);
     return;
   }
 
-  runWarmLayout(workerClient);
-
-  if (!forceRelayout && typeof indexedDB !== "undefined") {
-    void loadWarmLayoutFromDb(cacheKey, state.nodes.length).then((dbSnap) => {
-      if (!dbSnap || getLayoutCacheKey() !== cacheKey || !state.soa || state.soa.count !== dbSnap.xs.length) return;
-      state.soa.x.set(dbSnap.xs);
-      state.soa.y.set(dbSnap.ys);
-      syncNodesPositionsFromSoA();
-      state.hullsDirty = true;
-      state.edgeCacheDirty = true;
-      state.bundledEdges = [];
-      buildSpatialQuadtree(state.nodes);
-      requestDraw(false);
-    });
-  }
+  runWarmLayout();
 }

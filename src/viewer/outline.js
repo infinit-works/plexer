@@ -1,5 +1,6 @@
 /**
- * Left Outline sidebar (lazy-hydrated directory/file/symbol tree) and Quick Filter popover.
+ * Left Outline sidebar (nested path-compressed folder/file/symbol tree with
+ * bounded lazy hydration, exact canvas filter sync) and Quick Filter popover.
  */
 import {
   el,
@@ -8,16 +9,24 @@ import {
   escapeHtml,
   dirGroupOf,
   colorForDir,
-  matchesFilter,
+  matchesScope,
+  parseSpanRange,
   parseQuickFilterQuery,
   scoreNodeAgainstFilter,
   inferFileZone,
   requestDraw,
 } from "./state.js";
 
+const OUTLINE_FILE_CAP = 80;
+const OUTLINE_SYM_CAP = 60;
+
+const expandedFileCaps = new Set();
+const expandedDirCaps = new Set();
+
 let navHooks = {
   openInspector: () => {},
   centerOnNode: () => {},
+  closeInspector: () => {},
 };
 
 export function registerOutlineNavigation(hooks) {
@@ -25,53 +34,80 @@ export function registerOutlineNavigation(hooks) {
 }
 
 export function toggleOutlineSidebar(forceOpen) {
-  state.outlineOpen = typeof forceOpen === "boolean" ? forceOpen : !state.outlineOpen;
+  const next = typeof forceOpen === "boolean" ? forceOpen : !state.outlineOpen;
+  state.outlineOpen = next;
+  if (next && typeof window !== "undefined" && window.innerWidth <= 780 && state.selectedId) {
+    navHooks.closeInspector?.(false);
+  }
   el.outlineSidebar?.classList.toggle("collapsed", !state.outlineOpen);
+  document.body?.classList?.toggle("outline-open", state.outlineOpen);
   el.outlineToggleBtn?.classList.toggle("active", state.outlineOpen);
   el.outlineToggleBtn?.setAttribute("aria-expanded", String(state.outlineOpen));
   requestDraw();
 }
 
-export function buildOutlineFileSymbolsHtml(syms) {
+export function buildOutlineFileSymbolsHtml(syms, fileId = "") {
   if (!syms?.length) return "";
+  const effectiveFileId = fileId || syms[0]?.path || "";
+  const uncapped = !effectiveFileId || expandedFileCaps.has(effectiveFileId);
+  const limit = uncapped ? syms.length : Math.min(syms.length, OUTLINE_SYM_CAP);
   const html = [];
-  for (const s of syms) {
+  for (let i = 0; i < limit; i++) {
+    const s = syms[i];
     const sIn = (state.wiringIn.get(s.id) ?? []).length;
     const sOut = (state.wiringOut.get(s.id) ?? []).length;
     const symSel = state.selectedId === s.id ? " selected" : "";
+    const color = escapeHtml(KIND_COLORS[s.kind] ?? "#93a8ff");
     html.push(
-      `<div class="outline-sym-row${symSel}" data-node-id="${escapeHtml(s.id)}" title="${escapeHtml(s.signature || s.name)}">` +
-        `<span class="outline-sym-badge" style="color:${KIND_COLORS[s.kind] ?? "#93a8ff"}">${escapeHtml(s.kind.slice(0, 4))}</span>` +
+      `<div class="outline-sym-row${symSel}" role="treeitem" tabindex="0" data-node-id="${escapeHtml(s.id)}" title="${escapeHtml(s.signature || s.name)}">` +
+        `<span class="outline-sym-badge" style="color:${color}">${escapeHtml(String(s.kind || "sym").slice(0, 4))}</span>` +
         `<span class="outline-sym-name">${escapeHtml(s.name)}</span>` +
         `<span class="outline-sym-meta">←${sIn} →${sOut}</span>` +
       `</div>`
     );
   }
+  if (syms.length > limit) {
+    html.push(
+      `<button type="button" class="outline-show-more" data-outline-more-file="${escapeHtml(effectiveFileId)}">Show ${syms.length - limit} more symbols…</button>`
+    );
+  }
   return html.join("");
 }
 
-export function buildOutlineDirBodyHtml(dir, entries, hasSearch) {
+export function buildOutlineDirBodyHtml(dir, entriesOrNode, hasSearch) {
   const html = [];
-  for (const { file, syms } of entries) {
+  const isNode = entriesOrNode && !Array.isArray(entriesOrNode);
+  const subdirs = isNode ? (entriesOrNode.subdirs ?? []) : [];
+  const entries = isNode ? (entriesOrNode.entries ?? []) : (entriesOrNode ?? []);
+  const dirPrefix = dir && dir !== "(root)" ? `${dir}/` : "";
+
+  for (const sub of subdirs) {
+    html.push(buildOutlineDirHtml(sub.key, sub, hasSearch, true));
+  }
+
+  const uncapped = expandedDirCaps.has(dir);
+  const limit = uncapped ? entries.length : Math.min(entries.length, OUTLINE_FILE_CAP);
+  for (let i = 0; i < limit; i++) {
+    const { file, syms } = entries[i];
     const fIn = (state.wiringIn.get(file.id) ?? []).length;
     const fOut = (state.wiringOut.get(file.id) ?? []).length;
     const fileSel = state.selectedId === file.id ? " selected" : "";
     const fileCollapsed = !hasSearch && state.collapsedFiles.has(file.id);
-    const shortName = file.path.startsWith(dir + "/") ? file.path.slice(dir.length + 1) : file.path;
-    html.push(`<div class="outline-file${fileCollapsed ? " collapsed" : ""}" data-file-id="${escapeHtml(file.id)}">`);
+    const shortName = dirPrefix && file.path.startsWith(dirPrefix) ? file.path.slice(dirPrefix.length) : (file.name || file.path);
+    html.push(`<div class="outline-file${fileCollapsed ? " collapsed" : ""}" role="treeitem" aria-expanded="${!fileCollapsed}" data-file-id="${escapeHtml(file.id)}" data-file-path="${escapeHtml(file.path)}">`);
     html.push(
-      `<div class="outline-file-row${fileSel}" data-node-id="${escapeHtml(file.id)}" data-file-path="${escapeHtml(file.path)}">` +
+      `<div class="outline-file-row${fileSel}" tabindex="0" data-node-id="${escapeHtml(file.id)}" data-file-path="${escapeHtml(file.path)}">` +
         `<div class="outline-file-left">` +
           (syms.length > 0
-            ? `<span class="outline-file-chevron" data-toggle-file="${escapeHtml(file.id)}" title="Expand/collapse symbols">▾</span>`
-            : `<span class="outline-file-chevron" style="opacity:0.25">·</span>`) +
+            ? `<button type="button" class="outline-file-chevron" data-toggle-file="${escapeHtml(file.id)}" aria-label="Toggle symbols" title="Expand/collapse symbols">▾</button>`
+            : `<span class="outline-file-chevron" aria-hidden="true" style="opacity:0.25">·</span>`) +
           `<span class="outline-file-name" title="${escapeHtml(file.path)}">${escapeHtml(shortName)}</span>` +
         `</div>` +
         `<span class="outline-sym-meta">${syms.length}s · ←${fIn} →${fOut}</span>` +
       `</div>`
     );
     if (syms.length > 0) {
-      html.push(`<div class="outline-symbols">`);
+      html.push(`<div class="outline-symbols" role="group">`);
       if (!fileCollapsed) {
         html.push(buildOutlineFileSymbolsHtml(syms));
       }
@@ -79,51 +115,133 @@ export function buildOutlineDirBodyHtml(dir, entries, hasSearch) {
     }
     html.push(`</div>`);
   }
+  if (entries.length > limit) {
+    html.push(
+      `<button type="button" class="outline-show-more" data-outline-more-dir="${escapeHtml(dir)}">Show ${entries.length - limit} more files…</button>`
+    );
+  }
   return html.join("");
 }
 
-export function buildOutlineDirHtml(dir, entries, hasSearch) {
-  const html = [];
+export function buildOutlineDirHtml(dir, entriesOrNode, hasSearch, isNested = false) {
+  const isNode = entriesOrNode && !Array.isArray(entriesOrNode);
+  const label = isNode ? entriesOrNode.label : (dir === "(root)" ? "(root)" : `${dir}/`);
+  const totalFiles = isNode ? entriesOrNode.totalFiles : (entriesOrNode?.length ?? 0);
   const dirCollapsed = !hasSearch && state.collapsedDirs.has(dir);
-  const dirColor = colorForDir(dir);
-  html.push(`<div class="outline-dir${dirCollapsed ? " collapsed" : ""}" data-dir-group="${escapeHtml(dir)}">`);
+  const dirColor = escapeHtml(colorForDir(dir === "(root)" ? "(root)" : dirGroupOf(`${dir}/_`)));
+  const nestedCls = isNested ? " is-nested" : "";
+
+  const html = [];
+  html.push(`<div class="outline-dir${nestedCls}${dirCollapsed ? " collapsed" : ""}" role="treeitem" aria-expanded="${!dirCollapsed}" data-dir-group="${escapeHtml(dir)}">`);
   html.push(
-    `<div class="outline-dir-header" data-toggle-dir="${escapeHtml(dir)}">` +
+    `<div class="outline-dir-header" tabindex="0" data-toggle-dir="${escapeHtml(dir)}">` +
       `<div class="outline-dir-left">` +
-        `<span class="outline-chevron">▾</span>` +
+        `<span class="outline-chevron" aria-hidden="true">▾</span>` +
         `<span class="outline-dir-dot" style="background:${dirColor}"></span>` +
-        `<span class="outline-dir-name">${escapeHtml(dir)}/</span>` +
+        `<span class="outline-dir-name" title="${escapeHtml(dir)}">${escapeHtml(label)}</span>` +
       `</div>` +
       `<div class="outline-dir-meta">` +
-        `<button type="button" class="outline-focus-cluster-btn" data-focus-cluster="${escapeHtml(dir)}" title="Zoom to directory cluster">Focus</button>` +
-        `<span>${entries.length}</span>` +
+        `<button type="button" class="outline-focus-cluster-btn" data-focus-cluster="${escapeHtml(dir)}" title="Zoom to folder cluster">Focus</button>` +
+        `<span>${totalFiles}</span>` +
       `</div>` +
     `</div>`
   );
-  html.push(`<div class="outline-dir-body">`);
+  html.push(`<div class="outline-dir-body" role="group">`);
   if (!dirCollapsed) {
-    html.push(buildOutlineDirBodyHtml(dir, entries, hasSearch));
+    html.push(buildOutlineDirBodyHtml(dir, entriesOrNode, hasSearch));
   }
   html.push(`</div></div>`);
   return html.join("");
+}
+
+function buildNestedOutlineTree(matchedItems) {
+  const root = { key: "", label: "", subdirsMap: new Map(), entries: [], totalFiles: 0 };
+  const rootFiles = [];
+
+  for (const item of matchedItems) {
+    const clean = String(item.file.path || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    const parts = clean.split("/").filter(Boolean);
+    if (parts.length <= 1) {
+      rootFiles.push(item);
+      continue;
+    }
+    let cur = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i];
+      const nextKey = cur.key ? `${cur.key}/${seg}` : seg;
+      let child = cur.subdirsMap.get(seg);
+      if (!child) {
+        child = { key: nextKey, label: seg, subdirsMap: new Map(), entries: [], totalFiles: 0 };
+        cur.subdirsMap.set(seg, child);
+      }
+      cur = child;
+    }
+    cur.entries.push(item);
+  }
+
+  function compressAndFinalize(node) {
+    let cur = node;
+    let label = cur.label;
+    while (cur.entries.length === 0 && cur.subdirsMap.size === 1) {
+      const only = cur.subdirsMap.values().next().value;
+      label = label ? `${label}/${only.label}` : only.label;
+      cur = only;
+    }
+    const subdirs = [...cur.subdirsMap.values()]
+      .map(compressAndFinalize)
+      .sort((a, b) => a.label.localeCompare(b.label));
+    const totalFiles = cur.entries.length + subdirs.reduce((acc, s) => acc + s.totalFiles, 0);
+    return {
+      key: cur.key,
+      label: `${label}/`,
+      subdirs,
+      entries: cur.entries,
+      totalFiles,
+    };
+  }
+
+  const topNodes = [];
+  if (rootFiles.length > 0) {
+    topNodes.push({
+      key: "(root)",
+      label: "(root)",
+      subdirs: [],
+      entries: rootFiles,
+      totalFiles: rootFiles.length,
+    });
+  }
+  const dirChildren = [...root.subdirsMap.values()]
+    .map(compressAndFinalize)
+    .sort((a, b) => a.label.localeCompare(b.label));
+  topNodes.push(...dirChildren);
+
+  const byDir = new Map();
+  const indexNode = (node) => {
+    byDir.set(node.key, node);
+    for (const sub of node.subdirs) indexNode(sub);
+  };
+  for (const t of topNodes) indexNode(t);
+  return { topNodes, byDir };
 }
 
 export function renderOutlineView(preserveScroll = true) {
   if (!el.outlineList) return;
   const prevScrollTop = el.outlineList.scrollTop;
   const cg = state.codeGraph;
-  state.lastOutlineKey = `${cg?.nodes?.length ?? 0}::${state.scopeFilter}::${state.search}`;
+  state.lastOutlineKey = `${cg?.nodes?.length ?? 0}::${state.scopeFilter}::${state.legendFilter || ""}::${state.search}`;
   if (!cg?.nodes?.length) {
     state.outlineByDir = new Map();
     state.outlineSymsByFile = new Map();
     if (el.outlineCount) el.outlineCount.textContent = "0";
-    el.outlineList.innerHTML = `<div class="empty-state">No wiring graph found — run <code>plexer build</code> first.</div>`;
+    const errText = state.loadError
+      ? escapeHtml(state.loadError)
+      : `No wiring graph found — run <code>plexer build</code> first.`;
+    el.outlineList.innerHTML = `<div class="empty-state">${errText}</div>`;
     return;
   }
 
-  if (state.outlineCachedGraph !== cg || state.outlineCachedNodes !== cg.nodes) {
+  if (state.outlineCachedGraph !== cg) {
     state.outlineCachedGraph = cg;
-    state.outlineCachedNodes = cg.nodes;
     state.outlineSortedFiles = cg.nodes
       .filter((n) => n.kind === "file")
       .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -137,40 +255,63 @@ export function renderOutlineView(preserveScroll = true) {
     }
   }
 
-  const byDir = new Map();
+  const parsedQuery = state.search ? parseQuickFilterQuery(state.search) : null;
+  const legendFilter = state.legendFilter;
+  const isSymbolsTab = state.activeTab === "symbols";
+  const matchedItems = [];
   const symsByFile = new Map();
   let matchedSymbols = 0;
   let matchedFiles = 0;
 
   for (const f of files) {
-    const allSyms = state.fileSymbols.get(f.path) ?? [];
-    const syms = state.search ? allSyms.filter((s) => matchesFilter(s.path, s.name)) : allSyms;
-    const fileHit = matchesFilter(f.path, f.name);
-    if (!fileHit && (!state.search || syms.length === 0)) continue;
+    if (!matchesScope(f.path)) continue;
+    if (legendFilter && !isSymbolsTab && dirGroupOf(f.path) !== legendFilter) continue;
+
+    const rawSyms = state.fileSymbols.get(f.path) ?? [];
+    let syms = rawSyms;
+    if (legendFilter && isSymbolsTab) {
+      syms = syms.filter((s) => s.kind === legendFilter);
+    }
+    if (parsedQuery) {
+      syms = syms.filter((s) => {
+        const range = parseSpanRange(s.span);
+        return scoreNodeAgainstFilter(
+          { id: s.id, label: s.name, sublabel: f.name, path: s.path, startLine: range?.start ?? null, endLine: range?.end ?? null, raw: s },
+          parsedQuery
+        ) > 0;
+      });
+    }
+    const fileHit = !parsedQuery || scoreNodeAgainstFilter(
+      { id: f.id, label: f.name, sublabel: dirGroupOf(f.path), path: f.path, raw: f },
+      parsedQuery
+    ) > 0;
+    if ((!fileHit && syms.length === 0) || (legendFilter && isSymbolsTab && syms.length === 0)) continue;
+
     matchedFiles++;
     matchedSymbols += syms.length;
-    const dir = dirGroupOf(f.path);
-    const list = byDir.get(dir) ?? [];
-    list.push({ file: f, syms });
-    byDir.set(dir, list);
+    matchedItems.push({ file: f, syms });
     symsByFile.set(f.id, syms);
+    if (f.path !== f.id) symsByFile.set(f.path, syms);
   }
+
+  const { topNodes, byDir } = buildNestedOutlineTree(matchedItems);
   state.outlineByDir = byDir;
   state.outlineSymsByFile = symsByFile;
 
   if (el.outlineCount) {
-    el.outlineCount.textContent = `${matchedFiles}f · ${matchedSymbols}s`;
+    const symLabel = matchedSymbols >= 1000 ? `${(matchedSymbols / 1000).toFixed(1)}k` : `${matchedSymbols}`;
+    el.outlineCount.textContent = `${matchedFiles}f / ${symLabel}s`;
   }
 
-  if (byDir.size === 0) {
-    el.outlineList.innerHTML = `<div class="empty-state">No files or symbols match "${escapeHtml(state.search)}".</div>`;
+  if (topNodes.length === 0) {
+    el.outlineList.innerHTML = `<div class="empty-state">No files or symbols match "${escapeHtml(state.search || state.legendFilter || state.scopeFilter)}".</div>`;
     return;
   }
 
   const hasSearch = Boolean(state.search);
   const html = [];
-  for (const [dir, entries] of byDir) {
-    html.push(buildOutlineDirHtml(dir, entries, hasSearch));
+  for (const node of topNodes) {
+    html.push(buildOutlineDirHtml(node.key, node, hasSearch, false));
   }
   el.outlineList.innerHTML = html.join("");
   if (preserveScroll) {
@@ -178,22 +319,58 @@ export function renderOutlineView(preserveScroll = true) {
   }
 }
 
+export function expandOutlineDirCap(dirKey) {
+  if (!dirKey) return;
+  expandedDirCaps.add(dirKey);
+  const dirEl = el.outlineList?.querySelector(`[data-dir-group="${CSS.escape(dirKey)}"]`);
+  const node = state.outlineByDir?.get(dirKey);
+  const body = dirEl?.querySelector(":scope > .outline-dir-body");
+  if (body && node) {
+    body.innerHTML = buildOutlineDirBodyHtml(dirKey, node, Boolean(state.search));
+  }
+}
+
+export function expandOutlineFileCap(fileId) {
+  if (!fileId) return;
+  expandedFileCaps.add(fileId);
+  const fileEl = el.outlineList?.querySelector(`[data-file-id="${CSS.escape(fileId)}"]`)
+    ?? el.outlineList?.querySelector(`[data-file-path="${CSS.escape(fileId)}"]`);
+  const symWrap = fileEl?.querySelector(":scope > .outline-symbols");
+  const syms = state.outlineSymsByFile?.get(fileId) ?? state.fileSymbols.get(fileId);
+  if (symWrap && syms?.length) {
+    symWrap.innerHTML = buildOutlineFileSymbolsHtml(syms, fileId);
+  }
+}
+
 export function hydrateOutlineDirEl(dirEl, dir) {
   if (!dirEl) return;
-  const dirBody = dirEl.querySelector(".outline-dir-body");
+  const dirBody = dirEl.querySelector(":scope > .outline-dir-body");
   if (dirBody && dirBody.childElementCount === 0) {
-    const entries = state.outlineByDir?.get(dir);
-    if (entries) dirBody.innerHTML = buildOutlineDirBodyHtml(dir, entries, Boolean(state.search));
+    const entryNode = state.outlineByDir?.get(dir);
+    if (entryNode) dirBody.innerHTML = buildOutlineDirBodyHtml(dir, entryNode, Boolean(state.search));
   }
 }
 
 export function hydrateOutlineFileEl(fileEl, fileId) {
   if (!fileEl) return;
-  const symWrap = fileEl.querySelector(".outline-symbols");
+  const symWrap = fileEl.querySelector(":scope > .outline-symbols");
   if (symWrap && symWrap.childElementCount === 0) {
     const syms = state.outlineSymsByFile?.get(fileId) ?? state.fileSymbols.get(fileId);
-    if (syms?.length) symWrap.innerHTML = buildOutlineFileSymbolsHtml(syms);
+    if (syms?.length) symWrap.innerHTML = buildOutlineFileSymbolsHtml(syms, fileId);
   }
+}
+
+function findOutlineAncestorDirKeys(relPath) {
+  const clean = String(relPath || "").replace(/\\/g, "/").replace(/^\.\//, "");
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length <= 1) return ["(root)"];
+  const out = [];
+  let acc = "";
+  for (let i = 0; i < parts.length - 1; i++) {
+    acc = acc ? `${acc}/${parts[i]}` : parts[i];
+    if (state.outlineByDir?.has(acc)) out.push(acc);
+  }
+  return out;
 }
 
 export function syncOutlineSelection(selectedId, scrollIntoView = true) {
@@ -201,19 +378,23 @@ export function syncOutlineSelection(selectedId, scrollIntoView = true) {
   if (selectedId) {
     const wNode = state.wiringById.get(selectedId);
     if (wNode?.path) {
-      const dir = dirGroupOf(wNode.path);
-      state.collapsedDirs.delete(dir);
-      const dirEl = el.outlineList.querySelector(`[data-dir-group="${CSS.escape(dir)}"]`);
-      if (dirEl) {
-        dirEl.classList.remove("collapsed");
-        hydrateOutlineDirEl(dirEl, dir);
+      for (const dirKey of findOutlineAncestorDirKeys(wNode.path)) {
+        state.collapsedDirs.delete(dirKey);
+        const dirEl = el.outlineList.querySelector(`[data-dir-group="${CSS.escape(dirKey)}"]`);
+        if (dirEl) {
+          dirEl.classList.remove("collapsed");
+          dirEl.setAttribute("aria-expanded", "true");
+          hydrateOutlineDirEl(dirEl, dirKey);
+        }
       }
       if (wNode.kind !== "file") {
-        state.collapsedFiles.delete(wNode.path);
-        const fileEl = el.outlineList.querySelector(`[data-file-id="${CSS.escape(wNode.path)}"]`);
+        const fileEl = el.outlineList.querySelector(`[data-file-path="${CSS.escape(wNode.path)}"]`);
+        const fileId = fileEl?.dataset.fileId || wNode.path;
+        state.collapsedFiles.delete(fileId);
         if (fileEl) {
           fileEl.classList.remove("collapsed");
-          hydrateOutlineFileEl(fileEl, wNode.path);
+          fileEl.setAttribute("aria-expanded", "true");
+          hydrateOutlineFileEl(fileEl, fileId);
         }
       }
     }
@@ -238,6 +419,8 @@ export function renderQuickFilterPopover() {
   const isFocused = document.activeElement === el.searchInput;
   if (!isFocused) {
     pop.classList.add("hidden");
+    el.searchInput?.setAttribute("aria-expanded", "false");
+    el.searchInput?.removeAttribute("aria-activedescendant");
     return;
   }
 
@@ -273,14 +456,18 @@ export function renderQuickFilterPopover() {
     sections.push(`<div class="quick-filter-group"><div class="quick-filter-title">Swarm</div><div class="quick-filter-chips">${wChips}</div></div>`);
   }
 
+  let activeOptId = "";
   if (state.searchMatches.length > 0) {
     const hitRows = state.searchMatches
       .slice(0, 8)
       .map((n, idx) => {
-        const activeCls = idx === state.quickFilterHitIndex ? " active" : "";
+        const isActive = idx === state.quickFilterHitIndex;
+        const optId = `qf-opt-${idx}`;
+        if (isActive) activeOptId = optId;
+        const activeCls = isActive ? " active" : "";
         const loc = n.path ? (n.span ? `${n.path}:${n.span}` : n.path) : "";
         return (
-          `<button type="button" class="quick-filter-hit${activeCls}" data-qf-jump="${escapeHtml(n.id)}">` +
+          `<button type="button" id="${optId}" role="option" aria-selected="${isActive}" class="quick-filter-hit${activeCls}" data-qf-jump="${escapeHtml(n.id)}">` +
             `<span>${escapeHtml(n.label ?? n.id)}</span>` +
             `<span class="quick-filter-hit-path">${escapeHtml(loc)}</span>` +
           `</button>`
@@ -292,6 +479,13 @@ export function renderQuickFilterPopover() {
 
   pop.innerHTML = sections.join("");
   pop.classList.remove("hidden");
+  el.searchInput?.setAttribute("aria-expanded", "true");
+  if (activeOptId) {
+    el.searchInput?.setAttribute("aria-activedescendant", activeOptId);
+    pop.querySelector(`#${activeOptId}`)?.scrollIntoView({ block: "nearest" });
+  } else {
+    el.searchInput?.removeAttribute("aria-activedescendant");
+  }
 }
 
 export function updateSearchMatches() {
@@ -300,14 +494,14 @@ export function updateSearchMatches() {
   state.searchMatchIndex = -1;
   state.quickFilterHitIndex = -1;
 
-  const outlineKey = `${state.codeGraph?.nodes?.length ?? 0}::${state.scopeFilter}::${state.search}`;
+  const outlineKey = `${state.codeGraph?.nodes?.length ?? 0}::${state.scopeFilter}::${state.legendFilter || ""}::${state.search}`;
   if (outlineKey !== state.lastOutlineKey) {
     renderOutlineView(false);
   }
 
   const raw = state.search.trim();
   if (!raw) {
-    el.searchCount.textContent = "";
+    if (el.searchCount) el.searchCount.textContent = "";
     renderQuickFilterPopover();
     requestDraw();
     return;
@@ -330,7 +524,7 @@ export function updateSearchMatches() {
   });
 
   state.searchMatches = scored.map((it) => it.n);
-  el.searchCount.textContent = `${state.searchMatches.length}`;
+  if (el.searchCount) el.searchCount.textContent = `${state.searchMatches.length}`;
   renderQuickFilterPopover();
   requestDraw();
 }
@@ -345,7 +539,7 @@ export function cycleSearchMatch(delta = 1) {
         : total - 1
       : (state.searchMatchIndex + delta + total) % total;
   const target = state.searchMatches[state.searchMatchIndex];
-  el.searchCount.textContent = `${state.searchMatchIndex + 1}/${total}`;
-  navHooks.openInspector(target.id, true);
+  if (el.searchCount) el.searchCount.textContent = `${state.searchMatchIndex + 1}/${total}`;
+  navHooks.openInspector(target.id, false);
   navHooks.centerOnNode(target, true);
 }

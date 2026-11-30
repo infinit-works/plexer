@@ -1,21 +1,26 @@
 /**
- * Zoom-adaptive Canvas2D batched renderer with optional WebGL2 instanced fast-path
- * and automatic Canvas2D fallback if WebGL2 context is unavailable or lost.
+ * Hybrid WebGL2 instanced SDF renderer + lightweight Canvas2D overlay
+ * (crisp text pills, labels, O(1) container hover, O(deg) node hover, active edges)
+ * with automatic optimized Canvas2D fallback when WebGL2 is unavailable.
  */
 import {
   el,
   ctx,
   state,
   getCanvasTheme,
+  getCanvasRect,
   getLruMap,
   setLruMap,
   MAX_LABEL_WIDTH_CACHE,
   smoothstep,
   ensureSoABuffers,
+  shouldUseBundledEdges,
 } from "./state.js";
 import { buildSpatialQuadtree, rebuildClusterHulls } from "./spatial.js";
 import { buildBundledEdges } from "./lod.js";
+import { initWebGL2Renderer, isWebGL2Active, renderWebGL2Frame } from "./gl-renderer.js";
 
+const UI_FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const labelWidthCache = new Map();
 
 export function measureCachedLabelWidth(text, fontSize, weight = 600) {
@@ -24,7 +29,7 @@ export function measureCachedLabelWidth(text, fontSize, weight = 600) {
   let baseW = getLruMap(labelWidthCache, key);
   if (baseW === undefined) {
     ctx.save();
-    ctx.font = `${weight} 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.font = `${weight} 11px ${UI_FONT_STACK}`;
     baseW = ctx.measureText(text).width;
     ctx.restore();
     setLruMap(labelWidthCache, key, baseW, MAX_LABEL_WIDTH_CACHE);
@@ -32,44 +37,15 @@ export function measureCachedLabelWidth(text, fontSize, weight = 600) {
   return baseW * (fontSize / 11);
 }
 
-// Optional WebGL2 instanced node/edge pass with safe automatic Canvas2D fallback
-const glState = {
-  initialized: false,
-  available: false,
-  lost: false,
-  gl: null,
-};
-
 export function initOptionalWebGL2Pass() {
-  if (glState.initialized) return glState.available && !glState.lost;
-  glState.initialized = true;
-  const canvas = el.glCanvas;
-  if (!canvas || typeof canvas.getContext !== "function") return false;
-  try {
-    const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, powerPreference: "high-performance" });
-    if (!gl) return false;
-    canvas.addEventListener("webglcontextlost", (ev) => {
-      ev.preventDefault();
-      glState.lost = true;
-      canvas.classList.add("hidden");
-    });
-    canvas.addEventListener("webglcontextrestored", () => {
-      glState.lost = false;
-    });
-    glState.gl = gl;
-    glState.available = true;
-    return true;
-  } catch {
-    glState.available = false;
-    return false;
-  }
+  return initWebGL2Renderer();
 }
 
-function drawWorldGrid(viewMinX, viewMaxX, viewMinY, viewMaxY, k) {
-  if (k <= 0.28) return;
+function drawWorldGrid(viewMinX, viewMaxX, viewMinY, viewMaxY, k, theme) {
+  if (k <= 0.34) return;
   let gridStep = k < 0.72 ? 96 : 48;
-  while (gridStep * k < 32) gridStep *= 2;
-  const gridAlpha = smoothstep(0.28, 0.65, k) * 0.14 * (1 - state.focusMix * 0.35);
+  while (gridStep * k < 34) gridStep *= 2;
+  const gridAlpha = smoothstep(0.34, 0.72, k) * 0.14 * (1 - state.focusMix * 0.35);
   if (gridAlpha <= 0.01) return;
 
   const startX = Math.floor(viewMinX / gridStep) * gridStep;
@@ -77,17 +53,15 @@ function drawWorldGrid(viewMinX, viewMaxX, viewMinY, viewMaxY, k) {
   const startY = Math.floor(viewMinY / gridStep) * gridStep;
   const endY = Math.ceil(viewMaxY / gridStep) * gridStep;
   const dotR = Math.max(0.7, 1.05 / Math.sqrt(k));
+  const dotSize = dotR * 2;
 
-  ctx.fillStyle = getCanvasTheme().gridDot;
+  ctx.fillStyle = theme.gridDot;
   ctx.globalAlpha = gridAlpha;
-  ctx.beginPath();
   for (let x = startX; x <= endX; x += gridStep) {
     for (let y = startY; y <= endY; y += gridStep) {
-      ctx.moveTo(x + dotR, y);
-      ctx.arc(x, y, dotR, 0, Math.PI * 2);
+      ctx.fillRect(x - dotR, y - dotR, dotSize, dotSize);
     }
   }
-  ctx.fill();
 }
 
 function drawRoundedPill(x, y, w, h, r) {
@@ -101,104 +75,310 @@ function drawRoundedPill(x, y, w, h, r) {
   ctx.closePath();
 }
 
-function appendSmoothHullSubpath(pts) {
-  const len = pts.length;
-  if (len < 3) return;
-  const last = pts[len - 1];
-  const first = pts[0];
-  ctx.moveTo((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
-  for (let j = 0; j < len; j++) {
-    const curr = pts[j];
-    const next = pts[(j + 1) % len];
-    ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) * 0.5, (curr.y + next.y) * 0.5);
+const restingContainerBuckets = new Map();
+const activeContainersScratch = [];
+const pillCandidatesScratch = [];
+const containerTraversalStack = [];
+let prevLabeledContainers = [];
+const placedPillBoxes = [];
+
+function clearPreviousHeaderBoxes() {
+  for (let i = 0; i < prevLabeledContainers.length; i++) {
+    prevLabeledContainers[i].headerBox = null;
   }
-  ctx.closePath();
+  prevLabeledContainers.length = 0;
 }
 
-const restingHullBuckets = new Map();
-const activeHullsScratch = [];
-const headerHullsScratch = [];
+function collectVisibleContainers(viewMinX, viewMaxX, viewMinY, viewMaxY, k, isSymbols, collectRings) {
+  if (collectRings) {
+    for (const bucket of restingContainerBuckets.values()) bucket.items.length = 0;
+    activeContainersScratch.length = 0;
+  }
+  pillCandidatesScratch.length = 0;
+  clearPreviousHeaderBoxes();
 
-function partitionVisibleClusterHulls(hulls, viewMinX, viewMaxX, viewMinY, viewMaxY, k, isSymbols, labelZoomFade) {
-  for (const bucket of restingHullBuckets.values()) bucket.length = 0;
-  activeHullsScratch.length = 0;
-  headerHullsScratch.length = 0;
-  for (const h of hulls) {
-    h.headerBox = null;
-    if (h.maxX < viewMinX || h.minX > viewMaxX || h.maxY < viewMinY || h.minY > viewMaxY) continue;
-    const screenHullW = (h.maxX - h.minX) * k;
-    const baseAlpha = h.alpha ?? 1;
-    if (screenHullW < 14 || baseAlpha <= 0.02) continue;
-    const fMix = h.focusMix ?? 0;
-    const isHoveredHull = state.hoveredClusterKey === h.key;
-    if (fMix <= 0.01 && !isHoveredHull) {
-      let bucket = restingHullBuckets.get(h.color);
-      if (!bucket) restingHullBuckets.set(h.color, (bucket = []));
-      if (bucket.length === 0 || Math.abs(baseAlpha - (bucket[0].alpha ?? 1)) < 0.02) bucket.push(h);
-      else activeHullsScratch.push(h);
-    } else {
-      activeHullsScratch.push(h);
+  const root = state.clusterTree;
+  if (!root || !root.children || root.children.length === 0) return;
+
+  const hoveredKey = state.hoveredClusterKey;
+  let hoveredAddedToPills = false;
+
+  let sp = 0;
+  const topChildren = root.children;
+  for (let i = topChildren.length - 1; i >= 0; i--) {
+    containerTraversalStack[sp++] = topChildren[i];
+  }
+
+  while (sp > 0) {
+    const c = containerTraversalStack[--sp];
+    if (c.maxX < viewMinX || c.minX > viewMaxX || c.maxY < viewMinY || c.minY > viewMaxY) continue;
+    const screenDiam = c.r * 2 * k;
+    if (screenDiam < 6) continue;
+
+    const isFile = c.kind === "file";
+    const baseAlpha = c.alpha ?? 1;
+    const fMix = c.focusMix ?? 0;
+    const isHovered = hoveredKey === c.key;
+
+    if (collectRings) {
+      const lodAlpha = isFile ? smoothstep(14, 34, screenDiam) : smoothstep(6, 18, screenDiam);
+      const effAlpha = Math.max(fMix > 0.15 ? 0.85 : 0, baseAlpha * lodAlpha);
+
+      if (effAlpha > 0.02) {
+        c._effAlpha = effAlpha;
+        c._screenDiam = screenDiam;
+        if (fMix <= 0.01 && Math.abs(baseAlpha - 1) < 0.04) {
+          // Quantize LOD fade into 4 buckets so fading rings stay batched
+          const qAlpha = lodAlpha > 0.92 ? 4 : Math.max(1, Math.round(lodAlpha * 4));
+          const depthBucket = isFile ? 4 : Math.min(2, c.depth);
+          const bKey = `${depthBucket}:${qAlpha}:${c.color}`;
+          let bucket = restingContainerBuckets.get(bKey);
+          if (!bucket) {
+            bucket = { color: c.color, isFile, depthBucket, alphaScale: qAlpha * 0.25, items: [] };
+            restingContainerBuckets.set(bKey, bucket);
+          }
+          bucket.items.push(c);
+        } else {
+          activeContainersScratch.push(c);
+        }
+      }
     }
-    if (isSymbols && fMix < 0.1 && !isHoveredHull && (k < 0.35 || screenHullW < 56)) continue;
-    const textAlpha = (labelZoomFade * 0.74 + fMix * Math.max(0.28, 0.94 - labelZoomFade * 0.68)) * baseAlpha;
-    if (textAlpha > 0.05) { h._textAlpha = textAlpha; headerHullsScratch.push(h); }
+
+    // Pill eligibility based on screen-space diameter
+    let pillAlpha = 0;
+    if (isHovered || fMix > 0.12) {
+      pillAlpha = Math.max(0.82, fMix) * Math.max(0.55, baseAlpha);
+    } else if (isFile) {
+      if (screenDiam >= 44) {
+        pillAlpha = smoothstep(44, 78, screenDiam) * (1 - smoothstep(1200, 1900, screenDiam)) * baseAlpha * 0.92;
+      }
+    } else {
+      const hasNestedChildren = c.children && c.children.length > 0;
+      if (screenDiam >= 52) {
+        const fadeOutDeep = hasNestedChildren ? (1 - smoothstep(820, 1450, screenDiam)) : (1 - smoothstep(1300, 2100, screenDiam));
+        pillAlpha = smoothstep(52, 88, screenDiam) * fadeOutDeep * baseAlpha * (isSymbols ? 0.88 : 0.92);
+      }
+    }
+    if (pillAlpha > 0.06) {
+      c._pillAlpha = pillAlpha;
+      c._pillPriority = (isHovered ? 1e7 : fMix > 0.12 ? 5e6 + fMix * 1e6 : 0) + (isFile ? 2000 : (3 - Math.min(3, c.depth)) * 4000) + screenDiam;
+      pillCandidatesScratch.push(c);
+      if (isHovered) hoveredAddedToPills = true;
+    }
+
+    // Hierarchical subtree pruning: skip children if parent is too small on screen (unless focused)
+    const ch = c.children;
+    if (ch && ch.length > 0 && (screenDiam >= (collectRings ? 22 : 44) || (fMix > 0.12 && screenDiam >= 18))) {
+      for (let i = ch.length - 1; i >= 0; i--) {
+        containerTraversalStack[sp++] = ch[i];
+      }
+    }
+  }
+
+  // Ensure hovered container pill always appears even if pruned above
+  if (hoveredKey && !hoveredAddedToPills) {
+    const hc = state.clusterContainerByKey.get(hoveredKey);
+    if (hc && hc.maxX >= viewMinX && hc.minX <= viewMaxX && hc.maxY >= viewMinY && hc.minY <= viewMaxY) {
+      hc._pillAlpha = 0.96;
+      hc._pillPriority = 1e7 + hc.r * 2 * k;
+      pillCandidatesScratch.push(hc);
+    }
   }
 }
 
-function drawClusterHullHeaderPills(headerFontSize, invSqrtK) {
-  const theme = getCanvasTheme();
-  const maxHeaderPills = Math.min(headerHullsScratch.length, 48);
-  for (let i = 0; i < maxHeaderPills; i++) {
-    const h = headerHullsScratch[i];
-    const fMix = h.focusMix ?? 0;
-    const isHoveredHull = state.hoveredClusterKey === h.key;
-    const textAlpha = h._textAlpha;
-    const textW = measureCachedLabelWidth(h.label, headerFontSize, 600);
-    const padX = 6.5 * invSqrtK, padY = 2.6 * invSqrtK;
-    const pillW = textW + padX * 2, pillH = headerFontSize + padY * 2;
-    const pillX = h.labelX - pillW * 0.5, pillY = h.minY - pillH - 2 * invSqrtK;
-    h.headerBox = { minX: pillX, maxX: pillX + pillW, minY: pillY, maxY: pillY + pillH };
-    ctx.globalAlpha = textAlpha * (0.76 + fMix * 0.22);
-    ctx.fillStyle = isHoveredHull ? theme.hullHoverBg : theme.hullBg;
-    drawRoundedPill(pillX, pillY, pillW, pillH, 999);
+function drawClusterHeaderPills(k, theme) {
+  state.placedPillContainers.length = 0;
+  const count = pillCandidatesScratch.length;
+  if (count === 0) {
+    placedPillBoxes.length = 0;
+    return;
+  }
+
+  if (count > 1) {
+    pillCandidatesScratch.sort((a, b) => b._pillPriority - a._pillPriority);
+  }
+
+  const invK = 1 / k;
+  const dirScreenFont = 11.2;
+  const fileScreenFont = 10.4;
+  const marginWorld = 4 * invK;
+  const maxPills = 48;
+  placedPillBoxes.length = 0;
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  let lastFont = "";
+
+  for (let i = 0; i < count && prevLabeledContainers.length < maxPills; i++) {
+    const c = pillCandidatesScratch[i];
+    const isFile = c.kind === "file";
+    const isHovered = state.hoveredClusterKey === c.key;
+    const fMix = c.focusMix ?? 0;
+    const pillAlpha = c._pillAlpha;
+
+    const screenFont = isFile ? fileScreenFont : dirScreenFont;
+    const fontSize = screenFont * invK;
+    const fontWeight = isFile ? 500 : 600;
+    let label = c.label;
+    let textW = measureCachedLabelWidth(label, fontSize, fontWeight);
+
+    const maxTextWorld = isHovered ? 260 * invK : Math.min(220 * invK, Math.max(96 * invK, c.r * 1.75));
+    if (textW > maxTextWorld && label.length > 5) {
+      const keep = Math.max(4, Math.floor((label.length * maxTextWorld) / textW) - 1);
+      label = `${label.slice(0, keep)}…`;
+      textW = measureCachedLabelWidth(label, fontSize, fontWeight);
+    }
+
+    const padX = (isFile ? 6.5 : 7.5) * invK;
+    const padY = (isFile ? 2.6 : 3.0) * invK;
+    const pillW = textW + padX * 2;
+    const pillH = fontSize + padY * 2;
+    const pillX = c.cx - pillW * 0.5;
+    const pillY = c.cy - c.r - pillH * 0.62;
+    const minX = pillX;
+    const maxX = pillX + pillW;
+    const minY = pillY;
+    const maxY = pillY + pillH;
+
+    if (!isHovered) {
+      let overlaps = false;
+      for (let b = 0; b < placedPillBoxes.length; b += 4) {
+        if (
+          maxX + marginWorld > placedPillBoxes[b] &&
+          minX - marginWorld < placedPillBoxes[b + 1] &&
+          maxY + marginWorld > placedPillBoxes[b + 2] &&
+          minY - marginWorld < placedPillBoxes[b + 3]
+        ) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+    }
+
+    placedPillBoxes.push(minX, maxX, minY, maxY);
+    c.headerBox = { minX, maxX, minY, maxY };
+    prevLabeledContainers.push(c);
+    state.placedPillContainers.push(c);
+
+    const fontStr = `${fontWeight} ${fontSize}px ${UI_FONT_STACK}`;
+    if (fontStr !== lastFont) {
+      ctx.font = fontStr;
+      lastFont = fontStr;
+    }
+    ctx.globalAlpha = pillAlpha * (0.86 + fMix * 0.14);
+    ctx.fillStyle = isHovered ? theme.hullHoverBg : theme.hullBg;
+    drawRoundedPill(pillX, pillY, pillW, pillH, pillH * 0.5);
     ctx.fill();
-    ctx.globalAlpha = textAlpha * (0.35 + fMix * 0.55);
-    ctx.strokeStyle = h.color;
-    ctx.lineWidth = (isHoveredHull ? 1.35 : 0.95) * invSqrtK;
+
+    ctx.globalAlpha = pillAlpha * (isFile ? 0.36 : 0.44) + (isHovered ? 0.42 : fMix * 0.42);
+    ctx.strokeStyle = c.color;
+    ctx.lineWidth = (isHovered ? 1.45 : isFile ? 0.9 : 1.05) * invK;
     ctx.stroke();
-    ctx.globalAlpha = Math.min(1, textAlpha * 1.12);
-    ctx.fillStyle = isHoveredHull ? theme.hullHoverText : h.color;
-    ctx.fillText(h.label, h.labelX, pillY + pillH * 0.52);
+
+    ctx.globalAlpha = Math.min(1, pillAlpha * 1.08);
+    ctx.fillStyle = isHovered ? theme.hullHoverText : isFile ? theme.labelText : c.color;
+    ctx.fillText(label, c.cx, pillY + pillH * 0.52);
   }
 }
 
-function drawClusterHulls(viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK) {
-  if (state.hullsDirty && state.hullGroups.length <= 250) rebuildClusterHulls();
-  const hulls = state.clusterHulls;
-  if (!hulls.length || (k < 0.3 && hulls.length > 120)) return;
+function drawHoveredContainerOverlay(invSqrtK, theme) {
+  const key = state.hoveredClusterKey;
+  if (!key) return;
+  const c = state.clusterContainerByKey.get(key);
+  if (!c) return;
+  const isFile = c.kind === "file";
+  const lightBoost = theme.isLight ? 1.35 : 1.0;
+
+  // Outer soft glow ring
+  ctx.beginPath();
+  ctx.arc(c.cx, c.cy, c.r + 3 * invSqrtK, 0, Math.PI * 2);
+  ctx.strokeStyle = c.color;
+  ctx.lineWidth = 2.6 * invSqrtK;
+  ctx.globalAlpha = Math.min(0.24, 0.16 * lightBoost);
+  ctx.stroke();
+
+  // Crisp highlight border + gentle tint
+  ctx.beginPath();
+  ctx.arc(c.cx, c.cy, c.r, 0, Math.PI * 2);
+  ctx.fillStyle = c.color;
+  ctx.globalAlpha = Math.min(0.12, 0.045 * lightBoost);
+  ctx.fill();
+  ctx.strokeStyle = c.color;
+  ctx.lineWidth = (isFile ? 1.45 : 1.65) * invSqrtK;
+  ctx.globalAlpha = Math.min(0.85, 0.56 * lightBoost);
+  ctx.stroke();
+}
+
+function drawClusterHulls(viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, glActive) {
+  if (state.hullsDirty) rebuildClusterHulls();
+  if (!state.clusterTree || !state.clusterTree.children?.length) {
+    pillCandidatesScratch.length = 0;
+    clearPreviousHeaderBoxes();
+    return;
+  }
+
   const isSymbols = state.activeTab === "symbols";
-  const labelZoomFade = smoothstep(isSymbols ? 0.32 : 0.18, isSymbols ? 0.58 : 0.44, k) * (1 - smoothstep(1.75, 2.55, k));
-  const headerFontSize = Math.max(9.5, Math.min(13, 10.6 / Math.pow(k, 0.35)));
-  ctx.font = `600 ${headerFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
-  partitionVisibleClusterHulls(hulls, viewMinX, viewMaxX, viewMinY, viewMaxY, k, isSymbols, labelZoomFade);
-  ctx.lineWidth = 1.1 * invSqrtK;
-  for (const [color, bucket] of restingHullBuckets) {
-    if (bucket.length === 0) continue;
-    const baseAlpha = bucket[0].alpha ?? 1;
+  collectVisibleContainers(viewMinX, viewMaxX, viewMinY, viewMaxY, k, isSymbols, !glActive);
+  if (glActive) return;
+
+  const theme = getCanvasTheme();
+  const lightBoost = theme.isLight ? 1.45 : 1.0;
+
+  // 1. Batched resting + quantized-LOD container rings
+  for (const bucket of restingContainerBuckets.values()) {
+    const items = bucket.items;
+    if (items.length === 0) continue;
+    const isFile = bucket.isFile;
+    const aScale = bucket.alphaScale ?? 1;
+    const fillAlpha = (isFile ? 0.044 : bucket.depthBucket === 0 ? 0.028 : 0.036) * lightBoost * aScale;
+    const strokeAlpha = (isFile ? 0.24 : bucket.depthBucket === 0 ? 0.21 : 0.24) * lightBoost * aScale;
+    const strokeW = (isFile ? 0.9 : bucket.depthBucket === 0 ? 1.2 : 1.0) * invSqrtK;
+
     ctx.beginPath();
-    for (const b of bucket) appendSmoothHullSubpath(b.hull);
-    ctx.fillStyle = color; ctx.globalAlpha = 0.036 * baseAlpha; ctx.fill();
-    ctx.strokeStyle = color; ctx.globalAlpha = 0.14 * baseAlpha; ctx.stroke();
+    for (let i = 0; i < items.length; i++) {
+      const c = items[i];
+      ctx.moveTo(c.cx + c.r, c.cy);
+      ctx.arc(c.cx, c.cy, c.r, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = bucket.color;
+    ctx.globalAlpha = Math.min(0.18, fillAlpha);
+    ctx.fill();
+    ctx.strokeStyle = bucket.color;
+    ctx.lineWidth = strokeW;
+    ctx.globalAlpha = Math.min(0.45, strokeAlpha);
+    ctx.stroke();
   }
-  for (const h of activeHullsScratch) {
-    const fMix = h.focusMix ?? 0, baseAlpha = h.alpha ?? 1;
+
+  // 2. Pinned-focus / dimmed containers
+  for (let i = 0; i < activeContainersScratch.length; i++) {
+    const c = activeContainersScratch[i];
+    const isFile = c.kind === "file";
+    const fMix = c.focusMix ?? 0;
+    const effAlpha = c._effAlpha ?? 1;
+    const baseFill = (isFile ? 0.044 : c.depth === 0 ? 0.028 : 0.036) * lightBoost;
+    const baseStroke = (isFile ? 0.24 : 0.22) * lightBoost;
+
+    if (fMix > 0.35) {
+      ctx.beginPath();
+      ctx.arc(c.cx, c.cy, c.r + 3 * invSqrtK, 0, Math.PI * 2);
+      ctx.strokeStyle = c.color;
+      ctx.lineWidth = 2.6 * invSqrtK;
+      ctx.globalAlpha = Math.min(0.22, fMix * 0.14 * effAlpha);
+      ctx.stroke();
+    }
+
     ctx.beginPath();
-    appendSmoothHullSubpath(h.hull);
-    ctx.fillStyle = h.color; ctx.globalAlpha = (0.036 + fMix * 0.068) * baseAlpha; ctx.fill();
-    ctx.strokeStyle = h.color; ctx.lineWidth = (1.1 + fMix * 0.75) * invSqrtK; ctx.globalAlpha = (0.14 + fMix * 0.28) * baseAlpha; ctx.stroke();
+    ctx.arc(c.cx, c.cy, c.r, 0, Math.PI * 2);
+    ctx.fillStyle = c.color;
+    ctx.globalAlpha = Math.min(0.24, (baseFill + fMix * 0.055) * effAlpha);
+    ctx.fill();
+    ctx.strokeStyle = c.color;
+    ctx.lineWidth = ((isFile ? 0.95 : 1.15) + fMix * 0.75) * invSqrtK;
+    ctx.globalAlpha = Math.min(0.85, (baseStroke + fMix * 0.36) * effAlpha);
+    ctx.stroke();
   }
-  drawClusterHullHeaderPills(headerFontSize, invSqrtK);
 }
 
 function solveBezierCircleParam(sx, sy, cx, cy, tx, ty, centerX, centerY, targetR, fromEnd) {
@@ -372,17 +552,36 @@ function flushBackgroundEdgeBatches(soa, theme, invSqrtK, arrowLen, bgEdgeAlpha)
   }
 }
 
-function drawVisibleEdgesLOD(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, arrowLen, bgEdgeAlpha, drawBgArrows) {
+function collectActiveEdgesOnly(soa, viewMinX, viewMaxX, viewMinY, viewMaxY) {
+  activeEdgeIdxScratch.length = 0;
+  if (state.channelsAreNeutral) return;
+  const M = soa.edgeCount, xs = soa.x, ys = soa.y, eSrc = soa.edgeSrcIdx, eTgt = soa.edgeTgtIdx;
+  const ePath = soa.edgePathMix, eCycle = soa.edgeCycleMix, eOut = soa.edgeOutMix, eIn = soa.edgeInMix;
+  for (let i = 0; i < M; i++) {
+    if (ePath[i] <= 0.01 && eCycle[i] <= 0.01 && eOut[i] <= 0.01 && eIn[i] <= 0.01) continue;
+    const sIdx = eSrc[i], tIdx = eTgt[i];
+    if (sIdx < 0 || tIdx < 0) continue;
+    const sx = xs[sIdx], sy = ys[sIdx], tx = xs[tIdx], ty = ys[tIdx];
+    if ((sx < viewMinX && tx < viewMinX) || (sx > viewMaxX && tx > viewMaxX) || (sy < viewMinY && ty < viewMinY) || (sy > viewMaxY && ty > viewMaxY)) continue;
+    activeEdgeIdxScratch.push(i);
+  }
+}
+
+function drawVisibleEdgesLOD(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, arrowLen, bgEdgeAlpha, drawBgArrows, glActive, theme) {
+  if (glActive) {
+    collectActiveEdgesOnly(soa, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    return;
+  }
   activeEdgeIdxScratch.length = 0; bgHeavyEdgeIdxScratch.length = 0; bgArrowEdgeScratch.length = 0;
-  const theme = getCanvasTheme();
   const M = soa.edgeCount, xs = soa.x, ys = soa.y, eSrc = soa.edgeSrcIdx, eTgt = soa.edgeTgtIdx, eWeight = soa.edgeWeight;
-  if (M > 2500 && k < 0.72 && state.channelsAreNeutral) {
+  if (shouldUseBundledEdges(M, k, state.channelsAreNeutral)) {
     drawBundledMacroEdges(viewMinX, viewMaxX, viewMinY, viewMaxY, theme, invSqrtK, bgEdgeAlpha);
     return;
   }
   const maxBgEdges = M > 3000 ? 1500 : M;
   const minScreenEdgeLen2 = k < 0.85 ? (3.0 / k) * (3.0 / k) : 0;
   const stride = M > 4000 && k < 1.0 ? Math.max(1, Math.floor(M / 2500)) : 1;
+  const straightFallback = k < 0.65 || M > 600;
   let bgDrawn = 0;
   ctx.beginPath();
   for (let i = 0; i < M; i++) {
@@ -390,20 +589,24 @@ function drawVisibleEdgesLOD(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, inv
     if (sIdx < 0 || tIdx < 0) continue;
     const sx = xs[sIdx], sy = ys[sIdx], tx = xs[tIdx], ty = ys[tIdx];
     if ((sx < viewMinX && tx < viewMinX) || (sx > viewMaxX && tx > viewMaxX) || (sy < viewMinY && ty < viewMinY) || (sy > viewMaxY && ty > viewMaxY)) continue;
-    const maxCh = Math.max(soa.edgePathMix[i], soa.edgeCycleMix[i], soa.edgeOutMix[i], soa.edgeInMix[i], soa.edgeHoverMix[i]);
+    const maxCh = state.channelsAreNeutral ? 0 : Math.max(soa.edgePathMix[i], soa.edgeCycleMix[i], soa.edgeOutMix[i], soa.edgeInMix[i]);
     if (maxCh > 0.01) activeEdgeIdxScratch.push(i);
     if (maxCh >= 0.96 || (stride > 1 && (i % stride) !== 0) || bgDrawn >= maxBgEdges) continue;
     const dx = tx - sx, dy = ty - sy, d2 = dx * dx + dy * dy;
     if (d2 < minScreenEdgeLen2) continue;
     bgDrawn++;
     if (eWeight[i] > 1) { bgHeavyEdgeIdxScratch.push(i); continue; }
-    if (k < 0.65 && !drawBgArrows) { ctx.moveTo(sx, sy); ctx.lineTo(tx, ty); continue; }
+    if (straightFallback && !drawBgArrows) { ctx.moveTo(sx, sy); ctx.lineTo(tx, ty); continue; }
     const dist = Math.sqrt(d2) || 1, off = Math.min(12, Math.max(3, dist * 0.055));
     ctx.moveTo(sx, sy);
     ctx.quadraticCurveTo((sx + tx) * 0.5 - (dy / dist) * off, (sy + ty) * 0.5 + (dx / dist) * off, tx, ty);
-    if (drawBgArrows && maxCh <= 0.35 && dist * k > 18 && bgArrowEdgeScratch.length < 320) {
+    if (drawBgArrows && maxCh <= 0.35 && dist * k > 22 && bgArrowEdgeScratch.length < 180) {
       const e = state.edges[i]; e._idx = i;
-      computeSingleEdgeClipped(e, sIdx, tIdx, soa, arrowLen);
+      if (e._clipVer !== state.glNodesPosVer || Math.abs((e._clipArrow ?? 0) - arrowLen) > 0.4) {
+        computeSingleEdgeClipped(e, sIdx, tIdx, soa, arrowLen);
+        e._clipVer = state.glNodesPosVer;
+        e._clipArrow = arrowLen;
+      }
       bgArrowEdgeScratch.push(e);
     }
   }
@@ -411,13 +614,13 @@ function drawVisibleEdgesLOD(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, inv
   flushBackgroundEdgeBatches(soa, theme, invSqrtK, arrowLen, bgEdgeAlpha);
 }
 
-function strokeHighlightedEdge(i, mix, color, widthBoost, drawFlow, arrowLen, invSqrtK, soa) {
+function strokeHighlightedEdge(i, mix, color, widthBoost, drawFlow, arrowLen, invSqrtK, soa, theme, alphaScale = 1) {
   if (mix <= 0.01) return;
   const sIdx = soa.edgeSrcIdx[i];
   const tIdx = soa.edgeTgtIdx[i];
   if (sIdx < 0 || tIdx < 0) return;
   const endAlpha = Math.min(soa.renderAlpha[sIdx], soa.renderAlpha[tIdx]);
-  const alpha = mix * 0.94 * endAlpha;
+  const alpha = mix * 0.94 * endAlpha * alphaScale;
   if (alpha <= 0.01) return;
 
   const e = state.edges[i];
@@ -463,7 +666,7 @@ function strokeHighlightedEdge(i, mix, color, widthBoost, drawFlow, arrowLen, in
         ctx.fill();
 
         ctx.globalAlpha = alpha * edgeFade * 0.95;
-        ctx.fillStyle = getCanvasTheme().flowCore;
+        ctx.fillStyle = theme.flowCore;
         ctx.beginPath();
         ctx.arc(px, py, dotR * 0.85, 0, Math.PI * 2);
         ctx.fill();
@@ -488,16 +691,150 @@ function drawSelectionRipple(rip, now, theme, invSqrtK) {
   ctx.beginPath(); ctx.arc(n.x, n.y, n.radius + (1 - Math.pow(1 - p2, 3)) * 24 * invSqrtK, 0, Math.PI * 2); ctx.stroke();
 }
 
-function drawActiveEdgesAndRipples(soa, arrowLen, invSqrtK) {
-  const flowActive = state.flowIntensity > 0.01 && (Boolean(state.selectedId) || state.pathNodeIds.size > 0);
-  const theme = getCanvasTheme();
-  for (const i of activeEdgeIdxScratch) {
-    const e = state.edges[i];
-    if (soa.edgeHoverMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgeHoverMix[i], e.source === state.hoveredId ? "#fbbf24" : "#7dd3fc", 1.0, false, arrowLen, invSqrtK, soa);
-    if (soa.edgeInMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgeInMix[i], "#38bdf8", 1.05, flowActive, arrowLen, invSqrtK, soa);
-    if (soa.edgeOutMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgeOutMix[i], "#f59e0b", 1.05, flowActive, arrowLen, invSqrtK, soa);
-    if (soa.edgeCycleMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgeCycleMix[i], "#f43f5e", 1.2, false, arrowLen, invSqrtK, soa);
-    if (soa.edgePathMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgePathMix[i], "#34d399", 1.35, flowActive, arrowLen, invSqrtK, soa);
+const hoverNeighborSetScratch = new Set();
+
+function drawDraggedNodeEdgesOverlay(soa, theme, invSqrtK, arrowLen) {
+  const dn = state.draggingNode;
+  if (!dn) return;
+  const dIdx = dn._idx;
+  if (dIdx === undefined || dIdx < 0 || dIdx >= soa.count) return;
+  const inc = state.nodeEdgeIndices[dIdx];
+  if (!inc || inc.length === 0) return;
+  const cap = Math.min(inc.length, 80);
+  const atten = cap > 24 ? Math.max(0.26, Math.min(1, 14 / Math.sqrt(cap))) : 1;
+  for (let j = 0; j < cap; j++) {
+    const eIdx = inc[j];
+    const sIdx = soa.edgeSrcIdx[eIdx];
+    const color = sIdx === dIdx ? "#f59e0b" : "#38bdf8";
+    strokeHighlightedEdge(eIdx, 0.85, color, 1.0, false, arrowLen, invSqrtK, soa, theme, atten);
+  }
+}
+
+function drawHoveredNodeOverlay(soa, theme, k, invSqrtK, arrowLen) {
+  const hoveredId = state.hoveredId;
+  if (!hoveredId) return;
+  const hIdx = state.nodeIndexById.get(hoveredId);
+  if (hIdx === undefined || hIdx < 0 || hIdx >= soa.count) return;
+
+  const xs = soa.x, ys = soa.y, rad = soa.radius;
+  const hR = Math.max(3, rad[hIdx] * 1.12 + 0.85);
+  soa.drawR[hIdx] = hR;
+  soa.outerR[hIdx] = hR + 1.1 * invSqrtK;
+
+  // 1. O(deg) incident curved edges + 1-hop neighbor collection (capped at 80 with starburst attenuation)
+  const inc = state.nodeEdgeIndices[hIdx];
+  hoverNeighborSetScratch.clear();
+  if (inc && inc.length > 0) {
+    const cap = Math.min(inc.length, 80);
+    const atten = cap > 24 ? Math.max(0.28, Math.min(1, 14 / Math.sqrt(cap))) : 1;
+    const wScale = cap > 40 ? 0.85 : 1.08;
+    for (let j = 0; j < cap; j++) {
+      const eIdx = inc[j];
+      const sIdx = soa.edgeSrcIdx[eIdx];
+      const tIdx = soa.edgeTgtIdx[eIdx];
+      if (sIdx < 0 || tIdx < 0) continue;
+      const otherIdx = sIdx === hIdx ? tIdx : sIdx;
+      const otherR = Math.max(3, rad[otherIdx]);
+      soa.drawR[otherIdx] = otherR;
+      soa.outerR[otherIdx] = otherR + 0.8 * invSqrtK;
+      hoverNeighborSetScratch.add(otherIdx);
+      const color = sIdx === hIdx ? "#f59e0b" : "#38bdf8";
+      strokeHighlightedEdge(eIdx, 0.9, color, wScale, false, arrowLen, invSqrtK, soa, theme, atten);
+    }
+  }
+
+  // 2. Subtle highlight rings on direct 1-hop neighbors
+  if (hoverNeighborSetScratch.size > 0) {
+    ctx.lineWidth = 1.5 * invSqrtK;
+    ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = theme.activeRingFocus;
+    ctx.beginPath();
+    for (const ni of hoverNeighborSetScratch) {
+      const nr = soa.drawR[ni] || rad[ni];
+      ctx.moveTo(xs[ni] + nr, ys[ni]);
+      ctx.arc(xs[ni], ys[ni], nr, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  }
+
+  // 3. Hovered node halo, body, focus ring, and crisp pill label
+  const hx = xs[hIdx], hy = ys[hIdx];
+  const color = soa.paletteColors[soa.colorIdx[hIdx]] ?? "#5b73e8";
+  ctx.globalAlpha = 0.28;
+  ctx.fillStyle = theme.haloHover;
+  ctx.beginPath();
+  ctx.arc(hx, hy, hR + 5.8 * invSqrtK, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(hx, hy, hR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.lineWidth = 2.1 * invSqrtK;
+  ctx.strokeStyle = theme.activeRingFocus;
+  ctx.stroke();
+
+  const n = state.nodes[hIdx];
+  if (n?.label) {
+    const baseFontSize = Math.max(9.5, Math.min(12.5, 10.8 / Math.pow(k, 0.35))) * 1.06;
+    const labelY = hy + hR + 5.7 * invSqrtK;
+    const pillW = measureCachedLabelWidth(n.label, baseFontSize, 600) + 11.6 * invSqrtK;
+    const pillH = baseFontSize + 4.8 * invSqrtK;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.font = `600 ${baseFontSize}px ${UI_FONT_STACK}`;
+    ctx.globalAlpha = 0.94;
+    ctx.fillStyle = theme.pillBg;
+    drawRoundedPill(hx - pillW * 0.5, labelY - 2.4 * invSqrtK, pillW, pillH, 5 * invSqrtK);
+    ctx.fill();
+    ctx.globalAlpha = 0.65;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.05 * invSqrtK;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = theme.activeLabelText;
+    ctx.fillText(n.label, hx, labelY);
+  }
+}
+
+function syncActiveEdgeEndpointRadii(soa, invSqrtK) {
+  const rad = soa.radius, sc = soa.scaleOffset, fm = soa.focusMix, pm = soa.pathMix;
+  const drawR = soa.drawR, outerR = soa.outerR, eSrc = soa.edgeSrcIdx, eTgt = soa.edgeTgtIdx;
+  for (let j = 0; j < activeEdgeIdxScratch.length; j++) {
+    const ei = activeEdgeIdxScratch[j];
+    const sIdx = eSrc[ei], tIdx = eTgt[ei];
+    if (sIdx >= 0) {
+      const lift = fm[sIdx] > pm[sIdx] ? fm[sIdx] : pm[sIdx];
+      const dr = Math.max(3, rad[sIdx] * (1 + sc[sIdx]) + lift * 1.15);
+      drawR[sIdx] = dr;
+      outerR[sIdx] = dr + (0.65 + lift * 0.55) * invSqrtK;
+    }
+    if (tIdx >= 0) {
+      const lift = fm[tIdx] > pm[tIdx] ? fm[tIdx] : pm[tIdx];
+      const dr = Math.max(3, rad[tIdx] * (1 + sc[tIdx]) + lift * 1.15);
+      drawR[tIdx] = dr;
+      outerR[tIdx] = dr + (0.65 + lift * 0.55) * invSqrtK;
+    }
+  }
+}
+
+function drawActiveEdgesAndRipples(soa, arrowLen, invSqrtK, theme) {
+  const activeCount = activeEdgeIdxScratch.length;
+  if (activeCount > 0) {
+    syncActiveEdgeEndpointRadii(soa, invSqrtK);
+    // Adaptive starburst attenuation: prevent 200+ caller hubs from turning into blinding walls
+    const alphaScale = activeCount > 24 ? Math.max(0.20, Math.min(1, 16 / Math.sqrt(activeCount))) : 1.0;
+    const widthScale = activeCount > 45 ? 0.78 : activeCount > 24 ? 0.90 : 1.0;
+    const flowActive = state.flowIntensity > 0.01 && activeCount <= 120 && (Boolean(state.selectedId) || state.pathNodeIds.size > 0);
+    for (let j = 0; j < activeCount; j++) {
+      const i = activeEdgeIdxScratch[j];
+      if (soa.edgeInMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgeInMix[i], "#38bdf8", 1.05 * widthScale, flowActive, arrowLen, invSqrtK, soa, theme, alphaScale);
+      if (soa.edgeOutMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgeOutMix[i], "#f59e0b", 1.05 * widthScale, flowActive, arrowLen, invSqrtK, soa, theme, alphaScale);
+      if (soa.edgeCycleMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgeCycleMix[i], "#f43f5e", 1.2 * widthScale, false, arrowLen, invSqrtK, soa, theme, Math.max(alphaScale, 0.45));
+      if (soa.edgePathMix[i] > 0.01) strokeHighlightedEdge(i, soa.edgePathMix[i], "#34d399", 1.35, flowActive, arrowLen, invSqrtK, soa, theme, 1.0);
+    }
   }
   if (state.selectionRipples.length === 0) return;
   const now = performance.now();
@@ -522,36 +859,47 @@ function drawBatchedHealthRingsSoA(idxList, strokeColor, invSqrtK, soa) {
   ctx.stroke();
 }
 
-function classifyVisibleNodeForDraw(i, isMacro, soa, k, invSqrtK) {
+function classifyVisibleNodeForDraw(i, isMacro, soa, k, invSqrtK, collectBodies) {
   const bodyAlpha = soa.renderAlpha[i];
   if (bodyAlpha <= 0.01) return;
-  const fm = soa.focusMix[i], hm = soa.hoverMix[i], pm = soa.pathMix[i], cm = soa.cycleMix[i];
-  const lift = Math.max(fm, hm * 0.75, pm);
-  const dr = Math.max(3, soa.radius[i] * (1 + soa.scaleOffset[i]) + lift * 1.15) * (isMacro ? 1.45 : 1);
+  const fm = soa.focusMix[i], pm = soa.pathMix[i], cm = soa.cycleMix[i];
+  const lift = fm > pm ? fm : pm;
+  const dr = Math.max(3, soa.radius[i] * (1 + soa.scaleOffset[i]) + lift * 1.15) * (isMacro && collectBodies ? 1.45 : 1);
   soa.drawR[i] = dr;
   soa.outerR[i] = dr + (0.65 + lift * 0.55) * invSqrtK;
-  const haloMix = Math.max(pm, fm, hm * 0.85, cm * 0.75);
-  const roleMix = Math.max(pm, fm, hm, cm, soa.inMix[i], soa.outMix[i]);
   const isHub = (soa.flags[i] & 1) !== 0;
-  if (haloMix > 0.02 || roleMix > 0.02 || isHub) {
-    featuredIdxScratch.push(i);
-  } else {
-    const ci = soa.colorIdx[i];
-    let bucket = restingColorBuckets.get(ci);
-    if (!bucket) restingColorBuckets.set(ci, (bucket = []));
-    if (bucket.length > 0 && Math.abs(bodyAlpha - soa.renderAlpha[bucket[0]]) >= 0.02) {
+
+  if (collectBodies) {
+    const haloMix = Math.max(pm, fm, cm * 0.75);
+    const roleMix = Math.max(pm, fm, cm, soa.inMix[i], soa.outMix[i]);
+    if (haloMix > 0.02 || roleMix > 0.02 || isHub) {
       featuredIdxScratch.push(i);
     } else {
-      bucket.push(i);
-      if (bodyAlpha > 0.3) {
-        if (soa.flags[i] & 2) severeHealthIdxScratch.push(i);
-        else if (soa.flags[i] & 4) warnHealthIdxScratch.push(i);
+      const ci = soa.colorIdx[i];
+      let bucket = restingColorBuckets.get(ci);
+      if (!bucket) restingColorBuckets.set(ci, (bucket = []));
+      if (bucket.length > 0 && Math.abs(bodyAlpha - soa.renderAlpha[bucket[0]]) >= 0.02) {
+        featuredIdxScratch.push(i);
+      } else {
+        bucket.push(i);
+        if (bodyAlpha > 0.3) {
+          if (soa.flags[i] & 2) severeHealthIdxScratch.push(i);
+          else if (soa.flags[i] & 4) warnHealthIdxScratch.push(i);
+        }
       }
     }
   }
-  if (soa.labelAlpha[i] > 0.02 || isHub) {
-    if (Math.max(fm, hm, pm) > 0.06 || isHub) activeLabelIdxScratch.push(i);
-    else if (k >= soa.minZoomForLabel[i] && restingLabelIdxScratch.length < 120) restingLabelIdxScratch.push(i);
+
+  // Skip hovered node here (drawn cleanly on top by drawHoveredNodeOverlay)
+  if (state.hoveredId && state.nodes[i]?.id === state.hoveredId) return;
+
+  const isPinnedActive = Math.max(fm, pm) > 0.06;
+  if (isPinnedActive || isHub) {
+    if (activeLabelIdxScratch.length < 512) activeLabelIdxScratch.push(i);
+  } else if (k >= soa.minZoomForLabel[i] && restingLabelIdxScratch.length < 512) {
+    const mz = soa.minZoomForLabel[i];
+    const zoomAlpha = mz <= 0 ? 0.9 : smoothstep(mz, mz + 0.35, k) * 0.88;
+    if (zoomAlpha > 0.04) restingLabelIdxScratch.push(i);
   }
 }
 
@@ -585,9 +933,9 @@ function drawRestingNodeBuckets(soa, theme, k, invSqrtK, isDenseSymbols) {
 }
 
 function drawFeaturedNodeItem(i, soa, theme, k, invSqrtK) {
-  const { x: xs, y: ys, drawR, renderAlpha, focusMix, hoverMix, inMix, outMix, pathMix, cycleMix, flags, colorIdx, paletteColors } = soa;
-  const bodyAlpha = renderAlpha[i], fm = focusMix[i], hm = hoverMix[i], im = inMix[i], om = outMix[i], pm = pathMix[i], cm = cycleMix[i];
-  const dr = drawR[i], color = paletteColors[colorIdx[i]] ?? "#5b73e8", activeLift = Math.max(fm, hm * 0.75, pm);
+  const { x: xs, y: ys, drawR, renderAlpha, focusMix, inMix, outMix, pathMix, cycleMix, flags, colorIdx, paletteColors } = soa;
+  const bodyAlpha = renderAlpha[i], fm = focusMix[i], im = inMix[i], om = outMix[i], pm = pathMix[i], cm = cycleMix[i];
+  const dr = drawR[i], color = paletteColors[colorIdx[i]] ?? "#5b73e8", activeLift = Math.max(fm, pm);
   if ((flags[i] & 1) && bodyAlpha > 0.35) {
     ctx.globalAlpha = bodyAlpha * (0.22 + fm * 0.25); ctx.strokeStyle = color; ctx.lineWidth = 1.05 * invSqrtK;
     ctx.beginPath(); ctx.arc(xs[i], ys[i], dr + 3.2 * invSqrtK, 0, Math.PI * 2); ctx.stroke();
@@ -596,9 +944,9 @@ function drawFeaturedNodeItem(i, soa, theme, k, invSqrtK) {
     ctx.globalAlpha = bodyAlpha * 0.82; ctx.strokeStyle = (flags[i] & 2) ? theme.healthSevere : theme.healthWarn; ctx.lineWidth = 1.35 * invSqrtK;
     ctx.beginPath(); ctx.arc(xs[i], ys[i], dr + 2.2 * invSqrtK, 0, Math.PI * 2); ctx.stroke();
   }
-  const haloMix = Math.max(pm, fm, hm * 0.85, cm * 0.75);
+  const haloMix = Math.max(pm, fm, cm * 0.75);
   if (haloMix > 0.02) {
-    const haloColor = pm >= fm && pm >= hm && pm > 0.1 ? "#34d399" : cm > fm && cm > hm && cm > 0.1 ? "#f43f5e" : fm >= hm ? color : theme.haloHover;
+    const haloColor = pm >= fm && pm > 0.1 ? "#34d399" : cm > fm && cm > 0.1 ? "#f43f5e" : color;
     ctx.globalAlpha = bodyAlpha * haloMix * 0.26; ctx.fillStyle = haloColor;
     ctx.beginPath(); ctx.arc(xs[i], ys[i], dr + (3.6 + haloMix * 2.8) * invSqrtK, 0, Math.PI * 2); ctx.fill();
   }
@@ -609,41 +957,92 @@ function drawFeaturedNodeItem(i, soa, theme, k, invSqrtK) {
   }
   ctx.globalAlpha = bodyAlpha; ctx.lineWidth = (1.15 + activeLift * 1.1) * invSqrtK; ctx.strokeStyle = theme.nodeStroke;
   ctx.beginPath(); ctx.arc(xs[i], ys[i], dr, 0, Math.PI * 2); ctx.stroke();
-  const roleMix = Math.max(pm, fm, hm, cm, im, om);
+  const roleMix = Math.max(pm, fm, cm, im, om);
   if (roleMix > 0.02) {
     ctx.globalAlpha = bodyAlpha * roleMix;
-    ctx.strokeStyle = pm >= roleMix - 0.01 ? "#34d399" : (fm >= roleMix - 0.01 || hm >= roleMix - 0.01) ? theme.activeRingFocus : cm >= roleMix - 0.01 ? "#f43f5e" : im >= om ? "#38bdf8" : "#f59e0b";
+    ctx.strokeStyle = pm >= roleMix - 0.01 ? "#34d399" : fm >= roleMix - 0.01 ? theme.activeRingFocus : cm >= roleMix - 0.01 ? "#f43f5e" : im >= om ? "#38bdf8" : "#f59e0b";
     ctx.stroke();
   }
 }
 
+const placedLabelBoxesScratch = [];
+export const lastDrawnNodeLabelBoxes = [];
+
+function overlapsPlacedBox(boxes, minX, maxX, minY, maxY, margin) {
+  for (let b = 0; b < boxes.length; b += 4) {
+    if (
+      maxX + margin > boxes[b] &&
+      minX - margin < boxes[b + 1] &&
+      maxY + margin > boxes[b + 2] &&
+      minY - margin < boxes[b + 3]
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function drawVisibleNodeLabels(soa, theme, k, invSqrtK) {
-  const { x: xs, y: ys, drawR, renderAlpha, labelAlpha, focusMix, hoverMix, pathMix } = soa;
+  const { x: xs, y: ys, drawR, renderAlpha, labelAlpha, focusMix, pathMix, minZoomForLabel, degree } = soa;
   ctx.textAlign = "center"; ctx.textBaseline = "top";
   const baseFontSize = Math.max(9.5, Math.min(12.5, 10.8 / Math.pow(k, 0.35)));
   const nodes = state.nodes;
-  if (restingLabelIdxScratch.length > 0) {
-    ctx.font = `500 ${baseFontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = theme.labelText;
-    const yOffset = 4.5 * invSqrtK;
-    for (const i of restingLabelIdxScratch) {
-      const alpha = (labelAlpha[i] || 0.78) * Math.min(1, renderAlpha[i] * 1.35);
-      if (alpha > 0.02) { ctx.globalAlpha = alpha; ctx.fillText(nodes[i].label, xs[i], ys[i] + drawR[i] + yOffset); }
-    }
+  const margin = 3 * (1 / k);
+  let lastFont = "";
+
+  // Seed collision boxes with placed container header pills so node labels never collide with pills
+  placedLabelBoxesScratch.length = 0;
+  lastDrawnNodeLabelBoxes.length = 0;
+  for (let b = 0; b < placedPillBoxes.length; b++) placedLabelBoxesScratch.push(placedPillBoxes[b]);
+
+  // 1. Active / focused / hub labels first (sorted by selection/focus/path then degree)
+  if (activeLabelIdxScratch.length > 1) {
+    const selId = state.selectedId;
+    activeLabelIdxScratch.sort((a, b) => {
+      const aSel = nodes[a]?.id === selId ? 1 : 0;
+      const bSel = nodes[b]?.id === selId ? 1 : 0;
+      if (aSel !== bSel) return bSel - aSel;
+      const aHot = Math.max(focusMix[a], pathMix[a]);
+      const bHot = Math.max(focusMix[b], pathMix[b]);
+      if (Math.abs(aHot - bHot) > 0.05) return bHot - aHot;
+      return degree[b] - degree[a];
+    });
   }
-  for (const i of activeLabelIdxScratch) {
+
+  let activePlaced = 0;
+  for (let idx = 0; idx < activeLabelIdxScratch.length && activePlaced < 64; idx++) {
+    const i = activeLabelIdxScratch[idx];
     const alpha = Math.max(labelAlpha[i], 0.85) * Math.min(1, renderAlpha[i] * 1.35);
     if (alpha <= 0.02) continue;
-    const pillMix = Math.max(focusMix[i], hoverMix[i], pathMix[i]);
+    const n = nodes[i];
+    if (!n?.label) continue;
+    const isSelected = n.id === state.selectedId;
+    const pillMix = Math.max(focusMix[i], pathMix[i]);
     const fontSize = baseFontSize * (pillMix > 0.35 ? 1.06 : 1.03);
     const labelY = ys[i] + drawR[i] + (4.5 + pillMix * 1.2) * invSqrtK;
-    const n = nodes[i];
-    ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const textW = measureCachedLabelWidth(n.label, fontSize, 600);
+    const padX = pillMix > 0.06 ? 5.8 * invSqrtK : 2 * invSqrtK;
+    const padY = pillMix > 0.06 ? 2.4 * invSqrtK : 1 * invSqrtK;
+    const minX = xs[i] - textW * 0.5 - padX;
+    const maxX = xs[i] + textW * 0.5 + padX;
+    const minY = labelY - padY;
+    const maxY = labelY + fontSize + padY;
+
+    if (!isSelected && overlapsPlacedBox(placedLabelBoxesScratch, minX, maxX, minY, maxY, margin)) continue;
+    placedLabelBoxesScratch.push(minX, maxX, minY, maxY);
+    lastDrawnNodeLabelBoxes.push({ id: n.id, minX, maxX, minY, maxY });
+    activePlaced++;
+
+    const aFont = `600 ${fontSize}px ${UI_FONT_STACK}`;
+    if (aFont !== lastFont) {
+      ctx.font = aFont;
+      lastFont = aFont;
+    }
     if (pillMix > 0.06) {
-      const pillW = measureCachedLabelWidth(n.label, fontSize, 600) + 11.6 * invSqrtK;
-      const pillH = fontSize + 4.8 * invSqrtK;
+      const pillW = maxX - minX;
+      const pillH = maxY - minY;
       ctx.globalAlpha = alpha * pillMix * 0.9; ctx.fillStyle = theme.pillBg;
-      drawRoundedPill(xs[i] - pillW * 0.5, labelY - 2.4 * invSqrtK, pillW, pillH, 5 * invSqrtK); ctx.fill();
+      drawRoundedPill(minX, minY, pillW, pillH, 5 * invSqrtK); ctx.fill();
       ctx.globalAlpha = alpha * pillMix * 0.55; ctx.strokeStyle = pathMix[i] > 0.5 ? "#34d399" : n.color;
       ctx.lineWidth = 1.05 * invSqrtK; ctx.stroke();
     }
@@ -651,29 +1050,86 @@ function drawVisibleNodeLabels(soa, theme, k, invSqrtK) {
     ctx.fillStyle = pillMix > 0.35 ? theme.activeLabelText : theme.brightLabelText;
     ctx.fillText(n.label, xs[i], labelY);
   }
+
+  // 2. Resting labels (sorted by degree desc then minZoom asc, AABB culled against pills + placed labels)
+  if (restingLabelIdxScratch.length > 0) {
+    if (restingLabelIdxScratch.length > 1) {
+      restingLabelIdxScratch.sort((a, b) => degree[b] - degree[a] || minZoomForLabel[a] - minZoomForLabel[b]);
+    }
+    const rFont = `500 ${baseFontSize}px ${UI_FONT_STACK}`;
+    if (rFont !== lastFont) {
+      ctx.font = rFont;
+      lastFont = rFont;
+    }
+    ctx.fillStyle = theme.labelText;
+    const yOffset = 4.5 * invSqrtK;
+    let restingPlaced = 0;
+    for (let idx = 0; idx < restingLabelIdxScratch.length && restingPlaced < 84; idx++) {
+      const i = restingLabelIdxScratch[idx];
+      const mz = minZoomForLabel[i];
+      const zoomFade = mz <= 0 ? 0.9 : smoothstep(mz, mz + 0.35, k) * 0.88;
+      const baseA = state.channelsAreNeutral ? zoomFade : Math.max(labelAlpha[i], zoomFade * (1 - state.focusMix * 0.8));
+      const alpha = baseA * Math.min(1, renderAlpha[i] * 1.35);
+      if (alpha <= 0.02) continue;
+      const n = nodes[i];
+      if (!n?.label) continue;
+      const labelY = ys[i] + drawR[i] + yOffset;
+      const textW = measureCachedLabelWidth(n.label, baseFontSize, 500);
+      const minX = xs[i] - textW * 0.5 - 2 * invSqrtK;
+      const maxX = xs[i] + textW * 0.5 + 2 * invSqrtK;
+      const minY = labelY - invSqrtK;
+      const maxY = labelY + baseFontSize + invSqrtK;
+      if (overlapsPlacedBox(placedLabelBoxesScratch, minX, maxX, minY, maxY, margin)) continue;
+      placedLabelBoxesScratch.push(minX, maxX, minY, maxY);
+      lastDrawnNodeLabelBoxes.push({ id: n.id, minX, maxX, minY, maxY });
+      restingPlaced++;
+      ctx.globalAlpha = alpha;
+      ctx.fillText(n.label, xs[i], labelY);
+    }
+  }
 }
 
-function drawVisibleNodesAndLabels(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, isDenseSymbols) {
+function drawVisibleNodesAndLabels(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, isDenseSymbols, glActive, theme) {
+  restingLabelIdxScratch.length = 0;
+  activeLabelIdxScratch.length = 0;
+
+  // Fast path: in zoomed-out neutral WebGL2 mode on large graphs, only hubs can show labels — skip quadtree traversal
+  if (glActive && k < 0.35 && state.channelsAreNeutral && soa.count > 1000) {
+    const xs = soa.x, ys = soa.y, flags = soa.flags;
+    for (let i = 0; i < soa.count; i++) {
+      if ((flags[i] & 1) === 0) continue;
+      const x = xs[i], y = ys[i];
+      if (x < viewMinX || x > viewMaxX || y < viewMinY || y > viewMaxY) continue;
+      classifyVisibleNodeForDraw(i, false, soa, k, invSqrtK, false);
+    }
+    drawVisibleNodeLabels(soa, theme, k, invSqrtK);
+    return;
+  }
+
   if (!state.quadtree || state.quadtree.nodeCount !== soa.count) buildSpatialQuadtree(state.nodes);
-  const minCellPx = soa.count > 2500 && k < 0.72 && state.channelsAreNeutral ? 14 : 0;
+  const minCellPx = soa.count > 2500 && k < 0.72 && state.channelsAreNeutral ? (k < 0.28 ? 36 : 18) : 0;
   state.quadtree.queryViewport(viewMinX, viewMaxX, viewMinY, viewMaxY, k, soa.x, soa.y, soa.radius, minCellPx, visibleNodeIdxScratch, macroNodeIdxScratch);
-  for (const bucket of restingColorBuckets.values()) bucket.length = 0;
-  featuredIdxScratch.length = 0; restingLabelIdxScratch.length = 0; activeLabelIdxScratch.length = 0;
-  severeHealthIdxScratch.length = 0; warnHealthIdxScratch.length = 0;
-  for (const i of visibleNodeIdxScratch) classifyVisibleNodeForDraw(i, false, soa, k, invSqrtK);
-  for (const i of macroNodeIdxScratch) classifyVisibleNodeForDraw(i, true, soa, k, invSqrtK);
-  const theme = getCanvasTheme();
-  drawRestingNodeBuckets(soa, theme, k, invSqrtK, isDenseSymbols);
-  ctx.globalAlpha = 0.78;
-  drawBatchedHealthRingsSoA(severeHealthIdxScratch, theme.healthSevere, invSqrtK, soa);
-  drawBatchedHealthRingsSoA(warnHealthIdxScratch, theme.healthWarn, invSqrtK, soa);
-  for (const i of featuredIdxScratch) drawFeaturedNodeItem(i, soa, theme, k, invSqrtK);
+  if (!glActive) {
+    for (const bucket of restingColorBuckets.values()) bucket.length = 0;
+    featuredIdxScratch.length = 0;
+    severeHealthIdxScratch.length = 0;
+    warnHealthIdxScratch.length = 0;
+  }
+  for (const i of visibleNodeIdxScratch) classifyVisibleNodeForDraw(i, false, soa, k, invSqrtK, !glActive);
+  for (const i of macroNodeIdxScratch) classifyVisibleNodeForDraw(i, true, soa, k, invSqrtK, !glActive);
+  if (!glActive) {
+    drawRestingNodeBuckets(soa, theme, k, invSqrtK, isDenseSymbols);
+    ctx.globalAlpha = 0.78;
+    drawBatchedHealthRingsSoA(severeHealthIdxScratch, theme.healthSevere, invSqrtK, soa);
+    drawBatchedHealthRingsSoA(warnHealthIdxScratch, theme.healthWarn, invSqrtK, soa);
+    for (const i of featuredIdxScratch) drawFeaturedNodeItem(i, soa, theme, k, invSqrtK);
+  }
   drawVisibleNodeLabels(soa, theme, k, invSqrtK);
 }
 
 export function drawCanvas() {
-  const rect = el.canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
+  const rect = getCanvasRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const targetW = Math.round(rect.width * dpr);
   const targetH = Math.round(rect.height * dpr);
   if (el.canvas.width !== targetW || el.canvas.height !== targetH) {
@@ -681,14 +1137,7 @@ export function drawCanvas() {
     el.canvas.height = targetH;
   }
 
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.clearRect(0, 0, rect.width, rect.height);
-
   const { x: tx, y: ty, k } = state.cam;
-  ctx.translate(tx, ty);
-  ctx.scale(k, k);
-
   const padWorld = 85 / k;
   const viewMinX = -tx / k - padWorld;
   const viewMaxX = (rect.width - tx) / k + padWorld;
@@ -701,18 +1150,32 @@ export function drawCanvas() {
   const baseBgAlpha = isDenseSymbols ? 0.24 : 0.34;
   const bgEdgeAlpha = Math.max(0.06, baseBgAlpha - state.focusMix * (baseBgAlpha - 0.08));
   const drawBgArrows = !isDenseSymbols
-    ? (state.focusMix < 0.92 && k > 0.22) || k > 0.72
+    ? (state.focusMix < 0.92 && k > 0.55) || k > 0.72
     : state.focusMix < 0.85 && k > 0.85;
 
+  const theme = getCanvasTheme();
   const soa = ensureSoABuffers();
-  state.edgeCacheDirty = false;
-  state.lastClippedArrowLen = arrowLen;
+  if (state.hullsDirty) rebuildClusterHulls();
 
-  drawWorldGrid(viewMinX, viewMaxX, viewMinY, viewMaxY, k);
-  drawClusterHulls(viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK);
-  drawVisibleEdgesLOD(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, arrowLen, bgEdgeAlpha, drawBgArrows);
-  drawActiveEdgesAndRipples(soa, arrowLen, invSqrtK);
-  drawVisibleNodesAndLabels(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, isDenseSymbols);
+  // 1. Hardware-accelerated WebGL2 instanced pass (containers + resting/curved edges + nodes in 3 draw calls)
+  const glActive = isWebGL2Active() && renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDenseSymbols, theme);
+
+  // 2. Crisp Canvas2D overlay (or full optimized Canvas2D fallback when WebGL2 is unavailable)
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  ctx.translate(tx, ty);
+  ctx.scale(k, k);
+
+  drawWorldGrid(viewMinX, viewMaxX, viewMinY, viewMaxY, k, theme);
+  drawClusterHulls(viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, glActive);
+  drawVisibleEdgesLOD(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, arrowLen, bgEdgeAlpha, drawBgArrows, glActive, theme);
+  drawActiveEdgesAndRipples(soa, arrowLen, invSqrtK, theme);
+  if (glActive && state.draggingNode) drawDraggedNodeEdgesOverlay(soa, theme, invSqrtK, arrowLen);
+  drawHoveredContainerOverlay(invSqrtK, theme);
+  drawClusterHeaderPills(k, theme);
+  drawVisibleNodesAndLabels(soa, viewMinX, viewMaxX, viewMinY, viewMaxY, k, invSqrtK, isDenseSymbols, glActive, theme);
+  drawHoveredNodeOverlay(soa, theme, k, invSqrtK, arrowLen);
 
   ctx.restore();
 }

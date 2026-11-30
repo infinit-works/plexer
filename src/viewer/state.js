@@ -49,7 +49,6 @@ export const state = {
   contextGraph: null,
   codeGraph: null,
   health: null,
-  treemapData: null,
   activeTab: "modules",
   outlineOpen: typeof window !== "undefined" ? window.innerWidth > 900 : true,
   collapsedDirs: new Set(),
@@ -64,11 +63,12 @@ export const state = {
   legendFilter: null,
   selectedId: null,
   hoveredId: null,
-  activeHoverId: null,
   hoveredClusterKey: null,
-  hoverTimer: 0,
+  focusedClusterKey: null,
   hopDepth: 1,
   hasInitialLoad: false,
+  loadError: null,
+  sseStatus: "connected",
   selectionRipples: [],
   flowPhase: 0,
   flowUntil: 0,
@@ -76,11 +76,6 @@ export const state = {
   visualDirty: true,
   channelsSettled: false,
   channelsAreNeutral: true,
-  edgeCacheDirty: true,
-  lastClippedArrowLen: 0,
-  lastZoomBucket: -1,
-  physicsClusters: [],
-  hullGroups: [],
   layoutCache: new Map(),
   isMorphingPositions: false,
   pathTargetId: null,
@@ -91,7 +86,10 @@ export const state = {
   cycleNodeIds: new Set(),
   cycleEdgeKeys: new Set(),
   highlightCycles: false,
-  clusterHulls: [],
+  clusterTree: null,
+  clusterContainers: [],
+  clusterContainerByKey: new Map(),
+  placedPillContainers: [],
   hullFocusByKey: new Map(),
   hullsDirty: true,
   sourceCache: new Map(),
@@ -106,12 +104,18 @@ export const state = {
   edges: [],
   nodeById: new Map(),
   nodeIndexById: new Map(),
+  nodeEdgeIndices: [],
   adjIn: new Map(),
   adjOut: new Map(),
   legend: [],
   soa: null,
   quadtree: null,
   bundledEdges: [],
+  canvasRect: null,
+  glContainersVer: 1,
+  glEdgesVer: 1,
+  glNodesPosVer: 1,
+  glNodesVisVer: 1,
   cam: { x: 0, y: 0, k: 1 },
   camTarget: { x: 0, y: 0, k: 1, active: false, tau: 88 },
   focusMix: 0,
@@ -134,6 +138,7 @@ export const state = {
 };
 
 export const el = {
+  topbar: document.getElementById("topbar"),
   repoName: document.getElementById("repo-name"),
   repoSubtitle: document.getElementById("repo-subtitle"),
   outlineToggleBtn: document.getElementById("outline-toggle-btn"),
@@ -155,6 +160,9 @@ export const el = {
   scopeSelect: document.getElementById("scope-select"),
   btnFit: document.getElementById("btn-fit"),
   btnRelayout: document.getElementById("btn-relayout"),
+  btnTheme: document.getElementById("btn-theme"),
+  btnHelp: document.getElementById("btn-help"),
+  canvasBreadcrumbs: document.getElementById("canvas-breadcrumbs"),
   canvasStage: document.getElementById("canvas-stage"),
   treemapStage: document.getElementById("treemap-stage"),
   treemapRoot: document.getElementById("treemap-root"),
@@ -162,7 +170,12 @@ export const el = {
   glCanvas: document.getElementById("graph-gl-canvas"),
   canvasEmpty: document.getElementById("canvas-empty"),
   canvasHud: document.getElementById("canvas-hud"),
+  hudConn: document.getElementById("hud-conn"),
   hudStats: document.getElementById("hud-stats"),
+  hudActiveFilter: document.getElementById("hud-active-filter"),
+  hudCyclesSlot: document.getElementById("hud-cycles-slot"),
+  hudLegendToggle: document.getElementById("hud-legend-toggle"),
+  hudLegendPopover: document.getElementById("hud-legend-popover"),
   hudLegend: document.getElementById("hud-legend"),
   zoomHud: document.getElementById("zoom-hud"),
   zoomOutBtn: document.getElementById("zoom-out-btn"),
@@ -182,11 +195,17 @@ export const el = {
   inspPinBundle: document.getElementById("insp-pin-bundle"),
   inspControlsRow: document.getElementById("insp-controls-row"),
   inspHops: document.getElementById("insp-hops"),
+  inspTraceBtn: document.getElementById("insp-trace-btn"),
+  inspTracePicker: document.getElementById("insp-trace-picker"),
+  inspTraceInput: document.getElementById("insp-trace-input"),
+  inspTraceResults: document.getElementById("insp-trace-results"),
   inspPathBox: document.getElementById("insp-path-box"),
   inspSig: document.getElementById("insp-sig"),
   inspSummary: document.getElementById("insp-summary"),
   inspSourceBox: document.getElementById("insp-source-box"),
   inspSections: document.getElementById("insp-sections"),
+  shortcutsModal: document.getElementById("shortcuts-modal"),
+  shortcutsClose: document.getElementById("shortcuts-close"),
 };
 
 export const ctx = el.canvas.getContext("2d");
@@ -201,6 +220,33 @@ export function requestDraw(withSim = false) {
   state.visualDirty = true;
   if (withSim) state.alpha = 1.0;
   drawScheduler(withSim);
+}
+
+export function requestOverlayDraw() {
+  drawScheduler(false);
+}
+
+export function getCanvasRect() {
+  if (state.canvasRect && state.canvasRect.width > 0 && state.canvasRect.height > 0) {
+    return state.canvasRect;
+  }
+  const r = el.canvas.getBoundingClientRect();
+  if (r && r.width > 0 && r.height > 0) {
+    state.canvasRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    return state.canvasRect;
+  }
+  return r || { left: 0, top: 0, width: 1200, height: 800 };
+}
+
+export function refreshCanvasRect() {
+  if (!el.canvas || typeof el.canvas.getBoundingClientRect !== "function") return null;
+  const r = el.canvas.getBoundingClientRect();
+  if (r && r.width > 0 && r.height > 0) {
+    state.canvasRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+  } else {
+    state.canvasRect = null;
+  }
+  return state.canvasRect;
 }
 
 export function getLruMap(map, key) {
@@ -284,8 +330,19 @@ export const CANVAS_THEME_LIGHT = {
 };
 
 export function getCanvasTheme() {
-  const isLight = typeof document !== "undefined" && document.documentElement.classList.contains("sidecar-light");
+  const cl = typeof document !== "undefined" ? document.documentElement?.classList : null;
+  const isLight = Boolean(cl && (cl.contains("sidecar-light") || cl.contains("theme-light")));
   return isLight ? CANVAS_THEME_LIGHT : CANVAS_THEME_DARK;
+}
+
+export function prefersReducedMotion() {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    : false;
+}
+
+export function shouldUseBundledEdges(edgeCount, k, isNeutral) {
+  return isNeutral && ((edgeCount > 2500 && k < 0.25) || (edgeCount > 1200 && k < 0.14));
 }
 
 export function parseSpanRange(span) {
@@ -303,7 +360,7 @@ export function inferFileZone(relPath, fileHealth) {
   const norm = String(relPath || "").replace(/\\/g, "/");
   if (!norm) return "production";
   if (/(?:^|\/)(?:test|tests|__tests__)\/|(?:\.|_)(?:test|spec)\.[A-Za-z0-9]+$/i.test(norm)) return "test";
-  if (/(?:^|\/)(?:scripts|bin|tools)\//i.test(norm)) return "scripts";
+  if (/(?:^|\/)(?:scripts|bin|tools)\//i.test(norm)) return "script";
   if (/(?:^|\/)(?:docs?|examples?)\/|\.md$/i.test(norm)) return "docs";
   if (/(?:^|\/)(?:vendor|node_modules|dist|build|generated)\//i.test(norm)) return "vendor";
   return "production";
@@ -443,11 +500,24 @@ export function scoreNodeAgainstFilter(n, parsed) {
   return scoreNodeFilterTerms(n, parsed.terms);
 }
 
+const MULTI_PACKAGE_ROOTS = new Set([
+  "src",
+  "packages",
+  "apps",
+  "libs",
+  "services",
+  "crates",
+  "modules",
+  "plugins",
+  "sidecars",
+]);
+
 export function dirGroupOf(path) {
-  if (!path) return "root";
-  const parts = path.split("/");
+  if (!path) return "(root)";
+  const norm = String(path).replace(/\\/g, "/").replace(/^\.\//, "");
+  const parts = norm.split("/").filter(Boolean);
   if (parts.length <= 1) return "(root)";
-  return parts[0] === "src" && parts.length > 2 ? `src/${parts[1]}` : parts[0];
+  return MULTI_PACKAGE_ROOTS.has(parts[0]) && parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0];
 }
 
 export function colorForDir(dir) {
@@ -539,9 +609,10 @@ export function smoothstep(edge0, edge1, x) {
 }
 
 export function getUnobstructedViewportBounds(rect) {
-  const leftPad = state.outlineOpen && rect.width > 820 ? 316 : 24;
-  const rightPad = !el.inspector.classList.contains("hidden") && rect.width > 760 ? 380 : 24;
-  const topPad = 68;
+  const leftPad = state.outlineOpen && rect.width > 780 ? 316 : 24;
+  const rightPad = !el.inspector.classList.contains("hidden") && rect.width > 780 ? 380 : 24;
+  const topbarH = el.topbar?.offsetHeight ? el.topbar.offsetHeight + 22 : 68;
+  const topPad = Math.max(68, topbarH + (el.canvasBreadcrumbs && !el.canvasBreadcrumbs.classList.contains("hidden") ? 30 : 0));
   const bottomPad = 56;
   return {
     left: leftPad,
@@ -560,7 +631,8 @@ export function updateZoomHudReadout() {
 }
 
 export function setCameraTarget(x, y, k, animate = true, tau = 90) {
-  if (!animate) {
+  const shouldAnimate = animate && !prefersReducedMotion();
+  if (!shouldAnimate) {
     state.cam.x = x;
     state.cam.y = y;
     state.cam.k = k;
@@ -577,30 +649,26 @@ export function setCameraTarget(x, y, k, animate = true, tau = 90) {
     state.camTarget.active = true;
     state.camTarget.tau = tau;
   }
-  requestDraw();
+  requestOverlayDraw();
 }
 
 /**
- * Allocate typed-array Structure-of-Arrays (SoA) buffers for zero-GC simulation and rendering.
+ * Allocate typed-array Structure-of-Arrays (SoA) buffers for zero-GC rendering.
  */
 function populateSoANodeEntry(soa, n, i, paletteColors, paletteMap) {
   n._idx = i;
   state.nodeIndexById.set(n.id, i);
   soa.x[i] = Number.isFinite(n.x) ? n.x : 0; soa.y[i] = Number.isFinite(n.y) ? n.y : 0;
-  soa.vx[i] = n.vx ?? 0; soa.vy[i] = n.vy ?? 0;
-  soa.anchorX[i] = n.anchorX ?? 0; soa.anchorY[i] = n.anchorY ?? 0;
-  soa.dirAnchorX[i] = n.dirAnchorX ?? 0; soa.dirAnchorY[i] = n.dirAnchorY ?? 0;
-  soa.homeOffsetX[i] = n.homeOffsetX ?? 0; soa.homeOffsetY[i] = n.homeOffsetY ?? 0;
   if (n.targetX !== undefined && n.targetY !== undefined) {
     soa.targetX[i] = n.targetX; soa.targetY[i] = n.targetY; soa.hasTarget[i] = 1;
   }
   const r = n.radius ?? 6;
   soa.radius[i] = r; soa.drawR[i] = r; soa.outerR[i] = r + 0.65;
   soa.renderAlpha[i] = n.renderAlpha ?? 1.0; soa.labelAlpha[i] = n.labelAlpha ?? 0.0;
-  soa.focusMix[i] = n.focusMix ?? 0; soa.hoverMix[i] = n.hoverMix ?? 0;
+  soa.focusMix[i] = n.focusMix ?? 0;
   soa.inMix[i] = n.inMix ?? 0; soa.outMix[i] = n.outMix ?? 0;
   soa.pathMix[i] = n.pathMix ?? 0; soa.cycleMix[i] = n.cycleMix ?? 0;
-  soa.minZoomForLabel[i] = n.minZoomForLabel ?? 0; soa.degree[i] = n.degree ?? 0; soa.clusterIdx[i] = -1;
+  soa.minZoomForLabel[i] = n.minZoomForLabel ?? 0; soa.degree[i] = n.degree ?? 0;
   const c = n.color ?? "#5b73e8";
   let ci = paletteMap.get(c);
   if (ci === undefined) { ci = paletteColors.length; paletteColors.push(c); paletteMap.set(c, ci); }
@@ -610,11 +678,16 @@ function populateSoANodeEntry(soa, n, i, paletteColors, paletteMap) {
 }
 
 function populateSoAEdgeEntries(soa, nodes, edges) {
+  const N = nodes.length;
+  const nodeEdges = new Array(N);
+  for (let i = 0; i < N; i++) nodeEdges[i] = [];
   for (let i = 0; i < edges.length; i++) {
     const e = edges[i];
     const si = e.sourceNode?._idx ?? state.nodeIndexById.get(e.source) ?? -1;
     const ti = e.targetNode?._idx ?? state.nodeIndexById.get(e.target) ?? -1;
     soa.edgeSrcIdx[i] = si; soa.edgeTgtIdx[i] = ti; soa.edgeWeight[i] = e.weight ?? 1;
+    if (si >= 0) nodeEdges[si].push(i);
+    if (ti >= 0 && ti !== si) nodeEdges[ti].push(i);
     let ef = e.isBidirectional ? 4 : 0;
     if (si >= 0 && ti >= 0) {
       if (nodes[si].fileGroup && nodes[si].fileGroup === nodes[ti].fileGroup) ef |= 1;
@@ -622,27 +695,30 @@ function populateSoAEdgeEntries(soa, nodes, edges) {
     }
     soa.edgeFlags[i] = ef;
   }
+  state.nodeEdgeIndices = nodeEdges;
 }
 
 export function createSoABuffers(nodes, edges) {
   const N = nodes.length, M = edges.length, paletteColors = [], paletteMap = new Map();
   const soa = {
     count: N, edgeCount: M, nodesRef: nodes, edgesRef: edges, paletteColors,
-    x: new Float32Array(N), y: new Float32Array(N), vx: new Float32Array(N), vy: new Float32Array(N),
-    anchorX: new Float32Array(N), anchorY: new Float32Array(N), dirAnchorX: new Float32Array(N), dirAnchorY: new Float32Array(N),
-    homeOffsetX: new Float32Array(N), homeOffsetY: new Float32Array(N), targetX: new Float32Array(N), targetY: new Float32Array(N),
+    x: new Float32Array(N), y: new Float32Array(N),
+    targetX: new Float32Array(N), targetY: new Float32Array(N),
     hasTarget: new Uint8Array(N), radius: new Float32Array(N), drawR: new Float32Array(N), outerR: new Float32Array(N),
-    activeLift: new Float32Array(N), scaleOffset: new Float32Array(N), scaleVel: new Float32Array(N),
-    renderAlpha: new Float32Array(N), labelAlpha: new Float32Array(N), focusMix: new Float32Array(N), hoverMix: new Float32Array(N),
+    scaleOffset: new Float32Array(N), scaleVel: new Float32Array(N),
+    renderAlpha: new Float32Array(N), labelAlpha: new Float32Array(N), focusMix: new Float32Array(N),
     inMix: new Float32Array(N), outMix: new Float32Array(N), pathMix: new Float32Array(N), cycleMix: new Float32Array(N),
-    minZoomForLabel: new Float32Array(N), degree: new Uint32Array(N), colorIdx: new Uint16Array(N), flags: new Uint8Array(N), clusterIdx: new Int32Array(N),
+    minZoomForLabel: new Float32Array(N), degree: new Uint32Array(N), colorIdx: new Uint16Array(N), flags: new Uint8Array(N),
     edgeSrcIdx: new Int32Array(M), edgeTgtIdx: new Int32Array(M), edgeWeight: new Float32Array(M), edgeFlags: new Uint8Array(M),
-    edgePathMix: new Float32Array(M), edgeCycleMix: new Float32Array(M), edgeOutMix: new Float32Array(M), edgeInMix: new Float32Array(M), edgeHoverMix: new Float32Array(M),
+    edgePathMix: new Float32Array(M), edgeCycleMix: new Float32Array(M), edgeOutMix: new Float32Array(M), edgeInMix: new Float32Array(M),
   };
   state.nodeIndexById.clear();
   for (let i = 0; i < N; i++) populateSoANodeEntry(soa, nodes[i], i, paletteColors, paletteMap);
   populateSoAEdgeEntries(soa, nodes, edges);
   state.soa = soa;
+  state.glNodesPosVer++;
+  state.glNodesVisVer++;
+  state.glEdgesVer++;
   return soa;
 }
 
@@ -668,12 +744,6 @@ export function syncSoAPositionsFromNodes() {
     const n = nodes[i];
     soa.x[i] = n.x ?? 0;
     soa.y[i] = n.y ?? 0;
-    soa.anchorX[i] = n.anchorX ?? 0;
-    soa.anchorY[i] = n.anchorY ?? 0;
-    soa.dirAnchorX[i] = n.dirAnchorX ?? 0;
-    soa.dirAnchorY[i] = n.dirAnchorY ?? 0;
-    soa.homeOffsetX[i] = n.homeOffsetX ?? 0;
-    soa.homeOffsetY[i] = n.homeOffsetY ?? 0;
     if (n.targetX !== undefined && n.targetY !== undefined) {
       soa.targetX[i] = n.targetX;
       soa.targetY[i] = n.targetY;
@@ -682,6 +752,8 @@ export function syncSoAPositionsFromNodes() {
       soa.hasTarget[i] = 0;
     }
   }
+  state.glNodesPosVer++;
+  state.glEdgesVer++;
   return soa;
 }
 
@@ -695,4 +767,6 @@ export function syncNodesPositionsFromSoA() {
     nodes[i].x = xs[i];
     nodes[i].y = ys[i];
   }
+  state.glNodesPosVer++;
+  state.glEdgesVer++;
 }
