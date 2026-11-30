@@ -146,6 +146,7 @@ async function exportRadius(report, contextDir, root, outDir, subtitle) {
     const { exportViz } = await import("../viz/export.js");
     const { blastVizGraph } = await import("./viz.js");
     const out = exportViz({
+        rootDir: root,
         contextDir,
         viewerDir: fileURLToPath(new URL("../viewer/", import.meta.url)), // prebuilt, ships in dist
         outDir: resolve(outDir),

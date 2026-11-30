@@ -1468,16 +1468,28 @@ async function executeVizAction(ctx, dirArg, opts) {
     if (opts.export) {
         const { exportViz } = await import("../viz/export.js");
         const out = exportViz({
-            contextDir, viewerDir: VIEWER_DIR, outDir: resolve(ctx.cwd, opts.export), repoName: basename(root), subtitle: opts.title, tabs,
+            rootDir: root, contextDir, viewerDir: VIEWER_DIR, outDir: resolve(ctx.cwd, opts.export), repoName: basename(root), subtitle: opts.title, tabs,
         });
         const kb = Math.round(out.bytes / 1024);
-        const counts = out.contextNodes > 0 ? `${out.contextNodes} areas, ${out.codeNodes} code nodes` : `${out.codeNodes} code nodes`;
-        ctx.outLine(`plexer viz → ${out.file} (${kb} kB, ${counts})`);
+        const parts = [];
+        if (out.contextNodes > 0) parts.push(`${out.contextNodes} areas`);
+        if (out.codeNodes > 0 || parts.length === 0 && !out.hasTreemap) parts.push(`${out.codeNodes} code nodes`);
+        if (out.hasTreemap) parts.push("treemap");
+        ctx.outLine(`plexer viz → ${out.file} (${kb} kB, ${parts.join(", ")})`);
         return;
+    }
+    const rawPort = String(opts.port ?? "4400").trim();
+    const portNum = Number(rawPort);
+    if (!/^\d+$/.test(rawPort) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        ctx.errLine(`✗ invalid --port "${rawPort}" (expected integer 1–65535)`);
+        ctx.exit(1);
+    }
+    if (!existsSync(join(contextDir, ".graph"))) {
+        ctx.errLine(`! no codebase graph found at ${join(contextDir, ".graph")} — run \`plexer build\` to populate Modules/Symbols`);
     }
     const { startVizServer } = await import("../viz/serve.js");
     const srv = await startVizServer({
-        root, contextDir, viewerDir: VIEWER_DIR, port: Number(opts.port), repoName: basename(root),
+        root, contextDir, viewerDir: VIEWER_DIR, port: portNum, repoName: basename(root),
     });
     ctx.outLine(`plexer viz → ${srv.url}  (ctrl-c to stop)`);
     const stopViz = () => {
@@ -1485,7 +1497,8 @@ async function executeVizAction(ctx, dirArg, opts) {
     };
     process.once("SIGINT", stopViz);
     process.once("SIGTERM", stopViz);
-    if (opts.open) {
+    const isHeadlessLinux = process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+    if (opts.open && !process.env.CI && !isHeadlessLinux) {
         const { spawn } = await import("node:child_process");
         const isWin = process.platform === "win32";
         const opener = process.platform === "darwin" ? "open" : isWin ? "rundll32" : "xdg-open";
