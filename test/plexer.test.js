@@ -296,7 +296,11 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             const codeGraph = JSON.parse(ctxMatch[2]);
             assert.equal(contextGraph.meta.repoName, "TestProject");
             assert.equal(contextGraph.meta.defaultTab, "code");
-            assert.ok(Array.isArray(codeGraph?.nodes) && codeGraph.nodes.length > 0);
+            assert.ok(
+                (codeGraph?.format === "plexer-cg-v2" && codeGraph.nodes?.n > 0) ||
+                (Array.isArray(codeGraph?.nodes) && codeGraph.nodes.length > 0),
+                "exported codeGraph must embed non-empty compact or GraphV1 nodes",
+            );
             assert.deepEqual(contextGraph.nodes, []);
 
             // Viz live server (/api/source excerpt + L-prefixed span + path-jail & indexed-file guard)

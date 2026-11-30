@@ -468,7 +468,7 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         });
         try {
             // 1. All decomposed ESM viewer modules must be served with CSP default-src 'self'
-            for (const mod of ["state.js", "transport.js", "spatial.js", "layout-worker.js", "lod.js", "renderer.js", "outline.js", "inspector.js", "treemap.js", "sidecar.js", "app.js"]) {
+            for (const mod of ["state.js", "transport.js", "spatial.js", "lod.js", "gl-renderer.js", "renderer.js", "outline.js", "inspector.js", "treemap.js", "sidecar.js", "app.js"]) {
                 const r = await rawHttpGet(srv.port, `/${mod}`, { Host: `127.0.0.1:${srv.port}` });
                 assert.equal(r.status, 200, `/${mod} must return 200`);
                 assert.match(r.headers["content-type"] || "", /javascript/);
