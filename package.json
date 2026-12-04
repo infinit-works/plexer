@@ -1,6 +1,6 @@
 {
 	"name": "@plexer/cli",
-	"version": "3.1.0",
+	"version": "3.2.0",
 	"description": "Offline structural code graph for AI coding agents.",
 	"type": "module",
 	"bin": {
