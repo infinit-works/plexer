@@ -1,0 +1,19 @@
+{
+  "language": "cuda",
+  "tier": "query",
+  "symbols": [
+    { "path": "kernels/vec.cuh", "name": "Vec2", "kind": "struct", "startLine": 3 },
+    { "path": "kernels/vec.cuh", "name": "dot_pair", "kind": "function", "startLine": 8 },
+    { "path": "kernels/decoy.cuh", "name": "decoy_dot", "kind": "function", "startLine": 2 },
+    { "path": "kernels/vec.cu", "name": "dot_pair", "kind": "function", "startLine": 3 },
+    { "path": "kernels/vec.cu", "name": "scale_kernel", "kind": "function", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "kernels/vec.cu" }, "target": { "path": "kernels/vec.cuh" } },
+    { "relation": "calls", "source": { "path": "kernels/vec.cu", "name": "scale_kernel" }, "target": { "path": "kernels/vec.cu", "name": "dot_pair" }, "callSiteLines": [9] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "kernels/vec.cu", "name": "scale_kernel" }, "target": { "path": "kernels/decoy.cuh", "name": "decoy_dot" }, "reason": "comment mention must not link to decoy_dot" },
+    { "relation": "imports", "source": { "path": "kernels/vec.cu" }, "target": { "path": "kernels/decoy.cuh" }, "reason": "decoy header must not be included" }
+  ]
+}

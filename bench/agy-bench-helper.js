@@ -28,8 +28,16 @@ export const BASE_AGY_MODELS = {
     "gemini-4-hydrogen-xhigh": { model: "gemini-4-hydrogen-xhigh", effort: "xhigh" },
     sonnet: { model: "claude-sonnet-5-5-medium", effort: "medium" },
     "sonnet-agy": { model: "claude-sonnet-5-5-medium", effort: "medium" },
+    "sonnet-5-5": { model: "claude-sonnet-5-5-high", effort: "high" },
+    "sonnet-5-5-high": { model: "claude-sonnet-5-5-high", effort: "high" },
+    "claude-sonnet-5-5-high": { model: "claude-sonnet-5-5-high", effort: "high" },
+    "claude-sonnet-5-5-medium": { model: "claude-sonnet-5-5-medium", effort: "medium" },
     opus: { model: "claude-opus-5-5-medium", effort: "medium" },
     "opus-agy": { model: "claude-opus-5-5-medium", effort: "medium" },
+    "opus-5-5": { model: "claude-opus-5-5-high", effort: "high" },
+    "opus-5-5-high": { model: "claude-opus-5-5-high", effort: "high" },
+    "claude-opus-5-5-high": { model: "claude-opus-5-5-high", effort: "high" },
+    "claude-opus-5-5-medium": { model: "claude-opus-5-5-medium", effort: "medium" },
     "orch-neon-high-hydrogen-high": {
         model: "gemini-pro-orchestrator-neon",
         effort: null,
@@ -119,6 +127,12 @@ export function normalizeAgyModelAlias(raw = "sonnet") {
     if (s === "orch-neon-xhigh" || s === "orch-neon-xhigh-hydrogen-xhigh") {
         return "orch-neon-xhigh-hydrogen-xhigh";
     }
+    if (s === "opus-5-5" || s === "opus-5-5-high" || s === "claude-opus-5-5-high") {
+        return "opus-5-5-high";
+    }
+    if (s === "sonnet-5-5" || s === "sonnet-5-5-high" || s === "claude-sonnet-5-5-high") {
+        return "sonnet-5-5-high";
+    }
     if (s.startsWith("orch:")) {
         const [, planner, executor] = s.split(":");
         return `orch-${sanitizeSlug(planner || "planner")}-${sanitizeSlug(executor || "executor")}`;
@@ -202,9 +216,9 @@ export function resolveAgyModelConfig(rawAlias = "hydrogen-medium", defaultEffor
  * are symlinked; `.gemini/config` and `.gemini/skills` stay empty so zero personal plugins,
  * rules, skills, or MCP servers load.
  */
-export function createSterileBenchHome(prefix = "agy") {
+export function createSterileBenchHome(prefix = "agy", tmpRoot = process.env.PLEXER_BENCH_TMP || "/tmp") {
     const realHome = homedir();
-    const homeDir = `/tmp/plexer-agy-bench-home-${sanitizeSlug(prefix)}-${process.pid}`;
+    const homeDir = join(tmpRoot, `plexer-agy-bench-home-${sanitizeSlug(prefix)}-${process.pid}`);
     rmSync(homeDir, { recursive: true, force: true });
     mkdirSync(join(homeDir, ".config"), { recursive: true });
     mkdirSync(join(homeDir, ".gemini", "config", "plugins"), { recursive: true });
@@ -318,6 +332,7 @@ export function configureAgyWorktreeArm({
     agyHooksJson,
     suiteDesc = "A/B benchmarking",
     includeWaitHint = true,
+    cacheIsolateNonce = null,
 }) {
     ensureExcludeEntries(workDir);
     const agentsRoot = join(workDir, ".agents");
@@ -328,8 +343,11 @@ export function configureAgyWorktreeArm({
     const waitSuffix = includeWaitHint && !basePrompt.includes("WaitMsBeforeAsync")
         ? "\nWhen running shell commands with `run_command`, always set `WaitMsBeforeAsync: 10000` so commands complete synchronously."
         : "";
-    const coldBody = `${basePrompt}${waitSuffix}\n\nIMPORTANT: Do NOT read or use any external skill files under ~/.gemini/ or ~/.agents/ or run \`plexer\` commands; use standard repository tools only.`;
-    const plexerBody = `${basePrompt}${waitSuffix}\n\nIMPORTANT: Do NOT read external skill files under ~/.gemini/ or ~/.agents/; your plexer instructions are already loaded below.\n\n${agyRuleBody}`;
+    const noncePrefix = cacheIsolateNonce
+        ? `<!-- bench-isolate-nonce: ${String(cacheIsolateNonce)} -->\n`
+        : "";
+    const coldBody = `${noncePrefix}${basePrompt}${waitSuffix}\n\nIMPORTANT: Do NOT read or use any external skill files under ~/.gemini/ or ~/.agents/ or run \`plexer\` commands; use standard repository tools only.`;
+    const plexerBody = `${noncePrefix}${basePrompt}${waitSuffix}\n\nIMPORTANT: Do NOT read external skill files under ~/.gemini/ or ~/.agents/; your plexer instructions are already loaded below.\n\n${agyRuleBody}`;
 
     if (modelCfg?.isOrchestrator) {
         rmSync(agentsDir, { recursive: true, force: true });
@@ -365,11 +383,11 @@ export function configureAgyWorktreeArm({
     }
 }
 
-export function buildAgyCliArgs({ promptText, arm, modelCfg }) {
+export function buildAgyCliArgs({ promptText, arm, modelCfg, resumeCid = null }) {
+    const resumeArgs = resumeCid ? ["--resume", String(resumeCid)] : [];
     if (modelCfg?.isOrchestrator) {
         const args = [
-            "-p",
-            promptText,
+            ...resumeArgs,
             "--model",
             modelCfg.model,
         ];
@@ -380,13 +398,14 @@ export function buildAgyCliArgs({ promptText, arm, modelCfg }) {
             "--output-format",
             "stream-json",
             "--dangerously-skip-permissions",
-            "--disable-slash-commands"
+            "--disable-slash-commands",
+            "-p",
+            promptText
         );
         return args;
     }
     return [
-        "-p",
-        promptText,
+        ...resumeArgs,
         "--agent",
         arm === "plexer" ? "bench-plexer" : "bench-cold",
         "--model",
@@ -397,6 +416,8 @@ export function buildAgyCliArgs({ promptText, arm, modelCfg }) {
         "stream-json",
         "--dangerously-skip-permissions",
         "--disable-slash-commands",
+        "-p",
+        promptText,
     ];
 }
 
@@ -510,13 +531,14 @@ export function buildPlexerClaudeSettingsJson(plexerHookClient) {
     return JSON.stringify(
         {
             hooks: {
+                SessionStart: [{ matcher: "startup|resume|compact", hooks: [{ type: "command", command: cmd("session-start"), timeout: 8 }] }],
                 UserPromptSubmit: [{ hooks: [{ type: "command", command: cmd("prompt"), timeout: 15 }] }],
                 PreToolUse: [
                     { matcher: "Read|Bash|Grep|Glob", hooks: [{ type: "command", command: cmd("pre-tool-use"), timeout: 10 }] },
                 ],
                 PostToolUse: [
                     { matcher: "Write|Edit|MultiEdit", hooks: [{ type: "command", command: cmd("post-edit"), timeout: 10 }] },
-                    { matcher: "Read|ExitPlanMode", hooks: [{ type: "command", command: cmd("post-tool-use"), timeout: 8 }] },
+                    { matcher: "Read|ExitPlanMode|Bash", hooks: [{ type: "command", command: cmd("post-tool-use"), timeout: 8 }] },
                 ],
             },
         },
@@ -526,10 +548,14 @@ export function buildPlexerClaudeSettingsJson(plexerHookClient) {
 }
 
 export function buildPlexerAgyHooksJson(plexerHookClient) {
-    const cmd = (ev) => `env PLEXER_ENABLE_BENCH_HOOKS=1 ${process.execPath} ${JSON.stringify(plexerHookClient)} ${ev}`;
+    const hookRunner = join(dirname(plexerHookClient), "plexer-hook-run.sh");
+    const cmd = (ev) => existsSync(hookRunner)
+        ? `env PLEXER_ENABLE_BENCH_HOOKS=1 sh ${JSON.stringify(hookRunner)} ${JSON.stringify(plexerHookClient)} ${ev}`
+        : `env PLEXER_ENABLE_BENCH_HOOKS=1 ${process.execPath} ${JSON.stringify(plexerHookClient)} ${ev}`;
     return JSON.stringify(
         {
             "plexer-hooks": {
+                SessionStart: [{ type: "command", command: cmd("agy-session-start"), timeout: 5 }],
                 PreInvocation: [{ type: "command", command: cmd("agy-pre-invocation"), timeout: 15 }],
                 PreToolUse: [
                     {
@@ -539,10 +565,11 @@ export function buildPlexerAgyHooksJson(plexerHookClient) {
                 ],
                 PostToolUse: [
                     {
-                        matcher: "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|read_file|view_file|exit_plan_mode|enter_plan_mode",
+                        matcher: "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|read_file|view_file|run_command|exit_plan_mode|enter_plan_mode",
                         hooks: [{ type: "command", command: cmd("agy-post-tool"), timeout: 10 }],
                     },
                 ],
+                PreCompress: [{ type: "command", command: cmd("agy-pre-compress"), timeout: 5 }],
                 Stop: [{ type: "command", command: cmd("agy-stop"), timeout: 10 }],
             },
         },

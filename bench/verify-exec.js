@@ -67,7 +67,7 @@ export function verifySweBenchDocker(task, agentPatch = "", opts = {}) {
             "cd /app 2>/dev/null || cd /testbed",
             `git reset --hard ${task.base_commit}`,
             "git clean -fd",
-            "git apply /tests/agent.patch",
+            "(git apply -p1 /tests/agent.patch || git apply -p0 /tests/agent.patch)",
             "bash /tests/test.sh",
         ].join(" && ");
 

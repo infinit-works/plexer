@@ -1,0 +1,21 @@
+{
+  "language": "proto",
+  "tier": "query",
+  "symbols": [
+    { "path": "api/common.proto", "name": "CommonId", "kind": "struct", "startLine": 4 },
+    { "path": "api/decoy.proto", "name": "DecoyMsg", "kind": "struct", "startLine": 4 },
+    { "path": "api/user.proto", "name": "UserRecord", "kind": "struct", "startLine": 7 },
+    { "path": "api/user.proto", "name": "UserService", "kind": "interface", "startLine": 11 },
+    { "path": "api/user.proto", "name": "GetUser", "kind": "method", "owner": "UserService", "startLine": 12 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "api/user.proto" }, "target": { "path": "api/common.proto" } },
+    { "relation": "references", "source": { "path": "api/user.proto", "name": "UserRecord" }, "target": { "path": "api/common.proto", "name": "CommonId" } },
+    { "relation": "references", "source": { "path": "api/user.proto", "name": "GetUser", "owner": "UserService" }, "target": { "path": "api/common.proto", "name": "CommonId" } },
+    { "relation": "references", "source": { "path": "api/user.proto", "name": "GetUser", "owner": "UserService" }, "target": { "path": "api/user.proto", "name": "UserRecord" } }
+  ],
+  "negativeTraps": [
+    { "relation": "references", "source": { "path": "api/user.proto", "anySymbol": true }, "target": { "path": "api/decoy.proto", "name": "DecoyMsg" }, "reason": "comment mention must not link to DecoyMsg" },
+    { "relation": "imports", "source": { "path": "api/user.proto" }, "target": { "path": "api/decoy.proto" }, "reason": "decoy proto must not be imported" }
+  ]
+}

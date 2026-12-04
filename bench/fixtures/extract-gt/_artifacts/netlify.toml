@@ -1,0 +1,6 @@
+[build]
+  publish = "./web"
+  environment = "web"
+
+[plugins]
+  cfg = { path = "config/settings.json" }

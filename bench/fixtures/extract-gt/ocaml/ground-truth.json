@@ -1,0 +1,21 @@
+{
+  "language": "ocaml",
+  "tier": "query",
+  "symbols": [
+    { "path": "lib/utils.mli", "name": "item", "kind": "type", "startLine": 1 },
+    { "path": "lib/utils.mli", "name": "format_item", "kind": "function", "startLine": 2 },
+    { "path": "lib/utils.ml", "name": "item", "kind": "type", "startLine": 1 },
+    { "path": "lib/utils.ml", "name": "format_item", "kind": "function", "startLine": 2 },
+    { "path": "lib/decoy.ml", "name": "decoy_format", "kind": "function", "startLine": 1 },
+    { "path": "lib/app.ml", "name": "run_app", "kind": "function", "startLine": 3 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "lib/app.ml" }, "target": { "path": "lib/utils.ml" } },
+    { "relation": "calls", "source": { "path": "lib/app.ml", "name": "run_app" }, "target": { "path": "lib/utils.ml", "name": "format_item" }, "callSiteLines": [5] },
+    { "relation": "references", "source": { "path": "lib/utils.mli", "name": "format_item" }, "target": { "path": "lib/utils.mli", "name": "item" } }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "lib/app.ml", "name": "run_app" }, "target": { "path": "lib/decoy.ml", "name": "decoy_format" }, "reason": "comment mention must not link to decoy_format" },
+    { "relation": "imports", "source": { "path": "lib/app.ml" }, "target": { "path": "lib/decoy.ml" }, "reason": "decoy module must not be opened" }
+  ]
+}

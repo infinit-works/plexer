@@ -1,0 +1,20 @@
+{
+  "language": "gleam",
+  "tier": "query",
+  "symbols": [
+    { "path": "src/app/user.gleam", "name": "UserId", "kind": "struct", "startLine": 1 },
+    { "path": "src/app/user.gleam", "name": "find_user", "kind": "function", "startLine": 5 },
+    { "path": "src/app/decoy.gleam", "name": "decoy_find", "kind": "function", "startLine": 1 },
+    { "path": "src/app/main.gleam", "name": "helper_id", "kind": "function", "startLine": 3 },
+    { "path": "src/app/main.gleam", "name": "run_main", "kind": "function", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/app/main.gleam" }, "target": { "path": "src/app/user.gleam" } },
+    { "relation": "calls", "source": { "path": "src/app/main.gleam", "name": "run_main" }, "target": { "path": "src/app/main.gleam", "name": "helper_id" }, "callSiteLines": [9] },
+    { "relation": "calls", "source": { "path": "src/app/main.gleam", "name": "run_main" }, "target": { "path": "src/app/user.gleam", "name": "find_user" }, "callSiteLines": [9] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/app/main.gleam", "name": "run_main" }, "target": { "path": "src/app/decoy.gleam", "name": "decoy_find" }, "reason": "comment mention must not link to decoy_find" },
+    { "relation": "imports", "source": { "path": "src/app/main.gleam" }, "target": { "path": "src/app/decoy.gleam" }, "reason": "decoy module must not be imported" }
+  ]
+}

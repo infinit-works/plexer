@@ -1,0 +1,25 @@
+{
+  "language": "dart",
+  "tier": "query",
+  "symbols": [
+    { "path": "lib/base.dart", "name": "BaseWidget", "kind": "class", "startLine": 1 },
+    { "path": "lib/base.dart", "name": "Clickable", "kind": "class", "startLine": 5 },
+    { "path": "lib/decoy.dart", "name": "DecoyWidget", "kind": "class", "startLine": 1 },
+    { "path": "lib/decoy.dart", "name": "render", "kind": "method", "owner": "DecoyWidget", "startLine": 2 },
+    { "path": "lib/btn.dart", "name": "ActionButton", "kind": "class", "startLine": 3 },
+    { "path": "lib/btn.dart", "name": "_internalPrep", "kind": "method", "owner": "ActionButton", "startLine": 4 },
+    { "path": "lib/btn.dart", "name": "render", "kind": "method", "owner": "ActionButton", "startLine": 6 },
+    { "path": "lib/btn.dart", "name": "onTap", "kind": "method", "owner": "ActionButton", "startLine": 11 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "lib/btn.dart" }, "target": { "path": "lib/base.dart" } },
+    { "relation": "extends", "source": { "path": "lib/btn.dart", "name": "ActionButton", "kind": "class" }, "target": { "path": "lib/base.dart", "name": "BaseWidget", "kind": "class" } },
+    { "relation": "implements", "source": { "path": "lib/btn.dart", "name": "ActionButton", "kind": "class" }, "target": { "path": "lib/base.dart", "name": "Clickable", "kind": "class" } },
+    { "relation": "calls", "source": { "path": "lib/btn.dart", "name": "render", "owner": "ActionButton" }, "target": { "path": "lib/btn.dart", "name": "_internalPrep", "owner": "ActionButton" }, "callSiteLines": [8] },
+    { "relation": "calls", "source": { "path": "lib/btn.dart", "name": "onTap", "owner": "ActionButton" }, "target": { "path": "lib/btn.dart", "name": "render", "owner": "ActionButton" }, "callSiteLines": [12] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "lib/btn.dart", "name": "render", "owner": "ActionButton" }, "target": { "path": "lib/decoy.dart", "name": "render", "owner": "DecoyWidget" }, "reason": "comment mention must not link to DecoyWidget.render" },
+    { "relation": "imports", "source": { "path": "lib/btn.dart" }, "target": { "path": "lib/decoy.dart" }, "reason": "decoy file must not be imported" }
+  ]
+}

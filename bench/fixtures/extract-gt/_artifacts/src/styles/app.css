@@ -1,0 +1,5 @@
+@import "./tokens.css";
+
+.hero {
+  background-image: url("../../assets/logo.svg");
+}

@@ -20,71 +20,84 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-export const PRICING_TABLE_VERSION = "2026-11";
+export const PRICING_TABLE_VERSION = "2026-12";
+export const CARBON_STANDARD_START_MS = Date.parse("2026-12-01T00:00:00Z");
 
-/** Published per-1M-token USD pricing rates (`$/1M` tokens). */
+/**
+ * Published per-1M-token USD pricing rates (`$/1M` tokens, Nov/Dec 2026 list rates).
+ * Mirrors `token-telemetry`:
+ *  - Gemini 4 Neon:     $3.00 in / $0.15 cache read (95% off) / $15.00 out+thinking
+ *  - Gemini 4 Hydrogen: $1.50 in / $0.075 cache read (95% off) / $7.50 out+thinking
+ *  - Gemini 4 Carbon:   $2.00/$0.10/$10.00 through Nov 30, 2026; $4.00/$0.20/$20.00 Dec 1, 2026+
+ *  - Claude 5.5:        1.25x 5m write, 2.0x 1h write, 0.05x cache read
+ */
 export const MODEL_PRICING_USD_PER_M = {
-    "claude-opus-5-5": { uncachedInput: 15.0, cacheWrite: 18.75, cacheRead: 1.5, output: 75.0 },
-    "claude-sonnet-5-5": { uncachedInput: 3.0, cacheWrite: 3.75, cacheRead: 0.3, output: 15.0 },
-    "gemini-4-neon": { uncachedInput: 2.5, cacheWrite: 2.5, cacheRead: 0.25, output: 15.0 },
-    "gemini-4-carbon": { uncachedInput: 2.0, cacheWrite: 2.0, cacheRead: 0.2, output: 12.0 },
-    "gemini-4-hydrogen": { uncachedInput: 0.5, cacheWrite: 0.5, cacheRead: 0.05, output: 3.0 },
+    "claude-opus-5-5": { uncachedInput: 4.0, cacheWrite: 5.0, cacheWrite1h: 8.0, cacheRead: 0.2, output: 20.0 },
+    "claude-sonnet-5-5": { uncachedInput: 2.0, cacheWrite: 2.5, cacheWrite1h: 4.0, cacheRead: 0.1, output: 10.0 },
+    "gemini-4-neon": { uncachedInput: 3.0, cacheWrite: 3.0, cacheRead: 0.15, output: 15.0 },
+    "gemini-4-carbon": {
+        uncachedInput: 4.0, cacheWrite: 4.0, cacheRead: 0.2, output: 20.0,
+        introBeforeDec1: { uncachedInput: 2.0, cacheWrite: 2.0, cacheRead: 0.1, output: 10.0 },
+    },
+    "gemini-4-hydrogen": { uncachedInput: 1.5, cacheWrite: 1.5, cacheRead: 0.075, output: 7.5 },
 };
 
 const roundUsd = (x) => Number((Number.isFinite(x) ? x : 0).toFixed(6));
 
 /**
- * Resolve pricing entry for a model name or benchmark alias.
+ * Resolve pricing entry for a model name or benchmark alias (date-aware for Carbon).
  */
-export function resolveModelPricing(modelName = "claude-sonnet-5-5") {
+export function resolveModelPricing(modelName = "claude-sonnet-5-5", timestampMs = Date.now()) {
     const raw = String(modelName || "").trim().toLowerCase();
-    if (!raw) {
-        return { modelKey: "claude-sonnet-5-5", ...MODEL_PRICING_USD_PER_M["claude-sonnet-5-5"], unknownModel: true };
-    }
-    if (MODEL_PRICING_USD_PER_M[raw]) {
-        return { modelKey: raw, ...MODEL_PRICING_USD_PER_M[raw], unknownModel: false };
-    }
-    if (raw.includes("opus")) {
-        return { modelKey: "claude-opus-5-5", ...MODEL_PRICING_USD_PER_M["claude-opus-5-5"], unknownModel: false };
-    }
-    if (raw.includes("sonnet")) {
-        return { modelKey: "claude-sonnet-5-5", ...MODEL_PRICING_USD_PER_M["claude-sonnet-5-5"], unknownModel: false };
-    }
-    if (raw.includes("neon")) {
-        return { modelKey: "gemini-4-neon", ...MODEL_PRICING_USD_PER_M["gemini-4-neon"], unknownModel: false };
-    }
-    if (raw.includes("carbon")) {
-        return { modelKey: "gemini-4-carbon", ...MODEL_PRICING_USD_PER_M["gemini-4-carbon"], unknownModel: false };
-    }
-    if (raw.includes("hydrogen") || raw.includes("h2")) {
-        return { modelKey: "gemini-4-hydrogen", ...MODEL_PRICING_USD_PER_M["gemini-4-hydrogen"], unknownModel: false };
-    }
-    return { modelKey: "claude-sonnet-5-5", ...MODEL_PRICING_USD_PER_M["claude-sonnet-5-5"], unknownModel: true };
+    const pick = (key, unknownModel = false) => {
+        const base = MODEL_PRICING_USD_PER_M[key];
+        if (base?.introBeforeDec1 && Number.isFinite(timestampMs) && timestampMs < CARBON_STANDARD_START_MS) {
+            return { modelKey: key, ...base.introBeforeDec1, unknownModel };
+        }
+        return { modelKey: key, ...base, unknownModel };
+    };
+    if (!raw) return pick("claude-sonnet-5-5", true);
+    if (MODEL_PRICING_USD_PER_M[raw]) return pick(raw, false);
+    if (raw.includes("opus")) return pick("claude-opus-5-5", false);
+    if (raw.includes("sonnet")) return pick("claude-sonnet-5-5", false);
+    if (raw.includes("neon")) return pick("gemini-4-neon", false);
+    if (raw.includes("carbon")) return pick("gemini-4-carbon", false);
+    if (raw.includes("hydrogen") || raw.includes("h2")) return pick("gemini-4-hydrogen", false);
+    return pick("claude-sonnet-5-5", true);
 }
 
-function priceSliceUsd(metrics, modelName) {
-    const pricing = resolveModelPricing(modelName);
+function priceSliceUsd(metrics, modelName, timestampMs = Date.now()) {
+    const pricing = resolveModelPricing(modelName, timestampMs);
     const hasExplicitSplit =
         typeof metrics?.cacheWriteTokens === "number" &&
         typeof metrics?.cacheReadTokens === "number";
     const legacyCacheSplit = !hasExplicitSplit;
     const uncached = Math.max(0, metrics?.uncachedInputTokens || 0);
+    const cacheWrite1h = Math.max(0, metrics?.cacheWrite1hTokens || 0);
     const cacheWrite = hasExplicitSplit ? Math.max(0, metrics.cacheWriteTokens) : 0;
     const cacheRead = hasExplicitSplit
         ? Math.max(0, metrics.cacheReadTokens)
         : Math.max(0, metrics?.cachedInputTokens || 0);
     const output = Math.max(0, metrics?.totalModelOutputTokens || 0);
+    const thinking = Math.min(output, Math.max(0, metrics?.thinkingTokens || 0));
+    const visibleOut = Math.max(0, output - thinking);
 
     const inputUsd = (uncached * pricing.uncachedInput) / 1e6;
-    const cacheWriteUsd = (cacheWrite * pricing.cacheWrite) / 1e6;
+    const cacheWriteUsd =
+        (cacheWrite * pricing.cacheWrite) / 1e6 +
+        (cacheWrite1h * (pricing.cacheWrite1h ?? pricing.cacheWrite)) / 1e6;
     const cacheReadUsd = (cacheRead * pricing.cacheRead) / 1e6;
     const outputUsd = (output * pricing.output) / 1e6;
+    const thinkingUsd = (thinking * pricing.output) / 1e6;
+    const visibleOutputUsd = (visibleOut * pricing.output) / 1e6;
     return {
         modelKey: pricing.modelKey,
         inputUsd: roundUsd(inputUsd),
         cacheWriteUsd: roundUsd(cacheWriteUsd),
         cacheReadUsd: roundUsd(cacheReadUsd),
         outputUsd: roundUsd(outputUsd),
+        thinkingUsd: roundUsd(thinkingUsd),
+        visibleOutputUsd: roundUsd(visibleOutputUsd),
         totalUsd: roundUsd(inputUsd + cacheWriteUsd + cacheReadUsd + outputUsd),
         legacyCacheSplit,
     };
@@ -94,7 +107,8 @@ function priceSliceUsd(metrics, modelName) {
  * Compute real cache-aware API cost (`$`) for an arm metrics object.
  * Uses `armMetrics.modelBreakdown` when multi-model (Orchestrator) breakdown is present.
  */
-export function computeApiCostUsd(armMetrics, modelName = "claude-sonnet-5-5") {
+export function computeApiCostUsd(armMetrics, modelName = "claude-sonnet-5-5", opts = {}) {
+    const timestampMs = typeof opts?.timestampMs === "number" ? opts.timestampMs : Date.now();
     if (!armMetrics) {
         return {
             totalUsd: 0,
@@ -102,6 +116,8 @@ export function computeApiCostUsd(armMetrics, modelName = "claude-sonnet-5-5") {
             cacheWriteUsd: 0,
             cacheReadUsd: 0,
             outputUsd: 0,
+            thinkingUsd: 0,
+            visibleOutputUsd: 0,
             pricingVersion: PRICING_TABLE_VERSION,
             legacyCacheSplit: true,
             byModel: {},
@@ -114,14 +130,18 @@ export function computeApiCostUsd(armMetrics, modelName = "claude-sonnet-5-5") {
         let cacheWriteUsd = 0;
         let cacheReadUsd = 0;
         let outputUsd = 0;
+        let thinkingUsd = 0;
+        let visibleOutputUsd = 0;
         let legacyCacheSplit = false;
         const byModel = {};
         for (const [subModel, subMetrics] of Object.entries(mb)) {
-            const part = priceSliceUsd(subMetrics, subModel);
+            const part = priceSliceUsd(subMetrics, subModel, timestampMs);
             inputUsd += part.inputUsd;
             cacheWriteUsd += part.cacheWriteUsd;
             cacheReadUsd += part.cacheReadUsd;
             outputUsd += part.outputUsd;
+            thinkingUsd += part.thinkingUsd;
+            visibleOutputUsd += part.visibleOutputUsd;
             if (part.legacyCacheSplit) legacyCacheSplit = true;
             byModel[subModel] = part;
         }
@@ -131,19 +151,23 @@ export function computeApiCostUsd(armMetrics, modelName = "claude-sonnet-5-5") {
             cacheWriteUsd: roundUsd(cacheWriteUsd),
             cacheReadUsd: roundUsd(cacheReadUsd),
             outputUsd: roundUsd(outputUsd),
+            thinkingUsd: roundUsd(thinkingUsd),
+            visibleOutputUsd: roundUsd(visibleOutputUsd),
             pricingVersion: PRICING_TABLE_VERSION,
             legacyCacheSplit,
             byModel,
         };
     }
 
-    const single = priceSliceUsd(armMetrics, modelName);
+    const single = priceSliceUsd(armMetrics, modelName, timestampMs);
     return {
         totalUsd: single.totalUsd,
         inputUsd: single.inputUsd,
         cacheWriteUsd: single.cacheWriteUsd,
         cacheReadUsd: single.cacheReadUsd,
         outputUsd: single.outputUsd,
+        thinkingUsd: single.thinkingUsd,
+        visibleOutputUsd: single.visibleOutputUsd,
         pricingVersion: PRICING_TABLE_VERSION,
         legacyCacheSplit: single.legacyCacheSplit,
         byModel: { [single.modelKey]: single },
@@ -196,6 +220,13 @@ export const OPTIONAL_RESULT_FILES = {
         "results-swebench-orch-neon-xhigh-hydrogen-xhigh.json",
         "results-large-orch-neon-xhigh-hydrogen-xhigh.json",
     ],
+};
+
+export const V3_RESULT_FILES = {
+    "orch-neon-high-hydrogen-high": ["v3/results-v3-orch-neon-high-hydrogen-high.json"],
+    "neon-high": ["v3/results-v3-neon-high.json"],
+    "hydrogen-high": ["v3/results-v3-hydrogen-high.json"],
+    "neon-xhigh": ["v3/results-v3-neon-xhigh.json"],
 };
 
 export const V2_RESULT_FILES = {
@@ -331,7 +362,9 @@ export function loadRows(benchDir = import.meta.dirname, options = {}) {
         const warmPrefix = WARM_PREFIX_TOKENS[family] ?? 6600;
         const isClaudeDefault = CLAUDE_DEFAULT_FAMILIES.has(family);
         for (const f of files) {
-            const p = resolve(benchDir, f);
+            const directPath = resolve(benchDir, f);
+            const archivePath = resolve(benchDir, "archive", f);
+            const p = existsSync(directPath) ? directPath : archivePath;
             if (!existsSync(p)) continue;
             const r = JSON.parse(readFileSync(p, "utf8"));
             for (const t of r.tasks ?? []) {

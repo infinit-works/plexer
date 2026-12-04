@@ -1,0 +1,18 @@
+{
+  "language": "zig",
+  "tier": "query",
+  "symbols": [
+    { "path": "src/util.zig", "name": "compute_sum", "kind": "function", "startLine": 1 },
+    { "path": "src/decoy.zig", "name": "decoy_sum", "kind": "function", "startLine": 1 },
+    { "path": "src/main.zig", "name": "Box", "kind": "class", "startLine": 3 },
+    { "path": "src/main.zig", "name": "run", "kind": "method", "owner": "Box", "startLine": 4 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/main.zig" }, "target": { "path": "src/util.zig" } },
+    { "relation": "calls", "source": { "path": "src/main.zig", "name": "run", "owner": "Box" }, "target": { "path": "src/util.zig", "name": "compute_sum" }, "callSiteLines": [6] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/main.zig", "name": "run", "owner": "Box" }, "target": { "path": "src/decoy.zig", "name": "decoy_sum" }, "reason": "comment mention must not link to decoy_sum" },
+    { "relation": "imports", "source": { "path": "src/main.zig" }, "target": { "path": "src/decoy.zig" }, "reason": "decoy file must not be imported" }
+  ]
+}

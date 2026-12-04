@@ -1,0 +1,5 @@
+repos:
+  - repo: local
+    hooks:
+      - id: check
+        entry: bash scripts/check.sh

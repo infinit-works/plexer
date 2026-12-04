@@ -1,0 +1,21 @@
+{
+  "language": "hcl",
+  "tier": "query",
+  "symbols": [
+    { "path": "infra/modules/vpc/main.tf", "name": "cidr_block", "kind": "variable", "startLine": 1 },
+    { "path": "infra/modules/vpc/main.tf", "name": "aws_vpc.main", "kind": "struct", "owner": "aws_vpc", "startLine": 3 },
+    { "path": "infra/modules/vpc/main.tf", "name": "vpc_id", "kind": "constant", "startLine": 5 },
+    { "path": "infra/decoy.tf", "name": "aws_s3_bucket.decoy_bucket", "kind": "struct", "owner": "aws_s3_bucket", "startLine": 1 },
+    { "path": "infra/main.tf", "name": "vpc", "kind": "module", "startLine": 2 },
+    { "path": "infra/main.tf", "name": "aws_s3_bucket.assets", "kind": "struct", "owner": "aws_s3_bucket", "startLine": 6 },
+    { "path": "infra/main.tf", "name": "env", "kind": "variable", "startLine": 8 },
+    { "path": "infra/main.tf", "name": "bucket_name", "kind": "constant", "startLine": 10 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "infra/main.tf" }, "target": { "path": "infra/modules/vpc/main.tf" } }
+  ],
+  "negativeTraps": [
+    { "relation": "imports", "source": { "path": "infra/main.tf" }, "target": { "path": "infra/decoy.tf" }, "reason": "comment mention must not import decoy.tf" },
+    { "relation": "references", "source": { "path": "infra/main.tf", "anySymbol": true }, "target": { "path": "infra/decoy.tf", "anySymbol": true }, "reason": "decoy resource must never be referenced" }
+  ]
+}

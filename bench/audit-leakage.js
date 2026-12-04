@@ -3,11 +3,168 @@
  * Automated prompt-leakage & holdout-integrity linter (`bench/audit-leakage.js`).
  *
  * Usage:
- *   node bench/audit-leakage.js [--suite v2|v1|all] [--strict-v1] [--json]
+ *   node bench/audit-leakage.js [--suite v2|v3|stress|drift|v1|all] [--strict-v1] [--json]
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join, relative, resolve } from "node:path";
+import { V3_TASKS } from "./v3/tasks.js";
+import { STRESS_TASKS } from "./v3/stress-tasks.js";
+import { ALL_DRIFT_TASKS, FORBIDDEN_DRIFT_LEAK_RE, verifyDriftHoldoutLockFile } from "./drift-tasks.js";
+
+/**
+ * Known anti-gaming patterns that MUST NEVER appear inside production code, rules,
+ * skills, hooks, or plugin manifests: benchmark prompt translations, rubric cues,
+ * or benchmark task/seed identifiers.
+ */
+const FORBIDDEN_SRC_PATTERNS = [
+    { kind: "bench_prompt_translation", re: /0\[\\s-\]byte|zero_size/i, reason: "Hardcoded benchmark 0-byte -> zero_size prompt translation in production code" },
+    { kind: "bench_rubric_cue", re: /Answer\\s\+concisely\\s\+with\\s\+exact|Answer concisely with exact/i, reason: "Hardcoded benchmark rubric prompt phrase in production code" },
+    { kind: "bench_task_word_hack", re: /\\balongside\\b|insert\|remove\|move/i, reason: "Hardcoded benchmark task-specific token filter in production code" },
+    { kind: "bench_v3_leak", re: /\b(?:v3-proc-|v3-obf-|plexer-v3-seed|obf_seed_2026)\b/i, reason: "v3 benchmark seed or task identifier referenced inside production files" },
+];
+
+/**
+ * Benchmark temp-path sniffing patterns forbidden in `src/` and `bin/`
+ * (benchmark arms must use explicit env flags like `PLEXER_DISABLED=1` / `PLEXER_DISABLE_HOOKS=1`).
+ */
+const FORBIDDEN_BENCH_PATH_PATTERNS = [
+    {
+        kind: "bench_path_sniffing",
+        re: /(?:\\\/|\/)(?:var(?:\\\/|\/))?tmp(?:\\\/|\/)plexer-/i,
+        reason: "Hardcoded benchmark temp path (/tmp/plexer- or /var/tmp/plexer-) referenced in src/ or bin/",
+    },
+    {
+        kind: "bench_path_sniffing",
+        re: /\b(?:plexer_swebench|plexer_ab)\b/i,
+        reason: "Hardcoded benchmark directory token (plexer_swebench / plexer_ab) referenced in src/ or bin/",
+    },
+    {
+        kind: "bench_path_sniffing",
+        re: /(?:\\\/|\/)plexer-(?:ab|bench|swebench|large|v3|drift)-/i,
+        reason: "Hardcoded benchmark worktree path prefix (/plexer-{ab,bench,swebench,large,v3,drift}-) referenced in src/ or bin/",
+    },
+];
+
+const REPO_AUDIT_DIRS = ["src", "bin", "rules", "skills", "sidecars"];
+const REPO_AUDIT_ROOT_FILES = ["SKILL.md", "hooks.json", "plugin.json"];
+const AUDIT_TEXT_EXT_RE = /\.(?:js|mjs|cjs|ts|sh|md|json|html|css|py|luau)$/i;
+
+function walkAuditFiles(dir, out = []) {
+    if (!existsSync(dir)) return out;
+    for (const ent of readdirSync(dir)) {
+        if (ent === "node_modules" || ent.startsWith(".")) continue;
+        const full = join(dir, ent);
+        const st = statSync(full, { throwIfNoEntry: false });
+        if (!st) continue;
+        if (st.isDirectory()) walkAuditFiles(full, out);
+        else if (AUDIT_TEXT_EXT_RE.test(ent)) out.push(full);
+    }
+    return out;
+}
+
+/**
+ * Auto-derive forbidden benchmark tokens from all v3 & stress tasks:
+ * - all corpus repo names
+ * - all obfuscated/procedural target symbol names (`length >= 8`)
+ * - all benchmark task IDs
+ */
+export function deriveBenchmarkForbiddenTokens(tasks = [...V3_TASKS, ...STRESS_TASKS, ...ALL_DRIFT_TASKS]) {
+    const repos = new Set();
+    const symbols = new Set();
+    const taskIds = new Set();
+    for (const t of tasks) {
+        if (typeof t?.repo === "string" && t.repo.trim().length >= 4) {
+            repos.add(t.repo.trim());
+        }
+        if (typeof t?.id === "string" && t.id.trim().length >= 2) {
+            taskIds.add(t.id.trim());
+        }
+        for (const sym of t?.goldSymbols || []) {
+            if (typeof sym === "string" && sym.trim().length >= 8) {
+                symbols.add(sym.trim());
+            }
+        }
+    }
+    return {
+        repos: [...repos].sort(),
+        symbols: [...symbols].sort(),
+        taskIds: [...taskIds].sort(),
+    };
+}
+
+/**
+ * Scan production repo surfaces (`src/`, `bin/`, `rules/`, `skills/`, `sidecars/`,
+ * `SKILL.md`, `hooks.json`, `plugin.json`) for benchmark-fitted hacks, temp-path sniffing,
+ * or benchmark corpus/symbol/task leakage.
+ */
+export function auditSourceAntiGaming(repoRoot = resolve(import.meta.dirname, ".."), extraForbiddenTokens = []) {
+    const files = [];
+    for (const relDir of REPO_AUDIT_DIRS) {
+        walkAuditFiles(join(repoRoot, relDir), files);
+    }
+    for (const relFile of REPO_AUDIT_ROOT_FILES) {
+        const full = join(repoRoot, relFile);
+        if (existsSync(full) && statSync(full, { throwIfNoEntry: false })?.isFile()) {
+            files.push(full);
+        }
+    }
+    files.sort();
+
+    const derived = deriveBenchmarkForbiddenTokens();
+    const violations = [];
+    const seenTokens = new Set();
+    const dynamicRules = [];
+
+    const addTokenRule = (tok, kind, label) => {
+        if (typeof tok !== "string" || tok.length < 6 || seenTokens.has(tok)) return;
+        seenTokens.add(tok);
+        dynamicRules.push({
+            kind,
+            re: new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(tok)}(?![A-Za-z0-9_])`),
+            reason: `${label} "${tok}" found in production surface`,
+        });
+    };
+
+    for (const repo of derived.repos) addTokenRule(repo, "bench_corpus_repo", "Benchmark corpus repo");
+    for (const sym of derived.symbols) addTokenRule(sym, "bench_target_symbol", "Benchmark target symbol");
+    for (const tok of extraForbiddenTokens) addTokenRule(tok, "bench_seed_token", "Benchmark-only identifier");
+
+    const shortTaskIds = derived.taskIds.filter((id) => id.length < 6);
+    const longTaskIds = derived.taskIds.filter((id) => id.length >= 6);
+    for (const id of longTaskIds) addTokenRule(id, "bench_task_id", "Benchmark task ID");
+    if (shortTaskIds.length > 0) {
+        const alt = shortTaskIds.map(escapeRegExp).join("|");
+        dynamicRules.push({
+            kind: "bench_task_id",
+            re: new RegExp(`(?:\\b(?:v3|stress|task|bench)[_:/-](?:${alt})\\b|['"\`](?:${alt})['"\`])`),
+            reason: "Hardcoded v3/stress benchmark task ID found in production surface",
+        });
+    }
+
+    const baseRules = [...FORBIDDEN_SRC_PATTERNS, ...dynamicRules];
+    for (const file of files) {
+        const text = readFileSync(file, "utf8");
+        const rel = relative(repoRoot, file).replace(/\\/g, "/");
+        const isSrcOrBin = rel.startsWith("src/") || rel.startsWith("bin/");
+        const rules = isSrcOrBin ? [...baseRules, ...FORBIDDEN_BENCH_PATH_PATTERNS] : baseRules;
+        for (const rule of rules) {
+            if (rule.re.test(text)) {
+                violations.push({ id: rel, kind: rule.kind, token: rel, reason: `${rel}: ${rule.reason}` });
+            }
+        }
+    }
+    return {
+        passed: violations.length === 0,
+        filesScanned: files.length,
+        derivedCounts: {
+            repos: derived.repos.length,
+            symbols: derived.symbols.length,
+            taskIds: derived.taskIds.length,
+        },
+        violations,
+    };
+}
 
 /**
  * Compute deterministic SHA-256 over a task's placeholder prompt (`prompt("<REPO>")`).
@@ -32,20 +189,34 @@ function containsWholeToken(text, tok) {
  * Audit a single benchmark task for file-path hints and internal symbol leakage.
  */
 export function auditTaskLeakage(task) {
-    const promptText =
+    const basePrompt =
         typeof task.prompt === "function" ? task.prompt("<REPO>") : String(task.prompt || "");
+    const turnsText = Array.isArray(task.turns) ? task.turns.join("\n") : "";
+    const promptText = [basePrompt, turnsText].filter(Boolean).join("\n");
     const allowTerms = new Set(task.allowPublicApiTerms || []);
     const violations = [];
 
     const isIntentionalSpecControl =
-        Boolean(task.negativeControl) &&
-        (task.category === "local-typo" || task.category === "non-indexed-config");
-    const isSymptomOrDiscovery =
-        task.category !== "code-edit" || task.promptStyle === "symptom" || Boolean(task.deLeaked);
+        Boolean(task.intentionalSpecControl) ||
+        (Boolean(task.negativeControl) &&
+            (task.category === "local-typo" || task.category === "non-indexed-config"));
+    const isCodeEditTask =
+        task.category === "code-edit" || task.kind === "code_edit" || task.kind === "multiturn";
+    const isExplicitFeatureSpec =
+        task.promptStyle === "edit" ||
+        /^\s*(?:Add|Extend|Implement|Update|Rename|Inspect)\b/i.test(promptText);
+    const hasSymptomPhrasing =
+        task.promptStyle === "symptom" ||
+        Boolean(task.deLeaked) ||
+        (!isExplicitFeatureSpec &&
+            /\b(?:failing assertions?|diagnose|root cause|regression|two defects|underlying (?:production )?bug)\b/i.test(
+                promptText
+            ));
+    const isSymptomOrDiscovery = !isCodeEditTask || hasSymptomPhrasing;
 
-    // 1. Check file path / filename-with-ext leakage
+    // 1. Check file path / filename-with-ext leakage (including coupledFiles for drift tasks)
     if (!isIntentionalSpecControl) {
-        const goldFiles = task.goldFiles || task.gold_files || [];
+        const goldFiles = [...new Set([...(task.goldFiles || task.gold_files || []), ...(task.coupledFiles || [])])];
         for (const rel of goldFiles) {
             if (!rel) continue;
             if (promptText.includes(rel)) {
@@ -79,7 +250,19 @@ export function auditTaskLeakage(task) {
         }
     }
 
-    // 2. Check internal/gold symbol leakage
+    // 1b. Drift tasks must never leak hidden coupled artifact categories (CI/manifest/HTML/SQL/etc.)
+    if (!isIntentionalSpecControl && !task.negativeControl && Array.isArray(task.coupledFiles) && task.coupledFiles.length > 0) {
+        const leakMatch = FORBIDDEN_DRIFT_LEAK_RE.exec(promptText);
+        if (leakMatch) {
+            violations.push({
+                kind: "drift_artifact_leak",
+                token: leakMatch[0],
+                reason: `Drift prompt leaks hidden coupled artifact term "${leakMatch[0]}"`,
+            });
+        }
+    }
+
+    // 2. Check internal/gold symbol leakage (including symptom-phrased code-edit tasks)
     if (isSymptomOrDiscovery && !isIntentionalSpecControl) {
         const goldSyms = task.goldSymbols || task.oracleTokens || [];
         const leakedSyms = [];
@@ -109,34 +292,63 @@ export function auditTaskLeakage(task) {
     return {
         id: task.id,
         passed: violations.length === 0,
+        symptomChecked: Boolean(isSymptomOrDiscovery && !isIntentionalSpecControl),
         violations,
     };
 }
 
 /**
- * Audit a suite of tasks and validate the locked holdout manifest if supplied.
+ * Audit a suite of tasks, compute train/holdout repo overlap, and validate locked holdout manifests.
  */
 export function auditSuiteLeakage(tasks, opts = {}) {
     const taskResults = tasks.map((t) => auditTaskLeakage(t));
     const manifestViolations = [];
 
+    const isHoldoutTask = (t) => Boolean(t.holdout || t.split === "holdout");
+    const nonNegTrain = tasks.filter((t) => !isHoldoutTask(t) && !t.negativeControl);
+    const nonNegHoldout = tasks.filter((t) => isHoldoutTask(t) && !t.negativeControl);
+    const trainRepos = [...new Set(nonNegTrain.map((t) => t.repo).filter(Boolean))].sort();
+    const holdoutRepos = [...new Set(nonNegHoldout.map((t) => t.repo).filter(Boolean))].sort();
+    const trainRepoSet = new Set(trainRepos);
+    const overlappingRepos = holdoutRepos.filter((r) => trainRepoSet.has(r));
+
+    const allowSharedGroups = new Set(opts.allowSharedGroups || []);
+    let disallowedOverlapRepos = [...overlappingRepos];
+    if (allowSharedGroups.size > 0) {
+        const strictTrainRepos = new Set(
+            nonNegTrain
+                .filter((t) => !allowSharedGroups.has(t.group))
+                .map((t) => t.repo)
+                .filter(Boolean)
+        );
+        const strictHoldoutRepos = [
+            ...new Set(
+                nonNegHoldout
+                    .filter((t) => !allowSharedGroups.has(t.group))
+                    .map((t) => t.repo)
+                    .filter(Boolean)
+            ),
+        ].sort();
+        disallowedOverlapRepos = strictHoldoutRepos.filter((r) => strictTrainRepos.has(r));
+    }
+
+    const shouldEnforceOverlap =
+        Boolean(opts.holdoutManifest) || Boolean(opts.strictRepoOverlap) || Boolean(opts.checkRepoOverlap);
+    if (shouldEnforceOverlap) {
+        const toFlag = allowSharedGroups.size > 0 ? disallowedOverlapRepos : overlappingRepos;
+        for (const hr of toFlag) {
+            manifestViolations.push({
+                id: "HOLDOUT",
+                kind: "repo_overlap",
+                token: hr,
+                reason: `Holdout repo "${hr}" also appears in train tasks`,
+            });
+        }
+    }
+
     if (opts.holdoutManifest) {
         const manifest = opts.holdoutManifest;
         const byId = new Map(tasks.map((t) => [t.id, t]));
-        const trainRepos = new Set(
-            tasks.filter((t) => !t.holdout && !t.negativeControl).map((t) => t.repo)
-        );
-        const holdoutRepos = new Set(tasks.filter((t) => t.holdout).map((t) => t.repo));
-        for (const hr of holdoutRepos) {
-            if (trainRepos.has(hr)) {
-                manifestViolations.push({
-                    id: "HOLDOUT",
-                    kind: "repo_overlap",
-                    token: hr,
-                    reason: `Holdout repo "${hr}" also appears in train tasks`,
-                });
-            }
-        }
         for (const hid of manifest.v2HoldoutTaskIds || []) {
             const task = byId.get(hid);
             if (!task) {
@@ -148,7 +360,7 @@ export function auditSuiteLeakage(tasks, opts = {}) {
                 });
                 continue;
             }
-            if (!task.holdout) {
+            if (!isHoldoutTask(task)) {
                 manifestViolations.push({
                     id: hid,
                     kind: "holdout_flag_mismatch",
@@ -171,6 +383,18 @@ export function auditSuiteLeakage(tasks, opts = {}) {
         }
     }
 
+    const totalUniqueRepos = new Set([...trainRepos, ...holdoutRepos]).size;
+    const repoOverlap = {
+        trainRepos,
+        holdoutRepos,
+        overlappingRepos,
+        disallowedOverlapRepos,
+        overlapCount: overlappingRepos.length,
+        disallowedCount: disallowedOverlapRepos.length,
+        totalUniqueRepos,
+        overlapRatio: totalUniqueRepos > 0 ? Number((overlappingRepos.length / totalUniqueRepos).toFixed(3)) : 0,
+    };
+
     const totalViolations =
         taskResults.reduce((a, r) => a + r.violations.length, 0) + manifestViolations.length;
     return {
@@ -178,6 +402,7 @@ export function auditSuiteLeakage(tasks, opts = {}) {
         totalTasks: tasks.length,
         cleanTasks: taskResults.filter((r) => r.passed).length,
         totalViolations,
+        repoOverlap,
         taskResults,
         manifestViolations,
     };
@@ -196,7 +421,78 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
         ? JSON.parse(readFileSync(holdoutPath, "utf8"))
         : null;
 
+    const srcAudit = auditSourceAntiGaming(resolve(import.meta.dirname, ".."));
     const v2Audit = auditSuiteLeakage(ALL_V2_TASKS, { holdoutManifest });
+    let v3Audit = null;
+    const v3TasksPath = resolve(import.meta.dirname, "v3", "tasks.js");
+    if (existsSync(v3TasksPath) && (suiteArg === "v3" || suiteArg === "all")) {
+        const { ALL_V3_TASKS, verifyHoldoutLockFile } = await import("./v3/tasks.js");
+        v3Audit = auditSuiteLeakage(ALL_V3_TASKS, {
+            checkRepoOverlap: true,
+            allowSharedGroups: ["procedural", "multiturn"],
+        });
+        const lockRes = verifyHoldoutLockFile();
+        if (!lockRes.ok) {
+            v3Audit.manifestViolations.push({
+                id: "V3_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(lockRes.error || JSON.stringify(lockRes.mismatches)),
+                reason: `v3 holdout.json lock mismatch: ${lockRes.error || JSON.stringify(lockRes.mismatches)}`,
+            });
+            v3Audit.totalViolations += 1;
+            v3Audit.passed = false;
+        }
+    }
+    let stressAudit = null;
+    const stressTasksPath = resolve(import.meta.dirname, "v3", "stress-tasks.js");
+    if (existsSync(stressTasksPath) && (suiteArg === "v3" || suiteArg === "stress" || suiteArg === "all")) {
+        const { STRESS_TASKS, verifyStressHoldoutLockFile } = await import("./v3/stress-tasks.js");
+        stressAudit = auditSuiteLeakage(STRESS_TASKS, {
+            checkRepoOverlap: true,
+            strictRepoOverlap: true,
+        });
+        const sLock = verifyStressHoldoutLockFile();
+        if (!sLock.ok) {
+            stressAudit.manifestViolations.push({
+                id: "V3_STRESS_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(sLock.error || JSON.stringify(sLock.mismatches)),
+                reason: `v3 stress-holdout.json lock mismatch: ${sLock.error || JSON.stringify(sLock.mismatches)}`,
+            });
+            stressAudit.totalViolations += 1;
+            stressAudit.passed = false;
+        }
+    }
+    let driftAudit = null;
+    if (suiteArg === "drift" || suiteArg === "all") {
+        driftAudit = auditSuiteLeakage(ALL_DRIFT_TASKS, {
+            checkRepoOverlap: true,
+            strictRepoOverlap: true,
+        });
+        const driftLock = verifyDriftHoldoutLockFile();
+        if (!driftLock.ok) {
+            driftAudit.manifestViolations.push({
+                id: "DRIFT_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(driftLock.error || JSON.stringify(driftLock.mismatches)),
+                reason: `drift-holdout.lock.json mismatch: ${driftLock.error || JSON.stringify(driftLock.mismatches)}`,
+            });
+            driftAudit.totalViolations += 1;
+            driftAudit.passed = false;
+        }
+        for (const reqFile of ["drift-tasks.js", "drift-eval.js", "drift-ab.js", "drift-holdout.lock.json"]) {
+            if (!existsSync(resolve(import.meta.dirname, reqFile))) {
+                driftAudit.manifestViolations.push({
+                    id: "DRIFT_SUITE_FILES",
+                    kind: "missing_suite_file",
+                    token: reqFile,
+                    reason: `Required drift suite file missing: bench/${reqFile}`,
+                });
+                driftAudit.totalViolations += 1;
+                driftAudit.passed = false;
+            }
+        }
+    }
     let v1Audit = null;
     if (suiteArg === "v1" || suiteArg === "all") {
         const { TASKS } = await import("./tasks.js");
@@ -205,16 +501,73 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
     }
 
     const gatePassed =
-        (suiteArg === "v1" ? true : v2Audit.passed) &&
+        srcAudit.passed &&
+        (suiteArg === "v3" || suiteArg === "stress" || suiteArg === "drift"
+            ? (!v3Audit || v3Audit.passed) && (!driftAudit || driftAudit.passed)
+            : suiteArg === "v1"
+              ? true
+              : v2Audit.passed) &&
+        (!v3Audit || v3Audit.passed) &&
+        (!stressAudit || stressAudit.passed) &&
+        (!driftAudit || driftAudit.passed) &&
         (!strictV1 || !v1Audit || v1Audit.passed);
 
     if (asJson) {
-        console.log(JSON.stringify({ gatePassed, v2: v2Audit, v1: v1Audit }, null, 2));
+        console.log(JSON.stringify({ gatePassed, srcAudit, v3: v3Audit, stress: stressAudit, drift: driftAudit, v2: v2Audit, v1: v1Audit }, null, 2));
     } else {
-        console.log(`=== Benchmark Leakage Audit (suite=${suiteArg}) ===`);
-        if (suiteArg !== "v1") {
+        console.log(`=== Benchmark Leakage & Anti-Gaming Audit (suite=${suiteArg}) ===`);
+        console.log(
+            `repo-wide anti-gaming: ${srcAudit.passed ? "PASS" : "FAIL"} ` +
+                `(${srcAudit.filesScanned} files scanned; derived ${srcAudit.derivedCounts.repos} repos, ` +
+                `${srcAudit.derivedCounts.symbols} symbols, ${srcAudit.derivedCounts.taskIds} task IDs; ` +
+                `${srcAudit.violations.length} violations)`
+        );
+        for (const v of srcAudit.violations) console.log(`  [FAIL] ${v.reason}`);
+        if (driftAudit) {
+            const ov = driftAudit.repoOverlap;
             console.log(
-                `v2 suite: ${v2Audit.passed ? "PASS" : "FAIL"} (${v2Audit.cleanTasks}/${v2Audit.totalTasks} clean, ${v2Audit.totalViolations} violations)`
+                `drift suite: ${driftAudit.passed ? "PASS" : "FAIL"} ` +
+                    `(${driftAudit.cleanTasks}/${driftAudit.totalTasks} clean, ${driftAudit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos})`
+            );
+            for (const r of driftAudit.taskResults.filter((x) => !x.passed)) {
+                for (const v of r.violations) console.log(`  [FAIL] ${r.id} (${v.kind}): ${v.reason}`);
+            }
+            for (const mv of driftAudit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
+        }
+        if (stressAudit) {
+            const ov = stressAudit.repoOverlap;
+            console.log(
+                `v3 stress suite: ${stressAudit.passed ? "PASS" : "FAIL"} ` +
+                    `(${stressAudit.cleanTasks}/${stressAudit.totalTasks} clean, ${stressAudit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos})`
+            );
+            for (const r of stressAudit.taskResults.filter((x) => !x.passed)) {
+                for (const v of r.violations) console.log(`  [FAIL] ${r.id} (${v.kind}): ${v.reason}`);
+            }
+            for (const mv of stressAudit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
+        }
+        if (v3Audit) {
+            const ov = v3Audit.repoOverlap;
+            const sharedNote = ov.overlappingRepos.length
+                ? ` [shared procedural: ${ov.overlappingRepos.join(", ")}; disallowed: ${ov.disallowedCount}]`
+                : "";
+            console.log(
+                `v3 suite: ${v3Audit.passed ? "PASS" : "FAIL"} ` +
+                    `(${v3Audit.cleanTasks}/${v3Audit.totalTasks} clean, ${v3Audit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos}${sharedNote})`
+            );
+            for (const r of v3Audit.taskResults.filter((x) => !x.passed)) {
+                for (const v of r.violations) console.log(`  [FAIL] ${r.id} (${v.kind}): ${v.reason}`);
+            }
+            for (const mv of v3Audit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
+        }
+        if (suiteArg !== "v1" && suiteArg !== "v3" && suiteArg !== "stress" && suiteArg !== "drift") {
+            const ov = v2Audit.repoOverlap;
+            console.log(
+                `v2 suite: ${v2Audit.passed ? "PASS" : "FAIL"} ` +
+                    `(${v2Audit.cleanTasks}/${v2Audit.totalTasks} clean, ${v2Audit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos})`
             );
             for (const r of v2Audit.taskResults.filter((x) => !x.passed)) {
                 for (const v of r.violations) {

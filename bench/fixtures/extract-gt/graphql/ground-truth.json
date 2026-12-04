@@ -1,0 +1,19 @@
+{
+  "language": "graphql",
+  "tier": "query",
+  "symbols": [
+    { "path": "schema/node.graphql", "name": "Node", "kind": "interface", "startLine": 1 },
+    { "path": "schema/decoy.graphql", "name": "DecoyNode", "kind": "interface", "startLine": 1 },
+    { "path": "schema/user.graphql", "name": "User", "kind": "struct", "startLine": 4 },
+    { "path": "schema/user.graphql", "name": "UserFields", "kind": "function", "startLine": 9 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "schema/user.graphql" }, "target": { "path": "schema/node.graphql" } },
+    { "relation": "implements", "source": { "path": "schema/user.graphql", "name": "User", "kind": "struct" }, "target": { "path": "schema/node.graphql", "name": "Node", "kind": "interface" } },
+    { "relation": "references", "source": { "path": "schema/user.graphql", "name": "UserFields", "kind": "function" }, "target": { "path": "schema/user.graphql", "name": "User", "kind": "struct" } }
+  ],
+  "negativeTraps": [
+    { "relation": "implements", "source": { "path": "schema/user.graphql", "name": "User" }, "target": { "path": "schema/decoy.graphql", "name": "DecoyNode" }, "reason": "comment mention must not link to DecoyNode" },
+    { "relation": "imports", "source": { "path": "schema/user.graphql" }, "target": { "path": "schema/decoy.graphql" }, "reason": "decoy schema must not be imported" }
+  ]
+}

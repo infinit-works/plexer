@@ -1,0 +1,21 @@
+{
+  "language": "bash",
+  "tier": "query",
+  "symbols": [
+    { "path": "scripts/lib.sh", "name": "format_tag", "kind": "function", "startLine": 2 },
+    { "path": "scripts/helper.sh", "name": "run_helper", "kind": "function", "startLine": 2 },
+    { "path": "scripts/decoy.sh", "name": "decoy_step", "kind": "function", "startLine": 2 },
+    { "path": "scripts/deploy.sh", "name": "deploy_app", "kind": "function", "startLine": 4 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "scripts/deploy.sh" }, "target": { "path": "scripts/lib.sh" } },
+    { "relation": "imports", "source": { "path": "scripts/deploy.sh" }, "target": { "path": "scripts/helper.sh" } },
+    { "relation": "calls", "source": { "path": "scripts/deploy.sh", "name": "deploy_app" }, "target": { "path": "scripts/lib.sh", "name": "format_tag" }, "callSiteLines": [6] },
+    { "relation": "calls", "source": { "path": "scripts/deploy.sh" }, "target": { "path": "scripts/deploy.sh", "name": "deploy_app" }, "callSiteLines": [10] },
+    { "relation": "calls", "source": { "path": "scripts/helper.sh" }, "target": { "path": "scripts/helper.sh", "name": "run_helper" }, "callSiteLines": [5] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "scripts/deploy.sh", "name": "deploy_app" }, "target": { "path": "scripts/decoy.sh", "name": "decoy_step" }, "reason": "comment mention must not link to decoy_step" },
+    { "relation": "imports", "source": { "path": "scripts/deploy.sh" }, "target": { "path": "scripts/decoy.sh" }, "reason": "decoy script must not be imported" }
+  ]
+}

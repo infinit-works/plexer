@@ -1,0 +1,23 @@
+{
+  "language": "objc",
+  "tier": "query",
+  "symbols": [
+    { "path": "ios/BaseService.m", "name": "BaseService", "kind": "class", "startLine": 1 },
+    { "path": "ios/BaseService.m", "name": "boot", "kind": "method", "owner": "BaseService", "startLine": 2 },
+    { "path": "ios/DecoyService.m", "name": "DecoyService", "kind": "class", "startLine": 1 },
+    { "path": "ios/DecoyService.m", "name": "decoyRun", "kind": "method", "owner": "DecoyService", "startLine": 2 },
+    { "path": "ios/AppService.m", "name": "AppService", "kind": "class", "startLine": 3 },
+    { "path": "ios/AppService.m", "name": "start", "kind": "method", "owner": "AppService", "startLine": 4 },
+    { "path": "ios/AppService.m", "name": "AppService", "kind": "class", "startLine": 7 },
+    { "path": "ios/AppService.m", "name": "start", "kind": "method", "owner": "AppService", "startLine": 8 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "ios/AppService.m" }, "target": { "path": "ios/BaseService.m" } },
+    { "relation": "extends", "source": { "path": "ios/AppService.m", "name": "AppService", "kind": "class", "startLine": 3 }, "target": { "path": "ios/BaseService.m", "name": "BaseService", "kind": "class" } },
+    { "relation": "calls", "source": { "path": "ios/AppService.m", "name": "start", "owner": "AppService", "startLine": 8 }, "target": { "path": "ios/BaseService.m", "name": "boot", "owner": "BaseService" }, "callSiteLines": [10] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "ios/AppService.m", "name": "start", "owner": "AppService" }, "target": { "path": "ios/DecoyService.m", "name": "decoyRun", "owner": "DecoyService" }, "reason": "comment mention must not link to decoyRun" },
+    { "relation": "imports", "source": { "path": "ios/AppService.m" }, "target": { "path": "ios/DecoyService.m" }, "reason": "decoy file must not be imported" }
+  ]
+}

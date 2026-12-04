@@ -1,0 +1,28 @@
+{
+  "version": "drift-holdout-1",
+  "holdoutTaskIds": [
+    "D7",
+    "D8",
+    "D9",
+    "D10",
+    "D11",
+    "D12"
+  ],
+  "promptSha256": {
+    "D7": "2b50baab28978b62103221e9aff98f993f4170b8d196d3939c8f533a9e0cf16d",
+    "D8": "2cdfe04d7e14f568093227653745fd587dba5c0decf45b69b3835c7d3240081d",
+    "D9": "d70a89ef4a56b62653124f9c53a5ee0939348d3693584fc3144719f4fec5ca6c",
+    "D10": "339b65af9ac0f83e78d6240790f338d77ab12f3c2d2b705d1b911a66075db09d",
+    "D11": "6aa34661cfc98bb25b2bc1003f5eb4d9ccdda654566ff87241066f13e33370d5",
+    "D12": "710dd2e5ee80609c156b9b35bc06f6dc732ea4bbbfb7a65ed08fe0c26f52bb65"
+  },
+  "taskSha256": {
+    "D7": "7f63de7b54cc0fdc7c29b987cee7b2dfa6076ede14436bd36fa354dc9abe07e3",
+    "D8": "725a30509609bd4996fe48c653d7ee9c734d68be18903e01146107e85c7a121d",
+    "D9": "4f6247495d23a466735908f41982faee481a95e973a28a71afa86a86f15b632e",
+    "D10": "745e727d6125db082f98b4ed14b70efaf786c2ef7609a0b66e9a080e6f7bd460",
+    "D11": "95d4fad9bdeba84421f691631b83eb04a4bb997abf486e9f061b3749d34b25d0",
+    "D12": "18fa12afe0ddff318a9cf5e94c39d1fdd379c17e94b44f26bc42f9c6cefe1791"
+  },
+  "lockedAt": "2026-12-03T22:23:54.121Z"
+}

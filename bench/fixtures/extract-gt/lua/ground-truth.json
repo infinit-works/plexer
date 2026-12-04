@@ -1,0 +1,17 @@
+{
+  "language": "lua",
+  "tier": "query",
+  "symbols": [
+    { "path": "lib/util.lua", "name": "format_id", "kind": "function", "startLine": 3 },
+    { "path": "lib/decoy.lua", "name": "decoy_format", "kind": "function", "startLine": 3 },
+    { "path": "main.lua", "name": "boot_app", "kind": "function", "startLine": 3 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "main.lua" }, "target": { "path": "lib/util.lua" } },
+    { "relation": "calls", "source": { "path": "main.lua", "name": "boot_app" }, "target": { "path": "lib/util.lua", "name": "format_id" }, "callSiteLines": [5] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "main.lua", "name": "boot_app" }, "target": { "path": "lib/decoy.lua", "name": "decoy_format" }, "reason": "comment mention must not link to decoy_format" },
+    { "relation": "imports", "source": { "path": "main.lua" }, "target": { "path": "lib/decoy.lua" }, "reason": "decoy module must not be required" }
+  ]
+}

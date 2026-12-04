@@ -59,9 +59,18 @@
 		"bench": "node bench/run.js",
 		"bench:hard": "node bench/run.js --fixtures --hard --gate",
 		"bench:scale": "node bench/scale-stress.js --nodes 25000 --gate",
-		"bench:leakage": "node bench/audit-leakage.js",
+		"bench:leakage": "node bench/audit-leakage.js --suite all",
 		"bench:extract": "node bench/extract-ground-truth.js --gate",
-		"bench:viz": "node bench/viz-bench.js --gate"
+		"bench:middleware": "node bench/eval-middleware.js --gate",
+		"bench:drift": "node bench/drift-eval.js --gate",
+		"bench:drift:ab": "node bench/drift-ab.js",
+		"bench:viz": "node bench/viz-bench.js --gate",
+		"bench:v3:replay": "node bench/v3/replay-real.js --split all",
+		"bench:v3:replay:gate": "node bench/v3/replay-real.js --split all --gate",
+		"eval:zero": "npm test && npm run bench:leakage && npm run bench:extract && npm run bench:middleware && npm run bench:drift && npm run bench:v3:replay:gate && npm run bench:hard && npm run bench:viz",
+		"bench:v3:dry": "node bench/v3/run-ab.js --dry-run",
+		"bench:v3:stress:dry": "node bench/v3/run-ab.js --suite stress --dry-run",
+		"bench:chart": "node bench/chart.js"
 	},
 	"dependencies": {
 		"commander": "^15.0.0",

@@ -1,0 +1,12 @@
+#import "./node.graphql"
+# DecoyNode must never link
+
+type User implements Node {
+  id: ID!
+  name: String!
+}
+
+fragment UserFields on User {
+  id
+  name
+}

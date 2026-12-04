@@ -1,0 +1,9 @@
+name: CI
+on: [push]
+jobs:
+  verify:
+    steps:
+      - uses: actions/cache@v4
+        with:
+          key: k-${{ hashFiles('package.json') }}
+      - run: bash scripts/check.sh

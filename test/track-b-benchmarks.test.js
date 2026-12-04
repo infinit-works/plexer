@@ -155,7 +155,7 @@ describe("Track B: De-leaked v2 Benchmarks, Verifiers, Stats, and Scale Stress",
     });
 
     it("computes published cache-aware API USD costs across Claude, Gemini, and Orchestrator breakdowns", () => {
-        assert.equal(PRICING_TABLE_VERSION, "2026-11");
+        assert.equal(PRICING_TABLE_VERSION, "2026-12");
         assert.ok(MODEL_PRICING_USD_PER_M["claude-opus-5-5"].cacheWrite > MODEL_PRICING_USD_PER_M["claude-opus-5-5"].uncachedInput);
 
         const opusCost = computeApiCostUsd(
@@ -167,8 +167,8 @@ describe("Track B: De-leaked v2 Benchmarks, Verifiers, Stats, and Scale Stress",
             },
             "claude-opus-5-5"
         );
-        // 1.50 + 1.875 + 1.50 + 0.75 = 5.625
-        assert.equal(opusCost.totalUsd, 5.625);
+        // 0.40 + 0.50 + 0.20 + 0.20 = 1.30
+        assert.equal(opusCost.totalUsd, 1.3);
         assert.equal(opusCost.legacyCacheSplit, false);
 
         const orchCost = computeApiCostUsd(
@@ -180,8 +180,8 @@ describe("Track B: De-leaked v2 Benchmarks, Verifiers, Stats, and Scale Stress",
             },
             "orch-neon-high-hydrogen-high"
         );
-        // Neon: 0.50 + 0.10 + 0.30 = 0.90; Hydrogen: 0.05 + 0.01 + 0.03 = 0.09 -> 0.99
-        assert.equal(orchCost.totalUsd, 0.99);
+        // Neon: 0.60 + 0.06 + 0.30 = 0.96; Hydrogen: 0.15 + 0.015 + 0.075 = 0.24 -> 1.20
+        assert.equal(orchCost.totalUsd, 1.2);
         assert.equal(Object.keys(orchCost.byModel).length, 2);
     });
 

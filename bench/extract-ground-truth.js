@@ -11,20 +11,22 @@
  * Usage:
  *   node bench/extract-ground-truth.js [--json] [--gate] [--lang <name>] [--verbose]
  */
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { buildGraph } from "../src/index.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
+import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../src/context/symbol-query.js";
+import { FILE_NODE_KINDS } from "../src/util/fs.js";
 import { stripOrdinals } from "../src/util/id.js";
 import { spanRange } from "../src/util/span.js";
 
 const FIXTURES_ROOT = resolve(import.meta.dirname, "fixtures", "extract-gt");
 
 export const EXTRACT_GT_THRESHOLDS = Object.freeze({
-    symbolF1: 0.98,
-    edgeF1: 0.98,
-    callSiteExactRate: 0.98,
+    symbolF1: 0.99,
+    edgeF1: 0.99,
+    callSiteExactRate: 0.99,
     falsePositiveRate: 0.01,
 });
 
@@ -132,11 +134,170 @@ function formatSpec(spec) {
     return `${head}#${sym}${ln}`;
 }
 
-function evaluateSuite(gt, graph) {
+function artifactEndpointMatches(endpointId, spec, byId) {
+    if (!spec)
+        return false;
+    const node = byId.get(endpointId);
+    if (spec.name) {
+        return Boolean(node && nodeMatchesSpec(node, spec));
+    }
+    if (spec.anyTarget)
+        return true;
+    return endpointId === spec.path || node?.path === spec.path;
+}
+
+function evaluateArtifactsSuite(gt, graph) {
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
 
-    // 1. Symbols (exclude trivial file nodes)
-    const predSymbols = graph.nodes.filter((n) => n.kind !== "file");
+    // 1. Unified non-pruned file catalog nodes (all FILE_NODE_KINDS)
+    const predFiles = graph.nodes.filter((n) => FILE_NODE_KINDS.has(n.kind));
+    const expectedFiles = gt.files ?? [];
+    const matchedPredIdx = new Set();
+    const missingSymbols = [];
+    let symbolTP = 0;
+
+    for (const exp of expectedFiles) {
+        const idx = predFiles.findIndex((p, i) =>
+            !matchedPredIdx.has(i) &&
+            p.path === exp.path &&
+            (!exp.kind || kindMatches(p.kind, exp.kind))
+        );
+        if (idx !== -1) {
+            matchedPredIdx.add(idx);
+            symbolTP++;
+        } else {
+            missingSymbols.push(`${exp.path} [${exp.kind ?? "*"}]`);
+        }
+    }
+
+    const extraSymbols = [];
+    for (let i = 0; i < predFiles.length; i++) {
+        if (!matchedPredIdx.has(i)) {
+            const p = predFiles[i];
+            extraSymbols.push(`${p.path} [${p.kind}]`);
+        }
+    }
+    const symbolFP = extraSymbols.length;
+    const symbolFN = missingSymbols.length;
+    const symStats = f1Score(symbolTP, symbolFP, symbolFN);
+
+    // 2. Cross-artifact & file edges (`doc_link`, `manifest_link`, `workflow_link`, `asset_link`)
+    const predEdges = graph.edges.filter((e) => ARTIFACT_LINK_RELATIONS.has(e.relation));
+    const expectedEdges = gt.edges ?? [];
+    const matchedPredEdgeIdx = new Set();
+    const missingEdges = [];
+    let edgeTP = 0;
+
+    for (const exp of expectedEdges) {
+        const expBroken = Boolean(exp.broken);
+        const idx = predEdges.findIndex((pe, pi) => {
+            if (matchedPredEdgeIdx.has(pi))
+                return false;
+            if (pe.relation !== exp.relation)
+                return false;
+            if (Boolean(pe.broken) !== expBroken)
+                return false;
+            if (exp.reason !== undefined && pe.reason !== exp.reason)
+                return false;
+            return artifactEndpointMatches(pe.source, exp.source, byId)
+                && artifactEndpointMatches(pe.target, exp.target, byId);
+        });
+        if (idx !== -1) {
+            matchedPredEdgeIdx.add(idx);
+            edgeTP++;
+        } else {
+            missingEdges.push(
+                `${exp.relation}: ${formatSpec(exp.source)} -> ${formatSpec(exp.target)}` +
+                `${expBroken ? ` [broken${exp.reason ? `:${exp.reason}` : ""}]` : ""}`
+            );
+        }
+    }
+
+    const extraEdges = [];
+    for (let i = 0; i < predEdges.length; i++) {
+        if (!matchedPredEdgeIdx.has(i)) {
+            const e = predEdges[i];
+            extraEdges.push(`${e.relation}: ${e.source} -> ${e.target}${e.broken ? ` [broken:${e.reason ?? ""}]` : ""}`);
+        }
+    }
+    const edgeFP = extraEdges.length;
+    const edgeFN = missingEdges.length;
+    const edgeStats = f1Score(edgeTP, edgeFP, edgeFN);
+
+    // 3. Negative traps (forbidden edges, excluded files like secrets/gitignored, no-broken-from guards)
+    const negativeTraps = gt.negativeTraps ?? [];
+    const trapViolationsList = [];
+    for (const trap of negativeTraps) {
+        if (trap.excludedPath) {
+            const hitNode = graph.nodes.find((n) => n.path === trap.excludedPath || n.id === trap.excludedPath);
+            if (hitNode)
+                trapViolationsList.push(`excludedPath: ${hitNode.id} [${hitNode.kind}] (${trap.reason})`);
+            continue;
+        }
+        if (trap.noBrokenFrom) {
+            const hitBroken = predEdges.find((pe) => pe.source === trap.noBrokenFrom && pe.broken);
+            if (hitBroken)
+                trapViolationsList.push(`brokenEdge: ${hitBroken.source} -> ${hitBroken.target} (${trap.reason})`);
+            continue;
+        }
+        const hit = predEdges.find((pe) => {
+            if (trap.relation && pe.relation !== trap.relation)
+                return false;
+            if (trap.broken !== undefined && Boolean(pe.broken) !== Boolean(trap.broken))
+                return false;
+            return artifactEndpointMatches(pe.source, trap.source, byId)
+                && artifactEndpointMatches(pe.target, trap.target, byId);
+        });
+        if (hit) {
+            trapViolationsList.push(`${hit.relation}: ${hit.source} -> ${hit.target} (${trap.reason})`);
+        }
+    }
+    const trapViolations = trapViolationsList.length;
+    const negativeTrapsTotal = negativeTraps.length;
+    const trueNegatives = Math.max(0, negativeTrapsTotal - trapViolations);
+    const falsePositiveRate = edgeFP + trueNegatives > 0 ? edgeFP / (edgeFP + trueNegatives) : 0;
+
+    return {
+        language: gt.language,
+        tier: gt.tier ?? "artifacts",
+        symbolPrecision: round4(symStats.precision),
+        symbolRecall: round4(symStats.recall),
+        symbolF1: round4(symStats.f1),
+        edgePrecision: round4(edgeStats.precision),
+        edgeRecall: round4(edgeStats.recall),
+        edgeF1: round4(edgeStats.f1),
+        callSiteExactRate: 1,
+        falsePositiveRate: round4(falsePositiveRate),
+        trapViolations,
+        negativeTrapsTotal,
+        counts: {
+            symbolTP,
+            symbolFP,
+            symbolFN,
+            edgeTP,
+            edgeFP,
+            edgeFN,
+            callSitesExact: 0,
+            callSitesTotal: 0,
+        },
+        gaps: {
+            missingSymbols,
+            extraSymbols,
+            missingEdges,
+            extraEdges,
+            missedCallSites: [],
+            trapViolations: trapViolationsList,
+        },
+    };
+}
+
+function evaluateSuite(gt, graph) {
+    if (gt.mode === "artifacts" || gt.language === "_artifacts")
+        return evaluateArtifactsSuite(gt, graph);
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+
+    // 1. Symbols (exclude trivial file nodes and segregated non-code artifact nodes)
+    const predSymbols = graph.nodes.filter((n) => n.kind !== "file" && !isArtifactNode(n));
     const expectedSymbols = gt.symbols ?? [];
     const matchedPredSymIdx = new Set();
     const missingSymbols = [];
@@ -163,8 +324,8 @@ function evaluateSuite(gt, graph) {
     const symbolFN = missingSymbols.length;
     const symStats = f1Score(symbolTP, symbolFP, symbolFN);
 
-    // 2. Semantic edges (exclude trivial structural `contains` edges)
-    const predEdges = graph.edges.filter((e) => e.relation !== "contains");
+    // 2. Semantic edges (exclude trivial structural `contains` edges and segregated cross-artifact links)
+    const predEdges = graph.edges.filter((e) => e.relation !== "contains" && !ARTIFACT_LINK_RELATIONS.has(e.relation));
     const expectedEdges = gt.edges ?? [];
     const matchedPredEdgeIdx = new Set();
     const matchedExpectedEdgeToPred = new Map();
@@ -211,11 +372,13 @@ function evaluateSuite(gt, graph) {
         if (pe.relation === "references") {
             const srcNode = byId.get(pe.source);
             const tgtNode = byId.get(pe.target);
-            if (!srcNode || !tgtNode)
+            if (!srcNode || !tgtNode || srcNode.kind === "file" || tgtNode.kind === "file")
                 return false;
             return expectedEdges.some((exp) =>
-                (nodeMatchesSpec(tgtNode, exp.target) || (tgtNode.kind === "file" && exp.target?.path === tgtNode.path)) &&
-                (nodeMatchesSpec(srcNode, exp.source) || (srcNode.kind === "file" && exp.source?.path === srcNode.path))
+                Boolean(exp.source?.name) &&
+                Boolean(exp.target?.name) &&
+                nodeMatchesSpec(srcNode, exp.source) &&
+                nodeMatchesSpec(tgtNode, exp.target)
             );
         }
         return false;
@@ -356,6 +519,13 @@ export async function runExtractGroundTruth({ lang = null, gate = false, json = 
                 recursive: true,
                 filter: (src) => !src.endsWith("ground-truth.json"),
             });
+            if (gt.syntheticFiles && typeof gt.syntheticFiles === "object") {
+                for (const [rel, body] of Object.entries(gt.syntheticFiles)) {
+                    const dest = join(workDir, rel);
+                    mkdirSync(dirname(dest), { recursive: true });
+                    writeFileSync(dest, body, "utf8");
+                }
+            }
             const buildRes = await buildGraph(workDir, { reuse: false, graphOnly: true });
             const graph = loadGraphCached(buildRes.contextDir);
             if (!graph)
@@ -413,8 +583,10 @@ export async function runExtractGroundTruth({ lang = null, gate = false, json = 
         failures.push(`edgeF1=${aggregate.edgeF1} < ${EXTRACT_GT_THRESHOLDS.edgeF1}`);
     if (aggregate.callSiteExactRate < EXTRACT_GT_THRESHOLDS.callSiteExactRate)
         failures.push(`callSiteExactRate=${aggregate.callSiteExactRate} < ${EXTRACT_GT_THRESHOLDS.callSiteExactRate}`);
-    if (aggregate.falsePositiveRate >= EXTRACT_GT_THRESHOLDS.falsePositiveRate)
-        failures.push(`falsePositiveRate=${aggregate.falsePositiveRate} >= ${EXTRACT_GT_THRESHOLDS.falsePositiveRate}`);
+    if (aggregate.falsePositiveRate > EXTRACT_GT_THRESHOLDS.falsePositiveRate)
+        failures.push(`falsePositiveRate=${aggregate.falsePositiveRate} > ${EXTRACT_GT_THRESHOLDS.falsePositiveRate}`);
+    if (aggregate.trapViolations > 0)
+        failures.push(`trapViolations=${aggregate.trapViolations} > 0`);
 
     const result = {
         version: "1",

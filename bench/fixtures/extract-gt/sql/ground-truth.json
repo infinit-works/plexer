@@ -1,0 +1,19 @@
+{
+  "language": "sql",
+  "tier": "query",
+  "symbols": [
+    { "path": "db/schema.sql", "name": "users", "kind": "struct", "startLine": 1 },
+    { "path": "db/decoy.sql", "name": "decoy_audit", "kind": "struct", "startLine": 1 },
+    { "path": "db/views.sql", "name": "active_users", "kind": "type", "startLine": 4 },
+    { "path": "db/views.sql", "name": "orders", "kind": "struct", "startLine": 7 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "db/views.sql" }, "target": { "path": "db/schema.sql" } },
+    { "relation": "references", "source": { "path": "db/views.sql", "name": "active_users" }, "target": { "path": "db/schema.sql", "name": "users" } },
+    { "relation": "references", "source": { "path": "db/views.sql", "name": "orders" }, "target": { "path": "db/schema.sql", "name": "users" } }
+  ],
+  "negativeTraps": [
+    { "relation": "references", "source": { "path": "db/views.sql", "anySymbol": true }, "target": { "path": "db/decoy.sql", "name": "decoy_audit" }, "reason": "comment mention must not link to decoy_audit" },
+    { "relation": "imports", "source": { "path": "db/views.sql" }, "target": { "path": "db/decoy.sql" }, "reason": "decoy sql file must not be included" }
+  ]
+}

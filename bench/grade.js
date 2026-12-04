@@ -79,6 +79,69 @@ export function checkWorktreeIsolation(workDir, arm) {
     return violations;
 }
 
+const TURN0_POINTER_ONLY_LINE_RE = /^\s*(?:rel:|call sites\b|coupled:|likely co-edits|\[plexer\b|\[seen:|\/\/\s*other symbols\b)/i;
+const TURN0_TOP_SECTION_RE = /^(?:likely co-edits|\[plexer\b|\[seen:)/i;
+const TURN0_FILE_SPAN_RE = /([A-Za-z0-9_./-]+\.[A-Za-z][A-Za-z0-9]{0,7}):L\d+/;
+const TURN0_INDENTED_CODE_LINE_RE = /^\s{2,}\d+:\s+\S/;
+const TURN0_FENCED_CODE_LINE_RE = /^\s*\d+:\s+\S/;
+
+/**
+ * Extract ONLY file paths that actually had verbatim fenced or indented code lines
+ * inlined in a Turn-0 `[plexer]` payload (excluding pointer-only `rel:`, `call sites`,
+ * `coupled:`, `likely co-edits`, and signature-only stub entries).
+ */
+export function extractTurn0CodeInlinedFiles(payload) {
+    const out = new Set();
+    if (typeof payload !== "string" || !payload) return out;
+    const lines = payload.split(/\r?\n/);
+    let currentFile = null;
+    let inFence = false;
+    let fenceHasCode = false;
+
+    for (const rawLine of lines) {
+        const trimmed = rawLine.trim();
+        if (inFence) {
+            if (trimmed.startsWith("```")) {
+                if (fenceHasCode && currentFile) out.add(currentFile);
+                inFence = false;
+                fenceHasCode = false;
+            } else if (trimmed.length > 0 && (TURN0_FENCED_CODE_LINE_RE.test(rawLine) || !trimmed.startsWith("…"))) {
+                fenceHasCode = true;
+            }
+            continue;
+        }
+        if (trimmed.startsWith("```")) {
+            inFence = true;
+            fenceHasCode = false;
+            continue;
+        }
+        if (TURN0_TOP_SECTION_RE.test(rawLine)) {
+            currentFile = null;
+            continue;
+        }
+        if (TURN0_POINTER_ONLY_LINE_RE.test(rawLine)) {
+            continue;
+        }
+        const isTargetHeader =
+            /^\s*(?:\d+\.\s+|#{1,4}\s+|-\s+)/.test(rawLine) ||
+            (!/^\s{2,}/.test(rawLine) && TURN0_FILE_SPAN_RE.test(rawLine));
+        if (isTargetHeader) {
+            const m = TURN0_FILE_SPAN_RE.exec(rawLine);
+            if (m && m[1]) {
+                currentFile = m[1];
+                continue;
+            }
+        }
+        if (currentFile && TURN0_INDENTED_CODE_LINE_RE.test(rawLine)) {
+            out.add(currentFile);
+        }
+    }
+    if (inFence && fenceHasCode && currentFile) {
+        out.add(currentFile);
+    }
+    return out;
+}
+
 /**
  * Verify run configuration symmetry between cold and plexer arms.
  */
@@ -126,16 +189,29 @@ function parseClaudeTranscript(filePath, arm) {
     let toolResponseBytes = 0;
     let uncachedInputTokens = 0;
     let cacheWriteTokens = 0;
+    let cacheWrite1hTokens = 0;
     let cacheReadTokens = 0;
     let cachedInputTokens = 0;
     let cumulativeInputTokens = 0;
     let turn1ContextTokens = 0;
     let turn1UncachedTokens = 0;
+    let turn1CacheReadTokens = 0;
     let postTurn1UncachedTokens = 0;
     let cacheMissTurns = 0;
+    let modelSwitchColdMisses = 0;
+    let over200kSteps = 0;
     let prevContextTokens = 0;
     let finalContextTokens = 0;
     let streamModelOutputTokens = 0;
+    let thinkingTokens = 0;
+    let turn0DeliveredBytes = 0;
+    const turn0InjectedFiles = new Set();
+    const turn0RereadFiles = new Set();
+    const turn0CodeInlinedFiles = new Set();
+    const turn0CodeInlinedRereadFiles = new Set();
+    let preToolProtojsonErrors = 0;
+    let preToolDenies = 0;
+    let preToolOverwrites = 0;
     let resultModelOutputTokens = null;
     let firstToolTurnMs = null;
     let lastToolDoneMs = null;
@@ -167,6 +243,7 @@ function parseClaudeTranscript(filePath, arm) {
                 if (seenUsageMsgIds.size === 1) {
                     turn1ContextTokens = stepCtx;
                     turn1UncachedTokens = stepUncached;
+                    turn1CacheReadTokens = stepCacheRead;
                 } else {
                     if (stepCacheRead === 0 && prevContextTokens > 0 && stepUncached > prevContextTokens * 0.8) {
                         cacheMissTurns += 1;
@@ -179,11 +256,14 @@ function parseClaudeTranscript(filePath, arm) {
                     prevContextTokens = stepCtx;
                 }
                 const rawInp = u.input_tokens || 0;
-                const stepWrite = u.cache_creation_input_tokens || 0;
+                const stepWriteTotal = u.cache_creation_input_tokens || 0;
+                const stepWrite1h = u.cache_creation?.ephemeral_1h_input_tokens || 0;
+                const stepWrite = Math.max(0, stepWriteTotal - stepWrite1h);
                 const stepRead = u.cache_read_input_tokens || 0;
-                const stepCached = stepWrite + stepRead;
+                const stepCached = stepWriteTotal + stepRead;
                 uncachedInputTokens += rawInp;
                 cacheWriteTokens += stepWrite;
+                cacheWrite1hTokens += stepWrite1h;
                 cacheReadTokens += stepRead;
                 cachedInputTokens += stepCached;
                 cumulativeInputTokens += rawInp + stepCached;
@@ -204,6 +284,17 @@ function parseClaudeTranscript(filePath, arm) {
                     firstToolTurnMs = ts;
                 for (const tu of toolUses) {
                     toolNames.push(tu.name);
+                    if (tu.name === "Read" || tu.name === "read_file" || tu.name === "view_file") {
+                        const rp = String(tu.input?.file_path || tu.input?.Path || tu.input?.path || "").replace(/\\/g, "/");
+                        if (rp) {
+                            for (const f of turn0InjectedFiles) {
+                                if (rp === f || rp.endsWith(`/${f}`)) turn0RereadFiles.add(f);
+                            }
+                            for (const f of turn0CodeInlinedFiles) {
+                                if (rp === f || rp.endsWith(`/${f}`)) turn0CodeInlinedRereadFiles.add(f);
+                            }
+                        }
+                    }
                     if (tu.name === "Edit" || tu.name === "Write" || tu.name === "MultiEdit") {
                         didModifyFile = true;
                     }
@@ -235,11 +326,30 @@ function parseClaudeTranscript(filePath, arm) {
                     toolResponseBytes += Buffer.byteLength(text, "utf8");
                 }
             }
+        } else if (step.type === "system" && step.subtype === "hook_response") {
+            const rawOut = typeof step.stdout === "string" ? step.stdout : "";
+            if (rawOut.includes("[plexer]")) {
+                turn0DeliveredBytes += Buffer.byteLength(rawOut, "utf8");
+                let payload = rawOut;
+                try {
+                    const parsedOut = JSON.parse(rawOut);
+                    const ctx = parsedOut?.hookSpecificOutput?.additionalContext;
+                    if (typeof ctx === "string" && ctx.includes("[plexer]")) payload = ctx;
+                } catch {
+                    // plain text stdout
+                }
+                for (const m of payload.matchAll(/([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}):L\d+/g)) {
+                    if (m[1].includes("/")) turn0InjectedFiles.add(m[1]);
+                }
+                for (const f of extractTurn0CodeInlinedFiles(payload)) {
+                    turn0CodeInlinedFiles.add(f);
+                }
+            }
         } else if (step.type === "result") {
             if (typeof step.duration_ms === "number")
-                resultDurationMs = step.duration_ms;
+                resultDurationMs = (resultDurationMs ?? 0) + step.duration_ms;
             if (step.usage && typeof step.usage.output_tokens === "number") {
-                resultModelOutputTokens = step.usage.output_tokens;
+                resultModelOutputTokens = (resultModelOutputTokens ?? 0) + step.usage.output_tokens;
                 if (cumulativeInputTokens === 0) {
                     uncachedInputTokens = step.usage.input_tokens || 0;
                     cacheWriteTokens = step.usage.cache_creation_input_tokens || 0;
@@ -277,16 +387,29 @@ function parseClaudeTranscript(filePath, arm) {
         toolOutputTokens: Math.round(toolResponseBytes / 4),
         uncachedInputTokens,
         cacheWriteTokens,
+        cacheWrite1hTokens,
         cacheReadTokens,
         cachedInputTokens,
         cumulativeInputTokens,
         turn1ContextTokens,
         turn1UncachedTokens,
+        turn1CacheReadTokens,
         postTurn1UncachedTokens,
         netContextGrowthTokens,
         cacheMissTurns,
+        modelSwitchColdMisses,
+        over200kSteps,
         finalContextTokens,
         totalModelOutputTokens,
+        thinkingTokens,
+        turn0DeliveredBytes,
+        turn0FilesInjected: turn0InjectedFiles.size,
+        turn0FilesReread: turn0RereadFiles.size,
+        turn0CodeInlinedFiles: turn0CodeInlinedFiles.size,
+        turn0CodeInlinedReread: turn0CodeInlinedRereadFiles.size,
+        preToolProtojsonErrors,
+        preToolDenies,
+        preToolOverwrites,
         searchMs,
         totalMs,
         toolNames,
@@ -361,17 +484,31 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
     let toolResponseBytes = 0;
     let uncachedInputTokens = 0;
     let cacheWriteTokens = 0;
+    let cacheWrite1hTokens = 0;
     let cacheReadTokens = 0;
     let cachedInputTokens = 0;
     let cumulativeInputTokens = 0;
     let turn1ContextTokens = 0;
     let turn1UncachedTokens = 0;
+    let turn1CacheReadTokens = 0;
     let postTurn1UncachedTokens = 0;
     let cacheMissTurns = 0;
     let prevContextTokens = 0;
     let plannerStepCount = 0;
     let finalContextTokens = 0;
     let totalModelOutputTokens = 0;
+    let thinkingTokens = 0;
+    let over200kSteps = 0;
+    let modelSwitchColdMisses = 0;
+    let prevStepModel = null;
+    let turn0DeliveredBytes = 0;
+    const turn0InjectedFiles = new Set();
+    const turn0RereadFiles = new Set();
+    const turn0CodeInlinedFiles = new Set();
+    const turn0CodeInlinedRereadFiles = new Set();
+    let preToolProtojsonErrors = 0;
+    let preToolDenies = 0;
+    let preToolOverwrites = 0;
     let firstUserMs = null;
     let firstToolTurnMs = null;
     let lastToolDoneMs = null;
@@ -404,6 +541,18 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
             if (arm === "cold" && (step.content.includes("plexer/INDEX.md") || step.content.includes("[plexer]"))) {
                 symmetryViolations.push(`${step.type} leaked plexer/INDEX.md hook`);
             }
+            if (step.source === "SYSTEM_SDK" && step.content.includes("[plexer]")) {
+                const idx = step.content.indexOf("[plexer]");
+                const endIdx = step.content.indexOf("</SYSTEM_MESSAGE>", idx);
+                const payload = (endIdx > idx ? step.content.slice(idx, endIdx) : step.content.slice(idx)).trim();
+                turn0DeliveredBytes += Buffer.byteLength(payload, "utf8");
+                for (const m of payload.matchAll(/([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}):L\d+/g)) {
+                    if (m[1].includes("/")) turn0InjectedFiles.add(m[1]);
+                }
+                for (const f of extractTurn0CodeInlinedFiles(payload)) {
+                    turn0CodeInlinedFiles.add(f);
+                }
+            }
         }
         if (step.type === "PLANNER_RESPONSE") {
             if (ts !== null)
@@ -414,18 +563,26 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
             const stepCacheRead = step.cache_read_tokens || 0;
             const stepCached = stepCacheWrite + stepCacheRead;
             const stepOut = step.output_tokens || 0;
+            const stepThink = typeof step.thinking_tokens === "number"
+                ? step.thinking_tokens
+                : (typeof step.thinking === "string" && step.thinking.length > 0 ? Math.min(stepOut, Math.round(step.thinking.length / 4)) : 0);
             const stepCtx = stepUncached + stepCached;
+            const curModel = typeof step.model === "string" && step.model.trim() ? step.model.trim() : "unknown";
+            if (stepCtx > 200_000) over200kSteps += 1;
             if (plannerStepCount === 1) {
                 turn1ContextTokens = stepCtx;
                 turn1UncachedTokens = stepUncached;
+                turn1CacheReadTokens = stepCacheRead;
             } else {
                 if (stepCached === 0 && prevContextTokens > 0 && stepUncached > prevContextTokens * 0.8) {
                     cacheMissTurns += 1;
+                    if (prevStepModel && curModel !== prevStepModel) modelSwitchColdMisses += 1;
                     postTurn1UncachedTokens += Math.max(0, stepCtx - prevContextTokens);
                 } else {
                     postTurn1UncachedTokens += stepUncached;
                 }
             }
+            prevStepModel = curModel;
             if (stepCtx > 0) {
                 prevContextTokens = stepCtx;
             }
@@ -438,7 +595,8 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
                 finalContextTokens = stepUncached + stepCached;
             }
             totalModelOutputTokens += stepOut;
-            const stepModel = typeof step.model === "string" && step.model.trim() ? step.model.trim() : "unknown";
+            thinkingTokens += stepThink;
+            const stepModel = curModel;
             if (!modelBreakdown[stepModel]) {
                 modelsUsed.push(stepModel);
                 modelBreakdown[stepModel] = {
@@ -450,6 +608,7 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
                     cachedInputTokens: 0,
                     cumulativeInputTokens: 0,
                     totalModelOutputTokens: 0,
+                    thinkingTokens: 0,
                 };
             }
             const mb = modelBreakdown[stepModel];
@@ -460,6 +619,7 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
             mb.cachedInputTokens += stepCached;
             mb.cumulativeInputTokens += stepUncached + stepCached;
             mb.totalModelOutputTokens += stepOut;
+            mb.thinkingTokens += stepThink;
             const tc = Array.isArray(step.tool_calls) ? step.tool_calls : [];
             const workCalls = [];
             for (const call of tc) {
@@ -491,6 +651,15 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
                         } else {
                             planReviews += 1;
                             pendingPlanReviewFromTool = true;
+                        }
+                    }
+                    if (call.name === "read_file" || call.name === "view_file") {
+                        const rp = String(call.args?.Path || call.args?.AbsolutePath || call.args?.TargetFile || "").replace(/\\/g, "/");
+                        for (const f of turn0InjectedFiles) {
+                            if (rp === f || rp.endsWith(`/${f}`)) turn0RereadFiles.add(f);
+                        }
+                        for (const f of turn0CodeInlinedFiles) {
+                            if (rp === f || rp.endsWith(`/${f}`)) turn0CodeInlinedRereadFiles.add(f);
                         }
                     }
                     if (
@@ -539,6 +708,16 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
                 lastToolDoneMs = ts;
             }
 
+            if (/failed to unmarshal result from hook.*plexer/i.test(content)) {
+                preToolProtojsonErrors += 1;
+                symmetryViolations.push(`PreToolUse protojson error in step ${step.step_index}`);
+            }
+            if (/tool call denied by pre-tool hook: \[plexer\]/i.test(content)) {
+                preToolDenies += 1;
+            }
+            if (/A pre-tool hook changed the arguments/i.test(content)) {
+                preToolOverwrites += 1;
+            }
             if (/tool is disabled|permission denied to run tool|enable_write_tools/i.test(content)) {
                 symmetryViolations.push(`Tool permission error in step ${step.step_index}`);
             }
@@ -565,16 +744,29 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
         toolOutputTokens: Math.round(toolResponseBytes / 4),
         uncachedInputTokens,
         cacheWriteTokens,
+        cacheWrite1hTokens,
         cacheReadTokens,
         cachedInputTokens,
         cumulativeInputTokens,
         turn1ContextTokens,
         turn1UncachedTokens,
+        turn1CacheReadTokens,
         postTurn1UncachedTokens,
         netContextGrowthTokens,
         cacheMissTurns,
+        modelSwitchColdMisses,
+        over200kSteps,
         finalContextTokens,
         totalModelOutputTokens,
+        thinkingTokens,
+        turn0DeliveredBytes,
+        turn0FilesInjected: turn0InjectedFiles.size,
+        turn0FilesReread: turn0RereadFiles.size,
+        turn0CodeInlinedFiles: turn0CodeInlinedFiles.size,
+        turn0CodeInlinedReread: turn0CodeInlinedRereadFiles.size,
+        preToolProtojsonErrors,
+        preToolDenies,
+        preToolOverwrites,
         searchMs,
         totalMs,
         toolNames,
@@ -586,6 +778,25 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
         symmetryViolations,
         didModifyFile,
     };
+}
+
+/**
+ * Verify Turn-1 prompt-cache isolation across a paired `(cold, plexer)` trial.
+ * Flags cross-arm cache contamination whenever one arm hits a warm Turn-1 prefix cache
+ * (>35% of Turn-1 context served from cache) while its paired arm paid a full cold miss.
+ */
+export function checkCrossArmCacheIsolation(coldParsed, plexerParsed) {
+    const violations = [];
+    const cCtx = coldParsed?.turn1ContextTokens || 0;
+    const pCtx = plexerParsed?.turn1ContextTokens || 0;
+    const cHit = cCtx > 0 ? (coldParsed?.turn1CacheReadTokens || 0) / cCtx : 0;
+    const pHit = pCtx > 0 ? (plexerParsed?.turn1CacheReadTokens || 0) / pCtx : 0;
+    if ((pHit >= 0.35 && cHit < 0.05) || (cHit >= 0.35 && pHit < 0.05)) {
+        violations.push(
+            `Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=${(cHit * 100).toFixed(1)}% vs plexerTurn1Cache=${(pHit * 100).toFixed(1)}%`
+        );
+    }
+    return { passed: violations.length === 0, violations, coldTurn1CachePct: +(cHit * 100).toFixed(1), plexerTurn1CachePct: +(pHit * 100).toFixed(1) };
 }
 
 /**

@@ -1,0 +1,20 @@
+{
+  "language": "clojure",
+  "tier": "query",
+  "symbols": [
+    { "path": "src/app/db.clj", "name": "app.db", "kind": "module", "startLine": 1 },
+    { "path": "src/app/db.clj", "name": "save-record", "kind": "function", "startLine": 3 },
+    { "path": "src/app/decoy.clj", "name": "app.decoy", "kind": "module", "startLine": 1 },
+    { "path": "src/app/decoy.clj", "name": "decoy-save", "kind": "function", "startLine": 3 },
+    { "path": "src/app/core.clj", "name": "app.core", "kind": "module", "startLine": 1 },
+    { "path": "src/app/core.clj", "name": "persist-user", "kind": "function", "startLine": 4 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/app/core.clj" }, "target": { "path": "src/app/db.clj" } },
+    { "relation": "calls", "source": { "path": "src/app/core.clj", "name": "persist-user" }, "target": { "path": "src/app/db.clj", "name": "save-record" }, "callSiteLines": [6] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/app/core.clj", "name": "persist-user" }, "target": { "path": "src/app/decoy.clj", "name": "decoy-save" }, "reason": "comment mention must not link to decoy-save" },
+    { "relation": "imports", "source": { "path": "src/app/core.clj" }, "target": { "path": "src/app/decoy.clj" }, "reason": "decoy namespace must not be imported" }
+  ]
+}

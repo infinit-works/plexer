@@ -1,0 +1,27 @@
+{
+  "language": "scala",
+  "tier": "query",
+  "symbols": [
+    { "path": "src/demo/BaseRunner.scala", "name": "demo", "kind": "module", "startLine": 1 },
+    { "path": "src/demo/BaseRunner.scala", "name": "BaseRunner", "kind": "interface", "startLine": 3 },
+    { "path": "src/demo/BaseRunner.scala", "name": "start", "kind": "method", "owner": "BaseRunner", "startLine": 4 },
+    { "path": "src/demo/Helper.scala", "name": "demo", "kind": "module", "startLine": 1 },
+    { "path": "src/demo/Helper.scala", "name": "Helper", "kind": "class", "startLine": 3 },
+    { "path": "src/demo/Helper.scala", "name": "compute", "kind": "method", "owner": "Helper", "startLine": 4 },
+    { "path": "src/demo/Decoy.scala", "name": "demo", "kind": "module", "startLine": 1 },
+    { "path": "src/demo/Decoy.scala", "name": "Decoy", "kind": "class", "startLine": 3 },
+    { "path": "src/demo/Decoy.scala", "name": "decoyCompute", "kind": "method", "owner": "Decoy", "startLine": 4 },
+    { "path": "src/demo/App.scala", "name": "demo", "kind": "module", "startLine": 1 },
+    { "path": "src/demo/App.scala", "name": "AppService", "kind": "class", "startLine": 5 },
+    { "path": "src/demo/App.scala", "name": "run", "kind": "method", "owner": "AppService", "startLine": 6 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/demo/App.scala" }, "target": { "path": "src/demo/Helper.scala" } },
+    { "relation": "extends", "source": { "path": "src/demo/App.scala", "name": "AppService", "kind": "class" }, "target": { "path": "src/demo/BaseRunner.scala", "name": "BaseRunner", "kind": "interface" } },
+    { "relation": "calls", "source": { "path": "src/demo/App.scala", "name": "run", "owner": "AppService" }, "target": { "path": "src/demo/Helper.scala", "name": "compute", "owner": "Helper" }, "callSiteLines": [8] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/demo/App.scala", "name": "run", "owner": "AppService" }, "target": { "path": "src/demo/Decoy.scala", "name": "decoyCompute", "owner": "Decoy" }, "reason": "comment mention must not link to decoyCompute" },
+    { "relation": "imports", "source": { "path": "src/demo/App.scala" }, "target": { "path": "src/demo/Decoy.scala" }, "reason": "decoy file must not be imported" }
+  ]
+}

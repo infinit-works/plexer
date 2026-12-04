@@ -1,0 +1,22 @@
+{
+  "language": "solidity",
+  "tier": "query",
+  "symbols": [
+    { "path": "contracts/ERC20.sol", "name": "ERC20", "kind": "class", "startLine": 4 },
+    { "path": "contracts/ERC20.sol", "name": "mint", "kind": "method", "owner": "ERC20", "startLine": 5 },
+    { "path": "contracts/Decoy.sol", "name": "DecoyToken", "kind": "class", "startLine": 4 },
+    { "path": "contracts/Decoy.sol", "name": "decoyMint", "kind": "method", "owner": "DecoyToken", "startLine": 5 },
+    { "path": "contracts/Token.sol", "name": "AppToken", "kind": "class", "startLine": 6 },
+    { "path": "contracts/Token.sol", "name": "constructor", "kind": "method", "owner": "AppToken", "startLine": 7 },
+    { "path": "contracts/Token.sol", "name": "issue", "kind": "method", "owner": "AppToken", "startLine": 9 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "contracts/Token.sol" }, "target": { "path": "contracts/ERC20.sol" } },
+    { "relation": "extends", "source": { "path": "contracts/Token.sol", "name": "AppToken", "kind": "class" }, "target": { "path": "contracts/ERC20.sol", "name": "ERC20", "kind": "class" } },
+    { "relation": "calls", "source": { "path": "contracts/Token.sol", "name": "issue", "owner": "AppToken" }, "target": { "path": "contracts/ERC20.sol", "name": "mint", "owner": "ERC20" }, "callSiteLines": [11] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "contracts/Token.sol", "name": "issue", "owner": "AppToken" }, "target": { "path": "contracts/Decoy.sol", "name": "decoyMint", "owner": "DecoyToken" }, "reason": "comment mention must not link to decoyMint" },
+    { "relation": "imports", "source": { "path": "contracts/Token.sol" }, "target": { "path": "contracts/Decoy.sol" }, "reason": "decoy contract must not be imported" }
+  ]
+}

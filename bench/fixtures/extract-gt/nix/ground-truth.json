@@ -1,0 +1,16 @@
+{
+  "language": "nix",
+  "tier": "query",
+  "symbols": [
+    { "path": "lib/sub.nix", "name": "buildPkg", "kind": "function", "startLine": 2 },
+    { "path": "lib/decoy.nix", "name": "decoyPkg", "kind": "function", "startLine": 2 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "default.nix" }, "target": { "path": "lib/sub.nix" } },
+    { "relation": "calls", "source": { "path": "default.nix" }, "target": { "path": "lib/sub.nix", "name": "buildPkg" }, "callSiteLines": [4] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "default.nix" }, "target": { "path": "lib/decoy.nix", "name": "decoyPkg" }, "reason": "comment mention must not link to decoyPkg" },
+    { "relation": "imports", "source": { "path": "default.nix" }, "target": { "path": "lib/decoy.nix" }, "reason": "decoy nix file must not be imported" }
+  ]
+}

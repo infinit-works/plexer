@@ -1,0 +1,24 @@
+{
+  "language": "haskell",
+  "tier": "query",
+  "symbols": [
+    { "path": "src/App/Auth.hs", "name": "App", "kind": "module", "startLine": 1 },
+    { "path": "src/App/Auth.hs", "name": "Session", "kind": "struct", "startLine": 3 },
+    { "path": "src/App/Auth.hs", "name": "verifyToken", "kind": "function", "startLine": 5 },
+    { "path": "src/App/Decoy.hs", "name": "App", "kind": "module", "startLine": 1 },
+    { "path": "src/App/Decoy.hs", "name": "decoyVerify", "kind": "function", "startLine": 3 },
+    { "path": "src/Main.hs", "name": "Main", "kind": "module", "startLine": 1 },
+    { "path": "src/Main.hs", "name": "App", "kind": "module", "startLine": 3 },
+    { "path": "src/Main.hs", "name": "A", "kind": "module", "startLine": 3 },
+    { "path": "src/Main.hs", "name": "runApp", "kind": "function", "startLine": 5 },
+    { "path": "src/Main.hs", "name": "A", "kind": "module", "startLine": 5 }
+  ],
+  "edges": [
+    { "relation": "imports", "source": { "path": "src/Main.hs" }, "target": { "path": "src/App/Auth.hs" } },
+    { "relation": "calls", "source": { "path": "src/Main.hs", "name": "runApp" }, "target": { "path": "src/App/Auth.hs", "name": "verifyToken" }, "callSiteLines": [5] }
+  ],
+  "negativeTraps": [
+    { "relation": "calls", "source": { "path": "src/Main.hs", "name": "runApp" }, "target": { "path": "src/App/Decoy.hs", "name": "decoyVerify" }, "reason": "comment mention must not link to decoyVerify" },
+    { "relation": "imports", "source": { "path": "src/Main.hs" }, "target": { "path": "src/App/Decoy.hs" }, "reason": "decoy module must not be imported" }
+  ]
+}
