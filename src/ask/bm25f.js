@@ -4,6 +4,7 @@
  */
 import { scopeOf, scopesHereClause, scopesOfGraph } from "../context/scopes.js";
 import { linkTestsForGraph } from "../graph/test-links.js";
+import { isFileLikeNode } from "../util/fs.js";
 import { isDependencyPath, isTestPath, pathUnderPrefix, pushMap } from "../util/paths.js";
 import { spanRange, spanStart } from "../util/span.js";
 import {
@@ -95,7 +96,7 @@ function boostNameByRawIdentifiers(n, nameScore, matchedInName, matchedCount, fi
 
 function isPrimaryFileStemMatch(n, fileStem, fileStemRoot, matchedInPath, matchedCount, query) {
     const bareLower = n.name.toLowerCase();
-    if (n.kind !== "file") {
+    if (!isFileLikeNode(n)) {
         if (bareLower === fileStem)
             return true;
         return fileStemRoot.length >= 4 && stemToken(bareLower) === fileStemRoot;
@@ -115,7 +116,7 @@ function boostPathByFileStem(n, nameScore, pathScore, baseNameLower, matchedInPa
         return { nameScore, pathScore, exactCompoundName: false };
     const isPrimary = isPrimaryFileStemMatch(n, fileStem, fileStemRoot, matchedInPath, matchedCount, qState.query);
     return {
-        nameScore: isPrimary && n.kind === "file" ? nameScore * 1.5 : nameScore,
+        nameScore: isPrimary && isFileLikeNode(n) ? nameScore * 1.5 : nameScore,
         pathScore: pathScore * (isPrimary ? 2.1 : 1.25),
         exactCompoundName: fileStem.length >= 4 && isPrimary && matchedCount >= 3,
     };
@@ -136,7 +137,7 @@ function boostLexicalPathCompound(n, nameScore, pathScore, matchedInPath, matche
 
 function applyLexicalCompoundBoosts(n, nameScore, pathScore, matchedInName, matchedInPath, matchedCount, baseNameLower, fileStemLower, ownerLower, qState) {
     let exactCompoundName = false;
-    if (nameScore > 0 && n.kind !== "file") {
+    if (nameScore > 0 && !isFileLikeNode(n)) {
         if (matchedInName >= 2) {
             const corrob = qState.qLen < 5 || matchedCount > matchedInName || matchedInPath > 0 || (matchedInName >= 3 && matchedInName * 2 >= qState.qLen);
             nameScore *= 1 + (corrob ? 0.35 : 0.12) * Math.min(3, matchedInName - 1);
@@ -210,7 +211,7 @@ function scoreSingleQueryTerm(i, cand, qState, isIndexFile, avgLens, effBodyLen,
         acc.matchedInSig++;
     const adjPTf = pTf > 0 ? pTf * (dirOnlyMatch ? 0.45 : inFileStem ? 1.15 : 0.85) : 0;
     acc.fieldScoreTotal += computeBm25fTermScore(nTf, adjPTf, sTf, sumTf, 0, bTf, fieldLens, effBodyLen, avgLens, wIdf);
-    recordLexicalMatchTerm(matchState, t, nTf > 0 && n.kind !== "file");
+    recordLexicalMatchTerm(matchState, t, nTf > 0 && !isFileLikeNode(n));
 }
 
 function scoreLexicalQueryTerms(cand, qState, avgLens, effBodyLen, matchState) {
@@ -240,7 +241,7 @@ function scoreLexicalLiterals(cand, qState, avgLens, effBodyLen, matchState) {
         literalScore += computeBm25fTermScore(0, 0, 0, 0, lTf * 1.4, 0, fieldLens, effBodyLen, avgLens, qLiteralIdfs[i]);
         recordLexicalMatchTerm(matchState, lit, true);
     }
-    if (litMatchedCount > 0 && n.kind !== "file")
+    if (litMatchedCount > 0 && !isFileLikeNode(n))
         literalScore = Math.max(literalScore, 3.6 * (litMatchedCount / Math.max(1, qLiterals.length))) + literalScore * 0.35;
     return { hasLiteralAnchor, literalScore };
 }
@@ -250,7 +251,7 @@ function resolveCandidateNameExactSet(cand, state) {
         return state.nameExactSet;
     state.nameExactReady = true;
     const { n } = cand;
-    state.nameExactSet = n.kind === "file" ? null : (cand.nameExact ?? new Set(tokenizeExact(n.name ?? "")));
+    state.nameExactSet = isFileLikeNode(n) ? null : (cand.nameExact ?? new Set(tokenizeExact(n.name ?? "")));
     return state.nameExactSet;
 }
 
@@ -283,7 +284,7 @@ function scoreLexicalExactIdents(cand, qState, qTermsSet, avgLens, effBodyLen, m
         for (let i = 0; i < qActiveExact.length; i++)
             scoreSingleExactIdent(i, cand, qState, qTermsSet, exactNorm, effBodyLen, matchState, state);
     }
-    if (n.kind !== "file" && rawCodeIdents.size > 0) {
+    if (!isFileLikeNode(n) && rawCodeIdents.size > 0) {
         const bareLower = cand.bareLower ?? getBareSymbolNameLower(n.name);
         if (rawCodeIdents.has(bareLower)) {
             state.hasExactIdentAnchor = true;
@@ -303,7 +304,7 @@ function computeCompoundAndCoverageRaw(cand, qState, fieldScoreTotal, literalSco
     const pathMult = pathHintScore > 0 ? boosted.pathScore / pathHintScore : 1;
     const compoundScale = nameHintScore > 0 || pathHintScore > 0 ? Math.max(1, nameMult * 0.65 + pathMult * 0.35) : 1;
     let raw = fieldScoreTotal * compoundScale + literalScore + exactIdentScore;
-    if (n.kind !== "file" && nameTokenCount >= 2 && matchedInName >= nameTokenCount && matchedCount > matchedInName)
+    if (!isFileLikeNode(n) && nameTokenCount >= 2 && matchedInName >= nameTokenCount && matchedCount > matchedInName)
         raw *= 1.25;
     if (qLen >= 2) {
         const rawCov = 0.5 * (matchedCount / qLen) + 0.5 * (matchedIdf / totalQueryIdf);
@@ -326,7 +327,7 @@ function finalizeLexicalCandidateScore(cand, ctx, qStats, litStats, exactStats, 
     const { hasExactIdentAnchor, exactIdentScore, matchedInName } = exactStats;
     if (matchedInName === 0 && matchedInPath === 0 && matchedInSig === 0 && !hasLiteralAnchor && !hasExactIdentAnchor && proseHeavy) {
         fieldScoreTotal = Math.min(fieldScoreTotal * 0.3, (totalQueryIdf / Math.max(1, qLen)) * 1.8);
-        if (n.kind !== "file" && matchState)
+        if (!isFileLikeNode(n) && matchState)
             matchState.matched = null;
     }
     const boosted = applyLexicalCompoundBoosts(n, nameHintScore, pathHintScore, matchedInName, matchedInPath, matchedCount, baseNameLower, fileStemLower, ownerLower, qState);
@@ -362,7 +363,7 @@ function scoreLexicalCandidate(cand, ctx) {
     const { qState, avgLens, fileComplement } = ctx;
     const { n, fieldLens, spanLines } = cand;
     const qTermsSet = qState.qTermsSet ?? (qState.qTermsSet = new Set(qState.qTerms));
-    const effBodyLen = n.kind === "file"
+    const effBodyLen = isFileLikeNode(n)
         ? Math.max((avgLens.body ?? 1) * 0.85, Math.min(fieldLens.body * 0.35, 420))
         : Math.max(fieldLens.body, (avgLens.body ?? 1) * 0.85, (spanLines ?? 1) * 3.5);
     const matchState = fileComplement ? { matched: null, strong: null } : null;
@@ -420,10 +421,10 @@ function scoreLexicalSymbolDocs(docs, ctx) {
 
 function appendLexicalFileQueueGroup(ctx, file, leaderScore, scoreFor, scopeFor) {
     const { includeRankingMetadata, makeSymbolHit, baselineHitById, fileQueueHitsByGroup, baselineQueueHitsByGroup, fileGroups, symbolHits } = ctx;
-    const effectiveQueue = !includeRankingMetadata && file.queue[0]?.kind === "file" && file.queue.some((m) => m.kind !== "file")
+    const effectiveQueue = !includeRankingMetadata && isFileLikeNode(file.queue[0]) && file.queue.some((m) => !isFileLikeNode(m))
         ? [
-            file.queue.find((m) => m.kind !== "file"),
-            ...file.queue.filter((m) => m.kind !== "file" && m.id !== file.queue.find((x) => x.kind !== "file")?.id),
+            file.queue.find((m) => !isFileLikeNode(m)),
+            ...file.queue.filter((m) => !isFileLikeNode(m) && m.id !== file.queue.find((x) => !isFileLikeNode(x))?.id),
         ]
         : file.queue;
     const materializeFileQueue = () => effectiveQueue.flatMap((member, index) => {
@@ -785,7 +786,7 @@ function applyCallerIntentBoost(seed, seedMatchedCount, ctx, byCandId) {
         if (!callerCand || callerCand.lexical <= 0 || (!wantsTests && isTestPath(callerCand.n.path))) continue;
         if ((matchedTermsById.get(callerCand.id)?.size ?? 0) <= seedMatchedCount) continue;
         let nextBaseline = callerCand.baseline + Math.min(0.42, seed.baseline * 0.48);
-        if (callerCand.n.kind !== "file") {
+        if (!isFileLikeNode(callerCand.n)) {
             nextBaseline = Math.max(nextBaseline, seed.baseline * 1.15);
             callerCand.lexical = Math.max(callerCand.lexical, seed.lexical * 1.15);
         }
@@ -798,7 +799,7 @@ function linkSeedImplementationCandidates(seed, ctx, byCandId, singleCandidates)
     for (const e of getSingleDirectionEdgeList(seed.id, graph, true)) {
         if (e.relation !== "calls" && e.relation !== "references" && e.relation !== "imports" && e.relation !== "instantiates") continue;
         const tn = byId.get(e.target);
-        if (!tn || tn.kind === "file" || isTestPath(tn.path)) continue;
+        if (!tn || isFileLikeNode(tn) || isTestPath(tn.path)) continue;
         const existing = byCandId.get(tn.id);
         if (existing) { existing.baseline += Math.min(0.28, seed.baseline * 0.4); continue; }
         const rf = testFactor(tn.path, tn);
@@ -830,9 +831,39 @@ function linkSeedTestCandidates(seed, ctx, byCandId, singleCandidates) {
     }
 }
 
+function propagateSeedNeighborhoodLinks(sortedSeeds, seedCap, hasCallerIntent, wantsTests, ctx, byCandId, singleCandidates) {
+    const { anchorInfoById, matchedTermsById } = ctx;
+    for (let i = 0; i < seedCap; i++) {
+        const seed = sortedSeeds[i];
+        if (hasCallerIntent && Boolean(anchorInfoById.get(seed.id)?.hasStrongAnchor)) {
+            applyCallerIntentBoost(seed, matchedTermsById.get(seed.id)?.size ?? 0, ctx, byCandId);
+        }
+        const isTestNode = isTestPath(seed.n.path);
+        if (isTestNode && !wantsTests && i < 4)
+            linkSeedImplementationCandidates(seed, ctx, byCandId, singleCandidates);
+        else if (wantsTests && !isTestNode && i < 4)
+            linkSeedTestCandidates(seed, ctx, byCandId, singleCandidates);
+    }
+}
+
+function normalizeCandidateScores(singleCandidates) {
+    let maxBaseline = 0;
+    let maxLex = 0;
+    for (const c of singleCandidates) {
+        if (c.baseline > maxBaseline) maxBaseline = c.baseline;
+        if (c.lexical > maxLex) maxLex = c.lexical;
+    }
+    if (maxBaseline <= 0 && maxLex <= 1)
+        return;
+    for (const c of singleCandidates) {
+        if (maxBaseline > 0) c.baseline /= maxBaseline;
+        if (maxLex > 1) c.lexical /= maxLex;
+    }
+}
+
 function applyNeighborhoodAndTestLinking(singleCandidates, ctx) {
     if (singleCandidates.length === 0 || !ctx.graph) return singleCandidates;
-    const { qState, wantsTests, anchorInfoById, matchedTermsById } = ctx;
+    const { qState, wantsTests } = ctx;
     const hasCallerIntent = CALLER_INTENT_RE.test(qState.query);
     const sortedSeeds = [...singleCandidates].sort((a, b) => b.baseline - a.baseline || a.id.localeCompare(b.id));
     const hasTopTestSeed = !wantsTests && sortedSeeds.slice(0, 4).some((s) => isTestPath(s.n.path));
@@ -840,28 +871,8 @@ function applyNeighborhoodAndTestLinking(singleCandidates, ctx) {
 
     const byCandId = new Map(singleCandidates.map((c) => [c.id, c]));
     const seedCap = Math.min(hasCallerIntent ? 10 : 4, sortedSeeds.length);
-    for (let i = 0; i < seedCap; i++) {
-        const seed = sortedSeeds[i];
-        if (hasCallerIntent && Boolean(anchorInfoById.get(seed.id)?.hasStrongAnchor)) {
-            applyCallerIntentBoost(seed, matchedTermsById.get(seed.id)?.size ?? 0, ctx, byCandId);
-        }
-        const isTestNode = isTestPath(seed.n.path);
-        if (isTestNode && !wantsTests && i < 4) linkSeedImplementationCandidates(seed, ctx, byCandId, singleCandidates);
-        else if (wantsTests && !isTestNode && i < 4) linkSeedTestCandidates(seed, ctx, byCandId, singleCandidates);
-    }
-
-    let maxBaseline = 0;
-    let maxLex = 0;
-    for (const c of singleCandidates) {
-        if (c.baseline > maxBaseline) maxBaseline = c.baseline;
-        if (c.lexical > maxLex) maxLex = c.lexical;
-    }
-    if (maxBaseline > 0 || maxLex > 1) {
-        for (const c of singleCandidates) {
-            if (maxBaseline > 0) c.baseline /= maxBaseline;
-            if (maxLex > 1) c.lexical /= maxLex;
-        }
-    }
+    propagateSeedNeighborhoodLinks(sortedSeeds, seedCap, hasCallerIntent, wantsTests, ctx, byCandId, singleCandidates);
+    normalizeCandidateScores(singleCandidates);
     return singleCandidates;
 }
 
@@ -1130,7 +1141,7 @@ function createLexicalSymbolHitMaker(byId, getDoc, q, effQ, idf, dfltIdf, qStemO
         if (useExactShare) {
             const exName = counts(tokenizeExact(base.n.name ?? ""));
             base.matched = matchedIdfShare(effQ, [d.exactIdent ?? EMPTY_TF_MAP, d.literals ?? EMPTY_TF_MAP, d.name, d.path], idf, dfltIdf);
-            base.matchedStrong = base.n.kind === "file" ? 0 : matchedIdfShare(effQ, [exName, d.literals ?? EMPTY_TF_MAP, d.name], idf, dfltIdf);
+            base.matchedStrong = isFileLikeNode(base.n) ? 0 : matchedIdfShare(effQ, [exName, d.literals ?? EMPTY_TF_MAP, d.name], idf, dfltIdf);
         }
         else {
             base.matched = matchedIdfShare(q, [d.name, d.path, d.sig ?? EMPTY_TF_MAP, d.summary ?? EMPTY_TF_MAP, d.literals ?? EMPTY_TF_MAP, d.body], idf, dfltIdf, [d.nameStems, d.pathStems, d.sigStems ?? EMPTY_TF_MAP, d.summaryStems ?? EMPTY_TF_MAP, undefined, d.bodyStems], qStemOf);
@@ -1158,7 +1169,7 @@ function createLexicalSymbolHitMaker(byId, getDoc, q, effQ, idf, dfltIdf, qStemO
                 id,
                 n,
                 title: `${n.name} · ${n.kind}`,
-                pointer: n.kind === "file" ? n.path : `${n.path}:${n.span}`,
+                pointer: n.span && (!isFileLikeNode(n) || n.kind === "doc") ? `${n.path}:${n.span}` : n.path,
                 snippet: n.summary?.split("\n")[0].trim() || n.signature || "",
                 sharesReady: false,
                 matched: 0,
@@ -1488,7 +1499,7 @@ class SqliteDocLexStatic {
     get nameExact() {
         if (this._nameExact !== undefined)
             return this._nameExact;
-        return (this._nameExact = this._docMeta.kind === "file" ? null : new Set(tokenizeExact(this._docMeta.name ?? "")));
+        return (this._nameExact = isFileLikeNode(this._docMeta) ? null : new Set(tokenizeExact(this._docMeta.name ?? "")));
     }
 
     get proseHeavy() {
@@ -2146,14 +2157,15 @@ function buildFallbackLexicalData(corpus, graph, inPrefix, baseById, q, qStemOf,
 
 function buildFileCandidateRecord(id, n, lexicalScore, graphScore, rankFactor, baselineScore, symbolTitle, rawLexicalById, matchedTermsById, matchedStrongTermsById) {
     const rawLexical = rawLexicalById.get(id) ?? 0;
+    const fileLike = isFileLikeNode(n);
     return {
-        id, file: n?.path ?? "", kind: n?.kind === "file" ? "file" : "symbol",
+        id, file: n?.path ?? "", kind: fileLike ? "file" : "symbol",
         dependency: Boolean(n?.dependency || isDependencyPath(n?.path ?? "")),
         rawLexical, lexical: lexicalScore, graph: graphScore, rankFactor, baselineScore,
         baselineTieKey: symbolTitle(id),
         matchedTerms: matchedTermsById.get(id) ?? EMPTY_TERM_SET,
         matchedStrongTerms: matchedStrongTermsById.get(id) ?? EMPTY_TERM_SET,
-        eligible: Boolean(n && n.kind !== "file" && rawLexical > 0),
+        eligible: Boolean(n && !fileLike && rawLexical > 0),
         spanStart: n ? spanStart(n.span, Number.POSITIVE_INFINITY) : undefined,
     };
 }
@@ -2240,7 +2252,7 @@ function attachCompactEdgesMeta(hit, node, byId, graph) {
             continue;
         calleeCount++;
         const tn = byId.get(e.target);
-        if (tn && tn.kind !== "file" && !seen.has(tn.id) && rel.length < 3) {
+        if (tn && !isFileLikeNode(tn) && !seen.has(tn.id) && rel.length < 3) {
             seen.add(tn.id);
             rel.push(`→ ${tn.name}`);
         }
@@ -2250,7 +2262,7 @@ function attachCompactEdgesMeta(hit, node, byId, graph) {
             continue;
         callerCount++;
         const sn = byId.get(e.source);
-        if (sn && sn.kind !== "file" && !isTestPath(sn.path) && !seen.has(sn.id) && rel.length < 6) {
+        if (sn && !isFileLikeNode(sn) && !isTestPath(sn.path) && !seen.has(sn.id) && rel.length < 6) {
             seen.add(sn.id);
             rel.push(`← ${sn.name}`);
         }

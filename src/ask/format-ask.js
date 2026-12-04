@@ -78,12 +78,15 @@ function isStrongTopLexicalHit(r) {
     return false;
 }
 
-function escalationNudge(r) {
+function escalationNudge(r, mcpMode = false) {
     if ((r.mode !== "lexical" && r.mode !== "empty") || r.hits.length > 3)
         return "";
     if (r.hits.length >= 1 && isStrongTopLexicalHit(r))
         return "";
     const n = r.hits.length;
+    if (mcpMode) {
+        return `\n\n[plexer] ${n === 0 ? "no hits" : plural(n, "hit")} — try \`plexer_find_all\`, \`plexer_file_api\`, or \`plexer_trace_calls\`.`;
+    }
     return `\n\n[plexer] ${n === 0 ? "no hits" : plural(n, "hit")} — try \`plexer grep "<lit>"\`, \`skeleton <file>\`, or \`callers <sym>\`.`;
 }
 
@@ -104,7 +107,7 @@ function scopeFooterLines(r) {
 }
 
 /** Render an {@link AskResult} as a compact markdown context pack. */
-export function formatAsk(r) {
+export function formatAsk(r, opts = {}) {
     const qHead = r.query.length > 64 ? `${r.query.slice(0, 61)}…` : r.query;
     const head = `plexer ask — "${qHead}"  (${r.mode})`;
     const noteBlock = r.note
@@ -113,8 +116,9 @@ export function formatAsk(r) {
             .map((l) => (l.startsWith("structural index:") ? `⚠ ${l}` : l))
             .join("\n")
         : "";
+    const mcpMode = Boolean(opts?.mcpMode);
     if (r.hits.length === 0)
-        return `${head}\n\n${noteBlock || "no matches."}${escalationNudge(r)}\n`;
+        return `${head}\n\n${noteBlock || "no matches."}${escalationNudge(r, mcpMode)}\n`;
     const lines = noteBlock ? [head, "", noteBlock, ""] : [head, ""];
     if (r.mode === "structural") {
         formatStructuralAskHits(r.hits, lines);
@@ -124,5 +128,5 @@ export function formatAsk(r) {
         lines.push(...scopeFooterLines(r));
     }
     const body = lines.join("\n").trimEnd();
-    return body + escalationNudge(r) + "\n";
+    return body + escalationNudge(r, mcpMode) + "\n";
 }

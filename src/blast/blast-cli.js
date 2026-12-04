@@ -16,30 +16,38 @@ import { changedFiles, git, refExists } from "./diff.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
 const DEFAULT_DEPTH = 2;
 const ALLOWED_FORMATS = ["text", "markdown", "mermaid", "json"];
-function collectBlastReexportImporters(graph, reexportTargets, deletedOrRenamed, addWarmLang) {
-    if (graph._inEdges && deletedOrRenamed.length === 0) {
-        const frontier = [...reexportTargets];
-        for (let fi = 0; fi < frontier.length; fi++) {
-            for (const e of graph._inEdges.get(frontier[fi]) ?? []) {
-                if (e.relation !== "imports" && e.relation !== "reexports") continue;
-                addWarmLang(e.source);
-                if (e.relation === "reexports" && !reexportTargets.has(e.source)) {
-                    reexportTargets.add(e.source);
-                    frontier.push(e.source);
-                }
+function collectReexportsFromInEdges(inEdges, reexportTargets, addWarmLang) {
+    const frontier = [...reexportTargets];
+    for (let fi = 0; fi < frontier.length; fi++) {
+        for (const e of inEdges.get(frontier[fi]) ?? []) {
+            if (e.relation !== "imports" && e.relation !== "reexports") continue;
+            addWarmLang(e.source);
+            if (e.relation === "reexports" && !reexportTargets.has(e.source)) {
+                reexportTargets.add(e.source);
+                frontier.push(e.source);
             }
         }
-        return;
     }
-    for (const e of graph.edges ?? []) {
+}
+
+function collectReexportsByEdgeScan(edges, reexportTargets, deletedOrRenamed, addWarmLang) {
+    for (const e of edges) {
         if (e.relation !== "imports" && e.relation !== "reexports") continue;
         if (!reexportTargets.has(e.target) && !deletedOrRenamed.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
         addWarmLang(e.source);
         if (e.relation === "reexports") reexportTargets.add(e.source);
     }
-    for (const e of graph.edges ?? []) {
+    for (const e of edges) {
         if ((e.relation === "imports" || e.relation === "reexports") && reexportTargets.has(e.target)) addWarmLang(e.source);
     }
+}
+
+function collectBlastReexportImporters(graph, reexportTargets, deletedOrRenamed, addWarmLang) {
+    if (graph._inEdges && deletedOrRenamed.length === 0) {
+        collectReexportsFromInEdges(graph._inEdges, reexportTargets, addWarmLang);
+        return;
+    }
+    collectReexportsByEdgeScan(graph.edges ?? [], reexportTargets, deletedOrRenamed, addWarmLang);
 }
 
 function collectWarmBlastLanguageSets(diff, graph) {

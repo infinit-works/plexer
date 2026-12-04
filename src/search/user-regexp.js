@@ -5,9 +5,9 @@
  * Prevents catastrophic backtracking (ReDoS) patterns such as `(a+)+` or
  * `([a-z]*)*` from freezing the CLI or the stdio MCP server.
  */
-import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../blast/diff.js";
+import { tryReadFileSync, tryStatSync } from "../util/fs.js";
 
 const MAX_REGEX_PATTERN_LENGTH = 512;
 
@@ -351,17 +351,13 @@ export function findIgnoredMatchDirs(root, matcher, maxFiles = 60) {
         if (dirCount >= 8) continue;
         checkedPerDir.set(dirKey, dirCount + 1);
         totalChecked += 1;
-        try {
-            const absPath = join(root, rel);
-            const st = statSync(absPath);
-            if (!st.isFile() || st.size > 512_000) continue;
-            const text = readFileSync(absPath, "utf8");
-            if (text.includes("\0")) continue;
-            if (matcher(text)) {
-                hitDirs.add(dirKey);
-            }
-        } catch {
-            /* unreadable or binary ignored file */
+        const absPath = join(root, rel);
+        const st = tryStatSync(absPath);
+        if (!st?.isFile() || st.size > 512_000) continue;
+        const text = tryReadFileSync(absPath, "utf8");
+        if (text === null || text.includes("\0")) continue;
+        if (matcher(text)) {
+            hitDirs.add(dirKey);
         }
     }
     return [...hitDirs].sort();

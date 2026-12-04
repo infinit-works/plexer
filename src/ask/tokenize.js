@@ -153,19 +153,22 @@ function isInsideLineComment(text, matchOffset) {
     return /(?:^|\s)(?:\/\/|--(?:\s|$))/.test(prefix);
 }
 
+function shouldSkipStructuredLiteralMatch(text, pIdx, raw, matchOffset) {
+    if (!raw || raw.startsWith("//") || /^https?:$/.test(raw)) return true;
+    if (pIdx === 2 && PRIMITIVE_TYPE_ANN_RE.test(raw)) return true;
+    if ((pIdx === 0 || pIdx === 3) && isInsideLineComment(text, matchOffset)) return true;
+    if (pIdx !== 3) return false;
+    if (raw.includes("/*") || raw.includes("*/")) return true;
+    return !isWrappedInQuotes(text, matchOffset, raw.length) && REGEX_LITERAL_RE.test(raw);
+}
+
 function collectPatternStructuredLiterals(text, pIdx, record) {
     const re = STRUCTURED_PATTERNS[pIdx];
     re.lastIndex = 0;
     for (const m of text.matchAll(re)) {
         const raw = m[1];
-        if (!raw || raw.startsWith("//") || /^https?:$/.test(raw)) continue;
-        if (pIdx === 2 && PRIMITIVE_TYPE_ANN_RE.test(raw)) continue;
-        const matchOffset = (m.index ?? 0) + m[0].indexOf(raw);
-        if ((pIdx === 0 || pIdx === 3) && isInsideLineComment(text, matchOffset)) continue;
-        if (pIdx === 3) {
-            if (raw.includes("/*") || raw.includes("*/")) continue;
-            if (!isWrappedInQuotes(text, matchOffset, raw.length) && REGEX_LITERAL_RE.test(raw)) continue;
-        }
+        const matchOffset = (m.index ?? 0) + (raw ? m[0].indexOf(raw) : 0);
+        if (shouldSkipStructuredLiteralMatch(text, pIdx, raw, matchOffset)) continue;
         record(matchOffset, raw);
         const fmt = raw.match(/^\{[^}\s]+(![rsa])\}$/);
         if (fmt) record(matchOffset + 1, `{${fmt[1]}}`);

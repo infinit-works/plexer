@@ -87,9 +87,9 @@ function summarizeProdImpactedSites(impacted, changedSet) {
 
 /**
  * Compute v4 change risk score (`0..100`) and breakdown from AST site counts, confidence weights,
- * impacted depth distribution, area test coverage, layer violations, and co-change warnings.
+ * impacted depth distribution, area test coverage, layer violations, co-change warnings, and artifact links.
  */
-export function scoreBlastRisk({ changed = [], impacted = [], areas = [], layerViolations = [], coChanges = [] } = {}) {
+export function scoreBlastRisk({ changed = [], impacted = [], areas = [], layerViolations = [], coChanges = [], artifactLinks = [] } = {}) {
     const changedSet = new Set(changed.map((c) => c.path));
     const { directDependents, transitiveDependents, prodImpactedCount, rawSiteCount, weightedSites, impactedProdFiles } =
         summarizeProdImpactedSites(impacted, changedSet);
@@ -103,15 +103,17 @@ export function scoreBlastRisk({ changed = [], impacted = [], areas = [], layerV
     const untestedRatio = totalTestAreas > 0 ? (untestedAreas + 0.5 * staleAreas) / totalTestAreas : 0;
     const violationCount = Array.isArray(layerViolations) ? layerViolations.length : 0;
     const coChangeCount = Array.isArray(coChanges) ? coChanges.length : 0;
+    const artifactLinkCount = Array.isArray(artifactLinks) ? artifactLinks.length : 0;
     const impactPts = 50 * (1 - Math.exp(-weightedSites / 12));
     const breadthPts = 25 * (1 - Math.exp(-impactedProdFiles.size / 6));
     const testGapPts = prodImpactedCount > 0 || areas.some((a) => a.behavioural > 0) ? 15 * untestedRatio : 0;
-    const archPts = Math.min(10, violationCount * 5 + coChangeCount * 2.5);
+    const archPts = Math.min(10, violationCount * 5 + coChangeCount * 2.5 + artifactLinkCount * 2);
     const score = Math.min(100, Math.round(impactPts + breadthPts + testGapPts + archPts));
     return {
         score, level: classifyRiskLevel(score), siteCount: rawSiteCount,
         confidenceWeightedSites: Math.round(weightedSites * 100) / 100,
         directDependents, transitiveDependents, impactedFiles: impactedProdFiles.size,
         untestedAreas, staleAreas, layerViolations: violationCount, coChanges: coChangeCount,
+        ...(artifactLinkCount > 0 ? { artifactLinks: artifactLinkCount } : {}),
     };
 }

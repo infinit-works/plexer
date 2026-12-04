@@ -1,9 +1,9 @@
 /**
  * Full and incremental SQLite BM25 posting writer (`writeAskIndex`).
  */
-import { closeSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { isArtifactNode } from "../context/symbol-query.js";
 import {
     cleanupLegacyCacheFiles,
     checkpointSqliteStore,
@@ -17,6 +17,7 @@ import {
     sqliteStorePath,
     withSqliteTransaction,
 } from "../storage/sqlite-store.js";
+import { isFileLikeNode, tryCloseSync, tryUnlinkSync } from "../util/fs.js";
 import { searchBody } from "../util/id.js";
 import { readSourceFile } from "../util/source.js";
 import { spanRange } from "../util/span.js";
@@ -84,7 +85,7 @@ function resolveBodyTextForNode(n, repoRoot, fileLineCache) {
     if (!range)
         return "";
     const slice = lines.slice(Math.max(0, range.start - 1), Math.min(lines.length, range.end)).join("\n");
-    return searchBody(slice, n.kind === "file" ? 16000 : 5000);
+    return searchBody(slice, isFileLikeNode(n) ? 16000 : 5000);
 }
 
 function computeAvgLensAndDfSql(store) {
@@ -278,10 +279,8 @@ function readAskChunkFileSlice(fp, sharedChunkBuf) {
             chunkBuf = nextShared.subarray(0, readOff);
         }
     } finally {
-        if (fd >= 0) {
-            try { closeSync(fd); } catch { /* ignore */ }
-        }
-        try { unlinkSync(fp); } catch { /* ignore */ }
+        tryCloseSync(fd);
+        tryUnlinkSync(fp);
     }
     return { chunkBuf, nextShared };
 }
@@ -380,17 +379,14 @@ function flushAskVocabTable(store, vocabCounts) {
     vocabBatch.flush();
 }
 
-function emitFullAskDocsLoop(
-    allDocs, askNodeMeta, chunkFiles, pageranks, prIsArr, repoRoot, fileLineCache,
-    docBatch, slabs, lensSums, vocabCounts,
-) {
+function createFallbackAskDocEmitter(repoRoot, fileLineCache, docBatch, slabs, lensSums, vocabCounts) {
     const pathCache = { path: null, pathMap: null, pathExactMap: null, pathVocabTokens: null };
     const tmpCompounds = new Map();
     const channelPool = {
         name: new Map(), sig: new Map(), summary: new Map(), body: new Map(),
         literals: new Map(), stem: new Map(), exact_ident: new Map(),
     };
-    const emitFallback = (docId, n, pr) => {
+    return (docId, n, pr) => {
         const bodyText = n.kind === "doc" ? (n.body_text ?? "") : resolveBodyTextForNode(n, repoRoot, fileLineCache);
         const { channels, fieldLens } = buildChannelPostings(n, bodyText, pathCache, channelPool);
         if (n.kind !== "doc" && n.body_text !== undefined) n.body_text = undefined;
@@ -408,6 +404,52 @@ function emitFullAskDocsLoop(
             for (const [term, tf] of channels[ch]) slabs.pushTermPosting(ci, term, docId, tf);
         }
     };
+}
+
+function partitionAskDocsByChunk(allDocs, askNodeMeta, chunkCount) {
+    const chunkBuckets = Array.from({ length: chunkCount }, () => []);
+    const fallbackIndices = [];
+    for (let i = 0; i < allDocs.length; i++) {
+        const pre = askNodeMeta ? askNodeMeta.get(allDocs[i]) : null;
+        if (pre && pre.fi >= 0 && pre.fi < chunkCount) chunkBuckets[pre.fi].push(i);
+        else fallbackIndices.push(i);
+    }
+    return { chunkBuckets, fallbackIndices };
+}
+
+function buildChunkLocalToGlobal(rawDict, slabs) {
+    if (!Array.isArray(rawDict) || rawDict.length === 0)
+        return null;
+    const localToGlobal = new Int32Array(rawDict.length >>> 1);
+    for (let k = 0; k < localToGlobal.length; k++) {
+        localToGlobal[k] = slabs.getOrAddTid(rawDict[k << 1], rawDict[(k << 1) + 1]);
+    }
+    return localToGlobal;
+}
+
+function emitAskDocsBucket(indices, allDocs, askNodeMeta, chunkBuf, localToGlobal, nodePr, docBatch, slabs, lensSums, emitFallback, startDocId) {
+    let nextDocId = startDocId;
+    for (const i of indices) {
+        const n = allDocs[i];
+        const pre = askNodeMeta ? askNodeMeta.get(n) : null;
+        if (chunkBuf && pre) {
+            emitPreEncodedAskDoc(docBatch, slabs, lensSums, nextDocId++, n, nodePr(n, i), chunkBuf, pre.off, localToGlobal);
+        }
+        else if (!chunkBuf && pre?.buf) {
+            emitPreEncodedAskDoc(docBatch, slabs, lensSums, nextDocId++, n, nodePr(n, i), pre.buf, pre.off);
+        }
+        else {
+            emitFallback(nextDocId++, n, nodePr(n, i));
+        }
+    }
+    return nextDocId;
+}
+
+function emitFullAskDocsLoop(
+    allDocs, askNodeMeta, chunkFiles, pageranks, prIsArr, repoRoot, fileLineCache,
+    docBatch, slabs, lensSums, vocabCounts,
+) {
+    const emitFallback = createFallbackAskDocEmitter(repoRoot, fileLineCache, docBatch, slabs, lensSums, vocabCounts);
     const nodePr = (n, i) => (n.kind === "doc" ? 0 : prIsArr ? pageranks[i] : (pageranks?.get(n.id) ?? 0));
     if (!chunkFiles) {
         for (let i = 0; i < allDocs.length; i++) {
@@ -418,42 +460,21 @@ function emitFullAskDocsLoop(
         }
         return;
     }
-    const chunkBuckets = Array.from({ length: chunkFiles.length }, () => []);
+    const { chunkBuckets, fallbackIndices } = partitionAskDocsByChunk(allDocs, askNodeMeta, chunkFiles.length);
     const chunkTermDicts = askNodeMeta?.chunkTermDicts ?? null;
-    const fallbackIndices = [];
-    for (let i = 0; i < allDocs.length; i++) {
-        const pre = askNodeMeta ? askNodeMeta.get(allDocs[i]) : null;
-        if (pre && pre.fi >= 0 && pre.fi < chunkBuckets.length) chunkBuckets[pre.fi].push(i);
-        else fallbackIndices.push(i);
-    }
     let nextDocId = 1;
     let sharedChunkBuf = Buffer.allocUnsafe(1024 * 1024);
     for (let fi = 0; fi < chunkFiles.length; fi++) {
         const sliceRes = chunkFiles[fi] ? readAskChunkFileSlice(chunkFiles[fi], sharedChunkBuf) : { chunkBuf: null, nextShared: sharedChunkBuf };
         sharedChunkBuf = sliceRes.nextShared;
-        const rawDict = chunkTermDicts ? chunkTermDicts[fi] : null;
-        let localToGlobal = null;
-        if (Array.isArray(rawDict) && rawDict.length > 0) {
-            localToGlobal = new Int32Array(rawDict.length >>> 1);
-            for (let k = 0; k < localToGlobal.length; k++) localToGlobal[k] = slabs.getOrAddTid(rawDict[k << 1], rawDict[(k << 1) + 1]);
-            chunkTermDicts[fi] = null;
-        }
-        for (const i of chunkBuckets[fi]) {
-            const n = allDocs[i];
-            const pre = askNodeMeta.get(n);
-            if (sliceRes.chunkBuf && pre) emitPreEncodedAskDoc(docBatch, slabs, lensSums, nextDocId++, n, nodePr(n, i), sliceRes.chunkBuf, pre.off, localToGlobal);
-            else emitFallback(nextDocId++, n, nodePr(n, i));
-        }
+        const localToGlobal = chunkTermDicts ? buildChunkLocalToGlobal(chunkTermDicts[fi], slabs) : null;
+        if (chunkTermDicts) chunkTermDicts[fi] = null;
+        nextDocId = emitAskDocsBucket(chunkBuckets[fi], allDocs, askNodeMeta, sliceRes.chunkBuf, localToGlobal, nodePr, docBatch, slabs, lensSums, emitFallback, nextDocId);
         docBatch.flush();
         chunkBuckets[fi] = null;
     }
     chunkFiles.length = 0;
-    for (const i of fallbackIndices) {
-        const n = allDocs[i];
-        const pre = askNodeMeta ? askNodeMeta.get(n) : null;
-        if (pre?.buf) emitPreEncodedAskDoc(docBatch, slabs, lensSums, nextDocId++, n, nodePr(n, i), pre.buf, pre.off);
-        else emitFallback(nextDocId++, n, nodePr(n, i));
-    }
+    emitAskDocsBucket(fallbackIndices, allDocs, askNodeMeta, null, null, nodePr, docBatch, slabs, lensSums, emitFallback, nextDocId);
 }
 
 function writeFullAskIndexTx(store, codeNodes, mdNodes, pageranks, repoRoot, fileLineCache, docsDigest, askNodeMeta = null, workerVocabCounts = null) {
@@ -640,38 +661,40 @@ function fetchExistingPackedPostingsMap(store, ch, terms) {
     return existingByTerm;
 }
 
-function filterStaleIdsFromPrevPosting(prevArr, staleSorted, staleDocIds, mergeScratch) {
-    if (!prevArr || prevArr.length === 0) return 0;
-    if (staleSorted.length === 0) {
-        mergeScratch.set(prevArr, 0);
-        return prevArr.length;
+function findPostingPairLowerBound(prevArr, loStart, prevPairs, targetDocId) {
+    let lo = loStart;
+    let hi = prevPairs;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (prevArr[mid << 1] < targetDocId) lo = mid + 1;
+        else hi = mid;
     }
+    return lo;
+}
+
+function filterStaleIdsBinarySearch(prevArr, staleSorted, mergeScratch) {
+    const prevPairs = prevArr.length >>> 1;
     let outLen = 0;
-    if (staleSorted.length <= 32 && prevArr.length >= 64) {
-        const prevPairs = prevArr.length >>> 1;
-        let srcPair = 0;
-        for (const sd of staleSorted) {
-            let lo = srcPair;
-            let hi = prevPairs;
-            while (lo < hi) {
-                const mid = (lo + hi) >>> 1;
-                if (prevArr[mid << 1] < sd) lo = mid + 1;
-                else hi = mid;
-            }
-            if (lo > srcPair) {
-                const slice = prevArr.subarray(srcPair << 1, lo << 1);
-                mergeScratch.set(slice, outLen);
-                outLen += slice.length;
-            }
-            srcPair = (lo < prevPairs && prevArr[lo << 1] === sd) ? lo + 1 : lo;
+    let srcPair = 0;
+    for (const sd of staleSorted) {
+        const lo = findPostingPairLowerBound(prevArr, srcPair, prevPairs, sd);
+        if (lo > srcPair) {
+            const slice = prevArr.subarray(srcPair << 1, lo << 1);
+            mergeScratch.set(slice, outLen);
+            outLen += slice.length;
         }
-        if (srcPair < prevPairs) {
-            const tail = prevArr.subarray(srcPair << 1);
-            mergeScratch.set(tail, outLen);
-            outLen += tail.length;
-        }
-        return outLen;
+        srcPair = (lo < prevPairs && prevArr[lo << 1] === sd) ? lo + 1 : lo;
     }
+    if (srcPair < prevPairs) {
+        const tail = prevArr.subarray(srcPair << 1);
+        mergeScratch.set(tail, outLen);
+        outLen += tail.length;
+    }
+    return outLen;
+}
+
+function filterStaleIdsLinear(prevArr, staleDocIds, mergeScratch) {
+    let outLen = 0;
     for (let j = 0; j < prevArr.length; j += 2) {
         if (!staleDocIds.has(prevArr[j])) {
             mergeScratch[outLen++] = prevArr[j];
@@ -679,6 +702,18 @@ function filterStaleIdsFromPrevPosting(prevArr, staleSorted, staleDocIds, mergeS
         }
     }
     return outLen;
+}
+
+function filterStaleIdsFromPrevPosting(prevArr, staleSorted, staleDocIds, mergeScratch) {
+    if (!prevArr || prevArr.length === 0) return 0;
+    if (staleSorted.length === 0) {
+        mergeScratch.set(prevArr, 0);
+        return prevArr.length;
+    }
+    if (staleSorted.length <= 32 && prevArr.length >= 64) {
+        return filterStaleIdsBinarySearch(prevArr, staleSorted, mergeScratch);
+    }
+    return filterStaleIdsLinear(prevArr, staleDocIds, mergeScratch);
 }
 
 function mergeChannelPackedPostingsTx(store, ch, tm, staleSorted, staleDocIds, scratchState) {
@@ -715,13 +750,11 @@ function mergeChannelPackedPostingsTx(store, ch, tm, staleSorted, staleDocIds, s
     if (useBatchUpsert) scratchState.termMergeBatch.flush();
 }
 
-function updateIncrementalPackedPostingsTx(
-    store, staleRows, nodesToInsert, maxDocId, pageranks, oldPrByNodeId, repoRoot, fileLineCache, lensSums, docCount,
-) {
+function removeStalePackedDocsTx(store, staleRows, lensSums, initialDocCount, touchedByChan) {
     const staleDocIds = new Set();
-    const touchedByChan = new Map(ASK_CHANNELS.map((ch) => [ch, new Map()]));
     const selectDocTerms = prepareStmt(store, "SELECT terms_blob FROM ask_docs WHERE doc_id = ?");
     const deleteDocById = prepareStmt(store, "DELETE FROM ask_docs WHERE doc_id = ?");
+    let docCount = initialDocCount;
     for (const row of staleRows) {
         const oldDocId = Number(row.doc_id);
         staleDocIds.add(oldDocId);
@@ -735,10 +768,27 @@ function updateIncrementalPackedPostingsTx(
         }
         deleteDocById.run(oldDocId);
     }
+    return { staleDocIds, docCount };
+}
 
+function recordInsertedNodeChannels(channels, docId, touchedByChan) {
+    for (const ch of ASK_CHANNELS) {
+        const tm = touchedByChan.get(ch);
+        for (const [term, tf] of channels[ch]) {
+            let added = tm.get(term);
+            if (!added) tm.set(term, (added = []));
+            added.push(docId, tf);
+        }
+    }
+}
+
+function insertIncrementalPackedDocsTx(
+    store, nodesToInsert, maxDocId, pageranks, oldPrByNodeId, repoRoot, fileLineCache, lensSums, initialDocCount, touchedByChan,
+) {
     const insertDoc = prepareStmt(store, ASK_DOC_INSERT_SQL);
     const pathCache = { path: null, pathMap: null, pathExactMap: null, pathVocabTokens: null };
     let nextDocId = maxDocId + 1;
+    let docCount = initialDocCount;
     for (const n of nodesToInsert) {
         const docId = nextDocId++;
         const isDoc = n.kind === "doc";
@@ -752,18 +802,16 @@ function updateIncrementalPackedPostingsTx(
             fieldLens.name, fieldLens.path, fieldLens.sig, fieldLens.summary,
             fieldLens.literals, fieldLens.body, fieldLens.exact_ident, pr, encodeDocTermsBlob(channels),
         );
-        for (const ch of ASK_CHANNELS) {
-            const tm = touchedByChan.get(ch);
-            for (const [term, tf] of channels[ch]) {
-                let added = tm.get(term);
-                if (!added) tm.set(term, (added = []));
-                added.push(docId, tf);
-            }
+        recordInsertedNodeChannels(channels, docId, touchedByChan);
+        if (lensSums) {
+            for (const ch of ASK_CHANNELS) lensSums[ch] += fieldLens[ch];
+            docCount++;
         }
-        if (lensSums) { for (const ch of ASK_CHANNELS) lensSums[ch] += fieldLens[ch]; docCount++; }
     }
+    return docCount;
+}
 
-    const staleSorted = [...staleDocIds].sort((a, b) => a - b);
+function createPackedMergeScratchState(store) {
     const mergeScratch = new Int32Array(4096);
     const scratchState = {
         mergeScratch,
@@ -771,11 +819,28 @@ function updateIncrementalPackedPostingsTx(
         mergeArena: new Uint8Array(256 * 1024),
         mergeArenaOff: 0,
         upsertTerm: prepareStmt(store, "INSERT OR REPLACE INTO ask_term_postings(channel, term, df, postings) VALUES (?, ?, ?, ?)"),
-        termMergeBatch: createBatchInserter(store, "INSERT OR REPLACE INTO ask_term_postings(channel, term, df, postings)", 4, 64, () => { scratchState.mergeArenaOff = 0; }),
+        termMergeBatch: null,
         delTerm: prepareStmt(store, "DELETE FROM ask_term_postings WHERE channel = ? AND term = ?"),
     };
+    scratchState.termMergeBatch = createBatchInserter(
+        store, "INSERT OR REPLACE INTO ask_term_postings(channel, term, df, postings)", 4, 64,
+        () => { scratchState.mergeArenaOff = 0; },
+    );
+    return scratchState;
+}
+
+function updateIncrementalPackedPostingsTx(
+    store, staleRows, nodesToInsert, maxDocId, pageranks, oldPrByNodeId, repoRoot, fileLineCache, lensSums, initialDocCount,
+) {
+    const touchedByChan = new Map(ASK_CHANNELS.map((ch) => [ch, new Map()]));
+    const removed = removeStalePackedDocsTx(store, staleRows, lensSums, initialDocCount, touchedByChan);
+    const docCount = insertIncrementalPackedDocsTx(
+        store, nodesToInsert, maxDocId, pageranks, oldPrByNodeId, repoRoot, fileLineCache, lensSums, removed.docCount, touchedByChan,
+    );
+    const staleSorted = [...removed.staleDocIds].sort((a, b) => a - b);
+    const scratchState = createPackedMergeScratchState(store);
     for (const [ch, tm] of touchedByChan) {
-        if (tm.size > 0) mergeChannelPackedPostingsTx(store, ch, tm, staleSorted, staleDocIds, scratchState);
+        if (tm.size > 0) mergeChannelPackedPostingsTx(store, ch, tm, staleSorted, removed.staleDocIds, scratchState);
     }
     return docCount;
 }
@@ -891,8 +956,10 @@ export function writeAskIndex(outDir, graph, optsOrPrior) {
     const opts = normalizeWriteOpts(optsOrPrior);
     const store = openSqliteStore(outDir, { create: true });
     const repoRoot = inferRepoRoot(outDir, opts);
-    const rawNodes = graph?.nodes ?? [];
+    const rawNodes = (graph?.nodes ?? []).filter((n) => !isArtifactNode(n));
     const codeNodes = opts.alreadySorted ? rawNodes : [...rawNodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const filteredDirtyNodes = Array.isArray(opts.dirtyNodes) ? opts.dirtyNodes.filter((n) => !isArtifactNode(n)) : opts.dirtyNodes;
+    const filteredPrevTouched = Array.isArray(opts.prevTouchedNodes) ? opts.prevTouchedNodes.filter((n) => !isArtifactNode(n)) : opts.prevTouchedNodes;
     const dirtyPaths = opts.dirtyPaths ? new Set(opts.dirtyPaths) : null;
     const deletedPaths = opts.deletedPaths ? new Set(opts.deletedPaths) : null;
     const forceFull = opts.fullRebuild === true || (!dirtyPaths && !deletedPaths);
@@ -905,9 +972,13 @@ export function writeAskIndex(outDir, graph, optsOrPrior) {
     const canIncremental = !forceFull && existingDocCount > 0;
     const prevMeta = canIncremental ? metaSnap : null;
     const touchedCount = (dirtyPaths?.size ?? 0) + (deletedPaths?.size ?? 0);
-    const pageranks = opts.pageranks ?? (!canIncremental
-        ? computeStaticPagerankArray(codeNodes, graph?.edges ?? [])
-        : touchedCount > 32 ? computeStaticPageranks(codeNodes, graph?.edges ?? []) : null);
+    const providedPr = opts.pageranks;
+    const prUsable = providedPr && (!(providedPr instanceof Float64Array) || providedPr.length === codeNodes.length);
+    const pageranks = prUsable
+        ? providedPr
+        : (!canIncremental
+            ? computeStaticPagerankArray(codeNodes, graph?.edges ?? [])
+            : touchedCount > 32 ? computeStaticPageranks(codeNodes, graph?.edges ?? []) : null);
     const { mdNodes, docsDigest, docsUnchanged } = resolveAskMarkdownDocsForWrite(opts, repoRoot, canIncremental, prevMeta);
     const legacyAlreadyCleaned = prevMeta ? prevMeta.legacy_cleaned === "1" : getSqliteMeta(store, "legacy_cleaned") === "1";
 
@@ -917,7 +988,7 @@ export function writeAskIndex(outDir, graph, optsOrPrior) {
             writeFullAskIndexTx(store, codeNodes, mdNodes, pageranks, repoRoot, fileLineCache, docsDigest, opts.askNodeMeta ?? null, opts.workerVocabCounts ?? null);
             return;
         }
-        writeIncrementalAskIndexTx(store, codeNodes, mdNodes, dirtyPaths, deletedPaths, pageranks, repoRoot, fileLineCache, docsDigest, prevMeta, docsUnchanged, existingDocCount, opts.prevTouchedNodes, opts.dirtyNodes);
+        writeIncrementalAskIndexTx(store, codeNodes, mdNodes, dirtyPaths, deletedPaths, pageranks, repoRoot, fileLineCache, docsDigest, prevMeta, docsUnchanged, existingDocCount, filteredPrevTouched, filteredDirtyNodes);
     });
     if (!legacyAlreadyCleaned) {
         cleanupLegacyCacheFiles(outDir);

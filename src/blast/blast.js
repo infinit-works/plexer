@@ -15,22 +15,24 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
-import { contextDirFor } from "../context/node-file.js";
 import { loadGraphCached } from "../context/graph-store.js";
+import { contextDirFor } from "../context/node-file.js";
+import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
 import { containerLangOf, extractContainer } from "../graph/container.js";
 import { extractFile, languageLabelOf } from "../graph/extract.js";
 import { extractGeneric, genericLangOf } from "../graph/generic.js";
 import { canonicalFileStem } from "../graph/test-links.js";
-import { impactOfMany, parseWalkDepth } from "../graph/traverse.js";
-import { resolveEdgeEvidenceForHit, scoreBlastRisk } from "./risk.js";
+import { artifactLinksForTarget, impactOfMany, parseWalkDepth } from "../graph/traverse.js";
+import { isFileLikeNode } from "../util/fs.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { globToRegExp, isTestPath, pushMap, toPosixPath } from "../util/paths.js";
-import { parseLayerRuleEntry } from "./layer-rules.js";
 import { readJson } from "../util/state.js";
 import { changedFiles, readPreImageFile, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
 import { escapeRegExp, spanRange } from "./evidence.js";
 import { analyzeGitHistory, untouchedCoChanges } from "./history.js";
+import { parseLayerRuleEntry } from "./layer-rules.js";
 import { dirLabel, moduleIndex, parentDir, shortLabel } from "./modules.js";
+import { resolveEdgeEvidenceForHit, scoreBlastRisk } from "./risk.js";
 /**
  * The innermost symbols whose spans overlap any changed range in `path`.
  *
@@ -92,14 +94,97 @@ function collectBlastGoDirs(graph) {
 }
 function findFileNodeInBucket(list) {
     if (!list) return undefined;
+    let fallback;
     for (let i = 0; i < list.length; i++) {
         if (list[i].kind === "file") return list[i];
+        if (!fallback && isFileLikeNode(list[i])) fallback = list[i];
     }
-    return undefined;
+    return fallback;
+}
+function isBlastWalkEdge(e) {
+    return e.relation !== "contains" && !ARTIFACT_LINK_RELATIONS.has(e.relation);
+}
+function createBlastSymbolsLookup(nodesByPath) {
+    const symCache = new Map();
+    return {
+        get(p) {
+            const cached = symCache.get(p);
+            if (cached !== undefined) return cached;
+            const list = nodesByPath.get(p);
+            if (!list) {
+                symCache.set(p, undefined);
+                return undefined;
+            }
+            const syms = [];
+            for (let i = 0; i < list.length; i++) {
+                const n = list[i];
+                if (isFileLikeNode(n)) continue;
+                const b = spanRange(n.span);
+                if (b) syms.push({ node: n, ...b });
+            }
+            symCache.set(p, syms);
+            return syms;
+        },
+    };
+}
+function createBlastEdgesBySourceLookup(graph, outEdges, outCache) {
+    return {
+        get(s) {
+            let list = outCache.get(s);
+            if (list !== undefined) return list;
+            if (outEdges) {
+                const raw = outEdges.get(s);
+                list = raw ? raw.filter(isBlastWalkEdge) : [];
+            }
+            else {
+                list = graph.edges.filter((e) => e.source === s && isBlastWalkEdge(e));
+            }
+            outCache.set(s, list);
+            return list;
+        },
+    };
+}
+function primeBlastEdgesBySource(graph, outEdges, outCache, sourceIds) {
+    if (outEdges || !sourceIds || sourceIds.length === 0) return;
+    const wanted = new Set();
+    for (let i = 0; i < sourceIds.length; i++) {
+        const id = sourceIds[i];
+        if (id && !outCache.has(id)) {
+            wanted.add(id);
+            outCache.set(id, []);
+        }
+    }
+    if (wanted.size === 0) return;
+    for (let i = 0; i < graph.edges.length; i++) {
+        const e = graph.edges[i];
+        if (isBlastWalkEdge(e) && wanted.has(e.source))
+            outCache.get(e.source).push(e);
+    }
+}
+function createBlastImportersLookup(inEdges) {
+    const impCache = new Map();
+    return {
+        get(t) {
+            let list = impCache.get(t);
+            if (list !== undefined) return list;
+            const raw = inEdges.get(t);
+            list = raw ? raw.filter((e) => e.relation === "imports" || e.relation === "reexports") : [];
+            impCache.set(t, list);
+            return list;
+        },
+    };
+}
+function collectUnresolvedBlastImports(inEdges, byId) {
+    const unresolved = [];
+    for (const list of inEdges.values()) {
+        for (let i = 0; i < list.length; i++) {
+            if (list[i].relation === "imports" && !byId.has(list[i].target))
+                unresolved.push(list[i]);
+        }
+    }
+    return unresolved;
 }
 function buildIndexedBlastGraphView(graph, byId, nodesByPath, inEdges, outEdges) {
-    const symCache = new Map();
-    const impCache = new Map();
     const outCache = new Map();
     let goDirs = null;
     let unresolved = null;
@@ -114,74 +199,41 @@ function buildIndexedBlastGraphView(graph, byId, nodesByPath, inEdges, outEdges)
             has: (d) => getGoDirs().has(d),
             get: (d) => getGoDirs().get(d),
         },
-        symbolsByFile: {
-            get(p) {
-                const cached = symCache.get(p);
-                if (cached !== undefined) return cached;
-                const list = nodesByPath.get(p);
-                if (!list) { symCache.set(p, undefined); return undefined; }
-                const syms = [];
-                for (let i = 0; i < list.length; i++) {
-                    const n = list[i];
-                    if (n.kind === "file") continue;
-                    const b = spanRange(n.span);
-                    if (b) syms.push({ node: n, ...b });
-                }
-                symCache.set(p, syms);
-                return syms;
-            },
-        },
-        primeEdgesBySource(sourceIds) {
-            if (outEdges || !sourceIds || sourceIds.length === 0) return;
-            const wanted = new Set();
-            for (let i = 0; i < sourceIds.length; i++) {
-                const id = sourceIds[i];
-                if (id && !outCache.has(id)) { wanted.add(id); outCache.set(id, []); }
-            }
-            if (wanted.size === 0) return;
-            for (let i = 0; i < graph.edges.length; i++) {
-                const e = graph.edges[i];
-                if (e.relation !== "contains" && wanted.has(e.source)) outCache.get(e.source).push(e);
-            }
-        },
-        edgesBySource: {
-            get(s) {
-                let list = outCache.get(s);
-                if (list !== undefined) return list;
-                if (outEdges) {
-                    const raw = outEdges.get(s);
-                    list = raw ? raw.filter((e) => e.relation !== "contains") : [];
-                } else {
-                    list = graph.edges.filter((e) => e.source === s && e.relation !== "contains");
-                }
-                outCache.set(s, list);
-                return list;
-            },
-        },
-        importersByTarget: {
-            get(t) {
-                let list = impCache.get(t);
-                if (list !== undefined) return list;
-                const raw = inEdges.get(t);
-                list = raw ? raw.filter((e) => e.relation === "imports" || e.relation === "reexports") : [];
-                impCache.set(t, list);
-                return list;
-            },
-        },
+        symbolsByFile: createBlastSymbolsLookup(nodesByPath),
+        primeEdgesBySource: (sourceIds) => primeBlastEdgesBySource(graph, outEdges, outCache, sourceIds),
+        edgesBySource: createBlastEdgesBySourceLookup(graph, outEdges, outCache),
+        importersByTarget: createBlastImportersLookup(inEdges),
         incomingTargets: {
-            has: (t) => (inEdges.get(t) ?? []).some((e) => e.relation !== "contains"),
+            has: (t) => (inEdges.get(t) ?? []).some(isBlastWalkEdge),
         },
         get unresolvedImports() {
-            if (unresolved !== null) return unresolved;
-            unresolved = [];
-            for (const list of inEdges.values()) {
-                for (let i = 0; i < list.length; i++) {
-                    if (list[i].relation === "imports" && !byId.has(list[i].target)) unresolved.push(list[i]);
-                }
-            }
-            return unresolved;
+            return (unresolved ??= collectUnresolvedBlastImports(inEdges, byId));
         },
     };
+}
+function indexScanBlastNode(n, fileNodes, goFilesByDir, symbolsByFile) {
+    if (isArtifactNode(n)) {
+        if (n.path && !fileNodes.has(n.path))
+            fileNodes.set(n.path, n);
+        return;
+    }
+    if (n.kind === "file") {
+        fileNodes.set(n.path, n);
+        if (n.path.endsWith(".go") && !n.path.endsWith("_test.go"))
+            pushMap(goFilesByDir, posix.dirname(toPosixPath(n.path)), n.path);
+        return;
+    }
+    const b = spanRange(n.span);
+    if (b) pushMap(symbolsByFile, n.path, { node: n, ...b });
+}
+function indexScanBlastEdge(e, byId, edgesBySource, importersByTarget, incomingTargets, unresolvedImports) {
+    if (!isBlastWalkEdge(e)) return;
+    pushMap(edgesBySource, e.source, e);
+    incomingTargets.add(e.target);
+    if (e.relation === "imports" || e.relation === "reexports")
+        pushMap(importersByTarget, e.target, e);
+    if (e.relation === "imports" && !byId.has(e.target))
+        unresolvedImports.push(e);
 }
 function buildScanBlastGraphView(graph, byId) {
     const fileNodes = new Map();
@@ -191,23 +243,10 @@ function buildScanBlastGraphView(graph, byId) {
     const importersByTarget = new Map();
     const incomingTargets = new Set();
     const unresolvedImports = [];
-    for (const n of graph.nodes) {
-        if (n.kind === "file") {
-            fileNodes.set(n.path, n);
-            if (n.path.endsWith(".go") && !n.path.endsWith("_test.go"))
-                pushMap(goFilesByDir, posix.dirname(toPosixPath(n.path)), n.path);
-            continue;
-        }
-        const b = spanRange(n.span);
-        if (b) pushMap(symbolsByFile, n.path, { node: n, ...b });
-    }
-    for (const e of graph.edges) {
-        if (e.relation === "contains") continue;
-        pushMap(edgesBySource, e.source, e);
-        incomingTargets.add(e.target);
-        if (e.relation === "imports" || e.relation === "reexports") pushMap(importersByTarget, e.target, e);
-        if (e.relation === "imports" && !byId.has(e.target)) unresolvedImports.push(e);
-    }
+    for (const n of graph.nodes)
+        indexScanBlastNode(n, fileNodes, goFilesByDir, symbolsByFile);
+    for (const e of graph.edges)
+        indexScanBlastEdge(e, byId, edgesBySource, importersByTarget, incomingTargets, unresolvedImports);
     return { byId, fileNodes, goFilesByDir, symbolsByFile, edgesBySource, importersByTarget, incomingTargets, unresolvedImports };
 }
 function indexBlastGraphNodes(graph) {
@@ -860,7 +899,7 @@ function collectBlastHitsForFile(graph, idx, file, resolved, depth, rootDir, dep
     for (const node of displaySeeds) {
         seeds.push({
             id: node.id, name: node.name, kind: node.kind, path: node.path, span: node.span,
-            wholeFile: Boolean(node.wholeFile) || node.kind === "file",
+            wholeFile: Boolean(node.wholeFile) || isFileLikeNode(node),
         });
     }
     // One walk PER CHANGED FILE: seed `fileNode` alongside `symbolSeeds` (plus pre-image & unresolved targets).
@@ -900,6 +939,120 @@ function collectBlastSeedsAndImpacts(graph, changed, depth, opts = {}, basis = "
     }
     return { seeds, unindexed, deleted, seedNodes, merged, idx };
 }
+const ARTIFACT_OR_SCHEMA_PATH_RE = /\.(?:sql|prisma|proto|ya?ml|json|html?|md|mdx|toml|xml)$/i;
+
+function isArtifactOrSchemaTarget(node, path) {
+    if (node && (isArtifactNode(node) || node.kind === "schema" || node.kind === "table" || node.kind === "model"))
+        return true;
+    return typeof path === "string" && ARTIFACT_OR_SCHEMA_PATH_RE.test(path);
+}
+
+function nodesForBlastPath(graph, filePath) {
+    const byPath = graph._nodesByPath?.get(filePath);
+    if (Array.isArray(byPath))
+        return byPath;
+    return (graph.nodes ?? []).filter((n) => n.path === filePath);
+}
+
+function addArtifactTargetIfMatching(id, path, changedArtifactIds, byId) {
+    const node = id ? byId.get(id) : null;
+    if (!isArtifactOrSchemaTarget(node, path))
+        return;
+    if (id) changedArtifactIds.add(id);
+    if (path) changedArtifactIds.add(path);
+}
+
+function addChangedPathArtifactTargets(graph, filePath, targetIds, changedArtifactIds, byId) {
+    if (!filePath)
+        return;
+    targetIds.add(filePath);
+    addArtifactTargetIfMatching(filePath, filePath, changedArtifactIds, byId);
+    for (const n of nodesForBlastPath(graph, filePath)) {
+        if (!n?.id) continue;
+        targetIds.add(n.id);
+        addArtifactTargetIfMatching(n.id, n.path ?? filePath, changedArtifactIds, byId);
+    }
+}
+
+function buildBlastArtifactTargetSets(graph, changed, seeds, impacted, byId) {
+    const targetIds = new Set();
+    const changedArtifactIds = new Set();
+    for (const c of changed ?? []) {
+        addChangedPathArtifactTargets(graph, c?.path, targetIds, changedArtifactIds, byId);
+        addChangedPathArtifactTargets(graph, c?.oldPath, targetIds, changedArtifactIds, byId);
+    }
+    for (const s of seeds ?? []) {
+        if (s?.id) targetIds.add(s.id);
+        if (s?.path) targetIds.add(s.path);
+        addArtifactTargetIfMatching(s?.id, s?.path, changedArtifactIds, byId);
+    }
+    for (const h of impacted ?? []) {
+        if (h?.id) targetIds.add(h.id);
+        if (h?.path) targetIds.add(h.path);
+    }
+    return { targetIds, changedArtifactIds };
+}
+
+function toBlastArtifactEntry(l) {
+    const sourcePath = l.sourceNode?.path ?? l.source;
+    const targetPath = l.targetNode?.path ?? l.target;
+    if (!sourcePath || sourcePath === targetPath)
+        return null;
+    return {
+        source: l.source,
+        sourcePath,
+        target: l.target,
+        targetPath,
+        relation: l.relation,
+        ...(l.sites ? { sites: l.sites } : {}),
+        ...(l.rawRef ? { rawRef: l.rawRef } : {}),
+        ...(l.refKind ? { refKind: l.refKind } : {}),
+        ...(l.hop ? { hop: l.hop } : {}),
+        ...(l.via ? { via: l.via } : {}),
+        ...(l.direction ? { direction: l.direction } : {}),
+    };
+}
+
+function collectBlastArtifactLinks(graph, changed, seeds, impacted = []) {
+    if (!graph || (!changed?.length && !seeds?.length))
+        return [];
+    const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
+    const { targetIds, changedArtifactIds } = buildBlastArtifactTargetSets(graph, changed, seeds, impacted, byId);
+    if (targetIds.size === 0)
+        return [];
+    const rawLinks = artifactLinksForTarget(graph, targetIds, {
+        direction: "in",
+        includeBroken: false,
+        transitive: true,
+        includeSchema: true,
+    });
+    if (changedArtifactIds.size > 0) {
+        const outArt = artifactLinksForTarget(graph, changedArtifactIds, {
+            direction: "out",
+            includeBroken: false,
+            includeSchema: true,
+        });
+        for (const l of outArt)
+            rawLinks.push({ ...l, direction: "out" });
+    }
+    const out = [];
+    const seen = new Map();
+    for (const l of rawLinks) {
+        const entry = toBlastArtifactEntry(l);
+        if (!entry) continue;
+        const key = `${entry.sourcePath}\0${entry.targetPath}\0${entry.relation}`;
+        const prevIdx = seen.get(key);
+        if (prevIdx !== undefined) {
+            if ((entry.hop ?? 1) < (out[prevIdx].hop ?? 1))
+                out[prevIdx] = entry;
+            continue;
+        }
+        seen.set(key, out.length);
+        out.push(entry);
+    }
+    return out;
+}
+
 /** Compute the blast radius of `changed` against `graph`, or from a repo `dir` and `opts`. */
 export function blastRadius(graph, changed, basis = "working tree", opts = { depth: 2 }) {
     if (typeof graph === "string")
@@ -924,6 +1077,9 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
         testModules: grouped.testModules,
         areas: changedAreas(graph, changed, seedNodes, index, grouped.modules, idx),
     };
+    const artifactLinks = collectBlastArtifactLinks(graph, changed, seeds, impacted);
+    if (artifactLinks.length > 0)
+        res.artifactLinks = artifactLinks;
     if (opts?.gitHistory) {
         const coChanges = untouchedCoChanges(opts.gitHistory, changed.map((c) => c.path), graph);
         if (coChanges.length > 0)
@@ -941,6 +1097,7 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
         areas: res.areas,
         layerViolations: res.layerViolations,
         coChanges: res.coChanges,
+        artifactLinks: res.artifactLinks,
     });
     return res;
 }
@@ -1010,24 +1167,20 @@ function addIncomingTestPath(incoming, nodeById, targetId, sourceId) {
     if (!at) incoming.set(targetId, (at = new Set()));
     at.add(srcPath);
 }
-function buildTargetedInEdgesForSeeds(graph, idx, nodeById, seedIdSet, seedProdPaths, inDegree, incoming) {
-    if (graph._inEdges) {
-        for (const id of seedIdSet) {
-            const list = graph._inEdges.get(id) ?? [];
-            inDegree.set(id, list.length);
-            for (let i = 0; i < list.length; i++) addIncomingTestPath(incoming, nodeById, id, list[i].source);
-        }
-        return graph._inEdges;
-    }
+function collectSeedFileIds(seedProdPaths, idx) {
     const seedFileIds = new Set();
     for (const prodPath of seedProdPaths) {
         const fn = idx?.fileNodes?.get(prodPath);
         if (fn?.id) seedFileIds.add(fn.id);
     }
+    return seedFileIds;
+}
+function scanSeedTargetedEdges(edges, nodeById, seedIdSet, seedFileIds, inDegree, incoming) {
     const localInEdges = new Map();
     const barrelIds = new Set();
-    for (let i = 0; i < graph.edges.length; i++) {
-        const e = graph.edges[i];
+    for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        if (ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
         const isSeed = seedIdSet.has(e.target);
         const isSeedFile = seedFileIds.has(e.target);
         if (!isSeed && !isSeedFile) continue;
@@ -1040,13 +1193,39 @@ function buildTargetedInEdgesForSeeds(graph, idx, nodeById, seedIdSet, seedProdP
         inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1);
         addIncomingTestPath(incoming, nodeById, e.target, e.source);
     }
-    if (barrelIds.size > 0) {
-        for (let i = 0; i < graph.edges.length; i++) {
-            const e = graph.edges[i];
-            if (barrelIds.has(e.target)) pushMap(localInEdges, e.target, e);
+    return { localInEdges, barrelIds };
+}
+function appendBarrelIncomingEdges(edges, barrelIds, localInEdges) {
+    if (barrelIds.size === 0) return;
+    for (let i = 0; i < edges.length; i++) {
+        const e = edges[i];
+        if (barrelIds.has(e.target)) pushMap(localInEdges, e.target, e);
+    }
+}
+function buildTargetedInEdgesForSeeds(graph, idx, nodeById, seedIdSet, seedProdPaths, inDegree, incoming) {
+    if (graph._inEdges) {
+        for (const id of seedIdSet) {
+            const list = (graph._inEdges.get(id) ?? []).filter((e) => !ARTIFACT_LINK_RELATIONS.has(e.relation));
+            inDegree.set(id, list.length);
+            for (let i = 0; i < list.length; i++) addIncomingTestPath(incoming, nodeById, id, list[i].source);
+        }
+        return graph._inEdges;
+    }
+    const seedFileIds = collectSeedFileIds(seedProdPaths, idx);
+    const { localInEdges, barrelIds } = scanSeedTargetedEdges(graph.edges, nodeById, seedIdSet, seedFileIds, inDegree, incoming);
+    appendBarrelIncomingEdges(graph.edges, barrelIds, localInEdges);
+    return localInEdges;
+}
+function recordTestsForBarrel(prodPath, barrelNode, idx, nodeById, effectiveInEdges, fileTests) {
+    const barrelImportCount = (idx.edgesBySource.get(barrelNode.id) ?? []).filter((oe) => oe.relation === "imports").length;
+    const prodStem = canonicalFileStem(prodPath);
+    for (const be of effectiveInEdges.get(barrelNode.id) ?? []) {
+        const tNode = nodeById.get(be.source);
+        if (!tNode?.path || !isTestPath(tNode.path)) continue;
+        if (prodStem === canonicalFileStem(tNode.path) || barrelImportCount <= 4) {
+            recordRankedTestLink(fileTests, prodPath, prodPath, tNode.path, "module_import");
         }
     }
-    return localInEdges;
 }
 function collectBarrelTestImports(seedProdPaths, idx, nodeById, effectiveInEdges, fileTests) {
     for (const prodPath of seedProdPaths) {
@@ -1056,16 +1235,41 @@ function collectBarrelTestImports(seedProdPaths, idx, nodeById, effectiveInEdges
             if (e.relation !== "imports") continue;
             const barrelNode = nodeById.get(e.source);
             if (!barrelNode || barrelNode.kind !== "file" || isTestPath(barrelNode.path)) continue;
-            const barrelImportCount = (idx.edgesBySource.get(barrelNode.id) ?? []).filter((oe) => oe.relation === "imports").length;
-            for (const be of effectiveInEdges.get(barrelNode.id) ?? []) {
-                const tNode = nodeById.get(be.source);
-                if (!tNode?.path || !isTestPath(tNode.path)) continue;
-                if (canonicalFileStem(prodPath) === canonicalFileStem(tNode.path) || barrelImportCount <= 4) {
-                    recordRankedTestLink(fileTests, prodPath, prodPath, tNode.path, "module_import");
-                }
+            recordTestsForBarrel(prodPath, barrelNode, idx, nodeById, effectiveInEdges, fileTests);
+        }
+    }
+}
+function collectDirectSeedTestLinks(seedIdSet, nodeById, effectiveInEdges, symbolTests, recordFileTest) {
+    for (const id of seedIdSet) {
+        const tgtNode = nodeById.get(id);
+        if (!tgtNode || isTestPath(tgtNode.path)) continue;
+        for (const e of effectiveInEdges.get(id) ?? []) {
+            if (e.relation === "contains" || ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+            const srcNode = nodeById.get(e.source);
+            if (!srcNode?.path || isArtifactNode(srcNode) || !isTestPath(srcNode.path)) continue;
+            if (e.relation === "imports" || isFileLikeNode(tgtNode)) {
+                recordFileTest(tgtNode.path, srcNode.path, "module_import");
+            }
+            else {
+                recordRankedTestLink(symbolTests, tgtNode.id, tgtNode.path, srcNode.path, "symbol_call");
             }
         }
     }
+}
+function createBlastTestLinksView(nodeById, symbolTests, fileTests) {
+    return {
+        testsForSymbol(symbolId, filePath = null, includeFileLevel = true) {
+            const merged = new Map(symbolTests.get(symbolId) ?? []);
+            const resolvedPath = filePath ?? nodeById.get(symbolId)?.path ?? null;
+            if (includeFileLevel && resolvedPath) {
+                for (const [tf, kind] of fileTests.get(resolvedPath) ?? []) {
+                    const prev = merged.get(tf);
+                    if (!prev || BLAST_TEST_TIER_RANK[kind] > BLAST_TEST_TIER_RANK[prev]) merged.set(tf, kind);
+                }
+            }
+            return [...merged.entries()].map(([testFile, kind]) => ({ testFile, kind }));
+        },
+    };
 }
 function collectBlastTestIncoming(graph, seedNodes, idx) {
     const nodeById = idx?.byId ?? graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
@@ -1087,37 +1291,10 @@ function collectBlastTestIncoming(graph, seedNodes, idx) {
     const symbolTests = new Map();
     const fileTests = new Map();
     const recordFileTest = (prodPath, testPath, kind) => recordRankedTestLink(fileTests, prodPath, prodPath, testPath, kind);
-    for (const id of seedIdSet) {
-        const tgtNode = nodeById.get(id);
-        if (!tgtNode || isTestPath(tgtNode.path)) continue;
-        for (const e of effectiveInEdges.get(id) ?? []) {
-            if (e.relation === "contains") continue;
-            const srcNode = nodeById.get(e.source);
-            if (!srcNode?.path || !isTestPath(srcNode.path)) continue;
-            if (e.relation === "imports" || tgtNode.kind === "file") {
-                recordFileTest(tgtNode.path, srcNode.path, "module_import");
-            } else {
-                recordRankedTestLink(symbolTests, tgtNode.id, tgtNode.path, srcNode.path, "symbol_call");
-            }
-        }
-    }
+    collectDirectSeedTestLinks(seedIdSet, nodeById, effectiveInEdges, symbolTests, recordFileTest);
     if (seedProdPaths.size > 0) collectBarrelTestImports(seedProdPaths, idx, nodeById, effectiveInEdges, fileTests);
     collectStemCompanionsForSeeds(graph, seedProdPaths, recordFileTest);
-
-    const testLinks = {
-        testsForSymbol(symbolId, filePath = null, includeFileLevel = true) {
-            const merged = new Map(symbolTests.get(symbolId) ?? []);
-            const resolvedPath = filePath ?? nodeById.get(symbolId)?.path ?? null;
-            if (includeFileLevel && resolvedPath) {
-                for (const [tf, kind] of fileTests.get(resolvedPath) ?? []) {
-                    const prev = merged.get(tf);
-                    if (!prev || BLAST_TEST_TIER_RANK[kind] > BLAST_TEST_TIER_RANK[prev]) merged.set(tf, kind);
-                }
-            }
-            return [...merged.entries()].map(([testFile, kind]) => ({ testFile, kind }));
-        },
-    };
-    return { inDegree, incoming, testLinks };
+    return { inDegree, incoming, testLinks: createBlastTestLinksView(nodeById, symbolTests, fileTests) };
 }
 function pushUniqueAreaTestFile(area, changedTests, testFile, isCompanion = false) {
     if (!area.testFiles.includes(testFile))
@@ -1321,7 +1498,7 @@ function collectLayerViolations(graph, changed, rules) {
     const violations = [];
     const seen = new Set();
     for (const e of graph.edges) {
-        if (e.relation === "contains")
+        if (e.relation === "contains" || ARTIFACT_LINK_RELATIONS.has(e.relation))
             continue;
         const sourceFile = byId.get(e.source)?.path ?? (byId.has(e.source) ? e.source : null);
         const targetFile = byId.get(e.target)?.path ?? (byId.has(e.target) ? e.target : null);

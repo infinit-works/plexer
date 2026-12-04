@@ -8,11 +8,11 @@
  * report, rather than re-implementing it.
  */
 import { resolve } from "node:path";
-import { readAgySession } from "../agy/session.js";
-import { isSpanCovered } from "../agy/spans.js";
-import { fmtLine, plural, spanRange } from "../util/span.js";
-import { contextDirFor } from "../context/node-file.js";
 import { loadGraphCached } from "../context/graph-store.js";
+import { contextDirFor } from "../context/node-file.js";
+import { isTestPath } from "../util/paths.js";
+import { fmtLine, plural, spanRange } from "../util/span.js";
+import { isSpanCovered, readSessionState } from "../util/spans.js";
 import { grepGraphMany } from "./grep.js";
 import { compileSafeUserRegex } from "./user-regexp.js";
 function groupHeader(g) {
@@ -69,6 +69,68 @@ function truncationNote(result) {
         parts.push(`${plural(files, "indexed file")} unreadable`);
     return `(truncated: ${parts.join(", ")} — narrow with --in or refine the pattern)`;
 }
+const DOTTED_FILE_OR_IMPORT_RE = /(?:^|[\s/'"`\\])[\w.-]+\\?\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|swift|rb|php|cs|dart|gd|ex|exs|erl|sql|sh|md|json|ya?ml|toml|html?|css|scss|vue|svelte|astro|c|cc|cpp|h|hpp|proto|prisma|graphql|gql|txt|cfg|ini|xml)(?:$|[\s'"`\\)])/i;
+
+function subdirBucketKey(filePath) {
+    const norm = String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    const segs = norm.split("/").filter(Boolean);
+    if (segs.length >= 3)
+        return `${segs[0]}/${segs[1]}`;
+    if (segs.length === 2)
+        return segs[0];
+    return ".";
+}
+
+function roundRobinSubdirBuckets(groups) {
+    if (groups.length <= 2)
+        return groups;
+    const buckets = new Map();
+    for (const g of groups) {
+        const key = subdirBucketKey(g.path);
+        let list = buckets.get(key);
+        if (!list) {
+            list = [];
+            buckets.set(key, list);
+        }
+        list.push(g);
+    }
+    if (buckets.size <= 1)
+        return groups;
+    const queues = [...buckets.values()];
+    const out = [];
+    for (let depth = 0; out.length < groups.length; depth++) {
+        let progressed = false;
+        for (const q of queues) {
+            if (depth < q.length) {
+                out.push(q[depth]);
+                progressed = true;
+            }
+        }
+        if (!progressed)
+            break;
+    }
+    return out;
+}
+
+/**
+ * Diversify grouped hits across top-level subdirectories (e.g. `src/adapters`,
+ * `src/clearing`, `src/ledger`) via round-robin ordering while keeping non-test
+ * hits ahead of test hits, so one noisy directory cannot saturate the cap.
+ */
+function diversifyGroupsBySubdir(groups) {
+    if (!Array.isArray(groups) || groups.length <= 2)
+        return groups;
+    const prod = [];
+    const tests = [];
+    for (const g of groups) {
+        if (isTestPath(g.path))
+            tests.push(g);
+        else
+            prod.push(g);
+    }
+    return [...roundRobinSubdirBuckets(prod), ...roundRobinSubdirBuckets(tests)];
+}
+
 /** Full human report: header, blank line, then one block per group (header +
  * indented hit lines), each block separated by a blank line. */
 export function formatGrepResult(result, opts = {}) {
@@ -85,7 +147,8 @@ export function formatGrepResult(result, opts = {}) {
         ? 10
         : (totalHits > 16 ? 0 : (totalHits > 8 || result.groups.length > 5 ? 3 : 10));
     const maxGroups = (!hasContext || maxContextGroups === 0) ? 20 : 12;
-    const shown = result.groups.slice(0, maxGroups);
+    const diversified = diversifyGroupsBySubdir(result.groups);
+    const shown = diversified.slice(0, maxGroups);
     const blocks = [head, ""];
     let totalBytes = Buffer.byteLength(head, "utf8");
     for (let idx = 0; idx < shown.length; idx++) {
@@ -114,8 +177,20 @@ export function formatGrepResult(result, opts = {}) {
  * files couldn't be read (`truncated.files > 0`), that's called out too —
  * otherwise a zero-hit result on a stale graph or wrong root reads as "no
  * matches" when really some files were never searched at all. */
-export function zeroHitNote(result) {
-    const base = `no hits for "${result.pattern}" in ${result.filesSearched} indexed files — retry with a bare symbol/substring (or raw grep only for unindexed docs/configs)`;
+export function zeroHitNote(result, opts = {}) {
+    const scope = result.scope ?? result.in ?? opts.in;
+    const pattern = String(result.pattern ?? "");
+    let base;
+    if (scope) {
+        const scopeLabel = Array.isArray(scope) ? scope.join(", ") : String(scope);
+        base = `no hits for "${pattern}" in ${result.filesSearched} indexed files under ${scopeLabel} — widen or omit --in`;
+    }
+    else if (DOTTED_FILE_OR_IMPORT_RE.test(pattern)) {
+        base = `no hits for "${pattern}" in ${result.filesSearched} indexed files (use raw grep only for unindexed docs/configs)`;
+    }
+    else {
+        base = `no hits for "${pattern}" in ${result.filesSearched} indexed files — retry with a bare symbol/substring (or raw grep only for unindexed docs/configs)`;
+    }
     const notes = [];
     const { files } = result.truncated ?? { files: 0 };
     if (files > 0)
@@ -254,7 +329,7 @@ export function runGrepCommand(patternInput, dir, opts) {
     const hitResults = results.filter((r) => r.totalHits > 0);
     printGrepMisses(results.filter((r) => r.totalHits === 0), patterns.length, hitResults.length);
     if (hitResults.length === 0) return;
-    const seenSpans = !opts.explicitContext && opts.sessionId ? readAgySession(opts.sessionId)?.seenSpans : null;
+    const seenSpans = !opts.explicitContext && opts.sessionId ? readSessionState(opts.sessionId)?.seenSpans : null;
     const dedupedHits = dedupeCrossPatternGroups(hitResults).filter((r) => r.groups.length > 0);
     const perPatternBudget = dedupedHits.length >= 2 ? Math.max(850, Math.floor(7200 / dedupedHits.length)) : (opts.explicitContext ? 4800 : 3000);
     const outBlocks = dedupedHits.map((r) => formatGrepResult(r, { maxBytes: perPatternBudget, explicitContext: Boolean(opts.explicitContext), seenSpans }).trimEnd());

@@ -22,9 +22,10 @@
  * checkout or a shallow clone leaves the report exactly as it was and the comment
  * simply says nothing about people.
  */
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { contextDirFor } from "../context/node-file.js";
+import { tryStatSync } from "../util/fs.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { git } from "./diff.js";
 /**
@@ -175,9 +176,12 @@ function saveOwnerHistoryCache(cachePath, cache, headSha, fetchedPaths, fileComm
     try {
         mkdirSync(dirname(cachePath), { recursive: true });
         writeJsonAtomic(cachePath, cache, true);
+        return true;
     }
-    catch {
-        /* non-fatal: cache write failure must not break owner ranking */
+    catch (err) {
+        if (err && typeof err === "object" && "code" in err)
+            return false;
+        throw err;
     }
 }
 
@@ -350,12 +354,7 @@ export function diffAuthors(root, base) {
  */
 export function localIdentity(root) {
     const dir = resolve(root);
-    let configMtime = -1;
-    try {
-        configMtime = statSync(join(dir, ".git", "config")).mtimeMs;
-    } catch {
-        // Worktree `.git` pointer file or non-repo; fall back to path key
-    }
+    const configMtime = tryStatSync(join(dir, ".git", "config"))?.mtimeMs ?? -1;
     const cacheKey = `${dir}\0${configMtime}`;
     const cached = LOCAL_IDENTITY_CACHE.get(cacheKey);
     if (cached)

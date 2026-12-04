@@ -1,61 +1,28 @@
 /**
  * Markdown documentation discovery, section parsing, and digest helpers for `src/ask/*`.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { basename } from "node:path";
+import { listRepoFiles } from "../graph/source-files.js";
 import { contentHash, searchBody } from "../util/id.js";
-import { toPosixPath } from "../util/paths.js";
 
-function collectRootReadmeDocs(repoRoot, found, seen) {
-    for (const candidate of ["README.md", "readme.md"]) {
-        const abs = join(repoRoot, candidate);
-        const key = candidate.toLowerCase();
-        if (existsSync(abs) && !seen.has(key)) {
-            seen.add(key);
-            found.push({ relPath: candidate, absPath: abs });
-        }
-    }
-}
+export const MAX_ASK_DOC_FILES = 500;
 
-function collectMarkdownFromDirEntries(repoRoot, cur, entries, stack, found, seen) {
-    for (const ent of entries) {
-        if (ent.name.startsWith(".") || ent.name === "node_modules" || ent.name === "plexer" || ent.isSymbolicLink())
-            continue;
-        const full = join(cur, ent.name);
-        if (ent.isDirectory()) {
-            stack.push(full);
-            continue;
-        }
-        if (ent.isFile() && ent.name.toLowerCase().endsWith(".md")) {
-            const rel = toPosixPath(full.slice(repoRoot.length + 1));
-            if (!seen.has(rel)) {
-                seen.add(rel);
-                found.push({ relPath: rel, absPath: full });
-            }
-        }
-    }
-}
-
-/** Collect `README.md`, `readme.md`, and `docs/**\/*.md` under `repoRoot`. */
-export function collectMarkdownDocFiles(repoRoot) {
+/** Collect all non-ignored `.md` and `.mdx` files across `repoRoot` (bounded) via unified `listRepoFiles`. */
+export function collectMarkdownDocFiles(repoRoot, maxFiles = MAX_ASK_DOC_FILES, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot))
         return [];
+    const catalog = opts.repoCatalog ?? listRepoFiles(repoRoot, {
+        outDir: opts.outDir,
+        walked: opts.walked,
+    });
     const found = [];
-    const seen = new Set();
-    collectRootReadmeDocs(repoRoot, found, seen);
-    const docsDir = join(repoRoot, "docs");
-    if (existsSync(docsDir)) {
-        const stack = [docsDir];
-        while (stack.length > 0) {
-            const cur = stack.pop();
-            let entries;
-            try {
-                entries = readdirSync(cur, { withFileTypes: true });
-            }
-            catch {
-                continue;
-            }
-            collectMarkdownFromDirEntries(repoRoot, cur, entries, stack, found, seen);
+    for (const item of catalog.byCategory.doc) {
+        if (found.length >= maxFiles)
+            break;
+        const lower = item.relPath.toLowerCase();
+        if (lower.endsWith(".md") || lower.endsWith(".mdx")) {
+            found.push({ relPath: item.relPath, absPath: item.absPath });
         }
     }
     return found.sort((a, b) => a.relPath.localeCompare(b.relPath));
@@ -163,7 +130,7 @@ export function parseMarkdownSections(relPath, content) {
 
     const text = searchBody(content, 5000);
     if (!text) return sections;
-    const fallbackName = basename(relPath).replace(/\.md$/i, "");
+    const fallbackName = basename(relPath).replace(/\.mdx?$/i, "");
     sections.push({
         id: `doc:${relPath}#1:${slugHeading(fallbackName)}`,
         path: relPath,

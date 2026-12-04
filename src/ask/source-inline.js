@@ -2,9 +2,9 @@
  * Source span inlining, direct SQLite v4 call-site quoting, helper expansion,
  * and Turn-0 edit-envelope context packing for `plexer ask`.
  */
-import { realpathSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { registerGraphCacheClearer } from "../context/graph-store.js";
+import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { isTestPath, pushMap } from "../util/paths.js";
 import { LINE_PREFIX_RE, fileReader, fmtLine, hasInlinedLine, needlesForName, parseSpan, referenceLines, resolveSafeRepoFile, spanRange } from "../util/span.js";
 import { createLayeredMapView, getSqliteEdgeList, graphEdgeCount, hasLazyUnloadedEdges } from "./corpus.js";
@@ -29,14 +29,15 @@ const HEADER_RE = /^\s*(?:async\s+)?(?:function\b|local\s+function\b|def\s+|fn\s
 function indexGraphNodeForInlineSource(n, idx) {
     if (!idx.byId.has(n.id))
         idx.byId.set(n.id, n);
-    const ptr = n.kind === "file" ? n.path : `${n.path}:${n.span}`;
-    if (!idx.nodeByPointer.has(ptr) || n.kind !== "file")
+    const fileLike = isFileLikeNode(n);
+    const ptr = fileLike ? n.path : `${n.path}:${n.span}`;
+    if (!idx.nodeByPointer.has(ptr) || !fileLike)
         idx.nodeByPointer.set(ptr, n);
     if (n.crux?.code)
         idx.cruxByPointer.set(`${n.path}:${n.span}`, n.crux.code);
-    if (n.kind === "file" && n.span)
+    if (fileLike && n.span)
         idx.fileSpanByPath.set(n.path, n.span);
-    if (n.kind !== "file" && n.path)
+    if (!fileLike && n.path)
         pushMap(idx.nodesByPath, n.path, n);
 }
 
@@ -67,8 +68,9 @@ function buildLazyInlineSourceIndex(graph, byId, nodesByPath) {
         const pathKey = colon >= 0 ? ptr.slice(0, colon) : ptr;
         let picked;
         for (const n of nodesByPath.get(pathKey) ?? []) {
-            const nPtr = n.kind === "file" ? n.path : `${n.path}:${n.span}`;
-            if (nPtr === ptr && (!picked || n.kind !== "file")) picked = n;
+            const fileLike = isFileLikeNode(n);
+            const nPtr = fileLike ? n.path : `${n.path}:${n.span}`;
+            if (nPtr === ptr && (!picked || !fileLike)) picked = n;
         }
         ptrNodeCache.set(ptr, picked);
         return picked;
@@ -90,8 +92,8 @@ function buildLazyInlineSourceIndex(graph, byId, nodesByPath) {
         nodeByPointer: { has: (ptr) => findByPointer(ptr) !== undefined, get: (ptr) => findByPointer(ptr) },
         cruxByPointer: { has: (ptr) => Boolean(findByPointer(ptr)?.crux?.code), get: (ptr) => findByPointer(ptr)?.crux?.code },
         fileSpanByPath: {
-            has: (p) => (nodesByPath.get(p) ?? []).some((n) => n.kind === "file"),
-            get: (p) => (nodesByPath.get(p) ?? []).find((n) => n.kind === "file")?.span,
+            has: (p) => (nodesByPath.get(p) ?? []).some((n) => isFileLikeNode(n)),
+            get: (p) => (nodesByPath.get(p) ?? []).find((n) => isFileLikeNode(n))?.span,
         },
         outCallsById: {
             get(id) {
@@ -163,7 +165,7 @@ function getOrBuildInlineSourceIndex(graph, extraNodes = null) {
     for (const n of extraNodes) {
         if (!baseIdx.byId.has(n.id) && !extraById.has(n.id))
             extraById.set(n.id, n);
-        const ptr = n.kind === "file" ? n.path : `${n.path}:${n.span}`;
+        const ptr = isFileLikeNode(n) ? n.path : `${n.path}:${n.span}`;
         if (!baseIdx.nodeByPointer.has(ptr) && !extraNodeByPointer.has(ptr))
             extraNodeByPointer.set(ptr, n);
     }
@@ -236,20 +238,20 @@ function collectCallersIntoQueue(inEdges, activeCallers, seenRel, byId, maxLen, 
 
 function expandTransitiveCallSiteCallers(node, activeCallers, seenRel, outCallsById, inCallEdgesById, inCallsById, byId) {
     const getEdges = (id) => inCallEdgesById?.get(id) ?? (inCallsById.get(id) ?? []).map((source) => ({ source, sites: undefined }));
-    const outCallees = (outCallsById.get(node.id) ?? []).map((tid) => byId.get(tid)).filter((tn) => tn && tn.kind !== "file" && tn.name === node.name);
+    const outCallees = (outCallsById.get(node.id) ?? []).map((tid) => byId.get(tid)).filter((tn) => tn && !isFileLikeNode(tn) && tn.name === node.name);
     for (const callee of outCallees)
-        collectCallersIntoQueue(getEdges(callee.id), activeCallers, seenRel, byId, 14, null, (sn) => sn.kind !== "file");
+        collectCallersIntoQueue(getEdges(callee.id), activeCallers, seenRel, byId, 14, null, (sn) => !isFileLikeNode(sn));
     for (const { caller } of [...activeCallers]) {
-        if (caller.kind !== "file")
+        if (!isFileLikeNode(caller))
             collectCallersIntoQueue(getEdges(caller.id), activeCallers, seenRel, byId, 16, caller, () => true);
     }
     for (const { caller, via } of [...activeCallers]) {
-        const cr = via && caller.kind !== "file" ? spanRange(caller.span) : null;
+        const cr = via && !isFileLikeNode(caller) ? spanRange(caller.span) : null;
         if (cr && cr.end - cr.start <= 20)
             collectCallersIntoQueue(getEdges(caller.id), activeCallers, seenRel, byId, 22, caller, () => true);
     }
     for (const { caller, via } of [...activeCallers]) {
-        const cr = via && caller.kind !== "file" && !caller.exported ? spanRange(caller.span) : null;
+        const cr = via && !isFileLikeNode(caller) && !caller.exported ? spanRange(caller.span) : null;
         if (cr && cr.end - cr.start <= 30)
             collectCallersIntoQueue(getEdges(caller.id), activeCallers, seenRel, byId, 22, caller, (sn) => sn.path === caller.path);
     }
@@ -258,7 +260,7 @@ function expandTransitiveCallSiteCallers(node, activeCallers, seenRel, outCallsB
 function collectCallerSpansByPath(activeCallers) {
     const callerSpansByPath = new Map();
     for (const { caller } of activeCallers) {
-        if (caller.kind === "file")
+        if (isFileLikeNode(caller))
             continue;
         const sr = spanRange(caller.span);
         if (sr)
@@ -279,7 +281,7 @@ function buildCallSiteExcludeRanges(node, caller, via, targetSpan, callerSpansBy
     const cRange = spanRange(caller.span);
     const cLen = cRange ? cRange.end - cRange.start : 0;
     for (const sr of callerSpansByPath.get(caller.path) ?? []) {
-        if (caller.kind === "file" || (cRange && sr.start >= cRange.start && sr.end <= cRange.end && sr.end - sr.start < cLen))
+        if (isFileLikeNode(caller) || (cRange && sr.start >= cRange.start && sr.end <= cRange.end && sr.end - sr.start < cLen))
             excludeRanges.push(sr);
     }
     return { excludeRanges, cLen };
@@ -314,7 +316,7 @@ function resolveQuotesFromEdgeSites(caller, sites, excludeRanges, cLen, readLine
     const cRange = spanRange(caller.span);
     const minLine = cRange ? Math.max(1, cRange.start) : 1;
     const maxLine = cRange ? Math.min(lines.length, cRange.end) : lines.length;
-    const maxMatches = caller.kind === "file" ? 4 : cLen > 120 ? 6 : 2;
+    const maxMatches = isFileLikeNode(caller) ? 4 : cLen > 120 ? 6 : 2;
     const includeHeaderContext = cLen > 120;
     const seen = new Set();
     const quotes = [];
@@ -336,19 +338,20 @@ function resolveQuotesFromEdgeSites(caller, sites, excludeRanges, cLen, readLine
 }
 
 function appendCallerCallSiteQuotes(caller, via, sites, needles, excludeRanges, cLen, readLines, callSites) {
+    const callerFileLike = isFileLikeNode(caller);
     const directQuotes = resolveQuotesFromEdgeSites(caller, sites, excludeRanges, cLen, readLines);
     const quotes = directQuotes ?? referenceLines(caller.path, caller.span, needles, readLines, {
         excludeRanges,
-        maxMatches: caller.kind === "file" ? 4 : cLen > 120 ? 6 : 2,
+        maxMatches: callerFileLike ? 4 : cLen > 120 ? 6 : 2,
         includeHeaderContext: cLen > 120,
     }).filter((q) => {
         const trimmed = q.text.trim();
         return !trimmed.startsWith("--") && !trimmed.startsWith("//") && !trimmed.startsWith("*");
     });
     const viaTag = via ? ` [via ${via.name}]` : "";
-    const callerLabel = caller.kind === "file" ? `${caller.path} (module)` : `${caller.name} (${caller.path}:${caller.span})`;
+    const callerLabel = callerFileLike ? `${caller.path} (module)` : `${caller.name} (${caller.path}:${caller.span})`;
     if (quotes.length === 0) {
-        if (caller.kind !== "file")
+        if (!callerFileLike)
             callSites.push(`${callerLabel}${viaTag}`);
         return;
     }
@@ -380,7 +383,7 @@ function collectHitOutCalleeRelations(node, outCallsById, byId, seenRel, rel, ma
         if (rel.length >= maxOutRel || seenRel.has(tid))
             continue;
         const tn = byId.get(tid);
-        if (!tn || tn.kind === "file")
+        if (!tn || isFileLikeNode(tn))
             continue;
         seenRel.add(tid);
         rel.push(`→ ${tn.name} (${tn.path}:${tn.span})`);
@@ -401,7 +404,7 @@ function collectHitInCallerRelations(node, inCallEdgesById, inCallsById, byId, s
         if (isTestPath(sn.path))
             continue;
         directCallerNodes.push({ caller: sn, via: null, sites: e.sites });
-        if (sn.kind !== "file" && rel.length < maxTotalRel)
+        if (!isFileLikeNode(sn) && rel.length < maxTotalRel)
             rel.push(`← ${sn.name} (${sn.path}:${sn.span})`);
     }
     return directCallerNodes;
@@ -417,7 +420,7 @@ function populateHitRelationsAndCallSites(h, hitIdx, node, srcIdx, readLines, wa
     const directCallerNodes = collectHitInCallerRelations(node, inCallEdgesById, inCallsById, byId, seenRel, rel, maxTotalRel);
     if (rel.length > 0)
         h.related = rel;
-    const activeCallers = wantsCallSites ? directCallerNodes : directCallerNodes.filter((c) => c.caller.kind !== "file");
+    const activeCallers = wantsCallSites ? directCallerNodes : directCallerNodes.filter((c) => !isFileLikeNode(c.caller));
     if (hitIdx !== 0 || activeCallers.length === 0 || activeCallers.length > 20)
         return;
     if (wantsCallSites && activeCallers.length <= 12)
@@ -457,7 +460,7 @@ function resolveEditEnvelopePrimarySpan(h, node, rawSpan, lines, nodesByPath, ed
     let effEnd = lines && spanLen <= 6 ? Math.min(lines.length, s.end + 3) : s.end;
     if (editEnvelope && lines && spanLen <= 48) {
         const nextTiny = (nodesByPath.get(s.path) ?? []).find((nn) => {
-            if (nn.id === node?.id || nn.kind === "file")
+            if (nn.id === node?.id || isFileLikeNode(nn))
                 return false;
             const ns = parseSpan(`${nn.path}:${nn.span}`);
             return Boolean(ns && ns.start >= s.end + 1 && ns.start <= s.end + 3 && ns.end - ns.start + 1 <= 10 && ns.end - effStart + 1 <= 54);
@@ -505,16 +508,25 @@ function isSpanFullyInlined(path, start, end, inlinedLinesByPath) {
     return true;
 }
 
-function dedupeSubsequentInlinedHits(hits, afterHitRef, inlinedLinesByPath, state) {
+function dedupeSubsequentInlinedHits(hits, afterHitRef, _inlinedLinesByPath, state) {
     const startIdx = hits.indexOf(afterHitRef);
     if (startIdx < 0)
         return;
+    const priorLinesByPath = new Map();
+    for (let k = 0; k <= startIdx; k++) {
+        const hk = hits[k];
+        if (!hk?.code)
+            continue;
+        const spk = parseSpan(hk.pointer);
+        const defaultPath = spk?.path ?? (hk.pointer ? hk.pointer.split(":")[0] : "");
+        recordInlinedCode(defaultPath, hk.code, priorLinesByPath);
+    }
     for (let j = startIdx + 1; j < hits.length; j++) {
         const hj = hits[j];
         if (!hj?.code)
             continue;
         const sp = parseSpan(hj.pointer);
-        if (sp && isSpanFullyInlined(sp.path, sp.start, sp.end, inlinedLinesByPath)) {
+        if (sp && isSpanFullyInlined(sp.path, sp.start, sp.end, priorLinesByPath)) {
             state.totalInlinedBytes = Math.max(0, state.totalInlinedBytes - Buffer.byteLength(hj.code, "utf8"));
             delete hj.code;
         }
@@ -538,29 +550,59 @@ function tryCommitCruxHit(h, cruxByPointer, shownPointers, state) {
 
 function shouldSkipPrimarySpanInlining(node, hitIdx, h, spanLen, qTerms, wantsCallSites, isMultiQuery, state) {
     const { maxHitsToInline, inlinedHitCount } = state;
+    const fileLike = isFileLikeNode(node);
     if (node?.kind === "type" && spanLen > 24 && !qTerms.has("type") && !qTerms.has((node.name ?? "").toLowerCase()))
         return true;
-    if (isMultiQuery && wantsCallSites && spanLen > 300 && node?.kind !== "file")
+    if (isMultiQuery && wantsCallSites && spanLen > 300 && !fileLike)
         return true;
     if (isMultiQuery && hitIdx > 0 && (h.score ?? 0) < (wantsCallSites && maxHitsToInline >= 2 ? 0.45 : 0.86))
         return true;
-    return inlinedHitCount > 0 && ((wantsCallSites && node?.kind === "file") || (spanLen > 500 && node?.kind !== "file") || (node?.kind === "type" && spanLen > 20));
+    return inlinedHitCount > 0 && ((wantsCallSites && fileLike) || (spanLen > 500 && !fileLike) || (node?.kind === "type" && spanLen > 20));
 }
 
-function computePrimaryHitMaxContiguous(isTopOrAfterTiny, editEnvelope, effSpanLen, isSubQuerySecondary, isDominantTop, isMultiQuery) {
-    if (!isTopOrAfterTiny)
-        return editEnvelope ? (effSpanLen <= 42 ? 42 : 34) : MAX_CONTIGUOUS_SECONDARY_LINES;
-    if (editEnvelope)
+function isAntiDoublePayEnabled(opts) {
+    if (opts?.antiDoublePay === false || opts?.antiDoublePayTurn0 === false) return false;
+    if (opts?.antiDoublePay === true || opts?.antiDoublePayTurn0 === true) return true;
+    if (process.env.PLEXER_NO_ANTI_DOUBLE_PAY === "1") return false;
+    return true;
+}
+
+function computeSecondaryMaxContiguous(cfg) {
+    const { editEnvelope, effSpanLen, geminiProfile, remainingBytes } = cfg;
+    const tightBudget = Number.isFinite(remainingBytes) && remainingBytes < 1200;
+    const secondaryCap = tightBudget ? 24 : MAX_CONTIGUOUS_SECONDARY_LINES;
+    if (editEnvelope) {
+        if (geminiProfile)
+            return effSpanLen <= 54 ? 54 : Math.max(44, secondaryCap);
+        return effSpanLen <= secondaryCap ? secondaryCap : 34;
+    }
+    return secondaryCap;
+}
+
+function computeTopMaxContiguous(cfg) {
+    const { editEnvelope, effSpanLen, isSubQuerySecondary, isDominantTop, isMultiQuery, geminiProfile, antiDoublePay } = cfg;
+    if (editEnvelope) {
+        if (geminiProfile) {
+            const completeCap = antiDoublePay && !isMultiQuery ? 120 : 80;
+            return effSpanLen <= completeCap ? completeCap : (isMultiQuery ? 56 : 78);
+        }
         return effSpanLen <= 56 ? 56 : (isMultiQuery ? 44 : 52);
+    }
     if (isSubQuerySecondary)
-        return 30;
+        return geminiProfile ? 42 : 30;
     if (isDominantTop)
-        return 80;
-    return isMultiQuery ? 60 : MAX_CONTIGUOUS_TOP_LINES;
+        return geminiProfile ? (antiDoublePay && effSpanLen <= 125 ? 125 : 95) : 80;
+    if (isMultiQuery)
+        return 60;
+    return geminiProfile ? (antiDoublePay && effSpanLen <= 105 ? 105 : 75) : MAX_CONTIGUOUS_TOP_LINES;
+}
+
+function computePrimaryHitMaxContiguous(cfg) {
+    return cfg.isTopOrAfterTiny ? computeTopMaxContiguous(cfg) : computeSecondaryMaxContiguous(cfg);
 }
 
 function computePrimaryHitMaxCrux(node, spanLen, editEnvelope, isSubQuerySecondary, isMultiQuery, inlinedHitCount) {
-    if (node?.kind === "file")
+    if (isFileLikeNode(node))
         return spanLen > 200 ? 22 : 16;
     if (inlinedHitCount !== 0)
         return 18;
@@ -572,28 +614,68 @@ function computePrimaryHitMaxCrux(node, spanLen, editEnvelope, isSubQuerySeconda
 }
 
 function buildPrimaryHitRenderParams(hits, node, spanLen, effSpanLen, state) {
-    const { opts, isMultiQuery, editEnvelope, inlinedHitCount, totalInlinedBytes } = state;
+    const { opts, isMultiQuery, editEnvelope, inlinedHitCount, totalInlinedBytes, maxTotalBytes } = state;
     const isSubQuerySecondary = isMultiQuery && (opts.subQueryIndex ?? 0) > 0;
     const isDominantTop = !isSubQuerySecondary && inlinedHitCount === 0 &&
         (hits.length === 1 || (hits[0]?.score ?? 0) >= 1.15 * (hits[1]?.score ?? 0) || opts.maxHitsToInline === 1);
     const isTopOrAfterTiny = inlinedHitCount === 0 || (editEnvelope && totalInlinedBytes < 500);
+    const antiDoublePay = isAntiDoublePayEnabled(opts);
+    const remainingBytes = Math.max(0, maxTotalBytes - totalInlinedBytes);
     return {
         isTopOrAfterTiny,
         maxSpan: inlinedHitCount < 2 ? MAX_SPAN_LINES : 40,
-        maxContiguous: computePrimaryHitMaxContiguous(isTopOrAfterTiny, editEnvelope, effSpanLen, isSubQuerySecondary, isDominantTop, isMultiQuery),
+        maxContiguous: computePrimaryHitMaxContiguous({
+            isTopOrAfterTiny,
+            editEnvelope,
+            effSpanLen,
+            isSubQuerySecondary,
+            isDominantTop,
+            isMultiQuery,
+            geminiProfile: state.geminiProfile,
+            antiDoublePay,
+            remainingBytes,
+        }),
         maxCrux: computePrimaryHitMaxCrux(node, spanLen, editEnvelope, isSubQuerySecondary, isMultiQuery, inlinedHitCount),
     };
+}
+
+const HEAVY_OMISSION_RE = /… \(\+(?:[2-9]\d|\d{3,}) more lines|… \(excerpt of \d+L/;
+const ANY_TRUNCATION_RE = /… \(\+\d+ more lines|… \(excerpt|… \(\d+ lines omitted\)|… \(continued at /;
+
+function countInlinedSourceLines(code) {
+    let count = 0;
+    for (const line of String(code ?? "").split("\n")) {
+        if (LINE_PREFIX_RE.test(line)) count++;
+    }
+    return count;
+}
+
+function shouldDropAntiDoublePayExcerpt(code, effSpanLen, state) {
+    if (!isAntiDoublePayEnabled(state.opts) || state.inlinedHitCount <= 0 || state.full)
+        return false;
+    if (state.geminiProfile && effSpanLen > 75 && HEAVY_OMISSION_RE.test(code))
+        return true;
+    // Drop half-truncated <35L secondary excerpts when the target span is substantially larger.
+    if (ANY_TRUNCATION_RE.test(code)) {
+        const emittedLines = countInlinedSourceLines(code);
+        if (emittedLines < 35 && effSpanLen > Math.max(45, emittedLines + 15))
+            return true;
+    }
+    return false;
 }
 
 function fitPrimaryCodeWithinBudget(code, lines, s, effStart, effEnd, hitQTerms, isTopOrAfterTiny, state) {
     const { full, editEnvelope, isMultiQuery, maxHitsToInline, maxTotalBytes, qStems } = state;
     const effSpanLen = effEnd - effStart + 1;
     const helperReserve = state.inlinedHitCount > 0
-        ? (editEnvelope && effSpanLen <= 42 ? 0 : (isMultiQuery && maxHitsToInline >= 2 && state.inlinedHitCount === 1 ? 250 : Math.min(950, Math.floor(maxTotalBytes * 0.28))))
+        ? ((editEnvelope && effSpanLen <= MAX_CONTIGUOUS_SECONDARY_LINES) || (state.geminiProfile && effSpanLen <= MAX_CONTIGUOUS_SECONDARY_LINES)
+            ? 0
+            : (isMultiQuery && maxHitsToInline >= 2 && state.inlinedHitCount === 1 ? 250 : Math.min(950, Math.floor(maxTotalBytes * 0.28))))
         : 0;
     const effectiveBudget = isTopOrAfterTiny && editEnvelope && effSpanLen <= 52 ? Math.max(maxTotalBytes, 2550) : maxTotalBytes - helperReserve;
-    if ((state.inlinedHitCount === 0 && !isMultiQuery) || state.totalInlinedBytes + Buffer.byteLength(code, "utf8") <= effectiveBudget)
-        return code;
+    if ((state.inlinedHitCount === 0 && !isMultiQuery) || state.totalInlinedBytes + Buffer.byteLength(code, "utf8") <= effectiveBudget) {
+        return shouldDropAntiDoublePayExcerpt(code, effSpanLen, state) ? null : code;
+    }
     let shrunk = code;
     if (editEnvelope && !full) {
         const remaining = Math.max(0, effectiveBudget - state.totalInlinedBytes);
@@ -605,6 +687,10 @@ function fitPrimaryCodeWithinBudget(code, lines, s, effStart, effEnd, hitQTerms,
         shrunk = synthesizeCrux(lines, s.path, effStart, effEnd, hitQTerms, qStems, editEnvelope ? 26 : 16, null, editEnvelope ? 18 : 12, state.qExactCode, state.qLiterals);
     if (!shrunk || (state.inlinedHitCount > 0 && state.totalInlinedBytes + Buffer.byteLength(shrunk, "utf8") > effectiveBudget))
         return null;
+    // Anti-double-pay: avoid emitting heavily truncated secondary excerpts on Gemini that force a full read_file anyway
+    if (shouldDropAntiDoublePayExcerpt(shrunk, effSpanLen, state)) {
+        return null;
+    }
     return shrunk;
 }
 
@@ -645,13 +731,16 @@ function inlinePrimaryHitSpan(h, hitIdx, hits, state) {
     const { srcIdx, readLines, shownPointers, qTerms, full, isMultiQuery, editEnvelope, wantsCallSites, maxHitsToInline, maxTotalBytes, primaryMeta, deferredFourthHits } = state;
     const { cruxByPointer, fileSpanByPath, nodeByPointer, nodesByPath } = srcIdx;
     const node = nodeByPointer.get(h.pointer);
-    if (node && node.kind !== "file" && !h.related)
+    const nodeFileLike = isFileLikeNode(node);
+    if (node && !nodeFileLike && !h.related)
         populateHitRelationsAndCallSites(h, hitIdx, node, srcIdx, readLines, wantsCallSites, isMultiQuery);
     if (shownPointers.has(h.pointer)) {
         if (hitIdx === 0) state.inlinedHitCount++;
         return;
     }
-    const effectiveMaxHits = node?.kind === "file" && !wantsCallSites ? maxHitsToInline + 1 : maxHitsToInline;
+    const effectiveMaxHits = (!state.full && state.opts.maxHitsToInline !== undefined)
+        ? Math.min(3, maxHitsToInline)
+        : (nodeFileLike && !wantsCallSites ? maxHitsToInline + 1 : maxHitsToInline);
     if (state.inlinedHitCount >= effectiveMaxHits || state.totalInlinedBytes >= maxTotalBytes) return;
     const rawSpan = parseSpan(h.pointer) ?? (fileSpanByPath.has(h.pointer) ? parseSpan(`${h.pointer}:${fileSpanByPath.get(h.pointer)}`) : null);
     if (!rawSpan || (!full && !editEnvelope && tryCommitCruxHit(h, cruxByPointer, shownPointers, state))) return;
@@ -672,6 +761,10 @@ function inlinePrimaryHitSpan(h, hitIdx, hits, state) {
     code = fitPrimaryCodeWithinBudget(code, lines, s, effStart, effEnd, hitQTerms, params.isTopOrAfterTiny, state);
     if (!code) return;
     h.code = code;
+    if (lines) {
+        h.fileLines = lines.length;
+        h.completeSpan = !code.includes("… (+") && !code.includes("… (") && !/^…$/m.test(code) && !code.startsWith("// slice of ");
+    }
     recordInlinedCode(s.path, code, state.inlinedLinesByPath);
     shownPointers.add(h.pointer);
     state.totalInlinedBytes += Buffer.byteLength(code, "utf8");
@@ -687,7 +780,7 @@ function addGraphHelperNeighbours(fromId, hop, allowCallers, viaTinyCallee, node
         if (nid === node.id || sameFileCands.has(nid))
             continue;
         const nn = byId.get(nid);
-        if (!nn || nn.kind === "file")
+        if (!nn || isFileLikeNode(nn))
             continue;
         const isSameFile = nn.path === sPath;
         const isCallee = outIds.includes(nid);
@@ -769,7 +862,7 @@ function scanTextHelperCalls(lines, sPath, nodeId, startLine, endLine, hop, viaT
         .map((l) => l.replace(/(?:--|\s\/\/|\/\/).*$/, ""))
         .join("\n");
     for (const nn of nodesByPath.get(sPath) ?? []) {
-        if (nn.id === nodeId || nn.kind === "file")
+        if (nn.id === nodeId || isFileLikeNode(nn))
             continue;
         const existing = sameFileCands.get(nn.id);
         if (existing?.fromGraph)
@@ -874,7 +967,8 @@ function collectSameFileCandidatesForHit(meta, hitIdx, srcIdx, shownPointers, qT
     const { node, s, lines, spanLen } = meta;
     const { nodesByPath } = srcIdx;
     const sameFileCands = new Map();
-    const allowCallers = isSmallLeafCallerTopHit || (wantsCallSites ? spanLen <= 35 : spanLen <= 55);
+    const isLargeFile = Boolean(lines && lines.length > 200);
+    const allowCallers = isSmallLeafCallerTopHit || isLargeFile || (wantsCallSites ? spanLen <= 35 : spanLen <= 55);
     addGraphHelperNeighbours(node.id, 1, allowCallers, false, node, s.path, srcIdx, shownPointers, sameFileCands, isSmallLeafCallerTopHit);
     scanTextHelperCalls(lines, s.path, node.id, s.start, s.end, 1, false, nodesByPath, shownPointers, sameFileCands);
     if (sameFileCands.size === 0 || node.kind === "type" || node.kind === "interface" || node.kind === "struct" || hitIdx === 0)
@@ -977,12 +1071,23 @@ function scoreHelperBodyTokens(cand, candLines, cs, hSpanLen, qTerms, qStems) {
     return { score, qMatchCount };
 }
 
-function scoreSingleHelperCandidate(cand, meta, candLines, cs, hSpanLen, qTerms, qStems, wantsCallSites = false) {
-    const { node, s, spanLen } = meta;
-    if (wantsCallSites && !cand.isCallee && hSpanLen < 14 && spanLen > 10)
-        return null;
+const TINY_TYPE_OR_PROP_KINDS = new Set(["type", "interface", "property", "field", "enum_member"]);
+
+function scoreLargeFileSiblingPreference(cand, hSpanLen, isLargeFile) {
+    if (!isLargeFile || !cand.isSameFile)
+        return 0;
+    const isLogicBodyMethod = (cand.node.kind === "function" || cand.node.kind === "method") && hSpanLen >= 6;
+    if (cand.fromGraph && cand.hop === 1 && isLogicBodyMethod)
+        return 11.0;
+    if (TINY_TYPE_OR_PROP_KINDS.has(cand.node.kind) && hSpanLen <= 3)
+        return -10.0;
+    return 0;
+}
+
+function scoreHelperProximityAndRelation(cand, node, hSpanLen, spanLen, isLargeFile) {
+    const isTinyTypeOrProp = TINY_TYPE_OR_PROP_KINDS.has(cand.node.kind) && hSpanLen <= 3;
     let hScore = (cand.hop === 1 ? 2 : 0) + (cand.fromGraph ? 3 : 0);
-    if (hSpanLen <= 22 && (cand.isCallee || spanLen <= 10))
+    if (hSpanLen <= 22 && (cand.isCallee || spanLen <= 10) && !(isLargeFile && isTinyTypeOrProp))
         hScore += hSpanLen <= 8 ? 5.5 : 2;
     if (cand.isSameFile)
         hScore += scoreSameFileHelperBonuses(cand, node, hSpanLen, spanLen);
@@ -990,19 +1095,41 @@ function scoreSingleHelperCandidate(cand, meta, candLines, cs, hSpanLen, qTerms,
         hScore += cand.node.name === node.name ? 11.5 : (hSpanLen <= 12 ? 6.5 : 5.0);
     if (cand.allowCrossCaller && !cand.isCallee && cand.fromGraph && cand.hop === 1)
         hScore += 9.0;
+    return hScore;
+}
+
+function passesHelperCandidateThresholds(cand, hSpanLen, qMatchCount) {
+    if (cand.isSameFile && hSpanLen > 52) {
+        const strongLongCallee = cand.fromGraph && cand.isCallee && qMatchCount >= 1;
+        if (cand.hop !== 1 || (!cand.allowCrossCaller && qMatchCount < 2 && !cand.viaTinyCallee && !strongLongCallee))
+            return false;
+    }
+    if (qMatchCount === 0 && !cand.allowCrossCaller && !(cand.fromGraph && cand.isSameFile)) {
+        const allowedSmallSameFile = cand.isSameFile && (hSpanLen <= 12 || (cand.viaTinyCallee && hSpanLen <= 90));
+        if (!allowedSmallSameFile)
+            return false;
+    }
+    return true;
+}
+
+function scoreSingleHelperCandidate(cand, meta, candLines, cs, hSpanLen, qTerms, qStems, wantsCallSites = false) {
+    const { node, s, spanLen, lines } = meta;
+    if (wantsCallSites && !cand.isCallee && hSpanLen < 14 && spanLen > 10)
+        return null;
+    const isLargeFile = Boolean(lines && lines.length > 200);
+    let hScore = scoreHelperProximityAndRelation(cand, node, hSpanLen, spanLen, isLargeFile);
+    hScore += scoreLargeFileSiblingPreference(cand, hSpanLen, isLargeFile);
     hScore += scoreHelperNameAndSummaryBonuses(cand, node, s.path, hSpanLen, qTerms, qStems);
     const bodyRes = scoreHelperBodyTokens(cand, candLines, cs, hSpanLen, qTerms, qStems);
-    hScore += bodyRes.score;
-    const qMatchCount = bodyRes.qMatchCount;
-    if (cand.isSameFile && hSpanLen > 52 && (cand.hop !== 1 || (!cand.allowCrossCaller && qMatchCount < 2 && !cand.viaTinyCallee && !(cand.fromGraph && cand.isCallee && qMatchCount >= 1))))
+    if (!passesHelperCandidateThresholds(cand, hSpanLen, bodyRes.qMatchCount))
         return null;
-    if (qMatchCount === 0 && !cand.allowCrossCaller && !(cand.fromGraph && cand.isSameFile) && !(cand.isSameFile && (hSpanLen <= 12 || (cand.viaTinyCallee && hSpanLen <= 90))))
-        return null;
-    return hScore;
+    return hScore + bodyRes.score;
 }
 
 function evaluateHelperCandidate(cand, meta, readLines, qTerms, qStems, wantsCallSites) {
     const { node, lines, spanLen, effStart, effEnd, maxContiguous } = meta;
+    if (cand.isSameFile && isFileLikeNode(cand.node))
+        return null;
     const cs = parseSpan(`${cand.node.path}:${cand.node.span}`);
     if (!cs)
         return null;
@@ -1012,7 +1139,8 @@ function evaluateHelperCandidate(cand, meta, readLines, qTerms, qStems, wantsCal
     const maxCrossSpan = cand.allowCrossCaller ? 95 : 28;
     if (cand.isSameFile ? hSpanLen > maxSameFileHelperSpan : hSpanLen > maxCrossSpan)
         return null;
-    const isNested = Boolean(cand.isSameFile && cs.start > effStart && cs.end <= effEnd);
+    const overlapLen = cand.isSameFile ? Math.max(0, Math.min(cs.end, effEnd) - Math.max(cs.start, effStart) + 1) : 0;
+    const isNested = Boolean(cand.isSameFile && node.id !== cand.node.id && ((cs.start >= effStart && cs.end <= effEnd) || overlapLen / hSpanLen >= 0.85));
     if (isNested && spanLen <= maxContiguous)
         return null;
     const candLines = cand.isSameFile ? lines : readLines(cand.node.path);
@@ -1037,11 +1165,12 @@ function scoreHelperCandidatesForHit(sameFileCands, meta, readLines, qTerms, qSt
     return scoredHelpers;
 }
 
-function computeAttachHelperLimits(scoredHelpers, node, hitIdx, spanLen, editEnvelope) {
+function computeAttachHelperLimits(scoredHelpers, node, hitIdx, spanLen, editEnvelope, isLargeFile = false) {
     const isTinyTypeHit = (node.kind === "struct" || node.kind === "type" || node.kind === "interface") && spanLen <= 12;
+    const top = scoredHelpers[0];
     const second = scoredHelpers[1];
     const hasSecondTinySameFileCallee = Boolean(second && second.hSpanLen <= 12 && second.isSameFile && second.fromGraph && (second.hScore ?? 0) >= 16);
-    const singleHelperBonus = (scoredHelpers[0]?.hSpanLen >= 40 || (scoredHelpers[0]?.node?.exported && !scoredHelpers[0]?.isCallee)) ? 250 : 0;
+    const singleHelperBonus = (top?.hSpanLen >= 40 || (top?.node?.exported && !top?.isCallee)) ? 250 : 0;
     if (!editEnvelope) {
         return {
             maxHelpers: hitIdx === 0 ? 3 : 1,
@@ -1051,9 +1180,14 @@ function computeAttachHelperLimits(scoredHelpers, node, hitIdx, spanLen, editEnv
     }
     if (isTinyTypeHit && hitIdx <= 2)
         return { maxHelpers: 5, maxHelperBytesForHit: 1500, singleHelperBonus };
-    const topQualifies = hitIdx <= 1 && spanLen <= 45 && (scoredHelpers[0]?.hScore ?? 0) >= 16 && (scoredHelpers[0]?.hSpanLen ?? 99) <= 36;
+    const isLargeFileLogicSibling = Boolean(
+        isLargeFile && hitIdx === 0 && top && top.isSameFile && top.fromGraph && top.hop === 1 &&
+        (top.node.kind === "function" || top.node.kind === "method") && top.hSpanLen >= 6 && top.hSpanLen <= 48,
+    );
+    const topQualifies = isLargeFileLogicSibling ||
+        (hitIdx <= 1 && spanLen <= 45 && (top?.hScore ?? 0) >= 16 && (top?.hSpanLen ?? 99) <= 36);
     const maxHelpers = topQualifies ? (hasSecondTinySameFileCallee ? 2 : 1) : 0;
-    const maxHelperBytesForHit = hitIdx <= 1 ? (hasSecondTinySameFileCallee ? 1050 : 750) : 0;
+    const maxHelperBytesForHit = hitIdx <= 1 ? (hasSecondTinySameFileCallee ? 1050 : (isLargeFileLogicSibling ? 1100 : 750)) : 0;
     return { maxHelpers, maxHelperBytesForHit, singleHelperBonus };
 }
 
@@ -1134,7 +1268,9 @@ function combineCodeWithHelperBlocks(baseCode, helperBlocks, attachedSameFileSpa
 function attachScoredHelpersToHit(meta, hitIdx, scoredHelpers, state) {
     const { h, node, s, lines, spanLen, effStart, effEnd, maxContiguous, maxCrux, hitQTerms } = meta;
     const { full, wantsCallSites, shownPointers, constsByPath, qTerms, qStems } = state;
-    const { maxHelpers, maxHelperBytesForHit, singleHelperBonus } = computeAttachHelperLimits(scoredHelpers, node, hitIdx, spanLen, state.editEnvelope);
+    const { maxHelpers, maxHelperBytesForHit, singleHelperBonus } = computeAttachHelperLimits(
+        scoredHelpers, node, hitIdx, spanLen, state.editEnvelope, Boolean(lines && lines.length > 200),
+    );
     let hitHelperBytes = 0;
     const helperBlocks = [];
     const nestedRanges = [];
@@ -1158,7 +1294,7 @@ function attachScoredHelpersToHit(meta, hitIdx, scoredHelpers, state) {
         hIdx++;
         if (hCand.isSameFile) {
             attachedSameFileSpans.push({ start: hCand.cs.start, end: hCand.cs.end });
-            if (hCand.cs.start > effStart && hCand.cs.end <= effEnd)
+            if (node.id !== hCand.node.id && hCand.cs.start >= effStart && hCand.cs.end <= effEnd)
                 nestedRanges.push({ start: hCand.cs.start, end: hCand.cs.end });
         }
     }
@@ -1207,13 +1343,15 @@ function findBestEnvelopeTypeMatch(fileNodes, node, sPath, shownPointers, qTerms
     return bestTypeScore >= 2 ? bestType : null;
 }
 
-function prependEditEnvelopeBestType(h, hitIdx, node, s, lines, fileNodes, state) {
+function prependEditEnvelopeBestType(h, hitIdx, node, s, lines, fileNodes, state, hasLogicSibling = false) {
     if (hitIdx > 1 || node.kind === "struct" || node.kind === "type" || node.kind === "interface")
         return;
     const bestType = findBestEnvelopeTypeMatch(fileNodes, node, s.path, state.shownPointers, state.qTerms, state.qStems);
     if (!bestType)
         return;
     const { tn, tPtr, ts } = bestType;
+    if (lines && lines.length > 200 && hasLogicSibling && (ts.end - ts.start + 1) <= 2)
+        return;
     const tSlice = sliceSpan(lines, s.path, ts.start, ts.end, 30);
     if (!tSlice || hasInlinedLine(h.code, ts.start))
         return;
@@ -1244,7 +1382,7 @@ function findModuleReturnLineIdx(lines, tailStart) {
 function resolveModuleReturnEnvStart(lines, fileNodes, retLineIdx) {
     let envStart = retLineIdx > 0 ? retLineIdx : Math.max(1, lines.length - 18);
     const sortedEndFns = [...fileNodes]
-        .map((fn) => (fn.kind !== "file" ? parseSpan(`${fn.path}:${fn.span}`) : null))
+        .map((fn) => (!isFileLikeNode(fn) ? parseSpan(`${fn.path}:${fn.span}`) : null))
         .filter(Boolean)
         .sort((a, b) => b.end - a.end);
     const lastFn = sortedEndFns[0];
@@ -1332,11 +1470,7 @@ registerGraphCacheClearer(() => {
 function createStatVerifiedFileReader(root) {
     const perCall = new Map();
     const absRoot = root !== undefined ? resolve(root) : null;
-    let realRoot = absRoot;
-    if (absRoot) {
-        try { realRoot = realpathSync(absRoot); }
-        catch { /* keep absRoot fallback */ }
-    }
+    const realRoot = absRoot ? (tryRealpath(absRoot) ?? absRoot) : null;
     let baseReader = null;
     return (relPath) => {
         if (!absRoot || !realRoot || typeof relPath !== "string" || !relPath)
@@ -1397,7 +1531,7 @@ function createInlineSourceState(root, graph, full, query, opts) {
 function attachHelpersAndEnvelopeForPrimaryHit(meta, i, hits, state) {
     const { srcIdx, readLines, shownPointers, qTerms, qStems, wantsCallSites, editEnvelope, maxTotalBytes, full, inlinedLinesByPath } = state;
     const { h, node, s, lines } = meta;
-    if (!node || node.kind === "file" || !lines || !h.code)
+    if (!node || isFileLikeNode(node) || !lines || !h.code)
         return;
     const isTinyTypeHit = (node.kind === "struct" || node.kind === "type" || node.kind === "interface") && meta.spanLen <= 12;
     const directNonTestCallers = (state.geminiProfile && !state.opts.subQueryIndex && i === 0 && !editEnvelope && meta.spanLen <= 50)
@@ -1413,7 +1547,8 @@ function attachHelpersAndEnvelopeForPrimaryHit(meta, i, hits, state) {
     }
     if (editEnvelope && lines && h.code) {
         const fileNodes = srcIdx.nodesByPath.get(s.path) ?? [];
-        prependEditEnvelopeBestType(h, i, node, s, lines, fileNodes, state);
+        const hasLogicSibling = Boolean(meta.attachedSameFileSpans?.some((sp) => sp.end - sp.start + 1 >= 6));
+        prependEditEnvelopeBestType(h, i, node, s, lines, fileNodes, state, hasLogicSibling);
         appendEditEnvelopeModuleReturn(h, i, s, lines, fileNodes, state);
         const coveredRanges = [{ start: meta.effStart, end: meta.effEnd }, ...(meta.attachedSameFileSpans ?? [])];
         const otherSyms = collectOtherSymbolsInFile(fileNodes, node.id, null, shownPointers, qTerms, qStems, true, 10, coveredRanges);

@@ -6,7 +6,7 @@ import { stemToken, tokenize, tokenizeExact } from "./tokenize.js";
 
 export const MAX_SPAN_LINES = 80;
 export const MAX_CONTIGUOUS_TOP_LINES = 65;
-export const MAX_CONTIGUOUS_SECONDARY_LINES = 24;
+export const MAX_CONTIGUOUS_SECONDARY_LINES = 48;
 export const MAX_CRUX_LINES = 30;
 
 export function sliceSpan(lines, path, from, to, maxLines = MAX_SPAN_LINES) {

@@ -259,7 +259,8 @@ async function tryLoadLocalOnnxEmbedder(model) {
         }
     }
     catch {
-        /* optional ONNX package not installed or model not cached locally */
+        cachedOnnxPipeline = null;
+        return null;
     }
     cachedOnnxPipeline = null;
     return null;
@@ -660,8 +661,8 @@ function fetchLocalHttpVectorSync(text, endpoint, model, timeoutMs = 8000) {
     });
     Atomics.wait(ctrl, 0, 0, timeoutMs + 500);
     const msg = receiveMessageOnPort(port1)?.message ?? null;
-    try { port1.close(); } catch { /* ignore */ }
-    worker.terminate().catch(() => {});
+    try { port1.close(); } catch (err) { if (err?.code !== "ERR_IPC_CHANNEL_CLOSED") throw err; }
+    void worker.terminate().catch((err) => (err?.code === "ERR_WORKER_NOT_RUNNING" ? null : String(err?.message ?? err)));
     if (workerErr)
         throw new Error(workerErr);
     if (!msg || !msg.ok)

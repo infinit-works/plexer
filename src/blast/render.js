@@ -100,7 +100,47 @@ function appendMarkdownDetailsSection(out, summaryHtml, rows) {
     out.push("", "<details>", `<summary>${summaryHtml}</summary>`, "", ...rows, "", "</details>");
 }
 
+function formatArtifactLinkSite(link) {
+    const line = Array.isArray(link.sites) && link.sites.length > 0 ? `:L${link.sites[0]}` : "";
+    const src = `${link.sourcePath ?? link.source}${line}`;
+    const viaSuffix = link.hop === 2 && link.via ? ` (via: ${link.via})` : "";
+    if (link.direction === "out" && (link.targetPath || link.target))
+        return `${src} → ${link.targetPath ?? link.target}${viaSuffix}`;
+    return `${src}${viaSuffix}`;
+}
+
+function formatBlastArtifactLinksText(artifactLinks) {
+    if (!Array.isArray(artifactLinks) || artifactLinks.length === 0)
+        return [];
+    const runtime = artifactLinks.filter((l) => l.relation !== "doc_link");
+    const docs = artifactLinks.filter((l) => l.relation === "doc_link");
+    if (artifactLinks.length <= 3) {
+        const items = artifactLinks.map((l) => `${formatArtifactLinkSite(l)} (${l.relation})`);
+        return [`doc/config links: ${items.join(", ")}`];
+    }
+    const out = [`doc/config links (${artifactLinks.length}):`];
+    const fmtGroup = (label, list) => {
+        const shown = list.slice(0, 5).map(formatArtifactLinkSite);
+        const tail = list.length > 5 ? ` (+${list.length - 5} more)` : "";
+        return `  ${label}: ${shown.join(", ")}${tail}`;
+    };
+    if (runtime.length > 0)
+        out.push(fmtGroup("configs/workflows/assets", runtime));
+    if (docs.length > 0)
+        out.push(fmtGroup("docs", docs));
+    return out;
+}
+
 function appendMarkdownExtraSections(out, r) {
+    if (Array.isArray(r.artifactLinks) && r.artifactLinks.length > 0) {
+        const rows = r.artifactLinks.slice(0, 16).map((l) => {
+            const target = l.targetPath ?? l.target;
+            return `- \`${formatArtifactLinkSite(l)}\` → \`${target}\` (${l.relation})`;
+        });
+        if (r.artifactLinks.length > 16)
+            rows.push(`- …${r.artifactLinks.length - 16} more`);
+        appendMarkdownDetailsSection(out, `<strong>Doc/config links</strong> — ${plural(r.artifactLinks.length, "reference")}`, rows);
+    }
     if (Array.isArray(r.coChanges) && r.coChanges.length > 0) {
         const rows = r.coChanges.map((c) => {
             const pct = Math.round((c.couplingRatio ?? (c.totalCommits ? c.coCommits / c.totalCommits : 0)) * 100);
@@ -408,11 +448,6 @@ const MAX_TEXT_REPORT_SYMBOLS = 60;
 const MAX_TEXT_REPORT_BYTES = 8192;
 
 function appendBlastModules(lines, r, symbols) {
-    for (const a of r.areas) {
-        lines.push(`${TEST_GLYPH[a.tests]} ${a.label} — ${plural(a.files.length, "changed file")}, ${a.reached}/${a.behavioural} reached by a test`);
-    }
-    if (r.areas.length > 0)
-        lines.push("");
     let totalListed = 0;
     for (let mIdx = 0; mIdx < r.modules.length; mIdx++) {
         const mod = r.modules[mIdx];
@@ -495,6 +530,15 @@ export function textReport(r) {
     lines.push("");
     for (const line of caveatLines(r))
         lines.push(line.replace(/⚠️ /, "⚠ "), "");
+    for (const a of r.areas) {
+        lines.push(`${TEST_GLYPH[a.tests]} ${a.label} — ${plural(a.files.length, "changed file")}, ${a.reached}/${a.behavioural} reached by a test`);
+    }
+    if (r.areas.length > 0)
+        lines.push("");
+    const artLines = formatBlastArtifactLinksText(r.artifactLinks);
+    if (artLines.length > 0) {
+        lines.push(...artLines, "");
+    }
     appendBlastModules(lines, r, symbols);
     appendBlastReviewersAndCoChanges(lines, r);
     appendBlastLayersAndHotspots(lines, r);

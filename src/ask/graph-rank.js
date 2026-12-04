@@ -1,5 +1,6 @@
-import { WALK_RELATIONS } from "../context/symbol-query.js";
+import { ARTIFACT_LINK_RELATIONS, isArtifactNode, WALK_RELATIONS } from "../context/symbol-query.js";
 import { openSqliteStore, prepareArrayStmt, prepareStmt } from "../storage/sqlite-store.js";
+import { isFileLikeNode } from "../util/fs.js";
 
 const BASE_RELATION_WEIGHTS = new Map([
     ["calls", 1.0],
@@ -19,6 +20,8 @@ const TYPE_ONLY_SCALE = 0.35;
 const REVERSE_EDGE_SCALE = 0.45;
 
 function relationBaseWeight(relation, typeOnly) {
+    if (ARTIFACT_LINK_RELATIONS.has(relation))
+        return 0;
     let base = BASE_RELATION_WEIGHTS.get(relation);
     if (base === undefined) {
         if (!WALK_RELATIONS.has(relation))
@@ -99,7 +102,7 @@ function parseSpanBoundsPacked(span) {
 function isContainedSymbolEdge(nodeById, srcId, tgtId) {
     const u = nodeById.get(srcId);
     const v = nodeById.get(tgtId);
-    if (!u || !v || u.kind === "file" || v.kind === "file" || !u.path || u.path !== v.path)
+    if (!u || !v || isFileLikeNode(u) || isFileLikeNode(v) || !u.path || u.path !== v.path)
         return false;
     const pu = parseSpanBoundsPacked(u.span);
     if (pu < 0) return false;
@@ -291,6 +294,8 @@ export function preparePageRankPartitions(graph, partitionOfId) {
     const partitionById = new Map();
     const parts = new Map();
     for (const node of graph.nodes) {
+        if (isArtifactNode(node))
+            continue;
         const partition = partitionOfId(node.id);
         if (partition === undefined)
             continue;
@@ -328,6 +333,8 @@ export function preparePageRankTopology(graph, nodeFilter) {
     const nodeIds = [];
     const indexOfId = new Map();
     for (const node of graph.nodes) {
+        if (isArtifactNode(node))
+            continue;
         if (nodeFilter && !nodeFilter(node.id))
             continue;
         if (indexOfId.has(node.id))
@@ -561,6 +568,45 @@ function runDensePprLoop(csr, rank, next, seedIdx, seedWeight, alpha, iters) {
     return rank;
 }
 
+function seedSparsePprState(csr, rank, seedIdx, seedWeight, maxActive) {
+    const { activeBuf, inActive } = csr;
+    let activeCount = 0;
+    for (let k = 0; k < seedIdx.length; k++) {
+        const u = seedIdx[k];
+        if (!inActive[u]) {
+            inActive[u] = 1;
+            activeBuf[activeCount++] = u;
+        }
+        rank[u] = seedWeight[k];
+    }
+    return { activeCount, maxActive };
+}
+
+function runSparseToDensePprLoop(csr, rank, next, seedIdx, seedWeight, alpha, iters, state) {
+    const n = csr.nodeIds.length;
+    const { activeBuf, inActive } = csr;
+    let curRank = rank;
+    let curNext = next;
+    let isDense = false;
+    for (let iter = 0; iter < iters; iter++) {
+        if (!isDense && (state.maxActive > 0 || state.activeCount * 3 < n)) {
+            const l1Delta = stepPprIterationSparse(csr, curRank, curNext, seedIdx, seedWeight, alpha, state, iter >= 6);
+            const tmp = curRank; curRank = curNext; curNext = tmp;
+            if (l1Delta < 1e-6) break;
+            continue;
+        }
+        if (!isDense) {
+            isDense = true;
+            csr.dirtyDense = true;
+            for (let i = 0; i < state.activeCount; i++) inActive[activeBuf[i]] = 0;
+        }
+        const l1Delta = stepPprIteration(csr, curRank, curNext, seedIdx, seedWeight, alpha);
+        const tmp = curRank; curRank = curNext; curNext = tmp;
+        if (l1Delta < 1e-6) break;
+    }
+    return { finalRank: curRank, isDense };
+}
+
 export function personalizedPageRankPrepared(topology, seeds, opts = {}) {
     const alpha = opts.alpha ?? 0.25;
     const rescueFloor = opts.rescueFloor ?? 0;
@@ -572,41 +618,19 @@ export function personalizedPageRankPrepared(topology, seeds, opts = {}) {
     const n = csr.nodeIds.length;
     const iters = opts.iters ?? (n > 4096 ? 12 : 25);
     const maxActive = opts.maxActive ?? (n > 4096 ? 2048 : 0);
-    let { rankBuf: rank, nextBuf: next } = csr;
+    const { rankBuf: rank, nextBuf: next } = csr;
     if (csr.dirtyDense) { rank.fill(0); next.fill(0); csr.dirtyDense = false; }
     if (!((maxActive > 0 || seedIdx.length * 3 < n) && csr.activeBuf)) {
         const finalRank = runDensePprLoop(csr, rank, next, seedIdx, seedWeight, alpha, iters);
         return normalizePprRankMap(finalRank, csr.nodeIds, seeds, rescueFloor);
     }
+    const state = seedSparsePprState(csr, rank, seedIdx, seedWeight, maxActive);
+    const { finalRank, isDense } = csr.edgeTotal > 0
+        ? runSparseToDensePprLoop(csr, rank, next, seedIdx, seedWeight, alpha, iters, state)
+        : { finalRank: rank, isDense: false };
+    if (isDense) return normalizePprRankMap(finalRank, csr.nodeIds, seeds, rescueFloor);
     const { activeBuf, inActive } = csr;
-    let activeCount = 0;
-    for (let k = 0; k < seedIdx.length; k++) {
-        const u = seedIdx[k];
-        if (!inActive[u]) { inActive[u] = 1; activeBuf[activeCount++] = u; }
-        rank[u] = seedWeight[k];
-    }
-    const state = { activeCount, maxActive };
-    let isDense = false;
-    if (csr.edgeTotal > 0) {
-        for (let iter = 0; iter < iters; iter++) {
-            if (!isDense && (maxActive > 0 || state.activeCount * 3 < n)) {
-                const l1Delta = stepPprIterationSparse(csr, rank, next, seedIdx, seedWeight, alpha, state, iter >= 6);
-                const tmp = rank; rank = next; next = tmp;
-                if (l1Delta < 1e-6) break;
-                continue;
-            }
-            if (!isDense) {
-                isDense = true;
-                csr.dirtyDense = true;
-                for (let i = 0; i < state.activeCount; i++) inActive[activeBuf[i]] = 0;
-            }
-            const l1Delta = stepPprIteration(csr, rank, next, seedIdx, seedWeight, alpha);
-            const tmp = rank; rank = next; next = tmp;
-            if (l1Delta < 1e-6) break;
-        }
-    }
-    if (isDense) return normalizePprRankMap(rank, csr.nodeIds, seeds, rescueFloor);
-    const out = normalizePprRankMapSparse(rank, csr.nodeIds, activeBuf, state.activeCount, seeds, rescueFloor);
-    for (let i = 0; i < state.activeCount; i++) { rank[activeBuf[i]] = 0; inActive[activeBuf[i]] = 0; }
+    const out = normalizePprRankMapSparse(finalRank, csr.nodeIds, activeBuf, state.activeCount, seeds, rescueFloor);
+    for (let i = 0; i < state.activeCount; i++) { finalRank[activeBuf[i]] = 0; inActive[activeBuf[i]] = 0; }
     return out;
 }

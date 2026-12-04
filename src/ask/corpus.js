@@ -3,6 +3,7 @@
  */
 import { loadGraphCached } from "../context/graph-store.js";
 import { openSqliteStore, queryIncomingEdgesFromSqlite, queryOutgoingEdgesFromSqlite } from "../storage/sqlite-store.js";
+import { isFileLikeNode } from "../util/fs.js";
 import { isDependencyPath, isGeneratedPath, isTestPath, pathUnderPrefix } from "../util/paths.js";
 import { fileReader, isSensitiveOrDotPath, spanRange } from "../util/span.js";
 import * as indexFile from "./index-file.js";
@@ -225,7 +226,7 @@ export function hasTerm(f, t, fStems, qStemOf, preAlt = undefined) {
 }
 
 export function strongShare(q, node, doc, idf, dfltIdf, qStemOf) {
-    if (node.kind === "file")
+    if (isFileLikeNode(node))
         return 0;
     return matchedIdfShare(q, [doc.name], idf, dfltIdf, [doc.nameStems], qStemOf);
 }
@@ -264,7 +265,7 @@ export function getBareSymbolNameLower(name) {
 function isProseHeavyBody(n, body, bodyLen, spanLines) {
     if (bodyLen <= 0)
         return false;
-    if (n.kind === "file")
+    if (isFileLikeNode(n))
         return body.size >= 400 && body.size / bodyLen >= 0.42;
     if (body.size < 60)
         return false;
@@ -328,7 +329,7 @@ export function buildSymbolDocRecord(n, hydratedById, rawDocById) {
     const bodyTextForExt = n.body_text ?? "";
     const rawExtText = bodyTextForExt ? `${n.name ?? ""} ${sigText} ${sumText} ${bodyTextForExt}` : `${n.name ?? ""} ${sigText} ${sumText}`;
     const literals = LITERAL_FAST_HINT_RE.test(rawExtText) ? counts(indexFile.extractLiterals(rawExtText)) : new Map();
-    const nameExact = n.kind === "file" ? null : new Set(tokenizeExact(n.name ?? ""));
+    const nameExact = isFileLikeNode(n) ? null : new Set(tokenizeExact(n.name ?? ""));
     const exactIdent = counts(tokenizeExact(bodyTextForExt ? `${n.name ?? ""} ${sigText} ${bodyTextForExt}` : `${n.name ?? ""} ${sigText}`));
     const docFields = resolveDocTokenFields(n, hydratedById, rawDocById, sigText, sumText, bodyTextForExt);
     const proseHeavy = !docFields.hydrated && n.kind === "doc"
@@ -483,7 +484,7 @@ function hydratePathDocsLiterals(docs, lines) {
     let fullText = null;
     for (const d of docs) {
         let slice;
-        if (d.n.kind !== "file" && d.n.span) {
+        if (!isFileLikeNode(d.n) && d.n.span) {
             const sr = spanRange(d.n.span);
             slice = sr && sr.start >= 1 ? lines.slice(sr.start - 1, sr.end).join("\n") : (fullText ??= lines.join("\n"));
         }

@@ -3,10 +3,12 @@
  */
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
-import { isSpanCovered, normalizeRelFile } from "../agy/spans.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
-import { fileReader, fmtLine, isSensitiveOrDotPath, spanRange } from "../util/span.js";
+import { ARTIFACT_LINK_RELATIONS } from "../context/symbol-query.js";
+import { isFileLikeNode } from "../util/fs.js";
+import { isTestPath } from "../util/paths.js";
+import { fileReader, fmtLine, isSensitiveOrDotPath, isSpanCovered, normalizeRelFile, spanRange } from "../util/span.js";
 import { suggestClosestFiles, suggestClosestSymbols } from "./text-helpers.js";
 
 const DEFAULT_READ_BUDGET_BYTES = 9000;
@@ -217,7 +219,7 @@ function resolveSpanBlockRequest(rawSpec, resolvePath, read, graph, indexedPaths
         if (!graph)
             return { spec: rawSpec, file: resolvedFile, error: `cannot resolve symbol "${parsed.symbol}" in "${resolvedFile}" — no wiring graph (run \`plexer build\` first)` };
         const pathNodes = graph._nodesByPath?.get(resolvedFile) ?? graph.nodes.filter((n) => n.path === resolvedFile);
-        const fileNodes = pathNodes.filter((n) => n.kind !== "file" && n.span);
+        const fileNodes = pathNodes.filter((n) => !isFileLikeNode(n) && n.span);
         const matchNode = lookupSpanTarget(fileNodes, parsed.symbol);
         if (!matchNode)
             return { spec: rawSpec, file: resolvedFile, error: missingReadTargetError(parsed.symbol, resolvedFile, fileNodes) };
@@ -372,30 +374,77 @@ function defaultReadBudgetForSpanCount(spanCount) {
 function findOverlappingFileSymbols(graph, block) {
     const fileNodes = graph._nodesByPath?.get(block.file) ?? (graph.nodes ?? []).filter((n) => n.path === block.file);
     return fileNodes.filter((n) => {
-        if (!n || n.kind === "file") return false;
+        if (!n || isFileLikeNode(n)) return false;
         const sr = spanRange(n.span);
         return sr ? (sr.start <= block.endLine && sr.end >= block.startLine) : false;
     });
 }
 
-function collectCallersForReadBlock(graph, block, byId, inEdges) {
-    if (!graph || !block || block.error || block.alreadySeen || !block.file || !block.startLine) return [];
-    const matchingSyms = findOverlappingFileSymbols(graph, block);
-    if (matchingSyms.length === 0) return [];
-    const seen = new Set();
+function isArtifactOrSchemaLinkEdge(e) {
+    return Boolean(e && (ARTIFACT_LINK_RELATIONS.has(e.relation) || e.relation === "schema_link"));
+}
+
+function formatArtifactCallerEntry(src, e) {
+    const line = e.line ?? (Array.isArray(e.sites) && e.sites.length > 0 ? e.sites[0] : null);
+    if (isFileLikeNode(src)) {
+        return `${src.path}${line ? `:L${line}` : ""} [${e.relation}]`;
+    }
+    return `${src.name} (${line ? `${src.path}:L${line}` : `${src.path}:${src.span || "L1"}`}) [${e.relation}]`;
+}
+
+function collectArtifactLinkCallersForReadBlock(targetIds, blockFile, byId, inEdges, seen, maxCount = 2) {
+    const out = [];
+    for (const tid of targetIds) {
+        for (const e of inEdges.get(tid) ?? []) {
+            if (!isArtifactOrSchemaLinkEdge(e) || e.broken || e.source === tid) continue;
+            const src = byId.get(e.source);
+            const srcPath = src?.path ?? e.source;
+            if (!srcPath || srcPath === blockFile || isTestPath(srcPath)) continue;
+            const key = `art:${srcPath}:${e.relation}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(src ? formatArtifactCallerEntry(src, e) : `${srcPath} [${e.relation}]`);
+            if (out.length >= maxCount) return out;
+        }
+    }
+    return out;
+}
+
+function collectCodeCallersForReadBlock(matchingSyms, blockFile, byId, inEdges, seen, maxCount = 4) {
     const out = [];
     for (const sym of matchingSyms) {
         for (const e of inEdges.get(sym.id) ?? []) {
-            if (!e || e.source === sym.id) continue;
+            if (!e || e.source === sym.id || isArtifactOrSchemaLinkEdge(e)) continue;
             const src = byId.get(e.source);
-            if (!src || src.kind === "file" || !src.path || src.path === block.file) continue;
+            if (!src || isFileLikeNode(src) || !src.path || src.path === blockFile) continue;
             const key = `${src.name}@${src.path}`;
             if (seen.has(key)) continue;
             seen.add(key);
             out.push(`${src.name} (${e.line ? `${src.path}:L${e.line}` : `${src.path}:${src.span || "L1"}`})`);
-            if (out.length >= 4) return out;
+            if (out.length >= maxCount) return out;
         }
     }
+    return out;
+}
+
+function buildReadBlockArtifactTargets(graph, blockFile, matchingSyms) {
+    const targetIds = new Set(matchingSyms.map((s) => s.id));
+    targetIds.add(blockFile);
+    const pathNodes = graph._nodesByPath?.get(blockFile) ?? (graph.nodes ?? []).filter((n) => n.path === blockFile);
+    for (const pn of pathNodes) {
+        if (isFileLikeNode(pn) && pn.id) targetIds.add(pn.id);
+    }
+    return targetIds;
+}
+
+function collectCallersForReadBlock(graph, block, byId, inEdges) {
+    if (!graph || !block || block.error || block.alreadySeen || !block.file || !block.startLine) return [];
+    const matchingSyms = findOverlappingFileSymbols(graph, block);
+    const seen = new Set();
+    const out = collectCodeCallersForReadBlock(matchingSyms, block.file, byId, inEdges, seen, 4);
+    const targetIds = buildReadBlockArtifactTargets(graph, block.file, matchingSyms);
+    const artCallers = collectArtifactLinkCallersForReadBlock(targetIds, block.file, byId, inEdges, seen, 2);
+    if (artCallers.length > 0) out.push(...artCallers);
     return out;
 }
 
@@ -470,7 +519,7 @@ export function readSpans(dir, spanSpecs, opts = {}) {
         .flatMap((s) => String(s ?? "").split(","))
         .map((s) => s.trim())
         .filter(Boolean);
-    const graph = (!opts.callers && canFastSliceExplicitSpans(root, specs)) ? null : loadGraphCached(outDir);
+    const graph = opts.graph ?? ((!opts.callers && canFastSliceExplicitSpans(root, specs)) ? null : loadGraphCached(outDir));
     const indexedPaths = graph
         ? (graph._nodesByPath
             ? [...graph._nodesByPath.keys()].sort()

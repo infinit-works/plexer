@@ -93,7 +93,10 @@ function readAskSqliteIndexMeta(store) {
                     parsedVocab = deserializeVocab(JSON.parse(rawVocabJson), docCount);
                     return parsedVocab;
                 }
-                catch { /* fallback empty vocab */ }
+                catch {
+                    parsedVocab = deserializeVocab(null, docCount);
+                    return parsedVocab;
+                }
             }
             parsedVocab = deserializeVocab(null, docCount);
             return parsedVocab;
@@ -364,6 +367,30 @@ function getOrLoadAskQuerySnapshot(outDir, store) {
     return entry;
 }
 
+function ingestPluralPackedBatchRows(rows, isArr, wantByChan, df, packedPostings, snapshot) {
+    for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const ch = isArr ? r[0] : r.channel;
+        const term = isArr ? r[1] : r.term;
+        const wantSet = wantByChan.get(ch);
+        if (!wantSet || !wantSet.has(term)) continue;
+        wantSet.delete(term);
+        const packed = decodePostingsBlob(isArr ? r[3] : r.postings);
+        const d = Number((isArr ? r[2] : r.df) ?? (packed.length >>> 1));
+        df[ch].set(term, d);
+        packedPostings[ch].set(term, packed);
+        setBoundedChannelPosting(snapshot.postingsByChan.get(ch), term, { df: d, packed });
+    }
+}
+
+function cacheEmptyPluralPostings(wantByChan, snapshot) {
+    for (const [ch, remaining] of wantByChan) {
+        if (remaining.size === 0) continue;
+        const chanCache = snapshot.postingsByChan.get(ch);
+        for (const term of remaining) setBoundedChannelPosting(chanCache, term, { df: 0, packed: EMPTY_PACKED_POSTINGS });
+    }
+}
+
 /**
  * Packed `Int32Array` posting lookup for `ask`: defers full `ask_docs` row hydration
  * until after phase-1 BM25F scoring over typed numeric doc-length arrays.
@@ -382,36 +409,12 @@ function queryPluralPackedChannelsBatch(store, snapshot, pluralChans, batchMissi
         const args = [...paddedChans, ...padBucketArgs(sub, tBucket)];
         const arrayStmt = prepareArrayStmt(store, sql);
         const rows = arrayStmt ? arrayStmt.all(...args) : prepareStmt(store, sql).all(...args);
-        const isArr = Boolean(arrayStmt);
-        for (let i = 0; i < rows.length; i++) {
-            const r = rows[i];
-            const ch = isArr ? r[0] : r.channel;
-            const term = isArr ? r[1] : r.term;
-            const wantSet = wantByChan.get(ch);
-            if (!wantSet || !wantSet.has(term)) continue;
-            wantSet.delete(term);
-            const packed = decodePostingsBlob(isArr ? r[3] : r.postings);
-            const d = Number((isArr ? r[2] : r.df) ?? (packed.length >>> 1));
-            df[ch].set(term, d);
-            packedPostings[ch].set(term, packed);
-            setBoundedChannelPosting(snapshot.postingsByChan.get(ch), term, { df: d, packed });
-        }
+        ingestPluralPackedBatchRows(rows, Boolean(arrayStmt), wantByChan, df, packedPostings, snapshot);
     }
-    for (const [ch, remaining] of wantByChan) {
-        if (remaining.size === 0) continue;
-        const chanCache = snapshot.postingsByChan.get(ch);
-        for (const term of remaining) setBoundedChannelPosting(chanCache, term, { df: 0, packed: EMPTY_PACKED_POSTINGS });
-    }
+    cacheEmptyPluralPostings(wantByChan, snapshot);
 }
 
-export function queryAskPostingsFast(outDir, termsByChannel = {}) {
-    const store = openSqliteStore(outDir, { create: false, readOnly: true });
-    if (!store) return null;
-    const snapshot = getOrLoadAskQuerySnapshot(outDir, store);
-    if (!snapshot) return null;
-    const docTables = loadSnapshotDocTables(store, snapshot);
-    const df = {};
-    const packedPostings = {};
+function collectFastPostingChannelPlan(store, snapshot, termsByChannel, df, packedPostings) {
     const pluralChans = [];
     const batchMissingByChan = new Map();
     const pluralTermsUnion = new Set();
@@ -436,15 +439,33 @@ export function queryAskPostingsFast(outDir, termsByChannel = {}) {
             for (const m of missing) pluralTermsUnion.add(m);
         }
     }
+    return { pluralChans, batchMissingByChan, pluralTermsUnion, specialChans };
+}
+
+function executeFastPostingChannelPlan(store, snapshot, plan, df, packedPostings) {
+    const { pluralChans, batchMissingByChan, pluralTermsUnion, specialChans } = plan;
     for (const [ch, missing] of specialChans) {
         queryChannelPostingsPacked(store, ch, missing, df[ch], packedPostings[ch], null, snapshot.postingsByChan.get(ch), true);
     }
     if (pluralChans.length === 1) {
         const ch = pluralChans[0];
         queryChannelPostingsPacked(store, ch, batchMissingByChan.get(ch), df[ch], packedPostings[ch], null, snapshot.postingsByChan.get(ch), true);
-    } else if (pluralChans.length > 1 && pluralTermsUnion.size > 0) {
+    }
+    else if (pluralChans.length > 1 && pluralTermsUnion.size > 0) {
         queryPluralPackedChannelsBatch(store, snapshot, pluralChans, batchMissingByChan, pluralTermsUnion, df, packedPostings);
     }
+}
+
+export function queryAskPostingsFast(outDir, termsByChannel = {}) {
+    const store = openSqliteStore(outDir, { create: false, readOnly: true });
+    if (!store) return null;
+    const snapshot = getOrLoadAskQuerySnapshot(outDir, store);
+    if (!snapshot) return null;
+    const docTables = loadSnapshotDocTables(store, snapshot);
+    const df = {};
+    const packedPostings = {};
+    const plan = collectFastPostingChannelPlan(store, snapshot, termsByChannel, df, packedPostings);
+    executeFastPostingChannelPlan(store, snapshot, plan, df, packedPostings);
     return {
         docCount: snapshot.metaInfo.docCount,
         avgLens: snapshot.metaInfo.avgLens,
@@ -583,21 +604,21 @@ function loadAskRawVocabFromMeta(store, meta) {
     }
 }
 
-function populateAskDocsFromPostings(store, postingsPacked, docIdToIdx, docs) {
-    if (postingsPacked === "1") {
-        const sql = "SELECT channel, term, postings FROM ask_term_postings WHERE channel IN ('name', 'path', 'sig', 'summary', 'body')";
-        const { rows, isArray } = fetchAskDocRows(store, sql, null);
-        for (const r of rows) {
-            const ch = isArray ? r[0] : r.channel;
-            const term = isArray ? r[1] : r.term;
-            const arr = decodePostingsBlob(isArray ? r[2] : r.postings);
-            for (let j = 0; j < arr.length; j += 2) {
-                const idx = docIdToIdx.get(arr[j]);
-                if (idx !== undefined) addAskDocFieldPosting(docs[idx], ch, term, arr[j + 1]);
-            }
+function populateDocsFromPackedPostings(store, docIdToIdx, docs) {
+    const sql = "SELECT channel, term, postings FROM ask_term_postings WHERE channel IN ('name', 'path', 'sig', 'summary', 'body')";
+    const { rows, isArray } = fetchAskDocRows(store, sql, null);
+    for (const r of rows) {
+        const ch = isArray ? r[0] : r.channel;
+        const term = isArray ? r[1] : r.term;
+        const arr = decodePostingsBlob(isArray ? r[2] : r.postings);
+        for (let j = 0; j < arr.length; j += 2) {
+            const idx = docIdToIdx.get(arr[j]);
+            if (idx !== undefined) addAskDocFieldPosting(docs[idx], ch, term, arr[j + 1]);
         }
-        return;
     }
+}
+
+function populateDocsFromUnpackedPostings(store, docIdToIdx, docs) {
     const sql = "SELECT channel, term, doc_id, tf FROM ask_postings WHERE channel IN ('name', 'path', 'sig', 'summary', 'body')";
     const arrStmt = prepareArrayStmt(store, sql);
     const rows = arrStmt ? arrStmt.all() : prepareStmt(store, sql).all();
@@ -607,6 +628,14 @@ function populateAskDocsFromPostings(store, postingsPacked, docIdToIdx, docs) {
         if (idx === undefined) continue;
         addAskDocFieldPosting(docs[idx], isArray ? r[0] : r.channel, isArray ? r[1] : r.term, Number(isArray ? r[3] : r.tf));
     }
+}
+
+function populateAskDocsFromPostings(store, postingsPacked, docIdToIdx, docs) {
+    if (postingsPacked === "1") {
+        populateDocsFromPackedPostings(store, docIdToIdx, docs);
+        return;
+    }
+    populateDocsFromUnpackedPostings(store, docIdToIdx, docs);
 }
 
 function readAskIndexFromSqlite(outDir) {

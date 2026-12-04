@@ -9,13 +9,13 @@
  * human text and wires the CLI command; `mcp/tools.js` renders the same
  * shape for the `plexer_find_all` tool.
  */
-import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { MAX_SOURCE_READ_BYTES, escapeRegExp, resolveSafeRepoFile, spanRange } from "../util/span.js";
 import { assertPrefixIndexed } from "../context/scopes.js";
 import { computeInDegree } from "../context/symbol-query.js";
+import { tryRealpath, tryStatSync } from "../util/fs.js";
 import { isTestPath, normalizePathPrefix, pathUnderPrefix, pushMap } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
+import { MAX_SOURCE_READ_BYTES, escapeRegExp, resolveSafeRepoFile, spanRange } from "../util/span.js";
 import { compileSafeUserRegex, findIgnoredMatchDirs } from "./user-regexp.js";
 const DEFAULT_MAX_HITS = 120;
 const DEFAULT_MAX_HITS_PER_SYMBOL = 8;
@@ -150,14 +150,13 @@ function recordMatchedFileLines(file, lines, ctx) {
 function resolveGrepSafePath(filePath, absRoot, realRoot, safePathCache, textCache) {
     const cachedPath = safePathCache?.get(filePath);
     if (cachedPath) {
-        try {
-            const st = statSync(cachedPath.realFile);
-            if (st.isFile() && st.size <= MAX_SOURCE_READ_BYTES) return { ...cachedPath, stat: st };
-            safePathCache.delete(filePath);
-        } catch {
-            safePathCache.delete(filePath);
-            textCache.delete(filePath);
+        const st = tryStatSync(cachedPath.realFile);
+        if (st?.isFile() && st.size <= MAX_SOURCE_READ_BYTES) {
+            return { ...cachedPath, stat: st };
         }
+        safePathCache.delete(filePath);
+        if (!st)
+            textCache.delete(filePath);
     }
     const safe = resolveSafeRepoFile(absRoot, realRoot, filePath);
     if (safe && safePathCache) {
@@ -166,32 +165,60 @@ function resolveGrepSafePath(filePath, absRoot, realRoot, safePathCache, textCac
     return safe;
 }
 
-function collectGrepFileMatchesBatch(fileNodes, repoRoot, textCache, safePathCache, specs, symbolsByPath, inDegree, maxHitsPerSymbol, needLinesByPath) {
-    const states = specs.map((s) => ({
-        isSimpleFixed: s.isSimpleFixed, pattern: s.pattern, regex: s.regex,
-        symbolsByPath, inDegree, maxHitsPerSymbol,
-        groups: new Map(), totalMatchedLines: 0, linesByPath: needLinesByPath ? new Map() : null,
+function createGrepPatternStates(specs, symbolsByPath, inDegree, maxHitsPerSymbol, needLinesByPath) {
+    return specs.map((s) => ({
+        isSimpleFixed: s.isSimpleFixed,
+        pattern: s.pattern,
+        regex: s.regex,
+        symbolsByPath,
+        inDegree,
+        maxHitsPerSymbol,
+        groups: new Map(),
+        totalMatchedLines: 0,
+        linesByPath: needLinesByPath ? new Map() : null,
     }));
+}
+
+function splitGrepFileLines(text) {
+    const lines = text.split(/\r?\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "")
+        lines.pop();
+    return lines;
+}
+
+function matchFileAcrossPatternStates(file, text, states) {
+    let lines = null;
+    for (const st of states) {
+        if (st.isSimpleFixed ? !text.includes(st.pattern) : !st.regex.test(text))
+            continue;
+        if (lines === null)
+            lines = splitGrepFileLines(text);
+        const matched = recordMatchedFileLines(file, lines, st);
+        st.totalMatchedLines += matched.totalMatchedLines;
+        if (matched.fileHasHit && st.linesByPath)
+            st.linesByPath.set(file.path, lines);
+    }
+}
+
+function collectGrepFileMatchesBatch(fileNodes, absRoot, realRoot, batchCtx) {
+    const states = createGrepPatternStates(
+        batchCtx.specs,
+        batchCtx.symbolsByPath,
+        batchCtx.inDegree,
+        batchCtx.maxHitsPerSymbol,
+        batchCtx.needLinesByPath,
+    );
     let truncatedFiles = 0;
-    const absRoot = resolve(repoRoot);
-    let realRoot = absRoot;
-    try { realRoot = realpathSync(absRoot); } catch { /* keep absRoot fallback */ }
     for (const file of fileNodes) {
-        const safe = resolveGrepSafePath(file.path, absRoot, realRoot, safePathCache, textCache);
-        if (!safe) continue;
-        const text = readCachedGrepFileText(file.path, safe, textCache);
-        if (text === null) { truncatedFiles++; continue; }
-        let lines = null;
-        for (const st of states) {
-            if (st.isSimpleFixed ? !text.includes(st.pattern) : !st.regex.test(text)) continue;
-            if (lines === null) {
-                lines = text.split(/\r?\n/);
-                if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-            }
-            const matched = recordMatchedFileLines(file, lines, st);
-            st.totalMatchedLines += matched.totalMatchedLines;
-            if (matched.fileHasHit && st.linesByPath) st.linesByPath.set(file.path, lines);
+        const safe = resolveGrepSafePath(file.path, absRoot, realRoot, batchCtx.safePathCache, batchCtx.textCache);
+        if (!safe)
+            continue;
+        const text = readCachedGrepFileText(file.path, safe, batchCtx.textCache);
+        if (text === null) {
+            truncatedFiles++;
+            continue;
         }
+        matchFileAcrossPatternStates(file, text, states);
     }
     return { states, truncatedFiles };
 }
@@ -344,21 +371,28 @@ export function grepGraphMany(graph, repoRoot, patterns, opts = {}) {
     const { fileNodes, symbolsByPath } = getOrBuildGrepSymbolIndex(graph, inPrefix);
     const textCache = getOrInitGrepTextCache(graph, repoRoot);
     const absRoot = resolve(repoRoot);
-    let realRoot = absRoot;
-    try { realRoot = realpathSync(absRoot); } catch { /* fallback */ }
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
     const safePathCache = getOrInitGrepSafePathCache(graph, absRoot, realRoot);
     const needLinesByPath = baseContextLines > 0 || opts.source;
-    const { states, truncatedFiles } = collectGrepFileMatchesBatch(
-        fileNodes, repoRoot, textCache, safePathCache, compiledSpecs, symbolsByPath, inDegree, maxHitsPerSymbol, needLinesByPath,
-    );
+    const { states, truncatedFiles } = collectGrepFileMatchesBatch(fileNodes, absRoot, realRoot, {
+        textCache,
+        safePathCache,
+        specs: compiledSpecs,
+        symbolsByPath,
+        inDegree,
+        maxHitsPerSymbol,
+        needLinesByPath,
+    });
     const anyPatternMatched = states.some((s) => s.totalMatchedLines > 0);
     const skipIgnoredScan = Boolean(
         opts.skipIgnoredScan
         || (compiledSpecs.length >= 2 && !opts.includeIgnoredDirsOnMultiHit && anyPatternMatched),
     );
-    return compiledSpecs.map((spec, idx) =>
-        finalizeSingleGrepResult(spec, states[idx], fileNodes, repoRoot, truncatedFiles, maxHits, explicitContext, baseContextLines, opts.source, skipIgnoredScan),
-    );
+    const scopeLabel = inPrefix ? (Array.isArray(inPrefix) ? inPrefix.join(",") : inPrefix) : undefined;
+    return compiledSpecs.map((spec, idx) => {
+        const res = finalizeSingleGrepResult(spec, states[idx], fileNodes, repoRoot, truncatedFiles, maxHits, explicitContext, baseContextLines, opts.source, skipIgnoredScan);
+        return scopeLabel ? { ...res, scope: scopeLabel } : res;
+    });
 }
 
 export function grepGraph(graph, repoRoot, pattern, opts = {}) {

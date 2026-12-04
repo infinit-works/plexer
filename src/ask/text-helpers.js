@@ -2,6 +2,7 @@
  * Lightweight snippet redundancy & near-target suggestion helpers.
  */
 import { basename } from "node:path";
+import { isFileLikeNode } from "../util/fs.js";
 import { pathUnderPrefix } from "../util/paths.js";
 import { stemToken, tokenize } from "./tokenize.js";
 
@@ -149,7 +150,7 @@ export function suggestClosestSymbols(query, nodes, opts = {}) {
     const hasQual = /[.:#]/.test(qStr);
     const bestByLabel = new Map();
     for (const n of nodes) {
-        if (!n?.name || n.kind === "file")
+        if (!n?.name || isFileLikeNode(n))
             continue;
         const bare = n.name.split(/[.:#]/).pop() ?? n.name;
         const qual = n.owner && !/[.:#]/.test(n.name) ? `${n.owner}.${bare}` : n.name;
@@ -182,7 +183,7 @@ export function suggestNearTargets(graph, query, inPrefix, max = 3) {
         const bestFiles = suggestClosestFiles(filePart, paths, 2);
         const targetFile = paths.find((p) => p === filePart || p.endsWith(`/${filePart}`)) ?? bestFiles[0];
         if (targetFile) {
-            const fNodes = scoped.filter((n) => n.path === targetFile && n.kind !== "file");
+            const fNodes = scoped.filter((n) => n.path === targetFile && !isFileLikeNode(n));
             const syms = suggestClosestSymbols(symPart, fNodes, { max });
             if (syms.length)
                 return syms.map((s) => `${targetFile}:${s}`);
