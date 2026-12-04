@@ -3,6 +3,8 @@
  * Preserves exact 1-based line numbers across all source rewrites.
  */
 
+import { parseTreeWithTimeout } from "../parse-timeout.js";
+
 const PARSE_CHUNK = 16384;
 const LUAU_PARSERS = new WeakMap();
 
@@ -258,6 +260,85 @@ function normalizeGenericStringLiterals(text, saved) {
     return cur;
 }
 
+const AMBIENT_BLOCK_START_RE = /^([ \t]*)declare[ \t]+(?:extern[ \t]+type|class)[ \t]+([A-Za-z_]\w*)(?:[ \t]+extends[ \t]+(?:(?!\b(?:with|end)\b)[\w.<>, \t])+?)?(?:[ \t]+with)?(?:[ \t]+(end))?[ \t]*$/;
+const AMBIENT_METHOD_HEAD_RE = /^([ \t]*)function[ \t]+([A-Za-z_]\w*)[ \t]*(?:<[^>\n]*>)?[ \t]*\(/;
+const AMBIENT_FN_HEAD_RE = /^([ \t]*)declare[ \t]+function[ \t]+([A-Za-z_]\w*)[ \t]*(?:<[^>\n]*>)?[ \t]*\(/gm;
+
+/**
+ * Rewrite `.d.luau` `declare extern type ... with ... end` and `declare class ... end`
+ * blocks into line-preserving `export type Name = { ... }` aliases so tree-sitter-luau
+ * parses ambient declaration files linearly without GLR error-recovery blowup.
+ */
+function normalizeAmbientExternBlocks(src) {
+    if (!/\bdeclare[ \t]+(?:extern[ \t]+type|class)\b/.test(src))
+        return src;
+    const lines = src.split("\n");
+    let inBlock = false;
+    let braceDepth = 0;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!inBlock) {
+            const start = AMBIENT_BLOCK_START_RE.exec(line);
+            if (!start)
+                continue;
+            const [, lead, name, inlineEnd] = start;
+            if (inlineEnd) {
+                lines[i] = `${lead}export type ${name} = {}`;
+            }
+            else {
+                lines[i] = `${lead}export type ${name} = {`;
+                inBlock = true;
+                braceDepth = 0;
+            }
+            continue;
+        }
+        const trimmed = line.trim();
+        if (braceDepth === 0 && trimmed === "end") {
+            lines[i] = line.replace(/\bend\b/, "}");
+            inBlock = false;
+            continue;
+        }
+        if (!trimmed || trimmed.startsWith("@") || trimmed.startsWith("\uE8F0"))
+            continue;
+        if (braceDepth === 0) {
+            const method = AMBIENT_METHOD_HEAD_RE.exec(line);
+            if (method) {
+                const [, lead, mName] = method;
+                lines[i] = `${lead}${mName}: (...any) -> any,`;
+                continue;
+            }
+        }
+        for (let ci = 0; ci < line.length; ci++) {
+            const ch = line[ci];
+            if (ch === "{") braceDepth++;
+            else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+        }
+        if (braceDepth === 0 && !/[,;{(\[&|]\s*$/.test(trimmed))
+            lines[i] = `${line},`;
+    }
+    return lines.join("\n");
+}
+
+/** Rewrite single-line `declare function name(...)` (including nested parens/generics) without splitting line numbers. */
+function normalizeAmbientDeclareFunctions(src) {
+    if (!/\bdeclare[ \t]+function\b/.test(src))
+        return src;
+    return src.replace(AMBIENT_FN_HEAD_RE, (full, lead, name, offset) => {
+        const lineEnd = src.indexOf("\n", offset);
+        const tailEnd = lineEnd >= 0 ? lineEnd : src.length;
+        const rest = src.slice(offset + full.length, tailEnd);
+        let depth = 1;
+        let i = 0;
+        for (; i < rest.length && depth > 0; i++) {
+            if (rest[i] === "(") depth++;
+            else if (rest[i] === ")") depth--;
+        }
+        if (depth !== 0)
+            return full;
+        return `${lead}local function ${name}() end --`;
+    });
+}
+
 /**
  * Line-preserving pre-parse normalizer so tree-sitter-luau 1.2.0 (2023) parses
  * 2024-2026 Luau constructs without collapsing files into ERROR nodes.
@@ -265,11 +346,10 @@ function normalizeGenericStringLiterals(text, saved) {
  */
 export function normalizeLuauForParse(src, preMasked = null) {
     const { text: masked, saved } = preMasked ?? maskLuauProtectedSpans(src);
-    let normalized = stripBalancedTypeof(masked)
+    let normalized = normalizeAmbientDeclareFunctions(normalizeAmbientExternBlocks(stripBalancedTypeof(masked)))
         // 1. Luau 2024+ `export type function` / `type function` -> `local function`
         .replace(/^(\s*)(?:export\s+)?type\s+function\b/gm, "$1local function")
-        // 2. Ambient `.d.luau` `declare function` / `declare x:`
-        .replace(/^(\s*)declare\s+function\s+([A-Za-z_]\w*)\s*(\([^)\n]*\))(?:\s*:\s*[^\n]+)?/gm, "$1local function $2$3 end")
+        // 2. Ambient `.d.luau` `declare x:`
         .replace(/^(\s*)declare\s+([A-Za-z_]\w*)\s*:\s*([^\n]+)/gm, "$1local $2: $3")
         // 3. Luau `@native` / `@checked` / `@deprecated` / `@[native, checked]` attributes (space-padded to keep byte offsets exact)
         .replace(/^([ \t]*)(@\[[^\]\n]*\]|@[A-Za-z_]\w*(?:[ \t]*(?:\([^)\n]*\)|\{[^}\n]*\}))?)/gm, (_, lead, attr) =>
@@ -312,7 +392,7 @@ export function normalizeLuauForParse(src, preMasked = null) {
 }
 
 /** Parse normalized Luau source with cached WASM tree-sitter parser. */
-export function parseLuauSyntaxTree(normSource, entry, tsMod) {
+export function parseLuauSyntaxTree(normSource, entry, tsMod, parseMeta = null) {
     try {
         let parser = LUAU_PARSERS.get(entry.language);
         if (!parser) {
@@ -320,7 +400,15 @@ export function parseLuauSyntaxTree(normSource, entry, tsMod) {
             parser.setLanguage(entry.language);
             LUAU_PARSERS.set(entry.language, parser);
         }
-        return parser.parse((i) => normSource.slice(i, i + PARSE_CHUNK));
+        const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(parser, normSource, PARSE_CHUNK);
+        if (timedOut) {
+            if (parseMeta && typeof parseMeta === "object") {
+                parseMeta.timedOut = true;
+                parseMeta.timeoutMs = timeoutMs;
+            }
+            return null;
+        }
+        return tree;
     }
     catch (err) {
         throw new Error(`luau grammar threw: ${err instanceof Error ? err.message : String(err)}`);

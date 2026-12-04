@@ -27,6 +27,7 @@ import {
     extractRequireSpec,
     instancePathToSpec,
 } from "./instance-paths.js";
+import { formatParseTimeoutWarning } from "../parse-timeout.js";
 import {
     LUAU_GLOBAL_BUILTINS,
     LUAU_STDLIB_TABLES,
@@ -998,9 +999,15 @@ export function extractLuau(rel, rawSource, entry, tsMod) {
 
     const masked = maskLuauProtectedSpans(rawSource);
     const typeofReqs = extractTypeofRequires(masked.text, masked.saved);
-    const tree = parseLuauSyntaxTree(normalizeLuauForParse(rawSource, masked), entry, tsMod);
-    if (!tree)
-        return { nodes, rawEdges };
+    const parseMeta = {};
+    const tree = parseLuauSyntaxTree(normalizeLuauForParse(rawSource, masked), entry, tsMod, parseMeta);
+    if (!tree) {
+        return {
+            nodes,
+            rawEdges,
+            ...(parseMeta.timedOut ? { warning: formatParseTimeoutWarning(rel, parseMeta.timeoutMs) } : {}),
+        };
+    }
 
     try {
         const luauCtx = buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, tree.rootNode);

@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { contentHash, fileResidual, mintId, searchBody } from "../util/id.js";
 import { KIND, defScope, enclosingDef, extractLeadingSummary } from "./extract/ast.js";
 import { extractLuau } from "./luau/extract-calls.js";
+import { formatParseTimeoutWarning, parseTreeWithTimeout } from "./parse-timeout.js";
 import { genericExported } from "./extract/visibility.js";
 import { GENERIC_LANGS, genericExtensions, genericLangOf } from "./languages.js";
 import { BREADTH_UNQUOTE, collectBreadthDesc, firstBreadthDesc, pushHeritageEdge, enclosingContainerDef } from "./breadth/shared.js";
@@ -146,13 +147,20 @@ function getParser(language) {
     return parser;
 }
 
-export function parseWasm(language, source) {
+export function parseWasm(language, source, parseMeta = null) {
     if (!tsMod)
         return null;
     let parsedRoot = null;
     try {
         const parser = getParser(language);
-        const tree = parser.parse((i) => source.slice(i, i + PARSE_CHUNK));
+        const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(parser, source, PARSE_CHUNK);
+        if (timedOut) {
+            if (parseMeta && typeof parseMeta === "object") {
+                parseMeta.timedOut = true;
+                parseMeta.timeoutMs = timeoutMs;
+            }
+            return null;
+        }
         if (tree) {
             parsedRoot = tree.rootNode;
             parsedRoot._tree = tree;
@@ -212,8 +220,10 @@ function parseGenericTree(langName, source) {
     if (!entry || !tsMod)
         return null;
     try {
-        const tree = getParser(entry.language).parse((i) => source.slice(i, i + PARSE_CHUNK));
-        return tree ? { entry, tree } : null;
+        const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(getParser(entry.language), source, PARSE_CHUNK);
+        if (timedOut)
+            return { entry, tree: null, timedOut: true, timeoutMs };
+        return tree ? { entry, tree, timedOut: false, timeoutMs } : null;
     }
     catch (err) {
         throw new Error(`${langName} grammar threw: ${err instanceof Error ? err.message : String(err)}`);
@@ -283,6 +293,8 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     const parsed = parseGenericTree(langName, source);
     if (!parsed)
         return { nodes, rawEdges };
+    if (parsed.timedOut)
+        return { nodes, rawEdges, warning: formatParseTimeoutWarning(rel, parsed.timeoutMs) };
     const { entry, tree } = parsed;
     try {
         const lines = source.split("\n");

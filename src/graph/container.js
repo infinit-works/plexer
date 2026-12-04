@@ -10,6 +10,7 @@ import { contentHash } from "../util/id.js";
 import { extractFile, mintId, warmDepthGrammars } from "./extract.js";
 import { astLine, withSite } from "./extract/core.js";
 import { loadWasmLanguage, parseWasm } from "./generic.js";
+import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { CONTAINER_LANGS, containerExtensions, containerLangOf } from "./languages.js";
 
 export { CONTAINER_LANGS, containerExtensions, containerLangOf };
@@ -501,7 +502,7 @@ function collectTemplateMarkupEdges(root, rel, scriptSyms, rawEdges, importedByN
     visitContainerTemplateNode(root, false, { rel, symByName, impByName, edgeSitesByKey: new Map(), rawEdges });
 }
 
-function mergeContainerBlockResults(rel, script, innerLang, shift, minted, importedByName, nodes, rawEdges, residuals) {
+function mergeContainerBlockResults(rel, script, innerLang, shift, minted, importedByName, nodes, rawEdges, residuals, warnings) {
     let inner;
     try {
         inner = extractFile(rel, script, innerLang, { includeImportedSymbols: importedByName });
@@ -509,6 +510,8 @@ function mergeContainerBlockResults(rel, script, innerLang, shift, minted, impor
     catch {
         return;
     }
+    if (inner?.warning && warnings)
+        warnings.push(inner.warning);
     const [scriptFile, ...symbols] = inner.nodes;
     if (scriptFile?.body_text)
         residuals.push(scriptFile.body_text);
@@ -554,8 +557,12 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const nodes = [];
     const rawEdges = [];
     const residuals = [];
+    const warnings = [];
     const language = langSpec ? loaded.get(langSpec.name) : null;
-    const root = language ? parseWasm(language, source) : null;
+    const parseMeta = {};
+    const root = language ? parseWasm(language, source, parseMeta) : null;
+    if (parseMeta.timedOut)
+        warnings.push(formatParseTimeoutWarning(rel, parseMeta.timeoutMs));
     if (root) {
         try {
             const minted = new Set([rel]);
@@ -571,6 +578,7 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
                     nodes,
                     rawEdges,
                     residuals,
+                    warnings,
                 );
             }
             collectTemplateMarkupEdges(root, rel, nodes, rawEdges, importedByName);
@@ -581,5 +589,5 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
         }
     }
     nodes.unshift(containerFileNode(rel, source, residuals.join("\n")));
-    return { nodes, rawEdges };
+    return { nodes, rawEdges, ...(warnings.length > 0 ? { warning: warnings[0] } : {}) };
 }

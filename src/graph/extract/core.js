@@ -10,6 +10,7 @@ import { collectShadowedLocals, sameSyntaxNode } from "./shadow.js";
 import { isNodeExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
 import { loadWasmLanguage, parseWasm } from "../generic.js";
+import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
 export const EMPTY_SET = new Set();
 export const DEPTH_GRAMMARS = new Map();
@@ -617,7 +618,8 @@ export function walkNamedChildren(children, ctx, out, edges, minted, spec) {
 export function createDepthExtractor(specsByLang) {
     return function extractFile(rel, source, lang = languageOf(rel), opts = null) {
         const grammar = DEPTH_GRAMMARS.get(lang);
-        const root = grammar ? parseWasm(grammar, source) : null;
+        const parseMeta = {};
+        const root = grammar ? parseWasm(grammar, source, parseMeta) : null;
         if (!root) {
             return {
                 nodes: [
@@ -638,6 +640,7 @@ export function createDepthExtractor(specsByLang) {
                     },
                 ],
                 rawEdges: [],
+                ...(parseMeta.timedOut ? { warning: formatParseTimeoutWarning(rel, parseMeta.timeoutMs) } : {}),
             };
         }
         const spec = specsByLang[lang];

@@ -604,6 +604,7 @@ function ingestSingleWorkerResult(r, fi, askNodeMeta, state, rawList) {
         return;
     }
     state.parsed++;
+    if (r.warning) state.errors.push(r.warning);
     if (askNodeMeta) {
         r._fi = fi;
         attachWorkerAskNodeMeta(askNodeMeta, r);
@@ -844,6 +845,7 @@ function parseQueuedItemSerial(item, state, mods) {
     try {
         const extracted = runSingleFileExtractor(item, source, mods);
         if (!extracted) return;
+        if (extracted.warning) state.errors.push(extracted.warning);
         appendCachedResult(extracted, label, state);
         state.entries[rel] = { size: f.size, mtimeMs: f.mtimeMs, hash, nodes: extracted.nodes, rawEdges: extracted.rawEdges };
     } catch (err) {

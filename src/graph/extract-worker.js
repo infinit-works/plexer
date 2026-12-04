@@ -84,6 +84,7 @@ function processSingleWorkerItem(it, mods, collectAskPayloads, vocabCounts, askS
     try {
         const extracted = extractSingleWorkerItem(it, source, mods, hash);
         const nodes = extracted?.nodes ?? [];
+        const warning = extracted?.warning ?? null;
         const relOffsets = collectAskPayloads && askState.fd >= 0 && nodes.length > 0 ? [] : null;
         const askBuf = collectAskPayloads && nodes.length > 0
             ? encodeWorkerAskFile(nodes, vocabCounts, relOffsets, askState.dict)
@@ -91,11 +92,11 @@ function processSingleWorkerItem(it, mods, collectAskPayloads, vocabCounts, askS
         if (askBuf && askState.fd >= 0) {
             const baseOff = appendWorkerAskChunk(askState, askBuf);
             for (let oi = 0; oi < relOffsets.length; oi++) relOffsets[oi] += baseOff;
-            return { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash, label: it.label, nodes, rawEdges: extracted?.rawEdges ?? [], askOffs: relOffsets, error: null };
+            return { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash, label: it.label, nodes, rawEdges: extracted?.rawEdges ?? [], askOffs: relOffsets, error: null, ...(warning ? { warning } : {}) };
         }
         return {
             rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash, label: it.label,
-            nodes, rawEdges: extracted?.rawEdges ?? [], ...(askBuf ? { askBuf: new Uint8Array(askBuf) } : {}), error: null,
+            nodes, rawEdges: extracted?.rawEdges ?? [], ...(askBuf ? { askBuf: new Uint8Array(askBuf) } : {}), error: null, ...(warning ? { warning } : {}),
         };
     } catch (err) {
         return { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash, label: it.label, nodes: [], rawEdges: [], error: `${it.rel}: parse failed — ${err instanceof Error ? err.message : String(err)}` };
