@@ -38,7 +38,6 @@ function hasLocalPlexerHook(startDir, relConfigPath, checkFile) {
 const SHIM_GLOBAL_DEDUP_TARGETS = [
     { varName: 'globalClaudeHelpers', envVar: 'CLAUDE_PROJECT_DIR', cfgExpr: "path.join('.claude', 'settings.json')", checkExpr: ", path.join('.claude', 'helpers', 'plexer-hooks.cjs')" },
     { varName: 'globalGeminiHooks', envVar: 'GEMINI_PROJECT_DIR', cfgExpr: "path.join('.gemini', 'settings.json')", checkExpr: ", path.join('.gemini', 'helpers', 'plexer-hooks.cjs')" },
-    { varName: 'globalGeminiHelpers', envVar: 'ANTIGRAVITY_PROJECT_DIR', cfgExpr: "path.join('.agents', 'hooks.json')", checkExpr: '' },
     { varName: 'globalCodexHooks', envVar: 'CODEX_PROJECT_DIR', cfgExpr: "path.join('.codex', 'hooks.json')", checkExpr: '' },
 ];
 
@@ -58,7 +57,6 @@ function buildShimDedupBlock() {
         + `  : '{}\\n';\n`
         + `const globalClaudeHelpers = path.join(homeResolved, '.claude', 'helpers') + path.sep;\n`
         + `const globalGeminiHooks = path.join(homeResolved, '.gemini', 'hooks', 'plexer') + path.sep;\n`
-        + `const globalGeminiHelpers = path.join(homeResolved, '.gemini', 'config', 'helpers') + path.sep;\n`
         + `const globalCodexHooks = path.join(homeResolved, '.codex', 'hooks', 'plexer') + path.sep;\n`
         + `${branches}\n}\n`;
 }

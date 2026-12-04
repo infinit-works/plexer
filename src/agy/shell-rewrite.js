@@ -3,11 +3,12 @@
  * deduplication, and Turn-6 pre-edit exploration gating shared across
  * Antigravity, Claude Code, Gemini CLI, and Codex PreToolUse hooks.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadGraphCached } from '../context/graph-store.js';
 import { nearestPlexerRoot } from '../graph/root.js';
+import { isFileLikeNode, tryStatSync } from '../util/fs.js';
 import { contextDirFor, isLexicallyWithin } from '../util/paths.js';
 import { unquoteArg } from '../util/span.js';
 import { normalizeRelFile, invalidateSpanIfModified } from './spans.js';
@@ -20,7 +21,7 @@ const BLOCKED_KEYS_CAP = 16;
 const PRE_EDIT_TURN_GAP_MS = 2500;
 const EXPLORATION_GATE_TURN_LIMIT = 6;
 
-const BINARY_OR_MEDIA_EXTS = new Set([
+export const BINARY_OR_MEDIA_EXTS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
     '.pdf', '.mp3', '.wav', '.ogg', '.mp4', '.mov', '.webm', '.avi',
     '.wasm', '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.bin', '.exe',
@@ -29,7 +30,7 @@ const BINARY_OR_MEDIA_EXTS = new Set([
 ]);
 
 const PLEXER_BATCHABLE_SUBCOMMANDS = new Set([
-    'read', 'ask', 'callers', 'callees', 'impact', 'skeleton', 'grep', 'map', 'blast',
+    'read', 'view', 'ask', 'callers', 'callees', 'impact', 'skeleton', 'grep', 'map', 'blast', 'batch',
 ]);
 
 const BROAD_SEARCH_SUBCOMMANDS = new Set(['grep', 'ask', 'map', 'skeleton']);
@@ -37,6 +38,7 @@ const DEDUP_SEARCH_SUBCOMMANDS = new Set(['grep', 'callers', 'callees', 'ask', '
 const EDIT_TOOL_RE = /^(?:edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|sed_file|Edit|MultiEdit|Write|apply_patch|replace)$/i;
 const NATIVE_BROAD_SEARCH_TOOL_RE = /^(?:grep_search|Grep|find_by_name|Glob)$/i;
 const SHELL_EDIT_TOOL_HINT_RE = /\b(?:sed|perl|python3?|node)\b/;
+const SHELL_REDIRECT_OR_EDIT_HINT_RE = /\b(?:sed|perl|python3?|node|tee)\b|>{1,2}/;
 const PY_INLINE_WRITE_RE = /(?:open\s*\([^)]*,\s*['"][wa+]|Path\s*\([^)]*\)\s*\.\s*write_(?:text|bytes)|\.write_(?:text|bytes)\s*\(|shutil\.(?:copy|move)|os\.replace\s*\()/;
 const NODE_INLINE_WRITE_RE = /(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|renameSync)\s*\(/;
 
@@ -549,50 +551,50 @@ const UNINDEXED_SEARCH_EXTS = new Set([
     '.proto', '.dockerfile',
 ]);
 
-function pathHasIndexedMatches(graph, rel) {
+function getIndexedPathLookup(graph) {
+    if (!graph) return null;
+    if (graph._indexedPathLookup && graph._indexedPathLookup.nodeLen === (graph.nodes?.length ?? 0)) {
+        return graph._indexedPathLookup;
+    }
+    const files = new Set();
+    const dirs = new Set();
+    const addPath = (raw) => {
+        const norm = normalizeRelFile(raw);
+        if (!norm) return;
+        files.add(norm);
+        let slash = norm.lastIndexOf('/');
+        while (slash > 0) {
+            const dir = norm.slice(0, slash);
+            if (dirs.has(dir)) break;
+            dirs.add(dir);
+            slash = dir.lastIndexOf('/');
+        }
+    };
     if (graph._nodesByPath) {
-        if (graph._nodesByPath.has(rel)) return true;
-        const prefix = `${rel}/`;
-        for (const p of graph._nodesByPath.keys()) {
-            if (p.startsWith(prefix)) return true;
+        for (const [p, list] of graph._nodesByPath) {
+            if (Array.isArray(list) && list.some((n) => n.kind === 'file')) addPath(p);
         }
-        return false;
-    }
-    return graph.nodes.some((n) => n.path === rel || n.path.startsWith(`${rel}/`));
-}
-
-const SKIP_UNINDEXED_SCAN_DIRS = new Set([
-    '.git', 'node_modules', 'plexer', '.plexer', 'dist', 'build', 'coverage',
-    '__pycache__', '.next', '.cache', '.venv', 'venv', 'target',
-]);
-
-function dirContainsUnindexedSearchExt(rootDir) {
-    const stack = [rootDir];
-    let visited = 0;
-    while (stack.length > 0 && visited < 500) {
-        const dir = stack.pop();
-        for (const entry of readdirSync(dir, { withFileTypes: true })) {
-            visited += 1;
-            if (entry.isDirectory()) {
-                if (!SKIP_UNINDEXED_SCAN_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-                    stack.push(join(dir, entry.name));
-                }
-            } else if (entry.isFile() && UNINDEXED_SEARCH_EXTS.has(extname(entry.name).toLowerCase())) {
-                return true;
-            }
-            if (visited >= 500) break;
+    } else {
+        for (const n of graph.nodes ?? []) {
+            if (n?.path && n.kind === 'file') addPath(n.path);
         }
     }
-    return false;
+    const lookup = { nodeLen: graph.nodes?.length ?? 0, files, dirs };
+    Object.defineProperty(graph, '_indexedPathLookup', { value: lookup, enumerable: false, configurable: true, writable: true });
+    return lookup;
 }
 
-function hasUnindexedEntriesInTarget(absP, graph) {
-    try {
-        const st = statSync(absP);
-        if (st.isFile()) return UNINDEXED_SEARCH_EXTS.has(extname(absP).toLowerCase());
-        if (st.isDirectory() && dirContainsUnindexedSearchExt(absP)) return true;
-    } catch { /* ignore */ }
-    return !graph;
+function pathHasIndexedMatches(graph, rel) {
+    const lookup = getIndexedPathLookup(graph);
+    if (!lookup || lookup.files.size === 0) return false;
+    if (!rel || rel === '.') return lookup.files.size > 0;
+    const norm = normalizeRelFile(rel);
+    return lookup.files.has(norm) || lookup.dirs.has(norm);
+}
+
+function isExplicitUnindexedFileTarget(absP) {
+    const st = tryStatSync(absP);
+    return Boolean(st?.isFile() && UNINDEXED_SEARCH_EXTS.has(extname(absP).toLowerCase()));
 }
 
 function applyShortGrepFlags(flagStr, state) {
@@ -607,12 +609,37 @@ function applyShortGrepFlags(flagStr, state) {
 
 const IGNORED_GREP_LONG_FLAGS = new Set(['--recursive', '--line-number', '--with-filename', '--no-filename', '--no-heading']);
 
-function parseGrepToken(tokens, idx, state) {
-    const t = tokens[idx];
-    if (t === '--') {
-        for (let j = idx + 1; j < tokens.length; j++) state.positionals.push(tokens[j]);
-        return tokens.length;
+function parseGrepGlobValue(rawGlob, state) {
+    const glob = unquoteArg(rawGlob ?? '').trim();
+    if (!glob || glob.startsWith('!')) return false;
+    const dirMatch = /^([A-Za-z0-9_./-]+?)\/\*\*?(?:\/\*)?$/.exec(glob);
+    if (dirMatch && !/[*?[\]]/.test(dirMatch[1])) {
+        state.globDirs.push(dirMatch[1].replace(/^\.\//, ''));
+        return true;
     }
+    const extMatch = /^(?:\*\*\/)?\*\.([A-Za-z0-9]+)$/.exec(glob);
+    if (extMatch) {
+        const dotExt = `.${extMatch[1].toLowerCase()}`;
+        if (UNINDEXED_SEARCH_EXTS.has(dotExt)) return false;
+        state.globExts.push(dotExt);
+        return true;
+    }
+    return false;
+}
+
+function tryParseGrepGlobToken(tokens, idx, state) {
+    const t = tokens[idx];
+    if (t === '-g' || t === '--glob') {
+        if (idx + 1 >= tokens.length) return -1;
+        return parseGrepGlobValue(tokens[idx + 1], state) ? idx + 2 : -1;
+    }
+    if (t.startsWith('--glob=')) return parseGrepGlobValue(t.slice('--glob='.length), state) ? idx + 1 : -1;
+    if (t.startsWith('-g') && t.length > 2) return parseGrepGlobValue(t.slice(2), state) ? idx + 1 : -1;
+    return null;
+}
+
+function tryParseGrepSimpleFlag(tokens, idx, state) {
+    const t = tokens[idx];
     if (t === '-i' || t === '--ignore-case') { state.ignoreCase = true; return idx + 1; }
     if (t === '-F' || t === '--fixed-strings') { state.fixed = true; return idx + 1; }
     if (t === '-E' || t === '--extended-regexp') { state.extended = true; return idx + 1; }
@@ -620,6 +647,19 @@ function parseGrepToken(tokens, idx, state) {
     if (t === '-C' && idx + 1 < tokens.length && /^\d+$/.test(tokens[idx + 1])) { state.ctxLines = Number(tokens[idx + 1]); return idx + 2; }
     if (/^--context=(\d+)$/.test(t)) { state.ctxLines = Number(t.split('=')[1]); return idx + 1; }
     if (IGNORED_GREP_LONG_FLAGS.has(t)) return idx + 1;
+    return null;
+}
+
+function parseGrepToken(tokens, idx, state) {
+    const t = tokens[idx];
+    if (t === '--') {
+        for (let j = idx + 1; j < tokens.length; j++) state.positionals.push(tokens[j]);
+        return tokens.length;
+    }
+    const globNext = tryParseGrepGlobToken(tokens, idx, state);
+    if (globNext !== null) return globNext;
+    const flagNext = tryParseGrepSimpleFlag(tokens, idx, state);
+    if (flagNext !== null) return flagNext;
     if (t.startsWith('--')) return -1;
     if (t.startsWith('-') && t.length > 1) return applyShortGrepFlags(t.slice(1), state) ? idx + 1 : -1;
     state.positionals.push(t);
@@ -638,6 +678,8 @@ function parseGrepLikeArgs(tokens) {
         ctxLines: null,
         patterns: [],
         positionals: [],
+        globDirs: [],
+        globExts: [],
     };
     for (let i = startIdx; i < tokens.length;) {
         const nextIdx = parseGrepToken(tokens, i, state);
@@ -648,7 +690,30 @@ function parseGrepLikeArgs(tokens) {
     if (pat.length !== 1 || !pat[0]) return null;
     // POSIX BRE (plain grep / git grep without -E/-F) uses different escaping for | ( ) + ? { }.
     if (!state.fixed && !state.extended && /[\\()|?+{}]/.test(pat[0])) return null;
-    return { pattern: pat[0], paths: state.positionals, fixed: state.fixed, ignoreCase: state.ignoreCase, ctxLines: state.ctxLines };
+    return {
+        pattern: pat[0],
+        paths: state.positionals,
+        globDirs: state.globDirs,
+        globExts: state.globExts,
+        fixed: state.fixed,
+        ignoreCase: state.ignoreCase,
+        ctxLines: state.ctxLines,
+    };
+}
+
+function scopeMatchesAllGlobExts(graph, scopes, globExts) {
+    if (!Array.isArray(globExts) || globExts.length === 0) return true;
+    const extSet = new Set(globExts);
+    const lookup = getIndexedPathLookup(graph);
+    if (!lookup || lookup.files.size === 0) return false;
+    let matchedCount = 0;
+    for (const rel of lookup.files) {
+        const inScope = scopes.length === 0 || scopes.some((s) => rel === s || rel.startsWith(`${s}/`));
+        if (!inScope) continue;
+        if (!extSet.has(extname(rel).toLowerCase())) return false;
+        matchedCount++;
+    }
+    return matchedCount > 0;
 }
 
 function hasAlreadyRanPlexerGrep(agyState, absGraph, pattern) {
@@ -670,10 +735,10 @@ function collectGrepTargetScopes(parsedPaths, execRepo, graphRepo, absGraph, gra
         const absExec = resolve(execRepo);
         const relExec = normalizeRelFile(relative(absGraph, absExec));
         if (relExec && relExec !== '.' && !relExec.startsWith('..')) {
-            if (isIgnoredRepoSubpath(relExec) || hasUnindexedEntriesInTarget(absExec, graph) || !pathHasIndexedMatches(graph, relExec))
+            if (isIgnoredRepoSubpath(relExec) || !pathHasIndexedMatches(graph, relExec))
                 return null;
             scopes.push(relExec);
-        } else if (hasUnindexedEntriesInTarget(absGraph, graph)) {
+        } else if (!pathHasIndexedMatches(graph, '.')) {
             return null;
         }
         return scopes;
@@ -683,10 +748,10 @@ function collectGrepTargetScopes(parsedPaths, execRepo, graphRepo, absGraph, gra
         const absP = resolve(execRepo, unquoteArg(rawPath));
         const rel = normalizeRelFile(relative(absGraph, absP));
         if (rel === '.' || rel === '') {
-            if (hasUnindexedEntriesInTarget(absP, graph)) return null;
+            if (!pathHasIndexedMatches(graph, '.')) return null;
             continue;
         }
-        if (isIgnoredRepoSubpath(rel) || !existsSync(absP) || hasUnindexedEntriesInTarget(absP, graph) || !pathHasIndexedMatches(graph, rel))
+        if (isIgnoredRepoSubpath(rel) || !existsSync(absP) || isExplicitUnindexedFileTarget(absP) || !pathHasIndexedMatches(graph, rel))
             return null;
         scopes.push(rel);
     }
@@ -700,8 +765,11 @@ function tryRewriteSearchCommand(tokens, execRepo, graphRepo, cleanSid, getGraph
     if (hasAlreadyRanPlexerGrep(agyState, absGraph, parsed.pattern)) return null;
     const graph = typeof getGraph === 'function' ? getGraph(graphRepo) : loadGraphCached(contextDirFor(graphRepo));
     if (!graph?.nodes?.length) return null;
-    const scopes = collectGrepTargetScopes(parsed.paths, execRepo, graphRepo, absGraph, graph);
-    if (!scopes) return null;
+    const effectivePaths = parsed.globDirs.length > 0
+        ? (parsed.paths.length > 0 ? parsed.paths.filter((p) => p !== '.' && p !== './').concat(parsed.globDirs) : parsed.globDirs)
+        : parsed.paths;
+    const scopes = collectGrepTargetScopes(effectivePaths, execRepo, graphRepo, absGraph, graph);
+    if (!scopes || !scopeMatchesAllGlobExts(graph, scopes, parsed.globExts)) return null;
 
     const bin = resolvePlexerBinPart();
     const parts = [`env -C ${quoteShellToken(graphRepo)} ${bin} grep ${quoteShellToken(parsed.pattern)}`];
@@ -959,14 +1027,15 @@ function collectIndexedFileSet(graph) {
     const out = new Set();
     if (!graph) return out;
     if (graph._nodesByPath) {
-        for (const p of graph._nodesByPath.keys()) {
+        for (const [p, list] of graph._nodesByPath) {
+            if (!Array.isArray(list) || !list.some((n) => isFileLikeNode(n))) continue;
             const norm = normalizeRelFile(p);
             if (norm) out.add(norm);
         }
         return out;
     }
     for (const n of graph.nodes ?? []) {
-        if (n?.path) {
+        if (n?.path && isFileLikeNode(n)) {
             const norm = normalizeRelFile(n.path);
             if (norm) out.add(norm);
         }
@@ -1085,11 +1154,45 @@ function extractInlineInterpreterCode(tokens, isNode) {
     return state.code ? { code: state.code, extraArgs: state.extraArgs } : null;
 }
 
-function detectShellSourceEditInSegment(tokens, execRepo, graphRepo, indexedSet) {
+function extractRedirectTargetsFromSegment(seg, execRepo, graphRepo, indexedSet) {
+    if (!seg || !seg.includes('>')) return [];
+    const found = [];
+    const redirRe = /(?:^|[^0-9&>])>{1,2}\s*(?!&)(?:'([^']+)'|"([^"]+)"|([^\s;&|'"<>]+))/g;
+    for (const m of seg.matchAll(redirRe)) {
+        const raw = m[1] ?? m[2] ?? m[3] ?? '';
+        if (!raw || raw === '/dev/null') continue;
+        const hit = resolveIndexedTargetArg(raw, execRepo, graphRepo, indexedSet);
+        if (hit) found.push(hit);
+    }
+    return found;
+}
+
+function detectTeeTargets(tokens, execRepo, graphRepo, indexedSet) {
+    const found = [];
+    for (let i = 1; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t === '--') {
+            for (let j = i + 1; j < tokens.length; j++) {
+                const hit = resolveIndexedTargetArg(tokens[j], execRepo, graphRepo, indexedSet);
+                if (hit) found.push(hit);
+            }
+            break;
+        }
+        if (t.startsWith('-')) continue;
+        const hit = resolveIndexedTargetArg(t, execRepo, graphRepo, indexedSet);
+        if (hit) found.push(hit);
+    }
+    return found;
+}
+
+function detectShellSourceEditInSegment(tokens, execRepo, graphRepo, indexedSet, includeRedirects = false) {
     if (!tokens?.length) return [];
     const prog = tokens[0];
     if (prog === 'sed' || prog === 'perl') {
         return detectSedOrPerlInPlaceTargets(tokens, prog === 'perl', execRepo, graphRepo, indexedSet);
+    }
+    if (includeRedirects && prog === 'tee') {
+        return detectTeeTargets(tokens, execRepo, graphRepo, indexedSet);
     }
     const isPy = prog === 'python' || prog === 'python3' || /\/python3?$/.test(prog);
     const isNode = !isPy && (prog === 'node' || /\/node$/.test(prog));
@@ -1116,38 +1219,46 @@ function createIndexedGraphSetLoader(getGraph) {
     };
 }
 
+function collectSegmentShellEditHits(seg, state, getIndexed, includeRedirects, hits) {
+    const rawTokens = tokenizeShellSegment(seg);
+    if (rawTokens?.[0] === 'cd' && rawTokens.length === 2) {
+        state.curExec = resolve(state.curExec, unquoteArg(rawTokens[1]));
+        state.activeGraphRepo = nearestPlexerRoot(state.curExec)?.root ?? state.curExec;
+        return;
+    }
+    const unwrapped = rawTokens?.length ? unwrapEnvCommandTokens(rawTokens) : null;
+    const segExec = unwrapped?.envCwd ? resolve(state.curExec, unquoteArg(unwrapped.envCwd)) : state.curExec;
+    const segGraphRepo = unwrapped?.envCwd ? (nearestPlexerRoot(segExec)?.root ?? segExec) : state.activeGraphRepo;
+    const indexedSet = getIndexed(segGraphRepo);
+    if (!indexedSet?.size) return;
+    if (includeRedirects) {
+        for (const rel of extractRedirectTargetsFromSegment(seg, segExec, segGraphRepo, indexedSet)) hits.add(rel);
+    }
+    if (unwrapped?.rest?.length) {
+        for (const rel of detectShellSourceEditInSegment(unwrapped.rest, segExec, segGraphRepo, indexedSet, includeRedirects)) hits.add(rel);
+    }
+}
+
 /**
  * Detect shell-based source edits (`sed -i`, `perl -i`, inline `python -c` /
- * `node -e` file writes) targeting files indexed in the plexer graph.
+ * `node -e` file writes, and optionally `>`/`>>`/`tee` redirections) targeting
+ * files indexed in the plexer graph.
  */
-export function detectShellSourceEdit(cmd, repoRoot, getGraph = null) {
-    if (typeof cmd !== 'string' || !SHELL_EDIT_TOOL_HINT_RE.test(cmd) || !repoRoot)
+export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {}) {
+    const includeRedirects = Boolean(opts?.includeRedirects);
+    const hintRe = includeRedirects ? SHELL_REDIRECT_OR_EDIT_HINT_RE : SHELL_EDIT_TOOL_HINT_RE;
+    if (typeof cmd !== 'string' || !hintRe.test(cmd) || !repoRoot)
         return null;
     const segments = splitLooseShellSegments(cmd);
     if (!segments.length) return null;
     const hits = new Set();
-    let curExec = resolve(repoRoot);
-    let activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
+    const curExec = resolve(repoRoot);
+    const state = { curExec, activeGraphRepo: nearestPlexerRoot(curExec)?.root ?? curExec };
     const getIndexed = createIndexedGraphSetLoader(getGraph);
     for (const seg of segments) {
-        const rawTokens = tokenizeShellSegment(seg);
-        if (!rawTokens?.length) continue;
-        if (rawTokens[0] === 'cd' && rawTokens.length === 2) {
-            curExec = resolve(curExec, unquoteArg(rawTokens[1]));
-            activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
-            continue;
-        }
-        const unwrapped = unwrapEnvCommandTokens(rawTokens);
-        if (!unwrapped?.rest?.length) continue;
-        const segExec = unwrapped.envCwd ? resolve(curExec, unquoteArg(unwrapped.envCwd)) : curExec;
-        const segGraphRepo = unwrapped.envCwd ? (nearestPlexerRoot(segExec)?.root ?? segExec) : activeGraphRepo;
-        const indexedSet = getIndexed(segGraphRepo);
-        if (!indexedSet?.size) continue;
-        for (const rel of detectShellSourceEditInSegment(unwrapped.rest, segExec, segGraphRepo, indexedSet)) {
-            hits.add(rel);
-        }
+        collectSegmentShellEditHits(seg, state, getIndexed, includeRedirects, hits);
     }
-    return hits.size > 0 ? { repoKey: normalizeRelFile(resolve(activeGraphRepo)), files: [...hits].sort() } : null;
+    return hits.size > 0 ? { repoKey: normalizeRelFile(resolve(state.activeGraphRepo)), files: [...hits].sort() } : null;
 }
 
 function checkShellSourceEditGate(rawCmd, repoRoot, getGraph, agyState) {
@@ -1181,9 +1292,7 @@ function checkBroadExplorationGate(searchInfo, agyState, relPrefix, repoRoot, ge
         && agyState?.orchestratorPhase !== 'execute';
     const nextAction = isUnconfirmedHighOrXhigh ? 'Apply your edits (or call `exit_plan_mode` if in plan mode) now' : 'Apply your edits now';
     const reason = `[plexer] Exploration budget reached (${agyState.preEditToolTurns} pre-edit turns, 0 edits) and localized target files (${targetPool.join(', ')}) are already in context. ${nextAction}; targeted file reads on a specific unseen file/symbol and build/test commands remain allowed.`;
-    return (!geminiProfile || isUnconfirmedHighOrXhigh)
-        ? { decision: 'allow', additionalContext: reason }
-        : { decision: 'deny', reason };
+    return { decision: 'allow', additionalContext: reason };
 }
 
 function checkDuplicateGitDiffGate(diffKey, agyState) {

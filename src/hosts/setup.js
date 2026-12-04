@@ -21,6 +21,7 @@ function hasAntigravityTarget(home, agentSet) {
     if (agentSet && !agentSet.has('antigravity')) return false;
     return dirExists(join(home, '.gemini', 'config'))
         || dirExists(join(home, '.gemini', 'antigravity'))
+        || dirExists(join(home, '.gemini', 'antigravity-cli'))
         || Boolean(agentSet?.has('antigravity'));
 }
 
@@ -105,7 +106,11 @@ export function runGlobalSetup(opts = {}) {
     const results = { bin: [], skills: [], hooks: [], mcp: [] };
 
     if (opts.bin !== false) {
-        try { chmodSync(cliEntry, 0o755); } catch { /* best-effort */ }
+        try {
+            chmodSync(cliEntry, 0o755);
+        } catch (err) {
+            if (!err || typeof err !== 'object' || !('code' in err)) throw err;
+        }
         results.bin.push(ensureSymlink('plexer-bin', join(binDir, 'plexer'), cliEntry));
     }
     if (opts.skills !== false) {

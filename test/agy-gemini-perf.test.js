@@ -537,7 +537,9 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
 
             assert.equal(isGeminiModelProfile({ modelName: "gemini-pro-orchestrator" }, "agy"), true);
             assert.equal(isOrchestratorInput({ modelName: "gemini-pro-orchestrator-neon" }, null), true);
-            assert.equal(isSyntheticOrMetaPrompt("/plan /grill-me Improve the performance of the gemini 4 models in antigravity 2"), true);
+            assert.equal(isSyntheticOrMetaPrompt("Can you run the unit tests?"), true);
+            assert.equal(isSyntheticOrMetaPrompt("Explain without reading any repo files"), true);
+            assert.equal(isSyntheticOrMetaPrompt("/plan /grill-me Update `computeInvoiceRate` in `src/service.js`"), false);
             assert.equal(isSyntheticOrMetaPrompt("[plan review due]"), true);
 
             // 1. Orchestrator Plan turn retains pinned target but suppresses edit-now nudge
@@ -554,7 +556,7 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
                 ),
             );
             const planMsg = planTurn.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-            assert.match(planMsg, /plan targets localized \(plan mode is read-only/);
+            assert.match(planMsg, /plan targets \(read-only/);
             assert.match(planMsg, /computeInvoiceRate/);
 
             // 2. exit_plan_mode PostToolUse stages <=2800B handoff and marks execute phase
@@ -704,10 +706,23 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             );
             await buildGraph(repo, { force: true });
 
-            // 1. Mark 1..120 seen; duplicate bounded read >=90L denies once, allows immediate retry
+            // 1. Mark 1..120 seen; duplicate bounded read >=90L soft-clamps first, escalates to deny on 2nd repeat, unlocks on 3rd retry
             const st = readAgySession(sid);
             st.seenSpans = { "src/big300.js": [[1, 120]], "src/tiny60.js": [[1, 60]] };
             writeAgySession(sid, st);
+
+            const softOut = JSON.parse(
+                handleAgyPreTool(
+                    {
+                        conversationId: sid,
+                        workspacePaths: [repo],
+                        toolCall: { name: "read_file", args: { Path: bigFile, StartLine: 1, EndLine: 100 } },
+                    },
+                    { captureStdout: true },
+                ),
+            );
+            assert.equal(softOut.decision, "allow");
+            assert.deepEqual(softOut.overwrite, { StartLine: 1, EndLine: 20 });
 
             const denyOut = JSON.parse(
                 handleAgyPreTool(
@@ -1163,7 +1178,7 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             assert.equal(HOOK_BUDGETS.editMergedBytes, 2000);
             assert.ok(HOOK_BUDGETS.editTotalBytes <= 2200 && HOOK_BUDGETS.editTotalBytes >= 1800);
             assert.ok(HOOK_BUDGETS.pinBytes <= HOOK_BUDGETS.editTotalBytes);
-            assert.equal(GEMINI_HOOK_BUDGETS.editMergedBytes, 4600);
+            assert.equal(GEMINI_HOOK_BUDGETS.editMergedBytes, 5000);
             const gemPin = queryPromptContext(repo, "Update `hubRouter` in `src/hub.js`.", { geminiProfile: true });
             const gemTxt = relevantRetrieval(gemPin, {}, 5, { geminiProfile: true });
             assert.match(String(gemTxt || ""), /caller in src\/c[1-4]\.js:/, "Gemini must inline up to 3 callers even when >3 callers exist");
@@ -1192,7 +1207,7 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
                 ),
             );
             assert.equal(bumped.decision, "allow");
-            assert.equal(bumped.overwrite?.WaitMsBeforeAsync, 5000);
+            assert.equal(bumped.overwrite?.WaitMsBeforeAsync, 10000);
             assert.match(String(bumped.overwrite?.CommandLine || ""), /read src\/hub\.js:L1-L6/);
 
             const bypassOut = execFileSync(
@@ -1200,7 +1215,7 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
                 [join(PKG_ROOT, "bin", "plexer-hook-client.cjs"), "agy-pre-tool"],
                 {
                     cwd: repo,
-                    input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "git status" } } }),
+                    input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "echo ok" } } }),
                     encoding: "utf8",
                     env: { ...process.env, PLEXER_DAEMON_SOCK: "/nonexistent/plexer-bypass-test.sock" },
                 },
@@ -1309,7 +1324,7 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             assert.equal(seenPostFit["src/header.js"], undefined, "dropped Turn-0 block must not poison seenSpans");
             assert.equal(fitAgyEphemeral("x".repeat(10000), 12000).length, 10000, "10KB payload fits 12KB default intact");
 
-            // 3. Default App user_markdown + sidecar link (CLI & opt-out stay undefined)
+            // 3. Guaranteed App delivery (metadata omitted by default; opt-in via enableUserMarkdown)
             const appSid = mkSid("r5-app-md");
             const appDir = join(appData, "antigravity");
             const appTPath = join(appDir, "brain", appSid, ".system_generated", "logs", "transcript.jsonl");
@@ -1322,7 +1337,16 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
                 modelName: "gemini-4-hydrogen-medium",
                 prompt: "Inspect `AlphaNetworkClient` and `updateStoreEntry`",
             }, { captureStdout: true }));
-            const appMd = appRes.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown || "";
+            assert.equal(appRes.injectSteps?.[0]?.systemMessage?.metadata, undefined, "Default App delivery omits metadata.user_markdown to prevent protojson drop");
+            const optInSid = mkSid("r5-optin-md");
+            const optInRes = JSON.parse(await handleAgyPreInvocation({
+                conversationId: optInSid,
+                workspacePaths: [repo],
+                transcriptPath: appTPath,
+                modelName: "gemini-4-hydrogen-medium",
+                prompt: "Inspect `AlphaNetworkClient` and `updateStoreEntry`",
+            }, { captureStdout: true, enableUserMarkdown: true }));
+            const appMd = optInRes.injectSteps?.[0]?.systemMessage?.metadata?.user_markdown || "";
             assert.match(appMd, /^\[plexer\]/);
             assert.match(appMd, /\[Graph\]\(sidecar:\/\/plexer\/viz\/\?tab=context\)/);
 

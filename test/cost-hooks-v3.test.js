@@ -202,7 +202,7 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             assert.equal(widenOut.decision, "allow");
             assert.equal(widenOut.overwrite?.EndLine, 190);
 
-            // Unedited Turn-0 40-line span triggers 35L/1.4KB duplicate-read deny on 1st attempt, allow on 2nd retry
+            // Unedited Turn-0 40-line span triggers 35L/1.4KB soft clamp + nudge on 1st attempt, deny on 2nd repeat, allow on 3rd retry
             const t0State = {
                 turn0Matched: true,
                 editedInPrompt: false,
@@ -211,16 +211,25 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
                 seenMtimes: {},
             };
             stampSeenMtime(t0State, "src/big190.js", file190);
+            const t0Soft = evaluateAgyPreTool(
+                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 40 } },
+                { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
+            );
+            assert.equal(t0Soft.decision, "allow");
+            assert.deepEqual(t0Soft.overwrite, { StartLine: 1, EndLine: 20 });
+            assert.match(String(t0Soft.additionalContext || ""), /already in context/);
             const t0Deny = evaluateAgyPreTool(
                 { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 40 } },
                 { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
             );
             assert.equal(t0Deny.decision, "deny");
+            assert.match(String(t0Deny.reason || ""), /already in your context window/);
             const t0Retry = evaluateAgyPreTool(
                 { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 40 } },
                 { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
             );
             assert.equal(t0Retry.decision, "allow");
+            assert.equal(t0Retry.overwrite, undefined);
 
             // Codex `shell` tool rewrites exploration slice reads cleanly
             writeAgySession(sid, { ...emptyAgySession(), seenSpans: { "src/big190.js": [[1, 45]] }, editSeq: 1 });

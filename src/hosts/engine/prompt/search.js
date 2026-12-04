@@ -8,8 +8,10 @@ import { scopeOf, scopesOfGraph } from '../../../context/scopes.js';
 import { nearestPlexerRoot } from '../../../graph/root.js';
 import { linkTestsForGraph } from '../../../graph/test-links.js';
 import { federateAsk, readWorkspace } from '../../../graph/workspace.js';
+import { isFileLikeNode } from '../../../util/fs.js';
 import { contextDirFor, isTestPath } from '../../../util/paths.js';
 import { readJson, readStats } from '../../../util/state.js';
+import { collectCoupledArtifacts } from './drift-links.js';
 import { detectPromptIntent } from './intent.js';
 import { distillPromptQueries } from './distill.js';
 import { countHitSubsystemDirs, enforceMergedHitsBudget, mergeMultiQueryHits, resolveHookBudgets } from './budget.js';
@@ -21,7 +23,7 @@ export function lastFileScopeHint(dir, lastFile) {
         if (!w) return null;
         const scopes = scopesOfGraph(w);
         if (scopes.length <= 1) return null;
-        const matches = (w.nodes ?? []).filter((n) => n.kind === 'file' && (n.path === lastFile || n.path.endsWith(`/${lastFile}`)));
+        const matches = (w.nodes ?? []).filter((n) => isFileLikeNode(n) && (n.path === lastFile || n.path.endsWith(`/${lastFile}`)));
         if (matches.length === 0) {
             console.error(`[plexer] prompt hook: lastFile "${lastFile}" not found in the graph — skipping scope hint`);
             return null;
@@ -47,7 +49,7 @@ function collectTargetNodes(hits, graph, nodesByPath) {
         if (isTestPath(f)) continue;
         const list = nodesByPath.get(f) ?? (graph.nodes ?? []).filter((n) => n.path === f);
         for (const n of list) {
-            if (n.kind !== 'file' && n.span === sp && !seen.has(n.id)) { seen.add(n.id); out.push(n); }
+            if (!isFileLikeNode(n) && n.span === sp && !seen.has(n.id)) { seen.add(n.id); out.push(n); }
         }
     }
     return out;
@@ -75,7 +77,7 @@ function addCallPeerFromEdges(edges, otherKey, arrow, targetName, byId, seenCand
     for (const e of edges ?? []) {
         if (e.relation !== 'calls' || e.typeOnly) continue;
         const peer = byId.get(e[otherKey]);
-        if (!peer?.path || peer.kind === 'file' || isTestPath(peer.path) || seenCandFiles.has(peer.path)) continue;
+        if (!peer?.path || isFileLikeNode(peer) || isTestPath(peer.path) || seenCandFiles.has(peer.path)) continue;
         seenCandFiles.add(peer.path);
         pointers.push(`${peer.span ? `${peer.path}:${peer.span}` : peer.path} (${arrow} ${targetName})`);
         if (pointers.length >= 2) return true;
@@ -96,6 +98,51 @@ function appendCallPeerPointers(graph, targetNodes, byId, seenCandFiles, pointer
     }
 }
 
+function appendReexportAndSchemaPointers(graph, targetNodes, primaryFiles, byId, seenCandFiles, pointers) {
+    if (pointers.length >= 3) return;
+    const seedIds = new Set([...primaryFiles, ...targetNodes.map((n) => n.id)]);
+    const tryAdd = (peerId, tag) => {
+        if (pointers.length >= 3) return true;
+        const peer = byId.get(peerId);
+        const peerPath = peer?.path ?? (typeof peerId === 'string' && !peerId.includes('::') ? peerId : '');
+        if (!peerPath || isTestPath(peerPath) || seenCandFiles.has(peerPath)) return false;
+        seenCandFiles.add(peerPath);
+        pointers.push(`${peerPath} (${tag})`);
+        return pointers.length >= 3;
+    };
+    const scanEdges = (edges) => {
+        for (const e of edges ?? []) {
+            if (e.broken) continue;
+            if (e.relation === 'reexports' && seedIds.has(e.target) && !seedIds.has(e.source)) {
+                if (tryAdd(e.source, 'barrel')) return true;
+            } else if (e.relation === 'schema_link') {
+                if (seedIds.has(e.target) && !seedIds.has(e.source) && tryAdd(e.source, 'schema')) return true;
+                if (seedIds.has(e.source) && !seedIds.has(e.target) && tryAdd(e.target, 'schema')) return true;
+            }
+        }
+        return false;
+    };
+    if (graph._inEdges || graph._outEdges) {
+        for (const id of seedIds) {
+            if (scanEdges(graph._inEdges?.get(id)) || scanEdges(graph._outEdges?.get(id))) return;
+        }
+    } else {
+        scanEdges(graph.edges);
+    }
+}
+
+export function computeCoupledArtifactsForHits(graph, hits, prompt = '') {
+    if (!graph || !Array.isArray(hits) || hits.length === 0) return [];
+    const hitFilePaths = [...new Set(hits.map((h) => String(h.pointer ?? '').split(':')[0]).filter(Boolean))];
+    if (hitFilePaths.length === 0) return [];
+    const targetNodes = collectTargetNodes(hits, graph, graph._nodesByPath ?? new Map());
+    const hitIds = targetNodes.map((n) => n.id);
+    return collectCoupledArtifacts(graph, hitFilePaths, hitIds, {
+        contextText: prompt,
+        maxItems: 3,
+    });
+}
+
 export function computeCoEditPointers(ctxDir, graph, hits) {
     if (!graph || !Array.isArray(hits) || hits.length === 0) return [];
     const shownFiles = new Set(hits.map((h) => String(h.pointer ?? '').split(':')[0]).filter(Boolean));
@@ -106,6 +153,7 @@ export function computeCoEditPointers(ctxDir, graph, hits) {
     const pointers = [];
     const seenCandFiles = new Set(shownFiles);
     appendCallPeerPointers(graph, targetNodes, byId, seenCandFiles, pointers);
+    appendReexportAndSchemaPointers(graph, targetNodes, primaryFiles, byId, seenCandFiles, pointers);
     const hist = pointers.length < 3 && ctxDir
         ? loadFileCached(gitHistoryCache, join(ctxDir, '.cache', 'git-history.json'), () => readJson(join(ctxDir, '.cache', 'git-history.json')))
         : null;
@@ -142,6 +190,7 @@ function buildMultiQueryPromptResponse(queries, results, topHits, intent) {
     const subQueryTopFiles = results.map((r) => (r?.hits?.[0]?.pointer ?? '').split(':')[0]).filter(Boolean);
     return {
         query: queries.join(' ; '), mode: 'lexical', hits: topHits, isEditPrompt: intent.editEnvelope,
+        multiQuery: true, queryCount: queries.length,
         confidenceTier,
         allFiles: [...new Set([...subQueryTopFiles, ...topHits.filter((h) => h.code || !h.title?.includes(' · type')).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean), ...multiQueryFiles])],
         coverage: Math.max(...results.map((r) => r?.coverage ?? 0)),
@@ -149,36 +198,74 @@ function buildMultiQueryPromptResponse(queries, results, topHits, intent) {
     };
 }
 
+function computeSubQueryMaxSourceBytes(qIdx, queryCount, intent, budgets) {
+    if (intent.editEnvelope) return budgets.editMultiHitBytes;
+    if (qIdx === 0 && intent.wantsCallSites) return budgets.qaMultiHitBytes + 1100;
+    if (qIdx > 0 && intent.wantsCallSites) return 2600;
+    if (queryCount >= 3) {
+        const fairShare = Math.max(850, Math.floor((budgets.qaMergedBytes * 0.9) / queryCount));
+        return Math.min(budgets.qaMultiHitBytes, fairShare);
+    }
+    return budgets.qaMultiHitBytes;
+}
+
+function runSinglePromptQuery(root, contextDir, query, intent, scope, budgets, opts) {
+    const geminiProfile = Boolean(opts?.geminiProfile);
+    const single = runAsk(root, query, {
+        limit: (geminiProfile && !opts?.narrowPrompt && intent.editEnvelope) ? 4 : 3,
+        source: true,
+        maxHitsToInline: budgets.singleQueryInline,
+        maxSourceBytes: intent.editEnvelope ? budgets.editSingleHitBytes : budgets.qaSingleHitBytes,
+        wantsCallSites: intent.wantsCallSites,
+        editEnvelope: intent.editEnvelope,
+        geminiProfile,
+        ...(opts?.antiDoublePay !== undefined ? { antiDoublePay: opts.antiDoublePay } : {}),
+        suppressExploratorySource: !intent.editEnvelope,
+        includeRankingMetadata: false,
+        contextDir,
+        in: scope ?? undefined,
+    });
+    if (single) single.isEditPrompt = intent.editEnvelope;
+    return single;
+}
+
+function runMultiPromptQueries(root, contextDir, queries, intent, scope, budgets, opts) {
+    const geminiProfile = Boolean(opts?.geminiProfile);
+    const seen = new Set();
+    const results = queries.map((q, qIdx) => {
+        const r = runAsk(root, q, {
+            limit: 3,
+            source: true,
+            subQueryIndex: qIdx,
+            maxHitsToInline: (qIdx === 0 && !intent.editEnvelope && intent.wantsCallSites) ? 2 : Math.max(1, budgets.multiQueryInline),
+            maxSourceBytes: computeSubQueryMaxSourceBytes(qIdx, queries.length, intent, budgets),
+            wantsCallSites: intent.wantsCallSites,
+            editEnvelope: intent.editEnvelope,
+            geminiProfile,
+            ...(opts?.antiDoublePay !== undefined ? { antiDoublePay: opts.antiDoublePay } : {}),
+            includeRankingMetadata: false,
+            seenPointers: seen,
+            contextDir,
+            in: scope ?? undefined,
+        });
+        if (r?.hits?.[0]) r.hits[0].subQueryTopHit = true;
+        return r;
+    });
+    const mergedHits = mergeMultiQueryHits(results, intent.editEnvelope, { geminiProfile });
+    enforceMergedHitsBudget(mergedHits, intent, queries.length, budgets);
+    const topHits = mergedHits.slice(0, geminiProfile ? 4 : (queries.length >= 4 ? 5 : 4));
+    return buildMultiQueryPromptResponse(queries, results, topHits, intent);
+}
+
 function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts = {}) {
     if (readWorkspace(root, contextDir)) {
         return federateAsk(root, contextDir, queries[0], { limit: 3, source: true, in: scope ?? undefined });
     }
     const budgets = resolveHookBudgets(opts);
-    const geminiProfile = Boolean(opts?.geminiProfile);
     if (queries.length === 1) {
-        const single = runAsk(root, queries[0], {
-            limit: (geminiProfile && !opts?.narrowPrompt && intent.editEnvelope) ? 4 : 3, source: true, maxHitsToInline: budgets.singleQueryInline,
-            maxSourceBytes: intent.editEnvelope ? budgets.editSingleHitBytes : budgets.qaSingleHitBytes,
-            wantsCallSites: intent.wantsCallSites, editEnvelope: intent.editEnvelope, geminiProfile,
-            suppressExploratorySource: !intent.editEnvelope, includeRankingMetadata: false, contextDir, in: scope ?? undefined,
-        });
-        if (single) single.isEditPrompt = intent.editEnvelope;
-        return single;
+        return runSinglePromptQuery(root, contextDir, queries[0], intent, scope, budgets, opts);
     }
-    const seen = new Set();
-    const results = queries.map((q, qIdx) => runAsk(root, q, {
-        limit: 3, source: true, subQueryIndex: qIdx,
-        maxHitsToInline: (qIdx === 0 && !intent.editEnvelope && intent.wantsCallSites) ? 2 : budgets.multiQueryInline,
-        maxSourceBytes: intent.editEnvelope ? budgets.editMultiHitBytes
-            : (qIdx === 0 && intent.wantsCallSites ? budgets.qaMultiHitBytes + 1100
-                : (qIdx > 0 && intent.wantsCallSites ? 2600 : budgets.qaMultiHitBytes)),
-        wantsCallSites: intent.wantsCallSites, editEnvelope: intent.editEnvelope, geminiProfile,
-        includeRankingMetadata: false, seenPointers: seen, contextDir, in: scope ?? undefined,
-    }));
-    const mergedHits = mergeMultiQueryHits(results, intent.editEnvelope, { geminiProfile });
-    enforceMergedHitsBudget(mergedHits, intent, queries.length, budgets);
-    const topHits = mergedHits.slice(0, geminiProfile ? 4 : (queries.length >= 4 ? 5 : 4));
-    return buildMultiQueryPromptResponse(queries, results, topHits, intent);
+    return runMultiPromptQueries(root, contextDir, queries, intent, scope, budgets, opts);
 }
 
 function getRepoFileCount(root, contextDir) {
@@ -187,13 +274,23 @@ function getRepoFileCount(root, contextDir) {
         if (!g?.nodes) return 0;
         if (typeof g._fileCount !== 'number') {
             let cnt = 0;
-            for (const n of g.nodes) if (n.kind === 'file') cnt++;
+            for (const n of g.nodes) if (isFileLikeNode(n)) cnt++;
             Object.defineProperty(g, '_fileCount', { value: cnt, enumerable: false, configurable: true, writable: true });
         }
         return g._fileCount;
     } catch {
         return 0;
     }
+}
+
+function hasActionableScopedHit(chosen) {
+    if (!chosen?.hits?.length) return false;
+    if ((chosen.coverageStrong ?? 0) >= 0.15) return true;
+    const top = chosen.hits[0];
+    return Boolean(
+        chosen.confidenceTier === 'high'
+        || (top?.code && (top.score ?? 0) >= 0.35),
+    );
 }
 
 export function searchPromptContext(dir, prompt, opts = {}) {
@@ -205,7 +302,7 @@ export function searchPromptContext(dir, prompt, opts = {}) {
         const intent = detectPromptIntent(prompt, opts);
         const queries = distillPromptQueries(root, contextDir, prompt);
         let chosen = runScopedPromptQueries(root, contextDir, queries, intent, scopeHint, opts);
-        if (scopeHint && (!chosen?.hits?.length || (chosen.coverageStrong ?? 0) < 0.25)) {
+        if (scopeHint && !hasActionableScopedHit(chosen)) {
             const unscoped = runScopedPromptQueries(root, contextDir, queries, intent, null, opts);
             const uS = unscoped?.coverageStrong ?? 0, sS = chosen?.coverageStrong ?? 0;
             if (unscoped?.hits?.length && (!chosen?.hits?.length || uS > sS || (uS === sS && (unscoped.coverage ?? 0) > (chosen.coverage ?? 0)))) chosen = unscoped;

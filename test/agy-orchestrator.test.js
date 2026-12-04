@@ -71,7 +71,7 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
         assert.equal(resolveHookBudgets({ geminiProfile: true, xhighProfile: false }), GEMINI_HOOK_BUDGETS);
         assert.equal(resolveHookBudgets({ geminiProfile: true, xhighProfile: true }), XHIGH_GEMINI_HOOK_BUDGETS);
         assert.equal(resolveHookBudgets({ geminiProfile: true, narrowPrompt: true }), GEMINI_NARROW_HOOK_BUDGETS);
-        assert.equal(XHIGH_GEMINI_HOOK_BUDGETS.editMergedBytes, 5000);
+        assert.equal(XHIGH_GEMINI_HOOK_BUDGETS.editMergedBytes, 5200);
         assert.equal(XHIGH_GEMINI_HOOK_BUDGETS.qaMergedBytes, 5800);
         assert.equal(isGeminiModelProfile({ modelName: "claude-sonnet-5-5-high" }, "agy"), false);
         assert.equal(isGeminiModelProfile({ modelName: "gemini-4-hydrogen-xhigh" }, "agy"), true);
@@ -195,7 +195,7 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
                     { captureStdout: true },
                 ),
             );
-            assert.match(qaOut, /reply citing `file:Lx-Ly` with 0 calls/);
+            assert.match(qaOut, /cite `file:Lx-Ly`, 0 calls if answered/);
             assert.doesNotMatch(qaOut, /draft plan/);
             let qaGuardMsg = "";
             for (let qt = 0; qt < 5; qt++) {
@@ -227,7 +227,7 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
                     { captureStdout: true },
                 ),
             );
-            assert.match(editPlanOut, /plan targets localized \(plan mode is read-only/);
+            assert.match(editPlanOut, /plan targets \(read-only/);
 
             // Advance 5 silent planning turns, then 6th triggers softened plan-wrapup nudge (not edit-now!)
             let wrapMsg = "";
@@ -282,7 +282,20 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
             assert.match(execMsg, /\[plexer\] execution handoff: planned targets .* already in context/);
             assert.equal(readAgySession(editSid).executorModel, "gemini-4-hydrogen-xhigh");
 
-            // Post-handoff duplicate read >=30L (normally allowed under 90L) is blocked once with retry escape
+            // Post-handoff duplicate read >=35L (normally allowed under 90L) soft-clamps first, denies on 2nd repeat, unlocks on 3rd retry
+            const dupSoft = JSON.parse(
+                handleAgyPreTool(
+                    {
+                        conversationId: editSid,
+                        workspacePaths: [repo],
+                        modelName: "gemini-4-hydrogen-xhigh",
+                        toolCall: { name: "read_file", args: { Path: targetFile, StartLine: 1, EndLine: 40 } },
+                    },
+                    { captureStdout: true },
+                ),
+            );
+            assert.equal(dupSoft.decision, "allow");
+            assert.deepEqual(dupSoft.overwrite, { StartLine: 1, EndLine: 20 });
             const dupDeny = JSON.parse(
                 handleAgyPreTool(
                     {
@@ -295,6 +308,7 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
                 ),
             );
             assert.equal(dupDeny.decision, "deny");
+            assert.match(String(dupDeny.reason || ""), /already in your context window/);
             const dupRetry = JSON.parse(
                 handleAgyPreTool(
                     {
@@ -307,19 +321,22 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
                 ),
             );
             assert.equal(dupRetry.decision, "allow");
+            assert.equal(dupRetry.overwrite, undefined);
 
-            // Post-handoff executor exploration guard triggers at turn 2
-            await handleAgyPreInvocation(
-                { conversationId: editSid, workspacePaths: [repo], initialNumSteps: 10, modelName: "gemini-4-hydrogen-xhigh" },
-                { captureStdout: true },
-            );
+            // Post-handoff executor exploration guard triggers at turn 4
+            for (const stepNum of [10, 11, 12]) {
+                await handleAgyPreInvocation(
+                    { conversationId: editSid, workspacePaths: [repo], initialNumSteps: stepNum, modelName: "gemini-4-hydrogen-xhigh" },
+                    { captureStdout: true },
+                );
+            }
             const execGuard = extractSysMsg(
                 await handleAgyPreInvocation(
-                    { conversationId: editSid, workspacePaths: [repo], initialNumSteps: 11, modelName: "gemini-4-hydrogen-xhigh" },
+                    { conversationId: editSid, workspacePaths: [repo], initialNumSteps: 13, modelName: "gemini-4-hydrogen-xhigh" },
                     { captureStdout: true },
                 ),
             );
-            assert.match(execGuard, /2 execution turns elapsed with 0 edits after `exit_plan_mode`/);
+            assert.match(execGuard, /4 execution turns elapsed with 0 edits after `exit_plan_mode`/);
 
             // enter_plan_mode flips phase back to 'plan' while preserving pendingBlastRadius
             const stWithBlast = readAgySession(editSid);
@@ -587,7 +604,7 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
                     { captureStdout: true },
                 ),
             );
-            assert.match(turn0Msg, /plan targets localized \(plan mode is read-only/);
+            assert.match(turn0Msg, /plan targets \(read-only/);
             const annState = readAgySession(annSid);
             assert.equal(annState.isOrchestratorModel, true);
             assert.equal(annState.orchestratorPhase, "plan");
@@ -650,6 +667,31 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
             mergeSpan(dupInit.seenSpans, "src/a.js", 1, 120);
             mergeSpan(dupInit.seenSpans, "src/b.js", 1, 120);
             writeAgySession(dupSid, dupInit);
+
+            const softA = JSON.parse(
+                handleAgyPreTool(
+                    {
+                        conversationId: dupSid,
+                        workspacePaths: [repo],
+                        toolCall: { name: "read_file", args: { Path: fileA, StartLine: 1, EndLine: 95 } },
+                    },
+                    { captureStdout: true },
+                ),
+            );
+            const softB = JSON.parse(
+                handleAgyPreTool(
+                    {
+                        conversationId: dupSid,
+                        workspacePaths: [repo],
+                        toolCall: { name: "read_file", args: { Path: fileB, StartLine: 1, EndLine: 95 } },
+                    },
+                    { captureStdout: true },
+                ),
+            );
+            assert.equal(softA.decision, "allow");
+            assert.equal(softB.decision, "allow");
+            assert.deepEqual(softA.overwrite, { StartLine: 1, EndLine: 20 });
+            assert.deepEqual(softB.overwrite, { StartLine: 1, EndLine: 20 });
 
             const denyA = JSON.parse(
                 handleAgyPreTool(

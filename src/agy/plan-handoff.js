@@ -9,9 +9,11 @@ import { basename, relative, resolve } from 'node:path';
 import { loadGraphCached } from '../context/graph-store.js';
 import { incomingEdges } from '../claude/format.js';
 import { linkTestsForGraph } from '../graph/test-links.js';
+import { isFileLikeNode } from '../util/fs.js';
 import { GENERIC_MEMBER_NAMES } from '../util/id.js';
 import { contextDirFor } from '../util/paths.js';
 import { fileReader, fmtLine, parseNodeSpan } from '../util/span.js';
+import { truncateFenceSafeBytes } from '../util/truncate.js';
 import { buildUniqueRepoLabels } from './multi-workspace.js';
 import { extractInlinedSpansByFile, invalidateSpanIfModified, isSpanCovered, normalizeRelFile, parsePointerSpan } from './spans.js';
 
@@ -87,10 +89,18 @@ function isWholeFileSeen(agyState, label, relPath, totalLines = 0) {
     );
 }
 
+function decodeUriComponentSafe(raw) {
+    try {
+        return decodeURIComponent(raw);
+    } catch (err) {
+        if (err instanceof URIError) return raw;
+        throw err;
+    }
+}
+
 function extractFileUrlReferences(planText, workspaceDirs, fileCandidates, addRange) {
     for (const m of planText.matchAll(/file:\/\/([^\s)#`"'<>]+)(?:#([^\s)`"'<>]+))?/g)) {
-        let p = m[1];
-        try { p = decodeURIComponent(p); } catch { /* ignore */ }
+        const p = decodeUriComponentSafe(m[1]);
         let matchedRel = null;
         for (const ws of workspaceDirs) {
             const rel = relative(resolve(ws), resolve(p)).replace(/\\/g, '/');
@@ -182,8 +192,10 @@ function resolveGraphFile(graph, cand) {
         return null;
     const norm = normalizeRelFile(cand);
     const byPath = graph._nodesByPath ?? null;
-    if (byPath?.has(norm))
-        return norm;
+    if (byPath?.has(norm)) {
+        const list = byPath.get(norm);
+        if (Array.isArray(list) && list.some((n) => n.kind === 'file')) return norm;
+    }
     let best = null;
     let bestLen = Infinity;
     for (const n of graph.nodes) {
@@ -202,21 +214,7 @@ function resolveGraphFile(graph, cand) {
 }
 
 function fitToBytes(text, maxBytes) {
-    if (Buffer.byteLength(text, 'utf8') <= maxBytes)
-        return text;
-    const lines = text.split('\n');
-    const kept = [];
-    for (const line of lines) {
-        const candidate = kept.length ? `${kept.join('\n')}\n${line}` : line;
-        if (Buffer.byteLength(candidate, 'utf8') + 12 > maxBytes)
-            break;
-        kept.push(line);
-    }
-    let out = kept.join('\n');
-    const fences = (out.match(/^```/gm) || []).length;
-    if (fences % 2 === 1)
-        out += '\n```';
-    return out;
+    return truncateFenceSafeBytes(text, maxBytes, { footer: '', minKeepLines: 0, reserveBytes: 12 });
 }
 
 function addMatchedSymbolNode(n, seenNodeKeys, matchedSymbols) {
@@ -232,7 +230,7 @@ function matchSymbolsWithinFiles(nodes, symbolCandidates, matchedFiles, seenNode
     for (const symName of symbolCandidates) {
         const shortName = symName.split('.').pop();
         for (const n of nodes) {
-            if (n.kind === 'file' || !n.name || !matchedFiles.has(n.path))
+            if (isFileLikeNode(n) || !n.name || !matchedFiles.has(n.path))
                 continue;
             if (n.name === symName || n.name === shortName)
                 addMatchedSymbolNode(n, seenNodeKeys, matchedSymbols);
@@ -255,7 +253,7 @@ function matchPlanRepoTargets(graph, fileCandidates, symbolCandidates) {
     }
     for (const symName of symbolCandidates) {
         const shortName = symName.split('.').pop();
-        const cands = graph.nodes.filter((n) => n.kind !== 'file' && n.name && (n.name === symName || n.name === shortName));
+        const cands = graph.nodes.filter((n) => !isFileLikeNode(n) && n.name && (n.name === symName || n.name === shortName));
         if (cands.length === 1 && addMatchedSymbolNode(cands[0], seenNodeKeys, matchedSymbols) && cands[0].path) {
             matchedFiles.add(cands[0].path);
         }
@@ -380,7 +378,7 @@ function appendMatchedRangeBlock(rel, reqStart, reqEnd, label, multiRoot, agySta
 function appendMatchedFileBlock(rel, label, multiRoot, graph, readLines, state, inlineMaxLines = INLINE_SPAN_MAX_LINES) {
     const ptrPrefix = multiRoot ? `${label}/` : '';
     const syms = (graph.nodes ?? [])
-        .filter((n) => n.path === rel && n.kind !== 'file' && n.name)
+        .filter((n) => n.path === rel && !isFileLikeNode(n) && n.name)
         .slice(0, 4)
         .map((n) => `${n.name} (${n.span || 'L1'})`);
     const lines = readLines(rel) || [];
@@ -397,7 +395,7 @@ function appendMatchedFileBlock(rel, label, multiRoot, graph, readLines, state, 
 
 function fileLineCountForPath(graph, readLines, relPath) {
     const norm = normalizeRelFile(relPath);
-    const fnNode = (graph?._nodesByPath?.get(norm) ?? graph?.nodes ?? []).find((n) => n.kind === 'file' && normalizeRelFile(n.path) === norm);
+    const fnNode = (graph?._nodesByPath?.get(norm) ?? graph?.nodes ?? []).find((n) => isFileLikeNode(n) && normalizeRelFile(n.path) === norm);
     const fromGraph = Number(fnNode?.lines ?? fnNode?.lineCount ?? 0);
     if (fromGraph > 0) return fromGraph;
     const lines = typeof readLines === 'function' ? readLines(relPath) : null;
@@ -644,9 +642,9 @@ export function buildPlanExecutionHandoff(workspaceDirs, planText, agyState, opt
 
     const targetFiles = [...state.matchedFiles];
     if (state.targetBlocks.length === 0 && (opts.includeExecuteDirective || (state.callerItems.length === 0 && state.testItems.length === 0))) {
-        if (!opts.includeExecuteDirective)
+        if (!opts.includeExecuteDirective || targetFiles.length === 0)
             return null;
-        const targetSummary = targetFiles.length > 0 ? targetFiles.slice(0, 4).join(', ') : 'planned files';
+        const targetSummary = targetFiles.slice(0, 4).join(', ');
         return {
             text: `[plexer] execution handoff: planned targets (${targetSummary}) are already in context — batch planned edits directly in 1 parallel turn without re-reading or returning to plan review; run 1 narrow check and finish.`,
             spans: [],

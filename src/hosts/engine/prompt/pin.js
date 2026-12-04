@@ -6,7 +6,7 @@ import { contextDirFor } from '../../../util/paths.js';
 import { fmtLine, hasInlinedLine } from '../../../util/span.js';
 import { countHitSubsystemDirs, resolveHookBudgets } from './budget.js';
 import { detectPromptIntent } from './intent.js';
-import { computeCoEditPointers, searchPromptContext } from './search.js';
+import { computeCoEditPointers, computeCoupledArtifactsForHits, searchPromptContext } from './search.js';
 
 export function isPinCoveredByRankedHits(p, rankedHits, pointerCovers) {
     if (!p.a || !p.b || p.code?.includes('// delegator in ') || p.code?.includes('// caller in ') || p.code?.includes('// constructor in ')) {
@@ -118,13 +118,15 @@ export function trimRestHitCodeToBudget(rest, pins, rawPins, { pointerCovers, po
         if (coveredPinBytes >= 1200 || pins.some((p) => hasDuplicateInlinedSpan(h, p, pointersOverlap))) delete h.code;
     }
     const pinnedRestCount = rest.filter((h) => h.pinned).length;
+    const pinnedInlinedCount = pins.filter((p) => Boolean(p?.code)).length + rest.filter((h) => h.pinned && Boolean(h.code)).length;
     const state = {
         totalCodeBytes: pins.reduce((a, p) => a + Buffer.byteLength(p.code ?? '', 'utf8'), 0)
             + rest.filter((h) => h.pinned && h.code).reduce((a, h) => a + Buffer.byteLength(h.code, 'utf8'), 0),
         restInlined: 0,
     };
     const maxTotalBytes = opts?.maxTotalBytesOverride ?? budgets.editTotalBytes ?? 4600;
-    const maxRestInlined = opts?.geminiProfile ? (opts?.narrowPrompt ? 1 : 2) : ((pins.length + pinnedRestCount) >= 2 ? 2 : 3);
+    const baseMaxRest = opts?.geminiProfile ? (opts?.narrowPrompt ? 1 : 2) : ((pins.length + pinnedRestCount) >= 2 ? 2 : 3);
+    const maxRestInlined = Math.max(0, Math.min(baseMaxRest, 3 - pinnedInlinedCount));
     const inlinedFiles = new Set([...pins, ...rest.filter((h) => h.pinned)].map((p) => (p.pointer ?? '').split(':')[0]).filter(Boolean));
     const matchPin = (h) => h.code ? rawPins.find((p) => p.a && p.b && (h.pointer ?? '').split(':')[0] === (p.pointer ?? '').split(':')[0] && hasInlinedLine(h.code, p.a) && hasInlinedLine(h.code, p.b)) : null;
     for (const distinctFirst of [true, false]) {
@@ -173,9 +175,11 @@ export function backfillCompactPointerHits(root, hits, maxTotalBytes, pointerCov
     const resolvedOpts = opts && typeof opts === 'object' ? opts : {};
     if (resolvedOpts.narrowPrompt || !root || !Array.isArray(hits) || hits.length === 0) return;
     let totalBytes = hits.reduce((a, h) => a + (h?.code ? Buffer.byteLength(h.code, 'utf8') : 0), 0);
-    if (totalBytes >= Math.floor(maxTotalBytes * 0.90)) return;
+    let inlinedCount = hits.filter((h) => Boolean(h?.code)).length;
+    if (inlinedCount >= 3 || totalBytes >= Math.floor(maxTotalBytes * 0.90)) return;
     const fileLinesCache = new Map();
     for (const c of collectCompactBackfillCandidates(hits, pointerCovers)) {
+        if (inlinedCount >= 3) break;
         if (c.spanLen > 24) continue;
         const lines = loadCachedFileLines(root, c.file, fileLinesCache);
         if (!lines) continue;
@@ -188,6 +192,7 @@ export function backfillCompactPointerHits(root, hits, maxTotalBytes, pointerCov
         if (bytes > 1050 || totalBytes + bytes > maxTotalBytes) continue;
         c.h.code = block;
         totalBytes += bytes;
+        inlinedCount++;
     }
 }
 
@@ -232,9 +237,13 @@ function resolvePromptPinnedHits(dir, prompt, res, isEdit, rankedHits, budgets, 
 
 function finalizeUnpinnedPromptContext(res, prompt, root, ctxDir, graph, isEdit, maxTotalBytes, pointerCovers, narrowPrompt) {
     if (res?.hits?.length) backfillCompactPointerHits(root, res.hits, maxTotalBytes, pointerCovers, { narrowPrompt });
-    if (isEdit && res?.hits?.length && graph) {
-        const coEditPointers = computeCoEditPointers(ctxDir, graph, res.hits);
-        if (coEditPointers.length > 0) res.coEditPointers = coEditPointers;
+    if (res?.hits?.length && graph) {
+        if (isEdit) {
+            const coEditPointers = computeCoEditPointers(ctxDir, graph, res.hits);
+            if (coEditPointers.length > 0) res.coEditPointers = coEditPointers;
+            const coupledArtifacts = computeCoupledArtifactsForHits(graph, res.hits, prompt);
+            if (coupledArtifacts.length > 0) res.coupledArtifacts = coupledArtifacts;
+        }
     }
     return attachRawPrompt(res, prompt);
 }
@@ -273,9 +282,11 @@ export function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
     const finalHits = [...pins, ...selectRemainingPromptHits(rest, pins, geminiProfile, fastProfile, narrowPrompt)];
     backfillCompactPointerHits(root, finalHits, maxTotalBytes, pointerCovers, { narrowPrompt });
     const coEditPointers = isEdit && graph ? computeCoEditPointers(ctxDir, graph, finalHits) : [];
+    const coupledArtifacts = isEdit && graph ? computeCoupledArtifactsForHits(graph, finalHits, prompt) : [];
     return attachRawPrompt({
         ...(res ?? { query: prompt, mode: 'lexical', isEditPrompt: isEdit }),
         hits: finalHits,
         ...(coEditPointers.length > 0 ? { coEditPointers } : {}),
+        ...(coupledArtifacts.length > 0 ? { coupledArtifacts } : {}),
     }, prompt);
 }

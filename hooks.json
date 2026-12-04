@@ -1,5 +1,12 @@
 {
   "plexer": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-session-start",
+        "timeout": 5
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",
@@ -21,7 +28,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|read_file|view_file|exit_plan_mode|enter_plan_mode",
+        "matcher": "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|read_file|view_file|run_command|exit_plan_mode|enter_plan_mode",
         "hooks": [
           {
             "type": "command",
@@ -29,6 +36,13 @@
             "timeout": 10
           }
         ]
+      }
+    ],
+    "PreCompress": [
+      {
+        "type": "command",
+        "command": "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-pre-compress",
+        "timeout": 5
       }
     ],
     "Stop": [

@@ -1,6 +1,7 @@
 import { basename, relative, resolve } from 'node:path';
 import { isRedundantSnippet } from '../ask/text-helpers.js';
 import { HIGH_FLOOR, STRONG_FLOOR } from '../ask/fuse.js';
+import { formatCoupledFooter } from '../hosts/engine/prompt/drift-links.js';
 import { classifyTurn0EmissionMode } from '../hosts/engine/prompt/intent.js';
 import { GENERIC_MEMBER_NAMES } from '../util/id.js';
 const C = {
@@ -26,8 +27,14 @@ export function renderStatusline(stats, ctx = {}) {
     const top = [C.muted('◤ ') + C.indigo('plexer'), C.text(`${stats.nodeCount} nodes / ${stats.edgeCount} edges`), freshnessSegment(stats)];
     const bottom = [];
     const usedPct = ctx.usedPct ?? ctx.ctxPct;
-    if (typeof usedPct === 'number')
-        bottom.push(C.text(`ctx ${usedPct}%`));
+    if (typeof usedPct === 'number') {
+        const compactTag = typeof ctx.ctxTokens === 'number' && ctx.ctxTokens >= 140_000 ? ' !compact' : '';
+        bottom.push(C.text(`ctx ${usedPct}%${compactTag}`));
+    }
+    else if (typeof ctx.ctxTokens === 'number' && ctx.ctxTokens > 0) {
+        const k = Math.round(ctx.ctxTokens / 1000);
+        bottom.push(C.text(ctx.ctxTokens >= 140_000 ? `ctx ${k}K !compact` : `ctx ${k}K`));
+    }
     if (stats.lastFile)
         bottom.push(C.muted('last: ') + C.text(basename(stats.lastFile)));
     const lines = [top.join(SEP)];
@@ -98,7 +105,7 @@ export function incomingEdges(w, filePath, dir) {
         if (!isTestTarget) {
             const sn = byId.get(e.source);
             const sp = sn?.path ?? '';
-            if (/(?:^|\/)(?:tests?|specs?|__tests__|fixtures?)\b|(?:\.|_)(?:test|spec)\.[a-z0-9]+$/i.test(sp))
+            if (/(?:^|\/)(?:tests?|specs?|__tests__|fixtures?|archives?|testdata|__snapshots__|snapshots|reports|coverage|logs)\b|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|(?:^|\/)results[-_.][^/]*\.json$/i.test(sp))
                 return false;
         }
         return true;
@@ -215,6 +222,16 @@ function selectDiverseCallSites(callSites, maxCs) {
 }
 const HIGH_CONFIDENCE_SOURCE_CAP_BYTES = 3800;
 const EXPLORATORY_MAP_CAP_BYTES = 1300;
+const MAX_TURN0_INLINED_SPANS = 3;
+const TRUNCATED_SNIPPET_RE = /… \(\+\d+ more lines|… \(excerpt|… \(\d+ lines omitted\)|… \(continued at /;
+
+function countNumberedCodeLines(code) {
+    let count = 0;
+    for (const line of String(code ?? '').split('\n')) {
+        if (/^L?\d+:/.test(line)) count++;
+    }
+    return count;
+}
 
 function hasExplicitPathHitMatch(ask) {
     const q = String(ask.query ?? '').toLowerCase();
@@ -249,10 +266,11 @@ function compactPointerMapEdgeSummary(h) {
     return '';
 }
 
-function formatExploratoryPointerMap(candidates, isEditPrompt = false, coEditPointers = undefined) {
+function formatExploratoryPointerMap(candidates, isEditPrompt = false, coEditPointers = undefined, coupledArtifacts = undefined) {
     const list = (candidates ?? []).slice(0, 8);
     if (!list.length)
         return null;
+    const coupledLine = formatCoupledFooter(coupledArtifacts);
     const renderWithSigCap = (maxCands, sigCap) => {
         const sub = list.slice(0, maxCands);
         const lines = sub.map((h, i) => {
@@ -272,12 +290,13 @@ function formatExploratoryPointerMap(candidates, isEditPrompt = false, coEditPoi
             .slice(0, 3)
             .map((h) => String(h.pointer ?? '').split(',')[0].trim())
             .filter(Boolean);
-        const header = '[plexer] candidate map (broad query — inspect before reading):';
+        const header = '[plexer] candidate map:';
         const coEdit = isEditPrompt && Array.isArray(coEditPointers) && coEditPointers.length > 0
             ? `\nlikely co-edits / tests: ${coEditPointers.slice(0, 3).join(', ')}`
             : '';
+        const coupled = coupledLine ? `\n${coupledLine}` : '';
         const hint = topSpans.length > 0 ? `\nhint: plexer read ${topSpans.join(' ')}` : '';
-        return `${header}\n${lines.join('\n')}${coEdit}${hint}`;
+        return `${header}\n${lines.join('\n')}${coEdit}${coupled}${hint}`;
     };
     for (const [maxCands, sigCap] of [[8, 52], [8, 34], [8, 18], [6, 24], [5, 16]]) {
         const rendered = renderWithSigCap(maxCands, sigCap);
@@ -287,33 +306,61 @@ function formatExploratoryPointerMap(candidates, isEditPrompt = false, coEditPoi
     return renderWithSigCap(4, 16);
 }
 
+function stripDuplicateOtherSymbols(code, fileKey, seenSymbolFiles) {
+    if (!code.includes('// other symbols in ')) return code;
+    if (fileKey && seenSymbolFiles.has(fileKey)) {
+        return code.replace(/\n*\/\/ other symbols in [^\n]+/g, '');
+    }
+    if (fileKey) seenSymbolFiles.add(fileKey);
+    return code;
+}
+
+function truncatePrimaryCodeToBytes(code, pointer, sourceCapBytes) {
+    const lines = code.split('\n');
+    const ptr = String(pointer ?? '').split(',')[0].trim();
+    const suffix = ptr ? `… (continued at ${ptr})` : '… (truncated)';
+    const innerCap = Math.max(400, sourceCapBytes - Buffer.byteLength(suffix, 'utf8') - 8);
+    const kept = [];
+    let bytes = 0;
+    for (const line of lines) {
+        const lb = Buffer.byteLength(line, 'utf8') + (kept.length > 0 ? 1 : 0);
+        if (bytes + lb > innerCap && kept.length > 0)
+            break;
+        kept.push(line);
+        bytes += lb;
+    }
+    if (kept.length < lines.length)
+        kept.push(suffix);
+    return kept.join('\n');
+}
+
+function commitFittedCode(code, budgetState) {
+    budgetState.inlinedCodeBytes += Buffer.byteLength(code, 'utf8');
+    budgetState.inlinedCount += 1;
+    budgetState.hasAnyCode = true;
+    return code;
+}
+
 function fitHitCodeToBudget(h, n, fileKey, seenSymbolFiles, sourceCapBytes, budgetState) {
-    if (h.alreadySeen)
+    const maxSpans = budgetState.maxInlinedSpans ?? MAX_TURN0_INLINED_SPANS;
+    if (h.alreadySeen || budgetState.inlinedCount >= maxSpans)
         return undefined;
-    let codeToRender = h.code;
-    if (!codeToRender)
-        return codeToRender;
-    if (codeToRender.includes('// other symbols in ')) {
-        if (fileKey && seenSymbolFiles.has(fileKey))
-            codeToRender = codeToRender.replace(/\n*\/\/ other symbols in [^\n]+/g, '');
-        else if (fileKey)
-            seenSymbolFiles.add(fileKey);
+    if (!h.code)
+        return h.code;
+    let code = stripDuplicateOtherSymbols(h.code, fileKey, seenSymbolFiles);
+    if (!Number.isFinite(sourceCapBytes))
+        return commitFittedCode(code, budgetState);
+    while ((n > 0 || code.includes('\n\n// ')) && budgetState.inlinedCodeBytes + Buffer.byteLength(code, 'utf8') > sourceCapBytes && code.includes('\n\n// ')) {
+        code = code.slice(0, code.lastIndexOf('\n\n// '));
     }
-    if (!Number.isFinite(sourceCapBytes)) {
-        budgetState.inlinedCodeBytes += Buffer.byteLength(codeToRender, 'utf8');
-        budgetState.hasAnyCode = true;
-        return codeToRender;
-    }
-    let cBytes = Buffer.byteLength(codeToRender, 'utf8');
-    while ((n > 0 || codeToRender.includes('\n\n// ')) && budgetState.inlinedCodeBytes + cBytes > sourceCapBytes && codeToRender.includes('\n\n// ')) {
-        codeToRender = codeToRender.slice(0, codeToRender.lastIndexOf('\n\n// '));
-        cBytes = Buffer.byteLength(codeToRender, 'utf8');
-    }
+    const cBytes = Buffer.byteLength(code, 'utf8');
     if (n > 0 && budgetState.inlinedCodeBytes + cBytes > sourceCapBytes)
         return undefined;
-    budgetState.inlinedCodeBytes += cBytes;
-    budgetState.hasAnyCode = true;
-    return codeToRender;
+    if (budgetState.inlinedCount > 0 && TRUNCATED_SNIPPET_RE.test(code) && countNumberedCodeLines(code) < 35)
+        return undefined;
+    if (n === 0 && cBytes > sourceCapBytes)
+        code = truncatePrimaryCodeToBytes(code, h.pointer, sourceCapBytes);
+    return commitFittedCode(code, budgetState);
 }
 
 function packCompactGroupedCallSites(callSites, maxEntries = 26, maxLineChars = 220, maxLines = Infinity) {
@@ -351,12 +398,14 @@ function formatBlockRelatedLines(h, codeToRender, i, opts) {
             return !rm?.[1] || !hitPtrs.has(rm[1]);
         })
         : h.related;
-    const shownRel = (relItems.length > 0 ? relItems : h.related).slice(0, 6);
-    return `\n    related: ${shownRel.join(', ')}`;
+    const shownRel = (relItems.length > 0 ? relItems : h.related)
+        .slice(0, 4)
+        .map((r) => String(r).replace(/\s+\(/g, '('));
+    return `\n  rel: ${shownRel.join(', ')}`;
 }
 
 function formatBlockCallSiteLines(h, geminiProfile) {
-    let out = `\n    call sites (${h.callSites.length}):`;
+    let out = `\n  call sites (${h.callSites.length}):`;
     let shownCount = 0;
     if (h.wantsCallSites && h.callSites.length > 12) {
         const packed = geminiProfile
@@ -364,16 +413,16 @@ function formatBlockCallSiteLines(h, geminiProfile) {
             : packCompactGroupedCallSites(h.callSites, 12, 160, 4);
         shownCount = packed.shownCount;
         for (const line of packed.lines)
-            out += `\n      ← ${line}`;
+            out += `\n    ← ${line}`;
     } else {
         const selected = selectDiverseCallSites(h.callSites, geminiProfile ? (h.wantsCallSites ? 24 : 6) : (h.wantsCallSites ? 12 : 4));
         shownCount = selected.length;
         for (const cs of selected)
-            out += `\n      ← ${cs}`;
+            out += `\n    ← ${cs}`;
     }
     if (h.callSites.length > shownCount) {
         const symName = String(h.title ?? '').split(' · ')[0].replace(/\s*\(named in prompt\)\s*$/, '').trim() || '<sym>';
-        out += `\n      … +${h.callSites.length - shownCount} more — run \`plexer callers ${symName}\``;
+        out += `\n    … +${h.callSites.length - shownCount} more (\`plexer callers ${symName}\`)`;
     }
     return out;
 }
@@ -382,15 +431,23 @@ function formatSingleRetrievalBlock(h, num, i, ptr, fileKey, codeToRender, isEdi
     if (h.alreadySeen) {
         const seenTag = /^\/\/\s*(\[(?:seen:|already in session context:)[^\]]+\])/.exec(String(h.code ?? '').trim())?.[1]
             || '[seen]';
-        return ` ${num}. ${h.title}: ${ptr} — ${seenTag}`;
+        return `${num}. ${h.title}: ${ptr} — ${seenTag}`;
     }
-    const snip = (h.snippet ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    // Hits #4+ degrade to ultra-compact 1-line pointers (~35-45B each).
+    if (num >= 4 && !codeToRender) {
+        const sym = String(h.title ?? '').split(' · ')[0].replace(/\s*\(named in prompt\)\s*$/, '').trim();
+        return sym && !ptr.startsWith(sym) ? `${num}. ${sym}: ${ptr}` : `${num}. ${ptr}`;
+    }
+    const snip = (h.snippet ?? '').replace(/\s+/g, ' ').trim().slice(0, 110);
     const redundant = isRedundantSnippet(snip, codeToRender);
-    let b = ` ${num}. ${h.title}: ${ptr}`;
-    if (snip && !redundant && (!isEditPrompt || !codeToRender))
-        b += `\n    ${snip}`;
-    b += formatBlockRelatedLines(h, codeToRender, i, opts);
     const geminiProfile = Boolean(opts?.geminiProfile);
+    const completeTag = geminiProfile && codeToRender && h.completeSpan && !codeToRender.includes('… (+') && !codeToRender.includes('… (')
+        ? (h.fileLines ? ` (complete · ${h.fileLines}L file)` : ' (complete)')
+        : '';
+    let b = `${num}. ${h.title}: ${ptr}${completeTag}`;
+    if (snip && !redundant && (!isEditPrompt || !codeToRender))
+        b += `\n  ${snip}`;
+    b += formatBlockRelatedLines(h, codeToRender, i, opts);
     const showCallSites = codeToRender && h.callSites?.length && (
         h.wantsCallSites ||
         (isEditPrompt && (geminiProfile ? (i < 2 && h.callSites.length <= 6) : (i === 0 && h.callSites.length <= 4)))
@@ -399,7 +456,7 @@ function formatSingleRetrievalBlock(h, num, i, ptr, fileKey, codeToRender, isEdi
         b += formatBlockCallSiteLines(h, geminiProfile);
     if (h.otherSymbols && !codeToRender && i < 3 && (!fileKey || !seenSymbolFiles.has(fileKey))) {
         if (fileKey) seenSymbolFiles.add(fileKey);
-        b += `\n    symbols: ${h.otherSymbols.split(', ').slice(0, 6).join(', ')}`;
+        b += `\n  syms: ${h.otherSymbols.split(', ').slice(0, 5).join(', ')}`;
     }
     if (codeToRender)
         b += `\n\`\`\`\n${codeToRender}\n\`\`\``;
@@ -421,11 +478,16 @@ function collectAllowedCallerFiles(hits, opts, isEditPrompt) {
     return allowed;
 }
 
-function retrievalBody(hits, isEditPrompt = false, coEditPointers = undefined, sourceCapBytes = Infinity, opts = {}) {
+function retrievalBody(hits, isEditPrompt = false, coEditPointers = undefined, sourceCapBytes = Infinity, opts = {}, coupledArtifacts = undefined) {
     if (!hits.length || hits.every((h) => h.alreadySeen))
         return null;
     let ranked = 0;
-    const budgetState = { inlinedCodeBytes: 0, hasAnyCode: false };
+    const budgetState = {
+        inlinedCodeBytes: 0,
+        inlinedCount: 0,
+        hasAnyCode: false,
+        maxInlinedSpans: opts?.maxInlinedSpans ?? MAX_TURN0_INLINED_SPANS,
+    };
     const seenSymbolFiles = new Set();
     const allowedCallerFiles = collectAllowedCallerFiles(hits, opts, isEditPrompt);
     const promptText = String(opts?.prompt ?? '');
@@ -450,23 +512,25 @@ function retrievalBody(hits, isEditPrompt = false, coEditPointers = undefined, s
     });
     const header = budgetState.hasAnyCode
         ? (opts?.planMode && isEditPrompt
-            ? '[plexer] plan targets localized (plan mode is read-only — verify any unseen files, cite file:Lx-Ly concisely in exit_plan_mode without reprinting full code):'
+            ? '[plexer] plan targets (read-only — cite file:Lx-Ly in exit_plan_mode, no code reprints):'
             : (opts?.suppressNudge
                 ? (isEditPrompt
-                    ? '[plexer] localized targets (use inlined spans directly):'
-                    : '[plexer] retrieved context (use inlined spans directly):')
+                    ? '[plexer] targets (use spans directly):'
+                    : '[plexer] context (use spans directly):')
                 : (opts?.geminiProfile
                     ? (isEditPrompt
-                        ? '[plexer] localized targets (edit inlined spans directly):'
-                        : '[plexer] retrieved context (reply citing `file:Lx-Ly` with 0 calls if spans answer):')
+                        ? '[plexer] targets (edit spans directly):'
+                        : '[plexer] context (cite `file:Lx-Ly`, 0 calls if answered):')
                     : (isEditPrompt
-                        ? '[plexer] localized targets:'
-                        : '[plexer] retrieved context:'))))
-        : '[plexer] starting points:';
-    const footer = isEditPrompt && Array.isArray(coEditPointers) && coEditPointers.length > 0
+                        ? '[plexer] targets:'
+                        : '[plexer] context:'))))
+        : '[plexer] pointers:';
+    const coEditFooter = isEditPrompt && Array.isArray(coEditPointers) && coEditPointers.length > 0
         ? `\nlikely co-edits / tests: ${coEditPointers.join(', ')}`
         : '';
-    return `${header}\n${blocks.join('\n')}${footer}`;
+    const coupledLine = formatCoupledFooter(coupledArtifacts);
+    const coupledFooter = coupledLine ? `\n${coupledLine}` : '';
+    return `${header}\n${blocks.join('\n')}${coEditFooter}${coupledFooter}`;
 }
 function allowsExploratoryCode(ask) {
     const cov = ask.coverage ?? 0;
@@ -477,13 +541,46 @@ function allowsExploratoryCode(ask) {
     return isEdit && cov >= 0.38 && strong >= 0.20;
 }
 
+function parsePointerRange(pointer) {
+    const m = /^([^:,]+):L?(\d+)(?:-L?(\d+))?/.exec(String(pointer ?? '').trim());
+    if (!m) return null;
+    const start = Number(m[2]);
+    const end = m[3] ? Number(m[3]) : start;
+    return Number.isFinite(start) && Number.isFinite(end) && end >= start
+        ? { file: m[1], start, end }
+        : null;
+}
+
+function dropSubsumedHits(allHits) {
+    if (!Array.isArray(allHits) || allHits.length <= 1) return allHits;
+    const coveredByFile = new Map();
+    const out = [];
+    for (const h of allHits) {
+        const range = parsePointerRange(h?.pointer);
+        if (!h?.pinned && !h?.code && range) {
+            const spans = coveredByFile.get(range.file);
+            if (spans && spans.some(([s, e]) => range.start >= s && range.end <= e)) {
+                continue;
+            }
+        }
+        out.push(h);
+        if (h?.code && range && !h.alreadySeen) {
+            const list = coveredByFile.get(range.file) ?? [];
+            list.push([range.start, range.end]);
+            coveredByFile.set(range.file, list);
+        }
+    }
+    return out;
+}
+
 export function formatRetrieval(ask, cap = 5, opts = {}) {
-    const allHits = ask.hits ?? [];
+    const rawHits = ask.hits ?? [];
+    const allHits = dropSubsumedHits(rawHits);
     const hasPinned = allHits.some((h) => h.pinned);
     const isEdit = Boolean(ask.isEditPrompt || ask.editEnvelope);
     if (ask.confidenceTier === 'exploratory' && !hasPinned && !allowsExploratoryCode(ask)) {
         const candidates = (ask.candidateMap?.length ? ask.candidateMap : allHits).slice(0, 8);
-        return formatExploratoryPointerMap(candidates, isEdit, ask.coEditPointers);
+        return formatExploratoryPointerMap(candidates, isEdit, ask.coEditPointers, ask.coupledArtifacts);
     }
     // Pinned (named-in-prompt) definitions ride on top of the ranked cap.
     const pinned = allHits.filter((h) => h.pinned).length;
@@ -493,30 +590,29 @@ export function formatRetrieval(ask, cap = 5, opts = {}) {
     const highCap = opts?.geminiProfile
         ? (opts?.narrowPrompt ? 2800 : (opts?.fastProfile ? 3400 : (opts?.xhighProfile ? 4400 : 4200)))
         : HIGH_CONFIDENCE_SOURCE_CAP_BYTES;
-    const sourceCapBytes = ask.confidenceTier === 'high' && !hasPinned
-        ? highCap
-        : Infinity;
-    return retrievalBody(hits, isEdit, ask.coEditPointers, sourceCapBytes, opts);
+    const pinnedCap = Math.round(highCap * 1.6);
+    const sourceCapBytes = hasPinned ? pinnedCap : highCap;
+    const maxInlinedSpans = ask.multiQuery && (ask.queryCount ?? 0) >= 2
+        ? Math.max(MAX_TURN0_INLINED_SPANS, Math.min(ask.queryCount, 4))
+        : MAX_TURN0_INLINED_SPANS;
+    return retrievalBody(hits, isEdit, ask.coEditPointers, sourceCapBytes, { ...opts, maxInlinedSpans }, ask.coupledArtifacts);
 }
 /** How many recently-injected pointers the novelty gate remembers per session. */
 const INJECTED_POINTERS_CAP = 40;
-/** How many weak-match nudges one session may spend. A line that shows up every
- * turn stops being read; two is enough to land the habit without becoming
- * wallpaper. */
-export const NUDGE_CAP = 2;
-function trimFollowUpHitCode(h, idx) {
+function trimFollowUpHitCode(h, idx, maxBytes = 1500) {
     if (!h.code)
         return h;
     if (idx > 0)
         return { ...h, code: undefined };
-    if (Buffer.byteLength(h.code, 'utf8') <= 1500)
+    if (Buffer.byteLength(h.code, 'utf8') <= maxBytes)
         return h;
     const lines = h.code.split('\n');
     const acc = [];
     let bytes = 0;
+    const innerCap = Math.max(400, maxBytes - 60);
     for (const line of lines) {
         const lb = Buffer.byteLength(line, 'utf8') + 1;
-        if (bytes + lb > 1440 && acc.length > 0)
+        if (bytes + lb > innerCap && acc.length > 0)
             break;
         acc.push(line);
         bytes += lb;
@@ -540,7 +636,7 @@ function recordFreshRetrieval(ask, s, fresh, cap, exploratory = false, opts = {}
 }
 
 function formatCompactPointerOnlyBlock(hits, maxBytes = 800) {
-    const header = '[plexer] starting points (compact):';
+    const header = '[plexer] pointers:';
     const lines = [];
     for (const h of (hits ?? []).slice(0, 5)) {
         const ptr = String(h?.pointer ?? '').split(',')[0].trim();
@@ -562,7 +658,7 @@ function formatCompactPointerOnlyBlock(hits, maxBytes = 800) {
 function isBacktickedInPrompt(promptText, symLower) {
     if (!promptText || !symLower) return false;
     for (const m of String(promptText).matchAll(/`([^`\n]{2,80})`/g)) {
-        const span = m[1].trim().toLowerCase();
+        const span = m[1].trim().replace(/\(\s*\)$/, '').toLowerCase();
         if (span === symLower || span.split(/[.:#]/).pop() === symLower) return true;
     }
     return false;
@@ -578,6 +674,15 @@ function hasSubstantialLexicalRetrieval(ask, explicitPathMatch, rawPrompt = '') 
     if (isEdit && broad >= 0.10 && (topHit?.callSites?.length ?? 0) > 0 && isBacktickedInPrompt(rawPrompt, topBareSym)) {
         return true;
     }
+    if (ask.confidenceTier === 'high' && (topHit?.score ?? 0) >= 0.6) {
+        const top3 = (ask.hits ?? []).slice(0, 3);
+        const hasBacktickedHit = top3.some((h) => {
+            const rawSym = String(h?.title ?? '').split(' · ')[0] ?? '';
+            const bare = (rawSym.split(/[.:#]/).pop() ?? rawSym).toLowerCase();
+            return bare.length >= 3 && isBacktickedInPrompt(rawPrompt, bare);
+        });
+        if (hasBacktickedHit) return true;
+    }
     const rejectGenericCollision = Boolean(topBareSym && GENERIC_MEMBER_NAMES.has(topBareSym))
         && !explicitPathMatch && strong < 0.25 && broad < 0.35;
     if (rejectGenericCollision)
@@ -588,13 +693,14 @@ function hasSubstantialLexicalRetrieval(ask, explicitPathMatch, rawPrompt = '') 
         || (strong >= 0.08 && broad >= HIGH_FLOOR);
 }
 
-function selectFollowUpRetrievalHits(orderedHits, seen, lexical, coverageStrong) {
+function selectFollowUpRetrievalHits(orderedHits, seen, lexical, coverageStrong, warmSession = false) {
     const freshPins = orderedHits.filter((h) => h.pinned && !seen.has(h.pointer));
     const topRanked = orderedHits.find((h) => !h.pinned);
     const freshTopRanked = topRanked && !seen.has(topRanked.pointer) && (!lexical || coverageStrong >= 0.20)
         ? [topRanked]
         : [];
-    return [...freshPins, ...freshTopRanked].slice(0, 2).map(trimFollowUpHitCode);
+    const maxBytes = warmSession ? 1200 : 1500;
+    return [...freshPins, ...freshTopRanked].slice(0, 2).map((h, idx) => trimFollowUpHitCode(h, idx, maxBytes));
 }
 
 export function relevantRetrieval(ask, s, cap = 4, opts = {}) {
@@ -621,7 +727,8 @@ export function relevantRetrieval(ask, s, cap = 4, opts = {}) {
         : ask.hits;
     const seen = new Set(s.injectedPointers ?? []);
     if (isFollowUp) {
-        const followUpHits = selectFollowUpRetrievalHits(orderedHits, seen, lexical, ask.coverageStrong ?? 0);
+        const warmSession = (s.injectedPointers?.length ?? 0) >= 6;
+        const followUpHits = selectFollowUpRetrievalHits(orderedHits, seen, lexical, ask.coverageStrong ?? 0, warmSession);
         return recordFreshRetrieval(ask, s, followUpHits, 2, false, opts);
     }
     if (emissionMode === 'pointer_only') {
@@ -629,7 +736,8 @@ export function relevantRetrieval(ask, s, cap = 4, opts = {}) {
         const txt = formatCompactPointerOnlyBlock(fresh, 800);
         if (!txt) return null;
         s.injectedPointers = [...(s.injectedPointers ?? []), ...fresh.slice(0, 5).map((h) => h.pointer)].slice(-INJECTED_POINTERS_CAP);
-        return txt;
+        const coupledLine = formatCoupledFooter(ask.coupledArtifacts);
+        return coupledLine ? `${txt}\n${coupledLine}` : txt;
     }
     if (ask.confidenceTier === 'exploratory' && !hasPinned && !allowsExploratoryCode(ask)) {
         const pool = ask.candidateMap?.length ? ask.candidateMap : orderedHits;

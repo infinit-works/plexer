@@ -228,20 +228,27 @@ describe('Wave 3: Daemon & IPC', () => {
         // envFlags isolation unit checks: when envFlags object is provided, do NOT fall back to process.env
         const prevSid = process.env.PLEXER_SESSION_ID;
         const prevProj = process.env.CLAUDE_PROJECT_DIR;
+        const prevDisableHooks = process.env.PLEXER_DISABLE_HOOKS;
         process.env.PLEXER_SESSION_ID = 'leaked-parent-sid';
         process.env.CLAUDE_PROJECT_DIR = '/tmp/leaked-parent-dir';
+        process.env.PLEXER_DISABLE_HOOKS = '1';
         try {
             assert.equal(resolveHostSessionId({}, { plexerSessionId: 'scoped-sid' }), 'scoped-sid');
             assert.equal(resolveHostSessionId({}, {}), 'default');
             assert.equal(resolveHostProjectDir({}, { antigravityProjectDir: repo }), repo);
             assert.notEqual(resolveHostProjectDir({}, {}), '/tmp/leaked-parent-dir');
-            assert.equal(isIsolatedBenchDir('/var/tmp/plexer-bench-123', { benchDir: '/var/tmp/plexer-bench-123' }), true);
-            assert.equal(isIsolatedBenchDir('/var/tmp/plexer-bench-123', {}), true);
+            assert.equal(isIsolatedBenchDir(repo, { disableHooks: true }), true);
+            assert.equal(isIsolatedBenchDir(repo, { disableHooks: false }), false);
+            assert.equal(isIsolatedBenchDir(repo, {}), false, 'explicit envFlags object must not fall back to process.env.PLEXER_DISABLE_HOOKS');
+            assert.equal(isIsolatedBenchDir('/var/tmp/plexer-bench-123', {}), false, 'must not sniff bench directory paths without disableHooks flag');
+            assert.equal(isIsolatedBenchDir(repo), true, 'without envFlags, honors process.env.PLEXER_DISABLE_HOOKS=1');
         } finally {
             if (prevSid === undefined) delete process.env.PLEXER_SESSION_ID;
             else process.env.PLEXER_SESSION_ID = prevSid;
             if (prevProj === undefined) delete process.env.CLAUDE_PROJECT_DIR;
             else process.env.CLAUDE_PROJECT_DIR = prevProj;
+            if (prevDisableHooks === undefined) delete process.env.PLEXER_DISABLE_HOOKS;
+            else process.env.PLEXER_DISABLE_HOOKS = prevDisableHooks;
         }
     });
 
@@ -445,9 +452,16 @@ describe('Wave 3: PreToolUse, PostToolUse & Shell Rewrite', () => {
         );
         assert.ok(!wQaTop || wQaTop.endLine <= 240, 'Q&A must not apply TOP_PAGE_WIDEN=360L');
 
-        // Claude duplicate read denies on first attempt with 1-retry escape
+        // Claude duplicate read soft-clamps + nudges on 1st attempt, denies on 2nd repeat, unlocks on 3rd retry
         const dupClaudeState = { seenSpans: { 'src/big.js': [[1, 80]] }, seenMtimes: {} };
         stampSeenMtime(dupClaudeState, 'src/big.js', target);
+        const dupClaudeSoft = evaluateAgyPreTool(
+            { tool_name: 'Read', tool_input: { file_path: target, offset: 1, limit: 80 } },
+            { workspaceDirs: [repo], repoRoot: repo, agyState: dupClaudeState, hostKind: 'claude', geminiProfile: false },
+        );
+        assert.equal(dupClaudeSoft.decision, 'allow');
+        assert.deepEqual(dupClaudeSoft.overwrite, { StartLine: 1, EndLine: 20 });
+        assert.match(dupClaudeSoft.additionalContext || '', /already in context/);
         const dupClaude = evaluateAgyPreTool(
             { tool_name: 'Read', tool_input: { file_path: target, offset: 1, limit: 80 } },
             { workspaceDirs: [repo], repoRoot: repo, agyState: dupClaudeState, hostKind: 'claude', geminiProfile: false },
@@ -459,6 +473,7 @@ describe('Wave 3: PreToolUse, PostToolUse & Shell Rewrite', () => {
             { workspaceDirs: [repo], repoRoot: repo, agyState: dupClaudeState, hostKind: 'claude', geminiProfile: false },
         );
         assert.equal(dupClaudeRetry.decision, 'allow');
+        assert.equal(dupClaudeRetry.overwrite, undefined);
 
         // Gemini duplicate read denies until external mtime drift invalidates seenSpans
         const dupGemState = { seenSpans: { 'src/big.js': [[1, 80]] }, seenMtimes: { 'src/big.js': 1000 } };
@@ -551,25 +566,27 @@ describe('Wave 3: PreToolUse, PostToolUse & Shell Rewrite', () => {
         });
         assert.equal(rgTxt, null);
 
-        // Bug 3a: nested unindexed .json under src/sub/cfg/c.json must bypass rewrite
+        // Indexed directories rewrite cleanly to `plexer grep` even when sibling config files (.json/.md) exist;
+        // explicit non-code file paths, --include/-g non-code globs, and unindexed dirs still bypass rewrite.
         mkdirSync(join(repo, 'src', 'sub', 'cfg'), { recursive: true });
         writeFileSync(join(repo, 'src', 'sub', 'c.js'), 'export const verifyTokenNested = 1;\n');
         writeFileSync(join(repo, 'src', 'sub', 'cfg', 'c.json'), '{"verifyToken":true}\n');
         const cap2 = makeCapturedIo();
         try { await runCli(['node', 'plexer', 'build', repo], cap2.ioCtx); }
         catch (e) { if (!e?.isCliExit) throw e; }
-        assert.equal(rewriteShellExplorationCommand('grep -rn verifyToken src', { repoRoot: repo }), null);
+        assert.match(String(rewriteShellExplorationCommand('grep -rn verifyToken src', { repoRoot: repo })), /plexer grep verifyToken --in src/);
+        assert.equal(rewriteShellExplorationCommand("grep -rn --include='*.json' verifyToken src", { repoRoot: repo }), null);
+        assert.equal(rewriteShellExplorationCommand('grep -rn verifyToken src/sub/cfg/c.json', { repoRoot: repo }), null);
 
-        // Bug 3c: cd sub && rg X with sub/cfg.json must bypass rewrite
-        mkdirSync(join(repo, 'sub'), { recursive: true });
-        writeFileSync(join(repo, 'sub', 'x.js'), 'export const subX = 1;\n');
-        writeFileSync(join(repo, 'sub', 'cfg.json'), '{"subX":1}\n');
-        assert.equal(rewriteShellExplorationCommand('cd sub && rg subX', { repoRoot: repo }), null);
+        // Unindexed subdir with only config files bypasses rewrite
+        mkdirSync(join(repo, 'cfgonly'), { recursive: true });
+        writeFileSync(join(repo, 'cfgonly', 'cfg.json'), '{"subX":1}\n');
+        assert.equal(rewriteShellExplorationCommand('cd cfgonly && rg subX', { repoRoot: repo }), null);
 
-        // Bug 3b: repo root `.` / no path with package.json must bypass rewrite
+        // Repo root `.` / no path rewrites when repo has indexed code, but bypasses explicit config glob
         writeFileSync(join(repo, 'package.json'), '{"name":"tmp"}\n');
-        assert.equal(rewriteShellExplorationCommand('rg verifyToken', { repoRoot: repo }), null);
-        assert.equal(rewriteShellExplorationCommand('grep -rn verifyToken .', { repoRoot: repo }), null);
+        assert.match(String(rewriteShellExplorationCommand('rg verifyToken', { repoRoot: repo })), /plexer grep verifyToken/);
+        assert.equal(rewriteShellExplorationCommand("rg -g '*.json' verifyToken .", { repoRoot: repo }), null);
 
         // Bug 4: $ inside double quotes aborts rewrite instead of turning $TOKEN literal
         assert.equal(rewriteShellExplorationCommand('grep -rn "$TOKEN" packages/sub', { repoRoot: repo }), null);

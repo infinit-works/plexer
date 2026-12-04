@@ -1,11 +1,11 @@
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { incomingEdges } from '../claude/format.js';
 import { loadGraphCached } from '../context/graph-store.js';
 import { normalizeRelFile, parsePointerSpan } from './spans.js';
-import { tryRealpath } from '../util/fs.js';
+import { tryCloseSync, tryRealpath } from '../util/fs.js';
 import { readJson } from '../util/state.js';
 import { agyLastRepoPath, agySessionPath, agyTempDir, readAgySession } from './session.js';
 import { sqliteWalRevision } from '../storage/sqlite-store.js';
@@ -59,6 +59,9 @@ export function findAppDataDirs(opts = {}) {
     const homeAppData = join(homedir(), '.gemini', 'antigravity');
     if (existsSync(homeAppData))
         candidates.push(homeAppData);
+    const homeCliData = join(homedir(), '.gemini', 'antigravity-cli');
+    if (existsSync(homeCliData))
+        candidates.push(homeCliData);
 
     const out = [];
     const seen = new Set();
@@ -191,9 +194,7 @@ function parseTranscriptDelta(transcriptPath, startOffset, endOffset, touches) {
     } catch {
         return startOffset;
     } finally {
-        if (fd !== null) {
-            try { closeSync(fd); } catch { /* ignore */ }
-        }
+        if (fd !== null) tryCloseSync(fd);
     }
 }
 
@@ -393,7 +394,10 @@ function buildWorkerSwarmEntry(name, member, found, repoRoot, realRepoRoot, inde
         indexedRelSet,
     );
     const workerAgy = workerConvId ? readAgySession(workerConvId) : null;
-    for (const rel of workerAgy?.emittedBlastFiles ?? []) {
+    for (const rel of [
+        ...(workerAgy?.emittedBlastFiles ?? []),
+        ...(workerAgy?.workingSet?.editedFiles ?? []),
+    ]) {
         const norm = normalizeRelFile(rel);
         if (norm && !norm.startsWith('..'))
             edited.add(norm);
@@ -557,7 +561,10 @@ function recordAgyStateTouches(activity, agyState, coordActor, ctx) {
     if (!agyState)
         return;
     const { resolvedRoot, realRepoRoot, repoName, indexedRelSet } = ctx;
-    for (const rawRel of agyState.emittedBlastFiles ?? []) {
+    for (const rawRel of [
+        ...(agyState.emittedBlastFiles ?? []),
+        ...(agyState.workingSet?.editedFiles ?? []),
+    ]) {
         const rel = normalizeRelFile(stripRepoNamePrefix(rawRel, repoName));
         if (rel && !rel.startsWith('..'))
             addActor(ensureFileEntry(activity, rel).editors, 'coordinator', { ...coordActor, action: 'edited' });

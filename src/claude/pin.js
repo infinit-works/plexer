@@ -12,8 +12,8 @@
  * only pinned when the prompt also names its file. Unresolvable names (things the task
  * asks to *create*) are simply skipped.
  */
-import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { tryReadFileSync } from '../util/fs.js';
 import { isGeneratedPath, isTestPath } from '../util/paths.js';
 import { GENERIC_MEMBER_NAMES } from '../util/id.js';
 import { fmtLine, hasInlinedLine, LINE_PREFIX_RE, spanRange } from '../util/span.js';
@@ -371,19 +371,16 @@ function appendCrossFileCallersForPin(root, pinNode, crossFileCallers, fileCache
         if (pinnedFileSet?.has(sn.path) || seenDelegators.has(sn.path)) continue;
         const dsp = spanRange(sn.span);
         if (!dsp) continue;
-        try {
-            const dLines = readCachedPinFileLines(root, sn.path, fileCache);
-            const cBlock = buildCrossFileCallerSnippet(dLines, dsp, callRe, sn.path);
-            const cBytes = Buffer.byteLength(cBlock, 'utf8');
-            if (used + cBytes <= budgetBytes && addedCallerBytes + cBytes <= MAX_CALLER_INLINE_BYTES) {
-                seenDelegators.add(sn.path);
-                code += cBlock;
-                used += cBytes;
-                addedCallerBytes += cBytes;
-                addedCallers++;
-            }
-        } catch {
-            // ignore
+        const dLines = readCachedPinFileLines(root, sn.path, fileCache);
+        if (!dLines) continue;
+        const cBlock = buildCrossFileCallerSnippet(dLines, dsp, callRe, sn.path);
+        const cBytes = Buffer.byteLength(cBlock, 'utf8');
+        if (used + cBytes <= budgetBytes && addedCallerBytes + cBytes <= MAX_CALLER_INLINE_BYTES) {
+            seenDelegators.add(sn.path);
+            code += cBlock;
+            used += cBytes;
+            addedCallerBytes += cBytes;
+            addedCallers++;
         }
     }
     return { code, used };
@@ -395,11 +392,10 @@ const PIN_IN_RELS = new Set(['calls', 'interface_dispatch', 'imports', 'implemen
 const PIN_CTOR_KINDS = new Set(['struct', 'type', 'class', 'interface', 'trait']);
 
 function readCachedPinFileLines(root, relPath, fileCache) {
-    let lines = fileCache.get(relPath);
-    if (!lines) {
-        lines = readFileSync(join(root, relPath), 'utf8').split('\n');
-        fileCache.set(relPath, lines);
-    }
+    if (fileCache.has(relPath)) return fileCache.get(relPath);
+    const raw = tryReadFileSync(join(root, relPath));
+    const lines = raw !== null ? raw.split('\n') : null;
+    fileCache.set(relPath, lines);
     return lines;
 }
 
@@ -431,19 +427,16 @@ function tryInlinePinDelegator(root, pinNode, sn, fileCache, seenDelegators, cod
     if (!dsp || dsp.end - dsp.start > 10 || code.includes(`// delegator in ${sn.path}:`)) {
         return { code, used };
     }
-    try {
-        const dLines = readCachedPinFileLines(root, sn.path, fileCache);
-        const dStart = Math.max(1, dsp.start - 3);
-        const dEnd = Math.min(dLines.length, dsp.end + 4);
-        const dBody = dLines.slice(dStart - 1, dEnd).map((l, i) => fmtLine(dStart + i, l)).join('\n');
-        const dBlock = `\n\n// delegator in ${sn.path}:L${dStart}-L${dEnd}\n${dBody}`;
-        const dBytes = Buffer.byteLength(dBlock, 'utf8');
-        if (used + dBytes <= budgetBytes) {
-            seenDelegators.add(sn.path);
-            return { code: code + dBlock, used: used + dBytes };
-        }
-    } catch {
-        // ignore unreadable delegator file
+    const dLines = readCachedPinFileLines(root, sn.path, fileCache);
+    if (!dLines) return { code, used };
+    const dStart = Math.max(1, dsp.start - 3);
+    const dEnd = Math.min(dLines.length, dsp.end + 4);
+    const dBody = dLines.slice(dStart - 1, dEnd).map((l, i) => fmtLine(dStart + i, l)).join('\n');
+    const dBlock = `\n\n// delegator in ${sn.path}:L${dStart}-L${dEnd}\n${dBody}`;
+    const dBytes = Buffer.byteLength(dBlock, 'utf8');
+    if (used + dBytes <= budgetBytes) {
+        seenDelegators.add(sn.path);
+        return { code: code + dBlock, used: used + dBytes };
     }
     return { code, used };
 }
@@ -481,17 +474,14 @@ function isCalleeEligibleForPinInline(tn, sp, pinNode, pBounds, code, pinnedFile
 }
 
 function tryBuildCalleeInlineBlock(root, tn, sp, pinNode, fileCache) {
-    try {
-        const cLines = readCachedPinFileLines(root, tn.path, fileCache);
-        const cEnd = Math.min(cLines.length, sp.end);
-        if (sp.start > cEnd) return null;
-        const isSameFile = tn.path === pinNode.path;
-        const body = cLines.slice(sp.start - 1, cEnd).map((l, i) => fmtLine(sp.start + i, l)).join('\n');
-        const block = `\n\n// ${isSameFile ? 'same-file helper' : 'cross-file callee'}: ${tn.name} (${tn.path}:L${sp.start}-L${cEnd})\n${body}`;
-        return { block, bytes: Buffer.byteLength(block, 'utf8'), isSameFile };
-    } catch {
-        return null;
-    }
+    const cLines = readCachedPinFileLines(root, tn.path, fileCache);
+    if (!cLines) return null;
+    const cEnd = Math.min(cLines.length, sp.end);
+    if (sp.start > cEnd) return null;
+    const isSameFile = tn.path === pinNode.path;
+    const body = cLines.slice(sp.start - 1, cEnd).map((l, i) => fmtLine(sp.start + i, l)).join('\n');
+    const block = `\n\n// ${isSameFile ? 'same-file helper' : 'cross-file callee'}: ${tn.name} (${tn.path}:L${sp.start}-L${cEnd})\n${body}`;
+    return { block, bytes: Buffer.byteLength(block, 'utf8'), isSameFile };
 }
 
 function appendCompactCalleesForPin(root, pinNode, pBounds, outList, byId, fileCache, pinnedFileSet, seenDelegators, code, used, budgetBytes, { fastProfile = false, narrowPrompt = false } = {}) {
@@ -684,12 +674,8 @@ function stagePinnedPrimaryBodies(root, graph, pins, promptIds, budgetBytes, fil
     let used = 0;
     for (let idx = 0; idx < pins.length; idx++) {
         const p = pins[idx];
-        let lines;
-        try {
-            lines = readCachedPinFileLines(root, p.node.path, fileCache);
-        } catch {
-            continue;
-        }
+        const lines = readCachedPinFileLines(root, p.node.path, fileCache);
+        if (!lines) continue;
         const spanLines = p.b - p.a + 1;
         const isWholeShortFile = p.a > 1 && p.a <= 25 && lines.length <= 66 && p.b >= lines.length - 2;
         const maxLinesPerPin = isWholeShortFile ? 66 : spanLines > MAX_PIN_LINES ? 35 : (spanLines > 60 ? 44 : (pins.length >= 2 ? 54 : MAX_PIN_LINES));
@@ -751,13 +737,14 @@ export function pinnedHits(root, graph, prompt, { budgetBytes = 4000, maxPins = 
             code = litRes.code;
             used = litRes.used;
         }
+        const isComplete = Boolean(code && !code.includes('… (+') && !code.includes('… (') && !/^…$/m.test(code));
         hits.push({
             kind: 'symbol',
             title: `${p.node.name} · ${p.node.kind} (named in prompt)`,
             pointer: `${p.node.path}:L${p.a}-L${p.b}`,
             snippet: p.node.signature ?? '',
             score: 1,
-            ...(code ? { code } : {}),
+            ...(code ? { code, fileLines: lines.length, completeSpan: isComplete } : {}),
             pinned: true,
             related: relRes.related.length > 0 ? relRes.related : undefined,
             a: p.a,

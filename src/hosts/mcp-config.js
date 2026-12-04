@@ -10,17 +10,24 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
-import { BIN_LAUNCH, mergeJsonKey } from '../util/config-write.js';
+import { BIN_LAUNCH as BASE_BIN_LAUNCH, mergeJsonKey } from '../util/config-write.js';
 import { dirExists } from '../util/fs.js';
-export { BIN_LAUNCH, mergeJsonKey };
+
+export const BIN_LAUNCH = { command: BASE_BIN_LAUNCH.command, args: [...BASE_BIN_LAUNCH.args, '--code-mode'] };
+export const LEGACY_BIN_LAUNCH = { command: BASE_BIN_LAUNCH.command, args: [...BASE_BIN_LAUNCH.args, '--legacy-tools'] };
+export { mergeJsonKey };
+
+function resolveLaunch(opts = {}) {
+    return opts?.legacyTools ? LEGACY_BIN_LAUNCH : BIN_LAUNCH;
+}
 /**
  * CLI/skill hosts (`claude`, `agents`/Codex, `antigravity`, `gemini`) already
  * run the `plexer` CLI via `SKILL.md` / `AGENTS.md` / hooks, so MCP server
  * registration is opt-in (`--mcp` / `opts.mcp === true`) on those hosts.
  */
 export const CLI_MCP_OPT_IN_HOSTS = new Set(['claude', 'agents', 'antigravity', 'gemini']);
-function opencodeEntry() {
-    const { command, args } = BIN_LAUNCH;
+function opencodeEntry(launch = BIN_LAUNCH) {
+    const { command, args } = launch;
     return { type: 'local', command: [command, ...args], enabled: true };
 }
 /** The `[mcp_servers.plexer]` table header, as written and as matched. */
@@ -68,10 +75,10 @@ export function stripTomlSection(text) {
  * Strips and re-appends the section so the launch command converges idempotently
  * while leaving foreign tables untouched.
  */
-function upsertCodexToml(id, path) {
+function upsertCodexToml(id, path, launch = BIN_LAUNCH) {
     const existed = existsSync(path);
     const text = existed ? readFileSync(path, 'utf8') : '';
-    const { command, args } = BIN_LAUNCH;
+    const { command, args } = launch;
     const argList = args.map((a) => JSON.stringify(a)).join(", ");
     const section = `${TOML_HEADER}\ncommand = ${JSON.stringify(command)}\nargs = [${argList}]\n`;
     const { rest, found } = stripTomlSection(text);
@@ -99,41 +106,42 @@ function jsonTarget(hostId, id, path, topKey, entry, scope = 'repo') {
  */
 export function mcpTargets(repo, ids, opts = {}) {
     const home = opts.home ?? homedir();
+    const launch = resolveLaunch(opts);
     const out = [];
     for (const id of ids) {
         switch (id) {
             case 'cursor':
-                out.push(jsonTarget(id, id, join(repo, '.cursor', 'mcp.json'), 'mcpServers', BIN_LAUNCH));
+                out.push(jsonTarget(id, id, join(repo, '.cursor', 'mcp.json'), 'mcpServers', launch));
                 break;
             case 'gemini':
-                out.push(jsonTarget(id, id, join(repo, '.gemini', 'settings.json'), 'mcpServers', BIN_LAUNCH));
+                out.push(jsonTarget(id, id, join(repo, '.gemini', 'settings.json'), 'mcpServers', launch));
                 break;
             case 'antigravity':
                 // Antigravity reads MCP from its own registry, separate from Gemini CLI's
                 // `.gemini/settings.json` — a global `~/.gemini/config/mcp_config.json`.
                 // Standard `{command,args}` under `mcpServers`. Global scope: it applies
                 // to every workspace opened in Antigravity.
-                out.push(jsonTarget(id, 'antigravity', join(home, '.gemini', 'config', 'mcp_config.json'), 'mcpServers', BIN_LAUNCH, 'global'));
+                out.push(jsonTarget(id, 'antigravity', join(home, '.gemini', 'config', 'mcp_config.json'), 'mcpServers', launch, 'global'));
                 break;
             case 'kiro':
-                out.push(jsonTarget(id, id, join(repo, '.kiro', 'settings', 'mcp.json'), 'mcpServers', BIN_LAUNCH));
+                out.push(jsonTarget(id, id, join(repo, '.kiro', 'settings', 'mcp.json'), 'mcpServers', launch));
                 break;
             case 'grok':
                 // Grok reads MCP from repo-level `.grok/config.toml` (`[mcp_servers.<name>]`),
                 // the same TOML shape Codex uses at ~/.codex/config.toml.
                 out.push({
                     hostId: id, id: 'grok', path: join(repo, '.grok', 'config.toml'),
-                    scope: 'repo', kind: 'mcp', what: '[mcp_servers.plexer]', format: 'toml',
+                    scope: 'repo', kind: 'mcp', what: '[mcp_servers.plexer]', format: 'toml', launch,
                 });
                 break;
             case 'copilot':
-                out.push(jsonTarget(id, 'copilot', join(repo, '.vscode', 'mcp.json'), 'servers', { type: 'stdio', ...BIN_LAUNCH }));
+                out.push(jsonTarget(id, 'copilot', join(repo, '.vscode', 'mcp.json'), 'servers', { type: 'stdio', ...launch }));
                 break;
             case 'windsurf':
-                out.push(jsonTarget(id, 'windsurf', join(home, '.codeium', 'windsurf', 'mcp_config.json'), 'mcpServers', BIN_LAUNCH, 'global'));
+                out.push(jsonTarget(id, 'windsurf', join(home, '.codeium', 'windsurf', 'mcp_config.json'), 'mcpServers', launch, 'global'));
                 break;
             case 'opencode':
-                out.push(jsonTarget(id, 'opencode', join(repo, 'opencode.json'), 'mcp', opencodeEntry()));
+                out.push(jsonTarget(id, 'opencode', join(repo, 'opencode.json'), 'mcp', opencodeEntry(launch)));
                 break;
             case 'agents':
                 // Guarded on the CLI actually being installed, so a plan only ever
@@ -141,7 +149,7 @@ export function mcpTargets(repo, ids, opts = {}) {
                 if (dirExists(join(home, '.codex'))) {
                     out.push({
                         hostId: id, id: 'codex', path: join(home, '.codex', 'config.toml'),
-                        scope: 'global', kind: 'mcp', what: '[mcp_servers.plexer]', format: 'toml',
+                        scope: 'global', kind: 'mcp', what: '[mcp_servers.plexer]', format: 'toml', launch,
                     });
                 }
                 break;
@@ -155,6 +163,6 @@ export function registerMcpConfigs(repo, ids, opts = {}) {
     return mcpTargets(repo, ids, opts)
         .filter((t) => opts.global !== false || t.scope !== 'global')
         .map((t) => t.format === 'toml'
-        ? upsertCodexToml(t.id, t.path)
+        ? upsertCodexToml(t.id, t.path, t.launch)
         : mergeJsonKey(t.id, t.path, t.topKey, t.entry));
 }

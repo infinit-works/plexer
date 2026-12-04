@@ -15,7 +15,7 @@ const CODE_SIGNAL_RE = /`[^`\n]+`|[A-Za-z0-9_/-]+\.(?:py|go|js|ts|tsx|jsx|mjs|cj
 const META_OPERATIONAL_RE = /^(?:(?:tested|done|ok|okay|yes|yep|sure|thanks|thank\s+you|great|nice|awesome|perfect|please|now|good|lgtm|can\s+you|could\s+you|would\s+you|let'?s)[,.\s]+)*(?:commit|push|deploy|stage|merge|ship|run\s+(?:(?:all\s+)?(?:the\s+)?)?(?:unit\s+|integration\s+)?tests?(?:\s+suite)?|go\s+ahead|proceed|looks\s+good|continue)\b/i;
 const META_PROJECT_STATUS_RE = /^(?:what(?:'s|\s+is|\s+are)\s+(?:the\s+)?(?:current\s+)?(?:status|progress|state)\s+(?:of|on)\s+(?:the|this|our)\s+(?:project|repo|repository|task|work|plan|sprint)\b|where\s+are\s+we\s+(?:on|with|at)\s+(?:this|the|our)\s+(?:task|project|work|plan|feature|pr|branch)\b|how\s+is\s+(?:the|this|our)\s+(?:project|task|work)\s+(?:going|progressing|coming\s+along)\b)/i;
 const META_PHILOSOPHY_RE = /^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:explain|describe|summarize|tell\s+me(?:\s+about)?|walk\s+me\s+through|what\s+is)\s+(?:the\s+)?(?:high[- ]level\s+|overall\s+|core\s+|general\s+)?(?:philosophy|vision|motivation|purpose|goals?|rationale|design\s+philosophy|guiding\s+principles?)\s+(?:behind|of|for)\s+(?:this|the|our)\s+(?:project|repo|repository|tool|library|system)\b/i;
-const META_EVALUATION_RE = /\b(?:why\s+is\s+[a-z0-9_-]+\s+performing\b|performing\s+(?:worse|better|poorly)|tokens?\s+(?:usage\s+)?saved|wall[- ]?time\s+saved|high[- ]leverage\s+changes|benchmark(?:s|ing)?\s+(?:regress(?:ion|ed)?|suite|numbers)|(?:improve|optimi[sz]e)\s+(?:the\s+)?performance\s+of\b[\s\S]{0,60}\bmodels?\b|best\s+token\s+usage\s+and\s+time\s+reduction)\b/i;
+export const NEGATIVE_REPO_ACCESS_RE = /\bwithout\s+(?:reading|inspecting|modifying|opening|touching)\b[\s\S]{0,40}\b(?:repo|repository|files?|codebase|source)\b/i;
 const SYNTHETIC_PREFIX_RE = /^(?:<task-notification>|<system-reminder>|<local-command-|<SYSTEM_MESSAGE>\b|The following is a <SYSTEM_MESSAGE>|\[plan review(?:\s+due)?\]|Another Claude session sent a message:|\[Request interrupted by user\]$)/i;
 const EDIT_VERB_LIST = 'implement|add|extend|replace|update|rewrite|centralize|expose|forward|support|fix|resolve|patch|repair|modify|change|refactor|migrate|remove|delete|rename|convert|extract|handle|prevent|avoid|normalize|validate|align|enforce|preserve|propagate';
 const EDIT_VERB_RE = new RegExp(`\\b(?:${EDIT_VERB_LIST})\\b`, 'i');
@@ -28,7 +28,12 @@ export function stripRuntimeTechNames(text) {
     return String(text ?? '').replace(NON_FILE_RUNTIME_NAME_RE, ' ');
 }
 
-/** True when a prompt is a synthetic harness notification, interrupt, or meta-only prompt. */
+/** True when a prompt explicitly forbids reading, inspecting, opening, touching, or modifying repo files. */
+export function hasNegativeRepoAccessConstraint(prompt) {
+    return NEGATIVE_REPO_ACCESS_RE.test(String(prompt ?? ''));
+}
+
+/** True when a prompt is a synthetic harness notification, interrupt, negative-repo-access prompt, or meta-only prompt. */
 export function isSyntheticOrMetaPrompt(raw) {
     const t = String(raw ?? '').trim();
     if (!t || SYNTHETIC_PREFIX_RE.test(t) || /<agent-message\b/i.test(t)) return true;
@@ -36,25 +41,18 @@ export function isSyntheticOrMetaPrompt(raw) {
     if (unwrapped !== t && /^\[plan review(?:\s+due)?\]/i.test(unwrapped.trim())) return true;
     const stripped = stripLeadingSlashCommands(t);
     if (stripped.length < MIN_PROMPT_CHARS) return true;
+    if (hasNegativeRepoAccessConstraint(stripped)) return true;
     if (CODE_SIGNAL_RE.test(stripRuntimeTechNames(stripped))) return false;
     return META_OPERATIONAL_RE.test(stripped) || META_PROJECT_STATUS_RE.test(stripped)
-        || META_PHILOSOPHY_RE.test(stripped) || META_EVALUATION_RE.test(stripped);
+        || META_PHILOSOPHY_RE.test(stripped);
 }
 
 export function cleanPromptBoilerplate(raw) {
     const body = stripLeadingSlashCommands(String(raw ?? ''))
         .replace(/^Working directory:.*$/gm, '')
-        .replace(/^A code repository is available in.*$/gm, '')
-        .replace(/^Your task is to implement the changes.*$/gm, '')
-        .replace(/^<\/?pr_description>\s*$/gim, '')
         .replace(/\nConstraints:\s*\n[\s\S]*$/im, '')
-        .replace(/^Run `.*$/gm, '')
-        .replace(/to verify all.*$/gm, '')
-        .replace(/Important:[\s\S]*$/gm, '')
         .replace(/`(?:file:)?Lx-Ly`/gi, '')
-        .replace(/\blow-level\b/gi, '')
-        .replace(/\b0[\s-]byte\b/gi, 'zero_size')
-        .replace(/\/tmp\/[A-Za-z0-9._-]+\/(?:(?:clean|indexed)\/)?[A-Za-z0-9._-]+\/(?=[A-Za-z0-9_])/g, '')
+        .replace(/\/(?:tmp|var\/tmp)\/[A-Za-z0-9._-]+\/(?=[A-Za-z0-9_])/g, '')
         .replace(/`\/(?:tmp|app|workspace|home)\/[A-Za-z0-9._/-]*`/g, '')
         .replace(/\/app\/(?=[A-Za-z0-9_])/g, '');
     return stripLeadingSlashCommands(body);
@@ -67,7 +65,7 @@ const CONFIG_DOC_EXT_RE = /(?:[A-Za-z0-9_.-]+\/)*(?:[A-Za-z0-9_.-]+\.(?:jsonc?|y
 const LOCAL_TRIVIAL_EDIT_RE = /\b(?:typo|typos|wording|spelling|whitespace|punctuation|formatting|docstring|comments?)\b/i;
 const SUBSTANTIVE_CODE_CHANGE_RE = /\b(?:bug|fix|crash|error|exception|logic|behavior|behaviour|implement|refactor|option|flag|method|function|class|endpoint|schema|validate|validation|test|tests|regression)\b/i;
 const CROSS_FILE_SCOPE_RE = /\b(?:across|all|every|callers?|callees?|who\s+calls|used\s+by|blast|rename|refactor|propagat|migrat|call\s+sites?)\b/i;
-const DYNAMIC_DISPATCH_RE = /\b(?:runtime|reflection|dynamic(?:ally)?|dispatch(?:ing)?|string[- ]keyed|string\s+names?|path\s+strings?|dotted\s+(?:path|method|name)s?)\b/i;
+const BROAD_AUDIT_PHRASE_RE = /\b(?:read-only\s+audit|audit\s+of\s+assigned\s+paths?|whole[- ]repo\s+(?:review|audit)|full[- ]repo\s+(?:review|audit)|review\s+all\s+files|audit\s+all\s+files|assigned\s+paths\s*:)\b/i;
 
 function stripBacktickedText(raw) {
     return String(raw ?? '').replace(/`[^`\n]+`/g, ' ');
@@ -102,10 +100,13 @@ function hasReadOnlyFollowUpEdit(cleaned) {
     return false;
 }
 
+const EXPLICIT_READ_ONLY_CONSTRAINT_RE = /\b(?:(?:do\s+not|don't|dont|never)\s+(?:edit|modify|change|write|alter|touch)\s+(?:any\s+)?(?:files?|anything)|read[- ]only\s+(?:audit|review|analysis|inspection)|without\s+(?:editing|modifying)\s+(?:any\s+)?(?:files?|code))\b/i;
+
 function hasActionableEditIntent(raw, optsOrForce = false) {
     const forceReadOnly = typeof optsOrForce === 'boolean' ? optsOrForce : Boolean(optsOrForce?.forceReadOnly);
     const planMode = typeof optsOrForce === 'object' && Boolean(optsOrForce?.planMode);
-    if (forceReadOnly || (!planMode && READ_ONLY_SLASH_RE.test(raw.trim())) || /\bAnswer concisely with exact\b/i.test(raw)) return false;
+    if (forceReadOnly || (!planMode && READ_ONLY_SLASH_RE.test(raw.trim()))) return false;
+    if (EXPLICIT_READ_ONLY_CONSTRAINT_RE.test(raw)) return false;
     const cleaned = stripLeadingSlashCommands(raw)
         .replace(/^Working directory:[^\n]*\n*/i, '')
         .replace(NEGATED_EDIT_RE, '')
@@ -137,10 +138,22 @@ export function detectPromptIntent(prompt, opts = {}) {
     return { wantsCallSites, editEnvelope };
 }
 
+/** True when a prompt requests a broad multi-file or whole-repo read-only audit/review. */
+export function isBroadMultiFileAuditPrompt(prompt) {
+    const raw = String(prompt ?? '').trim();
+    if (!raw) return false;
+    if (BROAD_AUDIT_PHRASE_RE.test(raw)) return true;
+    const files = extractCodeFileMentions(raw);
+    if (files.size >= 4 && /\b(?:audit|review|inspect|reviewer|check\s+all)\b/i.test(raw) && !hasActionableEditIntent(raw)) {
+        return true;
+    }
+    return false;
+}
+
 /** True when a session prompt represents an actionable fix/PR task (for exploration guarding). */
 export function isLikelyEditSessionPrompt(prompt, opts = {}) {
     const raw = String(prompt ?? '').trim();
-    if (!raw || opts?.forceReadOnly || (!opts?.planMode && READ_ONLY_SLASH_RE.test(raw)) || /\bAnswer concisely with exact\b/i.test(raw)) {
+    if (!raw || opts?.forceReadOnly || (!opts?.planMode && READ_ONLY_SLASH_RE.test(raw)) || isBroadMultiFileAuditPrompt(raw)) {
         return false;
     }
     if (detectPromptIntent(raw, opts).editEnvelope) return true;
@@ -154,7 +167,6 @@ export function isLikelyEditSessionPrompt(prompt, opts = {}) {
     if (LEADING_READ_ONLY_RE.test(cleaned)) {
         return hasReadOnlyFollowUpEdit(cleaned);
     }
-    if (/<pr_description>/i.test(raw)) return true;
     if (/^Working directory:/i.test(raw) && cleaned.length >= 120 && /\n/.test(cleaned)) return true;
     return /\b(?:fix|resolve|patch|repair|prevent|handle)\b/i.test(stripNonImperativeEditPhrases(cleaned)) && CODE_SIGNAL_RE.test(stripRuntimeTechNames(cleaned));
 }
@@ -180,49 +192,64 @@ function isUnresolvedGenericMemberQuery(body, ask) {
     return !topMatchesNamed || (ask?.confidenceTier === 'exploratory' && distinctHitFiles >= 2);
 }
 
-function isExploratoryDynamicReflectionQuery(body) {
-    const hasQuotedLit = /["'`][^"'`\n]*[:.][^"'`\n]*["'`]/.test(body);
-    const withoutQuoted = body.replace(/"[^"\n]*"|'[^'\n]*'|`[^`\n]*`/g, ' ');
-    const hasCodeIdent = /\b(?:[a-z]+[A-Z][A-Za-z0-9_]*|[a-z0-9]+_[a-z0-9_]+)\b/.test(withoutQuoted);
-    return !hasCodeIdent && hasQuotedLit && DYNAMIC_DISPATCH_RE.test(body);
-}
-
 function extractCodeFileMentions(body) {
     const sanitized = stripRuntimeTechNames(body);
     return new Set((sanitized.match(CODE_FILE_EXT_RE) ?? []).map((s) => s.toLowerCase()));
 }
 
+export function isTrivialDocOrLocalEditPrompt(prompt, isEdit = false) {
+    const body = cleanPromptBoilerplate(prompt).trim();
+    if (!body) return false;
+    const codeFiles = extractCodeFileMentions(body);
+    const configFiles = new Set((body.match(CONFIG_DOC_EXT_RE) ?? []).map((s) => s.toLowerCase()));
+    const hasCrossFile = CROSS_FILE_SCOPE_RE.test(body);
+    if (configFiles.size > 0 && codeFiles.size === 0 && !hasCrossFile) return true;
+    const bodyForSubstantiveCheck = stripBacktickedText(body)
+        .replace(/\bfix(?:ing)?\s+(?:(?:a|an|the|this|minor|small)\s+){0,2}(?:typo|typos|wording|spelling|whitespace|punctuation|formatting|docstring|comments?)\b/gi, ' ');
+    return Boolean(
+        isEdit && codeFiles.size <= 1 && !hasCrossFile && LOCAL_TRIVIAL_EDIT_RE.test(body)
+        && !SUBSTANTIVE_CODE_CHANGE_RE.test(bodyForSubstantiveCheck),
+    );
+}
+
 /**
- * Detect low-ROI negative-control prompts where Turn-0 graph context should emit strictly 0 B:
- *  - Single-file local comment/typo/wording/line-only edits
- *  - Non-indexed config/manifest/doc-only queries
- *  - Dynamic string-keyed / runtime reflection queries without symbol pins or file paths
- *  - Unresolved generic/overloaded method queries without file paths or matching symbol hits
+ * Domain-general ROI gating for Turn-0 graph context (zero benchmark-specific rules):
+ *  - Negative repo-access constraint prompts (e.g. "without reading/inspecting repo files")
+ *  - Non-indexed config/manifest/doc-only queries without code symbol signals
+ *  - Single-file local comment/typo/formatting edits
+ *  - Broad multi-file read-only audits where a small speculative excerpt adds noise
+ *  - Unresolved generic member collisions or weak exploratory queries lacking symbol/file signal
  */
 export function shouldSuppressLowRoiTurn0(prompt, ask, { hasPinned = false, hasExplicitPathMatch = false } = {}) {
-    if (!prompt || hasPinned) return false;
+    if (!prompt) return false;
+    if (hasNegativeRepoAccessConstraint(prompt)) return true;
+    if (isBroadMultiFileAuditPrompt(prompt)) return true;
     const body = cleanPromptBoilerplate(prompt).trim();
     if (!body) return false;
     const isEdit = Boolean(ask?.isEditPrompt || ask?.editEnvelope);
     const codeFiles = extractCodeFileMentions(body);
-    const configFiles = new Set((body.match(CONFIG_DOC_EXT_RE) ?? []).map((s) => s.toLowerCase()));
-    const hasCrossFile = CROSS_FILE_SCOPE_RE.test(body);
 
-    if (configFiles.size > 0 && codeFiles.size === 0 && !hasExplicitPathMatch && !hasCrossFile) return true;
-    if (isEdit && codeFiles.size <= 1 && !hasCrossFile && LOCAL_TRIVIAL_EDIT_RE.test(body)
-        && !SUBSTANTIVE_CODE_CHANGE_RE.test(stripBacktickedText(body))) return true;
+    // Pure doc/config-only queries/edits (e.g. README.md typo or config.json update) need zero code-graph injection
+    // even if the doc file itself is indexed and pinned by filename.
+    if (isTrivialDocOrLocalEditPrompt(prompt, isEdit)) return true;
+    if (hasPinned) return false;
+
     if (!isEdit && codeFiles.size === 0 && !hasExplicitPathMatch && isUnresolvedGenericMemberQuery(body, ask)) return true;
-    if (!isEdit && ask?.confidenceTier === 'exploratory' && codeFiles.size === 0 && !hasExplicitPathMatch
-        && isExploratoryDynamicReflectionQuery(body)) return true;
+    if (!isEdit && ask?.confidenceTier === 'exploratory' && codeFiles.size === 0 && !hasExplicitPathMatch) {
+        const strong = Number(ask?.coverageStrong ?? 0);
+        const topScore = Number(ask?.hits?.[0]?.score ?? 0);
+        if (strong < 0.16 && topScore < 0.25) return true;
+    }
     return false;
 }
 
 /**
- * Classify Turn-0 output fidelity:
- * - `'suppress'`: emit 0 B (non-code config, trivial typo, dynamic reflection, unresolved exploratory generic).
- * - `'pointer_only'`: emit compact <= 800 B pointer block (zero `<n>:` code blocks) for colliding generic members
- *   or low-confidence / low-diversity unpinned Large/Mega non-edit traces.
- * - `'full'`: emit full ranked context within role/model budgets.
+ * Classify Turn-0 output fidelity using retrieval confidence and ambiguity signals:
+ * - `'suppress'`: emit 0 B (non-code config, trivial local edit, broad audit, or weak exploratory miss).
+ * - `'pointer_only'`: emit compact <= 700 B pointer + signature map (zero code blocks) when hits are
+ *   ambiguous/dispersed or low-confidence so the model fetches exact spans in 1 parallel turn instead
+ *   of paying uncached input for speculative code excerpts that still get re-read.
+ * - `'full'`: emit contiguous verbatim code spans within role/model budgets.
  */
 export function classifyTurn0EmissionMode(prompt, ask, { hasPinned = false, hasExplicitPathMatch = false, repoFileCount = 0 } = {}) {
     if (shouldSuppressLowRoiTurn0(prompt, ask, { hasPinned, hasExplicitPathMatch })) return 'suppress';
@@ -232,18 +259,21 @@ export function classifyTurn0EmissionMode(prompt, ask, { hasPinned = false, hasE
     if (!body || extractCodeFileMentions(body).size > 0) return 'full';
     if (targetsGenericMemberTokens(body)) return 'pointer_only';
 
+    const topHits = (ask?.hits ?? []).slice(0, 4);
+    const strong = Number(ask?.coverageStrong ?? 0);
+    const filePaths = topHits.map((h) => String(h?.pointer ?? '').split(':')[0].replace(/\\/g, '/')).filter(Boolean);
+    const distinctFiles = new Set(filePaths).size;
+    const subdirs = new Set(filePaths.map((p) => {
+        const idx = p.lastIndexOf('/');
+        return idx > 0 ? p.slice(0, idx) : '.';
+    })).size;
+    if (ask?.confidenceTier === 'exploratory' && strong < 0.30 && distinctFiles >= 3) {
+        return 'pointer_only';
+    }
     const filesCount = Number(repoFileCount || ask?.repoFileCount || 0);
     if (filesCount >= 1000) {
-        const topHits = (ask?.hits ?? []).slice(0, 4);
-        const filePaths = topHits.map((h) => String(h?.pointer ?? '').split(':')[0].replace(/\\/g, '/')).filter(Boolean);
-        const distinctFiles = new Set(filePaths).size;
-        const subdirs = new Set(filePaths.map((p) => {
-            const idx = p.lastIndexOf('/');
-            return idx > 0 ? p.slice(0, idx) : '.';
-        })).size;
-        const strong = ask?.coverageStrong ?? 0;
         if (subdirs >= 3 && strong < 0.50) return 'pointer_only';
-        if (filesCount >= 2000 && distinctFiles <= 2 && (ask?.hits?.length ?? 0) >= 3) return 'pointer_only';
+        if (filesCount >= 2000 && distinctFiles <= 2 && (ask?.hits?.length ?? 0) >= 3 && strong < 0.55) return 'pointer_only';
     }
     return 'full';
 }

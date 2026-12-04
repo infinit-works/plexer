@@ -17,9 +17,17 @@ const REPO_HELPERS = '${CLAUDE_PROJECT_DIR:-.}/.claude/helpers';
  * absolute path. A `${CLAUDE_PROJECT_DIR}` command works only where a previous
  * `plexer init` wrote a shim into that project — which is exactly the case the
  * global copy exists to cover, so it cannot reuse the repo form.
+ *
+ * Uses `bin/plexer-hook-run.sh` when available for ~5ms zero-Node fast-bypass and
+ * socat IPC, falling back seamlessly to `plexer-hooks.cjs`.
  */
 function hookCmd(arg, helpers = REPO_HELPERS) {
-    return formatPlexerHookCommand(`${helpers}/plexer-hooks.cjs`, arg);
+    const shimExpr = `${helpers}/plexer-hooks.cjs`;
+    const fallback = formatPlexerHookCommand(shimExpr, arg);
+    if (process.platform === 'win32') return fallback;
+    const argSuffix = arg ? ` ${arg}` : '';
+    const runnerProbe = '_r=""; if [ -n "${PLEXER_HOOK_RUNNER:-}" ] && [ -f "$PLEXER_HOOK_RUNNER" ]; then _r="$PLEXER_HOOK_RUNNER"; else _pb="$(command -v plexer 2>/dev/null || true)"; if [ -n "$_pb" ]; then _pr="$(dirname -- "$(readlink -f "$_pb" 2>/dev/null || printf %s "$_pb")")/plexer-hook-run.sh"; [ -f "$_pr" ] && _r="$_pr"; fi; fi; if [ -z "$_r" ] && [ -f "${CLAUDE_PROJECT_DIR:-.}/node_modules/@plexer/cli/bin/plexer-hook-run.sh" ]; then _r="${CLAUDE_PROJECT_DIR:-.}/node_modules/@plexer/cli/bin/plexer-hook-run.sh"; fi';
+    return `${runnerProbe}; if [ -n "$_r" ]; then exec sh "$_r" "${shimExpr}"${argSuffix}; fi; ${fallback}`;
 }
 /** Claude Code reads a hook's `timeout` in seconds, not milliseconds. */
 function plexerBlocks(helpers) {
@@ -33,6 +41,7 @@ function plexerBlocks(helpers) {
         ],
         UserPromptSubmit: [{ hooks: [{ type: 'command', command: hookCmd('prompt', helpers), timeout: 15 }] }],
         SessionStart: [{ matcher: 'startup|resume|compact', hooks: [{ type: 'command', command: hookCmd('session-start', helpers), timeout: 8 }] }],
+        PreCompact: [{ hooks: [{ type: 'command', command: hookCmd('pre-compact', helpers), timeout: 5 }] }],
         Stop: [{ hooks: [{ type: 'command', command: hookCmd('stop', helpers), timeout: 8 }] }],
     };
 }

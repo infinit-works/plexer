@@ -3,8 +3,9 @@
  *  - Inherits `seenSpans` + `orientedDirs` once when a `/swarm` worker forks from an existing member.
  *  - Emits a compact one-shot warning when another active `/swarm` worker already edited the target file.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
+import { tryReadFileSync } from '../util/fs.js';
 import { readAgySession } from './session.js';
 import { mergeSpan, normalizeRelFile } from './spans.js';
 import { discoverConversationSwarm, findAppDataDirs, locateSwarmRoster } from './context-graph.js';
@@ -21,17 +22,24 @@ function mtimeMsSafe(p) {
     }
 }
 
+function parseJsonSafe(raw) {
+    if (!raw) return null;
+    try {
+        return JSON.parse(raw);
+    } catch (err) {
+        if (err instanceof SyntaxError) return null;
+        throw err;
+    }
+}
+
 function locateDirectSwarmRoster(conversationId, appDataDirs) {
     for (const appData of appDataDirs) {
         const directMembers = join(appData, 'brain', conversationId, '.system_generated', 'swarm', 'members.json');
         if (!existsSync(directMembers))
             continue;
-        try {
-            const roster = JSON.parse(readFileSync(directMembers, 'utf8'));
-            if (roster && typeof roster === 'object')
-                return { appData, coordinatorId: conversationId, membersPath: directMembers, roster };
-        }
-        catch { /* ignore unreadable roster */ }
+        const roster = parseJsonSafe(tryReadFileSync(directMembers));
+        if (roster && typeof roster === 'object')
+            return { appData, coordinatorId: conversationId, membersPath: directMembers, roster };
     }
     return null;
 }
@@ -194,7 +202,11 @@ export function checkSwarmEditCollision(conversationId, repoRoot, targetPath, ag
         const coordState = typeof opts.readSessionFn === 'function'
             ? opts.readSessionFn(found.coordinatorId)
             : readAgySession(found.coordinatorId);
-        if ((coordState?.emittedBlastFiles ?? []).some(matchesRel))
+        const coordEdited = [
+            ...(coordState?.emittedBlastFiles ?? []),
+            ...(coordState?.workingSet?.editedFiles ?? []),
+        ];
+        if (coordEdited.some(matchesRel))
             hitLabel = 'coordinator';
     }
     if (!hitLabel)

@@ -6,7 +6,6 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 export const PLEXER_START = '<!-- plexer:start -->';
 export const PLEXER_END = '<!-- plexer:end -->';
-export const PLEXER_MARKERS = { start: PLEXER_START, end: PLEXER_END };
 export function hasSection(text) {
     return text.includes(PLEXER_START);
 }

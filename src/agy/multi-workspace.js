@@ -5,10 +5,15 @@
 import { existsSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fuseScopes, HIGH_FLOOR, STRONG_FLOOR } from '../ask/fuse.js';
-import { queryPromptContext } from '../claude/hooks.js';
+import { pinnedHits, pointerCovers, pointersOverlap } from '../claude/pin.js';
 import { hasAncestorRepoOrIndex, hasPlexerIndex, isAutoBuildableRepo, isBoundaryDir } from '../graph/root.js';
+import { finalizePinnedPromptContext } from '../hosts/engine/prompt/pin.js';
 import { tryRealpath } from '../util/fs.js';
 import { contextDirFor, fileUriToPath } from '../util/paths.js';
+
+function queryPromptContext(dir, prompt, opts = {}) {
+    return finalizePinnedPromptContext(dir, prompt, opts, { pinnedHits, pointerCovers, pointersOverlap });
+}
 
 function tryRealpathNorm(p) {
     if (!p || typeof p !== 'string')
@@ -17,44 +22,42 @@ function tryRealpathNorm(p) {
     return candidate ? tryRealpath(candidate).replace(/\\/g, '/') : '';
 }
 
-function findNearestRepoForCandidate(rawPath) {
-    if (!rawPath || typeof rawPath !== 'string')
-        return null;
-    const candidate = fileUriToPath(rawPath.trim());
-    if (!candidate)
-        return null;
-    let startDir = resolve(candidate);
+function resolveAncestorStartDir(candidate) {
+    const startDir = resolve(candidate);
     try {
-        if (!statSync(startDir).isDirectory())
-            startDir = dirname(startDir);
+        return statSync(startDir).isDirectory() ? startDir : dirname(startDir);
+    } catch {
+        return dirname(startDir);
     }
-    catch {
-        startDir = dirname(startDir);
-    }
+}
+
+function walkAncestorsForRepo(startDir, checkIndex) {
     let cur = startDir;
     for (let i = 0; i < 25; i++) {
-        if (isBoundaryDir(cur))
-            break;
-        const indexed = hasPlexerIndex(cur) || existsSync(join(cur, 'plexer', 'INDEX.md'));
-        if (indexed && (existsSync(join(cur, '.git')) || !hasAncestorRepoOrIndex(cur))) {
+        if (isBoundaryDir(cur)) break;
+        if (checkIndex) {
+            const indexed = hasPlexerIndex(cur) || existsSync(join(cur, 'plexer', 'INDEX.md'));
+            if (indexed && (existsSync(join(cur, '.git')) || !hasAncestorRepoOrIndex(cur))) {
+                return cur;
+            }
+        } else if (isAutoBuildableRepo(cur)) {
             return cur;
         }
         const parent = dirname(cur);
-        if (parent === cur)
-            break;
+        if (parent === cur) break;
         cur = parent;
     }
-    cur = startDir;
-    for (let i = 0; i < 25; i++) {
-        if (isBoundaryDir(cur))
-            break;
-        if (isAutoBuildableRepo(cur))
-            return cur;
-        const parent = dirname(cur);
-        if (parent === cur)
-            break;
-        cur = parent;
-    }
+    return null;
+}
+
+export function findNearestRepoAncestor(rawPath, { fallbackToStartDir = false } = {}) {
+    if (!rawPath || typeof rawPath !== 'string') return null;
+    const candidate = fileUriToPath(rawPath.trim());
+    if (!candidate) return null;
+    const startDir = resolveAncestorStartDir(candidate);
+    const hit = walkAncestorsForRepo(startDir, true) ?? walkAncestorsForRepo(startDir, false);
+    if (hit) return hit;
+    if (!fallbackToStartDir) return null;
     return isBoundaryDir(startDir) ? null : startDir;
 }
 
@@ -69,7 +72,7 @@ export function resolveAgyWorkspaceDirs(input, _sessionState = null, opts = {}) 
     for (const raw of rawList) {
         if (!raw || typeof raw !== 'string')
             continue;
-        const repoDir = findNearestRepoForCandidate(raw);
+        const repoDir = findNearestRepoAncestor(raw, { fallbackToStartDir: true });
         if (!repoDir)
             continue;
         const key = tryRealpathNorm(repoDir);
@@ -128,7 +131,7 @@ export function pickRepoForTargetPath(targetPath, workspaceDirs = [], fallbackDi
     if (bestDir)
         return bestDir;
     if (isAbsolute(targetPath)) {
-        const nearest = findNearestRepoForCandidate(targetPath);
+        const nearest = findNearestRepoAncestor(targetPath, { fallbackToStartDir: true });
         if (nearest && hasPlexerIndex(nearest))
             return nearest;
     }
@@ -150,10 +153,27 @@ export function buildUniqueRepoLabels(dirs) {
     });
 }
 
-function findScopedWorkspaceIndex(labels, prompt) {
+function findScopedWorkspaceIndex(dirs, labels, prompt) {
     const text = String(prompt ?? '');
     if (!text)
         return -1;
+    // First prefer explicit workspace-relative file paths that exist in exactly one attached repo.
+    const pathHits = new Array(dirs.length).fill(0);
+    for (const m of text.matchAll(/(?:^|[\s`("',])([A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})\b/g)) {
+        const rel = m[1].replace(/^\.\//, '');
+        if (!rel || rel.includes('..'))
+            continue;
+        for (let i = 0; i < dirs.length; i++) {
+            if (existsSync(join(dirs[i], rel)))
+                pathHits[i]++;
+        }
+    }
+    const maxPathHits = Math.max(0, ...pathHits);
+    if (maxPathHits > 0) {
+        const winners = pathHits.map((c, i) => (c === maxPathHits ? i : -1)).filter((i) => i >= 0);
+        if (winners.length === 1)
+            return winners[0];
+    }
     const matches = [];
     for (let i = 0; i < labels.length; i++) {
         const label = labels[i];
@@ -280,7 +300,7 @@ export function queryMultiWorkspaceContext(workspaceDirs, distilledPrompt, query
 
     const cappedDirs = dirs.slice(0, 6);
     const labels = buildUniqueRepoLabels(cappedDirs);
-    const scopedIdx = findScopedWorkspaceIndex(labels, distilledPrompt);
+    const scopedIdx = findScopedWorkspaceIndex(cappedDirs, labels, distilledPrompt);
     if (scopedIdx !== -1) {
         const scopedRes = queryPromptContext(cappedDirs[scopedIdx], distilledPrompt, queryOpts);
         const strongEnough = (scopedRes?.coverageStrong ?? 0) >= 0.1 || scopedRes?.hits?.some((h) => h.pinned);

@@ -32,7 +32,7 @@ import { antigravitySkillTargets } from './antigravity.js';
 import { claudeGlobalTargets, claudeTargets } from '../claude/init.js';
 import { isPlexerAllowEntry, isPlexerFooterRegex, isPlexerStatusline } from '../claude/settings-merge.js';
 import { isPlexerEntry, readJsonObject } from '../util/config-write.js';
-import { dirExists } from '../util/fs.js';
+import { dirExists, tryLstatSync, tryRmSync } from '../util/fs.js';
 import { contextDirFor } from '../util/paths.js';
 import { agyTempDir, resolveGitExcludePath } from '../util/state.js';
 // ---------------------------------------------------------------------------
@@ -43,17 +43,11 @@ function isBlank(text) {
     return text.trim() === '';
 }
 function removeFile(path, apply) {
-    try {
-        if (lstatSync(dirname(path)).isSymbolicLink())
-            return 'absent';
-    }
-    catch { /* parent dir absent */ }
+    if (tryLstatSync(dirname(path))?.isSymbolicLink())
+        return 'absent';
     if (path.endsWith('SKILL.md')) {
-        try {
-            if (lstatSync(dirname(dirname(path))).isSymbolicLink())
-                return 'absent';
-        }
-        catch { /* grandparent dir absent */ }
+        if (tryLstatSync(dirname(dirname(path)))?.isSymbolicLink())
+            return 'absent';
         if (existsSync(join(dirname(path), 'package.json')) || existsSync(join(dirname(path), '.git')))
             return 'absent';
     }
@@ -294,12 +288,12 @@ function resolveRetractSocketPaths(home, opts = {}) {
 function stopDaemonSocket(sockPath, apply) {
     if (!sockPath || sockPath.startsWith('\\\\.\\pipe\\') || !existsSync(sockPath)) return 'absent';
     if (!apply) return 'deleted';
-    try {
-        const script = `const net=require('node:net');const c=net.connect(${JSON.stringify(sockPath)},()=>{c.write('{"id":1,"type":"shutdown"}\\n');c.end();});c.on('error',()=>process.exit(0));setTimeout(()=>process.exit(0),150);`;
-        spawnSync(process.execPath, ['-e', script], { timeout: 300, stdio: 'ignore' });
+    const script = `const net=require('node:net');const c=net.connect(${JSON.stringify(sockPath)},()=>{c.write('{"id":1,"type":"shutdown"}\\n');c.end();});c.on('error',()=>process.exit(0));setTimeout(()=>process.exit(0),150);`;
+    const res = spawnSync(process.execPath, ['-e', script], { timeout: 300, stdio: 'ignore' });
+    if (res.error && process.env.PLEXER_DEBUG) {
+        console.error(`[plexer] daemon socket stop skipped (${res.error.message})`);
     }
-    catch { /* ignore */ }
-    try { if (existsSync(sockPath)) rmSync(sockPath, { force: true }); } catch { /* ignore */ }
+    if (existsSync(sockPath)) tryRmSync(sockPath, { force: true });
     return 'deleted';
 }
 /** Remove plexer's PostToolUse/SessionStart/etc. entries from Codex's or Cursor's hooks.json. */

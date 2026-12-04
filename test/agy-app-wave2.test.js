@@ -325,8 +325,14 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
     it('serves full 4-tab viewer routes, jailed /api/source, and disk-free /api/treemap in sidecar & startVizServer', async () => {
         const repo = await buildSampleRepo('plexer-w2-viz-', {
             'src/sample.js': 'export function helloViz() {\n  return "ok";\n}\n',
+            'README.md': '# Sample Repo\nSee `src/sample.js`.\n',
+            'package.json': '{"name":"sample","main":"src/sample.js"}\n',
             '.env': 'SECRET_TOKEN=hidden\n',
+            '.env.local': 'LOCAL_SECRET=hidden\n',
+            'id_rsa_prod': 'PRIVATE_KEY\n',
+            'certs/server.key': 'KEY_DATA\n',
         });
+        writeFileSync(join(repo, 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]));
 
         const appData = makeTempDir('plexer-w2-viz-app-');
         class MockResponse {
@@ -342,6 +348,8 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
         const indexResp = handlers.pages['/']();
         assert.equal(indexResp.status, 200);
         assert.ok(indexResp.body.includes('/preload.js'));
+        assert.ok(indexResp.body.includes('id="tab-files"'));
+        assert.ok(indexResp.body.includes('id="hud-edges-toggle"'));
         assert.ok(indexResp.body.includes('id="tab-treemap"'));
         assert.ok(indexResp.body.includes('id="workspace-select"'));
 
@@ -358,6 +366,22 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
 
         const dotfileResp = handlers.apis['/api/source']({ ws: repo, path: '.env' });
         assert.equal(dotfileResp.status, 403);
+
+        const envLocalResp = handlers.apis['/api/source']({ ws: repo, path: '.env.local' });
+        assert.equal(envLocalResp.status, 403);
+
+        const rsaResp = handlers.apis['/api/source']({ ws: repo, path: 'id_rsa_prod' });
+        assert.equal(rsaResp.status, 403);
+
+        const keyResp = handlers.apis['/api/source']({ ws: repo, path: 'certs/server.key' });
+        assert.equal(keyResp.status, 403);
+
+        const binaryResp = handlers.apis['/api/source']({ ws: repo, path: 'logo.png' });
+        assert.equal(binaryResp.status, 415);
+
+        const docSource = handlers.apis['/api/source']({ ws: repo, path: 'README.md', span: 'L1-L2' });
+        assert.equal(docSource.status, 200);
+        assert.ok(JSON.parse(docSource.body).lines.some((l) => l.text.includes('Sample Repo')));
 
         const goodSource = handlers.apis['/api/source']({ ws: repo, path: 'src/sample.js', span: 'L1-L3' });
         assert.equal(goodSource.status, 200);

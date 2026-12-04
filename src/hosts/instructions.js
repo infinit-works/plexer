@@ -5,11 +5,11 @@
  */
 export function canonicalCoreRules() {
     return [
-        'Use Turn-0 `[plexer]` context first instead of shell searches or paging. Skip `plexer/SKILL.md` daily; load `plexer-health` only for `plexer health`.',
+        'Use Turn-0 `[plexer]` first (skip `plexer/SKILL.md`; `plexer-health` only for `plexer health`).',
         '',
-        '- **0-tool answers:** Cite Turn-0 `<n>:` spans and `call sites` (`file:Lx-Ly`) with 0 calls when sufficient.',
-        '- **Edit-first:** Edit localized `(named in prompt)` and `<n>:` spans directly without re-reading; skip `[seen: ...]`. Run 1 narrow check and stop.',
-        '- **Batch:** Check `likely co-edits / tests` and `// other symbols`. Parallelize reads (`plexer read` for compact spans/symbols) and edits.',
+        '- **0-tool answers:** Cite `<n>:` spans & `call sites` (`file:Lx-Ly`) when sufficient.',
+        '- **Edit-first (no re-reads):** Trust `(complete)`/`(named in prompt)` spans; skip `[seen: ...]`. 1 narrow check.',
+        '- **Batch & Edit:** Check `likely co-edits` / `coupled` & `// other symbols`; `plexer batch` (ask|read|view|callers|callees|grep|skeleton|map|patch|rename).',
     ].join('\n');
 }
 
@@ -18,7 +18,7 @@ export function instructionBody() {
         '## Plexer Code Graph Rules',
         '',
         canonicalCoreRules(),
-        '- **CLI / MCP:** `plexer read <file:sym|file:Lx-Ly ...>` (`plexer_read`), `ask "<q>" [--in dir]` (`plexer_find_code`), `callers|callees <syms...> [-d 2|all]` (`plexer_trace_calls`), `impact <syms...>` / `blast [--base ref]` (`plexer_blast`), `skeleton <files...>` (`plexer_file_api`), `grep "<pat>" [--in dir] [-F] [-i]` (`plexer_find_all`), `map` (`plexer_repo_map`).',
+        '- **CLI / MCP:** `plexer view`, `plexer read|batch|patch|rename|ask|callers|callees|impact|blast|skeleton|grep|map|dossier` (MCP: `plexer_batch`, `plexer_edit`).',
     ].join('\n');
 }
 
@@ -27,8 +27,7 @@ export function antigravityPluginRules() {
         '# Plexer Code Graph Rules',
         '',
         canonicalCoreRules(),
-        '- **Orchestrator / plan:** Answer Q&A in 0 calls; in plan mode never call `write_file`—localize once, keep `exit_plan_mode` concise (`file:Lx-Ly` + edit bullets), then batch edits in 1 parallel turn.',
-        '- **CLI:** `plexer read <file:sym|Lx-Ly ...>`, `ask "<q>" [--in dir]`, `callers|callees <syms...> [-d 2|all]`, `impact <syms...>`, `blast [--base ref]`, `skeleton <files...>`, `grep "<pat>" [--in dir] [-F] [-i]`, `map`.',
+        '- **Plan mode:** Never `write_file`; cite `file:Lx-Ly` in `exit_plan_mode`, then batch edits.',
     ].join('\n');
 }
 

@@ -3,15 +3,17 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { incomingEdges } from '../../claude/format.js';
 import { loadGraphCached } from '../../context/graph-store.js';
-import { hasAncestorRepoOrIndex, hasPlexerIndex, isAutoBuildableRepo, isBoundaryDir } from '../../graph/root.js';
+import { isBoundaryDir } from '../../graph/root.js';
 import { agyTempDir, emptyAgySession, readAgyLastRepo, readAgySession, writeAgySession } from '../../agy/session.js';
-import { buildUniqueRepoLabels, resolveAgyWorkspaceDirs } from '../../agy/multi-workspace.js';
-import { tryRealpath } from '../../util/fs.js';
-import { unquoteArg } from '../../util/span.js';
+import { buildUniqueRepoLabels, findNearestRepoAncestor, resolveAgyWorkspaceDirs } from '../../agy/multi-workspace.js';
+import { isSpanCovered, normalizeRelFile } from '../../agy/spans.js';
+import { isFileLikeNode, tryRealpath } from '../../util/fs.js';
+import { spanRange, unquoteArg } from '../../util/span.js';
+import { closeUnclosedFence } from '../../util/truncate.js';
 import { projectDir } from '../../util/state.js';
 import { isIgnoredTouchedPath, normalizePromptKey, parseAgyTranscript } from './agy-transcript.js';
 
-export { normalizePromptKey, unquoteArg };
+export { findNearestRepoAncestor, normalizePromptKey, unquoteArg };
 
 const DEFAULT_PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -37,12 +39,10 @@ function realPosix(p) {
 export function isIsolatedBenchDir(dir, envFlags = null) {
     if (!dir || typeof dir !== 'string') return false;
     const useEnv = !envFlags || typeof envFlags !== 'object';
-    const disableHooks = envFlags?.disableHooks !== undefined ? Boolean(envFlags.disableHooks) : (useEnv && process.env.PLEXER_DISABLE_HOOKS === '1');
-    if (disableHooks) return true;
-    const enableBench = envFlags?.enableBenchHooks !== undefined ? Boolean(envFlags.enableBenchHooks) : (useEnv && process.env.PLEXER_ENABLE_BENCH_HOOKS === '1');
-    if (enableBench) return false;
-    const norm = dir.replace(/\\/g, '/');
-    return norm.includes('/plexer-ab-') || norm.includes('/plexer-bench-') || norm.includes('/plexer-swebench-') || norm.includes('/plexer-large-');
+    const disableHooks = envFlags?.disableHooks !== undefined
+        ? Boolean(envFlags.disableHooks)
+        : (useEnv && (process.env.PLEXER_DISABLE_HOOKS === '1' || process.env.PLEXER_DISABLED === '1'));
+    return disableHooks;
 }
 
 export function resolveHostProjectDir(input, envFlags = null) {
@@ -90,28 +90,6 @@ export function emitHookPayload(payloadStr, opts = {}) {
         }
     }
     return payloadStr;
-}
-
-export function findNearestRepoAncestor(startPath) {
-    if (!startPath || typeof startPath !== 'string') return null;
-    let startDir = resolve(startPath);
-    try { if (!statSync(startDir).isDirectory()) startDir = dirname(startDir); } catch { startDir = dirname(startDir); }
-    for (const checkIndex of [true, false]) {
-        let cur = startDir;
-        for (let i = 0; i < 25; i++) {
-            if (isBoundaryDir(cur)) break;
-            if (checkIndex) {
-                const indexed = hasPlexerIndex(cur) || existsSync(join(cur, 'plexer', 'INDEX.md'));
-                if (indexed && (existsSync(join(cur, '.git')) || !hasAncestorRepoOrIndex(cur))) return cur;
-            } else if (isAutoBuildableRepo(cur)) {
-                return cur;
-            }
-            const parent = dirname(cur);
-            if (parent === cur) break;
-            cur = parent;
-        }
-    }
-    return null;
 }
 
 export function resolveAgyRepoDir(input, sessionState, opts = {}) {
@@ -165,7 +143,7 @@ export function labelPrefixForRepo(workspaceDirs, repoRoot) {
     return lbl ? `${lbl}/` : '';
 }
 
-function pruneStaleAgySessions() {
+export function pruneStaleAgySessions() {
     const dir = agyTempDir();
     if (!existsSync(dir)) return;
     const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
@@ -225,7 +203,6 @@ export function readEngineSession(sid, opts = {}) {
 
 export function loadAgyContext(input, opts = {}) {
     const sid = resolveHostSessionId(input, opts.envFlags);
-    if (!opts.sessionStore && Math.random() < 0.05) pruneStaleAgySessions();
     const agyState = readEngineSession(sid, opts);
     const hasCachedTranscript = Boolean((agyState?.transcriptOffset ?? 0) > 0 && !input?.forceTranscriptParse);
     if (input?.transcriptPath && !(opts.skipTranscriptParse && hasCachedTranscript)) {
@@ -259,6 +236,21 @@ export function saveAgyContext(sid, agyState, opts = {}) {
     writeAgySession(sid, agyState);
 }
 
+function isFileCoveredInSeenSpans(seenSpans, relFile, totalLines, spanKey = null) {
+    if (!seenSpans || typeof seenSpans !== 'object' || !(totalLines > 0)) return false;
+    // Account for trailing-newline off-by-1 between graph file spans (`split('\n').length`)
+    // and read hooks (`lines.pop()` on trailing empty line).
+    const effectiveEnd = Math.max(1, totalLines - 1);
+    const norm = normalizeRelFile(relFile);
+    if (isSpanCovered(seenSpans, norm, 1, effectiveEnd, 0.85)) return true;
+    if (spanKey && isSpanCovered(seenSpans, spanKey, 1, effectiveEnd, 0.85)) return true;
+    for (const k of Object.keys(seenSpans)) {
+        const nk = normalizeRelFile(k);
+        if (nk.endsWith(`/${norm}`) && isSpanCovered(seenSpans, k, 1, effectiveEnd, 0.85)) return true;
+    }
+    return false;
+}
+
 export function buildMidLoopHint(repoRoot, ctxDir, relFile, opts = {}) {
     if (!repoRoot || !ctxDir || !relFile || !existsSync(ctxDir)) return null;
     try {
@@ -268,7 +260,10 @@ export function buildMidLoopHint(repoRoot, ctxDir, relFile, opts = {}) {
         const edges = incomingEdges(graph, resolve(repoRoot, relFile), repoRoot) ?? [];
         const callers = [...new Set(edges.map((e) => byId.get(e.source)?.name || byId.get(e.source)?.path || '').filter(Boolean))].slice(0, 6);
         const pathNodes = graph._nodesByPath?.get(relFile) ?? (graph.nodes ?? []).filter((n) => n.path === relFile);
-        const syms = pathNodes.filter((n) => n.kind !== 'file').slice(0, 5).map((n) => `${n.name}(${n.span || ''})`);
+        const fileNode = pathNodes.find((n) => isFileLikeNode(n));
+        const totalLines = Number(fileNode?.lines ?? fileNode?.lineCount ?? spanRange(fileNode?.span)?.end ?? 0);
+        const fullSeen = isFileCoveredInSeenSpans(opts.seenSpans, relFile, totalLines, opts.spanKey);
+        const syms = fullSeen ? [] : pathNodes.filter((n) => !isFileLikeNode(n)).slice(0, 5).map((n) => `${n.name}(${n.span || ''})`);
         const parts = [...(callers.length ? [`callers: ${callers.join(', ')}`] : []), ...(syms.length ? [`symbols: ${syms.join(', ')}`] : [])];
         if (!parts.length) return null;
         const msg = `[plexer] graph context for ${relFile}: ${parts.join(' | ')}`;
@@ -297,13 +292,9 @@ export function fitAgyEphemeral(text, maxChars = 12000) {
         || dropLast(/\n\n## [^\n]+\n[\s\S]*?(?=\n\n## |$)/g)
     ));
     if (out.length <= maxChars) return out;
-    let sliced = out.slice(0, maxChars - 16).replace(/\s+$/, '');
-    const fences = (sliced.match(/^```/gm) || []).length;
-    if (fences % 2 === 1) {
-        const lastOpen = sliced.lastIndexOf('\n```');
-        if (lastOpen > maxChars * 0.5) sliced = sliced.slice(0, lastOpen);
-        else sliced += '\n```';
-    }
+    const sliced = closeUnclosedFence(out.slice(0, maxChars - 16).replace(/\s+$/, ''), {
+        dropTrailingFenceThreshold: maxChars * 0.5,
+    });
     return `${sliced}\n...(truncated)`;
 }
 

@@ -7,12 +7,16 @@ import { existsSync } from 'node:fs';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 import { loadGraphCached } from '../context/graph-store.js';
 import { hasPlexerIndex } from '../graph/root.js';
+import { isFileLikeNode } from '../util/fs.js';
 import { contextDirFor } from '../util/paths.js';
 import { parseNodeSpan, unquoteArg } from '../util/span.js';
 import { isFastGeminiModelProfile, isGeminiModelProfile } from '../hosts/engine/prompt/budget.js';
-import { mergeSpan, normalizeRelFile } from './spans.js';
+import { loadMiddlewareConfig } from '../config/middleware.js';
+import { shouldAutoCompressCommand } from '../exec/compress.js';
+import { computeBoundedLinesEndLine, isSpanCovered, mergeSpan, normalizeRelFile } from './spans.js';
 import { checkSwarmEditCollision } from './swarm-sync.js';
 import {
+    BINARY_OR_MEDIA_EXTS,
     PKG_BIN_PLEXER,
     evaluateSearchAndGatePreTool,
     hasPlexerOnPath,
@@ -79,15 +83,9 @@ const DUPLICATE_BLOCK_MIN_LINES = 90;
 const DUPLICATE_BLOCK_MIN_BYTES = 3200;
 const BLOCKED_KEYS_CAP = 16;
 const MIN_UNBOUNDED_TRIM_LINES = 40;
-const AGY_READ_MAX_LINES = 800;
-const AGY_READ_MAX_BYTES = 46080;
-
-const BINARY_OR_MEDIA_EXTS = new Set([
-    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
-    '.pdf', '.mp3', '.wav', '.ogg', '.mp4', '.mov', '.webm', '.avi',
-    '.wasm', '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.bin', '.exe',
-    '.so', '.dylib', '.dll', '.o', '.a', '.pyc', '.class', '.woff', '.woff2',
-    '.ttf', '.otf', '.eot', '.sqlite', '.db',
+const SOFT_DUP_PREVIEW_LINES = 20;
+const NON_CODE_DOC_CONFIG_EXTS = new Set([
+    '.md', '.mdx', '.json', '.jsonc', '.toml', '.yml', '.yaml', '.txt', '.ini', '.cfg', '.conf', '.env', '.csv', '.lock',
 ]);
 
 function parsePositiveInt(raw) {
@@ -106,7 +104,7 @@ function getFileSymbolsFromGraph(graph, relNorm) {
     const candidates = byPath ?? (graph.nodes ?? []).filter((n) => normalizeRelFile(n.path) === relNorm);
     const out = [];
     for (const n of candidates) {
-        if (n.kind === 'file' || n.kind === 'module')
+        if (isFileLikeNode(n) || n.kind === 'module')
             continue;
         const sp = parseNodeSpan(n);
         if (sp)
@@ -176,17 +174,7 @@ function resolveSafeReadTarget(toolArgs, repoRoot) {
 }
 
 function computeUnboundedReadEndLine(lines, startLine = 1) {
-    const maxEnd = Math.min(lines.length, startLine + AGY_READ_MAX_LINES - 1);
-    let bytes = 0;
-    let end = startLine - 1;
-    for (let ln = startLine; ln <= maxEnd; ln++) {
-        const lb = Buffer.byteLength(lines[ln - 1], 'utf8') + 1;
-        if (end >= startLine && bytes + lb > AGY_READ_MAX_BYTES)
-            break;
-        bytes += lb;
-        end = ln;
-    }
-    return Math.max(startLine, end);
+    return computeBoundedLinesEndLine(lines, startLine);
 }
 
 function adjustWindowOuterBoundsForInterval(win, s, e, totalLines, reqStart, reqEnd, seenPrefixSubstantial, seenSuffixSubstantial) {
@@ -281,6 +269,24 @@ function computeAstSnapBounds(absRepo, relNorm, lines, reqStart, reqEnd, opts, m
     return { start: reqStart, end: reqEnd, snappedAst: false };
 }
 
+function hasWarnedReadKey(agyState, blockKey) {
+    if (!agyState || !blockKey) return false;
+    if (Array.isArray(agyState.warnedReadKeys) && agyState.warnedReadKeys.includes(blockKey)) return true;
+    return agyState.lastWarnedReadKey === blockKey;
+}
+
+function consumeWarnedReadKey(agyState, blockKey) {
+    if (!agyState) return;
+    if (Array.isArray(agyState.warnedReadKeys)) {
+        agyState.warnedReadKeys = agyState.warnedReadKeys.filter((k) => k !== blockKey);
+    }
+    if (agyState.lastWarnedReadKey === blockKey) agyState.lastWarnedReadKey = null;
+}
+
+function recordWarnedReadKey(agyState, blockKey) {
+    recordBlockedKey(agyState, 'warnedReadKeys', 'lastWarnedReadKey', blockKey);
+}
+
 function hasBlockedReadKey(agyState, blockKey) {
     if (!agyState || !blockKey) return false;
     if (Array.isArray(agyState.blockedReadKeys) && agyState.blockedReadKeys.includes(blockKey)) return true;
@@ -293,6 +299,7 @@ function consumeBlockedReadKey(agyState, blockKey) {
         agyState.blockedReadKeys = agyState.blockedReadKeys.filter((k) => k !== blockKey);
     }
     if (agyState.lastBlockedReadKey === blockKey) agyState.lastBlockedReadKey = null;
+    consumeWarnedReadKey(agyState, blockKey);
 }
 
 function recordBlockedReadKey(agyState, blockKey) {
@@ -350,14 +357,20 @@ function isUneditedTurn0File(agyState, spanKey, relNorm) {
 }
 
 function checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, effStart, effEnd, keyTag, _geminiProfile = true) {
-    if (!seenIntervals.some(([s, e]) => s <= effStart && e >= effEnd))
+    const covered = seenIntervals.some(([s, e]) => s <= effStart && e >= effEnd)
+        || isSpanCovered({ [spanKey]: seenIntervals }, spanKey, effStart, effEnd, 0.95);
+    if (!covered)
         return { covered: false, blocked: false, retryAllowed: false };
     const spanLines = effEnd - effStart + 1;
     const spanBytes = byteLengthOfLines(lines, effStart, effEnd);
     const isPostPlanExecute = agyState?.orchestratorPhase === 'execute' && !agyState?.editedInPrompt;
     const isUneditedTurn0 = isUneditedTurn0File(agyState, spanKey, relNorm);
-    const minBlockLines = isPostPlanExecute ? 30 : (isUneditedTurn0 ? 35 : DUPLICATE_BLOCK_MIN_LINES);
-    const minBlockBytes = isPostPlanExecute ? 1200 : (isUneditedTurn0 ? 1400 : DUPLICATE_BLOCK_MIN_BYTES);
+    // Never hard-deny a Turn-0-only span if transcript verification detected the host dropped Turn-0.
+    if (isUneditedTurn0 && agyState?.turn0Delivered === false) {
+        return { covered: false, blocked: false, retryAllowed: false };
+    }
+    const minBlockLines = isPostPlanExecute ? 35 : (isUneditedTurn0 ? 35 : DUPLICATE_BLOCK_MIN_LINES);
+    const minBlockBytes = isPostPlanExecute ? 1400 : (isUneditedTurn0 ? 1400 : DUPLICATE_BLOCK_MIN_BYTES);
     const blockKey = `${spanKey}:${keyTag}`;
     if (spanLines < minBlockLines && spanBytes < minBlockBytes) {
         consumeBlockedReadKey(agyState, blockKey);
@@ -367,15 +380,32 @@ function checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenInterv
         consumeBlockedReadKey(agyState, blockKey);
         return { covered: true, blocked: false, retryAllowed: true };
     }
-    recordBlockedReadKey(agyState, blockKey);
+    if (hasWarnedReadKey(agyState, blockKey)) {
+        recordBlockedReadKey(agyState, blockKey);
+        return {
+            covered: true,
+            blocked: true,
+            retryAllowed: false,
+            relNorm,
+            startLine: effStart,
+            endLine: effEnd,
+            reason: `[plexer] ${relNorm}:L${effStart}-L${effEnd} is already in your context window (unedited); reuse those lines directly or retry once to force re-reading.`,
+        };
+    }
+    recordWarnedReadKey(agyState, blockKey);
+    const clampedEnd = spanLines > SOFT_DUP_PREVIEW_LINES
+        ? Math.min(effEnd, effStart + SOFT_DUP_PREVIEW_LINES - 1)
+        : effEnd;
     return {
         covered: true,
-        blocked: true,
+        blocked: false,
+        softNudge: true,
         retryAllowed: false,
         relNorm,
         startLine: effStart,
-        endLine: effEnd,
-        reason: `[plexer] ${relNorm}:L${effStart}-L${effEnd} is already in your context window (unedited); reuse those lines directly or retry once to force re-reading.`,
+        endLine: clampedEnd,
+        limit: clampedEnd - effStart + 1,
+        additionalContext: `[plexer] ${relNorm}:L${effStart}-L${effEnd} is already in context (unedited)${clampedEnd < effEnd ? ` — clamped to L${effStart}-L${clampedEnd}` : ''}; reuse prior lines directly (repeating this identical read will be denied).`,
     };
 }
 
@@ -460,6 +490,12 @@ function evictStaleSpanCacheForMtime(agyState, spanKey, mtimeMs) {
     if (agyState.seenSpans) delete agyState.seenSpans[spanKey];
     if (agyState.fileSliceCounts) delete agyState.fileSliceCounts[spanKey];
     if (agyState.lastFileReadEnd) delete agyState.lastFileReadEnd[spanKey];
+    if (Array.isArray(agyState.warnedReadKeys)) {
+        agyState.warnedReadKeys = agyState.warnedReadKeys.filter((k) => !k.startsWith(`${spanKey}:`));
+    }
+    if (typeof agyState.lastWarnedReadKey === 'string' && agyState.lastWarnedReadKey.startsWith(`${spanKey}:`)) {
+        agyState.lastWarnedReadKey = null;
+    }
     delete agyState.seenMtimes[spanKey];
 }
 
@@ -468,7 +504,7 @@ function widenUnboundedRead(agyState, spanKey, relNorm, lines, seenIntervals, to
         return null;
     const effEnd = computeUnboundedReadEndLine(lines, 1);
     const dup = checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, 1, effEnd, 'unbounded', geminiProfile);
-    if (dup.blocked)
+    if (dup.blocked || dup.softNudge)
         return dup;
     if (!dup.retryAllowed && agyState)
         consumeBlockedReadKey(agyState, `${spanKey}:unbounded`);
@@ -477,15 +513,13 @@ function widenUnboundedRead(agyState, spanKey, relNorm, lines, seenIntervals, to
     const trimmed = dup.retryAllowed ? null : computeUnboundedGapTrim(seenIntervals, totalLines, effEnd);
     recordSeenWithMtime(agyState, spanKey, relNorm, 1, effEnd, mtimeMs, lines);
     agyState.lastFileReadEnd[spanKey] = trimmed ? Number(trimmed.endLine) : effEnd;
-    if (!trimmed) {
-        return dup.softHint ? { noOverwrite: true, additionalContext: dup.softHint } : null;
-    }
+    if (!trimmed)
+        return null;
     return {
         relNorm,
         startLine: Number(trimmed.startLine),
         endLine: Number(trimmed.endLine),
         limit: Number(trimmed.endLine - trimmed.startLine + 1),
-        ...(dup.softHint ? { additionalContext: dup.softHint } : {}),
     };
 }
 
@@ -534,7 +568,7 @@ function computePageOneFallbackWindow(absRepo, relNorm, lines, baseStart, baseEn
     return { start: baseStart, end: Math.max(pageEnd, pageSnap.end), snappedAst: pageSnap.snappedAst };
 }
 
-function computeSequentialReadSnapBounds(target, lines, seenIntervals, reqStart, reqEnd, sliceCount, limits, agyState, opts) {
+function computeSequentialReadSnapBounds(target, lines, seenIntervals, reqStart, reqEnd, sliceCount, limits, agyState, opts, hasExplicitBounds = false) {
     const { absRepo, relNorm, bytes: fileBytes } = target;
     const totalLines = lines.length;
     const hasSubstantialSeen = seenIntervals.some(([s, e]) => (e - s + 1) >= MIN_EDGE_TRIM_LINES);
@@ -548,9 +582,10 @@ function computeSequentialReadSnapBounds(target, lines, seenIntervals, reqStart,
         const res = computeAstSnapBounds(absRepo, relNorm, lines, baseStart, baseEnd, snapOpts, HEADER_SNAP_MAX_LINES);
         return { newStart: res.start, newEnd: res.end, snappedAst: res.snappedAst, edgeTrimmed };
     }
+    const isTargetedSmallPeek = hasExplicitBounds && sliceCount === 1 && totalLines > 90 && reqStart === 1 && (reqEnd - reqStart + 1) <= 30;
     const winLines = winEnd - winStart + 1;
     const winBytes = (winStart === 1 && winEnd === totalLines) ? fileBytes : byteLengthOfLines(lines, winStart, winEnd);
-    const smallFileWiden = totalLines <= limits.fullMaxLines && fileBytes <= limits.fullMaxBytes;
+    const smallFileWiden = !isTargetedSmallPeek && totalLines <= limits.fullMaxLines && fileBytes <= limits.fullMaxBytes;
     const repeatedSliceWiden = sliceCount >= 2 && winLines <= limits.uncoveredMaxLines && winBytes <= limits.uncoveredMaxBytes;
     if (smallFileWiden || repeatedSliceWiden) {
         return { newStart: winStart, newEnd: winEnd, snappedAst: false, edgeTrimmed };
@@ -584,12 +619,40 @@ function isSequentialPageRead(agyState, spanKey, reqStart, seenIntervals) {
         || seenIntervals.some(([s, e]) => s <= 1 && (e - s + 1) >= 100 && reqStart >= e - 5 && reqStart <= e + 20);
 }
 
+function isNonCodeReadPathHint(toolArgs) {
+    const rawPathHint = [toolArgs?.Path, toolArgs?.AbsolutePath, toolArgs?.TargetFile, toolArgs?.file_path, toolArgs?.path]
+        .map((v) => unquoteArg(v, null))
+        .find(Boolean);
+    return Boolean(rawPathHint && NON_CODE_DOC_CONFIG_EXTS.has(extname(rawPathHint).toLowerCase()));
+}
+
+function widenBoundedSequentialRead(target, spanKey, bounds, reqStart, reqEnd, seenIntervals, limits, agyState, opts) {
+    const { relNorm, mtimeMs, lines } = target;
+    if (!agyState.fileSliceCounts || typeof agyState.fileSliceCounts !== 'object')
+        agyState.fileSliceCounts = {};
+    const sliceCount = (agyState.fileSliceCounts[spanKey] ?? 0) + 1;
+    agyState.fileSliceCounts[spanKey] = sliceCount;
+    const hasExplicitBounds = bounds.rawStart !== undefined && bounds.rawStart !== null && bounds.rawStart !== ''
+        && bounds.rawEnd !== undefined && bounds.rawEnd !== null && bounds.rawEnd !== '';
+    const { newStart, newEnd, snappedAst, edgeTrimmed } = computeSequentialReadSnapBounds(
+        target, lines, seenIntervals, reqStart, reqEnd, sliceCount, limits, agyState, opts, hasExplicitBounds,
+    );
+    const addedLines = (reqStart - newStart) + (newEnd - reqEnd);
+    const shouldReturnOverwrite = !(newStart === reqStart && newEnd === reqEnd)
+        && ((newStart > reqStart || newEnd < reqEnd) ? edgeTrimmed : (addedLines >= MIN_WIDEN_ADD_LINES || snappedAst));
+    const effStart = shouldReturnOverwrite ? newStart : reqStart;
+    const effEnd = shouldReturnOverwrite ? newEnd : reqEnd;
+    recordSeenWithMtime(agyState, spanKey, relNorm, effStart, effEnd, mtimeMs, lines);
+    if (!shouldReturnOverwrite) return null;
+    return { relNorm, startLine: Number(effStart), endLine: Number(effEnd), limit: Number(effEnd - effStart + 1) };
+}
+
 export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = {}) {
+    if (isNonCodeReadPathHint(toolArgs)) return null;
     const hasByteOffset = toolArgs?.ByteOffset !== undefined && toolArgs?.ByteOffset !== null && toolArgs?.ByteOffset !== '';
     const bounds = extractRequestedReadBounds(toolArgs, opts?.hostKind === 'gemini');
     const target = resolveSafeReadTarget(toolArgs, repoRoot);
-    if (!target)
-        return null;
+    if (!target) return null;
 
     const limits = resolveReadWidenLimits(opts);
     const { absRepo, relNorm, bytes: fileBytes, mtimeMs, lines } = target;
@@ -604,8 +667,8 @@ export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = 
     const reqStart = parsePositiveInt(bounds.rawStart) ?? 1;
     const reqEnd = Math.min(totalLines, Math.max(reqStart, parsePositiveInt(bounds.rawEnd) ?? totalLines));
     const dup = checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, reqStart, reqEnd, `${reqStart}-${reqEnd}`, limits.geminiProfile);
-    if (dup.blocked) return dup;
-    if (dup.covered) return dup.softHint ? { noOverwrite: true, additionalContext: dup.softHint } : null;
+    if (dup.blocked || dup.softNudge) return dup;
+    if (dup.covered) return null;
     if (agyState) consumeBlockedReadKey(agyState, `${spanKey}:${reqStart}-${reqEnd}`);
 
     const isSequential = isSequentialPageRead(agyState, spanKey, reqStart, seenIntervals);
@@ -614,23 +677,7 @@ export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = 
     if (!isSequential && (!isSmallFile || !isTopOrMajority)) {
         return widenSurgicalMidFileRead(absRepo, relNorm, spanKey, lines, seenIntervals, totalLines, reqStart, reqEnd, mtimeMs, agyState, opts);
     }
-
-    if (!agyState.fileSliceCounts || typeof agyState.fileSliceCounts !== 'object')
-        agyState.fileSliceCounts = {};
-    const sliceCount = (agyState.fileSliceCounts[spanKey] ?? 0) + 1;
-    agyState.fileSliceCounts[spanKey] = sliceCount;
-
-    const { newStart, newEnd, snappedAst, edgeTrimmed } = computeSequentialReadSnapBounds(
-        target, lines, seenIntervals, reqStart, reqEnd, sliceCount, limits, agyState, opts,
-    );
-    const addedLines = (reqStart - newStart) + (newEnd - reqEnd);
-    const shouldReturnOverwrite = !(newStart === reqStart && newEnd === reqEnd)
-        && ((newStart > reqStart || newEnd < reqEnd) ? edgeTrimmed : (addedLines >= MIN_WIDEN_ADD_LINES || snappedAst));
-    const effStart = shouldReturnOverwrite ? newStart : reqStart;
-    const effEnd = shouldReturnOverwrite ? newEnd : reqEnd;
-    recordSeenWithMtime(agyState, spanKey, relNorm, effStart, effEnd, mtimeMs, lines);
-    if (!shouldReturnOverwrite) return null;
-    return { relNorm, startLine: Number(effStart), endLine: Number(effEnd), limit: Number(effEnd - effStart + 1) };
+    return widenBoundedSequentialRead(target, spanKey, bounds, reqStart, reqEnd, seenIntervals, limits, agyState, opts);
 }
 
 function handleReadPreTool(toolArgs, repoRoot, agyState, opts) {
@@ -643,20 +690,17 @@ function handleReadPreTool(toolArgs, repoRoot, agyState, opts) {
             reason: plan.reason,
         };
     }
-    if (plan.noOverwrite) {
-        return {
-            decision: 'allow',
-            ...(plan.additionalContext ? { additionalContext: plan.additionalContext } : {}),
-        };
-    }
-    return {
+    const out = {
         decision: 'allow',
         overwrite: {
             StartLine: plan.startLine,
             EndLine: plan.endLine,
         },
-        ...(plan.additionalContext ? { additionalContext: plan.additionalContext } : {}),
     };
+    if (plan.additionalContext) {
+        out.additionalContext = plan.additionalContext;
+    }
+    return out;
 }
 
 function isHarmlessDividerSegment(tokens) {
@@ -759,7 +803,7 @@ function formatSinglePlexerRewrite(parsed, finalArgv, strippedArgv, appendSessio
     return `${envPart}${binPart} ${argsStr}`;
 }
 
-const SESSION_ELIGIBLE_SUBCOMMANDS = new Set(['ask', 'callers', 'callees', 'impact', 'grep']);
+const SESSION_ELIGIBLE_SUBCOMMANDS = new Set(['ask', 'view', 'batch', 'callers', 'callees', 'impact', 'grep']);
 
 export function rewriteSingleNpxPlexerCommand(cmd, sessionId = null, opts = {}) {
     if (typeof cmd !== 'string' || !/\bplexer(?:\.js)?\b/.test(cmd))
@@ -782,8 +826,6 @@ export function rewriteSingleNpxPlexerCommand(cmd, sessionId = null, opts = {}) 
     return formatSinglePlexerRewrite(parsed, finalArgv, strippedArgv, appendSession);
 }
 
-const PRETOOL_EDIT_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|Write|MultiEdit|apply_patch|replace)$/i;
-
 function maybePreToolSwarmWarning(sid, repoRoot, toolArgs, agyState) {
     if (!sid || !repoRoot || !agyState || agyState.isSwarmMember === false)
         return null;
@@ -795,45 +837,82 @@ function maybePreToolSwarmWarning(sid, repoRoot, toolArgs, agyState) {
     return checkSwarmEditCollision(sid, repoRoot, rawTarget, agyState, { preTool: true });
 }
 
+function resolveExecCompressEnabled(repoRoot, envFlags) {
+    if (envFlags?.noExecCompress === true) return false;
+    if (process.env.PLEXER_NO_EXEC_COMPRESS === '1') return false;
+    return loadMiddlewareConfig(repoRoot || null).execCompress;
+}
+
+function maybeWrapExecCompressCommand(cmd, toolArgs, ctx) {
+    if (!resolveExecCompressEnabled(ctx?.repoRoot, ctx?.envFlags)) return null;
+    if (!shouldAutoCompressCommand(cmd, { isDaemon: Boolean(toolArgs?.IsDaemon) })) return null;
+    const binPart = hasPlexerOnPath() ? 'plexer' : resolvePlexerFallbackBin();
+    const b64 = Buffer.from(cmd, 'utf8').toString('base64');
+    const extra = [];
+    const maxB = Number(ctx?.envFlags?.execMaxBytes);
+    if (Number.isFinite(maxB) && maxB >= 1500) extra.push(`--max-bytes ${Math.floor(maxB)}`);
+    if (ctx?.envFlags?.noExecCache === true) extra.push('--no-cache');
+    const flags = extra.length ? `${extra.join(' ')} ` : '';
+    return `${binPart} exec ${flags}--b64 ${b64}`;
+}
+
+function unwrapArrayShellCommand(cmdArr) {
+    if (!Array.isArray(cmdArr) || cmdArr.length === 0 || !cmdArr.every((x) => typeof x === 'string')) return null;
+    if (cmdArr.length === 3 && /(?:^|\/)(?:ba|z|da|a)?sh$/.test(cmdArr[0]) && /^-[a-z]*c$/i.test(cmdArr[1])) {
+        return { cmd: cmdArr[2], wrap: (rewritten) => [cmdArr[0], cmdArr[1], rewritten] };
+    }
+    return { cmd: cmdArr.map(quoteShellToken).join(' '), wrap: (rewritten) => ['sh', '-c', rewritten] };
+}
+
+function computeRunCommandBumpWait(toolArgs, effectiveCmd) {
+    const rawWait = toolArgs?.WaitMsBeforeAsync;
+    if (rawWait === undefined || rawWait === null || rawWait === '') return null;
+    const waitNum = Number(rawWait);
+    return Number.isFinite(waitNum) && waitNum > 0 && waitNum < 10000 && isSyncFastPlexerCommand(effectiveCmd)
+        ? 10000
+        : null;
+}
+
+function buildRunCommandOverwrite(toolArgs, arraySpec, rewritten, bumpWait) {
+    const overwrite = {};
+    if (rewritten) {
+        if (arraySpec) {
+            overwrite.command = arraySpec.wrap(rewritten);
+        } else {
+            const key = toolArgs?.CommandLine !== undefined || toolArgs?.command === undefined ? 'CommandLine' : 'command';
+            overwrite[key] = rewritten;
+        }
+    }
+    if (bumpWait) overwrite.WaitMsBeforeAsync = bumpWait;
+    return overwrite;
+}
+
 function handleRunCommandPreTool(toolArgs, sid = null, ctx = {}) {
-    const cmd = unquoteCommandLine(toolArgs?.CommandLine ?? toolArgs?.command);
+    const arraySpec = Array.isArray(toolArgs?.command) ? unwrapArrayShellCommand(toolArgs.command) : null;
+    const cmd = arraySpec ? arraySpec.cmd : unquoteCommandLine(toolArgs?.CommandLine ?? toolArgs?.command);
     const geminiProfile = ctx.geminiProfile ?? true;
-    const rewritten = rewriteChainedPlexerCommand(cmd, sid)
+    const preExecRewritten = rewriteChainedPlexerCommand(cmd, sid)
         ?? rewriteSingleNpxPlexerCommand(cmd, sid, { geminiProfile, agyState: ctx.agyState })
         ?? rewriteShellExplorationCommand(cmd, { repoRoot: ctx.repoRoot, sessionId: sid, getGraph: ctx.getGraph, agyState: ctx.agyState, geminiProfile });
-    const effectiveCmd = rewritten ?? cmd;
     const gated = evaluateSearchAndGatePreTool({
         toolName: 'run_command',
         toolArgs,
-        effectiveCmd,
+        effectiveCmd: preExecRewritten ?? cmd,
         repoRoot: ctx.repoRoot ?? '',
         relPrefix: ctx.relPrefix ?? '',
         agyState: ctx.agyState ?? null,
-        geminiProfile: ctx.geminiProfile ?? true,
+        geminiProfile,
         getGraph: ctx.getGraph ?? null,
     });
-    if (gated?.decision === 'deny')
-        return gated;
-    const rawWait = toolArgs?.WaitMsBeforeAsync;
-    const waitNum = rawWait !== undefined && rawWait !== null && rawWait !== '' ? Number(rawWait) : NaN;
-    const bumpWait = Number.isFinite(waitNum) && waitNum > 0 && waitNum < 5000 && isSyncFastPlexerCommand(effectiveCmd)
-        ? 5000
-        : null;
+    if (gated?.decision === 'deny') return gated;
+    const rewritten = preExecRewritten ?? maybeWrapExecCompressCommand(cmd, toolArgs, ctx);
+    const bumpWait = computeRunCommandBumpWait(toolArgs, rewritten ?? cmd);
     if (!rewritten && !bumpWait) {
-        return gated?.additionalContext
-            ? { decision: 'allow', additionalContext: gated.additionalContext }
-            : ALLOW_RESULT;
+        return gated?.additionalContext ? { decision: 'allow', additionalContext: gated.additionalContext } : ALLOW_RESULT;
     }
-    const overwrite = {};
-    if (rewritten) {
-        const key = toolArgs?.CommandLine !== undefined || toolArgs?.command === undefined ? 'CommandLine' : 'command';
-        overwrite[key] = rewritten;
-    }
-    if (bumpWait)
-        overwrite.WaitMsBeforeAsync = bumpWait;
     return {
         decision: 'allow',
-        overwrite,
+        overwrite: buildRunCommandOverwrite(toolArgs, arraySpec, rewritten, bumpWait),
         ...(gated?.additionalContext ? { additionalContext: gated.additionalContext } : {}),
     };
 }
@@ -889,10 +968,6 @@ export function evaluateAgyPreTool(input, ctx = {}) {
                 toolName: name, toolArgs: args, repoRoot: ctx.repoRoot ?? '',
                 relPrefix: ctx.relPrefix ?? '', agyState: ctx.agyState ?? null, geminiProfile,
             }) ?? ALLOW_RESULT;
-        }
-        if (PRETOOL_EDIT_RE.test(name)) {
-            const swarmWarn = maybePreToolSwarmWarning(sid, ctx.repoRoot, args, ctx.agyState);
-            return swarmWarn ? { decision: 'allow', additionalContext: swarmWarn } : ALLOW_RESULT;
         }
         return ALLOW_RESULT;
     }

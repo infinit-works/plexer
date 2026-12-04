@@ -125,13 +125,13 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             const withSess = rewriteSingleNpxPlexerCommand("plexer read src/api/auth.ts:L1-L20", sid);
             assert.match(String(withSess || ""), new RegExp(`--session ${sid}`));
 
-            // Hook client fast bypass keeps git status fast while routing cat/sed/grep/git diff/git log
+            // Hook client fast bypass keeps trivial commands fast while routing exec-eligible and exploration commands
             const statusBypass = execFileSync(
                 process.execPath,
                 [join(PKG_ROOT, "bin", "plexer-hook-client.cjs"), "pre-tool-use"],
                 {
                     cwd: repo,
-                    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status" } }),
+                    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "echo ok" } }),
                     encoding: "utf8",
                     env: { ...process.env, PLEXER_DAEMON_SOCK: "/nonexistent/r6-bypass.sock" },
                 },
@@ -191,7 +191,11 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
                 tool_name: "Bash",
                 tool_input: { command: "git diff" },
             }, { captureStdout: true }));
-            assert.equal(diff1.hookSpecificOutput?.permissionDecision, undefined);
+            assert.ok(
+                diff1.hookSpecificOutput?.permissionDecision === undefined
+                    || diff1.hookSpecificOutput?.permissionDecision === "allow",
+                `first git diff must not be denied, got: ${JSON.stringify(diff1)}`,
+            );
 
             const diffDup = JSON.parse(handleHostPreTool("claude", {
                 session_id: sid,
@@ -221,7 +225,8 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
                 { conversationId: sid, toolCall: { name: "grep_search", args: { Query: "other", SearchPath: repo } } },
                 { repoRoot: repo, agyState: readAgySession(sid), sessionId: sid },
             );
-            assert.equal(gateAgyNative.decision, "deny");
+            assert.equal(gateAgyNative.decision, "allow");
+            assert.match(String(gateAgyNative.additionalContext || ""), /Exploration budget reached/);
 
             // Targeted unseen file Read & test command stay 100% allowed
             const unseenRead = handleHostPreTool("claude", {
@@ -238,7 +243,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
                 tool_name: "Bash",
                 tool_input: { command: "npm test" },
             }, { captureStdout: true });
-            assert.equal(testCmd.trim(), "{}");
+            assert.doesNotMatch(testCmd, /"deny"/);
 
             // Recording an edit clears editedInPrompt/gate, increments editSeq, and clears seenSearchKeys
             dispatchHostEvent("post-edit", {
@@ -258,7 +263,11 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
                 tool_name: "Bash",
                 tool_input: { command: "git diff" },
             }, { captureStdout: true }));
-            assert.equal(diffAfterEdit.hookSpecificOutput?.permissionDecision, undefined);
+            assert.ok(
+                diffAfterEdit.hookSpecificOutput?.permissionDecision === undefined
+                    || diffAfterEdit.hookSpecificOutput?.permissionDecision === "allow",
+                `git diff after edit must be allowed, got: ${JSON.stringify(diffAfterEdit)}`,
+            );
 
             const grepAfterEdit = JSON.parse(handleHostPreTool("claude", {
                 session_id: sid,

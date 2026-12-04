@@ -230,7 +230,6 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             assert.ok(Buffer.byteLength(outBigBatch, "utf8") <= 9000, "pooled _batch output must stay <= 9000 bytes");
 
             const ignoredCmds = [
-                "git status && npm test",
                 '"echo a" && "echo b"',
                 "plexer read src/small.js:1-20 | head -n 5",
             ];
@@ -248,6 +247,31 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                 assert.equal(res.decision, "allow");
                 assert.equal(res.overwrite, undefined, `must not rewrite: ${CommandLine}`);
             }
+            // Safe test/git command wraps cleanly via `plexer exec --b64` unless disabled by PLEXER_NO_EXEC_COMPRESS=1
+            const wrappedTestRes = JSON.parse(
+                handleAgyPreTool(
+                    {
+                        conversationId: sid,
+                        workspacePaths: [repo],
+                        toolCall: { name: "run_command", args: { CommandLine: "git status && npm test" } },
+                    },
+                    { captureStdout: true },
+                ),
+            );
+            assert.equal(wrappedTestRes.decision, "allow");
+            assert.match(String(wrappedTestRes.overwrite?.CommandLine || ""), /exec --b64 /);
+            const disabledWrapRes = JSON.parse(
+                handleAgyPreTool(
+                    {
+                        conversationId: sid,
+                        workspacePaths: [repo],
+                        toolCall: { name: "run_command", args: { CommandLine: "git status && npm test" } },
+                    },
+                    { captureStdout: true, envFlags: { noExecCompress: true } },
+                ),
+            );
+            assert.equal(disabledWrapRes.decision, "allow");
+            assert.equal(disabledWrapRes.overwrite, undefined);
         } finally {
             rmSync(repo, { recursive: true, force: true });
             rmSync(agySessionPath(sid), { force: true });
@@ -369,10 +393,10 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             const isoOut = await handleAgyPreInvocation(
                 {
                     conversationId: isoSid,
-                    cwd: "/tmp/plexer-ab-carbon-medium-cold/flux",
-                    prompt: "Explain Store",
+                    cwd: repo,
+                    prompt: "Explain settleCustomerBilling",
                 },
-                { captureStdout: true },
+                { captureStdout: true, envFlags: { disableHooks: true } },
             );
             assert.equal(isoOut, "{}\n");
             assert.equal(existsSync(agySessionPath(isoSid)), false);

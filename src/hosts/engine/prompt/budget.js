@@ -14,12 +14,12 @@ export const CLAUDE_NARROW_HOOK_BUDGETS = {
     qaMultiSubsystemMergedBytes: 1500,
 };
 
-export const CLAUDE_MULTI_FILE_EDIT_BUDGETS = { ...HOOK_BUDGETS };
+export const CLAUDE_MULTI_FILE_EDIT_BUDGETS = HOOK_BUDGETS;
 
 export const GEMINI_NARROW_HOOK_BUDGETS = {
-    qaSingleHitBytes: 2200, qaMultiHitBytes: 2000, qaMergedBytes: 3400, qaMaxInlined: 3,
-    editSingleHitBytes: 2000, editMultiHitBytes: 1600, editMergedBytes: 2800, editMaxInlined: 2,
-    singleQueryInline: 2, multiQueryInline: 1, pinBytes: 2400, pinMax: 2, editTotalBytes: 3000,
+    qaSingleHitBytes: 2400, qaMultiHitBytes: 2000, qaMergedBytes: 3600, qaMaxInlined: 3,
+    editSingleHitBytes: 2400, editMultiHitBytes: 1800, editMergedBytes: 3200, editMaxInlined: 2,
+    singleQueryInline: 2, multiQueryInline: 1, pinBytes: 3200, pinMax: 2, editTotalBytes: 3400,
     qaMultiSubsystemMergedBytes: 2600,
 };
 
@@ -31,23 +31,29 @@ export const FAST_GEMINI_HOOK_BUDGETS = {
 };
 
 export const GEMINI_HOOK_BUDGETS = {
-    qaSingleHitBytes: 3400, qaMultiHitBytes: 3000, qaMergedBytes: 5600, qaMaxInlined: 4,
-    editSingleHitBytes: 3200, editMultiHitBytes: 2400, editMergedBytes: 4600, editMaxInlined: 3,
-    singleQueryInline: 3, multiQueryInline: 2, pinBytes: 4400, pinMax: 3, editTotalBytes: 5000,
+    qaSingleHitBytes: 3600, qaMultiHitBytes: 3000, qaMergedBytes: 5400, qaMaxInlined: 3,
+    editSingleHitBytes: 3600, editMultiHitBytes: 2600, editMergedBytes: 5000, editMaxInlined: 3,
+    singleQueryInline: 3, multiQueryInline: 2, pinBytes: 4400, pinMax: 3, editTotalBytes: 5200,
     qaMultiSubsystemMergedBytes: 3800,
 };
 
 export const XHIGH_GEMINI_HOOK_BUDGETS = {
-    qaSingleHitBytes: 3400, qaMultiHitBytes: 3000, qaMergedBytes: 5800, qaMaxInlined: 4,
-    editSingleHitBytes: 3200, editMultiHitBytes: 2400, editMergedBytes: 5000, editMaxInlined: 3,
-    singleQueryInline: 3, multiQueryInline: 2, pinBytes: 4400, pinMax: 3, editTotalBytes: 5000,
+    qaSingleHitBytes: 3600, qaMultiHitBytes: 3000, qaMergedBytes: 5800, qaMaxInlined: 3,
+    editSingleHitBytes: 3600, editMultiHitBytes: 2600, editMergedBytes: 5200, editMaxInlined: 3,
+    singleQueryInline: 3, multiQueryInline: 2, pinBytes: 4400, pinMax: 3, editTotalBytes: 5200,
     qaMultiSubsystemMergedBytes: 3800,
 };
 
 export function isFastGeminiModelProfile(input) {
     const m = String(input?.modelName ?? input?.model ?? input?.agentModel ?? '').trim().toLowerCase();
     if (!m || /orchestrator|neon|\bpro\b|carbon|claude|sonnet|opus|haiku|gpt-/.test(m)) return false;
-    return /(?:hydrogen|flash|-lite\b)/.test(m);
+    if (/hydrogen/.test(m)) {
+        const eff = String(input?.effort ?? '').trim().toLowerCase();
+        if (eff === 'high' || eff === 'xhigh' || eff === 'extra') return false;
+        if (/(?:^|[-_\s(])(?:high|xhigh|extra|orchestrator)(?:$|[)\s_-])/.test(m)) return false;
+        return true;
+    }
+    return /(?:flash|-lite\b)/.test(m);
 }
 
 const NARROW_PROMPT_FILE_RE = /(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:py|go|js|ts|tsx|jsx|mjs|cjs|luau|lua|rs|c|cc|cpp|h|hpp|java|rb|php|cs|swift|kt|scala|sh|json|toml|yaml|yml|md)\b/g;
@@ -337,7 +343,8 @@ function tryInlineMergedHit(mergedHits, idx, h, fileKey, state, maxInlinedHits, 
 export function enforceMergedHitsBudget(mergedHits, intent, queryCount, budgets = HOOK_BUDGETS) {
     const activeBudgets = budgets ?? HOOK_BUDGETS;
     const { isGemini, maxMergedBytes } = resolveMergedHitsBytesCap(mergedHits, intent, queryCount, activeBudgets);
-    const maxInlinedHits = intent.editEnvelope ? activeBudgets.editMaxInlined : activeBudgets.qaMaxInlined;
+    const baseMaxInlined = intent.editEnvelope ? activeBudgets.editMaxInlined : activeBudgets.qaMaxInlined;
+    const maxInlinedHits = Math.min(3, baseMaxInlined);
     const state = { inlinedBytes: 0, inlinedCount: 0, inlinedFiles: new Set() };
     for (let idx = 0; idx < mergedHits.length; idx++) {
         const h = mergedHits[idx];

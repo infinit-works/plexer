@@ -10,4 +10,4 @@ description: >-
 # Plexer (`/plexer`)
 
 - Cite Turn-0 `[plexer]` `<n>:` spans and `call sites` (`file:Lx-Ly`) with 0 calls when sufficient; otherwise fetch in 1 `plexer read <file:sym|Lx-Ly ...>` or `plexer callers <sym>`.
-- CLI: `plexer read`, `ask "<q>" [--semantic]`, `callers|callees <sym>`, `impact <sym>`, `blast`, `skeleton`, `grep "<pat>"`, `map`.
+- CLI: `plexer read`, `view <file> [syms]`, `batch "<cmd> ;; ..."`, `patch`, `rename`, `ask "<q>" [--semantic]`, `callers|callees <sym> [--links]`, `impact <sym> [--links]`, `blast`, `skeleton`, `grep "<pat>"`, `map`, `dossier`.

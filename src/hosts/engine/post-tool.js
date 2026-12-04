@@ -1,4 +1,5 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { editedFilePath, handleStop, recordFileEdit } from '../../claude/edit-hooks.js';
 import { formatBlastRadius } from '../../claude/format.js';
@@ -6,25 +7,31 @@ import { loadGraphCached } from '../../context/graph-store.js';
 import { nearestPlexerRoot } from '../../graph/root.js';
 import { pickRepoForTargetPath } from '../../agy/multi-workspace.js';
 import { buildPlanExecutionHandoff, resolvePlanTargetFiles } from '../../agy/plan-handoff.js';
-import { invalidateEditedSpans, mergeSpan, normalizeRelFile } from '../../agy/spans.js';
+import { AGY_READ_MAX_BYTES, AGY_READ_MAX_LINES, computeBoundedLinesEndLine, invalidateEditedSpans, mergeSpan, normalizeRelFile } from '../../agy/spans.js';
 import { detectShellSourceEdit, tokenizeShellSegment } from '../../agy/shell-rewrite.js';
 import { checkSwarmEditCollision } from '../../agy/swarm-sync.js';
+import { recordWorkingSetCheck, recordWorkingSetEdit } from '../../agy/working-set.js';
+import { loadMiddlewareConfig } from '../../config/middleware.js';
+import { isLintOrBuildCommand } from '../../exec/filters/lint.js';
+import { isTestRunnerCommand } from '../../exec/filters/tests.js';
+import { checkSyntaxDeltaSync, warmAstGuardGrammars } from '../../util/ast-guard.js';
+import { isFileLikeNode, tryCloseSync, tryStatSync } from '../../util/fs.js';
 import { contextDirFor } from '../../util/paths.js';
 import { spanRange } from '../../util/span.js';
 import { readSession, readStats, writeSession } from '../../util/state.js';
 import { isExtraHighEffortInput, isGeminiModelProfile, isHighOrExtraHighEffortInput, isOrchestratorInput } from './prompt/budget.js';
+import { collectCoupledArtifacts, formatDriftNudge } from './prompt/drift-links.js';
 import { isIgnoredTouchedPath } from './agy-transcript.js';
 import {
     HOST_KINDS, activeWorkspaceDirs, buildMidLoopHint, emitHookPayload, findNearestRepoAncestor,
     isEarlyIsolatedBenchCall, isIsolatedBenchDir, labelPrefixForRepo, loadAgyContext,
-    readEngineSession, resolveHostProjectDir, resolveHostSessionId, resolveToolTargetPath,
+    pruneStaleAgySessions, readEngineSession, resolveHostProjectDir, resolveHostSessionId, resolveToolTargetPath,
     saveAgyContext, unquoteArg,
 } from './agy-context.js';
 
 const READ_TOOLS_RE = /^(?:read_file|view_file|Read)$/i;
 const EDIT_TOOLS_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|Write|MultiEdit|apply_patch|replace)$/i;
-const AGY_READ_MAX_LINES = 800;
-const AGY_READ_MAX_BYTES = 46080;
+const SHELL_TOOLS_RE = /^(?:run_command|Bash|run_shell_command|shell)$/i;
 const READ_CHUNK_SIZE = 65536;
 const MAX_OFFSET_SCAN_BYTES = 8 * 1024 * 1024;
 
@@ -78,23 +85,13 @@ function computeEffectiveReadEndLine(absTarget, startLine, maxRequestedEnd = Inf
         const lines = raw.split(/\r\n|\n/);
         if (lines.length > 1 && lines[lines.length - 1] === '' && byteStart + totalRead >= st.size)
             lines.pop();
-        const maxAvail = Math.min(lines.length, reqCap - startLine + 1);
-        let bytes = 0;
-        let end = startLine - 1;
-        for (let i = 0; i < maxAvail; i++) {
-            const lb = Buffer.byteLength(lines[i], 'utf8') + 1;
-            if (end >= startLine && bytes + lb > AGY_READ_MAX_BYTES)
-                break;
-            bytes += lb;
-            end = startLine + i;
-        }
-        return Math.max(startLine, end);
+        return computeBoundedLinesEndLine(lines, startLine, reqCap, true);
     }
     catch {
         return reqCap;
     }
     finally {
-        if (fd !== null) try { closeSync(fd); } catch { /* ignore */ }
+        if (fd !== null) tryCloseSync(fd);
     }
 }
 
@@ -158,59 +155,85 @@ function extractPlanText(toolName, toolInput, input, targetPath) {
     return diskText && diskText.length >= String(inline).length ? diskText : String(inline || diskText);
 }
 
-export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, targetPath, agyState, opts = {} }) {
-    const resolvedTarget = targetPath || unquoteArg(toolInput?.Path ?? toolInput?.TargetFile ?? toolInput?.AbsolutePath ?? toolInput?.file_path ?? '');
-    if (!isPlanToolCall(toolName, toolInput, input, resolvedTarget)) return null;
-    const isExitPlan = toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode';
-    const rawPlanText = extractPlanText(toolName, toolInput, input, resolvedTarget);
-    if (rawPlanText) agyState.lastPlanText = rawPlanText;
-    const planText = rawPlanText || (isExitPlan ? (agyState.lastPlanText ?? '') : '');
-    const planTargetFiles = resolvePlanTargetFiles(workspaceDirs, planText, { getGraph: opts.getGraph });
-    if (planTargetFiles.length > 0) {
-        agyState.planTargetFiles = [...new Set([...(agyState.planTargetFiles ?? []), ...planTargetFiles])];
-        agyState.editTargetFiles = [...new Set([...(agyState.editTargetFiles ?? []), ...planTargetFiles])].slice(0, 6);
-    }
-    if (isExitPlan) {
-        agyState.isOrchestratorModel = true;
-        const m = String(input?.modelName ?? input?.model ?? '').trim();
-        if (m) agyState.plannerModel = m;
-        agyState.orchestratorPhase = 'execute';
-        agyState.isEditPrompt = true;
-        agyState.editedInPrompt = false;
-        agyState.preEditInvocations = 0;
-        agyState.preEditToolTurns = 0;
-        agyState.lastPreEditToolAtMs = 0;
-        agyState.exploreGuardStage = 0;
-        agyState.exploreGuardEmitted = false;
-        agyState.pendingPlanAwaitApproval = false;
-        agyState.pendingBlastRadius = null;
-    }
-    if (opts.deferHandoffBuild && isExitPlan) {
-        if (planText) {
-            agyState.pendingPlanText = planText;
-            agyState.pendingPlanWorkspaceDirs = Array.isArray(workspaceDirs) ? [...workspaceDirs] : [];
-            agyState.pendingPlanHandoff = null;
-            agyState.pendingPlanSpans = [];
-        }
-        return { deferred: true, targetFiles: planTargetFiles };
-    }
+function hashPlanPayload(planText, planTargetFiles) {
+    const normalized = `${String(planText ?? '').trim()}\n---\n${[...(planTargetFiles ?? [])].sort().join(',')}`;
+    return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+function resetStateForExitPlan(agyState, input) {
+    agyState.isOrchestratorModel = true;
+    const m = String(input?.modelName ?? input?.model ?? '').trim();
+    if (m) agyState.plannerModel = m;
+    agyState.orchestratorPhase = 'execute';
+    agyState.isEditPrompt = true;
+    agyState.editedInPrompt = false;
+    agyState.preEditInvocations = 0;
+    agyState.preEditToolTurns = 0;
+    agyState.lastPreEditToolAtMs = 0;
+    agyState.exploreGuardStage = 0;
+    agyState.exploreGuardEmitted = false;
+    agyState.pendingPlanAwaitApproval = false;
+    agyState.pendingBlastRadius = null;
+}
+
+function resolvePlanProfileFlags(input, agyState, opts) {
     const geminiProfile = isGeminiModelProfile(input, opts.hostKind || 'agy');
     const xhighProfile = isExtraHighEffortInput(input);
     const highProfile = isHighOrExtraHighEffortInput(input)
         || isHighOrExtraHighEffortInput({ modelName: agyState?.plannerModel })
         || (isOrchestratorInput(input, agyState) && !/(?:^|[-_\s(])(?:low|medium)(?:$|[)\s_-])/i.test(String(input?.modelName ?? agyState?.plannerModel ?? '')));
-    const handoff = buildPlanExecutionHandoff(workspaceDirs, planText, agyState, {
-        getGraph: opts.getGraph,
-        geminiProfile,
-        xhighProfile,
-        highProfile,
-        includeExecuteDirective: isExitPlan,
-    });
+    return { geminiProfile, xhighProfile, highProfile };
+}
+
+function stageDeferredExitPlanHandoff(agyState, workspaceDirs, planText, planHash) {
+    if (!planText || planHash === agyState?.lastEmittedPlanHash) return;
+    agyState.pendingPlanText = planText;
+    agyState.pendingPlanHash = planHash;
+    agyState.pendingPlanWorkspaceDirs = Array.isArray(workspaceDirs) ? [...workspaceDirs] : [];
+    agyState.pendingPlanHandoff = null;
+    agyState.pendingPlanSpans = [];
+}
+
+function commitBuiltPlanHandoff(agyState, handoff, planHash, isExitPlan) {
     agyState.pendingPlanText = null;
+    agyState.pendingPlanHash = handoff?.text ? planHash : null;
     agyState.pendingPlanWorkspaceDirs = [];
     agyState.pendingPlanHandoff = handoff?.text || null;
     agyState.pendingPlanSpans = handoff?.text ? (handoff.spans ?? []) : [];
     agyState.pendingPlanAwaitApproval = Boolean(!isExitPlan && handoff?.text);
+}
+
+export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, targetPath, agyState, opts = {} }) {
+    const resolvedTarget = targetPath || unquoteArg(toolInput?.Path ?? toolInput?.TargetFile ?? toolInput?.AbsolutePath ?? toolInput?.file_path ?? '');
+    if (!isPlanToolCall(toolName, toolInput, input, resolvedTarget)) return null;
+    const isExitPlan = toolName === 'exit_plan_mode' || toolName === 'ExitPlanMode';
+    // Routine edits to implementation_plan.md while already in execute phase must not spam repeated handoffs.
+    if (!isExitPlan && agyState?.orchestratorPhase === 'execute') return null;
+    const rawPlanText = extractPlanText(toolName, toolInput, input, resolvedTarget);
+    if (rawPlanText) agyState.lastPlanText = rawPlanText;
+    const planText = rawPlanText || (isExitPlan ? (agyState.lastPlanText ?? '') : '');
+    const planTargetFiles = resolvePlanTargetFiles(workspaceDirs, planText, { getGraph: opts.getGraph });
+    const planHash = planText ? hashPlanPayload(planText, planTargetFiles) : null;
+    if (planTargetFiles.length > 0) {
+        agyState.planTargetFiles = [...new Set([...(agyState.planTargetFiles ?? []), ...planTargetFiles])];
+        agyState.editTargetFiles = [...new Set([...(agyState.editTargetFiles ?? []), ...planTargetFiles])].slice(0, 6);
+    }
+    if (isExitPlan) resetStateForExitPlan(agyState, input);
+    // Single-shot deduplication: never re-stage or re-emit identical plan handoffs.
+    if (planHash && agyState?.lastEmittedPlanHash === planHash && !isExitPlan) {
+        return { deduped: true, targetFiles: planTargetFiles };
+    }
+    if (opts.deferHandoffBuild && isExitPlan) {
+        stageDeferredExitPlanHandoff(agyState, workspaceDirs, planText, planHash);
+        return { deferred: true, targetFiles: planTargetFiles };
+    }
+    const profiles = resolvePlanProfileFlags(input, agyState, opts);
+    const handoff = buildPlanExecutionHandoff(workspaceDirs, planText, agyState, {
+        getGraph: opts.getGraph,
+        ...profiles,
+        includeExecuteDirective: isExitPlan,
+    });
+    commitBuiltPlanHandoff(agyState, handoff, planHash, isExitPlan);
     return handoff;
 }
 
@@ -236,7 +259,7 @@ function resolveReadPostToolBounds(toolArgs, absTarget, outputRange, hostKind) {
     return { startLine, endLine };
 }
 
-export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input = null, recordMidLoop = true, hostKind = null }) {
+export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input = null, recordMidLoop = true, hostKind = null, opts = {} }) {
     if (!repoRoot || !targetPath || !existsSync(contextDirFor(repoRoot))) return null;
     const rel = normalizeRelFile(relative(resolve(repoRoot), resolve(targetPath)));
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
@@ -249,15 +272,13 @@ export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPa
     const key = `${labelPrefixForRepo(workspaceDirs, repoRoot)}${rel}`;
     agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === 'object' ? agyState.seenSpans : {};
     mergeSpan(agyState.seenSpans, key, startLine, endLine);
-    try {
-        const st = statSync(absTarget);
-        if (st.isFile()) {
-            agyState.seenMtimes = agyState.seenMtimes && typeof agyState.seenMtimes === 'object' ? agyState.seenMtimes : {};
-            agyState.seenMtimes[key] = st.mtimeMs;
-        }
-    } catch { /* ignore */ }
+    const st = tryStatSync(absTarget);
+    if (st?.isFile()) {
+        agyState.seenMtimes = agyState.seenMtimes && typeof agyState.seenMtimes === 'object' ? agyState.seenMtimes : {};
+        agyState.seenMtimes[key] = st.mtimeMs;
+    }
     agyState.lastReadRelFile = rel;
-    if (recordMidLoop && !agyState.turn0Matched && !agyState.midLoopHintEmitted && !agyState.pendingMidLoopFile) {
+    if (recordMidLoop && !agyState.turn0Matched && !agyState.midLoopHintEmitted && !agyState.pendingMidLoopFile && isIndexedSourceFile(repoRoot, rel, opts)) {
         agyState.pendingMidLoopFile = rel;
     }
     return rel;
@@ -395,7 +416,7 @@ function hasSeenFileInState(seenSpans, relNorm, prefix = '') {
 function collectNonFileNodeStarts(graph, rel) {
     const nodeStarts = [];
     for (const n of graph?._nodesByPath?.get(rel) ?? []) {
-        if (n.kind === 'file') continue;
+        if (isFileLikeNode(n)) continue;
         const r = spanRange(n.span);
         if (r?.start) nodeStarts.push(r.start);
     }
@@ -481,6 +502,276 @@ function clearEditFileReadTrackers(agyState, rel, key) {
         delete agyState.lastFileReadEnd[rel];
         delete agyState.lastFileReadEnd[key];
     }
+    if (Array.isArray(agyState.warnedReadKeys)) {
+        agyState.warnedReadKeys = agyState.warnedReadKeys.filter((k) => !k.startsWith(`${rel}:`) && !k.startsWith(`${key}:`));
+    }
+    if (typeof agyState.lastWarnedReadKey === 'string' && (agyState.lastWarnedReadKey.startsWith(`${rel}:`) || agyState.lastWarnedReadKey.startsWith(`${key}:`))) {
+        agyState.lastWarnedReadKey = null;
+    }
+}
+
+function resolveEditedSymbolName(repoRoot, editedFile, rel, chunks, opts = {}) {
+    if (!repoRoot || !rel) return null;
+    try {
+        const graph = typeof opts.getGraph === 'function' ? opts.getGraph(repoRoot) : loadGraphCached(contextDirFor(repoRoot));
+        const nodes = (graph?._nodesByPath?.get(rel) ?? []).filter((n) => !isFileLikeNode(n) && n.name && n.span);
+        if (nodes.length === 0) return null;
+        let editLine = 0;
+        if (Array.isArray(chunks) && chunks.length > 0) {
+            const first = chunks[0];
+            if (Number(first?.startLine) > 0) {
+                editLine = Number(first.startLine);
+            } else if (first?.newText) {
+                const diskLines = readDiskLinesSafe(editedFile);
+                editLine = findChunkStartLineOnDisk(diskLines, String(first.newText).split(/\r?\n/));
+            }
+        }
+        if (!(editLine > 0)) return null;
+        let best = null;
+        let bestLen = Infinity;
+        for (const n of nodes) {
+            const r = spanRange(n.span);
+            if (!r || editLine < r.start || editLine > r.end) continue;
+            const len = r.end - r.start;
+            if (len < bestLen) {
+                bestLen = len;
+                best = n.name;
+            }
+        }
+        return best;
+    } catch {
+        return null;
+    }
+}
+
+function findNearestOccurrenceIndex(src, needle, startLine = 0) {
+    const first = src.indexOf(needle);
+    if (first === -1) return -1;
+    const second = src.indexOf(needle, first + 1);
+    if (second === -1) return first;
+    if (!(startLine > 0)) return -1;
+    let targetOffset = 0;
+    let curLine = 1;
+    for (let i = 0; i < src.length && curLine < startLine; i++) {
+        if (src.charCodeAt(i) === 10) curLine += 1;
+        targetOffset = i + 1;
+    }
+    let bestIdx = first;
+    let bestDist = Math.abs(first - targetOffset);
+    let pos = second;
+    while (pos !== -1) {
+        const dist = Math.abs(pos - targetOffset);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = pos;
+        }
+        pos = src.indexOf(needle, pos + 1);
+    }
+    return bestIdx;
+}
+
+function reconstructBeforeTextFromChunks(afterSrc, chunks) {
+    if (!Array.isArray(chunks) || chunks.length === 0) return { noOp: false, beforeText: null };
+    if (chunks.every((c) => String(c?.oldText ?? '') === String(c?.newText ?? ''))) {
+        return { noOp: true, beforeText: afterSrc };
+    }
+    let cur = afterSrc;
+    for (let i = chunks.length - 1; i >= 0; i--) {
+        const oldText = String(chunks[i]?.oldText ?? '');
+        const newText = String(chunks[i]?.newText ?? '');
+        if (oldText === newText) continue;
+        if (newText.length === 0) {
+            const sl = Number(chunks[i]?.startLine) || 0;
+            if (!(sl > 0)) return { noOp: false, beforeText: null };
+            const lines = cur.split('\n');
+            lines.splice(Math.max(0, sl - 1), 0, oldText);
+            cur = lines.join('\n');
+            continue;
+        }
+        const idx = findNearestOccurrenceIndex(cur, newText, Number(chunks[i]?.startLine) || 0);
+        if (idx === -1) return { noOp: false, beforeText: null };
+        cur = `${cur.slice(0, idx)}${oldText}${cur.slice(idx + newText.length)}`;
+    }
+    return { noOp: false, beforeText: cur };
+}
+
+function deferOffCriticalPath(fn) {
+    if (typeof setImmediate === 'function') {
+        const imm = setImmediate(fn);
+        if (typeof imm?.unref === 'function') imm.unref();
+        return;
+    }
+    const t = setTimeout(fn, 0);
+    if (typeof t?.unref === 'function') t.unref();
+}
+
+function notifyFileEditedAsync(fn, repoRoot, editedFile) {
+    if (typeof fn !== 'function') return;
+    deferOffCriticalPath(() => {
+        try {
+            fn(repoRoot, editedFile);
+        } catch (err) {
+            if (process.env.PLEXER_DEBUG) console.error(`[plexer] onFileEdited failed (${err?.message ?? err})`);
+        }
+    });
+}
+
+function appendPendingAdvisory(agyState, msg) {
+    if (!agyState || !msg) return;
+    if (!agyState.pendingAdvisory) {
+        agyState.pendingAdvisory = msg;
+    } else if (!agyState.pendingAdvisory.includes(msg)) {
+        agyState.pendingAdvisory = `${agyState.pendingAdvisory}\n${msg}`;
+    }
+}
+
+function extractEditDiffText(toolArgs) {
+    if (!toolArgs || typeof toolArgs !== 'object') return '';
+    const chunks = extractEditChunks(toolArgs);
+    if (Array.isArray(chunks) && chunks.length > 0) {
+        return chunks.map((c) => `${c.oldText ?? ''}\n${c.newText ?? ''}`).join('\n');
+    }
+    const direct = toolArgs.CodeContent ?? toolArgs.Content ?? toolArgs.content ?? toolArgs.patch ?? toolArgs.command ?? toolArgs.CommandLine ?? '';
+    return typeof direct === 'string' ? direct : '';
+}
+
+function isPathAlreadyEditedInSession(agyState, relPath, prefix = '') {
+    const norm = normalizeRelFile(relPath);
+    if (!norm) return false;
+    const edited = agyState?.workingSet?.editedFiles;
+    if (!Array.isArray(edited) || edited.length === 0) return false;
+    const prefixed = prefix ? normalizeRelFile(`${prefix}${norm}`) : '';
+    return edited.some((ef) => {
+        const ne = normalizeRelFile(ef);
+        return Boolean(ne && (ne === norm || (prefixed && ne === prefixed) || ne.endsWith(`/${norm}`) || norm.endsWith(`/${ne}`)));
+    });
+}
+
+function hasEmittedDriftForFile(agyState, absRoot, rel) {
+    const byRepo = agyState?.emittedDriftFilesByRepo;
+    if (byRepo && typeof byRepo === 'object' && Array.isArray(byRepo[absRoot])) {
+        return byRepo[absRoot].includes(rel);
+    }
+    return Array.isArray(agyState?.emittedDriftFiles) && agyState.emittedDriftFiles.includes(rel);
+}
+
+function markEmittedDriftForFile(agyState, absRoot, rel) {
+    if (!agyState || typeof agyState !== 'object') return;
+    agyState.emittedDriftFilesByRepo = agyState.emittedDriftFilesByRepo && typeof agyState.emittedDriftFilesByRepo === 'object'
+        ? agyState.emittedDriftFilesByRepo
+        : {};
+    const list = Array.isArray(agyState.emittedDriftFilesByRepo[absRoot]) ? agyState.emittedDriftFilesByRepo[absRoot] : [];
+    if (!list.includes(rel)) list.push(rel);
+    agyState.emittedDriftFilesByRepo[absRoot] = list;
+    agyState.emittedDriftFiles = Array.isArray(agyState.emittedDriftFiles) ? agyState.emittedDriftFiles : [];
+    if (!agyState.emittedDriftFiles.includes(rel)) agyState.emittedDriftFiles.push(rel);
+}
+
+/**
+ * Decoupled Cross-Artifact / Contract Drift Nudge (`<= 180 B`, max 3 unique paths,
+ * once per edited file per session). Fires on ANY edit regardless of Turn-0 inclusion
+ * or whether a function signature/export changed.
+ */
+export function buildCrossArtifactDriftNudge(repoRoot, rel, agyState, { toolArgs = null, rawText = '', prefix = '', getGraph = null } = {}) {
+    if (!repoRoot || !rel || !agyState) return null;
+    const absRoot = resolve(repoRoot);
+    const normRel = normalizeRelFile(rel);
+    if (!normRel || hasEmittedDriftForFile(agyState, absRoot, normRel)) return null;
+    const graph = typeof getGraph === 'function' ? getGraph(repoRoot) : loadGraphCached(contextDirFor(repoRoot));
+    if (!graph) return null;
+    const pathNodes = graph._nodesByPath?.get(normRel) ?? (graph.nodes ?? []).filter((n) => n.path === normRel);
+    const targetIds = pathNodes.map((n) => n.id).filter(Boolean);
+    const contextText = rawText || extractEditDiffText(toolArgs);
+    const coupled = collectCoupledArtifacts(graph, [normRel], targetIds, {
+        contextText,
+        maxItems: 3,
+        excludePath: (p) => p === normRel
+            || hasSeenFileInState(agyState.seenSpans, p, prefix)
+            || isPathAlreadyEditedInSession(agyState, p, prefix),
+    });
+    if (coupled.length === 0) return null;
+    const msg = formatDriftNudge(normRel, coupled, 180);
+    if (!msg) return null;
+    markEmittedDriftForFile(agyState, absRoot, normRel);
+    return msg;
+}
+
+function buildShellEditDriftNudge(repoRoot, relFiles, cmd, agyState, prefix, opts) {
+    for (const rel of relFiles ?? []) {
+        const msg = buildCrossArtifactDriftNudge(repoRoot, rel, agyState, {
+            rawText: cmd,
+            prefix,
+            getGraph: opts?.getGraph,
+        });
+        if (msg) return msg;
+    }
+    return null;
+}
+
+function checkPostEditSyntaxGuard(repoRoot, editedFile, rel, opts, toolArgs = null) {
+    if (opts?.envFlags?.noSyntaxGuard === true || process.env.PLEXER_NO_SYNTAX_GUARD === '1') return null;
+    if (!loadMiddlewareConfig(repoRoot).syntaxGuard) return null;
+    try {
+        const st = statSync(editedFile);
+        if (!st.isFile() || st.size > 65536) return null;
+        const src = readFileSync(editedFile, 'utf8');
+        const chunks = extractEditChunks(toolArgs);
+        const { noOp, beforeText } = reconstructBeforeTextFromChunks(src, chunks);
+        if (noOp) return null;
+        const check = checkSyntaxDeltaSync(editedFile, beforeText, src);
+        if (check === null) {
+            deferOffCriticalPath(() => { void warmAstGuardGrammars([editedFile]); });
+            return null;
+        }
+        if (!check.ok && check.afterErrors > 0) {
+            const loc = check.firstErrorLine ? `:L${check.firstErrorLine}` : '';
+            const snip = check.firstErrorSnippet ? ` ("${check.firstErrorSnippet}")` : '';
+            return `[plexer] syntax guard: ${check.afterErrors} parse error(s) in ${rel}${loc}${snip} — fix syntax before running tests.`;
+        }
+    } catch { /* non-fatal */ }
+    return null;
+}
+
+function maybeStagePostEditSyntaxGuard(repoRoot, editedFile, rel, agyState, opts, toolArgs = null) {
+    const msg = checkPostEditSyntaxGuard(repoRoot, editedFile, rel, opts, toolArgs);
+    appendPendingAdvisory(agyState, msg);
+}
+
+function unwrapExecCommandForCheck(rawCmd) {
+    const cmd = String(rawCmd || '').trim();
+    if (!cmd) return '';
+    const b64m = /\bplexer(?:\.js)?['"]?\s+exec\b[^]*?--b64\s+['"]?([A-Za-z0-9+/=_-]+)['"]?/.exec(cmd);
+    if (b64m?.[1]) {
+        try {
+            const decoded = Buffer.from(b64m[1], 'base64').toString('utf8').trim();
+            if (decoded) return decoded;
+        } catch { /* fallback to raw */ }
+    }
+    const dashM = /\bplexer(?:\.js)?['"]?\s+exec\b[^\n]*?\s--\s+(.+)$/.exec(cmd);
+    if (dashM?.[1]) return dashM[1].trim();
+    return cmd;
+}
+
+function extractShellExitCode(input) {
+    const raw = input?.toolCall?.exitCode ?? input?.tool_response?.exitCode ?? input?.tool_response?.exit_code ?? input?.exitCode;
+    if (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))) {
+        return Number(raw);
+    }
+    const rawOut = input?.toolCall?.output ?? input?.tool_response ?? input?.toolOutput ?? input?.output ?? '';
+    const outText = typeof rawOut === 'string'
+        ? rawOut
+        : (typeof rawOut?.text === 'string' ? rawOut.text : (typeof rawOut?.stdout === 'string' ? rawOut.stdout : ''));
+    const m = /Command exited with code (\d+)/i.exec(outText);
+    if (m) return Number.parseInt(m[1], 10);
+    return hasToolErrorPayload(input) ? 1 : 0;
+}
+
+function maybeRecordWorkingSetCheck(agyState, rawCmd, input) {
+    const innerCmd = unwrapExecCommandForCheck(rawCmd);
+    if (!innerCmd) return false;
+    if (!isTestRunnerCommand(innerCmd) && !isLintOrBuildCommand(innerCmd)) return false;
+    recordWorkingSetCheck(agyState, innerCmd, extractShellExitCode(input));
+    return true;
 }
 
 export function recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agyState, opts = {}, toolArgs = null) {
@@ -490,11 +781,14 @@ export function recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agySt
     const rel = normalizeRelFile(relative(resolve(repoRoot), resolve(editedFile)));
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) return;
     agyState.lastTouchedPath = editedFile;
+    const chunks = extractEditChunks(toolArgs);
+    const symName = resolveEditedSymbolName(repoRoot, editedFile, rel, chunks, opts);
+    recordWorkingSetEdit(agyState, rel, symName);
     recordFileEdit(repoRoot, editedFile, { skipBlast: true });
     const prefix = labelPrefixForRepo(workspaceDirs, repoRoot);
     const key = `${prefix}${rel}`;
     agyState.emittedBlastFiles = Array.isArray(agyState.emittedBlastFiles) ? agyState.emittedBlastFiles : [];
-    invalidateSpansForEditChunks(agyState.seenSpans, key, editedFile, extractEditChunks(toolArgs));
+    invalidateSpansForEditChunks(agyState.seenSpans, key, editedFile, chunks);
     clearTurn0SeenKey(agyState, rel, key);
     clearEditFileReadTrackers(agyState, rel, key);
     if (!agyState.emittedBlastFiles.includes(key) && !isEditedFileKnownToTurn0OrPlan(agyState, rel, key) && editTouchesSignatureOrExport(repoRoot, editedFile, rel, toolArgs, opts)) {
@@ -511,7 +805,14 @@ export function recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agySt
     }
     const sid = opts.sessionId || opts.sid || null;
     if (sid) checkSwarmEditCollision(sid, repoRoot, editedFile, agyState, opts);
-    if (typeof opts.onFileEdited === 'function') opts.onFileEdited(repoRoot, editedFile);
+    const driftMsg = buildCrossArtifactDriftNudge(repoRoot, rel, agyState, {
+        toolArgs,
+        prefix,
+        getGraph: opts.getGraph,
+    });
+    appendPendingAdvisory(agyState, driftMsg);
+    maybeStagePostEditSyntaxGuard(repoRoot, editedFile, rel, agyState, opts, toolArgs);
+    notifyFileEditedAsync(opts.onFileEdited, repoRoot, editedFile);
 }
 
 function hasToolErrorPayload(input) {
@@ -538,68 +839,110 @@ function clearFailedAgyEditSpans(agyState, workspaceDirs, repoRoot, targetPath) 
     if (typeof agyState.lastBlockedReadKey === 'string' && agyState.lastBlockedReadKey.startsWith(`${rel}:`)) {
         agyState.lastBlockedReadKey = null;
     }
+    if (Array.isArray(agyState.warnedReadKeys)) {
+        agyState.warnedReadKeys = agyState.warnedReadKeys.filter((k) => !k.startsWith(`${rel}:`));
+    }
+    if (typeof agyState.lastWarnedReadKey === 'string' && agyState.lastWarnedReadKey.startsWith(`${rel}:`)) {
+        agyState.lastWarnedReadKey = null;
+    }
+}
+
+function extractNormalizedShellCmd(toolArgs) {
+    const rawShell = toolArgs?.CommandLine ?? toolArgs?.command ?? '';
+    if (Array.isArray(rawShell)) {
+        return rawShell.length === 3 && /^-[a-z]*c$/i.test(String(rawShell[1] ?? ''))
+            ? String(rawShell[2] ?? '')
+            : rawShell.join(' ');
+    }
+    return unquoteArg(rawShell);
+}
+
+function applyAgyEnterPlanMode(agyState, input) {
+    agyState.isOrchestratorModel = true;
+    const m = String(input?.modelName ?? input?.model ?? '').trim();
+    if (m) agyState.executorModel = m;
+    agyState.orchestratorPhase = 'plan';
+    agyState.pendingPlanHandoff = null;
+    agyState.pendingPlanText = null;
+    agyState.pendingPlanWorkspaceDirs = [];
+    agyState.pendingPlanSpans = [];
+    agyState.pendingPlanAwaitApproval = false;
+}
+
+function handleAgyShellPostTool(agyState, workspaceDirs, repoRoot, toolArgs, input, callOpts) {
+    const cmd = extractNormalizedShellCmd(toolArgs);
+    if (!cmd) return;
+    const isGitMut = GIT_MUTATION_RE.test(cmd);
+    const shellEdit = !isGitMut ? detectShellSourceEdit(cmd, repoRoot, callOpts.getGraph, { includeRedirects: true }) : null;
+    if (shellEdit?.files?.length) {
+        const prefix = labelPrefixForRepo(workspaceDirs, repoRoot);
+        const keys = shellEdit.files.flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel]));
+        invalidateShellTouchedRelFiles(agyState, keys);
+        for (const rel of shellEdit.files) recordWorkingSetEdit(agyState, rel, null);
+        markEditMutationOnState(agyState);
+        agyState.editedInPrompt = true;
+        appendPendingAdvisory(agyState, buildShellEditDriftNudge(repoRoot, shellEdit.files, cmd, agyState, prefix, callOpts));
+        notifyFileEditedAsync(callOpts.onFileEdited, repoRoot);
+    } else if (isGitMut) {
+        invalidateGitMutationSpans(agyState, cmd, repoRoot);
+        notifyFileEditedAsync(callOpts.onFileEdited, repoRoot);
+    }
+    maybeRecordWorkingSetCheck(agyState, cmd, input);
+}
+
+function dispatchAgyPostToolAction(toolName, agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input, callOpts) {
+    if (READ_TOOLS_RE.test(toolName)) {
+        recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input, opts: callOpts });
+        return;
+    }
+    if (SHELL_TOOLS_RE.test(toolName)) {
+        handleAgyShellPostTool(agyState, workspaceDirs, repoRoot, toolArgs, input, callOpts);
+        return;
+    }
+    if (!EDIT_TOOLS_RE.test(toolName)) return;
+    if (hasToolErrorPayload(input)) {
+        clearFailedAgyEditSpans(agyState, workspaceDirs, repoRoot, targetPath);
+        return;
+    }
+    agyState.editedInPrompt = true;
+    recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agyState, callOpts, toolArgs);
 }
 
 export function handleAgyPostTool(input, opts = {}) {
     if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
-    const { sid, agyState, dir } = loadAgyContext(input, { ...opts, skipTranscriptParse: true });
+    const fallbackEdit = Boolean(opts._fallbackLastEditedFile);
+    const { sid, agyState, dir } = loadAgyContext(input, fallbackEdit ? opts : { ...opts, skipTranscriptParse: true });
     const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
-    const toolName = String(input?.toolCall?.name ?? input?.tool_name ?? '');
+    const toolName = String(input?.toolCall?.name ?? input?.tool_name ?? (fallbackEdit ? 'edit_file' : ''));
     const toolArgs = input?.toolCall?.args ?? input?.tool_input ?? input?.args ?? {};
-    const targetPath = resolveToolTargetPath(input);
-    const repoRoot = pickRepoForTargetPath(targetPath, workspaceDirs, dir);
+    const targetPath = resolveToolTargetPath(input) || (fallbackEdit ? agyState.lastEditedFile : '');
+    if (fallbackEdit) agyState.lastEditedFile = null;
+    const repoRoot = pickRepoForTargetPath(targetPath, workspaceDirs, (fallbackEdit && targetPath ? findNearestRepoAncestor(targetPath) : null) ?? dir);
     const callOpts = opts.sessionId ? opts : { ...opts, sessionId: sid };
     if (isEnterPlanToolCall(toolName)) {
-        agyState.isOrchestratorModel = true;
-        const m = String(input?.modelName ?? input?.model ?? '').trim();
-        if (m) agyState.executorModel = m;
-        agyState.orchestratorPhase = 'plan';
-        agyState.pendingPlanHandoff = null;
-        agyState.pendingPlanText = null;
-        agyState.pendingPlanWorkspaceDirs = [];
-        agyState.pendingPlanSpans = [];
-        agyState.pendingPlanAwaitApproval = false;
+        applyAgyEnterPlanMode(agyState, input);
         saveAgyContext(sid, agyState, opts);
         return emitHookPayload('{}\n', opts);
     }
     const staged = stagePlanHandoff({ workspaceDirs, toolName, toolInput: toolArgs, input, targetPath, agyState, opts: { ...callOpts, deferHandoffBuild: true } });
     if (staged) { saveAgyContext(sid, agyState, opts); return emitHookPayload('{}\n', opts); }
     if (!isIsolatedBenchDir(repoRoot, opts.envFlags)) {
-        if (READ_TOOLS_RE.test(toolName)) {
-            recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input });
-        } else if (EDIT_TOOLS_RE.test(toolName)) {
-            if (hasToolErrorPayload(input)) {
-                clearFailedAgyEditSpans(agyState, workspaceDirs, repoRoot, targetPath);
-            } else {
-                agyState.editedInPrompt = true;
-                recordEditBlastForAgy(workspaceDirs, repoRoot, targetPath, agyState, callOpts, toolArgs);
-            }
-        }
+        dispatchAgyPostToolAction(toolName, agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input, callOpts);
     }
     saveAgyContext(sid, agyState, opts);
     return emitHookPayload('{}\n', opts);
 }
 
 export function handleAgyPostEdit(input, opts = {}) {
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
-    const { sid, agyState, dir } = loadAgyContext(input, opts);
-    const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
-    const rawTarget = resolveToolTargetPath(input) || agyState.lastEditedFile;
-    const toolArgs = input?.toolCall?.args ?? input?.tool_input ?? input?.args ?? null;
-    const callOpts = opts.sessionId ? opts : { ...opts, sessionId: sid };
-    agyState.lastEditedFile = null;
-    agyState.editedInPrompt = true;
-    if (rawTarget) {
-        const repoRoot = pickRepoForTargetPath(rawTarget, workspaceDirs, findNearestRepoAncestor(rawTarget) ?? dir);
-        if (!isIsolatedBenchDir(repoRoot, opts.envFlags)) recordEditBlastForAgy(workspaceDirs, repoRoot, rawTarget, agyState, callOpts, toolArgs);
-    }
-    saveAgyContext(sid, agyState, opts);
-    return emitHookPayload('{}\n', opts);
+    return handleAgyPostTool(input, { ...opts, _fallbackLastEditedFile: true });
 }
 
 export function handleAgyStop(input, opts = {}) {
     const allow = `${JSON.stringify({ decision: 'allow' })}\n`;
     if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload(allow, opts);
+    if (!opts.sessionStore && Math.random() < 0.05) {
+        try { pruneStaleAgySessions(); } catch { /* best-effort */ }
+    }
     const { sid, agyState, dir } = loadAgyContext(input, opts);
     if (agyState._dirtyTranscriptOffset) saveAgyContext(sid, agyState, opts);
     for (const wsDir of activeWorkspaceDirs(input, agyState, dir, opts)) {
@@ -637,17 +980,17 @@ function handleHostReadPostTool(hostKind, root, targetPath, toolInput, sid, opts
     const targetRepo = nearestPlexerRoot(targetPath || root)?.root ?? root;
     if (isIsolatedBenchDir(targetRepo, opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitContextIfAny(hostKind, '', opts);
     const agyState = readEngineSession(sid, opts);
-    const rel = recordReadPostTool({ agyState, workspaceDirs: [targetRepo], repoRoot: targetRepo, targetPath, toolArgs: toolInput, input, recordMidLoop: false, hostKind });
+    const rel = recordReadPostTool({ agyState, workspaceDirs: [targetRepo], repoRoot: targetRepo, targetPath, toolArgs: toolInput, input, recordMidLoop: false, hostKind, opts });
     let hint = null;
     if (rel && !agyState.turn0Matched && !agyState.midLoopHintEmitted && isIndexedSourceFile(targetRepo, rel, opts)) {
-        hint = buildMidLoopHint(targetRepo, contextDirFor(targetRepo), rel, opts);
+        hint = buildMidLoopHint(targetRepo, contextDirFor(targetRepo), rel, { ...opts, seenSpans: agyState.seenSpans });
         agyState.midLoopHintEmitted = true;
     }
     saveAgyContext(sid, agyState, opts);
     return emitContextIfAny(hostKind, hint, opts);
 }
 
-const GIT_MUTATION_RE = /\bgit\s+(?:checkout|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b/;
+const GIT_MUTATION_RE = /\bgit\s+(?:checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b/;
 
 function invalidateShellTouchedRelFiles(agyState, relFiles) {
     for (const rel of relFiles) {
@@ -677,23 +1020,33 @@ function invalidateGitMutationSpans(agyState, cmd, root) {
     markEditMutationOnState(agyState);
 }
 
-function handleHostShellPostTool(hostKind, root, toolInput, sid, opts) {
-    const cmd = unquoteArg(toolInput?.command ?? toolInput?.CommandLine ?? '');
+function handleHostShellPostTool(hostKind, root, toolInput, sid, opts, input = null) {
+    const cmd = extractNormalizedShellCmd(toolInput);
     if (!cmd) return emitContextIfAny(hostKind, '', opts);
     const isGitMut = GIT_MUTATION_RE.test(cmd);
-    const shellEdit = !isGitMut ? detectShellSourceEdit(cmd, root, opts.getGraph) : null;
-    if (!isGitMut && !shellEdit) return emitContextIfAny(hostKind, '', opts);
+    const shellEdit = !isGitMut ? detectShellSourceEdit(cmd, root, opts.getGraph, { includeRedirects: true }) : null;
+    const innerCmd = unwrapExecCommandForCheck(cmd);
+    const isCheckCmd = Boolean(innerCmd && (isTestRunnerCommand(innerCmd) || isLintOrBuildCommand(innerCmd)));
+    if (!isGitMut && !shellEdit && !isCheckCmd) return emitContextIfAny(hostKind, '', opts);
     const agyState = readEngineSession(sid, opts);
     if (!agyState.seenSpans || typeof agyState.seenSpans !== 'object') agyState.seenSpans = {};
+    let driftMsg = null;
     if (shellEdit?.files?.length) {
         invalidateShellTouchedRelFiles(agyState, shellEdit.files);
+        for (const rel of shellEdit.files) recordWorkingSetEdit(agyState, rel, null);
         markEditMutationOnState(agyState);
         agyState.editedInPrompt = true;
+        driftMsg = buildShellEditDriftNudge(root, shellEdit.files, cmd, agyState, '', opts);
+        notifyFileEditedAsync(opts.onFileEdited, root);
     } else if (isGitMut) {
         invalidateGitMutationSpans(agyState, cmd, root);
+        notifyFileEditedAsync(opts.onFileEdited, root);
+    }
+    if (isCheckCmd) {
+        recordWorkingSetCheck(agyState, innerCmd, extractShellExitCode(input));
     }
     saveAgyContext(sid, agyState, opts);
-    return emitContextIfAny(hostKind, '', opts);
+    return emitContextIfAny(hostKind, driftMsg || '', opts);
 }
 
 function handleHostEditErrorPostTool(hostKind, root, edited, sid, opts) {
@@ -717,32 +1070,80 @@ function handleCursorPostEditTool(root, edited, sid, toolInput, opts) {
         const absEdited = isAbsolute(edited) ? edited : join(root, edited);
         const rel = normalizeRelFile(relative(resolve(root), resolve(absEdited)));
         if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-            invalidateSpansForEditChunks(agyState.seenSpans, rel, absEdited, extractEditChunks(toolInput));
+            const chunks = extractEditChunks(toolInput);
+            const symName = resolveEditedSymbolName(root, absEdited, rel, chunks, opts);
+            recordWorkingSetEdit(agyState, rel, symName);
+            invalidateSpansForEditChunks(agyState.seenSpans, rel, absEdited, chunks);
+            const driftMsg = buildCrossArtifactDriftNudge(root, rel, agyState, {
+                toolArgs: toolInput,
+                getGraph: opts.getGraph,
+            });
+            appendPendingAdvisory(agyState, driftMsg);
+            maybeStagePostEditSyntaxGuard(root, absEdited, rel, agyState, opts, toolInput);
         }
         saveAgyContext(sid, agyState, opts);
         recordFileEdit(root, edited, { skipBlast: true });
-        if (typeof opts.onFileEdited === 'function') opts.onFileEdited(root, absEdited);
+        notifyFileEditedAsync(opts.onFileEdited, root, absEdited);
     }
     return emitHookPayload('{}\n', opts);
 }
 
-function recordAndEmitHostEditBlast(hostKind, root, absEdited, rel, agyState, sid, toolInput, opts) {
-    const agyOrientedInRoot = Array.isArray(agyState.orientedDirs) && agyState.orientedDirs.includes(resolve(root));
-    const matchesRel = (p) => {
-        const pf = String(p).split(':')[0].replace(/\\/g, '/');
-        return pf === rel || rel.endsWith(`/${pf}`);
-    };
-    const agyInTurn0 = agyOrientedInRoot && (agyState.injectedPointers ?? []).some(matchesRel);
-    const targetKnownForClaude = hostKind === 'claude' && (
-        (Array.isArray(agyState.editTargetFiles) && agyState.editTargetFiles.some((tf) => tf === rel || rel.endsWith(`/${tf}`)))
-        || (Array.isArray(agyState.planTargetFiles) && agyState.planTargetFiles.some((tf) => tf === rel || rel.endsWith(`/${tf}`)))
+function matchesRelPointer(pointer, rel) {
+    const pf = String(pointer).split(':')[0].replace(/\\/g, '/');
+    return pf === rel || rel.endsWith(`/${pf}`);
+}
+
+function isHostEditSuppressedForCodeBlast(hostKind, absRoot, rel, agyState) {
+    const agyOrientedInRoot = Array.isArray(agyState.orientedDirs) && agyState.orientedDirs.includes(absRoot);
+    if (agyOrientedInRoot && (agyState.injectedPointers ?? []).some((p) => matchesRelPointer(p, rel))) {
+        return true;
+    }
+    if (hostKind !== 'claude') return false;
+    const knownLists = [
+        ...(Array.isArray(agyState.editTargetFiles) ? agyState.editTargetFiles : []),
+        ...(Array.isArray(agyState.planTargetFiles) ? agyState.planTargetFiles : []),
+    ];
+    return knownLists.some((tf) => tf === rel || rel.endsWith(`/${tf}`));
+}
+
+function hasHostEmittedCodeBlast(agyState, absRoot, rel) {
+    const hadRepoMap = Boolean(
+        agyState.emittedBlastFilesByRepo
+        && typeof agyState.emittedBlastFilesByRepo === 'object'
+        && Object.keys(agyState.emittedBlastFilesByRepo).length > 0,
     );
-    if (agyInTurn0 || targetKnownForClaude || !editTouchesSignatureOrExport(root, absEdited, rel, toolInput, opts))
-        return null;
-    const legacySess = readSession(root, sid);
-    const legacyEmitted = Array.isArray(legacySess.emittedBlastFiles) ? legacySess.emittedBlastFiles : [];
-    if (legacyEmitted.includes(rel) || (legacySess.injectedPointers ?? []).some(matchesRel))
-        return null;
+    const repoBlast = hadRepoMap && Array.isArray(agyState.emittedBlastFilesByRepo[absRoot])
+        ? agyState.emittedBlastFilesByRepo[absRoot]
+        : [];
+    const legacyList = Array.isArray(agyState.emittedBlastFiles) ? agyState.emittedBlastFiles : [];
+    return repoBlast.includes(rel) || (!hadRepoMap && legacyList.includes(rel));
+}
+
+function persistHostCodeBlastEmission(hostKind, root, absRoot, rel, agyState, sid) {
+    agyState.emittedBlastFilesByRepo = agyState.emittedBlastFilesByRepo && typeof agyState.emittedBlastFilesByRepo === 'object'
+        ? agyState.emittedBlastFilesByRepo
+        : {};
+    const repoBlast = Array.isArray(agyState.emittedBlastFilesByRepo[absRoot]) ? agyState.emittedBlastFilesByRepo[absRoot] : [];
+    if (!repoBlast.includes(rel)) repoBlast.push(rel);
+    agyState.emittedBlastFilesByRepo[absRoot] = repoBlast;
+    agyState.emittedBlastFiles = Array.isArray(agyState.emittedBlastFiles) ? agyState.emittedBlastFiles : [];
+    if (!agyState.emittedBlastFiles.includes(rel)) agyState.emittedBlastFiles.push(rel);
+    if (hostKind !== 'claude' || !sid) return;
+    try {
+        const legacy = readSession(root, sid);
+        legacy.emittedBlastFiles = Array.isArray(legacy.emittedBlastFiles) ? legacy.emittedBlastFiles : [];
+        if (!legacy.emittedBlastFiles.includes(rel)) {
+            legacy.emittedBlastFiles.push(rel);
+            writeSession(root, sid, legacy);
+        }
+    } catch { /* best-effort legacy sync */ }
+}
+
+function recordAndEmitHostEditBlast(hostKind, root, absEdited, rel, agyState, sid, toolInput, opts) {
+    const absRoot = resolve(root);
+    if (isHostEditSuppressedForCodeBlast(hostKind, absRoot, rel, agyState)) return null;
+    if (!editTouchesSignatureOrExport(root, absEdited, rel, toolInput, opts)) return null;
+    if (hasHostEmittedCodeBlast(agyState, absRoot, rel)) return null;
     const graph = typeof opts.getGraph === 'function' ? opts.getGraph(root) : loadGraphCached(contextDirFor(root));
     const blastCap = hostKind === 'claude' ? 4 : 8;
     const blastMaxBytes = hostKind === 'claude' ? 350 : 600;
@@ -750,10 +1151,7 @@ function recordAndEmitHostEditBlast(hostKind, root, absEdited, rel, agyState, si
         maxBytes: blastMaxBytes,
         isPathSeen: (callerRel) => hasSeenFileInState(agyState.seenSpans, normalizeRelFile(callerRel), ''),
     }) : null;
-    if (gatedBr) {
-        legacySess.emittedBlastFiles = [...legacyEmitted, rel];
-        writeSession(root, sid, legacySess);
-    }
+    if (gatedBr) persistHostCodeBlastEmission(hostKind, root, absRoot, rel, agyState, sid);
     return gatedBr;
 }
 
@@ -767,7 +1165,7 @@ export function handleHostPostTool(hostKind, input, opts = {}) {
     const targetPath = unquoteArg(toolInput?.file_path ?? toolInput?.path ?? toolInput?.Path ?? input?.file_path ?? '');
     const sid = resolveHostSessionId(input, opts.envFlags);
     if (/^(?:Read|read_file|view_file)$/i.test(toolName)) return handleHostReadPostTool(hostKind, root, targetPath, toolInput, sid, opts, input);
-    if (/^(?:Bash|run_shell_command|shell)$/i.test(toolName)) return handleHostShellPostTool(hostKind, root, toolInput, sid, opts);
+    if (/^(?:Bash|run_shell_command|shell)$/i.test(toolName)) return handleHostShellPostTool(hostKind, root, toolInput, sid, opts, input);
     if (/^(?:ExitPlanMode|exit_plan_mode)$/i.test(toolName)) {
         const agyState = readEngineSession(sid, opts);
         const handoff = stagePlanHandoff({ workspaceDirs: [root], toolName, toolInput, input, targetPath, agyState, opts });
@@ -784,17 +1182,29 @@ export function handleHostPostTool(hostKind, input, opts = {}) {
     markEditMutationOnState(agyState);
     const absEdited = isAbsolute(edited) ? edited : join(root, edited);
     const rel = normalizeRelFile(relative(resolve(root), resolve(absEdited)));
-    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
-        invalidateSpansForEditChunks(agyState.seenSpans, rel, absEdited, extractEditChunks(toolInput));
+    let syntaxMsg = null;
+    let driftMsg = null;
+    const validRel = Boolean(rel && !rel.startsWith('..') && !isAbsolute(rel));
+    if (validRel) {
+        const chunks = extractEditChunks(toolInput);
+        const symName = resolveEditedSymbolName(root, absEdited, rel, chunks, opts);
+        recordWorkingSetEdit(agyState, rel, symName);
+        invalidateSpansForEditChunks(agyState.seenSpans, rel, absEdited, chunks);
         clearTurn0SeenKey(agyState, rel);
+        driftMsg = buildCrossArtifactDriftNudge(root, rel, agyState, {
+            toolArgs: toolInput,
+            getGraph: opts.getGraph,
+        });
+        syntaxMsg = checkPostEditSyntaxGuard(root, absEdited, rel, opts, toolInput);
     }
     const touched = recordFileEdit(root, edited, { skipBlast: true });
-    const gatedBr = touched && rel && !rel.startsWith('..') && !isAbsolute(rel)
+    const gatedBr = touched && validRel
         ? recordAndEmitHostEditBlast(hostKind, root, absEdited, rel, agyState, sid, toolInput, opts)
         : null;
-    if (typeof opts.onFileEdited === 'function') opts.onFileEdited(root, absEdited);
+    notifyFileEditedAsync(opts.onFileEdited, root, absEdited);
     saveAgyContext(sid, agyState, opts);
-    return emitContextIfAny(hostKind, gatedBr, opts);
+    const combinedCtx = [gatedBr, driftMsg, syntaxMsg].filter(Boolean).join('\n');
+    return emitContextIfAny(hostKind, combinedCtx, opts);
 }
 
 export function handleHostStopHook(input, opts = {}) {

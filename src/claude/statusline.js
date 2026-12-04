@@ -56,5 +56,16 @@ export function main() {
     const stats = resolveStats(dir);
     const raw = input?.context_window?.used_percentage;
     const usedPct = typeof raw === 'number' ? Math.round(raw) : null;
-    process.stdout.write(renderStatusline(stats, { usedPct }).join('\n'));
+    const usage = input?.context_window?.current_usage;
+    const hasUsage = usage && (
+        typeof usage.input_tokens === 'number'
+        || typeof usage.cache_read_input_tokens === 'number'
+        || typeof usage.cache_creation_input_tokens === 'number'
+    );
+    const ctxTokens = hasUsage
+        ? (Number(usage.input_tokens) || 0)
+            + (Number(usage.cache_read_input_tokens) || 0)
+            + (Number(usage.cache_creation_input_tokens) || 0)
+        : null;
+    process.stdout.write(renderStatusline(stats, { usedPct, ctxTokens }).join('\n'));
 }

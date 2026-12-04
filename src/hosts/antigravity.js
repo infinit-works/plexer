@@ -1,10 +1,8 @@
 import {
     existsSync,
-    lstatSync,
     mkdirSync,
     readdirSync,
     readlinkSync,
-    realpathSync,
     rmdirSync,
     rmSync,
     symlinkSync,
@@ -14,6 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { skillTemplate } from '../claude/shim-template.js';
 import { packageRootDir } from '../claude/paths.js';
 import { readJsonObject, writeOwned } from '../util/config-write.js';
+import { tryLstatSync, tryRealpath } from '../util/fs.js';
 
 function skillDir(home) {
     return join(home, '.gemini', 'skills', 'plexer');
@@ -35,15 +34,12 @@ function hooksJsonPath(home) {
 }
 
 export function ensureSymlink(id, linkPath, targetPath) {
-    try {
-        const st = lstatSync(linkPath);
+    const st = tryLstatSync(linkPath);
+    if (st) {
         if (st.isSymbolicLink()) {
-            try {
-                if (realpathSync(linkPath) === realpathSync(targetPath)) {
-                    return { id, path: linkPath, action: 'unchanged' };
-                }
+            if (existsSync(linkPath) && existsSync(targetPath) && tryRealpath(linkPath) === tryRealpath(targetPath)) {
+                return { id, path: linkPath, action: 'unchanged' };
             }
-            catch { /* broken symlink or unresolvable target */ }
             const currentTarget = readlinkSync(linkPath);
             if (resolve(dirname(linkPath), currentTarget) === resolve(targetPath)) {
                 return { id, path: linkPath, action: 'unchanged' };
@@ -63,7 +59,6 @@ export function ensureSymlink(id, linkPath, targetPath) {
             rmSync(linkPath, { force: true });
         }
     }
-    catch { /* does not exist */ }
     mkdirSync(dirname(linkPath), { recursive: true });
     symlinkSync(targetPath, linkPath);
     return { id, path: linkPath, action: 'linked' };
@@ -95,16 +90,10 @@ export function antigravitySkillTargets(home) {
 }
 
 function isSkillSymlink(sDir) {
-    try {
-        if (lstatSync(dirname(sDir)).isSymbolicLink())
-            return true;
-    }
-    catch { /* parent dir absent */ }
-    try {
-        if (lstatSync(sDir).isSymbolicLink())
-            return true;
-    }
-    catch { /* sDir absent */ }
+    if (tryLstatSync(dirname(sDir))?.isSymbolicLink())
+        return true;
+    if (tryLstatSync(sDir)?.isSymbolicLink())
+        return true;
     return existsSync(join(sDir, 'package.json')) || existsSync(join(sDir, '.git'));
 }
 
@@ -124,18 +113,17 @@ function stripLegacyPlexerHooks(path) {
 }
 
 function removeIfExists(id, path) {
-    try {
-        lstatSync(path);
-        rmSync(path, { force: true });
-        try {
-            rmdirSync(dirname(path));
-        }
-        catch { /* non-empty parent */ }
-        return { id, path, action: 'deleted' };
-    }
-    catch {
+    if (!tryLstatSync(path))
         return { id, path, action: 'unchanged' };
+    rmSync(path, { force: true });
+    try {
+        rmdirSync(dirname(path));
     }
+    catch (err) {
+        if (err?.code !== 'ENOTEMPTY' && err?.code !== 'ENOENT' && err?.code !== 'EEXIST')
+            throw err;
+    }
+    return { id, path, action: 'deleted' };
 }
 
 function hasGeminiCli(home) {
@@ -160,10 +148,11 @@ export function installAntigravitySkill(home, opts = {}) {
         return out;
     }
 
-    // Create ~/.gemini/config when ~/.gemini/antigravity exists so plugin installs cleanly.
+    // Create ~/.gemini/config when ~/.gemini/antigravity or ~/.gemini/antigravity-cli exists so plugin installs cleanly.
     const agyAppDir = join(home, '.gemini', 'antigravity');
+    const agyCliDir = join(home, '.gemini', 'antigravity-cli');
     const cfgDir = join(home, '.gemini', 'config');
-    if (existsSync(agyAppDir) && !existsSync(cfgDir)) {
+    if ((existsSync(agyAppDir) || existsSync(agyCliDir)) && !existsSync(cfgDir)) {
         mkdirSync(cfgDir, { recursive: true });
     }
 
@@ -177,27 +166,24 @@ export function installAntigravitySkill(home, opts = {}) {
     // never unlinking shared `~/.gemini/skills/plexer` through a symlinked `config/skills`.
     const configSkillsParent = join(home, '.gemini', 'config', 'skills');
     const dupSkill = legacyConfigSkillDir(home);
-    try {
-        if (!lstatSync(configSkillsParent).isSymbolicLink() && lstatSync(dupSkill).isSymbolicLink())
-            out.push(removeIfExists('antigravity-dup-skill-cleanup', dupSkill));
-    }
-    catch { /* absent */ }
+    const configSkillsParentSt = tryLstatSync(configSkillsParent);
+    const dupSkillSt = tryLstatSync(dupSkill);
+    if (configSkillsParentSt && !configSkillsParentSt.isSymbolicLink() && dupSkillSt?.isSymbolicLink())
+        out.push(removeIfExists('antigravity-dup-skill-cleanup', dupSkill));
 
     const agySkillsParent = join(agyAppDir, 'skills');
     const staleAgySkill = join(agySkillsParent, 'plexer');
-    try {
-        if (!lstatSync(agySkillsParent).isSymbolicLink()) {
-            const st = lstatSync(staleAgySkill);
-            if (st.isSymbolicLink() || st.isFile()) {
-                out.push(removeIfExists('antigravity-stale-skill-cleanup', staleAgySkill));
-            }
-            else if (st.isDirectory()) {
-                rmSync(staleAgySkill, { recursive: true, force: true });
-                out.push({ id: 'antigravity-stale-skill-cleanup', path: staleAgySkill, action: 'deleted' });
-            }
+    const agySkillsParentSt = tryLstatSync(agySkillsParent);
+    if (agySkillsParentSt && !agySkillsParentSt.isSymbolicLink()) {
+        const st = tryLstatSync(staleAgySkill);
+        if (st?.isSymbolicLink() || st?.isFile()) {
+            out.push(removeIfExists('antigravity-stale-skill-cleanup', staleAgySkill));
+        }
+        else if (st?.isDirectory()) {
+            rmSync(staleAgySkill, { recursive: true, force: true });
+            out.push({ id: 'antigravity-stale-skill-cleanup', path: staleAgySkill, action: 'deleted' });
         }
     }
-    catch { /* absent */ }
 
     const legacyShim = removeIfExists('antigravity-hook-shim-cleanup', shimPath(home));
     if (legacyShim.action !== 'unchanged')

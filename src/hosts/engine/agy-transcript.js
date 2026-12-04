@@ -3,9 +3,29 @@ import {
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
+import { resetSessionForCompaction } from '../../agy/session.js';
+import { tryCloseSync } from '../../util/fs.js';
 import { unquoteArg } from '../../util/span.js';
 
 let cachedSkillRoots = null;
+
+function readRealpathSafe(p) {
+    try {
+        return realpathSync(p).replace(/\\/g, '/');
+    } catch (err) {
+        if (err && typeof err === 'object' && 'code' in err) return null;
+        throw err;
+    }
+}
+
+function readDirEntriesSafe(dir) {
+    try {
+        return readdirSync(dir);
+    } catch (err) {
+        if (err && typeof err === 'object' && 'code' in err) return [];
+        throw err;
+    }
+}
 
 function skillTargetRoots() {
     if (cachedSkillRoots) return cachedSkillRoots;
@@ -14,16 +34,13 @@ function skillTargetRoots() {
     const homeNorm = home.replace(/\\/g, '/');
     const addRoot = (p) => { if (p && p !== '/' && p !== homeNorm) roots.add(p); };
     for (const base of [join(home, '.gemini', 'skills'), join(home, '.claude', 'skills'), join(home, '.agents', 'skills')]) {
-        try { addRoot(realpathSync(base).replace(/\\/g, '/')); } catch { /* ignore */ }
-        try {
-            for (const name of readdirSync(base)) {
-                try {
-                    const realTarget = realpathSync(join(base, name)).replace(/\\/g, '/');
-                    addRoot(realTarget);
-                    addRoot(dirname(realTarget).replace(/\\/g, '/'));
-                } catch { /* ignore */ }
-            }
-        } catch { /* ignore */ }
+        addRoot(readRealpathSafe(base));
+        for (const name of readDirEntriesSafe(base)) {
+            const realTarget = readRealpathSafe(join(base, name));
+            if (!realTarget) continue;
+            addRoot(realTarget);
+            addRoot(dirname(realTarget).replace(/\\/g, '/'));
+        }
     }
     cachedSkillRoots = [...roots];
     return cachedSkillRoots;
@@ -196,7 +213,7 @@ function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
     } catch {
         return new Map();
     } finally {
-        if (fd !== null) try { closeSync(fd); } catch { /* ignore */ }
+        if (fd !== null) tryCloseSync(fd);
     }
 }
 
@@ -271,32 +288,18 @@ export function capturePreCompactionTargets(sessionState) {
 }
 
 function resetTranscriptCompactionState(sessionState) {
-    capturePreCompactionTargets(sessionState);
-    sessionState.seenSpans = {};
-    sessionState.fileSliceCounts = {};
-    sessionState.lastFileReadEnd = {};
-    sessionState.injectedPointers = [];
-    sessionState.orientedDirs = [];
-    delete sessionState.orientedRepos;
-    sessionState.turn0Matched = false;
-    sessionState.midLoopHintEmitted = false;
-    sessionState.lastBlockedReadKey = null;
-    sessionState.blockedReadKeys = [];
-    sessionState.lastBlockedSearchKey = null;
-    sessionState.blockedSearchKeys = [];
-    sessionState.isEditPrompt = false;
-    sessionState.editTargetFiles = [];
-    sessionState.planTargetFiles = [];
-    sessionState.pendingPlanText = null;
-    sessionState.pendingPlanWorkspaceDirs = [];
-    sessionState.preEditInvocations = 0;
-    sessionState.editedInPrompt = false;
-    sessionState.exploreGuardEmitted = false;
-    sessionState.exploreGuardStage = 0;
-    sessionState.orchestratorPhase = sessionState.isOrchestratorModel ? 'plan' : null;
+    resetSessionForCompaction(sessionState, { captureAnchors: capturePreCompactionTargets });
 }
 
 function applyPlannerResponseEntry(parsed, sessionState) {
+    const inputTokens = Number(parsed?.input_tokens || 0);
+    const cacheReadTokens = Number(parsed?.cache_read_tokens || 0);
+    const cacheCreateTokens = Number(parsed?.cache_creation_tokens ?? parsed?.cache_creation_input_tokens ?? 0);
+    const totalInput = inputTokens + cacheReadTokens + cacheCreateTokens;
+    if (totalInput > 0) {
+        sessionState.lastContextTokens = totalInput;
+        sessionState.lastCacheReadTokens = cacheReadTokens;
+    }
     const calls = [...(parsed?.tool_calls ?? []), ...(parsed?.toolCalls ?? [])];
     const stepModel = typeof parsed?.model === 'string' ? parsed.model.trim() : '';
     const hasExitPlan = calls.some((c) => c?.name === 'exit_plan_mode' || c?.name === 'ExitPlanMode');
@@ -343,27 +346,7 @@ function resolveTranscriptUserInputPayload(parsed, stepType, stepSrc, sessionSta
     return { subagentMsg: '', text: extractRawTextContent(parsed) };
 }
 
-function applyTranscriptEntry(parsed, stepFallback, sessionState) {
-    extractPathsFromEntry(parsed, sessionState);
-    const stepType = String(parsed?.type ?? '').toUpperCase();
-    const stepSrc = String(parsed?.source ?? '').toUpperCase();
-    const explicitStep = parsed?.step_index ?? parsed?.step ?? parsed?.index;
-    const hasExplicitStep = typeof explicitStep === 'number' && Number.isFinite(explicitStep);
-    const stepIdx = hasExplicitStep ? explicitStep : stepFallback;
-    if (stepType === 'CHECKPOINT') {
-        if (!hasExplicitStep || typeof sessionState.lastCheckpointStep !== 'number' || explicitStep > sessionState.lastCheckpointStep) {
-            resetTranscriptCompactionState(sessionState);
-            if (hasExplicitStep) sessionState.lastCheckpointStep = explicitStep;
-        }
-        return;
-    }
-    if (stepType === 'PLANNER_RESPONSE') {
-        applyPlannerResponseEntry(parsed, sessionState);
-        return;
-    }
-    if (stepSrc === 'SYSTEM_SDK') return;
-    const resolved = resolveTranscriptUserInputPayload(parsed, stepType, stepSrc, sessionState);
-    if (!resolved) return;
+function applyTranscriptUserPromptEntry(parsed, stepIdx, resolved, sessionState) {
     if (!resolved.subagentMsg) {
         sessionState.hasDirectUserInput = true;
         extractMetadataContext(resolved.text, sessionState);
@@ -379,6 +362,37 @@ function applyTranscriptEntry(parsed, stepFallback, sessionState) {
     if (!truncPrefix) sessionState.lastUserPrompt = cleaned;
     sessionState.lastUserStep = stepIdx;
     extractPathsFromText(cleaned, sessionState);
+}
+
+function applyTranscriptEntry(parsed, stepFallback, sessionState) {
+    extractPathsFromEntry(parsed, sessionState);
+    const stepType = String(parsed?.type ?? '').toUpperCase();
+    const stepSrc = String(parsed?.source ?? '').toUpperCase();
+    const explicitStep = parsed?.step_index ?? parsed?.step ?? parsed?.index;
+    const hasExplicitStep = typeof explicitStep === 'number' && Number.isFinite(explicitStep);
+    const stepIdx = hasExplicitStep ? explicitStep : stepFallback;
+    if (stepType === 'CHECKPOINT') {
+        if (!hasExplicitStep || typeof sessionState.lastCheckpointStep !== 'number' || explicitStep > sessionState.lastCheckpointStep) {
+            resetTranscriptCompactionState(sessionState);
+            if (hasExplicitStep) sessionState.lastCheckpointStep = explicitStep;
+        }
+        return;
+    }
+    if (stepType === 'PLANNER_RESPONSE') {
+        if (sessionState.turn0Delivered === 'pending' && stepIdx > (sessionState.turn0EmitStep ?? -1)) {
+            sessionState.turn0Delivered = false;
+        }
+        applyPlannerResponseEntry(parsed, sessionState);
+        return;
+    }
+    if (stepSrc === 'SYSTEM_SDK') {
+        if (extractRawTextContent(parsed).includes('[plexer]') && stepIdx >= (sessionState.turn0EmitStep ?? -1)) {
+            sessionState.turn0Delivered = true;
+        }
+        return;
+    }
+    const resolved = resolveTranscriptUserInputPayload(parsed, stepType, stepSrc, sessionState);
+    if (resolved) applyTranscriptUserPromptEntry(parsed, stepIdx, resolved, sessionState);
 }
 
 function entryNeedsFullTranscriptHydration(parsed, sessionState = null) {

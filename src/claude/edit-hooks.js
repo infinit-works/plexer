@@ -1,9 +1,9 @@
-import { readFileSync, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join, basename, dirname, isAbsolute, resolve, relative } from 'node:path';
 import { formatBlastRadius, formatOrientation } from './format.js';
 import { loadGraphCached } from '../context/graph-store.js';
-import { flushWiringJsonIfDirty, isSqliteWiringDirty } from '../storage/sqlite-store.js';
+import { flushWiringJsonIfDirty, isSqliteWiringDirty, sqliteHasGraph } from '../storage/sqlite-store.js';
 import { isWithinRoot } from '../util/fs.js';
 import { contextDirFor, isLexicallyWithin } from '../util/paths.js';
 import { acquireLock, updateLockPid, releaseLock, readStats, patchStats, readSession, writeSession } from '../util/state.js';
@@ -37,8 +37,9 @@ export function recordFileEdit(dir, file, opts = {}) {
 }
 
 export function readOrientation(dir, budgetBytes = 1200) {
-    try { return formatOrientation(readFileSync(join(contextDirFor(dir), 'INDEX.md'), 'utf8'), budgetBytes); }
-    catch { return null; }
+    const ctxDir = contextDirFor(dir);
+    if (!existsSync(join(ctxDir, 'INDEX.md')) && !sqliteHasGraph(ctxDir)) return null;
+    return formatOrientation('', budgetBytes);
 }
 
 export function handlePostEdit(input, dir, opts = {}) {

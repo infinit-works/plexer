@@ -5,14 +5,23 @@
  */
 import { join } from 'node:path';
 import { hooksShim } from '../claude/shim-template.js';
-import { claudeDistDir } from '../claude/paths.js';
+import { claudeDistDir, packageRootDir } from '../claude/paths.js';
 import { formatPlexerHookCommand, isPlexerEntry, updateJsonConfig, upsertHookEvents, writeOwned } from '../util/config-write.js';
 import { dirExists } from '../util/fs.js';
+
+const HOOK_RUNNER = join(packageRootDir(), 'bin', 'plexer-hook-run.sh');
+
+function formatFastHostHookCommand(shimPath, sub) {
+    const fallback = formatPlexerHookCommand(shimPath, sub);
+    if (process.platform === 'win32') return fallback;
+    const argSuffix = sub ? ` ${sub}` : '';
+    return `if [ -f "${HOOK_RUNNER}" ]; then exec sh "${HOOK_RUNNER}" "${shimPath}"${argSuffix}; fi; ${fallback}`;
+}
 
 const GEMINI_HOOK_DEFS = [
     { event: 'BeforeAgent', matcher: '*', name: 'plexer-before-agent', sub: 'gemini-before-agent', timeout: 15000 },
     { event: 'BeforeTool', matcher: 'read_file|run_shell_command|grep_search|glob', name: 'plexer-before-tool', sub: 'gemini-before-tool', timeout: 8000 },
-    { event: 'AfterTool', matcher: 'read_file|write_file|replace|ExitPlanMode', name: 'plexer-after-tool', sub: 'gemini-after-tool', timeout: 8000 },
+    { event: 'AfterTool', matcher: 'read_file|write_file|replace|run_shell_command|ExitPlanMode', name: 'plexer-after-tool', sub: 'gemini-after-tool', timeout: 8000 },
 ];
 
 const CURSOR_HOOK_DEFS = [
@@ -48,7 +57,8 @@ const DESIRED_ENTRIES = [
     { event: 'UserPromptSubmit', sub: 'prompt', timeout: 15 },
     { event: 'PreToolUse', matcher: 'Read|Bash|Grep|Glob|shell', sub: 'pre-tool-use', timeout: 8 },
     { event: 'PostToolUse', matcher: 'apply_patch|Write|Edit|MultiEdit', sub: 'post-edit', timeout: 10 },
-    { event: 'PostToolUse', matcher: 'Read|Bash|shell', sub: 'post-tool-use', timeout: 8 },
+    { event: 'PostToolUse', matcher: 'Read|ExitPlanMode|Bash|shell', sub: 'post-tool-use', timeout: 8 },
+    { event: 'PreCompact', sub: 'pre-compact', timeout: 5 },
     { event: 'Stop', sub: 'stop', timeout: 10 },
 ];
 export function installCodexHooks(home) {
@@ -58,7 +68,7 @@ export function installCodexHooks(home) {
     const shimPath = targets[0].path;
     const shimWrite = writeOwned('codex-hook-shim', shimPath, hooksShim(claudeDistDir()), 0o755);
     const cfgWrite = upsertHookEvents('codex-hooks', targets[1].path, DESIRED_ENTRIES, (d) => {
-        const handler = { type: 'command', command: formatPlexerHookCommand(shimPath, d.sub), timeout: d.timeout };
+        const handler = { type: 'command', command: formatFastHostHookCommand(shimPath, d.sub), timeout: d.timeout };
         return d.matcher ? { matcher: d.matcher, hooks: [handler] } : { hooks: [handler] };
     });
     return [shimWrite, cfgWrite];
@@ -92,7 +102,7 @@ export function installGeminiHooks({ home, repo } = {}) {
         writes.push(writeOwned(`gemini-hook-shim${pair.sfx}`, pair.shim, shimBody, 0o755));
         writes.push(upsertHookEvents(`gemini-hooks${pair.sfx}`, pair.cfg, GEMINI_HOOK_DEFS, (d) => ({
             matcher: d.matcher,
-            hooks: [{ name: d.name, type: 'command', command: formatPlexerHookCommand(pair.shim, d.sub), timeout: d.timeout }],
+            hooks: [{ name: d.name, type: 'command', command: formatFastHostHookCommand(pair.shim, d.sub), timeout: d.timeout }],
         })));
     }
     return writes;
@@ -120,7 +130,7 @@ export function installCursorHooks(repo) {
             const prior = Array.isArray(hooks[d.event]) ? hooks[d.event] : [];
             hooks[d.event] = [
                 ...prior.filter((e) => !isPlexerEntry(e)),
-                { command: formatPlexerHookCommand(shimPath, d.sub), timeout: d.timeout },
+                { command: formatFastHostHookCommand(shimPath, d.sub), timeout: d.timeout },
             ];
         }
     });
