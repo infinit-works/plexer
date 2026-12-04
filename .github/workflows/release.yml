@@ -41,8 +41,6 @@ jobs:
         uses: kohltastrophe/release@v1
         with:
           mode: check
-          version-files: |
-            plugin.json:^\s*"version":\s*"([^"]+)"
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
@@ -102,49 +100,13 @@ jobs:
   publish:
     needs: test
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    uses: kohltastrophe/release/.github/workflows/npm.yml@v1
     permissions:
+      actions: read
       contents: write
       pull-requests: write
       id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
-
-      - name: Release PR or Release
-        id: release
-        uses: kohltastrophe/release@v1
-        with:
-          version-files: |
-            plugin.json:^\s*"version":\s*"([^"]+)"
-
-      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
-        if: steps.release.outputs.should_release == 'true'
-        run: npm install -g npm@latest
-
-      - name: Install dependencies
-        if: steps.release.outputs.should_release == 'true'
-        run: npm install --ignore-scripts --no-audit --no-fund
-
-      - name: Stage publish to npm via OIDC Trusted Publisher
-        if: steps.release.outputs.should_release == 'true'
-        env:
-          VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          set -euo pipefail
-          if npm view "@plexer/cli@$VERSION" version >/dev/null 2>&1; then
-            echo "@plexer/cli@$VERSION is already on the registry; skipping publish"
-          else
-            npm stage publish --provenance=false --access public
-          fi
-
-      - name: Create GitHub Release
-        if: steps.release.outputs.should_release == 'true'
-        uses: kohltastrophe/release@v1
-        with:
-          mode: publish
-          version-files: |
-            plugin.json:^\s*"version":\s*"([^"]+)"
+    with:
+      install-command: npm install --ignore-scripts --no-audit --no-fund
+      access: public
+      provenance: "false"

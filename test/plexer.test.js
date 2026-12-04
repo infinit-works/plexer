@@ -1029,8 +1029,12 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
         assert.equal(pluginMeta.version, pkg.version, "plugin.json#version must match package.json#version");
         assert.equal(pkg.engines?.node, ">=22.13.0", "package.json#engines.node must enforce >=22.13.0");
         assert.ok(
-            releaseYml.includes('plugin.json:^\\s*"version":\\s*"([^"]+)"'),
-            "release.yml must wire plugin.json in version-files",
+            Array.isArray(pkg.release?.versions) && pkg.release.versions.includes("plugin.json"),
+            "package.json#release.versions must include plugin.json",
+        );
+        assert.ok(
+            releaseYml.includes("uses: kohltastrophe/release/.github/workflows/npm.yml@v1"),
+            "release.yml must use kohltastrophe/release/.github/workflows/npm.yml@v1",
         );
         const { spawnSync } = await import("node:child_process");
         const verRun = spawnSync(

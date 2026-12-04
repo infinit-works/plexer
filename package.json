@@ -9,6 +9,11 @@
 	"publishConfig": {
 		"access": "public"
 	},
+	"release": {
+		"versions": [
+			"plugin.json"
+		]
+	},
 	"author": "Infinit Works",
 	"license": "MIT",
 	"homepage": "https://github.com/infinit-works/plexer#readme",
