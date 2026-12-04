@@ -2,7 +2,7 @@
  * Network transport, compact columnar `plexer-cg-v2` decoder, graph indexing,
  * and resilient live SSE incremental delta client.
  */
-import { el, sidecarState, state, dirGroupOf, colorForDir, escapeHtml } from "./state.js";
+import { el, sidecarState, state, isFileNodeKind, dirGroupOf, colorForDir, escapeHtml } from "./state.js";
 
 let activeFetchController = null;
 let graphFetchSeq = 0;
@@ -56,10 +56,21 @@ function decodeCompactNodesColumnar(nc, paths, kinds) {
   return nodes;
 }
 
+function attachCompactEdgeOptionalFields(edge, i, ec) {
+  if (ec.typeOnly?.[i]) edge.typeOnly = true;
+  if (ec.sites?.[i]) edge.sites = ec.sites[i];
+  if (ec.broken?.[i]) edge.broken = true;
+  const em = ec.meta?.[i];
+  if (!em) return;
+  if (em.rawRef !== undefined) edge.rawRef = em.rawRef;
+  if (em.refKind !== undefined) edge.refKind = em.refKind;
+  if (em.reason !== undefined) edge.reason = em.reason;
+}
+
 function decodeCompactEdgesColumnar(ec, ids, rels, confs) {
   const m = Number(ec.m ?? 0);
   const srcArr = ec.src ?? [], tgtArr = ec.tgt ?? [], relIdx = ec.relIdx ?? [], confIdx = ec.confIdx ?? [];
-  const extSrc = ec.extSrc ?? null, extTgt = ec.extTgt ?? null, typeOnly = ec.typeOnly ?? null, sites = ec.sites ?? null;
+  const extSrc = ec.extSrc ?? null, extTgt = ec.extTgt ?? null;
   const edges = new Array(m);
   for (let i = 0; i < m; i++) {
     const sIdx = srcArr[i], tIdx = tgtArr[i];
@@ -69,8 +80,7 @@ function decodeCompactEdgesColumnar(ec, ids, rels, confs) {
       relation: rels[relIdx[i]] ?? "calls",
       confidence: confs[confIdx[i]] ?? "extracted",
     };
-    if (typeOnly?.[i]) edge.typeOnly = true;
-    if (sites?.[i]) edge.sites = sites[i];
+    attachCompactEdgeOptionalFields(edge, i, ec);
     edges[i] = edge;
   }
   return edges;
@@ -87,12 +97,37 @@ export function decodeCompactCodeGraph(raw) {
   };
 }
 
+function syncScopeSelectOptions(dirs) {
+  if (!el.scopeSelect) return;
+  const hasRoot = dirs.has("(root)");
+  const sortedDirs = [...dirs].filter((d) => d !== "(root)").sort();
+  const totalScopes = sortedDirs.length + (hasRoot ? 1 : 0);
+  if (totalScopes <= 1) {
+    state.scopeFilter = "";
+    el.scopeSelect.classList.add("hidden");
+    return;
+  }
+  const prevScope = state.scopeFilter;
+  const optList = [`<option value="">All directories (${totalScopes})</option>`];
+  if (hasRoot) optList.push(`<option value="(root)">(root)</option>`);
+  for (const d of sortedDirs) optList.push(`<option value="${escapeHtml(d)}">${escapeHtml(d)}/</option>`);
+  el.scopeSelect.innerHTML = optList.join("");
+  if (prevScope && (prevScope === "(root)" ? hasRoot : sortedDirs.includes(prevScope))) {
+    el.scopeSelect.value = prevScope;
+  } else {
+    state.scopeFilter = "";
+    el.scopeSelect.value = "";
+  }
+  el.scopeSelect.classList.remove("hidden");
+}
+
 export function indexWiringGraph(rawCodeGraph, preserveColors = false) {
   const codeGraph = decodeCompactCodeGraph(rawCodeGraph);
   if (codeGraph && codeGraph !== rawCodeGraph && state.codeGraph === rawCodeGraph) {
     state.codeGraph = codeGraph;
   }
   state.wiringById.clear();
+  state.wiringFileByPath.clear();
   state.wiringIn.clear();
   state.wiringOut.clear();
   state.fileSymbols.clear();
@@ -106,7 +141,9 @@ export function indexWiringGraph(rawCodeGraph, preserveColors = false) {
   for (const n of codeGraph.nodes) {
     state.wiringById.set(n.id, n);
     dirs.add(dirGroupOf(n.path));
-    if (n.kind !== "file") {
+    if (isFileNodeKind(n.kind)) {
+      if (n.path && !state.wiringFileByPath.has(n.path)) state.wiringFileByPath.set(n.path, n);
+    } else {
       const list = state.fileSymbols.get(n.path) ?? [];
       list.push(n);
       state.fileSymbols.set(n.path, list);
@@ -118,51 +155,33 @@ export function indexWiringGraph(rawCodeGraph, preserveColors = false) {
     const outList = state.wiringOut.get(e.source) ?? [];
     outList.push(e);
     state.wiringOut.set(e.source, outList);
-
     const inList = state.wiringIn.get(e.target) ?? [];
     inList.push(e);
     state.wiringIn.set(e.target, inList);
   }
-
-  if (!el.scopeSelect) return;
-  const hasRoot = dirs.has("(root)");
-  const sortedDirs = [...dirs].filter((d) => d !== "(root)").sort();
-  const totalScopes = sortedDirs.length + (hasRoot ? 1 : 0);
-  if (totalScopes > 1) {
-    const prevScope = state.scopeFilter;
-    const optList = [`<option value="">All directories (${totalScopes})</option>`];
-    if (hasRoot) optList.push(`<option value="(root)">(root)</option>`);
-    for (const d of sortedDirs) optList.push(`<option value="${escapeHtml(d)}">${escapeHtml(d)}/</option>`);
-    el.scopeSelect.innerHTML = optList.join("");
-    if (prevScope && (prevScope === "(root)" ? hasRoot : sortedDirs.includes(prevScope))) {
-      el.scopeSelect.value = prevScope;
-    } else {
-      state.scopeFilter = "";
-      el.scopeSelect.value = "";
-    }
-    el.scopeSelect.classList.remove("hidden");
-  } else {
-    state.scopeFilter = "";
-    el.scopeSelect.classList.add("hidden");
-  }
+  syncScopeSelectOptions(dirs);
 }
 
 /**
  * Patch `state.codeGraph` in place from an SSE incremental delta event without re-fetching.
  */
+function deltaEdgeIdentity(e) {
+  return `${e.source}\0${e.relation ?? ""}\0${e.target}\0${e.broken ? 1 : 0}\0${e.rawRef ?? ""}`;
+}
+
 function applyCodeGraphEdgeDelta(cg, delta, removedIds) {
-  const removedEdgeKeys = new Set((delta.removedEdges ?? []).map((e) => `${e.source}\0${e.relation ?? ""}\0${e.target}`));
+  const removedEdgeKeys = new Set((delta.removedEdges ?? []).map(deltaEdgeIdentity));
   const seenKeys = new Set();
   const nextEdges = [];
   for (const e of cg.edges ?? []) {
     if (removedIds.has(e.source) || removedIds.has(e.target)) continue;
-    const key = `${e.source}\0${e.relation ?? ""}\0${e.target}`;
+    const key = deltaEdgeIdentity(e);
     if (removedEdgeKeys.has(key)) continue;
     seenKeys.add(key);
     nextEdges.push(e);
   }
   for (const e of delta.addedEdges ?? []) {
-    const key = `${e.source}\0${e.relation ?? ""}\0${e.target}`;
+    const key = deltaEdgeIdentity(e);
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     nextEdges.push(e);
@@ -195,6 +214,26 @@ export function applyCodeGraphDelta(delta) {
   return true;
 }
 
+function abortControllerSafe(controller) {
+  if (!controller) return false;
+  try {
+    controller.abort();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readResponseErrorMessage(res) {
+  const fallback = `HTTP ${res.status}`;
+  try {
+    const j = await res.json();
+    return j?.error ? `${j.error} (HTTP ${res.status})` : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export async function fetchOrReadEmbeddedGraphs() {
   if (window.__PLEXER_DATA__) {
     state.loadError = null;
@@ -204,9 +243,7 @@ export async function fetchOrReadEmbeddedGraphs() {
     return true;
   }
   const reqId = ++graphFetchSeq;
-  if (activeFetchController) {
-    try { activeFetchController.abort(); } catch { /* ignore */ }
-  }
+  abortControllerSafe(activeFetchController);
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   activeFetchController = controller;
   const fetchInit = controller ? { signal: controller.signal } : undefined;
@@ -217,12 +254,7 @@ export async function fetchOrReadEmbeddedGraphs() {
       const r = await apiFetch(path, fetchInit);
       if (r?.ok) return await r.json();
       if (trackCodeError && r && r.status !== 404) {
-        let msg = `HTTP ${r.status}`;
-        try {
-          const j = await r.json();
-          if (j?.error) msg = `${j.error} (HTTP ${r.status})`;
-        } catch { /* ignore */ }
-        codeError = msg;
+        codeError = await readResponseErrorMessage(r);
       }
       return null;
     } catch (err) {
@@ -261,11 +293,16 @@ export function connectSseUpdates(onDelta, onFullReload, onStatus = () => {}) {
   let hadDisconnect = false;
   let closed = false;
 
+  const disconnectEs = () => {
+    if (!es) return;
+    const prev = es;
+    es = null;
+    if (typeof prev.close === "function") prev.close();
+  };
+
   const openEs = () => {
     if (closed) return;
-    if (es) {
-      try { es.close(); } catch { /* ignore */ }
-    }
+    disconnectEs();
     es = new EventSource("/events");
     es.addEventListener("open", () => {
       retryDelay = 1000;
@@ -290,8 +327,7 @@ export function connectSseUpdates(onDelta, onFullReload, onStatus = () => {}) {
       hadDisconnect = true;
       state.sseStatus = "reconnecting";
       onStatus("reconnecting");
-      try { es.close(); } catch { /* ignore */ }
-      es = null;
+      disconnectEs();
       clearTimeout(retryTimer);
       retryTimer = setTimeout(openEs, retryDelay);
       retryDelay = Math.min(15000, Math.round(retryDelay * 1.8));
@@ -301,8 +337,7 @@ export function connectSseUpdates(onDelta, onFullReload, onStatus = () => {}) {
   const closeEs = () => {
     closed = true;
     clearTimeout(retryTimer);
-    try { es?.close(); } catch { /* ignore */ }
-    es = null;
+    disconnectEs();
   };
 
   openEs();

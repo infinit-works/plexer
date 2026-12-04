@@ -147,6 +147,7 @@ precision highp float;
 layout(location = 0) in vec2 a_quad;    // u in [0,1], v in [-1,1]
 layout(location = 1) in vec4 a_seg;     // x0, y0, x1, y1
 layout(location = 2) in float a_heavy;  // 0.0 or 1.0
+layout(location = 3) in float a_kind;   // 0..5 edge category index
 
 uniform vec2 u_res;
 uniform vec3 u_cam;      // tx, ty, k
@@ -156,6 +157,8 @@ uniform float u_minLenPx;
 out float v_perp;
 out float v_halfPx;
 out float v_heavy;
+out float v_kind;
+out float v_segPos;
 
 void main() {
   float k = u_cam.z;
@@ -178,13 +181,16 @@ void main() {
 
   vec2 dir = d / len;
   vec2 norm = vec2(-dir.y, dir.x);
-  float halfPx = (u_lineWidthPx * (a_heavy > 0.5 ? 1.25 : 1.0)) * 0.5;
+  float isBroken = a_kind > 4.5 ? 1.0 : 0.0;
+  float halfPx = (u_lineWidthPx * (isBroken > 0.5 ? 1.3 : (a_heavy > 0.5 ? 1.25 : 1.0))) * 0.5;
   float expandPx = halfPx + 0.85;
 
   vec2 screenPos = mix(p0, p1, a_quad.x) + norm * (a_quad.y * expandPx);
   v_perp = a_quad.y * expandPx;
   v_halfPx = halfPx;
   v_heavy = a_heavy;
+  v_kind = a_kind;
+  v_segPos = a_quad.x * len;
 
   vec2 ndc = vec2((screenPos.x / u_res.x) * 2.0 - 1.0, 1.0 - (screenPos.y / u_res.y) * 2.0);
   gl_Position = vec4(ndc, 0.0, 1.0);
@@ -196,19 +202,37 @@ precision highp float;
 in float v_perp;
 in float v_halfPx;
 in float v_heavy;
+in float v_kind;
+in float v_segPos;
 
-uniform vec3 u_baseColor;
+uniform vec3 u_edgePalette[6];
 uniform vec3 u_heavyColor;
 uniform float u_baseAlpha;
 
 out vec4 outColor;
 
+vec3 pickEdgePaletteColor(int idx) {
+  if (idx == 1) return u_edgePalette[1];
+  if (idx == 2) return u_edgePalette[2];
+  if (idx == 3) return u_edgePalette[3];
+  if (idx == 4) return u_edgePalette[4];
+  if (idx == 5) return u_edgePalette[5];
+  return u_edgePalette[0];
+}
+
 void main() {
+  int kIdx = clamp(int(v_kind + 0.5), 0, 5);
+  if (kIdx == 5 && fract(v_segPos / 9.0) > 0.58) discard;
   float dist = abs(v_perp);
   float cov = smoothstep(v_halfPx + 0.75, max(0.0, v_halfPx - 0.35), dist);
   if (cov <= 0.01) discard;
-  vec3 col = v_heavy > 0.5 ? u_heavyColor : u_baseColor;
-  float a = cov * (v_heavy > 0.5 ? min(0.54, u_baseAlpha * 1.18) : u_baseAlpha);
+  vec3 col = kIdx == 0 ? (v_heavy > 0.5 ? u_heavyColor : u_edgePalette[0]) : pickEdgePaletteColor(kIdx);
+  float catAlpha = kIdx == 5
+    ? min(0.84, max(0.52, u_baseAlpha * 2.05))
+    : kIdx > 0
+      ? min(0.72, u_baseAlpha * 1.48)
+      : (v_heavy > 0.5 ? min(0.54, u_baseAlpha * 1.18) : u_baseAlpha);
+  float a = cov * catAlpha;
   outColor = vec4(col * a, a);
 }
 `;
@@ -332,6 +356,29 @@ void main() {
               : v_color;
     float ha = v_alpha * 0.24 * roleMix * haloCov;
     acc = glBlendOver(vec4(hCol * ha, ha), acc);
+  }
+
+  // Missing ghost target node (flag bit 8): translucent fill + crisp dashed broken outline
+  if ((flags & 8) != 0) {
+    float effR = max(v_r, aa * 1.2);
+    float bodyCov = smoothstep(effR + aa, effR - aa, d);
+    if (bodyCov > 0.001) {
+      float ba = v_alpha * 0.14 * bodyCov;
+      acc = glBlendOver(vec4(v_color * ba, ba), acc);
+    }
+    float sw = (1.55 + roleMix * 0.65) * u_invSqrtK;
+    float hw = max(sw * 0.5, aa * 0.55);
+    float ringCov = smoothstep(hw + aa, max(0.0, hw - aa), abs(d - effR));
+    float ang = atan(v_local.y, v_local.x);
+    float dash = step(0.42, fract((ang + 3.14159265) / 6.2831853 * 8.0));
+    float sa = v_alpha * 0.94 * ringCov * dash;
+    if (sa > 0.002) {
+      vec3 gCol = role == 2 ? u_focusRingColor : v_color;
+      acc = glBlendOver(vec4(gCol * sa, sa), acc);
+    }
+    if (acc.a <= 0.002) discard;
+    outColor = acc;
+    return;
   }
 
   // Main node body circle (ensure minimum visible ~1.1px radius at deep overview)
@@ -460,7 +507,7 @@ function glSetupProgramsAndBuffers(gl) {
     uCam: gl.getUniformLocation(eProg, "u_cam"),
     uLineWidthPx: gl.getUniformLocation(eProg, "u_lineWidthPx"),
     uMinLenPx: gl.getUniformLocation(eProg, "u_minLenPx"),
-    uBaseColor: gl.getUniformLocation(eProg, "u_baseColor"),
+    uEdgePalette: gl.getUniformLocation(eProg, "u_edgePalette"),
     uHeavyColor: gl.getUniformLocation(eProg, "u_heavyColor"),
     uBaseAlpha: gl.getUniformLocation(eProg, "u_baseAlpha"),
   };
@@ -508,7 +555,7 @@ function glSetupProgramsAndBuffers(gl) {
   gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 40, 24);
   gl.vertexAttribDivisor(3, 1);
 
-  // 2. Edge VAOs (5 floats = 20 bytes per instance)
+  // 2. Edge VAOs (6 floats = 24 bytes per instance: seg4, heavy, kind)
   function initEdgeVao() {
     const vao = gl.createVertexArray();
     const vbo = gl.createBuffer();
@@ -518,11 +565,14 @@ function glSetupProgramsAndBuffers(gl) {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 20, 0);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 24, 0);
     gl.vertexAttribDivisor(1, 1);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 24, 16);
     gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 24, 20);
+    gl.vertexAttribDivisor(3, 1);
     return { vao, vbo };
   }
   const bPair = initEdgeVao();
@@ -636,11 +686,77 @@ function glSyncContainers(gl) {
   gl.bufferData(gl.ARRAY_BUFFER, arr.subarray(0, needed), gl.DYNAMIC_DRAW);
 }
 
+function writeCurvedDetailEdgesToBuffer(soa, earr, M) {
+  const xs = soa.x, ys = soa.y, rad = soa.radius, eSrc = soa.edgeSrcIdx, eTgt = soa.edgeTgtIdx, eW = soa.edgeWeight, eKind = soa.edgeKind;
+  const CURVE_SEGS = 3, arrowLen = 5.4, arrowHalfW = 2.6;
+  let eo = 0, drawn = 0;
+  for (let i = 0; i < M; i++) {
+    const sIdx = eSrc[i], tIdx = eTgt[i];
+    if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
+    const sx = xs[sIdx], sy = ys[sIdx], tx = xs[tIdx], ty = ys[tIdx];
+    const dx = tx - sx, dy = ty - sy, dist = Math.hypot(dx, dy);
+    const sr = (rad[sIdx] || 5) + 1.2, tr = (rad[tIdx] || 5) + 1.8;
+    if (dist < 1e-3 || dist <= sr + tr + 2) continue;
+    const ux = dx / dist, uy = dy / dist;
+    const off = Math.min(14, Math.max(3.5, dist * 0.06));
+    const cx = (sx + tx) * 0.5 - uy * off, cy = (sy + ty) * 0.5 + ux * off;
+    const uStart = Math.min(0.35, sr / dist);
+    const uEnd = Math.max(uStart + 0.08, 1 - tr / dist);
+    const heavy = eW[i] > 1 ? 1 : 0, kind = eKind ? eKind[i] : 0;
+    let inv = 1 - uStart;
+    let px = inv * inv * sx + 2 * inv * uStart * cx + uStart * uStart * tx;
+    let py = inv * inv * sy + 2 * inv * uStart * cy + uStart * uStart * ty;
+    for (let s = 1; s <= CURVE_SEGS; s++) {
+      const u = uStart + ((uEnd - uStart) * s) / CURVE_SEGS;
+      inv = 1 - u;
+      const nx = inv * inv * sx + 2 * inv * u * cx + u * u * tx;
+      const ny = inv * inv * sy + 2 * inv * u * cy + u * u * ty;
+      earr[eo] = px; earr[eo + 1] = py; earr[eo + 2] = nx; earr[eo + 3] = ny; earr[eo + 4] = heavy; earr[eo + 5] = kind;
+      eo += 6; drawn++; px = nx; py = ny;
+    }
+    if (dist > sr + tr + 14) {
+      const tanX = 2 * (1 - uEnd) * (cx - sx) + 2 * uEnd * (tx - cx);
+      const tanY = 2 * (1 - uEnd) * (cy - sy) + 2 * uEnd * (ty - cy);
+      const tLen = Math.hypot(tanX, tanY) || 1;
+      const dux = tanX / tLen, duy = tanY / tLen;
+      const bx = px - dux * arrowLen, by = py - duy * arrowLen;
+      const wx = -duy * arrowHalfW, wy = dux * arrowHalfW;
+      earr[eo] = px; earr[eo + 1] = py; earr[eo + 2] = bx + wx; earr[eo + 3] = by + wy; earr[eo + 4] = heavy; earr[eo + 5] = kind;
+      eo += 6; drawn++;
+      earr[eo] = px; earr[eo + 1] = py; earr[eo + 2] = bx - wx; earr[eo + 3] = by - wy; earr[eo + 4] = heavy; earr[eo + 5] = kind;
+      eo += 6; drawn++;
+    }
+  }
+  return { eo, drawn };
+}
+
+function writeStraightDetailEdgesToBuffer(soa, earr, M, stride) {
+  const xs = soa.x, ys = soa.y, rad = soa.radius, eSrc = soa.edgeSrcIdx, eTgt = soa.edgeTgtIdx, eW = soa.edgeWeight, eKind = soa.edgeKind;
+  let eo = 0, drawn = 0;
+  for (let i = 0; i < M; i += stride) {
+    const sIdx = eSrc[i], tIdx = eTgt[i];
+    if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
+    const sx = xs[sIdx], sy = ys[sIdx], tx = xs[tIdx], ty = ys[tIdx];
+    const dx = tx - sx, dy = ty - sy, dist = Math.hypot(dx, dy);
+    const sr = (rad[sIdx] || 5) + 1.0, tr = (rad[tIdx] || 5) + 1.2;
+    if (dist < 1e-3 || dist <= sr + tr + 1.5) continue;
+    const ux = dx / dist, uy = dy / dist;
+    earr[eo] = sx + ux * sr;
+    earr[eo + 1] = sy + uy * sr;
+    earr[eo + 2] = tx - ux * tr;
+    earr[eo + 3] = ty - uy * tr;
+    earr[eo + 4] = eW[i] > 1 ? 1 : 0;
+    earr[eo + 5] = eKind ? eKind[i] : 0;
+    eo += 6;
+    drawn++;
+  }
+  return { eo, drawn };
+}
+
 function glSyncEdges(gl, soa) {
   if (glState.edgesVer === state.glEdgesVer) return;
   glState.edgesVer = state.glEdgesVer;
 
-  // Detail graph edges (curved + crisp arrowheads for <= 3,000 edges; clipped node-to-node segments up to 30,000)
   const M = soa.edgeCount;
   if (M === 0) {
     glState.detailEdgeCount = 0;
@@ -648,150 +764,82 @@ function glSyncEdges(gl, soa) {
   }
   const useCurvedArrows = M <= 3000;
   const stride = M > 30000 ? Math.ceil(M / 30000) : 1;
-  const segsPerEdge = useCurvedArrows ? 5 : 1; // 3 curve segments + 2 arrowhead wings
-  const maxEst = Math.ceil(M / stride) * segsPerEdge;
-  const dNeeded = maxEst * 5;
+  const dNeeded = Math.ceil(M / stride) * (useCurvedArrows ? 5 : 1) * 6;
   if (!glState.edgeArr || glState.edgeArr.length < dNeeded) {
     glState.edgeArr = new Float32Array(Math.max(dNeeded, 4096));
   }
-  const earr = glState.edgeArr;
-  const xs = soa.x, ys = soa.y, rad = soa.radius, eSrc = soa.edgeSrcIdx, eTgt = soa.edgeTgtIdx, eW = soa.edgeWeight;
-  let eo = 0, drawn = 0;
-  if (useCurvedArrows) {
-    const CURVE_SEGS = 3;
-    const arrowLen = 5.4;
-    const arrowHalfW = 2.6;
-    for (let i = 0; i < M; i++) {
-      const sIdx = eSrc[i], tIdx = eTgt[i];
-      if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
-      const sx = xs[sIdx], sy = ys[sIdx], tx = xs[tIdx], ty = ys[tIdx];
-      const dx = tx - sx, dy = ty - sy;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 1e-3) continue;
-      const sr = (rad[sIdx] || 5) + 1.2;
-      const tr = (rad[tIdx] || 5) + 1.8;
-      if (dist <= sr + tr + 2) continue;
-      const ux = dx / dist, uy = dy / dist;
-      const off = Math.min(14, Math.max(3.5, dist * 0.06));
-      const cx = (sx + tx) * 0.5 - uy * off;
-      const cy = (sy + ty) * 0.5 + ux * off;
-      const uStart = Math.min(0.35, sr / dist);
-      const uEnd = Math.max(uStart + 0.08, 1 - tr / dist);
-      const heavy = eW[i] > 1 ? 1 : 0;
-      const evalX = (u) => (1 - u) * (1 - u) * sx + 2 * (1 - u) * u * cx + u * u * tx;
-      const evalY = (u) => (1 - u) * (1 - u) * sy + 2 * (1 - u) * u * cy + u * u * ty;
-      let px = evalX(uStart), py = evalY(uStart);
-      for (let s = 1; s <= CURVE_SEGS; s++) {
-        const u = uStart + ((uEnd - uStart) * s) / CURVE_SEGS;
-        const nx = evalX(u), ny = evalY(u);
-        earr[eo] = px; earr[eo + 1] = py; earr[eo + 2] = nx; earr[eo + 3] = ny; earr[eo + 4] = heavy;
-        eo += 5; drawn++;
-        px = nx; py = ny;
-      }
-      // Directional arrowhead wings at clipped target tip
-      if (dist > sr + tr + 14) {
-        const tanX = 2 * (1 - uEnd) * (cx - sx) + 2 * uEnd * (tx - cx);
-        const tanY = 2 * (1 - uEnd) * (cy - sy) + 2 * uEnd * (ty - cy);
-        const tLen = Math.hypot(tanX, tanY) || 1;
-        const dux = tanX / tLen, duy = tanY / tLen;
-        const bx = px - dux * arrowLen, by = py - duy * arrowLen;
-        const wx = -duy * arrowHalfW, wy = dux * arrowHalfW;
-        earr[eo] = px; earr[eo + 1] = py; earr[eo + 2] = bx + wx; earr[eo + 3] = by + wy; earr[eo + 4] = heavy;
-        eo += 5; drawn++;
-        earr[eo] = px; earr[eo + 1] = py; earr[eo + 2] = bx - wx; earr[eo + 3] = by - wy; earr[eo + 4] = heavy;
-        eo += 5; drawn++;
-      }
-    }
-  } else {
-    for (let i = 0; i < M; i += stride) {
-      const sIdx = eSrc[i], tIdx = eTgt[i];
-      if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
-      const sx = xs[sIdx], sy = ys[sIdx], tx = xs[tIdx], ty = ys[tIdx];
-      const dx = tx - sx, dy = ty - sy;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 1e-3) continue;
-      const sr = (rad[sIdx] || 5) + 1.0;
-      const tr = (rad[tIdx] || 5) + 1.2;
-      if (dist <= sr + tr + 1.5) continue;
-      const ux = dx / dist, uy = dy / dist;
-      earr[eo] = sx + ux * sr;
-      earr[eo + 1] = sy + uy * sr;
-      earr[eo + 2] = tx - ux * tr;
-      earr[eo + 3] = ty - uy * tr;
-      earr[eo + 4] = eW[i] > 1 ? 1 : 0;
-      eo += 5;
-      drawn++;
-    }
-  }
+  const { eo, drawn } = useCurvedArrows
+    ? writeCurvedDetailEdgesToBuffer(soa, glState.edgeArr, M)
+    : writeStraightDetailEdgesToBuffer(soa, glState.edgeArr, M, stride);
   glState.detailEdgeCount = drawn;
   if (drawn > 0) {
     gl.bindBuffer(gl.ARRAY_BUFFER, glState.detailEdgeVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, earr.subarray(0, eo), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, glState.edgeArr.subarray(0, eo), gl.DYNAMIC_DRAW);
   }
+}
+
+function glSyncNodeStaticBuffer(gl, soa, N) {
+  glState.nodesPosVer = state.glNodesPosVer;
+  const needed = N * 7;
+  if (!glState.nodeStaticArr || glState.nodeStaticArr.length < needed) {
+    glState.nodeStaticArr = new Float32Array(Math.max(needed, 2048));
+  }
+  const arr = glState.nodeStaticArr;
+  const xs = soa.x, ys = soa.y, rad = soa.radius, cIdx = soa.colorIdx, flags = soa.flags, pal = soa.paletteColors;
+  for (let i = 0; i < N; i++) {
+    const rgb = glParseRgb(pal[cIdx[i]] ?? "#5b73e8");
+    const o = i * 7;
+    arr[o] = xs[i]; arr[o + 1] = ys[i]; arr[o + 2] = rad[i];
+    arr[o + 3] = rgb[0]; arr[o + 4] = rgb[1]; arr[o + 5] = rgb[2]; arr[o + 6] = flags[i];
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, glState.nodeStaticVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, arr.subarray(0, needed), gl.DYNAMIC_DRAW);
+}
+
+function packGlNodeRoleChannel(p, f, c, imv, omv) {
+  const maxRole = Math.max(p, f, c, imv, omv);
+  if (maxRole <= 0.02) return 0;
+  let role = 5;
+  if (p >= maxRole - 0.01) role = 1;
+  else if (f >= maxRole - 0.01) role = 2;
+  else if (c >= maxRole - 0.01) role = 3;
+  else if (imv >= omv) role = 4;
+  return role + Math.min(0.95, maxRole * 0.95);
+}
+
+function glSyncNodeVisBuffer(gl, soa, N) {
+  glState.nodesVisVer = state.glNodesVisVer;
+  const needed = N * 4;
+  if (!glState.nodeVisArr || glState.nodeVisArr.length < needed) {
+    glState.nodeVisArr = new Float32Array(Math.max(needed, 2048));
+  }
+  const arr = glState.nodeVisArr;
+  const rad = soa.radius, sc = soa.scaleOffset, rAlpha = soa.renderAlpha;
+  const fm = soa.focusMix, pm = soa.pathMix, cm = soa.cycleMix, im = soa.inMix, om = soa.outMix;
+  for (let i = 0; i < N; i++) {
+    const f = fm[i], p = pm[i];
+    const lift = f > p ? f : p;
+    const dr = Math.max(3, rad[i] * (1 + sc[i]) + lift * 1.15);
+    soa.drawR[i] = dr;
+    const o = i * 4;
+    arr[o] = dr;
+    arr[o + 1] = rAlpha[i];
+    arr[o + 2] = f;
+    arr[o + 3] = packGlNodeRoleChannel(p, f, cm[i], im[i], om[i]);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, glState.nodeVisVbo);
+  gl.bufferData(gl.ARRAY_BUFFER, arr.subarray(0, needed), gl.DYNAMIC_DRAW);
 }
 
 function glSyncNodes(gl, soa) {
   const N = soa.count;
   glState.nodeCount = N;
   if (N === 0) return;
-
-  if (glState.nodesPosVer !== state.glNodesPosVer) {
-    glState.nodesPosVer = state.glNodesPosVer;
-    const needed = N * 7;
-    if (!glState.nodeStaticArr || glState.nodeStaticArr.length < needed) {
-      glState.nodeStaticArr = new Float32Array(Math.max(needed, 2048));
-    }
-    const arr = glState.nodeStaticArr;
-    const xs = soa.x, ys = soa.y, rad = soa.radius, cIdx = soa.colorIdx, flags = soa.flags, pal = soa.paletteColors;
-    for (let i = 0; i < N; i++) {
-      const rgb = glParseRgb(pal[cIdx[i]] ?? "#5b73e8");
-      const o = i * 7;
-      arr[o] = xs[i];
-      arr[o + 1] = ys[i];
-      arr[o + 2] = rad[i];
-      arr[o + 3] = rgb[0];
-      arr[o + 4] = rgb[1];
-      arr[o + 5] = rgb[2];
-      arr[o + 6] = flags[i];
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, glState.nodeStaticVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, arr.subarray(0, needed), gl.DYNAMIC_DRAW);
-  }
-
-  if (glState.nodesVisVer !== state.glNodesVisVer) {
-    glState.nodesVisVer = state.glNodesVisVer;
-    const needed = N * 4;
-    if (!glState.nodeVisArr || glState.nodeVisArr.length < needed) {
-      glState.nodeVisArr = new Float32Array(Math.max(needed, 2048));
-    }
-    const arr = glState.nodeVisArr;
-    const rad = soa.radius, sc = soa.scaleOffset, rAlpha = soa.renderAlpha;
-    const fm = soa.focusMix, pm = soa.pathMix, cm = soa.cycleMix, im = soa.inMix, om = soa.outMix;
-    for (let i = 0; i < N; i++) {
-      const f = fm[i], p = pm[i], c = cm[i], imv = im[i], omv = om[i];
-      const lift = f > p ? f : p;
-      const dr = Math.max(3, rad[i] * (1 + sc[i]) + lift * 1.15);
-      soa.drawR[i] = dr;
-      let role = 0;
-      const maxRole = Math.max(p, f, c, imv, omv);
-      if (maxRole > 0.02) {
-        if (p >= maxRole - 0.01) role = 1;
-        else if (f >= maxRole - 0.01) role = 2;
-        else if (c >= maxRole - 0.01) role = 3;
-        else if (imv >= omv) role = 4;
-        else role = 5;
-      }
-      const rolePacked = role > 0 ? role + Math.min(0.95, maxRole * 0.95) : 0;
-      const o = i * 4;
-      arr[o] = dr;
-      arr[o + 1] = rAlpha[i];
-      arr[o + 2] = f;
-      arr[o + 3] = rolePacked;
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, glState.nodeVisVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, arr.subarray(0, needed), gl.DYNAMIC_DRAW);
-  }
+  if (glState.nodesPosVer !== state.glNodesPosVer) glSyncNodeStaticBuffer(gl, soa, N);
+  if (glState.nodesVisVer !== state.glNodesVisVer) glSyncNodeVisBuffer(gl, soa, N);
 }
+
+const GL_EDGE_PALETTE_SCRATCH = new Float32Array(18);
 
 export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDenseSymbols, themeArg) {
   if (!isWebGL2Active()) return false;
@@ -833,11 +881,17 @@ export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDe
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, glState.containerCount);
   }
 
-  // 2. Real Node-to-Node Edges (1 instanced GPU draw call, always anchored to exact nodes)
+  // 2. Real Node-to-Node Edges (1 instanced GPU draw call for all 6 edge categories)
   const edgeCount = glState.detailEdgeCount;
   if (edgeCount > 0) {
     const p = glState.edgeProg;
-    const baseRgb = glParseRgb(theme.edgeBase);
+    const pal = theme.edgePalette ?? [theme.edgeBase, "#38bdf8", "#a78bfa", "#f59e0b", "#34d399", "#f43f5e"];
+    for (let c = 0; c < 6; c++) {
+      const rgb = glParseRgb(pal[c] ?? theme.edgeBase);
+      GL_EDGE_PALETTE_SCRATCH[c * 3] = rgb[0];
+      GL_EDGE_PALETTE_SCRATCH[c * 3 + 1] = rgb[1];
+      GL_EDGE_PALETTE_SCRATCH[c * 3 + 2] = rgb[2];
+    }
     const heavyRgb = glParseRgb(theme.edgeHeavy);
     const densityFade = soa.edgeCount > 1500 ? (0.32 + 0.68 * smoothstep(0.04, 0.55, k)) : 1.0;
     gl.useProgram(p.prog);
@@ -845,7 +899,7 @@ export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDe
     gl.uniform3f(p.uCam, tx, ty, k);
     gl.uniform1f(p.uLineWidthPx, Math.min(1.65, Math.max(0.8, 1.05 * Math.sqrt(k))));
     gl.uniform1f(p.uMinLenPx, k < 0.45 ? 2.0 : 0.5);
-    gl.uniform3f(p.uBaseColor, baseRgb[0], baseRgb[1], baseRgb[2]);
+    gl.uniform3fv(p.uEdgePalette, GL_EDGE_PALETTE_SCRATCH);
     gl.uniform3f(p.uHeavyColor, heavyRgb[0], heavyRgb[1], heavyRgb[2]);
     gl.uniform1f(p.uBaseAlpha, bgEdgeAlpha * densityFade);
     gl.bindVertexArray(glState.detailEdgeVao);

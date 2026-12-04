@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeStats, readStats, readWiring } from '../../src/util/state.js';
 import { hasPlexerIndex, nearestPlexerRoot } from '../../src/graph/root.js';
-import { isWithinRoot, tryRealpath } from '../../src/util/fs.js';
+import { isFileLikeNode, isWithinRoot, tryLstatSync, tryRealpath, tryStatSync, tryUnlinkSync } from '../../src/util/fs.js';
 import { contextDirFor, fileUriToPath } from '../../src/util/paths.js';
 import {
     buildVizHealthPayload,
@@ -20,39 +20,33 @@ import { buildAgyContextGraph, computeSidecarRev } from '../../src/agy/context-g
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VIEWER_DIR = resolve(PACKAGE_ROOT, 'src', 'viewer');
 
+function parseMultiWorkspaceRawValue(rawMulti) {
+    if (typeof rawMulti !== 'string') return [];
+    const trimmed = rawMulti.trim();
+    if (!trimmed) return [];
+    const splitRe = delimiter === ':' ? /[,\n]|(?<!\bfile):(?!\/\/)/ : /[,\n;]/;
+    if (trimmed.startsWith('[')) {
+        try {
+            const arr = JSON.parse(trimmed);
+            if (Array.isArray(arr)) return arr.filter((item) => typeof item === 'string');
+        } catch {
+            return trimmed.split(splitRe);
+        }
+    }
+    return trimmed.split(splitRe);
+}
+
 export function parseEnvWorkspacePaths(env = {}) {
     const out = [];
     const seen = new Set();
-    const pushUnique = (rawPath) => {
+    const candidates = parseMultiWorkspaceRawValue(env?.ANTIGRAVITY_WORKSPACE_PATHS);
+    if (env?.ANTIGRAVITY_PROJECT_DIR) candidates.push(env.ANTIGRAVITY_PROJECT_DIR);
+    for (const rawPath of candidates) {
         const trimmed = String(rawPath ?? '').trim();
-        if (!trimmed || seen.has(trimmed)) return;
+        if (!trimmed || seen.has(trimmed)) continue;
         seen.add(trimmed);
         out.push(trimmed);
-    };
-    const rawMulti = env?.ANTIGRAVITY_WORKSPACE_PATHS;
-    if (typeof rawMulti === 'string' && rawMulti.trim()) {
-        const trimmed = rawMulti.trim();
-        let parsedJson = false;
-        if (trimmed.startsWith('[')) {
-            try {
-                const arr = JSON.parse(trimmed);
-                if (Array.isArray(arr)) {
-                    for (const item of arr) {
-                        if (typeof item === 'string') pushUnique(item);
-                    }
-                    parsedJson = true;
-                }
-            } catch { /* fall back to delimiter split */ }
-        }
-        if (!parsedJson) {
-            const splitRe = delimiter === ':' ? /[,\n]|(?<!\bfile):(?!\/\/)/ : /[,\n;]/;
-            for (const part of trimmed.split(splitRe)) {
-                pushUnique(part);
-            }
-        }
     }
-    if (env?.ANTIGRAVITY_PROJECT_DIR)
-        pushUnique(env.ANTIGRAVITY_PROJECT_DIR);
     return out;
 }
 
@@ -108,7 +102,7 @@ export function buildSidecarSummary(repoDir, sessionId) {
             for (const e of g?.edges ?? [])
                 inDeg.set(e.target, (inDeg.get(e.target) || 0) + 1);
             hotspots = (g?.nodes ?? [])
-                .filter((n) => n.kind !== 'file' && n.name)
+                .filter((n) => !isFileLikeNode(n) && n.name)
                 .map((n) => ({ name: n.name, kind: n.kind, path: n.path, span: n.span, fanIn: inDeg.get(n.id) || 0 }))
                 .sort((a, b) => b.fanIn - a.fanIn)
                 .slice(0, 12);
@@ -150,11 +144,10 @@ function injectPreloadScript(html) {
 
 function resolveScopedRepoRoot(realReq, matchingRoot) {
     let start = realReq;
-    try {
-        if (existsSync(realReq) && !statSync(realReq).isDirectory()) {
-            start = dirname(realReq);
-        }
-    } catch { /* ignore */ }
+    const st = tryStatSync(realReq);
+    if (st && !st.isDirectory()) {
+        start = dirname(realReq);
+    }
     let cur = start;
     while (isWithinRoot(cur, matchingRoot)) {
         if (hasPlexerIndex(cur)) return cur;
@@ -199,6 +192,150 @@ function authorizeSidecarRepo(data, { allowedRoots, strictWs, hostEnv, envSid, s
     return { ok: true, repo: fallback };
 }
 
+const SIDECAR_JS_ASSETS = [
+    'app.js',
+    'state.js',
+    'transport.js',
+    'spatial.js',
+    'lod.js',
+    'gl-renderer.js',
+    'renderer.js',
+    'outline.js',
+    'inspector.js',
+    'treemap.js',
+    'sidecar.js',
+];
+
+const TREEMAP_CSP =
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+
+function createViewerAssetReader(viewerDir) {
+    const staticCache = new Map();
+    return (name) => {
+        const full = resolve(viewerDir, name);
+        const st = tryStatSync(full);
+        const mtimeMs = st ? st.mtimeMs : 0;
+        const size = st ? st.size : 0;
+        const hit = staticCache.get(name);
+        if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit;
+        const body = readFileSync(full, 'utf8');
+        const etag = `"sv-${Math.round(mtimeMs).toString(36)}-${size.toString(36)}"`;
+        const entry = { body, mtimeMs, size, etag };
+        staticCache.set(name, entry);
+        return entry;
+    };
+}
+
+function buildSidecarPages(ResponseClass, readViewerAsset, baseSecHeaders) {
+    const serveAsset = (name, contentType, transform = null) => () => {
+        const asset = readViewerAsset(name);
+        const body = transform ? transform(asset.body) : asset.body;
+        return makeResponse(ResponseClass, body, {
+            contentType,
+            status: 200,
+            headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
+        });
+    };
+    const serveIndex = serveAsset('index.html', 'text/html; charset=utf-8', injectPreloadScript);
+    const pages = {
+        '/': serveIndex,
+        '/index.html': serveIndex,
+        '/style.css': serveAsset('style.css', 'text/css; charset=utf-8'),
+    };
+    for (const assetName of SIDECAR_JS_ASSETS) {
+        pages[`/${assetName}`] = serveAsset(assetName, 'text/javascript; charset=utf-8');
+    }
+    return pages;
+}
+
+function buildCodeGraphApiResponse(ResponseClass, repo) {
+    const cached = getCachedCodeGraphPayload(contextDirFor(repo), repo);
+    if (!cached) {
+        return makeResponse(ResponseClass, JSON.stringify({ nodes: [], edges: [] }), {
+            contentType: 'application/json; charset=utf-8',
+            status: 200,
+            headers: { 'cache-control': 'no-cache' },
+        });
+    }
+    return makeResponse(ResponseClass, cached.json, {
+        contentType: 'application/json; charset=utf-8',
+        status: 200,
+        headers: { etag: cached.etag, 'cache-control': 'no-cache' },
+    });
+}
+
+function buildSourceApiResponse(ResponseClass, repo, data) {
+    const { status, body } = readJailedSourceExcerpt(repo, tryRealpath(repo), contextDirFor(repo), {
+        relPath: data?.path ?? '',
+        spanParam: data?.span ?? '',
+        full: data?.full === '1' || data?.full === true,
+    });
+    return makeResponse(ResponseClass, JSON.stringify(body), {
+        contentType: 'application/json; charset=utf-8',
+        status,
+    });
+}
+
+function buildTreemapDataApiResponse(ResponseClass, repo) {
+    const cached = hasPlexerIndex(repo) ? getCachedTreemapDataPayload(repo, contextDirFor(repo)) : null;
+    if (!cached?.json) {
+        return makeResponse(
+            ResponseClass,
+            JSON.stringify({ error: 'treemap unavailable — build index first' }),
+            { contentType: 'application/json; charset=utf-8', status: 404 },
+        );
+    }
+    return makeResponse(ResponseClass, cached.json, {
+        contentType: 'application/json; charset=utf-8',
+        status: 200,
+        headers: { etag: cached.etag, 'cache-control': 'no-cache' },
+    });
+}
+
+function buildTreemapHtmlApiResponse(ResponseClass, repo) {
+    const cached = hasPlexerIndex(repo) ? getCachedTreemapPayload(repo, contextDirFor(repo)) : null;
+    if (!cached?.html) {
+        return makeResponse(
+            ResponseClass,
+            'treemap unavailable — build index first',
+            { contentType: 'text/plain; charset=utf-8', status: 404 },
+        );
+    }
+    return makeResponse(ResponseClass, cached.html, {
+        contentType: 'text/html; charset=utf-8',
+        status: 200,
+        headers: {
+            etag: cached.etag,
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+            'x-frame-options': 'SAMEORIGIN',
+            'content-security-policy': TREEMAP_CSP,
+        },
+    });
+}
+
+function buildSidecarApis({ ResponseClass, authorizeRepoOf, sessionIdOf, forbiddenResponse, appDataDirs }) {
+    const withAuth = (handler) => (data) => {
+        const auth = authorizeRepoOf(data);
+        if (!auth.ok) return forbiddenResponse();
+        return handler(auth.repo, data);
+    };
+    return {
+        '/api/rev': withAuth((repo, data) => ({
+            rev: computeSidecarRev({ repoRoot: repo, sid: sessionIdOf(data), appDataDirs }),
+            repo,
+        })),
+        '/api/code-graph': withAuth((repo) => buildCodeGraphApiResponse(ResponseClass, repo)),
+        '/api/context-graph': withAuth((repo, data) =>
+            buildAgyContextGraph({ repoRoot: repo, sid: sessionIdOf(data), appDataDirs })),
+        '/api/health': withAuth((repo) =>
+            buildVizHealthPayload(contextDirFor(repo)) ?? { open_count: 0, by_file: {}, scores: null }),
+        '/api/source': withAuth((repo, data) => buildSourceApiResponse(ResponseClass, repo, data)),
+        '/api/treemap-data': withAuth((repo) => buildTreemapDataApiResponse(ResponseClass, repo)),
+        '/api/treemap': withAuth((repo) => buildTreemapHtmlApiResponse(ResponseClass, repo)),
+    };
+}
+
 /**
  * Pure route builder used by both `SidecarApp` in `runMain()` and unit tests.
  */
@@ -210,23 +347,7 @@ export function createSidecarHandlers({
     strictWs = false,
     env = null,
 } = {}) {
-    const staticCache = new Map();
-    const readViewerAsset = (name) => {
-        const full = resolve(viewerDir, name);
-        let mtimeMs = 0, size = 0;
-        try {
-            const st = statSync(full);
-            mtimeMs = st.mtimeMs;
-            size = st.size;
-        } catch { /* fallback read */ }
-        const hit = staticCache.get(name);
-        if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit;
-        const body = readFileSync(full, 'utf8');
-        const etag = `"sv-${Math.round(mtimeMs).toString(36)}-${size.toString(36)}"`;
-        const entry = { body, mtimeMs, size, etag };
-        staticCache.set(name, entry);
-        return entry;
-    };
+    const readViewerAsset = createViewerAssetReader(viewerDir);
     const hostEnv = env ?? {};
     const hasPinnedRoots = Array.isArray(allowedRoots);
     const envSid = () => String(hostEnv.ANTIGRAVITY_CONVERSATION_ID || '');
@@ -245,163 +366,51 @@ export function createSidecarHandlers({
         { contentType: 'application/json; charset=utf-8', status: 403, headers: baseSecHeaders },
     );
 
-    const serveIndex = () => {
-        const asset = readViewerAsset('index.html');
-        return makeResponse(
-            ResponseClass,
-            injectPreloadScript(asset.body),
-            {
-                contentType: 'text/html; charset=utf-8',
-                status: 200,
-                headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
-            },
-        );
-    };
-
-    const serveJs = (name) => () => {
-        const asset = readViewerAsset(name);
-        return makeResponse(ResponseClass, asset.body, {
-            contentType: 'text/javascript; charset=utf-8',
-            status: 200,
-            headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
-        });
-    };
-
     return {
-        pages: {
-            '/': serveIndex,
-            '/index.html': serveIndex,
-            '/app.js': serveJs('app.js'),
-            '/state.js': serveJs('state.js'),
-            '/transport.js': serveJs('transport.js'),
-            '/spatial.js': serveJs('spatial.js'),
-            '/lod.js': serveJs('lod.js'),
-            '/gl-renderer.js': serveJs('gl-renderer.js'),
-            '/renderer.js': serveJs('renderer.js'),
-            '/outline.js': serveJs('outline.js'),
-            '/inspector.js': serveJs('inspector.js'),
-            '/treemap.js': serveJs('treemap.js'),
-            '/sidecar.js': serveJs('sidecar.js'),
-            '/style.css': () => {
-                const asset = readViewerAsset('style.css');
-                return makeResponse(ResponseClass, asset.body, {
-                    contentType: 'text/css; charset=utf-8',
-                    status: 200,
-                    headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
-                });
-            },
-        },
-        apis: {
-            '/api/rev': (data) => {
-                const auth = authorizeRepoOf(data);
-                if (!auth.ok) return forbiddenResponse();
-                const sid = sessionIdOf(data);
-                return {
-                    rev: computeSidecarRev({ repoRoot: auth.repo, sid, appDataDirs }),
-                    repo: auth.repo,
-                };
-            },
-            '/api/code-graph': (data) => {
-                const auth = authorizeRepoOf(data);
-                if (!auth.ok) return forbiddenResponse();
-                const cached = getCachedCodeGraphPayload(contextDirFor(auth.repo));
-                if (!cached) {
-                    return makeResponse(ResponseClass, JSON.stringify({ nodes: [], edges: [] }), {
-                        contentType: 'application/json; charset=utf-8',
-                        status: 200,
-                        headers: { 'cache-control': 'no-cache' },
-                    });
-                }
-                return makeResponse(ResponseClass, cached.json, {
-                    contentType: 'application/json; charset=utf-8',
-                    status: 200,
-                    headers: { etag: cached.etag, 'cache-control': 'no-cache' },
-                });
-            },
-            '/api/context-graph': (data) => {
-                const auth = authorizeRepoOf(data);
-                if (!auth.ok) return forbiddenResponse();
-                const sid = sessionIdOf(data);
-                return buildAgyContextGraph({ repoRoot: auth.repo, sid, appDataDirs });
-            },
-            '/api/health': (data) => {
-                const auth = authorizeRepoOf(data);
-                if (!auth.ok) return forbiddenResponse();
-                return buildVizHealthPayload(contextDirFor(auth.repo)) ?? { open_count: 0, by_file: {}, scores: null };
-            },
-            '/api/source': (data) => {
-                const auth = authorizeRepoOf(data);
-                if (!auth.ok) return forbiddenResponse();
-                const { status, body } = readJailedSourceExcerpt(auth.repo, tryRealpath(auth.repo), contextDirFor(auth.repo), {
-                    relPath: data?.path ?? '',
-                    spanParam: data?.span ?? '',
-                    full: data?.full === '1' || data?.full === true,
-                });
-                return makeResponse(ResponseClass, JSON.stringify(body), {
-                    contentType: 'application/json; charset=utf-8',
-                    status,
-                });
-            },
-            '/api/treemap-data': (data) => {
-                const auth = authorizeRepoOf(data);
-                if (!auth.ok) return forbiddenResponse();
-                const cached = hasPlexerIndex(auth.repo) ? getCachedTreemapDataPayload(auth.repo, contextDirFor(auth.repo)) : null;
-                if (!cached?.json) {
-                    return makeResponse(
-                        ResponseClass,
-                        JSON.stringify({ error: 'treemap unavailable — build index first' }),
-                        { contentType: 'application/json; charset=utf-8', status: 404 },
-                    );
-                }
-                return makeResponse(ResponseClass, cached.json, {
-                    contentType: 'application/json; charset=utf-8',
-                    status: 200,
-                    headers: {
-                        etag: cached.etag,
-                        'cache-control': 'no-cache',
-                    },
-                });
-            },
-            '/api/treemap': (data) => {
-                const auth = authorizeRepoOf(data);
-                if (!auth.ok) return forbiddenResponse();
-                const cached = hasPlexerIndex(auth.repo) ? getCachedTreemapPayload(auth.repo, contextDirFor(auth.repo)) : null;
-                if (!cached?.html) {
-                    return makeResponse(
-                        ResponseClass,
-                        'treemap unavailable — build index first',
-                        { contentType: 'text/plain; charset=utf-8', status: 404 },
-                    );
-                }
-                return makeResponse(ResponseClass, cached.html, {
-                    contentType: 'text/html; charset=utf-8',
-                    status: 200,
-                    headers: {
-                        etag: cached.etag,
-                        'cache-control': 'no-cache',
-                        'x-content-type-options': 'nosniff',
-                        'x-frame-options': 'SAMEORIGIN',
-                        'content-security-policy':
-                            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
-                    },
-                });
-            },
-        },
+        pages: buildSidecarPages(ResponseClass, readViewerAsset, baseSecHeaders),
+        apis: buildSidecarApis({ ResponseClass, authorizeRepoOf, sessionIdOf, forbiddenResponse, appDataDirs }),
     };
+}
+
+function readOwnedSocketIdentity(daemon) {
+    if (typeof daemon?.socketDev === 'number' && typeof daemon?.socketIno === 'number') {
+        return { dev: daemon.socketDev, ino: daemon.socketIno };
+    }
+    if (typeof daemon?.socketStat?.dev === 'number' && typeof daemon?.socketStat?.ino === 'number') {
+        return { dev: daemon.socketStat.dev, ino: daemon.socketStat.ino };
+    }
+    const sock = daemon?.socketPath;
+    if (!sock || process.platform === 'win32' || sock.startsWith('\\\\.\\pipe\\')) {
+        return null;
+    }
+    const st = tryLstatSync(sock);
+    return st ? { dev: st.dev, ino: st.ino } : null;
 }
 
 export function attachDaemonShutdownHooks(daemon, proc = process) {
     if (!daemon || daemon.alreadyRunning) return async () => {};
+    const ownedSocket = readOwnedSocketIdentity(daemon);
     let closedAsync = false;
     const cleanupSync = () => {
-        if (daemon.socketPath && process.platform !== 'win32' && !daemon.socketPath.startsWith('\\\\.\\pipe\\')) {
-            try { rmSync(daemon.socketPath, { force: true }); } catch { /* ignore */ }
+        const socketPath = daemon.socketPath;
+        if (daemon.draining || !socketPath || process.platform === 'win32' || socketPath.startsWith('\\\\.\\pipe\\')) {
+            return;
         }
+        if (!ownedSocket) return;
+        const cur = tryLstatSync(socketPath);
+        if (!cur || cur.dev !== ownedSocket.dev || cur.ino !== ownedSocket.ino) return;
+        tryUnlinkSync(socketPath);
     };
     const cleanupAsync = async () => {
         if (!closedAsync) {
             closedAsync = true;
-            try { await daemon.close?.(); } catch { /* ignore */ }
+            try {
+                await daemon.close?.();
+            } catch (err) {
+                if (process.env.PLEXER_DEBUG) {
+                    process.stderr.write(`[plexer-viz] daemon close failed: ${err?.message || err}\n`);
+                }
+            }
         }
         cleanupSync();
     };
@@ -417,8 +426,13 @@ export function attachDaemonShutdownHooks(daemon, proc = process) {
 }
 
 async function runMain() {
-    const { startDaemon } = await import('../../src/daemon/plexerd.js');
-    if (process.env.ANTIGRAVITY_SIDECAR_WEB_PORT) {
+    const sidecarEnv = { ...process.env };
+    const [{ startDaemon }, { stripPoisonedDaemonEnv }] = await Promise.all([
+        import('../../src/daemon/plexerd.js'),
+        import('../../src/daemon/socket-path.js'),
+    ]);
+    stripPoisonedDaemonEnv(process.env, { keepSidecarEnv: true });
+    if (sidecarEnv.ANTIGRAVITY_SIDECAR_WEB_PORT) {
         const daemon = await startDaemon({ persistent: true, argv: ['--persistent'] });
         const cleanupDaemon = attachDaemonShutdownHooks(daemon);
         try {
@@ -427,7 +441,7 @@ async function runMain() {
             const handlers = createSidecarHandlers({
                 ResponseClass: Response,
                 strictWs: true,
-                env: process.env,
+                env: sidecarEnv,
             });
             for (const [route, fn] of Object.entries(handlers.pages)) {
                 app.page(route, fn);

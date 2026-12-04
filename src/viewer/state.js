@@ -8,9 +8,85 @@ export const PALETTE = [
   "#60a5fa", "#2dd4bf", "#818cf8", "#fb923c", "#94a3b8",
 ];
 
+export const FILE_NODE_KINDS = new Set([
+  "file",
+  "doc",
+  "manifest",
+  "workflow",
+  "web",
+  "asset",
+  "config",
+  "other",
+]);
+
+export function isFileNodeKind(kind) {
+  return FILE_NODE_KINDS.has(kind);
+}
+
+export const EDGE_CATEGORIES = Object.freeze([
+  { key: "code", label: "Code", index: 0, cssVar: "--edge-code" },
+  { key: "doc_link", label: "Docs", index: 1, cssVar: "--edge-doc" },
+  { key: "manifest_link", label: "Manifests", index: 2, cssVar: "--edge-manifest" },
+  { key: "workflow_link", label: "Workflows", index: 3, cssVar: "--edge-workflow" },
+  { key: "asset_link", label: "Assets", index: 4, cssVar: "--edge-asset" },
+  { key: "broken", label: "Broken", index: 5, cssVar: "--edge-broken" },
+]);
+
+export const EDGE_CATEGORY_INDEX = Object.freeze({
+  code: 0,
+  doc_link: 1,
+  manifest_link: 2,
+  workflow_link: 3,
+  asset_link: 4,
+  broken: 5,
+});
+
+export function classifyEdgeCategory(edge) {
+  if (edge?.broken) return "broken";
+  const rel = String(edge?.relation || "");
+  if (rel === "doc_link" || rel === "manifest_link" || rel === "workflow_link" || rel === "asset_link") {
+    return rel;
+  }
+  return "code";
+}
+
+export function normalizeTabName(tab) {
+  return tab === "modules" ? "files" : tab;
+}
+
+export function createDefaultEdgeKindFilter() {
+  return {
+    code: true,
+    doc_link: true,
+    manifest_link: true,
+    workflow_link: true,
+    asset_link: true,
+    broken: true,
+  };
+}
+
+export function createZeroEdgeCategoryCounts() {
+  return {
+    code: 0,
+    doc_link: 0,
+    manifest_link: 0,
+    workflow_link: 0,
+    asset_link: 0,
+    broken: 0,
+  };
+}
+
 export const KIND_COLORS = Object.freeze(
   Object.assign(Object.create(null), {
     file: "#5b73e8",
+    doc: "#38bdf8",
+    manifest: "#a78bfa",
+    workflow: "#f59e0b",
+    web: "#22d3ee",
+    asset: "#34d399",
+    config: "#94a3b8",
+    other: "#64748b",
+    missing: "#f43f5e",
     module: "#38bdf8",
     class: "#f59e0b",
     struct: "#fb923c",
@@ -45,11 +121,25 @@ export const sidecarState = {
   treemapReqSeq: 0,
 };
 
+export const VIEWER_TABS = Object.freeze({
+  FILES: "files",
+  SYMBOLS: "symbols",
+  CONTEXT: "context",
+  TREEMAP: "treemap",
+});
+
 export const state = {
   contextGraph: null,
   codeGraph: null,
   health: null,
-  activeTab: "modules",
+  activeTab: VIEWER_TABS.FILES,
+  edgeKindFilter: createDefaultEdgeKindFilter(),
+  edgeCategoryCounts: createZeroEdgeCategoryCounts(),
+  brokenEdgeCount: 0,
+  brokenNodeIds: new Set(),
+  highlightBroken: false,
+  hideOrphans: false,
+  fileColorBy: "dir",
   outlineOpen: typeof window !== "undefined" ? window.innerWidth > 900 : true,
   collapsedDirs: new Set(),
   collapsedFiles: new Set(),
@@ -127,6 +217,7 @@ export const state = {
   panStart: { x: 0, y: 0, camX: 0, camY: 0 },
   pointerDownPos: { x: 0, y: 0 },
   wiringById: new Map(),
+  wiringFileByPath: new Map(),
   wiringIn: new Map(),
   wiringOut: new Map(),
   fileSymbols: new Map(),
@@ -149,7 +240,7 @@ export const el = {
   outlineClose: document.getElementById("outline-close"),
   outlineList: document.getElementById("outline-list"),
   tabs: document.getElementById("view-tabs"),
-  tabModules: document.getElementById("tab-modules"),
+  tabFiles: document.getElementById("tab-files"),
   tabSymbols: document.getElementById("tab-symbols"),
   tabContext: document.getElementById("tab-context"),
   tabTreemap: document.getElementById("tab-treemap"),
@@ -173,7 +264,12 @@ export const el = {
   hudConn: document.getElementById("hud-conn"),
   hudStats: document.getElementById("hud-stats"),
   hudActiveFilter: document.getElementById("hud-active-filter"),
+  hudBrokenSlot: document.getElementById("hud-broken-slot"),
   hudCyclesSlot: document.getElementById("hud-cycles-slot"),
+  hudEdgesWrap: document.getElementById("hud-edges-wrap"),
+  hudEdgesToggle: document.getElementById("hud-edges-toggle"),
+  hudEdgesPopover: document.getElementById("hud-edges-popover"),
+  hudEdges: document.getElementById("hud-edges"),
   hudLegendToggle: document.getElementById("hud-legend-toggle"),
   hudLegendPopover: document.getElementById("hud-legend-popover"),
   hudLegend: document.getElementById("hud-legend"),
@@ -296,8 +392,10 @@ export const CANVAS_THEME_DARK = {
   hullHoverBg: "rgba(22, 29, 44, 0.96)",
   hullHoverText: "#ffffff",
   gridDot: "#64748b",
-  edgeBase: "#526077",
-  edgeHeavy: "#64748b",
+  edgeBase: "#64748b",
+  edgeHeavy: "#94a3b8",
+  edgeBroken: "#f43f5e",
+  edgePalette: ["#64748b", "#38bdf8", "#a78bfa", "#f59e0b", "#34d399", "#f43f5e"],
   activeRingFocus: "#ffffff",
   flowCore: "#ffffff",
   rippleInner: "#ffffff",
@@ -318,8 +416,10 @@ export const CANVAS_THEME_LIGHT = {
   hullHoverBg: "rgba(226, 232, 240, 0.98)",
   hullHoverText: "#0f172a",
   gridDot: "#94a3b8",
-  edgeBase: "#94a3b8",
-  edgeHeavy: "#64748b",
+  edgeBase: "#64748b",
+  edgeHeavy: "#475569",
+  edgeBroken: "#dc2626",
+  edgePalette: ["#64748b", "#0284c7", "#7c3aed", "#d97706", "#059669", "#dc2626"],
   activeRingFocus: "#0f172a",
   flowCore: "#0f172a",
   rippleInner: "#0f172a",
@@ -333,6 +433,15 @@ export function getCanvasTheme() {
   const cl = typeof document !== "undefined" ? document.documentElement?.classList : null;
   const isLight = Boolean(cl && (cl.contains("sidecar-light") || cl.contains("theme-light")));
   return isLight ? CANVAS_THEME_LIGHT : CANVAS_THEME_DARK;
+}
+
+export function getEdgeCategoryColor(categoryOrIdx, theme = getCanvasTheme()) {
+  const pal = theme.edgePalette ?? CANVAS_THEME_DARK.edgePalette;
+  if (typeof categoryOrIdx === "number") {
+    return pal[categoryOrIdx] ?? pal[0];
+  }
+  const idx = EDGE_CATEGORY_INDEX[categoryOrIdx] ?? 0;
+  return pal[idx] ?? pal[0];
 }
 
 export function prefersReducedMotion() {
@@ -536,15 +645,6 @@ export function matchesScope(path) {
   return true;
 }
 
-export function matchesFilter(path, name) {
-  if (!matchesScope(path)) return false;
-  if (state.search) {
-    const parsed = parseQuickFilterQuery(state.search);
-    return scoreNodeAgainstFilter({ path, label: name, sublabel: "" }, parsed) > 0;
-  }
-  return true;
-}
-
 export function applyLegendFilter(items, getKey, colorFn, maxLegend = Infinity) {
   const keysSeen = [...new Set(items.map(getKey))];
   const legend = keysSeen.slice(0, maxLegend).map((k) => ({ key: k, label: k, color: colorFn(k) }));
@@ -564,41 +664,41 @@ export function computeGraphCycles() {
   state.cycleEdgeKeys.clear();
   const nodes = state.nodes;
   if (!nodes.length) return;
-  const toNeighbors = (id) => { const a = state.adjOut.get(id); return Array.isArray(a) ? a : a ? [...a] : []; };
-  let index = 0, sccCount = 0;
+  let index = 0, sccCount = 0, rootIdx = 0;
   const indices = new Map(), lowlink = new Map(), onStack = new Set(), sccByNode = new Map(), stack = [], callStack = [];
-  const visit = (id) => {
+  const pushVisit = (id) => {
     indices.set(id, index); lowlink.set(id, index); index++;
     stack.push(id); onStack.add(id);
-    callStack.push({ id, neighbors: toNeighbors(id), edgeIdx: 0 });
+    callStack.push({ id, neighbors: Array.from(state.adjOut.get(id) ?? []), edgeIdx: 0 });
   };
-  for (const node of nodes) {
-    if (!indices.has(node.id)) visit(node.id);
-    while (callStack.length > 0) {
-      const frame = callStack[callStack.length - 1];
-      const vId = frame.id;
-      if (frame.edgeIdx < frame.neighbors.length) {
-        const wId = frame.neighbors[frame.edgeIdx++];
-        if (!indices.has(wId)) visit(wId);
-        else if (onStack.has(wId) && indices.get(wId) < lowlink.get(vId)) lowlink.set(vId, indices.get(wId));
-        continue;
-      }
-      callStack.pop();
-      const parentId = callStack.length > 0 ? callStack[callStack.length - 1].id : null;
-      if (parentId !== null && lowlink.get(vId) < lowlink.get(parentId)) lowlink.set(parentId, lowlink.get(vId));
-      if (lowlink.get(vId) !== indices.get(vId)) continue;
-      const memberIds = [];
-      let wId;
-      do { wId = stack.pop(); onStack.delete(wId); memberIds.push(wId); } while (wId !== vId);
-      if (memberIds.length <= 1) continue;
-      const cid = ++sccCount;
-      for (const mId of memberIds) { state.cycleNodeIds.add(mId); sccByNode.set(mId, cid); }
+  while (callStack.length > 0 || rootIdx < nodes.length) {
+    if (callStack.length === 0) {
+      const nextId = nodes[rootIdx++].id;
+      if (!indices.has(nextId)) pushVisit(nextId);
+      continue;
     }
+    const frame = callStack[callStack.length - 1];
+    const vId = frame.id;
+    if (frame.edgeIdx < frame.neighbors.length) {
+      const wId = frame.neighbors[frame.edgeIdx++];
+      if (!indices.has(wId)) pushVisit(wId);
+      else if (onStack.has(wId)) lowlink.set(vId, Math.min(lowlink.get(vId), indices.get(wId)));
+      continue;
+    }
+    callStack.pop();
+    const parent = callStack[callStack.length - 1];
+    if (parent) lowlink.set(parent.id, Math.min(lowlink.get(parent.id), lowlink.get(vId)));
+    if (lowlink.get(vId) !== indices.get(vId)) continue;
+    const memberIds = stack.splice(stack.lastIndexOf(vId));
+    memberIds.forEach((mId) => onStack.delete(mId));
+    if (memberIds.length <= 1) continue;
+    const cid = ++sccCount;
+    memberIds.forEach((mId) => { state.cycleNodeIds.add(mId); sccByNode.set(mId, cid); });
   }
-  for (const e of state.edges) {
+  state.edges.forEach((e) => {
     const cSrc = sccByNode.get(e.source);
     if (cSrc !== undefined && cSrc === sccByNode.get(e.target)) state.cycleEdgeKeys.add(`${e.source}→${e.target}`);
-  }
+  });
   if (state.cycleEdgeKeys.size === 0) state.highlightCycles = false;
 }
 
@@ -674,7 +774,7 @@ function populateSoANodeEntry(soa, n, i, paletteColors, paletteMap) {
   if (ci === undefined) { ci = paletteColors.length; paletteColors.push(c); paletteMap.set(c, ci); }
   soa.colorIdx[i] = ci;
   const hTier = resolveNodeHealthTier(n);
-  soa.flags[i] = (n.isHub ? 1 : 0) | (hTier === "severe" ? 2 : hTier === "warn" ? 4 : 0);
+  soa.flags[i] = (n.isHub ? 1 : 0) | (hTier === "severe" ? 2 : hTier === "warn" ? 4 : 0) | (n.isMissing ? 8 : 0);
 }
 
 function populateSoAEdgeEntries(soa, nodes, edges) {
@@ -686,9 +786,12 @@ function populateSoAEdgeEntries(soa, nodes, edges) {
     const si = e.sourceNode?._idx ?? state.nodeIndexById.get(e.source) ?? -1;
     const ti = e.targetNode?._idx ?? state.nodeIndexById.get(e.target) ?? -1;
     soa.edgeSrcIdx[i] = si; soa.edgeTgtIdx[i] = ti; soa.edgeWeight[i] = e.weight ?? 1;
+    const cat = e.category ?? (e.broken ? "broken" : "code");
+    const kindCode = EDGE_CATEGORY_INDEX[cat] ?? 0;
+    soa.edgeKind[i] = kindCode;
     if (si >= 0) nodeEdges[si].push(i);
     if (ti >= 0 && ti !== si) nodeEdges[ti].push(i);
-    let ef = e.isBidirectional ? 4 : 0;
+    let ef = (e.isBidirectional ? 4 : 0) | (e.broken || kindCode === 5 ? 8 : 0);
     if (si >= 0 && ti >= 0) {
       if (nodes[si].fileGroup && nodes[si].fileGroup === nodes[ti].fileGroup) ef |= 1;
       if (nodes[si].dirGroup && nodes[si].dirGroup === nodes[ti].dirGroup) ef |= 2;
@@ -710,7 +813,8 @@ export function createSoABuffers(nodes, edges) {
     inMix: new Float32Array(N), outMix: new Float32Array(N), pathMix: new Float32Array(N), cycleMix: new Float32Array(N),
     minZoomForLabel: new Float32Array(N), degree: new Uint32Array(N), colorIdx: new Uint16Array(N), flags: new Uint8Array(N),
     edgeSrcIdx: new Int32Array(M), edgeTgtIdx: new Int32Array(M), edgeWeight: new Float32Array(M), edgeFlags: new Uint8Array(M),
-    edgePathMix: new Float32Array(M), edgeCycleMix: new Float32Array(M), edgeOutMix: new Float32Array(M), edgeInMix: new Float32Array(M),
+    edgeKind: new Uint8Array(M),
+    edgePathMix: new Float32Array(M), edgeCycleMix: new Float32Array(M), edgeBrokenMix: new Float32Array(M), edgeOutMix: new Float32Array(M), edgeInMix: new Float32Array(M),
   };
   state.nodeIndexById.clear();
   for (let i = 0; i < N; i++) populateSoANodeEntry(soa, nodes[i], i, paletteColors, paletteMap);

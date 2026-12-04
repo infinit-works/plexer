@@ -7,7 +7,13 @@ import {
   el,
   state,
   sidecarState,
+  VIEWER_TABS,
   KIND_COLORS,
+  EDGE_CATEGORIES,
+  isFileNodeKind,
+  classifyEdgeCategory,
+  getEdgeCategoryColor,
+  normalizeTabName,
   FLOW_DURATION_MS,
   MAX_SOURCE_CACHE,
   getLruMap,
@@ -72,7 +78,7 @@ export function renderCanvasBreadcrumbs() {
   const bar = el.canvasBreadcrumbs;
   if (!bar) return;
   const key = state.focusedClusterKey;
-  if (!key || state.activeTab === "treemap") {
+  if (!key || state.activeTab === VIEWER_TABS.TREEMAP) {
     bar.classList.add("hidden");
     bar.innerHTML = "";
     return;
@@ -220,7 +226,7 @@ function resolveContainerByKeyOrPrefix(clusterKey) {
 export function focusClusterByKey(clusterKey) {
   if (!clusterKey) return;
   state.treemapFocusPath = clusterKey === "(root)" ? "" : clusterKey;
-  if (state.activeTab === "treemap") syncTreemapFocus();
+  if (state.activeTab === VIEWER_TABS.TREEMAP) syncTreemapFocus();
 
   const container = resolveContainerByKeyOrPrefix(clusterKey);
   if (container) {
@@ -250,6 +256,20 @@ export function focusClusterByKey(clusterKey) {
   }
 }
 
+function kickIncidentNeighborSprings(cn) {
+  const inNbs = state.adjIn.get(cn.id);
+  const outNbs = state.adjOut.get(cn.id);
+  for (const nbId of inNbs ?? []) {
+    const nb = state.nodeById.get(nbId);
+    if (nb && nb !== cn) kickNodeSoASpring(nb, 1.55);
+  }
+  for (const nbId of outNbs ?? []) {
+    const nb = state.nodeById.get(nbId);
+    if (nb && nb !== cn) kickNodeSoASpring(nb, 1.55);
+  }
+  return Boolean((inNbs && inNbs.size > 0) || (outNbs && outNbs.size > 0));
+}
+
 export function triggerSelectionAnimation(nodeId) {
   if (!nodeId) return;
   const now = performance.now();
@@ -260,35 +280,15 @@ export function triggerSelectionAnimation(nodeId) {
   for (const cn of targetNodes) {
     kickNodeSoASpring(cn, 3.2, 0.08);
     if (!reduceMotion) {
-      state.selectionRipples.push({
-        node: cn,
-        color: cn.color ?? "#5b73e8",
-        startTime: now,
-        duration: 720,
-      });
+      state.selectionRipples.push({ node: cn, color: cn.color ?? "#5b73e8", startTime: now, duration: 720 });
     }
-    const inNbs = state.adjIn.get(cn.id);
-    const outNbs = state.adjOut.get(cn.id);
-    if ((inNbs && inNbs.size > 0) || (outNbs && outNbs.size > 0)) hasIncidentEdges = true;
-    for (const nbId of inNbs ?? []) {
-      const nb = state.nodeById.get(nbId);
-      if (nb && nb !== cn) kickNodeSoASpring(nb, 1.55);
-    }
-    for (const nbId of outNbs ?? []) {
-      const nb = state.nodeById.get(nbId);
-      if (nb && nb !== cn) kickNodeSoASpring(nb, 1.55);
-    }
+    if (kickIncidentNeighborSprings(cn)) hasIncidentEdges = true;
   }
   if (state.selectionRipples.length > 16) {
     state.selectionRipples.splice(0, state.selectionRipples.length - 16);
   }
-  if (!reduceMotion && hasIncidentEdges) {
-    state.flowUntil = now + FLOW_DURATION_MS;
-    state.flowIntensity = 1;
-  } else {
-    state.flowUntil = 0;
-    state.flowIntensity = 0;
-  }
+  state.flowUntil = !reduceMotion && hasIncidentEdges ? now + FLOW_DURATION_MS : 0;
+  state.flowIntensity = !reduceMotion && hasIncidentEdges ? 1 : 0;
   state.visualDirty = true;
   requestDraw();
 }
@@ -337,38 +337,46 @@ function bfsPath(startId, endId, mode) {
   return null;
 }
 
+function findBestCandidatePath(startCandidates, targetCandidates) {
+  const sLimit = Math.min(startCandidates.length, 12);
+  const tLimit = Math.min(targetCandidates.length, 12);
+  for (let i = 0; i < sLimit; i++) {
+    const sId = startCandidates[i];
+    for (let j = 0; j < tLimit; j++) {
+      const tId = targetCandidates[j];
+      if (sId === tId) continue;
+      const fwd = bfsPath(sId, tId, "out");
+      if (fwd) return { steps: fwd, direction: "downstream", resolvedTargetId: tId };
+      const rev = bfsPath(tId, sId, "out");
+      if (rev) return { steps: rev, direction: "upstream", resolvedTargetId: tId };
+    }
+  }
+  const s0 = startCandidates[0], t0 = targetCandidates[0];
+  if (s0 !== t0) {
+    const undir = bfsPath(s0, t0, "both");
+    if (undir) return { steps: undir, direction: "undirected", resolvedTargetId: t0 };
+  }
+  return { steps: null, direction: "none", resolvedTargetId: t0 };
+}
+
+function recordPathStepsAndEdges(steps) {
+  for (let i = 0; i < steps.length; i++) {
+    state.pathNodeIds.add(steps[i]);
+    if (i + 1 >= steps.length) continue;
+    const a = steps[i], b = steps[i + 1];
+    if (state.adjOut.get(a)?.has(b)) state.pathEdgeKeys.add(`${a}→${b}`);
+    else if (state.adjOut.get(b)?.has(a)) state.pathEdgeKeys.add(`${b}→${a}`);
+  }
+}
+
 export function traceShortestPathTo(targetId) {
   const rawStartId = state.selectedId;
   if (!rawStartId || !targetId || rawStartId === targetId) return;
-  const startCandidates = state.nodeById.has(rawStartId)
-    ? [rawStartId]
-    : [...resolveCanvasFocusIds(rawStartId)];
-  const targetCandidates = state.nodeById.has(targetId)
-    ? [targetId]
-    : [...resolveCanvasFocusIds(targetId)];
+  const startCandidates = state.nodeById.has(rawStartId) ? [rawStartId] : [...resolveCanvasFocusIds(rawStartId)];
+  const targetCandidates = state.nodeById.has(targetId) ? [targetId] : [...resolveCanvasFocusIds(targetId)];
   if (!startCandidates.length || !targetCandidates.length) return;
 
-  // Try best start/target pair (so file-level picks in Symbols view find real call paths)
-  let steps = null;
-  let direction = "downstream";
-  let resolvedTargetId = targetCandidates[0];
-  outer: for (const sId of startCandidates.slice(0, 12)) {
-    for (const tId of targetCandidates.slice(0, 12)) {
-      if (sId === tId) continue;
-      const fwd = bfsPath(sId, tId, "out");
-      if (fwd) { steps = fwd; direction = "downstream"; resolvedTargetId = tId; break outer; }
-      const rev = bfsPath(tId, sId, "out");
-      if (rev) { steps = rev; direction = "upstream"; resolvedTargetId = tId; break outer; }
-    }
-  }
-  if (!steps) {
-    const s0 = startCandidates[0], t0 = targetCandidates[0];
-    if (s0 !== t0) {
-      steps = bfsPath(s0, t0, "both");
-      if (steps) { direction = "undirected"; resolvedTargetId = t0; }
-    }
-  }
-
+  const { steps, direction, resolvedTargetId } = findBestCandidatePath(startCandidates, targetCandidates);
   el.inspTracePicker?.classList.add("hidden");
   state.pathTargetId = resolvedTargetId;
   state.pathNodeIds.clear();
@@ -385,28 +393,14 @@ export function traceShortestPathTo(targetId) {
 
   state.pathSteps = steps;
   state.pathDirection = direction;
-  for (let i = 0; i < steps.length; i++) {
-    state.pathNodeIds.add(steps[i]);
-    if (i + 1 < steps.length) {
-      const a = steps[i];
-      const b = steps[i + 1];
-      if (state.adjOut.get(a)?.has(b)) {
-        state.pathEdgeKeys.add(`${a}→${b}`);
-      } else if (state.adjOut.get(b)?.has(a)) {
-        state.pathEdgeKeys.add(`${b}→${a}`);
-      }
-    }
-  }
-
+  recordPathStepsAndEdges(steps);
   if (!prefersReducedMotion()) {
     state.flowUntil = performance.now() + FLOW_DURATION_MS;
     state.flowIntensity = 1;
   }
   renderPathBox();
   const pathNodes = steps.map((id) => state.nodeById.get(id)).filter(Boolean);
-  if (pathNodes.length > 1) {
-    fitNodesToScreen(pathNodes, 1.85, true);
-  }
+  if (pathNodes.length > 1) fitNodesToScreen(pathNodes, 1.85, true);
   requestDraw();
 }
 
@@ -613,6 +607,26 @@ function renderSourceBox(nodeId, srcData) {
   }
 }
 
+async function readSourceErrorDetail(res) {
+  const fallback = `HTTP ${res?.status ?? "?"}`;
+  try {
+    const j = await res.json();
+    return j?.error || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function renderFailedSourceResponse(res, reqId, nodeId) {
+  if (reqId !== state.sourceReqSeq || state.selectedId !== nodeId) return;
+  if (res?.status === 415) {
+    renderSourceStatus(nodeId, "Binary file — preview not available.", false);
+    return;
+  }
+  const detail = await readSourceErrorDetail(res);
+  renderSourceStatus(nodeId, `Source unavailable: ${detail}`, true);
+}
+
 export async function fetchAndRenderSource(wNode, overrideSpan = null, bypassCache = false) {
   if (!el.inspSourceBox) return;
   if (!wNode?.path) {
@@ -636,19 +650,11 @@ export async function fetchAndRenderSource(wNode, overrideSpan = null, bypassCac
       return;
     }
   }
-
   try {
     const url = `/api/source?path=${encodeURIComponent(wNode.path)}&span=${encodeURIComponent(spanQuery)}${wantFull ? "&full=1" : ""}`;
     const res = await apiFetch(url);
     if (!res?.ok) {
-      if (reqId === state.sourceReqSeq && state.selectedId === nodeId) {
-        let detail = `HTTP ${res?.status ?? "?"}`;
-        try {
-          const j = await res.json();
-          if (j?.error) detail = j.error;
-        } catch { /* ignore */ }
-        renderSourceStatus(nodeId, `Source unavailable: ${detail}`, true);
-      }
+      await renderFailedSourceResponse(res, reqId, nodeId);
       return;
     }
     const data = await res.json();
@@ -733,11 +739,200 @@ function renderEdgeSection(sectionKey, title, edges, endpointKey) {
   return `<div><div class="insp-section-title"><span>${escapeHtml(title)} (${dedup.length})</span></div><div class="insp-edge-list">${items}${moreBtn}</div></div>`;
 }
 
+function formatEdgeSitesLabel(sites) {
+  if (!Array.isArray(sites) || sites.length === 0) return "";
+  const lines = [];
+  const seen = new Set();
+  for (let i = 0; i < sites.length && lines.length < 4; i++) {
+    const s = sites[i];
+    let txt = "";
+    if (typeof s === "number") txt = `L${s}`;
+    else if (typeof s === "string") txt = s.startsWith("L") ? s : `L${s}`;
+    else if (s && typeof s === "object") {
+      if (s.line != null) txt = `L${s.line}`;
+      else if (s.span) txt = String(s.span);
+    }
+    if (txt && !seen.has(txt)) {
+      seen.add(txt);
+      lines.push(txt);
+    }
+  }
+  if (lines.length === 0) return "";
+  return sites.length > lines.length ? `${lines.join(", ")} (+${sites.length - lines.length})` : lines.join(", ");
+}
+
+function resolveFileNodeForEdgeId(endpointId) {
+  const n = state.wiringById.get(endpointId);
+  if (n?.path) return state.wiringFileByPath?.get(n.path) ?? n;
+  if (state.wiringFileByPath?.has(endpointId)) return state.wiringFileByPath.get(endpointId);
+  if (typeof endpointId === "string" && endpointId.startsWith("file:")) {
+    const stripped = endpointId.slice(5);
+    if (state.wiringFileByPath?.has(stripped)) return state.wiringFileByPath.get(stripped);
+  }
+  return null;
+}
+
+function renderGroupedCodeCategoryItems(catEdges, endpointKey, gKey) {
+  const byFile = new Map();
+  for (const e of catEdges) {
+    const otherId = e[endpointKey];
+    const fileNode = resolveFileNodeForEdgeId(otherId);
+    const key = fileNode?.path ?? otherId;
+    let entry = byFile.get(key);
+    if (!entry) {
+      entry = {
+        jumpId: fileNode?.id ?? otherId,
+        name: fileNode?.name ?? key,
+        path: fileNode?.path ?? key,
+        canJump: Boolean(fileNode || state.nodeById.has(otherId)),
+        count: 0,
+        relations: new Set(),
+      };
+      byFile.set(key, entry);
+    }
+    entry.count++;
+    if (e.relation) entry.relations.add(e.relation);
+  }
+  const list = [...byFile.values()].sort((a, b) => b.count - a.count || a.path.localeCompare(b.path));
+  const limit = expandedEdgeSections.has(gKey) ? list.length : Math.min(list.length, EDGE_SECTION_PAGE_CAP);
+  const items = [];
+  for (let i = 0; i < limit; i++) {
+    const it = list[i];
+    const attrs = it.canJump
+      ? `class="insp-edge-item" role="button" tabindex="0" data-jump-id="${escapeHtml(it.jumpId)}"`
+      : `class="insp-edge-item is-unresolved"`;
+    const relText = `${it.count} ref${it.count === 1 ? "" : "s"} · ${[...it.relations].slice(0, 3).join(", ")}`;
+    items.push(
+      `<div ${attrs}>` +
+        `<div class="insp-edge-top"><span class="insp-edge-name">${escapeHtml(it.name)}</span><span class="insp-edge-rel">${escapeHtml(relText)}</span></div>` +
+        `<div class="insp-edge-loc">${escapeHtml(it.path)}</div>` +
+      `</div>`
+    );
+  }
+  if (list.length > limit) {
+    items.push(`<button type="button" class="outline-show-more" data-expand-edges="${escapeHtml(gKey)}">Show all ${list.length} files (${list.length - limit} more)…</button>`);
+  }
+  return { count: list.length, items };
+}
+
+function formatArtifactEdgeItemHtml(e, endpointKey, catMeta) {
+  const otherId = e[endpointKey];
+  const fileNode = resolveFileNodeForEdgeId(otherId);
+  const cleanRawTarget = String(otherId || e.rawRef || "").replace(/^missing:/, "").replace(/^\.\//, "");
+  const ghostId = `missing:${cleanRawTarget}`;
+  const jumpId = fileNode?.id ?? (state.nodeById.has(otherId) ? otherId : (state.nodeById.has(ghostId) ? ghostId : ""));
+  const canJump = Boolean(jumpId && (state.wiringById.has(jumpId) || state.nodeById.has(jumpId)));
+  const name = fileNode?.name ?? (cleanRawTarget.split("/").pop() || cleanRawTarget || otherId);
+  const relLabel = e.refKind ? `${e.relation} (${e.refKind})` : (e.relation || catMeta.label);
+  const detailParts = [e.rawRef || fileNode?.path || cleanRawTarget, formatEdgeSitesLabel(e.sites), e.reason].filter(Boolean);
+  const brokenCls = catMeta.key === "broken" ? " is-broken" : "";
+  const attrs = canJump
+    ? `class="insp-edge-item${brokenCls}" role="button" tabindex="0" data-jump-id="${escapeHtml(jumpId)}"`
+    : `class="insp-edge-item is-unresolved${brokenCls}"`;
+  return (
+    `<div ${attrs}>` +
+      `<div class="insp-edge-top"><span class="insp-edge-name">${escapeHtml(name)}</span><span class="insp-edge-rel">${escapeHtml(relLabel)}</span></div>` +
+      `<div class="insp-edge-loc">${escapeHtml(detailParts.join(" · "))}</div>` +
+    `</div>`
+  );
+}
+
+function renderGroupedArtifactCategoryItems(catEdges, endpointKey, gKey, catMeta) {
+  const seen = new Set();
+  const dedup = [];
+  for (const e of catEdges) {
+    const key = `${e[endpointKey]}\0${e.relation ?? ""}\0${e.rawRef ?? ""}\0${e.reason ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dedup.push(e);
+  }
+  const limit = expandedEdgeSections.has(gKey) ? dedup.length : Math.min(dedup.length, EDGE_SECTION_PAGE_CAP);
+  const items = [];
+  for (let i = 0; i < limit; i++) {
+    items.push(formatArtifactEdgeItemHtml(dedup[i], endpointKey, catMeta));
+  }
+  if (dedup.length > limit) {
+    items.push(`<button type="button" class="outline-show-more" data-expand-edges="${escapeHtml(gKey)}">Show all ${dedup.length} links (${dedup.length - limit} more)…</button>`);
+  }
+  return { count: dedup.length, items };
+}
+
+function renderGroupedFileEdgeSection(sectionKey, title, edges, endpointKey) {
+  if (edges.length === 0) {
+    return `<div><div class="insp-section-title">${escapeHtml(title)} (0)</div><div class="insp-edge-loc">None</div></div>`;
+  }
+  const byCategory = new Map();
+  for (const cat of EDGE_CATEGORIES) byCategory.set(cat.key, []);
+  for (const e of edges) byCategory.get(classifyEdgeCategory(e))?.push(e);
+
+  let totalShownEntries = 0;
+  const groupHtml = [];
+  for (const catMeta of EDGE_CATEGORIES) {
+    const catEdges = byCategory.get(catMeta.key) ?? [];
+    if (catEdges.length === 0) continue;
+    const gKey = `${sectionKey}:${catMeta.key}`;
+    const rendered = catMeta.key === "code"
+      ? renderGroupedCodeCategoryItems(catEdges, endpointKey, gKey)
+      : renderGroupedArtifactCategoryItems(catEdges, endpointKey, gKey, catMeta);
+    totalShownEntries += rendered.count;
+    const catColor = getEdgeCategoryColor(catMeta.key);
+    groupHtml.push(
+      `<div class="insp-edge-group">` +
+        `<div class="insp-edge-group-title">` +
+          `<span class="insp-edge-cat-dot" style="background:${escapeHtml(catColor)}"></span>` +
+          `<span>${escapeHtml(catMeta.label)} (${catEdges.length})</span>` +
+        `</div>` +
+        `<div class="insp-edge-list">${rendered.items.join("")}</div>` +
+      `</div>`
+    );
+  }
+  return `<div><div class="insp-section-title"><span>${escapeHtml(title)} (${totalShownEntries})</span></div>${groupHtml.join("")}</div>`;
+}
+
+function buildMissingInspectorSections(cNode, id) {
+  const refs = Array.isArray(cNode?.brokenRefs) ? cNode.brokenRefs : [];
+  const fallbackRefs = refs.length > 0 ? refs : (state.edges ?? [])
+    .filter((e) => e.target === id)
+    .map((e) => ({
+      sourceId: e.source,
+      sourceFile: state.nodeById.get(e.source)?.path ?? e.source,
+      rawRef: e.rawRefs?.[0] ?? cNode?.path ?? "",
+      reason: e.reasons?.[0] ?? "target file missing",
+      sites: e.sites ?? [],
+      relation: e.relation || "broken",
+    }));
+  const refCount = fallbackRefs.length;
+  const sections = [
+    `<div class="insp-missing-banner">Target file missing — ${refCount} broken reference${refCount === 1 ? "" : "s"}</div>`,
+  ];
+  if (fallbackRefs.length > 0) {
+    const rows = fallbackRefs.map((ref) => {
+      const srcNode = state.wiringById.get(ref.sourceId) ?? (ref.sourceFile ? state.wiringFileByPath?.get(ref.sourceFile) : null);
+      const jumpId = srcNode?.id ?? ref.sourceId;
+      const canJump = Boolean(jumpId && (state.wiringById.has(jumpId) || state.nodeById.has(jumpId)));
+      const name = srcNode?.name ?? (ref.sourceFile?.split("/").pop() || ref.sourceFile || jumpId);
+      const siteText = formatEdgeSitesLabel(ref.sites);
+      const meta = [ref.sourceFile, ref.rawRef ? `ref: ${ref.rawRef}` : "", siteText, ref.reason].filter(Boolean).join(" · ");
+      const attrs = canJump
+        ? `class="insp-edge-item is-broken" role="button" tabindex="0" data-jump-id="${escapeHtml(jumpId)}"`
+        : `class="insp-edge-item is-unresolved is-broken"`;
+      return (
+        `<div ${attrs}>` +
+          `<div class="insp-edge-top"><span class="insp-edge-name">${escapeHtml(name)}</span><span class="insp-edge-rel">${escapeHtml(ref.relation || "broken")}</span></div>` +
+          `<div class="insp-edge-loc">${escapeHtml(meta)}</div>` +
+        `</div>`
+      );
+    }).join("");
+    sections.push(`<div><div class="insp-section-title">Referenced by (${fallbackRefs.length})</div><div class="insp-edge-list">${rows}</div></div>`);
+  }
+  return sections;
+}
+
 function renderWiringFileHealthSection(wNode) {
   const byFile = state.health?.by_file;
   const fileHealth = wNode.path && byFile && Object.hasOwn(byFile, wNode.path) ? byFile[wNode.path] : null;
   if (!fileHealth || fileHealth.count <= 0) return null;
-  const range = wNode.kind !== "file" ? parseSpanRange(wNode.span) : null;
+  const range = !isFileNodeKind(wNode.kind) ? parseSpanRange(wNode.span) : null;
   const scoped = range
     ? getIssuesForNode({ path: wNode.path, startLine: range.start, endLine: range.end })
     : (fileHealth.issues ?? []);
@@ -759,16 +954,20 @@ function buildWiringInspectorSections(wNode) {
   const sections = [];
   const healthSec = renderWiringFileHealthSection(wNode);
   if (healthSec) sections.push(healthSec);
+  const isFile = isFileNodeKind(wNode.kind);
   const targetIds = new Set([wNode.id]);
-  if (wNode.kind === "file") for (const s of state.fileSymbols.get(wNode.path) ?? []) targetIds.add(s.id);
+  if (isFile) {
+    if (wNode.path) targetIds.add(wNode.path);
+    for (const s of state.fileSymbols.get(wNode.path) ?? []) targetIds.add(s.id);
+  }
   const inEdges = [], outEdges = [];
   for (const tid of targetIds) {
     for (const e of state.wiringIn.get(tid) ?? []) if (!targetIds.has(e.source)) inEdges.push(e);
     for (const e of state.wiringOut.get(tid) ?? []) if (!targetIds.has(e.target)) outEdges.push(e);
   }
-  sections.push(renderEdgeSection("in", "Incoming (callers)", inEdges, "source"));
-  sections.push(renderEdgeSection("out", "Outgoing (callees)", outEdges, "target"));
-  if (wNode.kind === "file") {
+  if (isFile) {
+    sections.push(renderGroupedFileEdgeSection("in", "Incoming file edges", inEdges, "source"));
+    sections.push(renderGroupedFileEdgeSection("out", "Outgoing file edges", outEdges, "target"));
     const syms = state.fileSymbols.get(wNode.path) ?? [];
     if (syms.length > 0) {
       const items = syms.map((s) =>
@@ -777,6 +976,9 @@ function buildWiringInspectorSections(wNode) {
       ).join("");
       sections.push(`<div><div class="insp-section-title">Symbols in file (${syms.length})</div><div class="insp-edge-list">${items}</div></div>`);
     }
+  } else {
+    sections.push(renderEdgeSection("in", "Incoming (callers)", inEdges, "source"));
+    sections.push(renderEdgeSection("out", "Outgoing (callees)", outEdges, "target"));
   }
   return sections;
 }
@@ -820,7 +1022,7 @@ function updateInspectorLocationAndActions(id, node, wNode, cNode) {
   const relFile = wNode?.path || cNode?.relFile || cNode?.file || "";
   if (relFile) {
     state.treemapFocusPath = relFile;
-    if (state.activeTab === "treemap") syncTreemapFocus();
+    if (state.activeTab === VIEWER_TABS.TREEMAP) syncTreemapFocus();
   }
   const repoUri = state.contextGraph?.meta?.repoUri || "";
   state.selectedRelFile = relFile;
@@ -842,19 +1044,28 @@ function updateInspectorLocationAndActions(id, node, wNode, cNode) {
 }
 
 function populateInspectorHeaderAndBody(id, node, wNode, cNode) {
-  const kind = node.kind ?? node.type ?? "node";
+  const isMissingNode = Boolean(node?.isMissing || node?.kind === "missing");
+  const kind = isMissingNode ? "missing" : (node.kind ?? node.type ?? "node");
   el.inspKind.textContent = kind;
   el.inspKind.style.color = KIND_COLORS[kind] ?? "#93a8ff";
 
-  const dir = node.path ? dirGroupOf(node.path) : "";
+  const dir = isMissingNode ? (node.dirGroup || "(missing)") : (node.path ? dirGroupOf(node.path) : "");
   el.inspScope.textContent = dir || "";
   el.inspScope.classList.toggle("hidden", !dir);
   el.inspTitle.textContent = node.name ?? id;
 
   const relFile = updateInspectorLocationAndActions(id, node, wNode, cNode);
-  const previewNode = wNode ?? (relFile ? state.wiringById.get(relFile) : null);
-  el.inspFocusSymbols.classList.toggle("hidden", !previewNode);
-  el.inspControlsRow?.classList.toggle("hidden", state.activeTab === "treemap");
+  const previewNode = isMissingNode ? null : (wNode ?? (relFile ? (state.wiringById.get(relFile) ?? state.wiringFileByPath?.get(relFile)) : null));
+  const symCount = previewNode && isFileNodeKind(previewNode.kind)
+    ? (state.fileSymbols.get(previewNode.path) ?? []).length
+    : (previewNode ? 1 : 0);
+  el.inspFocusSymbols.classList.toggle("hidden", !previewNode || symCount === 0);
+  if (isMissingNode) {
+    el.inspOpenFile?.classList.add("hidden");
+    el.inspPinPrompt?.classList.add("hidden");
+    el.inspPinBundle?.classList.add("hidden");
+  }
+  el.inspControlsRow?.classList.toggle("hidden", state.activeTab === VIEWER_TABS.TREEMAP);
   renderPathBox();
 
   el.inspSig.textContent = node.signature || "";
@@ -863,9 +1074,18 @@ function populateInspectorHeaderAndBody(id, node, wNode, cNode) {
   el.inspSummary.classList.toggle("hidden", !node.summary);
 
   if (previewNode) fetchAndRenderSource(previewNode);
-  else el.inspSourceBox?.classList.add("hidden");
+  else {
+    el.inspSourceBox?.classList.add("hidden");
+    if (el.inspSourceBox) el.inspSourceBox.innerHTML = "";
+  }
 
-  const sections = wNode ? buildWiringInspectorSections(wNode) : cNode ? buildContextInspectorSections(cNode, id) : [];
+  const sections = isMissingNode
+    ? buildMissingInspectorSections(cNode ?? node, id)
+    : wNode
+      ? buildWiringInspectorSections(wNode)
+      : cNode
+        ? buildContextInspectorSections(cNode, id)
+        : [];
   el.inspSections.innerHTML = sections.join("");
 }
 
@@ -925,11 +1145,11 @@ export function focusInSymbolsView(targetId) {
     if (el.scopeSelect) el.scopeSelect.value = "";
   }
   if (state.legendFilter) state.legendFilter = null;
-  if (state.activeTab !== "symbols") {
-    viewActions.setActiveTab("symbols", false);
+  if (state.activeTab !== VIEWER_TABS.SYMBOLS) {
+    viewActions.setActiveTab(VIEWER_TABS.SYMBOLS, false);
   }
   let clusterNodes;
-  if (wNode?.kind === "file") {
+  if (isFileNodeKind(wNode?.kind)) {
     clusterNodes = (state.fileSymbols.get(wNode.path) ?? []).map((s) => state.nodeById.get(s.id)).filter(Boolean);
   } else {
     clusterNodes = collectSymbolClusterNeighbors(targetId);
@@ -939,7 +1159,69 @@ export function focusInSymbolsView(targetId) {
   else if (clusterNodes.length > 1) fitNodesToScreen(clusterNodes, 1.55);
 }
 
+export function renderEdgesHud() {
+  const isFiles = state.activeTab === VIEWER_TABS.FILES;
+  const brokenCount = state.brokenEdgeCount ?? 0;
+
+  if (el.hudBrokenSlot) {
+    if (isFiles && brokenCount > 0) {
+      const activeCls = state.highlightBroken ? " active" : "";
+      el.hudBrokenSlot.innerHTML =
+        `<button type="button" class="legend-item broken-chip${activeCls}" data-broken-toggle="1" title="Highlight broken file links (${brokenCount})">` +
+          `Broken (${brokenCount})` +
+        `</button>`;
+    } else {
+      el.hudBrokenSlot.innerHTML = "";
+    }
+  }
+
+  if (el.hudEdgesWrap) {
+    el.hudEdgesWrap.classList.toggle("hidden", !isFiles);
+    if (!isFiles && el.hudEdgesPopover && !el.hudEdgesPopover.classList.contains("hidden")) {
+      el.hudEdgesPopover.classList.add("hidden");
+      el.hudEdgesToggle?.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  if (!el.hudEdges || !isFiles) return;
+  const counts = state.edgeCategoryCounts ?? {};
+  const filter = state.edgeKindFilter ?? {};
+  const catRows = EDGE_CATEGORIES.map((cat) => {
+    const enabled = filter[cat.key] !== false;
+    const count = counts[cat.key] ?? 0;
+    const swatchCls = cat.key === "broken" ? "hud-edge-swatch is-dashed" : "hud-edge-swatch";
+    const rowCls = enabled ? "hud-edge-row" : "hud-edge-row is-off";
+    return (
+      `<button type="button" class="${rowCls}" data-edge-cat="${escapeHtml(cat.key)}" aria-pressed="${enabled}">` +
+        `<span class="hud-edge-left">` +
+          `<span class="${swatchCls}" style="border-top-color:var(${cat.cssVar})"></span>` +
+          `<span>${escapeHtml(cat.label)}</span>` +
+        `</span>` +
+        `<span class="hud-edge-count">${count.toLocaleString()}</span>` +
+      `</button>`
+    );
+  }).join("");
+
+  const orphanActive = Boolean(state.hideOrphans);
+  const colorBy = state.fileColorBy === "kind" ? "kind" : "dir";
+  el.hudEdges.innerHTML =
+    `<div class="hud-edge-list">${catRows}</div>` +
+    `<div class="hud-edges-divider"></div>` +
+    `<button type="button" class="hud-edges-toggle-btn${orphanActive ? " active" : ""}" data-toggle-orphans="1" aria-pressed="${orphanActive}">` +
+      `<span>Hide orphans</span>` +
+      `<span>${orphanActive ? "On" : "Off"}</span>` +
+    `</button>` +
+    `<div class="hud-edges-option">` +
+      `<span>Color by</span>` +
+      `<div class="hud-color-segmented" role="group" aria-label="Color files by">` +
+        `<button type="button" class="hud-color-seg-btn${colorBy === "dir" ? " active" : ""}" data-color-by="dir" aria-pressed="${colorBy === "dir"}">Directory</button>` +
+        `<button type="button" class="hud-color-seg-btn${colorBy === "kind" ? " active" : ""}" data-color-by="kind" aria-pressed="${colorBy === "kind"}">File kind</button>` +
+      `</div>` +
+    `</div>`;
+}
+
 export function renderLegend() {
+  renderEdgesHud();
   const hasCycles = state.cycleEdgeKeys.size > 0;
   const hasKinds = state.legend.length > 0;
 
@@ -990,20 +1272,76 @@ export function renderLegend() {
   el.hudLegend.innerHTML = chips.join("");
 }
 
+const VALID_URL_TABS = new Set(Object.values(VIEWER_TABS));
+
 export function syncUrlHash(push = false) {
-  if (state.suppressHistory || typeof history === "undefined") return;
+  if (state.suppressHistory || typeof history === "undefined") return false;
   const params = new URLSearchParams();
   if (state.activeTab) params.set("tab", state.activeTab);
   if (state.selectedId) params.set("node", state.selectedId);
   if (state.scopeFilter) params.set("scope", state.scopeFilter);
   if (state.search) params.set("q", state.search);
   const nextHash = `#${params.toString()}`;
-  if (location.hash === nextHash) return;
+  if (location.hash === nextHash) return true;
   try {
     if (push) history.pushState(null, "", nextHash);
     else history.replaceState(null, "", nextHash);
+    return true;
   } catch {
-    // Ignore history security errors on restricted file:// origins
+    return false;
+  }
+}
+
+function resetFiltersOnEmptyPopstate() {
+  state.suppressHistory = true;
+  try {
+    const hadFilters = Boolean(state.scopeFilter || state.search);
+    state.scopeFilter = "";
+    if (el.scopeSelect) el.scopeSelect.value = "";
+    state.search = "";
+    if (el.searchInput) el.searchInput.value = "";
+    closeInspector(false);
+    if (hadFilters) viewActions.rebuildActiveView(true);
+    else updateSearchMatches();
+  } finally {
+    state.suppressHistory = false;
+  }
+}
+
+function resolveValidUrlTargetTab(tab) {
+  const normalizedTab = tab ? normalizeTabName(tab) : null;
+  if (!normalizedTab || !VALID_URL_TABS.has(normalizedTab)) return null;
+  const tabBtn = el.tabs.querySelector(`[data-tab="${normalizedTab}"]`);
+  return tabBtn && !tabBtn.classList.contains("hidden") ? normalizedTab : null;
+}
+
+function applyUrlTabAndSelection({ tab, node, scope, q, prevTab, prevScope, prevSearch }) {
+  state.scopeFilter = scope;
+  if (el.scopeSelect) el.scopeSelect.value = scope;
+  state.search = q;
+  if (el.searchInput) el.searchInput.value = q;
+
+  const validTargetTab = resolveValidUrlTargetTab(tab);
+  if (tab === "outline") {
+    toggleOutlineSidebar(true);
+    if (!state.hasInitialLoad || prevScope !== scope) viewActions.rebuildActiveView(true);
+  } else if (validTargetTab && (!state.hasInitialLoad || validTargetTab !== prevTab)) {
+    viewActions.setActiveTab(validTargetTab, false);
+  } else if (!state.hasInitialLoad || prevScope !== scope) {
+    viewActions.rebuildActiveView(true);
+  }
+
+  if (state.activeTab === VIEWER_TABS.TREEMAP) setTreemapSearchQuery(q);
+  else if (q !== prevSearch) updateSearchMatches();
+
+  if (node && (state.wiringById.has(node) || state.nodeById.has(node))) {
+    openInspector(node, false);
+    if (state.activeTab !== VIEWER_TABS.TREEMAP) {
+      const cn = state.nodeById.get(node);
+      if (cn) centerOnNode(cn, true);
+    }
+  } else {
+    closeInspector(false);
   }
 }
 
@@ -1012,71 +1350,25 @@ export function applyUrlHash(fromPopstate = false) {
   const rawHash = location.hash.startsWith("#") ? location.hash.slice(1) : "";
   if (!rawSearch && !rawHash) {
     if (!fromPopstate) return false;
-    state.suppressHistory = true;
-    try {
-      const hadFilters = Boolean(state.scopeFilter || state.search);
-      state.scopeFilter = "";
-      if (el.scopeSelect) el.scopeSelect.value = "";
-      state.search = "";
-      if (el.searchInput) el.searchInput.value = "";
-      closeInspector(false);
-      if (hadFilters) viewActions.rebuildActiveView(true);
-      else updateSearchMatches();
-    } finally {
-      state.suppressHistory = false;
-    }
+    resetFiltersOnEmptyPopstate();
     return true;
   }
   const params = new URLSearchParams(rawSearch);
   if (rawHash) {
-    for (const [k, v] of new URLSearchParams(rawHash)) {
-      params.set(k, v);
-    }
+    for (const [k, v] of new URLSearchParams(rawHash)) params.set(k, v);
   }
-  const tab = params.get("tab");
-  const node = params.get("node");
-  const scope = params.get("scope") ?? "";
-  const q = params.get("q") ?? "";
-
-  const prevTab = state.activeTab;
-  const prevScope = state.scopeFilter;
-  const prevSearch = state.search;
-
+  const urlSpec = {
+    tab: params.get("tab"),
+    node: params.get("node"),
+    scope: params.get("scope") ?? "",
+    q: params.get("q") ?? "",
+    prevTab: state.activeTab,
+    prevScope: state.scopeFilter,
+    prevSearch: state.search,
+  };
   state.suppressHistory = true;
   try {
-    state.scopeFilter = scope;
-    if (el.scopeSelect) el.scopeSelect.value = scope;
-    state.search = q;
-    if (el.searchInput) el.searchInput.value = q;
-
-    const targetTab = tab && ["modules", "symbols", "context", "treemap"].includes(tab) ? tab : null;
-    const tabBtn = targetTab ? el.tabs.querySelector(`[data-tab="${targetTab}"]`) : null;
-    const validTargetTab = tabBtn && !tabBtn.classList.contains("hidden") ? targetTab : null;
-
-    if (tab === "outline") {
-      toggleOutlineSidebar(true);
-      if (!state.hasInitialLoad || prevScope !== scope) viewActions.rebuildActiveView(true);
-    } else if (validTargetTab && (!state.hasInitialLoad || validTargetTab !== prevTab)) {
-      viewActions.setActiveTab(validTargetTab, false);
-    } else if (!state.hasInitialLoad || prevScope !== scope) {
-      viewActions.rebuildActiveView(true);
-    }
-
-    if (state.activeTab === "treemap") {
-      setTreemapSearchQuery(q);
-    } else if (q !== prevSearch) {
-      updateSearchMatches();
-    }
-
-    if (node && (state.wiringById.has(node) || state.nodeById.has(node))) {
-      openInspector(node, false);
-      if (state.activeTab !== "treemap") {
-        const cn = state.nodeById.get(node);
-        if (cn) centerOnNode(cn, true);
-      }
-    } else {
-      closeInspector(false);
-    }
+    applyUrlTabAndSelection(urlSpec);
   } finally {
     state.suppressHistory = false;
   }
@@ -1098,20 +1390,21 @@ function resetJumpTargetFilters(targetNode) {
 }
 
 function switchTabOrZoomFileSymbols(id, targetNode, filterReset, scrollOutline) {
-  const canModules = !el.tabModules || !el.tabModules.classList.contains("hidden");
+  const canFiles = !el.tabFiles || !el.tabFiles.classList.contains("hidden");
   const canSymbols = !el.tabSymbols || !el.tabSymbols.classList.contains("hidden");
-  if (state.activeTab === "context" && !state.nodeById.has(id) && targetNode) {
-    const wantTab = targetNode.kind === "file"
-      ? (canModules ? "modules" : canSymbols ? "symbols" : null)
-      : (canSymbols ? "symbols" : canModules ? "modules" : null);
+  const targetIsFile = isFileNodeKind(targetNode?.kind);
+  if (state.activeTab === VIEWER_TABS.CONTEXT && !state.nodeById.has(id) && targetNode) {
+    const wantTab = targetIsFile
+      ? (canFiles ? VIEWER_TABS.FILES : canSymbols ? VIEWER_TABS.SYMBOLS : null)
+      : (canSymbols ? VIEWER_TABS.SYMBOLS : canFiles ? VIEWER_TABS.FILES : null);
     if (wantTab) {
       viewActions.setActiveTab(wantTab, false);
       return { switchedTab: true, handled: false };
     }
-  } else if (state.activeTab === "modules" && targetNode && targetNode.kind !== "file" && canSymbols) {
-    viewActions.setActiveTab("symbols", false);
+  } else if (state.activeTab === VIEWER_TABS.FILES && targetNode && !targetIsFile && canSymbols) {
+    viewActions.setActiveTab(VIEWER_TABS.SYMBOLS, false);
     return { switchedTab: true, handled: false };
-  } else if (state.activeTab === "symbols" && targetNode?.kind === "file" && !state.nodeById.has(id)) {
+  } else if (state.activeTab === VIEWER_TABS.SYMBOLS && targetIsFile && !state.nodeById.has(id)) {
     if (filterReset) viewActions.rebuildActiveView(false);
     openInspector(id, true, scrollOutline);
     const syms = (state.fileSymbols.get(targetNode.path) ?? []).map((s) => state.nodeById.get(s.id)).filter(Boolean);
@@ -1129,7 +1422,7 @@ export function jumpToNodeId(id, scrollOutline = true) {
   if (handled) return;
   if (filterReset && !switchedTab) viewActions.rebuildActiveView(false);
   openInspector(id, true, scrollOutline);
-  if (state.activeTab !== "treemap") {
+  if (state.activeTab !== VIEWER_TABS.TREEMAP) {
     const canvasNode = state.nodeById.get(id);
     if (canvasNode) centerOnNode(canvasNode, true);
   }

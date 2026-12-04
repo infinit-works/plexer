@@ -303,8 +303,10 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             );
             assert.deepEqual(contextGraph.nodes, []);
 
-            // Viz live server (/api/source excerpt + L-prefixed span + path-jail & indexed-file guard)
+            // Viz live server (/api/source excerpt + L-prefixed span + path-jail & secret-file guard)
             writeFileSync(join(tmp, ".env"), "AWS_SECRET_ACCESS_KEY=super_secret_value\n", "utf8");
+            writeFileSync(join(tmp, ".env.local"), "API_TOKEN=local_secret_value\n", "utf8");
+            writeFileSync(join(tmp, "secret.key"), "-----BEGIN PRIVATE KEY-----\n", "utf8");
             writeFileSync(join(tmp, "unindexed.txt"), "not in wiring.json\n", "utf8");
             const { startVizServer } = await import("../src/viz/serve.js");
             const srv = await startVizServer({
@@ -337,11 +339,19 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
                 const dotEnvForbidden = await fetch(`${srv.url}/api/source?path=.env`);
                 assert.equal(dotEnvForbidden.status, 403);
 
+                const dotEnvLocalForbidden = await fetch(`${srv.url}/api/source?path=.env.local`);
+                assert.equal(dotEnvLocalForbidden.status, 403);
+
+                const secretKeyForbidden = await fetch(`${srv.url}/api/source?path=secret.key`);
+                assert.equal(secretKeyForbidden.status, 403);
+
                 const gitConfigForbidden = await fetch(`${srv.url}/api/source?path=.git/config`);
                 assert.equal(gitConfigForbidden.status, 403);
 
-                const unindexedForbidden = await fetch(`${srv.url}/api/source?path=unindexed.txt`);
-                assert.equal(unindexedForbidden.status, 403);
+                const unindexedAllowed = await fetch(`${srv.url}/api/source?path=unindexed.txt`);
+                assert.equal(unindexedAllowed.status, 200);
+                const unindexedJson = await unindexedAllowed.json();
+                assert.ok(unindexedJson.lines.some((l) => l.text.includes("not in wiring.json")));
 
                 const crossOrigin = await fetch(`${srv.url}/api/source?path=src/Shared/Validate.luau`, {
                     headers: { Origin: "http://evil.example.com" },

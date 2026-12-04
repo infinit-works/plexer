@@ -145,7 +145,7 @@ describe("plexer viz nested circle file grouping", () => {
       { id: "packages/web/ui/btn.js", label: "btn.js", path: "packages/web/ui/btn.js", fileGroup: "packages/web/ui/btn.js", dirGroup: "packages/web", radius: 8, degree: 1 },
       { id: "index.js", label: "index.js", path: "index.js", fileGroup: "index.js", dirGroup: "(root)", radius: 9, degree: 1 },
     ];
-    api.state.activeTab = "modules";
+    api.state.activeTab = "files";
     api.state.nodes = nodes;
     api.state.edges = [
       { source: "packages/core/src/a.js", target: "packages/core/src/b.js", weight: 4, sourceNode: nodes[0], targetNode: nodes[1] },
@@ -160,7 +160,7 @@ describe("plexer viz nested circle file grouping", () => {
     assert.ok(api.state.clusterContainerByKey.has("packages/web/ui"), "single-file dir packages/web/ui must still get a container");
     assert.ok(api.state.clusterContainerByKey.has("(root)"), "root-level file must be placed in (root) container");
     assert.equal(api.dirGroupOf("packages/core/src/a.js"), "packages/core", "dirGroupOf must distinguish monorepo packages/*");
-    assertStrictNestingInvariants(api, "modules-compressed");
+    assertStrictNestingInvariants(api, "files-compressed");
   });
 
   it("enforces zero-overlap, strict containment, no 250-group cap, and <80ms layout at 300 files / 2,000 symbols", () => {
@@ -434,12 +434,22 @@ describe("plexer viz nested circle file grouping", () => {
     assert.equal(isSensitiveSecretPath(".env.local"), true);
     assert.equal(isSensitiveSecretPath(".git/config"), true);
     assert.equal(isSensitiveSecretPath("certs/server.pem"), true);
+    assert.equal(isSensitiveSecretPath("keys/deploy.key"), true);
+    assert.equal(isSensitiveSecretPath("id_rsa"), true);
+    assert.equal(isSensitiveSecretPath("ssh/id_rsa_prod"), true);
 
     const tmp = mkdtempSync(join(tmpdir(), "plexer-viz-overhaul-"));
     try {
       mkdirSync(join(tmp, "src"), { recursive: true });
+      mkdirSync(join(tmp, ".github", "workflows"), { recursive: true });
       writeFileSync(join(tmp, ".eslintrc.js"), "export const rules = { semi: 2 };\n", "utf8");
       writeFileSync(join(tmp, ".env"), "SECRET=1\n", "utf8");
+      writeFileSync(join(tmp, ".env.local"), "LOCAL_SECRET=2\n", "utf8");
+      writeFileSync(join(tmp, "id_rsa_backup"), "PRIVATE KEY\n", "utf8");
+      writeFileSync(join(tmp, "README.md"), "# Demo Repo\nSee [app](src/app.js).\n", "utf8");
+      writeFileSync(join(tmp, "package.json"), '{"name":"demo","main":"src/app.js"}\n', "utf8");
+      writeFileSync(join(tmp, ".github", "workflows", "ci.yml"), "name: CI\non: push\n", "utf8");
+      writeFileSync(join(tmp, "logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]));
       writeFileSync(join(tmp, "src", "empty.js"), "", "utf8");
       writeFileSync(join(tmp, "src", "app.js"), "export function main() { return 42; }\n", "utf8");
       await buildGraph(tmp, { force: true });
@@ -447,12 +457,41 @@ describe("plexer viz nested circle file grouping", () => {
       const envRes = readJailedSourceExcerpt(tmp, tmp, join(tmp, "plexer"), { relPath: ".env" });
       assert.equal(envRes.status, 403, ".env must always be blocked with 403");
 
+      const envLocalRes = readJailedSourceExcerpt(tmp, tmp, join(tmp, "plexer"), { relPath: ".env.local" });
+      assert.equal(envLocalRes.status, 403, ".env.local must always be blocked with 403");
+
+      const keyRes = readJailedSourceExcerpt(tmp, tmp, join(tmp, "plexer"), { relPath: "id_rsa_backup" });
+      assert.equal(keyRes.status, 403, "id_rsa* must always be blocked with 403");
+
+      const docRes = readJailedSourceExcerpt(tmp, tmp, join(tmp, "plexer"), { relPath: "README.md" });
+      assert.equal(docRes.status, 200, "non-code README.md must be readable via /api/source");
+      assert.ok(docRes.body.lines.some((l) => l.text.includes("Demo Repo")));
+
+      const wfRes = readJailedSourceExcerpt(tmp, tmp, join(tmp, "plexer"), { relPath: ".github/workflows/ci.yml" });
+      assert.equal(wfRes.status, 200, "workflow file must be readable via /api/source");
+
+      const binRes = readJailedSourceExcerpt(tmp, tmp, join(tmp, "plexer"), { relPath: "logo.png" });
+      assert.equal(binRes.status, 415, "binary asset must return 415 without leaking binary bytes");
+
       const emptyRes = readJailedSourceExcerpt(tmp, tmp, join(tmp, "plexer"), { relPath: "src/empty.js" });
       assert.equal(emptyRes.status, 200);
       assert.equal(emptyRes.body.totalLines, 0, "0-byte file must report totalLines: 0");
       assert.deepEqual(emptyRes.body.lines, []);
 
-      // 3. exportViz --tabs treemap works without health state and encodes codeGraph in plexer-cg-v2
+      // 3. exportViz --tabs treemap works without health state, encodes codeGraph in plexer-cg-v2,
+      // and aliases legacy `modules` tab -> `files`
+      const outModulesAlias = exportViz({
+        rootDir: tmp,
+        contextDir: join(tmp, "plexer"),
+        viewerDir: VIEWER_DIR,
+        outDir: join(tmp, "out-alias"),
+        repoName: "alias-demo",
+        tabs: ["modules"],
+      });
+      assert.ok(outModulesAlias.tabs.includes("files"), "exportViz must alias legacy modules tab to files");
+      assert.equal(outModulesAlias.tabs.includes("modules"), false, "exportViz must normalize modules to files");
+      assert.equal(outModulesAlias.defaultTab, "files");
+
       const outTreemap = exportViz({
         rootDir: tmp,
         contextDir: join(tmp, "plexer"),
@@ -493,5 +532,162 @@ describe("plexer viz nested circle file grouping", () => {
     const laid = tmCtx.__squarify(items, rect);
     const sumArea = laid.reduce((acc, b) => acc + b.w * b.h, 0);
     assert.ok(Math.abs(sumArea - rect.w * rect.h) < 1e-3, `squarifyTreemap must conserve total area, got ${sumArea} vs ${rect.w * rect.h}`);
+  });
+
+  it("builds Files view with all FILE_NODE_KINDS, 6 edge categories, ghost missing targets, modules->files alias, and hideOrphans/colorBy toggles", async () => {
+    const { VIEWER_ESM_ORDER } = await import("../src/viz/export.js");
+    const classSets = new Map();
+    const makeEl = (id = "") => {
+      const cs = new Set();
+      classSets.set(id, cs);
+      return {
+        id,
+        value: "",
+        textContent: "",
+        innerHTML: "",
+        scrollTop: 0,
+        width: 1200,
+        height: 800,
+        style: {},
+        dataset: id === "tab-files" ? { tab: "files" } : {},
+        classList: {
+          add: (...xs) => xs.forEach((c) => cs.add(c)),
+          remove: (...xs) => xs.forEach((c) => cs.delete(c)),
+          toggle: (c, f) => {
+            if (typeof f === "boolean") { if (f) cs.add(c); else cs.delete(c); return f; }
+            if (cs.has(c)) { cs.delete(c); return false; }
+            cs.add(c); return true;
+          },
+          contains: (c) => cs.has(c),
+        },
+        setAttribute() {},
+        getAttribute() { return ""; },
+        removeAttribute() {},
+        addEventListener() {},
+        querySelector(sel) {
+          if (sel === '[data-tab="files"]') return els.get("tab-files");
+          return null;
+        },
+        querySelectorAll() { return [els.get("tab-files")].filter(Boolean); },
+        closest() { return null; },
+        getContext: () => ({
+          save() {}, restore() {}, scale() {}, translate() {}, clearRect() {}, setLineDash() {},
+          beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, arcTo() {}, closePath() {},
+          fill() {}, stroke() {}, fillRect() {}, fillText() {}, quadraticCurveTo() {},
+          measureText: (t) => ({ width: String(t || "").length * 6.4 }),
+        }),
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1200, height: 800 }),
+      };
+    };
+    const els = new Map();
+    const getEl = (id) => {
+      if (!els.has(id)) els.set(id, makeEl(id));
+      return els.get(id);
+    };
+    getEl("tab-files");
+
+    const vmCtx = vm.createContext({
+      __PLEXER_VIZ_NO_BOOT__: true,
+      document: {
+        getElementById: getEl,
+        documentElement: makeEl("html"),
+        body: makeEl("body"),
+        addEventListener() {},
+      },
+      window: {
+        innerWidth: 1200,
+        devicePixelRatio: 1,
+        location: { search: "?tab=modules", hash: "" },
+        history: { replaceState() {}, pushState() {} },
+        addEventListener() {},
+      },
+      location: { search: "?tab=modules", hash: "" },
+      history: { replaceState() {}, pushState() {} },
+      performance: { now: () => Date.now() },
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      CSS: { escape: (s) => String(s) },
+      Map, Set, Array, Object, Number, String, Boolean, Math, URLSearchParams,
+      Float32Array, Float64Array, Uint32Array, Uint16Array, Uint8Array, Int32Array,
+    });
+    const combined = VIEWER_ESM_ORDER
+      .map((f) => `// --- ${f} ---\n${stripModuleDirectives(readFileSync(join(VIEWER_DIR, f), "utf8"))}`)
+      .join("\n\n");
+    vm.runInContext(
+      `${combined}\n` +
+      `globalThis.__filesApi = { state, el, indexWiringGraph, buildFilesView, buildSymbolsView, setActiveTab, applyUrlHash, layoutGraph, drawCanvas, renderOutlineView };`,
+      vmCtx
+    );
+    const api = vmCtx.__filesApi;
+
+    const sampleGraph = {
+      nodes: [
+        { id: "src/a.js", kind: "file", name: "a.js", path: "src/a.js", span: "L1-L20" },
+        { id: "src/a.js::fnA", kind: "function", name: "fnA", path: "src/a.js", span: "L1-L10" },
+        { id: "src/b.js", kind: "file", name: "b.js", path: "src/b.js", span: "L1-L20" },
+        { id: "src/b.js::fnB", kind: "function", name: "fnB", path: "src/b.js", span: "L1-L10" },
+        { id: "README.md", kind: "doc", name: "README.md", path: "README.md", span: "" },
+        { id: "package.json", kind: "manifest", name: "package.json", path: "package.json", span: "" },
+        { id: ".github/workflows/ci.yml", kind: "workflow", name: "ci.yml", path: ".github/workflows/ci.yml", span: "" },
+        { id: "web/index.html", kind: "web", name: "index.html", path: "web/index.html", span: "" },
+        { id: "assets/logo.svg", kind: "asset", name: "logo.svg", path: "assets/logo.svg", span: "" },
+        { id: "tsconfig.json", kind: "config", name: "tsconfig.json", path: "tsconfig.json", span: "" },
+        { id: "orphan.txt", kind: "other", name: "orphan.txt", path: "orphan.txt", span: "" },
+      ],
+      edges: [
+        { source: "src/a.js", target: "src/a.js::fnA", relation: "defines" },
+        { source: "src/a.js::fnA", target: "src/b.js::fnB", relation: "calls" },
+        { source: "README.md", target: "src/a.js", relation: "doc_link", rawRef: "./src/a.js", sites: [4] },
+        { source: "package.json", target: "src/a.js", relation: "manifest_link", rawRef: "./src/a.js", sites: [2] },
+        { source: ".github/workflows/ci.yml", target: "src/b.js", relation: "workflow_link", rawRef: "src/b.js", sites: [12] },
+        { source: "web/index.html", target: "assets/logo.svg", relation: "asset_link", rawRef: "../assets/logo.svg", sites: [7] },
+        { source: "README.md", target: "docs/missing.md", relation: "doc_link", broken: true, rawRef: "./docs/missing.md", reason: "not found", sites: [9] },
+        { source: "package.json", target: "NO_SUCH_FILE.md", relation: "manifest_link", broken: true, rawRef: "NO_SUCH_FILE.md", reason: "missing root file", sites: [15] },
+      ],
+    };
+
+    api.state.codeGraph = sampleGraph;
+    api.indexWiringGraph(sampleGraph);
+
+    // 1. Default tab is "files", and setActiveTab("modules") + ?tab=modules silently alias to "files"
+    assert.equal(api.state.activeTab, "files");
+    api.setActiveTab("modules", false);
+    assert.equal(api.state.activeTab, "files", "setActiveTab('modules') must normalize to 'files'");
+    api.applyUrlHash(false);
+    assert.equal(api.state.activeTab, "files", "?tab=modules must normalize to 'files'");
+
+    // 2. buildFilesView includes all 9 real file nodes + 2 materialized ghost targets + all 6 edge categories
+    const view = api.buildFilesView();
+    assert.equal(view.nodes.length, 11, "must show all 9 file-kind nodes + 2 broken ghost targets");
+    const dirGhost = view.nodes.find((n) => n.id === "missing:docs/missing.md");
+    const rootGhost = view.nodes.find((n) => n.id === "missing:NO_SUCH_FILE.md");
+    assert.ok(dirGhost?.isMissing && dirGhost.kind === "missing" && dirGhost.dirGroup === "docs");
+    assert.ok(rootGhost?.isMissing && rootGhost.kind === "missing" && rootGhost.dirGroup === "(missing)");
+    const cats = new Set(view.edges.map((e) => e.category));
+    assert.deepEqual([...cats].sort(), ["asset_link", "broken", "code", "doc_link", "manifest_link", "workflow_link"]);
+    assert.equal(api.state.brokenEdgeCount, 2);
+
+    // 3. Symbols view excludes non-code file nodes
+    const symView = api.buildSymbolsView();
+    assert.equal(symView.nodes.length, 2, "Symbols view must only include symbol nodes, not doc/manifest/other file nodes");
+
+    // 4. Outline matches all 9 real repo file nodes 1:1
+    api.renderOutlineView(false);
+    assert.equal(api.state.outlineSortedFiles.length, 9, "Outline must list all 9 repo file nodes across FILE_NODE_KINDS");
+
+    // 5. hideOrphans hides orphan.txt & tsconfig.json; disabling broken edges removes virtual ghost nodes
+    api.state.hideOrphans = true;
+    const noOrphans = api.buildFilesView();
+    assert.equal(noOrphans.nodes.some((n) => n.id === "orphan.txt"), false, "hideOrphans must hide 0-degree files");
+    api.state.hideOrphans = false;
+    api.state.edgeKindFilter.broken = false;
+    const noBroken = api.buildFilesView();
+    assert.equal(noBroken.nodes.some((n) => n.isMissing), false, "toggling broken edges off must remove ghost nodes");
+    api.state.edgeKindFilter.broken = true;
+
+    // 6. Color by file kind switches legend to file kinds and colors nodes by KIND_COLORS
+    api.state.fileColorBy = "kind";
+    const byKind = api.buildFilesView();
+    assert.ok(byKind.legend.some((l) => l.key === "doc"), "fileColorBy='kind' legend must list file kinds");
   });
 });

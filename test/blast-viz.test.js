@@ -126,6 +126,12 @@ describe("Blast Pre-Image Deletion/Rename & Static ExportViz Treemap Sandbox", (
         assert.equal(/<iframe[^>]*id="treemap-frame"/i.test(page), false, "exported HTML must not use legacy treemap iframe");
         assert.equal(/<script[^>]+type="module"[^>]+src=/i.test(page), false, "exported HTML must inline all ESM modules without external src fetches");
 
+        // Verify Files tab + quiet HUD edge popover controls are present in exported HTML
+        assert.ok(page.includes('id="tab-files"'), "exported HTML must expose #tab-files tab");
+        assert.equal(page.includes('id="tab-modules"'), false, "exported HTML must not expose legacy #tab-modules tab");
+        assert.ok(page.includes('id="hud-edges-toggle"'), "exported HTML must include compact Edges HUD toggle");
+        assert.ok(page.includes('id="hud-broken-slot"'), "exported HTML must include inline Broken chip slot");
+
         // Verify __PLEXER_DATA__ embeds compact treemapData JSON + native squarify renderer + safe HTML escaping
         assert.ok(page.includes("treemapData:"), "__PLEXER_DATA__ must embed treemapData");
         assert.ok(page.includes("function squarifyTreemap"), "exported HTML must inline native squarifyTreemap renderer");

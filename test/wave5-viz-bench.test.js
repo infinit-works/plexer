@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
 import { buildGraph, health } from "../src/index.js";
-import { startVizServer, getCachedCodeGraphPayload, getCachedTreemapPayload } from "../src/viz/serve.js";
+import { startVizServer, getCachedCodeGraphPayload, getCachedTreemapPayload, encodeCompactCodeGraph } from "../src/viz/serve.js";
 import { exportViz } from "../src/viz/export.js";
 import { attachDaemonShutdownHooks, createSidecarHandlers, parseEnvWorkspacePaths } from "../sidecars/viz/main.mjs";
 import { buildAgyContextGraph, locateSwarmRoster } from "../src/agy/context-graph.js";
@@ -498,6 +498,37 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
             const decoded = vmCtx.__decode(columnar);
             assert.ok(decoded.nodes.some((n) => n.name === "alphaOne"), "decoded graph must preserve symbol names");
             assert.ok(decoded.edges.some((e) => e.relation === "calls"), "decoded graph must preserve call edges");
+
+            // 2b. plexer-cg-v2 columnar edge broken + meta round-trip & zero overhead on normal code edges
+            const plainCompact = encodeCompactCodeGraph({
+                nodes: [{ id: "src/a.js", kind: "file", name: "a.js", path: "src/a.js" }, { id: "src/b.js", kind: "file", name: "b.js", path: "src/b.js" }],
+                edges: [{ source: "src/a.js", target: "src/b.js", relation: "imports", confidence: "extracted" }],
+            });
+            assert.equal(plainCompact.edges.broken, undefined, "normal code edges must have zero broken map overhead");
+            assert.equal(plainCompact.edges.meta, undefined, "normal code edges must have zero meta map overhead");
+
+            const brokenCompact = encodeCompactCodeGraph({
+                nodes: [{ id: "README.md", kind: "doc", name: "README.md", path: "README.md" }],
+                edges: [{
+                    source: "README.md",
+                    target: "docs/missing.md",
+                    relation: "doc_link",
+                    confidence: "extracted",
+                    broken: true,
+                    rawRef: "./docs/missing.md",
+                    refKind: "markdown_link",
+                    reason: "target missing",
+                    sites: [12],
+                }],
+            });
+            assert.deepEqual(brokenCompact.edges.broken, { 0: 1 });
+            assert.deepEqual(brokenCompact.edges.meta, { 0: { rawRef: "./docs/missing.md", refKind: "markdown_link", reason: "target missing" } });
+            const decodedBroken = vmCtx.__decode(brokenCompact);
+            assert.equal(decodedBroken.edges[0].broken, true);
+            assert.equal(decodedBroken.edges[0].rawRef, "./docs/missing.md");
+            assert.equal(decodedBroken.edges[0].refKind, "markdown_link");
+            assert.equal(decodedBroken.edges[0].reason, "target missing");
+            assert.deepEqual(decodedBroken.edges[0].sites, [12]);
 
             // 3. /api/treemap-data returns compact JSON with ETag/304
             const tmd1 = await rawHttpGet(srv.port, "/api/treemap-data", { Host: `127.0.0.1:${srv.port}` });

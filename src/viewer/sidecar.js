@@ -6,6 +6,7 @@ import {
   el,
   state,
   sidecarState,
+  isFileNodeKind,
   escapeHtml,
   parseSpanRange,
   getIssuesForNode,
@@ -105,6 +106,8 @@ export function resetWorkspaceScopedState() {
   state.legendFilter = null;
   state.selectedId = null;
   state.focusedClusterKey = null;
+  state.highlightBroken = false;
+  state.highlightCycles = false;
   state.sourceCache.clear();
   state.layoutCache.clear();
   state.collapsedDirs.clear();
@@ -162,7 +165,7 @@ export async function initSidecarIntegration() {
     const initialUris = await window.sidecar.getWorkspaceUris?.();
     renderWorkspaceSelectOptions(initialUris);
   } catch {
-    // Ignore host workspace lookup failure.
+    renderWorkspaceSelectOptions([]);
   }
   if (typeof window.sidecar.onWorkspaceChange === "function") {
     window.sidecar.onWorkspaceChange((uris) => {
@@ -224,11 +227,15 @@ export function openSidecarFileAt(relPath, spanText = "") {
   try {
     if (absPath && typeof window.sidecar?.openFile === "function") {
       window.sidecar.openFile(absPath, startLine);
-    } else if (fileUri && typeof window.sidecar?.ui?.toggleAuxPane === "function") {
-      window.sidecar.ui.toggleAuxPane({ tabType: "fileView", uri: fileUri, line: startLine });
+      return true;
     }
+    if (fileUri && typeof window.sidecar?.ui?.toggleAuxPane === "function") {
+      window.sidecar.ui.toggleAuxPane({ tabType: "fileView", uri: fileUri, line: startLine });
+      return true;
+    }
+    return false;
   } catch {
-    // Host openFile bridge unavailable or rejected
+    return false;
   }
 }
 
@@ -236,7 +243,7 @@ function collectSidecarCallersSummary(node, limit = 8) {
   const callers = [];
   if (!node) return callers;
   const ids = new Set([node.id]);
-  if (node.kind === "file") {
+  if (isFileNodeKind(node.kind)) {
     for (const s of state.fileSymbols.get(node.path) ?? []) ids.add(s.id);
   }
   for (const tid of ids) {

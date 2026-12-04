@@ -48,7 +48,7 @@
       </select>
 
       <nav id="view-tabs" class="tabs" role="tablist" aria-label="Graph views">
-        <button type="button" class="tab active" id="tab-modules" data-tab="modules" role="tab" aria-selected="true" title="Module dependency graph (1)">Modules</button>
+        <button type="button" class="tab active" id="tab-files" data-tab="files" role="tab" aria-selected="true" title="Repository files and dependency links (1)">Files</button>
         <button type="button" class="tab" id="tab-symbols" data-tab="symbols" role="tab" aria-selected="false" title="Full symbol call/reference graph (2)">Symbols</button>
         <button type="button" class="tab hidden" id="tab-context" data-tab="context" role="tab" aria-selected="false" title="Blast radius and context graph (3)">Blast</button>
         <button type="button" class="tab hidden" id="tab-treemap" data-tab="treemap" role="tab" aria-selected="false" title="Codebase health treemap (4)">Treemap</button>
@@ -73,9 +73,19 @@
       <span id="hud-conn" class="hud-conn hidden" role="status" aria-live="polite"></span>
       <span id="hud-stats" class="hud-stats"></span>
       <span id="hud-active-filter" class="hud-active-filter hidden"></span>
+      <div id="hud-broken-slot" class="hud-broken-slot"></div>
       <div id="hud-cycles-slot" class="hud-cycles-slot"></div>
+      <div id="hud-edges-wrap" class="hud-legend-wrap hidden">
+        <button type="button" id="hud-edges-toggle" class="hud-legend-btn" aria-expanded="false" aria-controls="hud-edges-popover" title="Filter edge categories, orphans, and file colors">
+          <span>Edges</span>
+          <span class="hud-legend-caret" aria-hidden="true">▾</span>
+        </button>
+        <div id="hud-edges-popover" class="hud-legend-popover hud-edges-popover hidden" role="region" aria-label="Edge category filters and file display options">
+          <div id="hud-edges" class="hud-edges"></div>
+        </div>
+      </div>
       <div class="hud-legend-wrap">
-        <button type="button" id="hud-legend-toggle" class="hud-legend-btn" aria-expanded="false" aria-controls="hud-legend-popover" title="Filter by node kind">
+        <button type="button" id="hud-legend-toggle" class="hud-legend-btn" aria-expanded="false" aria-controls="hud-legend-popover" title="Filter by node group or kind">
           <span>Legend</span>
           <span class="hud-legend-caret" aria-hidden="true">▾</span>
         </button>
@@ -140,7 +150,7 @@
         </div>
         <div class="shortcuts-grid">
           <div class="shortcut-row"><kbd>/</kbd> <kbd>⌘K</kbd><span>Search or filter (`@issue:`, `@zone:`, `@swarm:`)</span></div>
-          <div class="shortcut-row"><kbd>1</kbd>–<kbd>4</kbd><span>Switch view (Modules, Symbols, Blast, Treemap)</span></div>
+          <div class="shortcut-row"><kbd>1</kbd>–<kbd>4</kbd><span>Switch view (Files, Symbols, Blast, Treemap)</span></div>
           <div class="shortcut-row"><kbd>[</kbd> <kbd>O</kbd><span>Toggle Outline sidebar</span></div>
           <div class="shortcut-row"><kbd>F</kbd><span>Fit graph to viewport</span></div>
           <div class="shortcut-row"><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd><span>Zoom in, zoom out, reset to 100%</span></div>

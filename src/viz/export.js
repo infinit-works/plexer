@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { buildVizHealthPayload, encodeCompactCodeGraph, renderHealthTreemapData } from "./serve.js";
+import { augmentGraphWithRepoFiles, buildVizHealthPayload, encodeCompactCodeGraph, renderHealthTreemapData } from "./serve.js";
 
 /**
  * JSON safe to drop inside a `<script>` element.
@@ -67,21 +67,23 @@ export function exportViz(opts) {
     }
     const css = readFileSync(join(opts.viewerDir, "style.css"), "utf8");
     const { bundleJs } = buildInlineViewerBundle(opts.viewerDir);
-    const tabs = opts.tabs ?? ["context", "code", "outline"];
+    const rawTabs = opts.tabs ?? ["context", "code", "outline"];
+    const tabs = [...new Set(rawTabs.map((t) => (t === "modules" ? "files" : t)))];
     const wantContext = Boolean(opts.contextGraph) || tabs.includes("context");
     const context = opts.contextGraph ?? { nodes: [], edges: [], meta: {} };
-    const wantedCode = tabs.includes("code") || tabs.includes("modules") || tabs.includes("symbols") || tabs.includes("outline");
-    const rawCode = wantedCode ? loadGraphCached(opts.contextDir) : null;
+    const wantedCode = tabs.includes("code") || tabs.includes("files") || tabs.includes("symbols") || tabs.includes("outline");
+    const repoRoot = opts.rootDir ?? dirname(opts.contextDir);
+    const loadedCode = wantedCode ? loadGraphCached(opts.contextDir) : null;
+    const rawCode = loadedCode ? augmentGraphWithRepoFiles(loadedCode, repoRoot, opts.contextDir) : null;
     const codeNodes = rawCode?.nodes?.length ?? 0;
     const compactCode = rawCode ? encodeCompactCodeGraph(rawCode) : null;
     const health = buildVizHealthPayload(opts.contextDir);
-    const repoRoot = opts.rootDir ?? dirname(opts.contextDir);
     const wantTreemap = !opts.tabs || tabs.includes("treemap");
     const treemapData = wantTreemap ? renderHealthTreemapData(repoRoot, opts.contextDir) : null;
     const effectiveTabs = treemapData && !tabs.includes("treemap")
         ? [...tabs, "treemap"]
         : tabs.filter((t) => t !== "treemap" || Boolean(treemapData));
-    let defaultTab = "code";
+    let defaultTab = tabs.includes("files") && !tabs.includes("code") ? "files" : "code";
     if (wantContext && (opts.contextGraph || context.nodes.length > 0 || (codeNodes === 0 && !treemapData))) {
         defaultTab = "context";
     } else if (codeNodes === 0 && treemapData && effectiveTabs.includes("treemap")) {
