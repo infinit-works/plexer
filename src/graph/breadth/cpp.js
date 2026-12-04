@@ -7,15 +7,30 @@ export function extractIncludes(root, rel, rawEdges) {
     const seen = new Set();
     const visitIncludeNode = (n) => {
         if (n.type === "preproc_include") {
-            const raw = n.childForFieldName?.("path")?.text ?? "";
-            if (raw.startsWith('"')) {
-                const spec = raw.replace(/^"|"$/g, "").trim();
-                if (spec && !seen.has(spec)) {
-                    seen.add(spec);
+            const raw = (n.childForFieldName?.("path")?.text ?? "").trim();
+            if (raw.startsWith('"') && raw.endsWith('"')) {
+                const spec = raw.slice(1, -1).trim();
+                if (spec && !seen.has(`q:${spec}`)) {
+                    seen.add(`q:${spec}`);
                     rawEdges.push({
                         source: rel,
                         relation: "imports",
                         specifier: spec,
+                        file: rel,
+                        line: n.startPosition.row + 1,
+                    });
+                }
+            }
+            else if (raw.startsWith("<") && raw.endsWith(">")) {
+                const spec = raw.slice(1, -1).trim();
+                if (spec && !seen.has(`a:${spec}`)) {
+                    seen.add(`a:${spec}`);
+                    rawEdges.push({
+                        source: rel,
+                        relation: "imports",
+                        specifier: spec,
+                        angleInclude: true,
+                        optionalSubmodule: true,
                         file: rel,
                         line: n.startPosition.row + 1,
                     });

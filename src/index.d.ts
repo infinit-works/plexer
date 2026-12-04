@@ -1,5 +1,11 @@
 export type NodeKind =
     | "file"
+    | "manifest"
+    | "workflow"
+    | "web"
+    | "asset"
+    | "config"
+    | "other"
     | "function"
     | "method"
     | "class"
@@ -26,7 +32,15 @@ export type EdgeRelation =
     | "contains"
     | "types"
     | "interface_dispatch"
-    | "reexports";
+    | "reexports"
+    | "overrides"
+    | "instantiates"
+    | "decorates"
+    | "doc_link"
+    | "manifest_link"
+    | "workflow_link"
+    | "asset_link"
+    | "schema_link";
 
 export interface GraphNode {
     id: string;

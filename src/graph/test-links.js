@@ -7,7 +7,19 @@
  *                         `foo.spec.luau` <-> `foo.luau`, `test_foo.py` <-> `foo.py`).
  */
 import { posix } from "node:path";
+import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
 import { isTestPath, pushMap, toPosixPath } from "../util/paths.js";
+
+const NON_CODE_TEST_EXT_RE = /\.(?:json|jsonc|json5|ya?ml|toml|md|mdx|rst|adoc|asciidoc|txt|csv|tsv|xml|html?|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|ico|wasm|pdf|lock|log|snap|golden)$/i;
+const ARCHIVE_OR_FIXTURE_SEG_RE = /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?)\//i;
+
+function isCodeTestPath(filePath) {
+    if (!filePath || !isTestPath(filePath))
+        return false;
+    if (NON_CODE_TEST_EXT_RE.test(filePath) || ARCHIVE_OR_FIXTURE_SEG_RE.test(filePath))
+        return false;
+    return true;
+}
 
 const TIER_RANK = {
     symbol_call: 3,
@@ -70,13 +82,13 @@ function collectProdFileImportsOut(graph, byId) {
 
 function linkDirectTestEdges(graph, byId, fileImportsOut, recordFileTest, recordSymbolTest) {
     for (const e of graph.edges) {
-        if (e.relation === "contains") continue;
+        if (e.relation === "contains" || ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
         const srcNode = byId.get(e.source);
         const tgtNode = byId.get(e.target);
-        if (!srcNode || !tgtNode) continue;
+        if (!srcNode || !tgtNode || isArtifactNode(srcNode) || isArtifactNode(tgtNode)) continue;
         const srcPath = srcNode.path;
         const tgtPath = tgtNode.path;
-        if (!srcPath || !tgtPath || !isTestPath(srcPath) || isTestPath(tgtPath)) continue;
+        if (!srcPath || !tgtPath || !isCodeTestPath(srcPath) || isTestPath(tgtPath)) continue;
 
         if (e.relation === "imports" || tgtNode.kind === "file") {
             recordFileTest(tgtPath, srcPath, "module_import");
@@ -190,9 +202,9 @@ export function linkTestsForGraph(graph) {
 
     for (const n of graph.nodes) {
         if (n.kind !== "file") continue;
-        if (isTestPath(n.path)) {
+        if (isCodeTestPath(n.path)) {
             testFiles.push(n.path);
-        } else {
+        } else if (!isTestPath(n.path)) {
             prodFiles.push(n.path);
             const stem = canonicalFileStem(n.path);
             if (stem && stem.length >= 2) {

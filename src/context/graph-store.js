@@ -3,7 +3,7 @@
  */
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { registerGraphCacheClearer, runGraphCacheClearers } from "../util/fs.js";
+import { isFileLikeNode, registerGraphCacheClearer, runGraphCacheClearers } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import {
     readGraphFromSqlite,
@@ -89,7 +89,7 @@ function buildNameIndices(g) {
     const byName = new Map();
     const byBareName = new Map();
     for (const n of g.nodes) {
-        if (n.kind !== "file" && n.name) {
+        if (!isFileLikeNode(n) && n.name) {
             const lowerName = n.name.toLowerCase();
             pushBucket(byName, lowerName, n);
             const nameBareIdx = Math.max(lowerName.lastIndexOf("."), lowerName.lastIndexOf(":"), lowerName.lastIndexOf("#"));
@@ -216,7 +216,8 @@ export function loadGraphCached(outDir) {
     if (rev) {
         const sKey = sqliteCacheKey(absDir);
         const cached = graphCache.get(sKey);
-        if (cached && sameWalRevision(cached.rev, rev)) {
+        const sameGraphVer = !rev.graphVersion || Number(rev.graphVersion) === cached?.graphVersion;
+        if (cached && sameWalRevision(cached.rev, rev) && sameGraphVer) {
             graphCache.delete(sKey);
             graphCache.set(sKey, cached);
             return cached.value;
@@ -236,7 +237,7 @@ export function loadGraphCached(outDir) {
             lruSetGraph(sKey, { rev, graphVersion: loaded.version, value: g });
             if (graphLoadListeners) {
                 for (const onLoaded of graphLoadListeners) {
-                    try { onLoaded(absDir, loaded.version, g); } catch { /* ignore */ }
+                    try { onLoaded(absDir, loaded.version, g); } catch { /* listener failure must not abort graph load */ }
                 }
             }
             return g;

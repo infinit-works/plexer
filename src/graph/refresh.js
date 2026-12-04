@@ -188,7 +188,12 @@ async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts)
         }
         const fp = readFingerprint(outDir);
         const { buildGraph } = await loadBuildMod();
-        const needWalked = !(activeDrift?._configsUnchanged && activeDrift?._docsUnchanged && activeDrift?._noFileAddRemove);
+        const needWalked = !(
+            activeDrift?._configsUnchanged &&
+            activeDrift?._docsUnchanged &&
+            activeDrift?._artifactsUnchanged &&
+            activeDrift?._noFileAddRemove
+        );
         await buildGraph(dir, {
             contextDir: opts.contextDir,
             graphOnly: true,
@@ -201,6 +206,7 @@ async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts)
             dirMtimes: activeDrift?._dirMtimes,
             configsUnchanged: activeDrift?._configsUnchanged,
             docsUnchanged: activeDrift?._docsUnchanged,
+            artifactsUnchanged: activeDrift?._artifactsUnchanged,
             noFileAddRemove: activeDrift?._noFileAddRemove,
             knownDrift: activeDrift ?? undefined,
             skipSeed: true,

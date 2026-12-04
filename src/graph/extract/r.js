@@ -227,6 +227,7 @@ function visitRExtrasNode(node, scopePath, enclosingClass, ctx, state) {
 function collectRExtras(root, ctx) {
     const state = {
         rGenerics: collectRGenerics(root),
+        rR6Access: null,
         extraReturnTypes: new Map(),
         varRecvChains: new Map(),
     };
@@ -428,6 +429,12 @@ export const rSpec = {
     collectImportedSymbols: () => new Map(),
     collectFileExtras: collectRExtras,
     collectNodeExtras: rCollectNodeExtras,
+    deriveChildCtx: () => ({ rR6Access: null }),
+    adjustUntypedCallee: (callee, recvType, recvChain) => (
+        callee.rBoundRecv && !recvType && !recvChain
+            ? { ...callee, viaMember: false, receiver: undefined }
+            : callee
+    ),
     firstClassSuperName: (node) => rR6ParentClass(node),
     extractHeritage: (node, classId, ctx) => {
         const call = node.type === "binary_operator" ? node.childForFieldName("rhs") : node;

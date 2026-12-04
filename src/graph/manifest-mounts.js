@@ -68,10 +68,6 @@ const SOURCE_FILE_EXT_RE = /\.(?:luau?|tsx?|jsx?|mts|cts|mjs|cjs|rs|go|pyi?|java
 const mountCache = new Map();
 registerGraphCacheClearer(() => mountCache.clear());
 
-export function clearManifestMountCache() {
-    mountCache.clear();
-}
-
 function readJsonSafe(absPath, useJsonc = false) {
     try {
         const raw = readFileSync(absPath, "utf8");

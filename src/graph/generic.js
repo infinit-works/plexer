@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { contentHash, fileResidual, mintId, searchBody } from "../util/id.js";
 import { KIND, defScope, enclosingDef, extractLeadingSummary } from "./extract/ast.js";
-import { extractLuau } from "./luau.js";
+import { extractLuau } from "./luau/extract-calls.js";
 import { genericExported } from "./extract/visibility.js";
 import { GENERIC_LANGS, genericExtensions, genericLangOf } from "./languages.js";
 import { BREADTH_UNQUOTE, collectBreadthDesc, firstBreadthDesc, pushHeritageEdge, enclosingContainerDef } from "./breadth/shared.js";
@@ -303,7 +303,7 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
         else if (langName === "rust")
             rustImportedSymbols = extractRustImportsAndExtras(tree.rootNode, rel, defs, rawEdges);
         else
-            extractBreadthImports(langName, tree.rootNode, rel, rawEdges, importAliases);
+            extractBreadthImports(langName, tree.rootNode, rel, rawEdges, importAliases, source);
         if (entry.query)
             tagsExtract(entry.query, tree.rootNode, rel, mkDef, defs, rawEdges, langName, isHeaderFile, importAliases, contexts);
         else
@@ -411,6 +411,40 @@ function extractOcamlOpenOrInclude(n, specs) {
     const mod = n.childForFieldName?.("module")?.text?.trim();
     if (mod)
         specs.push(mod);
+}
+
+function extractHclAssetFunctionCall(n, assetSpecs) {
+    if (!assetSpecs)
+        return;
+    const fnName = n.namedChild(0)?.text?.trim();
+    if (fnName !== "file" && fnName !== "templatefile" && fnName !== "fileset")
+        return;
+    const argsNode = firstBreadthDesc(n, "function_arguments") ?? n;
+    const strLit = firstBreadthDesc(argsNode, "template_literal") ?? firstBreadthDesc(argsNode, "string_lit");
+    const rawPath = strLit ? BREADTH_UNQUOTE(strLit.text) : null;
+    if (!rawPath)
+        return;
+    const clean = rawPath.replace(/^\$\{path\.(?:module|root)\}\//, "./").trim();
+    if (clean && !clean.includes("${"))
+        assetSpecs.push({ spec: clean, line: n.startPosition.row + 1, refKind: `hcl_${fnName}` });
+}
+
+function extractHclModuleSourceAttr(n, specs) {
+    const kindId = n.namedChild(0)?.type === "identifier" ? n.namedChild(0).text.trim() : null;
+    if (kindId !== "module")
+        return;
+    const body = firstBreadthDesc(n, "body");
+    if (!body)
+        return;
+    for (let i = 0; i < body.namedChildCount; i++) {
+        const attr = body.namedChild(i);
+        if (attr?.type !== "attribute" || attr.namedChild(0)?.text?.trim() !== "source")
+            continue;
+        const tmpl = firstBreadthDesc(attr, "template_literal")?.text ?? firstBreadthDesc(attr, "string_lit")?.text;
+        const spec = tmpl ? BREADTH_UNQUOTE(tmpl) : null;
+        if (spec) specs.push(spec);
+        break;
+    }
 }
 
 const BREADTH_IMPORT_HANDLERS = {
@@ -541,8 +575,19 @@ const BREADTH_IMPORT_HANDLERS = {
     bash(n, specs) {
         if (n.type !== "command")
             return;
-        const cmd = n.childForFieldName?.("name")?.text?.trim();
-        if (cmd !== "source" && cmd !== ".")
+        const cmdNode = n.childForFieldName?.("name");
+        const cmd = cmdNode?.text?.trim();
+        if (!cmd)
+            return;
+        // Direct script invocation: `./script.sh`, `../util.sh`, `${DIR}/helper.sh`
+        const cleanedCmd = BREADTH_UNQUOTE(cmd).replace(/^\$(?:\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*)\//, "./").trim();
+        if ((cleanedCmd.startsWith("./") || cleanedCmd.startsWith("../")) && /\.(?:sh|bash|zsh)$/i.test(cleanedCmd)) {
+            specs.push(cleanedCmd);
+            return;
+        }
+        const isSource = cmd === "source" || cmd === ".";
+        const isShellExec = cmd === "bash" || cmd === "sh" || cmd === "zsh";
+        if (!isSource && !isShellExec)
             return;
         for (let i = 0; i < n.namedChildCount; i++) {
             const ch = n.namedChild(i);
@@ -551,33 +596,20 @@ const BREADTH_IMPORT_HANDLERS = {
             const raw = firstBreadthDesc(ch, "string_content")?.text ?? BREADTH_UNQUOTE(ch.text);
             const cleaned = raw.replace(/^\$(?:\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*)\//, "./").trim();
             if (cleaned && !cleaned.startsWith("-")) {
-                specs.push(cleaned);
+                if (isSource || cleaned.startsWith("./") || cleaned.startsWith("../") || /\.(?:sh|bash|zsh)$/i.test(cleaned)) {
+                    specs.push(cleaned);
+                }
                 break;
             }
         }
     },
-    hcl(n, specs) {
-        if (n.type !== "block")
+    hcl(n, specs, _aliases, assetSpecs) {
+        if (n.type === "function_call") {
+            extractHclAssetFunctionCall(n, assetSpecs);
             return;
-        const kindId = n.namedChild(0)?.type === "identifier" ? n.namedChild(0).text.trim() : null;
-        if (kindId !== "module")
-            return;
-        const body = firstBreadthDesc(n, "body");
-        if (!body)
-            return;
-        for (let i = 0; i < body.namedChildCount; i++) {
-            const attr = body.namedChild(i);
-            if (attr?.type !== "attribute")
-                continue;
-            const key = attr.namedChild(0)?.text?.trim();
-            if (key !== "source")
-                continue;
-            const tmpl = firstBreadthDesc(attr, "template_literal")?.text ?? firstBreadthDesc(attr, "string_lit")?.text;
-            const spec = tmpl ? BREADTH_UNQUOTE(tmpl) : null;
-            if (spec)
-                specs.push(spec);
-            break;
         }
+        if (n.type === "block")
+            extractHclModuleSourceAttr(n, specs);
     },
     proto(n, specs) {
         if (n.type !== "import")
@@ -614,10 +646,10 @@ const BREADTH_IMPORT_HANDLERS = {
     },
 };
 
-function visitBreadthImportNode(handler, n, specs, aliases, linesOut) {
+function visitBreadthImportNode(handler, n, specs, aliases, linesOut, assetSpecs) {
     if (handler) {
         const before = specs.length;
-        handler(n, specs, aliases);
+        handler(n, specs, aliases, assetSpecs);
         if (linesOut && specs.length > before) {
             const ln = n.startPosition.row + 1;
             for (let k = before; k < specs.length; k++)
@@ -625,13 +657,46 @@ function visitBreadthImportNode(handler, n, specs, aliases, linesOut) {
         }
     }
     for (let i = 0; i < (n.namedChildCount ?? 0); i++)
-        visitBreadthImportNode(handler, n.namedChild(i), specs, aliases, linesOut);
+        visitBreadthImportNode(handler, n.namedChild(i), specs, aliases, linesOut, assetSpecs);
 }
 
-function extractBreadthImports(langName, root, rel, rawEdges, importAliases) {
+function extractSqlAndGraphqlTextImports(langName, source, specs, specLines) {
+    if (!source || (langName !== "sql" && langName !== "graphql"))
+        return;
+    const lines = source.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line)
+            continue;
+        if (langName === "sql") {
+            const psqlM = /^\\ir?\s+['"]?([^\s'";]+)['"]?/i.exec(line);
+            if (psqlM) {
+                specs.push(psqlM[1]);
+                specLines.push(i + 1);
+                continue;
+            }
+            const mysqlM = /^SOURCE\s+['"]?([^\s'";]+)['"]?\s*;?$/i.exec(line);
+            if (mysqlM) {
+                specs.push(mysqlM[1]);
+                specLines.push(i + 1);
+            }
+        }
+        else if (langName === "graphql") {
+            const gqlM = /^#\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/.exec(line);
+            if (gqlM) {
+                specs.push(gqlM[1].trim());
+                specLines.push(i + 1);
+            }
+        }
+    }
+}
+
+function extractBreadthImports(langName, root, rel, rawEdges, importAliases, source = "") {
     const specs = [];
     const specLines = [];
-    visitBreadthImportNode(BREADTH_IMPORT_HANDLERS[langName] ?? null, root, specs, importAliases, specLines);
+    const assetSpecs = [];
+    visitBreadthImportNode(BREADTH_IMPORT_HANDLERS[langName] ?? null, root, specs, importAliases, specLines, assetSpecs);
+    extractSqlAndGraphqlTextImports(langName, source, specs, specLines);
     const seen = new Set();
     for (let i = 0; i < specs.length; i++) {
         const specifier = specs[i];
@@ -639,6 +704,19 @@ function extractBreadthImports(langName, root, rel, rawEdges, importAliases) {
             seen.add(specifier);
             rawEdges.push({ source: rel, relation: "imports", specifier, file: rel, line: specLines[i] ?? 1 });
         }
+    }
+    for (let i = 0; i < assetSpecs.length; i++) {
+        const item = assetSpecs[i];
+        rawEdges.push({
+            source: rel,
+            relation: "asset_link",
+            specifier: item.spec,
+            rawRef: item.spec,
+            refKind: item.refKind,
+            optionalAsset: true,
+            file: rel,
+            line: item.line,
+        });
     }
 }
 

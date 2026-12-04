@@ -39,6 +39,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CACHE_DIR, GRAPH_DIR, contextDirFor, envTruthy, wiringPath } from "../context/node-file.js";
 import { DatabaseSync, SQLITE_FILE, closeSqliteStores, sqliteHasGraph } from "../storage/sqlite-store.js";
+import { tryRmSync, tryStatSync } from "../util/fs.js";
 import { FINGERPRINT_PREFIX } from "./fingerprint.js";
 /** The one line a linked worktree's `.git` file carries. */
 const GITDIR_KEY = "gitdir:";
@@ -332,6 +333,19 @@ function seedable(rel) {
     );
 }
 
+function tryCloseDb(db) {
+    if (!db)
+        return;
+    try {
+        db.close();
+    }
+    catch (err) {
+        if (err && typeof err === "object" && "code" in err)
+            return;
+        throw err;
+    }
+}
+
 /**
  * Copy `<srcDir>/.cache/index.sqlite` into `<outDir>/.cache/index.sqlite` without ever
  * mutating the parent directory. When parent has uncheckpointed WAL frames, snapshot via
@@ -340,13 +354,7 @@ function seedable(rel) {
 function copySqliteFileSafe(srcSqlite, destSqlite) {
     const tmp = `${destSqlite}.seed.${process.pid}`;
     const walPath = `${srcSqlite}-wal`;
-    let hasWal = false;
-    try {
-        hasWal = existsSync(walPath) && statSync(walPath).size > 0;
-    }
-    catch {
-        hasWal = false;
-    }
+    const hasWal = (tryStatSync(walPath)?.size ?? 0) > 0;
     try {
         rmSync(tmp, { force: true });
         if (hasWal) {
@@ -361,10 +369,7 @@ function copySqliteFileSafe(srcSqlite, destSqlite) {
                 rmSync(tmp, { force: true });
             }
             finally {
-                try {
-                    srcDb?.close();
-                }
-                catch { /* ignore close */ }
+                tryCloseDb(srcDb);
             }
             if (!copied) {
                 copyFileSync(srcSqlite, tmp);
@@ -379,10 +384,7 @@ function copySqliteFileSafe(srcSqlite, destSqlite) {
                     tmpDb.exec("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);");
                 }
                 finally {
-                    try {
-                        tmpDb?.close();
-                    }
-                    catch { /* ignore close */ }
+                    tryCloseDb(tmpDb);
                     rmSync(`${tmp}-wal`, { force: true });
                     rmSync(`${tmp}-shm`, { force: true });
                 }
@@ -401,10 +403,7 @@ function copySqliteFileSafe(srcSqlite, destSqlite) {
             }
         }
         finally {
-            try {
-                checkDb?.close();
-            }
-            catch { /* ignore close */ }
+            tryCloseDb(checkDb);
         }
         renameSync(tmp, destSqlite);
     }
@@ -473,10 +472,7 @@ function installGraph(srcGraph, destGraph) {
         renameSync(tmp, destGraph);
     }
     catch (err) {
-        try {
-            rmSync(tmp, { force: true });
-        }
-        catch { /* nothing to clean up */ }
+        tryRmSync(tmp, { force: true });
         throw err;
     }
 }

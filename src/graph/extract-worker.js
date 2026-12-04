@@ -1,6 +1,7 @@
-import { closeSync, openSync, writeSync } from "node:fs";
+import { openSync, writeSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { encodeWorkerAskFile } from "../ask/worker-encode.js";
+import { tryCloseSync } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { readSourceFile } from "../util/source.js";
 
@@ -133,7 +134,7 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
             written += writeSync(askState.fd, askState.buf, written, askState.cursor - written);
         }
     } finally {
-        if (askState.fd >= 0) try { closeSync(askState.fd); } catch { /* ignore */ }
+        if (askState.fd >= 0) tryCloseSync(askState.fd);
     }
     return {
         results,

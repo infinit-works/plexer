@@ -8,7 +8,7 @@
 import { buildGraph } from "./build.js";
 import { contextDirFor, ensureGitignored } from "../context/node-file.js";
 import { patchBuildConfig } from "../util/state.js";
-import { applySeenSpansFilter, mergeSpan, recordRetrievalSpans } from "../agy/spans.js";
+import { applySeenSpansFilter, mergeSpan, recordRetrievalSpans } from "../util/spans.js";
 import { formatAsk } from "../ask/ask.js";
 import { formatGrepResult, runGrepWithRegexFallback, zeroHitNote } from "../search/grep-cli.js";
 import { federateAsk, federateCallers, federateCheck, federateGrep, federateMap, splitWorkspace, } from "./workspace.js";

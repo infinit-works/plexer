@@ -11,6 +11,7 @@ import { mkdirSync, writeFileSync, existsSync, lstatSync, readdirSync, rmSync } 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pushMap, relPosix } from "../util/paths.js";
 import { CACHE_DIR, GRAPH_DIR } from "../context/node-file.js";
+import { isArtifactNode } from "../context/symbol-query.js";
 import { isSensitiveOrDotPath, spanStart } from "../util/span.js";
 import { buildRepoMap, formatRepoMap } from "./map.js";
 const INDEX_FILE = "INDEX.md";
@@ -106,7 +107,7 @@ export function writeCards(graph, outDir) {
     const byPath = new Map();
     const stemCounts = new Map();
     for (const n of graph.nodes) {
-        if (!n || typeof n.path !== "string" || !n.path)
+        if (!n || typeof n.path !== "string" || !n.path || isArtifactNode(n))
             continue;
         if (!byPath.has(n.path)) {
             const stem = n.path.replace(/\.[^./]+$/, "");

@@ -8,10 +8,9 @@
  * Results are cached in `<contextDir>/.cache/git-history.json` keyed by `HEAD`
  * commit SHA so repeated `blast`, `map`, and `health` invocations cost 0ms.
  */
-import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { git } from "./git.js";
-import { writeJsonAtomic } from "./state.js";
+import { readJson, writeJsonAtomic } from "./state.js";
 
 const HISTORY_CACHE_VERSION = 1;
 const HALF_LIFE_MS = 120 * 24 * 60 * 60 * 1000;
@@ -26,22 +25,18 @@ function historyCachePath(contextDir) {
 }
 
 function readHistoryCache(cacheFile, head, maxCommits, minCoCommits, minRatio, since) {
-    if (!cacheFile || !head || !existsSync(cacheFile)) return null;
-    try {
-        const data = JSON.parse(readFileSync(cacheFile, "utf8"));
-        if (
-            data &&
-            data.version === HISTORY_CACHE_VERSION &&
-            data.head === head &&
-            data.maxCommits === maxCommits &&
-            data.minCoCommits === minCoCommits &&
-            data.minRatio === minRatio &&
-            data.since === since
-        ) {
-            return data;
-        }
-    } catch {
-        /* ignore corrupt cache */
+    if (!cacheFile || !head) return null;
+    const data = readJson(cacheFile);
+    if (
+        data &&
+        data.version === HISTORY_CACHE_VERSION &&
+        data.head === head &&
+        data.maxCommits === maxCommits &&
+        data.minCoCommits === minCoCommits &&
+        data.minRatio === minRatio &&
+        data.since === since
+    ) {
+        return data;
     }
     return null;
 }
@@ -50,8 +45,9 @@ function writeHistoryCache(cacheFile, payload) {
     if (!cacheFile) return;
     try {
         writeJsonAtomic(cacheFile, payload, true);
-    } catch {
-        /* cache write is best-effort */
+    } catch (err) {
+        if (!(err && typeof err === "object" && "code" in err))
+            throw err;
     }
 }
 

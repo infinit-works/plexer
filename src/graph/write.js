@@ -9,9 +9,10 @@
  * git diffs stay minimal.
  */
 import { createHash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { wiringPath } from "../context/node-file.js";
+import { tryCloseSync, tryRmSync } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 
 let writeSeq = 0;
@@ -79,10 +80,9 @@ export function writeGraphStreaming(graph, outDir, opts = {}) {
         return hash.digest("hex");
     }
     catch (e) {
-        if (fd !== null) {
-            try { closeSync(fd); } catch { /* ignore */ }
-        }
-        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        if (fd !== null)
+            tryCloseSync(fd);
+        tryRmSync(tmp, { force: true });
         throw e;
     }
 }
@@ -96,10 +96,7 @@ export function writeSerializedGraph(json, outDir) {
         renameSync(tmp, path);
     }
     catch (e) {
-        try {
-            rmSync(tmp, { force: true });
-        }
-        catch { /* ignore */ }
+        tryRmSync(tmp, { force: true });
         throw e;
     }
     return path;

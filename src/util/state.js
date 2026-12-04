@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { discoverManifestMounts } from "../graph/manifest-mounts.js";
 import { readGraphFromSqlite, sqliteHasGraph } from "../storage/sqlite-store.js";
-import { appendGitignoreEntry, normalizeWalkIncludes, readJson, resolveGitExcludePath } from "./fs.js";
+import { appendGitignoreEntry, normalizeWalkIncludes, readJson, resolveGitExcludePath, tryRmSync, tryStatSync } from "./fs.js";
 import { contextDirFor } from "./paths.js";
 
 export { appendGitignoreEntry, readJson, resolveGitExcludePath };
@@ -125,11 +125,9 @@ export function writeSession(d, id, s) {
                 if (!name.endsWith(".json"))
                     continue;
                 const full = join(dir, name);
-                try {
-                    if (now - statSync(full).mtimeMs > SESSION_STALE_MS)
-                        rmSync(full, { force: true });
-                }
-                catch { /* ignore */ }
+                const st = tryStatSync(full);
+                if (st && now - st.mtimeMs > SESSION_STALE_MS)
+                    tryRmSync(full, { force: true });
             }
         }
         catch { /* session dir may not exist yet */ }

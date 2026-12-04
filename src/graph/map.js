@@ -1,3 +1,4 @@
+import { isFileLikeNode } from "../util/fs.js";
 import { plural } from "../util/span.js";
 import { languageLabelOf } from "./languages.js";
 import { scopeLabel, scopeOf, scopesOfGraph } from "../context/scopes.js";
@@ -82,6 +83,8 @@ function computeDirEntries(nodes, inDegree, maxDirs, hubsPerDir, stripPrefix) {
     // Pass 2: assign every node (file and symbol alike) to its group.
     const groups = new Map();
     for (const n of nodes) {
+        if (isFileLikeNode(n) && n.kind !== "file")
+            continue;
         const rp = relPath(n.path);
         const key = dirKey(rp, depthFor(rp));
         let g = groups.get(key);
@@ -260,13 +263,13 @@ export function buildRepoMap(graph, opts = {}) {
             .map((s) => {
                 const scopeNodes = byScope.get(s.prefix) ?? [];
                 const computed = computeDirEntries(scopeNodes, inDegree, maxDirs, hubsPerDir, s.prefix);
-                const symCount = scopeNodes.reduce((acc, n) => acc + (n.kind === "file" ? 0 : 1), 0);
+                const symCount = scopeNodes.reduce((acc, n) => acc + (isFileLikeNode(n) ? 0 : 1), 0);
                 return { scope: scopeLabel(s.prefix), dirs: computed.dirs, dropped: computed.dropped, _symCount: symCount };
             })
             .sort((a, b) => b._symCount - a._symCount || a.scope.localeCompare(b.scope))
             .map(({ _symCount, ...rest }) => rest);
     }
-    const allSymbols = graph.nodes.filter((n) => n.kind !== "file");
+    const allSymbols = graph.nodes.filter((n) => !isFileLikeNode(n));
     const hotspots = topHubs(allSymbols, inDegree, hotspotsN);
     const result = {
         totals: {

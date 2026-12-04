@@ -3,6 +3,7 @@
  * fluent chains, Roblox remote links, false-positive guard, and exact 1-based `sites` emission.
  */
 import { posix } from "node:path";
+import { getRobloxLoaderFallbacks } from "../adapters.js";
 import { moduleStem } from "../../context/symbol-query.js";
 import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../../util/id.js";
 import { isDependencyPath, pathUnderPrefix, pushMap } from "../../util/paths.js";
@@ -267,9 +268,9 @@ function findRojoMountEntryTarget(mountPhys, byId, luauIdx) {
     const direct = checkDirectLuauCandidates(mountPhys, byId);
     if (direct)
         return direct;
+    const loaderCands = getRobloxLoaderFallbacks(mountPhys, luauIdx.adapters ?? { roblox: luauIdx.rojoMounts?.length > 0 });
     for (const cand of [
-        `${mountPhys}/Loader/init.lua`,
-        `${mountPhys}/Loader/init.luau`,
+        ...loaderCands,
         `${mountPhys}/Core/init.lua`,
         `${mountPhys}/Core/init.luau`,
         `${mountPhys}/src/init.luau`,

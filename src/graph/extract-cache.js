@@ -25,7 +25,7 @@
  */
 import { fork } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readdirSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +45,7 @@ import {
     stripNodeBodyText,
     withSqliteTransaction,
 } from "../storage/sqlite-store.js";
+import { tryRmSync, tryStatSync, tryUnlinkSync } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { pathUnderPrefix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
@@ -81,15 +82,21 @@ export function emptyExtractCache() {
 
 function unlinkLegacyExtractFiles(outDir) {
     const cacheDir = join(outDir, CACHE_DIR);
+    if (!tryStatSync(cacheDir)?.isDirectory())
+        return;
+    let entries;
     try {
-        for (const f of readdirSync(cacheDir)) {
-            if (f === "extract.json" || (f.startsWith(`${EXTRACT_CACHE_PREFIX}.`) && f.endsWith(".json"))) {
-                rmSync(join(cacheDir, f), { force: true });
-            }
-        }
+        entries = readdirSync(cacheDir);
     }
-    catch {
-        /* ignore if cacheDir absent */
+    catch (err) {
+        if (err && typeof err === "object" && "code" in err)
+            return;
+        throw err;
+    }
+    for (const f of entries) {
+        if (f === "extract.json" || (f.startsWith(`${EXTRACT_CACHE_PREFIX}.`) && f.endsWith(".json"))) {
+            tryRmSync(join(cacheDir, f), { force: true });
+        }
     }
 }
 
@@ -133,6 +140,19 @@ registerGraphCacheClearer((outDir, opts) => {
  * Lightweight SQLite stat/hash index reader (`files` metadata only, zero `nodes_json` parsing).
  * Falls back to legacy `.cache/extract.<stamp>.json` when `index.sqlite` isn't populated yet.
  */
+function readSqliteExtractRows(store, stamp, sql) {
+    try {
+        if (getSqliteMeta(store, "extractor_stamp") !== stamp)
+            return null;
+        return prepareStmt(store, sql).all();
+    }
+    catch (err) {
+        if (err instanceof Error)
+            return null;
+        throw err;
+    }
+}
+
 export function readExtractCacheStats(outDir) {
     const stamp = extractorStamp();
     if (stamp === null) {
@@ -145,30 +165,21 @@ export function readExtractCacheStats(outDir) {
         return { source: "sqlite", extractor: stamp, stats: cached.stats, cache: null };
     }
     const store = openSqliteStore(outDir, { create: false });
-    if (store) {
-        try {
-            const dbStamp = getSqliteMeta(store, "extractor_stamp");
-            if (dbStamp === stamp) {
-                const rows = prepareStmt(
-                    store,
-                    "SELECT path, mtime_ms, size, content_hash FROM files"
-                ).all();
-                const stats = new Map();
-                for (const r of rows) {
-                    stats.set(r.path, {
-                        mtimeMs: Number(r.mtime_ms),
-                        size: Number(r.size),
-                        hash: String(r.content_hash),
-                    });
-                }
-                if (stats.size > 0 || extractCachePath(outDir) === null || !readdirLegacyExtractExists(outDir)) {
-                    setCachedExtractStats(absOut, stamp, rev ?? sqliteWalRevision(absOut), stats);
-                    return { source: "sqlite", extractor: stamp, stats, cache: null };
-                }
-            }
+    const rows = store
+        ? readSqliteExtractRows(store, stamp, "SELECT path, mtime_ms, size, content_hash FROM files")
+        : null;
+    if (rows !== null) {
+        const stats = new Map();
+        for (const r of rows) {
+            stats.set(r.path, {
+                mtimeMs: Number(r.mtime_ms),
+                size: Number(r.size),
+                hash: String(r.content_hash),
+            });
         }
-        catch {
-            /* fall back to legacy cache */
+        if (stats.size > 0 || extractCachePath(outDir) === null || !readdirLegacyExtractExists(outDir)) {
+            setCachedExtractStats(absOut, stamp, rev ?? sqliteWalRevision(absOut), stats);
+            return { source: "sqlite", extractor: stamp, stats, cache: null };
         }
     }
     const legacy = readLegacyExtractCache(outDir, stamp);
@@ -180,15 +191,7 @@ export function readExtractCacheStats(outDir) {
 
 function readdirLegacyExtractExists(outDir) {
     const p = extractCachePath(outDir);
-    if (!p)
-        return false;
-    try {
-        statSync(p);
-        return true;
-    }
-    catch {
-        return false;
-    }
+    return Boolean(p && tryStatSync(p));
 }
 
 function readLegacyExtractCache(outDir, stamp) {
@@ -205,6 +208,24 @@ function readLegacyExtractCache(outDir, stamp) {
 /**
  * Load parsed `nodes` and `rawEdges` from SQLite `files` for only the requested relative paths.
  */
+function parseSqliteExtractRow(r, loadFallbackNodes) {
+    try {
+        const nodes = r.nodes_json ? JSON.parse(r.nodes_json) : loadFallbackNodes(r.path);
+        return {
+            size: Number(r.size),
+            mtimeMs: Number(r.mtime_ms),
+            hash: String(r.content_hash),
+            nodes,
+            rawEdges: JSON.parse(r.raw_edges_json),
+        };
+    }
+    catch (err) {
+        if (err instanceof SyntaxError)
+            return null;
+        throw err;
+    }
+}
+
 export function loadExtractCacheFiles(outDir, paths, opts = {}) {
     const out = new Map();
     const list = Array.isArray(paths) ? paths : [...paths];
@@ -214,6 +235,7 @@ export function loadExtractCacheFiles(outDir, paths, opts = {}) {
     if (!store)
         return out;
     const rawEdgesOnly = Boolean(opts?.rawEdgesOnly);
+    const loadNodes = rawEdgesOnly ? () => [] : (p) => queryNodesByPathFromSqlite(store, p);
     const CHUNK = 250;
     for (let off = 0; off < list.length; off += CHUNK) {
         const slice = list.slice(off, off + CHUNK);
@@ -225,21 +247,9 @@ export function loadExtractCacheFiles(outDir, paths, opts = {}) {
             ? prepareStmt(store, `SELECT ${cols} FROM files WHERE path = ?`).all(slice[0])
             : store.db.prepare(`SELECT ${cols} FROM files WHERE path IN (${placeholders})`).all(...slice);
         for (const r of rows) {
-            try {
-                const nodes = rawEdgesOnly
-                    ? []
-                    : (r.nodes_json ? JSON.parse(r.nodes_json) : queryNodesByPathFromSqlite(store, r.path));
-                out.set(r.path, {
-                    size: Number(r.size),
-                    mtimeMs: Number(r.mtime_ms),
-                    hash: String(r.content_hash),
-                    nodes,
-                    rawEdges: JSON.parse(r.raw_edges_json),
-                });
-            }
-            catch {
-                /* skip corrupt row */
-            }
+            const parsed = parseSqliteExtractRow(rawEdgesOnly ? { ...r, nodes_json: null } : r, loadNodes);
+            if (parsed)
+                out.set(r.path, parsed);
         }
     }
     return out;
@@ -263,26 +273,20 @@ export function readExtractCache(outDir) {
     const stamp = extractorStamp();
     if (stamp === null) return emptyExtractCache();
     const store = openSqliteStore(outDir, { create: false });
-    if (store) {
-        try {
-            if (getSqliteMeta(store, "extractor_stamp") === stamp) {
-                const rows = prepareStmt(store, "SELECT path, mtime_ms, size, content_hash, nodes_json, raw_edges_json FROM files").all();
-                const files = {};
-                let nodesByPathFallback = null;
-                for (const r of rows) {
-                    try {
-                        const nodes = r.nodes_json
-                            ? JSON.parse(r.nodes_json)
-                            : ((nodesByPathFallback ??= indexSqliteNodesByPath(store)).get(r.path) ?? []);
-                        files[r.path] = {
-                            size: Number(r.size), mtimeMs: Number(r.mtime_ms),
-                            hash: String(r.content_hash), nodes, rawEdges: JSON.parse(r.raw_edges_json),
-                        };
-                    } catch { /* skip corrupt row */ }
-                }
-                if (rows.length > 0 || !readdirLegacyExtractExists(outDir)) return { version: CACHE_VERSION, extractor: stamp, files };
-            }
-        } catch { /* fall back to legacy JSON */ }
+    const rows = store
+        ? readSqliteExtractRows(store, stamp, "SELECT path, mtime_ms, size, content_hash, nodes_json, raw_edges_json FROM files")
+        : null;
+    if (rows !== null) {
+        const files = {};
+        let nodesByPathFallback = null;
+        const loadNodes = (p) => (nodesByPathFallback ??= indexSqliteNodesByPath(store)).get(p) ?? [];
+        for (const r of rows) {
+            const parsed = parseSqliteExtractRow(r, loadNodes);
+            if (parsed)
+                files[r.path] = parsed;
+        }
+        if (rows.length > 0 || !readdirLegacyExtractExists(outDir))
+            return { version: CACHE_VERSION, extractor: stamp, files };
     }
     return readLegacyExtractCache(outDir, stamp) ?? emptyExtractCache();
 }
@@ -541,7 +545,13 @@ function spawnExtractWorkerTask(bucket, workerEnv, collectAskPayloads, askChunkP
         child.once("message", (msg) => {
             if (settled) return;
             settled = true;
-            try { child.disconnect(); } catch { /* ignore */ }
+            if (child.connected) {
+                try { child.disconnect(); }
+                catch (err) {
+                    if (err?.code !== "ERR_IPC_CHANNEL_CLOSED")
+                        throw err;
+                }
+            }
             if (msg?.fatal) { rejectDone(new Error(msg.fatal)); return; }
             const payload = {
                 results: Array.isArray(msg?.results) ? msg.results : [],
@@ -582,6 +592,40 @@ function attachWorkerAskNodeMeta(askNodeMeta, r) {
     }
 }
 
+function ingestSingleWorkerResult(r, fi, askNodeMeta, state, rawList) {
+    if (!r.hash || r.error) {
+        if (r.error) state.errors.push(r.error);
+        if (!r.hash) state.mtimeDirty = true;
+        else state.parsed++;
+        state.entries[r.rel] = {
+            size: r.size, mtimeMs: r.mtimeMs, hash: r.hash || "", nodes: [], rawEdges: [],
+            ...(r.error ? { error: r.error } : {}),
+        };
+        return;
+    }
+    state.parsed++;
+    if (askNodeMeta) {
+        r._fi = fi;
+        attachWorkerAskNodeMeta(askNodeMeta, r);
+    }
+    for (let ni = 0; ni < r.nodes.length; ni++) state.nodes.push(r.nodes[ni]);
+    rawList.push(r.rawEdges);
+    state.langs.add(r.label);
+    state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: r.hash, nodes: r.nodes, rawEdges: r.rawEdges };
+}
+
+function flushBucketRawEdges(bucketRawEdges, targetRawEdges) {
+    for (let wi = 0; wi < bucketRawEdges.length; wi++) {
+        const list = bucketRawEdges[wi];
+        bucketRawEdges[wi] = null;
+        if (!list) continue;
+        for (let j = 0; j < list.length; j++) {
+            const re = list[j];
+            for (let k = 0; k < re.length; k++) targetRawEdges.push(re[k]);
+        }
+    }
+}
+
 function createWorkerStreamIntegrator(bucketCount, state, collectAskPayloads) {
     const askNodeMeta = collectAskPayloads ? (state.askNodeMeta ??= new WeakMap()) : null;
     const chunkFiles = collectAskPayloads ? new Array(bucketCount).fill(null) : null;
@@ -602,22 +646,7 @@ function createWorkerStreamIntegrator(bucketCount, state, collectAskPayloads) {
         for (let i = 0; i < results.length; i++) {
             const r = results[i];
             results[i] = null;
-            if (!r.hash || r.error) {
-                if (r.error) state.errors.push(r.error);
-                if (!r.hash) state.mtimeDirty = true;
-                else state.parsed++;
-                state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: r.hash || "", nodes: [], rawEdges: [], ...(r.error ? { error: r.error } : {}) };
-                continue;
-            }
-            state.parsed++;
-            if (askNodeMeta) {
-                r._fi = fi;
-                attachWorkerAskNodeMeta(askNodeMeta, r);
-            }
-            for (let ni = 0; ni < r.nodes.length; ni++) state.nodes.push(r.nodes[ni]);
-            rawList.push(r.rawEdges);
-            state.langs.add(r.label);
-            state.entries[r.rel] = { size: r.size, mtimeMs: r.mtimeMs, hash: r.hash, nodes: r.nodes, rawEdges: r.rawEdges };
+            ingestSingleWorkerResult(r, fi, askNodeMeta, state, rawList);
         }
         bucketRawEdges[wi] = rawList;
     };
@@ -628,15 +657,7 @@ function createWorkerStreamIntegrator(bucketCount, state, collectAskPayloads) {
             askNodeMeta.chunkFiles = chunkFiles.filter(Boolean);
             askNodeMeta.chunkTermDicts = chunkTermDicts;
         }
-        for (let wi = 0; wi < bucketRawEdges.length; wi++) {
-            const list = bucketRawEdges[wi];
-            bucketRawEdges[wi] = null;
-            if (!list) continue;
-            for (let j = 0; j < list.length; j++) {
-                const re = list[j];
-                for (let k = 0; k < re.length; k++) state.rawEdges.push(re[k]);
-            }
-        }
+        flushBucketRawEdges(bucketRawEdges, state.rawEdges);
     };
     return { ingestBatch, finalize };
 }
@@ -644,10 +665,17 @@ function createWorkerStreamIntegrator(bucketCount, state, collectAskPayloads) {
 function cleanupWorkerParseArtifacts(allocatedChunkPaths, completedCleanly, state, children) {
     const used = completedCleanly ? new Set(state.askNodeMeta?.chunkFiles ?? []) : null;
     for (const p of allocatedChunkPaths) {
-        if (!used || !used.has(p)) try { unlinkSync(p); } catch { /* ignore */ }
+        if (!used || !used.has(p))
+            tryUnlinkSync(p);
     }
     for (const child of children) {
-        if (child.exitCode === null && !child.killed) try { child.kill(); } catch { /* ignore */ }
+        if (child.exitCode === null && !child.killed) {
+            try { child.kill(); }
+            catch (err) {
+                if (err?.code !== "ESRCH")
+                    throw err;
+            }
+        }
     }
 }
 
@@ -669,6 +697,19 @@ function pickPrimaryDepthLang(sorted) {
         }
     }
     return best;
+}
+
+async function warmPrimaryDepthLangSafe(primaryLang, sampleRel) {
+    try {
+        await warmDepthGrammars([primaryLang]);
+        extractFile(sampleRel, "import { x } from './x'; export class _W { m(a: number) { return x(a); } }", primaryLang);
+        return true;
+    }
+    catch (err) {
+        if (err instanceof Error)
+            return false;
+        throw err;
+    }
 }
 
 async function parseQueuedWithWorkers(toParse, state, collectAskPayloads = false, onWorkersStarted = null) {
@@ -699,15 +740,16 @@ async function parseQueuedWithWorkers(toParse, state, collectAskPayloads = false
             const bucketIdx = wi;
             promises.push(spawnExtractWorkerTask(buckets[wi], workerEnv, collectAskPayloads, askChunkPath, children, (batch) => stream.ingestBatch(batch, bucketIdx)));
         }
-        if (onWorkersStarted) try { onWorkersStarted(); } catch { /* ignore */ }
+        if (onWorkersStarted) {
+            try { onWorkersStarted(); }
+            catch (err) { state.workerInitError = err instanceof Error ? err.message : String(err); }
+        }
         if (primaryLang && !mainWarmedDepthLangs.has(primaryLang)) {
             mainWarmedDepthLangs.add(primaryLang);
+            const sampleRel = sorted.find((it) => it.lang === primaryLang)?.rel ?? "__warmup__.ts";
             warmTimer = setTimeout(() => {
                 warmTimer = null;
-                warmPromise = warmDepthGrammars([primaryLang]).then(() => {
-                    try { extractFile(sorted.find((it) => it.lang === primaryLang)?.rel ?? "__warmup__.ts", "import { x } from './x'; export class _W { m(a: number) { return x(a); } }", primaryLang); }
-                    catch { /* best-effort warmup */ }
-                }).catch(() => {});
+                warmPromise = warmPrimaryDepthLangSafe(primaryLang, sampleRel);
             }, 250);
             warmTimer.unref?.();
         }
@@ -875,7 +917,10 @@ function readPriorRojoLuaMode(outDir, statsInfo) {
     const store = openSqliteStore(outDir, { create: false });
     if (!store) return null;
     try { return getSqliteMeta(store, "rojo_lua_mode") === "1"; }
-    catch { return null; }
+    catch (err) {
+        if (err instanceof Error) return null;
+        throw err;
+    }
 }
 
 function readIncrementalCandidateFile(f, classified, st, checkHashMatch, dirtyPaths, mtimeUpdates, cleanPaths, state) {
@@ -923,11 +968,15 @@ async function extractWithKnownSmallDrift(files, knownDrift, statsMap, opts) {
         readIncrementalCandidateFile(f, classifySourceFile(f.rel, opts), statsMap.get(f.rel), true, dirtyPaths, mtimeUpdates, null, state);
     }
     await parseQueuedSourceFiles(state);
+    const cleanPaths = new Set();
+    for (const f of files) {
+        if (!dirtyPaths.has(f.rel)) cleanPaths.add(f.rel);
+    }
     return {
         mode: "sqlite", usedKnownDrift: true,
         nodes: state.nodes, rawEdges: state.rawEdges, langs: state.langs, errors: state.errors,
         entries: state.entries, parsed: state.parsed, reused: state.reused, mtimeDirty: state.mtimeDirty,
-        dirtyPaths, deletedPaths: [], cleanPaths: new Set(), mtimeUpdates,
+        dirtyPaths, deletedPaths: [], cleanPaths, mtimeUpdates,
     };
 }
 

@@ -2,6 +2,7 @@
  * TypeScript / JavaScript / TSX / JSX depth-tier extraction module.
  */
 import {
+    DEF_KIND,
     buildRecvChainFromExpr,
     resolveCallFactoryMeta,
     resolveCallNamespaceMeta,
@@ -263,7 +264,7 @@ function collectTsTypeParamsList(node) {
 }
 
 function resolveTsExtraFnNode(node, desc) {
-    if (desc.kind !== "function" && desc.kind !== "method")
+    if (desc.kind !== DEF_KIND.FUNCTION && desc.kind !== DEF_KIND.METHOD)
         return null;
     if (FUNCTION_VALUE_TYPES.has(node.type))
         return node;
@@ -338,20 +339,83 @@ function tsImportSpecifier(node) {
     return frag?.text ?? str.text.replace(/^['"]|['"]$/g, "");
 }
 
+function tsStringArgText(argNode) {
+    if (!argNode || argNode.type !== "string")
+        return null;
+    const frag = argNode.namedChildren.find((c) => c.type === "string_fragment");
+    return frag?.text ?? argNode.text.replace(/^['"]|['"]$/g, "");
+}
+
+function extractMetaUrlSpecifier(expr) {
+    if (!expr)
+        return null;
+    let target = expr;
+    if (target.type === "member_expression") {
+        const prop = target.childForFieldName("property");
+        if (prop?.text === "href")
+            target = target.childForFieldName("object");
+        else
+            return null;
+    }
+    if (target?.type !== "new_expression")
+        return null;
+    const ctor = target.childForFieldName("constructor");
+    if (ctor?.type !== "identifier" || ctor.text !== "URL")
+        return null;
+    const args = target.childForFieldName("arguments")?.namedChildren ?? [];
+    if (args.length < 2)
+        return null;
+    const rawSpec = tsStringArgText(args[0]);
+    if (!rawSpec || !(rawSpec.startsWith("./") || rawSpec.startsWith("../")))
+        return null;
+    const baseExpr = args[1]?.text?.replace(/\s+/g, "") ?? "";
+    if (baseExpr !== "import.meta.url")
+        return null;
+    return { spec: rawSpec, siteNode: args[0] };
+}
+
+function isParentModuleLoaderForUrl(urlNode) {
+    let expr = urlNode;
+    if (expr.parent?.type === "member_expression" && expr.parent.childForFieldName("object")?.id === expr.id) {
+        const prop = expr.parent.childForFieldName("property");
+        if (prop?.text === "href")
+            expr = expr.parent;
+    }
+    const parent = expr.parent;
+    if (!parent || parent.type !== "arguments")
+        return false;
+    const callOrNew = parent.parent;
+    if (!callOrNew)
+        return false;
+    if (callOrNew.type === "new_expression") {
+        const ctor = callOrNew.childForFieldName("constructor");
+        return ctor?.type === "identifier" && (ctor.text === "Worker" || ctor.text === "SharedWorker");
+    }
+    if (callOrNew.type === "call_expression") {
+        const fn = callOrNew.childForFieldName("function");
+        return Boolean(fn && (fn.type === "import" || fn.text === "import"));
+    }
+    return false;
+}
+
 function tsCallImportSpecifier(node) {
     const fn = node.childForFieldName("function");
     if (!fn)
         return null;
     const isRequire = fn.type === "identifier" && fn.text === "require";
     const isDynamicImport = fn.type === "import" || fn.text === "import";
-    if (!isRequire && !isDynamicImport)
+    const fnText = fn.type === "member_expression" ? fn.text.replace(/\s+/g, "") : "";
+    const isResolveCall = fnText === "require.resolve" || fnText === "import.meta.resolve";
+    if (!isRequire && !isDynamicImport && !isResolveCall)
         return null;
     const args = node.childForFieldName("arguments");
     const firstArg = args?.namedChildren[0];
-    if (firstArg?.type !== "string")
-        return null;
-    const frag = firstArg.namedChildren.find((c) => c.type === "string_fragment");
-    return frag?.text ?? firstArg.text.replace(/^['"]|['"]$/g, "");
+    const strSpec = tsStringArgText(firstArg);
+    if (strSpec)
+        return strSpec;
+    if (isDynamicImport)
+        return extractMetaUrlSpecifier(firstArg)?.spec ?? null;
+    return null;
 }
 
 function unwrapCallExpression(node) {
@@ -1166,6 +1230,121 @@ function emitTsMemberRefEdge(node, ctx, edges) {
     }, propNode ?? node));
 }
 
+function collectTsStringArgSpecs(firstArg) {
+    if (firstArg.type === "string") {
+        const s = tsStringArgText(firstArg);
+        return s ? [{ spec: s, siteNode: firstArg }] : [];
+    }
+    if (firstArg.type !== "array")
+        return [];
+    const specs = [];
+    for (const el of firstArg.namedChildren ?? []) {
+        const s = tsStringArgText(el);
+        if (s) specs.push({ spec: s, siteNode: el });
+    }
+    return specs;
+}
+
+function emitSingleTsGlobOrContextSpec(fnText, spec, siteNode, args, ctx, edges) {
+    if (!spec || spec.startsWith("!"))
+        return;
+    if (fnText === "import.meta.glob" && !/[*?[\]{}]/.test(spec)) {
+        edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, file: ctx.rel }, siteNode));
+        return;
+    }
+    const prefix = spec.split(/[*?[\]{}]/)[0].replace(/\/+$/, "");
+    if (!prefix || prefix === ".")
+        return;
+    const isRecursive = fnText === "import.meta.glob" ? spec.includes("**") : args[1]?.text?.trim() === "true";
+    edges.push(withSite({
+        source: ctx.rel,
+        relation: "asset_link",
+        specifier: prefix,
+        rawRef: spec,
+        refKind: isRecursive ? "dynamic_loader_recursive" : "dynamic_loader",
+        optionalAsset: true,
+        file: ctx.rel,
+    }, siteNode));
+}
+
+function emitTsGlobOrContextEdges(node, ctx, edges) {
+    const fn = node.childForFieldName("function");
+    if (fn?.type !== "member_expression")
+        return;
+    const fnText = fn.text.replace(/\s+/g, "");
+    if (fnText !== "import.meta.glob" && fnText !== "require.context")
+        return;
+    const args = node.childForFieldName("arguments")?.namedChildren ?? [];
+    if (!args[0])
+        return;
+    for (const { spec, siteNode } of collectTsStringArgSpecs(args[0]))
+        emitSingleTsGlobOrContextSpec(fnText, spec, siteNode, args, ctx, edges);
+}
+
+function emitTsMetaUrlOrWorkerImportEdge(node, ctx, edges) {
+    const ctor = node.childForFieldName("constructor");
+    if (ctor?.type !== "identifier")
+        return;
+    const args = node.childForFieldName("arguments")?.namedChildren ?? [];
+    if (ctor.text === "URL") {
+        const metaUrl = extractMetaUrlSpecifier(node);
+        if (!metaUrl || isParentModuleLoaderForUrl(node))
+            return;
+        edges.push(withSite({
+            source: ctx.rel,
+            relation: "asset_link",
+            specifier: metaUrl.spec,
+            rawRef: metaUrl.spec,
+            refKind: "meta_url_ref",
+            optionalAsset: true,
+            file: ctx.rel,
+        }, metaUrl.siteNode));
+        return;
+    }
+    if (ctor.text === "Worker" || ctor.text === "SharedWorker") {
+        const rawSpec = tsStringArgText(args[0]);
+        if (rawSpec && (rawSpec.startsWith("./") || rawSpec.startsWith("../") || rawSpec.startsWith("/"))) {
+            edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: rawSpec, file: ctx.rel }, args[0]));
+            return;
+        }
+        const metaUrl = extractMetaUrlSpecifier(args[0]);
+        if (metaUrl) {
+            edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: metaUrl.spec, file: ctx.rel }, metaUrl.siteNode));
+        }
+    }
+}
+
+function emitTsTripleSlashReferences(_root, ctx, edges) {
+    const lines = ctx.lines ?? [];
+    const maxScan = Math.min(lines.length, 60);
+    for (let i = 0; i < maxScan; i++) {
+        const trimmed = lines[i].trim();
+        if (!trimmed)
+            continue;
+        if (!trimmed.startsWith("///")) {
+            if (!trimmed.startsWith("//") && !trimmed.startsWith("/*") && !trimmed.startsWith("*"))
+                break;
+            continue;
+        }
+        const m = /^\/\/\/\s*<reference\s+(path|types)\s*=\s*["']([^"']+)["']\s*\/>/i.exec(trimmed);
+        if (!m)
+            continue;
+        const kind = m[1].toLowerCase();
+        const spec = m[2].trim();
+        if (!spec)
+            continue;
+        edges.push({
+            source: ctx.rel,
+            relation: "imports",
+            specifier: spec,
+            typeOnly: true,
+            ...(kind === "types" ? { optionalSubmodule: true } : {}),
+            file: ctx.rel,
+            line: i + 1,
+        });
+    }
+}
+
 export const tsJsSpec = {
     kinds: TS_KINDS,
     callTypes: TS_CALL_TYPES,
@@ -1175,9 +1354,21 @@ export const tsJsSpec = {
     describe: describeTs,
     collectImportedSymbols: collectTsImportedSymbols,
     collectFileExtras: collectTsExtras,
+    emitFileExtras: emitTsTripleSlashReferences,
     collectNodeExtras: tsCollectNodeExtras,
     extractHeritage: extractTsHeritageEdges,
     extractDefEdges: tsDecoratorReferenceEdges,
+    handleCustomWalk: (node, ctx, out, edges, minted) => {
+        if (node.type !== "decorator")
+            return false;
+        const expr = node.namedChildren[0];
+        if (expr?.type === "call_expression") {
+            const args = expr.childForFieldName("arguments");
+            if (args)
+                ctx.walkFn(args, ctx, out, edges, minted);
+        }
+        return true;
+    },
     isImport: (node) => node.type === "import_statement" || node.type === "import_alias",
     emitImportEdges: (node, ctx, edges) => {
         const spec = tsImportSpecifier(node);
@@ -1194,8 +1385,13 @@ export const tsJsSpec = {
     },
     emitSpecialStatementEdges: emitTsSpecialStatementEdges,
     onCallNode: (node, ctx, edges) => {
-        if (node.type === "call_expression")
+        if (node.type === "call_expression") {
             emitTsDynamicImportEdges(node, ctx, edges);
+            emitTsGlobOrContextEdges(node, ctx, edges);
+        }
+        else if (node.type === "new_expression") {
+            emitTsMetaUrlOrWorkerImportEdge(node, ctx, edges);
+        }
     },
     emitMemberRefEdge: emitTsMemberRefEdge,
     calleeName: tsCalleeName,

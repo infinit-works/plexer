@@ -2,10 +2,10 @@
  * The on-disk format of the context directory (`plexer/`): linked markdown cards,
  * `.gitignore` / `.ignore` cache setup, and directory resolution.
  */
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { contextDirFor, relPosix, stripTrailingSlashes } from "../util/paths.js";
-import { appendGitignoreEntry, readJson } from "../util/fs.js";
+import { appendGitignoreEntry, readJson, tryLstatSync, tryReadFileSync } from "../util/fs.js";
 
 export { contextDirFor };
 
@@ -61,18 +61,12 @@ export function ensureSearchable(root, contextDir) {
     const dir = stripTrailingSlashes(rel);
     const entry = `!${dir}/`;
     const path = join(root, ".ignore");
-    try {
-        if (existsSync(path) && lstatSync(path).isSymbolicLink())
+    if (existsSync(path)) {
+        const st = tryLstatSync(path);
+        if (!st || st.isSymbolicLink())
             return;
     }
-    catch {
-        return;
-    }
-    let current = "";
-    try {
-        current = readFileSync(path, "utf8");
-    }
-    catch { /* no .ignore yet — we create one */ }
+    const current = tryReadFileSync(path, "utf8") ?? "";
     if (current.split(/\r?\n/).some((l) => l.trim() === entry))
         return;
     const gap = current === "" ? "" : current.endsWith("\n") ? "\n" : "\n\n";
@@ -82,5 +76,8 @@ export function ensureSearchable(root, contextDir) {
     try {
         writeFileSync(path, current + block);
     }
-    catch { /* best-effort */ }
+    catch (err) {
+        if (!(err && typeof err === "object" && "code" in err))
+            throw err;
+    }
 }

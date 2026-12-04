@@ -12,11 +12,12 @@
  * and owner-qualified method match because a unique bare method name says
  * nothing about the receiver.
  */
-import { posix } from "node:path";
+import { existsSync } from "node:fs";
+import { join, posix } from "node:path";
 import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
 import { toPosixPath } from "../util/paths.js";
 import { reachable } from "./languages.js";
-import { resolveLuauEdges } from "./luau.js";
+import { resolveLuauEdges } from "./luau/resolve-edges.js";
 import {
     C_EXT,
     isLuauModeEdge,
@@ -149,19 +150,40 @@ function mergeSitesInto(existing, sites) {
         target.sort((a, b) => a - b);
 }
 
-function mergeUniqueEdgeEntry(existing, typeOnly, sites) {
+function mergeEdgeMeta(existing, meta) {
+    if (!meta || typeof meta !== "object")
+        return;
+    if (meta.rawRef !== undefined && existing.rawRef === undefined)
+        existing.rawRef = meta.rawRef;
+    if (meta.refKind !== undefined && existing.refKind === undefined)
+        existing.refKind = meta.refKind;
+    if (meta.broken === true) {
+        existing.broken = true;
+        if (meta.reason !== undefined)
+            existing.reason = meta.reason;
+    }
+    else if (meta.broken === false && existing.broken === undefined) {
+        existing.broken = false;
+    }
+}
+
+function mergeUniqueEdgeEntry(existing, typeOnly, sites, meta = null) {
     if (!typeOnly && existing.typeOnly)
         delete existing.typeOnly;
     if (sites !== undefined)
         mergeSitesInto(existing, sites);
+    if (meta)
+        mergeEdgeMeta(existing, meta);
 }
 
-function createMonomorphicEdge(source, target, relation, confidence, typeOnly, normSites) {
+function createMonomorphicEdge(source, target, relation, confidence, typeOnly, normSites, meta = null) {
     const edge = { source, target, relation, confidence };
     if (typeOnly)
         edge.typeOnly = true;
     if (normSites)
         edge.sites = normSites;
+    if (meta)
+        mergeEdgeMeta(edge, meta);
     return edge;
 }
 
@@ -177,53 +199,53 @@ function promoteEdgeListToTargetMap(list) {
     return byTarget;
 }
 
-function recordUniqueInTargetMap(out, byTarget, source, target, relation, confidence, typeOnly, sites) {
+function recordUniqueInTargetMap(out, byTarget, source, target, relation, confidence, typeOnly, sites, meta = null) {
     const existing = byTarget.get(target);
     if (!existing) {
-        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined);
+        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined, meta);
         byTarget.set(target, edge);
         out.push(edge);
         return;
     }
     if (!Array.isArray(existing)) {
         if (existing.relation === relation) {
-            mergeUniqueEdgeEntry(existing, typeOnly, sites);
+            mergeUniqueEdgeEntry(existing, typeOnly, sites, meta);
             return;
         }
-        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined);
+        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined, meta);
         byTarget.set(target, [existing, edge]);
         out.push(edge);
         return;
     }
     for (let i = 0; i < existing.length; i++) {
         if (existing[i].relation === relation) {
-            mergeUniqueEdgeEntry(existing[i], typeOnly, sites);
+            mergeUniqueEdgeEntry(existing[i], typeOnly, sites, meta);
             return;
         }
     }
-    const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined);
+    const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined, meta);
     existing.push(edge);
     out.push(edge);
 }
 
-function recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly = false, sites = undefined) {
+function recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly = false, sites = undefined, meta = null) {
     const slot = seen.get(source);
     if (!slot) {
-        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined);
+        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined, meta);
         seen.set(source, edge);
         out.push(edge);
         return;
     }
     if (slot instanceof Map) {
-        recordUniqueInTargetMap(out, slot, source, target, relation, confidence, typeOnly, sites);
+        recordUniqueInTargetMap(out, slot, source, target, relation, confidence, typeOnly, sites, meta);
         return;
     }
     if (!Array.isArray(slot)) {
         if (slot.target === target && slot.relation === relation) {
-            mergeUniqueEdgeEntry(slot, typeOnly, sites);
+            mergeUniqueEdgeEntry(slot, typeOnly, sites, meta);
             return;
         }
-        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined);
+        const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined, meta);
         seen.set(source, [slot, edge]);
         out.push(edge);
         return;
@@ -231,11 +253,11 @@ function recordUniqueResolvedEdge(out, seen, source, target, relation, confidenc
     for (let i = 0; i < slot.length; i++) {
         const cur = slot[i];
         if (cur.target === target && cur.relation === relation) {
-            mergeUniqueEdgeEntry(cur, typeOnly, sites);
+            mergeUniqueEdgeEntry(cur, typeOnly, sites, meta);
             return;
         }
     }
-    const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined);
+    const edge = createMonomorphicEdge(source, target, relation, confidence, typeOnly, sites !== undefined ? normalizeSitesInput(sites) : undefined, meta);
     slot.push(edge);
     out.push(edge);
     if (slot.length > 8) seen.set(source, promoteEdgeListToTargetMap(slot));
@@ -459,7 +481,9 @@ function resolveImportedReferenceEdge(e, resIdx, emitResolvedEdge, opts, rawSite
             found = resolveExportedSymbolInFile(fbFile, e.name, null, resIdx, opts, new Set(), Boolean(e.isDefault));
     }
     if (found) {
-        emitResolvedEdge(e.source, found.node.id, "references", "extracted", Boolean(e.typeOnly || found.typeOnly), rawSites);
+        if (found.node.kind !== "file" || SFC_EXT_RE.test(found.node.id)) {
+            emitResolvedEdge(e.source, found.node.id, "references", "extracted", Boolean(e.typeOnly || found.typeOnly), rawSites);
+        }
         return;
     }
     if (e.isDefault && SFC_EXT_RE.test(targetFile)) {
@@ -793,16 +817,129 @@ function resolveHeritageRawEdge(e, resIdx, emitResolvedEdge, opts, rawSites) {
     emitResolvedEdge(sourceId, hit?.id ?? e.name, e.relation, hit?.confidence ?? "inferred", Boolean(e.typeOnly), rawSites);
 }
 
+function buildAssetPathCandidates(clean, file) {
+    if (clean.startsWith("/")) {
+        const stripped = posix.normalize(clean.replace(/^\/+/, "")).replace(/^\.\//, "");
+        if (!stripped || stripped === "." || stripped.startsWith(".."))
+            return [];
+        return [stripped, `public/${stripped}`, `static/${stripped}`, `src/${stripped}`];
+    }
+    const baseDir = posix.dirname(fastPosix(file));
+    const joined = baseDir === "." ? clean : `${baseDir}/${clean}`;
+    const normalized = posix.normalize(joined).replace(/^\.\//, "");
+    if (!normalized || normalized === "." || normalized.startsWith(".."))
+        return [];
+    return [normalized];
+}
+
+function tryEmitPreferredCodeImportAsset(e, clean, resIdx, emitResolvedEdge, opts, rawSites) {
+    const directTarget = resolveImportTargetForFile(clean, e.file, resIdx, opts);
+    if (resIdx.byId.has(directTarget)) {
+        emitResolvedEdge(e.source, directTarget, "imports", "extracted", false, rawSites);
+        return true;
+    }
+    if (!clean.startsWith("/"))
+        return false;
+    const stripped = clean.replace(/^\/+/, "");
+    for (const cand of [stripped, `src/${stripped}`]) {
+        if (resIdx.byId.has(cand)) {
+            emitResolvedEdge(e.source, cand, "imports", "extracted", false, rawSites);
+            return true;
+        }
+    }
+    return false;
+}
+
+function findMatchingAssetCandidate(candidates, opts) {
+    for (const cand of candidates) {
+        if (opts.repoFileSet?.has(cand) || (opts.root && existsSync(join(opts.root, cand))))
+            return cand;
+    }
+    return null;
+}
+
+function resolveAssetLinkRawEdge(e, resIdx, emitResolvedEdge, opts, rawSites) {
+    const clean = String(e.specifier ?? "").split(/[?#]/)[0].trim().replace(/\\/g, "/");
+    if (!clean)
+        return;
+    const rawRef = e.rawRef ?? e.specifier;
+    const refKind = e.refKind ?? "asset";
+    if (e.preferCodeImport && tryEmitPreferredCodeImportAsset(e, clean, resIdx, emitResolvedEdge, opts, rawSites))
+        return;
+    const candidates = buildAssetPathCandidates(clean, e.file);
+    if (candidates.length === 0)
+        return;
+    const graphHit = candidates.find((cand) => resIdx.byId.has(cand));
+    if (graphHit) {
+        if (e.preferCodeImport)
+            emitResolvedEdge(e.source, graphHit, "imports", "extracted", false, rawSites);
+        else
+            emitResolvedEdge(e.source, graphHit, "asset_link", "extracted", false, rawSites, { rawRef, refKind, broken: false });
+        return;
+    }
+    if (opts?.root) {
+        const diskHit = findMatchingAssetCandidate(candidates, opts);
+        if (diskHit) {
+            emitResolvedEdge(e.source, diskHit, "asset_link", "extracted", false, rawSites, { rawRef, refKind, broken: false });
+            return;
+        }
+        if (!e.optionalAsset)
+            emitResolvedEdge(e.source, candidates[0], "asset_link", "extracted", false, rawSites, { rawRef, refKind, broken: true, reason: "missing_target" });
+        return;
+    }
+    if (!e.optionalAsset)
+        emitResolvedEdge(e.source, candidates[0], "asset_link", "extracted", false, rawSites, { rawRef, refKind, broken: false });
+}
+
+const NON_CODE_MANIFEST_IMPORT_EXT_RE = /\.(?:json|jsonc|toml|ya?ml)$/i;
+const NON_CODE_DOC_IMPORT_EXT_RE = /\.(?:md|mdx)$/i;
+const NON_CODE_ASSET_IMPORT_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|wasm|pdf|html?|txt)$/i;
+
+function classifyNonCodeImportRelation(clean) {
+    if (NON_CODE_MANIFEST_IMPORT_EXT_RE.test(clean)) return "manifest_link";
+    if (NON_CODE_DOC_IMPORT_EXT_RE.test(clean)) return "doc_link";
+    if (NON_CODE_ASSET_IMPORT_EXT_RE.test(clean)) return "asset_link";
+    return null;
+}
+
+function tryRouteNonCodeImportEdge(e, opts, emitResolvedEdge, rawSites) {
+    if (e.relation !== "imports" || typeof e.specifier !== "string")
+        return false;
+    const clean = e.specifier.split(/[?#]/)[0].trim().replace(/\\/g, "/");
+    if (!clean || (!clean.startsWith("./") && !clean.startsWith("../") && !clean.startsWith("/")))
+        return false;
+    const rel = classifyNonCodeImportRelation(clean);
+    if (!rel)
+        return false;
+    const hit = findMatchingAssetCandidate(buildAssetPathCandidates(clean, e.file), opts ?? {});
+    if (!hit)
+        return false;
+    emitResolvedEdge(e.source, hit, rel, "extracted", Boolean(e.typeOnly), rawSites, {
+        rawRef: e.specifier,
+        refKind: "code_import",
+        broken: false,
+    });
+    return true;
+}
+
 function resolveNonLuauRawEdge(e, resIdx, emitResolvedEdge, opts) {
     const rawSites = extractRawSites(e);
     if (e.relation === "contains" && e.targetId) {
         emitResolvedEdge(e.source, e.targetId, "contains", "extracted", false, rawSites);
         return;
     }
+    if (e.relation === "asset_link" && e.specifier) {
+        resolveAssetLinkRawEdge(e, resIdx, emitResolvedEdge, opts, rawSites);
+        return;
+    }
     if ((e.relation === "imports" || e.relation === "reexports") && e.specifier) {
-        const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod);
-        if (e.relation === "imports" && e.optionalSubmodule && !resIdx.byId.has(target))
-            return;
+        const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod, e.isRustInclude);
+        if (e.relation === "imports" && !resIdx.byId.has(target)) {
+            if (tryRouteNonCodeImportEdge(e, opts, emitResolvedEdge, rawSites))
+                return;
+            if (e.optionalSubmodule)
+                return;
+        }
         emitResolvedEdge(e.source, target, e.relation, "extracted", Boolean(e.typeOnly), rawSites);
         return;
     }
@@ -823,8 +960,8 @@ export function resolveEdges(nodes, rawEdges, opts = {}) {
     const resIdx = buildResolutionIndex(nodes, rawEdges, opts, edgeLangs);
     const out = [];
     const seen = new Map();
-    const emitResolvedEdge = (source, target, relation, confidence, typeOnly = false, sites = undefined) =>
-        recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly, sites);
+    const emitResolvedEdge = (source, target, relation, confidence, typeOnly = false, sites = undefined, meta = null) =>
+        recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly, sites, meta);
     const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
     if (!opts?.skipLuau && hasLua) {
         resolveLuauEdges(nodes, rawEdges, emitResolvedEdge, opts);
@@ -834,8 +971,14 @@ export function resolveEdges(nodes, rawEdges, opts = {}) {
         if (!hasLua || !isLuauModeEdge(e, resIdx.byId))
             resolveNonLuauRawEdge(e, resIdx, emitResolvedEdge, opts);
     }
-    if (resIdx.schemaNodes.length > 0 && !opts?.coneOnly) {
-        emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emitResolvedEdge);
+    if (resIdx.schemaNodes.length > 0) {
+        const scopePaths = opts?.coneOnly ? (opts.conePaths ?? opts.contextPaths) : null;
+        const targetSchemaNodes = scopePaths
+            ? resIdx.schemaNodes.filter((sn) => scopePaths.has(sn.path))
+            : resIdx.schemaNodes;
+        if (targetSchemaNodes.length > 0) {
+            emitUnambiguousSchemaLinks(nodes, targetSchemaNodes, emitResolvedEdge);
+        }
     }
     return out;
 }
@@ -903,37 +1046,45 @@ function pickDisambiguatedGlobalMatch(global, file, resIdx) {
     return { id: scoped[0].id, confidence };
 }
 
+function tryResolveLocalFileName(name, file, kinds, perFileName) {
+    const localRaw = lookupPerFileNodes(perFileName, file, name);
+    if (!localRaw?.length)
+        return null;
+    const local = preferConcreteDefs(filterByKinds(localRaw, kinds));
+    return local.length === 1 ? { id: local[0].id, confidence: "extracted" } : null;
+}
+
+function collectReachableGlobalNameMatches(rawList, file, kinds, skipSameFile, resIdx) {
+    let single = null;
+    let multiple = null;
+    for (let i = 0; i < rawList.length; i++) {
+        const n = rawList[i];
+        if (!kinds.includes(n.kind)) continue;
+        if (skipSameFile && n.path === file) continue;
+        if (!cachedReachable(file, n.path, resIdx)) continue;
+        if (multiple) multiple.push(n);
+        else if (single) multiple = [single, n];
+        else single = n;
+    }
+    return { single, multiple };
+}
+
 function resolveName(name, file, kinds, perFileName, globalName, skipSameFile = false, resIdx = null) {
     if (!skipSameFile) {
-        const localRaw = lookupPerFileNodes(perFileName, file, name);
-        if (localRaw?.length) {
-            const local = preferConcreteDefs(filterByKinds(localRaw, kinds));
-            if (local.length === 1)
-                return { id: local[0].id, confidence: "extracted" };
-        }
+        const localHit = tryResolveLocalFileName(name, file, kinds, perFileName);
+        if (localHit)
+            return localHit;
     }
     const rawList = globalName?.get(name);
     if (!rawList || rawList.length === 0)
         return null;
-    let single = null;
-    let rawGlobal = null;
-    for (let i = 0; i < rawList.length; i++) {
-        const n = rawList[i];
-        if (kinds.includes(n.kind) && cachedReachable(file, n.path, resIdx) && (!skipSameFile || n.path !== file)) {
-            if (!rawGlobal) {
-                if (!single) single = n;
-                else rawGlobal = [single, n];
-            } else {
-                rawGlobal.push(n);
-            }
-        }
-    }
-    if (!rawGlobal) {
+    const { single, multiple } = collectReachableGlobalNameMatches(rawList, file, kinds, skipSameFile, resIdx);
+    if (!multiple) {
         if (!single) return null;
         const confidence = resIdx?.importedFilesByFile?.get(file)?.has(single.path) ? "extracted" : "inferred";
         return { id: single.id, confidence };
     }
-    return pickDisambiguatedGlobalMatch(preferConcreteDefs(rawGlobal), file, resIdx);
+    return pickDisambiguatedGlobalMatch(preferConcreteDefs(multiple), file, resIdx);
 }
 
 function narrowByArity(candidates, argCount) {

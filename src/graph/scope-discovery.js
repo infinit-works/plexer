@@ -21,9 +21,9 @@
  *  7. `label` = `prefix` (both "" for root); ordering is prefix-length desc,
  *     then lexicographic.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { shouldSkipDir, walkDir } from "../util/fs.js";
+import { shouldSkipDir, tryReadFileSync, walkDir } from "../util/fs.js";
 import { relPosix, stripTrailingSlashes, toPosixPath } from "../util/paths.js";
 import { readJson, readWalkConfig } from "../util/state.js";
 /** Project-marker files, checked in this order (also the order `markers` is built in). */
@@ -99,16 +99,11 @@ function parseCargoWorkspaceGlobs(text) {
 }
 
 function readJsWorkspaceGlobs(root) {
-    const pnpmPath = join(root, "pnpm-workspace.yaml");
-    if (existsSync(pnpmPath)) {
-        try {
-            const globs = parsePnpmPackagesList(readFileSync(pnpmPath, "utf8"));
-            if (globs)
-                return globs;
-        }
-        catch {
-            /* malformed pnpm-workspace.yaml — fall through to package.json */
-        }
+    const pnpmRaw = tryReadFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
+    if (pnpmRaw !== null) {
+        const globs = parsePnpmPackagesList(pnpmRaw);
+        if (globs)
+            return globs;
     }
     const pkg = readJson(join(root, "package.json"));
     const ws = pkg?.workspaces;
@@ -120,15 +115,8 @@ function readJsWorkspaceGlobs(root) {
 }
 
 function readCargoWorkspaceGlobs(root) {
-    const cargoPath = join(root, "Cargo.toml");
-    if (!existsSync(cargoPath))
-        return null;
-    try {
-        return parseCargoWorkspaceGlobs(readFileSync(cargoPath, "utf8"));
-    }
-    catch {
-        return null;
-    }
+    const cargoRaw = tryReadFileSync(join(root, "Cargo.toml"), "utf8");
+    return cargoRaw === null ? null : parseCargoWorkspaceGlobs(cargoRaw);
 }
 
 /** Resolve one workspace glob against visible directories only. Supports
@@ -357,8 +345,9 @@ export function discoverWorkspaceChildren(root, contextDir) {
     try {
         entries = readdirSync(absRoot, { withFileTypes: true });
     }
-    catch {
-        /* unreadable root */
+    catch (err) {
+        if (!(err && typeof err === "object" && "code" in err))
+            throw err;
     }
     return entries
         .filter((e) => e.isDirectory() && !shouldSkipDir(e.name, includes) && existsSync(join(absRoot, e.name, ".git")))

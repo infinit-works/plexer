@@ -545,17 +545,73 @@ function recordRustUseDecl(n, rel, rawEdges, specsSeen, importedSymbols) {
     }
 }
 
-function recordRustModImport(n, rel, rawEdges) {
+function recordRustModImport(n, rel, rawEdges, modPrefix = []) {
     const line = n.startPosition.row + 1;
     const attrPath = rustAttrPathTarget(n);
     if (attrPath) {
         const relSpec = attrPath.startsWith(".") ? attrPath : `./${attrPath}`;
-        rawEdges.push({ source: rel, relation: "imports", specifier: relSpec, isRustMod: true, file: rel, line });
+        rawEdges.push({
+            source: rel,
+            relation: "imports",
+            specifier: relSpec,
+            isRustMod: true,
+            ...(modPrefix.length > 0 ? { rustModPrefix: modPrefix } : {}),
+            file: rel,
+            line,
+        });
         return;
     }
     const modName = n.childForFieldName?.("name")?.text;
-    if (modName)
-        rawEdges.push({ source: rel, relation: "imports", specifier: modName, isRustMod: true, file: rel, line });
+    if (modName) {
+        const fullSpec = modPrefix.length > 0 ? `${modPrefix.join("/")}/${modName}` : modName;
+        rawEdges.push({
+            source: rel,
+            relation: "imports",
+            specifier: fullSpec,
+            isRustMod: true,
+            ...(modPrefix.length > 0 ? { rustModPrefix: modPrefix } : {}),
+            file: rel,
+            line,
+        });
+    }
+}
+
+function unquoteRustStringLiteral(raw) {
+    if (!raw || typeof raw !== "string")
+        return null;
+    const trimmed = raw.trim();
+    const rawM = /^r(#*)"([\s\S]*)"\1$/.exec(trimmed);
+    if (rawM)
+        return rawM[2].trim();
+    if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2)
+        return trimmed.slice(1, -1).trim();
+    return null;
+}
+
+function recordRustIncludeMacro(n, rel, rawEdges) {
+    const macroNode = n.childForFieldName?.("macro");
+    if (!macroNode)
+        return;
+    const macroName = macroNode.text?.trim();
+    if (macroName !== "include")
+        return;
+    const tt = n.namedChildren?.find((c) => c.type === "token_tree");
+    if (!tt)
+        return;
+    const strNode = firstBreadthDesc(tt, "string_literal") ?? firstBreadthDesc(tt, "raw_string_literal");
+    if (!strNode)
+        return;
+    const spec = unquoteRustStringLiteral(strNode.text);
+    if (!spec || spec.includes("concat!") || spec.includes("env!"))
+        return;
+    rawEdges.push({
+        source: rel,
+        relation: "imports",
+        specifier: spec.startsWith(".") ? spec : `./${spec}`,
+        isRustInclude: true,
+        file: rel,
+        line: n.startPosition.row + 1,
+    });
 }
 
 function recordRustImplEdge(n, rel, defByName, rawEdges) {
@@ -577,17 +633,35 @@ function recordRustImplEdge(n, rel, defByName, rawEdges) {
     });
 }
 
-function visitRustImportAndExtraNode(n, rel, defByName, rawEdges, specsSeen, importedSymbols) {
-    if (n.type === "use_declaration")
+function visitRustImportAndExtraNode(n, rel, defByName, rawEdges, specsSeen, importedSymbols, modPrefix = []) {
+    if (n.type === "use_declaration") {
         recordRustUseDecl(n, rel, rawEdges, specsSeen, importedSymbols);
-    else if (n.type === "mod_item" && !n.childForFieldName?.("body"))
-        recordRustModImport(n, rel, rawEdges);
-    else if (n.type === "impl_item")
+    }
+    else if (n.type === "mod_item") {
+        const body = n.childForFieldName?.("body");
+        if (!body) {
+            recordRustModImport(n, rel, rawEdges, modPrefix);
+            return;
+        }
+        const inlineModName = n.childForFieldName?.("name")?.text;
+        const nextPrefix = inlineModName ? [...modPrefix, inlineModName] : modPrefix;
+        for (let i = 0; i < (body.namedChildCount ?? 0); i++) {
+            const c = body.namedChild(i);
+            if (c)
+                visitRustImportAndExtraNode(c, rel, defByName, rawEdges, specsSeen, importedSymbols, nextPrefix);
+        }
+        return;
+    }
+    else if (n.type === "macro_invocation") {
+        recordRustIncludeMacro(n, rel, rawEdges);
+    }
+    else if (n.type === "impl_item") {
         recordRustImplEdge(n, rel, defByName, rawEdges);
+    }
     for (let i = 0; i < (n.namedChildCount ?? 0); i++) {
         const c = n.namedChild(i);
         if (c)
-            visitRustImportAndExtraNode(c, rel, defByName, rawEdges, specsSeen, importedSymbols);
+            visitRustImportAndExtraNode(c, rel, defByName, rawEdges, specsSeen, importedSymbols, modPrefix);
     }
 }
 

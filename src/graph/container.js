@@ -71,51 +71,315 @@ function containerFileNode(rel, source, residual) {
     };
 }
 
-function scriptBlockInnerLang(blockNode, defaultInner) {
-    if (blockNode.type === "frontmatter")
-        return "typescript";
-    const startTag = blockNode.namedChildren?.find((c) => c.type === "start_tag");
-    if (!startTag)
-        return defaultInner;
-    for (const attr of startTag.namedChildren ?? []) {
+const NON_JS_SCRIPT_TYPES = new Set([
+    "application/ld+json",
+    "application/json",
+    "importmap",
+    "speculationrules",
+    "text/html",
+    "text/template",
+    "text/x-template",
+    "text/plain",
+    "text/css",
+    "x-shader/x-vertex",
+    "x-shader/x-fragment",
+]);
+
+const WEB_ASSET_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|wasm)$/i;
+const CODE_SCRIPT_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
+const ASSET_LINK_RELS = new Set([
+    "stylesheet",
+    "icon",
+    "shortcut",
+    "apple-touch-icon",
+    "manifest",
+    "preload",
+    "modulepreload",
+    "prefetch",
+    "mask-icon",
+]);
+
+function readTagAttribute(tagNode, attrName) {
+    if (!tagNode)
+        return null;
+    const wanted = attrName.toLowerCase();
+    for (const attr of tagNode.namedChildren ?? []) {
         if (attr.type !== "attribute")
             continue;
         const nameNode = attr.namedChildren?.find((c) => c.type === "attribute_name");
-        if (nameNode?.text?.toLowerCase() !== "lang")
+        if (nameNode?.text?.toLowerCase() !== wanted)
             continue;
         const quoted = attr.namedChildren?.find((c) => c.type === "quoted_attribute_value");
         const valNode = quoted?.namedChildren?.find((c) => c.type === "attribute_value") ??
             attr.namedChildren?.find((c) => c.type === "attribute_value");
-        const raw = (valNode?.text ?? quoted?.text ?? "").replace(/^['"]|['"]$/g, "").trim().toLowerCase();
-        if (raw === "tsx" || raw === "jsx")
-            return "tsx";
-        if (raw === "ts" || raw === "typescript" || raw === "js" || raw === "javascript")
-            return "typescript";
+        const value = (valNode?.text ?? quoted?.text ?? "").replace(/^['"]|['"]$/g, "").trim();
+        return { value, node: attr };
     }
+    return null;
+}
+
+function isLocalAssetSpecifier(raw) {
+    if (typeof raw !== "string")
+        return false;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//"))
+        return false;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed))
+        return false;
+    if (/[{}$<>]/.test(trimmed))
+        return false;
+    const clean = trimmed.split(/[?#]/)[0].trim();
+    return clean.length > 0 && clean !== "/";
+}
+
+function isExecutableScriptTag(blockNode) {
+    if (blockNode.type === "frontmatter")
+        return true;
+    const startTag = blockNode.namedChildren?.find((c) => c.type === "start_tag");
+    const typeAttr = readTagAttribute(startTag, "type");
+    if (!typeAttr || !typeAttr.value)
+        return true;
+    const lower = typeAttr.value.split(";")[0].trim().toLowerCase();
+    return !NON_JS_SCRIPT_TYPES.has(lower);
+}
+
+function scriptBlockInnerLang(blockNode, defaultInner) {
+    if (blockNode.type === "frontmatter")
+        return "typescript";
+    const startTag = blockNode.namedChildren?.find((c) => c.type === "start_tag");
+    const langAttr = readTagAttribute(startTag, "lang");
+    if (!langAttr)
+        return defaultInner;
+    const raw = langAttr.value.toLowerCase();
+    if (raw === "tsx" || raw === "jsx")
+        return "tsx";
+    if (raw === "ts" || raw === "typescript" || raw === "js" || raw === "javascript")
+        return "typescript";
     return defaultInner;
 }
 
 function blocks(root, lang) {
     const out = [];
-    const n = root.namedChildCount ?? 0;
-    for (let i = 0; i < n; i++) {
-        const child = root.namedChild?.(i);
-        if (!child)
+    const walk = (node) => {
+        if (!node)
+            return;
+        const isScript = node.type === lang.block;
+        const isFrontmatter = Boolean(lang.frontmatterBlock && node.type === lang.frontmatterBlock);
+        if (isScript || isFrontmatter) {
+            if (!isExecutableScriptTag(node))
+                return;
+            const targetBodyType = isFrontmatter ? lang.frontmatterBody : lang.body;
+            const innerLang = scriptBlockInnerLang(node, lang.inner);
+            const kids = node.namedChildCount ?? 0;
+            for (let j = 0; j < kids; j++) {
+                const body = node.namedChild?.(j);
+                if (body && body.type === targetBodyType && body.endIndex > body.startIndex)
+                    out.push({ body, innerLang });
+            }
+            return;
+        }
+        if (node.type === "style_element")
+            return;
+        const n = node.namedChildCount ?? 0;
+        for (let i = 0; i < n; i++)
+            walk(node.namedChild?.(i));
+    };
+    walk(root);
+    return out;
+}
+
+function stripCssCommentsPreserveNewlines(cssText) {
+    return cssText.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+}
+
+function collectCssAtRuleLinksOnLine(line, lineNum, rel, rawEdges) {
+    if (!line.includes("@import") && !line.includes("@use") && !line.includes("@forward"))
+        return;
+    for (const m of line.matchAll(/@(import|use|forward)\s+(?:url\(\s*(?:(['"])([^'"]+)\2|([^)\s'"]+))\s*\)|(['"])([^'"]+)\5)/gi)) {
+        const spec = (m[3] ?? m[4] ?? m[6] ?? "").trim();
+        if (!isLocalAssetSpecifier(spec))
             continue;
-        const isScript = child.type === lang.block;
-        const isFrontmatter = Boolean(lang.frontmatterBlock && child.type === lang.frontmatterBlock);
-        if (!isScript && !isFrontmatter)
+        rawEdges.push(withSite({
+            source: rel,
+            relation: "asset_link",
+            specifier: spec,
+            rawRef: spec,
+            refKind: `css_${m[1].toLowerCase()}`,
+            file: rel,
+        }, lineNum));
+    }
+}
+
+function collectCssUrlLinksOnLine(line, lineNum, rel, rawEdges) {
+    if (!line.includes("url("))
+        return;
+    const withoutAtImport = line.replace(/@import\s+url\([^)]*\)/gi, "");
+    for (const m of withoutAtImport.matchAll(/\burl\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)/gi)) {
+        const spec = (m[2] ?? m[3] ?? "").trim();
+        if (!spec || spec.startsWith("data:") || spec.startsWith("var(") || !isLocalAssetSpecifier(spec))
             continue;
-        const targetBodyType = isFrontmatter ? lang.frontmatterBody : lang.body;
-        const innerLang = scriptBlockInnerLang(child, lang.inner);
-        const kids = child.namedChildCount ?? 0;
-        for (let j = 0; j < kids; j++) {
-            const body = child.namedChild?.(j);
-            if (body && body.type === targetBodyType)
-                out.push({ body, innerLang });
+        rawEdges.push(withSite({
+            source: rel,
+            relation: "asset_link",
+            specifier: spec,
+            rawRef: spec,
+            refKind: "css_url",
+            file: rel,
+        }, lineNum));
+    }
+}
+
+function collectStyleCssImports(styleNode, source, rel, rawEdges) {
+    const kids = styleNode.namedChildCount ?? 0;
+    for (let j = 0; j < kids; j++) {
+        const body = styleNode.namedChild?.(j);
+        if (!body || body.type !== "raw_text" || body.endIndex <= body.startIndex)
+            continue;
+        const lines = stripCssCommentsPreserveNewlines(source.slice(body.startIndex, body.endIndex)).split("\n");
+        const baseRow = body.startPosition.row;
+        for (let idx = 0; idx < lines.length; idx++) {
+            collectCssAtRuleLinksOnLine(lines[idx], baseRow + idx + 1, rel, rawEdges);
+            collectCssUrlLinksOnLine(lines[idx], baseRow + idx + 1, rel, rawEdges);
         }
     }
-    return out;
+}
+
+function shouldFollowLinkTag(tagNode, hrefValue) {
+    const relAttr = readTagAttribute(tagNode, "rel");
+    if (!relAttr || !relAttr.value)
+        return true;
+    const relTokens = relAttr.value.toLowerCase().split(/\s+/).filter(Boolean);
+    if (relTokens.some((t) => ASSET_LINK_RELS.has(t)))
+        return true;
+    const clean = hrefValue.split(/[?#]/)[0];
+    return hrefValue.startsWith("./") || hrefValue.startsWith("../") || WEB_ASSET_EXT_RE.test(clean) || CODE_SCRIPT_EXT_RE.test(clean);
+}
+
+function pushSrcsetAssetEdges(rel, srcsetAttr, refKind, rawEdges) {
+    const parts = srcsetAttr.value.split(",");
+    for (const part of parts) {
+        const target = part.trim().split(/\s+/)[0];
+        if (!target || !isLocalAssetSpecifier(target))
+            continue;
+        rawEdges.push(withSite({
+            source: rel,
+            relation: "asset_link",
+            specifier: target,
+            rawRef: target,
+            refKind,
+            file: rel,
+        }, astLine(srcsetAttr.node)));
+    }
+}
+
+function emitScriptElementAssetLink(node, rel, rawEdges) {
+    const startTag = node.namedChildren?.find((c) => c.type === "start_tag");
+    const srcAttr = readTagAttribute(startTag, "src");
+    if (!srcAttr || !isLocalAssetSpecifier(srcAttr.value))
+        return;
+    const clean = srcAttr.value.split(/[?#]/)[0];
+    rawEdges.push(withSite({
+        source: rel,
+        relation: "asset_link",
+        specifier: srcAttr.value,
+        rawRef: srcAttr.value,
+        refKind: "script_src",
+        preferCodeImport: CODE_SCRIPT_EXT_RE.test(clean) || !WEB_ASSET_EXT_RE.test(clean),
+        file: rel,
+    }, astLine(srcAttr.node)));
+}
+
+function emitMediaTagAssetLinks(node, tagName, rel, rawEdges) {
+    const srcAttr = readTagAttribute(node, "src");
+    if (srcAttr && isLocalAssetSpecifier(srcAttr.value)) {
+        rawEdges.push(withSite({
+            source: rel,
+            relation: "asset_link",
+            specifier: srcAttr.value,
+            rawRef: srcAttr.value,
+            refKind: `${tagName}_src`,
+            file: rel,
+        }, astLine(srcAttr.node)));
+    }
+    const srcsetAttr = readTagAttribute(node, "srcset");
+    if (srcsetAttr?.value)
+        pushSrcsetAssetEdges(rel, srcsetAttr, `${tagName}_srcset`, rawEdges);
+    if (tagName !== "video")
+        return;
+    const posterAttr = readTagAttribute(node, "poster");
+    if (posterAttr && isLocalAssetSpecifier(posterAttr.value)) {
+        rawEdges.push(withSite({
+            source: rel,
+            relation: "asset_link",
+            specifier: posterAttr.value,
+            rawRef: posterAttr.value,
+            refKind: "video_poster",
+            file: rel,
+        }, astLine(posterAttr.node)));
+    }
+}
+
+function emitContainerTagAssetLinks(node, rel, rawEdges) {
+    const tagName = node.namedChildren?.find((c) => c.type === "tag_name")?.text?.toLowerCase();
+    if (tagName === "link") {
+        const hrefAttr = readTagAttribute(node, "href");
+        if (!hrefAttr || !isLocalAssetSpecifier(hrefAttr.value) || !shouldFollowLinkTag(node, hrefAttr.value))
+            return;
+        const clean = hrefAttr.value.split(/[?#]/)[0];
+        rawEdges.push(withSite({
+            source: rel,
+            relation: "asset_link",
+            specifier: hrefAttr.value,
+            rawRef: hrefAttr.value,
+            refKind: "link_href",
+            preferCodeImport: CODE_SCRIPT_EXT_RE.test(clean),
+            file: rel,
+        }, astLine(hrefAttr.node)));
+        return;
+    }
+    if (tagName === "img" || tagName === "video" || tagName === "source" || tagName === "audio") {
+        emitMediaTagAssetLinks(node, tagName, rel, rawEdges);
+        return;
+    }
+    if (tagName !== "a")
+        return;
+    const hrefAttr = readTagAttribute(node, "href");
+    if (!hrefAttr || !isLocalAssetSpecifier(hrefAttr.value))
+        return;
+    const clean = hrefAttr.value.split(/[?#]/)[0];
+    if (hrefAttr.value.startsWith("./") || hrefAttr.value.startsWith("../") || WEB_ASSET_EXT_RE.test(clean) || /\.(?:html?|pdf|md|mdx)$/i.test(clean)) {
+        rawEdges.push(withSite({
+            source: rel,
+            relation: "asset_link",
+            specifier: hrefAttr.value,
+            rawRef: hrefAttr.value,
+            refKind: "anchor_href",
+            optionalAsset: true,
+            file: rel,
+        }, astLine(hrefAttr.node)));
+    }
+}
+
+function walkContainerAssetLinks(node, source, rel, rawEdges) {
+    if (!node || node.type === "frontmatter")
+        return;
+    if (node.type === "script_element") {
+        emitScriptElementAssetLink(node, rel, rawEdges);
+        return;
+    }
+    if (node.type === "style_element") {
+        collectStyleCssImports(node, source, rel, rawEdges);
+        return;
+    }
+    if (node.type === "start_tag" || node.type === "self_closing_tag")
+        emitContainerTagAssetLinks(node, rel, rawEdges);
+    const n = node.namedChildCount ?? 0;
+    for (let i = 0; i < n; i++)
+        walkContainerAssetLinks(node.namedChild?.(i), source, rel, rawEdges);
+}
+
+function collectContainerAssetLinks(root, source, rel, rawEdges) {
+    walkContainerAssetLinks(root, source, rel, rawEdges);
 }
 
 function kebabToPascal(tag) {
@@ -258,6 +522,22 @@ function mergeContainerBlockResults(rel, script, innerLang, shift, minted, impor
     for (const edge of inner.rawEdges) {
         const source_ = renamed.get(edge.source) ?? edge.source;
         const targetId = edge.targetId === undefined ? undefined : (renamed.get(edge.targetId) ?? edge.targetId);
+        if (
+            edge.relation === "imports" &&
+            typeof edge.specifier === "string" &&
+            (edge.specifier.startsWith("./") || edge.specifier.startsWith("../") || edge.specifier.startsWith("/")) &&
+            WEB_ASSET_EXT_RE.test(edge.specifier.split(/[?#]/)[0])
+        ) {
+            rawEdges.push(shiftEdgeSites({
+                ...edge,
+                source: source_,
+                relation: "asset_link",
+                rawRef: edge.specifier,
+                refKind: "script_asset_import",
+                ...(targetId === undefined ? {} : { targetId }),
+            }, shift));
+            continue;
+        }
         rawEdges.push(shiftEdgeSites({
             ...edge,
             source: source_,
@@ -294,6 +574,7 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
                 );
             }
             collectTemplateMarkupEdges(root, rel, nodes, rawEdges, importedByName);
+            collectContainerAssetLinks(root, source, rel, rawEdges);
         }
         finally {
             root._tree?.delete?.();

@@ -186,24 +186,100 @@ export function referenceLines(path, span, needles, read, opts = {}) {
     return matched.map((m) => attachMatchHeaderContext(lines, m, start, end, contextRadius, opts.allowAboveSpan, isExcluded));
 }
 
-const SENSITIVE_BASENAME_RE = /^(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)$|\.(?:pem|key|p12|pfx)$/i;
+const ENV_TEMPLATE_BASENAME_RE = /^\.env\.(?:example|sample|template|defaults|dist|schema)$/i;
+const SENSITIVE_BASENAME_RE = /^(?:\.env(?:$|[._-]|rc$)|\.npmrc$|\.pypirc$|\.netrc$|\.htpasswd$|\.pgpass$|\.my\.cnf$|\.git-credentials$|id_(?:rsa|ed25519|ecdsa|dsa))/i;
+const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn|gpg|age)$/i;
+const SENSITIVE_DIR_SEGMENTS = new Set([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud"]);
 
-/** True when a repo-relative path contains a dot-prefixed segment (`.git`, `.env`, `.aws`) or private key file. */
-export function isSensitiveOrDotPath(relPath) {
-    const raw = String(relPath ?? "").replace(/^\.\//, "");
-    if (!raw || raw.startsWith("."))
+const ALLOWED_DOT_DIRS = new Set([".github", ".gitlab", ".circleci", ".husky", ".vscode"]);
+const ALLOWED_DOT_FILES = new Set([
+    ".luaurc",
+    ".editorconfig",
+    ".gitignore",
+    ".ignore",
+    ".nvmrc",
+    ".node-version",
+    ".python-version",
+    ".tool-versions",
+    ".swcrc",
+]);
+const ALLOWED_DOT_FILE_PREFIX_RE = /^\.(?:eslintrc|prettierrc|stylelintrc|babelrc)/i;
+
+function isAllowedConfigDotFile(lowerBase) {
+    return ALLOWED_DOT_FILES.has(lowerBase)
+        || ALLOWED_DOT_FILE_PREFIX_RE.test(lowerBase)
+        || ENV_TEMPLATE_BASENAME_RE.test(lowerBase);
+}
+
+/**
+ * True when a relative or absolute path targets secrets, credentials, private keys,
+ * or sensitive VCS/cloud config (`.env*`, `*.pem`, `.ssh/*`, `.git/hooks/*`, etc.).
+ * ALWAYS enforced by `resolveSafeRepoFile`, even when `allowDot: true`.
+ */
+export function isSensitivePath(relOrAbs) {
+    const raw = String(relOrAbs ?? "").replace(/^\.\//, "");
+    if (!raw)
+        return false;
+    const parts = raw.split(/[\\/]+/).filter(Boolean);
+    if (parts.length === 0)
+        return false;
+    for (let i = 0; i < parts.length; i++) {
+        const lower = parts[i].toLowerCase();
+        if (SENSITIVE_DIR_SEGMENTS.has(lower))
+            return true;
+        if (lower === ".git") {
+            const next = parts[i + 1]?.toLowerCase();
+            if (next === "config" || next === "hooks")
+                return true;
+        }
+    }
+    const base = parts[parts.length - 1];
+    if (ENV_TEMPLATE_BASENAME_RE.test(base))
+        return false;
+    return SENSITIVE_BASENAME_RE.test(base) || SENSITIVE_EXT_RE.test(base);
+}
+
+/**
+ * True when a repo-relative path contains a hidden dot-prefixed segment that is NOT
+ * an allowlisted config/CI dotfile or directory (`.github`, `.vscode`, `.eslintrc*`, etc.).
+ */
+export function isHiddenDotPath(relPosix) {
+    const raw = String(relPosix ?? "").replace(/^\.\//, "");
+    if (!raw)
         return true;
     const parts = raw.split(/[\\/]+/).filter(Boolean);
     if (parts.length === 0)
         return true;
-    if (parts.some((seg) => seg.startsWith(".")))
-        return true;
-    return SENSITIVE_BASENAME_RE.test(parts[parts.length - 1]);
+    for (let i = 0; i < parts.length; i++) {
+        const seg = parts[i];
+        if (!seg.startsWith("."))
+            continue;
+        const lower = seg.toLowerCase();
+        const isLast = i === parts.length - 1;
+        if (!isLast) {
+            if (!ALLOWED_DOT_DIRS.has(lower))
+                return true;
+        }
+        else if (!ALLOWED_DOT_DIRS.has(lower) && !isAllowedConfigDotFile(lower)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** True when a repo-relative path is sensitive (credentials/keys) or a non-allowlisted hidden dot path. */
+export function isSensitiveOrDotPath(relPath) {
+    return isSensitivePath(relPath) || isHiddenDotPath(relPath);
+}
+
+function isOutsideRelativePath(rel) {
+    return !rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 }
 
 /**
  * Resolve and validate a repo-relative path against `absRoot` and `realRoot`,
- * rejecting path traversal, symlink escapes, sensitive/dot paths, non-regular files,
+ * rejecting path traversal, symlink escapes, sensitive paths (always, even with `allowDot: true`),
+ * non-allowlisted hidden dot paths, non-regular files (e.g. directories like `"."`),
  * and files exceeding `maxBytes`.
  */
 export function resolveSafeRepoFile(absRoot, realRoot, relPath, opts = {}) {
@@ -212,13 +288,13 @@ export function resolveSafeRepoFile(absRoot, realRoot, relPath, opts = {}) {
     try {
         const absFile = resolve(absRoot, relPath);
         const rel = relative(absRoot, absFile);
-        if (!rel || rel.startsWith("..") || isAbsolute(rel) || (!opts.allowDot && isSensitiveOrDotPath(rel)))
+        if (isOutsideRelativePath(rel) || isSensitivePath(rel) || (!opts.allowDot && isHiddenDotPath(rel)))
             return null;
         if (opts.noSymlinks && lstatSync(absFile).isSymbolicLink())
             return null;
         const realFile = realpathSync(absFile);
         const realRel = relative(realRoot, realFile);
-        if (!realRel || realRel.startsWith("..") || isAbsolute(realRel) || (!opts.allowDot && isSensitiveOrDotPath(realRel)))
+        if (isOutsideRelativePath(realRel) || isSensitivePath(realRel) || (!opts.allowDot && isHiddenDotPath(realRel)))
             return null;
         const st = statSync(realFile);
         const maxBytes = opts.maxBytes ?? MAX_SOURCE_READ_BYTES;
@@ -267,4 +343,37 @@ export function fileReader(root, opts = {}) {
         cache.set(path, lines);
         return lines;
     };
+}
+
+/** Normalize a relative file path to forward slashes without a leading `./`. */
+export function normalizeRelFile(p) {
+    if (!p || typeof p !== "string")
+        return "";
+    return p
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "");
+}
+
+/**
+ * Return true when >= `threshold` (default 85%) of `[startLine, endLine]` in `relFile`
+ * is already covered by `seenSpans`.
+ */
+export function isSpanCovered(seenSpans, relFile, startLine, endLine, threshold = 0.85) {
+    const file = normalizeRelFile(relFile);
+    const s = Math.max(1, Math.floor(Number(startLine) || 0));
+    const e = Math.max(s, Math.floor(Number(endLine) || 0));
+    const intervals = seenSpans?.[file];
+    if (!Array.isArray(intervals) || intervals.length === 0)
+        return false;
+
+    const total = e - s + 1;
+    let covered = 0;
+    for (const [is, ie] of intervals) {
+        if (ie < s)
+            continue;
+        if (is > e)
+            break;
+        covered += Math.min(e, ie) - Math.max(s, is) + 1;
+    }
+    return covered / total >= threshold;
 }

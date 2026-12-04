@@ -13,6 +13,13 @@ import { loadWasmLanguage, parseWasm } from "../generic.js";
 
 export const EMPTY_SET = new Set();
 export const DEPTH_GRAMMARS = new Map();
+export const DEF_KIND = Object.freeze({
+    FUNCTION: "function",
+    METHOD: "method",
+    FIELD: "field",
+    CLASS: "class",
+    STRUCT: "struct",
+});
 
 /** Warm the WASM depth-tier grammars needed for the given language names. */
 export async function warmDepthGrammars(langs = EXTENSIONS.map((e) => e.grammar)) {
@@ -207,7 +214,7 @@ export function resolveCallFactoryMeta(recvFactory, ctx) {
     };
 }
 
-export function resolveCallNamespaceMeta(callee, recvType, ctx) {
+export function resolveCallNamespaceMeta(callee, recvType, ctx, spec = null) {
     if (!callee.viaMember || recvType || !callee.receiver)
         return {};
     let nsImported = ctx.importedSymbols.get(callee.receiver);
@@ -223,11 +230,14 @@ export function resolveCallNamespaceMeta(callee, recvType, ctx) {
     }
     let nsSpec = nsImported?.specifier;
     let nsFallbackSpec;
-    if (nsImported && ctx.lang === "python" && !nsImported.isNamespace && nsImported.specifier && nsImported.name) {
-        nsSpec = /^\.+$/.test(nsImported.specifier)
-            ? `${nsImported.specifier}${nsImported.name}`
-            : `${nsImported.specifier}.${nsImported.name}`;
-        nsFallbackSpec = nsImported.specifier;
+    if (nsImported && spec?.resolveNamespaceMeta) {
+        const override = spec.resolveNamespaceMeta(nsImported, ctx);
+        if (override) {
+            if (override.nsSpec !== undefined)
+                nsSpec = override.nsSpec;
+            if (override.nsFallbackSpec !== undefined)
+                nsFallbackSpec = override.nsFallbackSpec;
+        }
     }
     return { nsImported, nsSpec, nsFallbackSpec, subModule };
 }
@@ -340,7 +350,7 @@ function buildExtractedCallEdge(node, callee, recvType, ctx, spec) {
     const recvDefaultImp = recvType ? ctx.importedSymbols.get(recvType) : undefined;
     const { factoryMeta, effectiveRecvChain } = resolveCallFactoryBinding(callee, recvType, ctx);
     const { factoryName, factorySpec, factoryOwner, factoryIsDefault } = factoryMeta;
-    const { nsImported, nsSpec, nsFallbackSpec, subModule } = resolveCallNamespaceMeta(callee, recvType, ctx);
+    const { nsImported, nsSpec, nsFallbackSpec, subModule } = resolveCallNamespaceMeta(callee, recvType, ctx, spec);
     const recvTypeArgs = callee.recvTypeArgs ?? (recvType && callee.receiver ? resolveReceiverTypeArgs(callee.receiver, ctx) : undefined);
     const effectiveSpec = imported?.specifier ?? imported?.fallbackSpecifier ?? nsSpec;
     const effectiveFallbackSpec = imported?.fallbackSpecifier ?? nsFallbackSpec;
@@ -385,8 +395,8 @@ function emitExtractedCallEdge(node, ctx, edges, spec) {
         if (storedChain)
             recvChain = storedChain;
     }
-    if (ctx.lang === "r" && callee.rBoundRecv && !recvType && !recvChain) {
-        callee = { ...callee, viaMember: false, receiver: undefined };
+    if (spec.adjustUntypedCallee) {
+        callee = spec.adjustUntypedCallee(callee, recvType, recvChain);
     }
     if (recvChain && !recvChain.chain?.length && recvChain.recvType && !recvType) {
         recvType = recvChain.recvType;
@@ -404,7 +414,7 @@ function emitExtractedCallEdge(node, ctx, edges, spec) {
 }
 
 function deriveChildShadows(node, desc, ctx, spec) {
-    if (desc.kind !== "function" && desc.kind !== "method") {
+    if (desc.kind !== DEF_KIND.FUNCTION && desc.kind !== DEF_KIND.METHOD) {
         return {
             importedSymbols: ctx.importedSymbols,
             shadowedNames: ctx.shadowedNames,
@@ -430,7 +440,7 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
     const idPart = desc.idName ?? desc.name;
     const base = `${ctx.rel}#${[...ctx.scope, idPart].join(".")}`;
     const id = mintId(base, minted);
-    const owner = (desc.kind === "method" || desc.kind === "field")
+    const owner = (desc.kind === DEF_KIND.METHOD || desc.kind === DEF_KIND.FIELD)
         ? (desc.owner ?? ctx.enclosingClass ?? undefined)
         : undefined;
     const nodeText = desc.hashNode.text;
@@ -453,7 +463,7 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         body_hash: contentHash(nodeText),
         body_text: searchBody(nodeText),
         summary_state: "pending",
-        summary: extractLeadingSummary(ctx.lines, desc.hashNode.startPosition.row, ctx.lang === "python" ? nodeText : "", ctx.lang),
+        summary: extractLeadingSummary(ctx.lines, desc.hashNode.startPosition.row, spec.docstringText?.(node, nodeText) ?? "", ctx.lang),
         crux: null,
         ...(owner !== undefined ? { owner } : {}),
         ...(desc.arity !== undefined ? { arity: desc.arity } : {}),
@@ -488,10 +498,10 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         enclosingClass,
         goReceiverVar: spec.receiverVarFor?.(node) ?? ctx.goReceiverVar,
         ...shadowState,
-        rR6Access: null,
-        rSuperClass: (desc.kind === "class" || desc.kind === "struct")
+        rSuperClass: (desc.kind === DEF_KIND.CLASS || desc.kind === DEF_KIND.STRUCT)
             ? (spec.firstClassSuperName?.(node, ctx) ?? ctx.rSuperClass)
             : ctx.rSuperClass,
+        ...(spec.deriveChildCtx?.(node, desc, ctx) ?? {}),
     };
     walkNamedChildren(node.namedChildren, childCtx, out, edges, minted, spec);
     spec.postWalkDefNode?.(node, desc, id, childCtx, out, edges, minted);
@@ -686,6 +696,7 @@ export function createDepthExtractor(specsByLang) {
         if (spec.collectFileExtras) {
             Object.assign(ctx, spec.collectFileExtras(root, ctx));
         }
+        spec.emitFileExtras?.(root, ctx, rawEdges);
         const minted = new Set([rel]);
         try {
             walkNamedChildren(root.namedChildren, ctx, nodes, rawEdges, minted, spec);

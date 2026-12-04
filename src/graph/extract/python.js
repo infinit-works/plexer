@@ -388,7 +388,7 @@ function extractPyHeritage(node, classId, ctx) {
 }
 
 function emitPythonInitReexports(node, spec, ctx, edges, filterByAll = false) {
-    if (!filterByAll && node.namedChildren.some((c) => c.type === "wildcard_import")) {
+    if (node.namedChildren.some((c) => c.type === "wildcard_import")) {
         edges.push(withSite({
             source: ctx.rel,
             relation: "reexports",
@@ -412,6 +412,36 @@ function emitPythonInitReexports(node, spec, ctx, edges, filterByAll = false) {
             file: ctx.rel,
         }, node));
     }
+}
+
+function pyStringLiteralText(argNode) {
+    if (!argNode || argNode.type !== "string")
+        return null;
+    const sc = argNode.namedChildren.find((c) => c.type === "string_content")?.text;
+    if (sc !== undefined)
+        return sc.trim();
+    return argNode.text.replace(/^[rbuRBU]*(['"]{1,3})([\s\S]*)\1$/, "$2").trim();
+}
+
+function emitPyDynamicImportEdge(node, ctx, edges) {
+    const fn = node.childForFieldName("function");
+    if (!fn)
+        return;
+    const isDunderImport = fn.type === "identifier" && fn.text === "__import__";
+    const isImportModule = (fn.type === "identifier" && fn.text === "import_module")
+        || (fn.type === "attribute" && (fn.childForFieldName("attribute") ?? fn.namedChildren.at(-1))?.text === "import_module");
+    if (!isDunderImport && !isImportModule)
+        return;
+    const args = node.childForFieldName("arguments")?.namedChildren ?? [];
+    if (args.length === 0)
+        return;
+    let firstArg = args[0];
+    if (firstArg?.type === "keyword_argument")
+        firstArg = firstArg.childForFieldName("value");
+    const spec = pyStringLiteralText(firstArg);
+    if (!spec || /[\s/\\]/.test(spec))
+        return;
+    edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, file: ctx.rel }, firstArg));
 }
 
 function pyMemberReceiver(fn) {
@@ -533,7 +563,7 @@ function buildPyMemberRefPayload(name, receiver, ctx) {
     const recvDefaultImp = recvType ? ctx.importedSymbols.get(recvType) : undefined;
     const recvFactory = !recvType ? resolveRecvFactory(receiver, ctx) : undefined;
     const { factoryName, factorySpec, factoryOwner, factoryIsDefault } = resolveCallFactoryMeta(recvFactory, ctx);
-    const { nsImported, nsSpec, nsFallbackSpec, subModule } = resolveCallNamespaceMeta({ viaMember: true, receiver }, recvType, ctx);
+    const { nsImported, nsSpec, nsFallbackSpec, subModule } = resolveCallNamespaceMeta({ viaMember: true, receiver }, recvType, ctx, pythonSpec);
     const recvTypeArgs = recvType ? resolveReceiverTypeArgs(receiver, ctx) : undefined;
     if (!recvType && !factoryName && !nsSpec)
         return null;
@@ -583,8 +613,21 @@ export const pythonSpec = {
     collectImportedSymbols: collectPythonImportedSymbols,
     collectFileExtras: collectPythonExtras,
     collectNodeExtras: pyCollectNodeExtras,
+    docstringText: (_node, nodeText) => nodeText,
+    resolveNamespaceMeta: (nsImported) => {
+        if (!nsImported.isNamespace && nsImported.specifier && nsImported.name) {
+            return {
+                nsSpec: /^\.+$/.test(nsImported.specifier)
+                    ? `${nsImported.specifier}${nsImported.name}`
+                    : `${nsImported.specifier}.${nsImported.name}`,
+                nsFallbackSpec: nsImported.specifier,
+            };
+        }
+        return null;
+    },
     extractHeritage: extractPyHeritage,
     handleCustomWalk: handlePyDecoratedDefinition,
+    onCallNode: emitPyDynamicImportEdge,
     isImport: (node) => node.type === "import_statement" || node.type === "import_from_statement",
     emitImportEdges: (node, ctx, edges) => {
         const spec = pyImportSpecifier(node);
@@ -593,8 +636,18 @@ export const pythonSpec = {
         edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, file: ctx.rel }, node));
         if (node.type === "import_from_statement") {
             const isInitPy = ctx.rel === "__init__.py" || ctx.rel.endsWith("/__init__.py");
+            const hasWildcard = node.namedChildren.some((c) => c.type === "wildcard_import");
             if (isInitPy || (ctx.pyAllExports && ctx.pyAllExports.size > 0)) {
                 emitPythonInitReexports(node, spec, ctx, edges, !isInitPy);
+            }
+            else if (hasWildcard) {
+                edges.push(withSite({
+                    source: ctx.rel,
+                    relation: "reexports",
+                    specifier: spec,
+                    star: true,
+                    file: ctx.rel,
+                }, node));
             }
             else if (/^\.+$/.test(spec)) {
                 for (const item of pythonFromImportItems(node)) {
@@ -602,6 +655,18 @@ export const pythonSpec = {
                         source: ctx.rel,
                         relation: "imports",
                         specifier: `${spec}${item.name}`,
+                        optionalSubmodule: true,
+                        file: ctx.rel,
+                    }, node));
+                }
+            }
+            else {
+                // Support PEP 420 namespace packages (`from ns_pkg import submod` with no `__init__.py`)
+                for (const item of pythonFromImportItems(node)) {
+                    edges.push(withSite({
+                        source: ctx.rel,
+                        relation: "imports",
+                        specifier: `${spec}.${item.name}`,
                         optionalSubmodule: true,
                         file: ctx.rel,
                     }, node));

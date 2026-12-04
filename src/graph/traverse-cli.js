@@ -7,16 +7,15 @@ import { escapeRegExp, fileReader, fmtLine, needlesForName, referenceLines, span
 import { suggestNearTargets } from "../ask/text-helpers.js";
 import { loadAskIndexCached, queryAskPostings } from "../ask/index-file.js";
 import { tokenize } from "../ask/tokenize.js";
-import { readAgySession, writeAgySession } from "../agy/session.js";
-import { isSpanCovered, mergeSpan } from "../agy/spans.js";
+import { isSpanCovered, mergeSpan, readSessionState, writeSessionState } from "../util/spans.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { isTestPath } from "../util/paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
-import { resolveSymbol } from "../context/symbol-query.js";
+import { isArtifactNode, resolveSymbol } from "../context/symbol-query.js";
 import { reachable } from "./languages.js";
 import { linkTestsForGraph } from "./test-links.js";
-import { edgeWalk, parseWalkDepth } from "./traverse.js";
+import { artifactLinksForTarget, edgeWalk, parseWalkDepth } from "./traverse.js";
 
 const ARROW = { in: "←", out: "→" };
 const DEFAULT_DEPTH = 1;
@@ -24,13 +23,13 @@ const MAX_SUBJECT_SOURCE_LINES = 50;
 const MAX_SHORT_CALLER_LINES = 30;
 const MAX_SOURCE_CALLERS = 12;
 
-export function headerOf(n) {
+function headerOf(n) {
     if (!n.span)
         return `${n.name} · ${n.kind}`;
     return `${n.name} · ${n.kind} · ${n.path}:${n.span}`;
 }
 
-export function hitLine(direction, hit, showDepth, quote, opts = {}) {
+function hitLine(direction, hit, showDepth, quote, opts = {}) {
     const arrow = ARROW[direction];
     const viaName = hit.via && hit.via.kind !== "file" && (hit.depth > 1 || opts.rootIsFile)
         ? hit.via.name
@@ -108,7 +107,7 @@ function tryShortCallerWindow(hit, read, seenSourceIds, shownTargetSpans = null)
     return [{ n: r.start, text: lines[r.start - 1] ?? "", window }];
 }
 
-export function quoteFor(hit, needles, read, opts = {}) {
+function quoteFor(hit, needles, read, opts = {}) {
     if (!hit.node)
         return undefined;
     const excludeRanges = collectQuoteExcludeRanges(hit, opts);
@@ -145,7 +144,7 @@ export function quoteFor(hit, needles, read, opts = {}) {
     return matches.length === 1 && !matches[0].window ? matches[0] : matches;
 }
 
-export function formatSymbolSource(symbol, read) {
+function formatSymbolSource(symbol, read) {
     if (!symbol || symbol.kind === "file")
         return null;
     const r = spanRange(symbol.span);
@@ -174,6 +173,51 @@ export function formatSymbolSource(symbol, read) {
     return `\`\`\`\n${body.join("\n")}\n\`\`\``;
 }
 
+function collectSymbolArtifactLinks(graph, symbol, direction) {
+    if (!graph || !symbol?.id)
+        return [];
+    if (direction === "out") {
+        return artifactLinksForTarget(graph, [symbol.id], { direction: "out" });
+    }
+    const targetIds = new Set([symbol.id]);
+    if (symbol.kind === "file") {
+        const fileNodes = graph._nodesByPath?.get(symbol.path) ?? graph.nodes.filter((n) => n.path === symbol.path);
+        for (const n of fileNodes) {
+            if (!isArtifactNode(n))
+                targetIds.add(n.id);
+        }
+    }
+    else if (symbol.path) {
+        targetIds.add(symbol.path);
+    }
+    return artifactLinksForTarget(graph, targetIds, { direction: "in", includeBroken: false });
+}
+
+function formatArtifactLinksFooter(links, direction) {
+    if (!Array.isArray(links) || links.length === 0)
+        return null;
+    const items = [];
+    const seen = new Set();
+    for (const l of links) {
+        const endpoint = direction === "out"
+            ? (l.targetNode?.path ?? l.target)
+            : (l.sourceNode?.path ?? l.source);
+        const lineTag = Array.isArray(l.sites) && l.sites.length > 0 ? `:L${l.sites[0]}` : "";
+        const brokenTag = direction === "out" && l.broken ? " [broken]" : "";
+        const entry = `${endpoint}${lineTag}${brokenTag}`;
+        if (seen.has(entry))
+            continue;
+        seen.add(entry);
+        items.push(entry);
+    }
+    if (items.length === 0)
+        return null;
+    const shown = items.slice(0, 8);
+    const tail = items.length > 8 ? `, +${items.length - 8} more` : "";
+    const prefix = direction === "out" ? "  links to docs/configs/assets: " : "  referenced by docs/configs: ";
+    return `${prefix}${shown.join(", ")}${tail}`;
+}
+
 function coveringTestsFooter(symbol, hits, direction, testLinks) {
     if (direction !== "in" || !testLinks || !symbol?.id || !symbol?.path)
         return null;
@@ -197,7 +241,7 @@ function getGraphSpansCache(graph) {
     const fileNodes = [];
     const spansByPath = new Map();
     for (const n of graph.nodes) {
-        if (!n.path)
+        if (!n.path || isArtifactNode(n))
             continue;
         if (n.kind === "file") {
             if (!isTestPath(n.path))
@@ -542,13 +586,16 @@ function computeHitExcludesAndNeedles(h, namedSpansByPath, namedNeedlesByPath) {
     return { extraExcludes, extraNeedles: [] };
 }
 
-function appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks) {
+function appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks, artifactLinks = null) {
     const unlinkedFooter = formatUnlinkedReceiverFooter(symbol, unlinked, hits.length);
     if (unlinkedFooter)
         lines.push(unlinkedFooter);
     const footer = coveringTestsFooter(symbol, hits, direction, testLinks);
     if (footer)
         lines.push(footer);
+    const linksFooter = formatArtifactLinksFooter(artifactLinks, direction);
+    if (linksFooter)
+        lines.push(linksFooter);
 }
 
 function appendTargetSymbolSource(symbol, read, opts, seenSourceIds, sourceBudget, lines) {
@@ -620,6 +667,7 @@ function appendHitMatchLines(symbol, hits, direction, showDepth, read, opts, see
 export function renderMatchBlock(symbol, hits, direction, showDepth, candidateCount, read, opts = {}) {
     const testLinks = opts.testLinks ?? (opts.graph ? linkTestsForGraph(opts.graph) : null);
     const unlinked = opts.unlinked ?? (opts.graph ? collectUnlinkedReceiverCallSites(opts.graph, symbol, hits, direction, read, opts.contextDir, opts.askIndex) : null);
+    const artifactLinks = opts.links && opts.graph ? collectSymbolArtifactLinks(opts.graph, symbol, direction) : null;
     const seenSourceIds = opts.seenSourceIds ?? new Set();
     const sourceBudget = opts.sourceBudget ?? { bytes: 0, maxBytes: 5400 };
     const head = headerOf(symbol);
@@ -628,13 +676,13 @@ export function renderMatchBlock(symbol, hits, direction, showDepth, candidateCo
     appendTargetSymbolSource(symbol, read, opts, seenSourceIds, sourceBudget, lines);
     if (hits.length === 0) {
         lines.push(looseNoteFor(direction, symbol.name, candidateCount));
-        appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks);
+        appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks, artifactLinks);
         return lines.join("\n");
     }
     appendHitMatchLines(symbol, hits, direction, showDepth, read, opts, seenSourceIds, sourceBudget, lines);
     if (opts.sharedTransitiveNote)
         lines.push(opts.sharedTransitiveNote);
-    appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks);
+    appendTrailingMatchFooters(lines, symbol, hits, direction, unlinked, testLinks, artifactLinks);
     return lines.join("\n");
 }
 
@@ -649,7 +697,7 @@ function partitionLexicalFallbackNodes(graph) {
     const byPath = new Map();
     const fileNodes = [];
     for (const n of graph.nodes) {
-        if (!n.path)
+        if (!n.path || isArtifactNode(n))
             continue;
         if (n.kind === "file") {
             fileNodes.push(n);
@@ -823,7 +871,7 @@ function collectCallerMatchesForQueries(graph, read, queries, direction, depth, 
     return allResults;
 }
 
-function formatCallersJsonPayload(queries, allResults, graph, direction, read, contextDir, askIndex) {
+function formatCallersJsonPayload(queries, allResults, graph, direction, read, contextDir, askIndex, opts = {}) {
     return {
         query: queries.length === 1 ? queries[0] : queries,
         matches: allResults.map((r) => {
@@ -833,6 +881,20 @@ function formatCallersJsonPayload(queries, allResults, graph, direction, read, c
             const unlinked = collectUnlinkedReceiverCallSites(graph, r.symbol, r.hits, direction, read, contextDir, askIndex);
             if (unlinked.sites.length > 0)
                 m.unlinkedCallSites = unlinked.sites;
+            if (opts.links) {
+                const links = collectSymbolArtifactLinks(graph, r.symbol, direction);
+                if (links.length > 0) {
+                    m.artifactLinks = links.map((l) => ({
+                        source: l.source,
+                        target: l.target,
+                        relation: l.relation,
+                        ...(l.sites ? { sites: l.sites } : {}),
+                        ...(l.rawRef ? { rawRef: l.rawRef } : {}),
+                        ...(l.refKind ? { refKind: l.refKind } : {}),
+                        ...(l.broken ? { broken: true, ...(l.reason ? { reason: l.reason } : {}) } : {}),
+                    }));
+                }
+            }
             if (r.hits.length === 0)
                 m.note = looseNoteFor(direction, r.symbol.name, r.candidateCount);
             return m;
@@ -905,6 +967,7 @@ function renderCallersTextBlocks(allResults, graph, direction, showDepth, read, 
         const renderedBlock = renderMatchBlock(symbol, dedupedHits, direction, showDepth, candidateCount, read, {
             source: opts.source && remainingQuote > 0,
             full: Boolean(opts.full),
+            links: Boolean(opts.links),
             omitQuotes: remainingQuote <= 0,
             hardMaxBytes: remainingHard,
             sharedTransitiveNote,
@@ -946,10 +1009,10 @@ export function runCallersCommand(queryInput, dir, opts) {
     }
     const askIndex = null;
     if (opts.json) {
-        console.log(JSON.stringify(formatCallersJsonPayload(queries, allResults, graph, direction, read, contextDir, askIndex), null, 2));
+        console.log(JSON.stringify(formatCallersJsonPayload(queries, allResults, graph, direction, read, contextDir, askIndex, opts), null, 2));
         return;
     }
-    const sessionState = !opts.full && opts.sessionId ? readAgySession(opts.sessionId) : null;
+    const sessionState = !opts.full && opts.sessionId ? readSessionState(opts.sessionId) : null;
     const shownTargetSpans = sessionState ? [] : null;
     const blocks = renderCallersTextBlocks(allResults, graph, direction, depth > 1, read, {
         ...opts,
@@ -964,7 +1027,7 @@ export function runCallersCommand(queryInput, dir, opts) {
         for (const sp of shownTargetSpans) {
             mergeSpan(sessionState.seenSpans, sp.file, sp.start, sp.end);
         }
-        writeAgySession(opts.sessionId, sessionState);
+        writeSessionState(opts.sessionId, sessionState);
     }
     process.stdout.write(outText);
 }

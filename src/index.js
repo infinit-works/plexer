@@ -158,7 +158,14 @@ export function readCodeWorkspace(dirOrFile) {
     }
     if (!st.isDirectory())
         return null;
-    const candidates = readdirSync(abs)
+    let entries;
+    try {
+        entries = readdirSync(abs);
+    } catch (err) {
+        if (err && typeof err === "object" && "code" in err) return null;
+        throw err;
+    }
+    const candidates = entries
         .filter((name) => name.toLowerCase().endsWith(".code-workspace"))
         .sort();
     if (candidates.length === 0)
@@ -318,6 +325,8 @@ function collectAcrossRepoRuns(repos, query, opts, contextDir, onlyRepo, childIn
             res: r,
             coverage: topGroup?.coverage ?? r.coverage ?? 0,
             coverageStrong: topGroup?.coverageStrong ?? r.coverageStrong ?? 0,
+            baselineCoverage: r.coverage ?? 0,
+            baselineCoverageStrong: r.coverageStrong ?? 0,
         });
     }
     if (!matchedAnyPrefix && lastPrefixErr) throw lastPrefixErr;
@@ -328,7 +337,9 @@ function splitEligibleRepoRuns(runs, onlyRepo) {
     const gatedOut = [];
     const survivors = [];
     for (const run of runs) {
-        if (onlyRepo || run.coverageStrong >= STRONG_FLOOR || run.coverage >= HIGH_FLOOR) {
+        const baselineEligible = onlyRepo || run.baselineCoverageStrong >= STRONG_FLOOR || run.baselineCoverage >= HIGH_FLOOR;
+        const fileEligible = onlyRepo || run.coverageStrong >= STRONG_FLOOR || run.coverage >= HIGH_FLOOR;
+        if (baselineEligible || fileEligible) {
             survivors.push(run);
         } else {
             gatedOut.push({ scope: run.label, bestId: prefixRepoPointer(run.label, run.res.hits[0].pointer) });

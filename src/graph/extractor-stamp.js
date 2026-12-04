@@ -9,21 +9,26 @@ import { dirname, extname, join } from "node:path";
 import { readPackageVersion } from "../util/cli-meta.js";
 import { SQLITE_SCHEMA_VERSION } from "../storage/sqlite-store.js";
 
-/** Keep `.cache/` from growing a file per version forever. */
+/** Keep `.cache/` from growing a file per version forever (both `.json` and `.delta.jsonl` sidecars). */
 export function pruneSidecars(cacheDir, prefix, keep = 2) {
     try {
-        const mine = readdirSync(cacheDir)
-            .filter((f) => f.startsWith(`${prefix}.`) && f.endsWith(".json"))
-            .map((f) => {
-            const full = join(cacheDir, f);
-            return { full, mtimeMs: statSync(full).mtimeMs };
-        })
-            .sort((a, b) => b.mtimeMs - a.mtimeMs);
-        for (const f of mine.slice(keep))
-            rmSync(f.full, { force: true });
+        const entries = readdirSync(cacheDir);
+        const pruneBySuffix = (suffix) => {
+            const mine = entries
+                .filter((f) => f.startsWith(`${prefix}.`) && f.endsWith(suffix))
+                .map((f) => {
+                    const full = join(cacheDir, f);
+                    return { full, mtimeMs: statSync(full).mtimeMs };
+                })
+                .sort((a, b) => b.mtimeMs - a.mtimeMs);
+            for (const f of mine.slice(keep))
+                rmSync(f.full, { force: true });
+        };
+        pruneBySuffix(".json");
+        pruneBySuffix(".delta.jsonl");
     }
     catch {
-        /* nothing here is load-bearing */
+        /* cacheDir absent or unreadable — sidecar pruning is non-critical */
     }
 }
 
@@ -62,6 +67,21 @@ function updateStatEntry(h, relPath, fullPath) {
     h.update(`${relPath}\0${st.size}\0${st.mtimeMs}\n`);
 }
 
+function updateSubdirEntries(h, parentDir, subName, ext) {
+    try {
+        const subDir = join(parentDir, subName);
+        const subFiles = readdirSync(subDir)
+            .filter((f) => f.endsWith(".js") || (ext && f.endsWith(ext)))
+            .sort();
+        for (const sf of subFiles) {
+            updateStatEntry(h, `${subName}/${sf}`, join(subDir, sf));
+        }
+    }
+    catch {
+        /* optional extractor subdir absent in this build */
+    }
+}
+
 function stampDir(dir, ext, version = "") {
     const files = readdirSync(dir).filter((f) => f.endsWith(ext)).sort();
     if (!files.length)
@@ -79,19 +99,10 @@ function stampDir(dir, ext, version = "") {
         }
     }
     catch {
-        /* no queries/ subdir */
+        /* optional queries/ subdir absent in this build */
     }
-    try {
-        const extractDir = join(dir, "extract");
-        const extractFiles = readdirSync(extractDir)
-            .filter((f) => f.endsWith(".js") || (ext && f.endsWith(ext)))
-            .sort();
-        for (const ef of extractFiles) {
-            updateStatEntry(h, `extract/${ef}`, join(extractDir, ef));
-        }
-    }
-    catch {
-        /* no extract/ subdir */
+    for (const subName of ["extract", "breadth", "luau", "resolve"]) {
+        updateSubdirEntries(h, dir, subName, ext);
     }
     try {
         const grammarsDir = join(dir, "..", "..", "grammars");
@@ -101,7 +112,7 @@ function stampDir(dir, ext, version = "") {
         }
     }
     catch {
-        /* no grammars/ subdir */
+        /* optional grammars/ subdir absent in this build */
     }
     try {
         const idPath = join(dir, "..", "util", ext && ext !== ".js" ? `id${ext}` : "id.js");

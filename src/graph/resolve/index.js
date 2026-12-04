@@ -234,29 +234,85 @@ export function detectRawEdgeLanguages(rawEdges) {
     return { hasGo, hasJava, hasC, hasPhp, hasSwift, hasRust, hasBreadth, hasLua };
 }
 
+function indexCFileIncludeDirs(p, resIdx) {
+    const incDir = posix.dirname(p);
+    if (incDir !== "include" && !incDir.endsWith("/include") && !incDir.includes("/include/"))
+        return;
+    const idx = incDir.indexOf("/include");
+    const rootInc = incDir === "include" ? "include" : incDir.slice(0, idx + "/include".length);
+    resIdx.cIncludeDirSet.add(rootInc);
+}
+
+function indexRustCrateRootFile(p, resIdx) {
+    if (p === "lib.rs" || p === "main.rs") {
+        resIdx.rustCrateRoots.push("");
+        resIdx.rustCrateRootFiles.add(p);
+        return;
+    }
+    if (p.endsWith("/lib.rs") || p.endsWith("/main.rs") || /^(?:.*\/)?(?:src\/bin|examples|tests)\/[^/]+\.rs$/.test(p)) {
+        resIdx.rustCrateRootFiles.add(p);
+        resIdx.rustCrateRoots.push(posix.dirname(p));
+    }
+}
+
 function indexFileResolutionNode(n, resIdx, edgeLangs) {
     const p = fastPosix(n.path);
     if (n.luauMode || p.endsWith(".luau") || p.endsWith(".lua"))
         resIdx.hasLuaNode = true;
-    if (edgeLangs.hasGo && resIdx.hasGoModules && p.endsWith(".go"))
+    if (p.endsWith(".go"))
         pushMap(resIdx.goFilesByDir, posix.dirname(p), n.id);
     if (edgeLangs.hasJava && (p.endsWith(".java") || p.endsWith(".kt") || p.endsWith(".kts")))
         indexPathSuffixes(resIdx.javaFilesBySuffix, n.id);
-    if (edgeLangs.hasC && C_EXT.test(p))
+    if (edgeLangs.hasC && C_EXT.test(p)) {
         indexPathSuffixes(resIdx.cFilesBySuffix, n.id);
+        indexCFileIncludeDirs(p, resIdx);
+    }
     if (edgeLangs.hasPhp && p.endsWith(".php"))
         indexPathSuffixes(resIdx.phpFilesBySuffix, n.id);
     if ((edgeLangs.hasBreadth || edgeLangs.hasSwift) && (BREADTH_IMPORT_EXT.test(p) || p.endsWith(".swift"))) {
         indexPathSuffixes(resIdx.breadthFilesBySuffix, n.id);
         pushMap(resIdx.filesByDir, posix.dirname(p), n.id);
     }
-    if (edgeLangs.hasRust) {
-        if (p === "lib.rs" || p === "main.rs") resIdx.rustCrateRoots.push("");
-        else if (p.endsWith("/lib.rs") || p.endsWith("/main.rs")) resIdx.rustCrateRoots.push(posix.dirname(p));
-    }
+    if (edgeLangs.hasRust && p.endsWith(".rs"))
+        indexRustCrateRootFile(p, resIdx);
 }
 
 export { lookupPerFileNodes } from "./imports.js";
+
+function appendPerFileSymbolIndex(perFileName, n) {
+    const curFile = perFileName.get(n.path);
+    if (!curFile) {
+        perFileName.set(n.path, [n]);
+        return;
+    }
+    if (!Array.isArray(curFile)) {
+        pushMap(curFile, n.name, n);
+        return;
+    }
+    curFile.push(n);
+    if (curFile.length <= 24)
+        return;
+    const fileMap = new Map();
+    for (let i = 0; i < curFile.length; i++)
+        pushMap(fileMap, curFile[i].name, curFile[i]);
+    perFileName.set(n.path, fileMap);
+}
+
+function indexSymbolMemberAndCallableMaps(n, resIdx) {
+    if (n.kind === "method") {
+        const owner = n.owner ?? ownerFromMethodId(n.id);
+        if (owner) pushMap(resIdx.ownerMethod, `${owner}.${n.name}`, n);
+    }
+    else if (n.kind === "field" && n.owner) {
+        pushMap(resIdx.ownerField, `${n.owner}.${n.name}`, n);
+    }
+    if (n.kind !== "method" && n.kind !== "function")
+        return;
+    pushMap(resIdx.callableByName, n.name, n);
+    const dotIdx = n.name.lastIndexOf(".");
+    if (dotIdx >= 0 && dotIdx + 1 < n.name.length)
+        pushMap(resIdx.callableByName, n.name.slice(dotIdx + 1), n);
+}
 
 function indexSymbolResolutionNode(n, resIdx) {
     if (n.kind === "interface" || n.kind === "trait")
@@ -264,48 +320,16 @@ function indexSymbolResolutionNode(n, resIdx) {
     if (n.defaultExport || n.name === "default")
         pushMap(resIdx.defaultExportsByFile, n.path, n);
     pushMap(resIdx.globalName, n.name, n);
-    const curFile = resIdx.perFileName.get(n.path);
-    if (!curFile) {
-        resIdx.perFileName.set(n.path, [n]);
-    }
-    else if (Array.isArray(curFile)) {
-        curFile.push(n);
-        if (curFile.length > 24) {
-            const fileMap = new Map();
-            for (let i = 0; i < curFile.length; i++)
-                pushMap(fileMap, curFile[i].name, curFile[i]);
-            resIdx.perFileName.set(n.path, fileMap);
-        }
-    }
-    else {
-        pushMap(curFile, n.name, n);
-    }
-    if (n.kind === "method") {
-        const owner = n.owner ?? ownerFromMethodId(n.id);
-        if (owner)
-            pushMap(resIdx.ownerMethod, `${owner}.${n.name}`, n);
-    }
-    else if (n.kind === "field" && n.owner) {
-        pushMap(resIdx.ownerField, `${n.owner}.${n.name}`, n);
-    }
-    if (n.kind === "method" || n.kind === "function") {
-        pushMap(resIdx.callableByName, n.name, n);
-        const dotIdx = n.name.lastIndexOf(".");
-        if (dotIdx >= 0 && dotIdx + 1 < n.name.length)
-            pushMap(resIdx.callableByName, n.name.slice(dotIdx + 1), n);
-    }
-    if (Array.isArray(n.typeParams) && n.typeParams.length > 0) {
+    appendPerFileSymbolIndex(resIdx.perFileName, n);
+    indexSymbolMemberAndCallableMaps(n, resIdx);
+    if (Array.isArray(n.typeParams) && n.typeParams.length > 0)
         resIdx.typeParamsByName.set(n.name, n.typeParams);
-    }
-    if (n.companionName) {
+    if (n.companionName)
         pushMap(resIdx.companionByOwner, n.name, { name: n.companionName, path: n.path });
-    }
-    if (n.kind === "module" && n.path.endsWith(".cs")) {
+    if (n.kind === "module" && n.path.endsWith(".cs"))
         pushMap(resIdx.csNamespaceFiles, n.name, n.path);
-    }
-    if (SCHEMA_NODE_EXT_RE.test(n.path)) {
+    if (SCHEMA_NODE_EXT_RE.test(n.path))
         resIdx.schemaNodes.push(n);
-    }
 }
 
 function indexHierarchyAndReexports(rawEdges, resIdx, hasLua) {
@@ -412,7 +436,10 @@ function createEmptyResolutionIndex(opts) {
         goFilesByDir: new Map(),
         javaFilesBySuffix: new Map(),
         cFilesBySuffix: new Map(),
-        rustCrateRoots: [],
+        cIncludeDirSet: new Set(opts.cIncludeDirs ?? []),
+        cIncludeDirs: [],
+        rustCrateRoots: [...(opts.cargoCrateRoots ?? [])],
+        rustCrateRootFiles: new Set(opts.cargoCrateRootFiles ?? []),
         phpFilesBySuffix: new Map(),
         breadthFilesBySuffix: new Map(),
         filesByDir: new Map(),
@@ -471,6 +498,8 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
     }
     if (resIdx.goFilesByDir.size > 0)
         sortGoFilesByDir(resIdx.goFilesByDir);
+    if (resIdx.cIncludeDirSet.size > 0)
+        resIdx.cIncludeDirs = [...resIdx.cIncludeDirSet].sort();
     if (resIdx.rustCrateRoots.length > 0)
         resIdx.rustCrateRoots = [...new Set(resIdx.rustCrateRoots)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
     indexHierarchyAndReexports(rawEdges, resIdx, edgeLangs.hasLua || resIdx.hasLuaNode);

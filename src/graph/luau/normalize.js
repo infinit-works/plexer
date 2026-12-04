@@ -271,10 +271,16 @@ export function normalizeLuauForParse(src, preMasked = null) {
         // 2. Ambient `.d.luau` `declare function` / `declare x:`
         .replace(/^(\s*)declare\s+function\s+([A-Za-z_]\w*)\s*(\([^)\n]*\))(?:\s*:\s*[^\n]+)?/gm, "$1local function $2$3 end")
         .replace(/^(\s*)declare\s+([A-Za-z_]\w*)\s*:\s*([^\n]+)/gm, "$1local $2: $3")
-        // 3. Luau `@native` / `@checked` / `@deprecated` attributes (including same-line `@native function`)
-        .replace(/^(\s*)@[A-Za-z_]\w*(?:\s*\([^)\n]*\))?[ \t]*/gm, "$1")
-        // 4. Luau `read` / `write` table property modifier (start of line or after `{`, `;`, `,`, `|`)
-        .replace(/(^\s*|[{;,|]\s*)(?:read|write)\s+(?=[A-Za-z_\[])/gm, "$1")
+        // 3. Luau `@native` / `@checked` / `@deprecated` / `@[native, checked]` attributes (space-padded to keep byte offsets exact)
+        .replace(/^([ \t]*)(@\[[^\]\n]*\]|@[A-Za-z_]\w*(?:[ \t]*(?:\([^)\n]*\)|\{[^}\n]*\}))?)/gm, (_, lead, attr) =>
+            lead + " ".repeat(attr.length)
+        )
+        // 3b. Luau 2026 `const` declarations (`const x = ...` / `const function f(...)` -> `local`, exact 5-to-5 bytes)
+        .replace(/(^|[;\n][ \t]*|\b(?:then|do|else|repeat)[ \t]+|\)[ \t]+)const(?=[ \t]+[A-Za-z_])/gm, "$1local")
+        // 4. Luau `read` / `write` table property modifier (space-padded to keep byte offsets exact)
+        .replace(/(^[ \t]*|[{;,|][ \t]*)(read|write)(?=[ \t]+[A-Za-z_\[])/gm, (_, lead, kw) =>
+            lead + " ".repeat(kw.length)
+        )
         // 5. Generic type parameter defaults on `type Foo<T = ...> =` header lines
         .replace(/^(\s*(?:export\s+)?type\s+[A-Za-z_]\w*\s*<)([^\n]+)(>\s*=)/gm, (_, pre, inner, post) =>
             pre + stripTypeParamDefaults(inner) + post

@@ -18,13 +18,13 @@
  * degrade safely: no fingerprint → "unknown, rebuild"; no parse cache → the
  * rebuild is just cold.
  */
-import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { collectMarkdownDocFiles } from "../ask/index-file.js";
 import { registerGraphCacheClearer, statOf } from "../context/graph-store.js";
 import { CACHE_DIR, envTruthy } from "../context/node-file.js";
 import { SQLITE_SCHEMA_VERSION, getSqliteMeta, openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";
-import { dirVisitMode, shouldSkipDir, walkDir } from "../util/fs.js";
+import { dirVisitMode, shouldSkipDir, tryStatSync, tryUnlinkSync, walkDir } from "../util/fs.js";
 import { discoverManifestMounts, globToRegexBody } from "./manifest-mounts.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
@@ -32,6 +32,7 @@ import { pathUnderPrefix, relPosix, toPosixPath } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { acquireLockIn, buildConfigPath, readJson, readWalkConfig, releaseLockIn, resolveGitExcludePath, writeJsonAtomic } from "../util/state.js";
 import { extractorStamp, pruneSidecars } from "./extractor-stamp.js";
+import { collectArtifactFiles } from "./artifact-links.js";
 import { containerLangOf, genericLangOf, languageOf } from "./languages.js";
 import { listSourceStats } from "./source-files.js";
 export const FINGERPRINT_PREFIX = "fingerprint";
@@ -104,6 +105,8 @@ function applyFingerprintDeltaLines(record, deltaPath) {
                 record.configs = p.c;
             if (p.k)
                 record.docs = p.k;
+            if (p.a)
+                record.artifacts = p.a;
             count++;
         }
         return count;
@@ -202,6 +205,7 @@ export function isResolverConfigFilename(b) {
         b === ".luaurc" ||
         b === ".jsconfig" ||
         b === ".gitignore" ||
+        b === "CMakeLists.txt" ||
         b.endsWith(".project.json") ||
         /^(?:ts|js)config(?:\..+)?\.json$/i.test(b) ||
         SCOPE_MARKER_FILENAMES.has(b) ||
@@ -211,16 +215,14 @@ export function isResolverConfigFilename(b) {
 }
 
 export function resolveExtendedTsConfigTarget(configFile, extRaw) {
-    if (typeof extRaw !== "string" || (!extRaw.startsWith(".") && !extRaw.startsWith("/")))
+    if (typeof extRaw !== "string")
         return null;
-    const candidate = resolve(dirname(configFile), extRaw);
-    try {
-        if (existsSync(candidate) && statSync(candidate).isFile())
-            return candidate;
-    }
-    catch {
-        /* ignore */
-    }
+    const normalized = extRaw.replace(/\$\{configDir\}/g, ".");
+    if (!normalized.startsWith(".") && !normalized.startsWith("/"))
+        return null;
+    const candidate = resolve(dirname(configFile), normalized);
+    if (tryStatSync(candidate)?.isFile())
+        return candidate;
     if (existsSync(`${candidate}.json`))
         return `${candidate}.json`;
     const nested = join(candidate, "tsconfig.json");
@@ -469,12 +471,9 @@ export function snapshotDirMtimes(rootDir, outDir) {
     }
     const gitIdx = resolveGitIndexPath(absRoot);
     if (gitIdx) {
-        try {
-            dirs[".git/index"] = statSync(gitIdx).mtimeMs;
-        }
-        catch {
-            /* ignore */
-        }
+        const st = tryStatSync(gitIdx);
+        if (st)
+            dirs[".git/index"] = st.mtimeMs;
     }
     return dirs;
 }
@@ -631,37 +630,50 @@ function addParentDirsToSet(relPath, dirSet) {
     }
 }
 
-function buildFingerprintFilesAndDirs(outDir, entries, rootDir, preWalkDirMtimes, configOpts, existingFp, fastNoAddRemove) {
-    let files;
-    let dirSet = null;
-    if (existingFp && !entries) {
-        files = fastNoAddRemove && Array.isArray(configOpts?.deletedPaths) && configOpts.deletedPaths.length === 0
-            ? existingFp.files
-            : { ...existingFp.files };
-        for (const del of configOpts?.deletedPaths ?? []) delete files[del];
-        for (const u of configOpts?.mtimeUpdates ?? []) if (u?.rel) files[u.rel] = [u.size ?? 0, u.mtimeMs ?? 0, u.hash ?? ""];
-        for (const [rel, entry] of Object.entries(configOpts?.changedEntries ?? {})) {
-            if (entry) files[rel] = [entry.size ?? 0, entry.mtimeMs ?? 0, entry.hash ?? ""];
-        }
-        if (!fastNoAddRemove) {
-            dirSet = new Set(["."]);
-            for (const rel of Object.keys(files)) addParentDirsToSet(rel, dirSet);
-        }
-    } else {
-        const sourceEntries = entries && typeof entries === "object" ? entries : loadEntriesFromSqlite(outDir);
-        files = {};
-        dirSet = fastNoAddRemove ? null : new Set(["."]);
-        for (const [rel, e] of Object.entries(sourceEntries)) {
-            files[rel] = Array.isArray(e) ? e : [e.size, e.mtimeMs, e.hash];
-            if (dirSet) addParentDirsToSet(rel, dirSet);
-        }
+function applyDeltaMutationsToFiles(existingFp, configOpts, fastNoAddRemove) {
+    const deleted = configOpts?.deletedPaths;
+    const reuseFilesMap = fastNoAddRemove && Array.isArray(deleted) && deleted.length === 0;
+    const files = reuseFilesMap ? existingFp.files : { ...existingFp.files };
+    for (const del of deleted ?? [])
+        delete files[del];
+    for (const u of configOpts?.mtimeUpdates ?? []) {
+        if (u?.rel)
+            files[u.rel] = [u.size ?? 0, u.mtimeMs ?? 0, u.hash ?? ""];
     }
+    for (const [rel, entry] of Object.entries(configOpts?.changedEntries ?? {})) {
+        if (entry)
+            files[rel] = [entry.size ?? 0, entry.mtimeMs ?? 0, entry.hash ?? ""];
+    }
+    if (fastNoAddRemove)
+        return { files, dirSet: null };
+    const dirSet = new Set(["."]);
+    for (const rel of Object.keys(files))
+        addParentDirsToSet(rel, dirSet);
+    return { files, dirSet };
+}
+
+function buildFilesFromEntries(outDir, entries, fastNoAddRemove) {
+    const sourceEntries = entries && typeof entries === "object" ? entries : loadEntriesFromSqlite(outDir);
+    const files = {};
+    const dirSet = fastNoAddRemove ? null : new Set(["."]);
+    for (const [rel, e] of Object.entries(sourceEntries)) {
+        files[rel] = Array.isArray(e) ? e : [e.size, e.mtimeMs, e.hash];
+        if (dirSet)
+            addParentDirsToSet(rel, dirSet);
+    }
+    return { files, dirSet };
+}
+
+function buildFingerprintFilesAndDirs(outDir, entries, rootDir, preWalkDirMtimes, configOpts, existingFp, fastNoAddRemove) {
+    const { files, dirSet } = existingFp && !entries
+        ? applyDeltaMutationsToFiles(existingFp, configOpts, fastNoAddRemove)
+        : buildFilesFromEntries(outDir, entries, fastNoAddRemove);
     const dirs = fastNoAddRemove ? preWalkDirMtimes : collectFingerprintDirMtimes(dirSet, rootDir, outDir, preWalkDirMtimes);
     return { files, dirs, dirSet };
 }
 
 function resolveFingerprintMetaSnapshots(absRoot, dirs, dirSet, outDir, existingFp, fastNoAddRemove, configOpts) {
-    if (!absRoot) return { configs: {}, docs: undefined, gitIndexPath: null };
+    if (!absRoot) return { configs: {}, docs: undefined, artifacts: undefined, gitIndexPath: null };
     const gitIndexPath = fastNoAddRemove && existingFp && "gitIndexPath" in existingFp
         ? (existingFp.gitIndexPath ?? null)
         : resolveGitIndexPath(absRoot);
@@ -677,7 +689,10 @@ function resolveFingerprintMetaSnapshots(absRoot, dirs, dirSet, outDir, existing
     const docs = configOpts?.docSnapshots && typeof configOpts.docSnapshots === "object"
         ? configOpts.docSnapshots
         : collectResolverConfigSnapshots(absRoot, collectMarkdownDocFiles(absRoot).map((d) => d.absPath));
-    return { configs, docs, gitIndexPath };
+    const artifacts = configOpts?.artifactSnapshots && typeof configOpts.artifactSnapshots === "object"
+        ? configOpts.artifactSnapshots
+        : collectResolverConfigSnapshots(absRoot, collectArtifactFiles(absRoot, { outDir }).map((a) => a.absPath));
+    return { configs, docs, artifacts, gitIndexPath };
 }
 
 function appendFingerprintDeltaRecord(fpPath, deltaPath, existingFp, dirs, absRoot, configOpts) {
@@ -707,44 +722,73 @@ function appendFingerprintDeltaRecord(fpPath, deltaPath, existingFp, dirs, absRo
     return true;
 }
 
+function canAppendFingerprintDelta(fpPath, fastNoAddRemove, existingFp, entries, configOpts, configs, docs, artifacts) {
+    if (!fastNoAddRemove || !existingFp || entries || !existingFp.baseTs)
+        return false;
+    if (configOpts?.deletedPaths?.length > 0 || (existingFp._deltaCount ?? 0) >= 64)
+        return false;
+    const changedKeysCount = (configOpts?.mtimeUpdates?.length ?? 0) +
+        (configOpts?.changedEntries ? Object.keys(configOpts.changedEntries).length : 0);
+    if (changedKeysCount > 32)
+        return false;
+    return sameSnapshotMap(configs, existingFp.configs) &&
+        sameSnapshotMap(docs, existingFp.docs) &&
+        sameSnapshotMap(artifacts, existingFp.artifacts) &&
+        existsSync(fpPath);
+}
+
+function buildFingerprintRecord(files, dirs, gitIndexPath, onlyDirs, extensions, configs, docs, artifacts, configHash) {
+    const baseTs = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    const record = { version: FINGERPRINT_VERSION, extractor: stamp(), baseTs, files };
+    if (Object.keys(dirs).length > 0) record.dirs = dirs;
+    if (gitIndexPath) record.gitIndexPath = gitIndexPath;
+    if (onlyDirs?.length > 0) record.onlyDirs = onlyDirs;
+    if (extensions?.length > 0) record.extensions = extensions;
+    if (Object.keys(configs).length > 0) record.configs = configs;
+    if (docs !== undefined) record.docs = docs;
+    if (artifacts !== undefined) record.artifacts = artifacts;
+    if (configHash) record.configHash = configHash;
+    Object.defineProperty(record, "_deltaCount", { value: 0, enumerable: false, configurable: true, writable: true });
+    return record;
+}
+
+function attachPostWriteProbePlan(record, absRoot, fastNoAddRemove, existingFp, configOpts) {
+    if (!absRoot)
+        return;
+    const rootPrefix = FAST_POSIX_SEP ? (absRoot.endsWith(FAST_POSIX_SEP) ? absRoot : `${absRoot}${FAST_POSIX_SEP}`) : null;
+    if (fastNoAddRemove && existingFp?._probePlan) {
+        applyIncrementalFpPlanPatch(
+            record, existingFp._probePlan, absRoot, record.dirs ?? null,
+            record.dirs === existingFp.dirs, configOpts?.changedEntries,
+            configOpts?.mtimeUpdates, configOpts?.deletedPaths, rootPrefix,
+        );
+    }
+    else if (record.dirs) {
+        getOrBuildDeltaProbePlan(record, absRoot, rootPrefix);
+    }
+}
+
 export function writeFingerprint(outDir, entries, onlyDirs, rootDir, extensions, preWalkDirMtimes, configOpts) {
     const existingFp = configOpts?.existingFp && configOpts.existingFp.files ? configOpts.existingFp : null;
     const fastNoAddRemove = Boolean(configOpts?.noFileAddRemove && preWalkDirMtimes && typeof preWalkDirMtimes === "object");
     const { files, dirs, dirSet } = buildFingerprintFilesAndDirs(outDir, entries, rootDir, preWalkDirMtimes, configOpts, existingFp, fastNoAddRemove);
     const absRoot = rootDir ? resolve(rootDir) : null;
-    const { configs, docs, gitIndexPath } = resolveFingerprintMetaSnapshots(absRoot, dirs, dirSet, outDir, existingFp, fastNoAddRemove, configOpts);
+    const { configs, docs, artifacts, gitIndexPath } = resolveFingerprintMetaSnapshots(absRoot, dirs, dirSet, outDir, existingFp, fastNoAddRemove, configOpts);
+    if (absRoot && !fastNoAddRemove && artifacts && typeof artifacts === "object") {
+        const artDirs = new Set();
+        for (const rel of Object.keys(artifacts)) addParentDirsToSet(rel, artDirs);
+        recordDirMtimesIntoMap(dirs, artDirs, absRoot, true);
+    }
     try {
         const fpPath = fingerprintPath(outDir);
         const deltaPath = fingerprintDeltaPath(outDir);
-        const changedKeysCount = (configOpts?.mtimeUpdates?.length ?? 0) + (configOpts?.changedEntries ? Object.keys(configOpts.changedEntries).length : 0);
-        const canAppendDelta = Boolean(
-            fastNoAddRemove && existingFp && !entries &&
-            (!configOpts?.deletedPaths || configOpts.deletedPaths.length === 0) &&
-            changedKeysCount <= 32 && (existingFp._deltaCount ?? 0) < 64 && existingFp.baseTs &&
-            sameSnapshotMap(configs, existingFp.configs) && sameSnapshotMap(docs, existingFp.docs) && existsSync(fpPath)
-        );
-        if (canAppendDelta) return appendFingerprintDeltaRecord(fpPath, deltaPath, existingFp, dirs, absRoot, configOpts);
-
-        try { unlinkSync(deltaPath); } catch { /* ignore */ }
-        const baseTs = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-        const record = { version: FINGERPRINT_VERSION, extractor: stamp(), baseTs, files };
-        if (Object.keys(dirs).length > 0) record.dirs = dirs;
-        if (gitIndexPath) record.gitIndexPath = gitIndexPath;
-        if (onlyDirs?.length > 0) record.onlyDirs = onlyDirs;
-        if (extensions?.length > 0) record.extensions = extensions;
-        if (Object.keys(configs).length > 0) record.configs = configs;
-        if (docs !== undefined) record.docs = docs;
-        if (configOpts?.configHash) record.configHash = configOpts.configHash;
-        Object.defineProperty(record, "_deltaCount", { value: 0, enumerable: false, configurable: true, writable: true });
-        writeJsonAtomic(fpPath, record, true);
-        if (absRoot) {
-            const rootPrefix = FAST_POSIX_SEP ? (absRoot.endsWith(FAST_POSIX_SEP) ? absRoot : `${absRoot}${FAST_POSIX_SEP}`) : null;
-            if (fastNoAddRemove && existingFp?._probePlan) {
-                applyIncrementalFpPlanPatch(record, existingFp._probePlan, absRoot, record.dirs ?? null, record.dirs === existingFp.dirs, configOpts?.changedEntries, configOpts?.mtimeUpdates, configOpts?.deletedPaths, rootPrefix);
-            } else if (record.dirs) {
-                getOrBuildDeltaProbePlan(record, absRoot, rootPrefix);
-            }
+        if (canAppendFingerprintDelta(fpPath, fastNoAddRemove, existingFp, entries, configOpts, configs, docs, artifacts)) {
+            return appendFingerprintDeltaRecord(fpPath, deltaPath, existingFp, dirs, absRoot, configOpts);
         }
+        tryUnlinkSync(deltaPath);
+        const record = buildFingerprintRecord(files, dirs, gitIndexPath, onlyDirs, extensions, configs, docs, artifacts, configOpts?.configHash);
+        writeJsonAtomic(fpPath, record, true);
+        attachPostWriteProbePlan(record, absRoot, fastNoAddRemove, existingFp, configOpts);
         const st = statOf(fpPath);
         if (st) {
             fingerprintCache.delete(fpPath);
@@ -752,8 +796,9 @@ export function writeFingerprint(outDir, entries, onlyDirs, rootDir, extensions,
         }
         if (!configOpts?.skipPrune) pruneSidecars(join(outDir, CACHE_DIR), FINGERPRINT_PREFIX);
         return true;
-    } catch {
-        return false;
+    } catch (err) {
+        if (err instanceof Error) return false;
+        throw err;
     }
 }
 /** `PLEXER_REFRESH=hash` — never trust a stat, confirm every file by its bytes. */
@@ -870,7 +915,7 @@ function recordAddedSnapshotEntry(relPath, snapshotMap, drift, seen, seenDrift) 
     }
 }
 
-function appendUntrackedConfigAndDocDrift(absRoot, outDir, fp, drift, seen, seenDrift, healedConfigs = null, healedDocs = null, walked = null) {
+function appendUntrackedConfigAndDocDrift(absRoot, outDir, fp, drift, seen, seenDrift, healedConfigs = null, healedDocs = null, walked = null, healedArtifacts = null) {
     if (fp.configs && typeof fp.configs === "object") {
         checkConfigSnapshots(absRoot, fp.configs, drift, seenDrift, healedConfigs);
         const cfgPaths = Array.isArray(walked)
@@ -889,6 +934,12 @@ function appendUntrackedConfigAndDocDrift(absRoot, outDir, fp, drift, seen, seen
         checkConfigSnapshots(absRoot, fp.docs, drift, seenDrift, healedDocs);
         for (const { relPath } of collectMarkdownDocFiles(absRoot)) {
             recordAddedSnapshotEntry(relPath, fp.docs, drift, seen, seenDrift);
+        }
+    }
+    if (fp.artifacts && typeof fp.artifacts === "object") {
+        checkConfigSnapshots(absRoot, fp.artifacts, drift, seenDrift, healedArtifacts);
+        for (const { relPath } of collectArtifactFiles(absRoot, { outDir, walked })) {
+            recordAddedSnapshotEntry(relPath, fp.artifacts, drift, seen, seenDrift);
         }
     }
 }
@@ -951,77 +1002,142 @@ function detectChangedFingerprintDirs(plan, fp, absRoot) {
     return { changedDirs, nextDirs };
 }
 
+function isUntrackedSubdir(cd, itemName, fp, absOut) {
+    const subRel = cd.relDir === "." ? itemName : `${cd.relDir}/${itemName}`;
+    if (subRel in fp.dirs)
+        return false;
+    if (join(cd.absDir, itemName) === absOut || shouldSkipDir(itemName))
+        return false;
+    return true;
+}
+
+function scanSingleChangedDir(cd, fp, absOut, extSet, onlyDirs) {
+    let entries;
+    try { entries = readdirSync(cd.absDir, { withFileTypes: true }); }
+    catch { return null; }
+    let docsDirTouched = cd.relDir === "." || cd.relDir === "docs" || cd.relDir.startsWith("docs/");
+    const filesInDir = new Map();
+    for (const item of entries) {
+        if (item.isDirectory()) {
+            if (isUntrackedSubdir(cd, item.name, fp, absOut))
+                return null;
+            continue;
+        }
+        if (!item.isFile()) continue;
+        if (/\.(?:md|mdx)$/i.test(item.name)) docsDirTouched = true;
+        if (item.name === ".gitignore" || isResolverConfigFilename(item.name)) return null;
+        if (!isIndexedSourceName(item.name, extSet)) continue;
+        const relPath = cd.relDir === "." ? item.name : `${cd.relDir}/${item.name}`;
+        if (onlyDirs && !onlyDirs.some((d) => pathUnderPrefix(relPath, d))) continue;
+        filesInDir.set(relPath, join(cd.absDir, item.name));
+    }
+    return { filesInDir, docsDirTouched };
+}
+
 function scanChangedFingerprintDirFiles(changedDirs, fp, absOut, extSet, onlyDirs) {
     const changedDirNames = new Set();
     const scannedByDir = new Map();
     let docsDirTouched = false;
+    const artifactsDirTouched = changedDirs.length > 0;
     for (const cd of changedDirs) {
         changedDirNames.add(cd.relDir);
-        if (cd.relDir === "." || cd.relDir === "docs" || cd.relDir.startsWith("docs/")) docsDirTouched = true;
-        let entries;
-        try { entries = readdirSync(cd.absDir, { withFileTypes: true }); }
-        catch { return null; }
-        const filesInDir = new Map();
-        for (const item of entries) {
-            if (item.isDirectory()) {
-                const subRel = cd.relDir === "." ? item.name : `${cd.relDir}/${item.name}`;
-                if (!(subRel in fp.dirs)) {
-                    if (join(cd.absDir, item.name) === absOut || shouldSkipDir(item.name)) continue;
-                    return null;
-                }
-                continue;
-            }
-            if (!item.isFile()) continue;
-            if (item.name === ".gitignore" || isResolverConfigFilename(item.name)) return null;
-            if (!isIndexedSourceName(item.name, extSet)) continue;
-            const relPath = cd.relDir === "." ? item.name : `${cd.relDir}/${item.name}`;
-            if (onlyDirs && !onlyDirs.some((d) => pathUnderPrefix(relPath, d))) continue;
-            filesInDir.set(relPath, join(cd.absDir, item.name));
-        }
-        scannedByDir.set(cd.relDir, filesInDir);
+        const res = scanSingleChangedDir(cd, fp, absOut, extSet, onlyDirs);
+        if (!res) return null;
+        if (res.docsDirTouched) docsDirTouched = true;
+        scannedByDir.set(cd.relDir, res.filesInDir);
     }
-    return { changedDirNames, scannedByDir, docsDirTouched };
+    return { changedDirNames, scannedByDir, docsDirTouched, artifactsDirTouched };
 }
 
-function attachFastDriftWalkedGetter(drift, fp, absRoot, sourceStats, nextDirs, configsUnchanged, docsUnchanged) {
-    Object.defineProperties(drift, {
-        _walked: {
-            enumerable: false, configurable: true,
-            get() {
-                const walked = sourceStats.map((s) => s.abs);
-                if (fp.configs && typeof fp.configs === "object") {
-                    for (const relCfg of Object.keys(fp.configs)) {
-                        if (relCfg !== ".git/info/exclude" && !relCfg.startsWith("..")) walked.push(join(absRoot, relCfg));
-                    }
-                }
-                Object.defineProperty(drift, "_walked", { value: walked, enumerable: false, configurable: true });
-                return walked;
-            },
-        },
+function buildSynthesizedWalkedPaths(fp, absRoot, sourceStats) {
+    const seen = new Set();
+    const walked = [];
+    const pushAbs = (abs) => {
+        if (!seen.has(abs)) {
+            seen.add(abs);
+            walked.push(abs);
+        }
+    };
+    for (const s of sourceStats) pushAbs(s.abs);
+    for (const map of [fp.configs, fp.docs, fp.artifacts]) {
+        if (!map || typeof map !== "object") continue;
+        for (const rel of Object.keys(map)) {
+            if (rel !== ".git/info/exclude" && !rel.startsWith(".."))
+                pushAbs(join(absRoot, rel));
+        }
+    }
+    return walked;
+}
+
+function attachFastDriftWalkedGetter(drift, fp, absRoot, sourceStats, nextDirs, configsUnchanged, docsUnchanged, artifactsUnchanged = true) {
+    const canSynthesizeWalked = Boolean(artifactsUnchanged && fp.artifacts && typeof fp.artifacts === "object");
+    const props = {
         _dirMtimes: { value: nextDirs, enumerable: false, configurable: true },
         _sourceStats: { value: sourceStats, enumerable: false, configurable: true },
         _configsUnchanged: { value: configsUnchanged, enumerable: false, configurable: true },
         _docsUnchanged: { value: docsUnchanged, enumerable: false, configurable: true },
+        _artifactsUnchanged: { value: artifactsUnchanged, enumerable: false, configurable: true },
         _noFileAddRemove: { value: drift.removed.length === 0, enumerable: false, configurable: true },
-    });
+    };
+    if (canSynthesizeWalked) {
+        props._walked = {
+            enumerable: false, configurable: true,
+            get() {
+                const walked = buildSynthesizedWalkedPaths(fp, absRoot, sourceStats);
+                Object.defineProperty(drift, "_walked", { value: walked, enumerable: false, configurable: true });
+                return walked;
+            },
+        };
+    }
+    Object.defineProperties(drift, props);
 }
 
-function probeFastWithoutDirChanges(absRoot, fp, fileItems, nextDirs, canHeal, drift) {
-    let firstDirtyIdx = -1;
+function findFirstDirtyFileIdx(fileItems) {
     for (let i = 0; i < fileItems.length; i++) {
         const fi = fileItems[i];
         const st = fi.hash ? statSync(fi.abs, STAT_OPTS) : null;
-        if (!fi.hash || !st || st.size !== fi.size || st.mtimeMs !== fi.mtimeMs) { firstDirtyIdx = i; break; }
+        if (!fi.hash || !st || st.size !== fi.size || st.mtimeMs !== fi.mtimeMs)
+            return i;
     }
+    return -1;
+}
+
+function areAllMetaSnapshotsClean(absRoot, fp) {
+    const cfgClean = !fp.configs || typeof fp.configs !== "object" || checkConfigSnapshots(absRoot, fp.configs, null, null);
+    const docsClean = !fp.docs || typeof fp.docs !== "object" || checkConfigSnapshots(absRoot, fp.docs, null, null);
+    const artClean = !fp.artifacts || typeof fp.artifacts !== "object" || checkConfigSnapshots(absRoot, fp.artifacts, null, null);
+    return cfgClean && docsClean && artClean;
+}
+
+function createHealBuckets(canHeal, fp) {
+    return {
+        healedFiles: canHeal ? {} : null,
+        healedConfigs: canHeal && fp.configs && typeof fp.configs === "object" ? {} : null,
+        healedDocs: canHeal && fp.docs && typeof fp.docs === "object" ? {} : null,
+        healedArtifacts: canHeal && fp.artifacts && typeof fp.artifacts === "object" ? {} : null,
+    };
+}
+
+function verifyStatChangedFileContent(fi, st, drift, seenDrift, healedFiles) {
+    const source = readSourceFile(fi.abs);
+    if (source === null || contentHash(source) !== fi.hash) {
+        if (source !== null || fi.hash) {
+            seenDrift.add(`c:${fi.rel}`);
+            drift.changed.push(fi.rel);
+        }
+    }
+    else if (healedFiles) {
+        healedFiles[fi.rel] = [st.size, st.mtimeMs, fi.hash];
+    }
+}
+
+function probeFastWithoutDirChanges(absRoot, fp, fileItems, nextDirs, canHeal, drift) {
+    let firstDirtyIdx = findFirstDirtyFileIdx(fileItems);
     if (firstDirtyIdx === -1) {
-        const cfgClean = !fp.configs || typeof fp.configs !== "object" || checkConfigSnapshots(absRoot, fp.configs, null, null);
-        const docsClean = !fp.docs || typeof fp.docs !== "object" || checkConfigSnapshots(absRoot, fp.docs, null, null);
-        if (cfgClean && docsClean) return { clean: true, drift };
+        if (areAllMetaSnapshotsClean(absRoot, fp)) return { clean: true, drift };
         firstDirtyIdx = fileItems.length;
     }
-    const healedFiles = canHeal ? {} : null;
-    const healedConfigs = canHeal && fp.configs && typeof fp.configs === "object" ? {} : null;
-    const healedDocs = canHeal && fp.docs && typeof fp.docs === "object" ? {} : null;
+    const { healedFiles, healedConfigs, healedDocs, healedArtifacts } = createHealBuckets(canHeal, fp);
     const sourceStats = fileItems.slice(0, firstDirtyIdx);
     const seenDrift = new Set();
     for (let i = firstDirtyIdx; i < fileItems.length; i++) {
@@ -1030,20 +1146,72 @@ function probeFastWithoutDirChanges(absRoot, fp, fileItems, nextDirs, canHeal, d
         if (!st) { seenDrift.add(`r:${fi.rel}`); drift.removed.push(fi.rel); continue; }
         if (fi.hash && st.size === fi.size && st.mtimeMs === fi.mtimeMs) { sourceStats.push(fi); continue; }
         sourceStats.push({ abs: fi.abs, rel: fi.rel, size: st.size, mtimeMs: st.mtimeMs });
-        const source = readSourceFile(fi.abs);
-        if (source === null || contentHash(source) !== fi.hash) {
-            if (source !== null || fi.hash) { seenDrift.add(`c:${fi.rel}`); drift.changed.push(fi.rel); }
-        } else if (healedFiles) {
-            healedFiles[fi.rel] = [st.size, st.mtimeMs, fi.hash];
-        }
+        verifyStatChangedFileContent(fi, st, drift, seenDrift, healedFiles);
     }
     const configsUnchanged = fp.configs && typeof fp.configs === "object"
         ? checkConfigSnapshots(absRoot, fp.configs, drift, seenDrift, healedConfigs) : true;
     const docsUnchanged = fp.docs && typeof fp.docs === "object"
         ? checkConfigSnapshots(absRoot, fp.docs, drift, seenDrift, healedDocs) : true;
+    const artifactsUnchanged = fp.artifacts && typeof fp.artifacts === "object"
+        ? checkConfigSnapshots(absRoot, fp.artifacts, drift, seenDrift, healedArtifacts) : true;
     drift.changed.sort();
-    attachFastDriftWalkedGetter(drift, fp, absRoot, sourceStats, nextDirs, configsUnchanged, docsUnchanged);
-    return { drift, dirMtimes: nextDirs, healedFiles, healedConfigs, healedDocs };
+    attachFastDriftWalkedGetter(drift, fp, absRoot, sourceStats, nextDirs, configsUnchanged, docsUnchanged, artifactsUnchanged);
+    return { drift, dirMtimes: nextDirs, healedFiles, healedConfigs, healedDocs, healedArtifacts };
+}
+
+function probeChangedDirsPlanFiles(fileItems, changedDirNames, scannedByDir, seen, seenDrift, drift, sourceStats, healedFiles) {
+    for (const fi of fileItems) {
+        const rel = fi.rel;
+        const slash = rel.lastIndexOf("/");
+        const parentRel = slash < 0 ? "." : rel.slice(0, slash);
+        if (changedDirNames.has(parentRel) && !scannedByDir.get(parentRel)?.has(rel)) {
+            seenDrift.add(`r:${rel}`); drift.removed.push(rel); continue;
+        }
+        const st = statSync(fi.abs, STAT_OPTS);
+        if (!st) { seenDrift.add(`r:${rel}`); drift.removed.push(rel); continue; }
+        seen.add(rel);
+        sourceStats.push({ abs: fi.abs, rel, size: st.size, mtimeMs: st.mtimeMs });
+        if (fi.hash && st.size === fi.size && st.mtimeMs === fi.mtimeMs) continue;
+        verifyStatChangedFileContent(fi, st, drift, seenDrift, healedFiles);
+    }
+}
+
+function collectAddedChangedDirFiles(scannedByDir, seen, seenDrift, drift, sourceStats) {
+    for (const filesInDir of scannedByDir.values()) {
+        for (const [relPath, absPath] of filesInDir) {
+            if (seen.has(relPath)) continue;
+            const st = statSync(absPath, STAT_OPTS);
+            if (!st) continue;
+            seen.add(relPath);
+            sourceStats.push({ abs: absPath, rel: relPath, size: st.size, mtimeMs: st.mtimeMs });
+            seenDrift.add(`a:${relPath}`);
+            drift.added.push(relPath);
+        }
+    }
+}
+
+function checkChangedDirsMetaSnapshots(absRoot, outDir, fp, docsDirTouched, artifactsDirTouched, seen, seenDrift, drift, heals) {
+    const configsUnchanged = fp.configs && typeof fp.configs === "object"
+        ? checkConfigSnapshots(absRoot, fp.configs, drift, seenDrift, heals.healedConfigs) : true;
+    let docsUnchanged = fp.docs && typeof fp.docs === "object"
+        ? checkConfigSnapshots(absRoot, fp.docs, drift, seenDrift, heals.healedDocs) : true;
+    if (fp.docs && typeof fp.docs === "object" && docsDirTouched) {
+        for (const { relPath } of collectMarkdownDocFiles(absRoot)) {
+            if (!(relPath in fp.docs) && !seen.has(relPath) && !seenDrift.has(`a:${relPath}`)) {
+                docsUnchanged = false; seenDrift.add(`a:${relPath}`); drift.added.push(relPath);
+            }
+        }
+    }
+    let artifactsUnchanged = fp.artifacts && typeof fp.artifacts === "object"
+        ? checkConfigSnapshots(absRoot, fp.artifacts, drift, seenDrift, heals.healedArtifacts) : true;
+    if (fp.artifacts && typeof fp.artifacts === "object" && artifactsDirTouched) {
+        for (const { relPath } of collectArtifactFiles(absRoot, { outDir })) {
+            if (!(relPath in fp.artifacts) && !seen.has(relPath) && !seenDrift.has(`a:${relPath}`)) {
+                artifactsUnchanged = false; seenDrift.add(`a:${relPath}`); drift.added.push(relPath);
+            }
+        }
+    }
+    return { configsUnchanged, docsUnchanged, artifactsUnchanged };
 }
 
 function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
@@ -1059,82 +1227,38 @@ function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
     const { changedDirs, nextDirs } = dirCheck;
     const dirScan = scanChangedFingerprintDirFiles(changedDirs, fp, resolve(outDir), extSet, onlyDirs);
     if (!dirScan) return null;
-    const { changedDirNames, scannedByDir, docsDirTouched } = dirScan;
+    const { changedDirNames, scannedByDir, docsDirTouched, artifactsDirTouched } = dirScan;
     const drift = { changed: [], added: [], removed: [] };
     if (changedDirNames.size === 0) return probeFastWithoutDirChanges(absRoot, fp, plan.fileItems, nextDirs, canHeal, drift);
 
     const seen = new Set();
     const seenDrift = new Set();
-    const healedFiles = canHeal ? {} : null;
-    const healedConfigs = canHeal && fp.configs && typeof fp.configs === "object" ? {} : null;
-    const healedDocs = canHeal && fp.docs && typeof fp.docs === "object" ? {} : null;
+    const heals = createHealBuckets(canHeal, fp);
     const sourceStats = [];
-    const walkedSet = new Set();
-    for (const fi of plan.fileItems) {
-        const rel = fi.rel;
-        const slash = rel.lastIndexOf("/");
-        const parentRel = slash < 0 ? "." : rel.slice(0, slash);
-        if (changedDirNames.has(parentRel) && !scannedByDir.get(parentRel)?.has(rel)) {
-            seenDrift.add(`r:${rel}`); drift.removed.push(rel); continue;
-        }
-        const st = statSync(fi.abs, STAT_OPTS);
-        if (!st) { seenDrift.add(`r:${rel}`); drift.removed.push(rel); continue; }
-        seen.add(rel);
-        walkedSet.add(fi.abs);
-        sourceStats.push({ abs: fi.abs, rel, size: st.size, mtimeMs: st.mtimeMs });
-        if (fi.hash && st.size === fi.size && st.mtimeMs === fi.mtimeMs) continue;
-        const source = readSourceFile(fi.abs);
-        if (source === null || contentHash(source) !== fi.hash) {
-            if (source !== null || fi.hash) { seenDrift.add(`c:${rel}`); drift.changed.push(rel); }
-        } else if (healedFiles) {
-            healedFiles[rel] = [st.size, st.mtimeMs, fi.hash];
-        }
-    }
-    for (const filesInDir of scannedByDir.values()) {
-        for (const [relPath, absPath] of filesInDir) {
-            if (seen.has(relPath)) continue;
-            const st = statSync(absPath, STAT_OPTS);
-            if (!st) continue;
-            seen.add(relPath);
-            walkedSet.add(absPath);
-            sourceStats.push({ abs: absPath, rel: relPath, size: st.size, mtimeMs: st.mtimeMs });
-            seenDrift.add(`a:${relPath}`);
-            drift.added.push(relPath);
-        }
-    }
-    const configsUnchanged = fp.configs && typeof fp.configs === "object"
-        ? checkConfigSnapshots(absRoot, fp.configs, drift, seenDrift, healedConfigs) : true;
-    if (fp.configs && typeof fp.configs === "object") {
-        for (const relCfg of Object.keys(fp.configs)) if (relCfg !== ".git/info/exclude" && !relCfg.startsWith("..")) walkedSet.add(join(absRoot, relCfg));
-    }
-    let docsUnchanged = fp.docs && typeof fp.docs === "object"
-        ? checkConfigSnapshots(absRoot, fp.docs, drift, seenDrift, healedDocs) : true;
-    if (fp.docs && typeof fp.docs === "object" && docsDirTouched) {
-        for (const { relPath } of collectMarkdownDocFiles(absRoot)) {
-            if (!(relPath in fp.docs) && !seen.has(relPath) && !seenDrift.has(`a:${relPath}`)) {
-                docsUnchanged = false; seenDrift.add(`a:${relPath}`); drift.added.push(relPath);
-            }
-        }
-    }
+    probeChangedDirsPlanFiles(plan.fileItems, changedDirNames, scannedByDir, seen, seenDrift, drift, sourceStats, heals.healedFiles);
+    collectAddedChangedDirFiles(scannedByDir, seen, seenDrift, drift, sourceStats);
+    const { configsUnchanged, docsUnchanged, artifactsUnchanged } = checkChangedDirsMetaSnapshots(
+        absRoot, outDir, fp, docsDirTouched, artifactsDirTouched, seen, seenDrift, drift, heals,
+    );
     drift.changed.sort(); drift.added.sort(); drift.removed.sort();
+    // Never attach a partial code-only `_walked` when directories changed so `buildGraph`
+    // performs a full `walkDir` and preserves all non-code artifacts.
     Object.defineProperties(drift, {
-        _walked: { value: [...walkedSet], enumerable: false, configurable: true },
         _dirMtimes: { value: nextDirs, enumerable: false, configurable: true },
         _sourceStats: { value: sourceStats, enumerable: false, configurable: true },
         _configsUnchanged: { value: configsUnchanged, enumerable: false, configurable: true },
         _docsUnchanged: { value: docsUnchanged, enumerable: false, configurable: true },
+        _artifactsUnchanged: { value: artifactsUnchanged, enumerable: false, configurable: true },
         _noFileAddRemove: { value: drift.added.length === 0 && drift.removed.length === 0, enumerable: false, configurable: true },
     });
-    return { drift, dirMtimes: nextDirs, healedFiles, healedConfigs, healedDocs };
+    return { drift, dirMtimes: nextDirs, ...heals };
 }
 
 function runFullFallbackDriftProbe(root, absRoot, outDir, fp, canHeal) {
     const drift = { changed: [], added: [], removed: [] };
     const seen = new Set();
     const seenDrift = new Set();
-    const healedFiles = canHeal ? {} : null;
-    const healedConfigs = canHeal && fp.configs && typeof fp.configs === "object" ? {} : null;
-    const healedDocs = canHeal && fp.docs && typeof fp.docs === "object" ? {} : null;
+    const { healedFiles, healedConfigs, healedDocs, healedArtifacts } = createHealBuckets(canHeal, fp);
     const onlyDirs = fp.onlyDirs?.length > 0 ? new Set(fp.onlyDirs) : undefined;
     const extensions = Array.isArray(fp.extensions) && fp.extensions.length > 0 ? fp.extensions : undefined;
     const walkCfg = readWalkConfig(absRoot, outDir);
@@ -1145,34 +1269,46 @@ function runFullFallbackDriftProbe(root, absRoot, outDir, fp, canHeal) {
     for (const rel of Object.keys(fp.files)) {
         if (!seen.has(rel)) { seenDrift.add(`r:${rel}`); drift.removed.push(rel); }
     }
-    appendUntrackedConfigAndDocDrift(absRoot, outDir, fp, drift, seen, seenDrift, healedConfigs, healedDocs, walked);
+    appendUntrackedConfigAndDocDrift(absRoot, outDir, fp, drift, seen, seenDrift, healedConfigs, healedDocs, walked, healedArtifacts);
     drift.changed.sort(); drift.added.sort(); drift.removed.sort();
     Object.defineProperties(drift, {
         _walked: { value: walked, enumerable: false, configurable: true },
+        _walkedFull: { value: true, enumerable: false, configurable: true },
         _dirMtimes: { value: dirMtimes, enumerable: false, configurable: true },
         _sourceStats: { value: sourceStats, enumerable: false, configurable: true },
     });
-    return { drift, dirMtimes, healedFiles, healedConfigs, healedDocs };
+    return { drift, dirMtimes, healedFiles, healedConfigs, healedDocs, healedArtifacts };
 }
 
-function tryBestEffortHealCleanFingerprint(outDir, fpPath, fpStatBefore, fp, dirMtimes, healedFiles, healedConfigs, healedDocs) {
+function sameOptionalStatSig(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+
+function tryBestEffortHealCleanFingerprint(outDir, fpPath, fpStatBefore, deltaStatBefore, fp, dirMtimes, healedFiles, healedConfigs, healedDocs, healedArtifacts) {
     const lockCache = join(outDir, CACHE_DIR);
     try {
         if (!acquireLockIn(lockCache)) return;
         try {
             const fpStatNow = statOf(fpPath);
-            if (!fpStatBefore || !fpStatNow || fpStatBefore.dev !== fpStatNow.dev || fpStatBefore.ino !== fpStatNow.ino || fpStatBefore.mtimeMs !== fpStatNow.mtimeMs) return;
+            if (!fpStatBefore || !fpStatNow || !sameOptionalStatSig(fpStatBefore, fpStatNow)) return;
+            const deltaPath = fingerprintDeltaPath(outDir);
+            const deltaStatNow = statOf(deltaPath);
+            if (!sameOptionalStatSig(deltaStatBefore, deltaStatNow)) return;
             const nextFiles = healedFiles && Object.keys(healedFiles).length > 0 ? { ...fp.files, ...healedFiles } : fp.files;
             const nextConfigs = healedConfigs && Object.keys(healedConfigs).length > 0 ? { ...fp.configs, ...healedConfigs } : fp.configs;
             const nextDocs = healedDocs && Object.keys(healedDocs).length > 0 ? { ...fp.docs, ...healedDocs } : fp.docs;
+            const nextArtifacts = healedArtifacts && Object.keys(healedArtifacts).length > 0 ? { ...fp.artifacts, ...healedArtifacts } : fp.artifacts;
             const healedFp = {
                 ...fp, dirs: dirMtimes,
                 ...(fp.gitIndexPath ? { gitIndexPath: fp.gitIndexPath } : {}),
                 files: nextFiles,
                 ...(nextConfigs ? { configs: nextConfigs } : {}),
                 ...(nextDocs ? { docs: nextDocs } : {}),
+                ...(nextArtifacts ? { artifacts: nextArtifacts } : {}),
             };
-            try { unlinkSync(fingerprintDeltaPath(outDir)); } catch { /* ignore */ }
+            if (deltaStatNow) tryUnlinkSync(deltaPath);
             writeJsonAtomic(fpPath, healedFp, true);
             fingerprintCache.delete(fpPath);
         } finally {
@@ -1187,12 +1323,16 @@ export function probeDrift(root, outDir) {
     const absRoot = resolve(root);
     const fpPath = fingerprintPath(outDir);
     const fpStatBefore = statOf(fpPath);
+    const deltaStatBefore = statOf(fingerprintDeltaPath(outDir));
     const canHeal = !alwaysHash() && !envTruthy("PLEXER_NO_REFRESH");
     const deltaAttempt = tryFastDeltaProbe(absRoot, outDir, fp, canHeal);
     if (deltaAttempt?.clean) return deltaAttempt.drift;
     const res = deltaAttempt ?? runFullFallbackDriftProbe(root, absRoot, outDir, fp, canHeal);
     if (canHeal && isClean(res.drift)) {
-        tryBestEffortHealCleanFingerprint(outDir, fpPath, fpStatBefore, fp, res.dirMtimes, res.healedFiles, res.healedConfigs, res.healedDocs);
+        tryBestEffortHealCleanFingerprint(
+            outDir, fpPath, fpStatBefore, deltaStatBefore, fp,
+            res.dirMtimes, res.healedFiles, res.healedConfigs, res.healedDocs, res.healedArtifacts,
+        );
     }
     return res.drift;
 }

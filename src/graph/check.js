@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { contextDirFor, wiringPath } from "../context/node-file.js";
+import { isArtifactNode } from "../context/symbol-query.js";
 import {
     getSqliteMeta,
     openSqliteStore,
@@ -49,11 +50,16 @@ function readCommittedNodesFromSqlite(roStore) {
 
 function loadCommittedGraphForCheck(outDir, roStore) {
     const sqliteHit = readCommittedNodesFromSqlite(roStore);
-    if (sqliteHit)
+    if (sqliteHit) {
+        sqliteHit.committed.nodes = sqliteHit.committed.nodes.filter((n) => !isArtifactNode(n));
         return sqliteHit;
+    }
     try {
         const wiringRaw = readFileSync(wiringPath(outDir), "utf8");
-        return { committed: JSON.parse(wiringRaw), fromSqlite: false, wiringRaw };
+        const parsed = JSON.parse(wiringRaw);
+        if (Array.isArray(parsed?.nodes))
+            parsed.nodes = parsed.nodes.filter((n) => !isArtifactNode(n));
+        return { committed: parsed, fromSqlite: false, wiringRaw };
     }
     catch {
         return { committed: null, fromSqlite: false, wiringRaw: null };

@@ -12,7 +12,7 @@ export const C_SOURCE_EXT = /\.(c|cc|cpp|cxx|c\+\+|m|mm|cu)$/i;
 export const C_HEADER_EXT = /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i;
 export const PY_EXT = /\.pyi?$/i;
 export const SWIFT_EXT = /\.swift$/i;
-export const BREADTH_IMPORT_EXT = /\.(?:rb|cs|scala|sc|ex|exs|dart|lua|clj|cljc|cljs|nix|sol|ml|mli|zig|sh|bash|zsh|tf|tfvars|hcl|proto|hs|gleam)$/i;
+export const BREADTH_IMPORT_EXT = /\.(?:rb|cs|scala|sc|ex|exs|dart|lua|clj|cljc|cljs|nix|sol|ml|mli|zig|sh|bash|zsh|tf|tfvars|hcl|proto|hs|gleam|sql|graphql|gql)$/i;
 const CLJ_EXTS = new Set([".clj", ".cljc", ".cljs"]);
 
 const BREADTH_REL_EXT_MAP = {
@@ -29,6 +29,9 @@ const BREADTH_REL_EXT_MAP = {
     ".ml": [".ml", ".mli"],
     ".mli": [".mli", ".ml"],
     ".gleam": [".gleam"],
+    ".sql": [".sql"],
+    ".graphql": [".graphql", ".gql"],
+    ".gql": [".gql", ".graphql"],
 };
 
 function fastPosix(p) {
@@ -82,6 +85,24 @@ function recordMatchedImportTarget(e, target, directImports, resIdx) {
     }
 }
 
+function populateGoSiblingDirectImports(goFilesByDir, directImports) {
+    if (goFilesByDir.size === 0)
+        return;
+    for (const pkgFiles of goFilesByDir.values()) {
+        if (pkgFiles.length <= 1)
+            continue;
+        for (let i = 0; i < pkgFiles.length; i++) {
+            const f = pkgFiles[i];
+            const set = ensureMapSet(directImports, f);
+            for (let j = 0; j < pkgFiles.length; j++) {
+                const sib = pkgFiles[j];
+                if (sib !== f && !sib.endsWith("_test.go"))
+                    set.add(sib);
+            }
+        }
+    }
+}
+
 export function collectDirectImports(rawEdges, resIdx, opts, hasLua = true) {
     const directImports = new Map();
     for (let i = 0; i < rawEdges.length; i++) {
@@ -90,11 +111,13 @@ export function collectDirectImports(rawEdges, resIdx, opts, hasLua = true) {
             continue;
         if (hasLua && isLuauModeEdge(e, resIdx.byId))
             continue;
-        const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod);
+        const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod, e.isRustInclude);
         if (e.optionalSubmodule && !resIdx.byId.has(target))
             continue;
         recordMatchedImportTarget(e, target, directImports, resIdx);
     }
+    // Unconditionally populate same-package sibling Go files for EVERY `.go` file (including 0-import files)
+    populateGoSiblingDirectImports(resIdx.goFilesByDir, directImports);
     return directImports;
 }
 
@@ -186,38 +209,47 @@ export function preferConcreteDefs(list) {
     return list.filter((n) => !n.declaration);
 }
 
-export function resolveImportTargetForFile(spec, file, resIdx, opts, isRustMod = false) {
-    const cache = isRustMod ? resIdx.rustModTargetCache : resIdx.importTargetCache;
+function resolveRustImportTarget(spec, file, resIdx, opts, isRustMod, isRustInclude) {
+    if (isRustInclude || (isRustMod && (spec.startsWith("./") || spec.startsWith("../")))) {
+        const relDir = posix.dirname(fastPosix(file));
+        const joined = relDir === "." ? posix.normalize(spec) : posix.normalize(posix.join(relDir, spec));
+        const clean = joined.replace(/^\.\//, "");
+        return resIdx.byId.has(clean) ? clean : spec;
+    }
+    if (isRustMod) {
+        const hit = resolveRustUse(`self::${spec}`, file, resIdx.byId, resIdx.rustCrateRoots, true, opts?.cargoCrates, resIdx.rustCrateRootFiles);
+        return hit === `self::${spec}` ? spec : hit;
+    }
+    return resolveRustUse(spec, file, resIdx.byId, resIdx.rustCrateRoots, true, opts?.cargoCrates, resIdx.rustCrateRootFiles);
+}
+
+function dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod, isRustInclude) {
+    if (resIdx.hasGoModules && file.endsWith(".go"))
+        return resolveGoImport(spec, opts.goModules, resIdx.goFilesByDir);
+    if (file.endsWith(".java") || file.endsWith(".kt") || file.endsWith(".kts"))
+        return resolveJavaImport(spec, resIdx.javaFilesBySuffix);
+    if (C_EXT.test(file))
+        return resolveCInclude(spec, file, resIdx.byId, resIdx.cFilesBySuffix, resIdx.cIncludeDirs);
+    if (file.endsWith(".rs"))
+        return resolveRustImportTarget(spec, file, resIdx, opts, isRustMod, isRustInclude);
+    if (file.endsWith(".php"))
+        return resolvePhpUse(spec, file, resIdx.byId, resIdx.phpFilesBySuffix, opts?.composerPsr4);
+    if (SWIFT_EXT.test(file))
+        return resolveSwiftImport(spec, resIdx, opts?.swiftTargets);
+    if (BREADTH_IMPORT_EXT.test(file))
+        return resolveBreadthImport(spec, file, resIdx, opts);
+    return resolveImport(spec, file, resIdx.byId, resIdx, opts);
+}
+
+export function resolveImportTargetForFile(spec, file, resIdx, opts, isRustMod = false, isRustInclude = false) {
+    const cache = isRustInclude ? null : (isRustMod ? resIdx.rustModTargetCache : resIdx.importTargetCache);
     let fileCache = cache?.get(file);
     if (fileCache) {
         const hit = fileCache.get(spec);
         if (hit !== undefined)
             return hit;
     }
-    let result;
-    if (resIdx.hasGoModules && file.endsWith(".go"))
-        result = resolveGoImport(spec, opts.goModules, resIdx.goFilesByDir);
-    else if (file.endsWith(".java") || file.endsWith(".kt") || file.endsWith(".kts"))
-        result = resolveJavaImport(spec, resIdx.javaFilesBySuffix);
-    else if (C_EXT.test(file))
-        result = resolveCInclude(spec, file, resIdx.byId, resIdx.cFilesBySuffix);
-    else if (file.endsWith(".rs")) {
-        if (isRustMod) {
-            const hit = resolveRustUse(`self::${spec}`, file, resIdx.byId, resIdx.rustCrateRoots, true, opts?.cargoCrates);
-            result = hit === `self::${spec}` ? spec : hit;
-        }
-        else {
-            result = resolveRustUse(spec, file, resIdx.byId, resIdx.rustCrateRoots, true, opts?.cargoCrates);
-        }
-    }
-    else if (file.endsWith(".php"))
-        result = resolvePhpUse(spec, file, resIdx.byId, resIdx.phpFilesBySuffix, opts?.composerPsr4);
-    else if (SWIFT_EXT.test(file))
-        result = resolveSwiftImport(spec, resIdx, opts?.swiftTargets);
-    else if (BREADTH_IMPORT_EXT.test(file))
-        result = resolveBreadthImport(spec, file, resIdx, opts);
-    else
-        result = resolveImport(spec, file, resIdx.byId, resIdx, opts);
+    const result = dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod, isRustInclude);
     if (cache) {
         if (!fileCache) {
             fileCache = new Map();
@@ -310,26 +342,36 @@ export function resolveExportedSymbolInFile(targetFile, name, kinds, resIdx, opt
     return resolveStarReexports(reexports, targetFile, name, kinds, resIdx, opts, nextVisited);
 }
 
-function probeImportPath(rawBase, byId, isPython = false) {
-    const base = posix.normalize(rawBase).replace(/^\.\//, "");
-    if (!base || base === ".") {
-        if (isPython && byId.has("__init__.py"))
+function probeWithImportExts(prefix, byId) {
+    for (let i = 0; i < IMPORT_EXTS.length; i++) {
+        const c = prefix + IMPORT_EXTS[i];
+        if (byId.has(c))
+            return c;
+    }
+    return null;
+}
+
+function probeRootImportPath(byId, isPython) {
+    if (isPython) {
+        if (byId.has("__init__.py"))
             return "__init__.py";
+        if (byId.has("__init__.pyi"))
+            return "__init__.pyi";
         return null;
     }
+    return probeWithImportExts("index", byId);
+}
+
+function probeImportPath(rawBase, byId, isPython = false) {
+    const base = posix.normalize(rawBase).replace(/^\.\//, "");
+    if (!base || base === ".")
+        return probeRootImportPath(byId, isPython);
     if (byId.has(base))
         return base;
     const noExt = base.replace(/\.(js|jsx|mjs|cjs|mts|cts|ts|tsx|py|pyi)$/, "");
-    for (let i = 0; i < IMPORT_EXTS.length; i++) {
-        const c = noExt + IMPORT_EXTS[i];
-        if (byId.has(c))
-            return c;
-    }
-    for (let i = 0; i < IMPORT_EXTS.length; i++) {
-        const c = `${noExt}/index${IMPORT_EXTS[i]}`;
-        if (byId.has(c))
-            return c;
-    }
+    const directHit = probeWithImportExts(noExt, byId) ?? probeWithImportExts(`${noExt}/index`, byId);
+    if (directHit)
+        return directHit;
     if (byId.has(`${noExt}/__init__.py`))
         return `${noExt}/__init__.py`;
     if (isPython && byId.has(`${noExt}/__init__.pyi`))
@@ -443,7 +485,7 @@ function resolveTsConfigWildcardPattern(spec, pattern, targets, baseDir, byId) {
     for (const t of targets) {
         if (typeof t !== "string")
             continue;
-        const mapped = t.replace(/\*/g, star);
+        const mapped = t.replace(/\$\{configDir\}/g, ".").replace(/\*/g, star);
         const hit = probeImportPath(baseDir ? posix.join(baseDir, mapped) : mapped, byId, false);
         if (hit)
             return hit;
@@ -455,7 +497,8 @@ function resolveTsConfigExactPattern(targets, baseDir, byId) {
     for (const t of targets) {
         if (typeof t !== "string")
             continue;
-        const hit = probeImportPath(baseDir ? posix.join(baseDir, t) : t, byId, false);
+        const cleaned = t.replace(/\$\{configDir\}/g, ".");
+        const hit = probeImportPath(baseDir ? posix.join(baseDir, cleaned) : cleaned, byId, false);
         if (hit)
             return hit;
     }
@@ -506,26 +549,35 @@ function resolvePackageExportsTargets(pkgExports, subpath) {
     return subpath === "." ? extractPackageTargets(pkgExports) : [];
 }
 
+function probePackageTargetsList(pkgDir, targets, byId) {
+    for (const t of targets) {
+        if (typeof t !== "string" || !t)
+            continue;
+        const hit = probePackageTarget(pkgDir, t, byId);
+        if (hit)
+            return hit;
+    }
+    return null;
+}
+
 function probeSelfPackageEntry(pkg, spec, byId) {
     if (!pkg.name || (spec !== pkg.name && !spec.startsWith(`${pkg.name}/`)))
         return null;
     const pkgDir = pkg.dir === "." ? "" : pkg.dir;
     const subpath = spec === pkg.name ? "." : `./${spec.slice(pkg.name.length + 1)}`;
     if (pkg.exports) {
-        for (const t of resolvePackageExportsTargets(pkg.exports, subpath)) {
-            const hit = probePackageTarget(pkgDir, t, byId);
-            if (hit)
-                return hit;
-        }
+        const exportHit = probePackageTargetsList(pkgDir, resolvePackageExportsTargets(pkg.exports, subpath), byId);
+        if (exportHit)
+            return exportHit;
+    }
+    if (subpath === ".") {
+        const mainHit = probePackageTargetsList(pkgDir, [pkg.main, pkg.module, pkg.types], byId);
+        if (mainHit)
+            return mainHit;
     }
     const relSub = subpath === "." ? "" : subpath.slice(2);
-    const entryFields = subpath === "." ? [pkg.main, pkg.module, pkg.types].filter((x) => typeof x === "string" && x) : [];
     const fallbackCands = subpath === "."
-        ? [
-            ...entryFields.map((e) => (pkgDir ? posix.join(pkgDir, e) : e)),
-            pkgDir ? `${pkgDir}/src/index` : "src/index",
-            pkgDir ? `${pkgDir}/index` : "index",
-        ]
+        ? [pkgDir ? `${pkgDir}/src/index` : "src/index", pkgDir ? `${pkgDir}/index` : "index"]
         : [pkgDir ? `${pkgDir}/${relSub}` : relSub, pkgDir ? `${pkgDir}/src/${relSub}` : `src/${relSub}`];
     for (const c of fallbackCands) {
         const hit = probeImportPath(c, byId, false);
@@ -564,23 +616,28 @@ function resolveImport(spec, file, byId, _resIdx = null, opts = {}) {
     const posixFile = fastPosix(file);
     if (PY_EXT.test(posixFile))
         return resolvePythonImportSpec(spec, posixFile, byId, opts);
-    if (spec.startsWith(".")) {
+    const cleanSpec = typeof spec === "string"
+        ? (spec.startsWith("#") ? spec.split("?")[0] : spec.split(/[?#]/)[0])
+        : spec;
+    if (!cleanSpec)
+        return spec;
+    if (cleanSpec.startsWith(".")) {
         const dir = posix.dirname(posixFile);
-        const base = dir === "." ? spec.slice(2) : posix.normalize(posix.join(dir, spec));
+        const base = dir === "." ? posix.normalize(cleanSpec) : posix.normalize(posix.join(dir, cleanSpec));
         return probeImportPath(base, byId, false) || spec;
     }
-    if (spec.startsWith("#") && opts?.packageConfigs?.length) {
-        const hashHit = resolvePackageSubpathImport(spec, posixFile, byId, opts.packageConfigs);
+    if (cleanSpec.startsWith("#") && opts?.packageConfigs?.length) {
+        const hashHit = resolvePackageSubpathImport(cleanSpec, posixFile, byId, opts.packageConfigs);
         if (hashHit)
             return hashHit;
     }
     if (opts?.tsConfigs?.length) {
-        const tsHit = resolveTsConfigPaths(spec, posixFile, byId, opts.tsConfigs);
+        const tsHit = resolveTsConfigPaths(cleanSpec, posixFile, byId, opts.tsConfigs);
         if (tsHit)
             return tsHit;
     }
     if (opts?.packageConfigs?.length) {
-        const pkgHit = resolveSelfPackageExport(spec, byId, opts.packageConfigs);
+        const pkgHit = resolveSelfPackageExport(cleanSpec, byId, opts.packageConfigs);
         if (pkgHit)
             return pkgHit;
     }
@@ -609,12 +666,22 @@ function resolveJavaImport(spec, filesBySuffix) {
     return spec;
 }
 
-function resolveCInclude(spec, file, byId, bySuffix) {
+function resolveCInclude(spec, file, byId, bySuffix, cIncludeDirs = null) {
     const dir = posix.dirname(fastPosix(file));
     const relJoin = posix.normalize(posix.join(dir, spec));
     if (byId.has(relJoin))
         return relJoin;
     const cleaned = spec.replace(/^\.?\//, "");
+    if (byId.has(cleaned))
+        return cleaned;
+    if (cIncludeDirs && cIncludeDirs.length > 0) {
+        for (let i = 0; i < cIncludeDirs.length; i++) {
+            const incDir = cIncludeDirs[i];
+            const cand = incDir && incDir !== "." ? `${incDir}/${cleaned}` : cleaned;
+            if (byId.has(cand))
+                return cand;
+        }
+    }
     const hits = bySuffix.get(cleaned);
     if (hits && hits.length === 1)
         return hits[0];
@@ -753,44 +820,49 @@ function resolveOcamlPackageSpec(cleanSpec, bySuffix) {
     ]);
 }
 
+const BREADTH_SUFFIX_RESOLVERS = {
+    ".dart": (spec, resIdx, opts) =>
+        spec.startsWith("package:") ? resolveDartPackageSpec(spec, resIdx.breadthFilesBySuffix, opts?.dartPackages) : null,
+    ".lua": (spec, resIdx) => resolveLuaPackageSpec(spec, resIdx.byId, resIdx.breadthFilesBySuffix),
+    ".rb": (spec, resIdx) => {
+        const zeit = spec.includes("::") ? spec.split("::").map(camelToSnakePath).join("/") : spec;
+        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [spec.endsWith(".rb") ? spec : `${spec}.rb`, `lib/${zeit}.rb`, `${zeit}.rb`]);
+    },
+    ".cs": (spec, resIdx) => resolveCSharpPackageSpec(spec, resIdx),
+    ".ex": (spec, resIdx) => resolveElixirPackageSpec(spec, resIdx),
+    ".exs": (spec, resIdx) => resolveElixirPackageSpec(spec, resIdx),
+    ".ml": (spec, resIdx) => resolveOcamlPackageSpec(spec, resIdx.breadthFilesBySuffix),
+    ".mli": (spec, resIdx) => resolveOcamlPackageSpec(spec, resIdx.breadthFilesBySuffix),
+    ".sol": (spec, resIdx, opts) => resolveSolidityPackageSpec(spec, resIdx.byId, resIdx.breadthFilesBySuffix, opts?.foundryRemappings),
+    ".scala": (spec, resIdx) => {
+        const slash = spec.replace(/\./g, "/");
+        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${slash}.scala`, `${slash}.sc`, `${slash}/package.scala`]);
+    },
+    ".sc": (spec, resIdx) => {
+        const slash = spec.replace(/\./g, "/");
+        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${slash}.scala`, `${slash}.sc`, `${slash}/package.scala`]);
+    },
+    ".hs": (spec, resIdx) => {
+        const slash = spec.replace(/\./g, "/");
+        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`src/${slash}.hs`, `${slash}.hs`]);
+    },
+    ".gleam": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`src/${spec}.gleam`, `${spec}.gleam`]),
+    ".proto": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [spec]),
+    ".zig": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [spec.endsWith(".zig") ? spec : `${spec}.zig`]),
+};
+
+const BREADTH_RAW_PATH_EXTS = new Set([".sh", ".bash", ".zsh", ".sql", ".graphql", ".gql"]);
+
 function resolveBreadthPackageOrSuffix(cleanSpec, ext, resIdx, opts) {
-    const { byId, breadthFilesBySuffix: bySuffix } = resIdx;
-    if (ext === ".dart" && cleanSpec.startsWith("package:"))
-        return resolveDartPackageSpec(cleanSpec, bySuffix, opts?.dartPackages);
-    if (ext === ".lua")
-        return resolveLuaPackageSpec(cleanSpec, byId, bySuffix);
-    if (ext === ".rb") {
-        const zeit = cleanSpec.includes("::") ? cleanSpec.split("::").map(camelToSnakePath).join("/") : cleanSpec;
-        return pickUniqueSuffixMatch(bySuffix, [cleanSpec.endsWith(".rb") ? cleanSpec : `${cleanSpec}.rb`, `lib/${zeit}.rb`, `${zeit}.rb`]);
-    }
     if (CLJ_EXTS.has(ext)) {
         const slash = cleanSpec.replace(/\./g, "/").replace(/-/g, "_");
-        return pickUniqueSuffixMatch(bySuffix, [...CLJ_EXTS].map((e) => `${slash}${e}`));
+        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [...CLJ_EXTS].map((e) => `${slash}${e}`));
     }
-    if (ext === ".cs")
-        return resolveCSharpPackageSpec(cleanSpec, resIdx);
-    if (ext === ".scala" || ext === ".sc") {
-        const slash = cleanSpec.replace(/\./g, "/");
-        return pickUniqueSuffixMatch(bySuffix, [`${slash}.scala`, `${slash}.sc`, `${slash}/package.scala`]);
-    }
-    if (ext === ".ex" || ext === ".exs")
-        return resolveElixirPackageSpec(cleanSpec, resIdx);
-    if (ext === ".ml" || ext === ".mli")
-        return resolveOcamlPackageSpec(cleanSpec, bySuffix);
-    if (ext === ".hs") {
-        const slash = cleanSpec.replace(/\./g, "/");
-        return pickUniqueSuffixMatch(bySuffix, [`src/${slash}.hs`, `${slash}.hs`]);
-    }
-    if (ext === ".gleam")
-        return pickUniqueSuffixMatch(bySuffix, [`src/${cleanSpec}.gleam`, `${cleanSpec}.gleam`]);
-    if (ext === ".proto")
-        return pickUniqueSuffixMatch(bySuffix, [cleanSpec]);
-    if (ext === ".sol")
-        return resolveSolidityPackageSpec(cleanSpec, byId, bySuffix, opts?.foundryRemappings);
-    if (ext === ".zig")
-        return pickUniqueSuffixMatch(bySuffix, [cleanSpec.endsWith(".zig") ? cleanSpec : `${cleanSpec}.zig`]);
-    if (ext === ".sh" || ext === ".bash" || ext === ".zsh")
-        return pickUniqueSuffixMatch(bySuffix, [cleanSpec.replace(/^\.?\//, "")]);
+    const resolver = BREADTH_SUFFIX_RESOLVERS[ext];
+    if (resolver)
+        return resolver(cleanSpec, resIdx, opts);
+    if (BREADTH_RAW_PATH_EXTS.has(ext))
+        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [cleanSpec.replace(/^\.?\//, "")]);
     return null;
 }
 
@@ -841,10 +913,14 @@ function resolvePhpUse(spec, file, byId, bySuffix, composerPsr4) {
     return spec;
 }
 
-function rustModuleDirForFile(fpath) {
+function rustModuleDirForFile(fpath, crateRootFiles = null) {
     const dir = posix.dirname(fpath) === "." ? "" : posix.dirname(fpath);
     const base = posix.basename(fpath);
     if (base === "mod.rs" || base === "lib.rs" || base === "main.rs")
+        return dir;
+    if (crateRootFiles?.has?.(fpath))
+        return dir;
+    if (/^(?:.*\/)?(?:src\/bin|examples|tests)\/[^/]+\.rs$/.test(fpath))
         return dir;
     const stem = base.replace(/\.rs$/i, "");
     return dir ? `${dir}/${stem}` : stem;
@@ -868,10 +944,10 @@ function resolveRustModuleCandidates(baseDir, segs, rootFallbackRels, byId) {
     return null;
 }
 
-function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot) {
+function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFiles = null) {
     const parts = normSpec.split("/").filter(Boolean);
     const fallback = parts.join("::");
-    let curModDir = rustModuleDirForFile(fpath);
+    let curModDir = rustModuleDirForFile(fpath, crateRootFiles);
     let idx = 0;
     while (idx < parts.length && (parts[idx] === "self" || parts[idx] === "super")) {
         if (parts[idx] === "super") {
@@ -909,37 +985,58 @@ function inferCrateRootsFromById(byId) {
     return roots;
 }
 
+function findRustOwningCrateRoot(fpath, crateRoots, crateRootsSorted) {
+    if (crateRootsSorted)
+        return crateRoots.find((r) => pathUnderPrefix(fpath, r)) ?? null;
+    const owning = crateRoots
+        .filter((r) => pathUnderPrefix(fpath, r))
+        .sort((a, b) => b.length - a.length);
+    return owning.length > 0 ? owning[0] : null;
+}
+
+function resolveRustWorkspaceCrateUse(firstSeg, normSpec, cargoCrates, byId) {
+    if (!firstSeg || firstSeg === "crate" || cargoCrates?.get?.(firstSeg) === undefined)
+        return null;
+    const targetInfo = cargoCrates.get(firstSeg);
+    const targetRoot = typeof targetInfo === "string" ? targetInfo : targetInfo.dir;
+    const customRootFile = typeof targetInfo === "object" ? targetInfo.libFile : null;
+    const remSegs = normSpec.split("/").slice(1);
+    const crateRootFilesList = [
+        ...(customRootFile ? [customRootFile] : []),
+        targetRoot ? `${targetRoot}/lib.rs` : "lib.rs",
+        targetRoot ? `${targetRoot}/main.rs` : "main.rs",
+    ];
+    return resolveRustModuleCandidates(targetRoot, remSegs, crateRootFilesList, byId);
+}
+
+function collectRustCrateRootFiles(owningRoot, crateRootFiles) {
+    const custom = crateRootFiles
+        ? [...crateRootFiles].filter((rf) => posix.dirname(rf) === (owningRoot || "."))
+        : [];
+    return [...new Set([
+        ...custom,
+        owningRoot ? `${owningRoot}/lib.rs` : "lib.rs",
+        owningRoot ? `${owningRoot}/main.rs` : "main.rs",
+    ])];
+}
+
 /**
  * Resolve a Rust `crate::` / `self::` / `super::` / local module path to an in-repo `.rs` file.
  * Ambiguous or out-of-crate paths remain `crate::…` / `super::…` / `self::…` strings.
  */
-export function resolveRustUse(spec, file, byId, crateRoots, crateRootsSorted = false, cargoCrates = null) {
+export function resolveRustUse(spec, file, byId, crateRoots, crateRootsSorted = false, cargoCrates = null, crateRootFiles = null) {
     const effectiveCrateRoots = crateRoots ?? inferCrateRootsFromById(byId);
     const normSpec = spec.trim().replace(/::/g, "/").replace(/\/+$/, "");
     const fpath = fastPosix(file);
-    let owningRoot = null;
-    if (crateRootsSorted) {
-        owningRoot = effectiveCrateRoots.find((r) => pathUnderPrefix(fpath, r)) ?? null;
-    }
-    else {
-        const owning = effectiveCrateRoots
-            .filter((r) => pathUnderPrefix(fpath, r))
-            .sort((a, b) => b.length - a.length);
-        owningRoot = owning.length > 0 ? owning[0] : null;
-    }
+    const owningRoot = findRustOwningCrateRoot(fpath, effectiveCrateRoots, crateRootsSorted);
     if (normSpec === "self" || normSpec.startsWith("self/") || normSpec === "super" || normSpec.startsWith("super/"))
-        return resolveRustRelativeUse(normSpec, fpath, byId, owningRoot);
+        return resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFiles);
     const firstSeg = normSpec.split("/")[0];
-    if (firstSeg && firstSeg !== "crate" && cargoCrates?.get?.(firstSeg) !== undefined) {
-        const targetRoot = cargoCrates.get(firstSeg);
-        const remSegs = normSpec.split("/").slice(1);
-        const crateRootFiles = [targetRoot ? `${targetRoot}/lib.rs` : "lib.rs", targetRoot ? `${targetRoot}/main.rs` : "main.rs"];
-        const hit = resolveRustModuleCandidates(targetRoot, remSegs, crateRootFiles, byId);
-        if (hit)
-            return hit;
-    }
+    const wsHit = resolveRustWorkspaceCrateUse(firstSeg, normSpec, cargoCrates, byId);
+    if (wsHit)
+        return wsHit;
     if (firstSeg && firstSeg !== "crate") {
-        const curModDir = rustModuleDirForFile(fpath);
+        const curModDir = rustModuleDirForFile(fpath, crateRootFiles);
         if (curModDir !== owningRoot) {
             const localHit = resolveRustModuleCandidates(curModDir, normSpec.split("/").filter(Boolean), [], byId);
             if (localHit)
@@ -951,8 +1048,7 @@ export function resolveRustUse(spec, file, byId, crateRoots, crateRootsSorted = 
     if (owningRoot === null)
         return fallback;
     const segs = full === "" ? [] : full.split("/");
-    const crateRootFiles = [owningRoot ? `${owningRoot}/lib.rs` : "lib.rs", owningRoot ? `${owningRoot}/main.rs` : "main.rs"];
-    return resolveRustModuleCandidates(owningRoot, segs, crateRootFiles, byId) ?? fallback;
+    return resolveRustModuleCandidates(owningRoot, segs, collectRustCrateRootFiles(owningRoot, crateRootFiles), byId) ?? fallback;
 }
 
 function matchGoModuleSubpath(spec, mod) {

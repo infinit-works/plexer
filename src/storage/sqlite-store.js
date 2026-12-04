@@ -7,7 +7,8 @@
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { registerGraphCacheClearer } from "../util/fs.js";
+import { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, registerGraphCacheClearer } from "../util/fs.js";
+export { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS };
 import { CACHE_DIR } from "../context/node-file.js";
 import { serializeGraph, writeSerializedGraph } from "../graph/write.js";
 
@@ -16,9 +17,7 @@ function loadNodeSqlite() {
     process.emitWarning = function (warning, ...args) {
         const type = typeof args[0] === "string" ? args[0] : (args[0]?.type ?? warning?.name);
         const msg = typeof warning === "string" ? warning : warning?.message;
-        if (type === "ExperimentalWarning" && typeof msg === "string" && msg.includes("SQLite")) {
-            return;
-        }
+        if (type === "ExperimentalWarning" && typeof msg === "string" && msg.includes("SQLite")) return;
         return origEmitWarning.call(this, warning, ...args);
     };
     try {
@@ -45,8 +44,11 @@ export const GRAPH_RELATIONS = new Set([
     "instantiates",
     "decorates",
     "schema_link",
+    "doc_link",
+    "manifest_link",
+    "workflow_link",
+    "asset_link",
 ]);
-export const EDGE_CONFIDENCE_TIERS = new Set(["extracted", "inferred", "ambiguous"]);
 const MAX_OPEN_STORES = 12;
 const MAX_CACHED_STMTS = 64;
 
@@ -189,14 +191,29 @@ function statSignature(path) {
 
 /**
  * Returns combined mtime/size/inode signature across `index.sqlite` and its `-wal` sidecar
- * so in-memory readers detect out-of-process WAL writes immediately.
+ * plus SQLite `PRAGMA data_version` and `meta.graph_version` so in-memory readers detect
+ * same-tick/same-size WAL rewrites and in-process writes immediately.
  */
 export function sqliteWalRevision(outDir) {
-    const dbPath = sqliteStorePath(outDir);
+    const absDir = resolve(outDir);
+    const dbPath = sqliteStorePath(absDir);
     const main = statSignature(dbPath);
     if (!main)
         return null;
     const wal = statSignature(`${dbPath}-wal`);
+    let dataVersion = 0;
+    let graphVersion = "";
+    const store = openSqliteStore(absDir, { create: false, readOnly: true });
+    if (store && !store.closed) {
+        try {
+            const dvRow = prepareStmt(store, "PRAGMA data_version").get();
+            dataVersion = Number(dvRow?.data_version ?? 0);
+            graphVersion = getSqliteMeta(store, "graph_version") ?? "";
+        }
+        catch {
+            /* schema may not be initialized yet or handle unavailable */
+        }
+    }
     return {
         dev: main.dev,
         ino: main.ino,
@@ -204,6 +221,8 @@ export function sqliteWalRevision(outDir) {
         size: main.size,
         walMtimeMs: wal?.mtimeMs ?? 0,
         walSize: wal?.size ?? 0,
+        dataVersion,
+        graphVersion,
     };
 }
 
@@ -217,7 +236,9 @@ export function sameWalRevision(a, b) {
         a.mtimeMs === b.mtimeMs &&
         a.size === b.size &&
         a.walMtimeMs === b.walMtimeMs &&
-        a.walSize === b.walSize
+        a.walSize === b.walSize &&
+        (a.dataVersion ?? 0) === (b.dataVersion ?? 0) &&
+        (a.graphVersion ?? "") === (b.graphVersion ?? "")
     );
 }
 
@@ -733,16 +754,19 @@ const CANON_NODE_KIND = new Map([
     ["interface", "interface"], ["type", "type"], ["enum", "enum"], ["const", "const"],
     ["variable", "variable"], ["field", "field"], ["property", "property"], ["module", "module"],
     ["namespace", "namespace"], ["struct", "struct"], ["trait", "trait"], ["symbol", "symbol"],
+    ["doc", "doc"], ["manifest", "manifest"], ["workflow", "workflow"], ["web", "web"],
+    ["asset", "asset"], ["config", "config"], ["other", "other"],
 ]);
 const CANON_EDGE_REL = new Map([
     ["contains", "contains"], ["calls", "calls"], ["imports", "imports"], ["references", "references"],
     ["reexports", "reexports"], ["extends", "extends"], ["implements", "implements"],
     ["overrides", "overrides"], ["instantiates", "instantiates"], ["decorates", "decorates"],
     ["schema_link", "schema_link"],
+    ["doc_link", "doc_link"], ["manifest_link", "manifest_link"], ["workflow_link", "workflow_link"], ["asset_link", "asset_link"],
 ]);
 
 function canonNodeKind(k) { return CANON_NODE_KIND.get(k) ?? k; }
-function canonOrigin(o) { return o === "ast" ? "ast" : o === "doc" ? "doc" : o === "dep" ? "dep" : o; }
+function canonOrigin(o) { return o === "ast" ? "ast" : o === "doc" ? "doc" : o === "dep" ? "dep" : o === "artifact" ? "artifact" : o; }
 function canonEdgeRel(r) { return CANON_EDGE_REL.get(r) ?? r; }
 function canonConfidence(c) {
     if (!c || c === "extracted") return "extracted";
@@ -1343,6 +1367,99 @@ export function updateGraphConeInSqlite(store, { meta, allNodes, dirtyNodes, nod
     const nextVersion = Number(getSqliteMeta(store, "graph_version") ?? 0) + 1;
     setSqliteMetaMany(store, { graph_meta_json: JSON.stringify(nextMeta), graph_version: String(nextVersion) });
     return nextVersion;
+}
+
+const NON_CODE_KINDS_SQL = "'doc', 'manifest', 'workflow', 'web', 'asset', 'config', 'other'";
+
+/** Targeted lookup of code-sourced `asset_link` / `manifest_link` edges without hydrating the full graph. */
+export function queryCodeAssetEdgesFromSqlite(store) {
+    if (!store)
+        return [];
+    return runTargetedEdgeQuery(
+        store,
+        `SELECT ${EDGE_COLS_SQL} FROM graph_edges WHERE relation IN ('asset_link', 'manifest_link') AND source NOT IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}))`,
+        [],
+    );
+}
+
+/**
+ * Replace all non-code file/artifact nodes (`doc`, `manifest`, `workflow`, `web`, `asset`, `config`, `other`)
+ * and artifact-originated edges (`workflow_link`, non-code-sourced `doc_link`/`manifest_link`/`asset_link`,
+ * and artifact-scanner code-sourced `asset_link`/`doc_link` refKinds) inside an active SQLite transaction
+ * without leaving ghosts or wiping valid code-extractor links (`code_import`, live `hcl_*`, `meta_url_ref`).
+ */
+export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pathById = null) {
+    const prevArtRows = prepareStmt(store, `SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL})`).all();
+    const nextArtIds = new Set();
+    if (Array.isArray(artifactNodes)) {
+        for (let i = 0; i < artifactNodes.length; i++)
+            nextArtIds.add(artifactNodes[i].id);
+    }
+    const removedArtIds = [];
+    for (let i = 0; i < prevArtRows.length; i++) {
+        const id = prevArtRows[i].id;
+        if (!nextArtIds.has(id))
+            removedArtIds.push(id);
+    }
+    store.db.exec(`
+        DELETE FROM graph_edges WHERE relation = 'workflow_link';
+        DELETE FROM graph_edges WHERE relation IN ('doc_link', 'manifest_link', 'asset_link') AND source IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}));
+        DELETE FROM graph_edges WHERE relation IN ('asset_link', 'doc_link') AND (
+            meta_json LIKE '%"refKind":"code_io"%'
+            OR meta_json LIKE '%"refKind":"code_dir_io"%'
+            OR meta_json LIKE '%"refKind":"rust_include"%'
+            OR meta_json LIKE '%"refKind":"go_embed"%'
+            OR meta_json LIKE '%"refKind":"dynamic_loader"%'
+            OR meta_json LIKE '%"refKind":"dynamic_loader_recursive"%'
+            OR meta_json LIKE '%"refKind":"doc_comment%'
+        );
+        DELETE FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL});
+    `);
+    if (removedArtIds.length > 0) {
+        const delRemovedTarget = prepareStmt(
+            store,
+            "DELETE FROM graph_edges WHERE relation IN ('asset_link', 'manifest_link', 'doc_link') AND target = ?",
+        );
+        for (let i = 0; i < removedArtIds.length; i++) {
+            delRemovedTarget.run(removedArtIds[i]);
+        }
+    }
+    const localPathById = pathById ?? new Map();
+    if (Array.isArray(artifactNodes) && artifactNodes.length > 0) {
+        const nodeBatch = createBatchInserter(
+            store,
+            "INSERT OR REPLACE INTO graph_nodes(id, path, kind, name, span, signature, exported, origin, owner, body_hash, chars, summary, extra_json)",
+            13, Math.min(256, artifactNodes.length),
+        );
+        for (let i = 0; i < artifactNodes.length; i++) {
+            const n = artifactNodes[i];
+            const p = n.path ?? "";
+            localPathById.set(n.id, p);
+            nodeBatch.push(
+                n.id, p, n.kind ?? "asset", n.name ?? "", n.span ?? "", n.signature ?? null,
+                n.exported ? 1 : 0, n.origin ?? "artifact", n.owner ?? null, n.body_hash ?? null,
+                n.chars ?? null, n.summary ?? null, encodeNodeExtraJson(n),
+            );
+        }
+        nodeBatch.flush();
+    }
+    if (Array.isArray(artifactEdges) && artifactEdges.length > 0) {
+        const edgeBatch = createBatchInserter(
+            store,
+            "INSERT OR REPLACE INTO graph_edges(source, source_path, relation, target, target_path, confidence, type_only, sites_blob, meta_json)",
+            9, Math.min(256, artifactEdges.length),
+        );
+        for (let i = 0; i < artifactEdges.length; i++) {
+            const e = artifactEdges[i];
+            const enc = encodeEdgeColumns(e);
+            edgeBatch.push(
+                e.source, localPathById.get(e.source) ?? inferPathFromNodeId(e.source) ?? "",
+                e.relation, e.target, localPathById.get(e.target) ?? null,
+                enc.confidence, enc.typeOnly, enc.sitesBlob, enc.metaJson,
+            );
+        }
+        edgeBatch.flush();
+    }
 }
 
 /** Flush `.graph/wiring.json` from canonical SQLite v4 graph when `wiring_dirty === '1'`. */
