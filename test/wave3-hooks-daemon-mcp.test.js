@@ -574,7 +574,7 @@ describe('Wave 3: PreToolUse, PostToolUse & Shell Rewrite', () => {
         const cap2 = makeCapturedIo();
         try { await runCli(['node', 'plexer', 'build', repo], cap2.ioCtx); }
         catch (e) { if (!e?.isCliExit) throw e; }
-        assert.match(String(rewriteShellExplorationCommand('grep -rn verifyToken src', { repoRoot: repo })), /plexer grep verifyToken --in src/);
+        assert.match(String(rewriteShellExplorationCommand('grep -rn verifyToken src', { repoRoot: repo })), /\bplexer(?:\.js)? grep verifyToken --in src\b/);
         assert.equal(rewriteShellExplorationCommand("grep -rn --include='*.json' verifyToken src", { repoRoot: repo }), null);
         assert.equal(rewriteShellExplorationCommand('grep -rn verifyToken src/sub/cfg/c.json', { repoRoot: repo }), null);
 
@@ -585,7 +585,7 @@ describe('Wave 3: PreToolUse, PostToolUse & Shell Rewrite', () => {
 
         // Repo root `.` / no path rewrites when repo has indexed code, but bypasses explicit config glob
         writeFileSync(join(repo, 'package.json'), '{"name":"tmp"}\n');
-        assert.match(String(rewriteShellExplorationCommand('rg verifyToken', { repoRoot: repo })), /plexer grep verifyToken/);
+        assert.match(String(rewriteShellExplorationCommand('rg verifyToken', { repoRoot: repo })), /\bplexer(?:\.js)? grep verifyToken\b/);
         assert.equal(rewriteShellExplorationCommand("rg -g '*.json' verifyToken .", { repoRoot: repo }), null);
 
         // Bug 4: $ inside double quotes aborts rewrite instead of turning $TOKEN literal

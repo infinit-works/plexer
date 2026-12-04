@@ -597,9 +597,9 @@ describe('Phase 4 & H2/H4/H8: Multi-query inlining, hook-runner, H2 sync refresh
 
             // Phase 4: shell-rewrite --glob / -g handling
             const globDirRewrite = rewriteShellExplorationCommand("rg --glob 'src/**' targetFn", { repoRoot: repo });
-            assert.match(String(globDirRewrite), /plexer grep targetFn --in src/);
+            assert.match(String(globDirRewrite), /\bplexer(?:\.js)? grep targetFn --in src\b/);
             const globExtRewrite = rewriteShellExplorationCommand("rg -g '*.js' targetFn src", { repoRoot: repo });
-            assert.match(String(globExtRewrite), /plexer grep targetFn --in src/);
+            assert.match(String(globExtRewrite), /\bplexer(?:\.js)? grep targetFn --in src\b/);
             assert.equal(rewriteShellExplorationCommand("rg -g '!*.test.js' targetFn src", { repoRoot: repo }), null);
             assert.equal(shouldAutoCompressCommand("rg -g '!*.test.js' targetFn src"), false, 'Skipped rg glob must not fall through to plexer exec');
         } finally {

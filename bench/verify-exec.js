@@ -387,6 +387,27 @@ export function verifyTaskExecution(task, target, opts = {}) {
     };
 }
 
+function isTransientGitFile(srcPath) {
+    const norm = String(srcPath || "").replaceAll("\\", "/");
+    return /(?:^|\/)\.git\/(?:.*(?:\.lock|\/gc\.pid|\/tmp_[^/]+))$/.test(norm);
+}
+
+function copyRepoDirResilient(baseDir, workCopy) {
+    const opts = {
+        recursive: true,
+        dereference: false,
+        filter: (src) => !isTransientGitFile(src),
+    };
+    try {
+        cpSync(baseDir, workCopy, opts);
+    } catch (err) {
+        if (err?.code !== "ENOENT") throw err;
+        // Background `git maintenance`/`git gc` can unlink transient files inside `.git/` mid-walk.
+        rmSync(workCopy, { recursive: true, force: true });
+        cpSync(baseDir, workCopy, opts);
+    }
+}
+
 /**
  * Apply `patchText` to an isolated temporary copy of `baseDir` and run `verifyTaskExecution`.
  * Empty or invalid patches leave base files unmodified (or fail `git apply`) and are torn down cleanly.
@@ -395,14 +416,21 @@ export function verifyPatchAgainstBase(task, baseDir, patchText = "", opts = {})
     const scratch = mkdtempSync(join(tmpdir(), `plexer-patch-verify-${task.id || "t"}-`));
     const workCopy = join(scratch, "repo");
     try {
-        cpSync(baseDir, workCopy, { recursive: true, dereference: false });
+        copyRepoDirResilient(baseDir, workCopy);
         if (patchText && patchText.trim().length > 0) {
             if (!existsSync(join(workCopy, ".git"))) {
                 execFileSync("git", ["init", "-q"], { cwd: workCopy });
                 execFileSync("git", ["add", "-A"], { cwd: workCopy });
                 execFileSync(
                     "git",
-                    ["-c", "commit.gpgsign=false", "-c", "user.name=verify", "-c", "user.email=v@local", "commit", "-qm", "base", "--no-verify"],
+                    [
+                        "-c", "commit.gpgsign=false",
+                        "-c", "maintenance.auto=false",
+                        "-c", "gc.auto=0",
+                        "-c", "user.name=verify",
+                        "-c", "user.email=v@local",
+                        "commit", "-qm", "base", "--no-verify",
+                    ],
                     { cwd: workCopy }
                 );
             }

@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request as httpRequest } from "node:http";
@@ -312,10 +312,15 @@ describe("viz hardening v3.4 (H6, M2, C4)", () => {
             const oldProc = new EventEmitter();
             oldProc.exit = () => {};
             const oldDaemon = { socketPath: replacedSock, alreadyRunning: false, draining: false, close: async () => {} };
+            const oldIno = lstatSync(replacedSock).ino;
             attachDaemonShutdownHooks(oldDaemon, oldProc);
-            // Simulate replacement daemon binding a fresh socket at the same path (new inode)
-            unlinkSync(replacedSock);
-            writeFileSync(replacedSock, "new-daemon-replacement", "utf8");
+            // Simulate replacement daemon binding a fresh socket at the same path (new inode).
+            // Create the replacement before atomically swapping it in so filesystems like ext4
+            // cannot recycle the unlinked inode immediately (mirroring a live daemon's open fd).
+            const nextSock = join(dir, "replaced.sock.next");
+            writeFileSync(nextSock, "new-daemon-replacement", "utf8");
+            renameSync(nextSock, replacedSock);
+            assert.notEqual(lstatSync(replacedSock).ino, oldIno, "test setup must produce a distinct replacement inode");
             oldProc.emit("exit");
             assert.equal(existsSync(replacedSock), true, "old daemon must not unlink replacement daemon socket with new inode");
 

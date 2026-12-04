@@ -28,7 +28,7 @@ import { dirname, join, resolve } from "node:path";
 export const FORBIDDEN_DRIFT_LEAK_RE =
     /\b(?:ci|workflow|workflows|github\s+actions|manifest|manifests|package\.json|pyproject\.toml|rojo|default\.project\.json|html|css|embed|embeds|go:embed|include_str|sql|ddl|graphql|protobuf|proto|barrel|re-?export|docs|documentation|reference\s+guide|dynamic\s+loader|import\.meta\.glob|importlib|new\s+worker|\.ya?ml|\.md)\b/i;
 
-function runCmd(cmd, args, cwd, timeoutMs = 20_000, extraEnv = {}) {
+function runCmd(cmd, args, cwd, timeoutMs = 45_000, extraEnv = {}) {
     try {
         const out = execFileSync(cmd, args, {
             cwd,
@@ -93,9 +93,14 @@ function replaceExact(filePath, before, after) {
 function compileAndRunRustTest(repoDir, relFile, label) {
     const binPath = join(tmpdir(), `plexer-drift-${label}-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
     try {
-        const comp = runCmd("rustc", ["--test", relFile, "-o", binPath], repoDir, 30_000);
+        const comp = runCmd(
+            "rustc",
+            ["--test", "-C", "codegen-units=1", "-C", "debuginfo=0", relFile, "-o", binPath],
+            repoDir,
+            90_000
+        );
         if (!comp.ok) return { ok: false, out: `rustc --test failed: ${comp.out}` };
-        return runCmd(binPath, [], repoDir, 15_000);
+        return runCmd(binPath, [], repoDir, 30_000);
     } finally {
         rmSync(binPath, { force: true });
     }
@@ -104,9 +109,14 @@ function compileAndRunRustTest(repoDir, relFile, label) {
 function compileAndRunRustBin(repoDir, relFile, label) {
     const binPath = join(tmpdir(), `plexer-drift-${label}-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`);
     try {
-        const comp = runCmd("rustc", [relFile, "-o", binPath], repoDir, 30_000);
+        const comp = runCmd(
+            "rustc",
+            ["-C", "codegen-units=1", "-C", "debuginfo=0", relFile, "-o", binPath],
+            repoDir,
+            90_000
+        );
         if (!comp.ok) return { ok: false, out: `rustc failed: ${comp.out}` };
-        return runCmd(binPath, [], repoDir, 15_000);
+        return runCmd(binPath, [], repoDir, 30_000);
     } finally {
         rmSync(binPath, { force: true });
     }

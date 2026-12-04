@@ -91,10 +91,11 @@ jobs:
               throw new Error("MCP initialize failed");
             }
             const tools = toolsResp?.result?.tools ?? [];
-            if (tools.length !== 9) {
-              throw new Error(`Expected 9 MCP tools, got ${tools.length}: ${tools.map((t) => t.name).join(", ")}`);
+            const names = tools.map((t) => t.name);
+            if (tools.length !== 2 || !names.includes("plexer_batch") || !names.includes("plexer_edit")) {
+              throw new Error(`Expected 2 code-mode MCP tools (plexer_batch, plexer_edit), got ${tools.length}: ${names.join(", ")}`);
             }
-            console.log(`MCP smoke OK (${tools.length} tools): ${tools.map((t) => t.name).join(", ")}`);
+            console.log(`MCP smoke OK (${tools.length} tools): ${names.join(", ")}`);
           ' "$mcp_out"
 
   publish:

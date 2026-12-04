@@ -258,7 +258,11 @@ describe("Track B: De-leaked v2 Benchmarks, Verifiers, Stats, and Scale Stress",
         execFileSync("git", ["config", "user.email", "t@local"], { cwd: repoDir });
         execFileSync("git", ["config", "user.name", "T"], { cwd: repoDir });
         execFileSync("git", ["add", "."], { cwd: repoDir });
-        execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-qm", "init", "--no-verify"], { cwd: repoDir });
+        execFileSync(
+            "git",
+            ["-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "commit", "-qm", "init", "--no-verify"],
+            { cwd: repoDir }
+        );
 
         const noDockerRes = verifyTaskExecution(
             { id: "S1", docker_image: "img", verifier: { kind: "swebench-docker" } },
