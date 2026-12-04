@@ -2,12 +2,20 @@
  * Hot-RAM local daemon (`plexerd`) keeping repo graphs and session state cached
  * across multi-host hook steps and CLI queries over a user-scoped Unix socket.
  */
-import { chmodSync, closeSync, constants, existsSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { chmodSync, constants, existsSync, openSync, writeSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
-import { resolve } from 'node:path';
+import { extname, join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { readCurrentVersion } from '../util/cli-meta.js';
+import {
+    resolveGitDirPath,
+    tryCloseSync,
+    tryLstatSync,
+    tryReadFileSync,
+    tryStatSync,
+    tryUnlinkSync,
+} from '../util/fs.js';
 import { contextDirFor } from '../util/paths.js';
 import { computeCodeStamp, ensureSocketParentDir, resolveDaemonSocketPath } from './socket-path.js';
 
@@ -21,6 +29,7 @@ async function loadRuntimeMods() {
         runtimeModsPromise = Promise.all([
             import('../agy/session.js'),
             import('../agy/spans.js'),
+            import('../cli/batch.js'),
             import('../context/graph-store.js'),
             import('../context/node-file.js'),
             import('../graph/fingerprint.js'),
@@ -28,19 +37,24 @@ async function loadRuntimeMods() {
             import('../graph/root.js'),
             import('../hosts/engine/agy-context.js'),
             import('../storage/sqlite-store.js'),
-        ]).then(([agySess, agySpans, graphStore, nodeFile, fp, refresh, root, agyCtx, sqliteStore]) => {
+            import('../util/ast-guard.js'),
+        ]).then(([agySess, agySpans, cliBatch, graphStore, nodeFile, fp, refresh, root, agyCtx, sqliteStore, astGuard]) => {
             runtimeMods = {
                 readAgySession: agySess.readAgySession,
                 writeAgySession: agySess.writeAgySession,
                 mergeSpan: agySpans.mergeSpan,
+                decodeBatchPayload: cliBatch.decodeBatchPayload,
                 loadGraphCached: graphStore.loadGraphCached,
                 invalidateGraphCaches: graphStore.invalidateGraphCaches,
                 wiringPath: nodeFile.wiringPath,
                 probeDrift: fp.probeDrift,
+                isClean: fp.isClean,
+                driftCount: fp.driftCount,
                 ensureFreshGraph: refresh.ensureFreshGraph,
                 nearestPlexerRoot: root.nearestPlexerRoot,
                 resolveHostSessionId: agyCtx.resolveHostSessionId,
                 sqliteHasGraph: sqliteStore.sqliteHasGraph,
+                warmAstGuardGrammars: astGuard.warmAstGuardGrammars,
             };
             return runtimeMods;
         });
@@ -53,7 +67,8 @@ const SESSION_CACHE_MAX_ENTRIES = 64;
 const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
 const ROOT_CACHE_MAX_ENTRIES = 64;
 const ROOT_CACHE_TTL_MS = 5000;
-const CODE_STAMP_THROTTLE_MS = 3000;
+const DEV_CODE_STAMP_THROTTLE_MS = 15_000;
+const PROD_CODE_STAMP_THROTTLE_MS = 30_000;
 const DRIFT_COALESCE_TTL_MS = 300;
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
 const PKG_ROOT = resolve(fileURLToPath(new URL('../../', import.meta.url)));
@@ -178,22 +193,47 @@ async function runCliInProcess(argv, cwd, runCliFn, sessionId = null, sessionCac
     return { ok: exitCode === 0, exitCode, stdout, stderr };
 }
 
+function isUnixSocketPath(socketPath) {
+    return process.platform !== 'win32' && Boolean(socketPath) && !socketPath.startsWith('\\\\.\\pipe\\');
+}
+
+function captureSocketIdentity(socketPath) {
+    if (!isUnixSocketPath(socketPath))
+        return null;
+    const st = tryLstatSync(socketPath);
+    return st ? { dev: st.dev, ino: st.ino } : null;
+}
+
+function unlinkOwnedSocket(state) {
+    if (!isUnixSocketPath(state.socketPath) || !state.socketIdentity)
+        return false;
+    const cur = tryLstatSync(state.socketPath);
+    if (!cur || cur.dev !== state.socketIdentity.dev || cur.ino !== state.socketIdentity.ino)
+        return false;
+    const removed = tryUnlinkSync(state.socketPath);
+    if (removed)
+        state.socketIdentity = null;
+    return removed;
+}
+
+function debugDaemonError(scope, err) {
+    if (process.env.PLEXER_DEBUG)
+        process.stderr.write(`[plexerd] ${scope}: ${err instanceof Error ? err.message : String(err)}\n`);
+}
+
 async function cleanStaleSocketOrDetectLive(socketPath) {
-    if (process.platform === 'win32' || socketPath.startsWith('\\\\.\\pipe\\') || !existsSync(socketPath))
+    if (!isUnixSocketPath(socketPath) || !existsSync(socketPath))
         return false;
     if (await isSocketAlive(socketPath))
         return true;
-    try {
-        unlinkSync(socketPath);
-    }
-    catch { /* ignore */ }
+    tryUnlinkSync(socketPath);
     return false;
 }
 
 function runSerializedForRepo(state, repoRoot, fn) {
     const key = repoRoot ? resolve(repoRoot) : '__default__';
     const prev = state.repoRefreshChains.get(key) || Promise.resolve();
-    const next = prev.catch(() => {}).then(fn);
+    const next = prev.then(fn, fn);
     const tracked = next.finally(() => {
         if (state.repoRefreshChains.get(key) === tracked)
             state.repoRefreshChains.delete(key);
@@ -207,7 +247,7 @@ function runSerializedForSession(state, sid, fn) {
     if (!key || key === 'default')
         return Promise.resolve().then(fn);
     const prev = state.sessionChains.get(key) || Promise.resolve();
-    const next = prev.catch(() => {}).then(fn);
+    const next = prev.then(fn, fn);
     const tracked = next.finally(() => {
         if (state.sessionChains.get(key) === tracked)
             state.sessionChains.delete(key);
@@ -216,13 +256,44 @@ function runSerializedForSession(state, sid, fn) {
     return next;
 }
 
+function warmRepoPrimaryGrammarsAsync(state, rt, repoRoot, graph) {
+    if (!repoRoot || !graph?.nodes?.length || !rt?.warmAstGuardGrammars || state.closing || state.draining)
+        return;
+    const absRoot = resolve(repoRoot);
+    if (state.warmedRepos.has(absRoot))
+        return;
+    if (state.warmedRepos.size >= 64) {
+        const oldest = state.warmedRepos.values().next().value;
+        if (oldest !== undefined) state.warmedRepos.delete(oldest);
+    }
+    state.warmedRepos.add(absRoot);
+    const byExt = new Map();
+    for (const n of graph.nodes) {
+        if (n.kind !== 'file' || !n.path) continue;
+        const ext = extname(n.path).toLowerCase();
+        if (!ext) continue;
+        const slot = byExt.get(ext);
+        if (slot) slot.count += 1;
+        else byExt.set(ext, { count: 1, sample: n.path });
+    }
+    const samplePaths = [...byExt.values()]
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 3)
+        .map((s) => s.sample);
+    if (samplePaths.length > 0) {
+        void rt.warmAstGuardGrammars(samplePaths).catch((err) => debugDaemonError('grammar warm', err));
+    }
+}
+
 function getHotGraphForState(state, repoRoot) {
     if (!repoRoot || !runtimeMods)
         return null;
     const ctxDir = contextDirFor(resolve(repoRoot));
     if (!existsSync(ctxDir))
         return null;
-    return runtimeMods.loadGraphCached(ctxDir);
+    const graph = runtimeMods.loadGraphCached(ctxDir);
+    if (graph) warmRepoPrimaryGrammarsAsync(state, runtimeMods, repoRoot, graph);
+    return graph;
 }
 
 function probeDriftCached(state, repoRoot, outDir) {
@@ -239,6 +310,24 @@ function probeDriftCached(state, repoRoot, outDir) {
         state.driftCache.delete(state.driftCache.keys().next().value);
     state.driftCache.set(key, { drift, ts: now });
     return drift;
+}
+
+function getRepoEditGen(state, absRepo) {
+    return state.repoEditGen?.get(absRepo) ?? 0;
+}
+
+function bumpRepoEditGen(state, repoRoot) {
+    if (!repoRoot) return;
+    const abs = resolve(repoRoot);
+    if (state.repoEditGen) {
+        state.repoEditGen.set(abs, (state.repoEditGen.get(abs) ?? 0) + 1);
+    }
+    if (state.execCache) {
+        const prefix = `${abs}\0`;
+        for (const k of state.execCache.keys()) {
+            if (k.startsWith(prefix)) state.execCache.delete(k);
+        }
+    }
 }
 
 function invalidateDriftCache(state, repoRoot) {
@@ -308,7 +397,9 @@ function scheduleRefreshForState(state, repoRoot) {
                 rt.invalidateGraphCaches(contextDirFor(absRoot));
                 getHotGraphForState(state, absRoot);
             }
-            catch { /* best-effort background warm */ }
+            catch (err) {
+                debugDaemonError('background refresh', err);
+            }
         });
     }, 40);
     if (typeof timer.unref === 'function')
@@ -329,23 +420,22 @@ async function closeDaemonServer(state) {
             clearTimeout(t);
         state.pendingRefreshTimers.clear();
         const closed = new Promise((resolveClose) => {
-            try {
+            if (state.server?.listening)
                 state.server.close(() => resolveClose());
-            }
-            catch {
+            else
                 resolveClose();
-            }
         });
-        if (process.platform !== 'win32' && !state.socketPath.startsWith('\\\\.\\pipe\\')) {
-            try { unlinkSync(state.socketPath); } catch { /* ignore */ }
-        }
+        if (!state.draining)
+            unlinkOwnedSocket(state);
         for (const c of state.activeConns) {
-            try { if (!c.destroyed) c.end(); } catch { /* ignore */ }
+            if (!c.destroyed && c.writable)
+                c.end();
         }
         if (state.activeConns.size > 0) {
             const killTimer = setTimeout(() => {
                 for (const c of state.activeConns) {
-                    try { if (!c.destroyed) c.destroy(); } catch { /* ignore */ }
+                    if (!c.destroyed)
+                        c.destroy();
                 }
             }, 250);
             if (typeof killTimer.unref === 'function')
@@ -381,6 +471,13 @@ async function handleHookMessage(state, msg) {
             }),
     ]);
     const sid = rt.resolveHostSessionId(msg.input ?? {}, msg.envFlags ?? {});
+    const hookCwd = msg.input?.cwd || msg.input?.workspacePaths?.[0] || msg.envFlags?.callerCwd || null;
+    if (hookCwd && existsSync(hookCwd)) {
+        const hookRoot = resolveCachedRepoRoot(state, rt, resolve(hookCwd));
+        if (hookRoot && !state.warmedRepos.has(resolve(hookRoot))) {
+            getHotGraphForState(state, hookRoot);
+        }
+    }
     const stdout = await runSerializedForSession(state, sid, () => state.hookDispatchCached(msg.event, msg.input ?? {}, {
         captureStdout: true,
         pluginRoot: msg.envFlags?.pluginRoot,
@@ -393,6 +490,7 @@ async function handleHookMessage(state, msg) {
         scheduleRefresh: (repoRoot) => scheduleRefreshForState(state, repoRoot),
         hasInFlightRefresh: (repoRoot) => Boolean(repoRoot && state.repoRefreshChains.has(resolve(repoRoot))),
         onFileEdited: (repoRoot) => {
+            bumpRepoEditGen(state, repoRoot);
             invalidateDriftCache(state, repoRoot);
             scheduleRefreshForState(state, repoRoot);
         },
@@ -418,9 +516,30 @@ function extractCliSessionId(argv, msgSessionId) {
 }
 
 const READ_ONLY_CLI_SUBS = new Set([
-    'read', 'ask', 'callers', 'callees', 'impact', 'skeleton', 'grep', 'map', 'blast', '_batch',
+    'read', 'view', 'ask', 'callers', 'callees', 'impact', 'skeleton', 'grep', 'map', 'blast', 'dossier', '_batch', 'batch',
 ]);
-const SPAN_WRITING_CLI_SUBS = new Set(['read', 'callers', 'callees', 'impact', 'grep', '_batch']);
+const SPAN_WRITING_CLI_SUBS = new Set(['read', 'view', 'callers', 'callees', 'impact', 'grep', '_batch', 'batch']);
+const MUTATING_BATCH_OPS = new Set(['patch', 'rename']);
+
+function isMutatingBatchCli(rt, sub, argv) {
+    if (sub !== '_batch' && sub !== 'batch') return false;
+    const subIdx = argv.indexOf(sub);
+    const rest = subIdx >= 0 ? argv.slice(subIdx + 1) : [];
+    const payloadArgs = [];
+    for (let i = 0; i < rest.length; i++) {
+        const tok = rest[i];
+        if (tok === '--session' || tok === '--dir') { i++; continue; }
+        if (tok.startsWith('--session=') || tok.startsWith('--dir=') || tok === '--no-refresh') continue;
+        payloadArgs.push(tok);
+    }
+    try {
+        const ops = rt.decodeBatchPayload(payloadArgs);
+        return ops.some((opArgv) => MUTATING_BATCH_OPS.has(opArgv[0]));
+    } catch (err) {
+        debugDaemonError('batch decode', err);
+        return true;
+    }
+}
 
 function snapshotSessionForCli(cached) {
     if (!cached || typeof cached !== 'object') return null;
@@ -451,7 +570,7 @@ function mergeSeenSpansFromSnapshot(rt, state, sid, postState) {
     }
     state.sessionCache.set(sid, live);
     if (mergedAny) {
-        try { rt.writeAgySession(sid, live); } catch { /* best-effort persist */ }
+        rt.writeAgySession(sid, live);
     }
 }
 
@@ -460,8 +579,9 @@ async function awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli)
     if (!pending) return;
     const targetCtxDir = contextDirFor(targetRoot);
     const hasGraph = Boolean(targetRoot && (rt.sqliteHasGraph(targetCtxDir) || existsSync(rt.wiringPath(targetCtxDir))));
-    if (!hasGraph) await pending.catch(() => {});
-    else if (!isReadOnlyCli) await Promise.race([pending.catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+    const safePending = pending.catch((err) => debugDaemonError('pending repo refresh', err));
+    if (!hasGraph) await safePending;
+    else if (!isReadOnlyCli) await Promise.race([safePending, new Promise((r) => setTimeout(r, 1500))]);
 }
 
 async function runReadOnlyCliMessage(state, rt, msg, argv, sid, sub) {
@@ -475,7 +595,9 @@ async function runReadOnlyCliMessage(state, rt, msg, argv, sid, sub) {
         await runSerializedForSession(state, sid, () => {
             try {
                 mergeSeenSpansFromSnapshot(rt, state, sid, reqSessionCache?.get(sid) ?? rt.readAgySession(sid));
-            } catch { /* best-effort snapshot merge */ }
+            } catch (err) {
+                debugDaemonError('session span merge', err);
+            }
         });
     }
     return { id: msg.id, ...res, version: state.version, codeStamp: state.codeStamp };
@@ -493,29 +615,72 @@ async function handleCliMessage(state, msg) {
     const argv = Array.isArray(msg.argv) ? msg.argv.map(String) : [];
     const sid = extractCliSessionId(argv, msg.sessionId);
     const sub = argv.find((a) => !a.startsWith('-')) || argv[0];
-    const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub);
+    const isMutatingBatch = isMutatingBatchCli(rt, sub, argv);
+    const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub) && !isMutatingBatch;
     await awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli);
+    if (targetRoot && !state.warmedRepos.has(resolve(targetRoot))) {
+        getHotGraphForState(state, targetRoot);
+    }
     if (isReadOnlyCli) return runReadOnlyCliMessage(state, rt, msg, argv, sid, sub);
     const execMutatingCli = () => runSerializedForSession(state, sid, () => runCliInProcess(
         argv, msg.cwd, state.runCliCached, msg.sessionId || null, state.sessionCache,
         (repoRoot, outDir) => probeDriftCached(state, repoRoot, outDir),
     ));
     const res = targetRoot ? await runSerializedForRepo(state, targetRoot, execMutatingCli) : await execMutatingCli();
+    if (targetRoot && (isMutatingBatch || sub === 'patch' || sub === 'rename')) {
+        bumpRepoEditGen(state, targetRoot);
+        invalidateDriftCache(state, targetRoot);
+    }
     if (sid && SPAN_WRITING_CLI_SUBS.has(sub)) {
-        try { state.sessionCache.set(sid, rt.readAgySession(sid)); } catch { /* ignore */ }
+        state.sessionCache.set(sid, rt.readAgySession(sid));
     }
     return { id: msg.id, ...res, version: state.version, codeStamp: state.codeStamp };
 }
 
 function beginDaemonDrain(state) {
+    if (!state.draining)
+        unlinkOwnedSocket(state);
     state.draining = true;
-    if (process.platform !== 'win32' && state.socketPath && !state.socketPath.startsWith('\\\\.\\pipe\\')) {
-        try { unlinkSync(state.socketPath); } catch { /* ignore */ }
-    }
-    try {
+    if (state.server?.listening)
         state.server.close();
-    }
-    catch { /* ignore */ }
+}
+
+function readGitHeadSig(absRepo) {
+    const gitDir = resolveGitDirPath(absRepo);
+    if (!gitDir)
+        return '';
+    const rawHead = tryReadFileSync(join(gitDir, 'HEAD'), 'utf8')?.trim() ?? '';
+    if (!rawHead)
+        return '';
+    if (!rawHead.startsWith('ref:'))
+        return rawHead;
+    const refPath = rawHead.slice(4).trim();
+    const directRef = tryReadFileSync(join(gitDir, refPath), 'utf8')?.trim();
+    if (directRef)
+        return `${rawHead}:${directRef}`;
+    const commonRel = tryReadFileSync(join(gitDir, 'commondir'), 'utf8')?.trim();
+    const commonDir = commonRel ? resolve(gitDir, commonRel) : null;
+    const commonRef = commonDir ? tryReadFileSync(join(commonDir, refPath), 'utf8')?.trim() : null;
+    return commonRef ? `${rawHead}:${commonRef}` : rawHead;
+}
+
+function computeRepoExecStamp(state, absRepo, rt = runtimeMods) {
+    const headSig = readGitHeadSig(absRepo);
+    const outDir = contextDirFor(absRepo);
+    const dbPath = join(outDir, '.cache', 'index.sqlite');
+    const dbSt = tryStatSync(dbPath);
+    const walSt = tryStatSync(`${dbPath}-wal`);
+    const dbSig = `${dbSt ? `${dbSt.mtimeMs}:${dbSt.size}` : '0'}|${walSt ? `${walSt.mtimeMs}:${walSt.size}` : '0'}`;
+    const driftEntry = state.driftCache.get(`${absRepo}::${outDir}`) ?? state.driftCache.get(`${absRepo}::`);
+    const drift = driftEntry?.drift ?? null;
+    const isDirty = drift
+        ? (rt?.isClean ? !rt.isClean(drift) : ((drift.changed?.length ?? 0) + (drift.added?.length ?? 0) + (drift.removed?.length ?? 0)) > 0)
+        : false;
+    const dCount = drift
+        ? (rt?.driftCount ? rt.driftCount(drift) : ((drift.changed?.length ?? 0) + (drift.added?.length ?? 0) + (drift.removed?.length ?? 0)))
+        : 0;
+    const driftSig = `${isDirty ? '1' : '0'}:${dCount}`;
+    return `${headSig}|${dbSig}|${driftSig}|g${getRepoEditGen(state, absRepo)}`;
 }
 
 const DAEMON_MSG_HANDLERS = {
@@ -524,21 +689,67 @@ const DAEMON_MSG_HANDLERS = {
         beginDaemonDrain(state);
         return { ...meta, ok: true };
     },
+    exec_cache_get: async (state, msg, meta) => {
+        const absRepo = msg.repoRoot ? resolve(msg.repoRoot) : '';
+        const cmd = String(msg.cmd || '').trim();
+        if (!absRepo || !cmd || !state.execCache) return { ...meta, ok: true, hit: null };
+        const rt = await loadRuntimeMods();
+        const key = `${absRepo}\0${cmd}`;
+        const entry = state.execCache.get(key);
+        if (!entry) return { ...meta, ok: true, hit: null };
+        const ttlMs = Math.max(5000, Math.min(300_000, Number(msg.ttlMs) || 60_000));
+        if (Date.now() - entry.at > ttlMs) {
+            state.execCache.delete(key);
+            return { ...meta, ok: true, hit: null };
+        }
+        const curEditGen = getRepoEditGen(state, absRepo);
+        if (entry.editGen !== curEditGen) {
+            state.execCache.delete(key);
+            return { ...meta, ok: true, hit: null };
+        }
+        // Skip synchronous `probeDrift` filesystem walks when edit-generation is unchanged
+        // within the short TTL window; still verify the O(1) repo stamp (.git/HEAD, sqlite mtime, editGen).
+        const stamp = computeRepoExecStamp(state, absRepo, rt);
+        if (!stamp || stamp !== entry.stamp) {
+            state.execCache.delete(key);
+            return { ...meta, ok: true, hit: null };
+        }
+        return { ...meta, ok: true, hit: entry.value };
+    },
+    exec_cache_set: async (state, msg, meta) => {
+        const absRepo = msg.repoRoot ? resolve(msg.repoRoot) : '';
+        const cmd = String(msg.cmd || '').trim();
+        if (!absRepo || !cmd || !msg.value || !state.execCache) return { ...meta, ok: true };
+        const rt = await loadRuntimeMods();
+        const stamp = computeRepoExecStamp(state, absRepo, rt);
+        if (!stamp) return { ...meta, ok: true };
+        if (state.execCache.size >= 128) {
+            const oldestKey = state.execCache.keys().next().value;
+            if (oldestKey !== undefined) state.execCache.delete(oldestKey);
+        }
+        state.execCache.set(`${absRepo}\0${cmd}`, { stamp, editGen: getRepoEditGen(state, absRepo), at: Date.now(), value: msg.value });
+        return { ...meta, ok: true };
+    },
     invalidate: async (state, msg, meta) => {
         const rt = await loadRuntimeMods();
         if (msg.repoRoot) {
+            const absRepo = resolve(msg.repoRoot);
+            bumpRepoEditGen(state, absRepo);
             invalidateDriftCache(state, msg.repoRoot);
-            rt.invalidateGraphCaches(contextDirFor(resolve(msg.repoRoot)));
+            rt.invalidateGraphCaches(contextDirFor(absRepo));
         }
         else {
             state.driftCache.clear();
             state.repoRootCache.clear();
+            state.repoEditGen?.clear();
+            state.execCache?.clear();
             rt.invalidateGraphCaches();
         }
         if (Array.isArray(msg.children)) {
             for (const child of msg.children) {
                 if (child) {
                     const absChild = msg.repoRoot ? resolve(msg.repoRoot, child) : resolve(child);
+                    bumpRepoEditGen(state, absChild);
                     invalidateDriftCache(state, absChild);
                     rt.invalidateGraphCaches(contextDirFor(absChild));
                 }
@@ -550,25 +761,45 @@ const DAEMON_MSG_HANDLERS = {
     cli: (state, msg) => handleCliMessage(state, msg),
 };
 
-async function processDaemonMessage(state, msg) {
-    if (!state.fixedCodeStamp && !state.draining) {
-        if (!state.codeStamp) {
-            state.codeStamp = computeCodeStamp(state.pkgRoot);
-            state.lastCodeStampCheckMs = Date.now();
-        }
-        else {
-            const now = Date.now();
-            if (now - state.lastCodeStampCheckMs >= CODE_STAMP_THROTTLE_MS) {
-                state.lastCodeStampCheckMs = now;
-                const freshStamp = computeCodeStamp(state.pkgRoot);
-                if (freshStamp !== state.codeStamp) {
-                    state.codeStamp = freshStamp;
-                    beginDaemonDrain(state);
-                    return { id: msg.id, version: state.version, codeStamp: state.codeStamp, ok: false, restartRequired: true };
-                }
-            }
-        }
+function readRootFastStamp(pkgRoot) {
+    let sig = '';
+    for (const rel of ['package.json', 'bin', 'src']) {
+        const st = tryStatSync(join(pkgRoot, rel));
+        sig += st ? `${Math.round(st.mtimeMs)}:${st.size}|` : '0|';
     }
+    return sig;
+}
+
+function refreshDaemonCodeStampIfDue(state) {
+    if (state.fixedCodeStamp || state.draining)
+        return false;
+    if (!state.codeStamp) {
+        state.codeStamp = computeCodeStamp(state.pkgRoot);
+        state.rootFastStamp = readRootFastStamp(state.pkgRoot);
+        state.lastCodeStampCheckMs = Date.now();
+        return false;
+    }
+    const now = Date.now();
+    const throttleMs = state.isDevInstall ? DEV_CODE_STAMP_THROTTLE_MS : PROD_CODE_STAMP_THROTTLE_MS;
+    if (now - state.lastCodeStampCheckMs < throttleMs)
+        return false;
+    state.lastCodeStampCheckMs = now;
+    const fastSig = state.isDevInstall ? null : readRootFastStamp(state.pkgRoot);
+    if (!state.isDevInstall && fastSig === state.rootFastStamp)
+        return false;
+    if (fastSig !== null)
+        state.rootFastStamp = fastSig;
+    const freshStamp = computeCodeStamp(state.pkgRoot);
+    if (freshStamp === state.codeStamp)
+        return false;
+    state.codeStamp = freshStamp;
+    beginDaemonDrain(state);
+    return true;
+}
+
+async function processDaemonMessage(state, msg) {
+    if (refreshDaemonCodeStampIfDue(state))
+        return { id: msg.id, version: state.version, codeStamp: state.codeStamp, ok: false, restartRequired: true };
     const meta = { id: msg.id, version: state.version, codeStamp: state.codeStamp };
     const versionMismatch = Boolean(msg.version && msg.version !== state.version);
     const stampMismatch = Boolean(msg.codeStamp && msg.codeStamp !== state.codeStamp);
@@ -625,16 +856,23 @@ function enqueueDaemonRequest(state, conn, msg, onDone = null) {
 
 function handleDaemonRawLine(state, conn, rawLine, onStart = null, onDone = null) {
     if (state.draining || state.closing) {
+        let id = null;
         try {
-            const parsed = JSON.parse(rawLine);
+            id = JSON.parse(rawLine)?.id ?? null;
+        }
+        catch (err) {
+            if (!(err instanceof SyntaxError))
+                throw err;
+            if (!conn.destroyed)
+                conn.end();
+            return;
+        }
+        if (!conn.destroyed) {
             const payload = {
-                id: parsed?.id ?? null, ok: false, restartRequired: true,
+                id, ok: false, restartRequired: true,
                 version: state.version, codeStamp: state.codeStamp,
             };
             conn.end(`${JSON.stringify(payload)}\n`);
-        }
-        catch {
-            try { conn.end(); } catch { /* ignore */ }
         }
         return;
     }
@@ -642,12 +880,14 @@ function handleDaemonRawLine(state, conn, rawLine, onStart = null, onDone = null
     try {
         msg = JSON.parse(rawLine);
     }
-    catch {
-        try {
+    catch (err) {
+        if (!(err instanceof SyntaxError))
+            throw err;
+        if (!conn.destroyed) {
             const line = `${JSON.stringify({ id: null, ok: false, stderr: 'invalid json' })}\n`;
             if (conn.readableEnded) conn.end(line);
             else conn.write(line);
-        } catch { /* ignore */ }
+        }
         return;
     }
     if (typeof onStart === 'function')
@@ -656,10 +896,9 @@ function handleDaemonRawLine(state, conn, rawLine, onStart = null, onDone = null
 }
 
 function endOversizedConnection(conn) {
-    try {
+    if (!conn.destroyed) {
         conn.end(`${JSON.stringify({ id: null, ok: false, stderr: 'request exceeds 2MB line limit' })}\n`);
     }
-    catch { /* ignore */ }
 }
 
 function attachDaemonConnection(state, conn) {
@@ -710,19 +949,24 @@ async function listenDaemonSocket(server, socketPath) {
         server.once('error', rejectListen);
         server.listen(socketPath, () => {
             server.off('error', rejectListen);
-            if (process.platform !== 'win32' && !socketPath.startsWith('\\\\.\\pipe\\')) {
-                try { chmodSync(socketPath, 0o600); } catch { /* ignore */ }
+            if (isUnixSocketPath(socketPath)) {
+                try {
+                    chmodSync(socketPath, 0o600);
+                }
+                catch (err) {
+                    if (!err || typeof err !== 'object' || !('code' in err))
+                        throw err;
+                }
             }
-            resolveListen();
+            resolveListen(captureSocketIdentity(socketPath));
         });
     });
     try {
-        await attemptListen();
+        return await attemptListen();
     }
     catch (err) {
         if (err?.code === 'EADDRINUSE' && !(await cleanStaleSocketOrDetectLive(socketPath))) {
-            await attemptListen();
-            return;
+            return await attemptListen();
         }
         throw err;
     }
@@ -746,38 +990,43 @@ function createDaemonLockHandle(lockPath) {
     let ino = null;
     try {
         writeSync(fd, `${process.pid}\n`);
-        const st = statSync(lockPath);
+    }
+    catch (err) {
+        if (!err || typeof err !== 'object' || !('code' in err))
+            throw err;
+    }
+    finally {
+        tryCloseSync(fd);
+    }
+    const st = tryStatSync(lockPath);
+    if (st) {
         dev = st.dev;
         ino = st.ino;
-    } catch { /* ignore */ }
-    try { closeSync(fd); } catch { /* ignore */ }
+    }
     return {
         acquired: true,
         alreadyRunning: false,
         release: () => {
-            try {
-                if (dev !== null && ino !== null) {
-                    const cur = statSync(lockPath);
-                    if (cur.dev !== dev || cur.ino !== ino) return;
-                }
-                unlinkSync(lockPath);
-            } catch { /* ignore */ }
+            if (dev !== null && ino !== null) {
+                const cur = tryStatSync(lockPath);
+                if (!cur || cur.dev !== dev || cur.ino !== ino) return;
+            }
+            tryUnlinkSync(lockPath);
         },
     };
 }
 
 function tryEvictStaleDaemonLock(lockPath) {
-    try {
-        const st = statSync(lockPath);
-        const rawPid = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10);
-        const stale = Date.now() - st.mtimeMs > 5000 || (Number.isInteger(rawPid) && rawPid > 0 && !isPidAlive(rawPid));
-        if (!stale) return false;
-        const cur = statSync(lockPath);
-        if (cur.dev === st.dev && cur.ino === st.ino) {
-            unlinkSync(lockPath);
-            return true;
-        }
-    } catch { /* lock vanished or unreadable */ }
+    const st = tryStatSync(lockPath);
+    if (!st) return false;
+    const rawText = tryReadFileSync(lockPath, 'utf8');
+    const rawPid = rawText !== null ? Number.parseInt(rawText.trim(), 10) : NaN;
+    const stale = Date.now() - st.mtimeMs > 5000 || (Number.isInteger(rawPid) && rawPid > 0 && !isPidAlive(rawPid));
+    if (!stale) return false;
+    const cur = tryStatSync(lockPath);
+    if (cur && cur.dev === st.dev && cur.ino === st.ino) {
+        return tryUnlinkSync(lockPath);
+    }
     return false;
 }
 
@@ -827,14 +1076,19 @@ export async function startDaemon(opts = {}) {
             socketPath,
             pkgRoot,
             version,
+            isDevInstall: existsSync(join(pkgRoot, '.git')),
             codeStamp: opts.codeStamp || '',
+            rootFastStamp: '',
             fixedCodeStamp: Boolean(opts.codeStamp),
             lastCodeStampCheckMs: opts.codeStamp ? Date.now() : 0,
             idleTimeoutMs,
             sessionCache: createSessionLru(SESSION_CACHE_MAX_ENTRIES, SESSION_CACHE_TTL_MS),
             sessionChains: new Map(),
             driftCache: new Map(),
+            repoEditGen: new Map(),
+            execCache: new Map(),
             repoRootCache: new Map(),
+            warmedRepos: new Set(),
             pendingRefreshTimers: new Map(),
             repoRefreshChains: new Map(),
             activeConns: new Set(),
@@ -846,12 +1100,14 @@ export async function startDaemon(opts = {}) {
             closePromise: null,
             inFlight: 0,
             server: null,
+            socketIdentity: null,
         };
         state.server = createServer({ allowHalfOpen: true }, (conn) => attachDaemonConnection(state, conn));
-        await listenDaemonSocket(state.server, socketPath);
+        state.socketIdentity = await listenDaemonSocket(state.server, socketPath);
         resetDaemonIdleTimer(state);
         if (!state.codeStamp) {
             state.codeStamp = computeCodeStamp(pkgRoot);
+            state.rootFastStamp = readRootFastStamp(pkgRoot);
             state.lastCodeStampCheckMs = Date.now();
         }
 

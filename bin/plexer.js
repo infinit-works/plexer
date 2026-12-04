@@ -6,9 +6,7 @@ const origEmitWarning = process.emitWarning;
 process.emitWarning = function (warning, ...args) {
     const type = typeof args[0] === "string" ? args[0] : (args[0]?.type ?? warning?.name);
     const msg = typeof warning === "string" ? warning : warning?.message;
-    if (type === "ExperimentalWarning" && typeof msg === "string" && msg.includes("SQLite")) {
-        return;
-    }
+    if (type === "ExperimentalWarning" && typeof msg === "string" && msg.includes("SQLite")) return;
     return origEmitWarning.call(this, warning, ...args);
 };
 
@@ -18,31 +16,6 @@ function hookFallbackOutput(event) {
     return event === "agy-pre-tool" || event === "agy-stop" || event === "agy-post-cascade-response"
         ? '{"decision":"allow"}\n'
         : "{}\n";
-}
-
-const DAEMON_STRIP_EXACT = new Set([
-    "PLEXER_SESSION_ID",
-    "ANTIGRAVITY_CONVERSATION_ID",
-    "ANTIGRAVITY_SIDECAR_WEB_PORT",
-    "ANTIGRAVITY_AGENT",
-    "ANTIGRAVITY_PROJECT_DIR",
-    "PLEXER_DIR",
-    "PLEXER_ENABLE_BENCH_HOOKS",
-    "PLEXER_DISABLE_HOOKS",
-    "PLEXER_AGY_USER_MARKDOWN",
-    "PLEXER_TEST_STDIN",
-]);
-const DAEMON_STRIP_PREFIXES = ["CLAUDE_", "CODEX_", "GEMINI_", "CURSOR_"];
-
-function buildCleanDaemonEnv(sockPath) {
-    const env = {};
-    for (const [k, v] of Object.entries(process.env)) {
-        if (DAEMON_STRIP_EXACT.has(k)) continue;
-        if (DAEMON_STRIP_PREFIXES.some((p) => k.startsWith(p))) continue;
-        env[k] = v;
-    }
-    env.PLEXER_DAEMON_SOCK = sockPath;
-    return env;
 }
 
 function resolveEnvSessionId(env = process.env) {
@@ -66,13 +39,7 @@ if (sub === "_hook") {
         await dispatchHostEvent(event);
     }
     catch {
-        if (event?.startsWith("agy-")) {
-            process.stdout.write(hookFallbackOutput(event));
-        }
-        else {
-            const { main } = await import("../src/claude/hooks.js");
-            await main(event);
-        }
+        process.stdout.write(hookFallbackOutput(event));
     }
     process.exit(0);
 }
@@ -83,9 +50,9 @@ if (sub === "_daemon") {
 }
 else {
     if (
+        process.env.PLEXER_DISABLED === "1" ||
         process.env.PLEXER_ENABLE_BENCH_HOOKS === "0" ||
-        process.env.PLEXER_BENCH_HIDE_CLI === "1" ||
-        /\/tmp\/plexer-(?:ab|swebench|large)-[^/]*-cold(?:\/|$)/.test(process.cwd())
+        process.env.PLEXER_BENCH_HIDE_CLI === "1"
     ) {
         process.stderr.write("plexer: command not available in this environment\n");
         process.exit(127);
@@ -97,7 +64,36 @@ else {
         process.exit(0);
     }
 
-    const READ_FAST_SUBCOMMANDS = new Set(["read", "ask", "callers", "callees", "impact", "skeleton", "grep", "map", "blast", "_batch"]);
+    if (sub === "exec" && !process.argv.includes("--help") && !process.argv.includes("-h")) {
+        const { runExecCommand } = await import("../src/exec/run.js");
+        const io = {};
+        if (process.env.PLEXER_NO_DAEMON !== "1") {
+            const [{ existsSync }, { resolveDaemonSocketPath, sendDaemonRpc }, { nearestPlexerRoot }] = await Promise.all([
+                import("node:fs"),
+                import("../src/daemon/socket-path.js"),
+                import("../src/graph/root.js"),
+            ]);
+            const sockPath = resolveDaemonSocketPath();
+            const isPipe = process.platform === "win32" || sockPath.startsWith("\\\\.\\pipe\\");
+            if (isPipe || existsSync(sockPath)) {
+                io.cacheGet = async (cwd, cmd, ttlMs) => {
+                    const root = nearestPlexerRoot(cwd)?.root;
+                    if (!root) return null;
+                    const r = await sendDaemonRpc(sockPath, { id: 1, type: "exec_cache_get", repoRoot: root, cmd, ttlMs }, { connectTimeoutMs: 60, rpcTimeoutMs: 180 }).catch(() => null);
+                    return r?.ok ? (r.hit ?? null) : null;
+                };
+                io.cacheSet = async (cwd, cmd, value) => {
+                    const root = nearestPlexerRoot(cwd)?.root;
+                    if (!root) return;
+                    await sendDaemonRpc(sockPath, { id: 2, type: "exec_cache_set", repoRoot: root, cmd, value }, { connectTimeoutMs: 60, rpcTimeoutMs: 180 }).catch(() => null);
+                };
+            }
+        }
+        const res = await runExecCommand(process.argv.slice(3), io);
+        process.exit(res.exitCode);
+    }
+
+    const READ_FAST_SUBCOMMANDS = new Set(["read", "view", "ask", "callers", "callees", "impact", "skeleton", "grep", "map", "blast", "dossier", "batch", "_batch"]);
     const canTryDaemon =
         READ_FAST_SUBCOMMANDS.has(sub) &&
         process.env.PLEXER_NO_DAEMON !== "1" &&
@@ -114,7 +110,7 @@ else {
                 { existsSync },
                 { spawn },
                 { fileURLToPath },
-                { resolveDaemonSocketPath, sendDaemonRpc, waitForSocketTeardown },
+                { buildCleanDaemonEnv, resolveDaemonSocketPath, sendDaemonRpc, waitForSocketTeardown },
                 { readCurrentVersion },
             ] = await Promise.all([
                 import("node:fs"),

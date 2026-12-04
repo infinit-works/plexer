@@ -9,13 +9,41 @@ const os = require('node:os');
 const path = require('node:path');
 const { StringDecoder } = require('node:string_decoder');
 
+function isFsError(err) {
+    return Boolean(err && typeof err === 'object' && 'code' in err);
+}
+
+function tryStat(filePath) {
+    try {
+        return fs.statSync(filePath);
+    }
+    catch (err) {
+        if (isFsError(err))
+            return null;
+        throw err;
+    }
+}
+
+function tryReadUtf8(filePath) {
+    try {
+        return fs.readFileSync(filePath, 'utf8');
+    }
+    catch (err) {
+        if (isFsError(err))
+            return null;
+        throw err;
+    }
+}
+
 function walkStampTree(dir, acc) {
     let entries;
     try {
         entries = fs.readdirSync(dir, { withFileTypes: true });
     }
-    catch {
-        return;
+    catch (err) {
+        if (isFsError(err))
+            return;
+        throw err;
     }
     for (const entry of entries) {
         const full = path.join(dir, entry.name);
@@ -23,15 +51,14 @@ function walkStampTree(dir, acc) {
             walkStampTree(full, acc);
         }
         else if (entry.isFile()) {
-            try {
-                const st = fs.statSync(full);
-                acc.count += 1;
-                acc.size += st.size;
-                const mtimeMicros = Math.round(st.mtimeMs * 1000);
-                if (mtimeMicros > acc.maxMtime)
-                    acc.maxMtime = mtimeMicros;
-            }
-            catch { /* file vanished mid-scan */ }
+            const st = tryStat(full);
+            if (!st)
+                continue;
+            acc.count += 1;
+            acc.size += st.size;
+            const mtimeMicros = Math.round(st.mtimeMs * 1000);
+            if (mtimeMicros > acc.maxMtime)
+                acc.maxMtime = mtimeMicros;
         }
     }
 }
@@ -40,14 +67,20 @@ function computeCodeStamp(pkgRoot = path.resolve(__dirname, '../..')) {
     let version = '';
     const acc = { count: 0, size: 0, maxMtime: 0 };
     const pkgFile = path.join(pkgRoot, 'package.json');
-    try {
-        version = JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version || '';
-        const st = fs.statSync(pkgFile);
+    const rawPkg = tryReadUtf8(pkgFile);
+    const pkgSt = rawPkg !== null ? tryStat(pkgFile) : null;
+    if (rawPkg !== null && pkgSt) {
+        try {
+            version = JSON.parse(rawPkg).version || '';
+        }
+        catch (err) {
+            if (!(err instanceof SyntaxError))
+                throw err;
+        }
         acc.count += 1;
-        acc.size += st.size;
-        acc.maxMtime = Math.round(st.mtimeMs * 1000);
+        acc.size += pkgSt.size;
+        acc.maxMtime = Math.round(pkgSt.mtimeMs * 1000);
     }
-    catch { /* ignore missing package.json */ }
     walkStampTree(path.join(pkgRoot, 'bin'), acc);
     walkStampTree(path.join(pkgRoot, 'src'), acc);
     return `${version}:${acc.count}:${acc.size}:${acc.maxMtime}`;
@@ -62,7 +95,10 @@ function resolveSocketPath(env = process.env, homeOverride = null) {
         try {
             user = os.userInfo().username.replace(/[^a-zA-Z0-9._-]/g, '_');
         }
-        catch { /* ignore */ }
+        catch (err) {
+            if (!isFsError(err))
+                throw err;
+        }
         return `\\\\.\\pipe\\plexer-daemon-${user}`;
     }
     const xdg = env.XDG_RUNTIME_DIR;
@@ -71,7 +107,10 @@ function resolveSocketPath(env = process.env, homeOverride = null) {
             fs.accessSync(xdg, fs.constants.W_OK);
             return path.join(xdg, 'plexer-daemon.sock');
         }
-        catch { /* fallback */ }
+        catch (err) {
+            if (!isFsError(err))
+                throw err;
+        }
     }
     return path.join(homeOverride || os.homedir(), '.cache', 'plexer', 'daemon.sock');
 }
@@ -94,7 +133,8 @@ function sendRpc(sockPath, reqObj, opts = {}) {
             clearTimeout(connectTimer);
             if (rpcTimer)
                 clearTimeout(rpcTimer);
-            try { sock.destroy(); } catch { /* ignore */ }
+            if (!sock.destroyed)
+                sock.destroy();
             if (err && typeof err === 'object' && !err.phase)
                 err.phase = phase;
             reject(err);
@@ -160,7 +200,8 @@ function isSocketReachable(sockPath, timeoutMs = 40) {
     return new Promise((resolveDone) => {
         const sock = net.createConnection(sockPath);
         const timer = setTimeout(() => {
-            try { sock.destroy(); } catch { /* ignore */ }
+            if (!sock.destroyed)
+                sock.destroy();
             resolveDone(false);
         }, timeoutMs);
         sock.on('connect', () => {
@@ -191,9 +232,61 @@ async function waitForSocketTeardown(sockPath, maxWaitMs = 500) {
     return isPipe ? !(await isSocketReachable(sockPath, 30)) : !fs.existsSync(sockPath);
 }
 
+const DAEMON_KEEP_PLEXER_VARS = new Set([
+    'PLEXER_DAEMON_SOCK',
+    'PLEXER_DEBUG',
+]);
+
+const DAEMON_STRIP_EXACT = new Set([
+    'ANTIGRAVITY_CONVERSATION_ID',
+    'ANTIGRAVITY_SIDECAR_WEB_PORT',
+    'ANTIGRAVITY_AGENT',
+    'ANTIGRAVITY_PROJECT_DIR',
+]);
+
+const DAEMON_STRIP_PREFIXES = ['CLAUDE_', 'CODEX_', 'GEMINI_', 'CURSOR_'];
+
+function isStrippedDaemonEnvKey(k, { keepSidecarEnv = false } = {}) {
+    if (k.startsWith('PLEXER_') && !DAEMON_KEEP_PLEXER_VARS.has(k))
+        return true;
+    if (keepSidecarEnv)
+        return false;
+    if (DAEMON_STRIP_EXACT.has(k))
+        return true;
+    return DAEMON_STRIP_PREFIXES.some((p) => k.startsWith(p));
+}
+
+function buildCleanDaemonEnv(sockPath, opts = {}) {
+    const sourceEnv = opts.env || process.env;
+    const env = {};
+    for (const [k, v] of Object.entries(sourceEnv)) {
+        if (isStrippedDaemonEnvKey(k))
+            continue;
+        env[k] = v;
+    }
+    if (opts.pkgRoot)
+        env.PLUGIN_ROOT = sourceEnv.PLUGIN_ROOT || opts.pkgRoot;
+    if (sockPath)
+        env.PLEXER_DAEMON_SOCK = sockPath;
+    return env;
+}
+
+function stripPoisonedDaemonEnv(targetEnv = process.env, opts = {}) {
+    if (!targetEnv || typeof targetEnv !== 'object')
+        return targetEnv;
+    for (const k of Object.keys(targetEnv)) {
+        if (isStrippedDaemonEnvKey(k, opts))
+            delete targetEnv[k];
+    }
+    return targetEnv;
+}
+
 module.exports = {
+    DAEMON_KEEP_PLEXER_VARS,
+    buildCleanDaemonEnv,
     computeCodeStamp,
     resolveSocketPath,
     sendRpc,
+    stripPoisonedDaemonEnv,
     waitForSocketTeardown,
 };

@@ -11,7 +11,12 @@ import { CLI_PATH, createTempTracker, initGitCommit } from "./helpers/git-fixtur
 
 const { makeTempDir: makeTempRepo, cleanup } = createTempTracker("plexer-mcp-stdio-");
 
-const EXPECTED_TOOLS = [
+const EXPECTED_CODE_MODE_TOOLS = [
+    "plexer_batch",
+    "plexer_edit",
+];
+
+const EXPECTED_LEGACY_TOOLS = [
     "plexer_find_code",
     "plexer_read",
     "plexer_file_api",
@@ -141,7 +146,7 @@ class McpStdioClient {
 after(cleanup);
 
 describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
-    it("validates roots/list from cwd=/tmp, rejects unauthorized dir=\"/\", deduplicates seenSpans, and serves all 9 tools", async () => {
+    it("validates roots/list from cwd=/tmp, rejects unauthorized dir=\"/\", deduplicates seenSpans, and serves default 2-tool code mode AND --legacy-tools 9-tool mode", async () => {
         const repo = makeTempRepo("plexer-mcp-repo-");
         mkdirSync(join(repo, "src"), { recursive: true });
         mkdirSync(join(repo, "test"), { recursive: true });
@@ -183,7 +188,48 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             "utf8",
         );
 
-        const client = new McpStdioClient(tmpdir(), ["mcp"], [repo]);
+        // Part A: Default code mode (`plexer mcp` exposes exact 2 tools: plexer_batch, plexer_edit)
+        const codeClient = new McpStdioClient(tmpdir(), ["mcp"], [repo]);
+        try {
+            const codeInit = await codeClient.request("initialize", { protocolVersion: "2024-11-05" });
+            assert.equal(codeInit.serverInfo.name, "plexer");
+            assert.match(codeInit.instructions || "", /code-mode|plexer_batch/i);
+            codeClient.notify("notifications/initialized");
+
+            const codeList = await codeClient.request("tools/list");
+            const codeNames = codeList.tools.map((t) => t.name);
+            assert.deepEqual(
+                codeNames,
+                EXPECTED_CODE_MODE_TOOLS,
+                `expected default 2 code-mode MCP tools, got ${codeNames.join(", ")}`,
+            );
+
+            const batchRes = await codeClient.request("tools/call", {
+                name: "plexer_batch",
+                arguments: {
+                    ops: [
+                        { op: "ask", query: "calculateLedgerBalance" },
+                        { op: "callers", symbol: "calculateLedgerBalance" },
+                    ],
+                },
+            });
+            assert.equal(batchRes.isError, false, batchRes.content[0].text);
+            assert.ok(codeClient.rootsRequests >= 1, "code-mode server must request roots/list on notifications/initialized");
+            assert.match(batchRes.content[0].text, /calculateLedgerBalance/);
+            assert.match(batchRes.content[0].text, /settleAccount/);
+
+            const codeRootReject = await codeClient.request("tools/call", {
+                name: "plexer_batch",
+                arguments: { ops: [{ op: "map" }], dir: "/" },
+            });
+            assert.equal(codeRootReject.isError, true, 'code-mode dir="/" traversal must be rejected');
+        } finally {
+            const codeExit = await codeClient.close();
+            assert.equal(codeExit, 0, `expected code-mode MCP stdio server exit 0, stderr: ${codeClient.stderr}`);
+        }
+
+        // Part B: Legacy 9-tool mode (`plexer mcp --legacy-tools`)
+        const client = new McpStdioClient(tmpdir(), ["mcp", "--legacy-tools"], [repo]);
         try {
             // 1. initialize + notifications/initialized -> triggers roots/list
             const initRes = await client.request("initialize", { protocolVersion: "2024-11-05" });
@@ -191,10 +237,10 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.ok(typeof initRes.instructions === "string" && initRes.instructions.length > 0);
             client.notify("notifications/initialized");
 
-            // 2. tools/list returns all 9 canonical tools
+            // 2. tools/list returns all 9 canonical legacy tools
             const listRes = await client.request("tools/list");
             const names = listRes.tools.map((t) => t.name);
-            assert.deepEqual(names, EXPECTED_TOOLS, `expected exact 9 MCP tools, got ${names.join(", ")}`);
+            assert.deepEqual(names, EXPECTED_LEGACY_TOOLS, `expected exact 9 legacy MCP tools, got ${names.join(", ")}`);
 
             // 3. Root-validated workspace works from cwd=/tmp WITHOUT passing explicit dir
             const findRes = await client.request("tools/call", {

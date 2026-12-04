@@ -16,9 +16,15 @@ export const PLEXER_MCP_TOOL_CANONICAL = [
     'plexer_check_freshness',
 ];
 
-const CANONICAL_TOOL_SET = new Set(PLEXER_MCP_TOOL_CANONICAL);
+export const PLEXER_CODE_MODE_TOOL_NAMES = [
+    'plexer_batch',
+    'plexer_edit',
+];
 
-export function isCanonicalMcpTool(name) {
-    return CANONICAL_TOOL_SET.has(name);
+const CANONICAL_TOOL_SET = new Set(PLEXER_MCP_TOOL_CANONICAL);
+const CODE_MODE_TOOL_SET = new Set(PLEXER_CODE_MODE_TOOL_NAMES);
+
+export function isPlexerMcpTool(name) {
+    return CANONICAL_TOOL_SET.has(name) || CODE_MODE_TOOL_SET.has(name);
 }
 

@@ -23,12 +23,27 @@
  * Budget: keep this under ~1,000 characters. Observed sibling servers sit at
  * 660–984, and nothing proves a longer one survives un-truncated.
  */
-import { PLEXER_MCP_TOOL_CANONICAL } from './tool-names.js';
+import { PLEXER_CODE_MODE_TOOL_NAMES, PLEXER_MCP_TOOL_CANONICAL } from './tool-names.js';
+
+export { PLEXER_CODE_MODE_TOOL_NAMES };
+
 /** The `select:` argument that loads every plexer tool in one lookup. */
-export function toolSearchQuery() {
-    return `select:${PLEXER_MCP_TOOL_CANONICAL.map((t) => `mcp__plexer__${t}`).join(',')}`;
+export function toolSearchQuery(codeMode = false) {
+    const names = codeMode ? PLEXER_CODE_MODE_TOOL_NAMES : PLEXER_MCP_TOOL_CANONICAL;
+    return `select:${names.map((t) => `mcp__plexer__${t}`).join(',')}`;
 }
-export function mcpInstructions() {
+
+export function codeModeMcpInstructions() {
+    return [
+        'Repo indexed by plexer (code-mode: 2 tools; auto-refreshes). Query first; skip [seen:].',
+        `Load if deferred: ToolSearch "${toolSearchQuery(true)}"`,
+        '- plexer_batch: multi-op read/query batch (`ops`: ask, read, view, callers, callees, grep, skeleton, map, blast, dossier, health, freshness).',
+        '- plexer_edit: AST-guarded edits (`action`: patch | rename) with automatic syntax rollback.',
+    ].join('\n');
+}
+
+export function mcpInstructions(opts = {}) {
+    if (opts?.codeMode) return codeModeMcpInstructions();
     return [
         'Repo indexed by plexer (spans + edges; auto-refreshes). Query first; skip [seen:].',
         `Load all if deferred: ToolSearch "${toolSearchQuery()}"`,

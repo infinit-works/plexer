@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,7 +49,7 @@ function cachedNearestPlexerRoot(dirPath, globalDir) {
     return val;
 }
 const NO_REFRESH_FLAG = ["--no-refresh", "skip the freshness check — answer from the graph as-is"];
-const VIZ_TABS = ["context", "code", "modules", "symbols", "outline", "treemap"];
+const VIZ_TABS = ["context", "code", "files", "symbols", "outline", "treemap"];
 const KNOWN_AGENT_LIST = "codex (agents), adal, cursor, gemini, grok, hermes, antigravity, copilot, kiro, windsurf, claude, opencode";
 const AGENT_ID_ALIASES = {
     codex: "agents",
@@ -95,9 +95,12 @@ const HEALTH_OPTIONS = [
     ["--diff [base]", "restrict findings to files changed in git diff (working tree or vs base ref)"],
     ["--base <ref>", "git base ref for --diff"],
     ["--in <scope...>", "restrict findings to paths under this directory prefix"],
-    ["--only <categories>", "comma-separated detector categories (duplicates,dead,coupling,cohesion,tests,catches,types,traps,slop,security)"],
+    ["--only <categories>", "comma-separated detector categories (duplicates,dead,coupling,cohesion,tests,catches,types,traps,slop,security,integrity)"],
     ["--skip <categories>", "comma-separated detector categories to skip"],
     ["--max <n>", "cap findings shown (default 10, or 'all')"],
+    ["--limit <n>", "alias for --max (cap findings shown, or 'all')"],
+    ["--by-detector", "group findings by detector in `show`"],
+    ["--read-only", "never rewrite .health/state.json during `next`/`show`/`status`"],
     ["--count <n>", "number of queue items for `next` or `backlog`"],
     ["--cluster <name>", "drill into a specific cluster in `next`"],
     ["--depends-on <clusters>", "comma-separated cluster dependency names for `plan cluster create|update`"],
@@ -121,15 +124,14 @@ const HEALTH_OPTIONS = [
     ["--stage-prompt <stage>", "print dynamic prompt for a triage stage"],
     ["--confirm-existing", "fast-track re-confirm an existing triage plan"],
     ["--similarity <n>", "Jaccard similarity threshold for `review --merge` deduplication (default 0.8)"],
-    ["--retrospective", "include historical resolution context in `review --prepare`"],
     ["--stall-kill-seconds <n>", "kill hung review/triage batch subprocess after N idle seconds (default 120)"],
     ["--max-retries <n>", "retry failed review/triage batch subprocesses N times (default 1)"],
     ["--note <text>", "resolution, skip, suppress, or commit-log note"],
     ["--reason <text>", "detailed reason for suppress or false-positive skip (>= 15 chars for --false-positive)"],
-    ["--confirm", "confirm issue resolution"],
+    ["--confirm", "confirm issue resolution or bulk false-positive suppression (>5 items)"],
     ["--attest <text>", "explicit attestation for resolve, permanent skip, suppress, or review import"],
     ["--permanent", "mark skipped issue as permanent `wontfix`"],
-    ["--false-positive", "mark skipped issue as permanent `false_positive` (requires `--attest`)"],
+    ["--false-positive", "mark skipped/suppressed issue as permanent `false_positive` (requires `--reason` >=15 chars or `--attest`)"],
     ["--kind <kind>", "skip kind (`deferred`, `wontfix`, `false_positive`)"],
     ["--lanes", "compute graph-disjoint parallel subagent workstream lanes in `next`"],
     ["--verbose", "include full dimension tables in `next` / `backlog`"],
@@ -199,7 +201,10 @@ async function warnUnsupportedExtensions(exts, ctx) {
 
 function parseTabs(raw, ctx) {
     if (raw === undefined) return undefined;
-    const want = raw.split(",").map((t) => t.trim()).filter(Boolean);
+    const want = [...new Set(raw.split(",").map((t) => {
+        const s = t.trim();
+        return s === "modules" ? "files" : s;
+    }).filter(Boolean))];
     const bad = want.filter((t) => !VIZ_TABS.includes(t));
     if (bad.length > 0 || want.length === 0) {
         ctx.errLine(`✗ --tabs takes a comma-separated subset of ${VIZ_TABS.join(", ")}${bad.length ? ` — got "${bad.join('", "')}"` : ""}`);
@@ -290,10 +295,12 @@ function createIoContext(ioCtx = null) {
     const skipPeelScopes = Boolean(ioCtx?.skipPeelScopes);
     const writeOut = ioCtx?.writeOut || ((chunk) => process.stdout.write(String(chunk ?? "")));
     const writeErr = ioCtx?.writeErr || ((chunk) => process.stderr.write(String(chunk ?? "")));
+    const cacheGet = typeof ioCtx?.cacheGet === "function" ? ioCtx.cacheGet : null;
+    const cacheSet = typeof ioCtx?.cacheSet === "function" ? ioCtx.cacheSet : null;
     const exit = ioCtx?.exit || ((code = 0) => process.exit(code));
     const outLine = (line = "") => writeOut(`${line}\n`);
     const errLine = (line = "") => writeErr(`${line}\n`);
-    return { isCaptured, cwd, sessionId, sessionCache, probeDrift, antigravityPipeCap, skipIgnoredScan, skipPeelScopes, writeOut, writeErr, exit, outLine, errLine };
+    return { isCaptured, cwd, sessionId, sessionCache, probeDrift, antigravityPipeCap, skipIgnoredScan, skipPeelScopes, cacheGet, cacheSet, writeOut, writeErr, exit, outLine, errLine };
 }
 
 class ExternalCliExitSignal extends Error {
@@ -390,7 +397,25 @@ function resolveQueryRootDir(io, getGlobalDir, dir) {
     return root;
 }
 
-async function runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote) {
+function targetsIntersectDrift(root, targetPaths, drift) {
+    if (!drift || !Array.isArray(targetPaths) || targetPaths.length === 0) return false;
+    const dirty = [...(drift.changed ?? []), ...(drift.added ?? [])]
+        .map((p) => String(p).replace(/\\/g, "/").replace(/^\.\//, ""));
+    if (dirty.length === 0) return false;
+    for (const raw of targetPaths) {
+        const spec = String(raw ?? "").trim();
+        if (!spec) continue;
+        const colonIdx = spec.lastIndexOf(":");
+        const filePart = colonIdx > 1 ? spec.slice(0, colonIdx) : spec;
+        const rel = isAbsolute(filePart) ? relative(root, filePart) : filePart;
+        const norm = rel.replace(/\\/g, "/").replace(/^\.\//, "");
+        if (!norm || norm.startsWith("..")) continue;
+        if (dirty.some((d) => d === norm || d.endsWith(`/${norm}`))) return true;
+    }
+    return false;
+}
+
+async function runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote, targetPaths = []) {
     const outDir = contextDirFor(root, globalDir);
     const [{ wiringPath }, { sqliteHasGraph }, { probeDrift, isClean, driftCount }, { triggerBackgroundSync }] = await Promise.all([
         import("../context/node-file.js"),
@@ -402,6 +427,8 @@ async function runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGrap
         return false;
     const drift = io.probeDrift ? io.probeDrift(root, outDir) : probeDrift(root, outDir);
     if (drift !== null && isClean(drift)) return true;
+    if (targetsIntersectDrift(root, targetPaths, drift))
+        return false;
     if (drift === null || driftCount(drift) > 3) {
         if (!globalDir) triggerBackgroundSync(root);
         return true;
@@ -412,8 +439,8 @@ async function runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGrap
         timer = setTimeout(() => { timedOut = true; resolveTimeout({ timedOut: true }); }, 400);
         if (typeof timer.unref === "function") timer.unref();
     });
-    const refreshPromise = ensureFreshGraph(root, { contextDir: globalDir, disabled: false });
-    refreshPromise.catch(() => {});
+    const refreshPromise = ensureFreshGraph(root, { contextDir: globalDir, disabled: false })
+        .catch(() => ({ timedOut: true }));
     const winner = await Promise.race([refreshPromise, timeoutPromise]);
     if (timer) clearTimeout(timer);
     if (winner?.timedOut || timedOut) {
@@ -425,7 +452,7 @@ async function runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGrap
     return true;
 }
 
-async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded = false } = {}) {
+async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded = false, targetPaths = [] } = {}) {
     if (opts.refresh === false) return;
     const globalDir = getGlobalDir();
     const root = resolve(io.cwd, dir);
@@ -440,7 +467,7 @@ async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded 
         if (note) io.errLine(note);
         return;
     }
-    if (bounded && await runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote))
+    if (bounded && await runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote, targetPaths))
         return;
     const r = await ensureFreshGraph(root, { contextDir: globalDir, disabled: false });
     const note = refreshNote(r);
@@ -821,7 +848,7 @@ async function executeSkeletonAction(ctx, filesArg, opts) {
     const { rawList, dirArg } = ctx.splitTrailingDir(filesArg);
     const files = rawList.flatMap((f) => String(f).split(",").map((x) => x.trim()).filter(Boolean));
     const dir = ctx.queryRoot(dirArg);
-    await ctx.refreshBefore(dir, opts, { bounded: true });
+    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: files });
     const [{ skeleton, formatSkeleton }, { readWorkspaceMeta }] = await Promise.all([
         import("../ask/skeleton.js"),
         import("../graph/workspace-path.js"),
@@ -889,7 +916,72 @@ async function recordReadSeenSpans(sessionId, r, agyState, rendered, agyPipeCap,
     if (touched) saveAgyContext(sessionId, targetState, { sessionCache: ctx.io.sessionCache });
 }
 
+async function executeViewAction(ctx, fileArg, focusArgs, opts) {
+    const dir = ctx.queryRoot(".");
+    const globalDir = ctx.getGlobalDir();
+    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: fileArg ? [fileArg] : [] });
+    const { buildFoldedFileView } = await import("../ask/fold.js");
+    const focus = [
+        ...(Array.isArray(focusArgs) ? focusArgs : []),
+        ...(opts.focus ? String(opts.focus).split(",") : []),
+    ].map((s) => s.trim()).filter(Boolean);
+    const r = buildFoldedFileView(dir, fileArg, {
+        contextDir: globalDir,
+        focus,
+        lines: opts.lines,
+    });
+    if (r.error) {
+        ctx.errLine(r.error);
+        ctx.exit(1);
+    }
+    if (opts.json) {
+        ctx.outLine(JSON.stringify(r, null, 2));
+        return;
+    }
+    ctx.outLine(r.text);
+    const sessionId = ctx.getSessionId();
+    if (sessionId && r.expandedRanges?.length) {
+        try {
+            const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
+                import("../hosts/engine/agy-context.js"),
+                import("../agy/spans.js"),
+            ]);
+            const agyState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
+            if (agyState) {
+                agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === "object" ? agyState.seenSpans : {};
+                for (const [s, e] of r.expandedRanges) {
+                    mergeSpan(agyState.seenSpans, r.file, s, e);
+                }
+                saveAgyContext(sessionId, agyState, { sessionCache: ctx.io.sessionCache });
+            }
+        } catch { /* non-fatal */ }
+    }
+}
+
+function executeFoldReadAction(ctx, spansArg, opts) {
+    const first = String((Array.isArray(spansArg) ? spansArg[0] : spansArg) || "");
+    const colonIdx = first.lastIndexOf(":");
+    const filePart = colonIdx > 0 ? first.slice(0, colonIdx) : first;
+    const targetPart = colonIdx > 0 ? first.slice(colonIdx + 1) : "";
+    const isRange = /^L?\d+(?:-L?\d+)?$/i.test(targetPart);
+    const extraFocus = (Array.isArray(spansArg) ? spansArg.slice(1) : []).map((s) => {
+        const idx = String(s).lastIndexOf(":");
+        return idx > 0 ? String(s).slice(idx + 1) : String(s);
+    });
+    return executeViewAction(ctx, filePart, isRange ? extraFocus : [targetPart, ...extraFocus].filter(Boolean), {
+        ...opts,
+        lines: isRange ? targetPart : undefined,
+    });
+}
+
+async function loadReadSessionState(ctx, full, sessionId) {
+    if (full || !sessionId) return null;
+    const { readEngineSession } = await import("../hosts/engine/agy-context.js");
+    return readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
+}
+
 async function executeReadAction(ctx, spansArg, opts) {
+    if (opts.fold) return executeFoldReadAction(ctx, spansArg, opts);
     const { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
     const dir = ctx.queryRoot(dirArg);
     const globalDir = ctx.getGlobalDir();
@@ -900,20 +992,17 @@ async function executeReadAction(ctx, spansArg, opts) {
     const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
     const federateRead = isWs ? (await import("../graph/workspace.js")).federateRead : null;
     if (isWs || opts.callers || !canFastSliceExplicitSpans(dir, rawList)) {
-        await ctx.refreshBefore(dir, opts, { bounded: true });
+        await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: rawList });
     }
     const full = Boolean(opts.full);
     const callers = Boolean(opts.callers);
     const agyPipeCap = Boolean(ctx.io.antigravityPipeCap);
     const sessionId = ctx.getSessionId();
-    let agyState = null;
-    if (!full && sessionId) {
-        const { readEngineSession } = await import("../hosts/engine/agy-context.js");
-        agyState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
-    }
+    const agyState = await loadReadSessionState(ctx, full, sessionId);
+    const readOpts = { full, callers, seenSpans: agyState?.seenSpans, antigravityPipeCap: agyPipeCap };
     const r = isWs
-        ? federateRead(dir, globalDir, rawList, { full, callers, seenSpans: agyState?.seenSpans, antigravityPipeCap: agyPipeCap })
-        : readSpans(dir, rawList, { contextDir: globalDir, full, callers, seenSpans: agyState?.seenSpans, antigravityPipeCap: agyPipeCap });
+        ? federateRead(dir, globalDir, rawList, readOpts)
+        : readSpans(dir, rawList, { contextDir: globalDir, ...readOpts });
     const rendered = opts.json ? "" : formatReadSpans(r);
     await recordReadSeenSpans(sessionId, r, agyState, rendered, agyPipeCap, ctx);
     if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
@@ -1020,16 +1109,28 @@ function parseBatchCoalescibleGrep(argv) {
     return { key, fixed, ignoreCase, context, source, full, noRefresh, forceRefresh, dir, session, inScopes: normIn, pattern: state.positionals[0] };
 }
 
-function buildSingleBatchQueueItem(raw, firstIdx, parentSessionId, parentDir) {
+const BATCH_MUTATING_SUBCOMMANDS = new Set(["patch", "rename"]);
+const BATCH_NO_REFRESH_SUPPORTED = new Set([
+    "read", "view", "ask", "callers", "callees", "impact", "skeleton", "grep", "map", "blast", "dossier", "patch", "rename",
+]);
+
+function buildSingleBatchQueueItem(raw, firstIdx, parentSessionId, parentDir, skipAutoNoRefresh = false) {
     const subArgv = [];
     const hasSession = raw.some((a) => a === "--session" || a.startsWith("--session="));
     const hasDir = raw.some((a) => a === "--dir" || a.startsWith("--dir="));
     if (parentSessionId && !hasSession) subArgv.push("--session", parentSessionId);
     if (parentDir && !hasDir) subArgv.push("--dir", parentDir);
     subArgv.push(...raw);
-    if (firstIdx > 0 && !subArgv.includes("--no-refresh") && !subArgv.includes("--refresh"))
+    if (
+        firstIdx > 0 &&
+        !skipAutoNoRefresh &&
+        BATCH_NO_REFRESH_SUPPORTED.has(raw[0]) &&
+        !subArgv.includes("--no-refresh") &&
+        !subArgv.includes("--refresh")
+    ) {
         subArgv.push("--no-refresh");
-    return { subArgv, skipPeelScopes: false };
+    }
+    return { subArgv, cmd: raw[0], isMutating: BATCH_MUTATING_SUBCOMMANDS.has(raw[0]), skipPeelScopes: false };
 }
 
 function buildCoalescedGrepQueueItem(e, parentSessionId, parentDir) {
@@ -1043,19 +1144,27 @@ function buildCoalescedGrepQueueItem(e, parentSessionId, parentDir) {
     else if (e.source === false) subArgv.push("--no-source");
     if (e.full) subArgv.push("--full");
     for (const sc of e.inScopes) subArgv.push("--in", sc);
-    if (e.noRefresh || (e.firstIdx > 0 && !e.forceRefresh)) subArgv.push("--no-refresh");
+    if (e.noRefresh || (e.firstIdx > 0 && !e.afterMutation && !e.forceRefresh)) subArgv.push("--no-refresh");
     else if (e.forceRefresh) subArgv.push("--refresh");
     subArgv.push(...e.patterns);
-    return { subArgv, skipPeelScopes: true };
+    return { subArgv, cmd: "grep", isMutating: false, skipPeelScopes: true };
 }
 
 function buildCoalescedBatchQueue(commands, parentSessionId, parentDir) {
     const groupsByKey = new Map();
     const entries = [];
+    let seenMutation = false;
     for (let i = 0; i < commands.length; i++) {
+        const cmdName = commands[i]?.[0];
+        if (BATCH_MUTATING_SUBCOMMANDS.has(cmdName)) {
+            groupsByKey.clear();
+            entries.push({ firstIdx: i, argv: [...commands[i]], coalescedMultiGrep: false, afterMutation: seenMutation });
+            seenMutation = true;
+            continue;
+        }
         const parsed = parseBatchCoalescibleGrep(commands[i]);
         if (!parsed) {
-            entries.push({ firstIdx: i, argv: [...commands[i]], coalescedMultiGrep: false });
+            entries.push({ firstIdx: i, argv: [...commands[i]], coalescedMultiGrep: false, afterMutation: seenMutation });
             continue;
         }
         const existing = groupsByKey.get(parsed.key);
@@ -1064,14 +1173,44 @@ function buildCoalescedBatchQueue(commands, parentSessionId, parentDir) {
             if (parsed.forceRefresh) existing.forceRefresh = true;
             if (!parsed.noRefresh) existing.noRefresh = false;
         } else {
-            const group = { ...parsed, firstIdx: i, patterns: [parsed.pattern], isGroup: true };
+            const group = { ...parsed, firstIdx: i, patterns: [parsed.pattern], isGroup: true, afterMutation: seenMutation };
             groupsByKey.set(parsed.key, group);
             entries.push(group);
         }
     }
     return entries.map((e) => (!e.isGroup || e.patterns.length < 2)
-        ? buildSingleBatchQueueItem(e.isGroup ? commands[e.firstIdx] : e.argv, e.firstIdx, parentSessionId, parentDir)
+        ? buildSingleBatchQueueItem(e.isGroup ? commands[e.firstIdx] : e.argv, e.firstIdx, parentSessionId, parentDir, e.afterMutation)
         : buildCoalescedGrepQueueItem(e, parentSessionId, parentDir));
+}
+
+async function invalidateSessionFilesAfterEdit(ctx, files) {
+    const relFiles = (files ?? []).filter(Boolean);
+    if (relFiles.length === 0) return;
+    const sessionId = ctx.getSessionId();
+    const { invalidateEditedSpans, normalizeRelFile } = await import("../util/spans.js");
+    const invalidateState = (st) => {
+        if (!st || typeof st !== "object") return false;
+        let changed = false;
+        for (const f of relFiles) {
+            if (st.seenSpans && invalidateEditedSpans(st.seenSpans, f, 1)) changed = true;
+            const norm = normalizeRelFile(f);
+            if (st.seenMtimes && norm in st.seenMtimes) { delete st.seenMtimes[norm]; changed = true; }
+            if (st.fileSliceCounts && norm in st.fileSliceCounts) { delete st.fileSliceCounts[norm]; changed = true; }
+            if (st.lastFileReadEnd && norm in st.lastFileReadEnd) { delete st.lastFileReadEnd[norm]; changed = true; }
+        }
+        return changed;
+    };
+    if (sessionId) {
+        const cached = ctx.io.sessionCache?.get?.(sessionId);
+        const cachedChanged = cached ? invalidateState(cached) : false;
+        const { readEngineSession, saveAgyContext } = await import("../hosts/engine/agy-context.js");
+        const st = cached ?? readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
+        if (invalidateState(st) || cachedChanged) {
+            saveAgyContext(sessionId, st, { sessionCache: ctx.io.sessionCache });
+        }
+    } else if (ctx.io.sessionCache && typeof ctx.io.sessionCache.values === "function") {
+        for (const st of ctx.io.sessionCache.values()) invalidateState(st);
+    }
 }
 
 async function executeBatchAction(ctx, payloadArgs) {
@@ -1088,12 +1227,16 @@ async function executeBatchAction(ctx, payloadArgs) {
     const blocks = [];
     const errors = [];
     let anySuccess = false;
+    let mutated = false;
     for (let i = 0; i < queue.length; i++) {
         const item = queue[i];
         const res = await runBatchSubcommandCaptured(ctx, item.subArgv, {
-            skipIgnoredScan: blocks.length > 0,
+            skipIgnoredScan: blocks.length > 0 && !mutated,
             skipPeelScopes: item.skipPeelScopes,
         });
+        if (item.isMutating && res.exitCode === 0 && !item.subArgv.includes("--dry-run")) {
+            mutated = true;
+        }
         if (res.stdout.trim())
             blocks.push(res.stdout.trimEnd());
         if (res.stderr.trim())
@@ -1142,16 +1285,107 @@ function registerQueryCommands(program, ctx) {
         .description("Read one or more exact file:Lx-Ly line spans or file:symbol spans (or unique basenames) with L<n>: line numbers ($0, offline)")
         .argument("<spans...>", "one or more file:Lx-Ly, file:Lx, file:symbol, or file spans")
         .option("--full", "return full requested spans without the 9 KB batch cap")
+        .option("--fold", "AST-fold the enclosing file: keep focused symbol(s) verbatim and collapse unrelated sibling bodies")
         .option("--callers", "append top cross-file callers for symbols inside each read span")
         .option("--json", "output the result as JSON")
         .option(...NO_REFRESH_FLAG)
         .action((spansArg, opts) => executeReadAction(ctx, spansArg, opts));
 
     program
-        .command("_batch", { hidden: true })
-        .description("Internal batched read-only runner bounded under 9 KB stdout")
+        .command("view")
+        .description("AST-folded file view: keep imports and focused symbol(s) verbatim with L<n>: lines while folding sibling bodies to 1-line signatures")
+        .argument("<file>", "repo-relative file path or unique basename")
+        .argument("[focus...]", "optional symbol names to expand verbatim")
+        .option("-f, --focus <syms>", "comma-separated symbol names to expand verbatim")
+        .option("-l, --lines <ranges>", "comma-separated Lx-Ly line ranges to expand verbatim")
+        .option("--json", "output folded view metadata and text as JSON")
+        .option(...NO_REFRESH_FLAG)
+        .action((fileArg, focusArgs, opts) => executeViewAction(ctx, fileArg, focusArgs, opts));
+
+    program
+        .command("batch")
+        .alias("_batch")
+        .description("Run multiple plexer commands (ask/read/view/callers/grep/skeleton/patch/rename/dossier) in 1 call bounded under 9 KB stdout")
         .argument("<payload...>", "base64url JSON argv list or ';;'-separated commands")
         .action((payloadArgs) => executeBatchAction(ctx, payloadArgs));
+
+    program
+        .command("patch")
+        .description("AST-guarded symbol or line-range edit without duplicating old Target code (`<file:symbol>` or `<file:Lx-Ly>`)")
+        .argument("<target>", "target span (`<file:symbol>` or `<file:Lx-Ly>`)")
+        .option("-b, --body <text>", "replacement body text (reads stdin if omitted and not --delete)")
+        .option("--body-file <path>", "read replacement body text from file")
+        .option("--insert-before", "insert body before target span instead of replacing")
+        .option("--insert-after", "insert body after target span instead of replacing")
+        .option("--delete", "delete the target span")
+        .option("--dry-run", "preview patch diff and run AST syntax guard without writing")
+        .option("--json", "output structured patch result as JSON")
+        .option(...NO_REFRESH_FLAG)
+        .action(async (target, opts) => {
+            const { applyPlexerPatch } = await import("../edit/patch.js");
+            const dir = ctx.queryRoot(".");
+            let body = opts.body;
+            if (opts.bodyFile) {
+                body = readFileSync(resolve(ctx.cwd, opts.bodyFile), "utf8");
+            } else if (body === undefined && !opts.delete && !process.stdin.isTTY) {
+                body = readFileSync(0, "utf8");
+            }
+            const r = await applyPlexerPatch(dir, target, {
+                contextDir: ctx.getGlobalDir(),
+                body,
+                insertBefore: Boolean(opts.insertBefore),
+                insertAfter: Boolean(opts.insertAfter),
+                delete: Boolean(opts.delete),
+                dryRun: Boolean(opts.dryRun),
+                noRefresh: opts.refresh === false,
+            });
+            if (r.ok && !r.dryRun && r.file) {
+                await invalidateSessionFilesAfterEdit(ctx, [r.file]);
+            }
+            if (opts.json) {
+                ctx.outLine(JSON.stringify(r, null, 2));
+                if (!r.ok) ctx.exit(1);
+                return;
+            }
+            if (!r.ok) {
+                ctx.errLine(`✗ ${r.error}`);
+                ctx.exit(1);
+            }
+            ctx.outLine(`${r.dryRun ? "[dry-run] " : ""}patched ${r.file} (${r.oldSpan}, -${r.linesRemoved}/+${r.linesAdded}L)\n${r.diff}`);
+        });
+
+    program
+        .command("rename")
+        .description("Graph-guided, AST-validated multi-file symbol rename in 1 call (atomic with Tree-sitter syntax guard)")
+        .argument("<oldName>", "existing symbol identifier")
+        .argument("<newName>", "replacement symbol identifier")
+        .option("--in <path>", "restrict rename to path prefix — repeatable", collectRepeatableIn)
+        .option("--dry-run", "preview affected files and validate syntax without writing")
+        .option("--json", "output structured rename result as JSON")
+        .option(...NO_REFRESH_FLAG)
+        .action(async (oldName, newName, opts) => {
+            const { applyPlexerRename } = await import("../edit/rename.js");
+            const dir = ctx.queryRoot(".");
+            const r = await applyPlexerRename(dir, oldName, newName, {
+                contextDir: ctx.getGlobalDir(),
+                in: opts.in,
+                dryRun: Boolean(opts.dryRun),
+                noRefresh: opts.refresh === false,
+            });
+            if (r.ok && !r.dryRun && Array.isArray(r.files)) {
+                await invalidateSessionFilesAfterEdit(ctx, r.files.map((f) => f.file).filter(Boolean));
+            }
+            if (opts.json) {
+                ctx.outLine(JSON.stringify(r, null, 2));
+                if (!r.ok) ctx.exit(1);
+                return;
+            }
+            if (!r.ok) {
+                ctx.errLine(`✗ ${r.error}`);
+                ctx.exit(1);
+            }
+            ctx.outLine(r.summary);
+        });
 }
 
 async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
@@ -1159,7 +1393,8 @@ async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
     const symbols = rawList.flatMap((s) => String(s).split(",").map((x) => x.trim()).filter(Boolean));
     const symbolOrList = symbols.length === 1 ? symbols[0] : symbols;
     const dir = ctx.queryRoot(dirArg);
-    await ctx.refreshBefore(dir, opts, { bounded: true });
+    const fileLikeTargets = symbols.filter((s) => s.includes("/") || /\.[A-Za-z0-9]{1,8}$/.test(s));
+    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: fileLikeTargets });
     const globalDir = ctx.getGlobalDir();
     const [{ runCallersCommand, resolveDirection, resolveCliDepth }, { readWorkspaceMeta }] = await Promise.all([
         import("../graph/traverse-cli.js"),
@@ -1177,7 +1412,7 @@ async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
             agyState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
         }
         await ctx.runExternal(() => runWorkspaceCallers(dir, globalDir, symbolOrList, {
-            direction, depth, in: opts.in, source: useSource, full: opts.full, json: opts.json,
+            direction, depth, in: opts.in, source: useSource, full: opts.full, links: Boolean(opts.links), json: opts.json,
             seenSpans: agyState?.seenSpans ?? null,
         }));
         if (agyState && sessionId) {
@@ -1187,7 +1422,7 @@ async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
         return;
     }
     await ctx.runExternal(() => runCallersCommand(symbolOrList, dir, {
-        direction, depth: opts.depth, in: opts.in, source: useSource, full: opts.full, json: opts.json, globalDir, sessionId: ctx.getSessionId(),
+        direction, depth: opts.depth, in: opts.in, source: useSource, full: opts.full, links: Boolean(opts.links), json: opts.json, globalDir, sessionId: ctx.getSessionId(),
     }));
 }
 
@@ -1228,6 +1463,7 @@ function registerCallersAndBlastCommands(program, ctx) {
         .option("--source", "inline definition and call-site source excerpts for the target and top callers (default: true)")
         .option("--no-source", "return symbol headers and 1-line call quotes only without full source blocks")
         .option("--full", "inline extended source excerpts")
+        .option("--links", "also list incoming doc, manifest, workflow, and asset links referencing matched symbols")
         .option("--in <path>", "narrow matches to nodes at or under this path prefix — repeatable", collectRepeatableIn)
         .option("--json", "output as JSON")
         .option(...NO_REFRESH_FLAG)
@@ -1246,6 +1482,7 @@ function registerCallersAndBlastCommands(program, ctx) {
         cmd.option("--source", "inline definition and call-site source excerpts (default: true)")
             .option("--no-source", "return symbol headers and 1-line call quotes only")
             .option("--full", "inline extended source excerpts")
+            .option("--links", "also list incoming doc, manifest, workflow, and asset links referencing matched symbols")
             .option("--in <path>", "narrow matches to nodes at or under this path prefix — repeatable", collectRepeatableIn)
             .option("--json", "output as JSON")
             .option(...NO_REFRESH_FLAG)
@@ -1337,7 +1574,7 @@ async function executeGrepAction(ctx, patternsArg, opts) {
     const combinedScopes = [...new Set([...optScopes, ...peeledScopes])];
     const inScope = combinedScopes.length === 0 ? undefined : (combinedScopes.length === 1 ? combinedScopes[0] : combinedScopes);
     const patternOrList = patterns.length === 1 ? patterns[0] : patterns;
-    await ctx.refreshBefore(dir, opts, { bounded: true });
+    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: combinedScopes });
     const globalDir = ctx.getGlobalDir();
     const parsedContext = parseGrepContextOption(opts, ctx);
     const explicitContext = parsedContext !== undefined || Boolean(opts.full);
@@ -1397,10 +1634,10 @@ async function executeMapAction(ctx, dirArg, opts) {
     if (readWorkspaceMeta(root, globalDir)) {
         const [{ runWorkspaceMap }, histMod] = await Promise.all([
             import("../graph/workspace-cli.js"),
-            opts.churn ? import("../blast/history.js") : Promise.resolve({}),
+            opts.churn || opts.since ? import("../blast/history.js") : Promise.resolve({}),
         ]);
         await ctx.runExternal(() => runWorkspaceMap(root, globalDir, {
-            maxDirs: maxDirsW, json: Boolean(opts.json), churn: Boolean(opts.churn), since: opts.since,
+            maxDirs: maxDirsW, json: Boolean(opts.json), churn: Boolean(opts.churn || opts.since), since: opts.since,
             analyzeGitHistory: histMod.analyzeGitHistory,
         }));
         return;
@@ -1411,9 +1648,9 @@ async function executeMapAction(ctx, dirArg, opts) {
     ]);
     const contextDir = contextDirFor(root, globalDir);
     let gitHistory = null;
-    if (opts.churn) {
+    if (opts.churn || opts.since) {
         const { analyzeGitHistory } = await import("../blast/history.js");
-        gitHistory = analyzeGitHistory(root, contextDir);
+        gitHistory = analyzeGitHistory(root, contextDir, opts.since ? { since: opts.since } : {});
     }
     const graph = loadGraphCached(contextDir);
     if (!graph) {
@@ -1451,9 +1688,24 @@ function registerSearchAndMapCommands(program, ctx) {
         .argument(...DIR_ARG)
         .option("--max-dirs <n>", "max directory entries shown, rest counted into dropped (default 16)")
         .option("--churn", "include git commit churn × complexity hotspots")
+        .option("--since <when>", "git history window for --churn hotspots (default: 365.days)")
         .option("--json", "output as JSON")
         .option(...NO_REFRESH_FLAG)
         .action((dirArg, opts) => executeMapAction(ctx, dirArg, opts));
+
+    program
+        .command("dossier")
+        .description("Compact verified repo dossier: test/build/lint commands, ecosystems, top dirs, and hub files ($0, cached in plexer/.cache/dossier.json)")
+        .argument(...DIR_ARG)
+        .option("--force", "rebuild dossier from disk manifests and graph")
+        .option("--json", "output dossier as JSON")
+        .option(...NO_REFRESH_FLAG)
+        .action(async (dirArg, opts) => {
+            const { getOrBuildRepoDossier, formatRepoDossier } = await import("../context/dossier.js");
+            const dir = ctx.queryRoot(dirArg);
+            const d = getOrBuildRepoDossier(dir, { contextDir: ctx.getGlobalDir(), force: Boolean(opts.force) });
+            ctx.outLine(opts.json ? JSON.stringify(d, null, 2) : formatRepoDossier(d));
+        });
 }
 
 async function executeVizAction(ctx, dirArg, opts) {
@@ -1485,7 +1737,7 @@ async function executeVizAction(ctx, dirArg, opts) {
         ctx.exit(1);
     }
     if (!existsSync(join(contextDir, ".graph"))) {
-        ctx.errLine(`! no codebase graph found at ${join(contextDir, ".graph")} — run \`plexer build\` to populate Modules/Symbols`);
+        ctx.errLine(`! no codebase graph found at ${join(contextDir, ".graph")} — run \`plexer build\` to populate Files/Symbols`);
     }
     const { startVizServer } = await import("../viz/serve.js");
     const srv = await startVizServer({
@@ -1518,17 +1770,19 @@ function registerVizAndMcpCommands(program, ctx) {
         .option("--no-open", "don't open the browser")
         .option("--export <dir>", "write one self-contained index.html instead of serving")
         .option("--title <text>", "subtitle shown beside the repo name in an exported page")
-        .option("--tabs <list>", "tabs the exported page offers, comma separated: context,code,modules,symbols,outline,treemap")
+        .option("--tabs <list>", "tabs the exported page offers, comma separated: context,code,files,symbols,outline,treemap")
         .action((dirArg, opts) => executeVizAction(ctx, dirArg, opts));
 
     program
         .command("mcp")
-        .description("Serve the graph over MCP (stdio) — exposes plexer_find_code, plexer_read, plexer_trace_calls, plexer_find_all, plexer_file_api, plexer_repo_map, plexer_blast, plexer_health and plexer_check_freshness")
+        .description("Serve the graph over MCP (stdio) — 2 ultra-compact code-mode tools by default (-76% schema prefix), or 9 tools with --legacy-tools")
         .argument(...DIR_ARG)
-        .action(async (dirArg) => {
+        .option("--code-mode", "expose only 2 compact programmatic tools (plexer_batch + plexer_edit) for minimal tool-schema overhead (default)")
+        .option("--legacy-tools", "expose all 9 individual legacy MCP tools instead of default code mode")
+        .action(async (dirArg, opts) => {
             const dir = ctx.queryRoot(dirArg);
             const { startMcpServer } = await import("../mcp/server.js");
-            startMcpServer(dir, ctx.getGlobalDir(), ctx.currentVersion);
+            startMcpServer(dir, ctx.getGlobalDir(), ctx.currentVersion, { codeMode: !opts.legacyTools, legacyTools: Boolean(opts.legacyTools) });
         });
 }
 
@@ -1565,6 +1819,9 @@ async function executeHealthAction(ctx, positionalArgs, opts) {
     const { runHealthCommand } = await import("../health/health-cli.js");
     await ctx.runExternal(() => runHealthCommand(dir, positionalArgs || [], {
         ...opts,
+        max: opts.max ?? opts.limit,
+        byDetector: Boolean(opts.byDetector),
+        readOnly: Boolean(opts.readOnly),
         contextDir: globalDir,
         noBadge: opts.badge === false,
         noBudget: opts.budget === false,
@@ -1726,7 +1983,72 @@ async function executeRetractCommand(ctx, dir, opts) {
     ctx.errLine("\n✓ plexer wiring removed.");
 }
 
-function registerHostLifecycleCommands(program, ctx) {
+async function buildExecDaemonCacheIo(ctx) {
+    if (ctx.io.cacheGet || ctx.io.cacheSet) {
+        return {
+            ...(ctx.io.cacheGet ? { cacheGet: ctx.io.cacheGet } : {}),
+            ...(ctx.io.cacheSet ? { cacheSet: ctx.io.cacheSet } : {}),
+        };
+    }
+    if (process.env.PLEXER_NO_DAEMON === "1" || ctx.program.opts().daemon === false) return {};
+    const { createExecDaemonCacheClient } = await import("../util/exec-cache-client.js");
+    return createExecDaemonCacheClient((cwd) => nearestPlexerRoot(cwd)?.root);
+}
+
+async function executeExecAction(ctx, cmdArgs, opts) {
+    const { runExecCommand } = await import("../exec/run.js");
+    const passthrough = ["--cwd", ctx.cwd];
+    if (opts.raw) passthrough.push("--raw");
+    if (opts.cache === false) passthrough.push("--no-cache");
+    if (opts.maxBytes) passthrough.push("--max-bytes", String(opts.maxBytes));
+    if (opts.sh) passthrough.push("--sh", String(opts.sh));
+    if (opts.b64) passthrough.push("--b64", String(opts.b64));
+    if (Array.isArray(cmdArgs) && cmdArgs.length) passthrough.push("--", ...cmdArgs);
+    const cacheIo = await buildExecDaemonCacheIo(ctx);
+    const res = await runExecCommand(passthrough, {
+        ...cacheIo,
+        out: (s) => ctx.writeOut(s),
+        err: (s) => ctx.writeErr(s),
+    });
+    if (res.exitCode !== 0) ctx.exit(res.exitCode);
+}
+
+async function executeConfigAction(ctx, action, key, value, opts) {
+    const mod = await import("../config/middleware.js");
+    const repoRoot = opts.global ? null : resolveQueryRootDir(ctx.io, ctx.getGlobalDir, ".");
+    const cfgOpts = { global: Boolean(opts.global), repoRoot, overrideDir: ctx.getGlobalDir() };
+    if (action === "reset") {
+        const r = mod.resetMiddlewareConfig(cfgOpts);
+        ctx.outLine(opts.json ? JSON.stringify(r, null, 2) : `Reset middleware config (${r.path})`);
+        return;
+    }
+    if (action === "set") {
+        if (!key || value === undefined) {
+            ctx.errLine("Usage: plexer config set <key> <value> [--global]");
+            ctx.exit(1);
+        }
+        const r = mod.setMiddlewareConfigValue(key, value, cfgOpts);
+        ctx.outLine(opts.json ? JSON.stringify(r, null, 2) : `Set ${r.key}=${r.value} (${r.path})`);
+        return;
+    }
+    const cfg = mod.loadMiddlewareConfig(repoRoot, { overrideDir: ctx.getGlobalDir() });
+    const lookupKey = key && action === "get" ? key : (action !== "get" && action in cfg ? action : null);
+    if (key && action === "get" && !(key in cfg)) {
+        ctx.errLine(`Unknown config key: ${key}`);
+        ctx.exit(1);
+    }
+    if (lookupKey) {
+        ctx.outLine(opts.json ? JSON.stringify({ [lookupKey]: cfg[lookupKey] }) : String(cfg[lookupKey]));
+        return;
+    }
+    if (opts.json) {
+        ctx.outLine(JSON.stringify(cfg, null, 2));
+        return;
+    }
+    for (const [k, v] of Object.entries(cfg)) ctx.outLine(`${k}=${v}`);
+}
+
+function registerHostLifecycleCommands(program, ctx, regOpts = {}) {
     program
         .command("init")
         .description("Wire Plexer globally (PATH binary, skills, hooks) and into a target repository")
@@ -1772,6 +2094,29 @@ function registerHostLifecycleCommands(program, ctx) {
         .option("--no-global", "leave out-of-repo files alone (~/.local/bin, ~/.agents, ~/.claude, ~/.codex, ~/.gemini)")
         .option("--json", "output removed/planned entries as JSON")
         .action((dir, opts) => executeRetractCommand(ctx, dir, opts));
+
+    const execCmd = program
+        .command("exec")
+        .description("Run a shell command with deterministic token-saving output compression (test/git/lint/generic filters + spill log)")
+        .option("--raw", "disable output compression and pass stdout/stderr through verbatim")
+        .option("--no-cache", "bypass plexerd mtime-validated read-only exec cache")
+        .option("--max-bytes <n>", "maximum compressed stdout byte cap (default 6000)")
+        .option("--sh <cmd>", "execute a shell command string via sh/bash -c")
+        .option("--b64 <base64>", "execute a base64-encoded shell command string")
+        .allowUnknownOption(true)
+        .argument("[cmd...]", "command and arguments to run");
+    if (regOpts.enableExecPassThrough) execCmd.passThroughOptions();
+    execCmd.action((cmdArgs, opts) => executeExecAction(ctx, cmdArgs, opts));
+
+    program
+        .command("config")
+        .description("Get, set, or reset middleware token-economy configuration (stored in plexer/.cache/middleware.json or ~/.config/plexer/config.json)")
+        .argument("[action]", "get | set | reset (default: get)", "get")
+        .argument("[key]", "config key (e.g. execCompress, terse, compactWarnTokens)")
+        .argument("[value]", "new value for `set`")
+        .option("-g, --global", "read or write ~/.config/plexer/config.json instead of repo cache")
+        .option("--json", "output configuration as JSON")
+        .action((action, key, value, opts) => executeConfigAction(ctx, action, key, value, opts));
 }
 
 const COMMAND_GROUP_MAP = new Map([
@@ -1781,13 +2126,18 @@ const COMMAND_GROUP_MAP = new Map([
     ["ask", "query"],
     ["skeleton", "query"],
     ["read", "query"],
+    ["view", "query"],
+    ["batch", "query"],
     ["_batch", "query"],
+    ["patch", "query"],
+    ["rename", "query"],
     ["callers", "callers"],
     ["callees", "callers"],
     ["impact", "callers"],
     ["blast", "callers"],
     ["grep", "search"],
     ["map", "search"],
+    ["dossier", "search"],
     ["viz", "viz"],
     ["mcp", "viz"],
     ["health", "health"],
@@ -1795,26 +2145,49 @@ const COMMAND_GROUP_MAP = new Map([
     ["setup", "host"],
     ["uninstall", "host"],
     ["retract", "host"],
+    ["config", "host"],
+    ["exec", "host"],
 ]);
 
-function detectCliSubcommandGroup(argv) {
-    if (!Array.isArray(argv) || argv.length <= 2) return null;
+function isHelpOrVersionFlag(tok) {
+    return tok === "-h" || tok === "--help" || tok === "-v" || tok === "-V" || tok === "--version";
+}
+
+function findCliSubcommandIndex(argv) {
     for (let i = 2; i < argv.length; i++) {
         const a = String(argv[i]);
-        if (a === "--") break;
-        if (a === "-h" || a === "--help" || a === "-v" || a === "-V" || a === "--version") return null;
-    }
-    for (let i = 2; i < argv.length; i++) {
-        const a = String(argv[i]);
+        if (a === "--") return -1;
+        if (isHelpOrVersionFlag(a)) return -1;
         if (a === "--no-daemon" || a.startsWith("--dir=") || a.startsWith("--session=")) continue;
         if ((a === "--dir" || a === "--session") && i + 1 < argv.length) {
             i++;
             continue;
         }
-        if (a.startsWith("-")) return null;
-        return COMMAND_GROUP_MAP.get(a) ?? null;
+        return a.startsWith("-") ? -1 : i;
     }
-    return null;
+    return -1;
+}
+
+function hasTrailingHelpOrVersion(argv, startIdx) {
+    for (let i = startIdx; i < argv.length; i++) {
+        const a = String(argv[i]);
+        if (a === "--") return false;
+        if (isHelpOrVersionFlag(a)) return true;
+    }
+    return false;
+}
+
+function detectCliSubcommandName(argv) {
+    if (!Array.isArray(argv) || argv.length <= 2) return null;
+    const subIdx = findCliSubcommandIndex(argv);
+    if (subIdx === -1) return null;
+    const sub = String(argv[subIdx]);
+    if (sub === "exec") {
+        const nextTok = argv[subIdx + 1];
+        return (nextTok === "-h" || nextTok === "--help") ? null : "exec";
+    }
+    if (hasTrailingHelpOrVersion(argv, subIdx + 1)) return null;
+    return COMMAND_GROUP_MAP.has(sub) ? sub : null;
 }
 
 const FAST_READ_COMMANDS = new Set(["ask", "read", "skeleton", "callers", "callees", "grep"]);
@@ -1874,6 +2247,8 @@ function findFastReadCommandIndex(args, globalOpts) {
 
 const FAST_CMD_SPEC_BOOLS = {
     ask: { "--no-graph-rank": ["graphRank", false], "--semantic": ["semantic", true] },
+    callers: { "--links": ["links", true] },
+    callees: { "--links": ["links", true] },
     skeleton: { "--all-matches": ["allMatches", true] },
     grep: { "-i": ["ignoreCase", true], "--ignore-case": ["ignoreCase", true], "-F": ["fixed", true], "--fixed": ["fixed", true] },
 };
@@ -1989,13 +2364,16 @@ export async function runCli(argv = process.argv, ioCtx = null) {
         .option("--dir <path>", "context graph directory (default: <repo>/plexer)")
         .option("--session <id>", "optional session id for seen-span deduplication")
         .option("--no-daemon", "skip the local plexerd socket fast-path");
-    const group = detectCliSubcommandGroup(normalizedArgv);
+    const subcmd = detectCliSubcommandName(normalizedArgv);
+    const group = subcmd ? (COMMAND_GROUP_MAP.get(subcmd) ?? null) : null;
+    const isExecSubcmd = subcmd === "exec";
+    if (isExecSubcmd) program.enablePositionalOptions();
     if (!group || group === "build") registerBuildAndCheckCommands(program, ctx);
     if (!group || group === "query") registerQueryCommands(program, ctx);
     if (!group || group === "callers") registerCallersAndBlastCommands(program, ctx);
     if (!group || group === "search") registerSearchAndMapCommands(program, ctx);
     if (!group || group === "viz") registerVizAndMcpCommands(program, ctx);
     if (!group || group === "health") registerHealthCommand(program, ctx);
-    if (!group || group === "host") registerHostLifecycleCommands(program, ctx);
+    if (!group || group === "host") registerHostLifecycleCommands(program, ctx, { enableExecPassThrough: isExecSubcmd });
     await program.parseAsync(normalizedArgv);
 }

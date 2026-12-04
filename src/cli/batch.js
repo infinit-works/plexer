@@ -3,9 +3,17 @@
  * water-fill stdout cap so chained agent shell calls never spill to disk.
  */
 
+import { truncateFenceSafeBytes } from '../util/truncate.js';
+
 export const BATCH_MAX_BYTES = 8800;
+export const BATCH_SUBCOMMAND_ALIASES = {
+    search: 'grep',
+    refs: 'callers',
+    deps: 'callees',
+};
 export const BATCHABLE_SUBCOMMANDS = new Set([
     'read',
+    'view',
     'ask',
     'callers',
     'callees',
@@ -14,7 +22,19 @@ export const BATCHABLE_SUBCOMMANDS = new Set([
     'grep',
     'map',
     'blast',
+    'dossier',
+    'patch',
+    'rename',
 ]);
+
+function normalizeBatchArgv(argv) {
+    if (!Array.isArray(argv) || argv.length === 0)
+        return null;
+    const mapped = BATCH_SUBCOMMAND_ALIASES[argv[0]] ?? argv[0];
+    if (!BATCHABLE_SUBCOMMANDS.has(mapped))
+        return null;
+    return mapped === argv[0] ? argv : [mapped, ...argv.slice(1)];
+}
 
 function stepBatchTokenChar(src, i, state) {
     const ch = src[i];
@@ -94,8 +114,17 @@ function splitBatchSegments(joined) {
 
 function normalizeDecodedList(parsed) {
     return parsed
-        .map((item) => (Array.isArray(item) ? item.map(String) : tokenizeBatchSegment(item)))
-        .filter((argv) => argv.length > 0 && BATCHABLE_SUBCOMMANDS.has(argv[0]));
+        .map((item) => normalizeBatchArgv(Array.isArray(item) ? item.map(String) : tokenizeBatchSegment(item)))
+        .filter(Boolean);
+}
+
+function tryParseJsonArray(text) {
+    try {
+        const parsed = JSON.parse(text);
+        return Array.isArray(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
 }
 
 export function decodeBatchPayload(rawArgs) {
@@ -104,54 +133,29 @@ export function decodeBatchPayload(rawArgs) {
         return [];
 
     if (!joined.includes(' ')) {
-        try {
-            const decoded = Buffer.from(joined, 'base64url').toString('utf8');
-            const parsed = JSON.parse(decoded);
-            if (Array.isArray(parsed))
-                return normalizeDecodedList(parsed);
-        }
-        catch { /* fall through to text parsing */ }
+        const decoded = Buffer.from(joined, 'base64url').toString('utf8');
+        const parsed = tryParseJsonArray(decoded);
+        if (parsed)
+            return normalizeDecodedList(parsed);
     }
 
     if (joined.startsWith('[')) {
-        try {
-            const parsed = JSON.parse(joined);
-            if (Array.isArray(parsed))
-                return normalizeDecodedList(parsed);
-        }
-        catch { /* ignore */ }
+        const parsed = tryParseJsonArray(joined);
+        if (parsed)
+            return normalizeDecodedList(parsed);
     }
 
     return splitBatchSegments(joined)
-        .map((seg) => tokenizeBatchSegment(seg))
-        .filter((argv) => argv.length > 0 && BATCHABLE_SUBCOMMANDS.has(argv[0]));
+        .map((seg) => normalizeBatchArgv(tokenizeBatchSegment(seg)))
+        .filter(Boolean);
 }
 
 function trimBlockToBytes(block, maxBytes) {
-    const trimmed = block.trimEnd();
-    if (Buffer.byteLength(trimmed, 'utf8') <= maxBytes)
-        return trimmed;
-
-    const lines = trimmed.split('\n');
-    const kept = [];
-    let bytes = 0;
-    const footer = '  … [truncated in batch — re-run standalone with --full if needed]';
-    const budget = Math.max(120, maxBytes - Buffer.byteLength(footer, 'utf8') - 8);
-    let inFence = false;
-
-    for (const line of lines) {
-        const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
-        if (bytes + lineBytes > budget && kept.length >= 2)
-            break;
-        kept.push(line);
-        bytes += lineBytes;
-        if (line.trimStart().startsWith('```'))
-            inFence = !inFence;
-    }
-    if (inFence)
-        kept.push('```');
-    kept.push(footer);
-    return kept.join('\n');
+    return truncateFenceSafeBytes(block.trimEnd(), maxBytes, {
+        footer: '  … [truncated in batch — re-run standalone with --full if needed]',
+        minKeepLines: 2,
+        reserveBytes: 8,
+    });
 }
 
 /**

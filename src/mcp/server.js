@@ -4,7 +4,7 @@
  */
 import { createInterface } from 'node:readline';
 import { fileUriToPath } from '../util/paths.js';
-import { TOOLS, callTool } from './tools.js';
+import { CODE_MODE_TOOLS, TOOLS, callTool } from './tools.js';
 import { mcpInstructions } from './instructions.js';
 import { readCurrentVersion } from '../util/cli-meta.js';
 let stdoutClosed = false;
@@ -36,8 +36,8 @@ function reply(id, result) {
 function replyError(id, code, message) {
     send({ jsonrpc: '2.0', id, error: { code, message } });
 }
-function advertised() {
-    return TOOLS;
+function advertised(codeMode = true) {
+    return codeMode ? CODE_MODE_TOOLS : TOOLS;
 }
 function parseRootUris(roots) {
     if (!Array.isArray(roots)) return [];
@@ -99,22 +99,22 @@ function handleMcpToolCall(id, params, root, dirOverride, sessionState, lifecycl
 const MCP_METHOD_HANDLERS = {
     initialize: (id, params, ctx) => {
         if (id === undefined) return;
-        const hasTools = advertised().length > 0;
+        const hasTools = advertised(ctx.codeMode).length > 0;
         reply(id, {
             protocolVersion: params?.protocolVersion ?? '2024-11-05',
             capabilities: { tools: {} },
             serverInfo: { name: 'plexer', version: ctx.version },
-            ...(hasTools ? { instructions: mcpInstructions() } : {}),
+            ...(hasTools ? { instructions: mcpInstructions({ codeMode: ctx.codeMode }) } : {}),
         });
     },
     'notifications/initialized': (_id, _params, ctx) => ctx.requestRoots(),
     'notifications/roots/list_changed': (_id, _params, ctx) => ctx.requestRoots(),
     'notifications/cancelled': () => {},
     ping: (id) => { if (id !== undefined) reply(id, {}); },
-    'tools/list': (id) => {
+    'tools/list': (id, _params, ctx) => {
         if (id === undefined) return;
         reply(id, {
-            tools: advertised().map((t) => ({
+            tools: advertised(ctx.codeMode).map((t) => ({
                 name: t.name, description: t.description, inputSchema: t.inputSchema,
                 ...(t.annotations ? { annotations: t.annotations } : {}),
             })),
@@ -142,11 +142,14 @@ function dispatchMcpMessage(msg, ctx) {
     }
 }
 
-export function startMcpServer(root = process.cwd(), dirOverride, version = readCurrentVersion(import.meta.url)) {
+export function startMcpServer(root = process.cwd(), dirOverride, version = readCurrentVersion(import.meta.url), opts = {}) {
     const lifecycle = { pendingCalls: 0, stdinEnded: false };
     const sessionState = { seenSpans: {}, seenSpansByRepo: {}, roots: null, pendingRoots: null };
     const { requestRoots, pendingClientReqs } = createMcpRootsRequester(sessionState);
-    const ctx = { root, dirOverride, version, sessionState, lifecycle, requestRoots, pendingClientReqs };
+    const codeMode = opts?.legacyTools === true
+        ? false
+        : (opts?.codeMode !== undefined ? Boolean(opts.codeMode) : true);
+    const ctx = { root, dirOverride, version, codeMode, sessionState, lifecycle, requestRoots, pendingClientReqs };
     const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
     rl.on('line', (line) => {
         const text = line.trim();

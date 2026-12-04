@@ -19,6 +19,8 @@ export function ensureSocketParentDir(sockPath) {
     mkdirSync(dirname(sockPath), { recursive: true });
 }
 
+export const buildCleanDaemonEnv = ipc.buildCleanDaemonEnv;
+export const stripPoisonedDaemonEnv = ipc.stripPoisonedDaemonEnv;
 export const computeCodeStamp = ipc.computeCodeStamp;
 export const waitForSocketTeardown = ipc.waitForSocketTeardown;
 export const sendDaemonRpc = ipc.sendRpc;
