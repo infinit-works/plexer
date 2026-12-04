@@ -23,9 +23,8 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve 
 import { invalidateGraphCaches } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { buildGraph } from "../graph/build.js";
-import { languageOf } from "../graph/extract.js";
-import { genericLangOf, loadWasmLanguage, parseWasm } from "../graph/generic.js";
-import { normalizeLuauForParse } from "../graph/luau.js";
+import { inspectSyntaxErrorsSync, warmAstGuardGrammars } from "../util/ast-guard.js";
+import { isFileLikeNode, tryRealpath, tryUnlinkSync } from "../util/fs.js";
 import { toPosixPath as toPosix } from "../util/paths.js";
 import { resolveSafeRepoFile, spanRange } from "../util/span.js";
 import {
@@ -34,11 +33,15 @@ import {
     isEntrypointPath,
     isSymbolReferencedAcrossRepo,
 } from "./graph-checks.js";
+import { ISSUE_STATUS } from "./constants.js";
+import { ARTIFACT_EDGE_RELATIONS } from "./graph-topology.js";
 import { remapMovedIssuePaths } from "./queue.js";
-import { findUnusedImportEditOnLine } from "./source-checks.js";
-import { detectGitContext } from "./state.js";
+import { buildStrippedTokenLineIndex, findUnusedImportEditOnLine } from "./source-imports.js";
+import { collectShadowedLuauSchedulerNames } from "./source-traps.js";
+import { detectGitContext, remapPlanIdsInPlace } from "./state.js";
 import {
     createCodeStripState,
+    hasInlineSuppression,
     hasWordToken,
     loadPackageEntrypoints,
     SCORED_ZONES,
@@ -58,68 +61,27 @@ export const AVAILABLE_FIXERS = [
     "unreferenced-exports",
 ];
 
-const AUTOFIX_PARSED_LANGS = new Map();
-
-function autofixWasmNameForFile(relPath) {
-    const ext = extname(String(relPath || "")).toLowerCase();
-    const depthLang = languageOf(relPath);
-    if (depthLang) return depthLang;
-    const gen = genericLangOf(relPath);
-    if (gen?.wasm) return gen.wasm;
-    if (ext === ".luau") return "luau";
-    if (ext === ".lua") return "lua";
-    return null;
-}
+const OPT_IN_ONLY_FIXERS = [
+    "unused-imports",
+    "unreferenced-exports",
+    "luau-strict-header",
+    "luau-hoist-getservice",
+];
 
 /**
- * Warm Tree-sitter WASM grammars for autofix syntax validation across `filePaths`.
+ * Warm Tree-sitter WASM grammars for autofix and move syntax validation across `filePaths`.
  */
 export async function warmAutofixGrammars(filePaths = []) {
-    const wasmNames = new Set();
-    for (const f of filePaths) {
-        const w = autofixWasmNameForFile(f);
-        if (w && !AUTOFIX_PARSED_LANGS.has(w)) wasmNames.add(w);
-    }
-    if (wasmNames.size === 0) return;
-    await Promise.all(
-        [...wasmNames].map(async (w) => {
-            const lang = await loadWasmLanguage(w);
-            if (lang) AUTOFIX_PARSED_LANGS.set(w, lang);
-        }),
-    );
+    return warmAstGuardGrammars(filePaths);
 }
 
 /**
- * Parse `sourceText` in memory via Tree-sitter and return total `ERROR`/`MISSING` node count,
- * or `null` if no warmed grammar covers `relPath`.
+ * Parse `sourceText` in memory via shared Tree-sitter AST guard and return total `ERROR`/`MISSING`
+ * node count, or `null` if no warmed grammar covers `relPath`.
  */
 function countSyntaxErrorsWithTreeSitter(relPath, sourceText) {
-    const wasm = autofixWasmNameForFile(relPath);
-    if (!wasm) return null;
-    const language = AUTOFIX_PARSED_LANGS.get(wasm);
-    if (!language) return null;
-    const parseInput = wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText;
-    const root = parseWasm(language, parseInput);
-    if (!root) return null;
-    try {
-        let errorCount = 0;
-        const stack = [root];
-        while (stack.length > 0) {
-            const node = stack.pop();
-            if (!node) continue;
-            if (node.type === "ERROR" || node.isError || node.isMissing) {
-                errorCount += 1;
-                continue;
-            }
-            const count = node.childCount || 0;
-            for (let c = count - 1; c >= 0; c--) {
-                stack.push(node.child(c));
-            }
-        }
-        return errorCount;
-    } finally {
-        root._tree?.delete?.();
-    }
+    const res = inspectSyntaxErrorsSync(relPath, sourceText);
+    return res ? res.errorCount : null;
 }
 
 function recordTopLevelLuauLine(trimmedScan, codeOnly, existingTopServices, topLevelLocals) {
@@ -154,32 +116,6 @@ function scanExistingTopLuauServices(lines) {
         scanDepth = stepLuauBlockDepth(scanDepth, codeOnly);
     }
     return { existingTopServices, topLevelLocals };
-}
-
-function collectShadowedLuauSchedulerNames(lines) {
-    const shadowed = new Set();
-    const names = ["wait", "spawn", "delay"];
-    const strippedLines = stripCodeLines(lines, { isLuau: true });
-    for (const cleaned of strippedLines) {
-        if (!cleaned.trim()) continue;
-        for (const name of names) {
-            if (
-                new RegExp(`\\blocal\\s+function\\s+${name}\\b`).test(cleaned) ||
-                new RegExp(`\\bfunction\\s+${name}\\s*\\(`).test(cleaned) ||
-                new RegExp(`\\blocal\\s+[A-Za-z0-9_,\\s]*\\b${name}\\b\\s*(?:=|,|$)`).test(cleaned)
-            ) {
-                shadowed.add(name);
-            }
-        }
-        const fnParamMatch = /\bfunction(?:\s+[A-Za-z_][A-Za-z0-9_.:]*)?\s*\(([^)]*)\)/.exec(cleaned);
-        if (fnParamMatch) {
-            for (const p of fnParamMatch[1].split(",")) {
-                const pName = p.split(":")[0].trim();
-                if (names.includes(pName)) shadowed.add(pName);
-            }
-        }
-    }
-    return shadowed;
 }
 
 function stepLuauBlockStack(state, cleanedCode) {
@@ -234,14 +170,7 @@ function hasMultiDeclaratorExport(rawLine) {
 
 function createLineArrayReader(rootDir) {
     const absRoot = rootDir ? resolve(rootDir) : null;
-    let realRoot = absRoot;
-    if (absRoot) {
-        try {
-            realRoot = realpathSync(absRoot);
-        } catch {
-            /* fallback */
-        }
-    }
+    const realRoot = absRoot ? tryRealpath(absRoot) || absRoot : null;
     const cache = new Map();
     return (relPath) => {
         if (!absRoot || !realRoot) return [];
@@ -257,7 +186,7 @@ function buildExportScanMaps(graph) {
     const fileNodes = graph.nodes.filter((n) => n.kind === "file");
     const symbolsByFile = new Map();
     for (const n of graph.nodes) {
-        if (n.kind === "file" || !n.path) continue;
+        if (isFileLikeNode(n) || !n.path) continue;
         let list = symbolsByFile.get(n.path);
         if (!list) {
             list = [];
@@ -269,6 +198,7 @@ function buildExportScanMaps(graph) {
     const incomingCrossFile = new Map();
     const importersByPath = new Map();
     for (const edge of graph.edges || []) {
+        if (ARTIFACT_EDGE_RELATIONS.has(edge.relation)) continue;
         const src = nodeById.get(edge.source);
         const tgt = nodeById.get(edge.target);
         if (!src || !tgt || src.path === tgt.path) continue;
@@ -301,7 +231,7 @@ function collectUnreferencedExportLinesByFile(graph, rootDir = null) {
     const referencedFileLines = new Set();
 
     for (const n of graph.nodes) {
-        if (n.kind === "file" || !n.exported || !n.path) continue;
+        if (isFileLikeNode(n) || !n.exported || !n.path) continue;
         const fileSymbols = symbolsByFile.get(n.path) || [];
         if (isEntrypointPath(n.path, fileSymbols, packageEntrypoints) || isDynamicLoaderChild(n.path, dynamicLoaderInfo)) {
             continue;
@@ -328,8 +258,9 @@ function collectUnreferencedExportLinesByFile(graph, rootDir = null) {
     return linesByFile;
 }
 
-function applyUnusedImportFixOnLine(line, trimmed, lines, lineIdx, lineNum, fileEdits, isPy = false, isLuau = false) {
-    const res = findUnusedImportEditOnLine(line, trimmed, lines, lineIdx, isPy, isLuau);
+function applyUnusedImportFixOnLine(line, trimmed, lines, lineIdx, lineNum, fileEdits, isPy = false, isLuau = false, tokenLines = null) {
+    if (hasInlineSuppression(lines, lineNum, "unused_imports")) return null;
+    const res = findUnusedImportEditOnLine(line, trimmed, lines, lineIdx, isPy, isLuau, tokenLines);
     if (!res) return null;
     fileEdits.push({ line: lineNum, fixer: "unused-imports", before: trimmed, after: res.after });
     return { action: res.action, line: res.line };
@@ -367,12 +298,14 @@ function hasPrecedingEarlyReturnOrEnvGuard(lines, lineIdx, luauState) {
     return false;
 }
 
-function fixLuauSchedulerOnLine(line, trimmed, lineNum, shadowedSchedulerNames, fileEdits) {
+function fixLuauSchedulerOnLine(line, trimmed, lines, lineNum, shadowedSchedulerNames, fileEdits) {
+    if (hasInlineSuppression(lines, lineNum, "luau_quality")) return line;
     const replaced = line.replace(
-        /--\[(=*)\[[\s\S]*?\]\1\]|\[(=*)\[[\s\S]*?\]\2\]|(["'`])(?:\\.|(?!\3)[^\\])*\3|--.*$|(^|[^.\w:"'])(?<!\bfunction\s+)\b(wait|spawn)(\s*\()/g,
+        /--\[(=*)\[[\s\S]*?\]\1\]|\[(=*)\[[\s\S]*?\]\2\]|(["'`])(?:\\.|(?!\3)[^\\])*\3|--.*$|(^|[^.\w:"'])(?<!\bfunction\s+)\b(wait|spawn|delay)(\s*\()/g,
         (match, _cEq, _sEq, _quote, pre, fn, paren) => {
             if (!fn || shadowedSchedulerNames?.has(fn)) return match;
-            return `${pre}${fn === "spawn" ? "task.defer" : "task.wait"}${paren}`;
+            const replacement = fn === "spawn" ? "task.defer" : fn === "delay" ? "task.delay" : "task.wait";
+            return `${pre}${replacement}${paren}`;
         },
     );
     if (replaced !== line) {
@@ -382,6 +315,7 @@ function fixLuauSchedulerOnLine(line, trimmed, lineNum, shadowedSchedulerNames, 
 }
 
 function trySplitLuauInstanceNewParent(line, trimmed, lines, lineIdx, lineNum, fileEdits) {
+    if (hasInlineSuppression(lines, lineNum, "luau_quality")) return null;
     const instMatch = /^(\s*)(local\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*Instance\.new\(\s*["'][A-Za-z0-9_]+["'])\s*,\s*([^)]+)\)\s*$/.exec(line);
     if (!instMatch) return null;
     const [, indent, prefix, varName, parentExpr] = instMatch;
@@ -394,6 +328,7 @@ function trySplitLuauInstanceNewParent(line, trimmed, lines, lineIdx, lineNum, f
 }
 
 function tryHoistLuauGetServiceLine(line, trimmed, lines, lineIdx, lineNum, hoistedServices, existingTopServices, topLevelLocals, luauState, fileEdits) {
+    if (hasInlineSuppression(lines, lineNum, "luau_quality")) return false;
     const svcMatch = /^(\s*)local\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*game:GetService\(\s*["']([A-Za-z0-9_]+)["']\s*\)\s*$/.exec(line);
     if (!svcMatch || svcMatch[2] !== svcMatch[3]) return false;
     const svcName = svcMatch[3];
@@ -421,7 +356,7 @@ function applyLuauLineFixers(
 ) {
     if (trimmed.startsWith("--")) return { action: "keep", line };
     if (flags.wantScheduler) {
-        line = fixLuauSchedulerOnLine(line, trimmed, lineNum, shadowedSchedulerNames, fileEdits);
+        line = fixLuauSchedulerOnLine(line, trimmed, lines, lineNum, shadowedSchedulerNames, fileEdits);
     }
     if (flags.wantInstanceNewParent) {
         const splitRes = trySplitLuauInstanceNewParent(line, trimmed, lines, lineIdx, lineNum, fileEdits);
@@ -578,17 +513,22 @@ function isRemovableDebugLogLine(trimmed, lines, i, isLuau, isPy) {
     );
 }
 
-function applyGeneralLineFixers(line, trimmed, lines, i, lineNum, isLuau, wasInLongBracket, flags, unrefExportLines, fileEdits) {
+function applyGeneralLineFixers(line, trimmed, lines, i, lineNum, isLuau, wasInLongBracket, flags, unrefExportLines, fileEdits, tokenLines = null) {
     let modified = false;
     if (flags.wantUnusedImports && !wasInLongBracket && !trimmed.startsWith("//") && !trimmed.startsWith("--") && !(flags.isPy && trimmed.startsWith("#"))) {
-        const impRes = applyUnusedImportFixOnLine(line, trimmed, lines, i, lineNum, fileEdits, Boolean(flags.isPy), isLuau);
+        const impRes = applyUnusedImportFixOnLine(line, trimmed, lines, i, lineNum, fileEdits, Boolean(flags.isPy), isLuau, tokenLines);
         if (impRes) {
             modified = true;
             if (impRes.action === "remove") return { remove: true, line, modified };
             line = impRes.line;
         }
     }
-    if (flags.wantUnreferencedExports && unrefExportLines.has(lineNum) && !hasMultiDeclaratorExport(line)) {
+    if (
+        flags.wantUnreferencedExports &&
+        unrefExportLines.has(lineNum) &&
+        !hasMultiDeclaratorExport(line) &&
+        !hasInlineSuppression(lines, lineNum, "unreferenced_exports")
+    ) {
         const stripped = line.replace(/^(\s*)export\s+((?:async\s+)?function\b|const\b|let\b|var\b|class\b)/, "$1$2");
         if (stripped !== line) {
             modified = true;
@@ -618,13 +558,21 @@ function processSingleFixLine(
     pendingParents,
     mappedLines,
     fileEdits,
+    tokenLines = null,
 ) {
-    if (flags.wantDebugLogs && !wasInLongBracket && isRemovableDebugLogLine(trimmed, lines, i, isLuau, Boolean(flags.isPy))) {
+    if (
+        flags.wantDebugLogs &&
+        !wasInLongBracket &&
+        isRemovableDebugLogLine(trimmed, lines, i, isLuau, Boolean(flags.isPy)) &&
+        !hasInlineSuppression(lines, lineNum, "debug_logs")
+    ) {
         fileEdits.push({ line: lineNum, fixer: "debug-logs", before: trimmed, after: "<removed>" });
         return { modified: true };
     }
 
-    const genRes = applyGeneralLineFixers(rawLine, trimmed, lines, i, lineNum, isLuau, wasInLongBracket, flags, unrefExportLines, fileEdits);
+    const genRes = applyGeneralLineFixers(
+        rawLine, trimmed, lines, i, lineNum, isLuau, wasInLongBracket, flags, unrefExportLines, fileEdits, tokenLines,
+    );
     if (genRes.remove) return { modified: true };
 
     let line = genRes.line;
@@ -656,8 +604,12 @@ function autofixSingleFileLines(lines, isLuau, flags, existingTopServices, topLe
     let mappedLines = [];
     const hoistedServices = new Set();
     const shadowedSchedulerNames = isLuau && flags.wantScheduler ? collectShadowedLuauSchedulerNames(lines) : new Set();
+    // Pre-tokenize stripped lines once per file to avoid O(N^2) re-stripping in `unused-imports`.
+    const tokenLines = flags.wantUnusedImports
+        ? buildStrippedTokenLineIndex(stripCodeLines(lines, { isPy: Boolean(flags.isPy), isLuau }))
+        : null;
 
-    if (isLuau && flags.wantStrictHeader) {
+    if (isLuau && flags.wantStrictHeader && !hasInlineSuppression(lines, 1, "type_bypasses")) {
         const firstNonEmpty = lines.find((l) => l.trim().length > 0) || "";
         if (!/^--!(?:strict|nonstrict|nocheck)\b/.test(firstNonEmpty.trim())) {
             mappedLines.push({ text: "--!strict", origLine: null });
@@ -702,6 +654,7 @@ function autofixSingleFileLines(lines, isLuau, flags, existingTopServices, topLe
             pendingParents,
             mappedLines,
             fileEdits,
+            tokenLines,
         );
         if (stepRes.modified) modified = true;
     }
@@ -722,23 +675,12 @@ function remapShiftedIssueKey(state, id, iss, oldStart) {
     return nextId;
 }
 
-function remapPlanIssueIdsAfterShift(plan, idRenames) {
-    if (idRenames.size === 0 || !plan || typeof plan !== "object") return;
-    const remapArr = (arr) => (Array.isArray(arr) ? arr.map((x) => idRenames.get(x) || x) : arr);
-    plan.queue_order = remapArr(plan.queue_order);
-    plan.promoted_ids = remapArr(plan.promoted_ids);
-    plan.deferred_ids = remapArr(plan.deferred_ids);
-    for (const c of Object.values(plan.clusters || {})) {
-        if (Array.isArray(c?.issue_ids)) c.issue_ids = remapArr(c.issue_ids);
-    }
-}
-
 function shiftRemainingOpenIssuesInFile(state, relPath, lineMapper, justFixedIds, plan = null) {
     if (!lineMapper || !state?.issues) return;
     const idRenames = new Map();
     for (const [id, iss] of Object.entries(state.issues)) {
         if (justFixedIds.has(id) || iss.file !== relPath) continue;
-        if ((iss.status !== "open" && iss.status !== "deferred") || !Number.isFinite(iss.line) || iss.line < 1) continue;
+        if ((iss.status !== ISSUE_STATUS.OPEN && iss.status !== ISSUE_STATUS.DEFERRED) || !Number.isFinite(iss.line) || iss.line < 1) continue;
         const oldStart = iss.line;
         const oldEnd = Number.isFinite(iss.end_line) && iss.end_line >= oldStart ? iss.end_line : oldStart;
         const newStart = lineMapper(oldStart, false);
@@ -754,11 +696,11 @@ function shiftRemainingOpenIssuesInFile(state, relPath, lineMapper, justFixedIds
         state.issues[newId] = state.issues[oldId];
         delete state.issues[oldId];
     }
-    remapPlanIssueIdsAfterShift(plan, idRenames);
+    remapPlanIdsInPlace(plan, idRenames);
 }
 
 function issueMatchesAutofixEdit(iss, relPath, edit) {
-    if (iss.status !== "open" || iss.file !== relPath) return false;
+    if (iss.status !== ISSUE_STATUS.OPEN || iss.file !== relPath) return false;
     switch (edit.fixer) {
         case "debug-logs":
             return iss.detector === "debug_logs" && iss.line === edit.line;
@@ -770,8 +712,7 @@ function issueMatchesAutofixEdit(iss, relPath, edit) {
             return (
                 iss.detector === "luau_quality" &&
                 iss.line === edit.line &&
-                !/^delay_L\d+/i.test(iss.identifier || "") &&
-                (iss.fixer === "luau-task-scheduler" || /^(?:wait|spawn)_L\d+/.test(iss.identifier || ""))
+                (iss.fixer === "luau-task-scheduler" || /^(?:wait|spawn|delay)_L\d+/.test(iss.identifier || ""))
             );
         case "luau-instance-new-parent":
             return (
@@ -869,7 +810,34 @@ function validateCandidateDelimBalance(relPath, beforeText, afterText) {
     return countBrackets(afterText) <= countBrackets(beforeText);
 }
 
-function preflightAutofixFileNode(relPath, absPath, flags, unrefByFile, abortedFiles, plannedWrites) {
+function filterFlagsForCategoryIgnore(relPath, flags, ignoreRules) {
+    if (!ignoreRules || typeof ignoreRules.isIgnored !== "function") return flags;
+    const isIgnoredFor = (det, cat) => ignoreRules.isIgnored(relPath, det) || ignoreRules.isIgnored(relPath, cat);
+    return {
+        ...flags,
+        wantScheduler: flags.wantScheduler && !isIgnoredFor("luau_quality", "traps"),
+        wantStrictHeader: flags.wantStrictHeader && !isIgnoredFor("type_bypasses", "types"),
+        wantInstanceNewParent: flags.wantInstanceNewParent && !isIgnoredFor("luau_quality", "traps"),
+        wantHoistGetService: flags.wantHoistGetService && !isIgnoredFor("luau_quality", "traps"),
+        wantUnusedImports: flags.wantUnusedImports && !isIgnoredFor("unused_imports", "dead"),
+        wantDebugLogs: flags.wantDebugLogs && !isIgnoredFor("debug_logs", "slop"),
+        wantUnreferencedExports: flags.wantUnreferencedExports && !isIgnoredFor("unreferenced_exports", "dead"),
+    };
+}
+
+function preflightAutofixFileNode(relPath, absPath, flags, ignoreRules, unrefByFile, abortedFiles, plannedWrites) {
+    const fileFlags = filterFlagsForCategoryIgnore(relPath, flags, ignoreRules);
+    if (
+        !fileFlags.wantScheduler &&
+        !fileFlags.wantStrictHeader &&
+        !fileFlags.wantInstanceNewParent &&
+        !fileFlags.wantHoistGetService &&
+        !fileFlags.wantUnusedImports &&
+        !fileFlags.wantDebugLogs &&
+        !fileFlags.wantUnreferencedExports
+    ) {
+        return;
+    }
     const rawContent = readFileSync(absPath, "utf8");
     if (hasMergeConflictMarkers(rawContent)) {
         abortedFiles.push({ file: relPath, reason: "merge_conflict_markers" });
@@ -887,7 +855,7 @@ function preflightAutofixFileNode(relPath, absPath, flags, unrefByFile, abortedF
     const { modified, nextLines, fileEdits, lineMapper } = autofixSingleFileLines(
         lines,
         isLuau,
-        { ...flags, isPy: ext === ".py" },
+        { ...fileFlags, isPy: ext === ".py" },
         existingTopServices,
         topLevelLocals,
         unrefLines,
@@ -909,24 +877,33 @@ function preflightAutofixFileNode(relPath, absPath, flags, unrefByFile, abortedF
     plannedWrites.push({ relPath, absPath, rawContent, candidateText, fileEdits, lineMapper });
 }
 
+function tryRestoreBackupFile(absPath, origContent, rollbackErrors) {
+    try {
+        writeFileSync(absPath, origContent, "utf8");
+    } catch (rollbackErr) {
+        rollbackErrors.push(rollbackErr);
+    }
+}
+
 function commitAutofixWritesTransactionally(plannedWrites) {
     const writtenBackups = [];
+    let activeTmpPath = null;
     try {
         for (const item of plannedWrites) {
             writtenBackups.push({ absPath: item.absPath, origContent: item.rawContent });
-            const tmpPath = `${item.absPath}.plexer-fix-${process.pid}-${Date.now()}.tmp`;
-            writeFileSync(tmpPath, item.candidateText, "utf8");
-            renameSync(tmpPath, item.absPath);
+            activeTmpPath = `${item.absPath}.plexer-fix-${process.pid}-${Date.now()}.tmp`;
+            writeFileSync(activeTmpPath, item.candidateText, "utf8");
+            renameSync(activeTmpPath, item.absPath);
+            activeTmpPath = null;
         }
     } catch (err) {
+        if (activeTmpPath) tryUnlinkSync(activeTmpPath);
+        const rollbackErrors = [];
         for (let k = writtenBackups.length - 1; k >= 0; k--) {
             const { absPath, origContent } = writtenBackups[k];
-            try {
-                writeFileSync(absPath, origContent, "utf8");
-            } catch {
-                // Best-effort rollback
-            }
+            tryRestoreBackupFile(absPath, origContent, rollbackErrors);
         }
+        if (rollbackErrors.length > 0 && err && typeof err === "object") err.rollbackErrors = rollbackErrors;
         throw err;
     }
 }
@@ -946,10 +923,7 @@ export function runAutofix(rootDir, graph, zoneMap, ignoreRules, fixerName = "al
     const flags = buildAutofixFlags(fixerName);
 
     const absRoot = resolve(rootDir);
-    let realRoot = absRoot;
-    try {
-        realRoot = realpathSync(absRoot);
-    } catch { /* fallback */ }
+    const realRoot = tryRealpath(absRoot) || absRoot;
     const unrefByFile = flags.wantUnreferencedExports ? collectUnreferencedExportLinesByFile(graph, rootDir) : new Map();
 
     for (const fNode of graph.nodes) {
@@ -957,7 +931,7 @@ export function runAutofix(rootDir, graph, zoneMap, ignoreRules, fixerName = "al
         const zone = zoneMap.get(fNode.path) || "production";
         if (!SCORED_ZONES.has(zone) || ignoreRules.isIgnored(fNode.path)) continue;
         const safeFile = resolveSafeRepoFile(absRoot, realRoot, fNode.path, { noSymlinks: true });
-        if (safeFile) preflightAutofixFileNode(fNode.path, safeFile.realFile, flags, unrefByFile, abortedFiles, plannedWrites);
+        if (safeFile) preflightAutofixFileNode(fNode.path, safeFile.realFile, flags, ignoreRules, unrefByFile, abortedFiles, plannedWrites);
     }
 
     if (!dryRun && plannedWrites.length > 0) {
@@ -971,6 +945,7 @@ export function runAutofix(rootDir, graph, zoneMap, ignoreRules, fixerName = "al
     }
 
     const reconciledIds = !dryRun ? reconcileAutofixWithState(changes, opts.state, opts.plan) : [];
+    const skippedOptIn = fixerName === "all" ? [...OPT_IN_ONLY_FIXERS] : [];
     return {
         fixer: fixerName,
         dry_run: dryRun,
@@ -980,6 +955,7 @@ export function runAutofix(rootDir, graph, zoneMap, ignoreRules, fixerName = "al
         total_edits: changes.reduce((acc, c) => acc + c.edits.length, 0),
         reconciled_issue_ids: reconciledIds,
         aborted_files: abortedFiles,
+        skipped_opt_in_fixers: skippedOptIn,
         changes,
     };
 }
@@ -1059,6 +1035,11 @@ function registerRelativeSpecifierPairs(specMap, fromOld, toOld, fromNew, toNew)
             ? toBarrelDirSpec(newSpecNoExt)
             : newSpecNoExt;
         pairs.push([oldBarrel, newBarrel]);
+        if (oldBarrel === ".") {
+            pairs.push(["./", newBarrel]);
+        } else if (!oldBarrel.endsWith("/")) {
+            pairs.push([`${oldBarrel}/`, newBarrel]);
+        }
     }
     for (const [oSpec, nSpec] of pairs) {
         if (oSpec && nSpec && oSpec !== nSpec && !specMap.has(oSpec)) {
@@ -1335,8 +1316,10 @@ function moveFilesystemPath(absSrc, absDst, relSrc, relDst, absRoot, inGitWorktr
                 stdio: ["ignore", "pipe", "pipe"],
             });
             return "git_mv";
-        } catch {
-            // Untracked or partial git tree; fall through to fs rename.
+        } catch (gitErr) {
+            if (!gitErr || typeof gitErr !== "object" || (!("status" in gitErr) && !("code" in gitErr))) {
+                throw gitErr;
+            }
         }
     }
     try {
@@ -1360,6 +1343,20 @@ function collectCandidateFilesForMoveRewrite(graph, allFiles, movedOldSet) {
     if (edges.length === 0) return allFiles;
     const nodeById = new Map((graph.nodes || []).map((n) => [n.id, n]));
     const candidates = new Set(movedOldSet);
+    const movedBarrelDirs = new Set();
+    for (const p of movedOldSet) {
+        if (/(?:^|\/)(?:index\.[cm]?[jt]sx?|init\.luau?|__init__\.py)$/i.test(p)) {
+            movedBarrelDirs.add(posix.dirname(toPosix(p)));
+        }
+    }
+    if (movedBarrelDirs.size > 0) {
+        for (const f of allFiles) {
+            const fDir = posix.dirname(toPosix(f));
+            if (movedBarrelDirs.has(fDir) || movedBarrelDirs.has(posix.dirname(fDir))) {
+                candidates.add(f);
+            }
+        }
+    }
     for (const edge of edges) {
         const srcNode = nodeById.get(edge.source);
         const tgtNode = nodeById.get(edge.target);
@@ -1376,33 +1373,34 @@ function collectCandidateFilesForMoveRewrite(graph, allFiles, movedOldSet) {
 function writeMovedUpdatesTransactionally(absSrc, absDst, relSrc, relDst, absRoot, inGit, importerUpdates) {
     const moveMethod = moveFilesystemPath(absSrc, absDst, relSrc, relDst, absRoot, inGit);
     const writtenBackups = [];
+    let activeTmpPath = null;
     try {
         for (const u of importerUpdates) {
             const targetAbs = join(absRoot, u.effective_file);
             writtenBackups.push({ targetAbs, origContent: u.orig_content });
-            const tmpPath = `${targetAbs}.plexer-mv-${process.pid}-${Date.now()}.tmp`;
+            activeTmpPath = `${targetAbs}.plexer-mv-${process.pid}-${Date.now()}.tmp`;
             mkdirSync(dirname(targetAbs), { recursive: true });
-            writeFileSync(tmpPath, u.content, "utf8");
-            renameSync(tmpPath, targetAbs);
+            writeFileSync(activeTmpPath, u.content, "utf8");
+            renameSync(activeTmpPath, targetAbs);
+            activeTmpPath = null;
         }
         return moveMethod;
     } catch (err) {
+        if (activeTmpPath) tryUnlinkSync(activeTmpPath);
+        const rollbackErrors = [];
         // Roll back any rewritten dependent files first, then restore moved source path
         for (let k = writtenBackups.length - 1; k >= 0; k--) {
             const { targetAbs, origContent } = writtenBackups[k];
-            try {
-                writeFileSync(targetAbs, origContent, "utf8");
-            } catch {
-                // Best-effort rollback
-            }
+            tryRestoreBackupFile(targetAbs, origContent, rollbackErrors);
         }
         if (existsSync(absDst) && !existsSync(absSrc)) {
             try {
                 moveFilesystemPath(absDst, absSrc, relDst, relSrc, absRoot, moveMethod === "git_mv");
-            } catch {
-                // Best-effort rollback
+            } catch (rollbackErr) {
+                rollbackErrors.push(rollbackErr);
             }
         }
+        if (rollbackErrors.length > 0 && err && typeof err === "object") err.rollbackErrors = rollbackErrors;
         throw err;
     }
 }
@@ -1446,12 +1444,7 @@ function collectMovePairsForTarget(graph, relSrc, relDst, isDir) {
 }
 
 function collectMovedImporterUpdates(absRoot, candidateFiles, moveMap, movePairs, allFiles, movedOldSet) {
-    let realRoot = absRoot;
-    try {
-        realRoot = realpathSync(absRoot);
-    } catch {
-        realRoot = absRoot;
-    }
+    const realRoot = tryRealpath(absRoot) || absRoot;
     const importerUpdates = [];
     for (const fileRel of candidateFiles) {
         const safeFile = resolveSafeRepoFile(absRoot, realRoot, fileRel, { noSymlinks: true });

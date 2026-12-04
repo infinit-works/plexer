@@ -12,6 +12,7 @@ import {
     ALL_CATEGORIES,
     AVAILABLE_DIRECTIVE_PHASES,
     DETECTOR_CATEGORY,
+    ISSUE_STATUS,
     MECHANICAL_DIMENSIONS,
     SUBJECTIVE_DIMENSIONS,
     buildAgentLoopPrompt,
@@ -274,10 +275,12 @@ function shouldComputeGitHistory(enabledCategories, detectorFilter) {
 }
 
 function prepareIncrementalScanCache(graph, rootDir, config, zoneMap, ignoreRules, scope, opts) {
-    const canUseIncrementalCache = Boolean(
-        rootDir && opts.contextDir && !opts.stateless && !opts.readOnly && !opts.only && !opts.skip && !scope.detectorFilter && !scope.fileFilter,
-    );
-    if (!canUseIncrementalCache) return null;
+    if (!rootDir || !opts.contextDir) return { scanCache: null, canWriteCache: false };
+    const canReadCache = Boolean(!opts.only && !opts.skip && !scope.detectorFilter);
+    if (!canReadCache) return { scanCache: null, canWriteCache: false };
+    // Allow read-only `scan-cache.json` lookups on `--stateless`, `--diff`, and `--in`,
+    // while only writing back on full stateful scans.
+    const canWriteCache = Boolean(!opts.stateless && !opts.readOnly && !scope.fileFilter);
 
     const sqliteMeta = readSqliteFileHashes(opts.contextDir);
     if (sqliteMeta && sqliteMeta.fileHashes.size > 0) {
@@ -293,7 +296,7 @@ function prepareIncrementalScanCache(graph, rootDir, config, zoneMap, ignoreRule
     }
     const scanCache = loadHealthScanCache(opts.contextDir, computeHealthConfigSignature(config, zoneMap, ignoreRules));
     if (scanCache && sqliteMeta) scanCache.graphVersion = sqliteMeta.graphVersion;
-    return scanCache;
+    return { scanCache, canWriteCache };
 }
 
 export function runMechanicalDetectors(graph, rootDir, config, opts = {}) {
@@ -303,6 +306,7 @@ export function runMechanicalDetectors(graph, rootDir, config, opts = {}) {
     const suppressionLedger = opts.suppressionLedger || createSuppressionLedger();
     const ignoreRules = loadIgnoreRules(rootDir, config?.excludes || [], suppressionLedger);
     const readLines = createTrackedLineReader(rootDir, suppressionLedger);
+    const repoState = { strippedByFile: new Map() };
 
     const baseOut = {
         zoneMap, ignoreRules, readLines, suppressionLedger,
@@ -315,26 +319,36 @@ export function runMechanicalDetectors(graph, rootDir, config, opts = {}) {
     const allIssues = [];
     const potentials = {};
 
+    const { scanCache, canWriteCache } = prepareIncrementalScanCache(graph, rootDir, config, zoneMap, ignoreRules, scope, opts);
+
     if (enabledCategories.has("duplicates") && (!scope.detectorFilter || scope.detectorFilter.has("duplicates"))) {
-        const dupRes = detectDuplicates(graph, readLines, zoneMap, ignoreRules, gitHistory, scope.fileFilter);
+        const dupRes = detectDuplicates(graph, readLines, zoneMap, ignoreRules, gitHistory, scope.fileFilter, {
+            scanCache,
+            rootDir,
+            repoState,
+        });
         allIssues.push(...dupRes.issues);
         potentials.duplicates = dupRes.potential;
     }
 
-    const scanCache = prepareIncrementalScanCache(graph, rootDir, config, zoneMap, ignoreRules, scope, opts);
     const graphRes = runGraphChecks(graph, readLines, zoneMap, ignoreRules, enabledCategories, config, {
         rootDir, contextDir: opts.contextDir || null, plan: opts.plan || null,
-        fileFilter: scope.fileFilter, detectorFilter: scope.detectorFilter, gitHistory, scanCache,
+        fileFilter: scope.fileFilter, inScoped: Boolean(scope.inPrefixes?.length),
+        detectorFilter: scope.detectorFilter, gitHistory, scanCache, repoState,
     });
     allIssues.push(...graphRes.issues);
     Object.assign(potentials, graphRes.potentials);
 
     if (scope.fileFilter) scaleScopedPotentials(graph, zoneMap, scope.fileFilter, potentials);
 
-    const srcRes = runSourceChecks(graph, readLines, zoneMap, ignoreRules, enabledCategories, scope.fileFilter, scope.detectorFilter, { scanCache, rootDir });
+    const srcRes = runSourceChecks(graph, readLines, zoneMap, ignoreRules, enabledCategories, scope.fileFilter, scope.detectorFilter, {
+        scanCache,
+        rootDir,
+        repoState,
+    });
     allIssues.push(...srcRes.issues);
     Object.assign(potentials, srcRes.potentials);
-    if (scanCache) saveHealthScanCache(opts.contextDir, scanCache);
+    if (scanCache && canWriteCache) saveHealthScanCache(opts.contextDir, scanCache);
 
     return { issues: allIssues.filter((iss) => issueMatchesMechanicalScope(iss, scope)), potentials, ...baseOut };
 }
@@ -711,6 +725,43 @@ function enrichShowItemsWithCode(items, readLines) {
     });
 }
 
+function summarizeShowItemsByDetector(items) {
+    const groups = new Map();
+    for (const iss of items) {
+        const det = iss.detector || "unknown";
+        let g = groups.get(det);
+        if (!g) {
+            g = {
+                detector: det,
+                category: iss.category || DETECTOR_CATEGORY[det] || "other",
+                dimension: iss.dimension || "code_quality",
+                tier: iss.tier || "T3",
+                count: 0,
+                high_count: 0,
+                suspect_held: 0,
+                files: new Set(),
+            };
+            groups.set(det, g);
+        }
+        g.count += 1;
+        if (iss.severity === "high" || iss.severity === "critical") g.high_count += 1;
+        if (iss.suspect_hold) g.suspect_held += 1;
+        if (iss.file) g.files.add(iss.file);
+    }
+    return [...groups.values()]
+        .map((g) => ({
+            detector: g.detector,
+            category: g.category,
+            dimension: g.dimension,
+            tier: g.tier,
+            count: g.count,
+            high_count: g.high_count,
+            suspect_held: g.suspect_held,
+            file_count: g.files.size,
+        }))
+        .sort((a, b) => b.count - a.count || a.detector.localeCompare(b.detector));
+}
+
 function handleHealthShowAction(graph, state, config, zoneMap, readLines, opts) {
     const firstPat = opts.patterns && opts.patterns.length === 1 ? String(opts.patterns[0]).trim() : "";
     const lowerPat = firstPat.toLowerCase();
@@ -730,15 +781,31 @@ function handleHealthShowAction(graph, state, config, zoneMap, readLines, opts) 
     if (dimResp) return dimResp;
 
     const statusFilter = opts.status ? new Set([opts.status.toLowerCase()]) : null;
+    const patterns = lowerPat === "by-detector" ? [] : opts.patterns || [];
     const ids =
-        opts.patterns && opts.patterns.length > 0
-            ? matchIssueIds(state, opts.patterns, statusFilter)
+        patterns.length > 0
+            ? matchIssueIds(state, patterns, statusFilter)
             : Object.keys(state.issues || {}).filter((id) => !statusFilter || statusFilter.has(state.issues[id].status));
     let items = ids.map((id) => state.issues[id]).filter(Boolean);
     if (opts.chronic) items = filterChronicShowItems(state, items);
 
     items.sort((a, b) => compareIssuesByPriority(a, b));
     const totalBeforeBudget = items.length;
+    const byDetector = summarizeShowItemsByDetector(items);
+
+    if (opts.byDetector || opts.by_detector || opts.group === "detector" || lowerPat === "by-detector") {
+        return {
+            action: "show",
+            view: "by_detector",
+            status_filter: opts.status || "all",
+            total_matching: totalBeforeBudget,
+            detector_count: byDetector.length,
+            by_detector: byDetector,
+            count: totalBeforeBudget,
+            items: opts.max === "all" ? items : items.slice(0, Number(opts.max) || 0),
+        };
+    }
+
     items = applyShowNoiseBudget(items, config, opts);
     const sliced = opts.max && opts.max !== "all" ? items.slice(0, Number(opts.max)) : items;
     const enriched = opts.code ? enrichShowItemsWithCode(sliced, readLines) : sliced;
@@ -750,6 +817,7 @@ function handleHealthShowAction(graph, state, config, zoneMap, readLines, opts) 
         no_budget: Boolean(opts.noBudget),
         total_matching: totalBeforeBudget,
         hidden_by_budget: Math.max(0, totalBeforeBudget - items.length),
+        by_detector: byDetector,
         count: enriched.length,
         items: enriched,
     };
@@ -782,7 +850,7 @@ function handleHealthReviewAction(root, contextDir, graph, state, config, plan, 
         });
     }
     if (opts.prepare) {
-        const prep = prepareReview(contextDir, graph, state, zoneMap, readLines, { ...opts, plan });
+        const prep = prepareReview(contextDir, graph, state, zoneMap, readLines, { ...opts, rootDir: root, plan });
         saveHealthState(contextDir, state);
         return { action: "review_prepare", ...prep };
     }
@@ -815,9 +883,31 @@ function handleHealthReviewAction(root, contextDir, graph, state, config, plan, 
             review_coverage: detectReviewCoverage(state, totalProdFiles),
         };
     }
-    const prep = prepareReview(contextDir, graph, state, zoneMap, readLines, { ...opts, plan });
+    const prep = prepareReview(contextDir, graph, state, zoneMap, readLines, { ...opts, rootDir: root, plan });
     saveHealthState(contextDir, state);
     return { action: "review_prepare", ...prep };
+}
+
+function buildGraphPresenceMaps(graph) {
+    const graphFilePaths = new Set();
+    const graphSymbolsByFile = new Map();
+    for (const n of graph?.nodes || []) {
+        const normPath = String(n.path || "").replace(/\\/g, "/").replace(/^\.\//, "");
+        if (!normPath) continue;
+        if (n.kind === "file") {
+            graphFilePaths.add(normPath);
+        } else if (n.name) {
+            let set = graphSymbolsByFile.get(normPath);
+            if (!set) {
+                set = new Set();
+                graphSymbolsByFile.set(normPath, set);
+            }
+            set.add(n.name);
+            if (n.name.includes(".")) set.add(n.name.split(".").pop());
+            if (n.name.includes(":")) set.add(n.name.split(":").pop());
+        }
+    }
+    return { graphFilePaths, graphSymbolsByFile };
 }
 
 function ensureInitialHealthScan(graph, root, contextDir, config, state, plan, opts, persist = false) {
@@ -867,7 +957,8 @@ function filterIssueToScanScope(iss, det) {
     return true;
 }
 
-function executeScanReconcile(state, det, plan, config, contextDir, gitCtx, isEphemeralQuery, isPartialScope, opts) {
+function executeScanReconcile(state, det, plan, config, contextDir, root, graph, gitCtx, isEphemeralQuery, isPartialScope, opts) {
+    const { graphFilePaths, graphSymbolsByFile } = buildGraphPresenceMaps(graph);
     if (isEphemeralQuery) {
         const ephemeral = mergeScanIntoState(
             { ...state, issues: { ...(state.issues || {}) } },
@@ -876,6 +967,9 @@ function executeScanReconcile(state, det, plan, config, contextDir, gitCtx, isEp
             null,
             {
                 ...opts,
+                rootDir: root,
+                graphFilePaths,
+                graphSymbolsByFile,
                 isEphemeral: true,
                 isScopedScan: true,
                 forceResolve: true,
@@ -896,12 +990,15 @@ function executeScanReconcile(state, det, plan, config, contextDir, gitCtx, isEp
             activeState: { ...ephemeral.state, issues: scopedIssues },
             diff: {
                 ...ephemeral.diff,
-                open_count: Object.values(scopedIssues).filter((i) => i.status === "open" && !i.suppressed).length,
+                open_count: Object.values(scopedIssues).filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed).length,
             },
         };
     }
 
     const merged = mergeScanIntoState(state, det.issues, det.potentials, plan, {
+        rootDir: root,
+        graphFilePaths,
+        graphSymbolsByFile,
         scanPath: opts.scanPath || ".",
         resetSubjective: opts.resetSubjective,
         forceResolve: opts.forceResolve,
@@ -923,10 +1020,9 @@ function executeScanReconcile(state, det, plan, config, contextDir, gitCtx, isEp
 
 function runHealthScanAction(root, contextDir, graph, config, state, plan, totalProdFiles, opts) {
     const det = runMechanicalDetectors(graph, root, config, { ...opts, contextDir, plan });
-    const isEphemeralQuery = Boolean(opts.diff || opts.stateless);
-    const isPartialScope = Boolean(
-        opts.in || opts.only || opts.skip || opts.detector || (opts.scanPath && opts.scanPath !== "."),
-    );
+    const hasDirScope = Boolean(opts.in || (opts.scanPath && opts.scanPath !== "."));
+    const isEphemeralQuery = Boolean(opts.diff || opts.stateless || opts.readOnly || hasDirScope);
+    const isPartialScope = Boolean(hasDirScope || opts.only || opts.skip || opts.detector);
     const isScopedQuery = isEphemeralQuery || isPartialScope;
     const gitCtx = detectGitContext(root);
 
@@ -936,6 +1032,8 @@ function runHealthScanAction(root, contextDir, graph, config, state, plan, total
         plan,
         config,
         contextDir,
+        root,
+        graph,
         gitCtx,
         isEphemeralQuery,
         isPartialScope,
@@ -970,6 +1068,7 @@ function runHealthScanAction(root, contextDir, graph, config, state, plan, total
     const scanResult = {
         action: "scan",
         scoped: isScopedQuery,
+        verbose: Boolean(opts.verbose),
         scores,
         diff,
         headline,
@@ -987,8 +1086,39 @@ function runHealthScanAction(root, contextDir, graph, config, state, plan, total
     return scanResult;
 }
 
+function attachQueueWorkLanes(action, graph, root, config, state, queue, opts, zoneMap) {
+    const items = queue.all_items || [];
+    const needReminderLanes =
+        action === "next" &&
+        items.length >= 2 &&
+        Number(state.reminder_history?.parallel_lanes_available || 0) < 3;
+    if (!opts.lanes && !needReminderLanes) {
+        queue.fixer_leverage = computeFixerLeverage(items);
+        return null;
+    }
+    const resolvedZoneMap = zoneMap || buildZoneMap(graph, config, root);
+    const fileAdj = buildUndirectedFileAdjacency(graph, resolvedZoneMap);
+    const lanes = computeWorkLanes(items, fileAdj, opts);
+    queue.fixer_leverage = lanes.fixer_leverage || computeFixerLeverage(items);
+    if (opts.lanes) queue.lanes = lanes;
+    return lanes;
+}
+
+function syncActionReminders(action, contextDir, state, scores, plan, config, totalProdFiles, lanes, readOnly) {
+    const shouldPersist = action === "next" && !readOnly;
+    const prevSig = shouldPersist ? JSON.stringify(state.reminder_history || {}) : "";
+    const reminders = computeReminders(state, scores, plan, config, action, totalProdFiles, {
+        laneCount: lanes ? lanes.lane_count : 0,
+        persistReminders: shouldPersist,
+    });
+    if (shouldPersist && JSON.stringify(state.reminder_history || {}) !== prevSig) {
+        saveHealthState(contextDir, state);
+    }
+    return reminders;
+}
+
 function handleHealthQueueOrStatusAction(action, graph, root, contextDir, config, state, plan, totalProdFiles, opts, zoneMap = null) {
-    ensureInitialHealthScan(graph, root, contextDir, config, state, plan, opts, true);
+    ensureInitialHealthScan(graph, root, contextDir, config, state, plan, opts, !opts.readOnly);
     const isBacklog = action === "backlog";
     const scores = computeScoreSnapshot(state);
     const queue = buildExecutionQueue(state, plan, {
@@ -1001,33 +1131,10 @@ function handleHealthQueueOrStatusAction(action, graph, root, contextDir, config
         totalProdFiles,
         scores,
     });
-
-    let lanes = null;
-    const needReminderLanes =
-        action === "next" &&
-        (queue.all_items || []).length >= 2 &&
-        Number(state.reminder_history?.parallel_lanes_available || 0) < 3;
-    if (opts.lanes || needReminderLanes) {
-        const resolvedZoneMap = zoneMap || buildZoneMap(graph, config, root);
-        const fileAdj = buildUndirectedFileAdjacency(graph, resolvedZoneMap);
-        lanes = computeWorkLanes(queue.all_items || [], fileAdj, opts);
-        queue.fixer_leverage = lanes.fixer_leverage || computeFixerLeverage(queue.all_items || []);
-        if (opts.lanes) {
-            queue.lanes = lanes;
-        }
-    } else {
-        queue.fixer_leverage = computeFixerLeverage(queue.all_items || []);
-    }
-
-    const shouldPersistReminders = action === "next" && !opts.readOnly;
-    const reminders = computeReminders(state, scores, plan, config, action, totalProdFiles, {
-        laneCount: lanes ? lanes.lane_count : 0,
-        persistReminders: shouldPersistReminders,
-    });
-    if (shouldPersistReminders) {
-        saveHealthState(contextDir, state);
-    }
-
+    const lanes = attachQueueWorkLanes(action, graph, root, config, state, queue, opts, zoneMap);
+    const reminders = syncActionReminders(
+        action, contextDir, state, scores, plan, config, totalProdFiles, lanes, Boolean(opts.readOnly),
+    );
     const base = {
         action,
         verbose: Boolean(opts.verbose),
@@ -1206,7 +1313,7 @@ export function health(dir, opts = {}) {
 
 export async function healthAsync(dir, opts = {}) {
     const action = String(opts.action || "scan").toLowerCase();
-    if (action === "autofix") {
+    if (action === "autofix" || action === "move") {
         const root = resolve(dir || ".");
         const ctxDir = contextDirFor(root, opts.contextDir);
         const g = loadHealthGraph(ctxDir);

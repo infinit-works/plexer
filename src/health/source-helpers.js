@@ -6,6 +6,7 @@ import { extname } from "node:path";
 import { WALK_RELATIONS } from "../context/symbol-query.js";
 import { spanRange } from "../util/span.js";
 import { DETECTOR_CATEGORY } from "./constants.js";
+import { matchesFileFilter } from "./graph-topology.js";
 import { mintIssueId } from "./state.js";
 import { hasInlineSuppression, stripCodeStringsAndComments } from "./zones.js";
 
@@ -61,7 +62,7 @@ export function mintAnchoredSourceId(detector, relPath, enclosingSymbol, content
     return mintIssueId(detector, relPath, `${symPart}::${uniqueSuffix}`);
 }
 
-export function makeSourceTracker(relPath, fileSymbols, lines, strippedLines) {
+export function makeSourceTracker(relPath, fileSymbols, _lines, strippedLines) {
     return {
         relPath,
         enclosingOf: createEnclosingSymbolFinder(fileSymbols),
@@ -75,7 +76,6 @@ export function makeSourceTracker(relPath, fileSymbols, lines, strippedLines) {
         luauFnDepthBeforeLine: 0,
         luauLineCode: "",
         goStack: [],
-        goAtLine: new Array(lines.length).fill(false),
     };
 }
 
@@ -234,26 +234,29 @@ export function isLuauContinuationLine(lines, idx) {
     return false;
 }
 
-function extractJsTsCatchBlockBody(lines, i, lineNum, afterOpen) {
+function extractJsTsCatchBlockBody(lines, strippedLines, i, lineNum, afterOpen) {
     const sameLineCloseIdx = afterOpen.indexOf("}");
     const blockLines = [];
     if (sameLineCloseIdx >= 0) {
-        const inner = afterOpen.slice(0, sameLineCloseIdx).trim();
+        const inner = afterOpen.slice(0, sameLineCloseIdx).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/, "").trim();
         if (inner) blockLines.push(inner);
-        return { blockLines, endLine: lineNum, isInlineEmpty: !inner, sameLineCloseIdx };
+        return { blockLines, endLine: lineNum, isInlineEmpty: !inner, foundClose: true, sameLineCloseIdx };
     }
     let endLine = lineNum + 2;
-    for (let k = i + 1; k < Math.min(lines.length, i + 6); k++) {
-        const bl = lines[k].trim();
-        if (bl.startsWith("}")) {
+    let foundClose = false;
+    for (let k = i + 1; k < Math.min(lines.length, i + 14); k++) {
+        const stripped = (strippedLines?.[k] ?? lines[k] ?? "").trim();
+        const rawTrim = (lines[k] || "").trim();
+        if (stripped.startsWith("}") || rawTrim.startsWith("}")) {
             endLine = k + 1;
+            foundClose = true;
             break;
         }
-        if (bl && !bl.startsWith("//") && !bl.startsWith("/*") && !bl.startsWith("*")) {
-            blockLines.push(bl);
+        if (stripped && !stripped.startsWith("//") && !stripped.startsWith("/*") && !stripped.startsWith("*")) {
+            blockLines.push(rawTrim);
         }
     }
-    return { blockLines, endLine, isInlineEmpty: false, sameLineCloseIdx };
+    return { blockLines, endLine, isInlineEmpty: false, foundClose, sameLineCloseIdx };
 }
 
 function buildJsTsSilentCatchIssue(relPath, symName, lineNum, endLine, anchorKey, identifier, summary, suggestion, tracker) {
@@ -276,26 +279,88 @@ function buildJsTsSilentCatchIssue(relPath, symName, lineNum, endLine, anchorKey
     };
 }
 
+function checkJsTsPromiseSilentCatchOnLine(relPath, lines, i, lineNum, tracker, issues) {
+    const codeLine = tracker.strippedLines[i] ?? lines[i] ?? "";
+    if (
+        !/\.catch\s*\(\s*(?:\(\s*[A-Za-z_$]?[A-Za-z0-9_$]*\s*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>\s*(?:\{\s*\}|undefined\b)\s*\)/.test(codeLine) &&
+        !/\.catch\s*\(\s*function\s*\([^)]*\)\s*\{\s*\}\s*\)/.test(codeLine)
+    ) {
+        return;
+    }
+    if (hasInlineSuppression(lines, lineNum, "silent_catches")) return;
+    const symName = tracker.enclosingOf(lineNum);
+    issues.push(buildJsTsSilentCatchIssue(
+        relPath, symName, lineNum, lineNum, `promise_empty_catch_${codeLine.trim()}`,
+        `promise_catch_L${lineNum}`,
+        `Silent promise \`.catch(() => {})\` handler at L${lineNum} swallows asynchronous rejections.`,
+        `Log, handle, or propagate the rejected error inside \`.catch(...)\`.`,
+        tracker,
+    ));
+}
+
+const VACUOUS_CATCH_COMMENT_RE =
+    /^(?:ignore|ignored|ignoring|noop|no-op|empty|todo|fixme|hack|xxx|swallow|swallowed|silent|pass|ok|suppress|suppressed|unused|skip|skipped|nothing|none)\b[\s.!?:;-]*$/i;
+
+function extractRawJsCatchBlockText(lines, i, emptyEnd, rawLine) {
+    const rawCatch = /\bcatch\s*(?:\([^)]*\))?\s*\{/.exec(rawLine);
+    if (!rawCatch) return "";
+    const startSlice = rawLine.slice(rawCatch.index + rawCatch[0].length);
+    if (emptyEnd <= i + 1) {
+        const closeIdx = startSlice.indexOf("}");
+        return closeIdx >= 0 ? startSlice.slice(0, closeIdx) : startSlice;
+    }
+    const mid = lines.slice(i + 1, Math.max(i + 1, emptyEnd - 1)).join("\n");
+    const last = lines[emptyEnd - 1] || "";
+    const lastClose = last.indexOf("}");
+    return `${startSlice}\n${mid}\n${lastClose >= 0 ? last.slice(0, lastClose) : last}`;
+}
+
+function hasSubstantiveCatchComment(rawInner) {
+    if (!rawInner) return false;
+    const comments = [];
+    for (const m of rawInner.matchAll(/\/\*([\s\S]*?)\*\/|\/\/([^\n]*)/g)) {
+        const cleaned = String(m[1] ?? m[2] ?? "")
+            .replace(/^\s*\*+/gm, "")
+            .replace(/\s+/g, " ")
+            .trim();
+        if (cleaned) comments.push(cleaned);
+    }
+    if (comments.length === 0) return false;
+    const joined = comments.join(" ").trim();
+    if (VACUOUS_CATCH_COMMENT_RE.test(joined)) return false;
+    return /[A-Za-z]{3,}/.test(joined) && (joined.includes(" ") || joined.includes("-") || joined.length >= 10);
+}
+
 function checkJsTsSilentCatchOnLine(relPath, lines, i, lineNum, tracker, issues) {
     const rawLine = lines[i] || "";
-    const catchMatch = /\bcatch\s*(?:\([^)]*\))?\s*\{/.exec(rawLine);
+    const codeLine = tracker.strippedLines[i] ?? rawLine;
+    const catchMatch = /\bcatch\s*(?:\([^)]*\))?\s*\{/.exec(codeLine);
     if (!catchMatch || hasInlineSuppression(lines, lineNum, "silent_catches")) return;
 
-    const afterOpen = rawLine.slice(catchMatch.index + catchMatch[0].length);
-    const { blockLines, endLine, isInlineEmpty, sameLineCloseIdx } = extractJsTsCatchBlockBody(lines, i, lineNum, afterOpen);
+    const afterOpen = codeLine.slice(catchMatch.index + catchMatch[0].length);
+    const { blockLines, endLine, isInlineEmpty, foundClose, sameLineCloseIdx } = extractJsTsCatchBlockBody(
+        lines,
+        tracker.strippedLines,
+        i,
+        lineNum,
+        afterOpen,
+    );
     const symName = tracker.enclosingOf(lineNum);
 
-    if (isInlineEmpty || blockLines.length === 0) {
-        if (isInlineEmpty || (sameLineCloseIdx < 0 && i + 1 < lines.length && lines[i + 1].trim().startsWith("}"))) {
-            const emptyEnd = sameLineCloseIdx >= 0 ? lineNum : lineNum + 1;
-            issues.push(buildJsTsSilentCatchIssue(
-                relPath, symName, lineNum, emptyEnd, `empty_catch_${rawLine.trim()}`,
-                `empty_catch_L${lineNum}`,
-                `Empty \`catch\` block at L${lineNum} silently swallows exceptions.`,
-                `Handle, log with context, or rethrow the caught error instead of leaving \`catch\` empty.`,
-                tracker,
-            ));
-        }
+    if (isInlineEmpty || (foundClose && blockLines.length === 0)) {
+        const emptyEnd = sameLineCloseIdx >= 0 ? lineNum : endLine;
+        const rawInner = extractRawJsCatchBlockText(lines, i, emptyEnd, rawLine);
+        if (hasSubstantiveCatchComment(rawInner)) return;
+        const hasCommentInside = /\/\*|\/\//.test(rawInner);
+        issues.push(buildJsTsSilentCatchIssue(
+            relPath, symName, lineNum, emptyEnd, `empty_catch_${rawLine.trim()}`,
+            `empty_catch_L${lineNum}`,
+            hasCommentInside
+                ? `Comment-only \`catch\` block at L${lineNum} silently swallows exceptions.`
+                : `Empty \`catch\` block at L${lineNum} silently swallows exceptions.`,
+            `Handle, log with context, or document why ignoring the caught error is safe.`,
+            tracker,
+        ));
         return;
     }
 
@@ -321,10 +386,27 @@ function checkJsTsSilentCatchOnLine(relPath, lines, i, lineNum, tracker, issues)
 }
 
 function checkPySilentExceptOnLine(relPath, lines, i, lineNum, trimmed, tracker, issues) {
-    const nextLine = (lines[i + 1] || "").trim();
-    const afterNext = (lines[i + 2] || "").trim();
+    const exceptIndent = (lines[i].match(/^\s*/) || [""])[0].length;
+    let firstCodeIdx = -1;
+    let secondCodeIdx = -1;
+    for (let k = i + 1; k < Math.min(lines.length, i + 12); k++) {
+        const rawL = lines[k] || "";
+        const t = rawL.trim();
+        if (!t || t.startsWith("#")) continue;
+        const ind = (rawL.match(/^\s*/) || [""])[0].length;
+        if (ind <= exceptIndent) break;
+        if (firstCodeIdx === -1) firstCodeIdx = k;
+        else {
+            secondCodeIdx = k;
+            break;
+        }
+    }
+    if (firstCodeIdx === -1) return;
+    const nextLine = (lines[firstCodeIdx] || "").replace(/#.*$/, "").trim();
+    const afterNext = secondCodeIdx !== -1 ? (lines[secondCodeIdx] || "").replace(/#.*$/, "").trim() : "";
     const isSwallowedNext =
         nextLine === "pass" ||
+        nextLine === "..." ||
         /^return\s+(?:\[\]|\{\}|None)$/.test(nextLine) ||
         /^(?:logger|logging|print)\b/.test(nextLine);
     if (!isSwallowedNext || /^(?:raise|return)\b/.test(afterNext) || hasInlineSuppression(lines, lineNum, "silent_catches")) {
@@ -342,12 +424,103 @@ function checkPySilentExceptOnLine(relPath, lines, i, lineNum, trimmed, tracker,
         file: relPath,
         symbol: symName,
         line: lineNum,
-        end_line: lineNum + 1,
-        span: `L${lineNum}-L${lineNum + 1}`,
+        end_line: firstCodeIdx + 1,
+        span: `L${lineNum}-L${firstCodeIdx + 1}`,
         identifier: `except_L${lineNum}`,
         summary: `Broad \`${trimmed}\` block at L${lineNum} swallows or masks errors via \`${nextLine}\`.`,
         suggestion: `Catch only specific expected exception types or re-raise unexpected errors.`,
     });
+}
+
+const GO_FALLIBLE_CALL_RE =
+    /\b(?:Close|Write|WriteString|WriteFile|Flush|Sync|Remove|RemoveAll|Mkdir|MkdirAll|Rename|Copy|Exec|Query|QueryRow|Send|Recv|Decode|Encode|Unmarshal|Marshal|Parse|Save|Open|Connect|Dial|Do|Run|Start|Stop|Shutdown|SetDeadline|SetReadDeadline|SetWriteDeadline)\s*\(/;
+
+function checkGoSilentErrorOnLine(relPath, lines, i, lineNum, tracker, issues) {
+    const codeLine = (tracker.strippedLines[i] || "").trim();
+    if (!codeLine || hasInlineSuppression(lines, lineNum, "silent_catches")) return;
+    const symName = tracker.enclosingOf(lineNum);
+
+    if (/^_\s*=\s*.+\(/.test(codeLine) && GO_FALLIBLE_CALL_RE.test(codeLine)) {
+        issues.push(buildJsTsSilentCatchIssue(
+            relPath, symName, lineNum, lineNum, `go_discard_err_${codeLine}`,
+            `go_discard_err_L${lineNum}`,
+            `Go statement at L${lineNum} discards returned error via \`_ = ...\` on a fallible call.`,
+            `Capture and handle or propagate the error instead of assigning it to \`_\`.`,
+            tracker,
+        ));
+        return;
+    }
+
+    const ifErrMatch = /\bif\s+(?:[^;]+;\s*)?err\s*!=\s*nil\s*\{/.exec(codeLine);
+    if (!ifErrMatch) return;
+    const afterOpen = codeLine.slice(ifErrMatch.index + ifErrMatch[0].length);
+    const { blockLines, endLine, isInlineEmpty, foundClose, sameLineCloseIdx } = extractJsTsCatchBlockBody(
+        lines,
+        tracker.strippedLines,
+        i,
+        lineNum,
+        afterOpen,
+    );
+    if (isInlineEmpty || (foundClose && blockLines.length === 0)) {
+        const emptyEnd = sameLineCloseIdx >= 0 ? lineNum : endLine;
+        issues.push(buildJsTsSilentCatchIssue(
+            relPath, symName, lineNum, emptyEnd, `go_empty_if_err_${codeLine}`,
+            `go_empty_if_err_L${lineNum}`,
+            `Empty \`if err != nil {}\` block at L${lineNum} silently ignores an error.`,
+            `Handle, wrap, or return \`err\` instead of leaving \`if err != nil\` empty.`,
+            tracker,
+        ));
+    }
+}
+
+const RUST_FALLIBLE_CALL_RE =
+    /(?:\.\s*(?:write|write_all|write_fmt|flush|sync_all|sync_data|send|try_send|recv|parse|save|close|shutdown|connect|bind|listen|execute|query|commit|rollback|remove|rename|copy|create|open|await)\b|\b(?:fs|io|std::fs|std::io)::[a-z_]+\s*\()/;
+
+function checkRustSilentErrorOnLine(relPath, lines, i, lineNum, tracker, issues) {
+    const codeLine = (tracker.strippedLines[i] || "").trim();
+    if (!codeLine || hasInlineSuppression(lines, lineNum, "silent_catches")) return;
+    const symName = tracker.enclosingOf(lineNum);
+
+    if (/^let\s+_\s*=/.test(codeLine) && RUST_FALLIBLE_CALL_RE.test(codeLine)) {
+        issues.push(buildJsTsSilentCatchIssue(
+            relPath, symName, lineNum, lineNum, `rust_discard_result_${codeLine}`,
+            `rust_discard_result_L${lineNum}`,
+            `Rust \`let _ = ...\` at L${lineNum} silently discards a fallible \`Result\` return value.`,
+            `Propagate the error with \`?\`, handle \`Err(e)\`, or log the failure explicitly.`,
+            tracker,
+        ));
+        return;
+    }
+
+    const errArmMatch = /\bErr\s*\(\s*_[A-Za-z0-9_]*\s*\)\s*=>\s*\{/.exec(codeLine);
+    if (errArmMatch) {
+        const afterOpen = codeLine.slice(errArmMatch.index + errArmMatch[0].length);
+        const { blockLines, endLine, isInlineEmpty, foundClose, sameLineCloseIdx } = extractJsTsCatchBlockBody(
+            lines,
+            tracker.strippedLines,
+            i,
+            lineNum,
+            afterOpen,
+        );
+        if (isInlineEmpty || (foundClose && blockLines.length === 0)) {
+            const emptyEnd = sameLineCloseIdx >= 0 ? lineNum : endLine;
+            issues.push(buildJsTsSilentCatchIssue(
+                relPath, symName, lineNum, emptyEnd, `rust_empty_err_arm_${codeLine}`,
+                `rust_empty_err_arm_L${lineNum}`,
+                `Empty \`Err(_) => {}\` match arm at L${lineNum} silently swallows an error.`,
+                `Log, handle, or propagate the \`Err\` variant instead of ignoring it.`,
+                tracker,
+            ));
+        }
+    } else if (/\bErr\s*\(\s*_[A-Za-z0-9_]*\s*\)\s*=>\s*\(\s*\)\s*,?/.test(codeLine)) {
+        issues.push(buildJsTsSilentCatchIssue(
+            relPath, symName, lineNum, lineNum, `rust_unit_err_arm_${codeLine}`,
+            `rust_empty_err_arm_L${lineNum}`,
+            `No-op \`Err(_) => ()\` match arm at L${lineNum} silently swallows an error.`,
+            `Log, handle, or propagate the \`Err\` variant instead of returning unit \`()\`.`,
+            tracker,
+        ));
+    }
 }
 
 function extractPcallWindowText(lines, startIdx) {
@@ -403,12 +576,21 @@ function checkLuauSilentPcallOnLine(relPath, lines, i, lineNum, raw, tracker, is
 
 export function checkSilentCatchesOnLine(relPath, lines, i, lineNum, raw, trimmed, flags, tracker, issues) {
     if (!flags.allowCatches) return;
-    if (flags.isJsTs && /\bcatch\s*(?:\([^)]*\))?\s*\{/.test(trimmed)) {
-        checkJsTsSilentCatchOnLine(relPath, lines, i, lineNum, tracker, issues);
+    if (flags.isJsTs) {
+        if (/\bcatch\s*(?:\([^)]*\))?\s*\{/.test(tracker.strippedLines[i] ?? trimmed)) {
+            checkJsTsSilentCatchOnLine(relPath, lines, i, lineNum, tracker, issues);
+        }
+        if (/\.catch\s*\(/.test(tracker.strippedLines[i] ?? trimmed)) {
+            checkJsTsPromiseSilentCatchOnLine(relPath, lines, i, lineNum, tracker, issues);
+        }
     } else if (flags.isPy && /^except(?:\s+Exception|\s*:)/.test(trimmed)) {
         checkPySilentExceptOnLine(relPath, lines, i, lineNum, trimmed, tracker, issues);
     } else if (flags.isLuau) {
         checkLuauSilentPcallOnLine(relPath, lines, i, lineNum, raw, tracker, issues);
+    } else if (flags.isGo) {
+        checkGoSilentErrorOnLine(relPath, lines, i, lineNum, tracker, issues);
+    } else if (flags.isRust) {
+        checkRustSilentErrorOnLine(relPath, lines, i, lineNum, tracker, issues);
     }
 }
 
@@ -455,11 +637,7 @@ export function recordSourceCheckPotentials(relPath, flags, ignoreRules, potenti
 }
 
 export function matchesSourceFileFilter(fileFilter, relPath) {
-    if (!fileFilter) return true;
-    if (typeof fileFilter === "function") return Boolean(fileFilter(relPath));
-    if (fileFilter instanceof Set) return fileFilter.has(relPath);
-    if (Array.isArray(fileFilter)) return fileFilter.includes(relPath);
-    return true;
+    return matchesFileFilter(fileFilter, relPath);
 }
 
 export function buildSourceCheckGraphIndices(graph) {

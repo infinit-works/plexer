@@ -5,25 +5,23 @@
  * signature match.
  */
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
 import {
     getSqliteMeta,
     openSqliteStore,
     prepareStmt,
-    queryEdgesBySourcePathFromSqlite,
-    queryIncomingEdgesFromSqlite,
-    queryNodesByPathFromSqlite,
     readGraphFromSqlite,
     readGraphMetaFromSqlite,
     sqliteHasGraph,
 } from "../storage/sqlite-store.js";
+import { tryStatSync } from "../util/fs.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { HEALTH_DIR, SCORE_MODEL_VERSION } from "./constants.js";
 
 const SCAN_CACHE_FILE = "scan-cache.json";
-const SCAN_CACHE_VERSION = 1;
+const SCAN_CACHE_VERSION = 3;
 
 export function scanCacheFilePath(contextDir) {
     return join(contextDir, HEALTH_DIR, SCAN_CACHE_FILE);
@@ -69,35 +67,6 @@ export function readSqliteFileHashes(contextDir) {
 }
 
 /**
- * Targeted SQLite v4 lookup of nodes and edges touching `relPaths` without full graph hydration.
- */
-export function queryFileContextFromSqlite(contextDir, relPaths) {
-    if (!contextDir || !sqliteHasGraph(contextDir) || !Array.isArray(relPaths) || relPaths.length === 0) {
-        return null;
-    }
-    try {
-        const store = openSqliteStore(contextDir, { create: false, readOnly: true });
-        if (!store) return null;
-        const nodes = [];
-        const outEdges = [];
-        const nodeIds = [];
-        for (const p of relPaths) {
-            for (const n of queryNodesByPathFromSqlite(store, p)) {
-                nodes.push(n);
-                nodeIds.push(n.id);
-            }
-            for (const e of queryEdgesBySourcePathFromSqlite(store, p)) {
-                outEdges.push(e);
-            }
-        }
-        const inEdges = nodeIds.length > 0 ? queryIncomingEdgesFromSqlite(store, nodeIds) : [];
-        return { nodes, outEdges, inEdges };
-    } catch {
-        return null;
-    }
-}
-
-/**
  * Compute a deterministic signature of all health config fields that affect mechanical detectors.
  */
 export function computeHealthConfigSignature(config, zoneMap = null, ignoreRules = null) {
@@ -134,22 +103,20 @@ export function loadHealthScanCache(contextDir, configSig) {
 }
 
 export function saveHealthScanCache(contextDir, cache) {
-    if (!contextDir || !cache) return;
+    if (!contextDir || !cache) return false;
     try {
         writeJsonAtomic(scanCacheFilePath(contextDir), cache, true);
-    } catch {
-        /* non-fatal cache write */
+        return true;
+    } catch (err) {
+        if (err && typeof err === "object" && "code" in err) return false;
+        throw err;
     }
 }
 
 export function statRepoFileFast(rootDir, relPath) {
     if (!rootDir || !relPath) return null;
-    try {
-        const st = statSync(join(resolve(rootDir), relPath));
-        return { mtimeMs: st.mtimeMs, size: st.size };
-    } catch {
-        return null;
-    }
+    const st = tryStatSync(join(resolve(rootDir), relPath));
+    return st ? { mtimeMs: st.mtimeMs, size: st.size } : null;
 }
 
 export function getCachedFileEntry(cache, relPath, section, bodyHash, stat) {

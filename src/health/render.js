@@ -9,15 +9,16 @@ function appendQueueItemsList(lines, queue) {
         lines.push("  ✓ Execution queue is empty!");
         return;
     }
-    let hasResolveCmd = false;
+    let hasResolveCmd = Boolean(queue.command_templates?.resolve_command);
     for (let i = 0; i < queue.items.length; i++) {
         const it = queue.items[i];
         const impactVal = Number(it.score_impact ?? it.score_impact_detail?.deltaStrict ?? 0);
-        const impactTag = impactVal > 0 ? ` (+${impactVal.toFixed(1)} pts)` : "";
+        const impactTag = impactVal >= 0.05 ? ` (+${impactVal.toFixed(1)} pts)` : "";
+        const holdTag = it.suspect_hold ? " [SUSPECT-HOLD]" : "";
         const descText = it.custom_description || it.summary;
         const idTag = it.id ? ` [${it.id}]` : "";
         lines.push(
-            `  ${i + 1}. [${it.tier} · ${it.severity} · ${it.detector}] ${it.file}:${it.span} — ${descText}${impactTag}${idTag}`,
+            `  ${i + 1}. [${it.tier} · ${it.severity} · ${it.detector}]${holdTag} ${it.file}:${it.span} — ${descText}${impactTag}${idTag}`,
         );
         if (it.explanation) lines.push(`     Why: ${it.explanation}`);
         if (it.suggestion) lines.push(`     Fix: ${it.suggestion}`);
@@ -36,7 +37,7 @@ function appendQueueClustersAndLanes(lines, queue) {
             `Clusters: ${activeClusters
                 .map((c) => {
                     const cImp = Number(c.score_impact ?? c.score_impact_detail?.deltaStrict ?? 0);
-                    return `${c.name} (${c.open_count}${cImp > 0 ? `, +${cImp.toFixed(1)} pts` : ""})`;
+                    return `${c.name} (${c.open_count}${cImp >= 0.05 ? `, +${cImp.toFixed(1)} pts` : ""})`;
                 })
                 .join(", ")}`,
         );
@@ -47,8 +48,10 @@ function appendQueueClustersAndLanes(lines, queue) {
         lines.push("");
         lines.push(`Parallel workstream lanes (${lanesObj.independent_lanes.length} graph-disjoint lane(s)):`);
         for (const ln of lanesObj.independent_lanes) {
+            const laneImp = Number(ln.score_impact || 0);
+            const laneImpPart = laneImp >= 0.05 ? `, +${laneImp.toFixed(1)} strict pts` : "";
             lines.push(
-                `  • [${ln.lane_id}] ${ln.label} — ${ln.issue_count} finding(s), +${ln.score_impact.toFixed(1)} strict pts (${ln.files.slice(0, 3).join(", ")})`,
+                `  • [${ln.lane_id}] ${ln.label} — ${ln.issue_count} finding(s)${laneImpPart} (${ln.files.slice(0, 3).join(", ")})`,
             );
         }
         if (lanesObj.strategy_hint) lines.push(`  Strategy: ${lanesObj.strategy_hint}`);
@@ -73,9 +76,9 @@ function appendQueueLines(lines, queue) {
 function isCleanStatusDimension(dim) {
     const open = Number(dim.open_count ?? dim.open_review_issues ?? dim.open ?? 0);
     const drag = Number(dim.overall_drag ?? dim.drag ?? 0);
-    if (open > 0 || Math.abs(drag) >= 0.005) return false;
-    if (typeof dim.score !== "number" || !Number.isFinite(dim.score) || dim.score < 99.95) return false;
     if (dim.stale === true) return false;
+    if (typeof dim.score !== "number" || !Number.isFinite(dim.score) || dim.score < 99.5) return false;
+    if (open > 0 && Math.abs(drag) >= 0.05) return false;
     return true;
 }
 
@@ -83,13 +86,15 @@ function appendMechanicalDimensions(lines, mechDims, compactStatus) {
     lines.push("");
     lines.push("Mechanical dimensions (25% pool):");
     let cleanCount = 0;
+    let allClean100 = true;
     for (const dim of Object.values(mechDims)) {
         if (compactStatus && isCleanStatusDimension(dim)) {
             cleanCount += 1;
+            if (Number(dim.score) < 100 || Number(dim.overall_drag) > 0) allClean100 = false;
             continue;
         }
         const dragTag =
-            Number(dim.overall_drag) > 0
+            Number(dim.overall_drag) >= 0.05
                 ? `  (drag: -${Number(dim.overall_drag).toFixed(2)} pts)`
                 : "";
         lines.push(
@@ -97,30 +102,55 @@ function appendMechanicalDimensions(lines, mechDims, compactStatus) {
         );
     }
     if (cleanCount > 0) {
-        lines.push(`  +${cleanCount} clean dimensions at 100.0% (0 drag — pass --verbose for all)`);
+        lines.push(
+            allClean100
+                ? `  +${cleanCount} clean dimensions at 100.0% (0 drag — pass --verbose for all)`
+                : `  +${cleanCount} clean dimensions at ≥99.5% (pass --verbose for all)`,
+        );
     }
 }
 
 function appendSubjectiveDimensions(lines, scores, compactStatus) {
     lines.push("");
+    const staleWarn = scores.stale_subjective_warning
+        ? ` ⚠ >50% STALE (${Math.round((scores.stale_subjective_fraction || 0) * 100)}%, pool weight dampened)`
+        : "";
     lines.push(
-        `Subjective dimensions (75% pool — pool score ${scores.subjective_pool_score}%):`,
+        `Subjective dimensions (75% pool — pool score ${scores.subjective_pool_score}%)${staleWarn}:`,
     );
     let cleanCount = 0;
+    let allClean100 = true;
     for (const dim of Object.values(scores.subjective_dimensions)) {
         if (compactStatus && isCleanStatusDimension(dim)) {
             cleanCount += 1;
+            if (Number(dim.score) < 100 || Number(dim.overall_drag) > 0) allClean100 = false;
             continue;
         }
         const label = dim.score === null ? "unassessed" : `${dim.score.toFixed(1)}%`;
+        const staleTag = dim.stale ? "  [STALE]" : "";
         const dragTag =
-            Number(dim.overall_drag) > 0
+            Number(dim.overall_drag) >= 0.05
                 ? `  (drag: -${Number(dim.overall_drag).toFixed(2)} pts)`
                 : "";
-        lines.push(`  ${dim.name.padEnd(22)} ${label.padStart(10)}  (weight ${dim.weight})${dragTag}`);
+        lines.push(`  ${dim.name.padEnd(22)} ${label.padStart(10)}  (weight ${dim.weight})${staleTag}${dragTag}`);
     }
     if (cleanCount > 0) {
-        lines.push(`  +${cleanCount} clean dimensions at 100.0% (0 drag — pass --verbose for all)`);
+        lines.push(
+            allClean100
+                ? `  +${cleanCount} clean dimensions at 100.0% (0 drag — pass --verbose for all)`
+                : `  +${cleanCount} clean dimensions at ≥99.5% (pass --verbose for all)`,
+        );
+    }
+}
+
+function appendByDetectorSummary(lines, byDetector) {
+    if (!Array.isArray(byDetector) || byDetector.length === 0) return;
+    lines.push("", "Findings by detector:");
+    for (const row of byDetector) {
+        const holdPart = row.suspect_held > 0 ? ` (${row.suspect_held} suspect-held)` : "";
+        lines.push(
+            `  ${String(row.detector).padEnd(26)} ${String(row.count).padStart(4)}  [${row.tier || "T3"} · ${row.dimension || "code_quality"}]${holdPart}`,
+        );
     }
 }
 
@@ -149,16 +179,20 @@ function appendTextHeaderAndDiff(lines, headline, scores, diff) {
 
 export function formatHealthText(result) {
     const lines = [];
-    const { action, scores, headline, diff, reminders, queue, lanes, showWorkflowGuide, verbose } = result;
+    const { action, scores, headline, diff, reminders, queue, lanes, showWorkflowGuide, verbose, scoped, by_detector } = result;
     const isCompactQueue = (action === "next" || action === "backlog") && !verbose;
-    const isCompactStatus = action === "status" && !verbose;
+    const isCompactStatus = (action === "status" || Boolean(scoped)) && !verbose;
 
     appendTextHeaderAndDiff(lines, headline, scores, diff);
     if (!isCompactQueue && scores?.mechanical_dimensions) {
         appendMechanicalDimensions(lines, scores.mechanical_dimensions, isCompactStatus);
     }
-    if (!isCompactQueue && scores?.subjective_dimensions && scores.has_subjective) {
+    // Suppress printing all 20 global subjective dims on `--in <dir>` scoped scans unless `--verbose`
+    if (!isCompactQueue && !(scoped && !verbose) && scores?.subjective_dimensions && scores.has_subjective) {
         appendSubjectiveDimensions(lines, scores, isCompactStatus);
+    }
+    if (Array.isArray(by_detector) && by_detector.length > 0) {
+        appendByDetectorSummary(lines, by_detector);
     }
     if (queue) {
         appendQueueLines(lines, lanes && !queue.lanes ? { ...queue, lanes } : queue);
@@ -193,12 +227,13 @@ function appendMarkdownScoresTable(lines, scores) {
 
 function appendMarkdownQueueSection(lines, queue) {
     lines.push("", "### Prioritized Execution Queue (`plexer health next`)");
-    let hasResolveCmd = false;
+    let hasResolveCmd = Boolean(queue.command_templates?.resolve_command);
     for (const it of queue.items) {
         const impactVal = Number(it.score_impact ?? it.score_impact_detail?.deltaStrict ?? 0);
-        const impactTag = impactVal > 0 ? ` (+${impactVal.toFixed(1)} pts)` : "";
+        const impactTag = impactVal >= 0.05 ? ` (+${impactVal.toFixed(1)} pts)` : "";
+        const holdTag = it.suspect_hold ? " `[SUSPECT-HOLD]`" : "";
         const idTag = it.id ? ` (\`${it.id}\`)` : "";
-        lines.push(`- **\`[${it.tier} · ${it.severity} · ${it.detector}]\` \`${it.file}:${it.span}\`** — ${it.custom_description || it.summary}${impactTag}${idTag}`);
+        lines.push(`- **\`[${it.tier} · ${it.severity} · ${it.detector}]\`${holdTag} \`${it.file}:${it.span}\`** — ${it.custom_description || it.summary}${impactTag}${idTag}`);
         if (it.explanation) lines.push(`  - *Why:* ${it.explanation}`);
         if (it.suggestion) lines.push(`  - *Fix:* ${it.suggestion}`);
         if (it.resolve_command) hasResolveCmd = true;

@@ -10,6 +10,7 @@ import {
     buildGraphCheckTopology,
     extLangFamily,
     extractBalancedSignatureParams,
+    getStrippedLinesForFile,
     isLikelyTestSpecFile,
     LIFECYCLE_METHOD_NAMES,
     matchesFileFilter,
@@ -57,9 +58,9 @@ function countDisconnectedFuncComponents(funcIds, outgoingBySource) {
     return components;
 }
 
-function checkLowCohesionInFile(fNode, lines, funcs, classes, outgoingBySource, potentials, issues) {
+function checkLowCohesionInFile(fNode, fileLoc, funcs, classes, outgoingBySource, potentials, issues) {
     potentials.low_cohesion_files += 1;
-    if (lines.length <= 250 || funcs.length < 6 || classes.length > 0) return;
+    if (fileLoc <= 250 || funcs.length < 6 || classes.length > 0) return;
 
     const funcIds = new Set(funcs.map((f) => f.id));
     const components = countDisconnectedFuncComponents(funcIds, outgoingBySource);
@@ -74,10 +75,10 @@ function checkLowCohesionInFile(fNode, lines, funcs, classes, outgoingBySource, 
             severity: "low",
             file: fNode.path,
             line: 1,
-            end_line: lines.length,
-            span: `L1-L${lines.length}`,
+            end_line: fileLoc,
+            span: `L1-L${fileLoc}`,
             identifier: basename(fNode.path),
-            summary: `Low intra-file cohesion: \`${fNode.path}\` (${lines.length} LOC, ${funcs.length} functions) splits into ${components} disconnected call-graph components.`,
+            summary: `Low intra-file cohesion: \`${fNode.path}\` (${fileLoc} LOC, ${funcs.length} functions) splits into ${components} disconnected call-graph components.`,
             suggestion: `Split unrelated function groups in \`${fNode.path}\` into focused domain modules.`,
         });
     }
@@ -149,25 +150,36 @@ function checkClassCohesionInFile(fNode, lines, funcs, classes, potentials, issu
     }
 }
 
-function stepPyCognitiveNesting(raw, trimmed, idx, isContinuationBranch, state) {
-    if (!/:\s*$/.test(trimmed) || !/^(?:if|elif|else|for|while|try|except|with|def|async\s+def)\b/.test(trimmed)) return;
-    if (idx > 0 && !isContinuationBranch) {
+function stepPyCognitiveNesting(raw, trimmed, idx, _isContinuationBranch, state) {
+    if (!/:\s*$/.test(trimmed) || !/^(?:if|elif|else|for|while|try|except|finally|with|match|case|def|async\s+def)\b/.test(trimmed)) return;
+    if (idx > 0) {
+        // Push continuation branches (`elif:`, `else:`, `except:`, `finally:`) as well because
+        // `scoreCognitiveLine` already popped the preceding `if:`/`try:` at the same indentation.
         const indent = (raw.match(/^\s*/) || [""])[0].length;
         state.pyIndentStack.push(indent);
         if (state.pyIndentStack.length > state.maxNesting) state.maxNesting = state.pyIndentStack.length;
     }
 }
 
+const LUAU_INLINE_IF_EXPR_RE =
+    /(?:[=(,{[\-+*/%^<>~]|==|~=|<=|>=|\.\.|\b(?:return|and|or|not)\b)\s*if\b(?:(?!\bend\b).)*?\bthen\b(?:(?!\bend\b).)*?\belse\b/g;
+const LUAU_MULTILINE_IF_EXPR_OPEN_RE =
+    /(?:[=(,{[\-+*/%^<>~]|==|~=|<=|>=|\.\.|\b(?:return|and|or|not)\b)\s*if\b(?:(?!\bend\b).)*?\bthen\b(?!.*\belse\b)/;
+
 function stepLuauCognitiveNesting(trimmed, idx, state) {
-    const withoutInlineIf = trimmed.replace(
-        /(?:[=(,{[\-+*/%^<>~]|==|~=|<=|>=|\.\.|\b(?:return|and|or|not)\b)\s*if\b(?:(?!\bend\b).)*?\bthen\b(?:(?!\bend\b).)*?\belse\b/g,
-        " ",
-    );
+    let work = trimmed.replace(LUAU_INLINE_IF_EXPR_RE, " ");
+    let exprThenSkipped = 0;
+    if (LUAU_MULTILINE_IF_EXPR_OPEN_RE.test(work)) {
+        state.luauExprIfDepth = (state.luauExprIfDepth || 0) + 1;
+        exprThenSkipped = 1;
+    } else if ((state.luauExprIfDepth || 0) > 0 && /^\s*else\b(?!\s*if\b)/.test(work)) {
+        state.luauExprIfDepth = Math.max(0, state.luauExprIfDepth - 1);
+    }
     const opens =
-        (withoutInlineIf.match(/\b(?:then|do|repeat)\b/g) || []).length +
-        (idx > 0 ? (withoutInlineIf.match(/\bfunction\b/g) || []).length : 0) -
-        (withoutInlineIf.match(/\belseif\b/g) || []).length;
-    const closes = (withoutInlineIf.match(/\b(?:end|until)\b/g) || []).length;
+        Math.max(0, (work.match(/\b(?:then|do|repeat)\b/g) || []).length - exprThenSkipped) +
+        (idx > 0 ? (work.match(/\bfunction\b/g) || []).length : 0) -
+        (work.match(/\belseif\b/g) || []).length;
+    const closes = (work.match(/\b(?:end|until)\b/g) || []).length;
     state.nesting = Math.max(0, state.nesting + opens - closes);
     if (state.nesting > state.maxNesting) state.maxNesting = state.nesting;
 }
@@ -271,7 +283,7 @@ export function computeCognitiveComplexity(fnLines, ext = ".js", fnName = "", re
     const isPy = ext === ".py";
     const { shortName, callRe } = buildRecursiveCallRegex(fnName);
     let score = 0;
-    const state = { nesting: 0, maxNesting: 0, pyIndentStack: [], braceStack: [] };
+    const state = { nesting: 0, maxNesting: 0, pyIndentStack: [], braceStack: [], luauExprIfDepth: 0 };
     for (let idx = 0; idx < fnLines.length; idx++) {
         score += scoreCognitiveLine(fnLines[idx] || "", idx, isPy, isLuau, shortName, callRe, state);
     }
@@ -287,14 +299,16 @@ function countEffectiveCodeLoc(fnLines, isLuau, isPy) {
     return codeLoc;
 }
 
-function analyzeFunctionMonsterHealth(fn, fNode, lines, ext, potentials, issues) {
+function analyzeFunctionMonsterHealth(fn, fNode, lines, ext, potentials, issues, excludedLines = null) {
     if (fn.aliasOf) return null;
     const range = spanRange(fn.span);
     if (!range) return null;
-    const loc = range.end - range.start + 1;
     const isLuau = ext === ".luau" || ext === ".lua";
     const isPy = ext === ".py";
-    const fnLines = lines.slice(range.start - 1, range.end);
+    const fnLines = excludedLines
+        ? collectNonNestedFunctionLines(lines, range, excludedLines)
+        : lines.slice(range.start - 1, range.end);
+    const loc = fnLines.length;
     const codeLoc = countEffectiveCodeLoc(fnLines, isLuau, isPy);
     // Count non-trivial functions (>= 15 LOC) in the denominator.
     if (loc >= 15) potentials.monster_functions += 1;
@@ -334,13 +348,44 @@ function analyzeFunctionMonsterHealth(fn, fNode, lines, ext, potentials, issues)
     return { loc, codeLoc, cognitive, maxNesting };
 }
 
+function collectNonNestedFunctionLines(lines, range, excludedLines) {
+    const out = [];
+    for (let ln = range.start; ln <= range.end; ln++) {
+        if (!excludedLines.has(ln)) out.push(lines[ln - 1] ?? "");
+    }
+    return out;
+}
+
+function buildNestedLineSetForFunc(targetEntry, allEntries) {
+    let excluded = null;
+    const { start, end } = targetEntry.range;
+    for (const other of allEntries) {
+        if (other === targetEntry) continue;
+        const oStart = other.range.start;
+        const oEnd = other.range.end;
+        if (oStart >= start && oEnd <= end && (oStart > start || oEnd < end)) {
+            if (!excluded) excluded = new Set();
+            const fromLine = Math.max(start + 1, oStart);
+            for (let ln = fromLine; ln <= oEnd; ln++) excluded.add(ln);
+        }
+    }
+    return excluded;
+}
+
 function summarizeFileFunctionComplexity(fNode, lines, ext, funcs, potentials, issues) {
+    const entries = [];
+    for (const fn of funcs) {
+        if (fn.aliasOf) continue;
+        const range = spanRange(fn.span);
+        if (range) entries.push({ fn, range });
+    }
     let max = 0;
     let sum = 0;
     let maxNesting = 0;
     let maxFnLoc = 0;
-    for (const fn of funcs) {
-        const res = analyzeFunctionMonsterHealth(fn, fNode, lines, ext, potentials, issues);
+    for (const entry of entries) {
+        const excludedLines = entries.length > 1 ? buildNestedLineSetForFunc(entry, entries) : null;
+        const res = analyzeFunctionMonsterHealth(entry.fn, fNode, lines, ext, potentials, issues, excludedLines);
         if (!res) continue;
         if (res.loc > maxFnLoc) maxFnLoc = res.loc;
         if (res.cognitive > max) max = res.cognitive;
@@ -350,7 +395,7 @@ function summarizeFileFunctionComplexity(fNode, lines, ext, funcs, potentials, i
     return { max, sum, maxNesting, maxFnLoc, loc: lines.length };
 }
 
-function applyCachedCohesionEntry(fNode, cached, readLines, ctx, potentials, issues) {
+function applyCachedCohesionEntry(fNode, cached, ctx, potentials, issues) {
     if (ctx.fileComplexity && cached.summary) {
         ctx.fileComplexity.set(fNode.path, cached.summary);
     }
@@ -358,11 +403,11 @@ function applyCachedCohesionEntry(fNode, cached, readLines, ctx, potentials, iss
         potentials[k] = (potentials[k] || 0) + v;
     }
     issues.push(...(cached.issues || []));
-    const lines = readLines(fNode.path) || [];
+    const fileLoc = Number(cached.summary?.loc ?? fNode.lineCount ?? 0);
     const fileSymbols = ctx.symbolsByFile.get(fNode.path) || [];
     const funcs = fileSymbols.filter((s) => s.kind === "function" || s.kind === "method");
     const classes = fileSymbols.filter((s) => s.kind === "class" || s.kind === "struct");
-    checkLowCohesionInFile(fNode, lines, funcs, classes, ctx.outgoingBySource, potentials, issues);
+    checkLowCohesionInFile(fNode, fileLoc, funcs, classes, ctx.outgoingBySource, potentials, issues);
 }
 
 function scanUncachedCohesionFile(fNode, readLines, ctx, scanCache, fileStat, canCacheCohesion, potentials, issues) {
@@ -385,7 +430,7 @@ function scanUncachedCohesionFile(fNode, readLines, ctx, scanCache, fileStat, ca
             summary, potentials: localPots, issues: localIssues,
         });
     }
-    checkLowCohesionInFile(fNode, lines, funcs, classes, ctx.outgoingBySource, potentials, issues);
+    checkLowCohesionInFile(fNode, lines.length, funcs, classes, ctx.outgoingBySource, potentials, issues);
 }
 
 export function scanMonsterAndClassCohesionIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues, opts = {}) {
@@ -400,7 +445,7 @@ export function scanMonsterAndClassCohesionIssues(ctx, readLines, zoneMap, ignor
         const fileStat = canCacheCohesion ? statRepoFileFast(rootDir, fNode.path) : null;
         const cached = canCacheCohesion ? getCachedFileEntry(scanCache, fNode.path, "cohesion", fNode.body_hash, fileStat) : null;
         if (cached) {
-            applyCachedCohesionEntry(fNode, cached, readLines, ctx, potentials, issues);
+            applyCachedCohesionEntry(fNode, cached, ctx, potentials, issues);
         } else {
             scanUncachedCohesionFile(fNode, readLines, ctx, scanCache, fileStat, canCacheCohesion, potentials, issues);
         }
@@ -581,18 +626,37 @@ const LAZY_INIT_QUERY_RE = /^getOr(?:Create|Init|Make|Load|Add|Fetch|Build|Regis
 const MUTATION_CALLEE_RE =
     /^(?:set|save|write|delete|remove|destroy|insert|update|drop|exec|execute|mutate|clear|reset|emit|publish|dispatch|send|post|put|patch|unlink|mkdir|rmdir|rename)(?:[A-Z]|_)|^(?:writeFileSync|unlinkSync|rmSync|mkdirSync|renameSync|appendFileSync)$/;
 const PURE_TRANSFORM_CALLEE_RE =
-    /^(?:remove(?:Prefix|Suffix|Quotes|Duplicates|Whitespace|Comments|Leading|Trailing)|setDefault|resetCursor)/i;
+    /^(?:remove(?:Prefix|Suffix|Quotes|Duplicates|Whitespace|Comments|Leading|Trailing)|setDefault|resetCursor|setCached[A-Z]|cache[A-Z])/i;
 const DIRECT_MUTATION_BODY_RE =
     /\b(?:writeFileSync|unlinkSync|rmSync|renameSync|appendFileSync)\s*\(|:(?:SetAsync|UpdateAsync|RemoveAsync|IncrementAsync|FireServer|FireClient|FireAllClients|Destroy)\s*\(|\b(?:axios|http)\.(?:post|put|delete|patch)\s*\(/;
 
-function collectSymMutatingCallees(sym, outgoingBySource, nodeById) {
+const AMBIGUOUS_LOCAL_ACCUMULATOR_RE = /^(?:set|update|clear|reset|remove|mutate)(?:[A-Z]|_)/;
+const EXTERNAL_SIDE_EFFECT_HINT_RE =
+    /\b(?:writeFileSync|unlinkSync|rmSync|mkdirSync|renameSync|appendFileSync|localStorage|sessionStorage|document\.|window\.|process\.env|fetch\s*\(|axios|http\.|fs\.|db\.|sql|query\s*\(|exec(?:Sync)?\s*\(|spawn(?:Sync)?\s*\()|:(?:SetAsync|UpdateAsync|RemoveAsync|IncrementAsync|FireServer|FireClient|FireAllClients|Destroy)\s*\(/;
+
+function isPureLocalAccumulatorHelper(sym, tgt, lines, isLuau, isPy) {
+    if (!tgt || tgt.exported || tgt.path !== sym.path) return false;
+    const tgtShort = (tgt.name || "").includes(".") ? tgt.name.split(".").pop() : tgt.name || "";
+    if (!AMBIGUOUS_LOCAL_ACCUMULATOR_RE.test(tgtShort)) return false;
+    const tgtRange = spanRange(tgt.span);
+    if (!tgtRange || !lines || tgtRange.end - tgtRange.start > 40) return false;
+    const body = lines
+        .slice(tgtRange.start - 1, tgtRange.end)
+        .map((l) => stripCodeStringsAndComments(l, isLuau, isPy))
+        .join("\n");
+    return !EXTERNAL_SIDE_EFFECT_HINT_RE.test(body);
+}
+
+function collectSymMutatingCallees(sym, outgoingBySource, nodeById, lines, isLuau, isPy) {
     const mutatingCallees = [];
     for (const targetId of outgoingBySource.get(sym.id) || []) {
         if (targetId === sym.id) continue;
         const tgt = nodeById.get(targetId);
         if (!tgt) continue;
         const tgtShort = (tgt.name || "").includes(".") ? tgt.name.split(".").pop() : tgt.name || "";
-        if (MUTATION_CALLEE_RE.test(tgtShort) && !PURE_TRANSFORM_CALLEE_RE.test(tgtShort)) mutatingCallees.push(tgt.name);
+        if (!MUTATION_CALLEE_RE.test(tgtShort) || PURE_TRANSFORM_CALLEE_RE.test(tgtShort)) continue;
+        if (isPureLocalAccumulatorHelper(sym, tgt, lines, isLuau, isPy)) continue;
+        mutatingCallees.push(tgt.name);
     }
     return mutatingCallees;
 }
@@ -627,7 +691,7 @@ function checkDeceptiveQueriesInFile(fNode, lines, fileSymbols, outgoingBySource
         const range = spanRange(sym.span);
         if (!range || hasInlineSuppression(lines, range.start, "deceptive_queries")) continue;
         potentials.deceptive_queries += 1;
-        const mutatingCallees = collectSymMutatingCallees(sym, outgoingBySource, nodeById);
+        const mutatingCallees = collectSymMutatingCallees(sym, outgoingBySource, nodeById, lines, isLuau, isPy);
         const directSideEffect = mutatingCallees.length === 0 ? scanDirectBodyMutationEffect(lines, range, isLuau, isPy) : null;
         if (mutatingCallees.length === 0 && !directSideEffect) continue;
         const evidenceDesc = mutatingCallees.length > 0
@@ -719,7 +783,10 @@ export function detectUntestedHubs(rawGraph, zoneMap = null, config = null, file
     return found;
 }
 
-export function checkTestHealthIssues(graph, ctx, readLines, zoneMap, ignoreRules, config, potentials, issues) {
+const TEST_IMPORT_LINE_RE =
+    /^\s*(?:import\b|from\s+\S+\s+import\b|local\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*require\s*\(|const\s+[^=]+=\s*require\s*\(|use\s+[A-Za-z0-9_:]+)/;
+
+export function checkTestHealthIssues(graph, ctx, readLines, zoneMap, ignoreRules, config, potentials, issues, repoState = null) {
     const { fileNodes } = ctx;
     const testFiles = fileNodes.filter((f) => resolveZone(zoneMap, f.path) === "test" && !isSupportOrBenchFile(f.path));
     if (testFiles.length > 0) {
@@ -734,7 +801,12 @@ export function checkTestHealthIssues(graph, ctx, readLines, zoneMap, ignoreRule
         potentials.hollow_tests += 1;
         const lines = readLines(tNode.path) || [];
         if (lines.length < 5) continue;
-        const hasAssertion = lines.some((l) => ASSERT_RE.test(l));
+        const strippedLines = getStrippedLinesForFile(tNode.path, readLines, repoState);
+        const hasAssertion = strippedLines.some((codeLine) => {
+            const trimmed = (codeLine || "").trim();
+            if (!trimmed || TEST_IMPORT_LINE_RE.test(trimmed)) return false;
+            return ASSERT_RE.test(trimmed);
+        });
         if (!hasAssertion && !hasInlineSuppression(lines, 1, "hollow_tests")) {
             issues.push({
                 id: mintIssueId("hollow_tests", tNode.path, "hollow_test"),

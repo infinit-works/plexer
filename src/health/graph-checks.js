@@ -30,6 +30,7 @@ import {
     isSymbolReferencedAcrossRepo,
     normalizeGraphShape,
 } from "./graph-topology.js";
+import { runRepoIntegrityChecks } from "./repo-integrity.js";
 
 export {
     globToRegExp,
@@ -45,22 +46,19 @@ export {
     detectUntestedHubs,
     detectLayerViolations,
     detectTemporalCoupling,
+    runRepoIntegrityChecks,
 };
 
-/**
- * Run all graph & topology checks (`dead`, `coupling`, `cohesion`, `tests`, `traps`).
- */
-export function runGraphChecks(
-    graph,
-    readLines,
-    zoneMap,
-    ignoreRules,
-    enabledCategories,
-    config = null,
-    opts = {},
-) {
-    const issues = [];
-    const potentials = {
+const COHESION_SCAN_DETECTORS = [
+    "low_cohesion_files",
+    "god_classes",
+    "delegation_heavy_classes",
+    "monster_functions",
+    "hotspots",
+];
+
+function createEmptyGraphPotentials() {
+    return {
         dead_symbols: 0,
         unreferenced_exports: 0,
         orphaned_files: 0,
@@ -85,51 +83,68 @@ export function runGraphChecks(
         deceptive_queries: 0,
         untested_hubs: 0,
         hollow_tests: 0,
+        doc_drift: 0,
+        manifest_drift: 0,
+        dependency_health: 0,
+        orphan_scripts: 0,
     };
+}
 
+function runCohesionSubChecks(normGraph, ctx, readLines, zoneMap, ignoreRules, config, opts, wantsDet, potentials, issues) {
+    if (COHESION_SCAN_DETECTORS.some((det) => wantsDet(det, "cohesion"))) {
+        scanMonsterAndClassCohesionIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues, opts);
+    }
+    if (wantsDet("signature_variance", "cohesion")) {
+        checkSignatureVarianceIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues);
+    }
+    if (wantsDet("hotspots", "cohesion")) {
+        checkHotspotIssues(normGraph, ctx, readLines, zoneMap, ignoreRules, config, opts, potentials, issues);
+    }
+}
+
+/**
+ * Run all graph & topology checks (`dead`, `coupling`, `cohesion`, `tests`, `traps`, `integrity`).
+ */
+export function runGraphChecks(
+    graph,
+    readLines,
+    zoneMap,
+    ignoreRules,
+    enabledCategories,
+    config = null,
+    opts = {},
+) {
+    const issues = [];
+    const potentials = createEmptyGraphPotentials();
     const normGraph = normalizeGraphShape(graph);
     const ctx = buildGraphCheckTopology(normGraph);
-    const wantDead = enabledCategories.has("dead");
-    const wantCoupling = enabledCategories.has("coupling");
-    const wantCohesion = enabledCategories.has("cohesion");
-    const wantTests = enabledCategories.has("tests");
-    const wantSecurity = enabledCategories.has("security");
-    const wantTraps = enabledCategories.has("traps");
+    const repoState = opts.repoState || { strippedByFile: new Map() };
+    if (opts.scanCache && !repoState.scanCache) repoState.scanCache = opts.scanCache;
+    if (opts.rootDir && !repoState.rootDir) repoState.rootDir = opts.rootDir;
+    if (normGraph.fileHashes && !repoState.fileHashes) repoState.fileHashes = normGraph.fileHashes;
+
     const detFilter = opts.detectorFilter || null;
     const wantsDet = (name, cat) => !detFilter || detFilter.size === 0 || detFilter.has(name) || detFilter.has(cat);
 
-    if (wantDead) {
-        checkDeadAndWrapperIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues, opts.rootDir || null);
+    if (enabledCategories.has("dead")) {
+        checkDeadAndWrapperIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues, opts.rootDir || null, repoState);
     }
-
-    if (wantCoupling || wantSecurity) {
-        runCouplingAndLayerGraphChecks(normGraph, ctx, readLines, zoneMap, ignoreRules, wantCoupling, config, opts, potentials, issues);
+    if (enabledCategories.has("coupling") || enabledCategories.has("security")) {
+        runCouplingAndLayerGraphChecks(normGraph, ctx, readLines, zoneMap, ignoreRules, enabledCategories.has("coupling"), config, opts, potentials, issues);
     }
-
-    if (wantCohesion) {
-        if (
-            wantsDet("low_cohesion_files", "cohesion") ||
-            wantsDet("god_classes", "cohesion") ||
-            wantsDet("delegation_heavy_classes", "cohesion") ||
-            wantsDet("monster_functions", "cohesion") ||
-            wantsDet("hotspots", "cohesion")
-        ) {
-            scanMonsterAndClassCohesionIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues, opts);
-        }
-        if (wantsDet("signature_variance", "cohesion")) {
-            checkSignatureVarianceIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues);
-        }
-        if (wantsDet("hotspots", "cohesion")) {
-            checkHotspotIssues(normGraph, ctx, readLines, zoneMap, ignoreRules, config, opts, potentials, issues);
-        }
+    if (enabledCategories.has("cohesion")) {
+        runCohesionSubChecks(normGraph, ctx, readLines, zoneMap, ignoreRules, config, opts, wantsDet, potentials, issues);
     }
-
-    if (wantTraps && wantsDet("deceptive_queries", "traps")) {
+    if (enabledCategories.has("traps") && wantsDet("deceptive_queries", "traps")) {
         checkDeceptiveQueryIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues);
     }
-
-    if (wantTests && (wantsDet("untested_hubs", "tests") || wantsDet("hollow_tests", "tests"))) {
-        checkTestHealthIssues(normGraph, ctx, readLines, zoneMap, ignoreRules, config, potentials, issues);
+    if (enabledCategories.has("tests") && (wantsDet("untested_hubs", "tests") || wantsDet("hollow_tests", "tests"))) {
+        checkTestHealthIssues(normGraph, ctx, readLines, zoneMap, ignoreRules, config, potentials, issues, repoState);
+    }
+    if (enabledCategories.has("integrity")) {
+        const integrityRes = runRepoIntegrityChecks(ctx, readLines, zoneMap, ignoreRules, { ...opts, repoState });
+        issues.push(...integrityRes.issues);
+        for (const [k, v] of Object.entries(integrityRes.potentials)) potentials[k] = (potentials[k] || 0) + v;
     }
 
     return { issues, potentials };

@@ -4,7 +4,13 @@
  * 2. `plexer health viz` — Self-contained interactive HTML treemap (`plexer/.health/treemap.html`).
  */
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { analyzeGitHistory } from "../blast/history.js";
+import { computeInDegree } from "../context/symbol-query.js";
+import { computeOutDegree } from "./concerns.js";
+import { computeScoreSnapshot } from "./scoring.js";
+import { healthDir } from "./state.js";
+import { SCORED_ZONES } from "./zones.js";
 
 const gitHistoryCache = new Map();
 
@@ -15,12 +21,6 @@ function gitHistoryStamp(rootDir, contextDir) {
     const refsMtime = safeMtime(".git/packed-refs");
     return `${resolve(rootDir)}::${resolve(contextDir || rootDir)}::${headMtime}:${indexMtime}:${refsMtime}`;
 }
-import { analyzeGitHistory } from "../blast/history.js";
-import { computeInDegree } from "../context/symbol-query.js";
-import { computeOutDegree } from "./concerns.js";
-import { computeScoreSnapshot } from "./scoring.js";
-import { healthDir } from "./state.js";
-import { SCORED_ZONES } from "./zones.js";
 
 /**
  * Build a hierarchical directory/file tree structure from `graph`, `state`, and `readLines`.
@@ -61,6 +61,7 @@ function insertFileIntoHealthTree(root, node, zone, loc, fanIn, fanOut, fileIssu
                     severity: iss.severity,
                     span: iss.span,
                     summary: iss.summary,
+                    ...(iss.suspect_hold ? { suspect_hold: true } : {}),
                 })),
             });
         } else {
@@ -381,28 +382,31 @@ const TREEMAP_CLIENT_SCRIPT = `
     }
 
     function computeNodeColor(node, mode) {
+      const denom = node.kind === "dir" ? Math.max(1, node.file_count || 1) : 1;
       if (mode === "cruft") {
-        const issues = node.open_issues || 0;
+        const issues = (node.open_issues || 0) / denom;
         if (issues === 0) return "#065f46";
         if (issues <= 2) return "#b45309";
         if (issues <= 5) return "#c2410c";
         return "#b91c1c";
       }
       if (mode === "coupling") {
-        const c = (node.fan_in || 0) + (node.fan_out || 0);
+        const c = ((node.fan_in || 0) + (node.fan_out || 0)) / denom;
         if (c <= 2) return "#1e3a8a";
         if (c <= 8) return "#0284c7";
         if (c <= 18) return "#7c3aed";
         return "#be185d";
       }
       if (mode === "churn") {
-        const ch = (node.total_churn ?? node.churn ?? 0) * Math.max(1, Math.log10((node.loc || 10) + 1));
+        const rawCh = (node.total_churn ?? node.churn ?? 0) / denom;
+        const avgLoc = (node.loc || 10) / denom;
+        const ch = rawCh * Math.max(1, Math.log10(avgLoc + 1));
         if (ch <= 1) return "#1f2937";
         if (ch <= 6) return "#0f766e";
         if (ch <= 15) return "#d97706";
         return "#dc2626";
       }
-      const l = node.loc || 0;
+      const l = (node.loc || 0) / denom;
       if (l < 100) return "#1e293b";
       if (l < 300) return "#1d4ed8";
       if (l < 600) return "#4338ca";
@@ -446,7 +450,8 @@ const TREEMAP_CLIENT_SCRIPT = `
       html += '<div class="tt-meta">' + Number(node.loc || 0) + ' LOC · fan-in ←' + Number(node.fan_in || 0) + ' · fan-out →' + Number(node.fan_out || 0) + ' · churn ' + Number(churnVal || 0) + ' · ' + Number(node.open_issues || 0) + ' open issue(s)</div>';
       if (Array.isArray(node.issues) && node.issues.length > 0) {
         for (const iss of node.issues.slice(0, 6)) {
-          html += '<div class="tt-issue">• [' + escHtml(iss.tier) + ' · ' + escHtml(iss.detector) + '] ' + escHtml(iss.span) + ': ' + escHtml(iss.summary) + '</div>';
+          const hold = iss.suspect_hold ? " [SUSPECT-HOLD]" : "";
+          html += '<div class="tt-issue">• [' + escHtml(iss.tier) + ' · ' + escHtml(iss.detector) + ']' + hold + ' ' + escHtml(iss.span) + ': ' + escHtml(iss.summary) + '</div>';
         }
       }
       tooltip.innerHTML = html;
@@ -475,6 +480,10 @@ const TREEMAP_CLIENT_SCRIPT = `
     function render() {
       renderBreadcrumbs();
       viewport.innerHTML = "";
+      if (rootData && rootData.unscanned) {
+        viewport.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted);font-size:13px;">Run <code style="margin:0 6px;padding:2px 6px;border-radius:4px;background:var(--panel);border:1px solid var(--border);">plexer health scan</code> first to populate codebase health metrics.</div>';
+        return;
+      }
       const rect = { x: 0, y: 0, w: viewport.clientWidth || 960, h: viewport.clientHeight || 600 };
       const children = (currentNode.children || []).filter(matchesFilters).map((c) => ({
         node: c,
@@ -579,8 +588,10 @@ const TREEMAP_CLIENT_SCRIPT = `
     render();
 `;
 
-function buildTreemapHtmlDocument(tree, scores) {
-    const safeJson = JSON.stringify(tree).replace(
+function buildTreemapHtmlDocument(tree, scores, docOpts = {}) {
+    const scanned = docOpts.scanned !== undefined ? Boolean(docOpts.scanned) : scores?.scanned !== false;
+    const treePayload = scanned ? tree : { ...tree, unscanned: true };
+    const safeJson = JSON.stringify(treePayload).replace(
         /[<>&\u2028\u2029]/g,
         (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
     );
@@ -588,25 +599,41 @@ function buildTreemapHtmlDocument(tree, scores) {
     const overallScore = Number(scores?.overall ?? 100);
     const objectiveScore = Number(scores?.objective ?? 100);
     const verifiedScore = Number(scores?.verified ?? 100);
+    const wontfixGap = Number(scores?.wontfix_gap ?? 0);
+    const wontfixCount = Number(scores?.wontfix_count ?? 0);
+    const titleStr = scanned
+        ? `plexer health treemap — strict ${strictScore}%`
+        : "plexer health treemap — unscanned";
+    const summaryStr = scanned
+        ? `${tree.file_count} files · ${tree.loc} LOC · ${tree.open_issues} open issues · ${tree.total_churn || 0} churn`
+        : `${tree.file_count} files · ${tree.loc} LOC · unscanned`;
+    const badgesHtml = scanned
+        ? [
+              `<span class="badge">Strict: <strong>${strictScore}%</strong></span>`,
+              `<span class="badge">Overall: ${overallScore}%</span>`,
+              `<span class="badge">Objective: ${objectiveScore}%</span>`,
+              `<span class="badge">Verified: ${verifiedScore}%</span>`,
+              wontfixGap > 0
+                  ? `<span class="badge" style="border-color:#f59e0b;color:#fde68a;">Wontfix gap: -${wontfixGap.toFixed(1)}% (${wontfixCount})</span>`
+                  : "",
+          ].filter(Boolean).join("\n      ")
+        : `<span class="badge" style="border-color:#f59e0b;color:#fde68a;">Run <strong>plexer health scan</strong> first</span>`;
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>plexer health treemap — strict ${strictScore}%</title>
+<title>${titleStr}</title>
 <style>${TREEMAP_CSS}</style>
 </head>
 <body>
   <header>
     <div>
       <strong>plexer health treemap</strong>
-      <span id="summary-stats" style="color:var(--muted);margin-left:10px;">${tree.file_count} files · ${tree.loc} LOC · ${tree.open_issues} open issues · ${tree.total_churn || 0} churn</span>
+      <span id="summary-stats" style="color:var(--muted);margin-left:10px;">${summaryStr}</span>
     </div>
     <div class="badges">
-      <span class="badge">Strict: <strong>${strictScore}%</strong></span>
-      <span class="badge">Overall: ${overallScore}%</span>
-      <span class="badge">Objective: ${objectiveScore}%</span>
-      <span class="badge">Verified: ${verifiedScore}%</span>
+      ${badgesHtml}
     </div>
   </header>
   <div class="toolbar">
@@ -640,7 +667,9 @@ function buildTreemapHtmlDocument(tree, scores) {
 function resolveCachedGitHistory(contextDir, opts = {}) {
     if (opts.gitHistory) return opts.gitHistory;
     try {
-        const rootDir = opts.rootDir || dirname(resolve(contextDir));
+        const absCtx = resolve(contextDir);
+        const ctxBase = basename(absCtx);
+        const rootDir = opts.rootDir || (ctxBase === "plexer" || ctxBase === ".plexer" ? dirname(absCtx) : absCtx);
         const cacheKey = gitHistoryStamp(rootDir, contextDir);
         if (gitHistoryCache.has(cacheKey)) {
             return gitHistoryCache.get(cacheKey);
@@ -654,22 +683,34 @@ function resolveCachedGitHistory(contextDir, opts = {}) {
     }
 }
 
+function isStateScanned(state, tree) {
+    const scanCount = Number(state?.scan_count || 0);
+    if (scanCount > 0) return true;
+    if ((tree?.open_issues || 0) > 0) return true;
+    return Object.keys(state?.issues || {}).length > 0;
+}
+
 function resolveTreemapInputs(arg1, arg2, arg3, arg4, arg5, opts) {
     if (typeof arg1 === "object" && arg1 !== null) {
         const directOpts = arg3 || {};
+        const scores = arg2 || { strict: 100, overall: 100, objective: 100, verified: 100 };
         return {
             isDirectTreeCall: true,
             tree: arg1,
-            scores: arg2 || { strict: 100, overall: 100, objective: 100, verified: 100 },
+            scores,
+            scanned: directOpts.scanned !== undefined ? Boolean(directOpts.scanned) : scores?.scanned !== false,
             outPath: directOpts.output ? resolve(directOpts.output) : null,
         };
     }
     const contextDir = arg1;
+    const state = arg3;
     const gitHistory = resolveCachedGitHistory(contextDir, opts);
+    const tree = buildHealthTreeData(arg2, state, arg4, arg5, { ...opts, gitHistory });
     return {
         isDirectTreeCall: false,
-        tree: buildHealthTreeData(arg2, arg3, arg4, arg5, { ...opts, gitHistory }),
-        scores: opts.scores || computeScoreSnapshot(arg3),
+        tree,
+        scores: opts.scores || computeScoreSnapshot(state),
+        scanned: isStateScanned(state, tree),
         outPath: opts.output ? resolve(opts.output) : join(healthDir(contextDir), "treemap.html"),
     };
 }
@@ -678,8 +719,8 @@ function resolveTreemapInputs(arg1, arg2, arg3, arg4, arg5, opts) {
  * Generate a 100% offline, zero-CDN self-contained interactive HTML squarified treemap (`plexer health viz`).
  */
 export function generateHealthTreemapHtml(arg1, arg2, arg3, arg4, arg5, opts = {}) {
-    const { isDirectTreeCall, tree, scores, outPath } = resolveTreemapInputs(arg1, arg2, arg3, arg4, arg5, opts);
-    const html = buildTreemapHtmlDocument(tree, scores);
+    const { isDirectTreeCall, tree, scores, scanned, outPath } = resolveTreemapInputs(arg1, arg2, arg3, arg4, arg5, opts);
+    const html = buildTreemapHtmlDocument(tree, scores, { scanned });
 
     if (outPath && opts.write !== false) {
         mkdirSync(dirname(outPath), { recursive: true });
@@ -692,6 +733,7 @@ export function generateHealthTreemapHtml(arg1, arg2, arg3, arg4, arg5, opts = {
         total_loc: tree.loc,
         total_churn: tree.total_churn || 0,
         open_issues: tree.open_issues,
+        scanned,
         scores,
         html,
     };
@@ -706,6 +748,8 @@ export function buildCompactTreemapData(contextDir, graph, state, zoneMap, readL
     const gitHistory = resolveCachedGitHistory(contextDir, opts);
     const tree = buildHealthTreeData(graph, state, zoneMap, readLines, { ...opts, gitHistory });
     const scores = opts.scores || computeScoreSnapshot(state);
+    const scanCount = Number(state?.scan_count || 0);
+    const scanned = isStateScanned(state, tree);
     return {
         tree,
         scores: {
@@ -713,12 +757,17 @@ export function buildCompactTreemapData(contextDir, graph, state, zoneMap, readL
             overall: Number(scores?.overall ?? 100),
             objective: Number(scores?.objective ?? 100),
             verified: Number(scores?.verified ?? 100),
+            wontfix_gap: Number(scores?.wontfix_gap ?? 0),
+            wontfix_count: Number(scores?.wontfix_count ?? 0),
+            scanned,
         },
         meta: {
             total_files: tree.file_count,
             total_loc: tree.loc,
             total_churn: tree.total_churn || 0,
             open_issues: tree.open_issues,
+            scan_count: scanCount,
+            scanned,
         },
     };
 }

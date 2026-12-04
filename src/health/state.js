@@ -13,6 +13,7 @@ import {
     DETECTOR_CATEGORY,
     DETECTOR_STALE_DIMENSIONS,
     HEALTH_DIR,
+    ISSUE_STATUS,
     PLAN_FILE,
     SCORE_MODEL_VERSION,
     STATE_FILE,
@@ -20,6 +21,7 @@ import {
     normalizeDimensionKey,
 } from "./constants.js";
 import { cleanupStaleDismissals } from "./concerns.js";
+import { matchesFileFilter } from "./graph-topology.js";
 
 export function healthDir(contextDir) {
     return join(contextDir, HEALTH_DIR);
@@ -29,11 +31,11 @@ export function stateFilePath(contextDir) {
     return join(healthDir(contextDir), STATE_FILE);
 }
 
-export function planFilePath(contextDir) {
+function planFilePath(contextDir) {
     return join(healthDir(contextDir), PLAN_FILE);
 }
 
-export function configFilePath(contextDir) {
+function configFilePath(contextDir) {
     return join(healthDir(contextDir), CONFIG_FILE);
 }
 
@@ -176,7 +178,49 @@ export function loadHealthState(contextDir) {
     };
 }
 
+const RESOLVED_RETENTION_SCANS = 20;
+const MAX_CONSUMED_REVIEW_SESSIONS = 5;
+
+function pruneArchivedResolvedIssues(issues, scanCount) {
+    if (scanCount <= RESOLVED_RETENTION_SCANS || !issues || typeof issues !== "object") return;
+    const cutoff = scanCount - RESOLVED_RETENTION_SCANS;
+    for (const [id, iss] of Object.entries(issues)) {
+        if (!iss || typeof iss !== "object") continue;
+        const isArchivedResolved =
+            iss.status === ISSUE_STATUS.AUTO_RESOLVED || (iss.status === ISSUE_STATUS.FIXED && iss.verified !== false);
+        if (!isArchivedResolved) continue;
+        const lastActivityScan = Math.max(
+            Number(iss.last_seen_scan || 0),
+            Number(iss.verified_at_scan || 0),
+            Number(iss.first_seen_scan || 0),
+        );
+        if (lastActivityScan > 0 && lastActivityScan < cutoff) delete issues[id];
+    }
+}
+
+function pruneConsumedReviewSessions(sessions) {
+    if (!sessions || typeof sessions !== "object") return;
+    const consumed = [];
+    for (const [sid, sess] of Object.entries(sessions)) {
+        if (sess && (sess.used_at || sess.consumed)) {
+            consumed.push([sid, String(sess.used_at || sess.created_at || "")]);
+        }
+    }
+    if (consumed.length <= MAX_CONSUMED_REVIEW_SESSIONS) return;
+    consumed.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    const toDrop = consumed.slice(0, consumed.length - MAX_CONSUMED_REVIEW_SESSIONS);
+    for (const [sid] of toDrop) delete sessions[sid];
+}
+
+function pruneStateForPersistence(state) {
+    if (!state || typeof state !== "object") return state;
+    pruneArchivedResolvedIssues(state.issues, Number(state.scan_count || 0));
+    pruneConsumedReviewSessions(state.review_sessions);
+    return state;
+}
+
 export function saveHealthState(contextDir, state) {
+    pruneStateForPersistence(state);
     writeJsonAtomic(stateFilePath(contextDir), state, true);
     return state;
 }
@@ -298,7 +342,9 @@ function markStaleSubjectiveAssessments(nextSubjective, nextIssues, changedIds, 
     return newlyStaleDims;
 }
 
-export const SUSPECT_DROP_THRESHOLD = 3;
+export const SUSPECT_DROP_THRESHOLD = 5;
+const SUSPECT_HIGH_VOLUME_THRESHOLD = 15;
+const SUSPECT_CLEAN_RELEASE_SCANS = 2;
 
 /**
  * Compute both exact and line-normalized 12-char SHA-1 fingerprints for an issue.
@@ -374,20 +420,13 @@ function suppressionEntryMatchesTarget(entry, { id, file, identifier, issueFps }
     return false;
 }
 
-export function findMatchingSuppressionEntry(issueOrId, suppressions) {
+function findMatchingSuppressionEntry(issueOrId, suppressions) {
     if (!issueOrId || !suppressions) return null;
     const target = parseSuppressionTarget(issueOrId);
     for (const entry of normalizeSuppressionEntries(suppressions)) {
         if (suppressionEntryMatchesTarget(entry, target)) return entry;
     }
     return null;
-}
-
-/**
- * Check whether an issue or issue ID matches any configured suppression pattern or fingerprint.
- */
-export function isSuppressedByPatterns(issueOrId, suppressions) {
-    return Boolean(findMatchingSuppressionEntry(issueOrId, suppressions));
 }
 
 function toScopeSet(val) {
@@ -399,25 +438,6 @@ function toScopeSet(val) {
     return null;
 }
 
-function matchesFileFilter(file, fileFilter) {
-    if (!fileFilter || !file || file === "repo") return true;
-    const norm = String(file).replace(/\\/g, "/").replace(/^\.\//, "");
-    if (typeof fileFilter === "function") return Boolean(fileFilter(norm));
-    const set =
-        fileFilter instanceof Set
-            ? fileFilter
-            : Array.isArray(fileFilter)
-              ? new Set(fileFilter)
-              : null;
-    if (!set || set.size === 0) return true;
-    if (set.has(norm) || set.has(file)) return true;
-    for (const entry of set) {
-        const clean = String(entry).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
-        if (clean && (norm === clean || norm.startsWith(`${clean}/`))) return true;
-    }
-    return false;
-}
-
 function isIssueInScanScope(prev, catSet = null, detSet = null, fileFilter = null) {
     const prevDet = String(prev.detector || "").toLowerCase().replace(/-/g, "_");
     const prevCat = String(prev.category || DETECTOR_CATEGORY[prevDet] || "").toLowerCase();
@@ -427,10 +447,30 @@ function isIssueInScanScope(prev, catSet = null, detSet = null, fileFilter = nul
     if (detSet && detSet.size > 0 && !detSet.has(prevDet) && !detSet.has(prevCat)) {
         return false;
     }
-    if (fileFilter && prev.file && prev.file !== "repo" && !matchesFileFilter(prev.file, fileFilter)) {
+    if (fileFilter && prev.file && prev.file !== "repo" && !matchesFileFilter(fileFilter, prev.file)) {
         return false;
     }
     return true;
+}
+
+function countOpenPrevIssuesByDetector(prevIssues, catSet, detSet, fileFilter) {
+    const counts = new Map();
+    for (const iss of Object.values(prevIssues || {})) {
+        if (iss.detector === "review") continue;
+        if (!isIssueInScanScope(iss, catSet, detSet, fileFilter)) continue;
+        if (iss.status === ISSUE_STATUS.OPEN || iss.status === ISSUE_STATUS.DEFERRED) {
+            counts.set(iss.detector, (counts.get(iss.detector) || 0) + 1);
+        }
+    }
+    return counts;
+}
+
+function countDetectedIssuesByDetector(detectedIssues) {
+    const counts = new Map();
+    for (const item of detectedIssues || []) {
+        counts.set(item.detector, (counts.get(item.detector) || 0) + 1);
+    }
+    return counts;
 }
 
 function computeSuspectDetectors(
@@ -441,24 +481,22 @@ function computeSuspectDetectors(
     catSet = null,
     detSet = null,
     fileFilter = null,
+    potentials = null,
 ) {
     if (forceResolve || isScopedScan) return new Set();
-    const prevOpenByDetector = new Map();
-    for (const iss of Object.values(prevIssues || {})) {
-        if (iss.detector === "review") continue;
-        if (!isIssueInScanScope(iss, catSet, detSet, fileFilter)) continue;
-        if (iss.status === "open" || iss.status === "deferred") {
-            prevOpenByDetector.set(iss.detector, (prevOpenByDetector.get(iss.detector) || 0) + 1);
-        }
-    }
-    const seenByDetector = new Map();
-    for (const item of detectedIssues || []) {
-        seenByDetector.set(item.detector, (seenByDetector.get(item.detector) || 0) + 1);
-    }
+    const prevOpenByDetector = countOpenPrevIssuesByDetector(prevIssues, catSet, detSet, fileFilter);
+    const seenByDetector = countDetectedIssuesByDetector(detectedIssues);
     const suspectDetectors = new Set();
     for (const [det, prevCount] of prevOpenByDetector.entries()) {
         const currentCount = seenByDetector.get(det) || 0;
-        if (prevCount >= SUSPECT_DROP_THRESHOLD && currentCount === 0) {
+        const detPotential = potentials ? Number(potentials[det] || 0) : 0;
+        // Trigger suspect-hold only when a detector drops from >=5 to 0 AND either its potential
+        // collapsed to 0 (broken/skipped detector) OR it experienced a massive >=15-finding cliff.
+        if (
+            prevCount >= SUSPECT_DROP_THRESHOLD &&
+            currentCount === 0 &&
+            (detPotential === 0 || prevCount >= SUSPECT_HIGH_VOLUME_THRESHOLD)
+        ) {
             suspectDetectors.add(det);
         }
     }
@@ -472,6 +510,7 @@ function resurfaceExpiredDeferredIssue(prev, scanNum) {
         ...prev,
         status: "open",
         suspect_hold: false,
+        suspect_clean_scans: 0,
         reopen_count: (prev.reopen_count || 0) + 1,
         reopened_at_scan: scanNum,
     };
@@ -479,7 +518,36 @@ function resurfaceExpiredDeferredIssue(prev, scanNum) {
     return resurfaced;
 }
 
-function resolveMissingSeenIssueTransition(id, prev, scanNum, suspectDetectors, suppressionLedger, out) {
+function isTargetFileOrSymbolGone(prev, targetPresence) {
+    if (!prev || !targetPresence) return false;
+    const rawFile = String(prev.file || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!rawFile || rawFile === "repo") return false;
+    const { graphFilePaths, graphSymbolsByFile, rootDir } = targetPresence;
+    const missingFromGraph = graphFilePaths instanceof Set && graphFilePaths.size > 0 && !graphFilePaths.has(rawFile);
+    const missingFromDisk = rootDir ? !existsSync(join(rootDir, rawFile)) : false;
+    if (missingFromGraph && (!rootDir || missingFromDisk)) return true;
+    if (rootDir && missingFromDisk) return true;
+
+    const targetSym = normalizeCarryOverSymbol(prev.symbol || prev.identifier);
+    if (targetSym && graphSymbolsByFile instanceof Map && graphSymbolsByFile.has(rawFile)) {
+        const symSet = graphSymbolsByFile.get(rawFile);
+        if (symSet && symSet.size > 0 && !symSet.has(targetSym)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function resolveMissingSeenIssueTransition(
+    id,
+    prev,
+    scanNum,
+    suspectDetectors,
+    suppressionLedger,
+    out,
+    potentials = null,
+    targetPresence = null,
+) {
     if (
         prev.status === "deferred" &&
         prev.resurface_after_scan !== undefined &&
@@ -499,6 +567,7 @@ function resolveMissingSeenIssueTransition(id, prev, scanNum, suspectDetectors, 
             suppressed: true,
             suppressed_by: suppressedByKind,
             suspect_hold: false,
+            suspect_clean_scans: 0,
             verified: false,
             suppressed_at_scan: scanNum,
         };
@@ -509,6 +578,7 @@ function resolveMissingSeenIssueTransition(id, prev, scanNum, suspectDetectors, 
         out.nextIssues[id] = {
             ...prev,
             suspect_hold: false,
+            suspect_clean_scans: 0,
             verified: true,
             verified_at_scan: prev.verified ? prev.verified_at_scan : scanNum,
         };
@@ -520,19 +590,27 @@ function resolveMissingSeenIssueTransition(id, prev, scanNum, suspectDetectors, 
         return;
     }
     if (suspectDetectors.has(prev.detector)) {
-        out.nextIssues[id] = {
-            ...prev,
-            suspect_hold: true,
-            suspect_since_scan: prev.suspect_since_scan || scanNum,
-        };
-        out.suspectHeldIds.push(id);
-        return;
+        const detPotential = potentials ? Number(potentials[prev.detector] || 0) : 0;
+        const cleanScans = (Number(prev.suspect_clean_scans || 0)) + 1;
+        const targetGone = isTargetFileOrSymbolGone(prev, targetPresence);
+        const healthyConsecutiveClean = detPotential > 0 && prev.suspect_hold && cleanScans >= SUSPECT_CLEAN_RELEASE_SCANS;
+        if (!targetGone && !healthyConsecutiveClean) {
+            out.nextIssues[id] = {
+                ...prev,
+                suspect_hold: true,
+                suspect_since_scan: prev.suspect_since_scan || scanNum,
+                suspect_clean_scans: cleanScans,
+            };
+            out.suspectHeldIds.push(id);
+            return;
+        }
     }
     out.nextIssues[id] = {
         ...prev,
         status: "auto_resolved",
         suppressed: false,
         suspect_hold: false,
+        suspect_clean_scans: 0,
         verified: true,
         verified_at_scan: scanNum,
     };
@@ -575,7 +653,7 @@ function remapPlanClustersAndAnnotations(plan, idMap, remapArr) {
     }
 }
 
-function remapPlanIdsInPlace(plan, idMap) {
+export function remapPlanIdsInPlace(plan, idMap) {
     if (!plan || typeof plan !== "object" || !idMap || idMap.size === 0) return;
     const remapArr = (arr) => (Array.isArray(arr) ? [...new Set(arr.map((id) => idMap.get(id) || id))] : arr);
     plan.queue_order = remapArr(plan.queue_order);
@@ -650,6 +728,49 @@ function indexEligibleCarryOverPrev(prevIssues, directMatchedIds, catSet, detSet
     return eligibleByKey;
 }
 
+function summaryTokenSimilarity(sumA, sumB) {
+    const tok = (s) =>
+        new Set(
+            String(s || "")
+                .toLowerCase()
+                .replace(/\bl\d+(?:-l?\d+)?\b/g, "")
+                .match(/[a-z0-9_]{3,}/g) || [],
+        );
+    const a = tok(sumA);
+    const b = tok(sumB);
+    if (a.size === 0 || b.size === 0) return 0;
+    let inter = 0;
+    for (const w of a) {
+        if (b.has(w)) inter += 1;
+    }
+    const union = a.size + b.size - inter;
+    return union > 0 ? inter / union : 0;
+}
+
+function isEligibleCarryOverPair(identMatch, symMatch, oldEntry, lineDist, sim) {
+    // Require matching identifier, or (same symbol / within 15 lines) WITH high summary similarity,
+    // or exact legacy `::L<line>` ID upgrade at the same line without conflicting summary,
+    // so a brand-new vulnerability near a dismissed line can never inherit `false_positive` / `wontfix`.
+    if (identMatch) return !(lineDist > 80 && sim < 0.4);
+    if (symMatch) return sim >= 0.65;
+    const isLegacyLineBakedId =
+        /^L\d+$/i.test(String(oldEntry.prev?.identifier || "").trim()) ||
+        oldEntry.oldId.endsWith(`::L${oldEntry.line}`);
+    if (isLegacyLineBakedId && lineDist <= 2 && (!oldEntry.prev?.summary || sim >= 0.65)) return true;
+    return lineDist <= 15 && sim >= 0.7;
+}
+
+function buildCarryOverCandidate(nw, newSym, newIdent, newLine, oldEntry) {
+    const oldIdent = normalizeCarryOverSymbol(oldEntry.prev?.identifier);
+    const identMatch = Boolean(newIdent && oldIdent && newIdent === oldIdent);
+    const symMatch = Boolean(newSym && oldEntry.sym && newSym === oldEntry.sym);
+    const lineDist = Math.abs(newLine - oldEntry.line);
+    const sim = summaryTokenSimilarity(nw.item.summary, oldEntry.prev?.summary);
+    if (!isEligibleCarryOverPair(identMatch, symMatch, oldEntry, lineDist, sim)) return null;
+    const symRank = identMatch ? 0 : symMatch ? 1 : 2;
+    return { newId: nw.id, oldId: oldEntry.oldId, prev: oldEntry.prev, symRank, lineDist, sim };
+}
+
 function collectCarryOverMatchCandidates(unmatchedNew, eligibleByKey) {
     const candidates = [];
     for (const nw of unmatchedNew) {
@@ -657,15 +778,20 @@ function collectCarryOverMatchCandidates(unmatchedNew, eligibleByKey) {
         const list = eligibleByKey.get(`${nw.item.detector}::${normFile}`);
         if (!list) continue;
         const newSym = normalizeCarryOverSymbol(nw.item.symbol || nw.item.identifier);
+        const newIdent = normalizeCarryOverSymbol(nw.item.identifier);
         const newLine = Number(nw.item.line || 1);
         for (const oldEntry of list) {
-            const symMatch = Boolean(newSym && oldEntry.sym && newSym === oldEntry.sym);
-            const lineDist = Math.abs(newLine - oldEntry.line);
-            if (!symMatch && lineDist > 15) continue;
-            candidates.push({ newId: nw.id, oldId: oldEntry.oldId, prev: oldEntry.prev, symRank: symMatch ? 0 : 1, lineDist });
+            const cand = buildCarryOverCandidate(nw, newSym, newIdent, newLine, oldEntry);
+            if (cand) candidates.push(cand);
         }
     }
-    return candidates.sort((a, b) => a.symRank - b.symRank || a.lineDist - b.lineDist || (a.oldId < b.oldId ? -1 : a.oldId > b.oldId ? 1 : 0));
+    return candidates.sort(
+        (a, b) =>
+            a.symRank - b.symRank ||
+            b.sim - a.sim ||
+            a.lineDist - b.lineDist ||
+            (a.oldId < b.oldId ? -1 : a.oldId > b.oldId ? 1 : 0),
+    );
 }
 
 function matchCarryOverMigrations(detectedItems, prevIssues, directMatchedIds, catSet, detSet, fileFilter, plan) {
@@ -707,6 +833,8 @@ function reconcileUnseenScanIssues(
     scannedDetectors = null,
     fileFilter = null,
     migratedOldIds = null,
+    potentials = null,
+    targetPresence = null,
 ) {
     const catSet = toScopeSet(scannedCategories);
     const detSet = toScopeSet(scannedDetectors);
@@ -714,11 +842,30 @@ function reconcileUnseenScanIssues(
 
     for (const [id, prev] of Object.entries(prevIssues)) {
         if (seenIds.has(id) || migratedOldIds?.has(id)) continue;
-        if (prev.detector === "review" || !isIssueInScanScope(prev, catSet, detSet, fileFilter)) {
+        if (prev.detector === "review") {
+            // If an unverified resolved review finding's target file no longer exists, verify it automatically.
+            if (prev.status === "unverified_fixed" && isTargetFileOrSymbolGone(prev, targetPresence)) {
+                nextIssues[id] = { ...prev, status: "fixed", verified: true, verified_at_scan: scanNum };
+                verifiedFixedIds.push(id);
+            } else {
+                nextIssues[id] = prev;
+            }
+            continue;
+        }
+        if (!isIssueInScanScope(prev, catSet, detSet, fileFilter)) {
             nextIssues[id] = prev;
             continue;
         }
-        resolveMissingSeenIssueTransition(id, prev, scanNum, suspectDetectors, suppressionLedger, out);
+        resolveMissingSeenIssueTransition(
+            id,
+            prev,
+            scanNum,
+            suspectDetectors,
+            suppressionLedger,
+            out,
+            potentials,
+            targetPresence,
+        );
     }
 }
 
@@ -728,9 +875,9 @@ function reconcileUnseenScanIssues(
 export function appendScoreHistory(state, scores, event = "scan") {
     if (!Array.isArray(state.history)) state.history = [];
     const all = Object.values(state.issues || {});
-    const openCount = all.filter((i) => i.status === "open" && !i.suppressed).length;
+    const openCount = all.filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed).length;
     const wontfixCount = all.filter(
-        (i) => i.status === "wontfix" || (i.suppressed && i.status !== "false_positive"),
+        (i) => i.status === ISSUE_STATUS.WONTFIX || (i.suppressed && i.status !== ISSUE_STATUS.FALSE_POSITIVE),
     ).length;
     state.history.push({
         scan_count: state.scan_count || 0,
@@ -837,35 +984,66 @@ function upsertDetectedScanIssue(item, id, prev, scanNum, nextIssues, newIds, re
     nextIssues[id] = mergePreservedIssueFields(item, id, prev, scanNum, preservedStatus, isSupp);
 }
 
-/**
- * Reconcile newly detected issues against `state.issues`, applying suspect detector protection,
- * chronic reopener tracking (`reopen_count`), `--review-after <N>` auto-resurface, and wildcard suppressions.
- */
-export function reconcileIssues(state, detectedIssues = [], scannedCategories = null, opts = {}) {
+function normalizeReconcileArgs(scannedCategories, opts) {
     if (
         scannedCategories &&
         typeof scannedCategories === "object" &&
         !Array.isArray(scannedCategories) &&
         !(scannedCategories instanceof Set)
     ) {
-        opts = scannedCategories;
-        scannedCategories = null;
+        return { scannedCategories: null, opts: scannedCategories };
     }
+    return { scannedCategories, opts };
+}
 
+function buildReconcileTargetPresence(opts) {
+    if (!opts.graphFilePaths && !opts.graphSymbolsByFile && !opts.rootDir) return null;
+    return {
+        graphFilePaths: opts.graphFilePaths || null,
+        graphSymbolsByFile: opts.graphSymbolsByFile || null,
+        rootDir: opts.rootDir || null,
+    };
+}
+
+function formatReconcileSummary(nextIssues, suspectDetectors, idMigrationMap, lists) {
+    return {
+        issues: nextIssues,
+        suspectDetectors: [...suspectDetectors],
+        suspect_detectors: [...suspectDetectors],
+        suspectSkipped: suspectDetectors.size > 0,
+        newIds: lists.newIds,
+        newCount: lists.newIds.length,
+        autoResolvedIds: lists.autoResolvedIds,
+        autoResolvedCount: lists.autoResolvedIds.length,
+        verifiedFixedIds: lists.verifiedFixedIds,
+        reopenedIds: lists.reopenedIds,
+        reopenedCount: lists.reopenedIds.length,
+        suspectHeldIds: lists.suspectHeldIds,
+        resurfacedIds: lists.resurfacedIds,
+        resurfacedCount: lists.resurfacedIds.length,
+        suppressedIds: lists.suppressedIds,
+        suppressedCount: lists.suppressedIds.length,
+        migratedIds: [...idMigrationMap.values()],
+        idMigrationMap: Object.fromEntries(idMigrationMap),
+    };
+}
+
+/**
+ * Reconcile newly detected issues against `state.issues`, applying suspect detector protection,
+ * chronic reopener tracking (`reopen_count`), `--review-after <N>` auto-resurface, and wildcard suppressions.
+ */
+export function reconcileIssues(state, detectedIssues = [], rawScannedCategories = null, rawOpts = {}) {
+    const { scannedCategories, opts } = normalizeReconcileArgs(rawScannedCategories, rawOpts);
     const prevIssues = state.issues || {};
     const nextIssues = {};
-    const newIds = [];
-    const autoResolvedIds = [];
-    const reopenedIds = [];
-    const verifiedFixedIds = [];
-    const suspectHeldIds = [];
-    const resurfacedIds = [];
-    const suppressedIds = [];
+    const lists = {
+        newIds: [], autoResolvedIds: [], reopenedIds: [],
+        verifiedFixedIds: [], suspectHeldIds: [], resurfacedIds: [], suppressedIds: [],
+    };
     const seenIds = new Set();
 
     const scanNum = Number(opts.scanNum ?? state.scan_count ?? 1);
     const suppressions = opts.suppressions || state.suppressions || null;
-    const suppressionLedger = opts.suppressionLedger || null;
     const activeCategories = scannedCategories || opts.scannedCategories || null;
     const activeDetectors = opts.scannedDetectors || null;
     const fileFilter = opts.fileFilter || null;
@@ -876,88 +1054,33 @@ export function reconcileIssues(state, detectedIssues = [], scannedCategories = 
         item,
         id: item.id || mintIssueId(item.detector, item.file, item.identifier || item.line),
     }));
-    const directMatchedIds = new Set();
-    for (const { id } of detectedWithIds) {
-        if (prevIssues[id]) directMatchedIds.add(id);
-    }
-
+    const directMatchedIds = new Set(detectedWithIds.filter(({ id }) => Boolean(prevIssues[id])).map(({ id }) => id));
     const { migratedByNewId, migratedOldIds, idMigrationMap } = matchCarryOverMigrations(
-        detectedWithIds,
-        prevIssues,
-        directMatchedIds,
-        catSet,
-        detSet,
-        fileFilter,
-        opts.plan || null,
+        detectedWithIds, prevIssues, directMatchedIds, catSet, detSet, fileFilter, opts.plan || null,
     );
-    if (opts.plan && idMigrationMap.size > 0) {
-        remapPlanIdsInPlace(opts.plan, idMigrationMap);
-    }
+    if (opts.plan && idMigrationMap.size > 0) remapPlanIdsInPlace(opts.plan, idMigrationMap);
 
     for (const { item, id } of detectedWithIds) {
         seenIds.add(id);
         upsertDetectedScanIssue(
-            item,
-            id,
-            prevIssues[id] || migratedByNewId.get(id),
-            scanNum,
-            nextIssues,
-            newIds,
-            reopenedIds,
-            resurfacedIds,
-            suppressions,
+            item, id, prevIssues[id] || migratedByNewId.get(id), scanNum, nextIssues,
+            lists.newIds, lists.reopenedIds, lists.resurfacedIds, suppressions,
         );
     }
 
     const suspectDetectors = computeSuspectDetectors(
-        prevIssues,
-        detectedIssues,
-        Boolean(opts.forceResolve),
-        Boolean(opts.isScopedScan || fileFilter),
-        catSet,
-        detSet,
-        fileFilter,
+        prevIssues, detectedIssues, Boolean(opts.forceResolve), Boolean(opts.isScopedScan || fileFilter),
+        catSet, detSet, fileFilter, opts.potentials || null,
     );
     reconcileUnseenScanIssues(
-        prevIssues,
-        seenIds,
-        scanNum,
-        nextIssues,
-        verifiedFixedIds,
-        autoResolvedIds,
-        suspectDetectors,
-        suspectHeldIds,
-        resurfacedIds,
-        reopenedIds,
-        activeCategories,
-        suppressionLedger,
-        suppressedIds,
-        activeDetectors,
-        fileFilter,
-        migratedOldIds,
+        prevIssues, seenIds, scanNum, nextIssues, lists.verifiedFixedIds, lists.autoResolvedIds,
+        suspectDetectors, lists.suspectHeldIds, lists.resurfacedIds, lists.reopenedIds,
+        activeCategories, opts.suppressionLedger || null, lists.suppressedIds, activeDetectors,
+        fileFilter, migratedOldIds, opts.potentials || null, buildReconcileTargetPresence(opts),
     );
 
     state.issues = nextIssues;
-    return {
-        issues: nextIssues,
-        suspectDetectors: [...suspectDetectors],
-        suspect_detectors: [...suspectDetectors],
-        suspectSkipped: suspectDetectors.size > 0,
-        newIds,
-        newCount: newIds.length,
-        autoResolvedIds,
-        autoResolvedCount: autoResolvedIds.length,
-        verifiedFixedIds,
-        reopenedIds,
-        reopenedCount: reopenedIds.length,
-        suspectHeldIds,
-        resurfacedIds,
-        resurfacedCount: resurfacedIds.length,
-        suppressedIds,
-        suppressedCount: suppressedIds.length,
-        migratedIds: [...idMigrationMap.values()],
-        idMigrationMap: Object.fromEntries(idMigrationMap),
-    };
+    return formatReconcileSummary(nextIssues, suspectDetectors, idMigrationMap, lists);
 }
 
 function mergeScanPotentials(prevPotentials = {}, newPotentials = {}, opts = {}) {
@@ -1001,7 +1124,7 @@ function computeScanFingerprint(detectedIssues, potentials, ignoreSummary, opts 
 
 function buildNoopScanResult(state, prevScanCount, nowIso, ignoreSummary) {
     const openCount = Object.values(state.issues || {}).filter(
-        (i) => i.status === "open" && !i.suppressed,
+        (i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed,
     ).length;
     return {
         state: {
@@ -1034,7 +1157,7 @@ function buildNoopScanResult(state, prevScanCount, nowIso, ignoreSummary) {
 }
 
 function buildActiveScanDiff(scanNum, nextIssues, rec, newlyStaleDims) {
-    const openCount = Object.values(nextIssues).filter((i) => i.status === "open" && !i.suppressed).length;
+    const openCount = Object.values(nextIssues).filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed).length;
     return {
         noop: false,
         scan_count: scanNum,
@@ -1098,19 +1221,24 @@ export function mergeScanIntoState(state, detectedIssues, potentials, plan, opts
     const prevScanCount = state.scan_count || 0;
     const scanNum = prevScanCount + 1;
     const nowIso = new Date().toISOString();
+    const totalPotentialChecks = Object.values(potentials || {}).reduce(
+        (sum, val) => sum + (Number.isFinite(Number(val)) ? Math.max(0, Number(val)) : 0),
+        0,
+    );
     const ignoreSummary = opts.suppressionLedger
-        ? opts.suppressionLedger.summary((detectedIssues || []).length)
+        ? opts.suppressionLedger.summary((detectedIssues || []).length, totalPotentialChecks)
         : state.ignore_integrity || { ignored_count: 0, suppressed_pct: 0, ignored_by_detector: {} };
     const fingerprint = computeScanFingerprint(detectedIssues, potentials, ignoreSummary, opts);
 
     const rec = reconcileIssues({ ...state, scan_count: scanNum }, detectedIssues, opts.scannedCategories || null, {
         ...opts,
+        potentials,
         plan,
         scanNum,
     });
     const nextIssues = rec.issues;
     const hasPendingDeferredResurface = Object.values(state.issues || {}).some(
-        (i) => i.status === "deferred" && i.resurface_after_scan !== undefined && i.resurface_after_scan !== null,
+        (i) => i.status === ISSUE_STATUS.DEFERRED && i.resurface_after_scan !== undefined && i.resurface_after_scan !== null,
     );
     const isNoopScan =
         !opts.force &&
@@ -1364,7 +1492,7 @@ export function isTriageStale(plan, state, mechanicalGrowthThreshold = 0.1) {
     if (!plan?.triage?.completed) return false;
     const allIssues = Object.values(state?.issues || {});
     const openReviewIds = allIssues
-        .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
+        .filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed && i.detector === "review")
         .map((i) => i.id);
     const knownReviewIds = new Set(plan.triage.triaged_review_ids || []);
     if (openReviewIds.some((id) => !knownReviewIds.has(id))) {
@@ -1373,7 +1501,7 @@ export function isTriageStale(plan, state, mechanicalGrowthThreshold = 0.1) {
 
     const lastMech = Number(plan.triage.last_mechanical_count || 0);
     const currentMech = allIssues.filter(
-        (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
+        (i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed && i.detector !== "review",
     ).length;
     if (lastMech > 0) {
         const growth = (currentMech - lastMech) / lastMech;

@@ -21,7 +21,6 @@ export const BADGE_FILE = "badge.svg";
 
 export const DEFAULT_TARGET_STRICT_SCORE = 98.0;
 export const SAMPLE_DAMPENING_THRESHOLD = 200;
-export const MECHANICAL_POOL_WEIGHT = 0.25;
 export const SUBJECTIVE_POOL_WEIGHT = 0.75;
 export const SUBJECTIVE_TOTAL_WEIGHT = Object.values(SUBJECTIVE_DIMENSIONS).reduce(
     (sum, d) => sum + (Number(d.weight) || 0),
@@ -29,6 +28,17 @@ export const SUBJECTIVE_TOTAL_WEIGHT = Object.values(SUBJECTIVE_DIMENSIONS).redu
 );
 export const RESOLVE_SCAN_GATE_LIMIT = 10;
 export const SCORE_MODEL_VERSION = 2;
+
+export const ISSUE_STATUS = Object.freeze({
+    OPEN: "open",
+    DEFERRED: "deferred",
+    FIXED: "fixed",
+    UNVERIFIED_FIXED: "unverified_fixed",
+    AUTO_RESOLVED: "auto_resolved",
+    WONTFIX: "wontfix",
+    FALSE_POSITIVE: "false_positive",
+    TRIAGED_OUT: "triaged_out",
+});
 
 export const CONFIDENCE_WEIGHTS = {
     high: 1.0,
@@ -42,7 +52,7 @@ export const CONFIDENCE_WEIGHTS = {
 export const MECHANICAL_DIMENSIONS = {
     file_health: {
         id: "file_health",
-        name: "File health",
+        name: "Architecture & files",
         weight: 2.0,
         fileBased: false,
         detectors: [
@@ -53,6 +63,8 @@ export const MECHANICAL_DIMENSIONS = {
             "package_census",
             "naming_inconsistencies",
             "hotspots",
+            "file_cycles",
+            "directory_cycles",
         ],
     },
     code_quality: {
@@ -103,14 +115,24 @@ export const MECHANICAL_DIMENSIONS = {
     security: {
         id: "security",
         name: "Security & boundaries",
-        weight: 1.0,
-        fileBased: true,
+        weight: 1.5,
+        fileBased: false,
         detectors: [
-            "file_cycles",
-            "directory_cycles",
             "layer_violation",
             "security_traps",
             "roblox_security",
+        ],
+    },
+    repo_integrity: {
+        id: "repo_integrity",
+        name: "Repo integrity",
+        weight: 1.0,
+        fileBased: true,
+        detectors: [
+            "doc_drift",
+            "manifest_drift",
+            "dependency_health",
+            "orphan_scripts",
         ],
     },
 };
@@ -126,6 +148,7 @@ export const ALL_CATEGORIES = [
     "traps",
     "slop",
     "security",
+    "integrity",
 ];
 
 export const DETECTOR_CATEGORY = {
@@ -167,6 +190,10 @@ export const DETECTOR_CATEGORY = {
     luau_quality: "traps",
     security_traps: "security",
     roblox_security: "security",
+    doc_drift: "integrity",
+    manifest_drift: "integrity",
+    dependency_health: "integrity",
+    orphan_scripts: "integrity",
 };
 
 export const REVIEWER_PERSONAS = [
@@ -261,6 +288,10 @@ export const DETECTOR_STALE_DIMENSIONS = {
     luau_quality: ["logic_clarity", "contract_coherence"],
     security_traps: ["authorization_consistency", "error_consistency"],
     roblox_security: ["authorization_consistency", "contract_coherence"],
+    doc_drift: ["contract_coherence", "api_surface_coherence"],
+    manifest_drift: ["package_organization", "dependency_health"],
+    dependency_health: ["dependency_health"],
+    orphan_scripts: ["package_organization", "design_coherence"],
 };
 
 export const AVAILABLE_DIRECTIVE_PHASES = [

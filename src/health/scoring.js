@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
     BADGE_FILE,
     CONFIDENCE_WEIGHTS,
+    ISSUE_STATUS,
     MECHANICAL_DIMENSIONS,
     SAMPLE_DAMPENING_THRESHOLD,
     SCORECARD_FILE,
@@ -31,6 +32,27 @@ const TIER_WEIGHTS = {
     T4: 0.5,
 };
 
+/**
+ * Detectors whose raw potential counts symbols/functions rather than files.
+ * Excluded from `fileBased` upper-median calculations when file-level potentials exist so
+ * adding symbol-level detectors cannot jump the denominator 15x overnight.
+ */
+const SYMBOL_LEVEL_DETECTORS = new Set([
+    "dead_symbols",
+    "unreferenced_exports",
+    "passthrough_wrappers",
+    "delegation_heavy_classes",
+    "private_imports",
+    "signature_variance",
+    "dict_keys",
+    "stale_deprecations",
+    "deceptive_queries",
+    "monster_functions",
+    "god_classes",
+]);
+
+const HIGH_IMPACT_SECURITY_DETECTORS = new Set(["security_traps", "roblox_security"]);
+
 function round(val, decimals = 2) {
     return Number(Number(val || 0).toFixed(decimals));
 }
@@ -38,7 +60,20 @@ function round(val, decimals = 2) {
 function issuePenaltyWeight(iss) {
     const confW = CONFIDENCE_WEIGHTS[iss?.confidence] ?? 0.7;
     const tierW = TIER_WEIGHTS[iss?.tier] ?? 1.0;
-    return confW * tierW;
+    const sevW =
+        iss?.severity === "high" && iss?.detector === "monster_functions"
+            ? 1.35
+            : 1.0;
+    return confW * tierW * sevW;
+}
+
+function effectiveIssuePenaltyWeight(iss, potential) {
+    const base = issuePenaltyWeight(iss);
+    if (!HIGH_IMPACT_SECURITY_DETECTORS.has(iss?.detector)) return base;
+    const isHighSev = iss?.severity === "high" || iss?.severity === "critical";
+    const isHighConf = iss?.confidence === "high";
+    const floorFraction = isHighSev && isHighConf ? 0.15 : isHighSev || isHighConf ? 0.08 : 0.04;
+    return Math.max(base, round(potential * floorFraction, 3));
 }
 
 function fileCappedFailureUnits(weightedCount) {
@@ -51,49 +86,66 @@ function fileCappedFailureUnits(weightedCount) {
 }
 
 function effectiveDimensionPotential(dimDef, potentials) {
-    const positive = [];
+    const allPositive = [];
+    const filePositive = [];
     for (const det of dimDef.detectors) {
         const val = Number(potentials?.[det] || 0);
-        if (val > 0) positive.push(val);
+        if (val <= 0) continue;
+        allPositive.push(val);
+        if (!SYMBOL_LEVEL_DETECTORS.has(det)) filePositive.push(val);
     }
-    if (positive.length === 0) return 20;
+    if (allPositive.length === 0) return 20;
 
     if (dimDef.fileBased) {
-        // File-based dimensions deduplicate and cap failures per file (0..2 units/file),
-        // so use the upper-median detector surface * 2 instead of summing N overlapping detectors.
-        positive.sort((a, b) => a - b);
-        const medianSurface = positive[Math.floor(positive.length * 0.5)];
+        // File-based dimensions deduplicate and cap failures per file (0..2 units/file).
+        // Anchor on file-level detector surfaces so adding high-count symbol detectors cannot
+        // jump the upper-median 15x overnight.
+        const basis = filePositive.length > 0 ? filePositive : allPositive;
+        basis.sort((a, b) => a - b);
+        const medianSurface = basis[Math.floor(basis.length * 0.5)];
         return Math.max(20, round(medianSurface * 2.0, 2));
     }
 
-    let sum = 0;
-    for (const val of positive) sum += val;
-    return Math.max(20, sum);
+    if (dimDef.detectors.length === 1) {
+        return Math.max(20, allPositive[0]);
+    }
+
+    // Multi-detector non-file-based dimensions (`file_health`, `security`):
+    // do not sum overlapping surfaces across 5–9 detectors (which dilutes `monster_functions`
+    // to `+0.0 pts`). Anchor on the file surface when present (or max single surface).
+    const maxFileSurface = filePositive.length > 0 ? Math.max(...filePositive) : 0;
+    const maxAnySurface = Math.max(...allPositive);
+    const surface = maxFileSurface > 0 ? Math.min(maxAnySurface, round(maxFileSurface * 1.25, 2)) : maxAnySurface;
+    return Math.max(20, surface);
 }
 
 function countsTowardVariant(issue, variant) {
     const st = issue.status || "open";
-    const isMechUnverifiedFix =
-        st === "fixed" && issue.detector !== "review" && issue.source !== "review" && issue.verified === false;
+    const isUnverifiedFix = st === "unverified_fixed" || (st === "fixed" && issue.verified === false);
     if (variant === "lenient") {
         if (issue.suppressed || st === "false_positive") return false;
-        // `open`, `deferred`, `triaged_out` count as failures; `wontfix`, `fixed`, `auto_resolved` do not
+        // `open`, `deferred`, `triaged_out` count as failures; `wontfix`, `fixed`, `unverified_fixed`, `auto_resolved` do not
         return st === "open" || st === "deferred" || st === "triaged_out";
     }
     if (variant === "strict") {
         if (st === "false_positive") return false;
-        if (isMechUnverifiedFix) return true;
+        if (isUnverifiedFix) return true;
         // `wontfix` also counts as failure in strict mode; attested `false_positive` does not.
         return st === "open" || st === "deferred" || st === "triaged_out" || st === "wontfix";
     }
     if (variant === "verified") {
         if (st === "false_positive") return false;
-        // Like strict, plus unverified `fixed` items (including review issues) count as failure until rescan confirms them!
-        if (st === "fixed" && !issue.verified) return true;
+        // Like strict, plus unverified `fixed` items (including review issues) count as failure until rescan/review confirms them!
+        if (st === "unverified_fixed" || (st === "fixed" && !issue.verified)) return true;
         return st === "open" || st === "deferred" || st === "triaged_out" || st === "wontfix";
     }
     if (issue.suppressed || st === "false_positive") return false;
     return st === "open";
+}
+
+const DETECTOR_TO_MECH_DIM = new Map();
+for (const dimDef of Object.values(MECHANICAL_DIMENSIONS)) {
+    for (const det of dimDef.detectors) DETECTOR_TO_MECH_DIM.set(det, dimDef.id);
 }
 
 function computeMechanicalDimensionScore(dimDef, allIssues, potentials, variant) {
@@ -103,7 +155,7 @@ function computeMechanicalDimensionScore(dimDef, allIssues, potentials, variant)
     const matchingIssues = allIssues.filter(
         (iss) =>
             iss.detector !== "review" &&
-            (iss.dimension ? iss.dimension === dimDef.id : detSet.has(iss.detector)) &&
+            (detSet.has(iss.detector) || (!DETECTOR_TO_MECH_DIM.has(iss.detector) && iss.dimension === dimDef.id)) &&
             countsTowardVariant(iss, variant),
     );
 
@@ -111,7 +163,7 @@ function computeMechanicalDimensionScore(dimDef, allIssues, potentials, variant)
     if (dimDef.fileBased) {
         const byFile = new Map();
         for (const iss of matchingIssues) {
-            const w = issuePenaltyWeight(iss);
+            const w = effectiveIssuePenaltyWeight(iss, potential);
             const f = iss.file || "repo";
             byFile.set(f, (byFile.get(f) || 0) + w);
         }
@@ -120,14 +172,17 @@ function computeMechanicalDimensionScore(dimDef, allIssues, potentials, variant)
         }
     } else {
         for (const iss of matchingIssues) {
-            const w = issuePenaltyWeight(iss);
+            const w = effectiveIssuePenaltyWeight(iss, potential);
             weightedFailures += w;
         }
     }
 
     const rawScore = Math.max(0, Math.min(100, ((potential - weightedFailures) / potential) * 100));
     const dampening = Math.min(1.0, potential / SAMPLE_DAMPENING_THRESHOLD);
-    const sampleFactor = Math.max(0.25, dampening);
+    const sampleFactor =
+        dimDef.id === "security" && matchingIssues.some((i) => HIGH_IMPACT_SECURITY_DETECTORS.has(i.detector))
+            ? Math.max(0.75, dampening)
+            : Math.max(0.25, dampening);
     const effectiveWeight = dimDef.weight * sampleFactor;
     const roundedScore = round(rawScore, 2);
 
@@ -267,6 +322,52 @@ function buildSubjectiveDimEntry(
     };
 }
 
+function accumulateSubjectiveDimensionTotals(subjAssessments, strictReviewIssues, lenientReviewIssues, verifiedReviewIssues) {
+    const subjDims = {};
+    const totals = {
+        lenientWeightedSum: 0,
+        strictWeightedSum: 0,
+        verifiedWeightedSum: 0,
+        totalWeight: 0,
+        hasScores: false,
+        assessedCount: 0,
+        staleAssessedCount: 0,
+    };
+    for (const sDef of Object.values(SUBJECTIVE_DIMENSIONS)) {
+        const built = buildSubjectiveDimEntry(
+            sDef,
+            subjAssessments[sDef.id],
+            strictReviewIssues.get(sDef.id) || 0,
+            lenientReviewIssues.get(sDef.id) || 0,
+            verifiedReviewIssues.get(sDef.id) || 0,
+        );
+        subjDims[sDef.id] = built.dimObj;
+        if (sDef.short_id && sDef.short_id !== sDef.id) {
+            Object.defineProperty(subjDims, sDef.short_id, { value: built.dimObj, enumerable: false, configurable: true });
+        }
+        if (!built.hasScore) continue;
+        totals.hasScores = true;
+        totals.assessedCount += 1;
+        if (built.dimObj.stale) totals.staleAssessedCount += 1;
+        totals.lenientWeightedSum += built.lenientDimScore * sDef.weight;
+        totals.strictWeightedSum += built.strictDimScore * sDef.weight;
+        totals.verifiedWeightedSum += built.verifiedDimScore * sDef.weight;
+        totals.totalWeight += sDef.weight;
+    }
+    return { subjDims, totals };
+}
+
+function attachSubjectivePoolShares(subjDims, totalWeight, effectivePoolWeight) {
+    if (totalWeight <= 0) return;
+    for (const sDef of Object.values(SUBJECTIVE_DIMENSIONS)) {
+        const d = subjDims[sDef.id];
+        if (!d || d.score === null) continue;
+        d.pool_share = round(d.effective_weight / totalWeight, 4);
+        d.overall_per_point = round(d.pool_share * effectivePoolWeight, 4);
+        d.overall_drag = round((100 - d.strict) * d.overall_per_point, 2);
+    }
+}
+
 function computeSubjectivePoolBreakdown(
     rawSubjAssessments,
     strictReviewIssues,
@@ -279,72 +380,29 @@ function computeSubjectivePoolBreakdown(
         if (norm) subjAssessments[norm] = v;
     }
 
-    const subjDims = {};
-    let subjLenientWeightedSum = 0;
-    let subjStrictWeightedSum = 0;
-    let subjVerifiedWeightedSum = 0;
-    let subjTotalWeight = 0;
-    let hasSubjectiveScores = false;
+    const { subjDims, totals } = accumulateSubjectiveDimensionTotals(
+        subjAssessments, strictReviewIssues, lenientReviewIssues, verifiedReviewIssues,
+    );
+    const coverage = SUBJECTIVE_TOTAL_WEIGHT > 0 ? Math.min(1.0, totals.totalWeight / SUBJECTIVE_TOTAL_WEIGHT) : 0;
+    const staleFraction = totals.assessedCount > 0 ? totals.staleAssessedCount / totals.assessedCount : 0;
+    const stalePoolWarning = totals.assessedCount > 0 && staleFraction > 0.5;
+    // Gently dampen the subjective pool weight when >50% of assessed subjective dimensions
+    // are stale so stale human/LLM assessments cannot mask fresh mechanical regressions.
+    const staleDampenFactor = stalePoolWarning ? Math.max(0.65, 1.0 - (staleFraction - 0.5) * 0.7) : 1.0;
+    const effectivePoolWeight = totals.hasScores ? round(SUBJECTIVE_POOL_WEIGHT * coverage * staleDampenFactor, 4) : 0;
 
-    for (const sDef of Object.values(SUBJECTIVE_DIMENSIONS)) {
-        const built = buildSubjectiveDimEntry(
-            sDef,
-            subjAssessments[sDef.id],
-            strictReviewIssues.get(sDef.id) || 0,
-            lenientReviewIssues.get(sDef.id) || 0,
-            verifiedReviewIssues.get(sDef.id) || 0,
-        );
-        subjDims[sDef.id] = built.dimObj;
-        if (sDef.short_id && sDef.short_id !== sDef.id) {
-            Object.defineProperty(subjDims, sDef.short_id, {
-                value: built.dimObj,
-                enumerable: false,
-                configurable: true,
-            });
-        }
-        if (built.hasScore) {
-            hasSubjectiveScores = true;
-            subjLenientWeightedSum += built.lenientDimScore * sDef.weight;
-            subjStrictWeightedSum += built.strictDimScore * sDef.weight;
-            subjVerifiedWeightedSum += built.verifiedDimScore * sDef.weight;
-            subjTotalWeight += sDef.weight;
-        }
-    }
-
-    const coverage =
-        SUBJECTIVE_TOTAL_WEIGHT > 0 ? Math.min(1.0, subjTotalWeight / SUBJECTIVE_TOTAL_WEIGHT) : 0;
-    const effectivePoolWeight = hasSubjectiveScores ? round(SUBJECTIVE_POOL_WEIGHT * coverage, 4) : 0;
-
-    for (const sDef of Object.values(SUBJECTIVE_DIMENSIONS)) {
-        const d = subjDims[sDef.id];
-        if (d && d.score !== null && subjTotalWeight > 0) {
-            d.pool_share = round(d.effective_weight / subjTotalWeight, 4);
-            d.overall_per_point = round(d.pool_share * effectivePoolWeight, 4);
-            d.overall_drag = round((100 - d.strict) * d.overall_per_point, 2);
-        }
-    }
-
-    const subjectiveStrictPoolScore =
-        hasSubjectiveScores && subjTotalWeight > 0
-            ? round(subjStrictWeightedSum / subjTotalWeight, 2)
-            : null;
-    const subjectiveVerifiedPoolScore =
-        hasSubjectiveScores && subjTotalWeight > 0
-            ? round(subjVerifiedWeightedSum / subjTotalWeight, 2)
-            : null;
-    const subjectiveLenientPoolScore =
-        hasSubjectiveScores && subjTotalWeight > 0
-            ? round(subjLenientWeightedSum / subjTotalWeight, 2)
-            : null;
-
+    attachSubjectivePoolShares(subjDims, totals.totalWeight, effectivePoolWeight);
+    const canScore = totals.hasScores && totals.totalWeight > 0;
     return {
         subjDims,
-        hasSubjectiveScores,
-        subjectiveStrictPoolScore,
-        subjectiveVerifiedPoolScore,
-        subjectiveLenientPoolScore,
+        hasSubjectiveScores: totals.hasScores,
+        subjectiveStrictPoolScore: canScore ? round(totals.strictWeightedSum / totals.totalWeight, 2) : null,
+        subjectiveVerifiedPoolScore: canScore ? round(totals.verifiedWeightedSum / totals.totalWeight, 2) : null,
+        subjectiveLenientPoolScore: canScore ? round(totals.lenientWeightedSum / totals.totalWeight, 2) : null,
         coverage: round(coverage, 4),
         effectivePoolWeight,
+        staleFraction: round(staleFraction, 3),
+        stalePoolWarning,
     };
 }
 
@@ -372,6 +430,8 @@ export function computeScoreSnapshot(state) {
         subjectiveLenientPoolScore,
         coverage: subjectiveCoverage,
         effectivePoolWeight,
+        staleFraction: staleSubjectiveFraction,
+        stalePoolWarning: staleSubjectiveWarning,
     } = computeSubjectivePoolBreakdown(
         rawSubjAssessments,
         strictReviewIssues,
@@ -395,19 +455,24 @@ export function computeScoreSnapshot(state) {
     const strict = blend(strictMech.poolScore, subjectiveStrictPoolScore);
     const verified = blend(verifiedMech.poolScore, subjectiveVerifiedPoolScore);
     const objective = strictMech.poolScore;
-    const wontfixCount = allIssues.filter((i) => i.status === "wontfix").length;
-    const falsePositiveCount = allIssues.filter((i) => i.status === "false_positive").length;
+    const wontfixCount = allIssues.filter((i) => i.status === ISSUE_STATUS.WONTFIX).length;
+    const falsePositiveCount = allIssues.filter((i) => i.status === ISSUE_STATUS.FALSE_POSITIVE).length;
     const unverifiedFixedCount = allIssues.filter(
-        (i) => i.status === "fixed" && i.verified === false,
+        (i) => i.status === ISSUE_STATUS.UNVERIFIED_FIXED || (i.status === ISSUE_STATUS.FIXED && i.verified === false),
     ).length;
     const baseIgnoreIntegrity = state?.ignore_integrity || {
         ignored_count: 0,
         suppressed_pct: 0,
         ignored_by_detector: {},
     };
-    const falsePositivePct = allIssues.length > 0 ? round((falsePositiveCount / allIssues.length) * 100, 1) : 0;
+    // Measure false-positive ratio over active + dismissed issues only (never archived fixed/auto_resolved rows).
+    const activeAndDismissedCount = allIssues.filter(
+        (i) => i.status !== ISSUE_STATUS.FIXED && i.status !== ISSUE_STATUS.AUTO_RESOLVED,
+    ).length;
+    const falsePositivePct =
+        activeAndDismissedCount > 0 ? round((falsePositiveCount / activeAndDismissedCount) * 100, 1) : 0;
     const falsePositiveAbuseWarning =
-        falsePositivePct > 10 && (allIssues.length >= 5 || falsePositiveCount >= 3);
+        falsePositivePct > 10 && (activeAndDismissedCount >= 5 || falsePositiveCount >= 3);
     const staleDimensions = Object.values(subjDims)
         .filter((d) => d.stale)
         .map((d) => d.id);
@@ -443,6 +508,8 @@ export function computeScoreSnapshot(state) {
         effective_pool_weight: effectivePoolWeight,
         subjective_pool_score: subjectiveStrictPoolScore,
         stale_dimensions: staleDimensions,
+        stale_subjective_fraction: staleSubjectiveFraction,
+        stale_subjective_warning: staleSubjectiveWarning,
         dimensions: allDimensions,
         mechanical_dimensions: strictMech.dims,
         subjective_dimensions: subjDims,
@@ -450,24 +517,31 @@ export function computeScoreSnapshot(state) {
 }
 
 function resolveMechDimensionId(iss) {
-    if (iss.dimension && MECHANICAL_DIMENSIONS[iss.dimension]) return iss.dimension;
-    for (const dimDef of Object.values(MECHANICAL_DIMENSIONS)) {
-        if (dimDef.detectors.includes(iss.detector)) return dimDef.id;
+    if (iss.detector && DETECTOR_TO_MECH_DIM.has(iss.detector)) {
+        return DETECTOR_TO_MECH_DIM.get(iss.detector);
     }
+    if (iss.dimension && MECHANICAL_DIMENSIONS[iss.dimension]) return iss.dimension;
     return "code_quality";
 }
 
-function buildMechDimImpactState(dimDef, issuesList, potentials, mechPoolFactor, lenientMechPoolFactor) {
-    const potential = effectiveDimensionPotential(dimDef, potentials);
+function sumCappedMapFailures(byFileMap) {
+    let total = 0;
+    for (const rw of byFileMap.values()) total += fileCappedFailureUnits(rw);
+    return total;
+}
+
+function accumulateMechDimIssueWeights(dimDef, issuesList, potential) {
     const strictByFile = new Map();
     const lenientByFile = new Map();
     let strictRawTotal = 0;
     let lenientRawTotal = 0;
+    let hasHighImpactSec = false;
 
     for (const iss of issuesList) {
-        const w = issuePenaltyWeight(iss);
+        const w = effectiveIssuePenaltyWeight(iss, potential);
         const f = iss.file || "repo";
         if (countsTowardVariant(iss, "strict")) {
+            if (dimDef.id === "security" && HIGH_IMPACT_SECURITY_DETECTORS.has(iss.detector)) hasHighImpactSec = true;
             if (dimDef.fileBased) strictByFile.set(f, (strictByFile.get(f) || 0) + w);
             else strictRawTotal += w;
         }
@@ -476,26 +550,24 @@ function buildMechDimImpactState(dimDef, issuesList, potentials, mechPoolFactor,
             else lenientRawTotal += w;
         }
     }
+    return { strictByFile, lenientByFile, strictRawTotal, lenientRawTotal, hasHighImpactSec };
+}
 
-    let strictFailures = strictRawTotal;
-    let lenientFailures = lenientRawTotal;
-    if (dimDef.fileBased) {
-        strictFailures = 0;
-        for (const rw of strictByFile.values()) strictFailures += fileCappedFailureUnits(rw);
-        lenientFailures = 0;
-        for (const rw of lenientByFile.values()) lenientFailures += fileCappedFailureUnits(rw);
-    }
-
+function buildMechDimImpactState(dimDef, issuesList, potentials, mechPoolFactor, lenientMechPoolFactor) {
+    const potential = effectiveDimensionPotential(dimDef, potentials);
+    const acc = accumulateMechDimIssueWeights(dimDef, issuesList, potential);
+    const strictFailures = dimDef.fileBased ? sumCappedMapFailures(acc.strictByFile) : acc.strictRawTotal;
+    const lenientFailures = dimDef.fileBased ? sumCappedMapFailures(acc.lenientByFile) : acc.lenientRawTotal;
     const dampening = Math.min(1.0, potential / SAMPLE_DAMPENING_THRESHOLD);
-    const sampleFactor = Math.max(0.25, dampening);
+    const sampleFactor = acc.hasHighImpactSec ? Math.max(0.75, dampening) : Math.max(0.25, dampening);
     return {
         dimDef,
         potential,
         effectiveWeight: dimDef.weight * sampleFactor,
         strictFailures,
         lenientFailures,
-        strictByFile,
-        lenientByFile,
+        strictByFile: acc.strictByFile,
+        lenientByFile: acc.lenientByFile,
         strictRaw: Math.max(0, Math.min(100, ((potential - strictFailures) / potential) * 100)),
         lenientRaw: Math.max(0, Math.min(100, ((potential - lenientFailures) / potential) * 100)),
         poolShare: 0,
@@ -567,7 +639,7 @@ function buildSubjDimImpactMap(baseScores, revByDim) {
 }
 
 function accumulateSingleIssueDelta(iss, seenIds, mechDeltas, revDeltas, mechDims, subjDims) {
-    if (!iss || seenIds.has(iss.id) || iss.status === "fixed" || iss.status === "auto_resolved") return;
+    if (!iss || seenIds.has(iss.id) || iss.status === ISSUE_STATUS.FIXED || iss.status === ISSUE_STATUS.AUTO_RESOLVED) return;
     seenIds.add(iss.id);
     if (iss.detector === "review") {
         const dKey = normalizeDimensionKey(iss.dimension);
@@ -582,7 +654,7 @@ function accumulateSingleIssueDelta(iss, seenIds, mechDeltas, revDeltas, mechDim
     const dimId = resolveMechDimensionId(iss);
     const mState = mechDims.get(dimId);
     if (!mState) return;
-    const w = issuePenaltyWeight(iss);
+    const w = effectiveIssuePenaltyWeight(iss, mState.potential);
     let dAcc = mechDeltas.get(dimId);
     if (!dAcc) mechDeltas.set(dimId, (dAcc = { strictByFile: new Map(), lenientByFile: new Map(), strictFlat: 0, lenientFlat: 0 }));
     const f = iss.file || "repo";
@@ -693,7 +765,7 @@ export function computeScoreImpact(state, targetIssueIdsOrDetector, baselineScor
  */
 export function buildAutoClusters(issues) {
     const openIssues = Object.values(issues || {}).filter(
-        (i) => i.status === "open" && !i.suppressed,
+        (i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed,
     );
     const groups = new Map();
     for (const iss of openIssues) {
@@ -796,10 +868,10 @@ export function emitScorecardBadge(contextDir, scores, state = null) {
   <text x="167" y="18" fill="#ffffff" font-family="monospace,sans-serif" font-size="12" font-weight="bold" text-anchor="middle">${strict} / 100</text>
 </svg>\n`;
 
-    const mechOrder = ["file_health", "code_quality", "duplication", "test_health", "security"];
+    const mechOrder = ["file_health", "code_quality", "duplication", "test_health", "security", "repo_integrity"];
     const mechRows = mechOrder.map((id, idx) => {
         const d = scores.mechanical_dimensions?.[id];
-        return renderScorecardBarRow(d?.name || id, d?.score ?? 100, 128 + idx * 24, 24, 165);
+        return renderScorecardBarRow(d?.name || id, d?.score ?? 100, 128 + idx * 22, 24, 165);
     });
 
     const subjDims = scores.subjective_dimensions || {};
@@ -826,8 +898,8 @@ export function emitScorecardBadge(contextDir, scores, state = null) {
     );
 
     const allIssues = Object.values(state?.issues || {});
-    const openCount = allIssues.filter((i) => i.status === "open" && !i.suppressed).length;
-    const fixedCount = allIssues.filter((i) => i.status === "fixed" || i.status === "auto_resolved").length;
+    const openCount = allIssues.filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed).length;
+    const fixedCount = allIssues.filter((i) => i.status === ISSUE_STATUS.FIXED || i.status === ISSUE_STATUS.AUTO_RESOLVED).length;
     const wontfixCount = scores.wontfix_count || 0;
 
     const scorecardSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="820" height="350" viewBox="0 0 820 350" role="img" aria-label="plexer health scorecard: strict ${strict}/100">

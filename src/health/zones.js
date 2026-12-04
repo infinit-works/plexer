@@ -5,6 +5,11 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { registerGraphCacheClearer } from "../context/graph-store.js";
+import {
+    detectActiveAdapters,
+    getAiHarnessEntrypointManifests,
+    isAdapterVendorSegment,
+} from "../graph/adapters.js";
 import { globToRegExp } from "../util/paths.js";
 import { DETECTOR_CATEGORY } from "./constants.js";
 
@@ -13,17 +18,11 @@ export const SCORED_ZONES = new Set(["production", "script"]);
 
 const VENDOR_SEGMENTS = new Set([
     "node_modules", "vendor", "third_party", "third-party", "external", "submodules",
-    "wallypackages", "serverpackages", "devpackages", "robloxpackages", "roblox_packages", "luau_packages", "_index",
 ]);
 
-function hasRobloxManifest(rootDir) {
+export function hasRobloxManifest(rootDir) {
     if (!rootDir || typeof rootDir !== "string") return false;
-    return (
-        existsSync(join(rootDir, "wally.toml")) ||
-        existsSync(join(rootDir, "rotriever.toml")) ||
-        existsSync(join(rootDir, "aftman.toml")) ||
-        existsSync(join(rootDir, "rokit.toml"))
-    );
+    return detectActiveAdapters(rootDir).roblox;
 }
 
 const GENERATED_SEGMENTS = new Set([
@@ -179,11 +178,12 @@ function lookupZoneOverride(norm, zoneOverrides) {
 
 function classifyByDirectoryAndConfig(parts, lowerParts, base, rootDir, norm, repoHints = null) {
     const isLuauPath = base.endsWith(".luau") || base.endsWith(".lua");
-    const isRobloxRepo = repoHints ? repoHints.isRobloxRepo : hasRobloxManifest(rootDir);
+    const adapters = repoHints?.adapters ?? (rootDir && typeof rootDir === "string" ? detectActiveAdapters(rootDir) : { roblox: base.endsWith(".luau"), aiHarness: false });
+    const robloxAdapter = repoHints?.isRobloxRepo !== undefined ? { ...adapters, roblox: repoHints.isRobloxRepo } : adapters;
     for (let i = 0; i < lowerParts.length - 1; i++) {
         const seg = lowerParts[i];
         if (VENDOR_SEGMENTS.has(seg)) return "vendor";
-        if (seg === "packages" && (parts[i] === "Packages" || isLuauPath || isRobloxRepo)) return "vendor";
+        if (isAdapterVendorSegment(seg, parts[i], isLuauPath, robloxAdapter)) return "vendor";
         if (GENERATED_SEGMENTS.has(seg)) return "generated";
     }
     if (GENERATED_SUFFIX_RE.test(base)) return "generated";
@@ -191,15 +191,21 @@ function classifyByDirectoryAndConfig(parts, lowerParts, base, rootDir, norm, re
     if (rootDir && typeof rootDir === "string" && (wfMatchers.some((rx) => rx.test(norm)) || hasGeneratedHeader(rootDir, norm))) {
         return "generated";
     }
-    if (CONFIG_BASENAMES.has(base) || /\.(?:config\.(?:js|ts|mjs|cjs)|project\.json|d\.(?:ts|luau))$/.test(base)) {
+    if (
+        CONFIG_BASENAMES.has(base) ||
+        /\.(?:config\.(?:js|ts|mjs|cjs)|project\.json|d\.(?:ts|luau))$/.test(base) ||
+        /^\.(?:eslintrc|prettierrc|babelrc|stylelintrc|commitlintrc)(?:\.[a-z0-9]+)?$/i.test(base)
+    ) {
         return "config";
     }
     return null;
 }
 
 export function createZoneClassifier(zoneOverrides = {}, rootDir = null) {
+    const adapters = rootDir && typeof rootDir === "string" ? detectActiveAdapters(rootDir) : { roblox: false, aiHarness: false };
     const repoHints = {
-        isRobloxRepo: hasRobloxManifest(rootDir),
+        adapters,
+        isRobloxRepo: adapters.roblox,
         wfMatchers: rootDir && typeof rootDir === "string" ? workflowOutputMatchers(rootDir) : [],
     };
     return (relPath) => classifyZone(relPath, zoneOverrides, rootDir, repoHints);
@@ -246,12 +252,27 @@ function registerWildcardEntrypoint(out, cand) {
     }
 }
 
-function addPackageEntrypointCandidate(out, raw, baseSubdir = "") {
+const SHELL_RUNNER_TOKENS = new Set([
+    "node", "nodejs", "bun", "deno", "npx", "npm", "pnpm", "yarn", "tsx", "ts-node",
+    "python", "python3", "py", "uv", "poetry", "pip", "pytest",
+    "bash", "sh", "zsh", "env", "exec", "command", "cmd", "lune", "luau", "rojo", "cargo", "go", "ruby",
+]);
+
+const KNOWN_CODE_OR_SCRIPT_EXT_RE =
+    /\.(?:[cm]?[jt]sx?|luau?|pyi?|sh|bash|zsh|rs|go|rb|php|astro|svelte|vue|html?|json)$/i;
+
+function addPackageEntrypointCandidate(out, raw, baseSubdir = "", opts = {}) {
     if (!raw || typeof raw !== "string") return;
     const trimmed = raw.trim();
     if (!trimmed || /^[a-z]+:\/\//i.test(trimmed) || trimmed.includes("${")) return;
+    // Strings with whitespace are shell command strings, not single file paths
+    if (/\s/.test(trimmed)) return;
     const clean = trimmed.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
     if (!clean || clean.startsWith("..") || clean.startsWith("-")) return;
+    const hasSlash = clean.includes("/");
+    const hasExt = KNOWN_CODE_OR_SCRIPT_EXT_RE.test(clean);
+    if (opts.requirePathLike && !hasSlash && !hasExt) return;
+    if (!hasSlash && !hasExt && SHELL_RUNNER_TOKENS.has(clean.toLowerCase())) return;
     const candidates = baseSubdir && !clean.startsWith(`${baseSubdir}/`)
         ? [clean, `${baseSubdir}/${clean}`]
         : [clean];
@@ -261,11 +282,13 @@ function addPackageEntrypointCandidate(out, raw, baseSubdir = "") {
             continue;
         }
         out.add(cand);
-        if (!/\.[a-z0-9]+$/i.test(cand)) {
-            out.add(`${cand}/init.luau`);
-            out.add(`${cand}/init.lua`);
-            out.add(`${cand}.luau`);
-            out.add(`${cand}.lua`);
+        if (!/\.[a-z0-9]+$/i.test(cand) && (hasSlash || opts.allowBareExpansion)) {
+            if (opts.includeLuau) {
+                out.add(`${cand}/init.luau`);
+                out.add(`${cand}/init.lua`);
+                out.add(`${cand}.luau`);
+                out.add(`${cand}.lua`);
+            }
             out.add(`${cand}/index.js`);
             out.add(`${cand}/index.ts`);
             out.add(`${cand}.js`);
@@ -274,40 +297,42 @@ function addPackageEntrypointCandidate(out, raw, baseSubdir = "") {
     }
 }
 
-function collectCommandEntrypoints(rawCmd, out) {
+function collectCommandEntrypoints(rawCmd, out, opts = {}) {
     if (!rawCmd || typeof rawCmd !== "string") return;
     for (const tok of rawCmd.trim().split(/\s+/)) {
         const cleanTok = tok.replace(/^["']|["']$/g, "");
-        if (cleanTok && !cleanTok.startsWith("-") && /[./]/.test(cleanTok)) {
-            addPackageEntrypointCandidate(out, cleanTok);
+        if (!cleanTok || cleanTok.startsWith("-")) continue;
+        if (SHELL_RUNNER_TOKENS.has(cleanTok.toLowerCase())) continue;
+        if (cleanTok.includes("/") || KNOWN_CODE_OR_SCRIPT_EXT_RE.test(cleanTok)) {
+            addPackageEntrypointCandidate(out, cleanTok, "", { ...opts, requirePathLike: true });
         }
     }
 }
 
-function collectJsonStringsByKeys(node, targetKeys, out) {
+function collectJsonStringsByKeys(node, targetKeys, out, opts = {}) {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
-        for (const item of node) collectJsonStringsByKeys(item, targetKeys, out);
+        for (const item of node) collectJsonStringsByKeys(item, targetKeys, out, opts);
         return;
     }
     for (const [k, v] of Object.entries(node)) {
         if (targetKeys.has(k)) {
-            if (typeof v === "string") addPackageEntrypointCandidate(out, v);
-            else if (v && typeof v === "object") collectAllStringLeaves(v, out);
+            if (typeof v === "string") addPackageEntrypointCandidate(out, v, "", opts);
+            else if (v && typeof v === "object") collectAllStringLeaves(v, out, opts);
         } else if (v && typeof v === "object") {
-            collectJsonStringsByKeys(v, targetKeys, out);
+            collectJsonStringsByKeys(v, targetKeys, out, opts);
         }
     }
 }
 
-function collectAllStringLeaves(node, out) {
+function collectAllStringLeaves(node, out, opts = {}) {
     if (typeof node === "string") {
-        addPackageEntrypointCandidate(out, node);
+        addPackageEntrypointCandidate(out, node, "", opts);
         return;
     }
     if (!node || typeof node !== "object") return;
     const vals = Array.isArray(node) ? node : Object.values(node);
-    for (const v of vals) collectAllStringLeaves(v, out);
+    for (const v of vals) collectAllStringLeaves(v, out, opts);
 }
 
 function readJsonSafe(absPath) {
@@ -318,7 +343,7 @@ function readJsonSafe(absPath) {
     }
 }
 
-function collectSidecarManifestEntrypoints(rootDir, out, stampParts) {
+function collectSidecarManifestEntrypoints(rootDir, out, stampParts, isRobloxRepo = false) {
     const sidecarsDir = join(rootDir, "sidecars");
     stampParts.push(`sidecars:${mtimePart(sidecarsDir)}`);
     let subdirs = [];
@@ -327,16 +352,21 @@ function collectSidecarManifestEntrypoints(rootDir, out, stampParts) {
     } catch {
         return;
     }
-    const keys = new Set(["main", "entry", "script", "command", "args"]);
+    const keys = new Set(["main", "entry", "script", "args"]);
+    const pathOpts = { requirePathLike: true, includeLuau: isRobloxRepo };
     for (const sub of subdirs) {
         const manifestPath = join(sidecarsDir, sub, "sidecar.json");
         stampParts.push(`sidecar:${sub}:${mtimePart(manifestPath)}`);
         const parsed = readJsonSafe(manifestPath);
         if (!parsed) continue;
         const localOut = new Set();
-        collectJsonStringsByKeys(parsed, keys, localOut);
+        collectJsonStringsByKeys(parsed, keys, localOut, pathOpts);
+        const cmdOut = new Set();
+        collectJsonStringsByKeys(parsed, new Set(["command"]), cmdOut);
+        for (const c of cmdOut) collectCommandEntrypoints(c, localOut, pathOpts);
+        if (typeof parsed.command === "string") collectCommandEntrypoints(parsed.command, localOut, pathOpts);
         for (const cand of localOut) {
-            addPackageEntrypointCandidate(out, cand, `sidecars/${sub}`);
+            addPackageEntrypointCandidate(out, cand, `sidecars/${sub}`, pathOpts);
         }
     }
 }
@@ -369,14 +399,30 @@ function computeEntrypointCacheStamp(rootDir, manifestRelPaths) {
     return stampParts.join("|");
 }
 
-function collectManifestEntrypoints(rootDir, relPaths, keys, out) {
+function collectRawCommandStrings(node, out) {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+        for (const item of node) collectRawCommandStrings(item, out);
+        return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+        if (k === "command" && typeof v === "string") {
+            out.push(v);
+        } else if (v && typeof v === "object") {
+            collectRawCommandStrings(v, out);
+        }
+    }
+}
+
+function collectManifestEntrypoints(rootDir, relPaths, keys, out, isRobloxRepo = false) {
+    const pathOpts = { requirePathLike: true, includeLuau: isRobloxRepo };
     for (const rel of relPaths) {
         const manifest = readJsonSafe(join(rootDir, rel));
         if (!manifest) continue;
-        collectJsonStringsByKeys(manifest, keys, out);
-        const cmdOut = new Set();
-        collectJsonStringsByKeys(manifest, new Set(["command"]), cmdOut);
-        for (const c of cmdOut) collectCommandEntrypoints(c, out);
+        collectJsonStringsByKeys(manifest, keys, out, pathOpts);
+        const cmds = [];
+        collectRawCommandStrings(manifest, cmds);
+        for (const c of cmds) collectCommandEntrypoints(c, out, pathOpts);
     }
 }
 
@@ -385,7 +431,7 @@ function collectProjectAndRustAndPyEntrypoints(rootDir, out) {
         for (const fname of readdirSync(rootDir)) {
             if (!fname.endsWith(".project.json")) continue;
             const proj = readJsonSafe(join(rootDir, fname));
-            if (proj) collectJsonStringsByKeys(proj, new Set(["$path"]), out);
+            if (proj) collectJsonStringsByKeys(proj, new Set(["$path"]), out, { includeLuau: true, allowBareExpansion: true });
         }
     } catch {
         // Ignore unreadable root
@@ -430,25 +476,36 @@ export function loadPackageEntrypoints(rootDir) {
     const out = new Set();
     if (!rootDir || typeof rootDir !== "string") return out;
 
-    const pluginManifestRelPaths = ["plugin.json", ".claude-plugin/plugin.json", ".gemini/plugin.json"];
-    const hookManifestRelPaths = ["hooks.json", "hooks/hooks.json"];
-    const previewStamp = computeEntrypointCacheStamp(rootDir, [...pluginManifestRelPaths, ...hookManifestRelPaths]);
+    const adapters = detectActiveAdapters(rootDir);
+    const { pluginManifests, hookManifests, scanSidecars } = getAiHarnessEntrypointManifests(adapters);
+    const previewStamp = computeEntrypointCacheStamp(rootDir, [...pluginManifests, ...hookManifests]);
     const cached = packageEntrypointsCache.get(rootDir);
     if (cached && cached.stamp === previewStamp) return cached.out;
 
+    const isRobloxRepo = adapters.roblox;
     const pkg = readJsonSafe(join(rootDir, "package.json"));
     if (pkg) {
-        collectJsonStringsByKeys(pkg, new Set(["main", "module", "types", "typings", "bin", "exports"]), out);
+        collectJsonStringsByKeys(pkg, new Set(["main", "module", "types", "typings", "bin", "exports"]), out, {
+            requirePathLike: true,
+            includeLuau: isRobloxRepo,
+        });
     }
 
-    collectManifestEntrypoints(
-        rootDir,
-        pluginManifestRelPaths,
-        new Set(["main", "entry", "script", "mcpServers", "skills", "commands", "agents", "hooks", "sidecars", "args"]),
-        out,
-    );
-    collectManifestEntrypoints(rootDir, hookManifestRelPaths, new Set(["hooks", "script", "entry", "args"]), out);
-    collectSidecarManifestEntrypoints(rootDir, out, []);
+    if (pluginManifests.length > 0) {
+        collectManifestEntrypoints(
+            rootDir,
+            pluginManifests,
+            new Set(["main", "entry", "script", "skills", "agents", "sidecars", "args"]),
+            out,
+            isRobloxRepo,
+        );
+    }
+    if (hookManifests.length > 0) {
+        collectManifestEntrypoints(rootDir, hookManifests, new Set(["script", "entry", "args"]), out, isRobloxRepo);
+    }
+    if (scanSidecars) {
+        collectSidecarManifestEntrypoints(rootDir, out, [], isRobloxRepo);
+    }
     collectProjectAndRustAndPyEntrypoints(rootDir, out);
 
     packageEntrypointsCache.set(rootDir, { stamp: previewStamp, out });
@@ -559,13 +616,17 @@ function matchLedgerIssue(lineKeys, fileKeys, issue) {
     return null;
 }
 
-function summarizeSuppressionLedger(entries, totalDetectedCount) {
+function summarizeSuppressionLedger(entries, totalDetectedCount, totalChecksCount = 0) {
     const ignoredByDetector = {};
     for (const e of entries.values()) {
         ignoredByDetector[e.detector] = (ignoredByDetector[e.detector] || 0) + 1;
     }
     const ignoredCount = entries.size;
-    const denom = ignoredCount + Math.max(0, Number(totalDetectedCount) || 0);
+    const detectedBase = Math.max(0, Number(totalDetectedCount) || 0);
+    const checksBase = Math.max(0, Number(totalChecksCount) || 0);
+    // Denominator reflects total checks evaluated (falling back to detected+ignored when checks aren't passed)
+    // so 1 legitimate `plexer-ignore` on a clean repo never reports "100% of checks suppressed".
+    const denom = ignoredCount + Math.max(detectedBase, checksBase);
     const suppressedPct = denom > 0 ? Math.round((ignoredCount / denom) * 1000) / 10 : 0;
     return {
         ignored_count: ignoredCount,
@@ -586,8 +647,8 @@ export function createSuppressionLedger() {
         matchIssue(issue) {
             return matchLedgerIssue(lineKeys, fileKeys, issue);
         },
-        summary(totalDetectedCount = 0) {
-            return summarizeSuppressionLedger(entries, totalDetectedCount);
+        summary(totalDetectedCount = 0, totalChecksCount = 0) {
+            return summarizeSuppressionLedger(entries, totalDetectedCount, totalChecksCount);
         },
     };
 }
@@ -844,6 +905,7 @@ function createStripConfig(relPathOrOpts = "") {
             isJsTs,
             isSlashComment: !isLuau && !isHashComment,
             preserveStrings: Boolean(relPathOrOpts.preserveStrings),
+            captureStrings: Array.isArray(relPathOrOpts.captureStrings) ? relPathOrOpts.captureStrings : null,
         };
     }
     const rel = String(relPathOrOpts || "");
@@ -1177,7 +1239,14 @@ function tryStripQuotedOrTemplateToken(rawLine, ch, st, state, cfg) {
     }
     if (ch === '"' || ch === "'") {
         const endIdx = consumeQuotedOnLine(rawLine, st.i, ch);
-        st.out += cfg.preserveStrings ? rawLine.slice(st.i, endIdx) : '""';
+        if (cfg.captureStrings) {
+            const idx = cfg.captureStrings.length;
+            const closeTrim = endIdx > st.i + 1 && rawLine[endIdx - 1] === ch ? endIdx - 1 : endIdx;
+            cfg.captureStrings.push(rawLine.slice(st.i + 1, closeTrim));
+            st.out += `"__STR_${idx}__"`;
+        } else {
+            st.out += cfg.preserveStrings ? rawLine.slice(st.i, endIdx) : '""';
+        }
         st.i = endIdx;
         st.lastTokenType = "string";
         return true;

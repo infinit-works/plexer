@@ -2,7 +2,7 @@
  * Narrative engine (`computeHeadline`, `computeReminders`, `computeWorkLanes`, `computeFixerLeverage`).
  */
 import { dirname } from "node:path";
-import { DEFAULT_TARGET_STRICT_SCORE, RESOLVE_SCAN_GATE_LIMIT } from "./constants.js";
+import { DEFAULT_TARGET_STRICT_SCORE, ISSUE_STATUS, RESOLVE_SCAN_GATE_LIMIT } from "./constants.js";
 import { isTriageStale } from "./queue.js";
 import { detectReviewCoverage } from "./review.js";
 import { UnionFind } from "./zones.js";
@@ -102,7 +102,7 @@ function buildWorkLaneEntry(indices, active, issueFiles) {
  * using `UnionFind` over touched files + 1-hop undirected import/call adjacency.
  */
 export function computeWorkLanes(openIssues = [], fileAdjacency = new Map(), opts = {}) {
-    const active = openIssues.filter((i) => i.status === "open" && !i.suppressed);
+    const active = openIssues.filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed);
     const fixerLeverage = computeFixerLeverage(active);
     if (active.length === 0) {
         return {
@@ -156,13 +156,13 @@ export function computeWorkLanes(openIssues = [], fileAdjacency = new Map(), opt
  */
 export function computeHeadline(state, scores, plan, config) {
     const allIssues = Object.values(state.issues || {});
-    const openIssues = allIssues.filter((i) => i.status === "open" && !i.suppressed);
+    const openIssues = allIssues.filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed);
     const secCount = openIssues.filter((i) => i.dimension === "security").length;
     const target = Number(config?.target_strict_score ?? DEFAULT_TARGET_STRICT_SCORE);
 
     const securityPrefix =
         secCount > 0
-            ? `[SECURITY: ${secCount} open boundary/cycle/security issue${secCount === 1 ? "" : "s"}] `
+            ? `[SECURITY: ${secCount} open security/boundary issue${secCount === 1 ? "" : "s"}] `
             : "";
 
     let mainText = "";
@@ -237,14 +237,14 @@ function collectHighPriorityReminders(state, scores, plan, config, command, susp
 
     const ignoredCount = Number(scores?.ignore_integrity?.ignored_count || state?.ignore_integrity?.ignored_count || 0);
     const suppressedPct = Number(scores?.ignore_integrity?.suppressed_pct || state?.ignore_integrity?.suppressed_pct || 0);
-    if (ignoredCount >= 3 || suppressedPct >= 5) {
+    if (ignoredCount >= 3 && suppressedPct >= 5) {
         candidates.push({
             type: "ignore_suppression_high",
             priority: 1,
             severity: "high",
             no_decay: true,
-            message: `Inline/file ignore rules suppressed ${ignoredCount} finding(s) (${suppressedPct}% of checks). Audit suppressions instead of hiding defects.`,
-            command: "plexer health show --status wontfix",
+            message: `Inline/file ignore rules suppressed ${ignoredCount} finding(s) (${suppressedPct}% of checks). Audit \`.plexerignore\` and inline \`plexer-ignore\` directives instead of hiding defects.`,
+            command: "plexer health status --verbose",
         });
     }
 
@@ -364,7 +364,7 @@ function collectMediumAndLowReminders(state, scores, plan, config, command, open
 export function computeReminders(state, scores, plan, config = {}, command = "scan", totalProdFiles = 1, opts = {}) {
     const candidates = [];
     const allIssues = Object.values(state.issues || {});
-    const openIssues = allIssues.filter((i) => i.status === "open" && !i.suppressed);
+    const openIssues = allIssues.filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed);
     const suspectHeldCount = allIssues.filter((i) => i.suspect_hold).length;
 
     collectHighPriorityReminders(state, scores, plan, config, command, suspectHeldCount, candidates);

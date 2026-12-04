@@ -7,10 +7,10 @@
  *   evolving codebase insights (`context_updates`), `dismissed_concerns`, anti-gaming target-anchor
  *   reset, import guards, and review coverage/staleness tracking (`detectReviewCoverage`).
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { computeInDegree } from "../context/symbol-query.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { buildHolisticContext, cleanupStaleDismissals, generateConcerns } from "./concerns.js";
@@ -19,6 +19,7 @@ import {
     BLIND_PACKET_FILE,
     DEFAULT_TARGET_STRICT_SCORE,
     DIMENSION_BATCHES,
+    ISSUE_STATUS,
     QUERY_FILE,
     REVIEWER_PERSONAS,
     SUBJECTIVE_DIMENSIONS,
@@ -30,11 +31,11 @@ import { SCORED_ZONES } from "./zones.js";
 
 export { REVIEWER_PERSONAS };
 
-export function queryFilePath(contextDir) {
+function queryFilePath(contextDir) {
     return join(healthDir(contextDir), QUERY_FILE);
 }
 
-export function blindPacketFilePath(contextDir) {
+function blindPacketFilePath(contextDir) {
     return join(healthDir(contextDir), BLIND_PACKET_FILE);
 }
 
@@ -210,9 +211,9 @@ function buildRetrospectiveContext(state, plan) {
     const allIssues = Object.values(state?.issues || {});
     const candidates = allIssues.filter(
         (iss) =>
-            iss.status === "fixed" ||
-            iss.status === "auto_resolved" ||
-            iss.status === "wontfix" ||
+            iss.status === ISSUE_STATUS.FIXED ||
+            iss.status === ISSUE_STATUS.AUTO_RESOLVED ||
+            iss.status === ISSUE_STATUS.WONTFIX ||
             (iss.reopen_count || 0) >= 2,
     );
     candidates.sort(
@@ -291,12 +292,78 @@ function normalizePrepareReviewInputs(arg2, arg3, arg4, arg5, arg6) {
     return { state, graph, safeZoneMap, readLines, opts, seedFiles, detectedLangs };
 }
 
+function resolveReviewDiffFiles(rootDir, diffSpec) {
+    if (!rootDir || !diffSpec) return null;
+    const baseRef = typeof diffSpec === "string" && diffSpec.trim() && diffSpec !== "true" ? diffSpec.trim() : null;
+    const files = new Set();
+    const runGitLines = (args) => {
+        try {
+            const out = execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+                cwd: rootDir,
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "ignore"],
+            });
+            for (const line of out.split("\n")) {
+                const clean = line.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+                if (clean) files.add(clean);
+            }
+        } catch (err) {
+            if (err && typeof err === "object" && ("status" in err || "code" in err)) return;
+            throw err;
+        }
+    };
+    if (baseRef) {
+        runGitLines(["diff", "--name-only", `${baseRef}...HEAD`]);
+        runGitLines(["diff", "--name-only", baseRef]);
+    } else {
+        runGitLines(["diff", "--name-only"]);
+        runGitLines(["diff", "--name-only", "--cached"]);
+    }
+    runGitLines(["ls-files", "--others", "--exclude-standard"]);
+    return { base: baseRef || "HEAD", files };
+}
+
 /**
  * Prepare `query.json` and `review_packet_blind.json` (stripped of score targets/history).
  */
 export function prepareReview(contextDir, arg2, arg3, arg4 = null, arg5 = null, arg6 = {}) {
-    const { state, graph, safeZoneMap, readLines, opts, seedFiles, detectedLangs } =
+    const { state, graph, safeZoneMap, readLines, opts, seedFiles: baseSeedFiles, detectedLangs } =
         normalizePrepareReviewInputs(arg2, arg3, arg4, arg5, arg6);
+
+    const rootDir = opts.rootDir || (contextDir ? dirname(contextDir) : null);
+    let diffScope = null;
+    let seedFiles = baseSeedFiles;
+    let scopedGraph = graph;
+    if (opts.diff || opts.diffFiles) {
+        const diffInfo = opts.diffFiles
+            ? {
+                  base: typeof opts.diff === "string" ? opts.diff : "HEAD",
+                  files: new Set([...opts.diffFiles].map((f) => String(f).replace(/\\/g, "/").replace(/^\.\//, ""))),
+              }
+            : resolveReviewDiffFiles(rootDir, opts.diff);
+        if (diffInfo) {
+            const scoredSet = new Set(
+                graph.nodes
+                    .filter((n) => n.kind === "file" && SCORED_ZONES.has(safeZoneMap.get(n.path) || "production"))
+                    .map((n) => String(n.path || "").replace(/\\/g, "/").replace(/^\.\//, "")),
+            );
+            const matchedDiffFiles = [...diffInfo.files].filter((f) => scoredSet.has(f)).sort();
+            diffScope = {
+                base: diffInfo.base,
+                changed_files: [...diffInfo.files].sort(),
+                matched_scored_files: matchedDiffFiles,
+                matched_count: matchedDiffFiles.length,
+            };
+            if (matchedDiffFiles.length > 0) {
+                const diffSet = new Set(matchedDiffFiles);
+                seedFiles = matchedDiffFiles.slice(0, 20);
+                scopedGraph = {
+                    ...graph,
+                    nodes: (graph.nodes || []).filter((n) => !n.path || diffSet.has(String(n.path).replace(/\\/g, "/").replace(/^\.\//, ""))),
+                };
+            }
+        }
+    }
 
     const sessionId = `rev_${randomBytes(6).toString("hex")}`;
     const secret = randomBytes(16).toString("hex");
@@ -307,12 +374,13 @@ export function prepareReview(contextDir, arg2, arg3, arg4 = null, arg5 = null, 
         id: sessionId,
         token,
         created_at: new Date().toISOString(),
+        ...(diffScope ? { diff_scope: diffScope } : {}),
     };
 
     const plan = opts.plan || loadLivingPlan(contextDir);
     const dimensionPrompts = buildDimensionPromptsForLangs(detectedLangs, seedFiles);
     const systemPrompt = buildReviewSystemPrompt(detectedLangs);
-    const holisticContext = buildHolisticContext(graph, state, safeZoneMap, readLines);
+    const holisticContext = buildHolisticContext(scopedGraph, state, safeZoneMap, readLines);
     const existingContexts = state.dimension_contexts || {};
     const retrospective = buildRetrospectiveContext(state, plan);
     const { filteredBatches, selectedDimIds } = resolveScopedBatches(
@@ -326,6 +394,7 @@ export function prepareReview(contextDir, arg2, arg3, arg4 = null, arg5 = null, 
         session: { id: sessionId, token },
         scan_path: state.scan_path || ".",
         languages: detectedLangs,
+        ...(diffScope ? { diff_scope: diffScope, focus_files: seedFiles } : {}),
         system_prompt: systemPrompt,
         holistic_context: holisticContext,
         retrospective,
@@ -356,6 +425,8 @@ export function prepareReview(contextDir, arg2, arg3, arg4 = null, arg5 = null, 
         token,
         packet_sha256: packetSha256,
         languages: detectedLangs,
+        ...(diffScope ? { diff_scope: diffScope } : {}),
+        seed_files: seedFiles,
         blind_packet_path: bPath,
         query_path: queryFilePath(contextDir),
         batches: blindPacket.batches,
@@ -371,8 +442,9 @@ function tryParseJsonObject(text) {
     try {
         const parsed = JSON.parse(text);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-    } catch {
-        // Not a standalone JSON object
+    } catch (err) {
+        if (err instanceof SyntaxError) return null;
+        throw err;
     }
     return null;
 }
@@ -759,7 +831,7 @@ function updateInsightSettledState(insights, headers, settledValue) {
     return changed;
 }
 
-export function storeContextUpdates(state, contextUpdates, nowIso) {
+function storeContextUpdates(state, contextUpdates, nowIso) {
     if (!contextUpdates || typeof contextUpdates !== "object") return;
     if (!state.dimension_contexts) state.dimension_contexts = {};
 
@@ -866,7 +938,7 @@ const PRESERVED_TRIAGED_REVIEW_STATUSES = new Set(["false_positive", "wontfix", 
 
 function buildImportedReviewIssueRecord(f, id, primaryFile, prev, scanNum) {
     const keepTriaged = Boolean(prev && (PRESERVED_TRIAGED_REVIEW_STATUSES.has(prev.status) || prev.suppressed));
-    const wasResolved = Boolean(prev && (prev.status === "fixed" || prev.status === "auto_resolved"));
+    const wasResolved = Boolean(prev && (prev.status === ISSUE_STATUS.FIXED || prev.status === ISSUE_STATUS.AUTO_RESOLVED));
     return {
         ...(prev || {}),
         id,
@@ -908,11 +980,16 @@ function storeImportedReviewFindings(state, validFindings, importedDimSet, nowIs
     }
 
     for (const [id, iss] of Object.entries(state.issues || {})) {
-        if (iss.detector !== "review" || iss.status !== "open") continue;
-        if (importedDimSet.has(normalizeDimensionKey(iss.dimension)) && !newFindingIds.has(id)) {
-            iss.status = "auto_resolved";
+        if (iss.detector !== "review") continue;
+        if (!importedDimSet.has(normalizeDimensionKey(iss.dimension)) || newFindingIds.has(id)) continue;
+        if (iss.status === ISSUE_STATUS.OPEN) {
+            iss.status = ISSUE_STATUS.AUTO_RESOLVED;
             iss.verified = true;
             iss.resolved_at = nowIso;
+        } else if (iss.status === ISSUE_STATUS.UNVERIFIED_FIXED || (iss.status === ISSUE_STATUS.FIXED && iss.verified === false)) {
+            iss.status = ISSUE_STATUS.FIXED;
+            iss.verified = true;
+            iss.verified_at = nowIso;
         }
     }
     return importedFindings;
@@ -1121,27 +1198,71 @@ function resetTargetAnchoredAssessments(state, normalizedAssessments) {
     };
 }
 
+function isCredibleReviewFinding(f) {
+    if (!f || typeof f !== "object") return false;
+    const conf = String(f.confidence || "medium").toLowerCase();
+    const hasEvidence = Array.isArray(f.evidence) && f.evidence.some((e) => String(e || "").trim().length >= 6);
+    const hasSubstance = String(f.summary || "").trim().length >= 25 && String(f.suggestion || "").trim().length >= 15;
+    if (conf === "high") return hasSubstance;
+    if (conf === "medium") return hasSubstance && hasEvidence;
+    return false;
+}
+
+function hasSubstantialDimensionJudgment(dim, dimensionJudgment) {
+    const sDef = SUBJECTIVE_DIMENSIONS[dim];
+    const j = dimensionJudgment?.[dim] || (sDef?.short_id ? dimensionJudgment?.[sDef.short_id] : null);
+    if (!j || typeof j !== "object") return false;
+    const rationaleLen = String(j.score_rationale || "").trim().length;
+    const charLen = String(j.dimension_character || "").trim().length;
+    const hasStrengths = Array.isArray(j.strengths) && j.strengths.some((s) => String(s || "").trim().length >= 8);
+    return rationaleLen >= 30 && charLen >= 25 && hasStrengths;
+}
+
 function checkTargetAnchoredImport(normalizedAssessments, validFindings, dimensionJudgment, config, opts) {
-    if (opts.manualOverride || validFindings.length > 0) return false;
+    if (opts.manualOverride) return false;
+    const credibleFindings = (validFindings || []).filter(isCredibleReviewFinding);
     const targetScore = Number(config?.target_strict_score ?? DEFAULT_TARGET_STRICT_SCORE);
-    const scoreValues = Object.values(normalizedAssessments).filter(Number.isFinite);
-    if (scoreValues.length === 0) return false;
+    const entries = Object.entries(normalizedAssessments).filter(([, v]) => Number.isFinite(v));
+    if (entries.length === 0) return false;
+
+    const scoreValues = entries.map(([, v]) => v);
     const scoreMean = scoreValues.reduce((a, b) => a + b, 0) / scoreValues.length;
-    if (scoreValues.length === 1) {
-        const singleDim = Object.keys(normalizedAssessments)[0];
-        const singleHasRationale = Boolean(
-            dimensionJudgment[singleDim]?.score_rationale ||
-                dimensionJudgment[SUBJECTIVE_DIMENSIONS[singleDim]?.short_id]?.score_rationale,
-        );
-        return (
-            Math.abs(scoreValues[0] - targetScore) <= 1.0 ||
-            (scoreValues[0] >= 95 && !singleHasRationale)
-        );
+    const allHaveDetailedJudgment = entries.every(([dim]) => hasSubstantialDimensionJudgment(dim, dimensionJudgment));
+
+    // Credible findings (high/medium with code evidence) exempt non-uniformly-anchored imports,
+    // whereas 1 trivial low-confidence finding cannot bypass the guard when scores hug the target.
+    if (credibleFindings.length >= Math.max(1, Math.floor(entries.length / 4))) {
+        return false;
     }
-    return (
-        scoreValues.every((v) => Math.abs(v - targetScore) <= 1.0 || v >= 95) ||
-        (scoreValues.length >= 4 && Math.abs(scoreMean - targetScore) <= 1.0)
-    );
+
+    if (entries.length === 1) {
+        const [singleDim, val] = entries[0];
+        const hasDetailed = hasSubstantialDimensionJudgment(singleDim, dimensionJudgment);
+        if (val >= 98 && credibleFindings.length === 0) return true;
+        if (Math.abs(val - targetScore) <= 0.5 && !hasDetailed && credibleFindings.length === 0) return true;
+        // Allow genuinely clean 95-97 single-dim assessments when backed by detailed evidence judgment
+        return val >= 95 && !hasDetailed;
+    }
+
+    const allExtremeHigh = scoreValues.every((v) => v >= 98);
+    if (allExtremeHigh && credibleFindings.length === 0) return true;
+
+    const allAnchoredNearTarget = scoreValues.every((v) => Math.abs(v - targetScore) <= 1.0 || v >= 98);
+    if (allAnchoredNearTarget && !allHaveDetailedJudgment && credibleFindings.length === 0) return true;
+
+    // 4+ dimensions stamped identically onto the exact target score without credible findings
+    const allIdenticalToTarget =
+        scoreValues.length >= 4 && scoreValues.every((v) => Math.abs(v - targetScore) <= 0.2);
+    if (allIdenticalToTarget && credibleFindings.length === 0) return true;
+
+    // 4+ dimensions clustering near target without detailed evidence judgment
+    if (scoreValues.length >= 4 && Math.abs(scoreMean - targetScore) <= 1.0 && !allHaveDetailedJudgment && credibleFindings.length === 0) {
+        return true;
+    }
+
+    // Genuinely clean repos scoring 95-97 WITH detailed evidence-backed rationale & character are allowed!
+    const allHighWithoutEvidence = scoreValues.every((v) => v >= 95) && !allHaveDetailedJudgment && credibleFindings.length === 0;
+    return allHighWithoutEvidence;
 }
 
 /**
@@ -1201,11 +1322,27 @@ export function importReview(arg1, arg2, arg3, arg4 = {}, arg5 = {}) {
     const importedFindings = storeImportedReviewFindings(state, validFindings, importedDimSet, nowIso);
 
     if (!state.review_cache) state.review_cache = {};
-    state.review_cache.holistic = {
-        reviewed_at: nowIso,
-        dimensions_reviewed: [...importedDimSet],
-        total_files: Number(opts.totalProdFiles || state.review_cache?.holistic?.total_files || 0),
-    };
+    if (opts.partialBatchFailure) {
+        // Do NOT stamp the whole holistic cache fresh when one or more review batches failed
+        const prevHolistic = state.review_cache.holistic || {};
+        state.review_cache.holistic = {
+            ...prevHolistic,
+            partial: true,
+            last_partial_at: nowIso,
+            failed_batches: Number(opts.failedBatches || 1),
+            dimensions_reviewed: [
+                ...new Set([...(prevHolistic.dimensions_reviewed || []), ...importedDimSet]),
+            ],
+            total_files: Number(opts.totalProdFiles || prevHolistic.total_files || 0),
+        };
+    } else {
+        state.review_cache.holistic = {
+            reviewed_at: nowIso,
+            partial: false,
+            dimensions_reviewed: [...importedDimSet],
+            total_files: Number(opts.totalProdFiles || state.review_cache?.holistic?.total_files || 0),
+        };
+    }
 
     const qPath = contextDir ? queryFilePath(contextDir) : null;
     const queryObj = qPath && existsSync(qPath) ? readJson(qPath) : null;
@@ -1228,7 +1365,7 @@ export function importReview(arg1, arg2, arg3, arg4 = {}, arg5 = {}) {
     };
 }
 
-export function buildBatchPromptMarkdown(prep, batchObj) {
+function buildBatchPromptMarkdown(prep, batchObj) {
     const dimIds = batchObj.dimensions.map((d) => d.id);
     const persona =
         batchObj.persona ||
@@ -1322,17 +1459,28 @@ function spawnReviewRunnerProcess(rootDir, runner, runnerCmd, promptFilePath, pr
     });
 }
 
+function tryKillChildProcess(child, signal) {
+    try {
+        child.kill(signal);
+        return true;
+    } catch (err) {
+        if (err && typeof err === "object" && "code" in err) return false;
+        throw err;
+    }
+}
+
 function flushRunnerPromptStdin(child, runnerCmd, promptText) {
     if (!child.stdin) return;
     try {
         child.stdin.write(promptText || "");
         child.stdin.end();
-    } catch {
-        // Ignore broken pipe if fast-exiting command doesn't read stdin
+    } catch (err) {
+        if (err && typeof err === "object" && "code" in err) return;
+        throw err;
     }
 }
 
-export function invokeRunnerSubprocess(
+function invokeRunnerSubprocess(
     rootDir,
     runner,
     runnerCmd,
@@ -1367,17 +1515,9 @@ export function invokeRunnerSubprocess(
             stallTimer = setTimeout(() => {
                 if (settled) return;
                 settled = true;
-                try {
-                    child.kill("SIGTERM");
-                } catch {
-                    // Ignore
-                }
+                tryKillChildProcess(child, "SIGTERM");
                 killEscalationTimer = setTimeout(() => {
-                    try {
-                        child.kill("SIGKILL");
-                    } catch {
-                        // Ignore
-                    }
+                    tryKillChildProcess(child, "SIGKILL");
                 }, 200);
                 if (typeof killEscalationTimer.unref === "function") {
                     killEscalationTimer.unref();
@@ -1554,6 +1694,8 @@ export async function runReviewBatches(
     const imp = importReview(state, config, merged, {
         contextDir,
         allowPartial: opts.allowPartial || batchErrors.length > 0,
+        partialBatchFailure: batchErrors.length > 0,
+        failedBatches: batchErrors.length,
         manualOverride: opts.manualOverride,
         attestedExternal: true,
         strictGuard: opts.strictGuard,
@@ -1600,10 +1742,10 @@ function recordCompletedTriageStages(plan, state, openIssues, parsed, nowIso) {
     if (state?.issues) {
         const allIssues = Object.values(state.issues);
         plan.triage.triaged_review_ids = allIssues
-            .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
+            .filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed && i.detector === "review")
             .map((i) => i.id);
         plan.triage.last_mechanical_count = allIssues.filter(
-            (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
+            (i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed && i.detector !== "review",
         ).length;
     }
 }
@@ -1619,7 +1761,7 @@ export async function runTriageStages(rootDir, contextDir, state, plan, opts = {
     mkdirSync(hDir, { recursive: true });
 
     const openIssues = Object.values(state.issues || {})
-        .filter((i) => i.status === "open" && !i.suppressed)
+        .filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed)
         .slice(0, 40)
         .map((i) => ({ id: i.id, detector: i.detector, tier: i.tier, file: i.file, summary: i.summary }));
 
@@ -1636,7 +1778,7 @@ export async function runTriageStages(rootDir, contextDir, state, plan, opts = {
     let parsed = null;
     let runnerError = null;
     try {
-        const rawOut = await invokeRunnerSubprocess(rootDir, runner, runnerCmd, promptPath, promptText);
+        const rawOut = await invokeRunnerSubprocess(rootDir, runner, runnerCmd, promptPath, promptText, opts);
         parsed = parseReviewRawText(rawOut);
     } catch (err) {
         runnerError = err?.message || String(err || "Triage runner failed");

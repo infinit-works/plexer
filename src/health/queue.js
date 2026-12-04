@@ -4,14 +4,16 @@
  * resolve/skip/reopen with scan-gate protection, attested `suppress`, and 4-stage triage.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parsePolicyLayerRule } from "../blast/layer-rules.js";
+import { tryRealpath, tryUnlinkSync } from "../util/fs.js";
 import { resolveSafeRepoFile } from "../util/span.js";
 import {
     ATTEST_RESOLVE_EXAMPLE,
     ATTEST_WONTFIX_EXAMPLE,
     DETECTOR_CATEGORY,
+    ISSUE_STATUS,
     MECHANICAL_DIMENSIONS,
     RESOLVE_SCAN_GATE_LIMIT,
     TRIAGE_STAGES,
@@ -22,18 +24,13 @@ import {
     computeScoreSnapshot,
     createFastScoreImpactEstimator,
 } from "./scoring.js";
-import { emptyLivingPlan, isTriageStale, wildcardToRegExp } from "./state.js";
+import { emptyLivingPlan, isTriageStale, remapPlanIdsInPlace, wildcardToRegExp } from "./state.js";
 
 export { isTriageStale };
 
 function resolveClusterRepoRoots(rootDir) {
     const absRoot = resolve(rootDir || process.cwd());
-    let realRoot = absRoot;
-    try {
-        realRoot = realpathSync(absRoot);
-    } catch {
-        /* fallback */
-    }
+    const realRoot = tryRealpath(absRoot) || absRoot;
     return { absRoot, realRoot };
 }
 
@@ -111,7 +108,7 @@ function writeSafeClusterRepoOutput(rawOutputPath, content, rootDir) {
     writeFileSync(safeTarget, content, "utf8");
     const verified = resolveSafeRepoFile(absRoot, realRoot, rawOutputPath, { noSymlinks: true });
     if (!verified) {
-        try { unlinkSync(safeTarget); } catch { /* ignore */ }
+        tryUnlinkSync(safeTarget);
         throw new Error(`Cluster export --output failed repository containment verification: ${rawOutputPath}`);
     }
     return verified.realFile;
@@ -218,16 +215,32 @@ function partitionBlockedClusterIssues(openIssues, allClusters, stateIssues) {
     return unblocked.length > 0 ? [...unblocked, ...blocked] : openIssues;
 }
 
+function collectDeferredPlanIdSet(plan) {
+    const deferredSet = new Set(Array.isArray(plan?.deferred_ids) ? plan.deferred_ids : []);
+    if (Array.isArray(plan?.skipped)) {
+        for (const entry of plan.skipped) {
+            const id = typeof entry === "string" ? entry : entry?.id;
+            const st = typeof entry === "object" ? entry?.status : "deferred";
+            if (id && (!st || st === "deferred")) deferredSet.add(id);
+        }
+    } else if (plan?.skipped && typeof plan.skipped === "object") {
+        for (const [id, meta] of Object.entries(plan.skipped)) {
+            if (!meta || meta.status === "deferred") deferredSet.add(id);
+        }
+    }
+    return deferredSet;
+}
+
 function collectPrioritizedOpenIssues(state, plan, allClusters, isBacklog, includeSkipped, focusCluster) {
     const customOrderIndex = buildCustomOrderIndex(plan?.queue_order, allClusters);
     const promotedSet = buildPromotedIssueSet(plan?.promoted_ids, allClusters);
-    const deferredSet = new Set(plan?.deferred_ids || []);
+    const deferredSet = collectDeferredPlanIdSet(plan);
     let openIssues = Object.values(state.issues || {})
         .filter((i) => {
             if (!isBacklog && !includeSkipped && deferredSet.has(i.id)) return false;
             return includeSkipped
-                ? i.status === "open" || i.status === "deferred" || i.status === "wontfix"
-                : i.status === "open" && !i.suppressed;
+                ? i.status === ISSUE_STATUS.OPEN || i.status === ISSUE_STATUS.DEFERRED || i.status === ISSUE_STATUS.WONTFIX
+                : i.status === ISSUE_STATUS.OPEN && !i.suppressed;
         })
         .sort((a, b) => compareIssuesByPriority(a, b, customOrderIndex, promotedSet));
 
@@ -342,6 +355,14 @@ export function buildExecutionQueue(state, plan, opts = {}) {
 
     const scores = opts.scores || computeScoreSnapshot(state);
     const impactEstimator = createFastScoreImpactEstimator(state, scores);
+    const commandTemplates = {
+        resolve_command: 'plexer health resolve "<id>" --note "<what you fixed>" --confirm',
+        skip_command: `plexer health plan skip --permanent "<id>" --note "<why intentional>" --attest "${ATTEST_WONTFIX_EXAMPLE}"`,
+        suppress_false_positive_command:
+            'plexer health suppress "<id>" --false-positive --reason "<detailed explanation >= 15 chars>"',
+        attest_example: ATTEST_RESOLVE_EXAMPLE,
+        attest_wontfix_example: ATTEST_WONTFIX_EXAMPLE,
+    };
     const items = [];
     for (const iss of openIssues) {
         const resolveCmd = `plexer health resolve "${iss.id}" --note "<what you fixed>" --confirm`;
@@ -355,15 +376,21 @@ export function buildExecutionQueue(state, plan, opts = {}) {
             ? `Tier ${iss.tier || "T3"}, ${iss.severity || "medium"} severity, ${dimId} drag (${dimDrag} pts), estimated +${scoreImpact.toFixed(1)} strict pts`
             : undefined;
 
-        items.push({
+        const itemOut = {
             ...iss,
+            ...(iss.suspect_hold ? { suspect_hold: true, suspect_hold_tag: "[SUSPECT-HOLD]" } : {}),
             score_impact: scoreImpact,
             score_impact_detail: impact,
             ...(explain ? { explanation, why: explanation } : {}),
-            resolve_command: resolveCmd,
-            skip_command: skipCmd,
-            attest_example: ATTEST_RESOLVE_EXAMPLE,
+        };
+        // Hoist repeated command templates onto `queue.command_templates` for compact JSON payloads
+        // while keeping non-enumerable per-item accessors for backwards compatibility with JS callers.
+        Object.defineProperties(itemOut, {
+            resolve_command: { value: resolveCmd, enumerable: false, configurable: true },
+            skip_command: { value: skipCmd, enumerable: false, configurable: true },
+            attest_example: { value: ATTEST_RESOLVE_EXAMPLE, enumerable: false, configurable: true },
         });
+        items.push(itemOut);
     }
 
     const workflowSteps = buildQueueWorkflowSteps(state, plan, items, isBacklog, opts.totalProdFiles);
@@ -392,6 +419,7 @@ export function buildExecutionQueue(state, plan, opts = {}) {
         group: groupMode,
         group_mode: groupMode,
         focus_cluster: focusCluster || null,
+        command_templates: commandTemplates,
         clusters: clustersOut,
         workflow_steps: workflowSteps,
         ...(groupedItems ? { groups: groupedItems } : {}),
@@ -432,30 +460,70 @@ export function matchIssueIds(state, patterns, allowedStatuses = null) {
     return [...matched];
 }
 
+function collectResolvableIssueIds(state, patList, includeWontfix) {
+    const matchedSet = new Set(matchIssueIds(state, patList, new Set(["open", "deferred"])));
+    // Allow resolving `wontfix` items when explicitly targeted by exact ID (or `--include-wontfix`)
+    for (const rawPat of patList) {
+        const p = String(rawPat || "").trim();
+        if (p && state.issues?.[p]?.status === "wontfix") matchedSet.add(p);
+    }
+    if (includeWontfix) {
+        for (const id of matchIssueIds(state, patList, new Set(["wontfix"]))) matchedSet.add(id);
+    }
+    return [...matchedSet];
+}
+
+function applyResolvedIssueUpdate(state, plan, id, opts, note, attestation, nowIso) {
+    const iss = state.issues[id];
+    const isReview = iss.detector === "review" || iss.source === "review";
+    const isForceVerified = Boolean(opts.force || opts.forceResolve);
+    iss.status = isReview && !isForceVerified ? "unverified_fixed" : "fixed";
+    iss.suppressed = false;
+    iss.suspect_hold = false;
+    iss.suspect_clean_scans = 0;
+    iss.verified = isReview ? isForceVerified : false;
+    iss.note = note;
+    iss.attestation = attestation;
+    iss.resolved_at = nowIso;
+    if (plan?.skipped && typeof plan.skipped === "object" && !Array.isArray(plan.skipped)) {
+        delete plan.skipped[id];
+    }
+    if (Array.isArray(plan?.deferred_ids)) {
+        plan.deferred_ids = plan.deferred_ids.filter((x) => x !== id);
+    }
+}
+
+function recordResolvesInPlan(plan, state, matchedIds, resolvesSinceScan, note, nowIso) {
+    if (!plan) return;
+    plan.resolves_since_last_scan = resolvesSinceScan + matchedIds.length;
+    plan.scan_count_at_last_resolve = state.scan_count;
+    plan.uncommitted_resolved = [...new Set([...(plan.uncommitted_resolved || []), ...matchedIds])];
+    plan.log = [...(plan.log || []), { action: "resolve", issue_ids: matchedIds, note, at: nowIso }];
+}
+
 /**
  * Resolve one or more issues (`plexer health resolve` / `plexer health plan resolve`),
  * enforcing scan-gate protection when `resolves_since_last_scan >= 10` unless `--force` is passed.
  */
 export function resolveIssues(state, plan, patterns, opts = {}) {
-    let matchedIds = matchIssueIds(state, patterns, new Set(["open", "deferred"]));
+    const patList = Array.isArray(patterns) ? patterns : [patterns];
+    const matchedIds = collectResolvableIssueIds(state, patList, Boolean(opts.includeWontfix));
     if (matchedIds.length === 0) {
-        matchedIds = matchIssueIds(state, patterns, new Set(["fixed"]));
-    }
-    if (matchedIds.length === 0) {
-        return {
-            status: "not_found",
-            resolved_ids: [],
-            message: `No open issues matched pattern: ${Array.isArray(patterns) ? patterns.join(", ") : patterns}`,
-        };
+        const alreadyFixed = matchIssueIds(state, patList, new Set(["fixed", "unverified_fixed", "auto_resolved"]));
+        if (alreadyFixed.length > 0) {
+            return {
+                ok: true,
+                status: "already_resolved",
+                resolved_ids: [],
+                already_resolved_ids: alreadyFixed,
+                message: `Matched ${alreadyFixed.length} already-resolved issue(s) — nothing new to resolve. Run \`plexer health scan\` to verify fixes.`,
+            };
+        }
+        return { status: "not_found", resolved_ids: [], message: `No open issues matched pattern: ${patList.join(", ")}` };
     }
 
     const resolvesSinceScan = Number(plan?.resolves_since_last_scan || 0);
-    if (
-        !opts.force &&
-        !opts.forceResolve &&
-        !plan?.scan_gate_skipped &&
-        resolvesSinceScan + matchedIds.length > RESOLVE_SCAN_GATE_LIMIT
-    ) {
+    if (!opts.force && !opts.forceResolve && !plan?.scan_gate_skipped && resolvesSinceScan + matchedIds.length > RESOLVE_SCAN_GATE_LIMIT) {
         const remaining = Math.max(0, RESOLVE_SCAN_GATE_LIMIT - resolvesSinceScan);
         return {
             ok: false,
@@ -471,34 +539,9 @@ export function resolveIssues(state, plan, patterns, opts = {}) {
 
     const note = opts.note || "Fixed in code";
     const attestation = opts.attest || (opts.confirm ? ATTEST_RESOLVE_EXAMPLE : null);
-
-    for (const id of matchedIds) {
-        const iss = state.issues[id];
-        iss.status = "fixed";
-        iss.suspect_hold = false;
-        iss.verified = iss.detector === "review" ? Boolean(opts.force || opts.forceResolve) : false;
-        iss.note = note;
-        iss.attestation = attestation;
-        iss.resolved_at = new Date().toISOString();
-    }
-
-    if (plan) {
-        plan.resolves_since_last_scan = resolvesSinceScan + matchedIds.length;
-        plan.scan_count_at_last_resolve = state.scan_count;
-        const uncomm = new Set(plan.uncommitted_resolved || []);
-        for (const id of matchedIds) uncomm.add(id);
-        plan.uncommitted_resolved = [...uncomm];
-
-        plan.log = [
-            ...(plan.log || []),
-            {
-                action: "resolve",
-                issue_ids: matchedIds,
-                note,
-                at: new Date().toISOString(),
-            },
-        ];
-    }
+    const nowIso = new Date().toISOString();
+    for (const id of matchedIds) applyResolvedIssueUpdate(state, plan, id, opts, note, attestation, nowIso);
+    recordResolvesInPlan(plan, state, matchedIds, resolvesSinceScan, note, nowIso);
 
     return {
         ok: true,
@@ -526,7 +569,7 @@ function validateSkipAuthority(opts) {
                 ok: false,
                 status: "attestation_invalid",
                 skipped_ids: [],
-                message: `False-positive (--false-positive) requires either --reason "<detailed explanation >= 15 chars, >= 3 words>" or a valid --attest string containing "reviewed" and "not gaming". Example: --attest "${ATTEST_WONTFIX_EXAMPLE}"`,
+                message: `False-positive (--false-positive) requires either --false-positive --reason "<detailed explanation >= 15 chars, >= 3 words>" OR --attest "<contains 'reviewed' and 'not gaming'>". Example: --false-positive --reason "Intentional dynamic loader entrypoint" or --attest "${ATTEST_WONTFIX_EXAMPLE}"`,
             },
         };
     }
@@ -537,7 +580,7 @@ function validateSkipAuthority(opts) {
                 ok: false,
                 status: "attestation_invalid",
                 skipped_ids: [],
-                message: `Permanent skip (--permanent) requires a valid --attest string containing "reviewed" and "not gaming". Example: --attest "${ATTEST_WONTFIX_EXAMPLE}"`,
+                message: `Permanent skip (--permanent) requires --attest "<contains 'reviewed' and 'not gaming'>" (or for false positives, pass --false-positive --reason "<>= 15 chars>"). Example: --attest "${ATTEST_WONTFIX_EXAMPLE}"`,
             },
         };
     }
@@ -557,11 +600,30 @@ function validateSkipAuthority(opts) {
     };
 }
 
+function syncSkippedIssueInPlan(plan, id, iss, meta, nowIso) {
+    if (!plan) return;
+    if (plan.skipped) {
+        plan.skipped[id] = {
+            id,
+            status: meta.newStatus,
+            note: meta.note,
+            ...(meta.fpReason ? { reason: meta.fpReason } : {}),
+            attestation: meta.attestation,
+            resurface_after_scan: iss.resurface_after_scan ?? null,
+            skipped_at: nowIso,
+        };
+    }
+    if (meta.newStatus === "deferred") {
+        if (!Array.isArray(plan.deferred_ids)) plan.deferred_ids = [];
+        if (!plan.deferred_ids.includes(id)) plan.deferred_ids.push(id);
+    } else if (Array.isArray(plan.deferred_ids)) {
+        plan.deferred_ids = plan.deferred_ids.filter((x) => x !== id);
+    }
+}
+
 function recordSkippedIssuesInStateAndPlan(state, plan, matchedIds, meta) {
     const nowIso = new Date().toISOString();
-    if (plan && (!plan.skipped || typeof plan.skipped !== "object")) {
-        plan.skipped = {};
-    }
+    if (plan && (!plan.skipped || typeof plan.skipped !== "object")) plan.skipped = {};
     for (const id of matchedIds) {
         const iss = state.issues[id];
         iss.status = meta.newStatus;
@@ -569,33 +631,20 @@ function recordSkippedIssuesInStateAndPlan(state, plan, matchedIds, meta) {
         iss.attestation = meta.attestation;
         if (meta.fpReason) iss.reason = meta.fpReason;
         iss.skipped_at = nowIso;
-        if (meta.reviewAfter !== null) {
-            iss.resurface_after_scan = (state.scan_count || 0) + meta.reviewAfter;
-        }
-        if (plan?.skipped) {
-            plan.skipped[id] = {
-                id,
-                status: meta.newStatus,
-                note: meta.note,
-                ...(meta.fpReason ? { reason: meta.fpReason } : {}),
-                attestation: meta.attestation,
-                resurface_after_scan: iss.resurface_after_scan ?? null,
-                skipped_at: nowIso,
-            };
-        }
+        if (meta.reviewAfter !== null) iss.resurface_after_scan = (state.scan_count || 0) + meta.reviewAfter;
+        syncSkippedIssueInPlan(plan, id, iss, meta, nowIso);
     }
-    if (plan) {
-        plan.log = [
-            ...(plan.log || []),
-            {
-                action: meta.newStatus,
-                issue_ids: matchedIds,
-                note: meta.note,
-                ...(meta.fpReason ? { reason: meta.fpReason } : {}),
-                at: nowIso,
-            },
-        ];
-    }
+    if (!plan) return;
+    plan.log = [
+        ...(plan.log || []),
+        {
+            action: meta.newStatus,
+            issue_ids: matchedIds,
+            note: meta.note,
+            ...(meta.fpReason ? { reason: meta.fpReason } : {}),
+            at: nowIso,
+        },
+    ];
 }
 
 /**
@@ -649,6 +698,9 @@ export function unskipIssues(state, plan, patterns) {
         delete iss.resurface_after_scan;
         if (plan?.skipped && typeof plan.skipped === "object") {
             delete plan.skipped[id];
+        }
+        if (Array.isArray(plan?.deferred_ids)) {
+            plan.deferred_ids = plan.deferred_ids.filter((x) => x !== id);
         }
     }
     if (plan) {
@@ -732,18 +784,29 @@ export function suppressIssues(state, config, plan, pattern, opts = {}) {
 
     if (isFalsePositive ? !hasValidAttest && !hasValidReason : !hasValidAttest) {
         return {
+            ok: false,
             status: "attestation_invalid",
             suppressed_ids: [],
             message: isFalsePositive
-                ? `Suppress --false-positive requires either --reason "<detailed explanation >= 15 chars, >= 3 words>" or a valid --attest string containing "reviewed" and "not gaming". Example: --attest "${ATTEST_WONTFIX_EXAMPLE}"`
-                : `Suppress requires a valid --attest string containing "reviewed" and "not gaming". Example: --attest "${ATTEST_WONTFIX_EXAMPLE}"`,
+                ? `Suppress --false-positive requires either --false-positive --reason "<detailed explanation >= 15 chars, >= 3 words>" OR --attest "<contains 'reviewed' and 'not gaming'>". Example: --false-positive --reason "Intentional dynamic loader entrypoint" or --attest "${ATTEST_WONTFIX_EXAMPLE}"`
+                : `Suppress requires --attest "<contains 'reviewed' and 'not gaming'>" (or for false positives, pass --false-positive --reason "<>= 15 chars>"). Example: --attest "${ATTEST_WONTFIX_EXAMPLE}"`,
         };
     }
 
     const pat = String(pattern || "").trim();
-    if (!pat) return { status: "error", suppressed_ids: [], message: "Suppress requires a non-empty pattern." };
+    if (!pat) return { ok: false, status: "error", suppressed_ids: [], message: "Suppress requires a non-empty pattern." };
 
     const matchedIds = matchIssueIds(state, [pat]);
+    if (isFalsePositive && matchedIds.length > 5 && !opts.confirm) {
+        return {
+            ok: false,
+            status: "confirm_required",
+            suppressed_ids: [],
+            matched_count: matchedIds.length,
+            error: `Marking ${matchedIds.length} issues (>5) as --false-positive requires --confirm.`,
+            message: `Marking ${matchedIds.length} issues (>5) as --false-positive requires --confirm.`,
+        };
+    }
     const nowIso = new Date().toISOString();
     const defaultNote = isFalsePositive
         ? "Attested false positive via plexer health suppress"
@@ -776,6 +839,9 @@ export function reopenIssues(state, plan, patterns) {
         delete iss.resurface_after_scan;
         if (plan?.skipped && typeof plan.skipped === "object") {
             delete plan.skipped[id];
+        }
+        if (Array.isArray(plan?.deferred_ids)) {
+            plan.deferred_ids = plan.deferred_ids.filter((x) => x !== id);
         }
     }
     if (plan) {
@@ -1270,7 +1336,7 @@ export function reorderPlanQueue(arg1, arg2, arg3 = "top", arg4 = null, arg5 = n
     const { state, plan, patterns, position, targetPattern, opts } = normalizeReorderQueueArgs(arg1, arg2, arg3, arg4, arg5, arg6);
     const currentOrder = plan.queue_order && plan.queue_order.length > 0
         ? [...plan.queue_order]
-        : Object.values(state?.issues || {}).filter((i) => i.status === "open").sort((a, b) => compareIssuesByPriority(a, b)).map((i) => i.id);
+        : Object.values(state?.issues || {}).filter((i) => i.status === ISSUE_STATUS.OPEN).sort((a, b) => compareIssuesByPriority(a, b)).map((i) => i.id);
 
     const movingSet = new Set(resolveMovingQueueIds(state, plan, patterns, currentOrder));
     const rest = currentOrder.filter((id) => !movingSet.has(id));
@@ -1319,9 +1385,14 @@ export function promotePlanItems(state, plan, patterns, position = "top", target
     }
 
     plan.promoted_ids = [...new Set([...plan.promoted_ids, ...addedPromotions])];
+    const promoSet = new Set(addedPromotions);
     if (Array.isArray(plan.deferred_ids)) {
-        const promoSet = new Set(addedPromotions);
         plan.deferred_ids = plan.deferred_ids.filter((id) => !promoSet.has(id));
+    }
+    if (plan.skipped && typeof plan.skipped === "object" && !Array.isArray(plan.skipped)) {
+        for (const id of promoSet) {
+            if (plan.skipped[id]?.status === "deferred") delete plan.skipped[id];
+        }
     }
     const reordered = reorderPlanQueue(state, plan, patList, position, targetPattern);
     return {
@@ -1332,18 +1403,8 @@ export function promotePlanItems(state, plan, patterns, position = "top", target
     };
 }
 
-/**
- * Demote matched items or `cluster:<name>` from `plan.promoted_ids` and `plan.queue_order` (`plexer health plan backlog`).
- */
-export function demotePlanItemsToBacklog(state, plan, patterns) {
-    if (!Array.isArray(plan.promoted_ids)) plan.promoted_ids = [];
-    if (!Array.isArray(plan.queue_order)) plan.queue_order = [];
-    if (!Array.isArray(plan.deferred_ids)) plan.deferred_ids = [];
-    const patList = Array.isArray(patterns) ? patterns : [patterns];
-    const autoClusters = buildAutoClusters(state.issues);
-    const allClusters = { ...autoClusters, ...(plan.clusters || {}) };
+function expandDemotionPatternTargets(state, allClusters, patList) {
     const toRemove = new Set();
-
     for (const rawPat of patList) {
         if (!rawPat) continue;
         const p = String(rawPat).trim();
@@ -1358,10 +1419,32 @@ export function demotePlanItemsToBacklog(state, plan, patterns) {
             for (const id of matchIssueIds(state, [p])) toRemove.add(id);
         }
     }
+    return toRemove;
+}
+
+/**
+ * Demote matched items or `cluster:<name>` from `plan.promoted_ids` and `plan.queue_order` (`plexer health plan backlog`).
+ */
+export function demotePlanItemsToBacklog(state, plan, patterns) {
+    if (!Array.isArray(plan.promoted_ids)) plan.promoted_ids = [];
+    if (!Array.isArray(plan.queue_order)) plan.queue_order = [];
+    if (!Array.isArray(plan.deferred_ids)) plan.deferred_ids = [];
+    const patList = Array.isArray(patterns) ? patterns : [patterns];
+    const allClusters = { ...buildAutoClusters(state.issues), ...(plan.clusters || {}) };
+    const toRemove = expandDemotionPatternTargets(state, allClusters, patList);
 
     plan.promoted_ids = plan.promoted_ids.filter((id) => !toRemove.has(id));
     plan.queue_order = plan.queue_order.filter((id) => !toRemove.has(id));
     plan.deferred_ids = [...new Set([...plan.deferred_ids, ...toRemove])];
+    if (!plan.skipped || typeof plan.skipped !== "object" || Array.isArray(plan.skipped)) {
+        plan.skipped = {};
+    }
+    const nowIso = new Date().toISOString();
+    for (const id of toRemove) {
+        if (typeof id === "string" && !id.startsWith("cluster:") && !plan.skipped[id]) {
+            plan.skipped[id] = { id, status: "deferred", note: "Demoted to backlog", skipped_at: nowIso };
+        }
+    }
     return {
         ok: true,
         demoted_ids: [...toRemove],
@@ -1645,7 +1728,7 @@ export function buildTriageStagePrompt(stage, state = null, plan = null) {
         );
     }
     const openIssues = Object.values(state?.issues || {}).filter(
-        (i) => i.status === "open" && !i.suppressed,
+        (i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed,
     );
     const activeClusters = Object.keys(plan?.clusters || {});
     const policies = plan?.policies || [];
@@ -1670,10 +1753,10 @@ function snapshotTriageStateCounts(plan, state) {
     if (!state?.issues) return;
     const allIssues = Object.values(state.issues);
     plan.triage.triaged_review_ids = allIssues
-        .filter((i) => i.status === "open" && !i.suppressed && i.detector === "review")
+        .filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed && i.detector === "review")
         .map((i) => i.id);
     plan.triage.last_mechanical_count = allIssues.filter(
-        (i) => i.status === "open" && !i.suppressed && i.detector !== "review",
+        (i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed && i.detector !== "review",
     ).length;
 }
 
@@ -1899,41 +1982,6 @@ function remapStateIssueKeys(state, moveMap) {
     return { idMap, mutatedCount };
 }
 
-function remapPlanClusterIssueRefs(clusters, remapArr) {
-    for (const c of Object.values(clusters || {})) {
-        if (Array.isArray(c.issue_ids)) c.issue_ids = remapArr(c.issue_ids);
-        for (const s of c.steps || []) {
-            if (s && Array.isArray(s.issue_refs)) s.issue_refs = remapArr(s.issue_refs);
-        }
-    }
-}
-
-function remapPlanIssueReferences(plan, idMap) {
-    const remapArr = (arr) => (Array.isArray(arr) ? arr.map((id) => idMap.get(id) || id) : arr);
-    plan.queue_order = remapArr(plan.queue_order);
-    plan.promoted_ids = remapArr(plan.promoted_ids);
-    plan.uncommitted_resolved = remapArr(plan.uncommitted_resolved);
-    plan.deferred_ids = remapArr(plan.deferred_ids);
-    if (plan.triage && Array.isArray(plan.triage.triaged_review_ids)) {
-        plan.triage.triaged_review_ids = remapArr(plan.triage.triaged_review_ids);
-    }
-    remapPlanClusterIssueRefs(plan.clusters, remapArr);
-    if (plan.skipped && typeof plan.skipped === "object" && !Array.isArray(plan.skipped)) {
-        for (const [oldId, newId] of idMap.entries()) {
-            if (!plan.skipped[oldId]) continue;
-            plan.skipped[newId] = { ...plan.skipped[oldId], id: newId };
-            delete plan.skipped[oldId];
-        }
-    }
-    if (plan.annotations && typeof plan.annotations === "object") {
-        for (const [oldId, newId] of idMap.entries()) {
-            if (!plan.annotations[oldId]) continue;
-            plan.annotations[newId] = plan.annotations[oldId];
-            delete plan.annotations[oldId];
-        }
-    }
-}
-
 /**
  * Remap issue IDs and file paths in `state.issues` and `plan` after `plexer health move`.
  * @param {object} state
@@ -1944,7 +1992,7 @@ export function remapMovedIssuePaths(state, plan, moveMap) {
     if (!moveMap || moveMap.size === 0) return { remapped_count: 0, id_map: {} };
     const { idMap, mutatedCount } = remapStateIssueKeys(state, moveMap);
     if (idMap.size > 0 && plan && typeof plan === "object") {
-        remapPlanIssueReferences(plan, idMap);
+        remapPlanIdsInPlace(plan, idMap);
     }
     return {
         remapped_count: Math.max(mutatedCount, idMap.size),

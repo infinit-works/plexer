@@ -27,7 +27,7 @@ import {
     stripLuauLongBracketsOnLine,
 } from "./source-traps.js";
 import {
-    buildConsolidatedEnumBypassIssue,
+    buildConsolidatedEnumBypassIssues,
     checkReactiveSmellsInFile,
     checkUnusedImportsInFile,
     collectEnumBypassHitsInFile,
@@ -37,8 +37,6 @@ import {
 } from "./source-imports.js";
 
 export { countIdentifierUsesOutsideLine, findUnusedImportEditOnLine };
-
-const INLINE_SUPPRESS_RE = /(?:plexer-ignore|plexer:\s*ignore|review:\s*ignore|selene:\s*allow)/i;
 
 function createZeroSourcePotentials() {
     return {
@@ -64,13 +62,6 @@ function addSourcePotentials(target, delta) {
     }
 }
 
-function fileHasInlineDirective(lines) {
-    for (let i = 0; i < lines.length; i++) {
-        if (INLINE_SUPPRESS_RE.test(lines[i])) return true;
-    }
-    return false;
-}
-
 function computeFileSourceDepSig(fileSymbols, incomingByTarget) {
     if (!fileSymbols || fileSymbols.length === 0) return "0";
     let callerSum = 0;
@@ -81,9 +72,15 @@ function computeFileSourceDepSig(fileSymbols, incomingByTarget) {
     return `${fileSymbols.length}:${callerSum}`;
 }
 
-function scanSingleFileSourceChecks(relPath, lines, fileSymbols, incomingByTarget, ignoreRules, enabled, potentials, issues) {
+function scanSingleFileSourceChecks(relPath, lines, fileSymbols, incomingByTarget, ignoreRules, enabled, potentials, issues, repoState = null) {
     const flags = buildSourceCheckFlags(relPath, ignoreRules, enabled);
-    const strippedLines = stripCodeLines(lines, { relPath });
+    const strippedLines = repoState?.strippedByFile?.has(relPath)
+        ? repoState.strippedByFile.get(relPath)
+        : stripCodeLines(lines, { relPath });
+    if (repoState && !repoState.strippedByFile?.has(relPath)) {
+        if (!repoState.strippedByFile) repoState.strippedByFile = new Map();
+        repoState.strippedByFile.set(relPath, strippedLines);
+    }
     const stateTracker = makeSourceTracker(relPath, fileSymbols, lines, strippedLines);
     if (flags.isLuau) {
         stateTracker.shadowedLuauSchedulers = collectShadowedLuauSchedulerNames(lines);
@@ -145,6 +142,13 @@ function tryConsumeCachedSourceFile(relPath, fileHash, fileStat, depSig, runCtx)
     addSourcePotentials(runCtx.potentials, cached.potentialsDelta);
     for (const iss of cached.issues) runCtx.issues.push(iss);
     recordEnumBypassHitsIfAllowed(relPath, cached.enumHits, runCtx.wantEnumBypasses, runCtx.ignoreRules, runCtx.varLiteralMap);
+    // Replay cached suppression ledger entries for files with inline `plexer-ignore` directives
+    const ledger = runCtx.ignoreRules?.ledger;
+    if (ledger && Array.isArray(cached.ledgerEntries)) {
+        for (const le of cached.ledgerEntries) {
+            ledger.record(le.detector, le.file, le.line, le.kind, le.isFile);
+        }
+    }
     return { matched: true, isLuau: Boolean(cached.isLuau) };
 }
 
@@ -152,25 +156,41 @@ function scanAndCacheSourceFile(relPath, lines, fileSyms, fileHash, fileStat, de
     runCtx.scoredFiles.push(relPath);
     const isLuau = isLuauFile(relPath);
     const ledger = runCtx.useCache ? runCtx.ignoreRules?.ledger : null;
-    const ledgerCountBefore = ledger ? ledger.summary(0).ignored_count : 0;
+    const prevRecord = ledger?.record;
+    const capturedLedgerEntries = [];
+    if (ledger && prevRecord) {
+        ledger.record = (detector, file = null, line = null, kind = "inline", isFile = false) => {
+            capturedLedgerEntries.push({ detector, file, line, kind, isFile });
+            return prevRecord.call(ledger, detector, file, line, kind, isFile);
+        };
+    }
 
     const filePotentials = createZeroSourcePotentials();
     const fileIssues = [];
-    scanSingleFileSourceChecks(
-        relPath, lines, fileSyms, runCtx.incomingByTarget,
-        runCtx.ignoreRules, runCtx.enabled, filePotentials, fileIssues,
-    );
+    try {
+        scanSingleFileSourceChecks(
+            relPath, lines, fileSyms, runCtx.incomingByTarget,
+            runCtx.ignoreRules, runCtx.enabled, filePotentials, fileIssues, runCtx.repoState,
+        );
+    } finally {
+        if (ledger && prevRecord) ledger.record = prevRecord;
+    }
     addSourcePotentials(runCtx.potentials, filePotentials);
     for (const iss of fileIssues) runCtx.issues.push(iss);
 
     const canEnum = runCtx.wantEnumBypasses && !runCtx.ignoreRules.isIgnored(relPath, "types") && !runCtx.ignoreRules.isIgnored(relPath, "enum_bypasses");
-    const enumHits = canEnum ? collectEnumBypassHitsInFile(relPath, lines) : [];
+    const enumHits = canEnum ? collectEnumBypassHitsInFile(relPath, lines, runCtx.repoState) : [];
     if (enumHits.length > 0) recordEnumBypassHitsIfAllowed(relPath, enumHits, true, runCtx.ignoreRules, runCtx.varLiteralMap);
 
-    const ledgerTriggered = ledger ? ledger.summary(0).ignored_count !== ledgerCountBefore : false;
-    if (runCtx.useCache && (fileHash || fileStat) && !ledgerTriggered && !fileHasInlineDirective(lines)) {
+    if (runCtx.useCache && (fileHash || fileStat)) {
         setCachedFileEntry(runCtx.scanCache, relPath, "source", fileHash, fileStat, {
-            depSig, hasLines: true, isLuau, potentialsDelta: filePotentials, issues: fileIssues, enumHits,
+            depSig,
+            hasLines: true,
+            isLuau,
+            potentialsDelta: filePotentials,
+            issues: fileIssues,
+            enumHits,
+            ledgerEntries: capturedLedgerEntries,
         });
     }
     return isLuau;
@@ -233,6 +253,7 @@ export function runSourceChecks(
         enabled, wantEnumBypasses, useCache, scanCache: opts.scanCache,
         incomingByTarget, ignoreRules, potentials, issues: [],
         varLiteralMap: new Map(), scoredFiles: [],
+        repoState: opts.repoState || { strippedByFile: new Map() },
     };
     let luauFileCount = 0;
 
@@ -245,8 +266,8 @@ export function runSourceChecks(
     if (wantEnumBypasses && runCtx.scoredFiles.length > 0) {
         potentials.enum_bypasses = Math.max(1, runCtx.scoredFiles.length);
         for (const [propName, entry] of runCtx.varLiteralMap.entries()) {
-            const issue = buildConsolidatedEnumBypassIssue(propName, entry, readLines);
-            if (issue) runCtx.issues.push(issue);
+            const enumIssues = buildConsolidatedEnumBypassIssues(propName, entry, readLines);
+            if (enumIssues.length > 0) runCtx.issues.push(...enumIssues);
         }
     }
     fillZeroSourcePotentials(potentials, enabledCategories, Math.max(1, runCtx.scoredFiles.length), luauFileCount);

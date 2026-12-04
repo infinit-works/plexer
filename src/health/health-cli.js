@@ -118,7 +118,7 @@ function parseClusterPlanSubargs(rest, callOpts) {
         return;
     }
     if (cAct === "import") {
-        callOpts.importFile = rest[1] || callOpts.file || callOpts.import;
+        callOpts.file = rest[1] || callOpts.file || callOpts.import;
         callOpts.clusterName = rest[1];
         return;
     }
@@ -242,14 +242,41 @@ function parseHealthCliArgs(defaultDir, positionalArgs, opts) {
 
 function printShowIssueItems(items) {
     for (const it of items) {
-        console.log(`  [${it.status} · ${it.tier} · ${it.severity}] ${it.id} (${it.file}:${it.span}) — ${it.summary}`);
+        const holdTag = it.suspect_hold ? " [SUSPECT-HOLD]" : "";
+        console.log(`  [${it.status} · ${it.tier} · ${it.severity}]${holdTag} ${it.id} (${it.file}:${it.span}) — ${it.summary}`);
         if (it.code_excerpt) {
             for (const line of it.code_excerpt.split("\n")) console.log(`    ${line}`);
         }
     }
 }
 
+function printShowByDetector(result) {
+    console.log(`plexer health show --by-detector — ${result.total_matching} finding(s) across ${result.detector_count} detector(s):`);
+    for (const row of result.by_detector || []) {
+        const holdPart = row.suspect_held > 0 ? ` (${row.suspect_held} suspect-held)` : "";
+        const highPart = row.high_count > 0 ? `, ${row.high_count} high` : "";
+        console.log(
+            `  ${String(row.detector).padEnd(26)} ${String(row.count).padStart(4)}  [${row.tier} · ${row.dimension}] (${row.file_count} file(s)${highPart})${holdPart}`,
+        );
+    }
+    return result;
+}
+
+function printShowDimension(result) {
+    const d = result.dimension || {};
+    const staleTag = d.stale ? ` [STALE: ${d.stale_reason}]` : "";
+    const scoreStr = d.score !== null && d.score !== undefined ? `${d.score}%` : "unassessed";
+    console.log(
+        `plexer health show ${d.id || d.name} (${d.pool} pool, weight ${d.weight}%, score ${scoreStr}${staleTag}) — ${result.count} matching finding(s):`,
+    );
+    const rationale = d.judgment?.score_rationale || d.judgment?.dimension_character;
+    if (rationale) console.log(`  Rationale: ${rationale}`);
+    printShowIssueItems(result.items);
+    return result;
+}
+
 function printHealthShowResult(result) {
+    if (result.view === "by_detector") return printShowByDetector(result);
     if (result.view === "concerns") {
         console.log(`plexer health show concerns — ${result.count} design concern signal(s):`);
         for (const c of result.concerns) {
@@ -258,19 +285,7 @@ function printHealthShowResult(result) {
         }
         return result;
     }
-    if (result.view === "dimension") {
-        const d = result.dimension || {};
-        const staleTag = d.stale ? ` [STALE: ${d.stale_reason}]` : "";
-        const scoreStr = d.score !== null && d.score !== undefined ? `${d.score}%` : "unassessed";
-        console.log(
-            `plexer health show ${d.id || d.name} (${d.pool} pool, weight ${d.weight}%, score ${scoreStr}${staleTag}) — ${result.count} matching finding(s):`,
-        );
-        if (d.judgment?.score_rationale || d.judgment?.dimension_character) {
-            console.log(`  Rationale: ${d.judgment.score_rationale || d.judgment.dimension_character}`);
-        }
-        printShowIssueItems(result.items);
-        return result;
-    }
+    if (result.view === "dimension") return printShowDimension(result);
     console.log(`plexer health show — ${result.count} matching finding(s):`);
     printShowIssueItems(result.items);
     return result;
@@ -309,6 +324,10 @@ function printCommitLogResult(result) {
 const PLAN_STATUS_PRINTERS = {
     plan_resolve: (r) => {
         if (r.status === "scan_gate_blocked" || r.status === "not_found") return r.message;
+        if (r.status === "already_resolved") {
+            console.log(`ℹ ${r.message || "Matching finding(s) already resolved."}`);
+            return null;
+        }
         console.log(`✓ Resolved ${r.resolved_ids.length} finding(s): ${r.resolved_ids.join(", ")}`);
         if (r.suggested_commit) console.log(`  Suggested commit: ${r.suggested_commit}`);
         return null;
@@ -384,6 +403,9 @@ function printAutofixCliResult(result) {
     console.log(`plexer health autofix (${result.fixer}${result.dry_run ? ", dry-run" : ""}) — ${result.total_edits} edit(s) across ${result.files_changed} file(s)${reconciled}`);
     for (const c of result.changes) {
         for (const e of c.edits) console.log(`  ${c.file}:L${e.line} [${e.fixer}] ${e.before} → ${e.after}`);
+    }
+    if (Array.isArray(result.skipped_opt_in_fixers) && result.skipped_opt_in_fixers.length > 0) {
+        console.log(`  Note: opt-in fixers not run by \`autofix all\`: ${result.skipped_opt_in_fixers.join(", ")} (invoke explicitly by name).`);
     }
 }
 

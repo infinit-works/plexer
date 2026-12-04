@@ -4,7 +4,8 @@
  */
 import { basename, extname, posix } from "node:path";
 import { WALK_RELATIONS } from "../context/symbol-query.js";
-import { spanRange } from "../util/span.js";
+import { NON_CODE_FILE_NODE_KINDS } from "../util/fs.js";
+import { getCachedFileEntry, setCachedFileEntry, statRepoFileFast } from "./incremental.js";
 import { classifyZone, hasWordToken, SCORED_ZONES, stripCodeLines } from "./zones.js";
 
 export function resolveZone(zoneMap, filePath) {
@@ -18,11 +19,22 @@ export function resolveZone(zoneMap, filePath) {
 }
 
 export function matchesFileFilter(fileFilter, filePath) {
-    if (!fileFilter) return true;
-    if (typeof fileFilter === "function") return Boolean(fileFilter(filePath));
-    if (fileFilter instanceof Set) return fileFilter.has(filePath);
-    if (Array.isArray(fileFilter)) return fileFilter.includes(filePath);
-    return true;
+    if (!fileFilter || !filePath || filePath === "repo") return true;
+    const norm = String(filePath).replace(/\\/g, "/").replace(/^\.\//, "");
+    if (typeof fileFilter === "function") return Boolean(fileFilter(norm));
+    const set =
+        fileFilter instanceof Set
+            ? fileFilter
+            : Array.isArray(fileFilter)
+              ? new Set(fileFilter)
+              : null;
+    if (!set || set.size === 0) return true;
+    if (set.has(norm) || set.has(filePath)) return true;
+    for (const entry of set) {
+        const clean = String(entry).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+        if (clean && (norm === clean || norm.startsWith(`${clean}/`))) return true;
+    }
+    return false;
 }
 
 export function escapeRegExp(str) {
@@ -117,72 +129,246 @@ function recordDynamicLoaderDir(dirs, loaderFiles, d, mode, loaderNorm) {
     return true;
 }
 
-function recordDirectLoaderMatches(activeText, pattern, resolveDir, norm, dirs, loaderFiles) {
-    for (const m of activeText.matchAll(pattern)) {
-        const targetDir = resolveDir(m);
-        if (targetDir === null) continue;
-        recordDynamicLoaderDir(dirs, loaderFiles, targetDir, m[m.length - 1] === "GetDescendants" ? "descendants" : "children", norm);
+function hasNearbyPattern(lines, centerIdx, re, windowRadius = 25) {
+    const start = Math.max(0, centerIdx - windowRadius);
+    const end = Math.min(lines.length, centerIdx + windowRadius + 1);
+    for (let k = start; k < end; k++) {
+        if (lines[k] && re.test(lines[k])) return true;
     }
+    return false;
 }
 
-function collectAliasedAndChildLoaderDirs(activeText, dir, parentDir, norm, dirs, loaderFiles) {
-    for (const m of activeText.matchAll(/\blocal\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*script(\.Parent)?\.([A-Za-z0-9_]+)/g)) {
-        if (!m[2] && m[3] === "Parent") continue;
-        const useMatch = new RegExp(`\\b${escapeRegExp(m[1])}\\s*:\\s*(GetChildren|GetDescendants)\\s*\\(`).exec(activeText);
-        if (useMatch) {
-            const base = m[2] ? parentDir : dir;
-            recordDynamicLoaderDir(dirs, loaderFiles, base ? `${base}/${m[3]}` : m[3], useMatch[1] === "GetDescendants" ? "descendants" : "children", norm);
-        }
+const LUAU_DYNAMIC_REQ_RE = /\brequire\s*\(|\bModuleScript\b/;
+const JS_DYNAMIC_LOAD_RE = /\brequire\s*\(|\bimport\s*\(/;
+const JS_READDIR_RE = /\breaddir(?:Sync)?\s*\(/;
+const PY_DYNAMIC_ITER_RE = /(?:\bos\.listdir\b|\bpkgutil\.iter_modules\b|\.r?glob\s*\(|\bos\.walk\b)/;
+
+function luauLineHasNearbyLoader(codeLines, rawCommentStrippedLines, lineIdx) {
+    const start = Math.max(0, lineIdx - 8);
+    const end = Math.min(codeLines.length, lineIdx + 25);
+    for (let k = start; k < end; k++) {
+        const c = codeLines[k] || "";
+        const r = rawCommentStrippedLines[k] || "";
+        if (/\brequire\s*\(/.test(c) || /:IsA\s*\(\s*["']ModuleScript["']\s*\)/.test(r)) return true;
     }
-    const mode = /:GetDescendants\s*\(/.test(activeText) ? "descendants" : "children";
-    for (const m of activeText.matchAll(/\bscript(\.Parent)?\s*[:.]\s*(?:FindFirstChild|WaitForChild)\s*\(\s*["']([A-Za-z0-9_]+)["']\s*\)/g)) {
+    return false;
+}
+
+function extractLuauAliasOnLine(code, line, dir, parentDir) {
+    let m = /\blocal\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*script(\.Parent)?\.([A-Za-z0-9_]+)\b/.exec(code);
+    if (m && (m[2] || m[3] !== "Parent")) {
+        const base = m[2] ? parentDir : dir;
+        return [m[1], base ? `${base}/${m[3]}` : m[3]];
+    }
+    m = /\blocal\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*script(\.Parent)?\s*(?:$|;)/.exec(code);
+    if (m) return [m[1], m[2] ? parentDir : dir];
+    m = /\blocal\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*script(\.Parent)?\s*[:.]\s*(?:FindFirstChild|WaitForChild)\s*\(\s*["']([A-Za-z0-9_]+)["']\s*\)/.exec(line);
+    if (m) {
+        const base = m[2] ? parentDir : dir;
+        return [m[1], base ? `${base}/${m[3]}` : m[3]];
+    }
+    return null;
+}
+
+function collectLuauAliasMap(codeLines, commentStrippedLines, dir, parentDir) {
+    const aliasToDir = new Map();
+    for (let i = 0; i < commentStrippedLines.length; i++) {
+        const pair = extractLuauAliasOnLine(codeLines[i] || "", commentStrippedLines[i] || "", dir, parentDir);
+        if (pair) aliasToDir.set(pair[0], pair[1]);
+    }
+    return aliasToDir;
+}
+
+function luauLoaderMode(methodName) {
+    return methodName === "GetDescendants" ? "descendants" : "children";
+}
+
+function recordDirectLuauScriptLoaders(code, line, dir, parentDir, norm, dirs, loaderFiles) {
+    let matched = false;
+    for (const m of code.matchAll(/\bscript\.Parent\.([A-Za-z0-9_]+)\s*:\s*(GetChildren|GetDescendants)\s*\(/g)) {
+        recordDynamicLoaderDir(dirs, loaderFiles, parentDir ? `${parentDir}/${m[1]}` : m[1], luauLoaderMode(m[2]), norm);
+        matched = true;
+    }
+    for (const m of code.matchAll(/\bscript\.([A-Za-z0-9_]+)\s*:\s*(GetChildren|GetDescendants)\s*\(/g)) {
+        if (m[1] === "Parent") continue;
+        recordDynamicLoaderDir(dirs, loaderFiles, dir ? `${dir}/${m[1]}` : m[1], luauLoaderMode(m[2]), norm);
+        matched = true;
+    }
+    for (const m of code.matchAll(/\bscript\.Parent\s*:\s*(GetChildren|GetDescendants)\s*\(/g)) {
+        recordDynamicLoaderDir(dirs, loaderFiles, parentDir, luauLoaderMode(m[1]), norm);
+        matched = true;
+    }
+    for (const m of code.matchAll(/\bscript\s*:\s*(GetChildren|GetDescendants)\s*\(/g)) {
+        recordDynamicLoaderDir(dirs, loaderFiles, dir, luauLoaderMode(m[1]), norm);
+        matched = true;
+    }
+    for (const m of line.matchAll(/\bscript(\.Parent)?\s*[:.]\s*(?:FindFirstChild|WaitForChild)\s*\(\s*["']([A-Za-z0-9_]+)["']\s*\)\s*:\s*(GetChildren|GetDescendants)\s*\(/g)) {
         const base = m[1] ? parentDir : dir;
-        recordDynamicLoaderDir(dirs, loaderFiles, base ? `${base}/${m[2]}` : m[2], mode, norm);
+        recordDynamicLoaderDir(dirs, loaderFiles, base ? `${base}/${m[2]}` : m[2], luauLoaderMode(m[3]), norm);
+        matched = true;
+    }
+    return matched;
+}
+
+function recordAliasLuauScriptLoaders(code, aliasToDir, norm, dirs, loaderFiles) {
+    for (const m of code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(GetChildren|GetDescendants)\s*\(/g)) {
+        const targetDir = aliasToDir.get(m[1]);
+        if (targetDir) recordDynamicLoaderDir(dirs, loaderFiles, targetDir, luauLoaderMode(m[2]), norm);
     }
 }
 
-function collectLuauDynamicLoaderDirs(activeText, dir, parentDir, norm, dirs, loaderFiles) {
-    if (!/:\s*(?:GetChildren|GetDescendants)\s*\(/.test(activeText) || !/\brequire\s*\(|\bModuleScript\b/.test(activeText)) {
-        return;
+function collectLuauDynamicLoaderDirs(codeLines, commentStrippedLines, dir, parentDir, norm, dirs, loaderFiles) {
+    if (!/:\s*(?:GetChildren|GetDescendants)\s*\(/.test(codeLines.join("\n"))) return;
+    if (!LUAU_DYNAMIC_REQ_RE.test(commentStrippedLines.join("\n"))) return;
+    const aliasToDir = collectLuauAliasMap(codeLines, commentStrippedLines, dir, parentDir);
+
+    for (let i = 0; i < codeLines.length; i++) {
+        const code = codeLines[i] || "";
+        if (!/:\s*(?:GetChildren|GetDescendants)\s*\(/.test(code)) continue;
+        if (!luauLineHasNearbyLoader(codeLines, commentStrippedLines, i)) continue;
+        const matchedDirect = recordDirectLuauScriptLoaders(code, commentStrippedLines[i] || "", dir, parentDir, norm, dirs, loaderFiles);
+        if (!matchedDirect) recordAliasLuauScriptLoaders(code, aliasToDir, norm, dirs, loaderFiles);
     }
-    recordDirectLoaderMatches(activeText, /\bscript\.Parent\.([A-Za-z0-9_]+)\s*:\s*(GetChildren|GetDescendants)\s*\(/g, (m) => (parentDir ? `${parentDir}/${m[1]}` : m[1]), norm, dirs, loaderFiles);
-    recordDirectLoaderMatches(activeText, /\bscript\.([A-Za-z0-9_]+)\s*:\s*(GetChildren|GetDescendants)\s*\(/g, (m) => (m[1] === "Parent" ? null : dir ? `${dir}/${m[1]}` : m[1]), norm, dirs, loaderFiles);
-    recordDirectLoaderMatches(activeText, /\bscript\.Parent\s*:\s*(GetChildren|GetDescendants)\s*\(/g, () => parentDir, norm, dirs, loaderFiles);
-    recordDirectLoaderMatches(activeText, /\bscript\s*:\s*(GetChildren|GetDescendants)\s*\(/g, () => dir, norm, dirs, loaderFiles);
-    collectAliasedAndChildLoaderDirs(activeText, dir, parentDir, norm, dirs, loaderFiles);
 }
 
-function collectJsOrPyDynamicLoaderDirs(activeText, ext, dir, norm, dirs, loaderFiles) {
+function isRecursiveReaddirFlow(codeLines, readdirIdx) {
+    const callSlice = codeLines.slice(readdirIdx, Math.min(codeLines.length, readdirIdx + 3)).join(" ");
+    if (/\breaddir(?:Sync)?\s*\([^)]*\{[^}]*\brecursive\s*:\s*true\b/.test(callSlice)) return true;
+    // Check if inside a function that recursively invokes itself on subdirectories
+    for (let k = Math.max(0, readdirIdx - 12); k <= readdirIdx; k++) {
+        const fnM = /\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(codeLines[k] || "");
+        if (!fnM) continue;
+        const fnName = fnM[1];
+        const bodyEnd = Math.min(codeLines.length, readdirIdx + 25);
+        const bodyText = codeLines.slice(readdirIdx, bodyEnd).join("\n");
+        if (/\bisDirectory\s*\(/.test(bodyText) && new RegExp(`\\b${escapeRegExp(fnName)}\\s*\\(`).test(bodyText)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function collectJsDynamicLoaderDirs(codeLines, commentStrippedLines, dir, norm, dirs, loaderFiles) {
+    const subDirRe = /\breaddir(?:Sync)?\s*\(\s*(?:(?:path\.)?join\s*\(\s*[^,]+,\s*["']([^"']+)["']|["']((?:\.\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*)["'])/;
+    for (let i = 0; i < codeLines.length; i++) {
+        const code = codeLines[i] || "";
+        const line = commentStrippedLines[i] || "";
+        if (/\b(?:import\.meta\.glob|require\.context)\s*\(/.test(code)) {
+            for (const m of line.matchAll(/(?:import\.meta\.glob|require\.context)\s*\(\s*["']([^"']+)["']/g)) {
+                recordDynamicLoaderDir(dirs, loaderFiles, resolvePosixSubdir(dir, m[1].split("*")[0]), m[1].includes("**") ? "descendants" : "children", norm);
+            }
+        }
+        if (!JS_READDIR_RE.test(code) || !hasNearbyPattern(codeLines, i, JS_DYNAMIC_LOAD_RE, 25)) continue;
+        const subM = subDirRe.exec(line);
+        const targetDir = subM ? resolvePosixSubdir(dir, subM[1] || subM[2]) : dir;
+        recordDynamicLoaderDir(dirs, loaderFiles, targetDir, isRecursiveReaddirFlow(codeLines, i) ? "descendants" : "children", norm);
+    }
+}
+
+function collectPyDynamicLoaderDirs(codeLines, dir, norm, dirs, loaderFiles) {
+    for (let i = 0; i < codeLines.length; i++) {
+        const code = codeLines[i] || "";
+        if (!/\bimport_module\s*\(/.test(code) || !hasNearbyPattern(codeLines, i, PY_DYNAMIC_ITER_RE, 25)) continue;
+        const win = codeLines.slice(Math.max(0, i - 25), Math.min(codeLines.length, i + 25)).join("\n");
+        recordDynamicLoaderDir(dirs, loaderFiles, dir, /\b(?:rglob|os\.walk)\b/.test(win) ? "descendants" : "children", norm);
+    }
+}
+
+function collectJsOrPyDynamicLoaderDirs(codeLines, commentStrippedLines, ext, dir, norm, dirs, loaderFiles) {
     if (/\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$/i.test(ext)) {
-        for (const m of activeText.matchAll(/(?:import\.meta\.glob|require\.context)\s*\(\s*["']([^"']+)["']/g)) {
-            const prefix = m[1].split("*")[0];
-            recordDynamicLoaderDir(dirs, loaderFiles, resolvePosixSubdir(dir, prefix), m[1].includes("**") ? "descendants" : "children", norm);
-        }
-        if (/\breaddir(?:Sync)?\b/.test(activeText) && /(?:\brequire\s*\(|\bimport\s*\()/.test(activeText)) {
-            recordDynamicLoaderDir(dirs, loaderFiles, dir, activeText.includes("recursive") ? "descendants" : "children", norm);
-        }
-        return;
-    }
-    if ((ext === ".py" || ext === ".pyw") && /\bimportlib\.import_module\b/.test(activeText) && /(?:\bos\.listdir\b|\bpkgutil\.iter_modules\b|\.r?glob\s*\(|\bos\.walk\b)/.test(activeText)) {
-        recordDynamicLoaderDir(dirs, loaderFiles, dir, activeText.includes("rglob") || activeText.includes("os.walk") ? "descendants" : "children", norm);
+        collectJsDynamicLoaderDirs(codeLines, commentStrippedLines, dir, norm, dirs, loaderFiles);
+    } else if (ext === ".py" || ext === ".pyw") {
+        collectPyDynamicLoaderDirs(codeLines, dir, norm, dirs, loaderFiles);
     }
 }
 
 const DYNAMIC_LOADER_HINTS = ["GetChildren", "GetDescendants", "import.meta.glob", "require.context", "readdir", "import_module"];
+const GRAPH_LOADER_REF_KINDS = new Set(["dynamic_loader", "dynamic_loader_recursive", "code_dir_io", "go_embed"]);
 
-export function collectDynamicLoaderDirs(fileNodes, readLines) {
+function consumeGraphDynamicLoaderEdges(repoState, dirs, loaderFiles) {
+    const graphEdges = repoState?.artifactEdges ?? repoState?.graph?.edges ?? null;
+    if (!Array.isArray(graphEdges)) return;
+    for (let i = 0; i < graphEdges.length; i++) {
+        const e = graphEdges[i];
+        if (!e || e.relation !== "asset_link" || e.broken === true || e.meta?.broken === true) continue;
+        const refKind = e.refKind ?? e.meta?.refKind;
+        if (!GRAPH_LOADER_REF_KINDS.has(refKind)) continue;
+        const tgt = String(e.target || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+        const src = String(e.source || "").replace(/\\/g, "/").replace(/^\.\//, "");
+        if (!tgt || !src || extname(tgt)) continue;
+        recordDynamicLoaderDir(dirs, loaderFiles, tgt, refKind === "dynamic_loader_recursive" ? "descendants" : "children", src);
+    }
+}
+
+function linesContainLoaderHint(lines) {
+    for (let i = 0; i < lines.length; i++) {
+        const l = lines[i];
+        if (l && DYNAMIC_LOADER_HINTS.some((h) => l.includes(h))) return true;
+    }
+    return false;
+}
+
+function applyCachedDynamicLoaderEntry(cached, norm, dirs, loaderFiles) {
+    if (cached.isLoader) loaderFiles.add(norm);
+    for (const [d, mode] of cached.dirs || []) {
+        recordDynamicLoaderDir(dirs, loaderFiles, d, mode, norm);
+    }
+}
+
+function scanFileForDynamicLoaders(fNode, norm, lines, readLines, repoState) {
+    const localDirs = new Map();
+    const localLoaders = new Set();
+    const codeLines = getStrippedLinesForFile(fNode.path, readLines, repoState);
+    if (!DYNAMIC_LOADER_HINTS.some((h) => codeLines.join("\n").includes(h))) {
+        return { localDirs, localLoaders };
+    }
+    const commentStrippedLines = stripCodeLines(lines, { relPath: norm, preserveStrings: true });
+    const ext = extname(norm).toLowerCase();
+    const dir = posixDirname(norm);
+    if (ext === ".luau" || ext === ".lua") {
+        collectLuauDynamicLoaderDirs(codeLines, commentStrippedLines, dir, posixDirname(dir), norm, localDirs, localLoaders);
+    } else {
+        collectJsOrPyDynamicLoaderDirs(codeLines, commentStrippedLines, ext, dir, norm, localDirs, localLoaders);
+    }
+    return { localDirs, localLoaders };
+}
+
+function collectDynamicLoaderDirsForFile(fNode, readLines, repoState, scanCache, rootDir, dirs, loaderFiles) {
+    const norm = String(fNode.path || "").replace(/\\/g, "/");
+    const useCache = Boolean(scanCache && rootDir);
+    const fileHash = useCache ? fNode.body_hash || repoState?.fileHashes?.get(fNode.path) || null : null;
+    const fileStat = useCache ? statRepoFileFast(rootDir, fNode.path) : null;
+    const canCache = useCache && Boolean(fileHash || fileStat);
+    const cached = canCache ? getCachedFileEntry(scanCache, fNode.path, "dynloader", fileHash, fileStat) : null;
+    if (cached && typeof cached === "object") {
+        applyCachedDynamicLoaderEntry(cached, norm, dirs, loaderFiles);
+        return;
+    }
+    const lines = readLines(fNode.path);
+    if (!lines || lines.length === 0) return;
+    if (!linesContainLoaderHint(lines)) {
+        if (canCache) setCachedFileEntry(scanCache, fNode.path, "dynloader", fileHash, fileStat, { dirs: [], isLoader: false });
+        return;
+    }
+    const { localDirs, localLoaders } = scanFileForDynamicLoaders(fNode, norm, lines, readLines, repoState);
+    for (const [d, mode] of localDirs.entries()) recordDynamicLoaderDir(dirs, loaderFiles, d, mode, norm);
+    if (canCache) {
+        setCachedFileEntry(scanCache, fNode.path, "dynloader", fileHash, fileStat, {
+            dirs: [...localDirs.entries()],
+            isLoader: localLoaders.has(norm),
+        });
+    }
+}
+
+export function collectDynamicLoaderDirs(fileNodes, readLines, repoState = null) {
     const dirs = new Map();
     const loaderFiles = new Set();
+    consumeGraphDynamicLoaderEdges(repoState, dirs, loaderFiles);
+
+    const scanCache = repoState?.scanCache || null;
+    const rootDir = repoState?.rootDir || null;
     for (const fNode of fileNodes) {
-        const norm = String(fNode.path || "").replace(/\\/g, "/");
-        const lines = readLines(fNode.path);
-        if (!lines || lines.length === 0) continue;
-        const activeText = lines.filter((l) => !/^\s*(?:--|\/\/|#)/.test(l)).join("\n");
-        if (!DYNAMIC_LOADER_HINTS.some((h) => activeText.includes(h))) continue;
-        const ext = extname(norm).toLowerCase();
-        const dir = posixDirname(norm);
-        if (ext === ".luau" || ext === ".lua") collectLuauDynamicLoaderDirs(activeText, dir, posixDirname(dir), norm, dirs, loaderFiles);
-        else collectJsOrPyDynamicLoaderDirs(activeText, ext, dir, norm, dirs, loaderFiles);
+        collectDynamicLoaderDirsForFile(fNode, readLines, repoState, scanCache, rootDir, dirs, loaderFiles);
     }
     return { dirs, loaderFiles };
 }
@@ -295,6 +481,54 @@ export function findStronglyConnectedComponents(adj) {
     return state.sccs;
 }
 
+/**
+ * Reconstruct an actual directed cycle path inside an SCC `comp` using BFS over `adj`,
+ * rather than printing nodes in arbitrary alphabetical order.
+ */
+export function reconstructDirectedCycle(comp, adj) {
+    if (!Array.isArray(comp) || comp.length < 2) return comp || [];
+    const compSet = new Set(comp);
+    const start = comp[0];
+    const startNeighbors = [...(adj.get(start) || [])].filter((n) => n !== start && compSet.has(n)).sort();
+    if (startNeighbors.length === 0) return comp;
+
+    // BFS from each out-neighbor of `start` back to `start` inside `compSet`
+    const parent = new Map();
+    const queue = [];
+    for (const nb of startNeighbors) {
+        parent.set(nb, start);
+        queue.push(nb);
+    }
+    let head = 0;
+    let foundEnd = null;
+    while (head < queue.length && foundEnd === null) {
+        const cur = queue[head++];
+        const nexts = [...(adj.get(cur) || [])].filter((n) => compSet.has(n)).sort();
+        for (const nxt of nexts) {
+            if (nxt === start) {
+                foundEnd = cur;
+                break;
+            }
+            if (!parent.has(nxt)) {
+                parent.set(nxt, cur);
+                queue.push(nxt);
+            }
+        }
+    }
+    if (!foundEnd) return comp;
+    const rev = [];
+    let cur = foundEnd;
+    let guard = comp.length + 2;
+    while (cur !== start && guard-- > 0) {
+        rev.push(cur);
+        cur = parent.get(cur);
+        if (!cur) return comp;
+    }
+    rev.push(start);
+    rev.reverse();
+    return rev;
+}
+
 function normalizeGraphEdge(e) {
     return {
         ...e,
@@ -358,14 +592,24 @@ function recordTopologyImportEdge(edge, nodeById, fileImportIn, fileImportOut, r
     if (edge.typeOnly !== true) addTopologySetEntry(runtimeFileImportOut, srcNode.path, tgtNode.path);
 }
 
-export function buildGraphCheckTopology(rawGraph) {
-    const graph = normalizeGraphShape(rawGraph);
+export const ARTIFACT_NODE_KINDS = NON_CODE_FILE_NODE_KINDS;
+export const ARTIFACT_EDGE_RELATIONS = new Set(["doc_link", "manifest_link", "workflow_link", "asset_link"]);
+export const LIVE_ARTIFACT_EDGE_RELATIONS = new Set(["manifest_link", "workflow_link", "asset_link"]);
+
+export function isArtifactNode(node) {
+    return Boolean(node && (node.artifact === true || ARTIFACT_NODE_KINDS.has(node.kind)));
+}
+
+function partitionGraphNodes(nodes) {
     const nodeById = new Map();
     const symbolsByFile = new Map();
     const fileNodes = [];
-    for (const node of graph.nodes) {
+    const artifactNodes = [];
+    for (const node of nodes) {
         nodeById.set(node.id, node);
-        if (node.kind === "file") {
+        if (isArtifactNode(node)) {
+            artifactNodes.push(node);
+        } else if (node.kind === "file") {
             fileNodes.push(node);
         } else {
             let list = symbolsByFile.get(node.path);
@@ -376,12 +620,34 @@ export function buildGraphCheckTopology(rawGraph) {
             list.push(node);
         }
     }
+    return { nodeById, symbolsByFile, fileNodes, artifactNodes };
+}
+
+function recordArtifactEdgeTopology(edge, nodeById, artifactEdges, artifactLiveTargets) {
+    artifactEdges.push(edge);
+    const isBroken = edge.broken === true || edge.meta?.broken === true;
+    if (!LIVE_ARTIFACT_EDGE_RELATIONS.has(edge.relation) || isBroken) return;
+    const tgtNode = nodeById.get(edge.target);
+    const tgtPath = String(tgtNode?.path || edge.target || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    if (tgtPath) artifactLiveTargets.add(tgtPath);
+}
+
+export function buildGraphCheckTopology(rawGraph) {
+    const graph = normalizeGraphShape(rawGraph);
+    const { nodeById, symbolsByFile, fileNodes, artifactNodes } = partitionGraphNodes(graph.nodes);
     const incomingByTarget = new Map();
     const outgoingBySource = new Map();
     const fileImportOut = new Map();
     const runtimeFileImportOut = new Map();
     const fileImportIn = new Map();
+    const artifactEdges = [];
+    const artifactLiveTargets = new Set();
+
     for (const edge of graph.edges) {
+        if (ARTIFACT_EDGE_RELATIONS.has(edge.relation)) {
+            recordArtifactEdgeTopology(edge, nodeById, artifactEdges, artifactLiveTargets);
+            continue;
+        }
         if (!WALK_RELATIONS.has(edge.relation)) continue;
         addTopologySetEntry(incomingByTarget, edge.target, edge.source);
         addTopologySetEntry(outgoingBySource, edge.source, edge.target);
@@ -393,6 +659,9 @@ export function buildGraphCheckTopology(rawGraph) {
         nodeById,
         symbolsByFile,
         fileNodes,
+        artifactNodes,
+        artifactEdges,
+        artifactLiveTargets,
         incomingByTarget,
         outgoingBySource,
         fileImportOut,
@@ -446,27 +715,41 @@ export function getStrippedLinesForFile(filePath, readLines, repoState = null) {
     return stripped;
 }
 
+function scanFileIdentifierTokens(filePath, readLines, repoState) {
+    const fLines = getStrippedLinesForFile(filePath, readLines, repoState);
+    const tokSet = new Set();
+    for (const strippedLine of fLines) {
+        if (!strippedLine) continue;
+        const matches = strippedLine.match(IDENT_TOKEN_SCAN_RE);
+        if (!matches) continue;
+        for (let i = 0; i < matches.length; i++) tokSet.add(matches[i]);
+    }
+    return [...tokSet];
+}
+
+function getOrBuildFileIdentifierTokens(fNode, readLines, repoState, scanCache, rootDir) {
+    const useCache = Boolean(scanCache && rootDir);
+    const fileHash = useCache ? fNode.body_hash || repoState?.fileHashes?.get(fNode.path) || null : null;
+    const fileStat = useCache ? statRepoFileFast(rootDir, fNode.path) : null;
+    const canCache = useCache && Boolean(fileHash || fileStat);
+    if (canCache) {
+        const cached = getCachedFileEntry(scanCache, fNode.path, "tokens", fileHash, fileStat);
+        if (cached && Array.isArray(cached.items)) return cached.items;
+    }
+    const tokens = scanFileIdentifierTokens(fNode.path, readLines, repoState);
+    if (canCache) setCachedFileEntry(scanCache, fNode.path, "tokens", fileHash, fileStat, { items: tokens });
+    return tokens;
+}
+
 function buildRepoIdentifierIndex(allFileNodes, readLines, repoState = null) {
     const index = new Map();
+    const scanCache = repoState?.scanCache || null;
+    const rootDir = repoState?.rootDir || null;
     for (const fNode of allFileNodes || []) {
         if (!fNode.path) continue;
-        const fLines = getStrippedLinesForFile(fNode.path, readLines, repoState);
-        const fileTokens = new Set();
-        for (const strippedLine of fLines) {
-            if (!strippedLine) continue;
-            const matches = strippedLine.match(IDENT_TOKEN_SCAN_RE);
-            if (!matches) continue;
-            for (let i = 0; i < matches.length; i++) {
-                fileTokens.add(matches[i]);
-            }
-        }
-        for (const tok of fileTokens) {
-            let paths = index.get(tok);
-            if (!paths) {
-                paths = new Set();
-                index.set(tok, paths);
-            }
-            paths.add(fNode.path);
+        const fileTokens = getOrBuildFileIdentifierTokens(fNode, readLines, repoState, scanCache, rootDir);
+        for (let i = 0; i < fileTokens.length; i++) {
+            addTopologySetEntry(index, fileTokens[i], fNode.path);
         }
     }
     return index;
@@ -501,18 +784,44 @@ function lineHasStarReexportOrUsedNamespace(rawLine, strippedLines, lineIdx, imp
     return strippedLines.some((l, idx) => idx !== lineIdx && l && hasWordToken(l, nsIdent));
 }
 
+function rawLinesHaveStarBinding(rawLines) {
+    for (let i = 0; i < rawLines.length; i++) {
+        const raw = rawLines[i];
+        if (raw && raw.includes("*") && /\b(?:export|import)\s+\*/.test(raw)) return true;
+    }
+    return false;
+}
+
+function importerFileReferencesSymbol(impPath, shortName, isPure, hasStar, rawLines, readLines, selfPath, repoState) {
+    const strippedLines = getStrippedLinesForFile(impPath, readLines, repoState);
+    for (let i = 0; i < strippedLines.length; i++) {
+        const stripped = strippedLines[i];
+        if (!stripped) continue;
+        if (!isPure && stripped.includes(shortName) && hasWordToken(stripped, shortName)) return true;
+        if (hasStar && lineHasStarReexportOrUsedNamespace(rawLines[i] || "", strippedLines, i, impPath, selfPath)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function hasImporterReferenceOrStarReexport(shortName, importers, readLines, selfPath = null, repoState = null) {
     if (!importers || importers.size === 0) return false;
+    const isPure = PURE_IDENT_RE.test(shortName);
+    let tokenPaths = null;
+    if (isPure && repoState?.allFileNodes) {
+        if (!repoState.tokenIndex) {
+            repoState.tokenIndex = buildRepoIdentifierIndex(repoState.allFileNodes, readLines, repoState);
+        }
+        tokenPaths = repoState.tokenIndex.get(shortName) || null;
+    }
     for (const impPath of importers) {
+        if (tokenPaths && tokenPaths.has(impPath)) return true;
         const rawLines = readLines(impPath) || [];
-        const strippedLines = getStrippedLinesForFile(impPath, readLines, repoState);
-        for (let i = 0; i < strippedLines.length; i++) {
-            const stripped = strippedLines[i];
-            if (!stripped) continue;
-            if (stripped.includes(shortName) && hasWordToken(stripped, shortName)) return true;
-            if (lineHasStarReexportOrUsedNamespace(rawLines[i] || "", strippedLines, i, impPath, selfPath)) {
-                return true;
-            }
+        const hasStar = rawLinesHaveStarBinding(rawLines);
+        if (isPure && repoState?.tokenIndex && !hasStar) continue;
+        if (importerFileReferencesSymbol(impPath, shortName, isPure, hasStar, rawLines, readLines, selfPath, repoState)) {
+            return true;
         }
     }
     return false;
@@ -526,10 +835,13 @@ function fileContainsWordToken(filePath, shortName, readLines, repoState = null)
     return false;
 }
 
-export function isSymbolReferencedAcrossRepo(shortName, importers, repoState, selfPath) {
+export function isSymbolReferencedAcrossRepo(shortName, importers, repoState, selfPath, opts = {}) {
     const { allFileNodes, readLines } = repoState;
     if (!readLines || !shortName) return false;
     if (hasImporterReferenceOrStarReexport(shortName, importers, readLines, selfPath, repoState)) return true;
+    // When a file has 0 importers across the entire repo (and the caller requests strict checking),
+    // do not let coincidental bare-token occurrences (`format`, `parse`, `run`) in unrelated files hide dead exports.
+    if (opts.skipGlobalFallback && (!importers || importers.size === 0)) return false;
     if (PURE_IDENT_RE.test(shortName)) {
         if (!repoState.tokenIndex) {
             repoState.tokenIndex = buildRepoIdentifierIndex(allFileNodes, readLines, repoState);
@@ -537,7 +849,7 @@ export function isSymbolReferencedAcrossRepo(shortName, importers, repoState, se
         const candidatePaths = repoState.tokenIndex.get(shortName);
         if (!candidatePaths || candidatePaths.size === 0) return false;
         for (const filePath of candidatePaths) {
-            if (filePath !== selfPath && !(importers && importers.has(filePath)) && fileContainsWordToken(filePath, shortName, readLines, repoState)) {
+            if (filePath !== selfPath && !(importers && importers.has(filePath))) {
                 return true;
             }
         }
@@ -549,13 +861,6 @@ export function isSymbolReferencedAcrossRepo(shortName, importers, repoState, se
         }
     }
     return false;
-}
-
-/**
- * Helper to validate `spanRange` safely without repeating null checks.
- */
-export function safeSpanRange(span) {
-    return spanRange(span);
 }
 
 /** Extract the top-level parameter string inside the first balanced `(...)` of a function signature. */

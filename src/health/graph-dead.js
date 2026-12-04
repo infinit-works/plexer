@@ -4,10 +4,13 @@
  */
 import { basename, extname } from "node:path";
 import { spanRange } from "../util/span.js";
+import { getCachedFileEntry, setCachedFileEntry, statRepoFileFast } from "./incremental.js";
 import {
     collectDynamicLoaderDirs,
     escapeRegExp,
     extractBalancedSignatureParams,
+    getStrippedLinesForFile,
+    isArtifactNode,
     isDynamicLoaderChild,
     isEntrypointPath,
     isSymbolReferencedAcrossRepo,
@@ -20,7 +23,6 @@ import {
     hasWordToken,
     loadPackageEntrypoints,
     SCORED_ZONES,
-    stripCodeStringsAndComments,
 } from "./zones.js";
 
 function isAnonymousSymbolName(name) {
@@ -136,12 +138,13 @@ function isDynamicallyExportedOrCliWired(shortName, lines, strippedLines, range,
         }
     }
     if (traits.hasCliDispatch) {
+        const joinedRaw = traits.joinedRaw ?? (traits.joinedRaw = lines.join("\n"));
         const quotedOrHandlerRe = new RegExp(`["']${esc}["']|\\.action\\([^)]*\\b${esc}\\b|\\bhandlers?\\[[^\\]]+\\]\\s*=\\s*${esc}\\b`);
-        if (quotedOrHandlerRe.test(traits.joinedRaw)) return true;
+        if (quotedOrHandlerRe.test(joinedRaw)) return true;
     }
     // Check string-keyed dispatch tables (`["fnName"]` or `: fnName`)
     const dispatchRe = new RegExp(`["']${esc}["']`);
-    for (let i = 0; i < strippedLines.length; i++) {
+    for (let i = 0; i < lines.length; i++) {
         if (i !== range.start - 1 && dispatchRe.test(lines[i] || "")) {
             if (/(?:handlers?|commands?|routes?|actions?|registry|dispatch|callbacks?|hooks?)\b/i.test(lines[i] || "")) {
                 return true;
@@ -282,14 +285,23 @@ function checkPassthroughWrapperInFile(fNode, lines, sym, range, externalCallers
     });
 }
 
-function checkInternalDeadSymbol(fNode, lines, strippedLines, sym, range, shortName, externalCallers, traits, isEntry, potentials, issues) {
+function checkInternalDeadSymbol(fNode, lines, getStripped, sym, range, shortName, externalCallers, traits, isEntry, potentials, issues, deadLocalCache) {
     if (isTableOrAssignedPropertyFunction(sym, lines)) return;
     potentials.dead_symbols += 1;
     if (externalCallers.length !== 0) return;
-    if (isDynamicallyExportedOrCliWired(shortName, lines, strippedLines, range, traits)) return;
+    if (isDynamicallyExportedOrCliWired(shortName, lines, null, range, traits)) return;
     if (isEntry && traits.hasCliDispatch) return;
 
-    const nameOccurrences = countWordOccurrencesInLines(strippedLines, shortName);
+    let nameOccurrences;
+    if (deadLocalCache && Object.hasOwn(deadLocalCache.counts, shortName)) {
+        nameOccurrences = deadLocalCache.counts[shortName];
+    } else {
+        nameOccurrences = countWordOccurrencesInLines(getStripped(), shortName);
+        if (deadLocalCache) {
+            deadLocalCache.counts[shortName] = nameOccurrences;
+            deadLocalCache.dirty = true;
+        }
+    }
     if (nameOccurrences > 1) return;
 
     issues.push({
@@ -313,7 +325,7 @@ function checkInternalDeadSymbol(fNode, lines, strippedLines, sym, range, shortN
 function checkUnreferencedExportInFile(
     fNode,
     lines,
-    strippedLines,
+    strippedLinesOrGetter,
     sym,
     range,
     shortName,
@@ -324,15 +336,21 @@ function checkUnreferencedExportInFile(
     issues,
 ) {
     potentials.unreferenced_exports += 1;
+    const ext = extname(fNode.path || "").toLowerCase();
+    const isLuau = ext === ".luau" || ext === ".lua";
+    // When a file has 0 importers across the repo, do not let global bare-token scans (`format`, `parse`, `run`)
+    // hide dead exports. Keep Luau global fallback only for distinctive names (>= 10 chars) to respect Rojo/vendor dynamic refs.
+    const skipGlobalFallback = importers.size === 0 && (!isLuau || shortName.length < 10);
     if (
         externalCallers.length !== 0 ||
         hasInlineSuppression(lines, range.start, "unreferenced_exports") ||
         hasDecoratorOrAnnotationMarker(lines, range.start, PUBLIC_EXPORT_MARKER_RE) ||
-        isSymbolReferencedAcrossRepo(shortName, importers, repoState, fNode.path)
+        isSymbolReferencedAcrossRepo(shortName, importers, repoState, fNode.path, { skipGlobalFallback })
     ) {
         return;
     }
 
+    const strippedLines = typeof strippedLinesOrGetter === "function" ? strippedLinesOrGetter() : strippedLinesOrGetter;
     let internalUses = 0;
     for (let i = 0; i < strippedLines.length; i++) {
         if (hasWordToken(strippedLines[i], shortName)) internalUses += 1;
@@ -367,6 +385,98 @@ function checkUnreferencedExportInFile(
     });
 }
 
+const EXPORT_ONLY_KINDS = new Set(["class", "const", "variable", "type", "interface"]);
+
+function isSafeNonFunctionExportCandidate(sym, fNode) {
+    if (!sym.exported || sym.aliasOf) return false;
+    if (!EXPORT_ONLY_KINDS.has(sym.kind)) return false;
+    const norm = String(fNode.path || "").replace(/\\/g, "/").toLowerCase();
+    // Skip ambient declaration files and dedicated type-definition modules for `type`/`interface`
+    if (/\.d\.(?:ts|luau|lua)$/.test(norm)) return false;
+    if ((sym.kind === "type" || sym.kind === "interface") && /(?:^|\/)types?\.[a-z0-9]+$/.test(norm)) return false;
+    // Skip Luau `export type function ...` metaprogramming declarations
+    if (/^export\s+type\s+function\b/i.test(String(sym.signature || ""))) return false;
+    return true;
+}
+
+function getCachedFileContextTraits(fNode, lines, repoState, getStripped) {
+    const scanCache = repoState?.scanCache || null;
+    const rootDir = repoState?.rootDir || null;
+    const useCache = Boolean(scanCache && rootDir);
+    const fileHash = useCache ? fNode.body_hash || repoState?.fileHashes?.get(fNode.path) || null : null;
+    const fileStat = useCache ? statRepoFileFast(rootDir, fNode.path) : null;
+    if (useCache && (fileHash || fileStat)) {
+        const cached = getCachedFileEntry(scanCache, fNode.path, "traits", fileHash, fileStat);
+        if (cached && typeof cached === "object" && "hasCliDispatch" in cached) {
+            return { ...cached, joinedRaw: null };
+        }
+    }
+    const traits = detectFileContextTraits(fNode.path, lines, getStripped());
+    if (useCache && (fileHash || fileStat)) {
+        setCachedFileEntry(scanCache, fNode.path, "traits", fileHash, fileStat, {
+            hasCliDispatch: traits.hasCliDispatch,
+            hasDynamicExports: traits.hasDynamicExports,
+            isTestSupportPath: traits.isTestSupportPath,
+        });
+    }
+    return traits;
+}
+
+function openDeadLocalFileCache(fNode, repoState) {
+    const scanCache = repoState?.scanCache || null;
+    const rootDir = repoState?.rootDir || null;
+    if (!scanCache || !rootDir)
+        return { scanCache: null, fileHash: null, fileStat: null, deadLocalCache: null };
+    const fileHash = fNode.body_hash || repoState?.fileHashes?.get(fNode.path) || null;
+    const fileStat = statRepoFileFast(rootDir, fNode.path);
+    if (!fileHash && !fileStat)
+        return { scanCache, fileHash: null, fileStat: null, deadLocalCache: null };
+    const cachedDeadLocal = getCachedFileEntry(scanCache, fNode.path, "dead_local", fileHash, fileStat);
+    const counts = cachedDeadLocal?.counts && typeof cachedDeadLocal.counts === "object" ? { ...cachedDeadLocal.counts } : {};
+    return { scanCache, fileHash, fileStat, deadLocalCache: { counts, dirty: false } };
+}
+
+function shortSymbolDisplayName(name) {
+    if (name.includes(".")) return name.split(".").pop();
+    if (name.includes(":")) return name.split(":").pop();
+    return name;
+}
+
+function checkDeadSingleSymbolInFile(sym, ctx) {
+    const { fNode, lines, getStripped, incomingByTarget, importers, repoState, traits, isEntry, skipExports, potentials, issues, deadLocalCache } = ctx;
+    const isFnOrMethod = sym.kind === "function" || sym.kind === "method";
+    if (!isFnOrMethod && !isSafeNonFunctionExportCandidate(sym, fNode)) return;
+    if (isAnonymousSymbolName(sym.name)) return;
+
+    const range = spanRange(sym.span) || { start: 1, end: 1 };
+    if (isFnOrMethod && isTestHookSymbol(sym, lines, range, traits)) return;
+    if (hasInlineSuppression(lines, range.start, "dead_symbols")) return;
+
+    const callers = incomingByTarget.get(sym.id) || new Set();
+    const externalCallers = [...callers].filter((cid) => cid !== sym.id);
+    const shortName = shortSymbolDisplayName(sym.name);
+
+    if (isFnOrMethod && !sym.exported && sym.kind === "function") {
+        if (externalCallers.length === 0) {
+            checkInternalDeadSymbol(fNode, lines, getStripped, sym, range, shortName, externalCallers, traits, isEntry, potentials, issues, deadLocalCache);
+        } else {
+            potentials.dead_symbols += 1;
+        }
+    } else if (sym.exported && !skipExports) {
+        const defLine = lines[range.start - 1] || "";
+        if (sym.aliasOf || /^\s*export\s+type\s+function\b/.test(defLine)) return;
+        if (externalCallers.length === 0) {
+            checkUnreferencedExportInFile(fNode, lines, getStripped, sym, range, shortName, externalCallers, importers, repoState, potentials, issues);
+        } else {
+            potentials.unreferenced_exports += 1;
+        }
+    }
+
+    if (isFnOrMethod) {
+        checkPassthroughWrapperInFile(fNode, lines, sym, range, externalCallers, potentials, issues);
+    }
+}
+
 function checkDeadSymbolsAndWrappersInFile(
     fNode,
     lines,
@@ -378,64 +488,32 @@ function checkDeadSymbolsAndWrappersInFile(
     issues,
     packageEntrypoints = null,
     dynamicLoaderInfo = null,
+    isArtifactTarget = false,
 ) {
-    const ext = extname(fNode.path).toLowerCase();
-    const isLuau = ext === ".luau" || ext === ".lua";
-    const isPy = ext === ".py";
-    const strippedLines = lines.map((l) => stripCodeStringsAndComments(l, isLuau, isPy));
+    let cachedStripped = null;
+    const getStripped = () => {
+        if (!cachedStripped) cachedStripped = getStrippedLinesForFile(fNode.path, repoState.readLines, repoState);
+        return cachedStripped;
+    };
     const isEntry = isEntrypointPath(fNode.path, fileSymbols, packageEntrypoints);
-    const skipExports = isEntry || isDynamicLoaderChild(fNode.path, dynamicLoaderInfo);
-    const traits = detectFileContextTraits(fNode.path, lines, strippedLines);
+    const skipExports = isEntry || isArtifactTarget || isDynamicLoaderChild(fNode.path, dynamicLoaderInfo);
+    const traits = getCachedFileContextTraits(fNode, lines, repoState, getStripped);
+    const { scanCache, fileHash, fileStat, deadLocalCache } = openDeadLocalFileCache(fNode, repoState);
 
+    const ctx = {
+        fNode, lines, getStripped, incomingByTarget, importers, repoState,
+        traits, isEntry, skipExports, potentials, issues, deadLocalCache,
+    };
     for (const sym of fileSymbols) {
-        if (sym.kind !== "function" && sym.kind !== "method") continue;
-        if (isAnonymousSymbolName(sym.name)) continue;
-
-        const range = spanRange(sym.span) || { start: 1, end: 1 };
-        if (isTestHookSymbol(sym, lines, range, traits)) continue;
-        if (hasInlineSuppression(lines, range.start, "dead_symbols")) continue;
-
-        const callers = incomingByTarget.get(sym.id) || new Set();
-        const externalCallers = [...callers].filter((cid) => cid !== sym.id);
-        const shortName = sym.name.includes(".")
-            ? sym.name.split(".").pop()
-            : sym.name.includes(":")
-              ? sym.name.split(":").pop()
-              : sym.name;
-
-        if (!sym.exported && sym.kind === "function") {
-            checkInternalDeadSymbol(
-                fNode,
-                lines,
-                strippedLines,
-                sym,
-                range,
-                shortName,
-                externalCallers,
-                traits,
-                isEntry,
-                potentials,
-                issues,
-            );
-        } else if (sym.exported && !skipExports) {
-            checkUnreferencedExportInFile(
-                fNode,
-                lines,
-                strippedLines,
-                sym,
-                range,
-                shortName,
-                externalCallers,
-                importers,
-                repoState,
-                potentials,
-                issues,
-            );
-        }
-
-        checkPassthroughWrapperInFile(fNode, lines, sym, range, externalCallers, potentials, issues);
+        checkDeadSingleSymbolInFile(sym, ctx);
+    }
+    if (deadLocalCache?.dirty) {
+        setCachedFileEntry(scanCache, fNode.path, "dead_local", fileHash, fileStat, { counts: deadLocalCache.counts });
     }
 }
+
+const FACADE_LOGIC_KINDS = new Set(["function", "class"]);
+const SINGLE_IMPORTER_CALLABLE_KINDS = new Set(["function", "method"]);
 
 function joinMultilineReexportStatements(rawNonEmpty) {
     const nonEmpty = [];
@@ -476,7 +554,7 @@ function checkFacadeModuleInFile(fNode, lines, fileSymbols, issues, packageEntry
     const isPyFile = /\.pyi?$/i.test(fNode.path || "");
     const hasPyAll = isPyFile && nonEmpty.some((l) => /^__all__\s*=/.test(l));
     const reexportCount = nonEmpty.filter((l) => isFacadeReexportLine(l, isPyFile, hasPyAll)).length;
-    const hasLogicSym = fileSymbols.some((s) => s.kind === "function" || s.kind === "class");
+    const hasLogicSym = fileSymbols.some((s) => FACADE_LOGIC_KINDS.has(s.kind));
 
     if (nonEmpty.length >= 1 && reexportCount / nonEmpty.length >= 0.7 && !hasLogicSym) {
         issues.push({
@@ -539,7 +617,7 @@ function checkOrphanOrSingleImporterFile(fNode, lines, fileSymbols, importers, i
         fileSymbols.length <= 2 &&
         !isEntry &&
         !isDynChild &&
-        fileSymbols.some((s) => s.kind === "function" || s.kind === "method");
+        fileSymbols.some((s) => SINGLE_IMPORTER_CALLABLE_KINDS.has(s.kind));
     if (!qualifiesSingleImporter || hasInlineSuppression(lines, 1, "single_importer_files")) return;
     const soleImporter = [...importers][0];
     issues.push({
@@ -560,24 +638,41 @@ function checkOrphanOrSingleImporterFile(fNode, lines, fileSymbols, importers, i
     });
 }
 
-export function checkDeadAndWrapperIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues, rootDir = null) {
-    const { nodeById, symbolsByFile, fileNodes, incomingByTarget, fileImportIn } = ctx;
-    const repoState = { allFileNodes: fileNodes, readLines, tokenIndex: null };
+export function checkDeadAndWrapperIssues(ctx, readLines, zoneMap, ignoreRules, potentials, issues, rootDir = null, sharedRepoState = null) {
+    const { nodeById, symbolsByFile, fileNodes, incomingByTarget, fileImportIn, artifactLiveTargets } = ctx;
+    const repoState = sharedRepoState
+        ? { ...sharedRepoState, allFileNodes: fileNodes, readLines }
+        : { allFileNodes: fileNodes, readLines, tokenIndex: null, strippedByFile: new Map() };
     const packageEntrypoints = rootDir ? loadPackageEntrypoints(rootDir) : null;
-    const dynamicLoaderInfo = collectDynamicLoaderDirs(fileNodes, readLines);
+    const dynamicLoaderInfo = collectDynamicLoaderDirs(fileNodes, readLines, repoState);
     for (const fNode of fileNodes) {
+        if (isArtifactNode(fNode)) continue;
         const zone = zoneMap.get(fNode.path) || "production";
         if (!SCORED_ZONES.has(zone) || ignoreRules.isIgnored(fNode.path, "dead")) continue;
+        const normPath = String(fNode.path || "").replace(/\\/g, "/").replace(/^\.\//, "");
         const lines = readLines(fNode.path) || [];
         const fileSymbols = symbolsByFile.get(fNode.path) || [];
         const importers = collectFileImportersSet(fNode, fileSymbols, fileImportIn, incomingByTarget, nodeById);
+        const isArtifactTarget = Boolean(artifactLiveTargets && artifactLiveTargets.has(normPath));
         potentials.orphaned_files += 1;
         potentials.single_importer_files += 1;
         potentials.facade_modules += 1;
-        const isEntry = isEntrypointPath(fNode.path, fileSymbols, packageEntrypoints);
+        const isEntry = isEntrypointPath(fNode.path, fileSymbols, packageEntrypoints) || isArtifactTarget;
         const isDynChild = isDynamicLoaderChild(fNode.path, dynamicLoaderInfo);
         checkOrphanOrSingleImporterFile(fNode, lines, fileSymbols, importers, isEntry, isDynChild, issues);
         checkFacadeModuleInFile(fNode, lines, fileSymbols, issues, packageEntrypoints);
-        checkDeadSymbolsAndWrappersInFile(fNode, lines, fileSymbols, importers, incomingByTarget, repoState, potentials, issues, packageEntrypoints, dynamicLoaderInfo);
+        checkDeadSymbolsAndWrappersInFile(
+            fNode,
+            lines,
+            fileSymbols,
+            importers,
+            incomingByTarget,
+            repoState,
+            potentials,
+            issues,
+            packageEntrypoints,
+            dynamicLoaderInfo,
+            isArtifactTarget,
+        );
     }
 }

@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
 import { computeInDegree, WALK_RELATIONS } from "../context/symbol-query.js";
+import { ISSUE_STATUS } from "./constants.js";
 import { SCORED_ZONES } from "./zones.js";
 
 export function computeOutDegree(graph) {
@@ -150,7 +151,7 @@ function appendSystemicPatternConcerns(byFile, dismissals, seenFp, concerns) {
 
 function groupScoredOpenIssuesByFile(state, zoneMap) {
     const openIssues = Object.values(state.issues || {}).filter((i) => {
-        if (i.status !== "open" || i.suppressed) return false;
+        if (i.status !== ISSUE_STATUS.OPEN || i.suppressed) return false;
         if (i.file && i.file !== "repo") {
             const z = (zoneMap && typeof zoneMap.get === "function" ? zoneMap.get(i.file) : null) || i.zone;
             if (z && !SCORED_ZONES.has(z)) return false;
@@ -222,7 +223,7 @@ export function cleanupStaleDismissals(state) {
     if (!dismissals || typeof dismissals !== "object") return 0;
     const openIds = new Set(
         Object.values(state.issues || {})
-            .filter((i) => i.status === "open" && !i.suppressed)
+            .filter((i) => i.status === ISSUE_STATUS.OPEN && !i.suppressed)
             .map((i) => i.id),
     );
     let removed = 0;
@@ -268,7 +269,7 @@ function computeCouplingMatrix(graph, nodeById) {
 
 function filterHolisticOpenIssues(state, zoneMap) {
     return Object.values(state.issues || {}).filter((i) => {
-        if (i.status !== "open" || i.suppressed) return false;
+        if (i.status !== ISSUE_STATUS.OPEN || i.suppressed) return false;
         if (i.detector === "hollow_tests") return true;
         if (i.file && i.file !== "repo") {
             const z =

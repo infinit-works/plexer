@@ -14,10 +14,11 @@ import {
     isEntrypointPath,
     matchesFileFilter,
     normalizeGraphShape,
+    reconstructDirectedCycle,
     resolveZone,
 } from "./graph-topology.js";
 import { mintIssueId } from "./state.js";
-import { hasInlineSuppression, SCORED_ZONES } from "./zones.js";
+import { hasInlineSuppression, hasRobloxManifest, SCORED_ZONES } from "./zones.js";
 
 function addRuntimeImportEdgeIfScored(e, nodeById, adj, zoneMap) {
     if (e.typeOnly === true || e.relation !== "imports" || e.confidence === "inferred") return;
@@ -52,13 +53,14 @@ export function detectCircularDeps(graphOrAdj, zoneMap = null, fileFilter = null
     const out = [];
     for (const comp of sccs) {
         if (fileFilter && !comp.some((f) => matchesFileFilter(fileFilter, f))) continue;
+        const ordered = reconstructDirectedCycle(comp, adj);
         const primary = comp[0];
-        const cycleChain = [...comp, comp[0]].join(" → ");
+        const cycleChain = [...ordered, ordered[0]].join(" → ");
         out.push({
             id: mintIssueId("file_cycles", primary, `cycle_${comp.length}`),
             detector: "file_cycles",
             category: "coupling",
-            dimension: "security",
+            dimension: "file_health",
             tier: "T4",
             confidence: "high",
             severity: comp.length >= 3 ? "high" : "medium",
@@ -67,7 +69,7 @@ export function detectCircularDeps(graphOrAdj, zoneMap = null, fileFilter = null
             end_line: 1,
             span: "L1-L1",
             identifier: `${comp.length}-file cycle`,
-            cycle: comp,
+            cycle: ordered,
             summary: `Circular file dependency cycle (${comp.length} files): ${cycleChain}`,
             suggestion: `Break the cycle by extracting shared types/helpers into a leaf module or inverting one dependency edge in ${cycleChain}.`,
         });
@@ -110,7 +112,7 @@ export function detectDirectoryCycles(graphOrAdj, zoneMap = null, fileFilter = n
                 id: mintIssueId("directory_cycles", dirA, dirB),
                 detector: "directory_cycles",
                 category: "coupling",
-                dimension: "security",
+                dimension: "file_health",
                 tier: "T4",
                 confidence: "high",
                 severity: "medium",
@@ -125,12 +127,13 @@ export function detectDirectoryCycles(graphOrAdj, zoneMap = null, fileFilter = n
             });
         } else if (comp.length >= 3) {
             const dirA = comp[0];
-            const cycleChain = [...comp, dirA].join(" → ");
+            const ordered = reconstructDirectedCycle(comp, dirAdjArr);
+            const cycleChain = [...ordered, ordered[0]].join(" → ");
             out.push({
                 id: mintIssueId("directory_cycles", dirA, comp.slice(1).join("->")),
                 detector: "directory_cycles",
                 category: "coupling",
-                dimension: "security",
+                dimension: "file_health",
                 tier: "T4",
                 confidence: "high",
                 severity: "high",
@@ -139,9 +142,9 @@ export function detectDirectoryCycles(graphOrAdj, zoneMap = null, fileFilter = n
                 end_line: 1,
                 span: "L1-L1",
                 identifier: `${comp.length}-dir cycle`,
-                cycle: comp,
+                cycle: ordered,
                 summary: `Circular directory dependency cycle (${comp.length} directories): ${cycleChain}.`,
-                suggestion: `Establish a DAG layering order across ${comp.join(", ")} by extracting shared contracts into a lower-level directory.`,
+                suggestion: `Establish a DAG layering order across ${ordered.join(", ")} by extracting shared contracts into a lower-level directory.`,
             });
         }
     }
@@ -441,7 +444,7 @@ function parseConfiguredLayerList(config) {
     return [];
 }
 
-function evaluateEdgeLayerViolations(srcFile, tgtFile, srcCustom, srcRoblox, srcConv, configuredLayers, issues) {
+function evaluateEdgeLayerViolations(srcFile, tgtFile, srcCustom, srcRoblox, srcConv, configuredLayers, isRobloxRepo, issues) {
     if (srcCustom) {
         const tgtCustom = matchConfiguredLayerIndex(tgtFile, configuredLayers);
         if (tgtCustom && srcCustom.index < tgtCustom.index) {
@@ -464,30 +467,32 @@ function evaluateEdgeLayerViolations(srcFile, tgtFile, srcCustom, srcRoblox, src
             return;
         }
     }
-    const tgtRoblox = classifyRobloxLayer(tgtFile);
-    if (srcRoblox && tgtRoblox && srcRoblox !== tgtRoblox) {
-        const illegalRoblox =
-            (srcRoblox === "shared" && (tgtRoblox === "server" || tgtRoblox === "client")) ||
-            (srcRoblox === "client" && tgtRoblox === "server") ||
-            (srcRoblox === "server" && tgtRoblox === "client");
-        if (illegalRoblox) {
-            issues.push({
-                id: mintIssueId("layer_violation", srcFile, `roblox_${srcRoblox}_to_${tgtRoblox}_${tgtFile}`),
-                detector: "layer_violation",
-                category: "coupling",
-                dimension: "security",
-                tier: "T3",
-                confidence: "high",
-                severity: "high",
-                file: srcFile,
-                line: 1,
-                end_line: 1,
-                span: "L1-L1",
-                identifier: `${srcRoblox} -> ${tgtRoblox}`,
-                summary: `Roblox DataModel boundary violation: \`${srcRoblox}\` module \`${srcFile}\` imports \`${tgtRoblox}\` module \`${tgtFile}\`.`,
-                suggestion: `Keep \`shared\` (\`ReplicatedStorage\`) free of \`client\`/\`server\` imports, and never cross-import between \`client\` and \`server\`.`,
-            });
-            return;
+    if (isRobloxRepo && srcRoblox) {
+        const tgtRoblox = classifyRobloxLayer(tgtFile);
+        if (tgtRoblox && srcRoblox !== tgtRoblox) {
+            const illegalRoblox =
+                (srcRoblox === "shared" && (tgtRoblox === "server" || tgtRoblox === "client")) ||
+                (srcRoblox === "client" && tgtRoblox === "server") ||
+                (srcRoblox === "server" && tgtRoblox === "client");
+            if (illegalRoblox) {
+                issues.push({
+                    id: mintIssueId("layer_violation", srcFile, `roblox_${srcRoblox}_to_${tgtRoblox}_${tgtFile}`),
+                    detector: "layer_violation",
+                    category: "coupling",
+                    dimension: "security",
+                    tier: "T3",
+                    confidence: "high",
+                    severity: "high",
+                    file: srcFile,
+                    line: 1,
+                    end_line: 1,
+                    span: "L1-L1",
+                    identifier: `${srcRoblox} -> ${tgtRoblox}`,
+                    summary: `Roblox DataModel boundary violation: \`${srcRoblox}\` module \`${srcFile}\` imports \`${tgtRoblox}\` module \`${tgtFile}\`.`,
+                    suggestion: `Keep \`shared\` (\`ReplicatedStorage\`) free of \`client\`/\`server\` imports, and never cross-import between \`client\` and \`server\`.`,
+                });
+                return;
+            }
         }
     }
     const tgtConv = classifyConventionalLayer(tgtFile);
@@ -511,16 +516,20 @@ function evaluateEdgeLayerViolations(srcFile, tgtFile, srcCustom, srcRoblox, src
     }
 }
 
-function checkLayerViolationIssues(scoredFileAdj, config, ignoreRules, potentials, issues) {
+function checkLayerViolationIssues(scoredFileAdj, config, ignoreRules, readLines, isRobloxRepo, potentials, issues) {
     potentials.layer_violation = Math.max(1, scoredFileAdj.size);
     const configuredLayers = parseConfiguredLayerList(config);
     for (const [srcFile, targets] of scoredFileAdj.entries()) {
         if (ignoreRules.isIgnored(srcFile, "layer_violation")) continue;
+        const lines = readLines ? readLines(srcFile) || [] : [];
+        if (lines.length > 0 && hasInlineSuppression(lines, 1, "layer_violation")) continue;
         const srcCustom = configuredLayers.length >= 2 ? matchConfiguredLayerIndex(srcFile, configuredLayers) : null;
-        const srcRoblox = classifyRobloxLayer(srcFile);
+        const srcRoblox = isRobloxRepo ? classifyRobloxLayer(srcFile) : null;
         const srcConv = classifyConventionalLayer(srcFile);
         for (const tgtFile of targets) {
-            if (srcFile !== tgtFile) evaluateEdgeLayerViolations(srcFile, tgtFile, srcCustom, srcRoblox, srcConv, configuredLayers, issues);
+            if (srcFile !== tgtFile) {
+                evaluateEdgeLayerViolations(srcFile, tgtFile, srcCustom, srcRoblox, srcConv, configuredLayers, isRobloxRepo, issues);
+            }
         }
     }
 }
@@ -728,10 +737,12 @@ function checkBarrelBloatIssues(ctx, runtimeScoredFileAdj, readLines, zoneMap, i
     }
 }
 
+const ABSTRACT_SYMBOL_KINDS = new Set(["interface", "type", "protocol"]);
+
 function countPackageAbstractSymbols(fPath, symbolsByFile, readLines) {
     const syms = symbolsByFile.get(fPath) || [];
     let total = syms.length;
-    let abstractCount = syms.filter((s) => s.kind === "interface" || s.kind === "type" || s.kind === "protocol" || s.abstract).length;
+    let abstractCount = syms.filter((s) => ABSTRACT_SYMBOL_KINDS.has(s.kind) || s.abstract).length;
     if (abstractCount === 0 && readLines) {
         for (const l of readLines(fPath) || []) {
             if (/^\s*export\s+(?:interface|type|abstract\s+class)\b/.test(l)) {
@@ -770,8 +781,13 @@ function measurePackageCouplingMetrics(dirFiles, ctx, scoredFileAdj, readLines, 
     return { ca, ce, internalEdges, instability, abstractness, distance };
 }
 
+const INTERFACE_CAPABLE_EXT_RE = /\.(?:tsx?|mts|cts|java|cs|kt|kts|go|rs|swift|cpp|cc|hpp|php|scala)$/i;
+
 function evaluateDirZoneOfPain(dir, dirFiles, ctx, scoredFileAdj, readLines, zoneMap, ignoreRules, issues) {
     if (dir === "." || dirFiles.length < 3) return;
+    // Robert Martin's abstractness (`A = 0` Zone of Pain) only applies to languages with interface/abstract/trait constructs.
+    // Do not penalize plain JS/Python/Luau directories that lack interfaces.
+    if (!dirFiles.some((f) => INTERFACE_CAPABLE_EXT_RE.test(f))) return;
     const repFile = dirFiles[0];
     if (ignoreRules.isIgnored(repFile, "coupling") || ignoreRules.isIgnored(repFile, "package_census")) return;
     const m = measurePackageCouplingMetrics(dirFiles, ctx, scoredFileAdj, readLines, zoneMap);
@@ -814,50 +830,58 @@ function checkPackageCensusIssues(ctx, filesByDir, scoredFileAdj, runtimeScoredF
     checkBarrelBloatIssues(ctx, runtimeScoredFileAdj, readLines, zoneMap, ignoreRules, issues);
 }
 
-export function runCouplingAndLayerGraphChecks(graph, ctx, readLines, zoneMap, ignoreRules, wantCoupling, config, opts, potentials, issues) {
+function buildScoredCouplingAdjacencies(ctx, zoneMap, ignoreRules) {
     const scoredFileAdj = new Map();
     const runtimeScoredFileAdj = new Map();
     for (const fNode of ctx.fileNodes) {
         const zone = zoneMap.get(fNode.path) || "production";
-        if (!SCORED_ZONES.has(zone)) continue;
-        if (ignoreRules.isIgnored(fNode.path, "coupling")) continue;
+        if (!SCORED_ZONES.has(zone) || ignoreRules.isIgnored(fNode.path, "coupling")) continue;
         const outs = [...(ctx.fileImportOut.get(fNode.path) || [])].filter((t) => SCORED_ZONES.has(zoneMap.get(t) || "production"));
         const runtimeOuts = [...(ctx.runtimeFileImportOut.get(fNode.path) || [])].filter((t) => SCORED_ZONES.has(zoneMap.get(t) || "production"));
         scoredFileAdj.set(fNode.path, outs);
         runtimeScoredFileAdj.set(fNode.path, runtimeOuts);
     }
-    checkCycleAndDirectoryCouplingIssues(runtimeScoredFileAdj, potentials, issues);
-    checkLayerViolationIssues(runtimeScoredFileAdj, config, ignoreRules, potentials, issues);
+    return { scoredFileAdj, runtimeScoredFileAdj };
+}
 
-    const explicitLayerViolations = detectLayerViolations(graph, zoneMap, config, opts.fileFilter || null, opts.plan || null, ctx.nodeById)
-        .filter((iss) => !ignoreRules.isIgnored(iss.file, "layer_violation"));
+function appendExplicitLayerViolations(graph, ctx, zoneMap, config, ignoreRules, readLines, opts, issues) {
+    const explicit = detectLayerViolations(graph, zoneMap, config, opts.fileFilter || null, opts.plan || null, ctx.nodeById)
+        .filter((iss) => {
+            if (ignoreRules.isIgnored(iss.file, "layer_violation")) return false;
+            const lines = readLines ? readLines(iss.file) || [] : [];
+            return !(lines.length > 0 && hasInlineSuppression(lines, iss.line || 1, "layer_violation"));
+        });
     const existingIds = new Set(issues.map((i) => i.id));
-    for (const lv of explicitLayerViolations) {
+    for (const lv of explicit) {
         if (!existingIds.has(lv.id)) {
             issues.push(lv);
             existingIds.add(lv.id);
         }
     }
+}
 
-    if (wantCoupling) {
-        potentials.temporal_coupling = Math.max(1, scoredFileAdj.size);
-        const wantTemporal = !opts.detectorFilter || opts.detectorFilter.has("temporal_coupling") || opts.detectorFilter.has("coupling");
-        if (opts.rootDir && wantTemporal) {
-            const tempIssues = detectTemporalCoupling(
-                graph,
-                opts.rootDir,
-                opts.contextDir || null,
-                zoneMap,
-                config,
-                opts.fileFilter || null,
-                { gitHistory: opts.gitHistory || null, nodeById: ctx.nodeById },
-            ).filter((iss) => !ignoreRules.isIgnored(iss.file, "coupling"));
-            issues.push(...tempIssues);
-        }
-        checkImportAffinityIssues(scoredFileAdj, ctx.fileImportIn, zoneMap, potentials, issues);
-        const filesByDir = checkDirectoryShapeIssues(ctx.fileNodes, zoneMap, potentials, issues);
-        checkPackageCensusIssues(ctx, filesByDir, scoredFileAdj, runtimeScoredFileAdj, readLines, zoneMap, ignoreRules, potentials, issues);
-        checkPrivateSymbolAccessIssues(ctx, zoneMap, ignoreRules, potentials, issues);
-        checkNamingInconsistencyIssues(filesByDir, potentials, issues);
+export function runCouplingAndLayerGraphChecks(graph, ctx, readLines, zoneMap, ignoreRules, wantCoupling, config, opts, potentials, issues) {
+    const { scoredFileAdj, runtimeScoredFileAdj } = buildScoredCouplingAdjacencies(ctx, zoneMap, ignoreRules);
+    const isRobloxRepo =
+        (opts.rootDir ? hasRobloxManifest(opts.rootDir) : false) ||
+        ctx.fileNodes.some((f) => /\.(?:luau|lua)$/i.test(f.path || ""));
+    checkCycleAndDirectoryCouplingIssues(runtimeScoredFileAdj, potentials, issues);
+    checkLayerViolationIssues(runtimeScoredFileAdj, config, ignoreRules, readLines, isRobloxRepo, potentials, issues);
+    appendExplicitLayerViolations(graph, ctx, zoneMap, config, ignoreRules, readLines, opts, issues);
+    if (!wantCoupling) return;
+
+    potentials.temporal_coupling = Math.max(1, scoredFileAdj.size);
+    const wantTemporal = !opts.detectorFilter || opts.detectorFilter.has("temporal_coupling") || opts.detectorFilter.has("coupling");
+    if (opts.rootDir && wantTemporal) {
+        const tempIssues = detectTemporalCoupling(
+            graph, opts.rootDir, opts.contextDir || null, zoneMap, config, opts.fileFilter || null,
+            { gitHistory: opts.gitHistory || null, nodeById: ctx.nodeById },
+        ).filter((iss) => !ignoreRules.isIgnored(iss.file, "coupling"));
+        issues.push(...tempIssues);
     }
+    checkImportAffinityIssues(scoredFileAdj, ctx.fileImportIn, zoneMap, potentials, issues);
+    const filesByDir = checkDirectoryShapeIssues(ctx.fileNodes, zoneMap, potentials, issues);
+    checkPackageCensusIssues(ctx, filesByDir, scoredFileAdj, runtimeScoredFileAdj, readLines, zoneMap, ignoreRules, potentials, issues);
+    checkPrivateSymbolAccessIssues(ctx, zoneMap, ignoreRules, potentials, issues);
+    checkNamingInconsistencyIssues(filesByDir, potentials, issues);
 }

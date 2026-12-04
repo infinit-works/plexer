@@ -302,8 +302,19 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
             );
 
             // 6. Resolve, Strict Attestation Validation on `skip --permanent`, and `suppress`
-            const firstId = nextRes.queue.items[0].id;
-            const secondId = nextRes.queue.items[1].id;
+            const freshNext = px.health(tmp, { action: "next", count: 5 });
+            const openItems = freshNext.queue?.items ?? [];
+            const firstId = openItems[0]?.id ?? nextRes.queue.items[0].id;
+            const secondId = openItems[1]?.id ?? nextRes.queue.items[1].id;
+            if (nextRes.queue.items[0].id !== firstId) {
+                const dupRes = px.health(tmp, {
+                    action: "resolve",
+                    patterns: [nextRes.queue.items[0].id],
+                    note: "Already fixed via autofix",
+                    confirm: true,
+                });
+                assert.equal(dupRes.status, "already_resolved");
+            }
             const resOut = px.health(tmp, {
                 action: "resolve",
                 patterns: [firstId],
@@ -469,7 +480,7 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
             assert.equal(resetRes.status, "reset");
             assert.deepEqual(resetRes.plan.clusters, {});
 
-            // 10. MCP tool `plexer_health` (`status`, `tree`, `detect`, `show`, and disallowed `autofix`)
+            // 10. MCP tool `plexer_health` (`status`, `tree`, `detect`, `show`, `autofix` dry-run, and unknown action guard)
             const mcpRes = await callTool(tmp, "plexer_health", { action: "status" });
             assert.equal(mcpRes.isError, false);
             assert.ok(mcpRes.text.includes("plexer health"));
@@ -482,7 +493,10 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
             assert.equal(mcpShow.isError, false);
             assert.ok(mcpShow.text.trim().length > 0 && mcpShow.text.includes("plexer health show"));
 
-            const mcpBadAction = await callTool(tmp, "plexer_health", { action: "autofix" });
+            const mcpAutofix = await callTool(tmp, "plexer_health", { action: "autofix", options: { dry_run: true } });
+            assert.equal(mcpAutofix.isError, false);
+
+            const mcpBadAction = await callTool(tmp, "plexer_health", { action: "nonexistent_action" });
             assert.equal(mcpBadAction.isError, true);
             assert.ok(mcpBadAction.text.includes("invalid health action"));
 
@@ -877,13 +891,20 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
                 "export keyword should be stripped from unreferencedExportFn",
             );
 
-            // Track 1: Suspect-disappearance guard (`debug_logs` had 6 findings; removing all 6 at once without autofix triggers suspect hold on scan #2)
+            // Track 1: Suspect-disappearance guard — removing 6 debug_logs while potentials > 0 auto-resolves cleanly;
+            // dropping >=15 open findings to 0 in one scan triggers suspect hold until `--force-resolve` confirms.
+            const uiBeforeBulk = readFileSync(join(tmp, "src", "app", "ui.ts"), "utf8");
+            const extraDebug = Array.from({ length: 12 }, (_, idx) => `console.log('DEBUG bulk_${idx}', ${idx});`).join("\n");
+            writeFileSync(join(tmp, "src", "app", "ui.ts"), `${uiBeforeBulk}\n${extraDebug}\n`, "utf8");
+            await px.graph(tmp);
+            px.health(tmp, { action: "scan" });
+
             writeFileSync(
                 join(tmp, "src", "util", "math.ts"),
                 mathAfterUnref.replace("console.log('DEBUG math', renderApp());", "renderApp();"),
                 "utf8",
             );
-            const uiClean = readFileSync(join(tmp, "src", "app", "ui.ts"), "utf8")
+            const uiClean = uiBeforeBulk
                 .split("\n")
                 .filter((l) => !l.includes("DEBUG "))
                 .join("\n");
@@ -892,15 +913,15 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
 
             const scan2 = px.health(tmp, { action: "scan" });
             assert.ok(
-                scan2.diff.suspect_held_count >= 5,
-                `expected >=5 debug_logs findings to be suspect-held when dropping to 0, got ${scan2.diff.suspect_held_count}`,
+                scan2.diff.suspect_held_count >= 15,
+                `expected >=15 debug_logs findings to be suspect-held when dropping to 0, got ${scan2.diff.suspect_held_count}`,
             );
             assert.ok(scan2.diff.suspect_detectors.includes("debug_logs"));
 
             // Passing `forceResolve: true` confirms the disappearance and auto-resolves them
             const scan3 = px.health(tmp, { action: "scan", forceResolve: true });
             assert.equal(scan3.diff.suspect_held_count, 0);
-            assert.ok(scan3.diff.auto_resolved_count >= 5);
+            assert.ok(scan3.diff.auto_resolved_count >= 15);
 
             // Track 3: Commit-log status, record, history, and PR Markdown
             const clStatus = px.health(tmp, {
@@ -1186,18 +1207,24 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
             });
             assert.ok(expYaml.exported.includes("Decouple client bridge"));
 
-            // Suspect detector zero-drop protection in reconcileIssues
+            // Suspect detector zero-drop protection in reconcileIssues (requires >=5 issues dropping to 0 when detector potential is 0)
             const mockState = {
                 scan_count: 5,
                 issues: {
                     "detA::f1::r": { id: "detA::f1::r", detector: "detA", status: "open", file: "f1.ts" },
                     "detA::f2::r": { id: "detA::f2::r", detector: "detA", status: "open", file: "f2.ts" },
                     "detA::f3::r": { id: "detA::f3::r", detector: "detA", status: "open", file: "f3.ts" },
+                    "detA::f4::r": { id: "detA::f4::r", detector: "detA", status: "open", file: "f4.ts" },
+                    "detA::f5::r": { id: "detA::f5::r", detector: "detA", status: "open", file: "f5.ts" },
                 },
                 suppressions: [],
             };
-            const recGuard = reconcileIssues(mockState, [], null, { isScopedScan: false, forceResolve: false });
-            assert.ok(recGuard.suspectDetectors.includes("detA"), "3->0 drop without forceResolve flags suspect detector");
+            const recGuard = reconcileIssues(mockState, [], null, {
+                isScopedScan: false,
+                forceResolve: false,
+                potentials: { detA: 0 },
+            });
+            assert.ok(recGuard.suspectDetectors.includes("detA"), "5->0 drop with potential=0 flags suspect detector");
             assert.equal(mockState.issues["detA::f1::r"].status, "open", "suspect detector issues remain open");
 
             // Repair state from plan
@@ -1768,7 +1795,8 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
             });
             assert.equal(impValid.status, "imported");
 
-            // Resolve the subjective review finding without --force (verified: false)
+            // Resolve the subjective review finding without verification — must NOT inflate scores.strict until re-reviewed
+            const beforeRevStrict = impValid.scores.strict;
             const revItems = px.health(tmp, { action: "show", patterns: ["review::*"], status: "open" }).items;
             assert.equal(revItems.length, 1);
             const revResolved = px.health(tmp, {
@@ -1778,9 +1806,14 @@ describe("plexer health (living plan loop, 20-dim review, Luau/Roblox & parity u
                 note: "extracted billing collaborator",
             });
             assert.equal(revResolved.status, "resolved");
+            assert.equal(
+                revResolved.scores.strict,
+                beforeRevStrict,
+                "unverified resolved review finding must continue penalizing scores.strict until verified by re-review",
+            );
             assert.ok(
-                revResolved.scores.verified < revResolved.scores.strict,
-                "unverified resolved review finding must still penalize scores.verified while crediting scores.strict",
+                revResolved.scores.verified <= revResolved.scores.strict,
+                "unverified resolved review finding must also keep scores.verified bounded",
             );
 
             // Now trigger target_anchored_reset on only `low_level_elegance` and verify `mid_level_elegance` (88) is preserved
