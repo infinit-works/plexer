@@ -1,6 +1,6 @@
 {
 	"name": "@plexer/cli",
-	"version": "3.2.0",
+	"version": "4.0.0",
 	"description": "Offline structural code graph for AI coding agents.",
 	"type": "module",
 	"bin": {
@@ -39,10 +39,11 @@
 	"preferGlobal": true,
 	"files": [
 		"bin",
+		"scripts",
 		"src",
 		"grammars",
 		"agents",
-		"assets",
+		"assets/logo.svg",
 		"rules",
 		"skills",
 		"sidecars",
@@ -57,28 +58,40 @@
 		".": {
 			"types": "./src/index.d.ts",
 			"default": "./src/index.js"
-		}
+		},
+		"./package.json": "./package.json"
 	},
 	"scripts": {
+		"build:shim": "node scripts/build-shim.js",
+		"health:gate": "PLEXER_NO_DAEMON=1 node bin/plexer.js health --no-refresh --fail-on high",
 		"test": "PLEXER_NO_DAEMON=1 node --test",
 		"bench": "node bench/run.js",
 		"bench:hard": "node bench/run.js --fixtures --hard --gate",
 		"bench:scale": "node bench/scale-stress.js --nodes 25000 --gate",
+		"bench:health": "node bench/health-eval.js --gate",
+		"bench:refactor": "node bench/refactor-eval.js --gate",
+		"bench:ladder": "node bench/latency-ladder.js --gate",
 		"bench:leakage": "node bench/audit-leakage.js --suite all",
 		"bench:extract": "node bench/extract-ground-truth.js --gate",
 		"bench:middleware": "node bench/eval-middleware.js --gate",
+		"bench:activation": "node bench/eval-activation.js --gate",
+		"bench:sessions": "node bench/audit-sessions.js",
 		"bench:drift": "node bench/drift-eval.js --gate",
 		"bench:drift:ab": "node bench/drift-ab.js",
 		"bench:viz": "node bench/viz-bench.js --gate",
+		"bench:v4": "node bench/v4-engines-eval.js --gate",
+		"bench:peak": "node bench/peak-eval.js --gate",
 		"bench:v3:replay": "node bench/v3/replay-real.js --split all",
 		"bench:v3:replay:gate": "node bench/v3/replay-real.js --split all --gate",
-		"eval:zero": "npm test && npm run bench:leakage && npm run bench:extract && npm run bench:middleware && npm run bench:drift && npm run bench:v3:replay:gate && npm run bench:hard && npm run bench:viz",
+		"eval:zero": "npm test && npm run bench:leakage && npm run bench:extract && npm run bench:middleware && npm run bench:activation && npm run bench:drift && npm run bench:health && npm run bench:refactor && npm run bench:v4 && npm run bench:ladder && npm run bench:scale && npm run bench:v3:replay:gate && npm run bench:hard && npm run bench:viz && npm run bench:peak",
 		"bench:v3:dry": "node bench/v3/run-ab.js --dry-run",
 		"bench:v3:stress:dry": "node bench/v3/run-ab.js --suite stress --dry-run",
+		"bench:realistic:dry": "node bench/v3/run-ab.js --suite realistic --dry-run",
+		"bench:edge:dry": "node bench/v3/run-ab.js --suite edge --dry-run",
+		"bench:peak:dry": "node bench/v3/run-ab.js --suite peak --dry-run",
 		"bench:chart": "node bench/chart.js"
 	},
 	"dependencies": {
-		"commander": "^15.0.0",
 		"tree-sitter-wasm": "^2.0.4",
 		"web-tree-sitter": "^0.27.1"
 	},

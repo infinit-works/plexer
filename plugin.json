@@ -1,7 +1,8 @@
 {
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "plexer",
   "displayName": "Plexer",
-  "version": "3.2.0",
+  "version": "4.0.0",
   "description": "Offline code graph, Turn-0 span retrieval, anti-pagination file hooks, and live health treemap visualizer for coding agents.",
   "author": "Infinit Works",
   "homepage": "https://github.com/infinit-works/plexer#readme",
