@@ -1,6 +1,3 @@
-/**
- * Deterministic shell output compressor & safe auto-wrap classifier (`src/exec/compress.js`).
- */
 import { appendSpillHint, formatSpillHint, normalizeTerminalOutput } from './filters/ansi.js';
 import { isTestRunnerCommand, filterTestOutput } from './filters/tests.js';
 import { detectGitSubcommand, filterGitOutput } from './filters/git.js';
@@ -12,57 +9,85 @@ const INTERACTIVE_CMD_RE = /^\s*(?:vim|nvim|vi|nano|less|more|man|ssh|top|htop|b
 const MUTATING_OR_TRIVIAL_RE = /^\s*(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|kill|pkill|sudo|su|pwd|which|type|true|false|export|unset|cd|git\s+(?:add|commit|push|pull|fetch|checkout|switch|merge|rebase|reset|stash\s+(?:push|pop|drop|apply)|tag|cherry-pick|clean))\b/i;
 const ALREADY_PLEXER_RE = /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)*)(?:env\s+(?:-[A-Za-z]+\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:npx\s+(?:--no-install\s+)?)?(?:node\s+\S*plexer\S*|(?:\S*\/)?plexer)\b/;
 const BARE_REPL_RE = /^\s*(?:node|python3?|irb|lua|luau)\s*$/;
-
-const AUTO_ELIGIBLE_RE = /(?:^|\s)(?:node\s+(?:--test|-e\b|\S+\.[cm]?js\b)|npm\s+(?:test|run|install|ci|audit)\b|pnpm\s+(?:test|run|install|build|lint)\b|yarn\s+(?:test|build|lint)\b|bun\s+test\b|npx\b|pytest\b|python3?\s+(?:-m\s+\S+|-c\b|\S+\.py\b)|vitest\b|jest\b|go\s+(?:test|build|vet)\b|cargo\s+(?:test|check|clippy|build)\b|tsc\b|eslint\b|biome\b|selene\b|stylua\b|luau-lsp\b|luau\b|lune\b|studio\s+run\b|ruff\b|mypy\b|make\b|cmake\b|mvn\b|gradle\b|dotnet\b|uv\b|poetry\b|docker\b|kubectl\b|terraform\b|git\s+(?:-C\s+\S+\s+)?(?:diff|log|show|blame)\b|gh\s+(?:pr|issue|run|api)\b|set\s+-[a-z]*e)/i;
-
+const AUTO_ELIGIBLE_RE = /(?:^|\s)(?:node\s+--test\b|npm\s+(?:test|run|install|ci|audit|build|lint)\b|pnpm\s+(?:test|run|install|build|lint)\b|yarn\s+(?:test|build|lint)\b|bun\s+test\b|npx\s+(?:tsc|pyright|basedpyright|eslint|biome|vitest|jest|webpack|vite|next|rollup|esbuild|prettier|tsup|turbo|nx)\b|pytest\b|python3?\s+(?:-m\s+(?:pytest|unittest|mypy|pyright|basedpyright|ruff|flake8|pylint|pip|build)\b|\S*sert\.py\b)|vitest\b|jest\b|go\s+(?:test|build|vet)\b|cargo\s+(?:test|check|clippy|build)\b|tsc\b|(?:based)?pyright\b|eslint\b|biome\b|selene\b|luau-lsp\b|studio\s+run\b|ruff\b|mypy\b|make\b|cmake\b|mvn\b|gradle\b|dotnet\b|uv\b|poetry\b|docker\s+(?:build|compose)\b|kubectl\b|terraform\b)/i;
 const INTERACTIVE_INFRA_RE = /(?:^|\s)(?:docker\s+(?:exec|attach|login)\b|docker\s+run\b[^\n;|&]*(?:\s-(?:[a-zA-Z]*[it][a-zA-Z]*)|\s--(?:interactive|tty)\b)|kubectl\s+(?:[^\n;|&]*\s)?(?:exec|attach|edit|port-forward|proxy)\b|kubectl\s+run\b[^\n;|&]*(?:\s-(?:[a-zA-Z]*[it][a-zA-Z]*)|\s--(?:interactive|tty)\b)|terraform\s+(?:console|login)\b)/i;
+const WATCH_OR_DEV_CMD_RE = /(?:^|\s)(?:--watch(?:All|-files)?\b|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|watch)(?:\s|$)|(?:npx\s+)?(?:next|nuxt|astro|remix|wrangler|svelte-kit|expo)\s+dev(?:\s|$)|(?:npx\s+)?(?:nodemon|tsx\s+watch)\b|docker(?:\s+|-)compose\b[^\n;|&]*\bup\b|docker\s+logs\b[^\n;|&]*(?:-f|--follow)\b|kubectl\s+logs\b[^\n;|&]*(?:-f|--follow)\b|tsc\b[^\n;|&]*\s-w(?:\s|$))/i;
 const TERRAFORM_APPLY_RE = /(?:^|\s)terraform\s+(?:apply|destroy)\b/i;
 const TERRAFORM_AUTO_APPROVE_RE = /(?:^|\s)--?auto-approve(?:\s|$)/i;
-const BOUNDED_GIT_LOG_RE = /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)(?:env\s+(?:-C\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?git\s+(?:-C\s+\S+\s+)?log\b/i;
-const BOUNDED_GIT_DIFF_RE = /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)(?:env\s+(?:-C\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?git\s+(?:-C\s+\S+\s+)?diff\b/i;
-
-const CACHEABLE_READONLY_RE = /^\s*(?:env\s+(?:-C\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:git\s+(?:-C\s+\S+\s+)?(?:status|diff|log|show|branch)\b|npm\s+test\b|node\s+--test\b|pytest\b|python3?\s+-m\s+pytest\b|vitest\s+run\b|jest\b|go\s+test\b|cargo\s+(?:test|check|clippy)\b|tsc\s+--noEmit\b|eslint\b|selene\b|luau-lsp\b|ruff\s+check\b|mypy\b|ls\b|find\b)/i;
+const ENV_PREFIX = String.raw`^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)(?:env\s+(?:-C\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?`;
+const BOUNDED_GIT_LOG_RE = new RegExp(`${ENV_PREFIX}git\\s+(?:-C\\s+\\S+\\s+)?log\\b`, 'i');
+const BOUNDED_GIT_DIFF_RE = new RegExp(`${ENV_PREFIX}git\\s+(?:-C\\s+\\S+\\s+)?diff\\b`, 'i');
+const CACHEABLE_READONLY_RE = /^\s*(?:env\s+(?:-C\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:git\s+(?:-C\s+\S+\s+)?(?:status|diff|log|show|branch)\b|npm\s+test\b|node\s+--test\b|pytest\b|python3?\s+-m\s+pytest\b|vitest\s+run\b|jest\b|go\s+test\b|cargo\s+(?:test|check|clippy)\b|tsc\s+--noEmit\b|(?:based)?pyright\b|eslint\b|selene\b|luau-lsp\b|ruff\s+check\b|mypy\b|ls\b|find\b)/i;
 const CACHEABLE_FIND_RE = /^\s*(?:env\s+(?:-C\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?find\b/i;
 const MUTATING_FIND_FLAG_RE = /(?:^|\s)-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)(?:\s|$)/;
 const CACHEABLE_GIT_BRANCH_RE = /^\s*(?:env\s+(?:-C\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?git\s+(?:-C\s+\S+\s+)?branch(?:\s+(.*))?$/i;
+const INLINE_SCRIPT_CMD_RE = new RegExp(`${ENV_PREFIX}(?:node\\s+(?:-e|--eval)\\b|python3?\\s+-c\\b)`, 'i');
+const EXPLICIT_JSON_CMD_RE = /(?:^|\s)(?:--json\b|--format(?:=|\s+)json\b|--output(?:=|\s+)json\b|-o\s+json\b)/i;
 
-const GIT_BRANCH_RO_BOOL_FLAGS = new Set([
-    '-l', '--list', '-a', '--all', '-r', '--remotes', '--show-current',
-    '-v', '-vv', '--verbose', '--no-abbrev', '--no-color', '--no-column',
-    '-i', '--ignore-case',
-]);
-const GIT_BRANCH_RO_VALUE_FLAGS = new Set([
-    '--contains', '--no-contains', '--merged', '--no-merged',
-    '--points-at', '--format', '--sort', '--abbrev', '--color', '--column',
-]);
+const GIT_BRANCH_RO_BOOL_FLAGS = new Set(['-l', '--list', '-a', '--all', '-r', '--remotes', '--show-current', '-v', '-vv', '--verbose', '--no-abbrev', '--no-color', '--no-column', '-i', '--ignore-case']);
+const GIT_BRANCH_RO_VALUE_FLAGS = new Set(['--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--format', '--sort', '--abbrev', '--color', '--column']);
 
-function isBoundedSingleGitCommand(raw) {
-    if (isCompoundShellCommand(raw)) return false;
-    if (BOUNDED_GIT_LOG_RE.test(raw)) {
-        return /(?:^|\s)(?:-n\s*\d+|--max-count(?:=|\s+)\d+|-\d+\b|--\s+\S)/.test(raw);
+const stripQuoted = (s) => String(s || '').replace(/'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"/g, '""');
+const HEREDOC_SCAN_RE = /'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|(?:^|\s)#[^\n]*|(?<!<)<<(-?)(?!<)[ \t]*(?:(['"])([^'"\n]+)\2|\\?([^\s;|&<>()'"\\]+))/g;
+const TOP_LEVEL_PIPE_SCAN_RE = /'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"|\\.|(?:^|\s)#[^\n]*|\|\||(\|)/g;
+
+function extractLineHeredocDelims(line) {
+    const delims = [];
+    HEREDOC_SCAN_RE.lastIndex = 0;
+    let m;
+    while ((m = HEREDOC_SCAN_RE.exec(line)) !== null) {
+        const delim = m[3] || m[4];
+        if (delim) delims.push({ delim, stripTabs: m[1] === '-' });
     }
-    if (BOUNDED_GIT_DIFF_RE.test(raw)) {
-        if (/(?:^|\s)(?:--stat|--shortstat|--numstat|--name-only|--name-status|--\s+\S)/.test(raw))
-            return true;
-        const afterDiff = raw.replace(BOUNDED_GIT_DIFF_RE, '').trim();
-        if (!afterDiff) return false;
-        const toks = afterDiff.split(/\s+/).filter((t) => t && !t.startsWith('-'));
-        return toks.some((t) => /\.[A-Za-z0-9]{1,8}$/.test(t) || t.includes('/'));
+    return delims;
+}
+
+function stripHeredocBodies(input) {
+    const raw = String(input || '');
+    if (!raw.includes('<<')) return raw;
+    const out = [];
+    const pending = [];
+    for (const line of raw.split(/\r?\n/)) {
+        if (pending.length > 0) {
+            const { delim, stripTabs } = pending[0];
+            if ((stripTabs ? line.replace(/^\t+/, '') : line) === delim) pending.shift();
+            continue;
+        }
+        out.push(line);
+        const delims = extractLineHeredocDelims(line);
+        if (delims.length > 0) pending.push(...delims);
+    }
+    return out.join('\n');
+}
+
+function hasTopLevelPipe(input) {
+    if (!input.includes('|')) return false;
+    TOP_LEVEL_PIPE_SCAN_RE.lastIndex = 0;
+    let m;
+    while ((m = TOP_LEVEL_PIPE_SCAN_RE.exec(input)) !== null) {
+        if (m[1]) return true;
     }
     return false;
 }
 
-function classifyGitBranchFlag(tok) {
-    if (tok === '-l' || tok === '--list') return 'list';
-    if (GIT_BRANCH_RO_BOOL_FLAGS.has(tok) || /^-[alrv]+$/.test(tok)) {
-        return tok.includes('l') ? 'list' : 'bool';
-    }
-    const eq = tok.indexOf('=');
-    const flagName = eq > 0 ? tok.slice(0, eq) : tok;
-    if (GIT_BRANCH_RO_VALUE_FLAGS.has(flagName)) {
-        return eq < 0 ? 'value_next' : 'value_inline';
-    }
-    return 'invalid';
+export function isExplicitJsonCommand(cmd) {
+    const raw = String(cmd ?? '');
+    if (!raw) return false;
+    return EXPLICIT_JSON_CMD_RE.test(stripQuoted(raw));
+}
+
+export function isCompoundShellCommand(cmd) {
+    const raw = String(cmd || '');
+    return raw.includes('\n') || /&&|\|\||[;|]/.test(stripQuoted(raw));
+}
+
+function isBoundedSingleGitCommand(raw) {
+    if (isCompoundShellCommand(raw)) return false;
+    if (BOUNDED_GIT_LOG_RE.test(raw)) return /(?:^|\s)(?:-n\s*\d+|--max-count(?:=|\s+)\d+|-\d+\b|--\s+\S)/.test(raw);
+    if (!BOUNDED_GIT_DIFF_RE.test(raw)) return false;
+    if (/(?:^|\s)(?:--stat|--shortstat|--numstat|--name-only|--name-status|--\s+\S)/.test(raw)) return true;
+    const toks = raw.replace(BOUNDED_GIT_DIFF_RE, '').trim().split(/\s+/).filter((t) => t && !t.startsWith('-'));
+    return toks.some((t) => /\.[A-Za-z0-9]{1,8}$/.test(t) || t.includes('/'));
 }
 
 function isReadOnlyGitBranch(raw) {
@@ -70,214 +95,282 @@ function isReadOnlyGitBranch(raw) {
     if (!m) return true;
     const rest = (m[1] ?? '').trim();
     if (!rest) return true;
-    const toks = rest.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
-    let hasListFlag = false;
-    let expectOptionalRef = false;
-    for (const tok of toks) {
-        if (tok === '--') return hasListFlag;
+    let hasList = false, expectRef = false;
+    for (const tok of rest.match(/'[^']*'|"[^"]*"|\S+/g) ?? []) {
+        if (tok === '--') return hasList;
         if (tok.startsWith('-')) {
-            expectOptionalRef = false;
-            const kind = classifyGitBranchFlag(tok);
-            if (kind === 'invalid') return false;
-            if (kind === 'list') hasListFlag = true;
-            else if (kind === 'value_next') expectOptionalRef = true;
-            continue;
+            expectRef = false;
+            if (tok === '-l' || tok === '--list') { hasList = true; continue; }
+            if (GIT_BRANCH_RO_BOOL_FLAGS.has(tok) || /^-[alrv]+$/.test(tok)) { if (tok.includes('l')) hasList = true; continue; }
+            const eq = tok.indexOf('=');
+            const flag = eq > 0 ? tok.slice(0, eq) : tok;
+            if (!GIT_BRANCH_RO_VALUE_FLAGS.has(flag)) return false;
+            if (eq < 0) expectRef = true;
+        } else if (expectRef) {
+            expectRef = false;
+        } else if (!hasList) {
+            return false;
         }
-        if (expectOptionalRef) {
-            expectOptionalRef = false;
-            continue;
-        }
-        if (!hasListFlag) return false;
     }
     return true;
 }
 
-/**
- * Decide whether a shell command is safe and beneficial to auto-wrap in `plexer exec`.
- * Conservative by design: never wraps daemons, interactive apps, already-plexer commands,
- * explicitly tiny head/tail pipelines, fast search/listing commands, or trivial mutating commands.
- */
+function isWatchOrDevCommand(unquoted) {
+    if (WATCH_OR_DEV_CMD_RE.test(unquoted)) return true;
+    if (/(?:^|\s)(?:npx\s+(?:--no-install\s+)?)?vitest\b/i.test(unquoted)
+        && !/\bvitest\b[^\n;|&]*(?:\b(?:run|bench|typecheck|list|related)\b|--run\b)/i.test(unquoted)) {
+        return true;
+    }
+    return false;
+}
+
 export function shouldAutoCompressCommand(cmd, opts = {}) {
     if (opts.isDaemon) return false;
     const raw = String(cmd ?? '').trim();
     if (!raw || raw.length < 3 || raw.length > 16000) return false;
-    if (ALREADY_PLEXER_RE.test(raw)) return false;
-    if (INTERACTIVE_CMD_RE.test(raw) || BARE_REPL_RE.test(raw)) return false;
-    if (INTERACTIVE_INFRA_RE.test(raw)) return false;
-    if (TERRAFORM_APPLY_RE.test(raw) && !TERRAFORM_AUTO_APPROVE_RE.test(raw)) return false;
-    // Skip single-line trivial/mutating commands (allow multiline scripts that run tests/checks)
-    if (!raw.includes('\n') && MUTATING_OR_TRIVIAL_RE.test(raw)) return false;
-    if (ALREADY_BOUNDED_TAIL_RE.test(raw)) return false;
-    if (isBoundedSingleGitCommand(raw)) return false;
-    // Do not wrap backgrounded commands ending in single `&`
-    if (/(?:^|[^&])&\s*$/.test(raw)) return false;
-    return AUTO_ELIGIBLE_RE.test(raw);
+    if (ALREADY_PLEXER_RE.test(raw) || isExplicitJsonCommand(raw)) return false;
+    const noHeredoc = stripHeredocBodies(raw);
+    const firstLine = noHeredoc.split(/\r?\n/).find((l) => l.trim().length > 0) ?? '';
+    const unquoted = stripQuoted(noHeredoc);
+    if (INTERACTIVE_CMD_RE.test(firstLine) || BARE_REPL_RE.test(raw) || INTERACTIVE_INFRA_RE.test(unquoted) || isWatchOrDevCommand(unquoted)) return false;
+    if (TERRAFORM_APPLY_RE.test(unquoted) && !TERRAFORM_AUTO_APPROVE_RE.test(unquoted)) return false;
+    if (MUTATING_OR_TRIVIAL_RE.test(firstLine)) return false;
+    if (hasTopLevelPipe(noHeredoc)) return false;
+    if (ALREADY_BOUNDED_TAIL_RE.test(raw) || isBoundedSingleGitCommand(raw) || /(?:^|[^&])&\s*$/.test(raw)) return false;
+    return AUTO_ELIGIBLE_RE.test(unquoted);
 }
 
-/**
- * Strict allowlist for `plexerd` short-TTL mtime-keyed result caching across subagents/swarm.
- */
 export function isCacheableReadOnlyCommand(cmd) {
     const raw = String(cmd ?? '').trim();
     if (!raw || raw.includes('\n') || /[|;&><`]|\$\(/.test(raw)) return false;
     if (/(?:^|\s)(?:--fix|--write|--update|-u|-w)(?:\s|$)/.test(raw)) return false;
     if (!CACHEABLE_READONLY_RE.test(raw)) return false;
     if (CACHEABLE_FIND_RE.test(raw) && MUTATING_FIND_FLAG_RE.test(raw)) return false;
-    if (!isReadOnlyGitBranch(raw)) return false;
-    return true;
+    return isReadOnlyGitBranch(raw);
 }
 
-const INLINE_SCRIPT_CMD_RE = /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)(?:env\s+(?:-C\s+\S+\s+)*)?(?:node\s+(?:-e|--eval)\b|python3?\s+-c\b)/i;
-
-function stripQuotedSegments(str) {
-    return String(str || '').replace(/'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"/g, '""');
-}
-
-export function isCompoundShellCommand(cmd) {
-    const raw = String(cmd || '');
-    if (raw.includes('\n')) return true;
-    const unquoted = stripQuotedSegments(raw);
-    return /&&|\|\||[;|]/.test(unquoted);
-}
-
-function consumeQuotedOrEscaped(raw, i, quote) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-    if (quote) {
-        if (quote === '"' && ch === '\\' && i + 1 < raw.length) {
-            return { text: ch + next, nextQuote: quote, advance: 1 };
-        }
-        return { text: ch, nextQuote: ch === quote ? null : quote, advance: 0 };
-    }
-    if (ch === "'" || ch === '"') {
-        return { text: ch, nextQuote: ch, advance: 0 };
-    }
-    if (ch === '\\' && i + 1 < raw.length) {
-        return { text: ch + next, nextQuote: null, advance: 1 };
-    }
-    return null;
-}
-
-function splitShellRespectingQuotes(input, separatorWidth, keepEmpty = false) {
+function splitShellRespectingQuotes(input, sepWidth, keepEmpty = false) {
     const raw = String(input || '');
     const parts = [];
-    let cur = '';
-    let quote = null;
+    let cur = '', quote = null;
     for (let i = 0; i < raw.length; i++) {
-        const quoted = consumeQuotedOrEscaped(raw, i, quote);
-        if (quoted) {
-            cur += quoted.text;
-            quote = quoted.nextQuote;
-            i += quoted.advance;
+        const ch = raw[i];
+        if (quote) {
+            if (quote === '"' && ch === '\\' && i + 1 < raw.length) { cur += ch + raw[++i]; continue; }
+            cur += ch;
+            if (ch === quote) quote = null;
             continue;
         }
-        const sepWidth = separatorWidth(raw, i);
-        if (sepWidth > 0) {
-            const trimmed = cur.trim();
-            if (keepEmpty || trimmed) parts.push(trimmed);
+        if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+        if (ch === '\\' && i + 1 < raw.length) { cur += ch + raw[++i]; continue; }
+        const w = sepWidth(raw, i);
+        if (w > 0) {
+            const t = cur.trim();
+            if (keepEmpty || t) parts.push(t);
             cur = '';
-            i += sepWidth - 1;
+            i += w - 1;
             continue;
         }
-        cur += raw[i];
+        cur += ch;
     }
     if (cur.trim()) parts.push(cur.trim());
     return parts;
 }
 
-function compoundSeparatorWidth(raw, i) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) return 2;
-    return ch === ';' || ch === '\n' ? 1 : 0;
-}
-
-function extractCompoundTailSegment(cmd) {
-    const segments = splitShellRespectingQuotes(cmd, compoundSeparatorWidth, false);
-    return segments.length > 0 ? segments[segments.length - 1] : '';
-}
-
-const TRANSPARENT_PIPE_STAGE_RE = /^\s*(?:tee|cat)\b/;
-
-function splitUnquotedSinglePipes(segment) {
-    return splitShellRespectingQuotes(
-        segment,
-        (raw, i) => (raw[i] === '|' && raw[i + 1] !== '|' && raw[i - 1] !== '|' ? 1 : 0),
-        true,
-    );
-}
-
 export function classifyExecFilterKind(cmd) {
-    const raw = String(cmd || '');
-    const tail = extractCompoundTailSegment(raw);
+    const segments = splitShellRespectingQuotes(cmd, (r, i) => ((r[i] === '&' && r[i + 1] === '&') || (r[i] === '|' && r[i + 1] === '|') ? 2 : (r[i] === ';' || r[i] === '\n' ? 1 : 0)));
+    const tail = segments[segments.length - 1] ?? '';
     if (!tail) return 'generic';
-    const pipeStages = splitUnquotedSinglePipes(tail);
-    let target = tail;
-    if (pipeStages.length > 1) {
-        // Preserve specialized filters across transparent pass-through pipes (e.g. `pytest ... | tee out.log`).
-        const rest = pipeStages.slice(1);
-        if (!rest.every((s) => TRANSPARENT_PIPE_STAGE_RE.test(s))) return 'generic';
-        target = pipeStages[0];
-    }
-    if (!target) return 'generic';
-    if (INLINE_SCRIPT_CMD_RE.test(target)) return 'generic';
+    const pipes = splitShellRespectingQuotes(tail, (r, i) => (r[i] === '|' && r[i + 1] !== '|' && r[i - 1] !== '|' ? 1 : 0), true);
+    const target = pipes.length > 1
+        ? (pipes.slice(1).every((s) => /^\s*(?:tee|cat)\b/.test(s)) ? pipes[0] : '')
+        : tail;
+    if (!target || INLINE_SCRIPT_CMD_RE.test(target)) return 'generic';
     if (isTestRunnerCommand(target)) return 'tests';
     if (detectGitSubcommand(target)) return 'git';
     if (isLintOrBuildCommand(target)) return 'lint';
     return 'generic';
 }
 
-/**
- * Compress terminal output deterministically according to command type.
- * Guarantees compressed bytes <= raw bytes (never inflates output).
- */
-export function compressCommandOutput(cmd, rawOutput, opts = {}) {
-    const rawStr = String(rawOutput ?? '');
-    const rawBytes = Buffer.byteLength(rawStr, 'utf8');
-    if (rawBytes === 0) {
-        return { text: '', kind: 'none', rawBytes: 0, compressedBytes: 0, truncated: false, filtered: false };
+const FINAL_TAIL_LINES_ON_FAIL = 25;
+export const FAILURE_BUDGET_FLOOR_BYTES = 12000;
+
+const PASSING_BOILERPLATE_RE = /^(?:\s*(?:✔|✓|ok\s+\d+|ok\s+\S+\s+\d|PASS\b|---\s+PASS:|=== RUN\s+|test\s+\S+.*\.\.\.\s+ok\s*$|\+\s+PASS\b|\[PASS\]|PASSED\b|▶\s+|npm\s+(?:notice|warn)|>\s+\S+@|\s*Compiling\s+\S+|\s*Downloading\s+\S+|\s*Fetching\s+\S+|\s*Updating\s+crates\.io|\.{3,}\s*$))/;
+const SUMMARY_LINE_RE = /(?:^(?:ℹ|#)\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|^\s*(?:Test Files|Tests|Snapshots|Duration\b|Ran \d+ tests?|passed|failed|skipped|errors?|test result:|Executed\s+\d+|Summary:)|\b\d+\s+(?:passed|failed|passing|failing|skipped|tests?|errors?)\b|^OK\s*$|^FAILED\b|^FAILURES\b)/i;
+const FAILURE_START_RE = /(?:^\s*(?:✖|✗|×|❌|FAIL\b|FAILED\b|ERROR\b|FATAL\b|---\s+FAIL:|===\s+FAIL|not ok\s+\d+|FAILURES\b|short test summary info|failing tests:|E\s{2,})|\b(?:AssertionError|SyntaxError|TypeError|ReferenceError|RangeError|URIError|EvalError|AggregateError|UnhandledPromiseRejection|Uncaught\s+\w*Error|Traceback\s*\(most recent call last\)|panic:|thread\s+'[^']+'\s+panicked|error\[E\d+\]|error\s+TS\d+:|fatal error:|BUILD FAILED|Compilation failed)\b|^\s*(?:Expected|Actual|Received)\s*:|\bexpect\s*\(|\bassert\.\w+\()/i;
+const FAILURE_CONT_RE = /(?:^\s*(?:at\s+|File\s+"|[\^~]+|\||\d+\s*\||[+-]\s|>\s+\d+\s*\||expected\b|actual\b|received\b|operator\b|code\b|generatedMessage\b|diff:|note:|help:|caused by:|Caused by:|-->\s+\S+:\d+|\.\.\.\s+\d+\s+more|E\s+)|\.(?:[cm]?[jt]sx?|py|rs|go|java|kt|rb|php|cs|swift|c|cc|cpp|h|hpp|luau?):\d+)/i;
+const INTERNAL_NOISE_FRAME_RE = /^\s*at\s+(?:Test\.|Suite\.|node:internal\/|async\s+node:internal\/|process\.processTicksAndRejections)/;
+
+export const isFailureLine = (line) => FAILURE_START_RE.test(String(line ?? ''));
+export function isPassingBoilerplateLine(line) {
+    const s = String(line ?? '');
+    return Boolean(s.trim()) && !FAILURE_START_RE.test(s) && !SUMMARY_LINE_RE.test(s) && PASSING_BOILERPLATE_RE.test(s);
+}
+
+export function extractFailureBlocks(lines, { tailLines = FINAL_TAIL_LINES_ON_FAIL } = {}) {
+    const total = lines.length;
+    const keepIdx = new Set();
+    let inFailure = false, blankRun = 0, droppedPasses = 0, droppedFrames = 0;
+    for (let i = 0; i < total; i++) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (FAILURE_START_RE.test(line)) {
+            if (i > 0 && !isPassingBoilerplateLine(lines[i - 1]) && lines[i - 1].trim().length > 0) keepIdx.add(i - 1);
+            inFailure = true; blankRun = 0; keepIdx.add(i);
+        } else if (SUMMARY_LINE_RE.test(line)) {
+            keepIdx.add(i); blankRun = 0;
+        } else if (isPassingBoilerplateLine(line)) {
+            inFailure = false; blankRun = 0; droppedPasses++;
+        } else if (inFailure) {
+            if (INTERNAL_NOISE_FRAME_RE.test(line)) { droppedFrames++; continue; }
+            if (trimmed.length === 0) { if (++blankRun <= 1) keepIdx.add(i); else inFailure = false; continue; }
+            blankRun = 0;
+            if (FAILURE_CONT_RE.test(line) || /^\s+/.test(line) || trimmed.length <= 240) keepIdx.add(i);
+            else inFailure = false;
+        }
     }
+    for (let i = Math.max(0, total - tailLines); i < total; i++) if (!isPassingBoilerplateLine(lines[i])) keepIdx.add(i);
+
+    const sortedIdx = [...keepIdx].sort((a, b) => a - b);
+    const out = [];
+    let prev = -1, collapsedBetween = sortedIdx[0] > 0 ? sortedIdx[0] : 0;
+    for (const idx of sortedIdx) {
+        if (prev >= 0 && idx > prev + 1) collapsedBetween += idx - prev - 1;
+        out.push(lines[idx]);
+        prev = idx;
+    }
+    return { lines: out, collapsedLines: Math.max(droppedPasses, collapsedBetween), droppedFrames, hasExplicitFailures: sortedIdx.length > 0 };
+}
+
+function collapsePassingBoilerplate(lines) {
+    const out = [];
+    let collapsed = 0, prevLine = null, repeatCount = 0;
+    const flush = () => {
+        if (repeatCount > 2) { out.push(`… (${repeatCount - 2} repeated lines collapsed)`); collapsed += repeatCount - 2; }
+        repeatCount = 0;
+    };
+    for (const line of lines) {
+        if (isPassingBoilerplateLine(line)) { collapsed++; continue; }
+        if (line === prevLine && line.trim().length > 0) { if (++repeatCount <= 2) out.push(line); continue; }
+        flush();
+        prevLine = line;
+        out.push(line);
+    }
+    flush();
+    return { lines: out, collapsed };
+}
+
+function fitFailureBodyToBudget(header, failureLines, maxBytes, spillHint, reserveHintBytes = 0) {
+    const fullBody = `${header}${failureLines.join('\n')}`;
+    const effectiveMax = Math.max(maxBytes, FAILURE_BUDGET_FLOOR_BYTES);
+    const hintBytes = spillHint ? Buffer.byteLength(spillHint, 'utf8') + 2 : reserveHintBytes;
+    if (Buffer.byteLength(fullBody, 'utf8') + hintBytes <= effectiveMax) return { text: fullBody, truncated: false };
+
+    const tailCount = Math.min(FINAL_TAIL_LINES_ON_FAIL, failureLines.length);
+    const tailSlice = failureLines.slice(-tailCount);
+    const headPool = failureLines.slice(0, failureLines.length - tailCount);
+    const headerBytes = Buffer.byteLength(header, 'utf8');
+    const tailMaxBytes = Math.max(256, effectiveMax - headerBytes - hintBytes);
+    let tailText = tailSlice.join('\n');
+    if (Buffer.byteLength(tailText, 'utf8') > tailMaxBytes) {
+        const keptTail = [];
+        let tUsed = 0;
+        for (let i = tailSlice.length - 1; i >= 0; i--) {
+            const b = Buffer.byteLength(tailSlice[i], 'utf8') + (keptTail.length > 0 ? 1 : 0);
+            if (tUsed + b > tailMaxBytes && keptTail.length > 0) break;
+            if (tUsed + b > tailMaxBytes) {
+                const buf = Buffer.from(tailSlice[i], 'utf8');
+                keptTail.unshift(buf.subarray(Math.max(0, buf.length - tailMaxBytes)).toString('utf8'));
+                break;
+            }
+            keptTail.unshift(tailSlice[i]);
+            tUsed += b;
+        }
+        tailText = keptTail.join('\n');
+    }
+    const marker = '\n… [middle non-tail failure lines omitted] …\n';
+    const headBudget = Math.max(0, effectiveMax - headerBytes - Buffer.byteLength(tailText, 'utf8') - Buffer.byteLength(marker, 'utf8') - hintBytes);
+    const headKept = [];
+    let used = 0;
+    for (const ln of headPool) {
+        const b = Buffer.byteLength(ln, 'utf8') + 1;
+        if (used + b > headBudget) break;
+        headKept.push(ln);
+        used += b;
+    }
+    const body = headKept.length > 0 ? `${header}${headKept.join('\n')}${marker}${tailText}` : `${header}${tailText}`;
+    return { text: spillHint ? appendSpillHint(body, spillHint, effectiveMax) : body, truncated: true };
+}
+
+function baseCompressCommandOutput(cmd, rawStr, rawBytes, opts) {
     const maxBytes = Math.max(1500, Math.min(32000, Number(opts.maxBytes) || 6000));
     const exitCode = Number.isFinite(Number(opts.exitCode)) ? Number(opts.exitCode) : 0;
     const spillHint = opts.spillPath ? formatSpillHint(rawBytes, opts.spillPath) : '';
-
     const normalized = normalizeTerminalOutput(rawStr);
     const kind = classifyExecFilterKind(cmd);
-
-    let res;
-    if (kind === 'tests') {
-        res = filterTestOutput(normalized, { exitCode, maxBytes, spillHint });
-    } else if (kind === 'git') {
-        res = filterGitOutput(cmd, normalized, { maxBytes, spillHint });
-    } else if (kind === 'lint') {
-        res = filterLintBuildOutput(normalized, { exitCode, maxBytes, spillHint });
-    } else {
-        res = filterGenericOutput(cmd, normalized, { maxBytes, spillHint });
-    }
+    const res = kind === 'tests' ? filterTestOutput(normalized, { exitCode, maxBytes, spillHint })
+        : kind === 'git' ? filterGitOutput(cmd, normalized, { maxBytes, spillHint })
+        : kind === 'lint' ? filterLintBuildOutput(normalized, { exitCode, maxBytes, spillHint })
+        : filterGenericOutput(cmd, normalized, { maxBytes, spillHint });
 
     let finalText = res.text;
-    if (spillHint && res.truncated && !finalText.includes(spillHint)) {
-        finalText = appendSpillHint(finalText, spillHint, maxBytes);
-    }
-
+    if (spillHint && res.truncated && !finalText.includes(spillHint)) finalText = appendSpillHint(finalText, spillHint, maxBytes);
     const compBytes = Buffer.byteLength(finalText, 'utf8');
     if (compBytes >= rawBytes) {
         const normBytes = Buffer.byteLength(normalized, 'utf8');
-        return {
-            text: normBytes < rawBytes ? normalized : rawStr,
-            kind,
-            rawBytes,
-            compressedBytes: Math.min(rawBytes, normBytes),
-            truncated: false,
-            filtered: normBytes < rawBytes,
-        };
+        return { text: normBytes < rawBytes ? normalized : rawStr, kind, rawBytes, compressedBytes: Math.min(rawBytes, normBytes), truncated: false, filtered: normBytes < rawBytes };
     }
-    return {
-        text: finalText,
-        kind,
-        rawBytes,
-        compressedBytes: compBytes,
-        truncated: Boolean(res.truncated),
-        filtered: Boolean(res.filtered),
-    };
+    return { text: finalText, kind, rawBytes, compressedBytes: compBytes, truncated: Boolean(res.truncated), filtered: Boolean(res.filtered) };
 }
+
+export function compressExecOutput(cmd, rawOutput, opts = {}) {
+    const rawStr = String(rawOutput ?? '');
+    const rawBytes = Buffer.byteLength(rawStr, 'utf8');
+    if (rawBytes === 0) return { text: '', kind: 'none', rawBytes: 0, compressedBytes: 0, truncated: false, filtered: false };
+    if (isExplicitJsonCommand(cmd)) {
+        return { text: rawStr, kind: 'json', rawBytes, compressedBytes: rawBytes, truncated: false, filtered: false };
+    }
+    const exitCode = Number.isFinite(Number(opts.exitCode)) ? Number(opts.exitCode) : 0;
+    const maxBytes = Math.max(1500, Math.min(32000, Number(opts.maxBytes) || 6000));
+    const spillHint = opts.spillPath ? formatSpillHint(rawBytes, opts.spillPath) : '';
+    const normalized = normalizeTerminalOutput(rawStr);
+    const kind = classifyExecFilterKind(cmd);
+
+    if (exitCode !== 0) {
+        if (kind === 'lint' || kind === 'git') return baseCompressCommandOutput(cmd, rawStr, rawBytes, opts);
+        const lines = normalized.split('\n');
+        if (rawBytes <= maxBytes && lines.length <= 80) {
+            return { text: normalized, kind, rawBytes, compressedBytes: Buffer.byteLength(normalized, 'utf8'), truncated: false, filtered: false };
+        }
+        const extracted = extractFailureBlocks(lines, { tailLines: FINAL_TAIL_LINES_ON_FAIL });
+        let failureLines = extracted.lines;
+        if (failureLines.length === 0) {
+            const rawTail = lines.slice(-Math.min(FINAL_TAIL_LINES_ON_FAIL, lines.length));
+            const earlier = lines.slice(0, Math.max(0, lines.length - rawTail.length)).filter((ln) => ln.trim().length > 0 && !isPassingBoilerplateLine(ln));
+            failureLines = earlier.length > 0 ? [...earlier.slice(-FINAL_TAIL_LINES_ON_FAIL), ...rawTail] : rawTail;
+        }
+        const meta = [];
+        if (extracted.collapsedLines > 0) meta.push(`${extracted.collapsedLines} passing/boilerplate lines collapsed`);
+        if (extracted.droppedFrames > 0) meta.push(`${extracted.droppedFrames} internal frames omitted`);
+        const header = meta.length > 0 ? `[plexer exec · exit ${exitCode} · ${meta.join(', ')}]\n` : '';
+        const fitted = fitFailureBodyToBudget(header, failureLines, maxBytes, spillHint, opts.reserveSpillHint ? 140 : 0);
+        const compBytes = Buffer.byteLength(fitted.text, 'utf8');
+        if (compBytes >= rawBytes) return { text: rawStr, kind, rawBytes, compressedBytes: rawBytes, truncated: false, filtered: false };
+        return { text: fitted.text, kind, rawBytes, compressedBytes: compBytes, truncated: Boolean(fitted.truncated || meta.length > 0), filtered: meta.length > 0 || fitted.truncated };
+    }
+
+    const lines = normalized.split('\n');
+    if (kind === 'generic' && lines.length > 40) {
+        const collapsed = collapsePassingBoilerplate(lines);
+        if (collapsed.collapsed > 0) {
+            const body = `[plexer exec · ok · ${collapsed.collapsed} passing/repetitive lines collapsed]\n${collapsed.lines.join('\n')}`;
+            const compBytes = Buffer.byteLength(body, 'utf8');
+            if (compBytes <= maxBytes && compBytes < rawBytes) {
+                return { text: body, kind, rawBytes, compressedBytes: compBytes, truncated: false, filtered: true };
+            }
+        }
+    }
+    return baseCompressCommandOutput(cmd, rawStr, rawBytes, opts);
+}
+
+export const compressCommandOutput = compressExecOutput;

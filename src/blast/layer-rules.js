@@ -1,7 +1,7 @@
 /**
  * Architecture layer boundary rule parsing (`forbid: <from> -> <to>` and structured `layer_rules`).
  */
-export function parsePolicyLayerRule(policyStr) {
+function parsePolicyLayerRule(policyStr) {
     if (typeof policyStr !== "string")
         return null;
     const match = /^forbid\s*:\s*(\S+)\s*->\s*(\S+?)(?:\s*(?:\((.+)\)|—\s*(.+)|#\s*(.+)))?$/i.exec(

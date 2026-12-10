@@ -18,11 +18,11 @@ const CONFIDENCE_RANK = {
     ambiguous: 1,
 };
 
-export function confidenceWeight(confidence) {
+function confidenceWeight(confidence) {
     return CONFIDENCE_WEIGHT[confidence] ?? 0.75;
 }
 
-export function edgeSiteCount(edge) {
+function edgeSiteCount(edge) {
     if (!edge) return 1;
     if (Array.isArray(edge.sites) && edge.sites.length > 0) return edge.sites.length;
     if (typeof edge.siteCount === "number" && edge.siteCount > 0) return edge.siteCount;

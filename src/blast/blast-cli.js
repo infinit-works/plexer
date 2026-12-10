@@ -1,96 +1,186 @@
 /**
- * CLI wiring for `plexer blast` — the command a CI job runs on a pull request.
- *
- * Kept out of bin/plexer.js (argument wiring only) so the diff → seeds → walk → render
- * chain stays unit-testable without shelling out, matching `graph/traverse-cli.js`.
+ * CLI wiring for `plexer blast`.
  */
 import { basename, resolve } from "node:path";
-import { contextDirFor } from "../context/node-file.js";
 import { loadGraphCached } from "../context/graph-store.js";
+import { contextDirFor } from "../context/node-file.js";
+import { readWorkspaceMeta } from "../context/workspace-path.js";
 import { containerLangOf, warmContainerGrammars } from "../graph/container.js";
 import { languageLabelOf, warmDepthGrammars } from "../graph/extract.js";
 import { genericLangOf, warmGenericGrammars } from "../graph/generic.js";
 import { resolveCliChoice, resolveCliDepth } from "../graph/traverse-cli.js";
+import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
 import { blastRadiusIn, importSpecMatchesPath } from "./blast.js";
+import { buildConfidenceTiers } from "./confidence.js";
 import { changedFiles, git, refExists } from "./diff.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
+
 const DEFAULT_DEPTH = 2;
 const ALLOWED_FORMATS = ["text", "markdown", "mermaid", "json"];
-function collectReexportsFromInEdges(inEdges, reexportTargets, addWarmLang) {
-    const frontier = [...reexportTargets];
-    for (let fi = 0; fi < frontier.length; fi++) {
-        for (const e of inEdges.get(frontier[fi]) ?? []) {
-            if (e.relation !== "imports" && e.relation !== "reexports") continue;
-            addWarmLang(e.source);
-            if (e.relation === "reexports" && !reexportTargets.has(e.source)) {
-                reexportTargets.add(e.source);
-                frontier.push(e.source);
-            }
-        }
-    }
-}
 
-function collectReexportsByEdgeScan(edges, reexportTargets, deletedOrRenamed, addWarmLang) {
-    for (const e of edges) {
-        if (e.relation !== "imports" && e.relation !== "reexports") continue;
-        if (!reexportTargets.has(e.target) && !deletedOrRenamed.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
-        addWarmLang(e.source);
-        if (e.relation === "reexports") reexportTargets.add(e.source);
-    }
-    for (const e of edges) {
-        if ((e.relation === "imports" || e.relation === "reexports") && reexportTargets.has(e.target)) addWarmLang(e.source);
-    }
-}
-
-function collectBlastReexportImporters(graph, reexportTargets, deletedOrRenamed, addWarmLang) {
-    if (graph._inEdges && deletedOrRenamed.length === 0) {
-        collectReexportsFromInEdges(graph._inEdges, reexportTargets, addWarmLang);
-        return;
-    }
-    collectReexportsByEdgeScan(graph.edges ?? [], reexportTargets, deletedOrRenamed, addWarmLang);
-}
-
-function collectWarmBlastLanguageSets(diff, graph) {
+async function warmBlastGrammars(diff, graph) {
     const depthWarm = new Set(), genericWarm = new Set(), containerWarm = new Set();
-    const addWarmLang = (rel) => {
+    const addLang = (rel) => {
         if (!rel) return;
         const c = containerLangOf(rel), d = languageLabelOf(rel), g = genericLangOf(rel);
         if (c) containerWarm.add(c.name);
         else if (d) depthWarm.add(d);
         else if (g) genericWarm.add(g.name);
     };
-    const changedTargets = new Set();
-    const deletedOrRenamed = [];
+    const targets = new Set(), delOrRen = [];
     for (const f of diff.files) {
         if (f.status === "added") continue;
         const rel = f.oldPath ?? f.path;
-        addWarmLang(rel);
-        changedTargets.add(f.path);
-        if (f.oldPath) changedTargets.add(f.oldPath);
-        if (f.status === "deleted" || f.status === "renamed") deletedOrRenamed.push(rel);
+        addLang(rel);
+        targets.add(f.path);
+        if (f.oldPath) targets.add(f.oldPath);
+        if (f.status === "deleted" || f.status === "renamed") delOrRen.push(rel);
     }
-    collectBlastReexportImporters(graph, new Set(changedTargets), deletedOrRenamed, addWarmLang);
-    return { containerWarm, depthWarm, genericWarm };
+    if (graph._inEdges && delOrRen.length === 0) {
+        const frontier = [...targets];
+        for (let i = 0; i < frontier.length; i++) {
+            for (const e of graph._inEdges.get(frontier[i]) ?? []) {
+                if (e.relation !== "imports" && e.relation !== "reexports") continue;
+                addLang(e.source);
+                if (e.relation === "reexports" && !targets.has(e.source)) { targets.add(e.source); frontier.push(e.source); }
+            }
+        }
+    } else {
+        const edges = graph.edges ?? [];
+        for (const e of edges) {
+            if (e.relation !== "imports" && e.relation !== "reexports") continue;
+            if (!targets.has(e.target) && !delOrRen.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
+            addLang(e.source);
+            if (e.relation === "reexports") targets.add(e.source);
+        }
+        for (const e of edges) {
+            if ((e.relation === "imports" || e.relation === "reexports") && targets.has(e.target)) addLang(e.source);
+        }
+    }
+    if (containerWarm.size) await warmContainerGrammars([...containerWarm]);
+    if (depthWarm.size) await warmDepthGrammars([...depthWarm]);
+    if (genericWarm.size) await warmGenericGrammars([...genericWarm]);
 }
 
-async function warmBlastGrammars(diff, graph) {
-    const { containerWarm, depthWarm, genericWarm } = collectWarmBlastLanguageSets(diff, graph);
-    if (containerWarm.size > 0) await warmContainerGrammars([...containerWarm]);
-    if (depthWarm.size > 0) await warmDepthGrammars([...depthWarm]);
-    if (genericWarm.size > 0) await warmGenericGrammars([...genericWarm]);
+const MAX_BLAST_LSP_SEEDS = 4;
+
+function applyLspHitsToBlastReport(report, lspHits, changedSet) {
+    const byId = new Map((report.impacted || []).map((h) => [h.id, h]));
+    let applied = false;
+    for (const lh of lspHits) {
+        const node = lh.node;
+        if (!node?.id || !node.path || changedSet.has(node.path)) continue;
+        const existing = byId.get(node.id);
+        if (existing) {
+            existing.lspVerified = true;
+            existing.confidence = "exact";
+            if (Array.isArray(lh.sites) && lh.sites.length > 0) {
+                existing.sites = [...new Set([...(existing.sites || []), ...lh.sites])].sort((a, b) => a - b);
+            }
+            applied = true;
+            continue;
+        }
+        const added = {
+            id: node.id, name: node.name, kind: node.kind, path: node.path, span: node.span,
+            relation: lh.via || "lsp_reference", via: lh.via || "lsp_reference", depth: 1,
+            confidence: "exact", lspVerified: true,
+            ...(Array.isArray(lh.sites) && lh.sites.length ? { sites: lh.sites, siteCount: lh.sites.length } : {}),
+        };
+        byId.set(added.id, added);
+        report.impacted.push(added);
+        applied = true;
+    }
+    return applied;
 }
 
-function writeBlastOutput(format, report, root) {
+async function fuseLspIntoBlastReport(report, graph, root, opts) {
+    if (opts?.lsp === false || (!opts?.lspPool && opts?.lsp !== true) || !report?.seeds?.length) return;
+    const nonWhole = report.seeds.filter((s) => s?.path && !s.wholeFile);
+    const candidateSeeds = (nonWhole.length ? nonWhole : report.seeds.filter((s) => s?.path)).slice(0, MAX_BLAST_LSP_SEEDS);
+    if (!candidateSeeds.length) return;
+
+    const sharedPool = opts.lspPool ?? null;
+    let pool = sharedPool;
+    if (!pool && opts.lsp === true) {
+        const { createLspPool } = await import("../lsp/pool.js");
+        pool = createLspPool({ maxServers: 2, idleMs: 60_000 });
+    }
+    if (!pool) return;
+
+    const deadline = Date.now() + (opts.lsp ? 5000 : 400);
+    const collectedHits = [];
+    try {
+        for (const seed of candidateSeeds) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 20) break;
+            const fused = await fuseLspReferencesForSymbol({
+                lspPool: pool, repoRoot: root, graph, symbol: seed,
+                forceWarm: Boolean(opts.lsp), timeoutMs: remaining,
+            });
+            if (fused?.used && fused.hits?.length) collectedHits.push(...fused.hits);
+        }
+    } finally {
+        if (!sharedPool) await pool.shutdownAll();
+    }
+
+    if (!collectedHits.length) return;
+    const changedSet = new Set((report.changed || []).map((c) => c.path));
+    if (!applyLspHitsToBlastReport(report, collectedHits, changedSet)) return;
+    report.confidenceTiers = buildConfidenceTiers({
+        impacted: report.impacted,
+        artifactLinks: report.artifactLinks,
+        contractBreaks: report.contractBreaks ?? opts?.contractBreaks,
+        tests: [...new Set((report.areas || []).flatMap((a) => a.testFiles || []))],
+        changedFiles: (report.changed || []).map((c) => c.path),
+    });
+}
+
+async function runWorkspaceBlastCommand(root, format, depth, opts) {
+    const { listWorkspaceRepos } = await import("../workspace/workspace.js");
+    const { repos, missing } = listWorkspaceRepos(root, opts.globalDir);
+    if (repos.length === 0) {
+        console.error(`✗ no built graphs found in workspace ${root} — run \`plexer build\` first`);
+        process.exit(1);
+    }
+    const results = [];
+    for (const { label, dir: childDir } of repos) {
+        if (opts.base !== undefined && !refExists(childDir, opts.base)) continue;
+        const diff = changedFiles(childDir, opts.base);
+        if (!diff || diff.files.length === 0) continue;
+        const childCtxDir = contextDirFor(childDir, opts.globalDir);
+        const graph = loadGraphCached(childCtxDir);
+        if (!graph) continue;
+        await warmBlastGrammars(diff, graph);
+        const report = blastRadiusIn(graph, childCtxDir, diff.files, diff.basis, depth, { rootDir: childDir, baseRef: diff.baseRef });
+        await fuseLspIntoBlastReport(report, graph, childDir, opts);
+        if (opts.owners !== false) {
+            const { attachOwners, diffAuthors, localIdentity } = await import("./owners.js");
+            const authors = opts.base === undefined ? localIdentity(childDir) : diffAuthors(childDir, opts.base);
+            attachOwners(childDir, report, { contextDir: childCtxDir, headSha: report._headSha ?? null, exclude: [...authors, ...(opts.prAuthor ?? [])] });
+        }
+        results.push({ repo: label, dir: childDir, report });
+    }
     if (format === "json") {
-        console.log(JSON.stringify(report, null, 2));
+        console.log(JSON.stringify({
+            workspace: true,
+            repos: results.map(({ repo, report }) => ({ repo, ...report })),
+            ...(missing.length ? { missing } : {}),
+        }, null, 2));
+        return;
+    }
+    if (results.length === 0) {
+        if (format === "mermaid") console.log("%% no dependents to draw");
+        else process.stdout.write(`workspace blast — no changed files across ${repos.length} repo(s)\n`);
         return;
     }
     if (format === "mermaid") {
-        // Exit 0 with a comment when nothing depends on the diff.
-        console.log(mermaidDiagram(report) ?? "%% no dependents to draw");
+        console.log(results.map(({ repo, report }) => `%% ${repo}/\n${mermaidDiagram(report) ?? "%% no dependents to draw"}`).join("\n\n"));
         return;
     }
-    process.stdout.write(format === "markdown" ? markdownReport(report, { root }) : textReport(report));
+    const sections = results.map(({ repo, dir: childDir, report }) =>
+        `## ${repo}/\n${(format === "markdown" ? markdownReport(report, { root: childDir }) : textReport(report)).trimEnd()}`,
+    );
+    process.stdout.write(`${sections.join("\n\n")}\n`);
 }
 
 export async function runBlastCommand(dir, opts) {
@@ -98,72 +188,43 @@ export async function runBlastCommand(dir, opts) {
     const contextDir = contextDirFor(root, opts.globalDir);
     const format = resolveCliChoice(opts.format, "--format", ALLOWED_FORMATS, "text");
     const depth = resolveCliDepth(opts.depth, DEFAULT_DEPTH);
-    const graph = loadGraphCached(contextDir);
-    if (!graph) {
-        console.error(`✗ no graph found at ${contextDir} — run \`plexer build\` first`);
-        process.exit(1);
+    if (readWorkspaceMeta(root, opts.globalDir)) {
+        return runWorkspaceBlastCommand(root, format, depth, opts);
     }
-    // Surface fetch-depth: 0 guidance early when CI checkout lacks the base branch.
+    const graph = loadGraphCached(contextDir);
+    if (!graph) { console.error(`✗ no graph found at ${contextDir} — run \`plexer build\` first`); process.exit(1); }
     if (opts.base !== undefined && !refExists(root, opts.base)) {
-        console.error(`✗ base ref "${opts.base}" is not in this checkout.\n` +
-            "  In CI, fetch enough history for the merge base: actions/checkout with `fetch-depth: 0`.");
+        console.error(`✗ base ref "${opts.base}" is not in this checkout.\n  In CI, fetch enough history for the merge base: actions/checkout with \`fetch-depth: 0\`.`);
         process.exit(1);
     }
     const diff = changedFiles(root, opts.base);
-    if (!diff) {
-        console.error(`✗ could not read a diff in ${root} — is this a git repository?`);
-        process.exit(1);
-    }
+    if (!diff) { console.error(`✗ could not read a diff in ${root} — is this a git repository?`); process.exit(1); }
     await warmBlastGrammars(diff, graph);
     const report = blastRadiusIn(graph, contextDir, diff.files, diff.basis, depth, { rootDir: root, baseRef: diff.baseRef });
+    await fuseLspIntoBlastReport(report, graph, root, opts);
     if (opts.owners !== false) {
         const { attachOwners, diffAuthors, localIdentity } = await import("./owners.js");
         const authors = opts.base === undefined ? localIdentity(root) : diffAuthors(root, opts.base);
         attachOwners(root, report, { contextDir, headSha: report._headSha ?? null, exclude: [...authors, ...(opts.prAuthor ?? [])] });
     }
-    if (opts.exportViz) await exportRadius(report, contextDir, root, opts.exportViz, opts.title);
-    writeBlastOutput(format, report, root);
-}
-/**
- * What to call the repository in the appbar.
- *
- * `basename(root)` is right for someone running this in their own clone, but CI
- * checks a pull request out into a directory named for the job — ours is literally
- * `pr` — which titled the published page "pr". The origin remote is the repository,
- * so it wins when there is one; a detached tarball checkout still falls back.
- */
-export function repoLabel(root) {
-    const url = git(root, ["remote", "get-url", "origin"])?.trim();
-    if (url) {
-        const name = url.replace(/\.git$/, "").split(/[/:]/).pop();
-        if (name)
-            return name;
+    if (opts.exportViz) {
+        if (typeof opts.exportVizFn !== "function") throw new Error("blast --export-viz requires exportVizFn callback from CLI host");
+        const { fileURLToPath } = await import("node:url");
+        const { blastVizGraph } = await import("./viz.js");
+        const out = opts.exportVizFn({
+            rootDir: root, contextDir, viewerDir: fileURLToPath(new URL("../viewer/", import.meta.url)),
+            outDir: resolve(opts.exportViz), repoName: repoLabel(root), subtitle: opts.title,
+            contextGraph: blastVizGraph(report, { root }), tabs: ["context"],
+        });
+        console.error(`• --export-viz: ${out.file} (${Math.round(out.bytes / 1024)} kB, ${out.contextNodes} areas, ${out.codeNodes} code nodes)`);
     }
-    return basename(root);
+    if (format === "json") console.log(JSON.stringify(report, null, 2));
+    else if (format === "mermaid") console.log(mermaidDiagram(report) ?? "%% no dependents to draw");
+    else process.stdout.write(format === "markdown" ? markdownReport(report, { root }) : textReport(report));
 }
-/**
- * Write the interactive page for this radius: the same viewer `plexer viz` serves,
- * with the blast graph as its Context tab.
- *
- * Done here rather than in `viz` because the radius is what a reviewer opened the
- * link for, and only `blast` has it — `viz --export` on its own can offer the deep
- * tier's concept map, which a PR build no longer produces.
- */
-async function exportRadius(report, contextDir, root, outDir, subtitle) {
-    const { fileURLToPath } = await import("node:url");
-    const { exportViz } = await import("../viz/export.js");
-    const { blastVizGraph } = await import("./viz.js");
-    const out = exportViz({
-        rootDir: root,
-        contextDir,
-        viewerDir: fileURLToPath(new URL("../viewer/", import.meta.url)), // prebuilt, ships in dist
-        outDir: resolve(outDir),
-        repoName: repoLabel(root),
-        subtitle,
-        contextGraph: blastVizGraph(report, { root }),
-        // Context alone: see VizExportOptions.tabs — the other two tabs are about the
-        // repository, and this page is about one pull request.
-        tabs: ["context"],
-    });
-    console.error(`• --export-viz: ${out.file} (${Math.round(out.bytes / 1024)} kB, ${out.contextNodes} areas, ${out.codeNodes} code nodes)`);
+
+function repoLabel(root) {
+    const url = git(root, ["remote", "get-url", "origin"])?.trim();
+    const name = url ? url.replace(/\.git$/, "").split(/[/:]/).pop() : "";
+    return name || basename(root);
 }

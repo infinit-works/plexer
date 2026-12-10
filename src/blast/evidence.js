@@ -12,7 +12,7 @@ import {
     spanRange,
     spanStart,
     wordRe,
-} from "../util/span.js";
+} from "../util/spans.js";
 
 export {
     escapeRegExp,

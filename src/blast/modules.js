@@ -8,8 +8,6 @@ import { stripTrailingSlashes } from "../util/paths.js";
  */
 export function moduleIndex(_contextDir) {
     return {
-        hasConcepts: false,
-        labelOf: (path) => shortLabel(dirLabel(path)),
         conceptOf: () => null,
     };
 }
@@ -18,7 +16,7 @@ const MAX_LABEL = 30;
 const CLAUSE_BREAK = /\s(?:\(|—|-\s)|:\s|\s(?:via|and|for|with|using|in|across|over|from|of|by|to)\s/i;
 /** Trim a label to fit inside a diagram node. */
 export function shortLabel(label) {
-    const bare = label.replace(/^concepts?:\s*/i, "").trim();
+    const bare = label.trim();
     if (bare.length <= MAX_LABEL)
         return bare;
     const at = CLAUSE_BREAK.exec(bare);

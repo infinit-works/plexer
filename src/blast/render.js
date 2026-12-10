@@ -1,90 +1,50 @@
+import { formatConfidenceTiersText } from "./confidence.js";
 import { fileReader, impactedEvidence, plural, reachTerms } from "./evidence.js";
 import { MAX_REVIEWERS, mention, sinceLabel } from "./owners.js";
-/** Diagram cap. Everything past it folds into one aggregate circle carrying the
- * dropped counts, so the picture shrinks but never lies. */
+
 const MAX_MODULE_BOXES = 5;
-/** Rows in the table under the diagram. */
 const MAX_TABLE_ROWS = 6;
-/** Symbols listed in the one collapsed list of everything. */
 const MAX_SYMBOLS_LISTED = 60;
-/** Rows in the collapsed ownership table. Past this it is a `git shortlog`, not a
- * hint about who to ask. */
 const MAX_OWNER_ROWS = 8;
-/**
- * A quoted Mermaid label. Every line is escaped on its own and only then joined
- * with `<br/>` — escaping the joined string would eat the tag's own angle brackets
- * and render the literal text "br/" inside the node.
- */
-function label(...lines) {
-    return `"${lines.map(escapeLabel).join("<br/>")}"`;
-}
-/** Quotes end a Mermaid label, and angle brackets would inject markup into it. */
-function escapeLabel(text) {
-    return text.replace(/"/g, "#quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-function depthLabel(depth) {
-    return Number.isFinite(depth) ? `depth ${depth}` : "full closure";
-}
-/**
- * Node colours, taken from `plexer viz`'s own palette (viewer/style.css) so the two
- * pictures of the same graph read as one thing: teal is "depends on your change"
- * (`--k-method`), grey is the overflow circle (`--edge`). One hue for one kind of
- * thing, now that the diff itself is not drawn. Fill AND text colour are set
- * explicitly, because a GitHub comment renders in either theme and a node that
- * inherits one of them is illegible in the other.
- */
+const MAX_TEXT_REPORT_SYMBOLS = 60;
+const MAX_TEXT_REPORT_BYTES = 8192;
+
 const VIZ = {
     reachedFill: "#D9EDF3", reachedStroke: "#3AA7C9", reachedInk: "#0E313C",
     tailFill: "#EEF2F3", tailStroke: "#9AA4A9", tailInk: "#3A4247",
 };
-/** The glyph carried on a changed circle. Meaning lives in the diagram's key. */
 const TEST_GLYPH = { changed: "✓", stale: "⚠", none: "✗", na: "–" };
-/**
- * The diagram: one circle per area that can be affected, and nothing else.
- *
- * Everything about the changed side is gone on purpose. Drawing which of your edits
- * reaches which area is a many-to-many relation, so it can only ever render as a
- * mesh — nine arrows over eleven circles at its tidiest — and the reviewer has to
- * trace lines to read it. That relation still exists in the table's "Reached from"
- * column, where a reader can look it up when they want it, so the picture is free
- * to answer the only question it is asked at a glance: what can break?
- *
- * `TB`, not `LR`: with no edges, top-bottom is what lays unconnected nodes out as a
- * row instead of a tall column.
- *
- * Returns null when there is nothing to draw — an empty diagram frame reads as a
- * broken renderer, and the caller has a sentence for "no dependents found".
- */
+
+const escapeLabel = (text) => text.replace(/"/g, "#quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const label = (...lines) => `"${lines.map(escapeLabel).join("<br/>")}"`;
+const depthLabel = (depth) => (Number.isFinite(depth) ? `depth ${depth}` : "full closure");
+const totalSymbols = (mods) => mods.reduce((n, m) => n + m.symbols.length, 0);
+const coChangePct = (c) => Math.round((c.couplingRatio ?? (c.totalCommits ? c.coCommits / c.totalCommits : 0)) * 100);
+
 export function mermaidDiagram(r) {
     const shown = r.modules.slice(0, MAX_MODULE_BOXES);
-    if (shown.length === 0)
-        return null;
+    if (shown.length === 0) return null;
     const hidden = r.modules.slice(MAX_MODULE_BOXES);
-    const lines = ["flowchart TB"];
-    shown.forEach((m, i) => {
-        lines.push(`  A${i}((${label(m.label, plural(m.symbols.length, "symbol"))}))`);
-    });
-    const TAIL = "AX";
+    const lines = [
+        "flowchart TB",
+        ...shown.map((m, i) => `  A${i}((${label(m.label, plural(m.symbols.length, "symbol"))}))`),
+    ];
     if (hidden.length > 0) {
-        const symbols = hidden.reduce((n, m) => n + m.symbols.length, 0);
-        lines.push(`  ${TAIL}((${label(plural(hidden.length, "smaller area"), plural(symbols, "symbol"))}))`);
+        lines.push(`  AX((${label(plural(hidden.length, "smaller area"), plural(totalSymbols(hidden), "symbol"))}))`);
     }
-    lines.push(`  classDef reached fill:${VIZ.reachedFill},stroke:${VIZ.reachedStroke},stroke-width:1.5px,color:${VIZ.reachedInk};`);
-    lines.push(`  class ${shown.map((_, i) => `A${i}`).join(",")} reached;`);
+    lines.push(
+        `  classDef reached fill:${VIZ.reachedFill},stroke:${VIZ.reachedStroke},stroke-width:1.5px,color:${VIZ.reachedInk};`,
+        `  class ${shown.map((_, i) => `A${i}`).join(",")} reached;`,
+    );
     if (hidden.length > 0) {
-        lines.push(`  classDef tail fill:${VIZ.tailFill},stroke:${VIZ.tailStroke},stroke-width:1px,color:${VIZ.tailInk};`);
-        lines.push(`  class ${TAIL} tail;`);
+        lines.push(
+            `  classDef tail fill:${VIZ.tailFill},stroke:${VIZ.tailStroke},stroke-width:1px,color:${VIZ.tailInk};`,
+            "  class AX tail;",
+        );
     }
     return lines.join("\n");
 }
-/**
- * The PR-comment body: diagram, then one table, then everything else collapsed.
- *
- * `root` is the repository the report was taken in. With it, the collapsed symbol
- * list quotes the line that reaches the diff — the same line the hosted page shows,
- * from the same helper. Without it the list is unchanged, so a caller that has no
- * checkout (a test, a piped report) loses nothing but the snippet.
- */
+
 function riskSummaryLine(r, markdown = false) {
     if (!r.risk) return null;
     const { score, level, siteCount, untestedAreas, staleAreas } = r.risk;
@@ -92,91 +52,225 @@ function riskSummaryLine(r, markdown = false) {
     if (siteCount > 0) bits.push(plural(siteCount, "AST site"));
     if (untestedAreas > 0) bits.push(plural(untestedAreas, "untested area"));
     else if (staleAreas > 0) bits.push(`${staleAreas} stale test area${staleAreas === 1 ? "" : "s"}`);
-    if (markdown) return `Risk: **${String(level || "low").toUpperCase()}** (${bits.join(" · ")})`;
-    return `  risk: ${level} (${bits.join(", ")})`;
+    return markdown
+        ? `Risk: **${String(level || "low").toUpperCase()}** (${bits.join(" · ")})`
+        : `  risk: ${level} (${bits.join(", ")})`;
 }
 
-function appendMarkdownDetailsSection(out, summaryHtml, rows) {
+function confidenceSummaryLine(r) {
+    const c = r.confidenceTiers?.counts;
+    if (!c || (c.willBreak === 0 && c.likely === 0)) return null;
+    const parts = [];
+    if (c.willBreak > 0) parts.push(`**WILL BREAK**: ${c.willBreak}`);
+    if (c.likely > 0) parts.push(`**LIKELY**: ${c.likely}`);
+    if (c.may > 0) parts.push(`**MAY**: ${c.may}`);
+    return `Confidence: ${parts.join(" · ")}`;
+}
+
+function appendDetails(out, summaryHtml, rows) {
     out.push("", "<details>", `<summary>${summaryHtml}</summary>`, "", ...rows, "", "</details>");
 }
 
 function formatArtifactLinkSite(link) {
     const line = Array.isArray(link.sites) && link.sites.length > 0 ? `:L${link.sites[0]}` : "";
     const src = `${link.sourcePath ?? link.source}${line}`;
-    const viaSuffix = link.hop === 2 && link.via ? ` (via: ${link.via})` : "";
-    if (link.direction === "out" && (link.targetPath || link.target))
-        return `${src} → ${link.targetPath ?? link.target}${viaSuffix}`;
-    return `${src}${viaSuffix}`;
+    const via = link.hop === 2 && link.via ? ` (via: ${link.via})` : "";
+    if (link.direction === "out" && (link.targetPath || link.target)) {
+        return `${src} → ${link.targetPath ?? link.target}${via}`;
+    }
+    return `${src}${via}`;
 }
 
 function formatBlastArtifactLinksText(artifactLinks) {
-    if (!Array.isArray(artifactLinks) || artifactLinks.length === 0)
-        return [];
+    if (!Array.isArray(artifactLinks) || artifactLinks.length === 0) return [];
+    if (artifactLinks.length <= 3) {
+        return [`doc/config links: ${artifactLinks.map((l) => `${formatArtifactLinkSite(l)} (${l.relation})`).join(", ")}`];
+    }
     const runtime = artifactLinks.filter((l) => l.relation !== "doc_link");
     const docs = artifactLinks.filter((l) => l.relation === "doc_link");
-    if (artifactLinks.length <= 3) {
-        const items = artifactLinks.map((l) => `${formatArtifactLinkSite(l)} (${l.relation})`);
-        return [`doc/config links: ${items.join(", ")}`];
-    }
     const out = [`doc/config links (${artifactLinks.length}):`];
-    const fmtGroup = (label, list) => {
-        const shown = list.slice(0, 5).map(formatArtifactLinkSite);
-        const tail = list.length > 5 ? ` (+${list.length - 5} more)` : "";
-        return `  ${label}: ${shown.join(", ")}${tail}`;
-    };
-    if (runtime.length > 0)
-        out.push(fmtGroup("configs/workflows/assets", runtime));
-    if (docs.length > 0)
-        out.push(fmtGroup("docs", docs));
+    const fmtGroup = (lbl, list) => `  ${lbl}: ${list.slice(0, 5).map(formatArtifactLinkSite).join(", ")}${list.length > 5 ? ` (+${list.length - 5} more)` : ""}`;
+    if (runtime.length > 0) out.push(fmtGroup("configs/workflows/assets", runtime));
+    if (docs.length > 0) out.push(fmtGroup("docs", docs));
     return out;
 }
 
 function appendMarkdownExtraSections(out, r) {
-    if (Array.isArray(r.artifactLinks) && r.artifactLinks.length > 0) {
-        const rows = r.artifactLinks.slice(0, 16).map((l) => {
-            const target = l.targetPath ?? l.target;
-            return `- \`${formatArtifactLinkSite(l)}\` → \`${target}\` (${l.relation})`;
-        });
-        if (r.artifactLinks.length > 16)
-            rows.push(`- …${r.artifactLinks.length - 16} more`);
-        appendMarkdownDetailsSection(out, `<strong>Doc/config links</strong> — ${plural(r.artifactLinks.length, "reference")}`, rows);
+    if (r.artifactLinks?.length) {
+        const rows = r.artifactLinks.slice(0, 16).map((l) => `- \`${formatArtifactLinkSite(l)}\` → \`${l.targetPath ?? l.target}\` (${l.relation})`);
+        if (r.artifactLinks.length > 16) rows.push(`- …${r.artifactLinks.length - 16} more`);
+        appendDetails(out, `<strong>Doc/config links</strong> — ${plural(r.artifactLinks.length, "reference")}`, rows);
     }
-    if (Array.isArray(r.coChanges) && r.coChanges.length > 0) {
-        const rows = r.coChanges.map((c) => {
-            const pct = Math.round((c.couplingRatio ?? (c.totalCommits ? c.coCommits / c.totalCommits : 0)) * 100);
-            const edgeTag = !c.hasStaticEdge ? " `[no static edge]`" : "";
-            return `- **\`${c.partner}\`** ← \`${c.source}\` — ${c.coCommits}/${c.totalCommits} (${pct}%)${edgeTag}`;
-        });
-        appendMarkdownDetailsSection(out, `<strong>Co-change warnings (untouched partners)</strong> — ${plural(r.coChanges.length, "file")}`, rows);
+    if (r.coChanges?.length) {
+        const rows = r.coChanges.map((c) => `- **\`${c.partner}\`** ← \`${c.source}\` — ${c.coCommits}/${c.totalCommits} (${coChangePct(c)}%)${!c.hasStaticEdge ? " `[no static edge]`" : ""}`);
+        appendDetails(out, `<strong>Co-change warnings (untouched partners)</strong> — ${plural(r.coChanges.length, "file")}`, rows);
     }
-    if (Array.isArray(r.layerViolations) && r.layerViolations.length > 0) {
-        const rows = r.layerViolations.map((v) =>
-            `- **\`${v.sourceFile}\`** → **\`${v.targetFile}\`** (${v.relation}, rule \`${v.ruleFrom}\` → \`${v.ruleTo}\`)${v.reason ? ` — ${v.reason}` : ""}`,
-        );
-        appendMarkdownDetailsSection(out, `<strong>Layer boundary violations</strong> — ${plural(r.layerViolations.length, "violation")}`, rows);
+    if (r.layerViolations?.length) {
+        const rows = r.layerViolations.map((v) => `- **\`${v.sourceFile}\`** → **\`${v.targetFile}\`** (${v.relation}, rule \`${v.ruleFrom}\` → \`${v.ruleTo}\`)${v.reason ? ` — ${v.reason}` : ""}`);
+        appendDetails(out, `<strong>Layer boundary violations</strong> — ${plural(r.layerViolations.length, "violation")}`, rows);
     }
-    if (Array.isArray(r.healthHotspots) && r.healthHotspots.length > 0) {
+    if (r.healthHotspots?.length) {
         const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
         const rows = r.healthHotspots.flatMap((h) => [
             `- **\`${h.file}\`** (${h.role}, ${plural(h.count, "finding")}, max ${h.max_tier})`,
             ...h.issues.map((iss) => `  - \`[${iss.tier} · ${iss.detector}]\` \`${iss.span || "L1"}\` — ${iss.summary}`),
         ]);
-        appendMarkdownDetailsSection(out, `<strong>Health hotspots on touched/impacted files</strong> — ${plural(totalIssues, "open finding")} across ${plural(r.healthHotspots.length, "file")}`, rows);
+        appendDetails(out, `<strong>Health hotspots on touched/impacted files</strong> — ${plural(totalIssues, "open finding")} across ${plural(r.healthHotspots.length, "file")}`, rows);
     }
 }
 
-export function markdownReport(r, opts = {}) {
+function headline(r, symbols) {
+    const areas = plural(r.areas.length, "area");
+    return symbols === 0
+        ? `**Nothing outside this diff depends on it.** ${areas} changed; no indexed dependents at ${depthLabel(r.depth)}.`
+        : `**${areas} changed → ${plural(r.modules.length, "area")} can be affected.** ${plural(symbols, "dependent symbol")}, ${depthLabel(r.depth)}.`;
+}
+
+function testHeadline(r) {
+    if (r.areas.length === 0) return null;
+    const byState = (s) => r.areas.filter((a) => a.tests === s);
+    const [none, stale, changed] = [byState("none"), byState("stale"), byState("changed")];
+    const parts = [];
+    if (none.length) parts.push(`**no test reaches ${none.map((a) => a.label).join(", ")}**`);
+    if (stale.length) parts.push(`${stale.map((a) => a.label).join(", ")} ${stale.length === 1 ? "has tests" : "have tests"} the diff did not touch`);
+    if (changed.length) parts.push(`${plural(changed.length, "area")} updated ${changed.length === 1 ? "its" : "their"} tests`);
+    return parts.length ? `Tests: ${parts.join("; ")}.` : null;
+}
+
+function impactTable(r) {
+    const shown = r.modules.slice(0, MAX_TABLE_ROWS);
+    const hidden = r.modules.slice(MAX_TABLE_ROWS);
+    const areaOf = new Map();
+    for (const a of r.areas) for (const f of a.files) areaOf.set(f, a.label);
+    const rows = ["| Can be affected | Symbols | Nearest hop | Reached from |", "| --- | --: | --- | --- |"];
+    for (const mod of shown) {
+        const nearest = mod.symbols[0];
+        const hop = nearest ? `\`${nearest.path}:${nearest.span}\` ${nearest.name} — ${nearest.relation}, depth ${nearest.depth}` : "—";
+        const names = [...new Set(mod.from.map((f) => areaOf.get(f) ?? f))];
+        const from = names.length === 0 ? "—" : names.length <= 2 ? names.join(", ") : `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
+        rows.push(`| ${mod.label} | ${mod.symbols.length} | ${hop} | ${from} |`);
+    }
+    if (hidden.length > 0) {
+        rows.push(`| _${plural(hidden.length, "smaller area")}_ | ${totalSymbols(hidden)} | ${hidden.slice(0, 3).map((m) => m.label).join(", ")}${hidden.length > 3 ? ", …" : ""} | see below |`);
+    }
+    return rows;
+}
+
+function tagLine(r) {
+    const people = r.reviewers ?? [];
+    if (people.length === 0) return null;
+    const total = r.areas.length + r.modules.length;
+    const bits = people.map((p) => `${p.handle !== undefined ? `@${p.handle}` : `**${p.name}**`} — ${p.areas.length >= 3 ? `${p.areas.length} of ${total} areas` : p.areas.join(", ")}`);
+    return `Tag: ${bits.join(" · ")}`;
+}
+
+function ownerSection(r) {
+    if (r.reviewers === undefined) return [];
+    const rows = [
+        ...r.areas.map((a) => ({ label: a.label, side: "changed", owners: a.owners })),
+        ...r.modules.map((m) => ({ label: m.label, side: "affected", owners: m.owners })),
+    ];
+    const named = rows.filter((row) => (row.owners?.length ?? 0) > 0);
+    if (named.length === 0) return [];
+    const now = Date.now();
+    const people = new Set(rows.flatMap((row) => (row.owners ?? []).map((o) => o.handle ?? o.name)));
+    const ordered = [...named, ...rows.filter((row) => (row.owners?.length ?? 0) === 0)];
+    const fmtCell = (owners) => (!owners?.length
+        ? "_only you — nobody else has touched these files_"
+        : owners.map((o) => `${mention(o)} — ${plural(o.commits, "commit")}, last ${sinceLabel(o.last, now)}`).join(" · "));
+    const out = [
+        "<details>",
+        `<summary><strong>Who knows this code</strong> — ${plural(people.size, "person", "people")} across ${plural(rows.length, "area")}</summary>`,
+        "", "| Area | Who knows it |", "| --- | --- |",
+        ...ordered.slice(0, MAX_OWNER_ROWS).map((row) => `| **${row.label}** · ${row.side} | ${fmtCell(row.owners)} |`),
+    ];
+    if (ordered.length > MAX_OWNER_ROWS) out.push(`| _…${plural(ordered.length - MAX_OWNER_ROWS, "further area")}_ | |`);
+    out.push(
+        "",
+        "_Ownership is git history over each area's own files, weighted towards recent work (120-day half-life). Merge commits and bots are dropped, and you are dropped from your own PR. A name with no `@` has no GitHub handle in its commit email — tag them by hand, or add a `.mailmap` entry. A suggestion from history, not a CODEOWNERS rule._",
+        "", "</details>",
+    );
+    return out;
+}
+
+function detailSections(r, symbols, evidence) {
     const out = [];
-    const symbols = r.modules.reduce((n, m) => n + m.symbols.length, 0);
-    out.push("### 🌱 plexer blast radius", "", headline(r, symbols));
-    const riskLine = riskSummaryLine(r, true);
-    if (riskLine) out.push(riskLine);
-    const testLine = testHeadline(r);
-    if (testLine) out.push(testLine);
-    // Above the diagram on purpose: it is the one line in this comment the author
-    // ACTS on rather than reads, and it costs a single row before the picture.
-    const tag = tagLine(r);
-    if (tag) out.push(tag);
+    if (symbols > 0) {
+        const rows = [];
+        let listed = 0;
+        for (const mod of r.modules) {
+            rows.push(`**${mod.label}** — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`, "");
+            for (const s of mod.symbols) {
+                if (listed >= MAX_SYMBOLS_LISTED) break;
+                listed++;
+                rows.push(`- \`${s.path}:${s.span}\` — ${s.name} (${s.typeOnly ? `${s.relation} (type-only)` : s.relation}, depth ${s.depth})`);
+                const [line] = evidence?.(s)?.lines ?? [];
+                if (line) rows.push(`  \`\`\`${line.n}: ${line.text.trim()}\`\`\``);
+            }
+            rows.push("");
+            if (listed >= MAX_SYMBOLS_LISTED) {
+                rows.push(`…${plural(symbols - listed, "further symbol")} not listed.`);
+                break;
+            }
+        }
+        out.push("<details>", `<summary><strong>All ${plural(symbols, "dependent symbol")}</strong>, grouped by area</summary>`, "", ...rows, "</details>");
+    }
+    if (r.areas.length > 0) {
+        const states = ["changed", "stale", "none", "na"].map((s) => {
+            const n = r.areas.filter((a) => a.tests === s).length;
+            return n > 0 ? `${n} ${TEST_GLYPH[s]}` : "";
+        }).filter(Boolean).join(" · ");
+        const rows = [
+            "_Reached = a node under a test path has a resolved edge into the changed symbol. It undercounts anything called indirectly — through a CLI, a spawned process or a dynamic import — so read a low ratio as “look here”, never as a coverage gate._",
+            "",
+        ];
+        for (const a of r.areas) {
+            const bits = a.behavioural > 0 ? [`${a.reached} of ${a.behavioural} reached`] : [];
+            if (a.changedTestFiles.length) bits.push(`${plural(a.changedTestFiles.length, "test file")} changed here: ${a.changedTestFiles.map((f) => `\`${f}\``).join(", ")}`);
+            else if (a.testFiles.length) bits.push(`${plural(a.testFiles.length, "test file")} ${a.testFiles.length === 1 ? "reaches" : "reach"} it, none changed here`);
+            else if (a.behavioural > 0) bits.push("no test file reaches it");
+            else bits.push("no function, method or class changed here");
+            rows.push(`- ${TEST_GLYPH[a.tests]} **${a.label}** — ${bits.join(" · ")}`);
+            if (a.unreached.length) {
+                rows.push(`  - not reached: ${a.unreached.slice(0, 8).map((n) => `\`${n}\``).join(", ")}${a.unreached.length > 8 ? `, …${a.unreached.length - 8} more` : ""}`);
+            }
+        }
+        out.push("<details>", `<summary><strong>Test signal</strong> per changed area — ${states}</summary>`, "", ...rows, "", "</details>");
+    }
+    if (r.testModules.length > 0) {
+        const files = new Set(r.testModules.flatMap((m) => m.files));
+        const rows = [
+            `${plural(totalSymbols(r.testModules), "symbol")}, kept out of the diagram and the table so they cannot crowd out the areas a reviewer has to look at.`,
+            "",
+            ...[...files].sort().slice(0, 20).map((f) => `- \`${f}\``),
+            ...(files.size > 20 ? [`- …${files.size - 20} more`] : []),
+        ];
+        out.push("<details>", `<summary>${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code</summary>`, "", ...rows, "", "</details>");
+    }
+    return out;
+}
+
+function caveatLines(r) {
+    const out = [];
+    if (r.deleted.length > 0) {
+        const covered = new Set([...(r.modules ?? []), ...(r.testModules ?? [])].flatMap((m) => m.from ?? []));
+        const unresolved = r.deleted.filter((p) => !covered.has(p));
+        if (unresolved.length > 0) {
+            out.push(`⚠️ ${plural(unresolved.length, "deleted file")} (${unresolved.slice(0, 5).join(", ")}) — no indexed or pre-image dependents were resolved for these deleted files.`);
+        }
+    }
+    if (r.unindexed.length > 0) {
+        out.push(`⚠️ ${plural(r.unindexed.length, "changed file")} not in the graph (${r.unindexed.slice(0, 5).join(", ")}) — no parser claims the extension, or the index predates the file.`);
+    }
+    return out;
+}
+
+export function markdownReport(r, opts = {}) {
+    const symbols = totalSymbols(r.modules);
+    const out = ["### 🌱 plexer blast radius", "", headline(r, symbols)];
+    for (const line of [riskSummaryLine(r, true), confidenceSummaryLine(r), testHeadline(r), tagLine(r)]) {
+        if (line) out.push(line);
+    }
     if (symbols > 0) {
         const diagram = mermaidDiagram(r);
         if (diagram) out.push("", "```mermaid", diagram, "```");
@@ -184,342 +278,18 @@ export function markdownReport(r, opts = {}) {
     }
     const owners = ownerSection(r);
     if (owners.length > 0) out.push("", ...owners);
-    out.push("");
     const reach = reachTerms(r.seeds, r.changed);
     const read = fileReader(opts.root);
-    out.push(...detailSections(r, symbols, (s) => impactedEvidence(s, reach, read)));
+    out.push("", ...detailSections(r, symbols, (s) => impactedEvidence(s, reach, read)));
     const caveats = caveatLines(r);
     if (caveats.length > 0) out.push("", ...caveats);
     appendMarkdownExtraSections(out, r);
     out.push("", `<sub>\`plexer blast\` · ${r.basis} · ${depthLabel(r.depth)} · ${plural(r.changed.length, "changed file")}</sub>`);
-    return out.join("\n") + "\n";
-}
-function headline(r, symbols) {
-    const areas = plural(r.areas.length, "area");
-    if (symbols === 0) {
-        return `**Nothing outside this diff depends on it.** ${areas} changed; no indexed dependents at ${depthLabel(r.depth)}.`;
-    }
-    return `**${areas} changed → ${plural(r.modules.length, "area")} can be affected.** ${plural(symbols, "dependent symbol")}, ${depthLabel(r.depth)}.`;
-}
-/**
- * One sentence on whether the diff brought its tests. Leads with the areas that
- * have no tests at all, since that is the only state worth a reviewer's comment.
- */
-function testHeadline(r) {
-    if (r.areas.length === 0)
-        return null;
-    const none = r.areas.filter((a) => a.tests === "none");
-    const stale = r.areas.filter((a) => a.tests === "stale");
-    const changed = r.areas.filter((a) => a.tests === "changed");
-    const parts = [];
-    if (none.length > 0)
-        parts.push(`**no test reaches ${none.map((a) => a.label).join(", ")}**`);
-    if (stale.length > 0)
-        parts.push(`${stale.map((a) => a.label).join(", ")} ${stale.length === 1 ? "has tests" : "have tests"} the diff did not touch`);
-    if (changed.length > 0)
-        parts.push(`${plural(changed.length, "area")} updated ${changed.length === 1 ? "its" : "their"} tests`);
-    if (parts.length === 0)
-        return null;
-    return `Tests: ${parts.join("; ")}.`;
-}
-/**
- * The table replaces 31 collapsed sections that held one bullet each. One row per
- * affected area, with the nearest symbol to start reading at — a reviewer wants a
- * place to look, not an inventory.
- */
-function impactTable(r) {
-    const shown = r.modules.slice(0, MAX_TABLE_ROWS);
-    const hidden = r.modules.slice(MAX_TABLE_ROWS);
-    const areaOf = new Map();
-    for (const a of r.areas)
-        for (const f of a.files)
-            areaOf.set(f, a.label);
-    const rows = ["| Can be affected | Symbols | Nearest hop | Reached from |", "| --- | --: | --- | --- |"];
-    for (const mod of shown) {
-        const nearest = mod.symbols[0];
-        const hop = nearest ? `\`${nearest.path}:${nearest.span}\` ${nearest.name} — ${nearest.relation}, depth ${nearest.depth}` : "—";
-        // Two names, then a count. Six area names in one cell is what turned this
-        // column into a wall wider than the rest of the table put together.
-        const names = [...new Set(mod.from.map((f) => areaOf.get(f) ?? f))];
-        const from = names.length === 0 ? "—"
-            : names.length <= 2 ? names.join(", ")
-                : `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
-        rows.push(`| ${mod.label} | ${mod.symbols.length} | ${hop} | ${from} |`);
-    }
-    if (hidden.length > 0) {
-        const symbols = hidden.reduce((n, m) => n + m.symbols.length, 0);
-        rows.push(`| _${plural(hidden.length, "smaller area")}_ | ${symbols} | ${hidden.slice(0, 3).map((m) => m.label).join(", ")}${hidden.length > 3 ? ", …" : ""} | see below |`);
-    }
-    return rows;
-}
-/**
- * The tag line: who to ask, and why them.
- *
- * A handle is printed only where git carried one — `mention` never invents an
- * `@`, because a guessed mention pings a stranger who has nothing to do with the
- * change. A bare name is bolded instead, so it still reads as a person.
- *
- * Null on a repository where the author is the only name in the history: an
- * empty "Tag:" is worse than no line, and every solo project would carry one.
- */
-function tagLine(r) {
-    const people = r.reviewers ?? [];
-    if (people.length === 0)
-        return null;
-    const total = r.areas.length + r.modules.length;
-    const bits = people.map((p) => {
-        const who = p.handle !== undefined ? `@${p.handle}` : `**${p.name}**`;
-        // Three or more areas is a count, not a list: naming eleven of them turns the
-        // one actionable line in the comment into the longest paragraph in it.
-        const why = p.areas.length >= 3 ? `${p.areas.length} of ${total} areas` : p.areas.join(", ");
-        return `${who} — ${why}`;
-    });
-    return `Tag: ${bits.join(" · ")}`;
-}
-/** `Shrish Dwivedi — 57 commits, last 9d ago`, for one cell of the table. */
-function ownerCell(owners, now) {
-    if (owners === undefined || owners.length === 0) {
-        // Said in words rather than left blank: "nobody else" is a real answer, and an
-        // empty cell reads as a renderer that failed.
-        return "_only you — nobody else has touched these files_";
-    }
-    return owners
-        .map((o) => `${mention(o)} — ${plural(o.commits, "commit")}, last ${sinceLabel(o.last, now)}`)
-        .join(" · ");
-}
-/**
- * The collapsed evidence behind the tag line: one row per area, both sides.
- *
- * Kept collapsed and kept below the impact table because it justifies a decision
- * the author has already been handed at the top. Nothing here is a gate — the
- * caveat says so, since a table of names next to a diff invites being read as
- * CODEOWNERS.
- */
-function ownerSection(r) {
-    if (r.reviewers === undefined)
-        return []; // taken outside a git repository
-    const rows = [
-        ...r.areas.map((a) => ({ label: a.label, side: "changed", owners: a.owners })),
-        ...r.modules.map((m) => ({ label: m.label, side: "affected", owners: m.owners })),
-    ];
-    const named = rows.filter((row) => (row.owners?.length ?? 0) > 0);
-    if (named.length === 0)
-        return [];
-    const now = Date.now();
-    const people = new Set();
-    for (const row of rows)
-        for (const o of row.owners ?? [])
-            people.add(o.handle ?? o.name);
-    const out = ["<details>"];
-    out.push(`<summary><strong>Who knows this code</strong> — ${plural(people.size, "person", "people")} ` +
-        `across ${plural(rows.length, "area")}</summary>`);
-    out.push("");
-    out.push("| Area | Who knows it |");
-    out.push("| --- | --- |");
-    // Areas with names first: a row saying "only you" is context, not an answer, so
-    // it must never be what the cap spends its budget on.
-    const ordered = [...named, ...rows.filter((row) => (row.owners?.length ?? 0) === 0)];
-    for (const row of ordered.slice(0, MAX_OWNER_ROWS)) {
-        out.push(`| **${row.label}** · ${row.side} | ${ownerCell(row.owners, now)} |`);
-    }
-    if (ordered.length > MAX_OWNER_ROWS) {
-        out.push(`| _…${plural(ordered.length - MAX_OWNER_ROWS, "further area")}_ | |`);
-    }
-    out.push("");
-    out.push("_Ownership is git history over each area's own files, weighted towards recent work " +
-        "(120-day half-life). Merge commits and bots are dropped, and you are dropped from your own PR. " +
-        "A name with no `@` has no GitHub handle in its commit email — tag them by hand, or add a " +
-        "`.mailmap` entry. A suggestion from history, not a CODEOWNERS rule._");
-    out.push("");
-    out.push("</details>");
-    return out;
-}
-/**
- * Everything a reviewer might want and nobody reads by default, in three sections.
- *
- * The blank line after each `</summary>` is required: GitHub renders no markdown
- * inside a details block without it, and `<strong>` rather than `**` because it
- * processes no emphasis inside `<summary>` either.
- */
-function appendDependentSymbolsSection(out, r, symbols, evidence) {
-    if (symbols <= 0) return;
-    out.push("<details>");
-    out.push(`<summary><strong>All ${plural(symbols, "dependent symbol")}</strong>, grouped by area</summary>`);
-    out.push("");
-    let listed = 0;
-    for (const mod of r.modules) {
-        out.push(`**${mod.label}** — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`);
-        out.push("");
-        for (const s of mod.symbols) {
-            if (listed >= MAX_SYMBOLS_LISTED) break;
-            listed++;
-            const relLabel = s.typeOnly ? `${s.relation} (type-only)` : s.relation;
-            out.push(`- \`${s.path}:${s.span}\` — ${s.name} (${relLabel}, depth ${s.depth})`);
-            const [line] = evidence?.(s)?.lines ?? [];
-            if (line) out.push(`  \`\`\`${line.n}: ${line.text.trim()}\`\`\``);
-        }
-        out.push("");
-        if (listed >= MAX_SYMBOLS_LISTED) {
-            out.push(`…${plural(symbols - listed, "further symbol")} not listed.`);
-            out.push("");
-            break;
-        }
-    }
-    out.push("</details>");
-}
-
-function appendTestSignalSection(out, r) {
-    if (r.areas.length === 0) return;
-    const states = ["changed", "stale", "none", "na"]
-        .map((s) => {
-            const n = r.areas.filter((a) => a.tests === s).length;
-            return n > 0 ? `${n} ${TEST_GLYPH[s]}` : "";
-        })
-        .filter(Boolean)
-        .join(" · ");
-    out.push("<details>");
-    out.push(`<summary><strong>Test signal</strong> per changed area — ${states}</summary>`);
-    out.push("");
-    out.push("_Reached = a node under a test path has a resolved edge into the changed symbol. It undercounts anything called indirectly — through a CLI, a spawned process or a dynamic import — so read a low ratio as “look here”, never as a coverage gate._");
-    out.push("");
-    for (const a of r.areas) {
-        const bits = a.behavioural > 0 ? [`${a.reached} of ${a.behavioural} reached`] : [];
-        if (a.changedTestFiles.length > 0) bits.push(`${plural(a.changedTestFiles.length, "test file")} changed here: ${a.changedTestFiles.map((f) => `\`${f}\``).join(", ")}`);
-        else if (a.testFiles.length > 0) bits.push(`${plural(a.testFiles.length, "test file")} ${a.testFiles.length === 1 ? "reaches" : "reach"} it, none changed here`);
-        else if (a.behavioural > 0) bits.push("no test file reaches it");
-        else bits.push("no function, method or class changed here");
-        out.push(`- ${TEST_GLYPH[a.tests]} **${a.label}** — ${bits.join(" · ")}`);
-        if (a.unreached.length > 0) {
-            out.push(`  - not reached: ${a.unreached.slice(0, 8).map((n) => `\`${n}\``).join(", ")}${a.unreached.length > 8 ? `, …${a.unreached.length - 8} more` : ""}`);
-        }
-    }
-    out.push("");
-    out.push("</details>");
-}
-
-function appendTestModulesSection(out, r) {
-    if (r.testModules.length === 0) return;
-    const symbolCount = r.testModules.reduce((n, m) => n + m.symbols.length, 0);
-    const files = new Set(r.testModules.flatMap((m) => m.files));
-    out.push("<details>");
-    out.push(`<summary>${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code</summary>`);
-    out.push("");
-    out.push(`${plural(symbolCount, "symbol")}, kept out of the diagram and the table so they cannot crowd out the areas a reviewer has to look at.`);
-    out.push("");
-    for (const f of [...files].sort().slice(0, 20)) out.push(`- \`${f}\``);
-    if (files.size > 20) out.push(`- …${files.size - 20} more`);
-    out.push("");
-    out.push("</details>");
-}
-
-function detailSections(r, symbols, evidence) {
-    const out = [];
-    appendDependentSymbolsSection(out, r, symbols, evidence);
-    appendTestSignalSection(out, r);
-    appendTestModulesSection(out, r);
-    return out;
-}
-/**
- * What the report cannot see. These are the lines that keep a diagram honest: a
- * reader who is not told that four changed files are unindexed will read "no
- * dependents" as "safe".
- */
-function caveatLines(r) {
-    const out = [];
-    if (r.deleted.length > 0) {
-        const coveredDeleted = new Set([
-            ...(r.modules ?? []).flatMap((m) => m.from ?? []),
-            ...(r.testModules ?? []).flatMap((m) => m.from ?? []),
-        ]);
-        const unresolvedDeleted = r.deleted.filter((p) => !coveredDeleted.has(p));
-        if (unresolvedDeleted.length > 0) {
-            out.push(`⚠️ ${plural(unresolvedDeleted.length, "deleted file")} (${unresolvedDeleted.slice(0, 5).join(", ")}) — ` +
-                "no indexed or pre-image dependents were resolved for these deleted files.");
-        }
-    }
-    if (r.unindexed.length > 0) {
-        out.push(`⚠️ ${plural(r.unindexed.length, "changed file")} not in the graph (${r.unindexed.slice(0, 5).join(", ")}) — ` +
-            "no parser claims the extension, or the index predates the file.");
-    }
-    return out;
-}
-/** Terminal report: same content, no markdown scaffolding. */
-const MAX_TEXT_REPORT_SYMBOLS = 60;
-const MAX_TEXT_REPORT_BYTES = 8192;
-
-function appendBlastModules(lines, r, symbols) {
-    let totalListed = 0;
-    for (let mIdx = 0; mIdx < r.modules.length; mIdx++) {
-        const mod = r.modules[mIdx];
-        const remainingCap = MAX_TEXT_REPORT_SYMBOLS - totalListed;
-        if (remainingCap <= 0) {
-            const omittedSyms = symbols - totalListed;
-            const omittedMods = r.modules.length - mIdx;
-            lines.push(`… (+${plural(omittedSyms, "more symbol")} across ${plural(omittedMods, "more area")} — use --format json)`, "");
-            break;
-        }
-        const modLimit = Math.min(25, remainingCap);
-        lines.push(`${mod.label} — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`);
-        for (const s of mod.symbols.slice(0, modLimit)) {
-            const relLabel = s.typeOnly ? `${s.relation} (type-only)` : s.relation;
-            lines.push(`  ${relLabel} ← ${s.name} (${s.path}:${s.span}) [depth ${s.depth}]`);
-            totalListed++;
-        }
-        const hidden = mod.symbols.length - modLimit;
-        if (hidden > 0)
-            lines.push(`  …${plural(hidden, "more symbol")}`);
-        lines.push("");
-    }
-    if (symbols === 0)
-        lines.push("no indexed dependents outside the changed files themselves", "");
-    if (r.testModules.length > 0) {
-        const files = new Set(r.testModules.flatMap((m) => m.files));
-        lines.push(`${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code (not listed)`, "");
-    }
-}
-
-function appendBlastReviewersAndCoChanges(lines, r) {
-    if (r.reviewers !== undefined && r.reviewers.length > 0) {
-        const now = Date.now();
-        lines.push("who to tag");
-        for (const p of r.reviewers.slice(0, MAX_REVIEWERS)) {
-            const why = p.areas.length >= 3 ? `${p.areas.length} areas` : p.areas.join(", ");
-            lines.push(`  ${mention(p)} — ${why} · ${plural(p.commits, "commit")}, last ${sinceLabel(p.last, now)}`);
-        }
-        lines.push("");
-    }
-    if (Array.isArray(r.coChanges) && r.coChanges.length > 0) {
-        lines.push("Co-change warnings (untouched partners)");
-        for (const c of r.coChanges.slice(0, 8)) {
-            const pct = Math.round((c.couplingRatio ?? (c.totalCommits ? c.coCommits / c.totalCommits : 0)) * 100);
-            const edgeTag = !c.hasStaticEdge ? " [no static edge]" : "";
-            lines.push(`  ${c.partner} ← ${c.source} — ${c.coCommits}/${c.totalCommits} (${pct}%)${edgeTag}`);
-        }
-        lines.push("");
-    }
-}
-
-function appendBlastLayersAndHotspots(lines, r) {
-    if (Array.isArray(r.layerViolations) && r.layerViolations.length > 0) {
-        lines.push(`Layer boundary violations (${plural(r.layerViolations.length, "violation")})`);
-        for (const v of r.layerViolations) {
-            const reason = v.reason ? ` — ${v.reason}` : "";
-            lines.push(`  ${v.sourceFile} → ${v.targetFile} (${v.relation}, rule ${v.ruleFrom} → ${v.ruleTo})${reason}`);
-        }
-        lines.push("");
-    }
-    if (Array.isArray(r.healthHotspots) && r.healthHotspots.length > 0) {
-        const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
-        lines.push(`health hotspots (${plural(totalIssues, "open finding")} in ${plural(r.healthHotspots.length, "file")})`);
-        for (const h of r.healthHotspots.slice(0, 8)) {
-            lines.push(`  ${h.file} [${h.role}] — ${plural(h.count, "finding")} (max ${h.max_tier})`);
-        }
-        lines.push("");
-    }
+    return `${out.join("\n")}\n`;
 }
 
 export function textReport(r) {
-    const symbols = r.modules.reduce((n, m) => n + m.symbols.length, 0);
+    const symbols = totalSymbols(r.modules);
     const lines = [
         `blast radius — ${r.basis} (${depthLabel(r.depth)})`,
         `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")}`,
@@ -527,33 +297,66 @@ export function textReport(r) {
     ];
     const riskLine = riskSummaryLine(r, false);
     if (riskLine) lines.push(riskLine);
+    const tierLines = formatConfidenceTiersText(r.confidenceTiers, { maxPerTier: 5, indent: "  " });
+    if (tierLines.length) lines.push(...tierLines);
     lines.push("");
-    for (const line of caveatLines(r))
-        lines.push(line.replace(/⚠️ /, "⚠ "), "");
+    for (const line of caveatLines(r)) lines.push(line.replace(/⚠️ /, "⚠ "), "");
     for (const a of r.areas) {
         lines.push(`${TEST_GLYPH[a.tests]} ${a.label} — ${plural(a.files.length, "changed file")}, ${a.reached}/${a.behavioural} reached by a test`);
     }
-    if (r.areas.length > 0)
-        lines.push("");
+    if (r.areas.length > 0) lines.push("");
     const artLines = formatBlastArtifactLinksText(r.artifactLinks);
-    if (artLines.length > 0) {
-        lines.push(...artLines, "");
+    if (artLines.length > 0) lines.push(...artLines, "");
+
+    let listed = 0;
+    for (let mIdx = 0; mIdx < r.modules.length; mIdx++) {
+        const mod = r.modules[mIdx];
+        const rem = MAX_TEXT_REPORT_SYMBOLS - listed;
+        if (rem <= 0) {
+            lines.push(`… (+${plural(symbols - listed, "more symbol")} across ${plural(r.modules.length - mIdx, "more area")} — use --format json)`, "");
+            break;
+        }
+        const cap = Math.min(25, rem);
+        lines.push(`${mod.label} — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`);
+        for (const s of mod.symbols.slice(0, cap)) {
+            lines.push(`  ${s.typeOnly ? `${s.relation} (type-only)` : s.relation} ← ${s.name} (${s.path}:${s.span}) [depth ${s.depth}]`);
+            listed++;
+        }
+        if (mod.symbols.length > cap) lines.push(`  …${plural(mod.symbols.length - cap, "more symbol")}`);
+        lines.push("");
     }
-    appendBlastModules(lines, r, symbols);
-    appendBlastReviewersAndCoChanges(lines, r);
-    appendBlastLayersAndHotspots(lines, r);
+    if (symbols === 0) lines.push("no indexed dependents outside the changed files themselves", "");
+    if (r.testModules.length > 0) {
+        const files = new Set(r.testModules.flatMap((m) => m.files));
+        lines.push(`${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code (not listed)`, "");
+    }
+    if (r.reviewers?.length) {
+        const now = Date.now();
+        lines.push("who to tag", ...r.reviewers.slice(0, MAX_REVIEWERS).map((p) => {
+            const why = p.areas.length >= 3 ? `${p.areas.length} areas` : p.areas.join(", ");
+            return `  ${mention(p)} — ${why} · ${plural(p.commits, "commit")}, last ${sinceLabel(p.last, now)}`;
+        }), "");
+    }
+    if (r.coChanges?.length) {
+        lines.push("Co-change warnings (untouched partners)", ...r.coChanges.slice(0, 8).map((c) => `  ${c.partner} ← ${c.source} — ${c.coCommits}/${c.totalCommits} (${coChangePct(c)}%)${!c.hasStaticEdge ? " [no static edge]" : ""}`), "");
+    }
+    if (r.layerViolations?.length) {
+        lines.push(`Layer boundary violations (${plural(r.layerViolations.length, "violation")})`, ...r.layerViolations.map((v) => `  ${v.sourceFile} → ${v.targetFile} (${v.relation}, rule ${v.ruleFrom} → ${v.ruleTo})${v.reason ? ` — ${v.reason}` : ""}`), "");
+    }
+    if (r.healthHotspots?.length) {
+        const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
+        lines.push(`health hotspots (${plural(totalIssues, "open finding")} in ${plural(r.healthHotspots.length, "file")})`, ...r.healthHotspots.slice(0, 8).map((h) => `  ${h.file} [${h.role}] — ${plural(h.count, "finding")} (max ${h.max_tier})`), "");
+    }
+
     const out = lines.join("\n").replace(/\n+$/, "\n");
-    if (Buffer.byteLength(out, "utf8") <= MAX_TEXT_REPORT_BYTES)
-        return out;
-    const rawLines = out.trimEnd().split("\n");
-    const kept = [];
-    let bytes = 0;
+    if (Buffer.byteLength(out, "utf8") <= MAX_TEXT_REPORT_BYTES) return out;
     const footer = "… (truncated to 8 KB — use --format json)";
     const maxBody = MAX_TEXT_REPORT_BYTES - Buffer.byteLength(footer, "utf8") - 2;
-    for (const ln of rawLines) {
+    const kept = [];
+    let bytes = 0;
+    for (const ln of out.trimEnd().split("\n")) {
         const lb = Buffer.byteLength(ln, "utf8") + 1;
-        if (kept.length > 0 && bytes + lb > maxBody)
-            break;
+        if (kept.length > 0 && bytes + lb > maxBody) break;
         kept.push(ln);
         bytes += lb;
     }
