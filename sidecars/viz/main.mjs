@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { basename, delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeStats, readStats, readWiring } from '../../src/util/state.js';
+import { computeStats, readStats } from '../../src/util/state.js';
+import { readWiring } from '../../src/context/graph-store.js';
 import { hasPlexerIndex, nearestPlexerRoot } from '../../src/graph/root.js';
 import { isFileLikeNode, isWithinRoot, tryLstatSync, tryRealpath, tryStatSync, tryUnlinkSync } from '../../src/util/fs.js';
 import { contextDirFor, fileUriToPath } from '../../src/util/paths.js';
@@ -9,13 +10,13 @@ import {
     buildVizHealthPayload,
     getCachedCodeGraphPayload,
     getCachedTreemapDataPayload,
-    getCachedTreemapPayload,
     readJailedSourceExcerpt,
 } from '../../src/viz/serve.js';
+import { VIEWER_ESM_ORDER } from '../../src/viz/viewer-assets.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
-import { readAgySession, readAgyLastRepo } from '../../src/agy/session.js';
-import { resolveAgyWorkspaceDirs } from '../../src/agy/multi-workspace.js';
-import { buildAgyContextGraph, computeSidecarRev } from '../../src/agy/context-graph.js';
+import { readAgySession, readAgyLastRepo } from '../../src/hooks/session.js';
+import { resolveAgyWorkspaceDirs } from '../../src/hooks/agy/multi-workspace.js';
+import { buildAgyContextGraph, computeSidecarRev } from '../../src/hooks/agy/context-graph.js';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VIEWER_DIR = resolve(PACKAGE_ROOT, 'src', 'viewer');
@@ -74,9 +75,7 @@ export function resolveSidecarRepo(wsUri, sessionId = null, fallbackWsUri = null
     const sess = sessionId ? readAgySession(sessionId) : null;
     if (sess?.lastTouchedPath) {
         const touched = resolve(sess.lastTouchedPath);
-        const startDir = existsSync(touched)
-            ? (statSync(touched).isDirectory() ? touched : dirname(touched))
-            : dirname(touched);
+        const startDir = tryStatSync(touched)?.isDirectory() ? touched : dirname(touched);
         const { root } = nearestPlexerRoot(startDir);
         if (hasPlexerIndex(root))
             return root;
@@ -163,9 +162,10 @@ function resolveScopedRepoRoot(realReq, matchingRoot) {
 
 function authorizeSidecarRepo(data, { allowedRoots, strictWs, hostEnv, envSid, sid }) {
     const hasExplicitScope = strictWs || Array.isArray(allowedRoots);
+    const authSid = strictWs ? envSid : sid;
     const rawRoots = Array.isArray(allowedRoots)
         ? allowedRoots.map(fileUriToPath).filter(Boolean)
-        : collectActiveWorkspaceRoots({ sessionId: sid, env: hostEnv });
+        : collectActiveWorkspaceRoots({ sessionId: authSid, env: hostEnv });
     const roots = [...new Set(rawRoots.map((r) => tryRealpath(resolve(r))))];
     if (strictWs && !Array.isArray(allowedRoots) && roots.length === 0) {
         const startup = resolveSidecarRepo(null, envSid, null);
@@ -192,22 +192,8 @@ function authorizeSidecarRepo(data, { allowedRoots, strictWs, hostEnv, envSid, s
     return { ok: true, repo: fallback };
 }
 
-const SIDECAR_JS_ASSETS = [
-    'app.js',
-    'state.js',
-    'transport.js',
-    'spatial.js',
-    'lod.js',
-    'gl-renderer.js',
-    'renderer.js',
-    'outline.js',
-    'inspector.js',
-    'treemap.js',
-    'sidecar.js',
-];
-
-const TREEMAP_CSP =
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+const PAGE_CSP =
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'";
 
 function createViewerAssetReader(viewerDir) {
     const staticCache = new Map();
@@ -227,41 +213,79 @@ function createViewerAssetReader(viewerDir) {
 }
 
 function buildSidecarPages(ResponseClass, readViewerAsset, baseSecHeaders) {
-    const serveAsset = (name, contentType, transform = null) => () => {
+    const serveAsset = (name, contentType, transform = null, extraHeaders = null) => () => {
         const asset = readViewerAsset(name);
         const body = transform ? transform(asset.body) : asset.body;
         return makeResponse(ResponseClass, body, {
             contentType,
             status: 200,
-            headers: { ...baseSecHeaders, etag: asset.etag, 'cache-control': 'no-cache' },
+            headers: { ...baseSecHeaders, ...(extraHeaders ?? {}), etag: asset.etag, 'cache-control': 'no-cache' },
         });
     };
-    const serveIndex = serveAsset('index.html', 'text/html; charset=utf-8', injectPreloadScript);
+    const serveIndex = serveAsset('index.html', 'text/html; charset=utf-8', injectPreloadScript, {
+        'content-security-policy': PAGE_CSP,
+    });
     const pages = {
         '/': serveIndex,
         '/index.html': serveIndex,
         '/style.css': serveAsset('style.css', 'text/css; charset=utf-8'),
     };
-    for (const assetName of SIDECAR_JS_ASSETS) {
+    for (const assetName of VIEWER_ESM_ORDER) {
         pages[`/${assetName}`] = serveAsset(assetName, 'text/javascript; charset=utf-8');
     }
     return pages;
 }
 
-function buildCodeGraphApiResponse(ResponseClass, repo) {
-    const cached = getCachedCodeGraphPayload(contextDirFor(repo), repo);
-    if (!cached) {
-        return makeResponse(ResponseClass, JSON.stringify({ nodes: [], edges: [] }), {
-            contentType: 'application/json; charset=utf-8',
-            status: 200,
-            headers: { 'cache-control': 'no-cache' },
-        });
-    }
-    return makeResponse(ResponseClass, cached.json, {
+function jsonApiResponse(ResponseClass, body, { status = 200, etag = null, noCache = false } = {}) {
+    const headers = {};
+    if (etag) headers.etag = etag;
+    if (noCache) headers['cache-control'] = 'no-cache';
+    return makeResponse(ResponseClass, typeof body === 'string' ? body : JSON.stringify(body), {
         contentType: 'application/json; charset=utf-8',
-        status: 200,
-        headers: { etag: cached.etag, 'cache-control': 'no-cache' },
+        status,
+        headers: Object.keys(headers).length ? headers : undefined,
     });
+}
+
+function readHeaderCaseInsensitive(headers, name) {
+    if (!headers) return '';
+    if (typeof headers.get === 'function') return String(headers.get(name) ?? '');
+    const lower = name.toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+        if (k.toLowerCase() === lower) return Array.isArray(v) ? v.join(', ') : String(v ?? '');
+    }
+    return '';
+}
+
+function etagMatchesHeader(rawHeader, etag) {
+    const raw = String(rawHeader || '').trim();
+    if (!raw || !etag) return false;
+    return raw === '*' || raw.split(',').some((p) => p.trim().replace(/^W\//, '') === etag);
+}
+
+function readIfNoneMatch(data, req) {
+    return readHeaderCaseInsensitive(req?.headers, 'if-none-match')
+        || readHeaderCaseInsensitive(data?.headers, 'if-none-match')
+        || (typeof data?.ifNoneMatch === 'string' ? data.ifNoneMatch : '')
+        || (typeof data?.['if-none-match'] === 'string' ? data['if-none-match'] : '');
+}
+
+function notModifiedResponse(ResponseClass, etag) {
+    const body = ResponseClass && ResponseClass === globalThis.Response ? null : '';
+    return makeResponse(ResponseClass, body, {
+        contentType: 'application/json; charset=utf-8',
+        status: 304,
+        headers: { etag, 'cache-control': 'no-cache' },
+    });
+}
+
+function buildCodeGraphApiResponse(ResponseClass, repo, data, req) {
+    const cached = getCachedCodeGraphPayload(contextDirFor(repo), repo);
+    if (!cached) return jsonApiResponse(ResponseClass, { nodes: [], edges: [] }, { noCache: true });
+    if (cached.etag && etagMatchesHeader(readIfNoneMatch(data, req), cached.etag)) {
+        return notModifiedResponse(ResponseClass, cached.etag);
+    }
+    return jsonApiResponse(ResponseClass, cached.json, { etag: cached.etag, noCache: true });
 }
 
 function buildSourceApiResponse(ResponseClass, repo, data) {
@@ -270,69 +294,36 @@ function buildSourceApiResponse(ResponseClass, repo, data) {
         spanParam: data?.span ?? '',
         full: data?.full === '1' || data?.full === true,
     });
-    return makeResponse(ResponseClass, JSON.stringify(body), {
-        contentType: 'application/json; charset=utf-8',
-        status,
-    });
+    return jsonApiResponse(ResponseClass, body, { status });
 }
 
-function buildTreemapDataApiResponse(ResponseClass, repo) {
+function buildTreemapDataApiResponse(ResponseClass, repo, data, req) {
     const cached = hasPlexerIndex(repo) ? getCachedTreemapDataPayload(repo, contextDirFor(repo)) : null;
-    if (!cached?.json) {
-        return makeResponse(
-            ResponseClass,
-            JSON.stringify({ error: 'treemap unavailable — build index first' }),
-            { contentType: 'application/json; charset=utf-8', status: 404 },
-        );
+    if (!cached?.json) return jsonApiResponse(ResponseClass, { error: 'treemap unavailable — build index first' }, { status: 404 });
+    if (cached.etag && etagMatchesHeader(readIfNoneMatch(data, req), cached.etag)) {
+        return notModifiedResponse(ResponseClass, cached.etag);
     }
-    return makeResponse(ResponseClass, cached.json, {
-        contentType: 'application/json; charset=utf-8',
-        status: 200,
-        headers: { etag: cached.etag, 'cache-control': 'no-cache' },
-    });
-}
-
-function buildTreemapHtmlApiResponse(ResponseClass, repo) {
-    const cached = hasPlexerIndex(repo) ? getCachedTreemapPayload(repo, contextDirFor(repo)) : null;
-    if (!cached?.html) {
-        return makeResponse(
-            ResponseClass,
-            'treemap unavailable — build index first',
-            { contentType: 'text/plain; charset=utf-8', status: 404 },
-        );
-    }
-    return makeResponse(ResponseClass, cached.html, {
-        contentType: 'text/html; charset=utf-8',
-        status: 200,
-        headers: {
-            etag: cached.etag,
-            'cache-control': 'no-cache',
-            'x-content-type-options': 'nosniff',
-            'x-frame-options': 'SAMEORIGIN',
-            'content-security-policy': TREEMAP_CSP,
-        },
-    });
+    return jsonApiResponse(ResponseClass, cached.json, { etag: cached.etag, noCache: true });
 }
 
 function buildSidecarApis({ ResponseClass, authorizeRepoOf, sessionIdOf, forbiddenResponse, appDataDirs }) {
-    const withAuth = (handler) => (data) => {
+    const withAuth = (handler) => (data, req) => {
         const auth = authorizeRepoOf(data);
         if (!auth.ok) return forbiddenResponse();
-        return handler(auth.repo, data);
+        return handler(auth.repo, data, req);
     };
     return {
         '/api/rev': withAuth((repo, data) => ({
             rev: computeSidecarRev({ repoRoot: repo, sid: sessionIdOf(data), appDataDirs }),
             repo,
         })),
-        '/api/code-graph': withAuth((repo) => buildCodeGraphApiResponse(ResponseClass, repo)),
+        '/api/code-graph': withAuth((repo, data, req) => buildCodeGraphApiResponse(ResponseClass, repo, data, req)),
         '/api/context-graph': withAuth((repo, data) =>
             buildAgyContextGraph({ repoRoot: repo, sid: sessionIdOf(data), appDataDirs })),
         '/api/health': withAuth((repo) =>
             buildVizHealthPayload(contextDirFor(repo)) ?? { open_count: 0, by_file: {}, scores: null }),
         '/api/source': withAuth((repo, data) => buildSourceApiResponse(ResponseClass, repo, data)),
-        '/api/treemap-data': withAuth((repo) => buildTreemapDataApiResponse(ResponseClass, repo)),
-        '/api/treemap': withAuth((repo) => buildTreemapHtmlApiResponse(ResponseClass, repo)),
+        '/api/treemap-data': withAuth((repo, data, req) => buildTreemapDataApiResponse(ResponseClass, repo, data, req)),
     };
 }
 
@@ -351,7 +342,7 @@ export function createSidecarHandlers({
     const hostEnv = env ?? {};
     const hasPinnedRoots = Array.isArray(allowedRoots);
     const envSid = () => String(hostEnv.ANTIGRAVITY_CONVERSATION_ID || '');
-    const sessionIdOf = (data) => (hasPinnedRoots ? envSid() : String(data?.sid || envSid()));
+    const sessionIdOf = (data) => ((hasPinnedRoots || strictWs) ? envSid() : String(data?.sid || envSid()));
     const authorizeRepoOf = (data) => authorizeSidecarRepo(data, {
         allowedRoots,
         strictWs,
@@ -429,7 +420,7 @@ async function runMain() {
     const sidecarEnv = { ...process.env };
     const [{ startDaemon }, { stripPoisonedDaemonEnv }] = await Promise.all([
         import('../../src/daemon/plexerd.js'),
-        import('../../src/daemon/socket-path.js'),
+        import('../../src/util/socket-path.js'),
     ]);
     stripPoisonedDaemonEnv(process.env, { keepSidecarEnv: true });
     if (sidecarEnv.ANTIGRAVITY_SIDECAR_WEB_PORT) {

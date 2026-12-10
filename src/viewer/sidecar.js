@@ -1,25 +1,18 @@
 /**
- * Antigravity Sidecar host integration: theme sync, workspace switching,
- * file/conversation navigation, and revision polling.
+ * Antigravity Sidecar host integration: theme sync, workspace switching, file nav, and rev polling.
  */
 import {
-  el,
-  state,
-  sidecarState,
-  isFileNodeKind,
-  escapeHtml,
-  parseSpanRange,
-  getIssuesForNode,
-  requestDraw,
+  el, state, sidecarState, VIEWER_TABS, isFileNodeKind, escapeHtml, parseSpanRange, getIssuesForNode,
+  requestDraw, getBaseCanvasTheme, invalidateCanvasThemeCache, startCanvasThemeTransition, prefersReducedMotion,
 } from "./state.js";
 import { apiFetch } from "./transport.js";
-import { resetTreemapCache } from "./treemap.js";
+import { resetTreemapCache, renderNativeTreemap } from "./treemap.js";
 
-let loadGraphsHandler = async () => {};
+const noopLoadGraphs = async () => {};
+let loadGraphsHandler = noopLoadGraphs;
+let revErrorStreak = 0;
 
-export function registerSidecarLoadGraphsHandler(fn) {
-  loadGraphsHandler = typeof fn === "function" ? fn : async () => {};
-}
+export const registerSidecarLoadGraphsHandler = (fn) => { loadGraphsHandler = typeof fn === "function" ? fn : noopLoadGraphs; };
 
 function parseCssColorLuminance(raw) {
   const bg = String(raw ?? "").trim().toLowerCase();
@@ -32,30 +25,20 @@ function parseCssColorLuminance(raw) {
     }
     return (0.2126 * Number(rgba[1]) + 0.7152 * Number(rgba[2]) + 0.0722 * Number(rgba[3])) / 255;
   }
-  const hex6 = /^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(bg);
-  if (hex6) {
-    const h = hex6[1];
-    const r = parseInt(h.slice(0, 2), 16);
-    const g = parseInt(h.slice(2, 4), 16);
-    const b = parseInt(h.slice(4, 6), 16);
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  }
-  const hex3 = /^#([0-9a-f]{3})$/i.exec(bg);
-  if (hex3) {
-    const h = hex3[1];
-    const r = parseInt(h[0] + h[0], 16);
-    const g = parseInt(h[1] + h[1], 16);
-    const b = parseInt(h[2] + h[2], 16);
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(bg);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].replace(/./g, "$&$&") : hex[1];
+    return (0.2126 * parseInt(h.slice(0, 2), 16) + 0.7152 * parseInt(h.slice(2, 4), 16) + 0.0722 * parseInt(h.slice(4, 6), 16)) / 255;
   }
   const hsl = /^hsla?\(\s*[\d.]+(?:deg)?[,\s]+[\d.]+%[,\s]+([\d.]+)%/i.exec(bg);
   if (hsl) return parseFloat(hsl[1]) / 100;
   const oklch = /^oklch\(\s*([\d.]+)(%?)/i.exec(bg);
-  if (oklch) return oklch[2] === "%" ? parseFloat(oklch[1]) / 100 : parseFloat(oklch[1]);
-  return null;
+  return oklch ? (oklch[2] === "%" ? parseFloat(oklch[1]) / 100 : parseFloat(oklch[1])) : null;
 }
 
-export function applySidecarTheme() {
+let sidecarThemeAnimTimer = 0;
+
+function applySidecarTheme() {
   if (!sidecarState.active) return;
   const root = document.documentElement;
   root.classList.add("sidecar-host");
@@ -63,20 +46,36 @@ export function applySidecarTheme() {
   const bodyStyle = document.body ? getComputedStyle(document.body) : null;
   let lum = parseCssColorLuminance(style.getPropertyValue("--background"));
   if (lum === null && bodyStyle) lum = parseCssColorLuminance(bodyStyle.backgroundColor);
-  let isLight = false;
-  if (lum !== null) {
-    isLight = lum > 0.55;
-  } else if (root.dataset?.theme === "light" || root.classList.contains("light")) {
-    isLight = true;
-  } else if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    isLight = window.matchMedia("(prefers-color-scheme: light)").matches;
+  const hostLight = lum !== null
+    ? lum > 0.55
+    : (root.dataset?.theme === "light" || root.classList.contains("light") || Boolean(window?.matchMedia?.("(prefers-color-scheme: light)")?.matches));
+  // Release manual override only when the host itself switches light/dark mode.
+  if (sidecarState.lastHostLight !== null && sidecarState.lastHostLight !== hostLight) {
+    sidecarState.themeOverride = null;
+    root.classList.remove("sidecar-theme-override");
   }
+  sidecarState.lastHostLight = hostLight;
+  if (sidecarState.themeOverride !== null) return;
   const prev = root.classList.contains("sidecar-light");
-  root.classList.toggle("sidecar-light", isLight);
-  if (el.btnTheme) {
-    el.btnTheme.textContent = isLight ? "☾" : "☀";
+  const prevTheme = prev !== hostLight ? getBaseCanvasTheme() : null;
+  if (prev !== hostLight && state.hasInitialLoad && !prefersReducedMotion()) {
+    root.classList.add("theme-animating");
+    clearTimeout(sidecarThemeAnimTimer);
+    sidecarThemeAnimTimer = setTimeout(() => root.classList.remove("theme-animating"), 320);
   }
-  if (prev !== isLight) requestDraw();
+  root.classList.toggle("sidecar-light", hostLight);
+  invalidateCanvasThemeCache();
+  if (el.btnTheme) {
+    const lbl = hostLight ? "Switch to dark theme" : "Switch to light theme";
+    el.btnTheme.title = lbl;
+    el.btnTheme.setAttribute("aria-label", lbl);
+  }
+  if (prev !== hostLight) {
+    if (state.hasInitialLoad && prevTheme) startCanvasThemeTransition(prevTheme, getBaseCanvasTheme(), 280);
+    else { state.glContainersVer++; state.glNodesPosVer++; }
+    requestDraw();
+    if (state.activeTab === VIEWER_TABS.TREEMAP) renderNativeTreemap();
+  }
 }
 
 export function renderWorkspaceSelectOptions(uris) {
@@ -84,13 +83,11 @@ export function renderWorkspaceSelectOptions(uris) {
   const list = Array.isArray(uris) ? uris.filter(Boolean) : [];
   sidecarState.workspaces = list;
   el.workspaceSelect.classList.toggle("hidden", list.length < 2);
-  const activeName = state.contextGraph?.meta?.repoName || "active";
-  const opts = [`<option value="">Auto (${escapeHtml(activeName)})</option>`];
+  const opts = [`<option value="">Auto (${escapeHtml(state.contextGraph?.meta?.repoName || "active")})</option>`];
   for (const uri of list) {
     const clean = String(uri).replace(/\/$/, "");
     const label = decodeURIComponent(clean.split("/").pop() || clean);
-    const selected = sidecarState.pinnedWs === uri ? " selected" : "";
-    opts.push(`<option value="${escapeHtml(uri)}"${selected}>${escapeHtml(label)}</option>`);
+    opts.push(`<option value="${escapeHtml(uri)}"${sidecarState.pinnedWs === uri ? " selected" : ""}>${escapeHtml(label)}</option>`);
   }
   el.workspaceSelect.innerHTML = opts.join("");
   if (sidecarState.pinnedWs && !list.includes(sidecarState.pinnedWs)) {
@@ -100,46 +97,31 @@ export function renderWorkspaceSelectOptions(uris) {
 }
 
 export function resetWorkspaceScopedState() {
-  sidecarState.treemapLoadedKey = "";
-  sidecarState.lastRev = "";
-  state.scopeFilter = "";
-  state.legendFilter = null;
-  state.selectedId = null;
-  state.focusedClusterKey = null;
-  state.highlightBroken = false;
-  state.highlightCycles = false;
-  state.sourceCache.clear();
-  state.layoutCache.clear();
-  state.collapsedDirs.clear();
-  state.collapsedFiles.clear();
-  state.filesCollapseInitialized = false;
-  state.outlineCachedGraph = null;
-  state.lastOutlineKey = "";
+  Object.assign(sidecarState, { treemapLoadedKey: "", lastRev: "" });
+  Object.assign(state, {
+    scopeFilter: "", legendFilter: null, selectedId: null, focusedClusterKey: null,
+    highlightBroken: false, highlightCycles: false, filesCollapseInitialized: false,
+    outlineCachedGraph: null, lastOutlineKey: "",
+  });
+  state.sourceCache.clear(); state.layoutCache.clear();
+  state.collapsedDirs.clear(); state.collapsedFiles.clear();
   resetTreemapCache();
 }
 
-let revErrorStreak = 0;
-
-export async function pollSidecarRev() {
+async function pollSidecarRev() {
   if (!sidecarState.active || document.hidden || sidecarState.revInFlight) return;
   sidecarState.revInFlight = true;
   try {
     const res = await apiFetch("/api/rev");
-    if (!res?.ok) {
-      revErrorStreak = Math.min(5, revErrorStreak + 1);
-      return;
-    }
+    if (!res?.ok) { revErrorStreak = Math.min(5, revErrorStreak + 1); return; }
     revErrorStreak = 0;
-    const data = await res.json();
-    const rev = String(data?.rev ?? "");
+    const rev = String((await res.json())?.rev ?? "");
     if (!rev) return;
     if (sidecarState.lastRev && rev !== sidecarState.lastRev) {
       sidecarState.lastRev = rev;
       sidecarState.treemapLoadedKey = "";
       await loadGraphsHandler(true);
-    } else if (!sidecarState.lastRev) {
-      sidecarState.lastRev = rev;
-    }
+    } else if (!sidecarState.lastRev) sidecarState.lastRev = rev;
   } catch {
     revErrorStreak = Math.min(5, revErrorStreak + 1);
   } finally {
@@ -152,89 +134,61 @@ export async function initSidecarIntegration() {
   applySidecarTheme();
   if (typeof MutationObserver !== "undefined") {
     const mo = new MutationObserver(() => applySidecarTheme());
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
-    if (document.body) {
-      mo.observe(document.body, { attributes: true, attributeFilter: ["style", "class", "data-theme"] });
-    }
+    const opts = { attributes: true, attributeFilter: ["style", "class", "data-theme"] };
+    mo.observe(document.documentElement, opts);
+    if (document.body) mo.observe(document.body, opts);
   }
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    const mq = window.matchMedia("(prefers-color-scheme: light)");
-    mq.addEventListener?.("change", () => applySidecarTheme());
-  }
-  try {
-    const initialUris = await window.sidecar.getWorkspaceUris?.();
-    renderWorkspaceSelectOptions(initialUris);
-  } catch {
-    renderWorkspaceSelectOptions([]);
-  }
-  if (typeof window.sidecar.onWorkspaceChange === "function") {
-    window.sidecar.onWorkspaceChange((uris) => {
-      renderWorkspaceSelectOptions(uris);
-      if (!sidecarState.pinnedWs) {
-        resetWorkspaceScopedState();
-        loadGraphsHandler(true);
-      }
-    });
-  }
+  window?.matchMedia?.("(prefers-color-scheme: light)")?.addEventListener?.("change", () => applySidecarTheme());
+  try { renderWorkspaceSelectOptions(await window.sidecar.getWorkspaceUris?.()); }
+  catch { renderWorkspaceSelectOptions([]); }
+  window.sidecar.onWorkspaceChange?.((uris) => {
+    renderWorkspaceSelectOptions(uris);
+    if (!sidecarState.pinnedWs) { resetWorkspaceScopedState(); loadGraphsHandler(true); }
+  });
   await pollSidecarRev();
 
   const startRevTimer = () => {
     if (sidecarState.revTimer) return;
     sidecarState.revTimer = setInterval(() => {
-      if (revErrorStreak > 0 && Math.random() > 1 / (revErrorStreak + 1)) return;
-      pollSidecarRev();
+      if (revErrorStreak === 0 || Math.random() <= 1 / (revErrorStreak + 1)) pollSidecarRev();
     }, 2000);
   };
-  const stopRevTimer = () => {
-    if (sidecarState.revTimer) {
-      clearInterval(sidecarState.revTimer);
-      sidecarState.revTimer = 0;
-    }
-  };
+  const stopRevTimer = () => { if (sidecarState.revTimer) { clearInterval(sidecarState.revTimer); sidecarState.revTimer = 0; } };
   startRevTimer();
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pollSidecarRev();
-  });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollSidecarRev(); });
   window.addEventListener("beforeunload", stopRevTimer);
   window.addEventListener("pagehide", stopRevTimer);
-  window.addEventListener("pageshow", (ev) => {
-    if (ev.persisted) {
-      startRevTimer();
-      pollSidecarRev();
-    }
-  });
+  window.addEventListener("pageshow", (ev) => { if (ev.persisted) { startRevTimer(); pollSidecarRev(); } });
+}
+
+function resolveSidecarFileTarget(relPath = "") {
+  const repoRoot = (state.contextGraph?.meta?.repoRoot || "").replace(/\/$/, "");
+  const repoUri = (state.contextGraph?.meta?.repoUri || "").replace(/\/$/, "");
+  const cleanRel = String(relPath || state.selectedRelFile || "").replace(/^\//, "");
+  return {
+    absPath: repoRoot && cleanRel ? `${repoRoot}/${cleanRel}` : "",
+    fileUri: repoUri && cleanRel ? `${repoUri}/${cleanRel.split("/").map(encodeURIComponent).join("/")}` : state.selectedFileUri,
+  };
 }
 
 export function canOpenSidecarFile(relPath = "") {
   if (!sidecarState.active) return false;
-  const repoRoot = (state.contextGraph?.meta?.repoRoot || "").replace(/\/$/, "");
-  const cleanRel = String(relPath || state.selectedRelFile || "").replace(/^\//, "");
-  if (repoRoot && cleanRel && typeof window.sidecar?.openFile === "function") return true;
-  if ((state.selectedFileUri || (state.contextGraph?.meta?.repoUri && cleanRel)) && typeof window.sidecar?.ui?.toggleAuxPane === "function") return true;
-  return false;
+  const { absPath, fileUri } = resolveSidecarFileTarget(relPath);
+  return Boolean((absPath && typeof window.sidecar?.openFile === "function") || (fileUri && typeof window.sidecar?.ui?.toggleAuxPane === "function"));
 }
 
 export function openSidecarFileAt(relPath, spanText = "") {
-  const repoRoot = (state.contextGraph?.meta?.repoRoot || "").replace(/\/$/, "");
-  const repoUri = (state.contextGraph?.meta?.repoUri || "").replace(/\/$/, "");
-  const cleanRel = String(relPath || state.selectedRelFile || "").replace(/^\//, "");
-  const absPath = repoRoot && cleanRel ? `${repoRoot}/${cleanRel}` : "";
-  const fileUri = repoUri && cleanRel
-    ? `${repoUri}/${cleanRel.split("/").map(encodeURIComponent).join("/")}`
-    : state.selectedFileUri;
-  const range = parseSpanRange(spanText || state.selectedSpan || "");
-  const startLine = range?.start ?? 1;
+  const { absPath, fileUri } = resolveSidecarFileTarget(relPath);
+  const startLine = parseSpanRange(spanText || state.selectedSpan || "")?.start ?? 1;
   try {
-    if (absPath && typeof window.sidecar?.openFile === "function") {
-      window.sidecar.openFile(absPath, startLine);
-      return true;
-    }
+    if (absPath && typeof window.sidecar?.openFile === "function") { window.sidecar.openFile(absPath, startLine); return true; }
     if (fileUri && typeof window.sidecar?.ui?.toggleAuxPane === "function") {
       window.sidecar.ui.toggleAuxPane({ tabType: "fileView", uri: fileUri, line: startLine });
       return true;
     }
     return false;
-  } catch {
+  } catch (err) {
+    console.warn?.("[plexer-viz] openSidecarFileAt failed:", err?.message || err);
     return false;
   }
 }
@@ -243,9 +197,7 @@ function collectSidecarCallersSummary(node, limit = 8) {
   const callers = [];
   if (!node) return callers;
   const ids = new Set([node.id]);
-  if (isFileNodeKind(node.kind)) {
-    for (const s of state.fileSymbols.get(node.path) ?? []) ids.add(s.id);
-  }
+  if (isFileNodeKind(node.kind)) for (const s of state.fileSymbols.get(node.path) ?? []) ids.add(s.id);
   for (const tid of ids) {
     for (const e of state.wiringIn.get(tid) ?? []) {
       if (ids.has(e.source)) continue;
@@ -261,20 +213,15 @@ export function buildSidecarContextBundle() {
   const node = state.wiringById.get(state.selectedId) ?? state.nodeById.get(state.selectedId)?.raw;
   const loc = el.inspLoc.textContent || state.selectedRelFile || state.selectedId;
   const callers = collectSidecarCallersSummary(node, 8);
-  const issues = node ? getIssuesForNode({
-    path: state.selectedRelFile || node.path,
-    startLine: parseSpanRange(node.span)?.start ?? null,
-    endLine: parseSpanRange(node.span)?.end ?? null,
-  }) : [];
-  const lines = [`Symbol: \`${node?.name || loc}\` (${loc})`];
-  lines.push(callers.length > 0 ? `Callers: ${callers.join("; ")}` : "Callers: none");
+  const range = node ? parseSpanRange(node.span) : null;
+  const issues = node ? getIssuesForNode({ path: state.selectedRelFile || node.path, startLine: range?.start ?? null, endLine: range?.end ?? null }) : [];
+  const lines = [`Symbol: \`${node?.name || loc}\` (${loc})`, callers.length > 0 ? `Callers: ${callers.join("; ")}` : "Callers: none"];
   if (issues.length > 0) {
     lines.push("Open issues:");
     for (const iss of issues.slice(0, 8)) {
-      lines.push(`- [${iss.tier} · ${iss.detector}] ${iss.span || "L1"}: ${iss.summary}`);
+      const badge = [iss.tier || iss.severity || iss.category, iss.detector || iss.rule].filter(Boolean).join(" · ") || "issue";
+      lines.push(`- [${badge}] ${iss.span || "L1"}: ${iss.summary || iss.message || ""}`);
     }
-  } else {
-    lines.push("Open issues: none");
-  }
+  } else lines.push("Open issues: none");
   return lines.join("\n");
 }

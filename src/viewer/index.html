@@ -27,9 +27,9 @@
           <span id="outline-count" class="outline-count"></span>
         </div>
         <div class="outline-sidebar-actions">
-          <button type="button" id="outline-expand-all" class="btn-xs" title="Expand directories">Expand</button>
-          <button type="button" id="outline-collapse-all" class="btn-xs" title="Collapse files (click again to collapse directories)">Collapse</button>
-          <button type="button" id="outline-close" class="btn-icon" title="Hide Outline sidebar ([)" aria-label="Hide Outline sidebar">✕</button>
+          <button type="button" id="outline-expand-all" class="btn-xs btn-xs-quiet" title="Expand directories">Expand</button>
+          <button type="button" id="outline-collapse-all" class="btn-xs btn-xs-quiet" title="Collapse files (click again to collapse directories)">Collapse</button>
+          <button type="button" id="outline-close" class="btn-icon" title="Hide Outline sidebar ([)" aria-label="Hide Outline sidebar"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
       </div>
       <div id="outline-list" class="outline-list" role="tree" aria-label="Files and symbols"></div>
@@ -37,7 +37,7 @@
 
     <header id="topbar" class="topbar">
       <button type="button" id="outline-toggle-btn" class="btn outline-toggle-btn active" title="Toggle Outline sidebar ([ or O)" aria-expanded="true">
-        <span class="outline-toggle-icon" aria-hidden="true">☰</span>
+        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
         <span>Outline</span>
       </button>
       <span id="repo-name" class="repo-name"></span>
@@ -47,6 +47,8 @@
         <option value="">Auto workspace</option>
       </select>
 
+      <span class="topbar-sep" aria-hidden="true"></span>
+
       <nav id="view-tabs" class="tabs" role="tablist" aria-label="Graph views">
         <button type="button" class="tab active" id="tab-files" data-tab="files" role="tab" aria-selected="true" title="Repository files and dependency links (1)">Files</button>
         <button type="button" class="tab" id="tab-symbols" data-tab="symbols" role="tab" aria-selected="false" title="Full symbol call/reference graph (2)">Symbols</button>
@@ -54,7 +56,10 @@
         <button type="button" class="tab hidden" id="tab-treemap" data-tab="treemap" role="tab" aria-selected="false" title="Codebase health treemap (4)">Treemap</button>
       </nav>
 
+      <span class="topbar-sep" aria-hidden="true"></span>
+
       <div class="search-wrap">
+        <svg class="ui-icon search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search-input" type="search" placeholder="Filter or jump (/ or ⌘K)" title="Search nodes or filter with @issue:<detector>, @zone:<zone>, @swarm:<worker> (/ or Cmd/Ctrl+K)" autocomplete="off" spellcheck="false" aria-label="Filter or jump to symbols" aria-controls="quick-filter-popover" aria-expanded="false">
         <span id="search-count" class="search-count"></span>
         <div id="quick-filter-popover" class="quick-filter-popover hidden" role="listbox" aria-label="Quick filters and symbol jump"></div>
@@ -64,21 +69,33 @@
         <option value="">All scopes</option>
       </select>
 
-      <button type="button" id="btn-relayout" class="btn" title="Re-pack layout (R)">Pack</button>
-      <button type="button" id="btn-theme" class="btn btn-square" title="Switch color theme" aria-label="Switch color theme">☀</button>
-      <button type="button" id="btn-help" class="btn btn-square" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+      <span class="topbar-sep topbar-sep-graph" aria-hidden="true"></span>
+
+      <button type="button" id="btn-theme" class="btn btn-square" title="Switch to light theme" aria-label="Switch color theme">
+        <svg class="ui-icon icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="ui-icon icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+      <button type="button" id="btn-help" class="btn btn-square" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.8.9c0 1.6-2.3 2.1-2.3 3.6"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none"/></svg>
+      </button>
     </header>
+
+    <div id="stage-progress" class="m3e-progress hidden" role="progressbar" aria-label="Loading graph">
+      <svg class="m3e-wave-svg" viewBox="0 0 288 10" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M0 5 Q9 1 18 5 T36 5 T54 5 T72 5 T90 5 T108 5 T126 5 T144 5 T162 5 T180 5 T198 5 T216 5 T234 5 T252 5 T270 5 T288 5"/>
+      </svg>
+    </div>
 
     <div id="canvas-hud" class="canvas-hud">
       <span id="hud-conn" class="hud-conn hidden" role="status" aria-live="polite"></span>
       <span id="hud-stats" class="hud-stats"></span>
-      <span id="hud-active-filter" class="hud-active-filter hidden"></span>
+      <button type="button" id="hud-active-filter" class="hud-active-filter hidden"></button>
       <div id="hud-broken-slot" class="hud-broken-slot"></div>
       <div id="hud-cycles-slot" class="hud-cycles-slot"></div>
       <div id="hud-edges-wrap" class="hud-legend-wrap hidden">
         <button type="button" id="hud-edges-toggle" class="hud-legend-btn" aria-expanded="false" aria-controls="hud-edges-popover" title="Filter edge categories, orphans, and file colors">
           <span>Edges</span>
-          <span class="hud-legend-caret" aria-hidden="true">▾</span>
+          <svg class="ui-icon ui-icon-sm hud-legend-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </button>
         <div id="hud-edges-popover" class="hud-legend-popover hud-edges-popover hidden" role="region" aria-label="Edge category filters and file display options">
           <div id="hud-edges" class="hud-edges"></div>
@@ -87,7 +104,7 @@
       <div class="hud-legend-wrap">
         <button type="button" id="hud-legend-toggle" class="hud-legend-btn" aria-expanded="false" aria-controls="hud-legend-popover" title="Filter by node group or kind">
           <span>Legend</span>
-          <span class="hud-legend-caret" aria-hidden="true">▾</span>
+          <svg class="ui-icon ui-icon-sm hud-legend-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </button>
         <div id="hud-legend-popover" class="hud-legend-popover hidden" role="region" aria-label="Node kind legend">
           <div id="hud-legend" class="hud-legend"></div>
@@ -95,11 +112,12 @@
       </div>
     </div>
 
-    <div id="zoom-hud" class="zoom-hud">
-      <button type="button" id="zoom-out-btn" class="zoom-btn" title="Zoom out (−)" aria-label="Zoom out">−</button>
-      <button type="button" id="zoom-reset-btn" class="zoom-pct" title="Reset zoom to 100% (0)">100%</button>
-      <button type="button" id="zoom-in-btn" class="zoom-btn" title="Zoom in (+)" aria-label="Zoom in">+</button>
-      <span class="zoom-sep" aria-hidden="true"></span>
+    <div id="zoom-hud" class="zoom-hud" role="toolbar" aria-label="Viewport zoom">
+      <div class="zoom-group" role="group" aria-label="Zoom controls">
+        <button type="button" id="zoom-out-btn" class="zoom-btn" title="Zoom out (−)" aria-label="Zoom out"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <button type="button" id="zoom-reset-btn" class="zoom-pct" title="Reset zoom to 100% (0)">100%</button>
+        <button type="button" id="zoom-in-btn" class="zoom-btn" title="Zoom in (+)" aria-label="Zoom in"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      </div>
       <button type="button" id="zoom-fit-btn" class="zoom-btn zoom-fit" title="Fit graph to view (F)">Fit</button>
     </div>
 
@@ -112,15 +130,15 @@
           </div>
           <h2 id="insp-title" class="inspector-title"></h2>
         </div>
-        <button type="button" id="insp-close" class="btn-icon" title="Close inspector (Esc)" aria-label="Close inspector">✕</button>
+        <button type="button" id="insp-close" class="btn-icon" title="Close inspector (Esc)" aria-label="Close inspector"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="inspector-loc-row">
         <code id="insp-loc" class="inspector-loc"></code>
-        <button type="button" id="insp-copy" class="btn-xs" title="Copy path and span">Copy</button>
-        <button type="button" id="insp-focus-symbols" class="btn-xs hidden" title="Focus in Symbols graph">Focus graph</button>
-        <button type="button" id="insp-open-file" class="btn-xs hidden" title="Open file in editor at exact line">Open file</button>
-        <button type="button" id="insp-pin-prompt" class="btn-xs hidden" title="Pin span to prompt">Pin</button>
-        <button type="button" id="insp-pin-bundle" class="btn-xs hidden" title="Pin symbol, callers, and open health issues">Pin context</button>
+        <button type="button" id="insp-copy" class="btn-xs btn-xs-quiet" title="Copy path and span">Copy</button>
+        <button type="button" id="insp-focus-symbols" class="btn-xs btn-xs-primary hidden" title="Focus in Symbols graph">Focus graph</button>
+        <button type="button" id="insp-open-file" class="btn-xs btn-xs-primary hidden" title="Open file in editor at exact line">Open file</button>
+        <button type="button" id="insp-pin-prompt" class="btn-xs btn-xs-tonal hidden" title="Pin span to prompt">Pin</button>
+        <button type="button" id="insp-pin-bundle" class="btn-xs btn-xs-tonal hidden" title="Pin symbol, callers, and open health issues">Pin context</button>
       </div>
       <div id="insp-controls-row" class="inspector-controls-row">
         <span class="insp-controls-label">Hops</span>
@@ -129,7 +147,7 @@
           <button type="button" class="hop-pill" data-hop="2" title="2-hop neighborhood">2 hops</button>
           <button type="button" class="hop-pill" data-hop="all" title="Full transitive closure">All</button>
         </div>
-        <button type="button" id="insp-trace-btn" class="btn-xs insp-trace-btn" title="Trace shortest call path to another node (or Shift+Click any node)">Trace path…</button>
+        <button type="button" id="insp-trace-btn" class="btn-xs btn-xs-tonal insp-trace-btn" title="Trace shortest call path to another node (or Shift+Click any node)">Trace path…</button>
       </div>
       <div id="insp-trace-picker" class="insp-trace-picker hidden">
         <input id="insp-trace-input" type="search" class="insp-trace-input" placeholder="Search target node to trace path…" autocomplete="off" spellcheck="false" aria-label="Target node for shortest path">
@@ -146,15 +164,14 @@
       <div class="shortcuts-card">
         <div class="shortcuts-header">
           <h3 id="shortcuts-title" class="shortcuts-title">Keyboard shortcuts</h3>
-          <button type="button" id="shortcuts-close" class="btn-icon" aria-label="Close shortcuts">✕</button>
+          <button type="button" id="shortcuts-close" class="btn-icon" aria-label="Close shortcuts"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="shortcuts-grid">
-          <div class="shortcut-row"><kbd>/</kbd> <kbd>⌘K</kbd><span>Search or filter (`@issue:`, `@zone:`, `@swarm:`)</span></div>
-          <div class="shortcut-row"><kbd>1</kbd>–<kbd>4</kbd><span>Switch view (Files, Symbols, Blast, Treemap)</span></div>
+          <div class="shortcut-row"><kbd>/</kbd> <kbd>⌘K</kbd><span>Search or filter (<code class="inline-code">@issue:</code>, <code class="inline-code">@zone:</code>, <code class="inline-code">@swarm:</code>)</span></div>
+          <div class="shortcut-row"><span id="shortcuts-views-keys"><kbd>1</kbd>–<kbd>3</kbd></span><span id="shortcuts-views-desc">Switch view (Files, Symbols, Treemap)</span></div>
           <div class="shortcut-row"><kbd>[</kbd> <kbd>O</kbd><span>Toggle Outline sidebar</span></div>
           <div class="shortcut-row"><kbd>F</kbd><span>Fit graph to viewport</span></div>
           <div class="shortcut-row"><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd><span>Zoom in, zoom out, reset to 100%</span></div>
-          <div class="shortcut-row"><kbd>R</kbd><span>Re-pack layout</span></div>
           <div class="shortcut-row"><kbd>Shift</kbd>+Click<span>Trace shortest path from selected node</span></div>
           <div class="shortcut-row"><kbd>Double-click</kbd><span>Focus folder or jump to file symbols</span></div>
           <div class="shortcut-row"><kbd>Esc</kbd><span>Close modal, clear search, or deselect</span></div>

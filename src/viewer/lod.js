@@ -1,22 +1,12 @@
 /**
- * Zoom-adaptive Level-of-Detail (LOD), inter-cluster edge bundling,
- * zero-allocation SoA visual channel transitions, and focus resolution.
+ * Zoom-adaptive LOD, inter-cluster edge bundling, zero-alloc SoA visual transitions, and focus resolution.
  */
 import {
-  state,
-  VIEWER_TABS,
-  isFileNodeKind,
-  smoothstep,
-  updateZoomHudReadout,
-  ensureSoABuffers,
-  syncNodesPositionsFromSoA,
-  prefersReducedMotion,
+  state, VIEWER_TABS, isFileNodeKind, smoothstep, updateZoomHudReadout,
+  ensureSoABuffers, syncNodesPositionsFromSoA, prefersReducedMotion,
 } from "./state.js";
-import {
-  buildSpatialQuadtree,
-  rebuildClusterHulls,
-  updateClusterHullsFast,
-} from "./spatial.js";
+import { computePortAnchoredCubic, evalCubic } from "./curves.js";
+import { buildSpatialQuadtree, rebuildClusterHulls, updateClusterHullsFast } from "./spatial.js";
 
 export function assignLabelZoomThresholds(nodes) {
   const N = nodes.length;
@@ -24,141 +14,108 @@ export function assignLabelZoomThresholds(nodes) {
   const isSymbols = state.activeTab === VIEWER_TABS.SYMBOLS;
   const ranked = [...nodes].sort((a, b) => (b.degree ?? 0) - (a.degree ?? 0) || a.id.localeCompare(b.id));
   const hubCutoff = Math.max(2, Math.min(isSymbols ? 8 : 10, Math.ceil(N * 0.10)));
-  const alwaysShowCount = isSymbols && N > 90 ? 12 : 18;
-  const midTierCount = isSymbols && N > 90 ? 45 : 65;
+  const alwaysShow = isSymbols && N > 90 ? 12 : 18;
+  const midTier = isSymbols && N > 90 ? 45 : 65;
   for (let rank = 0; rank < N; rank++) {
     const n = ranked[rank];
     n.isHub = (n.degree ?? 0) >= 4 && rank < hubCutoff;
-    if (N <= 45 || rank < alwaysShowCount || n.isHub) {
-      n.minZoomForLabel = 0;
-    } else if (rank < midTierCount || (n.degree ?? 0) >= (isSymbols ? 4 : 3)) {
-      n.minZoomForLabel = isSymbols ? 0.72 : 0.62;
-    } else {
-      n.minZoomForLabel = (isSymbols ? 1.02 : 0.95) + ((rank - midTierCount) / Math.max(1, N - midTierCount)) * 0.45;
-    }
+    if (N <= 45 || rank < alwaysShow || n.isHub) n.minZoomForLabel = 0;
+    else if (rank < midTier || (n.degree ?? 0) >= (isSymbols ? 4 : 3)) n.minZoomForLabel = isSymbols ? 0.72 : 0.62;
+    else n.minZoomForLabel = (isSymbols ? 1.02 : 0.95) + ((rank - midTier) / Math.max(1, N - midTier)) * 0.45;
   }
 }
 
-function buildClusterBundleAnchors(nodes) {
-  const clusterMap = new Map();
-  const isSymbols = state.activeTab === VIEWER_TABS.SYMBOLS;
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    const g = isSymbols ? (n.dirGroup ?? n.fileGroup ?? "root") : (n.dirGroup ?? "root");
-    const deg = n.degree ?? 0;
-    const c = clusterMap.get(g);
-    if (!c) {
-      clusterMap.set(g, { key: g, x: n.x, y: n.y, bestDeg: deg });
-    } else if (deg > c.bestDeg) {
-      c.x = n.x;
-      c.y = n.y;
-      c.bestDeg = deg;
+function resolveHighwayZone(n) {
+  const ancs = n._containers;
+  if (ancs?.length) {
+    let best = null;
+    for (let i = 0; i < ancs.length; i++) {
+      const c = ancs[i];
+      if (c.kind === "file") continue;
+      if ((c.depth ?? 0) <= 1 && (!best || (c.depth ?? 0) > (best.depth ?? 0))) best = c;
     }
+    if (best) return best;
+    return ancs[ancs.length - 1];
   }
-  return clusterMap;
+  return state.clusterContainerByKey?.get(n.containerKey) ?? null;
 }
 
-function createInterClusterBundle(cs, ct) {
-  const dx = ct.x - cs.x;
-  const dy = ct.y - cs.y;
-  const dist = Math.hypot(dx, dy) || 1;
-  const bend = Math.min(48, dist * 0.14);
-  return {
-    sx: cs.x,
-    sy: cs.y,
-    tx: ct.x,
-    ty: ct.y,
-    cx: (cs.x + ct.x) * 0.5 - (dy / dist) * bend,
-    cy: (cs.y + ct.y) * 0.5 + (dx / dist) * bend,
-    weight: 0,
-  };
+const highwayCubicScratch = { p0x: 0, p0y: 0, c1x: 0, c1y: 0, c2x: 0, c2y: 0, p3x: 0, p3y: 0, dist: 0 };
+
+function populateHighwayCubic(b, cs, ct, isBidir) {
+  const sHw = (cs.w ?? cs.r * 2) * 0.5, sHh = (cs.h ?? cs.r * 2) * 0.5;
+  const tHw = (ct.w ?? ct.r * 2) * 0.5, tHh = (ct.h ?? ct.r * 2) * 0.5;
+  const c = computePortAnchoredCubic(cs.cx, cs.cy, sHw, sHh, ct.cx, ct.cy, tHw, tHh, isBidir, highwayCubicScratch);
+  b.sx = c.p0x; b.sy = c.p0y; b.c1x = c.c1x; b.c1y = c.c1y;
+  b.c2x = c.c2x; b.c2y = c.c2y; b.tx = c.p3x; b.ty = c.p3y;
+  b.cx = evalCubic(0.5, c.p0x, c.c1x, c.c2x, c.p3x);
+  b.cy = evalCubic(0.5, c.p0y, c.c1y, c.c2y, c.p3y);
 }
 
-/**
- * Precompute cluster-level bundled edges (`state.bundledEdges`) for overview LOD rendering
- * so dense graphs render clean macro bundles instead of tens of thousands of overlapping lines.
- */
 export function buildBundledEdges() {
   const edges = state.edges;
-  if (edges.length <= 800) {
-    if (state.bundledEdges.length > 0) {
-      state.bundledEdges = [];
-      state.glEdgesVer++;
-    }
+  if (!edges.length) {
+    if (state.bundledEdges.length > 0) { state.bundledEdges = []; state.glEdgesVer++; }
     return;
   }
-  const clusterMap = buildClusterBundleAnchors(state.nodes);
   const bundles = new Map();
-  for (let i = 0; i < edges.length; i++) {
-    const e = edges[i];
-    const s = e.sourceNode;
-    const t = e.targetNode;
+  for (const e of edges) {
+    const s = e.sourceNode, t = e.targetNode;
     if (!s || !t) continue;
-    const gs = s.dirGroup ?? s.fileGroup ?? "root";
-    const gt = t.dirGroup ?? t.fileGroup ?? "root";
-    if (gs === gt) continue;
-    const key = `${gs}\0${gt}`;
+    const cs = resolveHighwayZone(s), ct = resolveHighwayZone(t);
+    if (!cs || !ct || cs.key === ct.key) continue;
+    const key = `${cs.key}\0${ct.key}`;
     let b = bundles.get(key);
     if (!b) {
-      const cs = clusterMap.get(gs);
-      const ct = clusterMap.get(gt);
-      if (!cs || !ct) continue;
-      b = createInterClusterBundle(cs, ct);
+      b = {
+        sx: 0, sy: 0, c1x: 0, c1y: 0, c2x: 0, c2y: 0, tx: 0, ty: 0, cx: 0, cy: 0,
+        _cs: cs, _ct: ct, srcKey: cs.key, tgtKey: ct.key, srcColor: cs.color, weight: 0, brokenCount: 0,
+        isPeripheral: Boolean(cs.isPeripheral || ct.isPeripheral),
+      };
       bundles.set(key, b);
     }
     b.weight += e.weight ?? 1;
+    if (e.broken) b.brokenCount++;
   }
-  state.bundledEdges = [...bundles.values()]
-    .sort((a, b) => b.weight - a.weight)
-    .slice(0, 900);
+  const list = [...bundles.values()].sort((a, b) => b.weight - a.weight).slice(0, 260);
+  for (const b of list) {
+    const isBidir = bundles.has(`${b.tgtKey}\0${b.srcKey}`);
+    populateHighwayCubic(b, b._cs, b._ct, isBidir);
+    b._cs = b._ct = null;
+  }
+  state.bundledEdges = list;
   state.glEdgesVer++;
 }
 
 export function resolveCanvasFocusIds(rawFocusId) {
   const focusIds = new Set();
   if (!rawFocusId) return focusIds;
-  if (state.nodeById.has(rawFocusId)) {
-    focusIds.add(rawFocusId);
-  } else if (state.activeTab === VIEWER_TABS.SYMBOLS) {
-    const wNode = state.wiringById.get(rawFocusId);
-    if (isFileNodeKind(wNode?.kind)) {
-      for (const s of state.fileSymbols.get(wNode.path) ?? []) {
-        if (state.nodeById.has(s.id)) focusIds.add(s.id);
-      }
-    } else if (wNode?.path && state.nodeById.has(wNode.path)) {
-      focusIds.add(wNode.path);
-    }
+  if (state.nodeById.has(rawFocusId)) { focusIds.add(rawFocusId); return focusIds; }
+  const wNode = state.wiringById.get(rawFocusId);
+  if (!wNode) return focusIds;
+  if (state.activeTab === VIEWER_TABS.SYMBOLS) {
+    if (isFileNodeKind(wNode.kind)) {
+      for (const s of state.fileSymbols.get(wNode.path) ?? []) if (state.nodeById.has(s.id)) focusIds.add(s.id);
+    } else if (wNode.path && state.nodeById.has(wNode.path)) focusIds.add(wNode.path);
   } else if (state.activeTab === VIEWER_TABS.FILES) {
-    const wNode = state.wiringById.get(rawFocusId);
-    const fileNode = wNode?.path ? state.wiringFileByPath?.get(wNode.path) : null;
-    if (fileNode && state.nodeById.has(fileNode.id)) {
-      focusIds.add(fileNode.id);
-    } else if (wNode?.path && state.nodeById.has(wNode.path)) {
-      focusIds.add(wNode.path);
-    }
+    const fNode = wNode.path ? state.wiringFileByPath?.get(wNode.path) : null;
+    if (fNode && state.nodeById.has(fNode.id)) focusIds.add(fNode.id);
+    else if (wNode.path && state.nodeById.has(wNode.path)) focusIds.add(wNode.path);
   }
   return focusIds;
 }
 
-let cachedFocusKey = "";
-let cachedFocusResult = null;
+let cachedFocusKey = "", cachedFocusResult = null;
+export function invalidateFocusCache() { cachedFocusKey = ""; cachedFocusResult = null; }
 
-export function invalidateFocusCache() {
-  cachedFocusKey = "";
-  cachedFocusResult = null;
-}
-
-function collectFocusBfsDistances(focusIds, adjMap, maxLimit) {
+function collectBfsDistances(focusIds, adjMap, maxLimit) {
   const dist = new Map();
   let frontier = [...focusIds];
   for (let hop = 1; hop <= maxLimit && frontier.length > 0; hop++) {
     const next = [];
-    for (let i = 0; i < frontier.length; i++) {
-      for (const nb of adjMap.get(frontier[i]) ?? []) {
-        if (!focusIds.has(nb) && !dist.has(nb)) {
-          dist.set(nb, hop);
-          next.push(nb);
-        }
+    for (const id of frontier) {
+      for (const nb of adjMap.get(id) ?? []) {
+        if (!focusIds.has(nb) && !dist.has(nb)) { dist.set(nb, hop); next.push(nb); }
       }
     }
     frontier = next;
@@ -166,373 +123,343 @@ function collectFocusBfsDistances(focusIds, adjMap, maxLimit) {
   return dist;
 }
 
-export function resolveFocusState() {
+function resolveFocusState() {
   const sel = state.selectedId;
   const key = `${sel ?? ""}::${sel ? state.hopDepth : 1}::${state.activeTab}::${state.nodes.length}`;
   if (key === cachedFocusKey && cachedFocusResult) return cachedFocusResult;
   cachedFocusKey = key;
   const focusIds = sel ? resolveCanvasFocusIds(sel) : null;
-  if (!focusIds || focusIds.size === 0) {
-    cachedFocusResult = { hasFocus: false, isPinned: false, focusIds: null, inSet: null, outSet: null, inDist: null, outDist: null };
-    return cachedFocusResult;
+  if (!focusIds?.size) {
+    return (cachedFocusResult = { hasFocus: false, isPinned: false, focusIds: null, inSet: null, outSet: null, inDist: null, outDist: null });
   }
-  const maxHops = state.hopDepth;
-  const maxLimit = Number.isFinite(maxHops) ? maxHops : 25;
-  const inDist = collectFocusBfsDistances(focusIds, state.adjIn, maxLimit);
-  const outDist = collectFocusBfsDistances(focusIds, state.adjOut, maxLimit);
-  cachedFocusResult = {
-    hasFocus: true,
-    isPinned: true,
-    focusIds,
-    inSet: new Set(inDist.keys()),
-    outSet: new Set(outDist.keys()),
-    inDist,
-    outDist,
-  };
-  return cachedFocusResult;
+  const maxLimit = Number.isFinite(state.hopDepth) ? state.hopDepth : 25;
+  const inDist = collectBfsDistances(focusIds, state.adjIn, maxLimit);
+  const outDist = collectBfsDistances(focusIds, state.adjOut, maxLimit);
+  return (cachedFocusResult = { hasFocus: true, isPinned: true, focusIds, inSet: new Set(inDist.keys()), outSet: new Set(outDist.keys()), inDist, outDist });
 }
 
 function stepFloatArr(arr, idx, target, rate, snap) {
   const curr = arr[idx];
-  if (snap) {
-    arr[idx] = target;
-    return false;
-  }
+  if (snap) { arr[idx] = target; return false; }
   const diff = target - curr;
-  if (diff > 0.004 || diff < -0.004) {
-    arr[idx] = curr + diff * rate;
-    return true;
-  }
+  if (diff > 0.004 || diff < -0.004) { arr[idx] = curr + diff * rate; return true; }
   arr[idx] = target;
   return false;
 }
 
-function stepScalarChannel(obj, key, target, rate, snap) {
+function stepScalar(obj, key, target, rate, snap) {
   const curr = obj[key];
-  if (snap || curr === undefined) {
-    obj[key] = target;
-    return false;
-  }
+  if (snap || curr === undefined) { obj[key] = target; return false; }
   const diff = target - curr;
-  if (Math.abs(diff) > 0.004) {
-    obj[key] = curr + diff * rate;
-    return true;
-  }
+  if (Math.abs(diff) > 0.004) { obj[key] = curr + diff * rate; return true; }
   obj[key] = target;
   return false;
 }
 
+function stepThemeTransition(snap, reduceMotion, now) {
+  const tt = state.themeTransition;
+  if (!tt) return false;
+  if (snap || reduceMotion) { state.themeTransition = null; return false; }
+  const p = Math.min(1, Math.max(0, (now - tt.startTime) / Math.max(1, tt.duration)));
+  tt.progress = p;
+  if (p >= 1) { state.themeTransition = null; return false; }
+  return true;
+}
+
+function stepHoverFade(snap, dt) {
+  let moving = false;
+  const inRate = snap ? 1 : 1 - Math.exp(-dt / 42), outRate = snap ? 1 : 1 - Math.exp(-dt / 36);
+  if (state.hoveredId) state.lastHoveredId = state.hoveredId;
+  const nTarget = state.hoveredId ? 1 : 0;
+  if (stepScalar(state, "hoverNodeMix", nTarget, nTarget ? inRate : outRate, snap)) moving = true;
+  else if (!state.hoveredId) state.lastHoveredId = null;
+
+  if (state.hoveredClusterKey) state.lastHoveredClusterKey = state.hoveredClusterKey;
+  const cTarget = state.hoveredClusterKey ? 1 : 0;
+  if (stepScalar(state, "hoverClusterMix", cTarget, cTarget ? inRate : outRate, snap)) moving = true;
+  else if (!state.hoveredClusterKey) state.lastHoveredClusterKey = null;
+  return moving;
+}
+
+function stepEdgeReveal(snap, reduceMotion, now) {
+  if (!state.edgeRevealStart) return false;
+  if (snap || reduceMotion) { state.edgeRevealMix = 1; state.edgeRevealStart = 0; return false; }
+  const raw = Math.min(1, Math.max(0, (now - state.edgeRevealStart) / 320));
+  state.edgeRevealMix = 1 - (1 - raw) ** 3;
+  if (raw >= 1) { state.edgeRevealMix = 1; state.edgeRevealStart = 0; return false; }
+  return true;
+}
+
+function stepSpring1D(val, target, vel, omega, zeta, dtSec) {
+  const half = dtSec * 0.5, k = omega * omega, c = 2 * zeta * omega;
+  let x = val, v = vel;
+  v += (-k * (x - target) - c * v) * half; x += v * half;
+  v += (-k * (x - target) - c * v) * half; x += v * half;
+  return [x, v];
+}
+
+function stepCameraSpring(snap, dt) {
+  if (!state.camTarget.active) return false;
+  const ct = state.camTarget;
+  if (snap) {
+    state.cam.x = ct.x; state.cam.y = ct.y; state.cam.k = ct.k;
+    ct.vx = ct.vy = ct.vk = 0; ct.active = false;
+    updateZoomHudReadout();
+    return false;
+  }
+  const dtSec = Math.min(0.032, Math.max(0.004, dt * 0.001));
+  const isFast = (ct.tau || 90) <= 50;
+  const omega = isFast ? 28 : 13.5, zeta = isFast ? 0.99 : 0.94;
+  const [nx, nvx] = stepSpring1D(state.cam.x, ct.x, ct.vx || 0, omega, zeta, dtSec);
+  const [ny, nvy] = stepSpring1D(state.cam.y, ct.y, ct.vy || 0, omega, zeta, dtSec);
+  const [nk, nvk] = stepSpring1D(state.cam.k, ct.k, ct.vk || 0, omega, zeta, dtSec);
+  const settled = Math.abs(ct.x - nx) < 0.25 && Math.abs(nvx) < 4
+    && Math.abs(ct.y - ny) < 0.25 && Math.abs(nvy) < 4
+    && Math.abs(ct.k - nk) < 0.0005 && Math.abs(nvk) < 0.01;
+  if (settled) {
+    state.cam.x = ct.x; state.cam.y = ct.y; state.cam.k = ct.k;
+    ct.vx = ct.vy = ct.vk = 0; ct.active = false;
+  } else {
+    state.cam.x = nx; state.cam.y = ny; state.cam.k = Math.max(0.02, nk);
+    ct.vx = nvx; ct.vy = nvy; ct.vk = nvk;
+  }
+  updateZoomHudReadout();
+  return !settled;
+}
+
 function stepCameraAndEffects(snap, dt, now) {
-  const hasPath = state.pathNodeIds.size > 0;
   const selIdx = state.selectedId ? (state.nodeIndexById.get(state.selectedId) ?? -1) : -1;
   const selHasEdges = selIdx >= 0 && (state.nodeEdgeIndices[selIdx]?.length ?? 0) > 0;
+  const hasPath = state.pathNodeIds.size > 0;
   const reduceMotion = prefersReducedMotion();
+  const themeRunning = stepThemeTransition(snap, reduceMotion, now);
+  const hoverRunning = stepHoverFade(snap, dt);
+  const revealRunning = stepEdgeReveal(snap, reduceMotion, now);
+  let flowRunning = false, ripplesRunning = false;
 
-  let flowRunning = false;
-  if (!reduceMotion && (selHasEdges || hasPath) && now < state.flowUntil) {
-    state.flowPhase = (state.flowPhase + dt * 0.00052) % 1;
-    state.flowIntensity = Math.min(1, (state.flowUntil - now) / 600);
+  if (!reduceMotion && hasPath) {
+    state.flowPhase = (state.flowPhase + dt * 0.00046) % 1;
+    state.flowIntensity = Math.min(0.95, (state.flowIntensity || 0) + dt * 0.0035);
     flowRunning = true;
-  } else {
-    state.flowIntensity = 0;
-  }
+  } else if (!reduceMotion && selHasEdges && now < state.flowUntil) {
+    state.flowPhase = (state.flowPhase + dt * 0.00050) % 1;
+    state.flowIntensity = Math.min(1, (state.flowUntil - now) / 650);
+    flowRunning = true;
+  } else state.flowIntensity = 0;
 
-  let ripplesRunning = false;
-  if (reduceMotion) {
-    state.selectionRipples.length = 0;
-  } else if (state.selectionRipples.length > 0) {
+  if (reduceMotion) state.selectionRipples.length = 0;
+  else if (state.selectionRipples.length > 0) {
     for (let i = state.selectionRipples.length - 1; i >= 0; i--) {
-      if (now - state.selectionRipples[i].startTime >= state.selectionRipples[i].duration) {
-        state.selectionRipples.splice(i, 1);
-      }
+      if (now - state.selectionRipples[i].startTime >= state.selectionRipples[i].duration) state.selectionRipples.splice(i, 1);
     }
     ripplesRunning = state.selectionRipples.length > 0;
   }
 
-  let camRunning = false;
-  if (state.camTarget.active) {
-    const camTau = state.camTarget.tau || 90;
-    const camBlend = snap ? 1 : 1 - Math.exp(-dt / camTau);
-    const dx = state.camTarget.x - state.cam.x;
-    const dy = state.camTarget.y - state.cam.y;
-    const dk = state.camTarget.k - state.cam.k;
-    if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2 || Math.abs(dk) > 0.0006) {
-      state.cam.x += dx * camBlend;
-      state.cam.y += dy * camBlend;
-      state.cam.k += dk * camBlend;
-      camRunning = true;
-    } else {
-      state.cam.x = state.camTarget.x;
-      state.cam.y = state.camTarget.y;
-      state.cam.k = state.camTarget.k;
-      state.camTarget.active = false;
-    }
-    updateZoomHudReadout();
-  }
-
-  return { flowRunning, ripplesRunning, camRunning };
+  const camRunning = stepCameraSpring(snap, dt);
+  state.ambientFlowOnly = Boolean(
+    hasPath && !reduceMotion && now >= (state.pathFlowFastUntil || 0)
+    && !ripplesRunning && !camRunning && !themeRunning && !hoverRunning && !revealRunning
+  );
+  return flowRunning || ripplesRunning || camRunning || themeRunning || hoverRunning || revealRunning;
 }
 
-function stepSoANodeScaleSpring(soa, i, scaleTarget, snap, dtSec) {
-  if (snap) { soa.scaleOffset[i] = scaleTarget; soa.scaleVel[i] = 0; return false; }
-  if (soa.scaleOffset[i] === scaleTarget && soa.scaleVel[i] === 0) return false;
-  const disp = soa.scaleOffset[i] - scaleTarget;
-  const nextVel = soa.scaleVel[i] + (-420 * disp - 22 * soa.scaleVel[i]) * dtSec;
+function stepScaleSpring(soa, i, target, snap, dtSec) {
+  if (snap) { soa.scaleOffset[i] = target; soa.scaleVel[i] = 0; return false; }
+  if (soa.scaleOffset[i] === target && soa.scaleVel[i] === 0) return false;
+  const nextVel = soa.scaleVel[i] + (-420 * (soa.scaleOffset[i] - target) - 22 * soa.scaleVel[i]) * dtSec;
   const nextScale = soa.scaleOffset[i] + nextVel * dtSec;
-  if (Math.abs(nextScale - scaleTarget) > 0.002 || Math.abs(nextVel) > 0.01) {
+  if (Math.abs(nextScale - target) > 0.002 || Math.abs(nextVel) > 0.01) {
     soa.scaleOffset[i] = nextScale; soa.scaleVel[i] = nextVel; return true;
   }
-  soa.scaleOffset[i] = scaleTarget; soa.scaleVel[i] = 0; return false;
+  soa.scaleOffset[i] = target; soa.scaleVel[i] = 0; return false;
 }
 
-function stepSoANodePositionMorph(soa, nodes, i, snap, posBlend) {
-  const dx = soa.targetX[i] - soa.x[i], dy = soa.targetY[i] - soa.y[i];
-  if (snap || (Math.abs(dx) < 0.2 && Math.abs(dy) < 0.2)) {
-    soa.x[i] = soa.targetX[i]; soa.y[i] = soa.targetY[i];
-    soa.hasTarget[i] = 0; nodes[i].targetX = undefined; nodes[i].targetY = undefined;
-    return 1; // moved, done morphing
-  }
-  soa.x[i] += dx * posBlend; soa.y[i] += dy * posBlend;
-  return 2; // moved, still morphing
+const nodeEv = { isFocus: false, isIn: false, isOut: false, isNeighbor: false, hopIn: Infinity, hopOut: Infinity, minHop: Infinity, isSearchHit: false, isPathNode: false, isCycleNode: false, isBrokenNode: false };
+
+function evalNodeMembership(n, fc) {
+  const nid = n.id, hf = fc.hasFocus;
+  nodeEv.isFocus = hf && fc.focusIds.has(nid);
+  nodeEv.isIn = hf && fc.inSet.has(nid);
+  nodeEv.isOut = hf && fc.outSet.has(nid);
+  nodeEv.isNeighbor = nodeEv.isIn || nodeEv.isOut;
+  nodeEv.hopIn = nodeEv.isIn ? (fc.inDist?.get(nid) ?? Infinity) : Infinity;
+  nodeEv.hopOut = nodeEv.isOut ? (fc.outDist?.get(nid) ?? Infinity) : Infinity;
+  nodeEv.minHop = Math.min(nodeEv.hopIn, nodeEv.hopOut);
+  nodeEv.isSearchHit = fc.hasSearch && state.searchMatchIds.has(nid);
+  nodeEv.isPathNode = fc.hasPath && state.pathNodeIds.has(nid);
+  nodeEv.isCycleNode = fc.hasCycleMode && state.cycleNodeIds.has(nid);
+  nodeEv.isBrokenNode = fc.hasBrokenMode && (n.isMissing || state.brokenNodeIds?.has(nid));
 }
 
-// Reusable scratch record for zero-allocation SoA hot-loop evaluation.
-const nodeEvalScratch = {
-  isFocus: false,
-  isIn: false,
-  isOut: false,
-  isNeighbor: false,
-  hopIn: Infinity,
-  hopOut: Infinity,
-  minHop: Infinity,
-  isSearchHit: false,
-  isPathNode: false,
-  isCycleNode: false,
-  isBrokenNode: false,
-};
-
-function evaluateSoANodeMembership(n, focusCtx, out) {
-  const nid = n.id;
-  const hasFocus = focusCtx.hasFocus;
-  const isFocus = hasFocus && focusCtx.focusIds.has(nid);
-  const isIn = hasFocus && focusCtx.inSet.has(nid);
-  const isOut = hasFocus && focusCtx.outSet.has(nid);
-  const hopIn = isIn ? (focusCtx.inDist?.get(nid) ?? Infinity) : Infinity;
-  const hopOut = isOut ? (focusCtx.outDist?.get(nid) ?? Infinity) : Infinity;
-  out.isFocus = isFocus;
-  out.isIn = isIn;
-  out.isOut = isOut;
-  out.isNeighbor = isIn || isOut;
-  out.hopIn = hopIn;
-  out.hopOut = hopOut;
-  out.minHop = hopIn < hopOut ? hopIn : hopOut;
-  out.isSearchHit = focusCtx.hasSearch && state.searchMatchIds.has(nid);
-  out.isPathNode = focusCtx.hasPath && state.pathNodeIds.has(nid);
-  out.isCycleNode = focusCtx.hasCycleMode && state.cycleNodeIds.has(nid);
-  out.isBrokenNode = focusCtx.hasBrokenMode && (n.isMissing || state.brokenNodeIds?.has(nid));
-}
-
-function computeSoANodeBodyTarget(focusCtx, ev) {
-  if (focusCtx.hasPath) return ev.isPathNode ? 1.0 : 0.15;
-  if (focusCtx.hasFocus) {
+function computeBodyTarget(fc, ev) {
+  if (fc.hasPath) return ev.isPathNode ? 1.0 : 0.15;
+  if (fc.hasFocus) {
     if (ev.isFocus) return 1.0;
     if (ev.isNeighbor) return ev.minHop === 1 ? 0.96 : Math.max(0.60, 0.95 - (ev.minHop - 1) * 0.14);
-    if (ev.isSearchHit) return 0.78;
-    return focusCtx.focusPinned ? 0.18 : 0.48;
+    return ev.isSearchHit ? 0.78 : (fc.focusPinned ? 0.18 : 0.48);
   }
-  if (focusCtx.hasSearch) return ev.isSearchHit ? 1.0 : 0.15;
-  if (focusCtx.hasBrokenMode) return ev.isBrokenNode ? 1.0 : 0.18;
-  if (focusCtx.hasCycleMode) return ev.isCycleNode ? 1.0 : 0.18;
+  if (fc.hasSearch) return ev.isSearchHit ? 1.0 : 0.15;
+  if (fc.hasBrokenMode) return ev.isBrokenNode ? 1.0 : 0.18;
+  if (fc.hasCycleMode) return ev.isCycleNode ? 1.0 : 0.18;
   return 1.0;
 }
 
-function computeSoANodeLabelTarget(focusCtx, ev, mz, k) {
+function computeLabelTarget(fc, ev, mz, k) {
   if (ev.isFocus) return 1.0;
-  if (focusCtx.hasPath) return ev.isPathNode ? 1.0 : 0.04;
-  if (focusCtx.hasSearch) return ev.isSearchHit ? 0.98 : ev.isNeighbor ? 0.84 : 0.0;
-  if (focusCtx.hasBrokenMode) return ev.isBrokenNode ? 0.96 : 0.05;
-  if (focusCtx.hasCycleMode) return ev.isCycleNode ? 0.95 : 0.06;
+  if (fc.hasPath) return ev.isPathNode ? 1.0 : 0.04;
+  if (fc.hasSearch) return ev.isSearchHit ? 0.98 : ev.isNeighbor ? 0.84 : 0.0;
+  if (fc.hasBrokenMode) return ev.isBrokenNode ? 0.96 : 0.05;
+  if (fc.hasCycleMode) return ev.isCycleNode ? 0.95 : 0.06;
   if (ev.isNeighbor) return ev.minHop === 1 ? 0.94 : Math.max(0.56, 0.92 - (ev.minHop - 1) * 0.15);
   const base = mz <= 0 ? 0.9 : smoothstep(mz, mz + 0.35, k) * 0.88;
-  if (!focusCtx.hasFocus) return base;
-  return focusCtx.focusPinned ? base * 0.12 : base * 0.38;
+  return fc.hasFocus ? base * (fc.focusPinned ? 0.12 : 0.38) : base;
 }
 
-function stepSoANodeChannels(soa, i, ev, targetBody, targetLabel, snap, blend, dtSec) {
-  const scaleTarget = ev.isFocus ? 0.18 : ev.isNeighbor && ev.minHop === 1 ? 0.05 : 0.0;
-  let visChanged = false;
-  if (stepSoANodeScaleSpring(soa, i, scaleTarget, snap, dtSec)) visChanged = true;
-  if (stepFloatArr(soa.renderAlpha, i, targetBody, blend, snap)) visChanged = true;
-  const labelMoved = stepFloatArr(soa.labelAlpha, i, targetLabel, blend, snap);
-  if (stepFloatArr(soa.focusMix, i, (ev.isFocus || ev.isPathNode || ev.isSearchHit) ? 1.0 : 0.0, blend, snap)) visChanged = true;
-  if (stepFloatArr(soa.inMix, i, (!ev.isFocus && ev.isIn && ev.hopIn <= ev.hopOut) ? 1.0 : 0.0, blend, snap)) visChanged = true;
-  if (stepFloatArr(soa.outMix, i, (!ev.isFocus && ev.isOut && ev.hopOut < ev.hopIn) ? 1.0 : 0.0, blend, snap)) visChanged = true;
-  if (stepFloatArr(soa.pathMix, i, ev.isPathNode ? 1.0 : 0.0, blend, snap)) visChanged = true;
-  if (stepFloatArr(soa.cycleMix, i, (!ev.isPathNode && (ev.isCycleNode || ev.isBrokenNode)) ? 1.0 : 0.0, blend, snap)) visChanged = true;
-  return (visChanged ? 2 : 0) | (visChanged || labelMoved ? 1 : 0);
+function stepSingleNodeChannels(i, cfg) {
+  const { soa, fc, k, snap, blend, dtSec } = cfg, ev = nodeEv;
+  const scaleT = ev.isFocus ? 0.18 : ev.isNeighbor && ev.minHop === 1 ? 0.05 : 0.0;
+  let vis = stepScaleSpring(soa, i, scaleT, snap, dtSec);
+  vis = stepFloatArr(soa.renderAlpha, i, computeBodyTarget(fc, ev), blend, snap) || vis;
+  const lbl = stepFloatArr(soa.labelAlpha, i, computeLabelTarget(fc, ev, soa.minZoomForLabel[i], k), blend, snap);
+  vis = stepFloatArr(soa.focusMix, i, (ev.isFocus || ev.isPathNode || ev.isSearchHit) ? 1 : 0, blend, snap) || vis;
+  vis = stepFloatArr(soa.inMix, i, (!ev.isFocus && ev.isIn && ev.hopIn <= ev.hopOut) ? 1 : 0, blend, snap) || vis;
+  vis = stepFloatArr(soa.outMix, i, (!ev.isFocus && ev.isOut && ev.hopOut < ev.hopIn) ? 1 : 0, blend, snap) || vis;
+  vis = stepFloatArr(soa.pathMix, i, ev.isPathNode ? 1 : 0, blend, snap) || vis;
+  vis = stepFloatArr(soa.cycleMix, i, (!ev.isPathNode && (ev.isCycleNode || ev.isBrokenNode)) ? 1 : 0, blend, snap) || vis;
+  return (vis ? 2 : 0) | (vis || lbl ? 1 : 0);
 }
 
-function stepSoANodeVisuals(soa, focusCtx, snap, blend, posBlend, dtSec) {
-  const N = soa.count, k = state.cam.k, dragIdx = state.draggingNode?._idx ?? -1, nodes = state.nodes;
-  const minZoomArr = soa.minZoomForLabel;
-  const hasTarget = soa.hasTarget;
-  const checkMorph = state.alpha === 0 && state.isMorphingPositions;
+function stepMorphNodeSpring(soa, nodes, i, snap, dtSec) {
+  if (snap) {
+    soa.x[i] = soa.targetX[i]; soa.y[i] = soa.targetY[i];
+    if (soa.velX) soa.velX[i] = 0;
+    if (soa.velY) soa.velY[i] = 0;
+    soa.hasTarget[i] = 0; nodes[i].targetX = undefined; nodes[i].targetY = undefined;
+    return false;
+  }
+  const vx = soa.velX ? soa.velX[i] : 0, vy = soa.velY ? soa.velY[i] : 0;
+  const [nx, nvx] = stepSpring1D(soa.x[i], soa.targetX[i], vx, 14.5, 0.96, dtSec);
+  const [ny, nvy] = stepSpring1D(soa.y[i], soa.targetY[i], vy, 14.5, 0.96, dtSec);
+  if (Math.abs(soa.targetX[i] - nx) < 0.25 && Math.abs(nvx) < 4 && Math.abs(soa.targetY[i] - ny) < 0.25 && Math.abs(nvy) < 4) {
+    soa.x[i] = soa.targetX[i]; soa.y[i] = soa.targetY[i];
+    if (soa.velX) soa.velX[i] = 0;
+    if (soa.velY) soa.velY[i] = 0;
+    soa.hasTarget[i] = 0; nodes[i].targetX = undefined; nodes[i].targetY = undefined;
+    return false;
+  }
+  soa.x[i] = nx; soa.y[i] = ny;
+  if (soa.velX) soa.velX[i] = nvx;
+  if (soa.velY) soa.velY[i] = nvy;
+  return true;
+}
+
+function stepSoANodeVisuals(soa, fc, snap, blend, dtSec) {
+  const N = soa.count, nodes = state.nodes;
+  const cfg = { soa, fc, k: state.cam.k, snap, blend, dtSec };
+  const checkMorph = state.isMorphingPositions;
   let channelsMoving = false, positionsMoved = false, stillMorphing = false, anyVisChanged = false;
   for (let i = 0; i < N; i++) {
-    if (checkMorph && hasTarget[i] && i !== dragIdx) {
-      const mState = stepSoANodePositionMorph(soa, nodes, i, snap, posBlend);
-      if (mState > 0) positionsMoved = true;
-      if (mState === 2) { stillMorphing = true; channelsMoving = true; }
+    if (checkMorph && soa.hasTarget[i]) {
+      positionsMoved = true;
+      if (stepMorphNodeSpring(soa, nodes, i, snap, dtSec)) { stillMorphing = true; channelsMoving = true; }
     }
-    evaluateSoANodeMembership(nodes[i], focusCtx, nodeEvalScratch);
-    const targetBody = computeSoANodeBodyTarget(focusCtx, nodeEvalScratch);
-    const targetLabel = computeSoANodeLabelTarget(focusCtx, nodeEvalScratch, minZoomArr[i], k);
-    const mask = stepSoANodeChannels(soa, i, nodeEvalScratch, targetBody, targetLabel, snap, blend, dtSec);
-    if (mask & 1) channelsMoving = true;
+    evalNodeMembership(nodes[i], fc);
+    const mask = stepSingleNodeChannels(i, cfg);
     if (mask & 2) anyVisChanged = true;
+    if (mask & 1) channelsMoving = true;
   }
   if (positionsMoved) syncNodesPositionsFromSoA();
   if (anyVisChanged || snap) state.glNodesVisVer++;
   return { channelsMoving, positionsMoved, stillMorphing };
 }
 
-function resolveSoAEdgeDirTargets(e, focusCtx) {
-  const { focusIds, outSet, inSet, outDist, inDist } = focusCtx;
-  const isInternal = focusIds.has(e.source) && focusIds.has(e.target);
-  const isOutEdge = (focusIds.has(e.source) || outSet.has(e.source)) && outSet.has(e.target);
-  if (isOutEdge || isInternal) {
+function resolveEdgeDirTargets(e, fc) {
+  if (!fc.hasFocus || fc.hasPath) return [0, 0];
+  const { focusIds, outSet, inSet, outDist, inDist } = fc;
+  if ((focusIds.has(e.source) && focusIds.has(e.target)) || ((focusIds.has(e.source) || outSet.has(e.source)) && outSet.has(e.target))) {
     const hop = outDist?.get(e.target) ?? 1;
-    return { targetOut: hop <= 1 ? 1.0 : Math.max(0.55, 1.0 - (hop - 1) * 0.16), targetIn: 0 };
+    return [hop <= 1 ? 1.0 : Math.max(0.55, 1.0 - (hop - 1) * 0.16), 0];
   }
   if (inSet.has(e.source) && (focusIds.has(e.target) || inSet.has(e.target))) {
     const hop = inDist?.get(e.source) ?? 1;
-    return { targetOut: 0, targetIn: hop <= 1 ? 1.0 : Math.max(0.55, 1.0 - (hop - 1) * 0.16) };
+    return [0, hop <= 1 ? 1.0 : Math.max(0.55, 1.0 - (hop - 1) * 0.16)];
   }
-  return { targetOut: 0, targetIn: 0 };
+  return [0, 0];
 }
 
-function stepSingleSoAEdge(soa, i, e, focusCtx, snap, blend) {
-  const edgeKey = e.edgeKey ?? (e.edgeKey = `${e.source}→${e.target}`);
-  const isPathEdge = focusCtx.hasPath && state.pathEdgeKeys.has(edgeKey);
-  const isBrokenEdge = !focusCtx.hasPath && focusCtx.hasBrokenMode && ((soa.edgeFlags[i] & 8) !== 0 || e.broken || e.category === "broken");
-  const isCycleEdge = !focusCtx.hasPath && !focusCtx.hasBrokenMode && focusCtx.hasCycleMode && state.cycleEdgeKeys.has(edgeKey);
-  const dir = (focusCtx.hasFocus && !focusCtx.hasPath) ? resolveSoAEdgeDirTargets(e, focusCtx) : null;
-  let moved = false;
-  if (stepFloatArr(soa.edgePathMix, i, isPathEdge ? 1 : 0, blend, snap)) moved = true;
-  if (stepFloatArr(soa.edgeCycleMix, i, isCycleEdge ? 1 : 0, blend, snap)) moved = true;
-  if (soa.edgeBrokenMix && stepFloatArr(soa.edgeBrokenMix, i, isBrokenEdge ? 1 : 0, blend, snap)) moved = true;
-  if (stepFloatArr(soa.edgeOutMix, i, dir ? dir.targetOut : 0, blend, snap)) moved = true;
-  if (stepFloatArr(soa.edgeInMix, i, dir ? dir.targetIn : 0, blend, snap)) moved = true;
-  return moved;
-}
-
-function stepSoAEdgeVisuals(soa, focusCtx, snap, blend) {
+function stepSoAEdgeVisuals(soa, fc, snap, blend) {
   const edges = state.edges;
-  let channelsMoving = false;
+  let moved = false;
   for (let i = 0; i < soa.edgeCount; i++) {
-    if (stepSingleSoAEdge(soa, i, edges[i], focusCtx, snap, blend)) channelsMoving = true;
+    const e = edges[i], edgeKey = e.edgeKey ?? (e.edgeKey = `${e.source}→${e.target}`);
+    const isPath = fc.hasPath && state.pathEdgeKeys.has(edgeKey);
+    const isBroken = !fc.hasPath && fc.hasBrokenMode && ((soa.edgeFlags[i] & 8) !== 0 || e.broken || e.category === "broken");
+    const isCycle = !fc.hasPath && !fc.hasBrokenMode && fc.hasCycleMode && state.cycleEdgeKeys.has(edgeKey);
+    const [tOut, tIn] = resolveEdgeDirTargets(e, fc);
+    moved = stepFloatArr(soa.edgePathMix, i, isPath ? 1 : 0, blend, snap) || moved;
+    moved = stepFloatArr(soa.edgeCycleMix, i, isCycle ? 1 : 0, blend, snap) || moved;
+    if (soa.edgeBrokenMix) moved = stepFloatArr(soa.edgeBrokenMix, i, isBroken ? 1 : 0, blend, snap) || moved;
+    moved = stepFloatArr(soa.edgeOutMix, i, tOut, blend, snap) || moved;
+    moved = stepFloatArr(soa.edgeInMix, i, tIn, blend, snap) || moved;
   }
-  return channelsMoving;
+  return moved;
 }
 
 const focusedHullKeysScratch = new Set();
 
 function stepAllHullFocusChannels(focusIds, blend, snap) {
   const containers = state.clusterContainers;
-  if (!containers || containers.length === 0) return false;
-
+  if (!containers?.length) return false;
   focusedHullKeysScratch.clear();
-  if (focusIds && focusIds.size > 0) {
-    for (const fid of focusIds) {
-      const n = state.nodeById.get(fid);
-      if (n?._containers) {
-        for (let j = 0; j < n._containers.length; j++) focusedHullKeysScratch.add(n._containers[j].key);
-      }
-    }
+  if (focusIds?.size) {
+    for (const fid of focusIds) for (const c of state.nodeById.get(fid)?._containers ?? []) focusedHullKeysScratch.add(c.key);
   }
-  const hasFocusedKeys = focusedHullKeysScratch.size > 0;
-
-  let channelsMoving = false;
-  let anyChanged = false;
-  for (let i = 0; i < containers.length; i++) {
-    const c = containers[i];
-    const targetHullFocus = hasFocusedKeys && focusedHullKeysScratch.has(c.key) ? 1.0 : 0;
+  let moving = false, changed = false;
+  for (const c of containers) {
     const prev = c.focusMix;
-    if (stepScalarChannel(c, "focusMix", targetHullFocus, blend, snap)) {
-      channelsMoving = true;
-      anyChanged = true;
-    } else if (c.focusMix !== prev) {
-      anyChanged = true;
-    }
+    if (stepScalar(c, "focusMix", focusedHullKeysScratch.has(c.key) ? 1.0 : 0, blend, snap)) { moving = true; changed = true; }
+    else if (c.focusMix !== prev) changed = true;
     state.hullFocusByKey.set(c.key, c.focusMix);
   }
-  if (anyChanged || snap) state.glContainersVer++;
-  return channelsMoving;
+  if (changed || snap) state.glContainersVer++;
+  return moving;
 }
 
-function handleNeutralRestVisuals() {
-  if (state.hullsDirty) {
-    rebuildClusterHulls();
-  }
-  state.focusMix = 0;
-  state.visualDirty = false;
-  state.channelsSettled = true;
-}
-
-function buildVisualFocusContext() {
-  const { hasFocus, isPinned: focusPinned, focusIds, inSet, outSet, inDist, outDist } = resolveFocusState();
-  const hasPath = state.pathNodeIds.size > 0;
-  const hasSearch = Boolean(state.search);
-  const hasCycleMode = state.highlightCycles && state.cycleNodeIds.size > 0;
-  const hasBrokenMode = state.activeTab === VIEWER_TABS.FILES && state.highlightBroken && state.brokenEdgeCount > 0;
-  const isNeutral = !hasPath && !hasSearch && !hasCycleMode && !hasBrokenMode && !hasFocus && !state.isMorphingPositions;
-  const targetGlobalFocus = (hasPath || hasSearch || hasCycleMode || hasBrokenMode || (hasFocus && focusPinned)) ? 1.0 : 0.0;
-  return {
-    focusCtx: { hasPath, hasSearch, hasCycleMode, hasBrokenMode, hasFocus, focusPinned, focusIds, inSet, outSet, inDist, outDist },
-    isNeutral,
-    targetGlobalFocus,
-  };
-}
-
-function updateMorphAndHullState(nodeStep, effectiveSnap) {
+function syncMorphAndHulls(nodeStep, effectiveSnap) {
   if (nodeStep.stillMorphing) {
     state.isMorphingPositions = true;
     if (state.hullsDirty) rebuildClusterHulls(); else updateClusterHullsFast();
   } else if (nodeStep.positionsMoved || state.isMorphingPositions) {
-    state.isMorphingPositions = false;
-    state.hullsDirty = true;
-    buildSpatialQuadtree(state.nodes);
+    state.isMorphingPositions = false; state.hullsDirty = true; buildSpatialQuadtree(state.nodes);
   }
-  if (state.hullsDirty) {
-    rebuildClusterHulls();
-  } else if (nodeStep.channelsMoving || effectiveSnap) {
-    updateClusterHullsFast();
-  }
+  if (state.hullsDirty) rebuildClusterHulls();
+  else if (nodeStep.channelsMoving || effectiveSnap) updateClusterHullsFast();
 }
 
 export function syncNodeVisualTargets(snap = false, dt = 16) {
   const effectiveSnap = snap || prefersReducedMotion();
-  const { flowRunning, ripplesRunning, camRunning } = stepCameraAndEffects(effectiveSnap, dt, performance.now());
-  const effectsRunning = flowRunning || ripplesRunning || camRunning;
-  if (!effectiveSnap && !state.visualDirty && state.channelsSettled && !state.hullsDirty && !state.isMorphingPositions) {
-    return effectsRunning;
-  }
+  const effectsRunning = stepCameraAndEffects(effectiveSnap, dt, performance.now());
+  if (!effectiveSnap && !state.visualDirty && state.channelsSettled && !state.hullsDirty && !state.isMorphingPositions) return effectsRunning;
   const soa = ensureSoABuffers();
-  const { focusCtx, isNeutral, targetGlobalFocus } = buildVisualFocusContext();
+  const { hasFocus, isPinned: focusPinned, focusIds, inSet, outSet, inDist, outDist } = resolveFocusState();
+  const hasPath = state.pathNodeIds.size > 0, hasSearch = Boolean(state.search);
+  const hasCycleMode = state.highlightCycles && state.cycleNodeIds.size > 0;
+  const hasBrokenMode = state.activeTab === VIEWER_TABS.FILES && state.highlightBroken && state.brokenEdgeCount > 0;
+  const isNeutral = !hasPath && !hasSearch && !hasCycleMode && !hasBrokenMode && !hasFocus && !state.isMorphingPositions;
   if (isNeutral && state.channelsAreNeutral && !effectiveSnap) {
-    handleNeutralRestVisuals();
+    if (state.hullsDirty) rebuildClusterHulls();
+    state.focusMix = 0; state.visualDirty = false; state.channelsSettled = true;
     return effectsRunning;
   }
+  const fc = { hasPath, hasSearch, hasCycleMode, hasBrokenMode, hasFocus, focusPinned, focusIds, inSet, outSet, inDist, outDist };
   const blend = effectiveSnap ? 1 : 1 - Math.exp(-dt / 95);
-  const posBlend = effectiveSnap ? 1 : 1 - Math.exp(-dt / 76);
-  let channelsMoving = stepScalarChannel(state, "focusMix", targetGlobalFocus, blend, effectiveSnap);
-  const nodeStep = stepSoANodeVisuals(soa, focusCtx, effectiveSnap, blend, posBlend, Math.min(0.032, dt * 0.001));
-  if (nodeStep.channelsMoving) channelsMoving = true;
-  if (stepSoAEdgeVisuals(soa, focusCtx, effectiveSnap, blend)) channelsMoving = true;
-  updateMorphAndHullState(nodeStep, effectiveSnap);
-  if (stepAllHullFocusChannels(focusCtx.focusIds, blend, effectiveSnap)) channelsMoving = true;
-  state.channelsAreNeutral = isNeutral && !channelsMoving;
-  state.visualDirty = false;
-  state.channelsSettled = !channelsMoving;
-  return channelsMoving || effectsRunning;
+  const targetGlobal = (hasPath || hasSearch || hasCycleMode || hasBrokenMode || (hasFocus && focusPinned)) ? 1.0 : 0.0;
+  let moving = stepScalar(state, "focusMix", targetGlobal, blend, effectiveSnap);
+  const nodeStep = stepSoANodeVisuals(soa, fc, effectiveSnap, blend, Math.min(0.032, dt * 0.001));
+  moving = nodeStep.channelsMoving || stepSoAEdgeVisuals(soa, fc, effectiveSnap, blend) || moving;
+  syncMorphAndHulls(nodeStep, effectiveSnap);
+  moving = stepAllHullFocusChannels(focusIds, blend, effectiveSnap) || moving;
+  if (moving) state.ambientFlowOnly = false;
+  state.channelsAreNeutral = isNeutral && !moving; state.visualDirty = false; state.channelsSettled = !moving;
+  return moving || effectsRunning;
 }
