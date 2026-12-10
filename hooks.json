@@ -38,13 +38,6 @@
         ]
       }
     ],
-    "PreCompress": [
-      {
-        "type": "command",
-        "command": "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-pre-compress",
-        "timeout": 5
-      }
-    ],
     "Stop": [
       {
         "type": "command",

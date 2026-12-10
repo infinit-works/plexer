@@ -1,74 +1,79 @@
-/**
- * What `plexer init` *would* write, computed before anything is written.
- *
- * The picker and `--dry-run` both need the exact path list up front, so every
- * writer in the init path (instruction files, MCP configs, hooks, the Claude
- * Code layer) exposes a pure `*Targets()` function and then consumes that same
- * list to do its writing. One source of truth, so a plan can never drift from
- * what a real run touches.
- */
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { HOSTS, detectClaude, detectHosts } from './registry.js';
 import { CLI_MCP_OPT_IN_HOSTS, mcpTargets } from './mcp-config.js';
 import { cursorHookTargets, geminiHookTargets, hookTargets } from './codex-hooks.js';
-import { antigravitySkillTargets } from './antigravity.js';
+import { antigravitySkillTargets, hasGeminiCli } from './antigravity.js';
 import { claudeGlobalTargets, claudeTargets } from '../claude/init.js';
-/** The instruction-file write for one host, derived from its registry entry. */
-function instructionTarget(repo, host) {
-    return {
-        hostId: host.id,
-        id: host.id,
-        path: join(repo, host.relPath),
-        scope: 'repo',
-        kind: 'instruction',
-        what: host.kind === 'owned' ? 'plexer-owned file' : 'fenced plexer section',
-    };
+
+const ANTIGRAVITY_LEGACY_CLEANUP_IDS = new Set(['antigravity-hook-shim', 'antigravity-hooks']);
+
+export function shouldSkipAntigravityAgentsMd(selectedIds, opts = {}) {
+    if (opts.global === false || opts.hooks === false) return false;
+    const idSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
+    if (!idSet.has('antigravity')) return false;
+    return !HOSTS.some((h) => h.id !== 'antigravity' && h.relPath === 'AGENTS.md' && idSet.has(h.id));
 }
-/**
- * Every host plexer can wire, each with the full set of files selecting it would
- * touch. `ids`, when given, restricts the plan to those hosts.
- */
+
+function wantsAntigravitySharedSkill(skillFilePath, opts = {}) {
+    if (opts.skills === false) return false;
+    if (opts.skills === true || opts.hooks === false) return true;
+    return hasGeminiCli(opts.home ?? dirname(dirname(dirname(dirname(skillFilePath)))));
+}
+
+function keepPlannedWrite(w, opts, { skipAgyAgents, home } = {}) {
+    if (opts.global === false && w.scope === 'global') return false;
+    if (w.kind === 'instruction') return !(w.hostId === 'antigravity' && skipAgyAgents);
+    if (w.kind === 'mcp') return opts.mcp !== false && (opts.mcp === true || !CLI_MCP_OPT_IN_HOSTS.has(w.hostId));
+    if (w.kind === 'hook' || w.kind === 'plugin') return opts.hooks !== false;
+    if (w.kind === 'skill') {
+        if (opts.skills === false) return false;
+        return w.id !== 'antigravity-skill' || wantsAntigravitySharedSkill(w.path, home ? { ...opts, home } : opts);
+    }
+    return true;
+}
+
 export function planInit(repo, opts = {}) {
     const home = opts.home ?? homedir();
     const detected = new Set(detectHosts(home, repo).map((h) => h.id));
-    const claudeDetected = detectClaude(home, repo);
+    const hasExplicit = Array.isArray(opts.ids);
+    const skipAgyAgents = hasExplicit && shouldSkipAntigravityAgentsMd(opts.ids, opts);
+    const extraTargets = {
+        agents: () => hookTargets(home),
+        gemini: () => geminiHookTargets({ home, repo }),
+        cursor: () => cursorHookTargets(repo),
+        antigravity: () => antigravitySkillTargets(home).filter((t) => !ANTIGRAVITY_LEGACY_CLEANUP_IDS.has(t.id) || existsSync(t.path)),
+    };
     const plans = [
-        { id: 'claude', name: 'Claude Code', detected: claudeDetected, writes: [...claudeTargets(repo), ...claudeGlobalTargets(home)] },
-        ...HOSTS.map((host) => ({
-            id: host.id,
-            name: host.name,
-            detected: detected.has(host.id),
-            writes: [
-                instructionTarget(repo, host),
+        { id: 'claude', name: 'Claude Code', detected: detectClaude(home, repo), writes: [...claudeTargets(repo), ...claudeGlobalTargets(home)] },
+        ...HOSTS.map((host) => {
+            const raw = [
+                {
+                    hostId: host.id, id: host.id, path: join(repo, host.relPath), scope: 'repo',
+                    kind: 'instruction', what: host.kind === 'owned' ? 'plexer-owned file' : 'fenced plexer section',
+                },
                 ...mcpTargets(repo, [host.id], { home }),
-                ...(host.id === 'agents' ? hookTargets(home) : []),
-                ...(host.id === 'gemini' ? geminiHookTargets({ home, repo }) : []),
-                ...(host.id === 'cursor' ? cursorHookTargets(repo) : []),
-                ...(host.id === 'antigravity' ? antigravitySkillTargets(home) : []),
-            ],
-        })),
+                ...(extraTargets[host.id]?.() ?? []),
+            ];
+            return {
+                id: host.id, name: host.name, detected: detected.has(host.id),
+                writes: hasExplicit ? raw.filter((w) => keepPlannedWrite(w, opts, { skipAgyAgents, home })) : raw,
+            };
+        }),
     ];
     return opts.ids ? plans.filter((p) => opts.ids.includes(p.id)) : plans;
 }
-/** Flatten a plan down to the writes for the selected host ids and active flags. */
+
 export function selectedWrites(plan, ids, opts = {}) {
-    return plan
-        .filter((p) => ids.includes(p.id))
-        .flatMap((p) => p.writes)
-        .filter((w) => {
-        if (opts.global === false && w.scope === 'global')
-            return false;
-        if (w.kind === 'mcp') {
-            if (opts.mcp === false)
-                return false;
-            if (opts.mcp !== true && CLI_MCP_OPT_IN_HOSTS.has(w.hostId))
-                return false;
+    const skipAgyAgents = shouldSkipAntigravityAgentsMd(ids, opts);
+    const seenInstructionPaths = new Set();
+    return plan.filter((p) => ids.includes(p.id)).flatMap((p) => p.writes).filter((w) => {
+        if (!keepPlannedWrite(w, opts, { skipAgyAgents })) return false;
+        if (w.kind === 'instruction') {
+            if (seenInstructionPaths.has(w.path)) return false;
+            seenInstructionPaths.add(w.path);
         }
-        if (opts.hooks === false && w.kind === 'hook')
-            return false;
-        if (opts.skills === false && w.kind === 'skill')
-            return false;
         return true;
     });
 }

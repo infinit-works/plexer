@@ -1,27 +1,5 @@
-/**
- * Retraction: undo every edit plexer has ever made to a repo.
- *
- * `init` is additive — it writes the files the *currently selected* hosts need
- * and never looks at the rest. So a repo wired by an older version (or by the
- * same version with different `--agents`) keeps the files that run produced,
- * and the two sets accumulate. Retraction is the missing half: it walks every
- * target plexer could ever have written and removes plexer's contribution, so
- * `retract` + `init` converges the repo on exactly this version's intent.
- *
- * The target list is derived from the same registries `init` writes through
- * (`HOSTS`, `mcpTargets`, `hookTargets`, `claudeTargets`), so a host added
- * later is retractable for free — there is no second list to keep in sync.
- *
- * Two invariants, both load-bearing:
- *   1. Never delete what plexer did not write. Inside a file the user owns, only
- *      the marker-fenced region and plexer-named keys are touched; foreign MCP
- *      servers, hooks, and settings are preserved byte for byte.
- *   2. Never leave an empty shell. A file that held nothing but plexer's
- *      contribution is deleted, not truncated to `{}` or a blank document —
- *      an orphan file is the very residue this exists to remove.
- */
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, lstatSync, rmSync, rmdirSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, rmSync, rmdirSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { HOSTS } from './registry.js';
@@ -34,556 +12,267 @@ import { isPlexerAllowEntry, isPlexerFooterRegex, isPlexerStatusline } from '../
 import { isPlexerEntry, readJsonObject } from '../util/config-write.js';
 import { dirExists, tryLstatSync, tryRmSync } from '../util/fs.js';
 import { contextDirFor } from '../util/paths.js';
+import { resolveShimPath } from '../util/shim.js';
 import { agyTempDir, resolveGitExcludePath } from '../util/state.js';
-// ---------------------------------------------------------------------------
-// primitive operations
-// ---------------------------------------------------------------------------
-/** True when a file has no non-whitespace content left. */
-function isBlank(text) {
-    return text.trim() === '';
-}
-function removeFile(path, apply) {
-    if (tryLstatSync(dirname(path))?.isSymbolicLink())
-        return 'absent';
-    if (path.endsWith('SKILL.md')) {
-        if (tryLstatSync(dirname(dirname(path)))?.isSymbolicLink())
-            return 'absent';
-        if (existsSync(join(dirname(path), 'package.json')) || existsSync(join(dirname(path), '.git')))
-            return 'absent';
-    }
-    if (!existsSync(path))
-        return 'absent';
-    if (apply) {
-        rmSync(path, { force: true });
-        pruneEmptyDirs(dirname(path));
-    }
-    return 'deleted';
-}
-function removeSymlink(path, apply) {
-    try {
-        if (!lstatSync(path).isSymbolicLink())
-            return 'absent';
-    }
-    catch {
-        return 'absent';
-    }
-    if (apply) {
-        rmSync(path, { force: true });
-        pruneEmptyDirs(dirname(path));
-    }
-    return 'deleted';
-}
-/**
- * Walk up from a just-emptied directory removing empty ancestors, so retracting
- * `.claude/skills/plexer/SKILL.md` doesn't leave a hollow `skills/plexer/` behind.
- * Stops at the first non-empty directory — never climbs out of the repo, because
- * any ancestor that far up has other content in it.
- */
+
+const isBlank = (text) => text.trim() === '';
+
 function pruneEmptyDirs(dir) {
     for (let d = dir, i = 0; i < 6; i++) {
-        try {
-            rmdirSync(d); // throws on a non-empty dir — exactly the guard we want
-        }
-        catch {
-            return; // not a dir, not empty, or not ours to remove
+        try { rmdirSync(d); } catch (err) {
+            if (err && typeof err === 'object' && 'code' in err) return;
+            throw err;
         }
         const parent = dirname(d);
-        if (parent === d)
-            return;
+        if (parent === d) return;
         d = parent;
     }
 }
-/**
- * Strip the marker-fenced plexer block from a file the user owns.
- *
- * Paragraph spacing around the removed block is collapsed back to a single
- * blank line, so a file that had prose either side of the block reads exactly
- * as it did before plexer appended to it.
- */
+
+function removeEntry(path, apply, recursive = false) {
+    if (apply) {
+        rmSync(path, { recursive, force: true });
+        pruneEmptyDirs(dirname(path));
+    }
+    return 'deleted';
+}
+
+function removeFile(path, apply) {
+    if (tryLstatSync(dirname(path))?.isSymbolicLink()) return 'absent';
+    if (path.endsWith('SKILL.md') && (tryLstatSync(dirname(dirname(path)))?.isSymbolicLink() || existsSync(join(dirname(path), 'package.json')) || existsSync(join(dirname(path), '.git')))) return 'absent';
+    return existsSync(path) ? removeEntry(path, apply) : 'absent';
+}
+
+const removeSymlink = (path, apply) => (tryLstatSync(path)?.isSymbolicLink() ? removeEntry(path, apply) : 'absent');
+const removeDir = (path, apply) => (dirExists(path) ? removeEntry(path, apply, true) : 'absent');
+
+function removeSkillEntrySafe(path, apply) {
+    const parent = tryLstatSync(dirname(path));
+    if (!parent || parent.isSymbolicLink()) return 'absent';
+    const sym = removeSymlink(path, apply);
+    return sym !== 'absent' ? sym : removeDir(path, apply);
+}
+
+function writeOrDeleteText(path, next, apply, deleteIfBlank = true) {
+    if (!apply) return isBlank(next) && deleteIfBlank ? 'deleted' : 'removed';
+    if (isBlank(next)) {
+        if (deleteIfBlank) return removeFile(path, true);
+        writeFileSync(path, '');
+        return 'removed';
+    }
+    writeFileSync(path, next.endsWith('\n') ? next : `${next}\n`);
+    return 'removed';
+}
+
 function stripSection(path, apply) {
-    if (!existsSync(path))
-        return 'absent';
+    if (!existsSync(path)) return 'absent';
     const text = readFileSync(path, 'utf8');
-    if (!hasSection(text))
-        return 'absent';
+    if (!hasSection(text)) return 'absent';
     const eol = text.includes('\r\n') ? '\r\n' : '\n';
-    const lines = text.split(/\r\n|\n/);
     const out = [];
-    let pending = [];
-    let inSection = false;
-    let found = false;
-    for (const line of lines) {
+    let pending = [], inSection = false, found = false;
+    for (const line of text.split(/\r\n|\n/)) {
         const t = line.trim();
         if (!inSection) {
-            if (t === PLEXER_START) {
-                inSection = true;
-                pending = [line];
-                continue;
-            }
+            if (t === PLEXER_START) { inSection = true; pending = [line]; continue; }
             out.push(line);
-        }
-        else {
+        } else {
             pending.push(line);
-            if (t === PLEXER_END) {
-                inSection = false;
-                pending = [];
-                found = true;
-            }
+            if (t === PLEXER_END) { inSection = false; pending = []; found = true; }
         }
     }
-    if (inSection) {
-        out.push(...pending);
-    }
-    if (!found)
-        return 'absent';
-    // Collapse the run of blank lines the block left behind, and trim the edges.
-    const collapsed = out
-        .join('\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .replace(/^\n+/, '')
-        .replace(/\n+$/, '\n');
-    if (!apply)
-        return isBlank(collapsed) ? 'deleted' : 'removed';
-    if (isBlank(collapsed))
-        return removeFile(path, true);
+    if (inSection) out.push(...pending);
+    if (!found) return 'absent';
+    const collapsed = out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').replace(/\n+$/, '\n');
+    if (!apply) return isBlank(collapsed) ? 'deleted' : 'removed';
+    if (isBlank(collapsed)) return removeFile(path, true);
     writeFileSync(path, eol === '\n' ? collapsed : collapsed.replace(/\n/g, '\r\n'));
     return 'removed';
 }
+
 function retractJson(path, apply, mutate) {
-    if (!existsSync(path))
-        return 'absent';
+    if (!existsSync(path)) return 'absent';
     const loaded = readJsonObject(path);
-    if (loaded === 'unparseable')
-        return 'skipped-unparseable';
-    const { root } = loaded;
-    const before = JSON.stringify(root);
+    if (loaded === 'unparseable') return 'skipped-unparseable';
+    const { root } = loaded, before = JSON.stringify(root);
     mutate(root);
-    if (JSON.stringify(root) === before)
-        return 'absent';
+    if (JSON.stringify(root) === before) return 'absent';
     const empty = Object.keys(root).length === 0;
-    if (!apply)
-        return empty ? 'deleted' : 'removed';
-    if (empty)
-        return removeFile(path, true);
+    if (!apply) return empty ? 'deleted' : 'removed';
+    if (empty) return removeFile(path, true);
     writeFileSync(path, `${JSON.stringify(root, null, 2)}\n`);
     return 'removed';
 }
+
+function filterArrayProp(obj, key, pred) {
+    if (!Array.isArray(obj[key])) return;
+    const kept = obj[key].filter(pred);
+    if (kept.length === 0) delete obj[key]; else obj[key] = kept;
+}
+
 function stripHookEvents(root) {
-    if (!root.hooks || typeof root.hooks !== 'object' || Array.isArray(root.hooks))
-        return;
-    for (const event of Object.keys(root.hooks)) {
-        const prior = root.hooks[event];
-        if (!Array.isArray(prior))
-            continue;
-        const kept = prior.filter((e) => !isPlexerEntry(e));
-        if (kept.length === 0)
-            delete root.hooks[event];
-        else
-            root.hooks[event] = kept;
-    }
-    if (Object.keys(root.hooks).length === 0)
-        delete root.hooks;
+    if (!root.hooks || typeof root.hooks !== 'object' || Array.isArray(root.hooks)) return;
+    for (const event of Object.keys(root.hooks)) filterArrayProp(root.hooks, event, (e) => !isPlexerEntry(e));
+    if (Object.keys(root.hooks).length === 0) delete root.hooks;
 }
-/**
- * Delete `<topKey>.plexer` from a JSON config, preserving every other server.
- * An unparseable file is reported and left alone — the user may have comments or
- * a half-finished edit in there, and rewriting it would lose more than it fixes.
- */
-function removeJsonKey(path, topKey, apply) {
-    return retractJson(path, apply, (root) => {
-        const bucket = root[topKey];
-        if (typeof bucket !== 'object' || bucket === null || Array.isArray(bucket) || !('plexer' in bucket))
-            return;
-        delete bucket.plexer;
-        if (Object.keys(bucket).length === 0)
-            delete root[topKey];
-    });
+
+function deleteBucketKey(root, topKey, key = 'plexer') {
+    const bucket = root[topKey];
+    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket) || !(key in bucket)) return;
+    delete bucket[key];
+    if (Object.keys(bucket).length === 0) delete root[topKey];
 }
-function removeTopLevelJsonKey(path, key, apply) {
-    return retractJson(path, apply, (root) => {
-        delete root[key];
-    });
-}
-/**
- * Delete the `[mcp_servers.plexer]` table from a TOML config.
- *
- * Line-based on purpose: a real TOML parse-and-reserialize would reformat the
- * user's whole file. The table runs from its header to the next `[`-header or
- * EOF, which is exactly what `upsertCodexToml` appends.
- */
-function removeTomlSection(path, apply) {
-    if (!existsSync(path))
-        return 'absent';
-    const { rest: kept, found } = stripTomlSection(readFileSync(path, 'utf8'));
-    if (!found)
-        return 'absent';
-    if (!apply)
-        return isBlank(kept) ? 'deleted' : 'removed';
-    if (isBlank(kept))
-        return removeFile(path, true);
-    writeFileSync(path, kept.endsWith('\n') ? kept : `${kept}\n`);
-    return 'removed';
-}
-/**
- * Remove plexer's fragments from `.claude/settings.json`, keeping the user's.
- *
- * The statusline check is by *shim path*, not exact string equality: an older
- * version's command differed in shape, and `mergePlexerSettings` would read that
- * as a hand-written statusline and refuse to touch it forever. Matching the
- * helper path recognizes plexer's own output across every version that wrote it.
- */
-function stripClaudeSettings(path, apply) {
-    return retractJson(path, apply, (root) => {
-        for (const key of ['statusLine', 'subagentStatusLine']) {
-            if (root[key] !== undefined && isPlexerStatusline(root[key]))
-                delete root[key];
-        }
-        stripHookEvents(root);
-        if (Array.isArray(root.footerLinksRegexes)) {
-            const kept = root.footerLinksRegexes.filter((r) => !isPlexerFooterRegex(r));
-            if (kept.length === 0)
-                delete root.footerLinksRegexes;
-            else
-                root.footerLinksRegexes = kept;
-        }
-        if (root.permissions && Array.isArray(root.permissions.allow)) {
-            const kept = root.permissions.allow.filter((a) => !isPlexerAllowEntry(a));
-            if (kept.length === 0)
-                delete root.permissions.allow;
-            else
-                root.permissions.allow = kept;
-            if (Object.keys(root.permissions).length === 0)
-                delete root.permissions;
-        }
-    });
-}
-function stripGeminiSettings(path, apply) {
-    return retractJson(path, apply, (root) => {
-        stripHookEvents(root);
-        if (root.mcpServers && typeof root.mcpServers === 'object' && !Array.isArray(root.mcpServers) && 'plexer' in root.mcpServers) {
-            delete root.mcpServers.plexer;
-            if (Object.keys(root.mcpServers).length === 0) delete root.mcpServers;
-        }
-    });
-}
-function removeSkillEntrySafe(path, apply) {
-    try {
-        if (lstatSync(dirname(path)).isSymbolicLink()) return 'absent';
-    }
-    catch { return 'absent'; }
-    const sym = removeSymlink(path, apply);
-    if (sym !== 'absent') return sym;
-    return removeDir(path, apply);
-}
-function resolveRetractSocketPaths(home, opts = {}) {
-    const xdg = process.env.XDG_RUNTIME_DIR;
-    return [...new Set([
-        opts.daemonSocketPath,
-        process.env.PLEXER_DAEMON_SOCK?.trim(),
-        xdg ? join(xdg, 'plexer-daemon.sock') : null,
-        join(home, '.cache', 'plexer', 'daemon.sock'),
-    ].filter(Boolean))];
-}
+
+const removeJsonKey = (path, topKey, apply) => retractJson(path, apply, (root) => deleteBucketKey(root, topKey));
+const removeTopLevelJsonKey = (path, key, apply) => retractJson(path, apply, (root) => { delete root[key]; });
+const removeTomlSection = (path, apply) => {
+    if (!existsSync(path)) return 'absent';
+    const { rest, found } = stripTomlSection(readFileSync(path, 'utf8'));
+    return found ? writeOrDeleteText(path, rest, apply) : 'absent';
+};
+const stripClaudeSettings = (path, apply) => retractJson(path, apply, (root) => {
+    for (const key of ['statusLine', 'subagentStatusLine']) if (root[key] !== undefined && isPlexerStatusline(root[key])) delete root[key];
+    stripHookEvents(root);
+    filterArrayProp(root, 'footerLinksRegexes', (r) => !isPlexerFooterRegex(r));
+    if (root.permissions) { filterArrayProp(root.permissions, 'allow', (a) => !isPlexerAllowEntry(a)); if (Object.keys(root.permissions).length === 0) delete root.permissions; }
+});
+const stripGeminiSettings = (path, apply) => retractJson(path, apply, (root) => { stripHookEvents(root); deleteBucketKey(root, 'mcpServers'); });
+const stripCodexHooks = (path, apply) => retractJson(path, apply, (root) => {
+    stripHookEvents(root);
+    if (Object.keys(root).length === 1 && root.version === 1) delete root.version;
+});
 
 function stopDaemonSocket(sockPath, apply) {
     if (!sockPath || sockPath.startsWith('\\\\.\\pipe\\') || !existsSync(sockPath)) return 'absent';
     if (!apply) return 'deleted';
     const script = `const net=require('node:net');const c=net.connect(${JSON.stringify(sockPath)},()=>{c.write('{"id":1,"type":"shutdown"}\\n');c.end();});c.on('error',()=>process.exit(0));setTimeout(()=>process.exit(0),150);`;
     const res = spawnSync(process.execPath, ['-e', script], { timeout: 300, stdio: 'ignore' });
-    if (res.error && process.env.PLEXER_DEBUG) {
-        console.error(`[plexer] daemon socket stop skipped (${res.error.message})`);
-    }
+    if (res.error && process.env.PLEXER_DEBUG) console.error(`[plexer] daemon socket stop skipped (${res.error.message})`);
     if (existsSync(sockPath)) tryRmSync(sockPath, { force: true });
     return 'deleted';
 }
-/** Remove plexer's PostToolUse/SessionStart/etc. entries from Codex's or Cursor's hooks.json. */
-function stripCodexHooks(path, apply) {
-    return retractJson(path, apply, (root) => {
-        stripHookEvents(root);
-        if (Object.keys(root).length === 1 && root.version === 1)
-            delete root.version;
-    });
-}
-/**
- * Drop plexer's block from `.gitignore` / `.ignore`.
- *
- * Both are written as a comment line plus entries; the comment is plexer's own
- * wording, so it identifies the block. Entries are matched individually too, so
- * a hand-tidied file (comment deleted, entry kept) still retracts cleanly.
- */
+
 function stripIgnoreEntries(path, entries, apply, { deleteIfBlank = true } = {}) {
-    if (!existsSync(path))
-        return 'absent';
+    if (!existsSync(path)) return 'absent';
     const text = readFileSync(path, 'utf8');
-    const kept = text
-        .split('\n')
-        .filter((l) => {
+    const kept = text.split('\n').filter((l) => {
         const t = l.trim();
-        if (
-            t.startsWith('#')
-            && (
-                t.startsWith("# plexer's local graph cache")
-                || t.startsWith("# plexer's cards are gitignored")
-                || t.includes('.ignore before .gitignore, so this re-admits the tree to search only')
-            )
-        ) {
-            return false;
-        }
+        if (t.startsWith('#') && (t.startsWith("# plexer's local graph cache") || t.startsWith("# plexer's cards are gitignored") || t.includes('.ignore before .gitignore, so this re-admits the tree to search only'))) return false;
         return !entries.some((re) => re.test(t));
-    })
-        .join('\n')
-        .replace(/\n{3,}/g, '\n\n')
-        .replace(/^\n+/, '')
-        .replace(/\n+$/, '\n');
-    if (kept === text)
-        return 'absent';
-    if (!apply)
-        return isBlank(kept) && deleteIfBlank ? 'deleted' : 'removed';
-    if (isBlank(kept)) {
-        if (deleteIfBlank)
-            return removeFile(path, true);
-        writeFileSync(path, '');
-        return 'removed';
-    }
-    writeFileSync(path, kept.endsWith('\n') ? kept : `${kept}\n`);
-    return 'removed';
+    }).join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').replace(/\n+$/, '\n');
+    return kept === text ? 'absent' : writeOrDeleteText(path, kept, apply, deleteIfBlank);
 }
-function removeDir(path, apply) {
-    if (!dirExists(path))
-        return 'absent';
-    if (apply) {
-        rmSync(path, { recursive: true, force: true });
-        pruneEmptyDirs(dirname(path));
-    }
-    return 'deleted';
-}
+
 function removePlexerCacheDir(cache, apply) {
-    if (!dirExists(cache))
-        return 'absent';
-    const isPlexerCache =
-        existsSync(join(cache, '.graph')) ||
-        existsSync(join(cache, '.cache')) ||
-        existsSync(join(cache, 'INDEX.md')) ||
-        (() => {
-            try {
-                return readdirSync(cache).length === 0;
+    if (!dirExists(cache)) return 'absent';
+    let isEmpty = false;
+    try { isEmpty = readdirSync(cache).length === 0; } catch (err) { if (err?.code !== 'ENOENT' && err?.code !== 'EACCES') throw err; }
+    return (isEmpty || ['.graph', '.cache', 'INDEX.md'].some((f) => existsSync(join(cache, f)))) ? removeDir(cache, apply) : 'absent';
+}
+
+function collectKeptRetractPaths(repo, home, exclude, sets) {
+    const kept = new Set();
+    for (const host of HOSTS) if (exclude.has(host.id)) kept.add(join(repo, host.relPath));
+    for (const t of mcpTargets(repo, [...exclude], { home })) kept.add(t.path);
+    for (const [id, list] of [['claude', [...sets.repoClaude, ...sets.globalClaude]], ['agents', sets.codexHooks], ['gemini', sets.gemini], ['cursor', sets.cursor], ['antigravity', sets.agySkills]]) {
+        if (exclude.has(id)) for (const t of list) kept.add(t.path);
+    }
+    if (exclude.has('gemini')) kept.add(join(home, '.gemini', 'skills', 'plexer'));
+    return kept;
+}
+
+function addGlobalTargets(add, home, opts, exclude, sets) {
+    if (exclude.size === 0) {
+        const binLink = join(home, '.local', 'bin', 'plexer');
+        add('global', binLink, 'plexer CLI symlink', 'global', (a) => removeSymlink(binLink, a));
+        const shimPath = resolveShimPath({ home });
+        const shimShaPath = `${shimPath}.sha256`;
+        add('global', shimPath, 'native plexer IPC shim binary', 'global', (a) => removeFile(shimPath, a));
+        add('global', shimShaPath, 'native plexer IPC shim checksum', 'global', (a) => removeFile(shimShaPath, a));
+        if (!opts.home || resolve(opts.home) === resolve(homedir()) || opts.cleanRuntime === true) {
+            const xdg = process.env.XDG_RUNTIME_DIR;
+            for (const s of [...new Set([opts.daemonSocketPath, process.env.PLEXER_DAEMON_SOCK?.trim(), xdg ? join(xdg, 'plexer-daemon.sock') : null, join(home, '.cache', 'plexer', 'daemon.sock')].filter(Boolean))]) {
+                add('global', s, 'plexerd IPC socket', 'global', (a) => stopDaemonSocket(s, a));
             }
-            catch {
-                return false;
-            }
-        })();
-    if (!isPlexerCache)
-        return 'absent';
-    return removeDir(cache, apply);
-}
-function collectKeptRetractPaths(repo, home, exclude, targetSets) {
-    /**
-     * Paths a *kept* host also writes, which must survive even though some other,
-     * unselected host names them too.
-     *
-     * Three hosts share `AGENTS.md` (agents, hermes, antigravity). Excluding by host
-     * id alone would strip that shared block on behalf of a host nobody selected,
-     * and the only reason the end state came out right was that `init` happened to
-     * rewrite it immediately afterwards. Exclude by path as well, so retraction
-     * never depends on what runs next.
-     */
-    const keptPaths = new Set();
-    for (const host of HOSTS) {
-        if (exclude.has(host.id))
-            keptPaths.add(join(repo, host.relPath));
+            const agyTmp = agyTempDir();
+            add('global', agyTmp, 'plexer temporary session directory', 'global', (a) => removeDir(agyTmp, a));
+        }
     }
-    for (const t of mcpTargets(repo, [...exclude], { home }))
-        keptPaths.add(t.path);
-    if (exclude.has('claude')) {
-        for (const t of targetSets.repoClaudeTargets)
-            keptPaths.add(t.path);
-        for (const t of targetSets.globalClaudeTargets)
-            keptPaths.add(t.path);
-    }
-    if (exclude.has('agents'))
-        for (const t of targetSets.codexHookTargets)
-            keptPaths.add(t.path);
-    if (exclude.has('gemini')) {
-        for (const t of targetSets.geminiTargets)
-            keptPaths.add(t.path);
-        keptPaths.add(join(home, '.gemini', 'skills', 'plexer'));
-    }
-    if (exclude.has('cursor'))
-        for (const t of targetSets.cursorTargets)
-            keptPaths.add(t.path);
-    if (exclude.has('antigravity'))
-        for (const t of targetSets.agySkillTargets)
-            keptPaths.add(t.path);
-    return keptPaths;
-}
-
-function enqueueGlobalRuntimeRetractTargets(home, opts, enqueueTarget) {
-    const binLink = join(home, '.local', 'bin', 'plexer');
-    enqueueTarget({ hostId: 'global', path: binLink, what: 'plexer CLI symlink', scope: 'global', run: (a) => removeSymlink(binLink, a) });
-    const cleanRuntime = !opts.home || resolve(opts.home) === resolve(homedir()) || opts.cleanRuntime === true;
-    if (!cleanRuntime) return;
-    for (const sockPath of resolveRetractSocketPaths(home, opts)) {
-        enqueueTarget({ hostId: 'global', path: sockPath, what: 'plexerd IPC socket', scope: 'global', run: (a) => stopDaemonSocket(sockPath, a) });
-    }
-    const agyTmp = agyTempDir();
-    enqueueTarget({ hostId: 'global', path: agyTmp, what: 'plexer temporary session directory', scope: 'global', run: (a) => removeDir(agyTmp, a) });
-}
-
-function enqueueGlobalAntigravityRetractTargets(home, targetSets, enqueueTarget) {
-    for (const t of targetSets.agySkillTargets) {
-        enqueueTarget({
-            hostId: t.hostId, path: t.path, what: t.what, scope: 'global',
-            run: (a) => {
-                if (t.id === 'antigravity-plugin') {
-                    const sym = removeSymlink(t.path, a);
-                    return sym !== 'absent' ? sym : removeDir(t.path, a);
-                }
-                return t.path.endsWith('hooks.json') ? removeTopLevelJsonKey(t.path, 'plexer-hooks', a) : removeFile(t.path, a);
-            },
-        });
-    }
-    const cfgSkill = join(home, '.gemini', 'config', 'skills', 'plexer');
-    const agySkill = join(home, '.gemini', 'antigravity', 'skills', 'plexer');
-    const geminiSkillLink = join(home, '.gemini', 'skills', 'plexer');
-    enqueueTarget({ hostId: 'antigravity', path: cfgSkill, what: 'legacy config skill', scope: 'global', run: (a) => removeSkillEntrySafe(cfgSkill, a) });
-    enqueueTarget({ hostId: 'antigravity', path: agySkill, what: 'legacy antigravity skill', scope: 'global', run: (a) => removeSkillEntrySafe(agySkill, a) });
-    enqueueTarget({ hostId: 'antigravity', path: geminiSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSkillEntrySafe(geminiSkillLink, a) });
-}
-
-function enqueueGlobalRetractTargets(home, exclude, targetSets, opts, enqueueTarget) {
-    if (exclude.size === 0) enqueueGlobalRuntimeRetractTargets(home, opts, enqueueTarget);
     if (!exclude.has('claude')) {
-        const [shim, settings, mcp] = targetSets.globalClaudeTargets;
-        enqueueTarget({ hostId: 'claude', path: shim.path, what: shim.what, scope: 'global', run: (a) => removeFile(shim.path, a) });
-        enqueueTarget({ hostId: 'claude', path: settings.path, what: settings.what, scope: 'global', run: (a) => stripClaudeSettings(settings.path, a) });
-        enqueueTarget({ hostId: 'claude', path: mcp.path, what: mcp.what, scope: 'global', run: (a) => removeJsonKey(mcp.path, 'mcpServers', a) });
-        const claudeSkillLink = join(home, '.claude', 'skills', 'plexer');
-        enqueueTarget({ hostId: 'claude', path: claudeSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSymlink(claudeSkillLink, a) });
+        const [shim, settings, mcp] = sets.globalClaude;
+        add('claude', shim.path, shim.what, 'global', (a) => removeFile(shim.path, a));
+        add('claude', settings.path, settings.what, 'global', (a) => stripClaudeSettings(settings.path, a));
+        add('claude', mcp.path, mcp.what, 'global', (a) => removeJsonKey(mcp.path, 'mcpServers', a));
+        const sl = join(home, '.claude', 'skills', 'plexer');
+        add('claude', sl, 'plexer skill symlink', 'global', (a) => removeSymlink(sl, a));
     }
     if (!exclude.has('agents')) {
-        for (const t of targetSets.codexHookTargets) {
-            enqueueTarget({
-                hostId: t.hostId, path: t.path, what: t.what, scope: 'global',
-                run: (a) => (t.path.endsWith('.json') ? stripCodexHooks(t.path, a) : removeFile(t.path, a)),
+        for (const t of sets.codexHooks) add(t.hostId, t.path, t.what, 'global', (a) => (t.path.endsWith('.json') ? stripCodexHooks(t.path, a) : removeFile(t.path, a)));
+        const sl = join(home, '.agents', 'skills', 'plexer');
+        add('agents', sl, 'plexer skill symlink', 'global', (a) => removeSymlink(sl, a));
+    }
+    if (!exclude.has('gemini')) {
+        const gs = join(home, '.gemini', 'hooks', 'plexer', 'plexer-hooks.cjs'), gcfg = join(home, '.gemini', 'settings.json'), sl = join(home, '.gemini', 'skills', 'plexer');
+        add('gemini', gs, 'global Gemini hook shim', 'global', (a) => removeFile(gs, a));
+        add('gemini', gcfg, 'global Gemini CLI hooks and MCP', 'global', (a) => stripGeminiSettings(gcfg, a));
+        add('gemini', sl, 'plexer skill symlink', 'global', (a) => removeSkillEntrySafe(sl, a));
+    }
+    if (!exclude.has('antigravity')) {
+        for (const t of sets.agySkills) {
+            add(t.hostId, t.path, t.what, 'global', (a) => {
+                if (t.id === 'antigravity-plugin') { const sym = removeSymlink(t.path, a); return sym !== 'absent' ? sym : removeDir(t.path, a); }
+                return t.path.endsWith('hooks.json') ? removeTopLevelJsonKey(t.path, 'plexer-hooks', a) : removeFile(t.path, a);
             });
         }
-        const agentsSkillLink = join(home, '.agents', 'skills', 'plexer');
-        enqueueTarget({ hostId: 'agents', path: agentsSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSymlink(agentsSkillLink, a) });
-    }
-    if (!exclude.has('gemini')) {
-        const geminiGlobalShim = join(home, '.gemini', 'hooks', 'plexer', 'plexer-hooks.cjs');
-        const geminiGlobalSettings = join(home, '.gemini', 'settings.json');
-        const geminiSkillLink = join(home, '.gemini', 'skills', 'plexer');
-        enqueueTarget({ hostId: 'gemini', path: geminiGlobalShim, what: 'global Gemini hook shim', scope: 'global', run: (a) => removeFile(geminiGlobalShim, a) });
-        enqueueTarget({ hostId: 'gemini', path: geminiGlobalSettings, what: 'global Gemini CLI hooks and MCP', scope: 'global', run: (a) => stripGeminiSettings(geminiGlobalSettings, a) });
-        enqueueTarget({ hostId: 'gemini', path: geminiSkillLink, what: 'plexer skill symlink', scope: 'global', run: (a) => removeSkillEntrySafe(geminiSkillLink, a) });
-    }
-    if (!exclude.has('antigravity')) enqueueGlobalAntigravityRetractTargets(home, targetSets, enqueueTarget);
-}
-
-function enqueueRepoHostHookTargets(repo, exclude, targetSets, enqueueTarget) {
-    if (!exclude.has('claude')) {
-        const [settings, statusline, hooks, skill, mcp] = targetSets.repoClaudeTargets.map((t) => t.path);
-        for (const t of [
-            { hostId: 'claude', path: settings, what: 'statusline + hooks + allowlist + footer regex', scope: 'repo', run: (a) => stripClaudeSettings(settings, a) },
-            { hostId: 'claude', path: statusline, what: 'statusline shim', scope: 'repo', run: (a) => removeFile(statusline, a) },
-            { hostId: 'claude', path: hooks, what: 'hooks shim', scope: 'repo', run: (a) => removeFile(hooks, a) },
-            { hostId: 'claude', path: skill, what: 'plexer skill', scope: 'repo', run: (a) => removeFile(skill, a) },
-            { hostId: 'claude', path: mcp, what: 'mcpServers.plexer', scope: 'repo', run: (a) => removeJsonKey(mcp, 'mcpServers', a) },
-        ]) enqueueTarget(t);
-    }
-    if (!exclude.has('gemini')) {
-        const gShim = join(repo, '.gemini', 'helpers', 'plexer-hooks.cjs');
-        const gSettings = join(repo, '.gemini', 'settings.json');
-        enqueueTarget({ hostId: 'gemini', path: gShim, what: 'repo Gemini hook shim', scope: 'repo', run: (a) => removeFile(gShim, a) });
-        enqueueTarget({ hostId: 'gemini', path: gSettings, what: 'repo Gemini hooks and MCP', scope: 'repo', run: (a) => stripGeminiSettings(gSettings, a) });
-    }
-    if (!exclude.has('cursor')) {
-        const cShim = join(repo, '.cursor', 'helpers', 'plexer-hooks.cjs');
-        const cHooks = join(repo, '.cursor', 'hooks.json');
-        enqueueTarget({ hostId: 'cursor', path: cShim, what: 'Cursor hook shim', scope: 'repo', run: (a) => removeFile(cShim, a) });
-        enqueueTarget({ hostId: 'cursor', path: cHooks, what: 'Cursor hooks', scope: 'repo', run: (a) => stripCodexHooks(cHooks, a) });
+        for (const [p, what] of [[join(home, '.gemini', 'config', 'skills', 'plexer'), 'legacy config skill'], [join(home, '.gemini', 'antigravity', 'skills', 'plexer'), 'legacy antigravity skill'], [join(home, '.gemini', 'skills', 'plexer'), 'plexer skill symlink']]) {
+            add('antigravity', p, what, 'global', (a) => removeSkillEntrySafe(p, a));
+        }
     }
 }
 
-function enqueueRepoCacheTargets(repo, enqueueTarget) {
-    const cache = contextDirFor(repo);
-    const gitignore = join(repo, '.gitignore');
-    const gitExclude = resolveGitExcludePath(repo);
-    const ignore = join(repo, '.ignore');
-    enqueueTarget({ hostId: 'graph', path: cache, what: 'local graph cache', scope: 'repo', run: (a) => removePlexerCacheDir(cache, a) });
-    enqueueTarget({ hostId: 'graph', path: gitignore, what: 'plexer/ ignore entry', scope: 'repo', run: (a) => stripIgnoreEntries(gitignore, [/^\/?plexer\/?$/], a) });
-    enqueueTarget({ hostId: 'graph', path: ignore, what: 'plexer/ search re-admit entries', scope: 'repo', run: (a) => stripIgnoreEntries(ignore, [/^!?plexer\/?$/, /^plexer\/\.(cache|graph)\/?$/], a) });
-    if (gitExclude) {
-        enqueueTarget({
-            hostId: 'graph', path: gitExclude, what: 'plexer/ git exclude entry', scope: 'repo',
-            run: (a) => stripIgnoreEntries(gitExclude, [/^\/?plexer\/?$/], a, { deleteIfBlank: false }),
-        });
-    }
-}
-
-/**
- * Every target plexer could have written, in removal order.
- *
- * Derived from the live registries, NOT hand-listed: `HOSTS` gives the
- * instruction files, `mcpTargets` over *all* host ids gives the MCP configs
- * (with the format and top-level key each one needs), and `claudeTargets`
- * gives the Claude Code layer. That's what keeps this complete as hosts are
- * added — see the module note.
- */
 function targets(repo, opts) {
-    const home = opts.home ?? homedir();
-    const exclude = new Set(opts.exclude ?? []);
-    const out = [];
-    const targetSets = {
-        repoClaudeTargets: claudeTargets(repo),
-        globalClaudeTargets: claudeGlobalTargets(home),
-        codexHookTargets: hookTargets(home),
-        geminiTargets: geminiHookTargets({ home, repo }),
-        cursorTargets: cursorHookTargets(repo),
-        agySkillTargets: antigravitySkillTargets(home),
-    };
-    const keptPaths = collectKeptRetractPaths(repo, home, exclude, targetSets);
-    const seen = new Set();
-    const enqueueTarget = (t) => {
-        if (!keptPaths.has(t.path) && !seen.has(t.path)) { seen.add(t.path); out.push(t); }
-    };
+    const home = opts.home ?? homedir(), exclude = new Set(opts.exclude ?? []);
+    const sets = { repoClaude: claudeTargets(repo), globalClaude: claudeGlobalTargets(home), codexHooks: hookTargets(home), gemini: geminiHookTargets({ home, repo }), cursor: cursorHookTargets(repo), agySkills: antigravitySkillTargets(home) };
+    const keptPaths = collectKeptRetractPaths(repo, home, exclude, sets), seen = new Set(), out = [];
+    const add = (hostId, path, what, scope, run) => { if (!keptPaths.has(path) && !seen.has(path)) { seen.add(path); out.push({ hostId, path, what, scope, run }); } };
+
     for (const host of HOSTS) {
         if (exclude.has(host.id)) continue;
-        const path = join(repo, host.relPath);
-        enqueueTarget(host.kind === 'owned'
-            ? { hostId: host.id, path, what: 'plexer-owned instruction file', scope: 'repo', run: (a) => removeFile(path, a) }
-            : { hostId: host.id, path, what: 'fenced plexer section', scope: 'repo', run: (a) => stripSection(path, a) });
+        const p = join(repo, host.relPath);
+        add(host.id, p, host.kind === 'owned' ? 'plexer-owned instruction file' : 'fenced plexer section', 'repo', (a) => (host.kind === 'owned' ? removeFile(p, a) : stripSection(p, a)));
     }
-    const allIds = HOSTS.map((h) => h.id).filter((id) => !exclude.has(id));
-    for (const t of mcpTargets(repo, allIds, { home })) {
+    for (const t of mcpTargets(repo, HOSTS.map((h) => h.id).filter((id) => !exclude.has(id)), { home })) {
         if (opts.global === false && t.scope === 'global') continue;
-        enqueueTarget(t.hostId === 'gemini' && t.scope === 'repo'
-            ? { hostId: 'gemini', path: t.path, what: 'repo Gemini hooks and MCP', scope: 'repo', run: (a) => stripGeminiSettings(t.path, a) }
-            : { hostId: t.hostId, path: t.path, what: t.what, scope: t.scope, run: (a) => (t.format === 'toml' ? removeTomlSection(t.path, a) : removeJsonKey(t.path, t.topKey, a)) });
+        if (t.hostId === 'gemini' && t.scope === 'repo') add('gemini', t.path, 'repo Gemini hooks and MCP', 'repo', (a) => stripGeminiSettings(t.path, a));
+        else add(t.hostId, t.path, t.what, t.scope, (a) => (t.format === 'toml' ? removeTomlSection(t.path, a) : removeJsonKey(t.path, t.topKey, a)));
     }
-    enqueueRepoHostHookTargets(repo, exclude, targetSets, enqueueTarget);
-    if (opts.global !== false) enqueueGlobalRetractTargets(home, exclude, targetSets, opts, enqueueTarget);
-    if (opts.cache !== false) enqueueRepoCacheTargets(repo, enqueueTarget);
+    if (!exclude.has('claude')) {
+        const [settings, statusline, hooks, skill, mcp] = sets.repoClaude.map((t) => t.path);
+        add('claude', settings, 'statusline + hooks + allowlist + footer regex', 'repo', (a) => stripClaudeSettings(settings, a));
+        for (const [p, what] of [[statusline, 'statusline shim'], [hooks, 'hooks shim'], [skill, 'plexer skill']]) add('claude', p, what, 'repo', (a) => removeFile(p, a));
+        add('claude', mcp, 'mcpServers.plexer', 'repo', (a) => removeJsonKey(mcp, 'mcpServers', a));
+    }
+    if (!exclude.has('gemini')) {
+        const gShim = join(repo, '.gemini', 'helpers', 'plexer-hooks.cjs'), gSettings = join(repo, '.gemini', 'settings.json');
+        add('gemini', gShim, 'repo Gemini hook shim', 'repo', (a) => removeFile(gShim, a));
+        add('gemini', gSettings, 'repo Gemini hooks and MCP', 'repo', (a) => stripGeminiSettings(gSettings, a));
+    }
+    if (!exclude.has('cursor')) {
+        const cShim = join(repo, '.cursor', 'helpers', 'plexer-hooks.cjs'), cHooks = join(repo, '.cursor', 'hooks.json');
+        add('cursor', cShim, 'Cursor hook shim', 'repo', (a) => removeFile(cShim, a));
+        add('cursor', cHooks, 'Cursor hooks', 'repo', (a) => stripCodexHooks(cHooks, a));
+    }
+    if (opts.global !== false) addGlobalTargets(add, home, opts, exclude, sets);
+    if (opts.cache !== false) {
+        const cache = contextDirFor(repo), gitignore = join(repo, '.gitignore'), gitExclude = resolveGitExcludePath(repo), ignore = join(repo, '.ignore');
+        add('graph', cache, 'local graph cache', 'repo', (a) => removePlexerCacheDir(cache, a));
+        add('graph', gitignore, 'plexer/ ignore entry', 'repo', (a) => stripIgnoreEntries(gitignore, [/^\/?plexer\/?$/], a));
+        add('graph', ignore, 'plexer/ search re-admit entries', 'repo', (a) => stripIgnoreEntries(ignore, [/^!?plexer\/?$/, /^plexer\/\.(cache|graph)\/?$/], a));
+        if (gitExclude) add('graph', gitExclude, 'plexer/ git exclude entry', 'repo', (a) => stripIgnoreEntries(gitExclude, [/^\/?plexer\/?$/], a, { deleteIfBlank: false }));
+    }
     return out;
 }
-// ---------------------------------------------------------------------------
-// public API
-// ---------------------------------------------------------------------------
-/** What a retraction *would* remove. Pure — touches nothing. */
-export function planRetract(repo, opts = {}) {
-    return targets(repo, { ...opts, apply: false }).map(({ run, ...t }) => ({ ...t, action: run(false) }));
-}
-/**
- * Remove plexer's contribution from every target. Reports every target it
- * considered, including the ones that were already clean, so a caller can show
- * either the full sweep or just what changed.
- */
-export function runRetract(repo, opts = {}) {
-    const apply = opts.apply !== false;
-    return targets(repo, opts).map(({ run, ...t }) => ({ ...t, action: run(apply) }));
-}
-/** The subset worth showing a user: targets that had something to remove. */
-export function changed(retractions) {
-    return retractions.filter((r) => r.action !== 'absent');
-}
+
+export const planRetract = (repo, opts = {}) => targets(repo, { ...opts, apply: false }).map(({ run, ...t }) => ({ ...t, action: run(false) }));
+export const runRetract = (repo, opts = {}) => targets(repo, opts).map(({ run, ...t }) => ({ ...t, action: run(opts.apply !== false) }));
+export const changed = (retractions) => retractions.filter((r) => r.action !== 'absent');
