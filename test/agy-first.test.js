@@ -9,22 +9,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../src/index.js";
 import { startDaemon } from "../src/daemon/plexerd.js";
-import { agyLastRepoPath, agySessionPath, emptyAgySession, writeAgyLastRepo } from "../src/agy/session.js";
-import { resolveAgyRepoDir } from "../src/hosts/engine/agy-context.js";
-import { handleAgyPreInvocation } from "../src/hosts/engine/turn0.js";
-import { handleAgyPreTool } from "../src/hosts/engine/dispatcher.js";
-import { handleAgyPostTool } from "../src/hosts/engine/post-tool.js";
+import { agyLastRepoPath, agySessionPath, detectCompactionReset, emptyAgySession, writeAgyLastRepo } from "../src/hooks/session.js";
+import { resolveAgyRepoDir } from "../src/hooks/agy-context.js";
+import { handleAgyPreInvocation } from "../src/hooks/engine/turn0.js";
+import { handleAgyPreTool } from "../src/hooks/dispatch.js";
+import { handleAgyPostTool } from "../src/hooks/engine/post-tool.js";
 import { installAntigravitySkill } from "../src/hosts/antigravity.js";
-import { rewriteChainedPlexerCommand } from "../src/agy/pre-tool.js";
+import { rewriteChainedPlexerCommand } from "../src/hooks/engine/pre-tool.js";
 import {
+    AGY_READ_MAX_BYTES,
     applySeenSpansFilter,
-    detectCompactionReset,
+    computeBoundedLinesEndLine,
     isSpanCovered,
     mergeSpan,
     normalizeRelFile,
     parsePointerSpan,
     recordRetrievalSpans,
-} from "../src/agy/spans.js";
+} from "../src/util/spans.js";
 import { buildSidecarSummary } from "../sidecars/viz/main.mjs";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..");
@@ -344,7 +345,7 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             assert.doesNotMatch(tCompText, /\[(?:seen|already in session context):/);
             assert.match(tCompText, /^\d+:/m);
 
-            // Turn 0 miss -> read_file PostToolUse -> at most one <=600B mid-loop graph hint -> silent afterward
+            // Turn 0 miss -> read_file PostToolUse -> silent by default (exception-driven); opt-in midLoop emits <=600B hint
             await handleAgyPreInvocation(
                 {
                     conversationId: sidMiss,
@@ -354,24 +355,32 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                 },
                 { captureStdout: true },
             );
-            handleAgyPostTool(
-                {
-                    conversationId: sidMiss,
-                    workspacePaths: [repo],
-                    toolCall: { name: "read_file", args: { Path: join(repo, "src", "small.js"), StartLine: 1, EndLine: 80 } },
-                },
-                { captureStdout: true },
-            );
-            const midHint = JSON.parse(
-                await handleAgyPreInvocation(
+            const prevMidLoopEnv = process.env.PLEXER_MID_LOOP;
+            process.env.PLEXER_MID_LOOP = "1";
+            let midHint;
+            try {
+                handleAgyPostTool(
                     {
                         conversationId: sidMiss,
                         workspacePaths: [repo],
-                        initialNumSteps: 3,
+                        toolCall: { name: "read_file", args: { Path: join(repo, "src", "small.js"), StartLine: 1, EndLine: 80 } },
                     },
-                    { captureStdout: true, enableUserMarkdown: true },
-                ),
-            );
+                    { captureStdout: true },
+                );
+                midHint = JSON.parse(
+                    await handleAgyPreInvocation(
+                        {
+                            conversationId: sidMiss,
+                            workspacePaths: [repo],
+                            initialNumSteps: 3,
+                        },
+                        { captureStdout: true, enableUserMarkdown: true },
+                    ),
+                );
+            } finally {
+                if (prevMidLoopEnv === undefined) delete process.env.PLEXER_MID_LOOP;
+                else process.env.PLEXER_MID_LOOP = prevMidLoopEnv;
+            }
             const hintMsg = midHint.injectSteps?.[0]?.systemMessage?.systemMessage || "";
             assert.match(hintMsg, /^\[plexer\] graph context for src\/small\.js:/);
             assert.ok(Buffer.byteLength(hintMsg, "utf8") <= 600);
@@ -553,8 +562,8 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
         }
     });
 
-    it("normalizes paths, coalesces spans, dedupes seen hits, and resets compaction state in agy/spans", () => {
-        assert.equal(normalizeRelFile(".\\src\\agy\\spans.js"), "src/agy/spans.js");
+    it("normalizes paths, coalesces spans, dedupes seen hits, and resets compaction state", () => {
+        assert.equal(normalizeRelFile(".\\src\\util\\spans.js"), "src/util/spans.js");
         assert.equal(normalizeRelFile("./src/ask/ask.js"), "src/ask/ask.js");
         assert.equal(normalizeRelFile("/abs/path/file.js"), "/abs/path/file.js");
         assert.equal(normalizeRelFile(""), "");
@@ -621,5 +630,17 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
         assert.deepEqual(agyState.fileSliceCounts, {});
         assert.equal(agyState.nudges, 0);
         assert.deepEqual(agyState.orientedDirs, []);
+    });
+
+    it("computeBoundedLinesEndLine accounts for Antigravity line-number prefix bytes", () => {
+        // 800 lines of 65 bytes each -> ~52KB raw, hits 46080-byte cap well before line 800.
+        // Without `${lineNum}: ` prefix accounting, endLine would overestimate by ~35+ lines.
+        const lines = Array.from({ length: 800 }, () => "x".repeat(65));
+        const endLine = computeBoundedLinesEndLine(lines, 1, 800, true);
+        let formattedBytes = 0;
+        for (let i = 0; i < endLine; i++) formattedBytes += Buffer.byteLength(`${i + 1}: ${lines[i]}\n`, "utf8");
+        assert.ok(formattedBytes <= AGY_READ_MAX_BYTES, `formatted bytes ${formattedBytes} must not exceed ${AGY_READ_MAX_BYTES}`);
+        const nextLineBytes = formattedBytes + Buffer.byteLength(`${endLine + 1}: ${lines[endLine]}\n`, "utf8");
+        assert.ok(nextLineBytes > AGY_READ_MAX_BYTES, `next line (${endLine + 1}) must cross ${AGY_READ_MAX_BYTES} byte cap`);
     });
 });

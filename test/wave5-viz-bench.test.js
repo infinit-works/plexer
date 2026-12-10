@@ -6,19 +6,20 @@ import { request as httpRequest } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { buildGraph, health } from "../src/index.js";
-import { startVizServer, getCachedCodeGraphPayload, getCachedTreemapPayload, encodeCompactCodeGraph } from "../src/viz/serve.js";
+import { buildGraph, runHealthScan } from "../src/index.js";
+import { startVizServer, getCachedCodeGraphPayload, getCachedTreemapDataPayload, encodeCompactCodeGraph } from "../src/viz/serve.js";
 import { exportViz } from "../src/viz/export.js";
 import { attachDaemonShutdownHooks, createSidecarHandlers, parseEnvWorkspacePaths } from "../sidecars/viz/main.mjs";
-import { buildAgyContextGraph, locateSwarmRoster } from "../src/agy/context-graph.js";
-import { extractPatchSymbols } from "../bench/run-swebench-ab.js";
+import { buildAgyContextGraph, locateSwarmRoster } from "../src/hooks/agy/context-graph.js";
+import { extractPatchSymbols } from "../bench/archive/run-swebench-ab.js";
 import { parseInjection } from "../bench/needcov.js";
 import { RESULT_FILES } from "../bench/cost-model.js";
 import { LOG_ROOTS, needsFromTranscript, readsFromBash } from "../bench/replay.js";
 
 const CLEANUP_DIRS = [];
-const VIEWER_DIR = new URL("../src/viewer/", import.meta.url).pathname;
+const VIEWER_DIR = fileURLToPath(new URL("../src/viewer/", import.meta.url));
 
 function makeTempDir(prefix) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -59,13 +60,13 @@ after(() => {
 });
 
 describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () => {
-    it("rejects portless Host: localhost and caches /api/code-graph + /api/treemap with ETag/304 in serve.js", async () => {
+    it("rejects portless Host: localhost, removes /api/treemap (404), and caches /api/code-graph + /api/treemap-data with ETag/304 in serve.js", async () => {
         const repo = makeTempDir("plexer-w5-serve-");
         mkdirSync(join(repo, "src"), { recursive: true });
         writeFileSync(join(repo, "src", "alpha.js"), "export function alpha() { return 1; }\n", "utf8");
         initGitCommit(repo);
         await buildGraph(repo, { force: true });
-        health(repo, { action: "scan" });
+        await runHealthScan(repo, { save: true });
 
         const srv = await startVizServer({
             root: repo,
@@ -89,22 +90,25 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
             });
             assert.equal(cg304.status, 304, "/api/code-graph must return 304 on matching ETag");
 
-            const tm1 = await rawHttpGet(srv.port, "/api/treemap", { Host: `127.0.0.1:${srv.port}` });
+            const legacyTm = await rawHttpGet(srv.port, "/api/treemap", { Host: `127.0.0.1:${srv.port}` });
+            assert.equal(legacyTm.status, 404, "legacy /api/treemap HTML stub must return 404");
+
+            const tm1 = await rawHttpGet(srv.port, "/api/treemap-data", { Host: `127.0.0.1:${srv.port}` });
             assert.equal(tm1.status, 200);
-            assert.ok(tm1.headers.etag, "/api/treemap must emit an ETag");
-            const tm304 = await rawHttpGet(srv.port, "/api/treemap", {
+            assert.ok(tm1.headers.etag, "/api/treemap-data must emit an ETag");
+            const tm304 = await rawHttpGet(srv.port, "/api/treemap-data", {
                 Host: `127.0.0.1:${srv.port}`,
                 "If-None-Match": tm1.headers.etag,
             });
-            assert.equal(tm304.status, 304, "/api/treemap must return 304 on matching ETag");
+            assert.equal(tm304.status, 304, "/api/treemap-data must return 304 on matching ETag");
 
             const cacheEntry1 = getCachedCodeGraphPayload(join(repo, "plexer"));
             const cacheEntry2 = getCachedCodeGraphPayload(join(repo, "plexer"));
             assert.strictEqual(cacheEntry1, cacheEntry2, "code-graph cache must return identical cached entry when unchanged");
 
-            const tmCache1 = getCachedTreemapPayload(repo, join(repo, "plexer"));
-            const tmCache2 = getCachedTreemapPayload(repo, join(repo, "plexer"));
-            assert.strictEqual(tmCache1, tmCache2, "treemap cache must return identical cached entry when unchanged");
+            const tmCache1 = getCachedTreemapDataPayload(repo, join(repo, "plexer"));
+            const tmCache2 = getCachedTreemapDataPayload(repo, join(repo, "plexer"));
+            assert.strictEqual(tmCache1, tmCache2, "treemap-data cache must return identical cached entry when unchanged");
         } finally {
             await srv.close();
         }
@@ -116,7 +120,7 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         writeFileSync(join(repo, "src", "item.ts"), "export function runItem(): number { return 42; }\n", "utf8");
         initGitCommit(repo);
         await buildGraph(repo, { force: true });
-        health(repo, { action: "scan" });
+        await runHealthScan(repo, { save: true });
 
         const outNoTm = makeTempDir("plexer-w5-export-notm-");
         const resNoTm = exportViz({
@@ -150,7 +154,7 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         initGitCommit(parent);
         await buildGraph(parent, { force: true });
         await buildGraph(subrepo, { force: true });
-        health(subrepo, { action: "scan" });
+        await runHealthScan(subrepo, { save: true });
 
         class MockResponse {
             constructor(body, init = {}) {
@@ -177,9 +181,10 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         assert.equal(cgResp.status, 200);
         assert.ok(cgResp.headers.etag, "sidecar /api/code-graph must include ETag");
 
-        const tmResp = handlers.apis["/api/treemap"]({ ws: subrepo });
+        assert.equal(handlers.apis["/api/treemap"], undefined, "sidecar must not expose legacy /api/treemap HTML stub");
+        const tmResp = handlers.apis["/api/treemap-data"]({ ws: subrepo });
         assert.equal(tmResp.status, 200);
-        assert.ok(tmResp.headers.etag, "sidecar /api/treemap must include ETag");
+        assert.ok(tmResp.headers.etag, "sidecar /api/treemap-data must include ETag");
 
         // Verify attachDaemonShutdownHooks calls close() and removes socket on SIGTERM
         const fakeSockDir = makeTempDir("plexer-w5-sock-");
@@ -271,6 +276,7 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
 
     it("uses iterative Tarjan SCC in decomposed viewer ESM modules without stack overflow on deep chains", () => {
         const stateSrc = readFileSync(new URL("../src/viewer/state.js", import.meta.url), "utf8");
+        const textLayoutSrc = readFileSync(new URL("../src/viewer/text-layout.js", import.meta.url), "utf8");
         const transportSrc = readFileSync(new URL("../src/viewer/transport.js", import.meta.url), "utf8");
         const spatialSrc = readFileSync(new URL("../src/viewer/spatial.js", import.meta.url), "utf8");
         const rendererSrc = readFileSync(new URL("../src/viewer/renderer.js", import.meta.url), "utf8");
@@ -327,8 +333,8 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         assert.match(transportSrc, /window\.addEventListener\("pagehide", closeEs\)/);
         assert.match(stateSrc, /const MAX_LAYOUT_CACHE = \d+;/);
         assert.match(stateSrc, /const MAX_SOURCE_CACHE = \d+;/);
-        assert.match(stateSrc, /const MAX_LABEL_WIDTH_CACHE = \d+;/);
-        assert.match(spatialSrc, /export function stepPhysics\(\) \{[\s\S]*?buildSpatialQuadtree\(nodes\);/);
+        assert.match(textLayoutSrc, /const MAX_PREPARED_CACHE = \d+;/);
+        assert.match(spatialSrc, /export function layoutGraph\([^)]*\) \{[\s\S]*?buildSpatialQuadtree\(nodes\);/);
         assert.match(rendererSrc, /initOptionalWebGL2Pass/);
         assert.match(outlineSrc, /export function buildOutlineDirBodyHtml[\s\S]*?if \(!fileCollapsed\) \{\s*html\.push\(buildOutlineFileSymbolsHtml\(syms\)\);/);
     });
@@ -458,7 +464,7 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         );
         initGitCommit(repo);
         await buildGraph(repo, { force: true });
-        health(repo, { action: "scan" });
+        await runHealthScan(repo, { save: true });
 
         const srv = await startVizServer({
             root: repo,

@@ -1,50 +1,29 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import {
-    extractLiterals,
-    isTokenDroppedByTokenize,
-    stemCounts,
-    stemToken,
-    tokenize,
-    tokenizeExact,
-} from "../src/ask/tokenize.js";
-import {
-    queryAskPostings,
-    readAskIndex,
-    writeAskIndex,
-} from "../src/ask/index-file.js";
+import { extractLiterals, isTokenDroppedByTokenize, stemCounts, stemToken, tokenize } from "../src/ask/tokenize.js";
+import { queryAskPostings, writeAskIndex } from "../src/ask/index-file.js";
 import { DatabaseSync } from "node:sqlite";
 import { closeSqliteStores, sqliteStorePath } from "../src/storage/sqlite-store.js";
 import { ask, formatAsk } from "../src/ask/ask.js";
 import { personalizedPageRank } from "../src/ask/graph-rank.js";
 import { combineComparableScopes } from "../src/ask/fuse.js";
 import { isRedundantSnippet } from "../src/ask/text-helpers.js";
-import {
-    canFastSliceExplicitSpans,
-    formatReadSpans,
-    readSpans,
-} from "../src/ask/read-spans.js";
+import { canFastSliceExplicitSpans, readSpans } from "../src/ask/read-spans.js";
 import { formatSkeleton, skeleton } from "../src/ask/skeleton.js";
 import { readSourceFile } from "../src/util/source.js";
-import { fileReader } from "../src/util/span.js";
+import { fileReader } from "../src/util/spans.js";
 import { grepGraph, grepGraphMany } from "../src/search/grep.js";
-import {
-    formatGrepResult,
-    runGrepCommand,
-    zeroHitNote,
-} from "../src/search/grep-cli.js";
+import { zeroHitNote } from "../src/search/grep-cli.js";
 import { compileSafeUserRegex } from "../src/search/user-regexp.js";
 import {
     edgeWalk,
     impactOfMany,
     MAX_CLOSURE_NODES,
 } from "../src/graph/traverse.js";
-import { runCallersCommand } from "../src/graph/traverse-cli.js";
 import { buildRepoMap, formatRepoMap } from "../src/graph/map.js";
 import {
     applyHunks,
@@ -57,12 +36,7 @@ import { ownersFor } from "../src/blast/owners.js";
 import { contextDirFor } from "../src/context/node-file.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
 import { buildGraph } from "../src/index.js";
-import {
-    createTempTracker,
-    initGitCommit,
-    runPlexerCli,
-    writeFilesAndCommit,
-} from "./helpers/git-fixture.js";
+import { createTempTracker, runPlexerCli, writeFilesAndCommit } from "./helpers/git-fixture.js";
 
 const tracker = createTempTracker("plexer-wave2-");
 after(() => {
@@ -296,9 +270,14 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
         assert.equal(coalesced.blocks[0].startLine, 1);
         assert.equal(coalesced.blocks[0].endLine, 15);
 
-        // Edge-trim marker when seenSpans covers >=20 leading lines (<85% covered so not skipped wholly)
+        // Explicit readSpans returns verbatim code by default; allowSeenStub enables edge-trim [seen:] markers
+        const explicitFull = readSpans(repo, ["src/big.js:1-45"], {
+            seenSpans: { "src/big.js": [[1, 20]] },
+        });
+        assert.equal(explicitFull.blocks[0].code.includes("[seen:"), false);
         const trimmed = readSpans(repo, ["src/big.js:1-45"], {
             seenSpans: { "src/big.js": [[1, 20]] },
+            allowSeenStub: true,
         });
         assert.ok(trimmed.blocks[0].code.includes("[seen:"));
 

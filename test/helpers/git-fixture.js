@@ -2,8 +2,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-export const CLI_PATH = new URL("../../bin/plexer.js", import.meta.url).pathname;
+export const CLI_PATH = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
 
 export function createTempTracker(defaultPrefix = "plexer-test-") {
     const dirs = [];

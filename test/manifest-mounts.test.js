@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -11,9 +11,10 @@ import { probeDrift } from "../src/graph/fingerprint.js";
 import { reachable } from "../src/graph/languages.js";
 import { discoverManifestMounts } from "../src/graph/manifest-mounts.js";
 import { resolveSymbol } from "../src/context/symbol-query.js";
-import { health } from "../src/health/health.js";
+import { runHealthScan } from "../src/health/index.js";
 import { walkDir } from "../src/util/fs.js";
-import { readWalkConfig, readWiring } from "../src/util/state.js";
+import { readWiring } from "../src/context/graph-store.js";
+import { readWalkConfig } from "../src/graph/walk-config.js";
 
 const tempDirs = [];
 function makeTmp(prefix = "plexer-manifest-test-") {
@@ -61,6 +62,7 @@ describe("Manifest-Driven Local Dependency Auto-Inclusion & Luau/Lua Wiring", ()
                 name: "demo-game",
                 tree: {
                     $path: "src",
+                    Shared: { $path: "src/Shared" },
                     Flux: { $path: "vendor/flux" },
                     Z: { $path: "vendor/z" },
                     Server: {
@@ -244,6 +246,7 @@ describe("Manifest-Driven Local Dependency Auto-Inclusion & Luau/Lua Wiring", ()
                 name: "kohls-mini",
                 tree: {
                     $path: "src",
+                    Shared: { $path: "src/Shared" },
                     Flux: { $path: "vendor/flux" },
                     Z: { $path: "vendor/z" },
                     Server: {
@@ -445,17 +448,17 @@ describe("Manifest-Driven Local Dependency Auto-Inclusion & Luau/Lua Wiring", ()
         assert.ok(explicitPtrs.some((p) => p.startsWith("vendor/flux/src/Graph.luau")));
 
         // Health isolation: zero vendor issues, while vendor incoming edge keeps ExposedToVendor.pingFromVendor alive
-        const scan = health(root, { action: "scan", noBudget: true });
-        const allIssues = scan.open_issues ?? scan.issues ?? [];
+        const scan = await runHealthScan(root, { stateless: true });
+        const allIssues = scan.findings ?? [];
         assert.equal(
             allIssues.some((i) => String(i.file || "").startsWith("vendor/")),
             false,
             "health scan must not emit findings for vendor/ files",
         );
         assert.equal(
-            allIssues.some((i) => i.detector === "unreferenced_exports" && i.file === "src/Shared/ExposedToVendor.luau"),
+            allIssues.some((i) => (i.rule === "dead_export" || i.rule === "dead_module") && i.file === "src/Shared/ExposedToVendor.luau"),
             false,
-            "src export called only by vendor/ file must not be flagged as unreferenced_exports",
+            "src export called only by vendor/ file must not be flagged as dead_export",
         );
     });
 

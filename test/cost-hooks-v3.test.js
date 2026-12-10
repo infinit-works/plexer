@@ -4,20 +4,19 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../src/index.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/agy/session.js";
-import { stampSeenMtime } from "../src/agy/spans.js";
-import { checkSwarmEditCollision } from "../src/agy/swarm-sync.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/hooks/session.js";
+import { fmtLine, hasInlinedLine, LINE_PREFIX_RE, stampSeenMtime } from "../src/util/spans.js";
+import { checkSwarmEditCollision } from "../src/hooks/agy/swarm-sync.js";
 import { readSpans, formatReadSpans } from "../src/ask/read-spans.js";
-import { relevantRetrieval } from "../src/claude/format.js";
+import { relevantRetrieval } from "../src/hooks/format.js";
 import { installCodexHooks, installGeminiHooks } from "../src/hosts/codex-hooks.js";
-import { handleHostPostTool } from "../src/hosts/engine/post-tool.js";
-import { dispatchHostEvent, handleHostPreTool } from "../src/hosts/engine/dispatcher.js";
-import { handleAgyPreInvocation, handleTurn0Hook } from "../src/hosts/engine/turn0.js";
+import { handleHostPostTool } from "../src/hooks/engine/post-tool.js";
+import { dispatchHostEvent, handleHostPreTool } from "../src/hooks/dispatch.js";
+import { handleAgyPreInvocation, handleTurn0Hook } from "../src/hooks/engine/turn0.js";
 import { runHostsInit } from "../src/hosts/init.js";
 import { mcpInstructions } from "../src/mcp/instructions.js";
 import { TOOLS, callTool } from "../src/mcp/tools.js";
-import { fmtLine, hasInlinedLine, LINE_PREFIX_RE } from "../src/util/span.js";
-import { evaluateAgyPreTool } from "../src/agy/pre-tool.js";
+import { evaluateAgyPreTool } from "../src/hooks/engine/pre-tool.js";
 import { runCli } from "../src/cli/cli-main.js";
 
 function makeTempDir(prefix = "plexer-cost-v3-") {
@@ -268,7 +267,9 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
                 isCaptured: true, cwd: repo, sessionId: sid, sessionCache: sharedCache,
                 writeOut: (s) => { rOut2 += s; }, writeErr: () => {}, exit: () => {},
             });
-            assert.match(rOut2, /\[seen: src\/big190\.js:L1-L25/);
+            // Explicit `plexer read` returns verbatim lines while sharing in-memory sessionCache
+            assert.match(rOut2, /^1: export function handleTurn0Target/m);
+            assert.equal(rOut2.includes("[seen:"), false);
 
             // Proactive Swarm preTool collision warning returns msg without writing pendingBlastRadius
             writeAgySession(worker1Sid, { ...emptyAgySession(), emittedBlastFiles: ["src/big190.js"] });

@@ -329,7 +329,8 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             });
             assert.equal(healthRes.isError, false);
             const hJson = JSON.parse(healthRes.content[0].text);
-            assert.equal(typeof hJson.scores?.strict, "number");
+            assert.equal(typeof hJson.score?.objective, "number");
+            assert.equal(typeof hJson.score?.dimensions, "object");
         } finally {
             const exitCode = await client.close();
             assert.equal(exitCode, 0, `expected MCP stdio server exit 0, stderr: ${client.stderr}`);

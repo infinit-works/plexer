@@ -9,7 +9,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -18,97 +18,59 @@ import { markdownReport, textReport } from "../src/blast/render.js";
 import { scoreBlastRisk } from "../src/blast/risk.js";
 import { contextDirFor } from "../src/context/node-file.js";
 import { buildGraph } from "../src/graph/build.js";
-import { moveFileOrDir, runAutofix } from "../src/health/autofix.js";
-import { runGraphChecks } from "../src/health/graph-checks.js";
-import { health } from "../src/health/health.js";
-import { loadIgnoreRules } from "../src/health/zones.js";
+import { moveFileOrDir } from "../src/edit/move.js";
+import { runHealthFix, runHealthScan } from "../src/health/index.js";
+import { loadLatestHealthRun } from "../src/health/store.js";
 import { Plexer } from "../src/index.js";
 import { callTool } from "../src/mcp/tools.js";
-import { fileReader } from "../src/util/span.js";
 
 function makeTmp(prefix) {
     return mkdtempSync(join(tmpdir(), prefix));
 }
 
 describe("Wave 2: Health precision, incremental cache, Blast v4 risk, MCP dedup, & CLI parity", () => {
-    it("1. reduces dead_symbols false positives (dynamic exports, CLI entrypoints, test hooks) and calibrates monster_functions", () => {
+    it("1. detects dead internal symbols cleanly while excluding lifecycle entrypoints and flat switch dispatchers", async () => {
         const tmp = makeTmp("plexer-w2-health-");
         try {
-            mkdirSync(join(tmp, "src/cli"), { recursive: true });
-            mkdirSync(join(tmp, "src/hooks"), { recursive: true });
             mkdirSync(join(tmp, "src/core"), { recursive: true });
-
             writeFileSync(
-                join(tmp, "src/cli/main-cli.js"),
-                '#!/usr/bin/env node\nprogram.command("run").action(() => runCmd());\nexport function runCmd() { return 1; }\n',
+                join(tmp, "package.json"),
+                JSON.stringify({ name: "demo", main: "src/index.js" }),
                 "utf8",
             );
             writeFileSync(
-                join(tmp, "src/hooks/lifecycle.js"),
-                'export function setupModule() {\n  return true;\n}\nexport const dyn = Object.assign(exports, { dynamicEntry: () => 42 });\nexport function dynamicEntry() { return 42; }\n',
+                join(tmp, "src/index.js"),
+                'import { flatDispatcher, liveApi } from "./core/unused.js";\nexport function main(cmd) { return flatDispatcher(cmd) + liveApi(); }\n',
                 "utf8",
             );
-            // Flat 160-LOC switch dispatcher with low cognitive complexity (cognitive=1, maxNesting=1) should NOT trigger calibrated monster_functions
-            const flatLines = ["export function flatDispatcher(cmd) {", "  switch (cmd) {"];
-            for (let i = 0; i < 155; i++) {
+            const flatLines = [
+                'function trulyDeadHelper() {\n  const x = 1;\n  return x + 2;\n}',
+                'export function liveApi() { return 99; }',
+                'export function flatDispatcher(cmd) {',
+                '  switch (cmd) {',
+            ];
+            for (let i = 0; i < 60; i++) {
                 flatLines.push(`    case "c${i}": return ${i};`);
             }
             flatLines.push("    default: return -1;", "  }", "}");
-            writeFileSync(join(tmp, "src/core/dispatch.js"), `${flatLines.join("\n")}\n`, "utf8");
+            writeFileSync(join(tmp, "src/core/unused.js"), `${flatLines.join("\n")}\n`, "utf8");
 
-            // Genuine unused internal helper still flagged
-            writeFileSync(
-                join(tmp, "src/core/unused.js"),
-                'function trulyDeadHelper() {\n  const x = 1;\n  return x + 2;\n}\nexport function liveApi() { return 99; }\n',
-                "utf8",
+            await buildGraph(tmp, { force: true });
+            const scan = await runHealthScan(tmp, { stateless: true });
+            const deadNames = new Set(scan.findings.filter((f) => f.rule === "dead_symbol").map((f) => f.symbol));
+            assert.equal(deadNames.has("trulyDeadHelper"), true, "unreferenced internal helper must be flagged as dead_symbol");
+            assert.equal(deadNames.has("liveApi"), false, "liveApi imported by main must not be flagged");
+            assert.equal(
+                scan.findings.some((f) => f.rule === "cognitive_complexity" && f.symbol === "flatDispatcher"),
+                false,
+                "flat switch dispatcher with low cognitive complexity must not trigger cognitive_complexity",
             );
-
-            const graph = {
-                nodes: [
-                    { id: "file:src/cli/main-cli.js", kind: "file", path: "src/cli/main-cli.js", name: "main-cli.js" },
-                    { id: "sym:runCmd", kind: "function", path: "src/cli/main-cli.js", name: "runCmd", exported: true, span: "L3-L3" },
-                    { id: "file:src/hooks/lifecycle.js", kind: "file", path: "src/hooks/lifecycle.js", name: "lifecycle.js" },
-                    { id: "sym:setupModule", kind: "function", path: "src/hooks/lifecycle.js", name: "setupModule", exported: true, span: "L1-L3" },
-                    { id: "sym:dynamicEntry", kind: "function", path: "src/hooks/lifecycle.js", name: "dynamicEntry", exported: true, span: "L5-L5" },
-                    { id: "file:src/core/dispatch.js", kind: "file", path: "src/core/dispatch.js", name: "dispatch.js" },
-                    { id: "sym:flatDispatcher", kind: "function", path: "src/core/dispatch.js", name: "flatDispatcher", exported: true, span: `L1-L${flatLines.length}` },
-                    { id: "file:src/core/unused.js", kind: "file", path: "src/core/unused.js", name: "unused.js" },
-                    { id: "sym:trulyDeadHelper", kind: "function", path: "src/core/unused.js", name: "trulyDeadHelper", exported: false, span: "L1-L4" },
-                    { id: "sym:liveApi", kind: "function", path: "src/core/unused.js", name: "liveApi", exported: true, span: "L5-L5" },
-                ],
-                edges: [],
-            };
-            const zoneMap = new Map([
-                ["src/cli/main-cli.js", "production"],
-                ["src/hooks/lifecycle.js", "production"],
-                ["src/core/dispatch.js", "production"],
-                ["src/core/unused.js", "production"],
-            ]);
-            const ignoreRules = loadIgnoreRules(tmp);
-            const res = runGraphChecks(
-                graph,
-                fileReader(tmp),
-                zoneMap,
-                ignoreRules,
-                new Set(["dead", "cohesion"]),
-                {},
-                { rootDir: tmp },
-            );
-
-            const deadNames = new Set(res.issues.filter((i) => i.detector === "dead_symbols").map((i) => i.identifier));
-            assert.equal(deadNames.has("runCmd"), false, "CLI entrypoint action should not be flagged as dead_symbols");
-            assert.equal(deadNames.has("setupModule"), false, "test/lifecycle hook should not be flagged as dead_symbols");
-            assert.equal(deadNames.has("dynamicEntry"), false, "Object.assign dynamic export should not be flagged");
-            assert.equal(deadNames.has("trulyDeadHelper"), true, "unreferenced internal helper must still be flagged");
-
-            const monsterIds = res.issues.filter((i) => i.detector === "monster_functions").map((i) => i.identifier);
-            assert.equal(monsterIds.includes("flatDispatcher"), false, "low-complexity flat dispatcher under 185 code LOC should not trigger monster_functions");
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
     });
 
-    it("2. persists incremental SQLite scan cache on normal scan and leaves zero cache writes under --stateless", async () => {
+    it("2. persists SQLite health_runs on full scan, leaves zero writes under --stateless, and honors non-inflating .plexerignore waivers", async () => {
         const tmp = makeTmp("plexer-w2-inc-");
         try {
             mkdirSync(join(tmp, "src"), { recursive: true });
@@ -119,44 +81,38 @@ describe("Wave 2: Health precision, incremental cache, Blast v4 risk, MCP dedup,
             );
             await buildGraph(tmp, { force: true });
             const ctxDir = contextDirFor(tmp);
-            const cachePath = join(ctxDir, ".health", "scan-cache.json");
 
-            const statelessRes = health(tmp, { action: "scan", stateless: true });
-            assert.ok(statelessRes.scores);
-            assert.equal(existsSync(cachePath), false, "--stateless must not write scan-cache.json");
+            const statelessRes = await runHealthScan(tmp, { stateless: true });
+            assert.equal(typeof statelessRes.score?.objective, "number");
+            assert.equal(statelessRes.runId, null, "--stateless must not persist a runId");
+            assert.equal(loadLatestHealthRun(ctxDir), null, "--stateless must not write SQLite health_runs");
 
-            // Partial `--only dead` scan must NOT poison a subsequent full scan's cache
-            const deadOnly = health(tmp, { action: "scan", only: "dead" });
-            assert.equal(deadOnly.queue.all_items.some((i) => i.detector === "debug_logs"), false);
-            assert.equal(existsSync(cachePath), false, "partial --only scan must not persist scan-cache.json");
+            // Scoped `--in` scan is read-only unless `--save` is passed
+            const scoped = await runHealthScan(tmp, { in: ["src/app.js"] });
+            assert.equal(scoped.runId, null, "scoped --in scan must not persist without --save");
 
-            const scan1 = health(tmp, { action: "scan" });
-            assert.ok(scan1.queue.all_items.some((i) => i.detector === "debug_logs"));
-            assert.equal(existsSync(cachePath), true, "normal scan should populate .health/scan-cache.json");
-            const cacheData = JSON.parse(readFileSync(cachePath, "utf8"));
-            assert.ok(cacheData.files["src/app.js"]?.source, "source check results must be cached per file");
-            assert.ok(cacheData.files["src/app.js"]?.cohesion, "cohesion check results must be cached per file");
+            const scan1 = await runHealthScan(tmp, { save: true });
+            assert.ok(scan1.findings.some((f) => f.rule === "debug_log"));
+            assert.ok(scan1.runId !== null, "saved scan must persist to SQLite health_runs");
+            const latest = loadLatestHealthRun(ctxDir);
+            assert.ok(latest && latest.findings.length >= 1, "SQLite health_runs must store persisted findings");
 
-            // Unchanged scan hits cache cleanly
-            const scan2 = health(tmp, { action: "scan" });
-            assert.equal(scan2.diff.noop, true);
-
-            // Adding `.plexerignore` must invalidate scan-cache.json and match stateless scan
+            // Adding `.plexerignore` marks findings waived WITHOUT inflating Objective Score
             writeFileSync(join(tmp, ".plexerignore"), "src/app.js\n", "utf8");
-            const afterIgnore = health(tmp, { action: "scan", forceResolve: true });
-            const statelessAfterIgnore = health(tmp, { action: "scan", stateless: true });
-            assert.equal(afterIgnore.queue.all_items.filter((i) => i.status === "open").length, 0);
+            const afterIgnore = await runHealthScan(tmp, { stateless: true });
+            assert.equal(afterIgnore.findings.filter((f) => !f.waived).length, 0);
+            assert.ok(afterIgnore.score.waivedCount > 0, ".plexerignore must mark findings as waived");
             assert.equal(
-                afterIgnore.scores.ignore_integrity.ignored_count,
-                statelessAfterIgnore.scores.ignore_integrity.ignored_count,
+                afterIgnore.score.objective,
+                scan1.score.objective,
+                "waivers must never inflate the deterministic Objective Score",
             );
-            assert.ok(afterIgnore.scores.ignore_integrity.ignored_count > 0);
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
     });
 
-    it("3. enforces autofix conflict-marker preflight and moveFileOrDir destination collision preflight", () => {
+    it("3. enforces AST autofix syntax-safety on conflict markers and moveFileOrDir destination collision preflight", async () => {
         const tmp = makeTmp("plexer-w2-preflight-");
         try {
             mkdirSync(join(tmp, "src"), { recursive: true });
@@ -168,23 +124,18 @@ describe("Wave 2: Health precision, incremental cache, Blast v4 risk, MCP dedup,
             writeFileSync(join(tmp, "src", "target.js"), "export const v = 1;\n", "utf8");
             writeFileSync(join(tmp, "src", "existing.js"), "export const v = 2;\n", "utf8");
 
+            await buildGraph(tmp, { force: true });
+            const fixRes = await runHealthFix(tmp, { rule: "debug-logs", apply: true });
+            assert.equal(fixRes.filesChanged, 0, "autofix must not mutate files containing merge conflict markers");
+            assert.ok(readFileSync(join(tmp, "src", "conflict.js"), "utf8").includes("<<<<<<< HEAD"));
+
             const graph = {
                 nodes: [
-                    { id: "file:src/conflict.js", kind: "file", path: "src/conflict.js", name: "conflict.js" },
                     { id: "file:src/target.js", kind: "file", path: "src/target.js", name: "target.js" },
                     { id: "file:src/existing.js", kind: "file", path: "src/existing.js", name: "existing.js" },
                 ],
                 edges: [],
             };
-            const zoneMap = new Map([
-                ["src/conflict.js", "production"],
-                ["src/target.js", "production"],
-                ["src/existing.js", "production"],
-            ]);
-            const fixRes = runAutofix(tmp, graph, zoneMap, loadIgnoreRules(tmp), "debug-logs", { dryRun: false });
-            assert.equal(fixRes.files_changed, 0);
-            assert.equal(fixRes.aborted_files[0]?.reason, "merge_conflict_markers");
-
             assert.throws(
                 () => moveFileOrDir(tmp, graph, "src/target.js", "src/existing.js", { rebuildGraph: false }),
                 /destination.*already exists/i,

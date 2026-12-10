@@ -1,19 +1,7 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import {
-    chmodSync,
-    closeSync,
-    existsSync,
-    lstatSync,
-    mkdirSync,
-    openSync,
-    readFileSync,
-    rmSync,
-    statSync,
-    utimesSync,
-    writeFileSync,
-} from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildGraph, checkGraph, Plexer, resolveSymbol } from "../src/index.js";
 import { loadGraphCached, invalidateGraphCaches, statOf } from "../src/context/graph-store.js";
@@ -54,14 +42,14 @@ import {
 import { analyzeGitHistory } from "../src/util/git-history.js";
 import { extractFile, warmDepthGrammars } from "../src/graph/extract.js";
 import { extractGeneric, warmGenericGrammars } from "../src/graph/generic.js";
-import { extractLuau, normalizeLuauForParse } from "../src/graph/luau.js";
+import { normalizeLuauForParse } from "../src/graph/luau/normalize.js";
 import { enclosingDef, extractLeadingSummary } from "../src/graph/extract/ast.js";
-import { collectResolverConfigPaths, probeDrift, readFingerprint } from "../src/graph/fingerprint.js";
-import { readExtractCacheStats, writeExtractCache } from "../src/graph/extract-cache.js";
+import { probeDrift, readFingerprint } from "../src/graph/fingerprint.js";
+import { readExtractCacheStats } from "../src/graph/extract-cache.js";
 import { extractorStamp } from "../src/graph/extractor-stamp.js";
 import { seedGraph } from "../src/graph/seed.js";
-import { writeWorkspace } from "../src/graph/workspace.js";
-import { edgeOrder } from "../src/graph/write.js";
+import { writeWorkspace } from "../src/workspace/workspace.js";
+import { edgeOrder } from "../src/storage/wiring-io.js";
 import { createTempTracker, initGitCommit } from "./helpers/git-fixture.js";
 
 const { makeTempDir, cleanup } = createTempTracker("plexer-wave1-");

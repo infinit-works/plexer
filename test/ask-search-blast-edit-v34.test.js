@@ -15,7 +15,7 @@ import { applyPlexerRename } from "../src/edit/rename.js";
 import { buildGraph } from "../src/graph/build.js";
 import { formatGrepResult, zeroHitNote } from "../src/search/grep-cli.js";
 import { tryRealpath } from "../src/util/fs.js";
-import { isHiddenDotPath, isSensitiveOrDotPath, isSensitivePath, resolveSafeRepoFile } from "../src/util/span.js";
+import { isHiddenDotPath, isSensitiveOrDotPath, isSensitivePath, resolveSafeRepoFile } from "../src/util/spans.js";
 
 function withTempDir(prefix, fn) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -249,7 +249,7 @@ describe("v34 C5 + H1: patch & rename path jail, custom contextDir, and prose/pr
                 assert.match(checkout, /const fromObj = meta\.calcFee;/, "unrelated .calcFee property access must stay untouched");
                 assert.match(checkout, /const payload = \{ calcFee: fee,/, "object key calcFee: must stay untouched");
                 assert.match(checkout, /const \{ calcFee: extracted \} = payload;/, "destructuring key must stay untouched");
-                assert.match(checkout, /return \{ calcFee, fee,/, "object shorthand property { calcFee } must stay untouched");
+                assert.match(checkout, /return \{ calcFee: computeServiceFee, fee,/, "object shorthand property { calcFee } must preserve key while updating value binding");
 
                 assert.match(readFileSync(join(repo, "README.md"), "utf8"), /`calcFee`/, "README.md must NOT be mutated");
                 assert.match(readFileSync(join(repo, "package.json"), "utf8"), /"calcFee"/, "package.json must NOT be mutated");

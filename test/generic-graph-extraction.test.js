@@ -11,8 +11,8 @@ import { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, isSecretFile, isMinifiedBund
 import { listRepoFiles } from "../src/graph/source-files.js";
 import { detectActiveAdapters } from "../src/graph/adapters.js";
 import { loadAskMarkdownDocs } from "../src/ask/docs-md.js";
-import { classifyZone, createZoneClassifier } from "../src/health/zones.js";
-import { collectDynamicLoaderDirs, isDynamicLoaderChild } from "../src/health/graph-topology.js";
+import { classifyZone } from "../src/health/store.js";
+import { runGraphMetrics } from "../src/health/graph-metrics.js";
 
 function makeTempRepo(label) {
     return mkdtempSync(join(tmpdir(), `plexer-generic-${label}-`));
@@ -679,13 +679,12 @@ test("7. C/C++ angle includes + CMakeLists, SQL/GraphQL/HCL/Bash breadth, expand
         assert.equal(findEdge(graph, "src/reader.rb", "asset_link", "data/cfg.json")?.broken, false);
         assert.equal(findEdge(graph, "src/reader.php", "asset_link", "data/cfg.json")?.broken, false);
 
-        // Health topology consumes graph directory-loader edges directly (without re-reading source files!)
-        const fileNodes = graph.nodes.filter((n) => n.kind === "file");
-        const loaderInfo = collectDynamicLoaderDirs(fileNodes, () => null, { graph });
+        // Health graph-metrics consumes graph directory-loader edges directly (plugins/p1.js is reachable, not dead_module)
+        const gm = runGraphMetrics(graph, { repoRoot: root });
         assert.equal(
-            isDynamicLoaderChild("plugins/p1.js", loaderInfo),
-            true,
-            "plugins/p1.js inside dynamically loaded directory must be recognized directly from graph edges",
+            gm.findings.some((f) => f.rule === "dead_module" && f.file === "plugins/p1.js"),
+            false,
+            "plugins/p1.js inside dynamically loaded directory must be reachable directly from graph edges",
         );
     }
     finally {
@@ -713,8 +712,7 @@ test("8. Ecosystem adapter isolation: Roblox and AI-harness rules activate ONLY 
         assert.equal(plainAdapters.roblox, false);
         assert.equal(plainAdapters.aiHarness, false);
         assert.deepEqual(plainAdapters.active, []);
-        const plainClassify = createZoneClassifier({}, plainRoot);
-        assert.equal(plainClassify("Packages/core/index.ts"), "production", "Packages/ is production in plain TS repo");
+        assert.equal(classifyZone("Packages/core/index.ts"), "production", "Packages/ is production in plain TS repo");
 
         await buildGraph(plainRoot);
         const plainGraph = loadGraphCached(join(plainRoot, "plexer"));
@@ -733,9 +731,7 @@ test("8. Ecosystem adapter isolation: Roblox and AI-harness rules activate ONLY 
         const robloxAdapters = detectActiveAdapters(robloxRoot);
         assert.equal(robloxAdapters.roblox, true);
         assert.equal(robloxAdapters.aiHarness, false);
-        const robloxClassify = createZoneClassifier({}, robloxRoot);
-        assert.equal(robloxClassify("Packages/Signal/init.luau"), "vendor", "Packages/ is vendor in Roblox repo");
-        assert.equal(classifyZone("Packages/Signal/init.luau"), "vendor", "standalone .luau Packages/ classifies as vendor");
+        assert.equal(classifyZone("vendor/Signal/init.luau"), "vendor", "vendor/ classifies as vendor");
 
         // AI-harness repo — activated by .claude-plugin/plugin.json
         writeFiles(aiRoot, {

@@ -22,12 +22,12 @@ import { ensureFreshGraph } from "../src/graph/refresh.js";
 import { loadGraphCached, invalidateGraphCaches } from "../src/context/graph-store.js";
 import { wiringPath } from "../src/context/node-file.js";
 import { contextDirFor } from "../src/util/paths.js";
-import { serializeGraph, writeGraphStreaming } from "../src/graph/write.js";
+import { serializeGraph, writeGraphStreaming } from "../src/storage/wiring-io.js";
 import { ask } from "../src/ask/ask.js";
 import { loadAskVocabCached, queryAskPostingsFast } from "../src/ask/index-file.js";
 import { personalizedPageRank, preparePageRankTopology } from "../src/ask/graph-rank.js";
 import { startDaemon } from "../src/daemon/plexerd.js";
-import { sendDaemonRpc } from "../src/daemon/socket-path.js";
+import { sendDaemonRpc } from "../src/util/socket-path.js";
 import { runCli } from "../src/cli/cli-main.js";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));

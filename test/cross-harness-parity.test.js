@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildGraph } from '../src/graph/build.js';
-import { dispatchHostEvent } from '../src/hosts/engine/dispatcher.js';
+import { dispatchHostEvent } from '../src/hooks/dispatch.js';
 import { classifyExecFilterKind, compressCommandOutput, isCompoundShellCommand } from '../src/exec/compress.js';
-import { warmAstGuardGrammars } from '../src/util/ast-guard.js';
+import { warmAstGuardGrammars } from '../src/graph/ast-guard.js';
 import { allHostIds } from '../src/hosts/registry.js';
 import { planInit } from '../src/hosts/plan.js';
 import { changed, runRetract } from '../src/hosts/retract.js';
@@ -232,10 +232,10 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
                 },
             );
 
-            // Verify generated instruction files include the new middleware commands
+            // Verify generated instruction files include the unified CLI commands
             const agentsMd = readFileSync(join(repo, 'AGENTS.md'), 'utf8');
-            assert.ok(agentsMd.includes('plexer batch') && agentsMd.includes('plexer view'));
-            assert.ok(agentsMd.includes('patch') && agentsMd.includes('rename') && agentsMd.includes('dossier'));
+            assert.ok(agentsMd.includes('plexer grep') && agentsMd.includes('batch') && agentsMd.includes('pack'));
+            assert.ok(agentsMd.includes('patch') && agentsMd.includes('rename') && agentsMd.includes('move') && agentsMd.includes('refactor'));
 
             // Verify Gemini settings.json includes run_shell_command in AfterTool
             const geminiSettings = JSON.parse(readFileSync(join(repo, '.gemini', 'settings.json'), 'utf8'));

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -9,32 +9,40 @@ import { fileURLToPath } from 'node:url';
 
 import { buildGraph } from '../src/graph/build.js';
 import { loadMiddlewareConfig, setMiddlewareConfigValue } from '../src/config/middleware.js';
-import { evaluateCompactionCliffGuard, readLatestContextMetricsFast, recordWorkingSetCheck, recordWorkingSetEdit } from '../src/agy/working-set.js';
-import { parseAgyTranscript } from '../src/hosts/engine/agy-transcript.js';
-import { recordEmittedRetrievalTextSpans } from '../src/agy/spans.js';
-import { computeReadPreToolWidening, evaluateAgyPreTool } from '../src/agy/pre-tool.js';
-import { evaluateSearchAndGatePreTool } from '../src/agy/shell-rewrite.js';
-import { formatRetrieval } from '../src/claude/format.js';
+import {
+    FAST_GEMINI_HOOK_BUDGETS,
+    GEMINI_HOOK_BUDGETS,
+    HIGH_QUALITY_GEMINI_HOOK_BUDGETS,
+    HIGH_QUALITY_GEMINI_NARROW_HOOK_BUDGETS,
+    XHIGH_GEMINI_HOOK_BUDGETS,
+    enforceMergedHitsBudget,
+    resolveHookBudgets,
+} from '../src/hooks/prompt/budget.js';
+import { recordWorkingSetCheck, recordWorkingSetEdit } from '../src/hooks/agy/working-set.js';
+import { recordEmittedRetrievalTextSpans } from '../src/util/spans.js';
+import { computeReadPreToolWidening, evaluateAgyPreTool } from '../src/hooks/engine/pre-tool.js';
+import { evaluateSearchAndGatePreTool } from '../src/hooks/agy/shell-rewrite.js';
+import { formatRetrieval } from '../src/hooks/format.js';
 import { mergePlexerHooks } from '../src/claude/settings-merge.js';
 import { installCodexHooks, installGeminiHooks } from '../src/hosts/codex-hooks.js';
 import { antigravityPluginRules } from '../src/hosts/instructions.js';
 import { BIN_LAUNCH, mcpTargets } from '../src/hosts/mcp-config.js';
-import { PROMPT_BOILERPLATE_NOISE } from '../src/hosts/engine/prompt/vocab.js';
+import { PROMPT_BOILERPLATE_NOISE } from '../src/hooks/prompt/vocab.js';
 import {
     cleanPromptBoilerplate,
     classifyTurn0EmissionMode,
     hasNegativeRepoAccessConstraint,
     isSyntheticOrMetaPrompt,
-} from '../src/hosts/engine/prompt/intent.js';
-import { distillPromptQueries } from '../src/hosts/engine/prompt/distill.js';
-import { TERSE_DIRECTIVE, shouldEmitTerseDirective } from '../src/hosts/engine/prompt/terse.js';
-import { dispatchHostEvent, handleHostPreTool } from '../src/hosts/engine/dispatcher.js';
-import { handleAgyPreInvocation, handleTurn0Hook } from '../src/hosts/engine/turn0.js';
+} from '../src/hooks/prompt/intent.js';
+import { distillPromptQueries } from '../src/hooks/prompt/distill.js';
+import { TERSE_DIRECTIVE, shouldEmitTerseDirective } from '../src/hooks/prompt/terse.js';
+import { dispatchHostEvent, handleHostPreTool } from '../src/hooks/dispatch.js';
+import { handleAgyPreInvocation, handleTurn0Hook } from '../src/hooks/engine/turn0.js';
 import { classifyExecFilterKind, shouldAutoCompressCommand } from '../src/exec/compress.js';
 import { filterTestOutput } from '../src/exec/filters/tests.js';
 import { startDaemon } from '../src/daemon/plexerd.js';
-import { sendDaemonRpc } from '../src/daemon/socket-path.js';
-import { agySessionPath, emptyAgySession } from '../src/agy/session.js';
+import { sendDaemonRpc } from '../src/util/socket-path.js';
+import { agySessionPath, emptyAgySession } from '../src/hooks/session.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BIN_PLEXER = join(REPO_ROOT, 'bin', 'plexer.js');
@@ -99,64 +107,38 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         }
     });
 
-    it('computes total AGY context as input_tokens + cache_read_tokens and wires PreCompress/PreCompact hooks', async () => {
-        const dir = mkdtempSync(join(tmpdir(), 'plexer-cliff-w3-'));
-        try {
-            const txPath = join(dir, 'transcript.jsonl');
-            // Uncached input_tokens=4000 + cache_read_tokens=142000 = 146000 (crosses 140K cliff!)
-            writeFileSync(txPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 5, input_tokens: 4000, cache_read_tokens: 142000, output_tokens: 300 })}\n`);
-            const metrics = readLatestContextMetricsFast(txPath);
-            assert.equal(metrics.inputTokens, 146000);
-            assert.equal(metrics.cacheReadTokens, 142000);
+    it('wires PreCompress/PreCompact hooks to snapshot working-set anchor cleanly', async () => {
+        const agyState = emptyAgySession();
+        recordWorkingSetEdit(agyState, 'src/router.js', 'dispatchRoute');
+        recordWorkingSetCheck(agyState, 'npm test', 0);
 
-            const agyState = emptyAgySession();
-            recordWorkingSetEdit(agyState, 'src/router.js', 'dispatchRoute');
-            recordWorkingSetCheck(agyState, 'npm test', 0);
+        // hooks.json omits unsupported AGY PreCompress (PreInvocation detectCompactionReset handles compaction)
+        // while Claude settings-merge includes PreCompact
+        const hooksJson = JSON.parse(readFileSync(join(REPO_ROOT, 'hooks.json'), 'utf8'));
+        assert.equal(hooksJson.plexer.PreCompress, undefined, 'hooks.json must not register unsupported PreCompress');
+        const claudeHooks = mergePlexerHooks({}).merged.hooks;
+        assert.ok(Array.isArray(claudeHooks.PreCompact), 'Claude settings-merge must register PreCompact');
+        assert.match(claudeHooks.PreCompact[0].hooks[0].command, /pre-compact/);
 
-            const warn = evaluateCompactionCliffGuard(agyState, txPath, { compactGuard: true, compactWarnTokens: 140_000, compactUrgentTokens: 180_000 });
-            assert.match(warn || '', /146K/);
+        // Dispatcher agy-pre-compress & pre-compact cleanly snapshot working-set anchor
+        const store = new Map();
+        const preState = emptyAgySession();
+        preState.editTargetFiles = ['src/router.js'];
+        recordWorkingSetEdit(preState, 'src/router.js', 'dispatchRoute');
+        store.set('pre-compact-sid', preState);
+        const resAgy = await dispatchHostEvent('agy-pre-compress', { conversationId: 'pre-compact-sid' }, { captureStdout: true, sessionStore: store });
+        assert.equal(resAgy.trim(), '{}');
+        assert.equal(preState.postCompactWorkingSetReady, true);
+        assert.deepEqual(preState.postCompactAnchorFiles, ['src/router.js']);
 
-            // Cross 180K via input + cache_read
-            writeFileSync(txPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 8, input_tokens: 5000, cache_read_tokens: 179000, output_tokens: 200 })}\n`);
-            const urgent = evaluateCompactionCliffGuard(agyState, txPath, { compactGuard: true, compactWarnTokens: 140_000, compactUrgentTokens: 180_000 });
-            assert.match(urgent || '', /184K.*200K/);
-
-            // parseAgyTranscript also sums input_tokens + cache_read_tokens into lastContextTokens
-            const liveState = emptyAgySession();
-            parseAgyTranscript(txPath, liveState);
-            assert.equal(liveState.lastContextTokens, 184000);
-            assert.equal(liveState.lastCacheReadTokens, 179000);
-
-            // hooks.json includes PreCompress and Claude settings-merge includes PreCompact
-            const hooksJson = JSON.parse(readFileSync(join(REPO_ROOT, 'hooks.json'), 'utf8'));
-            assert.ok(Array.isArray(hooksJson.plexer.PreCompress), 'hooks.json must register PreCompress');
-            assert.match(hooksJson.plexer.PreCompress[0].command, /agy-pre-compress/);
-            const claudeHooks = mergePlexerHooks({}).merged.hooks;
-            assert.ok(Array.isArray(claudeHooks.PreCompact), 'Claude settings-merge must register PreCompact');
-            assert.match(claudeHooks.PreCompact[0].hooks[0].command, /pre-compact/);
-
-            // Dispatcher agy-pre-compress & pre-compact cleanly snapshot working-set anchor
-            const store = new Map();
-            const preState = emptyAgySession();
-            preState.editTargetFiles = ['src/router.js'];
-            recordWorkingSetEdit(preState, 'src/router.js', 'dispatchRoute');
-            store.set('pre-compact-sid', preState);
-            const resAgy = await dispatchHostEvent('agy-pre-compress', { conversationId: 'pre-compact-sid' }, { captureStdout: true, sessionStore: store });
-            assert.equal(resAgy.trim(), '{}');
-            assert.equal(preState.postCompactWorkingSetReady, true);
-            assert.deepEqual(preState.postCompactAnchorFiles, ['src/router.js']);
-
-            const store2 = new Map();
-            const claudeState = emptyAgySession();
-            claudeState.lastEditedFile = 'src/auth.js';
-            store2.set('claude-pre-sid', claudeState);
-            const resClaude = await dispatchHostEvent('pre-compact', { session_id: 'claude-pre-sid' }, { captureStdout: true, sessionStore: store2 });
-            assert.equal(resClaude.trim(), '{}');
-            assert.equal(claudeState.postCompactWorkingSetReady, true);
-            assert.deepEqual(claudeState.postCompactAnchorFiles, ['src/auth.js']);
-        } finally {
-            rmSync(dir, { recursive: true, force: true });
-        }
+        const store2 = new Map();
+        const claudeState = emptyAgySession();
+        claudeState.lastEditedFile = 'src/auth.js';
+        store2.set('claude-pre-sid', claudeState);
+        const resClaude = await dispatchHostEvent('pre-compact', { session_id: 'claude-pre-sid' }, { captureStdout: true, sessionStore: store2 });
+        assert.equal(resClaude.trim(), '{}');
+        assert.equal(claudeState.postCompactWorkingSetReady, true);
+        assert.deepEqual(claudeState.postCompactAnchorFiles, ['src/auth.js']);
     });
 
     it('defaults terse:true with smart scoping (emits on matched Turn-0, suppressed on NC1/NC2/NC4) and drops Gemini/Cursor unmatched orientation fallback', async () => {
@@ -234,13 +216,14 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             }, { captureStdout: true, sessionStore: curStore });
             assert.deepEqual(JSON.parse(curNc2), { continue: true }, 'Cursor unmatched Turn-0 must not inject readOrientation fallback');
 
-            // Matched Turn-0 emits BOTH retrieval context AND TERSE_DIRECTIVE
+            // Matched Turn-0 emits BOTH retrieval context AND TERSE_DIRECTIVE (hermetic empty global config)
             const matchStore = new Map();
+            const emptyGlobalCfg = join(tmp, 'empty-global-config.json');
             const matchOut = JSON.parse(await handleAgyPreInvocation({
                 conversationId: 'match-sid',
                 workspacePaths: [repo],
                 prompt: 'Explain how `computeInvoiceTotal` rounds totals in `src/billing.js`',
-            }, { captureStdout: true, sessionStore: matchStore }));
+            }, { captureStdout: true, sessionStore: matchStore, globalConfigPath: emptyGlobalCfg }));
             const sysMsg = matchOut.injectSteps?.[0]?.systemMessage?.systemMessage || '';
             assert.ok(sysMsg.includes('computeInvoiceTotal'), 'Matched Turn-0 must inject symbol context');
             assert.ok(sysMsg.includes(TERSE_DIRECTIVE), 'Matched Turn-0 must emit TERSE_DIRECTIVE by default');
@@ -253,14 +236,15 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                 { terse: true },
             ), true);
 
-            // rules/AGENTS.md compacted to ~500-580B and synced with antigravityPluginRules()
+            // rules/AGENTS.md compacted to <=1000B (including YAML description frontmatter) and synced with antigravityPluginRules()
             const agentsMd = readFileSync(join(REPO_ROOT, 'rules', 'AGENTS.md'), 'utf8');
             const agentsBytes = Buffer.byteLength(agentsMd, 'utf8');
-            assert.ok(agentsBytes >= 480 && agentsBytes <= 580, `rules/AGENTS.md should be ~500-580B, got ${agentsBytes}B`);
+            assert.ok(agentsBytes >= 480 && agentsBytes <= 1000, `rules/AGENTS.md should be 480-1000B, got ${agentsBytes}B`);
+            assert.match(agentsMd, /^---\ndescription: .+\n---\n/);
             assert.equal(agentsMd.trim(), antigravityPluginRules().trim());
-            assert.match(agentsMd, /0-tool answers/);
-            assert.match(agentsMd, /Edit-first/);
-            assert.match(agentsMd, /Batch & Edit/);
+            assert.match(agentsMd, /Find & Read/);
+            assert.match(agentsMd, /Trace & After Edits/);
+            assert.match(agentsMd, /Refactors/);
             assert.match(agentsMd, /Plan mode/);
         } finally {
             rmSync(tmp, { recursive: true, force: true });
@@ -406,23 +390,12 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         }
     });
 
-    it('uses single-jq fast-bypass, read_file PostToolUse delegation, parent-dir dedup, and multi-host wiring in plexer-hook-run.sh', async () => {
+    it('uses thin Node launcher delegation, parent-dir dedup, and multi-host wiring in plexer-hook-run.sh', async () => {
         if (process.platform === 'win32') return;
-        const hasJq = spawnSync('sh', ['-c', 'command -v jq >/dev/null 2>&1']).status === 0;
-        if (!hasJq) return;
 
         const tmp = mkdtempSync(join(tmpdir(), 'plexer-hook-sh-w3-'));
         try {
-            // 1. Verify single jq fork using a counting jq shim on PATH
-            const realJq = execFileSync('sh', ['-c', 'command -v jq'], { encoding: 'utf8' }).trim();
-            const shimBin = join(tmp, 'bin');
-            const jqLog = join(tmp, 'jq-count.log');
-            mkdirSync(shimBin, { recursive: true });
-            const fakeJq = join(shimBin, 'jq');
-            writeFileSync(fakeJq, `#!/bin/sh\necho 1 >> "${jqLog}"\nexec "${realJq}" "$@"\n`);
-            chmodSync(fakeJq, 0o755);
-
-            // Dummy sock + fake server to test fused single-jq REQ envelope build on agy-pre-tool
+            // 1. plexer-hook-run.sh delegates cleanly to plexer-hook-client.cjs over live socket and forwards PLEXER_NO_TERSE=1
             const sockPath = join(tmp, 'fake.sock');
             const fakeServer = createServer((conn) => {
                 let buf = '';
@@ -430,7 +403,6 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                     buf += d.toString('utf8');
                     if (buf.includes('\n')) {
                         const req = JSON.parse(buf.split('\n')[0]);
-                        // Check PLEXER_NO_TERSE=1 was forwarded as terse: false
                         const out = JSON.stringify({ ok: true, stdout: JSON.stringify({ decision: 'allow', terse: req.envFlags?.terse }) });
                         conn.end(`${out}\n`);
                     }
@@ -438,39 +410,34 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             });
             await new Promise((r) => fakeServer.listen(sockPath, r));
             try {
-                const envWithShim = {
+                const envWithSock = {
                     ...process.env,
-                    PATH: `${shimBin}:${process.env.PATH}`,
                     PLEXER_DAEMON_SOCK: sockPath,
                     PLEXER_NO_TERSE: '1',
                 };
-                delete envWithShim.PLEXER_NO_DAEMON;
-                delete envWithShim.AGENT_HOOK_NODE;
+                delete envWithSock.PLEXER_NO_DAEMON;
 
-                // 1a. Fast-bypass on Claude pre-tool-use for `git status` -> 1 jq call, 0 Node
-                writeFileSync(jqLog, '');
-                const claudeBypass = spawnSync('sh', [HOOK_RUNNER, join(tmp, 'plexer-hooks.cjs'), 'pre-tool-use'], {
+                // 1a. Fast-bypass inside plexer-hook-client.cjs on Claude pre-tool-use for `git status` -> {}
+                const claudeBypass = spawnSync('sh', [HOOK_RUNNER, HOOK_CLIENT, 'pre-tool-use'], {
                     input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git status' } }),
                     encoding: 'utf8',
-                    env: envWithShim,
+                    env: envWithSock,
                 });
                 assert.equal(claudeBypass.status, 0);
                 assert.equal(claudeBypass.stdout.trim(), '{}');
-                assert.equal(readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean).length, 1, 'Fast bypass must fork jq exactly once');
 
-                // 1b. Fast-bypass on Codex/Gemini pre-tool for `ls` -> 1 jq call, {}
-                const codexBypass = spawnSync('sh', [HOOK_RUNNER, join(tmp, 'plexer-hooks.cjs'), 'codex-pre-tool'], {
+                // 1b. Fast-bypass on Codex/Gemini pre-tool for `ls` -> {}
+                const codexBypass = spawnSync('sh', [HOOK_RUNNER, HOOK_CLIENT, 'codex-pre-tool'], {
                     input: JSON.stringify({ tool_name: 'shell', tool_input: { command: ['bash', '-lc', 'ls -la'] } }),
                     encoding: 'utf8',
-                    env: envWithShim,
+                    env: envWithSock,
                 });
                 assert.equal(codexBypass.status, 0);
                 assert.equal(codexBypass.stdout.trim(), '{}');
 
-                const hasSocat = spawnSync('sh', ['-c', 'command -v socat >/dev/null 2>&1']).status === 0;
                 const runHookAsync = (payloadObj) => new Promise((resolveDone, rejectDone) => {
                     const child = spawn('sh', [HOOK_RUNNER, HOOK_CLIENT, 'agy-post-tool'], {
-                        env: envWithShim,
+                        env: envWithSock,
                         stdio: ['pipe', 'pipe', 'pipe'],
                     });
                     let stdout = '';
@@ -482,28 +449,21 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                     child.stdin.end(JSON.stringify(payloadObj));
                 });
 
-                // 1c. PostToolUse on read_file cleanly delegates to daemon (preserves seenSpans & mid-loop hints)
-                if (hasSocat) {
-                    writeFileSync(jqLog, '');
-                    const postReadNormal = await runHookAsync({
-                        toolCall: { name: 'read_file', args: { Path: '/tmp/a.js', StartLine: 1, EndLine: 50 }, output: 'Showing lines 1-50 of 50' },
-                    });
-                    assert.equal(postReadNormal.status, 0, postReadNormal.stderr);
-                    const parsedNormal = JSON.parse(postReadNormal.stdout);
-                    assert.equal(parsedNormal.terse, false, 'PostToolUse on read_file must delegate to daemon to keep seenSpans & mid-loop hints intact');
-                    assert.equal(readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean).length, 2, 'Delegated read_file PostToolUse must use fused REQ + unwrap (2 jq calls)');
+                // 1c. PostToolUse on read_file cleanly delegates to daemon & forwards PLEXER_NO_TERSE=1
+                const postReadNormal = await runHookAsync({
+                    toolCall: { name: 'read_file', args: { Path: '/tmp/a.js', StartLine: 1, EndLine: 50 }, output: 'Showing lines 1-50 of 50' },
+                });
+                assert.equal(postReadNormal.status, 0, postReadNormal.stderr);
+                const parsedNormal = JSON.parse(postReadNormal.stdout);
+                assert.equal(parsedNormal.terse, false, 'PostToolUse on read_file must delegate to daemon and forward PLEXER_NO_TERSE=1');
 
-                    // 1d. PostToolUse on read_file WITH Partial read / ByteOffset also delegates via socat
-                    writeFileSync(jqLog, '');
-                    const postReadTrunc = await runHookAsync({
-                        toolCall: { name: 'read_file', args: { Path: '/tmp/a.js', ByteOffset: 46080 }, output: 'Partial read (lines 1-800)' },
-                    });
-                    assert.equal(postReadTrunc.status, 0, postReadTrunc.stderr);
-                    const parsed = JSON.parse(postReadTrunc.stdout);
-                    assert.equal(parsed.terse, false, 'Delegated PostToolUse with ByteOffset must hit daemon & forward PLEXER_NO_TERSE=1');
-                    // 1 jq for fused decision+REQ + 1 jq for response unwrap = 2 total (down from 3!)
-                    assert.equal(readFileSync(jqLog, 'utf8').trim().split('\n').filter(Boolean).length, 2, 'Delegated socat path must fuse pre-check and REQ build into 1 jq call');
-                }
+                // 1d. PostToolUse on read_file WITH ByteOffset also delegates cleanly
+                const postReadTrunc = await runHookAsync({
+                    toolCall: { name: 'read_file', args: { Path: '/tmp/a.js', ByteOffset: 46080 }, output: 'Partial read (lines 1-800)' },
+                });
+                assert.equal(postReadTrunc.status, 0, postReadTrunc.stderr);
+                const parsed = JSON.parse(postReadTrunc.stdout);
+                assert.equal(parsed.terse, false, 'Delegated PostToolUse with ByteOffset must hit daemon & forward PLEXER_NO_TERSE=1');
             } finally {
                 await new Promise((r) => fakeServer.close(r));
             }
@@ -517,13 +477,13 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             mkdirSync(nestedDir, { recursive: true });
             writeFileSync(join(repoRoot, '.agents', 'hooks.json'), '{"plexer":{}}');
             const fakeClient = join(pluginFakeDir, 'plexer-hook-client.cjs');
-            writeFileSync(fakeClient, 'process.exit(42);');
+            writeFileSync(fakeClient, readFileSync(HOOK_CLIENT, 'utf8'));
             const dedupRes = spawnSync('sh', [HOOK_RUNNER, fakeClient, 'agy-pre-tool'], {
                 input: JSON.stringify({ workspacePaths: [nestedDir], toolCall: { name: 'read_file', args: { Path: join(nestedDir, 'a.js') } } }),
                 encoding: 'utf8',
                 env: { ...process.env, PLEXER_NO_DAEMON: '1' },
             });
-            assert.equal(dedupRes.status, 0, 'Parent-dir .agents/hooks.json must deduplicate and exit 0 before Node');
+            assert.equal(dedupRes.status, 0, 'Parent-dir .agents/hooks.json must deduplicate and exit 0');
             assert.deepEqual(JSON.parse(dedupRes.stdout), { decision: 'allow' });
 
             // 3. Claude settings-merge & Codex/Gemini hooks wire plexer-hook-run.sh with plexer-hooks.cjs fallback
@@ -545,11 +505,11 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
 
     it('refines exec AUTO_ELIGIBLE_RE, preserves test filter across simple pipes, keeps >180-setup failure lines, handles Codex array command, and uses plexerd edit-gen caching', async () => {
         // AUTO_ELIGIBLE_RE drops fast/tiny/bounded commands and keeps noisy test/build/unbounded runners
-        for (const skip of ['ls', 'ls -la', 'git status', 'git branch -a', 'find src -name "*.js"', 'rg foo src', 'git log -n 20', 'git log -n 50']) {
-            assert.equal(shouldAutoCompressCommand(skip), false, `Fast/bounded command "${skip}" should NOT auto-wrap`);
+        for (const skip of ['ls', 'ls -la', 'git status', 'git branch -a', 'git diff', 'git log', 'python3 script.py', 'gh pr list', 'stylua src/', 'find src -name "*.js"', 'rg foo src', 'git log -n 20', 'git log -n 50']) {
+            assert.equal(shouldAutoCompressCommand(skip), false, `Fast/routine command "${skip}" should NOT auto-wrap`);
         }
-        for (const wrap of ['npm test', 'pytest', 'cargo test', 'git diff', 'git log', 'tsc --noEmit', 'npx webpack', 'make all', 'cmake --build build', 'mvn test', 'gradle build', 'dotnet test', 'uv sync', 'poetry install', 'docker build .', 'kubectl get pods', 'terraform plan']) {
-            assert.equal(shouldAutoCompressCommand(wrap), true, `Noisy command "${wrap}" should auto-wrap`);
+        for (const wrap of ['npm test', 'pytest', 'cargo test', 'tsc --noEmit', 'npx webpack', 'make all', 'cmake --build build', 'mvn test', 'gradle build', 'dotnet test', 'uv sync', 'poetry install', 'docker build .', 'kubectl get pods', 'terraform plan']) {
+            assert.equal(shouldAutoCompressCommand(wrap), true, `Noisy runner "${wrap}" should auto-wrap`);
         }
 
         // Preserve test-filter selection across transparent pipes (| tee, | cat), keep transforming pipes generic
@@ -667,6 +627,80 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             assert.ok(legacyTools.some((t) => t.name === 'plexer_find_code'));
         } finally {
             rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
+    it('supports opt-in qualityProfile: "high" budgets (~8-10 KB) and relaxed exploreEditStage1At without altering defaults', async () => {
+        const tmp = mkdtempSync(join(tmpdir(), 'plexer-quality-optin-'));
+        const repo = join(tmp, 'repo');
+        const cfgFile = join(tmp, 'global-config.json');
+        mkdirSync(join(repo, 'src'), { recursive: true });
+        try {
+            // Defaults remain 100% unchanged
+            const defCfg = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: {} });
+            assert.equal(defCfg.qualityProfile, 'default');
+            assert.equal(defCfg.exploreEditStage1At, 4);
+            assert.equal(resolveHookBudgets({ geminiProfile: true }), GEMINI_HOOK_BUDGETS);
+            assert.equal(resolveHookBudgets({ geminiProfile: true, xhighProfile: true }), XHIGH_GEMINI_HOOK_BUDGETS);
+
+            // Opt-in via global config and env overrides
+            setMiddlewareConfigValue('qualityProfile', 'high', { global: true, globalPath: cfgFile });
+            setMiddlewareConfigValue('exploreEditStage1At', '6', { global: true, globalPath: cfgFile });
+            setMiddlewareConfigValue('exploreGuard', 'true', { global: true, globalPath: cfgFile });
+            const highCfg = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: {} });
+            assert.equal(highCfg.qualityProfile, 'high');
+            assert.equal(highCfg.exploreEditStage1At, 6);
+
+            const envOverride = loadMiddlewareConfig(repo, {
+                globalPath: cfgFile,
+                env: { PLEXER_QUALITY_PROFILE: 'default', PLEXER_EXPLORE_EDIT_STAGE1_AT: '5' },
+            });
+            assert.equal(envOverride.qualityProfile, 'default');
+            assert.equal(envOverride.exploreEditStage1At, 5);
+
+            // Budget resolution honors qualityProfile: 'high' while keeping fastProfile conservative
+            assert.equal(resolveHookBudgets({ geminiProfile: true, qualityProfile: 'high' }), HIGH_QUALITY_GEMINI_HOOK_BUDGETS);
+            assert.equal(resolveHookBudgets({ geminiProfile: true, narrowPrompt: true, qualityProfile: 'high' }), HIGH_QUALITY_GEMINI_NARROW_HOOK_BUDGETS);
+            assert.equal(resolveHookBudgets({ geminiProfile: true, fastProfile: true, qualityProfile: 'high' }), FAST_GEMINI_HOOK_BUDGETS);
+            assert.ok(HIGH_QUALITY_GEMINI_HOOK_BUDGETS.qaMergedBytes >= 8000 && HIGH_QUALITY_GEMINI_HOOK_BUDGETS.qaMergedBytes <= 10000);
+            assert.ok(HIGH_QUALITY_GEMINI_HOOK_BUDGETS.editMergedBytes >= 8000 && HIGH_QUALITY_GEMINI_HOOK_BUDGETS.editMergedBytes <= 10000);
+
+            // enforceMergedHitsBudget retains ~8.4 KB across 2 hits under HIGH_QUALITY_GEMINI_HOOK_BUDGETS
+            const bigHits = [
+                { pointer: 'src/a.js:L1-L80', title: 'alpha', code: 'a'.repeat(4200) },
+                { pointer: 'src/b.js:L1-L80', title: 'beta', code: 'b'.repeat(4200) },
+            ];
+            enforceMergedHitsBudget(bigHits, { editEnvelope: true, wantsCallSites: false }, 2, HIGH_QUALITY_GEMINI_HOOK_BUDGETS);
+            assert.ok(bigHits[0].code && bigHits[1].code, 'high qualityProfile must retain both 4.2 KB hits within 8.8 KB edit budget');
+
+            // exploreGuard respects opt-in exploreEditStage1At: 6 (silent turns 1..5, fires at 6, stage 2 at 10)
+            writeFileSync(join(repo, 'src', 'billing.js'), 'export function calcTax(v) { return v * 0.1; }\n');
+            await buildGraph(repo, { force: true });
+            const store = new Map();
+            await handleAgyPreInvocation({
+                conversationId: 'optin-guard-sid',
+                workspacePaths: [repo],
+                initialNumSteps: 1,
+                modelName: 'gemini-4-neon-high',
+                prompt: 'Update `calcTax` in `src/billing.js` to accept an optional rate parameter.',
+            }, { captureStdout: true, sessionStore: store, globalConfigPath: cfgFile });
+
+            let stage1Msg = '';
+            for (let turn = 1; turn <= 6; turn++) {
+                const raw = await handleAgyPreInvocation({
+                    conversationId: 'optin-guard-sid',
+                    workspacePaths: [repo],
+                    initialNumSteps: 1 + turn,
+                    modelName: 'gemini-4-neon-high',
+                }, { captureStdout: true, sessionStore: store, globalConfigPath: cfgFile });
+                const parsed = JSON.parse(raw);
+                const msg = parsed.injectSteps?.[0]?.systemMessage?.systemMessage || '';
+                if (turn < 6) assert.equal(msg, '', `edit exploreGuard with exploreEditStage1At=6 must be silent on turn ${turn}`);
+                else stage1Msg = msg;
+            }
+            assert.match(stage1Msg, /\[plexer\] 6 exploration turns elapsed with 0 edits/);
+        } finally {
+            rmSync(tmp, { recursive: true, force: true });
         }
     });
 });

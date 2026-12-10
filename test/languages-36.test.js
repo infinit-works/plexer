@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -8,7 +8,6 @@ import { extractFile, warmDepthGrammars } from "../src/graph/extract.js";
 import { extractContainer, warmContainerGrammars } from "../src/graph/container.js";
 import { extractGeneric, warmGenericGrammars } from "../src/graph/generic.js";
 import { languageLabelOf, languageOf } from "../src/graph/languages.js";
-import { resolveEdges } from "../src/graph/resolve.js";
 import { buildGraph } from "../src/graph/build.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
 

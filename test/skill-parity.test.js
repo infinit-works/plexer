@@ -6,13 +6,16 @@ import { extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { antigravityPluginRules, canonicalCoreRules, cursorRule, instructionBody, kiroSteering, windsurfRule } from "../src/hosts/instructions.js";
 import { mcpInstructions, toolSearchQuery } from "../src/mcp/instructions.js";
+import { HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS } from "../src/mcp/health-tool.js";
+import { TOOLS } from "../src/mcp/tools.js";
 import { PLEXER_MCP_TOOL_CANONICAL } from "../src/mcp/tool-names.js";
-import { evaluateAgyPreTool, evaluateSearchAndGatePreTool } from "../src/agy/pre-tool.js";
+import * as plexerPublicApi from "../src/index.js";
+import { evaluateAgyPreTool, evaluateSearchAndGatePreTool } from "../src/hooks/engine/pre-tool.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const CLI_BIN = join(REPO_ROOT, "bin", "plexer.js");
 const ALLOWED_PLUGIN_KEYS = new Set([
-    "name", "displayName", "version", "description", "author",
+    "$schema", "name", "displayName", "version", "description", "author",
     "homepage", "repository", "logo", "suggestedPrompts", "disabled",
 ]);
 const BINARY_EXTS = new Set([".wasm", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".sqlite", ".db"]);
@@ -92,7 +95,7 @@ describe("skill, rule, MCP & guardrail parity", () => {
             assert.ok(grepHelp.includes(flag), `grep --help must expose ${flag}`);
         }
         const healthHelp = runHelp("health");
-        for (const flag of ["--diff", "--in", "--stateless", "--count", "--cluster", "--lanes", "--attest", "--false-positive", "--permanent", "--dry-run", "--prepare", "--run-batches", "--focus", "--detail", "--detector", "--output", "--status", "--code"]) {
+        for (const flag of ["--diff", "--in", "--only", "--top", "--save", "--summary", "--format", "--fail-on", "--apply", "--depth", "--prepare", "--import", "--stateless"]) {
             assert.ok(healthHelp.includes(flag), `health --help must expose ${flag}`);
         }
     });
@@ -105,6 +108,65 @@ describe("skill, rule, MCP & guardrail parity", () => {
             assert.ok(instr.includes(`- ${name}:`), `mcpInstructions must document - ${name}:`);
             assert.ok(toolSearchQuery().includes(`mcp__plexer__${name}`));
         }
+        assert.deepEqual(
+            TOOLS.map((t) => t.name).sort(),
+            [...PLEXER_MCP_TOOL_CANONICAL].sort(),
+            "TOOLS names must match PLEXER_MCP_TOOL_CANONICAL 1:1",
+        );
+        const healthTool = TOOLS.find((t) => t.name === "plexer_health");
+        assert.ok(healthTool, "TOOLS must include plexer_health");
+        assert.deepEqual(
+            healthTool.inputSchema.properties.action.enum,
+            HEALTH_MCP_ACTIONS,
+            "plexer_health action.enum must match Wave 4 HEALTH_MCP_ACTIONS",
+        );
+        assert.deepEqual(
+            healthTool.inputSchema.properties.format.enum,
+            HEALTH_MCP_FORMATS,
+            "plexer_health format.enum must match HEALTH_MCP_FORMATS",
+        );
+        for (const removedAction of ["status", "next", "backlog", "show", "detect", "prompt", "resolve", "suppress", "skip", "wontfix", "reopen", "autofix", "move", "plan"]) {
+            assert.equal(
+                healthTool.inputSchema.properties.action.enum.includes(removedAction),
+                false,
+                `plexer_health action.enum must not advertise removed Wave 3 action "${removedAction}"`,
+            );
+        }
+        for (const prop of ["only", "path", "subdir", "base", "apply", "lens", "importFile", "save", "fail_on"]) {
+            assert.ok(prop in healthTool.inputSchema.properties, `plexer_health schema must declare "${prop}"`);
+        }
+        for (const deadProp of ["count", "note", "reason", "attest"]) {
+            assert.equal(deadProp in healthTool.inputSchema.properties, false, `plexer_health schema must omit dead v3 prop "${deadProp}"`);
+        }
+    });
+
+    it("keeps src/index.d.ts top-level exports and Plexer methods 1:1 with src/index.js", () => {
+        const dts = readFileSync(join(REPO_ROOT, "src", "index.d.ts"), "utf8");
+        const jsExports = Object.keys(plexerPublicApi).sort();
+        const dtsExports = new Set();
+        for (const m of dts.matchAll(/^export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z0-9_$]+)/gm)) {
+            dtsExports.add(m[1]);
+        }
+        assert.deepEqual(
+            [...dtsExports].sort(),
+            jsExports,
+            "src/index.d.ts value exports must match src/index.js exports 1:1",
+        );
+
+        const jsMethods = Object.getOwnPropertyNames(plexerPublicApi.Plexer.prototype)
+            .filter((m) => m !== "constructor")
+            .sort();
+        const classMatch = /export class Plexer \{([\s\S]*?)^\}/m.exec(dts);
+        assert.ok(classMatch, "src/index.d.ts must declare export class Plexer");
+        const dtsMethods = new Set();
+        for (const m of classMatch[1].matchAll(/^\s+([A-Za-z0-9_$]+)\s*\(/gm)) {
+            if (m[1] !== "constructor") dtsMethods.add(m[1]);
+        }
+        assert.deepEqual(
+            [...dtsMethods].sort(),
+            jsMethods,
+            "src/index.d.ts Plexer methods must match src/index.js Plexer.prototype methods 1:1",
+        );
     });
 
     it("validates plugin.json schema, SKILL.md frontmatter, and package portability", () => {
@@ -113,6 +175,7 @@ describe("skill, rule, MCP & guardrail parity", () => {
         for (const k of Object.keys(plugin)) {
             assert.ok(ALLOWED_PLUGIN_KEYS.has(k), `unexpected plugin.json field: ${k}`);
         }
+        assert.equal(plugin.$schema, "https://antigravity.google/schemas/v1/plugin.json");
         assert.equal(plugin.version, pkg.version);
         assert.ok(plugin.logo && existsSync(join(REPO_ROOT, plugin.logo)), "plugin.json logo must exist");
         assert.equal(Array.isArray(plugin.suggestedPrompts) && plugin.suggestedPrompts.length, 3, "suggestedPrompts must have 3 items");

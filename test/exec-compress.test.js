@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -64,7 +64,10 @@ describe('Middleware Config & plexer exec Deterministic Output Compressor', () =
     it('classifies auto-wrap eligibility safely and never misclassifies inline scripts as test runners', () => {
         assert.equal(shouldAutoCompressCommand('node --test test/foo.test.js'), true);
         assert.equal(shouldAutoCompressCommand('python3 -m unittest -v tests/test_a.py'), true);
-        assert.equal(shouldAutoCompressCommand('git diff'), true);
+        assert.equal(shouldAutoCompressCommand('git diff'), false);
+        assert.equal(shouldAutoCompressCommand('python3 script.py'), false);
+        assert.equal(shouldAutoCompressCommand('gh pr view 12'), false);
+        assert.equal(shouldAutoCompressCommand('stylua --check src/'), false);
         assert.equal(shouldAutoCompressCommand('git status && npm test'), true);
 
         // Safety bypasses

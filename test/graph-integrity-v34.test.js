@@ -11,7 +11,7 @@ import { checkGraph } from "../src/graph/check.js";
 import { pruneSidecars } from "../src/graph/extractor-stamp.js";
 import { buildRepoMap } from "../src/graph/map.js";
 import { ensureFreshGraph } from "../src/graph/refresh.js";
-import { linkTestsForGraph } from "../src/graph/test-links.js";
+import { linkTestsForGraph } from "../src/context/test-links.js";
 import { closeSqliteStores, openSqliteStore, setSqliteMeta, sqliteWalRevision, withSqliteTransaction } from "../src/storage/sqlite-store.js";
 
 function makeTempRepo(prefix) {

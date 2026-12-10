@@ -10,35 +10,35 @@ import { createRequire } from 'node:module';
 import { buildGraph } from '../src/graph/build.js';
 import { invalidateGraphCaches, loadGraphCached } from '../src/context/graph-store.js';
 import { startDaemon } from '../src/daemon/plexerd.js';
-import { sendDaemonRpc } from '../src/daemon/socket-path.js';
+import { sendDaemonRpc } from '../src/util/socket-path.js';
 import { classifyExecFilterKind, compressCommandOutput } from '../src/exec/compress.js';
 import { filterGenericOutput } from '../src/exec/filters/generic.js';
 import { pruneExecSpillLogs, runExecCommand } from '../src/exec/run.js';
 import { normalizeLuauForParse } from '../src/graph/luau/normalize.js';
-import { checkSyntaxDeltaSync, inspectSyntaxErrors } from '../src/util/ast-guard.js';
+import { checkSyntaxDeltaSync, inspectSyntaxErrors } from '../src/graph/ast-guard.js';
 import { closeUnclosedFence, truncateFenceSafeBytes } from '../src/util/truncate.js';
-import { formatRetrieval } from '../src/claude/format.js';
-import * as claudeFormat from '../src/claude/format.js';
+import { formatRetrieval } from '../src/hooks/format.js';
+import * as claudeFormat from '../src/hooks/format.js';
 import { hooksShim } from '../src/claude/shim-template.js';
-import { emptyAgySession, agySessionPath, readAgySession, resetSessionForCompaction, writeAgySession } from '../src/agy/session.js';
-import { detectCompactionReset, mergeSpan } from '../src/agy/spans.js';
-import { rewriteChainedPlexerCommand, rewriteSingleNpxPlexerCommand } from '../src/agy/pre-tool.js';
-import { rewriteShellExplorationCommand } from '../src/agy/shell-rewrite.js';
-import { evaluateCompactionCliffGuard, formatWorkingSetAnchor, recordWorkingSetEdit } from '../src/agy/working-set.js';
-import { checkSwarmEditCollision } from '../src/agy/swarm-sync.js';
-import { buildAgyContextGraph } from '../src/agy/context-graph.js';
-import { parseAgyTranscript } from '../src/hosts/engine/agy-transcript.js';
-import { buildMidLoopHint, fitAgyEphemeral } from '../src/hosts/engine/agy-context.js';
-import { handleAgyPreInvocation, handleTurn0Hook, resetCompactSessionState } from '../src/hosts/engine/turn0.js';
-import { handleAgyPostEdit, handleAgyPostTool, handleHostPostTool } from '../src/hosts/engine/post-tool.js';
-import { buildCorpusVocab } from '../src/hosts/engine/prompt/vocab.js';
+import { emptyAgySession, agySessionPath, detectCompactionReset, readAgySession, writeAgySession } from '../src/hooks/session.js';
+import { mergeSpan } from '../src/util/spans.js';
+import { rewriteChainedPlexerCommand, rewriteSingleNpxPlexerCommand } from '../src/hooks/engine/pre-tool.js';
+import { rewriteShellExplorationCommand } from '../src/hooks/agy/shell-rewrite.js';
+import { formatWorkingSetAnchor, recordWorkingSetEdit } from '../src/hooks/agy/working-set.js';
+import { checkSwarmEditCollision } from '../src/hooks/agy/swarm-sync.js';
+import { buildAgyContextGraph } from '../src/hooks/agy/context-graph.js';
+import { parseAgyTranscript } from '../src/hooks/agy-transcript.js';
+import { buildMidLoopHint, fitAgyEphemeral } from '../src/hooks/agy-context.js';
+import { handleTurn0Hook, resetCompactSessionState } from '../src/hooks/engine/turn0.js';
+import { handleAgyPostEdit, handleAgyPostTool, handleHostPostTool } from '../src/hooks/engine/post-tool.js';
+import { buildCorpusVocab } from '../src/hooks/prompt/vocab.js';
 import { globalSetupTargets, runGlobalSetup } from '../src/hosts/setup.js';
 import { installAntigravitySkill } from '../src/hosts/antigravity.js';
 import { codeModeMcpInstructions, mcpInstructions } from '../src/mcp/instructions.js';
 import { inlineSource } from '../src/ask/source-inline.js';
 
 const require = createRequire(import.meta.url);
-const ipc = require('../src/daemon/ipc.cjs');
+const ipc = require('../src/util/ipc.cjs');
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 
 function makeTempDir(prefix) {
@@ -46,10 +46,11 @@ function makeTempDir(prefix) {
 }
 
 describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
-    it('forwards AUTO_ELIGIBLE_RE commands, shell-edit verbs, and middleware envFlags through plexer-hook-run.sh socat fast path', async () => {
-        if (process.platform === 'win32') return;
-        const hasTools = spawnSync('sh', ['-c', 'command -v socat >/dev/null 2>&1 && command -v jq >/dev/null 2>&1']).status === 0;
-        if (!hasTools) return;
+    it('forwards AUTO_ELIGIBLE_RE commands, shell-edit verbs, and middleware envFlags through plexer-hook-run.sh -> plexer-hook-client.cjs Node launcher', async (t) => {
+        if (process.platform === 'win32') {
+            t.skip('POSIX only');
+            return;
+        }
 
         const tmp = makeTempDir('plexer-hook-sh-');
         const sockPath = join(tmp, 'mock-plexerd.sock');
@@ -78,14 +79,12 @@ describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
                 PLEXER_NO_SOCAT: '0',
                 PLEXER_NO_EXEC_COMPRESS: '1',
                 PLEXER_NO_SYNTAX_GUARD: '1',
-                PLEXER_NO_COMPACT_GUARD: '1',
                 PLEXER_NO_DOSSIER: '1',
                 PLEXER_NO_TURN2_STARVATION: '1',
                 PLEXER_NO_ANTI_DOUBLE_PAY: '1',
                 PLEXER_NO_EXEC_CACHE: '1',
                 PLEXER_TERSE: '1',
                 PLEXER_EXEC_MAX_BYTES: '4096',
-                PLEXER_COMPACT_WARN_TOKENS: '125000',
             };
             delete env.PLEXER_TEST_STDIN;
             delete env.AGENT_HOOK_NODE;
@@ -126,18 +125,16 @@ describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
                 assert.equal(received.length, beforeCount + 1, `expected "${cmd}" to delegate to daemon instead of fast-allow`);
             }
 
-            // Verify middleware env flags were forwarded over socat fast-path
+            // Verify middleware env flags were forwarded over plexer-hook-client.cjs IPC
             const lastFlags = received[received.length - 1].envFlags;
             assert.equal(lastFlags.noExecCompress, true);
             assert.equal(lastFlags.noSyntaxGuard, true);
-            assert.equal(lastFlags.noCompactGuard, true);
             assert.equal(lastFlags.noDossier, true);
             assert.equal(lastFlags.noTurn2Starvation, true);
             assert.equal(lastFlags.noAntiDoublePay, true);
             assert.equal(lastFlags.noExecCache, true);
             assert.equal(lastFlags.terse, true);
             assert.equal(lastFlags.execMaxBytes, 4096);
-            assert.equal(lastFlags.compactWarnTokens, 125000);
 
             // Trivial & non-auto-wrapped commands fast-bypass without touching daemon
             for (const fastCmd of ['echo hello-world', 'git status', 'git branch', 'ls -la src']) {
@@ -369,7 +366,7 @@ describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
                     session_id: sidCap,
                     cwd: repo,
                     prompt: 'Inspect `primaryFn` in src/a.js',
-                }, { captureStdout: true });
+                }, { captureStdout: true, globalConfigPath: join(repo, '.nonexistent-global-config.json') });
                 const cappedCtx = JSON.parse(cappedRaw)?.hookSpecificOutput?.additionalContext || '';
                 assert.ok(cappedCtx.length > 0 && cappedCtx.length <= 12000, `handleTurn0Hook must cap outer payload <=12000 chars, got ${cappedCtx.length}`);
             } finally {
@@ -489,13 +486,11 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
     it('unifies compaction reset across spans, CHECKPOINT transcript, and turn0 while preserving workingSet', () => {
         const empty = emptyAgySession();
         assert.equal('nudges' in empty, false, 'dead nudges field removed from emptyAgySession');
-        assert.equal(empty.compactWarnStage, null);
         assert.equal(empty.postCompactWorkingSetReady, false);
         assert.equal(empty.terseEmitted, false);
         assert.equal(empty.dossierEmitted, false);
-        assert.equal(empty.lastContextTokens, 0);
 
-        // CHECKPOINT resets compactWarnStage/terseEmitted/dossierEmitted and sets postCompactWorkingSetReady
+        // CHECKPOINT resets terseEmitted/dossierEmitted and sets postCompactWorkingSetReady
         const txDir = makeTempDir('plexer-ckpt-');
         try {
             const txPath = join(txDir, 'transcript.jsonl');
@@ -505,24 +500,20 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
             ].join('\n') + '\n');
             const st = emptyAgySession();
             recordWorkingSetEdit(st, 'src/router.js', 'routeReq');
-            st.compactWarnStage = 'warn';
             st.terseEmitted = true;
             st.dossierEmitted = true;
             st.emittedBlastFiles = ['src/router.js'];
 
             parseAgyTranscript(txPath, st);
-            assert.equal(st.compactWarnStage, null);
             assert.equal(st.terseEmitted, false);
             assert.equal(st.dossierEmitted, false);
             assert.equal(st.postCompactWorkingSetReady, true);
             assert.deepEqual(st.workingSet.editedFiles, ['src/router.js']);
 
             // detectCompactionReset delegates to resetSessionForCompaction too
-            st.compactWarnStage = 'urgent';
             st.terseEmitted = true;
             st.lastInitialNumSteps = 20;
             assert.equal(detectCompactionReset(st, { initialNumSteps: 4 }), true);
-            assert.equal(st.compactWarnStage, null);
             assert.equal(st.terseEmitted, false);
             assert.equal(st.postCompactWorkingSetReady, true);
 
@@ -533,7 +524,7 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
         }
     });
 
-    it('wires workingSet checks, symbol names, swarm/context-graph tracking, live transcript metrics, and Claude cliff guard', async () => {
+    it('wires workingSet checks, symbol names, swarm/context-graph tracking, and emits zero proactive /compact notices', async () => {
         const repo = makeTempDir('plexer-ws-wire-');
         const appData = makeTempDir('plexer-app-');
         const sid = `ws-${process.pid}-${Date.now()}`;
@@ -583,23 +574,11 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
             const ctxGraph = buildAgyContextGraph({ repoRoot: repo, sid, appDataDirs: [appData] });
             assert.ok(ctxGraph.nodes.some((n) => n.relFile === 'src/service.js' && n.type === 'changed'));
 
-            // 4. Live transcript token capture (input_tokens delta + cache_read_tokens) + preferSessionMetrics skips disk I/O
-            const txPath = join(appData, 'live-tx.jsonl');
-            writeFileSync(txPath, JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', input_tokens: 12000, cache_read_tokens: 140000 }) + '\n');
-            const liveState = emptyAgySession();
-            parseAgyTranscript(txPath, liveState);
-            assert.equal(liveState.lastContextTokens, 152000);
-            assert.equal(liveState.lastCacheReadTokens, 140000);
-            // Delete file to prove preferSessionMetrics does NOT touch disk
-            rmSync(txPath, { force: true });
-            const liveWarn = evaluateCompactionCliffGuard(liveState, txPath, { compactGuard: true, compactWarnTokens: 140_000, compactUrgentTokens: 180_000 }, { preferSessionMetrics: true });
-            assert.match(String(liveWarn || ''), /152K/);
-
-            // 5. handleTurn0Hook evaluates compaction cliff on Claude transcript_path JSONL
+            // 4. High-context transcripts never emit proactive /compact notices on Claude or AGY
             const claudeTx = join(appData, 'claude-tx.jsonl');
             writeFileSync(claudeTx, JSON.stringify({
                 type: 'assistant',
-                message: { usage: { input_tokens: 2000, cache_read_input_tokens: 145000, cache_creation_input_tokens: 3000 } },
+                message: { usage: { input_tokens: 2000, cache_read_input_tokens: 195000, cache_creation_input_tokens: 3000 } },
             }) + '\n');
             const claudeTurn0 = await handleTurn0Hook('claude', {
                 session_id: `${sid}-claude`,
@@ -607,7 +586,7 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
                 transcript_path: claudeTx,
                 prompt: 'Inspect `processOrder` in src/service.js',
             }, { captureStdout: true });
-            assert.match(claudeTurn0, /150K tokens.*\/compact/);
+            assert.doesNotMatch(claudeTurn0, /\/compact|pricing cliff/i);
         } finally {
             rmSync(agySessionPath(sid), { force: true });
             rmSync(agySessionPath(`${sid}-claude`), { force: true });
@@ -685,7 +664,8 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
                 }),
                 encoding: 'utf8',
             });
-            assert.match(statusOut, /151K|compact/i, `statusline must count cached input tokens, got: ${statusOut}`);
+            assert.match(statusOut, /151K/, `statusline must count cached input tokens, got: ${statusOut}`);
+            assert.doesNotMatch(statusOut, /!compact/i, `statusline must not emit compact notices, got: ${statusOut}`);
 
             // 6. corpusVocabCache clears via registerGraphCacheClearer
             const v1 = buildCorpusVocab(join(repo, 'plexer'));

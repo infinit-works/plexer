@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { namedIdentifiers, pinnedHits, pointerCovers, resolveNamedDefinitions } from "../src/claude/pin.js";
+import { namedIdentifiers, pinnedHits, pointerCovers, resolveNamedDefinitions } from "../src/hooks/prompt/claude-pin.js";
 import { detectPromptIntent, isSyntheticOrMetaPrompt } from "../src/claude/hooks.js";
-import { formatRetrieval, relevantRetrieval } from "../src/claude/format.js";
+import { formatRetrieval, relevantRetrieval } from "../src/hooks/format.js";
 import { parseInjection, needCoverage } from "../bench/needcov.js";
 import { readsFromBash, hitsFromResult, goldRanges } from "../bench/replay.js";
 

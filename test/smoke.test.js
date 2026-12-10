@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, lstatSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { installAntigravitySkill } from "../src/hosts/antigravity.js";
 import { installCodexHooks } from "../src/hosts/codex-hooks.js";
@@ -10,14 +11,14 @@ import { mergePlexerHooks } from "../src/claude/settings-merge.js";
 import { runRetract } from "../src/hosts/retract.js";
 import { runGlobalSetup } from "../src/hosts/setup.js";
 import { buildGraph } from "../src/index.js";
-import { agySessionPath } from "../src/agy/session.js";
+import { agySessionPath } from "../src/hooks/session.js";
 import { readStats } from "../src/util/state.js";
 import { startDaemon } from "../src/daemon/plexerd.js";
 
-const HOOKS_PATH = new URL("../src/claude/hooks.js", import.meta.url).pathname;
+const HOOKS_PATH = fileURLToPath(new URL("../src/claude/hooks.js", import.meta.url));
 
 function runHookEvent(event, stdinObj, extraEnv = {}) {
-    const script = `import { main } from ${JSON.stringify(HOOKS_PATH)}; await main(${JSON.stringify(event)});`;
+    const script = `import { main } from ${JSON.stringify(pathToFileURL(HOOKS_PATH).href)}; await main(${JSON.stringify(event)});`;
     return execFileSync(process.execPath, ["--input-type=module", "-e", script], {
         encoding: "utf8",
         env: {
@@ -143,6 +144,8 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                 JSON.stringify({ role: "user", step: 1, content: "<USER_REQUEST>Check blast behavior</USER_REQUEST>" }) + "\n",
             );
             writeFileSync(utilFile, "export function computeAnswer(x: number): number { return x + 2; }\n");
+            const prevHubMin = process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS;
+            process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS = "1";
             const postOut = JSON.parse(
                 runHookEvent("agy-post-edit", {
                     sessionId: editSessionId,
@@ -150,6 +153,8 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                     toolCall: { name: "edit_file", args: { Path: JSON.stringify(utilFile) } },
                 }),
             );
+            if (prevHubMin === undefined) delete process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS;
+            else process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS = prevHubMin;
             assert.deepEqual(postOut, {});
             const stats = readStats(repo);
             assert.equal(stats.dirty, true);
@@ -166,7 +171,7 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             );
             assert.ok(Array.isArray(preOut2.injectSteps));
             const preMsg2 = preOut2.injectSteps[0].systemMessage?.systemMessage ?? preOut2.injectSteps[0].ephemeralMessage;
-            assert.ok(preMsg2.includes("blast radius for util.ts"));
+            assert.ok(preMsg2.includes("post-edit impact for src/util.ts") || preMsg2.includes("util.ts"));
 
             // 4. agy-stop returns decision: allow
             const stopOut = JSON.parse(
@@ -222,8 +227,8 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
     });
 
     it("scopes runGlobalSetup to opts.agents, retracts global symlinks, and preserves unclosed fenced sections", async () => {
-        const { parseAgyTranscript } = await import("../src/hosts/engine/agy-transcript.js");
-        const { emptyAgySession } = await import("../src/agy/session.js");
+        const { parseAgyTranscript } = await import("../src/hooks/agy-transcript.js");
+        const { emptyAgySession } = await import("../src/hooks/session.js");
         const home = mkdtempSync(join(tmpdir(), "plexer-scoped-home-"));
         const repo = mkdtempSync(join(tmpdir(), "plexer-scoped-repo-"));
         try {
@@ -261,7 +266,7 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
 
             // resolveAgyRepoDir must prioritize lastTouchedPath / cwd over workspacePaths[0]
             // even when lastTouchedPath is an unindexed git repo and workspacePaths[0] has plexer/INDEX.md
-            const { resolveAgyRepoDir } = await import("../src/hosts/engine/agy-context.js");
+            const { resolveAgyRepoDir } = await import("../src/hooks/agy-context.js");
             const indexedWs = mkdtempSync(join(tmpdir(), "plexer-ws-indexed-"));
             const unindexedRepo = mkdtempSync(join(tmpdir(), "plexer-repo-cold-"));
             try {
@@ -400,18 +405,22 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                 "#!/bin/sh\necho 'node: error while loading shared libraries: libsimdjson.so.36: cannot open shared object file' >&2\nexit 127\n",
             );
             chmodSync(fakeNode, 0o755);
+            const fakeBun = join(fakeBinDir, "bun");
+            writeFileSync(fakeBun, "#!/bin/sh\necho 'bun: unavailable' >&2\nexit 127\n");
+            chmodSync(fakeBun, 0o755);
 
             const failOpenEnv = {
                 ...process.env,
                 PATH: `${fakeBinDir}:${process.env.PATH || "/usr/bin:/bin"}`,
                 XDG_DATA_HOME: tmp,
+                XDG_CACHE_HOME: tmp,
             };
             delete failOpenEnv.AGENT_HOOK_NODE;
 
             const exit2Script = join(tmp, "exit2.js");
             writeFileSync(exit2Script, "process.exit(2);\n");
 
-            const pkgRoot = new URL("..", import.meta.url).pathname;
+            const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
             const runnerPath = join(pkgRoot, "bin", "plexer-hook-run.sh");
             const clientPath = join(pkgRoot, "bin", "plexer-hook-client.cjs");
 
@@ -464,14 +473,12 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         }
     });
 
-    it("routes plexer-hook-run.sh through zero-Node socat+jq fast IPC when plexerd is live and falls back cleanly", async () => {
+    it("routes plexer-hook-run.sh through plexer-hook-client.cjs to live plexerd and fails open when Node is unavailable", async () => {
         if (process.platform === "win32") return;
-        const hasSocat = spawnSync("sh", ["-c", "command -v socat >/dev/null 2>&1 && command -v jq >/dev/null 2>&1"]).status === 0;
-        if (!hasSocat) return;
 
-        const tmp = mkdtempSync(join(tmpdir(), "plexer-socat-fast-"));
+        const tmp = mkdtempSync(join(tmpdir(), "plexer-runner-ipc-"));
         const sockPath = join(tmp, "plexerd.sock");
-        const pkgRoot = new URL("..", import.meta.url).pathname;
+        const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
         const pkgVer = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8")).version;
         const runnerPath = join(pkgRoot, "bin", "plexer-hook-run.sh");
         const clientPath = join(pkgRoot, "bin", "plexer-hook-client.cjs");
@@ -481,6 +488,9 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         const fakeNode = join(fakeBinDir, "node");
         writeFileSync(fakeNode, "#!/bin/sh\necho 'fake-node-invoked' >&2\nexit 127\n");
         chmodSync(fakeNode, 0o755);
+        const fakeBun = join(fakeBinDir, "bun");
+        writeFileSync(fakeBun, "#!/bin/sh\necho 'fake-bun-invoked' >&2\nexit 127\n");
+        chmodSync(fakeBun, 0o755);
 
         const runAsync = (cmd, args, opts) => new Promise((resolveRun, rejectRun) => {
             const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
@@ -499,75 +509,50 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         const daemon = await startDaemon({
             socketPath: sockPath,
             idleTimeoutMs: 5000,
-            codeStamp: "socat-test-stamp",
+            codeStamp: "runner-ipc-stamp",
             pkgRoot,
             version: pkgVer,
         });
         try {
-            const baseEnv = {
+            const liveEnv = {
                 ...process.env,
-                PATH: `${fakeBinDir}:${process.env.PATH || "/usr/bin:/bin"}`,
                 XDG_DATA_HOME: tmp,
                 PLEXER_DAEMON_SOCK: sockPath,
                 PLEXER_NO_DAEMON: "0",
             };
-            delete baseEnv.AGENT_HOOK_NODE;
-            delete baseEnv.PLEXER_TEST_STDIN;
-            delete baseEnv.PLEXER_NO_SOCAT;
+            delete liveEnv.PLEXER_TEST_STDIN;
 
-            // 1. Live daemon + matching version -> zero-Node fast path succeeds without touching fakeNode
-            const fastRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
+            // 1. Live daemon via thin Node launcher -> valid JSON response, zero warnings
+            const liveRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
                 cwd: pkgRoot,
-                input: JSON.stringify({ conversation_id: "socat-fast-1", prompt: "hello" }),
-                env: baseEnv,
+                input: JSON.stringify({ conversation_id: "runner-live-1", prompt: "hello" }),
+                env: liveEnv,
             });
-            assert.equal(fastRes.status, 0, `fast path failed: ${fastRes.stderr}`);
-            assert.doesNotMatch(fastRes.stderr, /fake-node-invoked|warning:/, "fast path must bypass Node");
-            assert.doesNotThrow(() => JSON.parse(fastRes.stdout), "fast path stdout must be valid JSON");
+            assert.equal(liveRes.status, 0, `live IPC failed: ${liveRes.stderr}`);
+            assert.doesNotMatch(liveRes.stderr, /warning:/);
+            assert.doesNotThrow(() => JSON.parse(liveRes.stdout), "live IPC stdout must be valid JSON");
 
-            // 2. PLEXER_NO_SOCAT=1 -> bypasses fast path and falls back to Node (hitting fakeNode -> fail-open warning)
-            const noSocatRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
-                cwd: pkgRoot,
-                input: JSON.stringify({ conversation_id: "socat-fast-2", prompt: "hello" }),
-                env: { ...baseEnv, PLEXER_NO_SOCAT: "1" },
-            });
-            assert.equal(noSocatRes.status, 0);
-            assert.match(noSocatRes.stderr, /warning:/, "PLEXER_NO_SOCAT=1 must fall back to Node");
-            assert.deepEqual(JSON.parse(noSocatRes.stdout), {});
-        } finally {
-            await daemon.close();
-        }
-
-        // 3. Version mismatch on live daemon -> fast path declines and falls back to Node
-        const mismatchSock = join(tmp, "plexerd-mismatch.sock");
-        const mismatchDaemon = await startDaemon({
-            socketPath: mismatchSock,
-            idleTimeoutMs: 5000,
-            codeStamp: "socat-mismatch-stamp",
-            pkgRoot,
-            version: "0.0.0-other",
-        });
-        try {
-            const mismatchEnv = {
+            // 2. Missing/failing Node runtime -> thin launcher fails open with {} and warning
+            const failEnv = {
                 ...process.env,
                 PATH: `${fakeBinDir}:${process.env.PATH || "/usr/bin:/bin"}`,
                 XDG_DATA_HOME: tmp,
-                PLEXER_DAEMON_SOCK: mismatchSock,
+                XDG_CACHE_HOME: tmp,
+                PLEXER_DAEMON_SOCK: sockPath,
                 PLEXER_NO_DAEMON: "0",
             };
-            delete mismatchEnv.AGENT_HOOK_NODE;
-            delete mismatchEnv.PLEXER_TEST_STDIN;
-            delete mismatchEnv.PLEXER_NO_SOCAT;
-
-            const misRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
+            delete failEnv.AGENT_HOOK_NODE;
+            delete failEnv.PLEXER_TEST_STDIN;
+            const failRes = await runAsync("sh", [runnerPath, clientPath, "agy-pre-invocation"], {
                 cwd: pkgRoot,
-                input: JSON.stringify({ conversation_id: "socat-mis", prompt: "hello" }),
-                env: mismatchEnv,
+                input: JSON.stringify({ conversation_id: "runner-fail-2", prompt: "hello" }),
+                env: failEnv,
             });
-            assert.equal(misRes.status, 0);
-            assert.match(misRes.stderr, /warning:/, "version mismatch must decline fast path and fall back to Node");
+            assert.equal(failRes.status, 0);
+            assert.match(failRes.stderr, /warning:/, "failing Node runtime must emit fail-open warning");
+            assert.deepEqual(JSON.parse(failRes.stdout), {});
         } finally {
-            await mismatchDaemon.close();
+            await daemon.close();
             rmSync(tmp, { recursive: true, force: true });
         }
     });

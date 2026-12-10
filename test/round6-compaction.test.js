@@ -5,17 +5,18 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../src/index.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/agy/session.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/hooks/session.js";
 import {
     computeReadPreToolWidening,
     evaluateAgyPreTool,
     rewriteSingleNpxPlexerCommand,
-} from "../src/agy/pre-tool.js";
-import { rewriteShellExplorationCommand } from "../src/agy/shell-rewrite.js";
-import { dispatchHostEvent, handleHostPreTool } from "../src/hosts/engine/dispatcher.js";
+} from "../src/hooks/engine/pre-tool.js";
+import { detectShellSourceEdit, rewriteShellExplorationCommand } from "../src/hooks/agy/shell-rewrite.js";
+import { parseAgyTranscript } from "../src/hooks/agy-transcript.js";
+import { dispatchHostEvent, handleHostPreTool } from "../src/hooks/dispatch.js";
 import { formatGrepResult } from "../src/search/grep-cli.js";
 import { queryPromptContext } from "../src/claude/hooks.js";
-import { relevantRetrieval } from "../src/claude/format.js";
+import { relevantRetrieval } from "../src/hooks/format.js";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..");
 
@@ -114,10 +115,18 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             );
             assert.equal(rewriteShellExplorationCommand("git log -n 2 -p src/api/auth.ts", { repoRoot: repo }), null);
 
-            // Unsafe or unindexed commands must NOT be rewritten
+            // Supported -l and translatable BRE rewrite cleanly; unsafe pipes/flags/backrefs/unindexed stay null
+            assert.match(
+                String(rewriteShellExplorationCommand("grep -l fn_10 src/api/auth.ts", { repoRoot: repo }) || ""),
+                /grep\s+fn_10\s+-l\s+--in\s+src\/api\/auth\.ts/,
+            );
+            assert.match(
+                String(rewriteShellExplorationCommand('grep -rn "a\\|b" src/api', { repoRoot: repo }) || ""),
+                /grep\s+'a\|b'\s+--in\s+src\/api/,
+            );
             assert.equal(rewriteShellExplorationCommand("cat src/api/auth.ts | grep fn_10", { repoRoot: repo }), null);
-            assert.equal(rewriteShellExplorationCommand("grep -l fn_10 src/api/auth.ts", { repoRoot: repo }), null);
-            assert.equal(rewriteShellExplorationCommand('grep -rn "a\\|b" src/api', { repoRoot: repo }), null);
+            assert.equal(rewriteShellExplorationCommand("grep -v fn_10 src/api/auth.ts", { repoRoot: repo }), null);
+            assert.equal(rewriteShellExplorationCommand('grep -rn "\\(a\\)\\1" src/api', { repoRoot: repo }), null);
             assert.equal(rewriteShellExplorationCommand('grep -rn "hello" public/language', { repoRoot: repo }), null);
             assert.equal(rewriteShellExplorationCommand("python3 - <<'EOF'\nprint(1)\nEOF", { repoRoot: repo }), null);
 
@@ -337,6 +346,92 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             );
             const txt = relevantRetrieval(ctx, {}, 4, { geminiProfile: false }) || "";
             assert.ok(Buffer.byteLength(txt, "utf8") <= 5200, `expected <=5200B non-Gemini multi-subsystem Q&A injection, got ${Buffer.byteLength(txt, "utf8")}B`);
+        } finally {
+            rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
+    it("guards backward smallFileWiden, >=5000ms WaitMsBeforeAsync, scratch-only inline writes, and stale transcript checkpoints", async () => {
+        const repo = makeRepo("plexer-r6-postrestart-");
+        try {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            const smallFile = join(repo, "src", "tokens.css");
+            writeFileSync(
+                smallFile,
+                `${Array.from({ length: 249 }, (_, i) => `--tok-${i + 1}: ${i + 1}px;`).join("\n")}\n`,
+                "utf8",
+            );
+            const modFile = join(repo, "src", "mod.js");
+            writeFileSync(modFile, "export const x = 1;\n", "utf8");
+            await buildGraph(repo, { force: true });
+
+            // 1. Explicit mid/bottom-half read on a small file must not widen StartLine backwards to 1
+            const midState = emptyAgySession();
+            const midPlan = computeReadPreToolWidening(
+                { Path: smallFile, StartLine: 141, EndLine: 249 },
+                repo,
+                midState,
+            );
+            assert.equal(midPlan, null, "explicit bottom-half read 141..249 must not widen StartLine back to 1");
+
+            // 2. WaitMsBeforeAsync >= 5000ms is left untouched; < 5000ms still bumps to 10000
+            const res5s = evaluateAgyPreTool(
+                {
+                    conversationId: "cid-wait-5s",
+                    toolCall: { name: "run_command", args: { CommandLine: "plexer read src/mod.js:L1-L1 --raw", WaitMsBeforeAsync: 5000 } },
+                },
+                { repoRoot: repo, agyState: emptyAgySession() },
+            );
+            assert.equal(res5s.overwrite?.WaitMsBeforeAsync, undefined);
+
+            const res2s = evaluateAgyPreTool(
+                {
+                    conversationId: "cid-wait-2s",
+                    toolCall: { name: "run_command", args: { CommandLine: "plexer read src/mod.js:L1-L1 --raw", WaitMsBeforeAsync: 2000 } },
+                },
+                { repoRoot: repo, agyState: emptyAgySession() },
+            );
+            assert.equal(res2s.overwrite?.WaitMsBeforeAsync, 10000);
+
+            // 3. Read-only/scratch inline writes & asset generators importing indexed modules must not false-positive deny; real repo writes still trigger
+            const tmpDiffCmd = `node -e 'const fs = require("node:fs"); const c = fs.readFileSync("src/mod.js", "utf8"); const tmp1 = "/tmp/diff_" + Date.now(); fs.writeFileSync(tmp1, c);'`;
+            assert.equal(detectShellSourceEdit(tmpDiffCmd, repo), null);
+
+            const mkdtempJoinCmd = `node -e 'import { mkdtempSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path"; const tmp = mkdtempSync(join(tmpdir(), "p-")); writeFileSync(join(tmp, "src/mod.js"), "x");'`;
+            assert.equal(detectShellSourceEdit(mkdtempJoinCmd, repo), null);
+
+            const pyTempDirCmd = `python3 -c 'import pathlib, shutil, tempfile\nwith tempfile.TemporaryDirectory() as tmp:\n    dst = pathlib.Path(tmp) / "src/mod.js"\n    shutil.copy("src/mod.js", dst)\n'`;
+            assert.equal(detectShellSourceEdit(pyTempDirCmd, repo), null);
+
+            const importRenderCmd = `node -e 'import { writeFileSync } from "node:fs"; import { x } from "./src/mod.js"; for (const [name, body] of Object.entries({ "out.svg": String(x) })) { writeFileSync(\`.github/img/\${name}\`, body); }'`;
+            assert.equal(detectShellSourceEdit(importRenderCmd, repo), null);
+
+            const realEditCmd = `node -e 'const fs = require("node:fs"); fs.writeFileSync("src/mod.js", "export const x = 2;\\n");'`;
+            const realHit = detectShellSourceEdit(realEditCmd, repo);
+            assert.ok(realHit && realHit.files.includes("src/mod.js"));
+
+            const varEditCmd = `node -e 'const fs = require("node:fs"); const p = "src/mod.js"; fs.writeFileSync(p, "export const x = 3;\\n");'`;
+            const varHit = detectShellSourceEdit(varEditCmd, repo);
+            assert.ok(varHit && varHit.files.includes("src/mod.js"));
+
+            const pyRealEditCmd = `python3 -c 'import pathlib; pathlib.Path("src/mod.js").write_text("export const x = 4;\\n")'`;
+            const pyRealHit = detectShellSourceEdit(pyRealEditCmd, repo);
+            assert.ok(pyRealHit && pyRealHit.files.includes("src/mod.js"));
+
+            // 4. Cold transcript replay with a historical CHECKPOINT followed by PLANNER_RESPONSE clears stale compaction anchors
+            const txPath = join(repo, "transcript.jsonl");
+            const entries = [
+                { step_index: 1, type: "USER_INPUT", content: "edit src/mod.js" },
+                { step_index: 2, type: "CHECKPOINT", content: "compacted" },
+                { step_index: 3, type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", content: "resumed after compaction" },
+                { step_index: 4, type: "USER_INPUT", content: "normal follow-up" },
+            ];
+            writeFileSync(txPath, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`, "utf8");
+            const replayState = emptyAgySession();
+            replayState.lastEditedFile = modFile;
+            parseAgyTranscript(txPath, replayState);
+            assert.deepEqual(replayState.postCompactAnchorFiles, []);
+            assert.equal(replayState.postCompactWorkingSetReady, false);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

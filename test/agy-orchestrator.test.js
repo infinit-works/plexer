@@ -4,13 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../src/index.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/agy/session.js";
-import { buildPlanExecutionHandoff } from "../src/agy/plan-handoff.js";
-import { detectCompactionReset, mergeSpan } from "../src/agy/spans.js";
-import { handleAgyPreInvocation } from "../src/hosts/engine/turn0.js";
-import { handleAgyPostTool } from "../src/hosts/engine/post-tool.js";
-import { handleAgyPreTool } from "../src/hosts/engine/dispatcher.js";
-import { parseAgyTranscript } from "../src/hosts/engine/agy-transcript.js";
+import { agySessionPath, detectCompactionReset, emptyAgySession, readAgySession, writeAgySession } from "../src/hooks/session.js";
+import { buildPlanExecutionHandoff } from "../src/hooks/agy/plan-handoff.js";
+import { mergeSpan } from "../src/util/spans.js";
+import { handleAgyPreInvocation } from "../src/hooks/engine/turn0.js";
+import { handleAgyPostTool } from "../src/hooks/engine/post-tool.js";
+import { handleAgyPreTool } from "../src/hooks/dispatch.js";
+import { parseAgyTranscript } from "../src/hooks/agy-transcript.js";
 import {
     GEMINI_HOOK_BUDGETS,
     GEMINI_NARROW_HOOK_BUDGETS,
@@ -20,7 +20,7 @@ import {
     isHighOrExtraHighEffortInput,
     isOrchestratorInput,
     resolveHookBudgets,
-} from "../src/hosts/engine/prompt/budget.js";
+} from "../src/hooks/prompt/budget.js";
 import {
     buildAgyCliArgs,
     normalizeAgyModelAlias,
@@ -162,6 +162,8 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
         const mixedSid = `orch-mix-${process.pid}-${Date.now()}`;
         const grillSid = `orch-grill-${process.pid}-${Date.now()}`;
         const noWsSid = `orch-nows-${process.pid}-${Date.now()}`;
+        const prevExploreGuard = process.env.PLEXER_EXPLORE_GUARD;
+        process.env.PLEXER_EXPLORE_GUARD = "1";
         try {
             const targetFile = join(repo, "src", "calc.js");
             const helperFile = join(repo, "src", "helper.js");
@@ -195,7 +197,8 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
                     { captureStdout: true },
                 ),
             );
-            assert.match(qaOut, /cite `file:Lx-Ly`, 0 calls if answered/);
+            assert.match(qaOut, /\[plexer\] (?:targets|pointers):/);
+            assert.match(qaOut, /computeTaxRate/);
             assert.doesNotMatch(qaOut, /draft plan/);
             let qaGuardMsg = "";
             for (let qt = 0; qt < 5; qt++) {
@@ -439,6 +442,8 @@ describe("Antigravity 1.5.14 Full-Matrix Orchestrator Support & Grader", () => {
                 assert.doesNotMatch(grillMsg, /planning turns elapsed.*exit_plan_mode/i);
             }
         } finally {
+            if (prevExploreGuard === undefined) delete process.env.PLEXER_EXPLORE_GUARD;
+            else process.env.PLEXER_EXPLORE_GUARD = prevExploreGuard;
             for (const sid of [qaSid, editSid, mixedSid, grillSid, noWsSid]) rmSync(agySessionPath(sid), { force: true });
             rmSync(repo, { recursive: true, force: true });
         }

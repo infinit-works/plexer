@@ -27,9 +27,9 @@ import {
     sqliteStorePath,
 } from "../src/storage/sqlite-store.js";
 import { startDaemon } from "../src/daemon/plexerd.js";
-import { sendDaemonRpc } from "../src/daemon/socket-path.js";
+import { sendDaemonRpc } from "../src/util/socket-path.js";
 import { handlePostEdit, handleStop, queryPromptContext, recordFileEdit } from "../src/claude/hooks.js";
-import { dispatchHostEvent } from "../src/hosts/engine/dispatcher.js";
+import { dispatchHostEvent } from "../src/hooks/dispatch.js";
 import { acquireLock, readSession, readStats, releaseLock, sessionPath } from "../src/util/state.js";
 import { readSourceFile } from "../src/util/source.js";
 import { walkDir } from "../src/util/fs.js";

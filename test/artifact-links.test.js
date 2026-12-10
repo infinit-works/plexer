@@ -16,7 +16,7 @@ import { loadGraphCached, invalidateGraphCaches } from "../src/context/graph-sto
 import { ARTIFACT_LINK_RELATIONS, RUNTIME_ARTIFACT_RELATIONS, WALK_RELATIONS, isArtifactNode, resolveSymbol } from "../src/context/symbol-query.js";
 import { personalizedPageRank } from "../src/ask/graph-rank.js";
 import { closeSqliteStores, openSqliteStore, prepareStmt } from "../src/storage/sqlite-store.js";
-import { fileReader } from "../src/util/span.js";
+import { fileReader } from "../src/util/spans.js";
 
 function makeTempRepo(prefix) {
     return mkdtempSync(join(tmpdir(), `plexer-art-${prefix}-`));

@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { buildGraph } from '../src/graph/build.js';
-import { agySessionPath, readAgySession, writeAgySession } from '../src/agy/session.js';
-import { handleAgyPreTool } from '../src/hosts/engine/dispatcher.js';
-import { handleAgyPostTool } from '../src/hosts/engine/post-tool.js';
-import { handleAgyPreInvocation, handleAgySessionStart } from '../src/hosts/engine/turn0.js';
-import { isFastGeminiModelProfile } from '../src/hosts/engine/prompt/budget.js';
-import { cleanPromptBoilerplate, isBroadMultiFileAuditPrompt } from '../src/hosts/engine/prompt/intent.js';
+import { agySessionPath, readAgySession, writeAgySession } from '../src/hooks/session.js';
+import { handleAgyPreTool } from '../src/hooks/dispatch.js';
+import { handleAgyPostTool } from '../src/hooks/engine/post-tool.js';
+import { handleAgyPreInvocation, handleAgySessionStart } from '../src/hooks/engine/turn0.js';
+import { isFastGeminiModelProfile } from '../src/hooks/prompt/budget.js';
+import { cleanPromptBoilerplate, isBroadMultiFileAuditPrompt } from '../src/hooks/prompt/intent.js';
 import { callTool } from '../src/mcp/tools.js';
 
 const AGY_PRETOOL_ALLOWED_KEYS = new Set(['decision', 'reason', 'permissionOverrides', 'overwrite']);
@@ -106,7 +106,7 @@ describe('Antigravity + Gemini 4 First-Class Cost & Protojson Contracts (v3)', (
                 prompt: 'Fix `reconcileLedgerBalance` in src/ledger.js',
             }, { captureStdout: true }));
             assert.equal(t0Res.injectSteps?.[0]?.systemMessage?.metadata, undefined);
-            assert.match(t0Res.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\(complete · \d+L file\)/);
+            assert.match(t0Res.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\(complete\)/);
             assert.equal(readAgySession(sid).turn0Delivered, 'pending');
 
             // 3. Simulate host dropping Turn-0 (PLANNER_RESPONSE appears without SYSTEM_SDK [plexer]) -> PreToolUse MUST NOT falsely deny read_file!

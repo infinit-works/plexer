@@ -4,15 +4,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { emptyAgySession, resetSessionForCompaction } from '../src/agy/session.js';
+import { emptyAgySession, resetSessionForCompaction } from '../src/hooks/session.js';
 import { decodeBatchPayload } from '../src/cli/batch.js';
 import { runCli } from '../src/cli/cli-main.js';
 import { startDaemon } from '../src/daemon/plexerd.js';
-import { sendDaemonRpc } from '../src/daemon/socket-path.js';
+import { sendDaemonRpc } from '../src/util/socket-path.js';
 import { isCacheableReadOnlyCommand, shouldAutoCompressCommand } from '../src/exec/compress.js';
 import { runExecCommand } from '../src/exec/run.js';
 import { buildGraph } from '../src/graph/build.js';
-import * as distillMod from '../src/hosts/engine/prompt/distill.js';
+import * as distillMod from '../src/hooks/prompt/distill.js';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -45,8 +45,8 @@ async function runCliCaptured(argv, opts = {}) {
 describe('v3.4 daemon, exec, CLI, prompt distill, and cycle-break regressions', () => {
     it('distillPromptQueries handles regex-metachar filenames, preserves superstrings, drops /app/ hardcoding, and hides internal exports', async () => {
         assert.deepEqual(Object.keys(distillMod), ['distillPromptQueries']);
-        const distillSrc = readFileSync(join(REPO_ROOT, 'src/hosts/engine/prompt/distill.js'), 'utf8');
-        const vocabSrc = readFileSync(join(REPO_ROOT, 'src/hosts/engine/prompt/vocab.js'), 'utf8');
+        const distillSrc = readFileSync(join(REPO_ROOT, 'src/hooks/prompt/distill.js'), 'utf8');
+        const vocabSrc = readFileSync(join(REPO_ROOT, 'src/hooks/prompt/vocab.js'), 'utf8');
         assert.equal(distillSrc.includes('/app/'), false, 'distill.js must have zero /app/ hardcoding');
         assert.equal(vocabSrc.includes('/app/'), false, 'vocab.js must have zero /app/ hardcoding');
 
@@ -168,6 +168,11 @@ describe('v3.4 daemon, exec, CLI, prompt distill, and cycle-break regressions', 
             'kubectl port-forward svc/web 8080:80',
             'terraform apply',
             'terraform destroy',
+            'git diff',
+            'git log',
+            'python3 script.py',
+            'gh pr view 10',
+            'stylua --check src/',
         ]) {
             assert.equal(shouldAutoCompressCommand(skip), false, `Command should NOT auto-compress: ${skip}`);
         }
@@ -176,8 +181,7 @@ describe('v3.4 daemon, exec, CLI, prompt distill, and cycle-break regressions', 
             'npm test',
             'node --test test/a.test.js',
             'pytest -v',
-            'git diff',
-            'git log',
+            'python3 tools/sert.py run --agent',
             'docker build .',
             'kubectl get pods',
             'terraform plan',

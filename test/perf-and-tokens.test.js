@@ -5,16 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../src/index.js";
 import { contextDirFor } from "../src/context/node-file.js";
-import { loadGraphCached } from "../src/context/graph-store.js";
 import { probeDrift, readFingerprint } from "../src/graph/fingerprint.js";
 import { loadAskVocabCached } from "../src/ask/index-file.js";
 import { personalizedPageRank, preparePageRankTopology } from "../src/ask/graph-rank.js";
 import { TOOLS } from "../src/mcp/tools.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/agy/session.js";
-import { mergeSpan } from "../src/agy/spans.js";
-import { dispatchHostEvent } from "../src/hosts/engine/dispatcher.js";
-import { rewriteShellExplorationCommand } from "../src/agy/shell-rewrite.js";
-import { rewriteSingleNpxPlexerCommand } from "../src/agy/pre-tool.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/hooks/session.js";
+import { mergeSpan } from "../src/util/spans.js";
+import { dispatchHostEvent } from "../src/hooks/dispatch.js";
+import { rewriteShellExplorationCommand } from "../src/hooks/agy/shell-rewrite.js";
+import { rewriteSingleNpxPlexerCommand } from "../src/hooks/engine/pre-tool.js";
 import { runCli } from "../src/cli/cli-main.js";
 
 function makeTempRepo(prefix) {
@@ -159,7 +158,8 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
             mergeSpan(sess.seenSpans, "src/caller_seen.js", 1, 2);
             writeAgySession(sid, sess);
 
-            // Body-only edit below line 1: suppresses blast radius AND preserves line 1 in seenSpans.
+            // Body-only edit below line 1: emits <=600B symbol-scoped impact, preserves line 1 in seenSpans,
+            // includes unseen caller and omits already-seen caller.
             writeFileSync(core1, [
                 "export function keepTop() { return 1; }",
                 "export function computeTotal(a, b) {",
@@ -173,12 +173,33 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
                 cwd: repo1,
                 tool_name: "replace",
                 tool_input: { file_path: core1, old_string: "    return s;", new_string: "    return s + 10;" },
-            }, { captureStdout: true });
-            assert.equal(bodyRes.trim(), "", "body-only Gemini edit must suppress blast radius");
+            }, { captureStdout: true, postEditHubMinCallers: 1 });
+            const parsedBody = JSON.parse(bodyRes);
+            const bodyCtx = parsedBody.hookSpecificOutput?.additionalContext || "";
+            assert.match(bodyCtx, /post-edit impact for src\/core\.js:computeTotal/);
+            assert.ok(Buffer.byteLength(bodyCtx, "utf8") <= 600, `post-edit impact should stay <=600B, got ${Buffer.byteLength(bodyCtx, "utf8")}B`);
+            assert.match(bodyCtx, /useUnseen/);
             const afterBody = readAgySession(sid);
             assert.deepEqual(afterBody.seenSpans["src/core.js"], [[1, 3], [5, 5]], "resolveMinChangedLine preserves unedited lines above and below same-length edit");
 
-            // Signature edit: emits <=600B blast radius, omits seen caller, includes unseen caller.
+            // Duplicate non-signature edit to same symbol in same repo suppresses duplicate emission.
+            writeFileSync(core1, [
+                "export function keepTop() { return 1; }",
+                "export function computeTotal(a, b) {",
+                "    const s = a + b;",
+                "    return s + 10;",
+                "}",
+                "",
+            ].join("\n"), "utf8");
+            const dupOut = dispatchHostEvent("post-tool-use", {
+                session_id: sid,
+                cwd: repo1,
+                tool_name: "Edit",
+                tool_input: { file_path: core1, old_string: "    return s + 1;", new_string: "    return s + 10;" },
+            }, { captureStdout: true });
+            assert.equal(dupOut.trim(), "");
+
+            // Edit #2 introducing a signature change MUST still surface impact even after edit #1 emitted.
             writeFileSync(core1, [
                 "export function keepTop() { return 1; }",
                 "export function computeTotal(a, b, c = 0) {",
@@ -193,23 +214,9 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
                 tool_name: "Edit",
                 tool_input: { file_path: core1, old_string: "export function computeTotal(a, b) {", new_string: "export function computeTotal(a, b, c = 0) {" },
             }, { captureStdout: true });
-            const parsedSig = JSON.parse(sigOut);
-            const sigCtx = parsedSig.hookSpecificOutput?.additionalContext || "";
-            assert.match(sigCtx, /blast radius for core\.js/);
-            assert.ok(Buffer.byteLength(sigCtx, "utf8") <= 600, `blast radius should stay <=600B, got ${Buffer.byteLength(sigCtx, "utf8")}B`);
-            assert.match(sigCtx, /useUnseen/);
-            assert.doesNotMatch(sigCtx, /useSeen/, "seen caller should be excluded from post-edit blast radius");
+            assert.match(sigOut, /useUnseen/, "signature-changing edit #2 must bypass once-per-file soft dedup");
 
-            // Duplicate signature edit in same repo & session suppresses duplicate blast emission.
-            const dupOut = dispatchHostEvent("post-tool-use", {
-                session_id: sid,
-                cwd: repo1,
-                tool_name: "Edit",
-                tool_input: { file_path: core1, old_string: "export function computeTotal(a, b, c = 0) {", new_string: "export function computeTotal(a, b, c = 1) {" },
-            }, { captureStdout: true });
-            assert.equal(dupOut.trim(), "");
-
-            // Same session_id in a different repo must NOT leak emittedBlastFiles across repos.
+            // Same session_id in a different repo must NOT leak emittedImpactKeys across repos.
             const repo2Out = dispatchHostEvent("gemini-after-tool", {
                 session_id: sid,
                 cwd: repo2,

@@ -7,18 +7,18 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildGraph } from '../src/graph/build.js';
-import { splitWorkspace } from '../src/graph/workspace.js';
+import { splitWorkspace } from '../src/workspace/workspace.js';
 import { loadGraphCached } from '../src/context/graph-store.js';
 import { contextDirFor } from '../src/util/paths.js';
-import { collectCoupledArtifacts, formatCoupledFooter, formatDriftNudge } from '../src/hosts/engine/prompt/drift-links.js';
-import { computeCoEditPointers, searchPromptContext } from '../src/hosts/engine/prompt/search.js';
-import { TERSE_DIRECTIVE } from '../src/hosts/engine/prompt/terse.js';
-import { formatRetrieval, relevantRetrieval } from '../src/claude/format.js';
+import { collectCoupledArtifacts, formatCoupledFooter } from '../src/hooks/engine/drift-links.js';
+import { computeCoEditPointers, searchPromptContext } from '../src/hooks/prompt/search.js';
+import { TERSE_DIRECTIVE } from '../src/hooks/prompt/terse.js';
+import { formatRetrieval } from '../src/hooks/format.js';
 import { mergePlexerHooks } from '../src/claude/settings-merge.js';
 import { installCodexHooks } from '../src/hosts/codex-hooks.js';
-import { handleAgyPreInvocation, handleTurn0Hook, refreshWorkspaceDirs } from '../src/hosts/engine/turn0.js';
-import { buildCrossArtifactDriftNudge, handleAgyPostTool, handleHostPostTool } from '../src/hosts/engine/post-tool.js';
-import { rewriteShellExplorationCommand } from '../src/agy/shell-rewrite.js';
+import { handleAgyPreInvocation, refreshWorkspaceDirs } from '../src/hooks/engine/turn0.js';
+import { buildCrossArtifactDriftNudge, handleAgyPostTool, handleHostPostTool } from '../src/hooks/engine/post-tool.js';
+import { rewriteShellExplorationCommand } from '../src/hooks/agy/shell-rewrite.js';
 import { shouldAutoCompressCommand } from '../src/exec/compress.js';
 import { PLEXER_CODE_MODE_TOOL_NAMES, isPlexerMcpTool } from '../src/mcp/tool-names.js';
 import { WORKSPACE_BATCH_OP_TO_TOOL } from '../src/mcp/workspace-tools.js';
@@ -93,8 +93,8 @@ describe('Phase 3: Turn-0 coupled footer & tiered artifact priority', () => {
         const footer = formatCoupledFooter(all);
         assert.ok(footer && /^coupled(?:\s*\([^)]+\))?:\s/.test(footer), `Expected coupled footer, got: ${footer}`);
         assert.ok(Buffer.byteLength(footer, 'utf8') <= 220, `Footer exceeded 220 B: ${Buffer.byteLength(footer, 'utf8')}`);
-        assert.ok(footer.includes('.github/workflows/ci.yml (workflow)'));
-        assert.ok(footer.includes('package.json (manifest)'));
+        assert.match(footer, /\.github\/workflows\/ci\.yml(?::L\d+)? \(workflow\)/);
+        assert.match(footer, /package\.json(?::L\d+)? \(manifest\)/);
 
         // 2. Two runtime links + doc_link: doc_link suppressed when prompt doesn't mention rawRef/flag
         const twoRuntimeGraph = {
@@ -177,7 +177,7 @@ describe('Phase 3: Turn-0 coupled footer & tiered artifact priority', () => {
             const coupledLine = activeMsg.split('\n').find((l) => /^coupled(?:\s*\([^)]+\))?:\s/.test(l));
             assert.ok(coupledLine, `Expected coupled: line in active Turn-0:\n${activeMsg}`);
             assert.ok(Buffer.byteLength(coupledLine, 'utf8') <= 220);
-            assert.ok(coupledLine.includes('.github/workflows/ci.yml (workflow)'), `Expected workflow link in ${coupledLine}`);
+            assert.match(coupledLine, /\.github\/workflows\/ci\.yml(?::L\d+)? \(workflow\)/, `Expected workflow link in ${coupledLine}`);
 
             // NC conceptual prompt -> strictly 0 B (`{}`)
             const ncStore = new Map();
@@ -237,10 +237,10 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
                 },
             }, { captureStdout: true, sessionStore: agyStore, getGraph });
             const agyState = agyStore.get('agy-drift');
-            assert.equal(agyState.pendingBlastRadius ?? null, null, 'Code blast stays suppressed for Turn-0 non-signature edit');
-            assert.ok(agyState.pendingAdvisory, 'Decoupled drift nudge must stage in pendingAdvisory');
-            assert.ok(Buffer.byteLength(agyState.pendingAdvisory, 'utf8') <= 180, `Drift nudge exceeded 180 B: ${agyState.pendingAdvisory}`);
-            assert.ok(agyState.pendingAdvisory.includes('.github/workflows/ci.yml (workflow)'));
+            assert.ok(agyState.pendingAdvisory, 'Post-edit symbol impact + drift nudge must stage in pendingAdvisory');
+            assert.ok(Buffer.byteLength(agyState.pendingAdvisory, 'utf8') <= 600, `Post-edit advisory exceeded 600 B: ${agyState.pendingAdvisory}`);
+            assert.ok(agyState.pendingAdvisory.includes('src/billing.js:computeInvoiceTotal'));
+            assert.match(agyState.pendingAdvisory, /\.github\/workflows\/ci\.yml(?::L\d+)? \(workflow\)/);
 
             // Repeat edit on same file in same session -> suppressed (once per edited file per session)
             agyState.pendingAdvisory = null;
@@ -290,8 +290,8 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
                 },
             }, { captureStdout: true, sessionStore: claudeStore, getGraph });
             const claudeCtx = JSON.parse(claudeRaw).hookSpecificOutput?.additionalContext || '';
-            assert.ok(/(?:verify coupled|check coupled|drift check)/i.test(claudeCtx) && claudeCtx.includes('.github/workflows/ci.yml (workflow)'), `Expected Claude drift nudge: ${claudeCtx}`);
-            assert.ok(Buffer.byteLength(claudeCtx, 'utf8') <= 180);
+            assert.ok(/(?:post-edit impact|verify coupled|check coupled|drift check)/i.test(claudeCtx) && /\.github\/workflows\/ci\.yml(?::L\d+)? \(workflow\)/.test(claudeCtx), `Expected Claude post-edit drift nudge: ${claudeCtx}`);
+            assert.ok(Buffer.byteLength(claudeCtx, 'utf8') <= 600);
 
             // 5. Cursor PostToolUse stages drift nudge in pendingAdvisory
             const cursorStore = new Map();
@@ -300,7 +300,7 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
                 cwd: repo,
                 file_path: join(repo, 'src', 'billing.js'),
             }, { captureStdout: true, sessionStore: cursorStore, getGraph });
-            assert.ok(cursorStore.get('cursor-drift')?.pendingAdvisory?.includes('.github/workflows/ci.yml (workflow)'));
+            assert.match(cursorStore.get('cursor-drift')?.pendingAdvisory ?? '', /\.github\/workflows\/ci\.yml(?::L\d+)? \(workflow\)/);
 
             // 6. Shell-edit PostToolUse (`echo ... >> src/billing.js`) invalidates spans & emits drift nudge
             const shellStore = new Map();
@@ -314,7 +314,7 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
                 tool_input: { command: 'echo "// note" >> src/billing.js' },
             }, { captureStdout: true, sessionStore: shellStore, getGraph });
             const shellCtx = JSON.parse(shellRaw).hookSpecificOutput?.additionalContext || '';
-            assert.ok(shellCtx.includes('.github/workflows/ci.yml (workflow)'), `Expected shell-edit drift nudge: ${shellCtx}`);
+            assert.match(shellCtx, /\.github\/workflows\/ci\.yml(?::L\d+)? \(workflow\)/, `Expected shell-edit drift nudge: ${shellCtx}`);
             assert.equal(shellStore.get('shell-drift')?.seenSpans?.['src/billing.js'], undefined, 'Shell redirect must invalidate seenSpans');
         } finally {
             rmSync(repo, { recursive: true, force: true });
@@ -552,10 +552,10 @@ describe('Phase 4 & H2/H4/H8: Multi-query inlining, hook-runner, H2 sync refresh
         assert.ok(claudeCmd.includes('plexer-hook-run.sh') && claudeCmd.includes('plexer-hooks.cjs'));
         assert.equal(claudeCmd.includes(REPO_ROOT), false, `settings-merge must not embed machine-local absolute path: ${claudeCmd}`);
 
-        // Phase 4: rules/AGENTS.md includes valid batch subcommands and stays compact
+        // Phase 4: rules/AGENTS.md references canonical verbs and stays compact
         const agentsMd = readFileSync(join(REPO_ROOT, 'rules', 'AGENTS.md'), 'utf8');
-        assert.ok(agentsMd.includes('ask|read|view|callers|callees|grep|skeleton|map|patch|rename'));
-        assert.ok(Buffer.byteLength(agentsMd, 'utf8') <= 640);
+        assert.ok(agentsMd.includes('plexer grep') && agentsMd.includes('plexer blast --diff') && agentsMd.includes('plexer rename'));
+        assert.ok(Buffer.byteLength(agentsMd, 'utf8') <= 1000);
 
         // H2 + H8 + shell-rewrite --glob on a real temp repo
         const repo = makeTempDir('plexer-h2-h8-v34-');

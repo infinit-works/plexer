@@ -2,9 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const VIEWER_DIR = new URL("../src/viewer/", import.meta.url).pathname;
+const VIEWER_DIR = fileURLToPath(new URL("../src/viewer/", import.meta.url));
 
 function stripModuleDirectives(src) {
   return src
@@ -15,7 +16,7 @@ function stripModuleDirectives(src) {
 
 function loadViewerSpatialHarness() {
   const ctxStub = {
-    ops: { beginPath: 0, fill: 0, stroke: 0, arc: 0, fillText: 0, fontSet: 0, lineTo: 0, quad: 0, fillRect: 0 },
+    ops: { beginPath: 0, fill: 0, stroke: 0, arc: 0, arcTo: 0, fillText: 0, fontSet: 0, lineTo: 0, quad: 0, bezier: 0, fillRect: 0 },
     save() {},
     restore() {},
     scale() {},
@@ -25,7 +26,7 @@ function loadViewerSpatialHarness() {
     moveTo() {},
     lineTo() { this.ops.lineTo++; },
     arc() { this.ops.arc++; },
-    arcTo() {},
+    arcTo() { this.ops.arcTo++; },
     closePath() {},
     fill() { this.ops.fill++; },
     stroke() { this.ops.stroke++; },
@@ -34,6 +35,7 @@ function loadViewerSpatialHarness() {
     setLineDash() {},
     measureText(t) { return { width: String(t || "").length * 6.5 }; },
     quadraticCurveTo() { this.ops.quad++; },
+    bezierCurveTo() { this.ops.bezier++; },
     set font(v) { this.ops.fontSet++; this._font = v; },
     get font() { return this._font ?? ""; },
     fillStyle: "",
@@ -43,6 +45,7 @@ function loadViewerSpatialHarness() {
     textAlign: "center",
     textBaseline: "middle",
     lineJoin: "round",
+    lineCap: "butt",
   };
   const canvasStub = {
     width: 1200,
@@ -53,6 +56,7 @@ function loadViewerSpatialHarness() {
     getBoundingClientRect() { return { left: 0, top: 0, width: 1200, height: 800 }; },
     addEventListener() {},
   };
+  const clockNow = 10_000;
   const vmCtx = vm.createContext({
     document: {
       getElementById: (id) => (id === "graph-canvas" ? canvasStub : id === "graph-gl-canvas" ? null : {
@@ -65,12 +69,12 @@ function loadViewerSpatialHarness() {
       documentElement: { classList: { contains: () => false } },
     },
     window: { innerWidth: 1200, devicePixelRatio: 1 },
-    performance: { now: () => Date.now() },
+    performance: { now: () => clockNow },
     Map, Set, Array, Object, Number, String, Boolean, Math,
     Float32Array, Float64Array, Uint32Array, Uint16Array, Uint8Array, Int32Array,
   });
 
-  const files = ["state.js", "spatial.js", "lod.js", "gl-renderer.js", "renderer.js"];
+  const files = ["state.js", "curves.js", "vendor/pretext.js", "text-layout.js", "spatial.js", "lod.js", "gl-renderer.js", "renderer.js"];
   const combined = files
     .map((f) => `// --- ${f} ---\n${stripModuleDirectives(readFileSync(join(VIEWER_DIR, f), "utf8"))}`)
     .join("\n\n");
@@ -78,15 +82,20 @@ function loadViewerSpatialHarness() {
   vm.runInContext(
     `${combined}\n` +
       `globalThis.__api = {\n` +
-      `  state, dirGroupOf, createSoABuffers, layoutGraph, buildHierarchyTree,\n` +
+      `  state, dirGroupOf, createSoABuffers, syncSoAPositionsFromNodes, shouldUseBundledEdges, computeHighwayMix,\n` +
+      `  computePortAnchoredCubic, computePortSlotBias, ensureEdgeCubicGeom, evalCubic, splitCubicPrefix, splitCubicSubcurve, setCameraTarget,\n` +
+      `  layoutGraph, buildHierarchyTree,\n` +
       `  buildSpatialQuadtree, assignLabelZoomThresholds, buildBundledEdges, syncNodeVisualTargets,\n` +
-      `  clampNodeToContainer, hitTestNode, hitTestClusterContainer, hitTestClusterHeader,\n` +
+      `  hitTestNode, hitTestClusterContainer, hitTestClusterHeader,\n` +
       `  drawCanvas, lastDrawnNodeLabelBoxes, rebuildClusterHulls, updateClusterHullsFast,\n` +
       `  restoreOrComputeLayout, snapshotLayoutToCache,\n` +
+      `  CANVAS_THEME_DARK, CANVAS_THEME_LIGHT, resolveThemeAccentColor, startCanvasThemeTransition, getCanvasTheme,\n` +
+      `  prepareLabelEntry, measureTextWidthFast, fitSingleLinePretext, fitTextLinesPretext, fitAdaptiveTextPretext, insertCodeBreakHints, isPretextEngineActive,\n` +
       `};`,
     vmCtx
   );
   vmCtx.__api.ctxStub = ctxStub;
+  vmCtx.__api.now = () => clockNow;
   return vmCtx.__api;
 }
 
@@ -100,11 +109,11 @@ function assertStrictNestingInvariants(api, label) {
       const a = siblings[i];
       for (let j = i + 1; j < siblings.length; j++) {
         const b = siblings[j];
-        const dist = Math.hypot(a.cx - b.cx, a.cy - b.cy);
-        const minAllowed = a.r + b.r - 1e-3;
-        assert.ok(
-          dist >= minAllowed,
-          `${label}: sibling overlap under ${parentKey || "<root>"} between ${a.key} and ${b.key} (dist=${dist.toFixed(2)} < ${minAllowed.toFixed(2)})`
+        const overlaps = a.maxX > b.minX + 1e-3 && a.minX < b.maxX - 1e-3 && a.maxY > b.minY + 1e-3 && a.minY < b.maxY - 1e-3;
+        assert.equal(
+          overlaps,
+          false,
+          `${label}: sibling overlap under ${parentKey || "<root>"} between ${a.key} and ${b.key}`
         );
       }
     }
@@ -115,10 +124,10 @@ function assertStrictNestingInvariants(api, label) {
     checkSiblingsNonOverlap(ch, parent.key);
     for (const c of ch) {
       if (parent.kind !== "root") {
-        const dist = Math.hypot(c.cx - parent.cx, c.cy - parent.cy);
+        const topBound = parent.contentMinY ?? parent.minY;
         assert.ok(
-          dist + c.r <= parent.r + 1e-2,
-          `${label}: child ${c.key} escapes parent ${parent.key} (dist+r=${(dist + c.r).toFixed(2)} > ${parent.r.toFixed(2)})`
+          c.minX >= parent.minX - 1e-2 && c.maxX <= parent.maxX + 1e-2 && c.minY >= topBound - 1e-2 && c.maxY <= parent.maxY + 1e-2,
+          `${label}: child ${c.key} escapes parent ${parent.key}`
         );
       }
       walk(c);
@@ -128,10 +137,13 @@ function assertStrictNestingInvariants(api, label) {
 
   for (const n of state.nodes) {
     assert.ok(n.containerKey, `${label}: node ${n.id} must have containerKey`);
-    const dist = Math.hypot(n.x - n.containerCx, n.y - n.containerCy);
+    const c = state.clusterContainerByKey.get(n.containerKey);
+    assert.ok(c, `${label}: node ${n.id} container ${n.containerKey} must exist`);
+    const hw = n.hw ?? n.radius, hh = n.hh ?? n.radius, topBound = c.contentMinY ?? c.minY;
     assert.ok(
-      dist + n.radius <= n.containerR + 1e-2,
-      `${label}: node ${n.id} escapes its container ${n.containerKey} (dist+r=${(dist + n.radius).toFixed(2)} > ${n.containerR.toFixed(2)})`
+      n.x - hw >= c.minX - 1e-2 && n.x + hw <= c.maxX + 1e-2 &&
+      n.y - hh >= topBound - 1e-2 && n.y + hh <= c.maxY + 1e-2,
+      `${label}: node ${n.id} escapes its container ${n.containerKey}`
     );
   }
 }
@@ -229,7 +241,7 @@ describe("plexer viz nested circle file grouping", () => {
     }
   });
 
-  it("clamps bounded dragged nodes inside their container and hit-tests deepest nested circle", () => {
+  it("hit-tests deepest nested container cleanly without mutable drag-clamp bounds", () => {
     const api = loadViewerSpatialHarness();
     const nodes = [
       { id: "src/a/x.js::f1", label: "f1", path: "src/a/x.js", fileGroup: "src/a/x.js", dirGroup: "src/a", radius: 8, degree: 2 },
@@ -244,13 +256,52 @@ describe("plexer viz nested circle file grouping", () => {
     api.layoutGraph(nodes);
 
     const n0 = nodes[0];
-    const far = api.clampNodeToContainer(n0, n0.containerCx + 5000, n0.containerCy - 5000);
-    const dist = Math.hypot(far.x - n0.containerCx, far.y - n0.containerCy);
-    assert.ok(dist + n0.radius <= n0.containerR - 3.5, "bounded drag must keep node strictly inside its file circle");
-
+    assert.equal(n0.containerKey, "src/a/x.js");
     api.state.cam = { x: 0, y: 0, k: 1.5 };
-    const hit = api.hitTestClusterContainer(0, 0, { x: n0.containerCx, y: n0.containerCy });
+    const hit = api.hitTestClusterContainer(0, 0, { x: n0.x, y: n0.y });
     assert.equal(hit?.key, "src/a/x.js", "hierarchical hit-test must return the deepest enclosing file container");
+  });
+
+  it("orders core zones left-to-right by dependency flow, compacts peripheral zones below core, and builds anchored folder highways", () => {
+    const api = loadViewerSpatialHarness();
+    const nodes = [
+      { id: "src/cli/main.js", label: "main.js", path: "src/cli/main.js", fileGroup: "src/cli/main.js", dirGroup: "src/cli", degree: 4, symCount: 6 },
+      { id: "src/core/engine.js", label: "engine.js", path: "src/core/engine.js", fileGroup: "src/core/engine.js", dirGroup: "src/core", degree: 5, symCount: 8 },
+      { id: "src/util/db.js", label: "db.js", path: "src/util/db.js", fileGroup: "src/util/db.js", dirGroup: "src/util", degree: 4, symCount: 5 },
+      { id: "bench/fixtures/f1.js", label: "f1.js", path: "bench/fixtures/f1.js", fileGroup: "bench/fixtures/f1.js", dirGroup: "bench", degree: 1, symCount: 1 },
+      { id: "bench/fixtures/f2.js", label: "f2.js", path: "bench/fixtures/f2.js", fileGroup: "bench/fixtures/f2.js", dirGroup: "bench", degree: 1, symCount: 1 },
+    ];
+    const edges = [
+      { source: "src/cli/main.js", target: "src/core/engine.js", weight: 6, sourceNode: nodes[0], targetNode: nodes[1] },
+      { source: "src/core/engine.js", target: "src/util/db.js", weight: 6, sourceNode: nodes[1], targetNode: nodes[2] },
+      { source: "src/cli/main.js", target: "src/util/db.js", weight: 3, sourceNode: nodes[0], targetNode: nodes[2] },
+    ];
+    api.state.activeTab = "files";
+    api.state.nodes = nodes;
+    api.state.edges = edges;
+    api.state.nodeById = new Map(nodes.map((n) => [n.id, n]));
+    api.createSoABuffers(nodes, edges);
+    api.layoutGraph(nodes);
+    api.buildBundledEdges();
+
+    assertStrictNestingInvariants(api, "dependency-flow-map");
+    const cCli = api.state.clusterContainerByKey.get("src/cli");
+    const cCore = api.state.clusterContainerByKey.get("src/core");
+    const cUtil = api.state.clusterContainerByKey.get("src/util");
+    const cSrc = api.state.clusterContainerByKey.get("src");
+    const cBench = api.state.clusterContainerByKey.get("bench/fixtures");
+    assert.ok(cCli.cx < cCore.cx && cCore.cx < cUtil.cx, `expected Left->Right dependency flow (cli=${cCli.cx} < core=${cCore.cx} < util=${cUtil.cx})`);
+    assert.equal(cBench.isPeripheral, true, "bench/fixtures must be marked peripheral");
+    assert.ok(cBench.minY >= cSrc.maxY - 1e-2, "peripheral band must pack below core src container");
+    assert.ok(nodes[3].w < nodes[0].w, "peripheral fixture cards must be more compact than core source cards");
+    assert.ok(api.state.bundledEdges.length >= 2, "must build aggregated inter-folder highways");
+
+    // Verify syncSoAPositionsFromNodes preserves rectangular hw/hh after a SoA rebuild (SSE/reload path)
+    api.state.soa.hw.fill(10);
+    api.state.soa.hh.fill(10);
+    api.syncSoAPositionsFromNodes();
+    assert.ok(api.state.soa.hw[0] > api.state.soa.hh[0] && api.state.soa.hw[0] === nodes[0].hw, "syncSoAPositionsFromNodes must keep rectangular card hw/hh in SoA");
+    assert.equal(api.shouldUseBundledEdges(edges.length, 0.14, false), true, "macro highways must remain active at overview zoom while focus springs settle");
   });
 
   it("concatenates all VIEWER_ESM_ORDER modules cleanly in exportViz with zero top-level syntax/redeclaration errors", async () => {
@@ -319,13 +370,14 @@ describe("plexer viz nested circle file grouping", () => {
       `Canvas2D fallback overview should macro-aggregate sub-pixel leaves, got ${api.ctxStub.ops.arc} arcs`
     );
 
-    // 2. Hovering a large directory must stay neutral, not start a rAF loop, and not explode draw ops
+    // 2. Hovering a large directory must stay O(1) neutral (smooth scalar hover fade without full-graph iteration)
     api.state.hoveredClusterKey = "src/core";
     const t0 = performance.now();
     const movingDir = api.syncNodeVisualTargets(false, 16);
     const syncMs = performance.now() - t0;
-    assert.equal(movingDir, false, "container hover must not trigger a multi-frame rAF transition loop");
+    assert.equal(movingDir, true, "container hover should run lightweight O(1) scalar fade-in");
     assert.equal(api.state.channelsAreNeutral, true, "container hover must preserve neutral fast-path");
+    assert.ok(api.state.hoverClusterMix > 0 && api.state.hoverClusterMix < 1, "container hover mix should ramp smoothly");
     assert.ok(syncMs < 2, `container hover sync should be O(1) (< 2ms), got ${syncMs.toFixed(2)}ms`);
 
     resetOps();
@@ -334,17 +386,26 @@ describe("plexer viz nested circle file grouping", () => {
     assert.ok(api.ctxStub.ops.fillText < 80, `container hover must not explode child labels, got ${api.ctxStub.ops.fillText}`);
     assert.ok(api.ctxStub.ops.fontSet <= 8, `container hover must deduplicate ctx.font, got ${api.ctxStub.ops.fontSet}`);
 
-    // 3. Hovering a single node must stay neutral, not start a rAF loop, and draw only O(deg) edges
+    // 3. Hovering a single node must stay O(1) neutral and draw only O(deg) edges
     api.state.hoveredClusterKey = null;
     api.state.hoveredId = nodes[0].id;
     const movingNode = api.syncNodeVisualTargets(false, 16);
-    assert.equal(movingNode, false, "node hover must not trigger full-graph dimming animation loop");
+    assert.equal(movingNode, true, "node hover should run lightweight O(1) scalar fade-in");
     assert.equal(api.state.channelsAreNeutral, true, "node hover must preserve neutral fast-path");
+    assert.ok(api.state.hoverNodeMix > 0, "node hover mix should ramp smoothly");
 
     resetOps();
     api.drawCanvas();
     assert.ok(api.ctxStub.ops.beginPath < 140, `node hover beginPath should stay O(deg), got ${api.ctxStub.ops.beginPath}`);
     assert.ok(api.ctxStub.ops.fillText < 80, `node hover fillText should stay bounded, got ${api.ctxStub.ops.fillText}`);
+
+    // Settling hover-out must return to completely idle (false) within ~350ms
+    api.state.hoveredId = null;
+    let stillMoving = true;
+    for (let f = 0; f < 30; f++) stillMoving = api.syncNodeVisualTargets(false, 16);
+    assert.equal(stillMoving, false, "hover fade-out must settle to idle cleanly");
+    assert.equal(api.state.hoverNodeMix, 0, "hoverNodeMix must settle to 0");
+    assert.equal(api.state.lastHoveredId, null, "lastHoveredId must clear after fade-out");
   });
 
   it("culls overlapping resting node labels via AABB, bumps glContainersVer on empty graph, picks nearest node in Quadtree.hitTest, and colors Context containers accurately", () => {
@@ -393,8 +454,8 @@ describe("plexer viz nested circle file grouping", () => {
     // 3. Context view containers must use KIND_COLORS and omit trailing '/'
     api.state.activeTab = "context";
     const ctxNodes = [
-      { id: "c1", label: "ChangedA", dirGroup: "changed", fileGroup: "src/a.js", kind: "changed", path: "src/a.js", radius: 10, degree: 2, color: "#f59e0b" },
-      { id: "c2", label: "AffectedB", dirGroup: "affected", fileGroup: "src/b.js", kind: "affected", path: "src/b.js", radius: 10, degree: 1, color: "#f87171" },
+      { id: "c1", label: "ChangedA", dirGroup: "changed", fileGroup: "src/a.js", kind: "changed", path: "src/a.js", radius: 10, degree: 2, color: "#ffba52" },
+      { id: "c2", label: "AffectedB", dirGroup: "affected", fileGroup: "src/b.js", kind: "affected", path: "src/b.js", radius: 10, degree: 1, color: "#8fa3ff" },
     ];
     api.state.nodes = ctxNodes;
     api.state.nodeById = new Map(ctxNodes.map((n) => [n.id, n]));
@@ -403,7 +464,7 @@ describe("plexer viz nested circle file grouping", () => {
     const changedC = api.state.clusterContainerByKey.get("changed");
     assert.ok(changedC, "Context view must create 'changed' container");
     assert.equal(changedC.label, "changed", "Context container label must not append '/'");
-    assert.equal(changedC.color, "#f59e0b", "Context container must use KIND_COLORS['changed']");
+    assert.equal(changedC.color, "#ffba52", "Context container must use KIND_COLORS['changed']");
 
     // 4. Empty graph layout (N === 0) must bump glContainersVer so WebGL2 clears stale containers
     const verBefore = api.state.glContainersVer;
@@ -603,7 +664,7 @@ describe("plexer viz nested circle file grouping", () => {
       },
       location: { search: "?tab=modules", hash: "" },
       history: { replaceState() {}, pushState() {} },
-      performance: { now: () => Date.now() },
+      performance: { now: () => 0 },
       requestAnimationFrame: () => 1,
       cancelAnimationFrame() {},
       CSS: { escape: (s) => String(s) },
@@ -689,5 +750,209 @@ describe("plexer viz nested circle file grouping", () => {
     api.state.fileColorBy = "kind";
     const byKind = api.buildFilesView();
     assert.ok(byKind.legend.some((l) => l.key === "doc"), "fileColorBy='kind' legend must list file kinds");
+  });
+
+  it("runs @chenglou/pretext layout engine with OffscreenCanvas for code-aware 2-line wrapping and reduced canvas label culling", async () => {
+    const prevOffscreen = globalThis.OffscreenCanvas;
+    class MockOffscreenCanvas {
+      constructor(w, h) { this.width = w; this.height = h; }
+      getContext() {
+        let curFont = "16px sans-serif";
+        return {
+          get font() { return curFont; },
+          set font(v) { curFont = String(v || curFont); },
+          measureText(s) {
+            const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+            const px = m ? Number(m[1]) : 16;
+            const text = String(s || "");
+            let w = 0;
+            for (let i = 0; i < text.length; i++) {
+              const ch = text[i];
+              if (ch === "\u200B") continue;
+              w += ch === " " ? px * 0.28 : /[iljI.,:|']/.test(ch) ? px * 0.28 : /[mwMW]/.test(ch) ? px * 0.78 : px * 0.54;
+            }
+            return { width: w };
+          },
+        };
+      }
+    }
+    try {
+      globalThis.OffscreenCanvas = MockOffscreenCanvas;
+      const tl = await import("../src/viewer/text-layout.js");
+      tl.resetTextEngineProbeForTests();
+      assert.equal(tl.isPretextEngineActive(), true, "must activate real @chenglou/pretext when OffscreenCanvas is available");
+      const natW = tl.measureTextWidthFast("applyPreservedNodeLayout", 10, 600);
+      assert.ok(natW > 60 && natW < 240, `expected realistic pixel width, got ${natW}`);
+
+      // Code-aware 2-line wrapping avoids truncating camelCase symbols inside a medium card
+      const wrapped = tl.fitTextLinesPretext("applyPreservedNodeLayout", 84, 10, 600, 2);
+      assert.equal(wrapped.lines.length, 2, `expected 2 wrapped lines, got ${JSON.stringify(wrapped.lines)}`);
+      assert.equal(wrapped.truncated, false, "camelCase symbol should fit cleanly across 2 lines without truncation");
+      assert.equal(wrapped.lines.join(""), "applyPreservedNodeLayout");
+
+      // Single-line fitting produces exact-width ellipsis without overflow
+      const clamped = tl.fitSingleLinePretext("applyPreservedNodeLayout", 70, 10, 600);
+      assert.equal(clamped.truncated, true);
+      assert.ok(clamped.text.endsWith("…") && clamped.text.length >= 6);
+      assert.ok(clamped.tw <= 76, `clamped width ${clamped.tw} should stay within budget`);
+      // Adaptive Pretext fitting shrinks font & wraps cleanly to avoid truncation on narrow tiles
+      const prepared = tl.prepareLabelEntry("applyPreservedNodeLayout", 600, "ui", true);
+      const adaptive = tl.fitAdaptiveTextPretext(prepared, 62, 46, [11, 9.5, 8.2], 3, 600, "ui", 1.15);
+      assert.equal(adaptive.truncated, false, "adaptive Pretext fitter should fit camelCase identifier without truncation");
+      assert.ok(adaptive.lines.length >= 2 && adaptive.lines.length <= 3, `expected 2-3 wrapped lines, got ${JSON.stringify(adaptive.lines)}`);
+      assert.equal(adaptive.lines.join(""), "applyPreservedNodeLayout");
+    } finally {
+      globalThis.OffscreenCanvas = prevOffscreen;
+    }
+
+    // Reduced canvas label culling: 600 visible cards in viewport must draw well over the old 420 cap
+    const api = loadViewerSpatialHarness();
+    api.state.activeTab = "files";
+    const nodes = [];
+    for (let i = 0; i < 600; i++) {
+      const col = i % 24, row = Math.floor(i / 24);
+      nodes.push({
+        id: `src/mod${col}/file_${i}.js`,
+        label: `file_${i}.js`,
+        path: `src/mod${col}/file_${i}.js`,
+        kind: "file",
+        dirGroup: `src/mod${col}`,
+        fileGroup: `src/mod${col}/file_${i}.js`,
+        degree: 2 + (i % 5),
+        symCount: 4,
+        color: "#8fa3ff",
+        x: col * 58,
+        y: row * 28,
+        w: 50,
+        h: 22,
+        hw: 25,
+        hh: 11,
+        radius: 25,
+      });
+    }
+    api.state.nodes = nodes;
+    api.state.edges = [];
+    api.state.nodeById = new Map(nodes.map((n) => [n.id, n]));
+    api.createSoABuffers(nodes, []);
+    api.assignLabelZoomThresholds(nodes);
+    api.syncSoAPositionsFromNodes();
+    api.buildSpatialQuadtree(nodes);
+    api.state.cam = { x: 20, y: 20, k: 0.72 };
+    api.drawCanvas();
+    assert.ok(
+      api.lastDrawnNodeLabelBoxes.length >= 500,
+      `expected >= 500 visible card labels after lifting 420 cap, got ${api.lastDrawnNodeLabelBoxes.length}`
+    );
+  });
+
+  it("imports rebuildClusterHulls in app.js, resolves M3E light accents, and smoothly interpolates canvas theme transitions", () => {
+    const appSrc = readFileSync(join(VIEWER_DIR, "app.js"), "utf8");
+    assert.match(appSrc, /import\s*\{[\s\S]*\brebuildClusterHulls\b[\s\S]*\}\s*from\s*"\.\/spatial\.js"/, "app.js must import rebuildClusterHulls from ./spatial.js");
+    assert.match(appSrc, /startViewTransition/, "app.js must support View Transitions API circular reveal for theme switching");
+
+    const api = loadViewerSpatialHarness();
+    assert.equal(api.resolveThemeAccentColor("#8fa3ff", false), "#8fa3ff");
+    assert.equal(api.resolveThemeAccentColor("#8fa3ff", true), "#3b50b2");
+    assert.equal(api.resolveThemeAccentColor("#ffb4ab", true), "#ba1a1a");
+
+    const verBefore = api.state.glContainersVer;
+    api.startCanvasThemeTransition(api.CANVAS_THEME_DARK, api.CANVAS_THEME_LIGHT, 280);
+    assert.ok(api.state.glContainersVer > verBefore, "theme transition must invalidate WebGL container colors");
+    assert.ok(api.state.themeTransition, "themeTransition must start active");
+    api.state.themeTransition.progress = 0.5;
+    const mid = api.getCanvasTheme();
+    assert.notEqual(mid.cardBg, api.CANVAS_THEME_DARK.cardBg, "midpoint theme must interpolate away from dark cardBg");
+    assert.notEqual(mid.cardBg, api.CANVAS_THEME_LIGHT.cardBg, "midpoint theme must interpolate toward light cardBg");
+    api.syncNodeVisualTargets(true, 16);
+    assert.equal(api.state.themeTransition, null, "snap sync must settle themeTransition cleanly");
+  });
+
+  it("computes port-anchored cubic S-curves, zoom highway crossfade, rounded selection waves, and M3E spring camera settle", () => {
+    const api = loadViewerSpatialHarness();
+    const out = {};
+    // Horizontal L->R: exits right edge of source, enters left edge of target
+    api.computePortAnchoredCubic(0, 0, 40, 14, 220, 40, 40, 14, false, out);
+    assert.ok(out.p0x > 40, "horizontal L->R must exit right edge of source");
+    assert.ok(out.p3x < 180, "horizontal L->R must enter left edge of target");
+    assert.ok(out.c1x > out.p0x && out.c2x < out.p3x, "control handles must extend horizontally outward");
+
+    // Vertical stacked: exits bottom edge, enters top edge
+    api.computePortAnchoredCubic(0, 0, 40, 14, 10, 120, 40, 14, false, out);
+    assert.ok(out.p0y > 14, "vertical stacked must exit bottom edge");
+    assert.ok(out.p3y < 106, "vertical stacked must enter top edge");
+
+    // Bidirectional separation produces distinct vertical port tracks
+    const fwd = {}, rev = {};
+    api.computePortAnchoredCubic(0, 0, 40, 14, 220, 0, 40, 14, true, fwd);
+    api.computePortAnchoredCubic(220, 0, 40, 14, 0, 0, 40, 14, true, rev);
+    assert.notEqual(fwd.p0y, rev.p0y, "bidirectional edges must separate into distinct tracks");
+
+    // De Casteljau prefix & subcurve split endpoints match evalCubic
+    const pref = {};
+    api.splitCubicPrefix(fwd.p0x, fwd.p0y, fwd.c1x, fwd.c1y, fwd.c2x, fwd.c2y, fwd.p3x, fwd.p3y, 0.5, pref);
+    const midX = api.evalCubic(0.5, fwd.p0x, fwd.c1x, fwd.c2x, fwd.p3x);
+    const midY = api.evalCubic(0.5, fwd.p0y, fwd.c1y, fwd.c2y, fwd.p3y);
+    assert.ok(Math.abs(pref.p3x - midX) < 1e-6 && Math.abs(pref.p3y - midY) < 1e-6, "splitCubicPrefix must match evalCubic");
+    const sub = {};
+    api.splitCubicSubcurve(fwd.p0x, fwd.p0y, fwd.c1x, fwd.c1y, fwd.c2x, fwd.c2y, fwd.p3x, fwd.p3y, 0.25, 0.75, sub);
+    assert.ok(Math.abs(sub.p0x - api.evalCubic(0.25, fwd.p0x, fwd.c1x, fwd.c2x, fwd.p3x)) < 1e-6, "splitCubicSubcurve start must match");
+    assert.ok(Math.abs(sub.p3x - api.evalCubic(0.75, fwd.p0x, fwd.c1x, fwd.c2x, fwd.p3x)) < 1e-6, "splitCubicSubcurve end must match");
+
+    // Smooth macro highway <-> detail crossfade band (k = 0.42..0.68)
+    const low = api.computeHighwayMix(20, 0.30, true);
+    const mid = api.computeHighwayMix(20, 0.55, true);
+    const high = api.computeHighwayMix(20, 0.80, true);
+    assert.equal(low.highwayAlpha, 1, "k <= 0.42 must be full macro highways");
+    assert.equal(low.detailAlpha, 0, "k <= 0.42 neutral must skip detail edge pass");
+    assert.ok(mid.highwayAlpha > 0.1 && mid.highwayAlpha < 0.9 && mid.detailAlpha > 0.1, "k = 0.55 must smoothly crossfade");
+    assert.equal(high.highwayAlpha, 0, "k >= 0.68 must fade highways out");
+    assert.equal(high.detailAlpha, 1, "k >= 0.68 must be full detail edges");
+
+    // M3E spring camera settles cleanly
+    api.state.cam = { x: 0, y: 0, k: 0.5 };
+    api.setCameraTarget(240, -120, 1.25, true, 90);
+    let moving = true;
+    for (let f = 0; f < 90 && moving; f++) moving = api.syncNodeVisualTargets(false, 16);
+    assert.equal(moving, false, "M3E spring camera must settle within 90 frames");
+    assert.equal(api.state.cam.x, 240);
+    assert.equal(api.state.cam.y, -120);
+    assert.equal(api.state.cam.k, 1.25);
+
+    // Rounded-rect selection waves use rounded pill geometry (arcTo), not circular rings
+    const nA = { id: "a", label: "a.js", dirGroup: "src", x: 100, y: 100, hw: 44, hh: 14, radius: 22, color: "#8fa3ff" };
+    api.state.nodes = [nA];
+    api.state.edges = [];
+    api.state.nodeById = new Map([["a", nA]]);
+    api.createSoABuffers([nA], []);
+    api.state.cam = { x: 0, y: 0, k: 1 };
+    api.state.selectionRipples = [{ node: nA, color: "#8fa3ff", startTime: api.now() - 120, duration: 720 }];
+    for (const k of Object.keys(api.ctxStub.ops)) api.ctxStub.ops[k] = 0;
+    api.drawCanvas();
+    assert.ok(api.ctxStub.ops.arcTo >= 4, "selection waves must draw rounded-rect pills via arcTo");
+
+    // Edge cubic geometry caches by glNodesPosVer and ambientFlowOnly throttles after pathFlowFastUntil
+    const nB = { id: "b", label: "b.js", dirGroup: "src", x: 320, y: 120, hw: 44, hh: 14, radius: 22, color: "#7cd4ff" };
+    const edgeAB = { source: "a", target: "b", sourceNode: nA, targetNode: nB, weight: 1 };
+    api.state.nodes = [nA, nB]; api.state.edges = [edgeAB];
+    api.state.nodeById = new Map([["a", nA], ["b", nB]]);
+    const soa = api.createSoABuffers([nA, nB], [edgeAB]);
+    api.ensureEdgeCubicGeom(edgeAB, soa, 0, 1, 6, api.state.glNodesPosVer);
+    const cachedEndX = edgeAB._sp3x;
+    soa.x[1] = 500;
+    api.ensureEdgeCubicGeom(edgeAB, soa, 0, 1, 6, api.state.glNodesPosVer);
+    assert.equal(edgeAB._sp3x, cachedEndX, "ensureEdgeCubicGeom must reuse cached geometry for unchanged glNodesPosVer");
+    api.state.glNodesPosVer++;
+    api.ensureEdgeCubicGeom(edgeAB, soa, 0, 1, 6, api.state.glNodesPosVer);
+    assert.notEqual(edgeAB._sp3x, cachedEndX, "ensureEdgeCubicGeom must recompute when glNodesPosVer increments");
+
+    api.state.pathNodeIds = new Set(["a", "b"]);
+    api.state.pathFlowFastUntil = api.now() - 1000;
+    api.state.selectionRipples.length = 0; api.state.camTarget.active = false;
+    api.state.hoveredId = null; api.state.hoveredClusterKey = null; api.state.hoverNodeMix = 0; api.state.hoverClusterMix = 0;
+    api.syncNodeVisualTargets(false, 16);
+    assert.equal(api.state.ambientFlowOnly, true, "settled path trace past pathFlowFastUntil must engage ambientFlowOnly throttle");
+    api.state.pathFlowFastUntil = api.now() + 8000;
+    api.syncNodeVisualTargets(false, 16);
+    assert.equal(api.state.ambientFlowOnly, false, "recent interaction boost must restore full 60fps path flow");
   });
 });

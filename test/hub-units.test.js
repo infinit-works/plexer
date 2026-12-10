@@ -4,7 +4,7 @@
  *  - src/graph/breadth/shared.js
  *  - src/graph/extract/bindings.js
  *  - src/graph/luau/ast-utils.js
- *  - src/util/fs.js (lruMapSet) & src/util/span.js / src/agy/spans.js re-exports
+ *  - src/util/fs.js (lruMapSet) & src/util/spans.js helpers
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -57,11 +57,7 @@ import {
     unwrapTableConstructor,
 } from "../src/graph/luau/ast-utils.js";
 import { lruMapSet } from "../src/util/fs.js";
-import { isSpanCovered, normalizeRelFile } from "../src/util/span.js";
-import {
-    isSpanCovered as agyIsSpanCovered,
-    normalizeRelFile as agyNormalizeRelFile,
-} from "../src/agy/spans.js";
+import { isSpanCovered, normalizeRelFile } from "../src/util/spans.js";
 
 let nextMockId = 1;
 
@@ -478,10 +474,8 @@ describe("shared lruMapSet and span coverage helpers", () => {
         assert.deepEqual([...m.entries()], [["a", 10], ["c", 3]]);
     });
 
-    it("normalizes relative paths and checks span coverage across util/span and agy/spans re-exports", () => {
+    it("normalizes relative paths and checks span coverage in util/spans", () => {
         assert.equal(normalizeRelFile(".\\src\\foo.js"), "src/foo.js");
-        assert.equal(agyNormalizeRelFile, normalizeRelFile);
-        assert.equal(agyIsSpanCovered, isSpanCovered);
 
         const seen = { "src/foo.js": [[1, 10], [20, 30]] };
         assert.equal(isSpanCovered(seen, "./src/foo.js", 1, 10), true);

@@ -7,8 +7,8 @@ import { buildGraph } from '../src/graph/build.js';
 import { buildFoldedFileView } from '../src/ask/fold.js';
 import { applyPlexerPatch } from '../src/edit/patch.js';
 import { applyPlexerRename } from '../src/edit/rename.js';
-import { warmAstGuardGrammars } from '../src/util/ast-guard.js';
-import { recordEditBlastForAgy } from '../src/hosts/engine/post-tool.js';
+import { warmAstGuardGrammars } from '../src/graph/ast-guard.js';
+import { recordEditBlastForAgy } from '../src/hooks/engine/post-tool.js';
 
 describe('AST-Folded View, AST-Guarded Patch/Rename, and PostToolUse Syntax Guard', () => {
     it('AST-folds large files with verbatim focused symbols and 1-line folded sibling signatures', async () => {
@@ -118,7 +118,7 @@ describe('AST-Folded View, AST-Guarded Patch/Rename, and PostToolUse Syntax Guar
             writeFileSync(file, 'export function ok( { return (((1; }\n', 'utf8');
             const agyState = { seenSpans: {}, emittedBlastFiles: [] };
             recordEditBlastForAgy([repo], repo, file, agyState, {});
-            assert.match(agyState.pendingAdvisory || '', /syntax guard: \d+ parse error\(s\) in src\/broken\.js/);
+            assert.match(agyState.pendingAdvisory || '', /syntax guard: src\/broken\.js:L\d+ \d+ parse error\(s\)/);
 
             // Respects kill-switch
             const agyStateOff = { seenSpans: {}, emittedBlastFiles: [] };

@@ -11,12 +11,12 @@ import {
     GEMINI_HOOK_BUDGETS,
     mergeMultiQueryHits,
     enforceMergedHitsBudget,
-} from '../src/hosts/engine/prompt/budget.js';
-import { searchPromptContext } from '../src/hosts/engine/prompt/search.js';
-import { pinnedHits } from '../src/claude/pin.js';
+} from '../src/hooks/prompt/budget.js';
+import { searchPromptContext } from '../src/hooks/prompt/search.js';
+import { pinnedHits } from '../src/hooks/prompt/claude-pin.js';
 import { loadGraphCached } from '../src/context/graph-store.js';
-import { detectPromptIntent, isLikelyEditSessionPrompt } from '../src/hosts/engine/prompt/intent.js';
-import { relevantRetrieval, formatRetrieval } from '../src/claude/format.js';
+import { detectPromptIntent, isLikelyEditSessionPrompt } from '../src/hooks/prompt/intent.js';
+import { relevantRetrieval, formatRetrieval } from '../src/hooks/format.js';
 import { hooksShim } from '../src/claude/shim-template.js';
 import { startDaemon } from '../src/daemon/plexerd.js';
 import {
@@ -25,25 +25,24 @@ import {
     resolveHostSessionId,
     saveAgyContext,
     loadAgyContext,
-} from '../src/hosts/engine/agy-context.js';
-import { computeReadPreToolWidening, evaluateAgyPreTool } from '../src/agy/pre-tool.js';
-import { rewriteShellExplorationCommand, splitSafeChainedCommands } from '../src/agy/shell-rewrite.js';
-import { recordReadPostTool, handleHostPostTool } from '../src/hosts/engine/post-tool.js';
-import { dispatchHostEvent } from '../src/hosts/engine/dispatcher.js';
-import { buildPlanExecutionHandoff } from '../src/agy/plan-handoff.js';
+} from '../src/hooks/agy-context.js';
+import { computeReadPreToolWidening, evaluateAgyPreTool } from '../src/hooks/engine/pre-tool.js';
+import { rewriteShellExplorationCommand, splitSafeChainedCommands } from '../src/hooks/agy/shell-rewrite.js';
+import { recordReadPostTool, handleHostPostTool } from '../src/hooks/engine/post-tool.js';
+import { buildPlanExecutionHandoff } from '../src/hooks/agy/plan-handoff.js';
 import { grepGraph } from '../src/search/grep.js';
 import { loadRows, fitFamily, predict } from '../bench/cost-model.js';
-import { handleAgyPreInvocation } from '../src/hosts/engine/turn0.js';
-import { parseAgyTranscript } from '../src/hosts/engine/agy-transcript.js';
-import { seedForkedSwarmSession, checkSwarmEditCollision } from '../src/agy/swarm-sync.js';
-import { stampSeenMtime } from '../src/agy/spans.js';
+import { handleAgyPreInvocation } from '../src/hooks/engine/turn0.js';
+import { parseAgyTranscript } from '../src/hooks/agy-transcript.js';
+import { seedForkedSwarmSession, checkSwarmEditCollision } from '../src/hooks/agy/swarm-sync.js';
+import { stampSeenMtime } from '../src/util/spans.js';
 import { runRetract } from '../src/hosts/retract.js';
 import { stripTomlSection } from '../src/hosts/mcp-config.js';
 import { TOOLS, callTool, invalidateMcpFreshnessCache } from '../src/mcp/tools.js';
 import { runCli } from '../src/cli/cli-main.js';
 
 const require = createRequire(import.meta.url);
-const ipc = require('../src/daemon/ipc.cjs');
+const ipc = require('../src/util/ipc.cjs');
 const hookClient = require('../bin/plexer-hook-client.cjs');
 
 const TEMP_DIRS = [];
@@ -304,12 +303,12 @@ describe('Wave 3: Turn-0, Budgets, Intent & Formatting', () => {
     it('guards hasActionableEditIntent / isLikelyEditSessionPrompt against leading read-only imperatives while allowing edit clauses', () => {
         const qa1 = detectPromptIntent('explain how saveAgyContext and loadAgyContext persist seenSpans');
         assert.equal(qa1.editEnvelope, false);
-        assert.equal(isLikelyEditSessionPrompt('audit src/agy/pre-tool.js for stale seenSpans bugs'), false);
+        assert.equal(isLikelyEditSessionPrompt('audit src/hooks/engine/pre-tool.js for stale seenSpans bugs'), false);
         assert.equal(isLikelyEditSessionPrompt('review src/mcp/tools.js and update `isTrustedRoot` path check'), true);
 
         // Verified edit-clause exceptions after leading read-only imperatives:
-        assert.equal(isLikelyEditSessionPrompt('check src/agy/pre-tool.js and fix the off-by-one in computeReadPreToolWidening'), true);
-        assert.equal(isLikelyEditSessionPrompt('investigate the failing test, then fix `parseAgyTranscript` in src/hosts/engine/agy-transcript.js'), true);
+        assert.equal(isLikelyEditSessionPrompt('check src/hooks/engine/pre-tool.js and fix the off-by-one in computeReadPreToolWidening'), true);
+        assert.equal(isLikelyEditSessionPrompt('investigate the failing test, then fix `parseAgyTranscript` in src/hooks/agy-transcript.js'), true);
         assert.equal(isLikelyEditSessionPrompt('Check that `foo` handles null; if not, fix it'), true);
         assert.equal(detectPromptIntent('list the callers of `foo` and update them to pass opts').editEnvelope, true);
         assert.equal(isLikelyEditSessionPrompt('list the callers of `foo` and update them to pass opts'), true);
@@ -592,10 +591,12 @@ describe('Wave 3: PreToolUse, PostToolUse & Shell Rewrite', () => {
         assert.equal(rewriteShellExplorationCommand('grep -rn "$TOKEN" packages/sub', { repoRoot: repo }), null);
         assert.equal(rewriteShellExplorationCommand('rg "a$b" packages/sub', { repoRoot: repo }), null);
 
-        // Past-EOF sed/tail & git grep BRE return null
+        // Past-EOF sed/tail & unsupported BRE (backrefs / POSIX classes) return null; translatable BRE rewrites
         assert.equal(rewriteShellExplorationCommand('tail -n +500 packages/sub/a.js', { repoRoot: repo }), null);
         assert.equal(rewriteShellExplorationCommand('sed -n 500,600p packages/sub/a.js', { repoRoot: repo }), null);
-        assert.equal(rewriteShellExplorationCommand('git grep "a\\|b" packages/sub', { repoRoot: repo }), null);
+        assert.match(String(rewriteShellExplorationCommand('git grep "a\\|b" packages/sub', { repoRoot: repo })), /\bplexer(?:\.js)? grep 'a\|b' --in packages\/sub\b/);
+        assert.equal(rewriteShellExplorationCommand('git grep "\\(a\\)\\1" packages/sub', { repoRoot: repo }), null);
+        assert.equal(rewriteShellExplorationCommand('grep "[[:alpha:]]" packages/sub', { repoRoot: repo }), null);
 
         assert.equal(splitSafeChainedCommands('echo $HOME && rg foo'), null);
         assert.equal(splitSafeChainedCommands('cat ~/a.js && echo ok'), null);

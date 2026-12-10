@@ -6,15 +6,15 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { buildGraph } from '../src/index.js';
 import { canSeedGraph, localCloneOriginRoot, seedGraph } from '../src/graph/seed.js';
-import { pickRepoForTargetPath, queryMultiWorkspaceContext, resolveAgyWorkspaceDirs } from '../src/agy/multi-workspace.js';
-import { buildPlanExecutionHandoff } from '../src/agy/plan-handoff.js';
-import { buildAgyContextGraph, computeSidecarRev, discoverConversationSwarm } from '../src/agy/context-graph.js';
+import { pickRepoForTargetPath, queryMultiWorkspaceContext, resolveAgyWorkspaceDirs } from '../src/hooks/agy/multi-workspace.js';
+import { buildPlanExecutionHandoff } from '../src/hooks/agy/plan-handoff.js';
+import { buildAgyContextGraph, computeSidecarRev, discoverConversationSwarm } from '../src/hooks/agy/context-graph.js';
 import { isSyntheticOrMetaPrompt } from '../src/claude/hooks.js';
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from '../src/agy/session.js';
-import { resolveAgyRepoDir, resolveHostProjectDir, resolveHostSessionId } from '../src/hosts/engine/agy-context.js';
-import { handleAgyPreInvocation } from '../src/hosts/engine/turn0.js';
-import { handleAgyPreTool } from '../src/hosts/engine/dispatcher.js';
-import { handleAgyPostTool } from '../src/hosts/engine/post-tool.js';
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from '../src/hooks/session.js';
+import { resolveAgyRepoDir, resolveHostProjectDir, resolveHostSessionId } from '../src/hooks/agy-context.js';
+import { handleAgyPreInvocation } from '../src/hooks/engine/turn0.js';
+import { handleAgyPreTool } from '../src/hooks/dispatch.js';
+import { handleAgyPostTool } from '../src/hooks/engine/post-tool.js';
 import { startVizServer } from '../src/viz/serve.js';
 import { createSidecarHandlers } from '../sidecars/viz/main.mjs';
 
@@ -322,7 +322,7 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
         assert.equal(readerNode?.type, 'retrieved');
     });
 
-    it('serves full 4-tab viewer routes, jailed /api/source, and disk-free /api/treemap in sidecar & startVizServer', async () => {
+    it('serves full 4-tab viewer routes, jailed /api/source, and disk-free /api/treemap-data in sidecar & startVizServer', async () => {
         const repo = await buildSampleRepo('plexer-w2-viz-', {
             'src/sample.js': 'export function helloViz() {\n  return "ok";\n}\n',
             'README.md': '# Sample Repo\nSee `src/sample.js`.\n',
@@ -387,21 +387,23 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
         assert.equal(goodSource.status, 200);
         assert.ok(JSON.parse(goodSource.body).lines.some((l) => l.text.includes('helloViz')));
 
-        const treemapResp = handlers.apis['/api/treemap']({ ws: repo });
-        assert.equal(treemapResp.status, 200);
-        assert.ok(treemapResp.body.includes('plexer-treemap-select'));
+        assert.equal(handlers.apis['/api/treemap'], undefined, 'legacy /api/treemap HTML stub must be removed from sidecar');
+        const treemapDataResp = handlers.apis['/api/treemap-data']({ ws: repo });
+        assert.equal(treemapDataResp.status, 200);
+        const sidecarTm = JSON.parse(treemapDataResp.body);
+        assert.ok(sidecarTm && typeof sidecarTm.tree === 'object');
         assert.equal(existsSync(join(repo, 'plexer', '.health', 'treemap.html')), false);
 
-        // Verify standalone startVizServer /api/treemap headers & zero disk write
+        // Verify standalone startVizServer removes /api/treemap (404) & serves /api/treemap-data with zero disk write
         const srv = await startVizServer({ root: repo, contextDir: join(repo, 'plexer'), port: 0 });
         try {
-            const tRes = await fetch(`${srv.url}/api/treemap`);
-            assert.equal(tRes.status, 200);
-            assert.equal(tRes.headers.get('x-frame-options'), 'SAMEORIGIN');
-            assert.match(tRes.headers.get('content-security-policy') || '', /frame-ancestors 'self'/);
-            const tHtml = await tRes.text();
-            assert.ok(tHtml.includes('plexer-treemap-select'));
+            const legacyRes = await fetch(`${srv.url}/api/treemap`);
+            assert.equal(legacyRes.status, 404, 'legacy /api/treemap HTML endpoint must return 404');
             assert.equal(existsSync(join(repo, 'plexer', '.health', 'treemap.html')), false);
+            const tDataRes = await fetch(`${srv.url}/api/treemap-data`);
+            assert.equal(tDataRes.status, 200);
+            const tData = await tDataRes.json();
+            assert.ok(tData && typeof tData.tree === 'object');
         } finally {
             await srv.close();
         }

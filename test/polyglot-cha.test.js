@@ -1,17 +1,18 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildGraph } from "../src/index.js";
-import { agySessionPath } from "../src/agy/session.js";
-import { computeCodeStamp, sendDaemonRpc } from "../src/daemon/socket-path.js";
+import { agySessionPath } from "../src/hooks/session.js";
+import { computeCodeStamp, sendDaemonRpc } from "../src/util/socket-path.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../src/storage/sqlite-store.js";
 import { createSidecarHandlers } from "../sidecars/viz/main.mjs";
 
-const CLI_PATH = new URL("../bin/plexer.js", import.meta.url).pathname;
-const PKG_ROOT = resolve(new URL("..", import.meta.url).pathname);
+const CLI_PATH = fileURLToPath(new URL("../bin/plexer.js", import.meta.url));
+const PKG_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const CLEANUP_DIRS = [];
 const CLEANUP_FILES = [];
 
@@ -400,14 +401,15 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
             });
         }
 
-        // 5. Wave 1E regression: strictWs sidecar jails `?ws=` & returns 404 on `/api/treemap` when unindexed
+        // 5. Wave 1E regression: strictWs sidecar jails `?ws=` & returns 404 on `/api/treemap-data` when unindexed (and removes `/api/treemap`)
         const unindexedRepo = makeTempDir("plexer-test-unindexed-");
         const handlers = createSidecarHandlers({ allowedRoots: [repo], strictWs: true });
         const escapedWs = handlers.apis["/api/rev"]({ ws: unindexedRepo });
         assert.equal(escapedWs.status, 403, "strictWs sidecar must reject unauthorized ?ws= with 403");
 
         const unindexedHandlers = createSidecarHandlers({ allowedRoots: [unindexedRepo], strictWs: true });
-        const missingTreemap = unindexedHandlers.apis["/api/treemap"]({ ws: unindexedRepo });
-        assert.equal(missingTreemap.status, 404, "sidecar /api/treemap must return 404 when repo is unindexed");
+        assert.equal(unindexedHandlers.apis["/api/treemap"], undefined, "sidecar must not expose removed legacy /api/treemap route");
+        const missingTreemap = unindexedHandlers.apis["/api/treemap-data"]({ ws: unindexedRepo });
+        assert.equal(missingTreemap.status, 404, "sidecar /api/treemap-data must return 404 when repo is unindexed");
     });
 });

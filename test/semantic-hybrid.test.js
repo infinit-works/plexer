@@ -1,7 +1,6 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { Worker } from "node:worker_threads";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,8 +68,6 @@ function makeTempRepo() {
     return dir;
 }
 
-const workers = [];
-
 function deterministicMockVec(text) {
     const t = String(text).toLowerCase();
     if (/(argon2|digest|verify|credential|password|cryptographic|hashing|verifier)/.test(t))
@@ -120,39 +117,6 @@ async function startMockEmbeddingServer() {
     return { baseUrl: `http://127.0.0.1:${addr.port}`, hits };
 }
 
-async function startThreadedMockEmbeddingServer() {
-    const serverWorker = new Worker(`
-        const { createServer } = require("node:http");
-        const { parentPort } = require("node:worker_threads");
-        function vec(text) {
-            const t = String(text).toLowerCase();
-            if (/(argon2|digest|verify|credential|password|cryptographic|hashing|verifier)/.test(t))
-                return [1, 0, 0, 0, 0, 0, 0, 0];
-            if (/(reconcile|invoice|ledger|billing|cents)/.test(t))
-                return [0, 1, 0, 0, 0, 0, 0, 0];
-            return [0, 0, 0, 0, 0, 0, 0, 1];
-        }
-        const srv = createServer((req, res) => {
-            const chunks = [];
-            req.on("data", (c) => chunks.push(c));
-            req.on("end", () => {
-                const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-                const inputs = Array.isArray(body.input) ? body.input : [body.input];
-                res.writeHead(200, { "content-type": "application/json" });
-                if (req.url === "/api/embed") {
-                    res.end(JSON.stringify({ model: body.model, embeddings: inputs.map(vec) }));
-                } else {
-                    res.end(JSON.stringify({ data: inputs.map((txt, index) => ({ index, embedding: vec(txt) })) }));
-                }
-            });
-        });
-        srv.listen(0, "127.0.0.1", () => parentPort.postMessage({ port: srv.address().port }));
-    `, { eval: true });
-    workers.push(serverWorker);
-    const { port } = await new Promise((r) => serverWorker.once("message", r));
-    return { baseUrl: `http://127.0.0.1:${port}` };
-}
-
 function makeMonorepo() {
     const dir = mkdtempSync(join(tmpdir(), "plexer-semantic-mono-"));
     tmpDirs.push(dir);
@@ -171,9 +135,6 @@ function makeMonorepo() {
 }
 
 afterEach(async () => {
-    while (workers.length > 0) {
-        await workers.pop().terminate();
-    }
     while (servers.length > 0) {
         const s = servers.pop();
         await new Promise((r) => s.close(() => r()));
@@ -253,15 +214,22 @@ describe("semantic hybrid retrieval + direct SQLite v4 call-sites", () => {
         assert.equal(asyncRes.semantic?.model, "nomic-embed-local");
         assert.ok(asyncRes.hits.some((h) => h.pointer.startsWith("src/crypto/digest.js:")));
 
-        const threadedSrv = await startThreadedMockEmbeddingServer();
-        const syncHttpRes = ask(dir, "password credential hashing", {
+        // Q19: Sync ask() never blocks the event loop with an Atomics.wait Worker for HTTP endpoints
+        assert.throws(
+            () => ask(dir, "password credential hashing", {
+                semantic: true,
+                semanticEndpoint: `${srv.baseUrl}/api/embed`,
+                semanticModel: "nomic-embed-local",
+                fallbackOnUnavailable: false,
+            }),
+            /use askAsync\(\) instead/,
+        );
+        const syncFallbackRes = ask(dir, "password credential hashing", {
             semantic: true,
-            semanticEndpoint: `${threadedSrv.baseUrl}/api/embed`,
+            semanticEndpoint: `${srv.baseUrl}/api/embed`,
             semanticModel: "nomic-embed-local",
-            fallbackOnUnavailable: false,
         });
-        assert.equal(syncHttpRes.semantic?.enabled, true);
-        assert.ok(syncHttpRes.hits.some((h) => h.pointer.startsWith("src/crypto/digest.js:")), "sync ask must resolve loopback HTTP vector via MessageChannel without timing out");
+        assert.equal(Array.isArray(syncFallbackRes.hits), true);
 
         const openaiBuild = await buildAskEmbeddings(dir, {
             semanticEndpoint: `${srv.baseUrl}/v1/embeddings`,

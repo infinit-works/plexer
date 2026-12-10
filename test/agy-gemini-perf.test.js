@@ -5,28 +5,28 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync 
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { canFastSliceExplicitSpans, formatReadSpans, formatSkeleton, readSpans } from "../src/ask/ask.js";
+import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "../src/ask/ask.js";
 import { buildGraph } from "../src/index.js";
 import { runCli } from "../src/cli/cli-main.js";
 import { startDaemon } from "../src/daemon/plexerd.js";
-import { locateSwarmRoster } from "../src/agy/context-graph.js";
-import { linkTestsForGraph } from "../src/graph/test-links.js";
-import { fitAgyEphemeral, formatAgyUserMarkdown } from "../src/hosts/engine/agy-context.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/agy/session.js";
-import { applySeenSpansFilter, extractInlinedSpansByFile, invalidateEditedSpans, recordEmittedRetrievalTextSpans, recordRetrievalSpans } from "../src/agy/spans.js";
-import { checkSwarmEditCollision, seedForkedSwarmSession } from "../src/agy/swarm-sync.js";
-import { parseAgyTranscript } from "../src/hosts/engine/agy-transcript.js";
-import { buildPlanExecutionHandoff } from "../src/agy/plan-handoff.js";
-import { computeReadPreToolWidening, rewriteChainedPlexerCommand, rewriteSingleNpxPlexerCommand } from "../src/agy/pre-tool.js";
+import { locateSwarmRoster } from "../src/hooks/agy/context-graph.js";
+import { linkTestsForGraph } from "../src/context/test-links.js";
+import { fitAgyEphemeral } from "../src/hooks/agy-context.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../src/hooks/session.js";
+import { applySeenSpansFilter, extractInlinedSpansByFile, invalidateEditedSpans, recordEmittedRetrievalTextSpans, recordRetrievalSpans } from "../src/util/spans.js";
+import { checkSwarmEditCollision, seedForkedSwarmSession } from "../src/hooks/agy/swarm-sync.js";
+import { parseAgyTranscript } from "../src/hooks/agy-transcript.js";
+import { buildPlanExecutionHandoff } from "../src/hooks/agy/plan-handoff.js";
+import { computeReadPreToolWidening, rewriteChainedPlexerCommand, rewriteSingleNpxPlexerCommand } from "../src/hooks/engine/pre-tool.js";
 import { queryPromptContext } from "../src/claude/hooks.js";
-import { formatRetrieval, relevantRetrieval } from "../src/claude/format.js";
-import { handleAgyPreInvocation } from "../src/hosts/engine/turn0.js";
-import { dispatchHostEvent, handleAgyPreTool } from "../src/hosts/engine/dispatcher.js";
-import { handleAgyPostTool, isPlanToolCall, recordEditBlastForAgy } from "../src/hosts/engine/post-tool.js";
-import { GEMINI_HOOK_BUDGETS, HOOK_BUDGETS, isGeminiModelProfile, isOrchestratorInput } from "../src/hosts/engine/prompt/budget.js";
-import { backfillCompactPointerHits } from "../src/hosts/engine/prompt/pin.js";
-import { pointerCovers } from "../src/claude/pin.js";
-import { detectPromptIntent, isLikelyEditSessionPrompt, isSyntheticOrMetaPrompt } from "../src/hosts/engine/prompt/intent.js";
+import { formatRetrieval, relevantRetrieval } from "../src/hooks/format.js";
+import { handleAgyPreInvocation } from "../src/hooks/engine/turn0.js";
+import { dispatchHostEvent, handleAgyPreTool } from "../src/hooks/dispatch.js";
+import { handleAgyPostTool, isPlanToolCall, recordEditBlastForAgy } from "../src/hooks/engine/post-tool.js";
+import { GEMINI_HOOK_BUDGETS, HOOK_BUDGETS, isGeminiModelProfile, isOrchestratorInput } from "../src/hooks/prompt/budget.js";
+import { backfillCompactPointerHits } from "../src/hooks/prompt/pin.js";
+import { pointerCovers } from "../src/hooks/prompt/claude-pin.js";
+import { detectPromptIntent, isLikelyEditSessionPrompt, isSyntheticOrMetaPrompt } from "../src/hooks/prompt/intent.js";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..");
 const CLI_BIN = join(PKG_ROOT, "bin", "plexer.js");
@@ -253,41 +253,54 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             );
             await buildGraph(repo, { force: true });
 
-            const bodyState = { injectedPointers: [], emittedBlastFiles: [] };
+            // Body edit emits symbol-scoped post-edit impact (no longer suppressed by signature/Turn-0 gates)
+            const bodyState = { injectedPointers: [], emittedBlastFiles: [], emittedImpactKeys: [] };
+            recordEditBlastForAgy(
+                [repo],
+                repo,
+                calcPath,
+                bodyState,
+                { postEditHubMinCallers: 1 },
+                { Target: "    return total;", Replacement: "    return total + 1;", StartLine: 3 },
+            );
+            assert.match(String(bodyState.pendingAdvisory || ""), /post-edit impact for src\/calc\.js/);
+            assert.match(String(bodyState.pendingAdvisory || ""), /runCalc/);
+
+            // Default exception-driven policy stays silent on low-fan-in (<3 callers) body-only edits
+            const quietLowFanState = { injectedPointers: [], emittedBlastFiles: [], emittedImpactKeys: [] };
+            recordEditBlastForAgy(
+                [repo],
+                repo,
+                calcPath,
+                quietLowFanState,
+                {},
+                { Target: "    return total;", Replacement: "    return total + 1;", StartLine: 3 },
+            );
+            assert.equal(quietLowFanState.pendingAdvisory ?? null, null, "low-fan-in body-only edit must stay silent by default");
+
+            // Pure comment edit stays silent
+            const commentState = { injectedPointers: [], emittedBlastFiles: [], emittedImpactKeys: [] };
+            recordEditBlastForAgy(
+                [repo],
+                repo,
+                calcPath,
+                commentState,
+                {},
+                { Target: "    // note", Replacement: "    // updated note", StartLine: 2 },
+            );
+            assert.equal(commentState.pendingAdvisory ?? null, null, "comment-only edit must stay silent");
+
+            // Repeat edit to same symbol in same turn deduplicates
+            bodyState.pendingAdvisory = null;
             recordEditBlastForAgy(
                 [repo],
                 repo,
                 calcPath,
                 bodyState,
                 {},
-                { Target: "    return total;", Replacement: "    return total + 1;", StartLine: 3 },
+                { Target: "    return total + 1;", Replacement: "    return total + 2;", StartLine: 3 },
             );
-            assert.equal(bodyState.pendingBlastRadius ?? null, null, "body-only edit must suppress pendingBlastRadius");
-
-            const sigState = { injectedPointers: [], emittedBlastFiles: [] };
-            recordEditBlastForAgy(
-                [repo],
-                repo,
-                calcPath,
-                sigState,
-                {},
-                { Target: "export function calc(a, b) {", Replacement: "export function calc(a, b, c = 0) {", StartLine: 1 },
-            );
-            assert.match(String(sigState.pendingBlastRadius || ""), /blast radius for calc\.js/);
-
-            const coveredState = {
-                injectedPointers: ["src/calc.js:L1-L4", "src/caller.js:L2-L2", "src/extra.js:L1-L5"],
-                emittedBlastFiles: [],
-            };
-            recordEditBlastForAgy(
-                [repo],
-                repo,
-                calcPath,
-                coveredState,
-                {},
-                { Target: "export function calc(a, b) {", Replacement: "export function calc(a, b, c = 0) {", StartLine: 1 },
-            );
-            assert.equal(coveredState.pendingBlastRadius ?? null, null, ">=3 Turn-0 pointers covering file suppresses blast");
+            assert.equal(bodyState.pendingAdvisory ?? null, null, "repeat edit to same symbol in same turn must deduplicate");
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
@@ -903,7 +916,9 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             await runCli(["node", "plexer", "read", "src/primary.js:L1-L40", "--session", sid], {
                 isCaptured: true, cwd: repo, sessionId: sid, writeOut: (s) => { outDup += s; }, writeErr: () => {}, exit: () => {},
             });
-            assert.match(outDup, /\[seen: src\/primary\.js:L1-L40/);
+            // Explicit `plexer read` never blocks with [seen:] stub
+            assert.match(outDup, /4:     return tinyCallee/);
+            assert.equal(outDup.includes("[seen:"), false);
 
             let outFull = "";
             await runCli(["node", "plexer", "read", "src/primary.js:L1-L40", "--full", "--session", sid], {
@@ -959,28 +974,36 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             const editMsg = editT0.injectSteps?.[0]?.systemMessage?.systemMessage || "";
             assert.match(editMsg, /tinyCallee|formatTarget/, "Gemini Turn-0 should inline tiny callee/helper when budget permits");
 
-            for (let turn = 1; turn <= 3; turn++) {
-                const mid = JSON.parse(
+            const hermeticGlobalCfg = join(repo, ".nonexistent-global-config.json");
+            const prevEg1 = process.env.PLEXER_EXPLORE_GUARD;
+            process.env.PLEXER_EXPLORE_GUARD = "1";
+            try {
+                for (let turn = 1; turn <= 3; turn++) {
+                    const mid = JSON.parse(
+                        await handleAgyPreInvocation(
+                            { conversationId: guardSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-hydrogen-medium" },
+                            { captureStdout: true, globalConfigPath: hermeticGlobalCfg },
+                        ),
+                    );
+                    assert.equal(mid.injectSteps, undefined, `must not emit pre-edit guard at turn ${turn}`);
+                }
+                const guardTurn = JSON.parse(
                     await handleAgyPreInvocation(
                         { conversationId: guardSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-hydrogen-medium" },
-                        { captureStdout: true },
+                        { captureStdout: true, globalConfigPath: hermeticGlobalCfg },
                     ),
                 );
-                assert.equal(mid.injectSteps, undefined, `must not emit pre-edit guard at turn ${turn}`);
+                const guardText = guardTurn.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+                assert.match(guardText, /4 exploration turns elapsed with 0 edits/, "4th pre-edit invocation should trigger 1-shot guard when opted in");
+            } finally {
+                if (prevEg1 === undefined) delete process.env.PLEXER_EXPLORE_GUARD;
+                else process.env.PLEXER_EXPLORE_GUARD = prevEg1;
             }
-            const guardTurn = JSON.parse(
-                await handleAgyPreInvocation(
-                    { conversationId: guardSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-hydrogen-medium" },
-                    { captureStdout: true },
-                ),
-            );
-            const guardText = guardTurn.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-            assert.match(guardText, /4 exploration turns elapsed with 0 edits/, "4th pre-edit invocation should trigger 1-shot guard");
 
             const repeatAfterGuard = JSON.parse(
                 await handleAgyPreInvocation(
                     { conversationId: guardSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-hydrogen-medium" },
-                    { captureStdout: true },
+                    { captureStdout: true, globalConfigPath: hermeticGlobalCfg },
                 ),
             );
             assert.equal(repeatAfterGuard.injectSteps, undefined, "turn 5 must remain silent until turn 8 stage-2 guard");
@@ -1156,22 +1179,30 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             assert.equal(isLikelyEditSessionPrompt("Why does `hubRouter` return 1?"), false);
 
             const escSid = mkSid("r4-esc");
-            await handleAgyPreInvocation(
-                { conversationId: escSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-carbon-medium", prompt: swePrompt },
-                { captureStdout: true },
-            );
-            assert.equal(readAgySession(escSid).isEditPrompt, true);
-            for (let t = 1; t <= 8; t++) {
-                const res = JSON.parse(
-                    await handleAgyPreInvocation(
-                        { conversationId: escSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-carbon-medium" },
-                        { captureStdout: true },
-                    ),
+            const hermeticEscCfg = join(repo, ".nonexistent-global-config.json");
+            const prevEg2 = process.env.PLEXER_EXPLORE_GUARD;
+            process.env.PLEXER_EXPLORE_GUARD = "1";
+            try {
+                await handleAgyPreInvocation(
+                    { conversationId: escSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-carbon-medium", prompt: swePrompt },
+                    { captureStdout: true, globalConfigPath: hermeticEscCfg },
                 );
-                const msg = res.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-                if (t === 4) assert.match(msg, /4 exploration turns elapsed/);
-                else if (t === 8) assert.match(msg, /8 exploration turns elapsed.*Stop running further/);
-                else assert.equal(res.injectSteps, undefined, `expected no escalation message on turn ${t}`);
+                assert.equal(readAgySession(escSid).isEditPrompt, true);
+                for (let t = 1; t <= 8; t++) {
+                    const res = JSON.parse(
+                        await handleAgyPreInvocation(
+                            { conversationId: escSid, workspacePaths: [repo], cwd: repo, modelName: "gemini-4-carbon-medium" },
+                            { captureStdout: true, globalConfigPath: hermeticEscCfg },
+                        ),
+                    );
+                    const msg = res.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+                    if (t === 4) assert.match(msg, /4 exploration turns elapsed/);
+                    else if (t === 8) assert.match(msg, /8 exploration turns elapsed.*Stop running further/);
+                    else assert.equal(res.injectSteps, undefined, `expected no escalation message on turn ${t}`);
+                }
+            } finally {
+                if (prevEg2 === undefined) delete process.env.PLEXER_EXPLORE_GUARD;
+                else process.env.PLEXER_EXPLORE_GUARD = prevEg2;
             }
 
             // 5. Gemini >3-caller inlining & <=28L backfill (Round 6 calibrated budgets)
@@ -1441,9 +1472,9 @@ describe("Antigravity Gemini 4 Perf, Concurrency, PreTool/PostTool & CLI Contrac
             const storeTests = links.testsForFile("src/store.js");
             assert.equal(storeTests[0]?.testFile, "test/store.test.js", "exact stem companion test must outrank indirect barrel test");
 
-            // 6. Top-of-file page-1 widening (on edit prompts), bare plexer off-PATH rewrite, repeatable --in & --!strict grep
+            // 6. Bounded top-of-file read does NOT over-expand 1..130 -> 240, bare plexer off-PATH rewrite, repeatable --in & --!strict grep
             const page1 = computeReadPreToolWidening({ Path: join(repo, "src", "large_suite.js"), StartLine: 1, EndLine: 130 }, repo, { seenSpans: {}, fileSliceCounts: {}, lastFileReadEnd: {}, isEditPrompt: true });
-            assert.ok(page1 && page1.startLine === 1 && page1.endLine >= 200 && page1.endLine <= 240, `expected page-1 widen, got ${JSON.stringify(page1)}`);
+            assert.equal(page1, null, `expected bounded 1..130 slice to stay lean without 60-100% expansion, got ${JSON.stringify(page1)}`);
 
             process.env.PATH = "";
             const offPathCmd = rewriteSingleNpxPlexerCommand("plexer read src/store.js:L1-L2");

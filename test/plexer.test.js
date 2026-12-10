@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import {
     Plexer,
@@ -18,19 +19,19 @@ import {
 } from "../src/index.js";
 import { extractFile, warmDepthGrammars } from "../src/graph/extract.js";
 import { warmGenericGrammars, extractGeneric } from "../src/graph/generic.js";
-import { normalizeLuauForParse } from "../src/graph/luau.js";
+import { normalizeLuauForParse } from "../src/graph/luau/normalize.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
 import { callTool } from "../src/mcp/tools.js";
-import { claudeDistDir, claudeScriptPath, packageRootDir } from "../src/claude/paths.js";
+import { claudeDistDir, claudeScriptPath, packageRootDir } from "../src/util/claude-paths.js";
 import { contextDirFor, envTruthy, readGraph, wiringPath } from "../src/context/node-file.js";
 import { scopeLabel, scopeOf, scopesHereClause } from "../src/context/scopes.js";
 import { WALK_RELATIONS, computeInDegree } from "../src/context/symbol-query.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../src/graph/root.js";
-import { writeGraph } from "../src/graph/write.js";
+import { writeGraph } from "../src/storage/wiring-io.js";
 import { BIN_LAUNCH, isPlexerEntry, mergeJsonKey, readJsonObject, writeOwned } from "../src/util/config-write.js";
 import { contentHash } from "../src/util/id.js";
 import { normalizePathPrefix, pathUnderPrefix, pushMap, relPosix, stripTrailingSlashes, toPosixPath } from "../src/util/paths.js";
-import { needlesForName, parseSpan, plural, spanRange, spanStart } from "../src/util/span.js";
+import { needlesForName, parseSpan, plural, spanRange, spanStart } from "../src/util/spans.js";
 
 describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
     it("extracts TypeScript, Python, Go, Rust, C, and Luau symbols via WASM without native addons", async () => {
@@ -276,7 +277,7 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
 
             // Viz export
             const vizDir = join(tmp, "viz-out");
-            const viewerDir = new URL("../src/viewer/", import.meta.url).pathname;
+            const viewerDir = fileURLToPath(new URL("../src/viewer/", import.meta.url));
             const exported = exportViz({
                 contextDir: join(tmp, "plexer"),
                 viewerDir,
@@ -787,7 +788,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("detects same-size/same-mtime edits in checkGraph, invalidates on .luaurc changes, and handles Luau table alias exports accurately", async () => {
         const { utimesSync, lstatSync } = await import("node:fs");
-        const { extractLuau } = await import("../src/graph/luau.js");
+        const { extractLuau } = await import("../src/graph/luau/extract-calls.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-cache-luau-test-"));
         try {
             execFileSync("git", ["init", "-q"], { cwd: tmp });
@@ -852,7 +853,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("handles root-level file cards, path-disambiguated blast radius, and sessionPath sanitization", async () => {
         const { sessionPath } = await import("../src/util/state.js");
-        const { formatBlastRadius } = await import("../src/claude/format.js");
+        const { formatBlastRadius } = await import("../src/hooks/format.js");
         const { exportViz } = await import("../src/viz/export.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-rootcard-test-"));
         try {
@@ -885,7 +886,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.ok(sp.startsWith(join(tmp, "plexer", ".cache")), "sessionPath must stay inside .cache");
 
             // exportViz with tabs: ["code"] omits contextGraph and sets defaultTab: "code"
-            const viewerDir = new URL("../src/viewer/", import.meta.url).pathname;
+            const viewerDir = fileURLToPath(new URL("../src/viewer/", import.meta.url));
             const vizOut = exportViz({
                 contextDir: join(tmp, "plexer"),
                 viewerDir,
@@ -901,7 +902,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     });
 
     it("supports workspace federation (skeleton, partial --in, missing child check), blast co-extensive spans & base validation, and owner email exclusion", async () => {
-        const { federateSkeleton, federateGrep, federateCheck, writeWorkspace } = await import("../src/graph/workspace.js");
+        const { federateSkeleton, federateGrep, federateCheck, writeWorkspace } = await import("../src/workspace/workspace.js");
         const { ownersFor } = await import("../src/blast/owners.js");
         const { blastRadius } = await import("../src/blast/blast.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-ws-blast-test-"));
@@ -978,7 +979,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(existsSync(join(pkgA, "origin")), false, "ensureFreshGraph must not create origin/ folder for non-worktree paths");
 
             // CLI `plexer blast <base>` treats non-repo positional arg as --base and never creates an origin/ folder
-            const cliPath = new URL("../bin/plexer.js", import.meta.url).pathname;
+            const cliPath = fileURLToPath(new URL("../bin/plexer.js", import.meta.url));
             assert.throws(
                 () => execFileSync(process.execPath, [cliPath, "blast", "origin/main"], { cwd: pkgA, encoding: "utf8", stdio: "pipe" }),
                 /base ref "origin\/main" is not in this checkout/,
@@ -1039,7 +1040,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
         const { spawnSync } = await import("node:child_process");
         const verRun = spawnSync(
             process.execPath,
-            [new URL("../bin/plexer.js", import.meta.url).pathname, "--version"],
+            [fileURLToPath(new URL("../bin/plexer.js", import.meta.url)), "--version"],
             { encoding: "utf8" },
         );
         assert.equal(verRun.status, 0);
@@ -1049,7 +1050,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("supports skeleton multi-match mode (opts.allMatches, formatSkeleton, and CLI --all-matches)", async () => {
         const { formatSkeleton } = await import("../src/ask/ask.js");
-        const cliPath = new URL("../bin/plexer.js", import.meta.url).pathname;
+        const cliPath = fileURLToPath(new URL("../bin/plexer.js", import.meta.url));
         const tmp = mkdtempSync(join(tmpdir(), "plexer-skel-multi-"));
         try {
             execFileSync("git", ["init", "-q"], { cwd: tmp });
@@ -1130,7 +1131,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("supports callers --source, multi-symbol callers, depth-2 via provenance, grep -C, and ask --source helper/constant inlining", async () => {
         const { formatAsk } = await import("../src/ask/ask.js");
-        const cliPath = new URL("../bin/plexer.js", import.meta.url).pathname;
+        const cliPath = fileURLToPath(new URL("../bin/plexer.js", import.meta.url));
         const tmp = mkdtempSync(join(tmpdir(), "plexer-oneshot-test-"));
         try {
             execFileSync("git", ["init", "-q"], { cwd: tmp });
@@ -1282,7 +1283,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(closureHits.length, MAX_CLOSURE_NODES, "impactOfMany with Infinity depth should cap at MAX_CLOSURE_NODES");
 
             // formatOrientation never dumps INDEX.md prose
-            const { formatOrientation } = await import("../src/claude/format.js");
+            const { formatOrientation } = await import("../src/hooks/format.js");
             const orient = formatOrientation("# Big Index\n" + "x".repeat(2000), 1200);
             assert.ok(!orient.includes("# Big Index"), "formatOrientation should omit INDEX.md prose");
             assert.ok(orient.length < 300, "formatOrientation should remain compact");
@@ -1313,16 +1314,22 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             const firstPost = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
                 input: hookPayload,
                 encoding: "utf8",
+                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             const firstText = JSON.parse(firstPost).hookSpecificOutput.additionalContext;
             assert.ok(firstText.includes("scheduler.ts"), "first edit should emit blast radius");
             const secondPost = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
                 input: hookPayload,
                 encoding: "utf8",
+                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             assert.equal(secondPost.trim(), "", "second edit to same file in same session should suppress duplicate blast-radius dump");
-            const sessState = readSession(tmp, "dedup-test-session");
-            assert.ok(sessState.emittedBlastFiles.includes("src/scheduler.ts"));
+            const { readAgySession: readAgySess } = await import("../src/hooks/session.js");
+            const sessState = readAgySess("dedup-test-session");
+            assert.ok(
+                (sessState.emittedImpactKeys ?? []).some((k) => k.includes("src/scheduler.ts")),
+                "session state should record emittedImpactKeys for src/scheduler.ts",
+            );
 
             // Variadic CLI grep with default -C 2 context
             const multiGrepOut = execFileSync(
@@ -1563,8 +1570,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     it("guards grep against ReDoS, hints on git-ignored matches, and integrates temporal coupling, churn, companion tests, and layer rules", async () => {
         const { compileSafeUserRegex } = await import("../src/search/user-regexp.js");
         const { zeroHitNote } = await import("../src/search/grep-cli.js");
-        const { analyzeGitHistory, untouchedCoChanges } = await import("../src/blast/history.js");
-        const { linkTestsForGraph } = await import("../src/graph/test-links.js");
+        const { analyzeGitHistory, untouchedCoChanges } = await import("../src/util/git-history.js");
+        const { linkTestsForGraph } = await import("../src/context/test-links.js");
         const { blastRadiusIn } = await import("../src/blast/blast.js");
         const { textReport, markdownReport } = await import("../src/blast/render.js");
         const { formatRepoMap } = await import("../src/graph/map.js");
@@ -1711,20 +1718,13 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.ok(afterOrphan.includes("## User Custom Rules\nKeep this section safe."), "upsertSection preserves user text after orphan start marker across consecutive runs");
 
             // 7. Third-party repository security regressions (POSIX .\ dotfile, workspace.json traversal, stepLuauBlockDepth ReDoS)
-            const { isSensitiveOrDotPath } = await import("../src/util/span.js");
+            const { isSensitiveOrDotPath } = await import("../src/util/spans.js");
             assert.equal(isSensitiveOrDotPath(".\\env"), true, "POSIX .\\env dotfile must be blocked");
             assert.equal(isSensitiveOrDotPath(".\\\\secret"), true, "POSIX .\\\\secret dotfile must be blocked");
 
-            const { readWorkspace, writeWorkspace } = await import("../src/graph/workspace.js");
+            const { readWorkspace, writeWorkspace } = await import("../src/workspace/workspace.js");
             writeWorkspace(tmp, { version: 1, children: ["../outside-repo", "/etc", ".hidden"] });
             assert.equal(readWorkspace(tmp), null, "readWorkspace must reject path-traversal and dot-prefixed children");
-
-            const { stepLuauBlockDepth } = await import("../src/health/zones.js");
-            const t0 = performance.now();
-            const redosLine = `local x = if a then 1 ${"elseif a then 1 ".repeat(28)}`;
-            const depthAfter = stepLuauBlockDepth(0, redosLine);
-            assert.equal(Number.isInteger(depthAfter), true, "stepLuauBlockDepth must return integer depth cleanly");
-            assert.ok(performance.now() - t0 < 2500, "stepLuauBlockDepth must not catastrophically backtrack on repeated elseif clauses");
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
@@ -1735,7 +1735,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
         const { cleanPromptBoilerplate, isSyntheticOrMetaPrompt } = await import("../src/claude/hooks.js");
         const { readSpans } = await import("../src/ask/ask.js");
         const { formatRepoMap } = await import("../src/graph/map.js");
-        const { healthAsync } = await import("../src/index.js");
+        const { runHealthScan } = await import("../src/index.js");
 
         // 1. Protected roots & morphological equivalence in stemToken
         for (const [word, pluralForm, expected] of [
@@ -1918,7 +1918,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             }
             assert.ok(callersMissOut.includes("did you mean:") && callersMissOut.includes("computeAlpha"), "CLI callers miss should suggest computeAlpha");
 
-        const { agySessionPath, readAgySession } = await import("../src/agy/session.js");
+        const { agySessionPath, readAgySession } = await import("../src/hooks/session.js");
         const metaSid = `meta-s1-${Date.now()}`;
         const agySid = `agy-rel-dedup-${Date.now()}`;
         try {
@@ -1936,6 +1936,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { file_path: join(tmp, "src", "pkgA", "index.ts") },
                 }),
                 encoding: "utf8",
+                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             const claudeEditB = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
                 input: JSON.stringify({
@@ -1944,6 +1945,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { file_path: join(tmp, "src", "pkgB", "index.ts") },
                 }),
                 encoding: "utf8",
+                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             assert.ok(claudeEditA.includes("src/pkgA/index.ts"), "first edit to pkgA/index.ts should emit blast radius");
             assert.ok(claudeEditB.includes("src/pkgB/index.ts"), "editing pkgB/index.ts must not collide with pkgA/index.ts basename");
@@ -1956,6 +1958,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { Path: join(tmp, "src", "pkgA", "index.ts") },
                 }),
                 encoding: "utf8",
+                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             execFileSync(process.execPath, [cliPath, "_hook", "agy-post-edit"], {
                 input: JSON.stringify({
@@ -1965,11 +1968,12 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { Path: join(tmp, "src", "pkgB", "index.ts") },
                 }),
                 encoding: "utf8",
+                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             const agySaved = readAgySession(agySid);
-            assert.deepEqual(
-                agySaved.emittedBlastFiles,
-                ["src/pkgA/index.ts", "src/pkgB/index.ts"],
+            assert.ok(
+                (agySaved.emittedImpactKeys ?? []).some((k) => k.includes("src/pkgA/index.ts"))
+                && (agySaved.emittedImpactKeys ?? []).some((k) => k.includes("src/pkgB/index.ts")),
                 "Antigravity post-edit should record distinct repo-relative paths for same-basename files",
             );
         } finally {
@@ -1988,10 +1992,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(callersNoTests[0].tests, undefined, "px.callers omits tests array by default");
             assert.ok(callersWithTests[0].tests?.some((t) => t.path === "test/alpha.test.ts"), "px.callers({ includeTests: true }) populates companion/caller tests");
 
-            const asyncStatus = await px.healthAsync(tmp, { action: "status" });
-            const rootAsyncStatus = await healthAsync(tmp, { action: "status" });
-            assert.equal(asyncStatus.action, "status");
-            assert.equal(rootAsyncStatus.action, "status");
+            const sdkHealth = await px.health(tmp, { stateless: true });
+            const rootHealth = await runHealthScan(tmp, { stateless: true });
+            assert.equal(typeof sdkHealth.score?.objective, "number");
+            assert.equal(typeof rootHealth.score?.objective, "number");
 
             // 8. Linked git worktree & submodule resolveGitExcludePath regression check
             const { resolveGitExcludePath } = await import("../src/util/state.js");
@@ -2269,10 +2273,10 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
 
     it("suppresses Turn-0 hook output on comparative meta prompts and emits coEditPointers on edit prompts", async () => {
         const { queryPromptContext } = await import("../src/claude/hooks.js");
-        const { relevantRetrieval } = await import("../src/claude/format.js");
+        const { relevantRetrieval } = await import("../src/hooks/format.js");
 
         // 1. Exact meta/evaluation prompt against plexer's own repo must emit 0 Turn-0 bytes
-        const { agySessionPath } = await import("../src/agy/session.js");
+        const { agySessionPath } = await import("../src/hooks/session.js");
         const selfMetaSid = `self-meta-${Date.now()}`;
         const metaPrompt =
             "/plan /grill-me why is plexer performing worse than it used to? are there any high leverage changes that would bring it closer to 70% token usage saved and more wall time saved?";

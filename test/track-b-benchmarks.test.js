@@ -1,11 +1,11 @@
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ALL_V2_TASKS, V2_TASKS } from "../bench/v2-tasks.js";
-import { TASKS } from "../bench/tasks.js";
+import { TASKS } from "../bench/archive/tasks.js";
 import { LARGE_TASKS } from "../bench/large-tasks.js";
 import { auditSuiteLeakage, auditTaskLeakage, computePromptSha256 } from "../bench/audit-leakage.js";
 import {
@@ -24,7 +24,7 @@ import { verifyPatchAgainstBase, verifyTaskExecution } from "../bench/verify-exe
 import { runHardRetrievalSuite } from "../bench/hard-retrieval.js";
 import { runScaleStress } from "../bench/scale-stress.js";
 import { renderChart } from "../bench/chart.js";
-import { buildV2PreflightSummary, loadResumedState } from "../bench/run-v2-ab.js";
+import { buildV2PreflightSummary, loadResumedState } from "../bench/archive/run-v2-ab.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const CLEANUP_DIRS = [];

@@ -2,12 +2,12 @@ import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildGraph } from "../src/index.js";
-import { health } from "../src/health/health.js";
+import { fileURLToPath } from "node:url";
+import { buildGraph, runHealthScan } from "../src/index.js";
 import { exportViz } from "../src/viz/export.js";
 import { createTempTracker, initGitCommit, runPlexerCli as runCli } from "./helpers/git-fixture.js";
 
-const VIEWER_DIR = new URL("../src/viewer/", import.meta.url).pathname;
+const VIEWER_DIR = fileURLToPath(new URL("../src/viewer/", import.meta.url));
 const { makeTempDir, cleanup } = createTempTracker("plexer-blast-viz-");
 
 after(cleanup);
@@ -109,7 +109,7 @@ describe("Blast Pre-Image Deletion/Rename & Static ExportViz Treemap Sandbox", (
         );
         initGitCommit(repo, "init");
         await buildGraph(repo, { force: true });
-        health(repo, { action: "scan" });
+        await runHealthScan(repo, { save: true });
 
         const outDir = makeTempDir("plexer-viz-out-");
         const res = exportViz({
@@ -135,7 +135,10 @@ describe("Blast Pre-Image Deletion/Rename & Static ExportViz Treemap Sandbox", (
         // Verify __PLEXER_DATA__ embeds compact treemapData JSON + native squarify renderer + safe HTML escaping
         assert.ok(page.includes("treemapData:"), "__PLEXER_DATA__ must embed treemapData");
         assert.ok(page.includes("function squarifyTreemap"), "exported HTML must inline native squarifyTreemap renderer");
-        assert.ok(page.includes("escapeHtml(iss.summary)"), "native treemap tooltip must escape issue text safely");
+        assert.ok(
+            page.includes("escapeHtml(iss.summary)") || (page.includes("iss.message || iss.summary") && page.includes("escapeHtml(msg)")),
+            "native treemap tooltip must escape issue text safely",
+        );
         assert.ok(page.includes("src/worker.ts"), "embedded treemapData must include indexed file nodes");
     });
 });
