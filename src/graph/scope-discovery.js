@@ -1,37 +1,20 @@
 /**
- * Scope discovery — finds sub-project boundaries inside a repo so ranking can
- * stay per-scope instead of pooling a monorepo's biggest sub-project against
- * everything else. A "scope" is rooted at a directory that carries a
- * project-marker file (`package.json`, `go.mod`, `pyproject.toml`, `setup.py`,
- * `Cargo.toml`, `pom.xml`, `build.gradle`, `build.gradle.kts`).
- *
- * Discovery rules (see task brief for the numbered spec):
- *  1. Any directory with >=1 marker file is a scope candidate.
- *  2. Workspace-config-as-intent: `pnpm-workspace.yaml` or root `package.json`
- *     `workspaces` glob(s) are resolved and become the ONLY JS-family
- *     sub-scopes considered — other `package.json` dirs are ignored.
- *  3. Depth guard: candidates deeper than 2 path segments below root are
- *     ignored unless matched by a workspace glob.
- *  4. Nesting collapse: a candidate nested inside another is dropped (keep
- *     the shallower one) — except a workspace-glob match wins over its parent.
- *  5. Minimum-substance guard (< 5 non-file nodes merged into root) runs in
- *     `build.js`, since node counts aren't known at walk time.
- *  6. If exactly the root scope survives (or nothing does), the canonical
- *     single-scope form `[{ prefix: "", label: "", markers: [...] }]` is emitted.
- *  7. `label` = `prefix` (both "" for root); ordering is prefix-length desc,
- *     then lexicographic.
+ * Scope discovery — finds sub-project boundaries inside a repo for per-scope ranking.
  */
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { shouldSkipDir, tryReadFileSync, walkDir } from "../util/fs.js";
 import { relPosix, stripTrailingSlashes, toPosixPath } from "../util/paths.js";
-import { readJson, readWalkConfig } from "../util/state.js";
-/** Project-marker files, checked in this order (also the order `markers` is built in). */
-const MARKERS = ["package.json", "go.mod", "pyproject.toml", "setup.py", "Cargo.toml", "composer.json", "pom.xml", "build.gradle", "build.gradle.kts"];
+import { readJson } from "../util/state.js";
+import { parsePnpmPackagesList, parseTomlArrayFromSection } from "./manifest-mounts.js";
+import { readWalkConfig } from "./walk-config.js";
+
+const MARKERS = [
+    "package.json", "go.mod", "pyproject.toml", "setup.py",
+    "Cargo.toml", "composer.json", "pom.xml", "build.gradle", "build.gradle.kts",
+];
 const CANONICAL_ROOT = [{ prefix: "", label: "", markers: [] }];
-/** Collect directories represented by the canonical visible file set. Building
- * this from `walkDir` keeps scope discovery aligned with extraction: an ignored
- * generated tree cannot become a marker or workspace scope. */
+
 function collectDirs(root, repoFiles) {
     const out = new Set([""]);
     for (const abs of repoFiles) {
@@ -42,143 +25,44 @@ function collectDirs(root, repoFiles) {
     }
     return [...out];
 }
-/** Minimal `packages:` list parser for `pnpm-workspace.yaml` — no YAML dependency,
- * handles the `packages:\n  - 'glob'\n  - "glob"` form pnpm actually generates. */
-function parsePnpmPackagesList(text) {
-    const lines = text.split(/\r?\n/);
-    const idx = lines.findIndex((l) => /^packages\s*:/.test(l.trim()));
-    if (idx === -1)
-        return null;
-    const globs = [];
-    for (let i = idx + 1; i < lines.length; i++) {
-        const line = lines[i];
-        if (line.trim() === "")
-            continue;
-        if (!/^\s*-\s*/.test(line))
-            break; // dedented — list ended
-        const val = line.replace(/^\s*-\s*/, "").trim().replace(/^['"]|['"]$/g, "");
-        if (val)
-            globs.push(val);
-    }
-    return globs.length ? globs : null;
-}
-function parseCargoTomlArray(sectionBody, key) {
-    const m = sectionBody.match(new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m"));
-    if (!m)
-        return [];
-    const out = [];
-    for (const q of m[1].matchAll(/["']([^"']+)["']/g)) {
-        if (q[1])
-            out.push(q[1]);
-    }
-    return out;
-}
 
-/** Parse `[workspace].members` and `[workspace].exclude` from `Cargo.toml`. */
 function parseCargoWorkspaceGlobs(text) {
-    const lines = text.split(/\r?\n/);
-    const wsLines = [];
-    let inWorkspace = false;
-    for (const raw of lines) {
-        const clean = raw.replace(/#.*$/, "");
-        const hdr = clean.match(/^\s*\[([^\]]+)\]\s*$/);
-        if (hdr) {
-            inWorkspace = hdr[1].trim() === "workspace";
-            continue;
-        }
-        if (inWorkspace)
-            wsLines.push(clean);
-    }
-    if (wsLines.length === 0)
-        return null;
-    const body = wsLines.join("\n");
-    const members = parseCargoTomlArray(body, "members");
-    const excludes = parseCargoTomlArray(body, "exclude").map((e) => (e.startsWith("!") ? e : `!${e}`));
+    const members = parseTomlArrayFromSection(text, "workspace", "members");
+    const excludes = parseTomlArrayFromSection(text, "workspace", "exclude").map((e) => (e.startsWith("!") ? e : `!${e}`));
     const globs = [...members, ...excludes];
-    return globs.length > 0 ? globs : null;
+    return globs.length ? globs : null;
 }
 
 function readJsWorkspaceGlobs(root) {
     const pnpmRaw = tryReadFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
-    if (pnpmRaw !== null) {
-        const globs = parsePnpmPackagesList(pnpmRaw);
-        if (globs)
-            return globs;
-    }
-    const pkg = readJson(join(root, "package.json"));
-    const ws = pkg?.workspaces;
-    if (Array.isArray(ws))
-        return ws;
-    if (ws && Array.isArray(ws.packages))
-        return ws.packages;
-    return null;
+    const pnpmGlobs = pnpmRaw !== null ? parsePnpmPackagesList(pnpmRaw) : null;
+    if (pnpmGlobs)
+        return pnpmGlobs;
+    const ws = readJson(join(root, "package.json"))?.workspaces;
+    return Array.isArray(ws) ? ws : Array.isArray(ws?.packages) ? ws.packages : null;
 }
 
-function readCargoWorkspaceGlobs(root) {
-    const cargoRaw = tryReadFileSync(join(root, "Cargo.toml"), "utf8");
-    return cargoRaw === null ? null : parseCargoWorkspaceGlobs(cargoRaw);
-}
-
-/** Resolve one workspace glob against visible directories only. Supports
- * `dir/*`, `dir/**`, literal dirs, and wildcard patterns (e.g. `crates/foo-*`). */
 function resolveGlob(dirs, pattern) {
     const norm = stripTrailingSlashes(toPosixPath(pattern));
-    let base;
-    let recursive;
-    if (norm === "**") {
-        base = "";
-        recursive = true;
-    }
-    else if (norm === "*") {
-        base = "";
-        recursive = false;
-    }
-    else if (norm.endsWith("/**")) {
-        base = norm.slice(0, -3);
-        recursive = true;
-    }
-    else if (norm.endsWith("/*")) {
-        base = norm.slice(0, -2);
-        recursive = false;
-    }
-    else if (!norm.includes("*")) {
+    if (!norm.includes("*"))
         return dirs.includes(norm) ? [norm] : [];
+    if (norm === "**" || norm === "*" || norm.endsWith("/**") || norm.endsWith("/*")) {
+        const recursive = norm.endsWith("**");
+        const base = norm.replace(/(?:^|\/)\*\*?$/, "");
+        return dirs.filter((dir) => {
+            if (!dir)
+                return false;
+            if (recursive)
+                return base === "" || dir.startsWith(`${base}/`);
+            const slash = dir.lastIndexOf("/");
+            return (slash === -1 ? "" : dir.slice(0, slash)) === base;
+        });
     }
-    else {
-        const reBody = norm
-            .split("/")
-            .map((seg) => (seg === "**" ? ".*" : seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")))
-            .join("/");
-        const re = new RegExp(`^${reBody}$`);
-        return dirs.filter((d) => d !== "" && re.test(d));
-    }
-    return dirs.filter((dir) => {
-        if (dir === "")
-            return false;
-        if (recursive)
-            return base === "" || dir.startsWith(`${base}/`);
-        const slash = dir.lastIndexOf("/");
-        const parent = slash === -1 ? "" : dir.slice(0, slash);
-        return parent === base;
-    });
-}
-
-function applyNegatedGlob(dirs, pattern, matches, excluded) {
-    const neg = pattern.slice(1).trim();
-    for (const dir of resolveGlob(dirs, neg)) {
-        matches.delete(dir);
-        excluded.add(dir);
-    }
-    // If `!dir/**` or `!dir` is given, also strip subdirs under `dir/`
-    const cleanNeg = stripTrailingSlashes(toPosixPath(neg)).replace(/\/\*\*?$/, "");
-    if (!cleanNeg || cleanNeg.includes("*"))
-        return;
-    for (const d of dirs) {
-        if (d === cleanNeg || d.startsWith(`${cleanNeg}/`)) {
-            matches.delete(d);
-            excluded.add(d);
-        }
-    }
+    const reBody = norm.split("/")
+        .map((s) => (s === "**" ? ".*" : s.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")))
+        .join("/");
+    const re = new RegExp(`^${reBody}$`);
+    return dirs.filter((d) => d !== "" && re.test(d));
 }
 
 function applyWorkspaceGlobs(dirs, globs) {
@@ -188,34 +72,42 @@ function applyWorkspaceGlobs(dirs, globs) {
         const pattern = String(raw).trim();
         if (!pattern)
             continue;
-        if (pattern.startsWith("!"))
-            applyNegatedGlob(dirs, pattern, matches, excluded);
-        else {
+        if (!pattern.startsWith("!")) {
             for (const dir of resolveGlob(dirs, pattern))
                 matches.add(dir);
+            continue;
+        }
+        const neg = pattern.slice(1).trim();
+        for (const dir of resolveGlob(dirs, neg)) {
+            matches.delete(dir);
+            excluded.add(dir);
+        }
+        const cleanNeg = stripTrailingSlashes(toPosixPath(neg)).replace(/\/\*\*?$/, "");
+        if (!cleanNeg || cleanNeg.includes("*"))
+            continue;
+        for (const d of dirs) {
+            if (d === cleanNeg || d.startsWith(`${cleanNeg}/`)) {
+                matches.delete(d);
+                excluded.add(d);
+            }
         }
     }
     return { matches, excluded };
 }
 
-function indexRepoFilesByDir(absRoot, repoFiles) {
+function collectMarkerMap(absRoot, dirs, repoFiles) {
     const filesByDir = new Map();
-    if (!Array.isArray(repoFiles))
-        return filesByDir;
-    for (const abs of repoFiles) {
-        const rel = toPosixPath(relPosix(absRoot, abs));
-        const slash = rel.lastIndexOf("/");
-        const relDir = slash === -1 ? "" : rel.slice(0, slash);
-        const name = slash === -1 ? rel : rel.slice(slash + 1);
-        let set = filesByDir.get(relDir);
-        if (!set)
-            filesByDir.set(relDir, (set = new Set()));
-        set.add(name);
+    if (Array.isArray(repoFiles)) {
+        for (const abs of repoFiles) {
+            const rel = toPosixPath(relPosix(absRoot, abs));
+            const slash = rel.lastIndexOf("/");
+            const relDir = slash === -1 ? "" : rel.slice(0, slash);
+            let set = filesByDir.get(relDir);
+            if (!set)
+                filesByDir.set(relDir, (set = new Set()));
+            set.add(slash === -1 ? rel : rel.slice(slash + 1));
+        }
     }
-    return filesByDir;
-}
-
-function collectMarkerMap(absRoot, dirs, repoFiles, filesByDir) {
     const markerMap = new Map();
     for (const dir of dirs) {
         const dirFiles = filesByDir.get(dir);
@@ -231,11 +123,11 @@ function collectMarkerMap(absRoot, dirs, repoFiles, filesByDir) {
 }
 
 function collectScopeCandidates(absRoot, dirs, repoFiles = null) {
-    const filesByDir = indexRepoFilesByDir(absRoot, repoFiles);
-    const markerMap = collectMarkerMap(absRoot, dirs, repoFiles, filesByDir);
+    const markerMap = collectMarkerMap(absRoot, dirs, repoFiles);
     const jsGlobs = readJsWorkspaceGlobs(absRoot);
     const jsWs = applyWorkspaceGlobs(dirs, jsGlobs);
-    const cargoWs = applyWorkspaceGlobs(dirs, readCargoWorkspaceGlobs(absRoot));
+    const cargoRaw = tryReadFileSync(join(absRoot, "Cargo.toml"), "utf8");
+    const cargoWs = applyWorkspaceGlobs(dirs, cargoRaw === null ? null : parseCargoWorkspaceGlobs(cargoRaw));
     const workspaceMatches = new Set([...jsWs.matches, ...cargoWs.matches]);
     const candidates = new Map();
     for (const [dir, rawMarkers] of markerMap) {
@@ -243,10 +135,7 @@ function collectScopeCandidates(absRoot, dirs, repoFiles = null) {
         let markers = jsGlobs && !jsWs.matches.has(dir) ? rawMarkers.filter((m) => m !== "package.json") : rawMarkers;
         if (cargoWs.excluded.has(dir))
             markers = markers.filter((m) => m !== "Cargo.toml");
-        if (markers.length === 0)
-            continue;
-        const depth = dir === "" ? 0 : dir.split("/").length;
-        if (depth > 2 && !isWorkspace)
+        if (!markers.length || (dir !== "" && dir.split("/").length > 2 && !isWorkspace))
             continue;
         candidates.set(dir, { markers, isWorkspace });
     }
@@ -256,51 +145,36 @@ function collectScopeCandidates(absRoot, dirs, repoFiles = null) {
     }
     return candidates;
 }
-function findNearestAncestorScopeCandidate(prefix, set) {
+
+function findNearestAncestor(prefix, map) {
     const segs = prefix.split("/");
     for (let i = segs.length - 1; i >= 1; i--) {
         const ancestor = segs.slice(0, i).join("/");
-        if (set.has(ancestor))
+        if (map.has(ancestor))
             return ancestor;
     }
     return null;
 }
-/**
- * Rule 4: nesting collapse — evaluated in two ordered passes against FROZEN
- * snapshots (deletions are marked first, then applied), never against the
- * live `candidates` map mid-iteration.
- *   Pass A — workspace override (uses the ORIGINAL frozen candidate set).
- *   Pass B — plain nesting collapse (uses the POST-A set).
- */
+
 function collapseNestedScopeCandidates(candidates) {
+    // Pass A: workspace override drops non-workspace ancestor.
     const frozen = new Map(candidates);
-    const passADeletes = new Set();
     for (const [prefix, entry] of frozen) {
         if (!entry.isWorkspace)
             continue;
-        const ancestor = findNearestAncestorScopeCandidate(prefix, frozen);
+        const ancestor = findNearestAncestor(prefix, frozen);
         if (ancestor && !frozen.get(ancestor).isWorkspace)
-            passADeletes.add(ancestor);
+            candidates.delete(ancestor);
     }
-    for (const prefix of passADeletes)
-        candidates.delete(prefix);
+    // Pass B: plain nesting collapse against post-A snapshot.
     const postA = new Map(candidates);
-    const passBDeletes = new Set();
     for (const [prefix, entry] of postA) {
-        if (prefix === "")
-            continue;
-        const ancestor = findNearestAncestorScopeCandidate(prefix, postA);
-        if (!ancestor)
-            continue;
-        const ancestorEntry = postA.get(ancestor);
-        if (!entry.isWorkspace || ancestorEntry.isWorkspace)
-            passBDeletes.add(prefix);
+        const ancestor = prefix ? findNearestAncestor(prefix, postA) : null;
+        if (ancestor && (!entry.isWorkspace || postA.get(ancestor).isWorkspace))
+            candidates.delete(prefix);
     }
-    for (const prefix of passBDeletes)
-        candidates.delete(prefix);
 }
-/** Walk the tree (reusing `walkDir`'s persisted directory and submodule
- * choices) and find project-marker dirs. */
+
 export function discoverScopes(root, repoFiles, contextDir) {
     if (repoFiles && !Array.isArray(repoFiles) && typeof repoFiles === "object") {
         contextDir = repoFiles.contextDir;
@@ -314,31 +188,19 @@ export function discoverScopes(root, repoFiles, contextDir) {
             followNestedRepos: walkCfg.followNestedRepos,
         });
     }
-    const dirs = collectDirs(absRoot, repoFiles);
-    const candidates = collectScopeCandidates(absRoot, dirs, repoFiles);
+    const candidates = collectScopeCandidates(absRoot, collectDirs(absRoot, repoFiles), repoFiles);
     collapseNestedScopeCandidates(candidates);
-    const survivors = [...candidates.entries()].map(([prefix, c]) => ({ prefix, ...c }));
-    // Rule 6: canonical single-scope form when only root survives, or nothing does.
-    if (survivors.length === 0)
+    const survivors = [...candidates.entries()].map(([prefix, c]) => ({ prefix, label: prefix, markers: c.markers }));
+    if (!survivors.length)
         return CANONICAL_ROOT;
-    if (survivors.length === 1 && survivors[0].prefix === "") {
+    if (survivors.length === 1 && survivors[0].prefix === "")
         return [{ prefix: "", label: "", markers: survivors[0].markers }];
-    }
-    const scopes = survivors.map((s) => ({
-        prefix: s.prefix,
-        label: s.prefix,
-        markers: s.markers,
-    }));
-    // Rule 7: deterministic ordering — prefix-length desc, then lexicographic.
-    scopes.sort((a, b) => b.prefix.length - a.prefix.length || a.prefix.localeCompare(b.prefix));
-    return scopes;
+    return survivors.sort((a, b) => b.prefix.length - a.prefix.length || a.prefix.localeCompare(b.prefix));
 }
-/** Immediate subdirs of `root` that are themselves git repos (have `.git`).
- * Used by workspace federation (Task 5). */
+
 export function discoverWorkspaceChildren(root, contextDir) {
-    if (contextDir && typeof contextDir === "object") {
+    if (contextDir && typeof contextDir === "object")
         contextDir = contextDir.contextDir;
-    }
     const absRoot = resolve(root);
     const { includeDirs: includes } = readWalkConfig(absRoot, contextDir);
     let entries = [];

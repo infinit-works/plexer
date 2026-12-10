@@ -1,94 +1,42 @@
-/**
- * Shared Luau AST inspection, unwrapping, and scope predicates.
- */
 import { posix } from "node:path";
 import { HIGHER_ORDER_DEF_WRAPPERS } from "./normalize.js";
 
 const TABLE_WRAPPER_FNS = new Set(["table.freeze", "setmetatable", "table.clone"]);
 
-/** Return 1-based AST start line for a tree-sitter node, or undefined. */
-export function nodeLine(node) {
-    const row = node?.startPosition?.row;
-    return typeof row === "number" && row >= 0 ? row + 1 : undefined;
-}
+export const nodeLine = (node) => (typeof node?.startPosition?.row === "number" && node.startPosition.row >= 0 ? node.startPosition.row + 1 : undefined);
+export const isInitLuau = (rel) => { const b = posix.basename(rel); return b === "init.luau" || b === "init.lua" || b.startsWith("init."); };
+export const isChunkReturnedFunction = (fn) => Boolean(fn?.type === "function_definition" && fn.parent?.type === "expression_list" && fn.parent.parent?.type === "return_statement" && fn.parent.parent.parent?.type === "chunk");
 
-/** Check whether a relative path is a Luau/Lua barrel `init.*` module. */
-export function isInitLuau(rel) {
-    const b = posix.basename(rel);
-    return b === "init.luau" || b === "init.lua" || b.startsWith("init.");
-}
-
-/** Check if `fnNode` is the chunk's directly returned function (`return function(...) ... end`). */
-export function isChunkReturnedFunction(fnNode) {
-    if (!fnNode || fnNode.type !== "function_definition")
-        return false;
-    const p1 = fnNode.parent;
-    const p2 = p1?.parent;
-    const p3 = p2?.parent;
-    return p1?.type === "expression_list" && p2?.type === "return_statement" && p3?.type === "chunk";
-}
-
-/** Check if `node` sits inside any non-chunk-returned nested function. */
 export function isInsideNestedFunction(node) {
-    let p = node.parent;
-    while (p) {
-        if (p.type === "function_declaration")
-            return true;
-        if (p.type === "function_definition" && !isChunkReturnedFunction(p))
-            return true;
-        p = p.parent;
+    for (let p = node.parent; p; p = p.parent) {
+        if (p.type === "function_declaration" || (p.type === "function_definition" && !isChunkReturnedFunction(p))) return true;
     }
     return false;
 }
 
-/** Check if `node` is inside the chunk-returned initializer function. */
 export function isInsideChunkReturnedFunction(node) {
-    let p = node.parent;
-    while (p) {
-        if (isChunkReturnedFunction(p))
-            return true;
-        p = p.parent;
-    }
+    for (let p = node.parent; p; p = p.parent) if (isChunkReturnedFunction(p)) return true;
     return false;
 }
 
-/** Strip outer `parenthesized_expression` and `cast_expression` wrappers. */
 export function unwrapExpr(node) {
     let cur = node;
-    while (cur && (cur.type === "parenthesized_expression" || cur.type === "cast_expression")) {
-        cur = cur.namedChild(0);
-    }
+    while (cur && (cur.type === "parenthesized_expression" || cur.type === "cast_expression")) cur = cur.namedChild(0);
     return cur;
 }
 
-/** Extract dotted/colon identifier chain from identifier, dot, or method index expressions. */
 export function extractAccessChain(node) {
-    const cur0 = unwrapExpr(node);
-    if (!cur0)
-        return null;
+    let cur = unwrapExpr(node);
+    if (!cur) return null;
     const parts = [];
-    let cur = cur0;
     while (cur) {
         cur = unwrapExpr(cur);
-        if (!cur)
-            return null;
-        if (cur.type === "identifier") {
-            parts.push(cur.text);
-            return parts.reverse();
-        }
-        if (cur.type === "dot_index_expression") {
-            const f = cur.childForFieldName("field");
-            if (!f)
-                return null;
-            parts.push(f.text);
-            cur = cur.childForFieldName("table");
-            continue;
-        }
-        if (cur.type === "method_index_expression") {
-            const m = cur.childForFieldName("method");
-            if (!m)
-                return null;
-            parts.push(m.text);
+        if (!cur) return null;
+        if (cur.type === "identifier") { parts.push(cur.text); return parts.reverse(); }
+        if (cur.type === "dot_index_expression" || cur.type === "method_index_expression") {
+            const key = cur.childForFieldName(cur.type === "dot_index_expression" ? "field" : "method");
+            if (!key) return null;
+            parts.push(key.text);
             cur = cur.childForFieldName("table");
             continue;
         }
@@ -98,193 +46,210 @@ export function extractAccessChain(node) {
 }
 
 export function tableWrapperArg0(callNode) {
-    if (!callNode || callNode.type !== "function_call")
-        return null;
-    const callee = unwrapExpr(callNode.childForFieldName("name"));
-    const chain = extractAccessChain(callee);
-    const fnName = chain ? chain.join(".") : null;
-    if (!fnName || !TABLE_WRAPPER_FNS.has(fnName))
-        return null;
-    const args = callNode.childForFieldName("arguments");
-    return args?.namedChild(0) ?? null;
+    if (callNode?.type !== "function_call") return null;
+    const chain = extractAccessChain(unwrapExpr(callNode.childForFieldName("name")));
+    return chain && TABLE_WRAPPER_FNS.has(chain.join(".")) ? (callNode.childForFieldName("arguments")?.namedChild(0) ?? null) : null;
 }
 
-/** Unwrap `table.freeze` / `setmetatable` / `table.clone` calls to their inner `table_constructor`. */
 export function unwrapTableConstructor(rawNode, maxDepth = 5) {
     let cur = unwrapExpr(rawNode);
     for (let d = 0; cur && d < maxDepth; d++) {
-        if (cur.type === "table_constructor")
-            return cur;
-        if (cur.type === "function_call") {
-            const inner = tableWrapperArg0(cur);
-            if (!inner)
-                return null;
-            cur = unwrapExpr(inner);
-            continue;
-        }
-        return null;
+        if (cur.type === "table_constructor") return cur;
+        const inner = tableWrapperArg0(cur);
+        if (!inner) return null;
+        cur = unwrapExpr(inner);
     }
     return cur?.type === "table_constructor" ? cur : null;
 }
 
-/** Extract trimmed string literal text from a string node or single-arg wrapper. */
 export function extractStringLiteral(node) {
     const n = unwrapExpr(node);
-    if (!n)
-        return null;
-    if (n.type === "string") {
-        const content = n.namedChildren?.find((c) => c.type === "string_content") ?? n.child?.(1);
-        return content?.text?.trim() || null;
-    }
-    if (n.type === "arguments") {
-        return extractStringLiteral(n.namedChild(0));
-    }
-    return null;
+    if (!n) return null;
+    if (n.type === "string") return (n.namedChildren?.find((c) => c.type === "string_content") ?? n.child?.(1))?.text?.trim() || null;
+    return n.type === "arguments" ? extractStringLiteral(n.namedChild(0)) : null;
 }
 
-/** Unwrap direct `function_definition` or higher-order wrapper calls (`debounce`, `memoize`, etc.). */
 export function unwrapFunctionDef(rawNode) {
     const n = unwrapExpr(rawNode);
-    if (!n)
-        return null;
-    if (n.type === "function_definition")
-        return n;
+    if (!n) return null;
+    if (n.type === "function_definition") return n;
     if (n.type === "function_call") {
         const chain = extractAccessChain(n.childForFieldName("name"));
-        const last = chain ? chain[chain.length - 1] : null;
-        if (last && HIGHER_ORDER_DEF_WRAPPERS.has(last)) {
-            const args = n.childForFieldName("arguments");
-            if (args && args.namedChildCount > 0) {
-                const lastArg = unwrapExpr(args.namedChild(args.namedChildCount - 1));
-                if (lastArg?.type === "function_definition")
-                    return lastArg;
-            }
-        }
+        const args = chain && HIGHER_ORDER_DEF_WRAPPERS.has(chain[chain.length - 1]) ? n.childForFieldName("arguments") : null;
+        const lastArg = args?.namedChildCount > 0 ? unwrapExpr(args.namedChild(args.namedChildCount - 1)) : null;
+        if (lastArg?.type === "function_definition") return lastArg;
     }
     return null;
 }
 
-function extractReturnedTableFromExpr(expr) {
-    let cur = expr;
-    for (let d = 0; cur && d < 5; d++) {
-        if (cur.type === "identifier")
-            return cur.text;
-        if (cur.type !== "function_call")
-            break;
-        const callee = unwrapExpr(cur.childForFieldName("name"));
-        const args = cur.childForFieldName("arguments");
-        const firstArg = unwrapExpr(args?.namedChild(0));
-        // `return setmetatable({}, Class)` -> `Class` is the module metatable
-        if (callee?.type === "identifier" && callee.text === "setmetatable" && firstArg?.type === "table_constructor") {
-            const secondArg = unwrapExpr(args?.namedChild(1));
-            if (secondArg?.type === "identifier")
-                return secondArg.text;
-        }
-        if (!firstArg)
-            break;
-        cur = firstArg;
-    }
-    return null;
-}
-
-/** Find the module table name returned at chunk top-level (`return M` or `return setmetatable({}, M)`). */
 export function findReturnedTableName(rootNode) {
     for (let i = rootNode.namedChildCount - 1; i >= 0; i--) {
         const child = rootNode.namedChild(i);
-        if (child?.type !== "return_statement")
-            continue;
-        const hit = extractReturnedTableFromExpr(unwrapExpr(child.namedChild(0)?.namedChild(0)));
-        if (hit)
-            return hit;
+        if (child?.type !== "return_statement") continue;
+        let cur = unwrapExpr(child.namedChild(0)?.namedChild(0));
+        for (let d = 0; cur && d < 5; d++) {
+            if (cur.type === "identifier") return cur.text;
+            if (cur.type !== "function_call") break;
+            const callee = unwrapExpr(cur.childForFieldName("name")), args = cur.childForFieldName("arguments"), a0 = unwrapExpr(args?.namedChild(0));
+            if (callee?.type === "identifier" && callee.text === "setmetatable" && a0?.type === "table_constructor") {
+                const a1 = unwrapExpr(args?.namedChild(1));
+                if (a1?.type === "identifier") return a1.text;
+            }
+            cur = a0;
+        }
     }
     return null;
 }
 
-/** Extract parameter identifier names from a `parameters` AST node. */
 export function extractParamNames(paramsNode) {
     const out = [];
-    if (!paramsNode)
-        return out;
-    for (let i = 0; i < paramsNode.namedChildCount; i++) {
+    for (let i = 0; i < (paramsNode?.namedChildCount ?? 0); i++) {
         const p = paramsNode.namedChild(i);
-        if (!p)
-            continue;
-        if (p.type === "identifier") {
-            out.push(p.text);
-        }
-        else if (p.type === "parameter") {
-            const nameNode = p.childForFieldName("name") ?? p.namedChildren?.find((c) => c.type === "identifier");
-            if (nameNode?.text)
-                out.push(nameNode.text);
+        if (p?.type === "identifier") out.push(p.text);
+        else if (p?.type === "parameter") {
+            const nm = p.childForFieldName("name") ?? p.namedChildren?.find((c) => c.type === "identifier");
+            if (nm?.text) out.push(nm.text);
         }
     }
     return out;
 }
 
-/** Find first parameter name of `return function(app) ... end` DI initializers. */
 export function findChunkReturnedFunctionParam(rootNode) {
     for (let i = rootNode.namedChildCount - 1; i >= 0; i--) {
         const child = rootNode.namedChild(i);
-        if (child?.type === "return_statement") {
-            const expr = unwrapExpr(child.namedChild(0)?.namedChild(0));
-            if (expr?.type === "function_definition") {
-                const params = expr.childForFieldName("parameters") ?? expr.namedChildren?.find((c) => c.type === "parameters");
-                return extractParamNames(params)[0] ?? null;
-            }
+        if (child?.type !== "return_statement") continue;
+        const expr = unwrapExpr(child.namedChild(0)?.namedChild(0));
+        if (expr?.type === "function_definition") {
+            return extractParamNames(expr.childForFieldName("parameters") ?? expr.namedChildren?.find((c) => c.type === "parameters"))[0] ?? null;
         }
     }
     return null;
 }
 
-/** Check whether an AST subtree contains a `require(...)` call. */
 export function exprContainsRequire(rawNode) {
     const n = unwrapExpr(rawNode);
-    if (!n)
-        return false;
+    if (!n) return false;
     if (n.type === "function_call") {
         const fn = unwrapExpr(n.childForFieldName("name"));
-        if (fn?.type === "identifier" && fn.text === "require")
-            return true;
+        if (fn?.type === "identifier" && fn.text === "require") return true;
     }
-    for (let i = 0; i < n.namedChildCount; i++) {
-        if (exprContainsRequire(n.namedChild(i)))
-            return true;
-    }
+    for (let i = 0; i < n.namedChildCount; i++) if (exprContainsRequire(n.namedChild(i))) return true;
     return false;
 }
 
-/** Check whether `node` sits inside a Luau type position (annotations, casts, `type_definition`). */
 export function isLuauAstTypeContext(node, lines) {
-    let p = node;
-    while (p) {
-        if (p.type === "type_definition" || p.type.endsWith("_type"))
-            return true;
-        if (p.type === "cast_expression")
-            return node.startIndex >= (p.namedChild(1)?.startIndex ?? Infinity);
-        if (p.type === "parameter" && p.namedChildCount >= 2)
-            return node.startIndex >= (p.namedChild(1)?.startIndex ?? Infinity);
-        if (p.type === "function_declaration") {
-            const hdr = (lines?.[p.startPosition.row] || "").trimStart();
-            if (/^(?:export\s+)?type\s+function\b/.test(hdr))
-                return true;
-        }
-        p = p.parent;
+    for (let p = node; p; p = p.parent) {
+        if (p.type === "type_definition" || p.type.endsWith("_type")) return true;
+        if ((p.type === "cast_expression" || (p.type === "parameter" && p.namedChildCount >= 2)) && node.startIndex >= (p.namedChild(1)?.startIndex ?? Infinity)) return true;
+        if (p.type === "function_declaration" && /^(?:export\s+)?type\s+function\b/.test((lines?.[p.startPosition.row] || "").trimStart())) return true;
     }
     return false;
 }
 
-/** Check whether `node` is an argument inside a `require(...)` call. */
 export function isInsideRequireCall(node) {
-    let p = node.parent;
-    while (p) {
+    for (let p = node.parent; p; p = p.parent) {
         if (p.type === "function_call") {
             const fn = unwrapExpr(p.childForFieldName("name"));
-            if (fn?.type === "identifier" && fn.text === "require")
-                return true;
+            if (fn?.type === "identifier" && fn.text === "require") return true;
         }
-        if (p.type === "chunk" || p.type === "assignment_statement")
-            return false;
-        p = p.parent;
+        if (p.type === "chunk" || p.type === "assignment_statement") return false;
     }
     return false;
+}
+
+export function findFnReturnTypeNode(fnNode) {
+    if (!fnNode || (fnNode.type !== "function_declaration" && fnNode.type !== "function_definition")) return null;
+    const params = fnNode.childForFieldName("parameters") ?? fnNode.namedChildren?.find((c) => c.type === "parameters");
+    const block = fnNode.childForFieldName("body") ?? fnNode.namedChildren?.find((c) => c.type === "block");
+    if (!params || !block) return null;
+    for (let i = 0; i < fnNode.namedChildCount; i++) {
+        const ch = fnNode.namedChild(i);
+        if (ch.startIndex > params.endIndex && ch.endIndex <= block.startIndex && ch.type !== "block") return ch;
+    }
+    return null;
+}
+
+// ── Roblox Instance Path & require(...) Specifier Evaluation ─────────────────
+
+function applyPathStep(basePath, step) {
+    if (!basePath || !step) return null;
+    const parts = [...basePath.parts];
+    let parents = basePath.parents;
+    for (const seg of step.split("/").filter(Boolean)) {
+        if (seg === "Parent" || seg === "..") { if (parts.length) parts.pop(); else parents++; }
+        else if (seg !== ".") parts.push(seg);
+    }
+    return { base: basePath.base, parents, parts };
+}
+
+export function evalLuauCallPath(node, instancePaths, isBarrelTarget, paramNames = null) {
+    const callee = node.childForFieldName("name"), args = node.childForFieldName("arguments");
+    if (callee?.type !== "method_index_expression") return null;
+    const tbl = callee.childForFieldName("table"), mth = callee.childForFieldName("method")?.text;
+    if (mth === "WaitForChild" || mth === "FindFirstChild") {
+        const child = extractStringLiteral(args), bp = evalInstancePath(tbl, instancePaths, isBarrelTarget, paramNames);
+        return bp && child ? applyPathStep(bp, child) : null;
+    }
+    if (mth === "GetService" && tbl?.type === "identifier" && tbl.text === "game") {
+        const svc = extractStringLiteral(args);
+        return svc ? { base: "root", parents: 0, parts: [svc] } : null;
+    }
+    return mth === "Clone" ? evalInstancePath(tbl, instancePaths, isBarrelTarget, paramNames) : null;
+}
+
+export function evalInstancePath(rawNode, instancePaths, isBarrelTarget, paramNames = null) {
+    const node = unwrapExpr(rawNode);
+    if (!node) return null;
+    if (node.type === "binary_expression") {
+        return evalInstancePath(node.namedChild(1), instancePaths, isBarrelTarget, paramNames)
+            ?? evalInstancePath(node.namedChild(0), instancePaths, isBarrelTarget, paramNames);
+    }
+    if (node.type === "identifier") {
+        if (node.text === "script") return { base: "script", parents: 0, parts: [] };
+        if (node.text === "game") return { base: "root", parents: 0, parts: [] };
+        const b = instancePaths?.get(node.text);
+        return b ? { base: b.base, parents: b.parents, parts: [...b.parts] } : null;
+    }
+    if (node.type === "dot_index_expression") {
+        const fullChain = extractAccessChain(node);
+        const hit = fullChain && instancePaths?.get(fullChain.join("."));
+        if (hit) return { base: hit.base, parents: hit.parents, parts: [...hit.parts] };
+        const tbl = node.childForFieldName("table"), fld = node.childForFieldName("field");
+        if (!tbl || !fld) return null;
+        const tblChain = extractAccessChain(tbl), head = tblChain?.[0], tail = tblChain?.[tblChain.length - 1];
+        if (tblChain && ((isBarrelTarget && (isBarrelTarget(tail) || isBarrelTarget(head))) || (paramNames?.has(head) && tblChain.length === 1))) {
+            if (fld.text === "script") return { base: "root", parents: 0, parts: [] };
+            if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(fld.text)) return { base: "root", parents: 0, parts: [fld.text] };
+        }
+        const bp = evalInstancePath(tbl, instancePaths, isBarrelTarget, paramNames);
+        return bp ? applyPathStep(bp, fld.text) : null;
+    }
+    if (node.type === "bracket_index_expression") {
+        const key = extractStringLiteral(node.childForFieldName("field") ?? node.namedChild(1));
+        const bp = evalInstancePath(node.childForFieldName("table") ?? node.namedChild(0), instancePaths, isBarrelTarget, paramNames);
+        return bp && key ? applyPathStep(bp, key) : null;
+    }
+    return node.type === "function_call" ? evalLuauCallPath(node, instancePaths, isBarrelTarget, paramNames) : null;
+}
+
+export function instancePathToSpec(p) {
+    if (!p) return null;
+    const tail = p.parts.join("/");
+    if (p.base === "root") return tail ? `@root/${tail}` : "@root";
+    if (p.parents === 0) return tail ? `@self/${tail}` : "@self";
+    if (p.parents === 1) return tail ? `./${tail}` : ".";
+    const up = "../".repeat(p.parents - 1);
+    return tail ? `${up}${tail}` : up.replace(/\/$/, "");
+}
+
+export function extractRequireSpec(rawNode, instancePaths, isBarrelTarget) {
+    const node = unwrapExpr(rawNode);
+    if (node?.type !== "function_call") return null;
+    const fn = unwrapExpr(node.childForFieldName("name")), args = node.childForFieldName("arguments");
+    if (fn?.type !== "identifier" || !args) return null;
+    const argNode = fn.text === "require" ? args.namedChild(0)
+        : ((fn.text === "pcall" || fn.text === "xpcall") && unwrapExpr(args.namedChild(0))?.text === "require") ? args.namedChild(1) : null;
+    const n = unwrapExpr(argNode);
+    if (!n) return null;
+    return extractStringLiteral(n) ?? instancePathToSpec(evalInstancePath(n, instancePaths, isBarrelTarget));
 }

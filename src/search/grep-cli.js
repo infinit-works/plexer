@@ -1,273 +1,198 @@
-/**
- * CLI wiring + human formatter for `plexer grep`.
- *
- * Kept out of bin/plexer.js (argument wiring only) and out of grep.js (pure core,
- * unit-testable against hand-built fixture graphs without touching a real
- * repo root) — same split as traverse.js/traverse-cli.js. `formatGrepResult`
- * is exported so `plexer_find_all` in `src/mcp/tools.js` renders the identical
- * report, rather than re-implementing it.
- */
 import { resolve } from "node:path";
-import { loadGraphCached } from "../context/graph-store.js";
+import { resolveFastQueryMode } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
-import { isTestPath } from "../util/paths.js";
-import { fmtLine, plural, spanRange } from "../util/span.js";
-import { isSpanCovered, readSessionState } from "../util/spans.js";
+import {
+    queryCodeFileEntriesSqlite,
+    queryFileNodesSqlite,
+    queryGraphMetaSqlite,
+    queryInDegreeSqlite,
+    queryIndexedFilesSqlite,
+} from "../storage/sqlite-query.js";
+import { isTestPath, pathUnderPrefix } from "../util/paths.js";
+import { fmtLine, isSpanCovered, plural, readSessionState, spanRange } from "../util/spans.js";
 import { grepGraphMany } from "./grep.js";
 import { compileSafeUserRegex } from "./user-regexp.js";
+
+const DOTTED_FILE_OR_IMPORT_RE = /(?:^|[\s/'"`\\])[\w.-]+\\?\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|swift|rb|php|cs|dart|gd|ex|exs|erl|sql|sh|md|json|ya?ml|toml|html?|css|scss|vue|svelte|astro|c|cc|cpp|h|hpp|proto|prisma|graphql|gql|txt|cfg|ini|xml)(?:$|[\s'"`\\)])/i;
+const UNSAFE_REGEX_ERROR_RE = /catastrophic backtracking|exceeds max(?:imum)? length/i;
+const DEFAULT_MAX_GREP_FILE_BYTES = 512 * 1024;
+const clipText = (s) => (s.length > 140 ? `${s.slice(0, 137)}…` : s);
+const toOptNum = (raw) => (raw !== undefined ? Number(raw) : undefined);
+
 function groupHeader(g) {
     const edgeSuffix = g.inDegree > 0 ? ` · ${g.inDegree} in-edges` : "";
-    if (g.symbol)
-        return `${g.symbol.name} · ${g.symbol.kind} · ${g.symbol.path}:${g.symbol.span}${edgeSuffix}`;
-    return `${g.path} (module level)${edgeSuffix}`;
+    return g.symbol ? `${g.symbol.name} · ${g.symbol.kind} · ${g.symbol.path}:${g.symbol.span}${edgeSuffix}` : `${g.path} (module level)${edgeSuffix}`;
 }
+
 function isGroupSymbolSeen(g, seenSpans) {
-    if (!seenSpans || !g?.symbol?.path || !g.symbol.span)
-        return false;
+    if (!seenSpans || !g?.symbol?.path || !g.symbol.span) return false;
     const sr = spanRange(g.symbol.span);
-    if (!sr || (sr.end - sr.start + 1) < 15)
-        return false;
-    return isSpanCovered(seenSpans, g.symbol.path, sr.start, sr.end);
+    return Boolean(sr && (sr.end - sr.start + 1) >= 15 && isSpanCovered(seenSpans, g.symbol.path, sr.start, sr.end));
 }
-function formatGroup(g, allowContext = true) {
+
+function formatGroup(g, allowContext = true, contextTrimmed = false) {
     const lines = [groupHeader(g)];
-    if (allowContext && g.contextBlocks && g.contextBlocks.length > 0) {
+    if (allowContext && g.contextBlocks?.length > 0) {
         g.contextBlocks.forEach((block, idx) => {
-            if (idx > 0)
-                lines.push("  …");
-            for (const row of block.lines) {
-                const text = row.text.length > 140 ? `${row.text.slice(0, 137)}…` : row.text;
-                lines.push(`  ${fmtLine(row.line, text)}`);
-            }
+            if (idx > 0) lines.push("  …");
+            for (const row of block.lines) lines.push(`  ${fmtLine(row.line, clipText(row.text))}`);
         });
+    } else {
+        for (const h of g.hits) lines.push(`  ${fmtLine(h.line, clipText(h.text))}`);
+        if (contextTrimmed) lines.push("  [context trimmed]");
     }
-    else {
-        for (const h of g.hits) {
-            const text = h.text.length > 140 ? `${h.text.slice(0, 137)}…` : h.text;
-            lines.push(`  ${fmtLine(h.line, text)}`);
-        }
-    }
-    if (g.omittedHits > 0)
-        lines.push(`  … (+${g.omittedHits} more in this symbol)`);
+    if (g.omittedHits > 0) lines.push(`  … (+${g.omittedHits} more in this symbol)`);
     return lines.join("\n");
 }
-/** `"<pattern>" — N hits in M symbols across K files (searched T indexed files)` */
-function formatGrepHeader(result) {
-    const filesHit = new Set(result.groups.map((g) => g.path)).size;
-    const noteSuffix = result.regexFallbackNote ? `  ${result.regexFallbackNote}` : "";
-    return `"${result.pattern}" — ${result.totalHits} hits in ${result.groups.length} symbols across ${filesHit} files (searched ${result.filesSearched} indexed files)${noteSuffix}`;
-}
-/** Loud truncation note — dropped counts are never silent. */
-function truncationNote(result) {
-    const { files, hits } = result.truncated;
-    if (files === 0 && hits === 0)
-        return null;
-    const parts = [];
-    if (hits > 0)
-        parts.push(`${plural(hits, "more hit")} beyond the cap`);
-    if (files > 0)
-        parts.push(`${plural(files, "indexed file")} unreadable`);
-    return `(truncated: ${parts.join(", ")} — narrow with --in or refine the pattern)`;
-}
-const DOTTED_FILE_OR_IMPORT_RE = /(?:^|[\s/'"`\\])[\w.-]+\\?\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|swift|rb|php|cs|dart|gd|ex|exs|erl|sql|sh|md|json|ya?ml|toml|html?|css|scss|vue|svelte|astro|c|cc|cpp|h|hpp|proto|prisma|graphql|gql|txt|cfg|ini|xml)(?:$|[\s'"`\\)])/i;
 
-function subdirBucketKey(filePath) {
-    const norm = String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, "");
-    const segs = norm.split("/").filter(Boolean);
-    if (segs.length >= 3)
-        return `${segs[0]}/${segs[1]}`;
-    if (segs.length === 2)
-        return segs[0];
-    return ".";
+function formatGrepHeader(result) {
+    const filesHit = Array.isArray(result.files) && result.files.length > 0 ? result.files.length : new Set(result.groups.map((g) => g.path)).size;
+    return `"${result.pattern}" — ${result.totalHits} hits in ${result.groups.length} symbols across ${filesHit} files (searched ${result.filesSearched} indexed files)${result.regexFallbackNote ? `  ${result.regexFallbackNote}` : ""}`;
 }
 
 function roundRobinSubdirBuckets(groups) {
-    if (groups.length <= 2)
-        return groups;
+    if (groups.length <= 2) return groups;
     const buckets = new Map();
     for (const g of groups) {
-        const key = subdirBucketKey(g.path);
-        let list = buckets.get(key);
-        if (!list) {
-            list = [];
-            buckets.set(key, list);
-        }
-        list.push(g);
+        const segs = String(g.path || "").replace(/\\/g, "/").replace(/^\.\//, "").split("/").filter(Boolean);
+        const key = segs.length >= 3 ? `${segs[0]}/${segs[1]}` : (segs.length === 2 ? segs[0] : ".");
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(g);
     }
-    if (buckets.size <= 1)
-        return groups;
+    if (buckets.size <= 1) return groups;
     const queues = [...buckets.values()];
     const out = [];
     for (let depth = 0; out.length < groups.length; depth++) {
         let progressed = false;
-        for (const q of queues) {
-            if (depth < q.length) {
-                out.push(q[depth]);
-                progressed = true;
-            }
-        }
-        if (!progressed)
-            break;
+        for (const q of queues) if (depth < q.length) { out.push(q[depth]); progressed = true; }
+        if (!progressed) break;
     }
     return out;
 }
 
-/**
- * Diversify grouped hits across top-level subdirectories (e.g. `src/adapters`,
- * `src/clearing`, `src/ledger`) via round-robin ordering while keeping non-test
- * hits ahead of test hits, so one noisy directory cannot saturate the cap.
- */
-function diversifyGroupsBySubdir(groups) {
-    if (!Array.isArray(groups) || groups.length <= 2)
-        return groups;
-    const prod = [];
-    const tests = [];
-    for (const g of groups) {
-        if (isTestPath(g.path))
-            tests.push(g);
-        else
-            prod.push(g);
+function formatFileListOrCount(result, opts) {
+    const maxBytes = opts.maxBytes ?? 2500;
+    const maxLines = Number.isInteger(opts.maxLines) && opts.maxLines > 0 ? opts.maxLines : 60;
+    const entries = Array.isArray(result.files) && result.files.length > 0
+        ? result.files
+        : [...new Map(result.groups.map((g) => [g.path, { path: g.path, hits: g.hits.length + (g.omittedHits ?? 0), inDegree: g.inDegree }])).values()];
+    const head = formatGrepHeader(result);
+    const lines = [head, ""];
+    let bytes = Buffer.byteLength(head, "utf8") + 2, shown = 0;
+    for (const f of entries) {
+        if (shown >= maxLines) break;
+        const row = opts.filesWithMatches ? f.path : `${f.path}: ${f.hits}`;
+        const rb = Buffer.byteLength(row, "utf8") + 1;
+        if (shown > 0 && bytes + rb > maxBytes) break;
+        lines.push(row);
+        bytes += rb;
+        shown++;
     }
-    return [...roundRobinSubdirBuckets(prod), ...roundRobinSubdirBuckets(tests)];
+    if (entries.length > shown) lines.push(`… (+${entries.length - shown} more files — narrow with --in <path>)`);
+    return `${lines.join("\n")}\n`;
 }
 
-/** Full human report: header, blank line, then one block per group (header +
- * indented hit lines), each block separated by a blank line. */
 export function formatGrepResult(result, opts = {}) {
+    if (opts.filesWithMatches || opts.countOnly) return formatFileListOrCount(result, opts);
     const explicitCtx = Boolean(opts.explicitContext);
-    const seenSpans = !explicitCtx ? opts.seenSpans : null;
     const totalHits = result.totalHits ?? result.hits ?? 0;
-    const defaultMaxBytes = explicitCtx ? 4800 : 3000;
-    const maxBytes = opts.maxBytes ?? defaultMaxBytes;
-    const contextCapBytes = opts.contextCapBytes ?? Math.min(explicitCtx ? 3600 : 2100, Math.floor(maxBytes * 0.72));
-    const note = truncationNote(result);
-    const head = note ? `${formatGrepHeader(result)}\n${note}` : formatGrepHeader(result);
-    const hasContext = result.groups.some((g) => g.contextBlocks && g.contextBlocks.length > 0);
-    const maxContextGroups = explicitCtx
-        ? 10
-        : (totalHits > 16 ? 0 : (totalHits > 8 || result.groups.length > 5 ? 3 : 10));
+    const wideCtx = Boolean(explicitCtx && ((opts.context ?? 0) > 4 || (opts.beforeContext ?? 0) > 4 || (opts.afterContext ?? 0) > 4));
+    const maxBytes = opts.maxBytes ?? (wideCtx ? 5600 : (explicitCtx ? 4800 : 3000));
+    const contextCapBytes = opts.contextCapBytes ?? Math.min(wideCtx ? 4400 : (explicitCtx ? 3600 : 2100), Math.floor(maxBytes * 0.78));
+    const hasContext = result.groups.some((g) => g.contextBlocks?.length > 0);
+    const maxContextGroups = explicitCtx ? 10 : (totalHits > 16 ? 0 : (totalHits > 8 || result.groups.length > 5 ? 3 : 10));
     const maxGroups = (!hasContext || maxContextGroups === 0) ? 20 : 12;
-    const diversified = diversifyGroupsBySubdir(result.groups);
-    const shown = diversified.slice(0, maxGroups);
+    const maxLines = Number.isInteger(opts.maxLines) && opts.maxLines > 0 ? opts.maxLines : Infinity;
+    const seenSpans = !explicitCtx ? opts.seenSpans : null;
+
+    const { files: tFiles, hits: tHits } = result.truncated;
+    const truncParts = [];
+    if (tHits > 0) truncParts.push(`${plural(tHits, "more hit")} beyond the cap`);
+    if (tFiles > 0) truncParts.push(`${plural(tFiles, "indexed file")} unreadable`);
+    const head = truncParts.length > 0
+        ? `${formatGrepHeader(result)}\n(truncated: ${truncParts.join(", ")} — narrow with --in or refine the pattern)`
+        : formatGrepHeader(result);
+
+    const prod = [], tests = [];
+    for (const g of result.groups) (isTestPath(g.path) ? tests : prod).push(g);
+    const shown = [...roundRobinSubdirBuckets(prod), ...roundRobinSubdirBuckets(tests)].slice(0, maxGroups);
+
     const blocks = [head, ""];
-    let totalBytes = Buffer.byteLength(head, "utf8");
+    let totalBytes = Buffer.byteLength(head, "utf8"), emittedLines = 0, linesClipped = false, anyContextTrimmed = false;
     for (let idx = 0; idx < shown.length; idx++) {
         const g = shown[idx];
+        const hasCtxBlocks = Boolean(g.contextBlocks?.length > 0);
         const allowContext = idx < maxContextGroups && totalBytes < contextCapBytes && !isGroupSymbolSeen(g, seenSpans);
-        const formatted = formatGroup(g, allowContext) + "\n";
-        const fb = Buffer.byteLength(formatted, "utf8");
-        if (idx > 0 && totalBytes + fb > maxBytes)
-            break;
+        const ctxTrimmed = Boolean(opts.explicitContext && hasCtxBlocks && !allowContext);
+        if (ctxTrimmed) anyContextTrimmed = true;
+        let text = formatGroup(g, allowContext, ctxTrimmed);
+        if (Number.isFinite(maxLines)) {
+            const rem = Math.max(0, maxLines - emittedLines);
+            if (rem === 0) break;
+            const split = text.split("\n");
+            if (split.length > rem) {
+                if (idx > 0 && rem < 2) break;
+                text = split.slice(0, Math.max(2, rem)).join("\n");
+                emittedLines = maxLines;
+                linesClipped = true;
+                if (opts.explicitContext && hasCtxBlocks) anyContextTrimmed = true;
+            } else {
+                emittedLines += split.length;
+            }
+        }
+        const block = `${text}\n`;
+        const fb = Buffer.byteLength(block, "utf8");
+        if (idx > 0 && totalBytes + fb > maxBytes) { if (opts.explicitContext && hasCtxBlocks) anyContextTrimmed = true; break; }
         totalBytes += fb;
-        blocks.push(formatted);
-        if (totalBytes >= maxBytes)
-            break;
+        blocks.push(block);
+        if (totalBytes >= maxBytes || emittedLines >= maxLines) { if (opts.explicitContext && idx + 1 < shown.length) anyContextTrimmed = true; break; }
     }
-    const renderedGroups = blocks.length - 2;
-    if (result.groups.length > renderedGroups) {
-        blocks.push(`… (+${result.groups.length - renderedGroups} more symbols — narrow with --in <path>)\n`);
-    }
+    const rendered = blocks.length - 2;
+    const ctxTag = anyContextTrimmed ? " [context trimmed]" : "";
+    if (result.groups.length > rendered) blocks.push(`… (+${result.groups.length - rendered} more symbols${ctxTag} — narrow with --in <path>)\n`);
+    else if (linesClipped) blocks.push(`… (truncated at --max-lines ${maxLines}${ctxTag})\n`);
+    else if (anyContextTrimmed) blocks.push("… [context trimmed — narrow with --in or --max-count]\n");
     return blocks.join("\n").replace(/\n+$/, "\n");
 }
-/** Loud, actionable zero-hit note (never a bare empty result) — printed to
- * stderr; the caller still exits 0, since "no hits in the indexed graph" is
- * not an error, just a reason to fall back to a real grep.
- *
- * Truncation is never silent, even on the zero-hit path: if some indexed
- * files couldn't be read (`truncated.files > 0`), that's called out too —
- * otherwise a zero-hit result on a stale graph or wrong root reads as "no
- * matches" when really some files were never searched at all. */
+
 export function zeroHitNote(result, opts = {}) {
     const scope = result.scope ?? result.in ?? opts.in;
     const pattern = String(result.pattern ?? "");
-    let base;
-    if (scope) {
-        const scopeLabel = Array.isArray(scope) ? scope.join(", ") : String(scope);
-        base = `no hits for "${pattern}" in ${result.filesSearched} indexed files under ${scopeLabel} — widen or omit --in`;
-    }
-    else if (DOTTED_FILE_OR_IMPORT_RE.test(pattern)) {
-        base = `no hits for "${pattern}" in ${result.filesSearched} indexed files (use raw grep only for unindexed docs/configs)`;
-    }
-    else {
-        base = `no hits for "${pattern}" in ${result.filesSearched} indexed files — retry with a bare symbol/substring (or raw grep only for unindexed docs/configs)`;
-    }
+    const base = scope
+        ? `no hits for "${pattern}" in ${result.filesSearched} indexed files under ${Array.isArray(scope) ? scope.join(", ") : String(scope)} — widen or omit --in`
+        : DOTTED_FILE_OR_IMPORT_RE.test(pattern)
+            ? `no hits for "${pattern}" in ${result.filesSearched} indexed files (use raw grep only for unindexed docs/configs)`
+            : `no hits for "${pattern}" in ${result.filesSearched} indexed files — retry with a bare symbol/substring (or raw grep only for unindexed docs/configs)`;
     const notes = [];
-    const { files } = result.truncated ?? { files: 0 };
-    if (files > 0)
-        notes.push(`${plural(files, "indexed file")} unreadable`);
-    if (result.ignoredDirs?.length > 0)
-        notes.push(`git-ignored matches in ${result.ignoredDirs.join(", ")}`);
+    if ((result.truncated?.files ?? 0) > 0) notes.push(`${plural(result.truncated.files, "indexed file")} unreadable`);
+    if (result.ignoredDirs?.length > 0) notes.push(`git-ignored matches in ${result.ignoredDirs.join(", ")}`);
     return notes.length === 0 ? base : `${base} (${notes.join("; ")})`;
 }
+
+const isSafeRegexFallbackError = (err) => err instanceof SyntaxError && !UNSAFE_REGEX_ERROR_RE.test(err.message || "");
+
 export function runGrepWithRegexFallback(grepFn, pattern, opts) {
-    try {
-        return grepFn(pattern, opts);
-    }
+    try { return grepFn(pattern, opts); }
     catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const isSafeSyntaxErr = !opts.fixed && err instanceof SyntaxError && !/catastrophic backtracking|exceeds max length/i.test(msg);
-        if (!isSafeSyntaxErr)
-            throw err;
-        const literalPattern = String(pattern).replace(/\\([().+?^${}[\]|])/g, "$1");
-        const res = grepFn(literalPattern, { ...opts, fixed: true });
-        if (res && typeof res === "object") {
-            const target = res.result && typeof res.result === "object" ? res.result : res;
-            target.regexFallbackNote = `(invalid regex; matched literal "${literalPattern}")`;
-        }
+        if (opts.fixed || !isSafeRegexFallbackError(err)) throw err;
+        const lit = String(pattern).replace(/\\([().+?^${}[\]|])/g, "$1");
+        const res = grepFn(lit, { ...opts, fixed: true });
+        if (res && typeof res === "object") (res.result && typeof res.result === "object" ? res.result : res).regexFallbackNote = `(invalid regex; matched literal "${lit}")`;
         return res;
     }
 }
 
 function prepareCompiledPatternSpec(pattern, opts) {
-    if (!opts.fixed) {
-        try {
-            compileSafeUserRegex(pattern, opts.ignoreCase ? "im" : "m");
-            return { pattern, fixed: false, ignoreCase: Boolean(opts.ignoreCase) };
-        }
-        catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            const isSafeSyntaxErr = err instanceof SyntaxError && !/catastrophic backtracking|exceeds max length/i.test(msg);
-            if (!isSafeSyntaxErr)
-                throw err;
-            const literalPattern = String(pattern).replace(/\\([().+?^${}[\]|])/g, "$1");
-            return {
-                pattern: literalPattern,
-                fixed: true,
-                ignoreCase: Boolean(opts.ignoreCase),
-                regexFallbackNote: `(invalid regex; matched literal "${literalPattern}")`,
-            };
-        }
+    const base = { pattern, fixed: Boolean(opts.fixed), ignoreCase: Boolean(opts.ignoreCase), wordRegexp: Boolean(opts.wordRegexp) };
+    if (opts.fixed) return base;
+    try {
+        compileSafeUserRegex(pattern, opts.ignoreCase ? "im" : "m");
+        return base;
+    } catch (err) {
+        if (!isSafeRegexFallbackError(err)) throw err;
+        const lit = String(pattern).replace(/\\([().+?^${}[\]|])/g, "$1");
+        return { ...base, pattern: lit, fixed: true, regexFallbackNote: `(invalid regex; matched literal "${lit}")` };
     }
-    return { pattern, fixed: true, ignoreCase: Boolean(opts.ignoreCase) };
-}
-
-function recordInitialSeenGroups(groups, seen) {
-    for (const g of groups) {
-        const symKey = g.symbol?.id ?? `file:${g.path}`;
-        if (g.contextBlocks?.length) {
-            for (const b of g.contextBlocks) seen.add(`${symKey}:${b.start}-${b.end}`);
-        } else if (g.hits.length) {
-            seen.add(`${symKey}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`);
-        }
-    }
-}
-
-function filterGroupAgainstSeen(g, seen) {
-    const symKey = g.symbol?.id ?? `file:${g.path}`;
-    if (g.contextBlocks?.length) {
-        const blocks = g.contextBlocks.filter((b) => {
-            const key = `${symKey}:${b.start}-${b.end}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-        });
-        return blocks.length > 0 ? { ...g, contextBlocks: blocks } : null;
-    }
-    if (!g.hits.length) return null;
-    const key = `${symKey}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`;
-    if (seen.has(key)) return null;
-    seen.add(key);
-    return g;
 }
 
 function dedupeCrossPatternGroups(hitResults) {
@@ -275,63 +200,126 @@ function dedupeCrossPatternGroups(hitResults) {
     const seen = new Set();
     return hitResults.map((res, idx) => {
         if (idx === 0) {
-            recordInitialSeenGroups(res.groups, seen);
+            for (const g of res.groups) {
+                const k = g.symbol?.id ?? `file:${g.path}`;
+                if (g.contextBlocks?.length) for (const b of g.contextBlocks) seen.add(`${k}:${b.start}-${b.end}`);
+                else if (g.hits.length) seen.add(`${k}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`);
+            }
             return res;
         }
-        const filteredGroups = res.groups.map((g) => filterGroupAgainstSeen(g, seen)).filter(Boolean);
-        return filteredGroups.length === res.groups.length ? res : { ...res, groups: filteredGroups };
+        const filtered = res.groups.map((g) => {
+            const k = g.symbol?.id ?? `file:${g.path}`;
+            if (g.contextBlocks?.length) {
+                const blocks = g.contextBlocks.filter((b) => { const key = `${k}:${b.start}-${b.end}`; if (seen.has(key)) return false; seen.add(key); return true; });
+                return blocks.length > 0 ? { ...g, contextBlocks: blocks } : null;
+            }
+            if (!g.hits.length) return null;
+            const key = `${k}:${g.hits[0].line}-${g.hits[g.hits.length - 1].line}`;
+            if (seen.has(key)) return null;
+            seen.add(key);
+            return g;
+        }).filter(Boolean);
+        return filtered.length === res.groups.length ? res : { ...res, groups: filtered };
     });
 }
 
-function printGrepMisses(missResults, patternCount, hitCount) {
-    if (missResults.length === 0) return;
-    if (patternCount >= 2 && hitCount > 0) {
-        const labels = missResults.map((r) => `"${r.pattern}"`).join(", ");
-        console.error(`no hits in ${missResults[0].filesSearched} indexed files for: ${labels}`);
-        return;
-    }
-    for (const r of missResults) console.error(zeroHitNote(r));
+function createSqliteGrepAdapter(outDir) {
+    const allPaths = queryIndexedFilesSqlite(outDir);
+    const codeFiles = queryCodeFileEntriesSqlite(outDir);
+    const meta = queryGraphMetaSqlite(outDir);
+    const symCache = new Map();
+    const degCache = new Map();
+    const symbolsByPath = {
+        get(filePath) {
+            if (symCache.has(filePath)) return symCache.get(filePath);
+            const nodes = queryFileNodesSqlite(outDir, filePath);
+            const syms = [];
+            for (const n of nodes) {
+                if (n.kind === "file") continue;
+                const b = spanRange(n.span);
+                if (b) syms.push({ node: n, start: b.start, end: b.end });
+            }
+            syms.sort((a, b) => (a.start - b.start) || ((a.end - a.start) - (b.end - b.start)));
+            symCache.set(filePath, syms);
+            return syms;
+        },
+    };
+    const inDegree = {
+        get(id) {
+            if (degCache.has(id)) return degCache.get(id);
+            const d = queryInDegreeSqlite(outDir, id);
+            degCache.set(id, d);
+            return d;
+        },
+    };
+    return {
+        meta: meta ?? {},
+        nodes: allPaths.map((p) => ({ id: p, kind: "file", path: p })),
+        edges: [],
+        _inDegree: inDegree,
+        _inDegreeEdgeLen: 0,
+        _fileCount: codeFiles.length,
+        _getGrepSymbolIndex(inPrefix) {
+            const fileNodes = inPrefix === undefined
+                ? codeFiles
+                : codeFiles.filter((f) => pathUnderPrefix(f.path, inPrefix));
+            return { fileNodes, symbolsByPath };
+        },
+    };
 }
 
-/**
- * Resolve the graph at `dir` (respecting `--dir`), run `grepGraph`, and print
- * either the human report or `--json`. Exits the process (code 1) when
- * there's no graph at all or the pattern fails ReDoS validation.
- * Unescaped regex syntax errors automatically fall back to literal search.
- */
-export function runGrepCommand(patternInput, dir, opts) {
+export function runGrepCommand(patternInput, dir, opts = {}) {
     const root = resolve(dir);
-    const graph = loadGraphCached(contextDirFor(root, opts.globalDir));
-    if (!graph) {
-        console.error("✗ no graph — run plexer build first");
-        process.exit(1);
+    const contextDir = contextDirFor(root, opts.globalDir);
+    const fast = resolveFastQueryMode(contextDir, opts);
+    let graph;
+    let fileCount;
+    if (fast.mode === "sqlite") {
+        graph = createSqliteGrepAdapter(fast.outDir);
+        fileCount = graph._fileCount;
+    } else {
+        graph = fast.graph;
+        if (!graph) { console.error("✗ no graph — run plexer build first"); process.exit(1); }
+        fileCount = graph._grepSymbolIndex && graph._grepNodeLen === graph.nodes.length
+            ? graph._grepSymbolIndex.fileNodes.length
+            : graph.nodes.filter((n) => n.kind === "file").length;
     }
     const patterns = (Array.isArray(patternInput) ? patternInput : [patternInput]).filter(Boolean);
     let results;
     try {
-        const specs = patterns.map((p) => prepareCompiledPatternSpec(p, opts));
-        results = grepGraphMany(graph, root, specs, {
-            ignoreCase: opts.ignoreCase, fixed: opts.fixed, in: opts.in,
-            context: opts.context !== undefined ? Number(opts.context) : undefined,
-            source: opts.source, skipIgnoredScan: Boolean(opts.skipIgnoredScan),
-            includeIgnoredDirsOnMultiHit: Boolean(opts.json),
+        results = grepGraphMany(graph, root, patterns.map((p) => prepareCompiledPatternSpec(p, opts)), {
+            ignoreCase: opts.ignoreCase, fixed: opts.fixed, wordRegexp: opts.wordRegexp, in: opts.in, ext: opts.ext,
+            context: toOptNum(opts.context), beforeContext: toOptNum(opts.beforeContext), afterContext: toOptNum(opts.afterContext),
+            maxCount: toOptNum(opts.maxCount), filesWithMatches: Boolean(opts.filesWithMatches), countOnly: Boolean(opts.countOnly),
+            source: opts.source, skipIgnoredScan: Boolean(opts.skipIgnoredScan) || fileCount > 250,
+            includeIgnoredDirsOnMultiHit: Boolean(opts.json), skipGeneratedAndFixtures: true,
+            maxFileBytes: Number(opts.maxFileBytes) > 0 ? Number(opts.maxFileBytes) : DEFAULT_MAX_GREP_FILE_BYTES,
         });
     } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        console.error(err instanceof SyntaxError ? `✗ invalid pattern "${patterns[0] ?? ""}": ${message}` : `✗ ${message}`);
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(err instanceof SyntaxError ? `✗ invalid pattern "${patterns[0] ?? ""}": ${msg}` : `✗ ${msg}`);
         process.exit(1);
         return;
     }
-    if (opts.json) {
-        console.log(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
-        return;
-    }
+    if (opts.json) { console.log(JSON.stringify(results.length === 1 ? results[0] : results, null, 2)); return; }
     const hitResults = results.filter((r) => r.totalHits > 0);
-    printGrepMisses(results.filter((r) => r.totalHits === 0), patterns.length, hitResults.length);
+    const missResults = results.filter((r) => r.totalHits === 0);
+    if (missResults.length > 0) {
+        if (patterns.length >= 2 && hitResults.length > 0) console.error(`no hits in ${missResults[0].filesSearched} indexed files for: ${missResults.map((r) => `"${r.pattern}"`).join(", ")}`);
+        else for (const r of missResults) console.error(zeroHitNote(r));
+    }
     if (hitResults.length === 0) return;
-    const seenSpans = !opts.explicitContext && opts.sessionId ? readSessionState(opts.sessionId)?.seenSpans : null;
-    const dedupedHits = dedupeCrossPatternGroups(hitResults).filter((r) => r.groups.length > 0);
-    const perPatternBudget = dedupedHits.length >= 2 ? Math.max(850, Math.floor(7200 / dedupedHits.length)) : (opts.explicitContext ? 4800 : 3000);
-    const outBlocks = dedupedHits.map((r) => formatGrepResult(r, { maxBytes: perPatternBudget, explicitContext: Boolean(opts.explicitContext), seenSpans }).trimEnd());
+
+    const legacySeen = !opts.explicitContext && opts.sessionId ? readSessionState(opts.sessionId)?.seenSpans : null;
+    const seenSpans = !opts.explicitContext && (opts.seenSpans || legacySeen) ? { ...(legacySeen ?? {}), ...(opts.seenSpans ?? {}) } : null;
+    const deduped = (opts.filesWithMatches || opts.countOnly) ? hitResults : dedupeCrossPatternGroups(hitResults).filter((r) => r.groups.length > 0);
+    const wideCtx = Boolean(opts.explicitContext && ((Number(opts.context) || 0) > 4 || (Number(opts.beforeContext) || 0) > 4 || (Number(opts.afterContext) || 0) > 4));
+    const singleBudget = wideCtx ? 5600 : (opts.explicitContext ? 4800 : 3000);
+    const perBudget = deduped.length >= 2 ? Math.max(850, Math.floor(7200 / deduped.length)) : singleBudget;
+    const outBlocks = deduped.map((r) => formatGrepResult(r, {
+        maxBytes: perBudget, explicitContext: Boolean(opts.explicitContext), context: toOptNum(opts.context),
+        beforeContext: toOptNum(opts.beforeContext), afterContext: toOptNum(opts.afterContext),
+        filesWithMatches: Boolean(opts.filesWithMatches), countOnly: Boolean(opts.countOnly), maxLines: toOptNum(opts.maxLines), seenSpans,
+    }).trimEnd());
     if (outBlocks.length > 0) process.stdout.write(`${outBlocks.join("\n\n")}\n`);
 }

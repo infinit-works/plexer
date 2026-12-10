@@ -1,437 +1,211 @@
 /**
  * Generic CI workflow, composite action, git-hook, and automation-script link extractor (`workflow_link`).
- *
- * Covers GitHub Actions (`.github/workflows/*.y*ml`, `.github/actions/star/action.y*ml`),
- * GitLab CI (`.gitlab-ci.yml`), CircleCI (`.circleci/config.yml`), git hooks (`.husky/*`,
- * `lefthook.yml`, `.pre-commit-config.yaml`), and shell scripts under `.github/scripts/*`.
  */
-import { posix } from "node:path";
-import { toPosixPath } from "../util/paths.js";
 import {
+    dirnameRel,
     emitResolvedManifestPath,
-    extractLocalPathsFromShellLine,
+    emitShellCommandPaths,
     hasExternalSchemeOrPlaceholder,
-    lookupPackageJsonScripts,
     normalizeRepoRelPath,
+    recordLink,
     resolveDiskOrCodeTarget,
+    stripQuotes,
+    unquoteMatching,
 } from "./artifact-shared.js";
 
 const WORKFLOW_WITH_PATH_KEYS = new Set([
-    "configuration-path",
-    "config",
-    "config-path",
-    "file",
-    "files",
-    "file_pattern",
-    "script",
-    "entrypoint",
-    "dockerfile",
-    "requirements",
-    "manifest",
+    "configuration-path", "config", "config-path", "file", "files", "file_pattern",
+    "script", "entrypoint", "dockerfile", "requirements", "manifest",
 ]);
+const WORKFLOW_WITH_OPTIONAL_KEYS = new Set(["path", "directory", "dir", "sparse-checkout"]);
+const BLOCK_SCALAR_RE = /^[|>][+-]?\d*$/;
 
-const WORKFLOW_WITH_OPTIONAL_PATH_KEYS = new Set([
-    "path",
-    "directory",
-    "dir",
-    "sparse-checkout",
-]);
-
-function emitPackageScriptTransitiveLinks(state, relPath, workingDir, scriptName, lineNum, ephemeralPaths) {
-    const pkgInfo = lookupPackageJsonScripts(state, workingDir);
-    if (!pkgInfo)
-        return;
-    emitResolvedManifestPath(state, relPath, "", pkgInfo.pkgRel, "workflow_pkg_script", lineNum, {
-        relation: "workflow_link",
-        optional: true,
+function emitRun(state, relPath, workingDir, shellCmd, lineNum, ephemeralPaths) {
+    emitShellCommandPaths(state, relPath, workingDir, shellCmd, lineNum, {
+        relation: "workflow_link", refKind: "workflow_run", writeRefKind: "workflow_write",
+        pkgScriptRefKind: "workflow_pkg_script", transitivePkgScripts: true, ephemeralPaths,
     });
-    const scriptBody = pkgInfo.scripts?.[scriptName];
-    if (typeof scriptBody !== "string")
-        return;
-    for (const item of extractLocalPathsFromShellLine(scriptBody, state, workingDir, { ephemeralPaths })) {
-        if (item.raw) {
-            emitResolvedManifestPath(state, relPath, workingDir, item.raw, "workflow_pkg_script", lineNum, {
-                relation: "workflow_link",
-                optional: true,
-                tryExts: true,
-                ephemeralPaths,
-            });
-        }
-    }
 }
 
-function emitWorkflowRunPaths(state, relPath, workingDir, shellCmd, lineNum, ephemeralPaths) {
-    for (const item of extractLocalPathsFromShellLine(shellCmd, state, workingDir, { ephemeralPaths })) {
-        if (item.pkgScript) {
-            emitPackageScriptTransitiveLinks(state, relPath, workingDir, item.pkgScript, lineNum, ephemeralPaths);
-            continue;
-        }
-        const refKind = item.refKind === "write" ? "workflow_write" : "workflow_run";
-        emitResolvedManifestPath(state, relPath, workingDir, item.raw, refKind, lineNum, {
-            relation: "workflow_link",
-            optional: Boolean(item.optional),
-            tryExts: true,
-            ephemeralPaths,
-        });
-    }
+function emitWorkflowPath(wf, raw, refKind, lineNum, opts = {}) {
+    const { baseDir = "", ...rest } = opts;
+    emitResolvedManifestPath(wf.state, wf.relPath, baseDir, raw, refKind, lineNum, { relation: "workflow_link", ...rest });
 }
 
-function extractHashFilesExprs(state, relPath, rawLine, lineNum) {
-    if (!rawLine.includes("hashFiles("))
-        return;
+function emitWorkflowTrigger(wf, rawPat, lineNum) {
+    const clean = stripQuotes(rawPat.trim()).replace(/^!/, "");
+    const target = /[*?[\]{}]/.test(clean) ? clean.split(/[*?[\]{}]/)[0].replace(/\/+$/, "") : clean;
+    if (target) emitWorkflowPath(wf, target, "workflow_trigger", lineNum, { optional: true });
+}
+
+function emitWorkflowHashFiles(wf, rawLine, lineNum) {
+    if (!rawLine.includes("hashFiles(")) return;
     for (const m of rawLine.matchAll(/hashFiles\(([^)]+)\)/g)) {
-        for (const strM of m[1].matchAll(/['"]([^'"]+)['"]/g)) {
-            const raw = strM[1].trim().replace(/^!/, "");
-            if (!raw || /[*?[\]{}]/.test(raw) || hasExternalSchemeOrPlaceholder(raw))
-                continue;
-            emitResolvedManifestPath(state, relPath, "", raw, "workflow_hashfiles", lineNum, {
-                relation: "workflow_link",
-            });
+        for (const s of m[1].matchAll(/['"]([^'"]+)['"]/g)) {
+            const raw = s[1].trim().replace(/^!/, "");
+            if (raw && !/[*?[\]{}]/.test(raw) && !hasExternalSchemeOrPlaceholder(raw))
+                emitWorkflowPath(wf, raw, "workflow_hashfiles", lineNum);
         }
     }
 }
 
-function emitTriggerPathPattern(state, relPath, rawPat, lineNum) {
-    const clean = rawPat.trim().replace(/^['"]|['"]$/g, "").replace(/^!/, "");
-    if (!clean)
-        return;
-    if (/[*?[\]{}]/.test(clean)) {
-        const prefix = clean.split(/[*?[\]{}]/)[0].replace(/\/+$/, "");
-        if (!prefix)
-            return;
-        emitResolvedManifestPath(state, relPath, "", prefix, "workflow_trigger", lineNum, {
-            relation: "workflow_link",
-            optional: true,
-        });
-        return;
-    }
-    emitResolvedManifestPath(state, relPath, "", clean, "workflow_trigger", lineNum, {
-        relation: "workflow_link",
-        optional: true,
-    });
-}
-
-function emitLocalUsesLink(state, relPath, rawUses, lineNum) {
-    const cleanUses = rawUses.split("@")[0].trim();
-    const norm = normalizeRepoRelPath("", cleanUses, true);
-    if (!norm)
-        return;
-    const direct = resolveDiskOrCodeTarget(state, norm);
-    if (direct && direct.kind === "dir") {
-        const actionHit = resolveDiskOrCodeTarget(state, `${norm}/action.yml`)
-            ?? resolveDiskOrCodeTarget(state, `${norm}/action.yaml`);
-        if (actionHit) {
-            state.recordEdge(relPath, actionHit.target, "workflow_link", "extracted", lineNum, {
-                rawRef: cleanUses,
-                refKind: "workflow_uses",
-                broken: false,
-            });
-            return;
-        }
-    }
-    emitResolvedManifestPath(state, relPath, "", cleanUses, "workflow_uses", lineNum, {
-        relation: "workflow_link",
-    });
-}
-
-function consumeVersionFilesBlockLine(state, relPath, trimmed, indent, lineNum, wf) {
-    if (!wf.inVersionFilesBlock)
-        return false;
-    if (indent <= wf.versionFilesIndent) {
-        wf.inVersionFilesBlock = false;
-        return false;
-    }
-    const colonIdx = trimmed.indexOf(":");
-    const filePart = (colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed).trim();
-    if (filePart && !filePart.startsWith("#")) {
-        emitResolvedManifestPath(state, relPath, "", filePart, "workflow_with", lineNum, {
-            relation: "workflow_link",
-        });
-    }
-    return true;
-}
-
-function handleSpecialWithKey(state, relPath, key, rest, indent, lineNum, wf) {
-    if (key === "version-files") {
-        if (/^[|>][+-]?\d*$/.test(rest)) {
-            wf.inVersionFilesBlock = true;
-            wf.versionFilesIndent = indent;
-            return true;
-        }
-        const filePart = rest ? rest.replace(/^['"]|['"]$/g, "").split(":")[0].trim() : "";
-        if (filePart) {
-            emitResolvedManifestPath(state, relPath, "", filePart, "workflow_with", lineNum, {
-                relation: "workflow_link",
-            });
-        }
-        return true;
-    }
-    if (key === "wait-for-ci" && rest) {
-        const wfName = rest.replace(/^['"]|['"]$/g, "").trim();
-        const cand = wfName.includes("/") ? wfName : `.github/workflows/${wfName}`;
-        emitResolvedManifestPath(state, relPath, "", cand, "workflow_with", lineNum, {
-            relation: "workflow_link",
-        });
-        return true;
-    }
-    return false;
-}
-
-function handleWithBlockEntry(state, relPath, trimmed, indent, lineNum, wf) {
-    if (consumeVersionFilesBlockLine(state, relPath, trimmed, indent, lineNum, wf))
-        return true;
+function handleWorkflowWithLine(wf, trimmed, indent, lineNum) {
     const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
-    if (!kv)
-        return false;
+    if (!kv) return;
     const key = kv[1].toLowerCase();
     const rest = kv[2].replace(/\s+#.*$/, "").trim();
-    if (handleSpecialWithKey(state, relPath, key, rest, indent, lineNum, wf))
-        return true;
-    if (!rest || /^[|>][+-]?\d*$/.test(rest))
-        return false;
-    const val = rest.replace(/^['"]|['"]$/g, "").trim();
-    if (!val || hasExternalSchemeOrPlaceholder(val))
-        return false;
+    if (key === "version-files") {
+        if (BLOCK_SCALAR_RE.test(rest)) wf.block = { kind: "verFiles", indent, withIndent: wf.block.indent };
+        else { const fp = rest ? stripQuotes(rest).split(":")[0].trim() : ""; if (fp) emitWorkflowPath(wf, fp, "workflow_with", lineNum); }
+        return;
+    }
+    if (key === "wait-for-ci" && rest) {
+        const wfName = stripQuotes(rest).trim();
+        emitWorkflowPath(wf, wfName.includes("/") ? wfName : `.github/workflows/${wfName}`, "workflow_with", lineNum);
+        return;
+    }
+    const val = !rest || BLOCK_SCALAR_RE.test(rest) ? "" : stripQuotes(rest).trim();
+    if (!val || hasExternalSchemeOrPlaceholder(val)) return;
     if (WORKFLOW_WITH_PATH_KEYS.has(key)) {
-        for (const tok of val.split(/[\s,]+/)) {
-            if (!tok) continue;
-            emitResolvedManifestPath(state, relPath, "", tok, "workflow_with", lineNum, {
-                relation: "workflow_link",
-                optional: key === "files" || key === "file_pattern",
-                ephemeralPaths: wf.ephemeralPaths,
-            });
-        }
-        return true;
+        for (const tok of val.split(/[\s,]+/))
+            if (tok) emitWorkflowPath(wf, tok, "workflow_with", lineNum, { optional: key === "files" || key === "file_pattern", ephemeralPaths: wf.ephemeral });
     }
-    if (WORKFLOW_WITH_OPTIONAL_PATH_KEYS.has(key)) {
-        emitResolvedManifestPath(state, relPath, "", val, "workflow_with", lineNum, {
-            relation: "workflow_link",
-            optional: true,
-            ephemeralPaths: wf.ephemeralPaths,
-        });
-        return true;
+    else if (WORKFLOW_WITH_OPTIONAL_KEYS.has(key)) {
+        emitWorkflowPath(wf, val, "workflow_with", lineNum, { optional: true, ephemeralPaths: wf.ephemeral });
     }
-    return false;
 }
 
-function advanceWorkflowMultilineBlocks(state, relPath, trimmed, indent, lineNum, wf) {
-    if (wf.inRunBlock) {
+function handleWorkflowBlockLine(wf, trimmed, indent, lineNum) {
+    if (wf.block?.kind === "run") {
         if (!trimmed) return true;
-        if (indent > wf.runIndent) {
-            emitWorkflowRunPaths(state, relPath, wf.stepWorkingDir, trimmed, lineNum, wf.ephemeralPaths);
+        if (indent > wf.block.indent) { emitRun(wf.state, wf.relPath, wf.stepWd, trimmed, lineNum, wf.ephemeral); return true; }
+        wf.block = null;
+    }
+    if (!trimmed || trimmed.startsWith("#")) return true;
+
+    if (wf.block?.kind === "paths") {
+        if (indent > wf.block.indent && trimmed.startsWith("- ")) { emitWorkflowTrigger(wf, trimmed.slice(2), lineNum); return true; }
+        wf.block = null;
+    }
+    if (wf.block?.kind === "verFiles") {
+        if (indent > wf.block.indent) {
+            const fp = (trimmed.includes(":") ? trimmed.slice(0, trimmed.indexOf(":")) : trimmed).trim();
+            if (fp && !fp.startsWith("#")) emitWorkflowPath(wf, fp, "workflow_with", lineNum);
             return true;
         }
-        wf.inRunBlock = false;
+        wf.block = indent > wf.block.withIndent ? { kind: "with", indent: wf.block.withIndent } : null;
     }
-    if (!trimmed || trimmed.startsWith("#"))
-        return true;
-    if (wf.inPathsBlock) {
-        if (indent > wf.pathsIndent && trimmed.startsWith("- ")) {
-            emitTriggerPathPattern(state, relPath, trimmed.slice(2), lineNum);
-            return true;
-        }
-        wf.inPathsBlock = false;
-    }
-    if (wf.inWithBlock) {
-        if (indent > wf.withIndent)
-            return handleWithBlockEntry(state, relPath, trimmed, indent, lineNum, wf);
-        wf.inWithBlock = false;
-        wf.inVersionFilesBlock = false;
+    if (wf.block?.kind === "with") {
+        if (indent > wf.block.indent) { handleWorkflowWithLine(wf, trimmed, indent, lineNum); return true; }
+        wf.block = null;
     }
     return false;
 }
 
-function handleWorkflowPathsOrWithStart(state, relPath, trimmed, indent, lineNum, wf) {
+function emitWorkflowUsesLink(wf, rawUses, lineNum) {
+    const cleanUses = rawUses.split("@")[0].trim();
+    const norm = normalizeRepoRelPath("", cleanUses, true);
+    const actionHit = norm && resolveDiskOrCodeTarget(wf.state, norm)?.kind === "dir"
+        ? (resolveDiskOrCodeTarget(wf.state, `${norm}/action.yml`) ?? resolveDiskOrCodeTarget(wf.state, `${norm}/action.yaml`))
+        : null;
+    if (actionHit) recordLink(wf.state, wf.relPath, actionHit.target, "workflow_link", "extracted", lineNum, cleanUses, "workflow_uses");
+    else if (norm) emitWorkflowPath(wf, cleanUses, "workflow_uses", lineNum);
+}
+
+function handleWorkflowStatementLine(wf, trimmed, indent, lineNum) {
+    if (trimmed.startsWith("- ") && (wf.stepIndent < 0 || indent <= wf.stepIndent)) { wf.stepWd = ""; wf.stepIndent = indent; }
     const pathsM = /^(?:paths|paths-ignore)\s*:\s*(.*)$/.exec(trimmed);
     if (pathsM) {
         const rest = pathsM[1].trim();
-        if (rest.startsWith("[") && rest.endsWith("]")) {
-            for (const item of rest.slice(1, -1).split(","))
-                emitTriggerPathPattern(state, relPath, item, lineNum);
-        }
-        else if (!rest) {
-            wf.inPathsBlock = true;
-            wf.pathsIndent = indent;
-        }
-        return true;
+        if (rest.startsWith("[") && rest.endsWith("]")) for (const item of rest.slice(1, -1).split(",")) emitWorkflowTrigger(wf, item, lineNum);
+        else if (!rest) wf.block = { kind: "paths", indent };
+        return;
     }
-    if (/^with\s*:\s*$/.test(trimmed)) {
-        wf.inWithBlock = true;
-        wf.withIndent = indent;
-        return true;
+    if (/^with\s*:\s*$/.test(trimmed)) { wf.block = { kind: "with", indent }; return; }
+    const wdM = /^(?:-\s+)?working-directory\s*:\s*['"]?([^'"#]+)['"]?/.exec(trimmed);
+    if (wdM) {
+        const wd = wdM[1].trim();
+        if (!hasExternalSchemeOrPlaceholder(wd)) wf.stepWd = wd === "." ? "" : (normalizeRepoRelPath("", wd, true) ?? "");
+        return;
     }
-    return false;
+    const usesM = /^(?:-\s+)?uses\s*:\s*['"]?(\.\/[^'"#\s]+)['"]?/.exec(trimmed);
+    if (usesM) { emitWorkflowUsesLink(wf, usesM[1], lineNum); return; }
+    const mainM = wf.relPath.includes("/actions/") ? /^(?:main|pre|post)\s*:\s*['"]?([^'"#\s]+)['"]?$/.exec(trimmed) : null;
+    if (mainM) { emitWorkflowPath(wf, mainM[1], "workflow_action_main", lineNum, { baseDir: dirnameRel(wf.relPath) }); return; }
+    const runM = /^(?:-\s+)?(?:run|command)\s*:\s*(.*)$/.exec(trimmed);
+    if (!runM) return;
+    const rest = runM[1].trim();
+    if (BLOCK_SCALAR_RE.test(rest)) wf.block = { kind: "run", indent };
+    else if (rest) emitRun(wf.state, wf.relPath, wf.stepWd, unquoteMatching(rest), lineNum, wf.ephemeral);
 }
 
-function handleWorkflowStepDirective(state, relPath, trimmed, indent, lineNum, wf) {
-    const wdMatch = /^(?:-\s+)?working-directory\s*:\s*['"]?([^'"#]+)['"]?/.exec(trimmed);
-    if (wdMatch) {
-        const wd = wdMatch[1].trim();
-        if (!hasExternalSchemeOrPlaceholder(wd)) {
-            wf.stepWorkingDir = wd === "." ? "" : (normalizeRepoRelPath("", wd, true) ?? "");
-        }
-        return;
-    }
-    const usesMatch = /^(?:-\s+)?uses\s*:\s*['"]?(\.\/[^'"#\s]+)['"]?/.exec(trimmed);
-    if (usesMatch) {
-        emitLocalUsesLink(state, relPath, usesMatch[1], lineNum);
-        return;
-    }
-    // Composite action JS entrypoint: runs: main: 'dist/index.js'
-    const mainMatch = /^(?:main|pre|post)\s*:\s*['"]?([^'"#\s]+)['"]?$/.exec(trimmed);
-    if (mainMatch && relPath.includes("/actions/")) {
-        const actionDir = posix.dirname(toPosixPath(relPath));
-        emitResolvedManifestPath(state, relPath, actionDir, mainMatch[1], "workflow_action_main", lineNum, {
-            relation: "workflow_link",
-        });
-        return;
-    }
-    const runMatch = /^(?:-\s+)?(?:run|command)\s*:\s*(.*)$/.exec(trimmed);
-    if (!runMatch)
-        return;
-    const rest = runMatch[1].trim();
-    if (/^[|>][+-]?\d*$/.test(rest)) {
-        wf.inRunBlock = true;
-        wf.runIndent = indent;
-    }
-    else if (rest) {
-        emitWorkflowRunPaths(state, relPath, wf.stepWorkingDir, rest.replace(/^(['"])(.*)\1$/, "$2"), lineNum, wf.ephemeralPaths);
-    }
-}
-
-function processWorkflowLine(state, relPath, rawLine, lineNum, wf) {
-    const indent = rawLine.length - rawLine.trimStart().length;
-    const trimmed = rawLine.trim();
-    extractHashFilesExprs(state, relPath, rawLine, lineNum);
-    if (advanceWorkflowMultilineBlocks(state, relPath, trimmed, indent, lineNum, wf))
-        return;
-    if (trimmed.startsWith("- ") && (wf.stepIndent < 0 || indent <= wf.stepIndent)) {
-        wf.stepWorkingDir = "";
-        wf.stepIndent = indent;
-    }
-    if (handleWorkflowPathsOrWithStart(state, relPath, trimmed, indent, lineNum, wf))
-        return;
-    handleWorkflowStepDirective(state, relPath, trimmed, indent, lineNum, wf);
-}
-
-function processGitLabOrCircleLine(state, relPath, relBase, trimmed, indent, lineNum, ctx) {
-    if (ctx.inScript) {
-        if (indent > ctx.scriptIndent) {
-            const cmd = trimmed.startsWith("- ") ? trimmed.slice(2).trim() : trimmed;
-            emitWorkflowRunPaths(state, relPath, "", cmd.replace(/^(['"])(.*)\1$/, "$2"), lineNum, ctx.ephemeralPaths);
-            return;
-        }
-        ctx.inScript = false;
-    }
-    const localInc = /^(?:-\s+)?local\s*:\s*['"]?([^'"#\s]+)['"]?$/.exec(trimmed);
-    if (localInc) {
-        emitResolvedManifestPath(state, relPath, "", localInc[1].replace(/^\/+/, ""), "workflow_include", lineNum, {
-            relation: "workflow_link",
-        });
-        return;
-    }
-    const tplInc = /^(?:-\s+)?template\s*:\s*['"]?([^'"#\s@]+)['"]?$/.exec(trimmed);
-    if (tplInc && !hasExternalSchemeOrPlaceholder(tplInc[1])) {
-        emitResolvedManifestPath(state, relPath, relBase, tplInc[1], "workflow_template", lineNum, {
-            relation: "workflow_link",
-        });
-        return;
-    }
-    const scrM = /^(?:-\s+)?(?:script|before_script|after_script|command|commands|bash|pwsh|run)\s*:\s*(.*)$/.exec(trimmed);
-    if (!scrM)
-        return;
-    const rest = scrM[1].trim();
-    if (!rest || /^[|>][+-]?\d*$/.test(rest)) {
-        ctx.inScript = true;
-        ctx.scriptIndent = indent;
-    }
-    else {
-        emitWorkflowRunPaths(state, relPath, "", rest.replace(/^(['"])(.*)\1$/, "$2"), lineNum, ctx.ephemeralPaths);
+function extractGithubWorkflowLinks(state, relPath, lines) {
+    const wf = { state, relPath, block: null, stepWd: "", stepIndent: -1, ephemeral: new Set() };
+    for (let i = 0; i < lines.length; i++) {
+        const rawLine = lines[i];
+        const lineNum = i + 1;
+        const indent = rawLine.length - rawLine.trimStart().length;
+        const trimmed = rawLine.trim();
+        emitWorkflowHashFiles(wf, rawLine, lineNum);
+        if (handleWorkflowBlockLine(wf, trimmed, indent, lineNum)) continue;
+        handleWorkflowStatementLine(wf, trimmed, indent, lineNum);
     }
 }
 
 function extractGitLabOrCircleCiLinks(state, relPath, lines) {
-    const baseDir = posix.dirname(toPosixPath(relPath));
-    const relBase = baseDir === "." ? "" : baseDir;
-    const ctx = { inScript: false, scriptIndent: 0, ephemeralPaths: new Set() };
-    for (let i = 0; i < lines.length; i++) {
-        const rawLine = lines[i];
-        const trimmed = rawLine.trim();
-        if (!trimmed || trimmed.startsWith("#"))
-            continue;
-        processGitLabOrCircleLine(state, relPath, relBase, trimmed, rawLine.length - rawLine.trimStart().length, i + 1, ctx);
-    }
-}
-
-function extractPreCommitConfigLinks(state, relPath, lines) {
-    const ephemeralPaths = new Set();
-    for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i].replace(/(^|\s)#.*$/, "").trim();
-        if (!trimmed)
-            continue;
-        const entryM = /^(?:-\s+)?entry\s*:\s*(.+)$/.exec(trimmed);
-        if (!entryM)
-            continue;
-        const cmd = entryM[1].trim().replace(/^(['"])(.*)\1$/, "$2").trim();
-        if (!cmd || hasExternalSchemeOrPlaceholder(cmd))
-            continue;
-        emitWorkflowRunPaths(state, relPath, "", cmd, i + 1, ephemeralPaths);
-    }
-}
-
-function extractShellScriptWorkflowLinks(state, relPath, lines) {
-    const ephemeralPaths = new Set();
+    const relBase = dirnameRel(relPath);
+    const ephemeral = new Set();
+    let scriptIndent = -1;
     for (let i = 0; i < lines.length; i++) {
         const trimmed = lines[i].trim();
-        if (!trimmed || trimmed.startsWith("#"))
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const indent = lines[i].length - lines[i].trimStart().length;
+        if (scriptIndent >= 0) {
+            if (indent > scriptIndent) {
+                const cmd = trimmed.startsWith("- ") ? trimmed.slice(2).trim() : trimmed;
+                emitRun(state, relPath, "", unquoteMatching(cmd), i + 1, ephemeral);
+                continue;
+            }
+            scriptIndent = -1;
+        }
+        const incM = /^(?:-\s+)?(local|template)\s*:\s*['"]?([^'"#\s@]+)['"]?$/.exec(trimmed);
+        if (incM) {
+            const isLocal = incM[1] === "local";
+            if (isLocal || !hasExternalSchemeOrPlaceholder(incM[2])) {
+                emitResolvedManifestPath(state, relPath, isLocal ? "" : relBase, isLocal ? incM[2].replace(/^\/+/, "") : incM[2],
+                    isLocal ? "workflow_include" : "workflow_template", i + 1, { relation: "workflow_link" });
+            }
             continue;
-        emitWorkflowRunPaths(state, relPath, "", trimmed, i + 1, ephemeralPaths);
+        }
+        const scrM = /^(?:-\s+)?(?:script|before_script|after_script|command|commands|bash|pwsh|run)\s*:\s*(.*)$/.exec(trimmed);
+        if (!scrM) continue;
+        const rest = scrM[1].trim();
+        if (!rest || BLOCK_SCALAR_RE.test(rest)) scriptIndent = indent;
+        else emitRun(state, relPath, "", unquoteMatching(rest), i + 1, ephemeral);
     }
 }
 
-/**
- * Extract all `workflow_link` edges from a CI workflow, composite action, git hook,
- * pre-commit config, or automation script.
- */
+/** Extract all `workflow_link` edges from CI workflows, actions, git hooks, pre-commit configs, or automation scripts. */
 export function extractWorkflowLinks(state, relPath, content) {
     const lines = content.split(/\r?\n/);
     const lower = relPath.toLowerCase();
-
-    if (lower.startsWith(".husky/") || /\.(?:sh|bash|zsh)$/i.test(lower)) {
-        extractShellScriptWorkflowLinks(state, relPath, lines);
+    const isPreCommit = lower === ".pre-commit-config.yaml" || lower === ".pre-commit-config.yml";
+    if (isPreCommit || lower.startsWith(".husky/") || /\.(?:sh|bash|zsh)$/i.test(lower)) {
+        const ephemeral = new Set();
+        for (let i = 0; i < lines.length; i++) {
+            const cmd = isPreCommit
+                ? unquoteMatching((/^(?:-\s+)?entry\s*:\s*(.+)$/.exec(lines[i].replace(/(^|\s)#.*$/, "").trim())?.[1] ?? "").trim()).trim()
+                : lines[i].trim();
+            if (cmd && !cmd.startsWith("#") && (!isPreCommit || !hasExternalSchemeOrPlaceholder(cmd)))
+                emitRun(state, relPath, "", cmd, i + 1, ephemeral);
+        }
         return;
     }
-    if (lower === ".pre-commit-config.yaml" || lower === ".pre-commit-config.yml") {
-        extractPreCommitConfigLinks(state, relPath, lines);
-        return;
-    }
-    if (
-        lower === ".gitlab-ci.yml" ||
-        lower.startsWith(".gitlab/") ||
-        lower.startsWith(".circleci/") ||
-        /^azure-pipelines(?:\.[^/]+)?\.ya?ml$/i.test(lower) ||
-        lower.startsWith(".buildkite/") ||
-        lower === "lefthook.yml" ||
-        lower === ".lefthook.yml"
-    ) {
+    if (lower === ".gitlab-ci.yml" || lower.startsWith(".gitlab/") || lower.startsWith(".circleci/")
+        || /^azure-pipelines(?:\.[^/]+)?\.ya?ml$/i.test(lower) || lower.startsWith(".buildkite/")
+        || lower === "lefthook.yml" || lower === ".lefthook.yml") {
         extractGitLabOrCircleCiLinks(state, relPath, lines);
         return;
     }
-
-    const wf = {
-        inRunBlock: false,
-        runIndent: 0,
-        inPathsBlock: false,
-        pathsIndent: 0,
-        inWithBlock: false,
-        withIndent: 0,
-        inVersionFilesBlock: false,
-        versionFilesIndent: 0,
-        stepWorkingDir: "",
-        stepIndent: -1,
-        ephemeralPaths: new Set(),
-    };
-    for (let i = 0; i < lines.length; i++) {
-        processWorkflowLine(state, relPath, lines[i], i + 1, wf);
-    }
+    extractGithubWorkflowLinks(state, relPath, lines);
 }

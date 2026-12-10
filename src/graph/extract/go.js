@@ -1,337 +1,163 @@
 /**
  * Go depth-tier extraction module.
  */
-import { buildRecvChainFromExpr, withSite } from "./core.js";
 import { goReceiverTypeOf, goReceiverVarOf } from "./bindings.js";
+import * as H from "./lang-helpers.js";
 
-const GO_KINDS = {
-    function_declaration: "function",
-    method_declaration: "method",
+const GO_MEMBER_CFG = {
+    leaf: (n) => (n.type === "identifier" ? n.text : undefined),
+    memberType: "selector_expression",
+    objField: "operand",
+    propField: "field",
+    fallbackLast: true,
+    partial: true,
 };
-
-const GO_CALL_TYPES = new Set(["call_expression"]);
-const GO_TYPE_KINDS = new Set(["struct", "interface", "type"]);
-
-function goImportSpecifier(node) {
-    const path = node.childForFieldName("path") ?? node.namedChildren.at(-1);
-    return path ? path.text.replace(/^["`]|["`]$/g, "") : null;
-}
+const goImportSpecifier = (node) =>
+    (node.childForFieldName("path") ?? node.namedChildren.at(-1))?.text.replace(/^["`]|["`]$/g, "") ?? null;
 
 function collectGoImportedPackages(root) {
-    const out = new Map();
-    const visitGoNode = (node) => {
-        if (node.type === "import_spec") {
-            const specifier = goImportSpecifier(node);
-            if (specifier) {
-                const aliasNode = node.childForFieldName("name") ??
-                    node.namedChildren.find((c) => c.type === "package_identifier" || c.type === "blank_identifier" || c.type === "dot");
-                const rawLocal = aliasNode ? aliasNode.text : specifier.split("/").pop()?.replace(/^v\d+$/, "") || specifier.split("/").slice(-2, -1)[0];
-                if (rawLocal && rawLocal !== "_" && rawLocal !== ".") {
-                    out.set(rawLocal, { specifier, isNamespace: true });
-                }
-            }
-            return;
-        }
-        for (const child of node.namedChildren)
-            visitGoNode(child);
-    };
-    visitGoNode(root);
-    return out;
+    return H.collectImports(root, "import_spec", (node, out) => {
+        const specifier = goImportSpecifier(node);
+        if (!specifier) return;
+        const aliasNode = node.childForFieldName("name") ?? H.findChild(node, "package_identifier", "blank_identifier", "dot");
+        const rawLocal = aliasNode ? aliasNode.text : specifier.split("/").pop()?.replace(/^v\d+$/, "") || specifier.split("/").slice(-2, -1)[0];
+        if (rawLocal && rawLocal !== "_" && rawLocal !== ".") out.set(rawLocal, { specifier, isNamespace: true });
+    });
 }
 
-function goUnwrapTypeArg(typeNode) {
-    if (!typeNode)
-        return null;
-    if (typeNode.type === "type_elem")
-        return goUnwrapTypeArg(typeNode.namedChildren[0]);
-    if (typeNode.type === "pointer_type")
-        return goUnwrapTypeArg(typeNode.namedChildren.at(-1));
-    if (typeNode.type === "parenthesized_type")
-        return goUnwrapTypeArg(typeNode.namedChildren[0]);
-    if (typeNode.type === "generic_type")
-        return goUnwrapTypeArg(typeNode.childForFieldName("type") ?? typeNode.namedChildren[0]);
-    if (typeNode.type === "type_identifier")
-        return typeNode.text;
-    if (typeNode.type === "qualified_type")
-        return typeNode.childForFieldName("name")?.text ?? null;
-    return null;
+function goTypeName(t, unwrap = false) {
+    if (!t) return null;
+    if (unwrap) {
+        if (t.type === "type_elem" || t.type === "parenthesized_type") return goTypeName(t.namedChildren[0], true);
+        if (t.type === "pointer_type") return goTypeName(t.namedChildren.at(-1), true);
+        if (t.type === "generic_type") return goTypeName(t.childForFieldName("type") ?? t.namedChildren[0], true);
+    }
+    if (t.type === "type_identifier") return t.text;
+    return t.type === "qualified_type" ? (t.childForFieldName("name")?.text ?? null) : null;
 }
 
 function goTypeArgsFromNode(typeNode) {
-    if (!typeNode)
-        return [];
-    if (typeNode.type === "pointer_type" || typeNode.type === "parenthesized_type")
-        return goTypeArgsFromNode(typeNode.namedChildren.at(-1));
-    if (typeNode.type !== "generic_type")
-        return [];
-    const argsNode = typeNode.childForFieldName("type_arguments") ?? typeNode.namedChildren.find((c) => c.type === "type_arguments");
-    const out = [];
-    for (const arg of argsNode?.namedChildren ?? []) {
-        const t = goUnwrapTypeArg(arg);
-        if (t)
-            out.push(t);
-    }
-    return out;
+    if (!typeNode) return [];
+    if (typeNode.type === "pointer_type" || typeNode.type === "parenthesized_type") return goTypeArgsFromNode(typeNode.namedChildren.at(-1));
+    if (typeNode.type !== "generic_type") return [];
+    const argsNode = typeNode.childForFieldName("type_arguments") ?? H.findChild(typeNode, "type_arguments");
+    return (argsNode?.namedChildren ?? []).map((a) => goTypeName(a, true)).filter(Boolean);
 }
 
 function goDefName(node) {
     if (node.type === "method_declaration") {
         const name = node.childForFieldName("name")?.text;
-        if (!name)
-            return null;
-        const recv = goReceiverTypeOf(node);
-        return recv ? `${recv}.${name}` : name;
+        const recv = name ? goReceiverTypeOf(node) : null;
+        return name ? (recv ? `${recv}.${name}` : name) : null;
     }
-    if (node.type === "function_declaration" || node.type === "type_spec")
-        return node.childForFieldName("name")?.text ?? null;
-    return null;
-}
-
-function recordGoShortVarNode(node, scopePath, ctx, varTypeArgs, varRecvChains) {
-    const names = node.childForFieldName("left")?.namedChildren ?? [];
-    const exprs = node.childForFieldName("right")?.namedChildren ?? [];
-    for (let i = 0; i < names.length && i < exprs.length; i++) {
-        const nameNode = names[i];
-        const rawExpr = exprs[i];
-        if (nameNode?.type !== "identifier" || nameNode.text === "_" || !rawExpr)
-            continue;
-        const expr = rawExpr.type === "unary_expression"
-            ? (rawExpr.namedChildren.find((c) => c.type === "composite_literal") ?? rawExpr)
-            : rawExpr;
-        if (expr.type === "composite_literal") {
-            const args = goTypeArgsFromNode(expr.childForFieldName("type"));
-            if (args.length > 0)
-                varTypeArgs.set(`${scopePath}|${nameNode.text}`, args);
-        }
-        else if (expr.type === "call_expression") {
-            const ch = buildRecvChainFromExpr(expr, {
-                ...ctx,
-                scope: scopePath ? scopePath.split(".") : [],
-                varTypeArgs,
-                varRecvChains,
-            }, goSpec);
-            if (ch)
-                varRecvChains.set(`${scopePath}|${nameNode.text}`, ch);
-        }
-    }
-}
-
-function visitGoExtrasNode(node, scopePath, ctx, varTypeArgs, varRecvChains) {
-    if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration") {
-        const args = goTypeArgsFromNode(node.childForFieldName("type") ?? node.namedChildren.at(-1));
-        if (args.length > 0) {
-            for (const id of node.namedChildren.filter((c) => c.type === "identifier"))
-                varTypeArgs.set(`${scopePath}|${id.text}`, args);
-        }
-    }
-    else if (node.type === "short_var_declaration") {
-        recordGoShortVarNode(node, scopePath, ctx, varTypeArgs, varRecvChains);
-    }
-
-    const dn = goDefName(node);
-    const nextScope = dn ? (scopePath ? `${scopePath}.${dn}` : dn) : scopePath;
-    for (const c of node.namedChildren ?? [])
-        visitGoExtrasNode(c, nextScope, ctx, varTypeArgs, varRecvChains);
+    return node.type === "function_declaration" || node.type === "type_spec" ? (node.childForFieldName("name")?.text ?? null) : null;
 }
 
 function collectGoExtras(root, ctx) {
-    const varTypeArgs = new Map();
-    const varRecvChains = new Map();
-    const sameFileCallables = new Set();
-
-    for (const child of root.namedChildren ?? []) {
-        if (child.type === "function_declaration") {
-            const n = child.childForFieldName("name")?.text;
-            if (n)
-                sameFileCallables.add(n);
-        }
-    }
-
-    visitGoExtrasNode(root, "", ctx, varTypeArgs, varRecvChains);
-    return { varTypeArgs, varRecvChains, sameFileCallables };
-}
-
-function goCollectNodeExtras(node, desc) {
-    if (!GO_TYPE_KINDS.has(desc.kind))
-        return {};
-    const tp = node.childForFieldName("type_parameters") ?? node.namedChildren.find((c) => c.type === "type_parameter_list");
-    if (!tp)
-        return {};
-    const typeParams = [];
-    for (const p of tp.namedChildren ?? []) {
-        if (p.type === "type_parameter_declaration") {
-            for (const id of p.namedChildren.filter((c) => c.type === "identifier"))
-                typeParams.push(id.text);
-        }
-    }
-    return typeParams.length > 0 ? { typeParams } : {};
-}
-
-function describeGoCallable(node) {
-    const name = node.childForFieldName("name")?.text;
-    if (!name)
-        return null;
-    const body = node.childForFieldName("body");
-    const headerEnd = body ? body.startIndex : node.endIndex;
-    if (node.type === "function_declaration")
-        return { name, kind: "function", headerEnd, hashNode: node };
-    const recv = goReceiverTypeOf(node);
-    return {
-        name,
-        idName: recv ? `${recv}.${name}` : name,
-        ...(recv ? { owner: recv } : {}),
-        kind: "method",
-        headerEnd,
-        hashNode: node,
-    };
-}
-
-function describeGoTypeSpec(node) {
-    const name = node.childForFieldName("name")?.text;
-    if (!name)
-        return null;
-    const type = node.childForFieldName("type");
-    const kind = type?.type === "struct_type" ? "struct" : type?.type === "interface_type" ? "interface" : "type";
-    const headerEnd = type && (kind === "struct" || kind === "interface") ? type.startIndex : node.endIndex;
-    return { name, kind, headerEnd, hashNode: node };
+    const sameFileCallables = new Set(
+        (root.namedChildren ?? []).filter((c) => c.type === "function_declaration").map((c) => c.childForFieldName("name")?.text).filter(Boolean),
+    );
+    return H.collectScopedExtras(root, { sameFileCallables }, {
+        defName: goDefName,
+        onNode: (node, scopePath, _cls, state) => {
+            if (node.type === "parameter_declaration" || node.type === "variadic_parameter_declaration") {
+                const args = goTypeArgsFromNode(node.childForFieldName("type") ?? node.namedChildren.at(-1));
+                for (const id of args.length ? node.namedChildren : []) {
+                    if (id.type === "identifier") state.varTypeArgs.set(`${scopePath}|${id.text}`, args);
+                }
+            }
+            else if (node.type === "short_var_declaration") {
+                const names = node.childForFieldName("left")?.namedChildren ?? [];
+                const exprs = node.childForFieldName("right")?.namedChildren ?? [];
+                for (let i = 0; i < names.length && i < exprs.length; i++) {
+                    const nameNode = names[i];
+                    const rawExpr = exprs[i];
+                    if (nameNode?.type !== "identifier" || nameNode.text === "_" || !rawExpr) continue;
+                    const expr = rawExpr.type === "unary_expression" ? (H.findChild(rawExpr, "composite_literal") ?? rawExpr) : rawExpr;
+                    if (expr.type === "composite_literal") H.setTypeArgs(state.varTypeArgs, scopePath, nameNode.text, goTypeArgsFromNode(expr.childForFieldName("type")));
+                    else if (expr.type === "call_expression") H.recordRecvChain(expr, scopePath, nameNode.text, undefined, ctx, state, goSpec);
+                }
+            }
+        },
+    });
 }
 
 function describeGo(node, ctx) {
-    if (node.type === "function_declaration" || node.type === "method_declaration")
-        return describeGoCallable(node);
-    if (node.type === "type_spec")
-        return describeGoTypeSpec(node);
-    if (node.type === "method_elem") {
-        const name = node.namedChildren.find((c) => c.type === "field_identifier")?.text;
+    const t = node.type;
+    if (t === "function_declaration" || t === "method_declaration") {
+        const name = node.childForFieldName("name")?.text;
+        if (!name) return null;
+        const headerEnd = H.bodyStartOrEnd(node);
+        if (t === "function_declaration") return { name, kind: "function", headerEnd, hashNode: node };
+        const recv = goReceiverTypeOf(node);
+        return { name, idName: recv ? `${recv}.${name}` : name, ...(recv ? { owner: recv } : {}), kind: "method", headerEnd, hashNode: node };
+    }
+    if (t === "type_spec") {
+        const name = node.childForFieldName("name")?.text;
+        const type = name ? node.childForFieldName("type") : null;
+        if (!name) return null;
+        const kind = type?.type === "struct_type" ? "struct" : type?.type === "interface_type" ? "interface" : "type";
+        return { name, kind, headerEnd: type && kind !== "type" ? type.startIndex : node.endIndex, hashNode: node };
+    }
+    if (t === "method_elem") {
+        const name = H.childText(node, "field_identifier");
         return name ? { name, kind: "method", headerEnd: node.endIndex, hashNode: node } : null;
     }
-    if (node.type === "field_declaration" && ctx.enclosingKind === "struct") {
-        const fName = node.childForFieldName("name")?.text;
-        return fName ? { name: fName, kind: "field", headerEnd: node.endIndex, hashNode: node, owner: ctx.enclosingClass } : null;
-    }
-    if ((node.type === "const_spec" || node.type === "var_spec") && ctx.enclosingKind === null) {
+    if (t === "field_declaration" && ctx.enclosingKind === "struct") {
         const name = node.childForFieldName("name")?.text;
-        if (name && name !== "_")
-            return { name, kind: node.type === "const_spec" ? "constant" : "variable", headerEnd: node.endIndex, hashNode: node };
+        return name ? { name, kind: "field", headerEnd: node.endIndex, hashNode: node, owner: ctx.enclosingClass } : null;
+    }
+    if ((t === "const_spec" || t === "var_spec") && ctx.enclosingKind === null) {
+        const name = node.childForFieldName("name")?.text;
+        return name && name !== "_" ? { name, kind: t === "const_spec" ? "constant" : "variable", headerEnd: node.endIndex, hashNode: node } : null;
     }
     return null;
-}
-
-function goEmbeddedTypeName(t) {
-    if (!t)
-        return null;
-    if (t.type === "type_identifier")
-        return t.text;
-    if (t.type === "qualified_type")
-        return t.childForFieldName("name")?.text ?? null;
-    return null;
-}
-
-function collectGoInterfaceEmbeds(ifaceNode, classId, rel, edges) {
-    for (const elem of ifaceNode.namedChildren) {
-        if (elem.type !== "type_elem")
-            continue;
-        for (const t of elem.namedChildren) {
-            const name = goEmbeddedTypeName(t);
-            if (name)
-                edges.push(withSite({ source: classId, relation: "extends", name, file: rel }, t));
-        }
-    }
 }
 
 function extractGoHeritage(node, classId, ctx) {
     const edges = [];
-    const ifaceNode = node.childForFieldName("type");
-    if (ifaceNode?.type === "interface_type") {
-        collectGoInterfaceEmbeds(ifaceNode, classId, ctx.rel, edges);
-        return edges;
+    const typeNode = node.childForFieldName("type");
+    const push = (t, site) => {
+        const name = goTypeName(t);
+        if (name) H.pushEdge(edges, { source: classId, relation: "extends", name, file: ctx.rel }, site);
+    };
+    if (typeNode?.type === "interface_type") {
+        for (const elem of typeNode.namedChildren) {
+            if (elem.type === "type_elem") elem.namedChildren.forEach((t) => push(t, t));
+        }
     }
-    if (ifaceNode?.type === "struct_type") {
-        const list = ifaceNode.namedChildren.find((c) => c.type === "field_declaration_list");
-        for (const fd of list?.namedChildren ?? []) {
-            if (fd.type !== "field_declaration" || fd.childForFieldName("name"))
-                continue;
+    else if (typeNode?.type === "struct_type") {
+        for (const fd of H.findChild(typeNode, "field_declaration_list")?.namedChildren ?? []) {
+            if (fd.type !== "field_declaration" || fd.childForFieldName("name")) continue;
             let t = fd.childForFieldName("type") ?? fd.namedChildren[0];
-            if (t?.type === "pointer_type")
-                t = t.namedChildren.at(-1);
-            const name = goEmbeddedTypeName(t);
-            if (name)
-                edges.push(withSite({ source: classId, relation: "extends", name, file: ctx.rel }, fd));
+            if (t?.type === "pointer_type") t = t.namedChildren.at(-1);
+            push(t, fd);
         }
     }
     return edges;
 }
 
-function goMemberChain(operand, depth = 0) {
-    if (!operand || depth > 4)
-        return undefined;
-    if (operand.type === "identifier")
-        return operand.text;
-    if (operand.type === "selector_expression") {
-        const inner = goMemberChain(operand.childForFieldName("operand"), depth + 1);
-        const field = (operand.childForFieldName("field") ?? operand.namedChildren.at(-1))?.text;
-        return inner && field ? `${inner}.${field}` : (field ?? inner);
-    }
-    return undefined;
-}
-
-function unwrapGoChainExpr(expr) {
-    if (!expr || expr.type !== "call_expression")
-        return null;
-    const fn = expr.childForFieldName("function");
-    if (!fn)
-        return null;
-    if (fn.type === "identifier")
-        return { name: fn.text, viaMember: false };
-    if (fn.type === "selector_expression") {
-        const field = fn.childForFieldName("field") ?? fn.namedChildren.at(-1);
-        const operand = fn.childForFieldName("operand");
-        return field && operand ? { name: field.text, viaMember: true, receiverExpr: operand } : null;
-    }
-    return null;
-}
-
-function goReceiverExprName(expr) {
-    return goMemberChain(expr) ?? null;
-}
-
-function goCalleeName(node, ctx) {
-    const fn = node.childForFieldName("function");
-    if (!fn)
-        return null;
-    if (fn.type === "identifier")
-        return { name: fn.text, viaMember: false, siteNode: fn };
-    if (fn.type === "selector_expression") {
-        const p = fn.childForFieldName("field") ?? fn.namedChildren.at(-1);
-        if (!p)
-            return null;
-        const operand = fn.childForFieldName("operand");
-        const receiver = goMemberChain(operand);
-        if (receiver)
-            return { name: p.text, viaMember: true, receiver, siteNode: p };
-        const recvChain = operand ? buildRecvChainFromExpr(operand, ctx, goSpec) : null;
-        return { name: p.text, viaMember: true, recvChain: recvChain ?? undefined, siteNode: p };
-    }
-    return null;
-}
-
-export const goSpec = {
-    kinds: GO_KINDS,
-    callTypes: GO_CALL_TYPES,
-    isTypeDecl: (kind) => GO_TYPE_KINDS.has(kind),
+export const goSpec = H.buildSpec({
+    kinds: { function_declaration: "function", method_declaration: "method" },
+    callTypes: ["call_expression"],
+    typeKinds: ["struct", "interface", "type"],
+    importTypes: "import_spec",
+    importSpec: goImportSpecifier,
+    memberCfg: GO_MEMBER_CFG,
+    typeParamOpts: { field: "type_parameters", containerType: "type_parameter_list", paramType: "type_parameter_declaration", idType: "identifier", allIds: true },
     describe: describeGo,
     collectImportedSymbols: collectGoImportedPackages,
     collectFileExtras: collectGoExtras,
-    collectNodeExtras: goCollectNodeExtras,
     extractHeritage: extractGoHeritage,
     receiverVarFor: (node) => (node.type === "method_declaration" ? goReceiverVarOf(node) : undefined),
-    isImport: (node) => node.type === "import_spec",
-    emitImportEdges: (node, ctx, edges) => {
-        const spec = goImportSpecifier(node);
-        if (spec)
-            edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, file: ctx.rel }, node));
+    calleeName: (node, ctx) => {
+        const fn = node.childForFieldName("function");
+        if (!fn) return null;
+        if (fn.type === "identifier") return { name: fn.text, viaMember: false, siteNode: fn };
+        if (fn.type !== "selector_expression") return null;
+        const field = fn.childForFieldName("field") ?? fn.namedChildren.at(-1);
+        const operand = fn.childForFieldName("operand");
+        return field ? H.memberCallee(field, operand, H.memberChain(operand, GO_MEMBER_CFG), ctx, goSpec) : null;
     },
-    calleeName: goCalleeName,
-    unwrapChainExpr: unwrapGoChainExpr,
-    receiverExprName: goReceiverExprName,
-};
+    unwrapChainExpr: (expr) => H.unwrapCallChain(expr, { callType: "call_expression", memberType: "selector_expression", objField: "operand", propField: "field", fallbackLast: true }),
+});

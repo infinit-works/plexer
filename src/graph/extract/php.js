@@ -1,474 +1,223 @@
 /**
  * PHP depth-tier extraction module.
  */
-import { buildRecvChainFromExpr, withSite } from "./core.js";
 import { extractLeadingSummary } from "./ast.js";
 import { phpClosureName } from "./bindings.js";
-import { contentHash, mintId, searchBody } from "../../util/id.js";
+import { contentHash, searchBody } from "../../util/id.js";
+import * as H from "./lang-helpers.js";
 
-const PHP_KINDS = {
-    function_definition: "function",
-    method_declaration: "method",
-    class_declaration: "class",
-    interface_declaration: "interface",
-    trait_declaration: "trait",
-    enum_declaration: "enum",
+const PHP_INCLUDE_TYPES = new Set(["include_expression", "include_once_expression", "require_expression", "require_once_expression"]);
+const PHP_ENUM_HOLD_TYPES = new Set(["const_declaration", "function_definition", "method_declaration", "ERROR"]);
+const PHP_SELF_RETS = new Set(["self", "static", "$this"]);
+const PHP_MEMBER_CFG = {
+    leaf: (n) => (n.type === "variable_name" ? (n.text === "$this" ? "this" : n.text) : undefined),
+    memberType: "member_access_expression",
+    objField: "object",
+    propField: "name",
 };
 
-const PHP_CALL_TYPES = new Set([
-    "function_call_expression",
-    "member_call_expression",
-    "nullsafe_member_call_expression",
-    "scoped_call_expression",
-    "object_creation_expression",
-]);
-
-const PHP_TYPE_KINDS = new Set(["class", "interface", "trait", "enum"]);
-
-function phpUseClauseBinding(clause, prefix) {
-    const names = clause.namedChildren.filter((c) => c.type === "name");
-    const qualified = clause.namedChildren.find((c) => c.type === "qualified_name");
-    let fqn;
-    let importedName;
-    if (qualified) {
-        fqn = qualified.text.replace(/^\\/, "");
-        importedName = fqn.replace(/^.*\\/, "");
-    }
-    else if (names[0]) {
-        importedName = names[0].text;
-        fqn = prefix ? `${prefix}\\${importedName}` : importedName;
-    }
-    else {
-        return null;
-    }
-    const alias = qualified && names.length >= 1
-        ? names[names.length - 1].text
-        : names.length >= 2
-            ? names[1].text
-            : undefined;
-    const local = alias ?? importedName;
-    return { local, name: importedName, specifier: fqn };
-}
-
-function collectPhpUseDeclaration(decl, out) {
-    const prefix = decl.namedChildren.find((c) => c.type === "namespace_name")?.text.replace(/\\$/, "") ?? "";
-    const clauses = [];
-    for (const child of decl.namedChildren) {
-        if (child.type === "namespace_use_clause")
-            clauses.push(child);
-        if (child.type === "namespace_use_group") {
-            for (const c of child.namedChildren) {
-                if (c.type === "namespace_use_clause")
-                    clauses.push(c);
-            }
-        }
-    }
-    for (const clause of clauses) {
-        const binding = phpUseClauseBinding(clause, prefix);
-        if (binding)
-            out.set(binding.local, { name: binding.name, specifier: binding.specifier });
-    }
-}
+const stripNs = (s) => s.replace(/^.*\\/, "");
+const trimLeadNs = (s) => s.replace(/^\\/, "");
+const phpName = (n) => (n?.type === "name" ? n.text : n?.type === "qualified_name" ? (stripNs(n.text) || null) : null);
 
 function collectPhpImportedSymbols(root) {
-    const out = new Map();
-    const visitPhpNode = (node) => {
-        if (node.type === "namespace_use_declaration") {
-            collectPhpUseDeclaration(node, out);
-            return;
+    return H.collectImports(root, "namespace_use_declaration", (node, out) => {
+        const prefix = H.childText(node, "namespace_name")?.replace(/\\$/, "") ?? "";
+        const clauses = node.namedChildren.flatMap((c) =>
+            c.type === "namespace_use_clause" ? [c] : c.type === "namespace_use_group" ? c.namedChildren.filter((k) => k.type === "namespace_use_clause") : []);
+        for (const clause of clauses) {
+            const names = clause.namedChildren.filter((c) => c.type === "name");
+            const qualified = H.findChild(clause, "qualified_name");
+            const fqn = qualified ? trimLeadNs(qualified.text) : names[0] ? (prefix ? `${prefix}\\${names[0].text}` : names[0].text) : null;
+            if (!fqn) continue;
+            const importedName = qualified ? stripNs(fqn) : names[0].text;
+            const alias = qualified && names.length >= 1 ? names[names.length - 1].text : names[1]?.text;
+            out.set(alias ?? importedName, { name: importedName, specifier: fqn });
         }
-        for (const child of node.namedChildren)
-            visitPhpNode(child);
-    };
-    visitPhpNode(root);
-    return out;
-}
-
-const PHP_INCLUDE_EXPR_TYPES = new Set([
-    "include_expression",
-    "include_once_expression",
-    "require_expression",
-    "require_once_expression",
-]);
-
-function phpIncludeStringSpecifier(node) {
-    const stack = [node];
-    for (let i = 0; i < stack.length; i++) {
-        const cur = stack[i];
-        if (cur.type === "string" || cur.type === "encapsed_string") {
-            const txt = cur.text.replace(/^['"]|['"]$/g, "").trim();
-            if (txt)
-                return txt.startsWith("/") ? `.${txt}` : txt;
-        }
-        for (const c of cur.namedChildren ?? [])
-            stack.push(c);
-    }
-    return null;
+    });
 }
 
 function phpImportSpecifier(node) {
-    if (PHP_INCLUDE_EXPR_TYPES.has(node.type))
-        return phpIncludeStringSpecifier(node);
-    const q = node.namedChildren.find((c) => c.type === "qualified_name" || c.type === "name");
-    if (!q)
-        return null;
-    const itemName = q.text.replace(/^\\/, "");
-    if (node.parent?.type === "namespace_use_group" && node.parent.parent?.type === "namespace_use_declaration") {
-        const prefix = node.parent.parent.namedChildren.find((c) => c.type === "namespace_name")?.text.replace(/^\\|\\$/g, "") ?? "";
-        if (prefix)
-            return `${prefix}\\${itemName}`;
+    if (PHP_INCLUDE_TYPES.has(node.type)) {
+        let found = null;
+        H.walkAst(node, (cur) => {
+            if (found) return false;
+            if (cur.type === "string" || cur.type === "encapsed_string") {
+                const txt = cur.text.replace(/^['"]|['"]$/g, "").trim();
+                if (txt) {
+                    found = txt.startsWith("/") ? `.${txt}` : txt;
+                    return false;
+                }
+            }
+        });
+        return found;
     }
-    return itemName;
+    const q = H.findChild(node, "qualified_name", "name");
+    if (!q) return null;
+    const itemName = trimLeadNs(q.text);
+    const parent = node.parent?.type === "namespace_use_group" && node.parent.parent?.type === "namespace_use_declaration" ? node.parent.parent : null;
+    const prefix = parent ? (H.childText(parent, "namespace_name")?.replace(/^\\|\\$/g, "") ?? "") : "";
+    return prefix ? `${prefix}\\${itemName}` : itemName;
 }
 
-function phpCollectNodeExtras(node, desc, ctx) {
-    if (desc.kind !== "method" && desc.kind !== "function")
-        return {};
-    const boundRet = ctx.bindings.getNodeReturnType?.(node);
-    if ((boundRet === "self" || boundRet === "static" || boundRet === "$this") && ctx.enclosingClass) {
-        return { returnType: ctx.enclosingClass };
+function phpResolveTypeRef(nameNode, ctx) {
+    if (!nameNode) return null;
+    if (nameNode.type === "qualified_name") {
+        const fqn = trimLeadNs(nameNode.text);
+        return { name: stripNs(fqn), specifier: fqn };
     }
-    return {};
+    if (nameNode.type !== "name") return null;
+    const imp = ctx.importedSymbols.get(nameNode.text);
+    return imp ? { name: imp.name, ...(imp.specifier ? { specifier: imp.specifier } : {}) } : { name: nameNode.text };
 }
 
 function describePhp(node, ctx) {
-    if (node.type === "anonymous_function" || node.type === "arrow_function") {
-        const body = node.childForFieldName("body");
-        return { name: phpClosureName(node), kind: "function", headerEnd: body ? body.startIndex : node.endIndex, hashNode: node };
-    }
-    if (node.type === "anonymous_class") {
-        const body = node.childForFieldName("body");
-        return { name: "{anonymous}", kind: "class", headerEnd: body ? body.startIndex : node.endIndex, hashNode: node };
-    }
+    if (node.type === "anonymous_function" || node.type === "arrow_function")
+        return { name: phpClosureName(node), kind: "function", headerEnd: H.bodyStartOrEnd(node), hashNode: node };
+    if (node.type === "anonymous_class")
+        return { name: "{anonymous}", kind: "class", headerEnd: H.bodyStartOrEnd(node), hashNode: node };
     const mapped = ctx.kinds[node.type];
     const name = mapped ? node.childForFieldName("name")?.text : null;
-    if (!name)
-        return null;
-    const kind = mapped === "function" && ctx.enclosingKind === "enum" ? "method" : mapped;
-    const body = node.childForFieldName("body");
-    return { name, kind, headerEnd: body ? body.startIndex : node.endIndex, hashNode: node };
-}
-
-function extractPhpHeritage(node, classId, ctx) {
-    const edges = [];
-    for (const clause of node.namedChildren) {
-        const relation = clause.type === "base_clause" ? "extends" : clause.type === "class_interface_clause" ? "implements" : null;
-        if (!relation)
-            continue;
-        for (const t of clause.namedChildren) {
-            if (t.type === "name" || t.type === "qualified_name") {
-                const bare = t.text.replace(/^.*\\/, "");
-                const imp = t.type === "name" ? ctx.importedSymbols.get(bare) : null;
-                edges.push(withSite({
-                    source: classId,
-                    relation,
-                    name: imp ? imp.name : bare,
-                    ...(imp?.specifier ? { specifier: imp.specifier } : t.type === "qualified_name" ? { specifier: t.text.replace(/^\\/, "") } : {}),
-                    file: ctx.rel,
-                }, t));
-            }
-        }
-    }
-    return edges;
-}
-
-function phpAttributeClassRef(attr, ctx) {
-    const nameNode = attr.childForFieldName("name") ??
-        attr.namedChildren.find((c) => c.type === "name" || c.type === "qualified_name");
-    if (!nameNode)
-        return null;
-    if (nameNode.type === "qualified_name") {
-        const fqn = nameNode.text.replace(/^\\/, "");
-        return { name: fqn.replace(/^.*\\/, ""), specifier: fqn };
-    }
-    const bare = nameNode.text;
-    const imported = ctx.importedSymbols.get(bare);
-    if (imported)
-        return { name: imported.name, specifier: imported.specifier };
-    return { name: bare };
-}
-
-function phpAttributeReferenceEdges(node, sourceId, ctx) {
-    const edges = [];
-    for (const child of node.namedChildren) {
-        if (child.type !== "attribute_list")
-            continue;
-        for (const group of child.namedChildren) {
-            if (group.type !== "attribute_group")
-                continue;
-            for (const attr of group.namedChildren) {
-                if (attr.type !== "attribute")
-                    continue;
-                const ref = phpAttributeClassRef(attr, ctx);
-                if (ref) {
-                    edges.push(withSite({
-                        source: sourceId,
-                        relation: "references",
-                        name: ref.name,
-                        ...(ref.specifier ? { specifier: ref.specifier } : {}),
-                        file: ctx.rel,
-                    }, attr));
-                }
-            }
-        }
-    }
-    return edges;
-}
-
-function phpName(node) {
-    if (node.type === "name")
-        return node.text;
-    if (node.type === "qualified_name")
-        return node.text.replace(/^.*\\/, "") || null;
-    return null;
-}
-
-function phpObjReceiver(obj, depth = 0) {
-    if (!obj || depth > 4)
-        return undefined;
-    if (obj.type === "variable_name")
-        return obj.text === "$this" ? "this" : obj.text;
-    if (obj.type === "member_access_expression") {
-        const inner = phpObjReceiver(obj.childForFieldName("object"), depth + 1);
-        const prop = obj.childForFieldName("name")?.text;
-        return inner && prop ? `${inner}.${prop}` : undefined;
-    }
-    return undefined;
+    return name ? { name, kind: mapped === "function" && ctx.enclosingKind === "enum" ? "method" : mapped, headerEnd: H.bodyStartOrEnd(node), hashNode: node } : null;
 }
 
 function phpScopeReceiver(scope) {
-    if (!scope)
-        return undefined;
-    const text = scope.text;
-    if (scope.type === "relative_scope" || text === "self" || text === "static" || text === "parent")
-        return "self";
-    if (scope.type === "name")
-        return text;
-    if (scope.type === "qualified_name")
-        return text.replace(/^.*\\/, "");
-    return undefined;
+    if (!scope) return undefined;
+    if (scope.type === "relative_scope" || scope.text === "self" || scope.text === "static" || scope.text === "parent") return "self";
+    return scope.type === "name" ? scope.text : scope.type === "qualified_name" ? stripNs(scope.text) : undefined;
 }
 
-function unwrapPhpChainExpr(expr) {
-    if (!expr)
-        return null;
-    if (expr.type === "function_call_expression") {
-        const fn = expr.childForFieldName("function");
-        const name = fn ? phpName(fn) : null;
-        return name ? { name, viaMember: false } : null;
-    }
-    if (expr.type === "member_call_expression" || expr.type === "nullsafe_member_call_expression") {
-        const nameNode = expr.childForFieldName("name");
-        const obj = expr.childForFieldName("object");
-        return nameNode && obj ? { name: nameNode.text, viaMember: true, receiverExpr: obj } : null;
-    }
-    if (expr.type === "scoped_call_expression") {
-        const nameNode = expr.childForFieldName("name");
-        const scope = expr.childForFieldName("scope");
-        return nameNode && scope ? { name: nameNode.text, viaMember: true, receiverExpr: scope } : null;
-    }
-    return null;
-}
-
-function unwrapPhpCtorExpr(expr, ctx) {
-    if (expr?.type !== "object_creation_expression")
-        return null;
-    const cls = expr.namedChildren.find((c) => c.type === "name" || c.type === "qualified_name");
+function phpCtorTypeName(node, ctx) {
+    const cls = H.findChild(node, "name", "qualified_name");
     if (cls) {
-        const bare = cls.text.replace(/^.*\\/, "");
-        if ((bare === "self" || bare === "static") && ctx.enclosingClass)
-            return { typeName: ctx.enclosingClass, typeArgs: [] };
-        return bare ? { typeName: bare, typeArgs: [] } : null;
+        const bare = stripNs(cls.text);
+        return (bare === "self" || bare === "static") && ctx.enclosingClass ? ctx.enclosingClass : (bare || null);
     }
-    const rel = expr.namedChildren.find((c) => c.type === "relative_scope");
-    if (rel && ctx.enclosingClass)
-        return { typeName: ctx.enclosingClass, typeArgs: [] };
-    return null;
-}
-
-function phpReceiverExprName(expr) {
-    if (!expr)
-        return null;
-    if (expr.type === "relative_scope" || expr.text === "self" || expr.text === "static" || expr.text === "parent")
-        return "self";
-    if (expr.type === "name")
-        return expr.text;
-    if (expr.type === "qualified_name")
-        return expr.text.replace(/^.*\\/, "");
-    return phpObjReceiver(expr) ?? null;
-}
-
-function phpObjectCreationCallee(node, ctx) {
-    const cls = node.namedChildren.find((c) => c.type === "name" || c.type === "qualified_name");
-    if (cls) {
-        const bare = cls.text.replace(/^.*\\/, "");
-        if ((bare === "self" || bare === "static") && ctx.enclosingClass)
-            return { name: ctx.enclosingClass, viaMember: false, kinds: ["class"], siteNode: node };
-        return bare ? { name: bare, viaMember: false, kinds: ["class"], siteNode: node } : null;
-    }
-    const rel = node.namedChildren.find((c) => c.type === "relative_scope");
-    return rel && ctx.enclosingClass
-        ? { name: ctx.enclosingClass, viaMember: false, kinds: ["class"], siteNode: node }
-        : null;
+    return H.findChild(node, "relative_scope") && ctx.enclosingClass ? ctx.enclosingClass : null;
 }
 
 function phpCalleeName(node, ctx) {
-    if (node.type === "object_creation_expression")
-        return phpObjectCreationCallee(node, ctx);
+    if (node.type === "object_creation_expression") {
+        const name = phpCtorTypeName(node, ctx);
+        return name ? { name, viaMember: false, kinds: ["class"], siteNode: node } : null;
+    }
     if (node.type === "function_call_expression") {
         const fn = node.childForFieldName("function");
-        const name = fn ? phpName(fn) : null;
+        const name = phpName(fn);
         return name ? { name, viaMember: false, siteNode: fn ?? node } : null;
     }
     const nameNode = node.childForFieldName("name");
-    if (!nameNode)
-        return null;
+    if (!nameNode) return null;
     if (node.type === "scoped_call_expression") {
         const scope = node.childForFieldName("scope");
-        return {
-            name: nameNode.text,
-            viaMember: true,
-            receiver: phpScopeReceiver(scope),
-            siteNode: nameNode,
-            ...(scope?.text === "parent" ? { isSuper: true } : {}),
-        };
+        return { name: nameNode.text, viaMember: true, receiver: phpScopeReceiver(scope), siteNode: nameNode, ...(scope?.text === "parent" ? { isSuper: true } : {}) };
     }
     const obj = node.childForFieldName("object");
-    const receiver = phpObjReceiver(obj);
-    if (receiver)
-        return { name: nameNode.text, viaMember: true, receiver, siteNode: nameNode };
-    const recvChain = obj ? buildRecvChainFromExpr(obj, ctx, phpSpec) : null;
-    return { name: nameNode.text, viaMember: true, recvChain: recvChain ?? undefined, siteNode: nameNode };
+    return H.memberCallee(nameNode, obj, H.memberChain(obj, PHP_MEMBER_CFG), ctx, phpSpec);
 }
 
-function phpCollapsedEnumName(node) {
-    if (node.type !== "ERROR")
-        return null;
-    if (!node.namedChildren.some((c) => c.type === "enum_case"))
-        return null;
-    return node.namedChildren.find((c) => c.type === "name")?.text ?? null;
-}
-
-function phpCollapsedEnumHold(node) {
-    return (node.type === "const_declaration" ||
-        node.type === "function_definition" ||
-        node.type === "method_declaration" ||
-        node.type === "ERROR");
-}
-
-function phpCollapsedEnumClose(node) {
-    return node.type === "ERROR" && node.text.trim() === "}";
-}
-
-function emitPhpCollapsedEnum(name, errorNode, group, ctx, out, edges, minted) {
-    const last = group[group.length - 1];
-    const id = mintId(`${ctx.rel}#${[...ctx.scope, name].join(".")}`, minted);
-    const body = ctx.source.slice(errorNode.startIndex, last.endIndex);
-    out.push({
-        id,
-        name,
-        kind: "enum",
-        path: ctx.rel,
-        span: `L${errorNode.startPosition.row + 1}-L${last.endPosition.row + 1}`,
-        signature: `enum ${name}`,
-        exported: true,
-        origin: "ast",
-        body_hash: contentHash(body),
-        body_text: searchBody(body),
-        summary_state: "pending",
-        summary: extractLeadingSummary(ctx.lines, errorNode.startPosition.row, body),
-        crux: null,
-    });
-    edges.push(withSite({ source: ctx.parentId, relation: "contains", targetId: id, file: ctx.rel }, errorNode));
-    const childCtx = {
-        ...ctx,
-        scope: [...ctx.scope, name],
-        enclosingKind: "enum",
-        parentId: id,
-    };
-    for (const g of group) {
-        if (phpCollapsedEnumClose(g))
-            continue;
-        if (phpCollapsedEnumName(g)) {
-            walkPhpChildren(g.namedChildren, childCtx, out, edges, minted, ctx.walkFn);
-            continue;
-        }
-        ctx.walkFn(g, childCtx, out, edges, minted);
-    }
-}
+const phpCollapsedEnumName = (n) => (n.type === "ERROR" && H.findChild(n, "enum_case") ? H.childText(n, "name") : null);
+const phpCollapsedEnumClose = (n) => n.type === "ERROR" && n.text.trim() === "}";
 
 function walkPhpChildren(children, ctx, out, edges, minted, walkFn) {
     for (let i = 0; i < children.length;) {
         const n = children[i];
         const enumName = phpCollapsedEnumName(n);
-        if (enumName) {
-            const group = [n];
-            let j = i + 1;
-            while (j < children.length && phpCollapsedEnumHold(children[j])) {
-                const next = children[j];
-                group.push(next);
-                j++;
-                if (phpCollapsedEnumClose(next))
-                    break;
-            }
-            emitPhpCollapsedEnum(enumName, n, group, ctx, out, edges, minted);
-            i = j;
+        if (!enumName) {
+            walkFn(n, ctx, out, edges, minted);
+            i++;
             continue;
         }
-        walkFn(n, ctx, out, edges, minted);
-        i++;
+        const group = [n];
+        let j = i + 1;
+        while (j < children.length && PHP_ENUM_HOLD_TYPES.has(children[j].type)) {
+            group.push(children[j]);
+            if (phpCollapsedEnumClose(children[j++])) break;
+        }
+        const last = group.at(-1);
+        const body = ctx.source.slice(n.startIndex, last.endIndex);
+        const id = H.pushSyntheticNode(out, edges, minted, ctx, {
+            name: enumName, kind: "enum", node: n, endRow: last.endPosition.row, signature: `enum ${enumName}`,
+            exported: true, bodyHash: contentHash(body), bodyText: searchBody(body), summary: extractLeadingSummary(ctx.lines, n.startPosition.row, body),
+        });
+        const childCtx = { ...ctx, scope: [...ctx.scope, enumName], enclosingKind: "enum", parentId: id };
+        for (const g of group) {
+            if (phpCollapsedEnumClose(g)) continue;
+            if (phpCollapsedEnumName(g)) walkPhpChildren(g.namedChildren, childCtx, out, edges, minted, walkFn);
+            else walkFn(g, childCtx, out, edges, minted);
+        }
+        i = j;
     }
 }
 
-export const phpSpec = {
-    kinds: PHP_KINDS,
-    callTypes: PHP_CALL_TYPES,
-    isTypeDecl: (kind) => PHP_TYPE_KINDS.has(kind),
+export const phpSpec = H.buildSpec({
+    kinds: {
+        function_definition: "function", method_declaration: "method", class_declaration: "class",
+        interface_declaration: "interface", trait_declaration: "trait", enum_declaration: "enum",
+    },
+    callTypes: ["function_call_expression", "member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression", "object_creation_expression"],
+    typeKinds: ["class", "interface", "trait", "enum"],
+    importTypes: ["namespace_use_clause", ...PHP_INCLUDE_TYPES],
+    importSpec: phpImportSpecifier,
     describe: describePhp,
     collectImportedSymbols: collectPhpImportedSymbols,
-    collectNodeExtras: phpCollectNodeExtras,
-    extractHeritage: extractPhpHeritage,
-    extractDefEdges: phpAttributeReferenceEdges,
-    walkNamedChildren: walkPhpChildren,
-    isImport: (node) => (
-        node.type === "namespace_use_clause" ||
-        node.type === "include_expression" ||
-        node.type === "include_once_expression" ||
-        node.type === "require_expression" ||
-        node.type === "require_once_expression"
+    collectNodeExtras: (node, desc, ctx) => (
+        (desc.kind === "method" || desc.kind === "function") && ctx.enclosingClass && PHP_SELF_RETS.has(ctx.bindings.getNodeReturnType?.(node))
+            ? { returnType: ctx.enclosingClass }
+            : {}
     ),
-    emitImportEdges: (node, ctx, edges) => {
-        const spec = phpImportSpecifier(node);
-        if (spec)
-            edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, file: ctx.rel }, node));
-    },
-    emitSpecialStatementEdges: (node, ctx, edges) => {
-        if (node.type === "include_expression" || node.type === "include_once_expression" ||
-            node.type === "require_expression" || node.type === "require_once_expression") {
-            const spec = phpImportSpecifier(node);
-            if (spec)
-                edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, file: ctx.rel }, node));
-            return true;
-        }
-        return false;
-    },
-    handleCustomWalk: (node, ctx, _out, edges) => {
-        if (node.type === "use_declaration") {
-            for (const t of node.namedChildren) {
-                if (t.type === "name" || t.type === "qualified_name") {
-                    edges.push(withSite({ source: ctx.parentId, relation: "implements", name: t.text.replace(/^.*\\/, ""), file: ctx.rel }, t));
-                }
+    extractHeritage: (node, classId, ctx) => {
+        const edges = [];
+        for (const clause of node.namedChildren) {
+            const relation = clause.type === "base_clause" ? "extends" : clause.type === "class_interface_clause" ? "implements" : null;
+            if (!relation) continue;
+            for (const t of clause.namedChildren) {
+                const ref = phpResolveTypeRef(t, ctx);
+                if (ref) H.pushEdge(edges, { source: classId, relation, ...ref, file: ctx.rel }, t);
             }
-            return true;
         }
-        return false;
+        return edges;
+    },
+    extractDefEdges: (node, sourceId, ctx) => {
+        const edges = [];
+        for (const list of node.namedChildren.filter((c) => c.type === "attribute_list")) {
+            H.walkAst(list, (attr) => {
+                if (attr.type !== "attribute") return;
+                const ref = phpResolveTypeRef(attr.childForFieldName("name") ?? H.findChild(attr, "name", "qualified_name"), ctx);
+                if (ref) H.pushEdge(edges, { source: sourceId, relation: "references", ...ref, file: ctx.rel }, attr);
+                return false;
+            });
+        }
+        return edges;
+    },
+    walkNamedChildren: walkPhpChildren,
+    handleCustomWalk: (node, ctx, _out, edges) => {
+        if (node.type !== "use_declaration") return false;
+        for (const t of node.namedChildren) {
+            if (t.type === "name" || t.type === "qualified_name")
+                H.pushEdge(edges, { source: ctx.parentId, relation: "implements", name: stripNs(t.text), file: ctx.rel }, t);
+        }
+        return true;
     },
     calleeName: phpCalleeName,
-    unwrapChainExpr: unwrapPhpChainExpr,
-    unwrapCtorExpr: unwrapPhpCtorExpr,
-    receiverExprName: phpReceiverExprName,
-    firstClassSuperName: (node) => {
-        const bc = node.namedChildren.find((c) => c.type === "base_clause")?.namedChildren[0];
-        return bc ? bc.text.replace(/^.*\\/, "") : null;
+    unwrapChainExpr: (expr) => {
+        if (!expr) return null;
+        if (expr.type === "function_call_expression") {
+            const name = phpName(expr.childForFieldName("function"));
+            return name ? { name, viaMember: false } : null;
+        }
+        const recvField = expr.type === "scoped_call_expression" ? "scope" : (expr.type === "member_call_expression" || expr.type === "nullsafe_member_call_expression") ? "object" : null;
+        const nameNode = recvField ? expr.childForFieldName("name") : null;
+        const recvExpr = recvField ? expr.childForFieldName(recvField) : null;
+        return nameNode && recvExpr ? { name: nameNode.text, viaMember: true, receiverExpr: recvExpr } : null;
     },
-};
+    unwrapCtorExpr: (expr, ctx) => {
+        const typeName = expr?.type === "object_creation_expression" ? phpCtorTypeName(expr, ctx) : null;
+        return typeName ? { typeName, typeArgs: [] } : null;
+    },
+    receiverExprName: (expr) => phpScopeReceiver(expr) ?? H.memberChain(expr, PHP_MEMBER_CFG) ?? null,
+    firstClassSuperName: (node) => {
+        const bc = H.findChild(node, "base_clause")?.namedChildren[0];
+        return bc ? stripNs(bc.text) : null;
+    },
+});

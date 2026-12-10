@@ -1,94 +1,66 @@
-/**
- * Graph edge relations, in-degree caching, and whole-repository symbol resolution.
- */
 import { NON_CODE_FILE_NODE_KINDS } from "../util/fs.js";
+import { WALK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
-import { spanRange } from "../util/span.js";
+import { spanRange } from "../util/spans.js";
 import { assertPrefixIndexed } from "./scopes.js";
 
-export const WALK_RELATIONS = new Set([
-    "calls",
-    "references",
-    "imports",
-    "implements",
-    "extends",
-    "reexports",
-    "interface_dispatch",
-    "schema_link",
-]);
-
-export const ARTIFACT_LINK_RELATIONS = new Set([
-    "doc_link",
-    "manifest_link",
-    "workflow_link",
-    "asset_link",
-]);
-
-export const RUNTIME_ARTIFACT_RELATIONS = new Set([
-    "manifest_link",
-    "workflow_link",
-    "asset_link",
-]);
-
+export { WALK_RELATIONS, isInterfaceDispatchEdge };
+export const ARTIFACT_LINK_RELATIONS = new Set(["doc_link", "manifest_link", "workflow_link", "asset_link", "mount_link"]);
+export const RUNTIME_ARTIFACT_RELATIONS = new Set(["manifest_link", "workflow_link", "asset_link", "mount_link"]);
+export const COUPLED_LINK_RELATIONS = new Set([...WALK_RELATIONS, ...ARTIFACT_LINK_RELATIONS]);
 export const ARTIFACT_NODE_KINDS = NON_CODE_FILE_NODE_KINDS;
 
-const EXTENSIONLESS_MANIFEST_NAMES = new Set([
-    "makefile",
-    "dockerfile",
-    "justfile",
-    "codeowners",
-    "procfile",
-    "gemfile",
-    "rakefile",
-    "vagrantfile",
-    "jenkinsfile",
-    "brewfile",
-]);
+const EXTENSIONLESS_MANIFEST_NAMES = new Set(["makefile", "dockerfile", "justfile", "codeowners", "procfile", "gemfile", "rakefile", "vagrantfile", "jenkinsfile", "brewfile"]);
 
-export function isArtifactNode(node) {
-    return Boolean(node && (node.artifact === true || ARTIFACT_NODE_KINDS.has(node.kind)));
-}
+export const isWalkEdgeAllowed = (edge, opts = {}) => Boolean(edge && WALK_RELATIONS.has(edge.relation) && (opts.includeInterfaceDispatch === true || !isInterfaceDispatchEdge(edge)));
+export const isArtifactNode = (node) => Boolean(node && (node.artifact === true || ARTIFACT_NODE_KINDS.has(node.kind)));
 
-export function computeInDegree(graph) {
-    if (!graph?.edges)
-        return new Map();
-    if (graph._inDegree && graph._inDegreeEdgeLen === graph.edges.length)
-        return graph._inDegree;
+export function computeInDegree(graph, opts = {}) {
+    if (!graph?.edges) return new Map();
+    const incDisp = opts?.includeInterfaceDispatch === true;
+    const cacheProp = incDisp ? "_inDegreeWithDispatch" : "_inDegree";
+    const lenProp = incDisp ? "_inDegreeWithDispatchEdgeLen" : "_inDegreeEdgeLen";
+    if (graph[cacheProp] && graph[lenProp] === graph.edges.length) return graph[cacheProp];
     const deg = new Map();
     for (const e of graph.edges) {
-        if (!WALK_RELATIONS.has(e.relation))
-            continue;
-        deg.set(e.target, (deg.get(e.target) ?? 0) + 1);
+        if (isWalkEdgeAllowed(e, { includeInterfaceDispatch: incDisp })) deg.set(e.target, (deg.get(e.target) ?? 0) + 1);
     }
-    Object.defineProperty(graph, "_inDegree", { value: deg, enumerable: false, configurable: true, writable: true });
-    Object.defineProperty(graph, "_inDegreeEdgeLen", { value: graph.edges.length, enumerable: false, configurable: true, writable: true });
+    Object.defineProperty(graph, cacheProp, { value: deg, enumerable: false, configurable: true, writable: true });
+    Object.defineProperty(graph, lenProp, { value: graph.edges.length, enumerable: false, configurable: true, writable: true });
     return deg;
+}
+
+export function collectCoupledEdges(graph, nodeIds, opts = {}) {
+    if (!graph) return [];
+    const idSet = typeof nodeIds === "string" ? new Set([nodeIds]) : (nodeIds?.[Symbol.iterator] ? new Set(nodeIds) : new Set());
+    if (idSet.size === 0) return [];
+    const dir = opts.direction === "in" ? "in" : opts.direction === "out" ? "out" : "both";
+    const incDisp = opts.includeInterfaceDispatch === true;
+    const incBroken = opts.includeBroken !== false;
+    const out = [], seen = new Set();
+    const pushEdge = (e) => {
+        if (!e || !COUPLED_LINK_RELATIONS.has(e.relation) || (!incBroken && e.broken) || (!incDisp && isInterfaceDispatchEdge(e))) return;
+        const key = `${e.source}\0${e.relation}\0${e.target}`;
+        if (!seen.has(key)) { seen.add(key); out.push(e); }
+    };
+    const needIn = dir === "in" || dir === "both";
+    const needOut = dir === "out" || dir === "both";
+    if (needIn && graph._inEdges) for (const id of idSet) for (const e of graph._inEdges.get(id) ?? []) pushEdge(e);
+    if (needOut && graph._outEdges) for (const id of idSet) for (const e of graph._outEdges.get(id) ?? []) pushEdge(e);
+    if ((needIn && !graph._inEdges) || (needOut && !graph._outEdges)) {
+        for (const e of graph.edges ?? []) {
+            if ((needIn && idSet.has(e.target)) || (needOut && idSet.has(e.source))) pushEdge(e);
+        }
+    }
+    return out;
 }
 
 export function moduleStem(rel) {
     const parts = rel.replace(/\.(?:luau|lua)$/i, "").split("/");
     const last = parts[parts.length - 1] ?? rel;
-    if ((last === "init" || last.startsWith("init.")) && parts.length >= 2) {
-        return parts[parts.length - 2];
-    }
+    if ((last === "init" || last.startsWith("init.")) && parts.length >= 2) return parts[parts.length - 2];
     return last.replace(/\.(client|server|spec|d)$/i, "");
-}
-
-function buildLuauCandidates(nodes, lowerQuery) {
-    const rawNorm = lowerQuery.replace(/:/g, ".");
-    const barrelPrefixes = new Set();
-    for (const n of nodes) {
-        if (n.kind === "file" && n.barrelTable) barrelPrefixes.add(n.barrelTable.toLowerCase());
-    }
-    const candidates = [rawNorm];
-    const firstDot = rawNorm.indexOf(".");
-    if (firstDot > 0) {
-        const prefix = rawNorm.slice(0, firstDot);
-        const rest = rawNorm.slice(firstDot + 1);
-        if (rest && (barrelPrefixes.has(prefix) || rest.includes("."))) candidates.push(rest);
-    }
-    return candidates;
 }
 
 function unwrapLuauReexportHits(list, nodes, edges, graph) {
@@ -97,35 +69,16 @@ function unwrapLuauReexportHits(list, nodes, edges, graph) {
     const outEdgesMap = graph?._outEdges ?? null;
     return list.map((h) => {
         const range = spanRange(h.span);
-        if (range && range.start === range.end) {
-            const sourceEdges = outEdgesMap ? (outEdgesMap.get(h.id) ?? []) : edges.filter((e) => e.source === h.id);
-            const outCalls = sourceEdges.filter((e) => e.relation === "calls");
-            if (outCalls.length === 1) {
-                byId ??= new Map(nodes.map((n) => [n.id, n]));
-                const target = byId.get(outCalls[0].target);
-                if (target) {
-                    if (target.name.toLowerCase() === h.name.toLowerCase())
-                        return target;
-                    const inEdges = graph?._inEdges?.get(h.id) ?? [];
-                    const isSimpleMemberReexport = Boolean(
-                        h.signature &&
-                        /^\s*[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\s*,?\s*$/.test(h.signature) &&
-                        inEdges.length === 0,
-                    );
-                    if (isSimpleMemberReexport)
-                        return target;
-                }
-            }
-        }
-        return h;
-    });
-}
-
-function filterLuauNodesBySuffixes(nodes, suffixes) {
-    return nodes.filter((n) => {
-        if (n.kind === "file" || isArtifactNode(n)) return false;
-        const cand = stripNodeOrdinals(n);
-        return suffixes.some((s) => cand === s || cand.endsWith("/" + s) || (s.startsWith("#") && cand.endsWith(s)));
+        if (!range || range.start !== range.end) return h;
+        const sourceEdges = outEdgesMap ? (outEdgesMap.get(h.id) ?? []) : edges.filter((e) => e.source === h.id);
+        const outCalls = sourceEdges.filter((e) => e.relation === "calls");
+        if (outCalls.length !== 1) return h;
+        byId ??= new Map(nodes.map((n) => [n.id, n]));
+        const target = byId.get(outCalls[0].target);
+        if (!target) return h;
+        if (target.name.toLowerCase() === h.name.toLowerCase()) return target;
+        const isReexport = Boolean(h.signature && /^\s*[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\s*,?\s*$/.test(h.signature) && (graph?._inEdges?.get(h.id)?.length ?? 0) === 0);
+        return isReexport ? target : h;
     });
 }
 
@@ -134,106 +87,74 @@ function matchLuauDottedSymbol(nodes, norm, edges, graph) {
     const modPart = norm.slice(0, dot).replace(/\./g, "/");
     const symPart = norm.slice(dot + 1);
     if (!modPart || !symPart) return [];
-    const modSuffixes = [
-        `${modPart}.luau#${symPart}`,
-        `${modPart}/init.luau#${symPart}`,
-        `${modPart}/src/init.luau#${symPart}`,
-        `${modPart}/init.client.luau#${symPart}`,
-        `${modPart}/init.server.luau#${symPart}`,
-        `${modPart}.lua#${symPart}`,
-        `${modPart}/init.lua#${symPart}`,
-        `${modPart}/src/init.lua#${symPart}`,
-        `${modPart}/init.client.lua#${symPart}`,
-        `${modPart}/init.server.lua#${symPart}`,
-    ];
-    const slashIdx = modPart.indexOf("/");
-    if (slashIdx > 0) {
-        const head = modPart.slice(0, slashIdx);
-        const tail = modPart.slice(slashIdx + 1);
-        modSuffixes.push(
-            `${head}/src/${tail}.luau#${symPart}`,
-            `${head}/src/${tail}/init.luau#${symPart}`,
-            `${head}/src/${tail}.lua#${symPart}`,
-            `${head}/src/${tail}/init.lua#${symPart}`,
-        );
+    const suffixes = [];
+    for (const ext of ["luau", "lua"]) {
+        suffixes.push(`${modPart}.${ext}#${symPart}`, `${modPart}/init.${ext}#${symPart}`, `${modPart}/src/init.${ext}#${symPart}`, `${modPart}/init.client.${ext}#${symPart}`, `${modPart}/init.server.${ext}#${symPart}`);
+        const slashIdx = modPart.indexOf("/");
+        if (slashIdx > 0) {
+            const head = modPart.slice(0, slashIdx), tail = modPart.slice(slashIdx + 1);
+            suffixes.push(`${head}/src/${tail}.${ext}#${symPart}`, `${head}/src/${tail}/init.${ext}#${symPart}`);
+        }
     }
-    let hits = filterLuauNodesBySuffixes(nodes, modSuffixes);
-    if (hits.length === 0) hits = filterLuauNodesBySuffixes(nodes, [`#${norm}`]);
-    if (hits.length > 1) {
-        const exp = hits.filter((n) => n.exported);
-        if (exp.length > 0) hits = exp;
-    }
+    const filterBy = (sufs) => nodes.filter((n) => {
+        if (n.kind === "file" || isArtifactNode(n)) return false;
+        const cand = stripNodeOrdinals(n);
+        return sufs.some((s) => cand === s || cand.endsWith(`/${s}`) || (s.startsWith("#") && cand.endsWith(s)));
+    });
+    let hits = filterBy(suffixes);
+    if (hits.length === 0) hits = filterBy([`#${norm}`]);
+    if (hits.length > 1) { const exp = hits.filter((n) => n.exported); if (exp.length > 0) hits = exp; }
     return hits.length > 0 ? unwrapLuauReexportHits(hits, nodes, edges, graph) : [];
 }
 
-function matchSingleLuauCandidate(nodes, norm, edges, graph) {
-    if (norm.includes("#")) {
-        const hits = unwrapLuauReexportHits(
-            nodes.filter((n) => n.kind !== "file" && !isArtifactNode(n) && (stripNodeOrdinals(n) === norm || stripNodeOrdinals(n).endsWith("/" + norm))),
-            nodes,
-            edges,
-            graph,
-        );
-        return hits.length > 0 ? hits : null;
-    }
-    if (norm.endsWith(".luau") || norm.endsWith(".lua")) {
-        const hits = nodes.filter(
-            (n) => n.kind === "file" && (n.name.toLowerCase() === norm || n.path.toLowerCase() === norm || n.path.toLowerCase().endsWith("/" + norm)),
-        );
-        return hits.length > 0 ? hits : null;
-    }
-    if (norm.includes(".")) {
-        const hits = matchLuauDottedSymbol(nodes, norm, edges, graph);
-        if (hits.length > 0) return hits;
-    }
-    const fileStemHits = nodes.filter((n) => n.kind === "file" && (n.path.endsWith(".luau") || n.path.endsWith(".lua")) && moduleStem(n.path).toLowerCase() === norm);
-    if (fileStemHits.length > 0 && !nodes.some((n) => n.kind !== "file" && !isArtifactNode(n) && n.name.toLowerCase() === norm)) return fileStemHits;
-    return null;
-}
-
 export function matchLuauSymbol(nodes, lowerQuery, edges, graph) {
-    for (const norm of buildLuauCandidates(nodes, lowerQuery)) {
-        const matched = matchSingleLuauCandidate(nodes, norm, edges, graph);
-        if (matched) return matched;
+    const rawNorm = lowerQuery.replace(/:/g, ".");
+    const barrels = new Set(nodes.filter((n) => n.kind === "file" && n.barrelTable).map((n) => n.barrelTable.toLowerCase()));
+    const candidates = [rawNorm];
+    const firstDot = rawNorm.indexOf(".");
+    if (firstDot > 0) {
+        const rest = rawNorm.slice(firstDot + 1);
+        if (rest && (barrels.has(rawNorm.slice(0, firstDot)) || rest.includes("."))) candidates.push(rest);
+    }
+    for (const norm of candidates) {
+        if (norm.includes("#")) {
+            const hits = unwrapLuauReexportHits(nodes.filter((n) => n.kind !== "file" && !isArtifactNode(n) && (stripNodeOrdinals(n) === norm || stripNodeOrdinals(n).endsWith(`/${norm}`))), nodes, edges, graph);
+            if (hits.length > 0) return hits;
+        } else if (norm.endsWith(".luau") || norm.endsWith(".lua")) {
+            const hits = nodes.filter((n) => n.kind === "file" && (n.name.toLowerCase() === norm || n.path.toLowerCase() === norm || n.path.toLowerCase().endsWith(`/${norm}`)));
+            if (hits.length > 0) return hits;
+        } else {
+            if (norm.includes(".")) {
+                const hits = matchLuauDottedSymbol(nodes, norm, edges, graph);
+                if (hits.length > 0) return hits;
+            }
+            const stems = nodes.filter((n) => n.kind === "file" && (n.path.endsWith(".luau") || n.path.endsWith(".lua")) && moduleStem(n.path).toLowerCase() === norm);
+            if (stems.length > 0 && !nodes.some((n) => n.kind !== "file" && !isArtifactNode(n) && n.name.toLowerCase() === norm)) return stems;
+        }
     }
     return [];
 }
 
-function selectIndexedSymbolCandidates(nodes, lowerQuery, graph) {
-    if (!graph?.byBareName || !lowerQuery) return nodes;
-    const tailIdx = Math.max(lowerQuery.lastIndexOf("."), lowerQuery.lastIndexOf("#"), lowerQuery.lastIndexOf(":"));
-    const tail = tailIdx >= 0 ? lowerQuery.slice(tailIdx + 1) : lowerQuery;
-    if (!tail || tail.includes("/")) return nodes;
-    const byNameHits = tailIdx < 0 && graph.byName ? graph.byName.get(lowerQuery) : null;
-    const byBareHits = graph.byBareName.get(tail);
-    if (!byNameHits && !byBareHits) return null;
-    if (byNameHits && !byBareHits) return byNameHits;
-    if (byBareHits && (!byNameHits || byBareHits === byNameHits)) return byBareHits;
-    const seen = new Set(byNameHits);
-    const merged = [...byNameHits];
-    for (const n of byBareHits) {
-        if (!seen.has(n)) {
-            seen.add(n);
-            merged.push(n);
+function symbolMatches(nodes, lowerQuery, graph) {
+    let candidates = nodes;
+    if (graph?.byBareName && lowerQuery) {
+        const tailIdx = Math.max(lowerQuery.lastIndexOf("."), lowerQuery.lastIndexOf("#"), lowerQuery.lastIndexOf(":"));
+        const tail = tailIdx >= 0 ? lowerQuery.slice(tailIdx + 1) : lowerQuery;
+        if (tail && !tail.includes("/")) {
+            const byName = tailIdx < 0 ? graph.byName?.get(lowerQuery) : null;
+            const byBare = graph.byBareName.get(tail);
+            if (!byName && !byBare) return [];
+            candidates = byName && byBare && byName !== byBare ? [...new Set([...byName, ...byBare])] : (byName ?? byBare);
         }
     }
-    return merged;
-}
-
-function symbolMatches(nodes, lowerQuery, graph) {
-    const candidates = selectIndexedSymbolCandidates(nodes, lowerQuery, graph);
-    if (!candidates) return [];
     const hasHash = lowerQuery.includes("#");
-    const suffixHash = "#" + lowerQuery;
-    const suffixDot = "." + lowerQuery;
+    const suffixHash = `#${lowerQuery}`, suffixDot = `.${lowerQuery}`;
     return candidates.filter((n) => {
         if (n.kind === "file" || isArtifactNode(n)) return false;
         const lowerName = n._lowerName ?? (Object.defineProperty(n, "_lowerName", { value: n.name.toLowerCase(), enumerable: false, configurable: true, writable: true }), n._lowerName);
         if (lowerName === lowerQuery) return true;
-        const candidateId = stripNodeOrdinals(n);
-        return hasHash
-            ? candidateId === lowerQuery || candidateId.endsWith("/" + lowerQuery)
-            : candidateId.endsWith(suffixHash) || candidateId.endsWith(suffixDot);
+        const cid = stripNodeOrdinals(n);
+        return hasHash ? (cid === lowerQuery || cid.endsWith(`/${lowerQuery}`)) : (cid.endsWith(suffixHash) || cid.endsWith(suffixDot));
     });
 }
 
@@ -242,88 +163,57 @@ function matchColonOrHashSymbol(nodes, lowerQuery, graph) {
     const left = lowerQuery.slice(0, sepIdx).replace(/[:#]$/, "");
     const right = lowerQuery.slice(sepIdx + 1);
     const rightShort = right.includes(".") ? right.slice(right.lastIndexOf(".") + 1) : right;
-    if (!left || !right)
-        return [];
+    if (!left || !right) return [];
     let matches = [];
     if (left.includes("/") || /\.[a-z0-9]+$/.test(left)) {
-        matches = nodes.filter((n) => n.kind !== "file" && !isArtifactNode(n) &&
-            (n.path.toLowerCase() === left || n.path.toLowerCase().endsWith("/" + left)) &&
-            (n.name.toLowerCase() === right || n.name.toLowerCase() === rightShort || n.id.toLowerCase().endsWith("#" + right) || n.id.toLowerCase().endsWith("." + right)));
+        matches = nodes.filter((n) => n.kind !== "file" && !isArtifactNode(n)
+            && (n.path.toLowerCase() === left || n.path.toLowerCase().endsWith(`/${left}`))
+            && (n.name.toLowerCase() === right || n.name.toLowerCase() === rightShort || n.id.toLowerCase().endsWith(`#${right}`) || n.id.toLowerCase().endsWith(`.${right}`)));
     }
     return matches.length > 0 ? matches : symbolMatches(nodes, `${left}.${right}`, graph);
 }
 
 function matchFileNodeFallback(graph, trimmed, lowerQuery) {
-    const matchByPred = (list, pred) => list.filter((n) => pred(n) &&
-        (n.name.toLowerCase() === lowerQuery ||
-            n.path.toLowerCase() === lowerQuery ||
-            n.path.toLowerCase().endsWith("/" + lowerQuery)));
+    const matchPred = (list, pred) => list.filter((n) => pred(n) && (n.name.toLowerCase() === lowerQuery || n.path.toLowerCase() === lowerQuery || n.path.toLowerCase().endsWith(`/${lowerQuery}`)));
     const fileNodes = graph._nodesByPath?.get(trimmed) ?? graph.nodes;
-    let matches = matchByPred(fileNodes, (n) => n.kind === "file");
-    if (matches.length === 0 && fileNodes !== graph.nodes)
-        matches = matchByPred(graph.nodes, (n) => n.kind === "file");
-    if (matches.length > 0)
-        return matches;
-    matches = matchByPred(fileNodes, (n) => isArtifactNode(n));
-    return matches.length === 0 && fileNodes !== graph.nodes ? matchByPred(graph.nodes, (n) => isArtifactNode(n)) : matches;
+    for (const pred of [(n) => n.kind === "file", (n) => isArtifactNode(n)]) {
+        let m = matchPred(fileNodes, pred);
+        if (m.length === 0 && fileNodes !== graph.nodes) m = matchPred(graph.nodes, pred);
+        if (m.length > 0) return m;
+    }
+    return [];
 }
 
 function matchDottedOwnerFallback(graph, trimmed) {
     const lastSep = Math.max(trimmed.lastIndexOf("."), trimmed.lastIndexOf(":"));
     const prefix = trimmed.slice(0, lastSep).toLowerCase();
-    const lastSegment = trimmed.slice(lastSep + 1).toLowerCase();
-    if (!lastSegment)
-        return [];
-    const allSeg = (graph.byName
-        ? (graph.byName.get(lastSegment) ?? [])
-        : graph.nodes.filter((n) => n.kind !== "file" && n.name.toLowerCase() === lastSegment)
-    ).filter((n) => !isArtifactNode(n));
-    if (!prefix)
-        return allSeg;
-    return allSeg.filter((n) =>
-        n.owner?.toLowerCase() === prefix ||
-        n.signature?.toLowerCase().includes(`${prefix}.${lastSegment}`) ||
-        n.path.toLowerCase().includes(prefix.replace(/\./g, "/")));
-}
-
-function mergeLuauSymbolMatches(graph, lowerQuery, matches) {
-    const hasLuau = !graph.meta?.languages || graph.meta.languages.includes("luau") || graph.meta.languages.includes("lua");
-    if (!hasLuau || (matches.length > 0 && !lowerQuery.includes(".") && !lowerQuery.includes(":"))) return matches;
-    const luauMatches = matchLuauSymbol(graph.nodes, lowerQuery, graph.edges, graph);
-    if (luauMatches.length === 0 || (matches.length > 0 && !luauMatches.some((m) => m.exported))) return matches;
-    if (matches.length === 0) return luauMatches;
-    const seenIds = new Set(matches.map((m) => m.id));
-    const merged = [...matches];
-    for (const m of luauMatches) {
-        if (!seenIds.has(m.id)) {
-            seenIds.add(m.id);
-            merged.push(m);
-        }
-    }
-    return merged;
+    const seg = trimmed.slice(lastSep + 1).toLowerCase();
+    if (!seg) return [];
+    const allSeg = (graph.byName ? (graph.byName.get(seg) ?? []) : graph.nodes.filter((n) => n.kind !== "file" && n.name.toLowerCase() === seg)).filter((n) => !isArtifactNode(n));
+    return prefix ? allSeg.filter((n) => n.owner?.toLowerCase() === prefix || n.signature?.toLowerCase().includes(`${prefix}.${seg}`) || n.path.toLowerCase().includes(prefix.replace(/\./g, "/"))) : allSeg;
 }
 
 export function resolveSymbol(graph, query, opts = {}) {
     const trimmed = query.trim();
     const lowerQuery = trimmed.toLowerCase();
-    const slashIdx = lowerQuery.lastIndexOf("/");
-    const tailName = slashIdx >= 0 ? lowerQuery.slice(slashIdx + 1) : lowerQuery;
-    const looksLikeFilename = !trimmed.includes("#") && !trimmed.includes(":") &&
-        (trimmed.includes(".") || EXTENSIONLESS_MANIFEST_NAMES.has(tailName));
+    const tailName = lowerQuery.slice(lowerQuery.lastIndexOf("/") + 1);
+    const looksLikeFile = !trimmed.includes("#") && !trimmed.includes(":") && (trimmed.includes(".") || EXTENSIONLESS_MANIFEST_NAMES.has(tailName));
     let matches = symbolMatches(graph.nodes, lowerQuery, graph);
-    if (matches.length === 0 && (trimmed.includes(":") || trimmed.includes("#")))
-        matches = matchColonOrHashSymbol(graph.nodes, lowerQuery, graph);
-    matches = mergeLuauSymbolMatches(graph, lowerQuery, matches);
-    if (matches.length === 0 && looksLikeFilename)
-        matches = matchFileNodeFallback(graph, trimmed, lowerQuery);
-    if (matches.length === 0 && (trimmed.includes(".") || trimmed.includes(":")))
-        matches = matchDottedOwnerFallback(graph, trimmed);
-    if (opts.in) {
-        const prefix = normalizePathPrefix(opts.in);
-        assertPrefixIndexed(graph, prefix);
-        matches = matches.filter((n) => pathUnderPrefix(n.path, prefix));
+    if (matches.length === 0 && (trimmed.includes(":") || trimmed.includes("#"))) matches = matchColonOrHashSymbol(graph.nodes, lowerQuery, graph);
+    const hasLuau = !graph.meta?.languages || graph.meta.languages.includes("luau") || graph.meta.languages.includes("lua");
+    if (hasLuau && (matches.length === 0 || lowerQuery.includes(".") || lowerQuery.includes(":"))) {
+        const luau = matchLuauSymbol(graph.nodes, lowerQuery, graph.edges, graph);
+        if (luau.length > 0 && (matches.length === 0 || luau.some((m) => m.exported))) {
+            const seen = new Set(matches.map((m) => m.id));
+            matches = matches.length === 0 ? luau : [...matches, ...luau.filter((m) => !seen.has(m.id))];
+        }
     }
-    return matches.length > 1
-        ? [...matches].sort((a, b) => Number(Boolean(b.exported)) - Number(Boolean(a.exported)))
-        : matches;
+    if (matches.length === 0 && looksLikeFile) matches = matchFileNodeFallback(graph, trimmed, lowerQuery);
+    if (matches.length === 0 && (trimmed.includes(".") || trimmed.includes(":"))) matches = matchDottedOwnerFallback(graph, trimmed);
+    if (opts.in) {
+        const prefixes = (Array.isArray(opts.in) ? opts.in : [opts.in]).map(normalizePathPrefix).filter(Boolean);
+        for (const p of prefixes) assertPrefixIndexed(graph, p);
+        if (prefixes.length > 0) matches = matches.filter((n) => prefixes.some((p) => pathUnderPrefix(n.path, p)));
+    }
+    return matches.length > 1 ? [...matches].sort((a, b) => Number(Boolean(b.exported)) - Number(Boolean(a.exported))) : matches;
 }

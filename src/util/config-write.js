@@ -1,96 +1,59 @@
-/**
- * Idempotent JSON config, hook entry, and owned-file writers shared by host setup modules.
- */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { dirExists } from "./fs.js";
 
+export const BIN_LAUNCH = { command: "plexer", args: ["mcp"] };
+export const isPlexerEntry = (entry) => JSON.stringify(entry ?? "").includes("plexer-hooks.cjs");
+
 export function writeOwned(id, path, content, mode) {
     const existed = existsSync(path) && !dirExists(path);
     if (existed && readFileSync(path, "utf8") === content) {
-        if (mode !== undefined && (statSync(path).mode & 0o777) !== mode)
-            chmodSync(path, mode);
+        if (mode !== undefined && (statSync(path).mode & 0o777) !== mode) chmodSync(path, mode);
         return { id, path, action: "unchanged" };
     }
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
-    if (mode !== undefined)
-        chmodSync(path, mode);
+    if (mode !== undefined) chmodSync(path, mode);
     return { id, path, action: existed ? "updated" : "created" };
 }
 
-export function isPlexerEntry(entry) {
-    return JSON.stringify(entry ?? "").includes("plexer-hooks.cjs");
+export function buildPortableRunnerProbe(projectDirExpr) {
+    return `_r=""; if [ -n "\${PLEXER_HOOK_RUNNER:-}" ] && [ -f "$PLEXER_HOOK_RUNNER" ]; then _r="$PLEXER_HOOK_RUNNER"; else _pb="$(command -v plexer 2>/dev/null || true)"; if [ -n "$_pb" ]; then _pr="$(dirname -- "$(readlink -f "$_pb" 2>/dev/null || printf %s "$_pb")")/plexer-hook-run.sh"; [ -f "$_pr" ] && _r="$_pr"; fi; fi; if [ -z "$_r" ] && [ -f "${projectDirExpr}/node_modules/@plexer/cli/bin/plexer-hook-run.sh" ]; then _r="${projectDirExpr}/node_modules/@plexer/cli/bin/plexer-hook-run.sh"; fi`;
 }
 
-/**
- * Format a portable hook/statusline command that prefers an isolated self-contained
- * Node runtime (`$AGENT_HOOK_NODE`, then `$XDG_DATA_HOME/agent-node/current/bin/node`)
- * before `node` on `PATH`, and fails open with valid JSON on exit 126/127.
- */
-export function formatPlexerHookCommand(scriptPathExpr, arg = "", opts = {}) {
-    const { fallbackJson = "{}" } = opts;
+export function formatPlexerHookCommand(scriptPathExpr, arg = "", { fallbackJson = "{}" } = {}) {
     const argSuffix = arg ? ` ${arg}` : "";
-    if (process.platform === "win32") {
-        return `node "${scriptPathExpr}"${argSuffix}`;
-    }
-    const emitFallback = fallbackJson ? `printf '%s\\n' '${fallbackJson}'; ` : "";
-    return `_n="\${AGENT_HOOK_NODE:-}"; [ -z "$_n" ] && [ -x "\${XDG_DATA_HOME:-$HOME/.local/share}/agent-node/current/bin/node" ] && _n="\${XDG_DATA_HOME:-$HOME/.local/share}/agent-node/current/bin/node"; _n="\${_n:-node}"; "$_n" "${scriptPathExpr}"${argSuffix}; _rc=$?; if [ "$_rc" -eq 126 ] || [ "$_rc" -eq 127 ]; then if [ -z "\${AGENT_HOOK_NODE:-}" ] && [ "$_n" != "node" ]; then node "${scriptPathExpr}"${argSuffix}; _rc=$?; fi; if [ "$_rc" -eq 126 ] || [ "$_rc" -eq 127 ]; then echo "[plexer-hook] warning: node failed to launch (exit $_rc); failing open" >&2; ${emitFallback}exit 0; fi; fi; exit "$_rc"`;
+    if (process.platform === "win32") return `node "${scriptPathExpr}"${argSuffix}`;
+    const emit = fallbackJson ? `printf '%s\\n' '${fallbackJson}'; ` : "";
+    return `_n="\${AGENT_HOOK_NODE:-node}"; "$_n" "${scriptPathExpr}"${argSuffix}; _rc=$?; if [ "$_rc" -eq 126 ] || [ "$_rc" -eq 127 ]; then echo "[plexer-hook] warning: node failed to launch (exit $_rc); failing open" >&2; ${emit}exit 0; fi; exit "$_rc"`;
 }
 
 export function readJsonObject(path) {
-    if (!existsSync(path))
-        return { root: {}, existed: false };
-    let root;
+    if (!existsSync(path)) return { root: {}, existed: false };
     try {
-        root = JSON.parse(readFileSync(path, "utf8"));
-    }
-    catch {
-        return "unparseable";
-    }
-    if (typeof root !== "object" || root === null || Array.isArray(root))
-        return "unparseable";
-    return { root, existed: true };
+        const root = JSON.parse(readFileSync(path, "utf8"));
+        return root && typeof root === "object" && !Array.isArray(root) ? { root, existed: true } : "unparseable";
+    } catch { return "unparseable"; }
 }
 
 export function updateJsonConfig(id, path, mutate) {
     const loaded = readJsonObject(path);
-    if (loaded === "unparseable")
-        return { id, path, action: "skipped-unparseable" };
+    if (loaded === "unparseable") return { id, path, action: "skipped-unparseable" };
     const { root, existed } = loaded;
     const before = JSON.stringify(root);
     const next = mutate(root);
-    if (next === "unparseable")
-        return { id, path, action: "skipped-unparseable" };
+    if (next === "unparseable") return { id, path, action: "skipped-unparseable" };
     const target = next ?? root;
-    if (JSON.stringify(target) === before)
-        return { id, path, action: "unchanged" };
+    if (JSON.stringify(target) === before) return { id, path, action: "unchanged" };
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${JSON.stringify(target, null, 2)}\n`);
     return { id, path, action: existed ? "updated" : "created" };
 }
 
-export function upsertHookEvents(id, path, entries, buildEntry) {
-    return updateJsonConfig(id, path, (root) => {
-        const hooks = (root.hooks ??= {});
-        if (typeof hooks !== "object" || hooks === null || Array.isArray(hooks))
-            return "unparseable";
-        for (const d of entries) {
-            if (hooks[d.event] !== undefined && !Array.isArray(hooks[d.event]))
-                return "unparseable";
-            const prior = Array.isArray(hooks[d.event]) ? hooks[d.event] : [];
-            hooks[d.event] = [...prior.filter((e) => !isPlexerEntry(e)), buildEntry(d)];
-        }
-    });
-}
-
-export const BIN_LAUNCH = { command: "plexer", args: ["mcp"] };
-
 export function mergeJsonKey(id, path, topKey, entry) {
     return updateJsonConfig(id, path, (root) => {
         const bucket = (root[topKey] ??= {});
-        if (typeof bucket !== "object" || bucket === null || Array.isArray(bucket))
-            return "unparseable";
+        if (typeof bucket !== "object" || bucket === null || Array.isArray(bucket)) return "unparseable";
         bucket.plexer = entry;
     });
 }

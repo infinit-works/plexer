@@ -1,213 +1,153 @@
-/**
- * In-memory mtime/size-keyed store for `wiring.json` with prebuilt adjacency and path indices.
- */
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
-import { isFileLikeNode, registerGraphCacheClearer, runGraphCacheClearers } from "../util/fs.js";
+import { join, resolve } from "node:path";
+import { isFileLikeNode, readJson, registerGraphCacheClearer, runGraphCacheClearers, statOf, tryStatSync } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
-import {
-    readGraphFromSqlite,
-    sameWalRevision,
-    sqliteWalRevision,
-} from "../storage/sqlite-store.js";
+import { contextDirFor } from "../util/paths.js";
+import { readGraphFromSqlite, sameWalRevision, sqliteHasGraph, sqliteWalRevision } from "../storage/sqlite-store.js";
+import { LARGE_REPO_HYDRATION_THRESHOLD, shouldUseZeroHydration } from "../storage/sqlite-query.js";
 import { readGraph, wiringPath } from "./node-file.js";
 
-const MAX_GRAPH_CACHE = 4;
+const MAX_GRAPH_CACHE = 12;
 const graphCache = new Map();
-var graphLoadListeners;
+let graphLoadListeners = null;
 let externalNodesLookup = null;
 
-export function registerExternalNodesLookup(fn) {
-    externalNodesLookup = typeof fn === "function" ? fn : null;
-}
-
+export const registerExternalNodesLookup = (fn) => { externalNodesLookup = typeof fn === "function" ? fn : null; };
 export function registerGraphLoadedHook(fn) {
-    (graphLoadListeners ??= new Set()).add(fn);
+    if (typeof fn !== "function") return;
+    if (!graphLoadListeners) graphLoadListeners = new Set();
+    graphLoadListeners.add(fn);
+}
+export { registerGraphCacheClearer, statOf };
+
+const sqliteCacheKey = (absDir) => `sqlite:${absDir}`;
+
+function lruSet(cache, key, entry, maxEntries) {
+    if (maxEntries > 0 && !cache.has(key)) {
+        while (cache.size >= maxEntries) {
+            const oldest = cache.keys().next().value;
+            if (oldest === undefined) break;
+            cache.delete(oldest);
+        }
+    }
+    cache.delete(key);
+    cache.set(key, entry);
 }
 
 export function peekGraphCache(outDir) {
     const absDir = resolve(outDir);
     const rev = sqliteWalRevision(absDir);
-    if (!rev)
-        return null;
+    if (!rev) return null;
     const cached = graphCache.get(sqliteCacheKey(absDir));
     return cached && sameWalRevision(cached.rev, rev) ? cached : null;
 }
 
-export function statOf(path) {
-    let st = null;
-    try {
-        const s = statSync(path);
-        st = { dev: s.dev, ino: s.ino, mtimeMs: s.mtimeMs, size: s.size };
+export function getWarmGraphIfCached(outDir) {
+    const absDir = resolve(outDir);
+    const rev = sqliteWalRevision(absDir);
+    if (rev) {
+        const sKey = sqliteCacheKey(absDir);
+        const cached = graphCache.get(sKey);
+        if (!cached) return null;
+        const sameVer = !rev.graphVersion || Number(rev.graphVersion) === cached.graphVersion;
+        const sameData = cached.rev && cached.rev.dev === rev.dev && cached.rev.ino === rev.ino
+            && (cached.rev.dataVersion ?? 0) === (rev.dataVersion ?? 0)
+            && Boolean(rev.graphVersion) && Number(rev.graphVersion) === cached.graphVersion;
+        if ((sameWalRevision(cached.rev, rev) && sameVer) || sameData) {
+            cached.rev = rev;
+            lruSet(graphCache, sKey, cached, 0);
+            return cached.value;
+        }
+        return null;
     }
-    catch {
-        /* file absent or unreadable */
+    const wPath = wiringPath(absDir);
+    const st = statOf(wPath);
+    if (!st) return null;
+    const cached = graphCache.get(wPath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.dev === st.dev && cached.ino === st.ino) {
+        lruSet(graphCache, wPath, cached, 0);
+        return cached.value;
     }
-    return st;
+    return null;
+}
+
+export function resolveFastQueryMode(outDir, opts = {}) {
+    const absDir = resolve(outDir);
+    const threshold = Number.isFinite(Number(opts.threshold)) ? Number(opts.threshold) : LARGE_REPO_HYDRATION_THRESHOLD;
+    const warmGraph = getWarmGraphIfCached(absDir);
+    if (shouldUseZeroHydration(absDir, { hasWarmGraph: Boolean(warmGraph), threshold })) {
+        return { mode: "sqlite", outDir: absDir };
+    }
+    if (warmGraph) return { mode: "ram", graph: warmGraph };
+    return { mode: "ram", graph: loadGraphCached(absDir) };
 }
 
 export function loadFileCached(cache, path, parse, maxEntries = 0) {
     const st = statOf(path);
-    if (!st) {
-        cache.delete(path);
-        return null;
-    }
+    if (!st) { cache.delete(path); return null; }
     const cached = cache.get(path);
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.dev === st.dev && cached.ino === st.ino) {
-        cache.delete(path);
-        cache.set(path, cached);
+        lruSet(cache, path, cached, 0);
         return cached.value;
     }
     const value = parse();
-    if (maxEntries > 0 && !cache.has(path)) {
-        while (cache.size >= maxEntries) {
-            const oldestKey = cache.keys().next().value;
-            if (oldestKey === undefined)
-                break;
-            cache.delete(oldestKey);
-        }
-    }
-    cache.delete(path);
-    cache.set(path, { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, value });
+    lruSet(cache, path, { ...st, value }, maxEntries);
     return value;
 }
 
-export { registerGraphCacheClearer };
-
-function pushBucket(map, key, node) {
-    if (!key)
-        return;
+function pushBucket(map, key, item) {
+    if (!key) return;
     let list = map.get(key);
-    if (!list) {
-        list = [];
-        map.set(key, list);
-    }
-    list.push(node);
+    if (!list) { list = []; map.set(key, list); }
+    list.push(item);
 }
 
-function buildNameIndices(g) {
-    const byName = new Map();
-    const byBareName = new Map();
-    for (const n of g.nodes) {
-        if (!isFileLikeNode(n) && n.name) {
-            const lowerName = n.name.toLowerCase();
-            pushBucket(byName, lowerName, n);
-            const nameBareIdx = Math.max(lowerName.lastIndexOf("."), lowerName.lastIndexOf(":"), lowerName.lastIndexOf("#"));
-            const nameBare = nameBareIdx >= 0 ? lowerName.slice(nameBareIdx + 1) : lowerName;
-            pushBucket(byBareName, nameBare, n);
-            const strippedId = stripNodeOrdinals(n);
-            const idBareIdx = Math.max(strippedId.lastIndexOf("."), strippedId.lastIndexOf("#"));
-            const idBare = idBareIdx >= 0 ? strippedId.slice(idBareIdx + 1) : "";
-            if (idBare && idBare !== nameBare) {
-                pushBucket(byBareName, idBare, n);
-            }
-        }
-    }
-    Object.defineProperties(g, {
-        byName: { value: byName, enumerable: false, configurable: true },
-        byBareName: { value: byBareName, enumerable: false, configurable: true },
-    });
-    return { byName, byBareName };
-}
+const defineLazy = (obj, prop, build) => ({
+    configurable: true,
+    enumerable: false,
+    get() {
+        const value = build();
+        Object.defineProperty(obj, prop, { value, enumerable: false, configurable: true });
+        return value;
+    },
+});
 
-function buildSingleDirectionEdgeIndex(g, isIn) {
+function buildIndexMap(g, kind) {
     const map = new Map();
-    for (const e of g.edges ?? []) {
-        const key = isIn ? e.target : e.source;
-        let list = map.get(key);
-        if (!list) {
-            list = [];
-            map.set(key, list);
+    if (kind === "id") {
+        for (const n of g.nodes) map.set(n.id, n);
+    } else if (kind === "path") {
+        for (const n of g.nodes) if (n.path) pushBucket(map, n.path, n);
+    } else if (kind === "in" || kind === "out") {
+        for (const e of g.edges ?? []) pushBucket(map, kind === "in" ? e.target : e.source, e);
+    } else if (kind === "name") {
+        for (const n of g.nodes) if (!isFileLikeNode(n) && n.name) pushBucket(map, n.name.toLowerCase(), n);
+    } else {
+        for (const n of g.nodes) {
+            if (isFileLikeNode(n) || !n.name) continue;
+            const lower = n.name.toLowerCase();
+            const nIdx = Math.max(lower.lastIndexOf("."), lower.lastIndexOf(":"), lower.lastIndexOf("#"));
+            const nameBare = nIdx >= 0 ? lower.slice(nIdx + 1) : lower;
+            pushBucket(map, nameBare, n);
+            const stripped = stripNodeOrdinals(n);
+            const iIdx = Math.max(stripped.lastIndexOf("."), stripped.lastIndexOf("#"));
+            const idBare = iIdx >= 0 ? stripped.slice(iIdx + 1) : "";
+            if (idBare && idBare !== nameBare) pushBucket(map, idBare, n);
         }
-        list.push(e);
     }
-    Object.defineProperty(g, isIn ? "_inEdges" : "_outEdges", {
-        value: map,
-        enumerable: false,
-        configurable: true,
-    });
     return map;
 }
 
-function buildNodesByPath(g) {
-    const nodesByPath = new Map();
-    for (const n of g.nodes) {
-        if (n.path)
-            pushBucket(nodesByPath, n.path, n);
-    }
-    Object.defineProperty(g, "_nodesByPath", {
-        value: nodesByPath,
-        enumerable: false,
-        configurable: true,
-    });
-    return nodesByPath;
-}
-
 function attachGraphIndices(g) {
-    if (!g || !Array.isArray(g.nodes))
-        return g;
-    if (g._byId)
-        return g;
-    const byId = new Map();
-    for (const n of g.nodes) {
-        byId.set(n.id, n);
-    }
+    if (!g || !Array.isArray(g.nodes) || Object.prototype.hasOwnProperty.call(g, "_byId")) return g;
     Object.defineProperties(g, {
-        _byId: { value: byId, enumerable: false, configurable: true },
-        _nodesByPath: {
-            configurable: true,
-            enumerable: false,
-            get() {
-                return buildNodesByPath(g);
-            },
-        },
-        _inEdges: {
-            configurable: true,
-            enumerable: false,
-            get() {
-                return buildSingleDirectionEdgeIndex(g, true);
-            },
-        },
-        _outEdges: {
-            configurable: true,
-            enumerable: false,
-            get() {
-                return buildSingleDirectionEdgeIndex(g, false);
-            },
-        },
-        byName: {
-            configurable: true,
-            enumerable: false,
-            get() {
-                return buildNameIndices(g).byName;
-            },
-        },
-        byBareName: {
-            configurable: true,
-            enumerable: false,
-            get() {
-                return buildNameIndices(g).byBareName;
-            },
-        },
+        _byId: defineLazy(g, "_byId", () => buildIndexMap(g, "id")),
+        _nodesByPath: defineLazy(g, "_nodesByPath", () => buildIndexMap(g, "path")),
+        _inEdges: defineLazy(g, "_inEdges", () => buildIndexMap(g, "in")),
+        _outEdges: defineLazy(g, "_outEdges", () => buildIndexMap(g, "out")),
+        byName: defineLazy(g, "byName", () => buildIndexMap(g, "name")),
+        byBareName: defineLazy(g, "byBareName", () => buildIndexMap(g, "bare")),
     });
     return g;
-}
-
-function lruSetGraph(key, entry) {
-    if (!graphCache.has(key)) {
-        while (graphCache.size >= MAX_GRAPH_CACHE) {
-            const oldestKey = graphCache.keys().next().value;
-            if (oldestKey === undefined)
-                break;
-            graphCache.delete(oldestKey);
-        }
-    }
-    graphCache.delete(key);
-    graphCache.set(key, entry);
-}
-
-function sqliteCacheKey(absDir) {
-    return `sqlite:${absDir}`;
 }
 
 export function loadGraphCached(outDir) {
@@ -216,10 +156,9 @@ export function loadGraphCached(outDir) {
     if (rev) {
         const sKey = sqliteCacheKey(absDir);
         const cached = graphCache.get(sKey);
-        const sameGraphVer = !rev.graphVersion || Number(rev.graphVersion) === cached?.graphVersion;
-        if (cached && sameWalRevision(cached.rev, rev) && sameGraphVer) {
-            graphCache.delete(sKey);
-            graphCache.set(sKey, cached);
+        const sameVer = !rev.graphVersion || Number(rev.graphVersion) === cached?.graphVersion;
+        if (cached && sameWalRevision(cached.rev, rev) && sameVer) {
+            lruSet(graphCache, sKey, cached, 0);
             return cached.value;
         }
         const loaded = readGraphFromSqlite(absDir, {
@@ -228,16 +167,15 @@ export function loadGraphCached(outDir) {
         });
         if (loaded?.unchangedVersion && cached) {
             cached.rev = rev;
-            graphCache.delete(sKey);
-            graphCache.set(sKey, cached);
+            lruSet(graphCache, sKey, cached, 0);
             return cached.value;
         }
         if (loaded?.graph) {
             const g = attachGraphIndices(loaded.graph);
-            lruSetGraph(sKey, { rev, graphVersion: loaded.version, value: g });
+            lruSet(graphCache, sKey, { rev, graphVersion: loaded.version, value: g }, MAX_GRAPH_CACHE);
             if (graphLoadListeners) {
                 for (const onLoaded of graphLoadListeners) {
-                    try { onLoaded(absDir, loaded.version, g); } catch { /* listener failure must not abort graph load */ }
+                    try { onLoaded(absDir, loaded.version, g); } catch { /* ignore listener failure */ }
                 }
             }
             return g;
@@ -253,9 +191,34 @@ export function invalidateGraphCaches(outDir, opts = {}) {
         const absDir = resolve(outDir);
         graphCache.delete(wiringPath(absDir));
         graphCache.delete(sqliteCacheKey(absDir));
-    }
-    else {
+    } else {
         graphCache.clear();
     }
     runGraphCacheClearers(outDir, opts);
+}
+
+export function readWiring(projectDir) {
+    const ctxDir = contextDirFor(projectDir);
+    if (sqliteHasGraph(ctxDir)) {
+        const loaded = readGraphFromSqlite(ctxDir);
+        if (loaded?.graph) return loaded.graph;
+    }
+    return readJson(join(ctxDir, ".graph", "wiring.json"));
+}
+
+export function readGraphRevision(projectDir) {
+    const ctxDir = contextDirFor(projectDir);
+    if (sqliteHasGraph(ctxDir)) {
+        const rev = sqliteWalRevision(ctxDir);
+        if (rev) {
+            return {
+                source: "sqlite",
+                graphVersion: Number(rev.graphVersion ?? 0) || 0,
+                dataVersion: Number(rev.dataVersion ?? 0) || 0,
+                stamp: `sql:v${rev.graphVersion || 0}:d${rev.dataVersion ?? 0}`,
+            };
+        }
+    }
+    const legacy = tryStatSync(join(ctxDir, ".graph", "wiring.json"));
+    return legacy ? { source: "wiring_json", graphVersion: 0, dataVersion: 0, stamp: `json:${legacy.ino}:${legacy.size}:${Math.round(legacy.mtimeMs)}` } : null;
 }

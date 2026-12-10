@@ -1,59 +1,40 @@
 import { openSync, writeSync } from "node:fs";
-import { parentPort, workerData } from "node:worker_threads";
 import { encodeWorkerAskFile } from "../ask/worker-encode.js";
 import { tryCloseSync } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { readSourceFile } from "../util/source.js";
+import { astCasLangKey, readAstCasEntry, writeAstCasEntry } from "./ast-cas.js";
 
-const DEPTH_SPEC_LOADERS = {
-    typescript: () => import("./extract/ts-js.js").then((m) => ["typescript", m.tsJsSpec]),
-    tsx: () => import("./extract/ts-js.js").then((m) => ["tsx", m.tsJsSpec]),
-    python: () => import("./extract/python.js").then((m) => ["python", m.pythonSpec]),
-    go: () => import("./extract/go.js").then((m) => ["go", m.goSpec]),
-    java: () => import("./extract/java.js").then((m) => ["java", m.javaSpec]),
-    kotlin: () => import("./extract/kotlin.js").then((m) => ["kotlin", m.kotlinSpec]),
-    swift: () => import("./extract/swift.js").then((m) => ["swift", m.swiftSpec]),
-    php: () => import("./extract/php.js").then((m) => ["php", m.phpSpec]),
-    r: () => import("./extract/r.js").then((m) => ["r", m.rSpec]),
+const DEPTH_SPEC_MODULES = {
+    typescript: ["./extract/ts-js.js", "tsJsSpec"],
+    tsx: ["./extract/ts-js.js", "tsJsSpec"],
+    python: ["./extract/python.js", "pythonSpec"],
+    go: ["./extract/go.js", "goSpec"],
+    java: ["./extract/java.js", "javaSpec"],
+    kotlin: ["./extract/kotlin.js", "kotlinSpec"],
+    swift: ["./extract/swift.js", "swiftSpec"],
+    php: ["./extract/php.js", "phpSpec"],
+    r: ["./extract/r.js", "rSpec"],
 };
 
 let genericModPromise = null;
 let containerModPromise = null;
 const loadedDepthSpecs = {};
 let depthExtractorFn = null;
-const loadGenericMod = () => (genericModPromise ??= import("./generic.js"));
-const loadContainerMod = () => (containerModPromise ??= import("./container.js"));
 
 async function loadDepthModForLangs(depthLangs) {
-    if (!depthLangs || depthLangs.size === 0)
-        return null;
-    const missing = [];
-    for (const lang of depthLangs) {
-        if (!loadedDepthSpecs[lang] && DEPTH_SPEC_LOADERS[lang])
-            missing.push(DEPTH_SPEC_LOADERS[lang]());
-    }
+    if (!depthLangs?.size) return null;
+    const missing = [...depthLangs]
+        .filter((l) => !loadedDepthSpecs[l] && DEPTH_SPEC_MODULES[l])
+        .map((l) => import(DEPTH_SPEC_MODULES[l][0]).then((m) => [l, m[DEPTH_SPEC_MODULES[l][1]]]));
     const [coreMod, loadedPairs] = await Promise.all([
         import("./extract/core.js"),
-        missing.length > 0 ? Promise.all(missing) : Promise.resolve([]),
+        missing.length ? Promise.all(missing) : [],
     ]);
-    for (const [lang, spec] of loadedPairs)
-        loadedDepthSpecs[lang] = spec;
-    if (!depthExtractorFn || loadedPairs.length > 0)
-        depthExtractorFn = coreMod.createDepthExtractor(loadedDepthSpecs);
+    for (const [lang, spec] of loadedPairs) loadedDepthSpecs[lang] = spec;
+    if (!depthExtractorFn || loadedPairs.length > 0) depthExtractorFn = coreMod.createDepthExtractor(loadedDepthSpecs);
     await coreMod.warmDepthGrammars(depthLangs);
     return { extractFile: depthExtractorFn };
-}
-
-function extractSingleWorkerItem(it, source, mods, bodyHash) {
-    if (it.lang) return mods.depthMod.extractFile(it.rel, source, it.lang, { bodyHash });
-    if (it.containerName) return mods.containerMod.extractContainer(it.rel, source, mods.containerMod.containerLangOf(it.rel));
-    if (it.genericName) {
-        return mods.genericMod.extractGeneric(
-            it.rel, source, mods.genericMod.genericLangOf(it.rel)?.name ?? it.genericName,
-            it.luauMode ? { luauMode: true } : null,
-        );
-    }
-    return null;
 }
 
 function appendWorkerAskChunk(askState, askBuf) {
@@ -71,55 +52,52 @@ function appendWorkerAskChunk(askState, askBuf) {
     return baseOff;
 }
 
-function processSingleWorkerItem(it, mods, collectAskPayloads, vocabCounts, askState) {
-    let source = null;
-    try { source = readSourceFile(it.abs); }
-    catch (err) {
-        return { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash: "", label: it.label, nodes: [], rawEdges: [], error: `${it.rel}: ${err instanceof Error ? err.message : String(err)}` };
+function workerCasLangKey(it) {
+    return astCasLangKey({
+        lang: it.lang || null,
+        container: it.containerName ? { name: it.containerName } : null,
+        generic: it.genericName ? { name: it.genericName } : null,
+        luauMode: Boolean(it.luauMode),
+    });
+}
+
+function finalizeWorkerResult(base, hash, nodes, rawEdges, warningObj, casHit, collectAskPayloads, vocabCounts, askState) {
+    const relOffsets = collectAskPayloads && askState.fd >= 0 && nodes.length > 0 ? [] : null;
+    const askBuf = collectAskPayloads && nodes.length > 0 ? encodeWorkerAskFile(nodes, vocabCounts, relOffsets, askState.dict) : null;
+    if (askBuf && askState.fd >= 0) {
+        const baseOff = appendWorkerAskChunk(askState, askBuf);
+        for (let oi = 0; oi < relOffsets.length; oi++) relOffsets[oi] += baseOff;
+        return { ...base, hash, nodes, rawEdges, askOffs: relOffsets, error: null, ...(casHit ? { casHit: true } : {}), ...warningObj };
     }
-    if (source === null) {
-        return { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash: "", label: it.label, nodes: [], rawEdges: [], error: null };
-    }
-    const hash = contentHash(source);
+    return { ...base, hash, nodes, rawEdges, ...(askBuf ? { askBuf: new Uint8Array(askBuf) } : {}), error: null, ...(casHit ? { casHit: true } : {}), ...warningObj };
+}
+
+function parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas) {
+    const { it, base, source, hash, langKey } = miss;
     try {
-        const extracted = extractSingleWorkerItem(it, source, mods, hash);
+        const extracted = it.lang
+            ? mods.depthMod.extractFile(it.rel, source, it.lang, { bodyHash: hash })
+            : it.containerName
+                ? mods.containerMod.extractContainer(it.rel, source, mods.containerMod.containerLangOf(it.rel))
+                : it.genericName
+                    ? mods.genericMod.extractGeneric(it.rel, source, mods.genericMod.genericLangOf(it.rel)?.name ?? it.genericName, it.luauMode ? { luauMode: true } : null)
+                    : null;
         const nodes = extracted?.nodes ?? [];
-        const warning = extracted?.warning ?? null;
-        const relOffsets = collectAskPayloads && askState.fd >= 0 && nodes.length > 0 ? [] : null;
-        const askBuf = collectAskPayloads && nodes.length > 0
-            ? encodeWorkerAskFile(nodes, vocabCounts, relOffsets, askState.dict)
-            : null;
-        if (askBuf && askState.fd >= 0) {
-            const baseOff = appendWorkerAskChunk(askState, askBuf);
-            for (let oi = 0; oi < relOffsets.length; oi++) relOffsets[oi] += baseOff;
-            return { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash, label: it.label, nodes, rawEdges: extracted?.rawEdges ?? [], askOffs: relOffsets, error: null, ...(warning ? { warning } : {}) };
+        const rawEdges = extracted?.rawEdges ?? [];
+        const warningObj = extracted?.warning ? { warning: extracted.warning } : {};
+        if (casWriteStamp && !extracted?.warning && langKey) {
+            const entry = { stamp: casWriteStamp, relPath: it.rel, hash, langKey, nodes, rawEdges };
+            if (deferredCas) deferredCas.push(entry);
+            else writeAstCasEntry(entry);
         }
-        return {
-            rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash, label: it.label,
-            nodes, rawEdges: extracted?.rawEdges ?? [], ...(askBuf ? { askBuf: new Uint8Array(askBuf) } : {}), error: null, ...(warning ? { warning } : {}),
-        };
+        return finalizeWorkerResult(base, hash, nodes, rawEdges, warningObj, false, collectAskPayloads, vocabCounts, askState);
     } catch (err) {
-        return { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, hash, label: it.label, nodes: [], rawEdges: [], error: `${it.rel}: parse failed — ${err instanceof Error ? err.message : String(err)}` };
+        return { ...base, hash, nodes: [], rawEdges: [], error: `${it.rel}: parse failed — ${err instanceof Error ? err.message : String(err)}` };
     }
 }
 
-async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath = null) {
+async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath = null, casReadStamp = null, casWriteStamp = null) {
     const items = Array.isArray(rawItems) ? rawItems : [];
-    const depthLangs = new Set();
-    const genericLangs = new Set();
-    const containerLangs = new Set();
-    for (const it of items) {
-        if (it.lang) depthLangs.add(it.lang);
-        if (it.genericName) genericLangs.add(it.genericName);
-        if (it.luauMode) genericLangs.add("luau");
-        if (it.containerName) containerLangs.add(it.containerName);
-    }
-    const [depthMod, genericMod, containerMod] = await Promise.all([
-        loadDepthModForLangs(depthLangs),
-        genericLangs.size ? loadGenericMod().then(async (m) => { await m.warmGenericGrammars(genericLangs); return m; }) : Promise.resolve(null),
-        containerLangs.size ? loadContainerMod().then(async (m) => { await m.warmContainerGrammars(containerLangs); return m; }) : Promise.resolve(null),
-    ]);
-    const mods = { depthMod, genericMod, containerMod };
     const vocabCounts = collectAskPayloads ? new Map() : null;
     const fd = collectAskPayloads && askChunkPath ? openSync(askChunkPath, "w") : -1;
     const askState = {
@@ -129,11 +107,101 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
         buf: fd >= 0 ? Buffer.allocUnsafe(1024 * 1024) : null,
     };
     const results = new Array(items.length);
+    const misses = [];
+    const depthLangs = new Set();
+    const genericLangs = new Set();
+    const containerLangs = new Set();
+    const prewarmPromise = !casReadStamp ? (() => {
+        for (const it of items) {
+            if (it.lang) depthLangs.add(it.lang);
+            if (it.genericName) genericLangs.add(it.genericName);
+            if (it.luauMode) genericLangs.add("luau");
+            if (it.containerName) containerLangs.add(it.containerName);
+        }
+        return Promise.all([
+            loadDepthModForLangs(depthLangs),
+            genericLangs.size ? (genericModPromise ??= import("./generic.js")).then(async (m) => { await m.warmGenericGrammars(genericLangs); return m; }) : null,
+            containerLangs.size ? (containerModPromise ??= import("./container.js")).then(async (m) => { await m.warmContainerGrammars(containerLangs); return m; }) : null,
+        ]);
+    })() : null;
     try {
-        for (let i = 0; i < items.length; i++) results[i] = processSingleWorkerItem(items[i], mods, collectAskPayloads, vocabCounts, askState);
+        if (prewarmPromise) {
+            const [depthMod, genericMod, containerMod] = await prewarmPromise;
+            const mods = { depthMod, genericMod, containerMod };
+            const deferredCas = (casWriteStamp && items.length > 64) ? [] : null;
+            for (let i = 0; i < items.length; i++) {
+                const it = items[i];
+                const base = { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, label: it.label };
+                let source = null;
+                try { source = readSourceFile(it.abs); }
+                catch (err) {
+                    results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: `${it.rel}: ${err instanceof Error ? err.message : String(err)}` };
+                    continue;
+                }
+                if (source === null) {
+                    results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: null };
+                    continue;
+                }
+                const hash = contentHash(source);
+                const langKey = casWriteStamp ? workerCasLangKey(it) : null;
+                results[i] = parseSingleWorkerMiss({ idx: i, it, base, source, hash, langKey }, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas);
+            }
+            for (let written = 0; askState.fd >= 0 && written < askState.cursor;) {
+                written += writeSync(askState.fd, askState.buf, written, askState.cursor - written);
+            }
+            scheduleDeferredCas(deferredCas);
+            return {
+                results,
+                vocabPairs: vocabCounts ? [...vocabCounts.entries()] : null,
+                ...(askState.fd >= 0 && askState.cursor > 0 ? { askChunkPath, termDict: askState.dict?.entries ?? null } : {}),
+            };
+        }
+        for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            const base = { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, label: it.label };
+            let source = null;
+            try { source = readSourceFile(it.abs); }
+            catch (err) {
+                results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: `${it.rel}: ${err instanceof Error ? err.message : String(err)}` };
+                continue;
+            }
+            if (source === null) {
+                results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: null };
+                continue;
+            }
+            const hash = contentHash(source);
+            const langKey = (casReadStamp || casWriteStamp) ? workerCasLangKey(it) : null;
+            if (casReadStamp && langKey) {
+                const hit = readAstCasEntry({ stamp: casReadStamp, relPath: it.rel, hash, langKey });
+                if (hit) {
+                    results[i] = finalizeWorkerResult(base, hash, hit.nodes, hit.rawEdges, {}, true, collectAskPayloads, vocabCounts, askState);
+                    continue;
+                }
+            }
+            if (it.lang) depthLangs.add(it.lang);
+            if (it.genericName) genericLangs.add(it.genericName);
+            if (it.luauMode) genericLangs.add("luau");
+            if (it.containerName) containerLangs.add(it.containerName);
+            misses.push({ idx: i, it, base, source, hash, langKey });
+        }
+        const deferredCas = (casWriteStamp && misses.length > 64) ? [] : null;
+        if (misses.length > 0) {
+            const [depthMod, genericMod, containerMod] = await Promise.all([
+                loadDepthModForLangs(depthLangs),
+                genericLangs.size ? (genericModPromise ??= import("./generic.js")).then(async (m) => { await m.warmGenericGrammars(genericLangs); return m; }) : null,
+                containerLangs.size ? (containerModPromise ??= import("./container.js")).then(async (m) => { await m.warmContainerGrammars(containerLangs); return m; }) : null,
+            ]);
+            const mods = { depthMod, genericMod, containerMod };
+            for (let m = 0; m < misses.length; m++) {
+                const miss = misses[m];
+                results[miss.idx] = parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas);
+                misses[m] = null;
+            }
+        }
         for (let written = 0; askState.fd >= 0 && written < askState.cursor;) {
             written += writeSync(askState.fd, askState.buf, written, askState.cursor - written);
         }
+        scheduleDeferredCas(deferredCas);
     } finally {
         if (askState.fd >= 0) tryCloseSync(askState.fd);
     }
@@ -144,27 +212,36 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
     };
 }
 
-if (parentPort && workerData) {
-    runWorkerBatch(workerData.items, Boolean(workerData.collectAskPayloads), workerData.askChunkPath ?? null)
-        .then((payload) => parentPort.postMessage(payload))
-        .catch((err) => {
-            parentPort.postMessage({
-                fatal: err instanceof Error ? err.stack || err.message : String(err),
-            });
-        });
+const pendingDeferredCas = [];
+
+function flushPendingDeferredCas(budgetMs = 0) {
+    const deadline = budgetMs > 0 ? Date.now() + budgetMs : 0;
+    while (pendingDeferredCas.length > 0) {
+        const batch = pendingDeferredCas[0];
+        let done = true;
+        for (let i = 0; i < batch.length; i++) {
+            if (batch[i]) {
+                writeAstCasEntry(batch[i]);
+                batch[i] = null;
+                if (deadline && Date.now() >= deadline) { done = false; break; }
+            }
+        }
+        if (done) pendingDeferredCas.shift();
+        else break;
+    }
 }
-else if (typeof process.send === "function") {
+
+function scheduleDeferredCas(deferredCas) {
+    if (!deferredCas?.length) return;
+    pendingDeferredCas.push(deferredCas);
+}
+
+if (typeof process.send === "function") {
     process.once("disconnect", () => process.exit(0));
-    process.once("message", (msg) => {
-        runWorkerBatch(msg?.items, Boolean(msg?.collectAskPayloads), msg?.askChunkPath ?? null)
-            .then((payload) => {
-                process.send(payload);
-            })
-            .catch((err) => {
-                process.send(
-                    { fatal: err instanceof Error ? err.stack || err.message : String(err) },
-                    () => process.exit(1),
-                );
-            });
+    process.on("message", (msg) => {
+        if (msg?.shutdown) { flushPendingDeferredCas(25); process.exit(0); return; }
+        runWorkerBatch(msg?.items, Boolean(msg?.collectAskPayloads), msg?.askChunkPath ?? null, msg?.casReadStamp ?? null, msg?.casWriteStamp ?? null)
+            .then((payload) => process.send(payload, () => { if (pendingDeferredCas.length) setImmediate(flushPendingDeferredCas); }))
+            .catch((err) => process.send({ fatal: err instanceof Error ? err.stack || err.message : String(err) }, () => process.exit(1)));
     });
 }

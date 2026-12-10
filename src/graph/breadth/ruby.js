@@ -1,267 +1,147 @@
-import { collectBreadthDesc, pushHeritageEdge, resolveBreadthNodeBindings } from "./shared.js";
+import { collectBreadthDesc, pushHeritageEdge, resolveBreadthNodeBindings, walkBreadth } from "./shared.js";
 
-export function rubyNodeConstName(node) {
-    if (!node)
-        return null;
-    if (node.type === "scope_resolution")
-        return node.childForFieldName?.("name")?.text?.trim() ?? node.text.trim();
-    return node.text?.trim() || null;
-}
+const RUBY_CONTAINERS = new Set(["class", "module", "singleton_class"]);
 
-export function extractRubyImports(n, specs) {
-    if (n.type !== "call")
-        return;
-    const m = n.childForFieldName?.("method")?.text;
-    if (m !== "require" && m !== "require_relative" && m !== "load" && m !== "autoload")
-        return;
-    const args = n.childForFieldName?.("arguments");
-    const strNodes = collectBreadthDesc(args, "string_content");
-    const str = (m === "autoload" ? strNodes[1] : strNodes[0])?.text?.trim();
-    if (str)
-        specs.push(m === "require_relative" && !str.startsWith(".") ? `./${str}` : str);
-}
-
-function recordRubyVisibilityCall(stmt, privateNames) {
-    const m = stmt.childForFieldName?.("method")?.text;
-    if (m !== "private" && m !== "protected")
-        return;
-    const args = stmt.childForFieldName?.("arguments");
-    for (let j = 0; j < (args?.namedChildCount ?? 0); j++) {
-        const a = args.namedChild(j);
-        if (a?.type === "simple_symbol")
-            privateNames.add(a.text.replace(/^:/, "").trim());
-        else if (a?.type === "method") {
-            const mn = a.childForFieldName?.("name")?.text;
-            if (mn)
-                privateNames.add(mn);
-        }
-    }
-}
-
-const RUBY_CONTAINER_TYPES = new Set(["class", "module", "singleton_class"]);
-
-function scanRubyBodyVisibility(body, privateRanges, privateNames) {
-    let privStart = null;
-    for (let i = 0; i < body.namedChildCount; i++) {
-        const stmt = body.namedChild(i);
-        if (!stmt)
-            continue;
-        if (RUBY_CONTAINER_TYPES.has(stmt.type)) {
-            walkRubyContainer(stmt, privateRanges, privateNames);
-            continue;
-        }
-        if (stmt.type === "identifier") {
-            const txt = stmt.text.trim();
-            if ((txt === "private" || txt === "protected") && privStart === null)
-                privStart = stmt.endIndex;
-            else if (txt === "public" && privStart !== null) {
-                privateRanges.push({ start: privStart, end: stmt.startIndex });
-                privStart = null;
-            }
-        }
-        else if (stmt.type === "call") {
-            recordRubyVisibilityCall(stmt, privateNames);
-        }
-    }
-    if (privStart !== null)
-        privateRanges.push({ start: privStart, end: body.endIndex });
-}
-
-function walkRubyContainer(container, privateRanges, privateNames) {
-    const body = container?.namedChildren?.find((c) => c.type === "body_statement") ?? null;
-    if (!body) {
-        for (let i = 0; i < (container?.namedChildCount ?? 0); i++) {
-            const c = container.namedChild(i);
-            if (RUBY_CONTAINER_TYPES.has(c?.type))
-                walkRubyContainer(c, privateRanges, privateNames);
-        }
-        return;
-    }
-    scanRubyBodyVisibility(body, privateRanges, privateNames);
-}
-
-export function collectRubyVisibility(root) {
-    const privateRanges = [];
-    const privateNames = new Set();
-    walkRubyContainer(root, privateRanges, privateNames);
-    return { privateRanges, privateNames };
-}
+export const rubyNodeConstName = (node) =>
+    !node ? null : (node.type === "scope_resolution" ? (node.childForFieldName?.("name")?.text?.trim() ?? node.text.trim()) : (node.text?.trim() || null));
 
 function rubyEnclosingClass(node) {
     for (let cur = node?.parent; cur; cur = cur.parent) {
-        if (cur.type === "class" || cur.type === "module")
-            return rubyNodeConstName(cur.childForFieldName?.("name"));
+        if (cur.type === "class" || cur.type === "module") return rubyNodeConstName(cur.childForFieldName?.("name"));
     }
     return null;
 }
 
-function inferRubyMethodReturnType(methodNode, owner) {
-    const body = methodNode.childForFieldName?.("body");
-    if (!body || body.namedChildCount === 0)
-        return null;
-    const last = body.namedChild(body.namedChildCount - 1);
-    const expr = last?.type === "return" ? last.namedChild?.(0) : last;
-    if (!expr)
-        return null;
-    if (expr.type === "self")
-        return owner;
-    if (expr.type === "identifier" && expr.text === "new" && owner)
-        return owner;
-    if (expr.type === "call") {
-        const recv = expr.childForFieldName?.("receiver");
-        const m = expr.childForFieldName?.("method")?.text;
-        if (m === "new" && (recv?.type === "constant" || recv?.type === "scope_resolution"))
-            return rubyNodeConstName(recv);
-        if (!recv && m === "new" && owner)
-            return owner;
-    }
-    return null;
+export function extractRubyImports(n, specs) {
+    if (n.type !== "call") return;
+    const m = n.childForFieldName?.("method")?.text;
+    if (m !== "require" && m !== "require_relative" && m !== "load" && m !== "autoload") return;
+    const strNodes = collectBreadthDesc(n.childForFieldName?.("arguments"), "string_content");
+    const str = (m === "autoload" ? strNodes[1] : strNodes[0])?.text?.trim();
+    if (str) specs.push(m === "require_relative" && !str.startsWith(".") ? `./${str}` : str);
+}
+
+export function collectRubyVisibility(root) {
+    const privateRanges = [], privateNames = new Set();
+    const walkContainer = (container) => {
+        const body = container?.namedChildren?.find((c) => c.type === "body_statement") ?? null;
+        if (!body) {
+            for (let i = 0; i < (container?.namedChildCount ?? 0); i++) if (RUBY_CONTAINERS.has(container.namedChild(i)?.type)) walkContainer(container.namedChild(i));
+            return;
+        }
+        let privStart = null;
+        for (let i = 0; i < body.namedChildCount; i++) {
+            const stmt = body.namedChild(i);
+            if (!stmt) continue;
+            if (RUBY_CONTAINERS.has(stmt.type)) { walkContainer(stmt); continue; }
+            if (stmt.type === "identifier") {
+                const txt = stmt.text.trim();
+                if ((txt === "private" || txt === "protected") && privStart === null) privStart = stmt.endIndex;
+                else if (txt === "public" && privStart !== null) { privateRanges.push({ start: privStart, end: stmt.startIndex }); privStart = null; }
+            } else if (stmt.type === "call") {
+                const m = stmt.childForFieldName?.("method")?.text;
+                if (m !== "private" && m !== "protected") continue;
+                const args = stmt.childForFieldName?.("arguments");
+                for (let j = 0; j < (args?.namedChildCount ?? 0); j++) {
+                    const a = args.namedChild(j);
+                    if (a?.type === "simple_symbol") privateNames.add(a.text.replace(/^:/, "").trim());
+                    else if (a?.type === "method" && a.childForFieldName?.("name")?.text) privateNames.add(a.childForFieldName("name").text);
+                }
+            }
+        }
+        if (privStart !== null) privateRanges.push({ start: privStart, end: body.endIndex });
+    };
+    walkContainer(root);
+    return { privateRanges, privateNames };
 }
 
 export function createRubyExtractorContext(root) {
-    const fnReturns = new Map();
-    const fnBindingsCache = new WeakMap();
-    const visit = (n) => {
-        if (n.type === "method" || n.type === "singleton_method") {
-            const name = n.childForFieldName?.("name")?.text;
-            const owner = rubyEnclosingClass(n);
-            const rt = inferRubyMethodReturnType(n, owner);
-            if (name && rt)
-                fnReturns.set(owner ? `${owner}.${name}` : name, rt);
+    const fnReturns = new Map(), fnBindingsCache = new WeakMap();
+    walkBreadth(root, (n) => {
+        if (n.type !== "method" && n.type !== "singleton_method") return;
+        const name = n.childForFieldName?.("name")?.text, owner = rubyEnclosingClass(n);
+        const body = n.childForFieldName?.("body"), last = body?.namedChildCount ? body.namedChild(body.namedChildCount - 1) : null;
+        const expr = last?.type === "return" ? last.namedChild?.(0) : last;
+        if (!name || !expr) return;
+        let rt = null;
+        if (expr.type === "self" || (expr.type === "identifier" && expr.text === "new" && owner)) rt = owner;
+        else if (expr.type === "call" && expr.childForFieldName?.("method")?.text === "new") {
+            const recv = expr.childForFieldName?.("receiver");
+            rt = recv?.type === "constant" || recv?.type === "scope_resolution" ? rubyNodeConstName(recv) : (!recv ? owner : null);
         }
-        for (let i = 0; i < (n.namedChildCount ?? 0); i++)
-            visit(n.namedChild(i));
-    };
-    visit(root);
+        if (rt) fnReturns.set(owner ? `${owner}.${name}` : name, rt);
+    });
     return { fnReturns, fnBindingsCache };
 }
 
 function collectRubyFnBindings(fnNode) {
     const vars = new Map();
-    const scan = (n) => {
-        if ((n.type === "method" || n.type === "singleton_method") && n !== fnNode)
-            return;
-        if (n.type === "assignment") {
-            const left = n.childForFieldName?.("left");
-            const right = n.childForFieldName?.("right");
-            if (left?.type === "identifier" && right?.type === "call") {
-                const recv = right.childForFieldName?.("receiver");
-                const m = right.childForFieldName?.("method")?.text;
-                if (m === "new" && (recv?.type === "constant" || recv?.type === "scope_resolution")) {
-                    const t = rubyNodeConstName(recv);
-                    if (t)
-                        vars.set(left.text, t);
-                }
+    walkBreadth(fnNode, (n) => {
+        if ((n.type === "method" || n.type === "singleton_method") && n !== fnNode) return false;
+        if (n.type !== "assignment") return;
+        const left = n.childForFieldName?.("left"), right = n.childForFieldName?.("right");
+        if (left?.type === "identifier" && right?.type === "call" && right.childForFieldName?.("method")?.text === "new") {
+            const recv = right.childForFieldName?.("receiver");
+            if (recv?.type === "constant" || recv?.type === "scope_resolution") {
+                const t = rubyNodeConstName(recv);
+                if (t) vars.set(left.text, t);
             }
         }
-        for (let i = 0; i < (n.namedChildCount ?? 0); i++)
-            scan(n.namedChild(i));
-    };
-    scan(fnNode);
+    });
     return vars;
 }
 
-function resolveRubyNodeBindings(node, ctx) {
-    return resolveBreadthNodeBindings(node, ctx, "method", "singleton_method", (fn) => collectRubyFnBindings(fn));
-}
-
-function unwindRubyCallChain(recv, nameNode, ctx) {
-    const chain = [];
-    let cur = recv;
-    for (let depth = 0; cur?.type === "call" && depth < 8; depth++) {
-        const m = cur.childForFieldName?.("method")?.text;
-        if (!m)
-            return null;
-        chain.unshift(m);
-        cur = cur.childForFieldName?.("receiver");
-    }
-    if (!cur || chain.length === 0)
-        return null;
-    if (cur.type === "constant" || cur.type === "scope_resolution") {
-        const cls = rubyNodeConstName(cur);
-        return cls ? { recvType: cls, chain } : null;
-    }
-    if (cur.type === "self") {
-        const cls = rubyEnclosingClass(nameNode);
-        return cls ? { recvType: cls, chain } : null;
-    }
-    if (cur.type === "identifier") {
-        const t = resolveRubyNodeBindings(nameNode, ctx)?.get(cur.text);
-        if (t)
-            return { recvType: t, chain };
-    }
-    return null;
-}
+const getBindings = (node, ctx) => resolveBreadthNodeBindings(node, ctx, "method", "singleton_method", collectRubyFnBindings);
 
 export function createRubyCallResolver(ctx) {
     return (nameNode) => {
         const parent = nameNode.parent;
-        if (parent?.type !== "call")
-            return null;
+        if (parent?.type !== "call") return null;
         const recv = parent.childForFieldName?.("receiver");
-        if (!recv) {
-            const cls = rubyEnclosingClass(nameNode);
-            return cls ? { viaMember: true, recvType: cls, implicitSelf: true } : null;
-        }
+        if (!recv) { const cls = rubyEnclosingClass(nameNode); return cls ? { viaMember: true, recvType: cls, implicitSelf: true } : null; }
         if (recv.type === "constant" || recv.type === "scope_resolution") {
             const qual = rubyNodeConstName(recv);
-            if (!qual)
-                return { viaMember: true };
-            if (nameNode.text === "new")
-                return { viaMember: true, recvType: qual, isCtor: true };
-            return { viaMember: true, recvType: qual };
+            return qual ? { viaMember: true, recvType: qual, ...(nameNode.text === "new" ? { isCtor: true } : {}) } : { viaMember: true };
         }
-        if (recv.type === "self") {
-            const cls = rubyEnclosingClass(nameNode);
-            return cls ? { viaMember: true, recvType: cls } : { viaMember: true };
-        }
+        if (recv.type === "self") { const cls = rubyEnclosingClass(nameNode); return cls ? { viaMember: true, recvType: cls } : { viaMember: true }; }
+        if (recv.type === "identifier") { const t = getBindings(nameNode, ctx)?.get(recv.text); return t ? { viaMember: true, recvType: t } : { viaMember: true }; }
         if (recv.type === "call") {
-            const recvChain = unwindRubyCallChain(recv, nameNode, ctx);
-            return recvChain ? { viaMember: true, recvChain } : { viaMember: true };
-        }
-        if (recv.type === "identifier") {
-            const t = resolveRubyNodeBindings(nameNode, ctx)?.get(recv.text);
-            return t ? { viaMember: true, recvType: t } : { viaMember: true };
+            const chain = [];
+            let cur = recv;
+            for (let d = 0; cur?.type === "call" && d < 8; d++) {
+                const m = cur.childForFieldName?.("method")?.text;
+                if (!m) return { viaMember: true };
+                chain.unshift(m);
+                cur = cur.childForFieldName?.("receiver");
+            }
+            const base = cur?.type === "constant" || cur?.type === "scope_resolution" ? rubyNodeConstName(cur)
+                : cur?.type === "self" ? rubyEnclosingClass(nameNode)
+                    : cur?.type === "identifier" ? getBindings(nameNode, ctx)?.get(cur.text) : null;
+            return base && chain.length ? { viaMember: true, recvChain: { recvType: base, chain } } : { viaMember: true };
         }
         return { viaMember: true };
     };
 }
 
-function recordRubyCallExtras(n, rel, defs, mkDef, rawEdges) {
-    const m = n.childForFieldName?.("method")?.text;
-    const args = n.childForFieldName?.("arguments");
-    if (m === "include" || m === "extend" || m === "prepend") {
-        for (let i = 0; i < (args?.namedChildCount ?? 0); i++) {
-            const ch = args.namedChild(i);
-            if (ch?.type === "constant" || ch?.type === "scope_resolution")
-                pushHeritageEdge(defs, rawEdges, rel, n, "implements", rubyNodeConstName(ch));
-        }
-    }
-    else if (m === "attr_reader" || m === "attr_writer" || m === "attr_accessor") {
-        const owner = rubyEnclosingClass(n);
-        for (const sym of collectBreadthDesc(args, "simple_symbol")) {
-            const prop = sym.text.replace(/^:/, "").trim();
-            if (prop)
-                mkDef(prop, "property", n, owner);
-        }
-    }
-}
-
-function visitRubyExtraNode(n, rel, defs, mkDef, rawEdges) {
-    if (n.type === "superclass") {
-        const sup = rubyNodeConstName(n.namedChildren.find((c) => c.type === "scope_resolution" || c.type === "constant"));
-        pushHeritageEdge(defs, rawEdges, rel, n, "extends", sup);
-    }
-    else if (n.type === "call") {
-        recordRubyCallExtras(n, rel, defs, mkDef, rawEdges);
-    }
-    for (let i = 0; i < (n.namedChildCount ?? 0); i++) {
-        const c = n.namedChild(i);
-        if (c)
-            visitRubyExtraNode(c, rel, defs, mkDef, rawEdges);
-    }
-}
-
 export function extractRubyExtras(root, rel, defs, mkDef, rawEdges) {
-    visitRubyExtraNode(root, rel, defs, mkDef, rawEdges);
+    walkBreadth(root, (n) => {
+        if (n.type === "superclass") {
+            pushHeritageEdge(defs, rawEdges, rel, n, "extends", rubyNodeConstName(n.namedChildren.find((c) => c.type === "scope_resolution" || c.type === "constant")));
+            return;
+        }
+        if (n.type !== "call") return;
+        const m = n.childForFieldName?.("method")?.text, args = n.childForFieldName?.("arguments");
+        if (m === "include" || m === "extend" || m === "prepend") {
+            for (let i = 0; i < (args?.namedChildCount ?? 0); i++) {
+                const ch = args.namedChild(i);
+                if (ch?.type === "constant" || ch?.type === "scope_resolution") pushHeritageEdge(defs, rawEdges, rel, n, "implements", rubyNodeConstName(ch));
+            }
+        } else if (m === "attr_reader" || m === "attr_writer" || m === "attr_accessor") {
+            const owner = rubyEnclosingClass(n);
+            for (const sym of collectBreadthDesc(args, "simple_symbol")) {
+                const prop = sym.text.replace(/^:/, "").trim();
+                if (prop) mkDef(prop, "property", n, owner);
+            }
+        }
+    });
 }

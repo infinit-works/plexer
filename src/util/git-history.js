@@ -1,265 +1,132 @@
-/**
- * Evolutionary git history analysis (`analyzeGitHistory`):
- *   1. Per-file commit churn & recency-decayed hotspot score (`HALF_LIFE_MS = 120d`).
- *   2. Temporal coupling (`coChanges`) — files that frequently co-change in the
- *      same commit (`coCommits >= 3`, `couplingRatio >= 0.5`), skipping bulk
- *      commits (> 30 files) so mass formatting/renames do not create false pairs.
- *
- * Results are cached in `<contextDir>/.cache/git-history.json` keyed by `HEAD`
- * commit SHA so repeated `blast`, `map`, and `health` invocations cost 0ms.
- */
 import { join, resolve } from "node:path";
 import { git } from "./git.js";
 import { readJson, writeJsonAtomic } from "./state.js";
 
 const HISTORY_CACHE_VERSION = 1;
 const HALF_LIFE_MS = 120 * 24 * 60 * 60 * 1000;
-const DEFAULT_SINCE = "365.days";
-const DEFAULT_MAX_COMMITS = 200;
 const MAX_COMMIT_FILES_FOR_COUPLING = 30;
-const DEFAULT_MIN_CO_COMMITS = 3;
-const DEFAULT_MIN_COUPLING_RATIO = 0.5;
 
-function historyCachePath(contextDir) {
-    return contextDir ? join(contextDir, ".cache", "git-history.json") : null;
-}
-
-function readHistoryCache(cacheFile, head, maxCommits, minCoCommits, minRatio, since) {
-    if (!cacheFile || !head) return null;
-    const data = readJson(cacheFile);
-    if (
-        data &&
-        data.version === HISTORY_CACHE_VERSION &&
-        data.head === head &&
-        data.maxCommits === maxCommits &&
-        data.minCoCommits === minCoCommits &&
-        data.minRatio === minRatio &&
-        data.since === since
-    ) {
-        return data;
-    }
-    return null;
-}
-
-function writeHistoryCache(cacheFile, payload) {
-    if (!cacheFile) return;
-    try {
-        writeJsonAtomic(cacheFile, payload, true);
-    } catch (err) {
-        if (!(err && typeof err === "object" && "code" in err))
-            throw err;
-    }
-}
-
-function recordCommitPairs(touched, timestamp, pairCounts) {
+function recordPairs(touched, ts, pairCounts) {
     touched.sort();
     for (let i = 0; i < touched.length; i++) {
-        const a = touched[i];
         for (let j = i + 1; j < touched.length; j++) {
-            const b = touched[j];
-            const key = `${a}\0${b}`;
+            const key = `${touched[i]}\0${touched[j]}`;
             const prev = pairCounts.get(key);
-            if (!prev) {
-                pairCounts.set(key, { a, b, count: 1, lastAt: timestamp });
-            } else {
-                prev.count += 1;
-                if (timestamp > prev.lastAt) prev.lastAt = timestamp;
-            }
+            if (!prev) pairCounts.set(key, { a: touched[i], b: touched[j], count: 1, lastAt: ts });
+            else { prev.count++; if (ts > prev.lastAt) prev.lastAt = ts; }
         }
     }
 }
 
-function accumulateCommitBlock(block, now, fileStats, pairCounts) {
-    const lines = block.split("\n");
-    const [hash, iso] = (lines[0] ?? "").split("\x02");
-    if (!hash) return false;
-    const at = Date.parse(iso ?? "");
-    const timestamp = Number.isFinite(at) ? at : now;
-    const weight = Math.pow(0.5, Math.max(0, now - timestamp) / HALF_LIFE_MS);
-
-    const touched = [];
-    const seenInCommit = new Set();
-    for (let i = 1; i < lines.length; i++) {
-        const p = lines[i].trim();
-        if (p && !seenInCommit.has(p)) {
-            seenInCommit.add(p);
-            touched.push(p);
-        }
-    }
-    if (touched.length === 0) return false;
-
-    for (const f of touched) {
-        let st = fileStats.get(f);
-        if (!st) fileStats.set(f, (st = { commits: 0, churnScore: 0, lastAt: timestamp }));
-        st.commits += 1;
-        st.churnScore += weight;
-        if (timestamp > st.lastAt) st.lastAt = timestamp;
-    }
-    if (touched.length >= 2 && touched.length <= MAX_COMMIT_FILES_FOR_COUPLING) {
-        recordCommitPairs(touched, timestamp, pairCounts);
-    }
-    return true;
-}
-
-function collectCommitStatsFromGitLog(out, now) {
-    const fileStats = new Map();
-    const pairCounts = new Map();
-    let commitsScanned = 0;
-    for (const block of out.split("\x01").filter(Boolean)) {
-        if (accumulateCommitBlock(block, now, fileStats, pairCounts)) commitsScanned += 1;
-    }
-    return { fileStats, pairCounts, commitsScanned };
-}
-
-function buildCoChangeTables(fileStats, pairCounts, minCoCommits, minRatio) {
-    const files = {};
-    for (const [path, st] of fileStats.entries()) {
-        files[path] = {
-            commits: st.commits,
-            churnScore: Math.round(st.churnScore * 100) / 100,
-            lastAt: st.lastAt,
-        };
-    }
-
-    const coChanges = {};
-    const addCoupling = (src, partner, coCommits, totalCommits, lastAt) => {
-        const ratio = Math.round((coCommits / totalCommits) * 100) / 100;
-        if (coCommits < minCoCommits || ratio < minRatio) return;
-        if (!coChanges[src]) coChanges[src] = [];
-        coChanges[src].push({
-            partner,
-            coCommits,
-            totalCommits,
-            couplingRatio: ratio,
-            lastAt,
-        });
-    };
-
-    for (const pair of pairCounts.values()) {
-        if (pair.count < minCoCommits) continue;
-        const stA = fileStats.get(pair.a);
-        const stB = fileStats.get(pair.b);
-        if (stA) addCoupling(pair.a, pair.b, pair.count, stA.commits, pair.lastAt);
-        if (stB) addCoupling(pair.b, pair.a, pair.count, stB.commits, pair.lastAt);
-    }
-
-    for (const list of Object.values(coChanges)) {
-        list.sort(
-            (x, y) =>
-                y.couplingRatio - x.couplingRatio ||
-                y.coCommits - x.coCommits ||
-                x.partner.localeCompare(y.partner),
-        );
-    }
-    return { files, coChanges };
-}
-
-/**
- * Analyze git commit history for file churn and temporal co-change coupling.
- */
 export function analyzeGitHistory(root, contextDir = null, opts = {}) {
     const absRoot = resolve(root);
-    const maxCommits = opts.maxCommits ?? DEFAULT_MAX_COMMITS;
-    const minCoCommits = opts.minCoCommits ?? DEFAULT_MIN_CO_COMMITS;
-    const minRatio = opts.minRatio ?? DEFAULT_MIN_COUPLING_RATIO;
-    const since = opts.since ?? DEFAULT_SINCE;
+    const maxCommits = opts.maxCommits ?? 200;
+    const minCoCommits = opts.minCoCommits ?? 3;
+    const minRatio = opts.minRatio ?? 0.5;
+    const since = opts.since ?? "365.days";
     if (typeof since !== "string" || !since.trim() || since.startsWith("-") || /[\0\r\n]/.test(since)) {
         throw new Error(`Invalid --since value: "${since}"`);
     }
     const now = opts.now ?? Date.now();
-
-    const headRaw = git(absRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]);
-    const head = headRaw ? headRaw.trim() : null;
-    const cacheFile = opts.noCache ? null : historyCachePath(contextDir);
-
-    if (head && opts.now === undefined) {
-        const cached = readHistoryCache(cacheFile, head, maxCommits, minCoCommits, minRatio, since);
-        if (cached) return cached;
+    const head = git(absRoot, ["rev-parse", "--verify", "--quiet", "HEAD"])?.trim() || null;
+    const cacheFile = !opts.noCache && contextDir ? join(contextDir, ".cache", "git-history.json") : null;
+    if (cacheFile && head && opts.now === undefined) {
+        const d = readJson(cacheFile);
+        if (d && d.version === HISTORY_CACHE_VERSION && d.head === head && d.maxCommits === maxCommits
+            && d.minCoCommits === minCoCommits && d.minRatio === minRatio && d.since === since) return d;
     }
 
-    const out = git(absRoot, [
-        "log",
-        "--no-merges",
-        "--no-textconv",
-        `--since=${since}`,
-        "-n",
-        String(maxCommits),
-        "--format=\x01%H\x02%aI",
-        "--relative",
-        "--name-only",
-        "--end-of-options",
-        "--",
-    ]);
+    const out = git(absRoot, ["log", "--no-merges", "--no-textconv", `--since=${since}`, "-n", String(maxCommits), "--format=\x01%H\x02%aI", "--relative", "--name-only", "--end-of-options", "--"]);
+    if (!out) return { version: HISTORY_CACHE_VERSION, head: null, commitsScanned: 0, files: {}, coChanges: {} };
 
-    if (!out) {
-        return { version: HISTORY_CACHE_VERSION, head: null, commitsScanned: 0, files: {}, coChanges: {} };
+    const fileStats = new Map(), pairCounts = new Map();
+    let commitsScanned = 0;
+    for (const block of out.split("\x01").filter(Boolean)) {
+        const lines = block.split("\n");
+        const [hash, iso] = (lines[0] ?? "").split("\x02");
+        if (!hash) continue;
+        const at = Date.parse(iso ?? "");
+        const ts = Number.isFinite(at) ? at : now;
+        const weight = Math.pow(0.5, Math.max(0, now - ts) / HALF_LIFE_MS);
+        const touched = [...new Set(lines.slice(1).map((l) => l.trim()).filter(Boolean))];
+        if (touched.length === 0) continue;
+        commitsScanned++;
+        for (const f of touched) {
+            let st = fileStats.get(f);
+            if (!st) fileStats.set(f, (st = { commits: 0, churnScore: 0, lastAt: ts }));
+            st.commits++;
+            st.churnScore += weight;
+            if (ts > st.lastAt) st.lastAt = ts;
+        }
+        if (touched.length >= 2 && touched.length <= MAX_COMMIT_FILES_FOR_COUPLING) recordPairs(touched, ts, pairCounts);
     }
 
-    const { fileStats, pairCounts, commitsScanned } = collectCommitStatsFromGitLog(out, now);
-    const { files, coChanges } = buildCoChangeTables(fileStats, pairCounts, minCoCommits, minRatio);
-
-    const result = {
-        version: HISTORY_CACHE_VERSION,
-        head,
-        maxCommits,
-        minCoCommits,
-        minRatio,
-        since,
-        commitsScanned,
-        files,
-        coChanges,
+    const files = {};
+    for (const [path, st] of fileStats) files[path] = { commits: st.commits, churnScore: Math.round(st.churnScore * 100) / 100, lastAt: st.lastAt };
+    const coChanges = {};
+    const addCoupling = (src, partner, coCommits, totalCommits, lastAt) => {
+        const ratio = Math.round((coCommits / totalCommits) * 100) / 100;
+        if (coCommits < minCoCommits || ratio < minRatio) return;
+        (coChanges[src] ??= []).push({ partner, coCommits, totalCommits, couplingRatio: ratio, lastAt });
     };
+    for (const pair of pairCounts.values()) {
+        if (pair.count < minCoCommits) continue;
+        const stA = fileStats.get(pair.a), stB = fileStats.get(pair.b);
+        if (stA) addCoupling(pair.a, pair.b, pair.count, stA.commits, pair.lastAt);
+        if (stB) addCoupling(pair.b, pair.a, pair.count, stB.commits, pair.lastAt);
+    }
+    for (const list of Object.values(coChanges)) {
+        list.sort((x, y) => y.couplingRatio - x.couplingRatio || y.coCommits - x.coCommits || x.partner.localeCompare(y.partner));
+    }
 
-    if (head && opts.now === undefined) {
-        writeHistoryCache(cacheFile, result);
+    const result = { version: HISTORY_CACHE_VERSION, head, maxCommits, minCoCommits, minRatio, since, commitsScanned, files, coChanges };
+    if (cacheFile && head && opts.now === undefined) {
+        try { writeJsonAtomic(cacheFile, result, true); } catch (err) { if (!(err && typeof err === "object" && "code" in err)) throw err; }
     }
     return result;
 }
 
-/**
- * Given a set of changed files and a `GraphV1` (optional), return co-change
- * partners that were NOT modified in the diff, annotated with whether a
- * static graph edge exists between the pair.
- */
-function buildStaticFilePairSet(graph) {
-    const staticFilePairs = new Set();
-    if (!graph?.edges || !graph?.nodes) return staticFilePairs;
+function buildRelevantStaticFilePairs(graph, changedSet, partnerSet) {
+    const staticPairs = new Set();
+    if (!graph?.edges || !graph?.nodes || changedSet.size === 0 || partnerSet.size === 0) return staticPairs;
     const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
-    for (const e of graph.edges) {
+    for (let i = 0; i < graph.edges.length; i++) {
+        const e = graph.edges[i];
         if (e.relation === "contains") continue;
         const sf = byId.get(e.source)?.path ?? (byId.has(e.source) ? e.source : null);
+        if (!sf) continue;
+        const sfInChanged = changedSet.has(sf);
+        const sfInPartner = !sfInChanged && partnerSet.has(sf);
+        if (!sfInChanged && !sfInPartner) continue;
         const tf = byId.get(e.target)?.path ?? (byId.has(e.target) ? e.target : null);
-        if (sf && tf && sf !== tf) {
-            staticFilePairs.add(`${sf}\0${tf}`);
-            staticFilePairs.add(`${tf}\0${sf}`);
-        }
+        if (!tf || sf === tf) continue;
+        if (sfInChanged && partnerSet.has(tf)) staticPairs.add(`${sf}\0${tf}`);
+        else if (sfInPartner && changedSet.has(tf)) staticPairs.add(`${tf}\0${sf}`);
     }
-    return staticFilePairs;
-}
-
-function isBetterCoChangePartner(entry, prev) {
-    return !prev || entry.couplingRatio > prev.couplingRatio ||
-        (entry.couplingRatio === prev.couplingRatio && entry.coCommits > prev.coCommits);
+    return staticPairs;
 }
 
 export function untouchedCoChanges(history, changedPaths, graph = null) {
     if (!history?.coChanges) return [];
     const changedSet = new Set(changedPaths);
-    const staticFilePairs = buildStaticFilePairSet(graph);
     const byPartner = new Map();
     for (const src of changedSet) {
-        for (const entry of history.coChanges[src] ?? []) {
-            if (changedSet.has(entry.partner)) continue;
-            if (!isBetterCoChangePartner(entry, byPartner.get(entry.partner))) continue;
-            byPartner.set(entry.partner, {
-                source: src, partner: entry.partner, coCommits: entry.coCommits,
-                totalCommits: entry.totalCommits, couplingRatio: entry.couplingRatio,
-                hasStaticEdge: staticFilePairs.has(`${src}\0${entry.partner}`),
-            });
+        const entries = history.coChanges[src];
+        if (!entries) continue;
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            if (changedSet.has(e.partner)) continue;
+            const prev = byPartner.get(e.partner);
+            if (prev && (e.couplingRatio < prev.couplingRatio || (e.couplingRatio === prev.couplingRatio && e.coCommits <= prev.coCommits))) continue;
+            byPartner.set(e.partner, { source: src, partner: e.partner, coCommits: e.coCommits, totalCommits: e.totalCommits, couplingRatio: e.couplingRatio, hasStaticEdge: false });
         }
     }
+    if (byPartner.size === 0) return [];
+    const staticPairs = buildRelevantStaticFilePairs(graph, changedSet, new Set(byPartner.keys()));
+    if (staticPairs.size > 0) {
+        for (const item of byPartner.values()) if (staticPairs.has(`${item.source}\0${item.partner}`)) item.hasStaticEdge = true;
+    }
     return [...byPartner.values()].sort(
-        (a, b) => Number(a.hasStaticEdge) - Number(b.hasStaticEdge) || b.couplingRatio - a.couplingRatio ||
-            b.coCommits - a.coCommits || a.partner.localeCompare(b.partner),
+        (a, b) => Number(a.hasStaticEdge) - Number(b.hasStaticEdge) || b.couplingRatio - a.couplingRatio || b.coCommits - a.coCommits || a.partner.localeCompare(b.partner),
     );
 }
