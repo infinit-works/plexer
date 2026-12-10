@@ -38,6 +38,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: Conventional Commits and CHANGELOG.md check
+        # Note: kept at @v1 to match release workflow contract in test/plexer.test.js; pin to a verified commit SHA together with that test when updating.
         uses: kohltastrophe/release@v1
         with:
           mode: check
@@ -45,8 +46,11 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Run tests
-        run: npm test
+      - name: Offline $0 verification gates (tests + 14 bench gates)
+        run: npm run eval:zero
+
+      - name: Self-health gate (0 HIGH findings)
+        run: PLEXER_NO_DAEMON=1 node bin/plexer.js build && npm run health:gate
 
       - name: Packed tarball smoke test
         run: |
@@ -100,7 +104,8 @@ jobs:
 
   publish:
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run != true)
+    # Note: kept at @v1 to match release workflow contract in test/plexer.test.js; pin to a verified commit SHA together with that test when updating.
     uses: kohltastrophe/release/.github/workflows/npm.yml@v1
     permissions:
       actions: read
@@ -110,4 +115,4 @@ jobs:
     with:
       install-command: npm install --ignore-scripts --no-audit --no-fund
       access: public
-      provenance: "false"
+      provenance: "true"
