@@ -1,0 +1,287 @@
+/**
+ * Repo integrity, dependency, test coverage, hollow-test, and monolith-accretion detectors (`src/health/integrity.js`).
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix, resolve } from "node:path";
+import { inspectArtifactLinks, inspectManifestDependencies, inspectRepoScripts } from "../graph/artifact-links.js";
+import { linkTestsForGraph } from "../context/test-links.js";
+import { isTestPath } from "../util/paths.js";
+import { walkTreeCursor } from "./ast-cursor.js";
+import { barePackageName, extractJsTsImportSpecifiers, isVirtualOrHostDep, parseAstSync } from "./ast-slop.js";
+import { isStrictExtractedEdge } from "./graph-metrics.js";
+import { classifyZone, normPath } from "./store.js";
+
+const ASSERTION_CALL_RE = /\b(?:assert\w*|expect|should|fail|rejects|throws|doesNotThrow|deepEqual|deepStrictEqual|strictEqual|equal|notEqual|match|ok|check|verify|require|t\.(?:Error|Fatal|Fail|Equal|True|False)|pytest\.raises|assert_eq|assert_ne|assert!)\b/i;
+const TEST_WRAPPER_CALLEE_RE = /^(?:it|test|describe\.only|it\.only|test\.only|Deno\.test|Bun\.test)$/;
+const FIXTURE_PATH_RE = /(?:^|\/)(?:fixtures?|testdata|__fixtures__|goldens?)\/[^/]+$/i;
+const CODE_TEST_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx|py|go|rs|luau|lua|rb|java|kt|cs|php|swift)$/i;
+
+export function makeBrokenArtifactFinding(e, src) {
+    const line = Array.isArray(e.sites) && e.sites.length > 0 ? Number(e.sites[0]) || 1 : 1;
+    const isSpan = e.reason === "line_out_of_range" || e.reason === "invalid_span" || /:L\d+/.test(String(e.rawRef || ""));
+    const target = e.rawRef ?? e.target;
+    return {
+        rule: isSpan ? "broken_span" : "broken_link", category: "integrity_tests",
+        severity: e.relation === "manifest_link" || e.relation === "workflow_link" ? "high" : "medium",
+        file: src, line, endLine: line, symbol: target ?? null,
+        message: isSpan
+            ? `Broken line span reference \`${target}\` (${e.relation}${e.reason ? `: ${e.reason}` : ""}).`
+            : `Broken ${e.relation} target \`${target}\`${e.reason ? ` (${e.reason})` : ""}.`,
+    };
+}
+
+function checkArtifactIntegrity(repoRoot, graph, fileFilter) {
+    const findings = [];
+    for (const e of inspectArtifactLinks(repoRoot, graph).broken) {
+        const src = normPath(e.source);
+        if ((!fileFilter && classifyZone(src) === "archive") || (fileFilter && !fileFilter(src))) continue;
+        findings.push(makeBrokenArtifactFinding(e, src));
+    }
+    return findings;
+}
+
+function collectImportedPackagesFromContents(fileContents, { astRootsByFile = null, precomputedImports = null } = {}) {
+    const imported = new Map();
+    for (const [relPath, content] of fileContents) {
+        if (!/\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath) || typeof content !== "string") continue;
+        let specifiers = precomputedImports?.has?.(relPath) ? precomputedImports.get(relPath) : null;
+        if (!specifiers) {
+            const provided = astRootsByFile?.get?.(relPath) ?? null;
+            if (provided) specifiers = extractJsTsImportSpecifiers(provided);
+            else {
+                const root = parseAstSync(relPath, content)?.root ?? null;
+                try { if (root) specifiers = extractJsTsImportSpecifiers(root); }
+                finally { root?._tree?.delete?.(); }
+            }
+        }
+        for (const { spec, line } of specifiers ?? []) {
+            const pkg = barePackageName(spec);
+            if (pkg && !isVirtualOrHostDep(spec, pkg, relPath) && !imported.has(pkg)) imported.set(pkg, { file: relPath, line, spec });
+        }
+    }
+    return imported;
+}
+
+function checkManifestDependencies(repoRoot, fileContents, fileFilter, opts = {}) {
+    const findings = [];
+    const { manifests, allDeclared } = inspectManifestDependencies(repoRoot);
+    const npmManifests = manifests.filter((m) => m.ecosystem === "npm");
+    if (npmManifests.length === 0) return findings;
+
+    const scriptParts = [], selfNames = new Set();
+    for (const m of npmManifests) {
+        try {
+            const pkg = JSON.parse(readFileSync(join(resolve(repoRoot), m.file), "utf8"));
+            if (pkg?.name) selfNames.add(pkg.name);
+            if (pkg?.scripts && typeof pkg.scripts === "object") scriptParts.push(...Object.values(pkg.scripts).filter((v) => typeof v === "string"));
+        } catch { /* ignore */ }
+    }
+    const allScriptsText = scriptParts.join(" ");
+    const imported = collectImportedPackagesFromContents(fileContents, opts);
+
+    for (const [pkg, loc] of imported) {
+        if (allDeclared.has(pkg) || allDeclared.has(`@types/${pkg}`) || selfNames.has(pkg) || (fileFilter && !fileFilter(loc.file))) continue;
+        findings.push({
+            rule: "phantom_dep", category: "integrity_tests", severity: "high",
+            file: loc.file, line: loc.line, endLine: loc.line, symbol: pkg,
+            message: `Phantom dependency: \`${pkg}\` is imported in ${loc.file}:L${loc.line} but not declared in package.json.`,
+        });
+    }
+    if (!fileFilter) {
+        for (const m of npmManifests) {
+            for (const dep of m.dependencies) {
+                if (dep.startsWith("@types/") || imported.has(dep)) continue;
+                const binHint = dep.includes("/") ? dep.split("/").pop() : dep;
+                if (allScriptsText.includes(dep) || (binHint?.length >= 3 && allScriptsText.includes(binHint))) continue;
+                let mentioned = false;
+                for (const text of fileContents.values()) if (typeof text === "string" && text.includes(dep)) { mentioned = true; break; }
+                if (mentioned) continue;
+                findings.push({
+                    rule: "unused_dep", category: "integrity_tests", severity: "low",
+                    file: m.file, line: 1, endLine: 1, symbol: dep,
+                    message: `Declared dependency \`${dep}\` in ${m.file} has no code import or script reference.`,
+                });
+            }
+        }
+    }
+    return findings;
+}
+
+function checkScriptsAndFixtures(repoRoot, graph, fileFilter) {
+    const findings = [];
+    for (const raw of inspectRepoScripts(repoRoot, graph).orphanScripts) {
+        const sp = normPath(raw);
+        if (!fileFilter || fileFilter(sp)) {
+            findings.push({
+                rule: "orphan_script", category: "integrity_tests", severity: "low",
+                file: sp, line: 1, endLine: 1, symbol: posix.basename(sp),
+                message: `Orphaned script \`${sp}\` has no incoming manifest, workflow, doc, or code reference.`,
+            });
+        }
+    }
+    const referenced = new Set();
+    for (const e of graph?.edges ?? []) if (e && !e.broken && e.target) referenced.add(normPath(e.target));
+    for (const n of graph?.nodes ?? []) {
+        if (!n?.path) continue;
+        const p = normPath(n.path);
+        if (!FIXTURE_PATH_RE.test(p) || (fileFilter && !fileFilter(p)) || referenced.has(p) || referenced.has(posix.dirname(p))) continue;
+        findings.push({
+            rule: "orphan_fixture", category: "integrity_tests", severity: "low",
+            file: p, line: 1, endLine: 1, symbol: posix.basename(p),
+            message: `Orphaned fixture \`${p}\` has no incoming code, test, or doc reference.`,
+        });
+    }
+    return findings;
+}
+
+function checkTestCoverageIntegrity(graph, fileContents, fileFilter) {
+    const findings = [];
+    if (!graph || !Array.isArray(graph.nodes)) return findings;
+    const testLinks = linkTestsForGraph(graph);
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const prodImporters = new Map(), allTestFiles = new Set(), prodFiles = new Set();
+
+    for (const n of graph.nodes) {
+        if (n.kind !== "file" || !n.path) continue;
+        const p = normPath(n.path), zone = classifyZone(p);
+        if (zone === "production") prodFiles.add(p);
+        else if (zone === "test" && CODE_TEST_EXT_RE.test(p)) allTestFiles.add(p);
+    }
+    for (const e of graph.edges ?? []) {
+        if (!isStrictExtractedEdge(e) || (e.relation !== "imports" && e.relation !== "reexports")) continue;
+        const s = byId.get(e.source), t = byId.get(e.target);
+        if (s?.kind !== "file" || t?.kind !== "file") continue;
+        const sp = normPath(s.path), tp = normPath(t.path);
+        if (prodFiles.has(sp) && prodFiles.has(tp) && sp !== tp) {
+            let set = prodImporters.get(tp);
+            if (!set) prodImporters.set(tp, (set = new Set()));
+            set.add(sp);
+        }
+    }
+    for (const [f, importers] of prodImporters) {
+        if (importers.size < 4 || (fileFilter && !fileFilter(f)) || testLinks.testsForFile(f).length > 0) continue;
+        findings.push({
+            rule: "untested_hub", category: "integrity_tests", severity: importers.size >= 8 ? "high" : "medium",
+            file: f, line: 1, endLine: 1, symbol: posix.basename(f), blastRadius: importers.size,
+            message: `Untested production hub \`${f}\` is imported by ${importers.size} production modules but has 0 linked test files.`,
+        });
+    }
+    const linkedTests = new Set();
+    for (const testMap of testLinks.fileTests.values()) for (const tf of testMap.keys()) linkedTests.add(normPath(tf));
+    for (const tf of allTestFiles) {
+        if (linkedTests.has(tf) || (fileFilter && !fileFilter(tf))) continue;
+        if (/\b(?:spawn|spawnSync|execFile|execFileSync|execSync|bin\/)\b/.test(fileContents?.get?.(tf) ?? "")) continue;
+        findings.push({
+            rule: "orphan_test", category: "integrity_tests", severity: "low",
+            file: tf, line: 1, endLine: 1, symbol: posix.basename(tf),
+            message: `Orphaned test \`${tf}\` has no extracted import, symbol call, or stem link to any production file.`,
+        });
+    }
+    return findings;
+}
+
+export function checkHollowTestsInFile(filePath, content, { root = null, touchedLines = null } = {}) {
+    const normFile = normPath(filePath);
+    if (!isTestPath(normFile) || typeof content !== "string") return [];
+    let ownTree = false, astRoot = root;
+    if (!astRoot) {
+        const parsed = parseAstSync(normFile, content);
+        if (!parsed) return [];
+        astRoot = parsed.root; ownTree = true;
+    }
+    const findings = [];
+    const maybeReport = (node, bodyNode, sym, label) => {
+        const s = (node.startPosition?.row ?? 0) + 1, e = (node.endPosition?.row ?? s - 1) + 1;
+        if (touchedLines?.size > 0 && ![...touchedLines].some((ln) => ln >= s && ln <= e)) return;
+        const bodyText = bodyNode ? content.slice(bodyNode.startIndex, bodyNode.endIndex) : "";
+        if (bodyText.length > 0 && !ASSERTION_CALL_RE.test(bodyText)) {
+            findings.push({
+                rule: "hollow_test", category: "integrity_tests", severity: "high",
+                file: normFile, line: s, endLine: e, symbol: sym,
+                message: `Hollow test \`${label}\` contains 0 assertions or error checks.`,
+            });
+        }
+    };
+    try {
+        walkTreeCursor(astRoot, (cursor) => {
+            if (!cursor.nodeIsNamed) return false;
+            const type = cursor.nodeType;
+            if (type === "call_expression") {
+                const mCall = /^([A-Za-z_$][\w$.]*)\s*\(/.exec(content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 24)));
+                if (mCall && TEST_WRAPPER_CALLEE_RE.test(mCall[1])) {
+                    const node = cursor.currentNode, args = node.childForFieldName?.("arguments");
+                    let title = "", cb = null;
+                    for (let i = 0, n = args?.namedChildCount || 0; i < n; i++) {
+                        const arg = args.namedChild(i);
+                        if (i === 0 && (arg.type === "string" || arg.type === "template_string")) title = content.slice(arg.startIndex, arg.endIndex).replace(/^["'`]|["'`]$/g, "").slice(0, 60);
+                        if (arg.type === "arrow_function" || arg.type === "function_expression" || arg.type === "function") cb = arg;
+                    }
+                    if (cb) maybeReport(node, cb.childForFieldName?.("body"), title || `${mCall[1]}@L${(node.startPosition?.row ?? 0) + 1}`, title || mCall[1]);
+                }
+            } else if ((type === "function_definition" || type === "function_declaration") && /\b(?:test_|Test[A-Z])/.test(content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 40)))) {
+                const node = cursor.currentNode;
+                const nameNode = node.childForFieldName?.("name");
+                const name = nameNode ? content.slice(nameNode.startIndex, nameNode.endIndex) : "";
+                if (/^(?:test_|Test[A-Z])/.test(name)) maybeReport(node, node.childForFieldName?.("body"), name, name);
+            }
+            return false;
+        });
+    } finally {
+        if (ownTree) astRoot?._tree?.delete?.();
+    }
+    return findings;
+}
+
+export function checkMonolithAccretion(diffFiles, repoRoot) {
+    const findings = [];
+    if (!Array.isArray(diffFiles) || !repoRoot) return findings;
+    const absRoot = resolve(repoRoot);
+    for (const df of diffFiles) {
+        if (!df || df.status === "deleted") continue;
+        const p = normPath(df.path);
+        if (classifyZone(p) !== "production") continue;
+        let added = 0, removed = 0;
+        if (df.ranges?.length > 0) {
+            for (const r of df.ranges) if (!r.pureDeletion) added += Math.max(0, r.end - r.start + 1);
+            for (const r of df.oldRanges ?? []) removed += Math.max(0, r.end - r.start + 1);
+        } else {
+            for (const h of df.hunks ?? []) {
+                for (const l of h.lines ?? []) { if (l.sign === "+") added++; else if (l.sign === "-") removed++; }
+                added += Number(h.dropped || 0);
+            }
+        }
+        const netGrowth = added - removed;
+        const absFile = join(absRoot, p);
+        if (netGrowth < 100 || !existsSync(absFile)) continue;
+        try {
+            const loc = readFileSync(absFile, "utf8").split(/\r?\n/).length;
+            if (loc > 600) {
+                findings.push({
+                    rule: "monolith_accretion", category: "integrity_tests",
+                    severity: netGrowth >= 200 || loc >= 1000 ? "high" : "medium",
+                    file: p, line: 1, endLine: loc, symbol: posix.basename(p),
+                    message: `Monolith accretion: \`${p}\` (${loc} LOC) grew by +${netGrowth} net lines in this diff — extract a cohesive module instead of accreting.`,
+                });
+            }
+        } catch { /* skip unreadable */ }
+    }
+    return findings;
+}
+
+export function runIntegrityChecks(repoRoot, graph, { fileContents = new Map(), astRootsByFile = null, precomputedImports = null, skipHollowTests = false, diffFiles = null, fileFilter = null } = {}) {
+    const findings = [
+        ...checkArtifactIntegrity(repoRoot, graph, fileFilter),
+        ...checkManifestDependencies(repoRoot, fileContents, fileFilter, { astRootsByFile, precomputedImports }),
+        ...checkScriptsAndFixtures(repoRoot, graph, fileFilter),
+        ...checkTestCoverageIntegrity(graph, fileContents, fileFilter),
+    ];
+    if (!skipHollowTests) {
+        for (const [relPath, content] of fileContents) {
+            if (isTestPath(relPath) && (!fileFilter || fileFilter(relPath))) {
+                findings.push(...checkHollowTestsInFile(relPath, content, { root: astRootsByFile?.get?.(relPath) ?? null }));
+            }
+        }
+    }
+    if (diffFiles) findings.push(...checkMonolithAccretion(diffFiles, repoRoot));
+    return findings;
+}
