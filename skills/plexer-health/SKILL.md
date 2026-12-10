@@ -1,58 +1,64 @@
 ---
 name: plexer-health
 description: >-
-  Offline codebase health scanner (6 mechanical + 20 subjective dimensions,
-  including doc/manifest/dependency link drift), prioritized triage queue, safe
-  autofix/move refactoring, and treemap visualizer (`plexer health`). Activate on
-  /plexer-health or requests to scan repo health, audit dead code, duplicates,
-  coupling, doc/config drift, or slop, triage tech debt, or open health treemaps.
-  Do not activate for HTTP `/health` endpoint bugs, generic `git diff` checks, or
-  daily edits.
+  Deterministic offline codebase health scanner (5 graph+AST objective
+  dimensions, anti-AI-slop checks, cross-artifact integrity, safe AST autofix,
+  treemap hotspots, and decoupled 5-lens qualitative review via `plexer health`).
+  Activate on /plexer-health or requests to audit dead code, clones, coupling,
+  doc/config drift, or AI slop. Do not activate for HTTP `/health` endpoints or
+  routine single-line edits.
 ---
 
-# Plexer Health & Triage (`/plexer-health`)
+# Plexer Health (`/plexer-health`)
 
-Run deterministic codebase audits, link-drift checks (`repo_integrity`), prioritized triage queues, and scorecards ($0, offline) via `plexer health`.
+Deterministic, graph- and tree-sitter-backed codebase health and anti-AI-slop audits (`$0`, offline).
 
-## 1. Choose Scan Scope
-
-- **PR or branch changes:** `plexer health scan --diff [base]` limits findings to modified files (`plexer health review --prepare --diff [base]` scopes subjective review packets to the diff).
-- **Module audit:** `plexer health scan --in <scope...>` runs an ephemeral scoped scan without mutating global `.health/state.json`; `plexer health tree [--focus <dir>] [--detail]` maps hotspots first.
-- **Full repository or CI:** `plexer health scan` updates `plexer/.health/state.json` (pass `--stateless` for read-only checks; `--only integrity` focuses on doc, manifest, workflow, dependency, and orphan-script drift).
-
-## 2. Triage Loop (`next` -> verify -> `resolve`)
-
-1. Pull the highest-leverage open items with `plexer health next [--count <n>] [--cluster <name>] [--lanes] [--read-only]`, or inspect grouped counts with `plexer health show --status open --by-detector`.
-2. Before editing shared code or removing dead exports, check callers and doc/config links with `plexer callers <symbol> --links` and read exact spans with `plexer read`.
-3. Apply fixes with native edit tools and run the narrowest applicable verification check.
-4. Close verified items with a concrete verification note:
+## 1. Fast Diff Gate (PR / Post-Edit)
 
 ```bash
-plexer health resolve <id> --confirm --note "Removed unused helper after confirming 0 callers; npm test passed"
+plexer health check [base|paths...]                  # <150ms diff-only anti-slop & bug gate
+plexer health check --fail-on high                   # non-zero exit on high-severity findings
+plexer health check --new-only --fail-on medium      # gate strictly on diff-introduced findings
+plexer health check --ratchet                        # fail on any newly introduced regression
+plexer health check --include-preexisting            # include collapsed pre-existing findings
+plexer health check --format sarif                   # emit SARIF 2.1.0 for code scanning
 ```
 
-## 3. Fix vs. Suppress Discipline
-
-- Fix genuine defects, drift, duplication, and coupling issues rather than hiding them.
-- Suppress only verified false positives or intentional architectural boundaries with a specific explanation:
-  - False positive: `plexer health suppress <id> --false-positive --reason "<specific technical reason, >=15 chars>"` (bulk `>5` matches require `--confirm`).
-  - Intentional trade-off (`wontfix`): `plexer health plan skip <id> --permanent --attest "I have actually reviewed <file> and am not gaming the score: <reason>"`.
-- Never bulk-suppress open items to inflate scores.
-
-## 4. Safe Mechanical Refactors
-
-Preview automated edits before writing files, then inspect `git diff` and callers:
+## 2. Scoped, Full Repository Scans & Trends
 
 ```bash
-plexer health autofix --dry-run
-plexer health autofix
-plexer health autofix unused-imports --dry-run
-plexer health move <src> <dst> --dry-run
+plexer health                                        # full objective scan (0-100 across 5 dims)
+plexer health scan --summary [--json]                # compact score + byRule/topFiles breakdown
+plexer health --in src/graph src/cli                 # scoped scan (or pass paths positionally)
+plexer health --only slop,dead --top 20              # filter by category & limit
+plexer health --severity high --group-by rule        # built-in triage grouping (rule|file|category)
+plexer health --rule dep_cycle,ast_clone             # filter by exact rule name(s)
+plexer health --format sarif                         # SARIF 2.1.0 report for CI upload
+plexer health --save                                 # persist snapshot to SQLite history
+plexer health trend [--top 10] [--json]              # score & debt velocity across saved runs
+plexer health tree [dir] [--depth 3]                 # compact hotspot tree
 ```
 
-`autofix` defaults to low-risk mechanical fixers (`debug-logs`, `unused-vars`, `luau-task-scheduler`); opt-in fixers (`unused-imports`, `unreferenced-exports`, `luau-strict-header`, `luau-hoist-getservice`) run by explicit name.
+## 3. Safe AST Autofix
 
-## 5. Status, Targeted Detectors & Visualization
+```bash
+plexer health fix [rule]                             # dry-run preview by default
+plexer health fix [rule] --apply                     # apply syntax-verified AST fixes
+plexer health fix [rule] --apply --test              # run impacted `plexer test` after applying
+plexer health fix [rule] --apply --test --rollback-on-fail  # revert files automatically if tests fail
+```
 
-- **Inspect queue and detectors:** `plexer health status [--read-only]`, `plexer health show [--status open] [--by-detector] [--limit <n>|--max all] [--code]`, `plexer health detect [--detector <name>]`, `plexer health review [--prepare [--diff [base]]|--run-batches]`.
-- **Visualize treemap:** Run `plexer health viz [--output <file>]` or open `[Plexer Graph](sidecar://plexer/viz/?tab=treemap)`.
+Built-in fixers (8): `debug-logs`, `unused-imports`, `dead-exports`, `commented-code`, `unreachable-code`, `identical-branch`, `dead-private-symbol`, `test-only` (plus framework adapter fixers when detected).
+
+## 4. Waiver Discipline (Zero Score Gaming)
+
+Fix genuine issues first. Reviewed exceptions belong strictly in git-tracked `.plexerignore` or inline `// plexer-ignore[rule]: <specific reason>`. Waivers silence CI exit-code noise, are always reported (`waived: N`), and **never inflate the Objective Score**.
+
+## 5. Decoupled Qualitative Review (5 Orthogonal Lenses)
+
+```bash
+plexer health review --prepare [--diff [base]]
+plexer health review --import <findings.json>
+```
+
+Lenses: `architecture`, `abstractions`, `contracts`, `security`, `testing`. Imported findings are verified against live `graph_nodes` file/symbol spans and reported alongside (never blended into) the deterministic Objective Score.

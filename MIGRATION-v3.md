@@ -1,11 +1,11 @@
-# Migrating from Plexer v2 to v3
+# Migrating from Plexer v2 to v3 and v4
 
-Plexer v3 moves graph persistence to SQLite v4, drops eager `.graph/wiring.json` writes on default builds, promotes six more languages to depth-tier call-site extraction, adds opt-in local semantic hybrid retrieval, and replaces the `plexer viz` frontend with zero-bundler ESM modules.
+Plexer v3 moved graph persistence to SQLite v4, dropped eager `.graph/wiring.json` writes on default builds, promoted six more languages to depth-tier call-site extraction, added opt-in local semantic hybrid retrieval, and replaced the `plexer viz` frontend with zero-bundler ESM modules. Plexer v4 builds on the same SQLite store and adds `plexer pack`, `plexer trace`, `plexer test`, `plexer diag`, `plexer refactor`, confidence-tiered `plexer blast`, and the optional native IPC shim.
 
 ## Upgrade steps
 
 ```bash
-npm install -g @plexer/cli@3.0.0
+npm install -g @plexer/cli@4.0.0
 plexer build
 ```
 
@@ -83,8 +83,7 @@ For security, `--semantic-endpoint` enforces a strict loopback guard: only `127.
 
 The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modules:
 
-- **Off-main-thread layout:** `layout-worker.js` runs Barnes-Hut Quadtree / ForceAtlas2 physics in a Web Worker using transferable `Float32Array` Structure-of-Arrays (SoA) buffers with an IndexedDB warm layout cache.
-- **Viewport Quadtree & LOD:** `spatial.js` and `lod.js` handle `O(log N)` frustum culling, hit-testing, and zoom-adaptive level of detail.
+- **Viewport Quadtree, LOD, and WebGL/Canvas rendering:** `spatial.js`, `lod.js`, `renderer.js`, and `gl-renderer.js` handle `O(log N)` frustum culling, hit-testing, and zoom-adaptive level of detail with warm layout caching.
 - **Columnar gzip + SSE deltas:** `transport.js` decodes `plexer-cg-v2` payloads and applies live Server-Sent Events (SSE) deltas without full reloads.
 - **Native in-app treemap:** `treemap.js` renders `/api/treemap-data` directly inside the viewer instead of rebuilding an iframe.
 - **Standalone export:** `plexer viz --export <dir>` (and `plexer blast --export-viz <dir>`) still outputs a single self-contained `index.html` with an inlined Blob Worker and embedded data.
