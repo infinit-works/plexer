@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+_self="$0"
+while [ -L "$_self" ]; do
+  _dir="$(CDPATH= cd -- "$(dirname -- "$_self")" && pwd -P)"
+  _target="$(readlink "$_self")"
+  case "$_target" in
+    /*) _self="$_target" ;;
+    *)  _self="$_dir/$_target" ;;
+  esac
+done
+_bin_dir="$(CDPATH= cd -- "$(dirname -- "$_self")" && pwd -P)"
+_pkg_root="$(CDPATH= cd -- "$_bin_dir/.." && pwd -P)"
+
+if [ "${PLEXER_NO_SHIM:-}" != "1" ]; then
+  _shim=""
+  if [ -n "${XDG_CACHE_HOME:-}" ]; then
+    _shim="$XDG_CACHE_HOME/plexer/bin/plexer-shim"
+  elif [ -n "${HOME:-}" ]; then
+    _shim="$HOME/.cache/plexer/bin/plexer-shim"
+  fi
+  if [ -n "$_shim" ] && [ -x "$_shim" ]; then
+    PLEXER_PKG_ROOT="${PLEXER_PKG_ROOT:-$_pkg_root}" exec "$_shim" "$@"
+  fi
+fi
+
+exec "${PLEXER_NODE_BIN:-node}" "$_bin_dir/plexer.js" "$@"

@@ -40,7 +40,9 @@ export type EdgeRelation =
     | "manifest_link"
     | "workflow_link"
     | "asset_link"
-    | "schema_link";
+    | "schema_link"
+    | "dynamic_load"
+    | "mount_link";
 
 export interface GraphNode {
     id: string;
@@ -101,6 +103,7 @@ export interface BuildProgressEvent {
     file: string;
 }
 
+/** Options controlling how `buildGraph` discovers, parses, and persists a repository graph. */
 export interface BuildGraphOptions {
     contextDir?: string;
     extensions?: string[];
@@ -108,6 +111,10 @@ export interface BuildGraphOptions {
     onlyDirs?: string[];
     cards?: boolean;
     graphOnly?: boolean;
+    exportWiring?: boolean;
+    includeFixtures?: boolean;
+    includeDocs?: boolean;
+    lockTimeoutMs?: number;
     semantic?: boolean;
     semanticModel?: string;
     semanticEndpoint?: string;
@@ -139,11 +146,14 @@ export interface BuildGraphResult {
 export interface CheckGraphOptions {
     contextDir?: string;
     extensions?: string[];
+    strict?: boolean;
 }
 
+/** Result of comparing the indexed graph against current source files and config. */
 export interface CheckGraphResult {
     ok: boolean;
     missing: boolean;
+    configStale: boolean;
     added: string[];
     removed: string[];
     changed: string[];
@@ -153,12 +163,13 @@ export interface CheckGraphResult {
     nodes: number;
 }
 
+/** Options controlling symbol retrieval, ranking, semantic hybrid scoring, and source inlining. */
 export interface AskOptions {
     contextDir?: string;
     limit?: number;
     source?: boolean;
     full?: boolean;
-    in?: string;
+    in?: string | string[];
     graphRank?: boolean;
     semantic?: boolean;
     semanticModel?: string;
@@ -170,6 +181,8 @@ export interface AskOptions {
     seenPointers?: Set<string>;
     maxSourceBytes?: number;
     maxHitsToInline?: number;
+    gitHistory?: boolean;
+    suppressExploratorySource?: boolean;
 }
 
 export interface AskHit {
@@ -243,15 +256,36 @@ export interface SkeletonResult {
 export interface ReadOptions {
     contextDir?: string;
     full?: boolean;
+    raw?: boolean;
     maxBytes?: number;
+    callers?: boolean;
+    limit?: number;
+    graph?: WiringGraph;
+    seenSpans?: Record<string, Array<[number, number]>>;
+    allowSeenStub?: boolean;
+    readSnapshots?: Record<string, unknown> | Map<string, unknown>;
+    sessionTurn?: number;
+    maxTurnGap?: number;
+    contextLines?: number;
+    maxDeltaRatio?: number;
+    snapshotKeyPrefix?: string;
 }
 
 export interface ReadSpanBlock {
     spec: string;
     file?: string;
+    warning?: string;
     span?: string;
+    startLine?: number;
+    endLine?: number;
     totalLines?: number;
     truncated?: boolean;
+    alreadySeen?: boolean;
+    continues?: { name: string; start: number; end: number };
+    callers?: string[];
+    isDelta?: boolean;
+    deltaPrevTurn?: number;
+    delta?: boolean | { code: string; prevTurn?: number };
     code?: string;
     error?: string;
 }
@@ -261,12 +295,19 @@ export interface ReadSpansResult {
 }
 
 export interface GrepOptions {
-    in?: string;
+    in?: string | string[];
     ignoreCase?: boolean;
     fixed?: boolean;
+    wordRegexp?: boolean;
+    ext?: string | string[];
+    maxCount?: number;
     maxHits?: number;
     maxHitsPerSymbol?: number;
     context?: number;
+    beforeContext?: number;
+    afterContext?: number;
+    filesWithMatches?: boolean;
+    countOnly?: boolean;
     source?: boolean;
 }
 
@@ -293,6 +334,7 @@ export interface GrepGroup {
 export interface GrepResult {
     pattern: string;
     groups: GrepGroup[];
+    files?: Array<{ path: string; hits: number; inDegree: number }>;
     totalHits: number;
     filesSearched: number;
     truncated: {
@@ -312,11 +354,15 @@ export interface EdgeWalkHit {
     line?: number;
 }
 
+/** Options for caller/callee graph traversal. */
 export interface CallersOptions {
     direction?: "in" | "out";
     depth?: number | "all" | string;
     in?: string;
     includeTests?: boolean;
+    links?: boolean;
+    seenSpans?: Record<string, Array<[number, number]>> | null;
+    shownTargetSpans?: Array<{ file: string; start: number; end: number }>;
 }
 
 export interface CallersMatch {
@@ -455,8 +501,10 @@ export interface BlastArea {
 }
 
 export interface BlastCoChange {
-    file: string;
+    file?: string;
     with?: string;
+    path?: string;
+    partner?: string;
     count?: number;
     weight?: number;
     confidence?: number;
@@ -507,6 +555,7 @@ export interface BlastRisk {
     coChanges: number;
 }
 
+/** Blast-radius analysis report for a git diff or explicit set of changed files. */
 export interface BlastResult {
     basis: string;
     depth: number;
@@ -518,6 +567,9 @@ export interface BlastResult {
     modules: BlastModuleGroup[];
     testModules: BlastModuleGroup[];
     areas: BlastArea[];
+    artifactLinks?: Array<Record<string, unknown>>;
+    contractBreaks?: Array<Record<string, unknown>>;
+    confidenceTiers?: ConfidenceTiers;
     risk?: BlastRisk;
     owners?: Array<{ name: string; commits: number }>;
     coChanges?: BlastCoChange[];
@@ -529,19 +581,20 @@ export interface BlastResult {
     history?: Record<string, unknown>;
 }
 
-export type VizTab = "context" | "modules" | "symbols" | "treemap";
+export type VizTab = "context" | "code" | "files" | "modules" | "symbols" | "outline" | "treemap";
 
 export interface VizServerOptions {
     root?: string;
     contextDir: string;
-    viewerDir: string;
+    viewerDir?: string;
     port?: number;
     repoName?: string;
 }
 
 export interface ExportVizOptions {
     contextDir: string;
-    viewerDir: string;
+    rootDir?: string;
+    viewerDir?: string;
     outDir: string;
     repoName?: string;
     subtitle?: string;
@@ -558,83 +611,231 @@ export interface ExportVizResult {
     bytes: number;
     contextNodes: number;
     codeNodes: number;
+    hasTreemap: boolean;
     defaultTab: string;
     tabs: VizTab[];
 }
 
-export interface HealthOptions {
-    contextDir?: string;
-    action?: string;
-    detector?: string;
-    scanPath?: string;
-    only?: string | string[];
-    skip?: string | string[];
-    count?: number;
-    readOnly?: boolean;
-    noBadge?: boolean;
-    profile?: string;
+export type HealthDimensionId =
+    | "architecture"
+    | "dead_code"
+    | "duplication"
+    | "slop_correctness"
+    | "integrity_tests";
+
+export type HealthSeverity = "critical" | "high" | "medium" | "low" | "info";
+
+export interface HealthFinding {
+    id?: string;
+    rule: string;
+    category: HealthDimensionId | string;
+    severity: HealthSeverity | string;
+    file: string;
+    line: number;
+    endLine?: number;
+    symbol?: string | null;
+    message: string;
+    waived?: boolean;
+    waiverReason?: string | null;
     [key: string]: unknown;
 }
 
 export interface HealthDimensionScore {
+    id?: HealthDimensionId | string;
+    label?: string;
+    weight?: number;
     score: number;
-    tier?: number;
-    open?: number;
-    checks?: number;
-    stale?: boolean;
+    activeCount: number;
+    waivedCount: number;
 }
 
-export interface HealthScoreSnapshot {
-    overall: number;
+export interface HealthScore {
     objective: number;
-    strict: number;
-    verified: number;
-    dimensions?: Record<string, HealthDimensionScore>;
-    ignore_integrity?: {
-        suppressed?: number;
-        total?: number;
-        pct?: number;
+    grade: "A" | "B" | "C" | "D" | "F" | string;
+    activeCount: number;
+    waivedCount: number;
+    dimensions: Record<string, HealthDimensionScore>;
+}
+
+export interface HealthFailCheck {
+    threshold: string | null;
+    failed: boolean;
+    breaches: number;
+}
+
+/** Options for a full 5-dimension codebase health scan. */
+export interface HealthScanOptions {
+    contextDir?: string;
+    diff?: boolean | string;
+    base?: string;
+    in?: string | string[];
+    path?: string;
+    only?: string | string[];
+    failOn?: HealthSeverity | string;
+    save?: boolean;
+    stateless?: boolean;
+    noGit?: boolean;
+    noCache?: boolean;
+    ratchet?: boolean;
+    newOnly?: boolean;
+    editGen?: number | string | null;
+}
+
+/** Options for a fast diff-scoped codebase health gate. */
+export interface HealthCheckOptions {
+    contextDir?: string;
+    base?: string;
+    in?: string | string[];
+    only?: string | string[];
+    failOn?: HealthSeverity | string;
+    noCache?: boolean;
+    noGit?: boolean;
+    stateless?: boolean;
+    ratchet?: boolean;
+    newOnly?: boolean;
+    editGen?: number | string | null;
+}
+
+export interface HealthTreeOptions {
+    contextDir?: string;
+    dir?: string;
+    fresh?: boolean;
+    stateless?: boolean;
+    noGit?: boolean;
+}
+
+/** Options for deterministic AST health autofixers. */
+export interface HealthFixOptions {
+    contextDir?: string;
+    in?: string | string[];
+    rule?: string | null;
+    apply?: boolean;
+    test?: boolean;
+    rollbackOnFail?: boolean;
+}
+
+/** Options for preparing or importing a decoupled 5-lens qualitative health review. */
+export interface HealthReviewOptions {
+    contextDir?: string;
+    diff?: boolean | string;
+    base?: string;
+    prepare?: boolean;
+    importFile?: string | null;
+    importFromStdin?: boolean;
+    importIsPayload?: boolean;
+    lenses?: string[] | null;
+    top?: number;
+}
+
+export interface HealthRatchetResult {
+    active: boolean;
+    passed: boolean;
+    reasons?: string[];
+    [key: string]: unknown;
+}
+
+/** Result returned by `runHealthScan`. */
+export interface HealthScanResult {
+    mode: "scan";
+    scope: string;
+    runId: number | null;
+    durationMs: number;
+    score: HealthScore;
+    findings: HealthFinding[];
+    review: HealthReviewResult | null;
+    failCheck: HealthFailCheck;
+}
+
+/** Result returned by `runHealthCheck`. */
+export interface HealthCheckResult {
+    mode: "check";
+    scope: "diff";
+    basis: string;
+    changedFilesCount: number;
+    changedFiles: string[];
+    durationMs: number;
+    score: HealthScore;
+    findings: HealthFinding[];
+    introducedFindings: HealthFinding[];
+    introducedCount: number;
+    preExistingCount: number;
+    ratchet: HealthRatchetResult;
+    failCheck: HealthFailCheck;
+}
+
+export interface HealthTreemapNode {
+    name: string;
+    path: string;
+    kind: "dir" | "file";
+    loc: number;
+    file_count?: number;
+    open_issues: number;
+    waived_issues?: number;
+    fan_in?: number;
+    fan_out?: number;
+    total_churn?: number;
+    children?: HealthTreemapNode[];
+    [key: string]: unknown;
+}
+
+export interface HealthTreeResult {
+    mode: "tree";
+    version: number;
+    meta: {
+        scanned: boolean;
+        scope: string;
+        file_count: number;
+        loc: number;
+        open_issues: number;
+        waived_issues: number;
     };
-}
-
-export interface HealthIssueItem {
-    id: string;
-    detector: string;
-    tier?: string;
-    severity?: string;
-    confidence?: string;
-    status?: string;
-    file?: string;
-    span?: string | null;
-    identifier?: string | null;
-    summary?: string;
-}
-
-export interface HealthHeadline {
-    open_count: number;
-    target_score?: number;
-    delta_to_target?: number;
-    next_id?: string | null;
-}
-
-export interface HealthResult {
-    action: string;
-    verbose?: boolean;
-    scores?: HealthScoreSnapshot;
-    headline?: HealthHeadline;
-    queue?: {
-        items?: HealthIssueItem[];
-        all_items?: HealthIssueItem[];
-        total?: number;
+    scores: {
+        scanned: boolean;
+        objective: number;
+        grade: string;
+        waived_count: number;
+        active_count: number;
+        dimensions: Record<string, number>;
     };
-    items?: HealthIssueItem[];
-    reminders?: Array<{ type: string; message: string; priority?: number }>;
-    tree_text?: string;
-    detector?: string;
-    count?: number;
-    scan_count?: number;
-    last_scan_at?: string | null;
+    tree: HealthTreemapNode;
 }
+
+export interface HealthFixChange {
+    file: string;
+    rules: string[];
+    edits: number;
+    written: boolean;
+}
+
+export interface HealthFixResult {
+    mode: "fix";
+    ok: boolean;
+    applied: boolean;
+    dryRun: boolean;
+    fixers: string[];
+    filesChanged: number;
+    totalEdits: number;
+    changes: HealthFixChange[];
+    skippedSyntaxErrors?: Array<{
+        file: string;
+        rules: string[];
+        line?: number;
+        snippet?: string;
+    }>;
+    error?: string;
+}
+
+export interface HealthReviewResult {
+    ok?: boolean;
+    mode?: string;
+    lenses?: Array<{ id: string; label: string; focus: string }>;
+    findings?: Array<Record<string, unknown>>;
+    prompt?: string;
+    [key: string]: unknown;
+}
+
+export type HealthOptions = HealthScanOptions;
+export type HealthResult = HealthScanResult | HealthCheckResult;
 
 export interface WorkspaceSpec {
     version: 1;
@@ -673,11 +874,12 @@ export interface PlexerConfig {
     contextDir?: string;
 }
 
+/** High-level programmatic facade over a single repository or federated workspace graph. */
 export class Plexer {
     readonly cfg: PlexerConfig;
     constructor(config?: PlexerConfig);
-    check(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult>;
-    checkGraph(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult>;
+    check(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult | FederatedCheckResult>;
+    checkGraph(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult | FederatedCheckResult>;
     graph(dir: string, opts?: BuildGraphOptions): Promise<BuildGraphResult>;
     ask(dir: string, query: string, opts?: AskOptions): AskResult;
     ask(dir: string, query: string[], opts?: AskOptions): AskResult[];
@@ -691,19 +893,15 @@ export class Plexer {
     grep(dir: string, pattern: string[], opts?: GrepOptions): GrepResult[];
     grep(dir: string, pattern: string | string[], opts?: GrepOptions): GrepResult | GrepResult[];
     callers(dir: string, symbol: string | string[], opts?: CallersOptions): CallersMatch[];
-    map(dir: string, opts?: RepoMapOptions): RepoMapResult;
-    health(dir: string, opts?: HealthOptions): HealthResult | Promise<HealthResult>;
-    healthAsync(dir: string, opts?: HealthOptions): Promise<HealthResult>;
+    map(dir: string, opts?: RepoMapOptions & { json?: boolean }): RepoMapResult | FederatedMapJsonResult | string;
+    health(dir: string, opts?: HealthScanOptions): Promise<HealthScanResult | HealthCheckResult>;
+    healthCheck(dir: string, opts?: HealthCheckOptions): Promise<HealthCheckResult>;
 }
 
+/** Builds or incrementally updates the SQLite code graph for a repository. */
 export function buildGraph(dir: string, opts?: BuildGraphOptions): Promise<BuildGraphResult>;
-export function listSourceFiles(
-    root: string,
-    outDir: string,
-    repoFiles?: string[],
-    onlyDirs?: Set<string>,
-    extensions?: string[],
-): string[];
+export function listSourceFiles(root: string, outDir: string, repoFiles?: string[], onlyDirs?: Set<string>, extensions?: string[], opts?: { includeFixtures?: boolean; followNestedRepos?: boolean }): string[];
+/** Verifies that the indexed graph matches current source files and config on disk. */
 export function checkGraph(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult>;
 export function formatGraphCheckReport(report: CheckGraphResult): string;
 export function readCodeWorkspace(dirOrFile: string): CodeWorkspaceSpec | null;
@@ -711,71 +909,127 @@ export function readWorkspace(root: string, override?: string): WorkspaceSpec | 
 export function loadWorkspaceGraphs(root: string, override?: string): LoadedWorkspaceGraphs;
 export function federateAsk(root: string, override: string | undefined, query: string, opts?: AskOptions): AskResult;
 export function federateSkeleton(root: string, override: string | undefined, file: string, opts?: SkeletonOptions): SkeletonResult;
-export function federateGrep(
-    root: string,
-    override: string | undefined,
-    pattern: string,
-    opts?: GrepOptions,
-): { result: GrepResult; coverage: string };
-export function federateCallers(
-    root: string,
-    override: string | undefined,
-    symbol: string | string[],
-    opts?: CallersOptions & { source?: boolean; full?: boolean },
-): { text: string; found: boolean; matches: Array<Record<string, unknown>>; coverage: string };
-export function federateRead(
-    root: string,
-    override: string | undefined,
-    spanSpecs: string | string[],
-    opts?: ReadOptions,
-): ReadSpansResult;
-export function federateMap(
-    root: string,
-    override: string | undefined,
-    opts?: RepoMapOptions & {
-        json?: false;
-        analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown>;
-    },
-): string;
-export function federateMap(
-    root: string,
-    override: string | undefined,
-    opts: RepoMapOptions & {
-        json: true;
-        analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown>;
-    },
-): FederatedMapJsonResult;
+export function federateGrep(root: string, override: string | undefined, pattern: string, opts?: GrepOptions): { result: GrepResult; coverage: string };
+export function federateCallers(root: string, override: string | undefined, symbol: string | string[], opts?: CallersOptions & { source?: boolean; full?: boolean }): { text: string; found: boolean; matches: Array<Record<string, unknown>>; coverage: string };
+export function federateRead(root: string, override: string | undefined, spanSpecs: string | string[], opts?: ReadOptions): ReadSpansResult;
+export function federateMap(root: string, override: string | undefined, opts?: RepoMapOptions & { json?: false; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): string;
+export function federateMap(root: string, override: string | undefined, opts: RepoMapOptions & { json: true; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): FederatedMapJsonResult;
 export function federateCheck(root: string, override?: string, opts?: CheckGraphOptions): Promise<FederatedCheckResult>;
+/** Synchronously retrieves ranked symbol hits and optional inline source for a query. */
 export function ask(dir: string, query: string, opts?: AskOptions): AskResult;
+/** Asynchronously retrieves ranked symbol hits with optional loopback semantic embedding lookup. */
+export function askAsync(dir: string, query: string, opts?: AskOptions & { semanticQueryVector?: number[] | Float32Array; embedFn?: (texts: string[], opts?: Record<string, unknown>) => Promise<{ vectors?: Array<number[] | Float32Array>; model?: string }>; fallbackOnUnavailable?: boolean }): Promise<AskResult>;
 export function formatAsk(result: AskResult): string;
+/** Returns the indexed symbol outline for a file path or filename query. */
 export function skeleton(dir: string, file: string, opts?: SkeletonOptions): SkeletonResult;
 export function formatSkeleton(result: SkeletonResult, opts?: { compact?: boolean; summaryOnly?: boolean }): string;
+/** Reads one or more `<file:sym>` or `<file:Lx-Ly>` spans from disk. */
 export function readSpans(dir: string, spanSpecs: string | string[], opts?: ReadOptions): ReadSpansResult;
 export function formatReadSpans(result: ReadSpansResult): string;
+/** Searches indexed files in memory and groups hits by enclosing symbol. */
 export function grepGraph(graph: WiringGraph, root: string, pattern: string, opts?: GrepOptions): GrepResult;
-export function formatGrepResult(result: GrepResult): string;
-export function runGrepCommand(pattern: string, dir: string, opts?: GrepOptions & { globalDir?: string; json?: boolean }): void;
+export function formatGrepResult(result: GrepResult, opts?: { maxBytes?: number; contextCapBytes?: number; explicitContext?: boolean; context?: number; beforeContext?: number; afterContext?: number; filesWithMatches?: boolean; countOnly?: boolean; maxLines?: number; seenSpans?: Record<string, Array<[number, number]>> | null }): string;
+export function runGrepCommand(pattern: string | string[], dir: string, opts?: GrepOptions & { globalDir?: string; json?: boolean }): void;
 export function resolveSymbol(graph: WiringGraph, query: string, opts?: { in?: string }): GraphNode[];
+/** Walks incoming or outgoing graph edges from a node up to `maxDepth` hops (defaults to `"in"`, `1`). */
 export function edgeWalk(graph: WiringGraph, start: GraphNode, direction?: "in" | "out", maxDepth?: number): EdgeWalkHit[];
-export function runCallersCommand(query: string, dir: string, opts?: CallersOptions & { globalDir?: string; json?: boolean }): void;
+export function runCallersCommand(query: string | string[], dir: string, opts?: CallersOptions & { globalDir?: string; json?: boolean }): void;
 export function buildRepoMap(graph: WiringGraph, opts?: RepoMapOptions): RepoMapResult;
 export function formatRepoMap(map: RepoMapResult): string;
+export interface TraceFlowStep {
+    id: string;
+    name: string;
+    kind: string;
+    path: string;
+    span: string | null;
+    label: string;
+}
+export interface TraceFlowChain {
+    terminalRole: string;
+    hops: number;
+    relations: string[];
+    steps: TraceFlowStep[];
+}
+export interface TraceFlowMatch {
+    target: TraceFlowStep;
+    upstream: TraceFlowChain[];
+    downstream: TraceFlowChain[];
+}
+export interface TraceFlowResult {
+    ok: boolean;
+    query: string;
+    direction: "both" | "up" | "down" | string;
+    depth: number;
+    matches: TraceFlowMatch[];
+    error?: string;
+}
+/** Traces bidirectional execution flows from upstream entrypoints through a symbol or file to downstream sinks. */
+export function traceExecutionFlow(
+    graph: WiringGraph,
+    rawTarget: string,
+    opts?: { direction?: "both" | "up" | "down"; depth?: number; maxPaths?: number },
+): TraceFlowResult;
+/** Formats a `TraceFlowResult` as indented text chains. */
+export function formatTraceText(res: TraceFlowResult): string;
+export interface ConfidenceTierEntry {
+    tier: "WILL BREAK" | "LIKELY" | "MAY";
+    target: string;
+    path: string;
+    line?: number;
+    reason: string;
+    kind: string;
+}
+export interface ConfidenceTiers {
+    willBreak: ConfidenceTierEntry[];
+    likely: ConfidenceTierEntry[];
+    may: ConfidenceTierEntry[];
+    counts: { willBreak: number; likely: number; may: number };
+}
+/** Classifies impacted callers, artifact links, contract breaks, and tests into `WILL BREAK`, `LIKELY`, and `MAY` tiers. */
+export function buildConfidenceTiers(opts?: {
+    impacted?: unknown[];
+    artifactLinks?: unknown[];
+    contractBreaks?: unknown[];
+    tests?: unknown[];
+    changedFiles?: string[];
+}): ConfidenceTiers;
+/** Formats a `ConfidenceTiers` summary into compact CLI text lines. */
+export function formatConfidenceTiersText(tiers: ConfidenceTiers, opts?: { maxPerTier?: number; indent?: string }): string[];
+/** Queries a warm or auto-warmed LSP server for exact references and implementations of a symbol. */
+export function fuseLspReferencesForSymbol(opts?: {
+    lspPool?: unknown;
+    repoRoot?: string;
+    graph?: WiringGraph;
+    symbol?: GraphNode;
+    forceWarm?: boolean;
+    timeoutMs?: number;
+}): Promise<{ used: boolean; langId: string | null; references: unknown[]; implementations: unknown[]; hits: unknown[] }>;
+/** Merges LSP-verified reference hits into static graph caller hits without duplicating targets. */
+export function mergeLspHitsIntoCallers<T extends { node?: { id?: string }; lspVerified?: boolean; confidence?: string; sites?: number[] }>(
+    staticHits: T[],
+    lspHits: T[],
+): T[];
+/** Computes diff-based blast radius from a repository directory or loaded graph. */
 export function blastRadius(
     dirOrGraph: string | WiringGraph,
     optsOrChanged?: BlastOptions | BlastChangedFile[],
     basis?: string,
     opts?: { depth?: number; modules?: unknown },
 ): BlastResult;
+/** Options for `blastRadiusIn`. */
 export interface BlastInOptions {
     basis?: string;
     depth?: number | "all" | string;
     rootDir?: string;
+    baseRef?: string;
+    contractBreaks?: Array<Record<string, unknown>>;
     layerRules?: LayerRuleInput[];
     gitHistory?: Record<string, unknown>;
     includeHistory?: boolean;
     since?: string;
 }
 
+/** Computes blast radius against an explicit list of changed files in an already-loaded graph. */
 export function blastRadiusIn(
     graph: WiringGraph,
     contextDir: string,
@@ -790,14 +1044,36 @@ export function blastRadiusIn(
     depth?: number | "all" | string,
     opts?: BlastInOptions,
 ): BlastResult;
+/** Renders a `BlastResult` as plain CLI text. */
 export function textReport(blast: BlastResult): string;
+/** Renders a `BlastResult` as a Markdown pull-request summary. */
 export function markdownReport(blast: BlastResult, opts?: { root?: string }): string;
+/** Renders a `BlastResult` as a Mermaid flowchart, or `null` when nothing is impacted. */
 export function mermaidDiagram(blast: BlastResult): string | null;
+/** Starts the local interactive HTTP visualization server for a codebase graph. */
 export function startVizServer(opts: VizServerOptions): Promise<{ url: string; port: number; close: () => Promise<void> }>;
+/** Writes a standalone self-contained HTML visualization bundle to `opts.outDir`. */
 export function exportViz(opts: ExportVizOptions): ExportVizResult;
-export function startMcpServer(root?: string, dirOverride?: string, version?: string): void;
-export function health(dir: string, opts?: HealthOptions): HealthResult | Promise<HealthResult>;
-export function healthAsync(dir: string, opts?: HealthOptions): Promise<HealthResult>;
-export function formatHealthText(report: HealthResult): string;
-export function formatHealthMarkdown(report: HealthResult): string;
+/** Starts the Plexer Model Context Protocol (MCP) server over stdio. */
+export function startMcpServer(
+    root?: string,
+    dirOverride?: string,
+    version?: string,
+    opts?: { codeMode?: boolean; legacyTools?: boolean },
+): void;
+/** Runs a full 5-dimension deterministic codebase health scan. */
+export function runHealthScan(repoRoot: string, opts?: HealthScanOptions): Promise<HealthScanResult | HealthCheckResult>;
+/** Runs a fast diff-scoped anti-slop and integrity health gate. */
+export function runHealthCheck(repoRoot: string, opts?: HealthCheckOptions): Promise<HealthCheckResult>;
+/** Builds a directory/file hotspot tree for codebase health metrics. */
+export function runHealthTree(repoRoot: string, opts?: HealthTreeOptions): Promise<HealthTreeResult>;
+/** Previews or applies safe AST autofixers for supported health rules. */
+export function runHealthFix(repoRoot: string, opts?: HealthFixOptions): Promise<HealthFixResult>;
+/** Prepares a bounded 5-lens qualitative review prompt or imports graph-verified findings. */
+export function runHealthReview(repoRoot: string, opts?: HealthReviewOptions): Promise<HealthReviewResult | null>;
+/** Formats a health scan or check result as CLI text. */
+export function formatHealthText(report: HealthResult, opts?: { top?: number; summary?: boolean; groupBy?: string | null; includePreexisting?: boolean }): string;
+/** Formats a health result as JSON, optionally condensed to a grouped summary. */
+export function formatHealthJson(report: HealthResult | HealthTreeResult | HealthFixResult | HealthReviewResult | null, opts?: { summary?: boolean; groupBy?: string | null; top?: number }): string;
+export function formatHealthSarif(report: HealthResult): string;
 

@@ -1,232 +1,128 @@
 /**
  * MCP `plexer_health` dispatch and formatting (`src/mcp/health-tool.js`).
  */
-import { truncateFenceSafeBytes } from '../util/truncate.js';
-import { loadGraphCached } from '../context/graph-store.js';
-import { contextDirFor } from '../context/node-file.js';
+import { loadGraphCached } from "../context/graph-store.js";
+import { contextDirFor } from "../context/node-file.js";
+import { truncateFenceSafeBytes } from "../util/truncate.js";
 
-let healthModPromise;
-const getHealthMods = () => (healthModPromise ??= Promise.all([
-    import('../health/health.js'),
-    import('../health/render.js'),
-]));
+export const MCP_HEALTH_MAX_BYTES = 16000;
+export const HEALTH_MCP_ACTIONS = ["scan", "check", "tree", "fix", "review", "trend"];
+export const HEALTH_MCP_FORMATS = ["text", "json", "sarif"];
 
-const ALLOWED_MCP_HEALTH_ACTIONS = new Set([
-    'status',
-    'scan',
-    'next',
-    'backlog',
-    'show',
-    'tree',
-    'detect',
-    'prompt',
-    'resolve',
-    'suppress',
-    'skip',
-    'wontfix',
-    'reopen',
-    'autofix',
-    'move',
-    'review',
-    'plan',
-]);
+let healthModsPromise;
+const getHealthMods = () => (healthModsPromise ??= Promise.all([import("../health/index.js"), import("../health/format.js")]));
+const optStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+const optNum = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
-const HEALTH_SUBACTION_MAP = {
-    skip: { engineAction: 'plan', subAction: 'skip' },
-    wontfix: { engineAction: 'plan', subAction: 'skip', permanent: true },
-    reopen: { engineAction: 'plan', subAction: 'reopen' },
-};
+export const capMcpBytes = (text, maxBytes = MCP_HEALTH_MAX_BYTES) =>
+    truncateFenceSafeBytes(text, maxBytes, { footer: `… (truncated to MCP ${Number((maxBytes / 1000).toFixed(1))} KB cap)\n` });
+export { capMcpBytes as capHealthText };
 
-const HEALTH_MUTATING_ACTIONS = new Set([
-    'resolve',
-    'suppress',
-    'skip',
-    'wontfix',
-    'reopen',
-    'autofix',
-    'move',
-    'plan',
-]);
-
-const HEALTH_MUTATION_FORMAT_ACTIONS = new Set([
-    'resolve',
-    'skip',
-    'wontfix',
-    'reopen',
-    'suppress',
-]);
-
-const HEALTH_JSON_TOOL_ACTIONS = new Set(['autofix', 'move', 'review', 'plan']);
-
-const HEALTH_FAILED_STATUSES = new Set([
-    'scan_gate_blocked',
-    'attestation_invalid',
-    'not_found',
-    'confirm_required',
-]);
-
-const optStr = (v) => (typeof v === 'string' ? v : undefined);
-const optNonEmptyStr = (v) => (typeof v === 'string' && v ? v : undefined);
-const optNum = (v) => (typeof v === 'number' ? v : undefined);
-const optBoolPair = (a, b) => a === true || b === true;
-
-function capHealthText(text) {
-    return truncateFenceSafeBytes(text, 16000, '\n… (truncated to MCP 8.8 KB cap)\n');
+export function validateReadOnlyBatchHealthOp(item) {
+    const merged = { ...(item?.options && typeof item.options === "object" ? item.options : {}), ...(item ?? {}) };
+    const action = typeof merged.action === "string" ? merged.action.toLowerCase().trim() : "scan";
+    if (action === "fix" && merged.apply === true && merged.dryRun !== true && merged.dry_run !== true) {
+        return { ok: false, error: 'plexer_batch is read-only and rejects mutating health action "fix" with apply: true (use plexer_health or `plexer health fix --apply`)' };
+    }
+    if (action === "review" && (merged.importFile !== undefined || merged.import !== undefined)) {
+        return { ok: false, error: 'plexer_batch is read-only and rejects mutating health action "review" with importFile/import (use plexer_health or `plexer health review --import`)' };
+    }
+    if (merged.save === true) {
+        return { ok: false, error: "plexer_batch is read-only and rejects mutating health option save: true (use plexer_health or `plexer health scan --save`)" };
+    }
+    const safeArgs = { ...(item ?? {}), stateless: true, save: false };
+    if (safeArgs.options && typeof safeArgs.options === "object") safeArgs.options = { ...safeArgs.options, stateless: true, save: false };
+    return { ok: true, safeArgs };
 }
 
-function formatShowHealthText(res) {
-    if (res.view === 'concerns') {
-        const lines = [`concerns (${res.count ?? 0}):`];
-        for (const c of res.concerns ?? []) {
-            lines.push(`- [${c.type ?? 'concern'}] ${c.file ?? ''} — ${c.summary ?? ''}`);
+function binarySearchCap(total, renderAt, maxBytes) {
+    let lo = 0, hi = total, best = renderAt(0);
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const candidate = renderAt(mid);
+        if (Buffer.byteLength(candidate, "utf8") <= maxBytes) { best = candidate; lo = mid + 1; }
+        else hi = mid - 1;
+    }
+    return best;
+}
+
+function capHealthJson(res, rawText, maxBytes = MCP_HEALTH_MAX_BYTES) {
+    if (Buffer.byteLength(rawText, "utf8") <= maxBytes) return rawText;
+    if (res && typeof res === "object" && Array.isArray(res.findings)) {
+        const total = res.findings.length;
+        const best = binarySearchCap(total, (k) => JSON.stringify({ ...res, findings: res.findings.slice(0, k), truncated: true, totalFindings: total, omittedFindings: total - k }), Math.max(0, maxBytes - 1));
+        if (Buffer.byteLength(best, "utf8") + 1 <= maxBytes) return `${best}\n`;
+    }
+    const compact = `${JSON.stringify({ truncated: true, mode: res?.mode ?? "health", score: res?.score ?? null, totalFindings: Array.isArray(res?.findings) ? res.findings.length : undefined, summary: "Output exceeded MCP 16 KB cap; pass --in or --only to narrow scope." })}\n`;
+    if (Buffer.byteLength(compact, "utf8") <= maxBytes) return compact;
+    return `${JSON.stringify({ truncated: true, mode: String(res?.mode ?? "health").slice(0, 32) })}\n`;
+}
+
+export function capHealthSarif(rawText, maxBytes = MCP_HEALTH_MAX_BYTES) {
+    if (Buffer.byteLength(rawText, "utf8") <= maxBytes) return rawText;
+    try {
+        const sarif = JSON.parse(rawText), runs = Array.isArray(sarif?.runs) ? sarif.runs : [];
+        if (runs.length > 0) {
+            const total = runs.reduce((acc, r) => acc + (Array.isArray(r?.results) ? r.results.length : 0), 0);
+            const best = binarySearchCap(total, (limitTotal) => {
+                let rem = limitTotal;
+                return JSON.stringify({
+                    ...sarif,
+                    runs: runs.map((r) => {
+                        const list = Array.isArray(r?.results) ? r.results : [];
+                        const take = Math.min(list.length, rem); rem -= take;
+                        const omitted = list.length - take;
+                        return { ...r, results: list.slice(0, take), properties: omitted > 0 ? { ...(r?.properties ?? {}), truncated: true, totalResults: list.length, omittedResults: omitted } : r?.properties };
+                    }),
+                });
+            }, maxBytes);
+            if (Buffer.byteLength(best, "utf8") <= maxBytes) return `${best}\n`;
         }
-        return `${lines.join('\n')}\n`;
-    }
-    if (res.view === 'dimension') {
-        const d = res.dimension ?? {};
-        const scoreStr = d.score !== null && d.score !== undefined ? `${d.score}%` : 'unassessed';
-        const lines = [`plexer health show ${d.id ?? d.name ?? ''} (${scoreStr}, ${res.count ?? 0} issues):`];
-        for (const iss of res.items ?? []) {
-            lines.push(`- [${iss.tier}/${iss.severity}] ${iss.id} — ${iss.summary}`);
-        }
-        return `${lines.join('\n')}\n`;
-    }
-    const lines = [`plexer health show — ${res.count ?? 0} of ${res.total_matching ?? res.count ?? 0} issues:`];
-    for (const iss of res.items ?? []) {
-        lines.push(`- [${iss.tier}/${iss.severity}] ${iss.id} — ${iss.summary}`);
-        if (iss.code_excerpt) {
-            for (const line of String(iss.code_excerpt).split('\n')) {
-                lines.push(`    ${line}`);
-            }
-        }
-    }
-    return `${lines.join('\n')}\n`;
+    } catch { /* fallback to minimal SARIF */ }
+    return `${JSON.stringify({ $schema: "https://json.schemastore.org/sarif-2.1.0.json", version: "2.1.0", runs: [] })}\n`;
 }
 
-function formatDetectHealthText(res) {
-    const lines = [`plexer health detect (${res.detector ?? 'all'}) — ${res.count ?? 0} finding(s):`];
-    for (const it of res.items ?? []) {
-        lines.push(`- [${it.tier}/${it.severity}/${it.detector}] ${it.file}:${it.span} — ${it.summary}`);
-    }
-    return `${lines.join('\n')}\n`;
-}
-
-function formatMcpHealthMutationResult(rawAction, res, fmt) {
-    if (HEALTH_FAILED_STATUSES.has(res.status)) {
-        return { text: res.message || res.error || JSON.stringify(res), isError: true };
-    }
-    if (fmt === 'json') {
-        return { text: JSON.stringify(res, null, 2), isError: false };
-    }
-    if (rawAction === 'resolve') {
-        const ids = res.resolved_ids || [];
-        return {
-            text: `✓ Resolved ${ids.length} finding(s): ${ids.join(', ')} (Strict: ${res.scores?.strict}%)\n`,
-            isError: false,
-        };
-    }
-    if (rawAction === 'reopen') {
-        const ids = res.reopened_ids || [];
-        return {
-            text: `✓ Reopened ${ids.length} finding(s): ${ids.join(', ')} (Strict: ${res.scores?.strict}%)\n`,
-            isError: false,
-        };
-    }
-    const ids = res.skipped_ids || [];
-    return {
-        text: `✓ Marked ${ids.length} finding(s) as ${res.status}: ${ids.join(', ')} (Strict: ${res.scores?.strict}%)\n`,
-        isError: false,
-    };
-}
-
-function parseHealthTargetPatterns(args) {
-    if (args.pattern) return [String(args.pattern)];
-    if (Array.isArray(args.patterns)) return args.patterns.map(String);
-    if (typeof args.patterns === 'string') return [args.patterns];
-    return typeof args.target === 'string' && args.target.trim() ? [args.target.trim()] : undefined;
-}
-
-function buildMcpHealthOptions(rawAction, args, mapped, dirOverride) {
-    return {
-        contextDir: dirOverride,
-        action: mapped?.engineAction ?? rawAction,
-        subAction: mapped?.subAction ?? optStr(args.subAction),
-        patterns: parseHealthTargetPatterns(args),
-        count: optNum(args.count),
-        cluster: optStr(args.cluster),
-        group: optStr(args.group),
-        explain: args.explain === true,
-        lanes: args.lanes === true,
-        status: optStr(args.status),
-        chronic: args.chronic === true,
-        code: args.code === true,
-        byDetector: optBoolPair(args.by_detector, args.byDetector),
-        readOnly: optBoolPair(args.read_only, args.readOnly),
-        stateless: args.stateless === true,
-        dryRun: optBoolPair(args.dry_run, args.dryRun),
-        note: optStr(args.note),
-        reason: optStr(args.reason),
-        attest: optStr(args.attest),
-        confirm: args.confirm === true,
-        permanent: mapped?.permanent ?? Boolean(args.permanent),
-        falsePositive: Boolean(args.false_positive ?? args.falsePositive),
-        detector: optStr(args.detector) ?? (rawAction === 'detect' ? optStr(args.target) : undefined),
-        diff: args.diff === true ? (optStr(args.base) ?? true) : undefined,
-        base: optStr(args.base),
-        in: optNonEmptyStr(args.in),
-        only: optStr(args.only),
-        skip: optStr(args.skip),
-        max: optNum(args.max) ?? optNum(args.limit) ?? 10,
-        from: optStr(args.from),
-        to: optStr(args.to),
-        prepare: args.prepare === true,
-        importFile: optStr(args.importFile),
-        fixer: optStr(args.fixer) ?? (rawAction === 'autofix' ? optStr(args.target) : undefined),
-    };
-}
-
-function formatMcpHealthOutput(rawAction, res, fmt, formatHealthMarkdown, formatHealthText) {
-    if (rawAction === 'prompt') return { text: capHealthText(res.prompt), isError: false };
-    if (rawAction === 'tree') return { text: capHealthText(res.tree_text), isError: false };
-    if (rawAction === 'detect') {
-        const text = fmt === 'json' ? JSON.stringify(res, null, 2) : capHealthText(formatDetectHealthText(res));
-        return { text, isError: false };
-    }
-    if (HEALTH_MUTATION_FORMAT_ACTIONS.has(rawAction)) {
-        return formatMcpHealthMutationResult(rawAction, res, fmt);
-    }
-    if (HEALTH_JSON_TOOL_ACTIONS.has(rawAction)) {
-        const failed = res?.ok === false || Boolean(res?.error);
-        return { text: capHealthText(JSON.stringify(res, null, 2)), isError: failed };
-    }
-    if (rawAction === 'show' && fmt !== 'json') return { text: capHealthText(formatShowHealthText(res)), isError: false };
-    if (fmt === 'json') return { text: JSON.stringify(res, null, 2), isError: false };
-    const text = fmt === 'markdown' ? formatHealthMarkdown(res) : formatHealthText(res);
-    return { text: capHealthText(text), isError: false };
-}
+const capHealthOutput = (res, fmt, text) => (fmt === "json" ? capHealthJson(res, text) : fmt === "sarif" ? capHealthSarif(text) : capMcpBytes(text));
+const parseInPaths = (args) => (Array.isArray(args.in) ? args.in.map(String).filter(Boolean) : (optStr(args.in) ? [optStr(args.in)] : (optStr(args.path) ? [optStr(args.path)] : undefined)));
 
 export async function runSingleHealthTool(root, rawArgs, dirOverride, { noGraphMessage, onMutate } = {}) {
-    const baseOpts = rawArgs?.options && typeof rawArgs.options === 'object' ? rawArgs.options : {};
-    const args = { ...baseOpts, ...(rawArgs ?? {}) };
-    const rawAction = typeof args.action === 'string' ? args.action.toLowerCase() : 'status';
-    if (!ALLOWED_MCP_HEALTH_ACTIONS.has(rawAction)) {
-        return {
-            text: `invalid health action "${rawAction}" — allowed: ${[...ALLOWED_MCP_HEALTH_ACTIONS].join(', ')}`,
-            isError: true,
-        };
-    }
-    if (!loadGraphCached(contextDirFor(root, dirOverride))) {
-        return { text: noGraphMessage || 'no graph found — run `plexer build` first', isError: true };
-    }
+    const args = { ...(rawArgs?.options && typeof rawArgs.options === "object" ? rawArgs.options : {}), ...(rawArgs ?? {}) };
+    const action = typeof args.action === "string" ? args.action.toLowerCase().trim() : "scan";
+    if (!HEALTH_MCP_ACTIONS.includes(action)) return { text: `invalid health action "${action}" — allowed: ${HEALTH_MCP_ACTIONS.join(", ")}`, isError: true };
+    if (!loadGraphCached(contextDirFor(root, dirOverride))) return { text: noGraphMessage || "no graph found — run `plexer build` first", isError: true };
 
-    const mapped = HEALTH_SUBACTION_MAP[rawAction];
-    const [{ health, healthAsync }, { formatHealthMarkdown, formatHealthText }] = await getHealthMods();
-    const healthOpts = buildMcpHealthOptions(rawAction, args, mapped, dirOverride);
-    const useAsync = (rawAction === 'autofix' || rawAction === 'move') && typeof healthAsync === 'function';
-    const res = useAsync ? await healthAsync(root, healthOpts) : health(root, healthOpts);
-    if ((HEALTH_MUTATING_ACTIONS.has(rawAction) || rawAction === 'scan') && !healthOpts.dryRun && !healthOpts.stateless) {
-        onMutate?.(root);
+    const [healthApi, fmtApi] = await getHealthMods();
+    const fmt = args.format === "json" ? "json" : args.format === "sarif" ? "sarif" : "text";
+    const inPaths = parseInPaths(args);
+    const fmtScanCheck = (res) => (fmt === "json" ? fmtApi.formatHealthJson(res) : fmt === "sarif" ? fmtApi.formatHealthSarif(res) : fmtApi.formatHealthText(res, { top: optNum(args.top) ?? optNum(args.limit) ?? 25, summary: args.summary === true }));
+
+    try {
+        if (action === "scan" || action === "check") {
+            const res = action === "scan"
+                ? await healthApi.runHealthScan(root, { contextDir: dirOverride, diff: args.diff === true ? (optStr(args.base) ?? true) : optStr(args.diff), base: optStr(args.base), in: inPaths, only: optStr(args.only), failOn: optStr(args.failOn ?? args.fail_on), save: args.save === true, stateless: args.stateless === true })
+                : await healthApi.runHealthCheck(root, { contextDir: dirOverride, base: optStr(args.base) ?? optStr(args.target), in: inPaths, only: optStr(args.only), failOn: optStr(args.failOn ?? args.fail_on) });
+            if (action === "scan" && !args.stateless) onMutate?.(root);
+            const failed = Boolean(res.failCheck?.failed);
+            return { text: capHealthOutput(res, fmt, fmtScanCheck(res)), isError: failed, thresholdFailed: failed };
+        }
+        if (action === "tree") {
+            const res = await healthApi.runHealthTree(root, { contextDir: dirOverride, dir: optStr(args.subdir) ?? optStr(args.target) ?? inPaths?.[0] ?? "", stateless: args.stateless === true });
+            return { text: capHealthOutput(res, fmt, fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthTree(res, { depth: optNum(args.depth) ?? 2, sort: optStr(args.sort) ?? "issues", detail: args.detail === true })), isError: false };
+        }
+        if (action === "trend") {
+            const res = healthApi.runHealthTrend(root, { contextDir: dirOverride, scope: optStr(args.scope) ?? "repo", limit: optNum(args.top) ?? optNum(args.limit) ?? 10 });
+            return { text: capHealthOutput(res, fmt, fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthTrend(res)), isError: false };
+        }
+        if (action === "fix") {
+            const apply = args.apply === true && args.dryRun !== true && args.dry_run !== true;
+            const res = await healthApi.runHealthFix(root, { contextDir: dirOverride, rule: optStr(args.rule) ?? optStr(args.target), in: inPaths, apply });
+            if (apply && res.filesChanged > 0) onMutate?.(root);
+            return { text: capHealthOutput(res, fmt, fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthFix(res)), isError: res.ok === false };
+        }
+        const lenses = Array.isArray(args.lenses) ? args.lenses.map(String).filter(Boolean) : (optStr(args.lens) ? optStr(args.lens).split(",").map((s) => s.trim()).filter(Boolean) : undefined);
+        const res = await healthApi.runHealthReview(root, { contextDir: dirOverride, diff: args.diff === true ? (optStr(args.base) ?? true) : optStr(args.diff), base: optStr(args.base), prepare: args.prepare === true, importFile: args.importFile ?? args.import ?? undefined, lenses, top: optNum(args.top) ?? 20 });
+        return { text: capHealthOutput(res, fmt, fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthReview(res)), isError: res.ok === false };
+    } catch (err) {
+        return { text: `plexer health ${action}: ${err?.message || String(err)}`, isError: true };
     }
-    const fmt = args.format === 'json' ? 'json' : args.format === 'markdown' ? 'markdown' : 'text';
-    return formatMcpHealthOutput(rawAction, res, fmt, formatHealthMarkdown, formatHealthText);
 }
