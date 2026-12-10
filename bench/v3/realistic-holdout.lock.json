@@ -1,0 +1,14 @@
+{
+  "suite": "plexer-v3-realistic",
+  "lockedAt": "2026-12-04T16:05:48.733Z",
+  "holdoutIds": [
+    "R4",
+    "R5",
+    "R6"
+  ],
+  "hashes": {
+    "R4": "6918f859352e4920ebd3e5ca69b50b9e2804f5884303a291a8953f717ef70098",
+    "R5": "f7d8fec7469d94a27fb3cfd41f8468c664d4b9f1da286f41c50bbf7c90c0ddb7",
+    "R6": "01a6a9642ab0ac979647d9fb2397750f78548ca35649e75534153d6895309713"
+  }
+}

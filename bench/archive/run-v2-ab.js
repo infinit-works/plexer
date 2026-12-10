@@ -10,13 +10,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { ALL_V2_TASKS } from "./v2-tasks.js";
-import { auditSuiteLeakage } from "./audit-leakage.js";
-import { verifyTaskExecution } from "./verify-exec.js";
-import { computeApiCostUsd, MODEL_PRICING_USD_PER_M, PRICING_TABLE_VERSION } from "./cost-model.js";
-import { aggregateTrials, summarizePairedSuite } from "./stats.js";
+import { ALL_V2_TASKS } from "../v2-tasks.js";
+import { auditSuiteLeakage } from "../audit-leakage.js";
+import { verifyTaskExecution } from "../verify-exec.js";
+import { computeApiCostUsd, MODEL_PRICING_USD_PER_M, PRICING_TABLE_VERSION } from "../cost-model.js";
+import { aggregateTrials, summarizePairedSuite } from "../stats.js";
 import { ensureV2BaseRepos } from "./ensure-base.js";
-import { checkRunConfigSymmetry, checkWorktreeIsolation, gradeTaskArm, parseTranscript } from "./grade.js";
+import { checkRunConfigSymmetry, checkWorktreeIsolation, gradeTaskArm, parseTranscript } from "../grade.js";
 import {
     attachProcessTimeout,
     buildAgyCliArgs,
@@ -29,7 +29,7 @@ import {
     pickOrchResultMeta,
     resolveAgyModelConfig,
     shutdownBenchDaemon,
-} from "./agy-bench-helper.js";
+} from "../agy-bench-helper.js";
 
 const CORE_MODELS = [
     "opus",
@@ -173,7 +173,7 @@ function gradeV2TaskArm(task, workDir, parsed, useDocker) {
 }
 
 export function buildV2PreflightSummary(opts = {}) {
-    const holdoutPath = resolve(import.meta.dirname, "v2-holdout.json");
+    const holdoutPath = resolve(import.meta.dirname, "..", "v2-holdout.json");
     const holdoutManifest = existsSync(holdoutPath)
         ? JSON.parse(readFileSync(holdoutPath, "utf8"))
         : null;
@@ -357,13 +357,13 @@ async function runModelSuite(modelName, opts, selectedTasks, preparedBases) {
         "For code-edit tasks, apply the requested changes directly to all required files in the repository.",
         "Do NOT run slow full-repository test suites, Docker builds, or package installs — focus on accurate code localization and surgical edits.",
     ].join("\n");
-    const skillMdRaw = readFileSync(resolve(import.meta.dirname, "../SKILL.md"), "utf8");
+    const skillMdRaw = readFileSync(resolve(import.meta.dirname, "../../SKILL.md"), "utf8");
     const skillBody = skillMdRaw.replace(/^---\n[\s\S]*?\n---\n*/, "").trim();
-    const agyRuleBody = readFileSync(resolve(import.meta.dirname, "../rules/AGENTS.md"), "utf8").trim();
+    const agyRuleBody = readFileSync(resolve(import.meta.dirname, "../../rules/AGENTS.md"), "utf8").trim();
 
     const coldSysFile = join(logDir, "cold-system.txt");
     const plexerSysFile = join(logDir, "plexer-system.txt");
-    const plexerHookClient = resolve(import.meta.dirname, "../bin/plexer-hook-client.cjs");
+    const plexerHookClient = resolve(import.meta.dirname, "../../bin/plexer-hook-client.cjs");
     const plexerHooksSettingsFile = join(logDir, "plexer-hooks-settings.json");
     writeFileSync(coldSysFile, `${basePrompt}\n`, "utf8");
     writeFileSync(plexerSysFile, `${basePrompt}\n\n${skillBody}\n`, "utf8");

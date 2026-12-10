@@ -20,11 +20,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { V3_TASKS, gradeTextRubric, verifyHoldoutLockFile } from "./tasks.js";
 import { STRESS_TASKS, verifyStressHoldoutLockFile } from "./stress-tasks.js";
+import { REALISTIC_BASE_BENCH_ADDENDUM, REALISTIC_TASKS, verifyRealisticHoldoutLockFile } from "./realistic-tasks.js";
+import { EDGE_TASKS, verifyEdgeHoldoutLockFile } from "./edge-tasks.js";
+import { PEAK_TASKS, verifyPeakHoldoutLockFile } from "./peak-tasks.js";
 import { ensureV3Bases, PLEXER_ROOT, V3_BASE_DIR } from "./ensure-base.js";
 import { auditSourceAntiGaming, auditSuiteLeakage } from "../audit-leakage.js";
 import { computeApiCostUsd, MODEL_PRICING_USD_PER_M, PRICING_TABLE_VERSION, resolveModelPricing } from "../cost-model.js";
 import { checkCrossArmCacheIsolation, parseTranscript } from "../grade.js";
-import { aggregateTrials, summarizePairedSuite } from "../stats.js";
+import { aggregateTrials, quantile, summarizePairedSuite } from "../stats.js";
 import {
     attachProcessTimeout,
     buildAgyCliArgs,
@@ -72,12 +75,45 @@ const BASE_BENCH_PROMPT = [
     "When implementing code changes, edit the repository files cleanly and run the existing test suite to verify.",
 ].join("\n");
 
+const RUN_AB_USAGE = `Usage: node bench/v3/run-ab.js [options]
+
+Plexer v3/v4 Uncontaminated Live Paired A/B Benchmark Runner.
+
+Options:
+  --suite <name>           Benchmark suite: v3 | stress | realistic | edge | peak (default: v3)
+  --model <spec>           Model alias(es), comma-separated, or preset: core|all|gemini|claude
+                           (default: orch-neon-high-hydrogen-high)
+  --harness <kind>         Execution harness: auto | agy | claude (default: auto)
+  --effort <level>         Override reasoning effort (low|medium|high|xhigh)
+  --trials <n>             Paired trials per task (default: 3)
+  --split <name>           Task split filter: all | train | holdout (default: all)
+  --tasks <ids>            Comma-separated task IDs to run (default: all)
+  --max-usd <amount>       Hard spend cap in USD before stopping (default: 75)
+  --min-5h <pct>           Minimum 5h quota % guardrail (default: 35)
+  --min-weekly <pct>       Minimum weekly quota % guardrail (default: 60)
+  --timeout-sec <sec>      Per-turn timeout in seconds (default: 420)
+  --task-concurrency <n>   Parallel task workers (1-4; cold/plexer stay sequential per pair; default: 1)
+  --quota-cmd <cmd>        Shell command outputting JSON quota percentages
+  --out <path>             Custom output JSON path (single-model runs)
+  --env <K=V>              Extra env var passed to BOTH arms (repeatable)
+  --plexer-env <K=V>       Extra env var passed ONLY to plexer arm (repeatable)
+  --resume                 Resume from existing output JSON
+  --dry-run                Verify locks, leakage, and resolved config without launching agents
+  -h, --help               Print this usage message and exit 0
+
+Examples:
+  node bench/v3/run-ab.js --dry-run
+  node bench/v3/run-ab.js --suite edge --dry-run
+  node bench/v3/run-ab.js --suite edge --model neon-high --trials 1
+`;
+
 function parseCliArgs(argv) {
     const getVal = (flag, dflt = null) => {
         const idx = argv.indexOf(flag);
         return idx >= 0 && argv[idx + 1] && !argv[idx + 1].startsWith("--") ? argv[idx + 1] : dflt;
     };
-    const modelArg = getVal("--model", "orch-neon-high-hydrogen-high");
+    const help = argv.includes("--help") || argv.includes("-h");
+    const modelArg = getVal("--model", null) || getVal("--models", "orch-neon-high-hydrogen-high");
     const models = modelArg === "core" || modelArg === "all"
         ? [...CORE_V3_MODELS]
         : modelArg === "gemini"
@@ -115,6 +151,7 @@ function parseCliArgs(argv) {
         }
     }
     return {
+        help,
         models,
         harness,
         effortOverride,
@@ -517,48 +554,96 @@ async function runSingleArm({
     const randId = randomBytes(6).toString("hex");
     const cacheIsolateNonce = randomBytes(16).toString("hex");
     const workDir = join(V3_TMP_ROOT, `plexer-v3-${task.id.toLowerCase()}-${arm}-t${trial}-${randId}`);
-    const baseSubdir = arm === "plexer" ? "indexed" : "clean";
-    const srcBase = join(V3_BASE_DIR, baseSubdir, task.repo);
+    const unindexedPlexer = Boolean(task.unindexedPlexerArm);
+    const workspaceRoots = Array.isArray(task.workspaceRoots) && task.workspaceRoots.length > 0 ? task.workspaceRoots : null;
+    const baseSubdir = arm === "plexer" && !unindexedPlexer ? "indexed" : "clean";
+    const srcBase = typeof task.materializeRepo === "function" ? null : join(V3_BASE_DIR, baseSubdir, task.repo);
     const sockPath = join(V3_TMP_ROOT, `plexerd-v3-${randId}.sock`);
     const logPath = join(logDir, `${task.id}-${arm}-t${trial}-${randId}.jsonl`);
     const claudeSysFile = harness === "claude" ? join(logDir, `${task.id}-${arm}-t${trial}-${randId}-sys.txt`) : null;
     let overlayBuildMs = 0;
 
-    cpSync(srcBase, workDir, { recursive: true, preserveTimestamps: true });
-    if (typeof task.setupOverlay === "function") {
-        task.setupOverlay(workDir);
-        try {
-            execFileSync("git", ["add", "-A"], { cwd: workDir, stdio: "ignore" });
-            execFileSync("git", ["commit", "-q", "-m", "bench-overlay"], {
-                cwd: workDir,
-                stdio: "ignore",
-                env: { ...process.env, GIT_AUTHOR_NAME: "bench", GIT_AUTHOR_EMAIL: "bench@example.com", GIT_COMMITTER_NAME: "bench", GIT_COMMITTER_EMAIL: "bench@example.com" },
-            });
-        } catch { /* ignore if nothing to commit */ }
-        if (arm === "plexer") {
-            const tBuild = Date.now();
-            execFileSync(process.execPath, [join(PLEXER_ROOT, "bin", "plexer.js"), "build", workDir], {
-                cwd: workDir,
+    const buildPlexerRoots = () => {
+        const tBuild = Date.now();
+        const targets = workspaceRoots ? workspaceRoots.map((sub) => join(workDir, sub)) : [workDir];
+        for (const targetDir of targets) {
+            execFileSync(process.execPath, [join(PLEXER_ROOT, "bin", "plexer.js"), "build", targetDir], {
+                cwd: targetDir,
                 stdio: "ignore",
                 env: { ...process.env, PLEXER_NO_DAEMON: "1", TMPDIR: V3_TMP_ROOT },
             });
-            overlayBuildMs = Date.now() - tBuild;
+        }
+        overlayBuildMs += Date.now() - tBuild;
+    };
+
+    const commitGitRoots = () => {
+        const gitDirs = workspaceRoots
+            ? [...workspaceRoots.map((sub) => join(workDir, sub)), ...(existsSync(join(workDir, ".git")) ? [workDir] : [])]
+            : [workDir];
+        for (const gDir of gitDirs) {
+            if (!existsSync(join(gDir, ".git"))) continue;
+            try {
+                execFileSync("git", ["add", "-A"], { cwd: gDir, stdio: "ignore" });
+                execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "bench-overlay"], {
+                    cwd: gDir,
+                    stdio: "ignore",
+                    env: { ...process.env, GIT_AUTHOR_NAME: "bench", GIT_AUTHOR_EMAIL: "bench@example.com", GIT_COMMITTER_NAME: "bench", GIT_COMMITTER_EMAIL: "bench@example.com" },
+                });
+            } catch { /* ignore if nothing to commit */ }
+        }
+    };
+
+    if (typeof task.materializeRepo === "function") {
+        task.materializeRepo(workDir);
+        if (arm === "plexer" && !unindexedPlexer) {
+            buildPlexerRoots();
+        } else if (arm === "cold" && workspaceRoots) {
+            rmSync(join(workDir, "plexer"), { recursive: true, force: true });
+        }
+    } else {
+        cpSync(srcBase, workDir, { recursive: true, preserveTimestamps: true });
+    }
+    if (typeof task.setupOverlay === "function") {
+        task.setupOverlay(workDir);
+        commitGitRoots();
+        if (arm === "plexer" && !unindexedPlexer) {
+            buildPlexerRoots();
         }
     }
-    if (arm === "plexer") purgeSessionFiles(workDir);
+    if (arm === "plexer" && unindexedPlexer) {
+        // Ensure cold first-run build tax is measured inside session wall time (no pre-built index).
+        rmSync(join(workDir, "plexer"), { recursive: true, force: true });
+        if (workspaceRoots) {
+            for (const sub of workspaceRoots) {
+                rmSync(join(workDir, sub, "plexer"), { recursive: true, force: true });
+            }
+        }
+    }
+    if (arm === "plexer") {
+        purgeSessionFiles(workDir);
+        if (workspaceRoots) {
+            for (const sub of workspaceRoots) {
+                purgeSessionFiles(join(workDir, sub));
+            }
+        }
+    }
+
+    const effectiveBasePrompt = task.group?.startsWith("realistic_")
+        ? `${BASE_BENCH_PROMPT}\n${REALISTIC_BASE_BENCH_ADDENDUM}`
+        : BASE_BENCH_PROMPT;
 
     if (harness === "claude") {
         const noncePrefix = `<!-- bench-isolate-nonce: ${cacheIsolateNonce} -->\n`;
         const sysBody = arm === "plexer"
-            ? `${noncePrefix}${BASE_BENCH_PROMPT}\n\n${skillBody}\n`
-            : `${noncePrefix}${BASE_BENCH_PROMPT}\n\nIMPORTANT: Do NOT run \`plexer\` commands; use standard repository tools only.\n`;
+            ? `${noncePrefix}${effectiveBasePrompt}\n\n${skillBody}\n`
+            : `${noncePrefix}${effectiveBasePrompt}\n\nIMPORTANT: Do NOT run \`plexer\` commands; use standard repository tools only.\n`;
         writeFileSync(claudeSysFile, sysBody, "utf8");
     } else {
         configureAgyWorktreeArm({
             workDir,
             arm,
             modelCfg,
-            basePrompt: BASE_BENCH_PROMPT,
+            basePrompt: effectiveBasePrompt,
             agyRuleBody,
             agyHooksJson,
             suiteDesc: "Plexer v3 uncontaminated benchmarking",
@@ -567,11 +652,17 @@ async function runSingleArm({
         });
     }
 
+    const workspacePathsEnv = workspaceRoots
+        ? { ANTIGRAVITY_WORKSPACE_PATHS: workspaceRoots.map((sub) => join(workDir, sub)).join(":") }
+        : {};
     const runEnv = {
         ...process.env,
         ...(harness === "agy" && sterileHome ? sterileHome.envOverlay : {}),
         ...sharedEnv,
         ...(arm === "plexer" ? plexerEnv : {}),
+        ...(task.env || {}),
+        ...workspacePathsEnv,
+        PYTHONDONTWRITEBYTECODE: "1",
         TMPDIR: V3_TMP_ROOT,
         PLEXER_DAEMON_SOCK: sockPath,
         PLEXER_ENABLE_BENCH_HOOKS: arm === "plexer" ? "1" : "0",
@@ -579,9 +670,10 @@ async function runSingleArm({
         ...(arm === "cold" ? { PLEXER_DISABLED: "1", PLEXER_BENCH_HIDE_CLI: "1" } : {}),
     };
 
+    const firstPrompt = typeof task.prompt === "function" ? task.prompt() : task.prompt;
     const prompts = Array.isArray(task.turns)
-        ? task.turns
-        : [typeof task.prompt === "function" ? task.prompt() : task.prompt];
+        ? (firstPrompt ? [firstPrompt, ...task.turns] : task.turns)
+        : [firstPrompt];
     let cid = null;
     let totalDurationMs = 0;
     let streamThinkingTokens = 0;
@@ -619,7 +711,11 @@ async function runSingleArm({
                 });
             cid = turnRes.conversationId || cid;
             totalDurationMs += turnRes.durationMs;
-            streamThinkingTokens += turnRes.thinkingTokens || 0;
+            if (harness === "claude") {
+                streamThinkingTokens += turnRes.thinkingTokens || 0;
+            } else if ((turnRes.thinkingTokens || 0) > 0) {
+                streamThinkingTokens = Math.max(streamThinkingTokens, turnRes.thinkingTokens);
+            }
             lastExitCode = turnRes.exitCode;
             if (turnRes.timedOut) anyTimedOut = true;
             if (turnRes.authOrQuotaError) authOrQuotaError = turnRes.authOrQuotaError;
@@ -685,13 +781,29 @@ async function runSingleArm({
     // Grade BEFORE cleaning up worktree!
     let passed = false;
     let gradeDetail = null;
+    const GENERATED_CACHE_RE = /(?:^|\/)(?:__pycache__\/|[^/]+\.py[co]$|\.pytest_cache\/)|^(?:plexer|\.agents?|\.gemini|\.claude)\//i;
     const modSet = new Set();
-    for (const gitArgs of [["diff", "--name-only"], ["diff", "--cached", "--name-only"]]) {
-        try {
-            const diffOut = execFileSync("git", gitArgs, { cwd: workDir, encoding: "utf8" }).trim();
-            for (const f of diffOut ? diffOut.split("\n").filter(Boolean) : []) modSet.add(f);
-        } catch {
-            // ignore
+    const diffRoots = workspaceRoots
+        ? [
+            ...workspaceRoots.map((sub) => ({ prefix: `${sub}/`, dir: join(workDir, sub) })),
+            ...(existsSync(join(workDir, ".git")) ? [{ prefix: "", dir: workDir }] : []),
+        ]
+        : [{ prefix: "", dir: workDir }];
+    for (const { prefix, dir } of diffRoots) {
+        for (const gitArgs of [
+            ["diff", "--name-only"],
+            ["diff", "--cached", "--name-only"],
+            ["ls-files", "--others", "--exclude-standard"],
+        ]) {
+            try {
+                const diffOut = execFileSync("git", gitArgs, { cwd: dir, encoding: "utf8" }).trim();
+                for (const f of diffOut ? diffOut.split("\n").filter(Boolean) : []) {
+                    const norm = f.replace(/\\/g, "/");
+                    if (!GENERATED_CACHE_RE.test(norm)) modSet.add(`${prefix}${norm}`);
+                }
+            } catch {
+                // ignore
+            }
         }
     }
     const modifiedFiles = [...modSet];
@@ -767,6 +879,17 @@ async function runSingleArm({
         preToolProtojsonErrors: parsed.preToolProtojsonErrors || 0,
         preToolDenies: parsed.preToolDenies || 0,
         preToolOverwrites: parsed.preToolOverwrites || 0,
+        plexerCliCalls: parsed.plexerCliCalls || 0,
+        plexerSubcommands: parsed.plexerSubcommands || {},
+        codeGrepTotal: parsed.codeGrepTotal || 0,
+        codeGrepRewritten: parsed.codeGrepRewritten || 0,
+        codeGrepBypassed: parsed.codeGrepBypassed || 0,
+        grepBypassReasons: parsed.grepBypassReasons || {},
+        shellSliceTotal: parsed.shellSliceTotal || 0,
+        shellSliceRewritten: parsed.shellSliceRewritten || 0,
+        rewriteBreakdown: parsed.rewriteBreakdown || {},
+        unboundedCodeReads: parsed.unboundedCodeReads || 0,
+        effectivePlexerActivationPct: parsed.effectivePlexerActivationPct ?? null,
         searchMs: parsed.searchMs ?? 0,
         totalMs: parsed.totalMs || totalDurationMs,
         plexerBuildMs: overlayBuildMs,
@@ -778,11 +901,88 @@ async function runSingleArm({
     };
 }
 
+function round2(n) {
+    return Number(Number(n || 0).toFixed(2));
+}
+
+function summarizeDeltaDistribution(values) {
+    const finite = values.filter((v) => typeof v === "number" && Number.isFinite(v));
+    if (finite.length === 0) {
+        return { min: null, p10: null, median: null, p90: null, max: null };
+    }
+    return {
+        min: round2(quantile(finite, 0)),
+        p10: round2(quantile(finite, 0.1)),
+        median: round2(quantile(finite, 0.5)),
+        p90: round2(quantile(finite, 0.9)),
+        max: round2(quantile(finite, 1)),
+    };
+}
+
+/**
+ * Full-Spectrum Range Statistics (`bestUsdTask`, `worstUsdTask`, `bestWallTask`, `worstWallTask`,
+ * plus `{ min, p10, median, p90, max }` distributions for USD and wall-time % deltas).
+ * Lower (more negative) deltaPct = better savings/speedup.
+ */
+export function computeSpectrum(entries) {
+    const usdRows = [];
+    const wallRows = [];
+    for (const item of entries || []) {
+        const taskId = item.id || item.taskId || "unknown";
+        const group = item.group || item.split || null;
+        const repo = item.repo || null;
+        const coldUsd = Number(item.cold?.apiCostUsd ?? 0);
+        const plexerUsd = Number(item.plexer?.apiCostUsd ?? 0);
+        if (Number.isFinite(coldUsd) && Number.isFinite(plexerUsd) && coldUsd > 0) {
+            usdRows.push({
+                taskId,
+                group,
+                repo,
+                coldUsd: Number(coldUsd.toFixed(6)),
+                plexerUsd: Number(plexerUsd.toFixed(6)),
+                deltaPct: round2(((plexerUsd - coldUsd) / coldUsd) * 100),
+            });
+        }
+        const coldWallMs = Number(item.cold?.totalMs ?? item.cold?.wallTimeMs ?? 0);
+        const plexerWallMs = Number(item.plexer?.totalMs ?? item.plexer?.wallTimeMs ?? 0);
+        if (Number.isFinite(coldWallMs) && Number.isFinite(plexerWallMs) && coldWallMs > 0) {
+            wallRows.push({
+                taskId,
+                group,
+                repo,
+                coldWallMs: Math.round(coldWallMs),
+                plexerWallMs: Math.round(plexerWallMs),
+                deltaPct: round2(((plexerWallMs - coldWallMs) / coldWallMs) * 100),
+            });
+        }
+    }
+
+    const byDeltaAsc = (a, b) => (a.deltaPct !== b.deltaPct ? a.deltaPct - b.deltaPct : String(a.taskId).localeCompare(String(b.taskId)));
+    const sortedUsd = [...usdRows].sort(byDeltaAsc);
+    const sortedWall = [...wallRows].sort(byDeltaAsc);
+
+    return {
+        bestUsdTask: sortedUsd.length > 0 ? sortedUsd[0] : null,
+        worstUsdTask: sortedUsd.length > 0 ? sortedUsd[sortedUsd.length - 1] : null,
+        bestWallTask: sortedWall.length > 0 ? sortedWall[0] : null,
+        worstWallTask: sortedWall.length > 0 ? sortedWall[sortedWall.length - 1] : null,
+        usdDeltaPct: summarizeDeltaDistribution(sortedUsd.map((r) => r.deltaPct)),
+        wallDeltaPct: summarizeDeltaDistribution(sortedWall.map((r) => r.deltaPct)),
+    };
+}
+
 function summarizeGroup(taskEntries, filterFn, { includeCacheNormalized = false } = {}) {
     const sub = taskEntries.filter(filterFn);
     if (sub.length === 0) return null;
     const coldUsd = sub.reduce((a, t) => a + (t.cold?.apiCostUsd || 0), 0);
     const plexUsd = sub.reduce((a, t) => a + (t.plexer?.apiCostUsd || 0), 0);
+    const armInputUsd = (arm) => Math.max(0, (arm?.apiCostUsd || 0) - (arm?.thinkingUsd || 0) - (arm?.visibleOutputUsd || 0));
+    const coldInputUsd = sub.reduce((a, t) => a + armInputUsd(t.cold), 0);
+    const plexInputUsd = sub.reduce((a, t) => a + armInputUsd(t.plexer), 0);
+    const coldCumIn = sub.reduce((a, t) => a + (t.cold?.cumulativeInputTokens || 0), 0);
+    const plexCumIn = sub.reduce((a, t) => a + (t.plexer?.cumulativeInputTokens || 0), 0);
+    const coldPostT1 = sub.reduce((a, t) => a + (t.cold?.postTurn1UncachedTokens || 0), 0);
+    const plexPostT1 = sub.reduce((a, t) => a + (t.plexer?.postTurn1UncachedTokens || 0), 0);
     const coldPass = sub.filter((t) => t.cold?.passed).length;
     const plexPass = sub.filter((t) => t.plexer?.passed).length;
     const paired = summarizePairedSuite(
@@ -801,6 +1001,16 @@ function summarizeGroup(taskEntries, filterFn, { includeCacheNormalized = false 
         coldApiCostUsd: Number(coldUsd.toFixed(4)),
         plexerApiCostUsd: Number(plexUsd.toFixed(4)),
         apiCostDeltaPct: coldUsd > 0 ? Number((((plexUsd - coldUsd) / coldUsd) * 100).toFixed(2)) : 0,
+        coldInputCostUsd: Number(coldInputUsd.toFixed(4)),
+        plexerInputCostUsd: Number(plexInputUsd.toFixed(4)),
+        inputCostDeltaPct: coldInputUsd > 0 ? Number((((plexInputUsd - coldInputUsd) / coldInputUsd) * 100).toFixed(2)) : 0,
+        coldCumulativeInputTokens: Math.round(coldCumIn),
+        plexerCumulativeInputTokens: Math.round(plexCumIn),
+        cumulativeInputTokensDeltaPct: coldCumIn > 0 ? Number((((plexCumIn - coldCumIn) / coldCumIn) * 100).toFixed(2)) : 0,
+        coldPostTurn1UncachedTokens: Math.round(coldPostT1),
+        plexerPostTurn1UncachedTokens: Math.round(plexPostT1),
+        postTurn1UncachedDeltaPct: coldPostT1 > 0 ? Number((((plexPostT1 - coldPostT1) / coldPostT1) * 100).toFixed(2)) : 0,
+        spectrum: computeSpectrum(sub),
         pairedStats: paired,
     };
     if (includeCacheNormalized) {
@@ -815,7 +1025,7 @@ function summarizeGroup(taskEntries, filterFn, { includeCacheNormalized = false 
     return out;
 }
 
-function buildResultPayload({
+export function buildResultPayload({
     modelCfg,
     harness = "agy",
     meta,
@@ -896,6 +1106,8 @@ function buildResultPayload({
 
         const isHoldout = Boolean(entry.task.holdout || entry.task.split === "holdout");
         const isNegCtrl = Boolean(entry.task.negativeControl || entry.task.group === "negative_control");
+        const coldMedWallMs = coldAgg?.totalMs ?? trials[0].cold.totalMs ?? 0;
+        const plexMedWallMs = plexAgg?.totalMs ?? trials[0].plexer.totalMs ?? 0;
         taskList.push({
             id: taskId,
             split: entry.task.split,
@@ -908,6 +1120,7 @@ function buildResultPayload({
             cold: coldArmSummary,
             plexer: plexArmSummary,
             apiCostDeltaPct: coldMedUsd > 0 ? Number((((plexMedUsd - coldMedUsd) / coldMedUsd) * 100).toFixed(2)) : 0,
+            wallTimeDeltaPct: coldMedWallMs > 0 ? Number((((plexMedWallMs - coldMedWallMs) / coldMedWallMs) * 100).toFixed(2)) : 0,
             ...taskNormFields,
             trials: emitNormalizedCost
                 ? trials.map((tr) => ({
@@ -923,8 +1136,54 @@ function buildResultPayload({
     const baseTotalMs = Number(baseBuildMs?.totalMs || 0);
     const sumOpts = { includeCacheNormalized: emitNormalizedCost };
 
+    const summarizeActivation = (armKey) => {
+        let cliCalls = 0, grepTot = 0, grepRew = 0, grepByp = 0, sliceTot = 0, sliceRew = 0, unbReads = 0;
+        const bypassReasons = {};
+        for (const t of taskList) {
+            for (const tr of t.trials || []) {
+                const a = tr?.[armKey];
+                if (!a) continue;
+                cliCalls += a.plexerCliCalls || 0;
+                grepTot += a.codeGrepTotal || 0;
+                grepRew += a.codeGrepRewritten || 0;
+                grepByp += a.codeGrepBypassed || 0;
+                sliceTot += a.shellSliceTotal || 0;
+                sliceRew += a.shellSliceRewritten || 0;
+                unbReads += a.unboundedCodeReads || 0;
+                for (const [rk, rv] of Object.entries(a.grepBypassReasons || {})) {
+                    bypassReasons[rk] = (bypassReasons[rk] || 0) + rv;
+                }
+            }
+        }
+        const denom = cliCalls + grepTot + sliceTot;
+        const handled = cliCalls + grepRew + sliceRew;
+        return {
+            plexerCliCalls: cliCalls,
+            codeGrepTotal: grepTot,
+            codeGrepRewritten: grepRew,
+            codeGrepBypassed: grepByp,
+            grepBypassReasons: bypassReasons,
+            shellSliceTotal: sliceTot,
+            shellSliceRewritten: sliceRew,
+            unboundedCodeReads: unbReads,
+            effectivePlexerActivationPct: denom > 0 ? Number(((100 * handled) / denom).toFixed(1)) : null,
+        };
+    };
+
+    const suiteName = opts.suite === "stress"
+        ? "plexer-v3-stress"
+        : opts.suite === "realistic"
+            ? "plexer-v3-realistic"
+            : opts.suite === "edge"
+                ? "plexer-v3-edge"
+                : opts.suite === "peak"
+                    ? "plexer-v3-peak"
+                    : "plexer-v3-uncontaminated";
+    const allSummary = summarizeGroup(taskList, () => true, sumOpts);
+    const overallSpectrum = allSummary?.spectrum || computeSpectrum(taskList);
+
     return {
-        suite: opts.suite === "stress" ? "plexer-v3-stress" : "plexer-v3-uncontaminated",
+        suite: suiteName,
         pricingTableVersion: PRICING_TABLE_VERSION,
         pricing: MODEL_PRICING_USD_PER_M,
         generatedAt: new Date().toISOString(),
@@ -957,14 +1216,29 @@ function buildResultPayload({
             preToolProtojsonErrors: totalProtojsonErrors,
             symmetryViolations: totalSymmetryViolations,
         },
+        activationSummary: {
+            cold: summarizeActivation("cold"),
+            plexer: summarizeActivation("plexer"),
+        },
         summary: {
-            all: summarizeGroup(taskList, () => true, sumOpts),
+            all: allSummary,
+            spectrum: overallSpectrum,
             train: summarizeGroup(taskList, (t) => t.split === "train", sumOpts),
             holdout: summarizeGroup(taskList, (t) => t.split === "holdout", sumOpts),
             procedural: summarizeGroup(taskList, (t) => t.group === "procedural", sumOpts),
             obfuscated: summarizeGroup(taskList, (t) => t.group === "obfuscated", sumOpts),
             multiturn: summarizeGroup(taskList, (t) => t.group === "multiturn", sumOpts),
             negativeControl: summarizeGroup(taskList, (t) => t.group === "negative_control", sumOpts),
+            edgeFloor: summarizeGroup(taskList, (t) => t.group === "edge_floor", sumOpts),
+            edgePeak: summarizeGroup(taskList, (t) => t.group === "edge_peak", sumOpts),
+            peakRefactor: summarizeGroup(taskList, (t) => t.group === "peak_refactor", sumOpts),
+            peakImpactTest: summarizeGroup(taskList, (t) => t.group === "peak_impact_test", sumOpts),
+            peakDeepTrace: summarizeGroup(taskList, (t) => t.group === "peak_deep_trace", sumOpts),
+            peakHealthCleanup: summarizeGroup(taskList, (t) => t.group === "peak_health_cleanup", sumOpts),
+            peakWideMove: summarizeGroup(taskList, (t) => t.group === "peak_wide_move", sumOpts),
+            peakWorkspace: summarizeGroup(taskList, (t) => t.group === "peak_workspace", sumOpts),
+            peakLongSession: summarizeGroup(taskList, (t) => t.group === "peak_long_session", sumOpts),
+            peakLspDiag: summarizeGroup(taskList, (t) => t.group === "peak_lsp_diag", sumOpts),
             totalColdMedianUsd: Number(totalColdUsd.toFixed(4)),
             totalPlexerMedianUsd: Number(totalPlexerUsd.toFixed(4)),
             ...(emitNormalizedCost
@@ -986,11 +1260,36 @@ function buildResultPayload({
 
 async function main() {
     const opts = parseCliArgs(process.argv.slice(2));
+    if (opts.help) {
+        process.stdout.write(RUN_AB_USAGE);
+        process.exit(0);
+    }
+    const VALID_SUITES = new Set(["v3", "stress", "realistic", "edge", "peak"]);
+    if (!VALID_SUITES.has(opts.suite)) {
+        console.error(`[ABORT] Unknown --suite "${opts.suite}". Expected one of: v3, stress, realistic, edge, peak.`);
+        process.exit(1);
+    }
     const meta = getRepoMeta();
 
     // Gate 1: Holdout SHA-256 locks + src/ anti-gaming + task leakage
-    const activeTasks = opts.suite === "stress" ? STRESS_TASKS : V3_TASKS;
-    const lockRes = opts.suite === "stress" ? verifyStressHoldoutLockFile() : verifyHoldoutLockFile();
+    const activeTasks = opts.suite === "stress"
+        ? STRESS_TASKS
+        : opts.suite === "realistic"
+            ? REALISTIC_TASKS
+            : opts.suite === "edge"
+                ? EDGE_TASKS
+                : opts.suite === "peak"
+                    ? PEAK_TASKS
+                    : V3_TASKS;
+    const lockRes = opts.suite === "stress"
+        ? verifyStressHoldoutLockFile()
+        : opts.suite === "realistic"
+            ? verifyRealisticHoldoutLockFile()
+            : opts.suite === "edge"
+                ? verifyEdgeHoldoutLockFile()
+                : opts.suite === "peak"
+                    ? verifyPeakHoldoutLockFile()
+                    : verifyHoldoutLockFile();
     if (!lockRes.ok) {
         console.error(`[ABORT] ${opts.suite} holdout lock mismatch:`, lockRes);
         process.exit(1);
@@ -1002,7 +1301,7 @@ async function main() {
     }
     const suiteAudit = auditSuiteLeakage(
         activeTasks,
-        opts.suite === "stress"
+        (opts.suite === "stress" || opts.suite === "realistic" || opts.suite === "edge" || opts.suite === "peak")
             ? { checkRepoOverlap: true, strictRepoOverlap: true }
             : { checkRepoOverlap: true, allowSharedGroups: ["procedural", "multiturn"] }
     );
@@ -1071,7 +1370,15 @@ async function main() {
         const harness = resolveV3Harness(rawModel, modelCfg, opts.harness);
         const outPath = opts.outArg && opts.models.length === 1
             ? resolve(opts.outArg)
-            : join(__dirname, `results-v3-${normalizeAgyModelAlias(rawModel)}.json`);
+            : opts.suite === "stress"
+                ? join(__dirname, "ablations", `results-v3-stress-${normalizeAgyModelAlias(rawModel)}.json`)
+                : opts.suite === "realistic"
+                    ? join(__dirname, "ablations", `results-v3-realistic-${normalizeAgyModelAlias(rawModel)}.json`)
+                    : opts.suite === "edge"
+                        ? join(__dirname, "ablations", `results-v3-edge-${normalizeAgyModelAlias(rawModel)}.json`)
+                        : opts.suite === "peak"
+                            ? join(__dirname, "ablations", `results-v3-peak-${normalizeAgyModelAlias(rawModel)}.json`)
+                            : join(__dirname, `results-v3-${normalizeAgyModelAlias(rawModel)}.json`);
 
         const taskTrialsMap = new Map();
         if (opts.resume && existsSync(outPath)) {
@@ -1189,6 +1496,7 @@ async function main() {
                         });
 
                         const snap = buildResultPayload({ modelCfg, harness, meta, opts, taskTrialsMap, totalSpentUsd, stoppedReason, baseBuildMs });
+                        mkdirSync(dirname(outPath), { recursive: true });
                         writeFileSync(outPath, `${JSON.stringify(snap, null, 2)}\n`, "utf8");
                     }
                 }
@@ -1200,6 +1508,7 @@ async function main() {
         await Promise.all(Array.from({ length: workerCount }, (_, w) => runWorker(w)));
 
         const finalPayload = buildResultPayload({ modelCfg, harness, meta, opts, taskTrialsMap, totalSpentUsd, stoppedReason, baseBuildMs });
+        mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, `${JSON.stringify(finalPayload, null, 2)}\n`, "utf8");
         console.log(`\nSaved ${outPath}`);
         console.log(JSON.stringify(finalPayload.summary, null, 2));
@@ -1207,7 +1516,9 @@ async function main() {
     }
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+    main().catch((err) => {
+        console.error(err);
+        process.exit(1);
+    });
+}

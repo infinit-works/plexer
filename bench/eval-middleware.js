@@ -16,9 +16,9 @@
  *   4. Tree-sitter AST syntax delta guard (`checkSyntaxDeltaSync`):
  *      - 100% detection of injected syntax errors across JS/TS/Python/Go
  *      - 0% false positives on valid partial edits & non-regressing deltas
- *   5. AGY Working-Set Compaction Cliff Guard (`readLatestContextMetricsFast` + `evaluateCompactionCliffGuard`):
- *      - Triggers accurately at `input_tokens + cache_read_tokens >= 140K` (warn) and `>= 180K` (urgent)
- *      - Single-shot per stage (0 duplicate nagging)
+ *   5. Working-Set Anchor & Compaction Reset (`recordWorkingSetEdit` + `formatWorkingSetAnchor` + `resetSessionForCompaction`):
+ *      - Preserves edited files, touched symbols, and last test check across compaction resets
+ *      - Formats deterministic `<= 550B` anchor without emitting proactive `/compact` notices
  *
  * Usage:
  *   TMPDIR=/var/tmp node bench/eval-middleware.js [--gate] [--json] [--verbose]
@@ -28,11 +28,11 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compressCommandOutput, shouldAutoCompressCommand } from '../src/exec/compress.js';
 import { buildGraph } from '../src/index.js';
-import { handleAgyPreTool, handleHostPreTool } from '../src/hosts/engine/dispatcher.js';
-import { handleAgyPostTool } from '../src/hosts/engine/post-tool.js';
-import { checkSyntaxDeltaSync, warmAstGuardGrammars } from '../src/util/ast-guard.js';
-import { evaluateCompactionCliffGuard, readLatestContextMetricsFast } from '../src/agy/working-set.js';
-import { emptyAgySession } from '../src/agy/session.js';
+import { handleAgyPreTool, handleHostPreTool } from '../src/hooks/dispatch.js';
+import { handleAgyPostTool } from '../src/hooks/engine/post-tool.js';
+import { checkSyntaxDeltaSync, warmAstGuardGrammars } from '../src/graph/ast-guard.js';
+import { formatWorkingSetAnchor, recordWorkingSetCheck, recordWorkingSetEdit } from '../src/hooks/agy/working-set.js';
+import { emptyAgySession, resetSessionForCompaction } from '../src/hooks/session.js';
 
 const TMP_ROOT = process.env.TMPDIR || '/var/tmp';
 const AGY_PRE_TOOL_ALLOWED_KEYS = new Set(['decision', 'reason', 'permissionOverrides', 'overwrite']);
@@ -570,6 +570,11 @@ function evalAutoCompressClassifier() {
         { cmd: 'rg -n "computeSettlementFeeSplit" src/', reason: 'fast ripgrep search' },
         { cmd: 'git log -n 20', reason: 'bounded git log -n 20' },
         { cmd: 'git log -n 50', reason: 'bounded git log -n 50' },
+        { cmd: 'git diff', reason: 'routine git diff (no exec-compress surprise)' },
+        { cmd: 'git log', reason: 'routine git log (no exec-compress surprise)' },
+        { cmd: 'python3 scripts/check.py', reason: 'routine python script' },
+        { cmd: 'gh pr view 42', reason: 'routine gh CLI' },
+        { cmd: 'stylua --check src/', reason: 'fast formatter' },
     ];
 
     const mustWrap = [
@@ -583,8 +588,6 @@ function evalAutoCompressClassifier() {
         'npx tsc --noEmit',
         'npx webpack',
         'npx eslint src/',
-        'git diff',
-        'git log',
     ];
 
     const falsePositives = [];
@@ -878,77 +881,36 @@ async function evalSyntaxGuard() {
 }
 
 // ============================================================================
-// 5. AGY Working-Set Compaction Cliff Guard (input_tokens + cache_read_tokens)
+// 5. Working-Set Anchor & Post-Compaction Reset
 // ============================================================================
 
-function evalCompactionCliffGuard() {
-    const tmpDir = mkdtempSync(join(TMP_ROOT, 'plexer-eval-cliff-'));
-    try {
-        const txPath = join(tmpDir, 'transcript.jsonl');
-        const cfg = { compactGuard: true, compactWarnTokens: 140_000, compactUrgentTokens: 180_000 };
-        const state = emptyAgySession();
-        const failures = [];
+function evalWorkingSetAnchor() {
+    const state = emptyAgySession();
+    const failures = [];
 
-        const writePlannerStep = (stepIndex, inputTokens, cacheReadTokens, outputTokens = 300) => {
-            const line = JSON.stringify({
-                step_index: stepIndex,
-                type: 'PLANNER_RESPONSE',
-                model: 'gemini-4-neon-high',
-                input_tokens: inputTokens,
-                cache_read_tokens: cacheReadTokens,
-                output_tokens: outputTokens,
-            });
-            writeFileSync(txPath, `${line}\n`, { flag: 'a', encoding: 'utf8' });
-        };
+    recordWorkingSetEdit(state, 'src/router.js', 'dispatchRoute');
+    recordWorkingSetEdit(state, 'src/auth.js', 'verifyToken');
+    recordWorkingSetCheck(state, 'npm test', 0);
 
-        // Step 1: 1.5K uncached + 80K cache_read = 81.5K total -> MUST NOT trigger
-        writePlannerStep(1, 1_500, 80_000);
-        const m1 = readLatestContextMetricsFast(txPath);
-        const adv1 = evaluateCompactionCliffGuard(state, txPath, cfg);
-        if (adv1 !== null) failures.push(`step1 (81.5K) triggered unexpectedly: ${adv1}`);
-
-        // Step 2: 2.5K uncached + 142K cache_read = 144.5K total -> MUST trigger warn (>= 140K)!
-        writePlannerStep(2, 2_500, 142_000);
-        const m2 = readLatestContextMetricsFast(txPath);
-        const adv2 = evaluateCompactionCliffGuard(state, txPath, cfg);
-        if (!adv2 || state.compactWarnStage !== 'warn') {
-            failures.push(
-                `step2 (input_tokens=2500 + cache_read_tokens=142000 = 144.5K >= 140K) failed to trigger warn ` +
-                    `(readLatestContextMetricsFast.inputTokens=${m2?.inputTokens}, stage=${state.compactWarnStage})`
-            );
-        }
-
-        // Step 3: 2.0K uncached + 150K cache_read = 152K -> MUST NOT duplicate warn
-        writePlannerStep(3, 2_000, 150_000);
-        const adv3 = evaluateCompactionCliffGuard(state, txPath, cfg);
-        if (adv3 !== null) failures.push(`step3 (152K) duplicated warn advisory: ${adv3}`);
-
-        // Step 4: 3.0K uncached + 181K cache_read = 184K total -> MUST trigger urgent (>= 180K)!
-        writePlannerStep(4, 3_000, 181_000);
-        const m4 = readLatestContextMetricsFast(txPath);
-        const adv4 = evaluateCompactionCliffGuard(state, txPath, cfg);
-        if (!adv4 || state.compactWarnStage !== 'urgent') {
-            failures.push(
-                `step4 (input_tokens=3000 + cache_read_tokens=181000 = 184K >= 180K) failed to trigger urgent ` +
-                    `(readLatestContextMetricsFast.inputTokens=${m4?.inputTokens}, stage=${state.compactWarnStage})`
-            );
-        }
-
-        // Step 5: 2.0K uncached + 190K cache_read = 192K -> MUST NOT duplicate urgent
-        writePlannerStep(5, 2_000, 190_000);
-        const adv5 = evaluateCompactionCliffGuard(state, txPath, cfg);
-        if (adv5 !== null) failures.push(`step5 (192K) duplicated urgent advisory: ${adv5}`);
-
-        return {
-            passed: failures.length === 0,
-            observedStep2Tokens: m2?.inputTokens ?? null,
-            observedStep4Tokens: m4?.inputTokens ?? null,
-            finalStage: state.compactWarnStage || null,
-            failures,
-        };
-    } finally {
-        rmSync(tmpDir, { recursive: true, force: true });
+    resetSessionForCompaction(state);
+    if (!state.postCompactWorkingSetReady) {
+        failures.push('resetSessionForCompaction did not set postCompactWorkingSetReady=true');
     }
+    const anchor = formatWorkingSetAnchor(state);
+    const bytes = anchor ? Buffer.byteLength(anchor, 'utf8') : 0;
+    if (!anchor || !anchor.includes('src/router.js') || !anchor.includes('dispatchRoute') || !anchor.includes('npm test')) {
+        failures.push(`working-set anchor missing expected state: ${anchor}`);
+    }
+    if (bytes > 550) {
+        failures.push(`working-set anchor exceeded 550B budget (${bytes}B)`);
+    }
+
+    return {
+        passed: failures.length === 0,
+        anchorBytes: bytes,
+        readyAfterReset: Boolean(state.postCompactWorkingSetReady),
+        failures,
+    };
 }
 
 export async function runMiddlewareEval({ gate = false } = {}) {
@@ -956,7 +918,7 @@ export async function runMiddlewareEval({ gate = false } = {}) {
     const autoWrapClassifier = evalAutoCompressClassifier();
     const multiTurnHooks = await evalMultiTurnHooks();
     const syntaxGuard = await evalSyntaxGuard();
-    const compactionCliff = evalCompactionCliffGuard();
+    const workingSetAnchor = evalWorkingSetAnchor();
 
     const gateFailures = [];
     if (!execCompression.passed) {
@@ -983,8 +945,8 @@ export async function runMiddlewareEval({ gate = false } = {}) {
                 `validFP=${syntaxGuard.validFalsePositives}`
         );
     }
-    if (!compactionCliff.passed) {
-        gateFailures.push(`compactionCliff: ${compactionCliff.failures.join(' | ')}`);
+    if (!workingSetAnchor.passed) {
+        gateFailures.push(`workingSetAnchor: ${workingSetAnchor.failures.join(' | ')}`);
     }
 
     return {
@@ -992,7 +954,7 @@ export async function runMiddlewareEval({ gate = false } = {}) {
         autoWrapClassifier,
         multiTurnHooks,
         syntaxGuard,
-        compactionCliff,
+        workingSetAnchor,
         gate: {
             enforced: gate,
             passed: gateFailures.length === 0,
@@ -1015,7 +977,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
         const aw = res.autoWrapClassifier;
         const mh = res.multiTurnHooks;
         const sg = res.syntaxGuard;
-        const cc = res.compactionCliff;
+        const ws = res.workingSetAnchor;
 
         console.log('=== Plexer $0 Deterministic Middleware & Exec-Compression Eval ===');
         console.log('Suite                     | Status | Key Metrics');
@@ -1034,7 +996,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
             `4. AST Syntax Delta Guard | ${mark(sg.passed).padEnd(6)} | caught=${sg.errorsCaught}/${sg.injectedTotal}, validFP=${sg.validFalsePositives}/${sg.validTotal}`
         );
         console.log(
-            `5. AGY Cliff Guard        | ${mark(cc.passed).padEnd(6)} | stage=${cc.finalStage || 'none'}, step2Tok=${cc.observedStep2Tokens}, step4Tok=${cc.observedStep4Tokens}`
+            `5. Working-Set Anchor     | ${mark(ws.passed).padEnd(6)} | bytes=${ws.anchorBytes}/550, readyAfterReset=${ws.readyAfterReset}`
         );
         console.log(`OVERALL GATE: ${mark(res.gate.passed)}`);
 
@@ -1061,9 +1023,9 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import
                 console.log('\n[syntaxGuard failures]');
                 for (const e of [...sg.missedErrors, ...sg.fpDetails]) console.log(`  - ${JSON.stringify(e)}`);
             }
-            if (cc.failures.length > 0) {
-                console.log('\n[compactionCliff failures]');
-                for (const e of cc.failures) console.log(`  - ${e}`);
+            if (ws.failures.length > 0) {
+                console.log('\n[workingSetAnchor failures]');
+                for (const e of ws.failures) console.log(`  - ${e}`);
             }
         }
     }

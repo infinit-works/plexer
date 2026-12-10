@@ -33,6 +33,7 @@
     { "relation": "imports", "source": { "path": "src/esm-caller.mjs" }, "target": { "path": "src/cjs-barrel.cjs" } },
     { "relation": "imports", "source": { "path": "src/esm-caller.mjs" }, "target": { "path": "src/esm-helper.mjs" } },
     { "relation": "imports", "source": { "path": "src/esm-caller.mjs" }, "target": { "path": "src/lazy-plugin.mjs" } },
+    { "relation": "dynamic_load", "source": { "path": "src/esm-caller.mjs" }, "target": { "path": "src/lazy-plugin.mjs" } },
     { "relation": "references", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "normalizeKey" } },
     { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "createPipeline" }, "callSiteLines": [8] },
     { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "send", "owner": "PipelineClient" }, "callSiteLines": [9] },

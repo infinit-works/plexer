@@ -8,11 +8,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { buildGraph } from "../src/graph/build.js";
-import { readFingerprint } from "../src/graph/fingerprint.js";
-import { sqliteHasGraph, sqliteStoreExists } from "../src/storage/sqlite-store.js";
+import { buildGraph } from "../../src/graph/build.js";
+import { readFingerprint } from "../../src/graph/fingerprint.js";
+import { sqliteHasGraph, sqliteStoreExists } from "../../src/storage/sqlite-store.js";
 
 function isIndexedDirReady(idxDir) {
     const pDir = join(idxDir, "plexer");
@@ -26,10 +25,10 @@ export const AB_BASE_DIR = "/tmp/plexer-ab-base";
 export const SWEBENCH_BASE_DIR = "/tmp/plexer-swebench-base";
 export const V2_BASE_DIR = "/tmp/plexer-v2-base";
 
-const BENCH_REPOS_DIR = process.env.PLEXER_BENCH_REPOS_DIR || join(homedir(), "Projects", "roblox", "libraries");
+const BENCH_REPOS_DIR = process.env.PLEXER_BENCH_REPOS_DIR || "";
 
 const REPOS = [
-    { name: "plexer", src: resolve(import.meta.dirname, ".."), ref: "0362ee2" },
+    { name: "plexer", src: resolve(import.meta.dirname, "../.."), ref: "0362ee2" },
     { name: "sert", src: join(BENCH_REPOS_DIR, "sert"), ref: "0a928ab" },
     { name: "kohls-admin", src: join(BENCH_REPOS_DIR, "kohls-admin"), ref: "a8b4b465" },
     { name: "flux", src: join(BENCH_REPOS_DIR, "flux"), ref: "75090db" },
@@ -184,7 +183,7 @@ export async function ensureAbBaseRepos(onlyRepos = null, opts = {}) {
 
 export async function ensureSwebenchBaseRepos(onlyIds = null, opts = {}) {
     const forceReindex = Boolean(opts?.reindex || opts?.force);
-    const swePath = resolve(import.meta.dirname, "swebench/tasks.json");
+    const swePath = resolve(import.meta.dirname, "..", "swebench/tasks.json");
     const extraRepos = [
         {
             id: "pocketbase",
@@ -313,7 +312,7 @@ export async function ensureV2BaseRepos(onlyTaskIds = null, opts = {}) {
         if (t.baseId === "v2:plexer") {
             cleanDir = join(V2_BASE_DIR, "clean", "plexer-v2");
             indexedDir = join(V2_BASE_DIR, "indexed", "plexer-v2");
-            const plexerSrc = resolve(import.meta.dirname, "..");
+            const plexerSrc = resolve(import.meta.dirname, "../..");
             const pinStampPath = join(indexedDir, "plexer", ".pinned_ref");
             const currentPin = existsSync(pinStampPath) ? readFileSync(pinStampPath, "utf8").trim() : "";
             if (!existsSync(cleanDir) || currentPin !== V2_PLEXER_REF) {

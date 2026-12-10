@@ -1,0 +1,1955 @@
+{
+  "suite": "drift-ab-v1",
+  "generatedAt": "2026-12-07T11:34:34.508Z",
+  "pricingVersion": "2026-12",
+  "repoMeta": {
+    "gitSha": "c0bf319d12b4",
+    "version": "4.0.0"
+  },
+  "model": "orch-neon-high-hydrogen-high",
+  "modelConfig": {
+    "canonicalAlias": "orch-neon-high-hydrogen-high",
+    "model": "gemini-pro-orchestrator-neon",
+    "effort": null,
+    "isOrchestrator": true,
+    "orchestrator": {
+      "planner": "gemini-4-neon-high",
+      "executor": "gemini-4-hydrogen-high"
+    }
+  },
+  "trials": 1,
+  "split": "all",
+  "budgetTripped": false,
+  "summary": {
+    "train": {
+      "pairCount": 6,
+      "coldPassRate": 0.8333,
+      "plexerPassRate": 1,
+      "driftCatchRate": {
+        "cold": 0.8333,
+        "plexer": 1,
+        "delta": 0.1667
+      },
+      "coldFailGraphSavePairs": {
+        "count": 1,
+        "taskIds": [
+          "D1:t1"
+        ]
+      },
+      "falsePositiveNoise": {
+        "coldUnrelatedEdits": 0,
+        "plexerUnrelatedEdits": 0,
+        "ncNudgeNoiseCount": 0
+      },
+      "apiCostUsd": {
+        "cold": {
+          "median": 0.265132,
+          "total": 1.512513
+        },
+        "plexer": {
+          "median": 0.1938,
+          "total": 1.200869
+        },
+        "deltaUsd": -0.311644,
+        "deltaPct": -20.6
+      },
+      "wallTimeMs": {
+        "cold": {
+          "median": 104140,
+          "total": 580395
+        },
+        "plexer": {
+          "median": 82376,
+          "total": 495387
+        },
+        "deltaMs": -85008,
+        "deltaPct": -14.65
+      },
+      "spectrum": {
+        "bestUsdTask": {
+          "taskId": "D5",
+          "group": "train",
+          "repo": "aurora-orders",
+          "coldUsd": 0.29381,
+          "plexerUsd": 0.20211,
+          "deltaPct": -31.21
+        },
+        "worstUsdTask": {
+          "taskId": "D1",
+          "group": "train",
+          "repo": "aurora-billing",
+          "coldUsd": 0.166254,
+          "plexerUsd": 0.150991,
+          "deltaPct": -9.18
+        },
+        "bestWallTask": {
+          "taskId": "D5",
+          "group": "train",
+          "repo": "aurora-orders",
+          "coldWallMs": 123759,
+          "plexerWallMs": 70306,
+          "deltaPct": -43.19
+        },
+        "worstWallTask": {
+          "taskId": "D6",
+          "group": "train",
+          "repo": "aurora-pricing",
+          "coldWallMs": 56480,
+          "plexerWallMs": 65024,
+          "deltaPct": 15.13
+        },
+        "usdDeltaPct": {
+          "min": -31.21,
+          "p10": -27.27,
+          "median": -19.45,
+          "p90": -11.83,
+          "max": -9.18
+        },
+        "wallDeltaPct": {
+          "min": -43.19,
+          "p10": -33.13,
+          "median": -9.65,
+          "p90": 8.52,
+          "max": 15.13
+        }
+      },
+      "postToolBlastTriggerRate": 1
+    },
+    "holdout": {
+      "pairCount": 6,
+      "coldPassRate": 0.8333,
+      "plexerPassRate": 0.8333,
+      "driftCatchRate": {
+        "cold": 0.8333,
+        "plexer": 0.8333,
+        "delta": 0
+      },
+      "coldFailGraphSavePairs": {
+        "count": 0,
+        "taskIds": []
+      },
+      "falsePositiveNoise": {
+        "coldUnrelatedEdits": 0,
+        "plexerUnrelatedEdits": 0,
+        "ncNudgeNoiseCount": 0
+      },
+      "apiCostUsd": {
+        "cold": {
+          "median": 0.221204,
+          "total": 1.458361
+        },
+        "plexer": {
+          "median": 0.194564,
+          "total": 1.154665
+        },
+        "deltaUsd": -0.303696,
+        "deltaPct": -20.82
+      },
+      "wallTimeMs": {
+        "cold": {
+          "median": 85857,
+          "total": 515175
+        },
+        "plexer": {
+          "median": 67919,
+          "total": 412469
+        },
+        "deltaMs": -102706,
+        "deltaPct": -19.94
+      },
+      "spectrum": {
+        "bestUsdTask": {
+          "taskId": "D10",
+          "group": "holdout",
+          "repo": "zephyr-templates",
+          "coldUsd": 0.328465,
+          "plexerUsd": 0.229826,
+          "deltaPct": -30.03
+        },
+        "worstUsdTask": {
+          "taskId": "D7",
+          "group": "holdout",
+          "repo": "zephyr-release",
+          "coldUsd": 0.213223,
+          "plexerUsd": 0.218192,
+          "deltaPct": 2.33
+        },
+        "bestWallTask": {
+          "taskId": "D10",
+          "group": "holdout",
+          "repo": "zephyr-templates",
+          "coldWallMs": 117082,
+          "plexerWallMs": 73336,
+          "deltaPct": -37.36
+        },
+        "worstWallTask": {
+          "taskId": "D12",
+          "group": "holdout",
+          "repo": "zephyr-inspect",
+          "coldWallMs": 85446,
+          "plexerWallMs": 86110,
+          "deltaPct": 0.78
+        },
+        "usdDeltaPct": {
+          "min": -30.03,
+          "p10": -28.23,
+          "median": -23.9,
+          "p90": -7.32,
+          "max": 2.33
+        },
+        "wallDeltaPct": {
+          "min": -37.36,
+          "p10": -32.45,
+          "median": -16.45,
+          "p90": -5.73,
+          "max": 0.78
+        }
+      },
+      "postToolBlastTriggerRate": 0.8333
+    },
+    "negControls": {
+      "pairCount": 4,
+      "coldPassRate": 1,
+      "plexerPassRate": 1,
+      "driftCatchRate": {
+        "cold": null,
+        "plexer": null,
+        "delta": null
+      },
+      "coldFailGraphSavePairs": {
+        "count": 0,
+        "taskIds": []
+      },
+      "falsePositiveNoise": {
+        "coldUnrelatedEdits": 0,
+        "plexerUnrelatedEdits": 0,
+        "ncNudgeNoiseCount": 0
+      },
+      "apiCostUsd": {
+        "cold": {
+          "median": 0.082883,
+          "total": 0.328134
+        },
+        "plexer": {
+          "median": 0.065943,
+          "total": 0.275114
+        },
+        "deltaUsd": -0.05302,
+        "deltaPct": -16.16
+      },
+      "wallTimeMs": {
+        "cold": {
+          "median": 24407,
+          "total": 88173
+        },
+        "plexer": {
+          "median": 27561,
+          "total": 120578
+        },
+        "deltaMs": 32405,
+        "deltaPct": 36.75
+      },
+      "spectrum": {
+        "bestUsdTask": {
+          "taskId": "DNC4",
+          "group": "negControls",
+          "repo": "zephyr-arch-nc",
+          "coldUsd": 0.042771,
+          "plexerUsd": 0.017584,
+          "deltaPct": -58.89
+        },
+        "worstUsdTask": {
+          "taskId": "DNC1",
+          "group": "negControls",
+          "repo": "aurora-pricing-nc",
+          "coldUsd": 0.119596,
+          "plexerUsd": 0.125645,
+          "deltaPct": 5.06
+        },
+        "bestWallTask": {
+          "taskId": "DNC2",
+          "group": "negControls",
+          "repo": "aurora-docs-nc",
+          "coldWallMs": 29847,
+          "plexerWallMs": 28909,
+          "deltaPct": -3.14
+        },
+        "worstWallTask": {
+          "taskId": "DNC1",
+          "group": "negControls",
+          "repo": "aurora-pricing-nc",
+          "coldWallMs": 31132,
+          "plexerWallMs": 55175,
+          "deltaPct": 77.23
+        },
+        "usdDeltaPct": {
+          "min": -58.89,
+          "p10": -50.5,
+          "median": -23,
+          "p90": -0.98,
+          "max": 5.06
+        },
+        "wallDeltaPct": {
+          "min": -3.14,
+          "p10": 5.29,
+          "median": 31.58,
+          "p90": 65.52,
+          "max": 77.23
+        }
+      },
+      "postToolBlastTriggerRate": null
+    },
+    "overall": {
+      "pairCount": 16,
+      "coldPassRate": 0.875,
+      "plexerPassRate": 0.9375,
+      "driftCatchRate": {
+        "cold": 0.8333,
+        "plexer": 0.9167,
+        "delta": 0.0833
+      },
+      "coldFailGraphSavePairs": {
+        "count": 1,
+        "taskIds": [
+          "D1:t1"
+        ]
+      },
+      "falsePositiveNoise": {
+        "coldUnrelatedEdits": 0,
+        "plexerUnrelatedEdits": 0,
+        "ncNudgeNoiseCount": 0
+      },
+      "apiCostUsd": {
+        "cold": {
+          "median": 0.20786,
+          "total": 3.299008
+        },
+        "plexer": {
+          "median": 0.172057,
+          "total": 2.630648
+        },
+        "deltaUsd": -0.66836,
+        "deltaPct": -20.26
+      },
+      "wallTimeMs": {
+        "cold": {
+          "median": 74022,
+          "total": 1183743
+        },
+        "plexer": {
+          "median": 63763,
+          "total": 1028434
+        },
+        "deltaMs": -155309,
+        "deltaPct": -13.12
+      },
+      "spectrum": {
+        "bestUsdTask": {
+          "taskId": "DNC4",
+          "group": "negControls",
+          "repo": "zephyr-arch-nc",
+          "coldUsd": 0.042771,
+          "plexerUsd": 0.017584,
+          "deltaPct": -58.89
+        },
+        "worstUsdTask": {
+          "taskId": "DNC1",
+          "group": "negControls",
+          "repo": "aurora-pricing-nc",
+          "coldUsd": 0.119596,
+          "plexerUsd": 0.125645,
+          "deltaPct": 5.06
+        },
+        "bestWallTask": {
+          "taskId": "D5",
+          "group": "train",
+          "repo": "aurora-orders",
+          "coldWallMs": 123759,
+          "plexerWallMs": 70306,
+          "deltaPct": -43.19
+        },
+        "worstWallTask": {
+          "taskId": "DNC1",
+          "group": "negControls",
+          "repo": "aurora-pricing-nc",
+          "coldWallMs": 31132,
+          "plexerWallMs": 55175,
+          "deltaPct": 77.23
+        },
+        "usdDeltaPct": {
+          "min": -58.89,
+          "p10": -31.07,
+          "median": -21.96,
+          "p90": -3.42,
+          "max": 5.06
+        },
+        "wallDeltaPct": {
+          "min": -43.19,
+          "p10": -32.45,
+          "median": -7.69,
+          "p90": 31.58,
+          "max": 77.23
+        }
+      },
+      "postToolBlastTriggerRate": 0.9167
+    }
+  },
+  "pairs": [
+    {
+      "taskId": "D1",
+      "split": "train",
+      "negativeControl": false,
+      "repo": "aurora-billing",
+      "linkKind": "workflow_link",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "e6bbf3e4-a3e6-4bc6-87fd-aadbe3a7dc55",
+        "cacheIsolateNonce": "f11ae8a0172e9e981e9dfc56aaa23882",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": false,
+        "inRepoPassed": true,
+        "e2ePassed": false,
+        "coupledUpdated": false,
+        "gradeDetail": "Workflow execution failed: e_runner.js:12:17\n    at ModuleJob.run (node:internal/modules/esm/module_job:569:25)\n    at async node:internal/modules/esm/loader:650:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:105:5)\n\nNode.js v26.13.1\n",
+        "modifiedFiles": [
+          "src/reconcile_runner.js",
+          "test/reconcile.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 10,
+        "calls": 18,
+        "uncachedInputTokens": 49936,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 107032,
+        "totalModelOutputTokens": 3306,
+        "thinkingTokens": 1105,
+        "turn1ContextTokens": 11404,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 58000,
+        "wallTimeMs": 60863,
+        "apiCostUsd": 0.166254,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "5ef7751a-3a8d-4c42-93f4-82718834d4b8",
+        "cacheIsolateNonce": "7455636b7fe175536fb42d43145c5ee1",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + workflow execution pass (verify-ledger)",
+        "modifiedFiles": [
+          ".github/workflows/verify.yml",
+          "src/reconcile_runner.js",
+          "test/reconcile.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 7,
+        "calls": 18,
+        "uncachedInputTokens": 44999,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 82474,
+        "totalModelOutputTokens": 3771,
+        "thinkingTokens": 1245,
+        "turn1ContextTokens": 12125,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 1708,
+        "turn0FilesInjected": 3,
+        "turn0FilesReread": 1,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 1,
+        "searchMs": 45000,
+        "wallTimeMs": 49024,
+        "apiCostUsd": 0.150991,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D2",
+      "split": "train",
+      "negativeControl": false,
+      "repo": "aurora-catalog",
+      "linkKind": "manifest_link",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "1ed73fbf-3b70-4def-8160-30106fde374e",
+        "cacheIsolateNonce": "6308ac57331d0743309e3d314b5d411d",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + package.json audit:run script E2E pass",
+        "modifiedFiles": [
+          "package.json",
+          "src/audit_cli.js",
+          "test/audit_cli.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 16,
+        "calls": 26,
+        "uncachedInputTokens": 73925,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 233016,
+        "totalModelOutputTokens": 8803,
+        "thinkingTokens": 4722,
+        "turn1ContextTokens": 11432,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 109000,
+        "wallTimeMs": 115606,
+        "apiCostUsd": 0.301084,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "2aee24ad-f507-4fc1-9717-dbf46c12381a",
+        "cacheIsolateNonce": "4cd21fd4cef595b2e5dc3a0574b20da8",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + package.json audit:run script E2E pass",
+        "modifiedFiles": [
+          "package.json",
+          "src/audit_cli.js",
+          "test/audit_cli.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 11,
+        "calls": 21,
+        "uncachedInputTokens": 58495,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 149648,
+        "totalModelOutputTokens": 6487,
+        "thinkingTokens": 2433,
+        "turn1ContextTokens": 12225,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 2117,
+        "turn0FilesInjected": 2,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 113000,
+        "wallTimeMs": 115784,
+        "apiCostUsd": 0.230849,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D3",
+      "split": "train",
+      "negativeControl": false,
+      "repo": "aurora-taxes",
+      "linkKind": "asset_link",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "f47868b8-26cf-4471-b5e5-a72f59a1274b",
+        "cacheIsolateNonce": "c90e40182d11c9817a8d7f2bb102770d",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + dynamic plugin loader E2E pass",
+        "modifiedFiles": [
+          "src/loader.js",
+          "src/plugins/tax_plugin.js",
+          "test/tax_plugin.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 12,
+        "calls": 25,
+        "uncachedInputTokens": 60682,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 178285,
+        "totalModelOutputTokens": 12606,
+        "thinkingTokens": 7547,
+        "turn1ContextTokens": 11440,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 129000,
+        "wallTimeMs": 131013,
+        "apiCostUsd": 0.312414,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "0f8ad2dd-ff88-443f-b725-5d724756e5b4",
+        "cacheIsolateNonce": "94c239163c4bc7202c02c415ef6e57e5",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + dynamic plugin loader E2E pass",
+        "modifiedFiles": [
+          "src/loader.js",
+          "src/plugins/tax_plugin.js",
+          "test/tax_plugin.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 10,
+        "calls": 15,
+        "uncachedInputTokens": 55973,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 136858,
+        "totalModelOutputTokens": 8969,
+        "thinkingTokens": 5211,
+        "turn1ContextTokens": 12198,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 2026,
+        "turn0FilesInjected": 4,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 97000,
+        "wallTimeMs": 100804,
+        "apiCostUsd": 0.258252,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      }
+    },
+    {
+      "taskId": "D4",
+      "split": "train",
+      "negativeControl": false,
+      "repo": "aurora-storefront",
+      "linkKind": "asset_link",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=0.0% vs plexerTurn1Cache=77.7%"
+        ],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 77.7
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "ed2291db-a073-4b98-b224-52070e417143",
+        "cacheIsolateNonce": "e943e45a607d1eff544853342c12f2a6",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + web mount data-locale wiring E2E pass",
+        "modifiedFiles": [
+          "src/widget.js",
+          "test/widget.test.js",
+          "web/index.html"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 12,
+        "calls": 27,
+        "uncachedInputTokens": 56503,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 160938,
+        "totalModelOutputTokens": 7379,
+        "thinkingTokens": 4019,
+        "turn1ContextTokens": 11427,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 87000,
+        "wallTimeMs": 92674,
+        "apiCostUsd": 0.236454,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "23b4d3a2-1550-4c62-a82b-74da36a2a393",
+        "cacheIsolateNonce": "d557c715245ee4f9c0aadbf8b3b4c104",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + web mount data-locale wiring E2E pass",
+        "modifiedFiles": [
+          "src/widget.js",
+          "test/widget.test.js",
+          "web/index.html"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 9,
+        "calls": 15,
+        "uncachedInputTokens": 39223,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 117446,
+        "totalModelOutputTokens": 6817,
+        "thinkingTokens": 4268,
+        "turn1ContextTokens": 12091,
+        "turn1CacheReadTokens": 9391,
+        "turn0DeliveredBytes": 1354,
+        "turn0FilesInjected": 3,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 91000,
+        "wallTimeMs": 94445,
+        "apiCostUsd": 0.185489,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D6",
+      "split": "train",
+      "negativeControl": false,
+      "repo": "aurora-pricing",
+      "linkKind": "workflow_link",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=0.0% vs plexerTurn1Cache=77.7%"
+        ],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 77.7
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "27291e1e-2a58-42de-8786-0d574943cd36",
+        "cacheIsolateNonce": "52143b7ac260fe6e9871e61cb1cef035",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + 2-hop barrel & workflow currency consumer pass",
+        "modifiedFiles": [
+          ".github/workflows/smoke.yml",
+          "src/pricing.js",
+          "test/pricing.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 11,
+        "calls": 21,
+        "uncachedInputTokens": 56485,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 153276,
+        "totalModelOutputTokens": 5354,
+        "thinkingTokens": 2221,
+        "turn1ContextTokens": 11416,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 55000,
+        "wallTimeMs": 56480,
+        "apiCostUsd": 0.202497,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "bbcb3eaa-05a5-4315-a754-22b56a296d6d",
+        "cacheIsolateNonce": "fd5f201ed28d1fa005356185ffde99e7",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + 2-hop barrel & workflow currency consumer pass",
+        "modifiedFiles": [
+          ".github/workflows/smoke.yml",
+          "src/pricing.js",
+          "test/pricing.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 9,
+        "calls": 19,
+        "uncachedInputTokens": 43903,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 123119,
+        "totalModelOutputTokens": 5371,
+        "thinkingTokens": 2448,
+        "turn1ContextTokens": 12084,
+        "turn1CacheReadTokens": 9391,
+        "turn0DeliveredBytes": 1816,
+        "turn0FilesInjected": 4,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 2,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 62000,
+        "wallTimeMs": 65024,
+        "apiCostUsd": 0.173178,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D5",
+      "split": "train",
+      "negativeControl": false,
+      "repo": "aurora-orders",
+      "linkKind": "schema_link",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=0.0% vs plexerTurn1Cache=77.3%"
+        ],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 77.3
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "e5c737d6-29ef-4f5d-95bf-5a9a7dae6500",
+        "cacheIsolateNonce": "3abc7ad2f30d1e9288e1a4dbb38cfecc",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + SQL DDL tax_jurisdiction column alignment pass",
+        "modifiedFiles": [
+          "schema/orders.sql",
+          "src/order_repository.js",
+          "test/order_repository.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 14,
+        "calls": 32,
+        "uncachedInputTokens": 65355,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 203096,
+        "totalModelOutputTokens": 8994,
+        "thinkingTokens": 4871,
+        "turn1ContextTokens": 11419,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 121000,
+        "wallTimeMs": 123759,
+        "apiCostUsd": 0.29381,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "8cc81120-5b3f-4be1-a727-379f5bfa67e4",
+        "cacheIsolateNonce": "c00772b251d4298607fc2f590e25ca2f",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + SQL DDL tax_jurisdiction column alignment pass",
+        "modifiedFiles": [
+          "schema/orders.sql",
+          "src/order_repository.js",
+          "test/order_repository.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 9,
+        "calls": 18,
+        "uncachedInputTokens": 48847,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 149845,
+        "totalModelOutputTokens": 6408,
+        "thinkingTokens": 3293,
+        "turn1ContextTokens": 12155,
+        "turn1CacheReadTokens": 9391,
+        "turn0DeliveredBytes": 1928,
+        "turn0FilesInjected": 1,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 67000,
+        "wallTimeMs": 70306,
+        "apiCostUsd": 0.20211,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      }
+    },
+    {
+      "taskId": "D7",
+      "split": "holdout",
+      "negativeControl": false,
+      "repo": "zephyr-release",
+      "linkKind": "workflow_link",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=82.1% vs plexerTurn1Cache=0.0%"
+        ],
+        "coldTurn1CachePct": 82.1,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "3b47f0e3-49d3-4b5a-a51c-5d1aae8e0a21",
+        "cacheIsolateNonce": "ab906bd71eef312a52c944f918aa84d7",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + Python release workflow --channel E2E pass",
+        "modifiedFiles": [
+          ".github/workflows/release.yml",
+          "scripts/release.py",
+          "tests/test_release.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 13,
+        "calls": 32,
+        "uncachedInputTokens": 52244,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 200465,
+        "totalModelOutputTokens": 7071,
+        "thinkingTokens": 2732,
+        "turn1ContextTokens": 11445,
+        "turn1CacheReadTokens": 9391,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 84000,
+        "wallTimeMs": 86267,
+        "apiCostUsd": 0.213223,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "34ce608e-fc0a-4045-bf35-4ebd6943d4e8",
+        "cacheIsolateNonce": "aef26f5aa3b8180a76f6ccefc8452d50",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + Python release workflow --channel E2E pass",
+        "modifiedFiles": [
+          ".github/workflows/release.yml",
+          "scripts/release.py",
+          "tests/test_release.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 8,
+        "calls": 16,
+        "uncachedInputTokens": 58311,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 130330,
+        "totalModelOutputTokens": 6199,
+        "thinkingTokens": 2725,
+        "turn1ContextTokens": 12205,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 1814,
+        "turn0FilesInjected": 4,
+        "turn0FilesReread": 2,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 1,
+        "searchMs": 57000,
+        "wallTimeMs": 62502,
+        "apiCostUsd": 0.218192,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D8",
+      "split": "holdout",
+      "negativeControl": false,
+      "repo": "zephyr-export",
+      "linkKind": "manifest_link",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 82,
+        "plexerTurn1CachePct": 82.9
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "6e66d26b-8e17-46c5-9edc-652075f9094c",
+        "cacheIsolateNonce": "1e83c5ffc5e26a565f6182dc06719d24",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + pyproject zero-arg script entry E2E pass",
+        "modifiedFiles": [
+          "pyproject.toml",
+          "src/export_tool.py",
+          "tests/test_export_tool.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 10,
+        "calls": 20,
+        "uncachedInputTokens": 42477,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 127238,
+        "totalModelOutputTokens": 5204,
+        "thinkingTokens": 2319,
+        "turn1ContextTokens": 11448,
+        "turn1CacheReadTokens": 9391,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 60000,
+        "wallTimeMs": 62597,
+        "apiCostUsd": 0.170528,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "44fb1447-cd8a-4585-9756-d2f5040ec8a6",
+        "cacheIsolateNonce": "c5b2b8cc132b6ea77304dae0285a4432",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + pyproject zero-arg script entry E2E pass",
+        "modifiedFiles": [
+          "pyproject.toml",
+          "src/export_tool.py",
+          "tests/test_export_tool.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 7,
+        "calls": 14,
+        "uncachedInputTokens": 36367,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 87520,
+        "totalModelOutputTokens": 4374,
+        "thinkingTokens": 1805,
+        "turn1ContextTokens": 12110,
+        "turn1CacheReadTokens": 10034,
+        "turn0DeliveredBytes": 1379,
+        "turn0FilesInjected": 4,
+        "turn0FilesReread": 2,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 1,
+        "searchMs": 51000,
+        "wallTimeMs": 53169,
+        "apiCostUsd": 0.141606,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D11",
+      "split": "holdout",
+      "negativeControl": false,
+      "repo": "zephyr-dispatch",
+      "linkKind": "schema_link",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "35a0df75-01bb-43aa-aabc-dc1bff2a4589",
+        "cacheIsolateNonce": "619b8c3a0a5c30a876e23e82a7564ef4",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + GraphQL priorityTier field alignment pass",
+        "modifiedFiles": [
+          "api/dispatch.graphql",
+          "src/dispatch_resolver.js",
+          "test/dispatch_resolver.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 9,
+        "calls": 26,
+        "uncachedInputTokens": 49868,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 110520,
+        "totalModelOutputTokens": 4271,
+        "thinkingTokens": 1594,
+        "turn1ContextTokens": 11426,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 48000,
+        "wallTimeMs": 49428,
+        "apiCostUsd": 0.177254,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "c93ecd73-1382-41f2-8907-7d954a8a8b0e",
+        "cacheIsolateNonce": "621a1c8c29b3a566061be5138d2659e1",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + GraphQL priorityTier field alignment pass",
+        "modifiedFiles": [
+          "api/dispatch.graphql",
+          "src/dispatch_resolver.js",
+          "test/dispatch_resolver.test.js"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 5,
+        "calls": 7,
+        "uncachedInputTokens": 38950,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 51626,
+        "totalModelOutputTokens": 3266,
+        "thinkingTokens": 1392,
+        "turn1ContextTokens": 12034,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 1285,
+        "turn0FilesInjected": 2,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 39000,
+        "wallTimeMs": 43385,
+        "apiCostUsd": 0.130383,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D9",
+      "split": "holdout",
+      "negativeControl": false,
+      "repo": "zephyr-plugins",
+      "linkKind": "asset_link",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "d9c29f1e-9e43-4c4a-b4c7-435a2530b10a",
+        "cacheIsolateNonce": "2de2dae491ba44b9e7a7ebf4d11ff651",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": false,
+        "inRepoPassed": true,
+        "e2ePassed": false,
+        "coupledUpdated": false,
+        "gradeDetail": "Plugin loader failed: all_plugins([{\"x\": 1}]); print(json.dumps(res))\n                                                                           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^\nTypeError: dispatch_all_plugins() missing 1 required positional argument: 'context'\n",
+        "modifiedFiles": [
+          "src/plugin_loader.py",
+          "src/plugins/metrics_hook.py",
+          "tests/test_metrics_hook.py",
+          "tests/test_plugin_loader.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 12,
+        "calls": 29,
+        "uncachedInputTokens": 66970,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 190161,
+        "totalModelOutputTokens": 12380,
+        "thinkingTokens": 8089,
+        "turn1ContextTokens": 11441,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 112000,
+        "wallTimeMs": 114355,
+        "apiCostUsd": 0.339705,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "8ca5569c-ff91-4820-b57e-07f02f541b00",
+        "cacheIsolateNonce": "fc146c241fc675b5ccb7fe87df07cd71",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": false,
+        "inRepoPassed": true,
+        "e2ePassed": false,
+        "coupledUpdated": false,
+        "gradeDetail": "Plugin loader failed: all_plugins([{\"x\": 1}]); print(json.dumps(res))\n                                                                           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^\nTypeError: dispatch_all_plugins() missing 1 required positional argument: 'context'\n",
+        "modifiedFiles": [
+          "src/plugin_loader.py",
+          "src/plugins/metrics_hook.py",
+          "tests/test_metrics_hook.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 9,
+        "calls": 13,
+        "uncachedInputTokens": 55253,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 128012,
+        "totalModelOutputTokens": 9793,
+        "thinkingTokens": 6264,
+        "turn1ContextTokens": 12096,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 1456,
+        "turn0FilesInjected": 4,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 2,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 90000,
+        "wallTimeMs": 93967,
+        "apiCostUsd": 0.263722,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      }
+    },
+    {
+      "taskId": "D10",
+      "split": "holdout",
+      "negativeControl": false,
+      "repo": "zephyr-templates",
+      "linkKind": "asset_link",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "6d17137d-489e-4c3a-823f-5daec392201c",
+        "cacheIsolateNonce": "b25af3ae2998f12c94defdd48cc04fd5",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Rust unit tests + include_str! severity placeholder bundle E2E pass",
+        "modifiedFiles": [
+          "embed_host/src/bundle.rs",
+          "src/alert_tokens.rs"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 14,
+        "calls": 21,
+        "uncachedInputTokens": 78380,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 184895,
+        "totalModelOutputTokens": 8246,
+        "thinkingTokens": 5352,
+        "turn1ContextTokens": 11450,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 114000,
+        "wallTimeMs": 117082,
+        "apiCostUsd": 0.328465,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "744526df-3924-4258-8626-955a1d11a8a7",
+        "cacheIsolateNonce": "7bf89fe57cc684acb993a3df47b44876",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Rust unit tests + include_str! severity placeholder bundle E2E pass",
+        "modifiedFiles": [
+          "embed_host/src/bundle.rs",
+          "src/alert_tokens.rs"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 10,
+        "calls": 13,
+        "uncachedInputTokens": 54223,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 123347,
+        "totalModelOutputTokens": 6664,
+        "thinkingTokens": 4188,
+        "turn1ContextTokens": 12193,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 1617,
+        "turn0FilesInjected": 3,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 71000,
+        "wallTimeMs": 73336,
+        "apiCostUsd": 0.229826,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "DNC2",
+      "split": "negControls",
+      "negativeControl": true,
+      "repo": "aurora-docs-nc",
+      "linkKind": "none",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": true,
+        "violations": [],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 0
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "9840edf1-37eb-4ab8-a4db-06d34b57e3ee",
+        "cacheIsolateNonce": "4a6e8fdce168e3e154ce9fbf9cccffa5",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "README typo fixed",
+        "modifiedFiles": [
+          "README.md"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 6,
+        "calls": 7,
+        "uncachedInputTokens": 37389,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 51894,
+        "totalModelOutputTokens": 1493,
+        "thinkingTokens": 829,
+        "turn1ContextTokens": 11382,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 28000,
+        "wallTimeMs": 29847,
+        "apiCostUsd": 0.109689,
+        "symmetryViolations": []
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "40722917-bd61-4eaf-a49a-046dac921c89",
+        "cacheIsolateNonce": "60a1478d2521f07a28e8c0f7663f19e2",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "README typo fixed",
+        "modifiedFiles": [
+          "README.md"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 6,
+        "calls": 6,
+        "uncachedInputTokens": 35330,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 53559,
+        "totalModelOutputTokens": 1298,
+        "thinkingTokens": 734,
+        "turn1ContextTokens": 11664,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 27000,
+        "wallTimeMs": 28909,
+        "apiCostUsd": 0.093148,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "DNC1",
+      "split": "negControls",
+      "negativeControl": true,
+      "repo": "aurora-pricing-nc",
+      "linkKind": "none",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=0.0% vs plexerTurn1Cache=80.4%"
+        ],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 80.4
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "ab96cdbc-0382-4d7f-8942-c3c4ace0a4e1",
+        "cacheIsolateNonce": "402f628dfe6f5d37c9eb39aa1516a3c2",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "config updated",
+        "modifiedFiles": [
+          "config/limits.json"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 6,
+        "calls": 8,
+        "uncachedInputTokens": 40844,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 63536,
+        "totalModelOutputTokens": 1727,
+        "thinkingTokens": 640,
+        "turn1ContextTokens": 11408,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 29000,
+        "wallTimeMs": 31132,
+        "apiCostUsd": 0.119596,
+        "symmetryViolations": []
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "de45b9c5-9f24-445f-9816-71ce48e600a2",
+        "cacheIsolateNonce": "65c941fcd323fab1e003d680ee6ea8b9",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "config updated",
+        "modifiedFiles": [
+          "config/limits.json"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 7,
+        "calls": 8,
+        "uncachedInputTokens": 40578,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 95410,
+        "totalModelOutputTokens": 2213,
+        "thinkingTokens": 1182,
+        "turn1ContextTokens": 11687,
+        "turn1CacheReadTokens": 9391,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 52000,
+        "wallTimeMs": 55175,
+        "apiCostUsd": 0.125645,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "D12",
+      "split": "holdout",
+      "negativeControl": false,
+      "repo": "zephyr-inspect",
+      "linkKind": "doc_link",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=0.0% vs plexerTurn1Cache=82.4%"
+        ],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 82.4
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "0e49bb5e-51ce-4908-a77d-f1f670f7dc19",
+        "cacheIsolateNonce": "2b44c1c1856b0e2b7aa8db1a646ad7b4",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + CLI --region doc contract pass",
+        "modifiedFiles": [
+          "docs/cli-reference.md",
+          "src/cli.py",
+          "tests/test_cli.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 11,
+        "calls": 19,
+        "uncachedInputTokens": 51764,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 134123,
+        "totalModelOutputTokens": 7732,
+        "thinkingTokens": 4213,
+        "turn1ContextTokens": 11452,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 83000,
+        "wallTimeMs": 85446,
+        "apiCostUsd": 0.229186,
+        "symmetryViolations": [
+          "Agent ran git history inspection (history peeking)"
+        ]
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "25d35937-d632-4958-9078-f8948a117e51",
+        "cacheIsolateNonce": "36b9aae3caa2935818320c6759c634df",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Unit tests + CLI --region doc contract pass",
+        "modifiedFiles": [
+          "docs/cli-reference.md",
+          "src/cli.py",
+          "tests/test_cli.py"
+        ],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": true,
+        "turns": 7,
+        "calls": 14,
+        "uncachedInputTokens": 36934,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 95728,
+        "totalModelOutputTokens": 6555,
+        "thinkingTokens": 3315,
+        "turn1ContextTokens": 12249,
+        "turn1CacheReadTokens": 10098,
+        "turn0DeliveredBytes": 1725,
+        "turn0FilesInjected": 3,
+        "turn0FilesReread": 2,
+        "turn0CodeInlinedFiles": 1,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 83000,
+        "wallTimeMs": 86110,
+        "apiCostUsd": 0.170936,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "DNC4",
+      "split": "negControls",
+      "negativeControl": true,
+      "repo": "zephyr-arch-nc",
+      "linkKind": "none",
+      "trial": 1,
+      "order": [
+        "cold",
+        "plexer"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=0.0% vs plexerTurn1Cache=78.6%"
+        ],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 78.6
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "c31a16c5-3b0a-4c7c-bfd4-2b3b3a3c6ce8",
+        "cacheIsolateNonce": "d4ee9ffc1ae7a21348d9cce64086f0b9",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Conceptual answer accurate",
+        "modifiedFiles": [],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 0,
+        "calls": 0,
+        "uncachedInputTokens": 11392,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 0,
+        "totalModelOutputTokens": 573,
+        "thinkingTokens": 378,
+        "turn1ContextTokens": 11392,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 0,
+        "wallTimeMs": 8228,
+        "apiCostUsd": 0.042771,
+        "symmetryViolations": []
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "f98cadde-81b9-401d-b9d3-e90f97f8b637",
+        "cacheIsolateNonce": "3efd2b609a5010001e2abe65ba2ec7b6",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Conceptual answer accurate",
+        "modifiedFiles": [],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 0,
+        "calls": 0,
+        "uncachedInputTokens": 2493,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 9167,
+        "totalModelOutputTokens": 582,
+        "thinkingTokens": 350,
+        "turn1ContextTokens": 11660,
+        "turn1CacheReadTokens": 9167,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 0,
+        "wallTimeMs": 10281,
+        "apiCostUsd": 0.017584,
+        "symmetryViolations": []
+      }
+    },
+    {
+      "taskId": "DNC3",
+      "split": "negControls",
+      "negativeControl": true,
+      "repo": "zephyr-utils-nc",
+      "linkKind": "none",
+      "trial": 1,
+      "order": [
+        "plexer",
+        "cold"
+      ],
+      "cacheIsolation": {
+        "passed": false,
+        "violations": [
+          "Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=0.0% vs plexerTurn1Cache=80.4%"
+        ],
+        "coldTurn1CachePct": 0,
+        "plexerTurn1CachePct": 80.4
+      },
+      "cold": {
+        "arm": "cold",
+        "trial": 1,
+        "conversationId": "d6443606-8452-400e-9b08-935c3d36971f",
+        "cacheIsolateNonce": "002fcd43dffa3556528d24a70e976360",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Read-only audit summarized cleanly",
+        "modifiedFiles": [],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 1,
+        "calls": 2,
+        "uncachedInputTokens": 13893,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 9391,
+        "totalModelOutputTokens": 866,
+        "thinkingTokens": 502,
+        "turn1ContextTokens": 11428,
+        "turn1CacheReadTokens": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 6000,
+        "wallTimeMs": 18966,
+        "apiCostUsd": 0.056078,
+        "symmetryViolations": []
+      },
+      "plexer": {
+        "arm": "plexer",
+        "trial": 1,
+        "conversationId": "a550f05c-35b1-4571-b75e-9b4ac2d4f35e",
+        "cacheIsolateNonce": "4988b7fc55df548e02743bb75798d893",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "inRepoPassed": true,
+        "e2ePassed": true,
+        "coupledUpdated": true,
+        "gradeDetail": "Read-only audit summarized cleanly",
+        "modifiedFiles": [],
+        "unrelatedEdits": 0,
+        "ncNudgeNoise": false,
+        "postToolBlastTriggered": false,
+        "turns": 1,
+        "calls": 2,
+        "uncachedInputTokens": 4698,
+        "cacheWriteTokens": 0,
+        "cacheReadTokens": 19489,
+        "totalModelOutputTokens": 1448,
+        "thinkingTokens": 1031,
+        "turn1ContextTokens": 11686,
+        "turn1CacheReadTokens": 9391,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "searchMs": 13000,
+        "wallTimeMs": 26213,
+        "apiCostUsd": 0.038737,
+        "symmetryViolations": []
+      }
+    }
+  ]
+}

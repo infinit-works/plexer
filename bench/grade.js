@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Deterministic transcript parser, cohort-symmetry verifier, and rubric/test
- * grader for the 12-task `plexer` A/B benchmark suite (`bench/tasks.js`).
+ * grader for the archived 12-task `plexer` A/B benchmark suite (`bench/archive/tasks.js`).
  *
  * Usage:
  *   node bench/grade.js [--manifest bench/manifest.json] [--out bench/results.json]
@@ -10,8 +10,8 @@
  * conversation IDs and isolated clone directories:
  *   {
  *     "T1": {
- *       "cold":   { "conversationId": "...", "cloneDir": "/tmp/plexer-ab-cold/kohls-admin" },
- *       "plexer": { "conversationId": "...", "cloneDir": "/tmp/plexer-ab-plexer/kohls-admin" }
+ *       "cold":   { "conversationId": "...", "cloneDir": "/tmp/plexer-ab-cold/sample-repo" },
+ *       "plexer": { "conversationId": "...", "cloneDir": "/tmp/plexer-ab-plexer/sample-repo" }
  *     },
  *     ...
  *   }
@@ -19,7 +19,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { TASKS } from "./tasks.js";
+import { TASKS } from "./archive/tasks.js";
 import { computeApiCostUsd } from "./cost-model.js";
 import { mergeModelBreakdownTotals, pickOrchResultMeta } from "./agy-bench-helper.js";
 
@@ -170,6 +170,170 @@ export function checkRunConfigSymmetry(coldMeta = {}, plexerMeta = {}) {
  *  - `finalResponse`: text of the final response
  *  - `symmetryViolations`: any detected tool-permission errors or leaked foreign hooks
  */
+const NON_CODE_DOC_EXT_RE = /\.(?:md|mdx|json|jsonc|toml|ya?ml|txt|ini|cfg|conf|env|csv|lock|log|svg|png|jpg|jpeg|webp|pdf)$/i;
+const DIRECT_PLEXER_CMD_RE = /(?:^|[;&|]\s*)(?:(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:env\s+(?:-C\s+\S+\s+)*)?)?(?:npx\s+)?(?:node\s+['"]?\S*plexer\.js['"]?|plexer)\s+([A-Za-z0-9_-]+)/;
+const HEAD_GREP_CMD_RE = /^\s*(?:(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:env\s+(?:-C\s+\S+\s+)*)?)?(?:rg|e?grep|fgrep|git\s+grep)\b/;
+const CHAINED_GREP_CMD_RE = /(?:;|&&|\|\|)\s*(?:env\s+(?:-C\s+\S+\s+)*)?(?:rg|e?grep|fgrep|git\s+grep)\b/;
+const HEAD_SLICE_CMD_RE = /^\s*(?:(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:env\s+(?:-C\s+\S+\s+)*)?)?(?:cat|nl|head|tail|sed\s+-n|awk)\b/;
+const LOG_OR_SYS_CMD_RE = /(?:\/tmp\/|\/var\/|\/\.var\/|\/\.gemini\/|\/\.cache\/|\.log\b|\/proc\/|transcript\.jsonl|\bps\s+-|\bss\s+-|\blsof\b|\bjournalctl\b)/i;
+const CODE_PATH_HINT_RE = /(?:^|[\s"'/])(?:src|test|tests|lib|pkg|packages|bench|scripts|server|client|internal|cmd|core)\/|\.(?:[cm]?[jt]sx?|py|luau?|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp)\b/i;
+
+export function classifyGrepBypassReason(cmd) {
+    const s = String(cmd ?? "").trim();
+    if (/\bgit\s+grep\b/.test(s) && !/\|/.test(s) && !/&&|;|\|\|/.test(s) && !/\s-[a-zA-Z]*[AB]/.test(s)) {
+        return /[\\()|?+{}]/.test(s) ? "bre" : "git_grep";
+    }
+    if (/(?:^|[^|])\|(?!\|)/.test(s)) return "pipe";
+    if (/&&|\|\||;/.test(s)) return "chain";
+    if (/\s-[a-zA-Z]*[AB]\b|\s--(?:before|after)-context/.test(s)) return "ctx_AB";
+    if (/\s--(?:include|exclude|exclude-dir|glob|type)|\s-[a-zA-Z]*[wlcmvLoPq]\b|\*\./.test(s)) return "glob_or_flag";
+    if (NON_CODE_DOC_EXT_RE.test(s)) return "unindexed";
+    if (!/\s-[a-zA-Z]*[EF]\b/.test(s) && !/^\s*(?:rg|egrep|fgrep)\b/.test(s) && /[\\()|?+{}]/.test(s)) return "bre";
+    return "other";
+}
+
+export function isCodeSearchGrepCommand(cmd) {
+    const s = String(cmd ?? "").trim();
+    if (!s || DIRECT_PLEXER_CMD_RE.test(s)) return false;
+    const isHead = HEAD_GREP_CMD_RE.test(s);
+    const isChained = !isHead && CHAINED_GREP_CMD_RE.test(s);
+    if (!isHead && !isChained) return false;
+    if (LOG_OR_SYS_CMD_RE.test(s) && !CODE_PATH_HINT_RE.test(s)) return false;
+    return true;
+}
+
+export function isCodeShellSliceCommand(cmd) {
+    const s = String(cmd ?? "").trim();
+    if (!s || DIRECT_PLEXER_CMD_RE.test(s) || !HEAD_SLICE_CMD_RE.test(s)) return false;
+    if (LOG_OR_SYS_CMD_RE.test(s) && !CODE_PATH_HINT_RE.test(s)) return false;
+    return /\.(?:[cm]?[jt]sx?|py|luau?|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp)\b/i.test(s);
+}
+
+export function createActivationTracker() {
+    let plexerCliCalls = 0;
+    const plexerSubcommands = {};
+    let codeGrepTotal = 0;
+    let codeGrepRewritten = 0;
+    let codeGrepBypassed = 0;
+    const grepBypassReasons = {};
+    let shellSliceTotal = 0;
+    let shellSliceRewritten = 0;
+    let unboundedCodeReads = 0;
+    const rewriteBreakdown = {
+        plexerGrep: 0,
+        plexerRead: 0,
+        plexerBatch: 0,
+        plexerExec: 0,
+        readWiden: 0,
+        waitBump: 0,
+    };
+    const pendingQueue = [];
+    const pendingById = new Map();
+
+    const recordToolCall = (name, args = {}, toolUseId = null) => {
+        const entry = { name, kind: "other", cmd: "", isChained: false };
+        if (name === "read_file" || name === "view_file" || name === "Read") {
+            const rawPath = String(args?.Path || args?.AbsolutePath || args?.TargetFile || args?.file_path || args?.path || "").replace(/^"|"$/g, "");
+            const hasBound = Boolean(
+                args?.StartLine || args?.EndLine || args?.start_line || args?.end_line
+                || args?.offset !== undefined || args?.limit !== undefined,
+            );
+            if (rawPath && !hasBound && !NON_CODE_DOC_EXT_RE.test(rawPath)) {
+                unboundedCodeReads += 1;
+            }
+            entry.kind = "read";
+        } else if (name === "run_command" || name === "Bash" || name === "run_shell_command" || name === "shell") {
+            let cmd = String(args?.CommandLine ?? args?.command ?? "");
+            if (cmd.startsWith('"') && cmd.endsWith('"')) {
+                try { cmd = JSON.parse(cmd); } catch { cmd = cmd.slice(1, -1); }
+            }
+            entry.cmd = cmd;
+            const plxMatch = DIRECT_PLEXER_CMD_RE.exec(cmd);
+            if (plxMatch) {
+                plexerCliCalls += 1;
+                const sub = plxMatch[1];
+                plexerSubcommands[sub] = (plexerSubcommands[sub] || 0) + 1;
+                entry.kind = "plexer";
+            } else if (isCodeSearchGrepCommand(cmd)) {
+                codeGrepTotal += 1;
+                entry.kind = "code_grep";
+                entry.isChained = /&&|;/.test(cmd);
+            } else if (isCodeShellSliceCommand(cmd)) {
+                shellSliceTotal += 1;
+                entry.kind = "shell_slice";
+            }
+        }
+        pendingQueue.push(entry);
+        if (toolUseId) pendingById.set(toolUseId, entry);
+    };
+
+    const recordToolResult = (content, toolUseId = null) => {
+        const entry = (toolUseId && pendingById.has(toolUseId))
+            ? pendingById.get(toolUseId)
+            : pendingQueue.shift();
+        if (toolUseId) pendingById.delete(toolUseId);
+        if (!entry) return;
+        const text = String(content ?? "");
+        const changedMatch = /A pre-tool hook changed the arguments of this tool call before it ran\.\s*Changed:\s*([^\n.]+)/i.exec(text);
+        const changedFields = changedMatch
+            ? changedMatch[1].split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+            : [];
+        const changedCmd = changedFields.includes("commandline") || changedFields.includes("command");
+        const changedRead = changedFields.includes("startline") || changedFields.includes("endline") || changedFields.includes("offset") || changedFields.includes("limit");
+        const changedWaitOnly = changedFields.length > 0 && changedFields.every((f) => f === "waitmsbeforeasync");
+
+        if (changedWaitOnly) {
+            rewriteBreakdown.waitBump += 1;
+        } else if (changedRead && entry.kind === "read") {
+            rewriteBreakdown.readWiden += 1;
+        }
+        if (entry.kind === "code_grep") {
+            const isExecWrap = /\[plexer exec\b/.test(text);
+            const looksPlexerOut = !isExecWrap && (changedCmd || /— \d+ hits in \d+ symbols across \d+ files|no hits for ".*" in \d+ indexed files/.test(text));
+            if (looksPlexerOut) {
+                codeGrepRewritten += 1;
+                if (entry.isChained) rewriteBreakdown.plexerBatch += 1;
+                else rewriteBreakdown.plexerGrep += 1;
+            } else {
+                if (isExecWrap && changedCmd) rewriteBreakdown.plexerExec += 1;
+                codeGrepBypassed += 1;
+                const reason = classifyGrepBypassReason(entry.cmd);
+                grepBypassReasons[reason] = (grepBypassReasons[reason] || 0) + 1;
+            }
+        } else if (entry.kind === "shell_slice") {
+            const isExecWrap = /\[plexer exec\b/.test(text);
+            const looksPlexerRead = !isExecWrap && (changedCmd || /^[^\n]+:L\d+-L\d+ \(of \d+ lines\)/m.test(text));
+            if (looksPlexerRead) {
+                shellSliceRewritten += 1;
+                rewriteBreakdown.plexerRead += 1;
+            }
+        } else if (changedCmd) {
+            if (/\[plexer exec\b/.test(text)) rewriteBreakdown.plexerExec += 1;
+            else if (entry.kind === "plexer") rewriteBreakdown.plexerBatch += 1;
+        }
+    };
+
+    const finalize = () => {
+        const denom = plexerCliCalls + codeGrepTotal + shellSliceTotal;
+        const handled = plexerCliCalls + codeGrepRewritten + shellSliceRewritten;
+        return {
+            plexerCliCalls,
+            plexerSubcommands,
+            codeGrepTotal,
+            codeGrepRewritten,
+            codeGrepBypassed,
+            grepBypassReasons,
+            shellSliceTotal,
+            shellSliceRewritten,
+            rewriteBreakdown,
+            unboundedCodeReads,
+            effectivePlexerActivationPct: denom > 0 ? Number(((100 * handled) / denom).toFixed(1)) : null,
+        };
+    };
+
+    return { recordToolCall, recordToolResult, finalize };
+}
+
 function parseClaudeTranscript(filePath, arm) {
     const lines = readFileSync(filePath, "utf8")
         .split("\n")
@@ -212,6 +376,7 @@ function parseClaudeTranscript(filePath, arm) {
     let preToolProtojsonErrors = 0;
     let preToolDenies = 0;
     let preToolOverwrites = 0;
+    const claudeActivation = createActivationTracker();
     let resultModelOutputTokens = null;
     let firstToolTurnMs = null;
     let lastToolDoneMs = null;
@@ -284,6 +449,7 @@ function parseClaudeTranscript(filePath, arm) {
                     firstToolTurnMs = ts;
                 for (const tu of toolUses) {
                     toolNames.push(tu.name);
+                    claudeActivation.recordToolCall(tu.name, tu.input || {}, tu.id || null);
                     if (tu.name === "Read" || tu.name === "read_file" || tu.name === "view_file") {
                         const rp = String(tu.input?.file_path || tu.input?.Path || tu.input?.path || "").replace(/\\/g, "/");
                         if (rp) {
@@ -324,6 +490,7 @@ function parseClaudeTranscript(filePath, arm) {
                               ? c.content.map((x) => x.text ?? JSON.stringify(x)).join("\n")
                               : JSON.stringify(c.content ?? "");
                     toolResponseBytes += Buffer.byteLength(text, "utf8");
+                    claudeActivation.recordToolResult(text, c.tool_use_id || null);
                 }
             }
         } else if (step.type === "system" && step.subtype === "hook_response") {
@@ -410,6 +577,7 @@ function parseClaudeTranscript(filePath, arm) {
         preToolProtojsonErrors,
         preToolDenies,
         preToolOverwrites,
+        ...claudeActivation.finalize(),
         searchMs,
         totalMs,
         toolNames,
@@ -509,6 +677,7 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
     let preToolProtojsonErrors = 0;
     let preToolDenies = 0;
     let preToolOverwrites = 0;
+    const agyActivation = createActivationTracker();
     let firstUserMs = null;
     let firstToolTurnMs = null;
     let lastToolDoneMs = null;
@@ -641,6 +810,7 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
                 }
                 for (const call of workCalls) {
                     toolNames.push(call.name);
+                    agyActivation.recordToolCall(call.name, call.args || {});
                     if (call.name === "exit_plan_mode" || call.name === "ExitPlanMode") {
                         planHandoffs += 1;
                         pendingPlanReviewFromTool = false;
@@ -718,6 +888,7 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
             if (/A pre-tool hook changed the arguments/i.test(content)) {
                 preToolOverwrites += 1;
             }
+            agyActivation.recordToolResult(content);
             if (/tool is disabled|permission denied to run tool|enable_write_tools/i.test(content)) {
                 symmetryViolations.push(`Tool permission error in step ${step.step_index}`);
             }
@@ -767,6 +938,7 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
         preToolProtojsonErrors,
         preToolDenies,
         preToolOverwrites,
+        ...agyActivation.finalize(),
         searchMs,
         totalMs,
         toolNames,

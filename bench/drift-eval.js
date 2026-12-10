@@ -22,8 +22,8 @@ import { blastRadius } from "../src/blast/blast.js";
 import { textReport } from "../src/blast/render.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
 import { buildGraph } from "../src/graph/build.js";
-import { handleHostPostTool } from "../src/hosts/engine/post-tool.js";
-import { handleAgyPreInvocation } from "../src/hosts/engine/turn0.js";
+import { handleHostPostTool } from "../src/hooks/engine/post-tool.js";
+import { handleAgyPreInvocation } from "../src/hooks/engine/turn0.js";
 import { callTool } from "../src/mcp/tools.js";
 import { contextDirFor } from "../src/util/paths.js";
 import {
@@ -82,7 +82,7 @@ function extractHostPostToolContext(raw) {
 }
 
 const EXPLICIT_POST_TOOL_DRIFT_RE =
-    /\[plexer\]\s*(?:verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)/i;
+    /\[plexer\]\s*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)/i;
 
 export function detectPostToolDriftInText(rawText) {
     const text = String(rawText || "");

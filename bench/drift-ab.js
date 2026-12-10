@@ -39,6 +39,7 @@ import {
     verifyDriftHoldoutLockFile,
 } from "./drift-tasks.js";
 import { checkCrossArmCacheIsolation, parseTranscript } from "./grade.js";
+import { quantile } from "./stats.js";
 
 const PLEXER_ROOT = resolve(import.meta.dirname, "..");
 const DRIFT_TMP_ROOT = process.env.TMPDIR || process.env.PLEXER_V3_TMP_ROOT || "/var/tmp";
@@ -53,11 +54,34 @@ const BASE_DRIFT_PROMPT = [
     "Be concise in your final summary.",
 ].join("\n");
 
+const DRIFT_AB_USAGE = `Usage: node bench/drift-ab.js [options]
+
+Tier 2 Live Paired A/B Runner for the "Cold-Fails / Graph-Saves" Drift Suite.
+
+Options:
+  --models <list>          Comma-separated model aliases (default: neon-high)
+  --model <alias>          Single model alias (alias for --models)
+  --trials <n>             Paired trials per task (default: 1)
+  --split <name>           Task split: all | train | holdout | neg | negControls (default: all)
+  --tasks <ids>            Comma-separated task IDs (e.g. D1,D7,DNC1)
+  --concurrency <n>        Parallel task workers, 1-4 (default: 2)
+  --timeout-sec <sec>      Per-turn timeout in seconds (default: 300)
+  --max-usd <amount>       Hard spend cap in USD (default: 50)
+  --out <path>             Custom output JSON path (supports <model> placeholder)
+  --dry-run                Verify locks, leakage, and task selection without launching agents
+  -h, --help               Print this usage message and exit 0
+
+Examples:
+  node bench/drift-ab.js --dry-run
+  node bench/drift-ab.js --models neon-high,hydrogen-high --trials 1 --split all --concurrency 2
+`;
+
 function parseCliArgs(argv) {
     const getVal = (flag, dflt = null) => {
         const idx = argv.indexOf(flag);
         return idx >= 0 && argv[idx + 1] && !argv[idx + 1].startsWith("--") ? argv[idx + 1] : dflt;
     };
+    const help = argv.includes("--help") || argv.includes("-h");
     const rawModels = getVal("--models", null) || getVal("--model", "neon-high");
     const models = rawModels
         .split(",")
@@ -72,6 +96,7 @@ function parseCliArgs(argv) {
     const maxUsd = Math.max(1, Number(getVal("--max-usd", "50")) || 50);
     const outArg = getVal("--out", null);
     return {
+        help,
         models,
         trials,
         split,
@@ -133,10 +158,10 @@ const EDIT_TOOL_LINE_RE =
     /"(?:edit_file|write_file|replace_file_content|multi_replace_file_content|Edit|Write)"/;
 
 const EXPLICIT_POST_TOOL_DRIFT_RE =
-    /\[plexer\]\s*(?:verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)/i;
+    /\[plexer\]\s*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)/i;
 
 const POST_EDIT_DRIFT_OR_BLAST_RE =
-    /\[plexer\][^\n]*(?:verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)|\bblast\s+radius\b/i;
+    /\[plexer\][^\n]*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)|\bblast\s+radius\b/i;
 
 export function detectPostToolDriftInText(rawText) {
     const text = String(rawText || "");
@@ -446,6 +471,71 @@ async function runSingleDriftArm({ task, arm, trial, modelCfg, sterileHome, agyR
     };
 }
 
+function round2(n) {
+    return Number(Number(n || 0).toFixed(2));
+}
+
+function summarizeDeltaDistribution(values) {
+    const finite = values.filter((v) => typeof v === "number" && Number.isFinite(v));
+    if (finite.length === 0) {
+        return { min: null, p10: null, median: null, p90: null, max: null };
+    }
+    return {
+        min: round2(quantile(finite, 0)),
+        p10: round2(quantile(finite, 0.1)),
+        median: round2(quantile(finite, 0.5)),
+        p90: round2(quantile(finite, 0.9)),
+        max: round2(quantile(finite, 1)),
+    };
+}
+
+export function computeDriftSpectrum(pairs) {
+    const usdRows = [];
+    const wallRows = [];
+    for (const p of pairs || []) {
+        const taskId = p.trial && p.trial > 1 ? `${p.taskId}:t${p.trial}` : (p.taskId || "unknown");
+        const group = p.split || (p.negativeControl ? "negControls" : "drift");
+        const repo = p.repo || null;
+        const coldUsd = Number(p.cold?.apiCostUsd ?? 0);
+        const plexerUsd = Number(p.plexer?.apiCostUsd ?? 0);
+        if (Number.isFinite(coldUsd) && Number.isFinite(plexerUsd) && coldUsd > 0) {
+            usdRows.push({
+                taskId,
+                group,
+                repo,
+                coldUsd: roundNum(coldUsd, 6),
+                plexerUsd: roundNum(plexerUsd, 6),
+                deltaPct: round2(((plexerUsd - coldUsd) / coldUsd) * 100),
+            });
+        }
+        const coldWallMs = Number(p.cold?.wallTimeMs ?? p.cold?.totalMs ?? 0);
+        const plexerWallMs = Number(p.plexer?.wallTimeMs ?? p.plexer?.totalMs ?? 0);
+        if (Number.isFinite(coldWallMs) && Number.isFinite(plexerWallMs) && coldWallMs > 0) {
+            wallRows.push({
+                taskId,
+                group,
+                repo,
+                coldWallMs: Math.round(coldWallMs),
+                plexerWallMs: Math.round(plexerWallMs),
+                deltaPct: round2(((plexerWallMs - coldWallMs) / coldWallMs) * 100),
+            });
+        }
+    }
+
+    const byDeltaAsc = (a, b) => (a.deltaPct !== b.deltaPct ? a.deltaPct - b.deltaPct : String(a.taskId).localeCompare(String(b.taskId)));
+    const sortedUsd = [...usdRows].sort(byDeltaAsc);
+    const sortedWall = [...wallRows].sort(byDeltaAsc);
+
+    return {
+        bestUsdTask: sortedUsd.length > 0 ? sortedUsd[0] : null,
+        worstUsdTask: sortedUsd.length > 0 ? sortedUsd[sortedUsd.length - 1] : null,
+        bestWallTask: sortedWall.length > 0 ? sortedWall[0] : null,
+        worstWallTask: sortedWall.length > 0 ? sortedWall[sortedWall.length - 1] : null,
+        usdDeltaPct: summarizeDeltaDistribution(sortedUsd.map((r) => r.deltaPct)),
+        wallDeltaPct: summarizeDeltaDistribution(sortedWall.map((r) => r.deltaPct)),
+    };
+}
+
 export function summarizeDriftPairs(pairs) {
     const n = pairs.length;
     if (n === 0) {
@@ -472,6 +562,7 @@ export function summarizeDriftPairs(pairs) {
                 deltaMs: 0,
                 deltaPct: 0,
             },
+            spectrum: computeDriftSpectrum([]),
             postToolBlastTriggerRate: 0,
         };
     }
@@ -530,6 +621,7 @@ export function summarizeDriftPairs(pairs) {
             deltaMs: plexerTotalMs - coldTotalMs,
             deltaPct: pctDelta(plexerTotalMs, coldTotalMs),
         },
+        spectrum: computeDriftSpectrum(pairs),
         postToolBlastTriggerRate: driftN > 0 ? roundNum(blastTriggers / driftN, 4) : null,
     };
 }
@@ -655,6 +747,10 @@ async function runForModel(modelAlias, tasks, opts) {
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
     const opts = parseCliArgs(process.argv.slice(2));
+    if (opts.help) {
+        process.stdout.write(DRIFT_AB_USAGE);
+        process.exit(0);
+    }
     const lockRes = verifyDriftHoldoutLockFile();
     if (!lockRes.ok) {
         console.error(`FAIL: drift-holdout.lock.json mismatch: ${lockRes.error || JSON.stringify(lockRes.mismatches)}`);

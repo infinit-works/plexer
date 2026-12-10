@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ask, buildGraph } from "../src/index.js";
-import { relevantRetrieval } from "../src/claude/format.js";
+import { relevantRetrieval } from "../src/hooks/format.js";
 import { queryPromptContext } from "../src/claude/hooks.js";
 
 function buildHardCorpus(dir) {

@@ -13,14 +13,68 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { V3_TASKS } from "./tasks.js";
 import { ensureV3Bases, PLEXER_ROOT, V3_BASE_DIR } from "./ensure-base.js";
-import { handleAgyPreInvocation } from "../../src/hosts/engine/turn0.js";
+import { FALLBACK_STUB_MARKER } from "./obfuscate.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
 import { computeApiCostUsd } from "../cost-model.js";
 import { shutdownBenchDaemon } from "../agy-bench-helper.js";
+
+export const REPLAY_GATE_FLOORS = Object.freeze({
+    minOverallFileRecall: 0.45,
+    minOverallSymbolRecall: 0.60,
+    minHoldoutSymbolRecall: 0.55,
+    maxWarmHookP95Ms: 150,
+});
+
+export function evaluateReplayGate({ overall, splits = {}, rows = [], latencyProbe = null } = {}) {
+    const gateFailures = [];
+    if (overall.anyUserMarkdownBug) {
+        gateFailures.push("metadata.user_markdown was unexpectedly emitted");
+    }
+    if (overall.activeCount <= 0) {
+        gateFailures.push("no active tasks evaluated");
+    } else {
+        if (overall.avgActiveBytes <= 0) {
+            gateFailures.push(`avgActiveBytes=${overall.avgActiveBytes} <= 0 (no Turn-0 context delivered)`);
+        }
+        if (overall.goldFileRecall < REPLAY_GATE_FLOORS.minOverallFileRecall) {
+            gateFailures.push(
+                `overall goldFileRecall=${overall.goldFileRecall} < ${REPLAY_GATE_FLOORS.minOverallFileRecall}`
+            );
+        }
+        if (overall.symbolRecall < REPLAY_GATE_FLOORS.minOverallSymbolRecall) {
+            gateFailures.push(
+                `overall symbolRecall=${overall.symbolRecall} < ${REPLAY_GATE_FLOORS.minOverallSymbolRecall}`
+            );
+        }
+    }
+    if (splits.holdout && splits.holdout.activeCount > 0 && splits.holdout.symbolRecall < REPLAY_GATE_FLOORS.minHoldoutSymbolRecall) {
+        gateFailures.push(
+            `holdout symbolRecall=${splits.holdout.symbolRecall} < ${REPLAY_GATE_FLOORS.minHoldoutSymbolRecall}`
+        );
+    }
+    if (overall.negControlCount > 0 && overall.negControlZeroPct !== 1) {
+        const failedNcs = rows.filter((r) => r.negControlClean === false).map((r) => `${r.id}(${r.bytes}B)`);
+        gateFailures.push(`negControlZeroPct=${overall.negControlZeroPct} < 1.0 (${failedNcs.join(", ")})`);
+    }
+    if (latencyProbe) {
+        if (latencyProbe.invalidJsonCount > 0) {
+            gateFailures.push(`hook latency probe returned ${latencyProbe.invalidJsonCount} invalid JSON responses`);
+        }
+        if (latencyProbe.nonZeroExitCount > 0) {
+            gateFailures.push(`hook latency probe had ${latencyProbe.nonZeroExitCount} non-zero exits`);
+        }
+        if (!latencyProbe.noDaemon && latencyProbe.warmP95Ms > REPLAY_GATE_FLOORS.maxWarmHookP95Ms) {
+            gateFailures.push(`warm hook p95 ${latencyProbe.warmP95Ms}ms > ${REPLAY_GATE_FLOORS.maxWarmHookP95Ms}ms`);
+        }
+    }
+    return gateFailures;
+}
 
 function parseArgs(argv) {
     const getVal = (flag, dflt) => {
@@ -110,7 +164,7 @@ export async function runSubprocessHookLatencyProbe({ repoDir, iterations = 8, m
     const noDaemon = process.env.PLEXER_NO_DAEMON === "1";
     const runSh = join(PLEXER_ROOT, "bin", "plexer-hook-run.sh");
     const hookClientRel = "./bin/plexer-hook-client.cjs";
-    const tmpRoot = process.env.TMPDIR || "/var/tmp";
+    const tmpRoot = process.env.TMPDIR || tmpdir();
     const probeSock = join(tmpRoot, `plexerd-replay-probe-${process.pid}-${Date.now()}.sock`);
     const sampleRuns = noDaemon ? Math.min(3, iterations) : iterations;
 
@@ -249,10 +303,15 @@ export async function runOfflineReplay({
     });
 
     const rows = [];
+    const skippedFallbackTasks = [];
     for (const task of tasks) {
         const repoDir = join(indexedRoot, task.repo);
         if (!existsSync(join(repoDir, "plexer", ".cache", "index.sqlite"))) {
             ensureV3Bases({ only: task.repo });
+        }
+        if (existsSync(join(repoDir, FALLBACK_STUB_MARKER))) {
+            skippedFallbackTasks.push(task.id);
+            continue;
         }
         const promptText = Array.isArray(task.turns) ? task.turns[0] : task.prompt;
         const cid = `offline-v3-${task.id}-${Date.now()}`;
@@ -358,31 +417,14 @@ export async function runOfflineReplay({
             ? await runSubprocessHookLatencyProbe({ repoDir: probeRepo, model })
             : null;
 
-    const gateFailures = [];
-    if (overall.anyUserMarkdownBug) {
-        gateFailures.push("metadata.user_markdown was unexpectedly emitted");
-    }
-    if (overall.negControlCount > 0 && overall.negControlZeroPct !== 1) {
-        const failedNcs = rows.filter((r) => r.negControlClean === false).map((r) => `${r.id}(${r.bytes}B)`);
-        gateFailures.push(`negControlZeroPct=${overall.negControlZeroPct} < 1.0 (${failedNcs.join(", ")})`);
-    }
-    if (latencyProbe) {
-        if (latencyProbe.invalidJsonCount > 0) {
-            gateFailures.push(`hook latency probe returned ${latencyProbe.invalidJsonCount} invalid JSON responses`);
-        }
-        if (latencyProbe.nonZeroExitCount > 0) {
-            gateFailures.push(`hook latency probe had ${latencyProbe.nonZeroExitCount} non-zero exits`);
-        }
-        if (!latencyProbe.noDaemon && latencyProbe.warmP95Ms > 150) {
-            gateFailures.push(`warm hook p95 ${latencyProbe.warmP95Ms}ms > 150ms`);
-        }
-    }
+    const gateFailures = evaluateReplayGate({ overall, splits, rows, latencyProbe });
 
     const summary = {
         split,
         model,
         ...overall,
         splits,
+        skippedFallbackTasks,
         latencyProbe,
         gate: {
             enforced: gate,

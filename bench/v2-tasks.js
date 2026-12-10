@@ -1194,10 +1194,10 @@ assert.ok(s.toLowerCase().includes("startup"), "updated comment must clarify fas
         rubric: [
             {
                 id: "n4_package_json_facts",
-                description: "Reports @plexer/cli, module, >=22.13.0, and commander/tree-sitter deps",
+                description: "Reports @plexer/cli, module, >=22.13.0, and tree-sitter deps",
                 weight: 8,
                 test: (txt) =>
-                    hasAll(txt, [/@plexer\/cli/, /module/, /22\.13\.0/, /commander/, /web-tree-sitter/]),
+                    hasAll(txt, [/@plexer\/cli/, /module/, /22\.13\.0/, /tree-sitter-wasm/, /web-tree-sitter/]),
             },
         ],
     },

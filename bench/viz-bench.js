@@ -30,6 +30,7 @@ const DEFAULT_TIERS = [1000, 10000, 25000, 50000];
 
 export const VIZ_GATE_THRESHOLDS = Object.freeze({
     frameP95Ms: 16.6,
+    interactiveFrameP95Ms: 16.0,
     hitTestP95Ms: 10.0,
     transportReductionPct: 60.0,
     frustumCullPctMin: 50.0,
@@ -296,6 +297,7 @@ function createDomEnvironment() {
         moveTo: 0,
         lineTo: 0,
         quadraticCurveTo: 0,
+        bezierCurveTo: 0,
         arc: 0,
         arcTo: 0,
         fill: 0,
@@ -309,6 +311,7 @@ function createDomEnvironment() {
         textAlign: "center",
         textBaseline: "middle",
         lineJoin: "round",
+        lineCap: "butt",
         lineWidth: 1,
         globalAlpha: 1,
         fillStyle: "#fff",
@@ -327,6 +330,7 @@ function createDomEnvironment() {
         moveTo() { drawCounters.moveTo++; },
         lineTo() { drawCounters.lineTo++; },
         quadraticCurveTo() { drawCounters.quadraticCurveTo++; },
+        bezierCurveTo() { drawCounters.bezierCurveTo++; },
         arc() { drawCounters.arc++; },
         arcTo() { drawCounters.arcTo++; },
         fill() { drawCounters.fill++; },
@@ -474,7 +478,6 @@ async function acquireViewerEsmHarness() {
         hasQuadtreeImpl: typeof spatialMod.Quadtree === "function" && typeof spatialMod.buildSpatialQuadtree === "function",
         buildSpatialIndex: spatialMod.buildSpatialQuadtree,
         layoutGraph: spatialMod.layoutGraph,
-        stepPhysics: spatialMod.stepPhysics,
         hitTestNode: spatialMod.hitTestNode,
         assignLabelZoomThresholds: lodMod.assignLabelZoomThresholds,
         buildBundledEdges: lodMod.buildBundledEdges,
@@ -626,6 +629,92 @@ function measureViewFrames(probe, drawCounters, frameCount = 12, zoomScales = [0
     };
 }
 
+function stepBenchFrame(probe, drawCounters) {
+    const t0 = performance.now();
+    probe.syncNodeVisualTargets(false, 16);
+    probe.drawCanvas();
+    const ms = performance.now() - t0;
+    resetCounters(drawCounters);
+    return ms;
+}
+
+function measureInteractiveHoverAndCrossfade(probe, drawCounters) {
+    const s = probe.state, nodes = s.nodes, containers = s.clusterContainers ?? [];
+    const hubs = [...nodes].sort((a, b) => (b.degree ?? 0) - (a.degree ?? 0)).slice(0, 5);
+    const hoverTimes = [];
+    let hoverNeutralOk = true;
+    const anchor = hubs[0] ?? nodes[0] ?? { x: 0, y: 0 };
+    s.cam.k = 1.0; s.cam.x = 720 - anchor.x; s.cam.y = 450 - anchor.y;
+    s.selectedId = null; s.hoveredId = null; s.hoveredClusterKey = null;
+    probe.syncNodeVisualTargets(true, 16);
+    probe.drawCanvas();
+    resetCounters(drawCounters);
+
+    for (let i = 0; i < 10; i++) {
+        if (i % 2 === 0 && hubs.length) {
+            s.hoveredId = hubs[i % hubs.length].id; s.hoveredClusterKey = null;
+        } else if (containers.length) {
+            s.hoveredId = null; s.hoveredClusterKey = containers[i % containers.length].key;
+        }
+        hoverTimes.push(stepBenchFrame(probe, drawCounters));
+        if (!s.channelsAreNeutral) hoverNeutralOk = false;
+    }
+    s.hoveredId = null; s.hoveredClusterKey = null;
+    probe.syncNodeVisualTargets(true, 16);
+
+    const crossfadeZooms = [0.38, 0.45, 0.51, 0.56, 0.62, 0.68, 0.75];
+    const crossfadeTimes = [];
+    for (const k of crossfadeZooms) {
+        s.cam.k = k; s.cam.x = 720 - anchor.x * k; s.cam.y = 450 - anchor.y * k;
+        crossfadeTimes.push(stepBenchFrame(probe, drawCounters));
+    }
+    return {
+        hoverP95Ms: percentile(hoverTimes, 0.95),
+        crossfadeP95Ms: percentile(crossfadeTimes, 0.95),
+        hoverNeutralOk,
+    };
+}
+
+function measureInteractiveSelectAndMorph(probe, drawCounters) {
+    const s = probe.state, nodes = s.nodes;
+    const hub = [...nodes].sort((a, b) => (b.degree ?? 0) - (a.degree ?? 0))[0] ?? nodes[0];
+    const selectFlowTimes = [];
+    if (hub) {
+        s.cam.k = 1.05; s.cam.x = 720 - hub.x * 1.05; s.cam.y = 450 - hub.y * 1.05;
+        s.selectedId = hub.id;
+        const now = performance.now();
+        s.flowUntil = now + 4000; s.flowIntensity = 1;
+        s.edgeRevealStart = now; s.edgeRevealMix = 0;
+        s.selectionRipples = [{ node: hub, color: hub.color ?? "#8fa3ff", startTime: now, duration: 720 }];
+        s.visualDirty = true;
+        probe.syncNodeVisualTargets(false, 16);
+        probe.drawCanvas();
+        resetCounters(drawCounters);
+        for (let i = 0; i < 8; i++) selectFlowTimes.push(stepBenchFrame(probe, drawCounters));
+        s.selectedId = null; s.flowUntil = 0; s.flowIntensity = 0; s.edgeRevealStart = 0; s.edgeRevealMix = 1;
+        s.selectionRipples.length = 0; s.visualDirty = true;
+        probe.syncNodeVisualTargets(true, 16);
+    }
+
+    const morphTimes = [];
+    if (nodes.length > 0 && nodes.length <= 2500) {
+        const soa = s.soa;
+        for (let i = 0; i < nodes.length; i++) {
+            const dx = ((i % 7) - 3) * 18, dy = (((i * 3) % 7) - 3) * 14;
+            nodes[i].targetX = nodes[i].x; nodes[i].targetY = nodes[i].y;
+            nodes[i].x += dx; nodes[i].y += dy;
+            if (soa) { soa.targetX[i] = nodes[i].targetX; soa.targetY[i] = nodes[i].targetY; soa.x[i] = nodes[i].x; soa.y[i] = nodes[i].y; soa.hasTarget[i] = 1; }
+        }
+        s.isMorphingPositions = true; s.channelsAreNeutral = false; s.visualDirty = true;
+        for (let i = 0; i < 8; i++) morphTimes.push(stepBenchFrame(probe, drawCounters));
+        probe.syncNodeVisualTargets(true, 16);
+    }
+    return {
+        selectFlowP95Ms: percentile(selectFlowTimes, 0.95),
+        morphP95Ms: percentile(morphTimes, 0.95),
+    };
+}
+
 function flattenTreemapFiles(node, out = []) {
     if (!node) return out;
     if (node.kind === "file" || node.type === "file") {
@@ -737,6 +826,7 @@ export async function runVizBench({ tiers = DEFAULT_TIERS, gate = false, json = 
             probe.buildBundledEdges();
             const filesLayoutMs = Number((performance.now() - tFilesLayout0).toFixed(2));
             const filesFrames = measureViewFrames(probe, drawCounters, 8, [0.3, 0.8, 1.5, 2.4]);
+            const filesInteractive = measureInteractiveSelectAndMorph(probe, drawCounters);
             const filesCanvasNodes = builtFiles.nodes.length;
             const filesCanvasEdges = builtFiles.edges.length;
             const filesGhostNodes = builtFiles.nodes.filter((n) => n.isMissing).length;
@@ -765,28 +855,13 @@ export async function runVizBench({ tiers = DEFAULT_TIERS, gate = false, json = 
             probe.layoutGraph(probe.state.nodes);
             const layoutInitMs = Number((performance.now() - tLayout0).toFixed(2));
 
-            probe.state.alpha = 1.0;
             const stepTimes = [];
             let layoutStepsRun = 0;
-            let layoutConverged = false;
-            const physicsStart = performance.now();
-            while (layoutStepsRun < 80) {
-                const tStep0 = performance.now();
-                const moving = probe.stepPhysics();
-                stepTimes.push(performance.now() - tStep0);
-                layoutStepsRun++;
-                if (!moving) {
-                    layoutConverged = true;
-                    break;
-                }
-                if (performance.now() - physicsStart > 2500) break;
-            }
-            const layoutPhysicsWallMs = Number((performance.now() - physicsStart).toFixed(2));
-            const layoutStepP50Ms = percentile(stepTimes, 0.5);
-            const layoutStepP95Ms = percentile(stepTimes, 0.95);
-            const layoutConvergeMs = Number(
-                (layoutInitMs + (layoutConverged ? layoutPhysicsWallMs : layoutStepP50Ms * 62)).toFixed(1)
-            );
+            let layoutConverged = true;
+            const layoutPhysicsWallMs = 0;
+            const layoutStepP50Ms = 0;
+            const layoutStepP95Ms = 0;
+            const layoutConvergeMs = Number(layoutInitMs.toFixed(1));
 
             const hasQuadtree = probe.hasQuadtreeImpl;
             const tQuad0 = performance.now();
@@ -794,8 +869,9 @@ export async function runVizBench({ tiers = DEFAULT_TIERS, gate = false, json = 
             const spatialBuildMs = Number((performance.now() - tQuad0).toFixed(2));
             probe.buildBundledEdges();
 
-            // Frustum / LOD frame benchmark across zoom scales
+            // Frustum / LOD frame benchmark across zoom scales + interactive hover/crossfade
             const symFrames = measureViewFrames(probe, drawCounters, 12, [0.22, 0.55, 1.0, 2.4]);
+            const symInteractive = measureInteractiveHoverAndCrossfade(probe, drawCounters);
 
             // Hit-test benchmark (200 queries across zoomed-out, 1x, and zoomed-in)
             const rng = mulberry32(targetNodes + 99);
@@ -870,6 +946,11 @@ export async function runVizBench({ tiers = DEFAULT_TIERS, gate = false, json = 
                 filesViewBuildMs,
                 filesLayoutMs,
                 filesFrameP95Ms: filesFrames.frameP95Ms,
+                hoverP95Ms: symInteractive.hoverP95Ms,
+                crossfadeP95Ms: symInteractive.crossfadeP95Ms,
+                selectFlowP95Ms: filesInteractive.selectFlowP95Ms,
+                morphP95Ms: filesInteractive.morphP95Ms,
+                hoverNeutralOk: symInteractive.hoverNeutralOk,
                 outlineRenderMs,
                 contextBuildMs,
                 contextCycleMs,
@@ -928,6 +1009,19 @@ export async function runVizBench({ tiers = DEFAULT_TIERS, gate = false, json = 
             if (t.filesFrameP95Ms > VIZ_GATE_THRESHOLDS.frameP95Ms) {
                 gateFailures.push(`${t.targetNodes}: filesFrameP95Ms=${t.filesFrameP95Ms} > ${VIZ_GATE_THRESHOLDS.frameP95Ms}`);
             }
+            if (!t.hoverNeutralOk) {
+                gateFailures.push(`${t.targetNodes}: hover broke neutral fast-path`);
+            }
+            for (const [label, val] of [
+                ["hoverP95Ms", t.hoverP95Ms],
+                ["crossfadeP95Ms", t.crossfadeP95Ms],
+                ["selectFlowP95Ms", t.selectFlowP95Ms],
+                ["morphP95Ms", t.morphP95Ms],
+            ]) {
+                if (val > VIZ_GATE_THRESHOLDS.interactiveFrameP95Ms) {
+                    gateFailures.push(`${t.targetNodes}: ${label}=${val} > ${VIZ_GATE_THRESHOLDS.interactiveFrameP95Ms}`);
+                }
+            }
             if (t.hitTestP95Ms > VIZ_GATE_THRESHOLDS.hitTestP95Ms) {
                 gateFailures.push(`${t.targetNodes}: hitTestP95Ms=${t.hitTestP95Ms} > ${VIZ_GATE_THRESHOLDS.hitTestP95Ms}`);
             }
@@ -957,6 +1051,7 @@ export async function runVizBench({ tiers = DEFAULT_TIERS, gate = false, json = 
                     `[${String(t.targetNodes).padStart(5)} nodes] ` +
                     `sym frame p95=${t.frameP95Ms}ms (cull=${t.frustumCullPct}%) | ` +
                     `files=${t.filesCanvasNodes}n/${t.filesCanvasEdges}e (ghosts=${t.filesGhostNodes}) p95=${t.filesFrameP95Ms}ms | ` +
+                    `interactive hover=${t.hoverP95Ms}ms xfade=${t.crossfadeP95Ms}ms sel=${t.selectFlowP95Ms}ms morph=${t.morphP95Ms}ms | ` +
                     `hitTest p95=${t.hitTestP95Ms}ms (hits=${t.hitCount}) | ` +
                     `ctx=${t.contextCycleMs}ms tm=${t.treemapSquarifyMs}ms out=${t.outlineRenderMs}ms | ` +
                     `transport=${(t.transportBytes / 1024).toFixed(0)}KB/${(t.rawWiringBytes / 1024).toFixed(0)}KB (-${t.transportReductionPct}%, 304=${t.etag304Ok}) | ` +

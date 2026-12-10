@@ -10,7 +10,7 @@
  *   3. `vortex-ui`     (Luau via Rokit/Lune, ~160 files)
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 export const V3_PROC_SEED = 20261201;

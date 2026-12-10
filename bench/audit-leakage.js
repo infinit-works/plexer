@@ -3,13 +3,16 @@
  * Automated prompt-leakage & holdout-integrity linter (`bench/audit-leakage.js`).
  *
  * Usage:
- *   node bench/audit-leakage.js [--suite v2|v3|stress|drift|v1|all] [--strict-v1] [--json]
+ *   node bench/audit-leakage.js [--suite v2|v3|stress|realistic|edge|peak|drift|v1|all] [--strict-v1] [--json]
  */
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { V3_TASKS } from "./v3/tasks.js";
 import { STRESS_TASKS } from "./v3/stress-tasks.js";
+import { REALISTIC_TASKS, verifyRealisticHoldoutLockFile } from "./v3/realistic-tasks.js";
+import { EDGE_TASKS, verifyEdgeHoldoutLockFile } from "./v3/edge-tasks.js";
+import { PEAK_TASKS, verifyPeakHoldoutLockFile } from "./v3/peak-tasks.js";
 import { ALL_DRIFT_TASKS, FORBIDDEN_DRIFT_LEAK_RE, verifyDriftHoldoutLockFile } from "./drift-tasks.js";
 
 /**
@@ -69,7 +72,7 @@ function walkAuditFiles(dir, out = []) {
  * - all obfuscated/procedural target symbol names (`length >= 8`)
  * - all benchmark task IDs
  */
-export function deriveBenchmarkForbiddenTokens(tasks = [...V3_TASKS, ...STRESS_TASKS, ...ALL_DRIFT_TASKS]) {
+export function deriveBenchmarkForbiddenTokens(tasks = [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS]) {
     const repos = new Set();
     const symbols = new Set();
     const taskIds = new Set();
@@ -463,6 +466,60 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
             stressAudit.passed = false;
         }
     }
+    let realisticAudit = null;
+    if (suiteArg === "v3" || suiteArg === "realistic" || suiteArg === "all") {
+        realisticAudit = auditSuiteLeakage(REALISTIC_TASKS, {
+            checkRepoOverlap: true,
+            strictRepoOverlap: true,
+        });
+        const rLock = verifyRealisticHoldoutLockFile();
+        if (!rLock.ok) {
+            realisticAudit.manifestViolations.push({
+                id: "V3_REALISTIC_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(rLock.error || JSON.stringify(rLock.mismatches)),
+                reason: `v3 realistic-holdout.lock.json mismatch: ${rLock.error || JSON.stringify(rLock.mismatches)}`,
+            });
+            realisticAudit.totalViolations += 1;
+            realisticAudit.passed = false;
+        }
+    }
+    let edgeAudit = null;
+    if (suiteArg === "v3" || suiteArg === "edge" || suiteArg === "all") {
+        edgeAudit = auditSuiteLeakage(EDGE_TASKS, {
+            checkRepoOverlap: true,
+            strictRepoOverlap: true,
+        });
+        const eLock = verifyEdgeHoldoutLockFile();
+        if (!eLock.ok) {
+            edgeAudit.manifestViolations.push({
+                id: "V3_EDGE_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(eLock.error || JSON.stringify(eLock.mismatches)),
+                reason: `v3 edge-holdout.lock.json mismatch: ${eLock.error || JSON.stringify(eLock.mismatches)}`,
+            });
+            edgeAudit.totalViolations += 1;
+            edgeAudit.passed = false;
+        }
+    }
+    let peakAudit = null;
+    if (suiteArg === "v3" || suiteArg === "peak" || suiteArg === "all") {
+        peakAudit = auditSuiteLeakage(PEAK_TASKS, {
+            checkRepoOverlap: true,
+            strictRepoOverlap: true,
+        });
+        const pLock = verifyPeakHoldoutLockFile();
+        if (!pLock.ok) {
+            peakAudit.manifestViolations.push({
+                id: "V3_PEAK_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(pLock.error || JSON.stringify(pLock.mismatches)),
+                reason: `v3 peak-holdout.lock.json mismatch: ${pLock.error || JSON.stringify(pLock.mismatches)}`,
+            });
+            peakAudit.totalViolations += 1;
+            peakAudit.passed = false;
+        }
+    }
     let driftAudit = null;
     if (suiteArg === "drift" || suiteArg === "all") {
         driftAudit = auditSuiteLeakage(ALL_DRIFT_TASKS, {
@@ -495,25 +552,28 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
     }
     let v1Audit = null;
     if (suiteArg === "v1" || suiteArg === "all") {
-        const { TASKS } = await import("./tasks.js");
+        const { TASKS } = await import("./archive/tasks.js");
         const { LARGE_TASKS } = await import("./large-tasks.js");
         v1Audit = auditSuiteLeakage([...TASKS, ...LARGE_TASKS], {});
     }
 
     const gatePassed =
         srcAudit.passed &&
-        (suiteArg === "v3" || suiteArg === "stress" || suiteArg === "drift"
+        (suiteArg === "v3" || suiteArg === "stress" || suiteArg === "realistic" || suiteArg === "edge" || suiteArg === "peak" || suiteArg === "drift"
             ? (!v3Audit || v3Audit.passed) && (!driftAudit || driftAudit.passed)
             : suiteArg === "v1"
               ? true
               : v2Audit.passed) &&
         (!v3Audit || v3Audit.passed) &&
         (!stressAudit || stressAudit.passed) &&
+        (!realisticAudit || realisticAudit.passed) &&
+        (!edgeAudit || edgeAudit.passed) &&
+        (!peakAudit || peakAudit.passed) &&
         (!driftAudit || driftAudit.passed) &&
         (!strictV1 || !v1Audit || v1Audit.passed);
 
     if (asJson) {
-        console.log(JSON.stringify({ gatePassed, srcAudit, v3: v3Audit, stress: stressAudit, drift: driftAudit, v2: v2Audit, v1: v1Audit }, null, 2));
+        console.log(JSON.stringify({ gatePassed, srcAudit, v3: v3Audit, stress: stressAudit, realistic: realisticAudit, edge: edgeAudit, peak: peakAudit, drift: driftAudit, v2: v2Audit, v1: v1Audit }, null, 2));
     } else {
         console.log(`=== Benchmark Leakage & Anti-Gaming Audit (suite=${suiteArg}) ===`);
         console.log(
@@ -547,6 +607,42 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
             }
             for (const mv of stressAudit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
         }
+        if (realisticAudit) {
+            const ov = realisticAudit.repoOverlap;
+            console.log(
+                `v3 realistic suite: ${realisticAudit.passed ? "PASS" : "FAIL"} ` +
+                    `(${realisticAudit.cleanTasks}/${realisticAudit.totalTasks} clean, ${realisticAudit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos})`
+            );
+            for (const r of realisticAudit.taskResults.filter((x) => !x.passed)) {
+                for (const v of r.violations) console.log(`  [FAIL] ${r.id} (${v.kind}): ${v.reason}`);
+            }
+            for (const mv of realisticAudit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
+        }
+        if (edgeAudit) {
+            const ov = edgeAudit.repoOverlap;
+            console.log(
+                `v3 edge suite: ${edgeAudit.passed ? "PASS" : "FAIL"} ` +
+                    `(${edgeAudit.cleanTasks}/${edgeAudit.totalTasks} clean, ${edgeAudit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos})`
+            );
+            for (const r of edgeAudit.taskResults.filter((x) => !x.passed)) {
+                for (const v of r.violations) console.log(`  [FAIL] ${r.id} (${v.kind}): ${v.reason}`);
+            }
+            for (const mv of edgeAudit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
+        }
+        if (peakAudit) {
+            const ov = peakAudit.repoOverlap;
+            console.log(
+                `v3 peak suite: ${peakAudit.passed ? "PASS" : "FAIL"} ` +
+                    `(${peakAudit.cleanTasks}/${peakAudit.totalTasks} clean, ${peakAudit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos})`
+            );
+            for (const r of peakAudit.taskResults.filter((x) => !x.passed)) {
+                for (const v of r.violations) console.log(`  [FAIL] ${r.id} (${v.kind}): ${v.reason}`);
+            }
+            for (const mv of peakAudit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
+        }
         if (v3Audit) {
             const ov = v3Audit.repoOverlap;
             const sharedNote = ov.overlappingRepos.length
@@ -562,7 +658,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
             }
             for (const mv of v3Audit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
         }
-        if (suiteArg !== "v1" && suiteArg !== "v3" && suiteArg !== "stress" && suiteArg !== "drift") {
+        if (suiteArg !== "v1" && suiteArg !== "v3" && suiteArg !== "stress" && suiteArg !== "realistic" && suiteArg !== "edge" && suiteArg !== "peak" && suiteArg !== "drift") {
             const ov = v2Audit.repoOverlap;
             console.log(
                 `v2 suite: ${v2Audit.passed ? "PASS" : "FAIL"} ` +

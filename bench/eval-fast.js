@@ -16,17 +16,17 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HOOK_BUDGETS, queryPromptContext } from "../src/claude/hooks.js";
-import { GEMINI_HOOK_BUDGETS, isNarrowPrompt } from "../src/hosts/engine/prompt/budget.js";
-import { formatOrientation, relevantRetrieval } from "../src/claude/format.js";
-import { fitAgyEphemeral } from "../src/hosts/engine/agy-context.js";
+import { GEMINI_HOOK_BUDGETS, isNarrowPrompt } from "../src/hooks/prompt/budget.js";
+import { formatOrientation, relevantRetrieval } from "../src/hooks/format.js";
+import { fitAgyEphemeral } from "../src/hooks/agy-context.js";
 import { loadGraphCached } from "../src/context/graph-store.js";
 import { contextDirFor } from "../src/util/paths.js";
-import { TASKS } from "./tasks.js";
+import { TASKS } from "./archive/tasks.js";
 import { LARGE_TASKS } from "./large-tasks.js";
 import { ALL_V2_TASKS } from "./v2-tasks.js";
 import { needCoverage } from "./needcov.js";
 import { dot, fitFamily, loadRows, MODEL_PRICING_USD_PER_M, ols, predict } from "./cost-model.js";
-import { AB_BASE_DIR, ensureAbBaseRepos, ensureSwebenchBaseRepos, ensureV2BaseRepos, SWEBENCH_BASE_DIR, V2_BASE_DIR } from "./ensure-base.js";
+import { AB_BASE_DIR, ensureAbBaseRepos, ensureSwebenchBaseRepos, ensureV2BaseRepos, SWEBENCH_BASE_DIR, V2_BASE_DIR } from "./archive/ensure-base.js";
 
 const SWEBENCH_TASKS = JSON.parse(
     readFileSync(resolve(import.meta.dirname, "swebench/tasks.json"), "utf8")

@@ -48,6 +48,7 @@
     { "relation": "imports", "source": { "path": "src/app.ts" }, "target": { "path": "src/transports.ts" } },
     { "relation": "imports", "source": { "path": "src/app.ts" }, "target": { "path": "src/barrel/index.ts" } },
     { "relation": "imports", "source": { "path": "src/app.ts" }, "target": { "path": "src/lazy.ts" } },
+    { "relation": "dynamic_load", "source": { "path": "src/app.ts" }, "target": { "path": "src/lazy.ts" } },
 
     { "relation": "references", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "FluentTarget", "kind": "class" } },
     { "relation": "references", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/metrics.ts", "name": "formatTag", "kind": "function" } },

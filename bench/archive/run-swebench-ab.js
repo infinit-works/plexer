@@ -23,14 +23,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { cpSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { checkWorktreeIsolation, parseTranscript } from "./grade.js";
-import { verifySweBenchDocker } from "./verify-exec.js";
-import { computeApiCostUsd } from "./cost-model.js";
-import { summarizePairedSuite } from "./stats.js";
-import { buildGraph } from "../src/graph/build.js";
-import { readFingerprint } from "../src/graph/fingerprint.js";
-import { sqliteHasGraph } from "../src/storage/sqlite-store.js";
-import { ensureFreshGraph } from "../src/graph/refresh.js";
+import { checkWorktreeIsolation, parseTranscript } from "../grade.js";
+import { verifySweBenchDocker } from "../verify-exec.js";
+import { computeApiCostUsd } from "../cost-model.js";
+import { summarizePairedSuite } from "../stats.js";
+import { buildGraph } from "../../src/graph/build.js";
+import { readFingerprint } from "../../src/graph/fingerprint.js";
+import { sqliteHasGraph } from "../../src/storage/sqlite-store.js";
 import {
     attachProcessTimeout,
     BASE_AGY_MODELS,
@@ -45,10 +44,10 @@ import {
     pickOrchResultMeta,
     resolveAgyModelConfig,
     shutdownBenchDaemon,
-} from "./agy-bench-helper.js";
+} from "../agy-bench-helper.js";
 
 const SWEBENCH_TASKS = JSON.parse(
-    readFileSync(resolve(import.meta.dirname, "swebench/tasks.json"), "utf8")
+    readFileSync(resolve(import.meta.dirname, "..", "swebench/tasks.json"), "utf8")
 );
 
 const rawArgs = process.argv.slice(2);
@@ -107,14 +106,14 @@ const basePrompt = [
     "Do NOT run slow full-repository test suites, Docker builds, or package installs — focus on accurate code localization and surgical edits.",
 ].join("\n");
 
-const skillMdRaw = readFileSync(resolve(import.meta.dirname, "../SKILL.md"), "utf8");
+const skillMdRaw = readFileSync(resolve(import.meta.dirname, "../../SKILL.md"), "utf8");
 const skillBody = skillMdRaw.replace(/^---\n[\s\S]*?\n---\n*/, "").trim();
-const agyRuleBody = readFileSync(resolve(import.meta.dirname, "../rules/AGENTS.md"), "utf8").trim();
+const agyRuleBody = readFileSync(resolve(import.meta.dirname, "../../rules/AGENTS.md"), "utf8").trim();
 
 const coldSysFile = join(logDir, "cold-system.txt");
 const plexerSysFile = join(logDir, "plexer-system.txt");
 
-const plexerHookClient = resolve(import.meta.dirname, "../bin/plexer-hook-client.cjs");
+const plexerHookClient = resolve(import.meta.dirname, "../../bin/plexer-hook-client.cjs");
 const plexerHooksSettingsFile = join(logDir, "plexer-hooks-settings.json");
 function initRuntimeFiles() {
     mkdirSync(logDir, { recursive: true });

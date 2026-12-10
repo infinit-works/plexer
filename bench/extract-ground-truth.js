@@ -19,7 +19,7 @@ import { loadGraphCached } from "../src/context/graph-store.js";
 import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../src/context/symbol-query.js";
 import { FILE_NODE_KINDS } from "../src/util/fs.js";
 import { stripOrdinals } from "../src/util/id.js";
-import { spanRange } from "../src/util/span.js";
+import { spanRange } from "../src/util/spans.js";
 
 const FIXTURES_ROOT = resolve(import.meta.dirname, "fixtures", "extract-gt");
 

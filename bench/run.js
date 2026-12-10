@@ -6,11 +6,11 @@
  *  2. Token budget measurement (`ask --source` vs `--full` vs reading the matched
  *     source files directly).
  *  3. Retrieval correctness (Recall@1, Recall@3, Recall@5, MRR) across 24
- *     de-leaked natural-language developer intent queries spanning all 6 repositories
- *     (4 queries per repository, including holdout repos `building-tools` and `z`).
+ *     de-leaked natural-language developer intent queries spanning all 6 portable
+ *     fixture repositories (4 queries per repository).
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -30,7 +30,6 @@ import {
 import { loadGraphCached } from "../src/context/graph-store.js";
 import { sqliteHasGraph, sqliteStorePath } from "../src/storage/sqlite-store.js";
 
-const BENCH_REPOS_DIR = process.env.PLEXER_BENCH_REPOS_DIR || join(homedir(), "Projects", "roblox", "libraries");
 const FIXTURES_DIR = resolve(import.meta.dirname, "fixtures");
 
 const LOCAL_REPOS = [
@@ -41,46 +40,6 @@ const LOCAL_REPOS = [
         grep: "personalizedPageRank",
         sym: "resolveSymbol",
         file: "src/ask/ask.js",
-    },
-    {
-        name: "kohls-admin",
-        dir: join(BENCH_REPOS_DIR, "kohls-admin"),
-        query: "how are player command arguments parsed and validated before running",
-        grep: "registerCommand",
-        sym: "Auth.hasPermission",
-        file: "src/Shared/Auth.luau",
-    },
-    {
-        name: "flux",
-        dir: join(BENCH_REPOS_DIR, "flux"),
-        query: "how do derived reactive computations track dependencies and clean up",
-        grep: "spring",
-        sym: "Graph.effect",
-        file: "src/Graph.luau",
-    },
-    {
-        name: "sert",
-        dir: join(BENCH_REPOS_DIR, "sert"),
-        query: "how does property testing shrink failing counterexamples",
-        grep: "afterEach",
-        sym: "prop.check",
-        file: "src/prop.luau",
-    },
-    {
-        name: "building-tools",
-        dir: join(BENCH_REPOS_DIR, "building-tools"),
-        query: "how are undo and redo history entries recorded for part edits",
-        grep: "History",
-        sym: "History.record",
-        file: "src/Client/State/History.luau",
-    },
-    {
-        name: "z",
-        dir: join(BENCH_REPOS_DIR, "z"),
-        query: "how does the compiler resolve schema type references and wire bitwidths",
-        grep: "resolve",
-        sym: "resolve_schema",
-        file: "compiler/src/resolve.rs",
     },
 ];
 
@@ -160,117 +119,12 @@ const LOCAL_GOLD_QUERIES = [
     {
         repo: "plexer",
         query: "how are Luau module require bindings and returned table exports extracted",
-        goldPath: "src/graph/luau.js",
+        goldPath: "src/graph/luau/extract-calls.js",
     },
     {
         repo: "plexer",
         query: "how are dotted or colon-qualified symbol names matched to graph nodes",
         goldPath: "src/context/symbol-query.js",
-    },
-    // kohls-admin (Luau)
-    {
-        repo: "kohls-admin",
-        query: "where are player admin ranks and command access permissions checked",
-        goldPath: "src/Shared/Auth.luau",
-    },
-    {
-        repo: "kohls-admin",
-        query: "how are user bans and unbans persisted to the datastore",
-        goldPath: "src/Shared/Auth.luau",
-    },
-    {
-        repo: "kohls-admin",
-        query: "how are raw chat command strings split into tokens and quoted arguments",
-        goldPath: "src/Shared/Process",
-    },
-    {
-        repo: "kohls-admin",
-        query: "where are command arguments validated and transformed before command execution",
-        goldPath: "src/Shared/Process",
-    },
-    // flux (Luau)
-    {
-        repo: "flux",
-        query: "how do reactive signals effects and derived computations track dependencies",
-        goldPath: "src/Graph.luau",
-    },
-    {
-        repo: "flux",
-        query: "where is spring physics velocity and damping step simulation implemented",
-        goldPath: "src/Motion.luau",
-    },
-    {
-        repo: "flux",
-        query: "how are declarative UI properties attributes and event bindings applied to instances",
-        goldPath: "src/Edit.luau",
-    },
-    {
-        repo: "flux",
-        query: "how does responsive viewport breakpoint and UI scale tracking work",
-        goldPath: "src/Responsive.luau",
-    },
-    // sert (Luau)
-    {
-        repo: "sert",
-        query: "how does the deterministic simulation scheduler advance virtual clock time",
-        goldPath: "src/sim/scheduler.luau",
-    },
-    {
-        repo: "sert",
-        query: "how does property based testing shrink failing generator inputs",
-        goldPath: "src/prop.luau",
-    },
-    {
-        repo: "sert",
-        query: "how does stateful model testing run and replay command sequences",
-        goldPath: "src/model.luau",
-    },
-    {
-        repo: "sert",
-        query: "where are UI layout overlap clipping and offscreen geometry assertions checked",
-        goldPath: "src/roblox/layout.luau",
-    },
-    // building-tools (Luau — Holdout Repo)
-    {
-        repo: "building-tools",
-        query: "where are undo and redo action history snapshots recorded and restored",
-        goldPath: "src/Client/State/History.luau",
-    },
-    {
-        repo: "building-tools",
-        query: "how is the selection bounding box and pivot cframe recomputed",
-        goldPath: "src/Client/Systems/BoundingBox.luau",
-    },
-    {
-        repo: "building-tools",
-        query: "how are incremental part property changes replicated between client and server",
-        goldPath: "src/Shared/",
-    },
-    {
-        repo: "building-tools",
-        query: "where are keyboard shortcuts and hotkeys bound for building tools",
-        goldPath: "src/Client/",
-    },
-    // z (Rust + Luau — Holdout Repo)
-    {
-        repo: "z",
-        query: "how does the compiler resolve schema type references and bitwidth layouts",
-        goldPath: "compiler/src/resolve.rs",
-    },
-    {
-        repo: "z",
-        query: "where does the compiler emit Luau buffer pack and unpack serializer code",
-        goldPath: "compiler/src/emit.rs",
-    },
-    {
-        repo: "z",
-        query: "how does the lexer and parser build the schema AST from source text",
-        goldPath: "compiler/src/parser.rs",
-    },
-    {
-        repo: "z",
-        query: "how are variable-length integers encoded and decoded in the runtime buffer",
-        goldPath: "runtime/core/Varint.luau",
     },
 ];
 
@@ -419,7 +273,7 @@ function hasValidLocalCorpus() {
 
 const forceFixtures = process.argv.includes("--fixtures") || process.env.PLEXER_BENCH_FIXTURES === "1";
 const forceLocal = process.argv.includes("--local") || process.env.PLEXER_BENCH_LOCAL === "1";
-const useLocalCorpus = !forceFixtures && (forceLocal || hasValidLocalCorpus());
+const useLocalCorpus = !forceFixtures && forceLocal && hasValidLocalCorpus();
 const corpusKind = useLocalCorpus ? "local" : "fixtures";
 const REPOS = useLocalCorpus ? LOCAL_REPOS : FIXTURE_REPOS;
 const GOLD_QUERIES = useLocalCorpus ? LOCAL_GOLD_QUERIES : FIXTURE_GOLD_QUERIES;

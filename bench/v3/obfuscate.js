@@ -8,7 +8,13 @@
  */
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
+
+const V2_CLEAN_ROOT = join(process.env.PLEXER_V2_BASE_DIR || join(tmpdir(), "plexer-v2-base"), "clean");
+const SWEBENCH_CLEAN_ROOT = join(process.env.PLEXER_SWEBENCH_BASE_DIR || join(tmpdir(), "plexer-swebench-base"), "clean");
+const DEFAULT_OBFUSCATED_DIR = join(process.env.PLEXER_V3_BASE_DIR || join(tmpdir(), "plexer-v3-base"), "obfuscated");
+export const FALLBACK_STUB_MARKER = ".plexer-fallback-stub.json";
 
 const TEXT_EXTS = new Set([
     ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".go", ".rs", ".luau",
@@ -57,7 +63,7 @@ function initCleanGitRepo(dir) {
     execFileSync("git", ["config", "user.name", "Plexer Bench"], { cwd: dir });
     execFileSync("git", ["config", "user.email", "bench@example.invalid"], { cwd: dir });
     execFileSync("git", ["add", "."], { cwd: dir });
-    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: dir });
 }
 
 /**
@@ -67,7 +73,7 @@ function initCleanGitRepo(dir) {
  */
 export const OBFUSCATION_SPECS = {
     "cobalt-cli": {
-        sourceDir: "/tmp/plexer-v2-base/clean/click",
+        sourceDir: join(V2_CLEAN_ROOT, "click"),
         pathRenames: [
             ["src/click/types.py", "src/cobalt/coercers.py"],
             ["src/click/core.py", "src/cobalt/pipeline.py"],
@@ -119,7 +125,7 @@ export const OBFUSCATION_SPECS = {
         verifyCmd: ["python3", "-c", "import sys; sys.path.insert(0, 'src'); import cobalt.coercers as c; assert c.BoundedWhole(1, 5).convert('3', None, None) == 3; print('cobalt-cli ok')"],
     },
     "agora-forum": {
-        sourceDir: "/tmp/plexer-swebench-base/clean/S6",
+        sourceDir: join(SWEBENCH_CLEAN_ROOT, "S6"),
         pathRenames: [
             ["src/posts/queue.js", "src/entries/staging.js"],
             ["src/topics/merge.js", "src/threads/combine.js"],
@@ -143,7 +149,7 @@ export const OBFUSCATION_SPECS = {
         verifyCmd: ["node", "--check", "src/entries/staging.js"],
     },
     "beacon-flags": {
-        sourceDir: "/tmp/plexer-swebench-base/clean/S4",
+        sourceDir: join(SWEBENCH_CLEAN_ROOT, "S4"),
         pathRenames: [
             ["internal/storage/cache", "internal/store/memo"],
             ["internal/cleanup", "internal/janitor"],
@@ -161,7 +167,7 @@ export const OBFUSCATION_SPECS = {
         verifyCmd: null,
     },
     "prism-bundler": {
-        sourceDir: "/tmp/plexer-v2-base/clean/vite",
+        sourceDir: join(V2_CLEAN_ROOT, "vite"),
         pathRenames: [
             ["packages/vite/src/node/server/hmr.ts", "packages/prism/src/node/host/live_reload.ts"],
             ["packages/vite/src/node/server/moduleGraph.ts", "packages/prism/src/node/host/dep_registry.ts"],
@@ -183,7 +189,7 @@ export const OBFUSCATION_SPECS = {
         verifyCmd: null,
     },
     "kestrel-nav": {
-        sourceDir: "/tmp/plexer-swebench-base/clean/S1",
+        sourceDir: join(SWEBENCH_CLEAN_ROOT, "S1"),
         pathRenames: [
             ["qutebrowser/browser/webkit/network/networkreply.py", "kestrelnav/engine/webkit/net/reply_stream.py"],
             ["qutebrowser/browser/webkit/network", "kestrelnav/engine/webkit/net"],
@@ -202,7 +208,7 @@ export const OBFUSCATION_SPECS = {
         verifyCmd: ["python3", "-m", "py_compile", "kestrelnav/engine/webkit/net/reply_stream.py"],
     },
     "vault-mail": {
-        sourceDir: "/tmp/plexer-swebench-base/clean/S8",
+        sourceDir: join(SWEBENCH_CLEAN_ROOT, "S8"),
         pathRenames: [
             ["src/misc/credentials/CredentialsProvider.ts", "src/common/keychain/KeyringFacade.ts"],
             ["src/misc/credentials", "src/common/keychain"],
@@ -221,19 +227,37 @@ export const OBFUSCATION_SPECS = {
     },
 };
 
-export function obfuscateRepo(name, baseDir = "/var/tmp/plexer-v3-base/obfuscated") {
+function createFallbackStubRepo(name, spec, destDir) {
+    rmSync(destDir, { recursive: true, force: true });
+    mkdirSync(destDir, { recursive: true });
+    writeFileSync(
+        join(destDir, FALLBACK_STUB_MARKER),
+        `${JSON.stringify({ repo: name, fallback: true, reason: "missing_oss_source", expectedSourceDir: spec.sourceDir }, null, 2)}\n`,
+        "utf8",
+    );
+    writeFileSync(
+        join(destDir, "README.md"),
+        `# ${name} (offline fallback stub)\n\nCached OSS source directory \`${spec.sourceDir}\` was not present on this machine.\n`,
+        "utf8",
+    );
+    initCleanGitRepo(destDir);
+    return { repo: name, dir: destDir, totalFiles: 2, rewrittenFiles: 0, fallback: true };
+}
+
+export function obfuscateRepo(name, baseDir = DEFAULT_OBFUSCATED_DIR, { sourceDir } = {}) {
     const spec = OBFUSCATION_SPECS[name];
     if (!spec) throw new Error(`Unknown obfuscation spec: ${name}`);
-    if (!existsSync(spec.sourceDir)) {
-        throw new Error(`Missing cached OSS source dir for ${name}: ${spec.sourceDir}`);
-    }
+    const resolvedSourceDir = sourceDir ?? spec.sourceDir;
     const destDir = join(baseDir, name);
+    if (!existsSync(resolvedSourceDir)) {
+        return createFallbackStubRepo(name, { ...spec, sourceDir: resolvedSourceDir }, destDir);
+    }
     rmSync(destDir, { recursive: true, force: true });
     mkdirSync(baseDir, { recursive: true });
-    cpSync(spec.sourceDir, destDir, {
+    cpSync(resolvedSourceDir, destDir, {
         recursive: true,
         filter: (src) => {
-            const rel = relative(spec.sourceDir, src).replace(/\\/g, "/");
+            const rel = relative(resolvedSourceDir, src).replace(/\\/g, "/");
             if (!rel) return true;
             return !rel.startsWith(".git") && !rel.startsWith("node_modules") && !rel.startsWith("plexer") && !rel.includes("/__pycache__");
         },
@@ -282,7 +306,7 @@ export function obfuscateRepo(name, baseDir = "/var/tmp/plexer-v3-base/obfuscate
     return { repo: name, dir: destDir, totalFiles: allFiles.length, rewrittenFiles: rewrittenCount };
 }
 
-export function buildAllObfuscatedRepos(baseDir = "/var/tmp/plexer-v3-base/obfuscated") {
+export function buildAllObfuscatedRepos(baseDir = DEFAULT_OBFUSCATED_DIR) {
     const out = [];
     for (const name of Object.keys(OBFUSCATION_SPECS)) {
         out.push(obfuscateRepo(name, baseDir));
