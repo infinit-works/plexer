@@ -118,6 +118,10 @@ function splitShellSegments(cmd, mode = 'strict') {
             if ((ch === '{' || ch === '}') && !isInsideSafeBraceTokenAt(raw, i)) return -1;
             if (ch === '~' && !isSafeLeadingTildeAt(raw, i)) return -1;
         }
+        if (mode === 'loose' && ch === '#' && (i === 0 || /[\s;]/.test(raw[i - 1]))) {
+            const end = raw.indexOf('\n', i);
+            return (end < 0 ? raw.length : end) - 1;
+        }
         if (mode === 'loose' && (ch === '(' || ch === ')')) {
             // A subshell gets segments of its own for its brackets. Any other bracket, as in `$(...)`, stays in the text.
             if (ch === '(' ? state.cur.trim() : inner) { inner += ch === '(' ? 1 : -1; return null; }
@@ -1064,10 +1068,22 @@ function extractUnquotedRedirectTargets(seg) {
     return targets;
 }
 
+/** Leaves out text that `cat` or `tee` only writes to a file, and joins lines that a backslash continues. */
+const withoutWrittenText = (cmd) => cmd
+    .replace(/^((?:.*[;&|(]\s*)?(?:cat|tee)\b[^\n]*?<<-?[ \t]*(["']?)(\w+)\2[^\n]*)\n(?:[^]*?\n)??[ \t]*\3[ \t]*(?=\n|$)/gm, '$1')
+    .replace(/\\\r?\n/g, ' ');
+
+/** The text that `bash -c "..."` runs. After a script name, `-c` belongs to the script. */
+function shellScriptArg(tokens) {
+    if (!/^(?:\S*\/)?(?:ba|z|da)?sh$/.test(tokens[0])) return null;
+    const at = tokens.findIndex((token, i) => i && !/^-[a-z]+$/.test(token));
+    return at > 1 && tokens.slice(1, at).some((token) => token.includes('c')) ? tokens[at] : null;
+}
+
 export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {}) {
     const includeRedirects = Boolean(opts?.includeRedirects);
     if (typeof cmd !== 'string' || !repoRoot || !(includeRedirects ? /\b(?:sed|perl|python3?|node|tee)\b|>{1,2}/ : /\b(?:sed|perl|python3?|node)\b/).test(cmd)) return null;
-    const segments = splitShellSegments(cmd, 'strict') ?? splitShellSegments(cmd, 'loose') ?? [];
+    const command = withoutWrittenText(cmd), segments = splitShellSegments(command, 'strict') ?? splitShellSegments(command, 'loose') ?? [];
     if (!segments.length) return null;
     const root = resolve(repoRoot), contextDir = contextDirFor(root);
     const graph = !existsSync(contextDir) ? null : typeof getGraph === 'function' ? getGraph(root) : loadGraphCached(contextDir);
@@ -1085,17 +1101,17 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
         const pushed = [], outer = [];
         for (const seg of parts) {
             if (seg === '(') { outer.push([dirs, pushed.length]); continue; }
-            if (seg === ')') { [dirs, pushed.length] = outer.pop() ?? [[], 0]; continue; }
-            const rawToks = tokenizeShellSegment(seg.replace(/^(?:(?:[{!]|then|do|else)\s+)+/, '')) ?? [], [prog] = rawToks;
+            if (seg === ')') { if (outer.length) [dirs, pushed.length] = outer.pop(); continue; }
+            const rawToks = tokenizeShellSegment(seg.replace(/^(?:(?:[{!]|then|do|else|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'$`]*))\s+)+/, '')) ?? [], [prog] = rawToks;
             if (prog === 'cd' || prog === 'pushd') {
                 if (prog === 'pushd') pushed.push(dirs);
-                dirs = enter(dirs, rawToks.slice(1).join(' '));
+                dirs = enter(dirs, rawToks.slice(1).join(' ').replace(/\s*(?:\d|&)?>{1,2}\s*\S+/g, ''));
                 continue;
             }
             if (prog === 'popd') { dirs = pushed.pop() ?? []; continue; }
             const u = rawToks.length ? unwrapEnvCommandTokens(rawToks) : null, rest = u?.rest ?? [];
             const segDirs = u?.envCwd ? enter(dirs, u.envCwd) : dirs;
-            const script = /^(?:\S*\/)?(?:ba|z|da)?sh$/.test(rest[0]) ? rest[rest.findIndex((token) => /^-[a-z]*c$/.test(token)) + 1 || rest.length] : null;
+            const script = rest.length ? shellScriptArg(rest) : null;
             if (script) walk(splitShellSegments(script, 'loose') ?? [], segDirs);
             const resTarget = (raw) => resolveIndexedTargetArg(raw, segDirs, realRoot, indexedSet);
             const redirects = includeRedirects ? extractUnquotedRedirectTargets(seg).map(resTarget).filter(Boolean) : [];

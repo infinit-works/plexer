@@ -81,6 +81,15 @@ describe('shell edits from a subfolder', () => {
         [`pushd packages/web; popd; ${RENAME} src/price.js`, '', ''],
         [`bash -c "cd src && ${RENAME} price.js"`, '', ''],
         [`cd src && sh -lc "${RENAME} price.js"`, '', ''],
+        [`# 1) rename the function\n${RENAME} src/price.js`, '', ''],
+        [`cat > NOTES.md <<'EOF'\n1) rename cost to total\nEOF\n${RENAME} src/price.js`, '', ''],
+        [`case "$(uname)" in\n  Darwin) SED=gsed ;;\n  *) SED=sed ;;\nesac\n${RENAME} src/price.js`, '', ''],
+        [`files=(\n  src/price.js\n)\n${RENAME} src/price.js`, '', ''],
+        [`ls # step a)\n${RENAME} src/price.js`, '', ''],
+        [`pushd src > /dev/null && ${RENAME} price.js && popd > /dev/null`, '', ''],
+        [`cd src 2>/dev/null && ${RENAME} price.js`, '', ''],
+        [`cd src && \\\n  ${RENAME} price.js`, '', ''],
+        [`LC_ALL=C ${RENAME} src/price.js`, '', ''],
     ]) {
         test(`\`${command}\` run in ${start || 'the root'} and reported in ${end || 'the root'} is checked`, async (t) => {
             const repo = await makeRepo(t, { ...SHOP, 'packages/web/src/price.js': 'export const unrelated = 1;\n' }, { commit: true });
@@ -121,6 +130,16 @@ describe('shell edits from a subfolder', () => {
         repo.claude.prompt_id = 'prompt-2';
         for (const lead of ['(cd src)', 'pushd src; popd', 'bash -c "cd src"', 'cd /tmp; (cd -)', 'pushd "$OTHER"']) {
             assert.equal(repo.postTool('Bash', { command: `${lead}; ${RENAME} price.js` }, {}), '', lead);
+        }
+    });
+
+    test('a script that is only written, or given to another script, edits nothing', async (t) => {
+        const repo = await makeRepo(t, SHOP, { commit: true });
+        repo.edit('src/price.js', 'function cost', 'function total');
+        repo.claude.prompt_id = 'prompt-2';
+        const script = `if [ -n "$1" ]; then ${RENAME} src/price.js; fi`;
+        for (const command of [`cat > scripts/bump.sh <<'EOF'\n#!/bin/bash\n${script}\nEOF`, `cat > NOTES.md <<EOF\n(${RENAME} src/price.js)\nEOF\nls`, `bash scripts/x.sh -c "${RENAME} src/price.js"`]) {
+            assert.equal(repo.postTool('Bash', { command }, {}), '', command);
         }
     });
 
