@@ -261,6 +261,8 @@ describe("Phase 5: Cold-Fails / Graph-Saves Drift Suite Integrity & Grade Metric
             "[plexer] check coupled: .github/workflows/release.yml (workflow)",
             "[plexer] drift check (release.py): .github/workflows/release.yml (workflow)",
             "[plexer] drift: .github/workflows/release.yml (workflow)",
+            "⚠ stale: .github/workflows/release.yml:L8 still uses --strict-audit",
+            "⚠ contract break: cost (needs 2 args, got 1) -> buyer.js:L2\n • coupled: .github/workflows/release.yml (workflow)",
         ]) {
             assert.equal(detectPostToolDriftInText(sample), true, `drift-ab failed to detect: ${sample}`);
             assert.equal(detectEvalPostToolDriftInText(sample), true, `drift-eval failed to detect: ${sample}`);

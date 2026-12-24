@@ -8,7 +8,7 @@ const compactionResetFields = () => ({
     turn0Matched: false, turn0Delivered: null, turn0EmitStep: -1,
     midLoopHintEmitted: false, midLoopEmittedFiles: [], pendingMidLoopFile: null,
     exploratoryMapEmitted: false,
-    pendingAdvisory: null, emittedBlastFiles: [], emittedBlastFilesByRepo: {}, emittedDriftFilesByRepo: {},
+    pendingAdvisory: null, emittedBlastFiles: [], emittedBlastFilesByRepo: {},
     emittedImpactKeys: [], emittedSwarmCollisions: [],
     lastBlockedReadKey: null, blockedReadKeys: [], lastWarnedReadKey: null, warnedReadKeys: [],
     lastBlockedSearchKey: null, blockedSearchKeys: [], seenSearchKeys: [],

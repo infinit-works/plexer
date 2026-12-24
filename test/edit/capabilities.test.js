@@ -917,11 +917,11 @@ describe("v5 Capabilities (LSP Fusion, Upgraded Edit, Confidence Tiers, Trace)",
                 artifactLinks: [{ sourcePath: "package.json", relation: "manifest_link", isRuntime: true }],
                 tests: ["test/orders.test.js"],
             });
-            assert.equal(tiers.counts.willBreak, 2);
+            assert.equal(tiers.counts.willBreak, 1);
             assert.equal(tiers.counts.likely, 2);
-            assert.equal(tiers.counts.may, 1);
+            assert.equal(tiers.counts.may, 2);
             const tierLines = formatConfidenceTiersText(tiers);
-            assert.match(tierLines.join("\n"), /WILL BREAK \(2\).*LIKELY \(2\).*MAY \(1\)/s);
+            assert.match(tierLines.join("\n"), /WILL BREAK \(1\).*LIKELY \(2\).*MAY \(2\)/s);
 
             const blast = blastRadius(graph, [{ path: "src/storage/db.js", status: "modified", ranges: [[1, 1]] }], "working tree", { depth: 2 });
             assert.ok(blast.confidenceTiers);
@@ -1017,7 +1017,7 @@ describe('Wave 1-2 v4.7 principled fixes & review hardening', () => {
                 artifactPath: '.github/workflows/ci.yml',
                 tokens: [],
                 requiredAdditions: ['--tenant'],
-            }), ['missing:--tenant']);
+            }), [{ ref: '--tenant', text: 'lacks --tenant' }]);
 
             // Non-underscore env key (PORT) referenced via process.env.PORT MUST trigger on workflow with env block.
             assert.deepEqual(recheckRuntimeArtifactDrift(root, {
@@ -1025,7 +1025,7 @@ describe('Wave 1-2 v4.7 principled fixes & review hardening', () => {
                 artifactPath: '.github/workflows/ci.yml',
                 tokens: [],
                 requiredAdditions: ['PORT'],
-            }), ['missing:PORT']);
+            }), [{ ref: 'PORT', text: 'lacks PORT' }]);
 
             // Runner-only k8s deployment YAML must NOT falsely flag positional param names like currency.
             assert.deepEqual(recheckRuntimeArtifactDrift(root, {
@@ -1050,7 +1050,7 @@ describe('Wave 1-2 v4.7 principled fixes & review hardening', () => {
                 artifactPath: 'deploy/docker-compose.yml',
                 tokens: [],
                 requiredAdditions: ['WEBHOOK_SECRET'],
-            }), ['missing:WEBHOOK_SECRET']);
+            }), [{ ref: 'WEBHOOK_SECRET', text: 'lacks WEBHOOK_SECRET' }]);
 
             // Missing required field MUST still trigger on infra/api.openapi.yaml & helm/values.yaml.
             assert.deepEqual(recheckRuntimeArtifactDrift(root, {
@@ -1058,13 +1058,13 @@ describe('Wave 1-2 v4.7 principled fixes & review hardening', () => {
                 artifactPath: 'infra/api.openapi.yaml',
                 tokens: [],
                 requiredAdditions: ['currency'],
-            }), ['missing:currency']);
+            }), [{ ref: 'currency', text: 'lacks currency' }]);
             assert.deepEqual(recheckRuntimeArtifactDrift(root, {
                 file: 'src/calc.js',
                 artifactPath: 'helm/values.yaml',
                 tokens: [],
                 requiredAdditions: ['currency'],
-            }), ['missing:currency']);
+            }), [{ ref: 'currency', text: 'lacks currency' }]);
         } finally {
             rmSync(root, { recursive: true, force: true });
         }

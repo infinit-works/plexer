@@ -303,8 +303,7 @@ describe('Cost engine & anti-drift hook fixes', () => {
                     },
                 },
             }, { captureStdout: true, sessionStore: store });
-            assert.match(st.pendingAdvisory || '', /post-edit impact for src\/cli_entry\.js/);
-            assert.match(st.pendingAdvisory || '', /package\.json \(manifest\)/);
+            assert.equal(st.pendingAdvisory, '⚠ stale: package.json:L4 still uses --target');
 
             // Next PreInvocation flushes the advisory cleanly
             const preNext = await handleAgyPreInvocation({
@@ -313,7 +312,7 @@ describe('Cost engine & anti-drift hook fixes', () => {
                 workspacePaths: [repo],
                 modelName: 'frontier-a-high',
             }, { captureStdout: true, sessionStore: store });
-            assert.match(preNext, /post-edit impact for src\/cli_entry\.js/);
+            assert.match(preNext, /package\.json:L4 still uses --target/);
 
             // 3. Edit src/mount_panel.js -> MUST emit coupled asset blast advisory for web/index.html even though it was read earlier
             writeFileSync(join(repo, 'src', 'mount_panel.js'), [

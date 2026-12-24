@@ -9,7 +9,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { resolveBudgetTier, resolveHookBudgets, HIGH_HOOK_BUDGETS, HIGH_NARROW_HOOK_BUDGETS, HOOK_BUDGETS } from "../../src/hooks/prompt/budget.js";
-import { collectCoupledArtifacts, formatCoupledFooter, formatDriftNudge } from "../../src/hooks/engine/drift-links.js";
+import { collectCoupledArtifacts, formatCoupledFooter } from "../../src/hooks/engine/drift-links.js";
 import { formatHealthText } from "../../src/health/format.js";
 import { formatRefactorResult, runStructuralRefactor } from "../../src/edit/refactor.js";
 import { formatRetrieval } from "../../src/hooks/format.js";
@@ -145,8 +145,6 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
 
             const footer = formatCoupledFooter(coupled);
             assert.match(footer, /\.github\/workflows\/deploy\.yml:L6 \(workflow\)/);
-            const nudge = formatDriftNudge("src/loader.js", coupled);
-            assert.match(nudge, /\.github\/workflows\/deploy\.yml:L6 \(workflow\)/);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

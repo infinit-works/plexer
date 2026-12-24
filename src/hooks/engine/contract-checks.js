@@ -8,12 +8,14 @@ import { truncateUtf8Bytes } from '../../util/truncate.js';
 import { promptDigest } from '../session.js';
 
 const CONTRACT_CHECK_FILE_RE = /\.(?:[mc]?[jt]sx?|pyi?|go|rs|luau?)$/i;
-const RUNTIME_DRIFT_RELATIONS = new Set(['workflow_link', 'manifest_link', 'mount_link', 'dynamic_load', 'schema_link']);
+const VERIFIED_RELATIONS = new Set(['workflow_link', 'manifest_link', 'mount_link', 'dynamic_load', 'schema_link', 'doc_link']);
 
+/** Identifies one user request. Claude Code sends `prompt_id`; Codex sends `turn_id`. */
 export function contractTask(state, input, host) {
     if (host === 'agy') return input.conversationId
         ? `agy:${state.lastProcessedStep ?? -1}:${promptDigest(state.lastProcessedPrompt) ?? ''}` : null;
-    return input.turn_id && input.session_id ? `codex:${input.turn_id}` : null;
+    const turn = input.turn_id ?? input.prompt_id;
+    return turn && input.session_id ? `turn:${turn}` : null;
 }
 
 export function rememberContractChecks(state, root, findings, task) {
@@ -26,117 +28,93 @@ export function rememberContractChecks(state, root, findings, task) {
     if (pending.length) state.pendingContractChecks = pending.slice(-8);
 }
 
-export function rememberRuntimeDriftChecks(state, root, { file, beforeText, afterText, driftLinks, task }) {
-    if (!root || !file || !beforeText || !afterText || !Array.isArray(driftLinks) || !driftLinks.length) return [];
-    const runtimeTargets = driftLinks.filter((d) => d && RUNTIME_DRIFT_RELATIONS.has(d.relation) && (d.target || d.path));
-    if (!runtimeTargets.length) return [];
-    const removedFlags = extractRemovedCliFlags(beforeText, afterText);
-    const removedExports = [];
-    const signatureChanges = [];
+/** How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. */
+export const contractDelta = (root, file, beforeText, afterText, mountPrefixes = []) =>
+    diffCodeContractSnapshots(beforeText, afterText, file, { rootDir: root, skipBeforeDiskDeps: true, mountPrefixes });
+
+/** What the edit removed or newly requires, in the form the rechecker takes. Null when nothing others rely on changed. */
+function contractChange({ file, beforeText, afterText }, delta) {
+    const removedExports = [], signatureChanges = [];
     if (CONTRACT_CHECK_FILE_RE.test(file)) {
-        const beforeExp = extractExportedSymbols(beforeText, file);
-        const afterExp = extractExportedSymbols(afterText, file);
-        for (const [sym, beforeInfo] of beforeExp.entries()) {
-            const afterInfo = afterExp.get(sym);
-            if (!afterInfo) {
-                if (sym.length >= 3) removedExports.push(sym);
+        const afterExports = extractExportedSymbols(afterText, file);
+        for (const [symbol, before] of extractExportedSymbols(beforeText, file)) {
+            const after = afterExports.get(symbol);
+            if (!after) {
+                if (symbol.length >= 3) removedExports.push(symbol);
                 continue;
             }
-            if (!beforeInfo?.callable || !afterInfo?.callable || sym.length < 2) continue;
-            const reqGrew = afterInfo.minRequiredArgs > beforeInfo.minRequiredArgs;
-            const beforeKeys = beforeInfo.requiredObjectKeys ?? [];
-            const afterKeys = afterInfo.requiredObjectKeys ?? [];
-            const keysGrew = afterKeys.some((k) => !beforeKeys.includes(k));
-            if (reqGrew || keysGrew) {
-                signatureChanges.push({
-                    symbol: sym,
-                    beforeMinArgs: beforeInfo.minRequiredArgs,
-                    afterMinArgs: afterInfo.minRequiredArgs,
-                    beforeMaxArgs: beforeInfo.maxArgs,
-                    afterMaxArgs: afterInfo.maxArgs,
-                    ...(beforeKeys.length ? { beforeRequiredObjectKeys: beforeKeys } : {}),
-                    ...(afterKeys.length ? { afterRequiredObjectKeys: afterKeys } : {}),
-                    isClass: afterInfo.kind === 'class',
-                });
-            }
+            if (!before?.callable || !after.callable || symbol.length < 2) continue;
+            const beforeKeys = before.requiredObjectKeys ?? [];
+            const needsMore = after.minRequiredArgs > before.minRequiredArgs || (after.requiredObjectKeys ?? []).some((k) => !beforeKeys.includes(k));
+            if (needsMore) signatureChanges.push({
+                symbol, beforeMinArgs: before.minRequiredArgs, isClass: after.kind === 'class',
+                ...(beforeKeys.length ? { beforeRequiredObjectKeys: beforeKeys } : {}),
+            });
         }
     }
-    const contractDelta = diffCodeContractSnapshots(beforeText, afterText, file, { rootDir: root, skipBeforeDiskDeps: true });
-    const candidateTokens = [...new Set([
-        ...removedFlags, ...removedExports,
-        ...(contractDelta?.removedEnvKeys ?? []),
-        ...(contractDelta?.removedSchemaCols ?? []),
-    ])].slice(0, 12);
-    const candidateSigs = signatureChanges.slice(0, 6);
-    const requiredAdditions = [...new Set([
-        ...(contractDelta?.addedRequiredCliFlags ?? []),
-        ...(contractDelta?.addedRequiredFields ?? []),
-    ])].slice(0, 8);
-    const requiredSchemaCols = [...new Set(contractDelta?.addedSchemaCols ?? [])].slice(0, 6);
-    const removedRoutes = [...new Set(contractDelta?.removedHttpPaths ?? [])].slice(0, 6);
-    if (!candidateTokens.length && !candidateSigs.length && !requiredAdditions.length && !requiredSchemaCols.length && !removedRoutes.length) return [];
+    const change = {
+        tokens: [...new Set([...extractRemovedCliFlags(beforeText, afterText), ...removedExports, ...(delta?.removedEnvKeys ?? []), ...(delta?.removedSchemaCols ?? [])])].slice(0, 12),
+        signatureChanges: signatureChanges.slice(0, 6),
+        requiredAdditions: [...new Set([...(delta?.addedRequiredCliFlags ?? []), ...(delta?.addedRequiredFields ?? [])])].slice(0, 8),
+        requiredSchemaCols: delta?.addedSchemaCols ?? [],
+        removedRoutes: delta?.removedHttpPaths ?? [],
+        removedMethods: delta?.removedHttpMethods ?? [],
+    };
+    return Object.values(change).some((list) => list.length) ? change : null;
+}
+
+function mergeChange(earlier, later) {
+    if (!earlier) return later;
+    const merged = {};
+    for (const key of Object.keys(later)) {
+        const byName = new Map([...(earlier[key] ?? []), ...later[key]].map((item) => [item.symbol ?? item, item]));
+        merged[key] = [...byName.values()].slice(-12);
+    }
+    return merged;
+}
+
+const editedInPrompt = (state, root) => (state?.editedFilesInPrompt ?? [])
+    .filter((entry) => entry.startsWith(`${root}::`)).map((entry) => entry.slice(root.length + 2));
+
+/**
+ * Checks every linked file against the edit and returns the stale references found on disk.
+ * Findings other than docs are kept for the end of the turn. A stale doc is not worth another model turn.
+ */
+export function findStaleLinks(state, root, { file, beforeText, afterText, links, mountPrefixes = [], task = null, delta }) {
+    if (!root || !file || !beforeText || !afterText) return [];
+    const targets = (links ?? []).filter((link) => VERIFIED_RELATIONS.has(link.relation) && link.path);
+    const change = targets.length ? contractChange({ file, beforeText, afterText }, delta === undefined ? contractDelta(root, file, beforeText, afterText, mountPrefixes) : delta) : null;
+    if (!change) return [];
     let pending = state?.pendingDriftChecks ?? [];
-    const immediate = [];
-    for (const link of runtimeTargets) {
-        const artifactPath = link.target || link.path;
-        const matched = recheckRuntimeArtifactDrift(root, {
-            file, artifactPath, tokens: candidateTokens, signatureChanges: candidateSigs,
-            requiredAdditions, requiredSchemaCols, removedRoutes,
-        });
-        if (!Array.isArray(matched) || !matched.length) continue;
-        immediate.push({ artifactPath, relation: link.relation, staleRefs: matched.slice(0, 4) });
-        if (!state || !task) continue;
-        const existing = pending.find((c) => c.root === root && c.file === file && c.artifactPath === artifactPath);
-        const mergeStr = (prev, next, cap) => [...new Set([...(prev ?? []), ...(next ?? [])])].slice(0, cap);
-        const mergeSigs = (prev, next) => {
-            const bySym = new Map();
-            for (const s of [...(prev ?? []), ...(next ?? [])]) {
-                if (s?.symbol) bySym.set(s.symbol, s);
-            }
-            return [...bySym.values()].slice(0, 6);
-        };
-        const mergedTokens = mergeStr(existing?.tokens, candidateTokens.filter((t) => matched.includes(t)), 6);
-        const mergedSigs = candidateSigs.length || existing?.signatureChanges?.length ? mergeSigs(existing?.signatureChanges, candidateSigs) : [];
-        const mergedReqAdd = mergeStr(existing?.requiredAdditions, requiredAdditions.filter((r) => matched.includes(`missing:${r}`)), 6);
-        const mergedSchemaCols = mergeStr(existing?.requiredSchemaCols, requiredSchemaCols.filter((c) => matched.includes(`missing_col:${c}`)), 6);
-        const mergedRoutes = mergeStr(existing?.removedRoutes, removedRoutes.filter((r) => matched.includes(`stale_route:${r}`)), 6);
-        pending = pending.filter((c) => c.root !== root || c.file !== file || c.artifactPath !== artifactPath);
-        pending.push({
-            root, file, artifactPath, relation: link.relation,
-            tokens: mergedTokens,
-            ...(mergedSigs.length ? { signatureChanges: mergedSigs } : {}),
-            ...(mergedReqAdd.length ? { requiredAdditions: mergedReqAdd } : {}),
-            ...(mergedSchemaCols.length ? { requiredSchemaCols: mergedSchemaCols } : {}),
-            ...(mergedRoutes.length ? { removedRoutes: mergedRoutes } : {}),
-            task,
-        });
+    const findings = [], editedFiles = editedInPrompt(state, root);
+    for (const { path: artifactPath, relation, via } of targets) {
+        const check = { root, file, artifactPath, relation, via, mountPrefixes };
+        const refs = recheckRuntimeArtifactDrift(root, { ...check, ...change, editedFiles });
+        for (const ref of refs ?? []) findings.push({ file, relation, ...ref, path: ref.path ?? artifactPath });
+        if (!state || !task || relation === 'doc_link' || refs?.length === 0) continue;
+        const same = (c) => c.root === root && c.file === file && c.artifactPath === artifactPath;
+        const earlier = pending.find(same)?.change;
+        pending = [...pending.filter((c) => !same(c)), { ...check, change: mergeChange(earlier, change), task }];
     }
     if (state && task && pending.length) state.pendingDriftChecks = pending.slice(-16);
-    return immediate;
+    return findings;
 }
 
-export function compactStaleRef(ref) {
-    const s = String(ref ?? '').trim();
-    if (!s) return '';
-    const arity = /^([^@]+)@(L\d+)\(passes (\d+), requires (\d+)\)$/.exec(s);
-    if (arity) return `${arity[1]}@${arity[2]}(${arity[3]}/${arity[4]} args)`;
-    if (s.startsWith('missing_col:')) return `missing col ${s.slice(12)}`;
-    if (s.startsWith('missing:')) return `missing ${s.slice(8)}`;
-    if (s.startsWith('stale_route:')) return `stale ${s.slice(12)}`;
-    return s.length > 36 ? `${s.slice(0, 35)}…` : s;
-}
+const describeStale = ({ path, line, text }) => `${path}${line ? `:L${line}` : ''} ${text}`;
 
-export function formatImmediateRuntimeDrift(findings, { maxBytes = 175 } = {}) {
-    if (!Array.isArray(findings) || !findings.length) return null;
-    const parts = [];
-    for (const f of findings.slice(0, 3)) {
-        if (!f?.artifactPath || !Array.isArray(f.staleRefs) || !f.staleRefs.length) continue;
-        const refs = f.staleRefs.slice(0, 2).map(compactStaleRef).filter(Boolean).join(', ');
-        if (refs) parts.push(`${f.artifactPath} (${refs})`);
+/** One line per stale reference. Says how many did not fit. */
+export function formatStaleFindings(findings, { maxBytes = 420 } = {}) {
+    const lines = [...new Set(findings.map(describeStale))];
+    const kept = [];
+    let used = 0;
+    for (const line of lines) {
+        const bytes = Buffer.byteLength(line, 'utf8') + 12;
+        if (kept.length && used + bytes > maxBytes - 24) break;
+        kept.push(`⚠ stale: ${truncateUtf8Bytes(line, maxBytes - 40)}`);
+        used += bytes;
     }
-    if (!parts.length) return null;
-    const line = `⚠ runtime drift: ${parts.join(', ')}`;
-    return Buffer.byteLength(line, 'utf8') <= maxBytes ? line : truncateUtf8Bytes(line, maxBytes);
+    if (kept.length < lines.length) kept.push(`⚠ stale: ${lines.length - kept.length} more`);
+    return kept.join('\n') || null;
 }
 
 export function hasPendingContractOrDriftChecks(state) {
@@ -188,11 +166,11 @@ export function verifyContractChecks(state, roots, input, host) {
     if (state.pendingDriftChecks?.length) {
         state.pendingDriftChecks = state.pendingDriftChecks.filter((check) => {
             if (!active.has(check.root)) return true;
-            const stillBroken = recheckRuntimeArtifactDrift(check.root, check);
-            if (!stillBroken) return true;
-            if (!stillBroken.length) return false;
+            const refs = recheckRuntimeArtifactDrift(check.root, { ...check, ...check.change, editedFiles: editedInPrompt(state, check.root) });
+            if (!refs) return true;
+            if (!refs.length) return false;
             if (check.task === task && !closed) {
-                issues.push(JSON.stringify({ drift: check.artifactPath, relation: check.relation, edited: check.file, staleRefs: stillBroken }));
+                issues.push(...refs.map((ref) => `${describeStale({ path: check.artifactPath, ...ref })} (changed in ${check.file})`));
             }
             return true;
         });

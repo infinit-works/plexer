@@ -180,19 +180,17 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
         || a.hop - b.hop
         || (a.relation === 'schema_link' && b.relation === 'schema_link' ? sqlSortKey(a.path) - sqlSortKey(b.path) : 0)
         || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    if (opts.everyLink) return all.slice(0, opts.maxItems);
     const rawRuntime = all.filter((item) => item.isRuntime);
-    let runtime = rawRuntime;
-    if (!opts.includeAllMigrations) {
-        const seenMigDirs = new Set();
-        runtime = rawRuntime.filter((item) => {
-            const m = /^((?:.*\/)?migrations?)\/\d+[^/]*\.sql$/i.exec(item.path);
-            if (!m) return true;
-            const key = m[1].toLowerCase();
-            if (seenMigDirs.has(key)) return false;
-            seenMigDirs.add(key);
-            return true;
-        });
-    }
+    const seenMigDirs = new Set();
+    const runtime = rawRuntime.filter((item) => {
+        const m = /^((?:.*\/)?migrations?)\/\d+[^/]*\.sql$/i.exec(item.path);
+        if (!m) return true;
+        const key = m[1].toLowerCase();
+        if (seenMigDirs.has(key)) return false;
+        seenMigDirs.add(key);
+        return true;
+    });
     const docs = all.filter((item) => !item.isRuntime).map((d) => ({
         ...d,
         exactContract: isExactContractDocAnchor(d),
@@ -227,10 +225,4 @@ function fitPrefixedCoupledList(prefix, items, maxBytes, fallbackPrefix = null) 
 
 export function formatCoupledFooter(items, maxBytes = 220) {
     return fitPrefixedCoupledList('coupled (check if contract changed): ', items, maxBytes, 'coupled: ');
-}
-
-export function formatDriftNudge(relFile, items, maxBytes = 180) {
-    const label = basename(String(relFile ?? '')) || String(relFile ?? '');
-    const prefix = label ? `[plexer] verify coupled file(s) after ${label} edit: ` : '[plexer] verify coupled file(s): ';
-    return fitPrefixedCoupledList(prefix, items, maxBytes, '[plexer] check coupled: ');
 }

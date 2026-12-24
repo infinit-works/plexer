@@ -52,8 +52,8 @@ export function formatWorkingSetAnchor(agyState, maxBytes = 550) {
             .filter((item) => item?.file && (!item.root || !roots?.length || roots.includes(item.root)))
             .map((item) => item.symbol ? `${item.file}#${item.symbol}` : item.file),
         ...(agyState?.pendingDriftChecks ?? [])
-            .filter((item) => item?.artifact && (!item.root || !roots?.length || roots.includes(item.root)))
-            .map((item) => `${item.artifact} (${item.ref || item.kind || 'drift'})`),
+            .filter((item) => item?.artifactPath && (!item.root || !roots?.length || roots.includes(item.root)))
+            .map((item) => `${item.artifactPath} (after ${item.file})`),
     ];
     if (!ws && !pending.length) return null;
     const failures = ws?.failedChecks?.slice(0, ws.lastCheck?.exitCode ? -1 : undefined);

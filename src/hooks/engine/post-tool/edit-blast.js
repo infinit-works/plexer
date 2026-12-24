@@ -22,11 +22,12 @@ import { labelPrefixForRepo, resolveHookMiddlewareCfg } from '../../agy-context.
 import { formatBlastRadius, formatOrientation, formatPostEditImpactAdvisory } from '../../format.js';
 import { detectBreakingContracts } from '../../../blast/oracle/callers.js';
 import { formatContractBreaks } from '../../../blast/oracle/recheck.js';
-import { diffCodeContractSnapshots } from '../../../graph/contract-facts.js';
-import { compactStaleRef, formatImmediateRuntimeDrift, rememberContractChecks, rememberRuntimeDriftChecks } from '../contract-checks.js';
+import { buildConstantIndex, collectMountedRouterPrefixes } from '../../../graph/contract-facts.js';
+import { contractDelta, findStaleLinks, formatStaleFindings, rememberContractChecks } from '../contract-checks.js';
 import { runPostEditAstGuard, warmAstSlopModule } from '../ast-guard.js';
-import { collectCoupledArtifacts, formatDriftNudge, isIgnoredTestDriftLink, isUntouchedReference } from '../drift-links.js';
+import { collectCoupledArtifacts, isIgnoredTestDriftLink, isUntouchedReference } from '../drift-links.js';
 import { collectPostEditLspAdvisory } from '../lsp-delta.js';
+import { diffChunkLines, extractEditChunks, resolveEdit } from './before-text.js';
 
 const HASH_COMMENT_EXTS = new Set('.py .pyi .pyw .sh .bash .zsh .fish .rb .yml .yaml .toml .pl .r .jl .tf .hcl .ps1 .mk .cfg .conf'.split(' '));
 const DASH_COMMENT_EXTS = new Set('.lua .luau .sql .hs .elm .ada .vhdl'.split(' '));
@@ -190,41 +191,6 @@ export function handlePostEdit(input, dir, opts = {}) {
     return payload;
 }
 
-function extractEditChunks(toolArgs) {
-    if (!toolArgs || typeof toolArgs !== 'object') return [];
-    const chunks = [];
-    const push = (o, n, sl = 0) => { if (typeof o === 'string' || typeof n === 'string') chunks.push({ oldText: String(o ?? ''), newText: String(n ?? ''), startLine: Number(sl) || 0 }); };
-    for (const e of toolArgs.Edits ?? []) push(e?.Target ?? e?.TargetContent, e?.Replacement ?? e?.ReplacementContent, e?.StartLine);
-    for (const c of toolArgs.ReplacementChunks ?? []) push(c?.TargetContent, c?.ReplacementContent, c?.StartLine);
-    for (const e of toolArgs.edits ?? []) push(e?.old_string ?? e?.old_str, e?.new_string ?? e?.new_str, e?.start_line);
-    if (!chunks.length) {
-        const o = toolArgs.Target ?? toolArgs.TargetContent ?? toolArgs.old_string ?? toolArgs.old_str;
-        const n = toolArgs.Replacement ?? toolArgs.ReplacementContent ?? toolArgs.new_string ?? toolArgs.new_str;
-        if (o !== undefined || n !== undefined) push(o, n, toolArgs.StartLine ?? toolArgs.start_line ?? 0);
-    }
-    if (!chunks.length && typeof toolArgs.patch === 'string') {
-        const oldL = [], newL = [];
-        let sl = 0;
-        for (const line of toolArgs.patch.split('\n')) {
-            const hm = /^@@\s+-(\d+)/.exec(line);
-            if (hm && !sl) { sl = Number(hm[1]); continue; }
-            if (line.startsWith('---') || line.startsWith('+++')) continue;
-            if (line.startsWith('-')) oldL.push(line.slice(1));
-            else if (line.startsWith('+')) newL.push(line.slice(1));
-        }
-        if (oldL.length || newL.length) chunks.push({ oldText: oldL.join('\n'), newText: newL.join('\n'), startLine: sl });
-    }
-    return chunks;
-}
-
-function diffChunkLines(oldText, newText) {
-    const oldLines = oldText.split(/\r?\n/), newLines = newText.split(/\r?\n/);
-    let prefixLen = 0, oldEnd = oldLines.length, newEnd = newLines.length;
-    while (prefixLen < oldLines.length && prefixLen < newLines.length && oldLines[prefixLen] === newLines[prefixLen]) prefixLen++;
-    while (oldEnd > prefixLen && newEnd > prefixLen && oldLines[oldEnd - 1] === newLines[newEnd - 1]) { oldEnd--; newEnd--; }
-    return { oldLines, newLines, prefixLen, suffixLen: oldLines.length - oldEnd, changedOld: oldLines.slice(prefixLen, oldEnd), changedNew: newLines.slice(prefixLen, newEnd) };
-}
-
 function findChunkStartLineOnDisk(diskLines, needleLines) {
     if (!diskLines?.length || !needleLines?.length) return 0;
     let hit = 0;
@@ -343,46 +309,6 @@ function resolveEditedSymbolsFromGraph(graph, rel, touchedLines) {
     return matched;
 }
 
-function reconstructBeforeTextFromChunks(afterSrc, chunks) {
-    if (!chunks?.length) return { noOp: false, beforeText: null };
-    const eff = chunks.filter((c) => c && c.oldText !== c.newText);
-    if (!eff.length) return { noOp: true, beforeText: afterSrc };
-    let text = afterSrc;
-    for (let i = eff.length - 1; i >= 0; i--) {
-        const c = eff[i];
-        if (!c.newText) return { noOp: false, beforeText: null };
-        let idx = !(c.startLine > 0) ? text.indexOf(c.newText) : -1;
-        if (c.startLine > 0) {
-            let approx = 0, bestDist = Infinity;
-            for (let ln = 1; ln < c.startLine && approx < text.length; ln++) { const nl = text.indexOf('\n', approx); if (nl < 0) break; approx = nl + 1; }
-            for (let pos = text.indexOf(c.newText, 0); pos >= 0; pos = text.indexOf(c.newText, pos + 1)) if (Math.abs(pos - approx) < bestDist) { bestDist = Math.abs(pos - approx); idx = pos; }
-        }
-        if (idx < 0) return { noOp: false, beforeText: null };
-        text = `${text.slice(0, idx)}${c.oldText}${text.slice(idx + c.newText.length)}`;
-    }
-    return { noOp: false, beforeText: text };
-}
-
-function reconstructBeforeTextForContracts(afterSrc, chunks, recon) {
-    if (recon?.beforeText !== null && recon?.beforeText !== undefined) return recon.beforeText;
-    if (recon?.noOp || !chunks?.length) return null;
-    const eff = chunks.filter((c) => c && c.oldText !== c.newText);
-    if (!eff.length || !eff.some((c) => !c.newText && c.oldText)) return null;
-    let text = afterSrc;
-    for (let i = eff.length - 1; i >= 0; i--) {
-        const c = eff[i];
-        if (!c.newText) {
-            if (!c.oldText) return null;
-            text = `${text}\n${c.oldText}`;
-            continue;
-        }
-        const idx = text.indexOf(c.newText);
-        if (idx < 0) return null;
-        text = `${text.slice(0, idx)}${c.oldText}${text.slice(idx + c.newText.length)}`;
-    }
-    return text;
-}
-
 export const notifyFileEditedAsync = (fn, repoRoot, editedFile) => {
     if (typeof fn === 'function') (typeof setImmediate === 'function' ? setImmediate : (cb) => setTimeout(cb, 0))(() => { try { fn(repoRoot, editedFile); } catch { /* ignore */ } });
 };
@@ -420,13 +346,6 @@ export function appendPendingAdvisory(agyState, msg) {
     if (!prior?.includes(msg)) agyState.pendingAdvisory = fitAdvisories(prior ? prior + '\n' + msg : msg);
 }
 
-function extractEditDiffText(toolArgs) {
-    const chunks = extractEditChunks(toolArgs);
-    if (chunks.length) return chunks.map((c) => `${c.oldText}\n${c.newText}`).join('\n');
-    const raw = toolArgs?.CodeContent ?? toolArgs?.Content ?? toolArgs?.content ?? '';
-    return typeof raw === 'string' ? raw.slice(0, 8192) : '';
-}
-
 function makeDriftExcludePath(repoRoot, agyState, rel, prefix = '', { excludeSeen = true, excludeEdited = true } = {}) {
     const seen = (key, p) => agyState?.seenSpans?.[key]?.length && !invalidateSpanIfModified(agyState, key, resolve(repoRoot, p));
     const matchEdited = (p) => {
@@ -443,27 +362,12 @@ function makeDriftExcludePath(repoRoot, agyState, rel, prefix = '', { excludeSee
         || Boolean(excludeEdited && matchEdited(p));
 }
 
-function markEmittedDriftForFile(agyState, absRoot, rel) {
-    if (!agyState || typeof agyState !== 'object') return;
-    agyState.emittedDriftFilesByRepo = agyState.emittedDriftFilesByRepo && typeof agyState.emittedDriftFilesByRepo === 'object' ? agyState.emittedDriftFilesByRepo : {};
-    const list = Array.isArray(agyState.emittedDriftFilesByRepo[absRoot]) ? agyState.emittedDriftFilesByRepo[absRoot] : [];
-    if (!list.includes(rel)) list.push(rel);
-    agyState.emittedDriftFilesByRepo[absRoot] = list.slice(-40);
-}
-
-export function buildCrossArtifactDriftNudge(repoRoot, rel, agyState, { toolArgs = null, rawText = '', prefix = '', getGraph = null, touchedOnly = false } = {}) {
-    const normRel = repoRoot && rel && agyState ? normalizeRelFile(rel) : '';
-    const absRoot = normRel ? resolve(repoRoot) : '';
-    if (!normRel || agyState.emittedDriftFilesByRepo?.[absRoot]?.includes(normRel)) return null;
-    const graph = loadGraphForRepo(repoRoot, { getGraph });
-    if (!graph) return null;
-    const coupled = collectCoupledArtifacts(graph, [normRel], getFileNodes(graph, normRel).map((n) => n.id).filter(Boolean), {
-        contextText: rawText || extractEditDiffText(toolArgs), maxItems: 3, touchedOnly, contextIsCommand: Boolean(rawText), excludePath: makeDriftExcludePath(repoRoot, agyState, normRel, prefix),
-    });
-    const msg = coupled.length ? formatDriftNudge(normRel, coupled, 180) : null;
-    if (msg) markEmittedDriftForFile(agyState, absRoot, normRel);
-    return msg;
-}
+/** The same link shape for every caller, so distance and line are never lost. */
+const toDriftLink = (c) => ({
+    target: c.path, relation: c.relation, kind: c.label, label: c.label, hop: c.hop,
+    ...(c.siteLine ? { line: c.siteLine } : {}),
+    ...Object.fromEntries(['exactContract', 'matchesContext', 'touched', 'broadDoc'].filter((key) => c[key]).map((key) => [key, true])),
+});
 
 function computeFallbackSymbolPostEditImpact(graph, repoRoot, opts = {}) {
     const rel = normalizeRelFile(opts.file || ''), limit = Math.max(1, Number(opts.limit) || 5);
@@ -500,36 +404,35 @@ function computeFallbackSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         if (!tests.length) addT(tl.testsForFile?.(rel));
     } catch { /* optional */ }
     const driftLinks = collectCoupledArtifacts(graph, [rel], fileNodes.map((n) => n.id).filter(Boolean), { contextText: opts.contextText || '', maxItems: 3, excludePath: opts.excludePath })
-        .map((c) => ({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.touched ? { touched: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) }));
+        .map(toDriftLink);
     return { file: rel, symbols: targetSyms.map((n) => ({ name: n.name, kind: n.kind, span: n.span || '' })), callers, tests: tests.slice(0, 3), driftLinks };
 }
 
+const editContextText = (chunks) => chunks.map((c) => `${c.oldText}\n${c.newText}`).join('\n');
+
 const SIGNATURE_EDIT_LINE_RE = /^\s*(?:export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|type|interface)\b|(?:async\s+)?function\s+\w+\s*\(|pub\s+(?:async\s+)?fn\s+|def\s+\w+\s*\()/i;
 
-function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, recon, touchedLines, graph, opts }) {
+function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, touchedLines, graph, opts }) {
     const disabled = resolveHookMiddlewareCfg(repoRoot, opts).syntaxGuard === false;
-    if (disabled || !afterText || recon.noOp) return [];
+    if (disabled || !afterText || edit.noOp) return [];
     let roDb = opts.db ?? null;
     if (!roDb) { try { roDb = openSqliteStore(contextDirFor(repoRoot), { create: false, readOnly: true }); } catch { roDb = null; } }
-    return runPostEditAstGuard(editedFile, afterText, { beforeText: recon.beforeText, touchedLines, db: roDb, graph, repoRoot, checkFileAstSlop: opts.checkFileAstSlop });
+    return runPostEditAstGuard(editedFile, afterText, { beforeText: edit.exact ? edit.beforeText : null, touchedLines, db: roDb, graph, repoRoot, checkFileAstSlop: opts.checkFileAstSlop });
 }
 
-function detectPostEditContractBreaks({ repoRoot, rel, chunks, afterText, recon, graph, pureComment }) {
-    if (pureComment || recon.noOp || !afterText || !graph) return [];
-    const before = reconstructBeforeTextForContracts(afterText, chunks, recon);
-    if (!before || before === afterText) return [];
-    let breaks = [];
-    try { breaks = detectBreakingContracts(repoRoot, rel, before, afterText, graph); } catch (err) { if (process.env.PLEXER_DEBUG) console.warn(`[plexer] contract break check failed: ${err?.message ?? err}`); breaks = []; }
-    return breaks;
+function detectPostEditContractBreaks({ repoRoot, rel, beforeText, afterText, graph }) {
+    if (!beforeText || !afterText || beforeText === afterText || !graph) return [];
+    try { return detectBreakingContracts(repoRoot, rel, beforeText, afterText, graph); } catch (err) {
+        if (process.env.PLEXER_DEBUG) console.warn(`[plexer] contract break check failed: ${err?.message ?? err}`);
+        return [];
+    }
 }
 
-function mergeImpactDriftLinks(graph, rel, impact, { contextText, excludePath, uneditedExcludePath = null, precomputedCoupled = null }) {
+function mergeImpactDriftLinks(graph, rel, impact, { contextText, excludePath, uneditedExcludePath = null }) {
     const fileNodeIds = getFileNodes(graph, rel).map((n) => n.id).filter(Boolean);
     const editedIsTest = isTestPath(rel);
     const collectWith = (excludeFn, runtimeOnly = false) => {
-        const coupled = precomputedCoupled
-            ? precomputedCoupled.filter((c) => !excludeFn(c.path))
-            : collectCoupledArtifacts(graph, [rel], fileNodeIds, { contextText, maxItems: 3, excludePath: excludeFn });
+        const coupled = collectCoupledArtifacts(graph, [rel], fileNodeIds, { contextText, maxItems: 3, excludePath: excludeFn });
         const seen = new Set(), seenMigDirs = new Set(), merged = [];
         const migDirOf = (p) => /^((?:.*\/)?migrations?)\/\d+[^/]*\.sql$/i.exec(String(p ?? ''))?.[1]?.toLowerCase() ?? null;
         for (const c of coupled) {
@@ -538,7 +441,7 @@ function mergeImpactDriftLinks(graph, rel, impact, { contextText, excludePath, u
                 seen.add(c.path);
                 const md = migDirOf(c.path);
                 if (md) seenMigDirs.add(md);
-                merged.push({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.touched ? { touched: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) });
+                merged.push(toDriftLink(c));
             }
         }
         for (const d of impact.driftLinks ?? []) {
@@ -562,19 +465,19 @@ function mergeImpactDriftLinks(graph, rel, impact, { contextText, excludePath, u
     return { ...impact, driftLinks: merged };
 }
 
-function fetchRawPostEditImpact({ graph, repoRoot, rel, agyState, toolArgs, touchedLines, symNames, opts, precomputedCoupled }) {
-    const contextText = extractEditDiffText(toolArgs);
+function fetchRawPostEditImpact({ graph, repoRoot, rel, agyState, chunks, touchedLines, symNames, opts }) {
+    const contextText = editContextText(chunks);
     const excludePath = makeDriftExcludePath(repoRoot, agyState, rel, opts.prefix || '', { excludeSeen: true });
     const uneditedExcludePath = makeDriftExcludePath(repoRoot, agyState, rel, opts.prefix || '', { excludeSeen: false });
     const provider = typeof opts.computeSymbolPostEditImpact === 'function' ? opts.computeSymbolPostEditImpact : blastImpactFn;
     let impact = null;
     if (provider) { try { impact = provider(graph, repoRoot, { file: rel, diffLines: touchedLines, symbols: symNames, limit: 5 }); } catch { impact = null; } }
-    if (impact) return mergeImpactDriftLinks(graph, rel, impact, { contextText, excludePath, uneditedExcludePath, precomputedCoupled });
+    if (impact) return mergeImpactDriftLinks(graph, rel, impact, { contextText, excludePath, uneditedExcludePath });
     const fallback = computeFallbackSymbolPostEditImpact(graph, repoRoot, { file: rel, diffLines: touchedLines, symbols: symNames, limit: 5, contextText, excludePath });
     if (!fallback.driftLinks.length) {
         fallback.driftLinks = collectCoupledArtifacts(graph, [rel], getFileNodes(graph, rel).map((n) => n.id).filter(Boolean), { contextText, maxItems: 3, excludePath: uneditedExcludePath })
             .filter((c) => c.isRuntime)
-            .map((c) => ({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.touched ? { touched: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) }));
+            .map(toDriftLink);
     }
     return fallback;
 }
@@ -582,17 +485,14 @@ function fetchRawPostEditImpact({ graph, repoRoot, rel, agyState, toolArgs, touc
 const DOC_DRIFT_TARGET_RE = /\.(?:md|mdx|txt|rst|adoc)$/i;
 const PURE_DOC_CONFIG_EDIT_RE = /\.(?:md|mdx|txt|rst|adoc|ini|cfg|conf|lock)$/i;
 
-function isBenignInternalOrCompatEdit({ repoRoot, graph, rel, touchedLines, chunks, beforeText, afterText, hasSignatureEdit, hasException }) {
+function isBenignInternalOrCompatEdit({ repoRoot, graph, rel, touchedLines, chunks, delta, hasSignatureEdit, hasException }) {
     if (hasException || hasSignatureEdit || !Array.isArray(chunks) || !chunks.length) return false;
     const eff = chunks.filter((c) => c && (c.oldText !== c.newText));
     if (!eff.length) return false;
     const addsGuard = eff.some((c) => /\b(?:throw|raise)\b/.test(c.newText) && !/\b(?:throw|raise)\b/.test(c.oldText));
     if (addsGuard) return false;
 
-    const synthBefore = beforeText || eff.map((c) => c.oldText).join('\n');
-    const synthAfter = (beforeText && afterText && beforeText !== afterText) ? afterText : eff.map((c) => c.newText).join('\n');
-    const delta = diffCodeContractSnapshots(synthBefore, synthAfter, rel, { rootDir: repoRoot, skipBeforeDiskDeps: true });
-    if (delta) return false;
+    if (delta === undefined ? contractDelta(repoRoot, rel, eff.map((c) => c.oldText).join('\n'), eff.map((c) => c.newText).join('\n')) : delta) return false;
 
     // 1. Strict single-expression backwards-compatible fallback alias (e.g., `a` -> `b ?? a` or `a || b`)
     const isCompatFallback = eff.every((c) => {
@@ -626,13 +526,13 @@ function isBenignInternalOrCompatEdit({ repoRoot, graph, rel, touchedLines, chun
 }
 
 function resolveFilteredPostEditImpact(ctx) {
-    const { graph, repoRoot, absRoot, rel, agyState, chunks, hasException, opts, touchedLines, beforeText, afterText } = ctx;
+    const { graph, repoRoot, absRoot, rel, agyState, chunks, hasException, opts, touchedLines, delta } = ctx;
     if (!graph) return null;
     if (!hasException && PURE_DOC_CONFIG_EDIT_RE.test(String(rel ?? ''))) return null;
     const hasSignatureEdit = chunks.some((c) => { if (!c.oldText || c.oldText === c.newText) return false; const d = diffChunkLines(c.oldText, c.newText); return [...d.changedOld, ...d.changedNew].some((l) => SIGNATURE_EDIT_LINE_RE.test(l)); }), impactKey = `${absRoot}::${rel}`;
     const evidenceKey = hasSignatureEdit ? `${impactKey}::${createHash('sha256').update(JSON.stringify(chunks)).digest('hex').slice(0, 16)}` : impactKey;
     if (!hasException && agyState?.emittedImpactKeys?.includes(evidenceKey)) return null;
-    const benignInternal = isBenignInternalOrCompatEdit({ repoRoot, graph, rel, touchedLines, chunks, beforeText, afterText, hasSignatureEdit, hasException });
+    const benignInternal = isBenignInternalOrCompatEdit({ repoRoot, graph, rel, touchedLines, chunks, delta, hasSignatureEdit, hasException });
     if (benignInternal) return null;
     const mwCfg = resolveHookMiddlewareCfg(repoRoot, opts);
     const hubMinCallers = Number(opts.postEditHubMinCallers ?? opts.envFlags?.postEditHubMinCallers ?? mwCfg.postEditHubMinCallers ?? 3);
@@ -656,7 +556,6 @@ function resolveFilteredPostEditImpact(ctx) {
     const isHighFanInHub = rawCallerCount >= hubMinCallers && callerCount > 0;
     if (!(hasDrift || isHighFanInHub || (hasSignatureEdit && (callerCount > 0 || hasTests)) || (hasTests && hasException))) return null;
     if (agyState && typeof agyState === 'object') agyState.emittedImpactKeys = [...new Set([...(agyState.emittedImpactKeys ?? []), impactKey, evidenceKey])].slice(-64);
-    if (hasDrift) markEmittedDriftForFile(agyState, absRoot, rel);
     return (isHighFanInHub || hasSignatureEdit || hasException) ? impact : { ...impact, callers: [], tests: [] };
 }
 
@@ -694,47 +593,59 @@ function attachConfidenceTagToImpact(advisory, tag, maxBytes) {
     return Buffer.byteLength(tagged, 'utf8') <= maxBytes ? tagged : advisory;
 }
 
-function mergeRuntimeDriftIntoImpact(impact, runtimeDriftFindings) {
-    if (!Array.isArray(runtimeDriftFindings) || !runtimeDriftFindings.length) {
-        return { enrichedImpact: impact, standaloneDrift: [] };
-    }
-    const byPath = new Map();
-    for (const f of runtimeDriftFindings) {
-        if (!f?.artifactPath || !f.staleRefs?.length) continue;
-        const compact = f.staleRefs.slice(0, 1).map(compactStaleRef).filter(Boolean);
-        if (compact.length) byPath.set(f.artifactPath, { ...f, compact });
-    }
-    if (!byPath.size) return { enrichedImpact: impact, standaloneDrift: [] };
-    if (!impact?.driftLinks?.length) return { enrichedImpact: impact, standaloneDrift: runtimeDriftFindings };
-    const nextLinks = impact.driftLinks.map((d) => {
-        const target = d.target || d.path;
-        const hit = target ? byPath.get(target) : null;
-        return hit ? { ...d, staleRefs: hit.compact } : d;
-    });
-    return { enrichedImpact: { ...impact, driftLinks: nextLinks }, standaloneDrift: [] };
-}
-
-function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, runtimeDriftFindings, lspLine, radarLine, maxBytes }) {
-    const { enrichedImpact, standaloneDrift } = mergeRuntimeDriftIntoImpact(impact, runtimeDriftFindings);
+function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, staleFindings, lspLine, radarLine, maxBytes }) {
+    // Do not list a file again when a line above already says what is wrong with it.
+    const reported = new Set([...staleFindings.map((f) => f.path), ...contractBreaks.flatMap((b) => b.callers.map((c) => c.file))]);
+    const pathOf = (item) => (typeof item === 'string' ? item : item.target ?? item.file ?? item.path);
+    const unreported = (items) => (items ?? []).filter((item) => !reported.has(pathOf(item)));
+    const restImpact = impact && { ...impact, driftLinks: unreported(impact.driftLinks), tests: unreported(impact.tests) };
     const contractLine = contractBreaks.length ? formatContractBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) }) : null;
-    const runtimeDriftLine = standaloneDrift.length ? formatImmediateRuntimeDrift(standaloneDrift, { maxBytes: Math.min(175, maxBytes) }) : null;
-    const prefixLines = [contractLine, runtimeDriftLine, lspLine, radarLine].filter(Boolean);
-    const confTag = formatPostEditConfidenceTag(rel, enrichedImpact, contractBreaks);
+    const staleLines = formatStaleFindings(staleFindings, { maxBytes: Math.min(420, maxBytes) });
+    const prefixLines = [contractLine, staleLines, lspLine, radarLine].filter(Boolean);
+    const confTag = formatPostEditConfidenceTag(rel, restImpact, contractBreaks);
     if (!prefixLines.length) {
-        const raw = formatPostEditImpactAdvisory(rel, enrichedImpact, astFindings, { maxBytes });
-        return { advisory: attachConfidenceTagToImpact(raw, confTag, maxBytes), impact: enrichedImpact, astFindings, contractBreaks };
+        const raw = formatPostEditImpactAdvisory(rel, restImpact, astFindings, { maxBytes });
+        return { advisory: attachConfidenceTagToImpact(raw, confTag, maxBytes), impact: restImpact, astFindings, contractBreaks };
     }
     const prefixBlock = prefixLines.join('\n'), remBytes = maxBytes - Buffer.byteLength(prefixBlock, 'utf8') - 1;
-    const rawBase = remBytes >= 80 ? formatPostEditImpactAdvisory(rel, enrichedImpact, astFindings, { maxBytes: remBytes }) : null;
-    const baseAdvisory = attachConfidenceTagToImpact(rawBase, confTag, remBytes);
-    return { advisory: baseAdvisory ? `${prefixBlock}\n${baseAdvisory}` : prefixBlock, impact: enrichedImpact, astFindings, contractBreaks };
+    const rawBase = remBytes >= 80 ? formatPostEditImpactAdvisory(rel, restImpact, astFindings, { maxBytes: remBytes }) : null;
+    // Below a proven line, a bare list of links needs no heading.
+    const onlyLinks = rawBase && !astFindings.length && !restImpact?.callers?.length && !restImpact?.tests?.length;
+    const baseAdvisory = onlyLinks ? rawBase.slice(rawBase.indexOf('\n') + 1) : attachConfidenceTagToImpact(rawBase, confTag, remBytes);
+    return { advisory: baseAdvisory ? `${prefixBlock}\n${baseAdvisory}` : prefixBlock, impact: restImpact, astFindings, contractBreaks };
 }
 
 export function buildPostEditGuardAdvisory(repoRoot, editedFile, rel, agyState, toolArgs = null, opts = {}) {
-    return analyzeEdit({ repoRoot, editedFile, rel, agyState, toolArgs, opts, chunks: extractEditChunks(toolArgs) });
+    const diskLines = readDiskLinesSafe(editedFile, repoRoot);
+    const edit = resolveEdit({ repoRoot, rel, afterText: diskLines?.join('\n') ?? '', chunks: extractEditChunks(toolArgs), originalText: opts.originalText, isNewFile: opts.isNewFile });
+    return analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, diskLines, opts });
 }
 
-function analyzeEdit({ repoRoot, editedFile, rel, agyState, toolArgs, opts, chunks, diskLines, trackEdit = false }) {
+const ROUTE_DEFINITION_RE = /\.\s*(?:get|post|put|patch|delete|head|options|all|route)\s*\(\s*["'`](?:\/|["'`])/;
+
+/** Router prefixes under which other files mount the routes this file defines. */
+function mountPrefixesOf(graph, repoRoot, rel, beforeText) {
+    if (!ROUTE_DEFINITION_RE.test(beforeText ?? '')) return [];
+    const importers = new Set(getFileNodes(graph, rel).flatMap((n) => graph._inEdges?.get(n.id) ?? [])
+        .filter((e) => e.relation === 'imports' || e.relation === 'references' || e.relation === 'calls')
+        .map((e) => normalizeRelFile(graph._byId?.get(e.source)?.path ?? String(e.source).split('#')[0])));
+    importers.delete(rel);
+    const files = [...importers, rel].slice(-24).map((relPath) => ({ relPath, content: readDiskLinesSafe(join(repoRoot, relPath), repoRoot)?.join('\n') ?? '' }));
+    if (!files.some((f) => /\.\s*(?:use|include_router|register_blueprint)\s*\(/.test(f.content))) return [];
+    return [...(collectMountedRouterPrefixes(files, buildConstantIndex(files)).get(rel) ?? [])];
+}
+
+/** A finding measured from the last commit can come up again on the next shell edit. Report it once until it is fixed. */
+function onlyNew(agyState, scope, items, keyOf) {
+    const seen = agyState.reportedSinceCommit ?? {};
+    const before = new Set(seen[scope] ?? []);
+    agyState.reportedSinceCommit = { ...seen, [scope]: items.map(keyOf) };
+    return items.filter((item) => !before.has(keyOf(item)));
+}
+
+function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLines, trackEdit = false }) {
+    const { chunks, beforeText } = edit;
+    if (edit.noOp && edit.sinceCommit) return { advisory: null, impact: null, astFindings: [], contractBreaks: [] };
     const pureComment = isPureCommentOrWhitespaceEdit(chunks, editedFile);
     const touchesBlockDelim = pureComment && chunks.some((c) => {
         const d = diffChunkLines(c.oldText, c.newText);
@@ -753,46 +664,41 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, toolArgs, opts, chun
     }
     if (!blastImpactAttempted && opts.warmContracts !== false) setImmediate(() => { void warmPostEditContracts(); });
 
-    if (diskLines === undefined) diskLines = readDiskLinesSafe(editedFile, repoRoot);
     const absRoot = resolve(repoRoot), afterText = diskLines ? diskLines.join('\n') : '';
     const touchedLines = computeTouchedLinesFromChunks(chunks, diskLines);
     const graph = loadGraphForRepo(repoRoot, opts);
     const symNames = resolveEditedSymbolsFromGraph(graph, rel, touchedLines).map((n) => n.name);
     if (trackEdit) recordWorkingSetEdit(agyState, rel, symNames[0]);
-    const recon = afterText ? reconstructBeforeTextFromChunks(afterText, chunks) : { noOp: false, beforeText: null };
 
-    const astFindings = runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, recon, touchedLines, graph, opts });
+    const astFindings = runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, touchedLines, graph, opts });
     if (touchesBlockDelim) {
         const syntaxOnly = astFindings.filter((f) => f.rule === 'syntax_error');
         return { advisory: formatPostEditImpactAdvisory(rel, null, syntaxOnly, { maxBytes: opts.maxBytes ?? 780 }), impact: null, astFindings: syntaxOnly, contractBreaks: [] };
     }
 
-    const contractBreaks = detectPostEditContractBreaks({ repoRoot, rel, chunks, afterText, recon, graph, pureComment });
+    const scope = `${absRoot}::${rel}`;
+    let contractBreaks = pureComment ? [] : detectPostEditContractBreaks({ repoRoot, rel, beforeText, afterText, graph });
     if (contractBreaks.length && agyState && opts.contractTask) rememberContractChecks(agyState, absRoot, contractBreaks, opts.contractTask);
-    const hasException = astFindings.length > 0 || contractBreaks.length > 0;
-    const beforeForDrift = afterText ? reconstructBeforeTextForContracts(afterText, chunks, recon) : null;
-    const precomputedCoupled = graph
-        ? collectCoupledArtifacts(graph, [rel], getFileNodes(graph, rel).map((n) => n.id).filter(Boolean), {
-            contextText: extractEditDiffText(toolArgs), maxItems: 32,
-            excludePath: makeDriftExcludePath(repoRoot, agyState, rel, opts.prefix || '', { excludeSeen: false, excludeEdited: false }),
-            includeAllMigrations: true,
-        })
+    const fileNodeIds = graph ? getFileNodes(graph, rel).map((n) => n.id).filter(Boolean) : [];
+    const linkedFiles = graph
+        ? collectCoupledArtifacts(graph, [rel], fileNodeIds, { contextText: editContextText(chunks), maxItems: 64, everyLink: true })
         : null;
-    const impact = resolveFilteredPostEditImpact({ graph, repoRoot, absRoot, rel, agyState, toolArgs, touchedLines, symNames, chunks, hasException, opts, beforeText: beforeForDrift, afterText, precomputedCoupled });
-    let runtimeDriftFindings = [];
-    if (graph && beforeForDrift && afterText) {
-        const uncappedCoupled = (precomputedCoupled ?? []).map((c) => ({ target: c.path, relation: c.relation, kind: c.label, label: c.label }));
-        const verifyLinks = uncappedCoupled.length ? uncappedCoupled : (impact?.driftLinks ?? []);
-        if (verifyLinks.length) {
-            runtimeDriftFindings = rememberRuntimeDriftChecks(agyState, absRoot, {
-                file: rel, beforeText: beforeForDrift, afterText, driftLinks: verifyLinks, task: opts.contractTask || null,
-            }) ?? [];
-        }
+    const mountPrefixes = graph ? mountPrefixesOf(graph, repoRoot, rel, beforeText) : [];
+    // Undefined when the text before the edit is unknown.
+    const delta = graph && beforeText && afterText ? contractDelta(absRoot, rel, beforeText, afterText, mountPrefixes) : undefined;
+    let staleFindings = !graph || edit.noOp ? [] : findStaleLinks(agyState, absRoot, {
+        file: rel, beforeText, afterText, links: linkedFiles, task: opts.contractTask, mountPrefixes, delta,
+    });
+    if (edit.sinceCommit && agyState) {
+        contractBreaks = onlyNew(agyState, `${scope}::calls`, contractBreaks, (b) => `${b.symbol}:${b.kind}`);
+        staleFindings = onlyNew(agyState, `${scope}::links`, staleFindings, (f) => `${f.path}:${f.text}`);
     }
+    const hasException = astFindings.length > 0 || contractBreaks.length > 0;
+    const impact = resolveFilteredPostEditImpact({ graph, repoRoot, absRoot, rel, agyState, touchedLines, symNames, chunks, hasException, opts, delta });
     const editedSyms = impact?.symbols?.map((s) => s.name).filter(Boolean) ?? symNames;
     const radarLine = recordWorkingCapsuleAndConflicts({ repoRoot, rel, editedSyms, contractBreaks, impact, graph, opts });
     const lspLine = collectPostEditLspAdvisory({ repoRoot, absRoot, rel, afterText, agyState, touchedLines, opts });
-    return assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, runtimeDriftFindings, lspLine, radarLine, maxBytes: opts.maxBytes ?? 780 });
+    return assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, staleFindings, lspLine, radarLine, maxBytes: opts.maxBytes ?? 780 });
 }
 
 export function recordSessionEditedFiles(agyState, relFiles, prefix = '', repoRoot = '') {
@@ -818,10 +724,10 @@ export function applyEditedFileGuard({ agyState, repoRoot, absEdited, rel, prefi
     let advisory = null;
     if (rel) {
         recordSessionEditedFiles(agyState, [rel], prefix, repoRoot);
-        const chunks = extractEditChunks(toolArgs);
         const diskLines = readDiskLinesSafe(absEdited, repoRoot);
+        const edit = resolveEdit({ repoRoot, rel, afterText: diskLines?.join('\n') ?? '', chunks: extractEditChunks(toolArgs), originalText: opts.originalText, isNewFile: opts.isNewFile });
         const key = `${prefix}${rel}`;
-        invalidateSpansForEditChunks(agyState.seenSpans, key, chunks, diskLines);
+        invalidateSpansForEditChunks(agyState.seenSpans, key, edit.chunks, diskLines);
         clearTurn0SeenKey(agyState, rel, key);
         if (clearTrackers) {
             for (const mk of ['fileSliceCounts', 'lastFileReadEnd']) { delete agyState[mk]?.[rel]; delete agyState[mk]?.[key]; }
@@ -829,7 +735,7 @@ export function applyEditedFileGuard({ agyState, repoRoot, absEdited, rel, prefi
             if (prefix) clearReadWarnings(agyState, rel);
         }
         advisory = analyzeEdit({
-            repoRoot, editedFile: absEdited, rel, agyState, toolArgs, opts: { ...opts, prefix }, chunks, diskLines, trackEdit: true,
+            repoRoot, editedFile: absEdited, rel, agyState, edit, opts: { ...opts, prefix }, diskLines, trackEdit: true,
         }).advisory;
     }
     recordFileEdit(repoRoot, absEdited, { skipBlast: true });

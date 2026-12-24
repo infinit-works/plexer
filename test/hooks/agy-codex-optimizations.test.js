@@ -10,7 +10,7 @@ import { adaptiveBatchMaxBytes, BATCH_MAX_BYTES, BATCH_READ_MAX_BYTES } from "..
 import { runCli } from "../../src/cli/cli-main.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { resolveHostSessionId } from "../../src/hooks/agy-context.js";
-import { rememberRuntimeDriftChecks, verifyContractChecks } from "../../src/hooks/engine/contract-checks.js";
+import { findStaleLinks, verifyContractChecks } from "../../src/hooks/engine/contract-checks.js";
 import { codexHooksFeatureSection, installCodexHooks } from "../../src/hosts/codex-hooks.js";
 import { verifySetup } from "../../src/hosts/verify.js";
 import { runRetract } from "../../src/hosts/retract.js";
@@ -154,12 +154,12 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
             writeFileSync(loaderPath, "export async function runAll(subtotal) {\n    const mod = await import('./plugins/tax_plugin.js');\n    return mod.handleEntry(subtotal);\n}\n", "utf8");
 
             const state = {};
-            const task = "codex:turn-1";
-            rememberRuntimeDriftChecks(state, repo, {
+            const task = "turn:turn-1";
+            findStaleLinks(state, repo, {
                 file: "src/plugins/tax_plugin.js",
                 beforeText: beforePlugin,
                 afterText: afterPlugin,
-                driftLinks: [{ target: "src/loader.js", relation: "dynamic_load" }],
+                links: [{ path: "src/loader.js", relation: "dynamic_load" }],
                 task,
             });
             assert.equal(state.pendingDriftChecks?.length, 1);
@@ -211,12 +211,12 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
             writeFileSync(loaderPath, "export async function exec(n) {\n    const mod = await import('./plugins/calc.js');\n    const fn = mod.default;\n    return fn(n);\n}\n", "utf8");
 
             const state1 = {};
-            rememberRuntimeDriftChecks(state1, repo, {
+            findStaleLinks(state1, repo, {
                 file: "src/plugins/calc.js",
                 beforeText: before1,
                 afterText: after1,
-                driftLinks: [{ target: "src/runner.js", relation: "dynamic_load" }],
-                task: "codex:t1",
+                links: [{ path: "src/runner.js", relation: "dynamic_load" }],
+                task: "turn:t1",
             });
             assert.equal(state1.pendingDriftChecks?.length, 1);
             const reason1 = verifyContractChecks(state1, [repo], { turn_id: "t1", session_id: "s1", stop_hook_active: false }, "codex");
@@ -226,12 +226,12 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
             const after2 = "export function calcStep(n, cfg) { return n * cfg.factor; }\nexport default function run(n, cfg) { return calcStep(n, cfg); }\n";
             writeFileSync(pluginPath, after2, "utf8");
             const state2 = {};
-            rememberRuntimeDriftChecks(state2, repo, {
+            findStaleLinks(state2, repo, {
                 file: "src/plugins/calc.js",
                 beforeText: after1,
                 afterText: after2,
-                driftLinks: [{ target: "src/runner.js", relation: "dynamic_load" }],
-                task: "codex:t2",
+                links: [{ path: "src/runner.js", relation: "dynamic_load" }],
+                task: "turn:t2",
             });
             assert.equal(state2.pendingDriftChecks?.length, 1);
             const reason2 = verifyContractChecks(state2, [repo], { turn_id: "t2", session_id: "s1", stop_hook_active: false }, "codex");
@@ -239,7 +239,7 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
 
             // Case 3: once runner forwards cfg, recheck clears cleanly (0 false positives)
             writeFileSync(loaderPath, "export async function exec(n, cfg) {\n    const mod = await import('./plugins/calc.js');\n    const fn = mod.default;\n    return fn(n, cfg);\n}\n", "utf8");
-            const cleared = recheckRuntimeArtifactDrift(repo, state2.pendingDriftChecks[0]);
+            const cleared = recheckRuntimeArtifactDrift(repo, { ...state2.pendingDriftChecks[0], ...state2.pendingDriftChecks[0].change });
             assert.deepEqual(cleared, []);
         });
     });

@@ -140,25 +140,10 @@ export function formatPostEditImpactAdvisory(relFile, impact = null, astFindings
                 if (!target || seen.has(target)) continue;
                 seen.add(target);
                 const relLabel = COUPLED_RELATION_META[d.relation]?.label || d.label || d.kind || d.relation || 'coupled';
-                const rawStale = Array.isArray(d.staleRefs) && d.staleRefs.length ? String(d.staleRefs[0]) : '';
-                entries.push({ target, relLabel, staleTag: rawStale ? ` [${rawStale.slice(0, 22)}]` : '' });
+                entries.push(`${target} (${relLabel})`);
                 if (entries.length >= 3) break;
             }
-            if (entries.length) {
-                const headerBytes = Buffer.byteLength(lines[0] ?? '', 'utf8') + 30;
-                const totalCap = entries.length > 1 ? 235 : 175;
-                const fmtDrift = entries.map((e) => `${e.target} (${e.relLabel})`);
-                let curBytes = headerBytes + Buffer.byteLength(` • coupled: ${fmtDrift.join(', ')}`, 'utf8');
-                for (let i = 0; i < entries.length; i++) {
-                    if (!entries[i].staleTag) continue;
-                    const addBytes = Buffer.byteLength(entries[i].staleTag, 'utf8');
-                    if (curBytes + addBytes <= totalCap) {
-                        fmtDrift[i] = `${entries[i].target} (${entries[i].relLabel})${entries[i].staleTag}`;
-                        curBytes += addBytes;
-                    }
-                }
-                lines.push(` • coupled: ${fmtDrift.join(', ')}`);
-            }
+            if (entries.length) lines.push(` • coupled: ${entries.join(', ')}`);
         }
     }
     if (astLine) lines.push(astLine);

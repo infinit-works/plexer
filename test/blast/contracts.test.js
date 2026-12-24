@@ -558,7 +558,7 @@ test('v4.6 dual-review: applyMultiFilePatch replaceAll spans all lines, preserve
 
 test('v4.6 dual-review: Stop-gate avoids false blocks on optional args/flags & old migrations, catches removed routes & secondary workspaces', async () => {
     const { extractCodeContractSnapshot } = await import('../../src/graph/contract-facts.js');
-    const { rememberRuntimeDriftChecks, verifyContractChecks } = await import('../../src/hooks/engine/contract-checks.js');
+    const { findStaleLinks, verifyContractChecks } = await import('../../src/hooks/engine/contract-checks.js');
     const { recheckRuntimeArtifactDrift } = await import('../../src/blast/oracle/recheck.js');
     const { emptyAgySession, resetSessionForCompaction } = await import('../../src/util/session.js');
 
@@ -597,23 +597,23 @@ test('v4.6 dual-review: Stop-gate avoids false blocks on optional args/flags & o
 
         // 2. Optional arg addition does NOT trigger Stop-gate block
         const stateOpt = emptyAgySession();
-        rememberRuntimeDriftChecks(stateOpt, repoA, {
+        findStaleLinks(stateOpt, repoA, {
             file: 'src/service.js',
             beforeText: 'export function send(evt) { return evt; }\n',
             afterText: 'export function send(evt, opts = {}) { return evt; }\n',
-            driftLinks: [{ target: 'src/caller.js', relation: 'dynamic_load' }],
-            task: 'codex:t1',
+            links: [{ path: 'src/caller.js', relation: 'dynamic_load' }],
+            task: 'turn:t1',
         });
         assert.equal(stateOpt.pendingDriftChecks?.length ?? 0, 0);
 
         // 3. Optional CLI flag addition (--verbose) does NOT trigger Stop-gate block on Dockerfile
         const stateFlag = emptyAgySession();
-        rememberRuntimeDriftChecks(stateFlag, repoA, {
+        findStaleLinks(stateFlag, repoA, {
             file: 'src/cli.py',
             beforeText: 'parser.add_argument("--dry-run", action="store_true")\n',
             afterText: 'parser.add_argument("--dry-run", action="store_true")\nparser.add_argument("--verbose", action="store_true")\n',
-            driftLinks: [{ target: 'Dockerfile', relation: 'manifest_link' }],
-            task: 'codex:t1',
+            links: [{ path: 'Dockerfile', relation: 'manifest_link' }],
+            task: 'turn:t1',
         });
         assert.equal(stateFlag.pendingDriftChecks?.length ?? 0, 0);
 
@@ -627,12 +627,12 @@ test('v4.6 dual-review: Stop-gate avoids false blocks on optional args/flags & o
 
         // 5. Removed HTTP route triggers Stop-gate against nginx.conf and clears when nginx.conf is updated
         const stateRoute = emptyAgySession();
-        rememberRuntimeDriftChecks(stateRoute, repoA, {
+        findStaleLinks(stateRoute, repoA, {
             file: 'src/routes.js',
             beforeText: 'router.post("/api/v2/jobs/run", fn);\n',
             afterText: 'router.post("/api/v2/jobs/schedule", fn);\n',
-            driftLinks: [{ target: 'infra/nginx.conf', relation: 'mount_link' }],
-            task: 'codex:t-route',
+            links: [{ path: 'infra/nginx.conf', relation: 'mount_link' }],
+            task: 'turn:t-route',
         });
         assert.equal(stateRoute.pendingDriftChecks?.length, 1);
         const routeBlock = verifyContractChecks(stateRoute, [repoA], { session_id: 's', turn_id: 't-route', stop_hook_active: false }, 'codex');
@@ -642,12 +642,12 @@ test('v4.6 dual-review: Stop-gate avoids false blocks on optional args/flags & o
         const sessionStore = new Map();
         const sid = `sec-ws-${randomUUID()}`;
         const stSec = emptyAgySession();
-        rememberRuntimeDriftChecks(stSec, repoB, {
+        findStaleLinks(stSec, repoB, {
             file: 'src/flags.js',
             beforeText: 'export function cli(args) { return args.includes("--old-mode"); }\n',
             afterText: 'export function cli(args) { return args.includes("--new-mode"); }\n',
-            driftLinks: [{ target: 'Dockerfile', relation: 'manifest_link' }],
-            task: 'codex:t-sec',
+            links: [{ path: 'Dockerfile', relation: 'manifest_link' }],
+            task: 'turn:t-sec',
         });
         sessionStore.set(sid, stSec);
         const secStop = handleHostStopHook(
@@ -656,11 +656,9 @@ test('v4.6 dual-review: Stop-gate avoids false blocks on optional args/flags & o
         );
         assert.ok(secStop && secStop.includes('--old-mode'), `Expected secondary workspace Stop block, got: ${secStop}`);
 
-        // 7. Compaction reset clears emittedDriftFilesByRepo & deliveredCoupledRevs
-        stSec.emittedDriftFilesByRepo = { [repoA]: ['src/routes.js'] };
+        // 7. Compaction reset clears deliveredCoupledRevs
         stSec.deliveredCoupledRevs = { 'k': '1:1' };
         resetSessionForCompaction(stSec);
-        assert.deepEqual(stSec.emittedDriftFilesByRepo, {});
         assert.deepEqual(stSec.deliveredCoupledRevs, {});
     } finally {
         rmSync(repoA, { recursive: true, force: true });
@@ -811,7 +809,7 @@ test('v4.9 Wave 4: method-aware HTTP/OpenAPI routing, 1-hop barrel oracle, and r
             afterRequiredObjectKeys: afterExp.requiredObjectKeys ?? [],
         }],
     });
-    assert.ok(stale.some((s) => s.includes('missing key: taxRate')), `expected missing key: taxRate, got ${JSON.stringify(stale)}`);
+    assert.ok(stale.some((s) => s.text === 'calls default without taxRate'), `expected a call without taxRate, got ${JSON.stringify(stale)}`);
 
     // Non-forwarded barrel symbol must NOT trigger false positive; Python kw-only must check kwargs not dicts
     writeFileSync(join(repo, 'src', 'core', 'other.js'), 'export function unrelatedFn() { return 1; }\n', 'utf8');

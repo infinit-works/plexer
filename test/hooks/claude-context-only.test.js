@@ -1,7 +1,7 @@
 import '../helpers/surface-helpers.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -37,6 +37,10 @@ describe('Claude PreToolUse never changes, approves, or denies a call', () => {
         mkdirSync(join(repo, 'docs'));
         writeFileSync(join(repo, 'docs', 'billing.md'), 'Totals come from [billing](../src/billing.js), see `computeInvoiceTotal`.\n');
         writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'shop', main: 'src/billing.js' }));
+        const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, stdio: 'ignore' });
+        git('init', '-q');
+        git('add', '-A');
+        git('commit', '-qm', 'start', '--no-gpg-sign');
         await buildGraph(repo, { graphOnly: true });
     });
     after(() => {
@@ -107,7 +111,10 @@ describe('Claude PreToolUse never changes, approves, or denies a call', () => {
     });
 
     it('mentions a doc or manifest after an edit only when the edit touched what it quotes', () => {
+        const file = join(repo, 'src', 'billing.js'), original = readFileSync(file);
         const noteFor = (host, command) => {
+            writeFileSync(file, original);
+            execFileSync('sh', ['-c', command], { cwd: repo });
             const out = handleHostPostTool(host, { session_id: 'edit', cwd: repo, tool_name: 'Bash', tool_input: { command }, tool_response: {} }, { captureStdout: true, sessionStore: newStore(), envFlags: {} });
             return out.trim() ? JSON.parse(out).hookSpecificOutput?.additionalContext ?? '' : '';
         };
@@ -117,6 +124,7 @@ describe('Claude PreToolUse never changes, approves, or denies a call', () => {
         assert.match(noteFor('claude', "sed -i 's/return items/if (!cap) throw Error(\"--cap is required\"); return items/' src/billing.js"), /billing\.md|package\.json/);
         assert.equal(noteFor('claude', "sed -i --follow-symlinks 's/sum/total/' src/billing.js"), '');
         assert.match(noteFor('codex', unrelated), /package\.json|docs\/billing\.md/);
+        writeFileSync(file, original);
     });
 
     it('answers how-does-it-work prompts up front, and stays out of advice, edits, and off-topic questions', async () => {

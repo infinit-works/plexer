@@ -5,7 +5,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { isWithinRoot, tryRealpath } from '../../util/fs.js';
 import { escapeRegExp, resolveSafeRepoFile } from '../../util/spans.js';
-import { extractCodeContractSnapshot, extractGatewayRoutes, normalizeRoutePath } from '../../graph/contract-facts.js';
+import { extractCodeContractSnapshot, readImportedFiles } from '../../graph/contract-facts.js';
+import { isTestPath } from '../../util/paths.js';
+import { findRemovedUses } from './removed-uses.js';
 import {
     MAX_ORACLE_FILE_BYTES, extractExportedSymbols, findBalancedClose, langForFile,
     maskLineStringsAndComments, splitTopLevel, stripCommentsPreserveLines,
@@ -175,19 +177,6 @@ function readOracleFile(rootDir, rel) {
     try { return readFileSync(safe.realFile, 'utf8'); } catch { return null; }
 }
 
-function collectStaleTokenDrift(tokens, codeText, artText, afterSnap = null) {
-    const stale = [];
-    for (const tok of tokens) {
-        if (!tok) continue;
-        if (afterSnap?.envKeys?.has(tok)) continue;
-        const re = tok.startsWith('--')
-            ? new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(tok)}(?![A-Za-z0-9_-])`)
-            : new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(tok)}(?![A-Za-z0-9_$])`);
-        if (!re.test(codeText) && re.test(artText)) stale.push(tok);
-    }
-    return stale;
-}
-
 function findFirstStaleArityHit(lines, callNames, { lang, isClass, requiredArgs }) {
     for (let i = 0; i < lines.length; i++) {
         if (!callNames.some((n) => lines[i].includes(n))) continue;
@@ -252,6 +241,8 @@ function findMissingRequiredKeyInLiteralCall(artLines, callNames, requiredKeys, 
     return null;
 }
 
+const arityText = (symbol, got, needs) => `calls ${symbol} with ${got} of ${needs} required args`;
+
 function collectSignatureDrift(signatureChanges, { file, codeText, artText, codeLang, artLang }) {
     const afterMap = extractExportedSymbols(codeText, file);
     const codeLines = RECHECK_SUPPORTED_LANGS.has(codeLang) ? stripCommentsPreserveLines(codeText, codeLang).split(/\r?\n/) : [];
@@ -271,7 +262,7 @@ function collectSignatureDrift(signatureChanges, { file, codeText, artText, code
             const selfHit = findFirstStaleArityHit(codeLines, [sym], { lang: codeLang, isClass, requiredArgs: cur.minRequiredArgs });
             if (selfHit && !reported.has(`self:${selfHit.line}`)) {
                 reported.add(`self:${selfHit.line}`);
-                out.push(`${file}:${sym}@L${selfHit.line}(passes ${selfHit.observedArgs}, requires ${cur.minRequiredArgs})`);
+                out.push({ ref: sym, path: file, line: selfHit.line, text: arityText(sym, selfHit.observedArgs, cur.minRequiredArgs) });
             }
         }
         if (!artLines.length) continue;
@@ -281,7 +272,7 @@ function collectSignatureDrift(signatureChanges, { file, codeText, artText, code
             const artHit = findFirstStaleArityHit(artLines, callNames, { lang: artLang, isClass, requiredArgs: targetArgs });
             if (artHit && !reported.has(`art:${artHit.line}`)) {
                 reported.add(`art:${artHit.line}`);
-                out.push(`${sym}@L${artHit.line}(passes ${artHit.observedArgs}, requires ${targetArgs})`);
+                out.push({ ref: sym, line: artHit.line, text: arityText(sym, artHit.observedArgs, targetArgs) });
                 continue;
             }
         }
@@ -289,7 +280,7 @@ function collectSignatureDrift(signatureChanges, { file, codeText, artText, code
             const keyHit = findMissingRequiredKeyInLiteralCall(artLines, callNames, newReqKeys, artLang);
             if (keyHit && !reported.has(`key:${keyHit.line}:${keyHit.key}`)) {
                 reported.add(`key:${keyHit.line}:${keyHit.key}`);
-                out.push(`${sym}@L${keyHit.line}(missing key: ${keyHit.key})`);
+                out.push({ ref: sym, line: keyHit.line, text: `calls ${sym} without ${keyHit.key}` });
             }
         }
     }
@@ -367,25 +358,25 @@ function collectMissingRequiredAdditions(requiredAdditions, codeText, artText, a
             if (!isCmdArtifact || !/(?:\b(?:CMD|ENTRYPOINT|command|args)\b|\brun\s*:)/i.test(artText)) continue;
             if (artNoComments === null) artNoComments = stripHashCommentsPreserveQuotes(artText);
             const flagRe = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(req)}(?![A-Za-z0-9_-])`);
-            if (!flagRe.test(artNoComments)) missing.push(`missing:${req}`);
+            if (!flagRe.test(artNoComments)) missing.push({ ref: req, text: `lacks ${req}` });
             continue;
         }
         if (ENV_KEY_TOKEN_RE.test(req) && isCmdArtifact && (req.includes('_') || codeReferencesEnvKey(codeText, req))) {
             if (!/\b(?:env|environment|ENV|ARG)\b/.test(artText)) continue;
             const envRe = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(req)}(?![A-Za-z0-9_$])`);
-            if (!envRe.test(artText)) missing.push(`missing:${req}`);
+            if (!envRe.test(artText)) missing.push({ ref: req, text: `lacks ${req}` });
             continue;
         }
         if (isLocaleJson) {
             if (!hasI18nInCode) continue;
             if (!artText.includes(`{${req}}`) && !artText.includes(`{{${req}}}`) && !artText.includes(`%{${req}}`)) {
-                missing.push(`missing:${req}`);
+                missing.push({ ref: req, text: `lacks ${req}` });
             }
             continue;
         }
         if (!isContractFieldArtifact) continue;
         const tokRe = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(req)}(?![A-Za-z0-9_$])`);
-        if (!tokRe.test(artText)) missing.push(`missing:${req}`);
+        if (!tokRe.test(artText)) missing.push({ ref: req, text: `lacks ${req}` });
     }
     return missing;
 }
@@ -398,66 +389,48 @@ function collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText
         const colRe = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(col)}(?![A-Za-z0-9_$])`);
         if (colRe.test(artText)) continue;
         if (migrationDirHasColumn(rootDir, artifactPath, col, sqlCache)) continue;
-        missing.push(`missing_col:${col}`);
+        missing.push({ ref: col, text: `lacks ${col}` });
     }
     return missing;
 }
 
-function collectStaleRemovedRoutes(removedRoutes, afterSnap, artText, artifactPath) {
-    if (!Array.isArray(removedRoutes) || !removedRoutes.length) return [];
-    const stale = [];
-    const isConf = /\.conf$/i.test(artifactPath);
-    const gwRoutes = isConf ? new Set(extractGatewayRoutes(artText).map((r) => r.norm)) : null;
-    for (const rawRoute of removedRoutes) {
-        const norm = normalizeRoutePath(rawRoute);
-        if (!norm || afterSnap?.httpPaths?.has(norm)) continue;
-        if (isConf) {
-            if (gwRoutes.has(norm)) stale.push(`stale_route:${norm}`);
-            continue;
-        }
-        const rawRe = new RegExp(`(?<![A-Za-z0-9_/-])${escapeRegExp(norm.replace(/:param/g, ''))}(?![A-Za-z0-9_-])`);
-        if (norm.includes(':param')) {
-            const pat = norm.split('/').map((seg) => (seg === ':param' ? '[^/\\s"\'`]+' : escapeRegExp(seg))).join('/');
-            if (new RegExp(`["'\`\\s]${pat}(?:["'\`\\s:?]|$)`).test(artText)) stale.push(`stale_route:${norm}`);
-        } else if (rawRe.test(artText)) {
-            stale.push(`stale_route:${norm}`);
-        }
-    }
-    return stale;
-}
-
-/** Deterministically verifies whether a removed flag/export, signature growth, or semantic contract delta is still stale in a runtime artifact on disk. */
+/** Checks a linked file on disk against what an edit removed or newly requires. Null means it could not be verified. */
 export function recheckRuntimeArtifactDrift(rootDir, check) {
-    const { file, artifactPath, tokens, signatureChanges, requiredAdditions, requiredSchemaCols, removedRoutes } = check ?? {};
-    const hasTokens = Array.isArray(tokens) && tokens.length > 0;
-    const hasSigChanges = Array.isArray(signatureChanges) && signatureChanges.length > 0;
-    const hasReqAdd = Array.isArray(requiredAdditions) && requiredAdditions.length > 0;
-    const hasSchemaCols = Array.isArray(requiredSchemaCols) && requiredSchemaCols.length > 0;
-    const hasRemovedRoutes = Array.isArray(removedRoutes) && removedRoutes.length > 0;
-    if (!file || !artifactPath || (!hasTokens && !hasSigChanges && !hasReqAdd && !hasSchemaCols && !hasRemovedRoutes)) return [];
+    const {
+        file, artifactPath, tokens = [], signatureChanges = [], requiredAdditions = [], requiredSchemaCols = [],
+        removedRoutes = [], removedMethods = [], mountPrefixes = [], via = null, editedFiles = [],
+    } = check ?? {};
+    const checksUse = tokens.length || removedRoutes.length || removedMethods.length;
+    if (!file || !artifactPath || !(checksUse || signatureChanges.length || requiredAdditions.length || requiredSchemaCols.length)) return [];
     const codeText = readOracleFile(rootDir, file);
     const artText = readOracleFile(rootDir, artifactPath);
     if (codeText === null || artText === null) return null;
-    const needsSnap = hasRemovedRoutes
-        || (hasTokens && tokens.some((t) => typeof t === 'string' && /^[A-Z][A-Z0-9_]{2,}$/.test(t)))
-        || (hasReqAdd && requiredAdditions.some((r) => typeof r === 'string' && r.startsWith('--')));
-    const afterSnap = needsSnap ? extractCodeContractSnapshot(codeText, file, { rootDir }) : null;
-    const stillBroken = hasTokens ? collectStaleTokenDrift(tokens, codeText, artText, afterSnap) : [];
-    if (hasSigChanges) {
-        stillBroken.push(...collectSignatureDrift(signatureChanges, {
+    const snapshotOpts = { rootDir, mountPrefixes };
+    const afterSnap = checksUse || requiredAdditions.length ? extractCodeContractSnapshot(codeText, file, snapshotOpts) : null;
+    const stale = [];
+    if (checksUse) {
+        const imported = readImportedFiles(rootDir, file, codeText);
+        const siblings = [
+            ...imported.texts,
+            ...editedFiles.filter((f) => f !== file && f !== artifactPath && !isTestPath(f) && RECHECK_SUPPORTED_LANGS.has(langForFile(f)))
+                .map((f) => ({ relPath: f, content: readOracleFile(rootDir, f) })).filter((f) => f.content),
+        ];
+        const uses = findRemovedUses({
+            rootDir, file, via, artifactPath, codeText, artText, tokens, removedRoutes, removedMethods,
+            providers: [afterSnap, ...siblings.map((f) => extractCodeContractSnapshot(f.content, f.relPath, { mountPrefixes }))],
+        });
+        // The file may be mid-split. Wait until everything it imports exists.
+        if (uses.length && imported.missing) return null;
+        stale.push(...uses);
+    }
+    if (signatureChanges.length) {
+        stale.push(...collectSignatureDrift(signatureChanges, {
             file, codeText, artText, codeLang: langForFile(file), artLang: langForFile(artifactPath),
         }));
     }
-    if (hasReqAdd) {
-        stillBroken.push(...collectMissingRequiredAdditions(requiredAdditions, codeText, artText, artifactPath, afterSnap));
-    }
-    if (hasSchemaCols) {
-        stillBroken.push(...collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText, artifactPath, new Map()));
-    }
-    if (hasRemovedRoutes) {
-        stillBroken.push(...collectStaleRemovedRoutes(removedRoutes, afterSnap, artText, artifactPath));
-    }
-    return stillBroken;
+    stale.push(...collectMissingRequiredAdditions(requiredAdditions, codeText, artText, artifactPath, afterSnap));
+    stale.push(...collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText, artifactPath, new Map()));
+    return stale;
 }
 
 export function formatContractBreaks(findings, { maxBytes = 420 } = {}) {

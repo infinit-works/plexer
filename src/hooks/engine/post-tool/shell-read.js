@@ -20,11 +20,12 @@ import { labelPrefixForRepo, resolveHookMiddlewareCfg, unquoteArg } from '../../
 import { PLAN_EXIT_TOOL_RE } from '../../tool-names.js';
 import { isMidLoopExhausted } from '../../session.js';
 import {
-    buildCrossArtifactDriftNudge, clearTurn0SeenKey, getFileNodes, markEditMutationOnState,
+    buildPostEditGuardAdvisory, clearTurn0SeenKey, getFileNodes, markEditMutationOnState,
     notifyFileEditedAsync, recordSessionEditedFiles, resolveRepoRel,
 } from './edit-blast.js';
 
 const GIT_MUTATION_RE = /\bgit\s+(?:checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b/;
+const MAX_SHELL_EDITS_CHECKED = 8;
 const NON_SOURCE_EXT_RE = /\.(?:md|mdx|txt|rst|adoc|json|ya?ml|toml|lock|ini|cfg|conf|env|csv|svg|png|jpg|gif)$/i;
 
 function computeEffectiveReadEndLine(absTarget, startLine, maxReqEnd = Infinity, repoRoot = null) {
@@ -265,7 +266,9 @@ export function applyShellPostToolEffects({ agyState, repoRoot, prefix = '', cmd
         recordSessionEditedFiles(agyState, shellEdit.files, prefix, repoRoot);
         for (const rel of shellEdit.files) recordWorkingSetEdit(agyState, rel, null);
         markEditMutationOnState(agyState);
-        for (const rel of shellEdit.files) { msg = buildCrossArtifactDriftNudge(repoRoot, rel, agyState, { rawText: cmd, prefix, getGraph: opts?.getGraph, touchedOnly: opts?.touchedOnly }); if (msg) break; }
+        msg = shellEdit.files.slice(0, MAX_SHELL_EDITS_CHECKED)
+            .map((rel) => buildPostEditGuardAdvisory(repoRoot, resolve(repoRoot, rel), rel, agyState, null, { ...opts, prefix }).advisory)
+            .filter(Boolean).join('\n') || null;
         notifyFileEditedAsync(opts.onFileEdited, repoRoot);
     } else if (isGitMut) {
         let execDir = opts?.execCwd ? resolve(opts.execCwd) : resolve(repoRoot);

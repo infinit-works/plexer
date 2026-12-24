@@ -423,6 +423,26 @@ function resolvePyImportCandidates(modSpec, baseDir) {
 }
 
 const MAX_SNAPSHOT_ONE_HOP_IMPORTS = 16;
+const JS_MODULE_SUFFIXES = ["", ".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx", "/index.js", "/index.ts", "/index.mjs", "/index.cjs", "/index.tsx", "/index.jsx"];
+
+/** Texts of the files a source imports by relative path. `missing` is true when one of them does not exist yet. */
+export function readImportedFiles(rootDir, relPath, text) {
+    const isPy = /\.pyi?$/i.test(relPath), baseDir = posix.dirname(relPath);
+    const specifiers = isPy
+        ? [...text.matchAll(/^\s*from\s+(\.{1,3}[A-Za-z0-9_.]*)\s+import\b/gm)]
+        : [...text.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'](\.{1,2}\/[^"'\n]+)["']/g)];
+    const texts = [];
+    let missing = false;
+    for (const [, spec] of specifiers.slice(0, MAX_SNAPSHOT_ONE_HOP_IMPORTS)) {
+        const target = posix.normalize(posix.join(baseDir, spec));
+        const candidates = isPy ? resolvePyImportCandidates(spec, baseDir)
+            : [...JS_MODULE_SUFFIXES.map((suffix) => target + suffix), target.replace(/\.([mc]?)js$/, ".$1ts")];
+        const found = readSafeRepoDep(rootDir, candidates);
+        if (found === null) missing = true;
+        else texts.push({ relPath: target, content: found });
+    }
+    return { texts, missing };
+}
 
 function loadSnapshotOneHopConsts(rootDir, baseDir, lines, isPy, consts) {
     let loaded = 0;
@@ -432,10 +452,7 @@ function loadSnapshotOneHopConsts(rootDir, baseDir, lines, isPy, consts) {
             const jm = JS_NAMED_IMPORT_RE.exec(line);
             if (!jm || (!jm[2].startsWith("./") && !jm[2].startsWith("../"))) continue;
             const joined = posix.normalize(baseDir === "." ? jm[2] : posix.join(baseDir, jm[2]));
-            const depSrc = readSafeRepoDep(rootDir, [
-                joined, `${joined}.js`, `${joined}.ts`, `${joined}.mjs`, `${joined}.cjs`, `${joined}.tsx`, `${joined}.jsx`,
-                `${joined}/index.js`, `${joined}/index.ts`, `${joined}/index.mjs`, `${joined}/index.cjs`, `${joined}/index.tsx`, `${joined}/index.jsx`,
-            ]);
+            const depSrc = readSafeRepoDep(rootDir, JS_MODULE_SUFFIXES.map((suffix) => joined + suffix));
             if (!depSrc) continue;
             loaded++;
             copyImportedBindings(jm[1], parseDepLiteralConsts(depSrc, JS_CONST_LIT_RE), consts, true);
@@ -472,7 +489,7 @@ function collectSnapshotEnvKeys(src, consts, isPy = false) {
     return envKeys;
 }
 
-function collectSnapshotSurface(src, isPy = false) {
+function collectSnapshotSurface(src, isPy = false, mountPrefixes = []) {
     const cliFlags = new Set();
     const requiredCliFlags = new Set();
     const httpPaths = new Set();
@@ -491,13 +508,10 @@ function collectSnapshotSurface(src, isPy = false) {
     }
     for (const line of src.split(/\r?\n/)) {
         for (const def of matchRouteDefsOnLine(line, isPy)) {
-            const n = normalizeRoutePath(def.path);
-            if (!n) continue;
-            httpPaths.add(n);
-            if (def.methods.length > 0) {
-                for (const meth of def.methods) httpMethods.add(`${meth} ${n}`);
-            } else {
-                httpMethods.add(`ANY ${n}`);
+            const full = mountPrefixes.length ? mountPrefixes.map((prefix) => prefix + def.path) : [def.path];
+            for (const n of full.map(normalizeRoutePath).filter(Boolean)) {
+                httpPaths.add(n);
+                for (const meth of def.methods.length ? def.methods : ["ANY"]) httpMethods.add(`${meth} ${n}`);
             }
         }
     }
@@ -552,7 +566,7 @@ export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
     }
 
     const envKeys = collectSnapshotEnvKeys(src, consts, isPy);
-    const { cliFlags, requiredCliFlags, httpPaths, httpMethods, requiredGuards, schemaCols } = collectSnapshotSurface(src, isPy);
+    const { cliFlags, requiredCliFlags, httpPaths, httpMethods, requiredGuards, schemaCols } = collectSnapshotSurface(src, isPy, opts?.mountPrefixes);
     return { envKeys, cliFlags, requiredCliFlags, httpPaths, httpMethods, requiredGuards, schemaCols };
 }
 
@@ -574,12 +588,7 @@ export function diffCodeContractSnapshots(beforeText, afterText, relPath = "", o
     const addedCliFlags = diffSet(a.cliFlags, b.cliFlags);
     const addedRequiredCliFlags = diffSet(a.requiredCliFlags, b.requiredCliFlags);
     const removedHttpMethods = diffSet(b.httpMethods, a.httpMethods);
-    const removedHttpPathSet = new Set(diffSet(b.httpPaths, a.httpPaths));
-    for (const mp of removedHttpMethods) {
-        const sp = mp.indexOf(" ");
-        if (sp > 0) removedHttpPathSet.add(mp.slice(sp + 1));
-    }
-    const removedHttpPaths = [...removedHttpPathSet];
+    const removedHttpPaths = diffSet(b.httpPaths, a.httpPaths);
     const addedRequiredFields = diffSet(a.requiredGuards, b.requiredGuards);
     const addedSchemaCols = diffSet(a.schemaCols, b.schemaCols);
     const removedSchemaCols = diffSet(b.schemaCols, a.schemaCols);

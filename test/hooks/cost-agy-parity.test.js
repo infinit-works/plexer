@@ -739,3 +739,8 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
         }
     });
 });
+
+it('names a linked file that still needs a fix after a compaction', () => {
+    const state = { pendingDriftChecks: [{ root: '/repo', file: 'scripts/check.js', artifactPath: '.github/workflows/d.yml' }] };
+    assert.match(formatWorkingSetAnchor(state), /verify: \.github\/workflows\/d\.yml \(after scripts\/check\.js\)/);
+});

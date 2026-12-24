@@ -18,7 +18,7 @@ import { EDIT_TOOL_RE, PLAN_ENTER_TOOL_RE, PLAN_EXIT_TOOL_RE, READ_TOOL_RE, SHEL
 import { contractTask, hasPendingContractOrDriftChecks, verifyContractChecks } from './contract-checks.js';
 import { drainPendingLspDiagnostics, hasWarmPendingLspForFile, waitForWarmPendingLspAdvisory } from './lsp-delta.js';
 import {
-    appendPendingAdvisory, applyEditedFileGuard, buildCrossArtifactDriftNudge, buildPostEditGuardAdvisory,
+    appendPendingAdvisory, applyEditedFileGuard, buildPostEditGuardAdvisory,
     clearFailedEditSpans, editTargetsByPath, editedFilePath, editedFilePaths, fitAdvisories,
     handlePostEdit, handleStop, isPureCommentOrWhitespaceEdit, readOrientation,
     recordEditBlastForAgy, recordFileEdit, recordSessionEditedFiles, resolveRepoRel, setPostEditImpactProviderForTest,
@@ -44,7 +44,6 @@ export {
     recordReadPostTool,
     isPureCommentOrWhitespaceEdit,
     appendPendingAdvisory,
-    buildCrossArtifactDriftNudge,
     buildPostEditGuardAdvisory,
     recordEditBlastForAgy,
 };
@@ -220,7 +219,8 @@ function handleHostShellTool({ hostKind, root, sid, toolInput, input, opts }) {
     const prefix = (effects?.shellEdit || effects?.isGitMut || effects?.shellRead)
         ? labelPrefixForRepo(resolveHostLabelDirs(input, agyState, effRoot, opts), effRoot)
         : '';
-    const msg = applyShellPostToolEffects({ agyState, repoRoot: root, prefix, cmd, input, opts: shellOpts, effects });
+    const editOpts = { ...shellOpts, maxBytes: hostKind === 'claude' ? 620 : 780, contractTask: contractTask(agyState, input, hostKind) };
+    const msg = applyShellPostToolEffects({ agyState, repoRoot: root, prefix, cmd, input, opts: editOpts, effects });
     const drainedLsp = drainPendingLspDiagnostics(agyState, opts);
     if (effects || drainedLsp.length) saveAgyContext(sid, agyState, opts);
     return emitContextIfAny(hostKind, mergeHostPostContext(msg, drainedLsp), opts);
@@ -246,7 +246,8 @@ function handleHostEditTools({ hostKind, rawDir, root, toolName, toolInput, targ
     const agyState = readEngineSession(sid, opts);
     const advisories = [];
     const warmTargets = [];
-    const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, touchedOnly: hostKind === 'claude', contractTask: contractTask(agyState, input, hostKind) };
+    const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, touchedOnly: hostKind === 'claude', contractTask: contractTask(agyState, input, hostKind),
+        ...(editedList.length === 1 ? { originalText: input.tool_response?.originalFile, isNewFile: input.tool_response?.type === 'create' } : {}) };
     const resolvedEdits = [];
     const batchEditedByRepo = new Map();
     for (const edited of editedList) {
@@ -321,7 +322,7 @@ export function handleHostStopHook(input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags), root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
     if (isIsolatedBenchDir(root, opts.envFlags)) return emitHookPayload('', opts);
     handleStop(input, root);
-    if (input?.turn_id && input.session_id) {
+    if (contractTask(null, input, 'claude')) {
         const sid = resolveHostSessionId(input, opts.envFlags), state = readEngineSession(sid, opts);
         if (hasPendingContractOrDriftChecks(state)) {
             const activeRoots = [...new Set([

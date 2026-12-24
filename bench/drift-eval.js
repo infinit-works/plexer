@@ -90,7 +90,7 @@ function extractHostPostToolContext(raw) {
 }
 
 const EXPLICIT_POST_TOOL_DRIFT_RE =
-    /\[plexer\]\s*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)/i;
+    /\[plexer\]\s*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)|^⚠ stale: \S+ |^ • coupled: /im;
 
 export function detectPostToolDriftInText(rawText) {
     const text = String(rawText || "");

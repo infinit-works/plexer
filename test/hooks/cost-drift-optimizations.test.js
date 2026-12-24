@@ -116,8 +116,7 @@ def optional_tax(amount, currency="USD"):
                 tool_input: { input: patch },
             }, opts);
             const postCtx = JSON.parse(postRaw)?.hookSpecificOutput?.additionalContext || '';
-            assert.match(postCtx, /src\/loader\.js \(dynamic_load\)/);
-            assert.match(postCtx, /default@L6\(1\/2 args\)/);
+            assert.match(postCtx, /⚠ stale: src\/loader\.js:L6 calls default with 1 of 2 required args/);
 
             const stopRaw = handleHostStopHook({
                 cwd: dir, session_id: 'v48-s1', turn_id: 't1', hook_event_name: 'Stop', stop_hook_active: false,

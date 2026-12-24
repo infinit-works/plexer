@@ -193,7 +193,7 @@ const EDIT_TOOL_LINE_RE =
     /"(?:edit_file|write_file|replace_file_content|multi_replace_file_content|Edit|Write)"/;
 
 const EXPLICIT_POST_TOOL_DRIFT_RE =
-    /\[plexer\]\s*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)/i;
+    /\[plexer\]\s*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)|^⚠ stale: \S+ |^ • coupled: /im;
 
 const POST_EDIT_DRIFT_OR_BLAST_RE =
     /\[plexer\][^\n]*(?:post-edit\s+impact\b|verify\s+coupled\s+file\(s\)(?:\s+after\b|:)|check\s+coupled:|drift(?:\s+check\b|:)|coupled\s+drift|blast(?:\s+radius)?|edit\s+blast)|\bblast\s+radius\b/i;

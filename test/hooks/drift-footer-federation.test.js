@@ -18,7 +18,7 @@ import { formatRetrieval } from '../../src/hooks/format.js';
 import { mergePlexerHooks } from '../../src/claude/settings-merge.js';
 import { installCodexHooks } from '../../src/hosts/codex-hooks.js';
 import { handleAgyPreInvocation, refreshWorkspaceDirs } from '../../src/hooks/engine/turn0.js';
-import { buildCrossArtifactDriftNudge, handleAgyPostTool, handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
+import { buildPostEditGuardAdvisory, handleAgyPostTool, handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
 import { rewriteShellExplorationCommand } from '../../src/hooks/agy/shell-rewrite.js';
 import { shouldAutoCompressCommand } from '../../src/exec/compress.js';
 import { PLEXER_CODE_MODE_TOOL_NAMES, isPlexerMcpTool } from '../../src/mcp/tool-names.js';
@@ -261,16 +261,16 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
 
             // 2. Editing schema file (db/invoices.sql) surfaces its linked handler via outgoing schema_link
             const schemaState = { seenSpans: {} };
-            const schemaNudge = buildCrossArtifactDriftNudge(repo, 'db/invoices.sql', schemaState, { getGraph });
+            const schemaNudge = buildPostEditGuardAdvisory(repo, join(repo, 'db/invoices.sql'), 'db/invoices.sql', schemaState, null, { getGraph }).advisory;
             assert.ok(schemaNudge && schemaNudge.includes('src/billing.js (schema)'), `Expected handler for schema edit: ${schemaNudge}`);
             assert.ok(Buffer.byteLength(schemaNudge, 'utf8') <= 180);
 
-            // 3. Suppression when coupled file is already in seenSpans OR already edited this session
+            // 3. Suppression when every coupled file was already edited this session
             const seenState = {
-                seenSpans: { '.github/workflows/ci.yml': [[1, 20]] },
-                workingSet: { editedFiles: ['package.json', 'db/invoices.sql', 'public/invoice.css', 'docs/billing.md'], symbols: [] },
+                seenSpans: {},
+                workingSet: { editedFiles: ['.github/workflows/ci.yml', 'package.json', 'db/invoices.sql', 'public/invoice.css', 'docs/billing.md'], symbols: [] },
             };
-            assert.equal(buildCrossArtifactDriftNudge(repo, 'src/billing.js', seenState, { getGraph }), null);
+            assert.equal(buildPostEditGuardAdvisory(repo, join(repo, 'src/billing.js'), 'src/billing.js', seenState, null, { getGraph }).advisory, null);
 
             // 4. Claude PostToolUse emits drift nudge directly in hookSpecificOutput.additionalContext
             const claudeStore = new Map();

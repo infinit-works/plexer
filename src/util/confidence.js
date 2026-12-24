@@ -5,11 +5,6 @@
 
 import { qualifiedName } from "./graph-types.js";
 
-const RUNTIME_ARTIFACT_RELATIONS = new Set([
-    "dynamic_load", "mount_link", "workflow_link", "manifest_link", "schema_link", "asset_link",
-    "mount", "workflow", "manifest", "schema", "asset",
-]);
-
 const HEURISTIC_VIA_RE = /(?:heuristic|dynamic|lexical|fallback|loose)/i;
 
 function normalizeRel(p) {
@@ -31,17 +26,6 @@ export function classifyHitConfidence(hit) {
     if (depth <= 1 && conf !== "heuristic" && conf !== "low" && !HEURISTIC_VIA_RE.test(via)) {
         return "likely";
     }
-    return "may";
-}
-
-/**
- * Classify an artifact/drift link into `'willBreak' | 'may'`.
- */
-export function classifyArtifactLinkConfidence(link) {
-    // A link through a second file, or to the file around an edited symbol, survives most edits.
-    if (!link || link.hop >= 2 || link.aroundSymbol) return "may";
-    const rel = String(link.relation || "").toLowerCase();
-    if (link.isRuntime === true || RUNTIME_ARTIFACT_RELATIONS.has(rel)) return "willBreak";
     return "may";
 }
 
@@ -73,12 +57,11 @@ function pickArtifactLinkPath(link, changedSet) {
 
 function addArtifactTierEntries(tiers, seen, artifactLinks, changedSet) {
     for (const link of artifactLinks) {
-        const key = classifyArtifactLinkConfidence(link);
-        const label = key === "willBreak" ? "WILL BREAK" : "MAY";
         const path = pickArtifactLinkPath(link, changedSet);
         const line = Array.isArray(link.sites) ? link.sites[0] : link.line;
         const reason = `${link.relation || "artifact"}${link.hop === 2 ? " (2-hop)" : ""}`;
-        appendUnique(tiers[key], seen, makeTierEntry(label, path, path, line, reason, "artifact"));
+        // A link alone does not show that anything is wrong.
+        appendUnique(tiers.may, seen, makeTierEntry("MAY", path, path, line, reason, "artifact"));
     }
 }
 
