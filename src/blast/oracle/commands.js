@@ -206,7 +206,7 @@ function startsProgram(before, inCode) {
     return options.every((word, i) => /^(?:-.*|\$.*|run|exec|dlx|watch|start)$/.test(word) || (/^-/.test(options[i - 1]) && options[i - 1] !== '-m'));
 }
 
-/** The arguments of each command in an artifact that starts `file`, or `via`, the file that runs it. */
+/** The arguments of each command in an artifact that starts `file`, or `via`, the file that runs it. `at` is the line of the command. */
 export function programRuns({ rootDir, file, via, artifactPath }, lines) {
     const owners = [file, via].filter(Boolean);
     const names = owners.flatMap((path) => commandNames(rootDir, path));
@@ -221,11 +221,11 @@ export function programRuns({ rootDir, file, via, artifactPath }, lines) {
             return length > 1 || (length && startsProgram(words.slice(0, i), isCode(artifactPath)));
         });
         if (at < 0) continue;
-        const args = command.slice(at + nameLength(words, at));
+        const args = Object.assign(command.slice(at + nameLength(words, at)), { at: command[at].line });
         if (!SCRIPT_MANAGERS.includes(words[at])) { runs.push(args); continue; }
         // The script behind the name may pass more. npm keeps the options before `--` for itself.
         const passed = words[at] === 'npm' ? args.slice(args.findIndex(({ word }) => word === '--') + 1 || args.length) : args;
-        runs.push([{ word: UNKNOWN, line: command[at].line }, ...passed]);
+        runs.push(Object.assign([{ word: UNKNOWN, line: args.at }, ...passed], { at: args.at }));
     }
     return runs;
 }

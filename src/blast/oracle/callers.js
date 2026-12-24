@@ -6,19 +6,19 @@ import { posix, resolve } from 'node:path';
 import { readImportedFiles } from '../../graph/contract-facts.js';
 import { readConfigsAbove } from '../../graph/resolve/configs.js';
 import { resolveJsOrPyImport } from '../../graph/resolve/imports.js';
-import { dirExists, isFileLikeNode, tryReadFileSync, tryRealpath, tryStatSync } from '../../util/fs.js';
+import { isFileLikeNode, tryReadFileSync, tryRealpath, tryStatSync } from '../../util/fs.js';
 import { escapeRegExp, normalizeRelFile, resolveSafeRepoFile, spanRange } from '../../util/spans.js';
 import {
     CALLER_RELATIONS, DIRECT_CALL_RELATIONS, MAX_ORACLE_FILE_BYTES,
     extractExportedSymbols, findBalancedClose, langForFile, maskLineStringsAndComments,
     mayStillExport, splitTopLevel, stripCommentsPreserveLines, withNeededArgs,
 } from './exports.js';
+import { hideRebound, lineAt, literalsIn, outerLiterals, valueTracer } from './variables.js';
 
 const IMPORT_RELATIONS = new Set(['imports', 'reexports']);
 /** A file that code reads or loads by a path, or only the folder of it. */
 const PATH_RELATIONS = new Set(['asset_link', 'dynamic_load']);
 
-const lineAt = (text, index) => text.slice(0, index).split('\n').length;
 const isPathSuffix = (path, end) => path === end || path.endsWith(`/${end}`);
 /** The folder names an `index.js`, `__init__.py`, `mod.rs` or `init.luau` file. */
 const moduleName = (file) => {
@@ -40,34 +40,31 @@ function packageName(rootDir, file) {
     }
 }
 
-/** Whether an import in `caller` leads to `target`, by the rules and settings the graph uses. */
-const LITERAL = `(["'\`])((?:(?!\\1)[^\\n\\\\])+)\\1`;
-const literalsIn = (text) => [...text.matchAll(new RegExp(LITERAL, 'g'))].map((m) => m[2]);
-
-/** Folders that the caller writes, whole or in parts as in `join(ROOT, "src", "app")`, seen from its own place or from the root. */
-function writtenFolders(text, caller) {
-    const joined = [...text.matchAll(/(["'`])[\w@.-]+\1(?:\s*,\s*(["'`])[\w@.-]+\2)+(?=\s*\))/g)].map((m) => literalsIn(m[0]).join('/'));
-    const paths = [...literalsIn(text), ...joined].filter((path) => /^[\w@./-]+$/.test(path));
-    return [...new Set(paths.flatMap((path) => [posix.join(posix.dirname(caller), path), posix.join(path)]).map((dir) => dir.replace(/\/$/, '')))];
+/** Folders that a value names, whole or in parts as in `join(ROOT, "src", "app")`, seen from the caller or from the root. */
+function writtenFolders(value, caller) {
+    const joined = [...value.matchAll(/(["'`])[\w@.-]+\1(?:\s*,\s*(["'`])[\w@.-]+\2){1,8}(?=\s*\))/g)].map((m) => literalsIn(m[0]).join('/'));
+    const paths = ['.', ...literalsIn(value), ...joined].filter((path) => /^[\w@./-]+$/.test(path));
+    return [...new Set([posix.dirname(caller), ...paths.flatMap((path) => [posix.join(posix.dirname(caller), path), posix.join(path)])].map((dir) => dir.replace(/\/$/, '')))];
 }
 
-/** Finds which files a path refers to that code puts together from literals, as in `join(DIR, "a.js")`. */
-function fileFinder(text, caller, target, rootDir) {
-    let folders, isFolder;
-    const at = (literal) => [...new Set([posix.dirname(caller), ...(folders ??= writtenFolders(text, caller))].map((dir) => posix.join(dir, literal)))];
-    // The disk is read only once the target itself fits.
-    return {
-        fits: (literal) => target.endsWith(posix.basename(literal)) && at(literal).includes(target),
-        find(literal) {
-            isFolder ??= new Set([posix.dirname(caller), ...folders].filter((dir) => !dir.startsWith('..') && dirExists(resolve(rootDir, dir))));
-            return [...new Set([...isFolder].map((dir) => posix.join(dir, literal)))].filter((path) => !path.startsWith('..') && tryStatSync(resolve(rootDir, path))?.isFile());
-        },
-    };
+/** Whether a file name that is written in a value, next to its folder, can only be the target. */
+function leadsToTarget(value, caller, target, rootDir, names) {
+    const wanted = names.filter((name) => target === posix.normalize(name) || target.endsWith(`/${posix.basename(name)}`));
+    if (!wanted.length) return false;
+    const folders = writtenFolders(value, caller);
+    // The disk is read only once the target itself fits. A name may be in any of the folders, so all of them must agree.
+    return wanted.some((name) => {
+        const paths = [...new Set(folders.map((dir) => posix.join(dir, name)))];
+        return paths.includes(target) && paths.every((path) => path === target || path.startsWith('..') || !tryStatSync(resolve(rootDir, path))?.isFile());
+    });
 }
 
-/** Decides whether the argument of a load, or the source of an import, is the target file. */
+/** Names that only put a path together. Any other name the caller does not define may stand for any folder. */
+const PATH_WORDS = new Set(['join', 'resolve', 'path', 'posix', 'nodePath', 'URL', 'url', 'import', 'pathToFileURL', 'fileURLToPath', 'dirname', '__dirname', '__filename', 'String', 'require']);
+
+/** Decides whether the argument of a load, or the source of an import, is the target file, by the rules and settings the graph uses. */
 function jsSpecMatcher(text, caller, target, rootDir, configCache) {
-    const files = { has: (path) => path === target }, written = fileFinder(text, caller, target, rootDir);
+    const files = { has: (path) => path === target }, trace = valueTracer(text), computed = new Map();
     let configs;
     const matchesSpec = (spec) => {
         // A computed path such as `./plugins/${name}` can load any file under its fixed part.
@@ -75,23 +72,33 @@ function jsSpecMatcher(text, caller, target, rootDir, configCache) {
         if (!spec.startsWith('.')) configs ??= readConfigsAbove(rootDir, [caller, target], configCache);
         return resolveJsOrPyImport(spec, caller, files, configs) === target;
     };
-    return (arg) => {
+    const matchesValue = (arg, spec, at) => {
+        const { text: value, unknown } = trace(arg.replace(/process\s*\.\s*cwd\(\)/g, '""'), at);
+        return ![...unknown].some((name) => !PATH_WORDS.has(name) && !(name === 'process' && !/process\s*\.\s*(?!cwd\b)/.test(value))) && leadsToTarget(value, caller, target, rootDir, [spec]);
+    };
+    return (arg, at = 0) => {
         const [spec] = literalsIn(arg);
         if (!spec) return false;
         if (matchesSpec(spec)) return true;
-        // A file name alone may be in any of the folders, so all of them must agree.
-        return !/^\s*(["'`]).*\1\s*$/.test(arg) && written.fits(spec) && written.find(spec).every((path) => path === target);
+        if (/^\s*(["'`]).*\1\s*$/.test(arg) || !target.endsWith(posix.basename(spec))) return false;
+        if (!computed.has(arg)) computed.set(arg, matchesValue(arg, spec, at));
+        return computed.get(arg);
     };
 }
 
 function pythonSpecMatches(spec, caller, target) {
-    const module = target.replace(/\.pyi?$/i, '').replace(/\/__init__$/, '');
+    const module = target.replace(/\.pyi?$/i, '').replace(/\/__init__$/, ''), [, dots, rest] = /^(\.*)(.*)$/.exec(spec);
+    const path = dots ? posix.join(posix.dirname(caller), '../'.repeat(dots.length - 1), rest.replaceAll('.', '/')).replace(/\/$/, '') : rest.replaceAll('.', '/');
+    if (!path.includes('{')) return dots ? path === module : isPathSuffix(module, path);
     // `plugins.{name}` can load any module of its package.
-    const [, dots, rest] = /^(\.*)(.*)$/.exec(spec.replace(/\{[^}]*\}$/, posix.basename(module)));
-    const path = rest.replaceAll('.', '/');
-    if (!dots) return isPathSuffix(module, path);
-    return posix.join(posix.dirname(caller), '../'.repeat(dots.length - 1), path).replace(/\/$/, '') === module;
+    return new RegExp(`${dots ? '^' : '(?:^|/)'}${path.split(/\{[^}]*\}/).map(escapeRegExp).join('[^/]+')}$`).test(module);
 }
+
+/** Whether the argument of `import_module` is the target. `package=` says where a relative name starts. */
+const pythonLoadMatcher = (matches) => (arg) => {
+    const [name, base] = literalsIn(arg);
+    return name?.startsWith('.') && base ? !name.startsWith('..') && matches(base + name) : literalsIn(arg).some(matches);
+};
 
 function rustPathMatches(path, caller, target, rootDir) {
     const module = (file) => (/(?:^|\/)src\/(?:lib|main)\.rs$/.test(file) ? 'crate' : moduleName(file));
@@ -114,78 +121,77 @@ function bindList(named, text, list, from) {
 }
 
 /** Before a source: `x = `, `{ a } = `, `const x: Type = `. */
-const TARGET_RE = /(?:^|[^\w$.])(\{[^{}]*\}|[\w$]+)(?:(?<=\b(?:const|let|var)\s+\1)\s*:[^=;\n]+)?\s*(?:\?\?|\|\|)?=\s*\(?\s*(?:await\s+)?$/;
+const TARGET_RE = /(?:^|[^\w$.])(\{[^{}]*\}|[\w$]+)(?:(?<=\b(?:const|let|var)\s+\1)\s*:[^=;\n]+)?\s*(?:\?\?|\|\|)?=\s*\(?\s*(?:await\s+)?$/d;
 /** After a source that is assigned whole, or whose member `.a` is. A call or an operator there makes another value. */
 const WHOLE_RE = /^\s*\)?(?:\s*\.\s*([\w$]+))?(?:\s*(?:$|[;,:)}\]]|as\b)|[^\S\n]*\n\s*[\w$@{"'])/;
-/** After a promise: `.then(({ a }) =>`. */
-const THEN_RE = /^\s*\.\s*then\s*\(\s*(?:async\s*)?\(?\s*(\{[^{}]*\})/;
+/** After a promise: `.then(({ a }) =>` or `.then((a) =>`. */
+const THEN_RE = /^\s*\.\s*then\s*\(\s*(?:async\s*)?\(?\s*(\{[^{}]*\}|[\w$]+)\s*\)?\s*=>/d;
 
 /** Before a load in the list of a `Promise.all`: the list it is assigned to, and the loads before it. */
-const LISTED_RE = /\[([^[\]=;]*)\]\s*=\s*\(?\s*await\s+Promise\s*\.\s*all\s*\(\s*\[([^;]*)$/;
+const LISTED_RE = /\[([^[\]=;]*)\]\s*=\s*\(?\s*await\s+Promise\s*\.\s*all\s*\(\s*\[([^;]*)$/d;
+
+/** What the item of a `Promise.all` list is assigned to, with its offset. */
+function listedTarget(text, start) {
+    const from = Math.max(0, start - 1600), listed = LISTED_RE.exec(text.slice(from, start));
+    if (!listed) return null;
+    let at = from + listed.indices[1][0];
+    const before = splitTopLevel(listed[2]).length, items = listed[1].split(/,(?![^{]*\})/);
+    for (const item of items.slice(0, before)) at += item.length + 1;
+    const item = items[before] ?? '';
+    return { target: item.trim(), at: at + item.search(/\S|$/) };
+}
 
 /** Binds the names that the code around a module value takes from it. False when the value is used some other way. */
-function bindValue({ named, namespaces }, text, start, end) {
-    const after = text.slice(end, end + 400), pattern = THEN_RE.exec(after)?.[1];
-    const target = TARGET_RE.exec(text.slice(Math.max(0, start - 400), start))?.[1], [whole, member] = WHOLE_RE.exec(after) ?? [];
-    const listed = LISTED_RE.exec(text.slice(Math.max(0, start - 1600), start));
-    if (listed) {
-        const item = splitTopLevel(listed[1])[splitTopLevel(listed[2]).length]?.trim(), at = text.lastIndexOf(item, start - listed[2].length);
-        if (!item || !/^\s*[,\]]/.test(after)) return false;
-        if (item.startsWith('{')) bindList(named, text, item.slice(1, -1), at + 1);
-        else namespaces.push({ ns: item, line: lineAt(text, start), end: lineAt(text, end) });
-    } else if (pattern) bindList(named, text, pattern.slice(1, -1), text.indexOf(pattern, end) + 1);
-    else if (!target || whole === undefined || (member && target.startsWith('{'))) return false;
-    else if (target.startsWith('{')) bindList(named, text, target.slice(1, -1), text.lastIndexOf(target, start) + 1);
-    else if (member ? !named.has(member) : !namespaces.some(({ ns }) => ns === target)) {
-        const line = lineAt(text, start);
-        if (member) named.set(member, { localName: target, line, end: line });
-        else namespaces.push({ ns: target, line });
+function bindValue({ named, namespaces, own }, text, start, end) {
+    const after = text.slice(end, end + 400), from = Math.max(0, start - 400);
+    const then = THEN_RE.exec(after), [whole, member] = WHOLE_RE.exec(after) ?? [], listed = then ? null : listedTarget(text, start);
+    if (listed && (!listed.target || !/^\s*[,\]]/.test(after))) return false;
+    const assigned = then || listed ? null : TARGET_RE.exec(text.slice(from, start));
+    const { target, at } = listed ?? (then ? { target: then[1], at: end + then.indices[1][0] } : { target: assigned?.[1], at: from + (assigned?.indices[1][0] ?? 0) });
+    if (!target || (assigned && (whole === undefined || (member && target.startsWith('{'))))) return false;
+    const line = lineAt(text, start);
+    if (target.startsWith('{')) bindList(named, text, target.slice(1, -1), at + 1);
+    else if (assigned && member) {
+        if (!named.has(member)) named.set(member, { localName: target, line, end: line });
+    } else {
+        if (!own.has(target)) {
+            own.set(target, new Set());
+            namespaces.push({ ns: target, line });
+        }
+        own.get(target).add(at);
     }
     return true;
 }
 
 const ARGS = '\\(((?:[^()]|\\([^()]*\\))*)\\)';
-/** `require(...)`, `import(...)` or `(await import(...))`, with a following `.then((m) => ... m` as part of it. */
-const LOAD_RE = new RegExp(`(?:(?<![\\w$)\\]])\\(\\s*await\\s+import\\s*${ARGS}\\s*\\)|\\b(?:require|(?:importlib\\s*\\.\\s*)?import(?:_module)?)\\s*${ARGS})(?:\\s*\\.\\s*then\\s*\\(\\s*(?:async\\s*)?\\(?\\s*([\\w$]+)\\)?\\s*=>[^;]{0,400}?(?<![\\w$.])\\3(?=\\s*\\.))?`, 'g');
+/** `require(...)`, `import(...)` or `(await import(...))`. */
+const LOAD_RE = new RegExp(`(?<![\\w$)\\]])\\(\\s*await\\s+import\\s*${ARGS}\\s*\\)|\\b(?:require|(?:importlib\\s*\\.\\s*)?import(?:_module)?)\\s*${ARGS}`, 'g');
 /** Stands in the text for a load that is used on the spot, as in `require("./price").cost(2)`. */
 export const LOADED = '__loaded__';
 
-/** Hides `alias.` where the variable holds something else, from another assignment up to the next load. Keeps every position. */
-function hideReassigned(text, alias, loads) {
-    const id = `(?<![\\w$.])${escapeRegExp(alias)}`;
-    const set = [...text.matchAll(new RegExp(`${id}\\s*(?::[^=;\\n]+)?(?:\\?\\?|\\|\\|)?=(?![=>])`, 'g'))].map((m) => m.index);
-    const isLoad = (at, next = Infinity) => loads.some((start) => start > at && start < next && !text.slice(at, start).includes(';'));
-    let out = text;
-    for (const [i, at] of set.entries()) {
-        if (isLoad(at, set[i + 1])) continue;
-        const end = set[i + 1] ?? text.length;
-        out = out.slice(0, at) + out.slice(at, end).replace(new RegExp(`${id}(?=\\s*[?.[])`, 'g'), (name) => '#'.repeat(name.length)) + out.slice(end);
-    }
-    return out;
-}
-
 /** Binds the results of loads, of functions such as `const load = () => import("./a.js")`, and the names taken from them one step later. */
 function bindLoads(bindings, matches) {
-    const { text, namespaces } = bindings, known = namespaces.length, starts = [], onTheSpot = new Set();
-    const bind = (start, end) => { starts.push(start); return bindValue(bindings, text, start, end); };
+    const { lang, namespaces, own } = bindings, onTheSpot = [];
+    let { text } = bindings;
+    const bind = (start, end) => { if (!bindValue(bindings, text, start, end)) onTheSpot.push([start, end]); };
     for (const { 0: load, 1: awaited, 2: plain, index } of text.matchAll(LOAD_RE)) {
-        if (!matches(awaited ?? plain)) continue;
-        const isReturned = /^\s*(?:[;,)\n]|$)/.test(text.slice(index + load.length, index + load.length + 80));
+        if (!matches(awaited ?? plain, index)) continue;
+        const end = index + load.length, isReturned = /^\s*(?:[;,)]|$)|^[^\S\n]*\n\s*[^\s.?]/.test(text.slice(end, end + 80));
         const loader = isReturned && /([\w$]+)\s*=\s*(?:async\s*)?\(\)\s*=>\s*(?:await\s+)?$/.exec(text.slice(Math.max(0, index - 200), index))?.[1];
-        const calls = loader ? text.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(loader)}\\s*\\(\\)`, 'g')) : [];
-        for (const call of calls) bind(call.index, call.index + call[0].length);
-        if (!loader && !bind(index, index + load.length)) onTheSpot.add(index);
+        if (!loader) { bind(index, end); continue; }
+        const id = `(?<![\\w$.])${escapeRegExp(loader)}\\s*\\(\\)`;
+        for (const call of text.matchAll(new RegExp(`(?<![\\w$)\\]])\\(\\s*await\\s+${id}\\s*\\)|${id}`, 'g'))) bind(call.index, call.index + call[0].length);
     }
-    const loaded = namespaces.slice(known);
-    for (const { ns } of loaded) {
+    for (const [ns, places] of [...own]) {
+        text = hideRebound(text, ns, places, lang);
         for (const m of text.matchAll(new RegExp(`=\\s*\\(?\\s*(?:await\\s+)?${escapeRegExp(ns)}(?![\\w$])`, 'g'))) {
             const end = m.index + m[0].length;
             bindValue(bindings, text, end - ns.length, end);
         }
     }
-    bindings.text = loaded.reduce((rest, { ns }) => hideReassigned(rest, ns, starts), text)
-        .replace(LOAD_RE, (load, awaited, plain, param, at) => (onTheSpot.has(at) ? LOADED + load.replace(/[^\n]+/g, '') : load));
-    if (onTheSpot.size) namespaces.push({ ns: LOADED });
+    for (const [start, end] of onTheSpot.reverse()) text = text.slice(0, start) + LOADED + text.slice(start, end).replace(/[^\n]+/g, '') + text.slice(end);
+    if (onTheSpot.length) namespaces.push({ ns: LOADED });
+    bindings.text = text;
 }
 
 function parseJsImports(bindings, text, matches) {
@@ -219,7 +225,7 @@ function parsePythonImports(bindings, text, matches) {
             if (matches(spec)) bindings.namespaces.push({ ns: alias ?? spec, line: lineAt(text, m.index) });
         }
     }
-    bindLoads(bindings, (arg) => literalsIn(arg).some(matches));
+    bindLoads(bindings, pythonLoadMatcher(matches));
 }
 
 function parseRustImports(bindings, text, matches, target) {
@@ -253,7 +259,7 @@ function parseGoImports(bindings, text, target, caller, rootDir) {
 /** What a caller's current text binds from the target file. Decided by the import path, not by the graph. */
 export function parseImportBindings(text, caller, targetRel, rootDir, configCache) {
     const lang = langForFile(caller), target = normalizeRelFile(targetRel);
-    const bindings = { lang, text, named: new Map(), namespaces: [], star: false };
+    const bindings = { lang, text, named: new Map(), namespaces: [], own: new Map(), star: false };
     if (lang === 'python') parsePythonImports(bindings, text, (spec) => pythonSpecMatches(spec, caller, target));
     else if (lang === 'rust') parseRustImports(bindings, text, (path) => rustPathMatches(path, caller, target, rootDir), target);
     else if (lang === 'go') parseGoImports(bindings, text, target, caller, rootDir);
@@ -262,8 +268,39 @@ export function parseImportBindings(text, caller, targetRel, rootDir, configCach
     return bindings;
 }
 
-const RUN_RE = /\b(?:runIn(?:This|New)?Context|new\s+(?:vm\s*\.\s*)?(?:Script|Function)|eval)\s*(?=\()/g;
+const RUN_RE = /(?:([\w$]+)\s*\.\s*)?\b(runIn(?:This|New)?Context|new\s+(?:vm\s*\.\s*)?(?:Script|Function)|eval)\s*(?=\()/g;
 const READ_RE = /\breadFile(?:Sync)?\s*\(/;
+
+/** Calls that run text as code: the code, the context or parameters it can see, and where the code starts. */
+function codeRuns(text) {
+    return [...text.matchAll(RUN_RE)].flatMap((m) => {
+        const open = m.index + m[0].length, close = findBalancedClose(text, open);
+        if (close < 0) return [];
+        const args = splitTopLevel(text.slice(open + 1, close)), isFunction = m[2].endsWith('Function');
+        // `script.runInContext(context)` runs the text the script was made from.
+        if (/^run/.test(m[2]) && m[1] && m[1] !== 'vm') return [{ code: m[1], at: m.index, sees: args.slice(0, 1) }];
+        const code = isFunction ? args.at(-1) : args[0];
+        if (!code) return [];
+        return [{ code, at: isFunction ? text.lastIndexOf(code, close) : text.indexOf(code, open), sees: isFunction ? args.slice(0, -1) : /^runIn(?:New)?Context$/.test(m[2]) ? args.slice(1, 2) : [] }];
+    });
+}
+
+/** Where run code uses `id`, as an offset in the caller. Strings in the code and a check with `typeof` are no use. */
+function findIdInCode({ pieces }, id) {
+    const use = new RegExp(`(?<!\\btypeof\\s*)${id}(?!\\s*:)`), [first, second] = pieces;
+    for (const piece of second && /^[\w$]+$/.test(first.text) ? [second] : [first]) {
+        for (const literal of outerLiterals(piece.text)) {
+            if (/^[\w@./-]+\.\w+$/.test(literal.text)) continue;
+            let at = piece.at + literal.at;
+            for (const line of literal.text.replace(/\\[nrt]/g, '  ').split('\n')) {
+                const found = (maskLineStringsAndComments(line, 'js') ?? '').search(use);
+                if (found >= 0) return at + found;
+                at += line.length + 1;
+            }
+        }
+    }
+    return -1;
+}
 
 /**
  * The line where a caller that reads the target and runs it as text uses `name`, or null.
@@ -271,29 +308,43 @@ const READ_RE = /\breadFile(?:Sync)?\s*\(/;
  */
 export function findUseInRunText(text, caller, target, name, rootDir) {
     if (langForFile(caller) !== 'js' || !READ_RE.test(text) || !text.includes(posix.basename(target))) return null;
-    const runs = [...text.matchAll(RUN_RE)].map((m) => {
-        const open = m.index + m[0].length;
-        return [open, findBalancedClose(text, open)];
-    }).filter(([open, close]) => close > open);
-    if (!runs.length) return null;
-    const written = fileFinder(text, caller, target, rootDir), reads = text.replace(/^[ \t]*(?:import|export)\b[^;]*?\bfrom\s*["'][^"'\n]*["']/gm, '');
-    const paths = [...new Set(literalsIn(reads).filter((path) => /\.[mc]?[jt]sx?$/.test(path)))];
-    if (!paths.some(written.fits)) return null;
-    const loaded = new Set(paths.flatMap(written.find));
-    const id = `(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`, word = new RegExp(id);
-    if ([...loaded].some((file) => word.test(stripCommentsPreserveLines(tryReadFileSync(resolve(rootDir, file)) ?? '', 'js')))) return null;
-    if (new RegExp(`(?:function\\s*\\*?|class|const|let|var)\\s+${id}`).test(text)) return null;
-    const use = new RegExp(`${id}(?!\\s*:)`);
-    for (const [open, close] of runs) {
-        const at = text.slice(open, close).search(use);
-        if (at >= 0) return lineAt(text, open + at);
+    const trace = valueTracer(text), runs = codeRuns(text).map((run) => ({ ...run, value: trace(run.code, run.at) }));
+    const loaded = new Set(), id = `(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`, word = new RegExp(id);
+    const holdsTarget = ({ value }) => {
+        const names = literalsIn(value.text).filter((path) => /\.[mc]?[jt]sx?$/.test(path));
+        if (!READ_RE.test(value.text) || !leadsToTarget(value.text, caller, target, rootDir, names)) return false;
+        for (const dir of writtenFolders(value.text, caller)) for (const file of names) loaded.add(posix.join(dir, file));
+        return true;
+    };
+    const holders = runs.filter(holdsTarget);
+    if (!holders.length) return null;
+    const stillHas = (file) => {
+        const source = file.startsWith('..') ? '' : tryReadFileSync(resolve(rootDir, file)) ?? '';
+        return word.test(source) && word.test(stripCommentsPreserveLines(source, 'js'));
+    };
+    if ([...loaded].some(stillHas)) return null;
+
+    // The code shares its names with everything else that runs in the same context.
+    const contexts = new Set(holders.flatMap(({ sees }) => sees).filter((seen) => /^[\w$]+$/.test(seen)));
+    for (const context of [...contexts]) {
+        const from = new RegExp(`(?<![\\w$.])${escapeRegExp(context)}\\s*=\\s*(?:vm\\s*\\.\\s*)?createContext\\s*\\(\\s*([\\w$]+)\\s*\\)`).exec(text);
+        if (from) contexts.add(from[1]);
     }
-    // A declaration in the text becomes a member of the context it runs in.
-    for (const [, context] of text.matchAll(/([\w$]+)\s*=\s*(?:vm\s*\.\s*)?createContext\s*\(/g)) {
-        const at = text.search(new RegExp(`(?<![\\w$.])${escapeRegExp(context)}\\s*\\.\\s*${escapeRegExp(name)}\\s*\\(`));
+    const together = runs.filter((run) => holders.includes(run) || run.sees.some((seen) => contexts.has(seen)));
+    const member = `(?<![\\w$.])(?:${[...contexts, 'globalThis'].map(escapeRegExp).join('|')})\\s*\\.\\s*${escapeRegExp(name)}`;
+    const declares = new RegExp(`(?:function\\s*\\*?|class|const|let|var)\\s+${id}|${member}\\s*=(?!=)`);
+    const isProvided = new RegExp(`${member}\\s*=(?!=)`).test(text) || together.some(({ value, sees, at }) => outerLiterals(value.text).some((literal) => declares.test(literal.text.replace(/\\[nrt]/g, '  ')))
+        || sees.some((seen) => word.test(trace(seen, at).text)));
+    if (isProvided) return null;
+
+    for (const { value } of together) {
+        const at = findIdInCode(value, id);
         if (at >= 0) return lineAt(text, at);
     }
-    return null;
+    // A declaration in the text becomes a member of the context it runs in.
+    const owners = [...contexts].map(escapeRegExp).join('|');
+    const at = owners ? text.search(new RegExp(`(?<![\\w$.])(?:${owners})\\s*\\.\\s*${escapeRegExp(name)}\\s*\\(|\\{[^{}=]*${id}[^{}=]*\\}\\s*=\\s*(?:${owners})\\s*(?:;|$)`, 'm')) : -1;
+    return at < 0 ? null : lineAt(text, at);
 }
 
 const memberSeparators = (lang) => (lang === 'rust' ? ['::'] : lang === 'luau' ? ['.', ':'] : ['.']);
@@ -306,6 +357,19 @@ export function localNames({ lang, text, named, namespaces, star }, name) {
         ...(via ? [{ name: via.localName, via }] : star && !rebound() ? [{ name }] : []),
         ...namespaces.flatMap((ns) => memberSeparators(lang).map((sep) => ({ name: `${ns.ns}${sep}${name}`, via: ns }))),
     ];
+}
+
+/** The ways that break when the export is gone. Code that first checks a module for the name works without it. */
+export function neededNames(bindings, name) {
+    const { text, lang } = bindings;
+    const isChecked = ({ ns }) => {
+        const owner = `(?<![\\w$.])${escapeRegExp(ns)}`, use = `${owner}\\s*(?:\\?\\.|\\.)\\s*${escapeRegExp(name)}(?![\\w$])`, key = `["'\`]${escapeRegExp(name)}["'\`]`;
+        return new RegExp([
+            `\\btypeof\\s+${use}`, `${use}\\s*(?:\\?\\.|\\?(?![.?])|\\?\\?|&&|\\|\\|)`, `(?:\\b(?:if|elif|while)\\b|&&|\\|\\||!|\\bnot\\b)\\s*\\(?\\s*!*${use}\\s*(?:\\)|&&|\\|\\||then\\b|:)`,
+            `${key}\\s+in\\s+${owner}(?![\\w$])`, `\\bhasattr\\(\\s*${owner}\\s*,\\s*${key}`, `\\bgetattr\\(\\s*${owner}\\s*,\\s*${key}\\s*,`,
+        ].join('|')).test(text);
+    };
+    return localNames(bindings, name).filter(({ via }) => !via?.ns || !text.includes(name) || lang === 'go' || lang === 'rust' || !isChecked(via));
 }
 
 /** The same for a call. `require()` of a file that exports one function returns that function. */
@@ -327,10 +391,10 @@ export const usePattern = (names, lang) => {
 
 /** The first line after the import that uses the export `name`, or the import itself. Null when nothing binds it. */
 export function findFirstUse(bindings, name) {
-    const { lang, text, named, namespaces } = bindings, lines = text.split(/\r?\n/), binding = named.get(name);
-    const names = localNames(bindings, name).map((use) => use.name);
-    if (!names.length) return null;
-    const used = usePattern(names, lang), owner = `(?<![\\w$.])(?:${namespaces.map(({ ns }) => escapeRegExp(ns)).join('|') || '(?!)'})`;
+    const { lang, text, named } = bindings, lines = text.split(/\r?\n/), binding = named.get(name), needed = neededNames(bindings, name);
+    if (!needed.length) return null;
+    const owners = [...new Set(needed.flatMap(({ via }) => via?.ns ?? []))].map(escapeRegExp).join('|');
+    const used = usePattern(needed.map((use) => use.name), lang), owner = `(?<![\\w$.])(?:${owners || '(?!)'})`;
     const byKey = new RegExp(`(?:\\bgetattr\\(\\s*${owner}\\s*,|${owner}\\s*(?:\\?\\.)?\\[)\\s*["'\`]${escapeRegExp(name)}["'\`]`);
     const isUse = (_, i) => {
         const line = lineWithReceiver(lines, i);
@@ -545,7 +609,7 @@ function* findBoundCallers(ctx, symName, { viaDefault = false, isCall = false })
         for (const { file, name } of providers) {
             const caller = ctx.readCaller(srcFile, name === 'default' ? '' : name);
             if (!caller) continue;
-            const bindings = ctx.bindingsOf(caller, file), names = isCall ? callableNames(bindings, name) : localNames(bindings, name).map((use) => use.name);
+            const bindings = ctx.bindingsOf(caller, file), names = isCall ? callableNames(bindings, name) : neededNames(bindings, name).map((use) => use.name);
             const byDefault = bindings.named.get('default');
             if (viaDefault && byDefault) names.push(`${byDefault.localName}.${name}`);
             const binding = bindings.named.get(name);

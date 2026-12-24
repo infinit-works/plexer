@@ -20,13 +20,42 @@ const wordRe = (word) => new RegExp(`(?<![A-Za-z0-9_$-])${escapeRegExp(word)}(?!
 const lineOf = (lines, re) => lines.findIndex((line) => re.test(line)) + 1 || null;
 
 /** Where a parser declares a flag without dashes, as `dry-run`, `dry_run`, or `dryRun`. A plain variable of that name declares nothing. */
-function bareFlagRe(flag) {
-    const words = flag.slice(2).split('-');
+function bareFlagRe(flag, inParser) {
+    const words = flag.slice(2).replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`).split('-');
     const camel = words.map((word, i) => (i ? word.charAt(0).toUpperCase() + word.slice(1) : word)).join('');
     const name = `(?:${words.join('[-_]')}|${camel})`;
     const quoted = `["'\`]${name}["'\`=]`, member = `\\.${name}(?![\\w$-])`, typed = `(?<![\\w$-])${name}\\s*:[ \\t]*[^\\s=]`;
     const defaulted = `[(,]\\s*${name}\\s*=(?!=)`, destructured = `\\{[^{}]*(?<![\\w$-])${name}(?![\\w$-])[^{}]*\\}\\s*=(?!=)`;
-    return new RegExp([quoted, member, typed, defaulted, destructured].join('|'));
+    return new RegExp([quoted, member, typed, defaulted, destructured, ...(inParser ? [`[{,]\\s*${name}\\s*(?=[,}])`] : [])].join('|'));
+}
+
+/** A program that hands its own arguments to another one may still take any flag. */
+const FORWARDS_RE = /\.\.\.\s*process\s*\.\s*argv|\bargv\s*\.\s*slice\([^)]*\)\s*,\s*\{\s*stdio|\*\s*sys\.argv|\+\s*sys\.argv\[|"\$@"/;
+
+/** The line that gives an env var a value. In YAML, a line that belongs to another service or step than the program does not count. */
+function findEnvSetting(check, lines, key) {
+    const set = new RegExp(`(?:^|[^\\w$.-])${key}["']?\\s*(?:=|:(?!\\w))|\\b(?:ENV|ARG|export)\\s+${key}\\b|^\\s*-\\s*["']?${key}["']?\\s*$|-e\\s+${key}\\b`);
+    const found = lines.flatMap((line, i) => (set.test(line) ? [i] : []));
+    if (!found.length || !/\.ya?ml$/i.test(check.artifactPath)) return found.length ? found[0] + 1 : null;
+    const runLines = programRuns(check, lines).map((run) => run.at), inside = (i) => {
+        const [from, to] = yamlOwner(lines, i);
+        return runLines.some((line) => line > from && line <= to);
+    };
+    const own = runLines.length ? found.find(inside) : found[0];
+    return own === undefined ? null : own + 1;
+}
+
+/** The service, job or step that a line of an `env` block belongs to, as a range of lines. */
+function yamlOwner(lines, at) {
+    const indentOf = (i) => (lines[i].trim() ? lines[i].search(/\S/) : Infinity), column = (i) => (lines[i].trim() ? lines[i].search(/[^\s-]/) : Infinity);
+    let from = at;
+    while (from > 0 && column(from) >= column(at)) from--;
+    // `from` is now the `env:` line. Its owner is everything in the same mapping.
+    const own = column(from);
+    let to = at + 1;
+    while (to < lines.length && indentOf(to) >= own) to++;
+    while (from > 0 && indentOf(from) >= own && column(from - 1) >= own) from--;
+    return [from, to];
 }
 
 /** Whether `ref`, the part of `ref:name` or `ref.name` before the name, is the path or module name of `file`. */
@@ -127,7 +156,7 @@ export function findRemovedUses(check) {
     for (const token of tokens) {
         if (!token || !lines.some((line) => line.includes(token)) || written(wordRe(token))) continue;
         if (token.startsWith('--')) {
-            if (written(bareFlagRe(token))) continue;
+            if (written(bareFlagRe(token, /\b(?:parseArgs|yargs)\b/.test(sources[0]))) || FORWARDS_RE.test(sources[0])) continue;
             runs ??= programRuns(check, lines);
             add(token, runs.map((args) => passesFlag(args, token)).find(Boolean)?.line, `still uses ${token}`);
         } else if (!isDoc(artifactPath)) add(token, findNameUse(check, lines, token), `still uses ${token}`);
@@ -138,7 +167,7 @@ export function findRemovedUses(check) {
         // An image such as postgres reads variables that start with its own name.
         const image = new RegExp(`\\bimage:\\s*["']?(?:\\S*/)?${key.split('_')[0]}`, 'i');
         if (written(wordRe(key)) || wordRe(newKey).test(artText) || image.test(artText)) continue;
-        add(key, lineOf(lines, wordRe(key)), `sets ${key}, not ${newKey}`);
+        add(key, findEnvSetting(check, lines, key), `sets ${key}, not ${newKey}`);
     }
 
     const serves = (route, method) => composes(segmentsOf(route), [...mountPrefixes.map(segmentsOf).filter((path) => path.length), ...sources.flatMap((text) => writtenPaths(text, method))]);

@@ -497,6 +497,21 @@ describe('a flag declared without dashes', () => {
     cases([
         ['in parseArgs', { 'bin/x.js': parse, ...run('node bin/x.js --dry-run') }, rename('bin/x.js', ['dry-run', 'preview']), stale],
         ['in yargs', { 'bin/y.js': yargs, ...run('node bin/y.js --dry-run') }, rename('bin/y.js', ['dry-run', 'preview'], ['dryRun', 'preview']), stale],
+        ...Object.entries({
+            'below a comment': 'import { parseArgs } from "node:util";\nconst { values } = parseArgs({ options: {\n    // Only print the plan.\n    "dry-run": { type: "boolean" },\n} });\nconsole.log(values);\n',
+            'beside another options object': 'import { parseArgs } from "node:util";\nconst options = { cwd: process.cwd() };\nconst { values } = parseArgs({ options: { "dry-run": { type: "boolean" } } });\nconsole.log(options, values);\n',
+            'in a named object': 'import { parseArgs } from "node:util";\nconst FLAGS = { "dry-run": { type: "boolean" } };\nconst { values } = parseArgs({ options: FLAGS });\nconsole.log(values);\n',
+            'in yargs options': 'import yargs from "yargs";\nconsole.log(yargs(process.argv.slice(2)).options({ "dry-run": { type: "boolean" } }).strict().argv);\n',
+            'as a yargs boolean': 'import yargs from "yargs";\nconsole.log(yargs(process.argv.slice(2)).boolean("dry-run").strict().argv);\n',
+        }).map(([name, code]) => [name, { 'bin/x.js': code, ...run('node bin/x.js --dry-run') }, (repo) => repo.edit('bin/x.js', '"dry-run"', '"preview"'), stale]),
+        ...Object.entries({
+            'moves behind another file': [{ 'src/cli/index.js': 'export { options } from "./options.js";\n', 'src/cli/options.js': 'export const options = { "dry-run": { type: "boolean" } };\n' }, 'import { parseArgs } from "node:util";\nimport { options } from "../src/cli/index.js";\nconst { values } = parseArgs({ options: options });\nconsole.log(values);\n'],
+            'moves to a JSON file': [{ 'bin/flags.json': '{ "dry-run": { "type": "boolean" } }\n' }, 'import { parseArgs } from "node:util";\nimport { readFileSync } from "node:fs";\nconst { values } = parseArgs({ options: JSON.parse(readFileSync(new URL("./flags.json", import.meta.url), "utf8")) });\nconsole.log(values);\n'],
+            'is forwarded to another program': [{}, 'import { spawnSync } from "node:child_process";\nspawnSync("node", ["lib/cli.js", ...process.argv.slice(2)], { stdio: "inherit" });\n'],
+            'is spelled in one word': [{}, 'import yargs from "yargs";\nconsole.log(yargs(process.argv.slice(2)).option("dryRun", { type: "boolean" }).argv);\n'],
+        }).map(([name, [more, code]]) => [`that ${name}`, { 'bin/x.js': parse, ...more, ...run('node bin/x.js --dry-run') }, (repo) => repo.write('bin/x.js', code)]),
+        ['that becomes a shorthand', { 'bin/x.js': parse.replaceAll('dry-run', 'force'), ...run('node bin/x.js --force') },
+            (repo) => repo.write('bin/x.js', 'import { parseArgs } from "node:util";\nconst force = { type: "boolean" };\nconst { values } = parseArgs({ options: { force } });\nconsole.log(values);\n')],
         ['that another program is given', { 'bin/x.js': parse, ...run('node bin/x.js && npm publish --dry-run') }, rename('bin/x.js', ['dry-run', 'preview'])],
         ['that is still read', { 'bin/y.js': yargs, ...run('node bin/y.js --dry-run') }, rename('bin/y.js', ['.option("dry-run", { type: "boolean" })', ''])],
         ['whose name is also a plain key', { 'bin/z.js': 'const options = { "dry-run": 1 };\nconsole.log(options, process.argv.slice(2));\n', ...run('node bin/z.js --dry-run') }, (repo) => repo.edit('bin/z.js', '"dry-run": 1', '"wet-run": 1')],
@@ -517,6 +532,32 @@ describe('an env var that several edits rename', () => {
         ['and rename back', files, edits([old, 'process.env.PG_URL'], ['process.env.PG_URL', 'load().url'], ['load().url', old]), /sets/],
         ['beside an unrelated one', files, edits([line('DATABASE_URL'), 'const url = load();\n'], ['console.log(url);', 'console.log(url, process.env.LOG_LEVEL);'])],
     ]);
+    const jobs = 'import os\n\n\ndef notify_slack(msg):\n    token = os.environ.get("SLACK_TOKEN")\n    if token:\n        send("slack", token, msg)\n\n\ndef main():\n    pass\n';
+    const teams = jobs.slice(jobs.indexOf('def notify'), jobs.indexOf('def main')).replaceAll('slack', 'teams').replace('SLACK', 'TEAMS');
+    const list = (...names) => `const names = [\n${names.map((name) => `    process.env.${name},\n`).join('')}];\nconsole.log(names);\n`;
+    const many = Array.from({ length: 70 }, (_, i) => `FEATURE_${i}_KEY`);
+    const child = (name) => `import { spawnSync } from "node:child_process";\nspawnSync("npm", ["test"], {\n    env: { ${name}: "x" },\n});\n`;
+    cases([
+        ['but in another function', { 'app/jobs.py': jobs, '.github/workflows/d.yml': step('SLACK_TOKEN').replace('node src/db.js', 'python app/jobs.py') }, (repo) => repo.edit('app/jobs.py', 'def main', `${teams}def main`)
+            + repo.edit('app/jobs.py', jobs.slice(jobs.indexOf('def notify'), jobs.indexOf('def main')), '')],
+        ['from a long list that only loses one', { 'src/db.js': list('FIRST_KEY', ...many), '.github/workflows/d.yml': step('FIRST_KEY') }, edits(['    process.env.FIRST_KEY,\n', ''])],
+        ['of a child process', { 'src/db.js': child('DATABASE_URL'), '.github/workflows/d.yml': step('DATABASE_URL') }, edits(['DATABASE_URL', 'TEST_DATABASE_URL'])],
+        ['that is a plain variable', { 'src/db.js': 'const env = "STAGE_ONE";\nconsole.log(env);\n', '.github/workflows/d.yml': step('STAGE_ONE') }, edits(['STAGE_ONE', 'STAGE_TWO'])],
+        ['that is also a Dockerfile word', { 'src/db.js': 'console.log(process.env.USER);\n', Dockerfile: 'FROM node:22\nCOPY . .\nUSER node\nCMD node src/db.js\n' }, edits(['env.USER', 'env.DEPLOY_USER'])],
+    ]);
+    test('two in one list are told apart', async (t) => {
+        const repo = await makeRepo(t, { 'src/db.js': list('DATABASE_URL', 'REDIS_URL'), '.github/workflows/d.yml': `${step('DATABASE_URL')}          REDIS_URL: y\n` });
+        repo.edit('src/db.js', 'DATABASE_URL', 'PG_URL');
+        const note = repo.edit('src/db.js', 'REDIS_URL', 'CACHE_URL');
+        assert.match(note, /sets REDIS_URL, not CACHE_URL/);
+        assert.doesNotMatch(note + repo.stop(), /DATABASE_URL, not CACHE_URL|REDIS_URL, not PG_URL/);
+    });
+    test('is found when every hook runs in its own process', async (t) => {
+        const repo = await makeRepo(t, files);
+        delete repo.opts.sessionStore;
+        repo.edit('src/db.js', old, both);
+        assert.match(repo.edit('src/db.js', both, 'process.env.PG_URL'), stale);
+    });
     test('in different prompts is not one rename', async (t) => {
         const repo = await makeRepo(t, files);
         repo.edit('src/db.js', line('DATABASE_URL'), '');

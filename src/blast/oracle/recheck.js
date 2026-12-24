@@ -13,7 +13,7 @@ import {
     MAX_ORACLE_FILE_BYTES, extractExportedSymbols, findBalancedClose, langForFile,
     maskLineStringsAndComments, splitTopLevel, stripCommentsPreserveLines, withNeededArgs,
 } from './exports.js';
-import { LOADED, callableNames, findUseInRunText, inspectArityCallOnLine, isStillProvided, localNames, parseImportBindings, usePattern } from './callers.js';
+import { LOADED, callableNames, findUseInRunText, inspectArityCallOnLine, isStillProvided, localNames, neededNames, parseImportBindings, usePattern } from './callers.js';
 
 function ambiguousJsUse(lines, text, i, name) {
     const at = text.indexOf(name);
@@ -62,7 +62,7 @@ const RECHECK_SUPPORTED_LANGS = new Set(['js', 'python', 'go', 'rust', 'luau']);
 function recheckCaller(caller, symbol, info, bindings, lines, masked, markIncomplete) {
     const { lang } = bindings, binding = bindings.named.get(symbol), names = [];
     if (!info && binding) return { file: caller, line: binding.line };
-    for (const { name, via } of localNames(bindings, symbol)) {
+    for (const { name, via } of (info ? localNames : neededNames)(bindings, symbol)) {
         if (!masked.some((line) => usePattern([name], lang).test(line))) continue;
         if (via ? via.ns === LOADED || unambiguousBinding(masked, via, lang) : lang === 'go') names.push(name);
         else markIncomplete();
@@ -114,24 +114,37 @@ export function recheckContractCallers(rootDir, finding) {
 
 const CLI_FLAG_TOKEN_RE = /(?<![A-Za-z0-9_-])--([a-z][a-z0-9-]{2,32})(?![A-Za-z0-9_-])/g;
 /** A flag that yargs declares without dashes. */
-const DECLARED_FLAG_RE = /\.\s*option\s*\(\s*["'`]([a-z][\w-]{2,32})["'`]/g;
+const DECLARED_FLAG_RE = /\.\s*(?:option|boolean|string|number|count|array)\s*\(\s*["'`]([a-z][\w-]{2,32})["'`]/g;
+/** An object that declares flags by its keys, for `parseArgs` or yargs. */
+const FLAG_OBJECT_RE = /\bparseArgs\s*\(\s*\{(?:[^{}]|\{\s*\})*?\b(options)\b\s*(:?)|\byargs\b[^;]*?\.\s*options\s*\(/g;
 
-/** The keys of `options: { ... }` in a call to `parseArgs`. */
-function parseArgsFlags(text) {
-    const call = /\bparseArgs\s*\(/.test(text) ? /\boptions\s*[:=]\s*(?=\{)/.exec(text) : null;
-    if (!call) return [];
-    const open = call.index + call[0].length, close = findBalancedClose(text, open, '{', '}');
-    return close < 0 ? [] : splitTopLevel(text.slice(open + 1, close)).map((entry) => /^\s*["']?([a-z][\w-]{2,32})["']?\s*:/.exec(entry)?.[1]).filter(Boolean);
+/** The flags a parser declares without dashes. Null when some of them are declared where this file does not show. */
+function declaredFlags(text) {
+    if (!/\b(?:parseArgs|yargs)\b/.test(text)) return [...text.matchAll(/\.\s*option\s*\(\s*["'`]([a-z][\w-]{2,32})["'`]/g)].map((m) => m[1]);
+    const code = stripCommentsPreserveLines(text, 'js'), flags = [...code.matchAll(DECLARED_FLAG_RE)].map((m) => m[1]);
+    for (const m of code.matchAll(FLAG_OBJECT_RE)) {
+        const rest = code.slice(m.index + m[0].length).trimStart(), name = m[1] && !m[2] ? 'options' : /^([\w$]+)\s*[,})]/.exec(rest)?.[1];
+        const start = name ? new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=\\s*(?=\\{)`).exec(code) : null;
+        const object = start ? code.slice(start.index + start[0].length) : rest, close = findBalancedClose(object, 0, '{', '}');
+        if (close < 0) return null;
+        for (const entry of splitTopLevel(object.slice(1, close))) {
+            const key = /^["']?([a-z][\w-]{2,32})["']?\s*(?::|$)/.exec(entry)?.[1];
+            if (key) flags.push(key);
+            else if (entry.startsWith('...')) return null;
+        }
+    }
+    return flags;
 }
 
-const flagsIn = (text) => new Set([
-    ...[CLI_FLAG_TOKEN_RE, DECLARED_FLAG_RE].flatMap((re) => [...text.matchAll(re)].map((m) => m[1])), ...parseArgsFlags(text),
-]);
+const dashed = (flag) => flag.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 
 export function extractRemovedCliFlags(beforeText, afterText) {
     if (!beforeText || !afterText || beforeText === afterText) return [];
-    const after = flagsIn(afterText);
-    return [...flagsIn(beforeText)].filter((flag) => !after.has(flag)).map((flag) => `--${flag}`);
+    const written = (text) => [...text.matchAll(CLI_FLAG_TOKEN_RE)].map((m) => m[1]), declared = declaredFlags(afterText);
+    const after = new Set([...written(afterText), ...(declared ?? [])].map(dashed));
+    // yargs takes `dryRun` as `--dry-run` too.
+    const before = new Set([...written(beforeText), ...(declared && declaredFlags(beforeText) || []).flatMap((flag) => [flag, dashed(flag)])]);
+    return [...before].filter((flag) => !after.has(dashed(flag))).map((flag) => `--${flag}`);
 }
 
 function readOracleFile(rootDir, rel) {

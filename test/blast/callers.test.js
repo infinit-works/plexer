@@ -289,6 +289,29 @@ describe('a file that is run as text', () => {
         ['but the name belongs to something else', inTest(`${files}vm.runInContext(code, context);\nconst board = { place() {} };\nboard.place(1);\n`), removePlace],
         ['but is only read', inTest(`${direct}export const size = code.length;\nexport const api = { place: 1 };\n`), removePlace],
     ]);
+    const header = 'import { readFileSync } from "node:fs";\nimport vm from "node:vm";\nimport assert from "node:assert/strict";\nconst path = new URL("../src/layout.js", import.meta.url);\nconst code = readFileSync(path, "utf8").replace(/^export /gm, "");\n';
+    const context = 'const ctx = vm.createContext({});\nvm.runInContext(code, ctx);\n';
+    const layout = (body, head = header) => ({ 'src/layout.js': 'export function layout(node) {\n    return node;\n}\nexport function settle(node) {\n    return node;\n}\n', 'test/l.test.js': head + body });
+    const arrange = edit('src/layout.js', 'function layout', 'function arrange');
+    check(Object.entries({
+        'has the name in its file name': 'const ctx = vm.createContext({});\nvm.runInContext(code, ctx, { filename: "layout.js" });\nassert.equal(ctx.settle(1), 1);\n',
+        'is read inside the call': 'const ctx = vm.createContext({});\nvm.runInContext(readFileSync(new URL("../src/layout.js", import.meta.url), "utf8").replace(/^export /gm, ""), ctx);\n',
+        'gets the name from its sandbox': 'const ctx = vm.createContext({ layout: (n) => n });\nvm.runInContext(`${code}\\nglobalThis.out = settle(layout(1));`, ctx);\nctx.layout(1);\n',
+        'gets the name as a parameter': 'const run = new Function("layout", `${code}\\nreturn settle(layout(1));`);\nassert.equal(run((n) => n), 1);\n',
+        'gets the name from an import': 'import { layout } from "./stubs.js";\nvm.runInNewContext(`${code}\\nlayout(1);`, { layout, console });\n',
+        'gets the name set on its context': 'const ctx = vm.createContext({});\nctx.layout = (n) => n;\nvm.runInContext(code, ctx);\nassert.equal(ctx.layout(1), 1);\n',
+        'has another context with the name': `${context}const other = vm.createContext({ ["lay" + "out"]: () => 2 });\nassert.equal(other.layout(), 2);\n`,
+        'is checked for not having the name': `${context}assert.equal(vm.runInContext("typeof layout", ctx), "undefined");\n`,
+        'has the name in a message': 'const ctx = vm.createContext({});\nvm.runInContext(`${code}\\nif (settle(1) !== 1) throw new Error("layout is broken");`, ctx);\n',
+        'is not what the eval runs': 'assert.ok(!code.includes("eval"));\nassert.ok(eval("({ get layout() { return 1; } })"));\n',
+    }).map(([name, body]) => [`that ${name}`, layout(body), arrange]));
+    check(Object.entries({
+        'returns the name': ['const layout = new Function(`${code}\\nreturn layout;`)();\nassert.equal(layout(1), 1);\n', 6],
+        'is asked for the name': [`${context}const layout = vm.runInContext("layout", ctx);\nassert.equal(layout(1), 1);\n`, 8],
+        'runs in an object that becomes a context': ['const sandbox = {};\nvm.createContext(sandbox);\nvm.runInContext(code, sandbox);\nassert.equal(sandbox.layout(1), 1);\n', 9],
+        'runs in a new context': ['const sandbox = {};\nvm.runInNewContext(code, sandbox);\nassert.equal(sandbox.layout(1), 1);\n', 8],
+        'has its context unpacked': [`${context}const { layout } = ctx;\nassert.equal(layout(1), 1);\n`, 8],
+    }).map(([name, [body, line]]) => [`that ${name}`, layout(body), arrange, new RegExp(`layout \\(removed export\\) -> test/l\\.test\\.js:L${line}`)]));
     test('is reported at the end of the turn, until it is fixed', async (t) => {
         const repo = await makeRepo(t, inTest(files + expose));
         removePlace(repo);
@@ -300,9 +323,53 @@ describe('a file that is run as text', () => {
     });
 });
 
+describe('a module variable', () => {
+    const plugin = 'export function setup() {\n    return 1;\n}\nexport const name = "x";\n';
+    const load = 'await import("./plugin.js")', rename = edit('plugin.js', 'setup', 'start');
+    const at = (line) => new RegExp(`setup \\(removed export\\) -> loader\\.\\w+:L${line}`);
+    const uses = (cases) => check(cases.map(([name, text, line]) => [name, { 'plugin.js': plugin, 'loader.jsx': text }, rename, line && at(line)]));
+    uses([
+        ['is null when the load fails', `let p;\ntry {\n    p = ${load};\n} catch {\n    p = null;\n}\nexport const run = () => p.setup();\n`, 7],
+        ['is cleared by a reset function', `let p = null;\nexport async function get() {\n    if (!p) p = ${load};\n    return p.setup();\n}\nexport function reset() {\n    p = null;\n}\nexport const run = () => p.setup();\n`, 4],
+        ['shares its name with a local of another function', 'const p = require("./plugin.js");\nexport function first(list) {\n    const p = list[0];\n    return p.setup();\n}\nexport function second() {\n    return p.setup();\n}\n', 7],
+        ['is passed as a prop', 'const theme = require("./plugin.js");\nexport function App() {\n    return (\n        <Provider\n            theme={theme}\n        >\n            <Box color={theme.setup()} />\n        </Provider>\n    );\n}\n', 7],
+        ['shares its name with a query string', 'const plugin = require("./plugin.js");\nfetch("/api?plugin=tax");\nplugin.setup();\n', 3],
+        ['is a callback parameter with a body', 'import("./plugin.js").then((mod) => {\n    console.log("ready");\n    mod.setup();\n});\n', 3],
+        ['is a callback parameter that is used twice', 'import("./plugin.js").then((m) => m.name + m.setup());\n', 1],
+        ['comes from a loader with a callback', 'const load = () => import("./plugin.js");\nexport const run = () => load().then((m) => m.setup());\n', 2],
+        ['comes from an awaited loader', 'const load = () => import("./plugin.js");\nexport const run = async () => (await load()).setup();\n', 2],
+        ['has another callback with the same parameter', 'import("./plugin.js").then((m) => m.name);\nimport("./other.js").then((m) => m.setup());\n'],
+        ['is called only if it has the member', `const p = ${load};\np.setup?.();\n`],
+        ['is checked with typeof', `const p = ${load};\nif (typeof p.setup === "function") p.setup();\n`],
+        ['is checked with in', `const p = ${load};\nif ("setup" in p) p.setup();\n`],
+        ['is checked first', `const p = ${load};\nif (p.setup) p.setup();\n`],
+        ['shares its name with a parameter', `export async function a() {\n    const plugin = ${load};\n    return plugin.name;\n}\nexport const b = (list) => list.forEach((plugin) => plugin.setup());\nexport function c(plugin) {\n    return plugin.setup();\n}\nexport function d(list) {\n    for (const plugin of list) plugin.setup();\n}\n`],
+    ]);
+    const PRICE_LUAU = 'local Price = {}\nfunction Price.setup(x)\n    return x\nend\nfunction Price.name()\n    return 1\nend\nreturn Price\n';
+    const shop = (line) => ({ 'src/Price.luau': PRICE_LUAU, 'src/Shop.luau': `local Price = require(script.Parent.Price)\n${line}\nlocal Shop = {}\nfunction Shop.buy()\n    return Price.setup(1)\nend\nreturn Shop\n` });
+    const python = (file, text) => ({ [file]: 'def setup():\n    return 1\n\ndef name():\n    return 2\n', 'loader.py': `import importlib\n${text}` });
+    const built = (from, more = '') => ({ 'src/plugin.js': plugin, 'test/build.test.js': `import { mkdtempSync } from "node:fs";\nimport { tmpdir } from "node:os";\nimport { join } from "node:path";\nimport { name } from "../src/plugin.js";\n${from}\nawait build({ from: "../src", to: out });\n${more}const built = await import(join(out, "plugin.js"));\nbuilt.setup(name);\n` });
+    check([
+        ['is put in a Luau table', shop('local deps = { Price = Price }'), edit('src/Price.luau', 'setup', 'start'), /Shop\.luau:L5/],
+        ['has a Luau method that takes a table', shop('Price:Configure({ rate = 2 })'), edit('src/Price.luau', 'setup', 'start'), /Shop\.luau:L5/],
+        ['comes from a relative Python module', python('plugins/tax.py', 'mod = importlib.import_module(".tax", package="plugins")\nmod.setup()\n'), edit('plugins/tax.py', 'setup', 'start'), /⚠ .*loader\.py:L3/],
+        ['comes from a Python module of every plugin', python('plugins/tax/main.py', 'for n in ["tax"]:\n    mod = importlib.import_module(f"plugins.{n}.main")\n    mod.setup()\n'), edit('plugins/tax/main.py', 'setup', 'start'), /⚠ .*loader\.py:L4/],
+        ['comes from a temporary folder', built('const out = mkdtempSync(join(tmpdir(), "build-"));'), edit('src/plugin.js', 'setup', 'start')],
+        ['comes from a build folder', built('const out = process.env.OUT ?? "dist";'), edit('src/plugin.js', 'setup', 'start')],
+    ]);
+});
+
 test('names a broken place once', async (t) => {
     const repo = await makeRepo(t, { 'price.js': PRICE, 'load.js': 'export async function run() {\n    const price = await import("./price.js");\n    return price.cost(1);\n}\n' });
     assert.equal(repo.edit('price.js', 'cost(base)', 'total(base)').match(/load\.js:L3/g).length, 1);
+});
+
+test('a caller with many strings takes no longer than its size', async (t) => {
+    const words = Array.from({ length: 5000 }, (_, i) => `    "w${i}", "z${i}",\n`).join('');
+    const repo = await makeRepo(t, { 'src/price.js': PRICE, 'test/buyer.js': `import { join } from "node:path";\nconst DIR = new URL("../src/", import.meta.url).pathname;\nconst url = (file) => join(DIR, file);\nconst price = await import(url("price.js"));\nexport const words = [\n${words}];\nprice.cost();\n` });
+    const start = performance.now();
+    assert.match(repo.edit('src/price.js', 'cost(base)', 'total(base)'), /test\/buyer\.js:L5007/);
+    assert.ok(performance.now() - start < 300);
 });
 
 test('a large caller takes no longer than its size', async (t) => {
