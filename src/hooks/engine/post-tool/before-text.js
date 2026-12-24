@@ -76,8 +76,11 @@ function undoChunk(text, { oldText, newText, startLine, replaceAll }) {
         return undoAt(places.reduce((best, at) => (Math.abs(at - wanted) < Math.abs(best - wanted) ? at : best)));
     }
     if (places.length === 1) return undoAt(places[0]);
-    // Edit tools require the old text to be unique, which usually leaves one possible place.
-    const possible = places.map(undoAt).filter((before) => oldText && occurrences(before, oldText).length === 1);
+    // Edit tools require the old text to be unique, so where it still occurs, the edit was at that very place.
+    const left = oldText ? text.indexOf(oldText) : -1;
+    if (left < 0) return null;
+    const possible = places.filter((at) => at < left + oldText.length && left < at + newText.length)
+        .map(undoAt).filter((before) => occurrences(before, oldText).length === 1);
     return possible.length === 1 ? possible[0] : null;
 }
 
