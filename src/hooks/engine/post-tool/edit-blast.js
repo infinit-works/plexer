@@ -598,7 +598,7 @@ function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, st
     const reported = new Set([...staleFindings.map((f) => f.path), ...contractBreaks.flatMap((b) => b.callers.map((c) => c.file))]);
     const pathOf = (item) => (typeof item === 'string' ? item : item.target ?? item.file ?? item.path);
     const unreported = (items) => (items ?? []).filter((item) => !reported.has(pathOf(item)));
-    const restImpact = impact && { ...impact, driftLinks: unreported(impact.driftLinks), tests: unreported(impact.tests) };
+    const restImpact = impact && { ...impact, callers: unreported(impact.callers), driftLinks: unreported(impact.driftLinks), tests: unreported(impact.tests) };
     const contractLine = contractBreaks.length ? formatContractBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) }) : null;
     const staleLines = formatStaleFindings(staleFindings, { maxBytes: Math.min(420, maxBytes) });
     const prefixLines = [contractLine, staleLines, lspLine, radarLine].filter(Boolean);
@@ -635,12 +635,16 @@ function mountPrefixesOf(graph, repoRoot, rel, beforeText) {
     return [...(collectMountedRouterPrefixes(files, buildConstantIndex(files)).get(rel) ?? [])];
 }
 
-/** A finding measured from the last commit can come up again on the next shell edit. Report it once until it is fixed. */
-function onlyNew(agyState, scope, items, keyOf) {
-    const seen = agyState.reportedSinceCommit ?? {};
-    const before = new Set(seen[scope] ?? []);
-    agyState.reportedSinceCommit = { ...seen, [scope]: items.map(keyOf) };
-    return items.filter((item) => !before.has(keyOf(item)));
+/**
+ * A finding measured from the last commit can come up again on the next shell edit. Report it once per user request:
+ * the file may have been reverted since an earlier one, in ways no hook sees.
+ */
+function onlyNew(agyState, task, scope, items, keyOf) {
+    const earlier = agyState.reportedSinceCommit;
+    const reported = task && earlier?.task === task ? earlier.keys : [];
+    const keyed = items.map((item) => [`${scope}:${keyOf(item)}`, item]);
+    agyState.reportedSinceCommit = { task, keys: [...new Set([...reported, ...keyed.map(([key]) => key)])] };
+    return keyed.filter(([key]) => !reported.includes(key)).map(([, item]) => item);
 }
 
 function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLines, trackEdit = false }) {
@@ -690,8 +694,8 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
         file: rel, beforeText, afterText, links: linkedFiles, task: opts.contractTask, mountPrefixes, delta,
     });
     if (edit.sinceCommit && agyState) {
-        contractBreaks = onlyNew(agyState, `${scope}::calls`, contractBreaks, (b) => `${b.symbol}:${b.kind}`);
-        staleFindings = onlyNew(agyState, `${scope}::links`, staleFindings, (f) => `${f.path}:${f.text}`);
+        contractBreaks = onlyNew(agyState, opts.contractTask, scope, contractBreaks, (b) => `${b.symbol}:${b.reason}`);
+        staleFindings = onlyNew(agyState, opts.contractTask, scope, staleFindings, (f) => `${f.path}:${f.text}`);
     }
     const hasException = astFindings.length > 0 || contractBreaks.length > 0;
     const impact = resolveFilteredPostEditImpact({ graph, repoRoot, absRoot, rel, agyState, touchedLines, symNames, chunks, hasException, opts, delta });

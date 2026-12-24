@@ -41,7 +41,7 @@ export async function makeRepo(t, files, { commit = false } = {}) {
         return out.trim() ? JSON.parse(out).hookSpecificOutput.additionalContext : '';
     };
     return {
-        root, opts,
+        root, opts, claude, postTool,
         edit(file, before, after, { all = false } = {}) {
             const path = join(root, file), originalFile = change(file, before, after, all);
             return postTool('Edit', { file_path: path, old_string: before, new_string: after, replace_all: all }, {
