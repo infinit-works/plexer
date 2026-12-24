@@ -46,10 +46,11 @@ plexer init            # Index this repository and wire detected coding agents
 
 After setup, Plexer works in the background with your coding agent:
 
-- Injects compact symbol pointers before a prompt runs, and stays silent on unrelated or doc-only requests.
-- Compresses long passing test and build logs while keeping full failure traces intact.
+- Injects compact symbol pointers before a prompt runs, and stays silent on unrelated or doc-only requests. On Claude Code it also skips short replies, git requests, and app messages, and includes source only when the prompt names a file or symbol.
+- Compresses long passing test and build logs while keeping full failure traces intact. On Claude Code, hooks only add context and never change or approve a command, so logs stay as they are.
 - Runs fast syntax and code-hygiene checks on edited lines right after each change.
-- Surfaces affected callers, tests, docs, and workflows after edits so coupled files stay in sync.
+- Surfaces affected callers, tests, docs, and workflows after edits so coupled files stay in sync. On Claude Code it mentions a doc or manifest only when the edit changed something it repeats, such as a symbol, signature, or command-line flag.
+- Rebuilds an index after an upgrade only when the new version changes how code is indexed.
 
 Use `plexer config` to toggle any background layer, `plexer setup --check` to audit host wiring, or `plexer uninstall --yes` to remove everything cleanly.
 
@@ -63,7 +64,7 @@ Use `plexer config` to toggle any background layer, `plexer setup --check` to au
 
 </div>
 
-Across **456 paired live sessions** on unseen procedural and obfuscated repos up to 4,650 files (6 suites, 3 anonymized high-tier models, commit `688f7aa`), Plexer cuts v3 Main API cost by **24.2%** (`-31.9%` input cost, `-44.2%` input tokens), tool calls by **55.3%**, and wall time by **23.9%** at `60/60` pass. On Cross-Artifact Drift, it lifts catch rate from **77.8% to 93.1%** (`+11` saves, `0` regressions) while cutting cost by **26.7%**. Gains are smaller on tiny repos, greenfield files, and one-line edits; see [`bench/README.md`](https://github.com/infinit-works/plexer/blob/main/bench/README.md) for per-model tables, methodology, and all 17 offline `$0` gates.
+Across **456 paired live sessions** on unseen procedural and obfuscated repos up to 4,650 files (6 suites, 3 anonymized high-tier models, commit `688f7aa`), Plexer cuts v3 Main API cost by **24.2%** (`-31.9%` input cost, `-44.2%` input tokens), tool calls by **55.3%**, and wall time by **23.9%** at `60/60` pass. On Cross-Artifact Drift, it lifts catch rate from **77.8% to 93.1%** (`+11` saves, `0` regressions) while cutting cost by **26.7%**. Gains are smaller on tiny repos, greenfield files, and one-line edits; see [`bench/README.md`](https://github.com/infinit-works/plexer/blob/main/bench/README.md) for per-model tables, methodology, and all 18 offline `$0` gates.
 
 ---
 
@@ -88,6 +89,7 @@ Your agent invokes Plexer's search, span-read, batching, and refactoring command
 | Command | What it does |
 | :--- | :--- |
 | `plexer init [dir]` | Index the repository and wire detected agents (`--global` for global skills and hooks) |
+| `plexer explore "<question>"` | Answer "how does X work" or connect two symbols, with source, call paths, and impact |
 | `plexer status` | Show index freshness, daemon state, and indexed counts |
 | `plexer health` | Audit dead code, duplication, architecture, AI slop, and integrity (`check`, `fix`, `trend`) |
 | `plexer viz` | Open the local interactive graph and treemap explorer (`--export <dir>` for static HTML) |
