@@ -1,9 +1,38 @@
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { dirname, extname, join } from "node:path";
-import { readPackageVersion } from "../util/cli-meta.js";
+import { join } from "node:path";
 import { SQLITE_SCHEMA_VERSION } from "../storage/sqlite-store.js";
+
+const SRC = fileURLToPath(new URL("..", import.meta.url));
+
+/**
+ * Code whose output is stored in the index, relative to `src/`. Changing any of it rebuilds every index, and
+ * missing one leaves indexes silently wrong, so `test/graph/extractor-stamp.test.js` checks the list against the
+ * imports of the build.
+ */
+export const EXTRACTOR_DIRS = ["graph/breadth", "graph/extract", "graph/luau", "graph/queries", "graph/resolve", "../grammars"];
+export const EXTRACTOR_FILES = [
+    ...["ask-cache", "docs-md", "fuse", "git-history", "index-file", "query-index", "semantic", "static-pr", "tokenize", "vocab", "worker-encode", "write-index"].map((f) => `ask/${f}.js`),
+    ...["graph-store", "node-file", "scopes", "symbol-query"].map((f) => `context/${f}.js`),
+    ...[
+        "adapters", "artifact-code-links", "artifact-docs", "artifact-links", "artifact-manifests", "artifact-schemas", "artifact-shared",
+        "artifact-workflows", "ast-cas", "build", "cards", "communities", "container", "contract-facts", "extract", "extract-cache",
+        "extract-worker", "extractor-stamp", "fingerprint", "generic", "languages", "manifest-mounts", "map", "parse-timeout", "resolve",
+        "scope-discovery", "seed", "source-files", "walk-config",
+    ].map((f) => `graph/${f}.js`),
+    ...["git-history", "sqlite-query", "sqlite-store", "wiring-io", "worktree"].map((f) => `storage/${f}.js`),
+    ...[
+        "cache-target", "card-ownership", "cas", "fs", "git", "git-history", "graph-types", "id", "jsonc", "paths",
+        "read-cache", "source", "spans", "state", "tokenize",
+    ].map((f) => `util/${f}.js`),
+];
+/** Reached by the build's imports, but unable to change what it stores. */
+export const NOT_EXTRACTOR_FILES = new Map([
+    ["util/session.js", "hook session state, re-exported by util/spans.js"],
+]);
+const PARSER_PACKAGES = ["tree-sitter-wasm", "web-tree-sitter"];
 
 export function pruneSidecars(cacheDir, prefix, keep = 2) {
     try {
@@ -19,46 +48,33 @@ export function pruneSidecars(cacheDir, prefix, keep = 2) {
 }
 
 let memoizedStamp;
+/** Identifies the code that built an index. An index from a different stamp is rebuilt in full. */
 export function extractorStamp() {
-    if (memoizedStamp === undefined) memoizedStamp = computeStamp();
+    if (memoizedStamp === undefined) memoizedStamp = computeExtractorStamp();
     return memoizedStamp;
 }
 
-function hashDirEntries(h, dir, prefix, filter) {
-    try {
-        for (const f of readdirSync(dir).filter(filter).sort()) {
-            const st = statSync(join(dir, f));
-            h.update(`${prefix}${f}\0${st.size}\0${st.mtimeMs}\n`);
-        }
-    } catch { /* optional dir absent */ }
+/** Neither parser package exports its `package.json`, so read it from the folder Node would load. */
+function installedVersion(name) {
+    for (const dir of createRequire(import.meta.url).resolve.paths(name) ?? []) {
+        try { return JSON.parse(readFileSync(join(dir, name, "package.json"), "utf8")).version; } catch { /* try the parent folder */ }
+    }
+    return "missing";
 }
 
-function computeStamp() {
+/** `src` is the source folder to hash, for tests. File times and the Plexer version do not count. */
+export function computeExtractorStamp({ src = SRC, schema = SQLITE_SCHEMA_VERSION, parserVersion = installedVersion } = {}) {
     try {
-        const self = fileURLToPath(import.meta.url);
-        const dir = dirname(self), ext = extname(self), v = readPackageVersion(import.meta.url) ?? "";
-        // Invalidate entries written after worker encoding stripped the search bodies.
-        const stamp = `${v}\0schema:${SQLITE_SCHEMA_VERSION}\0extract:2`;
-        if (!existsSync(join(dir, "..", "..", ".git"))) {
-            return createHash("sha256").update(stamp).digest("hex").slice(0, 16);
-        }
-        const files = readdirSync(dir).filter((f) => f.endsWith(ext)).sort();
-        if (!files.length) return v ? `v${v}-s${SQLITE_SCHEMA_VERSION}` : null;
         const h = createHash("sha256");
-        h.update(stamp + "\n");
-        hashDirEntries(h, dir, "", (f) => f.endsWith(ext));
-        hashDirEntries(h, join(dir, "queries"), "queries/", (f) => f.endsWith(".scm"));
-        for (const sub of ["extract", "breadth", "luau", "resolve"]) {
-            hashDirEntries(h, join(dir, sub), `${sub}/`, (f) => f.endsWith(".js") || (ext && f.endsWith(ext)));
+        // Bump `extract` to invalidate indexes for a reason the code itself does not show.
+        h.update(`schema:${schema}\0extract:2\n`);
+        for (const name of PARSER_PACKAGES) h.update(`${name}\0${parserVersion(name)}\n`);
+        const files = [...EXTRACTOR_FILES];
+        for (const dir of EXTRACTOR_DIRS) for (const f of readdirSync(join(src, dir)).sort()) files.push(`${dir}/${f}`);
+        for (const f of files) {
+            const body = readFileSync(join(src, f));
+            h.update(`${f}\0${body.length}\0`).update(body);
         }
-        hashDirEntries(h, join(dir, "..", "..", "grammars"), "grammars/", (f) => f.endsWith(".wasm"));
-        try {
-            const st = statSync(join(dir, "..", "util", ext && ext !== ".js" ? `id${ext}` : "id.js"));
-            h.update(`util/id.js\0${st.size}\0${st.mtimeMs}\n`);
-        } catch { /* optional */ }
         return h.digest("hex").slice(0, 16);
-    } catch (err) {
-        if (err && typeof err === "object" && "code" in err) return null;
-        return null;
-    }
+    } catch { return null; }
 }
