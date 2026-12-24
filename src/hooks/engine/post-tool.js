@@ -211,7 +211,7 @@ function handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input,
 
 function handleHostShellTool({ hostKind, root, sid, toolInput, input, opts }) {
     const cmd = extractNormalizedShellCmd(toolInput);
-    const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, root) };
+    const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, root), touchedOnly: hostKind === 'claude' };
     const effects = inspectShellEffects(cmd, root, shellOpts);
     if (!effects && !opts.lspPool) return emitContextIfAny(hostKind, '', opts);
     const agyState = readEngineSession(sid, opts);
@@ -246,7 +246,7 @@ function handleHostEditTools({ hostKind, rawDir, root, toolName, toolInput, targ
     const agyState = readEngineSession(sid, opts);
     const advisories = [];
     const warmTargets = [];
-    const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, contractTask: contractTask(agyState, input, hostKind) };
+    const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, touchedOnly: hostKind === 'claude', contractTask: contractTask(agyState, input, hostKind) };
     const resolvedEdits = [];
     const batchEditedByRepo = new Map();
     for (const edited of editedList) {

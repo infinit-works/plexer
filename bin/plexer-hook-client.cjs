@@ -283,7 +283,7 @@ function buildHookRequest({ event, parsedInput, version, pkgRoot, env = process.
             cursorProjectDir: env.CURSOR_PROJECT_DIR || undefined,
             plexerSessionId: env.PLEXER_SESSION_ID || undefined,
             antigravityConversationId: env.ANTIGRAVITY_CONVERSATION_ID || undefined,
-            claudeSessionId: env.CLAUDE_SESSION_ID || undefined,
+            claudeSessionId: env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || undefined,
             codexThreadId: env.CODEX_THREAD_ID || undefined,
             codexSessionId: env.CODEX_SESSION_ID || undefined,
             cursorTraceId: env.CURSOR_TRACE_ID || undefined,

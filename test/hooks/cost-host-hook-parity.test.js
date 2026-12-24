@@ -234,7 +234,7 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             // Codex `shell` tool rewrites exploration slice reads cleanly
             writeAgySession(sid, { ...emptyAgySession(), seenSpans: { "src/big190.js": [[1, 45]] }, editSeq: 1 });
             const shellPre = JSON.parse(
-                handleHostPreTool("claude", {
+                handleHostPreTool("codex", {
                     session_id: sid,
                     cwd: repo,
                     tool_name: "shell",

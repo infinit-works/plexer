@@ -133,7 +133,7 @@ describe('Review fix regressions: hooks, hosts, viewer, viz & sidecar', () => {
             // Relative file_path must resolve against repoA (event cwd), NOT process.cwd()
             const preStore = new Map();
             const preRaw = handleHostPreTool(
-                'claude',
+                'codex',
                 {
                     cwd: repoA,
                     session_id: 'rf-rel-pre',

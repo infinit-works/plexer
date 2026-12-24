@@ -265,7 +265,7 @@ export function applyShellPostToolEffects({ agyState, repoRoot, prefix = '', cmd
         recordSessionEditedFiles(agyState, shellEdit.files, prefix, repoRoot);
         for (const rel of shellEdit.files) recordWorkingSetEdit(agyState, rel, null);
         markEditMutationOnState(agyState);
-        for (const rel of shellEdit.files) { msg = buildCrossArtifactDriftNudge(repoRoot, rel, agyState, { rawText: cmd, prefix, getGraph: opts?.getGraph }); if (msg) break; }
+        for (const rel of shellEdit.files) { msg = buildCrossArtifactDriftNudge(repoRoot, rel, agyState, { rawText: cmd, prefix, getGraph: opts?.getGraph, touchedOnly: opts?.touchedOnly }); if (msg) break; }
         notifyFileEditedAsync(opts.onFileEdited, repoRoot);
     } else if (isGitMut) {
         let execDir = opts?.execCwd ? resolve(opts.execCwd) : resolve(repoRoot);

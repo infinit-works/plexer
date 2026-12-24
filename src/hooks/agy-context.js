@@ -81,7 +81,7 @@ export function resolveHostSessionId(input, envFlags = null) {
     const useEnv = !envFlags || typeof envFlags !== 'object';
     const raw = input?.conversationId ?? input?.conversation_id ?? input?.session_id ?? input?.sessionId ?? input?.trace_id
         ?? envFlags?.plexerSessionId ?? envFlags?.sessionId ?? envFlags?.antigravityConversationId ?? envFlags?.claudeSessionId ?? envFlags?.codexThreadId ?? envFlags?.codexSessionId ?? envFlags?.cursorTraceId
-        ?? (useEnv ? (process.env.PLEXER_SESSION_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? process.env.CLAUDE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.CODEX_SESSION_ID ?? process.env.CURSOR_TRACE_ID) : null)
+        ?? (useEnv ? (process.env.PLEXER_SESSION_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CLAUDE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.CODEX_SESSION_ID ?? process.env.CURSOR_TRACE_ID) : null)
         ?? 'default';
     return String(raw || 'default').replace(/[^A-Za-z0-9_.-]/g, '_');
 }

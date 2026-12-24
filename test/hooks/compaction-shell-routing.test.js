@@ -150,7 +150,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
         }
     });
 
-    it("dedups duplicate searches, unchanged git diff, enforces Turn-6 gate, and routes Claude PreToolUse/PostToolUse", async () => {
+    it("dedups duplicate searches, unchanged git diff, enforces Turn-6 gate, and routes host PreToolUse/PostToolUse", async () => {
         const repo = makeRepo("plexer-r6-gate-");
         const sid = `r6-gate-${process.pid}-${Date.now()}`;
         try {
@@ -171,7 +171,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             writeAgySession(sid, initState);
 
             // 1. Duplicate search blocked with 1-retry escape & cleared on edit
-            const grep1 = JSON.parse(handleHostPreTool("claude", {
+            const grep1 = JSON.parse(handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Bash",
@@ -183,7 +183,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
                 `first plexer grep must not be denied, got: ${JSON.stringify(grep1)}`,
             );
 
-            const grepDup = JSON.parse(handleHostPreTool("claude", {
+            const grepDup = JSON.parse(handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Bash",
@@ -193,7 +193,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             assert.match(grepDup.hookSpecificOutput?.permissionDecisionReason, /Identical search/);
 
             // Unchanged git diff blocked, then allowed after edit increments editSeq
-            const diff1 = JSON.parse(handleHostPreTool("claude", {
+            const diff1 = JSON.parse(handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Bash",
@@ -205,7 +205,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
                 `first git diff must not be denied, got: ${JSON.stringify(diff1)}`,
             );
 
-            const diffDup = JSON.parse(handleHostPreTool("claude", {
+            const diffDup = JSON.parse(handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Bash",
@@ -220,7 +220,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             s.lastPreEditToolAtMs = Date.now();
             writeAgySession(sid, s);
 
-            const gateGrep = JSON.parse(handleHostPreTool("claude", {
+            const gateGrep = JSON.parse(handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Grep",
@@ -236,7 +236,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             assert.equal(gateAgyNative.additionalContext, undefined);
 
             // Targeted unseen file Read & test command stay 100% allowed
-            const unseenRead = handleHostPreTool("claude", {
+            const unseenRead = handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Read",
@@ -244,7 +244,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             }, { captureStdout: true });
             assert.doesNotMatch(unseenRead, /"deny"/);
 
-            const testCmd = handleHostPreTool("claude", {
+            const testCmd = handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Bash",
@@ -264,7 +264,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
             assert.ok(afterEdit.editSeq >= 1);
             assert.deepEqual(afterEdit.seenSearchKeys, []);
 
-            const diffAfterEdit = JSON.parse(handleHostPreTool("claude", {
+            const diffAfterEdit = JSON.parse(handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Bash",
@@ -276,7 +276,7 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
                 `git diff after edit must be allowed, got: ${JSON.stringify(diffAfterEdit)}`,
             );
 
-            const grepAfterEdit = JSON.parse(handleHostPreTool("claude", {
+            const grepAfterEdit = JSON.parse(handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repo,
                 tool_name: "Bash",

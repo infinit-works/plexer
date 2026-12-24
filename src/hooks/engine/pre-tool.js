@@ -507,7 +507,7 @@ function hostEnvPropagatesSession(sid, envFlags = null) {
     const cleanSid = normalizeSessionId(sid);
     if (!cleanSid) return false;
     const raw = envFlags?.plexerSessionId ?? envFlags?.antigravityConversationId ?? envFlags?.claudeSessionId ?? envFlags?.codexThreadId ?? envFlags?.codexSessionId ?? envFlags?.cursorTraceId
-        ?? (!envFlags ? (process.env.PLEXER_SESSION_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? process.env.CLAUDE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.CODEX_SESSION_ID ?? process.env.CURSOR_TRACE_ID) : null);
+        ?? (!envFlags ? (process.env.PLEXER_SESSION_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.CLAUDE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.CODEX_SESSION_ID ?? process.env.CURSOR_TRACE_ID) : null);
     return Boolean(raw && normalizeSessionId(raw) === cleanSid);
 }
 

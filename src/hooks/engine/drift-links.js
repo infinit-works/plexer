@@ -17,6 +17,21 @@ export const COUPLED_RELATION_META = Object.freeze({
     doc_link: { rank: 6, label: 'doc', isRuntime: false },
 });
 
+const REFERENCE_RELATIONS = new Set(['doc_link', 'manifest_link']);
+const CLI_FLAG_RE = /(?:^|[\s"'`])--[a-z][\w-]+(?![\w-]*\s*:)/;
+/**
+ * Whether an edit changes a command-line flag, which scripts and docs repeat without naming the code behind it.
+ * In a shell command only quoted text and heredocs count, because the command has flags of its own.
+ */
+export function changesCliFlag(text, { isCommand = false } = {}) {
+    if (!isCommand) return CLI_FLAG_RE.test(text);
+    const [command, ...heredocs] = String(text).split('<<');
+    return [...(command.match(/'[^']*'|"(?:\\.|[^"\\])*"/g) ?? []), ...heredocs].some((part) => CLI_FLAG_RE.test(part));
+}
+
+/** Most docs and manifests that mention a file stay correct when it changes, unless the edit touched something they repeat. */
+export const isUntouchedReference = (link) => REFERENCE_RELATIONS.has(link.relation) && !link.touched;
+
 const INCIDENT_RUNTIME_RELATIONS = new Set(['schema_link', 'dynamic_load', 'mount_link']);
 const TEST_SOFT_DRIFT_RELATIONS = new Set(['dynamic_load', 'mount_link', 'manifest_link']);
 
@@ -92,12 +107,15 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
     if (!targetSet.size) return [];
 
     const allTargetsAreTests = selfPaths.size > 0 && [...selfPaths].every((p) => isTestPath(p));
-    const bestByPath = new Map();
+    const bestByPath = new Map(), touchedPaths = new Set();
+    const flagChanged = changesCliFlag(opts.contextText ?? '', { isCommand: opts.contextIsCommand });
     const mergeCand = (cand) => {
         const meta = COUPLED_RELATION_META[cand.relation];
         if (!meta || !cand.path || selfPaths.has(cand.path) || NON_CONTRACT_DATA_PATH_RE.test(cand.path) || NON_CONTRACT_DATA_FILE_RE.test(cand.path)) return;
         if (isIgnoredTestDriftLink(allTargetsAreTests, cand.relation, cand.refKind)) return;
         if (typeof opts.excludePath === 'function' && opts.excludePath(cand.path)) return;
+        // One doc can link the file and also name the edited symbol. Only the best link is kept, so note a match on any.
+        if (REFERENCE_RELATIONS.has(cand.relation) && (flagChanged || docLinkMatchesContextText(cand, opts.contextText, selfPaths))) touchedPaths.add(cand.path);
         const prev = bestByPath.get(cand.path);
         const hop = cand.hop ?? 1;
         const siteLine = Number.isInteger(cand.siteLine) && cand.siteLine > 0 ? cand.siteLine : null;
@@ -156,6 +174,7 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
         if (!m) return -1_000_000; // views, rollups, seed scripts before historical init migrations
         return -Number(m[1]); // newest migration number first
     };
+    for (const path of touchedPaths) { const item = bestByPath.get(path); if (item) item.touched = true; }
     const all = [...bestByPath.values()].sort((a, b) =>
         a.rank - b.rank
         || a.hop - b.hop
@@ -183,7 +202,8 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
     const keptDocs = runtime.length < 2
         ? docs.filter((d) => !GENERIC_ROOT_README_RE.test(d.path) || d.exactContract || d.matchesContext)
         : docs.filter((d) => d.matchesContext || (!d.broadDoc && d.hop === 2));
-    return [...runtime, ...keptDocs].slice(0, Math.max(1, opts.maxItems ?? 3));
+    const kept = [...runtime, ...keptDocs];
+    return (opts.touchedOnly ? kept.filter((item) => !isUntouchedReference(item)) : kept).slice(0, Math.max(1, opts.maxItems ?? 3));
 }
 
 function fitPrefixedCoupledList(prefix, items, maxBytes, fallbackPrefix = null) {

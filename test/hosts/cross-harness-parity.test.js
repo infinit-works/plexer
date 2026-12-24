@@ -90,7 +90,7 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
         assert.ok(gitRes.text.includes('not-a-porcelain-line'));
     });
 
-    it('delivers Turn-0 dossier, opt-in terse, PreToolUse exec-wrap, PostToolUse WASM syntaxGuard, and post-compact anchor across Claude, Codex, Gemini, and Cursor', async () => {
+    it('delivers Turn-0 dossier, opt-in terse, context-only Claude PreToolUse, exec-wrap elsewhere, PostToolUse WASM syntaxGuard, and post-compact anchor across Claude, Codex, Gemini, and Cursor', async () => {
         const repo = makeTempRepo('plexer-cross-host-');
         await warmAstGuardGrammars([join(repo, 'src', 'billing.js')]);
         try {
@@ -119,15 +119,13 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
             assert.ok(claudeCtx.includes('[plexer dossier]') && claudeCtx.includes('node --test'), 'Claude Turn-0 edit prompt should include dossier command hint');
             assert.ok(claudeCtx.includes('[plexer terse]'), 'Claude Turn-0 should include opt-in terse directive');
 
-            // PreToolUse: Claude Bash string wraps in plexer exec
+            // PreToolUse: Claude keeps the command and the permission decision to itself
             const preClaudeRaw = dispatchHostEvent(
                 'pre-tool-use',
                 { cwd: repo, session_id: claudeSid, tool_name: 'Bash', tool_input: { command: 'node --test' } },
                 { captureStdout: true },
             );
-            const preClaude = JSON.parse(preClaudeRaw);
-            assert.equal(preClaude?.hookSpecificOutput?.permissionDecision, 'allow');
-            assert.match(preClaude?.hookSpecificOutput?.updatedInput?.command || '', /exec --b64 /);
+            assert.equal(preClaudeRaw, '{}\n');
 
             // PreToolUse: Codex shell argv array wraps in plexer exec while preserving array form (never coerced to a string)
             const preCodexArrRaw = dispatchHostEvent(

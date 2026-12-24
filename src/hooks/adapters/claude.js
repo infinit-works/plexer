@@ -11,6 +11,8 @@ import {
     resolveHookMiddlewareCfg, resolveHostProjectDir, resolveHostSessionId, saveAgyContext, unquoteArg,
 } from '../agy-context.js';
 import { READ_TOOL_RE, SEARCH_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
+import { checkSwarmEditCollision } from '../agy/swarm-sync.js';
+import { drainPendingLspDiagnostics } from '../engine/lsp-delta.js';
 import { evaluateAgyPreTool } from '../engine/pre-tool.js';
 import { handleHostPostTool, handleHostStopHook } from '../engine/post-tool.js';
 
@@ -25,18 +27,30 @@ const isCodexPreToolPayload = (hostKind, input, opts) => (
     || Boolean(opts?.envFlags ? opts.envFlags.codexProjectDir : process.env.CODEX_PROJECT_DIR)
 );
 
-const fmtAllow = (hostKind, updatedInput, additionalContext = null, isCodex = false) => {
+const fmtAllow = (hostKind, updatedInput, additionalContext = null) => {
     if (hostKind === 'gemini') {
         return { decision: 'allow', hookSpecificOutput: { hookEventName: 'BeforeTool', ...(updatedInput ? { tool_input: updatedInput } : {}), ...(additionalContext ? { additionalContext } : {}) } };
     }
-    if (isCodex || hostKind === 'codex') {
-        return {
-            hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', ...(updatedInput ? { updatedInput } : {}) },
-            ...(additionalContext ? { systemMessage: additionalContext } : {}),
-        };
-    }
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', ...(updatedInput ? { updatedInput } : {}), ...(additionalContext ? { additionalContext } : {}) } };
+    return {
+        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', ...(updatedInput ? { updatedInput } : {}) },
+        ...(additionalContext ? { systemMessage: additionalContext } : {}),
+    };
 };
+
+/**
+ * Claude Code reviews a tool call before hooks run, so changing or approving it here would bypass the user's
+ * permission mode and void auto mode's review of parallel calls. Add context and leave the call alone.
+ */
+function claudePreToolContext({ toolName, toolInput, targetRepo, sid, agyState, opts }) {
+    const notes = agyState.pendingLspFiles?.length && opts.lspPool ? drainPendingLspDiagnostics(agyState, { lspPool: opts.lspPool }) : [];
+    if (READ_TOOL_RE.test(toolName)) {
+        const target = unquoteArg(toolInput?.file_path ?? toolInput?.path ?? '');
+        const collision = target && sid && agyState.isSwarmMember !== false
+            ? checkSwarmEditCollision(sid, targetRepo, target, agyState, { preTool: true }) : null;
+        if (collision) notes.push(collision);
+    }
+    return notes.join('\n');
+}
 
 export function handleHostPreTool(hostKind, input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags);
@@ -55,6 +69,13 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
 
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
+    const isCodex = isCodexPreToolPayload(hostKind, input, opts);
+    if (hostKind === 'claude' && !isCodex) {
+        const additionalContext = claudePreToolContext({ toolName, toolInput, targetRepo, sid, agyState, opts });
+        if (!additionalContext) return emitHookPayload('{}\n', opts);
+        saveAgyContext(sid, agyState, opts);
+        return emitHookPayload(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext } })}\n`, opts);
+    }
     const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter((d) => d && !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d))) : [];
     const discoveredIndexed = activeWorkspaceDirs(input, agyState, targetRepo, opts).filter((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)));
     const labelDirs = storedIndexed.some((d) => resolve(d) === resolve(targetRepo))
@@ -74,13 +95,12 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
             : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: result.reason } };
         return emitHookPayload(`${JSON.stringify(deny)}\n`, opts);
     }
-    const isCodex = isCodexPreToolPayload(hostKind, input, opts);
     const softHint = result?.additionalContext || null;
-    if (!result?.overwrite) return emitHookPayload(softHint ? `${JSON.stringify(fmtAllow(hostKind, null, softHint, isCodex))}\n` : '{}\n', opts);
+    if (!result?.overwrite) return emitHookPayload(softHint ? `${JSON.stringify(fmtAllow(hostKind, null, softHint))}\n` : '{}\n', opts);
     if (SHELL_TOOL_RE.test(toolName)) {
         const rewrittenCmd = result.overwrite.CommandLine ?? result.overwrite.command;
         if (!rewrittenCmd || (Array.isArray(rewrittenCmd) && !rewrittenCmd.length)) {
-            return emitHookPayload(softHint ? `${JSON.stringify(fmtAllow(hostKind, null, softHint, isCodex))}\n` : '{}\n', opts);
+            return emitHookPayload(softHint ? `${JSON.stringify(fmtAllow(hostKind, null, softHint))}\n` : '{}\n', opts);
         }
         const hasCmd = Object.prototype.hasOwnProperty.call(toolInput, 'cmd');
         const hasCommand = Object.prototype.hasOwnProperty.call(toolInput, 'command');
@@ -93,12 +113,12 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
             const cmdKey = hasCmd && !hasCommand ? 'cmd' : 'command';
             updatedShellInput = { ...toolInput, [cmdKey]: rewrittenCmd };
         }
-        return emitHookPayload(`${JSON.stringify(fmtAllow(hostKind, updatedShellInput, softHint, isCodex))}\n`, opts);
+        return emitHookPayload(`${JSON.stringify(fmtAllow(hostKind, updatedShellInput, softHint))}\n`, opts);
     }
     const { StartLine: startLine, EndLine: endLine } = result.overwrite;
     const limit = Math.max(1, endLine - startLine + 1);
     const updated = hostKind === 'gemini' ? { ...toolInput, start_line: startLine, end_line: endLine, offset: Math.max(0, startLine - 1), limit } : { ...toolInput, offset: startLine, limit };
-    return emitHookPayload(`${JSON.stringify(fmtAllow(hostKind, updated, softHint, isCodex))}\n`, opts);
+    return emitHookPayload(`${JSON.stringify(fmtAllow(hostKind, updated, softHint))}\n`, opts);
 }
 
 export const handleClaudeTurn0 = (input, opts = {}) => handleTurn0Hook('claude', input, opts);

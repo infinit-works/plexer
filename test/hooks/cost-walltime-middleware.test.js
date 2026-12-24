@@ -545,7 +545,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             await buildGraph(repo, { force: true });
 
             const arrStore = new Map();
-            const arrOut = JSON.parse(handleHostPreTool('claude', {
+            const arrOut = JSON.parse(handleHostPreTool('codex', {
                 session_id: 'codex-arr-sid',
                 cwd: repo,
                 tool_name: 'shell',

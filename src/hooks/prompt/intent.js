@@ -129,6 +129,23 @@ export function detectPromptIntent(prompt, opts = {}) {
 
 const BACKTICK_SHELL_CMD_RE = /^(?:(?:cd\s+\S+\s*(?:&&|;)\s*)|(?:env\s+(?:[A-Za-z_]\w*=\S+\s+|-C\s+\S+\s+)*))*(?:npm|pnpm|yarn|bun|npx|node|python3?|pytest|go|cargo|make|git|plexer|bash|sh|rg|grep)\b/i;
 
+const BEHAVIOR_QUESTION_RE = /\bhow\s+(?:does|do|is|are|did)\b|\bwhat\s+happens\b|\b(?:trace|follow|walk\s+(?:me\s+)?through)\b[^.?!\n]{0,160}\b(?:from|to|through|into|path|flow|call)\b|\bexplain\s+(?:how|what\s+happens|the\s+(?:flow|path))\b/i;
+const ADVICE_QUESTION_RE = /\bhow\s+(?:do|should|can|could|would)\s+(?:i|we|you)\b/i;
+const ANSWER_FORMAT_SENTENCE_RE = /^(?:please\s+)?(?:do\s+not|don['’]t|never|name|cite|include|list|give|return|answer|respond|reply|keep|be|use|format|write)\b/i;
+
+/** "How does this work?" asks about the conversation, not about code the index could find. */
+const CONVERSATION_QUESTION_RE = /^(?:how\s+(?:does|do|is|are|did)|does|is)\s+(?:(?:it|they|these|those)\b|(?:this|that)\s+(?:affect|allow|change|compare|differ|happen|help|impact|make|mean|relate|solve|work)\b)/i;
+
+/** The question itself when a prompt asks how existing code behaves, or null for edits, advice, and everything else. */
+export function behaviorQuestion(prompt) {
+    const body = cleanPromptBoilerplate(String(prompt ?? '')).trim();
+    if (!BEHAVIOR_QUESTION_RE.test(body) || ADVICE_QUESTION_RE.test(body)) return null;
+    if (CONVERSATION_QUESTION_RE.test(body) && !namesCode(body)) return null;
+    if (detectPromptIntent(body).editEnvelope || isLikelyEditSessionPrompt(body) || isBroadMultiFileAuditPrompt(body)) return null;
+    const question = body.split(/(?<=[.?!])\s+|\n+/).filter((sentence) => !ANSWER_FORMAT_SENTENCE_RE.test(sentence.trim())).join(' ').trim();
+    return question.length >= 12 && question.length <= 1200 ? question : null;
+}
+
 export function isBroadMultiFileAuditPrompt(prompt) {
     const raw = String(prompt ?? '').trim();
     if (!raw) return false;
@@ -167,6 +184,29 @@ export function definitionLookupName(prompt) {
     if (fileQuery) return fileQuery[2];
     const match = /^(?:please\s+)?(?:where\s+is\s+([`'"]?)([A-Za-z_$][\w$]*)\1(?:\(\))?\s+(?:defined|declared|implemented)|(?:find|locate|show)\s+(?:the\s+)?(?:definition|declaration)\s+of\s+([`'"]?)([A-Za-z_$][\w$]*)\3(?:\(\))?)[.?!]*$/i.exec(body);
     return match?.[2] ?? match?.[4] ?? null;
+}
+
+const APP_MESSAGE_RE = /^<(?:task-notification|system-reminder|wake|(?:[a-z]+-)+(?:command|event|message))\b/i;
+const GIT_REQUEST_RE = /^(?:(?:ok|okay|yes|yep|sure|great|good|thanks|please|now|then|and|also|actually)[,.\s]+)*(?:commit|(?:force[- ])?push|merge|amend|rebase|squash|cherry-pick)\b/i;
+const SHORT_PROMPT_WORDS = 8;
+
+/** Whether a prompt contains a file, backticked text, camelCase, or snake_case. */
+export const namesCode = (prompt) => CODE_SIGNAL_RE.test(stripRuntimeTechNames(prompt));
+
+/** Messages Claude Code sends itself, such as a finished background task. */
+export const isAppMessage = (prompt) => APP_MESSAGE_RE.test(String(prompt ?? '').trim());
+
+/**
+ * Whether a Claude prompt says enough about code to search the index for it.
+ *
+ * Replies ("yes, both"), git requests, and app messages do not, so a search on their words returns noise.
+ */
+export function describesCode(prompt) {
+    const raw = String(prompt ?? '').trim();
+    if (isAppMessage(raw) || isSyntheticOrMetaPrompt(raw)) return false;
+    const body = cleanPromptBoilerplate(raw.replace(/<\/?pasted_content\b[^>]*>/gi, ' ')).trim();
+    if (namesCode(body) || definitionLookupName(body) || behaviorQuestion(body) || detectPromptIntent(body).wantsCallSites) return true;
+    return body.split(/\s+/).length > SHORT_PROMPT_WORDS && (!GIT_REQUEST_RE.test(body) || EDIT_VERB_RE.test(body));
 }
 
 export function isLocalDocumentTask(prompt) {

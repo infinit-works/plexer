@@ -2084,14 +2084,14 @@ describe("1. Multi-root Turn-0, span-key alignment, and host adapters", () => {
             });
             const sessionStore = store;
 
-            const preRaw = handleHostPreTool("claude", {
+            const preRaw = handleHostPreTool("codex", {
                 session_id: sid,
                 cwd: repoA,
                 tool_name: "read",
                 tool_input: { file_path: join(repoB, "src", "index.js") },
             }, { captureStdout: true, sessionStore });
             const preParsed = JSON.parse(preRaw);
-            assert.match(preParsed?.hookSpecificOutput?.additionalContext || "", /already in context/);
+            assert.match(preParsed?.systemMessage || "", /already in context/);
 
             // PostTool edit should clear trackers (fileSliceCounts, lastFileReadEnd, warnedReadKeys)
             handleHostPostTool("claude", {

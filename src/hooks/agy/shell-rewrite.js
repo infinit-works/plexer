@@ -11,6 +11,7 @@ import { nearestPlexerRoot } from '../../graph/root.js';
 import { compileSafeUserRegex, translatePosixBreToEre } from '../../search/user-regexp.js';
 import { isFileLikeNode, tryRealpath, tryStatSync } from '../../util/fs.js';
 import { contextDirFor, isLexicallyWithin } from '../../util/paths.js';
+import { BATCH_MAX_BYTES } from '../../util/truncate.js';
 import { promptDigest } from '../session.js';
 import { escapeRegExp, isOutsideRelativePath, normalizeRelFile, resolveSafeRepoFile, unquoteArg } from '../../util/spans.js';
 import { NON_CODE_DOC_CONFIG_EXTS, SEARCH_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
@@ -18,8 +19,9 @@ import { detectInlineWriteIndexedFiles } from './inline-write.js';
 
 export const PKG_BIN_PLEXER = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'bin', 'plexer.js');
 const DEFAULT_SHELL_CAT_MAX_LINES = 220;
+const LINE_NUMBER_BYTES = 6;
 export const BINARY_OR_MEDIA_EXTS = new Set('.png .jpg .jpeg .gif .webp .ico .bmp .tiff .pdf .mp3 .wav .ogg .mp4 .mov .webm .avi .wasm .zip .tar .gz .bz2 .xz .7z .bin .exe .so .dylib .dll .o .a .pyc .class .woff .woff2 .ttf .otf .eot .sqlite .db'.split(' '));
-const PLEXER_BATCHABLE_SUBCOMMANDS = new Set('read view ask callers callees impact skeleton grep map blast batch pack diag diff'.split(' '));
+const PLEXER_BATCHABLE_SUBCOMMANDS = new Set('read view explore ask callers callees impact skeleton grep map blast batch pack diag diff'.split(' '));
 const DEDUP_SEARCH_SUBCOMMANDS = new Set(['grep', 'callers', 'callees', 'ask', 'map', 'skeleton']);
 const IGNORED_SUBPATH_PARTS = new Set(['node_modules', '.git', '.agents', '.system_generated', '.gemini', 'plexer']);
 const SAFE_IGNORED_EXCLUDE_DIRS = new Set('.git node_modules __pycache__ plexer .plexer .venv venv dist build target .next .cache coverage .tox .mypy_cache .pytest_cache Packages DevPackages'.split(' '));
@@ -515,6 +517,7 @@ function tryBuildFileSliceArgv(tokens, execRepo, graphRepo, tailPipe = null) {
     const realEffRepo = tryRealpath(absEffRepo);
     if (!realEffRepo) return null;
     const spans = [];
+    let outputBytes = 0;
     for (const f of expandedFiles) {
         if (!f || /[*?[\]]/.test(f)) return null;
         const clean = expandLeadingHomeTilde(f);
@@ -527,15 +530,19 @@ function tryBuildFileSliceArgv(tokens, execRepo, graphRepo, tailPipe = null) {
         const loaded = readTextLinesSafe(safe.realFile);
         if (!loaded?.lines.length) return null;
         const total = loaded.lines.length;
+        const addSpan = (s, e) => {
+            spans.push(`${rel}:L${s}-L${e}`);
+            outputBytes += Buffer.byteLength(loaded.lines.slice(s - 1, e).join('\n')) + (e - s + 1) * LINE_NUMBER_BYTES;
+        };
         if (tailPipe?.sedRanges) {
             if (prog !== 'cat' && prog !== 'nl') return null;
             const b = clampSedRanges(tailPipe.sedRanges, total);
             if (!b) return null;
-            for (const [s, e] of b) spans.push(`${rel}:L${s}-L${e}`);
+            for (const [s, e] of b) addSpan(s, e);
         } else if (spec.ranges) {
             const b = !tailPipe ? spec.ranges(total) : null;
             if (!b) return null;
-            for (const [s, e] of b) spans.push(`${rel}:L${s}-L${e}`);
+            for (const [s, e] of b) addSpan(s, e);
         } else {
             let bounds = (tailPipe && (prog === 'cat' || prog === 'nl')) ? [1, total] : spec.range(total);
             if (bounds && tailPipe) {
@@ -549,10 +556,10 @@ function tryBuildFileSliceArgv(tokens, execRepo, graphRepo, tailPipe = null) {
                 else if (tailPipe.tailLines !== null) bounds = [Math.max(1, total - tailPipe.tailLines + 1), total];
             }
             if (!bounds) return null;
-            spans.push(`${rel}:L${bounds[0]}-L${bounds[1]}`);
+            addSpan(bounds[0], bounds[1]);
         }
     }
-    return spans.length ? { argv: ['read', ...spans], graphRepo: effRepo } : null;
+    return spans.length ? { argv: ['read', ...spans], graphRepo: effRepo, outputBytes } : null;
 }
 
 function getIndexedPathLookup(graph) {
@@ -867,6 +874,7 @@ export function rewriteChainedExplorationToBatch(cmd, { repoRoot, execCwd = null
     const startDir = execCwd || repoRoot;
     let curExec = startDir ? resolve(startDir) : null, sharedRepo = null, sawRewritten = false;
     const cleanSid = normalizeSessionId(sessionId), batchItems = [];
+    let sliceBytes = 0;
     for (const seg of segments) {
         const ut = unwrapHarmlessShellTail(seg), rawToks = ut ? tokenizeShellSegment(ut.cmd) : null;
         if (!rawToks?.length) return null;
@@ -884,6 +892,8 @@ export function rewriteChainedExplorationToBatch(cmd, { repoRoot, execCwd = null
         const pParsed = !ut.tailPipe ? parsePlexerCommandTokens(rawToks) : null;
         let itemArgv, itemRepo;
         if (pParsed) {
+            // `_batch` rejects a nested batch.
+            if (pParsed.argv[0] === 'batch') return null;
             if (!existsSync(contextDirFor(segGraph)) || resolve(segExec) !== resolve(segGraph)) return null;
             const hasSess = pParsed.argv.some((a) => a === '--session' || a.startsWith('--session='));
             itemArgv = cleanSid && !hasSess ? appendSessionToArgv(pParsed.argv, cleanSid) : pParsed.argv;
@@ -894,6 +904,7 @@ export function rewriteChainedExplorationToBatch(cmd, { repoRoot, execCwd = null
             if (!built?.argv) return null;
             itemArgv = appendSessionToArgv(built.argv, cleanSid);
             itemRepo = built.graphRepo;
+            sliceBytes += built.outputBytes ?? 0;
             sawRewritten = true;
         }
         const normRepo = resolve(itemRepo);
@@ -902,6 +913,8 @@ export function rewriteChainedExplorationToBatch(cmd, { repoRoot, execCwd = null
         batchItems.push(itemArgv);
     }
     if (!sawRewritten || !sharedRepo || !batchItems.length) return null;
+    // The batch pool would cut lines the caller asked for by number.
+    if (batchItems.length > 1 && sliceBytes > BATCH_MAX_BYTES * 0.95) return null;
     return batchItems.length === 1
         ? formatPlexerEnvCmd(sharedRepo, batchItems[0])
         : formatPlexerEnvCmd(sharedRepo, ['_batch', Buffer.from(JSON.stringify(batchItems), 'utf8').toString('base64url')]);

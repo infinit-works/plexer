@@ -12,7 +12,7 @@ process.emitWarning = function (warning, ...args) {
 
 const sub = process.argv[2];
 const hookFallbackOutput = (e) => (e === "agy-pre-tool" || e === "agy-stop" || e === "agy-post-cascade-response" ? '{"decision":"allow"}\n' : "{}\n");
-const resolveEnvSessionId = (env = process.env) => env.PLEXER_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CURSOR_TRACE_ID || null;
+const resolveEnvSessionId = (env = process.env) => env.PLEXER_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CURSOR_TRACE_ID || null;
 for (const s of [process.stdout, process.stderr]) {
     s?.on?.("error", (err) => { if (err?.code === "EPIPE") process.exit(0); });
 }
@@ -214,7 +214,7 @@ if (sub === "_daemon") {
         process.exit((await runExecCommand(process.argv.slice(3), io)).exitCode);
     }
 
-    const READ_FAST_SUBCOMMANDS = new Set(["read", "view", "ask", "callers", "callees", "impact", "skeleton", "grep", "map", "tree", "ls", "files", "overview", "outline", "symbols", "trace", "blast", "diff", "dossier", "batch", "_batch", "status", "check", "health", "pack", "diag"]);
+    const READ_FAST_SUBCOMMANDS = new Set(["read", "view", "explore", "ask", "callers", "callees", "impact", "skeleton", "grep", "map", "tree", "ls", "files", "overview", "outline", "symbols", "trace", "blast", "diff", "dossier", "batch", "_batch", "status", "check", "health", "pack", "diag"]);
     const isMutatingHealth = sub === "health" && isMutatingHealthArgs(process.argv);
     const hasDirArg = (() => {
         for (let i = 2; i < process.argv.length; i++) {

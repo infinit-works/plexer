@@ -7,6 +7,7 @@ import { invalidateGraphCaches, loadGraphCached, loadGraphFileNodes } from '../.
 import { getOrBuildRepoDossier } from '../../context/dossier.js';
 import { envTruthy, wiringPath } from '../../context/node-file.js';
 import { driftCount, hasIncompatibleExtractor, isClean, probeDrift } from '../../graph/fingerprint.js';
+import { explore } from '../../graph/explore.js';
 import { ensureFreshGraph } from '../../graph/refresh.js';
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from '../../graph/root.js';
 import { readWorkspaceMeta } from '../../context/workspace-path.js';
@@ -31,6 +32,7 @@ import { queryPromptContext } from '../claude-hooks.js';
 import { getTerseDirective, shouldEmitTerseDirective } from '../prompt/terse.js';
 import { isHighOrExtraHighEffortInput, isNarrowPrompt, isOrchestratorInput, resolveBudgetTier } from '../prompt/budget.js';
 import {
+    behaviorQuestion, describesCode, isAppMessage, namesCode,
     PLAN_SLASH_RE, READ_ONLY_SLASH_RE, forbidsRepoReads, hasNegativeRepoAccessConstraint,
     isBroadMultiFileAuditPrompt, isConversationalOrMetaSlashPrompt, isGreenfieldNewFilePrompt,
     definitionLookupName, isLikelyEditSessionPrompt, isLocalDocumentTask, isSyntheticOrMetaPrompt, isTrivialDocOrLocalEditPrompt,
@@ -366,6 +368,8 @@ export function runSharedTurn0Query({ indexedDirs, rawPrompt, input, agyState, h
         ? queryMultiWorkspaceContext(targetDirs, distilled, queryOpts)
         : queryPromptContext(targetDirs[0], distilled, queryOpts);
     if (!askRaw) { agyState.isEditPrompt = likelyEditSession; return null; }
+    // Without a named file or symbol the matches are guesses, so point Claude at them and leave the source out.
+    if (hostKind === 'claude' && askRaw.hits && !namesCode(rawPrompt)) askRaw.hits = askRaw.hits.map((hit) => ({ ...hit, code: undefined }));
     const checked = new Set();
     const { ask } = applySeenSpansFilter(askRaw, agyState.seenSpans, '', (key) => {
         if (checked.has(key)) return;
@@ -760,6 +764,31 @@ function pendingIndexHint(root, prompt) {
     return null;
 }
 
+/** Explore answers a behavior question outright. When the match is doubtful, ranked pointers are the safer context. */
+function answerBehaviorQuestion(agyState, dir, rawPrompt) {
+    const question = behaviorQuestion(rawPrompt);
+    if (!question) return null;
+    const result = explore(dir, question);
+    if (!result.ok || (result.mode === 'flow' && !result.confident)) return null;
+    resetPromptState(agyState);
+    agyState.promptTurnCount = (agyState.promptTurnCount ?? 0) + 1;
+    agyState.turn0Matched = true;
+    const files = [...new Set(result.symbols.map((s) => s.file))].slice(0, 3);
+    recordWorkingSetFocus(agyState, files, result.symbols.slice(0, 3).map((s) => ({ kind: 'symbol', title: s.name })));
+    return result.text.replace(/^# explore: .*\n/, '[plexer] `plexer explore` already ran on this question. The lines below are current source, so treat them as read. For more, run `plexer explore "<symbols>"`.\n').trimEnd();
+}
+
+/** Adds recent failures, alerts, and edits: this session's after a compaction, otherwise only another session's. */
+function appendWorkingCapsule(agyState, dir, messages, opts, postCompact) {
+    if (!opts?.workingCapsule?.formatCapsule || !dir || agyState._capsuleEmittedForTurn) return;
+    try {
+        const capsule = opts.workingCapsule.formatCapsule(dir, { forSessionId: opts.sessionId || null, postCompact, maxBytes: 1200 });
+        if (!capsule) return;
+        messages.push(capsule);
+        agyState._capsuleEmittedForTurn = true;
+    } catch { /* non-fatal */ }
+}
+
 function appendTurn0Messages(agyState, indexedDirs, messages, { rawPrompt, input, hostKind, cfg, opts, verified, onMiss = null }) {
     const isReadOnlySub = Boolean(agyState.isReadOnlySubagent || isReadOnlySubagentInput(input, rawPrompt));
     if (isReadOnlySub) {
@@ -769,6 +798,15 @@ function appendTurn0Messages(agyState, indexedDirs, messages, { rawPrompt, input
             resetPromptState(agyState);
             return;
         }
+    }
+    if (hostKind === 'claude' && !describesCode(rawPrompt)) {
+        resetPromptState(agyState);
+        // A compaction drops what Claude had read, so restate the work in progress on the next message from the user.
+        const anchor = !isAppMessage(rawPrompt) && consumePostCompactAnchor(agyState, indexedDirs, input, opts, verified);
+        if (!anchor) return;
+        messages.push(anchor);
+        appendWorkingCapsule(agyState, indexedDirs[0], messages, opts, true);
+        return;
     }
     if (!isReadOnlySub && FOLLOW_UP_RE.test(rawPrompt.trim())) {
         resetPromptState(agyState);
@@ -811,7 +849,8 @@ function appendTurn0Messages(agyState, indexedDirs, messages, { rawPrompt, input
         }
         queryDirs = verifiedDirs;
     }
-    const txt = runSharedTurn0Query({ indexedDirs: queryDirs, rawPrompt, input, agyState, hostKind, deferSeenRecord: true, opts, workspaceCfg: cfg });
+    const flow = hostKind === 'claude' && queryDirs.length === 1 ? answerBehaviorQuestion(agyState, queryDirs[0], rawPrompt) : null;
+    const txt = flow ?? runSharedTurn0Query({ indexedDirs: queryDirs, rawPrompt, input, agyState, hostKind, deferSeenRecord: true, opts, workspaceCfg: cfg });
     const terse = shouldEmitTerseDirective(rawPrompt, txt, agyState, cfg) && getTerseDirective(cfg);
     const isRichFit = resolveBudgetTier(input, { qualityProfile: cfg?.qualityProfile }) === 'high';
     if (txt) {
@@ -842,19 +881,7 @@ function appendTurn0Messages(agyState, indexedDirs, messages, { rawPrompt, input
             || hasNegativeRepoAccessConstraint(rawPrompt) || isConversationalOrMetaSlashPrompt(rawPrompt)
             || isBroadMultiFileAuditPrompt(rawPrompt)),
     );
-    if (!suppressCapsule && opts?.workingCapsule?.formatCapsule && queryDirs[0] && !agyState._capsuleEmittedForTurn) {
-        try {
-            const capsule = opts.workingCapsule.formatCapsule(queryDirs[0], {
-                forSessionId: opts.sessionId || null,
-                postCompact: Boolean(opts._compacted || anchorMsg),
-                maxBytes: 1200,
-            });
-            if (capsule) {
-                messages.push(capsule);
-                agyState._capsuleEmittedForTurn = true;
-            }
-        } catch { /* non-fatal */ }
-    }
+    if (!suppressCapsule) appendWorkingCapsule(agyState, queryDirs[0], messages, opts, Boolean(opts._compacted || anchorMsg));
 }
 
 export async function handleAgySessionStart(input, opts = {}) {

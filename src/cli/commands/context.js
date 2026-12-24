@@ -30,7 +30,7 @@ export function cachedNearestPlexerRoot(dirPath, globalDir) {
 }
 
 const resolveSessionIdFromEnv = (env = process.env) =>
-    env.PLEXER_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CURSOR_TRACE_ID || null;
+    env.PLEXER_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CURSOR_TRACE_ID || null;
 
 export async function loadSessionStoreHelpers(root = null) {
     try {

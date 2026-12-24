@@ -25,7 +25,7 @@ import { formatContractBreaks } from '../../../blast/oracle/recheck.js';
 import { diffCodeContractSnapshots } from '../../../graph/contract-facts.js';
 import { compactStaleRef, formatImmediateRuntimeDrift, rememberContractChecks, rememberRuntimeDriftChecks } from '../contract-checks.js';
 import { runPostEditAstGuard, warmAstSlopModule } from '../ast-guard.js';
-import { collectCoupledArtifacts, formatDriftNudge, isIgnoredTestDriftLink } from '../drift-links.js';
+import { collectCoupledArtifacts, formatDriftNudge, isIgnoredTestDriftLink, isUntouchedReference } from '../drift-links.js';
 import { collectPostEditLspAdvisory } from '../lsp-delta.js';
 
 const HASH_COMMENT_EXTS = new Set('.py .pyi .pyw .sh .bash .zsh .fish .rb .yml .yaml .toml .pl .r .jl .tf .hcl .ps1 .mk .cfg .conf'.split(' '));
@@ -451,14 +451,14 @@ function markEmittedDriftForFile(agyState, absRoot, rel) {
     agyState.emittedDriftFilesByRepo[absRoot] = list.slice(-40);
 }
 
-export function buildCrossArtifactDriftNudge(repoRoot, rel, agyState, { toolArgs = null, rawText = '', prefix = '', getGraph = null } = {}) {
+export function buildCrossArtifactDriftNudge(repoRoot, rel, agyState, { toolArgs = null, rawText = '', prefix = '', getGraph = null, touchedOnly = false } = {}) {
     const normRel = repoRoot && rel && agyState ? normalizeRelFile(rel) : '';
     const absRoot = normRel ? resolve(repoRoot) : '';
     if (!normRel || agyState.emittedDriftFilesByRepo?.[absRoot]?.includes(normRel)) return null;
     const graph = loadGraphForRepo(repoRoot, { getGraph });
     if (!graph) return null;
     const coupled = collectCoupledArtifacts(graph, [normRel], getFileNodes(graph, normRel).map((n) => n.id).filter(Boolean), {
-        contextText: rawText || extractEditDiffText(toolArgs), maxItems: 3, excludePath: makeDriftExcludePath(repoRoot, agyState, normRel, prefix),
+        contextText: rawText || extractEditDiffText(toolArgs), maxItems: 3, touchedOnly, contextIsCommand: Boolean(rawText), excludePath: makeDriftExcludePath(repoRoot, agyState, normRel, prefix),
     });
     const msg = coupled.length ? formatDriftNudge(normRel, coupled, 180) : null;
     if (msg) markEmittedDriftForFile(agyState, absRoot, normRel);
@@ -500,7 +500,7 @@ function computeFallbackSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         if (!tests.length) addT(tl.testsForFile?.(rel));
     } catch { /* optional */ }
     const driftLinks = collectCoupledArtifacts(graph, [rel], fileNodes.map((n) => n.id).filter(Boolean), { contextText: opts.contextText || '', maxItems: 3, excludePath: opts.excludePath })
-        .map((c) => ({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) }));
+        .map((c) => ({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.touched ? { touched: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) }));
     return { file: rel, symbols: targetSyms.map((n) => ({ name: n.name, kind: n.kind, span: n.span || '' })), callers, tests: tests.slice(0, 3), driftLinks };
 }
 
@@ -538,7 +538,7 @@ function mergeImpactDriftLinks(graph, rel, impact, { contextText, excludePath, u
                 seen.add(c.path);
                 const md = migDirOf(c.path);
                 if (md) seenMigDirs.add(md);
-                merged.push({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) });
+                merged.push({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.touched ? { touched: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) });
             }
         }
         for (const d of impact.driftLinks ?? []) {
@@ -574,7 +574,7 @@ function fetchRawPostEditImpact({ graph, repoRoot, rel, agyState, toolArgs, touc
     if (!fallback.driftLinks.length) {
         fallback.driftLinks = collectCoupledArtifacts(graph, [rel], getFileNodes(graph, rel).map((n) => n.id).filter(Boolean), { contextText, maxItems: 3, excludePath: uneditedExcludePath })
             .filter((c) => c.isRuntime)
-            .map((c) => ({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) }));
+            .map((c) => ({ target: c.path, relation: c.relation, kind: c.label, label: c.label, ...(c.exactContract ? { exactContract: true } : {}), ...(c.matchesContext ? { matchesContext: true } : {}), ...(c.touched ? { touched: true } : {}), ...(c.broadDoc ? { broadDoc: true } : {}) }));
     }
     return fallback;
 }
@@ -638,7 +638,7 @@ function resolveFilteredPostEditImpact(ctx) {
     const hubMinCallers = Number(opts.postEditHubMinCallers ?? opts.envFlags?.postEditHubMinCallers ?? mwCfg.postEditHubMinCallers ?? 3);
     const rawImpact = fetchRawPostEditImpact(ctx);
     const keepDocDrift = (d) => !(d && (d.label === 'doc' || d.kind === 'doc' || DOC_DRIFT_TARGET_RE.test(String(d.target ?? '')))) || !d.broadDoc || Boolean(d.exactContract || d.matchesContext || hasSignatureEdit || hasException);
-    const structuralDrift = (rawImpact.driftLinks ?? []).filter(keepDocDrift);
+    const structuralDrift = (rawImpact.driftLinks ?? []).filter((d) => keepDocDrift(d) && !(opts.touchedOnly && !hasSignatureEdit && !hasException && isUntouchedReference(d)));
     const batchEdited = opts?.batchEditedFiles instanceof Set ? opts.batchEditedFiles : null;
     const promptEdited = Array.isArray(agyState?.editedFilesInPrompt) ? new Set(agyState.editedFilesInPrompt) : null;
     const isAlreadyUpdatedCaller = (c) => {

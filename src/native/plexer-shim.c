@@ -1273,7 +1273,7 @@ static bool is_read_fast_sub(const char *sub) {
     static const char *const subs[] = {
         "read", "view", "ask", "callers", "callees", "impact", "skeleton",
         "grep", "map", "tree", "ls", "files", "overview", "outline", "symbols", "trace",
-        "blast", "diff", "pack", "diag", "dossier", "batch", "_batch", "status",
+        "blast", "diff", "explore", "pack", "diag", "dossier", "batch", "_batch", "status",
         "check", "health"
     };
     for (size_t i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
@@ -1373,6 +1373,7 @@ static const char *resolve_env_session_id(void) {
     const char *v;
     if ((v = env_nonempty("PLEXER_SESSION_ID")) != NULL) return v;
     if ((v = env_nonempty("ANTIGRAVITY_CONVERSATION_ID")) != NULL) return v;
+    if ((v = env_nonempty("CLAUDE_CODE_SESSION_ID")) != NULL) return v;
     if ((v = env_nonempty("CLAUDE_SESSION_ID")) != NULL) return v;
     if ((v = env_nonempty("CODEX_THREAD_ID")) != NULL) return v;
     if ((v = env_nonempty("CODEX_SESSION_ID")) != NULL) return v;
@@ -2126,7 +2127,8 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     if (!append_env_str_field(req, &first, "cursorProjectDir", env_nonempty("CURSOR_PROJECT_DIR"))) return false;
     if (!append_env_str_field(req, &first, "plexerSessionId", env_nonempty("PLEXER_SESSION_ID"))) return false;
     if (!append_env_str_field(req, &first, "antigravityConversationId", env_nonempty("ANTIGRAVITY_CONVERSATION_ID"))) return false;
-    if (!append_env_str_field(req, &first, "claudeSessionId", env_nonempty("CLAUDE_SESSION_ID"))) return false;
+    const char *claude_sid = env_nonempty("CLAUDE_CODE_SESSION_ID");
+    if (!append_env_str_field(req, &first, "claudeSessionId", claude_sid ? claude_sid : env_nonempty("CLAUDE_SESSION_ID"))) return false;
     if (!append_env_str_field(req, &first, "codexThreadId", env_nonempty("CODEX_THREAD_ID"))) return false;
     if (!append_env_str_field(req, &first, "codexSessionId", env_nonempty("CODEX_SESSION_ID"))) return false;
     if (!append_env_str_field(req, &first, "cursorTraceId", env_nonempty("CURSOR_TRACE_ID"))) return false;
