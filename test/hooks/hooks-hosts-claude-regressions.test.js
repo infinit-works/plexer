@@ -237,6 +237,7 @@ describe('Worker 3 regression tests (hooks, hosts, Claude integration)', () => {
                 claudeOk.components.map((c) => [c.id, c.status]),
                 [
                     ['claude-skill', 'configured'],
+                    ['claude-health-skill', 'configured'],
                     ['claude-global-shim', 'configured'],
                     ['claude-global-hooks', 'configured'],
                     ['claude-global-mcp', 'configured'],

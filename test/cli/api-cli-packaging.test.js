@@ -296,7 +296,7 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
         const agentsMd = readFileSync(join(REPO_ROOT, "rules", "AGENTS.md"), "utf8").trim();
         assert.equal(agentsMd, antigravityPluginRules().trim());
         assert.match(agentsMd, /Trace & After Edits/);
-        assert.match(agentsMd, /plexer pack <sym>` or `plexer pack --for-bug "<symptom>"`/);
+        assert.match(agentsMd, /plexer explore "<question or symbols>"`[\s\S]*`plexer pack --for-bug "<symptom>"`/);
         assert.equal(agentsMd.includes("plexer pack <sym> [--for-bug]"), false);
 
         for (const [label, text] of [
@@ -307,7 +307,7 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
         ]) {
             assert.equal(text.includes("Use Turn-0 `[plexer]` context first"), false, `${label} must omit Turn-0 hook phrase`);
             assert.equal(text.includes("Check `[plexer]` impact/drift first"), false, `${label} must omit impact/drift hook phrase`);
-            assert.match(text, /plexer pack <sym>` or `plexer pack --for-bug "<symptom>"`/);
+            assert.match(text, /plexer explore "<question or symbols>"`[\s\S]*`plexer pack --for-bug "<symptom>"`/);
         }
     });
 
@@ -342,7 +342,7 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
 
     it("keeps SKILL.md, README.md, MIGRATION-v3.md, package.json, release.yml, and bench duplicates clean", () => {
         const skillMd = readFileSync(join(REPO_ROOT, "SKILL.md"), "utf8");
-        assert.match(skillMd, /plexer pack <file:sym \| --for-bug <symptom> \| --for-edit <target> \| --query <q>> \[--budget <bytes>\]/);
+        assert.match(skillMd, /plexer explore "/);
 
         const readme = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
         assert.match(readme, /\*\*Claude Code\*\* \| Skill \+ hooks \|/);

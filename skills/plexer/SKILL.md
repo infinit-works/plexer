@@ -1,17 +1,41 @@
 ---
 name: plexer
 description: >-
-  `plexer` CLI code-graph workflow for symbol search, exact span reads, caller
-  tracing, post-edit blast radius, and safe refactors. Activate for `/plexer`
-  or cross-file tracing when `[plexer]` Turn-0 context is absent. Skip for
-  simple local edits, docs/config tweaks, or `plexer-health`.
+  Finds the code behind a request using a local code graph of this repository.
+  One `plexer explore` call returns the relevant source with its callers, call
+  paths, and what a change would break. Load it first, before grepping or
+  reading files, when a request to fix, add, change, improve, or remove
+  something does not say which file to edit, and for questions about how
+  something works, where it lives, what uses it, or what breaks if it changes.
+  Also use for /plexer and for renames, moves, or signature changes across
+  files. Skip for edits to one known file, docs, config, git, running commands,
+  and codebase health audits (`plexer-health`).
 ---
 
 # Plexer (`/plexer`)
 
-If hooks fail, use the CLI or MCP, warn once and list unverified checks before finishing. Inspect local wiring with `plexer setup --check`.
+Start with one call:
 
-- **Locate & Inspect:** `plexer ask "<q>"`, `plexer grep "<pat>" [--in <dirs...>] [-C <n>]`, `plexer skeleton <files...>` (symbol outline), `plexer read <file:sym|Lx-Ly ...> [--fold|--skeleton|--full]`, `plexer pack <file:sym | --for-bug <symptom> | --for-edit <target> | --query <q>> [--budget <bytes>]` (one-shot body+contracts+callers+tests+history bundle), `plexer map [dir]` (aliases: `tree`, `ls`, `files`), `plexer status`.
-- **Trace, Verify & Diagnostics:** `plexer callers <sym> [--links] [--lsp] [--limit <n>]`, `plexer trace <sym|file> [--up|--down] [--depth <n>]` (bidirectional entrypoints -> target -> sinks/artifacts), `plexer blast [--diff [base] | --file <path>] [--lsp]` (with `WILL BREAK`/`LIKELY`/`MAY` tiers), `plexer diff`, `plexer test [targets...]`, `plexer diag [file]` (warm LSP / incremental type-checker diagnostics).
-- **Batch & Refactor:** `plexer batch "<cmd1> ;; <cmd2>"` (also accepts bare `file:Lx-Ly` / `file:sym`, `cmd:arg` shorthands, `--files`, stdin/heredoc, or declarative JSON DAG steps with `id`/`after`/`on`/`$id.top`), `plexer edit <file:sym|Lx-Ly> [--insert-before|--insert-after|--delete|--lsp|--strict-lsp|--test|--rollback-on-fail]` (alias: `patch`), `plexer rename <file:sym> <new> [--lsp] [--test] [--rollback-on-fail] [--dry-run]`, `plexer move <src> <dst> [--test] [--dry-run]`, `plexer refactor <change-signature|extract|prune-dead|split-file> ... [--apply --test --rollback-on-fail]`.
-- Output is already bounded (skip `| head`/`| tail`). `view`, `callees`, and `impact` remain accepted aliases.
+```bash
+plexer explore "how does an upload get retried when storage fails"   # the flow, with source
+plexer explore "handleUpload writeBlob"                              # the call path between symbols
+plexer explore "src/upload/store.js:storeWithRetry"                  # one symbol: body, callers, tests, impact
+```
+
+It prints line-numbered source from the current files, so treat those lines as already read and edit from them. Read only what it says it left out. If the first answer misses, ask again with a symbol name it showed you or a word the code would use.
+
+## Pick the next step
+
+- **Find text:** `plexer grep "<pattern>" --in src` groups hits by the function around them. Plain `rg` is fine for docs, logs, and config.
+- **Read more:** `plexer read a.js:parseRow b.js:L10-L40` takes several symbols or ranges at once.
+- **Before changing shared code:** `plexer callers <symbol>` lists every call site.
+- **Change many files:** `plexer rename <file:symbol> <new>`, `plexer move <src> <dst>`, or `plexer refactor change-signature`. Add `--dry-run` to preview and `--test` to verify.
+- **After editing:** `plexer blast --diff` lists affected callers, tests, docs, and config. `plexer test` runs only the tests your change reaches.
+
+Combine independent lookups in one call: `plexer batch "read a.js:L1-L40" "callers parseRow"`. Run `plexer --help` or `plexer <command> --help` for everything else.
+
+## Know the limits
+
+The graph is static. Calls made through reflection, macros, or string lookups can be missing, so "no static call path" does not prove two things are unrelated. Before a breaking change, grep for the name as well.
+
+If a command fails or the repository has no `plexer/` index, use your normal tools and say so once. `plexer build` creates the index, and `plexer setup --check` inspects the wiring.

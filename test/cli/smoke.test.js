@@ -239,8 +239,8 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
 
             // Scoped to ["claude"]: must not touch .codex or .gemini
             const res = runGlobalSetup({ home, agents: ["claude"] });
-            assert.equal(res.skills.length, 1);
-            assert.equal(res.skills[0].id, "claude-skill");
+            assert.deepEqual(res.skills.map((s) => s.id), ["claude-skill", "claude-health-skill"]);
+            assert.ok(existsSync(join(home, ".claude", "skills", "plexer-health", "SKILL.md")));
             assert.equal(existsSync(join(home, ".gemini", "config", "hooks.json")), false);
             assert.equal(existsSync(join(home, ".codex", "hooks.json")), false);
             assert.ok(lstatSync(join(home, ".local", "bin", "plexer")).isSymbolicLink());

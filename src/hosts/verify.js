@@ -21,8 +21,8 @@ const state = (ok) => ok ? 'configured' : 'stale';
 function inspect(target, pkg, platform, shims) {
     const { id, path } = target;
     if (!existsSync(path)) return 'missing';
-    if (id === 'agents-skill' || id === 'claude-skill' || id === 'gemini-skill') {
-        return state(same(path, pkg) && existsSync(join(path, 'SKILL.md')));
+    if (target.kind === 'skill' && target.source) {
+        return state(same(path, target.source) && existsSync(join(path, 'SKILL.md')));
     }
     if (id === 'codex-hook-shim' || id === 'claude-global-shim' || id === 'gemini-hook-shim-global') {
         return state(read(path) === hooksShim(claudeDistDir()));

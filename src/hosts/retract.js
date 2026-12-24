@@ -253,8 +253,10 @@ function addGlobalTargets(add, home, opts, exclude, sets) {
         add('claude', shim.path, shim.what, 'global', (a) => removeFile(shim.path, a));
         add('claude', settings.path, settings.what, 'global', (a) => stripClaudeSettings(settings.path, a));
         add('claude', mcp.path, mcp.what, 'global', (a) => removeJsonKey(mcp.path, 'mcpServers', a));
-        const sl = join(home, '.claude', 'skills', 'plexer');
-        add('claude', sl, 'plexer skill symlink', 'global', (a) => removeSymlink(sl, a));
+        for (const name of ['plexer', 'plexer-health']) {
+            const link = join(home, '.claude', 'skills', name);
+            add('claude', link, `${name} skill symlink`, 'global', (a) => removeSymlink(link, a));
+        }
     }
     if (!exclude.has('agents')) {
         for (const t of sets.codexHooks) {

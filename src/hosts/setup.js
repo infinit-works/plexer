@@ -62,10 +62,16 @@ function resolveGlobalBinEntry(pkgRoot) {
 function globalSkillTargets(c, opts) {
     if (opts.skills === false) return [];
     const hosts = [c.wantAgents && 'agents', c.wantClaude && 'claude', c.hasGemini && 'gemini'];
-    return hosts.filter(Boolean).map((hostId) => ({
-        hostId, id: `${hostId}-skill`, path: join(c.home, `.${hostId}`, 'skills', 'plexer'),
+    const targets = hosts.filter(Boolean).map((hostId) => ({
+        hostId, id: `${hostId}-skill`, path: join(c.home, `.${hostId}`, 'skills', 'plexer'), source: c.pkgRoot,
         scope: 'global', kind: 'skill', what: 'plexer skill symlink',
     }));
+    // Claude Code reads one skill per directory, so the package link alone hides the health skill.
+    if (c.wantClaude) targets.push({
+        hostId: 'claude', id: 'claude-health-skill', path: join(c.home, '.claude', 'skills', 'plexer-health'),
+        source: join(c.pkgRoot, 'skills', 'plexer-health'), scope: 'global', kind: 'skill', what: 'plexer-health skill symlink',
+    });
+    return targets;
 }
 
 export function globalSetupTargets(opts = {}) {
@@ -102,7 +108,7 @@ export function runGlobalSetup(opts = {}) {
         const cliEntry = resolveGlobalBinEntry(c.pkgRoot);
         results.bin.push(ensureSymlink('plexer-bin', join(c.binDir, 'plexer'), cliEntry, 'file'));
     }
-    results.skills = globalSkillTargets(c, opts).map(({ id, path }) => ensureSymlink(id, path, c.pkgRoot));
+    results.skills = globalSkillTargets(c, opts).map(({ id, path, source }) => ensureSymlink(id, path, source));
     if (opts.hooks !== false) {
         if (c.hasClaude) results.hooks.push(...installClaudeGlobal(c.home, { hooks: true, mcp: false, platform: opts.platform }));
         if (c.hasCodex) results.hooks.push(...installCodexHooks(c.home));

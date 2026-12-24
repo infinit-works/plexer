@@ -66,7 +66,7 @@ const COMMAND_SPECS = [
         s("section", "--section", "extract a Markdown heading section from a spill log file"),
         s("limit", "--limit", "max lines per span", { short: "-n" }), s("maxBytes", "--max-bytes", "max output byte budget"), OPT_JSON, ...OPT_REFRESH,
     ], { aliases: ["view"] }),
-    cmd("batch", "Run multiple plexer commands via ';;'-separated inline args, bare file:span/cmd:arg shorthands, --files, --stdin/heredoc, or JSON arrays", [pos("payload", { variadic: true, optional: true })], [
+    cmd("batch", "Run multiple plexer commands via ';;'-separated inline args, bare file:span/cmd:arg shorthands, --files, --stdin/heredoc, JSON arrays, or JSON steps with id/after/on that reuse earlier output as $id.top", [pos("payload", { variadic: true, optional: true })], [
         bf("stdin", "--stdin", "read batch commands or JSON payload from stdin"), s("maxBytes", "--max-bytes", "stdout water-fill cap in bytes (default 8800)"),
         s("maxLines", "--max-lines", "max lines per read span (forwarded to read ops)"),
         bf("full", "--full", "forward --full to read/view ops and widen batch cap"),

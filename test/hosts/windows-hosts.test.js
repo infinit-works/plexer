@@ -29,9 +29,9 @@ test('Windows setup uses npm commands, links package directories and runs Antigr
     assert.deepEqual(first.bin, []);
     assert.equal(first.shim, undefined);
     assert.equal(existsSync(join(home, '.local', 'bin', 'plexer')), false);
-    assert.equal(first.skills.length, 3);
+    assert.equal(first.skills.length, 4);
     assert.deepEqual(first.skills.map((item) => item.path), targets.filter((item) => item.kind === 'skill').map((item) => item.path));
-    for (const item of first.skills) assert.equal(realpathSync(item.path), realpathSync(pkg));
+    for (const item of first.skills) assert.equal(realpathSync(item.path), realpathSync(item.id === 'claude-health-skill' ? join(pkg, 'skills', 'plexer-health') : pkg));
     for (const file of ['bin/plexer-hook-client.cjs', 'src/util/ipc.cjs', 'rules/AGENTS.md', 'assets/logo.svg']) {
         assert.equal(realpathSync(join(plugin, file)), realpathSync(join(pkg, file)));
     }

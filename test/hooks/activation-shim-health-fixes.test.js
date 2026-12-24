@@ -407,7 +407,7 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
         assert.equal(rulesText, antigravityPluginRules().trim());
         const core = canonicalCoreRules();
         for (const phrase of [
-            "plexer pack <sym>",
+            "plexer explore",
             'plexer pack --for-bug "<symptom>"',
             "trace <sym> [--depth <n>]",
             "JSON DAG",
