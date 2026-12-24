@@ -34,6 +34,7 @@ export const FRONTIER_D_STANDARD_START_MS = Date.parse("2026-12-01T00:00:00Z");
  *  - Codex-Tier:  $2.50 in / $0.25 cache read (90% off) / $15.00 out+reasoning
  */
 export const MODEL_PRICING_USD_PER_M = {
+    "claude-opus-5-6": { uncachedInput: 4.0, cacheWrite: 5.0, cacheWrite1h: 8.0, cacheRead: 0.2, output: 20.0 },
     "claude-opus-5-5": { uncachedInput: 4.0, cacheWrite: 5.0, cacheWrite1h: 8.0, cacheRead: 0.2, output: 20.0 },
     "claude-sonnet-5-5": { uncachedInput: 2.0, cacheWrite: 2.5, cacheWrite1h: 4.0, cacheRead: 0.1, output: 10.0 },
     "frontier-a": { uncachedInput: 3.0, cacheWrite: 3.0, cacheRead: 0.15, output: 15.0 },
@@ -83,6 +84,12 @@ export const MODEL_PRICING_METADATA = {
             cacheReadDiscountPct: 95,
             thinkingBilledAsOutput: true,
             source: "Dec 2026 Frontier-D list API rates ($2.00/$0.10/$10.00 intro through 2026-11-30; $4.00/$0.20/$20.00 standard from 2026-12-01)",
+        },
+        "claude-opus-5-6": {
+            ...MODEL_PRICING_USD_PER_M["claude-opus-5-6"],
+            cacheReadDiscountPct: 95,
+            thinkingBilledAsOutput: true,
+            source: "https://platform.claude.com/docs/en/models/opus-5-6/overview (Dec 21, 2026: $4 in, $0.20 cache read, $5/$8 cache write, $20 out)",
         },
         "claude-opus-5-5": {
             ...MODEL_PRICING_USD_PER_M["claude-opus-5-5"],
@@ -176,6 +183,7 @@ export function resolveModelPricing(modelName = "claude-sonnet-5-5", timestampMs
     };
     if (!raw) return pick("claude-sonnet-5-5", true);
     if (MODEL_PRICING_USD_PER_M[raw]) return pick(raw, false);
+    if (raw.includes("opus-5-6")) return pick("claude-opus-5-6", false);
     if (raw.includes("opus")) return pick("claude-opus-5-5", false);
     if (raw.includes("sonnet")) return pick("claude-sonnet-5-5", false);
     if (raw.includes("frontier-a")) return pick("frontier-a", false);

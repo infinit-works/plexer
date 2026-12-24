@@ -21,6 +21,12 @@ export const V3_REPOS = [
     ...Object.keys(OBFUSCATION_SPECS),
 ];
 
+/** Copies an indexed repository. Node's `cpSync` rounds mtimes to milliseconds, which makes every file look edited. */
+export function copyRepoExact(from, to) {
+    if (process.platform === "win32") cpSync(from, to, { recursive: true, preserveTimestamps: true });
+    else execFileSync("cp", ["-a", from, to]);
+}
+
 export function ensureV3Bases({ force = false, only = null } = {}) {
     const cleanRoot = join(V3_BASE_DIR, "clean");
     const indexedRoot = join(V3_BASE_DIR, "indexed");

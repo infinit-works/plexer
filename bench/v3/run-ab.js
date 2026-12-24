@@ -23,7 +23,7 @@ import { STRESS_TASKS, verifyStressHoldoutLockFile } from "./stress-tasks.js";
 import { REALISTIC_BASE_BENCH_ADDENDUM, REALISTIC_TASKS, verifyRealisticHoldoutLockFile } from "./realistic-tasks.js";
 import { EDGE_TASKS, verifyEdgeHoldoutLockFile } from "./edge-tasks.js";
 import { PEAK_TASKS, verifyPeakHoldoutLockFile } from "./peak-tasks.js";
-import { ensureV3Bases, PLEXER_ROOT, V3_BASE_DIR } from "./ensure-base.js";
+import { copyRepoExact, ensureV3Bases, PLEXER_ROOT, V3_BASE_DIR } from "./ensure-base.js";
 import { createSpendQueue, liveBudget, measuredCost } from "../live-budget.js";
 import { auditSourceAntiGaming, auditSuiteLeakage } from "../audit-leakage.js";
 import { collectBenchProvenance, computeApiCostUsd, MODEL_PRICING_USD_PER_M, PRICING_TABLE_VERSION, resolveModelPricing } from "../cost-model.js";
@@ -88,7 +88,7 @@ function toClaudeCliModelId(modelCfg) {
     return m.replace(/-(?:low|medium|high|xhigh)$/i, "");
 }
 
-const BASE_BENCH_PROMPT = [
+export const BASE_BENCH_PROMPT = [
     "You are an expert software engineer working directly inside this repository.",
     "Be accurate, thorough, and concise. Cite exact file paths, symbol names, and line numbers when answering code analysis questions.",
     "When implementing code changes, edit the repository files cleanly and run the existing test suite to verify.",
@@ -635,7 +635,7 @@ async function runSingleArm({
             rmSync(join(workDir, "plexer"), { recursive: true, force: true });
         }
     } else {
-        cpSync(srcBase, workDir, { recursive: true, preserveTimestamps: true });
+        copyRepoExact(srcBase, workDir);
     }
     if (typeof task.setupOverlay === "function") {
         task.setupOverlay(workDir);

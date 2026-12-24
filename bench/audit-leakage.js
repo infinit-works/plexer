@@ -12,6 +12,7 @@ import { V3_TASKS } from "./v3/tasks.js";
 import { STRESS_TASKS } from "./v3/stress-tasks.js";
 import { REALISTIC_TASKS, verifyRealisticHoldoutLockFile } from "./v3/realistic-tasks.js";
 import { EDGE_TASKS, verifyEdgeHoldoutLockFile } from "./v3/edge-tasks.js";
+import { FLOW_TASKS } from "./v3/flow-tasks.js";
 import { PEAK_TASKS, verifyPeakHoldoutLockFile } from "./v3/peak-tasks.js";
 import { ALL_DRIFT_TASKS, FORBIDDEN_DRIFT_LEAK_RE, verifyDriftHoldoutLockFile } from "./drift-tasks.js";
 import { ALL_DRIFT_HARD_TASKS, verifyDriftHardHoldoutLockFile } from "./drift-hard-tasks.js";
@@ -74,7 +75,7 @@ function walkAuditFiles(dir, out = []) {
  * - all obfuscated/procedural target symbol names (`length >= 8`)
  * - all benchmark task IDs
  */
-export function deriveBenchmarkForbiddenTokens(tasks = [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS, ...PILLARS_TASKS]) {
+export function deriveBenchmarkForbiddenTokens(tasks = [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...FLOW_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS, ...PILLARS_TASKS]) {
     const repos = new Set();
     const symbols = new Set();
     const taskIds = new Set();
@@ -581,7 +582,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
             pillarsAudit.passed = false;
         }
         const existingSuiteRepos = new Set(
-            [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS]
+            [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...FLOW_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS]
                 .map((t) => t?.repo)
                 .filter(Boolean)
         );

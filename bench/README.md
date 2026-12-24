@@ -65,9 +65,9 @@ Every suite in `bench/v3/` enforces seven controls against memorization, leakage
 
 ---
 
-## 3. Offline `$0` Verification Gates (`npm run eval:zero`, 17 Gates)
+## 3. Offline `$0` Verification Gates (`npm run eval:zero`, 18 Gates)
 
-The Linux CI job in `.github/workflows/release.yml` runs `npm run eval:zero` (test suite + 16 offline benchmarks) plus `npm run health:gate`. Measured results on `v4.0.0` (all 17 gates + `health:gate` pass in ~49s):
+The Linux CI job in `.github/workflows/release.yml` runs `npm run eval:zero` (test suite + 17 offline benchmarks) plus `npm run health:gate`. Measured results on `v4.0.0` (gates 1 to 17 + `health:gate` pass in ~49s):
 
 | # | Command | Scope | Measured Result (`v4.0.0`) |
 | :-: | :--- | :--- | :--- |
@@ -88,6 +88,7 @@ The Linux CI job in `.github/workflows/release.yml` runs `npm run eval:zero` (te
 | 15 | `npm run bench:viz` | Native ESM across `files`, `symbols`, `context`, `treemap`, `outline` (`1k`-`50k`) | **PASS**: at `50k`, `gzip -96.95%` (`991KB / 32,518KB`) + `304`, `files p95=1.68ms`, `symbols p95=9.21ms`, `hitTest=0ms` |
 | 16 | `npm run bench:peak` | 8-pillar Peak-Ceiling comparative benchmark (`2.82s`) | **PASS** (`8/8`: signature refactor `38/38` `-98.7%` calls, impact test `2/2` `-91.9%` wall / `-99.9%` stdout, 6-hop trace `6/6` `-86%` bytes, move `33/33` `0` broken links, 3-repo workspace `3/3`, 10-turn read-delta `-86.8%`, health cleanup `20/20` `37.5->68`, `luau-lsp` `6/6` vs `0/6` grep) |
 | 17 | `npm run bench:balanced` | Lookup, small edit, and multi-file rename | **PASS** (`lookup 69ms/90B`, `small edit 132ms/169B`, `multi-file 145ms/103B`, equal-weight mean `115ms/121B`) |
+| 18 | `npm run bench:explore` | `plexer explore` against `ask`: hand-traced call paths for 18 questions, 4 symbol pairs, and 2 single symbols (`14` train + `10` holdout), plus 7 off-topic questions the prompt hook must ignore | **PASS** (added after `v4.0.0`): holdout recall `87.2%` against `51.3%` for `ask`, train `75.9%` against `50.0%`, every answer `<=8 KB`, hook answers `17/18` questions and `0/7` off-topic. `ask` still wins `E10` (`3/3` against `1/3`) |
 
 Self-health check (`node bin/plexer.js health --no-daemon --no-refresh --no-save --summary --json`): **Objective `88.2/100` (Grade B)** (`0.80s`, `0` active critical, `0` active high, `1` waived synthetic fixture; `Dead Code 92.8`, `Duplication 98.9`, `Architecture 96.2`, `AI Slop 64.3`, `Integrity 97.9`). `npm run health:gate` passes.
 
@@ -102,6 +103,14 @@ Run both commands from the repository root with dependencies cached in npm. Each
 
 To verify or repair host wiring in a repository, run `plexer setup --check --agents codex,antigravity --mcp --json` (exits nonzero if components are missing or stale) or `plexer setup --agents codex,antigravity --mcp`. Set `CODEX_HOME` for custom Codex profiles and `PLEXER_DIR` if `<repo>/plexer/` is already occupied. On Windows PowerShell with restricted execution policies, invoke `plexer.cmd`.
 
+### Claude Code Checks
+
+Two more scripts check behavior on Claude Code. Neither is part of `eval:zero`, because one needs your own session history and the other costs money.
+
+`npm run bench:claude` replays your past Claude Code prompts and tool calls through the current hooks and reports how many of the files they suggest Claude went on to open. Run it with `--extract` first to freeze a dataset, then compare two checkouts on the same input with `--src <checkout>`. The dataset holds your prompts, so it stays in `~/.local/share/plexer-bench` and reports print totals only. Opening a file is a lower bound on usefulness, because context can also answer a prompt outright.
+
+`npm run bench:trigger -- --live --max-usd <amount>` compares skill descriptions. Each run is one real Claude Code turn on a prompt that should load the skill or one that should not.
+
 ---
 
 ## 4. Reproducing Benchmarks
@@ -109,7 +118,7 @@ To verify or repair host wiring in a repository, run `plexer setup --check --age
 Live runs require `--live --max-usd <amount>`. Set `PLEXER_BENCH_MODEL_MAP` as a JSON env var if mapping anonymized aliases (`frontier-a-high`, `frontier-c-high`, `orchestrator-frontier-a`) to local provider CLI model names at runtime; runners automatically reverse-map transcript model IDs back to anonymized keys before writing output JSONs.
 
 ```bash
-# 1. Run all 17 offline gates + self-health gate
+# 1. Run all 18 offline gates + self-health gate
 npm run eval:zero
 npm run health:gate
 
