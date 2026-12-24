@@ -7,7 +7,7 @@ import { isWithinRoot, tryRealpath } from '../../util/fs.js';
 import { escapeRegExp, resolveSafeRepoFile } from '../../util/spans.js';
 import { extractCodeContractSnapshot, readImportedFiles } from '../../graph/contract-facts.js';
 import { isTestPath } from '../../util/paths.js';
-import { linesWithoutComments, passesFlag, programRuns } from './commands.js';
+import { lacksFlag, linesWithoutComments, programRuns } from './commands.js';
 import { findRemovedUses } from './removed-uses.js';
 import {
     MAX_ORACLE_FILE_BYTES, extractExportedSymbols, findBalancedClose, langForFile,
@@ -322,6 +322,8 @@ function migrationDirHasColumn(rootDir, artifactPath, col, sqlCache = null) {
     return false;
 }
 
+const definesSubcommands = (text) => /\badd_subparsers\s*\(|@\w+\.group\b/.test(text) || text.match(/\.command\s*\(/g)?.length > 1;
+
 function collectMissingRequiredAdditions(check, codeText, artText, afterSnap) {
     const { requiredAdditions, artifactPath } = check;
     const missing = [];
@@ -337,10 +339,10 @@ function collectMissingRequiredAdditions(check, codeText, artText, afterSnap) {
         if (!req || !codeText.includes(req)) continue;
         if (req.startsWith('--')) {
             if (!afterSnap.requiredCliFlags.has(req)) continue;
-            if (!isCmdArtifact) continue;
+            // The flag may belong to a subcommand that the artifact does not run.
+            if (!isCmdArtifact || definesSubcommands(codeText)) continue;
             runs ??= programRuns(check, linesWithoutComments(artifactPath, artText));
-            // A command can take its flags from a variable.
-            if (runs.some((args) => !passesFlag(args, req) && !args.some(({ word }) => /^\$(?:[@*]|\w*(?:ARGS|FLAGS|OPTS))/.test(word)))) missing.push({ ref: req, text: `lacks ${req}` });
+            if (runs.some((args) => lacksFlag(args, req))) missing.push({ ref: req, text: `lacks ${req}` });
             continue;
         }
         if (ENV_KEY_TOKEN_RE.test(req) && isCmdArtifact && (req.includes('_') || codeReferencesEnvKey(codeText, req))) {
@@ -380,9 +382,9 @@ function collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText
 export function recheckRuntimeArtifactDrift(rootDir, check) {
     const {
         file, artifactPath, tokens = [], signatureChanges = [], requiredAdditions = [], requiredSchemaCols = [],
-        removedRoutes = [], removedMethods = [], addedNames = [], mountPrefixes = [], via = null, editedFiles = [],
+        removedRoutes = [], removedMethods = [], renamedEnvKeys = [], mountPrefixes = [], via = null, editedFiles = [],
     } = check ?? {};
-    const checksUse = tokens.length || removedRoutes.length || removedMethods.length;
+    const checksUse = tokens.length || renamedEnvKeys.length || removedRoutes.length || removedMethods.length;
     if (!file || !artifactPath || !(checksUse || signatureChanges.length || requiredAdditions.length || requiredSchemaCols.length)) return [];
     const codeText = readOracleFile(rootDir, file);
     const artText = readOracleFile(rootDir, artifactPath);
@@ -392,8 +394,9 @@ export function recheckRuntimeArtifactDrift(rootDir, check) {
         const imported = readImportedFiles(rootDir, file, codeText);
         const edited = editedFiles.filter((f) => f !== file && f !== artifactPath && !isTestPath(f) && RECHECK_SUPPORTED_LANGS.has(langForFile(f)));
         const uses = findRemovedUses({
-            rootDir, file, via, artifactPath, artText, tokens, addedNames, removedRoutes, removedMethods, mountPrefixes,
-            sources: [codeText, ...imported.texts.map((f) => f.content), ...edited.map((f) => readOracleFile(rootDir, f) ?? '')],
+            rootDir, file, via, artifactPath, artText, tokens, renamedEnvKeys, removedRoutes, removedMethods, mountPrefixes,
+            sources: [codeText, ...imported.texts.map((f) => f.content), ...edited.map((f) => readOracleFile(rootDir, f) ?? '')]
+                .map((text) => linesWithoutComments(file, text).join('\n')),
         });
         // The file may be mid-split. Wait until everything it imports exists.
         if (uses.length && imported.missing) return null;

@@ -319,6 +319,20 @@ describe('a removed flag', () => {
         ['is only named by a doc sentence', { 'scripts/check.js': CLI, 'README.md': '# Checker\n\nSince 2.0 `scripts/check.js` no longer accepts `--strict-audit`.\n' }, dropFlag],
         ['is only named by a trailing comment', { 'scripts/check.js': CLI, '.github/workflows/d.yml': workflow('node scripts/check.js # was --strict-audit') }, dropFlag],
         ['is in a continued shell command', { 'scripts/check.js': CLI, Makefile: 'check:\n\tCI=1 $(NODE) scripts/check.js \\\n\t  --strict-audit\n' }, dropFlag, /Makefile:L3 still uses --strict-audit/],
+        ['leaves a plain variable of its name', { 'scripts/sync.js': 'const dryRun = process.argv.includes("--dry-run");\nif (!dryRun) console.log("x");\n', '.github/workflows/d.yml': workflow('node scripts/sync.js --dry-run') },
+            (repo) => repo.edit('scripts/sync.js', 'process.argv.includes("--dry-run")', 'false'), /d\.yml:L7 still uses --dry-run/],
+        ['still works through typer beside a new explicit flag', { 'sync.py': 'import sys\ndry_run = "--dry-run" in sys.argv\nprint(dry_run)\n', '.github/workflows/d.yml': workflow('python sync.py --dry-run') },
+            (repo) => repo.write('sync.py', 'import typer\ndef main(dry_run: bool = False, limit: int = typer.Option(10, "--limit")):\n    print(dry_run, limit)\ntyper.run(main)\n')],
+        ['still works through minimist', { 'server.js': SERVER, '.github/workflows/d.yml': workflow('node server.js --port 1') },
+            (repo) => repo.edit('server.js', 'process.argv.includes("--port")', 'minimist(process.argv).port')],
+        ...['nodemon scripts/check.js --strict-audit', 'pm2 start scripts/check.js -- --strict-audit', 'timeout 60 ./scripts/check.js --strict-audit',
+            'if ! ./scripts/check.js --strict-audit; then exit 1; fi', 'OUT=$(node scripts/check.js --strict-audit)', 'node scripts/check.js $(git ls-files) --strict-audit',
+        ].map((command) => [`is passed by ${command}`, { 'scripts/check.js': CLI, '.github/workflows/d.yml': workflow(command) }, dropFlag, /d\.yml:L7 still uses --strict-audit/]),
+        ['is passed by a silent Makefile recipe', { 'server.py': ARGPARSE, Makefile: 'run:\n\t@$(PYTHON) server.py --name x\n' }, dropName('server.py'), /Makefile:L2 still uses --name/],
+        ['belongs to a nested command', { 'scripts/check.js': CLI, '.github/workflows/d.yml': workflow('node scripts/check.js $(git diff --strict-audit) `git log --strict-audit`') }, dropFlag],
+        ['belongs to npm itself', { 'scripts/check.js': CLI, 'package.json': '{\n  "scripts": {\n    "check": "node scripts/check.js",\n    "ci": "npm run check --strict-audit"\n  }\n}\n' }, dropFlag],
+        ['belongs to another command of a container', { 'scripts/check.js': CLI, 'docker-compose.yml': compose('    command: ["sh", "-c", "node scripts/check.js && other --strict-audit"]\n') }, dropFlag],
+        ['is in one command of a container', { 'scripts/check.js': CLI, 'docker-compose.yml': compose('    command: ["sh", "-c", "node scripts/check.js --strict-audit && other"]\n') }, dropFlag, /docker-compose\.yml:L4 still uses --strict-audit/],
     ]);
 });
 
@@ -328,6 +342,10 @@ describe('a removed env var', () => {
     cases([
         ['was renamed and the workflow lacks the new name', { 'src/db.js': 'console.log(process.env.API_TOKEN);\n', '.github/workflows/d.yml': step('API_TOKEN') },
             (repo) => repo.edit('src/db.js', 'API_TOKEN', 'SERVICE_TOKEN'), /d\.yml:L9 sets API_TOKEN, not SERVICE_TOKEN/],
+        ['was renamed to an unrelated name', { 'src/db.js': 'console.log(process.env.SENTRY_DSN);\n', '.github/workflows/d.yml': step('SENTRY_DSN') },
+            (repo) => repo.edit('src/db.js', 'SENTRY_DSN', 'ERROR_URL'), /d\.yml:L9 sets SENTRY_DSN, not ERROR_URL/],
+        ['is dropped beside a new optional one', { 'src/db.js': 'if (!process.env.DATABASE_URL) throw new Error("no url");\nexport const db = new PrismaClient();\n', '.github/workflows/d.yml': step('DATABASE_URL') },
+            (repo) => repo.write('src/db.js', 'const log = process.env.DATABASE_LOG === "1";\nexport const db = new PrismaClient({ log });\n')],
         ['belongs to the database image', { 'src/db.js': 'export const password = process.env.POSTGRES_PASSWORD;\n',
             'docker-compose.yml': compose('    command: node src/db.js\n', '  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: dev\n') },
         (repo) => repo.edit('src/db.js', 'POSTGRES_PASSWORD', 'DATABASE_URL')],
@@ -349,6 +367,23 @@ describe('a new requirement', () => {
         ['is not expected of an image that never runs the file', { 'load.py': ARGPARSE, Dockerfile: 'FROM python:3.12\nCOPY load.py /app/load.py\nCMD ["python", "-m", "http.server"]\n' }, required],
         ['is reported for a workflow that runs the file', { 'load.py': ARGPARSE, '.github/workflows/d.yml': workflow('python load.py --name x') }, required, /d\.yml lacks --config/],
         ['is reported for an image that runs the file', { 'load.py': ARGPARSE, Dockerfile: 'FROM python:3.12\nCOPY load.py .\nCMD ["python", "load.py"]\n' }, required, /Dockerfile lacks --config/],
+        ...Object.entries({
+            'a compose list': ['docker-compose.yml', compose('    command:\n      - python\n      - load.py\n      - --config\n      - x\n')],
+            'container args': ['k8s/job.yaml', 'containers:\n  - name: load\n    command: ["python", "load.py"]\n    args: ["--config", "x"]\n'],
+            'an image CMD': ['Dockerfile', 'FROM python:3.12\nCOPY load.py .\nENTRYPOINT ["python", "load.py"]\nCMD ["--config", "x"]\n'],
+            'a folded command': ['.github/workflows/d.yml', workflow('>\n          python load.py\n          --config x')],
+            'a wrapped plain command': ['.github/workflows/d.yml', workflow('python load.py\n          --config x')],
+        }).flatMap(([name, [file, text]]) => [
+            [`is already met by ${name}`, { 'load.py': ARGPARSE, [file]: text }, required],
+            [`is reported for ${name}`, { 'load.py': ARGPARSE, [file]: text.replace('--config', '--name') }, required, /lacks --config/],
+        ]),
+        ['may be met when the image is run', { 'load.py': ARGPARSE, Dockerfile: 'FROM python:3.12\nCOPY load.py .\nENTRYPOINT ["python", "load.py"]\n' }, required],
+        ['is met by the npm script a workflow runs', { 'load.py': ARGPARSE, 'package.json': '{\n  "scripts": {\n    "load": "python load.py --config x"\n  }\n}\n', '.github/workflows/d.yml': workflow('npm run load') }, required],
+        ['is not expected of a path filter', { 'load.py': ARGPARSE, '.github/workflows/d.yml': `on:\n  push:\n    paths:\n      - load.py\n  pull_request:\n    paths: ["load.py"]\n${workflow('python load.py --config x')}` }, required],
+        ['is not expected of a Makefile prerequisite', { 'load.py': ARGPARSE, Makefile: 'out.json: load.py\n\tpython load.py --config x\n' }, required],
+        ['is not expected of a help call', { 'load.py': ARGPARSE, '.github/workflows/d.yml': workflow('python load.py --help') }, required],
+        ['of one subcommand is not expected of another', { 'load.py': 'import argparse\np = argparse.ArgumentParser()\nsub = p.add_subparsers()\nsub.add_parser("export")\nprint(p.parse_args())\n', '.github/workflows/d.yml': workflow('python load.py export') },
+            (repo) => repo.edit('load.py', 'print(', 'sub.add_parser("import").add_argument("--file", required=True)\nprint(')],
     ]);
 });
 
@@ -360,6 +395,11 @@ describe('a removed export', () => {
         'an awaited import': 'export async function run() {\n    const ready = true;\n    return (await import("./plugin.js")).setup(ready);\n}\n',
         'a destructured import': 'export async function run() {\n    const path = "x";\n    const { setup } = await import("./plugin.js");\n    return setup(path);\n}\n',
         'a then callback': 'export function run() {\n    return import("./plugin.js")\n        .then((m) => m.setup());\n}\n',
+        'a list of imports': 'export async function run() {\n    const [other, plugin] = await Promise.all([import("./other.js"), import("./plugin.js")]);\n    return plugin.setup(other);\n}\n',
+        'a destructured list of imports': 'export async function run() {\n    const\n        [{ setup }] = await Promise.all([import("./plugin.js")]);\n    return setup();\n}\n',
+        'a cached import': 'let plugin; export async function run() {\n    plugin ??= await import("./plugin.js");\n    return plugin.setup();\n}\n',
+        'a loader function': 'const load = () => import("./plugin.js");\nexport async function run() {\n    const { setup } = await load();\n    return setup();\n}\n',
+        'a typed variable': 'export async function run() {\n    const plugin: typeof import("./plugin.js") = await import("./plugin.js");\n    return plugin.setup();\n}\n',
     };
     cases([
         ['shares its name with an npm script suffix', { 'scripts/build.js': 'export function build() {}\nbuild();\n',
@@ -373,6 +413,8 @@ describe('a removed export', () => {
         ['shares its name with a key in a file that loads the module', { 'pages/Home.jsx': HOME, 'app.js': 'const Home = lazy(() => import("./pages/Home.jsx"));\nexport const routes = [\n    { path: "/", component: Home, title: "Start" },\n];\ndocument.title = "x";\n' },
             (repo) => repo.edit('pages/Home.jsx', 'export const title = "Home";\n', '')],
         ...Object.entries(lazyUses).map(([name, loader]) => [`is used through ${name}`, { 'src/plugin.js': PLUGIN, 'src/loader.js': loader }, rename, /loader\.js:L3 still uses setup/]),
+        ['shares its name with an export of a module loaded beside it', { 'src/plugin.js': PLUGIN, 'src/other.js': PLUGIN,
+            'src/loader.js': 'export async function run() {\n    const [plugin, other] = await Promise.all([import("./plugin.js"), import("./other.js")]);\n    return other.setup(plugin);\n}\n' }, rename],
         ['is used by a loader of every plugin', { 'src/plugins/tax.js': PLUGIN,
             'src/loader.js': 'import { readdirSync } from "node:fs";\nexport async function run() {\n    for (const f of readdirSync(new URL("./plugins", import.meta.url))) {\n        const mod = await import(new URL(`./plugins/${f}`, import.meta.url).href);\n        mod.setup();\n    }\n}\n' },
         (repo) => repo.edit('src/plugins/tax.js', 'setup', 'start'), /loader\.js:L5 still uses setup/],
@@ -419,6 +461,15 @@ describe('a route', () => {
             'src/other.js': 'import { toBody } from "@/api/orders";\nexport const post = (x) => fetch("/api/orders2", toBody(x));\n' }, toPurchases('src/routes.js')],
         ['is called on another host', { ...base, 'src/client.js': client('https://api.partner.com/api/orders') }, (repo) => repo.edit('src/routes.js', 'app.post(', 'app.put(')],
         ['is called on a local host', { 'app/orders.py': FASTAPI, 'scripts/seed.py': python('http://localhost:8000/api/orders') }, toPurchases('app/orders.py'), /seed\.py:L3 still uses \/api\/orders/],
+        ...['use', 'all'].flatMap((verb) => {
+            const files = { ...base, 'src/routes.js': HANDLED.replace(OLD_ROUTE, `app.${verb}("/api/*", create);\n    ${OLD_ROUTE}`) };
+            return [
+                [`is renamed beside app.${verb} of a wildcard`, files, toPurchases('src/routes.js'), /client\.js:L3 still uses \/api\/orders/],
+                [`changes its method beside app.${verb} of a wildcard`, files, (repo) => repo.edit('src/routes.js', 'app.post(', 'app.put('), /client\.js:L3 still uses POST \/api\/orders/],
+            ];
+        }),
+        ['is replaced by a wildcard', base, (repo) => repo.edit('src/routes.js', OLD_ROUTE, 'app.all("/api/*", create);')],
+        ['is renamed below a comment about it', { ...base, 'src/routes.js': `// Mirrors '/api/orders' in the old service.\n${HANDLED}` }, (repo) => repo.edit('src/routes.js', 'post("/api/orders"', 'post("/api/purchases"'), /client\.js:L3/],
     ]);
 
     test('gets its prefix from the app in a second edit', async (t) => {

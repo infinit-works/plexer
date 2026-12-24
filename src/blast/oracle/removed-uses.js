@@ -9,54 +9,63 @@ import {
 } from '../../graph/contract-facts.js';
 import { escapeRegExp } from '../../util/spans.js';
 import { isCode, isDoc, linesWithoutComments, passesFlag, programRuns } from './commands.js';
-import { findBalancedClose } from './exports.js';
+import { findBalancedClose, splitTopLevel } from './exports.js';
 
-const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{2,}$/;
 const OPENAPI_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
+/** Stands for `${...}` in a written path. */
+const HOLE = '\0';
 const LOCAL_ORIGIN = 'https?://(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(?::\\d+)?';
 
 const wordRe = (word) => new RegExp(`(?<![A-Za-z0-9_$-])${escapeRegExp(word)}(?![A-Za-z0-9_$-])`);
 const lineOf = (lines, re) => lines.findIndex((line) => re.test(line)) + 1 || null;
 
-/** The name a flag has in parsers that declare it without dashes: `dry-run`, `dry_run`, or `dryRun`. */
+/** Where a parser declares a flag without dashes, as `dry-run`, `dry_run`, or `dryRun`. A plain variable of that name declares nothing. */
 function bareFlagRe(flag) {
     const words = flag.slice(2).split('-');
     const camel = words.map((word, i) => (i ? word.charAt(0).toUpperCase() + word.slice(1) : word)).join('');
-    return new RegExp(`(?<![\\w$-])(?:${words.join('[-_]')}|${camel})(?![\\w$-])`);
+    const name = `(?:${words.join('[-_]')}|${camel})`;
+    const quoted = `["'\`]${name}["'\`=]`, member = `\\.${name}(?![\\w$-])`, typed = `(?<![\\w$-])${name}\\s*:[ \\t]*[^\\s=]`;
+    const defaulted = `[(,]\\s*${name}\\s*=(?!=)`, destructured = `\\{[^{}]*(?<![\\w$-])${name}(?![\\w$-])[^{}]*\\}\\s*=(?!=)`;
+    return new RegExp([quoted, member, typed, defaulted, destructured].join('|'));
 }
 
-/** The env var that replaced `key`: added by the same edit, unknown to the linked file, and sharing a word with it. */
-function renamedEnvKey(key, addedNames, artText) {
-    const words = key.split('_');
-    return addedNames.find((name) => ENV_KEY_RE.test(name) && !wordRe(name).test(artText) && name.split('_').some((word) => words.includes(word)));
-}
+const BINDING = '\\{[^{}]*\\}|\\[[^\\[\\]=;]*\\]|[\\w$]+';
+/** What the value after it is assigned to: a pattern, whether that is a function returning the value, and the values before it in a list. */
+const ASSIGNED_RE = new RegExp(`(${BINDING})(?:\\s*:[^=;\\n]+)?\\s*(?:\\?\\?|\\|\\|)?=\\s*((?:async\\s*)?\\(\\)\\s*=>\\s*)?\\(?\\s*(?:await\\s+)?(?:Promise\\s*\\.\\s*all\\s*\\(\\s*\\[([^;]*)|\\w+\\s*\\.\\s*)?$`);
+const THEN_RE = new RegExp(`^\\s*\\.\\s*then\\s*\\(\\s*(?:async\\s*)?\\(?\\s*(${BINDING})`);
 
 /** Where code reads `name` from a module it loads with `import()` or `require()`. */
 function findLoadedNameUse(text, file, name) {
-    const n = escapeRegExp(name), nameRe = new RegExp(`(?<![\\w$])${n}(?![\\w$])`);
+    const n = escapeRegExp(name), nameRe = new RegExp(`(?<![\\w$]|:\\s*)${n}(?![\\w$])`);
     // A computed path may load any file, and the graph already linked this one.
     const loadsFile = new RegExp(`\\$\\{|(?:^|[/."'\`])${escapeRegExp(basename(file, extname(file)))}(?:\\.\\w+)?["'\`]`);
     const lineAt = (index) => text.slice(0, index).split('\n').length;
-    for (const load of text.matchAll(/\b(?:import|require|import_module)\s*(?=\()/g)) {
-        const open = load.index + load[0].length, close = findBalancedClose(text, open);
-        if (close < 0 || !loadsFile.test(text.slice(open, close))) continue;
-        const before = text.slice(Math.max(0, load.index - 200), load.index), after = text.slice(close + 1);
+    const loads = [];
+    for (const { 0: call, index } of text.matchAll(/\b(?:import|require|import_module)\s*(?=\()/g)) {
+        const open = index + call.length, close = findBalancedClose(text, open);
+        if (close >= 0 && loadsFile.test(text.slice(open, close))) loads.push([index, close + 1]);
+    }
+    for (const [start, end] of loads) {
+        const from = Math.max(0, start - 400), after = text.slice(end);
         const member = /^\s*\)?\s*\??\.\s*([\w$]+)/.exec(after);
-        if (member?.[1] === name) return lineAt(close + member[0].length);
-        const callback = /^\s*\.\s*then\s*\(\s*(?:async\s*)?\(?\s*(\{[^{}]*\}|[\w$]+)/.exec(after);
-        const assigned = member ? null : /(\{[^{}]*\}|[\w$]+)\s*=\s*\(?\s*(?:await\s+)?(?:\w+\s*\.\s*)?$/.exec(before);
-        const target = (callback ?? assigned)?.[1];
+        if (member?.[1] === name) return lineAt(end + member[0].length);
+        const callback = THEN_RE.exec(after), assigned = member ? null : ASSIGNED_RE.exec(text.slice(from, start));
+        let [, target, isLoader, listed] = callback ?? assigned ?? [];
+        if (listed !== undefined) target = splitTopLevel(target.slice(1, -1))[splitTopLevel(listed).length];
         if (!target) continue;
         if (target.startsWith('{')) {
-            const start = callback ? close + 1 + callback[0].length - target.length : load.index - before.length + assigned.index;
-            if (nameRe.test(target)) return lineAt(start + target.search(nameRe));
+            if (nameRe.test(target)) return lineAt(text.indexOf(target, callback ? end : from + assigned.index) + target.search(nameRe));
             continue;
         }
         const alias = `(?<![\\w$.])${escapeRegExp(target)}`;
+        if (isLoader) {
+            for (const call of text.matchAll(new RegExp(`${alias}\\s*\\(\\)`, 'g'))) loads.push([call.index, call.index + call[0].length]);
+            continue;
+        }
         // The alias means this module until it is assigned again.
         const [scope] = after.split(new RegExp(`${alias}\\s*=(?![=>])`));
         const use = new RegExp(`${alias}\\s*(?:\\??\\.\\s*|\\[["'])${n}(?![\\w$])|\\bgetattr\\(\\s*${escapeRegExp(target)}\\s*,\\s*["']${n}["']`).exec(scope);
-        if (use) return lineAt(close + 1 + use.index);
+        if (use) return lineAt(end + use.index);
     }
     return null;
 }
@@ -129,8 +138,10 @@ function writtenPaths(text, method) {
         const others = method ? matchRouteDefsOnLine(line).filter(({ methods }) => methods.length && !methods.includes(method) && !methods.includes('ALL')) : [];
         for (const m of line.matchAll(/(?<=["'`}])\/[^"'`\n]*(?=["'`])/g)) {
             if (others.some(({ index, endIndex }) => m.index >= index && m.index < endIndex)) continue;
-            const path = segmentsOf(m[0].replace(/\$\{[^}]*\}/g, '*'));
-            if (path.some((segment) => segment !== '*')) paths.push(path);
+            // A wildcard is often middleware or a "not found" page, so it does not show that a route is served.
+            if (m[0].includes('*')) continue;
+            const path = segmentsOf(m[0].replace(/\$\{[^}]*\}/g, HOLE));
+            if (path.some((segment) => segment !== HOLE)) paths.push(path);
         }
     }
     return paths;
@@ -139,15 +150,15 @@ function writtenPaths(text, method) {
 /** Whether a route can be put together from written paths, such as a prefix and the rest. */
 function composes(route, paths) {
     return !route.length || paths.some((path) => path.length <= route.length
-        && path.every((segment, i) => segment === route[i] || segment.includes('*')) && composes(route.slice(path.length), paths));
+        && path.every((segment, i) => segment === route[i] || segment.includes(HOLE)) && composes(route.slice(path.length), paths));
 }
 
 /**
- * `sources` holds the texts of the edited file, its imports, and the other files edited in this turn.
+ * `sources` holds the texts, without comments, of the edited file, its imports, and the other files edited in this turn.
  * What was removed from one place may live on in any of them.
  */
 export function findRemovedUses(check) {
-    const { file, artifactPath, artText, sources, tokens, addedNames, removedRoutes, removedMethods, mountPrefixes } = check;
+    const { file, artifactPath, artText, sources, tokens, renamedEnvKeys, removedRoutes, removedMethods, mountPrefixes } = check;
     const lines = linesWithoutComments(artifactPath, artText);
     const written = (re) => sources.some((text) => re.test(text));
     const found = [];
@@ -155,17 +166,20 @@ export function findRemovedUses(check) {
 
     let runs = null;
     for (const token of tokens) {
-        if (!token || written(wordRe(token)) || !lines.some((line) => line.includes(token))) continue;
+        if (!token || !lines.some((line) => line.includes(token)) || written(wordRe(token))) continue;
         if (token.startsWith('--')) {
-            // A new flag with dashes shows that the parser did not change to one that declares bare names.
-            if (!addedNames.some((name) => name.startsWith('--')) && written(bareFlagRe(token))) continue;
+            if (written(bareFlagRe(token))) continue;
             runs ??= programRuns(check, lines);
             add(token, runs.map((args) => passesFlag(args, token)).find(Boolean)?.line, `still uses ${token}`);
-        } else if (isDoc(artifactPath)) continue;
-        else if (ENV_KEY_RE.test(token)) {
-            const newKey = renamedEnvKey(token, addedNames, artText);
-            if (newKey) add(token, lineOf(lines, wordRe(token)), `sets ${token}, not ${newKey}`);
-        } else add(token, findNameUse(check, lines, token), `still uses ${token}`);
+        } else if (!isDoc(artifactPath)) add(token, findNameUse(check, lines, token), `still uses ${token}`);
+    }
+
+    for (const rename of isDoc(artifactPath) ? [] : renamedEnvKeys) {
+        const [key, newKey] = rename.split(' ');
+        // An image such as postgres reads variables that start with its own name.
+        const image = new RegExp(`\\bimage:\\s*["']?(?:\\S*/)?${key.split('_')[0]}`, 'i');
+        if (written(wordRe(key)) || wordRe(newKey).test(artText) || image.test(artText)) continue;
+        add(key, lineOf(lines, wordRe(key)), `sets ${key}, not ${newKey}`);
     }
 
     const serves = (route, method) => composes(segmentsOf(route), [...mountPrefixes.map(segmentsOf).filter((path) => path.length), ...sources.flatMap((text) => writtenPaths(text, method))]);

@@ -32,6 +32,26 @@ export function rememberContractChecks(state, root, findings, task) {
 export const contractDelta = (root, file, beforeText, afterText, mountPrefixes = []) =>
     diffCodeContractSnapshots(beforeText, afterText, file, { rootDir: root, skipBeforeDiskDeps: true, mountPrefixes });
 
+const countWildcardPaths = (text) => text.match(/["'`]\/[^"'`\s]*\*/g)?.length ?? 0;
+
+/** The part in which two names differ, for a name that code puts together from pieces. */
+function differingParts(a, b) {
+    let start = 0, end = 0;
+    while (start < Math.min(a.length, b.length) && a[start] === b[start]) start++;
+    while (end < Math.min(a.length, b.length) - start && a.at(-1 - end) === b.at(-1 - end)) end++;
+    return [a.slice(start, a.length - end), b.slice(start, b.length - end)];
+}
+
+/** Renamed env keys as `OLD NEW`: a line of the edit changed in nothing but the key. Any other new key may be unrelated. */
+function renamedEnvKeys({ removedEnvKeys, addedEnvKeys }, beforeText, afterText) {
+    if (!removedEnvKeys.length || !addedEnvKeys.length) return [];
+    const afterLines = new Set(afterText.split('\n')), goneLines = beforeText.split('\n').filter((line) => !afterLines.has(line));
+    const becomes = (a, b) => goneLines.some((line) => line.includes(a) && afterLines.has(line.replaceAll(a, b)));
+    return removedEnvKeys.flatMap((key) => addedEnvKeys
+        .filter((newKey) => becomes(key, newKey) || becomes(...differingParts(key, newKey)))
+        .map((newKey) => `${key} ${newKey}`));
+}
+
 /** What the edit removed or newly requires, in the form the rechecker takes. Null when nothing others rely on changed. */
 function contractChange({ file, beforeText, afterText }, delta) {
     const removedExports = [], signatureChanges = [];
@@ -52,16 +72,18 @@ function contractChange({ file, beforeText, afterText }, delta) {
             });
         }
     }
+    const addsWildcard = countWildcardPaths(afterText) > countWildcardPaths(beforeText);
     const change = {
-        tokens: [...new Set([...extractRemovedCliFlags(beforeText, afterText), ...removedExports, ...(delta?.removedEnvKeys ?? [])])].slice(0, 12),
+        tokens: [...new Set([...extractRemovedCliFlags(beforeText, afterText), ...removedExports])].slice(0, 12),
+        renamedEnvKeys: delta ? renamedEnvKeys(delta, beforeText, afterText) : [],
         signatureChanges: signatureChanges.slice(0, 6),
         requiredAdditions: [...new Set([...(delta?.addedRequiredCliFlags ?? []), ...(delta?.addedRequiredFields ?? [])])].slice(0, 8),
         requiredSchemaCols: delta?.addedSchemaCols ?? [],
-        removedRoutes: delta?.removedHttpPaths ?? [],
-        removedMethods: delta?.removedHttpMethods ?? [],
+        // A wildcard that comes in with the edit may serve the routes it removed.
+        removedRoutes: addsWildcard ? [] : delta?.removedHttpPaths ?? [],
+        removedMethods: addsWildcard ? [] : delta?.removedHttpMethods ?? [],
     };
-    if (!Object.values(change).some((list) => list.length)) return null;
-    return { ...change, addedNames: [...(delta?.addedEnvKeys ?? []), ...(delta?.addedCliFlags ?? [])] };
+    return Object.values(change).some((list) => list.length) ? change : null;
 }
 
 function mergeChange(earlier, later) {
