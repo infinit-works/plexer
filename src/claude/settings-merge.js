@@ -4,7 +4,11 @@ const PROJECT_DIR = projectDirExpression('CLAUDE');
 const REPO_HELPERS = `${PROJECT_DIR}/.claude/helpers`;
 const SL_CMD = formatPlexerHookCommand(`${REPO_HELPERS}/plexer-statusline.cjs`, '', { fallbackJson: '' });
 const FOOTER = 'plexer/[\\w./-]+\\.md';
-const ALLOW_ENTRIES = ['Bash(plexer:*)', 'Bash(npx plexer:*)', 'Bash(npx @plexer/cli:*)'];
+// Pre-approve only commands that cannot write files, run programs, or send data elsewhere.
+// `ask` accepts an endpoint URL and `blast --export-viz` writes a file, so neither gets a wildcard.
+const READ_ONLY_COMMANDS = ['explore', 'read', 'grep', 'callers', 'trace', 'skeleton', 'map', 'status'];
+const ALLOW_ENTRIES = [...READ_ONLY_COMMANDS.map((name) => `Bash(plexer ${name}:*)`), 'Bash(plexer blast --diff)'];
+const LEGACY_ALLOW_RE = /^Bash\((?:plexer|npx (?:plexer|@plexer\/cli))(?::|\))/;
 
 function hookCmd(arg, helpers = REPO_HELPERS, platform = process.platform) {
     const isLiteral = helpers !== REPO_HELPERS;
@@ -37,7 +41,7 @@ function plexerBlocks(helpers, platform = process.platform) {
     return out;
 }
 
-export const isPlexerAllowEntry = (entry) => /^Bash\((?:plexer|npx (?:plexer|@plexer\/cli))(?::|\))/.test(String(entry));
+export const isPlexerAllowEntry = (entry) => ALLOW_ENTRIES.includes(entry) || LEGACY_ALLOW_RE.test(String(entry));
 export const isPlexerFooterRegex = (re) => String(re) === FOOTER;
 export const isPlexerStatusline = (value) => Boolean(value && typeof value === 'object' && typeof value.command === 'string' && value.command.includes('plexer-statusline.cjs'));
 
