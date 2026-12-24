@@ -1,177 +1,212 @@
 /**
  * Caller import binding resolution and breaking-contract detection (`src/blast/oracle/callers.js`).
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
-import { isFileLikeNode, tryRealpath } from '../../util/fs.js';
+import { readImportedFiles } from '../../graph/contract-facts.js';
+import { isFileLikeNode, tryReadFileSync, tryRealpath } from '../../util/fs.js';
 import { escapeRegExp, normalizeRelFile, resolveSafeRepoFile, spanRange } from '../../util/spans.js';
 import {
     CALLER_RELATIONS, DIRECT_CALL_RELATIONS, MAX_ORACLE_FILE_BYTES,
     extractExportedSymbols, findBalancedClose, langForFile, maskLineStringsAndComments,
-    splitTopLevel, stripCommentsPreserveLines,
+    mayStillExport, splitTopLevel, stripCommentsPreserveLines,
 } from './exports.js';
 
-function parseJsImportBindings({ lines, matchesTarget, siteSet, findLineIn, namedBindings, namespaceAliases }) {
-    for (let i = 0; i < lines.length; i++) {
-        const raw = lines[i].trim();
-        if (!/^(?:import|export)\b/.test(raw) && !/\brequire\s*\(/.test(raw)) continue;
-        let stmt = lines[i], endIdx = i;
-        if (/^(?:import|export)\b/.test(raw) && !/\bfrom\s+['"]/.test(stmt)) {
-            while (endIdx + 1 < lines.length && endIdx - i < 30) {
-                stmt += `\n${lines[++endIdx]}`;
-                if (/\bfrom\s+['"]/.test(lines[endIdx]) || lines[endIdx].includes(';')) break;
-            }
-        }
-        const fromM = /\bfrom\s+['"]([^'"]+)['"]/.exec(stmt) || /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/.exec(stmt);
-        const atSite = siteSet ? [...siteSet].some((s) => s >= i + 1 && s <= endIdx + 1) : false;
-        if ((!fromM && !atSite) || (fromM && !matchesTarget(fromM[1]) && !atSite)) { i = endIdx; continue; }
-        const nsM = /\*\s+as\s+([A-Za-z_$]\w*)/.exec(stmt);
-        if (nsM) namespaceAliases.push({ ns: nsM[1], line: i + 1 });
-        const open = stmt.indexOf('{'), close = open >= 0 ? findBalancedClose(stmt, open, '{', '}') : -1;
-        if (close > open) {
-            const isReq = /\brequire\s*\(/.test(stmt);
-            const bindingRe = isReq ? /^([A-Za-z_$]\w*)(?:\s*:\s*([A-Za-z_$]\w*))?$/ : /^([A-Za-z_$]\w*)(?:\s+as\s+([A-Za-z_$]\w*))?$/;
-            for (const part of stmt.slice(open + 1, close).split(',')) {
-                const clean = part.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().replace(/^type\s+/, '');
-                const bm = bindingRe.exec(clean);
-                if (bm && !namedBindings.has(bm[1])) namedBindings.set(bm[1], { localName: bm[2] || bm[1], line: findLineIn(bm[1], i, endIdx) });
-            }
-        }
-        i = endIdx;
+const IMPORT_RELATIONS = new Set(['imports', 'reexports']);
+
+const lineAt = (text, index) => text.slice(0, index).split('\n').length;
+const isPathSuffix = (path, end) => path === end || path.endsWith(`/${end}`);
+/** The folder names an `index.js`, `__init__.py`, `mod.rs` or `init.luau` file. */
+const moduleName = (file) => {
+    const path = file.replace(/\.[^./]+$/, '').replace(/\/(?:index|__init__|mod|init)$/, '');
+    return posix.basename(path);
+};
+
+const PACKAGE_NAMES = {
+    go: ['go.mod', /^module\s+(\S+)/m],
+    rust: ['Cargo.toml', /^name\s*=\s*"([^"]+)"/m],
+    js: ['package.json', /"name"\s*:\s*"([^"]+)"/],
+};
+
+/** The name other packages import `file` by, from the nearest manifest. */
+function packageName(rootDir, file) {
+    const [manifest, nameRe] = PACKAGE_NAMES[langForFile(file)] ?? PACKAGE_NAMES.js;
+    for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
+        const text = tryReadFileSync(resolve(rootDir, dir, manifest));
+        if (text !== null || dir === '.' || dir === '/') return nameRe.exec(text ?? '')?.[1];
     }
 }
 
-function parsePythonImportBindings({ lines, matchesTarget, siteSet, findLineIn, namedBindings }) {
-    for (let i = 0; i < lines.length; i++) {
-        const m = /^\s*from\s+([A-Za-z0-9_.]+)\s+import\s+(.+)$/.exec(lines[i]);
-        if (!m || (!matchesTarget(m[1]) && !siteSet?.has(i + 1))) continue;
-        let rhs = m[2], endIdx = i;
-        if (rhs.includes('(') && !rhs.includes(')')) {
-            while (endIdx + 1 < lines.length && endIdx - i < 12) {
-                rhs += `\n${lines[++endIdx]}`;
-                if (lines[endIdx].includes(')')) break;
-            }
+function jsSpecMatches(spec, caller, target, rootDir) {
+    const bare = (path) => path.replace(/\.(?:d\.)?[cm]?[jt]sx?$/i, '').replace(/(?:^|\/)index$/, '');
+    if (/^\.{1,2}(?:\/|$)/.test(spec)) {
+        // A computed path such as `./plugins/${name}` can load any file under its fixed part.
+        if (spec.includes('${')) return target.startsWith(posix.join(posix.dirname(caller), spec.slice(0, spec.indexOf('${'))));
+        const path = posix.normalize(posix.join(posix.dirname(caller), spec)).replace(/\/$/, '');
+        return path === target || bare(path === '.' ? '' : path) === bare(target);
+    }
+    // `@/lib/price` and `@app/lib/price` stand for a folder. `@acme/price` may be any package.
+    const path = bare(spec.replace(/^(?:[@~#]\/|\$|[@~#][^/]+\/(?=.*\/))/, ''));
+    return (path !== spec || path.includes('/')) && !path.startsWith('@') && isPathSuffix(bare(target), path) || spec === packageName(rootDir, target);
+}
+
+function pythonSpecMatches(spec, caller, target) {
+    const module = target.replace(/\.pyi?$/i, '').replace(/\/__init__$/, '');
+    const [, dots, rest] = /^(\.*)(.*)$/.exec(spec);
+    const path = rest.replaceAll('.', '/');
+    if (!dots) return isPathSuffix(module, path);
+    return posix.join(posix.dirname(caller), '../'.repeat(dots.length - 1), path).replace(/\/$/, '') === module;
+}
+
+function rustPathMatches(path, caller, target, rootDir) {
+    const module = (file) => (/(?:^|\/)src\/(?:lib|main)\.rs$/.test(file) ? 'crate' : moduleName(file));
+    const parent = posix.basename(posix.dirname(caller));
+    const owner = path.at(-1) === 'super' ? (parent === 'src' ? 'crate' : parent) : path.at(-1);
+    return owner === module(target) || (module(target) === 'crate' && path.length === 1 && owner === packageName(rootDir, target)?.replaceAll('-', '_'));
+}
+
+/** Binds each `a`, `a as b`, `a: b` or `a = 1` of a list. */
+function bindList(bindings, text, list, from) {
+    const end = lineAt(text, from + list.length);
+    let at = from;
+    for (const part of list.split(',')) {
+        const m = /^\s*(?:type\s+)?([\w$]+)(?:\s*(?::|\bas\b)\s*([\w$]+))?/.exec(part);
+        if (m && !bindings.named.has(m[1])) {
+            bindings.named.set(m[1], { localName: m[2] ?? m[1], line: lineAt(text, at + part.search(/\S/)), end });
         }
-        for (const part of rhs.replace(/[()]/g, '').split(',')) {
-            const pm = /^\s*([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(part);
-            if (pm && !namedBindings.has(pm[1])) namedBindings.set(pm[1], { localName: pm[2] || pm[1], line: findLineIn(pm[1], i, endIdx) });
+        at += part.length + 1;
+    }
+}
+
+/** Before a source: `x = `, `{ a } = `, `const x: Type = `. */
+const TARGET_RE = /(?:^|[^\w$.])(\{[^{}]*\}|[\w$]+)(?:(?<=\b(?:const|let|var)\s+\1)\s*:[^=;\n]+)?\s*=\s*\(?\s*(?:await\s+)?$/;
+/** After a source: `.a`, `.a(`, `.then(({ a }) =>`, or `.then((m) => m.a`. */
+const MEMBER_RE = /^\s*\)?\s*\.\s*(?:then\s*\(\s*(?:async\s*)?\(?\s*(?:(\{[^{}]*\})|([\w$]+)\)?\s*=>[^;]*?(?<![\w$.])\2\.([\w$]+))|(?!then\b)([\w$]+)(\s*[(.[])?)/;
+
+/** Binds the names that the code around a module value takes from it. */
+function bindValue(bindings, text, start, end, isAlias = false) {
+    const line = lineAt(text, start), [, target] = TARGET_RE.exec(text.slice(Math.max(0, start - 400), start)) ?? [];
+    const [, pattern, , thenMember, member = thenMember, consumed = thenMember] = MEMBER_RE.exec(text.slice(end, end + 400)) ?? [];
+    if (isAlias && (!target || consumed)) return;
+    const list = target?.startsWith('{') ? target : pattern;
+    if (list) bindList(bindings, text, list.slice(1, -1), (list === target ? text.lastIndexOf(list, start) : text.indexOf(list, end)) + 1);
+    else if (member && !bindings.named.has(member)) bindings.named.set(member, { localName: consumed ? null : target, line, end: line });
+    else if (target && !member && !bindings.namespaces.some(({ ns }) => ns === target)) bindings.namespaces.push({ ns: target, line });
+}
+
+/** Binds the results of `require(...)` and `import(...)`, and the names taken from them one step later. */
+function bindLoads(bindings, text, matches) {
+    for (const m of text.matchAll(/\b(?:require|import)\s*\(((?:[^()]|\([^()]*\))*)\)/g)) if (matches(m[1])) bindValue(bindings, text, m.index, m.index + m[0].length);
+    for (const { ns } of [...bindings.namespaces]) {
+        for (const m of text.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(ns)}(?![\\w$])`, 'g'))) bindValue(bindings, text, m.index, m.index + ns.length, true);
+    }
+}
+
+function parseJsImports(bindings, text, matches) {
+    for (const m of text.matchAll(/(?:^|;)[ \t]*(import|export)\s+(?:type\s+)?([^'"`;()=]*?)\s*\bfrom\s*['"]([^'"\n]+)['"]/gm)) {
+        const [statement, kind, clause, spec] = m;
+        if (!matches(spec)) continue;
+        const line = lineAt(text, m.index + statement.indexOf(kind)), end = lineAt(text, m.index + statement.length);
+        const ns = /\*\s*as\s+([\w$]+)/.exec(clause), byDefault = /^([\w$]+)\s*(?:,|$)/.exec(clause), list = /\{([^}]*)\}/.exec(clause);
+        if (ns) bindings.namespaces.push({ ns: ns[1], line });
+        else if (clause === '*') bindings.star = true;
+        if (byDefault) bindings.named.set('default', { localName: byDefault[1], line, end });
+        if (list) bindList(bindings, text, list[1], m.index + statement.indexOf('{') + 1);
+    }
+    bindLoads(bindings, text, (arg) => {
+        const spec = /(['"`])(.+?)\1/.exec(arg)?.[2];
+        return Boolean(spec) && matches(spec);
+    });
+}
+
+function parsePythonImports(bindings, text, matches) {
+    for (const m of text.matchAll(/^[ \t]*from\s+([.\w]+)\s+import\s+(\([^)]*\)|(?:.*\\\r?\n)*.*)/gm)) {
+        const [statement, spec, names] = m, list = names.replace(/[()\\]/g, ' ');
+        if (matches(spec)) {
+            if (list.trim() === '*') bindings.star = true;
+            else bindList(bindings, text, list, m.index + statement.length - names.length);
+            continue;
         }
-        i = endIdx;
+        for (const [, name, alias] of list.matchAll(/(\w+)(?:\s+as\s+(\w+))?/g)) {
+            if (matches(`${spec}${spec.endsWith('.') ? '' : '.'}${name}`)) bindings.namespaces.push({ ns: alias ?? name, line: lineAt(text, m.index) });
+        }
     }
-}
-
-function parseRustImportBindings({ lines, stem, siteSet, namedBindings }) {
-    for (let i = 0; i < lines.length; i++) {
-        const m = /^\s*(?:pub\s+)?use\s+([^;]+);/.exec(lines[i]);
-        if (!m || (!m[1].includes(stem) && !siteSet?.has(i + 1))) continue;
-        const open = m[1].indexOf('{'), close = open >= 0 ? m[1].indexOf('}', open) : -1;
-        const parts = close > open ? m[1].slice(open + 1, close).split(',') : [m[1].split('::').pop() ?? ''];
-        for (const part of parts) {
-            const pm = /^\s*([A-Za-z_]\w*)(?:\s+as\s+([A-Za-z_]\w*))?\s*$/.exec(part);
-            if (pm && !namedBindings.has(pm[1])) namedBindings.set(pm[1], { localName: pm[2] || pm[1], line: i + 1 });
+    for (const m of text.matchAll(/^[ \t]*import\s+(.+)/gm)) {
+        for (const [, spec, alias] of m[1].matchAll(/([.\w]+)(?:\s+as\s+(\w+))?/g)) {
+            if (matches(spec)) bindings.namespaces.push({ ns: alias ?? spec, line: lineAt(text, m.index) });
         }
     }
 }
 
-function parseGoImportBindings({ lines, targetRel, directCaller, namespaceAliases }) {
-    const targetDir = posix.dirname(targetRel);
-    const pkgName = targetDir && targetDir !== '.' ? targetDir.split('/').pop() : '';
-    const samePkg = Boolean(directCaller && posix.dirname(directCaller) === targetDir);
-    if (samePkg) return { samePkg: true };
-    let inImportBlock = false;
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (/^import\s*\($/.test(line)) { inImportBlock = true; continue; }
-        if (inImportBlock && line === ')') { inImportBlock = false; continue; }
-        const m = inImportBlock
-            ? /^(?:([A-Za-z_]\w*)\s+)?"([^"]+)"/.exec(line)
-            : /^import\s+(?:([A-Za-z_]\w*)\s+)?"([^"]+)"/.exec(line);
-        if (!m) continue;
-        const spec = m[2];
-        if (!pkgName || (spec !== pkgName && !spec.endsWith(`/${pkgName}`) && !spec.endsWith(`/${targetDir}`))) continue;
-        const ns = m[1] || pkgName;
-        if (ns && ns !== '_' && ns !== '.') namespaceAliases.push({ ns, line: i + 1 });
-    }
-    return { samePkg: false };
-}
-
-function parseLuauImportBindings({ lines, stem, namespaceAliases }) {
-    if (!stem) return;
-    const escStem = escapeRegExp(stem);
-    const reqRe = new RegExp(`^\\s*local\\s+([A-Za-z_]\\w*)\\s*=\\s*require\\s*\\([^)]*\\b${escStem}\\b`);
-    for (let i = 0; i < lines.length; i++) {
-        const m = reqRe.exec(lines[i]);
-        if (m) namespaceAliases.push({ ns: m[1], line: i + 1 });
-    }
-}
-
-const JS_TS_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
-const stripExtSafe = (p) => { const ext = posix.extname(p); return ext ? p.slice(0, -ext.length) : p; };
-const stripJsTsExt = (p) => p.replace(JS_TS_EXT_RE, '');
-
-function jsImportSpecMatchesTarget(directCaller, normSpec, normTarget) {
-    const cleanTarget = normTarget.replace(/^\.\//, '');
-    const targetNoExt = stripExtSafe(cleanTarget);
-    const targetStemNoIndex = targetNoExt.replace(/\/index$/, '');
-    if (/^\.{1,2}(?:\/|$)/.test(normSpec)) {
-        const joined = posix.normalize(posix.join(posix.dirname(directCaller), normSpec)).replace(/^\.\//, '');
-        if (joined === cleanTarget || joined === targetNoExt || joined === targetStemNoIndex) return true;
-        const specNoExt = stripJsTsExt(joined);
-        if (JS_TS_EXT_RE.test(joined) && JS_TS_EXT_RE.test(cleanTarget) && specNoExt === targetNoExt) return true;
-        if (specNoExt === targetStemNoIndex) return true;
-        return false;
-    }
-    return false;
-}
-
-function pythonImportSpecMatchesTarget(directCaller, normSpec, normTarget) {
-    const cleanTarget = normTarget.replace(/^\.\//, '');
-    const modPath = cleanTarget.replace(/\.pyi?$/i, '').replace(/\/__init__$/, '');
-    const modDotted = modPath.replaceAll('/', '.');
-    const modNoSrc = modPath.startsWith('src/') ? modPath.slice(4).replaceAll('/', '.') : null;
-    if (normSpec.startsWith('.')) {
-        const dm = /^(\.+)(.*)$/.exec(normSpec);
-        if (!dm) return false;
-        let baseDir = posix.dirname(directCaller);
-        for (let up = 1; up < dm[1].length; up++) baseDir = posix.dirname(baseDir);
-        const rest = dm[2].replaceAll('.', '/');
-        const resolved = posix.normalize(rest ? posix.join(baseDir, rest) : baseDir).replace(/^\.\//, '');
-        return resolved === cleanTarget || resolved === modPath;
-    }
-    return normSpec === modDotted || (modNoSrc !== null && normSpec === modNoSrc);
-}
-
-export function parseImportBindings(lines, lang, targetRel, siteLines = null, directCaller = null) {
-    const namedBindings = new Map(), namespaceAliases = [];
-    const normTarget = normalizeRelFile(targetRel);
-    const stem = stripExtSafe(normTarget).split('/').pop() ?? '', base = normTarget.split('/').pop() ?? '';
-    const matchesTarget = (spec) => {
-        if (!spec || !stem) return false;
-        const norm = String(spec).replace(/\\/g, '/');
-        if (directCaller && lang === 'js') {
-            return jsImportSpecMatchesTarget(normalizeRelFile(directCaller), norm, normTarget);
+function parseRustImports(bindings, text, matches, target) {
+    for (const m of text.matchAll(/^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;{]*)(?:\{([^;]*)\})?\s*;/gm)) {
+        const line = lineAt(text, m.index), end = lineAt(text, m.index + m[0].length);
+        for (const part of m[2] === undefined ? [''] : splitTopLevel(m[2])) {
+            const [path, alias] = `${m[1]}${part}`.trim().split(/\s+as\s+/), segments = path.split('::'), name = segments.pop();
+            if (matches(segments)) {
+                if (name === '*') bindings.star = true;
+                else bindings.named.set(name, { localName: alias ?? name, line, end });
+            } else if (alias && matches([...segments, name])) bindings.namespaces.push({ ns: alias, line });
         }
-        if (directCaller && lang === 'python') {
-            return pythonImportSpecMatchesTarget(normalizeRelFile(directCaller), norm, normTarget);
-        }
-        return norm === base || norm === stem || norm.endsWith(`/${base}`) || norm.endsWith(`/${stem}`)
-            || norm.endsWith(`/${stem}.js`) || norm.endsWith(`/${stem}.ts`) || norm.endsWith(`/${stem}.mjs`) || norm.endsWith(`.${stem}`);
-    };
-    const siteSet = siteLines?.length ? new Set(siteLines) : null;
-    const findLineIn = (orig, from, to) => {
-        const re = new RegExp(`\\b${escapeRegExp(orig)}\\b`);
-        for (let idx = from; idx <= to; idx++) if (re.test(lines[idx])) return idx + 1;
-        return from + 1;
-    };
-    const ctx = { lines, stem, targetRel, directCaller, matchesTarget, siteSet, findLineIn, namedBindings, namespaceAliases };
-    let samePkg = false;
+    }
+    const module = moduleName(target);
+    if (/^(?:lib|main)$/.test(module)) bindings.namespaces.push({ ns: 'crate' });
+    else for (const root of ['', 'crate::', 'self::', 'super::']) bindings.namespaces.push({ ns: `${root}${module}` });
+}
 
-    if (lang === 'js' || lang === 'generic') parseJsImportBindings(ctx);
-    else if (lang === 'python') parsePythonImportBindings(ctx);
-    else if (lang === 'rust') parseRustImportBindings(ctx);
-    else if (lang === 'go') samePkg = parseGoImportBindings(ctx).samePkg;
-    else if (lang === 'luau') parseLuauImportBindings(ctx);
-    return { namedBindings, namespaceAliases, samePkg };
+function parseGoImports(bindings, text, target, caller, rootDir) {
+    const dir = posix.dirname(target);
+    if (posix.dirname(caller) === dir) { bindings.star = true; return; }
+    const wanted = dir === '.' ? packageName(rootDir, target) : dir.split('/').pop();
+    if (!wanted) return;
+    for (const m of text.matchAll(/^[ \t]*(?:import[ \t]+)?(?:([\w.]+)[ \t]+)?"([^"\n]+)"[ \t]*$/gm)) {
+        if (!isPathSuffix(m[2], wanted)) continue;
+        if (m[1] === '.') bindings.star = true;
+        else bindings.namespaces.push({ ns: m[1] ?? wanted.replace(/\/v\d+$/, '').split('/').pop(), line: lineAt(text, m.index) });
+    }
+}
+
+/** What a caller's current text binds from the target file. Decided by the import path, not by the graph. */
+export function parseImportBindings(text, caller, targetRel, rootDir) {
+    const lang = langForFile(caller), target = normalizeRelFile(targetRel);
+    const bindings = { lang, text, named: new Map(), namespaces: [], star: false };
+    if (lang === 'python') parsePythonImports(bindings, text, (spec) => pythonSpecMatches(spec, caller, target));
+    else if (lang === 'rust') parseRustImports(bindings, text, (path) => rustPathMatches(path, caller, target, rootDir), target);
+    else if (lang === 'go') parseGoImports(bindings, text, target, caller, rootDir);
+    else if (lang === 'luau') bindLoads(bindings, text, (arg) => /(\w+)\W*$/.exec(arg)?.[1] === moduleName(target));
+    else parseJsImports(bindings, text, (spec) => jsSpecMatches(spec, caller, target, rootDir));
+    return bindings;
+}
+
+const memberSeparators = (lang) => (lang === 'rust' ? ['::'] : lang === 'luau' ? ['.', ':'] : ['.']);
+
+/** Every way the caller can write the export `name`, each with the binding it goes `via`. Empty when nothing binds it. */
+export function localNames({ lang, text, named, namespaces, star }, name) {
+    const via = named.get(name);
+    const rebound = () => new RegExp(`^[ \\t]*(?:(?:pub|async|local)\\s+)*(?:def|class|fn|func|let|const|var|use|import|from)\\b[^=(]*\\b${escapeRegExp(name)}\\b`, 'm').test(text);
+    return [
+        ...(via?.localName ? [{ name: via.localName, via }] : star && !via && !rebound() ? [{ name }] : []),
+        ...namespaces.flatMap((ns) => memberSeparators(lang).map((sep) => ({ name: `${ns.ns}${sep}${name}`, via: ns }))),
+    ];
+}
+
+/** The same for a call. `require()` of a file that exports one function returns that function. */
+export const callableNames = (bindings, name) => [
+    ...localNames(bindings, name).map((use) => use.name),
+    ...(name === 'default' ? bindings.namespaces.map(({ ns }) => ns) : []),
+];
+
+const namePattern = (name) => escapeRegExp(name).replaceAll('\\.', '\\s*(?:\\?\\.|\\.)\\s*');
+
+/** Matches a use of any of the names. `x.name` is a use of `name` only when it is listed that way. */
+export const usePattern = (names) => new RegExp(`(?<![\\w$]|::)(?<!(?<!\\.\\.)\\.\\s*)(?:${names.map(namePattern).join('|') || '(?!)'})(?![\\w$])`);
+
+/** A line that continues a member call, joined to the receiver on the line before it. */
+function lineWithReceiver(lines, index) {
+    if (!/^\s*(?:\?\.|\.(?!\.))/.test(lines[index])) return lines[index];
+    let prev = index - 1;
+    while (prev > 0 && !lines[prev].trim()) prev--;
+    return (/[\w$.]+\s*$/.exec(lines[prev] ?? '')?.[0] ?? '') + lines[index];
 }
 
 function isSpreadArg(arg, lang) {
@@ -255,28 +290,23 @@ function inspectArguments(masked, open, before, { lang, requiredArgs, lines, ind
     return { observedArgs: args.length, requiredArgs };
 }
 
-export function inspectArityCallOnLine(rawLine, callNames, namespaceAliases, opts) {
+export function inspectArityCallOnLine(rawLine, callNames, opts) {
     const { allowDotCall = false, isClass = false, lang = 'js' } = opts;
     const masked = maskLineStringsAndComments(rawLine, lang);
     if (!masked) return null;
     const trimmed = masked.trim();
     if (!trimmed) return null;
-    const nsSet = new Set((namespaceAliases ?? []).map((a) => a.ns));
 
     for (const callName of callNames) {
         if (!callName) continue;
-        const callRe = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(callName)}\\s*${lang === 'js' ? '(?:<[^<>\\n]{1,80}>\\s*)?(?:\\?\\.\\s*)?' : ''}\\(`, 'g');
+        const callRe = new RegExp(`(?<![A-Za-z0-9_$])${namePattern(callName)}\\s*${lang === 'js' ? '(?:<[^<>\\n]{1,80}>\\s*)?(?:\\?\\.\\s*)?' : ''}\\(`, 'g');
         for (let m; (m = callRe.exec(masked)) !== null;) {
             const nameStart = m.index, openParen = m.index + m[0].length - 1;
-            if (new RegExp(`^\\s*\\.\\s*(?:apply|call|bind)\\s*\\(`).test(masked.slice(nameStart + callName.length))) continue;
             const before = masked.slice(0, nameStart).trimEnd();
             if (isClass) { if (!/\bnew$/.test(before)) continue; }
             else {
                 if (/(?:\bfunction|\bdef|\bfn|\bfunc|\bclass)$/.test(before)) continue;
-                if (before.endsWith('.') || (lang !== 'js' && before.endsWith(':'))) {
-                    const obj = /([A-Za-z_$]\w*)\s*[.:]$/.exec(before)?.[1] ?? '';
-                    if (!allowDotCall && !(obj && nsSet.has(obj))) continue;
-                }
+                if (!allowDotCall && (before.endsWith('.') || (lang !== 'js' && before.endsWith(':')))) continue;
             }
             const hit = inspectArguments(masked, openParen, before, opts);
             if (hit) return hit;
@@ -285,184 +315,139 @@ export function inspectArityCallOnLine(rawLine, callNames, namespaceAliases, opt
     return null;
 }
 
-function parseBarrelForwardedName(barrelLines, normRel, symName) {
-    if (!barrelLines?.length || !symName) return null;
-    const stem = normRel.split('/').pop()?.replace(/\.[^.]+$/, '') ?? '';
-    const escStem = stem ? escapeRegExp(stem) : '';
-    const specRe = escStem ? new RegExp(`from\\s+['"][^'"]*\\b${escStem}(?:\\.[^'"]+)?['"]`) : null;
-    for (const raw of barrelLines) {
-        if (!raw.includes('export') || !raw.includes('from')) continue;
-        if (specRe && !specRe.test(raw)) continue;
-        if (/^\s*export\s+\*\s+from\s+['"]/.test(raw)) return symName;
-        const m = /^\s*export\s*\{([^}]+)\}\s*from\s+['"]/.exec(raw);
-        if (!m) continue;
-        for (const part of m[1].split(',')) {
-            const pm = /^\s*(?:type\s+)?([A-Za-z_$]\w*)(?:\s+as\s+([A-Za-z_$]\w*))?\s*$/.exec(part);
-            if (pm && pm[1] === symName) return pm[2] || pm[1];
-        }
-    }
-    return null;
+/** Text of the other files in a Go package. Together they declare what the package exports. */
+function readGoSiblings(rootDir, file) {
+    const dir = resolve(rootDir, posix.dirname(file));
+    let names = [];
+    try { names = readdirSync(dir); } catch { /* the folder is gone */ }
+    return names.filter((name) => name.endsWith('.go') && !name.endsWith('_test.go') && name !== posix.basename(file)).map((name) => tryReadFileSync(resolve(dir, name)) ?? '');
+}
+
+/** Whether callers may still get `name` from the file, its `export *` sources, or in Go its package. */
+export function isStillProvided(rootDir, file, text, name, exportsMap, seen = new Set([file])) {
+    if (mayStillExport(text, file, name, exportsMap)) return true;
+    if (langForFile(file) === 'go') return readGoSiblings(rootDir, file).some((sibling) => mayStillExport(sibling, file, name));
+    const stars = [...text.matchAll(/^[ \t]*export\s*\*\s*from\s*['"]([^'"\n]+)['"]/gm)];
+    if (!stars.length || name === 'default') return false;
+    if (stars.some(([, spec]) => !spec.startsWith('.'))) return true;
+    const { texts, missing } = readImportedFiles(rootDir, file, stars.map(([statement]) => statement).join('\n'));
+    return missing || texts.some(({ relPath, content }) => !seen.has(relPath) && isStillProvided(rootDir, relPath, content, name, undefined, seen.add(relPath)));
 }
 
 function buildContractOracleContext(rootDir, normRel, graph) {
     const nodes = graph.nodes ?? [], edges = graph.edges ?? [];
     const byId = graph._byId ?? new Map(nodes.map((n) => [n.id, n]));
-    const fileNodes = graph._nodesByPath?.get(normRel) ?? nodes.filter((n) => normalizeRelFile(n.path) === normRel);
-    const inEdgesOf = (id) => (graph._inEdges ? (graph._inEdges.get(id) ?? []) : edges.filter((e) => e.target === id));
-    const resolveSrc = (e) => {
-        const srcNode = byId.get(e.source);
-        const srcFile = normalizeRelFile(srcNode?.path || (typeof e.source === 'string' ? e.source.split('#')[0].split('::')[0] : ''));
-        return { srcNode, srcFile };
-    };
-    const fileNodeIds = new Set([normRel, ...fileNodes.filter(isFileLikeNode).map((n) => n.id)]);
-    const directInEdges = [...fileNodeIds].flatMap(inEdgesOf).filter((e) => e && e.confidence !== 'interface_dispatch' && (e.relation === 'imports' || e.relation === 'reexports'));
-    const seenEdgeKey = new Set(directInEdges.map((e) => `${e.source}->${e.target}:${e.relation}`));
-    const fileInEdges = directInEdges.map((e) => ({ ...e, _targetFile: normRel, _barrelFile: null }));
-    for (const e of directInEdges) {
-        if (e.relation !== 'reexports') continue;
-        const { srcNode, srcFile } = resolveSrc(e);
-        if (!srcFile || srcFile === normRel) continue;
-        const barrelIds = new Set([srcFile, ...(srcNode?.id ? [srcNode.id] : [])]);
-        for (const be of [...barrelIds].flatMap(inEdgesOf)) {
-            if (!be || be.confidence === 'interface_dispatch' || be.relation !== 'imports') continue;
-            const bSrc = resolveSrc(be).srcFile;
-            if (!bSrc || bSrc === normRel || bSrc === srcFile) continue;
-            const ek = `${be.source}->${be.target}:${be.relation}`;
-            if (seenEdgeKey.has(ek)) continue;
-            seenEdgeKey.add(ek);
-            fileInEdges.push({ ...be, _targetFile: srcFile, _barrelFile: srcFile });
-        }
-    }
+    const nodesOf = (file) => graph._nodesByPath?.get(file) ?? nodes.filter((n) => normalizeRelFile(n.path) === file);
+    const linksTo = (ids, relations) => [...new Set(ids)]
+        .flatMap((id) => (graph._inEdges ? (graph._inEdges.get(id) ?? []) : edges.filter((e) => e.target === id)))
+        .filter((e) => e && e.confidence !== 'interface_dispatch' && relations.has(e.relation))
+        .map((e) => {
+            const srcNode = byId.get(e.source);
+            return { ...e, srcNode, srcFile: normalizeRelFile(srcNode?.path || String(e.source ?? '').split('#')[0].split('::')[0]) };
+        });
+    const fileLinks = (file) => linksTo([file, ...nodesOf(file).filter(isFileLikeNode).map((n) => n.id)], IMPORT_RELATIONS);
+    const symbolLinks = (name, relations) => linksTo([
+        `${normRel}#${name}`, `${normRel}::${name}`,
+        ...nodesOf(normRel).filter((n) => !isFileLikeNode(n) && n.name === name).map((n) => n.id),
+    ], relations);
 
     const absRoot = resolve(rootDir);
     const realRoot = tryRealpath(absRoot) ?? absRoot;
-    const diskCache = new Map(), bindCache = new Map();
-    const readCaller = (srcFile) => {
-        if (!srcFile || srcFile === normRel) return null;
-        if (diskCache.has(srcFile)) return diskCache.get(srcFile);
-        let lines = null;
-        const safe = resolveSafeRepoFile(absRoot, realRoot, srcFile, { maxBytes: MAX_ORACLE_FILE_BYTES });
-        if (safe) {
-            try { lines = readFileSync(safe.realFile, 'utf8').split(/\r?\n/); }
-            catch { lines = null; }
-        }
-        diskCache.set(srcFile, lines);
-        return lines;
-    };
-    const getBindings = (srcFile, siteLines = null, targetSpec = normRel) => {
-        const k = `${srcFile}::${targetSpec}::${siteLines?.join(',') ?? ''}`;
-        if (bindCache.has(k)) return bindCache.get(k);
-        const lines = readCaller(srcFile);
-        const res = lines ? parseImportBindings(lines, langForFile(srcFile), targetSpec, siteLines, srcFile) : { namedBindings: new Map(), namespaceAliases: [] };
-        bindCache.set(k, res);
-        return res;
-    };
-    const resolveEdgeExportedName = (e, symName) => {
-        if (!e?._barrelFile) return symName;
-        return parseBarrelForwardedName(readCaller(e._barrelFile), normRel, symName);
-    };
-    const symEdgesFor = (symName, relSet) => {
-        const ids = new Set([`${normRel}#${symName}`, `${normRel}::${symName}`]);
-        for (const n of fileNodes) {
-            if (isFileLikeNode(n)) continue;
-            if (n.id === `${normRel}#${symName}` || n.id === `${normRel}::${symName}` || n.name === symName) ids.add(n.id);
-        }
-        return [...ids].flatMap(inEdgesOf).filter((e) => e && e.confidence !== 'interface_dispatch' && relSet.has(e.relation));
-    };
-    const candidateLinesFor = (e, srcNode, total) => {
-        if (Array.isArray(e.sites) && e.sites.length) return e.sites.map(Number).filter((ln) => ln >= 1 && ln <= total);
-        const r = srcNode?.span ? spanRange(srcNode.span) : null;
-        const start = r ? Math.max(1, r.start) : 1, end = r ? Math.min(total, r.end) : total;
-        return Array.from({ length: Math.max(0, end - start + 1) }, (_, idx) => start + idx);
-    };
-    return { normRel, fileInEdges, resolveSrc, readCaller, getBindings, resolveEdgeExportedName, symEdgesFor, candidateLinesFor };
-}
-
-const NO_BINDINGS = { namedBindings: new Map(), namespaceAliases: [] };
-
-function findRemovedExportCallers(ctx, { symName, bareName, beforeInfo, maxCallersPerFinding }) {
-    const callers = [], seen = new Set(), seenFiles = new Set();
-    const add = (file, line, relation) => {
-        if (callers.length >= maxCallersPerFinding || seen.has(`${file}:${line}`)) return;
-        seen.add(`${file}:${line}`); seenFiles.add(file); callers.push({ file, line, relation });
-    };
-    for (const e of ctx.symEdgesFor(symName, CALLER_RELATIONS)) {
-        if (callers.length >= maxCallersPerFinding) break;
-        const { srcNode, srcFile } = ctx.resolveSrc(e), lines = ctx.readCaller(srcFile);
-        if (!lines) continue;
-        const cLang = langForFile(srcFile);
-        const { namedBindings, namespaceAliases } = beforeInfo.isMethod ? NO_BINDINGS : ctx.getBindings(srcFile, e.sites, e._targetFile ?? ctx.normRel);
-        const alias = namedBindings.get(symName)?.localName;
-        // In JavaScript, `x.name` uses this export only when x is an import of the file.
-        const names = cLang === 'js' && !beforeInfo.isMethod ? '(?<![\\w$])(?<!(?<!\\.\\.)\\.\\s*)' : '\\b';
-        const nameRes = [bareName, ...(alias && alias !== bareName ? [alias] : [])].map((n) => new RegExp(`${names}${escapeRegExp(n)}\\b`))
-            .concat(namespaceAliases.map(({ ns }) => new RegExp(`\\b${escapeRegExp(ns)}\\s*\\.\\s*${escapeRegExp(bareName)}\\b`)));
-        const hitLn = ctx.candidateLinesFor(e, srcNode, lines.length).find((ln) => {
-            const m = maskLineStringsAndComments(lines[ln - 1], cLang);
-            return Boolean(m && nameRes.some((re) => re.test(m)));
+    const rawTexts = new Map(), callers = new Map(), bindingsByPair = new Map();
+    const cached = (map, key, make) => { if (!map.has(key)) map.set(key, make()); return map.get(key); };
+    /** The caller's current code without comments. Null when it does not mention `name`. */
+    const readCaller = (file, name) => {
+        const raw = cached(rawTexts, file, () => {
+            const safe = file && file !== normRel ? resolveSafeRepoFile(absRoot, realRoot, file, { maxBytes: MAX_ORACLE_FILE_BYTES }) : null;
+            return safe ? tryReadFileSync(safe.realFile) : null;
         });
-        if (hitLn) add(srcFile, hitLn, e.relation);
-    }
-    if (beforeInfo.isMethod || callers.length >= maxCallersPerFinding) return callers;
-    for (const e of ctx.fileInEdges) {
-        if (callers.length >= maxCallersPerFinding) break;
-        const exportedName = ctx.resolveEdgeExportedName(e, symName);
-        if (!exportedName) continue;
-        const { srcFile } = ctx.resolveSrc(e);
-        if (seenFiles.has(srcFile)) continue;
-        const lines = ctx.readCaller(srcFile);
-        if (!lines) continue;
-        const { namedBindings, namespaceAliases } = ctx.getBindings(srcFile, e.sites, e._targetFile);
-        const named = namedBindings.get(exportedName);
-        if (named) { add(srcFile, named.line, e.relation); continue; }
-        if (!namespaceAliases.length) continue;
-        const cLang = langForFile(srcFile);
-        const nsRes = namespaceAliases.map((a) => new RegExp(`\\b${escapeRegExp(a.ns)}\\s*\\.\\s*${escapeRegExp(exportedName)}\\b`));
-        for (let ln = 1; ln <= lines.length; ln++) {
-            const m = maskLineStringsAndComments(lines[ln - 1], cLang);
-            if (m && nsRes.some((re) => re.test(m))) { add(srcFile, ln, 'references'); break; }
-        }
-    }
-    return callers;
+        if (!raw?.includes(name)) return null;
+        return cached(callers, file, () => {
+            const text = stripCommentsPreserveLines(raw, langForFile(file));
+            return { file, text, lang: langForFile(file), lines: text.split(/\r?\n/) };
+        });
+    };
+    const bindingsOf = (caller, target) => cached(bindingsByPair, `${caller.file}\0${target}`, () => parseImportBindings(caller.text, caller.file, target, rootDir));
+    return { normRel, fileLinks, symbolLinks, readCaller, bindingsOf };
 }
 
-function findArityBreakCallers(ctx, { symName, bareName, afterInfo, maxCallersPerFinding }) {
-    const callers = [], seen = new Set();
-    const add = (file, line, observedArgs) => {
-        if (callers.length >= maxCallersPerFinding || seen.has(`${file}:${line}`)) return;
-        seen.add(`${file}:${line}`); callers.push({ file, line, observedArgs, requiredArgs: afterInfo.minRequiredArgs });
-    };
-    for (const e of ctx.symEdgesFor(symName, DIRECT_CALL_RELATIONS)) {
-        if (callers.length >= maxCallersPerFinding) break;
-        const { srcNode, srcFile } = ctx.resolveSrc(e), lines = ctx.readCaller(srcFile);
-        if (!lines) continue;
-        const cLang = langForFile(srcFile);
-        const bindings = !afterInfo.isMethod ? ctx.getBindings(srcFile, e.sites, e._targetFile ?? ctx.normRel) : NO_BINDINGS;
-        const alias = bindings.namedBindings.get(symName)?.localName;
-        const callNames = [bareName, ...(alias && alias !== bareName ? [alias] : [])];
-        for (const ln of ctx.candidateLinesFor(e, srcNode, lines.length)) {
-            if (callers.length >= maxCallersPerFinding) break;
-            const hit = inspectArityCallOnLine(lines[ln - 1], callNames, bindings.namespaceAliases, { allowDotCall: afterInfo.isMethod || cLang !== 'js', isClass: afterInfo.kind === 'class', lang: cLang, lines, index: ln - 1, requiredArgs: afterInfo.minRequiredArgs });
-            if (hit) add(srcFile, ln, hit.observedArgs);
+/** The name a file that imports `name` passes it on by, or null. */
+function forwardedName(caller, bindings, name) {
+    const local = bindings.named.get(name)?.localName;
+    if (local && caller.lang === 'js') return extractExportedSymbols(caller.text, caller.file).has(local) ? local : null;
+    return local ?? (bindings.star && name !== 'default' ? name : null);
+}
+
+/** The edited file and every barrel that forwards the export, each with the name it uses. */
+function findProviders(ctx, symName) {
+    const providers = [{ file: ctx.normRel, name: symName }];
+    for (const { file, name } of providers) {
+        for (const { relation, srcFile } of ctx.fileLinks(file)) {
+            if ((relation !== 'reexports' && !srcFile.endsWith('.rs')) || providers.some((p) => p.file === srcFile)) continue;
+            const caller = ctx.readCaller(srcFile, '');
+            const forwarded = caller && forwardedName(caller, ctx.bindingsOf(caller, file), name);
+            if (forwarded) providers.push({ file: srcFile, name: forwarded });
         }
     }
-    if (afterInfo.isMethod || callers.length >= maxCallersPerFinding) return callers;
-    for (const e of ctx.fileInEdges) {
-        if (callers.length >= maxCallersPerFinding) break;
-        const exportedName = ctx.resolveEdgeExportedName(e, symName);
-        if (!exportedName) continue;
-        const { srcFile } = ctx.resolveSrc(e), lines = ctx.readCaller(srcFile);
-        if (!lines) continue;
-        const cLang = langForFile(srcFile), bindings = ctx.getBindings(srcFile, e.sites, e._targetFile), named = bindings.namedBindings.get(exportedName);
-        if (!named && !bindings.namespaceAliases.length) continue;
-        const callNames = bindings.namespaceAliases.map(({ ns }) => `${ns}.${exportedName}`);
-        if (named) callNames.push(named.localName);
-        for (let ln = 1; ln <= lines.length && callers.length < maxCallersPerFinding; ln++) {
-            const hit = inspectArityCallOnLine(lines[ln - 1], callNames, [], { isClass: afterInfo.kind === 'class', lang: cLang, lines, index: ln - 1, requiredArgs: afterInfo.minRequiredArgs });
-            if (hit) add(srcFile, ln, hit.observedArgs);
+    return providers;
+}
+
+/** Files whose current text still binds the export, with the names they use for it. */
+function* findBoundCallers(ctx, symName, { viaDefault = false, isCall = false }) {
+    const providers = findProviders(ctx, symName), seen = new Set();
+    const links = [...ctx.symbolLinks(symName, CALLER_RELATIONS), ...providers.flatMap(({ file }) => ctx.fileLinks(file))];
+    for (const { srcFile, relation } of links) {
+        if (seen.has(srcFile)) continue;
+        seen.add(srcFile);
+        for (const { file, name } of providers) {
+            const caller = ctx.readCaller(srcFile, name === 'default' ? '' : name);
+            if (!caller) continue;
+            const bindings = ctx.bindingsOf(caller, file), names = isCall ? callableNames(bindings, name) : localNames(bindings, name).map((use) => use.name);
+            const byDefault = bindings.named.get('default');
+            if (viaDefault && byDefault) names.push(`${byDefault.localName}.${name}`);
+            const binding = bindings.named.get(name);
+            if (names.length || binding) { yield { ...caller, relation, names, binding }; break; }
         }
     }
-    return callers;
+}
+
+/** Calls to a class method. The graph resolved the receiver, so only its recorded lines count. */
+function* findMethodCallers(ctx, symName, bareName, relations) {
+    for (const { srcFile, srcNode, sites, relation } of ctx.symbolLinks(symName, relations)) {
+        const caller = ctx.readCaller(srcFile, bareName);
+        if (!caller) continue;
+        const span = srcNode?.span ? spanRange(srcNode.span) : { start: 1, end: caller.lines.length };
+        const at = sites?.length ? sites.map(Number) : Array.from({ length: span.end - span.start + 1 }, (_, i) => span.start + i);
+        yield { ...caller, relation, names: [bareName], at: at.filter((line) => line >= 1 && line <= caller.lines.length) };
+    }
+}
+
+function findRemovedExportCallers(ctx, symName, info, viaDefault, limit) {
+    const found = new Map();
+    const callers = info.isMethod ? findMethodCallers(ctx, symName, info.bareName, CALLER_RELATIONS) : findBoundCallers(ctx, symName, { viaDefault });
+    for (const { file, lang, lines, relation, names, binding, at } of callers) {
+        const used = info.isMethod ? new RegExp(`\\b${escapeRegExp(info.bareName)}\\b`) : usePattern(names);
+        const isUse = (line) => used.test(maskLineStringsAndComments(lineWithReceiver(lines, line - 1), lang) ?? '');
+        const line = at ? at.find(isUse) : lines.findIndex((_, i) => i >= (binding?.end ?? 0) && isUse(i + 1)) + 1 || binding?.line;
+        if (line) found.set(`${file}:${line}`, { file, line, relation });
+        if (found.size >= limit) break;
+    }
+    return [...found.values()];
+}
+
+function findArityBreakCallers(ctx, symName, info, viaDefault, limit) {
+    const found = new Map(), requiredArgs = info.minRequiredArgs;
+    const callers = info.isMethod ? findMethodCallers(ctx, symName, info.bareName, DIRECT_CALL_RELATIONS) : findBoundCallers(ctx, symName, { viaDefault, isCall: true });
+    for (const { file, lang, lines, names, at } of callers) {
+        for (const line of at ?? lines.map((_, i) => i + 1)) {
+            const hit = inspectArityCallOnLine(lineWithReceiver(lines, line - 1), names, {
+                allowDotCall: info.isMethod, isClass: info.kind === 'class', lang, lines, index: line - 1, requiredArgs,
+            });
+            if (hit) found.set(`${file}:${line}`, { file, line, observedArgs: hit.observedArgs, requiredArgs });
+            if (found.size >= limit) return [...found.values()];
+        }
+    }
+    return [...found.values()];
 }
 
 export function detectBreakingContracts(rootDir, relFile, beforeText, afterText, graph, { maxFindings = 4, maxCallersPerFinding = 3 } = {}) {
@@ -476,24 +461,26 @@ export function detectBreakingContracts(rootDir, relFile, beforeText, afterText,
     if (!beforeExports.size) return [];
     const afterExports = extractExportedSymbols(afterText, normRel);
     const ctx = buildContractOracleContext(rootDir, normRel, graph);
+    // Members of a default export are only known while it is a plain object.
+    const defaultIsPlain = !afterExports.has('default') || afterExports.get('default').kind === 'object';
 
     const findings = [];
-    for (const [symName, beforeInfo] of beforeExports) {
+    for (const [symbol, before] of beforeExports) {
         if (findings.length >= maxFindings) break;
-        const afterInfo = afterExports.get(symName), bareName = beforeInfo.bareName || symName;
-
-        if (!afterInfo) {
-            const callers = findRemovedExportCallers(ctx, { symName, bareName, beforeInfo, maxCallersPerFinding });
-            if (callers.length) findings.push({ kind: 'removed_export', symbol: symName, file: normRel, reason: 'removed export', callers });
+        const after = afterExports.get(symbol), viaDefault = Boolean(before.onDefault) && defaultIsPlain;
+        if (!after) {
+            if (isStillProvided(rootDir, normRel, afterText, symbol, afterExports)) continue;
+            const callers = findRemovedExportCallers(ctx, symbol, before, viaDefault, maxCallersPerFinding);
+            if (callers.length) findings.push({ kind: 'removed_export', symbol, file: normRel, reason: 'removed export', callers });
             continue;
         }
-        if (!beforeInfo.callable || !afterInfo.callable || !(afterInfo.minRequiredArgs > beforeInfo.minRequiredArgs)) continue;
-        const callers = findArityBreakCallers(ctx, { symName, bareName, afterInfo, maxCallersPerFinding });
+        if (!before.callable || !after.callable || !(after.minRequiredArgs > before.minRequiredArgs)) continue;
+        const callers = findArityBreakCallers(ctx, symbol, after, viaDefault, maxCallersPerFinding);
         if (callers.length) {
             findings.push({
-                kind: 'arity_break', symbol: symName, file: normRel,
-                beforeMinArgs: beforeInfo.minRequiredArgs, afterMinArgs: afterInfo.minRequiredArgs,
-                reason: `requires ${afterInfo.minRequiredArgs} args, was ${beforeInfo.minRequiredArgs}`, callers,
+                kind: 'arity_break', symbol, file: normRel,
+                beforeMinArgs: before.minRequiredArgs, afterMinArgs: after.minRequiredArgs,
+                reason: `requires ${after.minRequiredArgs} args, was ${before.minRequiredArgs}`, callers,
             });
         }
     }

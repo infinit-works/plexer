@@ -2,6 +2,7 @@
  * Multi-language export signature extraction & comment/string masking (`src/blast/oracle/exports.js`).
  */
 import { extname } from 'node:path';
+import { escapeRegExp } from '../../util/spans.js';
 
 export const MAX_ORACLE_FILE_BYTES = 2 * 1024 * 1024;
 export const CALLER_RELATIONS = new Set(['imports', 'calls', 'uses', 'references', 'reexports']);
@@ -216,10 +217,16 @@ function copyQuotedLiteral(text, i, out, lang, isRaw = false) {
     return i;
 }
 
-export function stripCommentsPreserveLines(text, lang) {
+/** Text in which no comment, string or regex can start, in any of the languages. */
+const PLAIN_RUN_RE = /[^'"`/#[-]+/y;
+
+export function stripCommentsPreserveLines(text, lang, { blankStrings = false } = {}) {
     const n = text.length, out = new Array(n);
     const isPy = lang === 'python', isLuau = lang === 'luau', isRust = lang === 'rust', isJs = lang === 'js', isSlash = !isPy && !isLuau;
     for (let i = 0; i < n;) {
+        PLAIN_RUN_RE.lastIndex = i;
+        const run = PLAIN_RUN_RE.exec(text)?.[0];
+        if (run) { out[i] = run; i += run.length; continue; }
         const ch = text[i], next = text[i + 1] ?? '';
         if ((isPy && ch === '#') || (isSlash && ch === '/' && next === '/')) {
             while (i < n && text[i] !== '\n') out[i++] = ' ';
@@ -236,7 +243,7 @@ export function stripCommentsPreserveLines(text, lang) {
         }
         if (isSlash && ch === '/' && next === '*') { i = blankSlashBlockComment(text, i, out); continue; }
         if (isJs && ch === '/' && next !== '/' && next !== '*' && isJsRegexStart(text, i)) {
-            i = scanJsRegexLiteral(text, i, out, false);
+            i = scanJsRegexLiteral(text, i, out, blankStrings);
             continue;
         }
         if (isPy && (ch === '"' || ch === "'") && next === ch && text[i + 2] === ch) {
@@ -248,11 +255,11 @@ export function stripCommentsPreserveLines(text, lang) {
             continue;
         }
         if (isJs && ch === '`') {
-            i = copyJsTemplateLiteral(text, i, out, false);
+            i = copyJsTemplateLiteral(text, i, out, blankStrings);
             continue;
         }
         if (ch === '"' || ch === "'" || (ch === '`' && lang === 'go')) {
-            i = copyQuotedLiteral(text, i, out, lang, isPy && isPythonRawPrefix(text, i));
+            i = (blankStrings ? maskSimpleQuoted : copyQuotedLiteral)(text, i, out, lang, isPy && isPythonRawPrefix(text, i));
             continue;
         }
         out[i] = ch; i++;
@@ -675,6 +682,28 @@ function extractJsClassMembers(body, className, exportsMap) {
     return ctorSig;
 }
 
+/** Records every name a `const a = 1, { b, c: d } = x` statement declares. */
+function recordDeclaredNames(stripped, from, exportsMap) {
+    const end = scanTopLevel(stripped, from, (ch, i, prev, next) => (ch === ';' || (ch === '\n' && /\S/.test(next)) ? i : undefined));
+    for (const part of splitTopLevel(stripped.slice(from, end < 0 ? undefined : end))) {
+        const eq = findTopLevelChar(part, '='), left = eq < 0 ? part : part.slice(0, eq);
+        const names = /^[{[]/.test(left) ? left.matchAll(/([A-Za-z_$][\w$]*)\s*(?=[,}\]=])/g) : [/^([A-Za-z_$][\w$]*)/.exec(left)];
+        for (const m of names) if (m) recordExport(exportsMap, { name: m[1], kind: 'const', callable: false });
+    }
+}
+
+/** Records the keys of an object that is exported whole. */
+function recordObjectExports(stripped, open, { exportsMap, exportLists }) {
+    const close = findBalancedClose(stripped, open, '{', '}');
+    for (const part of close > open ? splitTopLevel(stripped.slice(open + 1, close)) : []) {
+        const [, name, value] = /^(?:(?:async|get)\s+|\*\s*)*["']?([A-Za-z_$][\w$]*)["']?\s*(?:$|\(|:\s*([\s\S]*))/.exec(part) ?? [];
+        if (!name) recordExport(exportsMap, UNKNOWN_NAMES);
+        else if (value === undefined && !part.endsWith(name)) recordExport(exportsMap, { name, kind: 'function', callable: false, onDefault: true });
+        else if (/^[\w$]+$/.test(value ?? name)) exportLists.push({ localName: value ?? name, expName: name, onDefault: true });
+        else recordExport(exportsMap, { name, kind: 'const', callable: false, onDefault: true });
+    }
+}
+
 function parseJsTopLevelDecl(line, pos, { stripped, exportsMap, locals, aliases }) {
     const fnM = /^[ \t]*(export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$]\w*)/.exec(line);
     if (fnM) {
@@ -689,6 +718,13 @@ function parseJsTopLevelDecl(line, pos, { stripped, exportsMap, locals, aliases 
             return true;
         }
     }
+    const typeM = /^[ \t]*export\s+(?:declare\s+)?(interface|type|(?:const\s+)?enum|namespace)\s+([A-Za-z_$]\w*)\b/.exec(line);
+    if (typeM) {
+        recordExport(exportsMap, { name: typeM[2], kind: typeM[1], callable: false });
+        return true;
+    }
+    const exportedVar = /^[ \t]*export\s+(?:declare\s+)?(?:const|let|var)\s+/.exec(line);
+    if (exportedVar) recordDeclaredNames(stripped, pos + exportedVar[0].length, exportsMap);
     const varM = /^[ \t]*(export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$]\w*)\b/.exec(line);
     if (varM) {
         const isExp = Boolean(varM[1]), name = varM[2], eqIdx = skipTypeToEquals(stripped, pos + varM[0].length);
@@ -715,15 +751,11 @@ function parseJsTopLevelDecl(line, pos, { stripped, exportsMap, locals, aliases 
         }
         return true;
     }
-    const typeM = /^[ \t]*export\s+(?:declare\s+)?(interface|type|enum)\s+([A-Za-z_$]\w*)\b/.exec(line);
-    if (typeM) {
-        recordExport(exportsMap, { name: typeM[2], kind: typeM[1], callable: false });
-        return true;
-    }
     return false;
 }
 
-function parseJsExportForm(line, pos, { stripped, exportsMap, aliases, exportLists }) {
+function parseJsExportForm(line, pos, state) {
+    const { stripped, exportsMap, aliases, exportLists } = state;
     if (/^[ \t]*export\s+(?:type\s+)?\{/.test(line)) {
         const open = stripped.indexOf('{', pos), close = findBalancedClose(stripped, open, '{', '}');
         if (close > open) {
@@ -737,12 +769,17 @@ function parseJsExportForm(line, pos, { stripped, exportsMap, aliases, exportLis
         }
         return;
     }
+    const starAs = /^[ \t]*export\s*\*\s*as\s+([\w$]+)/.exec(line);
+    if (starAs) {
+        recordExport(exportsMap, { name: starAs[1], kind: 'reexport', callable: false });
+        return;
+    }
     const cjsProp = /^[ \t]*(?:module\.)?exports\.([A-Za-z_$]\w*)\s*=/.exec(line);
     if (cjsProp) {
         const rhs = parseJsCallableRhs(stripped, pos + cjsProp[0].length - 1);
-        if (rhs?.callable) recordExport(exportsMap, { name: cjsProp[1], kind: 'function', ...rhs });
-        else if (rhs?.aliasOf) aliases.push({ isExp: true, name: cjsProp[1], target: rhs.aliasOf });
-        else recordExport(exportsMap, { name: cjsProp[1], kind: 'const', callable: false });
+        if (rhs?.callable) recordExport(exportsMap, { name: cjsProp[1], kind: 'function', onDefault: true, ...rhs });
+        else if (rhs?.aliasOf) aliases.push({ isExp: true, name: cjsProp[1], target: rhs.aliasOf, onDefault: true });
+        else recordExport(exportsMap, { name: cjsProp[1], kind: 'const', callable: false, onDefault: true });
         return;
     }
     const defM = /^[ \t]*export\s+default\s+/.exec(line);
@@ -750,14 +787,8 @@ function parseJsExportForm(line, pos, { stripped, exportsMap, aliases, exportLis
         const rhsStart = pos + defM[0].length;
         const tail = stripped.slice(rhsStart);
         if (tail.startsWith('{')) {
-            const close = findBalancedClose(stripped, rhsStart, '{', '}');
-            if (close > rhsStart) {
-                recordExport(exportsMap, { name: 'default', kind: 'const', callable: false });
-                for (const seg of splitTopLevel(stripped.slice(rhsStart + 1, close))) {
-                    const kv = /^([A-Za-z_$]\w*)(?:\s*:\s*([A-Za-z_$]\w*))?$/.exec(seg.trim());
-                    if (kv) exportLists.push({ localName: kv[2] || kv[1], expName: kv[1] });
-                }
-            }
+            recordExport(exportsMap, { name: 'default', kind: 'object', callable: false });
+            recordObjectExports(stripped, rhsStart, state);
             return;
         }
         const rhs = parseJsCallableRhs(stripped, rhsStart - 1);
@@ -767,13 +798,7 @@ function parseJsExportForm(line, pos, { stripped, exportsMap, aliases, exportLis
         return;
     }
     if (/^[ \t]*module\.exports\s*=\s*\{/.test(line)) {
-        const open = stripped.indexOf('{', pos), close = findBalancedClose(stripped, open, '{', '}');
-        if (close > open) {
-            for (const seg of splitTopLevel(stripped.slice(open + 1, close))) {
-                const kv = /^([A-Za-z_$]\w*)(?:\s*:\s*([A-Za-z_$]\w*))?$/.exec(seg.trim());
-                if (kv) exportLists.push({ localName: kv[2] || kv[1], expName: kv[1] });
-            }
-        }
+        recordObjectExports(stripped, stripped.indexOf('{', pos), state);
         return;
     }
     const cjsDef = /^[ \t]*module\.exports\s*=/.exec(line);
@@ -785,8 +810,8 @@ function parseJsExportForm(line, pos, { stripped, exportsMap, aliases, exportLis
             recordExport(exportsMap, { name: 'default', kind: 'function', ...rhs });
             if (namedFn) recordExport(exportsMap, { name: namedFn[1], kind: 'function', ...rhs });
         } else if (rhs?.aliasOf) {
-            aliases.push({ isExp: true, name: 'default', target: rhs.aliasOf });
-        }
+            aliases.push({ isExp: true, name: 'default', target: rhs.aliasOf, isWholeModule: true });
+        } else recordExport(exportsMap, UNKNOWN_NAMES);
     }
 }
 
@@ -800,6 +825,11 @@ function advanceBraceDepth(stripped, pos, end, depth) {
     }
     return nextDepth;
 }
+
+/** Stands for exports that cannot be listed, such as those of `module.exports = build()`. */
+const UNKNOWN_NAMES = Object.freeze({ name: '*', kind: 'export', callable: false });
+/** Exports that do not start a line, or whose names are computed. The line parser does not see them. */
+const UNREAD_EXPORT_RE = /(?<!^)\bexport\s*\{|\bexport\s*=(?!=)|(?<!^|[\w$.])(?:module\.)?exports\s*(?:\.\s*[\w$]+\s*)?=(?!=)|(?<![\w$.])(?:module\.)?exports\s*[[,)]/m;
 
 function extractJsExports(text) {
     const stripped = stripCommentsPreserveLines(text, 'js');
@@ -816,13 +846,15 @@ function extractJsExports(text) {
         depth = advanceBraceDepth(stripped, pos, end, depth);
     });
 
+    if (UNREAD_EXPORT_RE.test(stripped) && UNREAD_EXPORT_RE.test(stripCommentsPreserveLines(text, 'js', { blankStrings: true }))) recordExport(exportsMap, UNKNOWN_NAMES);
     for (const a of aliases) {
-        const tgt = locals.get(a.target);
-        if (tgt?.callable) { const info = { ...tgt, name: a.name }; locals.set(a.name, info); if (a.isExp) recordExport(exportsMap, info); }
+        const tgt = locals.get(a.target), extra = a.onDefault ? { onDefault: true } : {};
+        if (tgt?.callable) { const info = { ...tgt, ...extra, name: a.name }; locals.set(a.name, info); if (a.isExp) recordExport(exportsMap, info); }
+        else if (a.isExp) recordExport(exportsMap, a.isWholeModule ? UNKNOWN_NAMES : { name: a.name, kind: 'export', callable: false, ...extra });
     }
-    for (const { localName, expName } of exportLists) {
-        const tgt = locals.get(localName);
-        recordExport(exportsMap, tgt ? { ...tgt, name: expName } : { name: expName, kind: 'export', callable: false });
+    for (const { localName, expName, onDefault } of exportLists) {
+        const tgt = locals.get(localName) ?? { kind: 'export', callable: false };
+        recordExport(exportsMap, { ...tgt, name: expName, ...(onDefault ? { onDefault } : {}) });
     }
     return exportsMap;
 }
@@ -906,4 +938,54 @@ function extractSimpleLangExports(text, lang) {
 export function extractExportedSymbols(text, relFile = '') {
     const lang = langForFile(relFile);
     return lang === 'js' || lang === 'generic' ? extractJsExports(text) : extractSimpleLangExports(text, lang);
+}
+
+/** Forms that declare a name others can import but that extractExportedSymbols does not list. */
+const DECLARATIONS = {
+    python: (n) => `\\b(?:def|class)\\s+${n}\\b|\\bimport\\b.*\\b${n}\\b|^[ \\t]*(?:\\w+\\s*,\\s*)*${n}\\s*(?:[=:,)]|$)|\\bimport\\s*\\*|^def\\s+__getattr__\\b`,
+    go: (n) => `^(?:func|type|const|var)\\s+(?:\\w+\\s*,\\s*)*${n}\\b|^[ \\t]+(?:\\w+\\s*,\\s*)*${n}\\b`,
+    rust: (n) => `^[ \\t]*pub\\b(?:\\([^)]*\\))?[^;=(]*(?:\\b${n}\\b|\\*)`,
+    luau: (n) => `(?:^|[{,;])\\s*(?:\\w+\\s*\\.\\s*)?${n}\\s*=|\\bfunction\\s+\\w+\\s*[.:]\\s*${n}\\b|\\breturn\\s+require\\s*\\(|\\bsetmetatable\\s*\\(`,
+};
+
+/** The text without function and class bodies, whose names nobody can import. */
+function dropBodies(text, lang) {
+    if (lang === 'python') {
+        let bodyIndent = null;
+        return text.split('\n').filter((line) => {
+            const indent = line.search(/\S/);
+            if (indent < 0 || (bodyIndent !== null && indent > bodyIndent)) return false;
+            bodyIndent = /^\s*(?:async\s+def|def|class)\b/.test(line) ? indent : null;
+            return true;
+        }).join('\n');
+    }
+    if (lang !== 'go' && lang !== 'rust') return text;
+    let out = '', pos = 0;
+    for (let open; (open = text.indexOf('{', pos)) >= 0;) {
+        const close = findBalancedClose(text, open, '{', '}', lang);
+        if (close < 0) break;
+        const isPathList = text.slice(open - 2, open) === '::';
+        out += text.slice(pos, isPathList ? close + 1 : open) + (isPathList ? '' : ';');
+        pos = close + 1;
+    }
+    return out + text.slice(pos);
+}
+
+/** Whether a class may still have a member that extractExportedSymbols did not find, as a field or from a parent. */
+function mayHaveMember(text, symbol) {
+    const [className, member] = symbol.split('.');
+    const head = new RegExp(`\\bclass\\s+${escapeRegExp(className)}\\b([^{]*)\\{`).exec(text);
+    const close = head ? findBalancedClose(text, head.index + head[0].length - 1, '{', '}') : -1;
+    if (close < 0 || /\bextends\b/.test(head[1]) || text.includes(`${className}.prototype`)) return true;
+    const n = escapeRegExp(member);
+    return new RegExp(`(?<![\\w$.])${n}(?![\\w$])|\\bthis\\.${n}\\s*=(?!=)`).test(text.slice(head.index, close));
+}
+
+/** Whether this text may still export `name` itself. False only when it certainly does not. */
+export function mayStillExport(text, file, name, exportsMap = extractExportedSymbols(text, file)) {
+    if (exportsMap.has(name) || exportsMap.has('*')) return true;
+    const lang = langForFile(file), stripped = stripCommentsPreserveLines(text, lang);
+    if (name.includes('.')) return mayHaveMember(stripped, name);
+    const declares = DECLARATIONS[lang]?.(escapeRegExp(name));
+    return Boolean(declares) && new RegExp(declares, 'm').test(dropBodies(stripped, lang));
 }

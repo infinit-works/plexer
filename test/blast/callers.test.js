@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { makeRepo } from '../helpers/hook-repo.js';
+
+const COST = 'export function cost(base) {\n    return base * 2;\n}\n';
+const PRICE = `${COST}export const RATE = 1.2;\n`;
+const BUYER = 'import { cost } from "./price.js";\nconsole.log(cost(2));\n';
+const GO_PRICE = 'package price\n\nfunc Cost(b int) int {\n\treturn b * 2\n}\n\nfunc Tax(b int) int { return b }\n';
+const GO_COST = 'package price\n\nfunc Cost(b int) int {\n\treturn b * 2\n}\n';
+const GO_MAIN = 'package main\n\nimport "ex/price"\n\nfunc main() {\n\tprintln(price.Cost(2))\n}\n';
+const PY_COST = 'def cost(base):\n    return base * 2\n';
+const PY_PRICE = `${PY_COST}\ndef tax(base):\n    return base\n`;
+const PY_BUYER = 'from price import cost\n\nprint(cost(2))\n';
+
+/** Each case is [name, files, edit, the line it must print]. Without a line the edit must stay quiet, and so must the end of the turn. */
+function check(cases) {
+    for (const [name, files, edit, expected] of cases) {
+        test(name, async (t) => {
+            const repo = await makeRepo(t, files);
+            const note = edit(repo);
+            if (expected) return assert.match(note, expected);
+            assert.doesNotMatch(note, /⚠/);
+            assert.equal(repo.stop(), '');
+        });
+    }
+}
+const write = (file, text) => (repo) => repo.write(file, text);
+const edit = (file, before, after) => (repo) => repo.edit(file, before, after);
+const addRate = (file = 'price.js') => edit(file, 'cost(base)', 'cost(base, rate)');
+
+describe('a call through the whole module', () => {
+    const lib = 'function cost(base) {\n    return base;\n}\nfunction tax(base) {\n    return base;\n}\n';
+    const cjs = `${lib}module.exports = { cost, tax };\n`, esm = `${lib}export default { cost, tax };\n`;
+    const viaRequire = 'const price = require("./price");\n\nfunction main() {\n    return price.cost(2);\n}\nmain();\n';
+    const viaDefault = 'import price from "./price.js";\nconsole.log(price.cost(2));\n';
+    const removed = (line) => new RegExp(`contract break: cost \\(removed export\\) -> buyer\\.js:L${line}`);
+    const arity = (line) => new RegExp(`contract break: cost \\(needs 2 args, got 1\\) -> buyer\\.js:L${line}`);
+    check([
+        ['require, removed', { 'price.js': cjs, 'buyer.js': viaRequire }, edit('price.js', '{ cost, tax }', '{ tax }'), removed(4)],
+        ['require, renamed with exports.name', { 'price.js': 'exports.cost = function (base) {\n    return base;\n};\n', 'buyer.js': viaRequire }, edit('price.js', 'exports.cost', 'exports.total'), removed(4)],
+        ['require, new parameter', { 'price.js': cjs, 'buyer.js': viaRequire }, addRate(), arity(4)],
+        ['require, then destructured', { 'price.js': cjs, 'buyer.js': 'const price = require("./price");\nconst { cost: c } = price;\nc(2);\n' }, addRate(), arity(3)],
+        ['default object, removed', { 'price.js': esm, 'buyer.js': viaDefault }, edit('price.js', '{ cost, tax }', '{ tax }'), removed(2)],
+        ['default object, new parameter', { 'price.js': esm, 'buyer.js': viaDefault }, addRate(), arity(2)],
+        ['a call split over two lines', { 'price.js': PRICE, 'buyer.js': 'import * as price from "./price.js";\nexport const run = (x) => price\n    .cost(x);\n' }, edit('price.js', 'function cost', 'function total'), removed(3)],
+        ['require of one exported function', { 'price.js': 'module.exports = function cost(base) {\n    return base;\n};\n', 'buyer.js': 'const cost = require("./price");\ncost(2);\n' }, addRate(), /needs 2 args, got 1\) -> buyer\.js:L2/],
+        ['a named import of the same file is another object', {
+            'price.js': `${COST}export default createApi();\n`, 'buyer.js': 'import price, { cost } from "./price.js";\nprice.cost(2);\ncost(2, 3);\n',
+        }, addRate()],
+        ['a default object that is now built elsewhere', { 'price.js': esm, 'buyer.js': viaDefault }, edit('price.js', 'export default { cost, tax };', 'const price = { cost, tax };\nexport default price;')],
+    ]);
+
+    test('the end of the turn asks about it too', async (t) => {
+        const repo = await makeRepo(t, { 'price.js': cjs, 'buyer.js': viaRequire });
+        addRate()(repo);
+        assert.match(repo.stop(), /buyer\.js:L4/);
+    });
+});
+
+describe('a Go name belongs to its package', () => {
+    const files = { 'go.mod': 'module ex\n', 'price/price.go': GO_PRICE, 'main.go': GO_MAIN };
+    const remove = write('price/price.go', 'package price\n\nfunc Tax(b int) int { return b }\n');
+    const moveTo = (file, text) => (repo) => { repo.write(file, text); return remove(repo); };
+    check([
+        ['moved to another file of the package', files, moveTo('price/cost.go', GO_COST)],
+        ['moved into a group of another file', files, moveTo('price/cost.go', 'package price\n\nvar (\n\tCost = func(b int) int { return b * 2 }\n)\n')],
+        ['a field of the same name is not the function', files, moveTo('price/order.go', 'package price\n\ntype Order struct {\n\tCost int\n}\n'), /Cost \(removed export\) -> main\.go:L6/],
+        ['only a test declares it', files, moveTo('price/cost_test.go', GO_COST), /Cost \(removed export\) -> main\.go:L6/],
+        ['removed from the package', files, remove, /Cost \(removed export\) -> main\.go:L6/],
+        ['removed from the root package', { 'go.mod': 'module example.com/price\n', 'price.go': GO_PRICE, 'cmd/main.go': GO_MAIN.replace('ex/price', 'example.com/price') },
+            write('price.go', 'package price\n\nfunc Tax(b int) int { return b }\n'), /Cost \(removed export\) -> cmd\/main\.go:L6/],
+    ]);
+});
+
+describe('an export written another way is still there', () => {
+    const js = (text, buyer = BUYER) => [{ 'price.js': PRICE, 'buyer.js': buyer }, write('price.js', text)];
+    const cjsBuyer = 'const { cost } = require("./price");\nconsole.log(cost(2));\n';
+    const py = (text) => [{ 'price.py': PY_PRICE, 'buyer.py': PY_BUYER }, write('price.py', text)];
+    const luau = (text) => [{
+        'src/Price.luau': 'local Price = {}\nfunction Price.cost(b)\n\treturn b * 2\nend\nreturn Price\n',
+        'src/Buyer.luau': 'local Price = require(script.Parent.Price)\nprint(Price.cost(2))\n',
+    }, write('src/Price.luau', text)];
+    const rust = (text) => [{
+        'src/main.rs': 'mod price;\nmod rates;\nuse crate::price::cost;\n\nfn main() {\n    println!("{}", cost(2));\n}\n',
+        'src/price.rs': 'pub fn cost(b: i32) -> i32 {\n    b * 2\n}\n', 'src/rates.rs': 'pub fn cost(b: i32) -> i32 {\n    b * 2\n}\n',
+    }, write('src/price.rs', text)];
+    check([
+        ['export star', { 'price.js': PRICE, 'buyer.js': BUYER, 'cost.js': COST }, write('price.js', 'export * from "./cost.js";\n')],
+        ['export star of a file that is not written yet', ...js('export * from "./cost.js";\n')],
+        ['destructured export', ...js('export const {\n    cost,\n    tax: RATE,\n} = slice.actions;\n')],
+        ['a second name in one declaration', ...js('export const RATE = 1.2, cost = memoize(base);\n')],
+        ['a wrapped value in module.exports', ...js('module.exports = { cost: memoize(cost) };\n', cjsBuyer)],
+        ['a method in module.exports', ...js('module.exports = {\n    cost(base) {\n        return base;\n    },\n};\n', cjsBuyer)],
+        ['spread into module.exports', ...js('module.exports = { ...require("./rates") };\n', cjsBuyer)],
+        ['assigned with Object.assign', ...js('Object.assign(exports, require("./rates"));\n', cjsBuyer)],
+        ['a constant behind exports.name', { 'price.js': 'exports.RATE = 1.2;\n', 'buyer.js': 'const { RATE } = require("./price");\nconsole.log(RATE);\n' },
+            edit('price.js', 'exports.RATE = 1.2;', 'const RATE = Number(process.env.RATE);\nexports.RATE = RATE;')],
+        ['Python import', ...py('from rates import (\n    cost,\n)\n')],
+        ['Python assignment', ...py('cost = partial(_cost, 2)\n')],
+        ['Python try and except', ...py('try:\n    from fast import cost\nexcept ImportError:\n    def cost(base):\n        return base * 2\n')],
+        ['Go group', { 'go.mod': 'module ex\n', 'price/price.go': 'package price\n\nconst MinRate = 1\nconst MaxRate = 9\n', 'main.go': 'package main\n\nimport "ex/price"\n\nfunc main() {\n\tprintln(price.MinRate)\n}\n' },
+            write('price/price.go', 'package price\n\nconst (\n\tMinRate = 1\n\tMaxRate = 9\n)\n')],
+        ['Rust pub use', ...rust('pub use crate::rates::{self, cost};\n')],
+        ['Luau frozen table', ...luau('local Price = {}\nfunction Price.cost(b)\n\treturn b * 2\nend\nreturn table.freeze(Price)\n')],
+        ['Luau assigned function', ...luau('local Price = {}\nPrice.cost = function(b)\n\treturn b * 2\nend\nreturn Price\n')],
+    ]);
+
+    const isGone = /cost \(removed export\)/;
+    check([
+        ['export star of a file without it', { 'price.js': PRICE, 'buyer.js': BUYER, 'tax.js': 'export const tax = 1;\n' }, write('price.js', 'export * from "./tax.js";\n'), isGone],
+        ['a private function left behind is not an export', ...js(PRICE.replace('export function', 'function')), isGone],
+        ['the old name as a value is not an export', ...js('function cost(base) {\n    return base;\n}\nexport { cost as total };\n'), isGone],
+        ['the old name as a value in module.exports is not an export', ...js('module.exports = { total: cost };\n', cjsBuyer), isGone],
+        ['a Python name inside a function is not an export', ...py('def tax(base):\n    cost = base\n    return cost\n'), isGone],
+        ['a private Rust function is not an export', ...rust('pub struct Rate {\n    b: i32,\n}\nfn cost(b: i32) -> i32 {\n    b * 2\n}\n'), isGone],
+        ['a private Luau function is not an export', ...luau('local Price = {}\nlocal function cost(b)\n\treturn b * 2\nend\nPrice.total = cost\nreturn Price\n'), isGone],
+    ]);
+});
+
+describe('a class method', () => {
+    const files = {
+        'base.js': 'export class Base {}\n', 'store.js': 'export class Store {\n    load(id) {\n        return id;\n    }\n}\n',
+        'app.js': 'import { Store } from "./store.js";\nconst store = new Store();\nexport function main() {\n    return store.load("a");\n}\n',
+    };
+    check([
+        ['rewritten as an arrow field', files, write('store.js', 'export class Store {\n    load = async (id) => id;\n}\n')],
+        ['moved to the parent class', files, write('store.js', 'import { Base } from "./base.js";\nexport class Store extends Base {}\n')],
+        ['its class is exported on another line', files, write('store.js', 'class Store {\n    load(id) {\n        return id;\n    }\n}\nexport { Store };\n')],
+        ['renamed', files, edit('store.js', 'load(id)', 'fetch(id)'), /Store\.load \(removed export\) -> app\.js:L4/],
+    ]);
+});
+
+describe('a caller that no longer uses the export', () => {
+    const first = (file, text, then) => (repo) => { repo.write(file, text); return then(repo); };
+    const removeCost = write('price.js', 'export const RATE = 1.2;\n');
+    const files = { 'price.js': PRICE, 'buyer.js': BUYER, 'cost.js': COST };
+    const moved = 'import { cost } from "./cost.js";\nconsole.log(cost(2));\n';
+    const python = { 'app/__init__.py': '', 'app/price.py': PY_PRICE, 'app/costs.py': PY_COST, 'app/buyer.py': PY_BUYER.replace('price', 'app.price') };
+    check([
+        ['imports it from the new module', files, first('buyer.js', moved, removeCost)],
+        ['imports it from the new module beside the old one', files, first('buyer.js', `import { RATE } from "./price.js"; ${moved}`, removeCost)],
+        ['imports it from the new module when a parameter is added', files, first('buyer.js', moved, addRate())],
+        ['imports the new name under the old one', files, first('buyer.js', BUYER.replace('{ cost }', '{ total as cost }'), edit('price.js', 'function cost', 'function total'))],
+        ['has a variable of that name', files, first('buyer.js', 'import { total } from "./price.js";\nconst cost = total(2);\n', edit('price.js', 'function cost', 'function total'))],
+        ['imports it from the new Python module', python, first('app/buyer.py', PY_BUYER.replace('price', 'app.costs'), edit('app/price.py', PY_COST, ''))],
+        ['still imports it from the old module', files, first('buyer.js', `// Buys.\n${BUYER}`, removeCost), /cost \(removed export\) -> buyer\.js:L3/],
+    ]);
+});
+
+describe('every way to import a file is still followed', () => {
+    const rename = (file) => edit(file, 'cost(base)', 'total(base)');
+    const through = (spec) => `import { cost } from "${spec}";\nexport const buy = () => cost(2);\n`;
+    const isGone = (file, line) => new RegExp(`cost \\(removed export\\) -> ${file}:L${line}`);
+    check([
+        ['two barrels', { 'price.js': PRICE, 'lib/index.js': 'export * from "../price.js";\n', 'index.js': 'export { cost } from "./lib/index.js";\n', 'buyer.js': through('./index.js') }, addRate(), /needs 2 args, got 1\) -> buyer\.js:L2/],
+        ['a barrel that imports and then exports', { 'price.js': PRICE, 'index.js': 'import { cost } from "./price.js";\nexport { cost };\n', 'buyer.js': through('./index.js') }, addRate(), /-> buyer\.js:L2/],
+        ['a path alias', { 'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}', 'src/price.ts': COST, 'src/buyer.ts': through('@/price') }, rename('src/price.ts'), isGone('src/buyer\\.ts', 2)],
+        ['a workspace package', { 'package.json': '{"workspaces":["packages/*"]}', 'packages/core/package.json': '{"name":"pricing","main":"src/index.js"}', 'packages/core/src/index.js': COST, 'app/buyer.js': through('pricing') }, rename('packages/core/src/index.js'), isGone('app/buyer\\.js', 2)],
+        ['a Python module', { 'price.py': PY_PRICE, 'buyer.py': 'import price\n\nprint(price.cost(2))\n' }, rename('price.py'), isGone('buyer\\.py', 3)],
+        ['a Python star import', { 'price.py': PY_PRICE, 'buyer.py': 'from price import *\n\nprint(cost(2))\n' }, rename('price.py'), isGone('buyer\\.py', 3)],
+        ['a Rust module path', { 'src/lib.rs': 'pub mod price;\npub mod buyer;\n', 'src/price.rs': 'pub fn cost(base: i32) -> i32 { base }\n', 'src/buyer.rs': 'use crate::price;\n\npub fn buy() -> i32 { price::cost(2) }\n' },
+            edit('src/price.rs', 'cost(base: i32)', 'total(base: i32)'), isGone('src/buyer\\.rs', 3)],
+    ]);
+});
+
+describe('a call on another object in a file that loads the module', () => {
+    const config = 'const cache = new Map();\nexport function get(key) {\n    return cache.get(key);\n}\n';
+    const loader = (call) => `const headers = new Map();\nexport async function main() {\n    const config = await import("./config.js");\n    headers.get("x");\n    return ${call};\n}\n`;
+    const addFallback = edit('config.js', 'get(key) {', 'get(key, fallback) {');
+    check([
+        ['is not a call to the export', { 'config.js': config, 'app.js': loader('config.get("A", "b")') }, addFallback],
+        ['does not hide the real call', { 'config.js': config, 'app.js': loader('config.get("A")') }, addFallback, /⚠.*app\.js:L5/],
+    ]);
+});

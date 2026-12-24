@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { isStillProvided } from '../../blast/oracle/callers.js';
 import { extractExportedSymbols } from '../../blast/oracle/exports.js';
 import {
     extractRemovedCliFlags, recheckContractCallers, recheckRuntimeArtifactDrift,
@@ -53,14 +54,14 @@ function renamedEnvKeys({ removedEnvKeys, addedEnvKeys }, beforeText, afterText)
 }
 
 /** What the edit removed or newly requires, in the form the rechecker takes. Null when nothing others rely on changed. */
-function contractChange({ file, beforeText, afterText }, delta) {
+function contractChange({ root, file, beforeText, afterText }, delta) {
     const removedExports = [], signatureChanges = [];
     if (CONTRACT_CHECK_FILE_RE.test(file)) {
         const afterExports = extractExportedSymbols(afterText, file);
         for (const [symbol, before] of extractExportedSymbols(beforeText, file)) {
             const after = afterExports.get(symbol);
             if (!after) {
-                if (symbol.length >= 3) removedExports.push(symbol);
+                if (symbol.length >= 3 && !isStillProvided(root, file, afterText, symbol, afterExports)) removedExports.push(symbol);
                 continue;
             }
             if (!before?.callable || !after.callable || symbol.length < 2) continue;
@@ -106,7 +107,7 @@ const editedInPrompt = (state, root) => (state?.editedFilesInPrompt ?? [])
 export function findStaleLinks(state, root, { file, beforeText, afterText, links, mountPrefixes = [], task = null, delta }) {
     if (!root || !file || !beforeText || !afterText) return [];
     const targets = (links ?? []).filter((link) => VERIFIED_RELATIONS.has(link.relation) && link.path);
-    const change = targets.length ? contractChange({ file, beforeText, afterText }, delta === undefined ? contractDelta(root, file, beforeText, afterText, mountPrefixes) : delta) : null;
+    const change = targets.length ? contractChange({ root, file, beforeText, afterText }, delta === undefined ? contractDelta(root, file, beforeText, afterText, mountPrefixes) : delta) : null;
     if (!change) return [];
     let pending = state?.pendingDriftChecks ?? [];
     const findings = [], editedFiles = editedInPrompt(state, root);
