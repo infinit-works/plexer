@@ -501,7 +501,7 @@ export function detectBreakingContracts(rootDir, relFile, beforeText, afterText,
         if (!after) {
             if (isStillProvided(rootDir, normRel, afterText, symbol, { afterExports, beforeExports })) continue;
             const callers = findRemovedExportCallers(ctx, symbol, before, viaDefault, maxCallersPerFinding);
-            if (callers.length) findings.push({ kind: 'removed_export', symbol, file: normRel, reason: 'removed export', callers });
+            if (callers.length) findings.push({ kind: 'removed_export', symbol, file: normRel, beforeMinArgs: before.minRequiredArgs, reason: 'removed export', callers });
             continue;
         }
         if (!before.callable || !after.callable || !(after.minRequiredArgs > before.minRequiredArgs)) continue;

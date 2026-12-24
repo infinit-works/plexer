@@ -19,12 +19,17 @@ export function contractTask(state, input, host) {
     return turn && input.session_id ? `turn:${turn}` : null;
 }
 
+/** Callers were written for the signature before the first edit, so that one is kept when more edits follow. */
 export function rememberContractChecks(state, root, findings, task) {
     let pending = state.pendingContractChecks ?? [];
     for (const { file, symbol, callers, beforeMinArgs } of findings) {
         if (!CONTRACT_CHECK_FILE_RE.test(file)) continue;
-        pending = pending.filter((c) => c.root !== root || c.file !== file || c.symbol !== symbol);
-        pending.push({ root, file, symbol, callers, beforeMinArgs, task });
+        const same = (c) => c.root === root && c.file === file && c.symbol === symbol;
+        const earlier = pending.find(same);
+        const byFile = new Map([...(earlier?.callers ?? []), ...callers].map((c) => [c.file, c]));
+        pending = [...pending.filter((c) => !same(c)), {
+            root, file, symbol, callers: [...byFile.values()], beforeMinArgs: earlier?.beforeMinArgs ?? beforeMinArgs, task,
+        }];
     }
     if (pending.length) state.pendingContractChecks = pending.slice(-8);
 }
@@ -87,12 +92,13 @@ function contractChange({ root, file, beforeText, afterText }, delta) {
     return Object.values(change).some((list) => list.length) ? change : null;
 }
 
+/** Adds a later edit's changes. The first edit of a symbol knows the signature its callers were written for. */
 function mergeChange(earlier, later) {
     if (!earlier) return later;
     const merged = {};
     for (const key of Object.keys(later)) {
-        const byName = new Map([...(earlier[key] ?? []), ...later[key]].map((item) => [item.symbol ?? item, item]));
-        merged[key] = [...byName.values()].slice(-12);
+        const byName = new Map([...later[key], ...(earlier[key] ?? [])].map((item) => [item.symbol ?? item, item]));
+        merged[key] = [...byName.values()].slice(0, 12);
     }
     return merged;
 }
@@ -174,16 +180,18 @@ export function verifyContractChecks(state, roots, input, host) {
     if (continued) closeTask(state, task);
     const closed = state.closedContractTask === task || state.closedContractTasks?.includes(task);
     const active = new Set(roots.map((root) => resolve(root)));
-    const issues = [];
+    const issues = new Map();
+    const report = (check, path, { ref, line, text }) => {
+        if (check.task !== task || closed) return;
+        issues.set(`${path}:${line}:${ref}`, `${describeStale({ path, line, text })} (changed in ${check.file})`);
+    };
     if (state.pendingContractChecks?.length) {
         state.pendingContractChecks = state.pendingContractChecks.filter((check) => {
             if (!active.has(check.root)) return true;
             const callers = recheckContractCallers(check.root, check);
             if (!callers) return true;
             if (!callers.length) return false;
-            if (check.task === task && !closed) {
-                issues.push(JSON.stringify({ symbol: check.symbol, file: check.file, callers: callers.map((c) => `${c.file}:L${c.line}`) }));
-            }
+            for (const { file, line } of callers) report(check, file, { ref: check.symbol, line, text: `still uses ${check.symbol}` });
             return true;
         });
     }
@@ -193,14 +201,12 @@ export function verifyContractChecks(state, roots, input, host) {
             const refs = recheckRuntimeArtifactDrift(check.root, { ...check, ...check.change, editedFiles: editedInPrompt(state, check.root) });
             if (!refs) return true;
             if (!refs.length) return false;
-            if (check.task === task && !closed) {
-                issues.push(...refs.map((ref) => `${describeStale({ path: check.artifactPath, ...ref })} (changed in ${check.file})`));
-            }
+            for (const ref of refs) report(check, ref.path ?? check.artifactPath, ref);
             return true;
         });
     }
-    if (!issues.length) return null;
+    if (!issues.size) return null;
     closeTask(state, task);
     return '[plexer] Verify these apparent contract mismatches before reporting success. Check the affected callers and run a targeted test if available. Report anything unresolved.\n'
-        + truncateUtf8Bytes(issues.join('\n'), 550);
+        + truncateUtf8Bytes([...issues.values()].join('\n'), 550);
 }
