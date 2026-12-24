@@ -227,6 +227,36 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         }
     });
 
+    it("skips the shared skill link when Antigravity and Codex already have the skill", () => {
+        const home = mkdtempSync(join(tmpdir(), "plexer-shared-skill-"));
+        const shared = join(home, ".agents", "skills", "plexer");
+        const addSkill = (dir) => {
+            mkdirSync(dir, { recursive: true });
+            writeFileSync(join(dir, "SKILL.md"), "---\nname: plexer\n---\n");
+        };
+        const setup = (opts = {}) => runGlobalSetup({ home, bin: false, hooks: false, shim: false, ...opts });
+        const linked = (res) => res.skills.some((s) => s.id === "agents-skill");
+        try {
+            addSkill(join(home, ".gemini", "config", "plugins", "plexer", "skills", "plexer"));
+            assert.equal(linked(setup()), false, "the plugin covers Antigravity and Codex is absent");
+            assert.equal(existsSync(shared), false);
+
+            addSkill(join(home, ".codex", "skills", "plexer"));
+            assert.equal(linked(setup()), false, "Codex has its own copy");
+            assert.equal(existsSync(shared), false);
+
+            rmSync(join(home, ".codex", "skills"), { recursive: true });
+            assert.equal(linked(setup()), true, "Codex without its own copy needs the shared link");
+            assert.ok(lstatSync(shared).isSymbolicLink());
+
+            rmSync(shared);
+            addSkill(join(home, ".codex", "skills", "plexer"));
+            assert.equal(linked(setup({ agents: ["agents"] })), true, "an explicit request still links");
+        } finally {
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
     it("scopes runGlobalSetup to opts.agents, retracts global symlinks, and preserves unclosed fenced sections", async () => {
         const { parseAgyTranscript } = await import("../../src/hooks/agy-transcript.js");
         const { emptyAgySession } = await import("../../src/hooks/session.js");

@@ -33,6 +33,7 @@ function resolveSetupContext(opts) {
         wantBin: platform !== 'win32' && opts.bin !== false,
         shimOptions: wantsNativeShim(opts, platform) ? { pkgRoot, ...(opts.home ? { home } : {}) } : null,
         wantAgents: want('agents'),
+        explicitAgents: Boolean(agentSet?.has('agents')),
         wantClaude: want('claude'),
         hasClaude: want('claude') && dirExists(join(home, '.claude')),
         hasCodex: want('agents') && dirExists(codexHome(home)),
@@ -59,9 +60,18 @@ function resolveGlobalBinEntry(pkgRoot) {
     return existsSync(posixWrapper) ? posixWrapper : jsEntry;
 }
 
+// Antigravity reads ~/.agents/skills too, so the shared link would list its plugin skill twice.
+// Codex also reads that directory, so keep the link until Codex has its own copy.
+function sharedSkillRedundant(c) {
+    const codex = codexHome(c.home);
+    return existsSync(join(c.home, '.gemini', 'config', 'plugins', 'plexer', 'skills', 'plexer', 'SKILL.md'))
+        && (!dirExists(codex) || existsSync(join(codex, 'skills', 'plexer', 'SKILL.md')));
+}
+
 function globalSkillTargets(c, opts) {
     if (opts.skills === false) return [];
-    const hosts = [c.wantAgents && 'agents', c.wantClaude && 'claude', c.hasGemini && 'gemini'];
+    const wantShared = c.wantAgents && (c.explicitAgents || !sharedSkillRedundant(c));
+    const hosts = [wantShared && 'agents', c.wantClaude && 'claude', c.hasGemini && 'gemini'];
     const targets = hosts.filter(Boolean).map((hostId) => ({
         hostId, id: `${hostId}-skill`, path: join(c.home, `.${hostId}`, 'skills', 'plexer'), source: c.pkgRoot,
         scope: 'global', kind: 'skill', what: 'plexer skill symlink',
