@@ -258,3 +258,13 @@ describe('receiver types of local variables', () => {
         assert.deepEqual(await pyCalls(['x = One()', 'x.go()', 'x = Two()']), ['kinds.py#One.go']);
     });
 });
+
+test('a folder written in parts is linked', { todo: 'join(here, "..", "src") gives no link, although new URL("../src/", import.meta.url) does.' }, async () => {
+    const files = { 'src/a.js': 'export const a = 1;\n', 'test/run.js': 'import { join } from "node:path";\nexport const DIR = join(import.meta.dirname, "..", "src");\n' };
+    assert.deepEqual(await targets(files, 'test/run.js', 'asset_link'), ['src/']);
+});
+
+test('a command that runs a Go program is linked to it', { todo: 'A workflow, Makefile, or doc with `go run cmd/tool/main.go` gives no link.' }, async () => {
+    const files = { 'go.mod': 'module ex\n', 'cmd/tool/main.go': 'package main\n\nfunc main() {}\n', Makefile: 'x:\n\tgo run cmd/tool/main.go --dry-run\n' };
+    assert.deepEqual(await targets(files, 'Makefile', 'manifest_link', 'workflow_link'), ['cmd/tool/main.go']);
+});
