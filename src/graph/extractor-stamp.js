@@ -37,13 +37,15 @@ function computeStamp() {
     try {
         const self = fileURLToPath(import.meta.url);
         const dir = dirname(self), ext = extname(self), v = readPackageVersion(import.meta.url) ?? "";
+        // Invalidate entries written after worker encoding stripped the search bodies.
+        const stamp = `${v}\0schema:${SQLITE_SCHEMA_VERSION}\0extract:2`;
         if (!existsSync(join(dir, "..", "..", ".git"))) {
-            return createHash("sha256").update(`${v}\0schema:${SQLITE_SCHEMA_VERSION}`).digest("hex").slice(0, 16);
+            return createHash("sha256").update(stamp).digest("hex").slice(0, 16);
         }
         const files = readdirSync(dir).filter((f) => f.endsWith(ext)).sort();
         if (!files.length) return v ? `v${v}-s${SQLITE_SCHEMA_VERSION}` : null;
         const h = createHash("sha256");
-        h.update(`${v}\0schema:${SQLITE_SCHEMA_VERSION}\n`);
+        h.update(stamp + "\n");
         hashDirEntries(h, dir, "", (f) => f.endsWith(ext));
         hashDirEntries(h, join(dir, "queries"), "queries/", (f) => f.endsWith(".scm"));
         for (const sub of ["extract", "breadth", "luau", "resolve"]) {

@@ -1,6 +1,6 @@
 (struct_specifier name: (type_identifier) @name body:(_)) @definition.struct
 
-(declaration type: (union_specifier name: (type_identifier) @name)) @definition.class
+(union_specifier name: (type_identifier) @name body: (_)) @definition.class
 
 (preproc_def name: (identifier) @name) @definition.constant
 
@@ -15,7 +15,7 @@
     declarator: (parenthesized_declarator
       (pointer_declarator declarator: (type_identifier) @name)))) @definition.type
 
-(enum_specifier name: (type_identifier) @name) @definition.type
+(enum_specifier name: (type_identifier) @name body: (_)) @definition.type
 
 ; plexer: call sites (direct and function-pointer struct member calls)
 (call_expression

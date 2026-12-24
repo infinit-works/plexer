@@ -1,6 +1,6 @@
 ; Rust tags — standard tree-sitter tags convention (@definition.<kind> + @name + @reference.call).
 ; Vendored for plexer's generic breadth tier. Predicates like (#strip! ...) are
-; sanitized out at load time by generic.ts.
+; sanitized out at load time by generic.js.
 
 (function_item (identifier) @name) @definition.function
 

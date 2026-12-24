@@ -4,10 +4,10 @@
  * Keeps recently read UTF-8 / UTF-16LE decoded source files in memory up to
  * 64 MB. When `plexerd`'s live workspace watcher confirms a repo is active and
  * clean, hits skip `statSync` completely (zero syscalls). Otherwise hits
- * validate `(mtimeMs, size)` against disk so standalone CLI usage stays fresh.
+ * validate file identity, timestamps, size and mode against disk.
  */
 import { readFileSync, statSync } from "node:fs";
-import { basename, dirname, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { registerGraphCacheClearer } from "./fs.js";
 
 export const MAX_CACHE_BYTES = 64 * 1024 * 1024;
@@ -68,47 +68,63 @@ function putEntry(key, entry) {
     totalBytes += entry.byteLength;
 }
 
-function lookupFreshEntry(key) {
+function matchesEntry(st, entry) {
+    return st.dev === entry.dev && st.ino === entry.ino && st.mtimeMs === entry.mtimeMs &&
+        st.ctimeMs === entry.ctimeMs && st.size === entry.size && st.mode === entry.mode;
+}
+
+function lookupFreshEntry(key, verifiedStat) {
     const entry = cache.get(key);
     if (!entry) return null;
+    // A disk observation can precede the corresponding watcher event.
+    if (verifiedStat && !matchesEntry(verifiedStat, entry)) {
+        removeEntry(key);
+        return null;
+    }
     if (cleanRepoChecker && cleanRepoChecker(key)) {
         touchEntry(key, entry);
         zeroStatHits += 1;
         return entry;
     }
-    let st;
     try {
-        st = statSync(key);
+        if (!verifiedStat && !matchesEntry(statSync(key), entry)) {
+            removeEntry(key);
+            return null;
+        }
     } catch (err) {
         removeEntry(key);
         throw err;
     }
-    if (st.mtimeMs === entry.mtimeMs && st.ctimeMs === entry.ctimeMs && st.size === entry.size && st.mode === entry.mode) {
-        touchEntry(key, entry);
-        statHits += 1;
-        return entry;
-    }
-    removeEntry(key);
-    return null;
+    touchEntry(key, entry);
+    statHits += 1;
+    return entry;
 }
 
-export function readSourceFileCached(absPath) {
+export function readSourceFileUncached(absPath) {
+    return decodeSourceBuffer(readFileSync(absPath)).text;
+}
+
+export function readSourceFileCached(absPath, verifiedStat = null) {
     if (typeof absPath !== "string" || process.env.PLEXER_NO_CACHE === "1") {
-        const decoded = decodeSourceBuffer(readFileSync(absPath));
-        return decoded.isNull ? null : decoded.text;
+        return readSourceFileUncached(absPath);
     }
     const key = resolve(absPath);
-    const hit = lookupFreshEntry(key);
+    const hit = lookupFreshEntry(key, verifiedStat);
     if (hit) return hit.isNull ? null : hit.text;
 
     misses += 1;
-    const st = statSync(key);
+    const st = verifiedStat ?? statSync(key);
+    if (st.size > maxSingleFileBytes) {
+        return readSourceFileUncached(key);
+    }
     const bytes = readFileSync(key);
     const decoded = decodeSourceBuffer(bytes);
     if (bytes.byteLength === st.size && bytes.byteLength <= maxSingleFileBytes && decoded.byteLength <= maxSingleFileBytes) {
         putEntry(key, {
             text: decoded.text,
             byteLength: decoded.byteLength,
+            dev: st.dev,
+            ino: st.ino,
             mtimeMs: st.mtimeMs,
             ctimeMs: st.ctimeMs,
             size: st.size,
@@ -120,16 +136,19 @@ export function readSourceFileCached(absPath) {
     return decoded.isNull ? null : decoded.text;
 }
 
-export function readUtf8Cached(absPath) {
+export function readUtf8Cached(absPath, verifiedStat = null) {
     if (typeof absPath !== "string" || process.env.PLEXER_NO_CACHE === "1") {
         return readFileSync(absPath, "utf8");
     }
     const key = resolve(absPath);
-    const hit = lookupFreshEntry(key);
+    const hit = lookupFreshEntry(key, verifiedStat);
     if (hit && hit.isPlainUtf8 && !hit.isNull) return hit.text;
 
     misses += 1;
-    const st = statSync(key);
+    const st = verifiedStat ?? statSync(key);
+    if (st.size > maxSingleFileBytes) {
+        return readFileSync(key, "utf8");
+    }
     const bytes = readFileSync(key);
     const raw = bytes.toString("utf8");
     const hasBom = raw.charCodeAt(0) === 0xfeff;
@@ -140,6 +159,8 @@ export function readUtf8Cached(absPath) {
             putEntry(key, {
                 text: raw,
                 byteLength,
+                dev: st.dev,
+                ino: st.ino,
                 mtimeMs: st.mtimeMs,
                 ctimeMs: st.ctimeMs,
                 size: st.size,
@@ -239,7 +260,28 @@ registerGraphCacheClearer((outDir, opts) => {
     const base = basename(absOut);
     if (base === "plexer" || base === ".plexer") {
         invalidateRepoFileCache(dirname(absOut));
-    } else {
-        invalidateRepoFileCache(absOut);
+        return;
     }
+    const customDir = process.env.PLEXER_DIR?.trim();
+    if (customDir && !isAbsolute(customDir)) {
+        const segs = customDir.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").split("/").filter(Boolean);
+        if (segs.length > 0 && segs.every((s) => s !== "." && s !== "..")) {
+            const suffix = `${sep}${segs.join(sep)}`;
+            const cmpOut = IS_WIN32 ? absOut.toLowerCase() : absOut;
+            const cmpSuffix = IS_WIN32 ? suffix.toLowerCase() : suffix;
+            if (cmpOut.endsWith(cmpSuffix)) {
+                const candidateRoot = absOut.slice(0, absOut.length - suffix.length) || sep;
+                const rel = relative(candidateRoot, absOut);
+                if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+                    invalidateRepoFileCache(candidateRoot);
+                    return;
+                }
+            }
+        }
+    }
+    if (customDir) {
+        clearReadCache();
+        return;
+    }
+    invalidateRepoFileCache(absOut);
 });

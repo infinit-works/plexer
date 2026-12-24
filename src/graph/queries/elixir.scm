@@ -11,9 +11,7 @@
   (arguments (alias) @name)
   (#eq? @ignore "defimpl")) @definition.class
 
-(call
-  target: (identifier) @ignore
-  (#any-of? @ignore "defstruct" "defexception")) @definition.struct
+; defstruct/defexception are extracted in src/graph/breadth/elixir.js.
 
 ; * functions/macros
 (call

@@ -25,9 +25,35 @@ const ENCLOSING_DEF_INDEX = new WeakMap();
 const DEF_CONTAINER = /(definition|declaration|specifier|declarator|_item)$/;
 const TYPE_CONTAINER = /^(struct|enum|union|opaque|class|interface|trait|module)_(declaration|definition)$/;
 
-function collectPrecedingCommentLines(lines, startRow, lang = "") {
+const OCAML_BINDING_NODES = new Set(["let_binding", "module_binding", "class_binding", "class_type_binding", "type_binding"]);
+
+function skipPrecedingDecorators(lines, startRow) {
     let r = startRow - 1;
-    for (let skipped = 0; r >= 0 && skipped < 4 && /^(@[A-Za-z_]|#\[)/.test(lines[r].trim()); skipped++) r--;
+    let skipped = 0;
+    while (r >= 0 && skipped < 16) {
+        const trimmed = lines[r].trim();
+        if (/^(@[A-Za-z_]|#\[)/.test(trimmed)) { r--; skipped++; continue; }
+        // Handle closing lines of multiline decorators like `@route(\n  "/x",\n)` or `#[cfg(\n  test\n)]`.
+        if ((trimmed.endsWith(")") || trimmed.endsWith(")]")) && skipped < 16) {
+            let depth = 0, found = false, j = r;
+            for (; j >= 0 && r - j < 12; j--) {
+                const s = lines[j];
+                for (let k = s.length - 1; k >= 0; k--) {
+                    if (s[k] === ")") depth++;
+                    else if (s[k] === "(") depth--;
+                }
+                const jt = s.trim();
+                if (depth <= 0 && /^(@[A-Za-z_]|#\[)/.test(jt)) { found = true; break; }
+            }
+            if (found) { skipped += r - j + 1; r = j - 1; continue; }
+        }
+        break;
+    }
+    return r;
+}
+
+function collectPrecedingCommentLines(lines, startRow, lang = "") {
+    let r = skipPrecedingDecorators(lines, startRow);
     if (r < 0) return [];
     const last = lines[r].trim();
     const isOpen = last.endsWith("*/")
@@ -35,11 +61,18 @@ function collectPrecedingCommentLines(lines, startRow, lang = "") {
         : (last.endsWith("]]") || last.endsWith("]=]")) ? (l) => /^--\[=*\[/.test(l) : null;
     const out = [];
     if (isOpen) {
+        let sawStart = false;
         while (r >= 0) {
             const line = lines[r--].trim();
             out.unshift(line);
-            if (isOpen(line) || out.length > 30) break;
+            if (isOpen(line)) { sawStart = true; break; }
+            if (out.length > 30) break;
         }
+        // Only treat as a block doc comment if the opening line starts with the comment delimiter
+        // (avoiding inline code like `const x = 1; /* note */`) and ends cleanly at the closing delimiter.
+        if (!sawStart) return [];
+        if (last.endsWith("*/") && !out[0].startsWith("/*")) return [];
+        if ((last.endsWith("]]") || last.endsWith("]=]")) && !/^--\[=*\[/.test(out[0])) return [];
         return out;
     }
     const isPreproc = C_PREPROC_LANGS.has(lang);
@@ -57,7 +90,7 @@ export function extractLeadingSummary(lines, startRow, bodyText = "", lang = "")
         const parts = [];
         for (const raw of collectPrecedingCommentLines(lines, startRow, lang)) {
             const cleaned = raw
-                .replace(/^(\/\*\*+|\/*\*+\/|\*+|\/{2,3}!|--+\[=*\[|\]=*\]|--+|#+'?)\s*/, "")
+                .replace(/^(\/\*\*+|\/\*+|\*+\/|\*+|\/{2,3}!|--+\[=*\[|\]=*\]|--+|#+'?)\s*/, "")
                 .replace(/\*+\/\s*$/, "")
                 .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
                 .replace(/<[^>]+>/g, "")
@@ -154,7 +187,11 @@ export function enclosingDef(defs, at) {
 
 export function defScope(node, langName) {
     let n = node;
-    while (n.parent && DEF_CONTAINER.test(n.parent.type) && !TYPE_CONTAINER.test(n.parent.type)) n = n.parent;
+    const isOcaml = langName === "ocaml" || langName === "ocaml_interface";
+    while (n.parent && DEF_CONTAINER.test(n.parent.type) && !TYPE_CONTAINER.test(n.parent.type)) {
+        if (isOcaml && OCAML_BINDING_NODES.has(n.type)) break;
+        n = n.parent;
+    }
     if (langName !== "dart") return n;
     let body = "nextNamedSibling" in n ? (n.nextNamedSibling ?? null) : null;
     if (!body && n.parent?.namedChild) {
@@ -176,5 +213,13 @@ export function defScope(node, langName) {
         startPosition: n.startPosition,
         endPosition: body.endPosition,
         parent: n.parent,
+        get childCount() { return n.childCount ?? 0; },
+        get namedChildCount() { return n.namedChildCount ?? 0; },
+        get namedChildren() { return n.namedChildren ?? []; },
+        get nextNamedSibling() { return body.nextNamedSibling ?? null; },
+        child: (i) => n.child?.(i) ?? null,
+        namedChild: (i) => n.namedChild?.(i) ?? null,
+        childForFieldName: (f) => n.childForFieldName?.(f) ?? null,
+        childrenForFieldName: (f) => n.childrenForFieldName?.(f) ?? [],
     };
 }

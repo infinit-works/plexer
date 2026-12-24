@@ -1,16 +1,17 @@
 /** Structural intent query routing ("callers of X", "what does X import", "blast radius of X"). */
 import { resolveSymbol } from "../context/symbol-query.js";
 import { openSqliteStore, queryIncomingEdgesFromSqlite, queryOutgoingEdgesFromSqlite } from "../storage/sqlite-store.js";
+import { isContextEdge } from "../util/graph-types.js";
 import { isTestPath, pathUnderPrefix, pushMap } from "../util/paths.js";
-import { hasLazyUnloadedEdges } from "./corpus.js";
-import { setHiddenProps } from "./ask-cache.js";
+import { graphEdgeCount, hasLazyUnloadedEdges } from "./corpus.js";
+import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./ask-cache.js";
 
 const INCOMING_RELS = ["calls", "interface_dispatch", "reexports", "references", "implements", "extends"];
 const OUTGOING_RELS = [...INCOMING_RELS, "imports"];
 const STRUCTURAL_STOPWORDS = new Set(
-    "caller callers callee callees call calls called calling into from what who where which how when does do is are used uses using import imports depends depend blast radius reference references direct all every across function functions method methods helper helpers module modules class file files symbol symbols by of for to in on the a an and or".split(" "),
+    "caller callers callee callees call calls called calling into from what who where which how when does do is are used uses using import imports depends depend blast radius reference references direct all every across function functions method methods helper helpers module modules class file files symbol symbols by of for to in on the a an and or this that it there here these those them they its me my you your our we".split(" "),
 );
-const SYM = "`?([A-Za-z_][A-Za-z0-9_.:/#-]*)`?";
+const SYM = "`?([A-Za-z_$][A-Za-z0-9_.:/#$-]*)`?";
 const NOUN = "(?:the\\s+)?(?:(?:function|method|symbol|class|interface|trait|struct|module|file)\\s+)?";
 const INCOMING_PATTERNS = [
     new RegExp(`\\b(?:callers?|references?|usages?|blast\\s+radius)\\s+(?:of|for)\\s+${NOUN}${SYM}`, "i"),
@@ -61,13 +62,17 @@ function getStructuralNeighbors(graph, subjects, outgoing, includeImports) {
         }
     }
     const prop = outgoing ? "_structAdjOut" : (includeImports ? "_structAdjInImports" : "_structAdjIn");
-    if (!graph[prop]) {
+    const stampProp = `${prop}Stamp`;
+    const edgeLen = graphEdgeCount(graph);
+    if (!graph[prop] || !graphCacheMatches(graph[stampProp], graph, edgeLen)) {
         const relSet = new Set(rels);
         const adj = new Map();
         for (const e of graph.edges) {
-            if (relSet.has(e.relation)) pushMap(adj, outgoing ? e.source : e.target, { other: outgoing ? e.target : e.source, relation: e.relation });
+            if (relSet.has(e.relation) && isContextEdge(e) && e.source !== e.target) {
+                pushMap(adj, outgoing ? e.source : e.target, { other: outgoing ? e.target : e.source, relation: e.relation });
+            }
         }
-        setHiddenProps(graph, { [prop]: adj });
+        setHiddenProps(graph, { [prop]: adj, [stampProp]: graphCacheStamp(graph, edgeLen) });
     }
     return subjects.flatMap((s) => graph[prop].get(s.id) ?? []);
 }
@@ -75,10 +80,10 @@ function getStructuralNeighbors(graph, subjects, outgoing, includeImports) {
 export function structural(query, graph, limit, inPrefix) {
     const parsed = parseStructuralQuery(query);
     if (!parsed) return null;
-    const words = query.split(/[^A-Za-z0-9_.:/#-]+/);
+    const words = query.split(/[^A-Za-z0-9_.:/#$-]+/);
     const rawCandidates = [
         parsed.syntaxSubject,
-        ...[...query.matchAll(/`([A-Za-z_][A-Za-z0-9_.:/#-]*)`/g)].map((m) => m[1]),
+        ...[...query.matchAll(/`([A-Za-z_$][A-Za-z0-9_.:/#$-]*)`/g)].map((m) => m[1]),
         ...words.filter((w) => /[.:/]/.test(w)),
         ...words,
     ];
@@ -106,9 +111,12 @@ export function structural(query, graph, limit, inPrefix) {
     const includeImports = parsed.includeImports || (!outgoing && subjects.every((s) => s.kind === "file"));
     const hits = [];
     const seen = new Set();
+    const subjectIds = new Set(subjects.map((s) => s.id));
     for (const { other, relation, sites } of getStructuralNeighbors(graph, subjects, outgoing, includeImports)) {
-        if (seen.has(other + relation)) continue;
-        seen.add(other + relation);
+        if (subjectIds.has(other)) continue;
+        const seenKey = `${other}\0${relation}`;
+        if (seen.has(seenKey)) continue;
+        seen.add(seenKey);
         const node = byId.get(other);
         hits.push({
             kind: outgoing ? "callee" : "caller",

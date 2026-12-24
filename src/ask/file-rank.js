@@ -21,7 +21,6 @@ function baselineOrder(a, b) {
     if (Math.abs(scoreOrder) > TIE_EPSILON) return scoreOrder;
     const depOrder = Number(Boolean(a.dependency)) - Number(Boolean(b.dependency));
     if (depOrder !== 0) return depOrder;
-    if (scoreOrder !== 0) return scoreOrder;
     if (a.baselineTieKey !== undefined && b.baselineTieKey !== undefined) {
         return a.baselineTieKey.localeCompare(b.baselineTieKey);
     }
@@ -44,21 +43,26 @@ function lexicalAnchorOrder(a, b, queryWeights) {
 }
 
 function scoreBoundedFileGroup(file, members, queryWeights) {
-    const allLexical = members
-        .filter((c) => finitePositive(c.rawLexical) && finitePositive(c.lexical))
-        .sort((a, b) => lexicalAnchorOrder(a, b, queryWeights));
-    const donors = allLexical.filter((c) => c.kind === "symbol" && c.eligible);
-    const lexicalAnchor = donors[0] ?? allLexical[0];
+    const allLexical = members.filter((c) => finitePositive(c.rawLexical) && finitePositive(c.lexical));
+    if (allLexical.length > 1) allLexical.sort((a, b) => lexicalAnchorOrder(a, b, queryWeights));
+    const lexicalAnchor = allLexical.find((c) => c.kind === "symbol" && c.eligible) ?? allLexical[0];
 
     let unionCoverage = 0, unionStrongCoverage = 0, anchorCoverage = 0, residual = 0;
     let pooledLexical = lexicalAnchor ? clamp01(lexicalAnchor.lexical) : 0;
-    if (lexicalAnchor) {
+    if (allLexical.length === 1 && lexicalAnchor.matchedTerms instanceof Set) {
+        unionCoverage = anchorCoverage = sumTermWeights(lexicalAnchor.matchedTerms, queryWeights);
+        if (lexicalAnchor.kind === "symbol" && lexicalAnchor.eligible && lexicalAnchor.matchedStrongTerms) {
+            const strong = lexicalAnchor.matchedStrongTerms;
+            unionStrongCoverage = sumTermWeights(strong instanceof Set ? strong : new Set(strong), queryWeights);
+        }
+    } else if (lexicalAnchor) {
         const unionTerms = new Set();
-        for (let i = 0; i < allLexical.length; i++) for (const t of allLexical[i].matchedTerms) unionTerms.add(t);
         const strongTerms = new Set();
-        for (let i = 0; i < donors.length; i++) {
-            const st = donors[i].matchedStrongTerms;
-            if (st) for (const t of st) strongTerms.add(t);
+        for (const c of allLexical) {
+            for (const t of c.matchedTerms) unionTerms.add(t);
+            if (c.kind === "symbol" && c.eligible && c.matchedStrongTerms) {
+                for (const t of c.matchedStrongTerms) strongTerms.add(t);
+            }
         }
         unionCoverage = sumTermWeights(unionTerms, queryWeights);
         unionStrongCoverage = sumTermWeights(strongTerms, queryWeights);
@@ -66,7 +70,7 @@ function scoreBoundedFileGroup(file, members, queryWeights) {
         residual = boundedResidual(anchorCoverage, unionCoverage);
         pooledLexical = poolLexical(lexicalAnchor.lexical, residual);
     }
-    const ordered = [...members].sort(baselineOrder);
+    const ordered = members.length === 1 ? members : members.sort(baselineOrder);
     const rep = ordered[0];
     const coverageBonus = unionCoverage > 0.5 ? 0.22 * (unionCoverage - 0.5) * (0.6 + 0.4 * unionStrongCoverage) : 0;
     const graphScale = 0.5 * (0.35 + 0.65 * Math.max(unionCoverage, unionStrongCoverage));
@@ -90,7 +94,7 @@ function scoreBoundedFileGroup(file, members, queryWeights) {
         representative,
         representativeReason,
         lexicalAnchor,
-        queue: [representative, ...ordered.filter((c) => c.id !== representative.id)],
+        queue: ordered.length === 1 ? ordered : [representative, ...ordered.filter((c) => c.id !== representative.id)],
         unionCoverage,
         unionStrongCoverage,
         anchorCoverage,
@@ -115,6 +119,6 @@ export function rankFilesBounded(candidates, queryWeights) {
             const diff = b.score - a.score;
             if (Math.abs(diff) > TIE_EPSILON) return diff;
             const depOrder = Number(Boolean(a.representative?.dependency)) - Number(Boolean(b.representative?.dependency));
-            return depOrder || diff || baselineOrder(a.representative, b.representative) || a.file.localeCompare(b.file);
+            return depOrder || baselineOrder(a.representative, b.representative) || a.file.localeCompare(b.file);
         });
 }

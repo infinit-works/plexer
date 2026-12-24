@@ -4,6 +4,7 @@
 import { basename, extname, isAbsolute } from "node:path";
 import { parseJsonc } from "../util/jsonc.js";
 import { globToRegExp } from "../util/paths.js";
+import { GENERIC_ENV_VARS, resolvePreferredOwners } from "./artifact-code-links.js";
 import {
     dirnameRel,
     emitResolvedManifestPath,
@@ -69,8 +70,9 @@ function parseJsoncObj(content) {
         const parsed = parseJsonc(content);
         return parsed && typeof parsed === "object" ? parsed : null;
     }
-    catch {
-        return null;
+    catch (err) {
+        if (err instanceof SyntaxError) return null;
+        throw err;
     }
 }
 
@@ -135,12 +137,43 @@ function scanQuoted(str, onOpen = null) {
     return depth;
 }
 
-function stripUnquotedComment(line) {
+function stripUnquotedComment(line, requireWhitespaceBeforeHash = true) {
     let cut = line.length;
     scanQuoted(line, (ch, i) => {
-        if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) { cut = i; return false; }
+        if (ch === "#" && (!requireWhitespaceBeforeHash || i === 0 || /\s/.test(line[i - 1]))) { cut = i; return false; }
     });
     return cut < line.length ? line.slice(0, cut) : line;
+}
+
+function splitQuotedDottedKey(raw) {
+    const out = [];
+    let quote = null, start = 0;
+    for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (quote) {
+            if (ch === "\\" && quote === '"') i++;
+            else if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "'") { quote = ch; continue; }
+        if (ch === ".") {
+            const part = unquoteScalar(raw.slice(start, i));
+            if (part) out.push(part);
+            start = i + 1;
+        }
+    }
+    const tail = unquoteScalar(raw.slice(start));
+    if (tail) out.push(tail);
+    return out;
+}
+
+function countTripleQuoteToggles(line, delim) {
+    let count = 0;
+    for (let i = 0; i <= line.length - 3; i++) {
+        if (line[i] === "\\" && delim === '"""') { i++; continue; }
+        if (line.slice(i, i + 3) === delim) { count++; i += 2; }
+    }
+    return count;
 }
 
 const unquoteScalar = (raw) => unquoteMatching(raw.trim());
@@ -179,18 +212,52 @@ function parseLightweightValue(raw, kvDelim) {
     return unquoteScalar(t);
 }
 
-/** Lightweight TOML parser handling sections, `[[array]]`, multi-line arrays, and inline tables. */
+/** Lightweight TOML parser handling sections, `[[array]]`, multi-line arrays, triple-quoted strings, and inline tables. */
 export function parseLightweightToml(content) {
     const root = Object.create(null);
     let curTarget = root;
     let pendingKey = null;
     let pendingBuf = "";
     let pendingDepth = 0;
+    let tripleQuote = null;
+
+    const handleSectionHeader = (line) => {
+        const secM = /^(\[\[?)([^\]]+)(\]\]?)$/.exec(line);
+        if (!secM || secM[1].length !== secM[3].length) return false;
+        const parts = splitQuotedDottedKey(secM[2].trim()).filter(Boolean);
+        const isArr = secM[1].length === 2;
+        let cur = root;
+        for (let i = 0; i < parts.length; i++) {
+            const p = parts[i];
+            if (!isSafeKey(p)) { cur = null; break; }
+            const ex = Object.hasOwn(cur, p) ? cur[p] : undefined;
+            if (i === parts.length - 1 && isArr) {
+                const arr = Array.isArray(ex) ? ex : (cur[p] = []);
+                arr.push((cur = Object.create(null)));
+            }
+            else if (Array.isArray(ex)) {
+                cur = ex[ex.length - 1] ?? (ex.push(Object.create(null)), ex[0]);
+            }
+            else {
+                cur = (ex && typeof ex === "object") ? ex : (cur[p] = Object.create(null));
+            }
+        }
+        curTarget = cur;
+        return true;
+    };
 
     for (const rawLine of content.split(/\r?\n/)) {
-        const line = stripUnquotedComment(rawLine).trim();
+        if (tripleQuote) {
+            if (countTripleQuoteToggles(rawLine, tripleQuote) % 2 === 1) tripleQuote = null;
+            continue;
+        }
+        const line = stripUnquotedComment(rawLine, false).trim();
         if (!line) continue;
         if (pendingKey !== null) {
+            if (/^\[/.test(rawLine) && handleSectionHeader(line)) {
+                pendingKey = null; pendingBuf = ""; pendingDepth = 0;
+                continue;
+            }
             pendingBuf += ` ${line}`;
             pendingDepth += scanQuoted(line);
             if (pendingDepth <= 0) {
@@ -199,33 +266,16 @@ export function parseLightweightToml(content) {
             }
             continue;
         }
-        const secM = /^(\[\[?)([^\]]+)(\]\]?)$/.exec(line);
-        if (secM && secM[1].length === secM[3].length) {
-            const parts = secM[2].trim().split(".").map((s) => unquoteScalar(s.trim())).filter(Boolean);
-            const isArr = secM[1].length === 2;
-            let cur = root;
-            for (let i = 0; i < parts.length; i++) {
-                const p = parts[i];
-                if (!isSafeKey(p)) { cur = null; break; }
-                const ex = Object.hasOwn(cur, p) ? cur[p] : undefined;
-                if (i === parts.length - 1 && isArr) {
-                    const arr = Array.isArray(ex) ? ex : (cur[p] = []);
-                    arr.push((cur = Object.create(null)));
-                }
-                else if (Array.isArray(ex)) {
-                    cur = ex[ex.length - 1] ?? (ex.push(Object.create(null)), ex[0]);
-                }
-                else {
-                    cur = (ex && typeof ex === "object") ? ex : (cur[p] = Object.create(null));
-                }
-            }
-            curTarget = cur;
-            continue;
-        }
+        if (handleSectionHeader(line)) continue;
         const kv = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*=\s*(.+)$/.exec(line);
         if (!kv) continue;
         const key = unquoteScalar(kv[1]);
         const rhs = kv[2].trim();
+        if (rhs.startsWith('"""') || rhs.startsWith("'''")) {
+            const delim = rhs.slice(0, 3);
+            if (countTripleQuoteToggles(rhs.slice(3), delim) % 2 === 0) tripleQuote = delim;
+            continue;
+        }
         const depth = scanQuoted(rhs);
         if ((rhs.startsWith("[") || rhs.startsWith("{")) && depth > 0) {
             pendingKey = key; pendingBuf = rhs; pendingDepth = depth;
@@ -237,10 +287,13 @@ export function parseLightweightToml(content) {
     return root;
 }
 
-/** Lightweight YAML parser supporting block maps, block lists, inline arrays, and inline objects. */
+const YAML_ANCHOR_ONLY_RE = /^&[A-Za-z0-9_.-]+$/;
+
+/** Lightweight YAML parser supporting block maps, block lists, block scalars, anchors, inline arrays, and inline objects. */
 export function parseLightweightYaml(content) {
     const root = Object.create(null);
     const stack = [{ indent: -1, container: root, pendingKey: null }];
+    let blockScalarIndent = -1;
 
     const openChild = (parent, child, childIndent) => {
         if (isSafeKey(parent.pendingKey)) parent.container[parent.pendingKey] = child;
@@ -248,9 +301,16 @@ export function parseLightweightYaml(content) {
         stack.push({ indent: childIndent, container: child, pendingKey: null });
         return child;
     };
+    const stripAnchorPrefix = (rest) => rest.replace(/^&[A-Za-z0-9_.-]+\s*/, "").trim();
 
     for (const rawLine of content.split(/\r?\n/)) {
-        const cleaned = stripUnquotedComment(rawLine);
+        const rawTrim = rawLine.trim();
+        const rawIndent = rawLine.length - rawLine.trimStart().length;
+        if (blockScalarIndent >= 0) {
+            if (!rawTrim || rawIndent > blockScalarIndent) continue;
+            blockScalarIndent = -1;
+        }
+        const cleaned = stripUnquotedComment(rawLine, true);
         const trimmed = cleaned.trim();
         if (!trimmed || trimmed === "---" || trimmed === "...") continue;
         const indent = cleaned.length - cleaned.trimStart().length;
@@ -260,15 +320,22 @@ export function parseLightweightYaml(content) {
         if (trimmed.startsWith("- ") || trimmed === "-") {
             const list = Array.isArray(top.container) ? top.container : (top.pendingKey ? openChild(top, [], indent - 1) : null);
             if (!list) continue;
-            const itemText = trimmed === "-" ? "" : trimmed.slice(2).trim();
+            const itemText = trimmed === "-" ? "" : stripAnchorPrefix(trimmed.slice(2).trim());
             const kv = /^([A-Za-z0-9_./@-]+|"[^"]+"|'[^']+')\s*:\s*(.*)$/.exec(itemText);
-            if (!kv) { if (itemText) list.push(parseLightweightValue(itemText, ":")); continue; }
+            if (!kv) {
+                if (YAML_BLOCK_SCALAR_RE.test(itemText)) { blockScalarIndent = indent; continue; }
+                if (itemText) list.push(parseLightweightValue(itemText, ":"));
+                continue;
+            }
             const k = unquoteScalar(kv[1]);
-            const rest = kv[2].trim();
+            const rawRest = kv[2].trim();
+            const isBlockScalar = YAML_BLOCK_SCALAR_RE.test(rawRest);
+            const rest = YAML_ANCHOR_ONLY_RE.test(rawRest) ? "" : stripAnchorPrefix(rawRest);
             const obj = Object.create(null);
             list.push(obj);
-            if (rest && !YAML_BLOCK_SCALAR_RE.test(rest) && isSafeKey(k)) obj[k] = parseLightweightValue(rest, ":");
-            stack.push({ indent, container: obj, pendingKey: !rest ? k : null });
+            if (isBlockScalar) blockScalarIndent = indent;
+            else if (rest && !YAML_BLOCK_SCALAR_RE.test(rest) && isSafeKey(k)) obj[k] = parseLightweightValue(rest, ":");
+            stack.push({ indent, container: obj, pendingKey: !rest && !isBlockScalar ? k : null });
             continue;
         }
         if (top.pendingKey && !Array.isArray(top.container)) {
@@ -276,13 +343,23 @@ export function parseLightweightYaml(content) {
             top = stack[stack.length - 1];
         }
         if (Array.isArray(top.container)) continue;
-        const kv = /^([A-Za-z0-9_./@ -]+|"[^"]+"|'[^']+')\s*:\s*(.*)$/.exec(trimmed);
+        const kv = /^([A-Za-z0-9_./@-][A-Za-z0-9_./@{} -]*|"[^"]+"|'[^']+')\s*:\s*(.*)$/.exec(trimmed);
         if (!kv) continue;
         const key = unquoteScalar(kv[1].trim());
-        const rest = kv[2].trim();
+        const rawRest = kv[2].trim();
+        if (YAML_BLOCK_SCALAR_RE.test(rawRest)) {
+            blockScalarIndent = indent;
+            top.pendingKey = null;
+            continue;
+        }
+        const rest = YAML_ANCHOR_ONLY_RE.test(rawRest) ? "" : stripAnchorPrefix(rawRest);
         if (!rest) top.pendingKey = key;
+        else if (YAML_BLOCK_SCALAR_RE.test(rest)) {
+            blockScalarIndent = indent;
+            top.pendingKey = null;
+        }
         else {
-            if (!YAML_BLOCK_SCALAR_RE.test(rest) && isSafeKey(key)) top.container[key] = parseLightweightValue(rest, ":");
+            if (isSafeKey(key)) top.container[key] = parseLightweightValue(rest, ":");
             top.pendingKey = null;
         }
     }
@@ -327,6 +404,22 @@ function resolveVerifiedManifestCandidate(state, manifestRel, baseDir, rawValue,
 function walkManifestPaths(state, relPath, baseDir, lines, rootObj, opts = {}) {
     if (!rootObj || typeof rootObj !== "object") return;
     const manifestDir = dirnameRel(relPath);
+    const lineCache = new Map();
+    const quotedLineMap = new Map();
+    for (let i = 0; i < lines.length; i++) {
+        for (const m of lines[i].matchAll(/"([^"\n]{1,180})"|'([^'\n]{1,180})'/g)) {
+            const val = m[1] ?? m[2];
+            if (val && !quotedLineMap.has(val)) quotedLineMap.set(val, i + 1);
+        }
+    }
+    const getLine = (needle) => {
+        if (!needle) return 1;
+        let hit = lineCache.get(needle);
+        if (hit !== undefined) return hit;
+        hit = quotedLineMap.get(needle) ?? findValueLine(lines, needle);
+        lineCache.set(needle, hit);
+        return hit;
+    };
     let visited = 0;
 
     const expandGlob = (globSpec) => {
@@ -352,7 +445,7 @@ function walkManifestPaths(state, relPath, baseDir, lines, rootObj, opts = {}) {
             const trimmed = node.trim();
             if (!trimmed || (inDepMap && !LOCAL_SPEC_PREFIX_RE.test(trimmed))) return;
             if ((inCmdMap || GENERIC_CMD_KEYS.has(lk)) && /\s/.test(trimmed)) {
-                const lineNum = findValueLine(lines, trimmed);
+                const lineNum = getLine(trimmed);
                 for (const item of extractLocalPathsFromShellLine(trimmed, state, baseDir)) {
                     const hit = item.raw ? resolveVerifiedManifestCandidate(state, relPath, baseDir, item.raw, { ...opts, manifestDir, tryExts: true }) : null;
                     if (hit) recordLink(state, relPath, hit.target, "manifest_link", "extracted", lineNum, item.raw, "manifest_walk");
@@ -360,7 +453,7 @@ function walkManifestPaths(state, relPath, baseDir, lines, rootObj, opts = {}) {
                 return;
             }
             if (WALK_GLOB_KEYS.has(lk) && /[*?]/.test(trimmed) && !trimmed.startsWith("!")) {
-                const lineNum = findValueLine(lines, trimmed);
+                const lineNum = getLine(trimmed);
                 for (const h of expandGlob(trimmed)) {
                     const cand = h.kind === "dir" && lk === "workspaces" ? (resolveDiskOrCodeTarget(state, `${h.target}/package.json`) ?? h) : h;
                     if (cand.target !== relPath) recordLink(state, relPath, cand.target, "manifest_link", "extracted", lineNum, trimmed, "manifest_glob");
@@ -373,7 +466,7 @@ function walkManifestPaths(state, relPath, baseDir, lines, rootObj, opts = {}) {
             });
             if (hit) {
                 const rel = STATIC_ASSET_EXT_RE.test(hit.target) && GENERIC_ASSET_KEYS.has(lk) ? "asset_link" : "manifest_link";
-                recordLink(state, relPath, hit.target, rel, "extracted", findValueLine(lines, trimmed), trimmed, "manifest_walk");
+                recordLink(state, relPath, hit.target, rel, "extracted", getLine(trimmed), trimmed, "manifest_walk");
             }
             return;
         }
@@ -389,7 +482,7 @@ function walkManifestPaths(state, relPath, baseDir, lines, rootObj, opts = {}) {
             if (WALK_SKIP_KEYS.has(lk)) continue;
             if ((parentLower === "browser" || parentLower === "exports") && (k.startsWith("./") || k.startsWith("../"))) {
                 const keyHit = resolveVerifiedManifestCandidate(state, relPath, baseDir, k, { ...opts, manifestDir, tryExts: true });
-                if (keyHit) recordLink(state, relPath, keyHit.target, "manifest_link", "extracted", findValueLine(lines, k), k, "manifest_walk");
+                if (keyHit) recordLink(state, relPath, keyHit.target, "manifest_link", "extracted", getLine(k), k, "manifest_walk");
             }
             walk(v, depth + 1, k, inDepMap || WALK_DEP_MAP_KEYS.has(lk), inCmdMap || WALK_COMMAND_MAP_KEYS.has(lk));
         }
@@ -458,11 +551,11 @@ function emitJsonManifestCommandAndArgs(mCtx, node) {
 
 function handleTomlYamlManifestEntry(mCtx, k, lk, v) {
     const { state, relPath, baseDir, lines, isToml, isYaml } = mCtx;
-    if (isToml && (lk === "includereadme" || lk === "changelog") && String(v) === "true") {
+    if (isToml && mCtx.state.adapters?.roblox && (lk === "includereadme" || lk === "changelog") && String(v) === "true") {
         emitResolvedManifestPath(state, relPath, baseDir, lk === "includereadme" ? "README.md" : "CHANGELOG.md", "manifest_path", findValueLine(lines, k), { optional: true });
         return true;
     }
-    if (isToml && lk === "classes" && Array.isArray(v)) {
+    if (isToml && mCtx.state.adapters?.roblox && lk === "classes" && Array.isArray(v)) {
         for (const name of v) {
             const hit = typeof name === "string" ? resolveUniqueSymbol(state, name) : null;
             if (hit) recordLink(state, relPath, hit.id, "manifest_link", "inferred", findValueLine(lines, name), name, "manifest_symbol");
@@ -486,9 +579,10 @@ function handleJsonManifestEntry(mCtx, k, lk, v) {
     return false;
 }
 
-function walkManifestNode(mCtx, node, sectionKey, inNav) {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) { for (const x of node) walkManifestNode(mCtx, x, sectionKey, inNav); return; }
+function walkManifestNode(mCtx, node, sectionKey, inNav, depth = 0, visited = new WeakSet()) {
+    if (!node || typeof node !== "object" || depth > 16 || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node)) { for (const x of node) walkManifestNode(mCtx, x, sectionKey, inNav, depth + 1, visited); return; }
     const isStructured = mCtx.isToml || mCtx.isYaml;
     if (!isStructured) emitJsonManifestCommandAndArgs(mCtx, node);
 
@@ -501,11 +595,11 @@ function walkManifestNode(mCtx, node, sectionKey, inNav) {
         if (Array.isArray(v)) {
             for (const item of v) {
                 if (typeof item === "string") handleManifestStr(mCtx, lk, item, sectionKey, nextNav);
-                else if (item && typeof item === "object") walkManifestNode(mCtx, item, lk, nextNav);
+                else if (item && typeof item === "object") walkManifestNode(mCtx, item, lk, nextNav, depth + 1, visited);
             }
         }
         else if (v && typeof v === "object") {
-            walkManifestNode(mCtx, v, lk, nextNav);
+            walkManifestNode(mCtx, v, lk, nextNav, depth + 1, visited);
         }
     }
 }
@@ -529,10 +623,13 @@ function emitNestedManifestMember(state, relPath, baseDir, rawMember, nestedFile
     emitResolvedManifestPath(state, relPath, baseDir, rawMember, refKind, lineNum, opts);
 }
 
-function collectLeaves(val, out) {
-    if (typeof val === "string") { if (!val.includes("*")) out.push(val); }
-    else if (Array.isArray(val)) { for (const x of val) collectLeaves(x, out); }
-    else if (val && typeof val === "object") { for (const v of Object.values(val)) collectLeaves(v, out); }
+function collectLeaves(val, out, depth = 0, visited = new WeakSet()) {
+    if (depth > 16) return;
+    if (typeof val === "string") { if (!val.includes("*")) out.push(val); return; }
+    if (!val || typeof val !== "object" || visited.has(val)) return;
+    visited.add(val);
+    if (Array.isArray(val)) { for (const x of val) collectLeaves(x, out, depth + 1, visited); }
+    else { for (const v of Object.values(val)) collectLeaves(v, out, depth + 1, visited); }
 }
 
 function extractPackageJsonLinks(state, relPath, content, lines) {
@@ -542,8 +639,19 @@ function extractPackageJsonLinks(state, relPath, content, lines) {
     const emit = (p, refKind, opts) => emitResolvedManifestPath(state, relPath, baseDir, p, refKind, findValueLine(lines, p), opts);
     for (const field of ["main", "module", "types", "typings"])
         if (typeof parsed[field] === "string") emit(parsed[field], "pkg_main", { tryExts: true });
-    for (const p of typeof parsed.bin === "string" ? [parsed.bin] : Object.values(parsed.bin && typeof parsed.bin === "object" ? parsed.bin : {}))
-        if (typeof p === "string") emit(p, "pkg_bin");
+    const registerBin = (binName, p) => {
+        if (typeof p !== "string") return;
+        const hit = emit(p, "pkg_bin");
+        const cleanName = typeof binName === "string" ? binName.replace(/^@[^/]+\//, "").trim() : "";
+        if (hit && cleanName.length >= 4) {
+            if (!state.cliBinTargets) state.cliBinTargets = new Map();
+            state.cliBinTargets.set(cleanName, { target: hit.target, file: hit.target, manifestRel: relPath });
+        }
+    };
+    if (typeof parsed.bin === "string") registerBin(typeof parsed.name === "string" ? parsed.name : "", parsed.bin);
+    else if (parsed.bin && typeof parsed.bin === "object") {
+        for (const [binName, p] of Object.entries(parsed.bin)) registerBin(binName, p);
+    }
     for (const [field, refKind, opts] of [["exports", "pkg_exports", undefined], ["imports", "pkg_imports", { tryExts: true }]]) {
         if (!parsed[field]) continue;
         const leaves = [];
@@ -563,15 +671,16 @@ function extractRojoProjectLinks(state, relPath, content, lines) {
     const parsed = parseJsoncObj(content);
     if (!parsed) return;
     const baseDir = dirnameRel(relPath);
-    const walk = (node) => {
-        if (!node || typeof node !== "object") return;
-        if (Array.isArray(node)) { for (const x of node) walk(x); return; }
+    const walk = (node, depth = 0, visited = new WeakSet()) => {
+        if (!node || typeof node !== "object" || depth > 16 || visited.has(node)) return;
+        visited.add(node);
+        if (Array.isArray(node)) { for (const x of node) walk(x, depth + 1, visited); return; }
         for (const [k, v] of Object.entries(node)) {
             if (k === "$path") {
                 if (typeof v === "string") emitResolvedManifestPath(state, relPath, baseDir, v, "rojo_path", findValueLine(lines, v));
                 else if (typeof v?.optional === "string") emitResolvedManifestPath(state, relPath, baseDir, v.optional, "rojo_path", findValueLine(lines, v.optional), { optional: true });
             }
-            else if (v && typeof v === "object") walk(v);
+            else if (v && typeof v === "object") walk(v, depth + 1, visited);
         }
     };
     walk(parsed);
@@ -606,7 +715,7 @@ function extractPyprojectLinks(state, relPath, content, lines) {
     }
     for (const sec of [doc?.project?.scripts, doc?.project?.["gui-scripts"], doc?.tool?.poetry?.scripts]) {
         if (!sec || typeof sec !== "object") continue;
-        for (const val of Object.values(sec)) {
+        for (const [binName, val] of Object.entries(sec)) {
             const m = typeof val === "string" ? /^([A-Za-z_][\w.]*):([A-Za-z_][\w.]*)$/.exec(val.trim()) : null;
             if (!m) continue;
             const modPath = m[1].replace(/\./g, "/");
@@ -616,7 +725,12 @@ function extractPyprojectLinks(state, relPath, content, lines) {
             const lineNum = findValueLine(lines, val);
             if (resolved) {
                 const syms = state.symbolsByFile.get(resolved)?.get(m[2]);
-                recordLink(state, relPath, syms?.length ? syms[0].id : resolved, "manifest_link", "extracted", lineNum, val, "pyproject_script");
+                const targetId = syms?.length ? syms[0].id : resolved;
+                recordLink(state, relPath, targetId, "manifest_link", "extracted", lineNum, val, "pyproject_script");
+                if (binName && binName.length >= 3) {
+                    if (!state.cliBinTargets) state.cliBinTargets = new Map();
+                    state.cliBinTargets.set(binName, { target: targetId, file: resolved, manifestRel: relPath });
+                }
             }
             else if (cands[0]) {
                 recordLink(state, relPath, cands[0], "manifest_link", "extracted", lineNum, val, "pyproject_script", "missing_target");
@@ -719,23 +833,54 @@ function extractDockerComposeLinks(state, relPath, content, lines) {
     walkManifestPaths(state, relPath, baseDir, lines, doc, {});
 }
 
+function emitDockerfileEnvContracts(state, relPath, rawArgs, lineNum) {
+    const envOwners = state.codeContracts?.envOwners;
+    if (!envOwners || envOwners.size === 0) return;
+    const keys = [];
+    if (rawArgs.includes("=")) {
+        for (const m of rawArgs.matchAll(/(?:^|\s)([A-Z][A-Z0-9_]{3,})=/g)) keys.push(m[1]);
+    }
+    else {
+        const first = /^([A-Z][A-Z0-9_]{3,})(?:\s|$)/.exec(rawArgs.trim());
+        if (first) keys.push(first[1]);
+    }
+    for (const key of keys) {
+        if (GENERIC_ENV_VARS.has(key) || !key.includes("_")) continue;
+        for (const codeRel of resolvePreferredOwners(envOwners.get(key), 3)) {
+            recordLink(state, relPath, codeRel, "manifest_link", "inferred", lineNum, key, "docker_env");
+        }
+    }
+}
+
 function extractDockerfileLinks(state, relPath, lines) {
     const baseDir = dirnameRel(relPath);
     for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
+        const startLine = i + 1;
+        let line = lines[i].trim();
         if (!line || line.startsWith("#")) continue;
+        while (line.endsWith("\\") && i + 1 < lines.length) {
+            line = `${line.slice(0, -1).trimEnd()} ${lines[++i].trim()}`;
+        }
         const copyM = /^(?:COPY|ADD)\s+(.+)$/i.exec(line);
         if (copyM) {
-            const toks = copyM[1].split(/\s+/).filter(Boolean);
-            if (toks.some((t) => t.startsWith("--from="))) continue;
-            const args = toks.filter((t) => !t.startsWith("--"));
+            const rhs = copyM[1].trim();
+            if (/\s--from=|^--from=/.test(rhs)) continue;
+            const jsonArrM = /^\[(.+)\]$/.exec(rhs.replace(/^(?:--\S+\s+)*/, ""));
+            const args = jsonArrM
+                ? extractQuotedStrings(jsonArrM[1])
+                : rhs.split(/\s+/).filter((t) => t && !t.startsWith("--")).map(stripQuotes);
             for (let k = 0; k < args.length - 1; k++) {
-                const src = stripQuotes(args[k]);
+                const src = args[k];
                 if (!src || src === "." || src === "./" || /[*?[\]{}]/.test(src) || hasExternalSchemeOrPlaceholder(src)) continue;
-                emitResolvedManifestPath(state, relPath, baseDir, src, "docker_path", i + 1, {
+                emitResolvedManifestPath(state, relPath, baseDir, src, "docker_path", startLine, {
                     optional: isEphemeralOrGitignoredPath(state, normalizeRepoRelPath(baseDir, src, false)),
                 });
             }
+            continue;
+        }
+        const envM = /^(?:ENV|ARG)\s+(.+)$/i.exec(line);
+        if (envM) {
+            emitDockerfileEnvContracts(state, relPath, envM[1], startLine);
             continue;
         }
         const epM = /^(?:ENTRYPOINT|CMD)\s+\[(.+)\]/i.exec(line);
@@ -743,7 +888,39 @@ function extractDockerfileLinks(state, relPath, lines) {
             for (const item of extractQuotedStrings(epM[1])) {
                 if (!item.startsWith("./") && !item.startsWith("../") && !item.includes("/")) continue;
                 const clean = item.replace(/^\/(?:app|workspace)\//, "");
-                if (!clean.startsWith("/")) emitResolvedManifestPath(state, relPath, baseDir, clean, "docker_path", i + 1, { optional: true });
+                if (!clean.startsWith("/")) emitResolvedManifestPath(state, relPath, baseDir, clean, "docker_path", startLine, { optional: true });
+            }
+            continue;
+        }
+        const shellEpM = /^(?:ENTRYPOINT|CMD)\s+(?!\[)(.+)$/i.exec(line);
+        if (shellEpM) {
+            emitShellCommandPaths(state, relPath, baseDir, shellEpM[1], startLine, {
+                relation: "manifest_link", refKind: "docker_cmd", forceOptional: true,
+            });
+        }
+    }
+}
+
+function extractTaskfileLinks(state, relPath, content, lines) {
+    const baseDir = dirnameRel(relPath);
+    const doc = parseLightweightYaml(content);
+    const tasks = doc?.tasks;
+    if (!tasks || typeof tasks !== "object") return;
+    const emitCmd = (raw) => {
+        if (typeof raw !== "string") return;
+        const cmd = raw.trim();
+        if (!cmd || cmd.startsWith("#")) return;
+        emitShellCommandPaths(state, relPath, baseDir, cmd, findValueLine(lines, cmd), {
+            relation: "workflow_link", refKind: "taskfile_cmd", forceOptional: true,
+        });
+    };
+    for (const task of Object.values(tasks)) {
+        if (!task || typeof task !== "object") continue;
+        if (typeof task.cmd === "string") emitCmd(task.cmd);
+        if (Array.isArray(task.cmds)) {
+            for (const c of task.cmds) {
+                if (typeof c === "string") emitCmd(c);
+                else if (typeof c?.cmd === "string") emitCmd(c.cmd);
             }
         }
     }
@@ -756,12 +933,20 @@ const EXACT_MANIFEST_EXTRACTORS = {
     "go.mod": (s, r, _c, l) => extractGoModOrWorkLinks(s, r, l, false),
     "go.work": (s, r, _c, l) => extractGoModOrWorkLinks(s, r, l, true),
     "cmakelists.txt": (s, r, c) => extractCMakeLinks(s, r, c),
+    "taskfile.yml": extractTaskfileLinks,
+    "taskfile.yaml": extractTaskfileLinks,
     "makefile": (s, r, _c, l) => {
         const baseDir = dirnameRel(r);
+        const allowSpaces = basename(r).toLowerCase() === "justfile";
+        const recipeRe = allowSpaces ? /^(?:\t|  +)/ : /^\t/;
         for (let i = 0; i < l.length; i++) {
-            if (!/^(?:\t|  +)/.test(l[i])) continue;
-            const cmd = l[i].trim().replace(/^[@+-]+/, "").trim();
-            if (cmd && !cmd.startsWith("#")) emitShellCommandPaths(s, r, baseDir, cmd, i + 1, { refKind: "makefile_cmd", forceOptional: true });
+            if (!recipeRe.test(l[i])) continue;
+            const startLine = i + 1;
+            let cmd = l[i].trim().replace(/^[@+-]+/, "").trim();
+            while (cmd.endsWith("\\") && i + 1 < l.length) {
+                cmd = `${cmd.slice(0, -1).trimEnd()} ${l[++i].trim()}`;
+            }
+            if (cmd && !cmd.startsWith("#")) emitShellCommandPaths(s, r, baseDir, cmd, startLine, { refKind: "makefile_cmd", forceOptional: true });
         }
     },
     "codeowners": (s, r, _c, l) => {

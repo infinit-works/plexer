@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isFileLikeNode, walkDir } from "../util/fs.js";
+import { assertCacheTarget } from "../util/cache-target.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { CACHE_DIR, contextDirFor, ensureGitignored, ensureSearchable, wiringPath } from "../context/node-file.js";
 import { peekGraphCache, registerExternalNodesLookup, registerGraphCacheClearer, registerGraphLoadedHook } from "../context/graph-store.js";
@@ -25,18 +26,20 @@ import { filterByOnlyDirs, listSourceStats } from "./source-files.js";
 import { resolveEdges } from "./resolve.js";
 import { compareUtf16, edgeOrder, writeGraphStreaming } from "../storage/wiring-io.js";
 import { extractAndResolveArtifactLinks, extractCodeFileArtifactEdgesOnly, readArtifactFilesBundle } from "./artifact-links.js";
+import { hasAnyCrossFileArtifactIndicator } from "./artifact-code-links.js";
+import { MAX_ARTIFACT_BYTES, readSmallTextStatus } from "./artifact-shared.js";
 import { collectMarkdownDocFiles, computeStaticPagerankArray, writeAskIndex } from "../ask/index-file.js";
+import { hasGitRepo, syncGitHistoryIndex } from "../ask/git-history.js";
 import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
 import { scopeOf } from "../context/scopes.js";
 import { discoverScopes } from "./scope-discovery.js";
-import { analyzeGitHistory } from "../util/git-history.js";
 import {
     checkpointSqliteStore, cleanupLegacyCacheFiles, computeNormalizedShingles,
     createAstShinglesBatchWriter, createBatchInserter, encodeShingleHashes, getSqliteMeta,
     openSqliteStore, padBucketArgs, prepareStmt, queryCodeAssetEdgesFromSqlite,
     queryNodesByPathFromSqlite, readGraphCountsFromSqlite, readGraphEdgesFromSqlite,
     readGraphMetaFromSqlite, readGraphNodesFromSqlite, replaceArtifactsInSqlite,
-    replaceAstShinglesForFiles, setSqliteMeta, setSqliteMetaMany, sqliteHasGraph,
+    hasIncomingArtifact, replaceAstShinglesForFiles, setSqliteMeta, setSqliteMetaMany, sqliteHasGraph,
     updateGraphConeInSqlite, withSqliteTransaction, writeGraphToSqlite,
 } from "../storage/sqlite-store.js";
 import { prepareWorktreeDeltaIndex } from "../storage/worktree.js";
@@ -47,7 +50,7 @@ const CLASSLIKE_KINDS = new Set(["class", "interface", "trait", "struct"]);
 const BARREL_LEAF_STEMS = new Set(["index", "__init__", "init", "mod"]);
 const CONTEXT_STRUCTURAL_RELATIONS = new Set(["reexports", "extends", "implements", "imports"]);
 const CONE_ARTIFACT_SCAN_REF_KINDS = new Set([
-    "code_io", "code_dir_io", "rust_include", "go_embed",
+    "code_io", "code_dir_io", "code_path_join", "rust_include", "go_embed",
     "dynamic_loader", "dynamic_loader_recursive", "doc_comment", "doc_comment_url",
 ]);
 const SHINGLE_SYMBOL_KINDS = new Set(["function", "method", "class", "struct", "interface", "trait", "impl", "module"]);
@@ -87,11 +90,31 @@ function applyMinSubstanceGuard(scopes, nodes) {
 
 // ── Manifest / Resolver Config Readers ───────────────────────────────────────
 
+const MAX_MD_DOC_BYTES = 1_000_000;
+const MAX_SHINGLE_SCRATCH_LINES = 16_777_216;
+const SHINGLE_RESET_THRESHOLD = 65_536;
+const isBuildArtifactRel = (e) => ARTIFACT_LINK_RELATIONS.has(e.relation) || (e.relation === "schema_link" && Boolean(e.refKind));
+
+function stripGoComment(rawLine) {
+    let quote = null;
+    for (let i = 0; i < rawLine.length; i++) {
+        const ch = rawLine[i];
+        if (quote) {
+            if (ch === "\\" && quote === '"') i++;
+            else if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === '"' || ch === "`") { quote = ch; continue; }
+        if (ch === "/" && rawLine[i + 1] === "/" && (i === 0 || rawLine[i - 1] !== ":")) return rawLine.slice(0, i);
+    }
+    return rawLine;
+}
+
 function parseGoDirective(text, keyword, onItem) {
     const openRe = new RegExp(`^${keyword}\\s*\\($`), lineRe = new RegExp(`^${keyword}\\s+`);
     let inBlock = false;
     for (const rawLine of text.split(/\r?\n/)) {
-        const line = rawLine.replace(/\/\/.*$/, "").trim();
+        const line = stripGoComment(rawLine).trim();
         if (!line) continue;
         if (openRe.test(line)) { inBlock = true; continue; }
         if (inBlock && line === ")") { inBlock = false; continue; }
@@ -126,10 +149,14 @@ function readGoModules(root, repoFiles) {
     }
     for (const f of goModPaths) {
         try {
-            const raw = readFileSync(f, "utf8"), m = raw.match(/^\s*module\s+(\S+)/m);
-            if (!m) continue;
+            const raw = readFileSync(f, "utf8");
+            let modPath = null;
+            parseGoDirective(raw, "module", (item) => {
+                if (!modPath) modPath = item.trim().replace(/^["`]|["`]$/g, "") || null;
+            });
+            if (!modPath) continue;
             const replaces = [...parseGoReplaces(raw), ...workReplaces];
-            mods.push({ module: m[1], dir: relPosix(root, dirname(f)) || ".", ...(replaces.length ? { replaces } : {}) });
+            mods.push({ module: modPath, dir: relPosix(root, dirname(f)) || ".", ...(replaces.length ? { replaces } : {}) });
         } catch { /* skip unreadable go.mod */ }
     }
     return mods;
@@ -244,49 +271,59 @@ function readPackageConfigs(root, repoFiles) {
 
 const joinRelDir = (dirPrefix, raw) => {
     const clean = raw.replace(/^\.\//, "");
-    return dirPrefix ? posix.normalize(`${dirPrefix}/${clean}`) : posix.normalize(clean);
+    const norm = dirPrefix ? posix.normalize(`${dirPrefix}/${clean}`) : posix.normalize(clean);
+    return norm && norm !== ".." && !norm.startsWith("../") && !norm.startsWith("..\\") && !norm.startsWith("/") ? norm : null;
 };
 
 function parseCargoManifest(raw, dirPrefix, out) {
-    const pkgSec = /\[package\]([\s\S]*?)(?:\n\[|$)/.exec(raw)?.[1] ?? "";
+    const cleanRaw = raw.replace(/#.*$/gm, "");
+    const pkgSec = /(?:^|\n)\[package\][ \t]*(?:\r?\n)([\s\S]*?)(?=\n\[|$)/.exec(cleanRaw)?.[1] ?? "";
     let libName = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(pkgSec)?.[1]?.replace(/-/g, "_") ?? null;
     let libDir = dirPrefix ? `${dirPrefix}/src` : "src";
     let libFile = null;
     const addRoot = (customPath) => {
         const full = joinRelDir(dirPrefix, customPath);
+        if (!full) return null;
         const d = posix.dirname(full);
         const rootDir = d === "." ? "" : d;
         out.cargoCrateRoots.push(rootDir);
         out.cargoCrateRootFiles.add(full);
         return { full, rootDir };
     };
-    const libSec = /(?:^|\n)\[lib\]([^\n]*(?:\n[\s\S]*?)?)(?=\n\[|$)/.exec(raw)?.[1];
+    const libSec = /(?:^|\n)\[lib\][ \t]*(?:\r?\n)([\s\S]*?)(?=\n\[|$)/.exec(cleanRaw)?.[1];
     if (libSec) {
         const cn = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(libSec)?.[1];
         if (cn) libName = cn.replace(/-/g, "_");
         const cp = /^\s*path\s*=\s*["']([^"']+)["']/m.exec(libSec)?.[1];
-        if (cp) { const r = addRoot(cp); libFile = r.full; libDir = r.rootDir; }
+        const r = cp ? addRoot(cp) : null;
+        if (r) { libFile = r.full; libDir = r.rootDir; }
     }
     if (libName) out.cargoCrates.set(libName, libFile ? { dir: libDir, libFile } : libDir);
-    for (const secM of raw.matchAll(/(?:^|\n)\[\[(?:bin|example|test|bench)\]\]([^\n]*(?:\n[\s\S]*?)?)(?=\n\[|$)/g)) {
+    for (const secM of cleanRaw.matchAll(/(?:^|\n)\[\[(?:bin|example|test|bench)\]\][ \t]*(?:\r?\n)([\s\S]*?)(?=\n\[|$)/g)) {
         const cp = /^\s*path\s*=\s*["']([^"']+)["']/m.exec(secM[1])?.[1];
         if (cp) addRoot(cp);
     }
 }
 
 function parsePyprojectManifest(raw, dirPrefix, out) {
-    const pushSub = (sub) => { const s = sub.replace(/^\.\//, ""); out.pythonRoots.push(dirPrefix ? `${dirPrefix}/${s}` : s); };
+    const cleanRaw = raw.replace(/#.*$/gm, "");
+    const pushSub = (sub) => {
+        const norm = joinRelDir(dirPrefix, sub.trim());
+        if (norm) out.pythonRoots.push(norm);
+    };
     for (const key of ["pythonpath", "where"]) {
-        const m = new RegExp(`^\\s*${key}\\s*=\\s*\\[([^\\]]*)\\]`, "m").exec(raw);
+        const m = new RegExp(`^\\s*${key}\\s*=\\s*\\[([^\\]]*)\\]`, "m").exec(cleanRaw);
         if (m) for (const s of m[1].matchAll(/["']([^"']+)["']/g)) pushSub(s[1]);
     }
-    for (const fm of raw.matchAll(/\bfrom\s*=\s*["']([^"']+)["']/g)) pushSub(fm[1]);
+    for (const sec of cleanRaw.matchAll(/(?:^|\n)\[tool\.poetry[^\]]*\][\s\S]*?(?=\n\[|$)/g)) {
+        for (const fm of sec[0].matchAll(/\bfrom\s*=\s*["']([^"']+)["']/g)) pushSub(fm[1]);
+    }
     for (const secRe of [/\[tool\.uv\.sources\]([\s\S]*?)(?=\n\[|$)/g, /\[tool\.poetry(?:\.group\.[^.\]]+)?\.dependencies\]([\s\S]*?)(?=\n\[|$)/g]) {
-        for (const sec of raw.matchAll(secRe)) {
+        for (const sec of cleanRaw.matchAll(secRe)) {
             for (const pm of sec[1].matchAll(/\bpath\s*=\s*["']([^"']+)["']/g)) {
                 const cleaned = pm[1].trim().replace(/^\.\//, "").replace(/\/+$/, "");
                 const joined = cleaned && joinRelDir(dirPrefix, cleaned);
-                if (joined && joined !== ".." && !joined.startsWith("../") && !joined.startsWith("..\\")) out.pythonRoots.push(joined, `${joined}/src`);
+                if (joined) out.pythonRoots.push(joined, `${joined}/src`);
             }
         }
     }
@@ -300,7 +337,7 @@ function parseCMakeManifest(raw, dirPrefix, out) {
             const tok = tokens[i].replace(/^\$\{(?:CMAKE_CURRENT_SOURCE_DIR|PROJECT_SOURCE_DIR)\}\/?/i, "");
             if (!tok || tok.includes("$") || tok.includes("<") || tok.startsWith("-")) continue;
             const norm = joinRelDir(dirPrefix, tok);
-            if (norm && norm !== ".." && !norm.startsWith("../") && !norm.startsWith("..\\")) out.cIncludeDirs.push(norm === "." ? "" : norm);
+            if (norm) out.cIncludeDirs.push(norm === "." ? "" : norm);
         }
     }
 }
@@ -314,8 +351,8 @@ const ECOSYSTEM_MANIFEST_PARSERS = {
             for (const [ns, relDir] of Object.entries(sec)) {
                 const first = Array.isArray(relDir) ? relDir[0] : relDir;
                 if (typeof first === "string") {
-                    const trimmed = first.replace(/^\.\//, "");
-                    out.composerPsr4.push({ prefix: ns, dir: dirPrefix ? `${dirPrefix}/${trimmed}` : trimmed });
+                    const norm = joinRelDir(dirPrefix, first);
+                    if (norm) out.composerPsr4.push({ prefix: ns, dir: norm });
                 }
             }
         }
@@ -324,7 +361,8 @@ const ECOSYSTEM_MANIFEST_PARSERS = {
     "Package.swift": (raw, dirPrefix, out) => {
         for (const tm of raw.matchAll(/\.(?:executableT|t)arget\s*\(\s*name\s*:\s*"([^"]+)"([^)]*)\)/g)) {
             const relT = /path\s*:\s*"([^"]+)"/.exec(tm[2])?.[1] ?? `Sources/${tm[1]}`;
-            out.swiftTargets.set(tm[1], dirPrefix ? `${dirPrefix}/${relT}` : relT);
+            const norm = joinRelDir(dirPrefix, relT);
+            if (norm) out.swiftTargets.set(tm[1], norm);
         }
     },
     "pubspec.yaml": (raw, dirPrefix, out) => {
@@ -336,15 +374,16 @@ const ECOSYSTEM_MANIFEST_PARSERS = {
             const eq = line.indexOf("=");
             const prefix = eq > 0 ? line.slice(0, eq).trim() : "";
             const target = eq > 0 ? line.slice(eq + 1).trim() : "";
-            if (prefix && target) out.foundryRemappings.push({ prefix, target: dirPrefix ? `${dirPrefix}/${target}` : target });
+            const norm = target ? joinRelDir(dirPrefix, target) : null;
+            if (prefix && norm) out.foundryRemappings.push({ prefix, target: norm });
         }
     },
     "foundry.toml": (raw, dirPrefix, out) => {
         const m = /^\s*remappings\s*=\s*\[([^\]]*)\]/m.exec(raw);
         if (!m) return;
         for (const s of m[1].matchAll(/["']([^"'=]+)=([^"']+)["']/g)) {
-            const target = s[2].trim();
-            out.foundryRemappings.push({ prefix: s[1].trim(), target: dirPrefix ? `${dirPrefix}/${target}` : target });
+            const norm = joinRelDir(dirPrefix, s[2].trim());
+            if (norm) out.foundryRemappings.push({ prefix: s[1].trim(), target: norm });
         }
     },
     "CMakeLists.txt": parseCMakeManifest,
@@ -407,18 +446,22 @@ function readMarkdownDocsBundle(root, includeDocs, opts = {}) {
         try {
             const st = statSync(absPath);
             if (!st.isFile()) continue;
-            const raw = readFileSync(absPath, "utf8");
-            const hash = contentHash(raw);
+            const oversized = st.size > MAX_MD_DOC_BYTES;
+            const raw = oversized ? null : readFileSync(absPath, "utf8");
+            const hash = oversized ? contentHash(`${relPath}:${st.size}:${st.mtimeMs}`) : contentHash(raw);
             docSnapshots[relPath] = [st.size, st.mtimeMs, hash];
             if (includeDocs !== false) {
                 hashItems.push([relPath, hash]);
-                markdownDocs.push({ relPath, absPath, content: raw, hash });
+                if (!oversized) markdownDocs.push({ relPath, absPath, content: raw, hash });
             }
         } catch { /* ignore unreadable doc */ }
     }
     const docsDigest = includeDocs === false ? "disabled"
         : hashItems.length === 0 ? "empty"
             : contentHash(hashItems.map(([rel, h]) => `${rel}\0${h}`).join("\n"));
+    if (opts.priorDocsHash && docsDigest === opts.priorDocsHash) {
+        for (let i = 0; i < markdownDocs.length; i++) markdownDocs[i] = { ...markdownDocs[i], content: null };
+    }
     return { docsDigest, docSnapshots, markdownDocs };
 }
 
@@ -597,7 +640,7 @@ function buildSymbolDepsByPath(nodes, rawEdges, resolvedEdges, targetPaths = nul
         if (e.file && (!targetPaths || targetPaths.has(e.file))) recordRawEdgeSymbolDepsInto(e, ensureMapSet(depsByPath, e.file));
     }
     for (const e of resolvedEdges) {
-        if (ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+        if (isBuildArtifactRel(e)) continue;
         const srcPath = pathById.get(e.source), tgtPath = pathById.get(e.target);
         if (srcPath && tgtPath && srcPath !== tgtPath && (!targetPaths || targetPaths.has(srcPath))) {
             ensureMapSet(depsByPath, srcPath).add(`file:${tgtPath}`);
@@ -706,7 +749,19 @@ function expandBarrelConeHops(store, initialFrontier, dirtyOrDeleted, currentPat
     }
 }
 
-function buildPathStemIndex(currentPathSet) {
+const pathStemIndexes = new WeakMap();
+
+function getPathStemIndex(store, currentPathSet) {
+    // Match paths in order too, since collisions retain candidate order.
+    const cached = pathStemIndexes.get(store.db);
+    if (cached && cached.paths.length === currentPathSet.size) {
+        let i = 0;
+        for (const path of currentPathSet) {
+            if (cached.paths[i] !== path) break;
+            i++;
+        }
+        if (i === cached.paths.length) return cached;
+    }
     const byRel = new Map(), byStem = new Map();
     const pushArr = (m, k, v) => { let a = m.get(k); if (!a) m.set(k, (a = [])); a.push(v); };
     for (const p of currentPathSet) {
@@ -719,7 +774,9 @@ function buildPathStemIndex(currentPathSet) {
             pushArr(byStem, parts[parts.length - 2], p);
         } else if (last) pushArr(byStem, last, p);
     }
-    return { byRel, byStem };
+    const index = { paths: [...currentPathSet], byRel, byStem };
+    pathStemIndexes.set(store.db, index);
+    return index;
 }
 
 function matchDirtyImportSpecifier(src, spec, currentPathSet, idx, addCandidate) {
@@ -842,7 +899,7 @@ function computeDirtyConeAndContext(store, dirtyPaths, deletedPaths, priorNodes,
     const contextPaths = new Set(conePaths), expandedCtx = new Set(conePaths);
     let ctxFrontier = new Set(conePaths);
     let pathIndex = null;
-    const getPathIndex = () => (pathIndex ??= buildPathStemIndex(currentPathSet));
+    const getPathIndex = () => (pathIndex ??= getPathStemIndex(store, currentPathSet));
     for (let hop = 0; hop < 6 && ctxFrontier.size > 0; hop++) {
         const step = stepContextFrontierHop({ store, ctxFrontier, currentPathSet, expandedCtx, contextPaths, hop, dirtyEntries, getPathIndex });
         if (step.foundLuau) touchesLuau = true;
@@ -887,7 +944,7 @@ function streamFullSymbolDepsInTx(store, nodes, fullRawEdges, resolvedEdges, pat
     curPath = null; seen.clear();
     for (let i = 0; i < resolvedEdges.length; i++) {
         const e = resolvedEdges[i];
-        if (ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+        if (isBuildArtifactRel(e)) continue;
         const srcPath = pathById.get(e.source), tgtPath = pathById.get(e.target);
         if (srcPath && tgtPath && srcPath !== tgtPath) forPath(srcPath).add(`file:${tgtPath}`);
     }
@@ -1010,6 +1067,10 @@ function tryWriteAskIndex(ctx, graph, opts) {
             docsDigest: ctx.docsBundle.docsDigest, markdownDocs: ctx.docsBundle.markdownDocs, ...opts,
         });
     } catch (err) {
+        // Savepoint rollback restored prior ask tables; clear ask freshness metadata so outer tx does not claim they match the new graph_version.
+        if (ctx.sqliteStore) {
+            try { setSqliteMetaMany(ctx.sqliteStore, { docs_hash: "", vocab_ready: "0" }); } catch { /* ignore */ }
+        }
         ctx.errors.push(`ask-index: ${err instanceof Error ? err.message : String(err)}`);
     }
 }
@@ -1066,7 +1127,9 @@ function buildLineStartOffsets(raw) {
     let count = 1, idx = raw.indexOf("\n");
     while (idx !== -1) {
         if (count >= starts.length) {
-            const next = new Int32Array(starts.length << 1);
+            const nextLen = Math.min(MAX_SHINGLE_SCRATCH_LINES, starts.length * 2);
+            if (nextLen <= starts.length) break;
+            const next = new Int32Array(nextLen);
             next.set(starts);
             starts = shingleLineStartsScratch = next;
         }
@@ -1103,10 +1166,11 @@ function emitFileShingles(rel, raw, items, emit) {
         const { tokenCount, hashes } = computeNormalizedShingles(raw, { startOffset: from, endOffset: to });
         if (tokenCount >= MIN_SHINGLE_TOKENS && hashes.length > 0) emit(rel, node, startLine, endLine, tokenCount, hashes);
     }
+    if (shingleLineStartsScratch.length > SHINGLE_RESET_THRESHOLD) shingleLineStartsScratch = new Int32Array(1024);
 }
 
-function scanShinglesForNodes(root, codeNodes, onlyPaths, emit) {
-    for (const [rel, items] of groupShingleTargetsByPath(codeNodes, onlyPaths)) {
+function scanShingleTargets(root, targets, emit) {
+    for (const [rel, items] of targets) {
         try { emitFileShingles(rel, readFileSync(join(root, rel), "utf8"), items, emit); } catch { /* skip unreadable */ }
     }
 }
@@ -1134,8 +1198,9 @@ function runUnchangedSqliteBuild(ctx) {
         }
     }
     const existingFp = readFingerprint(outDir);
+    const sortedExt = (arr) => JSON.stringify([...(arr ?? [])].sort(compareUtf16));
     const fpStale = mtimeDirty || docsDirty || !existingFp?.dirs || !existingFp?.docs || !existingFp?.artifacts ||
-        existingFp?.configHash !== configHash || JSON.stringify(existingFp?.extensions ?? []) !== JSON.stringify(extensions ?? []);
+        existingFp?.configHash !== configHash || sortedExt(existingFp?.extensions) !== sortedExt(extensions);
     if (fpStale) saveBuildFingerprint(ctx, buildInMemoryFingerprintEntries(existingFp, null, mtimeUpdates, null));
     if (prior.edges === null) {
         const counts = readGraphCountsFromSqlite(sqliteStore);
@@ -1196,14 +1261,35 @@ function buildManifestMountsMeta(manifestMounts) {
     return combined.length ? [...new Set(combined)].sort(compareUtf16) : undefined;
 }
 
+function ensureUtf16SortedNodes(nodes) {
+    for (let i = 1; i < nodes.length; i++) {
+        if (compareUtf16(nodes[i - 1].id, nodes[i].id) > 0) {
+            return [...nodes].sort((a, b) => compareUtf16(a.id, b.id));
+        }
+    }
+    return nodes;
+}
+
 function mergeSortedNodes(priorNodes, dirtyPlusDeleted, sortedDirtyNodes) {
+    const base = ensureUtf16SortedNodes(priorNodes);
     const nDirty = sortedDirtyNodes.length;
-    const out = new Array(priorNodes.length + nDirty);
+    const out = new Array(base.length + nDirty);
     let w = 0, j = 0;
-    for (let i = 0; i < priorNodes.length; i++) {
-        const pn = priorNodes[i];
-        if (dirtyPlusDeleted.has(pn.path)) continue;
-        while (j < nDirty && compareUtf16(sortedDirtyNodes[j].id, pn.id) <= 0) out[w++] = sortedDirtyNodes[j++];
+    let lastPath, skip = false;
+    for (let i = 0; i < base.length; i++) {
+        const pn = base[i];
+        if (i === 0 || lastPath !== pn.path) {
+            lastPath = pn.path;
+            skip = dirtyPlusDeleted.has(lastPath);
+        }
+        if (skip) continue;
+        while (j < nDirty) {
+            const cmp = compareUtf16(sortedDirtyNodes[j].id, pn.id);
+            if (cmp < 0) out[w++] = sortedDirtyNodes[j++];
+            else if (cmp === 0) { out[w++] = sortedDirtyNodes[j++]; skip = true; break; }
+            else break;
+        }
+        if (skip) { skip = dirtyPlusDeleted.has(lastPath); continue; }
         out[w++] = pn;
     }
     while (j < nDirty) out[w++] = sortedDirtyNodes[j++];
@@ -1273,6 +1359,7 @@ function mergeConeFullEdges(prior, art, priorConeNodeIds, removedNodeIds, newCon
     const keptPrior = prior.edges.filter((e) => {
         if (priorConeNodeIds.has(e.source) || removedNodeIds.has(e.target)) return false;
         if (e.relation === "workflow_link" || e.relation === "mount_link") return false;
+        if (e.relation === "schema_link") return !(Boolean(e.refKind) || priorArtIds.has(e.source) || removedArtIds.has(e.target));
         if (e.relation !== "doc_link" && e.relation !== "asset_link" && e.relation !== "manifest_link") return true;
         if (priorArtIds.has(e.source) || removedArtIds.has(e.target)) return false;
         return !((e.relation === "asset_link" || e.relation === "doc_link") && CONE_ARTIFACT_SCAN_REF_KINDS.has(e.refKind));
@@ -1282,8 +1369,7 @@ function mergeConeFullEdges(prior, art, priorConeNodeIds, removedNodeIds, newCon
 
 function dirtyCodeMayTouchDomMounts(ctx, dirtyPaths, sqliteStore) {
     if (getSqliteMeta(sqliteStore, "has_mount_links") !== "0") {
-        const stmt = prepareStmt(sqliteStore, "SELECT 1 FROM graph_edges WHERE (target_path = ? OR target = ?) AND relation = 'mount_link' LIMIT 1");
-        for (const rel of dirtyPaths) if (stmt.get(rel, rel)) return true;
+        if (hasIncomingArtifact(sqliteStore, dirtyPaths, { mountsOnly: true })) return true;
     }
     const metaWeb = getSqliteMeta(sqliteStore, "has_web_nodes");
     const hasHtml = Boolean(
@@ -1301,9 +1387,42 @@ function dirtyCodeMayTouchDomMounts(ctx, dirtyPaths, sqliteStore) {
 }
 
 const artifactEdgeKey = (e) => {
-    const broken = e.broken !== undefined ? Boolean(e.broken) : Boolean(e.meta_json?.includes('"broken":true'));
-    return `${e.source}\0${e.relation}\0${e.target}\0${broken ? 1 : 0}`;
+    let meta = null;
+    if (e.meta_json) {
+        try { meta = JSON.parse(e.meta_json); } catch { meta = null; }
+    }
+    const broken = e.broken !== undefined ? Boolean(e.broken) : Boolean(meta?.broken);
+    const refKind = e.refKind ?? meta?.refKind ?? "";
+    const reason = e.reason ?? meta?.reason ?? "";
+    const sitesArr = Array.isArray(e.sites) ? e.sites : (Array.isArray(meta?.sites) ? meta.sites : null);
+    const sites = sitesArr ? sitesArr.join(",") : "";
+    return `${e.source}\0${e.relation}\0${e.target}\0${broken ? 1 : 0}\0${refKind}\0${reason}\0${sites}`;
 };
+
+function dirtyCodeTouchesCrossFileArtifact(ctx, dirtyPaths, sqliteStore) {
+    const incomingContractStmt = prepareStmt(
+        sqliteStore,
+        `SELECT 1 FROM graph_edges WHERE target_path = ? AND (
+            relation IN ('mount_link','schema_link')
+            OR (relation IN ('doc_link','manifest_link','workflow_link','asset_link') AND (
+                meta_json LIKE '%"env_contract"%' OR meta_json LIKE '%"docker_env"%'
+                OR meta_json LIKE '%"doc_cli_flag"%' OR meta_json LIKE '%"doc_env_var"%'
+                OR meta_json LIKE '%"doc_route"%' OR meta_json LIKE '%"doc_sql_table"%'
+                OR meta_json LIKE '%"md_fence_%' OR meta_json LIKE '%"i18n_key"%'
+            ))
+        ) LIMIT 1`,
+    );
+    for (const rel of dirtyPaths) {
+        if (incomingContractStmt.get(rel)) return true;
+        const readRes = readSmallTextStatus(join(ctx.root, rel), MAX_ARTIFACT_BYTES);
+        if (!readRes.ok) {
+            if (readRes.reason !== "enoent") return true;
+            continue;
+        }
+        if (hasAnyCrossFileArtifactIndicator(rel, readRes.content)) return true;
+    }
+    return false;
+}
 
 function dirtyCodeHasArtifactDelta(ctx, { codeNodes, removedNodeIds, prevTouchedNodes, sortedDirty, dirtyNewIdSet, newConeEdges }) {
     const { dirtyPaths, deletedPaths, sqliteStore } = ctx;
@@ -1316,19 +1435,27 @@ function dirtyCodeHasArtifactDelta(ctx, { codeNodes, removedNodeIds, prevTouched
     const prevNames = collectNames(prevTouchedNodes), nextNames = collectNames(sortedDirty);
     const sigChanged = prevNames.size !== nextNames.size || [...nextNames].some((k) => !prevNames.has(k));
     if (sigChanged) {
-        const incomingStmt = prepareStmt(sqliteStore, "SELECT 1 FROM graph_edges WHERE (target_path = ? OR target = ?) AND relation IN ('doc_link','manifest_link','workflow_link','schema_link','mount_link','asset_link') LIMIT 1");
-        for (const rel of dirtyPaths) if (incomingStmt.get(rel, rel)) return true;
+        if (hasIncomingArtifact(sqliteStore, dirtyPaths)) return true;
+        const hasSchemaArtifacts = Boolean(
+            ctx.artifactBundle?.files?.some((f) => /\.(?:graphql|gql|proto|ya?ml|json|sql|prisma)$/i.test(f.relPath ?? ""))
+            || prepareStmt(sqliteStore, "SELECT 1 FROM graph_nodes WHERE kind IN ('config','manifest','other') AND (path LIKE '%.graphql' OR path LIKE '%.gql' OR path LIKE '%.proto' OR path LIKE '%.yaml' OR path LIKE '%.yml' OR path LIKE '%.schema.json') LIMIT 1").get(),
+        );
+        if (hasSchemaArtifacts) return true;
     }
-    const priorArtStmt = prepareStmt(sqliteStore, "SELECT source, relation, target, meta_json FROM graph_edges WHERE source_path = ? AND relation IN ('doc_link','manifest_link','workflow_link','asset_link','mount_link')");
+    const priorArtStmt = prepareStmt(
+        sqliteStore,
+        "SELECT source, relation, target, meta_json FROM graph_edges WHERE source_path = ? AND (relation IN ('doc_link','manifest_link','workflow_link','asset_link','mount_link') OR (relation = 'schema_link' AND meta_json LIKE '%\"refKind\":\"%'))",
+    );
     const priorKeys = new Set();
     for (const rel of dirtyPaths) for (const r of priorArtStmt.all(rel)) priorKeys.add(artifactEdgeKey(r));
     if (dirtyCodeMayTouchDomMounts(ctx, dirtyPaths, sqliteStore)) return true;
+    if (dirtyCodeTouchesCrossFileArtifact(ctx, dirtyPaths, sqliteStore)) return true;
     const freshEdges = extractCodeFileArtifactEdgesOnly(ctx.root, codeNodes, [...dirtyPaths], {
         repoFileSet: ctx.artifactBundle?.repoFileSet, repoDirSet: ctx.artifactBundle?.repoDirSet, adapters: ctx.artifactBundle?.adapters,
     });
     const nextKeys = new Set(freshEdges.map(artifactEdgeKey));
     for (const e of newConeEdges) {
-        if (dirtyNewIdSet.has(e.source) && ARTIFACT_LINK_RELATIONS.has(e.relation) && e.relation !== "dynamic_load") nextKeys.add(artifactEdgeKey(e));
+        if (dirtyNewIdSet.has(e.source) && isBuildArtifactRel(e) && e.relation !== "dynamic_load") nextKeys.add(artifactEdgeKey(e));
     }
     return priorKeys.size !== nextKeys.size || [...nextKeys].some((k) => !priorKeys.has(k));
 }
@@ -1349,7 +1476,7 @@ function buildConeResolvedGraph(ctx, conePaths, contextPaths, dirtyPlusDeleted, 
     const resolvedSubset = resolveEdges(codeNodes, subsetRawEdges, {
         goModules, root, scopes, tsConfigs, packageConfigs, configFiles: configBundle?.configFiles,
         dependencyPrefixes: manifestMounts?.dependencyPrefixes, repoFileSet: artifactBundle?.repoFileSet,
-        coneOnly: true, conePaths, contextPaths, skipLuau, ...ecoManifests,
+        adapters: artifactBundle?.adapters, coneOnly: true, conePaths, contextPaths, skipLuau, ...ecoManifests,
     });
     const dirtyNewIdSet = new Set(sortedDirty.map((n) => n.id));
     const { priorConeNodeIds, removedNodeIds, prevTouchedNodes, queriedCleanConeNodes } = collectPriorConeNodeSets(ctx, conePaths, dirtyNewIdSet);
@@ -1367,7 +1494,7 @@ function buildConeResolvedGraph(ctx, conePaths, contextPaths, dirtyPlusDeleted, 
     const nodes = art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
     const edges = !includeFullEdges ? null
         : art.skipped
-            ? dedupeAndSortEdges((prior.edges ?? readGraphEdgesFromSqlite(sqliteStore) ?? []).filter((e) => (!priorConeNodeIds.has(e.source) || (ARTIFACT_LINK_RELATIONS.has(e.relation) && e.relation !== "dynamic_load")) && !removedNodeIds.has(e.target)), newConeEdges)
+            ? dedupeAndSortEdges((prior.edges ?? readGraphEdgesFromSqlite(sqliteStore) ?? []).filter((e) => (!priorConeNodeIds.has(e.source) || (ARTIFACT_LINK_RELATIONS.has(e.relation) && e.relation !== "dynamic_load") || (e.relation === "schema_link" && Boolean(e.refKind))) && !removedNodeIds.has(e.target)), newConeEdges)
             : mergeConeFullEdges(prior, art, priorConeNodeIds, removedNodeIds, newConeEdges, sqliteStore);
     const graph = { meta: buildGraphMeta(nodes.length, edges ? edges.length : (prior.meta?.edgeCount ?? 0), ctx, scopes, configHash, mountsMeta), nodes, edges: edges ?? [] };
     return { nodes, edges, graph, subsetRawEdges, newConeEdges, removedNodeIds, sortedDirty, prevTouchedNodes, queriedCleanConeNodes, art };
@@ -1390,15 +1517,29 @@ function buildConePathLookup(prior, nodes, sortedDirty, removedNodeIds, queriedC
         return { cachedNodePathById: m, nextNodePathById: m };
     }
     if (prior.nodePathById instanceof Map) {
-        for (const id of removedNodeIds) prior.nodePathById.delete(id);
-        for (const n of sortedDirty) prior.nodePathById.set(n.id, n.path ?? "");
-        return { cachedNodePathById: prior.nodePathById, nextNodePathById: prior.nodePathById };
+        const deletedSet = new Set(removedNodeIds);
+        const overlay = new Map();
+        for (const n of sortedDirty) overlay.set(n.id, n.path ?? "");
+        const lookup = {
+            get(id) {
+                if (overlay.has(id)) return overlay.get(id);
+                if (deletedSet.has(id)) return undefined;
+                return prior.nodePathById.get(id);
+            },
+            set(id, p) { deletedSet.delete(id); overlay.set(id, p); },
+        };
+        const applyPathOverlay = () => {
+            for (const id of removedNodeIds) prior.nodePathById.delete(id);
+            for (const [id, p] of overlay) prior.nodePathById.set(id, p);
+        };
+        return { cachedNodePathById: prior.nodePathById, nextNodePathById: lookup, applyPathOverlay };
     }
     const local = new Map();
     for (const n of sortedDirty) local.set(n.id, n.path ?? "");
     if (queriedCleanConeNodes) for (const list of queriedCleanConeNodes.values()) for (const n of list) local.set(n.id, n.path ?? "");
     return {
         cachedNodePathById: null,
+        applyPathOverlay: null,
         nextNodePathById: {
             get(id) {
                 const hit = local.get(id);
@@ -1413,7 +1554,7 @@ function buildConePathLookup(prior, nodes, sortedDirty, removedNodeIds, queriedC
 
 function updateConeNodeIndexMaps(prior, coneRes, dirtyPaths, deletedPaths, conePaths, skipFullMap = false) {
     const { nodes, sortedDirty, removedNodeIds, queriedCleanConeNodes } = coneRes;
-    const { cachedNodePathById, nextNodePathById } = buildConePathLookup(prior, nodes, sortedDirty, removedNodeIds, queriedCleanConeNodes, skipFullMap);
+    const { cachedNodePathById, nextNodePathById, applyPathOverlay } = buildConePathLookup(prior, nodes, sortedDirty, removedNodeIds, queriedCleanConeNodes, skipFullMap);
     const nextNodesByPath = prior.nodesByPath ? new Map(prior.nodesByPath) : null;
     let depNodesByPath = nextNodesByPath;
     if (nextNodesByPath) {
@@ -1429,14 +1570,14 @@ function updateConeNodeIndexMaps(prior, coneRes, dirtyPaths, deletedPaths, coneP
         depNodesByPath = queriedCleanConeNodes;
         appendDirtyNodesToPathMap(depNodesByPath, sortedDirty, conePaths);
     }
-    return { nextNodePathById, cachedNodePathById, nextNodesByPath, depNodesByPath };
+    return { nextNodePathById, cachedNodePathById, nextNodesByPath, depNodesByPath, applyPathOverlay };
 }
 
 function persistDirtyConeToSqlite(ctx, coneRes, coneDeps, nextNodePathById, sqlOnlyFast) {
     const { sqliteStore, outDir, extractRes, mtimeUpdates, deletedPaths, dirtyPaths, configHash, root, artifactBundle } = ctx;
     const { nodes, graph, newConeEdges, removedNodeIds, sortedDirty, prevTouchedNodes, art } = coneRes;
     const dirtyShingles = [];
-    scanShinglesForNodes(root, sortedDirty, dirtyPaths, (file, node, startLine, endLine, tokenCount, hashes) => {
+    scanShingleTargets(root, groupShingleTargetsByPath(sortedDirty, dirtyPaths), (file, node, startLine, endLine, tokenCount, hashes) => {
         dirtyShingles.push({ file, symbolId: node.id, kind: node.kind, startLine, endLine, tokenCount, shingleHashesBlob: encodeShingleHashes(hashes) });
     });
     let fastCounts = null, nextGraphVersion = ctx.dbMeta.graphVersion;
@@ -1451,7 +1592,9 @@ function persistDirtyConeToSqlite(ctx, coneRes, coneDeps, nextNodePathById, sqlO
             dirtyPaths, deletedPaths, conePaths: coneRes.conePaths, newConeEdges, removedNodeIds,
             trackEdgeDelta: sqlOnlyFast && Boolean(ctx.skipAggregateCounts), preserveArtifactLinks: Boolean(art?.skipped),
         });
-        if (!art?.skipped) replaceArtifactsInSqlite(sqliteStore, art?.nodes ?? [], art?.edges ?? [], nextNodePathById);
+        if (!art?.skipped) {
+            replaceArtifactsInSqlite(sqliteStore, art?.nodes ?? [], art?.edges ?? [], nextNodePathById);
+        }
         replaceAstShinglesForFiles(sqliteStore, [...dirtyPaths, ...deletedPaths], dirtyShingles);
         if (sqlOnlyFast && !ctx.skipAggregateCounts) {
             fastCounts = readGraphCountsFromSqlite(sqliteStore);
@@ -1474,21 +1617,23 @@ function persistDirtyConeToSqlite(ctx, coneRes, coneDeps, nextNodePathById, sqlO
 }
 
 function tryBuildDirtyConePath(ctx) {
-    const { sqliteStore, graphOnly, exportWiring, dirtyPaths, deletedPaths, prior, extractRes, currentPathSet, files, outDir, configHash } = ctx;
+    const { sqliteStore, graphOnly, exportWiring, dirtyPaths, deletedPaths, prior, extractRes, files, outDir, configHash } = ctx;
     const dirtyPlusDeleted = new Set([...dirtyPaths, ...deletedPaths]);
     const canDirtyCone = ctx.reuse !== false && (!ctx.seedFrom || ctx.worktreeSqliteSeed) && extractRes.mode === "sqlite" &&
         prior !== null && prior.meta?.config_hash === configHash && ctx.dbMeta.depsReady && ctx.dbMeta.stampMatch &&
         dirtyPlusDeleted.size > 0 && dirtyPlusDeleted.size <= Math.max(4, Math.floor(files.length * 0.75));
     if (!canDirtyCone) return null;
+    const currentPathSet = new Set(files.map((f) => f.rel));
     const { conePaths, contextPaths } = computeDirtyConeAndContext(sqliteStore, dirtyPaths, deletedPaths, prior.nodes, extractRes.nodes, extractRes.entries, currentPathSet, prior.nodesByPath);
     if (conePaths.size > Math.max(8, Math.floor(files.length * 0.75))) return null;
 
     const sqlOnlyFast = Boolean(!exportWiring && graphOnly && dirtyPaths.size <= 32 && ctx.dbMeta.vocabReady);
     const coneRes = buildConeResolvedGraph(ctx, conePaths, contextPaths, dirtyPlusDeleted, !sqlOnlyFast);
     coneRes.conePaths = conePaths;
-    const { nextNodePathById, cachedNodePathById, nextNodesByPath, depNodesByPath } = updateConeNodeIndexMaps(prior, coneRes, dirtyPaths, deletedPaths, conePaths, Boolean(coneRes.art?.skipped));
+    const { nextNodePathById, cachedNodePathById, nextNodesByPath, depNodesByPath, applyPathOverlay } = updateConeNodeIndexMaps(prior, coneRes, dirtyPaths, deletedPaths, conePaths, Boolean(coneRes.art?.skipped));
     const coneDeps = buildSymbolDepsByPath(coneRes.nodes, coneRes.subsetRawEdges, coneRes.newConeEdges, conePaths, nextNodePathById, depNodesByPath);
     const { fastCounts, nextGraphVersion } = persistDirtyConeToSqlite(ctx, coneRes, coneDeps, nextNodePathById, sqlOnlyFast);
+    applyPathOverlay?.();
 
     const existingFp = readFingerprint(outDir);
     const hasExistingFp = Boolean(existingFp?.files && typeof existingFp.files === "object");
@@ -1534,18 +1679,16 @@ function prepareFullBuildInputs(outDir, extractRes, cleanPaths) {
     extractRes.nodes = [];
     extractRes.rawEdges = [];
     extractRes.entries = {};
-    const nodes = (extractRes.mode === "sqlite" ? [...rawNodes] : rawNodes).sort((a, b) => compareUtf16(a.id, b.id));
-    if (extractRes.mode === "sqlite") rawNodes.length = 0;
+    const nodes = rawNodes.sort((a, b) => compareUtf16(a.id, b.id));
     return { nodes, fullRawEdges, fullEntries, compactFpEntries };
 }
 
-function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntries, finalConfigHash, precomputedShingles = null) {
+function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntries, finalConfigHash, shingles) {
     const { sqliteStore, outDir, extractRes, dbMeta, dirtyPaths, deletedPaths, artifactBundle, manifestMounts } = ctx;
     const { nodes, edges } = graph;
     const pathById = buildNodePathMap(nodes);
     const pageranks = computeStaticPagerankArray(codeNodes, edges);
     let nextGraphVersion = dbMeta.graphVersion;
-    const writeOutRefs = { pathById };
     let hasArtifactNodes = false, hasWebNodes = false;
     for (let i = 0; i < nodes.length; i++) {
         if (!hasArtifactNodes && isArtifactNode(nodes[i])) hasArtifactNodes = true;
@@ -1559,18 +1702,14 @@ function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntri
         });
         for (const k in fullEntries) if (Object.hasOwn(fullEntries, k)) delete fullEntries[k];
         streamFullSymbolDepsInTx(sqliteStore, codeNodes, fullRawEdges, edges, pathById);
-        nextGraphVersion = writeGraphToSqlite(sqliteStore, graph, writeOutRefs);
-        writeOutRefs.pathById = null;
+        nextGraphVersion = writeGraphToSqlite(sqliteStore, graph);
         pathById.clear();
         if (ctx.graphOnly && !ctx.exportWiring) edges.length = 0;
         const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: true });
         if (writer) {
-            if (precomputedShingles) {
-                for (const r of precomputedShingles) writer.push(r.file, r.symbolId, r.kind, r.startLine, r.endLine, r.tokenCount, r.hashes);
-                precomputedShingles.length = 0;
-            } else {
-                scanShinglesForNodes(ctx.root, codeNodes, null, (rel, n, s, e, tc, h) => writer.push(rel, n.id, n.kind, s, e, tc, h));
-            }
+            for (const r of shingles.rows) writer.push(r.file, r.symbolId, r.kind, r.startLine, r.endLine, r.tokenCount, r.hashes);
+            shingles.rows.length = 0;
+            scanShingleTargets(ctx.root, shingles.pending, (rel, n, s, e, tc, h) => writer.push(rel, n.id, n.kind, s, e, tc, h));
             writer.flush();
         }
         tryExecSqlitePragma(sqliteStore.db, "PRAGMA shrink_memory;");
@@ -1592,7 +1731,7 @@ function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntri
             ...(!dbMeta.legacyCleaned ? { legacy_cleaned: "1" } : {}),
         });
     });
-    return { nextGraphVersion, pathById: writeOutRefs.pathById };
+    return { nextGraphVersion, pathById: null };
 }
 
 function runFullResolutionBuildPath(ctx) {
@@ -1608,19 +1747,26 @@ function runFullResolutionBuildPath(ctx) {
 
     const codeEdges = resolveEdges(codeNodes, fullRawEdges, {
         goModules, root, scopes: finalScopes, tsConfigs, packageConfigs, configFiles: finalBundle.configFiles,
-        dependencyPrefixes: manifestMounts?.dependencyPrefixes, repoFileSet: artifactBundle?.repoFileSet, ...ecoManifests,
+        dependencyPrefixes: manifestMounts?.dependencyPrefixes, repoFileSet: artifactBundle?.repoFileSet,
+        adapters: artifactBundle?.adapters, ...ecoManifests,
     }).sort(edgeOrder);
 
-    const fileSizeByRel = new Map(ctx.files.map((f) => [f.rel, f.size]));
-    let precomputedShingles = null, onCodeFileRead = null;
-    if (artifactBundle.files.length === 0) {
-        const targets = groupShingleTargetsByPath(codeNodes, null);
-        precomputedShingles = [];
-        onCodeFileRead = (rel, raw) => {
-            const items = targets.get(rel);
-            if (items) emitFileShingles(rel, raw, items, (file, n, s, e, tc, h) => precomputedShingles.push({ file, symbolId: n.id, kind: n.kind, startLine: s, endLine: e, tokenCount: tc, hashes: h }));
-        };
-    }
+    const fileSizeByRel = new Map();
+    for (const file of ctx.files) fileSizeByRel.set(file.rel, file.size);
+    // Reuse decoded source while scanning links. Files outside that scan's size
+    // limit or beyond the buffer allowance still stream into SQLite directly.
+    const shingles = { pending: groupShingleTargetsByPath(codeNodes), rows: [] };
+    let bufferedHashes = 0;
+    const onCodeFileRead = (rel, raw) => {
+        if (bufferedHashes >= 1_000_000) return;
+        const items = shingles.pending.get(rel);
+        if (!items) return;
+        emitFileShingles(rel, raw, items, (file, node, startLine, endLine, tokenCount, hashes) => {
+            shingles.rows.push({ file, symbolId: node.id, kind: node.kind, startLine, endLine, tokenCount, hashes });
+            bufferedHashes += hashes.length;
+        });
+        shingles.pending.delete(rel);
+    };
     const art = extractAndResolveArtifactLinks(root, codeNodes, {
         artifactFiles: artifactBundle.files, repoFileSet: artifactBundle.repoFileSet,
         repoDirSet: artifactBundle.repoDirSet, adapters: artifactBundle.adapters,
@@ -1630,7 +1776,7 @@ function runFullResolutionBuildPath(ctx) {
     const edges = art.edges.length > 0 ? dedupeAndSortEdges(codeEdges, art.edges) : codeEdges;
     const nodeCount = nodes.length, edgeCount = edges.length;
     const graph = { meta: buildGraphMeta(nodeCount, edgeCount, ctx, finalScopes, finalConfigHash, buildManifestMountsMeta(manifestMounts)), nodes, edges };
-    const { nextGraphVersion, pathById } = persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntries, finalConfigHash, precomputedShingles);
+    const { nextGraphVersion, pathById } = persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntries, finalConfigHash, shingles);
     finalizeBuildPostCommit(ctx, {
         graph, checkpoint: !ctx.graphOnly, cleanLegacy: true, syncStats: true, shrinkDb: true,
         nextGraphVersion, nodes, pathById, fpEntries: compactFpEntries,
@@ -1642,10 +1788,10 @@ function runFullResolutionBuildPath(ctx) {
 
 // ── Top-Level Orchestration (`buildGraph`) ───────────────────────────────────
 
-async function waitForBuildLock(cache, timeoutMs = 5000) {
-    const deadline = Date.now() + timeoutMs;
-    while (!acquireLockIn(cache)) {
-        if (Date.now() >= deadline) return false;
+async function waitForBuildLock(cache, token, timeoutMs = 5000) {
+    const deadline = performance.now() + timeoutMs;
+    while (!acquireLockIn(cache, token)) {
+        if (performance.now() >= deadline) return false;
         await new Promise((r) => setTimeout(r, 25));
     }
     return true;
@@ -1703,10 +1849,11 @@ function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, en
     }
     const w = ensureWalked();
     const discoveredScopes = pre.discoveredScopes ?? discoverScopes(root, w.repoFiles, opts.contextDir);
-    const docsBundle = pre.docsBundle ?? readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
+    const docsBundle = pre.docsBundle ?? readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked, priorDocsHash: dbMeta?.docsHash });
     const artifactBundle = pre.artifactBundle ?? readArtifactFilesBundle(root, { outDir, walked: w.walked });
+    const deletedSet = extractRes.deletedPaths instanceof Set ? extractRes.deletedPaths : new Set(extractRes.deletedPaths);
     const scopeNodes = discoveredScopes.length > 1 && extractRes.mode === "sqlite"
-        ? [...(prior?.nodes ?? []).filter((n) => !isArtifactNode(n) && !extractRes.dirtyPaths.has(n.path) && !extractRes.deletedPaths.includes(n.path)), ...extractRes.nodes]
+        ? [...(prior?.nodes ?? []).filter((n) => !isArtifactNode(n) && !extractRes.dirtyPaths.has(n.path) && !deletedSet.has(n.path)), ...extractRes.nodes]
         : extractRes.nodes;
     const scopes = applyMinSubstanceGuard(discoveredScopes, scopeNodes);
     const goModules = pre.goModules ?? readGoModules(root, w.walked);
@@ -1733,9 +1880,6 @@ function writeBuildStatsAndHistory(root, outDir, built, sortedLanguages) {
         dirty: false, staleCount: 0, syncing: false, syncedAt: new Date().toISOString(),
         nodeCount, edgeCount: built.edgeCount ?? (built.edges?.length ?? 0), languages: sortedLanguages, totalCount: nodeCount,
     });
-    if (existsSync(join(root, ".git")) && !existsSync(join(outDir, CACHE_DIR, "git-history.json"))) {
-        try { analyzeGitHistory(root, outDir); } catch { /* best-effort */ }
-    }
 }
 
 async function finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguages) {
@@ -1753,6 +1897,9 @@ async function finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguag
             writeIndex(outDir, [...countsByPath.entries()].sort((a, b) => compareUtf16(a[0], b[0])).map(([path, symbols]) => ({ path, symbols })), graph);
         }
         if (!opts.contextDir) writeBuildStatsAndHistory(root, outDir, built, sortedLanguages);
+    }
+    if (opts.gitHistory !== false && hasGitRepo(root)) {
+        try { syncGitHistoryIndex(root, outDir); } catch { /* best-effort */ }
     }
     if (built.byKind && built.byRelation) return { cardsWritten: cardStats.written, byKind: built.byKind, byRelation: built.byRelation };
     const byKind = {}, byRelation = {};
@@ -1783,10 +1930,16 @@ function selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty) {
 export async function buildGraph(dir, opts = {}) {
     const root = resolve(dir);
     const outDir = contextDirFor(root, opts.contextDir);
+    assertCacheTarget(root, outDir);
     const lockCache = join(outDir, CACHE_DIR);
-    const heldBySelf = Boolean(opts._lockHeld) || readJson(join(lockCache, ".sync.lock"))?.pid === process.pid;
-    const acquiredLock = heldBySelf ? false : await waitForBuildLock(lockCache, opts.lockTimeoutMs ?? 5000);
-    if (!heldBySelf && !acquiredLock) throw new Error(`timed out waiting for graph build lock: ${lockCache}`);
+    const delegated = opts._lockToken !== undefined;
+    const token = delegated ? opts._lockToken : crypto.randomUUID();
+    if (delegated) {
+        const holder = readJson(join(lockCache, ".sync.lock"));
+        if (!token || holder?.pid !== process.pid || holder.token !== token) throw new Error("Invalid graph lock handoff");
+    } else if (!await waitForBuildLock(lockCache, token, opts.lockTimeoutMs ?? 5000)) {
+        throw new Error(`timed out waiting for graph build lock: ${lockCache}`);
+    }
     let extractRes = null;
     try {
         const preWalkDirMtimes = opts.dirMtimes && typeof opts.dirMtimes === "object" ? opts.dirMtimes : snapshotDirMtimes(root, outDir);
@@ -1801,25 +1954,33 @@ export async function buildGraph(dir, opts = {}) {
         const { seed, knownDrift } = resolveSeedAndDrift(root, outDir, opts);
         if (!opts.graphOnly) ensureGitignored(root, outDir);
 
-        let sqliteStore = null, dbMeta = null;
+        let sqliteStore = null, dbMeta = null, workerInitErr = null;
         const pre = {};
         extractRes = await extractSourceFilesIncremental(files, outDir, {
             reuse: opts.reuse, onProgress: opts.onProgress, hasRojoProject: walkCfg.manifestMounts?.hasRojoProject,
             rojoMountPrefixes: walkCfg.manifestMounts?.rojoMountPrefixes, knownDrift, collectAskPayloads: true,
             onWorkersStarted: () => {
-                sqliteStore = openSqliteStore(outDir, { create: true });
-                dbMeta = readBuildDbMeta(sqliteStore);
-                if (!canDeferWalk) {
-                    const w = walker.ensureWalked();
-                    pre.discoveredScopes = discoverScopes(root, w.repoFiles, opts.contextDir);
-                    pre.docsBundle = readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
-                    pre.artifactBundle = readArtifactFilesBundle(root, { outDir, walked: w.walked });
-                    Object.assign(pre, readAllManifestInputs(root, w.walked));
+                try {
+                    sqliteStore = openSqliteStore(outDir, { create: true });
+                    dbMeta = readBuildDbMeta(sqliteStore);
+                    if (!canDeferWalk) {
+                        const w = walker.ensureWalked();
+                        pre.discoveredScopes = discoverScopes(root, w.repoFiles, opts.contextDir);
+                        pre.docsBundle = readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked, priorDocsHash: dbMeta?.docsHash });
+                        pre.artifactBundle = readArtifactFilesBundle(root, { outDir, walked: w.walked });
+                        Object.assign(pre, readAllManifestInputs(root, w.walked));
+                    }
+                } catch (err) {
+                    workerInitErr = err;
+                    throw err;
                 }
             },
         });
+        if (workerInitErr) throw workerInitErr;
+        if (extractRes.workerInitError) throw new Error(extractRes.workerInitError);
         const { langs, errors, parsed, reused, mtimeDirty, dirtyPaths, deletedPaths, cleanPaths, mtimeUpdates } = extractRes;
         if (!sqliteStore) { sqliteStore = openSqliteStore(outDir, { create: true }); dbMeta = readBuildDbMeta(sqliteStore); }
+        if (!dbMeta) throw new Error("Failed to read SQLite build metadata");
         const prior = loadPriorGraphSummary({ outDir, sqliteStore, dbMeta, extractRes, langs, reuse: opts.reuse, seedFrom: seed.from, allowSeededPrior: Boolean(seed.worktreeSqliteSeed) });
         const sortedLanguages = [...langs].sort(compareUtf16);
         const env = resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, walker.ensureWalked, pre);
@@ -1828,7 +1989,7 @@ export async function buildGraph(dir, opts = {}) {
             deletedPaths.length === 0 && dbMeta.vocabReady && dbMeta.depsReady && prior !== null && prior.meta?.config_hash === env.configHash;
         const buildCtx = {
             root, outDir, gitHead: readGitHeadSha(root), walked: env.walked ?? walker.getWalked(), ensureWalked: walker.ensureWalked,
-            files, currentPathSet: new Set(files.map((f) => f.rel)), ...env, preWalkDirMtimes, extractRes, sortedLanguages, prior, sqliteStore, dbMeta,
+            files, ...env, preWalkDirMtimes, extractRes, sortedLanguages, prior, sqliteStore, dbMeta,
             docsDirty: dbMeta.docsHash !== env.docsBundle.docsDigest, artifactsDirty, mtimeDirty, dirtyPaths, deletedPaths, cleanPaths, mtimeUpdates,
             graphOnly: Boolean(opts.graphOnly), exportWiring: Boolean(opts.exportWiring),
             noFileAddRemove: Boolean(opts.noFileAddRemove), skipAggregateCounts: Boolean(opts.skipAggregateCounts),
@@ -1836,13 +1997,28 @@ export async function buildGraph(dir, opts = {}) {
         };
         const built = selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty);
         const { cardsWritten, byKind, byRelation } = await finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguages);
+        const semantic = opts.semantic && await (await import("../ask/semantic.js")).buildAskEmbeddings(root, {
+            contextDir: outDir, semanticModel: opts.semanticModel, semanticEndpoint: opts.semanticEndpoint,
+        });
         return {
+            ...(semantic ? { semantic } : {}),
             contextDir: outDir, graphPath: built.graphPath, cards: cardsWritten, files: files.length,
             parsed, reused, seededFrom: seed.from, nodes: built.nodeCount ?? built.nodes.length,
             edges: built.edgeCount ?? (built.edges?.length ?? 0), byKind, byRelation, languages: sortedLanguages, errors,
         };
     } finally {
-        for (const fp of extractRes?.askNodeMeta?.chunkFiles ?? []) if (fp) try { unlinkSync(fp); } catch (err) { if (err?.code !== "ENOENT") throw err; }
-        if (acquiredLock) releaseLockIn(lockCache);
+        try {
+            const cleanupErrors = [];
+            for (const fp of extractRes?.askNodeMeta?.chunkFiles ?? []) {
+                if (!fp) continue;
+                try { unlinkSync(fp); }
+                catch (err) { if (err?.code !== "ENOENT") cleanupErrors.push(err); }
+            }
+            if (cleanupErrors.length > 0 && extractRes?.errors) {
+                for (const err of cleanupErrors) extractRes.errors.push(`chunk-cleanup: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        } finally {
+            if (!delegated) releaseLockIn(lockCache, process.pid, token);
+        }
     }
 }

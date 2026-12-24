@@ -94,8 +94,13 @@ export function loadAskVocabFromSqlite(store, docCount) {
 
 export function createLazyAskVocab(outDirKey, initialStore, docCount) {
     let fullLoaded = null, hasCompoundCache = null;
-    const activeStore = () => openSqliteStore(outDirKey, { create: false, readOnly: true }) ?? initialStore;
-    const ensureFull = () => (fullLoaded ??= loadAskVocabFromSqlite(activeStore(), docCount));
+    const activeStore = () => openSqliteStore(outDirKey, { create: false, readOnly: true }) ?? (!initialStore?.closed ? initialStore : null);
+    const ensureFull = () => {
+        if (fullLoaded) return fullLoaded;
+        const st = activeStore();
+        if (!st) return { nDocs: Number(docCount) || 100, nameTokens: new Set(), nameStems: new Map(), pathTokens: new Set(), compoundSymbols: new Map() };
+        return (fullLoaded = loadAskVocabFromSqlite(st, docCount));
+    };
     const cachedLookup = (prop, method, fallback, queryFn) => {
         const cache = new Map();
         return (key) => {

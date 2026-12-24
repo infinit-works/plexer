@@ -1,7 +1,9 @@
 import { scopeLabel, scopeOf, scopesOfGraph } from "../context/scopes.js";
 import { computeInDegree } from "../context/symbol-query.js";
 import { isFileLikeNode } from "../util/fs.js";
+import { isTestPath } from "../util/paths.js";
 import { plural } from "../util/spans.js";
+import { computeSubsystemCommunities } from "./communities.js";
 import { languageLabelOf } from "./languages.js";
 
 const DEFAULT_MAX_DIRS = 16;
@@ -9,7 +11,6 @@ const DEFAULT_HUBS_PER_DIR = 3;
 const DEFAULT_HOTSPOTS = 12;
 const MAX_COUPLING_PAIRS = 15;
 const SPLIT_THRESHOLD = 0.6;
-const TEST_FILE_HUB_RE = /(?:^|\/)(?:__tests__|tests?|testdata|specs?|bench|benchmarks?|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|bench|mock)\.[a-z0-9]+$|_(?:test|spec|bench|mock)\.(?:go|py|rb|rs|luau|lua|ts|js|tsx|jsx|mjs|cjs)$|(?:^|\/)(?:test_[^/]+|mock_[^/]+|conftest)\.(?:py|go|rb|rs|luau|lua|ts|js)$/i;
 
 const dirKey = (path, depth) => {
     const segs = path.split("/");
@@ -37,7 +38,7 @@ function topHubs(nodes, inDegree, cap) {
         .map((n) => ({
             name: n.name, kind: n.kind, path: n.path, span: n.span,
             inDegree: inDegree.get(n.id) ?? 0,
-            isTest: TEST_FILE_HUB_RE.test(n.path ?? ""),
+            isTest: isTestPath(n.path ?? ""),
         }))
         .filter((h) => h.inDegree > 0)
         .sort((a, b) => Number(a.isTest) - Number(b.isTest) || b.inDegree - a.inDegree || a.name.localeCompare(b.name) || a.path.localeCompare(b.path))
@@ -141,7 +142,7 @@ export function buildRepoMap(graph, opts = {}) {
     const hubsPerDir = opts.hubsPerDir ?? DEFAULT_HUBS_PER_DIR;
     const hotspotsN = opts.hotspots ?? DEFAULT_HOTSPOTS;
     const isDefault = maxDirs === DEFAULT_MAX_DIRS && hubsPerDir === DEFAULT_HUBS_PER_DIR
-        && hotspotsN === DEFAULT_HOTSPOTS && !opts.gitHistory && !opts.includeCoupling;
+        && hotspotsN === DEFAULT_HOTSPOTS && !opts.gitHistory && !opts.includeCoupling && !opts.includeClusters;
     if (isDefault && graph._defaultRepoMap && graph._mapNodeLen === graph.nodes.length && graph._mapEdgeLen === graph.edges.length)
         return graph._defaultRepoMap;
     const fileNodes = graph.nodes.filter((n) => n.kind === "file");
@@ -179,6 +180,8 @@ export function buildRepoMap(graph, opts = {}) {
         attachChurnHotspots(result, graph, fileNodes, inDegree, hotspots, hotspotsN, opts.gitHistory);
     if (opts.includeCoupling)
         result.coupling = computeStructuralCoupling(graph, fileNodes);
+    if (opts.includeClusters)
+        result.communities = computeSubsystemCommunities(graph, { maxClusters: Math.min(maxDirs, 16) });
     if (isDefault) {
         Object.defineProperties(graph, {
             _defaultRepoMap: { value: result, enumerable: false, configurable: true, writable: true },
@@ -220,6 +223,16 @@ function renderRepoMapBody(map, header, maxDirsPerGroup) {
     }
     if (map.coupling?.length)
         lines.push(`coupling: ${map.coupling.map((c) => `${c.a} ↔ ${c.b} (${c.weight})`).join("  ")}`);
+    if (map.communities?.clusters?.length) {
+        lines.push("clusters:");
+        for (const c of map.communities.clusters) {
+            const hubs = c.hubs.length ? ` hubs: ${c.hubs.map((h) => `${h.name} (${h.inDegree}←)`).join(", ")}` : "";
+            lines.push(`  [${c.id}] ${c.files} files · cohesion ${Math.round(c.cohesion * 100)}%${hubs}`);
+        }
+        if (map.communities.bridges?.length) {
+            lines.push(`cluster bridges: ${map.communities.bridges.slice(0, 8).map((b) => `${b.from} → ${b.to} (${b.weight})`).join("  ")}`);
+        }
+    }
     return `${lines.join("\n")}\n`;
 }
 

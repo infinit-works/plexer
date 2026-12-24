@@ -48,8 +48,10 @@ export const containerLangOf = (path) => { const l = path.toLowerCase(); return 
 export const containerExtensions = () => CONTAINER_LANGS.flatMap((l) => l.exts);
 
 export function languageLabelOf(path) {
+    const label = depthEntryFor(path)?.label ?? containerLangOf(path)?.name;
+    if (label != null) return label;
     const gen = genericLangOf(path)?.name;
-    return depthEntryFor(path)?.label ?? containerLangOf(path)?.name ?? (gen === "ocaml_interface" ? "ocaml" : gen) ?? null;
+    return gen === "ocaml_interface" ? "ocaml" : gen ?? null;
 }
 
 export function familyOf(path) {

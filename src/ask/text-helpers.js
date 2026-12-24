@@ -8,6 +8,12 @@ const flatAlnum = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "")
 const tokStemSet = (text) => new Set(tokenize(text).flatMap((t) => [t, stemToken(t)]));
 const matchesPrefix = (a, b) => Boolean(a && (a.startsWith(b) || b.startsWith(a)));
 
+export function isRepeatedCaller(relation, callSites) {
+    if (!callSites?.length || !relation?.startsWith("← ") || !relation.endsWith(")")) return false;
+    const label = relation.slice(2);
+    return callSites.some((cs) => cs === label || cs.startsWith(label + " → ") || cs.startsWith(label + " ["));
+}
+
 export function isRedundantSnippet(snippet, code, pointer = null) {
     const snip = snippet && code ? snippet.trim() : "";
     if (!snip) return false;
@@ -24,7 +30,7 @@ export function isRedundantSnippet(snippet, code, pointer = null) {
     for (const raw of codeLines) {
         const t = raw.trim();
         if (!t || t.startsWith("//") || t.startsWith("…")) continue;
-        const cleaned = t.replace(/^L?\d+:\s*/, "").trim();
+        const cleaned = t.replace(/^L?\d+(?:#[0-9a-f]{2})?:\s*/, "").trim();
         if (cleaned) return matchesPrefix(cleaned, snip);
     }
     return false;
@@ -54,7 +60,10 @@ function boundedEditDistance(a, b, maxDist) {
     return prev[lb];
 }
 
-function scoreNearCandidate(qFlat, qToks, candRaw) {
+const MAX_EDIT_DIST_LEN = 64;
+const MAX_FUZZY_SCAN_NODES = 4000;
+
+function scoreNearCandidate(qFlat, qToks, candRaw, allowEditDist = true) {
     const cFlat = flatAlnum(candRaw);
     if (!qFlat || !cFlat) return 0;
     if (qFlat === cFlat) return 0.98;
@@ -70,7 +79,9 @@ function scoreNearCandidate(qFlat, qToks, candRaw) {
     if (minLen >= 3 && (cFlat.includes(qFlat) || qFlat.includes(cFlat))) {
         best = Math.max(best, (cFlat.startsWith(qFlat) || cFlat.endsWith(qFlat) ? 0.66 : 0.56) + 0.3 * (minLen / maxLen));
     }
+    if (!allowEditDist || qFlat.length > MAX_EDIT_DIST_LEN || cFlat.length > MAX_EDIT_DIST_LEN) return best;
     const maxDist = Math.max(2, Math.floor(maxLen * 0.45));
+    if (Math.abs(qFlat.length - cFlat.length) > maxDist || minLen / maxLen < 0.45) return best;
     const dist = boundedEditDistance(qFlat, cFlat, maxDist);
     return dist <= maxDist ? Math.max(best, 1 - dist / maxLen) : best;
 }
@@ -106,11 +117,14 @@ export function suggestClosestSymbols(query, nodes, opts = {}) {
     const qToks = tokStemSet(qStr);
     const hasQual = /[.:#]/.test(qStr);
     const bestByLabel = new Map();
-    for (const n of nodes) {
+    const allowEditDist = nodes.length <= MAX_FUZZY_SCAN_NODES && qFlatBare.length <= MAX_EDIT_DIST_LEN;
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
         if (!n?.name || isFileLikeNode(n)) continue;
         const bare = n.name.split(/[.:#]/).pop() ?? n.name;
         const qual = n.owner && !/[.:#]/.test(n.name) ? `${n.owner}.${bare}` : n.name;
-        const s = Math.max(scoreNearCandidate(qFlatBare, qToks, bare), hasQual ? scoreNearCandidate(qFlatFull, qToks, qual) : 0) + (n.exported ? 0.02 : 0);
+        const useEd = allowEditDist || i < MAX_FUZZY_SCAN_NODES;
+        const s = Math.max(scoreNearCandidate(qFlatBare, qToks, bare, useEd), hasQual ? scoreNearCandidate(qFlatFull, qToks, qual, useEd) : 0) + (n.exported ? 0.02 : 0);
         if (s < 0.45) continue;
         const suffix = opts.withSpan && n.span ? ` (${n.span})` : opts.withPath && n.path ? ` (${n.path}${n.span ? `:${n.span}` : ""})` : "";
         const label = `${qual}${suffix}`;
@@ -123,7 +137,7 @@ export function suggestNearTargets(graph, query, inPrefix, max = 3) {
     if (!graph?.nodes?.length) return [];
     const scoped = inPrefix ? graph.nodes.filter((n) => pathUnderPrefix(n.path, inPrefix)) : graph.nodes;
     const q = String(query ?? "").trim();
-    const sepPos = q.indexOf(":");
+    const sepPos = /^[A-Za-z]:[\\/]/.test(q) ? q.indexOf(":", 2) : q.indexOf(":");
     const getPaths = () => [...new Set(scoped.map((n) => n.path).filter(Boolean))];
     if (sepPos > 0 && !q.includes("::") && (q.slice(0, sepPos).includes("/") || /\.[a-z0-9]{1,5}$/i.test(q.slice(0, sepPos)))) {
         const filePart = q.slice(0, sepPos);

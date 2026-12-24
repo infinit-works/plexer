@@ -10,11 +10,11 @@ import {
     getSqliteMeta, openSqliteStore, prepareArrayStmt, prepareStmt, setSqliteMetaMany,
     sqliteStorePath, withSqliteTransaction,
 } from "../storage/sqlite-store.js";
-import { isFileLikeNode, tryCloseSync, tryUnlinkSync } from "../util/fs.js";
+import { isFileLikeNode, tryCloseSync, tryRealpath, tryUnlinkSync } from "../util/fs.js";
 import { searchBody } from "../util/id.js";
 import { isNestedFixtureSubprojectPath, isTestPath } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
-import { spanRange } from "../util/spans.js";
+import { resolveSafeRepoFile, spanRange } from "../util/spans.js";
 import { IN_PLACEHOLDERS_BY_SIZE, decodeDocTermsBlob, decodePostingsBlob, invalidateLocalAskCaches, padBucketArgs, pickPow2InBucket } from "./ask-cache.js";
 import { loadAskMarkdownDocs, resolvePreloadedMarkdownDocs } from "./docs-md.js";
 import { computeStaticPagerankArray, computeStaticPageranks } from "./static-pr.js";
@@ -33,6 +33,7 @@ const PATH_CHANNEL_IDX = ASK_CHANNELS.indexOf("path");
 const STEM_CHANNEL_IDX = ASK_CHANNELS.indexOf("stem");
 const BODY_CHANNEL_IDX = ASK_CHANNELS.indexOf("body");
 const MAX_BODY_TERMS_PER_DOC = 20;
+const MAX_TERMS_BLOB_INFLATE_BYTES = 4 * 1024 * 1024;
 const MASK_TERMS_DEFLATE_MIN_BYTES = 1024;
 let maskEncodeScratch = Buffer.allocUnsafe(16384);
 const sharedPreTermMasks = new Map();
@@ -125,15 +126,27 @@ function encodeChunkTermMasksFast(l2g, touchedCount, arena) {
     return finalizeMaskBlob(buf, pos, arena);
 }
 
-function compressChannelsToTermsBlob(channels, nodePath = "", isChildCoveredFile = false) {
+function compressChannelsToTermsBlob(channels, nodePath = "", isChildCoveredFile = false, bodyCap = MAX_BODY_TERMS_PER_DOC) {
     const termMasks = new Map();
+    const coveredStems = new Set();
+    const cappedBody = selectTopBodyTerms(channels.body, bodyCap);
+    const cappedStem = selectTopBodyTerms(channels.stem, bodyCap);
     for (let ci = 0; ci < ASK_CHANNELS.length; ci++) {
-        if (ci === PATH_CHANNEL_IDX || ci === STEM_CHANNEL_IDX) continue;
-        const ch = ASK_CHANNELS[ci], map = channels[ch];
+        if (ci === PATH_CHANNEL_IDX) continue;
+        const ch = ASK_CHANNELS[ci];
+        const map = ch === "body" ? cappedBody : ch === "stem" ? cappedStem : channels[ch];
         if (!map?.size) continue;
         const bit = 1 << ci;
         for (const term of map.keys()) {
-            if (shouldKeepAskPostingTerm(ch, term, nodePath, isChildCoveredFile)) termMasks.set(term, (termMasks.get(term) ?? 0) | bit);
+            if (!shouldKeepAskPostingTerm(ch, term, nodePath, isChildCoveredFile)) continue;
+            if (ci === BODY_CHANNEL_IDX) {
+                termMasks.set(term, (termMasks.get(term) ?? 0) | bit);
+                coveredStems.add(stemToken(term));
+            } else if (ci === STEM_CHANNEL_IDX) {
+                if (!coveredStems.has(term)) termMasks.set(term, (termMasks.get(term) ?? 0) | bit);
+            } else {
+                termMasks.set(term, (termMasks.get(term) ?? 0) | bit);
+            }
         }
     }
     return encodeMaskTermsMap(termMasks);
@@ -166,9 +179,9 @@ function decodeStoredDocTermsBlob(blob, rowPath = "") {
     if (!blob || blob.byteLength < 3) return [];
     const buf = Buffer.isBuffer(blob) ? blob : Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
     if (buf.length >= 4 && buf[0] === 0x54 && buf[1] === 0x42) {
-        if (buf[2] === 0x5a && buf[3] === 0x02) return decodeMaskTermsBuffer(inflateRawSync(buf.subarray(4)), rowPath);
+        if (buf[2] === 0x5a && buf[3] === 0x02) return decodeMaskTermsBuffer(inflateRawSync(buf.subarray(4), { maxOutputLength: MAX_TERMS_BLOB_INFLATE_BYTES }), rowPath);
         if (buf[2] === 0x4d && buf[3] === 0x02) return decodeMaskTermsBuffer(buf.subarray(4), rowPath);
-        if (buf[2] === TERMS_BLOB_MAGIC[2] && buf[3] === TERMS_BLOB_MAGIC[3]) return decodeDocTermsBlob(inflateRawSync(buf.subarray(4)));
+        if (buf[2] === TERMS_BLOB_MAGIC[2] && buf[3] === TERMS_BLOB_MAGIC[3]) return decodeDocTermsBlob(inflateRawSync(buf.subarray(4), { maxOutputLength: MAX_TERMS_BLOB_INFLATE_BYTES }));
     }
     return decodeDocTermsBlob(buf);
 }
@@ -185,7 +198,17 @@ function resolveBodyTextForNode(n, repoRoot, fileLineCache) {
     if (!repoRoot || !n.path || !n.span) return "";
     let lines = fileLineCache.get(n.path);
     if (lines === undefined) {
-        const text = readSourceFile(join(repoRoot, n.path));
+        let text = null;
+        const absRoot = fileLineCache._absRoot ?? (fileLineCache._absRoot = resolve(repoRoot));
+        const realRoot = fileLineCache._realRoot ?? (fileLineCache._realRoot = tryRealpath(absRoot) ?? absRoot);
+        const safe = resolveSafeRepoFile(absRoot, realRoot, n.path);
+        if (safe) {
+            try {
+                text = readSourceFile(safe.realFile, safe.stat);
+            } catch (err) {
+                if (!(err && typeof err === "object" && "code" in err)) throw err;
+            }
+        }
         lines = text ? text.split(/\r?\n/) : null;
         if (fileLineCache.size >= 4) fileLineCache.delete(fileLineCache.keys().next().value);
         fileLineCache.set(n.path, lines);
@@ -293,12 +316,14 @@ function emitPreEncodedAskDoc(docBatch, slabs, lensSums, docId, n, pr, buf, off,
     const tfCount = (buf[off + 18] | (buf[off + 19] << 8) | (buf[off + 20] << 16) | (buf[off + 21] << 24)) >>> 0;
     const termsStart = off + 22, termsEnd = termsStart + tLen;
     const isChildCoveredFile = Boolean(n.kind === "file" && filesWithChildren?.has(n.path));
+    const skipBodyLit = isChildCoveredFile || isTestOrBenchPath(n.path ?? "");
+    const effLiterals = skipBodyLit ? 0 : lLiterals;
+    const effBody = skipBodyLit ? 0 : lBody;
     const bodyCap = n.kind === "doc" ? 100 : MAX_BODY_TERMS_PER_DOC;
     lensSums.name += lName; lensSums.path += lPath; lensSums.sig += lSig; lensSums.summary += lSummary;
-    lensSums.literals += lLiterals; lensSums.body += lBody; lensSums.stem += lBody; lensSums.exact_ident += lExact;
+    lensSums.literals += effLiterals; lensSums.body += effBody; lensSums.stem += effBody; lensSums.exact_ident += lExact;
     let bodySeen = 0, stemSeen = 0, termsBlob;
     if (localToGlobal) {
-        const skipBodyLit = isChildCoveredFile || isTestOrBenchPath(n.path ?? "");
         const { _chanKind: chanKindArr, _lTidBit: lTidBit, _lTidToUTerm: lTidToUTerm, _lTidStemUTerm: lTidStemUTerm, _docMask: docMask, _docCoveredStem: docCoveredStem, _docTouched: docTouched } = localToGlobal;
         const docEpoch = ++localToGlobal._docEpoch;
         let touchedCount = 0;
@@ -334,12 +359,13 @@ function emitPreEncodedAskDoc(docBatch, slabs, lensSums, docId, n, pr, buf, off,
         }
         termsBlob = encodeMaskTermsMap(sharedPreTermMasks, docBlobArena);
     }
-    pushDocRow(docBatch, docId, n, lName, lPath, lSig, lSummary, lLiterals, lBody, lExact, pr, termsBlob);
+    pushDocRow(docBatch, docId, n, lName, lPath, lSig, lSummary, effLiterals, effBody, lExact, pr, termsBlob);
 }
 
 function flushFullAskSlabPostings(store, slabs) {
     const blobArena = new Uint8Array(512 * 1024);
-    let blobArenaOff = 0, packBuf = new Int32Array(4096), packBytes = new Uint8Array(packBuf.buffer);
+    const arenaWords = new Int32Array(blobArena.buffer);
+    let blobArenaOff = 0;
     const termBatch = createBatchInserter(store, "INSERT INTO ask_term_postings(channel, term, df, postings)", 4, 2000, () => { blobArenaOff = 0; });
     const head = slabs.getHead(), dfArr = slabs.getDfArr();
     const channelOrder = Array.from({ length: ASK_CHANNELS.length }, (_, i) => i).sort((a, b) => (ASK_CHANNELS[a] < ASK_CHANNELS[b] ? -1 : ASK_CHANNELS[a] > ASK_CHANNELS[b] ? 1 : 0));
@@ -347,24 +373,21 @@ function flushFullAskSlabPostings(store, slabs) {
         const ch = ASK_CHANNELS[ci], tMap = slabs.termToTid[ci];
         for (const term of [...tMap.keys()].sort()) {
             const tid = tMap.get(term), df = dfArr[tid];
-            if (df <= 0 || ((ch === "literals" || ch === "summary" || ch === "stem") && df < 2)) continue;
-            const needI32 = df << 1, byteLen = df << 3;
-            if (needI32 > packBuf.length) {
-                let cap = packBuf.length; while (cap < needI32) cap <<= 1;
-                packBuf = new Int32Array(cap); packBytes = new Uint8Array(packBuf.buffer);
-            }
-            for (let w = needI32 - 2, p = head[tid]; p >= 0; w -= 2) {
+            if (df <= 0) continue;
+            const byteLen = df * 8;
+            const pooled = byteLen <= blobArena.length;
+            if (pooled && blobArenaOff + byteLen > blobArena.length) termBatch.flush();
+            const packBuf = pooled ? arenaWords : new Int32Array(df * 2);
+            const start = pooled ? blobArenaOff : 0;
+            let p = head[tid];
+            for (let w = (start + byteLen) / 4 - 2; w >= start / 4; w -= 2) {
+                if (p < 0) throw new Error("Posting list shorter than its document frequency");
                 const sIdx = p >>> slabs.SLAB_SHIFT, off = p & slabs.SLAB_MASK;
                 packBuf[w] = slabs.slabDoc[sIdx][off]; packBuf[w + 1] = slabs.slabTf[sIdx][off]; p = slabs.slabPrev[sIdx][off];
             }
-            let blobArg;
-            if (byteLen <= blobArena.length) {
-                if (blobArenaOff + byteLen > blobArena.length) termBatch.flush();
-                blobArena.set(packBytes.subarray(0, byteLen), blobArenaOff);
-                blobArg = blobArena.subarray(blobArenaOff, blobArenaOff + byteLen);
-                blobArenaOff += byteLen;
-            } else { blobArg = packBytes.slice(0, byteLen); }
-            termBatch.push(ch, term, df, blobArg);
+            if (p !== -1) throw new Error("Invalid posting list tail");
+            if (pooled) blobArenaOff += byteLen;
+            termBatch.push(ch, term, df, new Uint8Array(packBuf.buffer, start, byteLen));
         }
         slabs.termToTid[ci] = null;
     }
@@ -408,7 +431,10 @@ function writeFullAskIndexTx(store, codeNodes, mdNodes, pageranks, repoRoot, fil
     const chunkFiles = Array.isArray(askNodeMeta?.chunkFiles) && askNodeMeta.chunkFiles.length > 0 ? askNodeMeta.chunkFiles : null;
     const slabs = createSlabPostingTable(), lensSums = emptyFieldLens(), vocabCounts = new Map();
     if (Array.isArray(workerVocabCounts)) {
-        for (const list of workerVocabCounts) if (Array.isArray(list)) for (const [k, cnt] of list) vocabCounts.set(k, (vocabCounts.get(k) ?? 0) + cnt);
+        for (const counts of workerVocabCounts) {
+            if (!(counts instanceof Map) && !Array.isArray(counts)) continue;
+            for (const [k, cnt] of counts) vocabCounts.set(k, (vocabCounts.get(k) ?? 0) + cnt);
+        }
     }
     const filesWithChildren = new Set();
     for (const n of allDocs) if (n?.path && n.kind !== "file" && n.kind !== "doc" && !isFileLikeNode(n)) filesWithChildren.add(n.path);
@@ -423,12 +449,15 @@ function writeFullAskIndexTx(store, codeNodes, mdNodes, pageranks, repoRoot, fil
         if (n.kind !== "doc" && n.body_text !== undefined) n.body_text = undefined;
         recordNodeVocabFromChannels(n, channels.path, channels.name, pathCache, tmpCompounds, vocabCounts);
         const isChildCovered = Boolean(n.kind === "file" && filesWithChildren.has(n.path));
+        const skipBodyLit = isChildCovered || isTestOrBenchPath(n.path ?? "");
+        const effLiterals = skipBodyLit ? 0 : fieldLens.literals;
+        const effBody = skipBodyLit ? 0 : fieldLens.body;
         const bodyCap = n.kind === "doc" ? 100 : MAX_BODY_TERMS_PER_DOC;
         const cappedBody = selectTopBodyTerms(channels.body, bodyCap), cappedStem = selectTopBodyTerms(channels.stem, bodyCap);
-        pushDocRow(docBatch, docId, n, fieldLens.name, fieldLens.path, fieldLens.sig, fieldLens.summary, fieldLens.literals, fieldLens.body, fieldLens.exact_ident, pr, compressChannelsToTermsBlob(channels, n.path ?? "", isChildCovered));
+        pushDocRow(docBatch, docId, n, fieldLens.name, fieldLens.path, fieldLens.sig, fieldLens.summary, effLiterals, effBody, fieldLens.exact_ident, pr, compressChannelsToTermsBlob(channels, n.path ?? "", isChildCovered, bodyCap));
         for (let ci = 0; ci < ASK_CHANNELS.length; ci++) {
             const ch = ASK_CHANNELS[ci];
-            lensSums[ch] += fieldLens[ch];
+            lensSums[ch] += (ch === "literals" ? effLiterals : (ch === "body" || ch === "stem") ? effBody : fieldLens[ch]);
             for (const [term, tf] of (ch === "body" ? cappedBody : ch === "stem" ? cappedStem : channels[ch])) {
                 if (shouldKeepAskPostingTerm(ch, term, n.path ?? "", isChildCovered)) slabs.pushTermPosting(ci, term, docId, tf);
             }
@@ -623,8 +652,11 @@ function insertIncrementalPackedDocsTx(store, opts) {
         if (!isDoc && n.body_text !== undefined) n.body_text = undefined;
         const pr = isDoc ? 0 : (pageranks ? (pageranks.get(n.id) ?? 0) : (oldPrByNodeId?.get(n.id) ?? 0.05));
         const isChildCovered = Boolean(n.kind === "file" && filesWithChildren.has(n.path));
-        pushDocRow(insertDoc, docId, n, fieldLens.name, fieldLens.path, fieldLens.sig, fieldLens.summary, fieldLens.literals, fieldLens.body, fieldLens.exact_ident, pr, compressChannelsToTermsBlob(channels, n.path ?? "", isChildCovered));
+        const skipBodyLit = isChildCovered || isTestOrBenchPath(n.path ?? "");
+        const effLiterals = skipBodyLit ? 0 : fieldLens.literals;
+        const effBody = skipBodyLit ? 0 : fieldLens.body;
         const bodyCap = isDoc ? 100 : MAX_BODY_TERMS_PER_DOC;
+        pushDocRow(insertDoc, docId, n, fieldLens.name, fieldLens.path, fieldLens.sig, fieldLens.summary, effLiterals, effBody, fieldLens.exact_ident, pr, compressChannelsToTermsBlob(channels, n.path ?? "", isChildCovered, bodyCap));
         for (const ch of ASK_CHANNELS) {
             const tm = touchedByChan.get(ch);
             for (const [term, tf] of (ch === "body" || ch === "stem" ? selectTopBodyTerms(channels[ch], bodyCap) : channels[ch])) {
@@ -632,7 +664,10 @@ function insertIncrementalPackedDocsTx(store, opts) {
                 let added = tm.get(term); if (!added) tm.set(term, (added = [])); added.push(docId, tf);
             }
         }
-        if (lensSums) { for (const ch of ASK_CHANNELS) lensSums[ch] += fieldLens[ch]; docCount++; }
+        if (lensSums) {
+            for (const ch of ASK_CHANNELS) lensSums[ch] += (ch === "literals" ? effLiterals : (ch === "body" || ch === "stem") ? effBody : fieldLens[ch]);
+            docCount++;
+        }
     }
     return docCount;
 }
@@ -710,6 +745,8 @@ function updateIncrementalUnpackedPostingsTx(store, opts) {
         for (const r of selP.all(row.doc_id)) bumpDf(r.channel, r.term, -1);
         delP.run(row.doc_id); delD.run(row.doc_id);
     }
+    const filesWithChildren = new Set();
+    for (const n of nodesToInsert) if (n?.path && n.kind !== "file" && n.kind !== "doc" && !isFileLikeNode(n)) filesWithChildren.add(n.path);
     const insertDoc = prepareStmt(store, ASK_DOC_INSERT_SQL);
     const insertPosting = prepareStmt(store, "INSERT INTO ask_postings(channel, term, doc_id, tf) VALUES (?, ?, ?, ?)");
     let nextDocId = maxDocId + 1;
@@ -719,13 +756,20 @@ function updateIncrementalUnpackedPostingsTx(store, opts) {
         const { channels, fieldLens } = buildChannelPostings(n, bodyText);
         if (!isDoc && n.body_text !== undefined) n.body_text = undefined;
         const pr = isDoc ? 0 : (pageranks ? (pageranks.get(n.id) ?? 0) : (oldPrByNodeId?.get(n.id) ?? 0.05));
-        pushDocRow(insertDoc, docId, n, fieldLens.name, fieldLens.path, fieldLens.sig, fieldLens.summary, fieldLens.literals, fieldLens.body, fieldLens.exact_ident, pr, null);
+        const isChildCovered = Boolean(n.kind === "file" && filesWithChildren.has(n.path));
+        const skipBodyLit = isChildCovered || isTestOrBenchPath(n.path ?? "");
+        const effLiterals = skipBodyLit ? 0 : fieldLens.literals;
+        const effBody = skipBodyLit ? 0 : fieldLens.body;
+        pushDocRow(insertDoc, docId, n, fieldLens.name, fieldLens.path, fieldLens.sig, fieldLens.summary, effLiterals, effBody, fieldLens.exact_ident, pr, null);
         for (const ch of ASK_CHANNELS) {
             for (const [term, tf] of channels[ch]) {
-                if (shouldKeepAskPostingTerm(ch, term, n.path)) { insertPosting.run(ch, term, docId, tf); bumpDf(ch, term, 1); }
+                if (shouldKeepAskPostingTerm(ch, term, n.path, isChildCovered)) { insertPosting.run(ch, term, docId, tf); bumpDf(ch, term, 1); }
             }
         }
-        if (lensSums) { for (const ch of ASK_CHANNELS) lensSums[ch] += fieldLens[ch]; docCount++; }
+        if (lensSums) {
+            for (const ch of ASK_CHANNELS) lensSums[ch] += (ch === "literals" ? effLiterals : (ch === "body" || ch === "stem") ? effBody : fieldLens[ch]);
+            docCount++;
+        }
     }
     const selDf = prepareStmt(store, "SELECT df FROM ask_df WHERE channel = ? AND term = ?");
     const upsDf = prepareStmt(store, "INSERT OR REPLACE INTO ask_df(channel, term, df) VALUES (?, ?, ?)");
@@ -741,7 +785,8 @@ function updateIncrementalUnpackedPostingsTx(store, opts) {
 
 const isUnchangedAskNode = (a, b) => Boolean(a && b && a.body_hash && a.body_hash === b.body_hash && a.id === b.id && a.path === b.path
     && a.kind === b.kind && a.name === b.name && a.span === b.span && (a.signature ?? null) === (b.signature ?? null)
-    && (a.summary ?? null) === (b.summary ?? null) && Boolean(a.exported) === Boolean(b.exported));
+    && (a.summary ?? null) === (b.summary ?? null) && Boolean(a.exported) === Boolean(b.exported)
+    && (a.owner ?? null) === (b.owner ?? null) && Boolean(a.dependency) === Boolean(b.dependency));
 
 function writeIncrementalAskIndexTx(store, opts) {
     const {
@@ -749,19 +794,30 @@ function writeIncrementalAskIndexTx(store, opts) {
         docsDigest, prevMeta, docsUnchanged, existingDocCount, prevTouchedNodes, dirtyNodes,
     } = opts;
     const touchedPaths = new Set([...(dirtyPaths ?? []), ...(deletedPaths ?? [])]);
+    const initialTouched = new Set(touchedPaths);
     const deletedSet = deletedPaths ?? new Set();
-    const dirtyCodeNodes = Array.isArray(dirtyNodes)
-        ? (deletedSet.size ? dirtyNodes.filter((n) => !deletedSet.has(n.path)) : dirtyNodes)
-        : codeNodes.filter((n) => touchedPaths.has(n.path) && !deletedSet.has(n.path));
+    const { existingDocRows, maxDocId, staleRows: rawStaleRows, oldPrByNodeId } = collectIncrementalAskStaleDocs(store, codeNodes, touchedPaths, deletedPaths, docsUnchanged);
+    const extraPaths = new Set();
+    for (const p of touchedPaths) if (!initialTouched.has(p) && !deletedSet.has(p)) extraPaths.add(p);
+    let dirtyCodeNodes;
+    if (Array.isArray(dirtyNodes)) {
+        const baseDirty = deletedSet.size ? dirtyNodes.filter((n) => !deletedSet.has(n.path)) : dirtyNodes;
+        dirtyCodeNodes = extraPaths.size > 0
+            ? [...baseDirty, ...codeNodes.filter((n) => extraPaths.has(n.path))]
+            : baseDirty;
+    } else {
+        dirtyCodeNodes = codeNodes.filter((n) => touchedPaths.has(n.path) && !deletedSet.has(n.path));
+    }
     const packedMode = prevMeta?.postings_packed === "1";
     let unchangedIds = null;
     if (packedMode && !pageranks?.size && Array.isArray(prevTouchedNodes) && prevTouchedNodes.length && dirtyCodeNodes.length) {
         const prevById = new Map(prevTouchedNodes.filter((p) => p?.id).map((p) => [p.id, p]));
         for (const n of dirtyCodeNodes) {
-            if (n?.id && !deletedSet.has(n.path) && isUnchangedAskNode(prevById.get(n.id), n)) (unchangedIds ??= new Set()).add(n.id);
+            if (n?.id && !deletedSet.has(n.path) && !extraPaths.has(n.path) && isUnchangedAskNode(prevById.get(n.id), n)) {
+                (unchangedIds ??= new Set()).add(n.id);
+            }
         }
     }
-    const { existingDocRows, maxDocId, staleRows: rawStaleRows, oldPrByNodeId } = collectIncrementalAskStaleDocs(store, codeNodes, touchedPaths, deletedPaths, docsUnchanged);
     const staleRows = unchangedIds ? rawStaleRows.filter((r) => r.kind === "doc" || !unchangedIds.has(r.node_id)) : rawStaleRows;
     const changedDirty = unchangedIds ? dirtyCodeNodes.filter((n) => !unchangedIds.has(n.id)) : dirtyCodeNodes;
     const lensSums = parseStoredLensSums(prevMeta?.lens_sums_json);
@@ -769,7 +825,12 @@ function writeIncrementalAskIndexTx(store, opts) {
     if (!Number.isFinite(docCount) || docCount < 0) docCount = existingDocCount;
     const vocabDelta = new Map();
     if (prevMeta?.vocab_ready === "1") {
-        const rawOld = Array.isArray(prevTouchedNodes) ? prevTouchedNodes : rawStaleRows.filter((r) => r.kind !== "doc").map((r) => ({ id: r.node_id, path: r.path, kind: r.kind, name: r.name, owner: inferOwnerFromNodeId(r.node_id) }));
+        const toVocabRow = (r) => ({ id: r.node_id, path: r.path, kind: r.kind, name: r.name, owner: inferOwnerFromNodeId(r.node_id) });
+        const rawOld = Array.isArray(prevTouchedNodes)
+            ? (extraPaths.size > 0
+                ? [...prevTouchedNodes, ...rawStaleRows.filter((r) => r.kind !== "doc" && extraPaths.has(r.path)).map(toVocabRow)]
+                : prevTouchedNodes)
+            : rawStaleRows.filter((r) => r.kind !== "doc").map(toVocabRow);
         const oldVocab = unchangedIds ? rawOld.filter((n) => !unchangedIds.has(n.id)) : rawOld;
         if (oldVocab.length) collectNodeVocabDeltas(oldVocab, vocabDelta, -1);
         if (changedDirty.length) collectNodeVocabDeltas(changedDirty, vocabDelta, 1);
@@ -796,14 +857,14 @@ function writeIncrementalAskIndexTx(store, opts) {
     setSqliteMetaMany(store, { doc_count: String(docCount), avg_lens_json: JSON.stringify(avgLens), lens_sums_json: JSON.stringify(finalSums), vocab_ready: "1", ...(packedMode ? { postings_packed: "1" } : {}), docs_hash: docsDigest });
 }
 
-function resolveAskMarkdownDocsForWrite(opts, repoRoot, canIncremental, prevMeta) {
+function resolveAskMarkdownDocsForWrite(opts, repoRoot, outDir, canIncremental, prevMeta) {
     if (opts.includeDocs === false) return { mdNodes: [], docsDigest: "disabled", docsUnchanged: Boolean(canIncremental && prevMeta?.docs_hash === "disabled") };
     if (Array.isArray(opts.markdownDocs)) {
-        const res = resolvePreloadedMarkdownDocs(opts.markdownDocs, opts.docsDigest, canIncremental ? prevMeta?.docs_hash : undefined);
+        const res = resolvePreloadedMarkdownDocs(opts.markdownDocs, opts.docsDigest, canIncremental ? prevMeta?.docs_hash : undefined, repoRoot);
         return { ...res, docsUnchanged: Boolean(canIncremental && prevMeta?.docs_hash !== undefined && prevMeta.docs_hash === res.docsDigest) };
     }
     if (canIncremental && typeof opts.docsDigest === "string" && prevMeta?.docs_hash === opts.docsDigest) return { mdNodes: [], docsDigest: opts.docsDigest, docsUnchanged: true };
-    const loaded = loadAskMarkdownDocs(repoRoot, opts.includeDocs);
+    const loaded = loadAskMarkdownDocs(repoRoot, opts.includeDocs, { outDir });
     const docsDigest = typeof opts.docsDigest === "string" ? opts.docsDigest : loaded.docsDigest;
     return { mdNodes: loaded.mdNodes, docsDigest, docsUnchanged: Boolean(canIncremental && prevMeta?.docs_hash !== undefined && prevMeta.docs_hash === docsDigest) };
 }
@@ -813,7 +874,7 @@ export function writeAskIndex(outDir, graph, optsOrPrior) {
     const store = openSqliteStore(outDir, { create: true });
     const repoRoot = inferRepoRoot(outDir, opts);
     const includeFixtures = opts.includeFixtures === true;
-    const filterList = (arr) => (Array.isArray(arr) ? arr.filter((n) => !isArtifactNode(n) && (includeFixtures || !isAskFixtureNode(n))) : arr);
+    const filterList = (arr) => (Array.isArray(arr) ? arr.filter((n) => Boolean(n) && !isArtifactNode(n) && (includeFixtures || !isAskFixtureNode(n))) : arr);
     const filteredDirtyNodes = filterList(opts.dirtyNodes), filteredPrevTouched = filterList(opts.prevTouchedNodes);
     const dirtyPaths = opts.dirtyPaths ? new Set(opts.dirtyPaths) : null;
     const deletedPaths = opts.deletedPaths ? new Set(opts.deletedPaths) : null;
@@ -842,7 +903,7 @@ export function writeAskIndex(outDir, graph, optsOrPrior) {
         for (let i = 0; i < codeNodes.length; i++) prMap.set(codeNodes[i].id, pageranks[i]);
         pageranks = prMap;
     }
-    const loadedMd = resolveAskMarkdownDocsForWrite(opts, repoRoot, canIncremental, prevMeta);
+    const loadedMd = resolveAskMarkdownDocsForWrite(opts, repoRoot, outDir, canIncremental, prevMeta);
     const mdNodes = includeFixtures ? loadedMd.mdNodes : loadedMd.mdNodes.filter((n) => !isAskFixtureNode(n));
     const legacyAlreadyCleaned = prevMeta ? prevMeta.legacy_cleaned === "1" : getSqliteMeta(store, "legacy_cleaned") === "1";
     withSqliteTransaction(store, () => {

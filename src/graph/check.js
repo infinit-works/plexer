@@ -62,7 +62,11 @@ function loadCommittedGraphForCheck(outDir, roStore) {
     } catch { return { committed: null, fromSqlite: false, wiringRaw: null }; }
 }
 
-async function tryFastIncrementalCheck(committed, sourceStats, outDir, roStore, fromSqlite, wiringRaw, walkCfg) {
+async function tryFastIncrementalCheck(committed, sourceStats, outDir, roStore, fromSqlite, wiringRaw, walkCfg, fp, opts) {
+    if (!fp || opts.extensions?.length) return null;
+    const stamp = extractorStamp();
+    if (!roStore || !stamp || getSqliteMeta(roStore, "extractor_stamp") !== stamp) return null;
+    if (committed.meta?.config_hash && fp.configHash !== committed.meta.config_hash) return null;
     const statsInfo = readExtractCacheStats(outDir);
     if (statsInfo.source !== "sqlite" || !isGraphHashAligned(fromSqlite, outDir, roStore, wiringRaw)) return null;
     const seenPaths = new Set();
@@ -109,7 +113,7 @@ function checkConfigStale(result, committed, root, nodes, opts, onlyDirs, walked
 export async function checkGraph(dir, opts = {}) {
     const root = resolve(dir);
     const outDir = contextDirFor(root, opts.contextDir);
-    const result = { ok: false, missing: false, configStale: false, added: [], removed: [], changed: [], stale: [], pending: 0, pendingIds: [], nodes: 0 };
+    const result = { ok: false, missing: false, configStale: false, added: [], removed: [], changed: [], stale: [], nodes: 0 };
     const roStore = openSqliteStore(outDir, { create: false, readOnly: true });
     const strict = Boolean(opts.strict) || process.env.PLEXER_REFRESH === "hash";
     if (strict) invalidateRepoFileCache(root);
@@ -125,7 +129,7 @@ export async function checkGraph(dir, opts = {}) {
     const walkCfg = readWalkConfig(root, opts.contextDir);
     const walked = walkDir(root, walkCfg.includeDirs, { followSubmodules: walkCfg.followSubmodules, followNestedRepos: walkCfg.followNestedRepos });
     const sourceStats = listSourceStats(root, outDir, walked, onlyDirs, extensions);
-    const fast = !strict ? await tryFastIncrementalCheck(committed, sourceStats, outDir, roStore, fromSqlite, wiringRaw, walkCfg) : null;
+    const fast = !strict ? await tryFastIncrementalCheck(committed, sourceStats, outDir, roStore, fromSqlite, wiringRaw, walkCfg, fp, opts) : null;
     if (fast?.fastClean) {
         result.nodes = committed.nodes.length;
         checkConfigStale(result, committed, root, committed.nodes, opts, onlyDirs, walked);

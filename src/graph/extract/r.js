@@ -184,7 +184,12 @@ function rCalleeInfo(node, ctx) {
 function rR6InheritNode(node) {
     const call = node.type === "binary_operator" ? node.childForFieldName("rhs") : node;
     const val = call?.type === "call" && rCalleeName(call) === "R6Class" ? rNamedArg(call, "inherit") : null;
-    return val?.type === "identifier" ? val : null;
+    if (val?.type === "identifier") return val;
+    if (val?.type === "namespace_operator") {
+        const rhs = val.childForFieldName("rhs");
+        return rhs?.type === "identifier" ? rhs : null;
+    }
+    return null;
 }
 
 export const rSpec = H.buildSpec({
@@ -223,8 +228,10 @@ export const rSpec = H.buildSpec({
         return fn?.type === "identifier" && R_IMPORT_CALLS.has(fn.text);
     },
     emitImportEdges: (node, ctx, edges) => {
+        const fn = node.childForFieldName("function");
         const value = rCallArgs(node)[0]?.childForFieldName("value") ?? null;
-        H.emitImportEdge(value?.type === "identifier" ? value.text : rStringContent(value), node, ctx, edges);
+        const spec = fn?.text === "source" ? rStringContent(value) : (value?.type === "identifier" ? value.text : rStringContent(value));
+        H.emitImportEdge(spec, node, ctx, edges);
     },
     handleCustomWalk: (node, ctx, out, edges, minted) => {
         if (ctx.enclosingKind !== "class" || ctx.rR6Access !== null || node.type !== "argument") return false;

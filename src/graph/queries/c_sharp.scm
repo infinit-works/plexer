@@ -32,4 +32,6 @@
 (base_list [
   (identifier) @name
   (generic_name (identifier) @name)
+  (qualified_name name: (identifier) @name)
+  (qualified_name name: (generic_name (identifier) @name))
 ]) @reference.class

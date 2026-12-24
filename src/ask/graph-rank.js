@@ -1,6 +1,7 @@
 import { ARTIFACT_LINK_RELATIONS, isArtifactNode, WALK_RELATIONS } from "../context/symbol-query.js";
 import { openSqliteStore, prepareArrayStmt, prepareStmt } from "../storage/sqlite-store.js";
 import { isFileLikeNode } from "../util/fs.js";
+import { graphCacheMatches, graphCacheStamp } from "./ask-cache.js";
 
 const BASE_RELATION_WEIGHTS = new Map([
     ["calls", 1.0], ["reexports", 0.9], ["extends", 0.8], ["implements", 0.8],
@@ -50,7 +51,7 @@ function parseSpanBoundsPacked(span) {
         else break;
     }
     if (!sawA) return -1;
-    if (i === n) return a * 1048576 + a;
+    if (i === n) return a < 1048576 ? a * 1048576 + a : -1;
     if (span.charCodeAt(i++) !== 45) return -1;
     if (i < n && span.charCodeAt(i) === 76) i++;
     let b = 0, sawB = false;
@@ -59,19 +60,26 @@ function parseSpanBoundsPacked(span) {
         if (c >= 48 && c <= 57) { b = b * 10 + (c - 48); sawB = true; i++; }
         else return -1;
     }
-    return sawB ? a * 1048576 + b : -1;
+    return sawB && a < 1048576 && b < 1048576 ? a * 1048576 + b : -1;
 }
 
-function isContainedSymbolEdge(nodeById, srcId, tgtId) {
+const CONTAINER_KINDS = new Set(["class", "namespace", "module", "interface", "enum", "struct", "trait"]);
+
+function isContainedSymbolEdge(nodeById, srcId, tgtId, relation) {
+    if (relation === "contains") return true;
     const u = nodeById.get(srcId), v = nodeById.get(tgtId);
     if (!u || !v || isFileLikeNode(u) || isFileLikeNode(v) || !u.path || u.path !== v.path) return false;
+    if (relation !== "references" && relation !== "types") return false;
+    const uContainer = CONTAINER_KINDS.has(u.kind), vContainer = CONTAINER_KINDS.has(v.kind);
+    if (!uContainer && !vContainer) return false;
     const pu = parseSpanBoundsPacked(u.span);
     if (pu < 0) return false;
     const pv = parseSpanBoundsPacked(v.span);
     if (pv < 0) return false;
     const ua = Math.trunc(pu / 1048576), ub = pu - ua * 1048576;
     const va = Math.trunc(pv / 1048576), vb = pv - va * 1048576;
-    return (ua <= va && ub >= vb) || (va <= ua && vb >= ub);
+    return (uContainer && ua <= va && ub >= vb && !(ua === va && ub === vb))
+        || (vContainer && va <= ua && vb >= ub && !(ua === va && ub === vb));
 }
 
 function makeCsr(nodeIds, indexOfId, offsets, targets, weights, outWeightSum) {
@@ -94,7 +102,7 @@ function buildCsrFromIndexedEdges(nodeIds, indexOfId, edges, nodeById, graphForS
         const rawWeight = relationBaseWeight(relation, typeOnly);
         if (rawWeight <= 0) return;
         const u = indexOfId.get(source), v = indexOfId.get(target);
-        if (u === undefined || v === undefined || isContainedSymbolEdge(nodeById, source, target)) return;
+        if (u === undefined || v === undefined || isContainedSymbolEdge(nodeById, source, target, relation)) return;
         inDegArr[v]++; outDeg[u]++; outDeg[v]++;
         if (validLen >= cap) {
             cap <<= 1;
@@ -150,10 +158,13 @@ function attachCsr(topology) {
         let sum = 0;
         for (const nbr of nbrs) {
             const targetId = Array.isArray(nbr) ? nbr[0] : nbr;
+            const ti = indexOfId.get(targetId);
+            if (ti === undefined) continue;
             const rawWeight = Array.isArray(nbr) ? nbr[1] : 1;
             const w = rawWeight / Math.sqrt(1 + (topology.inDegree?.get(targetId) ?? 0));
-            targets[cursor] = indexOfId.get(targetId); weights[cursor++] = w; sum += w;
+            targets[cursor] = ti; weights[cursor++] = w; sum += w;
         }
+        offsets[i + 1] = cursor;
         if (sum > 0) {
             const inv = 1 / sum;
             for (let e = rowStart; e < cursor; e++) weights[e] *= inv;
@@ -184,7 +195,7 @@ export function preparePageRankPartitions(graph, partitionOfId) {
     });
     const out = new Map();
     for (const [partition, p] of parts) {
-        const topology = { ids: new Set(p.nodeIds) };
+        const topology = { ids: p.indexOfId };
         Object.defineProperty(topology, "_csr", { value: buildCsrFromIndexedEdges(p.nodeIds, p.indexOfId, p.edges, nodeById), enumerable: false, configurable: true });
         out.set(partition, topology);
     }
@@ -192,7 +203,8 @@ export function preparePageRankPartitions(graph, partitionOfId) {
 }
 
 export function preparePageRankTopology(graph, nodeFilter) {
-    if (!nodeFilter && graph._csrTopology) return graph._csrTopology;
+    const edgeLen = graph?._sqliteEdgeCount ?? graph?.meta?.edgeCount ?? graph?.edges?.length ?? 0;
+    if (!nodeFilter && graphCacheMatches(graph._csrTopologyStamp, graph, edgeLen) && graph._csrTopology) return graph._csrTopology;
     const nodeById = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
     const nodeIds = [], indexOfId = new Map();
     for (const node of graph.nodes) {
@@ -203,7 +215,10 @@ export function preparePageRankTopology(graph, nodeFilter) {
     if (!nodeIds.length) return { ids: new Set(), adjacency: new Map(), inDegree: new Map() };
     const topology = { ids: indexOfId };
     Object.defineProperty(topology, "_csr", { value: buildCsrFromIndexedEdges(nodeIds, indexOfId, null, nodeById, graph), enumerable: false, configurable: true });
-    if (!nodeFilter) Object.defineProperty(graph, "_csrTopology", { value: topology, enumerable: false, configurable: true });
+    if (!nodeFilter) {
+        Object.defineProperty(graph, "_csrTopology", { value: topology, enumerable: false, configurable: true });
+        Object.defineProperty(graph, "_csrTopologyStamp", { value: graphCacheStamp(graph, edgeLen), enumerable: false, configurable: true });
+    }
     return topology;
 }
 
@@ -270,7 +285,7 @@ function stepPprSparse(csr, rank, next, seedIdx, seedWeight, alpha, state, compu
     }
     for (let i = 0; i < state.activeCount; i++) {
         const u = activeBuf[i], mass = rank[u];
-        if (mass < 1e-8) continue;
+        if (mass < 1e-8) { dangling += mass; continue; }
         const start = offsets[u], end = offsets[u + 1];
         if (start === end || outWeightSum[u] <= 0) { dangling += mass; continue; }
         const factor = oneMinusAlpha * mass;

@@ -9,6 +9,8 @@ export { padBucketArgs };
 export const ASK_INDEX_VERSION = 3;
 export const EMPTY_PACKED_POSTINGS = new Int32Array(0);
 export const MAX_ASK_SNAPSHOT_CACHE = 2;
+export const MAX_CACHED_SOURCE_FILES = 256;
+export const askSourceLinesCache = new Map();
 
 const IN_BUCKETS = [4, 16, 64, 128, 256, 320, 512];
 export const IN_PLACEHOLDERS_BY_SIZE = new Map(
@@ -31,6 +33,7 @@ export function invalidateLocalAskCaches(outDir) {
         return;
     }
     askIndexCache.clear();
+    askSourceLinesCache.clear();
     for (const c of KEYED_CACHES) c.clear();
 }
 registerGraphCacheClearer((outDir) => invalidateLocalAskCaches(outDir));
@@ -71,4 +74,34 @@ export function setHiddenProps(obj, props) {
     for (const [k, value] of Object.entries(props)) {
         Object.defineProperty(obj, k, { value, enumerable: false, configurable: true, writable: true });
     }
+}
+
+export function graphCacheStamp(graph, edgeLen = 0) {
+    const nodes = graph?.nodes;
+    const nodeLen = Array.isArray(nodes) ? nodes.length : 0;
+    const firstId = nodeLen > 0 ? (nodes[0]?.id ?? null) : null;
+    const edges = graph && typeof Object.getOwnPropertyDescriptor(graph, "edges")?.get === "function" ? undefined : graph?.edges;
+    return { nodeLen, firstId, edges, edgeLen };
+}
+
+export function graphCacheMatches(cached, graph, edgeLen = 0) {
+    if (!cached || !graph) return false;
+    const nodes = graph.nodes;
+    const nodeLen = Array.isArray(nodes) ? nodes.length : 0;
+    if (cached.nodeLen !== nodeLen) return false;
+    const firstId = nodeLen > 0 ? (nodes[0]?.id ?? null) : null;
+    if (cached.firstId !== firstId) return false;
+    const edges = typeof Object.getOwnPropertyDescriptor(graph, "edges")?.get === "function" ? undefined : graph.edges;
+    return cached.edges === edges && cached.edgeLen === edgeLen;
+}
+
+export function markdownFence(code) {
+    let maxRun = 2;
+    const s = String(code ?? "");
+    const re = /`{3,}/g;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+        if (m[0].length > maxRun) maxRun = m[0].length;
+    }
+    return "`".repeat(maxRun + 1);
 }

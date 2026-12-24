@@ -3,29 +3,17 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CACHE_DIR, GRAPH_DIR, contextDirFor, envTruthy, wiringPath } from "../context/node-file.js";
 import { DatabaseSync, SQLITE_FILE, closeSqliteStores, sqliteHasGraph } from "../storage/sqlite-store.js";
-import { copyFileReflinkSafe, tryRmSync, tryStatSync } from "../util/fs.js";
+import { copyFileReflinkSafe, tryLstatSync, tryRmSync, tryStatSync } from "../util/fs.js";
+import { git, readCheckoutHeadSha, resolveGitDirs } from "../util/git.js";
 import { FINGERPRINT_PREFIX } from "./fingerprint.js";
 
-const GITDIR_KEY = "gitdir:";
-const NOT_SEEDED = { seeded: false };
-const hasGraph = (ctxDir) => sqliteHasGraph(ctxDir) || existsSync(wiringPath(ctxDir));
+export { resolveGitDirs };
 
-export function resolveGitDirs(root) {
-    const dot = join(root, ".git");
-    if (lstatSync(dot).isSymbolicLink()) return null;
-    if (statSync(dot).isDirectory()) return { gitdir: dot, commonDir: dot, isFile: false };
-    const line = readFileSync(dot, "utf8").split(/\r?\n/).find((l) => l.startsWith(GITDIR_KEY));
-    const target = line?.slice(GITDIR_KEY.length).trim();
-    if (!target) return null;
-    const gitdir = isAbsolute(target) ? resolve(target) : resolve(root, target);
-    let commonDir = gitdir;
-    const cdFile = join(gitdir, "commondir");
-    if (existsSync(cdFile)) {
-        const rel = readFileSync(cdFile, "utf8").trim();
-        if (rel) commonDir = isAbsolute(rel) ? resolve(rel) : resolve(gitdir, rel);
-    }
-    return { gitdir, commonDir, isFile: true };
-}
+const NOT_SEEDED = { seeded: false };
+const HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
+let seedTmpSeq = 0;
+const hasGraph = (ctxDir) => sqliteHasGraph(ctxDir) || existsSync(wiringPath(ctxDir));
+const isFsOrSqliteError = (err) => Boolean(err && typeof err === "object" && ("code" in err || "errcode" in err));
 
 function mainWorktreeRoot(root) {
     try {
@@ -36,9 +24,20 @@ function mainWorktreeRoot(root) {
         const main = dirname(dirs.commonDir);
         return resolve(main) === resolve(root) ? null : main;
     } catch (err) {
-        if (err?.code) return null;
+        if (!isFsOrSqliteError(err)) throw err;
         return null;
     }
+}
+
+function hasSharedGitAncestry(cloneRoot, candidateRoot) {
+    const cloneHead = readCheckoutHeadSha(cloneRoot);
+    const candHead = readCheckoutHeadSha(candidateRoot);
+    if (!cloneHead || !candHead || !HEX_SHA_RE.test(cloneHead) || !HEX_SHA_RE.test(candHead)) return false;
+    if (cloneHead === candHead) return true;
+    const baseFromClone = git(cloneRoot, ["merge-base", cloneHead, candHead], 3000)?.trim() ?? "";
+    if (HEX_SHA_RE.test(baseFromClone)) return true;
+    const baseFromCand = git(candidateRoot, ["merge-base", cloneHead, candHead], 3000)?.trim() ?? "";
+    return HEX_SHA_RE.test(baseFromCand);
 }
 
 function resolveCandidateCheckout(rawPath, baseDir, cloneRoot) {
@@ -53,7 +52,8 @@ function resolveCandidateCheckout(rawPath, baseDir, cloneRoot) {
     const absCheckout = resolve(basename(resolved) === ".git" ? dirname(resolved) : resolved);
     if (absCheckout === resolve(cloneRoot)) return null;
     try { if (realpathSync(absCheckout) === realpathSync(cloneRoot)) return null; } catch { return null; }
-    return existsSync(join(absCheckout, ".git")) && hasGraph(contextDirFor(absCheckout)) ? absCheckout : null;
+    if (!resolveGitDirs(absCheckout) || !hasGraph(contextDirFor(absCheckout))) return null;
+    return hasSharedGitAncestry(cloneRoot, absCheckout) ? absCheckout : null;
 }
 
 function stripGitConfigComment(rawLine) {
@@ -99,7 +99,8 @@ function checkoutFromObjectsDir(objDir, cloneRoot) {
 
 export function localCloneOriginRoot(root) {
     try {
-        const dirs = resolveGitDirs(root);
+        const absRoot = resolve(root);
+        const dirs = resolveGitDirs(absRoot);
         if (!dirs) return null;
         const altPaths = [...new Set([join(dirs.gitdir, "objects", "info", "alternates"), join(dirs.commonDir, "objects", "info", "alternates")])];
         for (const altPath of altPaths) {
@@ -108,19 +109,19 @@ export function localCloneOriginRoot(root) {
             for (const raw of readFileSync(altPath, "utf8").split(/\r?\n/)) {
                 const line = raw.trim();
                 if (!line || line.startsWith("#")) continue;
-                const hit = checkoutFromObjectsDir(isAbsolute(line) ? resolve(line) : resolve(objectsBase, line), root);
+                const hit = checkoutFromObjectsDir(isAbsolute(line) ? resolve(line) : resolve(objectsBase, line), absRoot);
                 if (hit) return hit;
             }
         }
         for (const cfgPath of [join(dirs.commonDir, "config"), join(dirs.gitdir, "config")]) {
             if (!existsSync(cfgPath)) continue;
             const url = parseOriginUrlFromGitConfig(readFileSync(cfgPath, "utf8"));
-            const hit = url && resolveCandidateCheckout(url, dirname(join(root, ".git")), root);
+            const hit = url && resolveCandidateCheckout(url, absRoot, absRoot);
             if (hit) return hit;
         }
         return null;
     } catch (err) {
-        if (err?.code) return null;
+        if (!isFsOrSqliteError(err)) throw err;
         return null;
     }
 }
@@ -144,54 +145,53 @@ const rmSqliteTmp = (tmp) => {
     for (const sfx of ["", "-wal", "-shm"]) rmSync(`${tmp}${sfx}`, { force: true });
 };
 
-function checkpointCopiedWal(srcSqlite, walPath, tmp) {
-    let tmpDb = null;
+function verifySeededSqlite(dbPath) {
+    let checkDb = null;
     try {
-        copyFileReflinkSafe(srcSqlite, tmp);
-        copyFileReflinkSafe(walPath, `${tmp}-wal`);
-        tmpDb = new DatabaseSync(tmp);
-        tmpDb.exec("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);");
-        return Boolean(tmpDb.prepare("SELECT value FROM meta WHERE key = 'graph_version'").get());
-    } catch {
-        rmSqliteTmp(tmp);
-        return false;
+        checkDb = new DatabaseSync(dbPath, { readOnly: true });
+        const qc = checkDb.prepare("PRAGMA quick_check(1)").get();
+        const status = qc ? Object.values(qc)[0] : null;
+        if (String(status ?? "").toLowerCase() !== "ok") throw new Error(`sqlite quick_check failed: ${String(status)}`);
+        if (!checkDb.prepare("SELECT value FROM meta WHERE key = 'graph_version'").get()) {
+            throw new Error("seeded sqlite missing meta.graph_version");
+        }
     } finally {
-        tryCloseDb(tmpDb);
-        rmSync(`${tmp}-wal`, { force: true });
-        rmSync(`${tmp}-shm`, { force: true });
+        tryCloseDb(checkDb);
+    }
+}
+
+function vacuumSqliteIntoTmp(srcSqlite, tmp) {
+    rmSqliteTmp(tmp);
+    let srcDb = null;
+    try {
+        srcDb = new DatabaseSync(srcSqlite, { readOnly: true });
+        srcDb.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+    } finally {
+        tryCloseDb(srcDb);
     }
 }
 
 function copySqliteFileSafe(srcSqlite, destSqlite) {
-    const tmp = `${destSqlite}.seed.${process.pid}`;
+    const tmp = `${destSqlite}.seed.${process.pid}.${++seedTmpSeq}.tmp`;
     const walPath = `${srcSqlite}-wal`;
     const hasWal = (tryStatSync(walPath)?.size ?? 0) > 0;
     try {
         rmSqliteTmp(tmp);
-        let verified = false;
         if (hasWal) {
-            verified = checkpointCopiedWal(srcSqlite, walPath, tmp);
-            if (!verified) {
-                let srcDb = null;
-                try {
-                    srcDb = new DatabaseSync(srcSqlite, { readOnly: true });
-                    srcDb.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
-                } finally { tryCloseDb(srcDb); }
-            }
+            vacuumSqliteIntoTmp(srcSqlite, tmp);
         } else {
             copyFileReflinkSafe(srcSqlite, tmp);
         }
-        if (!verified) {
-            let checkDb = null;
-            try {
-                checkDb = new DatabaseSync(tmp, { readOnly: true });
-                if (!checkDb.prepare("SELECT value FROM meta WHERE key = 'graph_version'").get()) {
-                    const qc = checkDb.prepare("PRAGMA quick_check").get();
-                    const status = qc ? Object.values(qc)[0] : null;
-                    if (status !== "ok") throw new Error(`sqlite quick_check failed: ${String(status)}`);
-                }
-            } finally { tryCloseDb(checkDb); }
+        try {
+            verifySeededSqlite(tmp);
+        } catch (err) {
+            if (hasWal) throw err;
+            rmSqliteTmp(tmp);
+            vacuumSqliteIntoTmp(srcSqlite, tmp);
+            verifySeededSqlite(tmp);
         }
+        rmSync(`${destSqlite}-wal`, { force: true });
+        rmSync(`${destSqlite}-shm`, { force: true });
         renameSync(tmp, destSqlite);
     } catch (err) {
         rmSqliteTmp(tmp);
@@ -218,33 +218,42 @@ function copyTree(srcDir, outDir) {
     walk("");
 }
 
-export function canSeedGraph(root, opts = {}) {
-    if (opts.contextDir || envTruthy("PLEXER_NO_SEED")) return false;
+function findEligibleSeedSource(root, opts = {}) {
+    if (opts.contextDir || envTruthy("PLEXER_NO_SEED")) return null;
     try {
         const dir = resolve(root);
-        if (hasGraph(contextDirFor(dir))) return false;
+        if (hasGraph(contextDirFor(dir))) return null;
         const main = seedSourceRoot(dir);
-        return Boolean(main && hasGraph(contextDirFor(main)));
+        return main && hasGraph(contextDirFor(main)) ? { dir, main } : null;
     } catch (err) {
-        if (err?.code) return false;
-        return false;
+        if (!isFsOrSqliteError(err)) throw err;
+        return null;
     }
 }
 
+export function canSeedGraph(root, opts = {}) {
+    return Boolean(findEligibleSeedSource(root, opts));
+}
+
 export function seedGraph(root, opts = {}) {
-    if (!canSeedGraph(root, opts)) return NOT_SEEDED;
+    const target = findEligibleSeedSource(root, opts);
+    if (!target) return NOT_SEEDED;
     try {
-        const dir = resolve(root), outDir = contextDirFor(dir), main = seedSourceRoot(dir);
-        if (!main) return NOT_SEEDED;
+        const { dir, main } = target;
+        const outDir = contextDirFor(dir);
         const srcDir = contextDirFor(main), srcGraph = wiringPath(srcDir);
-        if (!hasGraph(srcDir)) return NOT_SEEDED;
         copyTree(srcDir, outDir);
-        if (existsSync(srcGraph)) {
-            const destGraph = wiringPath(outDir), tmp = `${destGraph}.seed.${process.pid}`;
+        const srcGraphSt = tryLstatSync(srcGraph);
+        if (srcGraphSt && !srcGraphSt.isSymbolicLink() && srcGraphSt.isFile()) {
+            const destGraph = wiringPath(outDir), tmp = `${destGraph}.seed.${process.pid}.${++seedTmpSeq}.tmp`;
             mkdirSync(dirname(destGraph), { recursive: true });
             try { copyFileSync(srcGraph, tmp); renameSync(tmp, destGraph); }
             catch (err) { tryRmSync(tmp, { force: true }); throw err; }
         }
         return { seeded: true, from: main };
-    } catch { return NOT_SEEDED; }
+    } catch (err) {
+        if (!isFsOrSqliteError(err)) throw err;
+        if (process.env.PLEXER_DEBUG) console.warn(`[plexer] seedGraph failed: ${err.message ?? err}`);
+        return NOT_SEEDED;
+    }
 }

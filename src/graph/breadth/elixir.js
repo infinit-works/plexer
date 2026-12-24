@@ -33,7 +33,9 @@ export function extractElixirImports(n, specs, aliases) {
             const left = arg.childForFieldName?.("left")?.text?.trim(), right = arg.childForFieldName?.("right");
             if (!left || right?.type !== "tuple") continue;
             for (let j = 0; j < right.namedChildCount; j++) {
-                const sub = right.namedChild(j)?.text?.trim();
+                const subNode = right.namedChild(j);
+                if (subNode?.type !== "alias") continue;
+                const sub = subNode.text?.trim();
                 if (!sub) continue;
                 const mod = `${left}.${sub}`;
                 specs.push(mod);

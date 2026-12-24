@@ -12,8 +12,8 @@ const C_SOURCE_EXT = /\.(c|cc|cpp|cxx|c\+\+|m|mm|cu)$/i;
 const C_HEADER_EXT = /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i;
 export const PY_EXT = /\.pyi?$/i;
 export const SWIFT_EXT = /\.swift$/i;
-export const BREADTH_IMPORT_EXT = /\.(?:rb|cs|scala|sc|ex|exs|dart|lua|clj|cljc|cljs|nix|sol|ml|mli|zig|sh|bash|zsh|tf|tfvars|hcl|proto|hs|gleam|sql|graphql|gql)$/i;
-const CLJ_EXTS = [".clj", ".cljc", ".cljs"];
+export const BREADTH_IMPORT_EXT = /\.(?:rb|cs|scala|sc|ex|exs|dart|lua|clj|cljc|cljs|bb|nix|sol|ml|mli|zig|sh|bash|zsh|tf|tfvars|hcl|proto|hs|gleam|sql|graphql|gql)$/i;
+const CLJ_EXTS = [".clj", ".cljc", ".cljs", ".bb"];
 const BREADTH_RAW_PATH_EXTS = new Set([".sh", ".bash", ".zsh", ".sql", ".graphql", ".gql"]);
 const BREADTH_REL_EXT_MAP = {
     ".rb": [".rb"], ".lua": [".lua", "/init.lua"], ".nix": [".nix", "/default.nix"],
@@ -48,15 +48,21 @@ export function lookupPerFileNodes(perFileName, file, name) {
     return hits ?? undefined;
 }
 
-function addGoPackageFiles(set, filePath, goFilesByDir) {
+function addGoPackageFiles(set, filePath, goFilesByDir, seenDirs = null) {
     if (!filePath?.endsWith(".go") || !goFilesByDir?.size) return;
-    for (const pf of goFilesByDir.get(posix.dirname(fastPosix(filePath))) ?? []) {
+    const dir = posix.dirname(fastPosix(filePath));
+    if (seenDirs) {
+        if (seenDirs.has(dir)) return;
+        seenDirs.add(dir);
+    }
+    for (const pf of goFilesByDir.get(dir) ?? []) {
         if (!pf.endsWith("_test.go")) set.add(pf);
     }
 }
 
 function collectDirectImports(rawEdges, resIdx, opts, hasLua = true) {
     const directImports = new Map();
+    const goDirImports = new Map();
     const { byId, goFilesByDir, cHeaderImpls, csNamespaceFiles } = resIdx;
     for (let i = 0; i < rawEdges.length; i++) {
         const e = rawEdges[i];
@@ -64,11 +70,12 @@ function collectDirectImports(rawEdges, resIdx, opts, hasLua = true) {
         if (hasLua && isLuauModeEdge(e, byId)) continue;
         const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod, e.isRustInclude);
         if (e.optionalSubmodule && !byId.has(target)) continue;
-        const set = ensureMapSet(directImports, e.file);
-        if (goFilesByDir.size) addGoPackageFiles(set, e.file, goFilesByDir);
         if (!byId.has(target)) continue;
+        const set = ensureMapSet(directImports, e.file);
         set.add(target);
-        if (goFilesByDir.size) addGoPackageFiles(set, target, goFilesByDir);
+        if (goFilesByDir.size && e.file.endsWith(".go")) {
+            ensureMapSet(goDirImports, posix.dirname(fastPosix(e.file))).add(target);
+        }
         if (C_SOURCE_EXT.test(e.file) && C_HEADER_EXT.test(target) &&
             posix.basename(e.file, posix.extname(e.file)) === posix.basename(target, posix.extname(target))) {
             ensureMapSet(cHeaderImpls, target).add(e.file);
@@ -77,19 +84,27 @@ function collectDirectImports(rawEdges, resIdx, opts, hasLua = true) {
             for (const csFile of csNamespaceFiles.get(e.specifier)) set.add(csFile);
         }
     }
-    for (const pkgFiles of goFilesByDir.values()) {
-        if (pkgFiles.length <= 1) continue;
-        for (const f of pkgFiles) {
-            const set = ensureMapSet(directImports, f);
-            for (const sib of pkgFiles) if (sib !== f && !sib.endsWith("_test.go")) set.add(sib);
+    // Share one non-test sibling set per Go package directory to avoid O(P^3) expansion.
+    const goPkgSetByDir = new Map();
+    for (const [dir, pkgFiles] of goFilesByDir) {
+        const nonTest = new Set();
+        for (const pf of pkgFiles) if (!pf.endsWith("_test.go")) nonTest.add(pf);
+        const imported = goDirImports.get(dir);
+        if (imported) {
+            const seenDirs = new Set([dir]);
+            for (const t of imported) {
+                nonTest.add(t);
+                addGoPackageFiles(nonTest, t, goFilesByDir, seenDirs);
+            }
         }
+        goPkgSetByDir.set(dir, nonTest);
     }
-    return directImports;
+    return { directImports, goPkgSetByDir };
 }
 
 function expandBarrelImportBfs(directSet, closure, resIdx, opts) {
     const { byId, goFilesByDir, reexportsByFile, cHeaderImpls } = resIdx;
-    const queue = [], visited = new Set();
+    const queue = [], visited = new Set(), seenGoDirs = new Set();
     for (const imp of directSet) if (reexportsByFile.has(imp)) { queue.push({ path: imp, hops: 0 }); visited.add(imp); }
     for (let head = 0; head < queue.length; head++) {
         const { path: cur, hops } = queue[head];
@@ -98,7 +113,7 @@ function expandBarrelImportBfs(directSet, closure, resIdx, opts) {
             const next = resolveImportTargetForFile(r.specifier, cur, resIdx, opts);
             if (!byId.has(next)) continue;
             closure.add(next);
-            if (goFilesByDir.size) addGoPackageFiles(closure, next, goFilesByDir);
+            if (goFilesByDir.size) addGoPackageFiles(closure, next, goFilesByDir, seenGoDirs);
             for (const impl of cHeaderImpls?.get(next) ?? []) closure.add(impl);
             if (!visited.has(next)) { visited.add(next); queue.push({ path: next, hops: hops + 1 }); }
         }
@@ -106,13 +121,45 @@ function expandBarrelImportBfs(directSet, closure, resIdx, opts) {
 }
 
 export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua = true) {
-    const directImports = collectDirectImports(rawEdges, resIdx, opts, hasLua);
-    const { reexportsByFile, cHeaderImpls } = resIdx;
+    const { directImports, goPkgSetByDir } = collectDirectImports(rawEdges, resIdx, opts, hasLua);
+    const { goFilesByDir, reexportsByFile, cHeaderImpls } = resIdx;
     const closureByFile = new Map();
+    const goClosureByDir = new Map();
+    for (const [dir, pkgSet] of goPkgSetByDir) {
+        const closure = new Set(pkgSet);
+        const seenDirs = new Set([dir]);
+        for (const imp of pkgSet) {
+            const oneHop = directImports.get(imp);
+            if (oneHop) {
+                for (const h of oneHop) {
+                    closure.add(h);
+                    if (h.endsWith(".go")) addGoPackageFiles(closure, h, goFilesByDir, seenDirs);
+                }
+            }
+        }
+        goClosureByDir.set(dir, closure);
+    }
+    for (const [dir, pkgFiles] of goFilesByDir) {
+        const shared = goClosureByDir.get(dir);
+        if (!shared?.size) continue;
+        for (const f of pkgFiles) closureByFile.set(f, shared);
+    }
     for (const [file, directSet] of directImports) {
+        if (file.endsWith(".go") && goClosureByDir.has(posix.dirname(fastPosix(file)))) {
+            const base = goClosureByDir.get(posix.dirname(fastPosix(file)));
+            let needBfs = false;
+            for (const imp of directSet) if (reexportsByFile.has(imp)) { needBfs = true; break; }
+            if (!needBfs) { closureByFile.set(file, base); continue; }
+            const closure = new Set(base);
+            expandBarrelImportBfs(directSet, closure, resIdx, opts);
+            closureByFile.set(file, closure);
+            continue;
+        }
         let closure = null, needBfs = false;
         const ensure = () => (closure ??= new Set(directSet));
+        const seenGoDirs = goFilesByDir.size ? new Set() : null;
         for (const imp of directSet) {
+            if (seenGoDirs && imp.endsWith(".go")) addGoPackageFiles(ensure(), imp, goFilesByDir, seenGoDirs);
             const oneHop = directImports.get(imp);
             if (oneHop) for (const h of oneHop) ensure().add(h);
             const paired = cHeaderImpls?.get(imp);
@@ -213,7 +260,7 @@ function probeWithImportExts(prefix, byId) {
 }
 
 function probeImportPath(rawBase, byId, isPython = false) {
-    const base = posix.normalize(rawBase).replace(/^\.\//, "");
+    const base = posix.normalize(rawBase).replace(/^\.\//, "").replace(/\/+$/, "");
     if (!base || base === ".") {
         return isPython ? (byId.has("__init__.py") ? "__init__.py" : byId.has("__init__.pyi") ? "__init__.pyi" : null) : probeWithImportExts("index", byId);
     }
@@ -241,14 +288,18 @@ function extractPackageTargets(entry) {
 function matchExportMap(map, key) {
     if (!map || typeof map !== "object") return [];
     if (key in map) return extractPackageTargets(map[key]);
-    const out = [];
+    const matches = [];
     for (const [pattern, val] of Object.entries(map)) {
         if (!pattern.includes("*")) continue;
         const [prefix, suffix] = pattern.split("*");
         if (key.startsWith(prefix) && key.endsWith(suffix) && key.length >= prefix.length + suffix.length) {
-            const star = key.slice(prefix.length, key.length - suffix.length);
-            for (const t of extractPackageTargets(val)) out.push(t.replace(/\*/g, star));
+            matches.push({ prefixLen: prefix.length, suffixLen: suffix.length, star: key.slice(prefix.length, key.length - suffix.length), val });
         }
+    }
+    matches.sort((a, b) => b.prefixLen - a.prefixLen || b.suffixLen - a.suffixLen);
+    const out = [];
+    for (const m of matches) {
+        for (const t of extractPackageTargets(m.val)) out.push(t.replace(/\*/g, () => m.star));
     }
     return out;
 }
@@ -296,19 +347,27 @@ function resolveTsConfigPaths(spec, posixFile, byId, tsConfigs) {
         const rawBase = cfg.baseUrl ? (cfgDir ? posix.join(cfgDir, cfg.baseUrl) : cfg.baseUrl) : cfgDir;
         const baseDir = rawBase === "." ? "" : posix.normalize(rawBase);
         if (cfg.paths && typeof cfg.paths === "object") {
+            const exact = [], wildcards = [];
             for (const [pattern, targets] of Object.entries(cfg.paths)) {
                 if (!Array.isArray(targets)) continue;
-                let star = null;
                 if (pattern.includes("*")) {
                     const [pfx, sfx] = pattern.split("*");
                     if (!spec.startsWith(pfx) || !spec.endsWith(sfx) || spec.length < pfx.length + sfx.length) continue;
-                    star = spec.slice(pfx.length, spec.length - sfx.length);
-                } else if (pattern !== spec) continue;
-                for (const t of targets) {
+                    wildcards.push({ pfxLen: pfx.length, sfxLen: sfx.length, star: spec.slice(pfx.length, spec.length - sfx.length), targets });
+                } else if (pattern === spec) {
+                    exact.push({ star: null, targets });
+                }
+            }
+            wildcards.sort((a, b) => b.pfxLen - a.pfxLen || b.sfxLen - a.sfxLen);
+            for (const entry of [...exact, ...wildcards]) {
+                for (const t of entry.targets) {
                     if (typeof t !== "string") continue;
-                    const mapped = t.replace(/\$\{configDir\}/g, ".");
-                    const finalT = star !== null ? mapped.replace(/\*/g, star) : mapped;
-                    const hit = probeImportPath(baseDir ? posix.join(baseDir, finalT) : finalT, byId, false);
+                    const hasConfigDir = t.includes("${configDir}");
+                    const mapped = hasConfigDir ? t.replace(/\$\{configDir\}/g, () => cfgDir || ".") : t;
+                    const finalT = entry.star !== null ? mapped.replace(/\*/g, () => entry.star) : mapped;
+                    // `${configDir}` expands relative to tsconfig dir (repo-root relative), not `baseUrl`.
+                    const resolvedBase = hasConfigDir ? finalT : (baseDir ? posix.join(baseDir, finalT) : finalT);
+                    const hit = probeImportPath(resolvedBase, byId, false);
                     if (hit) return hit;
                 }
             }
@@ -397,18 +456,28 @@ function resolveCInclude(spec, file, byId, bySuffix, cIncludeDirs = null) {
     }
     const hits = bySuffix.get(cleaned);
     if (hits?.length === 1) return hits[0];
-    return hits?.find((h) => h.startsWith("include/") || h.includes("/include/")) ?? spec;
+    const incHits = hits?.filter((h) => h.startsWith("include/") || h.includes("/include/")) ?? [];
+    return incHits.length === 1 ? incHits[0] : spec;
 }
+
+const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const TF_EXT_RE = /\.(?:tf|tfvars|hcl)$/i;
 
 function resolveSwiftImport(spec, resIdx, swiftTargets) {
     const modName = spec.split(".")[0], targetDir = swiftTargets?.get?.(modName);
     if (targetDir) {
-        const files = resIdx.filesByDir.get(targetDir);
-        if (files?.length) return [...files].sort()[0];
-        for (const [d, list] of resIdx.filesByDir) if (pathUnderPrefix(d, targetDir) && list.length) return [...list].sort()[0];
+        const files = (resIdx.filesByDir.get(targetDir) ?? []).filter((f) => SWIFT_EXT.test(f));
+        if (files.length) return files.sort(cmpUtf16)[0];
+        for (const [d, list] of resIdx.filesByDir) {
+            if (!pathUnderPrefix(d, targetDir)) continue;
+            const sw = list.filter((f) => SWIFT_EXT.test(f));
+            if (sw.length) return sw.sort(cmpUtf16)[0];
+        }
     }
     for (const [d, list] of resIdx.filesByDir) {
-        if ((d === `Sources/${modName}` || d.endsWith(`/Sources/${modName}`)) && list.length) return [...list].sort()[0];
+        if (d !== `Sources/${modName}` && !d.endsWith(`/Sources/${modName}`)) continue;
+        const sw = list.filter((f) => SWIFT_EXT.test(f));
+        if (sw.length) return sw.sort(cmpUtf16)[0];
     }
     const cand = resIdx.breadthFilesBySuffix.get(`${modName}.swift`);
     return cand?.length === 1 ? cand[0] : spec;
@@ -457,11 +526,17 @@ const BREADTH_SUFFIX_RESOLVERS = {
     },
     ".cs": (spec, resIdx) => {
         const ns = resIdx.csNamespaceFiles?.get(spec);
-        if (ns?.length) return ns[0];
+        if (ns?.length) return ns.length === 1 ? ns[0] : [...ns].sort(cmpUtf16)[0];
         const mods = (resIdx.globalName.get(spec) ?? []).filter((n) => n.path.endsWith(".cs") && (n.kind === "module" || n.kind === "class"));
-        if (mods.length) return mods[0].path;
+        if (mods.length === 1) return mods[0].path;
+        if (mods.length > 1) return null;
         const s = spec.replace(/\./g, "/");
-        for (const [d, list] of resIdx.filesByDir) if (d === s || d.endsWith(`/${s}`)) { const f = list.find((x) => x.endsWith(".cs")); if (f) return f; }
+        const dirMatches = [];
+        for (const [d, list] of resIdx.filesByDir) {
+            if (d === s || d.endsWith(`/${s}`)) for (const x of list) if (x.endsWith(".cs")) dirMatches.push(x);
+        }
+        if (dirMatches.length === 1) return dirMatches[0];
+        if (dirMatches.length > 1) return null;
         return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${s}.cs`]);
     },
     ".ex": resolveElixir, ".exs": resolveElixir,
@@ -489,8 +564,8 @@ function resolveBreadthImport(spec, file, resIdx, opts) {
         const relJoin = posix.normalize(posix.join(dir, clean));
         if (resIdx.byId.has(relJoin)) return relJoin;
         if ((ext === ".tf" || ext === ".tfvars" || ext === ".hcl") && resIdx.filesByDir) {
-            const df = resIdx.filesByDir.get(relJoin);
-            if (df?.length) return df.find((f) => posix.basename(f) === "main.tf") ?? [...df].sort()[0];
+            const df = (resIdx.filesByDir.get(relJoin) ?? []).filter((f) => TF_EXT_RE.test(f));
+            if (df.length) return df.find((f) => posix.basename(f) === "main.tf") ?? df.sort(cmpUtf16)[0];
         }
         if (!posix.extname(relJoin) && BREADTH_REL_EXT_MAP[ext]) {
             for (const sfx of BREADTH_REL_EXT_MAP[ext]) if (resIdx.byId.has(`${relJoin}${sfx}`)) return `${relJoin}${sfx}`;
@@ -609,19 +684,19 @@ export function resolveRustUse(spec, file, byId, crateRoots, crateRootsSorted = 
 
 function resolveGoImport(spec, modules, filesByDir) {
     let best = null;
+    const consider = (hit) => {
+        const matchLen = spec.length - hit.subpath.length;
+        if (!best || matchLen > best.matchLen) best = { ...hit, matchLen };
+    };
     for (const mod of modules) {
-        let hit = null;
         if (spec === mod.module || spec.startsWith(`${mod.module}/`)) {
-            hit = { mod, subpath: spec === mod.module ? "" : spec.slice(mod.module.length + 1), baseDir: mod.dir };
-        } else {
-            for (const rep of mod.replaces ?? []) {
-                if (spec === rep.old || spec.startsWith(`${rep.old}/`)) {
-                    hit = { mod, subpath: spec === rep.old ? "" : spec.slice(rep.old.length + 1), baseDir: posix.normalize(posix.join(mod.dir, rep.local)) };
-                    break;
-                }
+            consider({ mod, subpath: spec === mod.module ? "" : spec.slice(mod.module.length + 1), baseDir: mod.dir });
+        }
+        for (const rep of mod.replaces ?? []) {
+            if (spec === rep.old || spec.startsWith(`${rep.old}/`)) {
+                consider({ mod, subpath: spec === rep.old ? "" : spec.slice(rep.old.length + 1), baseDir: posix.normalize(posix.join(mod.dir, rep.local)) });
             }
         }
-        if (hit && (!best || hit.mod.module.length > best.mod.module.length)) best = hit;
     }
     const files = best ? filesByDir.get(posix.normalize(posix.join(best.baseDir, best.subpath))) : null;
     return files?.length ? (files.find((f) => !f.endsWith("_test.go")) ?? files[0]) : spec;

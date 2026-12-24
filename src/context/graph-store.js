@@ -1,8 +1,8 @@
-import { join, resolve } from "node:path";
-import { isFileLikeNode, readJson, registerGraphCacheClearer, runGraphCacheClearers, statOf, tryStatSync } from "../util/fs.js";
+import { basename, dirname, join, resolve } from "node:path";
+import { isFileLikeNode, registerGraphCacheClearer, runGraphCacheClearers, statOf, tryStatSync } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { contextDirFor } from "../util/paths.js";
-import { readGraphFromSqlite, sameWalRevision, sqliteHasGraph, sqliteWalRevision } from "../storage/sqlite-store.js";
+import { openSqliteStore, queryNodesByPathFromSqlite, readGraphFromSqlite, sameWalRevision, sqliteHasGraph, sqliteWalRevision } from "../storage/sqlite-store.js";
 import { LARGE_REPO_HYDRATION_THRESHOLD, shouldUseZeroHydration } from "../storage/sqlite-query.js";
 import { readGraph, wiringPath } from "./node-file.js";
 
@@ -36,22 +36,23 @@ function lruSet(cache, key, entry, maxEntries) {
 export function peekGraphCache(outDir) {
     const absDir = resolve(outDir);
     const rev = sqliteWalRevision(absDir);
-    if (!rev) return null;
+    if (!rev || !rev.graphVersion) return null;
     const cached = graphCache.get(sqliteCacheKey(absDir));
-    return cached && sameWalRevision(cached.rev, rev) ? cached : null;
+    return cached && sameWalRevision(cached.rev, rev) && Number(rev.graphVersion) === cached.graphVersion ? cached : null;
 }
 
 export function getWarmGraphIfCached(outDir) {
     const absDir = resolve(outDir);
     const rev = sqliteWalRevision(absDir);
     if (rev) {
+        if (!rev.graphVersion) return null;
         const sKey = sqliteCacheKey(absDir);
         const cached = graphCache.get(sKey);
         if (!cached) return null;
-        const sameVer = !rev.graphVersion || Number(rev.graphVersion) === cached.graphVersion;
+        const sameVer = Number(rev.graphVersion) === cached.graphVersion;
         const sameData = cached.rev && cached.rev.dev === rev.dev && cached.rev.ino === rev.ino
             && (cached.rev.dataVersion ?? 0) === (rev.dataVersion ?? 0)
-            && Boolean(rev.graphVersion) && Number(rev.graphVersion) === cached.graphVersion;
+            && sameVer;
         if ((sameWalRevision(cached.rev, rev) && sameVer) || sameData) {
             cached.rev = rev;
             lruSet(graphCache, sKey, cached, 0);
@@ -129,7 +130,7 @@ function buildIndexMap(g, kind) {
             const nameBare = nIdx >= 0 ? lower.slice(nIdx + 1) : lower;
             pushBucket(map, nameBare, n);
             const stripped = stripNodeOrdinals(n);
-            const iIdx = Math.max(stripped.lastIndexOf("."), stripped.lastIndexOf("#"));
+            const iIdx = Math.max(stripped.lastIndexOf("."), stripped.lastIndexOf(":"), stripped.lastIndexOf("#"));
             const idBare = iIdx >= 0 ? stripped.slice(iIdx + 1) : "";
             if (idBare && idBare !== nameBare) pushBucket(map, idBare, n);
         }
@@ -137,8 +138,12 @@ function buildIndexMap(g, kind) {
     return map;
 }
 
-function attachGraphIndices(g) {
-    if (!g || !Array.isArray(g.nodes) || Object.prototype.hasOwnProperty.call(g, "_byId")) return g;
+function attachGraphIndices(g, repoRoot = null) {
+    if (!g || !Array.isArray(g.nodes)) return g;
+    if (repoRoot && !g.repoRoot) {
+        Object.defineProperty(g, "repoRoot", { value: resolve(repoRoot), enumerable: false, configurable: true, writable: true });
+    }
+    if (Object.prototype.hasOwnProperty.call(g, "_byId")) return g;
     Object.defineProperties(g, {
         _byId: defineLazy(g, "_byId", () => buildIndexMap(g, "id")),
         _nodesByPath: defineLazy(g, "_nodesByPath", () => buildIndexMap(g, "path")),
@@ -150,32 +155,51 @@ function attachGraphIndices(g) {
     return g;
 }
 
-export function loadGraphCached(outDir) {
+function inferRepoRoot(absDir, opts) {
+    if (opts?.repoRoot) return resolve(opts.repoRoot);
+    return basename(absDir) === "plexer" ? dirname(absDir) : null;
+}
+
+export function loadGraphFileNodes(root, rel, opts = {}) {
+    const outDir = contextDirFor(root, opts.contextDir);
+    if (sqliteHasGraph(outDir)) {
+        const store = openSqliteStore(outDir, { create: false, readOnly: true });
+        if (store) return queryNodesByPathFromSqlite(store, rel);
+    }
+    return loadGraphCached(outDir, { repoRoot: resolve(root) })?._nodesByPath?.get(rel) ?? [];
+}
+
+export function loadGraphCached(outDir, opts = {}) {
     const absDir = resolve(outDir);
+    const repoRoot = inferRepoRoot(absDir, opts);
     const rev = sqliteWalRevision(absDir);
     if (rev) {
         const sKey = sqliteCacheKey(absDir);
         const cached = graphCache.get(sKey);
-        const sameVer = !rev.graphVersion || Number(rev.graphVersion) === cached?.graphVersion;
+        const sameVer = Boolean(rev.graphVersion) && Number(rev.graphVersion) === cached?.graphVersion;
         if (cached && sameWalRevision(cached.rev, rev) && sameVer) {
+            if (repoRoot && !cached.value.repoRoot) attachGraphIndices(cached.value, repoRoot);
             lruSet(graphCache, sKey, cached, 0);
             return cached.value;
         }
         const loaded = readGraphFromSqlite(absDir, {
-            ifVersionNot: cached?.graphVersion,
+            ifVersionNot: rev.graphVersion ? cached?.graphVersion : undefined,
             nodesLookup: externalNodesLookup ? (ver) => externalNodesLookup(absDir, ver) : undefined,
         });
         if (loaded?.unchangedVersion && cached) {
             cached.rev = rev;
+            if (repoRoot && !cached.value.repoRoot) attachGraphIndices(cached.value, repoRoot);
             lruSet(graphCache, sKey, cached, 0);
             return cached.value;
         }
         if (loaded?.graph) {
-            const g = attachGraphIndices(loaded.graph);
+            const g = attachGraphIndices(loaded.graph, repoRoot);
             lruSet(graphCache, sKey, { rev, graphVersion: loaded.version, value: g }, MAX_GRAPH_CACHE);
             if (graphLoadListeners) {
                 for (const onLoaded of graphLoadListeners) {
-                    try { onLoaded(absDir, loaded.version, g); } catch { /* ignore listener failure */ }
+                    try { onLoaded(absDir, loaded.version, g); } catch (err) {
+                        if (process.env.PLEXER_DEBUG) console.warn(`[plexer] graphLoadListener error: ${err?.message ?? err}`);
+                    }
                 }
             }
             return g;
@@ -183,7 +207,7 @@ export function loadGraphCached(outDir) {
         graphCache.delete(sKey);
     }
     const path = wiringPath(absDir);
-    return loadFileCached(graphCache, path, () => attachGraphIndices(readGraph(path)), MAX_GRAPH_CACHE);
+    return loadFileCached(graphCache, path, () => attachGraphIndices(readGraph(path), repoRoot), MAX_GRAPH_CACHE);
 }
 
 export function invalidateGraphCaches(outDir, opts = {}) {
@@ -197,17 +221,17 @@ export function invalidateGraphCaches(outDir, opts = {}) {
     runGraphCacheClearers(outDir, opts);
 }
 
-export function readWiring(projectDir) {
-    const ctxDir = contextDirFor(projectDir);
+export function readWiring(projectDir, overrideDir) {
+    const ctxDir = contextDirFor(projectDir, overrideDir);
     if (sqliteHasGraph(ctxDir)) {
         const loaded = readGraphFromSqlite(ctxDir);
         if (loaded?.graph) return loaded.graph;
     }
-    return readJson(join(ctxDir, ".graph", "wiring.json"));
+    return readGraph(join(ctxDir, ".graph", "wiring.json"));
 }
 
-export function readGraphRevision(projectDir) {
-    const ctxDir = contextDirFor(projectDir);
+export function readGraphRevision(projectDir, overrideDir) {
+    const ctxDir = contextDirFor(projectDir, overrideDir);
     if (sqliteHasGraph(ctxDir)) {
         const rev = sqliteWalRevision(ctxDir);
         if (rev) {

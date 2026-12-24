@@ -4,25 +4,37 @@ import { WALK_RELATIONS } from "../context/symbol-query.js";
 export function computeStaticPagerankArray(nodes, edges) {
     const n = nodes.length;
     if (!n || !Array.isArray(edges) || !edges.length) return null;
-    const idxById = new Map(nodes.map((node, i) => [node.id, i]));
+    const idxById = new Map();
+    for (let i = 0; i < n; i++) idxById.set(nodes[i].id, i);
     const outDeg = new Int32Array(n);
-    const validSrc = [];
     const validTgt = [];
+    let lastSource = -1, sources = null;
     for (const e of edges) {
         if (!WALK_RELATIONS.has(e.relation)) continue;
         const u = idxById.get(e.source);
         const v = idxById.get(e.target);
         if (u === undefined || v === undefined || u === v) continue;
+        if (!sources && u < lastSource) {
+            // Before the first inversion, degrees describe the entire source sequence.
+            sources = [];
+            for (let i = 0; i <= lastSource; i++) {
+                for (let j = 0; j < outDeg[i]; j++) sources.push(i);
+            }
+        }
         outDeg[u]++;
-        validSrc.push(u);
+        lastSource = u;
+        if (sources) sources.push(u);
         validTgt.push(v);
     }
-    if (!validSrc.length) return null;
+    if (!validTgt.length) return null;
     const offsets = new Int32Array(n + 1);
     for (let i = 0; i < n; i++) offsets[i + 1] = offsets[i] + outDeg[i];
-    const cursor = new Int32Array(offsets.subarray(0, n));
-    const targets = new Int32Array(offsets[n]);
-    for (let i = 0; i < validSrc.length; i++) targets[cursor[validSrc[i]]++] = validTgt[i];
+    let targets = validTgt;
+    if (sources) {
+        const cursor = offsets.slice(0, n);
+        targets = new Int32Array(validTgt.length);
+        for (let i = 0; i < validTgt.length; i++) targets[cursor[sources[i]]++] = validTgt[i];
+    }
 
     const invN = 1 / n;
     let rank = new Float64Array(n).fill(invN);
@@ -53,5 +65,7 @@ export function computeStaticPagerankArray(nodes, edges) {
 
 export function computeStaticPageranks(nodes, edges) {
     const rank = computeStaticPagerankArray(nodes, edges);
-    return rank ? new Map(nodes.map((n, i) => [n.id, rank[i]])) : new Map();
+    const scores = new Map();
+    if (rank) for (let i = 0; i < nodes.length; i++) scores.set(nodes[i].id, rank[i]);
+    return scores;
 }

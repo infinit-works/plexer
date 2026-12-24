@@ -1,6 +1,8 @@
 /**
  * Go depth-tier extraction module.
  */
+import { contentHash, searchBody } from "../../util/id.js";
+import { emitExtractedDefNode } from "./core.js";
 import { goReceiverTypeOf, goReceiverVarOf } from "./bindings.js";
 import * as H from "./lang-helpers.js";
 
@@ -150,6 +152,29 @@ export const goSpec = H.buildSpec({
     collectFileExtras: collectGoExtras,
     extractHeritage: extractGoHeritage,
     receiverVarFor: (node) => (node.type === "method_declaration" ? goReceiverVarOf(node) : undefined),
+    handleCustomWalk: (node, ctx, out, edges, minted) => {
+        const t = node.type;
+        const isStructField = t === "field_declaration" && ctx.enclosingKind === "struct";
+        const isPkgVar = (t === "const_spec" || t === "var_spec") && ctx.enclosingKind === null;
+        if (!isStructField && !isPkgVar) return false;
+        const names = node.childrenForFieldName("name").filter((n) => n?.text && n.text !== "_");
+        if (names.length <= 1) return false;
+        const kind = isStructField ? "field" : (t === "const_spec" ? "constant" : "variable");
+        emitExtractedDefNode(node, {
+            name: names[0].text, kind, headerEnd: node.endIndex, hashNode: node,
+            ...(isStructField ? { owner: ctx.enclosingClass } : {}),
+        }, ctx, out, edges, minted, goSpec);
+        const raw = node.text;
+        const bh = contentHash(raw), bt = searchBody(raw);
+        for (let i = 1; i < names.length; i++) {
+            H.pushSyntheticNode(out, edges, minted, ctx, {
+                name: names[i].text, kind, node, signature: raw.replace(/\s+/g, " ").trim(),
+                exported: /^\p{Lu}/u.test(names[i].text), bodyHash: bh, bodyText: bt,
+                ...(isStructField ? { owner: ctx.enclosingClass } : {}),
+            });
+        }
+        return true;
+    },
     calleeName: (node, ctx) => {
         const fn = node.childForFieldName("function");
         if (!fn) return null;

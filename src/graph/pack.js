@@ -14,7 +14,7 @@
  * byte-for-byte identical output across repeated invocations.
  */
 import { existsSync } from "node:fs";
-import { dirname, extname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { ask } from "../ask/ask.js";
 import { resolveGitDirs } from "./seed.js";
 import { artifactLinksForTarget } from "./traverse.js";
@@ -37,14 +37,22 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { computeInDegree, isArtifactNode, isWalkEdgeAllowed, resolveSymbol } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
+import { queryMatchingLearnings } from "../storage/learnings.js";
 
 export const DEFAULT_PACK_BUDGET_BYTES = 6000;
 
 const VALID_MODES = new Set(["auto", "edit", "bug", "query"]);
 const MAX_WHOLE_FILE_LINES = 80;
 const MAX_SYMBOL_LINES = 140;
+const MAX_EXPLICIT_RANGE_LINES = 500;
 const MAX_TEST_NAMES_PER_FILE = 4;
 const MAX_ARTIFACT_LINKS = 8;
+
+const clampFiniteInt = (raw, fallback, min = 0, max = 1000) => {
+    if (raw === undefined || raw === null) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.floor(n))) : fallback;
+};
 
 const RELATION_ORDER = Object.freeze({
     calls: 0,
@@ -66,6 +74,7 @@ const SECTION_WEIGHTS = Object.freeze({
     history: 0.06,
     artifacts: 0.07,
     confidence: 0.07,
+    learnings: 0.06,
 });
 
 function compareUtf16(a, b) {
@@ -78,7 +87,7 @@ function readRepoLines(absRoot, realRoot, relPath) {
     const safe = resolveSafeRepoFile(absRoot, realRoot, relPath);
     if (!safe) return null;
     try {
-        const raw = readSourceFileCached(safe.realFile);
+        const raw = readSourceFileCached(safe.realFile, safe.stat);
         if (typeof raw !== "string") return null;
         const lines = raw.split(/\r?\n/);
         if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
@@ -171,7 +180,7 @@ function buildTargetRecord(absRoot, realRoot, graph, { file, node = null, startL
     const hasExplicitRange = startLine != null && endLine != null;
     let s = startLine ?? nodeRange?.start ?? 1;
     let e = endLine ?? nodeRange?.end ?? (totalLines > 0 ? Math.min(totalLines, MAX_WHOLE_FILE_LINES) : 1);
-    const maxLines = hasExplicitRange ? Math.max(e - s + 1, MAX_SYMBOL_LINES) : (node && !isFileLikeNode(node) ? MAX_SYMBOL_LINES : MAX_WHOLE_FILE_LINES);
+    const maxLines = hasExplicitRange ? Math.min(Math.max(e - s + 1, MAX_SYMBOL_LINES), MAX_EXPLICIT_RANGE_LINES) : (node && !isFileLikeNode(node) ? MAX_SYMBOL_LINES : MAX_WHOLE_FILE_LINES);
     if (e - s + 1 > maxLines) e = s + maxLines - 1;
     if (totalLines > 0) {
         s = Math.max(1, Math.min(s, totalLines));
@@ -224,7 +233,7 @@ function resolveTargets(absRoot, realRoot, graph, targetOrQuery, mode, opts) {
     const trimmed = String(targetOrQuery ?? "").trim();
     if (!trimmed) return { targets: [], resolution: "empty", note: "empty target/query" };
 
-    const maxTargets = Math.max(1, Math.min(5, Number(opts.maxTargets) || 3));
+    const maxTargets = clampFiniteInt(opts.maxTargets, 3, 1, 5);
     const tryExact = mode === "edit" || (mode === "auto" && looksLikeExplicitTarget(trimmed));
 
     if (tryExact) {
@@ -567,11 +576,19 @@ function extractTestNamesFromFile(absRoot, realRoot, testFile, targetSymbolNames
                 }
             }
         }
-        prevRustTestAttr = /^\s*#\[(?:tokio::)?test\b/.test(raw);
+        const trimmed = raw.trim();
+        if (/^\s*#\[(?:tokio::)?test\b/.test(raw)) {
+            prevRustTestAttr = true;
+            continue;
+        }
+        if (prevRustTestAttr && (!trimmed || trimmed.startsWith("//") || /^\s*#\[/.test(raw))) {
+            continue;
+        }
         if (name && !seen.has(name)) {
             seen.add(name);
             found.push(name);
         }
+        prevRustTestAttr = false;
     }
 
     if (found.length <= MAX_TEST_NAMES_PER_FILE) return found;
@@ -622,9 +639,13 @@ function collectCoupledTests(absRoot, realRoot, graph, targets, maxTests) {
 function hasAncestorGitDir(absRoot) {
     let cur = absRoot;
     while (cur) {
-        try {
-            if (resolveGitDirs(cur)) return true;
-        } catch { /* no .git in this dir */ }
+        if (existsSync(join(cur, ".git"))) {
+            try {
+                if (resolveGitDirs(cur)) return true;
+            } catch (err) {
+                if (!(err && typeof err === "object" && "code" in err)) throw err;
+            }
+        }
         const parent = dirname(cur);
         if (parent === cur) break;
         cur = parent;
@@ -687,11 +708,11 @@ export function compileTaskPack(repoRoot, targetOrQuery, opts = {}) {
     const realRoot = tryRealpath(absRoot) ?? absRoot;
     const rawMode = String(opts.mode ?? "auto").trim().toLowerCase();
     const mode = VALID_MODES.has(rawMode) ? rawMode : "auto";
-    const budgetBytes = Math.max(256, Number(opts.budgetBytes) || DEFAULT_PACK_BUDGET_BYTES);
-    const maxCallers = Math.max(0, Number(opts.maxCallers ?? 8));
-    const maxCallees = Math.max(0, Number(opts.maxCallees ?? maxCallers));
-    const maxTests = Math.max(0, Number(opts.maxTests ?? 5));
-    const maxCommits = Math.max(0, Number(opts.maxCommits ?? 3));
+    const budgetBytes = clampFiniteInt(opts.budgetBytes, DEFAULT_PACK_BUDGET_BYTES, 256, 1_000_000);
+    const maxCallers = clampFiniteInt(opts.maxCallers, 8, 0, 200);
+    const maxCallees = clampFiniteInt(opts.maxCallees, maxCallers, 0, 200);
+    const maxTests = clampFiniteInt(opts.maxTests, 5, 0, 100);
+    const maxCommits = clampFiniteInt(opts.maxCommits, 3, 0, 50);
 
     const ctxDir = contextDirFor(absRoot, opts.contextDir);
     const graph = existsSync(ctxDir) ? loadGraphCached(ctxDir) : null;
@@ -706,7 +727,6 @@ export function compileTaskPack(repoRoot, targetOrQuery, opts = {}) {
     const contracts = buildContracts(graph, targets, absRoot, realRoot);
     const { callers, callees, allCallers } = collectDirectEdges(graph, targets, maxCallers, maxCallees);
     const coupledTests = collectCoupledTests(absRoot, realRoot, graph, targets, maxTests);
-    const recentHistory = collectRecentHistory(absRoot, targetFiles, maxCommits);
     const linkedArtifacts = collectLinkedArtifacts(graph, targets);
     const confidenceTiers = buildConfidenceTiers({
         impacted: allCallers,
@@ -715,6 +735,12 @@ export function compileTaskPack(repoRoot, targetOrQuery, opts = {}) {
         changedFiles: targetFiles,
     });
 
+    const recentHistory = maxCommits > 0 ? collectRecentHistory(absRoot, targetFiles, maxCommits) : [];
+
+    const targetSymbols = [...new Set(targets.map((t) => t.symbol).filter(Boolean))].sort(compareUtf16);
+    const learnings = targetFiles.length > 0 || targetSymbols.length > 0
+        ? queryMatchingLearnings(ctxDir, { files: targetFiles, symbols: targetSymbols, limit: 3 })
+        : [];
     const cleanTargets = targets.map(({ node: _node, ...rest }) => rest);
 
     const pack = {
@@ -730,6 +756,7 @@ export function compileTaskPack(repoRoot, targetOrQuery, opts = {}) {
         recentHistory,
         linkedArtifacts,
         confidenceTiers,
+        ...(learnings.length ? { learnings } : {}),
         ...(resolved.note ? { note: resolved.note } : {}),
     };
     pack.text = formatTaskPack(pack, { maxBytes: budgetBytes });
@@ -817,6 +844,16 @@ function renderConfidenceSection(confidenceTiers) {
     return lines.length ? ["## Impact Confidence", ...lines].join("\n") : "";
 }
 
+function renderLearningsSection(learnings) {
+    if (!Array.isArray(learnings) || learnings.length === 0) return "";
+    const lines = ["## Learnings"];
+    for (const r of learnings) {
+        const anchor = [r.scope_path, r.symbol].filter(Boolean).join(":");
+        lines.push(`- [${r.kind}]${anchor ? ` ${anchor}:` : ""} ${r.note}`);
+    }
+    return lines.join("\n");
+}
+
 function trimListSectionToBytes(text, maxBytes) {
     if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
     const lines = text.split("\n");
@@ -887,7 +924,7 @@ function allocateSectionBudgets(sections, bodyBudget) {
 }
 
 export function formatTaskPack(pack, { maxBytes = pack?.budgetBytes ?? DEFAULT_PACK_BUDGET_BYTES } = {}) {
-    const budget = Math.max(128, Number(maxBytes) || DEFAULT_PACK_BUDGET_BYTES);
+    const budget = clampFiniteInt(maxBytes, DEFAULT_PACK_BUDGET_BYTES, 128, 1_000_000);
     if (!pack || typeof pack !== "object") {
         return truncateUtf8Bytes("# plexer pack\n\nno context available.\n", budget, "…");
     }
@@ -901,6 +938,7 @@ export function formatTaskPack(pack, { maxBytes = pack?.budgetBytes ?? DEFAULT_P
         { key: "history", weight: SECTION_WEIGHTS.history, isCode: false, text: renderHistorySection(pack.recentHistory) },
         { key: "artifacts", weight: SECTION_WEIGHTS.artifacts, isCode: false, text: renderArtifactsSection(pack.linkedArtifacts) },
         { key: "confidence", weight: SECTION_WEIGHTS.confidence, isCode: false, text: renderConfidenceSection(pack.confidenceTiers) },
+        { key: "learnings", weight: SECTION_WEIGHTS.learnings, isCode: false, text: renderLearningsSection(pack.learnings) },
     ]
         .filter((s) => s.text)
         .map((s) => ({ ...s, bytes: Buffer.byteLength(s.text, "utf8") }));

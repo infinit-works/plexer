@@ -42,27 +42,112 @@ function readJsWorkspaceGlobs(root) {
     return Array.isArray(ws) ? ws : Array.isArray(ws?.packages) ? ws.packages : null;
 }
 
-function resolveGlob(dirs, pattern) {
-    const norm = stripTrailingSlashes(toPosixPath(pattern));
-    if (!norm.includes("*"))
-        return dirs.includes(norm) ? [norm] : [];
-    if (norm === "**" || norm === "*" || norm.endsWith("/**") || norm.endsWith("/*")) {
-        const recursive = norm.endsWith("**");
-        const base = norm.replace(/(?:^|\/)\*\*?$/, "");
-        return dirs.filter((dir) => {
-            if (!dir)
-                return false;
-            if (recursive)
-                return base === "" || dir.startsWith(`${base}/`);
-            const slash = dir.lastIndexOf("/");
-            return (slash === -1 ? "" : dir.slice(0, slash)) === base;
-        });
+function normalizeGlobPattern(raw) {
+    let norm = toPosixPath(String(raw ?? "").trim());
+    while (norm.startsWith("./")) norm = norm.slice(2);
+    norm = stripTrailingSlashes(norm);
+    return norm === "." ? "" : norm;
+}
+
+function expandBraces(pattern) {
+    const open = pattern.indexOf("{");
+    if (open < 0) return [pattern];
+    let depth = 0, close = -1;
+    for (let i = open; i < pattern.length; i++) {
+        if (pattern[i] === "{") depth++;
+        else if (pattern[i] === "}") { depth--; if (depth === 0) { close = i; break; } }
     }
-    const reBody = norm.split("/")
-        .map((s) => (s === "**" ? ".*" : s.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")))
-        .join("/");
-    const re = new RegExp(`^${reBody}$`);
-    return dirs.filter((d) => d !== "" && re.test(d));
+    if (close < 0) return [pattern];
+    const parts = [];
+    let start = open + 1, innerDepth = 0;
+    for (let i = open + 1; i < close; i++) {
+        if (pattern[i] === "{") innerDepth++;
+        else if (pattern[i] === "}") innerDepth--;
+        else if (pattern[i] === "," && innerDepth === 0) { parts.push(pattern.slice(start, i)); start = i + 1; }
+    }
+    parts.push(pattern.slice(start, close));
+    const prefix = pattern.slice(0, open), suffix = pattern.slice(close + 1);
+    const out = [];
+    for (const part of parts) {
+        for (const expanded of expandBraces(prefix + part + suffix)) {
+            out.push(expanded);
+            if (out.length >= 64) return out;
+        }
+    }
+    return out;
+}
+
+function matchGlobSegment(pat, text) {
+    let pi = 0, ti = 0, starPi = -1, starTi = 0;
+    while (ti < text.length) {
+        if (pi < pat.length && (pat[pi] === "?" || pat[pi] === text[ti])) { pi++; ti++; }
+        else if (pi < pat.length && pat[pi] === "*") { starPi = pi++; starTi = ti; }
+        else if (starPi >= 0) { pi = starPi + 1; ti = ++starTi; }
+        else return false;
+    }
+    while (pi < pat.length && pat[pi] === "*") pi++;
+    return pi === pat.length;
+}
+
+function matchGlobPath(patSegs, dirSegs) {
+    const pLen = patSegs.length, dLen = dirSegs.length;
+    const prev = new Uint8Array(dLen + 1);
+    prev[0] = 1;
+    for (let pi = 0; pi < pLen; pi++) {
+        const pat = patSegs[pi];
+        const next = new Uint8Array(dLen + 1);
+        if (pat === "**") {
+            let seen = 0;
+            for (let di = 0; di <= dLen; di++) {
+                if (prev[di]) seen = 1;
+                next[di] = seen;
+            }
+        } else {
+            for (let di = 1; di <= dLen; di++) {
+                if (prev[di - 1] && matchGlobSegment(pat, dirSegs[di - 1])) next[di] = 1;
+            }
+        }
+        prev.set(next);
+    }
+    return prev[dLen] === 1;
+}
+
+function collapseDoubleStars(segs) {
+    const out = [];
+    for (const s of segs) {
+        if (s === "**" && out[out.length - 1] === "**") continue;
+        out.push(s);
+    }
+    return out;
+}
+
+function resolveGlob(dirs, pattern) {
+    const norm = normalizeGlobPattern(pattern);
+    if (!norm) return dirs.includes("") ? [""] : [];
+    const expanded = expandBraces(norm).map(normalizeGlobPattern).filter((p) => p !== undefined);
+    const out = new Set();
+    for (const pat of expanded) {
+        if (!pat) { if (dirs.includes("")) out.add(""); continue; }
+        if (!pat.includes("*") && !pat.includes("?")) {
+            if (dirs.includes(pat)) out.add(pat);
+            continue;
+        }
+        const patSegs = collapseDoubleStars(pat.split("/").filter(Boolean));
+        if (pat === "**" || pat === "*" || (patSegs.length >= 2 && patSegs[patSegs.length - 1] === "**" && patSegs.slice(0, -1).every((s) => !s.includes("*") && !s.includes("?")))) {
+            const base = patSegs.slice(0, -1).join("/");
+            for (const dir of dirs) {
+                if (!dir) continue;
+                if (pat === "*") { if (!dir.includes("/")) out.add(dir); }
+                else if (base === "" || dir.startsWith(`${base}/`)) out.add(dir);
+            }
+            continue;
+        }
+        for (const d of dirs) {
+            if (!d) continue;
+            if (matchGlobPath(patSegs, d.split("/"))) out.add(d);
+        }
+    }
+    return [...out];
 }
 
 function applyWorkspaceGlobs(dirs, globs) {
@@ -73,8 +158,10 @@ function applyWorkspaceGlobs(dirs, globs) {
         if (!pattern)
             continue;
         if (!pattern.startsWith("!")) {
-            for (const dir of resolveGlob(dirs, pattern))
+            for (const dir of resolveGlob(dirs, pattern)) {
                 matches.add(dir);
+                excluded.delete(dir);
+            }
             continue;
         }
         const neg = pattern.slice(1).trim();
@@ -82,8 +169,8 @@ function applyWorkspaceGlobs(dirs, globs) {
             matches.delete(dir);
             excluded.add(dir);
         }
-        const cleanNeg = stripTrailingSlashes(toPosixPath(neg)).replace(/\/\*\*?$/, "");
-        if (!cleanNeg || cleanNeg.includes("*"))
+        const cleanNeg = normalizeGlobPattern(neg).replace(/\/\*\*?$/, "");
+        if (!cleanNeg || cleanNeg.includes("*") || cleanNeg.includes("?") || cleanNeg.includes("{"))
             continue;
         for (const d of dirs) {
             if (d === cleanNeg || d.startsWith(`${cleanNeg}/`)) {
@@ -132,7 +219,7 @@ function collectScopeCandidates(absRoot, dirs, repoFiles = null) {
     const candidates = new Map();
     for (const [dir, rawMarkers] of markerMap) {
         const isWorkspace = workspaceMatches.has(dir);
-        let markers = jsGlobs && !jsWs.matches.has(dir) ? rawMarkers.filter((m) => m !== "package.json") : rawMarkers;
+        let markers = dir !== "" && jsGlobs && !jsWs.matches.has(dir) ? rawMarkers.filter((m) => m !== "package.json") : rawMarkers;
         if (cargoWs.excluded.has(dir))
             markers = markers.filter((m) => m !== "Cargo.toml");
         if (!markers.length || (dir !== "" && dir.split("/").length > 2 && !isWorkspace))
@@ -157,10 +244,10 @@ function findNearestAncestor(prefix, map) {
 }
 
 function collapseNestedScopeCandidates(candidates) {
-    // Pass A: workspace override drops non-workspace ancestor.
+    // Pass A: workspace override drops non-workspace ancestor (only when child has a manifest marker).
     const frozen = new Map(candidates);
     for (const [prefix, entry] of frozen) {
-        if (!entry.isWorkspace)
+        if (!entry.isWorkspace || !entry.markers.length)
             continue;
         const ancestor = findNearestAncestor(prefix, frozen);
         if (ancestor && !frozen.get(ancestor).isWorkspace)

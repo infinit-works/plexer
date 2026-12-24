@@ -9,8 +9,8 @@ import {
     queryIndexedFilesSqlite,
 } from "../storage/sqlite-query.js";
 import { isTestPath, pathUnderPrefix } from "../util/paths.js";
-import { fmtLine, isSpanCovered, plural, readSessionState, spanRange } from "../util/spans.js";
-import { grepGraphMany } from "./grep.js";
+import { escapeRegExp, fmtLine, isSpanCovered, plural, readSessionState, spanRange } from "../util/spans.js";
+import { grepGraphMany, normalizeBreAlternation } from "./grep.js";
 import { compileSafeUserRegex } from "./user-regexp.js";
 
 const DOTTED_FILE_OR_IMPORT_RE = /(?:^|[\s/'"`\\])[\w.-]+\\?\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|swift|rb|php|cs|dart|gd|ex|exs|erl|sql|sh|md|json|ya?ml|toml|html?|css|scss|vue|svelte|astro|c|cc|cpp|h|hpp|proto|prisma|graphql|gql|txt|cfg|ini|xml)(?:$|[\s'"`\\)])/i;
@@ -27,7 +27,7 @@ function groupHeader(g) {
 function isGroupSymbolSeen(g, seenSpans) {
     if (!seenSpans || !g?.symbol?.path || !g.symbol.span) return false;
     const sr = spanRange(g.symbol.span);
-    return Boolean(sr && (sr.end - sr.start + 1) >= 15 && isSpanCovered(seenSpans, g.symbol.path, sr.start, sr.end));
+    return Boolean(sr && (sr.end - sr.start + 1) >= 15 && isSpanCovered(seenSpans, g.symbol.path, sr.start, sr.end, 1));
 }
 
 function formatGroup(g, allowContext = true, contextTrimmed = false) {
@@ -145,6 +145,10 @@ export function formatGrepResult(result, opts = {}) {
         if (idx > 0 && totalBytes + fb > maxBytes) { if (opts.explicitContext && hasCtxBlocks) anyContextTrimmed = true; break; }
         totalBytes += fb;
         blocks.push(block);
+        if (opts.shownGroups && allowContext && hasCtxBlocks && !linesClipped) {
+            const contextBlocks = g.contextBlocks.filter((cb) => cb.lines.every((row) => clipText(row.text) === row.text));
+            opts.shownGroups.push({ path: g.path, contextBlocks });
+        }
         if (totalBytes >= maxBytes || emittedLines >= maxLines) { if (opts.explicitContext && idx + 1 < shown.length) anyContextTrimmed = true; break; }
     }
     const rendered = blocks.length - 2;
@@ -183,15 +187,23 @@ export function runGrepWithRegexFallback(grepFn, pattern, opts) {
 }
 
 function prepareCompiledPatternSpec(pattern, opts) {
-    const base = { pattern, fixed: Boolean(opts.fixed), ignoreCase: Boolean(opts.ignoreCase), wordRegexp: Boolean(opts.wordRegexp) };
-    if (opts.fixed) return base;
+    const raw = String(pattern ?? "");
+    const fixed = Boolean(opts.fixed);
+    const ignoreCase = Boolean(opts.ignoreCase);
+    const wordRegexp = Boolean(opts.wordRegexp);
+    const base = { pattern: raw, fixed, ignoreCase, wordRegexp };
+    if (fixed) return base;
+    const normalized = normalizeBreAlternation(raw);
+    const compiledSrc = wordRegexp ? `(?<![A-Za-z0-9_])(?:${normalized})(?![A-Za-z0-9_])` : normalized;
     try {
-        compileSafeUserRegex(pattern, opts.ignoreCase ? "im" : "m");
-        return base;
+        const regex = compileSafeUserRegex(compiledSrc, ignoreCase ? "im" : "m");
+        return { ...base, pattern: normalized, regex };
     } catch (err) {
         if (!isSafeRegexFallbackError(err)) throw err;
-        const lit = String(pattern).replace(/\\([().+?^${}[\]|])/g, "$1");
-        return { ...base, pattern: lit, fixed: true, regexFallbackNote: `(invalid regex; matched literal "${lit}")` };
+        const lit = raw.replace(/\\([().+?^${}[\]|])/g, "$1");
+        const litBase = escapeRegExp(lit);
+        const litRegex = wordRegexp ? new RegExp(`(?<![A-Za-z0-9_])(?:${litBase})(?![A-Za-z0-9_])`, ignoreCase ? "im" : "m") : undefined;
+        return { ...base, pattern: lit, fixed: true, ...(litRegex ? { regex: litRegex } : {}), regexFallbackNote: `(invalid regex; matched literal "${lit}")` };
     }
 }
 
@@ -223,12 +235,24 @@ function dedupeCrossPatternGroups(hitResults) {
     });
 }
 
+class LazySqliteInDegreeMap extends Map {
+    constructor(outDir) {
+        super();
+        this._outDir = outDir;
+    }
+    get(id) {
+        if (super.has(id)) return super.get(id);
+        const d = queryInDegreeSqlite(this._outDir, id);
+        super.set(id, d);
+        return d;
+    }
+}
+
 function createSqliteGrepAdapter(outDir) {
     const allPaths = queryIndexedFilesSqlite(outDir);
     const codeFiles = queryCodeFileEntriesSqlite(outDir);
     const meta = queryGraphMetaSqlite(outDir);
     const symCache = new Map();
-    const degCache = new Map();
     const symbolsByPath = {
         get(filePath) {
             if (symCache.has(filePath)) return symCache.get(filePath);
@@ -244,14 +268,7 @@ function createSqliteGrepAdapter(outDir) {
             return syms;
         },
     };
-    const inDegree = {
-        get(id) {
-            if (degCache.has(id)) return degCache.get(id);
-            const d = queryInDegreeSqlite(outDir, id);
-            degCache.set(id, d);
-            return d;
-        },
-    };
+    const inDegree = new LazySqliteInDegreeMap(outDir);
     return {
         meta: meta ?? {},
         nodes: allPaths.map((p) => ({ id: p, kind: "file", path: p })),
@@ -268,6 +285,12 @@ function createSqliteGrepAdapter(outDir) {
     };
 }
 
+function makeCliError(message, exitCode = 1) {
+    const err = new Error(message);
+    err.exitCode = exitCode;
+    return err;
+}
+
 export function runGrepCommand(patternInput, dir, opts = {}) {
     const root = resolve(dir);
     const contextDir = contextDirFor(root, opts.globalDir);
@@ -279,12 +302,13 @@ export function runGrepCommand(patternInput, dir, opts = {}) {
         fileCount = graph._fileCount;
     } else {
         graph = fast.graph;
-        if (!graph) { console.error("✗ no graph — run plexer build first"); process.exit(1); }
-        fileCount = graph._grepSymbolIndex && graph._grepNodeLen === graph.nodes.length
+        if (!graph) throw makeCliError("✗ no graph — run plexer build first", 1);
+        fileCount = graph._grepSymbolIndex && graph._grepNodeStamp
             ? graph._grepSymbolIndex.fileNodes.length
             : graph.nodes.filter((n) => n.kind === "file").length;
     }
-    const patterns = (Array.isArray(patternInput) ? patternInput : [patternInput]).filter(Boolean);
+    const patterns = (Array.isArray(patternInput) ? patternInput : [patternInput]).filter((p) => typeof p === "string" && p.length > 0);
+    if (patterns.length === 0) throw makeCliError("✗ grep pattern cannot be empty", 1);
     let results;
     try {
         results = grepGraphMany(graph, root, patterns.map((p) => prepareCompiledPatternSpec(p, opts)), {
@@ -292,14 +316,12 @@ export function runGrepCommand(patternInput, dir, opts = {}) {
             context: toOptNum(opts.context), beforeContext: toOptNum(opts.beforeContext), afterContext: toOptNum(opts.afterContext),
             maxCount: toOptNum(opts.maxCount), filesWithMatches: Boolean(opts.filesWithMatches), countOnly: Boolean(opts.countOnly),
             source: opts.source, skipIgnoredScan: Boolean(opts.skipIgnoredScan) || fileCount > 250,
-            includeIgnoredDirsOnMultiHit: Boolean(opts.json), skipGeneratedAndFixtures: true,
+            includeIgnoredDirsOnMultiHit: Boolean(opts.json), skipGeneratedAndFixtures: !opts.includeFixtures,
             maxFileBytes: Number(opts.maxFileBytes) > 0 ? Number(opts.maxFileBytes) : DEFAULT_MAX_GREP_FILE_BYTES,
         });
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error(err instanceof SyntaxError ? `✗ invalid pattern "${patterns[0] ?? ""}": ${msg}` : `✗ ${msg}`);
-        process.exit(1);
-        return;
+        throw makeCliError(err instanceof SyntaxError ? `✗ invalid pattern "${patterns[0] ?? ""}": ${msg}` : `✗ ${msg}`, 1);
     }
     if (opts.json) { console.log(JSON.stringify(results.length === 1 ? results[0] : results, null, 2)); return; }
     const hitResults = results.filter((r) => r.totalHits > 0);

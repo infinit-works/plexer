@@ -1,7 +1,7 @@
-import { closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, copyFileSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { git } from "./git.js";
-import { isLexicallyWithin, toPosixPath } from "./paths.js";
+import { SENSITIVE_DIR_SEGMENTS, isLexicallyWithin, isSensitivePath, matchGlob, toPosixPath } from "./paths.js";
 
 const isFsErr = (err) => Boolean(err && typeof err === "object" && "code" in err);
 
@@ -73,33 +73,62 @@ export function copyFileReflinkSafe(src, dest) {
     catch { copyFileSync(src, dest); }
 }
 
-export function writeFileAtomic(absPath, content) {
-    const tmp = `${absPath}.plexer-tmp-${process.pid}-${Date.now()}`;
-    try { writeFileSync(tmp, content, "utf8"); renameSync(tmp, absPath); }
-    catch (err) { tryUnlinkSync(tmp); throw err; }
+let atomicWriteSeq = 0;
+
+export function writeAllSync(fd, data) {
+    const buf = Buffer.isBuffer(data) ? data : (data instanceof Uint8Array ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(String(data), "utf8"));
+    let off = 0;
+    while (off < buf.length) {
+        const n = writeSync(fd, buf, off, buf.length - off);
+        if (n <= 0) throw new Error("short write");
+        off += n;
+    }
+}
+
+export function writeFileAtomic(absPath, content, opts = {}) {
+    const existingMode = opts?.mode !== undefined
+        ? opts.mode
+        : (() => {
+            const st = tryLstatSync(absPath);
+            return st?.isFile() ? (st.mode & 0o777) : undefined;
+        })();
+    const openFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+    const tmp = `${absPath}.plexer-tmp-${process.pid}-${Date.now()}-${++atomicWriteSeq}`;
+    let fd = null;
+    try {
+        fd = openSync(tmp, openFlags, existingMode ?? 0o666);
+        writeAllSync(fd, content);
+        if (existingMode !== undefined && process.platform !== "win32") {
+            try { fchmodSync(fd, existingMode); } catch { /* ignore on fs without chmod */ }
+        }
+        fsyncSync(fd);
+        closeSync(fd);
+        fd = null;
+        renameSync(tmp, absPath);
+    } catch (err) {
+        if (fd !== null) tryCloseSync(fd);
+        tryUnlinkSync(tmp);
+        throw err;
+    }
 }
 
 export const VCS_DIRS = new Set([".git", ".hg", ".svn"]);
 export const SKIP_DIRS = new Set([
-    ...VCS_DIRS, "node_modules", "dist", "build", "_build", "out", "target", "vendor", "coverage",
+    ...VCS_DIRS, ...SENSITIVE_DIR_SEGMENTS, "node_modules", "dist", "build", "_build", "out", "target", "vendor", "coverage",
     "__pycache__", "venv", ".venv", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     ".next", ".nuxt", ".svelte-kit", ".astro", ".cache", ".parcel-cache", ".turbo", ".gradle",
     ".terraform", ".dart_tool", ".zig-cache", "zig-out", ".stack-work", ".cabal-newstyle", ".graph", ".plexer",
 ]);
 const MAX_FILE_BYTES = 1_000_000;
 
-const ENV_TEMPLATE_FILE_RE = /^\.env\.(?:example|sample|template|defaults|dist|schema)$/i;
-const SECRET_FILE_RE = /^(?:\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|\.npmrc|\.pypirc|\.netrc|\.htpasswd)$/i;
-const SECRET_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore)$/i;
 const OS_JUNK_FILES = new Set([".DS_Store", "Thumbs.db"]);
 const MINIFIED_BUNDLE_RE = /\.(?:min|bundle)\.(?:js|mjs|cjs|css)$/i;
 const CI_CONFIG_ROOTS = new Set([".github", ".gitlab", ".circleci", ".buildkite"]);
-const CI_SKIP_DIRS = new Set([...VCS_DIRS, "node_modules", "__pycache__", "venv", ".venv", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".parcel-cache", ".turbo", ".graph", ".plexer"]);
+const CI_SKIP_DIRS = new Set([...VCS_DIRS, ...SENSITIVE_DIR_SEGMENTS, "node_modules", "__pycache__", "venv", ".venv", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".parcel-cache", ".turbo", ".graph", ".plexer"]);
 
 export function isSecretFile(pathOrName) {
     if (!pathOrName || typeof pathOrName !== "string") return false;
-    const base = basename(toPosixPath(pathOrName));
-    return Boolean(base && !ENV_TEMPLATE_FILE_RE.test(base) && (SECRET_FILE_RE.test(base) || SECRET_EXT_RE.test(base)));
+    return isSensitivePath(pathOrName);
 }
 
 export const isMinifiedBundle = (p) => typeof p === "string" && MINIFIED_BUNDLE_RE.test(p);
@@ -107,20 +136,6 @@ export const isMinifiedBundle = (p) => typeof p === "string" && MINIFIED_BUNDLE_
 const isPlexerInternalPath = (rel) =>
     rel === "plexer/.graph" || rel.startsWith("plexer/.graph/") || rel === "plexer/.cache" || rel.startsWith("plexer/.cache/")
     || rel.includes("/plexer/.graph/") || rel.includes("/plexer/.cache/");
-
-function gitignoreGlobToRegexBody(pattern) {
-    let rx = "";
-    for (let i = 0; i < pattern.length; ) {
-        if (pattern.slice(i, i + 4) === "/**/") { rx += "(?:/.+/|/)"; i += 4; }
-        else if (i === 0 && pattern.slice(0, 3) === "**/") { rx += "(?:.+/)?"; i += 3; }
-        else if (i + 3 === pattern.length && pattern.slice(i) === "/**") { rx += "(?:/.*)?"; i += 3; }
-        else if (pattern.slice(i, i + 2) === "**") { rx += ".*"; i += 2; }
-        else if (pattern[i] === "*") { rx += "[^/]*"; i++; }
-        else if (pattern[i] === "?") { rx += "[^/]"; i++; }
-        else { rx += pattern[i++].replace(/[.+^${}()|[\]\\]/g, "\\$&"); }
-    }
-    return rx;
-}
 
 function compileGitignoreText(raw) {
     const rules = [];
@@ -130,7 +145,7 @@ function compileGitignoreText(raw) {
         let body = line, negated = false;
         if (body.startsWith("!")) { negated = true; body = body.slice(1); }
         else if (body.startsWith("\\#") || body.startsWith("\\!")) body = body.slice(1);
-        body = body.replace(/^\\ /, " ").trim();
+        else if (body.startsWith("\\ ")) body = body.slice(1);
         if (!body) continue;
         const dirOnly = body.endsWith("/");
         if (dirOnly) body = body.slice(0, -1);
@@ -138,8 +153,7 @@ function compileGitignoreText(raw) {
         if (anchored) body = body.slice(1);
         const hasSlash = anchored || body.includes("/");
         if (!body) continue;
-        try { rules.push({ negated, hasSlash, dirOnly, re: new RegExp(`^${gitignoreGlobToRegexBody(body)}$`) }); }
-        catch { /* skip invalid glob */ }
+        rules.push({ negated, hasSlash, dirOnly, pattern: body });
     }
     return rules;
 }
@@ -148,7 +162,7 @@ function applyGitignoreRulesToRel(relFromScope, baseName, isDir, rules) {
     let ignored = null;
     for (const r of rules) {
         if (r.dirOnly && !isDir) continue;
-        if (r.hasSlash ? r.re.test(relFromScope) : r.re.test(baseName)) ignored = !r.negated;
+        if (r.hasSlash ? matchGlob(r.pattern, relFromScope) : matchGlob(r.pattern, baseName)) ignored = !r.negated;
     }
     return ignored;
 }
@@ -159,7 +173,7 @@ export function createGitignoreMatcher(absRoot) {
         const cached = rulesByDir.get(relDir);
         if (cached !== undefined) return cached;
         const p = relDir ? join(absRoot, relDir, ".gitignore") : join(absRoot, ".gitignore");
-        const raw = existsSync(p) ? tryReadFileSync(p, "utf8") : null;
+        const raw = tryReadFileSync(p, "utf8");
         const rules = raw ? compileGitignoreText(raw) : [];
         rulesByDir.set(relDir, rules);
         return rules;
@@ -230,30 +244,31 @@ function findMatchingIncludePrefix(rel, norm) {
     return null;
 }
 
-function shouldSkipDirSegment(name, bareNames, parentSegments = null) {
-    if (VCS_DIRS.has(name)) return true;
+function shouldSkipDirSegment(name, bareNames, parentRoot = null) {
+    if (VCS_DIRS.has(name) || SENSITIVE_DIR_SEGMENTS.has(String(name).toLowerCase())) return true;
     if (bareNames?.has(name)) return false;
-    if (parentSegments?.length > 0 && CI_CONFIG_ROOTS.has(parentSegments[0])) return CI_SKIP_DIRS.has(name);
+    if (CI_CONFIG_ROOTS.has(parentRoot)) return CI_SKIP_DIRS.has(name);
     return SKIP_DIRS.has(name);
 }
 
 function isSkippedAfterIncludePrefix(rel, matched, norm, isDir) {
     if (rel === matched) return false;
-    const pSegs = matched.split("/").filter(Boolean), tSegs = rel.slice(matched.length + 1).split("/").filter(Boolean);
-    const tDirs = isDir ? tSegs : tSegs.slice(0, -1);
-    return tDirs.some((seg, i) => shouldSkipDirSegment(seg, norm.bareNames, [...pSegs, ...tDirs.slice(0, i)]));
+    const parentRoot = matched.split("/").find(Boolean);
+    const dirs = rel.slice(matched.length + 1).split("/").filter(Boolean);
+    if (!isDir) dirs.pop();
+    return dirs.some((seg, i) => shouldSkipDirSegment(seg, norm.bareNames, parentRoot ?? (i ? dirs[0] : null)));
 }
 
 export function dirVisitMode(relDirPosix, dirName, includes, parentMode = "include") {
     const norm = normalizeWalkIncludes(includes);
     const cleanRel = toPosixPath(relDirPosix || "").replace(/^\.\//, "").replace(/\/+$/, "");
-    if (VCS_DIRS.has(dirName) || (cleanRel && isPlexerInternalPath(cleanRel))) return "skip";
+    if (VCS_DIRS.has(dirName) || SENSITIVE_DIR_SEGMENTS.has(String(dirName).toLowerCase()) || (cleanRel && isPlexerInternalPath(cleanRel))) return "skip";
     const matched = cleanRel ? findMatchingIncludePrefix(cleanRel, norm) : null;
     if (matched) return isSkippedAfterIncludePrefix(cleanRel, matched, norm, true) ? "skip" : "include";
     if (cleanRel && norm.ancestorDirs.has(cleanRel)) return "traverse";
     if (parentMode === "traverse") return "skip";
     const relSegs = cleanRel ? cleanRel.split("/").filter(Boolean) : [];
-    return shouldSkipDirSegment(dirName, norm.bareNames, relSegs.length > 1 ? relSegs.slice(0, -1) : null) ? "skip" : "include";
+    return shouldSkipDirSegment(dirName, norm.bareNames, relSegs.length > 1 ? relSegs[0] : null) ? "skip" : "include";
 }
 
 export function shouldSkipDir(name, includes, relPath = null) {
@@ -274,7 +289,17 @@ function canonicalWalkRoot(dir) {
     return realSt.isDirectory() ? real : abs;
 }
 
+const MAX_RECENT_STAT_CACHE = 20_000;
 const recentStatCache = new Map();
+function putCachedStat(abs, stat) {
+    lruMapSet(recentStatCache, abs, stat, MAX_RECENT_STAT_CACHE);
+}
+function clearCachedStatsForRoot(root) {
+    const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+    for (const key of recentStatCache.keys()) {
+        if (key === root || key.startsWith(prefix)) recentStatCache.delete(key);
+    }
+}
 export function takeCachedStat(abs) {
     const s = recentStatCache.get(abs);
     if (s) { recentStatCache.delete(abs); return s; }
@@ -284,7 +309,7 @@ export function takeCachedStat(abs) {
 function isIndexableFile(abs) {
     const stat = tryLstatSync(abs);
     if (!stat?.isFile() || stat.size > MAX_FILE_BYTES) return false;
-    recentStatCache.set(abs, { size: stat.size, mtimeMs: stat.mtimeMs });
+    putCachedStat(abs, { size: stat.size, mtimeMs: stat.mtimeMs });
     return true;
 }
 
@@ -293,15 +318,14 @@ function skippedPath(path, includes, isDir = false) {
     if (!posix) return false;
     if (isMinifiedBundle(posix) || isPlexerInternalPath(posix)) return true;
     const norm = normalizeWalkIncludes(includes);
-    const segs = posix.split("/").filter(Boolean);
-    const lastSeg = segs[segs.length - 1] || "";
-    const dirSegs = isDir ? segs : segs.slice(0, -1);
-    if ((!isDir && (isSecretFile(lastSeg) || OS_JUNK_FILES.has(lastSeg))) || dirSegs.some((s) => VCS_DIRS.has(s))) return true;
+    const dirSegs = posix.split("/").filter(Boolean);
+    const lastSeg = isDir ? "" : dirSegs.pop() || "";
+    if ((!isDir && (isSensitivePath(posix) || OS_JUNK_FILES.has(lastSeg))) || dirSegs.some((s) => VCS_DIRS.has(s) || SENSITIVE_DIR_SEGMENTS.has(s.toLowerCase()))) return true;
     if (!isDir && norm.exactFiles.has(posix)) return false;
     const matched = findMatchingIncludePrefix(posix, norm);
     if (matched) return isSkippedAfterIncludePrefix(posix, matched, norm, isDir);
     if (isDir && norm.ancestorDirs.has(posix)) return false;
-    return dirSegs.some((seg, i) => shouldSkipDirSegment(seg, norm.bareNames, dirSegs.slice(0, i)));
+    return dirSegs.some((seg, i) => shouldSkipDirSegment(seg, norm.bareNames, i ? dirSegs[0] : null));
 }
 
 function gitVisibleFiles(dir, includes, opts = {}, traversal) {
@@ -342,7 +366,7 @@ function gitVisibleFiles(dir, includes, opts = {}, traversal) {
         if (skippedPath(relFromTop, norm, Boolean(ent.gitlink || ent.nested))) continue;
         if ((ent.gitlink && opts.followSubmodules === true) || (ent.nested && opts.followNestedRepos === true)) {
             if (!existsSync(join(abs, ".git"))) continue;
-            const child = gitVisibleFiles(abs, norm, opts, state) ?? walkFilesystem(abs, norm, state.topRoot, toPosixPath(relFromTop));
+            const child = gitVisibleFiles(abs, norm, opts, state) ?? walkFilesystem(abs, norm, state.topRoot, toPosixPath(relFromTop), "include", null, opts);
             for (const f of child) out.add(f);
         } else if (isIndexableFile(abs)) out.add(abs);
     }
@@ -350,7 +374,7 @@ function gitVisibleFiles(dir, includes, opts = {}, traversal) {
     return [...out].sort();
 }
 
-function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = "include", gitignore = null) {
+function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = "include", gitignore = null, opts = {}) {
     const norm = normalizeWalkIncludes(includes);
     const matcher = gitignore ?? createGitignoreMatcher(rootDir);
     let entries;
@@ -364,24 +388,29 @@ function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = 
             if (mode === "skip") continue;
             const exp = mode === "traverse" || norm.bareNames.has(ent.name) || Boolean(findMatchingIncludePrefix(childRel, norm));
             if (!exp && matcher.isIgnored(childRel, true)) continue;
-            out.push(...walkFilesystem(full, norm, rootDir, childRel, mode, matcher));
+            if ((opts.followSubmodules || opts.followNestedRepos) && existsSync(join(full, ".git"))) {
+                const child = gitVisibleFiles(full, norm, opts, { topRoot: rootDir, activeRoots: new Set([process.platform === "win32" ? rootDir.toLowerCase() : rootDir]) });
+                if (child) { out.push(...child); continue; }
+            }
+            out.push(...walkFilesystem(full, norm, rootDir, childRel, mode, matcher, opts));
         } else if (ent.isFile()) {
-            if (isSecretFile(ent.name) || OS_JUNK_FILES.has(ent.name) || isMinifiedBundle(ent.name)) continue;
+            if (isSensitivePath(childRel) || OS_JUNK_FILES.has(ent.name) || isMinifiedBundle(ent.name)) continue;
             if (parentMode === "traverse" && !norm.exactFiles.has(childRel)) continue;
             const exp = norm.exactFiles.has(childRel) || Boolean(findMatchingIncludePrefix(childRel, norm));
             if (!exp && matcher.isIgnored(childRel, false)) continue;
             const st = tryStatSync(full);
-            if (st && st.size <= MAX_FILE_BYTES) { recentStatCache.set(full, { size: st.size, mtimeMs: st.mtimeMs }); out.push(full); }
+            if (st && st.size <= MAX_FILE_BYTES) { putCachedStat(full, { size: st.size, mtimeMs: st.mtimeMs }); out.push(full); }
         }
     }
     return out;
 }
 
 export function walkDir(dir, includes, opts = {}) {
-    recentStatCache.clear();
     const requested = resolve(dir);
     const root = canonicalWalkRoot(requested);
-    const files = gitVisibleFiles(root, includes, opts) ?? walkFilesystem(root, includes);
+    clearCachedStatsForRoot(requested);
+    if (root !== requested) clearCachedStatsForRoot(root);
+    const files = gitVisibleFiles(root, includes, opts) ?? walkFilesystem(root, includes, root, "", "include", null, opts);
     if (requested === root) return files;
     const out = [];
     for (const abs of files) {
@@ -389,7 +418,7 @@ export function walkDir(dir, includes, opts = {}) {
         if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
         const mapped = join(requested, rel);
         const st = recentStatCache.get(abs);
-        if (st) { recentStatCache.delete(abs); recentStatCache.set(mapped, st); }
+        if (st) { recentStatCache.delete(abs); putCachedStat(mapped, st); }
         out.push(mapped);
     }
     return out;

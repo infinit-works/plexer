@@ -18,7 +18,7 @@ export const DEFAULT_MAX_NON_CODE_FILES = 5000;
 const DOC_EXT_RE = /\.(?:md|mdx|rst|adoc|asciidoc)$/i;
 const WEB_EXT_RE = /\.(?:html?|css|scss|sass|less|styl|pcss)$/i;
 const ASSET_EXT_RE = /\.(?:svg|png|jpe?g|gif|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|flac|pdf|wasm|gresources|glb|gltf|fbx)$/i;
-const CONFIG_EXT_RE = /\.(?:json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|xml|lock|lockb)$/i;
+const CONFIG_EXT_RE = /\.(?:json|jsonc|json5|ya?ml|toml|ini|cfg|conf|properties|xml|lock|lockb|prisma|graphql|gql|proto)$/i;
 const WORKFLOW_LOWER_RE = /^(?:\.github\/workflows\/[^/]+\.ya?ml|\.github\/actions\/.+\/action\.ya?ml|\.github\/scripts\/.+|\.gitlab-ci\.yml|\.gitlab\/.+\.ya?ml|\.circleci\/config\.yml|\.circleci\/.+\.ya?ml|azure-pipelines(?:\.[^/]+)?\.ya?ml|\.buildkite\/[^/]+\.ya?ml|\.pre-commit-config\.ya?ml|\.?lefthook\.yml)$/i;
 const MANIFEST_PATTERN_RE = /^(?:(?:ts|js)config(?:\.[^/]+)?\.json|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml|dockerfile(?:\.[^/]+)?|(?:build|settings)\.gradle(?:\.kts)?)$/i;
 const FIXTURE_DIR_RE = /(?:^|\/)(?:fixtures|__fixtures__|testdata|__testdata__)(?:\/|$)/i;
@@ -207,6 +207,7 @@ export function listRepoFiles(root, opts = {}) {
         return entry;
     });
     const nonCode = [];
+    const totalNonCode = NON_CODE_CAP_PRIORITY.reduce((sum, cat) => sum + byCategory[cat].length, 0);
     let remaining = Number.isFinite(opts.maxNonCodeFiles) ? opts.maxNonCodeFiles : DEFAULT_MAX_NON_CODE_FILES;
     for (const cat of NON_CODE_CAP_PRIORITY) {
         if (remaining <= 0)
@@ -216,22 +217,23 @@ export function listRepoFiles(root, opts = {}) {
         remaining -= slice.length;
     }
     nonCode.sort((a, b) => compareUtf16(a.relPath, b.relPath));
-    return { all, nonCode, byCategory, fileSet, dirSet, adapters };
+    return { all, nonCode, nonCodeTruncated: totalNonCode > nonCode.length, byCategory, fileSet, dirSet, adapters };
 }
 
 export function listSourceFiles(root, outDir, repoFiles, onlyDirs, extensions, opts = {}) {
     const absRoot = resolve(root);
-    const walkCfg = readWalkConfig(absRoot, outDir);
-    const walked = repoFiles ?? walkDir(root, walkCfg.includeDirs, {
+    const absOut = resolve(outDir);
+    const walkCfg = readWalkConfig(absRoot, absOut);
+    const walked = repoFiles ?? walkDir(absRoot, walkCfg.includeDirs, {
         followSubmodules: walkCfg.followSubmodules,
         followNestedRepos: walkCfg.followNestedRepos,
     });
-    const outPrefix = outDir.endsWith(sep) ? outDir : `${outDir}${sep}`;
+    const outPrefix = absOut.endsWith(sep) ? absOut : `${absOut}${sep}`;
     const extSet = extensions?.length > 0 ? new Set(extensions.map(normExt)) : null;
     const scoped = filterByOnlyDirs(
-        walked.filter((f) => f !== outDir && !f.startsWith(outPrefix)
+        walked.filter((f) => f !== absOut && !f.startsWith(outPrefix)
             && (!extSet || extSet.has(extname(f).toLowerCase())) && isCodeSourceFile(f)),
-        root, onlyDirs,
+        absRoot, onlyDirs,
     );
     return filterOutNestedFixtureSubprojects(scoped, absRoot, {
         onlyDirs,
@@ -242,14 +244,15 @@ export function listSourceFiles(root, outDir, repoFiles, onlyDirs, extensions, o
 }
 
 export function listSourceStats(root, outDir, repoFiles, onlyDirs, extensions, opts = {}) {
+    const absRoot = resolve(root);
     const out = [];
-    for (const abs of listSourceFiles(root, outDir, repoFiles, onlyDirs, extensions, opts)) {
+    for (const abs of listSourceFiles(absRoot, outDir, repoFiles, onlyDirs, extensions, opts)) {
         let s = takeCachedStat(abs);
         if (!s) {
             try { s = statSync(abs); }
             catch { continue; }
         }
-        out.push({ abs, rel: relPosix(root, abs), size: s.size, mtimeMs: s.mtimeMs });
+        out.push({ abs, rel: relPosix(absRoot, abs), size: s.size, mtimeMs: s.mtimeMs });
     }
     return out;
 }

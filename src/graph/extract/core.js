@@ -7,6 +7,7 @@ import { contentHash, fileResidual, mintId, searchBody } from "../../util/id.js"
 import { extractLeadingSummary } from "./ast.js";
 import { collectBindings, resolveRecvFactory, resolveRecvType } from "./bindings.js";
 import { collectShadowedLocals, sameSyntaxNode } from "./shadow.js";
+import { MAX_AST_DEPTH, MAX_MEMBER_CHAIN_DEPTH } from "./lang-helpers.js";
 import { isNodeExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
 import { loadWasmLanguage, parseWasm } from "../generic.js";
@@ -250,7 +251,7 @@ function emitExtractedCallEdge(node, ctx, edges, spec) {
     const imported = !c.viaMember ? ctx.importedSymbols.get(c.name) : undefined;
     const recvDefaultImp = recvType ? ctx.importedSymbols.get(recvType) : undefined;
     const { nsImported, nsSpec, nsFallbackSpec, subModule } = resolveCallNamespaceMeta(c, recvType, ctx, spec);
-    const recvTypeArgs = c.recvTypeArgs ?? (recvType && c.receiver ? resolveReceiverTypeArgs(c.receiver, ctx) : undefined);
+    const recvTypeArgs = c.recvTypeArgs ?? flatFactory?.typeArgs ?? (recvType && c.receiver ? resolveReceiverTypeArgs(c.receiver, ctx) : undefined);
     const effectiveSpec = imported?.specifier ?? imported?.fallbackSpecifier ?? nsSpec;
     const effectiveFallbackSpec = imported?.fallbackSpecifier ?? nsFallbackSpec;
     const argCount = spec.argCount?.(node);
@@ -397,7 +398,8 @@ function emitImportedIdentifierRefEdge(node, callTypes, ctx, edges) {
     edges.push(withSite({ source: ctx.parentId, relation: "references", name: nameText, sameFileOnly: true, file: ctx.rel }, node));
 }
 
-function walk(node, ctx, out, edges, minted, spec) {
+function walk(node, ctx, out, edges, minted, spec, depth = 0) {
+    if (!node || depth > MAX_AST_DEPTH) return;
     const t = node.type;
     if (t === "identifier" && node.namedChildCount === 0 && !spec.callTypes.has(t)) {
         const nameText = ctx.source.slice(node.startIndex, node.endIndex);
@@ -417,13 +419,12 @@ function walk(node, ctx, out, edges, minted, spec) {
             emitExtractedCallEdge(node, ctx, edges, spec);
         } else if (t === "identifier") {
             emitImportedIdentifierRefEdge(node, spec.callTypes, ctx, edges);
-        } else if (!(t === "member_expression" && ctx._canSkipMemberRef)) {
+        } else if (!(t === "member_expression" && ctx._canSkipMemberRef && !ctx.enclosingClass)) {
             spec.emitMemberRefEdge?.(node, ctx, edges);
         }
     }
-    if (node.namedChildCount > 0) {
-        for (const child of node.namedChildren) walk(child, ctx, out, edges, minted, spec);
-    }
+    const count = node.namedChildCount ?? 0;
+    for (let i = 0; i < count; i++) walk(node.namedChild(i), ctx, out, edges, minted, spec, depth + 1);
 }
 
 function walkNamedChildren(children, ctx, out, edges, minted, spec) {
@@ -464,6 +465,7 @@ export function createDepthExtractor(specsByLang) {
                 nodes: [makeFileNode(rel, source, Math.max(1, source.split("\n").length), opts)],
                 rawEdges: [],
                 ...(parseMeta.timedOut ? { warning: formatParseTimeoutWarning(rel, parseMeta.timeoutMs) } : {}),
+                ...(!parseMeta.timedOut && parseMeta.error ? { warning: `${rel}: ${parseMeta.error}` } : {}),
             };
         }
         let nodes;
@@ -478,10 +480,10 @@ export function createDepthExtractor(specsByLang) {
             nodes = [makeFileNode(rel, source, root.endPosition.row + 1, opts)];
             rawEdges = [];
             ctx = {
-                rel, source, lines: source.split("\n"), lang, kinds: spec.kinds,
+                rel, source, lines: source.split("\n"), lang, kinds: spec.kinds, adapters: opts?.adapters ?? null,
                 scope: [], enclosingKind: null, parentId: rel, bindings, enclosingClass: null,
                 goReceiverVar: null, importedSymbols, pyAllExports: EMPTY_SET,
-                shadowedNames: EMPTY_SET, nonCallableShadows: EMPTY_SET, defaultExportNames: new Set(),
+                shadowedNames: EMPTY_SET, nonCallableShadows: EMPTY_SET, exportedNames: new Set(), defaultExportNames: new Set(),
                 rR6Access: null, rGenerics: EMPTY_SET, rSuperClass: null,
                 varTypeArgs: null, extraVarTypes: null, extraReturnTypes: null, varRecvChains: null,
                 sameFileCallables: null,
@@ -505,9 +507,11 @@ export function createDepthExtractor(specsByLang) {
         } finally {
             root._tree?.delete?.();
         }
-        if (ctx.defaultExportNames.size > 0) {
+        if (ctx.exportedNames.size > 0 || ctx.defaultExportNames.size > 0) {
             for (const n of nodes) {
-                if (n.kind !== "file" && !n.id.slice(rel.length + 1).includes(".") && ctx.defaultExportNames.has(n.name)) {
+                if (n.kind === "file" || n.id.slice(rel.length + 1).includes(".")) continue;
+                if (ctx.exportedNames.has(n.name)) n.exported = true;
+                if (ctx.defaultExportNames.has(n.name)) {
                     n.exported = true;
                     n.defaultExport = true;
                 }
@@ -519,7 +523,7 @@ export function createDepthExtractor(specsByLang) {
 }
 
 export function extractNavigationChain(nav, selfNodeType, selfName, depth = 0) {
-    if (!nav || depth > 4) return undefined;
+    if (!nav || depth > MAX_MEMBER_CHAIN_DEPTH) return undefined;
     if (nav.type === "simple_identifier") return nav.text;
     if (nav.type === selfNodeType) return selfName;
     if (nav.type === "super_expression") return "super";

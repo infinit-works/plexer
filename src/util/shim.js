@@ -7,12 +7,27 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_PKG_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
+let shimTmpSeq = 0;
+
 function resolveShimCacheDir(opts = {}) {
     if (opts.xdgCacheHome) return join(opts.xdgCacheHome, 'plexer', 'bin');
     if (opts.home) return join(opts.home, '.cache', 'plexer', 'bin');
     const env = opts.env ?? process.env;
     if (env?.XDG_CACHE_HOME) return join(env.XDG_CACHE_HOME, 'plexer', 'bin');
+    if (env?.HOME) return join(env.HOME, '.cache', 'plexer', 'bin');
     return join(homedir(), '.cache', 'plexer', 'bin');
+}
+
+function escapeC99StringLiteral(str) {
+    let out = '"';
+    for (let i = 0; i < str.length; i++) {
+        const code = str.charCodeAt(i);
+        if (code === 0x5c) out += '\\\\';
+        else if (code === 0x22) out += '\\"';
+        else if (code < 0x20 || code === 0x7f) out += `\\${code.toString(8).padStart(3, '0')}`;
+        else out += str[i];
+    }
+    return `${out}"`;
 }
 
 export function resolveShimPath(opts = {}) {
@@ -85,7 +100,7 @@ export function buildNativeShim(opts = {}) {
 
     const outDir = dirname(shimPath);
     mkdirSync(outDir, { recursive: true });
-    const suffix = `${process.pid}.${Date.now()}`;
+    const suffix = `${process.pid}.${Date.now()}.${++shimTmpSeq}`;
     const tmpBin = `${shimPath}.tmp.${suffix}`;
     const tmpSha = `${shimPath}.sha256.tmp.${suffix}`;
 
@@ -95,7 +110,7 @@ export function buildNativeShim(opts = {}) {
         '-Wall',
         '-Wextra',
         '-Werror',
-        `-DPLEXER_PKG_ROOT=${JSON.stringify(pkgRoot)}`,
+        `-DPLEXER_PKG_ROOT=${escapeC99StringLiteral(pkgRoot)}`,
         '-o',
         tmpBin,
         srcFile,

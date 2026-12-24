@@ -1,8 +1,9 @@
 /**
  * Marker-activated ecosystem adapters (AI harness, Roblox/Luau).
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { basename, join, posix } from "node:path";
+import { isWithinRoot } from "../util/fs.js";
 import { toPosixPath } from "../util/paths.js";
 
 const AI_MARKER_DIRS = [".gemini", ".claude", ".claude-plugin", ".agents"];
@@ -38,6 +39,28 @@ function tryReadDir(dir, withFileTypes = false) {
     }
 }
 
+/** Validate and normalize a repo-relative docs directory from config files (rejecting escapes/control chars). */
+export function normalizeDocsDir(raw, fallback = "docs") {
+    const pick = typeof raw === "string" && raw.trim() ? raw.trim() : fallback;
+    if (!pick || /[\0-\x1f\x7f]/.test(pick)) return null;
+    const slashed = pick.replace(/\\/g, "/");
+    if (slashed.startsWith("/") || /^[A-Za-z]:\//.test(slashed)) return null;
+    const norm = posix.normalize(slashed).replace(/^\.\//, "").replace(/\/+$/, "");
+    if (!norm || norm === ".." || norm.startsWith("../")) return null;
+    return norm === "." ? "" : norm;
+}
+
+function isAiHarnessRelPath(rel, lower) {
+    if (lower.includes("/.claude-plugin/") || AI_PREFIXES.some((p) => lower.startsWith(p))) return true;
+    const parts = lower.split("/");
+    const base = parts[parts.length - 1];
+    if (parts.length === 1) return AI_BASENAMES.has(base) || base === "agents.md" || base === "claude.md";
+    if (lower === "hooks/hooks.json") return true;
+    if (parts.length === 3 && ((parts[0] === "skills" && base === "skill.md") || (parts[0] === "sidecars" && base === "sidecar.json") || (parts[0] === "plugins" && base === "plugin.json"))) return true;
+    if (parts.length === 4 && parts[0] === "plugins" && parts[2] === "hooks" && base === "hooks.json") return true;
+    return false;
+}
+
 function detectFromRelFiles(relFiles) {
     let aiHarness = false;
     let roblox = false;
@@ -45,10 +68,7 @@ function detectFromRelFiles(relFiles) {
         const rel = toPosixPath(raw).replace(/^\.\//, "");
         const lower = rel.toLowerCase();
         const base = posix.basename(lower);
-        if (!aiHarness && (
-            AI_BASENAMES.has(base) || rel === "AGENTS.md" || rel === "CLAUDE.md"
-            || lower.includes("/.claude-plugin/") || AI_PREFIXES.some((p) => lower.startsWith(p))
-        ))
+        if (!aiHarness && isAiHarnessRelPath(rel, lower))
             aiHarness = true;
         if (!roblox && (ROBLOX_MANIFEST_NAMES.has(base) || base.endsWith(".project.json") || lower.startsWith(".luaudocs/")))
             roblox = true;
@@ -75,7 +95,8 @@ function detectFromRootDir(absRoot) {
     const aiHarness = AI_MARKER_DIRS.some((d) => existsSync(join(absRoot, d)))
         || AI_MARKER_FILES.some((f) => existsSync(join(absRoot, f)))
         || Object.entries(AI_CONTAINER_MARKERS).some(([c, m]) => hasAiContainerMarker(absRoot, c, m));
-    const roblox = existsSync(join(absRoot, ".luaudocs"))
+    const isDir = (p) => Boolean(statSync(p, { throwIfNoEntry: false })?.isDirectory());
+    const roblox = isDir(join(absRoot, ".luaudocs"))
         || ROBLOX_MARKER_FILES.some((f) => existsSync(join(absRoot, f)))
         || tryReadDir(absRoot).some((f) => f.toLowerCase().endsWith(".project.json"));
     return { aiHarness, roblox };
@@ -133,12 +154,16 @@ export function detectAdapterDocsSites(absRoot, adapters, helpers) {
     const luauPath = join(absRoot, "luaudocs.toml");
     const luauText = existsSync(luauPath) ? readSmallText(luauPath) : null;
     if (luauText !== null) {
-        const cleanDir = (extractTomlSectionString(luauText, "docs", "dir") || ".luaudocs")
-            .replace(/^\.\//, "").replace(/\/+$/, "");
-        if (existsSync(join(absRoot, cleanDir)))
-            pushDocsSite(sites, seenRoots, cleanDir, [`${cleanDir}/public`, "public"], extractTomlSectionString(luauText, "docs", "url"), "luaudocs.toml");
+        const cleanDir = normalizeDocsDir(extractTomlSectionString(luauText, "docs", "dir"), ".luaudocs");
+        if (cleanDir !== null) {
+            const absDir = cleanDir ? join(absRoot, cleanDir) : absRoot;
+            if (isWithinRoot(absDir, absRoot) && existsSync(absDir)) {
+                const pubDirs = cleanDir ? [`${cleanDir}/public`, "public"] : ["public"];
+                pushDocsSite(sites, seenRoots, cleanDir, pubDirs, extractTomlSectionString(luauText, "docs", "url"), "luaudocs.toml");
+            }
+        }
     }
-    else if (existsSync(join(absRoot, ".luaudocs"))) {
+    else if (statSync(join(absRoot, ".luaudocs"), { throwIfNoEntry: false })?.isDirectory()) {
         pushDocsSite(sites, seenRoots, ".luaudocs", [".luaudocs/public", "public"], null, null);
     }
     const mwPath = join(absRoot, "moonwave.toml");

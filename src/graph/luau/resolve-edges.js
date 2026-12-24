@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { getRobloxLoaderFallbacks } from "../adapters.js";
 import { moduleStem } from "../../context/symbol-query.js";
 import { ensureMapSet, GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../../util/id.js";
-import { isDependencyPath, pathUnderPrefix, pushMap } from "../../util/paths.js";
+import { isDependencyPath, isTestPath, pathUnderPrefix, pushMap } from "../../util/paths.js";
 import { discoverManifestMounts } from "../manifest-mounts.js";
 import { isInitLuau } from "./ast-utils.js";
 import {
@@ -14,13 +14,14 @@ import { LUAU_PRIMITIVE_TYPES, LUAU_STDLIB_TABLES } from "./normalize.js";
 const PRIMITIVE_RETURN_TYPES = new Set([...LUAU_PRIMITIVE_TYPES, "void"]);
 const isPosInt = (v) => typeof v === "number" && Number.isInteger(v) && v > 0;
 const edgeSitesOf = (e) => [...(Array.isArray(e?.sites) ? e.sites.filter(isPosInt) : []), ...(isPosInt(e?.line) ? [e.line] : [])];
-const isTestLuauPath = (p) => /(?:^|\/)(?:test|tests|spec|specs|__tests__|bench|benchmarks|fixtures|\.sert)\//i.test(String(p || "").replace(/\\/g, "/")) || /\.(?:spec|test)\.(?:luau|lua)$/i.test(String(p || ""));
+const isTestLuauPath = (p) => isTestPath(String(p || "").replace(/\\/g, "/"));
+const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isDepLuauPath = (p, depPrefixes = []) => { const n = String(p || "").replace(/\\/g, "/"); return isDependencyPath(n) || depPrefixes.some((pf) => pathUnderPrefix(n, pf)); };
 const isLuauNodePath = (p, set) => Boolean(p && (p.endsWith(".luau") || set?.has(p)));
 
 function pickUniqueLuauCandidate(cands, preferFirstParty = true) {
     if (cands.length === 1) return cands[0];
-    if (cands.length <= 1) return null;
+    if (cands.length === 0) return null;
     if (preferFirstParty) {
         const fp = cands.filter((n) => !n.dependency);
         if (fp.length === 1) return fp[0];
@@ -60,7 +61,7 @@ function buildLuauResolutionIndex(nodes, opts, luauFileSet) {
     const barrelRoutes = new Map(), barrelInstancePaths = new Map(), barrelFileSet = new Set(), barrelTableNames = new Set();
     const fileNodes = nodes.filter((n) => n.kind === "file").sort((a, b) => {
         const ar = isInitLuau(a.path) && a.path.split("/").length <= 2 ? 0 : 1, br = isInitLuau(b.path) && b.path.split("/").length <= 2 ? 0 : 1;
-        return ar - br || a.path.length - b.path.length || a.path.localeCompare(b.path);
+        return ar - br || a.path.length - b.path.length || cmpStr(a.path, b.path);
     });
     for (const n of fileNodes) {
         const isLuau = n.path.endsWith(".luau") || n.luauMode;
@@ -81,11 +82,11 @@ function buildLuauResolutionIndex(nodes, opts, luauFileSet) {
     }
     const symIdx = indexLuauSymbolNodes(nodes, hasProd, barrelFileSet);
     const configFiles = Array.isArray(opts?.configFiles) ? opts.configFiles : null;
-    const { aliases, luaurcByDir } = readLuaurcAliases(opts?.root, allDirs, configFiles);
-    const rojoMounts = readRojoMounts(opts?.root, allDirs, configFiles);
-    readPackageManagerAliases(opts?.root, allDirs, aliases, rojoMounts, configFiles);
+    const { aliases, luaurcByDir } = opts?.root ? readLuaurcAliases(opts.root, allDirs, configFiles) : { aliases: new Map(), luaurcByDir: new Map() };
+    const rojoMounts = opts?.root ? readRojoMounts(opts.root, allDirs, configFiles) : new Map();
+    if (opts?.root) readPackageManagerAliases(opts.root, allDirs, aliases, rojoMounts, configFiles);
     return {
-        byId, luauFileSet, ...symIdx, importedByFile: new Map(), specCache: new Map(),
+        byId, luauFileSet, adapters: opts?.adapters ?? null, ...symIdx, importedByFile: new Map(), specCache: new Map(),
         allDirs, luauFiles, luauFilesByParentDir, barrelRoutes, barrelInstancePaths, barrelFileSet, barrelTableNames,
         aliases, luaurcByDir, rojoMounts,
     };
@@ -136,8 +137,9 @@ function resolveLuauInstanceRefs(luauRaw, idx, direct, emit) {
         const mountKey = [candRel, `src/${cleanRel}`, cleanRel, posix.basename(candRel)].find((k) => idx.rojoMounts.has(k));
         if (!mountKey) continue;
         const phys = idx.rojoMounts.get(mountKey);
+        const coreFallbacks = idx.adapters?.roblox ? [`${phys}/Core/init.lua`, `${phys}/Core/init.luau`] : [];
         const target = checkDirectLuauCandidates(phys, idx.byId)
-            ?? [...getRobloxLoaderFallbacks(phys, { roblox: true }), `${phys}/Core/init.lua`, `${phys}/Core/init.luau`, `${phys}/src/init.luau`, `${phys}/src/init.lua`].find((c) => idx.byId.has(c))
+            ?? [...getRobloxLoaderFallbacks(phys, idx.adapters), ...coreFallbacks, `${phys}/src/init.luau`, `${phys}/src/init.lua`].find((c) => idx.byId.has(c))
             ?? idx.luauFiles.find((n) => pathUnderPrefix(n.path, phys) && isInitLuau(n.path))?.path
             ?? idx.luauFiles.find((n) => pathUnderPrefix(n.path, phys))?.path;
         if (target && !direct.get(e.file)?.has(target)) emit(e.source, target, "references", "extracted", false, sites);
@@ -153,7 +155,7 @@ function resolveLuauImportsPass(luauRaw, idx, factoryClasses, emit) {
             const target = resolveSpec(e.specifier, e.file, idx);
             if (idx.byId.has(target)) { emit(e.source, target, "imports", "extracted", Boolean(e.typeOnly), sites); recImp(e.file, target); }
         } else if (e.relation === "imports_children" && e.specifier) {
-            const dir = resolveLuauDirSpecifier(e.specifier, e.file, idx.allDirs, idx.rojoMounts, idx.barrelInstancePaths);
+            const dir = resolveLuauDirSpecifier(e.specifier, e.file, idx.allDirs, idx.rojoMounts, idx.barrelInstancePaths, idx.aliases, idx.luaurcByDir);
             for (const n of dir ? (idx.luauFilesByParentDir.get(dir) ?? []) : []) {
                 emit(e.file, n.path, "imports", "inferred", false, sites);
                 recImp(e.file, n.path);
@@ -165,6 +167,7 @@ function resolveLuauImportsPass(luauRaw, idx, factoryClasses, emit) {
         }
     }
     resolveLuauInstanceRefs(luauRaw, idx, direct, emit);
+    // Intentionally cap import closure at 1 transitive re-export hop (matches resolve/imports.js).
     for (const [f, set] of direct) {
         const closure = new Set(set);
         for (const imp of set) for (const hop of direct.get(imp) ?? []) closure.add(hop);
@@ -314,7 +317,8 @@ function resolveLuauCallOrRefEdge(e, idx, factoryClasses, emit) {
 
 export function resolveLuauEdges(nodes, rawEdges, addEdge, opts = {}) {
     const luauFileSet = new Set(nodes.filter((n) => n.kind === "file" && (n.path.endsWith(".luau") || n.luauMode)).map((n) => n.path));
-    const luauRaw = rawEdges.filter((e) => e.file && (e.file.endsWith(".luau") || luauFileSet.has(e.file)));
+    const conePathSet = opts?.conePaths ? (opts.conePaths instanceof Set ? opts.conePaths : new Set(opts.conePaths)) : null;
+    const luauRaw = rawEdges.filter((e) => e.file && (e.file.endsWith(".luau") || luauFileSet.has(e.file)) && (!conePathSet || conePathSet.has(e.file)));
     if (!luauRaw.length) return;
     const idx = buildLuauResolutionIndex(nodes, opts, luauFileSet), factoryClasses = new Map(), pending = new Map();
     const emit = (source, target, relation, confidence, typeOnly = false, sites = null) => {

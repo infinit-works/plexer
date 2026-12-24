@@ -2,7 +2,8 @@
 import { scopeLabel } from "../context/scopes.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { plural } from "../util/spans.js";
-import { isRedundantSnippet } from "./text-helpers.js";
+import { markdownFence } from "./ask-cache.js";
+import { isRedundantSnippet, isRepeatedCaller } from "./text-helpers.js";
 
 function filterDisplayRelated(h) {
     if (!h.related?.length) return [];
@@ -14,7 +15,7 @@ function filterDisplayRelated(h) {
         const r = item.lastIndexOf(")");
         if (l < 0 || r <= l) return true;
         const ptr = item.slice(l + 1, r);
-        return !helperSet?.has(ptr) && !(item.startsWith("← ") && callSites?.some((cs) => cs.includes(ptr)));
+        return !helperSet?.has(ptr) && !isRepeatedCaller(item, callSites);
     });
 }
 
@@ -51,7 +52,7 @@ export function formatAsk(r, opts = {}) {
         for (const h of r.hits) {
             const tail = h.snippet && !isRedundantSnippet(h.snippet, h.code, h.pointer) ? ` — ${h.snippet}` : "";
             lines.push(`- ${h.title}  ${h.pointer}  (${h.relation})${tail}`);
-            if (h.code) lines.push("", "```", h.code, "```", "");
+            if (h.code) { const f = markdownFence(h.code); lines.push("", f, h.code, f, ""); }
         }
     } else {
         r.hits.forEach((h, i) => {
@@ -67,7 +68,7 @@ export function formatAsk(r, opts = {}) {
             if (h.callSites?.length) {
                 lines.push(`   call sites (${h.callSites.length}):`, ...h.callSites.map((cs) => `     ← ${cs}`));
             }
-            if (h.code) lines.push("", "```", h.code, "```");
+            if (h.code) { const f = markdownFence(h.code); lines.push("", f, h.code, f); }
             lines.push("");
         });
         if (r.scopes) {

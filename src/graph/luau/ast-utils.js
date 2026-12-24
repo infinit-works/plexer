@@ -3,9 +3,30 @@ import { HIGHER_ORDER_DEF_WRAPPERS } from "./normalize.js";
 
 const TABLE_WRAPPER_FNS = new Set(["table.freeze", "setmetatable", "table.clone"]);
 
+const INIT_LUAU_RE = /^init(?:\.(?:client|server))?\.(?:luau|lua)$/i;
+
 export const nodeLine = (node) => (typeof node?.startPosition?.row === "number" && node.startPosition.row >= 0 ? node.startPosition.row + 1 : undefined);
-export const isInitLuau = (rel) => { const b = posix.basename(rel); return b === "init.luau" || b === "init.lua" || b.startsWith("init."); };
+export const isInitLuau = (rel) => INIT_LUAU_RE.test(posix.basename(rel));
 export const isChunkReturnedFunction = (fn) => Boolean(fn?.type === "function_definition" && fn.parent?.type === "expression_list" && fn.parent.parent?.type === "return_statement" && fn.parent.parent.parent?.type === "chunk");
+
+/** Extract LHS variables paired with optional type annotations using raw child indices (skipping `:` and `,`). */
+export function extractLuauAssignmentVars(vars) {
+    if (vars?.type !== "variable_list") return [];
+    const out = [];
+    const count = vars.childCount ?? 0;
+    for (let i = 0; i < count; i++) {
+        if (vars.fieldNameForChild(i) !== "name") continue;
+        const node = vars.child(i);
+        if (!node) continue;
+        let typeNode = null;
+        if (i + 2 < count && vars.child(i + 1)?.type === ":" && vars.child(i + 2)?.isNamed) {
+            typeNode = vars.child(i + 2);
+            i += 2;
+        }
+        out.push({ node, typeNode });
+    }
+    return out;
+}
 
 export function isInsideNestedFunction(node) {
     for (let p = node.parent; p; p = p.parent) {
@@ -207,6 +228,7 @@ export function evalInstancePath(rawNode, instancePaths, isBarrelTarget, paramNa
     if (node.type === "identifier") {
         if (node.text === "script") return { base: "script", parents: 0, parts: [] };
         if (node.text === "game") return { base: "root", parents: 0, parts: [] };
+        if (node.text === "workspace") return { base: "root", parents: 0, parts: ["Workspace"] };
         const b = instancePaths?.get(node.text);
         return b ? { base: b.base, parents: b.parents, parts: [...b.parts] } : null;
     }
@@ -248,7 +270,8 @@ export function extractRequireSpec(rawNode, instancePaths, isBarrelTarget) {
     const fn = unwrapExpr(node.childForFieldName("name")), args = node.childForFieldName("arguments");
     if (fn?.type !== "identifier" || !args) return null;
     const argNode = fn.text === "require" ? args.namedChild(0)
-        : ((fn.text === "pcall" || fn.text === "xpcall") && unwrapExpr(args.namedChild(0))?.text === "require") ? args.namedChild(1) : null;
+        : (fn.text === "pcall" && unwrapExpr(args.namedChild(0))?.text === "require") ? args.namedChild(1)
+            : (fn.text === "xpcall" && unwrapExpr(args.namedChild(0))?.text === "require") ? args.namedChild(2) : null;
     const n = unwrapExpr(argNode);
     if (!n) return null;
     return extractStringLiteral(n) ?? instancePathToSpec(evalInstancePath(n, instancePaths, isBarrelTarget));

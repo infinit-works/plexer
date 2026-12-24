@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { copyFileReflinkSafe, tryRmSync, tryStatSync } from "../util/fs.js";
+import { copyFileReflinkSafe, tryLstatSync, tryRmSync, tryStatSync } from "../util/fs.js";
 import { readCheckoutHeadSha, readGitFilePointer } from "../util/git.js";
 import { CACHE_DIR, contextDirFor, toPosixPath } from "../util/paths.js";
 import { DatabaseSync, sqliteHasGraph, sqliteStorePath } from "./sqlite-store.js";
@@ -20,12 +20,14 @@ export function detectGitWorktree(repoRoot) {
         const ptr = readGitFilePointer(absRoot);
         if (!ptr || !ptr.commonDir || basename(dirname(ptr.gitDir)) !== "worktrees") return none;
         const worktreeName = basename(ptr.gitDir);
-        if (basename(ptr.commonDir) !== ".git" || !statSync(ptr.commonDir).isDirectory()) return none;
+        const isDotGit = basename(ptr.commonDir) === ".git";
+        const isBare = !isDotGit && Boolean(tryStatSync(join(ptr.commonDir, "HEAD"))?.isFile());
+        if ((!isDotGit && !isBare) || !statSync(ptr.commonDir).isDirectory()) return none;
         const expected = join(ptr.commonDir, "worktrees", worktreeName);
         if (!existsSync(expected) || realpathSync(expected) !== realpathSync(ptr.gitDir)) return none;
-        const parentRoot = dirname(ptr.commonDir);
+        const parentRoot = isBare ? ptr.commonDir : dirname(ptr.commonDir);
         if (resolve(parentRoot) === absRoot) return none;
-        return { isWorktree: true, worktreeRoot: absRoot, parentRoot, gitDir: ptr.gitDir, commonDir: ptr.commonDir, worktreeName };
+        return { isWorktree: true, worktreeRoot: absRoot, parentRoot, gitDir: ptr.gitDir, commonDir: ptr.commonDir, worktreeName, ...(isBare ? { bare: true } : {}) };
     } catch { return none; }
 }
 
@@ -116,10 +118,10 @@ export function collectWorktreeGitDelta(worktreeRoot, parentRoot = null, opts = 
     parsePorcelainStatusZ(statusRaw, modifiedSet, addedSet, deletedSet);
 
     for (const rel of [...deletedSet]) {
-        if (existsSync(join(absWorktree, rel))) { deletedSet.delete(rel); modifiedSet.add(rel); }
+        if (tryLstatSync(join(absWorktree, rel))) { deletedSet.delete(rel); modifiedSet.add(rel); }
     }
     for (const rel of [...addedSet, ...modifiedSet]) {
-        if (!existsSync(join(absWorktree, rel))) { addedSet.delete(rel); modifiedSet.delete(rel); deletedSet.add(rel); }
+        if (!tryLstatSync(join(absWorktree, rel))) { addedSet.delete(rel); modifiedSet.delete(rel); deletedSet.add(rel); }
     }
     const modified = [...modifiedSet].sort(), added = [...addedSet].sort(), deleted = [...deletedSet].sort();
     return { modified, added, deleted, dirtyFiles: [...new Set([...modified, ...added])].sort(), parentHead, worktreeHead: wtHead, headDiffers };
@@ -138,47 +140,64 @@ function cleanupSqliteSidecars(path, includeMain = false) {
     tryRmSync(`${path}-shm`);
 }
 
+const isSqliteOrFsError = (err) => Boolean(err && typeof err === "object" && ("code" in err || "errcode" in err || /sqlite/i.test(String(err.message ?? ""))));
+
+function validateSqliteSnapshot(dbPath) {
+    let db = null;
+    try {
+        if (!existsSync(dbPath) || statSync(dbPath).size === 0) return false;
+        db = new DatabaseSync(dbPath, { readOnly: true });
+        const qc = db.prepare("PRAGMA quick_check(1)").get();
+        const qcVal = qc ? Object.values(qc)[0] : null;
+        if (String(qcVal ?? "").toLowerCase() !== "ok") return false;
+        return Boolean(db.prepare("SELECT value FROM meta WHERE key = 'graph_version'").get());
+    } catch (err) {
+        if (!isSqliteOrFsError(err)) throw err;
+        if (process.env.PLEXER_DEBUG) console.warn(`[plexer] worktree snapshot validation failed (${dbPath}): ${err.message ?? err}`);
+        return false;
+    } finally {
+        try { db?.close(); } catch { /* ignore */ }
+    }
+}
+
+function vacuumIntoSnapshot(parentDbPath, tmpDest) {
+    let srcDb = null;
+    cleanupSqliteSidecars(tmpDest, true);
+    try {
+        srcDb = new DatabaseSync(parentDbPath, { readOnly: true });
+        srcDb.exec(`VACUUM INTO '${tmpDest.replace(/'/g, "''")}'`);
+    } catch (err) {
+        if (!isSqliteOrFsError(err)) throw err;
+        cleanupSqliteSidecars(tmpDest, true);
+        return false;
+    } finally {
+        try { srcDb?.close(); } catch { /* ignore */ }
+    }
+    if (validateSqliteSnapshot(tmpDest)) return true;
+    cleanupSqliteSidecars(tmpDest, true);
+    return false;
+}
+
 function copyParentSqliteSnapshotReadOnly(parentDbPath, destDbPath) {
     mkdirSync(dirname(destDbPath), { recursive: true });
     const tmpDest = `${destDbPath}.wt.${process.pid}.${++tmpSeq}.tmp`;
     try {
         const walPath = `${parentDbPath}-wal`;
         if (tryStatSync(walPath)?.size) {
-            let ok = false;
-            try {
-                copyFileReflinkSafe(parentDbPath, tmpDest);
-                copyFileReflinkSafe(walPath, `${tmpDest}-wal`);
-                let tmpDb = null;
-                try {
-                    tmpDb = new DatabaseSync(tmpDest);
-                    tmpDb.exec("PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);");
-                    ok = Boolean(tmpDb.prepare("SELECT value FROM meta WHERE key = 'graph_version'").get());
-                } finally {
-                    try { tmpDb?.close(); } catch { /* ignore */ }
-                    cleanupSqliteSidecars(tmpDest);
-                }
-            } catch {
-                ok = false;
-                cleanupSqliteSidecars(tmpDest, true);
-            }
-            if (!ok) {
-                let srcDb = null;
-                try {
-                    srcDb = new DatabaseSync(parentDbPath, { readOnly: true });
-                    srcDb.exec(`VACUUM INTO '${tmpDest.replace(/'/g, "''")}'`);
-                    ok = existsSync(tmpDest) && statSync(tmpDest).size > 0;
-                } catch { tryRmSync(tmpDest); return false; }
-                finally { try { srcDb?.close(); } catch { /* ignore */ } }
-                if (!ok) return false;
-            }
+            if (!vacuumIntoSnapshot(parentDbPath, tmpDest)) return false;
         } else {
             copyFileReflinkSafe(parentDbPath, tmpDest);
+            if (!validateSqliteSnapshot(tmpDest)) {
+                cleanupSqliteSidecars(tmpDest, true);
+                if (!vacuumIntoSnapshot(parentDbPath, tmpDest)) return false;
+            }
         }
         cleanupSqliteSidecars(destDbPath);
         renameSync(tmpDest, destDbPath);
         return true;
-    } catch {
+    } catch (err) {
         cleanupSqliteSidecars(tmpDest, true);
+        if (!isSqliteOrFsError(err)) throw err;
         return false;
     }
 }
@@ -192,7 +211,17 @@ function copyParentFingerprints(parentCtxDir, localCtxDir) {
     try { entries = readdirSync(srcCache); } catch { return; }
     for (const f of entries) {
         if (f.startsWith("fingerprint.") && (f.endsWith(".json") || f.endsWith(".delta.jsonl"))) {
-            try { copyFileSync(join(srcCache, f), join(dstCache, f)); } catch { /* best-effort */ }
+            const srcFile = join(srcCache, f);
+            const st = tryLstatSync(srcFile);
+            if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+            const dstFile = join(dstCache, f);
+            const tmpFile = `${dstFile}.wt.${process.pid}.${++tmpSeq}.tmp`;
+            try {
+                copyFileSync(srcFile, tmpFile);
+                renameSync(tmpFile, dstFile);
+            } catch {
+                tryRmSync(tmpFile);
+            }
         }
     }
 }
@@ -202,7 +231,11 @@ export function prepareWorktreeDeltaIndex(worktreeRoot, opts = {}) {
     if (!base.isWorktree || !base.hasParentGraph) return { bootstrapped: false, ...base, delta: null };
     const localCtxDir = contextDirFor(base.worktreeRoot, opts.contextDir);
     const localDbPath = sqliteStorePath(localCtxDir);
-    if (sqliteHasGraph(localCtxDir)) return { bootstrapped: false, alreadyInitialized: true, ...base, localCtxDir, localDbPath, delta: null };
+    if (sqliteHasGraph(localCtxDir)) {
+        const seededGitHead = readSeededGitHeadFromDb(localDbPath);
+        const delta = opts.computeDelta ? collectWorktreeGitDelta(base.worktreeRoot, base.parentRoot, { seededGitHead }) : null;
+        return { bootstrapped: false, alreadyInitialized: true, ...base, localCtxDir, localDbPath, seededGitHead, delta };
+    }
     if (!copyParentSqliteSnapshotReadOnly(base.parentDbPath, localDbPath)) return { bootstrapped: false, ...base, localCtxDir, localDbPath, delta: null };
     copyParentFingerprints(base.parentCtxDir, localCtxDir);
     const seededGitHead = readSeededGitHeadFromDb(localDbPath);

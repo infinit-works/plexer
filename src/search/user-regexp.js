@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 import { git } from "../util/git.js";
-import { tryLstatSync, tryReadFileSync, tryRealpath } from "../util/fs.js";
+import { tryReadFileSync, tryRealpath } from "../util/fs.js";
 import { isHiddenDotPath, isSensitivePath, resolveSafeRepoFile } from "../util/spans.js";
 
 const MAX_REGEX_PATTERN_LENGTH = 512;
@@ -10,6 +10,8 @@ const WORD_RANGES = [[48, 57], [65, 90], [95, 95], [97, 122]];
 const SPACE_RANGES = [[9, 13], [32, 32], [160, 160], [5760, 5760], [8192, 8202], [8232, 8233], [8239, 8239], [8287, 8287], [12288, 12288], [65279, 65279]];
 const ALL_RANGES = [[0, MAX_CODE_POINT]];
 const SIMPLE_ESCAPES = { n: 10, r: 13, t: 9, f: 12, v: 11 };
+const HEX2_RE = /^[0-9a-fA-F]{2}/;
+const HEX4_RE = /^[0-9a-fA-F]{4}/;
 const BRE_ERE_META_FLIP = new Set(["|", "(", ")", "{", "}", "+", "?"]);
 const IGNORED_TEXT_EXT = /\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|swift|c|cc|cpp|h|hpp|rb|php|cs|dart|gd|ex|exs|erl|gleam|sql|sh|md|json|ya?ml|toml)$/i;
 
@@ -17,14 +19,17 @@ function readQuantifierAt(pattern, idx) {
     const ch = pattern[idx];
     if (ch === "*" || ch === "+" || ch === "?") {
         const mod = pattern[idx + 1] === "?" || pattern[idx + 1] === "+";
-        return { repeated: ch !== "?", unbounded: ch !== "?", nextIdx: idx + (mod ? 2 : 1) };
+        const min = ch === "+" ? 1 : 0;
+        const max = ch === "?" ? 1 : Infinity;
+        return { min, max, repeated: ch !== "?", variable: true, unbounded: ch !== "?", nextIdx: idx + (mod ? 2 : 1) };
     }
     if (ch === "{") {
         const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(idx));
         if (m) {
-            const max = m[2] === undefined ? Number(m[1]) : m[2] === "" ? Infinity : Number(m[2]);
+            const min = Number(m[1]);
+            const max = m[2] === undefined ? min : m[2] === "" ? Infinity : Number(m[2]);
             const mod = pattern[idx + m[0].length] === "?" || pattern[idx + m[0].length] === "+";
-            return { repeated: max > 1, unbounded: max === Infinity || max >= 10, nextIdx: idx + m[0].length + (mod ? 1 : 0) };
+            return { min, max, repeated: max > 1, variable: min < max, unbounded: max === Infinity || max >= 10, nextIdx: idx + m[0].length + (mod ? 1 : 0) };
         }
     }
     return null;
@@ -72,10 +77,13 @@ function decodeEscapeRanges(pattern, slashIdx) {
         const base = classMap[esc.toLowerCase()];
         return { ranges: esc === esc.toUpperCase() ? complementRanges(base) : base, single: null, nextIdx: slashIdx + 2 };
     }
-    if ((esc === "x" || esc === "u") && new RegExp(`^[0-9a-fA-F]{${esc === "x" ? 2 : 4}}`).test(pattern.slice(slashIdx + 2))) {
+    if (esc === "x" || esc === "u") {
         const len = esc === "x" ? 2 : 4;
-        const cp = parseInt(pattern.slice(slashIdx + 2, slashIdx + 2 + len), 16);
-        return { ranges: [[cp, cp]], single: cp, nextIdx: slashIdx + 2 + len };
+        const hexRe = esc === "x" ? HEX2_RE : HEX4_RE;
+        if (hexRe.test(pattern.slice(slashIdx + 2))) {
+            const cp = parseInt(pattern.slice(slashIdx + 2, slashIdx + 2 + len), 16);
+            return { ranges: [[cp, cp]], single: cp, nextIdx: slashIdx + 2 + len };
+        }
     }
     if (/[pPbBck0-9]/.test(esc) || esc === "u") return { ranges: null, single: null, nextIdx: slashIdx + 2 };
     const cp = esc.codePointAt(0);
@@ -165,43 +173,123 @@ function hasOverlappingBranches(branches, ignoreCase) {
     return false;
 }
 
+function foldCaseRanges(ranges, ignoreCase) {
+    if (!ignoreCase) return ranges;
+    const folded = [];
+    for (const [lo, hi] of ranges) {
+        folded.push([lo, hi]);
+        if (lo <= 90 && hi >= 65) folded.push([Math.max(lo, 65) + 32, Math.min(hi, 90) + 32]);
+        if (lo <= 122 && hi >= 97) folded.push([Math.max(lo, 97) - 32, Math.min(hi, 122) - 32]);
+    }
+    return mergeRanges(folded);
+}
+
+function hasAmbiguousRepeatedBranch(atoms) {
+    if (atoms.length === 0) return false;
+    if (atoms.length === 1 && atoms[0].repeated) return true;
+    const hasVar = atoms.some((a) => a.variable);
+    if (!hasVar) return false;
+    // Check adjacent pairs and nullable-bridged pairs, plus wrap-around from end to start.
+    const n = atoms.length;
+    for (let i = 0; i < n; i++) {
+        const a = atoms[i];
+        if (!a.ranges) return true;
+        for (let step = 1; step < n; step++) {
+            const b = atoms[(i + step) % n];
+            if (!b.ranges) return true;
+            if ((a.variable || b.variable) && rangesIntersect(a.ranges, b.ranges)) return true;
+            if (!b.nullable) break;
+        }
+    }
+    return false;
+}
+
 function hasCatastrophicBacktrackingRisk(pattern, flags = "") {
     const ignoreCase = typeof flags === "string" && flags.includes("i");
-    const stack = [];
-    let inClass = false;
+    const makeFrame = (start) => ({ hasInnerRepeat: false, hasInnerVariable: false, branches: [""], branchAtoms: [[]], start });
+    const stack = [makeFrame(0)];
     for (let i = 0; i < pattern.length; ) {
         const ch = pattern[i];
-        if (ch === "\\") { i += 2; continue; }
-        if (inClass) { if (ch === "]") inClass = false; i++; continue; }
-        if (ch === "[") { inClass = true; i++; continue; }
-        if (ch === "(") { stack.push({ hasInnerRepeat: false, branches: [""], start: i + 1 }); i++; continue; }
-        if (ch === "|" && stack.length > 0) {
+        if (ch === "(") {
+            const prefixMatch = /^\((?:\?:|\?!|\?=|\?<[!=]|\?<[^>]+>)/.exec(pattern.slice(i));
+            const openLen = prefixMatch ? prefixMatch[0].length : 1;
+            stack.push(makeFrame(i + openLen));
+            i += openLen;
+            continue;
+        }
+        if (ch === "|" && stack.length > 1) {
             const top = stack[stack.length - 1];
             top.branches[top.branches.length - 1] = pattern.slice(top.start, i);
             top.branches.push("");
+            top.branchAtoms.push([]);
             top.start = i + 1;
             i++;
             continue;
         }
-        if (ch === ")") {
+        if (ch === ")" && stack.length > 1) {
             const popped = stack.pop();
+            popped.branches[popped.branches.length - 1] = pattern.slice(popped.start, i);
             const q = readQuantifierAt(pattern, i + 1);
-            if (popped) {
-                popped.branches[popped.branches.length - 1] = pattern.slice(popped.start, i);
-                if (q?.unbounded) {
-                    const nonEmpty = popped.branches.map((b) => b.replace(/^(?:\?:|\?!|\?=|\?<[!=]|\?<[^>]+>)/, "")).filter(Boolean);
-                    if (popped.hasInnerRepeat || hasOverlappingBranches(nonEmpty, ignoreCase)) return true;
-                    if (stack.length > 0) stack[stack.length - 1].hasInnerRepeat = true;
-                } else if (popped.hasInnerRepeat && stack.length > 0) {
-                    stack[stack.length - 1].hasInnerRepeat = true;
-                }
+            const top = stack[stack.length - 1];
+            if (q?.repeated && (q.unbounded || (q.variable && q.max >= 6))) {
+                const nonEmpty = popped.branches.filter(Boolean);
+                if (popped.hasInnerRepeat || hasOverlappingBranches(nonEmpty, ignoreCase)) return true;
+                if (popped.branchAtoms.some(hasAmbiguousRepeatedBranch)) return true;
+                if (stack.length > 1) { top.hasInnerRepeat = true; top.hasInnerVariable = true; }
+            } else if (q?.repeated && popped.hasInnerVariable && stack.length > 1) {
+                if (popped.hasInnerRepeat) return true;
+                top.hasInnerRepeat = true;
+                top.hasInnerVariable = true;
+            } else if (stack.length > 1) {
+                if (popped.hasInnerRepeat) top.hasInnerRepeat = true;
+                if (popped.hasInnerVariable || q?.variable) top.hasInnerVariable = true;
             }
+            const groupRanges = popped.branchAtoms.every((ba) => ba.length > 0 && ba[0].ranges)
+                ? mergeRanges(popped.branchAtoms.flatMap((ba) => ba[0].ranges))
+                : ALL_RANGES;
+            const groupNullable = popped.branchAtoms.some((ba) => ba.every((a) => a.nullable)) || Boolean(q && q.min === 0);
+            top.branchAtoms[top.branchAtoms.length - 1].push({
+                ranges: groupRanges,
+                repeated: Boolean(q?.repeated || popped.hasInnerRepeat),
+                variable: Boolean(q?.variable || popped.hasInnerVariable),
+                nullable: groupNullable,
+            });
             i = q ? q.nextIdx : i + 1;
             continue;
         }
-        const q = readQuantifierAt(pattern, i);
-        if (q?.unbounded && stack.length > 0) stack[stack.length - 1].hasInnerRepeat = true;
-        i = q ? q.nextIdx : i + 1;
+        let atomRanges = null;
+        let nextPos = i + 1;
+        if (ch === "\\") {
+            const dec = decodeEscapeRanges(pattern, i);
+            atomRanges = dec.ranges ? foldCaseRanges(dec.ranges, ignoreCase) : ALL_RANGES;
+            nextPos = dec.nextIdx;
+        } else if (ch === "[") {
+            const cls = parseCharClassRanges(pattern, i);
+            atomRanges = cls.ranges ? foldCaseRanges(cls.ranges, ignoreCase) : ALL_RANGES;
+            nextPos = cls.nextIdx;
+        } else if (ch === ".") {
+            atomRanges = ALL_RANGES;
+        } else if (ch === "^" || ch === "$") {
+            atomRanges = null;
+        } else {
+            const fullCh = String.fromCodePoint(pattern.codePointAt(i));
+            const cp = fullCh.codePointAt(0);
+            atomRanges = foldCaseRanges([[cp, cp]], ignoreCase);
+            nextPos = i + fullCh.length;
+        }
+        const q = readQuantifierAt(pattern, nextPos);
+        const top = stack[stack.length - 1];
+        if (q?.unbounded && stack.length > 1) top.hasInnerRepeat = true;
+        if (q?.variable && stack.length > 1) top.hasInnerVariable = true;
+        if (atomRanges !== null) {
+            top.branchAtoms[top.branchAtoms.length - 1].push({
+                ranges: atomRanges,
+                repeated: Boolean(q?.repeated),
+                variable: Boolean(q?.variable),
+                nullable: Boolean(q && q.min === 0),
+            });
+        }
+        i = q ? q.nextIdx : nextPos;
     }
     return /(?:\.\*){3,}|(?:\.\+){3,}/.test(pattern);
 }
@@ -246,7 +334,8 @@ export function translatePosixBreToEre(pattern) {
             else { out += `\\${next}`; atStart = false; }
             continue;
         }
-        if (ch === "^") { out += atStart ? "^" : "\\^"; atStart = false; continue; }
+        if (ch === "^") { out += atStart ? "^" : "\\^"; continue; }
+        if (ch === "*") { out += atStart ? "\\*" : "*"; atStart = false; continue; }
         if (ch === "$") {
             const atEnd = i === pattern.length - 1 || (pattern[i + 1] === "\\" && (pattern[i + 2] === ")" || pattern[i + 2] === "|"));
             out += atEnd ? "$" : "\\$";
@@ -276,9 +365,6 @@ export function findIgnoredMatchDirs(root, matcher, maxFiles = 60) {
         const slash = rel.indexOf("/");
         const dirKey = slash >= 0 ? rel.slice(0, slash + 1) : rel;
         if (hitDirs.has(dirKey) || (checkedPerDir.get(dirKey) ?? 0) >= 8) continue;
-        const absPath = join(absRoot, rel);
-        const lst = tryLstatSync(absPath);
-        if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 512_000) continue;
         const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { noSymlinks: true, maxBytes: 512_000 });
         if (!safe) continue;
         checkedPerDir.set(dirKey, (checkedPerDir.get(dirKey) ?? 0) + 1);

@@ -30,6 +30,8 @@
   declarator: (type_identifier) @name) @definition.type
 
 (message_expression
+  receiver: (_)
+  .
   method: (identifier) @name) @reference.call
 
 (call_expression

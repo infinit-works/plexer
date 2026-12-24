@@ -116,12 +116,15 @@ CREATE INDEX IF NOT EXISTS idx_ask_embeddings_model ON ask_embeddings(model);
 ${WAVE1_ADDITIVE_TABLES_DDL}`;
 
 const DROP_TABLES_SQL = [
-    "friction_events", "health_findings", "health_runs", "ast_shingles", "ask_embeddings",
+    "ask_embeddings",
     "ask_doc_terms", "ask_term_postings", "ask_vocab", "ask_df", "ask_postings",
     "ask_docs", "graph_edges", "graph_nodes", "symbol_deps", "files", "meta",
 ].map((t) => `DROP TABLE IF EXISTS ${t};`).join("\n");
 
 const openStores = new Map();
+const queryCacheInvalidators = new Set();
+export const registerSqliteQueryCacheInvalidator = (fn) => { if (typeof fn === "function") queryCacheInvalidators.add(fn); };
+const notifySqliteMutation = (outDir) => { for (const fn of queryCacheInvalidators) fn(outDir); };
 
 export const sqliteStorePath = (outDir) => join(resolve(outDir), CACHE_DIR, SQLITE_FILE);
 export const sqliteStoreExists = (outDir) => existsSync(sqliteStorePath(outDir));
@@ -129,7 +132,7 @@ const toU8 = (blob) => (blob instanceof Uint8Array ? blob : new Uint8Array(blob.
 const parseJsonSafe = (raw, fallback) => { if (!raw) return fallback; try { return JSON.parse(raw); } catch { return fallback; } };
 const withMissingTableFallback = (fn, fallback) => { try { return fn(); } catch (err) { if (err && /no such table/i.test(String(err.message ?? err))) return fallback; throw err; } };
 
-export function sqliteWalRevision(outDir) {
+export function sqliteWalRevision(outDir, existingStore = null) {
     const absDir = resolve(outDir);
     const dbPath = sqliteStorePath(absDir);
     const main = statOf(dbPath);
@@ -137,12 +140,14 @@ export function sqliteWalRevision(outDir) {
     const wal = statOf(`${dbPath}-wal`);
     let dataVersion = 0;
     let graphVersion = "";
-    const store = openSqliteStore(absDir, { create: false, readOnly: true });
+    const store = existingStore ?? openSqliteStore(absDir, { create: false, readOnly: true });
     if (store && !store.closed) {
         try {
             dataVersion = Number(prepareStmt(store, "PRAGMA data_version").get()?.data_version ?? 0);
             graphVersion = getSqliteMeta(store, "graph_version") ?? "";
-        } catch { /* schema may not be initialized yet */ }
+        } catch {
+            return null;
+        }
     }
     return {
         dev: main.dev, ino: main.ino, mtimeMs: main.mtimeMs, size: main.size,
@@ -185,6 +190,18 @@ function resetSchema(db) {
     db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)").run(String(SQLITE_SCHEMA_VERSION));
 }
 
+const ARTIFACT_FILTER = "relation IN ('doc_link','manifest_link','workflow_link','schema_link','mount_link','asset_link')";
+const ARTIFACT_TARGET_INDEX = `CREATE INDEX IF NOT EXISTS idx_graph_artifact_targets
+    ON graph_edges(target_path, target, relation) WHERE ${ARTIFACT_FILTER};`;
+
+export function hasIncomingArtifact(store, paths, { mountsOnly = false } = {}) {
+    const mount = mountsOnly ? " AND relation = 'mount_link'" : "";
+    const stmt = prepareStmt(store, `SELECT 1 FROM graph_edges WHERE ${ARTIFACT_FILTER}${mount}
+        AND (target_path = ? OR target = ?) LIMIT 1`);
+    for (const path of paths) if (stmt.get(path, path)) return true;
+    return false;
+}
+
 function ensureSchema(db) {
     const hasTable = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
     const hasCol = (tbl, col) => Boolean(db.prepare(`SELECT 1 FROM pragma_table_info('${tbl}') WHERE name = ?`).get(col));
@@ -197,13 +214,14 @@ function ensureSchema(db) {
     if (!hasCol("ask_docs", "terms_blob")) db.exec("ALTER TABLE ask_docs ADD COLUMN terms_blob BLOB;");
     db.exec(WAVE1_ADDITIVE_TABLES_DDL);
     db.exec("CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));");
+    db.exec(ARTIFACT_TARGET_INDEX);
     db.exec("DROP TABLE IF EXISTS ask_doc_terms;");
 }
 
 function closeEntry(key, entry, checkpoint = true) {
     if (!entry) return;
     entry.closed = true;
-    openStores.delete(key);
+    if (openStores.get(key) === entry) openStores.delete(key);
     entry.stmts.clear();
     if (checkpoint && !entry.readOnly) {
         try { entry.db.exec("PRAGMA wal_checkpoint(PASSIVE);"); } catch { /* non-fatal */ }
@@ -219,6 +237,15 @@ export function closeSqliteStores(outDir) {
     for (const [key, entry] of [...openStores.entries()]) closeEntry(key, entry);
 }
 
+function isReadOnlyOpenError(err) {
+    if (!err || typeof err !== "object") return false;
+    const code = String(err.code ?? "");
+    const errcode = Number(err.errcode);
+    if (code === "EACCES" || code === "EROFS" || code === "EPERM") return true;
+    if (errcode === 8 || errcode === 1032 || errcode === 1555) return true;
+    return /readonly|read-only/i.test(String(err.message ?? ""));
+}
+
 function openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig) {
     let db;
     try {
@@ -228,7 +255,7 @@ function openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig) {
         return { db, isReadOnly: readOnly };
     } catch (err) {
         try { db?.close(); } catch { /* ignore */ }
-        if (!create && !readOnly && diskSig) {
+        if (!create && !readOnly && diskSig && isReadOnlyOpenError(err)) {
             db = new DatabaseSync(dbPath, { readOnly: true });
             configurePragmas(db, true);
             return { db, isReadOnly: true };
@@ -251,11 +278,24 @@ export function openSqliteStore(outDir, opts = {}) {
             openStores.set(key, existing);
             return existing;
         }
-        closeEntry(key, existing, false);
+        if (existing.txDepth > 0) {
+            if (!replaced && !readOnly && existing.readOnly) {
+                throw new Error(`Cannot reopen SQLite store read-write while transaction is active: ${dbPath}`);
+            }
+            // Detach rather than close so the in-flight transaction can finish or roll back cleanly.
+            existing.detached = true;
+            openStores.delete(key);
+        } else {
+            closeEntry(key, existing, false);
+        }
     }
     if (openStores.size >= MAX_OPEN_STORES) {
+        let evictCount = 0;
         for (const [k, e] of openStores.entries()) {
-            if (e.txDepth === 0) { closeEntry(k, e, true); break; }
+            if (e.txDepth === 0) { closeEntry(k, e, true); evictCount++; break; }
+        }
+        if (evictCount === 0 && openStores.size >= MAX_OPEN_STORES) {
+            // All cached handles are currently inside transactions; avoid killing active handles.
         }
     }
     if (!diskSig && !create) return null;
@@ -273,7 +313,13 @@ export function openSqliteStore(outDir, opts = {}) {
 function touchStmt(store, key, stmt) {
     if (store.stmts.size >= MAX_CACHED_STMTS && !store.stmts.has(key)) {
         const oldestKey = store.stmts.keys().next().value;
-        if (oldestKey !== undefined) store.stmts.delete(oldestKey);
+        if (oldestKey !== undefined) {
+            const oldest = store.stmts.get(oldestKey);
+            store.stmts.delete(oldestKey);
+            if (oldest && typeof oldest.close === "function") {
+                try { oldest.close(); } catch { /* ignore */ }
+            }
+        }
     }
     store.stmts.delete(key);
     store.stmts.set(key, stmt);
@@ -312,25 +358,34 @@ function getBatchValuesPlaceholders(colsPerRow, batchRows) {
 }
 
 export function createBatchInserter(store, sqlPrefix, colsPerRow, batchRows = 64, onFlush = null) {
-    const safeRows = Math.max(1, Math.min(batchRows, Math.floor(8192 / colsPerRow)));
-    const batchSql = `${sqlPrefix} VALUES ${getBatchValuesPlaceholders(colsPerRow, safeRows)}`;
-    const singleSql = `${sqlPrefix} VALUES ${getBatchValuesPlaceholders(colsPerRow, 1)}`;
+    const safeRows = Math.max(1, Math.min(batchRows, Math.floor(1024 / colsPerRow)));
+    const statement = (rows) => prepareStmt(store, `${sqlPrefix} VALUES ${getBatchValuesPlaceholders(colsPerRow, rows)}`);
     let batchStmt = null;
+    let tailStmt = null;
     let singleStmt = null;
     const cap = colsPerRow * safeRows;
     const buf = new Array(cap);
     let idx = 0;
     const flushBatch = () => {
-        batchStmt ??= prepareStmt(store, batchSql);
+        batchStmt ??= statement(safeRows);
         batchStmt.run(...buf);
         idx = 0;
         if (onFlush) onFlush();
     };
     const flush = () => {
         if (idx === 0) { buf.fill(null); return; }
-        if (idx === cap) { flushBatch(); buf.fill(null); return; }
-        singleStmt ??= prepareStmt(store, singleSql);
-        for (let off = 0; off < idx; off += colsPerRow) singleStmt.run(...buf.slice(off, off + colsPerRow));
+        // Reuse a fixed statement for partial batches without caching one SQL
+        // string per tail length. Keep blob arenas alive until all rows land.
+        const stride = 32 * colsPerRow;
+        let off = 0;
+        if (idx >= stride) {
+            tailStmt ??= statement(32);
+            for (; off + stride <= idx; off += stride) tailStmt.run(...buf.slice(off, off + stride));
+        }
+        if (off < idx) {
+            singleStmt ??= statement(1);
+            for (; off < idx; off += colsPerRow) singleStmt.run(...buf.slice(off, off + colsPerRow));
+        }
         idx = 0;
         buf.fill(null);
         if (onFlush) onFlush();
@@ -358,6 +413,7 @@ export function withSqliteTransaction(store, fn) {
         throw err;
     } finally {
         store.txDepth = prevDepth;
+        if (store.detached && prevDepth === 0) closeEntry(store.outDir, store, true);
     }
 }
 
@@ -473,10 +529,12 @@ export function decodeSitesBlob(blob) {
     let shift = 0;
     for (let i = 0; i < u8.length; i++) {
         const b = u8[i];
+        if (shift === 28 && (b > 0x07)) return undefined;
         val |= (b & 0x7f) << shift;
         if ((b & 0x80) === 0) { sites.push(val >>> 0); val = 0; shift = 0; }
-        else { shift += 7; if (shift > 35) break; }
+        else { shift += 7; if (shift > 28) return undefined; }
     }
+    if (shift !== 0) return undefined;
     return sites.length > 0 ? sites : undefined;
 }
 
@@ -716,6 +774,7 @@ function commitGraphMetaVersion(store, meta) {
         graph_version: String(nextVersion),
         ...(gitHead ? { git_head: gitHead } : {}),
     });
+    notifySqliteMutation(store.outDir);
     return nextVersion;
 }
 
@@ -723,9 +782,8 @@ export function writeGraphToSqlite(store, graph, outRefs = null) {
     if (store.db.prepare("SELECT 1 FROM graph_nodes LIMIT 1").get() || store.db.prepare("SELECT 1 FROM graph_edges LIMIT 1").get()) {
         store.db.exec(`
             DROP INDEX IF EXISTS idx_graph_edges_source_path;
-            DROP INDEX IF EXISTS idx_graph_edges_target_path;
+            DROP INDEX IF EXISTS idx_graph_artifact_targets;
             DROP INDEX IF EXISTS idx_graph_edges_in_walk;
-            DROP INDEX IF EXISTS idx_graph_edges_target;
             DROP INDEX IF EXISTS idx_graph_nodes_path;
             DROP INDEX IF EXISTS idx_graph_nodes_name_lower;
             DELETE FROM graph_edges; DELETE FROM graph_nodes;
@@ -739,11 +797,22 @@ export function writeGraphToSqlite(store, graph, outRefs = null) {
         pushNodeCols(nodeBatch.push, n);
     }
     nodeBatch.flush();
+    if (prepareStmt(store, "SELECT 1 FROM ask_embeddings LIMIT 1").get()) {
+        store.db.exec(`
+            DELETE FROM ask_embeddings
+            WHERE NOT EXISTS (
+                SELECT 1 FROM graph_nodes n
+                WHERE n.id = ask_embeddings.node_id
+                  AND COALESCE(n.body_hash, '') = COALESCE(ask_embeddings.body_hash, '')
+            )
+        `);
+    }
     writeGraphEdgesBatch(store, INSERT_EDGES_PREFIX, graph.edges, pathById, 900);
     store.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));
         CREATE INDEX IF NOT EXISTS idx_graph_edges_source_path ON graph_edges(source_path);
+        ${ARTIFACT_TARGET_INDEX}
         CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
     `);
     const nextVersion = commitGraphMetaVersion(store, graph.meta);
@@ -756,6 +825,11 @@ const PRESERVED_CONE_ARTIFACT_RELATIONS = new Set([
 ]);
 
 export function updateGraphConeInSqlite(store, { meta, allNodes, dirtyNodes, nodePathById, dirtyPaths, deletedPaths, conePaths, newConeEdges, removedNodeIds, trackEdgeDelta, preserveArtifactLinks = false }) {
+    if (prepareStmt(store, "SELECT 1 FROM ask_embeddings LIMIT 1").get()) {
+        const invalidate = prepareStmt(store, "DELETE FROM ask_embeddings WHERE node_id IN (SELECT id FROM graph_nodes WHERE path = ?)");
+        for (const p of dirtyPaths) invalidate.run(p);
+        for (const p of deletedPaths) invalidate.run(p);
+    }
     const delNode = prepareStmt(store, "DELETE FROM graph_nodes WHERE path = ?");
     for (const p of dirtyPaths) delNode.run(p);
     for (const p of deletedPaths) delNode.run(p);
@@ -766,7 +840,7 @@ export function updateGraphConeInSqlite(store, { meta, allNodes, dirtyNodes, nod
     const edgeDelBySrc = prepareStmt(
         store,
         preserveArtifactLinks
-            ? "DELETE FROM graph_edges WHERE source_path = ? AND relation NOT IN ('doc_link','manifest_link','workflow_link','asset_link','mount_link')"
+            ? "DELETE FROM graph_edges WHERE source_path = ? AND relation NOT IN ('doc_link','manifest_link','workflow_link','asset_link','mount_link') AND NOT (relation = 'schema_link' AND meta_json LIKE '%\"refKind\":\"%')"
             : "DELETE FROM graph_edges WHERE source_path = ?",
     );
     const edgeDelAllBySrc = preserveArtifactLinks ? prepareStmt(store, "DELETE FROM graph_edges WHERE source_path = ?") : edgeDelBySrc;
@@ -785,16 +859,23 @@ export function updateGraphConeInSqlite(store, { meta, allNodes, dirtyNodes, nod
         localPathById = new Map();
         for (const n of allNodes) localPathById.set(n.id, n.path ?? "");
     }
-    let preservedOverlap = 0;
-    if (preserveArtifactLinks && trackEdgeDelta) {
-        for (const e of newConeEdges) if (PRESERVED_CONE_ARTIFACT_RELATIONS.has(e.relation)) preservedOverlap++;
+    let addedEdgeCount = 0;
+    if (trackEdgeDelta) {
+        const existsStmt = prepareStmt(store, "SELECT 1 FROM graph_edges WHERE source = ? AND relation = ? AND target = ? LIMIT 1");
+        const seenKeys = new Set();
+        for (const e of newConeEdges) {
+            const k = `${e.source}\0${e.relation}\0${e.target}`;
+            if (seenKeys.has(k)) continue;
+            seenKeys.add(k);
+            if (!existsStmt.get(e.source, e.relation, e.target)) addedEdgeCount++;
+        }
     }
     writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, newConeEdges, localPathById, 64, true);
     const nextMeta = trackEdgeDelta
-        ? { ...meta, edgeCount: Math.max(0, Number(meta?.edgeCount ?? 0) - deletedEdgeCount + (newConeEdges.length - preservedOverlap)) }
+        ? { ...meta, edgeCount: Math.max(0, Number(meta?.edgeCount ?? 0) - deletedEdgeCount + addedEdgeCount) }
         : meta;
-    if (trackEdgeDelta && meta) meta.edgeCount = nextMeta.edgeCount;
-    return commitGraphMetaVersion(store, nextMeta);
+    const nextVersion = commitGraphMetaVersion(store, nextMeta);
+    return nextVersion;
 }
 
 const NON_CODE_KINDS_SQL = "'doc', 'manifest', 'workflow', 'web', 'asset', 'config', 'other'";
@@ -814,11 +895,19 @@ export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pa
     const edgesList = Array.isArray(artifactEdges) ? artifactEdges : [];
     const nextArtIds = new Set(nodesList.map((n) => n.id));
     const removedArtIds = prevArtRows.map((r) => r.id).filter((id) => !nextArtIds.has(id));
+    if (prevArtRows.length && prepareStmt(store, "SELECT 1 FROM ask_embeddings LIMIT 1").get()) {
+        deleteAskEmbeddingsByNodeIds(store, prevArtRows.map((r) => r.id));
+    }
     store.db.exec(`
         DELETE FROM graph_edges WHERE relation IN ('workflow_link', 'mount_link');
         DELETE FROM graph_edges WHERE relation IN ('doc_link', 'manifest_link', 'asset_link') AND source IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}));
+        DELETE FROM graph_edges WHERE relation = 'schema_link' AND (
+            meta_json LIKE '%"refKind":"%'
+            OR source IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}))
+        );
         DELETE FROM graph_edges WHERE relation IN ('asset_link', 'doc_link') AND (
             meta_json LIKE '%"refKind":"code_io"%' OR meta_json LIKE '%"refKind":"code_dir_io"%'
+            OR meta_json LIKE '%"refKind":"code_path_join"%'
             OR meta_json LIKE '%"refKind":"rust_include"%' OR meta_json LIKE '%"refKind":"go_embed"%'
             OR meta_json LIKE '%"refKind":"dynamic_loader"%' OR meta_json LIKE '%"refKind":"dynamic_loader_recursive"%'
             OR meta_json LIKE '%"refKind":"doc_comment%'
@@ -826,7 +915,7 @@ export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pa
         DELETE FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL});
     `);
     if (removedArtIds.length > 0) {
-        const delTgt = prepareStmt(store, "DELETE FROM graph_edges WHERE relation IN ('asset_link', 'manifest_link', 'doc_link', 'mount_link') AND target = ?");
+        const delTgt = prepareStmt(store, "DELETE FROM graph_edges WHERE relation IN ('asset_link', 'manifest_link', 'doc_link', 'mount_link', 'schema_link') AND target = ?");
         for (const id of removedArtIds) delTgt.run(id);
     }
     const localPathById = pathById ?? new Map();
@@ -839,11 +928,14 @@ export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pa
         nodeBatch.flush();
     }
     writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edgesList, localPathById, 256, true);
+    const curVersion = Number(getSqliteMeta(store, "graph_version") ?? 0);
     setSqliteMetaMany(store, {
         has_artifact_nodes: nodesList.length > 0 ? "1" : "0",
         has_web_nodes: nodesList.some((n) => n?.kind === "web") ? "1" : "0",
         has_mount_links: edgesList.some((e) => e?.relation === "mount_link") ? "1" : "0",
+        ...(curVersion > 0 ? { graph_version: String(curVersion + 1) } : {}),
     });
+    notifySqliteMutation(store.outDir);
 }
 
 export function flushWiringJsonIfDirty(outDir) {
@@ -951,9 +1043,10 @@ export function getAllAskEmbeddings(store, model = null) {
 export function deleteAskEmbeddingsByNodeIds(store, nodeIds) {
     const list = Array.isArray(nodeIds) ? nodeIds : [...nodeIds];
     if (!store || list.length === 0) return 0;
-    const del = prepareStmt(store, "DELETE FROM ask_embeddings WHERE node_id = ?");
     let changes = 0;
-    for (const id of list) changes += Number(del.run(id)?.changes ?? 0);
+    forEachInChunk(list, 250, (slice, ph) => {
+        changes += Number(prepareStmt(store, `DELETE FROM ask_embeddings WHERE node_id IN (${ph})`).run(...slice)?.changes ?? 0);
+    });
     return changes;
 }
 
@@ -1021,7 +1114,11 @@ let shingleGramScratch = new Uint32Array(512);
 
 function growU32(cur, need, copy) {
     let cap = cur.length;
-    while (cap < need) cap <<= 1;
+    while (cap < need) {
+        const nextCap = cap * 2;
+        if (nextCap > 0x40000000) throw new RangeError(`shingle buffer overflow: need ${need}`);
+        cap = nextCap;
+    }
     const next = new Uint32Array(cap);
     if (copy) next.set(cur);
     return next;
@@ -1046,10 +1143,32 @@ function scanShingleWord(src, start, len, firstCode) {
 
 function scanShingleNumber(src, start, len) {
     let i = start + 1;
-    while (i < len && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+    if (src.charCodeAt(start) === 48 && i < len) {
+        const base = src.charCodeAt(i) | 32;
+        if (base === 120) {
+            i++;
+            while (i < len) {
+                const c = src.charCodeAt(i);
+                if ((c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) || c === 95) i++;
+                else break;
+            }
+            return i;
+        }
+        if (base === 98 || base === 111) {
+            const maxD = base === 98 ? 49 : 55;
+            i++;
+            while (i < len) {
+                const c = src.charCodeAt(i);
+                if ((c >= 48 && c <= maxD) || c === 95) i++;
+                else break;
+            }
+            return i;
+        }
+    }
+    while (i < len && ((src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) || src.charCodeAt(i) === 95)) i++;
     if (i + 1 < len && src.charCodeAt(i) === 46 && src.charCodeAt(i + 1) >= 48 && src.charCodeAt(i + 1) <= 57) {
         i += 2;
-        while (i < len && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+        while (i < len && ((src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) || src.charCodeAt(i) === 95)) i++;
     }
     return i;
 }
@@ -1091,14 +1210,23 @@ function trySkipSlashComment(src, i, len) {
 
 function scanShingleString(src, start, len, quoteCode) {
     let j = start + 1, sawNewline = false;
-    while (j < len) {
+    const isTemplate = quoteCode === 96;
+    const maxEnd = isTemplate ? Math.min(len, start + 2048) : skipToLineEnd(src, j, len);
+    while (j < maxEnd) {
         const sc = src.charCodeAt(j);
         if (sc === 92) { j += 2; continue; }
         if (sc === quoteCode) return { nextIdx: j + 1, closed: true, sawNewline };
         if (sc === 10) sawNewline = true;
         j++;
     }
-    return { nextIdx: start + 1, closed: false, sawNewline };
+    return { nextIdx: maxEnd > start ? maxEnd : start + 1, closed: false, sawNewline };
+}
+
+function isDirectiveHashLine(src, hashIdx, len) {
+    const next = hashIdx + 1 < len ? src.charCodeAt(hashIdx + 1) : 0;
+    if (next === 91) return true; // Rust #[attr]
+    const head = src.slice(hashIdx + 1, Math.min(len, hashIdx + 10));
+    return /^(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif|undef)\b/.test(head);
 }
 
 function tokenizeShingleSource(sourceText, startOffset, len) {
@@ -1110,7 +1238,7 @@ function tokenizeShingleSource(sourceText, startOffset, len) {
     for (let i = startOffset; i < len;) {
         const c = sourceText.charCodeAt(i);
         if (c === 32 || c === 9 || c === 13 || c === 10 || c === 12 || c === 11) { if (c === 10) atLineStart = true; i++; continue; }
-        if (c === 35 && atLineStart) { i = skipToLineEnd(sourceText, i + 1, len); continue; }
+        if (c === 35 && atLineStart && !isDirectiveHashLine(sourceText, i, len)) { i = skipToLineEnd(sourceText, i + 1, len); continue; }
         if (c === 47) {
             const comment = trySkipSlashComment(sourceText, i, len);
             if (comment) { if (comment.sawNewline) atLineStart = true; i = comment.nextIdx; continue; }

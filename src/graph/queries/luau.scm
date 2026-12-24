@@ -1,4 +1,4 @@
-; tags.scm for tree-sitter-luau 1.2.0 — installed by roblox-dev scripts/plexer_luau.py.
+; tags.scm for tree-sitter-luau 1.2.0.
 ; Every rule below was validated against the shipped wasm under plexer's web-tree-sitter.
 
 ; function f() … end   /   local function f() … end

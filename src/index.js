@@ -3,7 +3,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { tryRealpath, tryStatSync } from "./util/fs.js";
 import { parseJsonc } from "./util/jsonc.js";
 import { loadGraphCached } from "./context/graph-store.js";
-import { contextDirFor } from "./context/node-file.js";
+import { contextDirFor, wiringPath } from "./context/node-file.js";
+import { sqliteHasGraph } from "./storage/sqlite-store.js";
 import { resolveSymbol } from "./context/symbol-query.js";
 import { buildGraph } from "./graph/build.js";
 import { checkGraph } from "./graph/check.js";
@@ -19,7 +20,7 @@ import { edgeWalk, parseWalkDepth } from "./graph/traverse.js";
 import { linkTestsForGraph } from "./context/test-links.js";
 import { buildRepoMap } from "./graph/map.js";
 import { blastRadius } from "./blast/blast.js";
-import { analyzeGitHistory } from "./util/git-history.js";
+import { analyzeGitHistory } from "./storage/git-history.js";
 import { runHealthCheck, runHealthScan } from "./health/index.js";
 
 const TEST_LINK_CONFIDENCE = { symbol_call: "high", module_import: "medium", stem_companion: "low" };
@@ -122,7 +123,8 @@ function resolvePlexerTarget(dir, cfgContextDir) {
         return { kind: "code-workspace", ...cw };
     }
     if (readWorkspace(abs, cfgContextDir)) return { kind: "workspace", root: abs };
-    if (!loadGraphCached(contextDirFor(abs, cfgContextDir)) && st?.isDirectory()) {
+    const ctxDir = contextDirFor(abs, cfgContextDir);
+    if (!sqliteHasGraph(ctxDir) && !existsSync(wiringPath(ctxDir)) && st?.isDirectory()) {
         const cw = readCodeWorkspace(abs);
         if (cw) return { kind: "code-workspace", ...cw };
     }
@@ -157,15 +159,16 @@ export class Plexer {
     check(dir, opts = {}) { return this.checkGraph(dir, opts); }
     /** Checks whether the indexed graph matches files and build configuration on disk. */
     checkGraph(dir, opts = {}) {
-        const t = resolvePlexerTarget(dir, this.cfg.contextDir);
-        if (t.kind === "single") return checkGraph(t.root, { ...opts, contextDir: this.cfg.contextDir });
-        if (t.kind === "workspace") return federateCheck(t.root, this.cfg.contextDir, opts);
-        return federateCheckRepos(t.repos, [], opts, childCtx(this.cfg.contextDir));
+        const override = opts.contextDir ?? this.cfg.contextDir;
+        const t = resolvePlexerTarget(dir, override);
+        if (t.kind === "single") return checkGraph(t.root, { ...opts, contextDir: override });
+        if (t.kind === "workspace") return federateCheck(t.root, override, { ...opts, childCtxDir: childCtx(override) });
+        return federateCheckRepos(t.repos, [], opts, childCtx(override));
     }
     /** Builds or incrementally updates the SQLite code graph for a repository. */
     graph(dir, opts = {}) {
         return buildGraph(dir, {
-            contextDir: this.cfg.contextDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs: opts.onlyDirs,
+            contextDir: opts.contextDir ?? this.cfg.contextDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs: opts.onlyDirs,
             cards: opts.cards, graphOnly: opts.graphOnly, exportWiring: opts.exportWiring,
             includeFixtures: opts.includeFixtures, includeDocs: opts.includeDocs, lockTimeoutMs: opts.lockTimeoutMs,
             semantic: opts.semantic, semanticModel: opts.semanticModel, semanticEndpoint: opts.semanticEndpoint,
@@ -174,12 +177,13 @@ export class Plexer {
     }
     /** Retrieves ranked symbol hits and optional inline source excerpts for one or more queries. */
     ask(dir, query, opts = {}) {
-        const t = resolvePlexerTarget(dir, this.cfg.contextDir);
+        const override = opts.contextDir ?? this.cfg.contextDir;
+        const t = resolvePlexerTarget(dir, override);
         const runOne = (q, o) => {
-            if (t.kind === "single") return ask(t.root, q, { ...o, contextDir: this.cfg.contextDir });
-            if (t.kind === "workspace") return dedupeAskSeenPointers(federateAsk(t.root, this.cfg.contextDir, q, o), o.seenPointers, Boolean(o.source));
-            const { loaded, missing } = loadReposForTarget(t, this.cfg.contextDir, false);
-            return dedupeAskSeenPointers(federateAskRepos(loaded, missing, q, o, { contextDir: childCtx(this.cfg.contextDir), includeRepoMeta: true }), o.seenPointers, Boolean(o.source));
+            if (t.kind === "single") return ask(t.root, q, { ...o, contextDir: override });
+            if (t.kind === "workspace") return dedupeAskSeenPointers(federateAsk(t.root, override, q, o), o.seenPointers, Boolean(o.source));
+            const { loaded, missing } = loadReposForTarget(t, override, false);
+            return dedupeAskSeenPointers(federateAskRepos(loaded, missing, q, o, { contextDir: childCtx(override), includeRepoMeta: true }), o.seenPointers, Boolean(o.source));
         };
         if (Array.isArray(query)) {
             const seenPointers = opts.seenPointers ?? (opts.source ? new Set() : undefined);
@@ -190,31 +194,34 @@ export class Plexer {
     }
     /** Returns indexed symbol outlines for one or more repository files. */
     skeleton(dir, file, opts = {}) {
-        const t = resolvePlexerTarget(dir, this.cfg.contextDir);
+        const override = opts.contextDir ?? this.cfg.contextDir;
+        const t = resolvePlexerTarget(dir, override);
         const runOne = (f) => {
-            if (t.kind === "single") return skeleton(t.root, f, { ...opts, contextDir: this.cfg.contextDir });
-            if (t.kind === "workspace") return federateSkeleton(t.root, this.cfg.contextDir, f, opts);
-            const { loaded, missing } = loadReposForTarget(t, this.cfg.contextDir, false);
-            return federateSkeletonRepos(loaded, missing, f, opts, childCtx(this.cfg.contextDir));
+            if (t.kind === "single") return skeleton(t.root, f, { ...opts, contextDir: override });
+            if (t.kind === "workspace") return federateSkeleton(t.root, override, f, opts);
+            const { loaded, missing } = loadReposForTarget(t, override, false);
+            return federateSkeletonRepos(loaded, missing, f, opts, childCtx(override));
         };
         return Array.isArray(file) ? file.map((f) => runOne(String(f))) : runOne(String(file));
     }
     /** Reads bounded symbol or line-range spans from indexed files. */
     read(dir, spans, opts = {}) {
-        const t = resolvePlexerTarget(dir, this.cfg.contextDir);
-        if (t.kind === "single") return readSpans(t.root, spans, { ...opts, contextDir: this.cfg.contextDir });
-        if (t.kind === "workspace") return federateRead(t.root, this.cfg.contextDir, spans, opts);
-        const { loaded, missing } = loadReposForTarget(t, this.cfg.contextDir, false);
-        return federateReadRepos(loaded, missing, spans, opts, childCtx(this.cfg.contextDir));
+        const override = opts.contextDir ?? this.cfg.contextDir;
+        const t = resolvePlexerTarget(dir, override);
+        if (t.kind === "single") return readSpans(t.root, spans, { ...opts, contextDir: override });
+        if (t.kind === "workspace") return federateRead(t.root, override, spans, opts);
+        const { loaded, missing } = loadReposForTarget(t, override, false);
+        return federateReadRepos(loaded, missing, spans, opts, childCtx(override));
     }
     /** Computes git-diff blast radius, impacted symbols, areas, risk score, and confidence tiers. */
-    blast(dir, opts = {}) { return blastRadius(dir, { ...opts, contextDir: this.cfg.contextDir }); }
+    blast(dir, opts = {}) { return blastRadius(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir }); }
     /** Searches indexed files with regex or literal patterns grouped by enclosing symbol. */
     grep(dir, pattern, opts = {}) {
-        const t = resolvePlexerTarget(dir, this.cfg.contextDir);
+        const override = opts.contextDir ?? this.cfg.contextDir;
+        const t = resolvePlexerTarget(dir, override);
         const runOne = (p) => {
-            if (t.kind === "single") { const { root, graph } = requireSingleGraph(t.root, this.cfg.contextDir); return grepGraph(graph, root, p, opts); }
-            const { loaded, missing } = loadReposForTarget(t, this.cfg.contextDir, true);
+            if (t.kind === "single") { const { root, graph } = requireSingleGraph(t.root, override); return grepGraph(graph, root, p, opts); }
+            const { loaded, missing } = loadReposForTarget(t, override, true);
             return federateGrepRepos(loaded, missing, p, opts).result;
         };
         return Array.isArray(pattern) ? pattern.map((p) => runOne(String(p))) : runOne(String(pattern));
@@ -226,28 +233,30 @@ export class Plexer {
         if (Number.isNaN(depth)) throw new RangeError("depth must be a positive integer or 'all'");
         const queries = Array.isArray(symbol) ? symbol.map((s) => String(s).trim()).filter(Boolean) : [symbol];
         if (queries.length === 0) return [];
-        const t = resolvePlexerTarget(dir, this.cfg.contextDir);
-        if (t.kind === "single") return callersInGraph(requireSingleGraph(t.root, this.cfg.contextDir).graph, queries, direction, depth, opts.in, opts.includeTests, null);
-        const { loaded, missing } = loadReposForTarget(t, this.cfg.contextDir, true);
+        const override = opts.contextDir ?? this.cfg.contextDir;
+        const t = resolvePlexerTarget(dir, override);
+        if (t.kind === "single") return callersInGraph(requireSingleGraph(t.root, override).graph, queries, direction, depth, opts.in, opts.includeTests, null);
+        const { loaded, missing } = loadReposForTarget(t, override, true);
         const out = [];
         forEachScopedRepo(loaded, missing, opts.in, ({ label, graph }, cs) => out.push(...callersInGraph(graph, queries, direction, depth, cs.childIn, opts.includeTests, label)));
         return out;
     }
     /** Builds a directory-clustered repository map with symbol hubs and optional churn hotspots. */
     map(dir, opts = {}) {
-        const t = resolvePlexerTarget(dir, this.cfg.contextDir);
+        const override = opts.contextDir ?? this.cfg.contextDir;
+        const t = resolvePlexerTarget(dir, override);
         if (t.kind === "single") {
-            const { root, contextDir, graph } = requireSingleGraph(t.root, this.cfg.contextDir);
+            const { root, contextDir, graph } = requireSingleGraph(t.root, override);
             return buildRepoMap(graph, opts.churn && !opts.gitHistory ? { ...opts, gitHistory: analyzeGitHistory(root, contextDir, { since: opts.since }) } : opts);
         }
-        if (t.kind === "workspace") return federateMap(t.root, this.cfg.contextDir, { ...opts, analyzeGitHistory });
-        const { loaded, missing } = loadReposForTarget(t, this.cfg.contextDir, true);
-        return federateMapRepos(loaded, missing, { ...opts, analyzeGitHistory }, childCtx(this.cfg.contextDir));
+        if (t.kind === "workspace") return federateMap(t.root, override, { ...opts, analyzeGitHistory, childCtxDir: childCtx(override) });
+        const { loaded, missing } = loadReposForTarget(t, override, true);
+        return federateMapRepos(loaded, missing, { ...opts, analyzeGitHistory }, childCtx(override));
     }
     /** Runs a 5-dimension codebase health scan across a repository or path subset. */
-    health(dir, opts = {}) { return runHealthScan(dir, { ...opts, contextDir: this.cfg.contextDir }); }
+    health(dir, opts = {}) { return runHealthScan(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir }); }
     /** Runs a fast diff-scoped health gate against changed files. */
-    healthCheck(dir, opts = {}) { return runHealthCheck(dir, { ...opts, contextDir: this.cfg.contextDir }); }
+    healthCheck(dir, opts = {}) { return runHealthCheck(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir }); }
 }
 
 export { buildGraph } from "./graph/build.js";
@@ -261,6 +270,7 @@ export { resolveSymbol } from "./context/symbol-query.js";
 export { edgeWalk } from "./graph/traverse.js";
 export { runCallersCommand } from "./graph/traverse-cli.js";
 export { buildRepoMap, formatRepoMap } from "./graph/map.js";
+export { computeSubsystemCommunities } from "./graph/communities.js";
 export { traceExecutionFlow, formatTraceText } from "./graph/trace.js";
 export { blastRadius, blastRadiusIn } from "./blast/blast.js";
 export { buildConfidenceTiers, formatConfidenceTiersText } from "./util/confidence.js";
@@ -269,5 +279,6 @@ export { textReport, markdownReport, mermaidDiagram } from "./blast/render.js";
 export { startVizServer } from "./viz/serve.js";
 export { exportViz } from "./viz/export.js";
 export { startMcpServer } from "./mcp/server.js";
-export { runHealthScan, runHealthCheck, runHealthTree, runHealthFix, runHealthReview } from "./health/index.js";
-export { formatHealthText, formatHealthJson, formatHealthSarif } from "./health/format.js";
+export { runHealthScan, runHealthCheck, runHealthTree, runHealthFix, runHealthNext, runHealthReview, runHealthTrend } from "./health/index.js";
+export { formatHealthText, formatHealthJson, formatHealthSarif, formatHealthTree, formatHealthFix, formatHealthReview, formatHealthTrend, formatHealthNext } from "./health/format.js";
+export { addGraphLearning, listGraphLearnings, removeGraphLearning, queryMatchingLearnings, formatLearningHints } from "./storage/learnings.js";

@@ -1,14 +1,22 @@
-import { ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
-import { stripNodeOrdinals, stripOrdinals } from "../util/id.js";
-import { pushMap } from "../util/paths.js";
-
-export { stripNodeOrdinals, stripOrdinals };
+import { ALL_ARTIFACT_LINK_RELATIONS, ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
+import { isTestPath, pushMap } from "../util/paths.js";
 
 export const MAX_CLOSURE_NODES = 100;
 
-const ARTIFACT_AND_SCHEMA_RELATIONS = new Set([...ARTIFACT_LINK_RELATIONS, "schema_link"]);
-const UPSTREAM_CODE_HOP_RELATIONS = new Set(["reexports", "imports"]);
-const ARTIFACT_RELATION_PRIORITY = { manifest_link: 0, workflow_link: 1, schema_link: 2, asset_link: 3, doc_link: 4 };
+const ARTIFACT_AND_SCHEMA_RELATIONS = ALL_ARTIFACT_LINK_RELATIONS;
+const UPSTREAM_CODE_HOP_RELATIONS = new Set(["reexports", "imports", "calls"]);
+const REEXPORT_ONLY_RELATIONS = new Set(["reexports"]);
+const SCHEMA_ONLY_RELATIONS = new Set(["schema_link"]);
+const DOC_ONLY_RELATIONS = new Set(["doc_link"]);
+const MAX_BARREL_CHAIN_HOPS = 4;
+const MAX_UPSTREAM_IMPORTER_PATHS = 24;
+const MAX_UPSTREAM_HOP2_FANIN = 10;
+const MAX_CROSS_ARTIFACT_PIVOTS = 16;
+const MAX_CROSS_ARTIFACT_HOP2 = 24;
+const GENERIC_ROOT_DOC_RE = /^(?:readme|changelog|changes|history|license|licence|contributing|security)(?:\.[^/]+)?$/i;
+const ARTIFACT_RELATION_PRIORITY = {
+    manifest_link: 0, workflow_link: 1, schema_link: 2, mount_link: 3, asset_link: 4, doc_link: 5,
+};
 const RELATION_PRIORITY = {
     calls: 0, interface_dispatch: 1, reexports: 2, extends: 3,
     implements: 4, references: 5, imports: 6, types: 7,
@@ -36,22 +44,86 @@ function collectEdgesByDirection(graph, idSet, dir, relationSet) {
     return matched;
 }
 
-function collectUpstreamImporterPaths(graph, idSet, byId) {
-    const seedIds = new Set(idSet);
-    for (const id of idSet) {
-        const p = byId.get(id)?.path;
-        if (p) seedIds.add(p);
+function nodeIdsForPath(graph, filePath) {
+    const ids = new Set([filePath]);
+    let byPath = graph._nodesByPath;
+    if (!byPath) {
+        byPath = new Map();
+        for (const n of graph.nodes ?? []) {
+            if (n?.path) pushMap(byPath, n.path, n);
+        }
+        Object.defineProperty(graph, "_nodesByPath", { value: byPath, enumerable: false, configurable: true });
     }
-    const viaPaths = new Set();
-    for (const e of collectEdgesByDirection(graph, seedIds, "in", UPSTREAM_CODE_HOP_RELATIONS)) {
-        const viaPath = byId.get(e.source)?.path ?? e.source;
-        if (viaPath && !seedIds.has(viaPath) && !isArtifactNode(byId.get(viaPath)))
-            viaPaths.add(viaPath);
+    for (const n of byPath.get(filePath) ?? []) {
+        if (n?.id) ids.add(n.id);
     }
-    return { seedIds, viaPaths: [...viaPaths].sort() };
+    return ids;
 }
 
-function appendArtifactRecords(out, seen, edges, byId, opts, hop, via = null, excludeSources = null) {
+function collectUpstreamImporterPaths(graph, idSet, byId) {
+    const seedIds = new Set(idSet);
+    const seedPaths = new Set();
+    for (const id of idSet) {
+        const p = byId.get(id)?.path ?? (typeof id === "string" && !id.includes("#") ? id : null);
+        if (p) { seedIds.add(p); seedPaths.add(p); }
+    }
+    const discovered = new Map();
+    let reexportFrontier = new Set();
+
+    const hop1Files = [];
+    for (const e of collectEdgesByDirection(graph, seedIds, "in", UPSTREAM_CODE_HOP_RELATIONS)) {
+        const viaPath = byId.get(e.source)?.path ?? e.source;
+        if (!viaPath || seedIds.has(viaPath) || seedPaths.has(viaPath) || isArtifactNode(byId.get(viaPath)) || isTestPath(viaPath)) continue;
+        if (!discovered.has(viaPath)) {
+            discovered.set(viaPath, 2);
+            hop1Files.push(viaPath);
+        }
+        if (e.relation === "reexports") reexportFrontier.add(viaPath);
+    }
+
+    for (let depth = 2; depth <= MAX_BARREL_CHAIN_HOPS && reexportFrontier.size > 0; depth++) {
+        const nextFrontier = new Set();
+        const sortedFrontier = [...reexportFrontier].sort();
+        for (const barrelPath of sortedFrontier) {
+            const barrelTargets = nodeIdsForPath(graph, barrelPath);
+            for (const e of collectEdgesByDirection(graph, barrelTargets, "in", REEXPORT_ONLY_RELATIONS)) {
+                const upPath = byId.get(e.source)?.path ?? e.source;
+                if (!upPath || seedIds.has(upPath) || seedPaths.has(upPath) || isArtifactNode(byId.get(upPath)) || isTestPath(upPath)) continue;
+                if (!discovered.has(upPath)) {
+                    discovered.set(upPath, depth + 1);
+                    nextFrontier.add(upPath);
+                }
+            }
+        }
+        reexportFrontier = nextFrontier;
+    }
+
+    // Bounded 2nd code hop for low-fan-in layered adapters (e.g. domain -> barrel/handler -> mounted route/entrypoint)
+    if (hop1Files.length > 0 && hop1Files.length <= MAX_UPSTREAM_HOP2_FANIN) {
+        for (const viaPath of hop1Files.sort()) {
+            const viaTargets = nodeIdsForPath(graph, viaPath);
+            const hop2Paths = new Set();
+            for (const e of collectEdgesByDirection(graph, viaTargets, "in", UPSTREAM_CODE_HOP_RELATIONS)) {
+                const upPath = byId.get(e.source)?.path ?? e.source;
+                if (!upPath || seedIds.has(upPath) || seedPaths.has(upPath) || isArtifactNode(byId.get(upPath)) || isTestPath(upPath)) continue;
+                hop2Paths.add(upPath);
+            }
+            if (hop2Paths.size <= MAX_UPSTREAM_HOP2_FANIN) {
+                for (const upPath of hop2Paths) {
+                    if (!discovered.has(upPath)) discovered.set(upPath, 3);
+                }
+            }
+        }
+    }
+
+    const viaEntries = [...discovered.entries()]
+        .map(([path, hop]) => ({ path, hop }))
+        .sort((a, b) => a.hop - b.hop || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+        .slice(0, MAX_UPSTREAM_IMPORTER_PATHS);
+    return { seedIds, seedPaths, viaEntries };
+}
+
+function appendArtifactRecords(out, seen, edges, byId, opts, hop, via = null, excludeSources = null, extra = null) {
     const includeBroken = opts.includeBroken !== false;
     for (const e of edges) {
         if ((!includeBroken && e.broken) || excludeSources?.has(e.source))
@@ -65,7 +137,7 @@ function appendArtifactRecords(out, seen, edges, byId, opts, hop, via = null, ex
             sites: Array.isArray(e.sites) ? e.sites : undefined,
             rawRef: e.rawRef, refKind: e.refKind, broken: Boolean(e.broken),
             ...(e.reason ? { reason: e.reason } : {}),
-            hop, ...(via ? { via } : {}),
+            hop, ...(via ? { via } : {}), ...(extra ?? {}),
             sourceNode: byId.get(e.source) ?? null,
             targetNode: byId.get(e.target) ?? null,
         });
@@ -80,6 +152,65 @@ function compareArtifactLinks(a, b) {
         || (a.sites?.[0] ?? 0) - (b.sites?.[0] ?? 0);
 }
 
+function collectCrossArtifactTwoHopLinks(graph, seedIds, seedPaths, discoveredOut, byId, relationSet, opts, excludePaths = seedPaths) {
+    const schemaPivots = new Set();
+    const docPivots = new Set();
+    const isSchemaPivotFile = (p) => Boolean(p && (isArtifactNode(byId.get(p)) || /\.(?:sql|prisma|graphql|gql|proto|ya?ml|json)$/i.test(p)));
+    const addPivot = (set, p, requireSchemaFile = false) => {
+        if (!p || excludePaths.has(p) || GENERIC_ROOT_DOC_RE.test(p)) return;
+        if (requireSchemaFile && !isSchemaPivotFile(p)) return;
+        set.add(p);
+    };
+
+    for (const l of discoveredOut) {
+        const pivotPath = l.direction === "out" ? (l.targetNode?.path ?? l.target) : (l.sourceNode?.path ?? l.source);
+        if (l.relation === "schema_link") addPivot(schemaPivots, pivotPath, true);
+        else if (l.relation === "doc_link") addPivot(docPivots, pivotPath, false);
+    }
+    if (relationSet.has("schema_link")) {
+        for (const e of collectEdgesByDirection(graph, seedIds, "out", SCHEMA_ONLY_RELATIONS)) {
+            if (opts.includeBroken === false && e.broken) continue;
+            const tgtPath = byId.get(e.target)?.path ?? e.target;
+            addPivot(schemaPivots, tgtPath, true);
+        }
+    }
+
+    const candidates = [];
+    const localSeen = new Set();
+    for (const pivot of [...schemaPivots].sort().slice(0, MAX_CROSS_ARTIFACT_PIVOTS)) {
+        const pivotTargets = nodeIdsForPath(graph, pivot);
+        const inEdges = collectEdgesByDirection(graph, pivotTargets, "in", relationSet).filter((e) => {
+            const sp = byId.get(e.source)?.path ?? e.source;
+            return sp && sp !== pivot && !excludePaths.has(sp) && !GENERIC_ROOT_DOC_RE.test(sp);
+        });
+        const distinctInSources = new Set(inEdges.map((e) => byId.get(e.source)?.path ?? e.source));
+        if (distinctInSources.size <= 8) {
+            appendArtifactRecords(candidates, localSeen, inEdges, byId, opts, 2, pivot, seedIds);
+        }
+
+        const outSchemaEdges = collectEdgesByDirection(graph, pivotTargets, "out", SCHEMA_ONLY_RELATIONS).filter((e) => {
+            const tp = byId.get(e.target)?.path ?? e.target;
+            return tp && tp !== pivot && !excludePaths.has(tp) && !GENERIC_ROOT_DOC_RE.test(tp);
+        });
+        // Skip wide schema-hub fan-out (e.g. an openapi.yaml linking 10+ unrelated endpoint handlers)
+        const distinctOutTargets = new Set(outSchemaEdges.map((e) => byId.get(e.target)?.path ?? e.target));
+        if (distinctOutTargets.size <= 6) {
+            appendArtifactRecords(candidates, localSeen, outSchemaEdges, byId, opts, 2, pivot, null, { direction: "out" });
+        }
+    }
+
+    for (const pivot of [...docPivots].sort().slice(0, MAX_CROSS_ARTIFACT_PIVOTS)) {
+        const pivotTargets = nodeIdsForPath(graph, pivot);
+        const docInEdges = collectEdgesByDirection(graph, pivotTargets, "in", DOC_ONLY_RELATIONS).filter((e) => {
+            const sp = byId.get(e.source)?.path ?? e.source;
+            return sp && sp !== pivot && !excludePaths.has(sp) && !GENERIC_ROOT_DOC_RE.test(sp);
+        });
+        appendArtifactRecords(candidates, localSeen, docInEdges, byId, opts, 2, pivot, seedIds);
+    }
+
+    return candidates.sort(compareArtifactLinks).slice(0, MAX_CROSS_ARTIFACT_HOP2);
+}
+
 export function artifactLinksForTarget(graph, nodeIds, opts = {}) {
     if (!graph)
         return [];
@@ -88,53 +219,49 @@ export function artifactLinksForTarget(graph, nodeIds, opts = {}) {
     if (!idSet.size)
         return [];
     const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
-    const relationSet = opts.includeSchema === true ? ARTIFACT_AND_SCHEMA_RELATIONS : ARTIFACT_LINK_RELATIONS;
+    const relationSet = opts.includeSchema === false ? ARTIFACT_LINK_RELATIONS : ARTIFACT_AND_SCHEMA_RELATIONS;
     const seen = new Set();
     const out = [];
-    const directEdges = direction === "both"
-        ? [...collectEdgesByDirection(graph, idSet, "in", relationSet), ...collectEdgesByDirection(graph, idSet, "out", relationSet)]
-        : collectEdgesByDirection(graph, idSet, direction, relationSet);
-    appendArtifactRecords(out, seen, directEdges, byId, opts, 1);
+    if (direction === "both") {
+        appendArtifactRecords(out, seen, collectEdgesByDirection(graph, idSet, "in", relationSet), byId, opts, 1);
+        appendArtifactRecords(out, seen, collectEdgesByDirection(graph, idSet, "out", relationSet), byId, opts, 1, null, null, { direction: "out" });
+    } else {
+        appendArtifactRecords(out, seen, collectEdgesByDirection(graph, idSet, direction, relationSet), byId, opts, 1, null, null, direction === "out" ? { direction: "out" } : null);
+    }
 
     if (opts.transitive === true && direction !== "out") {
-        const { seedIds, viaPaths } = collectUpstreamImporterPaths(graph, idSet, byId);
-        for (const viaPath of viaPaths) {
-            const viaTargets = new Set([viaPath]);
-            for (const n of graph._nodesByPath?.get(viaPath) ?? (graph.nodes ?? []).filter((x) => x.path === viaPath))
-                viaTargets.add(n.id);
-            appendArtifactRecords(out, seen, collectEdgesByDirection(graph, viaTargets, "in", relationSet), byId, opts, 2, viaPath, seedIds);
+        const { seedIds, seedPaths, viaEntries } = collectUpstreamImporterPaths(graph, idSet, byId);
+        const allCodePaths = new Set(seedPaths);
+        const allCodeIds = new Set(seedIds);
+        if (relationSet.has("schema_link")) {
+            appendArtifactRecords(out, seen, collectEdgesByDirection(graph, seedIds, "out", SCHEMA_ONLY_RELATIONS), byId, opts, 1, null, null, { direction: "out" });
+        }
+        for (const { path: viaPath, hop } of viaEntries) {
+            allCodePaths.add(viaPath);
+            const viaTargets = nodeIdsForPath(graph, viaPath);
+            for (const id of viaTargets) allCodeIds.add(id);
+            appendArtifactRecords(out, seen, collectEdgesByDirection(graph, viaTargets, "in", relationSet), byId, opts, hop, viaPath, seedIds);
+            if (relationSet.has("schema_link")) {
+                appendArtifactRecords(out, seen, collectEdgesByDirection(graph, viaTargets, "out", SCHEMA_ONLY_RELATIONS), byId, opts, hop, viaPath, null, { direction: "out" });
+            }
+        }
+        const discoveredSnapshot = [...out];
+        const crossHop2 = collectCrossArtifactTwoHopLinks(graph, allCodeIds, seedPaths, discoveredSnapshot, byId, relationSet, opts, allCodePaths);
+        for (const rec of crossHop2) {
+            const key = `${rec.source}\0${rec.relation}\0${rec.target}`;
+            if (!seen.has(key)) { seen.add(key); out.push(rec); }
         }
     }
     return out.sort(compareArtifactLinks);
 }
 
-export function collectTransitiveIncomingArtifactLinks(graph, targetIds, byId = null) {
+export function collectTransitiveIncomingArtifactLinks(graph, targetIds, _byId = null) {
     const targetSet = toNodeIdSet(targetIds);
     if (!graph || !targetSet.size)
         return [];
-    const direct = artifactLinksForTarget(graph, targetSet, { direction: "in", includeBroken: false, transitive: true });
-    if (direct.some((l) => l.hop === 2))
-        return direct;
-    const nodeMap = byId ?? graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
-    const barrelIds = new Set();
-    for (const e of collectEdgesByDirection(graph, targetSet, "in", UPSTREAM_CODE_HOP_RELATIONS)) {
-        if (targetSet.has(e.source)) continue;
-        barrelIds.add(e.source);
-        const sn = nodeMap.get(e.source);
-        if (sn?.path) barrelIds.add(sn.path);
-    }
-    if (!barrelIds.size)
-        return direct;
-    const seen = new Set(direct.map((l) => `${l.source}\0${l.relation}\0${l.target}`));
-    const merged = [...direct];
-    for (const l of artifactLinksForTarget(graph, barrelIds, { direction: "in", includeBroken: false })) {
-        const key = `${l.source}\0${l.relation}\0${l.target}`;
-        if (!seen.has(key)) {
-            seen.add(key);
-            merged.push({ ...l, hop: 2, via: l.targetNode?.path ?? l.target });
-        }
-    }
-    return merged;
+    return artifactLinksForTarget(graph, targetSet, {
+        direction: "in", includeBroken: false, transitive: true, includeSchema: true,
+    });
 }
 
 export function parseWalkDepth(raw, defaultDepth = 1) {
@@ -147,7 +274,9 @@ export function parseWalkDepth(raw, defaultDepth = 1) {
 
 function walkAdjacency(graph, direction) {
     const prop = direction === "in" ? "_walkAdjIn" : "_walkAdjOut";
-    if (graph[prop]) return graph[prop];
+    const lenProp = direction === "in" ? "_walkAdjInEdgeLen" : "_walkAdjOutEdgeLen";
+    const edgeLen = graph.edges?.length ?? 0;
+    if (graph[prop] && graph[lenProp] === edgeLen) return graph[prop];
     const adj = new Map();
     for (const e of graph.edges) {
         if (!WALK_RELATIONS.has(e.relation)) continue;
@@ -157,6 +286,7 @@ function walkAdjacency(graph, direction) {
         });
     }
     Object.defineProperty(graph, prop, { value: adj, enumerable: false, configurable: true });
+    Object.defineProperty(graph, lenProp, { value: edgeLen, enumerable: false, configurable: true });
     return adj;
 }
 
@@ -164,6 +294,7 @@ function expandImpactFrontierStep(frontier, depth, ctx) {
     const { byId, seedById, edgeMap, adj, direction, visited, hits, cap } = ctx;
     const next = [];
     const addedAtDepth = new Map();
+    let truncated = false;
     for (const current of frontier) {
         const viaNode = byId.get(current) ?? seedById.get(current) ?? null;
         for (const entry of edgeMap ? (edgeMap.get(current) ?? []) : (adj.get(current) ?? [])) {
@@ -178,15 +309,14 @@ function expandImpactFrontierStep(frontier, depth, ctx) {
                 }
                 continue;
             }
-            if (hits.length >= cap)
-                return { next, truncated: true };
+            if (hits.length >= cap) { truncated = true; continue; }
             visited.add(other);
             addedAtDepth.set(other, hits.length);
             hits.push({ node: byId.get(other) ?? null, id: other, ...(viaNode ? { via: viaNode } : {}), relation, depth });
             next.push(other);
         }
     }
-    return { next, truncated: false };
+    return { next, truncated };
 }
 
 export function impactOfMany(graph, seeds, maxDepth = 2, direction = "in") {

@@ -85,7 +85,7 @@ function addTypeHierarchyEdge(typeHierarchy, childName, parentName) {
 
 // ── Go Structural Interface Satisfaction ─────────────────────────────────────
 
-function matchGoInterfaceCandidates(ifaceName, req, concreteByMethod, goConcreteMethods, goOwnerDir) {
+function matchGoInterfaceCandidates(ifaceKey, req, concreteByMethod, goConcreteMethods, goOwnerDir) {
     let rarest = null;
     for (const m of req) {
         const b = concreteByMethod.get(m);
@@ -98,42 +98,51 @@ function matchGoInterfaceCandidates(ifaceName, req, concreteByMethod, goConcrete
         return has && has.size >= req.size && [...req].every((m) => has.has(m));
     });
     if (matches.length <= MAX_GO_STRUCTURAL_MATCHES) return matches;
-    const ifaceDir = goOwnerDir.get(ifaceName);
+    const ifaceDir = goOwnerDir.get(ifaceKey);
     const samePkg = matches.filter((m) => goOwnerDir.get(m) === ifaceDir);
-    return samePkg.length >= 1 && samePkg.length <= MAX_GO_STRUCTURAL_MATCHES ? samePkg : matches.slice(0, MAX_GO_STRUCTURAL_MATCHES);
+    if (samePkg.length >= 1 && samePkg.length <= MAX_GO_STRUCTURAL_MATCHES) return samePkg;
+    matches.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    return matches.slice(0, MAX_GO_STRUCTURAL_MATCHES);
 }
 
 function buildGoStructuralHierarchy(goNodes, typeHierarchy) {
-    const goInterfaces = new Map(), goConcreteMethods = new Map(), goConcreteTypes = new Set(), goOwnerDir = new Map();
+    const goInterfaces = new Map(), goConcreteMethods = new Map(), goConcreteTypes = new Set(), goOwnerDir = new Map(), goOwnerName = new Map();
     for (const n of goNodes) {
         const dir = posix.dirname(fastPosix(n.path));
         if (n.kind === "interface") {
-            if (!goInterfaces.has(n.name)) goInterfaces.set(n.name, new Set());
-            goOwnerDir.set(n.name, dir);
+            const key = `${dir}\0${n.name}`;
+            if (!goInterfaces.has(key)) goInterfaces.set(key, new Set());
+            goOwnerDir.set(key, dir);
+            goOwnerName.set(key, n.name);
         } else if (n.kind === "struct" || n.kind === "type") {
-            goConcreteTypes.add(n.name);
-            goOwnerDir.set(n.name, dir);
+            const key = `${dir}\0${n.name}`;
+            goConcreteTypes.add(key);
+            goOwnerDir.set(key, dir);
+            goOwnerName.set(key, n.name);
         } else if (n.kind === "method") {
             const owner = n.owner ?? ownerFromMethodId(n.id);
             if (!owner) continue;
-            if (!goOwnerDir.has(owner)) goOwnerDir.set(owner, dir);
-            (goInterfaces.get(owner) ?? ensureMapSet(goConcreteMethods, owner)).add(n.name);
+            const key = `${dir}\0${owner}`;
+            if (!goOwnerDir.has(key)) { goOwnerDir.set(key, dir); goOwnerName.set(key, owner); }
+            (goInterfaces.get(key) ?? ensureMapSet(goConcreteMethods, key)).add(n.name);
         }
     }
     if (!goInterfaces.size) return;
-    for (const [owner, mset] of goConcreteMethods) {
-        const iface = goInterfaces.get(owner);
-        if (iface) { for (const m of mset) iface.add(m); goConcreteMethods.delete(owner); }
-        else goConcreteTypes.add(owner);
+    for (const [ownerKey, mset] of goConcreteMethods) {
+        const iface = goInterfaces.get(ownerKey);
+        if (iface) { for (const m of mset) iface.add(m); goConcreteMethods.delete(ownerKey); }
+        else goConcreteTypes.add(ownerKey);
     }
     const concreteByMethod = new Map();
-    for (const c of goConcreteTypes) {
-        for (const m of goConcreteMethods.get(c) ?? []) ensureMapSet(concreteByMethod, m).add(c);
+    for (const cKey of goConcreteTypes) {
+        for (const m of goConcreteMethods.get(cKey) ?? []) ensureMapSet(concreteByMethod, m).add(cKey);
     }
-    for (const [ifaceName, req] of goInterfaces) {
+    for (const [ifaceKey, req] of goInterfaces) {
         if (!req.size) continue;
-        for (const c of matchGoInterfaceCandidates(ifaceName, req, concreteByMethod, goConcreteMethods, goOwnerDir))
-            addTypeHierarchyEdge(typeHierarchy, c, ifaceName);
+        const ifaceName = goOwnerName.get(ifaceKey);
+        for (const cKey of matchGoInterfaceCandidates(ifaceKey, req, concreteByMethod, goConcreteMethods, goOwnerDir)) {
+            addTypeHierarchyEdge(typeHierarchy, goOwnerName.get(cKey), ifaceName);
+        }
     }
 }
 
@@ -146,14 +155,15 @@ export function detectRawEdgeLanguages(rawEdges) {
         let p = e.file;
         if (!p && typeof e.source === "string") { const h = e.source.indexOf("#"); p = h >= 0 ? e.source.slice(0, h) : e.source; }
         if (!p) continue;
-        if (p.endsWith(".go")) langs.hasGo = true;
-        else if (p.endsWith(".java") || p.endsWith(".kt") || p.endsWith(".kts")) langs.hasJava = true;
-        else if (C_EXT.test(p)) langs.hasC = true;
-        else if (p.endsWith(".php")) langs.hasPhp = true;
-        else if (SWIFT_EXT.test(p)) langs.hasSwift = true;
-        else if (p.endsWith(".rs")) langs.hasRust = true;
-        else if (p.endsWith(".lua") || p.endsWith(".luau")) langs.hasLua = true;
-        if (BREADTH_IMPORT_EXT.test(p)) langs.hasBreadth = true;
+        const pl = p.toLowerCase();
+        if (pl.endsWith(".go")) langs.hasGo = true;
+        else if (pl.endsWith(".java") || pl.endsWith(".kt") || pl.endsWith(".kts")) langs.hasJava = true;
+        else if (C_EXT.test(pl)) langs.hasC = true;
+        else if (pl.endsWith(".php")) langs.hasPhp = true;
+        else if (SWIFT_EXT.test(pl)) langs.hasSwift = true;
+        else if (pl.endsWith(".rs")) langs.hasRust = true;
+        else if (pl.endsWith(".lua") || pl.endsWith(".luau")) langs.hasLua = true;
+        if (BREADTH_IMPORT_EXT.test(pl)) langs.hasBreadth = true;
     }
     return langs;
 }
@@ -202,9 +212,9 @@ function indexSymbolNode(n, resIdx) {
     if (n.kind === "method") { const owner = n.owner ?? ownerFromMethodId(n.id); if (owner) pushMap(resIdx.ownerMethod, `${owner}.${n.name}`, n); }
     else if (n.kind === "field" && n.owner) pushMap(resIdx.ownerField, `${n.owner}.${n.name}`, n);
     if (n.kind === "method" || n.kind === "function") {
-        pushMap(resIdx.callableByName, n.name, n);
+        // Exact names already live in globalName. Only dotted aliases need another index.
         const dot = n.name.lastIndexOf(".");
-        if (dot >= 0 && dot + 1 < n.name.length) pushMap(resIdx.callableByName, n.name.slice(dot + 1), n);
+        if (dot >= 0 && dot + 1 < n.name.length) pushMap(resIdx.callableBySuffix, n.name.slice(dot + 1), n);
     }
     if (n.typeParams?.length) resIdx.typeParamsByName.set(n.name, n.typeParams);
     if (n.companionName) pushMap(resIdx.companionByOwner, n.name, { name: n.companionName, path: n.path });
@@ -235,8 +245,8 @@ function collectConeSymbolFilter(rawEdges, opts) {
     for (const e of rawEdges) {
         if (e.file) contextFiles.add(e.file);
         if (typeof e.source === "string") { const h = e.source.indexOf("#"); if (h > 0) contextFiles.add(e.source.slice(0, h)); }
-        for (const s of [e.name, e.recvType, e.ownerName, e.factoryName]) addIdent(s);
-        if (Array.isArray(e.recvChain)) for (const st of e.recvChain) { addIdent(st?.name); addIdent(st?.recvType); }
+        for (const s of [e.name, e.altName, e.recvType, e.ownerName, e.factoryName, e.qualifier, e.factoryOwner]) addIdent(s);
+        if (Array.isArray(e.recvChain)) for (const st of e.recvChain) { addIdent(st?.name); addIdent(st?.recvType); addIdent(st?.owner); }
         else if (e.recvChain) {
             for (const s of [e.recvChain.recvType, e.recvChain.factoryName, e.recvChain.factoryOwner, ...(e.recvChain.chain ?? [])]) addIdent(s);
         }
@@ -272,7 +282,7 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
     const sortedScopes = [...new Set(normScopes.filter(Boolean))].sort((a, b) => b.length - a.length);
     const resIdx = {
         byId: new Map(), globalName: new Map(), perFileName: new Map(), ownerMethod: new Map(), ownerField: new Map(),
-        callableByName: new Map(), goFilesByDir: new Map(), javaFilesBySuffix: new Map(), cFilesBySuffix: new Map(),
+        callableBySuffix: new Map(), goFilesByDir: new Map(), javaFilesBySuffix: new Map(), cFilesBySuffix: new Map(),
         cIncludeDirSet: new Set(opts.cIncludeDirs ?? []), cIncludeDirs: [],
         rustCrateRoots: [...(opts.cargoCrateRoots ?? [])], rustCrateRootFiles: new Set(opts.cargoCrateRootFiles ?? []),
         phpFilesBySuffix: new Map(), breadthFilesBySuffix: new Map(), filesByDir: new Map(), defaultExportsByFile: new Map(),
@@ -282,20 +292,26 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
         importTargetCache: new Map(), rustModTargetCache: new Map(), familyByFile: new Map(), testByFile: new Map(),
         scopeByFile: new Map(), sortedScopes, hasMultiScopes: sortedScopes.length > 1 || (sortedScopes.length === 1 && normScopes.includes("")),
         cHeaderImpls: new Map(), csNamespaceFiles: new Map(), typeParamsByName: new Map(), companionByOwner: new Map(),
-        schemaNodes: [], hasLuaNode: false,
+        schemaNodes: [], fileIds: [], hasLuaNode: false,
     };
     const coneFilter = nodes.length > 512 ? collectConeSymbolFilter(rawEdges, opts) : null;
     const goNodes = edgeLangs.hasGo ? [] : null;
+    let lastSymbolPath = null, inContext = false;
     for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
-        if (n.kind === "file") { resIdx.byId.set(n.id, n); indexFileNode(n, resIdx, edgeLangs); continue; }
+        if (n.kind === "file") { resIdx.byId.set(n.id, n); resIdx.fileIds.push(n.id); indexFileNode(n, resIdx, edgeLangs); continue; }
         if (REPO_TYPE_KINDS.has(n.kind) && n.name) {
             resIdx.repoTypeNames.add(n.name);
             if (n.path) ensureMapSet(resIdx.repoTypePathsByName, n.name).add(n.path);
         }
         if (goNodes && n.path?.endsWith(".go")) goNodes.push(n);
-        if (!coneFilter || coneFilter.contextFiles.has(n.path) || coneFilter.referencedNames.has(n.name) ||
+        if (coneFilter && (lastSymbolPath !== n.path || n.path == null)) {
+            lastSymbolPath = n.path;
+            inContext = coneFilter.contextFiles.has(n.path);
+        }
+        if (!coneFilter || inContext || n.defaultExport || coneFilter.referencedNames.has(n.name) ||
             (n.owner && coneFilter.referencedNames.has(n.owner)) ||
+            (n.companionName && coneFilter.referencedNames.has(n.companionName)) ||
             (n.name?.includes(".") && coneFilter.referencedNames.has(n.name.slice(n.name.lastIndexOf(".") + 1)))) {
             resIdx.byId.set(n.id, n);
             indexSymbolNode(n, resIdx);
@@ -368,14 +384,25 @@ function resolveSchemaNodeTarget(sn, callablesByNorm, typesByNorm) {
 export function emitUnambiguousSchemaLinks(nodes, schemaNodes, emitResolvedEdge) {
     if (!schemaNodes?.length) return;
     const callablesByNorm = new Map(), typesByNorm = new Map();
+    const prodCallablesByNorm = new Map(), prodTypesByNorm = new Map();
     for (const n of nodes) {
         if (!n.path || n.kind === "file" || SCHEMA_NODE_EXT_RE.test(n.path)) continue;
-        if (n.kind === "function" || n.kind === "method") pushMap(callablesByNorm, normIdent(n.name), n);
-        else if (n.kind === "class" || n.kind === "struct" || n.kind === "interface" || n.kind === "module") pushMap(typesByNorm, normIdent(n.name), n);
+        const isProd = !isTestPath(n.path) && !isFixturePath(n.path) && !isBenchPath(n.path);
+        if (n.kind === "function" || n.kind === "method") {
+            const key = normIdent(n.name);
+            pushMap(callablesByNorm, key, n);
+            if (isProd) pushMap(prodCallablesByNorm, key, n);
+        } else if (n.kind === "class" || n.kind === "struct" || n.kind === "interface" || n.kind === "module") {
+            const key = normIdent(n.name);
+            pushMap(typesByNorm, key, n);
+            if (isProd) pushMap(prodTypesByNorm, key, n);
+        }
     }
     if (!callablesByNorm.size && !typesByNorm.size) return;
+    const useProd = prodCallablesByNorm.size > 0 || prodTypesByNorm.size > 0;
     for (const sn of schemaNodes) {
-        const target = resolveSchemaNodeTarget(sn, callablesByNorm, typesByNorm);
+        const target = (useProd ? resolveSchemaNodeTarget(sn, prodCallablesByNorm, prodTypesByNorm) : null)
+            ?? resolveSchemaNodeTarget(sn, callablesByNorm, typesByNorm);
         if (target && target.id !== sn.id) emitResolvedEdge(sn.id, target.id, "schema_link", "inferred", false);
     }
 }

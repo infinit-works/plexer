@@ -140,7 +140,7 @@ function walkPhpChildren(children, ctx, out, edges, minted, walkFn) {
             name: enumName, kind: "enum", node: n, endRow: last.endPosition.row, signature: `enum ${enumName}`,
             exported: true, bodyHash: contentHash(body), bodyText: searchBody(body), summary: extractLeadingSummary(ctx.lines, n.startPosition.row, body),
         });
-        const childCtx = { ...ctx, scope: [...ctx.scope, enumName], enclosingKind: "enum", parentId: id };
+        const childCtx = { ...ctx, scope: [...ctx.scope, enumName], enclosingKind: "enum", enclosingClass: enumName, parentId: id };
         for (const g of group) {
             if (phpCollapsedEnumClose(g)) continue;
             if (phpCollapsedEnumName(g)) walkPhpChildren(g.namedChildren, childCtx, out, edges, minted, walkFn);

@@ -2,6 +2,7 @@
  * Multi-language & destructuring-aware import-shadowing filter for function/method scopes.
  */
 
+const MAX_SHADOW_AST_DEPTH = 256;
 const FUNCTION_BOUNDARY_TYPES = new Set([
     "function_declaration", "generator_function_declaration", "method_definition",
     "arrow_function", "function_expression", "function", "generator_function",
@@ -79,6 +80,23 @@ const SHADOW_COLLECTORS = {
         }
         else if (node.type === "assignment" || node.type === "for_statement")
             collectPythonTargetIds(node.childForFieldName("left"), shadowed, nonCallable);
+        else if (node.type === "with_clause") {
+            for (let i = 0; i < node.namedChildCount; i++) {
+                const item = node.namedChild(i);
+                const val = item?.type === "with_item" ? item.childForFieldName("value") : null;
+                if (val?.type === "as_pattern") collectPythonTargetIds(val.childForFieldName("alias"), shadowed, nonCallable);
+            }
+        }
+        else if (node.type === "except_clause") {
+            const alias = node.childForFieldName("alias") ?? node.namedChildren?.find((c) => c.type === "as_pattern")?.childForFieldName("alias");
+            if (alias) collectPythonTargetIds(alias, shadowed, nonCallable);
+            else {
+                for (let i = 0; i < node.namedChildCount; i++) {
+                    const ch = node.namedChild(i);
+                    if (ch?.type === "identifier" && ch.previousSibling?.type === "as") collectPythonTargetIds(ch, shadowed, nonCallable);
+                }
+            }
+        }
     },
     go: (node, shadowed, nonCallable) => {
         const t = node.type;
@@ -112,6 +130,14 @@ function collectJsShadowed(node, shadowed, nonCallable, isRequireDeclarator) {
         const singleParam = node.childForFieldName("parameter");
         if (singleParam?.type === "identifier") addTarget(singleParam.text, shadowed, nonCallable);
     }
+    else if (t === "for_in_statement" || t === "for_of_statement") {
+        const lhs = node.childForFieldName("left");
+        if (lhs && lhs.type !== "variable_declarator") collectJsBindingPattern(lhs, shadowed, nonCallable);
+    }
+    else if (t === "catch_clause") {
+        const p = node.childForFieldName("parameter");
+        if (p) collectJsBindingPattern(p, shadowed, nonCallable);
+    }
 }
 
 /** Collect all shadowed names and non-callable parameter/variable bindings in `definition`. */
@@ -125,18 +151,18 @@ export function collectShadowedLocals(definition, langOrIsRequire, maybeIsRequir
     const defId = definition.id;
     const defValId = (definition.childForFieldName("value") ?? definition.childForFieldName("right"))?.id ?? -1;
 
-    const visitShadowed = (node) => {
+    const visitShadowed = (node, depth) => {
+        if (!node || depth > MAX_SHADOW_AST_DEPTH) return;
         if (node.id !== defId && node.id !== defValId && FUNCTION_BOUNDARY_TYPES.has(node.type)) {
             const name = node.childForFieldName("name");
             if (name?.type === "identifier") shadowed.add(name.text);
             return;
         }
         collect(node, shadowed, nonCallableShadowed, isRequireDeclarator);
-        if (node.namedChildCount > 0) {
-            for (const child of node.namedChildren) visitShadowed(child);
-        }
+        const count = node.namedChildCount ?? 0;
+        for (let i = 0; i < count; i++) visitShadowed(node.namedChild(i), depth + 1);
     };
 
-    visitShadowed(definition);
+    visitShadowed(definition, 0);
     return { shadowed, nonCallableShadowed };
 }

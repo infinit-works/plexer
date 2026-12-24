@@ -3,27 +3,30 @@
  * Note: Must NOT import `../util/state.js` (which imports this module).
  */
 import { existsSync, readdirSync } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import {
     createGitignoreMatcher, isWithinRoot, registerGraphCacheClearer,
-    tryReadFileSync, tryStatSync,
+    SKIP_DIRS, tryReadFileSync, tryRealpath, tryStatSync,
 } from "../util/fs.js";
 import { parseJsonc } from "../util/jsonc.js";
-import { isLexicallyWithin, pathUnderPrefix, toPosixPath } from "../util/paths.js";
+import { fileUriToPath, isLexicallyWithin, pathUnderPrefix, toPosixPath } from "../util/paths.js";
+import { parseLightweightToml, parseLightweightYaml } from "./artifact-manifests.js";
 
 const MAX_FILES_PER_MOUNT = 500;
 const MAX_FILES_PER_ALIAS_MOUNT = 250;
 const MAX_TOTAL_AUTO_MOUNT_FILES = 1500;
 const MAX_COUNT_DEPTH = 12;
 const MAX_MOUNT_CACHE_ENTRIES = 32;
+const MAX_MANIFEST_BYTES = 512_000;
+const MAX_TSCONFIG_BFS_DEPTH = 16;
+const MAX_TSCONFIG_BFS_NODES = 256;
+
+const isFsErr = (err) => Boolean(err && typeof err === "object" && "code" in err);
+const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const NEVER_AUTO_INCLUDE_SEGMENTS = new Set([
     "node_modules", ".git", ".hg", ".svn", "__pycache__", "venv", ".venv",
     "coverage", ".cache", "plexer", ".plexer",
-]);
-const SKIP_DIR_NAMES = new Set([
-    "node_modules", "dist", "build", "_build", "out", "target",
-    "vendor", "coverage", "__pycache__", "venv",
 ]);
 const DEP_DIR_SEGMENTS = new Set([
     "vendor", "third_party", "third-party", "external", "submodules", "packages",
@@ -39,15 +42,22 @@ const WATCHED_ROOT_MANIFESTS = [
 const mountCache = new Map();
 registerGraphCacheClearer(() => mountCache.clear());
 
+function readBoundedManifest(absPath) {
+    const st = tryStatSync(absPath);
+    if (!st?.isFile() || st.size > MAX_MANIFEST_BYTES) return null;
+    return tryReadFileSync(absPath, "utf8");
+}
+
 function readJsonSafe(absPath, useJsonc = false) {
-    const raw = tryReadFileSync(absPath, "utf8");
+    const raw = readBoundedManifest(absPath);
     if (raw === null)
         return null;
     try {
         return useJsonc ? parseJsonc(raw) : JSON.parse(raw);
     }
-    catch {
-        return null;
+    catch (err) {
+        if (err instanceof SyntaxError) return null;
+        throw err;
     }
 }
 
@@ -56,11 +66,16 @@ export function globToRegexBody(glob) {
     for (let i = 0; i < glob.length; i++) {
         const ch = glob[i];
         if (ch === "*" && glob[i + 1] === "*") {
-            const slash = glob[i + 2] === "/";
-            out += slash ? "(?:.*/)?" : ".*";
-            i += slash ? 2 : 1;
+            let j = i + 2;
+            while (glob[j] === "/" && glob[j + 1] === "*" && glob[j + 2] === "*") j += 3;
+            const slash = glob[j] === "/";
+            out += slash ? "(?:[^/]+/)*" : ".*";
+            i = slash ? j : j - 1;
         }
-        else if (ch === "*") out += "[^/]*";
+        else if (ch === "*") {
+            while (glob[i + 1] === "*") i++;
+            out += "[^/]*";
+        }
         else if (ch === "?") out += "[^/]";
         else if ("\\^$.|+()[]{}".includes(ch)) out += `\\${ch}`;
         else out += ch;
@@ -68,26 +83,28 @@ export function globToRegexBody(glob) {
     return out;
 }
 
-const hasDeniedSegment = (rel) => rel.split("/").some((s) => NEVER_AUTO_INCLUDE_SEGMENTS.has(s));
-const crossesSkippedSegment = (rel) => rel.split("/").filter(Boolean).some((s) => s.startsWith(".") || SKIP_DIR_NAMES.has(s));
+const hasDeniedSegment = (rel, extraDenied = null) => rel.split("/").some((s) => NEVER_AUTO_INCLUDE_SEGMENTS.has(s) || (extraDenied && s === extraDenied));
+const crossesSkippedSegment = (rel) => rel.split("/").filter(Boolean).some((s) => s.startsWith(".") || SKIP_DIRS.has(s));
 const hasDependencySegment = (rel) => rel.split("/").filter(Boolean).some((s) => DEP_DIR_SEGMENTS.has(s.toLowerCase()));
 const stripTrailingGlobWildcard = (raw) => String(raw || "")
     .replace(/\/\*\*?\/?$/, "").replace(/\/\*[^/]*$/, "").replace(/\*.*$/, "").replace(/\/+$/, "");
 
-function resolveContainedTarget(absRoot, baseDirAbs, rawTarget) {
+function resolveContainedTarget(absRoot, baseDirAbs, rawTarget, extraDenied = null) {
     if (typeof rawTarget !== "string")
         return null;
     const cleaned = rawTarget.trim();
     if (!cleaned || cleaned.includes("${") || (/^[a-z]+:\/\//i.test(cleaned) && !cleaned.startsWith("file://")))
         return null;
-    const absTarget = resolve(baseDirAbs, cleaned.startsWith("file://") ? cleaned.slice(7) : cleaned);
+    const targetPath = cleaned.startsWith("file://") ? fileUriToPath(cleaned) : cleaned;
+    if (!targetPath) return null;
+    const absTarget = resolve(baseDirAbs, targetPath);
     if (!isLexicallyWithin(absRoot, absTarget, { allowEqual: false }) || !isWithinRoot(absTarget, absRoot, { allowEqual: false }))
         return null;
     const rel = toPosixPath(relative(absRoot, absTarget)).replace(/\/+$/, "");
     if (!rel || rel === "." || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel))
         return null;
     const normRel = posix.normalize(rel).replace(/^\.\//, "");
-    if (!normRel || normRel === "." || normRel === ".." || normRel.startsWith("../") || normRel.startsWith("..\\") || hasDeniedSegment(normRel))
+    if (!normRel || normRel === "." || normRel === ".." || normRel.startsWith("../") || normRel.startsWith("..\\") || hasDeniedSegment(normRel, extraDenied))
         return null;
     return { absTarget, relPosix: normRel };
 }
@@ -106,11 +123,11 @@ function countMountFilesBounded(absTarget, limit) {
             return;
         let entries;
         try { entries = readdirSync(dir, { withFileTypes: true }); }
-        catch { return; }
+        catch (err) { if (isFsErr(err)) return; throw err; }
         for (const e of entries) {
             if (count > limit)
                 return;
-            if (e.name.startsWith(".") || SKIP_DIR_NAMES.has(e.name) || NEVER_AUTO_INCLUDE_SEGMENTS.has(e.name))
+            if (e.name.startsWith(".") || SKIP_DIRS.has(e.name) || NEVER_AUTO_INCLUDE_SEGMENTS.has(e.name))
                 continue;
             if (e.isDirectory()) visit(join(dir, e.name), depth + 1);
             else if (e.isFile()) count += 1;
@@ -129,8 +146,14 @@ function recordManifestFile(state, absPath) {
     state.manifestMtimes.set(res, `${st.size}:${st.mtimeMs}`);
 }
 
+function recordDirStamp(state, absDir) {
+    const res = resolve(absDir);
+    const st = tryStatSync(res);
+    state.manifestMtimes.set(res, st?.isDirectory() ? `d:${st.mtimeMs}` : "missing");
+}
+
 function addCandidate(state, absRoot, baseDirAbs, rawTarget, opts = {}) {
-    const contained = resolveContainedTarget(absRoot, baseDirAbs, rawTarget);
+    const contained = resolveContainedTarget(absRoot, baseDirAbs, rawTarget, state.extraDenied);
     if (!contained)
         return null;
     const st = tryStatSync(contained.absTarget);
@@ -160,13 +183,16 @@ function addCandidate(state, absRoot, baseDirAbs, rawTarget, opts = {}) {
 function walkRojoJsonTree(treeNode, projDirAbs, absRoot, state, depth = 0) {
     if (!treeNode || typeof treeNode !== "object" || depth > 16)
         return;
-    if (typeof treeNode.$path === "string") {
-        const contained = resolveContainedTarget(absRoot, projDirAbs, treeNode.$path);
+    const rawRojoPath = typeof treeNode.$path === "string"
+        ? treeNode.$path
+        : (typeof treeNode.$path?.optional === "string" ? treeNode.$path.optional : null);
+    if (rawRojoPath) {
+        const contained = resolveContainedTarget(absRoot, projDirAbs, rawRojoPath, state.extraDenied);
         const st = contained ? tryStatSync(contained.absTarget) : null;
         if (st && (st.isFile() || st.isDirectory())) {
             const candOpts = { isRojo: true, isDep: hasDependencySegment(contained.relPosix), requireSourceExt: true, priority: 1 };
             const subProj = st.isDirectory() ? join(contained.absTarget, "default.project.json") : null;
-            const visitedKey = subProj ? resolve(subProj) : null;
+            const visitedKey = subProj ? (tryRealpath(subProj) ?? resolve(subProj)) : null;
             if (subProj && existsSync(subProj) && !state.visitedRojoProjects.has(visitedKey)) {
                 state.visitedRojoProjects.add(visitedKey);
                 recordManifestFile(state, subProj);
@@ -175,10 +201,10 @@ function walkRojoJsonTree(treeNode, projDirAbs, absRoot, state, depth = 0) {
                 if (subData?.tree && typeof subData.tree === "object")
                     walkRojoJsonTree(subData.tree, contained.absTarget, absRoot, state, depth + 1);
                 if (state.rojoMountTargets.size + state.candidates.size === before)
-                    addCandidate(state, absRoot, projDirAbs, treeNode.$path, candOpts);
+                    addCandidate(state, absRoot, projDirAbs, rawRojoPath, candOpts);
             }
             else {
-                addCandidate(state, absRoot, projDirAbs, treeNode.$path, candOpts);
+                addCandidate(state, absRoot, projDirAbs, rawRojoPath, candOpts);
             }
         }
     }
@@ -191,17 +217,17 @@ function walkRojoJsonTree(treeNode, projDirAbs, absRoot, state, depth = 0) {
 function extractRojoProjectMounts(absRoot, state) {
     let entries;
     try { entries = readdirSync(absRoot, { withFileTypes: true }); }
-    catch { return; }
+    catch (err) { if (isFsErr(err)) return; throw err; }
     const projectFiles = entries
         .filter((e) => e.isFile() && e.name.endsWith(".project.json"))
         .map((e) => e.name)
-        .sort((a, b) => (a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : a.localeCompare(b)));
+        .sort((a, b) => (a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : cmpUtf16(a, b)));
     if (!projectFiles.length)
         return;
     state.hasRojoProject = true;
     for (const name of projectFiles) {
         const absProj = join(absRoot, name);
-        state.visitedRojoProjects.add(resolve(absProj));
+        state.visitedRojoProjects.add(tryRealpath(absProj) ?? resolve(absProj));
         recordManifestFile(state, absProj);
         const parsed = readJsonSafe(absProj, false);
         if (parsed?.tree && typeof parsed.tree === "object")
@@ -227,15 +253,15 @@ function extractLuaurcMounts(absRoot, state) {
     }
 }
 
-function enqueueTsConfigLinks(parsed, cfgDir, absRoot, queue, state) {
+function enqueueTsConfigLinks(parsed, cfgDir, absRoot, queue, nextDepth, state) {
     for (const ref of Array.isArray(parsed.references) ? parsed.references : []) {
         if (typeof ref?.path !== "string")
             continue;
         addCandidate(state, absRoot, cfgDir, ref.path, { checkGitignore: true, priority: 3 });
         const refAbs = resolve(cfgDir, ref.path);
         const refCfg = tryStatSync(refAbs)?.isFile() ? refAbs : join(refAbs, "tsconfig.json");
-        if (existsSync(refCfg) && isLexicallyWithin(absRoot, refCfg, { allowEqual: false }))
-            queue.push(refCfg);
+        if (existsSync(refCfg) && isWithinRoot(refCfg, absRoot, { allowEqual: false }))
+            queue.push({ path: refCfg, depth: nextDepth });
     }
     const exts = typeof parsed.extends === "string"
         ? [parsed.extends]
@@ -245,22 +271,26 @@ function enqueueTsConfigLinks(parsed, cfgDir, absRoot, queue, state) {
             continue;
         const cand = resolve(cfgDir, ext);
         const hit = [cand, `${cand}.json`, join(cand, "tsconfig.json")]
-            .find((c) => tryStatSync(c)?.isFile() && isLexicallyWithin(absRoot, c, { allowEqual: false }));
+            .find((c) => tryStatSync(c)?.isFile() && isWithinRoot(c, absRoot, { allowEqual: false }));
         if (hit)
-            queue.push(hit);
+            queue.push({ path: hit, depth: nextDepth });
     }
 }
 
 function extractTsConfigMounts(absRoot, state) {
     const queue = ["tsconfig.json", "tsconfig.base.json", "tsconfig.app.json", "jsconfig.json", ".jsconfig"]
-        .map((n) => join(absRoot, n)).filter((p) => existsSync(p));
+        .map((n) => join(absRoot, n))
+        .filter((p) => existsSync(p) && isWithinRoot(p, absRoot, { allowEqual: false }))
+        .map((p) => ({ path: p, depth: 0 }));
     const visited = new Set();
-    for (let depth = 0; queue.length > 0 && depth < 16;) {
-        const cfgPath = resolve(queue.shift());
-        if (visited.has(cfgPath))
+    while (queue.length > 0 && visited.size < MAX_TSCONFIG_BFS_NODES) {
+        const { path: rawCfg, depth } = queue.shift();
+        if (depth > MAX_TSCONFIG_BFS_DEPTH)
+            continue;
+        const cfgPath = resolve(rawCfg);
+        if (visited.has(cfgPath) || !isWithinRoot(cfgPath, absRoot, { allowEqual: false }))
             continue;
         visited.add(cfgPath);
-        depth += 1;
         recordManifestFile(state, cfgPath);
         const parsed = readJsonSafe(cfgPath, true);
         if (!parsed || typeof parsed !== "object")
@@ -278,48 +308,44 @@ function extractTsConfigMounts(absRoot, state) {
                 }
             }
         }
-        enqueueTsConfigLinks(parsed, cfgDir, absRoot, queue, state);
+        enqueueTsConfigLinks(parsed, cfgDir, absRoot, queue, depth + 1, state);
     }
 }
 
-function expandOneLevelGlobTargets(absRoot, patternRaw) {
+function expandOneLevelGlobTargets(absRoot, patternRaw, state = null) {
     const norm = toPosixPath(String(patternRaw || "").trim()).replace(/^\.\//, "").replace(/\/+$/, "");
     if (!norm || norm.startsWith("!") || norm === ".." || norm.startsWith("../") || norm.startsWith("..\\"))
         return [];
     if (!norm.includes("*"))
         return [norm];
     const m = /^([^?*]+)\/\*\*?$/.exec(norm);
-    if (!m || !crossesSkippedSegment(m[1]) || hasDeniedSegment(m[1]))
+    if (!m || !crossesSkippedSegment(m[1]) || hasDeniedSegment(m[1], state?.extraDenied))
         return [];
     const baseAbs = resolve(absRoot, m[1]);
-    if (!isLexicallyWithin(absRoot, baseAbs, { allowEqual: false }))
+    if (!isWithinRoot(baseAbs, absRoot, { allowEqual: false }))
         return [];
+    if (state) recordDirStamp(state, baseAbs);
     let entries;
     try { entries = readdirSync(baseAbs, { withFileTypes: true }); }
-    catch { return []; }
+    catch (err) { if (isFsErr(err)) return []; throw err; }
     return entries
-        .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !NEVER_AUTO_INCLUDE_SEGMENTS.has(e.name))
+        .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !NEVER_AUTO_INCLUDE_SEGMENTS.has(e.name) && e.name !== state?.extraDenied)
         .map((e) => `${m[1]}/${e.name}`);
 }
 
-function collectLeafStrings(val, out) {
+function collectLeafStrings(val, out, depth = 0) {
+    if (depth > 16) return;
     if (typeof val === "string") { out.push(val); return; }
     if (!val || typeof val !== "object") return;
     for (const item of Array.isArray(val) ? val : Object.values(val))
-        collectLeafStrings(item, out);
+        collectLeafStrings(item, out, depth + 1);
 }
 
 export function parsePnpmPackagesList(raw) {
-    const lines = raw.split(/\r?\n/);
-    const idx = lines.findIndex((l) => /^packages\s*:/.test(l.trim()));
-    if (idx === -1) return null;
-    const globs = [];
-    for (let i = idx + 1; i < lines.length; i++) {
-        if (!lines[i].trim()) continue;
-        if (!/^\s*-\s*/.test(lines[i])) break;
-        const val = lines[i].replace(/^\s*-\s*/, "").trim().replace(/^['"]|['"]$/g, "");
-        if (val) globs.push(val);
-    }
+    const doc = parseLightweightYaml(raw);
+    const pkgs = doc?.packages;
+    if (!Array.isArray(pkgs)) return null;
+    const globs = pkgs.filter((v) => typeof v === "string").map((v) => v.trim()).filter(Boolean);
     return globs.length ? globs : null;
 }
 
@@ -327,12 +353,12 @@ function readManifestText(absRoot, name, state) {
     const p = join(absRoot, name);
     if (!existsSync(p)) return null;
     recordManifestFile(state, p);
-    return tryReadFileSync(p, "utf8");
+    return readBoundedManifest(p);
 }
 
 function addGlobCandidates(absRoot, state, patterns) {
     for (const pat of patterns ?? []) {
-        for (const t of expandOneLevelGlobTargets(absRoot, pat))
+        for (const t of expandOneLevelGlobTargets(absRoot, pat, state))
             addCandidate(state, absRoot, absRoot, t, { checkGitignore: true, priority: 2 });
     }
 }
@@ -368,24 +394,48 @@ function extractJsPackageMounts(absRoot, state) {
 }
 
 export function parseTomlArrayFromSection(rawText, sectionName, key) {
-    const secLines = [];
-    let inSection = false;
-    for (const line of rawText.split(/\r?\n/)) {
-        const clean = line.replace(/#.*$/, "");
-        const hdr = /^\s*\[([^\]]+)\]\s*$/.exec(clean);
-        if (hdr) { inSection = hdr[1].trim() === sectionName; continue; }
-        if (inSection) secLines.push(clean);
+    const doc = parseLightweightToml(rawText);
+    const parts = String(sectionName).split(".").filter(Boolean);
+    let cur = doc;
+    for (const p of parts) {
+        if (!cur || typeof cur !== "object") return [];
+        cur = cur[p];
     }
-    const m = secLines.length ? new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m").exec(secLines.join("\n")) : null;
-    return m ? [...m[1].matchAll(/["']([^"']+)["']/g)].map((q) => q[1]).filter(Boolean) : [];
+    const val = cur && typeof cur === "object" ? cur[key] : null;
+    return Array.isArray(val) ? val.filter((v) => typeof v === "string" && Boolean(v)) : [];
+}
+
+function collectTomlPathValues(node, out) {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { for (const x of node) collectTomlPathValues(x, out); return; }
+    for (const [k, v] of Object.entries(node)) {
+        if (k === "path" && typeof v === "string" && v.trim()) out.push(v.trim());
+        else if (v && typeof v === "object") collectTomlPathValues(v, out);
+    }
 }
 
 function extractCargoMounts(absRoot, state) {
     const raw = readManifestText(absRoot, "Cargo.toml", state);
     if (!raw) return;
-    addGlobCandidates(absRoot, state, parseTomlArrayFromSection(raw, "workspace", "members"));
-    for (const m of raw.replace(/#.*$/gm, "").matchAll(/\bpath\s*=\s*["']([^"']+)["']/g))
-        addCandidate(state, absRoot, absRoot, m[1], { checkGitignore: true, isDep: true, priority: 2 });
+    const doc = parseLightweightToml(raw);
+    addGlobCandidates(absRoot, state, Array.isArray(doc?.workspace?.members) ? doc.workspace.members : []);
+    const depPaths = [];
+    for (const secKey of ["dependencies", "dev-dependencies", "build-dependencies"]) {
+        if (doc?.[secKey]) collectTomlPathValues(doc[secKey], depPaths);
+    }
+    if (doc?.workspace?.dependencies) collectTomlPathValues(doc.workspace.dependencies, depPaths);
+    if (doc?.patch) collectTomlPathValues(doc.patch, depPaths);
+    if (doc?.target && typeof doc.target === "object") {
+        for (const t of Object.values(doc.target)) {
+            if (!t || typeof t !== "object") continue;
+            for (const secKey of ["dependencies", "dev-dependencies", "build-dependencies"]) {
+                if (t[secKey]) collectTomlPathValues(t[secKey], depPaths);
+            }
+        }
+    }
+    for (const p of depPaths) {
+        addCandidate(state, absRoot, absRoot, p, { checkGitignore: true, isDep: true, priority: 2 });
+    }
 }
 
 function parseDirectGoModRequires(raw) {
@@ -409,8 +459,12 @@ function parseDirectGoModRequires(raw) {
 function extractGoModMounts(absRoot, state) {
     const raw = readManifestText(absRoot, "go.mod", state);
     if (!raw) return;
-    for (const m of raw.matchAll(/=>\s*(\.{1,2}\/[^\s/][^\s]*|\.{1,2})(?:\s|$)/gm))
-        addCandidate(state, absRoot, absRoot, m[1], { checkGitignore: true, isDep: true, priority: 2 });
+    for (const rawLine of raw.split(/\r?\n/)) {
+        const code = rawLine.replace(/\/\/.*$/, "").trim();
+        if (!code) continue;
+        const m = /=>\s*(\.{1,2}\/[^\s/][^\s]*|\.{1,2})(?:\s|$)/.exec(code);
+        if (m) addCandidate(state, absRoot, absRoot, m[1], { checkGitignore: true, isDep: true, priority: 2 });
+    }
     if (!existsSync(join(absRoot, "vendor", "modules.txt")) || state.gitignore.isIgnored("vendor", true)) return;
     const vendorCount = countMountFilesBounded(join(absRoot, "vendor"), MAX_FILES_PER_MOUNT);
     if (vendorCount > 0 && vendorCount <= MAX_FILES_PER_MOUNT)
@@ -424,17 +478,39 @@ function extractGoModMounts(absRoot, state) {
 function extractPyprojectMounts(absRoot, state) {
     const raw = readManifestText(absRoot, "pyproject.toml", state);
     if (!raw) return;
-    const clean = raw.replace(/#.*$/gm, "");
-    for (const re of [/\bpath\s*=\s*["']([^"']+)["']/g, /@\s*file:\/\/([^\s"']+)/g]) {
-        for (const m of clean.matchAll(re))
-            addCandidate(state, absRoot, absRoot, m[1], { checkGitignore: true, isDep: true, priority: 2 });
+    const doc = parseLightweightToml(raw);
+    const depPaths = [];
+    if (doc?.tool?.uv?.sources) collectTomlPathValues(doc.tool.uv.sources, depPaths);
+    if (doc?.tool?.poetry?.dependencies) collectTomlPathValues(doc.tool.poetry.dependencies, depPaths);
+    if (doc?.tool?.poetry?.["dev-dependencies"]) collectTomlPathValues(doc.tool.poetry["dev-dependencies"], depPaths);
+    for (const grp of Object.values(doc?.tool?.poetry?.group ?? {})) {
+        if (grp?.dependencies) collectTomlPathValues(grp.dependencies, depPaths);
     }
-    for (const key of ["packages", "where", "mypy_path", "extraPaths"]) {
-        for (const m of clean.matchAll(new RegExp(`^\\s*${key}\\s*=\\s*(\\[[\\s\\S]*?\\]|["'][^"']+["'])`, "gm"))) {
-            for (const q of m[1].matchAll(/["']([^"']+)["']/g))
-                addCandidate(state, absRoot, absRoot, q[1], { checkGitignore: true, priority: 3 });
+    for (const p of depPaths) {
+        addCandidate(state, absRoot, absRoot, p, { checkGitignore: true, isDep: true, priority: 2 });
+    }
+    const cleanLines = raw.split(/\r?\n/).map((l) => l.replace(/#.*$/, "")).join("\n");
+    for (const m of cleanLines.matchAll(/@\s*file:\/\/([^\s"']+)/g)) {
+        addCandidate(state, absRoot, absRoot, m[1], { checkGitignore: true, isDep: true, priority: 2 });
+    }
+    const addKeyVals = (val) => {
+        if (typeof val === "string" && val.trim()) addCandidate(state, absRoot, absRoot, val.trim(), { checkGitignore: true, priority: 3 });
+        else if (Array.isArray(val)) {
+            for (const item of val) {
+                if (typeof item === "string" && item.trim()) addCandidate(state, absRoot, absRoot, item.trim(), { checkGitignore: true, priority: 3 });
+                else if (item && typeof item === "object" && typeof item.from === "string") addCandidate(state, absRoot, absRoot, item.from.trim(), { checkGitignore: true, priority: 3 });
+            }
         }
-    }
+    };
+    const scanSrcDirs = (node) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) { for (const x of node) scanSrcDirs(x); return; }
+        for (const [k, v] of Object.entries(node)) {
+            if (k === "packages" || k === "where" || k === "mypy_path" || k === "extraPaths") addKeyVals(v);
+            else if (v && typeof v === "object") scanSrcDirs(v);
+        }
+    };
+    scanSrcDirs(doc);
 }
 
 function finalizeDiscoveredMounts(state) {
@@ -472,7 +548,8 @@ function isMountCacheFresh(entry) {
         return false;
     for (const [absPath, stamp] of entry.mtimes) {
         const st = tryStatSync(absPath);
-        if ((st?.isFile() ? `${st.size}:${st.mtimeMs}` : "missing") !== stamp)
+        const cur = !st ? "missing" : (stamp.startsWith("d:") ? (st.isDirectory() ? `d:${st.mtimeMs}` : "missing") : (st.isFile() ? `${st.size}:${st.mtimeMs}` : "missing"));
+        if (cur !== stamp)
             return false;
     }
     return true;
@@ -483,11 +560,13 @@ export function discoverManifestMounts(rootDir, opts = {}) {
         return { includePrefixes: [], exactFiles: [], dependencyPrefixes: [], rojoMountPrefixes: [], manifestFiles: [], hasRojoProject: false };
     }
     const absRoot = resolve(rootDir);
+    const extraDenied = opts.outDir ? basename(resolve(opts.outDir)) : (process.env.PLEXER_DIR?.trim() ? basename(process.env.PLEXER_DIR.trim()) : null);
+    const cacheKey = extraDenied ? `${absRoot}\0${extraDenied}` : absRoot;
     if (!opts.noCache) {
-        const cached = mountCache.get(absRoot);
+        const cached = mountCache.get(cacheKey);
         if (isMountCacheFresh(cached)) {
-            mountCache.delete(absRoot);
-            mountCache.set(absRoot, cached);
+            mountCache.delete(cacheKey);
+            mountCache.set(cacheKey, cached);
             return cached.result;
         }
     }
@@ -500,7 +579,9 @@ export function discoverManifestMounts(rootDir, opts = {}) {
         manifestMtimes: new Map(),
         visitedRojoProjects: new Set(),
         hasRojoProject: false,
+        extraDenied,
     };
+    recordDirStamp(state, absRoot);
     for (const rootName of WATCHED_ROOT_MANIFESTS) {
         const p = resolve(join(absRoot, rootName));
         const st = tryStatSync(p);
@@ -520,7 +601,7 @@ export function discoverManifestMounts(rootDir, opts = {}) {
             const oldest = mountCache.keys().next().value;
             if (oldest !== undefined) mountCache.delete(oldest);
         }
-        mountCache.set(absRoot, { result, mtimes: state.manifestMtimes });
+        mountCache.set(cacheKey, { result, mtimes: state.manifestMtimes });
     }
     return result;
 }

@@ -51,6 +51,7 @@ export interface GraphNode {
     path: string;
     span: string;
     owner?: string;
+    qualified?: string;
     origin?: string;
     chars?: number;
     exported?: boolean;
@@ -66,9 +67,15 @@ export interface GraphEdge {
     source: string;
     target: string;
     relation: EdgeRelation;
-    confidence?: "extracted" | "inferred" | "interface_dispatch" | "ambiguous";
+    confidence?: "extracted" | "inferred" | "interface_dispatch" | "ambiguous" | "exact" | "heuristic" | "low";
     line?: number;
+    sites?: number[];
     typeOnly?: boolean;
+    broken?: boolean;
+    rawRef?: string;
+    refKind?: string;
+    source_path?: string;
+    target_path?: string;
 }
 
 export interface GraphScope {
@@ -158,8 +165,6 @@ export interface CheckGraphResult {
     removed: string[];
     changed: string[];
     stale: string[];
-    pending: number;
-    pendingIds: string[];
     nodes: number;
 }
 
@@ -259,6 +264,7 @@ export interface ReadOptions {
     raw?: boolean;
     maxBytes?: number;
     callers?: boolean;
+    hashes?: boolean;
     limit?: number;
     graph?: WiringGraph;
     seenSpans?: Record<string, Array<[number, number]>>;
@@ -295,6 +301,7 @@ export interface ReadSpansResult {
 }
 
 export interface GrepOptions {
+    contextDir?: string;
     in?: string | string[];
     ignoreCase?: boolean;
     fixed?: boolean;
@@ -309,6 +316,9 @@ export interface GrepOptions {
     filesWithMatches?: boolean;
     countOnly?: boolean;
     source?: boolean;
+    full?: boolean;
+    maxLines?: number;
+    maxBytes?: number;
 }
 
 export interface GrepLineHit {
@@ -356,6 +366,7 @@ export interface EdgeWalkHit {
 
 /** Options for caller/callee graph traversal. */
 export interface CallersOptions {
+    contextDir?: string;
     direction?: "in" | "out";
     depth?: number | "all" | string;
     in?: string;
@@ -373,13 +384,38 @@ export interface CallersMatch {
 }
 
 export interface RepoMapOptions {
+    contextDir?: string;
     maxDirs?: number;
     hubsPerDir?: number;
     hotspots?: number;
     churn?: boolean;
     since?: string;
     includeCoupling?: boolean;
+    includeClusters?: boolean;
     gitHistory?: Record<string, unknown>;
+}
+
+export interface SubsystemCommunity {
+    id: string;
+    label: string;
+    size: number;
+    files: string[];
+    hubs: string[];
+    cohesion: number;
+    internalWeight: number;
+    externalWeight: number;
+}
+
+export interface SubsystemBridge {
+    from: string;
+    to: string;
+    weight: number;
+}
+
+export interface SubsystemCommunitiesResult {
+    clusters: SubsystemCommunity[];
+    bridges: SubsystemBridge[];
+    totalClusteredFiles: number;
 }
 
 export interface RepoMapHub {
@@ -418,6 +454,7 @@ export interface RepoMapResult {
     dropped: number;
     churnHotspots?: Array<{ path: string; commits: number; churnCommits: number; churnScore: number; inDegree: number; score: number }>;
     coupling?: Array<{ a: string; b: string; weight: number }>;
+    communities?: SubsystemCommunitiesResult;
 }
 
 export type LayerRuleInput =
@@ -645,15 +682,26 @@ export interface HealthDimensionScore {
     label?: string;
     weight?: number;
     score: number;
+    lenientScore?: number;
+    weightedDebt?: number;
+    totalCount?: number;
     activeCount: number;
     waivedCount: number;
+    bySeverity?: Record<string, number>;
 }
 
 export interface HealthScore {
     objective: number;
+    strict?: number;
+    lenient?: number;
+    waiverGap?: number;
     grade: "A" | "B" | "C" | "D" | "F" | string;
+    prodFileCount?: number;
+    totalCount?: number;
     activeCount: number;
     waivedCount: number;
+    bySeverity?: Record<string, number>;
+    activeBySeverity?: Record<string, number>;
     dimensions: Record<string, HealthDimensionScore>;
 }
 
@@ -661,6 +709,7 @@ export interface HealthFailCheck {
     threshold: string | null;
     failed: boolean;
     breaches: number;
+    invalid?: boolean;
 }
 
 /** Options for a full 5-dimension codebase health scan. */
@@ -744,6 +793,7 @@ export interface HealthScanResult {
     findings: HealthFinding[];
     review: HealthReviewResult | null;
     failCheck: HealthFailCheck;
+    previousScore?: Record<string, unknown> | null;
 }
 
 /** Result returned by `runHealthCheck`. */
@@ -834,6 +884,63 @@ export interface HealthReviewResult {
     [key: string]: unknown;
 }
 
+export interface HealthNextOptions {
+    contextDir?: string;
+    in?: string | string[];
+    only?: string | string[];
+    limit?: number;
+    noRefresh?: boolean;
+    noCache?: boolean;
+    noGit?: boolean;
+}
+
+export interface HealthNextItem {
+    file: string;
+    span: string;
+    maxSeverity: HealthSeverity | string;
+    topRule: string;
+    autofixable: boolean;
+    count: number;
+    roi: number;
+    findings: HealthFinding[];
+}
+
+export interface HealthNextResult {
+    mode: "next";
+    score: HealthScore;
+    totalActive: number;
+    items: HealthNextItem[];
+}
+
+export interface HealthTrendOptions {
+    contextDir?: string;
+    scope?: string | null;
+    limit?: number;
+}
+
+export interface HealthTrendRun {
+    id: number;
+    createdAt?: string | number;
+    gitSha?: string | null;
+    scope?: string;
+    objectiveScore?: number;
+    dimScores?: Record<string, number>;
+    findingsCount?: number;
+    waivedCount?: number;
+    [key: string]: unknown;
+}
+
+export interface HealthTrendResult {
+    mode: "trend";
+    scope: string | null;
+    runs: HealthTrendRun[];
+    latest: HealthTrendRun | null;
+    previous: HealthTrendRun | null;
+    scoreDelta: number;
+    findingsDelta: number;
+    direction: string;
+}
+
 export type HealthOptions = HealthScanOptions;
 export type HealthResult = HealthScanResult | HealthCheckResult;
 
@@ -892,7 +999,9 @@ export class Plexer {
     grep(dir: string, pattern: string, opts?: GrepOptions): GrepResult;
     grep(dir: string, pattern: string[], opts?: GrepOptions): GrepResult[];
     grep(dir: string, pattern: string | string[], opts?: GrepOptions): GrepResult | GrepResult[];
-    callers(dir: string, symbol: string | string[], opts?: CallersOptions): CallersMatch[];
+    callers(dir: string, symbol: string | string[], opts?: Omit<CallersOptions, "links" | "seenSpans" | "shownTargetSpans">): CallersMatch[];
+    map(dir: string, opts: RepoMapOptions & { json: true }): RepoMapResult | FederatedMapJsonResult;
+    map(dir: string, opts?: RepoMapOptions & { json?: false }): RepoMapResult | string;
     map(dir: string, opts?: RepoMapOptions & { json?: boolean }): RepoMapResult | FederatedMapJsonResult | string;
     health(dir: string, opts?: HealthScanOptions): Promise<HealthScanResult | HealthCheckResult>;
     healthCheck(dir: string, opts?: HealthCheckOptions): Promise<HealthCheckResult>;
@@ -918,7 +1027,7 @@ export function federateCheck(root: string, override?: string, opts?: CheckGraph
 /** Synchronously retrieves ranked symbol hits and optional inline source for a query. */
 export function ask(dir: string, query: string, opts?: AskOptions): AskResult;
 /** Asynchronously retrieves ranked symbol hits with optional loopback semantic embedding lookup. */
-export function askAsync(dir: string, query: string, opts?: AskOptions & { semanticQueryVector?: number[] | Float32Array; embedFn?: (texts: string[], opts?: Record<string, unknown>) => Promise<{ vectors?: Array<number[] | Float32Array>; model?: string }>; fallbackOnUnavailable?: boolean }): Promise<AskResult>;
+export function askAsync(dir: string, query: string, opts?: AskOptions & { semanticQueryVector?: number[] | Float32Array; embedFn?: (texts: string[], opts?: Record<string, unknown>) => Promise<Array<number[] | Float32Array>>; fallbackOnUnavailable?: boolean }): Promise<AskResult>;
 export function formatAsk(result: AskResult): string;
 /** Returns the indexed symbol outline for a file path or filename query. */
 export function skeleton(dir: string, file: string, opts?: SkeletonOptions): SkeletonResult;
@@ -929,13 +1038,18 @@ export function formatReadSpans(result: ReadSpansResult): string;
 /** Searches indexed files in memory and groups hits by enclosing symbol. */
 export function grepGraph(graph: WiringGraph, root: string, pattern: string, opts?: GrepOptions): GrepResult;
 export function formatGrepResult(result: GrepResult, opts?: { maxBytes?: number; contextCapBytes?: number; explicitContext?: boolean; context?: number; beforeContext?: number; afterContext?: number; filesWithMatches?: boolean; countOnly?: boolean; maxLines?: number; seenSpans?: Record<string, Array<[number, number]>> | null }): string;
-export function runGrepCommand(pattern: string | string[], dir: string, opts?: GrepOptions & { globalDir?: string; json?: boolean }): void;
+export function runGrepCommand(pattern: string | string[], dir: string, opts?: GrepOptions & { globalDir?: string; json?: boolean; sessionId?: string | null; seenSpans?: Record<string, Array<[number, number]>> | null; skipIgnoredScan?: boolean }): void;
 export function resolveSymbol(graph: WiringGraph, query: string, opts?: { in?: string }): GraphNode[];
 /** Walks incoming or outgoing graph edges from a node up to `maxDepth` hops (defaults to `"in"`, `1`). */
 export function edgeWalk(graph: WiringGraph, start: GraphNode, direction?: "in" | "out", maxDepth?: number): EdgeWalkHit[];
-export function runCallersCommand(query: string | string[], dir: string, opts?: CallersOptions & { globalDir?: string; json?: boolean }): void;
+export function runCallersCommand(query: string | string[], dir: string, opts?: CallersOptions & { globalDir?: string; json?: boolean; source?: boolean; full?: boolean }): void;
 export function buildRepoMap(graph: WiringGraph, opts?: RepoMapOptions): RepoMapResult;
 export function formatRepoMap(map: RepoMapResult): string;
+/** Computes deterministic weighted label-propagation subsystem communities and cross-cluster bridges. */
+export function computeSubsystemCommunities(
+    graph: WiringGraph,
+    opts?: { maxClusters?: number; maxIterations?: number; minFiles?: number },
+): SubsystemCommunitiesResult;
 export interface TraceFlowStep {
     id: string;
     name: string;
@@ -1009,12 +1123,14 @@ export function mergeLspHitsIntoCallers<T extends { node?: { id?: string }; lspV
     staticHits: T[],
     lspHits: T[],
 ): T[];
-/** Computes diff-based blast radius from a repository directory or loaded graph. */
+/** Computes diff-based blast radius from a repository directory. */
+export function blastRadius(dir: string, opts?: BlastOptions): BlastResult;
+/** Computes blast radius against an explicit list of changed files in a loaded graph. */
 export function blastRadius(
-    dirOrGraph: string | WiringGraph,
-    optsOrChanged?: BlastOptions | BlastChangedFile[],
+    graph: WiringGraph,
+    changed: BlastChangedFile[],
     basis?: string,
-    opts?: { depth?: number; modules?: unknown },
+    opts?: { depth?: number | "all" | string; modules?: unknown; layerRules?: LayerRuleInput[]; gitHistory?: Record<string, unknown>; contractBreaks?: Array<Record<string, unknown>> },
 ): BlastResult;
 /** Options for `blastRadiusIn`. */
 export interface BlastInOptions {
@@ -1069,11 +1185,55 @@ export function runHealthCheck(repoRoot: string, opts?: HealthCheckOptions): Pro
 export function runHealthTree(repoRoot: string, opts?: HealthTreeOptions): Promise<HealthTreeResult>;
 /** Previews or applies safe AST autofixers for supported health rules. */
 export function runHealthFix(repoRoot: string, opts?: HealthFixOptions): Promise<HealthFixResult>;
+/** Computes the highest-leverage stateless remediation cluster queue from an objective health scan. */
+export function runHealthNext(repoRoot: string, opts?: HealthNextOptions): Promise<HealthNextResult>;
 /** Prepares a bounded 5-lens qualitative review prompt or imports graph-verified findings. */
 export function runHealthReview(repoRoot: string, opts?: HealthReviewOptions): Promise<HealthReviewResult | null>;
+/** Returns objective score and finding-count trend across recent saved health runs. */
+export function runHealthTrend(repoRoot: string, opts?: HealthTrendOptions): HealthTrendResult;
 /** Formats a health scan or check result as CLI text. */
 export function formatHealthText(report: HealthResult, opts?: { top?: number; summary?: boolean; groupBy?: string | null; includePreexisting?: boolean }): string;
+/** Formats a health treemap result as CLI text. */
+export function formatHealthTree(treemapPayload: HealthTreeResult, opts?: { depth?: number; sort?: string; detail?: boolean }): string;
+/** Formats a `runHealthFix` result as CLI text. */
+export function formatHealthFix(fixResult: HealthFixResult): string;
+/** Formats a `runHealthReview` result as CLI text. */
+export function formatHealthReview(reviewResult: HealthReviewResult | null): string;
+/** Formats a `runHealthTrend` result as CLI text. */
+export function formatHealthTrend(trend: HealthTrendResult): string;
+/** Formats a stateless `runHealthNext` remediation queue as compact CLI text. */
+export function formatHealthNext(report: HealthNextResult): string;
 /** Formats a health result as JSON, optionally condensed to a grouped summary. */
-export function formatHealthJson(report: HealthResult | HealthTreeResult | HealthFixResult | HealthReviewResult | null, opts?: { summary?: boolean; groupBy?: string | null; top?: number }): string;
+export function formatHealthJson(report: HealthResult | HealthTreeResult | HealthFixResult | HealthNextResult | HealthReviewResult | HealthTrendResult | null, opts?: { summary?: boolean; groupBy?: string | null; top?: number }): string;
 export function formatHealthSarif(report: HealthResult): string;
+
+export interface GraphLearning {
+    id: number;
+    scope_path: string;
+    symbol: string;
+    kind: "invariant" | "pitfall" | "decision" | "note" | string;
+    note: string;
+    created_at?: number;
+    updated_at?: number;
+}
+
+/** Stores or updates a graph-anchored local learning in SQLite (`kind` defaults to `"note"`). */
+export function addGraphLearning(
+    outDir: string,
+    opts: { scopePath?: string; symbol?: string; kind?: string; note: string },
+): { ok: boolean; learning?: GraphLearning; error?: string };
+/** Lists stored local learnings filtered by optional scopePath or symbol. */
+export function listGraphLearnings(
+    outDir: string,
+    opts?: { scopePath?: string; symbol?: string; limit?: number },
+): GraphLearning[];
+/** Removes a stored local learning by numeric ID. */
+export function removeGraphLearning(outDir: string, id: number | string): { ok: boolean; removed: number };
+/** Queries stored learnings matching the given repo-relative file paths or symbol names. */
+export function queryMatchingLearnings(
+    outDir: string,
+    opts?: { files?: string[]; symbols?: string[]; limit?: number },
+): GraphLearning[];
+/** Formats matched local learnings as compact `[plexer note ...]` lines. */
+export function formatLearningHints(rows: GraphLearning[]): string;
 

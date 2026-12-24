@@ -27,14 +27,24 @@
 (function_declaration
   name: (identifier) @name) @definition.function
 
-(val_definition
-  pattern: (identifier) @name) @definition.variable
+(template_body
+  (val_definition
+    pattern: (identifier) @name) @definition.variable)
+
+(compilation_unit
+  (val_definition
+    pattern: (identifier) @name) @definition.variable)
 
 (given_definition
   name: (identifier) @name) @definition.variable
 
-(var_definition
-  pattern: (identifier) @name) @definition.variable
+(template_body
+  (var_definition
+    pattern: (identifier) @name) @definition.variable)
+
+(compilation_unit
+  (var_definition
+    pattern: (identifier) @name) @definition.variable)
 
 (val_declaration
   name: (identifier) @name) @definition.variable
@@ -55,9 +65,6 @@
     (identifier) @name
     (field_expression field: (identifier) @name)
   ]) @reference.call
-
-(call_expression
-  (identifier) @name) @reference.call
 
 (instance_expression
   (type_identifier) @name) @reference.interface

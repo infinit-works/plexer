@@ -1,8 +1,10 @@
-import { lstatSync, mkdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { readJson, tryRealpath, tryStatSync, tryUnlinkSync } from "./fs.js";
+import { lstatSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { isWithinRoot, tryRealpath, tryStatSync } from "./fs.js";
+import { ENV_TEMPLATE_BASENAME_RE, isSensitivePath } from "./paths.js";
 import { readSourceFile } from "./source.js";
+
+export { isSensitivePath };
 
 export const MAX_SOURCE_READ_BYTES = 10 * 1024 * 1024;
 export const AGY_READ_MAX_LINES = 800;
@@ -10,12 +12,21 @@ export const AGY_READ_MAX_BYTES = 46080;
 
 const MAX_SEEN_FILES = 60;
 const MAX_INTERVALS_PER_FILE = 16;
-let atomicSeq = 0;
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-export const LINE_PREFIX_RE = /^L?(\d+):/;
+export const LINE_PREFIX_RE = /^L?(\d+)(?:#[0-9a-f]{2})?:/;
 export const fmtLine = (n, text) => `${n}: ${text}`;
-export const hasInlinedLine = (code, ln) => new RegExp(`(?:^|\\n)L?${ln}:`).test(String(code ?? ""));
+export function lineAnchorHash(text) {
+    let h = 0x811c9dc5;
+    const s = String(text ?? "");
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return ((h ^ (h >>> 16)) & 0xff).toString(16).padStart(2, "0");
+}
+export const fmtHashedLine = (n, text) => `${n}#${lineAnchorHash(text)}: ${text}`;
+export const hasInlinedLine = (code, ln) => new RegExp(`(?:^|\\n)L?${escapeRegExp(String(ln))}(?:#[0-9a-f]{2})?:`).test(String(code ?? ""));
 export const normalizeRelFile = (p) => (p && typeof p === "string" ? p.replace(/\\/g, "/").replace(/^\.\//, "") : "");
 export const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const wordRe = (name) => new RegExp(`\\b${escapeRegExp(name)}\\b`);
@@ -29,6 +40,25 @@ export function spanRange(span) {
     if (!m) return null;
     const s = Number(m[1]), e = m[2] === undefined ? s : Number(m[2]);
     return Number.isFinite(s) && Number.isFinite(e) && s >= 1 ? { start: Math.min(s, e), end: Math.max(s, e) } : null;
+}
+
+export function computeLineStarts(text) {
+    const starts = [0];
+    for (let i = 0; i < text.length; i++) {
+        if (text.charCodeAt(i) === 10) starts.push(i + 1);
+    }
+    return starts;
+}
+
+export function offsetToLine(lineStarts, offset) {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (lineStarts[mid] <= offset) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo + 1;
 }
 
 export function parseNodeSpan(node) {
@@ -104,7 +134,8 @@ export function referenceLine(path, span, needles, read) {
     return null;
 }
 
-const HEADER_CONTEXT_RE = /\.(?:command|on|connect|handle)\s*\(|:(?:Connect|Once)\s*\(|^\s*(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|fn|def)\b|^\s*[A-Za-z_$][\w$.]*\s*=\s*(?:async\s+)?function\b|^\s*name\s*=\s*["'][^"']+["']/;
+const HEADER_CONTEXT_RE = /\.(?:command|on|connect|handle)\s*\(|^\s*(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|fn|def)\b|^\s*[A-Za-z_$][\w$.]*\s*=\s*(?:async\s+)?function\b/;
+const ROBLOX_HEADER_CONTEXT_RE = /:(?:Connect|Once)\s*\(|^\s*name\s*=\s*["'][^"']+["']/;
 
 export function referenceLines(path, span, needles, read, opts = {}) {
     const range = spanRange(span), lines = read(path);
@@ -131,11 +162,14 @@ export function referenceLines(path, span, needles, read, opts = {}) {
         const winEnd = Math.min(end, m.n + Math.max(0, contextRadius));
         const searchTop = opts.allowAboveSpan ? Math.max(1, m.n - 110) : Math.max(start, m.n - 75);
         let headerLine = null;
+        const useRoblox = Boolean(opts.adapters?.roblox);
         for (let k = winStart - 1; k >= searchTop; k--) {
             if (isExcluded(k)) break;
             const c = lines[k - 1];
-            const above = k < start && (c.match(/^\s*/)?.[0]?.length ?? 0) <= startIndent && /^\s*name\s*=\s*["'][^"']+["']/.test(c);
-            const inSpan = k >= start && !(k === start && /^\s*run\s*=\s*function\b/.test(c)) && HEADER_CONTEXT_RE.test(c);
+            const above = useRoblox && k < start && (c.match(/^\s*/)?.[0]?.length ?? 0) <= startIndent && /^\s*name\s*=\s*["'][^"']+["']/.test(c);
+            const inSpan = k >= start
+                && !(useRoblox && k === start && /^\s*run\s*=\s*function\b/.test(c))
+                && (HEADER_CONTEXT_RE.test(c) || (useRoblox && ROBLOX_HEADER_CONTEXT_RE.test(c)));
             if (above || inSpan) { headerLine = { n: k, text: c }; break; }
         }
         const windowLines = [];
@@ -151,25 +185,9 @@ export function referenceLines(path, span, needles, read, opts = {}) {
     });
 }
 
-const ENV_TEMPLATE_BASENAME_RE = /^\.env\.(?:example|sample|template|defaults|dist|schema)$/i;
-const SENSITIVE_BASENAME_RE = /^(?:\.env(?:$|[._-]|rc$)|\.npmrc$|\.pypirc$|\.netrc$|\.htpasswd$|\.pgpass$|\.my\.cnf$|\.git-credentials$|id_(?:rsa|ed25519|ecdsa|dsa))/i;
-const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn|gpg|age)$/i;
-const SENSITIVE_DIR_SEGMENTS = new Set([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud"]);
 const ALLOWED_DOT_DIRS = new Set([".github", ".gitlab", ".circleci", ".husky", ".vscode"]);
 const ALLOWED_DOT_FILES = new Set([".luaurc", ".editorconfig", ".gitignore", ".ignore", ".nvmrc", ".node-version", ".python-version", ".tool-versions", ".swcrc"]);
 const ALLOWED_DOT_FILE_PREFIX_RE = /^\.(?:eslintrc|prettierrc|stylelintrc|babelrc)/i;
-
-export function isSensitivePath(relOrAbs) {
-    const parts = String(relOrAbs ?? "").replace(/^\.\//, "").split(/[\\/]+/).filter(Boolean);
-    if (parts.length === 0) return false;
-    for (let i = 0; i < parts.length; i++) {
-        const lower = parts[i].toLowerCase();
-        if (SENSITIVE_DIR_SEGMENTS.has(lower)) return true;
-        if (lower === ".git" && (parts[i + 1]?.toLowerCase() === "config" || parts[i + 1]?.toLowerCase() === "hooks")) return true;
-    }
-    const base = parts[parts.length - 1];
-    return !ENV_TEMPLATE_BASENAME_RE.test(base) && (SENSITIVE_BASENAME_RE.test(base) || SENSITIVE_EXT_RE.test(base));
-}
 
 export function isHiddenDotPath(relPosix) {
     const parts = String(relPosix ?? "").replace(/^\.\//, "").split(/[\\/]+/).filter(Boolean);
@@ -205,8 +223,29 @@ export function resolveSafeRepoFile(absRoot, realRoot, relPath, opts = {}) {
     }
 }
 
+function readVerifiedLines({ realFile, stat }, shared, limit = 256) {
+    const version = shared && fileVersion(stat);
+    const cached = shared?.get(realFile);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.version === version) {
+        shared.delete(realFile);
+        shared.set(realFile, cached);
+        return cached.lines;
+    }
+    const raw = readSourceFile(realFile, stat);
+    if (raw === null) return null;
+    const lines = raw.split(/\r?\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    if (shared && limit > 0) {
+        if (shared.size >= limit && !cached) shared.delete(shared.keys().next().value);
+        shared.delete(realFile);
+        shared.set(realFile, { mtimeMs: stat.mtimeMs, version, lines });
+    }
+    return lines;
+}
+
 export function fileReader(root, opts = {}) {
     const cache = new Map();
+    const shared = process.env.PLEXER_NO_CACHE === "1" ? null : opts.lineCache;
     const absRoot = root !== undefined ? resolve(root) : null;
     const realRoot = absRoot ? tryRealpath(absRoot) : null;
     return (path) => {
@@ -216,11 +255,7 @@ export function fileReader(root, opts = {}) {
         let lines = null;
         try {
             const safe = resolveSafeRepoFile(absRoot, realRoot, path, opts);
-            const raw = safe ? readSourceFile(safe.realFile) : null;
-            if (raw !== null) {
-                lines = raw.split(/\r?\n/);
-                if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-            }
+            if (safe) lines = readVerifiedLines(safe, shared, opts.maxCachedFiles);
         } catch { lines = null; }
         cache.set(path, lines);
         return lines;
@@ -241,28 +276,7 @@ export function isSpanCovered(seenSpans, relFile, startLine, endLine, threshold 
     return covered / (e - s + 1) >= threshold;
 }
 
-export function sessionStatePath(sessionId) {
-    const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-    const dir = join(tmpdir(), `plexer-agy-${uid}`);
-    try { mkdirSync(dir, { recursive: true, mode: 0o700 }); }
-    catch (err) { if (!err || typeof err !== "object" || !("code" in err)) throw err; }
-    return join(dir, `plexer-agy-${String(sessionId || "default").replace(/[^a-zA-Z0-9._-]/g, "_")}.json`);
-}
-
-export const readSessionState = (sessionId) => ({ seenSpans: {}, ...(readJson(sessionStatePath(sessionId)) ?? {}) });
-
-export function writeSessionState(sessionId, state) {
-    const filePath = sessionStatePath(sessionId);
-    const tmp = `${filePath}.${process.pid}.${++atomicSeq}.tmp`;
-    try {
-        mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
-        renameSync(tmp, filePath);
-    } catch (err) {
-        tryUnlinkSync(tmp);
-        if (!err || typeof err !== "object" || !("code" in err)) throw err;
-    }
-}
+export { agySessionPath as sessionStatePath, readAgySession as readSessionState, writeAgySession as writeSessionState } from "./session.js";
 
 export function computeBoundedLinesEndLine(lines, startLine = 1, maxRequestedEnd = Infinity, arrayStartsAtStartLine = false) {
     if (!Array.isArray(lines) || lines.length === 0) return Math.max(1, startLine);
@@ -311,9 +325,9 @@ export function mergeSpan(seenSpans, relFile, startLine, endLine) {
 const SECTION_HDR_RES = [
     /^\/\/ (?:same-file (?:helper|caller)|cross-file (?:callee|caller)|exported type): .+ \(([^():]+):L?\d+/,
     /^\/\/ module (?:context|return) \(([^():]+)(?::L?\d+[^)]*)?\):/,
-    /^\/\/ (?:caller|delegator|constructor) in ([^:\s]+):L?\d+/,
+    /^\/\/ (?:caller|delegator|constructor) in ([^:]+):L?\d+/,
 ];
-const RETRIEVAL_HIT_HDR_RE = /^\s*\d+\.\s+(?:.+?\s)?((?:[A-Za-z]:[\\/])?[^\s:]+):L\d+(?:-L?\d+)?(?:\s|,|$)/;
+const RETRIEVAL_HIT_HDR_RE = /^\s*\d+\.\s+(?:.+?:\s+)?((?:[A-Za-z]:[\\/])?[^:\r\n]+):L\d+(?:-L?\d+)?(?:\s|,|$)/;
 
 export function extractInlinedSpansByFile(code, primaryFile = "") {
     if (!code || typeof code !== "string") return [];
@@ -359,10 +373,10 @@ export function recordRetrievalSpans(seenSpans, askResult, relPrefix = "") {
     return changed;
 }
 
-export function recordEmittedRetrievalTextSpans(seenSpans, renderedText, relPrefix = "") {
+export function recordEmittedRetrievalTextSpans(seenSpans, renderedText, relPrefix = "", displayedFiles = null) {
     if (!seenSpans || !renderedText || typeof renderedText !== "string") return [];
     const touched = new Set();
-    let currentHitFile = "", inFence = false, codeBuf = [];
+    let currentHitFile = "", fenceChar = null, fenceLen = 0, codeBuf = [];
     const flushFence = () => {
         if (currentHitFile && codeBuf.length > 0) {
             for (const r of extractInlinedSpansByFile(codeBuf.join("\n"), currentHitFile)) {
@@ -374,23 +388,49 @@ export function recordEmittedRetrievalTextSpans(seenSpans, renderedText, relPref
         codeBuf = [];
     };
     for (const line of renderedText.split(/\r?\n/)) {
-        const hitMatch = !inFence ? RETRIEVAL_HIT_HDR_RE.exec(line) : null;
-        if (hitMatch?.[1]) { currentHitFile = normalizeRelFile(hitMatch[1]); continue; }
-        if (/^```/.test(line)) {
-            if (inFence) { flushFence(); inFence = false; }
-            else if (currentHitFile) { inFence = true; codeBuf = []; }
-        } else if (inFence) codeBuf.push(line);
+        const hitMatch = !fenceChar ? RETRIEVAL_HIT_HDR_RE.exec(line) : null;
+        if (hitMatch?.[1]) {
+            currentHitFile = normalizeRelFile(hitMatch[1]);
+            displayedFiles?.add(prefixSpanKey(currentHitFile, relPrefix));
+            continue;
+        }
+        const fm = /^(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fm) {
+            const marker = fm[1];
+            const rest = fm[2];
+            if (fenceChar) {
+                if (marker[0] === fenceChar && marker.length >= fenceLen && /^[ \t]*$/.test(rest)) {
+                    flushFence();
+                    fenceChar = null;
+                    fenceLen = 0;
+                } else {
+                    codeBuf.push(line);
+                }
+            } else if (currentHitFile && (marker[0] !== "`" || !rest.includes("`"))) {
+                fenceChar = marker[0];
+                fenceLen = marker.length;
+                codeBuf = [];
+            }
+        } else if (fenceChar) codeBuf.push(line);
         else if (!/^\s/.test(line) && line.trim() !== "") currentHitFile = "";
     }
-    if (inFence) flushFence();
+    if (fenceChar) flushFence();
     return [...touched];
 }
 
-function resolveSpanKeyPath(spanKey, absPathOrDirs) {
-    if (typeof absPathOrDirs === "string") return absPathOrDirs;
-    const norm = normalizeRelFile(spanKey);
+function statSpanKey(norm, absPathOrDirs) {
+    if (typeof absPathOrDirs?.isFile === "function") return absPathOrDirs;
+    if (typeof absPathOrDirs === "string") return tryStatSync(absPathOrDirs);
     const dirs = (Array.isArray(absPathOrDirs) ? absPathOrDirs : [absPathOrDirs]).filter(Boolean);
     if (!norm || dirs.length === 0) return null;
+    const statContained = (absDir, relPart) => {
+        if (!relPart) return null;
+        const cand = resolve(absDir, relPart);
+        const rel = relative(absDir, cand);
+        if (isOutsideRelativePath(rel) || !isWithinRoot(cand, absDir, { allowEqual: false })) return null;
+        const st = tryStatSync(cand);
+        return st?.isFile() ? st : null;
+    };
     const slash = norm.indexOf("/");
     const matchLabeledDir = () => {
         if (slash <= 0) return null;
@@ -400,8 +440,8 @@ function resolveSpanKeyPath(spanKey, absPathOrDirs) {
             const base = basename(absD);
             const twoSeg = parent && base ? `${parent}/${base}/` : "";
             if (twoSeg && norm.startsWith(twoSeg)) {
-                const p = resolve(absD, norm.slice(twoSeg.length));
-                if (tryStatSync(p)?.isFile()) return p;
+                const st = statContained(absD, norm.slice(twoSeg.length));
+                if (st) return st;
             }
         }
         const head = norm.slice(0, slash);
@@ -409,8 +449,8 @@ function resolveSpanKeyPath(spanKey, absPathOrDirs) {
         for (const d of dirs) {
             const absD = resolve(d);
             if (basename(absD) === head) {
-                const p = resolve(absD, stripped);
-                if (tryStatSync(p)?.isFile()) return p;
+                const st = statContained(absD, stripped);
+                if (st) return st;
             }
         }
         return null;
@@ -419,24 +459,28 @@ function resolveSpanKeyPath(spanKey, absPathOrDirs) {
         const labeled = matchLabeledDir();
         if (labeled) return labeled;
     }
-    for (const d of dirs) { const p = resolve(d, norm); if (tryStatSync(p)?.isFile()) return p; }
-    const labeled = matchLabeledDir();
-    if (labeled) return labeled;
-    if (slash > 0) {
-        const stripped = norm.slice(slash + 1);
-        for (const d of dirs) { const p = resolve(d, stripped); if (tryStatSync(p)?.isFile()) return p; }
+    for (const d of dirs) {
+        const st = statContained(resolve(d), norm);
+        if (st) return st;
+    }
+    if (dirs.length === 1) {
+        const labeled = matchLabeledDir();
+        if (labeled) return labeled;
     }
     return null;
 }
 
+// Editors and checkouts can replace a file while preserving its modification time.
+export const fileVersion = (st) => `${st.dev}:${st.ino}:${st.ctimeMs}:${st.size}`;
+
 export function stampSeenMtime(agyState, spanKey, absPathOrDirs) {
     if (!agyState || typeof agyState !== "object" || !spanKey) return;
     const key = normalizeRelFile(spanKey);
-    const absPath = key ? resolveSpanKeyPath(key, absPathOrDirs) : null;
-    const st = absPath ? tryStatSync(absPath) : null;
+    const st = key ? statSpanKey(key, absPathOrDirs) : null;
     if (st?.isFile()) {
         if (!agyState.seenMtimes || typeof agyState.seenMtimes !== "object") agyState.seenMtimes = {};
         agyState.seenMtimes[key] = st.mtimeMs;
+        (agyState.seenVersions ??= {})[key] = fileVersion(st);
     }
 }
 
@@ -445,51 +489,51 @@ export function invalidateSpanIfModified(agyState, spanKey, absPathOrDirs) {
     const key = normalizeRelFile(spanKey);
     const recorded = agyState.seenMtimes?.[key];
     if (typeof recorded !== "number" || !Number.isFinite(recorded)) return false;
-    const absPath = resolveSpanKeyPath(key, absPathOrDirs);
-    const st = absPath ? tryStatSync(absPath) : null;
-    if (st?.isFile() && Math.abs(recorded - st.mtimeMs) > 1) {
+    const st = statSpanKey(key, absPathOrDirs);
+    const version = agyState.seenVersions?.[key];
+    if (!st?.isFile() || recorded !== st.mtimeMs || (version && version !== fileVersion(st))) {
+        clearReadWarnings(agyState, key);
         delete agyState.seenSpans?.[key];
         delete agyState.fileSliceCounts?.[key];
         delete agyState.lastFileReadEnd?.[key];
         delete agyState.seenMtimes[key];
+        delete agyState.seenVersions?.[key];
+        if (agyState.injectedPointers?.length) {
+            agyState.injectedPointers = agyState.injectedPointers.filter((ptr) => parsePointerSpan(ptr)?.file !== key);
+        }
         return true;
     }
     return false;
 }
 
-function isIntervalsCoveringLineSet(intervals, lineSet) {
-    if (!Array.isArray(intervals) || intervals.length === 0 || lineSet.size === 0) return false;
-    let covered = 0;
-    for (const ln of lineSet) {
-        for (const [is, ie] of intervals) {
-            if (ie < ln) continue;
-            if (is > ln) break;
-            covered++;
-            break;
-        }
+export function clearReadWarnings(state, key) {
+    const prefix = key + ':';
+    for (const [list, last] of [['blockedReadKeys', 'lastBlockedReadKey'], ['warnedReadKeys', 'lastWarnedReadKey']]) {
+        if (Array.isArray(state[list])) state[list] = state[list].filter(k => !k.startsWith(prefix));
+        if (typeof state[last] === 'string' && state[last].startsWith(prefix)) state[last] = null;
     }
-    return covered / lineSet.size >= 0.85;
 }
 
-export function applySeenSpansFilter(askResult, seenSpans, relPrefix = "") {
+export function applySeenSpansFilter(askResult, seenSpans, relPrefix = "", revalidate = null) {
     if (!Array.isArray(askResult?.hits) || !seenSpans) return { ask: askResult, dedupedCount: 0 };
     let dedupedCount = 0;
     const hits = askResult.hits.map((h) => {
-        if (!h?.code || h.alreadySeen) return h;
-        const parsed = parsePointerSpan(h.pointer);
+        const parsed = parsePointerSpan(h?.pointer);
         if (!parsed) return h;
+        revalidate?.(parsed.file);
+        if (!h.code || h.alreadySeen) return h;
         const runs = extractInlinedSpansByFile(h.code, parsed.file);
         if (runs.length === 0) return h;
-        const linesByFile = new Map();
-        for (const r of runs) {
-            let set = linesByFile.get(r.file);
-            if (!set) { set = new Set(); linesByFile.set(r.file, set); }
-            for (let ln = r.start; ln <= r.end; ln++) set.add(ln);
-        }
-        for (const [file, lineSet] of linesByFile) {
+        // Validate every embedded file before recording any newly delivered spans.
+        let covered = true;
+        for (const { file, start, end } of runs) {
+            if (file !== parsed.file) revalidate?.(file);
             const pref = prefixSpanKey(file, relPrefix);
-            if (!isIntervalsCoveringLineSet(seenSpans[file], lineSet) && (pref === file || !isIntervalsCoveringLineSet(seenSpans[pref], lineSet))) return h;
+            if (pref !== file) revalidate?.(pref);
+            if (!isSpanCovered(seenSpans, file, start, end, 1)
+                && (pref === file || !isSpanCovered(seenSpans, pref, start, end, 1))) covered = false;
         }
+        if (!covered) return h;
         const primaryRuns = runs.filter((r) => r.file === parsed.file);
         const sStart = (primaryRuns[0] ?? runs[0]).start;
         const sEnd = (primaryRuns[primaryRuns.length - 1] ?? runs[runs.length - 1]).end;
@@ -499,16 +543,20 @@ export function applySeenSpansFilter(askResult, seenSpans, relPrefix = "") {
     return dedupedCount === 0 ? { ask: askResult, dedupedCount: 0 } : { ask: { ...askResult, hits }, dedupedCount };
 }
 
-export function invalidateEditedSpans(seenSpans, relFile, firstChangedLine = 1, lastChangedLine = null) {
+export function invalidateEditedSpans(seenSpans, relFile, firstChangedLine = 1, lastChangedLine = null, opts = {}) {
     const normTarget = normalizeRelFile(relFile);
     if (!seenSpans || typeof seenSpans !== "object" || !normTarget) return false;
     const cutoff = Number.isFinite(Number(firstChangedLine)) ? Math.floor(Number(firstChangedLine)) : 1;
     const hasEnd = lastChangedLine != null && Number.isFinite(Number(lastChangedLine)) && Math.floor(Number(lastChangedLine)) >= cutoff;
     const endCutoff = hasEnd ? Math.floor(Number(lastChangedLine)) : null;
+    const lineDelta = Number.isFinite(Number(opts?.lineDelta)) ? Math.floor(Number(opts.lineDelta)) : null;
+    const prefixLabel = opts?.label ? `${normalizeRelFile(opts.label).replace(/\/+$/, "")}/` : "";
     let changed = false;
     for (const key of Object.keys(seenSpans)) {
         const nk = normalizeRelFile(key);
-        if (nk !== normTarget && !nk.endsWith(`/${normTarget}`) && !normTarget.endsWith(`/${nk}`)) continue;
+        const matches = nk === normTarget
+            || (prefixLabel && (nk === `${prefixLabel}${normTarget}` || normTarget === `${prefixLabel}${nk}`));
+        if (!matches) continue;
         changed = true;
         if (cutoff <= 1 && !hasEnd) { delete seenSpans[key]; continue; }
         const kept = [];
@@ -516,8 +564,17 @@ export function invalidateEditedSpans(seenSpans, relFile, firstChangedLine = 1, 
             if (!Array.isArray(pair) || pair.length < 2) continue;
             const s = Number(pair[0]), e = Number(pair[1]);
             if (hasEnd) {
-                if (e < cutoff || s > endCutoff) kept.push([s, e]);
-                else { if (s < cutoff) kept.push([s, cutoff - 1]); if (e > endCutoff) kept.push([endCutoff + 1, e]); }
+                if (e < cutoff) kept.push([s, e]);
+                else if (s > endCutoff && lineDelta !== null) {
+                    const ns = s + lineDelta, ne = e + lineDelta;
+                    if (ns >= 1 && ne >= ns) kept.push([ns, ne]);
+                } else {
+                    if (s < cutoff) kept.push([s, cutoff - 1]);
+                    if (e > endCutoff && lineDelta !== null) {
+                        const ns = endCutoff + 1 + lineDelta, ne = e + lineDelta;
+                        if (ns >= 1 && ne >= ns) kept.push([ns, ne]);
+                    }
+                }
             } else if (s < cutoff) kept.push([s, Math.min(e, cutoff - 1)]);
         }
         if (kept.length > 0) seenSpans[key] = kept;

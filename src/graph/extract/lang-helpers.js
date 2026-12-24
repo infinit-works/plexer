@@ -11,10 +11,111 @@ import {
 } from "./core.js";
 import { mintId } from "../../util/id.js";
 
-export const findChild = (node, ...types) => (node?.namedChildCount ? (node.namedChildren.find((c) => types.includes(c.type)) ?? null) : null);
-export const findLastChild = (node, type) => node?.namedChildren?.findLast((c) => c.type === type) ?? null;
+export const MAX_AST_DEPTH = 256;
+export const MAX_MEMBER_CHAIN_DEPTH = 10;
+
+export function findChild(node, ...types) {
+    if (!node?.namedChildCount) return null;
+    for (let i = 0; i < node.namedChildCount; i++) {
+        const c = node.namedChild(i);
+        if (c && types.includes(c.type)) return c;
+    }
+    return null;
+}
+export function findLastChild(node, type) {
+    for (let i = (node?.namedChildCount ?? 0) - 1; i >= 0; i--) {
+        const c = node.namedChild(i);
+        if (c?.type === type) return c;
+    }
+    return null;
+}
 export const childText = (node, ...types) => findChild(node, ...types)?.text ?? null;
 export const lastChildText = (node, type) => findLastChild(node, type)?.text ?? null;
+
+/** Shared Kotlin lexical scope/owner segment helper (keeps `bindings.js` and `kotlin.js` in sync). */
+export function kotlinScopeSegment(node) {
+    const t = node?.type;
+    if (t === "class_declaration" || t === "object_declaration" || t === "type_alias") return childText(node, "type_identifier");
+    if (t === "companion_object") return childText(node, "type_identifier") ?? "Companion";
+    if (t === "secondary_constructor") return "constructor";
+    if (t === "function_declaration") {
+        const name = childText(node, "simple_identifier");
+        if (!name) return null;
+        let fnIdx = -1;
+        for (let i = 0; i < (node.namedChildCount ?? 0); i++) {
+            if (node.namedChild(i)?.type === "simple_identifier") { fnIdx = i; break; }
+        }
+        let recvNode = null;
+        for (let i = 0; i < fnIdx; i++) {
+            const c = node.namedChild(i);
+            if (c && (c.type === "user_type" || c.type === "nullable_type")) { recvNode = c; break; }
+        }
+        const recvType = recvNode ? (lastChildText(recvNode, "type_identifier") ?? lastChildText(findChild(recvNode, "user_type"), "type_identifier")) : null;
+        return recvType ? `${recvType}.${name}` : name;
+    }
+    return null;
+}
+
+/** Shared Kotlin/Swift receiver/type extraction helper. */
+export function swiftScopeSegment(node) {
+    const t = node?.type;
+    if (t === "class_declaration") {
+        return node.children.some((c) => c.type === "extension")
+            ? lastChildText(findChild(node, "user_type"), "type_identifier")
+            : childText(node, "type_identifier");
+    }
+    if (t === "protocol_declaration") return childText(node, "type_identifier");
+    if (t === "function_declaration" || t === "protocol_function_declaration") return childText(node, "simple_identifier");
+    return t === "init_declaration" && node.parent?.parent ? swiftScopeSegment(node.parent.parent) : null;
+}
+
+/** Shared TS/JS lexical scope segment helper (used by both `bindings.js` and `ts-js.js`). */
+export function tsScopeSegment(node, fnValueTypes, defTypes, moduleExportDefTypes) {
+    const t = node?.type;
+    if (node?.parent?.type === "export_statement" && !node.childForFieldName?.("name") && node.parent.children?.some((c) => c.type === "default") &&
+        (fnValueTypes.has(t) || t === "function_declaration" || t === "generator_function_declaration" || t === "class" || t === "class_declaration" || t === "abstract_class_declaration")) {
+        return "default";
+    }
+    if (defTypes.has(t)) return node.childForFieldName?.("name")?.text ?? null;
+    if (t === "variable_declarator" || t === "public_field_definition") {
+        const val = node.childForFieldName?.("value");
+        if (!val) return null;
+        if (fnValueTypes.has(val.type)) return node.childForFieldName?.("name")?.text ?? null;
+        if (val.type === "call_expression") {
+            const fn = val.childForFieldName?.("function");
+            const fnName = fn?.type === "identifier" ? fn.text : fn?.type === "member_expression" ? fn.childForFieldName?.("property")?.text : null;
+            if (fnName === "memo" || fnName === "forwardRef") return node.childForFieldName?.("name")?.text ?? null;
+        }
+        return null;
+    }
+    if (t !== "assignment_expression") return null;
+    const left = node.childForFieldName?.("left");
+    const right = node.childForFieldName?.("right");
+    if (left?.type !== "member_expression" || !right) return null;
+    if (left.text === "module.exports" && moduleExportDefTypes.has(right.type)) return right.childForFieldName?.("name")?.text ?? "default";
+    if (!fnValueTypes.has(right.type)) return null;
+    const prop = left.childForFieldName?.("property")?.text;
+    if (!prop || prop === "exports" || !/^[A-Za-z_$][\w$]*$/.test(prop)) return null;
+    const objText = left.childForFieldName?.("object")?.text;
+    const rawOwner = objText && objText !== "exports" && objText !== "module.exports" && objText !== "this"
+        ? objText.replace(/^(?:module\.)?exports\./, "").replace(/\.prototype$/, "") : null;
+    const owner = rawOwner && rawOwner !== "exports" && rawOwner !== "module" ? rawOwner : null;
+    return owner && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? `${owner}.${prop}` : prop;
+}
+
+/** Shared helper returning normalized type metadata `{ type, typeArgs }`. */
+export const typeInfo = (type, typeArgs = null) => (type ? { type, typeArgs: typeArgs?.length ? typeArgs : null } : null);
+
+/** Shared bounded member-chain unwinder for AST extractors. */
+export function unwindBreadthCallChain(node, cfg, depth = 0) {
+    if (!node || depth > MAX_MEMBER_CHAIN_DEPTH) return undefined;
+    const base = cfg.leaf(node);
+    if (base !== undefined) return base;
+    if (node.type !== cfg.memberType) return undefined;
+    const inner = unwindBreadthCallChain(node.childForFieldName(cfg.objField), cfg, depth + 1);
+    const prop = (node.childForFieldName(cfg.propField) ?? (cfg.fallbackLast ? node.namedChild(node.namedChildCount - 1) : null))?.text;
+    return inner && prop ? `${inner}.${prop}` : (cfg.partial ? (prop ?? inner) : undefined);
+}
 export const bodyStartOrEnd = (node) => node.childForFieldName("body")?.startIndex ?? node.endIndex;
 export const headerEndBefore = (node, ...types) => findChild(node, ...types)?.startIndex ?? node.endIndex;
 export const pushEdge = (edges, edge, site) => edges.push(withSite(edge, site));
@@ -22,11 +123,10 @@ export const emitImportEdge = (spec, node, ctx, edges) => {
     if (spec) pushEdge(edges, { source: ctx.rel, relation: "imports", specifier: spec, file: ctx.rel }, node);
 };
 
-export function walkAst(node, visit) {
-    if (!node || visit(node) === false) return;
-    if (node.namedChildCount > 0) {
-        for (const c of node.namedChildren) walkAst(c, visit);
-    }
+export function walkAst(node, visit, depth = 0) {
+    if (!node || depth > MAX_AST_DEPTH || visit(node) === false) return;
+    const count = node.namedChildCount ?? 0;
+    for (let i = 0; i < count; i++) walkAst(node.namedChild(i), visit, depth + 1);
 }
 
 export function collectImports(root, types, onNode) {
@@ -42,7 +142,8 @@ export function collectImports(root, types, onNode) {
 
 export function collectScopedExtras(root, initState, hooks) {
     const state = { varTypeArgs: new Map(), varRecvChains: new Map(), ...initState };
-    const visit = (node, scopePath, enclosingClass) => {
+    const visit = (node, scopePath, enclosingClass, depth) => {
+        if (!node || depth > MAX_AST_DEPTH) return;
         const ov = hooks.onNode(node, scopePath, enclosingClass, state);
         let nextScope = ov ? ov.nextScope : scopePath;
         let nextCls = ov ? ov.nextCls : enclosingClass;
@@ -51,11 +152,10 @@ export function collectScopedExtras(root, initState, hooks) {
             if (dn) nextScope = scopePath ? `${scopePath}.${dn}` : dn;
             if (hooks.isClass?.(node)) nextCls = dn ?? enclosingClass;
         }
-        if (node.namedChildCount > 0) {
-            for (const c of node.namedChildren) visit(c, nextScope, nextCls);
-        }
+        const count = node.namedChildCount ?? 0;
+        for (let i = 0; i < count; i++) visit(node.namedChild(i), nextScope, nextCls, depth + 1);
     };
-    visit(root, "", null);
+    visit(root, "", null, 0);
     return state;
 }
 
@@ -123,13 +223,7 @@ export function describeProp(name, node, ctx, typeKinds, requireClass = false) {
 }
 
 export function memberChain(node, cfg, depth = 0) {
-    if (!node || depth > 4) return undefined;
-    const base = cfg.leaf(node);
-    if (base !== undefined) return base;
-    if (node.type !== cfg.memberType) return undefined;
-    const inner = memberChain(node.childForFieldName(cfg.objField), cfg, depth + 1);
-    const prop = (node.childForFieldName(cfg.propField) ?? (cfg.fallbackLast ? node.namedChildren.at(-1) : null))?.text;
-    return inner && prop ? `${inner}.${prop}` : (cfg.partial ? (prop ?? inner) : undefined);
+    return unwindBreadthCallChain(node, cfg, depth);
 }
 
 export function memberCallee(nameNode, objNode, receiver, ctx, spec, markSuper = false) {
@@ -198,7 +292,8 @@ export function buildSpec({ kinds = {}, callTypes, typeKinds, importTypes, impor
             return suf && target.namedChildren[0] ? { name: suf.text, viaMember: true, receiverExpr: target.namedChildren[0] } : null;
         };
         spec.unwrapCtorExpr = (expr, ctx) => {
-            const target = unwrapNavWrappers(expr, nav.unwrapWrappers)?.type === "call_expression" ? unwrapNavWrappers(expr, nav.unwrapWrappers).namedChildren[0] : null;
+            const unwrapped = unwrapNavWrappers(expr, nav.unwrapWrappers);
+            const target = unwrapped?.type === "call_expression" ? unwrapped.namedChild(0) : null;
             if (target?.type !== "simple_identifier" || !/^[A-Z]/.test(target.text)) return null;
             const imp = nav.useImports ? ctx.importedSymbols.get(target.text) : null;
             return { typeName: imp ? imp.name : target.text, typeArgs: [] };

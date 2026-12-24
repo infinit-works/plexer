@@ -22,7 +22,7 @@ function estimateSnapshotBytes(entry) {
     if (!entry || !Array.isArray(entry.lines)) return 0;
     if (typeof entry.bytes === "number") return entry.bytes;
     let total = 0;
-    for (let i = 0; i < entry.lines.length; i++) total += String(entry.lines[i] ?? "").length + 1;
+    for (let i = 0; i < entry.lines.length; i++) total += Buffer.byteLength(String(entry.lines[i] ?? ""), "utf8") + 1;
     return total;
 }
 
@@ -104,8 +104,9 @@ export function recordReadSnapshot(readSnapshots, relFile, { hash, lines, turn, 
             readSnapshots.delete(oldest);
         }
     } else {
+        if (key === "__proto__" || key === "constructor" || key === "prototype") return false;
         delete readSnapshots[key];
-        readSnapshots[key] = entry;
+        Object.defineProperty(readSnapshots, key, { value: entry, enumerable: true, writable: true, configurable: true });
         const keys = Object.keys(readSnapshots);
         let totalBytes = 0;
         for (const k of keys) totalBytes += estimateSnapshotBytes(readSnapshots[k]);
@@ -119,6 +120,7 @@ export function recordReadSnapshot(readSnapshots, relFile, { hash, lines, turn, 
     return true;
 }
 
+/** @internal */
 export function clearReadSnapshots(readSnapshots) {
     if (!readSnapshots || typeof readSnapshots !== "object") return;
     if (readSnapshots instanceof Map) {

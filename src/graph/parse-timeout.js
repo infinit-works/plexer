@@ -6,7 +6,9 @@ export function resolveParseTimeoutMs(env = process.env) {
     const trimmed = String(raw).trim().toLowerCase();
     if (trimmed === "0" || trimmed === "off" || trimmed === "false") return 0;
     const parsed = Number(trimmed);
-    return Number.isFinite(parsed) && parsed >= 0 ? Math.max(1, Math.floor(parsed)) : DEFAULT_PARSE_TIMEOUT_MS;
+    if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_PARSE_TIMEOUT_MS;
+    if (parsed === 0) return 0;
+    return Math.max(1, Math.ceil(parsed));
 }
 
 export const formatParseTimeoutWarning = (rel, timeoutMs) => `${rel}: parse timed out after ${timeoutMs}ms (degraded to file node)`;

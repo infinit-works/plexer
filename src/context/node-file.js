@@ -1,7 +1,7 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { contextDirFor, relPosix, stripTrailingSlashes } from "../util/paths.js";
-import { appendGitignoreEntry, readJson, tryLstatSync, tryReadFileSync } from "../util/fs.js";
+import { appendGitignoreEntry, readJson, tryLstatSync, tryReadFileSync, writeFileAtomic } from "../util/fs.js";
 
 export { contextDirFor };
 export const CACHE_DIR = ".cache";
@@ -16,8 +16,8 @@ export function readGraph(path) {
 }
 
 export function envTruthy(name) {
-    const v = process.env[name];
-    return v !== undefined && v !== "" && v !== "0" && v !== "false";
+    const v = String(process.env[name] ?? "").trim().toLowerCase();
+    return v !== "" && v !== "0" && v !== "false" && v !== "no" && v !== "off";
 }
 
 export function ensureGitignored(root, contextDir) {
@@ -35,11 +35,21 @@ export function ensureSearchable(root, contextDir) {
     const dir = stripTrailingSlashes(rel);
     const entry = `!${dir}/`;
     const path = join(root, ".ignore");
-    if (existsSync(path) && (!tryLstatSync(path) || tryLstatSync(path).isSymbolicLink())) return;
+    const st = tryLstatSync(path);
+    if (existsSync(path) && (!st || st.isSymbolicLink())) return;
     const current = tryReadFileSync(path, "utf8") ?? "";
-    if (current.split(/\r?\n/).some((l) => l.trim() === entry)) return;
+    const lines = current.split(/\r?\n/).map((l) => l.trim());
+    const healthEntry = `${dir}/.health/`;
+    if (lines.includes(entry)) {
+        if (!lines.includes(healthEntry)) {
+            const sep = current.endsWith("\n") || current === "" ? "" : "\n";
+            try { writeFileAtomic(path, `${current}${sep}${healthEntry}\n`); }
+            catch (err) { if (!(err && typeof err === "object" && "code" in err)) throw err; }
+        }
+        return;
+    }
     const gap = current === "" ? "" : current.endsWith("\n") ? "\n" : "\n\n";
-    const block = `${gap}# plexer's cards are gitignored but should stay greppable: ripgrep reads\n# .ignore before .gitignore, so this re-admits the tree to search only.\n${entry}\n${dir}/${CACHE_DIR}/\n${dir}/${GRAPH_DIR}/\n`;
-    try { writeFileSync(path, current + block); }
+    const block = `${gap}# plexer's cards are gitignored but should stay greppable: ripgrep reads\n# .ignore before .gitignore, so this re-admits the tree to search only.\n${entry}\n${dir}/${CACHE_DIR}/\n${dir}/${GRAPH_DIR}/\n${healthEntry}\n`;
+    try { writeFileAtomic(path, current + block); }
     catch (err) { if (!(err && typeof err === "object" && "code" in err)) throw err; }
 }

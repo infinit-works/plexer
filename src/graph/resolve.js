@@ -83,7 +83,13 @@ function mergeEdgeMeta(existing, meta) {
     else if (meta.broken === false && existing.broken === undefined) existing.broken = false;
 }
 
-function mergeExistingEdge(existing, typeOnly, sites, meta) {
+const EDGE_CONFIDENCE_RANK = Object.freeze({ extracted: 3, inferred: 2, interface_dispatch: 1 });
+const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function mergeExistingEdge(existing, confidence, typeOnly, sites, meta) {
+    if (confidence && (EDGE_CONFIDENCE_RANK[confidence] ?? 0) > (EDGE_CONFIDENCE_RANK[existing.confidence] ?? 0)) {
+        existing.confidence = confidence;
+    }
     if (!typeOnly && existing.typeOnly) delete existing.typeOnly;
     if (sites !== undefined) {
         const add = typeof sites === "number" ? (Number.isInteger(sites) && sites > 0 ? [sites] : null) : (Array.isArray(sites) && sites.length ? sites : null);
@@ -113,11 +119,11 @@ function recordInTargetMap(out, byTarget, spec) {
     const existing = byTarget.get(target);
     if (!existing) { const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta); byTarget.set(target, e); out.push(e); return; }
     if (!Array.isArray(existing)) {
-        if (existing.relation === relation) { mergeExistingEdge(existing, typeOnly, sites, meta); return; }
+        if (existing.relation === relation) { mergeExistingEdge(existing, confidence, typeOnly, sites, meta); return; }
         const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
         byTarget.set(target, [existing, e]); out.push(e); return;
     }
-    for (const cur of existing) if (cur.relation === relation) { mergeExistingEdge(cur, typeOnly, sites, meta); return; }
+    for (const cur of existing) if (cur.relation === relation) { mergeExistingEdge(cur, confidence, typeOnly, sites, meta); return; }
     const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
     existing.push(e); out.push(e);
 }
@@ -127,11 +133,11 @@ function recordUniqueResolvedEdge(out, seen, source, target, relation, confidenc
     if (!slot) { const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta); seen.set(source, e); out.push(e); return; }
     if (slot instanceof Map) { recordInTargetMap(out, slot, { source, target, relation, confidence, typeOnly, sites, meta }); return; }
     if (!Array.isArray(slot)) {
-        if (slot.target === target && slot.relation === relation) { mergeExistingEdge(slot, typeOnly, sites, meta); return; }
+        if (slot.target === target && slot.relation === relation) { mergeExistingEdge(slot, confidence, typeOnly, sites, meta); return; }
         const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
         seen.set(source, [slot, e]); out.push(e); return;
     }
-    for (const cur of slot) if (cur.target === target && cur.relation === relation) { mergeExistingEdge(cur, typeOnly, sites, meta); return; }
+    for (const cur of slot) if (cur.target === target && cur.relation === relation) { mergeExistingEdge(cur, confidence, typeOnly, sites, meta); return; }
     const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
     slot.push(e); out.push(e);
     if (slot.length > 8) {
@@ -192,11 +198,18 @@ function resolveFactoryNode(e, resIdx, opts) {
         return resolveExportedSymbolInFile(tf, e.factoryName, kinds, resIdx, opts, new Set(), Boolean(e.factoryIsDefault))?.node ?? null;
     }
     if (e.factoryOwner) {
-        const cands = (resIdx.ownerMethod.get(`${e.factoryOwner}.${e.factoryName}`) ?? []).filter((c) => cachedReachable(e.file, c.path, resIdx) && c.returnType);
+        const callerIsTest = cachedIsTestPath(e.file, resIdx);
+        const cands = (resIdx.ownerMethod.get(`${e.factoryOwner}.${e.factoryName}`) ?? []).filter((c) =>
+            cachedReachable(e.file, c.path, resIdx) && c.returnType &&
+            (callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
+            (c.path === e.file || !crossesBoundaryOrFixture(e.file, c.path, resIdx, true)),
+        );
         if (cands.length === 1) return cands[0];
         if (cands.length > 1) {
-            const hit = cands.find((c) => c.path === e.file) ?? (scopeCandidatesToSamePackage(cands, e.file, resIdx).length === 1 ? scopeCandidatesToSamePackage(cands, e.file, resIdx)[0] : null);
-            if (hit) return hit;
+            const sameFile = cands.find((c) => c.path === e.file);
+            if (sameFile) return sameFile;
+            const scoped = scopeCandidatesToSamePackage(cands, e.file, resIdx);
+            if (scoped.length === 1) return scoped[0];
         }
     }
     if (e.file.endsWith(".go") && resIdx.goFilesByDir.size) { const g = findUniqueGoPkgFactory(e.file, e.factoryName, resIdx); if (g) return g; }
@@ -219,7 +232,9 @@ function initRecvChain(rc, e, resIdx, opts) {
         }
         if (!f.name) return null;
         const fn = resolveFactoryNode({ file: e.file, factoryName: f.name, factorySpecifier: f.specifier, factoryOwner: f.owner, factoryIsDefault: f.isDefault }, resIdx, opts);
-        return { curType: fn?.returnType ?? null, curTypeArgs: fn?.returnTypeArgs, steps: tail };
+        if (!fn) return { curType: null, curTypeArgs: undefined, steps: tail };
+        const sub = applyReturnTypeSubstitution(fn, f.owner ?? fn.owner ?? null, f.typeArgs ?? e.recvTypeArgs, resIdx);
+        return { curType: sub.type, curTypeArgs: sub.typeArgs, steps: tail };
     }
     let curType = null, curTypeArgs = e.recvTypeArgs;
     if (rc.factoryName) {
@@ -249,7 +264,8 @@ function resolveEffectiveRecvType(e, resIdx, opts) {
     let recv = e.recvType;
     if (e.recvIsDefault && e.recvSpecifier) recv = resolveDefaultImportRecvType(e.recvSpecifier, e.file, resIdx, opts) ?? recv;
     const fNode = resolveFactoryNode(e, resIdx, opts);
-    return fNode?.returnType ?? recv;
+    if (!fNode) return recv;
+    return applyReturnTypeSubstitution(fNode, e.factoryOwner ?? fNode.owner ?? null, e.recvTypeArgs, resIdx).type ?? recv;
 }
 
 // ── Reference & Call Resolution ──────────────────────────────────────────────
@@ -299,8 +315,9 @@ function resolveAstOrGenericReferenceEdge(e, resIdx, emit, rawSites) {
         if (e.file.endsWith(".java")) {
             if (JDK_BUILTIN_ANNOTATIONS.has(e.name)) return;
             const hit = resolveName(e.name, e.file, ["interface"], perFileName, globalName, false, resIdx);
-            const ok = hit && hit.id !== e.source && byId.get(hit.id)?.signature?.includes("@interface");
-            emit(e.source, ok ? hit.id : e.name, "references", ok ? hit.confidence : "inferred", Boolean(e.typeOnly), rawSites);
+            const target = hit ? byId.get(hit.id) : null;
+            const ok = hit && hit.id !== e.source && Boolean(target?.isAnnotationType || target?.signature?.includes("@interface"));
+            if (ok) emit(e.source, hit.id, "references", hit.confidence, Boolean(e.typeOnly), rawSites);
             return;
         }
         const hit = resolveName(e.name, e.file, e.file.endsWith(".php") ? ["class", "interface", "trait", "enum"] : ["interface", "class"], perFileName, globalName, false, resIdx);
@@ -332,10 +349,13 @@ function isSubtypeReachableFromCaller(baseType, file, candPath, resIdx) {
 
 function resolveUniqueUntypedMember(e, resIdx) {
     if (!e.name || e.name.length < 4 || GENERIC_MEMBER_NAMES.has(e.name.toLowerCase())) return null;
-    const raw = resIdx.callableByName?.get(e.name);
+    const exact = resIdx.globalName.get(e.name);
+    const aliases = resIdx.callableBySuffix.get(e.name);
+    const raw = exact && aliases ? exact.concat(aliases) : exact ?? aliases;
     if (!raw?.length) return null;
     const strictMethods = STRICT_NOMINAL_METHOD_EXT.test(e.file), callerIsTest = cachedIsTestPath(e.file, resIdx);
     const reachableCands = raw.filter((c) =>
+        (c.kind === "method" || c.kind === "function") &&
         c.id !== e.source && cachedReachable(e.file, c.path, resIdx) &&
         (callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
         (c.path === e.file || (!crossesBoundaryOrFixture(e.file, c.path, resIdx, true) && !isNestedInnerFn(c))) &&
@@ -369,7 +389,8 @@ function collectSubtypeMethodTargets(baseType, methodName, file, resIdx, argCoun
     }
     if (!rawTargets.length) return [];
     const nonTest = cachedIsTestPath(file, resIdx) ? rawTargets : rawTargets.filter((c) => !cachedIsTestPath(c.path, resIdx));
-    return (nonTest.length ? nonTest : rawTargets).slice(0, MAX_CHA_DISPATCH_TARGETS);
+    const chosen = (nonTest.length ? nonTest : rawTargets).slice().sort((a, b) => cmpUtf16(a.id, b.id));
+    return chosen.slice(0, MAX_CHA_DISPATCH_TARGETS);
 }
 
 function resolveImportedMemberCall(e, resIdx, emit, opts, rawSites) {
@@ -392,7 +413,10 @@ function resolveImportedMemberCall(e, resIdx, emit, opts, rawSites) {
 function resolveViaMemberCall(e, resIdx, emit, opts, rawSites) {
     const recv = resolveEffectiveRecvType(e, resIdx, opts);
     if (!recv) {
-        if (e.specifier && resolveImportedMemberCall(e, resIdx, emit, opts, rawSites)) return true;
+        if (e.specifier) {
+            if (resolveImportedMemberCall(e, resIdx, emit, opts, rawSites)) return true;
+            if (resolveSpecFile(e, resIdx, opts)) return true;
+        }
         const inf = resolveUniqueUntypedMember(e, resIdx);
         if (inf) emit(e.source, inf.id, "calls", inf.confidence, Boolean(e.typeOnly), rawSites);
         return true;
@@ -431,7 +455,8 @@ function resolveCallEdge(e, resIdx, emit, opts, rawSites) {
     }
     if (e.qualifier && !e.viaMember) {
         const qHit = resolveTypedMember(e.qualifier, e.name, e.file, resIdx.ownerMethod, e.argCount, resIdx);
-        if (qHit && qHit !== "ambiguous") { emit(e.source, qHit.id, "calls", qHit.confidence, Boolean(e.typeOnly), rawSites); return; }
+        if (qHit === "ambiguous") return;
+        if (qHit) { emit(e.source, qHit.id, "calls", qHit.confidence, Boolean(e.typeOnly), rawSites); return; }
     }
     if (e.viaMember && resolveViaMemberCall(e, resIdx, emit, opts, rawSites)) return;
     const origin = resIdx.byId.get(e.source)?.origin, isKt = e.file.endsWith(".kt") || e.file.endsWith(".kts");
@@ -521,10 +546,11 @@ function resolveDynamicLoadPrefixTargets(e, resIdx) {
     if (isPy) {
         const cleaned = rawPrefix.replace(/^\.+|\.+$/g, "").replace(/\./g, "/");
         if (rawPrefix.startsWith(".")) {
-            let baseDir = posix.dirname(file);
-            for (let i = 1; i < (rawPrefix.match(/^\.+/)?.[0].length ?? 1); i++) baseDir = posix.dirname(baseDir);
-            const joined = cleaned ? (baseDir === "." ? cleaned : posix.normalize(`${baseDir}/${cleaned}`)) : (baseDir === "." ? "" : baseDir);
-            if (joined && joined !== ".." && !joined.startsWith("../") && !joined.startsWith("..\\")) dirs.push(joined.replace(/\/+$/, ""));
+            const dots = rawPrefix.match(/^\.+/)?.[0].length ?? 1;
+            const up = dots > 1 ? "../".repeat(dots - 1) : "";
+            const relBase = posix.join(posix.dirname(file), up);
+            const joined = cleaned ? posix.normalize(relBase === "." ? cleaned : `${relBase}/${cleaned}`) : posix.normalize(relBase);
+            if (joined && joined !== "." && joined !== ".." && !joined.startsWith("../") && !joined.startsWith("..\\")) dirs.push(joined.replace(/\/+$/, ""));
         } else if (cleaned) dirs.push(cleaned, `src/${cleaned}`, `lib/${cleaned}`);
     } else {
         const baseDir = posix.dirname(file);
@@ -534,16 +560,18 @@ function resolveDynamicLoadPrefixTargets(e, resIdx) {
     }
     if (!dirs.length) return [];
     const prefixes = [...new Set(dirs.map((d) => `${d}/`))], matched = [];
-    for (const [id, node] of resIdx.byId) {
-        if (node.kind !== "file" || id === e.source || id === file || crossesBoundaryOrFixture(file, id, resIdx, false)) continue;
+    const fileList = resIdx.fileIds ?? [];
+    for (let i = 0; i < fileList.length; i++) {
+        const id = fileList[i];
+        if (id === e.source || id === file || crossesBoundaryOrFixture(file, id, resIdx, false)) continue;
         if ((!callerIsTest && cachedIsTestPath(id, resIdx)) || (isPy && !PY_EXT.test(id)) || (suffix && !id.endsWith(suffix))) continue;
         const p = fastPosix(id);
         if (prefixes.some((dp) => p.startsWith(dp) || (isPy && p.includes(`/${dp}`)))) {
             matched.push(id);
-            if (matched.length >= MAX_DYNAMIC_LOAD_EXPANSION) break;
         }
     }
-    return matched;
+    if (matched.length > 1) matched.sort(cmpUtf16);
+    return matched.length > MAX_DYNAMIC_LOAD_EXPANSION ? matched.slice(0, MAX_DYNAMIC_LOAD_EXPANSION) : matched;
 }
 
 function resolveNonLuauRawEdge(e, resIdx, emit, opts) {
@@ -580,12 +608,13 @@ export function resolveEdges(nodes, rawEdges, opts = {}) {
     const emit = (source, target, relation, confidence, typeOnly = false, sites = undefined, meta = null) =>
         recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly, sites, meta);
     const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
-    if (!opts?.skipLuau && hasLua) resolveLuauEdges(nodes, rawEdges, emit, opts);
     const conePathSet = opts?.coneOnly && opts?.conePaths ? opts.conePaths : null;
+    const ranLuau = !opts?.skipLuau && hasLua;
+    if (ranLuau) resolveLuauEdges(nodes, rawEdges, emit, conePathSet ? { ...opts, conePaths: conePathSet } : opts);
     for (let i = 0; i < rawEdges.length; i++) {
         const e = rawEdges[i];
         if (conePathSet) { const ef = e.file ?? resIdx.byId.get(e.source)?.path; if (ef && !conePathSet.has(ef)) continue; }
-        if (!hasLua || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
+        if (!ranLuau || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
     }
     if (resIdx.schemaNodes.length) {
         const scopePaths = opts?.coneOnly ? (opts.conePaths ?? opts.contextPaths) : null;
@@ -610,10 +639,14 @@ function scopeCandidatesToSamePackage(candidates, file, resIdx) {
     return [];
 }
 
-function isSamePackagePrivateAllowed(callerFile, cand) {
+function isSamePackagePrivateAllowed(callerFile, cand, resIdx = null) {
     if (!callerFile || !cand?.path || isNestedInnerFn(cand)) return false;
     const pf = fastPosix(callerFile), cf = fastPosix(cand.path);
-    return (PACKAGE_DIR_SCOPED_EXT.test(pf) && fileDirPrefix(pf) === fileDirPrefix(cf)) || (C_EXT.test(pf) && C_EXT.test(cf));
+    if (PACKAGE_DIR_SCOPED_EXT.test(pf) && fileDirPrefix(pf) === fileDirPrefix(cf)) return true;
+    if (C_EXT.test(pf) && C_EXT.test(cf)) {
+        return fileDirPrefix(pf) === fileDirPrefix(cf) || Boolean(resIdx?.importedFilesByFile?.get(callerFile)?.has(cand.path));
+    }
+    return false;
 }
 
 function resolveName(name, file, kinds, perFileName, globalName, skipSameFile = false, resIdx = null) {
@@ -632,7 +665,7 @@ function resolveName(name, file, kinds, perFileName, globalName, skipSameFile = 
         if (!kinds.includes(n.kind) || (skipSameFile && n.path === file) || !cachedReachable(file, n.path, resIdx)) continue;
         if (n.path !== file) {
             if ((!callerIsTest && cachedIsTestPath(n.path, resIdx)) || crossesBoundaryOrFixture(file, n.path, resIdx, true) || isNestedInnerFn(n)) continue;
-            if (!n.exported && !impSet?.has(n.path) && !isSamePackagePrivateAllowed(file, n)) continue;
+            if (!n.exported && !impSet?.has(n.path) && !isSamePackagePrivateAllowed(file, n, resIdx)) continue;
         }
         if (multiple) multiple.push(n); else if (single) multiple = [single, n]; else single = n;
     }
@@ -648,7 +681,11 @@ function resolveName(name, file, kinds, perFileName, globalName, skipSameFile = 
 
 function narrowByArity(candidates, argCount) {
     if (argCount === undefined || candidates.length < 2) return candidates;
-    const fits = candidates.filter((c) => c.arity === undefined || (c.variadic ? argCount >= c.arity - 1 : c.arity === argCount));
+    const fits = candidates.filter((c) => {
+        if (c.arity === undefined) return true;
+        if (typeof c.minArity === "number") return argCount >= c.minArity && (c.variadic || argCount <= c.arity);
+        return c.variadic ? argCount >= c.arity - 1 : c.arity === argCount;
+    });
     return fits.length ? fits : candidates;
 }
 
@@ -662,9 +699,17 @@ function disambiguateMemberCandidates(raw, file, argCount, resIdx, swiftStrict =
     return scoped.length === 1 ? { id: scoped[0].id, confidence: "inferred" } : "ambiguous";
 }
 
+function isMemberCandidateAllowed(file, cand, resIdx) {
+    if (!cachedReachable(file, cand.path, resIdx)) return false;
+    if (cand.path === file) return true;
+    const callerIsTest = cachedIsTestPath(file, resIdx);
+    if (!callerIsTest && cachedIsTestPath(cand.path, resIdx)) return false;
+    return !crossesBoundaryOrFixture(file, cand.path, resIdx, true);
+}
+
 function pickOwnerOrCompanionMember(type, name, file, ownerMethod, argCount, resIdx) {
     const list = ownerMethod.get(`${type}.${name}`);
-    const raw = list?.length ? list.filter((c) => cachedReachable(file, c.path, resIdx)) : [];
+    const raw = list?.length ? list.filter((c) => isMemberCandidateAllowed(file, c, resIdx)) : [];
     if (raw.length) return disambiguateMemberCandidates(raw, file, argCount, resIdx, true);
     const companions = resIdx?.companionByOwner?.get(type);
     if (!companions?.length) return null;
@@ -672,7 +717,9 @@ function pickOwnerOrCompanionMember(type, name, file, ownerMethod, argCount, res
     const matches = [];
     for (const comp of companions) {
         if (allowedPaths.size && !allowedPaths.has(comp.path)) continue;
-        for (const c of ownerMethod.get(`${comp.name}.${name}`) ?? []) if (c.path === comp.path && cachedReachable(file, c.path, resIdx)) matches.push(c);
+        for (const c of ownerMethod.get(`${comp.name}.${name}`) ?? []) {
+            if (c.path === comp.path && isMemberCandidateAllowed(file, c, resIdx)) matches.push(c);
+        }
     }
     return matches.length ? disambiguateMemberCandidates(matches, file, argCount, resIdx, false) : null;
 }
@@ -682,7 +729,7 @@ function resolveTraitMember(type, name, file, ownerMethod, argCount, resIdx) {
     if (!traits?.length) return null;
     const matches = [];
     for (const trait of traits) {
-        const all = ownerMethod.get(`${trait}.${name}`)?.filter((c) => cachedReachable(file, c.path, resIdx));
+        const all = ownerMethod.get(`${trait}.${name}`)?.filter((c) => isMemberCandidateAllowed(file, c, resIdx));
         if (all?.length) matches.push(...narrowByArity(all, argCount));
     }
     if (!matches.length) return null;

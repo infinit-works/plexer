@@ -11,16 +11,7 @@ const SWIFT_USER_TYPE_CFG = { wrappers: ["optional_type"], innerTypes: ["user_ty
 const swiftParseType = (node) => H.parseUserType(node, SWIFT_USER_TYPE_CFG);
 const swiftInheritedType = (spec) => H.findLastChild(H.findChild(spec, "user_type"), "type_identifier");
 
-function swiftDefName(node) {
-    if (node.type === "class_declaration") {
-        return node.children.some((c) => c.type === "extension")
-            ? H.lastChildText(H.findChild(node, "user_type"), "type_identifier")
-            : H.childText(node, "type_identifier");
-    }
-    if (node.type === "protocol_declaration") return H.childText(node, "type_identifier");
-    if (node.type === "function_declaration" || node.type === "protocol_function_declaration") return H.childText(node, "simple_identifier");
-    return node.type === "init_declaration" && node.parent?.parent ? swiftDefName(node.parent.parent) : null;
-}
+const swiftDefName = H.swiftScopeSegment;
 
 function swiftReturnTypeNode(fnNode) {
     const wrapped = H.findChild(H.findChild(fnNode, "function_result"), "user_type", "optional_type");
@@ -60,8 +51,13 @@ function collectSwiftExtras(root, ctx) {
 function swiftArity(node) {
     const params = node.children.filter((c) => c.type === "parameter");
     const defaults = node.children.filter((c) => c.type === "=").length;
-    const arity = Math.max(0, params.length - defaults);
-    return defaults > 0 || params.some((p) => p.children.some((c) => c.type === "...")) ? { arity, variadic: true } : { arity };
+    const hasRest = params.some((p) => p.children.some((c) => c.type === "..."));
+    const minArity = Math.max(0, params.length - defaults);
+    return {
+        arity: params.length,
+        ...(defaults > 0 || hasRest ? { minArity } : {}),
+        ...(hasRest ? { variadic: true } : {}),
+    };
 }
 
 function describeSwift(node, ctx) {

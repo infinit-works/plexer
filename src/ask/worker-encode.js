@@ -4,6 +4,7 @@ import { counts, extractLiterals, stemCounts, stemToken, tokenize, tokenizeRegul
 
 export const ASK_CHANNELS = ["name", "path", "sig", "summary", "literals", "body", "stem", "exact_ident"];
 const HEADER_LEN_CHANNELS = ["name", "path", "sig", "summary", "literals", "body", "exact_ident"];
+const HEADER_OFFSETS = ASK_CHANNELS.map((ch) => HEADER_LEN_CHANNELS.indexOf(ch) * 2);
 export const emptyFieldLens = () => ({ name: 0, path: 0, sig: 0, summary: 0, literals: 0, body: 0, stem: 0, exact_ident: 0 });
 
 export function bagLen(p) {
@@ -20,8 +21,8 @@ export function recordNodeCompoundVocab(n, compoundSymbols) {
     }
     if (n.kind === "file" || !n.name) return;
     const bare = n.name.split(/[.:#]/).pop() ?? "";
-    const bareToks = tokenize(bare);
-    if (bare.length >= 6 && (!bare.includes("_") || bareToks.length >= 3 || bareToks.some((t) => t.length >= 7))) {
+    const bareToks = bare.length >= 6 && bare.includes("_") ? tokenize(bare) : null;
+    if (bare.length >= 6 && (!bareToks || bareToks.length >= 3 || bareToks.some((t) => t.length >= 7))) {
         compoundSymbols.set(bare.toLowerCase(), bare);
         for (const variant of [
             bare.replace(/^_+/, "").replaceAll("_", "").toLowerCase(),
@@ -32,14 +33,14 @@ export function recordNodeCompoundVocab(n, compoundSymbols) {
     }
     if (
         n.owner && !bare.includes("_") && !/[A-Z]/.test(bare.slice(1)) &&
-        n.owner !== "Command" && !/^(?:module|exports|window|global|self|this)$/i.test(n.owner) && !n.owner.startsWith("Socket")
+        !/^(?:module|exports|window|global|self|this)$/i.test(n.owner)
     ) {
         const qualKey = `${stemToken(n.owner.toLowerCase())}${stemToken(bare.toLowerCase())}`;
         if (qualKey.length >= 8 && !compoundSymbols.has(qualKey)) compoundSymbols.set(qualKey, `${n.owner}.${bare}`);
     }
 }
 
-export function buildChannelPostings(doc, bodyText, pathCache = null, pool = null) {
+function collectChannels(doc, bodyText, pathCache, pool) {
     const docPath = doc.path ?? "";
     let pathMap, pathExactMap;
     if (pathCache?.path === docPath && pathCache.pathMap) {
@@ -54,13 +55,20 @@ export function buildChannelPostings(doc, bodyText, pathCache = null, pool = nul
     const exactMap = pool ? getMap("exact_ident") : new Map(pathExactMap);
     if (pool) for (const [k, v] of pathExactMap) exactMap.set(k, v);
     const channels = { path: pathMap, exact_ident: exactMap };
-    for (const [k, text] of [["name", doc.name], ["sig", doc.signature], ["summary", doc.summary], ["body", bodyText]]) {
-        tokenizeRegularAndExact(text ?? "", (channels[k] = getMap(k)), exactMap);
-    }
+    tokenizeRegularAndExact(doc.name, (channels.name = getMap("name")), exactMap);
+    tokenizeRegularAndExact(doc.signature, (channels.sig = getMap("sig")), exactMap);
+    tokenizeRegularAndExact(doc.summary, (channels.summary = getMap("summary")), exactMap);
+    tokenizeRegularAndExact(bodyText, (channels.body = getMap("body")), exactMap);
     const litText = doc.signature || doc.summary ? `${doc.signature ?? ""} ${doc.summary ?? ""} ${bodyText ?? ""}` : (bodyText ?? "");
     channels.literals = counts(extractLiterals(litText), pool ? getMap("literals") : null);
     channels.stem = stemCounts(channels.body, pool ? getMap("stem") : null);
-    const fieldLens = Object.fromEntries(ASK_CHANNELS.map((ch) => [ch, bagLen(channels[ch])]));
+    return channels;
+}
+
+export function buildChannelPostings(doc, bodyText, pathCache = null, pool = null) {
+    const channels = collectChannels(doc, bodyText, pathCache, pool);
+    const fieldLens = emptyFieldLens();
+    for (const ch of ASK_CHANNELS) fieldLens[ch] = bagLen(channels[ch]);
     return { channels, fieldLens };
 }
 
@@ -91,6 +99,7 @@ export function recordNodeVocabFromChannels(n, pathMap, nameMap, pathCache, tmpC
 
 const DOC_TERMS_SCRATCH = Buffer.allocUnsafe(65536);
 
+/** @internal */
 export function encodeDocTermsBlob(channels, copy = false) {
     let pos = 0, buf = DOC_TERMS_SCRATCH;
     for (let ci = 0; ci < ASK_CHANNELS.length; ci++) {
@@ -126,17 +135,20 @@ function writeU32(b, o, v) {
 export function encodeWorkerAskFile(nodes, vocabCounts, outOffsets = null, workerDict = null) {
     if (!Array.isArray(nodes) || !nodes.length) return null;
     const pathCache = { path: null, pathMap: null, pathExactMap: null, pathVocabTokens: null };
-    const channelPool = Object.fromEntries(ASK_CHANNELS.filter((c) => c !== "path").map((c) => [c, new Map()]));
+    const channelPool = {};
+    for (const ch of ASK_CHANNELS) if (ch !== "path") channelPool[ch] = new Map();
     const tmpCompounds = new Map(), stride = workerDict ? 6 : 2;
     let totalBytes = 0;
     for (const n of nodes) {
         if (outOffsets) outOffsets.push(totalBytes);
-        const { channels, fieldLens } = buildChannelPostings(n, typeof n.body_text === "string" ? n.body_text : "", pathCache, channelPool);
+        const channels = collectChannels(n, typeof n.body_text === "string" ? n.body_text : "", pathCache, channelPool);
         if (n.kind !== "doc" && n.body_text !== undefined) n.body_text = undefined;
         if (vocabCounts) recordNodeVocabFromChannels(n, channels.path, channels.name, pathCache, tmpCompounds, vocabCounts);
-        const termsBlob = encodeDocTermsBlob(channels, false);
-        const tfCount = ASK_CHANNELS.reduce((acc, ch) => acc + (channels[ch]?.size ?? 0), 0);
-        const tLen = termsBlob.byteLength, needEnd = totalBytes + 22 + tLen + tfCount * stride;
+        // Dictionary chunks already carry each term's ID alongside its frequency.
+        const termsBlob = workerDict ? null : encodeDocTermsBlob(channels, false);
+        let tfCount = 0;
+        for (const ch of ASK_CHANNELS) tfCount += channels[ch].size;
+        const tLen = termsBlob?.byteLength ?? 0, needEnd = totalBytes + 22 + tLen + tfCount * stride;
         if (needEnd > WORKER_PACK_SCRATCH.length) {
             let cap = WORKER_PACK_SCRATCH.length;
             while (cap < needEnd) cap <<= 1;
@@ -145,16 +157,17 @@ export function encodeWorkerAskFile(nodes, vocabCounts, outOffsets = null, worke
             WORKER_PACK_SCRATCH = grown;
         }
         const rec = WORKER_PACK_SCRATCH;
-        HEADER_LEN_CHANNELS.forEach((ch, hi) => writeU16(rec, totalBytes + hi * 2, fieldLens[ch]));
         writeU32(rec, totalBytes + 14, tLen);
         writeU32(rec, totalBytes + 18, tfCount);
-        rec.set(termsBlob, totalBytes + 22);
+        if (termsBlob) rec.set(termsBlob, totalBytes + 22);
         let tfPos = totalBytes + 22 + tLen, written = 0;
         for (let ci = 0; ci < ASK_CHANNELS.length; ci++) {
             const map = channels[ASK_CHANNELS[ci]];
-            if (!map?.size) continue;
             const dMap = workerDict?.chMaps[ci];
+            let fieldLength = 0;
             for (const [term, tf] of map) {
+                // The header counts all tokens, including terms too large to serialize.
+                fieldLength += tf;
                 if (term.length > 20000 && Buffer.byteLength(term, "utf8") > 65535) continue;
                 if (workerDict) {
                     let tid = dMap.get(term);
@@ -170,6 +183,8 @@ export function encodeWorkerAskFile(nodes, vocabCounts, outOffsets = null, worke
                 tfPos += 2;
                 written++;
             }
+            const offset = HEADER_OFFSETS[ci];
+            if (offset >= 0) writeU16(rec, totalBytes + offset, fieldLength > 65535 ? 65535 : fieldLength);
         }
         if (written !== tfCount) writeU32(rec, totalBytes + 18, written);
         totalBytes = tfPos;

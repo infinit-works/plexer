@@ -1,3 +1,5 @@
+import { kotlinScopeSegment, MAX_AST_DEPTH, MAX_MEMBER_CHAIN_DEPTH, swiftScopeSegment, tsScopeSegment } from "./lang-helpers.js";
+
 /**
  * Variable/field -> bare type name & factory bindings, keyed by lexical scope (`scope.join(".")`).
  */
@@ -5,6 +7,7 @@ class FileBindings {
     map = new Map();
     typeArgsMap = new Map();
     factoryMap = new Map();
+    classFields = new Map();
     nodeReturnTypes = new Map();
     nodeReturnTypeArgs = new Map();
 
@@ -16,14 +19,22 @@ class FileBindings {
         else this.typeArgsMap.delete(key);
     }
 
+    setClassField(className, fieldName, type) {
+        if (className && fieldName && type) this.classFields.set(`${className}.${fieldName}`, type);
+    }
+
+    lookupClassField(className, fieldName) {
+        return className && fieldName ? (this.classFields.get(`${className}.${fieldName}`) ?? null) : null;
+    }
+
     setFactory(scopePath, name, factoryInfo, force = false) {
         if (!name) return;
         const key = `${scopePath}|${name}`;
         if (force || !this.map.has(key)) this.factoryMap.set(key, factoryInfo);
     }
 
-    getNodeReturnType(node) { return node ? (this.nodeReturnTypes.get(node.startIndex) ?? null) : null; }
-    getNodeReturnTypeArgs(node) { return node ? (this.nodeReturnTypeArgs.get(node.startIndex) ?? null) : null; }
+    getNodeReturnType(node) { return node ? (this.nodeReturnTypes.get(`${node.type}:${node.startIndex}`) ?? null) : null; }
+    getNodeReturnTypeArgs(node) { return node ? (this.nodeReturnTypeArgs.get(`${node.type}:${node.startIndex}`) ?? null) : null; }
 
     _lookup(scope, name, targetMap, stopOnTyped) {
         for (let i = scope.length; i >= 0; i--) {
@@ -55,8 +66,8 @@ const CLASS_NODE_TYPES = {
     python: new Set(["class_definition"]),
     java: JAVA_TYPE_DECLS,
     kotlin: new Set(["class_declaration", "object_declaration", "companion_object"]),
-    php: PHP_TYPE_DECLS,
-    typescript: new Set(["class_declaration", "abstract_class_declaration"]),
+    php: new Set([...PHP_TYPE_DECLS, "anonymous_class"]),
+    typescript: new Set(["class_declaration", "abstract_class_declaration", "class"]),
     swift: new Set(["class_declaration", "protocol_declaration"]),
 };
 const TS_ALIAS_STOP_TYPES = new Set(["function_declaration", "generator_function_declaration", "method_definition", ...FN_VALUE_TYPES]);
@@ -103,8 +114,10 @@ const childOf = (node, t1, t2) => node?.namedChildren.find((c) => c.type === t1 
 const lastOf = (node, t) => node?.namedChildren.findLast((c) => c.type === t) ?? null;
 
 function recordNodeReturnType(bindings, node, typeName, typeArgs = null) {
-    if (node && typeName) bindings.nodeReturnTypes.set(node.startIndex, typeName);
-    if (node && typeArgs?.length) bindings.nodeReturnTypeArgs.set(node.startIndex, typeArgs);
+    if (!node) return;
+    const key = `${node.type}:${node.startIndex}`;
+    if (typeName) bindings.nodeReturnTypes.set(key, typeName);
+    if (typeArgs?.length) bindings.nodeReturnTypeArgs.set(key, typeArgs);
 }
 
 function recordReturnTypeEntry(name, retList, ownerNode, classScope, returnTypes, bindings, typeArgs = null) {
@@ -119,7 +132,12 @@ function bindFieldVariants(bindings, target, classScope, name, type, typeArgs, {
     if (bare) bindings.set(target, name, type, typeArgs);
     if (withThis) bindings.set(target, `this.${name}`, type, typeArgs);
     if (withSelf) bindings.set(target, `self.${name}`, type, typeArgs);
-    if (classScope) bindings.set(target, `${classScope}.${name}`, type, typeArgs);
+    if (classScope) {
+        const bareCls = classScope.includes(".") ? classScope.split(".").pop() : classScope;
+        bindings.set(target, `${classScope}.${name}`, type, typeArgs);
+        bindings.setClassField(bareCls, name, type);
+        if (bareCls !== classScope) bindings.setClassField(classScope, name, type);
+    }
 }
 
 function bindResolved(bindings, target, classScope, isField, name, type, typeArgs, callTarget, opts) {
@@ -152,46 +170,16 @@ export function phpClosureName(node) {
     return "{closure}";
 }
 
-function kotlinDefName(node) {
-    const t = node.type;
-    if (t === "class_declaration" || t === "object_declaration" || t === "type_alias") return childOf(node, "type_identifier")?.text ?? null;
-    if (t === "companion_object") return childOf(node, "type_identifier")?.text ?? "Companion";
-    return t === "function_declaration" ? (childOf(node, "simple_identifier")?.text ?? null) : null;
-}
-
-function swiftDefName(node) {
-    const t = node.type;
-    if (t === "class_declaration") {
-        if (node.children.some((c) => c.type === "extension")) return lastOf(childOf(node, "user_type"), "type_identifier")?.text ?? null;
-        return childOf(node, "type_identifier")?.text ?? null;
-    }
-    if (t === "protocol_declaration") return childOf(node, "type_identifier")?.text ?? null;
-    if (t === "function_declaration" || t === "protocol_function_declaration") return childOf(node, "simple_identifier")?.text ?? null;
-    return t === "init_declaration" && node.parent?.parent ? swiftDefName(node.parent.parent) : null;
-}
-
-function tsDefName(node) {
-    if (TS_DEF_TYPES.has(node.type)) return node.childForFieldName("name")?.text ?? null;
-    if (node.type === "variable_declarator" || node.type === "public_field_definition") {
-        return FN_VALUE_TYPES.has(node.childForFieldName("value")?.type) ? (node.childForFieldName("name")?.text ?? null) : null;
-    }
-    if (node.type !== "assignment_expression") return null;
-    const left = node.childForFieldName("left");
-    const right = node.childForFieldName("right");
-    if (left?.type !== "member_expression" || !right) return null;
-    if (left.text === "module.exports" && MODULE_EXPORT_DEF_TYPES.has(right.type)) return right.childForFieldName("name")?.text ?? "default";
-    if (!FN_VALUE_TYPES.has(right.type)) return null;
-    const prop = left.childForFieldName("property")?.text;
-    if (!prop || prop === "exports" || !/^[A-Za-z_$][\w$]*$/.test(prop)) return null;
-    const objText = left.childForFieldName("object")?.text;
-    const rawOwner = objText && objText !== "exports" && objText !== "module.exports" && objText !== "this"
-        ? objText.replace(/^(?:module\.)?exports\./, "").replace(/\.prototype$/, "") : null;
-    const owner = rawOwner && rawOwner !== "exports" && rawOwner !== "module" ? rawOwner : null;
-    return owner && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? `${owner}.${prop}` : prop;
-}
+const kotlinDefName = kotlinScopeSegment;
+const swiftDefName = swiftScopeSegment;
+const tsDefName = (node) => tsScopeSegment(node, FN_VALUE_TYPES, TS_DEF_TYPES, MODULE_EXPORT_DEF_TYPES);
 
 function defName(node, lang) {
-    if (lang === "java") return JAVA_DEF_TYPES.has(node.type) ? (node.childForFieldName("name")?.text ?? null) : null;
+    if (lang === "java") {
+        if (JAVA_DEF_TYPES.has(node.type)) return node.childForFieldName("name")?.text ?? null;
+        if (node.type === "object_creation_expression" && childOf(node, "class_body")) return "{anonymous}";
+        return null;
+    }
     if (lang === "kotlin") return kotlinDefName(node);
     if (lang === "swift") return swiftDefName(node);
     if (lang === "r") {
@@ -236,18 +224,35 @@ function resolveSingleRecvSegment(head, ctx) {
         ?? ((ctx.lang === "swift" || ctx.lang === "kotlin") && /^[A-Z]/.test(head) ? head : undefined);
 }
 
+function lookupClassScopedField(bindings, ctx, fieldName) {
+    if (ctx.enclosingClass) {
+        const direct = bindings.lookupClassField(ctx.enclosingClass, fieldName);
+        if (direct) return direct;
+        const clsIdx = ctx.scope.lastIndexOf(ctx.enclosingClass);
+        const clsScope = clsIdx >= 0 ? ctx.scope.slice(0, clsIdx + 1) : [];
+        if (clsScope.length) {
+            const key = `${clsScope.join(".")}|`;
+            return bindings.map.get(`${key}self.${fieldName}`) ?? bindings.map.get(`${key}this.${fieldName}`) ?? null;
+        }
+        return null;
+    }
+    return bindings.lookup(ctx.scope, `self.${fieldName}`) ?? bindings.lookup(ctx.scope, `this.${fieldName}`);
+}
+
 export function resolveRecvType(receiver, ctx) {
     if (!receiver) return undefined;
     if (!receiver.includes(".")) return resolveSingleRecvSegment(receiver, ctx);
     const parts = receiver.split(".");
     let curType = resolveSingleRecvSegment(parts[0], ctx);
     let idx = 1;
-    if ((parts[0] === "self" || parts[0] === "this") && parts.length >= 2) {
-        const direct = ctx.bindings.lookup(ctx.scope, `self.${parts[1]}`) ?? ctx.bindings.lookup(ctx.scope, `this.${parts[1]}`);
+    if ((parts[0] === "self" || parts[0] === "cls" || parts[0] === "this") && parts.length >= 2) {
+        const direct = lookupClassScopedField(ctx.bindings, ctx, parts[1]);
         if (direct) {
             if (parts.length === 2) return direct;
             curType = direct;
             idx = 2;
+        } else if (ctx.enclosingClass && parts.length === 2) {
+            return undefined;
         }
     }
     if (!curType) {
@@ -256,7 +261,7 @@ export function resolveRecvType(receiver, ctx) {
     }
     for (; idx < parts.length && curType; idx++) {
         const key = `${curType}.${parts[idx]}`;
-        curType = ctx.bindings.lookup([], key) ?? ctx.bindings.lookup(ctx.scope, key);
+        curType = ctx.bindings.lookupClassField(curType, parts[idx]) ?? ctx.bindings.lookup([], key) ?? ctx.bindings.lookup(ctx.scope, key);
         if (!curType) return undefined;
     }
     return curType;
@@ -276,9 +281,9 @@ export function resolveRecvFactory(receiver, ctx) {
 
 function collectAliases(root, lang, aliases, source = "") {
     const targetType = ALIAS_TARGET_BY_LANG[lang];
-    if (!targetType || ((lang === "typescript" || lang === "python") && source && !source.includes(" as "))) return;
+    if (!targetType || ((lang === "typescript" || lang === "python") && source && !/\bas\b/.test(source))) return;
     const walk = (node, depth) => {
-        if (node.namedChildCount === 0) return;
+        if (!node || depth > MAX_AST_DEPTH || node.namedChildCount === 0) return;
         const t = node.type;
         if (lang === "typescript") {
             if (TS_ALIAS_STOP_TYPES.has(t)) return;
@@ -316,7 +321,7 @@ export function unwrapAwaitExpr(node) {
 }
 
 function unwindMemberChain(obj, spec, depth = 0) {
-    if (!obj || depth > 4) return null;
+    if (!obj || depth > MAX_MEMBER_CHAIN_DEPTH) return null;
     if (CHAIN_LEAF_TYPES.has(obj.type)) return obj.text === "$this" ? "this" : obj.text;
     if (obj.type !== spec.memberType) return null;
     const inner = unwindMemberChain(obj.childForFieldName(spec.objField), spec, depth + 1);
@@ -382,7 +387,14 @@ function lookupIntraReturnTypes(callTarget, classScope, returnTypes) {
         }
         return returnTypes.get(`${callTarget.receiver}.${callTarget.callee}`) ?? null;
     }
-    return !callTarget.viaMember ? (returnTypes.get(callTarget.callee) ?? null) : null;
+    if (!callTarget.viaMember) {
+        if (classScope) {
+            const hit = returnTypes.get(`${classScope.split(".").pop()}.${callTarget.callee}`);
+            if (hit) return hit;
+        }
+        return returnTypes.get(callTarget.callee) ?? null;
+    }
+    return null;
 }
 
 // --- Type parsers ---
@@ -393,8 +405,20 @@ function pyTypeInfo(node, aliases) {
     if (node.type === "string") {
         const sc = (childOf(node, "string_content")?.text ?? node.text.replace(/^["']|["']$/g, "")).trim();
         if (!sc || sc === "None") return null;
+        if (sc.includes("|")) {
+            const parts = sc.split("|").map((s) => s.trim()).filter((s) => s && s !== "None");
+            if (parts.length === 1) return /^[A-Za-z_]\w*$/.test(parts[0]) ? { type: resolveAlias(parts[0], aliases), typeArgs: null } : null;
+            return null;
+        }
         const gen = /^([A-Za-z_]\w*)\[([^\]]+)\]$/.exec(sc);
-        if (gen) return { type: resolveAlias(gen[1], aliases), typeArgs: gen[2].split(",").map((s) => resolveAlias(s.trim(), aliases)).filter(Boolean) };
+        if (gen) {
+            const args = gen[2].split(",").map((s) => s.trim()).filter(Boolean);
+            if (gen[1] === "Optional" || gen[1] === "Union") {
+                const nonNone = args.filter((a) => a !== "None");
+                return nonNone.length === 1 && /^[A-Za-z_]\w*$/.test(nonNone[0]) ? { type: resolveAlias(nonNone[0], aliases), typeArgs: null } : null;
+            }
+            return { type: resolveAlias(gen[1], aliases), typeArgs: args.map((s) => resolveAlias(s, aliases)).filter(Boolean) };
+        }
         return /^[A-Za-z_]\w*$/.test(sc) ? { type: resolveAlias(sc, aliases), typeArgs: null } : null;
     }
     if (node.type === "identifier") return { type: resolveAlias(node.text, aliases), typeArgs: null };
@@ -555,7 +579,7 @@ function inferTsBodyReturnType(fnNode, classScope, aliases, hints) {
     if (!body) return null;
     if (hints?.source) {
         const s = hints.source.slice(body.startIndex, body.endIndex);
-        if (!s.includes("return") || (!s.includes("new ") && !s.includes("this"))) return null;
+        if (!s.includes("return") || (!/\bnew\b/.test(s) && !s.includes("this"))) return null;
     }
     let found = null;
     const scan = (n) => {
@@ -645,7 +669,8 @@ function collectReturnTypes(node, lang, classScope, aliases, returnTypes, bindin
     }
     if (RETURN_TYPE_SKIP_TYPES[lang]?.has(node.type)) return;
     const nextCls = interesting.has(node.type) ? RETURN_TYPE_HANDLERS[lang](node, classScope, aliases, returnTypes, bindings, hints) : classScope;
-    for (const child of node.namedChildren) collectReturnTypes(child, lang, nextCls, aliases, returnTypes, bindings, hints);
+    const count = node.namedChildCount ?? 0;
+    for (let i = 0; i < count; i++) collectReturnTypes(node.namedChild(i), lang, nextCls, aliases, returnTypes, bindings, hints);
 }
 
 // --- Per-language binding handlers ---
@@ -701,11 +726,7 @@ function bindGoShortVarExpr(nameNode, rawExpr, scopePath, bindings, returnTypes)
     } else if (expr.type === "call_expression") {
         const ct = extractCallTarget(expr, "go");
         typeName = lookupIntraReturnTypes(ct, null, returnTypes)?.[0] ?? null;
-        if (!typeName) {
-            const fn = expr.childForFieldName("function");
-            if (fn?.type === "identifier" && /^New[A-Z]/.test(fn.text)) typeName = fn.text.slice(3);
-            if (ct) factoryCall = ct;
-        }
+        if (!typeName && ct) factoryCall = ct;
     }
     if (typeName) bindings.set(scopePath, nameNode.text, typeName);
     if (factoryCall) bindings.setFactory(scopePath, nameNode.text, factoryCall, true);
@@ -726,6 +747,9 @@ const LANG_BINDING_HANDLERS = {
         if (left.type === "identifier") {
             const { typeName, typeArgs, callTarget } = resolvePyAssignmentRhs(node, right, classScope, aliases, returnTypes);
             bindResolved(bindings, scopePath, null, false, left.text, typeName, typeArgs, callTarget);
+            if (classScope && scopePath === classScope && node.childForFieldName("type") && typeName) {
+                bindFieldVariants(bindings, classScope, classScope, left.text, typeName, typeArgs, { withSelf: true });
+            }
         } else if (left.type === "attribute") {
             const obj = left.childForFieldName("object");
             const attr = left.childForFieldName("attribute");
@@ -958,8 +982,8 @@ const LANG_BINDING_HANDLERS = {
     },
 };
 
-function visit(node, lang, scope, scopePath, classScope, bindings, aliases, returnTypes, handler, skip, interesting) {
-    if (node.namedChildCount === 0 || skip?.has(node.type)) return;
+function visit(node, lang, scope, scopePath, classScope, bindings, aliases, returnTypes, handler, skip, interesting, depth = 0) {
+    if (!node || depth > MAX_AST_DEPTH || node.namedChildCount === 0 || skip?.has(node.type)) return;
     let childScope = scope;
     let childScopePath = scopePath;
     let childClassScope = classScope;
@@ -972,7 +996,8 @@ function visit(node, lang, scope, scopePath, classScope, bindings, aliases, retu
             if (CLASS_NODE_TYPES[lang]?.has(node.type)) childClassScope = childScopePath;
         }
     }
-    for (const child of node.namedChildren) visit(child, lang, childScope, childScopePath, childClassScope, bindings, aliases, returnTypes, handler, skip, interesting);
+    const count = node.namedChildCount ?? 0;
+    for (let i = 0; i < count; i++) visit(node.namedChild(i), lang, childScope, childScopePath, childClassScope, bindings, aliases, returnTypes, handler, skip, interesting, depth + 1);
 }
 
 export function collectBindings(root, lang, source = "") {
@@ -980,7 +1005,7 @@ export function collectBindings(root, lang, source = "") {
     const bindings = new FileBindings();
     const aliases = new Map();
     const returnTypes = new Map();
-    const hints = { source, hasNewOrThis: !source || source.includes("new ") || source.includes("this"), hasReturn: !source || source.includes("return") };
+    const hints = { source, hasNewOrThis: !source || /\bnew\b/.test(source) || source.includes("this"), hasReturn: !source || source.includes("return") };
     collectAliases(root, nLang, aliases, source);
     collectReturnTypes(root, nLang, null, aliases, returnTypes, bindings, hints);
     const handler = LANG_BINDING_HANDLERS[nLang] ?? LANG_BINDING_HANDLERS.typescript;

@@ -16,9 +16,11 @@ import {
     decodeNodeRow,
     getSqliteMeta,
     openSqliteStore,
+    padBucketArgs,
     prepareStmt,
     queryDecodedRows,
     readGraphMetaFromSqlite,
+    registerSqliteQueryCacheInvalidator,
     sameWalRevision,
     sqliteStoreExists,
     sqliteWalRevision,
@@ -42,6 +44,10 @@ const WALK_ALL_RELATIONS_SQL = "'calls','references','imports','dynamic_load','i
 const dirCaches = new Map();
 
 registerGraphCacheClearer((outDir) => {
+    if (outDir !== undefined && outDir !== null) dirCaches.delete(resolve(outDir));
+    else dirCaches.clear();
+});
+registerSqliteQueryCacheInvalidator((outDir) => {
     if (outDir !== undefined && outDir !== null) dirCaches.delete(resolve(outDir));
     else dirCaches.clear();
 });
@@ -91,10 +97,7 @@ function createEmptyDirCache(rev) {
 }
 
 function isSameSqliteRevision(a, b) {
-    if (sameWalRevision(a, b)) return true;
-    return Boolean(a && b && a.dev === b.dev && a.ino === b.ino
-        && (a.dataVersion ?? 0) === (b.dataVersion ?? 0)
-        && a.graphVersion && a.graphVersion === b.graphVersion);
+    return sameWalRevision(a, b);
 }
 
 function getValidStoreAndCache(outDir) {
@@ -119,7 +122,7 @@ function getValidStoreAndCache(outDir) {
         if (err && typeof err === "object" && ("code" in err || "errcode" in err)) return null;
         throw err;
     }
-    const rev = sqliteWalRevision(absDir);
+    const rev = sqliteWalRevision(absDir, store);
     if (!rev) return null;
     let cache = dirCaches.get(absDir);
     if (!cache || !isSameSqliteRevision(cache.rev, rev)) {
@@ -270,6 +273,17 @@ function matchesSymbolNameQuery(n, lowerQuery, hasHash, suffixHash, suffixDot) {
 }
 
 function buildPathPrefixSqlClause(normPrefix) {
+    if (Array.isArray(normPrefix)) {
+        const list = normPrefix.filter((p) => typeof p === "string" && p.length > 0);
+        if (list.length === 0) return { sql: "", args: [] };
+        const parts = [];
+        const args = [];
+        for (const p of list) {
+            parts.push("(path = ? OR (path >= ? AND path < ?))");
+            args.push(p, `${p}/`, `${p}0`);
+        }
+        return { sql: ` AND (${parts.join(" OR ")})`, args };
+    }
     if (typeof normPrefix === "string" && normPrefix.length > 0) {
         return { sql: " AND (path = ? OR (path >= ? AND path < ?))", args: [normPrefix, `${normPrefix}/`, `${normPrefix}0`] };
     }
@@ -334,9 +348,11 @@ function querySymbolCandidatesByName(store, trimmed, lowerQuery, pathClause) {
         if (rightShort) exactTerms.add(rightShort);
         if (dotted) exactTerms.add(dotted);
         const escDot = escapeSqlLike(dotted);
-        const escRight = escapeSqlLike(right);
-        likeWhere = " AND (LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(id) LIKE ? ESCAPE '\\' OR LOWER(id) LIKE ? ESCAPE '\\')";
-        likeArgs = [`%${esc}%`, dotted ? `%${escDot}%` : `%${esc}%`, `%${escRight}%`];
+        const clauses = ["LOWER(id) LIKE ? ESCAPE '\\'"];
+        likeArgs = [`%${esc}%`];
+        if (dotted) { clauses.push("LOWER(id) LIKE ? ESCAPE '\\'"); likeArgs.push(`%${escDot}%`); }
+        if (right) { clauses.push("LOWER(id) LIKE ? ESCAPE '\\'"); likeArgs.push(`%${escapeSqlLike(right)}%`); }
+        likeWhere = ` AND (${clauses.join(" OR ")})`;
     } else if (hasDot) {
         const lastDot = lowerQuery.lastIndexOf(".");
         const seg = lowerQuery.slice(lastDot + 1);
@@ -421,10 +437,10 @@ function queryDirectionalEdges(outDir, column, ids, { relations = null, maxEdges
         const slice = idList.slice(off, off + EDGE_IN_CHUNK_MAX);
         let bucket = 1;
         while (bucket < slice.length && bucket < EDGE_IN_CHUNK_MAX) bucket <<= 1;
-        const padded = slice.length === bucket ? slice : [...slice, ...Array(bucket - slice.length).fill(slice[slice.length - 1])];
+        const padded = padBucketArgs(slice, bucket);
         const ph = placeholdersForBucket(bucket);
         const remaining = Number.isFinite(cap) ? cap - out.length : null;
-        const limitClause = remaining !== null ? " LIMIT ?" : "";
+        const limitClause = remaining !== null ? " ORDER BY source, relation, target LIMIT ?" : "";
         const sql = `SELECT ${EDGE_COLS_SQL} FROM graph_edges WHERE ${column} IN (${ph})${relClause}${limitClause}`;
         const args = relList ? [...padded, ...relList] : [...padded];
         if (remaining !== null) args.push(remaining);
@@ -509,8 +525,10 @@ export function queryMultiHopCallersSqlite(outDir, seedIds, { depth = 2, relatio
     const ctx = getValidStoreAndCache(outDir);
     if (!ctx) return { edges: [], nodesById: new Map(), truncated: false };
 
-    const maxHops = depth === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : Math.max(1, Math.floor(Number(depth) || 1));
-    const nodeCap = maxNodes === Number.POSITIVE_INFINITY || maxNodes === null ? Number.POSITIVE_INFINITY : Math.max(1, Math.floor(Number(maxNodes) || 400));
+    const numDepth = Number(depth);
+    const maxHops = depth === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : (Number.isFinite(numDepth) ? Math.max(0, Math.floor(numDepth)) : 1);
+    const numMaxNodes = Number(maxNodes);
+    const nodeCap = maxNodes === Number.POSITIVE_INFINITY || maxNodes === null ? Number.POSITIVE_INFINITY : (Number.isFinite(numMaxNodes) ? Math.max(0, Math.floor(numMaxNodes)) : 400);
     const effectiveRels = relations === "*" ? null : (relations !== null && relations !== undefined ? normalizeRelationList(relations) : [...WALK_RELATIONS]);
     if (effectiveRels !== null && effectiveRels.length === 0) {
         return { edges: [], nodesById: queryNodesByIdsSqlite(outDir, seeds), truncated: false };

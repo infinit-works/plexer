@@ -22,7 +22,6 @@
 (event_definition name: (identifier) @name) @definition.type
 (modifier_definition name: (identifier) @name) @definition.method
 (error_declaration name: (identifier) @name) @definition.type
-(constructor_definition) @definition.method
 (state_variable_declaration name: (identifier) @name) @definition.variable
 
 ;; Function calls
@@ -36,12 +35,7 @@
 (emit_statement name: (_) @name) @reference.class
 
 
-;; Inheritance
+;; Inheritance (constructors and imports are extracted in generic.js / breadth).
 
 (inheritance_specifier
     ancestor: (user_defined_type (_) @name . )) @reference.class
-
-
-;; Imports ( note that unknown is not standardised )
-(import_directive
-  import_name: (_) @name ) @reference.unknown

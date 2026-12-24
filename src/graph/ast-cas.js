@@ -123,7 +123,7 @@ export function writeAstCasEntry({
     const dir = resolveAstCasDir(casDir);
     const key = computeAstCasKey({ stamp, relPath, relExt, hash, langKey });
     if (!dir || !key) return false;
-    return writeShardedCasJson(dir, key, normalizeCasPayload(relPath, nodes, rawEdges, meta), {
+    return writeShardedCasJson(dir, key, () => normalizeCasPayload(relPath, nodes, rawEdges, meta), {
         maxBytes, maxEntries, defaultMaxBytes: MAX_CAS_BYTES, defaultMaxEntries: MAX_CAS_ENTRIES,
         pruneInterval, state: casState, onPrune: pruneAstCas,
     });

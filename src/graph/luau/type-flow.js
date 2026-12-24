@@ -1,4 +1,4 @@
-import { extractAccessChain, extractRequireSpec, findFnReturnTypeNode, unwrapExpr } from "./ast-utils.js";
+import { extractAccessChain, extractLuauAssignmentVars, extractRequireSpec, findFnReturnTypeNode, unwrapExpr } from "./ast-utils.js";
 import { LUAU_CONSTRUCTOR_NAMES, LUAU_PRIMITIVE_TYPES } from "./normalize.js";
 
 const LUAU_UNWRAPPED_TYPE_KINDS = new Set(["parenthesized_type", "optional_type", "generic_type"]);
@@ -24,7 +24,7 @@ function resolveLuauTypeNode(node, luauCtx, seen = new Set()) {
         const mod = node.namedChild(0), tname = node.namedChild(1);
         if (mod?.type !== "identifier" || tname?.type !== "identifier") return null;
         const b = luauCtx.reqBindings.get(mod.text);
-        if (b) return { spec: b.spec, barrel: b.barrel, chain: [...(b.chain ?? [])], typeName: tname.text };
+        if (b) return { spec: b.spec, barrel: b.barrel, chain: [...(b.chain ?? []), tname.text], typeName: tname.text };
         return luauCtx.isBarrelTarget(mod.text) ? { barrel: true, chain: [tname.text], typeName: tname.text } : null;
     }
     if (node.type !== "identifier") return null;
@@ -143,18 +143,12 @@ export function inferExprModuleTarget(rawExpr, luauCtx, scopeTypes) {
 export function recordAssignmentScopeTypes(stmtNode, luauCtx, scopeTypes) {
     const vars = stmtNode.namedChild(0), exprs = stmtNode.namedChild(1);
     if (vars?.type !== "variable_list") return;
-    const varTypes = new Map();
-    for (let i = 0; i < vars.namedChildCount; i++) {
-        const ch = vars.namedChild(i), next = vars.namedChild(i + 1);
-        if (ch?.type === "identifier" && next && next.type !== "identifier") { varTypes.set(ch.text, next); i++; }
-    }
-    let exprIdx = 0;
-    for (let i = 0; i < vars.namedChildCount; i++) {
-        const lhs = vars.namedChild(i);
+    const entries = extractLuauAssignmentVars(vars);
+    for (let i = 0; i < entries.length; i++) {
+        const { node: lhs, typeNode } = entries[i];
         if (lhs?.type !== "identifier") continue;
-        const expT = varTypes.has(lhs.text) ? resolveLuauTypeNode(varTypes.get(lhs.text), luauCtx) : null;
-        const rhs = exprs?.type === "expression_list" ? exprs.namedChild(exprIdx) : null;
-        exprIdx++;
+        const expT = typeNode ? resolveLuauTypeNode(typeNode, luauCtx) : null;
+        const rhs = exprs?.type === "expression_list" ? exprs.namedChild(i) : null;
         const rhsT = rhs ? inferExprModuleTarget(rhs, luauCtx, scopeTypes) : null;
         if (expT && !expT.isUntypedOrPrimitive) scopeTypes.set(lhs.text, expT);
         else if (rhsT && !rhsT.isUntypedOrPrimitive) scopeTypes.set(lhs.text, rhsT);

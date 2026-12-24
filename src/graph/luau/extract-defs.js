@@ -2,7 +2,7 @@ import { moduleStem } from "../../context/symbol-query.js";
 import { contentHash, mintId, searchBody } from "../../util/id.js";
 import { defScope, extractLeadingSummary, KIND } from "../extract/ast.js";
 import {
-    exprContainsRequire, extractAccessChain, extractParamNames, extractStringLiteral,
+    exprContainsRequire, extractAccessChain, extractLuauAssignmentVars, extractParamNames, extractStringLiteral,
     findChunkReturnedFunctionParam, findFnReturnTypeNode, findReturnedTableName,
     isInitLuau, isInsideChunkReturnedFunction, isInsideNestedFunction,
     nodeLine, tableWrapperArg0, unwrapExpr, unwrapFunctionDef,
@@ -47,7 +47,8 @@ export function enclosingTableContext(fieldNode, isPrimaryTable) {
     }
     if (p1?.type === "expression_list" && p2?.type === "assignment_statement") {
         const idx = p1.namedChildren.findIndex((c) => c.id === top.id);
-        const chain = extractAccessChain(p2.namedChild(0)?.namedChild(idx >= 0 ? idx : 0));
+        const lhsVars = extractLuauAssignmentVars(p2.namedChild(0));
+        const chain = extractAccessChain(lhsVars[idx >= 0 ? idx : 0]?.node);
         if (!chain?.length) return null;
         if (chain.length === 1 && isPrimaryTable(chain[0])) return { prefix: null, exported: true };
         return { prefix: chain.length > 1 && isPrimaryTable(chain[0]) ? chain.slice(1).join(".") : chain.join("."), exported: !isInsideNestedFunction(p2) };
@@ -58,9 +59,10 @@ export function enclosingTableContext(fieldNode, isPrimaryTable) {
 function prescanLuauAssignment(n, candidateTables, rootImportedTables, augmentedTables) {
     const vars = n.namedChild(0), exprs = n.namedChild(1);
     if (vars?.type !== "variable_list" || exprs?.type !== "expression_list") return;
-    const count = Math.min(vars.namedChildCount, exprs.namedChildCount);
+    const lhsVars = extractLuauAssignmentVars(vars);
+    const count = Math.min(lhsVars.length, exprs.namedChildCount);
     for (let i = 0; i < count; i++) {
-        const lhs = vars.namedChild(i), rhs = unwrapExpr(exprs.namedChild(i));
+        const lhs = lhsVars[i].node, rhs = unwrapExpr(exprs.namedChild(i));
         if (!lhs || !rhs) continue;
         if (lhs.type !== "identifier") {
             const lc = extractAccessChain(lhs);
@@ -73,16 +75,14 @@ function prescanLuauAssignment(n, candidateTables, rootImportedTables, augmented
     }
 }
 
-function prescanLuauNode(n, candidateTables, rootImportedTables, augmentedTables, paramNames) {
-    if (n.type === "parameters") {
-        for (const p of extractParamNames(n)) paramNames.add(p);
-    } else if (n.type === "assignment_statement" && !isInsideNestedFunction(n)) {
+function prescanLuauNode(n, candidateTables, rootImportedTables, augmentedTables) {
+    if (n.type === "assignment_statement" && !isInsideNestedFunction(n)) {
         prescanLuauAssignment(n, candidateTables, rootImportedTables, augmentedTables);
     } else if (n.type === "function_declaration") {
         const chain = extractAccessChain(n.childForFieldName("name"));
         if (chain?.length >= 2 && candidateTables.has(chain[0])) augmentedTables.add(chain[0]);
     }
-    for (let i = 0; i < n.namedChildCount; i++) prescanLuauNode(n.namedChild(i), candidateTables, rootImportedTables, augmentedTables, paramNames);
+    for (let i = 0; i < n.namedChildCount; i++) prescanLuauNode(n.namedChild(i), candidateTables, rootImportedTables, augmentedTables);
 }
 
 export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, rootNode) {
@@ -90,7 +90,9 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
     const returnedTable = findReturnedTableName(rootNode), chunkParam = findChunkReturnedFunctionParam(rootNode);
     let isGetfenvModule = false;
     for (let i = 0; i < rootNode.namedChildCount && !isGetfenvModule; i++) {
-        const ch = rootNode.namedChild(i), exprs = ch?.type === "assignment_statement" ? ch.namedChild(1) : null;
+        const raw = rootNode.namedChild(i);
+        const stmt = raw?.type === "variable_declaration" ? raw.namedChildren?.find((c) => c.type === "assignment_statement") : raw;
+        const exprs = stmt?.type === "assignment_statement" ? stmt.namedChild(1) : null;
         for (let j = 0; j < (exprs?.namedChildCount ?? 0); j++) {
             const rhs = unwrapExpr(exprs.namedChild(j));
             if (rhs?.type === "function_call" && unwrapExpr(rhs.childForFieldName("name"))?.text === "getfenv") { isGetfenvModule = true; break; }
@@ -98,8 +100,8 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
     }
     const candidateTables = new Set([returnedTable, chunkParam].filter(Boolean));
     const rootImportedTables = new Set([chunkParam, isRootInit ? returnedTable : null].filter(Boolean));
-    const augmentedTables = new Set(), paramNames = new Set();
-    prescanLuauNode(rootNode, candidateTables, rootImportedTables, augmentedTables, paramNames);
+    const augmentedTables = new Set(), paramNames = new Set(chunkParam ? [chunkParam] : []);
+    prescanLuauNode(rootNode, candidateTables, rootImportedTables, augmentedTables);
     if (isRootInit || chunkParam) fileNode.barrelTable = returnedTable || chunkParam || stem;
     const isBarrelTarget = (t) => Boolean(t && (t === chunkParam || (isRootInit && t === returnedTable) || (augmentedTables.has(t) && rootImportedTables.has(t))));
     const isPrimaryTable = (t) => t === returnedTable || t === chunkParam || t === stem || t === "M" || t === "module" || augmentedTables.has(t);

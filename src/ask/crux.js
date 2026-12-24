@@ -1,6 +1,5 @@
 /** Source span slicing, query-aware crux synthesis, and contiguous edit-envelope window selection. */
 import { LINE_PREFIX_RE, fmtLine } from "../util/spans.js";
-import { setHiddenProps } from "./ask-cache.js";
 import { stemToken, tokenize, tokenizeExact } from "./tokenize.js";
 
 export const MAX_SPAN_LINES = 80;
@@ -19,6 +18,8 @@ export function sliceSpan(lines, path, from, to, maxLines = MAX_SPAN_LINES) {
         : slice.join("\n");
 }
 
+const PREPROC_OR_ATTR_RE = /^#(?:include|define|ifdef|ifndef|endif|pragma|if|else|elif|undef|error|\[)/;
+
 function findCruxBlockCommentLines(slice) {
     const block = new Set(), run = [];
     let endTok = null;
@@ -34,17 +35,35 @@ function findCruxBlockCommentLines(slice) {
         const t = slice[i].trim();
         if (endTok) {
             mark(i);
-            if (t.includes(endTok) || ((endTok === "*/" || endTok === "]]") && (t.includes("*/") || t.includes("]]")))) endTok = null;
+            if (t.includes(endTok)) endTok = null;
         } else if (t.startsWith('"""') || t.startsWith("'''") || t.startsWith("/*") || t.startsWith("--[[")) {
             mark(i);
             const isPy = t[0] === '"' || t[0] === "'";
             const q = isPy ? t.slice(0, 3) : (t.startsWith("/*") ? "*/" : "]]");
-            if (isPy ? !t.slice(3).includes(q) : (!t.includes("*/") && !t.includes("]]"))) endTok = q;
-        } else if (/^(?:\/\/|--|#)/.test(t)) run.push(i);
+            const afterOpen = isPy ? t.slice(3) : t.slice(q === "*/" ? 2 : 4);
+            if (!afterOpen.includes(q)) endTok = q;
+        } else if (/^(?:\/\/|--|#)/.test(t) && !PREPROC_OR_ATTR_RE.test(t)) run.push(i);
         else flushRun();
     }
     flushRun();
     return block;
+}
+
+function countParenDelta(line) {
+    let delta = 0, quote = null;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (quote) {
+            if (ch === "\\" && i + 1 < line.length) { i++; continue; }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "/" && line[i + 1] === "/") break;
+        if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+        if (ch === "(") delta++;
+        else if (ch === ")") delta--;
+    }
+    return delta;
 }
 
 function buildQueryCruxMatcher(qTerms, qStems) {
@@ -78,23 +97,16 @@ function parseStaticCruxLineSignals(raw) {
         (/\b(if|else\s+if|switch|match|for|while|await)\b|[A-Za-z0-9_]+\s*\(/.test(trimmed) ? 1.0 : 0);
     return {
         skip: false, trimmed, lowerTrimmed: null, staticBonus,
-        isComment: /^(\/\/|\/\*|\*|--|#)/.test(trimmed),
+        isComment: /^(\/\/|\/\*|\*|--|#)/.test(trimmed) && !PREPROC_OR_ATTR_RE.test(trimmed),
         isReturnStmt: /\breturn\b/.test(trimmed),
     };
 }
 
-function getOrFillLineCache(slice, start, lines, prop, compute) {
-    if (!lines) return slice.map(compute);
-    let cache = lines[prop];
-    if (!cache) setHiddenProps(lines, { [prop]: (cache = new Array(lines.length)) });
-    const base = start - 1;
-    return slice.map((raw, i) => cache[base + i] ?? (cache[base + i] = compute(raw)));
-}
-
-function scoreCruxInteriorLines(slice, lines, { start, sigCount, blockCommentLines, qTerms, qStems, isExcluded, qExactCode, qLiterals }) {
-    const lineTokSets = getOrFillLineCache(slice, start, lines, "_tokByLine", (raw) => new Set(tokenize(raw)));
-    const lineExactSets = qExactCode?.size ? getOrFillLineCache(slice, start, lines, "_exactByLine", (raw) => new Set(tokenizeExact(raw))) : null;
-    const staticSigs = getOrFillLineCache(slice, start, lines, "_cruxSigByLine", parseStaticCruxLineSignals);
+function scoreCruxInteriorLines(slice, { start, sigCount, blockCommentLines, qTerms, qStems, isExcluded, qExactCode, qLiterals }) {
+    const lineTokSets = slice.map((raw) => new Set(tokenize(raw)));
+    const lineExactSets = qExactCode?.size ? slice.map((raw) => new Set(tokenizeExact(raw))) : null;
+    const staticSigs = slice.map(parseStaticCruxLineSignals);
+    const qLitList = qLiterals?.size ? [...qLiterals] : null;
     const { exactOrPlural, isStemMatch } = buildQueryCruxMatcher(qTerms, qStems);
     const tokLineFreq = new Map();
     for (const sToks of lineTokSets) {
@@ -117,7 +129,7 @@ function scoreCruxInteriorLines(slice, lines, { start, sigCount, blockCommentLin
         }
         if (sig.isComment && qMatches < 2) continue;
         let bonus = sig.staticBonus;
-        if (qLiterals?.size && [...qLiterals].some((lit) => (sig.lowerTrimmed ??= sig.trimmed.toLowerCase()).includes(lit))) bonus += 10.0;
+        if (qLitList && qLitList.some((lit) => (sig.lowerTrimmed ??= sig.trimmed.toLowerCase()).includes(lit))) bonus += 10.0;
         if (lineExactSets?.[i] && qExactCode) {
             for (const ex of qExactCode) if (lineExactSets[i].has(ex)) bonus += 3.0;
         }
@@ -130,14 +142,14 @@ function scoreCruxInteriorLines(slice, lines, { start, sigCount, blockCommentLin
 
 function expandCruxWindows(slice, start, sigCount, chosen, scoredLines, lastReturnIdx, maxCruxLines, isExcluded) {
     const add = (idx, max = maxCruxLines) => {
-        if (idx >= sigCount && idx < slice.length && chosen.size < max) chosen.add(idx);
+        if (idx >= sigCount && idx < slice.length && !isExcluded(start + idx) && chosen.size < max) chosen.add(idx);
     };
     const addRange = (maxSize, fromIdx, toIdx) => {
         for (let idx = fromIdx; idx <= toIdx; idx++) add(idx, maxSize);
     };
     for (const p of scoredLines) {
         if (chosen.size >= maxCruxLines) break;
-        chosen.add(p.idx);
+        if (!isExcluded(start + p.idx)) chosen.add(p.idx);
         const lineText = (slice[p.idx] ?? "").trim();
         const isBranch = BRANCH_RE.test(lineText), opensTable = /\b(?:return|type|interface)\b/.test(lineText) && lineText.endsWith("{");
         if (slice.length > 200 && p.score >= 12.0) {
@@ -149,7 +161,7 @@ function expandCruxWindows(slice, start, sigCount, chosen, scoredLines, lastRetu
         if (isBranch || opensTable) add(p.idx + 2);
         if (opensTable && p.score >= 3.0) {
             for (let off = 3; off <= 6 && p.idx + off < slice.length && chosen.size < maxCruxLines + 3; off++) {
-                chosen.add(p.idx + off);
+                if (!isExcluded(start + p.idx + off)) chosen.add(p.idx + off);
                 if ((slice[p.idx + off] ?? "").trim().startsWith("}")) break;
             }
         }
@@ -160,7 +172,7 @@ function expandCruxWindows(slice, start, sigCount, chosen, scoredLines, lastRetu
         if (p.score >= 12.0) addRange(maxCruxLines + 4, p.idx - 3, p.idx + 5);
     }
     if (lastReturnIdx < 0) return;
-    chosen.add(lastReturnIdx);
+    if (!isExcluded(start + lastReturnIdx)) chosen.add(lastReturnIdx);
     const retLine = (slice[lastReturnIdx] ?? "").trim();
     if (retLine.endsWith("{")) {
         for (let off = 1; off <= 14 && lastReturnIdx + off < slice.length; off++) {
@@ -169,7 +181,7 @@ function expandCruxWindows(slice, start, sigCount, chosen, scoredLines, lastRetu
         }
     } else if (/^return\s+[A-Za-z_]\w*$/.test(retLine)) {
         for (let i = lastReturnIdx - 1, added = 0; i >= Math.max(sigCount, lastReturnIdx - 30) && added < 5; i--) {
-            if (/^\s*[A-Za-z_]\w*\.[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*$/.test(slice[i] ?? "")) {
+            if (!isExcluded(start + i) && /^\s*[A-Za-z_]\w*\.[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*$/.test(slice[i] ?? "")) {
                 chosen.add(i);
                 added++;
             }
@@ -188,17 +200,17 @@ export function synthesizeCrux(lines, path, from, to, qTerms, qStems, maxContigu
     }
     const chosen = new Set([0]);
     if (slice.length > 1) {
-        let parenDepth = (slice[0].match(/\(/g)?.length ?? 0) - (slice[0].match(/\)/g)?.length ?? 0);
+        let parenDepth = countParenDelta(slice[0]);
         let sigIdx = 0;
         while (sigIdx + 1 < Math.min(slice.length, 6) && (parenDepth > 0 || (/[,(]$/.test(slice[sigIdx].trim()) && !/[{;]$/.test(slice[sigIdx].trim())))) {
             chosen.add(++sigIdx);
-            parenDepth += (slice[sigIdx].match(/\(/g)?.length ?? 0) - (slice[sigIdx].match(/\)/g)?.length ?? 0);
+            parenDepth += countParenDelta(slice[sigIdx]);
         }
         if (sigIdx + 1 < slice.length && /^\s*(?:\)|\{|->|=>|:)\s*/.test(slice[sigIdx + 1])) chosen.add(sigIdx + 1);
     }
     const sigCount = chosen.size;
     const { scoredLines, lastReturnIdx } = scoreCruxInteriorLines(
-        slice, lines, { start, sigCount, blockCommentLines, qTerms, qStems, isExcluded, qExactCode, qLiterals },
+        slice, { start, sigCount, blockCommentLines, qTerms, qStems, isExcluded, qExactCode, qLiterals },
     );
     expandCruxWindows(slice, start, sigCount, chosen, scoredLines, lastReturnIdx, maxCruxLines, isExcluded);
     for (let i = 0; i < slice.length && chosen.size < Math.min(maxCruxLines, slice.length); i++) {

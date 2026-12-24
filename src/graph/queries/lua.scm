@@ -21,10 +21,13 @@
     .
     value: (function_definition))) @definition.function
 
-(table_constructor
-  (field
-    name: (identifier) @name
-    value: (function_definition))) @definition.function
+(field
+  name: (identifier) @name
+  value: (function_definition)) @definition.function
+
+(field
+  name: (string (string_content) @name)
+  value: (function_definition)) @definition.function
 
 (function_call
   name: [

@@ -1,14 +1,22 @@
 import { enclosingContainerDef, firstBreadthDesc, pushHeritageEdge, resolveBreadthNodeBindings, walkBreadth } from "./shared.js";
 
 const CS_TYPE_DECLS = new Set(["class_declaration", "struct_declaration", "record_declaration", "interface_declaration"]);
+const CS_BCL_NS_RE = /^(?:System|System\.(?:Collections|ComponentModel|Data|Diagnostics|Drawing|Globalization|IO|Linq|Net|Numerics|Reflection|Resources|Runtime|Security|Text|Threading|Timers|Web|Windows)|Microsoft\.(?:AspNetCore|CSharp|Data|EntityFrameworkCore|Extensions|Identity|VisualBasic|Win32))(?:\.|$)/;
 
 export function extractCSharpImports(n, specs, aliases) {
     if (n.type !== "using_directive") return;
     const ne = firstBreadthDesc(n, "name_equals");
-    const aliasId = ne ? firstBreadthDesc(ne, "identifier")?.text?.trim() : null;
-    const q = firstBreadthDesc(n, "qualified_name");
-    const ns = (q ?? (!ne ? firstBreadthDesc(n, "identifier") : null))?.text?.trim();
-    if (ns && !/^System(?:\.|$)|^Microsoft(?:\.|$)/.test(ns)) {
+    const aliasNode = n.childForFieldName?.("name") ?? (ne ? firstBreadthDesc(ne, "identifier") : null);
+    const aliasId = aliasNode?.text?.trim() ?? null;
+    let targetNode = null;
+    for (let i = 0; i < (n.namedChildCount ?? 0); i++) {
+        const ch = n.namedChild(i);
+        if (!ch || ch.type === "name_equals") continue;
+        if (aliasNode && ch.startIndex === aliasNode.startIndex && ch.endIndex === aliasNode.endIndex) continue;
+        if (ch.type === "qualified_name" || ch.type === "identifier") { targetNode = ch; break; }
+    }
+    const ns = targetNode?.text?.trim() ?? null;
+    if (ns && !CS_BCL_NS_RE.test(ns)) {
         specs.push(ns);
         if (aliasId && aliases) aliases.set(aliasId, ns);
     }
@@ -17,7 +25,7 @@ export function extractCSharpImports(n, specs, aliases) {
 function csTypeInfo(node) {
     if (!node) return null;
     if (node.type === "identifier") return node.text === "var" ? null : { type: node.text, typeArgs: null };
-    if (node.type === "qualified_name") { const nm = node.childForFieldName?.("name")?.text; return nm ? { type: nm, typeArgs: null } : null; }
+    if (node.type === "qualified_name") return csTypeInfo(node.childForFieldName?.("name"));
     if (node.type === "nullable_type") return csTypeInfo(node.namedChild?.(0));
     if (node.type !== "generic_name") return null;
     const base = node.namedChildren.find((c) => c.type === "identifier")?.text;
@@ -128,12 +136,12 @@ export function extractCSharpExtras(root, rel, defs, rawEdges) {
     walkBreadth(root, (n) => {
         if (n.type === "base_list") {
             for (const ch of n.namedChildren) {
-                const id = ch.type === "identifier" ? ch.text : ch.type === "generic_name" ? firstBreadthDesc(ch, "identifier")?.text : ch.type === "qualified_name" ? ch.childForFieldName?.("name")?.text : null;
+                const id = csTypeInfo(ch)?.type ?? null;
                 pushHeritageEdge(defs, rawEdges, rel, n, "extends", id);
             }
         } else if (n.type === "attribute") {
             const nn = n.childForFieldName?.("name") ?? n.namedChild?.(0);
-            const attrName = (nn?.type === "qualified_name" ? nn.childForFieldName?.("name")?.text : nn?.text)?.trim();
+            const attrName = (csTypeInfo(nn)?.type ?? nn?.text)?.trim();
             const targetDef = attrName && attrName !== "AttributeUsage" ? enclosingContainerDef(defs, n.parent?.parent?.startIndex ?? n.startIndex) : null;
             if (targetDef) {
                 rawEdges.push({ source: targetDef.id, relation: "references", file: rel, name: attrName, ...(attrName.endsWith("Attribute") ? {} : { altName: `${attrName}Attribute` }), line: n.startPosition.row + 1 });

@@ -4,8 +4,9 @@ import { openSqliteStore, queryIncomingEdgesFromSqlite, queryOutgoingEdgesFromSq
 import { isFileLikeNode } from "../util/fs.js";
 import { isDependencyPath, isGeneratedPath, isTestPath, pathUnderPrefix, pushMap } from "../util/paths.js";
 import { fileReader, isSensitiveOrDotPath, spanRange } from "../util/spans.js";
-import { setHiddenProps } from "./ask-cache.js";
+import { MAX_CACHED_SOURCE_FILES, askSourceLinesCache, graphCacheMatches, graphCacheStamp, setHiddenProps } from "./ask-cache.js";
 import * as indexFile from "./index-file.js";
+import { STOP } from "./tokenize.js";
 
 const { bagLen, counts, loadAskIndexCached, stemCounts, stemToken, tokenize, tokenizeExact } = indexFile;
 export { isDependencyPath, isGeneratedPath, isTestPath };
@@ -19,9 +20,7 @@ export const DOC_RANK_FACTOR = 0.78;
 export const TEST_RANK_PENALTY = 0.35;
 export const GENERATED_RANK_PENALTY = 0.25;
 export const DEPENDENCY_RANK_FACTOR = 0.88;
-export const PROSE_STOPWORDS = new Set(
-    "the a an of to in is are how does do what where which that this it for on and or with we get set use used using when why can from via into between based by as at be".split(" "),
-);
+export const PROSE_STOPWORDS = STOP;
 const DOC_FIELDS = ["name", "path", "sig", "summary", "body"];
 const AVG_LEN_SPEC = [
     ["name", 1, false], ["path", 1, false], ["sig", 4, true],
@@ -42,6 +41,7 @@ function memoizePathFlag(pred) {
 }
 export const cachedTestPath = memoizePathFlag(isTestPath);
 export const cachedGenPath = memoizePathFlag(isGeneratedPath);
+export const cachedDependencyPath = memoizePathFlag(isDependencyPath);
 
 const bm25fField = (tf, len, avg, a, b, w) =>
     tf > 0 ? w * (tf / Math.max(0.85, a + b * ((len ?? 0) / Math.max(1, avg ?? 1)))) : 0;
@@ -88,7 +88,11 @@ export function getSqliteEdgeList(graph, nodeId, outgoing) {
     }
     const targetMap = outgoing ? cache.outMap : cache.inMap;
     const hit = targetMap.get(nodeId);
-    if (hit !== undefined) return hit;
+    if (hit !== undefined) {
+        targetMap.delete(nodeId);
+        targetMap.set(nodeId, hit);
+        return hit;
+    }
     const store = openSqliteStore(graph._sqliteOutDir, { create: false, readOnly: true });
     if (!store) return [];
     const list = outgoing ? queryOutgoingEdgesFromSqlite(store, [nodeId]) : queryIncomingEdgesFromSqlite(store, [nodeId]);
@@ -192,11 +196,10 @@ export function prepareLexicalSymbolDocs(corpus, graph, inPrefix, mdDocs = []) {
     const askIndex = hydratedById || rawDocById ? corpus.askIndex : null;
     const filterPrefix = (arr) => (inPrefix ? arr.filter((n) => pathUnderPrefix(n.path, inPrefix)) : arr);
     const graphNodes = filterPrefix(graph?.nodes ?? []), filteredMdDocs = filterPrefix(mdDocs);
-    const firstId = graphNodes[0]?.id ?? null;
-    const cacheHit = !inPrefix && graph && graph._symbolDocsAskIndex === askIndex && graph._symbolDocsNodeLen === graphNodes.length && graph._symbolDocsFirstId === firstId;
+    const cacheHit = !inPrefix && graph && graph._symbolDocsAskIndex === askIndex && graphCacheMatches(graph._symbolDocsStamp, graph, 0);
     const baseDocs = cacheHit ? graph._symbolDocs : graphNodes.map((n) => buildSymbolDocRecord(n, hydratedById, rawDocById));
     if (!cacheHit && !inPrefix && graph) {
-        setHiddenProps(graph, { _symbolDocs: baseDocs, _symbolDocsAskIndex: askIndex, _symbolDocsNodeLen: graphNodes.length, _symbolDocsFirstId: firstId });
+        setHiddenProps(graph, { _symbolDocs: baseDocs, _symbolDocsAskIndex: askIndex, _symbolDocsStamp: graphCacheStamp(graph, 0) });
     }
     return { hydratedById, askIndex, symbolDocs: filteredMdDocs.length ? [...baseDocs, ...filteredMdDocs.map((n) => buildSymbolDocRecord(n, null, null))] : baseDocs };
 }
@@ -209,20 +212,20 @@ export function hydrateFallbackLiteralsForQuery(symbolDocs, root, qLiterals) {
         if (rel && !d._literalsHydrated && !d.n.body_text && d.n.kind !== "doc" && !isGeneratedPath(rel) && !isSensitiveOrDotPath(rel)) pushMap(byPath, rel, d);
     }
     if (!byPath.size || byPath.size > 2500) return;
-    const readLines = fileReader(root), cache = (symbolDocs._linesByPath ??= new Map());
+    const lowerLits = qLiterals.map((l) => String(l).toLowerCase());
+    const readLines = fileReader(root, { lineCache: askSourceLinesCache, maxCachedFiles: MAX_CACHED_SOURCE_FILES });
     for (const [rel, docs] of byPath) {
-        let entry = cache.get(rel);
-        if (entry === undefined) {
-            const lines = readLines(rel), fullText = lines?.length ? lines.join("\n") : "";
-            entry = fullText && LITERAL_FAST_HINT_RE.test(fullText) ? { lines, fullLower: fullText.toLowerCase() } : null;
-            if (!entry && fullText) for (const d of docs) d._literalsHydrated = true;
-            if (cache.size < 2500) cache.set(rel, entry);
+        const lines = readLines(rel);
+        const fullText = lines?.length ? lines.join("\n") : "";
+        if (!fullText || !LITERAL_FAST_HINT_RE.test(fullText)) {
+            if (fullText) for (const d of docs) d._literalsHydrated = true;
+            continue;
         }
-        if (!entry || !qLiterals.some((lit) => entry.fullLower.includes(lit))) continue;
-        let fullText = null;
+        const fullLower = fullText.toLowerCase();
+        if (!lowerLits.some((lit) => fullLower.includes(lit))) continue;
         for (const d of docs) {
             const sr = !isFileLikeNode(d.n) && d.n.span ? spanRange(d.n.span) : null;
-            const slice = sr && sr.start >= 1 ? entry.lines.slice(sr.start - 1, sr.end).join("\n") : (fullText ??= entry.lines.join("\n"));
+            const slice = sr && sr.start >= 1 ? lines.slice(sr.start - 1, sr.end).join("\n") : fullText;
             const lits = counts(indexFile.extractLiterals(`${d.n.name ?? ""} ${d.n.signature ?? ""} ${d.n.summary ?? ""} ${slice}`));
             if (lits.size) {
                 d.literals = lits;
@@ -243,7 +246,7 @@ export function computeFallbackCorpusIdf(askIndex, inPrefix, q, qStemOf, mdDocRe
             const stemDf = stem.length >= 4 && stemDfMap ? Math.round((stemDfMap.get(stem) ?? 0) * 0.65) : 0;
             const baseDf = Math.max(dfMap.get(t) ?? 0, dfMap.get(altPlural(t)) ?? 0, stemDf);
             const mdDf = mdDocRecords.reduce((acc, d) => acc + (DOC_FIELDS.some((k) => hasTerm(d[k], t, d[`${k}Stems`], qStemOf)) ? 1 : 0), 0);
-            const dTot = mdDocRecords.length ? (askIndex._hydrated?.dfMap ? baseDf : 0) + mdDf : baseDf;
+            const dTot = baseDf + mdDf;
             if (dTot > 0) idf.set(t, Math.log(1 + totalDocs / (1 + dTot)));
             else if (baseDf > 0) idf.set(t, Math.log(1 + askIndex.docCount / (1 + baseDf)));
         }
@@ -259,7 +262,7 @@ export function computeFallbackCorpusIdf(askIndex, inPrefix, q, qStemOf, mdDocRe
 
 export function getOrCacheFallbackAvgLens(graph, askIndex, inPrefix, qLiterals, mdDocRecords, baseGraphDocs, symbolDocs) {
     const canCache = !inPrefix && graph && !qLiterals.length && !mdDocRecords.length;
-    if (canCache && graph._baseAvgLensAskIdx === askIndex && graph._baseAvgLensNodeLen === baseGraphDocs.length) return graph._baseAvgLens;
+    if (canCache && graph._baseAvgLensAskIdx === askIndex && graphCacheMatches(graph._baseAvgLensStamp, graph, 0)) return graph._baseAvgLens;
     const avgLens = {};
     for (const [k, floor, nonZeroOnly] of AVG_LEN_SPEC) {
         let sum = 0, cnt = 0;
@@ -273,7 +276,7 @@ export function getOrCacheFallbackAvgLens(graph, askIndex, inPrefix, qLiterals, 
         avgLens[k] = Math.max(floor, cnt > 0 ? sum / cnt : floor);
     }
     if (askIndex && !inPrefix && askIndex.avgBodyLen) avgLens.body = Math.max(1, askIndex.avgBodyLen);
-    if (canCache) setHiddenProps(graph, { _baseAvgLens: avgLens, _baseAvgLensAskIdx: askIndex, _baseAvgLensNodeLen: baseGraphDocs.length });
+    if (canCache) setHiddenProps(graph, { _baseAvgLens: avgLens, _baseAvgLensAskIdx: askIndex, _baseAvgLensStamp: graphCacheStamp(graph, 0) });
     return avgLens;
 }
 

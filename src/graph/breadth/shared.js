@@ -1,30 +1,31 @@
 export const BREADTH_UNQUOTE = (raw) => raw.replace(/^["'`]|["'`]$/g, "").trim();
 export const CONTAINER_DEF_KINDS = new Set(["class", "struct", "interface", "enum", "module", "object"]);
+export const MAX_BREADTH_AST_DEPTH = 256;
 
-export function walkBreadth(n, fn) {
-    if (!n || fn(n) === false) return;
+export function walkBreadth(n, fn, depth = 0) {
+    if (!n || depth > MAX_BREADTH_AST_DEPTH || fn(n) === false) return;
     for (let i = 0; i < (n.namedChildCount ?? 0); i++) {
         const c = n.namedChild(i);
-        if (c) walkBreadth(c, fn);
+        if (c) walkBreadth(c, fn, depth + 1);
     }
 }
 
-export function firstBreadthDesc(n, type) {
-    if (!n) return null;
+export function firstBreadthDesc(n, type, depth = 0) {
+    if (!n || depth > MAX_BREADTH_AST_DEPTH) return null;
     if (n.type === type) return n;
     for (let i = 0; i < (n.namedChildCount ?? 0); i++) {
-        const hit = firstBreadthDesc(n.namedChild(i), type);
+        const hit = firstBreadthDesc(n.namedChild(i), type, depth + 1);
         if (hit) return hit;
     }
     return null;
 }
 
-export function collectBreadthDesc(n, type, out = [], stopAt = null) {
-    if (!n) return out;
+export function collectBreadthDesc(n, type, out = [], stopAt = null, depth = 0) {
+    if (!n || depth > MAX_BREADTH_AST_DEPTH) return out;
     if (n.type === type) out.push(n);
     for (let i = 0; i < (n.namedChildCount ?? 0); i++) {
         const c = n.namedChild(i);
-        if (c && (!stopAt || !stopAt.has(c.type))) collectBreadthDesc(c, type, out, stopAt);
+        if (c && (!stopAt || !stopAt.has(c.type))) collectBreadthDesc(c, type, out, stopAt, depth + 1);
     }
     return out;
 }

@@ -3,25 +3,27 @@
  * Traces shortest/highest-signal paths from entrypoints -> target -> downstream sinks & artifacts.
  */
 import { isFileLikeNode } from '../util/fs.js';
-import { isArtifactNode, qualifiedName } from '../util/graph-types.js';
+import { ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isArtifactNode, qualifiedName } from '../util/graph-types.js';
+import { isTestPath } from '../util/paths.js';
 import { normalizeRelFile, parseNodeSpan } from '../util/spans.js';
 
 const ENTRYPOINT_PATH_RE = /(?:^|\/)(?:bin|cli|commands?|routes?|endpoints?|handlers?|controllers?|api|pages|app|main|index)\b/i;
 const ENTRYPOINT_NAME_RE = /^(?:main|run|execute|handle|serve|start|on[A-Z]|GET|POST|PUT|PATCH|DELETE)/;
 const SINK_PATH_RE = /(?:^|\/)(?:storage|store|db|sqlite|sql|fs|exec|http|net|network|client|io|write|emit|send)\b/i;
 const SINK_NAME_RE = /(?:write|save|delete|remove|insert|update|exec|spawn|fetch|request|send|publish|emit|commit|flush|unlink)/i;
-const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|\.(?:test|spec)\.[^/]+$/i;
-const CALL_RELATIONS = new Set(['calls', 'imports', 'reexports', 'extends', 'implements', 'references']);
-const ARTIFACT_RELATIONS = new Set(['dynamic_load', 'mount_link', 'workflow_link', 'manifest_link', 'schema_link', 'asset_link', 'doc_link']);
+const CALL_RELATIONS = new Set([...WALK_RELATIONS].filter((r) => r !== 'dynamic_load' && r !== 'schema_link'));
+const ARTIFACT_RELATIONS = new Set(['dynamic_load', ...ARTIFACT_LINK_RELATIONS]);
+const EDGE_RANK = (r) => (r === 'calls' ? 0 : (ARTIFACT_RELATIONS.has(r) ? 1 : (r === 'implements' || r === 'extends' ? 2 : 3)));
+const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const MAX_VISITS_PER_NODE = 2;
 const MAX_EXPANDED = 2000;
 
 function getGraphIndex(graph) {
     const nodeById = graph._byId instanceof Map
         ? graph._byId
-        : (graph._nodeById instanceof Map ? graph._nodeById : new Map((graph.nodes || []).map((n) => [n.id, n])));
+        : new Map((graph.nodes || []).map((n) => [n.id, n]));
     if (graph._inEdges instanceof Map && graph._outEdges instanceof Map) {
-        return { nodeById, inEdges: graph._inEdges, outEdges: graph._outEdges };
+        return { nodeById, inEdges: graph._inEdges, outEdges: graph._outEdges, prodEdgeCache: new Map() };
     }
     const inEdges = new Map();
     const outEdges = new Map();
@@ -31,7 +33,7 @@ function getGraphIndex(graph) {
         if (!outEdges.has(e.source)) outEdges.set(e.source, []);
         outEdges.get(e.source).push(e);
     }
-    return { nodeById, inEdges, outEdges };
+    return { nodeById, inEdges, outEdges, prodEdgeCache: new Map() };
 }
 
 function nodeLabel(node) {
@@ -44,6 +46,8 @@ function nodeLabel(node) {
 }
 
 function getProdNeighborEdges(node, idx, dir, excludeIds = null) {
+    const cacheKey = excludeIds === null ? `${dir}\0${node.id}` : null;
+    if (cacheKey && idx.prodEdgeCache?.has(cacheKey)) return idx.prodEdgeCache.get(cacheKey);
     const edgeMap = dir === 'up' ? idx.inEdges : idx.outEdges;
     const raw = edgeMap.get(node.id) || [];
     const out = [];
@@ -54,9 +58,10 @@ function getProdNeighborEdges(node, idx, dir, excludeIds = null) {
         const other = idx.nodeById.get(otherId);
         if (!other || isArtifactNode(other)) continue;
         const rel = normalizeRelFile(other.path || other.file || '');
-        if (TEST_PATH_RE.test(rel)) continue;
+        if (isTestPath(rel)) continue;
         out.push(e);
     }
+    if (cacheKey && idx.prodEdgeCache) idx.prodEdgeCache.set(cacheKey, out);
     return out;
 }
 
@@ -64,15 +69,13 @@ function classifyRole(node, idx, dir) {
     const rel = normalizeRelFile(node.path || node.file || '');
     const name = String(node.name || '');
     if (isArtifactNode(node)) return 'artifact';
-    if (TEST_PATH_RE.test(rel)) return 'test';
+    if (isTestPath(rel)) return 'test';
     if (dir === 'up') {
-        const inProd = getProdNeighborEdges(node, idx, 'up');
         if (ENTRYPOINT_PATH_RE.test(rel) || ENTRYPOINT_NAME_RE.test(name)) return 'entrypoint';
-        if (inProd.length === 0) return 'root';
+        if (getProdNeighborEdges(node, idx, 'up').length === 0) return 'root';
     } else {
-        const outProd = getProdNeighborEdges(node, idx, 'down');
         if (SINK_PATH_RE.test(rel) || SINK_NAME_RE.test(name)) return 'sink';
-        if (outProd.length === 0) return 'leaf';
+        if (getProdNeighborEdges(node, idx, 'down').length === 0) return 'leaf';
     }
     return null;
 }
@@ -125,7 +128,7 @@ export function resolveTraceTargetNodes(graph, rawTarget, prebuiltIdx = null) {
     if (exact.length) {
         const nonDts = exact.filter((n) => !/\.d\.[cm]?ts$/i.test(normalizeRelFile(n.path || n.file || '')));
         const pool = nonDts.length ? nonDts : exact;
-        pool.sort((a, b) => (Number(Boolean(b.exported)) - Number(Boolean(a.exported))) || ((idx.inEdges.get(b.id)?.length || 0) - (idx.inEdges.get(a.id)?.length || 0)));
+        pool.sort((a, b) => (Number(Boolean(b.exported)) - Number(Boolean(a.exported))) || ((idx.inEdges.get(b.id)?.length || 0) - (idx.inEdges.get(a.id)?.length || 0)) || cmpUtf16(String(a.id), String(b.id)));
         return pool.slice(0, 4);
     }
     return [];
@@ -148,10 +151,11 @@ function collectDirectionChains(idx, seedNode, { dir, maxDepth, maxPaths, maxExp
         const nextEdges = rawEdges.filter((e) => CALL_RELATIONS.has(e.relation) || ARTIFACT_RELATIONS.has(e.relation));
 
         // Sort higher-signal edges first: direct calls & runtime artifacts before generic imports.
-        nextEdges.sort((a, b) => {
-            const rank = (r) => (r === 'calls' ? 0 : (ARTIFACT_RELATIONS.has(r) ? 1 : (r === 'implements' || r === 'extends' ? 2 : 3)));
-            return rank(a.relation) - rank(b.relation);
-        });
+        nextEdges.sort((a, b) => (
+            EDGE_RANK(a.relation) - EDGE_RANK(b.relation)
+            || cmpUtf16(String(dir === 'up' ? a.source : a.target), String(dir === 'up' ? b.source : b.target))
+            || cmpUtf16(a.relation, b.relation)
+        ));
 
         let expandedProd = false;
         if (cur.depth < maxDepth) {
@@ -249,8 +253,9 @@ function collectDirectionChains(idx, seedNode, { dir, maxDepth, maxPaths, maxExp
 
     // Prioritize meaningful endpoints (entrypoints/sinks/artifacts) and keep test chains separate from production quota.
     const rolePriority = { entrypoint: 0, sink: 0, artifact: 1, root: 2, leaf: 2, depth_cap: 3, test: 4 };
-    prodChains.sort((a, b) => (rolePriority[a.terminalRole] ?? 5) - (rolePriority[b.terminalRole] ?? 5) || a.nodes.length - b.nodes.length);
-    testChains.sort((a, b) => a.nodes.length - b.nodes.length);
+    const chainSig = (c) => c.nodes.map((n) => n.id).join('->');
+    prodChains.sort((a, b) => (rolePriority[a.terminalRole] ?? 5) - (rolePriority[b.terminalRole] ?? 5) || a.nodes.length - b.nodes.length || cmpUtf16(chainSig(a), chainSig(b)));
+    testChains.sort((a, b) => a.nodes.length - b.nodes.length || cmpUtf16(chainSig(a), chainSig(b)));
 
     const out = [];
     const seenSig = new Set();
@@ -291,9 +296,14 @@ export function traceExecutionFlow(graph, rawTarget, {
     depth = 4,
     maxPaths = 8,
 } = {}) {
+    if (direction !== 'both' && direction !== 'up' && direction !== 'down') {
+        return { ok: false, query: rawTarget, direction, depth: 0, matches: [], error: `Invalid direction "${direction}" — expected "both", "up", or "down".` };
+    }
     const idx = getGraphIndex(graph);
-    const maxDepth = Math.max(1, Math.min(8, Number(depth) || 4));
-    const capPaths = Math.max(1, Math.min(20, Number(maxPaths) || 8));
+    const dNum = Number(depth ?? 4);
+    const pNum = Number(maxPaths ?? 8);
+    const maxDepth = Math.max(1, Math.min(8, Number.isFinite(dNum) ? Math.floor(dNum) : 4));
+    const capPaths = Math.max(1, Math.min(20, Number.isFinite(pNum) ? Math.floor(pNum) : 8));
     const targets = resolveTraceTargetNodes(graph, rawTarget, idx);
     if (targets.length === 0) {
         return { ok: false, query: rawTarget, direction, depth: maxDepth, matches: [], error: `Target "${rawTarget}" not found in graph.` };
@@ -334,7 +344,8 @@ export function formatTraceText(res) {
             } else {
                 for (const flow of m.upstream) {
                     const chain = flow.steps.map((s) => s.label).join(' → ');
-                    lines.push(`    [${flow.terminalRole}] ${chain}`);
+                    const via = flow.milestones?.length ? ` (via ${flow.milestones.map((ms) => ms.name).join(', ')})` : '';
+                    lines.push(`    [${flow.terminalRole}] ${chain}${via}`);
                 }
             }
         }
@@ -345,7 +356,8 @@ export function formatTraceText(res) {
             } else {
                 for (const flow of m.downstream) {
                     const chain = flow.steps.map((s) => s.label).join(' → ');
-                    lines.push(`    [${flow.terminalRole}] ${chain}`);
+                    const via = flow.milestones?.length ? ` (via ${flow.milestones.map((ms) => ms.name).join(', ')})` : '';
+                    lines.push(`    [${flow.terminalRole}] ${chain}${via}`);
                 }
             }
         }

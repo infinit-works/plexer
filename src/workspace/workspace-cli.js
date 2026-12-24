@@ -1,10 +1,13 @@
+import { relative } from "node:path";
 import { buildGraph } from "../graph/build.js";
 import { contextDirFor, ensureGitignored } from "../context/node-file.js";
 import { patchBuildConfig } from "../util/state.js";
 import { applySeenSpansFilter, mergeSpan, recordRetrievalSpans } from "../util/spans.js";
 import { formatAsk } from "../ask/ask.js";
 import { formatGrepResult, runGrepWithRegexFallback, zeroHitNote } from "../search/grep-cli.js";
-import { federateAsk, federateCallers, federateCheck, federateGrep, federateMap, splitWorkspace } from "./workspace.js";
+import { federateAsk, federateCallers, federateCheck, federateGrep, federateMap, splitWorkspace, workspacePath } from "./workspace.js";
+
+const WORKSPACE_CALLERS_SEEN_CAP_BYTES = 9500;
 
 function failCli(err) {
     console.error(`✗ ${err instanceof Error ? err.message : String(err)}`);
@@ -22,8 +25,9 @@ export async function runWorkspaceBuild(root, opts) {
         console.log(`✓ ${childName}/: ${g.nodes} nodes, ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
         for (const e of g.errors) console.error(`✗ ${childName}/: ${e}`);
     }, ({ children: list }) => console.error(`building ${list.length} workspace repos: ${list.join(", ")}`));
+    const wsRel = relative(root, workspacePath(root, opts.override)) || "plexer/workspace.json";
     ensureGitignored(root, contextDirFor(root, opts.override));
-    console.log(`✓ workspace: ${children.length} repos federated → plexer/workspace.json`);
+    console.log(`✓ workspace: ${children.length} repos federated → ${wsRel}`);
     console.log(`  plexer/ is git-ignored — each teammate runs \`plexer build\` to regenerate it locally.`);
 }
 
@@ -57,13 +61,13 @@ export function runWorkspaceGrep(root, override, pattern, opts) {
 }
 
 export function runWorkspaceMap(root, override, opts = {}) {
-    const res = federateMap(root, override, { maxDirs: opts.maxDirs, json: opts.json, churn: opts.churn, since: opts.since, analyzeGitHistory: opts.analyzeGitHistory });
+    const res = federateMap(root, override, { maxDirs: opts.maxDirs, json: opts.json, churn: opts.churn, since: opts.since, analyzeGitHistory: opts.analyzeGitHistory, childCtxDir: opts.childCtxDir });
     if (opts.json) console.log(JSON.stringify(res, null, 2));
     else process.stdout.write(res);
 }
 
 export async function runWorkspaceCheck(root, override, opts = {}) {
-    const { text, ok, repos, missing } = await federateCheck(root, override, { extensions: opts.extensions });
+    const { text, ok, repos, missing } = await federateCheck(root, override, { extensions: opts.extensions, strict: opts.strict, childCtxDir: opts.childCtxDir });
     if (opts.json) console.log(JSON.stringify({ ok, repos, missing }, null, 2));
     else process.stdout.write(text);
     if (!ok) process.exit(1);
@@ -77,7 +81,7 @@ export function runWorkspaceCallers(root, override, symbol, opts) {
     if (!res.found) { console.error(`✗ ${res.text}`); process.exit(1); }
     if (opts.json) { console.log(JSON.stringify({ query: symbol, matches: res.matches, ...(res.coverage ? { note: res.coverage } : {}) }, null, 2)); return; }
     const outText = `${res.text}\n`;
-    if (opts.seenSpans && shownTargetSpans && Buffer.byteLength(outText, "utf8") <= 9500) {
+    if (opts.seenSpans && shownTargetSpans && Buffer.byteLength(outText, "utf8") <= WORKSPACE_CALLERS_SEEN_CAP_BYTES) {
         for (const sp of shownTargetSpans) mergeSpan(opts.seenSpans, sp.file, sp.start, sp.end);
     }
     process.stdout.write(outText);

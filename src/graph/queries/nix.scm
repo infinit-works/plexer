@@ -1,21 +1,14 @@
 ; Nix tags — standard tree-sitter tags convention (@definition.<kind> + @name + @reference.call).
 ; Based on upstream tree-sitter-nix queries, extended for plexer's breadth tier.
 ;
-; Note: `binding` inside `let_expression` cannot have its children matched in
-; tree-sitter queries (parse error), so let-bound variables are NOT captured as
-; @definition. They are still searchable via the file node's residual body.
+; Note: `binding` nodes in both top-level attrsets and `let_expression` blocks
+; are captured when their RHS is a `function_expression`; non-function let
+; bindings remain searchable via the file node's residual body.
 
 ; Function definitions: `name = args: body` (top-level attrsets and let bindings)
 (binding
-  (attrpath (identifier) @name)
-  (function_expression) @definition.function)
-
-; Flake / attrset named expressions in top-level or let bindings
-(let_expression
-  (binding_set
-    (binding
-      (attrpath (identifier) @name)
-      expression: (function_expression)) @definition.function))
+  attrpath: (attrpath (identifier) @name)
+  expression: (function_expression)) @definition.function
 
 ; Inherit statements: `inherit (source) name1 name2`
 (inherit

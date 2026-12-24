@@ -1,6 +1,6 @@
 (struct_specifier name: (type_identifier) @name body:(_)) @definition.class
 
-(declaration type: (union_specifier name: (type_identifier) @name)) @definition.class
+(union_specifier name: (type_identifier) @name body: (_)) @definition.class
 
 (namespace_definition name: (namespace_identifier) @name) @definition.module
 
@@ -27,7 +27,7 @@
     declarator: (parenthesized_declarator
       (pointer_declarator declarator: (type_identifier) @name)))) @definition.type
 
-(enum_specifier name: (type_identifier) @name) @definition.enum
+(enum_specifier name: (type_identifier) @name body: (_)) @definition.enum
 
 (class_specifier name: (type_identifier) @name) @definition.class
 
@@ -40,4 +40,10 @@
   ]) @reference.call
 
 (new_expression
-  type: (type_identifier) @name) @reference.call
+  type: [
+    (type_identifier) @name
+    (qualified_identifier name: (type_identifier) @name)
+    (qualified_identifier name: (identifier) @name)
+    (template_type name: (type_identifier) @name)
+    (qualified_identifier name: (template_type name: (type_identifier) @name))
+  ]) @reference.call

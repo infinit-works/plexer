@@ -1,6 +1,7 @@
 /**
  * Generic CI workflow, composite action, git-hook, and automation-script link extractor (`workflow_link`).
  */
+import { parseLightweightYaml } from "./artifact-manifests.js";
 import {
     dirnameRel,
     emitResolvedManifestPath,
@@ -59,13 +60,22 @@ function handleWorkflowWithLine(wf, trimmed, indent, lineNum) {
         else { const fp = rest ? stripQuotes(rest).split(":")[0].trim() : ""; if (fp) emitWorkflowPath(wf, fp, "workflow_with", lineNum); }
         return;
     }
+    if (BLOCK_SCALAR_RE.test(rest)) {
+        wf.block = { kind: "ignore", indent, withIndent: wf.block.indent };
+        return;
+    }
     if (key === "wait-for-ci" && rest) {
         const wfName = stripQuotes(rest).trim();
+        if (!wfName || /^(?:true|false)$/i.test(wfName) || hasExternalSchemeOrPlaceholder(wfName)) return;
         emitWorkflowPath(wf, wfName.includes("/") ? wfName : `.github/workflows/${wfName}`, "workflow_with", lineNum);
         return;
     }
-    const val = !rest || BLOCK_SCALAR_RE.test(rest) ? "" : stripQuotes(rest).trim();
+    const val = rest ? stripQuotes(rest).trim() : "";
     if (!val || hasExternalSchemeOrPlaceholder(val)) return;
+    if (key === "script") {
+        if (!/\s/.test(val)) emitWorkflowPath(wf, val, "workflow_with", lineNum, { optional: true, ephemeralPaths: wf.ephemeral });
+        return;
+    }
     if (WORKFLOW_WITH_PATH_KEYS.has(key)) {
         for (const tok of val.split(/[\s,]+/))
             if (tok) emitWorkflowPath(wf, tok, "workflow_with", lineNum, { optional: key === "files" || key === "file_pattern", ephemeralPaths: wf.ephemeral });
@@ -78,11 +88,15 @@ function handleWorkflowWithLine(wf, trimmed, indent, lineNum) {
 function handleWorkflowBlockLine(wf, trimmed, indent, lineNum) {
     if (wf.block?.kind === "run") {
         if (!trimmed) return true;
-        if (indent > wf.block.indent) { emitRun(wf.state, wf.relPath, wf.stepWd, trimmed, lineNum, wf.ephemeral); return true; }
+        if (indent > wf.block.indent) { emitRun(wf.state, wf.relPath, wf.stepWd || wf.jobWd, trimmed, lineNum, wf.ephemeral); return true; }
         wf.block = null;
     }
     if (!trimmed || trimmed.startsWith("#")) return true;
 
+    if (wf.block?.kind === "ignore") {
+        if (indent > wf.block.indent) return true;
+        wf.block = indent > wf.block.withIndent ? { kind: "with", indent: wf.block.withIndent } : null;
+    }
     if (wf.block?.kind === "paths") {
         if (indent > wf.block.indent && trimmed.startsWith("- ")) { emitWorkflowTrigger(wf, trimmed.slice(2), lineNum); return true; }
         wf.block = null;
@@ -113,6 +127,19 @@ function emitWorkflowUsesLink(wf, rawUses, lineNum) {
 }
 
 function handleWorkflowStatementLine(wf, trimmed, indent, lineNum) {
+    if (wf.jobsIndent >= 0 && indent <= wf.jobsIndent && !trimmed.startsWith("- ")) {
+        wf.jobsIndent = -1; wf.jobIndent = -1; wf.jobWd = ""; wf.defaultsIndent = -1; wf.stepIndent = -1; wf.stepWd = "";
+    }
+    if (/^jobs\s*:\s*$/.test(trimmed)) {
+        wf.jobsIndent = indent; wf.jobIndent = -1; wf.jobWd = ""; wf.defaultsIndent = -1; wf.stepIndent = -1; wf.stepWd = "";
+        return;
+    }
+    if (wf.jobsIndent >= 0 && indent > wf.jobsIndent && (wf.jobIndent < 0 || indent <= wf.jobIndent) && /^[A-Za-z0-9_-]+\s*:\s*$/.test(trimmed)) {
+        wf.jobIndent = indent; wf.jobWd = ""; wf.defaultsIndent = -1; wf.stepIndent = -1; wf.stepWd = "";
+        return;
+    }
+    if (wf.defaultsIndent >= 0 && indent <= wf.defaultsIndent) wf.defaultsIndent = -1;
+    if (/^defaults\s*:\s*$/.test(trimmed)) { wf.defaultsIndent = indent; return; }
     if (trimmed.startsWith("- ") && (wf.stepIndent < 0 || indent <= wf.stepIndent)) { wf.stepWd = ""; wf.stepIndent = indent; }
     const pathsM = /^(?:paths|paths-ignore)\s*:\s*(.*)$/.exec(trimmed);
     if (pathsM) {
@@ -125,22 +152,24 @@ function handleWorkflowStatementLine(wf, trimmed, indent, lineNum) {
     const wdM = /^(?:-\s+)?working-directory\s*:\s*['"]?([^'"#]+)['"]?/.exec(trimmed);
     if (wdM) {
         const wd = wdM[1].trim();
-        if (!hasExternalSchemeOrPlaceholder(wd)) wf.stepWd = wd === "." ? "" : (normalizeRepoRelPath("", wd, true) ?? "");
+        const normWd = !hasExternalSchemeOrPlaceholder(wd) ? (wd === "." ? "" : (normalizeRepoRelPath("", wd, true) ?? "")) : "";
+        if (wf.defaultsIndent >= 0 && indent > wf.defaultsIndent && wf.stepIndent < 0) wf.jobWd = normWd;
+        else wf.stepWd = normWd;
         return;
     }
     const usesM = /^(?:-\s+)?uses\s*:\s*['"]?(\.\/[^'"#\s]+)['"]?/.exec(trimmed);
     if (usesM) { emitWorkflowUsesLink(wf, usesM[1], lineNum); return; }
-    const mainM = wf.relPath.includes("/actions/") ? /^(?:main|pre|post)\s*:\s*['"]?([^'"#\s]+)['"]?$/.exec(trimmed) : null;
+    const mainM = /(?:^|\/)actions\//.test(wf.relPath) ? /^(?:main|pre|post)\s*:\s*['"]?([^'"#\s]+)['"]?$/.exec(trimmed) : null;
     if (mainM) { emitWorkflowPath(wf, mainM[1], "workflow_action_main", lineNum, { baseDir: dirnameRel(wf.relPath) }); return; }
     const runM = /^(?:-\s+)?(?:run|command)\s*:\s*(.*)$/.exec(trimmed);
     if (!runM) return;
     const rest = runM[1].trim();
     if (BLOCK_SCALAR_RE.test(rest)) wf.block = { kind: "run", indent };
-    else if (rest) emitRun(wf.state, wf.relPath, wf.stepWd, unquoteMatching(rest), lineNum, wf.ephemeral);
+    else if (rest) emitRun(wf.state, wf.relPath, wf.stepWd || wf.jobWd, unquoteMatching(rest), lineNum, wf.ephemeral);
 }
 
 function extractGithubWorkflowLinks(state, relPath, lines) {
-    const wf = { state, relPath, block: null, stepWd: "", stepIndent: -1, ephemeral: new Set() };
+    const wf = { state, relPath, block: null, jobsIndent: -1, jobIndent: -1, defaultsIndent: -1, jobWd: "", stepWd: "", stepIndent: -1, ephemeral: new Set() };
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
         const lineNum = i + 1;
@@ -190,14 +219,38 @@ export function extractWorkflowLinks(state, relPath, content) {
     const lines = content.split(/\r?\n/);
     const lower = relPath.toLowerCase();
     const isPreCommit = lower === ".pre-commit-config.yaml" || lower === ".pre-commit-config.yml";
-    if (isPreCommit || lower.startsWith(".husky/") || /\.(?:sh|bash|zsh)$/i.test(lower)) {
+    if (isPreCommit) {
         const ephemeral = new Set();
+        const doc = parseLightweightYaml(content);
+        const repos = Array.isArray(doc?.repos) ? doc.repos : [];
+        for (const repo of repos) {
+            for (const hook of Array.isArray(repo?.hooks) ? repo.hooks : []) {
+                const entry = typeof hook?.entry === "string" ? hook.entry.trim() : "";
+                if (!entry || hasExternalSchemeOrPlaceholder(entry)) continue;
+                const lineIdx = lines.findIndex((l) => l.includes(entry));
+                emitRun(state, relPath, "", entry, lineIdx >= 0 ? lineIdx + 1 : 1, ephemeral);
+            }
+        }
+        return;
+    }
+    if (lower.startsWith(".husky/") || /\.(?:sh|bash|zsh)$/i.test(lower)) {
+        const ephemeral = new Set();
+        let heredocDelim = null;
         for (let i = 0; i < lines.length; i++) {
-            const cmd = isPreCommit
-                ? unquoteMatching((/^(?:-\s+)?entry\s*:\s*(.+)$/.exec(lines[i].replace(/(^|\s)#.*$/, "").trim())?.[1] ?? "").trim()).trim()
-                : lines[i].trim();
-            if (cmd && !cmd.startsWith("#") && (!isPreCommit || !hasExternalSchemeOrPlaceholder(cmd)))
-                emitRun(state, relPath, "", cmd, i + 1, ephemeral);
+            const raw = lines[i];
+            if (heredocDelim !== null) {
+                if (raw.trim() === heredocDelim) heredocDelim = null;
+                continue;
+            }
+            const startLine = i + 1;
+            let cmd = raw.trim();
+            while (cmd.endsWith("\\") && i + 1 < lines.length) {
+                cmd = `${cmd.slice(0, -1).trimEnd()} ${lines[++i].trim()}`;
+            }
+            if (!cmd || cmd.startsWith("#")) continue;
+            const hdM = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?/.exec(cmd);
+            if (hdM) heredocDelim = hdM[1];
+            emitRun(state, relPath, "", cmd, startLine, ephemeral);
         }
         return;
     }

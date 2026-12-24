@@ -47,22 +47,36 @@ function skipCommentOrLiteral(src, i) {
     return ch === "[" ? scanLongBracketEnd(src, i) : -1;
 }
 
+function chooseLuauSentinels(src) {
+    let open = "\uE8F0", close = "\uE8F1";
+    let salt = 0;
+    while (src.includes(open) || src.includes(close)) {
+        salt++;
+        open = `\uE8F0${salt}\uE8F2`;
+        close = `\uE8F1${salt}\uE8F3`;
+    }
+    return { open, close, re: new RegExp(`${open}(\\d+)\\n*${close}`, "g"), startRe: new RegExp(`${open}(\\d+)${close}`, "g") };
+}
+
 export function maskLuauProtectedSpans(src) {
     const saved = [];
+    const { open, close, re } = chooseLuauSentinels(src);
     let out = "", last = 0, i = 0;
     while (i < src.length) {
         const end = skipCommentOrLiteral(src, i);
         if (end >= 0) {
             const raw = src.slice(i, end), nl = (raw.match(/\n/g) || []).length;
-            out += src.slice(last, i) + `\uE8F0${saved.length}${"\n".repeat(nl)}\uE8F1`;
+            out += src.slice(last, i) + `${open}${saved.length}${"\n".repeat(nl)}${close}`;
             saved.push(raw);
             last = i = end;
         } else i++;
     }
-    return { text: out + src.slice(last), saved };
+    return { text: out + src.slice(last), saved, open, close, re };
 }
 
-const unmaskLuauText = (text, saved) => (saved?.length ? text.replace(/\uE8F0(\d+)\n*\uE8F1/g, (_, idx) => saved[Number(idx)] ?? "") : text);
+const unmaskLuauText = (text, saved, maskedRe = null) => (
+    saved?.length ? text.replace(maskedRe ?? /\uE8F0(\d+)\n*\uE8F1/g, (_, idx) => saved[Number(idx)] ?? "") : text
+);
 
 function stripBalancedTypeof(src) {
     const re = /(::|[:|&<,={(]|->)\s*typeof\s*\(/g;
@@ -100,12 +114,12 @@ function stripTypeParamDefaults(inner) {
     return out;
 }
 
-export function extractTypeofRequires(maskedSource, saved = null) {
+export function extractTypeofRequires(maskedSource, saved = null, maskedRe = null) {
     const results = [];
     const re = /(?:([A-Za-z_]\w*)\s*:\s*)?typeof\s*\(\s*require\s*\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)\s*\)/g;
     let m;
     while ((m = re.exec(maskedSource)) !== null) {
-        const rawArg = unmaskLuauText(m[2], saved).trim();
+        const rawArg = unmaskLuauText(m[2], saved, maskedRe).trim();
         const strMatch = /^["']([^"'\n]+)["']$/.exec(rawArg);
         const before = maskedSource.slice(Math.max(0, m.index - 240), m.index).trimEnd();
         const stmtTail = before.slice(Math.max(0, before.lastIndexOf("\n") - 80));
@@ -121,7 +135,7 @@ const AMBIENT_BLOCK_START_RE = /^([ \t]*)declare[ \t]+(?:extern[ \t]+type|class)
 const AMBIENT_METHOD_HEAD_RE = /^([ \t]*)function[ \t]+([A-Za-z_]\w*)[ \t]*(?:<[^>\n]*>)?[ \t]*\(/;
 const AMBIENT_FN_HEAD_RE = /^([ \t]*)declare[ \t]+function[ \t]+([A-Za-z_]\w*)[ \t]*(?:<[^>\n]*>)?[ \t]*\(/gm;
 
-function normalizeAmbientExternBlocks(src) {
+function normalizeAmbientExternBlocks(src, openSentinel = "\uE8F0") {
     if (!/\bdeclare[ \t]+(?:extern[ \t]+type|class)\b/.test(src)) return src;
     const lines = src.split("\n");
     let inBlock = false, braceDepth = 0;
@@ -129,7 +143,7 @@ function normalizeAmbientExternBlocks(src) {
         const line = lines[i], trimmed = line.trim();
         if (inBlock) {
             if (braceDepth === 0 && trimmed === "end") { inBlock = false; lines[i] = line.replace(/\bend\b/, "}"); continue; }
-            if (!trimmed || trimmed.startsWith("@") || trimmed.startsWith("\uE8F0")) continue;
+            if (!trimmed || trimmed.startsWith("@") || trimmed.startsWith(openSentinel)) continue;
             const method = braceDepth === 0 ? AMBIENT_METHOD_HEAD_RE.exec(line) : null;
             if (method) { lines[i] = `${method[1]}${method[2]}: (...any) -> any,`; continue; }
             for (let ci = 0; ci < line.length; ci++) { if (line[ci] === "{") braceDepth++; else if (line[ci] === "}") braceDepth = Math.max(0, braceDepth - 1); }
@@ -154,11 +168,12 @@ function normalizeAmbientDeclareFunctions(src) {
     });
 }
 
-function normalizeGenericStringLiterals(text, saved) {
+function normalizeGenericStringLiterals(text, saved, openSentinel = "\uE8F0", closeSentinel = "\uE8F1") {
+    const rx = new RegExp(`(\\b[A-Za-z_]\\w*<[A-Za-z0-9_.,\\s]*)(?:"[^"\\n]*"|${openSentinel}(\\d+)${closeSentinel})`, "g");
     let cur = text;
     for (let pass = 0; pass < 16; pass++) {
         let changed = false;
-        cur = cur.replace(/(\b[A-Za-z_]\w*<[A-Za-z0-9_.,\s]*)(?:"[^"\n]*"|\uE8F0(\d+)\uE8F1)/g, (full, pre, tokIdx) => {
+        cur = cur.replace(rx, (full, pre, tokIdx) => {
             if (tokIdx !== undefined) {
                 const raw = saved?.[Number(tokIdx)] ?? "";
                 if (!raw.startsWith('"') && !raw.startsWith("'")) return full;
@@ -172,8 +187,8 @@ function normalizeGenericStringLiterals(text, saved) {
 }
 
 export function normalizeLuauForParse(src, preMasked = null) {
-    const { text: masked, saved } = preMasked ?? maskLuauProtectedSpans(src);
-    let normalized = normalizeAmbientDeclareFunctions(normalizeAmbientExternBlocks(stripBalancedTypeof(masked)))
+    const { text: masked, saved, open = "\uE8F0", close = "\uE8F1", re: maskedRe = null } = preMasked ?? maskLuauProtectedSpans(src);
+    let normalized = normalizeAmbientDeclareFunctions(normalizeAmbientExternBlocks(stripBalancedTypeof(masked), open))
         .replace(/^(\s*)(?:export\s+)?type\s+function\b/gm, "$1local function")
         .replace(/^(\s*)declare\s+([A-Za-z_]\w*)\s*:\s*([^\n]+)/gm, "$1local $2: $3")
         .replace(/^([ \t]*)(@\[[^\]\n]*\]|@[A-Za-z_]\w*(?:[ \t]*(?:\([^)\n]*\)|\{[^}\n]*\}))?)/gm, (_, lead, attr) => lead + " ".repeat(attr.length))
@@ -183,7 +198,7 @@ export function normalizeLuauForParse(src, preMasked = null) {
         .replace(/([:=|&(]\s*)<[^>\n]+>(?=\s*\()/g, "$1")
         .replace(/\bfunction\s*<[^>\n]+>(?=\s*\()/g, "function")
         .replace(/<<[^\r\n>]+(?:>[^\r\n>]+)*>>(?=\s*[\(\{"'`])/g, "");
-    normalized = normalizeGenericStringLiterals(normalized, saved)
+    normalized = normalizeGenericStringLiterals(normalized, saved, open, close)
         .replace(/<([^>\n]*\.\.\.[^>\n]*)>/g, "")
         .replace(/\(\s*[A-Za-z_]\w*\.\.\.\s*\)/g, "(...any)")
         .replace(/(->|\)\s*:)\s*(?:[A-Za-z_]\w*\.\.\.|\.\.\.\s*[A-Za-z_]\w*)/g, "$1 any")
@@ -192,7 +207,7 @@ export function normalizeLuauForParse(src, preMasked = null) {
         .replace(/\bfor\s+([A-Za-z_]\w*)\s*,\s+in\b/g, "for $1 in")
         .replace(/(^|[({,;\n]\s*|\blocal\s+)\b(thread|number|string|boolean|type|export|typeof)(\s*:(?!:|=)(?!\s*[A-Za-z_]\w*\s*[\({"'`\[]))/gm, "$1$2_$3")
         .replace(/>>(?![=>])/g, "> >").replace(/>>(?![=>])/g, "> >");
-    return unmaskLuauText(normalized, saved);
+    return unmaskLuauText(normalized, saved, maskedRe);
 }
 
 export function parseLuauSyntaxTree(normSource, entry, tsMod, parseMeta = null) {

@@ -1,17 +1,26 @@
 import { NON_CODE_FILE_NODE_KINDS } from "../util/fs.js";
-import { WALK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
+import { ARTIFACT_LINK_RELATIONS as ALL_ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
-import { spanRange } from "../util/spans.js";
+import { escapeRegExp, spanRange } from "../util/spans.js";
 import { assertPrefixIndexed } from "./scopes.js";
 
-export { WALK_RELATIONS, isInterfaceDispatchEdge };
-export const ARTIFACT_LINK_RELATIONS = new Set(["doc_link", "manifest_link", "workflow_link", "asset_link", "mount_link"]);
-export const RUNTIME_ARTIFACT_RELATIONS = new Set(["manifest_link", "workflow_link", "asset_link", "mount_link"]);
-export const COUPLED_LINK_RELATIONS = new Set([...WALK_RELATIONS, ...ARTIFACT_LINK_RELATIONS]);
+export { WALK_RELATIONS, ALL_ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge };
+/** @deprecated Use NON_SCHEMA_ARTIFACT_LINK_RELATIONS from ../util/graph-types.js */
+export const ARTIFACT_LINK_RELATIONS = NON_SCHEMA_ARTIFACT_LINK_RELATIONS;
+export const RUNTIME_ARTIFACT_RELATIONS = new Set(["manifest_link", "workflow_link", "asset_link", "mount_link", "schema_link"]);
+export const COUPLED_LINK_RELATIONS = new Set([...WALK_RELATIONS, ...NON_SCHEMA_ARTIFACT_LINK_RELATIONS]);
 export const ARTIFACT_NODE_KINDS = NON_CODE_FILE_NODE_KINDS;
 
 const EXTENSIONLESS_MANIFEST_NAMES = new Set(["makefile", "dockerfile", "justfile", "codeowners", "procfile", "gemfile", "rakefile", "vagrantfile", "jenkinsfile", "brewfile"]);
+const lowerNameCache = new WeakMap();
+const getLowerName = (n) => {
+    let v = lowerNameCache.get(n);
+    if (v === undefined) { v = String(n.name ?? "").toLowerCase(); lowerNameCache.set(n, v); }
+    return v;
+};
+
+const edgeStamp = (edges) => `${edges.length}\0${edges[0]?.source ?? ""}\0${edges[0]?.target ?? ""}\0${edges[edges.length - 1]?.source ?? ""}\0${edges[edges.length - 1]?.target ?? ""}`;
 
 export const isWalkEdgeAllowed = (edge, opts = {}) => Boolean(edge && WALK_RELATIONS.has(edge.relation) && (opts.includeInterfaceDispatch === true || !isInterfaceDispatchEdge(edge)));
 export const isArtifactNode = (node) => Boolean(node && (node.artifact === true || ARTIFACT_NODE_KINDS.has(node.kind)));
@@ -20,13 +29,18 @@ export function computeInDegree(graph, opts = {}) {
     if (!graph?.edges) return new Map();
     const incDisp = opts?.includeInterfaceDispatch === true;
     const cacheProp = incDisp ? "_inDegreeWithDispatch" : "_inDegree";
+    const stampProp = incDisp ? "_inDegreeWithDispatchStamp" : "_inDegreeEdgeStamp";
     const lenProp = incDisp ? "_inDegreeWithDispatchEdgeLen" : "_inDegreeEdgeLen";
-    if (graph[cacheProp] && graph[lenProp] === graph.edges.length) return graph[cacheProp];
+    const stamp = edgeStamp(graph.edges);
+    if (graph[cacheProp] instanceof Map && (graph[stampProp] === stamp || (graph[stampProp] === undefined && graph[lenProp] === graph.edges.length))) {
+        return graph[cacheProp];
+    }
     const deg = new Map();
     for (const e of graph.edges) {
         if (isWalkEdgeAllowed(e, { includeInterfaceDispatch: incDisp })) deg.set(e.target, (deg.get(e.target) ?? 0) + 1);
     }
     Object.defineProperty(graph, cacheProp, { value: deg, enumerable: false, configurable: true, writable: true });
+    Object.defineProperty(graph, stampProp, { value: stamp, enumerable: false, configurable: true, writable: true });
     Object.defineProperty(graph, lenProp, { value: graph.edges.length, enumerable: false, configurable: true, writable: true });
     return deg;
 }
@@ -151,7 +165,7 @@ function symbolMatches(nodes, lowerQuery, graph) {
     const suffixHash = `#${lowerQuery}`, suffixDot = `.${lowerQuery}`;
     return candidates.filter((n) => {
         if (n.kind === "file" || isArtifactNode(n)) return false;
-        const lowerName = n._lowerName ?? (Object.defineProperty(n, "_lowerName", { value: n.name.toLowerCase(), enumerable: false, configurable: true, writable: true }), n._lowerName);
+        const lowerName = getLowerName(n);
         if (lowerName === lowerQuery) return true;
         const cid = stripNodeOrdinals(n);
         return hasHash ? (cid === lowerQuery || cid.endsWith(`/${lowerQuery}`)) : (cid.endsWith(suffixHash) || cid.endsWith(suffixDot));
@@ -166,9 +180,14 @@ function matchColonOrHashSymbol(nodes, lowerQuery, graph) {
     if (!left || !right) return [];
     let matches = [];
     if (left.includes("/") || /\.[a-z0-9]+$/.test(left)) {
-        matches = nodes.filter((n) => n.kind !== "file" && !isArtifactNode(n)
-            && (n.path.toLowerCase() === left || n.path.toLowerCase().endsWith(`/${left}`))
-            && (n.name.toLowerCase() === right || n.name.toLowerCase() === rightShort || n.id.toLowerCase().endsWith(`#${right}`) || n.id.toLowerCase().endsWith(`.${right}`)));
+        matches = nodes.filter((n) => {
+            if (n.kind === "file" || isArtifactNode(n)) return false;
+            const p = n.path.toLowerCase();
+            if (p !== left && !p.endsWith(`/${left}`)) return false;
+            const ln = getLowerName(n);
+            const cid = stripNodeOrdinals(n);
+            return ln === right || ln === rightShort || cid.endsWith(`#${right}`) || cid.endsWith(`.${right}`);
+        });
     }
     return matches.length > 0 ? matches : symbolMatches(nodes, `${left}.${right}`, graph);
 }
@@ -189,8 +208,10 @@ function matchDottedOwnerFallback(graph, trimmed) {
     const prefix = trimmed.slice(0, lastSep).toLowerCase();
     const seg = trimmed.slice(lastSep + 1).toLowerCase();
     if (!seg) return [];
-    const allSeg = (graph.byName ? (graph.byName.get(seg) ?? []) : graph.nodes.filter((n) => n.kind !== "file" && n.name.toLowerCase() === seg)).filter((n) => !isArtifactNode(n));
-    return prefix ? allSeg.filter((n) => n.owner?.toLowerCase() === prefix || n.signature?.toLowerCase().includes(`${prefix}.${seg}`) || n.path.toLowerCase().includes(prefix.replace(/\./g, "/"))) : allSeg;
+    const allSeg = (graph.byName ? (graph.byName.get(seg) ?? []) : graph.nodes.filter((n) => n.kind !== "file" && getLowerName(n) === seg)).filter((n) => !isArtifactNode(n));
+    if (!prefix) return allSeg;
+    const prefixPathRe = new RegExp(`(?:^|/)${escapeRegExp(prefix.replace(/\./g, "/"))}(?:/|\\.)`);
+    return allSeg.filter((n) => n.owner?.toLowerCase() === prefix || n.signature?.toLowerCase().includes(`${prefix}.${seg}`) || prefixPathRe.test(n.path.toLowerCase()));
 }
 
 export function resolveSymbol(graph, query, opts = {}) {
@@ -200,7 +221,9 @@ export function resolveSymbol(graph, query, opts = {}) {
     const looksLikeFile = !trimmed.includes("#") && !trimmed.includes(":") && (trimmed.includes(".") || EXTENSIONLESS_MANIFEST_NAMES.has(tailName));
     let matches = symbolMatches(graph.nodes, lowerQuery, graph);
     if (matches.length === 0 && (trimmed.includes(":") || trimmed.includes("#"))) matches = matchColonOrHashSymbol(graph.nodes, lowerQuery, graph);
-    const hasLuau = !graph.meta?.languages || graph.meta.languages.includes("luau") || graph.meta.languages.includes("lua");
+    const hasLuau = Array.isArray(graph.meta?.languages)
+        ? (graph.meta.languages.includes("luau") || graph.meta.languages.includes("lua"))
+        : graph.nodes.some((n) => /\.(?:luau|lua)$/i.test(n.path || ""));
     if (hasLuau && (matches.length === 0 || lowerQuery.includes(".") || lowerQuery.includes(":"))) {
         const luau = matchLuauSymbol(graph.nodes, lowerQuery, graph.edges, graph);
         if (luau.length > 0 && (matches.length === 0 || luau.some((m) => m.exported))) {
@@ -212,8 +235,10 @@ export function resolveSymbol(graph, query, opts = {}) {
     if (matches.length === 0 && (trimmed.includes(".") || trimmed.includes(":"))) matches = matchDottedOwnerFallback(graph, trimmed);
     if (opts.in) {
         const prefixes = (Array.isArray(opts.in) ? opts.in : [opts.in]).map(normalizePathPrefix).filter(Boolean);
-        for (const p of prefixes) assertPrefixIndexed(graph, p);
-        if (prefixes.length > 0) matches = matches.filter((n) => prefixes.some((p) => pathUnderPrefix(n.path, p)));
+        if (prefixes.length > 0) {
+            assertPrefixIndexed(graph, prefixes);
+            matches = matches.filter((n) => prefixes.some((p) => pathUnderPrefix(n.path, p)));
+        }
     }
     return matches.length > 1 ? [...matches].sort((a, b) => Number(Boolean(b.exported)) - Number(Boolean(a.exported))) : matches;
 }

@@ -16,11 +16,16 @@ export function hasPlexerIndex(dir) {
 }
 
 export function isBoundaryDir(resolved) {
-    return resolved === "/" || resolved === resolve(homedir()) || resolved === resolve(tmpdir()) ||
-        /\/(?:\.gemini|\.agents|\.claude|\.codex)(?:\/|$)/.test(resolved.replace(/\\/g, "/"));
+    if (dirname(resolved) === resolved || resolved === resolve(homedir()) || resolved === resolve(tmpdir())) return true;
+    // A host can override TMPDIR for one session. The system temp root is
+    // still shared by unrelated projects.
+    if (resolved === "/tmp" || resolved === "/var/tmp" || resolved === "/private/tmp") return true;
+    const path = resolved.replace(/\\/g, "/");
+    if (process.platform === "win32" && /\/(?:windows|appdata\/local)\/temp$/i.test(path)) return true;
+    return /\/(?:\.(?:gemini|agents|claude|codex)(?!\/worktrees\/))(?:\/|$)/.test(path);
 }
 
-export function hasAncestorRepoOrIndex(dir) {
+function hasAncestorRepoOrIndex(dir) {
     let prev = resolve(dir), cur = dirname(prev);
     while (cur !== prev && !isBoundaryDir(cur)) {
         if (existsSync(join(cur, ".git")) || hasPlexerIndex(cur)) return true;
@@ -47,20 +52,24 @@ export function isAutoBuildableRepo(dir) {
     return REPO_ROOT_MARKERS.some((m) => existsSync(join(resolved, m))) || hasRojoProjectMarker(resolved);
 }
 
-function findAncestorRoot(from, predicate) {
-    let dir = from;
-    for (let levels = 0;; levels++) {
-        if (predicate(dir)) return { root: dir, levels };
-        const up = dirname(dir);
-        if (up === dir) return null;
-        dir = up;
+export function findRepoRoot(from, { includeLegacyIndex = false } = {}) {
+    const dirs = [];
+    let indexed = null;
+    for (let dir = resolve(from); !isBoundaryDir(dir); dir = dirname(dir)) {
+        const levels = dirs.length;
+        if (existsSync(join(dir, ".git"))) return { root: dir, levels };
+        if (hasPlexerIndex(dir) || (includeLegacyIndex && existsSync(join(dir, "plexer", "INDEX.md")))) {
+            indexed = { root: dir, levels };
+        }
+        dirs.push(dir);
     }
+    if (indexed) return indexed;
+    const levels = dirs.findIndex((dir) => REPO_ROOT_MARKERS.some((m) => existsSync(join(dir, m))) || hasRojoProjectMarker(dir));
+    return levels < 0 ? null : { root: dirs[levels], levels };
 }
 
 export function nearestPlexerRoot(start, override) {
     const from = resolve(start);
     if (override) return { root: from, levels: 0 };
-    return findAncestorRoot(from, (d) => hasPlexerIndex(d) && (existsSync(join(d, ".git")) || !hasAncestorRepoOrIndex(d)))
-        ?? findAncestorRoot(from, isAutoBuildableRepo)
-        ?? { root: from, levels: 0 };
+    return findRepoRoot(from) ?? { root: from, levels: 0 };
 }

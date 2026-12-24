@@ -44,10 +44,12 @@ export function cppEnclosingOwner(defKind, defNode, scopeNode) {
     return null;
 }
 
+const TEMPLATE_ARG_STOP = new Set(["template_argument_list"]);
+
 function cppTypeInfo(node) {
     if (!node) return null;
     if (node.type === "type_identifier" || node.type === "identifier") return { type: node.text, typeArgs: null };
-    if (node.type === "qualified_identifier") { const nm = node.childForFieldName?.("name")?.text; return nm ? { type: nm, typeArgs: null } : null; }
+    if (node.type === "qualified_identifier") return cppTypeInfo(node.childForFieldName?.("name"));
     if (node.type !== "template_type") return null;
     const name = cppTypeInfo(node.childForFieldName?.("name"))?.type;
     if (!name) return null;
@@ -113,7 +115,7 @@ function collectCppFnBindings(fnNode) {
         } else if (n.type === "declaration") {
             const ti = cppTypeInfo(n.childForFieldName?.("type"));
             for (const ch of n.namedChildren) {
-                if (ch.type !== "init_declarator" && ch.type !== "identifier" && ch.type !== "pointer_declarator") continue;
+                if (ch.type !== "init_declarator" && ch.type !== "identifier" && ch.type !== "pointer_declarator" && ch.type !== "reference_declarator") continue;
                 const vn = unwrapVarDeclName(ch);
                 if (vn) vars.set(vn, ti?.type ? ti : { type: "{local}", typeArgs: null });
             }
@@ -166,7 +168,7 @@ export function extractCppExtras(root, rel, defs, rawEdges) {
     const sameFileFns = new Set(defs.filter((d) => d.kind === "function").map((d) => d.name));
     walkBreadth(root, (n) => {
         if (n.type === "base_class_clause") {
-            for (const tid of collectBreadthDesc(n, "type_identifier")) pushHeritageEdge(defs, rawEdges, rel, n, "extends", tid.text);
+            for (const tid of collectBreadthDesc(n, "type_identifier", [], TEMPLATE_ARG_STOP)) pushHeritageEdge(defs, rawEdges, rel, n, "extends", tid.text);
         } else if (n.type === "call_expression" && sameFileFns.size) {
             const args = n.childForFieldName?.("arguments"), enc = args ? enclosingDef(defs, n.startIndex) : null;
             for (const arg of args?.namedChildren ?? []) {

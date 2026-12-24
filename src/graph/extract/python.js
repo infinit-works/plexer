@@ -130,7 +130,7 @@ function collectPythonExtras(root, ctx) {
             }
         }
     }
-    return H.collectScopedExtras(root, { pyAllExports, extraVarTypes: new Map(), extraReturnTypes: new Map() }, {
+    return H.collectScopedExtras(root, { pyAllExports, pyAliases: aliases, extraVarTypes: new Map(), extraReturnTypes: new Map() }, {
         defName: (n) => (n.type === "class_definition" || n.type === "function_definition" ? (n.childForFieldName("name")?.text ?? null) : null),
         isClass: (n) => n.type === "class_definition",
         onNode: (node, scopePath, enclosingClass, state) => {
@@ -177,8 +177,8 @@ function pyCollectNodeExtras(node, desc, ctx) {
         if (typeParams.length > 0) extras.typeParams = typeParams;
     }
     if ((desc.kind === "function" || desc.kind === "method") && !ctx.bindings.getNodeReturnType?.(node)) {
-        const ret = pyExtractTypeNameAndArgs(node.childForFieldName("return_type"), null)?.typeName
-            ?? pyInferReturnTypeFromBody(node.childForFieldName("body"), ctx.enclosingClass, null);
+        const ret = pyExtractTypeNameAndArgs(node.childForFieldName("return_type"), ctx.pyAliases ?? null)?.typeName
+            ?? pyInferReturnTypeFromBody(node.childForFieldName("body"), ctx.enclosingClass, ctx.pyAliases ?? null);
         if (ret) extras.returnType = ret;
     }
     return extras;
@@ -370,11 +370,11 @@ export const pythonSpec = H.buildSpec({
     emitImportEdges: emitPyImportEdges,
     emitMemberRefEdge: emitPyMemberRefEdge,
     calleeName: pyCalleeName,
-    unwrapChainExpr: (expr) => {
+    unwrapChainExpr: (expr, ctx) => {
         const fn = expr?.type === "call" ? expr.childForFieldName("function") : null;
         if (fn?.type === "subscript") {
             const val = fn.childForFieldName("value");
-            return val?.type === "identifier" ? { name: val.text, viaMember: false, typeArgs: pyExtractTypeNameAndArgs(fn, null)?.typeArgs } : null;
+            return val?.type === "identifier" ? { name: val.text, viaMember: false, typeArgs: pyExtractTypeNameAndArgs(fn, ctx?.pyAliases ?? null)?.typeArgs } : null;
         }
         return H.unwrapCallChain(expr, { callType: "call", memberType: "attribute", objField: "object", propField: "attribute", fallbackLast: true });
     },

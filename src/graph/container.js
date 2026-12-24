@@ -77,23 +77,62 @@ function extractScriptBlocks(root, lang) {
     return out;
 }
 
+function lineNumberAt(offsets, pos) {
+    let lo = 0, hi = offsets.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (offsets[mid] <= pos) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo + 1;
+}
+
+function buildLineOffsets(text) {
+    const offsets = [0];
+    for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) offsets.push(i + 1);
+    return offsets;
+}
+
+function stripJsStringLiterals(expr) {
+    let out = "";
+    for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (ch === "'" || ch === '"' || ch === "`") {
+            const q = ch;
+            out += " ";
+            for (i++; i < expr.length; i++) {
+                if (expr[i] === "\\") { out += expr[i] === "\n" ? "\n" : "  "; i++; continue; }
+                if (expr[i] === q) { out += " "; break; }
+                out += expr[i] === "\n" ? "\n" : " ";
+            }
+        } else {
+            out += ch;
+        }
+    }
+    return out;
+}
+
 function collectStyleCssImports(styleNode, source, rel, rawEdges) {
     for (const body of styleNode.namedChildren ?? []) {
         if (body.type !== "raw_text" || body.endIndex <= body.startIndex) continue;
-        const lines = source.slice(body.startIndex, body.endIndex).replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).split("\n");
-        for (let idx = 0; idx < lines.length; idx++) {
-            const line = lines[idx], ln = body.startPosition.row + idx + 1;
-            if (line.includes("@import") || line.includes("@use") || line.includes("@forward")) {
-                for (const m of line.matchAll(/@(import|use|forward)\s+(?:url\(\s*(?:(['"])([^'"]+)\2|([^)\s'"]+))\s*\)|(['"])([^'"]+)\5)/gi)) {
-                    const spec = (m[3] ?? m[4] ?? m[6] ?? "").trim();
-                    if (isLocalAssetSpec(spec)) pushAsset(rawEdges, rel, spec, `css_${m[1].toLowerCase()}`, ln);
-                }
+        const cssText = source.slice(body.startIndex, body.endIndex).replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
+        const offsets = buildLineOffsets(cssText);
+        const baseRow = body.startPosition.row;
+        const importSpans = [];
+        if (/@(?:import|use|forward)\b/i.test(cssText)) {
+            for (const m of cssText.matchAll(/@(import|use|forward)\s+(?:url\(\s*(?:(['"])([^'"]+)\2|([^)\s'"]+))\s*\)|(['"])([^'"]+)\5)/gi)) {
+                const spec = (m[3] ?? m[4] ?? m[6] ?? "").trim();
+                const ln = baseRow + lineNumberAt(offsets, m.index);
+                if (isLocalAssetSpec(spec)) pushAsset(rawEdges, rel, spec, `css_${m[1].toLowerCase()}`, ln);
+                if (m[1].toLowerCase() === "import" && /\burl\(/i.test(m[0])) importSpans.push([m.index, m.index + m[0].length]);
             }
-            if (line.includes("url(")) {
-                for (const m of line.replace(/@import\s+url\([^)]*\)/gi, "").matchAll(/\burl\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)/gi)) {
-                    const spec = (m[2] ?? m[3] ?? "").trim();
-                    if (spec && !spec.startsWith("data:") && !spec.startsWith("var(") && isLocalAssetSpec(spec)) pushAsset(rawEdges, rel, spec, "css_url", ln);
-                }
+        }
+        if (cssText.includes("url(")) {
+            for (const m of cssText.matchAll(/\burl\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)/gi)) {
+                if (importSpans.some(([s, e]) => m.index >= s && m.index < e)) continue;
+                const spec = (m[2] ?? m[3] ?? "").trim();
+                const ln = baseRow + lineNumberAt(offsets, m.index);
+                if (spec && !spec.startsWith("data:") && !spec.startsWith("var(") && isLocalAssetSpec(spec)) pushAsset(rawEdges, rel, spec, "css_url", ln);
             }
         }
     }
@@ -176,10 +215,19 @@ function collectTemplateMarkupEdges(root, rel, scriptSyms, rawEdges, importedByN
         }
         const isDir = node.type === "attribute_value" && (node.parent?.parent?.type === "directive_attribute" || node.parent?.parent?.parent?.type === "directive_attribute");
         if ((isDir || TEMPLATE_EXPR_NODE_TYPES.has(node.type)) && node.text) {
-            const expr = node.text, isSingle = /^\s*[A-Za-z_$][\w$.]*\s*$/.test(expr.trim());
-            for (const m of expr.matchAll(/\b([A-Za-z_$][\w$]*)(?:\s*\()?/g)) {
-                if (m[1] && !TEMPLATE_KEYWORDS.has(m[1]) && (symByName.has(m[1]) || impByName.has(m[1]))) {
-                    pushRef(m[1], m[0].endsWith("(") || isSingle ? "calls" : "references", node);
+            const dirNode = isDir ? (node.parent?.parent?.type === "directive_attribute" ? node.parent.parent : node.parent?.parent?.parent) : null;
+            const dirName = dirNode?.namedChildren?.find((c) => c.type === "directive_name" || c.type === "attribute_name")?.text
+                ?? dirNode?.text?.trimStart().split(/\s*=/, 1)[0]
+                ?? "";
+            const isEventDir = isDir && /^(?:@|v-on:|on:|on[A-Z]|\()/.test(dirName);
+            const stripped = stripJsStringLiterals(node.text);
+            const isSingleBare = /^\s*[A-Za-z_$][\w$]*\s*$/.test(stripped);
+            for (const m of stripped.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)(?:\s*(\()|\s*:(?!:))?/g)) {
+                if (!m[1] || TEMPLATE_KEYWORDS.has(m[1])) continue;
+                const isObjKey = !m[2] && m[0].trimEnd().endsWith(":");
+                if (isObjKey) continue;
+                if (symByName.has(m[1]) || impByName.has(m[1])) {
+                    pushRef(m[1], m[2] || (isSingleBare && isEventDir) ? "calls" : "references", node);
                 }
             }
         }
@@ -192,15 +240,21 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const langSpec = typeof lang === "string" ? CONTAINER_LANGS.find((l) => l.name === lang) : lang;
     const nodes = [], rawEdges = [], residuals = [], warnings = [], parseMeta = {};
     const language = langSpec ? loaded.get(langSpec.name) : null;
+    if (langSpec && !language) warnings.push(`container grammar not warmed: ${langSpec.name}`);
     const root = language ? parseWasm(language, source, parseMeta) : null;
     if (parseMeta.timedOut) warnings.push(formatParseTimeoutWarning(rel, parseMeta.timeoutMs));
     if (root) {
         try {
-            const minted = new Set([rel]), importedByName = new Map();
+            const minted = new Set([rel]), templateImports = new Map();
             for (const { body, innerLang } of extractScriptBlocks(root, langSpec)) {
+                const blockImports = new Map();
                 let inner;
-                try { inner = extractFile(rel, source.slice(body.startIndex, body.endIndex), innerLang, { includeImportedSymbols: importedByName }); }
-                catch { continue; }
+                try { inner = extractFile(rel, source.slice(body.startIndex, body.endIndex), innerLang, { includeImportedSymbols: blockImports }); }
+                catch (err) {
+                    warnings.push(`script block parse failed in ${rel}: ${err instanceof Error ? err.message : String(err)}`);
+                    continue;
+                }
+                for (const [k, v] of blockImports) if (!templateImports.has(k)) templateImports.set(k, v);
                 if (inner?.warning) warnings.push(inner.warning);
                 const [scriptFile, ...symbols] = inner.nodes, shift = body.startPosition.row, renamed = new Map();
                 if (scriptFile?.body_text) residuals.push(scriptFile.body_text);
@@ -212,14 +266,17 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
                 for (const edge of inner.rawEdges) {
                     const src = renamed.get(edge.source) ?? edge.source;
                     const tgt = edge.targetId === undefined ? undefined : (renamed.get(edge.targetId) ?? edge.targetId);
-                    const isAsset = edge.relation === "imports" && typeof edge.specifier === "string" && (edge.specifier.startsWith("./") || edge.specifier.startsWith("../") || edge.specifier.startsWith("/")) && WEB_ASSET_EXT_RE.test(edge.specifier.split(/[?#]/)[0]);
+                    const spec = typeof edge.specifier === "string" ? edge.specifier : "";
+                    const [specPath, specQuery = ""] = spec.split("?");
+                    const isVirtualModule = /(?:^|&)(?:component|inline)(?:=|&|$)/i.test(specQuery);
+                    const isAsset = edge.relation === "imports" && !isVirtualModule && (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) && WEB_ASSET_EXT_RE.test(specPath.split("#")[0]);
                     rawEdges.push(shiftEdgeSites({
                         ...edge, source: src, ...(tgt === undefined ? {} : { targetId: tgt }),
                         ...(isAsset ? { relation: "asset_link", rawRef: edge.specifier, refKind: "script_asset_import" } : {}),
                     }, shift));
                 }
             }
-            collectTemplateMarkupEdges(root, rel, nodes, rawEdges, importedByName);
+            collectTemplateMarkupEdges(root, rel, nodes, rawEdges, templateImports);
             collectContainerAssetLinks(root, source, rel, rawEdges);
         } finally { root._tree?.delete?.(); }
     }

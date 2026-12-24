@@ -2,7 +2,7 @@ import { openSync, writeSync } from "node:fs";
 import { encodeWorkerAskFile } from "../ask/worker-encode.js";
 import { tryCloseSync } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
-import { readSourceFile } from "../util/source.js";
+import { readSourceFileUncached } from "../util/read-cache.js";
 import { astCasLangKey, readAstCasEntry, writeAstCasEntry } from "./ast-cas.js";
 
 const DEPTH_SPEC_MODULES = {
@@ -72,11 +72,11 @@ function finalizeWorkerResult(base, hash, nodes, rawEdges, warningObj, casHit, c
     return { ...base, hash, nodes, rawEdges, ...(askBuf ? { askBuf: new Uint8Array(askBuf) } : {}), error: null, ...(casHit ? { casHit: true } : {}), ...warningObj };
 }
 
-function parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas) {
+function parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas, adapters = null) {
     const { it, base, source, hash, langKey } = miss;
     try {
         const extracted = it.lang
-            ? mods.depthMod.extractFile(it.rel, source, it.lang, { bodyHash: hash })
+            ? mods.depthMod.extractFile(it.rel, source, it.lang, adapters ? { bodyHash: hash, adapters } : { bodyHash: hash })
             : it.containerName
                 ? mods.containerMod.extractContainer(it.rel, source, mods.containerMod.containerLangOf(it.rel))
                 : it.genericName
@@ -86,7 +86,11 @@ function parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askS
         const rawEdges = extracted?.rawEdges ?? [];
         const warningObj = extracted?.warning ? { warning: extracted.warning } : {};
         if (casWriteStamp && !extracted?.warning && langKey) {
-            const entry = { stamp: casWriteStamp, relPath: it.rel, hash, langKey, nodes, rawEdges };
+            // Search encoding clears body_text before deferred cache writes run.
+            const cachedNodes = deferredCas && collectAskPayloads
+                ? nodes.map((n) => n.body_text === undefined ? n : { ...n })
+                : nodes;
+            const entry = { stamp: casWriteStamp, relPath: it.rel, hash, langKey, nodes: cachedNodes, rawEdges };
             if (deferredCas) deferredCas.push(entry);
             else writeAstCasEntry(entry);
         }
@@ -96,10 +100,10 @@ function parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askS
     }
 }
 
-async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath = null, casReadStamp = null, casWriteStamp = null) {
+async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath = null, casReadStamp = null, casWriteStamp = null, adapters = null) {
     const items = Array.isArray(rawItems) ? rawItems : [];
     const vocabCounts = collectAskPayloads ? new Map() : null;
-    const fd = collectAskPayloads && askChunkPath ? openSync(askChunkPath, "w") : -1;
+    const fd = collectAskPayloads && askChunkPath ? openSync(askChunkPath, "wx", 0o600) : -1;
     const askState = {
         fd,
         dict: fd >= 0 ? { chMaps: Array.from({ length: 8 }, () => new Map()), entries: [] } : null,
@@ -133,7 +137,7 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
                 const it = items[i];
                 const base = { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, label: it.label };
                 let source = null;
-                try { source = readSourceFile(it.abs); }
+                try { source = it.prepared?.source ?? readSourceFileUncached(it.abs); }
                 catch (err) {
                     results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: `${it.rel}: ${err instanceof Error ? err.message : String(err)}` };
                     continue;
@@ -142,9 +146,9 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
                     results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: null };
                     continue;
                 }
-                const hash = contentHash(source);
+                const hash = it.prepared?.hash ?? contentHash(source);
                 const langKey = casWriteStamp ? workerCasLangKey(it) : null;
-                results[i] = parseSingleWorkerMiss({ idx: i, it, base, source, hash, langKey }, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas);
+                results[i] = parseSingleWorkerMiss({ idx: i, it, base, source, hash, langKey }, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas, adapters);
             }
             for (let written = 0; askState.fd >= 0 && written < askState.cursor;) {
                 written += writeSync(askState.fd, askState.buf, written, askState.cursor - written);
@@ -152,7 +156,7 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
             scheduleDeferredCas(deferredCas);
             return {
                 results,
-                vocabPairs: vocabCounts ? [...vocabCounts.entries()] : null,
+                vocabPairs: vocabCounts,
                 ...(askState.fd >= 0 && askState.cursor > 0 ? { askChunkPath, termDict: askState.dict?.entries ?? null } : {}),
             };
         }
@@ -160,7 +164,7 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
             const it = items[i];
             const base = { rel: it.rel, size: it.size, mtimeMs: it.mtimeMs, label: it.label };
             let source = null;
-            try { source = readSourceFile(it.abs); }
+            try { source = it.prepared?.source ?? readSourceFileUncached(it.abs); }
             catch (err) {
                 results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: `${it.rel}: ${err instanceof Error ? err.message : String(err)}` };
                 continue;
@@ -169,9 +173,9 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
                 results[i] = { ...base, hash: "", nodes: [], rawEdges: [], error: null };
                 continue;
             }
-            const hash = contentHash(source);
+            const hash = it.prepared?.hash ?? contentHash(source);
             const langKey = (casReadStamp || casWriteStamp) ? workerCasLangKey(it) : null;
-            if (casReadStamp && langKey) {
+            if (!it.prepared && casReadStamp && langKey) {
                 const hit = readAstCasEntry({ stamp: casReadStamp, relPath: it.rel, hash, langKey });
                 if (hit) {
                     results[i] = finalizeWorkerResult(base, hash, hit.nodes, hit.rawEdges, {}, true, collectAskPayloads, vocabCounts, askState);
@@ -194,7 +198,7 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
             const mods = { depthMod, genericMod, containerMod };
             for (let m = 0; m < misses.length; m++) {
                 const miss = misses[m];
-                results[miss.idx] = parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas);
+                results[miss.idx] = parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas, adapters);
                 misses[m] = null;
             }
         }
@@ -207,7 +211,7 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
     }
     return {
         results,
-        vocabPairs: vocabCounts ? [...vocabCounts.entries()] : null,
+        vocabPairs: vocabCounts,
         ...(askState.fd >= 0 && askState.cursor > 0 ? { askChunkPath, termDict: askState.dict?.entries ?? null } : {}),
     };
 }
@@ -240,7 +244,7 @@ if (typeof process.send === "function") {
     process.once("disconnect", () => process.exit(0));
     process.on("message", (msg) => {
         if (msg?.shutdown) { flushPendingDeferredCas(25); process.exit(0); return; }
-        runWorkerBatch(msg?.items, Boolean(msg?.collectAskPayloads), msg?.askChunkPath ?? null, msg?.casReadStamp ?? null, msg?.casWriteStamp ?? null)
+        runWorkerBatch(msg?.items, Boolean(msg?.collectAskPayloads), msg?.askChunkPath ?? null, msg?.casReadStamp ?? null, msg?.casWriteStamp ?? null, msg?.adapters ?? null)
             .then((payload) => process.send(payload, () => { if (pendingDeferredCas.length) setImmediate(flushPendingDeferredCas); }))
             .catch((err) => process.send({ fatal: err instanceof Error ? err.stack || err.message : String(err) }, () => process.exit(1)));
     });

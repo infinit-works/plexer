@@ -6,10 +6,10 @@ import { readJson } from "./state.js";
 function resolvePackageJsonPath(moduleUrl = import.meta.url) {
 	const moduleDir = dirname(fileURLToPath(moduleUrl));
 	const candidates = [
-		fileURLToPath(new URL("../../package.json", import.meta.url)),
 		resolve(moduleDir, "..", "package.json"),
 		resolve(moduleDir, "..", "..", "package.json"),
 		resolve(moduleDir, "package.json"),
+		fileURLToPath(new URL("../../package.json", import.meta.url)),
 	];
 	for (const c of candidates) {
 		if (existsSync(c)) return c;
@@ -29,5 +29,5 @@ export function readPackageVersion(moduleUrl = import.meta.url) {
 }
 
 export function readCurrentVersion(moduleUrl = import.meta.url) {
-	return readPackageVersion(moduleUrl) ?? "failed to read package version";
+	return readPackageVersion(moduleUrl) ?? "unknown";
 }

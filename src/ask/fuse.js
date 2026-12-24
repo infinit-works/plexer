@@ -79,7 +79,7 @@ export function rankScopesAndFuse(scopes, ops, graphWeight, rescueFloor) {
         let maxLex = 0;
         let bestId = "";
         for (const [id, v] of lex) {
-            if (v > maxLex || (v === maxLex && id < bestId)) {
+            if (v > maxLex || (v === maxLex && (!bestId || id < bestId))) {
                 maxLex = v;
                 bestId = id;
             }

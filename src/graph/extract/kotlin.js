@@ -2,6 +2,7 @@
  * Kotlin depth-tier extraction module.
  */
 import { headerEndBeforeAssignOrBrace } from "./core.js";
+import { isNodeExported } from "./visibility.js";
 import * as H from "./lang-helpers.js";
 
 const KOTLIN_TYPE_KINDS = new Set(["class", "interface", "enum"]);
@@ -12,14 +13,9 @@ const KOTLIN_USER_TYPE_CFG = {
     targetTypes: ["user_type", "simple_user_type"],
     subTarget: "simple_user_type",
 };
-const kotlinParseType = (node, aliases = null) => H.parseUserType(node, { ...KOTLIN_USER_TYPE_CFG, aliases });
+const kotlinParseType = (node, aliases = null) => H.parseUserType(node, aliases ? { ...KOTLIN_USER_TYPE_CFG, aliases } : KOTLIN_USER_TYPE_CFG);
 
-function kotlinDefName(node) {
-    if (node.type === "class_declaration" || node.type === "object_declaration" || node.type === "type_alias")
-        return H.childText(node, "type_identifier");
-    if (node.type === "companion_object") return H.childText(node, "type_identifier") ?? "Companion";
-    return node.type === "function_declaration" ? H.childText(node, "simple_identifier") : null;
-}
+const kotlinDefName = H.kotlinScopeSegment;
 
 function collectKotlinExtras(root, ctx) {
     const aliases = H.collectImportAliases(ctx.importedSymbols);
@@ -147,7 +143,7 @@ export const kotlinSpec = H.buildSpec({
             if (name) {
                 H.pushSyntheticNode(out, edges, minted, childCtx, {
                     name, kind: "field", node: cp, signature: cp.text.replace(/\s+/g, " ").trim(),
-                    exported: true, bodyHash: "", bodyText: cp.text, owner: desc.name, parentId: id,
+                    exported: isNodeExported(cp, name, childCtx), bodyHash: "", bodyText: cp.text, owner: desc.name, parentId: id,
                 });
             }
         }

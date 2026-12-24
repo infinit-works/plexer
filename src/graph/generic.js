@@ -21,6 +21,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const QUERY_DIRS = [join(HERE, "queries"), join(HERE, "..", "..", "src", "graph", "queries")];
 const loaded = new Map(), PARSERS = new WeakMap(), KIND_BY_NODE_TYPE = new Map();
+const failedWasm = new Set(), warnedQueries = new Set();
 const PARSE_CHUNK = 16384;
 let tsMod = null, initPromise = null;
 
@@ -37,21 +38,53 @@ function requireWasm(wasm) {
     try { return readFileSync(require.resolve(`tree-sitter-wasm/${wasm}/tree-sitter-${wasm}.wasm`)); } catch { return null; }
 }
 
+const STRIP_PRED_RE = /\(#(?:strip!|set!|set-adjacent!|select-adjacent!|make-range!|offset!|gsub!)\b/g;
+
+function stripQueryPredicates(scm) {
+    let out = "", cursor = 0;
+    STRIP_PRED_RE.lastIndex = 0;
+    let m;
+    while ((m = STRIP_PRED_RE.exec(scm)) !== null) {
+        if (m.index < cursor) continue;
+        let depth = 1, i = m.index + m[0].length;
+        while (i < scm.length && depth > 0) {
+            if (scm[i] === '"') {
+                for (i++; i < scm.length; i++) {
+                    if (scm[i] === "\\") { i++; continue; }
+                    if (scm[i] === '"') break;
+                }
+            } else if (scm[i] === "(") depth++;
+            else if (scm[i] === ")") depth--;
+            i++;
+        }
+        if (depth === 0) {
+            out += scm.slice(cursor, m.index);
+            cursor = i;
+            STRIP_PRED_RE.lastIndex = i;
+        }
+    }
+    return cursor === 0 ? scm : out + scm.slice(cursor);
+}
+
 function loadQuery(name) {
     for (const dir of QUERY_DIRS) {
         try {
-            return readFileSync(join(dir, `${name}.scm`), "utf8")
-                .replace(/\(#(?:strip!|set!|set-adjacent!|select-adjacent!|make-range!|offset!|gsub!)[^()]*\)/g, "");
+            return stripQueryPredicates(readFileSync(join(dir, `${name}.scm`), "utf8"));
         } catch { /* next dir */ }
     }
     return null;
 }
 
 export async function loadWasmLanguage(wasm) {
+    if (failedWasm.has(wasm)) return null;
     await ensureWasmInit();
     const bytes = requireWasm(wasm);
-    if (!bytes) return null;
-    try { return await tsMod.Language.load(bytes); } catch (err) { if (err instanceof Error) return null; throw err; }
+    if (!bytes) { failedWasm.add(wasm); return null; }
+    try { return await tsMod.Language.load(bytes); }
+    catch (err) {
+        if (err instanceof Error) { failedWasm.add(wasm); return null; }
+        throw err;
+    }
 }
 
 export async function warmGenericGrammars(langNames = GENERIC_LANGS.map((l) => l.name)) {
@@ -63,7 +96,16 @@ export async function warmGenericGrammars(langNames = GENERIC_LANGS.map((l) => l
         if (!language) return;
         const scm = loadQuery(name);
         let query = null;
-        if (scm) try { query = new tsMod.Query(language, scm); } catch { query = null; }
+        if (scm) {
+            try { query = new tsMod.Query(language, scm); }
+            catch (err) {
+                query = null;
+                if (!warnedQueries.has(name)) {
+                    warnedQueries.add(name);
+                    console.error(`[plexer] query compile failed for ${name}: ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
+        }
         loaded.set(name, { language, query });
     }));
 }
@@ -80,9 +122,17 @@ export function parseWasm(language, source, parseMeta = null) {
         const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(getParser(language), source, PARSE_CHUNK);
         if (timedOut) { if (parseMeta && typeof parseMeta === "object") { parseMeta.timedOut = true; parseMeta.timeoutMs = timeoutMs; } return null; }
         if (!tree) return null;
-        tree.rootNode._tree = tree;
-        return tree.rootNode;
-    } catch (err) { if (err instanceof Error) return null; throw err; }
+        // Each rootNode access creates a new wrapper. Hand ownership to the caller.
+        const root = tree.rootNode;
+        root._tree = tree;
+        return root;
+    } catch (err) {
+        if (err instanceof Error) {
+            if (parseMeta && typeof parseMeta === "object") parseMeta.error = err.message;
+            return null;
+        }
+        throw err;
+    }
 }
 
 // ── Per-Language Breadth Imports ─────────────────────────────────────────────
@@ -159,7 +209,8 @@ const BREADTH_IMPORT_HANDLERS = {
         const isDirect = fn === "require" || fn === "dofile";
         const isPcall = (fn === "pcall" || fn === "xpcall") && ["require", "dofile"].includes(args?.namedChild(0)?.text?.trim());
         if (!isDirect && !isPcall) return;
-        const strNode = isDirect ? firstBreadthDesc(args, "string") : collectBreadthDesc(args, "string")[0];
+        const targetArg = isDirect ? args?.namedChild(0) : args?.namedChild(fn === "xpcall" ? 2 : 1);
+        const strNode = targetArg?.type === "string" ? targetArg : null;
         const inner = strNode ? (firstBreadthDesc(strNode, "string_content")?.text ?? BREADTH_UNQUOTE(strNode.text)) : null;
         if (inner) specs.push(inner);
     },
@@ -200,7 +251,7 @@ const BREADTH_IMPORT_HANDLERS = {
         if (n.type !== "command") return;
         const cmd = n.childForFieldName?.("name")?.text?.trim();
         if (!cmd) return;
-        const normPath = (raw) => raw.replace(/^\$(?:\{[^}]+\}|[A-Za-z_][A-Za-z0-9_]*)\//, "./").trim();
+        const normPath = (raw) => raw.replace(/^\$(?:\{(?:SCRIPT_DIR|BASE_DIR|DIR|HERE|ROOT|PWD|BASH_SOURCE[^}]*)\}|(?:SCRIPT_DIR|BASE_DIR|DIR|HERE|ROOT|PWD))\//, "./").trim();
         const cleanedCmd = normPath(BREADTH_UNQUOTE(cmd));
         if ((cleanedCmd.startsWith("./") || cleanedCmd.startsWith("../")) && /\.(?:sh|bash|zsh)$/i.test(cleanedCmd)) { specs.push(cleanedCmd); return; }
         const isSource = cmd === "source" || cmd === ".", isShellExec = cmd === "bash" || cmd === "sh" || cmd === "zsh";
@@ -384,7 +435,7 @@ function tagsExtract(ctx) {
         const cap = {};
         for (const c of m.captures) {
             if (c.name === "ignore" && c.node) ignoreRanges.push({ start: c.node.startIndex, end: c.node.endIndex });
-            cap[c.name] = c.node;
+            else if (!(c.name in cap)) cap[c.name] = c.node;
         }
         recordTagDefCapture(cap, ctx, defNameAt);
         if (("reference.call" in cap || "reference.send" in cap) && cap.name && !seenCallAt.has(cap.name.startIndex) && !(langName === "bash" && BASH_BUILTINS.has(cap.name.text))) {
@@ -396,7 +447,24 @@ function tagsExtract(ctx) {
             refs.push({ name: cap.name.text, at: cap.name.startIndex, end: cap.name.endIndex, line: cap.name.startPosition.row + 1 });
         }
     }
-    const isIgnored = (at, end) => ignoreRanges.some((r) => at >= r.start && end <= r.end);
+    ignoreRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+    const mergedIgnores = [];
+    for (const r of ignoreRanges) {
+        const last = mergedIgnores[mergedIgnores.length - 1];
+        if (last && r.start <= last.end) { if (r.end > last.end) last.end = r.end; }
+        else mergedIgnores.push({ start: r.start, end: r.end });
+    }
+    const isIgnored = (at, end) => {
+        let lo = 0, hi = mergedIgnores.length - 1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const r = mergedIgnores[mid];
+            if (at < r.start) hi = mid - 1;
+            else if (at > r.end) lo = mid + 1;
+            else return end <= r.end;
+        }
+        return false;
+    };
     const callResolver = contexts.rustCtx ? createRustCallResolver(contexts.rustCtx)
         : contexts.cppCtx ? createCppCallResolver(contexts.cppCtx)
             : contexts.csCtx ? createCSharpCallResolver(contexts.csCtx, importAliases)
@@ -491,12 +559,15 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
             const res = extractLuau(rel, source, loaded.get("luau"), tsMod);
             if (res?.nodes?.[0]) res.nodes[0].luauMode = true;
             return res;
-        } catch { /* fall back to standard lua */ }
+        } catch (err) {
+            if (err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError) throw err;
+            /* fall back to standard lua */
+        }
     }
     const nodes = [{
         id: rel, name: rel.split("/").pop() ?? rel, kind: "file", path: rel,
         span: `L1-L${Math.max(1, source.split("\n").length)}`, signature: null, exported: true,
-        origin: "generic", body_hash: contentHash(source), chars: Buffer.byteLength(source),
+        origin: "generic", body_hash: contentHash(source), chars: source.length,
         summary_state: "pending", summary: null, crux: null,
     }];
     const rawEdges = [], entry = loaded.get(langName);
@@ -542,11 +613,13 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
         const importAliases = new Map();
         let rustImportedSymbols = null;
         if (isCpp || langName === "objc") extractIncludes(root, rel, rawEdges);
-        else if (langName === "rust") rustImportedSymbols = extractRustImportsAndExtras(root, rel, defs, rawEdges);
-        else extractBreadthImports(langName, root, rel, rawEdges, importAliases, source);
+        else if (langName !== "rust") extractBreadthImports(langName, root, rel, rawEdges, importAliases, source);
         if (entry.query) tagsExtract({ query: entry.query, root, rel, mkDef, defs, rawEdges, langName, isHeaderFile: isHeader, importAliases, contexts });
         else walkExtract(root, mkDef);
-        if (langName === "rust" && rustImportedSymbols) extractRustCallbackRefs(root, rel, defs, rawEdges, rustImportedSymbols, contexts.rustCtx);
+        if (langName === "rust") {
+            rustImportedSymbols = extractRustImportsAndExtras(root, rel, defs, rawEdges);
+            if (rustImportedSymbols) extractRustCallbackRefs(root, rel, defs, rawEdges, rustImportedSymbols, contexts.rustCtx);
+        }
         if (langName === "elixir") extractElixirExtras(root, rel, defs, mkDef, rawEdges);
         else if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
         else if (langName === "c_sharp") extractCSharpExtras(root, rel, defs, rawEdges);

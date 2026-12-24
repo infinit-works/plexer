@@ -1,22 +1,22 @@
 /** Lightweight `plexer skeleton` implementation isolated from full `ask.js`. */
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { resolveFastQueryMode } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { queryFileNodesSqlite, queryIndexedFilesSqlite } from "../storage/sqlite-query.js";
 import { isTestPath, resolveModuleIndexPath } from "../util/paths.js";
 import { spanStart } from "../util/spans.js";
-import { setHiddenProps } from "./ask-cache.js";
+import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./ask-cache.js";
 import { suggestClosestFiles } from "./text-helpers.js";
 
 const stripExt = (p) => String(p ?? "").replace(/\.[a-z0-9]+$/i, "");
-const sortBySpan = (a, b) => spanStart(a.span, 0) - spanStart(b.span, 0);
+const sortBySpan = (a, b) => spanStart(a.span, 0) - spanStart(b.span, 0) || String(a.name ?? "").localeCompare(String(b.name ?? "")) || String(a.id ?? "").localeCompare(String(b.id ?? ""));
 const toEntry = (n) => ({
     file: n.path, name: n.name, kind: n.kind, span: n.span,
     exported: Boolean(n.exported), signature: n.signature, summary: n.summary?.split("\n")[0].trim() || undefined,
 });
 
 function ensureByPathIndex(graph) {
-    if (graph._skeletonByPath && graph._skeletonNodeLen === graph.nodes.length) return graph._skeletonByPath;
+    if (graphCacheMatches(graph._skeletonStamp, graph, 0) && graph._skeletonByPath) return graph._skeletonByPath;
     const byPath = new Map();
     for (const n of graph.nodes) {
         if (!n.path) continue;
@@ -25,7 +25,7 @@ function ensureByPathIndex(graph) {
         if (n.kind !== "file") list.push(n);
     }
     for (const list of byPath.values()) list.sort(sortBySpan);
-    setHiddenProps(graph, { _skeletonByPath: byPath, _skeletonNodeLen: graph.nodes.length });
+    setHiddenProps(graph, { _skeletonByPath: byPath, _skeletonStamp: graphCacheStamp(graph, 0) });
     return byPath;
 }
 
@@ -110,24 +110,32 @@ function skeletonFromSqlite(outDir, file, normFile, opts) {
         return defs.length ? { file: defs[0].path, entries: defs.map(toEntry) } : { file: normFile, entries: [], note: "no definitions indexed for this file" };
     }
     const allPaths = queryIndexedFilesSqlite(outDir);
+    const allPathSet = new Set(allPaths);
     const getDefs = (p) => queryFileNodesSqlite(outDir, p).filter((n) => n.kind !== "file").sort(sortBySpan);
-    const modIdx = resolveModuleIndexPath(normFile, (cand) => allPaths.includes(cand));
+    const modIdx = resolveModuleIndexPath(normFile, (cand) => allPathSet.has(cand));
     if (modIdx) return singleResult(modIdx, getDefs);
     let chosen = findMatchingPaths(allPaths, file, normFile, false);
     if (!chosen.length) chosen = findMatchingPaths(allPaths, file, normFile, true);
     if (chosen.length > 1) {
         return multiResult(file, new Map(chosen.map((p) => [p, opts.allMatches ? getDefs(p) : []])), opts.allMatches);
     }
-    const defs = chosen.length === 1 ? getDefs(chosen[0]) : null;
-    if (!defs?.length) return resolveStemFallback(file, normFile, getDefs, allPaths, opts.allMatches);
-    return { file: defs[0].path, entries: defs.map(toEntry) };
+    if (chosen.length === 1) return singleResult(chosen[0], getDefs);
+    return resolveStemFallback(file, normFile, getDefs, allPaths, opts.allMatches);
 }
 
 export function skeleton(dir, file, opts = {}) {
     const absDir = resolve(dir);
-    const rootPrefix = `${absDir.replace(/\\/g, "/").replace(/^\/+/, "")}/`;
-    const rawNorm = String(file ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
-    const normFile = rawNorm.startsWith(rootPrefix) ? rawNorm.slice(rootPrefix.length) : rawNorm;
+    const rawStr = String(file ?? "").replace(/\\/g, "/");
+    const rootSlash = `${absDir.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+    const caseInsensitiveFs = process.platform === "win32" || process.platform === "darwin";
+    let normFile;
+    if (rawStr.startsWith(rootSlash) || (caseInsensitiveFs && rawStr.toLowerCase().startsWith(rootSlash.toLowerCase()))) {
+        normFile = rawStr.slice(rootSlash.length);
+    } else if (isAbsolute(rawStr) || /^[A-Za-z]:\//.test(rawStr)) {
+        return { file, entries: [], error: `path outside repository root: "${file}"`, note: `path outside repository root: "${file}"` };
+    } else {
+        normFile = rawStr.replace(/^\.\//, "");
+    }
     const fast = resolveFastQueryMode(contextDirFor(absDir, opts.contextDir), opts);
     if (fast.mode === "sqlite") return skeletonFromSqlite(fast.outDir, file, normFile, opts);
     const graph = fast.graph;
@@ -142,10 +150,14 @@ export function skeleton(dir, file, opts = {}) {
     let chosen = findMatchingPaths(allPaths, file, normFile, false);
     if (!chosen.length) chosen = findMatchingPaths(allPaths, file, normFile, true);
     if (chosen.length > 1) return multiResult(file, new Map(chosen.map((p) => [p, getDefs(p)])), opts.allMatches);
-    const defs = chosen.length === 1 ? [...getDefs(chosen[0])] : null;
-    if (!defs?.length) return resolveStemFallback(file, normFile, getDefs, allPaths, opts.allMatches);
-    defs.sort(sortBySpan);
-    return { file: defs[0].path, entries: defs.map(toEntry) };
+    if (chosen.length === 1) return singleResult(chosen[0], getDefs);
+    return resolveStemFallback(file, normFile, getDefs, allPaths, opts.allMatches);
+}
+
+function sigContainsName(sig, name) {
+    if (!sig || !name || name.includes("#")) return false;
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^A-Za-z0-9_$])${esc}(?:$|[^A-Za-z0-9_$])`).test(sig);
 }
 
 function renderEntryLines(entries, compact) {
@@ -156,7 +168,7 @@ function renderEntryLines(entries, compact) {
             : "";
         const sig = e.signature ? (e.signature.length > maxSig ? `${e.signature.slice(0, maxSig - 1)}…` : e.signature) : "";
         const exp = e.exported && !/^(?:export|pub)\b/.test(sig) ? "export " : "";
-        if (!e.name.includes("#") && sig && sig.includes(e.name)) {
+        if (sigContainsName(sig, e.name)) {
             const selfDesc = /^(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|type|class|interface|enum|struct|def|fn)\b/.test(sig);
             return `- ${e.span}  ${exp}${selfDesc ? "" : `[${e.kind}] `}${sig}${sum}`;
         }
@@ -178,9 +190,15 @@ function fitLinesWithinBytes(lines, startBytes, maxBytes, requireOne) {
 
 export function formatSkeleton(r, opts = {}) {
     if (Array.isArray(r.files)) {
+        const byFile = new Map();
+        for (const e of r.entries ?? []) {
+            let arr = byFile.get(e.file);
+            if (!arr) byFile.set(e.file, (arr = []));
+            arr.push(e);
+        }
         const buildMulti = (compact) => {
             const sections = r.files.map((file) => {
-                const list = (r.entries ?? []).filter((e) => e.file === file);
+                const list = byFile.get(file) ?? [];
                 return { secHead: `${file} — skeleton (${list.length} symbols)`, lines: renderEntryLines(list, compact) };
             });
             return { sections, text: `${sections.map((s) => [s.secHead, ...s.lines].join("\n")).join("\n\n")}${r.omittedFiles > 0 ? `\n\n… (${r.note})` : ""}\n` };
@@ -217,7 +235,7 @@ export function formatSkeleton(r, opts = {}) {
     }
     let lines = renderEntryLines(r.entries, Boolean(opts.compact));
     let out = `${head}\n${lines.join("\n")}\n`;
-    if (out.length > 6000 && !opts.compact) {
+    if (Buffer.byteLength(out, "utf8") > 6000 && !opts.compact) {
         lines = renderEntryLines(r.entries, true);
         out = `${head}\n${lines.join("\n")}\n`;
     }

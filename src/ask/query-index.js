@@ -71,6 +71,18 @@ function collectNormalizedChannelTerms(rawTerms) {
     return [...set];
 }
 
+function channelTermsForQuery(termsByChannel) {
+    // BM25F passes the same plural forms to several fields. Keep reuse local to this query.
+    const shared = termsByChannel?.name;
+    let normalized;
+    return (ch) => {
+        const raw = termsByChannel?.[ch];
+        if (!raw) return [];
+        if (raw === shared && Array.isArray(raw)) return normalized ??= collectNormalizedChannelTerms(raw);
+        return collectNormalizedChannelTerms(raw);
+    };
+}
+
 function collectMissingCachedPostings(terms, chanCache, dfMap, packedMap, hitDocIds) {
     if (!chanCache) return terms;
     const missing = [];
@@ -163,11 +175,13 @@ function loadSnapshotDocTables(store, snapshot) {
     const pagerank = new Float32Array(cap), isDoc = new Uint8Array(cap), valid = new Uint8Array(cap);
     const sql = "SELECT doc_id, kind = 'doc', len_name, len_path, len_sig, len_summary, len_literals, len_body, len_exact, pagerank FROM ask_docs";
     const arrStmt = prepareArrayStmt(store, sql);
+    let validCount = 0;
     if (arrStmt) {
         for (const r of arrStmt.iterate()) {
             const id = r[0];
             if (id <= 0 || id >= cap) continue;
             valid[id] = 1;
+            validCount++;
             if (r[1]) isDoc[id] = 1;
             const l2 = r[2]; lenName[id] = l2 > 65535 ? 65535 : l2 > 0 ? l2 : 0;
             const l3 = r[3]; lenPath[id] = l3 > 65535 ? 65535 : l3 > 0 ? l3 : 0;
@@ -184,6 +198,7 @@ function loadSnapshotDocTables(store, snapshot) {
             const id = Number(r.doc_id);
             if (id <= 0 || id >= cap) continue;
             valid[id] = 1;
+            validCount++;
             if (r.kind === "doc") isDoc[id] = 1;
             lenName[id] = clamp(Number(r.len_name)); lenPath[id] = clamp(Number(r.len_path));
             lenSig[id] = clamp(Number(r.len_sig)); lenSummary[id] = clamp(Number(r.len_summary));
@@ -191,25 +206,31 @@ function loadSnapshotDocTables(store, snapshot) {
             lenExact[id] = clamp(Number(r.len_exact)); pagerank[id] = Number(r.pagerank ?? 0);
         }
     }
-    return (snapshot.docTables = { cap, lenName, lenPath, lenSig, lenSummary, lenLiterals, lenBody, lenExact, pagerank, isDoc, valid });
+    return (snapshot.docTables = { cap, validCount, lenName, lenPath, lenSig, lenSummary, lenLiterals, lenBody, lenExact, pagerank, isDoc, valid });
 }
 
 function loadAskHitDocsByIds(store, hitDocIds, snapshot) {
     const docs = new Map();
-    if (!hitDocIds.size) return docs;
-    const docsById = snapshot ? snapshot.docsById : new Map();
-    const missingIds = [...hitDocIds].filter((id) => !docsById.has(id));
+    // Keep requested order and pin hits before a batch can evict them from the snapshot.
+    const docsById = snapshot?.docsById;
+    const missingIds = [];
+    for (const id of hitDocIds ?? []) {
+        if (docs.has(id)) continue;
+        const doc = docsById?.get(id);
+        docs.set(id, doc);
+        if (!doc) missingIds.push(id);
+    }
     for (let off = 0; off < missingIds.length; off += 512) {
         const slice = missingIds.slice(off, off + 512);
         const bucket = pickPow2InBucket(slice.length);
         const { rows, isArray } = fetchAskDocRows(store, `${ASK_DOCS_SELECT_SQL} WHERE doc_id IN (${IN_PLACEHOLDERS_BY_SIZE.get(bucket)})`, padBucketArgs(slice, bucket));
         for (const r of rows) {
             const doc = new AskHydratedDoc(r, isArray);
-            if (snapshot) setBounded(docsById, doc.docId, doc, MAX_SNAPSHOT_DOCS_BY_ID);
-            else docsById.set(doc.docId, doc);
+            if (docsById) setBounded(docsById, doc.docId, doc, MAX_SNAPSHOT_DOCS_BY_ID);
+            if (docs.has(doc.docId)) docs.set(doc.docId, doc);
         }
     }
-    for (const id of hitDocIds) { const d = docsById.get(id); if (d) docs.set(id, d); }
+    for (const id of missingIds) if (!docs.get(id)) docs.delete(id);
     return docs;
 }
 
@@ -224,18 +245,16 @@ function getOrLoadAskQuerySnapshot(outDir, store) {
     }
     const metaInfo = readAskSqliteIndexMeta(store);
     if (!metaInfo) return null;
-    const entry = { rev, dataVersion, metaInfo, docsById: new Map(), postingsByChan: new Map(), docTables: null };
+    const entry = { rev, dataVersion, metaInfo, docsById: new Map(), postingsByChan: new Map(), docTables: null, scopedMap: new Map() };
     askQuerySnapshotCache.delete(key);
     setBounded(askQuerySnapshotCache, key, entry, MAX_ASK_SNAPSHOT_CACHE);
     return entry;
 }
 
-function queryPluralPackedChannelsBatch(store, snapshot, pluralChans, batchMissingByChan, pluralTermsUnion, df, packedPostings) {
-    const allTerms = [...pluralTermsUnion];
+function queryPluralPackedChannelsBatch(store, snapshot, pluralChans, allTerms, df, packedPostings) {
     const chBucket = pluralChans.length <= 4 ? 4 : 5;
     const chPh = IN_PLACEHOLDERS_BY_SIZE.get(chBucket) ?? Array.from({ length: chBucket }, () => "?").join(",");
     const paddedChans = padBucketArgs(pluralChans, chBucket);
-    const wantByChan = new Map(pluralChans.map((ch) => [ch, new Set(batchMissingByChan.get(ch))]));
     for (let off = 0; off < allTerms.length; off += 256) {
         const sub = allTerms.slice(off, off + 256);
         const tBucket = pickPow2InBucket(sub.length);
@@ -246,52 +265,86 @@ function queryPluralPackedChannelsBatch(store, snapshot, pluralChans, batchMissi
         );
         for (const r of rows) {
             const ch = isArr ? r[0] : r.channel, term = isArr ? r[1] : r.term;
-            const wantSet = wantByChan.get(ch);
-            if (!wantSet?.has(term)) continue;
-            wantSet.delete(term);
             const packed = decodePostingsBlob(isArr ? r[3] : r.postings);
             const d = Number((isArr ? r[2] : r.df) ?? (packed.length >>> 1));
             df[ch].set(term, d); packedPostings[ch].set(term, packed);
             setBounded(snapshot.postingsByChan.get(ch), term, { df: d, packed }, MAX_CACHED_POSTING_TERMS_PER_CHAN);
         }
     }
-    for (const [ch, rem] of wantByChan) {
-        if (!rem.size) continue;
+    for (const ch of pluralChans) {
         const chanCache = snapshot.postingsByChan.get(ch);
-        for (const term of rem) setBounded(chanCache, term, { df: 0, packed: EMPTY_PACKED_POSTINGS }, MAX_CACHED_POSTING_TERMS_PER_CHAN);
+        for (const term of allTerms) {
+            if (!packedPostings[ch].has(term)) setBounded(chanCache, term, { df: 0, packed: EMPTY_PACKED_POSTINGS }, MAX_CACHED_POSTING_TERMS_PER_CHAN);
+        }
     }
 }
 
-export function queryAskPostingsFast(outDir, termsByChannel = {}) {
+const MAX_SCOPED_DOC_TABLES = 8;
+
+function scopedDocTables(store, snapshot, inPrefix) {
+    const tables = loadSnapshotDocTables(store, snapshot);
+    if (!inPrefix) return tables;
+    const prefixes = Array.isArray(inPrefix) ? inPrefix : [inPrefix];
+    if (!prefixes.length || prefixes.includes("")) return tables;
+    const key = JSON.stringify(prefixes);
+    const scopedMap = snapshot.scopedMap ?? (snapshot.scopedMap = new Map());
+    const hit = scopedMap.get(key);
+    if (hit) {
+        scopedMap.delete(key);
+        scopedMap.set(key, hit);
+        return hit;
+    }
+    // The binary range from "/" to "0" includes exactly the descendants, even for wildcard characters.
+    const stmt = prepareStmt(store, "SELECT doc_id FROM ask_docs WHERE path = ? OR (path >= ? AND path < ?)");
+    const valid = new Uint8Array(tables.cap);
+    let validCount = 0;
+    for (const p of prefixes) {
+        for (const { doc_id } of stmt.all(p, p + "/", p + "0")) {
+            if (doc_id > 0 && doc_id < tables.cap && !valid[doc_id]) {
+                valid[doc_id] = 1;
+                validCount++;
+            }
+        }
+    }
+    const scoped = { ...tables, valid, validCount };
+    setBounded(scopedMap, key, scoped, MAX_SCOPED_DOC_TABLES);
+    return scoped;
+}
+
+export function queryAskPostingsFast(outDir, termsByChannel = {}, inPrefix = null) {
     const store = openSqliteStore(outDir, { create: false, readOnly: true });
     const snapshot = store ? getOrLoadAskQuerySnapshot(outDir, store) : null;
     if (!snapshot) return null;
-    const docTables = loadSnapshotDocTables(store, snapshot);
-    const df = {}, packedPostings = {}, pluralChans = [], batchMissing = new Map(), pluralTerms = new Set(), specialChans = [];
+    const docTables = scopedDocTables(store, snapshot, inPrefix);
+    const df = {}, packedPostings = {}, batches = [];
+    const termsFor = channelTermsForQuery(termsByChannel);
     for (const ch of ASK_CHANNELS) {
         df[ch] = new Map(); packedPostings[ch] = new Map();
-        const terms = termsByChannel?.[ch] ? collectNormalizedChannelTerms(termsByChannel[ch]) : [];
+        const terms = termsFor(ch);
         if (!terms.length) continue;
         let chanCache = snapshot.postingsByChan.get(ch);
         if (!chanCache) snapshot.postingsByChan.set(ch, (chanCache = new Map()));
-        if (!snapshot.metaInfo.postingsPacked) { queryChannelPostingsPacked(store, ch, terms, df[ch], packedPostings[ch], null, chanCache, false); continue; }
+        if (!snapshot.metaInfo.postingsPacked || ch === "stem" || ch === "literals" || ch === "exact_ident") {
+            queryChannelPostingsPacked(store, ch, terms, df[ch], packedPostings[ch], null, chanCache, snapshot.metaInfo.postingsPacked);
+            continue;
+        }
         const missing = collectMissingCachedPostings(terms, chanCache, df[ch], packedPostings[ch], null);
         if (!missing.length) continue;
-        if (ch === "stem" || ch === "literals" || ch === "exact_ident") specialChans.push([ch, missing]);
-        else { pluralChans.push(ch); batchMissing.set(ch, missing); for (const m of missing) pluralTerms.add(m); }
+        // Only batch identical misses. A union also reads unrelated, potentially large blobs.
+        const batch = batches.find((b) => b.terms.length === missing.length && b.terms.every((t, i) => t === missing[i]));
+        if (batch) batch.channels.push(ch);
+        else batches.push({ channels: [ch], terms: missing });
     }
-    for (const [ch, missing] of specialChans) queryChannelPostingsPacked(store, ch, missing, df[ch], packedPostings[ch], null, snapshot.postingsByChan.get(ch), true);
-    if (pluralChans.length === 1) {
-        const ch = pluralChans[0];
-        queryChannelPostingsPacked(store, ch, batchMissing.get(ch), df[ch], packedPostings[ch], null, snapshot.postingsByChan.get(ch), true);
-    } else if (pluralChans.length > 1 && pluralTerms.size > 0) {
-        queryPluralPackedChannelsBatch(store, snapshot, pluralChans, batchMissing, pluralTerms, df, packedPostings);
+    for (const { channels, terms } of batches) {
+        const ch = channels[0];
+        if (channels.length === 1) queryChannelPostingsPacked(store, ch, terms, df[ch], packedPostings[ch], null, snapshot.postingsByChan.get(ch), true);
+        else queryPluralPackedChannelsBatch(store, snapshot, channels, terms, df, packedPostings);
     }
     return {
         docCount: snapshot.metaInfo.docCount, avgLens: snapshot.metaInfo.avgLens, df, packedPostings, docTables, vocab: snapshot.metaInfo.vocab,
         hydrateDocs(docIds) {
             const activeStore = store.closed ? openSqliteStore(outDir, { create: false, readOnly: true }) : store;
-            return activeStore ? loadAskHitDocsByIds(activeStore, docIds instanceof Set ? docIds : new Set(docIds), snapshot) : new Map();
+            return activeStore ? loadAskHitDocsByIds(activeStore, docIds, snapshot) : new Map();
         },
     };
 }
@@ -301,9 +354,10 @@ export function queryAskPostings(outDir, termsByChannel = {}) {
     const snapshot = store ? getOrLoadAskQuerySnapshot(outDir, store) : null;
     if (!snapshot) return null;
     const df = {}, postings = {}, packedByChan = {}, hitDocIds = new Set();
+    const termsFor = channelTermsForQuery(termsByChannel);
     for (const ch of ASK_CHANNELS) {
         df[ch] = new Map(); packedByChan[ch] = new Map();
-        const terms = termsByChannel?.[ch] ? collectNormalizedChannelTerms(termsByChannel[ch]) : [];
+        const terms = termsFor(ch);
         if (terms.length) {
             let chanCache = snapshot.postingsByChan.get(ch);
             if (!chanCache) snapshot.postingsByChan.set(ch, (chanCache = new Map()));

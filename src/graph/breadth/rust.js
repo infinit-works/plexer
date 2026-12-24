@@ -1,5 +1,5 @@
 import { enclosingDef } from "../extract/ast.js";
-import { firstBreadthDesc, resolveBreadthNodeBindings, walkBreadth } from "./shared.js";
+import { firstBreadthDesc, MAX_BREADTH_AST_DEPTH, resolveBreadthNodeBindings, walkBreadth } from "./shared.js";
 
 const RUST_TYPE_WRAPPERS = new Set(["Box", "Arc", "Rc", "Cell", "RefCell", "Mutex", "RwLock", "Option", "Result", "Pin"]);
 const RUST_STD_CRATES = new Set(["std", "core", "alloc", "proc_macro", "test"]);
@@ -66,50 +66,64 @@ export function createRustExtractorContext(root) {
     return { fieldsByStruct, typeParamsByType, fnReturns, fnBindingsCache };
 }
 
-function inferRustStructExpr(val, ctx, vars) {
+function inferRustStructExpr(val, ctx, vars, owner = null) {
     const typeName = rustTypeName(val.childForFieldName?.("name")), body = val.childForFieldName?.("body");
     if (!typeName) return null;
     if (!body) return { type: typeName, typeArgs: null };
-    const fieldArgType = (fval) => !fval ? null
-        : fval.type === "identifier" ? (/^[A-Z]/.test(fval.text) ? fval.text : (vars.get(fval.text)?.type && !vars.get(fval.text).type.startsWith("{") ? vars.get(fval.text).type : null))
-            : fval.type === "struct_expression" ? rustTypeName(fval.childForFieldName?.("name")) : null;
     const tParams = ctx.typeParamsByType.get(typeName), fields = ctx.fieldsByStruct.get(typeName);
+    const fieldArgType = (fval) => {
+        if (!fval) return null;
+        let t = null;
+        if (fval.type === "identifier") t = /^[A-Z]/.test(fval.text) ? fval.text : (vars.get(fval.text)?.type && !vars.get(fval.text).type.startsWith("{") ? vars.get(fval.text).type : null);
+        else if (fval.type === "struct_expression") t = rustTypeName(fval.childForFieldName?.("name"));
+        else if (fval.type === "call_expression") t = inferRustCallReturnType(fval, owner, ctx, vars);
+        return t && (!tParams || !tParams.includes(t)) ? t : null;
+    };
     if (tParams && fields) {
         const typeArgs = Array(tParams.length).fill(null);
-        for (const fi of body.namedChildren) {
-            if (fi.type !== "field_initializer") continue;
+        for (let i = 0; i < body.namedChildCount; i++) {
+            const fi = body.namedChild(i);
+            if (fi?.type !== "field_initializer") continue;
             const fn = fi.childForFieldName?.("field")?.text ?? fi.namedChildren.find((c) => c.type === "field_identifier")?.text;
             const tpIdx = fn && fields.has(fn) ? tParams.indexOf(fields.get(fn)) : -1;
-            const at = tpIdx >= 0 ? fieldArgType(fi.childForFieldName?.("value") ?? fi.namedChildren.at(-1)) : null;
+            const at = tpIdx >= 0 ? fieldArgType(fi.childForFieldName?.("value") ?? fi.namedChild(fi.namedChildCount - 1)) : null;
             if (at) typeArgs[tpIdx] = at;
         }
         return { type: typeName, typeArgs: typeArgs.every(Boolean) ? typeArgs : null };
     }
-    const inferred = body.namedChildren.filter((fi) => fi.type === "field_initializer").map((fi) => fieldArgType(fi.childForFieldName?.("value") ?? fi.namedChildren.at(-1))).filter(Boolean);
+    const inferred = [];
+    for (let i = 0; i < body.namedChildCount; i++) {
+        const fi = body.namedChild(i);
+        if (fi?.type !== "field_initializer") continue;
+        const at = fieldArgType(fi.childForFieldName?.("value") ?? fi.namedChild(fi.namedChildCount - 1));
+        if (at) inferred.push(at);
+    }
     return { type: typeName, typeArgs: inferred.length ? inferred : null };
+}
+
+function inferRustCallReturnType(val, owner, ctx, vars) {
+    const fn = val.childForFieldName?.("function");
+    if (fn?.type === "scoped_identifier") {
+        const seg = fn.childForFieldName?.("path")?.text?.split("::").pop();
+        const ro = seg === "Self" ? owner : (seg && /^[A-Z]/.test(seg) ? seg : null), m = fn.childForFieldName?.("name")?.text;
+        return ro && m ? (ctx.fnReturns.get(`${ro}.${m}`) ?? (m === "new" ? ro : null)) : ro;
+    }
+    if (fn?.type === "field_expression") {
+        const base = fn.childForFieldName?.("value"), fld = fn.childForFieldName?.("field")?.text;
+        const bt = base?.type === "identifier" ? (base.text === "self" ? owner : vars.get(base.text)?.type ?? null) : null;
+        return bt && fld ? (ctx.fnReturns.get(`${bt}.${fld}`) ?? null) : null;
+    }
+    return fn?.type === "identifier" ? (ctx.fnReturns.get(fn.text) ?? null) : null;
 }
 
 function inferRustLetBinding(n, owner, ctx, vars) {
     const ann = rustTypeInfo(n.childForFieldName?.("type"));
     if (ann?.type) return ann;
     const val = n.childForFieldName?.("value");
-    if (val?.type === "struct_expression") return inferRustStructExpr(val, ctx, vars);
+    if (val?.type === "struct_expression") return inferRustStructExpr(val, ctx, vars, owner);
     if (val?.type === "closure_expression") return { type: "{closure}", typeArgs: null };
     if (val?.type !== "call_expression") return null;
-    const fn = val.childForFieldName?.("function");
-    if (fn?.type === "scoped_identifier") {
-        const seg = fn.childForFieldName?.("path")?.text?.split("::").pop();
-        const ro = seg === "Self" ? owner : (seg && /^[A-Z]/.test(seg) ? seg : null), m = fn.childForFieldName?.("name")?.text;
-        const ret = ro && m ? (ctx.fnReturns.get(`${ro}.${m}`) ?? (m === "new" ? ro : null)) : ro;
-        return ret ? { type: ret, typeArgs: null } : null;
-    }
-    if (fn?.type === "field_expression") {
-        const base = fn.childForFieldName?.("value"), fld = fn.childForFieldName?.("field")?.text;
-        const bt = base?.type === "identifier" ? (base.text === "self" ? owner : vars.get(base.text)?.type ?? null) : null;
-        const ret = bt && fld ? ctx.fnReturns.get(`${bt}.${fld}`) : null;
-        return ret ? { type: ret, typeArgs: null } : null;
-    }
-    const ret = fn?.type === "identifier" ? ctx.fnReturns.get(fn.text) : null;
+    const ret = inferRustCallReturnType(val, owner, ctx, vars);
     return ret ? { type: ret, typeArgs: null } : null;
 }
 
@@ -198,9 +212,17 @@ export function createRustCallResolver(ctx) {
     };
 }
 
-function expandRustUseTree(node, prefix, out, aliasAs = null) {
-    if (!node) return;
-    const flatten = (p) => !p ? [] : p.type === "scoped_identifier" ? [...flatten(p.childForFieldName?.("path")), p.childForFieldName?.("name")?.text].filter(Boolean) : (p.text ? [p.text] : []);
+function expandRustUseTree(node, prefix, out, aliasAs = null, depth = 0) {
+    if (!node || depth > MAX_BREADTH_AST_DEPTH) return;
+    const flatten = (p, acc = [], d = 0) => {
+        if (!p || d > MAX_BREADTH_AST_DEPTH) return acc;
+        if (p.type === "scoped_identifier") {
+            flatten(p.childForFieldName?.("path"), acc, d + 1);
+            const nm = p.childForFieldName?.("name")?.text;
+            if (nm) acc.push(nm);
+        } else if (p.text) acc.push(p.text);
+        return acc;
+    };
     const emit = (parts, alias = aliasAs, isWildcard = false) => {
         if (!parts.length || RUST_STD_CRATES.has(parts[0])) return;
         const item = parts[parts.length - 1];
@@ -208,22 +230,25 @@ function expandRustUseTree(node, prefix, out, aliasAs = null) {
     };
     if (node.type === "scoped_use_list") {
         const nextPfx = [...prefix, ...flatten(node.childForFieldName?.("path"))];
-        for (const c of node.childForFieldName?.("list")?.namedChildren ?? []) expandRustUseTree(c, nextPfx, out, null);
+        const list = node.childForFieldName?.("list");
+        for (let i = 0; i < (list?.namedChildCount ?? 0); i++) expandRustUseTree(list.namedChild(i), nextPfx, out, null, depth + 1);
     } else if (node.type === "use_list") {
-        for (const c of node.namedChildren) expandRustUseTree(c, prefix, out, null);
+        for (let i = 0; i < (node.namedChildCount ?? 0); i++) expandRustUseTree(node.namedChild(i), prefix, out, null, depth + 1);
     } else if (node.type === "use_as_clause") {
-        expandRustUseTree(node.childForFieldName?.("path"), prefix, out, node.childForFieldName?.("alias")?.text ?? null);
+        expandRustUseTree(node.childForFieldName?.("path"), prefix, out, node.childForFieldName?.("alias")?.text ?? null, depth + 1);
     } else if (node.type === "use_wildcard") {
         emit([...prefix, ...(node.namedChildCount ? flatten(node.namedChild(0)) : [])], null, true);
     } else if (node.type === "self" && prefix.length) {
-        emit(prefix, aliasAs, true);
+        emit(prefix, aliasAs, false);
     } else if (node.type === "scoped_identifier" || node.type === "identifier" || node.type === "crate" || node.type === "super") {
         emit([...prefix, ...flatten(node)], aliasAs, false);
     }
 }
 
 function rustAttrPathTarget(modNode) {
-    for (let sib = modNode?.previousNamedSibling, k = 0; sib && k < 4 && sib.type === "attribute_item"; sib = sib.previousNamedSibling, k++) {
+    for (let sib = modNode?.previousNamedSibling; sib; sib = sib.previousNamedSibling) {
+        if (sib.type === "line_comment" || sib.type === "block_comment") continue;
+        if (sib.type !== "attribute_item") break;
         const attr = sib.namedChildren?.find((c) => c.type === "attribute");
         if ((attr?.childForFieldName?.("name")?.text ?? attr?.namedChildren?.[0]?.text) !== "path") continue;
         const val = attr.childForFieldName?.("value") ?? attr.namedChildren?.find((c) => c.type === "string_literal");
@@ -258,7 +283,8 @@ export function extractRustImportsAndExtras(root, rel, defs, rawEdges) {
     const defByName = new Map();
     for (const d of defs) if (d.kind !== "function" && d.kind !== "method" && !defByName.has(d.name)) defByName.set(d.name, d.id);
     const specsSeen = new Set(), importedSymbols = new Map();
-    const visit = (n, modPrefix) => {
+    const visit = (n, modPrefix, depth = 0) => {
+        if (!n || depth > MAX_BREADTH_AST_DEPTH) return;
         const line = n.startPosition.row + 1;
         if (n.type === "use_declaration") recordRustUseDeclaration(n, rel, line, specsSeen, importedSymbols, rawEdges);
         else if (n.type === "mod_item") {
@@ -270,7 +296,7 @@ export function extractRustImportsAndExtras(root, rel, defs, rawEdges) {
                 return;
             }
             const nextPfx = modName ? [...modPrefix, modName] : modPrefix;
-            for (const c of body.namedChildren) visit(c, nextPfx);
+            for (let i = 0; i < body.namedChildCount; i++) visit(body.namedChild(i), nextPfx, depth + 1);
             return;
         }
         else if (n.type === "macro_invocation") recordRustIncludeMacro(n, rel, line, rawEdges);
@@ -278,9 +304,9 @@ export function extractRustImportsAndExtras(root, rel, defs, rawEdges) {
             const traitName = rustTypeName(n.childForFieldName?.("trait")), typeName = rustTypeName(n.childForFieldName?.("type"));
             if (traitName && typeName) rawEdges.push({ source: defByName.get(typeName) ?? rel, ownerName: typeName, relation: "implements", name: traitName, file: rel, line });
         }
-        for (let i = 0; i < (n.namedChildCount ?? 0); i++) { const c = n.namedChild(i); if (c) visit(c, modPrefix); }
+        for (let i = 0; i < (n.namedChildCount ?? 0); i++) { const c = n.namedChild(i); if (c) visit(c, modPrefix, depth + 1); }
     };
-    visit(root, []);
+    visit(root, [], 0);
     return importedSymbols;
 }
 

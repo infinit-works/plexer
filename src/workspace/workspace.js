@@ -1,7 +1,7 @@
-import { existsSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { assertCacheTarget, removeCacheFiles } from "../util/cache-target.js";
 import { contextDirFor, wiringPath } from "../context/node-file.js";
-import { checkGraph } from "../graph/check.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { buildRepoMap, formatRepoMap } from "../graph/map.js";
 import { discoverWorkspaceChildren } from "../graph/scope-discovery.js";
@@ -18,7 +18,7 @@ import { fuseScopes, STRONG_FLOOR, HIGH_FLOOR } from "../ask/fuse.js";
 import { grepGraph } from "../search/grep.js";
 import { fileReader } from "../util/spans.js";
 import { normalizePathPrefix } from "../util/paths.js";
-import { readBuildConfig, writeBuildConfig, writeJsonAtomic } from "../util/state.js";
+import { writeJsonAtomic } from "../util/state.js";
 import { readWorkspaceMeta, workspacePath } from "../context/workspace-path.js";
 
 export { readWorkspaceMeta as readWorkspace, workspacePath };
@@ -34,18 +34,18 @@ export function isWorkspaceBuildRoot(root, override) {
 }
 
 export function clearParentPlexer(root, override) {
-    const cfg = readBuildConfig(root, override);
-    rmSync(contextDirFor(root, override), { recursive: true, force: true });
-    if (cfg) writeBuildConfig(root, cfg, override);
+    removeCacheFiles(root, contextDirFor(root, override), { keepConfig: true });
 }
 
-export function listWorkspaceRepos(root, override) {
+const compareUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+export function listWorkspaceRepos(root, override, childCtxDir = undefined) {
     const ws = readWorkspaceMeta(root, override);
-    const children = (ws ? ws.children : discoverWorkspaceChildren(root)).slice().sort();
+    const children = (ws ? ws.children : discoverWorkspaceChildren(root)).slice().sort(compareUtf16);
     const repos = [], missing = [];
     for (const child of children) {
         const dir = join(root, child);
-        const outDir = contextDirFor(dir);
+        const outDir = contextDirFor(dir, childCtxDir);
         if (sqliteHasGraph(outDir) || existsSync(wiringPath(outDir))) {
             repos.push({ label: child, dir });
         } else {
@@ -55,12 +55,12 @@ export function listWorkspaceRepos(root, override) {
     return { repos, missing };
 }
 
-export function loadWorkspaceGraphs(root, override) {
+export function loadWorkspaceGraphs(root, override, childCtxDir = undefined) {
     const ws = readWorkspaceMeta(root, override);
-    const children = (ws ? ws.children : discoverWorkspaceChildren(root)).slice().sort();
+    const children = (ws ? ws.children : discoverWorkspaceChildren(root)).slice().sort(compareUtf16);
     const loaded = [], missing = [];
     for (const child of children) {
-        const graph = loadGraphCached(contextDirFor(join(root, child)));
+        const graph = loadGraphCached(contextDirFor(join(root, child), childCtxDir));
         if (graph) loaded.push({ child, graph });
         else missing.push(child);
     }
@@ -129,6 +129,14 @@ function resolveChildScope(scope, label) {
     return { include: true, childIn: toIn(globalIn), softCatch: true };
 }
 
+function isExpectedSoftScopeError(err) {
+    if (!err || typeof err !== "object") return false;
+    if (err.code === "ENOENT") return true;
+    if (err.errcode !== undefined || err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError) return false;
+    const msg = String(err.message ?? "");
+    return /no symbol|no wiring graph|nothing indexed|not found|not built|cannot read|no matching|no definitions/i.test(msg);
+}
+
 export function forEachScopedRepo(repos, missing, rawIn, fn) {
     const scope = resolveWorkspaceIn(repos.map((r) => r.label), missing, rawIn);
     let matchedAny = !scope.hasUnprefixed || Boolean(scope.onlyChild), lastErr = null;
@@ -136,7 +144,10 @@ export function forEachScopedRepo(repos, missing, rawIn, fn) {
         const cs = resolveChildScope(scope, repo.label);
         if (!cs.include) continue;
         try { fn(repo, cs); matchedAny = true; }
-        catch (err) { if (cs.softCatch) { lastErr = err; continue; } throw err; }
+        catch (err) {
+            if (cs.softCatch && isExpectedSoftScopeError(err)) { lastErr = err; continue; }
+            throw err;
+        }
     }
     if (!matchedAny && lastErr) throw lastErr;
     return scope;
@@ -261,8 +272,8 @@ export function federateGrepRepos(repos, missing, pattern, opts = {}) {
         for (const g of r.groups) groups.push({ ...g, path: `${label}/${g.path}`, symbol: g.symbol ? { ...g.symbol, path: `${label}/${g.symbol.path}` } : null });
         for (const f of r.files ?? []) files.push({ ...f, path: `${label}/${f.path}` });
     });
-    groups.sort((a, b) => b.inDegree - a.inDegree || a.path.localeCompare(b.path));
-    files.sort((a, b) => b.inDegree - a.inDegree || b.hits - a.hits || a.path.localeCompare(b.path));
+    groups.sort((a, b) => b.inDegree - a.inDegree || compareUtf16(a.path, b.path));
+    files.sort((a, b) => b.inDegree - a.inDegree || b.hits - a.hits || compareUtf16(a.path, b.path));
     return { result: { pattern, filesSearched, totalHits, groups, files, truncated }, coverage: coverageNote({ loaded: repos, missing }) };
 }
 
@@ -288,11 +299,12 @@ export function federateMapRepos(repos, missing, opts = {}, childCtxDir = undefi
 }
 
 export function federateMap(root, override, opts = {}) {
-    const { repos, missing } = wgToRepos(root, loadWorkspaceGraphs(root, override));
-    return federateMapRepos(repos, missing, opts);
+    const { repos, missing } = wgToRepos(root, loadWorkspaceGraphs(root, override, opts.childCtxDir));
+    return federateMapRepos(repos, missing, opts, opts.childCtxDir);
 }
 
 export async function federateCheckRepos(repoList, missing, opts = {}, childCtxDir = undefined) {
+    const { checkGraph } = await import("../graph/check.js");
     const lines = [`workspace check — ${repoList.length + missing.length} repo(s)`, ""];
     let ok = missing.length === 0;
     const repos = {}, extraMissing = [...missing];
@@ -318,8 +330,8 @@ export async function federateCheckRepos(repoList, missing, opts = {}, childCtxD
 }
 
 export function federateCheck(root, override, opts = {}) {
-    const { repos, missing } = wgToRepos(root, loadWorkspaceGraphs(root, override));
-    return federateCheckRepos(repos, missing, opts);
+    const { repos, missing } = listWorkspaceRepos(root, override, opts.childCtxDir);
+    return federateCheckRepos(repos, missing, opts, opts.childCtxDir);
 }
 
 export function federateSkeletonRepos(repos, missing, file, opts = {}, contextDir = undefined) {
@@ -340,7 +352,8 @@ export function federateSkeletonRepos(repos, missing, file, opts = {}, contextDi
         const r = skeleton(dir, norm, { ...opts, contextDir });
         if (Array.isArray(r.files)) for (const f of r.files) matches.push({ label, r: { file: f, entries: r.entries.filter((e) => e.file === f) } });
         else if (r.entries.length > 0) matches.push({ label, r });
-        else if (r.note?.startsWith("ambiguous — matches:")) ambig.push(...r.note.slice(20).split(",").map((s) => `${label}/${s.trim()}`));
+        else if (Array.isArray(r.ambiguousMatches) && r.ambiguousMatches.length > 0) ambig.push(...r.ambiguousMatches.map((s) => `${label}/${s}`));
+        else if (r.note?.startsWith("ambiguous — matches:")) ambig.push(...r.note.slice("ambiguous — matches:".length).split(",").map((s) => s.trim()).filter(Boolean).map((s) => `${label}/${s}`));
     }
     if (matches.length === 1 && ambig.length === 0) {
         const { label, r } = matches[0];
@@ -348,16 +361,16 @@ export function federateSkeletonRepos(repos, missing, file, opts = {}, contextDi
     }
     if (matches.length === 0 && ambig.length === 0) return { file, entries: [], note: "no definitions indexed for this file" };
     if (opts.allMatches && ambig.length === 0) {
-        const sorted = [...matches].sort((a, b) => `${a.label}/${a.r.file}`.localeCompare(`${b.label}/${b.r.file}`));
+        const sorted = [...matches].sort((a, b) => compareUtf16(`${a.label}/${a.r.file}`, `${b.label}/${b.r.file}`));
         return { files: sorted.map(({ label, r }) => `${label}/${r.file}`), entries: sorted.flatMap(({ label, r }) => r.entries.map((e) => ({ ...e, file: `${label}/${e.file ?? r.file}` }))) };
     }
-    const allPaths = [...matches.map(({ label, r }) => `${label}/${r.file}`), ...ambig].sort();
+    const allPaths = [...matches.map(({ label, r }) => `${label}/${r.file}`), ...ambig].sort(compareUtf16);
     return { file, entries: [], note: `ambiguous — matches: ${allPaths.join(", ")}`, error: `ambiguous path "${file}" — matches: ${allPaths.join(", ")}` };
 }
 
 export function federateSkeleton(root, override, file, opts = {}) {
-    const { repos, missing } = listWorkspaceRepos(root, override);
-    return federateSkeletonRepos(repos, missing, file, opts);
+    const { repos, missing } = listWorkspaceRepos(root, override, opts.childCtxDir);
+    return federateSkeletonRepos(repos, missing, file, opts, opts.childCtxDir);
 }
 
 export function federateReadRepos(repos, missing, spanSpecs, opts = {}, contextDir = undefined) {
@@ -395,8 +408,9 @@ export function federateReadRepos(repos, missing, spanSpecs, opts = {}, contextD
         for (let i = 0; i < pooled.length; i++) {
             const orig = rawBlocks[i], fin = pooled[i];
             if (!orig || !fin || orig.error || fin.error || !fin.file || fin.endLine >= orig.endLine) continue;
-            const snap = getReadSnapshot(opts.readSnapshots, fin.file);
-            if (snap && Array.isArray(snap.ranges)) {
+            const trimSnapshot = () => {
+                const snap = getReadSnapshot(opts.readSnapshots, fin.file);
+                if (!Array.isArray(snap?.ranges)) return;
                 snap.ranges = snap.ranges
                     .map(([s, e]) => (s <= fin.endLine && e === orig.endLine ? [s, fin.endLine] : [s, e]))
                     .filter(([s, e]) => s <= e);
@@ -404,15 +418,17 @@ export function federateReadRepos(repos, missing, spanSpecs, opts = {}, contextD
                     snap.start = snap.ranges[0][0];
                     snap.end = snap.ranges[snap.ranges.length - 1][1];
                 }
-            }
+            };
+            if (opts.pendingSnapshots) opts.pendingSnapshots.push(trimSnapshot);
+            else trimSnapshot();
         }
     }
     return { blocks: pooled };
 }
 
 export function federateRead(root, override, spanSpecs, opts = {}) {
-    const { repos, missing } = listWorkspaceRepos(root, override);
-    return federateReadRepos(repos, missing, spanSpecs, opts);
+    const { repos, missing } = listWorkspaceRepos(root, override, opts.childCtxDir);
+    return federateReadRepos(repos, missing, spanSpecs, opts, opts.childCtxDir);
 }
 
 function childScopedSeenSpans(seenSpans, child) {
@@ -429,6 +445,9 @@ export function federateCallers(root, override, symbol, opts = {}) {
     const { repos, missing } = wgToRepos(root, loadWorkspaceGraphs(root, override));
     const direction = opts.direction ?? "in";
     const parsedDepth = parseWalkDepth(opts.depth, 1);
+    if (opts.depth !== undefined && Number.isNaN(parsedDepth)) {
+        throw new Error(`Invalid depth "${opts.depth}"`);
+    }
     const depth = Number.isNaN(parsedDepth) ? 1 : parsedDepth;
     const queries = (Array.isArray(symbol) ? symbol : [symbol]).flatMap((q) => String(q).split(",").map((s) => s.trim()).filter(Boolean));
     const blocks = [], jsonMatches = [];
@@ -466,7 +485,20 @@ export function federateCallers(root, override, symbol, opts = {}) {
 }
 
 export async function splitWorkspace(root, override, buildChild, onStart) {
-    const children = discoverWorkspaceChildren(root).slice().sort();
+    const parent = resolve(contextDirFor(root, override));
+    assertCacheTarget(root, parent);
+    const children = discoverWorkspaceChildren(root, override).slice().sort(compareUtf16);
+    if (children.length === 0) {
+        throw new Error(`No workspace child repositories discovered under ${root}; refusing to clear parent graph`);
+    }
+    const outputs = new Set([parent]);
+    for (const child of children) {
+        const repo = join(root, child);
+        const out = resolve(contextDirFor(repo));
+        if (outputs.has(out)) throw new Error(`Workspace repositories cannot share a Plexer cache: ${out}`);
+        assertCacheTarget(repo, out);
+        outputs.add(out);
+    }
     onStart?.({ children });
     for (const child of children) await buildChild(join(root, child), child);
     clearParentPlexer(root, override);
