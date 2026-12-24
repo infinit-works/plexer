@@ -48,18 +48,37 @@ function differingParts(a, b) {
     return [a.slice(start, a.length - end), b.slice(start, b.length - end)];
 }
 
-/** Renamed env keys as `OLD NEW`: a line of the edit changed in nothing but the key. Any other new key may be unrelated. */
-function renamedEnvKeys({ removedEnvKeys, addedEnvKeys }, beforeText, afterText) {
+const ENV_READ_RE = /(\b(?:env|environ|getenv|Getenv|LookupEnv|env::var)(?:\.get)?\W{1,4})([A-Z][A-Z0-9_]{3,})\b/g;
+const envLines = (text) => text.split('\n').filter((line) => line.search(ENV_READ_RE) >= 0);
+
+/** Env-reading lines from before the first edit of this task, because a rename can take several edits. */
+function firstEnvLines(state, task, id, beforeText) {
+    if (!state || !task) return envLines(beforeText);
+    if (state.envLinesBefore?.task !== task) state.envLinesBefore = { task, files: {} };
+    return (state.envLinesBefore.files[id] ??= envLines(beforeText).slice(0, 64));
+}
+
+/** Renamed env keys as `OLD NEW`: a line changed in nothing but the key. Any other new key may be unrelated. */
+function renamedEnvKeys(linesBefore, afterText) {
+    const linesAfter = envLines(afterText), shape = (line) => line.replace(ENV_READ_RE, '$1');
+    const gone = linesBefore.filter((line) => !linesAfter.includes(line)), fresh = linesAfter.filter((line) => !linesBefore.includes(line));
+    const keysOf = (line) => [...line.matchAll(ENV_READ_RE)].map((m) => m[2]);
+    const renamed = gone.flatMap((old) => fresh.filter((line) => shape(line) === shape(old))
+        .flatMap((line) => keysOf(old).map((key, i) => [key, keysOf(line)[i]])).filter(([key, newKey]) => key !== newKey));
+    return renamed;
+}
+
+/** Renamed env keys that code puts together from pieces: a line changed in nothing but the piece. */
+function renamedEnvPieces({ removedEnvKeys, addedEnvKeys }, beforeText, afterText) {
     if (!removedEnvKeys.length || !addedEnvKeys.length) return [];
     const afterLines = new Set(afterText.split('\n')), goneLines = beforeText.split('\n').filter((line) => !afterLines.has(line));
-    const becomes = (a, b) => goneLines.some((line) => line.includes(a) && afterLines.has(line.replaceAll(a, b)));
-    return removedEnvKeys.flatMap((key) => addedEnvKeys
-        .filter((newKey) => becomes(key, newKey) || becomes(...differingParts(key, newKey)))
-        .map((newKey) => `${key} ${newKey}`));
+    const becomes = ([a, b]) => goneLines.some((line) => line.includes(a) && afterLines.has(line.replaceAll(a, b)));
+    return removedEnvKeys.flatMap((key) => addedEnvKeys.map((newKey) => [key, newKey]))
+        .filter((pair) => becomes(pair) || becomes(differingParts(...pair)));
 }
 
 /** What the edit removed or newly requires, in the form the rechecker takes. Null when nothing others rely on changed. */
-function contractChange({ root, file, beforeText, afterText }, delta) {
+function contractChange({ root, file, beforeText, afterText }, delta, linesBefore) {
     const removedExports = [], signatureChanges = [];
     if (CONTRACT_CHECK_FILE_RE.test(file)) {
         const beforeExports = extractExportedSymbols(beforeText, file), afterExports = extractExportedSymbols(afterText, file);
@@ -81,7 +100,7 @@ function contractChange({ root, file, beforeText, afterText }, delta) {
     const addsWildcard = countWildcardPaths(afterText) > countWildcardPaths(beforeText);
     const change = {
         tokens: [...new Set([...extractRemovedCliFlags(beforeText, afterText), ...removedExports])].slice(0, 12),
-        renamedEnvKeys: delta ? renamedEnvKeys(delta, beforeText, afterText) : [],
+        renamedEnvKeys: [...new Set([...renamedEnvKeys(linesBefore, afterText), ...(delta ? renamedEnvPieces(delta, beforeText, afterText) : [])].map((pair) => pair.join(' ')))],
         signatureChanges: signatureChanges.slice(0, 6),
         requiredAdditions: [...new Set([...(delta?.addedRequiredCliFlags ?? []), ...(delta?.addedRequiredFields ?? [])])].slice(0, 8),
         requiredSchemaCols: delta?.addedSchemaCols ?? [],
@@ -113,7 +132,9 @@ const editedInPrompt = (state, root) => (state?.editedFilesInPrompt ?? [])
 export function findStaleLinks(state, root, { file, beforeText, afterText, links, mountPrefixes = [], task = null, delta }) {
     if (!root || !file || !beforeText || !afterText) return [];
     const targets = (links ?? []).filter((link) => VERIFIED_RELATIONS.has(link.relation) && link.path);
-    const change = targets.length ? contractChange({ root, file, beforeText, afterText }, delta === undefined ? contractDelta(root, file, beforeText, afterText, mountPrefixes) : delta) : null;
+    if (!targets.length) return [];
+    if (delta === undefined) delta = contractDelta(root, file, beforeText, afterText, mountPrefixes);
+    const change = contractChange({ root, file, beforeText, afterText }, delta, firstEnvLines(state, task, `${root}::${file}`, beforeText));
     if (!change) return [];
     let pending = state?.pendingDriftChecks ?? [];
     const findings = [], editedFiles = editedInPrompt(state, root);
