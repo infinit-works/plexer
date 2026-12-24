@@ -73,6 +73,14 @@ describe('shell edits from a subfolder', () => {
         [`${RENAME} src/price.js && cd /tmp && ls`, '', ''],
         [`${RENAME} src/price.js; cd ..; ls`, '', ''],
         [`cd "$(git rev-parse --show-toplevel)" && ${RENAME} src/price.js`, 'packages/web', ''],
+        [`(cd src && ${RENAME} price.js)`, '', ''],
+        [`(cd packages/web && ls) && ${RENAME} src/price.js`, '', ''],
+        [`(cd packages && (cd web && ls); cd ../src && ${RENAME} price.js) | cat`, '', ''],
+        [`{ cd src; ${RENAME} price.js; }`, '', ''],
+        [`pushd src && ${RENAME} price.js; popd`, '', ''],
+        [`pushd packages/web; popd; ${RENAME} src/price.js`, '', ''],
+        [`bash -c "cd src && ${RENAME} price.js"`, '', ''],
+        [`cd src && sh -lc "${RENAME} price.js"`, '', ''],
     ]) {
         test(`\`${command}\` run in ${start || 'the root'} and reported in ${end || 'the root'} is checked`, async (t) => {
             const repo = await makeRepo(t, { ...SHOP, 'packages/web/src/price.js': 'export const unrelated = 1;\n' }, { commit: true });
@@ -105,6 +113,15 @@ describe('shell edits from a subfolder', () => {
             assert.equal(repo.postTool('Bash', { command: `${cd} && ${RENAME} src/price.js` }, {}), '', cd);
         }
         assert.equal(repo.stop(), '');
+    });
+
+    test('a directory that a subshell or popd left does not count', async (t) => {
+        const repo = await makeRepo(t, SHOP, { commit: true });
+        repo.edit('src/price.js', 'function cost', 'function total');
+        repo.claude.prompt_id = 'prompt-2';
+        for (const lead of ['(cd src)', 'pushd src; popd', 'bash -c "cd src"', 'cd /tmp; (cd -)', 'pushd "$OTHER"']) {
+            assert.equal(repo.postTool('Bash', { command: `${lead}; ${RENAME} price.js` }, {}), '', lead);
+        }
     });
 
     test('a file of a nested project is not taken for the one at the same path here', async (t) => {

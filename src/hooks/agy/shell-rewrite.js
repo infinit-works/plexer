@@ -109,6 +109,7 @@ function splitShellSegments(cmd, mode = 'strict') {
     const s = mode === 'explore' ? cmd.trim().replace(TRAILING_HARMLESS_OR_RE, '').trim() : cmd.trim();
     if (!s) return null;
     const segments = [];
+    let inner = 0;
     const tail = scanShellOutsideQuotes(s, (state, raw, i, ch) => {
         const next = raw[i + 1];
         if (mode === 'strict' && /[|><`\n\r$(){}\~#]/.test(ch)) return -1;
@@ -116,6 +117,14 @@ function splitShellSegments(cmd, mode = 'strict') {
             if ((ch === '|' && next === '|') || /[<`$()#]/.test(ch)) return -1;
             if ((ch === '{' || ch === '}') && !isInsideSafeBraceTokenAt(raw, i)) return -1;
             if (ch === '~' && !isSafeLeadingTildeAt(raw, i)) return -1;
+        }
+        if (mode === 'loose' && (ch === '(' || ch === ')')) {
+            // A subshell gets segments of its own for its brackets. Any other bracket, as in `$(...)`, stays in the text.
+            if (ch === '(' ? state.cur.trim() : inner) { inner += ch === '(' ? 1 : -1; return null; }
+            if (state.cur.trim()) segments.push(state.cur.trim());
+            segments.push(ch);
+            state.cur = '';
+            return i;
         }
         if ((ch === '&' && next === '&') || ch === ';' || (mode === 'loose' && (ch === '|' || ch === '\n'))) {
             if (state.cur.trim()) segments.push(state.cur.trim());
@@ -1065,27 +1074,36 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
     const indexedSet = getIndexedPathLookup(graph)?.fileLike;
     if (!indexedSet?.size) return null;
     const hits = new Set(), realRoot = tryRealpath(root), reported = resolve(opts.execCwd ?? root);
-    // The host may report the directory from before or after the command, so every place it may be in is kept.
-    let dirs = [reported, root];
-    const enter = (rawDir) => { // An unknown directory leaves no place, so nothing is claimed about it.
+    const enter = (dirs, rawDir) => { // An unknown directory leaves no place, so nothing is claimed about it.
         if (rawDir === '$(git rev-parse --show-toplevel)') return [root];
         const dir = expandLeadingHomeTilde(rawDir);
         if (isAbsolute(dir)) return [dir];
-        if (!dirs.length || !dir || /^[-~]|[$`]/.test(dir)) return [];
+        if (!dirs.length || !dir || /^[-~+]|[$`]/.test(dir)) return [];
         return [...dirs.map((from) => resolve(from, dir)), reported];
     };
-    for (const seg of segments) {
-        const rawToks = tokenizeShellSegment(seg);
-        if (rawToks?.[0] === 'cd') {
-            dirs = enter(rawToks.slice(1).join(' '));
-            continue;
+    const walk = (parts, dirs) => {
+        const pushed = [], outer = [];
+        for (const seg of parts) {
+            if (seg === '(') { outer.push([dirs, pushed.length]); continue; }
+            if (seg === ')') { [dirs, pushed.length] = outer.pop() ?? [[], 0]; continue; }
+            const rawToks = tokenizeShellSegment(seg.replace(/^(?:(?:[{!]|then|do|else)\s+)+/, '')) ?? [], [prog] = rawToks;
+            if (prog === 'cd' || prog === 'pushd') {
+                if (prog === 'pushd') pushed.push(dirs);
+                dirs = enter(dirs, rawToks.slice(1).join(' '));
+                continue;
+            }
+            if (prog === 'popd') { dirs = pushed.pop() ?? []; continue; }
+            const u = rawToks.length ? unwrapEnvCommandTokens(rawToks) : null, rest = u?.rest ?? [];
+            const segDirs = u?.envCwd ? enter(dirs, u.envCwd) : dirs;
+            const script = /^(?:\S*\/)?(?:ba|z|da)?sh$/.test(rest[0]) ? rest[rest.findIndex((token) => /^-[a-z]*c$/.test(token)) + 1 || rest.length] : null;
+            if (script) walk(splitShellSegments(script, 'loose') ?? [], segDirs);
+            const resTarget = (raw) => resolveIndexedTargetArg(raw, segDirs, realRoot, indexedSet);
+            const redirects = includeRedirects ? extractUnquotedRedirectTargets(seg).map(resTarget).filter(Boolean) : [];
+            for (const rel of [...redirects, ...detectShellSourceEditInSegment(u?.rest, resTarget, includeRedirects)]) hits.add(rel);
         }
-        const u = rawToks?.length ? unwrapEnvCommandTokens(rawToks) : null;
-        const segDirs = u?.envCwd ? enter(u.envCwd) : dirs;
-        const resTarget = (raw) => resolveIndexedTargetArg(raw, segDirs, realRoot, indexedSet);
-        const redirects = includeRedirects ? extractUnquotedRedirectTargets(seg).map(resTarget).filter(Boolean) : [];
-        for (const rel of [...redirects, ...detectShellSourceEditInSegment(u?.rest, resTarget, includeRedirects)]) hits.add(rel);
-    }
+    };
+    // The host may report the directory from before or after the command, so every place it may be in is kept.
+    walk(segments, [reported, root]);
     return hits.size ? { repoKey: normalizeRelFile(root), files: [...hits].sort() } : null;
 }
 
