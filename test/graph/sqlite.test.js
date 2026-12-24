@@ -1093,7 +1093,6 @@ test("Task 4: daemon awaitPendingRepoBuildForCli awaits read-only CLI bounded to
         let slowTimer = null;
         const slowJob = new Promise((r) => {
             slowTimer = setTimeout(r, 900);
-            slowTimer.unref();
         });
         const state2 = {
             repoRefreshChains: new Map([[root, slowJob]]),

@@ -392,11 +392,14 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
         // Crash-window atomicity: if writeGraph fails after SQLite tx commits, the next buildGraph must recover and not trust stale wiring.json
         const graphDir = join(incRepo, "plexer", ".graph");
         writeFileSync(join(incRepo, "src", "addedLater.ts"), "export function addedLaterFn() { return 42; }\n");
-        chmodSync(graphDir, 0o555);
+        // A directory in the way blocks the final rename for every user, root included.
+        const wiring = join(graphDir, "wiring.json");
+        rmSync(wiring);
+        mkdirSync(join(wiring, "blocker"), { recursive: true });
         try {
             await assert.rejects(() => buildGraph(incRepo, { exportWiring: true }));
         } finally {
-            chmodSync(graphDir, 0o755);
+            rmSync(wiring, { recursive: true, force: true });
         }
         await buildGraph(incRepo, { exportWiring: true });
         const recoveredG = JSON.parse(readFileSync(join(graphDir, "wiring.json"), "utf8"));

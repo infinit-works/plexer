@@ -1,6 +1,6 @@
 import test, { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -20,7 +20,9 @@ import { detectTestRunner, runImpactTests } from "../../src/test-runner/impact-t
 import { resolveSymbolIdentifierPos } from "../../src/lsp/fuse.js";
 import { createHeadTailCapture, spawnCaptured } from "../../src/exec/run.js";
 import { compressCommandOutput, shouldAutoCompressCommand } from "../../src/exec/compress.js";
+import { resolveBinary } from "../../src/util/binary.js";
 import { contextDirFor } from "../../src/util/paths.js";
+import { isPidAlive, waitFor } from "../helpers/process.js";
 import { invalidateSpanIfModified, stampSeenMtime } from "../../src/util/spans.js";
 import { formatLeanTurn0 } from "../../src/hooks/format.js";
 import { queryMultiWorkspaceContext } from "../../src/hooks/agy/multi-workspace.js";
@@ -230,16 +232,6 @@ process.exit(2);
 let tmpRoot;
 let mockServerPath;
 let mockCliTscPath;
-
-function isPidAlive(pid) {
-    if (!pid || !Number.isInteger(pid)) return false;
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch {
-        return false;
-    }
-}
 
 async function waitForPidExit(pid, timeoutMs = 2000) {
     const deadline = Date.now() + timeoutMs;
@@ -949,17 +941,7 @@ test('createJsonRpcLspClient cleans up descendant process-group children on shut
 
     await client.shutdown({ timeoutMs: 800 });
 
-    const waitDead = Date.now() + 1500;
-    let alive = true;
-    while (Date.now() < waitDead) {
-        try {
-            process.kill(grandchildPid, 0);
-            await new Promise((r) => setTimeout(r, 25));
-        } catch {
-            alive = false;
-            break;
-        }
-    }
+    const alive = !(await waitFor(() => !isPidAlive(grandchildPid)));
     assert.equal(alive, false, `grandchild PID ${grandchildPid} should be terminated with LSP process group`);
 });
 
@@ -1651,9 +1633,18 @@ describe("Phase 2A — Move Fixes (src/edit/move.js)", () => {
 });
 
 describe("Phase 2A — Impact Test Runner Fixes (src/test-runner/impact-test.js)", () => {
-    it("falls through stub package.json, preserves Node flags, respects supportsFileArgs: false, excludes fixtures, and runs unittest", async () => {
+    it("falls through stub package.json, preserves Node flags, respects supportsFileArgs: false, excludes fixtures, and runs unittest", async (t) => {
         // 1. Fall through stub package.json to Python unittest
         await withTempDir("plexer-it-py-", async (repo) => {
+            // An installed pytest would win over unittest, so expose only python3 and node.
+            const toolDir = join(repo, ".tools");
+            mkdirSync(toolDir);
+            for (const tool of ["python3", "node"]) symlinkSync(resolveBinary(tool), join(toolDir, tool));
+            const realPath = process.env.PATH;
+            process.env.PATH = toolDir;
+            const restorePath = () => { process.env.PATH = realPath; clearBinaryCache(); };
+            t.after(restorePath);
+            clearBinaryCache();
             writeFiles(repo, {
                 "package.json": JSON.stringify({ name: "poly", scripts: { test: "echo \"Error: no test specified\" && exit 1" } }),
                 "pkg/math_ops.py": "def add(a, b):\n    return a + b\n",
@@ -1681,6 +1672,7 @@ describe("Phase 2A — Impact Test Runner Fixes (src/test-runner/impact-test.js)
             assert.deepEqual(runTargeted.coupledTests, ["tests/test_math.py"], "conftest.py must be excluded");
             // unittest targets are passed as dotted module names (portable across Python versions)
             assert.equal(runTargeted.command, "python3 -m unittest tests.test_math");
+            restorePath();
         });
 
         // 2. Detects .venv/bin/pytest when present

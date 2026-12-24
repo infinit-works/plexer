@@ -404,7 +404,8 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             "for (let i = 1; i <= 260; i++) console.log('FAIL case-' + i + ' AssertionError: ' + 'y'.repeat(50));",
             "for (let i = 1; i <= 24; i++) console.log('EXEC_TAIL_SENTINEL_' + i);",
             "console.log('Summary: 260 failed');",
-            "process.exit(1);",
+            // process.exit() would truncate Node's own piped output under load.
+            "process.exitCode = 1;",
         ].join(" ");
         const execRes = await runExecCommand(
             ["--max-bytes", "6000", "--no-cache", "--", process.execPath, "-e", script],

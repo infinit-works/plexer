@@ -9,6 +9,7 @@ import { createSpeculativeOracle } from "../../src/blast/oracle/speculative.js";
 import { createWorkingCapsuleStore, formatConflictWarning, isTestOrScratchPath } from "../../src/daemon/working-capsule.js";
 import { clearPrewarmedHealthChecks, getHealthCheckCacheKey, getPrewarmedHealthCheck, runHealthCheck } from "../../src/health/index.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
+import { waitFor } from "../helpers/process.js";
 
 describe("detectors: rules", () => {
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
@@ -752,7 +753,7 @@ describe("Wave 6 — (b) Per-file detector cache & <5ms prewarmed health check",
                 }),
             });
             oracle.scheduleWarm(tmp, 7, 1, null);
-            await new Promise((r) => setTimeout(r, 30));
+            await waitFor(() => getPrewarmedHealthCheck(tmp, { ...optsBase, speculativeOracle: oracle, graphRev: 1 }));
 
             // Matching (editGen, gitHead, opts) hits oracle immediately in <5ms
             const hitDirect = getPrewarmedHealthCheck(tmp, { ...optsBase, speculativeOracle: oracle, graphRev: 1 });

@@ -26,6 +26,11 @@ import { runImpactTests } from "../../src/test-runner/impact-test.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
 import { emptyAgySession } from "../../src/hooks/session.js";
+import { isPidAlive } from "../helpers/process.js";
+
+// Node 22 only knows the experimental spelling.
+const ISOLATION_NONE = Number(process.versions.node.split(".")[0]) >= 24
+    ? "--test-isolation=none" : "--experimental-test-isolation=none";
 
 /**
  * Wave 2 tests for `health-blast-mcp`:
@@ -330,15 +335,6 @@ function makeTempRepo(files, prefix = "plexer-w2-") {
     return dir;
 }
 
-function isPidAlive(pid) {
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch (err) {
-        return err?.code === "EPERM";
-    }
-}
-
 async function waitForCondition(fn, timeoutMs = 4000, stepMs = 40) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -451,7 +447,7 @@ describe("Worker 2 Review Fixes — Blast, Edit, Exec, LSP & Test-Runner", () =>
     it("#12: impact-test kills orphaned grandchild process groups after leader exit and leaks zero process listeners", { skip: process.platform === "win32" }, async (t) => {
         const pidFile = join(tmpdir(), `plexer-w2-grandchild-${process.pid}-${Date.now()}.pid`);
         const repo = makeTempRepo({
-            "package.json": JSON.stringify({ name: "orphan-test", type: "module", scripts: { test: "node --test --test-isolation=none" } }),
+            "package.json": JSON.stringify({ name: "orphan-test", type: "module", scripts: { test: `node --test ${ISOLATION_NONE}` } }),
             "src/mod.js": "export const val = 1;\n",
             "test/orphan.test.js": [
                 'import test from "node:test";',
