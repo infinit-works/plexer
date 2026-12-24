@@ -620,6 +620,61 @@ function analyzeParams(rawParams, lang, { isMethod = false, bodyPreview = '' } =
     };
 }
 
+/** The body after a parameter list: a block, or the expression of an arrow function. */
+function jsBodyAfter(text, close) {
+    const start = /^[^{;]{0,220}?(?:=>\s*(?!\{|\s)|(?=\{))/.exec(text.slice(close + 1, close + 400));
+    if (!start) return '';
+    const at = close + 1 + start[0].length;
+    if (text[at] === '{') return text.slice(at, findBalancedClose(text, at, '{', '}') + 1);
+    return /^[^;\n]*/.exec(text.slice(at))[0];
+}
+
+/** Where a function declared in this text has its parameter list. */
+function findLocalParams(text, name) {
+    const decl = new RegExp(`^[ \\t]*(?:export\\s+)?(?:(?:async\\s+)?function\\s*\\*?\\s*${name}\\s*|(?:const|let|var)\\s+${name}\\s*=\\s*(?:async\\s*)?)(?=\\()`, 'm').exec(text);
+    if (!decl) return null;
+    const open = decl.index + decl[0].length;
+    return { open, close: findBalancedClose(text, open) };
+}
+
+/**
+ * Whether a call without this parameter still works. JavaScript passes undefined, which is harmless
+ * where the value is only handed on, compared, or checked first. An unused parameter is not finished yet.
+ */
+function toleratesMissing(text, close, name, seen = new Set()) {
+    const body = jsBodyAfter(text, close), id = `(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`;
+    if (!new RegExp(id).test(body) || new RegExp(`!\\s*${id}[^\\n]*\\)\\s*\\{?\\s*throw\\b`).test(body)) return false;
+    if (new RegExp(`(?:\\bif\\s*\\(|!)\\s*${id}|${id}\\s*(?:\\?\\?|\\|\\||&&|\\?(?!\\.))`).test(body)) return true;
+    if (new RegExp(`${id}\\s*(?:\\.(?!\\.)|[\\[(*/%+-])|(?:[*/%+-]|\\$\\{|\\.\\.\\.|\\bof\\b|\\bin\\b)\\s*${id}`).test(body)) return false;
+    // Handed on: a local function decides whether it needs the value.
+    for (const call of body.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?=\()/g)) {
+        const open = call.index + call[0].length, callee = seen.has(call[1]) ? null : findLocalParams(text, escapeRegExp(call[1]));
+        if (!callee) continue;
+        const at = splitTopLevel(body.slice(open + 1, findBalancedClose(body, open))).findIndex((arg) => arg.trim() === name);
+        const param = at < 0 ? null : splitTopLevel(text.slice(callee.open + 1, callee.close))[at]?.trim();
+        if (param && /^[\w$]+$/.test(param) && !toleratesMissing(text, callee.close, param, new Set([...seen, call[1]]))) return false;
+    }
+    return true;
+}
+
+function analyzeJsParams(text, open, close, opts = {}) {
+    const rawParams = text.slice(open + 1, close);
+    const info = analyzeParams(rawParams, 'js', { ...opts, bodyPreview: extractLeadingBodyPreview(text, close, 'js') });
+    const countNeeded = () => {
+        const params = splitTopLevel(rawParams).map((param) => param.trim());
+        let needed = info.minRequiredArgs;
+        // A type annotation or a destructured parameter is a requirement of its own.
+        while (/^[\w$]+$/.test(params[needed - 1] ?? '') && toleratesMissing(text, close, params[needed - 1])) needed--;
+        return needed;
+    };
+    return { ...info, countNeeded };
+}
+
+/** The export with only the arguments its callers cannot leave out. Reads function bodies, so it runs only when the count grew. */
+export function withNeededArgs(info, beforeMinArgs) {
+    return info?.countNeeded && info.minRequiredArgs > beforeMinArgs ? { ...info, minRequiredArgs: info.countNeeded() } : info;
+}
+
 function recordExport(map, info) {
     const prev = map.get(info.name);
     if (!prev || (!prev.callable && info.callable)) { map.set(info.name, info); return; }
@@ -645,14 +700,14 @@ function parseJsCallableRhs(text, eqIdx) {
     const fnM = /^(?:async\s+)?function\s*\*?\s*(?:[A-Za-z_$]\w*)?/.exec(rest);
     if (fnM) {
         const open = skipOptionalGenerics(text, i + fnM[0].length), close = findBalancedClose(text, open);
-        if (close > open) return analyzeParams(text.slice(open + 1, close), 'js', { bodyPreview: extractLeadingBodyPreview(text, close, 'js') });
+        if (close > open) return analyzeJsParams(text, open, close);
     }
     const asyncM = /^(?:async\s+)?/.exec(rest);
     const arrowOpen = skipOptionalGenerics(text, i + (asyncM ? asyncM[0].length : 0));
     if (text[arrowOpen] === '(') {
         const close = findBalancedClose(text, arrowOpen);
         if (close > arrowOpen && /^\s*(?::[\s\S]{0,120}?)?=>/.test(text.slice(close + 1, close + 160))) {
-            return analyzeParams(text.slice(arrowOpen + 1, close), 'js', { bodyPreview: extractLeadingBodyPreview(text, close, 'js') });
+            return analyzeJsParams(text, arrowOpen, close);
         }
     }
     if (/^(?:async\s+)?[A-Za-z_$]\w*\s*=>/.test(rest)) return { callable: true, minRequiredArgs: 1, hasRest: false, maxArgs: 1 };
@@ -672,7 +727,7 @@ function extractJsClassMembers(body, className, exportsMap) {
         if (!m) continue;
         const open = skipOptionalGenerics(body, i + m[0].length), close = findBalancedClose(body, open);
         if (close <= open || !/^\s*(?::[^{;\n]*)?\{/.test(body.slice(close + 1, close + 120))) continue;
-        const sig = analyzeParams(body.slice(open + 1, close), 'js', { isMethod: true, bodyPreview: extractLeadingBodyPreview(body, close, 'js') });
+        const sig = analyzeJsParams(body, open, close, { isMethod: true });
         if (m[3] === 'constructor') ctorSig = sig;
         else if (m[1] !== 'private' && m[1] !== 'protected' && !m[2] && !m[3].startsWith('#') && !JS_SKIP_METHODS.has(m[3])) {
             recordExport(exportsMap, { name: `${className}.${m[3]}`, bareName: m[3], kind: 'method', isMethod: true, ...sig });
@@ -709,7 +764,7 @@ function parseJsTopLevelDecl(line, pos, { stripped, exportsMap, locals, aliases 
     if (fnM) {
         const open = skipOptionalGenerics(stripped, pos + fnM[0].length), close = findBalancedClose(stripped, open);
         if (close > open) {
-            const info = { name: fnM[2], kind: 'function', ...analyzeParams(stripped.slice(open + 1, close), 'js', { bodyPreview: extractLeadingBodyPreview(stripped, close, 'js') }) };
+            const info = { name: fnM[2], kind: 'function', ...analyzeJsParams(stripped, open, close) };
             locals.set(fnM[2], info);
             if (fnM[1]) {
                 recordExport(exportsMap, info);
@@ -840,8 +895,8 @@ function extractJsExports(text) {
     let depth = 0;
 
     forEachLine(stripped, (line, pos, end) => {
-        // Braces inside a regex can throw the count off. An export is only legal at the top level.
-        if (/^export\b/.test(line)) depth = 0;
+        // Braces inside a regex can throw the count off. An unindented export is at the top level.
+        if (/^(?:export|module\.exports)\b/.test(line)) depth = 0;
         if (depth === 0 && !parseJsTopLevelDecl(line, pos, state)) {
             parseJsExportForm(line, pos, state);
         }

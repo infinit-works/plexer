@@ -11,7 +11,7 @@ import { lacksFlag, linesWithoutComments, programRuns } from './commands.js';
 import { findRemovedUses } from './removed-uses.js';
 import {
     MAX_ORACLE_FILE_BYTES, extractExportedSymbols, findBalancedClose, langForFile,
-    maskLineStringsAndComments, splitTopLevel, stripCommentsPreserveLines,
+    maskLineStringsAndComments, splitTopLevel, stripCommentsPreserveLines, withNeededArgs,
 } from './exports.js';
 import { LOADED, callableNames, inspectArityCallOnLine, isStillProvided, localNames, parseImportBindings, usePattern } from './callers.js';
 
@@ -87,7 +87,7 @@ export function recheckContractCallers(rootDir, finding) {
     const { file, symbol, callers } = finding;
     const source = readOracleFile(rootDir, file);
     if (source === null) return null;
-    const info = extractExportedSymbols(source, file).get(symbol);
+    const info = withNeededArgs(extractExportedSymbols(source, file).get(symbol), finding.beforeMinArgs);
     if (!info && isStillProvided(rootDir, file, source, symbol)) return null;
     if (info && Number.isInteger(finding.beforeMinArgs) && !info.callable) return null;
     if (info && !(info.minRequiredArgs > finding.beforeMinArgs)) return [];
@@ -203,7 +203,7 @@ function collectSignatureDrift(signatureChanges, { rootDir, file, artifactPath, 
     const out = [];
     for (const sc of signatureChanges) {
         const sym = sc?.symbol;
-        const cur = sym ? afterMap.get(sym) : null;
+        const cur = sym ? withNeededArgs(afterMap.get(sym), sc.beforeMinArgs) : null;
         if (!cur?.callable) continue;
         const reqGrew = Number.isInteger(sc.beforeMinArgs) && cur.minRequiredArgs > sc.beforeMinArgs;
         const newReqKeys = (cur.requiredObjectKeys ?? []).filter((k) => !(sc.beforeRequiredObjectKeys ?? []).includes(k));

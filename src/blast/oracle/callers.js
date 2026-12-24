@@ -11,7 +11,7 @@ import { escapeRegExp, normalizeRelFile, resolveSafeRepoFile, spanRange } from '
 import {
     CALLER_RELATIONS, DIRECT_CALL_RELATIONS, MAX_ORACLE_FILE_BYTES,
     extractExportedSymbols, findBalancedClose, langForFile, maskLineStringsAndComments,
-    mayStillExport, splitTopLevel, stripCommentsPreserveLines,
+    mayStillExport, splitTopLevel, stripCommentsPreserveLines, withNeededArgs,
 } from './exports.js';
 
 const IMPORT_RELATIONS = new Set(['imports', 'reexports']);
@@ -385,6 +385,8 @@ function buildContractOracleContext(rootDir, normRel, graph) {
     /** The caller's current code without comments. Null when it does not mention `name`. */
     const readCaller = (file, name) => {
         const raw = cached(rawTexts, file, () => {
+            // Only TypeScript reads a declaration file.
+            if (/\.d\.[mc]?ts$/.test(normRel) && !/\.[mc]?tsx?$/.test(file)) return null;
             const safe = file && file !== normRel ? resolveSafeRepoFile(absRoot, realRoot, file, { maxBytes: MAX_ORACLE_FILE_BYTES }) : null;
             return safe ? tryReadFileSync(safe.realFile) : null;
         });
@@ -497,7 +499,7 @@ export function detectBreakingContracts(rootDir, relFile, beforeText, afterText,
     const findings = [];
     for (const [symbol, before] of beforeExports) {
         if (findings.length >= maxFindings) break;
-        const after = afterExports.get(symbol), viaDefault = Boolean(before.onDefault) && defaultIsPlain;
+        const after = withNeededArgs(afterExports.get(symbol), before.minRequiredArgs), viaDefault = Boolean(before.onDefault) && defaultIsPlain;
         if (!after) {
             if (isStillProvided(rootDir, normRel, afterText, symbol, { afterExports, beforeExports })) continue;
             const callers = findRemovedExportCallers(ctx, symbol, before, viaDefault, maxCallersPerFinding);

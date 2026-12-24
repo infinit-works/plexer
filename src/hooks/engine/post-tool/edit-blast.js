@@ -595,7 +595,8 @@ function attachConfidenceTagToImpact(advisory, tag, maxBytes) {
 
 function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, staleFindings, lspLine, radarLine, maxBytes }) {
     const contractLine = contractBreaks.length ? formatContractBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) }) : null;
-    const staleLines = formatStaleFindings(staleFindings, { maxBytes: Math.min(420, maxBytes) });
+    const broken = new Set(contractBreaks.flatMap((b) => b.callers.map((c) => `${c.file}:L${c.line}`)));
+    const staleLines = formatStaleFindings(staleFindings.filter((f) => !broken.has(`${f.path}:L${f.line}`)), { maxBytes: Math.min(420, maxBytes) });
     // Do not list a place again when a line above already says what is wrong with it.
     const places = `${contractLine ?? ''} ${staleLines ?? ''}`.split(/[\s,]+/);
     const shown = new Set(places), shownFiles = new Set(places.map((place) => place.replace(/:L\d+$/, '')));

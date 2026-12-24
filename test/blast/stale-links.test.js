@@ -412,7 +412,7 @@ describe('a removed export', () => {
             (repo) => repo.edit('app/main.py', 'application', 'service'), /Dockerfile:L3 still uses application/],
         ['shares its name with a key in a file that loads the module', { 'pages/Home.jsx': HOME, 'app.js': 'const Home = lazy(() => import("./pages/Home.jsx"));\nexport const routes = [\n    { path: "/", component: Home, title: "Start" },\n];\ndocument.title = "x";\n' },
             (repo) => repo.edit('pages/Home.jsx', 'export const title = "Home";\n', '')],
-        ...Object.entries(lazyUses).map(([name, loader]) => [`is used through ${name}`, { 'src/plugin.js': PLUGIN, 'src/loader.js': loader }, rename, /loader\.js:L3 still uses setup/]),
+        ...Object.entries(lazyUses).map(([name, loader]) => [`is used through ${name}`, { 'src/plugin.js': PLUGIN, 'src/loader.js': loader }, rename, /⚠ .*loader\.js:L3/]),
         ['shares its name with an export of a module loaded beside it', { 'src/plugin.js': PLUGIN, 'src/other.js': PLUGIN,
             'src/loader.js': 'export async function run() {\n    const [plugin, other] = await Promise.all([import("./plugin.js"), import("./other.js")]);\n    return other.setup(plugin);\n}\n' }, rename],
         ['is used by a loader of every plugin', { 'src/plugins/tax.js': PLUGIN,

@@ -209,6 +209,46 @@ describe('a module value that is used on the spot', () => {
     ]);
 });
 
+describe('a new parameter that callers may leave out', () => {
+    const files = { 'price.js': 'export function cost(base) {\n    return base * 2;\n}\n', 'buyer.js': BUYER };
+    const body = (...lines) => write('price.js', `const scale = (n, rate) => n * rate;\nconst log = (n, tag) => print(n, tag);\nexport function cost(base, extra) {\n${lines.map((line) => `    ${line}\n`).join('')}}\n`);
+    const breaks = /needs 2 args, got 1\) -> buyer\.js:L2/;
+    check([
+        ['is only handed on', files, body('return fetch(base, extra);')],
+        ['is handed to a local function that does not need it', files, body('return log(base, extra);')],
+        ['is only compared', files, body("return extra === 'go' ? base : base * 2;")],
+        ['has a fallback', files, body('const rate = extra ?? 2;', 'return base * rate;')],
+        ['is checked before it is read', files, body('return extra ? base * extra.rate : base;')],
+        ['is read with optional chaining', files, body('return extra?.free ? 0 : base;')],
+        ['is calculated with', files, body('return base * extra;'), breaks],
+        ['has a member read', files, body('return base * extra.rate;'), breaks],
+        ['is called', files, body('return extra(base);'), breaks],
+        ['is handed to a local function that needs it', files, body('return scale(base, extra);'), breaks],
+        ['throws when missing', files, body('if (!extra) throw new Error("extra is required");', 'return base;'), breaks],
+        ['has a type', { 'price.ts': files['price.js'].replace('base)', 'base: number)'), 'buyer.ts': BUYER.replace('.js', '') },
+            write('price.ts', 'export function cost(base: number, extra: string) {\n    return fetch(base, extra);\n}\n'), /needs 2 args, got 1\) -> buyer\.ts:L2/],
+    ]);
+});
+
+describe('module.exports below a regex with a brace', () => {
+    const lib = (extra) => `${extra}function cost(base) {\n    return base;\n}\nmodule.exports = {\n    cost: (...args) => cost(...args),\n};\n`;
+    check([['still exports', { 'price.js': lib(''), 'buyer.js': 'const price = require("./price");\nprice.cost(2);\n' }, write('price.js', lib('const OPEN = /[{"]/;\n'))]]);
+});
+
+describe('a declaration file', () => {
+    const files = (buyer) => ({ 'price.js': PRICE, 'price.d.ts': 'export function cost(base: number): number;\nexport function tax(base: number): number;\n', ...buyer });
+    const drop = edit('price.d.ts', 'export function cost(base: number): number;\n', '');
+    check([
+        ['does not break JavaScript', files({ 'buyer.js': BUYER }), drop],
+        ['breaks TypeScript', { 'price.d.ts': files()['price.d.ts'], 'buyer.ts': BUYER.replace('./price.js', './price') }, drop, /cost \(removed export\) -> buyer\.ts:L2/],
+    ]);
+});
+
+test('names a broken place once', async (t) => {
+    const repo = await makeRepo(t, { 'price.js': PRICE, 'load.js': 'export async function run() {\n    const price = await import("./price.js");\n    return price.cost(1);\n}\n' });
+    assert.equal(repo.edit('price.js', 'cost(base)', 'total(base)').match(/load\.js:L3/g).length, 1);
+});
+
 test('a large caller takes no longer than its size', async (t) => {
     const row = (_, i) => `    { id: ${i}, label: "a generated row", value: price.RATE + ${i} },\n`;
     const table = (rows) => `import * as price from "./price.js";\nexport const rows = [\n${Array.from({ length: rows }, row).join('')}];\nexport const first = price.cost(1, 2);\n`;

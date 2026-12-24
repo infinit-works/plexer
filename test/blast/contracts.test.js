@@ -765,7 +765,7 @@ test('v4.9 Wave 4: method-aware HTTP/OpenAPI routing, 1-hop barrel oracle, and r
 
     // 2. 1-hop re-export barrel contract oracle
     const implBefore = 'export function computeTax(amount) { return amount * 0.1; }\n';
-    const implAfter = 'export function computeTax(amount, region) { return amount * (region ? 0.2 : 0.1); }\n';
+    const implAfter = 'export function computeTax(amount, region) { return amount * region.rate; }\n';
     writeFileSync(join(repo, 'src', 'core', 'tax.js'), implBefore, 'utf8');
     writeFileSync(join(repo, 'src', 'core', 'index.js'), 'export { computeTax } from "./tax.js";\n', 'utf8');
     writeFileSync(join(repo, 'src', 'checkout.js'), 'import { computeTax } from "./core/index.js";\nexport function run(x) { return computeTax(x); }\n', 'utf8');
