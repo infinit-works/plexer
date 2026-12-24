@@ -6,22 +6,22 @@ import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
-import { ARTIFACT_LINK_RELATIONS, collectCoupledEdges, computeInDegree, isArtifactNode } from "../context/symbol-query.js";
+import { collectCoupledEdges, computeInDegree, isArtifactNode } from "../context/symbol-query.js";
 import { canonicalFileStem } from "../context/test-links.js";
 import { containerLangOf, extractContainer } from "../graph/container.js";
-import { extractFile, languageLabelOf } from "../graph/extract.js";
+import { extractFile, languageOf } from "../graph/extract.js";
 import { extractGeneric, genericLangOf } from "../graph/generic.js";
 import { artifactLinksForTarget, collectTransitiveIncomingArtifactLinks, impactOfMany, parseWalkDepth } from "../graph/traverse.js";
-import { isFileLikeNode } from "../util/fs.js";
-import { qualifiedName } from "../util/graph-types.js";
-import { queryCochangePartners } from "../ask/git-history.js";
-import { analyzeGitHistory, untouchedCoChanges } from "../util/git-history.js";
+import { isFileLikeNode, tryRealpath } from "../util/fs.js";
+import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge, qualifiedName } from "../util/graph-types.js";
+import { analyzeGitHistory, queryCochangePartners, untouchedCoChanges } from "../storage/git-history.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { globToRegExp, isTestPath, pushMap, toPosixPath } from "../util/paths.js";
 import { readUtf8Cached } from "../util/read-cache.js";
+import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile } from "../util/spans.js";
 import { readJson } from "../util/state.js";
-import { buildConfidenceTiers } from "./confidence.js";
-import { detectBreakingContracts } from "./contract-oracle.js";
+import { buildConfidenceTiers } from "../util/confidence.js";
+import { detectBreakingContracts } from "./oracle/callers.js";
 import { changedFiles, readPreImageFile, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
 import { escapeRegExp, spanRange } from "./evidence.js";
 import { parseLayerRuleEntry } from "./layer-rules.js";
@@ -36,16 +36,22 @@ const PREIMAGE_ARROW_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$]\w*)
 const PREIMAGE_GO_FUNC_RE = /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)/;
 const PREIMAGE_PY_DECL_RE = /^\s*(?:async\s+)?(?:(def)|(class))\s+([A-Za-z_]\w*)/;
 const PREIMAGE_GENERIC_DECL_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:(function\*?|def|fn)|(class|struct|interface|trait|enum|type))\s+([A-Za-z_$]\w*)/;
-const ARTIFACT_OR_SCHEMA_PATH_RE = /\.(?:sql|prisma|proto|ya?ml|json|html?|md|mdx|toml|xml)$/i;
+const ARTIFACT_OR_SCHEMA_PATH_RE = /\.(?:sql|prisma|proto|graphql|gql|ya?ml|json|html?|md|mdx|toml|xml)$/i;
 const MAX_DEP_BARREL_HOPS = 6;
 const MAX_AREAS = 5;
 const BLAST_TEST_TIER_RANK = { symbol_call: 3, module_import: 2, stem_companion: 1 };
 const POST_EDIT_REL_RANK = { calls: 0, reexports: 1, implements: 2, extends: 3, references: 4, imports: 5 };
 const TEST_SOFT_DRIFT_RELATIONS = new Set(["dynamic_load", "mount_link", "manifest_link"]);
 
-const isBlastWalkEdge = (e) => e.relation !== "contains" && !ARTIFACT_LINK_RELATIONS.has(e.relation);
+const isBlastWalkEdge = (e) => e.relation !== "contains" && !NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation);
 const isTestOnly = (mod) => mod.files.length > 0 && mod.files.every((f) => isTestPath(f));
-const emptyIndex = () => ({ hasConcepts: false, labelOf: (p) => p, conceptOf: () => null });
+const emptyIndex = () => ({ conceptOf: () => null });
+
+function blastGraphStamp(graph) {
+    const nodes = graph?.nodes ?? [];
+    const edges = graph?.edges ?? [];
+    return `${nodes.length}\0${edges.length}\0${nodes[0]?.id ?? ""}\0${nodes[nodes.length - 1]?.id ?? ""}\0${edges[0]?.source ?? ""}\0${edges[edges.length - 1]?.target ?? ""}`;
+}
 
 function seedsForFile(symbols, ranges) {
     if (!symbols?.length) return [];
@@ -53,7 +59,7 @@ function seedsForFile(symbols, ranges) {
     for (const r of ranges) {
         const anchor = r.rawStart ?? r.start;
         const overlapping = r.pureDeletion
-            ? symbols.filter((s) => s.start <= anchor && anchor < s.end)
+            ? symbols.filter((s) => (anchor === 0 ? s.start === 1 : s.start <= anchor && anchor < s.end))
             : symbols.filter((s) => s.start <= r.end && s.end >= r.start);
         for (const s of overlapping) {
             if (!overlapping.some((o) => o !== s && o.start >= s.start && o.end <= s.end && (o.start > s.start || o.end < s.end))) {
@@ -186,8 +192,9 @@ function buildScanBlastGraphView(graph, byId) {
 }
 
 function indexBlastGraphNodes(graph) {
+    const stamp = blastGraphStamp(graph);
     const cached = graph._blastIndex;
-    if (cached && cached.nodeLen === graph.nodes.length && cached.edgeLen === graph.edges.length) return cached.idx;
+    if (cached && cached.stamp === stamp) return cached.idx;
     const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
     const outDesc = Object.getOwnPropertyDescriptor(graph, "_outEdges");
     const outEdges = outDesc && outDesc.get === undefined && graph._outEdges ? graph._outEdges : null;
@@ -195,7 +202,7 @@ function indexBlastGraphNodes(graph) {
         ? buildIndexedBlastGraphView(graph, byId, graph._nodesByPath, graph._inEdges, outEdges)
         : buildScanBlastGraphView(graph, byId);
     Object.defineProperty(graph, "_blastIndex", {
-        value: { nodeLen: graph.nodes.length, edgeLen: graph.edges.length, idx },
+        value: { stamp, idx },
         enumerable: false, configurable: true, writable: true,
     });
     return idx;
@@ -215,7 +222,18 @@ const stripImportExtAndIndex = (p) =>
         .replace(/\.(?:[cm]?[jt]sx?|pyi?|go|rs|java|rb|lua|luau|sol|ex|exs|dart|scala|sc|cs|ml|mli|zig|clj[cs]?|bb|nix|vue|svelte|astro)$/i, "")
         .replace(/\/(?:index|__init__|mod|init(?:\.(?:client|server))?)$/i, "");
 
-export function importSpecMatchesPath(sourceFile, spec, targetPath) {
+function stripConfiguredAliasPrefix(spec, aliases) {
+    if (!aliases || !spec) return spec;
+    const list = Array.isArray(aliases) ? aliases : [...aliases];
+    for (const prefix of list) {
+        if (!prefix || typeof prefix !== "string") continue;
+        const norm = prefix.replace(/\*+$/, "");
+        if (norm && spec.startsWith(norm)) return spec.slice(norm.length).replace(/^\/+/, "");
+    }
+    return spec;
+}
+
+export function importSpecMatchesPath(sourceFile, spec, targetPath, opts = {}) {
     if (!spec || !targetPath) return false;
     const normTarget = toPosixPath(targetPath);
     const targetNoExt = stripImportExtAndIndex(normTarget);
@@ -235,10 +253,12 @@ export function importSpecMatchesPath(sourceFile, spec, targetPath) {
         const joined = posix.normalize(posix.join(posix.dirname(toPosixPath(sourceFile)), normSpec)).replace(/^\.\//, "");
         return joined === normTarget || stripImportExtAndIndex(joined) === targetNoExt;
     }
-    const noExt = stripImportExtAndIndex(normSpec.replace(/^@[^/]+\//, ""));
+    const strippedAlias = stripConfiguredAliasPrefix(normSpec, opts.aliases);
+    if (strippedAlias.startsWith("@") && strippedAlias === normSpec) return false;
+    const noExt = stripImportExtAndIndex(strippedAlias);
     const cleanSpec = noExt.includes("/") ? noExt : noExt.replace(/\./g, "/");
     if (!cleanSpec || cleanSpec === "index") return false;
-    return targetNoExt === cleanSpec || targetNoExt.endsWith(`/${cleanSpec}`) || (cleanSpec.includes("/") && targetNoExt.endsWith(cleanSpec));
+    return targetNoExt === cleanSpec || targetNoExt.endsWith(`/${cleanSpec}`);
 }
 
 function unresolvedImportTargetsForPath(unresolvedImports, targetPath) {
@@ -298,7 +318,7 @@ function extractFallbackPreImageNodes(relPath, source) {
 
 function extractAnyFile(relPath, source) {
     if (containerLangOf(relPath)) return extractContainer(relPath, source);
-    if (languageLabelOf(relPath)) return extractFile(relPath, source);
+    if (languageOf(relPath)) return extractFile(relPath, source);
     if (genericLangOf(relPath)) return extractGeneric(relPath, source);
     return null;
 }
@@ -422,9 +442,11 @@ function collectCandidateDepFiles(targetIds, prePath, filePath, idx) {
 
 function extractDepRaw(depFile, rootDir, depCache) {
     if (depCache.has(depFile)) return depCache.get(depFile);
-    const fullPath = join(rootDir, depFile);
+    const absRoot = resolve(rootDir);
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
+    const safe = resolveSafeRepoFile(absRoot, realRoot, depFile, { maxBytes: MAX_SOURCE_READ_BYTES });
     let depSource = null;
-    try { depSource = existsSync(fullPath) ? readUtf8Cached(fullPath) : null; } catch { depSource = null; }
+    try { depSource = safe ? readUtf8Cached(safe.realFile) : null; } catch { depSource = null; }
     if (depSource === null) { depCache.set(depFile, null); return null; }
     const extracted = extractAnyFile(depFile, depSource);
     const nodes = extracted?.nodes ?? [];
@@ -635,7 +657,7 @@ function collectBlastSeedsAndImpacts(graph, changed, depth, opts = {}, basis = "
     const rootDir = opts.rootDir ?? null;
     const baseRef = baseRefFromBasis(rootDir, basis, opts.baseRef);
     const prePaths = rootDir && baseRef ? collectNeededPreImagePaths(changed, idx) : [];
-    const preImageByPath = prePaths.length > 0 ? readPreImageFilesBatch(rootDir, baseRef, prePaths) : null;
+    const preImageByPath = opts.preImageByPath ?? (prePaths.length > 0 ? readPreImageFilesBatch(rootDir, baseRef, prePaths) : null);
     const seeds = [], unindexed = [], deleted = [];
     const depCache = new Map(), seedNodes = new Map(), merged = new Map();
     for (const file of changed) {
@@ -667,7 +689,7 @@ function collectBlastSeedsAndImpacts(graph, changed, depth, opts = {}, basis = "
 function collectBlastArtifactLinks(graph, changed, seeds, impacted = []) {
     if (!graph || (!changed?.length && !seeds?.length)) return [];
     const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
-    const targetIds = new Set(), changedArtifactIds = new Set();
+    const targetIds = new Set(), changedIds = new Set(), changedArtifactIds = new Set();
     const isArt = (n, p) => Boolean((n && (isArtifactNode(n) || /^(?:schema|table|model)$/.test(n.kind))) || (typeof p === "string" && ARTIFACT_OR_SCHEMA_PATH_RE.test(p)));
     const addArt = (id, p) => {
         if (!isArt(id ? byId.get(id) : null, p)) return;
@@ -677,17 +699,26 @@ function collectBlastArtifactLinks(graph, changed, seeds, impacted = []) {
     const addChangedPath = (p) => {
         if (!p) return;
         targetIds.add(p);
+        changedIds.add(p);
         addArt(p, p);
-        for (const n of nodesForBlastPath(graph, p)) if (n?.id) { targetIds.add(n.id); addArt(n.id, n.path ?? p); }
+        for (const n of nodesForBlastPath(graph, p)) if (n?.id) { targetIds.add(n.id); changedIds.add(n.id); addArt(n.id, n.path ?? p); }
     };
     for (const c of changed ?? []) { addChangedPath(c?.path); addChangedPath(c?.oldPath); }
-    for (const s of seeds ?? []) { if (s?.id) targetIds.add(s.id); if (s?.path) targetIds.add(s.path); addArt(s?.id, s?.path); }
+    for (const s of seeds ?? []) { if (s?.id) { targetIds.add(s.id); changedIds.add(s.id); } if (s?.path) { targetIds.add(s.path); changedIds.add(s.path); } addArt(s?.id, s?.path); }
     for (const h of impacted ?? []) { if (h?.id) targetIds.add(h.id); if (h?.path) targetIds.add(h.path); }
     if (!targetIds.size) return [];
     const rawLinks = artifactLinksForTarget(graph, targetIds, { direction: "in", includeBroken: false, transitive: true, includeSchema: true });
     if (changedArtifactIds.size) {
         for (const l of artifactLinksForTarget(graph, changedArtifactIds, { direction: "out", includeBroken: false, includeSchema: true })) {
             rawLinks.push({ ...l, direction: "out" });
+        }
+    }
+    const changedCodeIds = new Set([...changedIds].filter((id) => !changedArtifactIds.has(id)));
+    if (changedCodeIds.size) {
+        for (const l of artifactLinksForTarget(graph, changedCodeIds, { direction: "out", includeBroken: false, includeSchema: true })) {
+            if (l.relation === "schema_link" || l.relation === "mount_link") {
+                rawLinks.push({ ...l, direction: "out" });
+            }
         }
     }
     const out = [], seen = new Map();
@@ -714,8 +745,9 @@ function collectBlastArtifactLinks(graph, changed, seeds, impacted = []) {
 }
 
 function getBlastFileStemIndex(graph) {
+    const stamp = blastGraphStamp(graph);
     const cached = graph._blastStemIndex;
-    if (cached && cached.nodeLen === graph.nodes.length) return cached.byStem;
+    if (cached && cached.stamp === stamp) return cached.byStem;
     const byStem = new Map();
     const record = (p) => {
         const s = canonicalFileStem(p);
@@ -732,7 +764,7 @@ function getBlastFileStemIndex(graph) {
         for (let i = 0; i < graph.nodes.length; i++) if (graph.nodes[i].kind === "file") record(graph.nodes[i].path);
     }
     Object.defineProperty(graph, "_blastStemIndex", {
-        value: { nodeLen: graph.nodes.length, byStem },
+        value: { stamp, byStem },
         enumerable: false, configurable: true, writable: true,
     });
     return byStem;
@@ -774,7 +806,7 @@ function buildBlastIncomingEdges(graph, { nodeById, seedIdSet, seedProdPaths, id
     };
     if (graph._inEdges) {
         for (const id of seedIdSet) {
-            const list = (graph._inEdges.get(id) ?? []).filter((e) => !ARTIFACT_LINK_RELATIONS.has(e.relation));
+            const list = (graph._inEdges.get(id) ?? []).filter((e) => !NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation));
             inDegree.set(id, list.length);
             for (const e of list) addTest(id, e.source);
         }
@@ -783,7 +815,7 @@ function buildBlastIncomingEdges(graph, { nodeById, seedIdSet, seedProdPaths, id
     const seedFileIds = new Set([...seedProdPaths].map((p) => idx?.fileNodes?.get(p)?.id).filter(Boolean));
     const localIn = new Map(), barrelIds = new Set();
     for (const e of graph.edges) {
-        if (ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+        if (NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
         const isSeed = seedIdSet.has(e.target), isSeedFile = seedFileIds.has(e.target);
         if (!isSeed && !isSeedFile) continue;
         pushMap(localIn, e.target, e);
@@ -806,7 +838,7 @@ function collectDirectBlastTestLinks({ seedIdSet, effectiveInEdges, nodeById, sy
         const tgtNode = nodeById.get(id);
         if (!tgtNode || isTestPath(tgtNode.path)) continue;
         for (const e of effectiveInEdges.get(id) ?? []) {
-            if (e.relation === "contains" || ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+            if (e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) || isInterfaceDispatchEdge(e)) continue;
             const srcNode = nodeById.get(e.source);
             if (!srcNode?.path || isArtifactNode(srcNode) || !isTestPath(srcNode.path)) continue;
             if (e.relation === "imports" || isFileLikeNode(tgtNode)) {
@@ -827,10 +859,11 @@ function collectBarrelTestLinks({ seedProdPaths, effectiveInEdges, nodeById, idx
             if (e.relation !== "imports") continue;
             const barrelNode = nodeById.get(e.source);
             if (!barrelNode || barrelNode.kind !== "file" || isTestPath(barrelNode.path)) continue;
+            const isBarrel = BARREL_FILE_RE.test(basename(barrelNode.path));
             const barrelImports = (idx.edgesBySource.get(barrelNode.id) ?? []).filter((oe) => oe.relation === "imports").length;
             for (const be of effectiveInEdges.get(barrelNode.id) ?? []) {
                 const tNode = nodeById.get(be.source);
-                if (tNode?.path && isTestPath(tNode.path) && (prodStem === canonicalFileStem(tNode.path) || barrelImports <= 4)) {
+                if (tNode?.path && isTestPath(tNode.path) && (prodStem === canonicalFileStem(tNode.path) || (isBarrel && barrelImports <= 4))) {
                     recordRankedTestLink(fileTests, prodPath, prodPath, tNode.path, "module_import");
                 }
             }
@@ -862,7 +895,8 @@ function collectBlastTestIncoming(graph, seedNodes, idx) {
         for (const n of list) seedIdSet.add(n.id);
     }
     const effectiveInEdges = buildBlastIncomingEdges(graph, { nodeById, seedIdSet, seedProdPaths, idx, inDegree, incoming });
-    if (graph._testLinks && graph._testLinksNodeLen === graph.nodes.length && graph._testLinksEdgeLen === graph.edges.length) {
+    const testStamp = blastGraphStamp(graph);
+    if (graph._testLinks && (graph._testLinksStamp === testStamp || (graph._testLinksStamp === undefined && graph._testLinksNodeLen === graph.nodes.length && graph._testLinksEdgeLen === graph.edges.length))) {
         return { inDegree, incoming, testLinks: graph._testLinks };
     }
     const symbolTests = new Map(), fileTests = new Map();
@@ -991,6 +1025,7 @@ function collectBlastHealthHotspots(contextDir, changed, impacted) {
     const changedSet = new Set(changed.map((c) => c.path));
     const impactedSet = new Set(impacted.filter((i) => i.depth === 1 && !changedSet.has(i.path)).map((i) => i.path));
     const byFile = new Map();
+    const tierRank = (t) => Number.parseInt(String(t || "T1").replace(/^T/i, ""), 10) || 1;
     for (const iss of Object.values(state.issues || {})) {
         if (iss.status !== "open" || iss.suppressed || !iss.file) continue;
         const role = changedSet.has(iss.file) ? "changed" : impactedSet.has(iss.file) ? "impacted" : null;
@@ -998,7 +1033,7 @@ function collectBlastHealthHotspots(contextDir, changed, impacted) {
         let entry = byFile.get(iss.file);
         if (!entry) byFile.set(iss.file, (entry = { file: iss.file, role, count: 0, max_tier: "T1", issues: [] }));
         entry.count++;
-        if (String(iss.tier || "T1") > String(entry.max_tier || "T1")) entry.max_tier = iss.tier || "T2";
+        if (tierRank(iss.tier) > tierRank(entry.max_tier)) entry.max_tier = iss.tier || "T2";
         if (entry.issues.length < 5) {
             entry.issues.push({ id: iss.id, detector: iss.detector, tier: iss.tier, severity: iss.severity, span: iss.span, summary: iss.summary });
         }
@@ -1075,6 +1110,41 @@ function blastRadiusFromDir(dir, rawOpts) {
     });
 }
 
+export function regroupBlastReport(report, graph, opts = {}) {
+    if (!report) return report;
+    const index = opts.modules ?? emptyIndex();
+    const origins = report._hitOrigins instanceof Map
+        ? report._hitOrigins
+        : new Map((report.impacted ?? []).map((h) => [h.id, new Set((report.changed ?? []).map((c) => c.path))]));
+    const grouped = groupByModule(report.impacted ?? [], report.changed ?? [], origins, index);
+    report.modules = grouped.modules;
+    report.testModules = grouped.testModules;
+    if (graph) {
+        const seedNodes = new Map();
+        for (const s of report.seeds ?? []) {
+            if (!s?.path) continue;
+            pushMap(seedNodes, s.path, s);
+        }
+        report.areas = changedAreas(graph, report.changed ?? [], seedNodes, index, grouped.modules, indexBlastGraphNodes(graph));
+    }
+    report.risk = scoreBlastRisk({
+        changed: report.changed ?? [],
+        impacted: report.impacted ?? [],
+        areas: report.areas ?? [],
+        layerViolations: report.layerViolations,
+        coChanges: report.coChanges,
+        artifactLinks: report.artifactLinks,
+    });
+    report.confidenceTiers = buildConfidenceTiers({
+        impacted: report.impacted ?? [],
+        artifactLinks: report.artifactLinks,
+        contractBreaks: report.contractBreaks ?? opts?.contractBreaks,
+        tests: [...new Set((report.areas || []).flatMap((a) => a.testFiles || []))],
+        changedFiles: (report.changed || []).map((c) => c.path),
+    });
+    return report;
+}
+
 export function blastRadius(graph, changed, basis = "working tree", opts = { depth: 2 }) {
     if (typeof graph === "string") return blastRadiusFromDir(graph, changed);
     const parsedDepth = parseWalkDepth(opts?.depth, 2);
@@ -1089,6 +1159,7 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
         modules: grouped.modules, testModules: grouped.testModules,
         areas: changedAreas(graph, changed, seedNodes, index, grouped.modules, idx),
     };
+    Object.defineProperty(res, "_hitOrigins", { value: origins, enumerable: false, configurable: true });
     const artifactLinks = collectBlastArtifactLinks(graph, changed, seeds, impacted);
     if (artifactLinks.length) res.artifactLinks = artifactLinks;
     if (opts?.gitHistory) {
@@ -1100,7 +1171,9 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
         const violations = collectLayerViolations(graph, changed, directRules);
         if (violations.length) res.layerViolations = violations;
     }
-    res.risk = scoreBlastRisk({ changed, impacted, areas: res.areas, layerViolations: res.layerViolations, coChanges: res.coChanges, artifactLinks: res.artifactLinks });
+    if (!opts?.skipRisk) {
+        res.risk = scoreBlastRisk({ changed, impacted, areas: res.areas, layerViolations: res.layerViolations, coChanges: res.coChanges, artifactLinks: res.artifactLinks });
+    }
     if (Array.isArray(opts?.contractBreaks) && opts.contractBreaks.length) res.contractBreaks = opts.contractBreaks;
     res.confidenceTiers = buildConfidenceTiers({
         impacted: res.impacted,
@@ -1112,27 +1185,35 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
     return res;
 }
 
-function collectBlastContractBreaks(graph, rootDir, changed, baseRef) {
+function collectBlastContractBreaks(graph, rootDir, changed, baseRef, { preImageByPath = null, postRef = null } = {}) {
     if (!graph || !rootDir || !Array.isArray(changed) || changed.length === 0) return [];
     const modified = changed.filter((c) => c && c.path && c.status !== "added" && c.status !== "deleted");
     if (modified.length === 0) return [];
+    const absRoot = resolve(rootDir);
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
     const effBase = baseRef || "HEAD";
     const prePaths = modified.map((c) => c.oldPath ?? c.path);
-    const preMap = readPreImageFilesBatch(rootDir, effBase, prePaths);
+    const preMap = preImageByPath ?? readPreImageFilesBatch(absRoot, effBase, prePaths);
     if (!preMap || preMap.size === 0) return [];
+    const postMap = postRef ? readPreImageFilesBatch(absRoot, postRef, modified.map((c) => c.path)) : null;
     const out = [];
     for (const c of modified) {
-        const preKey = (c.oldPath ?? c.path).replace(/^\/+/, "");
-        const beforeText = preMap.get(preKey);
+        const rawPreKey = (c.oldPath ?? c.path).replace(/^\/+/, "").replace(/^\.\//, "");
+        const beforeText = preMap.get(c.oldPath ?? c.path) ?? preMap.get(rawPreKey);
         if (typeof beforeText !== "string" || !beforeText) continue;
         let afterText = null;
-        try {
-            const abs = join(rootDir, c.path);
-            if (existsSync(abs)) afterText = readUtf8Cached(abs);
-        } catch { afterText = null; }
+        if (postMap) {
+            const rawPostKey = c.path.replace(/^\/+/, "").replace(/^\.\//, "");
+            afterText = postMap.get(c.path) ?? postMap.get(rawPostKey) ?? null;
+        } else {
+            const safe = resolveSafeRepoFile(absRoot, realRoot, c.path, { maxBytes: MAX_SOURCE_READ_BYTES });
+            if (safe) {
+                try { afterText = readUtf8Cached(safe.realFile); } catch { afterText = null; }
+            }
+        }
         if (typeof afterText !== "string" || !afterText || afterText === beforeText) continue;
         try {
-            const findings = detectBreakingContracts(rootDir, c.path, beforeText, afterText, graph);
+            const findings = detectBreakingContracts(absRoot, c.path, beforeText, afterText, graph);
             if (Array.isArray(findings) && findings.length) out.push(...findings);
         } catch { /* best-effort */ }
     }
@@ -1145,15 +1226,20 @@ export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg,
     const basis = bagMode ? (opts.basis ?? "working-tree") : basisOrOpts;
     const parsedDepth = parseWalkDepth(bagMode ? opts.depth : depthArg, 2);
     if (Number.isNaN(parsedDepth)) throw new RangeError("depth must be a positive integer or 'all'");
-    const rootDir = opts.rootDir ?? (contextDir ? dirname(resolve(contextDir)) : null);
+    const absCtx = contextDir ? resolve(contextDir) : null;
+    const rootDir = opts.rootDir ?? graph?.repoRoot ?? (absCtx && basename(absCtx) === "plexer" ? dirname(absCtx) : null);
+    const postRef = opts.postRef !== undefined ? opts.postRef : (typeof basis === "string" && basis.endsWith("...HEAD") ? "HEAD" : null);
+    const preImageByPath = opts.preImageByPath ?? null;
     const contractBreaks = Array.isArray(opts.contractBreaks)
         ? opts.contractBreaks
-        : collectBlastContractBreaks(graph, rootDir, changed, opts.baseRef);
+        : collectBlastContractBreaks(graph, rootDir, changed, opts.baseRef, { preImageByPath, postRef });
     const res = blastRadius(graph, changed, basis, {
         depth: parsedDepth,
         modules: moduleIndex(contextDir),
         rootDir,
         baseRef: opts.baseRef,
+        preImageByPath,
+        skipRisk: true,
         ...(contractBreaks.length ? { contractBreaks } : {}),
     });
     const hotspots = collectBlastHealthHotspots(contextDir, changed, res.impacted);
@@ -1168,10 +1254,15 @@ export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg,
     }
     if (opts.includeHistory !== false && contextDir && (!res.coChanges || res.coChanges.length === 0)) {
         try {
-            const sqlCo = queryCochangePartners(contextDir, changed.map((c) => c.path), { limit: 6 });
+            const sqlCo = queryCochangePartners(contextDir, changed.map((c) => c.path), { limit: 6, graph });
             if (sqlCo.length > 0) {
                 res.coChanges = sqlCo.map((c) => ({
-                    path: c.file, partner: c.partnerOf, count: c.sharedCommits, confidence: c.score,
+                    source: c.source ?? c.partnerOf,
+                    partner: c.partner ?? c.file,
+                    coCommits: Number(c.coCommits ?? c.sharedCommits) || 0,
+                    totalCommits: Number(c.totalCommits) || 0,
+                    couplingRatio: Number(c.couplingRatio ?? c.score) || 0,
+                    hasStaticEdge: Boolean(c.hasStaticEdge),
                 }));
             }
         } catch { /* SQLite co-change lookup is best-effort */ }
@@ -1197,11 +1288,12 @@ function normalizePostEditDiffRanges(diffLines) {
     return ranges;
 }
 
-function readSnippetAtLine(absRoot, relFile, line, lineCache) {
+function readSnippetAtLine(absRoot, realRoot, relFile, line, lineCache) {
     if (!absRoot || !relFile) return "";
     let lines = lineCache.get(relFile);
     if (lines === undefined) {
-        try { const abs = join(absRoot, relFile); lines = existsSync(abs) ? readUtf8Cached(abs).split(/\r?\n/) : null; }
+        const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, { maxBytes: MAX_SOURCE_READ_BYTES });
+        try { lines = safe ? readUtf8Cached(safe.realFile).split(/\r?\n/) : null; }
         catch { lines = null; }
         lineCache.set(relFile, lines);
     }
@@ -1227,6 +1319,7 @@ function isIgnoredPostEditDriftEdge(e, editedIsTest, isIncoming, byId) {
 
 export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
     const absRoot = repoRoot ? resolve(repoRoot) : process.cwd();
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
     const rawFile = opts.file ? String(opts.file) : "";
     const relFile = rawFile ? toPosixPath(isAbsolute(rawFile) ? relative(absRoot, rawFile) : rawFile).replace(/^\.\//, "") : "";
     const limit = Math.max(1, Number(opts.limit) || 5);
@@ -1269,16 +1362,23 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
     const callers = [], seenCallers = new Set();
     const rankedTests = new Map();
     const recordTest = (p, tier) => { if (p && p !== relFile && tier > (rankedTests.get(p) ?? -1)) rankedTests.set(p, tier); };
-    const driftLinks = [], seenDrift = new Set();
-    const pushDrift = (target, relation, kind) => {
+    const driftLinks = [], driftByKey = new Map();
+    const pushDrift = (target, relation, kind, hop = 1) => {
         if (!target || target === relFile) return;
         const key = `${target}\0${relation}`;
-        if (!seenDrift.has(key)) { seenDrift.add(key); driftLinks.push({ target, relation, kind }); }
+        const prev = driftByKey.get(key);
+        if (!prev) {
+            const rec = { target, relation, kind, hop };
+            driftByKey.set(key, rec);
+            driftLinks.push(rec);
+        } else if (hop < prev.hop) {
+            prev.hop = hop;
+        }
     };
 
     const editedIsTest = isTestPath(relFile);
     for (const e of coupledEdges) {
-        const isDriftRel = ARTIFACT_LINK_RELATIONS.has(e.relation) || e.relation === "dynamic_load" || e.relation === "schema_link";
+        const isDriftRel = NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) || e.relation === "dynamic_load" || e.relation === "schema_link";
         if (isDriftRel) {
             if (!e.broken) {
                 const isIncoming = fileTargetSet.has(e.target);
@@ -1301,7 +1401,7 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         seenCallers.add(key);
         callers.push({
             symbol: srcNode.name || basename(srcNode.path), file: srcNode.path, line,
-            snippet: readSnippetAtLine(absRoot, srcNode.path, line, lineCache), relation: e.relation,
+            snippet: readSnippetAtLine(absRoot, realRoot, srcNode.path, line, lineCache), relation: e.relation,
             ...(e.typeOnly ? { typeOnly: true } : {}),
             _rank: POST_EDIT_REL_RANK[e.relation] ?? 9, _deg: inDegree.get(srcNode.id) ?? 0,
         });
@@ -1315,12 +1415,14 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
     }
     for (const l of collectTransitiveIncomingArtifactLinks(graph, fileTargetSet, byId)) {
         if (isIgnoredTestDriftLinkLocal(editedIsTest, l.relation, l.refKind)) continue;
-        pushDrift(l.sourceNode?.path ?? l.source, l.relation, l.refKind ?? (l.sourceNode?.kind && l.sourceNode.kind !== "file" ? l.sourceNode.kind : "artifact"));
+        const otherNode = l.direction === "out" ? l.targetNode : l.sourceNode;
+        const otherPath = l.direction === "out" ? (l.targetNode?.path ?? l.target) : (l.sourceNode?.path ?? l.source);
+        pushDrift(otherPath, l.relation, l.refKind ?? (otherNode?.kind && otherNode.kind !== "file" ? otherNode.kind : "artifact"), l.hop ?? 1);
     }
 
     const allSortedCallers = callers.sort((a, b) => a._rank - b._rank || b._deg - a._deg || a.file.localeCompare(b.file) || a.line - b.line).map(({ _rank, _deg, ...rest }) => rest);
     const allCoupledTests = [...rankedTests.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([p]) => p);
-    const allSortedDriftLinks = driftLinks.sort((a, b) => a.relation.localeCompare(b.relation) || a.target.localeCompare(b.target));
+    const allSortedDriftLinks = driftLinks.sort((a, b) => (a.hop ?? 1) - (b.hop ?? 1) || a.relation.localeCompare(b.relation) || a.target.localeCompare(b.target));
     const confidenceTiers = buildConfidenceTiers({
         impacted: allSortedCallers,
         artifactLinks: allSortedDriftLinks,

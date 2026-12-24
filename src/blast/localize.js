@@ -4,13 +4,14 @@
  * resolves enclosing graph symbols + top direct callers, and formats a compact
  * `[plexer root-cause]` block strictly within a UTF-8 byte budget.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { basename, isAbsolute, relative, resolve } from "node:path";
-import { computeInDegree, isArtifactNode, ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../context/symbol-query.js";
+import { computeInDegree, isArtifactNode } from "../context/symbol-query.js";
 import { stripAnsi } from "../util/ansi.js";
 import { isFileLikeNode, tryRealpath, tryStatSync } from "../util/fs.js";
+import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { fileUriToPath, toPosixPath } from "../util/paths.js";
-import { isOutsideRelativePath, parseNodeSpan, resolveSafeRepoFile, spanRange } from "../util/spans.js";
+import { MAX_SOURCE_READ_BYTES, isOutsideRelativePath, parseNodeSpan, resolveSafeRepoFile, spanRange } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 
 const IGNORED_PATH_PREFIX_RE = /^(?:node:|internal\/|<|webpack:|https?:\/\/|data:|eval\b|anonymous\b)/i;
@@ -20,7 +21,7 @@ const MAX_REASONABLE_LINE = 1_000_000;
 
 const JS_PAREN_FRAME_RE = /^\s*at\s+(?:async\s+)?(.+?)\s+\((.+?):(\d+)(?::(\d+))?\)\s*$/;
 const JS_BARE_FRAME_RE = /^\s*at\s+(?:async\s+)?([^\s()]+?):(\d+)(?::(\d+))?\s*$/;
-const YAML_PAREN_FRAME_RE = /^\s{2,}(?:async\s+)?([A-Za-z_$][\w$.<>]*)\s+\((.+?):(\d+)(?::(\d+))?\)\s*$/;
+const YAML_PAREN_FRAME_RE = /^\s{2,}(?:async\s+)?([A-Za-z_$][\w$.<>]*)\s+\(([^()]+?\.[A-Za-z0-9]{1,8}):(\d+)(?::(\d+))?\)\s*$/;
 const NODE_TEST_LOC_RE = /^\s*location:\s*['"]?(.+?):(\d+)(?::(\d+))?['"]?\s*$/;
 const NODE_TEST_HEADER_RE = /^\s*test\s+at\s+(.+?):(\d+)(?::(\d+))?\s*$/;
 const PY_TRACEBACK_HDR_RE = /^\s*Traceback\s+\(most recent call last\):/i;
@@ -119,8 +120,8 @@ function extractLineFrames(line) {
     return out;
 }
 
-export function extractFailureFrames(rawOutput, rootDir) {
-    const clean = stripAnsi(rawOutput).replace(/\r\n/g, "\n");
+export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = false } = {}) {
+    const clean = (alreadyStripped ? String(rawOutput ?? "") : stripAnsi(rawOutput)).replace(/\r\n/g, "\n");
     if (!clean.trim()) return [];
     const absRoot = rootDir ? resolve(rootDir) : process.cwd();
     const realRoot = tryRealpath(absRoot) ?? absRoot;
@@ -180,8 +181,8 @@ export function extractFailureFrames(rawOutput, rootDir) {
     return unique;
 }
 
-function extractErrorSummary(rawOutput) {
-    const clean = stripAnsi(rawOutput).replace(/\r\n/g, "\n");
+function extractErrorSummary(rawOutput, { alreadyStripped = false } = {}) {
+    const clean = (alreadyStripped ? String(rawOutput ?? "") : stripAnsi(rawOutput)).replace(/\r\n/g, "\n");
     const lines = clean.split("\n");
     for (const re of ERROR_LINE_RES) {
         for (const rawLine of lines) {
@@ -241,7 +242,7 @@ function collectTopCallers(graph, targetIds, selfId, limit = 2) {
     const callers = [];
     const seen = new Set();
     for (const e of edges) {
-        if (!e || e.relation === "contains" || ARTIFACT_LINK_RELATIONS.has(e.relation) || isInterfaceDispatchEdge(e)) continue;
+        if (!e || e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) || isInterfaceDispatchEdge(e)) continue;
         if (!e.source || e.source === selfId || targetSet.has(e.source)) continue;
         const src = byId.get(e.source);
         if (!src || isArtifactNode(src) || !src.path) continue;
@@ -269,10 +270,9 @@ function readContextSnippet(absRoot, realRoot, relPath, line, contextLines, file
     if (lines === undefined) {
         lines = null;
         try {
-            const safe = resolveSafeRepoFile(absRoot, realRoot, relPath);
-            const target = safe?.realFile ?? (existsSync(resolve(absRoot, relPath)) ? resolve(absRoot, relPath) : null);
-            if (target && !isOutsideRelativePath(relative(absRoot, target))) {
-                const raw = readFileSync(target, "utf8");
+            const safe = resolveSafeRepoFile(absRoot, realRoot, relPath, { maxBytes: MAX_SOURCE_READ_BYTES });
+            if (safe) {
+                const raw = readFileSync(safe.realFile, "utf8");
                 lines = raw.split(/\r?\n/);
                 if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
             }
@@ -301,8 +301,9 @@ function readContextSnippet(absRoot, realRoot, relPath, line, contextLines, file
 export function localizeFailureToSymbols(rootDir, graph, rawOutput, { maxFrames = 3, maxBytes = 1400, contextLines = 3 } = {}) {
     const absRoot = rootDir ? resolve(rootDir) : process.cwd();
     const realRoot = tryRealpath(absRoot) ?? absRoot;
-    const allFrames = extractFailureFrames(rawOutput, absRoot);
-    const errorSummary = extractErrorSummary(rawOutput);
+    const cleanOutput = stripAnsi(rawOutput);
+    const allFrames = extractFailureFrames(cleanOutput, absRoot, { alreadyStripped: true });
+    const errorSummary = extractErrorSummary(cleanOutput, { alreadyStripped: true });
     const cap = Math.max(1, Number(maxFrames) || 3);
     const budget = Math.max(120, Number(maxBytes) || 1400);
     const fileCache = new Map();

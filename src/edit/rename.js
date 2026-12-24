@@ -1,154 +1,43 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { loadGraphCached } from '../context/graph-store.js';
 import { ensureFreshGraph } from '../graph/refresh.js';
 import { checkSyntaxDelta, findAstIdentifierRanges } from '../graph/ast-guard.js';
+import { parseAstSync, warmHealthGrammars } from '../health/ast-slop.js';
 import { fuseLspReferencesForSymbol } from '../lsp/fuse.js';
-import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS, tryRealpath, writeFileAtomic } from '../util/fs.js';
+import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS, tryLstatSync, tryRealpath, writeFileAtomic } from '../util/fs.js';
 import { qualifiedName } from '../util/graph-types.js';
 import { contextDirFor } from '../util/paths.js';
-import { escapeRegExp, resolveSafeRepoFile } from '../util/spans.js';
+import { escapeRegExp, isOutsideRelativePath, resolveSafeRepoFile } from '../util/spans.js';
+import {
+    checkCasUnchanged,
+    collectBarrelReexportChain,
+    computeLineOffsets,
+    decodeStrictUtf8,
+    maskCodePreservingLayout,
+    normalizeRel,
+    offsetToLine,
+    runTestsAndMaybeRollback,
+    scanBalancedBrace,
+} from './refactor/shared.js';
+
+export { scanBalancedBrace };
 
 const IDENT_VALID_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const CODE_RENAME_EXT_RE = /\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|kts|swift|c|cc|cpp|cxx|h|hh|hpp|hxx|rb|php|cs|dart|gd|ex|exs|erl|hrl|gleam|scala|zig|nim|ml|mli|hs|clj|cljs|cljc|sh|bash|zsh|sql|prisma|proto|gql|graphql|vue|svelte|astro)$/i;
 const RENAME_CODE_RELATIONS = new Set(['calls', 'imports', 'reexports', 'implements', 'extends', 'references', 'overrides', 'instantiates', 'decorates', 'schema_link']);
 const MEMBER_NODE_KINDS = new Set(['method', 'property', 'field', 'member', 'getter', 'setter']);
 
-const normalizeRel = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 const isCodeRenamePath = (rel) => typeof rel === 'string' && CODE_RENAME_EXT_RE.test(rel);
 const isNonCodeNode = (node) => Boolean(node && (NON_CODE_FILE_NODE_KINDS.has(node.kind) || node.artifact === true));
 
-function blankUntilNewline(text, out, i) {
-    while (i < text.length && text[i] !== '\n') out[i++] = ' ';
-    return i;
-}
-
-function blankLuauDashComment(text, out, i, isLuau, filePath) {
-    const n = text.length;
-    if (text[i + 2] === '[') {
-        let eq = 0;
-        while (i + 3 + eq < n && text[i + 3 + eq] === '=') eq++;
-        if (text[i + 3 + eq] === '[') {
-            const closeSeq = `]${'='.repeat(eq)}]`;
-            const openEnd = Math.min(n, i + 4 + eq);
-            while (i < openEnd) out[i++] = ' ';
-            while (i < n && !text.startsWith(closeSeq, i)) {
-                if (text[i] !== '\n') out[i] = ' ';
-                i++;
-            }
-            const closeEnd = Math.min(n, i + closeSeq.length);
-            while (i < closeEnd) out[i++] = ' ';
-            return i;
-        }
-    }
-    const looksLikeStandalone = !filePath
-        && (i === 0 || /[\s;)]/.test(text[i - 1]))
-        && (i + 2 >= n || /[\s-]/.test(text[i + 2]));
-    return (isLuau || looksLikeStandalone) ? blankUntilNewline(text, out, i) : i + 1;
-}
-
-function blankBlockComment(text, out, i) {
-    const n = text.length;
-    out[i++] = ' '; out[i++] = ' ';
-    while (i < n && !(text[i] === '*' && text[i + 1] === '/')) {
-        if (text[i] !== '\n') out[i] = ' ';
-        i++;
-    }
-    if (i + 1 < n) { out[i++] = ' '; out[i++] = ' '; }
-    return i;
-}
-
-function blankTripleQuote(text, out, i, q) {
-    const n = text.length;
-    const endOpen = Math.min(n, i + 3);
-    while (i < endOpen) out[i++] = ' ';
-    while (i < n && !(text[i] === q && text[i + 1] === q && text[i + 2] === q)) {
-        if (text[i] === '\\' && i + 1 < n) {
-            out[i++] = ' ';
-            if (text[i] !== '\n') out[i] = ' ';
-            i++;
-            continue;
-        }
-        if (text[i] !== '\n') out[i] = ' ';
-        i++;
-    }
-    const endClose = Math.min(n, i + 3);
-    while (i < endClose) out[i++] = ' ';
-    return i;
-}
-
-function blankSingleQuote(text, out, i, q) {
-    const n = text.length;
-    out[i++] = ' ';
-    while (i < n && text[i] !== q) {
-        if (text[i] === '\\' && i + 1 < n) {
-            out[i++] = ' ';
-            if (text[i] !== '\n') out[i] = ' ';
-            i++;
-            continue;
-        }
-        if (text[i] !== '\n') out[i] = ' ';
-        i++;
-    }
-    if (i < n) out[i++] = ' ';
-    return i;
-}
-
-function maskCommentsAndStrings(text, filePath = '') {
-    const out = text.split('');
-    const n = text.length;
-    const isLuau = /\.luau?$/i.test(filePath);
-    for (let i = 0; i < n; ) {
-        const ch = text[i];
-        const next = text[i + 1];
-        if ((ch === '/' && next === '/') || (ch === '#' && (i === 0 || text[i - 1] === '\n' || /\s/.test(text[i - 1])))) {
-            i = blankUntilNewline(text, out, i);
-        } else if (ch === '-' && next === '-') {
-            i = blankLuauDashComment(text, out, i, isLuau, filePath);
-        } else if (ch === '/' && next === '*') {
-            i = blankBlockComment(text, out, i);
-        } else if ((ch === '"' || ch === "'") && next === ch && text[i + 2] === ch) {
-            i = blankTripleQuote(text, out, i, ch);
-        } else if (ch === '"' || ch === "'" || ch === '`') {
-            i = blankSingleQuote(text, out, i, ch);
-        } else {
-            i++;
-        }
-    }
-    return out.join('');
-}
-
 function findWordBoundaryRanges(text, targetName, filePath = '') {
-    const masked = maskCommentsAndStrings(text, filePath);
+    const masked = maskCodePreservingLayout(text, filePath);
     const re = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(targetName)}(?![A-Za-z0-9_$])`, 'g');
     const ranges = [];
     let m;
     while ((m = re.exec(masked)) !== null) ranges.push({ startIndex: m.index, endIndex: m.index + targetName.length });
     return ranges;
-}
-
-export function scanBalancedBrace(text, startIdx, dir) {
-    const end = dir < 0 ? Math.max(0, startIdx - 800) : Math.min(text.length, startIdx + 4096);
-    const open = dir < 0 ? '}' : '{';
-    const close = dir < 0 ? '{' : '}';
-    const pOpen = dir < 0 ? ')' : '(';
-    const pClose = dir < 0 ? '(' : ')';
-    const bOpen = dir < 0 ? ']' : '[';
-    const bClose = dir < 0 ? '[' : ']';
-    let brace = 0, paren = 0, bracket = 0;
-    for (let i = startIdx; dir < 0 ? i >= end : i < end; i += dir) {
-        const c = text[i];
-        if (c === open) brace++;
-        else if (c === pOpen) paren++;
-        else if (c === bOpen) bracket++;
-        else if (c === pClose) { if (paren === 0 && dir < 0) return -1; if (paren > 0) paren--; }
-        else if (c === bClose) { if (bracket === 0 && dir < 0) return -1; if (bracket > 0) bracket--; }
-        else if (c === close) {
-            if (brace === 0 && paren === 0 && bracket === 0) return i;
-            if (brace > 0) brace--;
-        }
-    }
-    return -1;
 }
 
 function goPackageAliasFromSpec(explicitAlias, pkgPath) {
@@ -160,19 +49,20 @@ function goPackageAliasFromSpec(explicitAlias, pkgPath) {
     return /^[A-Za-z_][A-Za-z0-9_]*$/.test(candidate) ? candidate : null;
 }
 
-function collectNamespaceAliases(sourceText) {
+function collectNamespaceAliases(sourceText, filePath = '') {
+    const masked = maskCodePreservingLayout(sourceText, filePath);
     const aliases = new Set();
     for (const re of [
         /\bimport\s+\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/g,
         /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*require\s*\(/g,
         /\blocal\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*require\s*\(/g,
     ]) {
-        for (const m of sourceText.matchAll(re)) aliases.add(m[1]);
+        for (const m of masked.matchAll(re)) aliases.add(m[1]);
     }
     // Python: `import mod`, `import pkg.mod as alias`, `import a, b as c`
-    for (const m of sourceText.matchAll(/^[ \t]*import\s+([^\n#;]+)/gm)) {
+    for (const m of masked.matchAll(/^[ \t]*import\s+([^\n;]+)/gm)) {
         const rest = m[1].trim();
-        if (!rest || /^["'`{*(]/.test(rest) || /\bfrom\b/.test(rest)) continue;
+        if (!rest || /\bfrom\b/.test(rest)) continue;
         for (const part of rest.split(',')) {
             const pm = /^\s*([A-Za-z_][A-Za-z0-9_.]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?\s*$/.exec(part);
             if (!pm) continue;
@@ -180,12 +70,14 @@ function collectNamespaceAliases(sourceText) {
             if (alias) aliases.add(alias);
         }
     }
-    // Go: `import "path/pkg"`, `import alias "path/pkg"`, and `import ( ... )` blocks
+    // Go: `import "path/pkg"`, `import alias "path/pkg"`, and `import ( ... )` blocks (check raw with masked keyword)
     for (const m of sourceText.matchAll(/^[ \t]*import\s+(?:([A-Za-z_.][A-Za-z0-9_]*)\s+)?["`]([^"`\n]+)["`]/gm)) {
+        if (!/\bimport\b/.test(masked.slice(m.index, m.index + 16))) continue;
         const alias = goPackageAliasFromSpec(m[1], m[2]);
         if (alias) aliases.add(alias);
     }
     for (const blk of sourceText.matchAll(/\bimport\s*\(([\s\S]*?)\)/g)) {
+        if (!/\bimport\b/.test(masked.slice(blk.index, blk.index + 16))) continue;
         for (const m of blk[1].matchAll(/^[ \t]*(?:([A-Za-z_.][A-Za-z0-9_]*)\s+)?["`]([^"`\n]+)["`]/gm)) {
             const alias = goPackageAliasFromSpec(m[1], m[2]);
             if (alias) aliases.add(alias);
@@ -194,47 +86,100 @@ function collectNamespaceAliases(sourceText) {
     return aliases;
 }
 
-function classifyPropertyOccurrence(sourceText, startIndex, endIndex, isDefFile, namespaceAliases) {
-    const beforeSlice = sourceText.slice(Math.max(0, startIndex - 80), startIndex);
+function classifyPropertyOccurrence(masked, startIndex, endIndex, isDefFile, namespaceAliases) {
+    const beforeSlice = masked.slice(Math.max(0, startIndex - 80), startIndex);
     if (/(?:\?\.|\.|->)\s*$/.test(beforeSlice)) {
-        const owner = /([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\?\.|\.)\s*$/.exec(beforeSlice)?.[1];
+        const owner = /([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\?\.|\.|->)\s*$/.exec(beforeSlice)?.[1];
         return (isDefFile && owner === 'exports') || (owner && namespaceAliases.has(owner)) ? 'rename' : 'skip';
     }
     let prevIdx = startIndex - 1;
-    while (prevIdx >= 0 && /\s/.test(sourceText[prevIdx])) prevIdx--;
+    while (prevIdx >= 0 && /\s/.test(masked[prevIdx])) prevIdx--;
     let nextIdx = endIndex;
-    while (nextIdx < sourceText.length && /\s/.test(sourceText[nextIdx])) nextIdx++;
-    const prevCh = prevIdx >= 0 ? sourceText[prevIdx] : '';
-    const nextCh = nextIdx < sourceText.length ? sourceText[nextIdx] : '';
+    while (nextIdx < masked.length && /\s/.test(masked[nextIdx])) nextIdx++;
+    const prevCh = prevIdx >= 0 ? masked[prevIdx] : '';
+    const nextCh = nextIdx < masked.length ? masked[nextIdx] : '';
     if (prevCh !== '{' && prevCh !== ',') return 'rename';
 
-    const isExplicitKey = nextCh === ':' && sourceText[nextIdx + 1] !== ':';
-    const isShorthandDefault = nextCh === '=' && sourceText[nextIdx + 1] !== '=';
+    const isExplicitKey = nextCh === ':' && masked[nextIdx + 1] !== ':';
+    const isShorthandDefault = nextCh === '=' && masked[nextIdx + 1] !== '=';
     const isShorthandKey = nextCh === '}' || nextCh === ',';
     if (!isExplicitKey && !isShorthandKey && !isShorthandDefault) return 'rename';
 
-    const braceIdx = scanBalancedBrace(sourceText, prevIdx, -1);
+    const braceIdx = scanBalancedBrace(masked, prevIdx, -1);
     if (braceIdx < 0) return 'rename';
-    const beforeBrace = sourceText.slice(Math.max(0, braceIdx - 60), braceIdx).trimEnd();
+    const beforeBrace = masked.slice(Math.max(0, braceIdx - 60), braceIdx).trimEnd();
     if (/(?:^|[;\n])\s*(?:import|export)\b(?:\s+type\b)?(?:\s+[A-Za-z_$][A-Za-z0-9_$]*\s*,)?\s*$/.test(beforeBrace)
         || /\bmodule\.exports\s*=\s*$/.test(beforeBrace)) return 'rename';
 
-    const closeIdx = scanBalancedBrace(sourceText, braceIdx + 1, 1);
-    const afterClose = closeIdx >= 0 ? sourceText.slice(closeIdx + 1, Math.min(sourceText.length, closeIdx + 120)) : '';
+    // `() => { foo }` is an arrow function block body (labeled stmt if renamed!), NOT an object literal (RA-076).
+    if (/=>\s*$/.test(beforeBrace)) return 'rename';
+
+    const closeIdx = scanBalancedBrace(masked, braceIdx + 1, 1);
+    const afterClose = closeIdx >= 0 ? masked.slice(closeIdx + 1, Math.min(masked.length, closeIdx + 120)) : '';
     const isDecl = /\b(?:const|let|var)\s*$/.test(beforeBrace);
     if (isDecl && /^\s*=\s*require\s*\(/.test(afterClose)) return 'rename';
     if (isExplicitKey || isShorthandDefault) return 'skip';
     if (isDecl || /^\s*=(?!=|>)/.test(afterClose) || /^\s*(?::[^),=]*)?(?:=[^,)]*)?\s*\)\s*(?::[^{=]*?)?(?:=>|\{)/.test(afterClose)) return 'skip';
-    if (/\b(?:return|yield|await|default)\s*$/.test(beforeBrace) || /(?:=>|[=(,:?[&|!+\-*/])\s*$/.test(beforeBrace)) return 'shorthand';
+    if (/\b(?:return|yield|await|default)\s*$/.test(beforeBrace) || /[=(,:?[&|!+\-*/]\s*$/.test(beforeBrace)) return 'shorthand';
     return 'rename';
 }
 
-function filterPropertyRanges(sourceText, ranges, isMemberRename, isDefFile, oldSym = '', newSym = '') {
-    if (isMemberRename || ranges.length === 0) return ranges;
-    const aliases = collectNamespaceAliases(sourceText);
+const CHAINED_SUBPROPERTY_MEMBER_RE = /\b(?:this|self)\s*(?:\?\.|\.|->|:)\s*[A-Za-z_$][\w$]*(?:\s*(?:\?\.|\.|->|:)\s*[A-Za-z_$][\w$]*)*\s*(?:\?\.|\.|->|:)\s*$/;
+const MEMBER_ACCESS_JS_RE = /(?:\?\.|\.|->|::)\s*$/;
+const MEMBER_ACCESS_LUAU_RE = /(?:\?\.|\.|->|::|:)\s*$/;
+const MEMBER_DECL_LINE_RE = /^\s*(?:(?:export\s+|public\s+|private\s+|protected\s+|static\s+|async\s+|readonly\s+|override\s+|abstract\s+|virtual\s+|inline\s+|pub(?:\s*\([^)]*\))?\s+|local\s+)*(?:function\*?|def|fn|func|get|set)\s+)?/;
+
+function isMethodDeclLineAt(sourceText, startIndex) {
+    const lineStart = sourceText.lastIndexOf('\n', startIndex - 1) + 1;
+    const prefixOnLine = sourceText.slice(lineStart, startIndex);
+    return MEMBER_DECL_LINE_RE.test(prefixOnLine) && prefixOnLine.replace(MEMBER_DECL_LINE_RE, '').trim() === '';
+}
+
+function filterMemberRanges(sourceText, ranges, rel, renameCtx) {
+    if (ranges.length === 0) return ranges;
+    const isLuau = /\.luau?$/i.test(rel);
+    const memberPrefixRe = isLuau ? MEMBER_ACCESS_LUAU_RE : MEMBER_ACCESS_JS_RE;
+    const lineStarts = computeLineOffsets(sourceText);
+    const lspLines = renameCtx.lspVerifiedLines?.get(rel);
+    const verifiedLines = new Set([
+        ...(renameCtx.defHeaderLinesByFile?.get(rel) ?? []),
+        ...(renameCtx.memberEdgeLinesByFile?.get(rel) ?? []),
+        ...(lspLines ?? []),
+    ]);
+    const isDefFile = renameCtx.defFiles?.has(rel);
+    const hasLspGroundTruth = Boolean(renameCtx.lspUsed && renameCtx.lspVerifiedLines?.size > 0);
     const out = [];
     for (const r of ranges) {
-        const action = classifyPropertyOccurrence(sourceText, r.startIndex, r.endIndex, isDefFile, aliases);
+        const line = offsetToLine(lineStarts, r.startIndex);
+        const before = sourceText.slice(Math.max(0, r.startIndex - 96), r.startIndex);
+        const isChainedSubprop = CHAINED_SUBPROPERTY_MEMBER_RE.test(before);
+        const isMemberAccess = memberPrefixRe.test(before);
+        const isDeclLine = isDefFile && isMethodDeclLineAt(sourceText, r.startIndex);
+
+        if (lspLines?.has(line)) {
+            if (isMemberAccess || isDeclLine || !isChainedSubprop) out.push(r);
+            continue;
+        }
+        if (verifiedLines.has(line)) {
+            if (!isChainedSubprop && (isMemberAccess || isDeclLine)) out.push(r);
+            continue;
+        }
+        if (isChainedSubprop) continue;
+        // When LSP ground truth is available for this rename, do not speculatively rename unverified member calls (RA-013).
+        if (hasLspGroundTruth && !isDeclLine) continue;
+        if (isMemberAccess || isDeclLine) out.push(r);
+    }
+    return out;
+}
+
+function filterPropertyRanges(sourceText, ranges, { isMemberRename, isDefFile, oldSym = '', newSym = '', rel = '', renameCtx = null }) {
+    if (ranges.length === 0) return ranges;
+    if (isMemberRename) return renameCtx ? filterMemberRanges(sourceText, ranges, rel, renameCtx) : ranges;
+    const masked = maskCodePreservingLayout(sourceText, rel);
+    const aliases = collectNamespaceAliases(sourceText, rel);
+    const out = [];
+    for (const r of ranges) {
+        const action = classifyPropertyOccurrence(masked, r.startIndex, r.endIndex, isDefFile, aliases);
         if (action === 'skip') continue;
         out.push(action === 'shorthand' && oldSym && newSym ? { ...r, replacement: `${oldSym}: ${newSym}` } : r);
     }
@@ -250,7 +195,8 @@ function applyRanges(sourceText, ranges, newName) {
     return out;
 }
 
-function fileImportsOrAccessesSymbol(sourceText, oldSym) {
+function fileImportsOrAccessesSymbol(sourceText, oldSym, rel = '') {
+    const masked = maskCodePreservingLayout(sourceText, rel);
     const escaped = escapeRegExp(oldSym);
     const symWordRe = new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`);
     const stmtRes = [
@@ -258,94 +204,82 @@ function fileImportsOrAccessesSymbol(sourceText, oldSym) {
         /(?:const|let|var)\s*\{[^}]*\}\s*=\s*require\s*\(/g,
     ];
     for (const re of stmtRes) for (const m of sourceText.matchAll(re)) if (symWordRe.test(m[0])) return true;
-    for (const alias of collectNamespaceAliases(sourceText)) {
+    for (const alias of collectNamespaceAliases(sourceText, rel)) {
         const escAlias = escapeRegExp(alias);
-        if (new RegExp(`(?<![A-Za-z0-9_$])${escAlias}\\s*\\.\\s*${escaped}(?![A-Za-z0-9_$])`).test(sourceText)) return true;
-        if (new RegExp(`(?<![A-Za-z0-9_$])${escAlias}\\s*:\\s*${escaped}\\s*\\(`).test(sourceText)) return true;
+        if (new RegExp(`(?<![A-Za-z0-9_$])${escAlias}\\s*\\.\\s*${escaped}(?![A-Za-z0-9_$])`).test(masked)) return true;
+        if (new RegExp(`(?<![A-Za-z0-9_$])${escAlias}\\s*:\\s*${escaped}\\s*\\(`).test(masked)) return true;
     }
     return false;
 }
 
-function addGraphEdgeCandidates(graph, defIds, defFiles, inScope, candidateFiles, directSymbolFiles) {
-    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
-    const barrelFileIds = new Set();
-    const barrelFiles = new Set(defFiles);
-    const reexportByDstId = new Map();
-    const reexportByDstFile = new Map();
-    for (const e of graph.edges ?? []) {
-        if (e.relation !== 'reexports' || e.confidence === 'interface_dispatch') continue;
-        const dstId = e.target ?? e.to;
-        const toRel = normalizeRel(nodeById.get(dstId)?.path || nodeById.get(dstId)?.file);
-        if (dstId) {
-            if (!reexportByDstId.has(dstId)) reexportByDstId.set(dstId, []);
-            reexportByDstId.get(dstId).push(e);
-        }
-        if (toRel) {
-            if (!reexportByDstFile.has(toRel)) reexportByDstFile.set(toRel, []);
-            reexportByDstFile.get(toRel).push(e);
-        }
-    }
-    const visitedIds = new Set(defIds);
-    const visitedFiles = new Set(defFiles);
-    const queue = [
-        ...[...defIds].map((id) => ({ id, file: '' })),
-        ...[...defFiles].map((file) => ({ id: '', file })),
-    ];
-    for (let qi = 0; qi < queue.length; qi++) {
-        const cur = queue[qi];
-        const edges = [
-            ...(cur.id ? (reexportByDstId.get(cur.id) ?? []) : []),
-            ...(cur.file ? (reexportByDstFile.get(cur.file) ?? []) : []),
-        ];
-        for (const e of edges) {
-            const srcId = e.source ?? e.from;
-            const fromRel = normalizeRel(nodeById.get(srcId)?.path || nodeById.get(srcId)?.file);
-            if (srcId) barrelFileIds.add(srcId);
-            if (fromRel) {
-                barrelFiles.add(fromRel);
-                if (isCodeRenamePath(fromRel) && inScope(fromRel)) candidateFiles.add(fromRel);
-            }
-            const nextId = srcId && !visitedIds.has(srcId) ? srcId : '';
-            const nextFile = fromRel && !visitedFiles.has(fromRel) ? fromRel : '';
-            if (nextId) visitedIds.add(nextId);
-            if (nextFile) visitedFiles.add(nextFile);
-            if (nextId || nextFile) queue.push({ id: nextId, file: nextFile });
-        }
+function addGraphEdgeCandidates(graph, defIds, defFiles, inScope, candidateFiles, directSymbolFiles, outOfScopeCallers) {
+    const { nodeById, barrelIds, barrelFiles } = collectBarrelReexportChain(graph, defIds, defFiles, { excludeInterfaceDispatch: true });
+    for (const bf of barrelFiles) {
+        if (defFiles.has(bf) || !isCodeRenamePath(bf)) continue;
+        if (inScope(bf)) candidateFiles.add(bf);
+        else outOfScopeCallers.add(bf);
     }
     for (const e of graph.edges ?? []) {
         if (!RENAME_CODE_RELATIONS.has(e.relation) || e.confidence === 'interface_dispatch' || e.relation === 'interface_dispatch') continue;
         const fromNode = nodeById.get(e.source ?? e.from);
         if (!fromNode || isNonCodeNode(fromNode)) continue;
         const fromRel = normalizeRel(fromNode.path || fromNode.file);
-        if (!fromRel || !isCodeRenamePath(fromRel) || !inScope(fromRel)) continue;
+        if (!fromRel || !isCodeRenamePath(fromRel)) continue;
         const dstId = e.target ?? e.to;
         const toRel = normalizeRel(nodeById.get(dstId)?.path || nodeById.get(dstId)?.file);
-        if (defIds.has(dstId)) { candidateFiles.add(fromRel); directSymbolFiles.add(fromRel); }
-        else if (barrelFileIds.has(dstId) || barrelFiles.has(toRel)) candidateFiles.add(fromRel);
+        const hitsTarget = defIds.has(dstId) || barrelIds.has(dstId) || barrelFiles.has(toRel);
+        if (!hitsTarget) continue;
+        if (!inScope(fromRel)) {
+            outOfScopeCallers.add(fromRel);
+            continue;
+        }
+        candidateFiles.add(fromRel);
+        if (defIds.has(dstId)) directSymbolFiles.add(fromRel);
     }
 }
 
 function isMemberDefinitionNode(n) {
     if (MEMBER_NODE_KINDS.has(String(n.kind || '').toLowerCase())) return true;
-    const rawQual = String(qualifiedName(n) || n.id || '');
+    if (n.owner) return true;
+    const rawQual = String(qualifiedName(n) || '');
+    if (!rawQual) return false;
     const symPart = rawQual.includes('#') ? rawQual.slice(rawQual.indexOf('#') + 1) : rawQual;
+    // Ignore file-extension dots if `qualifiedName` returned a path without `#`.
+    if (symPart === normalizeRel(n.path || n.file)) return false;
     return symPart.includes('.') || symPart.includes(':');
 }
 
-function parseRenameTargetSpec(rawOldName) {
+function parseRenameTargetSpec(rawOldName, absRoot = null, graph = null) {
     const raw = String(rawOldName || '').trim();
-    const colonIdx = raw.lastIndexOf(':');
-    const fileSpec = colonIdx > 0 ? normalizeRel(raw.slice(0, colonIdx)) : null;
-    const symSpec = colonIdx > 0 ? raw.slice(colonIdx + 1).trim() : raw;
+    const firstColon = raw.indexOf(':');
+    const lastColon = raw.lastIndexOf(':');
+    if (firstColon > 0 && firstColon !== lastColon && (absRoot || graph?.nodes?.length)) {
+        let idx = firstColon;
+        while (idx > 0 && idx < lastColon) {
+            const candFile = normalizeRel(raw.slice(0, idx).trim());
+            const onDisk = absRoot && !isOutsideRelativePath(relative(absRoot, resolve(absRoot, candFile))) && Boolean(tryLstatSync(resolve(absRoot, candFile)));
+            const inGraph = graph?.nodes?.some((n) => {
+                const p = normalizeRel(n.path || n.file);
+                return p && (p === candFile || p.endsWith(`/${candFile}`));
+            });
+            if (onDisk || inGraph) {
+                const symSpec = raw.slice(idx + 1).trim();
+                return { raw, fileSpec: candFile, symSpec, oldSym: symSpec.split(/[.#:/]/).pop() || symSpec };
+            }
+            idx = raw.indexOf(':', idx + 1);
+        }
+    }
+    const fileSpec = lastColon > 0 ? normalizeRel(raw.slice(0, lastColon)) : null;
+    const symSpec = lastColon > 0 ? raw.slice(lastColon + 1).trim() : raw;
     return { raw, fileSpec, symSpec, oldSym: symSpec.split(/[.#]/).pop() || symSpec };
 }
 
 function nodeMatchesRenameSpec(n, symSpec, oldSym) {
     if (n.name === symSpec) return true;
     const qual = qualifiedName(n);
-    if (qual && (qual === symSpec || qual.endsWith(`.${symSpec}`) || qual.endsWith(`#${symSpec}`))) return true;
-    if (n.owner && `${n.owner}.${n.name}` === symSpec) return true;
-    return !/[.#]/.test(symSpec) && (n.name === oldSym || qual.endsWith(`.${oldSym}`));
+    if (qual && (qual === symSpec || qual.endsWith(`.${symSpec}`) || qual.endsWith(`:${symSpec}`) || qual.endsWith(`#${symSpec}`))) return true;
+    if (n.owner && (`${n.owner}.${n.name}` === symSpec || `${n.owner}:${n.name}` === symSpec)) return true;
+    return !/[.#:]/g.test(symSpec) && (n.name === oldSym || qual.endsWith(`.${oldSym}`));
 }
 
 function collectRenameCandidates(graph, targetSpec, inScope) {
@@ -374,22 +308,152 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
     const defFiles = new Set(defNodes.map((n) => normalizeRel(n.path || n.file)));
     const candidateFiles = new Set(defFiles);
     const directSymbolFiles = new Set(defFiles);
-    addGraphEdgeCandidates(graph, defIds, defFiles, inScope, candidateFiles, directSymbolFiles);
-    return { defNodes, candidateFiles, defFiles, directSymbolFiles, isMemberRename: defNodes.some(isMemberDefinitionNode) };
+    const outOfScopeCallers = new Set();
+    const defHeaderLinesByFile = new Map();
+    for (const n of defNodes) {
+        const rel = normalizeRel(n.path || n.file);
+        const m = /^L?(\d+)/.exec(String(n.span || ''));
+        if (rel && m) {
+            if (!defHeaderLinesByFile.has(rel)) defHeaderLinesByFile.set(rel, new Set());
+            defHeaderLinesByFile.get(rel).add(Number(m[1]));
+        }
+    }
+    const memberEdgeLinesByFile = new Map();
+    const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+    for (const e of graph.edges ?? []) {
+        if (!RENAME_CODE_RELATIONS.has(e.relation) || e.confidence === 'interface_dispatch' || e.relation === 'interface_dispatch') continue;
+        if (!defIds.has(e.target ?? e.to)) continue;
+        const fromNode = nodeById.get(e.source ?? e.from);
+        const fromRel = normalizeRel(fromNode?.path || fromNode?.file);
+        if (!fromRel || !Array.isArray(e.sites) || !e.sites.length) continue;
+        if (!memberEdgeLinesByFile.has(fromRel)) memberEdgeLinesByFile.set(fromRel, new Set());
+        for (const s of e.sites) {
+            const ln = Number(s);
+            if (Number.isInteger(ln) && ln > 0) memberEdgeLinesByFile.get(fromRel).add(ln);
+        }
+    }
+    addGraphEdgeCandidates(graph, defIds, defFiles, inScope, candidateFiles, directSymbolFiles, outOfScopeCallers);
+    return {
+        defNodes, candidateFiles, defFiles, directSymbolFiles, outOfScopeCallers,
+        defHeaderLinesByFile, memberEdgeLinesByFile,
+        isMemberRename: defNodes.some(isMemberDefinitionNode),
+        lspUsed: false,
+    };
+}
+
+function collectAstTopLevelDeclNames(root) {
+    const names = new Set();
+    if (!root) return names;
+    for (let i = 0, n = root.namedChildCount || 0; i < n; i++) {
+        let node = root.namedChild(i);
+        if (!node) continue;
+        if (node.type === 'export_statement') node = node.childForFieldName?.('declaration') ?? node;
+        if (node.type === 'decorated_definition') node = node.childForFieldName?.('definition') ?? node;
+        const t = node.type;
+        if (t === 'function_declaration' || t === 'generator_function_declaration' || t === 'class_declaration'
+            || t === 'type_alias_declaration' || t === 'interface_declaration' || t === 'enum_declaration'
+            || t === 'function_definition' || t === 'class_definition' || t === 'function_item'
+            || t === 'local_function') {
+            const nm = node.childForFieldName?.('name');
+            if (nm?.text) names.add(nm.text);
+        } else if (t === 'lexical_declaration' || t === 'variable_declaration') {
+            for (let j = 0; j < (node.namedChildCount || 0); j++) {
+                const d = node.namedChild(j);
+                if (d?.type === 'variable_declarator') {
+                    const nm = d.childForFieldName?.('name');
+                    if (nm?.type === 'identifier' && nm.text) names.add(nm.text);
+                } else if (d?.type === 'assignment_statement') {
+                    const vl = d.namedChild(0);
+                    for (let k = 0; k < (vl?.namedChildCount || 0); k++) {
+                        const vn = vl.namedChild(k);
+                        if (vn?.type === 'identifier' && vn.text) names.add(vn.text);
+                    }
+                }
+            }
+        } else if (t === 'import_statement' || t === 'import_declaration' || t === 'import_from_statement') {
+            const walkImp = (x) => {
+                if (!x) return;
+                if (x.type === 'import_specifier' || x.type === 'aliased_import') {
+                    const bound = x.childForFieldName?.('alias') ?? x.childForFieldName?.('name') ?? x.namedChild(0);
+                    if (bound?.text) names.add(bound.text.split('.')[0]);
+                    return;
+                }
+                if (x.type === 'namespace_import') {
+                    const nm = x.namedChild(x.namedChildCount - 1);
+                    if (nm?.text) names.add(nm.text);
+                    return;
+                }
+                if (x.type === 'import_clause') {
+                    for (let k = 0; k < (x.namedChildCount || 0); k++) {
+                        const ch = x.namedChild(k);
+                        if (ch?.type === 'identifier' && ch.text) names.add(ch.text);
+                        else walkImp(ch);
+                    }
+                    return;
+                }
+                if (t === 'import_from_statement') {
+                    const modNode = x.childForFieldName?.('module_name');
+                    for (let k = 0; k < (x.namedChildCount || 0); k++) {
+                        const ch = x.namedChild(k);
+                        if (!ch || (modNode && ch.id === modNode.id) || ch.type === 'relative_import') continue;
+                        if (ch.type === 'dotted_name' || ch.type === 'identifier') names.add(ch.text.split('.')[0]);
+                        else walkImp(ch);
+                    }
+                    return;
+                }
+                for (let k = 0; k < (x.namedChildCount || 0); k++) walkImp(x.namedChild(k));
+            };
+            walkImp(node);
+        } else if (t === 'expression_statement') {
+            const assign = node.namedChild(0);
+            if (assign?.type === 'assignment') {
+                const left = assign.childForFieldName?.('left');
+                if (left?.type === 'identifier' && left.text) names.add(left.text);
+            }
+        }
+    }
+    return names;
 }
 
 function hasTopLevelDeclOf(sourceText, symName, filePath = '') {
-    const masked = maskCommentsAndStrings(sourceText, filePath);
+    // Prefer Tree-sitter AST so Python/Luau scopes, regexes, and `import { bar as other }` are exact (VA-008 / RA-077).
+    const parsed = parseAstSync(filePath, sourceText);
+    if (parsed?.root) {
+        try {
+            return collectAstTopLevelDeclNames(parsed.root).has(symName);
+        } finally {
+            parsed.root._tree?.delete?.();
+        }
+    }
+
+    const masked = maskCodePreservingLayout(sourceText, filePath);
     const esc = escapeRegExp(symName);
+    const isPy = /\.pyi?$/i.test(filePath);
+    const isLuau = /\.luau?$/i.test(filePath);
     const declRe = new RegExp(`^(?:export\\s+(?:default\\s+)?)?(?:declare\\s+)?(?:async\\s+)?(?:function\\*?|class|const|let|var|type|interface|enum|def|fn|func|local\\s+function|local)\\s+${esc}(?![A-Za-z0-9_$])`);
-    const importRe = new RegExp(`^import\\s+(?:type\\s+)?(?:${esc}(?![A-Za-z0-9_$])|\\*\\s+as\\s+${esc}(?![A-Za-z0-9_$])|\\{[^}]*(?<![A-Za-z0-9_$])${esc}(?![A-Za-z0-9_$])[^}]*\\})`);
+    const importDefaultRe = new RegExp(`^import\\s+(?:type\\s+)?(?:${esc}(?![A-Za-z0-9_$])|\\*\\s+as\\s+${esc}(?![A-Za-z0-9_$]))`);
+    const namedImportRe = /^import\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]*)\}/;
     let depth = 0;
     for (const line of masked.split('\n')) {
         const trimmed = line.trim();
-        if (depth === 0 && (declRe.test(trimmed) || importRe.test(trimmed))) return true;
-        for (let i = 0; i < line.length; i++) {
-            if (line[i] === '{') depth++;
-            else if (line[i] === '}' && depth > 0) depth--;
+        const atTop = (isPy || isLuau) ? !/^[ \t]/.test(line) : depth === 0;
+        if (atTop) {
+            if (declRe.test(trimmed) || importDefaultRe.test(trimmed)) return true;
+            const nm = namedImportRe.exec(trimmed);
+            if (nm) {
+                for (const part of nm[1].split(',')) {
+                    const cleaned = part.replace(/^\s*type\s+/, '').trim();
+                    const asM = /\bas\s+([A-Za-z_$][\w$]*)\s*$/.exec(cleaned);
+                    const localName = asM ? asM[1] : cleaned;
+                    if (localName === symName) return true;
+                }
+            }
+        }
+        if (!isPy && !isLuau) {
+            for (let i = 0; i < line.length; i++) {
+                if (line[i] === '{') depth++;
+                else if (line[i] === '}' && depth > 0) depth--;
+            }
         }
     }
     return false;
@@ -422,24 +486,11 @@ function findSameScopeCollision(graph, renameCtx, planned, newSym) {
 function keepLspVerifiedRanges(beforeText, allRanges, keptRanges, lspLines) {
     if (!lspLines?.size) return keptRanges;
     const keptStarts = new Set(keptRanges.map((r) => r.startIndex));
-    const lineStarts = [0];
-    for (let i = 0; i < beforeText.length; i++) {
-        if (beforeText.charCodeAt(i) === 10) lineStarts.push(i + 1);
-    }
-    const lineOfIndex = (idx) => {
-        let lo = 0;
-        let hi = lineStarts.length - 1;
-        while (lo < hi) {
-            const mid = (lo + hi + 1) >> 1;
-            if (lineStarts[mid] <= idx) lo = mid;
-            else hi = mid - 1;
-        }
-        return lo + 1;
-    };
+    const lineStarts = computeLineOffsets(beforeText);
     const merged = [...keptRanges];
     for (const r of allRanges) {
         if (keptStarts.has(r.startIndex)) continue;
-        if (lspLines.has(lineOfIndex(r.startIndex))) {
+        if (lspLines.has(offsetToLine(lineStarts, r.startIndex))) {
             keptStarts.add(r.startIndex);
             merged.push(r);
         }
@@ -447,20 +498,45 @@ function keepLspVerifiedRanges(beforeText, allRanges, keptRanges, lspLines) {
     return merged.sort((a, b) => a.startIndex - b.startIndex);
 }
 
-async function planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, renameCtx) {
+async function planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, renameCtx, opts) {
     if (!isCodeRenamePath(rel)) return { skipped: true };
-    const safe = resolveSafeRepoFile(absRoot, realRoot, rel);
+    const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { noSymlinks: true });
     if (!safe) return { skipped: true };
-    const beforeText = readFileSync(safe.realFile, 'utf8');
+    const originalBytes = readFileSync(safe.realFile);
+    const decoded = decodeStrictUtf8(originalBytes, rel);
+    if (decoded.error) return { aborted: { ok: false, error: decoded.error, file: rel } };
+    const beforeText = decoded.text;
+    const origLst = tryLstatSync(safe.realFile);
+    const originalMode = origLst?.isFile() ? (origLst.mode & 0o777) : undefined;
     if (!beforeText.includes(oldSym)) return { skipped: true };
-    if (!renameCtx.defFiles.has(rel) && !renameCtx.directSymbolFiles?.has(rel) && !fileImportsOrAccessesSymbol(beforeText, oldSym)) {
+    if (!renameCtx.defFiles.has(rel) && !renameCtx.directSymbolFiles?.has(rel) && !fileImportsOrAccessesSymbol(beforeText, oldSym, rel)) {
         return { skipped: true };
     }
     let ranges = await findAstIdentifierRanges(safe.realFile, beforeText, oldSym);
     const astScoped = ranges !== null;
-    if (ranges === null) ranges = findWordBoundaryRanges(beforeText, oldSym, rel);
+    if (ranges === null) {
+        // Q9 / RA-014: fail closed on AST-unavailable renames unless explicit `unsafeRegex: true`.
+        if (opts.unsafeRegex !== true) {
+            return {
+                aborted: {
+                    ok: false,
+                    astUnavailable: true,
+                    file: rel,
+                    error: `AST identifier analysis unavailable for ${rel}; refusing regex fallback. Pass unsafeRegex: true (--unsafe-regex) to proceed.`,
+                },
+            };
+        }
+        ranges = findWordBoundaryRanges(beforeText, oldSym, rel);
+    }
     const rawRanges = ranges;
-    ranges = filterPropertyRanges(beforeText, rawRanges, renameCtx.isMemberRename, renameCtx.defFiles.has(rel), oldSym, newSym);
+    ranges = filterPropertyRanges(beforeText, rawRanges, {
+        isMemberRename: renameCtx.isMemberRename,
+        isDefFile: renameCtx.defFiles.has(rel),
+        oldSym,
+        newSym,
+        rel,
+        renameCtx,
+    });
     ranges = keepLspVerifiedRanges(beforeText, rawRanges, ranges, renameCtx.lspVerifiedLines?.get(rel));
     if (ranges.length === 0) return { skipped: true };
     const afterText = applyRanges(beforeText, ranges, newSym);
@@ -469,29 +545,67 @@ async function planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, rena
     if (!guard.ok) {
         return { aborted: { ok: false, error: `AST syntax guard aborted rename in ${rel} (introduced ${guard.delta} error(s) near L${guard.firstErrorLine ?? '?'}). Zero files were written.`, file: rel, syntaxGuard: guard } };
     }
-    return { plan: { rel, abs: safe.realFile, beforeText, afterText, count: ranges.length, astScoped } };
+    return { plan: { rel, abs: safe.realFile, originalBytes, originalMode, beforeText, afterText, afterBytes: Buffer.from(afterText, 'utf8'), count: ranges.length, astScoped } };
+}
+
+function rollbackRenameFiles(written, absRoot, lspPool) {
+    const rollbackErrors = [];
+    for (let i = written.length - 1; i >= 0; i--) {
+        const w = written[i];
+        try {
+            const cur = tryLstatSync(w.abs) ? readFileSync(w.abs) : null;
+            if (!cur || !cur.equals(w.afterBytes)) {
+                rollbackErrors.push(`${w.rel}: modified concurrently; skipped rollback`);
+                continue;
+            }
+            writeFileAtomic(w.abs, w.originalBytes, w.originalMode !== undefined ? { mode: w.originalMode } : undefined);
+            if (lspPool && typeof lspPool.notifyFileChanged === 'function') {
+                try { lspPool.notifyFileChanged(absRoot, w.rel, w.beforeText, { save: true }); }
+                catch { /* best effort */ }
+            }
+        } catch (rbErr) {
+            rollbackErrors.push(`${w.rel}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
+        }
+    }
+    return rollbackErrors;
 }
 
 async function commitPlannedRenames(planned, absRoot, ctxDir, opts) {
+    for (const p of planned) {
+        const casErr = checkCasUnchanged(p.abs, p.originalBytes, p.rel);
+        if (casErr) return { ok: false, conflict: true, rolledBack: false, error: casErr };
+    }
     const written = [];
     try {
-        for (const p of planned) { writeFileAtomic(p.abs, p.afterText); written.push(p); }
-    } catch (err) {
-        const rollbackErrors = [];
-        for (const w of written) {
-            try { writeFileAtomic(w.abs, w.beforeText); }
-            catch (rbErr) { rollbackErrors.push(`${w.rel}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`); }
+        for (const p of planned) {
+            const casErr = checkCasUnchanged(p.abs, p.originalBytes, p.rel);
+            if (casErr) throw new Error(casErr);
+            writeFileAtomic(p.abs, p.afterBytes, p.originalMode !== undefined ? { mode: p.originalMode } : undefined);
+            written.push(p);
+            if (opts.lspPool && typeof opts.lspPool.notifyFileChanged === 'function') {
+                try { opts.lspPool.notifyFileChanged(absRoot, p.rel, p.afterText, { save: true }); }
+                catch { /* best effort */ }
+            }
         }
-        return { ok: false, error: `Rename failed during write (${err.message}); rolled back ${written.length} file(s)${rollbackErrors.length ? `; rollback failures: ${rollbackErrors.join(', ')}` : ''}.` };
+    } catch (err) {
+        const rollbackErrors = rollbackRenameFiles(written, absRoot, opts.lspPool);
+        const rolledBack = rollbackErrors.length === 0;
+        const restored = Math.max(0, written.length - rollbackErrors.length);
+        return {
+            ok: false,
+            rolledBack,
+            ...(rollbackErrors.length ? { rollbackErrors } : {}),
+            error: `Rename failed during write (${err.message}); rolled back ${restored}/${written.length} file(s)${rollbackErrors.length ? `; rollback failures: ${rollbackErrors.join(', ')}` : ''}.`,
+        };
     }
     if (!opts.noRefresh && existsSync(ctxDir)) {
-        try { await ensureFreshGraph(absRoot, { contextDir: opts.contextDir }); }
+        try { await ensureFreshGraph(absRoot, { contextDir: ctxDir }); }
         catch (err) { return { ok: true, refreshWarning: err instanceof Error ? err.message : String(err) }; }
     }
     return { ok: true };
 }
 
-async function augmentRenameCandidatesWithLsp(absRoot, graph, renameCtx, inScope, opts) {
+async function augmentRenameCandidatesWithLsp(absRoot, graph, renameCtx, inScope, opts, warnings) {
     if (opts.lsp === false) return { lspUsed: false, lspAddedFiles: [] };
     if (!opts.lspPool && opts.lsp !== true) return { lspUsed: false, lspAddedFiles: [] };
     let tempPool = null;
@@ -502,6 +616,9 @@ async function augmentRenameCandidatesWithLsp(absRoot, graph, renameCtx, inScope
     const added = new Set();
     try {
         const cap = Math.min(4, renameCtx.defNodes.length);
+        if (renameCtx.defNodes.length > cap) {
+            warnings.push(`LSP reference augmentation capped at ${cap}/${renameCtx.defNodes.length} definition nodes.`);
+        }
         for (let i = 0; i < cap; i++) {
             const lspRes = await fuseLspReferencesForSymbol({
                 lspPool, repoRoot: absRoot, graph, symbol: renameCtx.defNodes[i], forceWarm, timeoutMs,
@@ -525,22 +642,22 @@ async function augmentRenameCandidatesWithLsp(absRoot, graph, renameCtx, inScope
     } finally {
         if (tempPool) await tempPool.shutdownAll();
     }
+    renameCtx.lspUsed = lspUsed;
     return { lspUsed, lspAddedFiles: [...added].sort() };
 }
 
 export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
-    const targetSpec = parseRenameTargetSpec(oldName);
+    const absRoot = resolve(rootDir);
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
+    const ctxDir = contextDirFor(absRoot, opts.contextDir);
+    const graph = opts.graph ?? loadGraphCached(ctxDir);
+    const targetSpec = parseRenameTargetSpec(oldName, absRoot, graph);
     const oldSym = targetSpec.oldSym;
     const newSym = String(newName || '').trim();
     if (!IDENT_VALID_RE.test(oldSym) || !IDENT_VALID_RE.test(newSym)) {
         return { ok: false, error: `Invalid identifier(s): "${targetSpec.raw}" -> "${newSym}".` };
     }
     if (oldSym === newSym) return { ok: false, error: `Old and new symbol names are identical ("${oldSym}").` };
-
-    const absRoot = resolve(rootDir);
-    const realRoot = tryRealpath(absRoot) ?? absRoot;
-    const ctxDir = opts.contextDir ? resolve(opts.contextDir) : contextDirFor(absRoot);
-    const graph = opts.graph ?? loadGraphCached(ctxDir);
     if (!graph?.nodes?.length) return { ok: false, error: 'No plexer graph found. Run `plexer build` first.' };
 
     const prefixes = (Array.isArray(opts.in) ? opts.in : (opts.in ? [opts.in] : [])).map((p) => normalizeRel(p).replace(/\/$/, '')).filter(Boolean);
@@ -548,35 +665,72 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     const renameCtx = collectRenameCandidates(graph, targetSpec, inScope);
     if (renameCtx.errorRes) return renameCtx.errorRes;
 
-    const { lspUsed, lspAddedFiles } = await augmentRenameCandidatesWithLsp(absRoot, graph, renameCtx, inScope, opts);
+    const warnings = [];
+    if (prefixes.length > 0 && renameCtx.outOfScopeCallers?.size > 0) {
+        const list = [...renameCtx.outOfScopeCallers].sort().slice(0, 5).join(', ');
+        warnings.push(`Skipped ${renameCtx.outOfScopeCallers.size} caller file(s) outside --in scope: ${list}${renameCtx.outOfScopeCallers.size > 5 ? ', ...' : ''}.`);
+    }
+
+    const { lspUsed, lspAddedFiles } = await augmentRenameCandidatesWithLsp(absRoot, graph, renameCtx, inScope, opts, warnings);
 
     const planned = [];
     for (const rel of [...renameCtx.candidateFiles].sort()) {
-        const res = await planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, renameCtx);
+        const res = await planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, renameCtx, opts);
         if (res.aborted) return res.aborted;
         if (res.plan) planned.push(res.plan);
     }
     if (planned.length === 0) return { ok: false, error: `Found definition for "${oldSym}" but 0 replaceable AST identifier occurrences.` };
 
+    await warmHealthGrammars(planned.map((p) => p.abs));
     const collisionFile = findSameScopeCollision(graph, renameCtx, planned, newSym);
     if (collisionFile) {
         return { ok: false, collision: true, file: collisionFile, error: `Rename collision: symbol "${newSym}" already exists in ${collisionFile} (same scope). Zero files were written.` };
     }
 
     let refreshWarning = null;
+    let testResult = null;
     if (!opts.dryRun) {
         const writeRes = await commitPlannedRenames(planned, absRoot, ctxDir, opts);
         if (!writeRes.ok) return writeRes;
         refreshWarning = writeRes.refreshWarning ?? null;
+
+        const testOutcome = await runTestsAndMaybeRollback({
+            absRoot,
+            ctxDir,
+            targets: planned.map((p) => p.rel),
+            opts,
+            label: 'rename',
+            rollbackFn: () => rollbackRenameFiles(planned, absRoot, opts.lspPool),
+        });
+        testResult = testOutcome.testResult;
+        if (testOutcome.testsFailed) {
+            const finalRefreshWarn = testOutcome.refreshWarning ?? refreshWarning;
+            return {
+                ok: false,
+                rolledBack: testOutcome.rolledBack,
+                ...(testOutcome.rollbackErrors.length ? { rollbackErrors: testOutcome.rollbackErrors } : {}),
+                testsFailed: true,
+                testResult,
+                filesChanged: planned.length,
+                files: planned.map((p) => ({ file: p.rel, sites: p.count, astScoped: p.astScoped })),
+                ...(warnings.length ? { warnings } : {}),
+                ...(finalRefreshWarn ? { refreshWarning: finalRefreshWarn } : {}),
+                error: testOutcome.error,
+            };
+        }
     }
     const totalSites = planned.reduce((a, p) => a + p.count, 0);
+    const listed = planned.slice(0, 12).map((p) => `  ${p.rel} (${p.count})`);
+    if (planned.length > 12) listed.push(`  … (+${planned.length - 12} more file(s); pass --json for full list)`);
     return {
         ok: true, dryRun: Boolean(opts.dryRun), oldName: oldSym, newName: newSym,
         filesChanged: planned.length, totalSites,
         files: planned.map((p) => ({ file: p.rel, sites: p.count, astScoped: p.astScoped })),
-        summary: `${opts.dryRun ? '[dry-run] ' : ''}renamed ${oldSym} -> ${newSym} across ${planned.length} file(s) (${totalSites} site(s)):\n${planned.map((p) => `  ${p.rel} (${p.count})`).join('\n')}`,
+        summary: `${opts.dryRun ? '[dry-run] ' : ''}renamed ${oldSym} -> ${newSym} across ${planned.length} file(s) (${totalSites} site(s)):\n${listed.join('\n')}`,
+        ...(warnings.length ? { warnings } : {}),
         ...(lspUsed ? { lspUsed: true } : {}),
         ...(lspAddedFiles.length > 0 ? { lspAddedFiles } : {}),
         ...(refreshWarning ? { refreshWarning } : {}),
+        ...(testResult ? { testResult } : {}),
     };
 }

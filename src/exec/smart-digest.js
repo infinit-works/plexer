@@ -1,33 +1,26 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { compileSafeUserRegex } from '../search/user-regexp.js';
 import { tryLstatSync, tryRealpath } from '../util/fs.js';
 import { isLexicallyWithin } from '../util/paths.js';
+import { sliceUtf8Head as sliceUtf8Bytes } from './filters/ansi.js';
 
 const MAX_SPILL_READ_BYTES = 16 * 1024 * 1024;
 const SPILL_DIR_RE = /^plexer-exec-logs(?:-[A-Za-z0-9_.-]+)?$/;
-const SPILL_HINT_PATH_RE = /saved:\s+([^\s]+\.log)\b/;
+const SPILL_HINT_PATH_RE = /saved:\s+(.+?\.log)(?:\s+—|\s*\]|$)/;
+const shellQuote = (s) => `'${String(s ?? '').replace(/'/g, "'\\''")}'`;
 
 const ERROR_KEYS = new Set(['error', 'errors', 'failure', 'failures', 'diagnostics', 'exception', 'exceptions', 'stderr', 'traceback', 'stack']);
 const MESSAGE_KEYS = new Set(['message', 'detail', 'details', 'reason']);
 
 const LOG_ERROR_RE = /(?:\b(?:ERROR|FATAL|CRITICAL|PANIC|FAIL|FAILED)\b|^\s*(?:\[?(?:error|fatal|crit|fail)\]?[:\s]|✖|✗|❌|E\s{2,})|\b(?:[A-Z]\w*Error|[A-Z]\w*Exception|Traceback\s*\(most recent call last\)|AssertionError|error\[E\d+\]|error\s+TS\d+:|Segmentation fault|UnhandledPromiseRejection)\b)/;
 const LOG_WARN_RE = /(?:\b(?:WARN|WARNING)\b|^\s*\[?warn(?:ing)?\]?[:\s])/i;
-const FENCE_RE = /^\s*(```|~~~)/;
 const MD_HEADING_RE = /^(#{1,4})\s+(.+?)\s*#*$/;
 const MD_SECTION_HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/;
 
 const byteLen = (s) => Buffer.byteLength(s, 'utf8');
 const formatBytes = (n) => (n < 1024 ? `${n}B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
-
-function sliceUtf8Bytes(str, maxBytes) {
-    if (maxBytes <= 0) return '';
-    const buf = Buffer.from(str, 'utf8');
-    if (buf.length <= maxBytes) return str;
-    let end = maxBytes;
-    while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
-    return buf.subarray(0, end).toString('utf8');
-}
 
 function capTextBytes(text, maxBytes, suffix = '') {
     if (byteLen(text) <= maxBytes) return { text, truncated: false };
@@ -204,7 +197,7 @@ function digestJson(raw, rawBytes, cap, spillPath) {
         if (!suggestedKey) suggestedKey = largestKey || '0';
     }
 
-    const drillLine = spillPath ? `drill-down: plexer read ${spillPath} --query ${suggestedKey}` : '';
+    const drillLine = spillPath ? `drill-down: plexer read ${shellQuote(spillPath)} --query ${shellQuote(suggestedKey)}` : '';
     const avail = Math.max(120, cap - byteLen(header) - (drillLine ? byteLen(drillLine) + 1 : 0) - 2);
     const errorLines = formatErrorSection(errorEntries, errorEntries.length > 0 ? Math.floor(avail * 0.6) : 0);
     const errUsed = errorLines.length > 0 ? byteLen(errorLines.join('\n')) + 1 : 0;
@@ -218,11 +211,12 @@ function digestJson(raw, rawBytes, cap, spillPath) {
 function parseMarkdownHeadings(lines, headingRe) {
     const headings = [];
     let fenceChar = '';
+    let fenceLen = 0;
     for (let i = 0; i < lines.length; i++) {
-        const fm = FENCE_RE.exec(lines[i]);
+        const fm = /^\s*(`{3,}|~{3,})/.exec(lines[i]);
         if (fm) {
-            if (!fenceChar) fenceChar = fm[1][0];
-            else if (fm[1][0] === fenceChar) fenceChar = '';
+            if (!fenceChar) { fenceChar = fm[1][0]; fenceLen = fm[1].length; }
+            else if (fm[1][0] === fenceChar && fm[1].length >= fenceLen) { fenceChar = ''; fenceLen = 0; }
             continue;
         }
         if (fenceChar) continue;
@@ -242,7 +236,7 @@ function digestMarkdown(raw, rawBytes, cap, spillPath) {
     for (let i = 0; i < lines.length; i++) prefixBytes[i + 1] = prefixBytes[i] + byteLen(lines[i]) + 1;
 
     const header = `[smart-digest · markdown · ${headings.length} headings · ${lines.length} lines · ${formatBytes(rawBytes)}]`;
-    const drillLine = spillPath ? `drill-down: plexer read ${spillPath} --section "${headings[0].title.replace(/"/g, '\\"')}"` : '';
+    const drillLine = spillPath ? `drill-down: plexer read ${shellQuote(spillPath)} --section ${shellQuote(headings[0].title)}` : '';
     const entries = headings.map((h, idx) => {
         const start = h.lineIdx + 1;
         const end = idx + 1 < headings.length ? headings[idx + 1].lineIdx : lines.length;
@@ -262,7 +256,7 @@ const normalizeLogTemplate = (line) => line
     .replace(/\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b/g, '<TIME>')
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<UUID>')
     .replace(/\b0x[0-9a-f]+\b/gi, '<HEX>')
-    .replace(/\b(?:pid|tid|worker|thread|req|request|trace|span)[=:\s#-]*[0-9a-f-]{2,}\b/gi, '<ID>')
+    .replace(/\b(?:pid|tid|worker|thread|req|request|trace|span)(?:[=:#-]+[0-9a-f-]{2,}|\s+(?=[0-9a-f-]*\d)[0-9a-f-]{2,})\b/gi, '<ID>')
     .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b/gi, '<HEX>')
     .replace(/\d+/g, '<N>')
     .replace(/\s+/g, ' ')
@@ -295,7 +289,7 @@ function digestLogs(raw, rawBytes, cap, spillPath) {
     if (!isRepetitive && !hasEmbeddedErrors) return null;
 
     const header = `[smart-digest · logs · ${lines.length} lines · ${groups.size} templates · ${errorLines.length} errors · ${formatBytes(rawBytes)}]`;
-    const drillLine = spillPath ? `drill-down: plexer read ${spillPath} --query "${errorLines.length > 0 ? 'ERROR|FAIL' : (firstWarn ? 'WARN' : 'pattern')}"` : '';
+    const drillLine = spillPath ? `drill-down: plexer read ${shellQuote(spillPath)} --query ${shellQuote(errorLines.length > 0 ? 'ERROR|FAIL' : (firstWarn ? 'WARN' : 'pattern'))}` : '';
     const avail = Math.max(120, cap - byteLen(header) - (drillLine ? byteLen(drillLine) + 1 : 0) - 2);
     const sections = [header];
     let used = 0;
@@ -328,8 +322,7 @@ function digestLogs(raw, rawBytes, cap, spillPath) {
     return compressedBytes < rawBytes ? { kind: 'logs', text, rawBytes, compressedBytes } : null;
 }
 
-export function smartDigest(text, { cmd = '', exitCode = 0, maxBytes = 4000, spillPath = '', spillHint = '' } = {}) {
-    void cmd; void exitCode;
+export function smartDigest(text, { maxBytes = 4000, spillPath = '', spillHint = '' } = {}) {
     const raw = String(text ?? '');
     const rawBytes = byteLen(raw);
     const none = { kind: null, text: null, rawBytes, compressedBytes: rawBytes };
@@ -368,28 +361,53 @@ function isSpillWithinRoots(candidate, roots) {
     return SPILL_DIR_RE.test(basename(parent)) && roots.some((r) => isLexicallyWithin(r, dirname(parent), { allowEqual: true }));
 }
 
-export function isExecSpillPath(filePath) {
+function isOwnedSpillParentDir(parentDir, expectedUid = null) {
+    const st = tryLstatSync(parentDir);
+    if (!st) return null;
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    if (process.platform !== 'win32' && typeof process.getuid === 'function') {
+        const uid = typeof expectedUid === 'number' ? expectedUid : process.getuid();
+        if (st.uid !== uid) return false;
+        if ((st.mode & 0o077) !== 0) return false;
+    }
+    return true;
+}
+
+export function isExecSpillPath(filePath, opts = {}) {
     if (!filePath || typeof filePath !== 'string' || filePath.includes('\0')) return false;
     const abs = resolve(filePath);
     const base = basename(abs);
     if (!base || base === '.' || base === '..') return false;
     const roots = allowedSpillRoots();
     if (!isSpillWithinRoots(abs, roots)) return false;
+    const expectedUid = typeof opts?.expectedUid === 'number' ? opts.expectedUid : null;
+    const parentCheck = isOwnedSpillParentDir(dirname(abs), expectedUid);
+    if (parentCheck === false) return false;
     const lst = tryLstatSync(abs);
     if (lst) {
-        if (lst.isDirectory()) return false;
+        if (lst.isDirectory() || lst.isSymbolicLink()) return false;
+        if (parentCheck !== true) return false;
         const real = tryRealpath(abs);
         if (!real || !isSpillWithinRoots(real, roots)) return false;
+        if (isOwnedSpillParentDir(dirname(real), expectedUid) !== true) return false;
     }
     return true;
 }
 
-function readRegularFileBounded(filePath) {
+function readRegularFileBounded(filePath, opts = {}) {
     if (!filePath || typeof filePath !== 'string' || filePath.includes('\0')) return { ok: false, error: 'Invalid file path' };
     const abs = resolve(filePath);
+    const expectedUid = typeof opts?.expectedUid === 'number' ? opts.expectedUid : null;
+    if (SPILL_DIR_RE.test(basename(dirname(abs)))) {
+        const parentCheck = isOwnedSpillParentDir(dirname(abs), expectedUid);
+        if (parentCheck === false) {
+            return { ok: false, error: `Untrusted spill parent directory: ${dirname(abs)}` };
+        }
+    }
     let fd = -1;
     try {
-        fd = openSync(abs, 'r');
+        const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0);
+        fd = openSync(abs, openFlags);
         const st = fstatSync(fd);
         if (!st.isFile()) return { ok: false, error: `Not a regular file: ${abs}` };
         const toRead = Math.min(st.size, MAX_SPILL_READ_BYTES);
@@ -438,7 +456,7 @@ function formatNumberedSlice(lines, startIdx, endIdx, maxBytes) {
 
 function queryByPattern(lines, expr, maxBytes, totalLines, fileBytes) {
     let re = null, needle = '';
-    try { re = new RegExp(expr, 'i'); }
+    try { re = compileSafeUserRegex(expr, 'i'); }
     catch { needle = expr.toLowerCase(); }
 
     const hits = [];
@@ -466,9 +484,9 @@ function queryByPattern(lines, expr, maxBytes, totalLines, fileBytes) {
     return { ok: true, mode: 'query', text: capped.text, truncated: fit.truncated || capped.truncated, totalLines, fileBytes, matchCount: hits.length };
 }
 
-export function querySpillFile(spillPath, { query = null, section = null, startLine = null, endLine = null, maxBytes = 6000 } = {}) {
+export function querySpillFile(spillPath, { query = null, section = null, startLine = null, endLine = null, maxBytes = 6000, expectedUid = null } = {}) {
     const cap = Math.max(200, Number(maxBytes) || 6000);
-    const read = readRegularFileBounded(spillPath);
+    const read = readRegularFileBounded(spillPath, { expectedUid });
     if (!read.ok) return { ok: false, error: read.error, text: '', truncated: false, totalLines: 0, fileBytes: 0 };
 
     const { content, fileBytes, readTruncated } = read;

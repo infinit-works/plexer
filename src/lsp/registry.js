@@ -2,9 +2,12 @@
  * Lazy Auto-Detect LSP Registry & CLI Type-Checker Fallback Parsers (`src/lsp/registry.js`).
  * Zero external dependencies. 100% portable across POSIX and Windows.
  */
-import { accessSync, constants, existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { clearBinaryCache as clearSharedBinaryCache, isContainedWithinRoot, resolveBinary as resolveSharedBinary } from '../util/binary.js';
+import { lruMapSet, readJson, tryRealpath, tryStatSync } from '../util/fs.js';
+import { fileUriToPath } from '../util/paths.js';
 import { isOutsideRelativePath } from '../util/spans.js';
 
 const DEFAULT_LSP_SPECS = Object.freeze([
@@ -112,13 +115,19 @@ const LUAU_WARNING_CODES = new Set([
     'RedundantNativeAttribute',
 ]);
 
-const GO_COMPILE_ERROR_RE = /\b(?:undefined:|cannot\s+|syntax\s+error\b|expected\s+|not\s+enough\s+arguments\b|too\s+many\s+arguments\b|declared\s+and\s+not\s+used\b|imported\s+and\s+not\s+used\b|invalid\s+operation\b|mismatched\s+types\b|redeclared\s+in\s+this\s+block\b|missing\s+return\b)/i;
+const GO_COMPILE_ERROR_RE = /\b(?:undefined:|cannot\s+|syntax\s+error\b|expected\s+|not\s+enough\s+arguments\b|too\s+many\s+arguments\b|too\s+few\s+values\b|assignment\s+mismatch\b|unknown\s+field\b|duplicate\s+key\b|does\s+not\s+implement\b|missing\s+method\b|has\s+no\s+field\s+or\s+method\b|invalid\s+argument\b|not\s+declared\b|declared\s+and\s+not\s+used\b|imported\s+and\s+not\s+used\b|invalid\s+operation\b|mismatched\s+types\b|redeclared\s+in\s+this\s+block\b|missing\s+return\b)/i;
 
 const BINARY_CACHE_MAX = 256;
+const NEGATIVE_BINARY_TTL_MS = 60_000;
+const LUAU_SCAN_CACHE_TTL_MS = 5_000;
+const LUAU_SCAN_CACHE_MAX = 32;
 const binaryCache = new Map();
+const luauScanCache = new Map();
 
 export function clearBinaryCache() {
     binaryCache.clear();
+    clearSharedBinaryCache();
+    luauScanCache.clear();
 }
 
 export function languageIdForFile(filePath, fallbackLangId = 'plaintext') {
@@ -127,45 +136,34 @@ export function languageIdForFile(filePath, fallbackLangId = 'plaintext') {
     return EXT_LANGUAGE_IDS[ext] || fallbackLangId || 'plaintext';
 }
 
-function isExecutableFile(candidate) {
-    try {
-        const st = statSync(candidate);
-        if (!st.isFile()) return false;
-        if (process.platform === 'win32') return true;
-        accessSync(candidate, constants.X_OK);
-        return true;
-    } catch {
-        return false;
-    }
+// Resolve the installed package's declared entry without interpreting a shell shim.
+export function nodePackageEntry(modules, pkg, command) {
+    const root = join(modules, pkg);
+    const bin = readJson(join(root, 'package.json'))?.bin;
+    const entry = typeof bin === 'string' ? bin : bin?.[command];
+    if (typeof entry !== 'string' || !entry || isAbsolute(entry)) return null;
+    const path = resolve(root, entry);
+    if (isOutsideRelativePath(relative(root, path)) || !tryStatSync(path)?.isFile()) return null;
+    return isContainedWithinRoot(path, root) ? path : null;
 }
 
-function winPathExts() {
-    const raw = process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD';
-    return raw.split(';').map((s) => s.trim()).filter(Boolean);
-}
+const NODE_TOOLS = new Map([
+    ['tsc', 'typescript'], ['typescript-language-server', 'typescript-language-server'],
+    ['pyright', 'pyright'], ['pyright-langserver', 'pyright'],
+    ['basedpyright', 'basedpyright'], ['basedpyright-langserver', 'basedpyright'],
+]);
 
-function checkCandidateWithExts(basePath) {
-    if (isExecutableFile(basePath)) return basePath;
-    if (process.platform === 'win32' && !extname(basePath)) {
-        for (const ext of winPathExts()) {
-            const withExt = `${basePath}${ext.toLowerCase()}`;
-            if (isExecutableFile(withExt)) return withExt;
-            const withUpper = `${basePath}${ext}`;
-            if (withUpper !== withExt && isExecutableFile(withUpper)) return withUpper;
+function toolCommand(bin, args, command, root) {
+    const pkg = NODE_TOOLS.get(command);
+    if (process.platform === 'win32' && pkg && (!extname(bin) || /\.cmd$/i.test(bin))) {
+        const dir = dirname(bin);
+        const modules = basename(dir) === '.bin' ? dirname(dir) : join(dir, 'node_modules');
+        const entry = nodePackageEntry(modules, pkg, command);
+        if (entry && (!isContainedWithinRoot(bin, root) || isContainedWithinRoot(entry, root))) {
+            return { bin: process.execPath, args: [entry, ...args], command };
         }
     }
-    return null;
-}
-
-function isContainedWithinRoot(candidatePath, absRoot) {
-    try {
-        const realRoot = realpathSync(absRoot);
-        const realCand = realpathSync(candidatePath);
-        const rel = relative(realRoot, realCand);
-        return !isOutsideRelativePath(rel);
-    } catch {
-        return false;
-    }
+    return { bin, args, command };
 }
 
 export function resolveLuauLspExtras(absRoot) {
@@ -217,52 +215,23 @@ export function resolveLuauLspExtras(absRoot) {
 
 /**
  * Fast cached binary lookup across safe repo-local `.venv`/`node_modules/.bin` and `PATH`.
+ * Negative PATH lookups expire after 60s so newly installed servers are picked up.
  */
 export function resolveBinary(bin, { absRoot = null, checkNodeModulesBin = false, checkVenvBin = false } = {}) {
     if (!bin || typeof bin !== 'string') return null;
-
-    // Direct path (absolute or relative with path separator)
-    if (bin.includes('/') || bin.includes('\\')) {
-        const direct = isAbsolute(bin) ? bin : (absRoot ? resolve(absRoot, bin) : resolve(bin));
-        return checkCandidateWithExts(direct);
+    if (bin.includes('/') || bin.includes('\\') || absRoot) {
+        return resolveSharedBinary(bin, { absRoot, checkNodeModulesBin, checkVenvBin, cache: null });
     }
-
-    // 1. Check safe repo-local ./node_modules/.bin or .venv/bin first when applicable
-    if (absRoot) {
-        const localDirs = [];
-        if (checkNodeModulesBin) localDirs.push(join(absRoot, 'node_modules', '.bin'));
-        if (checkVenvBin) {
-            const binSub = process.platform === 'win32' ? 'Scripts' : 'bin';
-            localDirs.push(join(absRoot, '.venv', binSub), join(absRoot, 'venv', binSub));
-        }
-        for (const localDir of localDirs) {
-            const foundLocal = checkCandidateWithExts(join(localDir, bin));
-            if (foundLocal && isContainedWithinRoot(foundLocal, absRoot)) return foundLocal;
-        }
-    }
-
-    // 2. Check PATH with cache keyed by PATH string + binary name
     const pathEnv = process.env.PATH || '';
-    const cacheKey = `${pathEnv}\0${bin}`;
-    if (binaryCache.has(cacheKey)) {
-        return binaryCache.get(cacheKey);
+    const pathext = process.platform === 'win32' ? (process.env.PATHEXT || '') : '';
+    const cacheKey = `${pathEnv}\0${pathext}\0${bin}`;
+    const hit = binaryCache.get(cacheKey);
+    if (hit !== undefined && (hit.value !== null || Date.now() - hit.at < NEGATIVE_BINARY_TTL_MS)) {
+        return hit.value;
     }
-
-    let resolved = null;
-    for (const dir of pathEnv.split(delimiter)) {
-        if (!dir) continue;
-        const hit = checkCandidateWithExts(join(dir, bin));
-        if (hit) {
-            resolved = hit;
-            break;
-        }
-    }
-
-    if (binaryCache.size >= BINARY_CACHE_MAX) {
-        binaryCache.delete(binaryCache.keys().next().value);
-    }
-    binaryCache.set(cacheKey, resolved);
-    return resolved;
+    const value = resolveSharedBinary(bin, { absRoot: null, checkNodeModulesBin: false, checkVenvBin: false, cache: null });
+    lruMapSet(binaryCache, cacheKey, { value, at: Date.now() }, BINARY_CACHE_MAX);
+    return value;
 }
 
 function normalizeCmdTuple(entry) {
@@ -297,8 +266,11 @@ function mergeSpecs(extraSpecs, replaceDefaults = false) {
 const LUAU_SCAN_SKIP_DIRS = new Set(['.git', 'node_modules', '.plexer', 'Packages', 'DevPackages', 'dist', 'build', 'target', '.venv', 'venv']);
 
 function hasLuauSourceFiles(rootDir) {
+    const cached = luauScanCache.get(rootDir);
+    if (cached && Date.now() - cached.at < LUAU_SCAN_CACHE_TTL_MS) return cached.found;
     const queue = [{ dir: rootDir, depth: 0 }];
     let inspected = 0;
+    let found = false;
     while (queue.length > 0 && inspected < 200) {
         const { dir, depth } = queue.shift();
         let entries;
@@ -310,13 +282,15 @@ function hasLuauSourceFiles(rootDir) {
         for (const ent of entries) {
             if (++inspected > 200) break;
             if (ent.name.startsWith('.')) continue;
-            if (ent.isFile() && ent.name.toLowerCase().endsWith('.luau')) return true;
+            if (ent.isFile() && ent.name.toLowerCase().endsWith('.luau')) { found = true; break; }
             if (ent.isDirectory() && depth < 2 && !LUAU_SCAN_SKIP_DIRS.has(ent.name)) {
                 queue.push({ dir: join(dir, ent.name), depth: depth + 1 });
             }
         }
+        if (found) break;
     }
-    return false;
+    lruMapSet(luauScanCache, rootDir, { found, at: Date.now() }, LUAU_SCAN_CACHE_MAX);
+    return found;
 }
 
 export function detectRepoLspTargets(absRoot, { filePath = null, extraSpecs = null, replaceSpecs = false, allowLocalBin = process.env.PLEXER_LSP_ALLOW_LOCAL_BIN === '1' } = {}) {
@@ -359,7 +333,7 @@ export function detectRepoLspTargets(absRoot, { filePath = null, extraSpecs = nu
             const binPath = resolveBinary(tuple.bin, { absRoot: root, checkNodeModulesBin: checkNodeBin, checkVenvBin });
             if (binPath) {
                 const args = luauExtras ? [...tuple.args, ...luauExtras.lspExtraArgs] : tuple.args;
-                lspCmd = { bin: binPath, args, command: tuple.bin };
+                lspCmd = toolCommand(binPath, args, tuple.bin, root);
                 break;
             }
         }
@@ -369,8 +343,11 @@ export function detectRepoLspTargets(absRoot, { filePath = null, extraSpecs = nu
         if (cliTuple) {
             const binPath = resolveBinary(cliTuple.bin, { absRoot: root, checkNodeModulesBin: checkNodeBin, checkVenvBin });
             if (binPath) {
-                const args = luauExtras ? [...cliTuple.args, ...luauExtras.cliExtraArgs] : cliTuple.args;
-                cliCmd = { bin: binPath, args, command: cliTuple.bin };
+                const tsJsConfigArgs = spec.id === 'typescript' && cliTuple.bin === 'tsc' && matchedConfig === 'jsconfig.json'
+                    ? ['-p', 'jsconfig.json']
+                    : [];
+                const args = luauExtras ? [...cliTuple.args, ...luauExtras.cliExtraArgs] : [...cliTuple.args, ...tsJsConfigArgs];
+                cliCmd = toolCommand(binPath, args, cliTuple.bin, root);
             }
         }
 
@@ -391,19 +368,29 @@ export function detectRepoLspTargets(absRoot, { filePath = null, extraSpecs = nu
 
 export function normalizeDiagnosticFile(rawFile, absRoot) {
     if (!rawFile) return '';
-    let cleaned = String(rawFile).trim().replace(/\\/g, '/');
-    if (cleaned.startsWith('file://')) {
-        try {
-            cleaned = decodeURIComponent(cleaned.replace(/^file:\/\//, ''));
-            if (/^\/[A-Za-z]:\//.test(cleaned)) cleaned = cleaned.slice(1);
-        } catch { /* keep cleaned */ }
-    }
+    const decoded = String(rawFile).trim().startsWith('file://')
+        ? (fileUriToPath(String(rawFile).trim()) || String(rawFile).trim())
+        : String(rawFile).trim();
+    const cleaned = decoded.replace(/\\/g, '/');
     if (absRoot) {
         const root = resolve(absRoot);
+        const realRoot = tryRealpath(root) ?? root;
         const absCandidate = isAbsolute(cleaned) ? resolve(cleaned) : resolve(root, cleaned);
-        const rel = relative(root, absCandidate).replace(/\\/g, '/');
+        const realCand = tryRealpath(absCandidate) ?? absCandidate;
+        const rel = relative(realRoot, realCand).replace(/\\/g, '/');
         if (!isOutsideRelativePath(rel)) {
             return rel.replace(/^\.\//, '');
+        }
+        if (process.platform === 'win32') {
+            const lowRoot = realRoot.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+            const lowCand = realCand.replace(/\\/g, '/').toLowerCase();
+            if (lowCand.startsWith(`${lowRoot}/`)) {
+                return realCand.replace(/\\/g, '/').slice(lowRoot.length + 1).replace(/^\.\//, '');
+            }
+        }
+        const lexRel = relative(root, absCandidate).replace(/\\/g, '/');
+        if (!isOutsideRelativePath(lexRel)) {
+            return lexRel.replace(/^\.\//, '');
         }
     }
     return cleaned.replace(/^\.\//, '');
@@ -486,9 +473,11 @@ function parseLuauDiagnostics(stdout, stderr, absRoot) {
             const message = m[8].trim();
 
             let severity = 'error';
-            if (explicitSev === 'warning' || LUAU_WARNING_CODES.has(code) || /warning/i.test(code)) {
+            if (explicitSev === 'error' || (/error$/i.test(code) && explicitSev !== 'warning')) {
+                severity = 'error';
+            } else if (explicitSev === 'warning' || LUAU_WARNING_CODES.has(code) || (/warning/i.test(code) && !/error/i.test(code))) {
                 severity = 'warning';
-            } else if (explicitSev === 'info' || explicitSev === 'hint' || /info|hint/i.test(code)) {
+            } else if (explicitSev === 'info' || explicitSev === 'hint' || (/info|hint/i.test(code) && !/error|warning/i.test(code))) {
                 severity = 'info';
             }
 
@@ -526,40 +515,50 @@ function parseLuauDiagnostics(stdout, stderr, absRoot) {
     return dedupeDiagnostics(out);
 }
 
+function tryParsePyrightJson(rawOut) {
+    const endIdx = rawOut.lastIndexOf('}');
+    if (endIdx <= 0) return null;
+    let startIdx = rawOut.indexOf('{');
+    while (startIdx >= 0 && startIdx < endIdx) {
+        try {
+            const parsed = JSON.parse(rawOut.slice(startIdx, endIdx + 1));
+            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.generalDiagnostics)) {
+                return parsed;
+            }
+        } catch { /* try next opening brace after any banner text */ }
+        startIdx = rawOut.indexOf('{', startIdx + 1);
+    }
+    return null;
+}
+
 function parsePyrightDiagnostics(stdout, stderr, absRoot) {
     const rawOut = String(stdout || '').trim();
     if (rawOut) {
-        const startIdx = rawOut.indexOf('{');
-        const endIdx = rawOut.lastIndexOf('}');
-        if (startIdx >= 0 && endIdx > startIdx) {
-            try {
-                const parsed = JSON.parse(rawOut.slice(startIdx, endIdx + 1));
-                const list = Array.isArray(parsed?.generalDiagnostics) ? parsed.generalDiagnostics : [];
-                const out = [];
-                for (const d of list) {
-                    if (!d || typeof d !== 'object') continue;
-                    const start = d.range?.start || {};
-                    const end = d.range?.end || start;
-                    const lineNum = Math.max(1, (Number.isInteger(start.line) ? start.line : 0) + 1);
-                    const colNum = Math.max(1, (Number.isInteger(start.character) ? start.character : 0) + 1);
-                    const endLine = Math.max(lineNum, (Number.isInteger(end.line) ? end.line : lineNum - 1) + 1);
-                    const rawSev = String(d.severity || 'error').toLowerCase();
-                    const severity = rawSev === 'error' ? 'error' : rawSev === 'warning' ? 'warning' : 'info';
-                    out.push({
-                        file: normalizeDiagnosticFile(d.file || '', absRoot),
-                        line: lineNum,
-                        col: colNum,
-                        endLine,
-                        severity,
-                        code: d.rule ? String(d.rule) : null,
-                        message: String(d.message || '').replace(/\s+/g, ' ').trim(),
-                        source: 'pyright',
-                    });
-                }
-                return dedupeDiagnostics(out);
-            } catch {
-                // Fall through to text parser
+        const parsed = tryParsePyrightJson(rawOut);
+        if (parsed) {
+            const list = parsed.generalDiagnostics;
+            const out = [];
+            for (const d of list) {
+                if (!d || typeof d !== 'object') continue;
+                const start = d.range?.start || {};
+                const end = d.range?.end || start;
+                const lineNum = Math.max(1, (Number.isInteger(start.line) ? start.line : 0) + 1);
+                const colNum = Math.max(1, (Number.isInteger(start.character) ? start.character : 0) + 1);
+                const endLine = Math.max(lineNum, (Number.isInteger(end.line) ? end.line : lineNum - 1) + 1);
+                const rawSev = String(d.severity || 'error').toLowerCase();
+                const severity = rawSev === 'error' ? 'error' : rawSev === 'warning' ? 'warning' : 'info';
+                out.push({
+                    file: normalizeDiagnosticFile(d.file || '', absRoot),
+                    line: lineNum,
+                    col: colNum,
+                    endLine,
+                    severity,
+                    code: d.rule ? String(d.rule) : null,
+                    message: String(d.message || '').replace(/\s+/g, ' ').trim(),
+                    source: 'pyright',
+                });
             }
+            return dedupeDiagnostics(out);
         }
     }
 

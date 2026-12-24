@@ -1,4 +1,4 @@
-import { formatConfidenceTiersText } from "./confidence.js";
+import { formatConfidenceTiersText } from "../util/confidence.js";
 import { fileReader, impactedEvidence, plural, reachTerms } from "./evidence.js";
 import { MAX_REVIEWERS, mention, sinceLabel } from "./owners.js";
 
@@ -15,11 +15,26 @@ const VIZ = {
 };
 const TEST_GLYPH = { changed: "✓", stale: "⚠", none: "✗", na: "–" };
 
-const escapeLabel = (text) => text.replace(/"/g, "#quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const escapeHtml = (text) => String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const escapeMdCell = (text) => escapeHtml(text).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+const escapeLabel = (text) => String(text ?? "")
+    .replace(/%%/g, "%\u200b%")
+    .replace(/&/g, "#amp;")
+    .replace(/"/g, "#quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/[`|[\]{}()]/g, (ch) => `#${ch.charCodeAt(0)};`)
+    .replace(/\r?\n/g, " ");
 const label = (...lines) => `"${lines.map(escapeLabel).join("<br/>")}"`;
+const fenceFor = (text) => {
+    const matches = String(text ?? "").match(/`+/g);
+    const maxLen = matches ? Math.max(...matches.map((m) => m.length)) : 2;
+    return "`".repeat(Math.max(3, maxLen + 1));
+};
 const depthLabel = (depth) => (Number.isFinite(depth) ? `depth ${depth}` : "full closure");
 const totalSymbols = (mods) => mods.reduce((n, m) => n + m.symbols.length, 0);
 const coChangePct = (c) => Math.round((c.couplingRatio ?? (c.totalCommits ? c.coCommits / c.totalCommits : 0)) * 100);
+const formatCoChangeCounts = (c) => (c.totalCommits > 0 ? `${c.coCommits}/${c.totalCommits} (${coChangePct(c)}%)` : `${c.coCommits} shared (${coChangePct(c)}%)`);
 
 export function mermaidDiagram(r) {
     const shown = r.modules.slice(0, MAX_MODULE_BOXES);
@@ -74,7 +89,7 @@ function appendDetails(out, summaryHtml, rows) {
 function formatArtifactLinkSite(link) {
     const line = Array.isArray(link.sites) && link.sites.length > 0 ? `:L${link.sites[0]}` : "";
     const src = `${link.sourcePath ?? link.source}${line}`;
-    const via = link.hop === 2 && link.via ? ` (via: ${link.via})` : "";
+    const via = (link.hop ?? 1) >= 2 && link.via ? ` (via: ${link.via})` : "";
     if (link.direction === "out" && (link.targetPath || link.target)) {
         return `${src} → ${link.targetPath ?? link.target}${via}`;
     }
@@ -102,18 +117,18 @@ function appendMarkdownExtraSections(out, r) {
         appendDetails(out, `<strong>Doc/config links</strong> — ${plural(r.artifactLinks.length, "reference")}`, rows);
     }
     if (r.coChanges?.length) {
-        const rows = r.coChanges.map((c) => `- **\`${c.partner}\`** ← \`${c.source}\` — ${c.coCommits}/${c.totalCommits} (${coChangePct(c)}%)${!c.hasStaticEdge ? " `[no static edge]`" : ""}`);
+        const rows = r.coChanges.map((c) => `- **\`${escapeHtml(c.partner)}\`** ← \`${escapeHtml(c.source)}\` — ${formatCoChangeCounts(c)}${!c.hasStaticEdge ? " `[no static edge]`" : ""}`);
         appendDetails(out, `<strong>Co-change warnings (untouched partners)</strong> — ${plural(r.coChanges.length, "file")}`, rows);
     }
     if (r.layerViolations?.length) {
-        const rows = r.layerViolations.map((v) => `- **\`${v.sourceFile}\`** → **\`${v.targetFile}\`** (${v.relation}, rule \`${v.ruleFrom}\` → \`${v.ruleTo}\`)${v.reason ? ` — ${v.reason}` : ""}`);
+        const rows = r.layerViolations.map((v) => `- **\`${escapeHtml(v.sourceFile)}\`** → **\`${escapeHtml(v.targetFile)}\`** (${escapeHtml(v.relation)}, rule \`${escapeHtml(v.ruleFrom)}\` → \`${escapeHtml(v.ruleTo)}\`)${v.reason ? ` — ${escapeHtml(v.reason)}` : ""}`);
         appendDetails(out, `<strong>Layer boundary violations</strong> — ${plural(r.layerViolations.length, "violation")}`, rows);
     }
     if (r.healthHotspots?.length) {
         const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
         const rows = r.healthHotspots.flatMap((h) => [
-            `- **\`${h.file}\`** (${h.role}, ${plural(h.count, "finding")}, max ${h.max_tier})`,
-            ...h.issues.map((iss) => `  - \`[${iss.tier} · ${iss.detector}]\` \`${iss.span || "L1"}\` — ${iss.summary}`),
+            `- **\`${escapeHtml(h.file)}\`** (${escapeHtml(h.role)}, ${plural(h.count, "finding")}, max ${escapeHtml(h.max_tier)})`,
+            ...h.issues.map((iss) => `  - \`[${escapeHtml(iss.tier)} · ${escapeHtml(iss.detector)}]\` \`${escapeHtml(iss.span || "L1")}\` — ${escapeHtml(iss.summary)}`),
         ]);
         appendDetails(out, `<strong>Health hotspots on touched/impacted files</strong> — ${plural(totalIssues, "open finding")} across ${plural(r.healthHotspots.length, "file")}`, rows);
     }
@@ -145,13 +160,13 @@ function impactTable(r) {
     const rows = ["| Can be affected | Symbols | Nearest hop | Reached from |", "| --- | --: | --- | --- |"];
     for (const mod of shown) {
         const nearest = mod.symbols[0];
-        const hop = nearest ? `\`${nearest.path}:${nearest.span}\` ${nearest.name} — ${nearest.relation}, depth ${nearest.depth}` : "—";
+        const hop = nearest ? `\`${escapeMdCell(nearest.path)}:${escapeMdCell(nearest.span)}\` ${escapeMdCell(nearest.name)} — ${escapeMdCell(nearest.relation)}, depth ${nearest.depth}` : "—";
         const names = [...new Set(mod.from.map((f) => areaOf.get(f) ?? f))];
-        const from = names.length === 0 ? "—" : names.length <= 2 ? names.join(", ") : `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
-        rows.push(`| ${mod.label} | ${mod.symbols.length} | ${hop} | ${from} |`);
+        const from = names.length === 0 ? "—" : names.length <= 2 ? names.map(escapeMdCell).join(", ") : `${names.slice(0, 2).map(escapeMdCell).join(", ")} +${names.length - 2}`;
+        rows.push(`| ${escapeMdCell(mod.label)} | ${mod.symbols.length} | ${hop} | ${from} |`);
     }
     if (hidden.length > 0) {
-        rows.push(`| _${plural(hidden.length, "smaller area")}_ | ${totalSymbols(hidden)} | ${hidden.slice(0, 3).map((m) => m.label).join(", ")}${hidden.length > 3 ? ", …" : ""} | see below |`);
+        rows.push(`| _${plural(hidden.length, "smaller area")}_ | ${totalSymbols(hidden)} | ${hidden.slice(0, 3).map((m) => escapeMdCell(m.label)).join(", ")}${hidden.length > 3 ? ", …" : ""} | see below |`);
     }
     return rows;
 }
@@ -177,12 +192,12 @@ function ownerSection(r) {
     const ordered = [...named, ...rows.filter((row) => (row.owners?.length ?? 0) === 0)];
     const fmtCell = (owners) => (!owners?.length
         ? "_only you — nobody else has touched these files_"
-        : owners.map((o) => `${mention(o)} — ${plural(o.commits, "commit")}, last ${sinceLabel(o.last, now)}`).join(" · "));
+        : owners.map((o) => `${escapeMdCell(mention(o))} — ${plural(o.commits, "commit")}, last ${sinceLabel(o.last, now)}`).join(" · "));
     const out = [
         "<details>",
         `<summary><strong>Who knows this code</strong> — ${plural(people.size, "person", "people")} across ${plural(rows.length, "area")}</summary>`,
         "", "| Area | Who knows it |", "| --- | --- |",
-        ...ordered.slice(0, MAX_OWNER_ROWS).map((row) => `| **${row.label}** · ${row.side} | ${fmtCell(row.owners)} |`),
+        ...ordered.slice(0, MAX_OWNER_ROWS).map((row) => `| **${escapeMdCell(row.label)}** · ${escapeMdCell(row.side)} | ${fmtCell(row.owners)} |`),
     ];
     if (ordered.length > MAX_OWNER_ROWS) out.push(`| _…${plural(ordered.length - MAX_OWNER_ROWS, "further area")}_ | |`);
     out.push(
@@ -203,9 +218,13 @@ function detailSections(r, symbols, evidence) {
             for (const s of mod.symbols) {
                 if (listed >= MAX_SYMBOLS_LISTED) break;
                 listed++;
-                rows.push(`- \`${s.path}:${s.span}\` — ${s.name} (${s.typeOnly ? `${s.relation} (type-only)` : s.relation}, depth ${s.depth})`);
+                rows.push(`- \`${escapeHtml(s.path)}:${escapeHtml(s.span)}\` — ${escapeHtml(s.name)} (${s.typeOnly ? `${escapeHtml(s.relation)} (type-only)` : escapeHtml(s.relation)}, depth ${s.depth})`);
                 const [line] = evidence?.(s)?.lines ?? [];
-                if (line) rows.push(`  \`\`\`${line.n}: ${line.text.trim()}\`\`\``);
+                if (line) {
+                    const snippet = `${line.n}: ${line.text.trim()}`;
+                    const fence = fenceFor(snippet);
+                    rows.push(`  ${fence}${snippet}${fence}`);
+                }
             }
             rows.push("");
             if (listed >= MAX_SYMBOLS_LISTED) {
@@ -252,15 +271,17 @@ function detailSections(r, symbols, evidence) {
 
 function caveatLines(r) {
     const out = [];
-    if (r.deleted.length > 0) {
+    const deleted = r.deleted ?? [];
+    const unindexed = r.unindexed ?? [];
+    if (deleted.length > 0) {
         const covered = new Set([...(r.modules ?? []), ...(r.testModules ?? [])].flatMap((m) => m.from ?? []));
-        const unresolved = r.deleted.filter((p) => !covered.has(p));
+        const unresolved = deleted.filter((p) => !covered.has(p));
         if (unresolved.length > 0) {
-            out.push(`⚠️ ${plural(unresolved.length, "deleted file")} (${unresolved.slice(0, 5).join(", ")}) — no indexed or pre-image dependents were resolved for these deleted files.`);
+            out.push(`⚠️ ${plural(unresolved.length, "deleted file")} (${unresolved.slice(0, 5).map(escapeHtml).join(", ")}) — no indexed or pre-image dependents were resolved for these deleted files.`);
         }
     }
-    if (r.unindexed.length > 0) {
-        out.push(`⚠️ ${plural(r.unindexed.length, "changed file")} not in the graph (${r.unindexed.slice(0, 5).join(", ")}) — no parser claims the extension, or the index predates the file.`);
+    if (unindexed.length > 0) {
+        out.push(`⚠️ ${plural(unindexed.length, "changed file")} not in the graph (${unindexed.slice(0, 5).map(escapeHtml).join(", ")}) — no parser claims the extension, or the index predates the file.`);
     }
     return out;
 }
@@ -290,6 +311,30 @@ export function markdownReport(r, opts = {}) {
 
 export function textReport(r) {
     const symbols = totalSymbols(r.modules);
+    const hasDetails = symbols > 0
+        || (r.artifactLinks?.length ?? 0) > 0
+        || (r.coChanges?.length ?? 0) > 0
+        || (r.layerViolations?.length ?? 0) > 0
+        || (r.healthHotspots?.length ?? 0) > 0
+        || (r.reviewers?.length ?? 0) > 0
+        || (r.confidenceTiers?.counts?.willBreak ?? 0) > 0
+        || (r.confidenceTiers?.counts?.likely ?? 0) > 0
+        || (r.risk?.untestedAreas ?? 0) > 0
+        || (r.risk?.staleAreas ?? 0) > 0
+        || (r.areas ?? []).some((a) => a.tests === "none" || a.tests === "stale")
+        || caveatLines(r).length > 0;
+    if (!hasDetails) {
+        const lines = [
+            `blast radius — ${r.basis} (${depthLabel(r.depth)})`,
+            `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")} · impacted: 0 outside changed files`,
+            "no indexed dependents outside the changed files themselves",
+        ];
+        if (r.testModules.length > 0) {
+            const files = new Set(r.testModules.flatMap((m) => m.files));
+            lines.push(`${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code (not listed)`);
+        }
+        return `${lines.join("\n")}\n`;
+    }
     const lines = [
         `blast radius — ${r.basis} (${depthLabel(r.depth)})`,
         `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")}`,
@@ -338,7 +383,7 @@ export function textReport(r) {
         }), "");
     }
     if (r.coChanges?.length) {
-        lines.push("Co-change warnings (untouched partners)", ...r.coChanges.slice(0, 8).map((c) => `  ${c.partner} ← ${c.source} — ${c.coCommits}/${c.totalCommits} (${coChangePct(c)}%)${!c.hasStaticEdge ? " [no static edge]" : ""}`), "");
+        lines.push("Co-change warnings (untouched partners)", ...r.coChanges.slice(0, 8).map((c) => `  ${c.partner} ← ${c.source} — ${formatCoChangeCounts(c)}${!c.hasStaticEdge ? " [no static edge]" : ""}`), "");
     }
     if (r.layerViolations?.length) {
         lines.push(`Layer boundary violations (${plural(r.layerViolations.length, "violation")})`, ...r.layerViolations.map((v) => `  ${v.sourceFile} → ${v.targetFile} (${v.relation}, rule ${v.ruleFrom} → ${v.ruleTo})${v.reason ? ` — ${v.reason}` : ""}`), "");

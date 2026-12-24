@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { contextDirFor } from "../context/node-file.js";
-import { tryStatSync } from "../util/fs.js";
+import { resolveGitDirPath, tryStatSync } from "../util/fs.js";
 import { readJson, writeJsonAtomic } from "../util/state.js";
 import { git } from "./diff.js";
 
@@ -114,14 +114,14 @@ function collectCommitsByFile(dir, uniquePaths, now, maxCommits, contextDir = nu
     for (let i = 0; i < missingPaths.length; i += BATCH_PATHSPEC) {
         const slice = missingPaths.slice(i, i + BATCH_PATHSPEC);
         const out = git(dir, [
-            "log", "--no-merges", "--no-textconv", `--since=${SINCE}`, "-n", String(maxCommits),
-            "--format=\x1e%H\x1f%at\x1f%aN\x1f%aE", "--name-only", "--", ...slice,
+            "--literal-pathspecs", "log", "--no-merges", "--no-textconv", "--relative", `--since=${SINCE}`, "-n", String(maxCommits),
+            "--format=\x1e%H\x1f%at\x1f%aN\x1f%aE", "--name-only", "--end-of-options", "--", ...slice,
         ]);
         chunks++;
         if (out === null) { for (const p of slice) starved.add(p); continue; }
         const nextSeq = parseGitOwnerLog(out, new Set(slice), now, fileCommits, seq);
         if (nextSeq - seq >= maxCommits) {
-            for (const p of slice) if (!(fileCommits.get(p)?.length > 0)) starved.add(p);
+            for (const p of slice) starved.add(p);
         }
         seq = nextSeq;
     }
@@ -201,7 +201,9 @@ export function diffAuthors(root, base) {
 
 export function localIdentity(root) {
     const dir = resolve(root);
-    const cacheKey = `${dir}\0${tryStatSync(join(dir, ".git", "config"))?.mtimeMs ?? -1}`;
+    const gitDir = resolveGitDirPath(dir);
+    const cfgStat = gitDir ? tryStatSync(join(gitDir, "config")) : null;
+    const cacheKey = `${dir}\0${gitDir ?? ""}\0${cfgStat?.mtimeMs ?? -1}\0${cfgStat?.size ?? -1}`;
     const cached = LOCAL_IDENTITY_CACHE.get(cacheKey);
     if (cached) return [...cached];
     const raw = git(dir, ["config", "--get-regexp", "^user\\.(name|email)$"]);
@@ -234,14 +236,25 @@ export function attachOwners(root, report, opts = {}) {
         if (paths.length === 0) return [];
         const commits = areaCommitsFromMap(paths, fileCommits, multiChunk);
         const owners = commits.length > 0 ? rankOwnersFromCommits(commits, excluded) : [];
+        const areaCommitHashesByOwner = new Map();
+        for (const c of commits) {
+            if (c.bot) continue;
+            const handle = githubHandle(c.email);
+            const k = (handle ?? c.email).toLowerCase();
+            let set = areaCommitHashesByOwner.get(k);
+            if (!set) areaCommitHashesByOwner.set(k, (set = new Set()));
+            set.add(c.hash);
+        }
         for (const o of owners) {
             const key = (o.handle ?? o.name).toLowerCase();
+            const oHashes = areaCommitHashesByOwner.get(key) ?? new Set();
             const prev = ranked.get(key);
             if (!prev) {
-                ranked.set(key, { ...o, areas: [label], weighted: o.score * weight });
+                ranked.set(key, { ...o, areas: [label], weighted: o.score * weight, _hashes: new Set(oHashes) });
             } else {
                 prev.areas.push(label);
-                prev.commits += o.commits;
+                for (const h of oHashes) prev._hashes.add(h);
+                prev.commits = prev._hashes.size > 0 ? prev._hashes.size : prev.commits + o.commits;
                 prev.score += o.score;
                 prev.weighted += o.score * weight;
                 prev.last = Math.max(prev.last, o.last);
@@ -255,7 +268,7 @@ export function attachOwners(root, report, opts = {}) {
     report.reviewers = [...ranked.values()]
         .sort((a, b) => b.weighted - a.weighted || b.commits - a.commits || a.name.localeCompare(b.name))
         .slice(0, MAX_REVIEWERS)
-        .map(({ weighted: _w, ...r }) => r);
+        .map(({ weighted: _w, _hashes: _h, ...r }) => r);
 }
 
 export function sinceLabel(last, now = Date.now()) {

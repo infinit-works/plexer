@@ -1,12 +1,14 @@
-import { appendSpillHint, capHeadTailBytes, foldRepeatedLines } from './ansi.js';
+import { appendSpillHint, capHeadTailBytes, foldRepeatedLines, stripLeadingCmdWrappers, stripQuoted } from './ansi.js';
 import { smartDigest } from '../smart-digest.js';
 
-const LIST_CMD_RE = /^\s*(?:env\s+-C\s+\S+\s+)?(?:ls|find|fd|tree)\b/;
+const LIST_CMD_RE = /^(?:ls|find|fd|tree)\b/;
+const LS_LONG_MODE_RE = /^[dlcbps-][rwxstST-]{9}/;
 
 function isPlainListingCommand(cmd) {
     const raw = String(cmd || '');
-    if (!LIST_CMD_RE.test(raw)) return false;
-    const unquoted = raw.replace(/'[^']*'|"[^"\\]*(?:\\.[^"\\]*)*"/g, '""');
+    const core = stripLeadingCmdWrappers(raw);
+    if (!LIST_CMD_RE.test(core)) return false;
+    const unquoted = stripQuoted(raw);
     return !/[|;&\n]/.test(unquoted) && !/\s-exec(?:dir)?\b/.test(unquoted);
 }
 
@@ -20,7 +22,7 @@ function filterDirectoryListing(normalized, maxBytes, spillHint) {
     for (const line of lines) {
         if (line.startsWith('total ')) continue;
         const slash = line.indexOf('/');
-        if (slash > 0 && !line.startsWith('d') && !line.startsWith('-')) {
+        if (slash > 0 && !LS_LONG_MODE_RE.test(line)) {
             const top = line.slice(0, slash + 1);
             if (!byDir.has(top)) byDir.set(top, []);
             byDir.get(top).push(line.slice(slash + 1));

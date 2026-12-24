@@ -74,8 +74,15 @@ export function seedEvidence(seed, file) {
 
 export function impactedEvidence(sym, reach, read) {
     const needles = reach.nameNeedles ?? reach.names.map((name) => ({ name, needles: needlesForName(name) }));
-    const reList = reach.nameRegexes ?? needles.flatMap((n) => n.needles ?? (n.re ? [n.re] : []));
-    const byName = referenceLine(sym.path, sym.span, reList, read);
+    const fullRegexes = [];
+    const tailRegexes = [];
+    for (const n of needles) {
+        const list = n.needles ?? (n.re ? [n.re] : []);
+        if (list.length > 0) fullRegexes.push(list[0]);
+        for (let i = 1; i < list.length; i++) tailRegexes.push(list[i]);
+    }
+    const byName = referenceLine(sym.path, sym.span, fullRegexes, read)
+        ?? (tailRegexes.length > 0 ? referenceLine(sym.path, sym.span, tailRegexes, read) : null);
     if (byName) {
         const hit = needles.find((n) => (n.needles ?? (n.re ? [n.re] : [])).some((re) => re.test(byName.text)))?.name;
         return {
@@ -103,6 +110,6 @@ export function reachTerms(seeds, changed) {
         names,
         nameNeedles,
         nameRegexes: nameNeedles.flatMap((n) => n.needles),
-        modules: stems.map((stem) => new RegExp(`["'\`][^"'\`]*\\b${escapeRegExp(stem)}(\\.[a-z]+)?["'\`]`)),
+        modules: stems.map((stem) => new RegExp(`["'\`](?:[^"'\`]*/)?${escapeRegExp(stem)}(?:\\.[a-z]+)?["'\`]`)),
     };
 }

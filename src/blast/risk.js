@@ -5,6 +5,7 @@
 import { isTestPath } from "../util/paths.js";
 
 const CONFIDENCE_WEIGHT = {
+    exact: 1.0,
     extracted: 1.0,
     interface_dispatch: 0.85,
     inferred: 0.65,
@@ -12,6 +13,7 @@ const CONFIDENCE_WEIGHT = {
 };
 
 const CONFIDENCE_RANK = {
+    exact: 5,
     extracted: 4,
     interface_dispatch: 3,
     inferred: 2,

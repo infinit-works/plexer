@@ -2,10 +2,10 @@
  * Live LSP-to-graph reference fusion (`src/lsp/fuse.js`).
  * Opportunistically upgrades static callers/blast/rename with exact LSP references & implementations.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { isFileLikeNode } from '../util/fs.js';
-import { normalizeRelFile, parseNodeSpan } from '../util/spans.js';
+import { isFileLikeNode, tryRealpath } from '../util/fs.js';
+import { MAX_SOURCE_READ_BYTES, normalizeRelFile, parseNodeSpan, resolveSafeRepoFile } from '../util/spans.js';
 
 const DEFAULT_FUSE_TIMEOUT_MS = 400;
 
@@ -20,10 +20,12 @@ export function resolveSymbolIdentifierPos(absRoot, symbol) {
     const leaf = String(symbol?.name || '').split(/[.:]/).pop() || '';
     if (!rel || !leaf) return { line1, col0: 0 };
 
-    const absFile = resolve(absRoot, rel);
-    if (!existsSync(absFile)) return { line1, col0: 0 };
+    const root = resolve(absRoot);
+    const realRoot = tryRealpath(root) ?? root;
+    const safe = resolveSafeRepoFile(root, realRoot, rel, { allowDot: true, maxBytes: MAX_SOURCE_READ_BYTES });
+    if (!safe) return { line1, col0: 0 };
     try {
-        const lines = readFileSync(absFile, 'utf8').split(/\r?\n/);
+        const lines = readFileSync(safe.realFile, 'utf8').split(/\r?\n/);
         const startIdx = Math.max(0, line1 - 1);
         const endIdx = Math.min(lines.length - 1, startIdx + 12);
         const esc = leaf.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -100,11 +102,12 @@ function locationsToHits(graph, symbol, locations, via) {
         if (!rel || line <= 0) continue;
         if (via === 'lsp_reference' && isSameDefinitionSite(symbol, loc)) continue;
         const node = findEnclosingNodeForLine(graph, rel, line);
-        if (node.id === symbol?.id && isSameDefinitionSite(symbol, loc)) continue;
-        let entry = byNode.get(node.id);
+        const nodeKey = node.id || rel;
+        if (nodeKey === symbol?.id && isSameDefinitionSite(symbol, loc)) continue;
+        let entry = byNode.get(nodeKey);
         if (!entry) {
             entry = {
-                id: node.id,
+                id: nodeKey,
                 node,
                 relation: via,
                 via: null,
@@ -113,7 +116,7 @@ function locationsToHits(graph, symbol, locations, via) {
                 lspVerified: true,
                 sites: [],
             };
-            byNode.set(node.id, entry);
+            byNode.set(nodeKey, entry);
         }
         if (!entry.sites.includes(line)) entry.sites.push(line);
     }
@@ -139,9 +142,11 @@ export async function fuseLspReferencesForSymbol({
     if (!rel) return empty;
 
     const absRoot = resolve(repoRoot);
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
+    if (!resolveSafeRepoFile(absRoot, realRoot, rel, { allowDot: true, maxBytes: MAX_SOURCE_READ_BYTES })) return empty;
     if (forceWarm && typeof lspPool.ensureWarmAsync === 'function') {
         try {
-            await lspPool.ensureWarmAsync(absRoot, rel, { waitReady: true });
+            await lspPool.ensureWarmAsync(absRoot, rel, { waitReady: true, initTimeoutMs: timeoutMs });
         } catch {
             return empty;
         }

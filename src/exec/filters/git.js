@@ -1,7 +1,6 @@
-import { capHeadTailBytes } from './ansi.js';
-import { stripLeadingCmdWrappers } from './tests.js';
+import { capHeadTailBytes, stripLeadingCmdWrappers } from './ansi.js';
 
-const GIT_INSPECT_RE = /^git\s+(?:-C\s+\S+\s+)?(status|diff|log|show|branch|blame|stash)\b/i;
+const GIT_INSPECT_RE = /^git\s+(?:(?:-C|-c|--git-dir|--work-tree)\s+\S+\s+|(?:--no-pager|--bare|--literal-pathspecs|--no-optional-locks)\s+|--(?:git-dir|work-tree)=\S+\s+)*(status|diff|log|show|branch|blame|stash)\b/i;
 
 export function detectGitSubcommand(cmd) {
     const m = GIT_INSPECT_RE.exec(stripLeadingCmdWrappers(cmd));
@@ -49,9 +48,10 @@ function filterGitDiff(normalized, maxBytes, spillHint) {
     for (const line of normalized.split('\n')) {
         if (line.startsWith('diff --git ')) {
             flush();
-            curFile = /^diff --git a\/(.+?) b\/(.+)$/.exec(line)?.[2] ?? line.slice(11);
+            const m = /^diff --git (?:"a\/(?:\\.|[^"\\])*"|a\/\S+) (?:"b\/((?:\\.|[^"\\])*)"|b\/(.+))$/.exec(line);
+            curFile = m ? (m[1] ?? m[2]) : line.slice(11);
             cleaned.push(`=== ${curFile} ===`);
-        } else if (!/^(?:index [0-9a-f]+\.\.[0-9a-f]+|--- a\/|\+\+\+ b\/|new file mode |old mode |new mode )/.test(line)) {
+        } else if (!/^(?:index [0-9a-f]+\.\.[0-9a-f]+|--- (?:"?a\/|\/dev\/null)|\+\+\+ (?:"?b\/|\/dev\/null)|new file mode |old mode |new mode )/.test(line)) {
             if (line.startsWith('+') && !line.startsWith('+++')) added++;
             else if (line.startsWith('-') && !line.startsWith('---')) removed++;
             cleaned.push(line);
@@ -68,7 +68,12 @@ function filterGitDiff(normalized, maxBytes, spillHint) {
         ...(fileStats.length > 40 ? [`  … +${fileStats.length - 40} more files`] : []),
         '',
     ].join('\n');
-    const bodyCap = capHeadTailBytes(compact, Math.max(800, maxBytes - Buffer.byteLength(statHeader, 'utf8')), spillHint);
+    const headerBytes = Buffer.byteLength(statHeader, 'utf8');
+    if (headerBytes >= maxBytes - 64) {
+        const capped = capHeadTailBytes(statHeader + compact, maxBytes, spillHint);
+        return { text: capped.text, truncated: true, filtered: true };
+    }
+    const bodyCap = capHeadTailBytes(compact, Math.max(64, maxBytes - headerBytes), spillHint);
     return { text: statHeader + bodyCap.text, truncated: true, filtered: true };
 }
 

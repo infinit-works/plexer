@@ -8,6 +8,7 @@ const nodeOwners = (owners) => (owners?.length
     : undefined);
 
 function listNames(names) {
+    if (!Array.isArray(names) || names.length === 0) return "";
     const shown = names.slice(0, 3);
     const rest = names.length - shown.length;
     const tail = rest > 0 ? `${rest} more` : shown.pop();

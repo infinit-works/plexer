@@ -4,17 +4,49 @@
  * LSP lifecycle, publishDiagnostics capture, references, implementation, and clean shutdown.
  */
 import { spawn } from 'node:child_process';
-import { basename, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { killChildProcessTree } from '../util/process.js';
+import { fileUriToPath } from '../util/paths.js';
+
+export { killChildProcessTree };
 
 const HEADER_SEP = Buffer.from('\r\n\r\n', 'ascii');
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const MAX_STDERR_BYTES = 4096;
+let cachedClientVersion = null;
+function getClientVersion() {
+    if (cachedClientVersion !== null) return cachedClientVersion;
+    try {
+        const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+        cachedClientVersion = typeof pkg?.version === 'string' && pkg.version ? pkg.version : '4.0.0';
+    } catch {
+        cachedClientVersion = '4.0.0';
+    }
+    return cachedClientVersion;
+}
 
 const unrefTimer = (t) => {
     if (typeof t?.unref === 'function') t.unref();
     return t;
 };
+
+/**
+ * Derive a safe child environment for spawned LSP / CLI binaries.
+ * When `bin` resolves inside `<root>/.rokit/bin/<tool>` and `ROKIT_ROOT` is
+ * unset, inject `ROKIT_ROOT=<root>` so Rokit shims cannot recursively invoke
+ * themselves on PATH if a caller overrode `HOME` to a sterile directory.
+ */
+export function buildLspChildEnv(bin, baseEnv = process.env) {
+    if (!bin || baseEnv?.ROKIT_ROOT) return baseEnv;
+    const binDir = dirname(String(bin));
+    const parentDir = dirname(binDir);
+    if (basename(binDir) === 'bin' && basename(parentDir) === '.rokit') {
+        return { ...baseEnv, ROKIT_ROOT: parentDir };
+    }
+    return baseEnv;
+}
 
 export function filePathToUri(absFile) {
     if (!absFile) return '';
@@ -23,15 +55,8 @@ export function filePathToUri(absFile) {
     return pathToFileURL(resolve(str)).href;
 }
 
-function uriToFilePath(uri) {
-    if (!uri) return '';
-    const str = String(uri);
-    if (!str.startsWith('file://')) return str;
-    try {
-        return fileURLToPath(str);
-    } catch {
-        return str;
-    }
+export function uriToFilePath(uri) {
+    return fileUriToPath(uri) || '';
 }
 
 export function canonicalUriKey(uri) {
@@ -62,49 +87,69 @@ export function encodeJsonRpcMessage(payload) {
  * messages coalesced into a single chunk.
  */
 export function createJsonRpcParser(onMessage, onError = null) {
-    let buf = Buffer.alloc(0);
+    let chunks = [];
+    let totalLen = 0;
+
+    const flatten = () => {
+        if (chunks.length === 0) return Buffer.alloc(0);
+        if (chunks.length === 1) return chunks[0];
+        const merged = Buffer.concat(chunks, totalLen);
+        chunks = [merged];
+        return merged;
+    };
+
+    const consume = (n) => {
+        if (n <= 0) return;
+        if (n >= totalLen) { chunks = []; totalLen = 0; return; }
+        let rem = n;
+        while (rem > 0 && chunks.length > 0) {
+            const head = chunks[0];
+            if (head.length <= rem) { rem -= head.length; chunks.shift(); }
+            else { chunks[0] = head.subarray(rem); rem = 0; }
+        }
+        totalLen -= n;
+    };
 
     return {
         push(chunk) {
             if (!chunk || chunk.length === 0) return;
             const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            buf = buf.length === 0 ? incoming : Buffer.concat([buf, incoming]);
+            chunks.push(incoming);
+            totalLen += incoming.length;
 
-            while (buf.length > 0) {
+            while (totalLen > 0) {
+                const buf = flatten();
                 const headerEnd = buf.indexOf(HEADER_SEP);
                 if (headerEnd === -1) {
-                    if (buf.length > 64 * 1024) {
-                        buf = Buffer.alloc(0);
+                    if (totalLen > 64 * 1024) {
+                        chunks = [];
+                        totalLen = 0;
                         onError?.(new Error('LSP header exceeded 64KB without terminator'));
                     }
                     return;
                 }
 
                 const headerText = buf.subarray(0, headerEnd).toString('ascii');
-                const match = /content-length:\s*(\d+)/i.exec(headerText);
+                const match = /^content-length:\s*(\d+)\s*$/im.exec(headerText);
                 const bodyStart = headerEnd + HEADER_SEP.length;
 
                 if (!match) {
-                    // Discard malformed header block and continue scanning
-                    buf = buf.subarray(bodyStart);
+                    consume(bodyStart);
                     onError?.(new Error(`Missing Content-Length header: ${headerText.slice(0, 120)}`));
                     continue;
                 }
 
                 const contentLength = Number.parseInt(match[1], 10);
                 if (!Number.isFinite(contentLength) || contentLength < 0 || contentLength > MAX_FRAME_BYTES) {
-                    buf = buf.subarray(bodyStart);
+                    consume(bodyStart);
                     onError?.(new Error(`Invalid Content-Length: ${match[1]}`));
                     continue;
                 }
 
-                if (buf.length < bodyStart + contentLength) {
-                    // Wait for more bytes
-                    return;
-                }
+                if (totalLen < bodyStart + contentLength) return;
 
                 const bodyBuf = buf.subarray(bodyStart, bodyStart + contentLength);
-                buf = buf.subarray(bodyStart + contentLength);
+                consume(bodyStart + contentLength);
 
                 let msg;
                 try {
@@ -117,7 +162,8 @@ export function createJsonRpcParser(onMessage, onError = null) {
             }
         },
         reset() {
-            buf = Buffer.alloc(0);
+            chunks = [];
+            totalLen = 0;
         },
     };
 }
@@ -190,12 +236,20 @@ export function createJsonRpcLspClient({
 } = {}) {
     if (!bin) throw new Error('createJsonRpcLspClient requires a `bin` executable');
 
+    const useDetachedGroup = process.platform !== 'win32';
+    const childEnv = buildLspChildEnv(bin, env);
     const child = spawn(bin, args, {
         cwd,
-        env,
+        env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        detached: useDetachedGroup,
     });
+
+    const onParentExit = () => {
+        killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
+    };
+    process.once('exit', onParentExit);
 
     let nextId = 1;
     let diagSeq = 0;
@@ -216,8 +270,8 @@ export function createJsonRpcLspClient({
     let resolveExitWait;
     const exitPromise = new Promise((res) => { resolveExitWait = res; });
 
-    function sendRaw(payload) {
-        if (exited || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
+    function sendRaw(payload, { allowClosing = false } = {}) {
+        if (exited || (closing && !allowClosing) || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
             return false;
         }
         try {
@@ -339,26 +393,37 @@ export function createJsonRpcLspClient({
         }
     }
 
-    const parser = createJsonRpcParser(handleMessage);
+    const appendStderr = (text) => {
+        stderrTail += text;
+        if (stderrTail.length > MAX_STDERR_BYTES) stderrTail = stderrTail.slice(-MAX_STDERR_BYTES);
+    };
+    const parser = createJsonRpcParser(handleMessage, (err) => {
+        appendStderr(`\n[jsonrpc parse error] ${err?.message || err}`);
+    });
 
     child.stdout?.on('data', (chunk) => {
         parser.push(chunk);
     });
 
     child.stderr?.on('data', (chunk) => {
-        stderrTail += chunk.toString('utf8');
-        if (stderrTail.length > MAX_STDERR_BYTES) {
-            stderrTail = stderrTail.slice(-MAX_STDERR_BYTES);
-        }
+        appendStderr(chunk.toString('utf8'));
     });
 
     // Swallow EPIPE on stdin if child exits mid-write
     child.stdin?.on('error', () => {});
 
-    function markExited(info) {
-        if (exited) return;
+    let closed = false;
+    let closeGraceTimer = null;
+    function finalizeExited(info, killGroup = false) {
+        if (closed) return;
+        closed = true;
         exited = true;
         exitInfo = info;
+        if (closeGraceTimer) { clearTimeout(closeGraceTimer); closeGraceTimer = null; }
+        process.off('exit', onParentExit);
+        if (killGroup && useDetachedGroup) {
+            killChildProcessTree(child, 'SIGKILL', { detached: true, groupOnly: true });
+        }
         const err = info.error instanceof Error
             ? info.error
             : new Error(`LSP server (${langId}) exited (code=${info.code}, signal=${info.signal})`);
@@ -373,16 +438,28 @@ export function createJsonRpcLspClient({
     }
 
     child.once('error', (error) => {
-        markExited({ code: null, signal: null, error });
+        finalizeExited({ code: null, signal: null, error }, false);
     });
 
     child.once('exit', (code, signal) => {
-        markExited({ code, signal, error: null });
+        exited = true;
+        exitInfo = { code, signal, error: null };
+        process.off('exit', onParentExit);
+        // Wait briefly for 'close' so buffered stdout diagnostics flush cleanly before teardown.
+        if (!closed && !closeGraceTimer) {
+            closeGraceTimer = unrefTimer(setTimeout(() => {
+                finalizeExited(exitInfo, true);
+            }, 150));
+        }
     });
 
-    function request(method, params, { timeoutMs = 5000 } = {}) {
-        if (exited) {
-            return Promise.reject(new Error(`LSP server (${langId}) already exited before ${method}`));
+    child.once('close', (code, signal) => {
+        finalizeExited(exitInfo ?? { code, signal, error: null }, false);
+    });
+
+    function request(method, params, { timeoutMs = 5000, allowClosing = false } = {}) {
+        if (exited || (closing && !allowClosing)) {
+            return Promise.reject(new Error(`LSP server (${langId}) unavailable before ${method}`));
         }
         const id = nextId++;
         return new Promise((res, rej) => {
@@ -393,7 +470,7 @@ export function createJsonRpcLspClient({
             }, timeoutMs));
 
             pending.set(id, { resolve: res, reject: rej, timer, method });
-            const ok = sendRaw({ jsonrpc: '2.0', id, method, params });
+            const ok = sendRaw({ jsonrpc: '2.0', id, method, params }, { allowClosing });
             if (!ok) {
                 clearTimeout(timer);
                 pending.delete(id);
@@ -402,8 +479,8 @@ export function createJsonRpcLspClient({
         });
     }
 
-    function notify(method, params) {
-        return sendRaw({ jsonrpc: '2.0', method, params });
+    function notify(method, params, { allowClosing = false } = {}) {
+        return sendRaw({ jsonrpc: '2.0', method, params }, { allowClosing });
     }
 
     async function initialize(rootUriOrPath, { timeoutMs = 15_000, initializationOptions = undefined } = {}) {
@@ -411,7 +488,7 @@ export function createJsonRpcLspClient({
         const rootPath = uriToFilePath(rootUri);
         const result = await request('initialize', {
             processId: process.pid,
-            clientInfo: { name: 'plexer', version: '1.0.0' },
+            clientInfo: { name: 'plexer', version: getClientVersion() },
             rootUri,
             rootPath,
             workspaceFolders: [{ uri: rootUri, name: basename(rootPath) || 'workspace' }],
@@ -590,11 +667,11 @@ export function createJsonRpcLspClient({
 
             if (initialized) {
                 try {
-                    await request('shutdown', null, { timeoutMs: Math.min(timeoutMs, 700) });
+                    await request('shutdown', null, { timeoutMs: Math.min(timeoutMs, 700), allowClosing: true });
                 } catch { /* proceed to exit/kill */ }
-                notify('exit', null);
+                notify('exit', null, { allowClosing: true });
             } else {
-                try { child.kill('SIGTERM'); } catch { /* ignore */ }
+                killChildProcessTree(child, 'SIGTERM', { detached: useDetachedGroup });
             }
 
             if (exited) return exitInfo;
@@ -608,11 +685,11 @@ export function createJsonRpcLspClient({
                 new Promise((res) => {
                     termTimer = unrefTimer(setTimeout(() => {
                         if (!exited) {
-                            try { child.kill('SIGTERM'); } catch { /* ignore */ }
+                            killChildProcessTree(child, 'SIGTERM', { detached: useDetachedGroup });
                         }
                         killTimer = unrefTimer(setTimeout(() => {
                             if (!exited) {
-                                try { child.kill('SIGKILL'); } catch { /* ignore */ }
+                                killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
                             }
                             res();
                         }, 300));
@@ -624,11 +701,14 @@ export function createJsonRpcLspClient({
             if (killTimer) clearTimeout(killTimer);
 
             if (!exited) {
-                try { child.kill('SIGKILL'); } catch { /* ignore */ }
+                killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
                 await Promise.race([
                     exitPromise,
                     new Promise((res) => { unrefTimer(setTimeout(res, 200)); }),
                 ]);
+            }
+            if (useDetachedGroup) {
+                killChildProcessTree(child, 'SIGKILL', { detached: true, groupOnly: true });
             }
             return exitInfo;
         })();

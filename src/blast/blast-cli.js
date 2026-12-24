@@ -6,12 +6,11 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
 import { containerLangOf, warmContainerGrammars } from "../graph/container.js";
-import { languageLabelOf, warmDepthGrammars } from "../graph/extract.js";
+import { languageOf, warmDepthGrammars } from "../graph/extract.js";
 import { genericLangOf, warmGenericGrammars } from "../graph/generic.js";
 import { resolveCliChoice, resolveCliDepth } from "../graph/traverse-cli.js";
 import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
-import { blastRadiusIn, importSpecMatchesPath } from "./blast.js";
-import { buildConfidenceTiers } from "./confidence.js";
+import { blastRadiusIn, importSpecMatchesPath, regroupBlastReport } from "./blast.js";
 import { changedFiles, git, refExists } from "./diff.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
 
@@ -22,7 +21,7 @@ async function warmBlastGrammars(diff, graph) {
     const depthWarm = new Set(), genericWarm = new Set(), containerWarm = new Set();
     const addLang = (rel) => {
         if (!rel) return;
-        const c = containerLangOf(rel), d = languageLabelOf(rel), g = genericLangOf(rel);
+        const c = containerLangOf(rel), d = languageOf(rel), g = genericLangOf(rel);
         if (c) containerWarm.add(c.name);
         else if (d) depthWarm.add(d);
         else if (g) genericWarm.add(g.name);
@@ -47,14 +46,15 @@ async function warmBlastGrammars(diff, graph) {
         }
     } else {
         const edges = graph.edges ?? [];
-        for (const e of edges) {
-            if (e.relation !== "imports" && e.relation !== "reexports") continue;
-            if (!targets.has(e.target) && !delOrRen.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
-            addLang(e.source);
-            if (e.relation === "reexports") targets.add(e.source);
-        }
-        for (const e of edges) {
-            if ((e.relation === "imports" || e.relation === "reexports") && targets.has(e.target)) addLang(e.source);
+        let grew = true;
+        while (grew) {
+            grew = false;
+            for (const e of edges) {
+                if (e.relation !== "imports" && e.relation !== "reexports") continue;
+                if (!targets.has(e.target) && !delOrRen.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
+                addLang(e.source);
+                if (e.relation === "reexports" && !targets.has(e.source)) { targets.add(e.source); grew = true; }
+            }
         }
     }
     if (containerWarm.size) await warmContainerGrammars([...containerWarm]);
@@ -126,13 +126,7 @@ async function fuseLspIntoBlastReport(report, graph, root, opts) {
     if (!collectedHits.length) return;
     const changedSet = new Set((report.changed || []).map((c) => c.path));
     if (!applyLspHitsToBlastReport(report, collectedHits, changedSet)) return;
-    report.confidenceTiers = buildConfidenceTiers({
-        impacted: report.impacted,
-        artifactLinks: report.artifactLinks,
-        contractBreaks: report.contractBreaks ?? opts?.contractBreaks,
-        tests: [...new Set((report.areas || []).flatMap((a) => a.testFiles || []))],
-        changedFiles: (report.changed || []).map((c) => c.path),
-    });
+    regroupBlastReport(report, graph, { contractBreaks: report.contractBreaks ?? opts?.contractBreaks });
 }
 
 async function runWorkspaceBlastCommand(root, format, depth, opts) {
@@ -186,8 +180,18 @@ async function runWorkspaceBlastCommand(root, format, depth, opts) {
 export async function runBlastCommand(dir, opts) {
     const root = resolve(dir);
     const contextDir = contextDirFor(root, opts.globalDir);
-    const format = resolveCliChoice(opts.format, "--format", ALLOWED_FORMATS, "text");
-    const depth = resolveCliDepth(opts.depth, DEFAULT_DEPTH);
+    let format, depth;
+    try {
+        format = resolveCliChoice(opts.format, "--format", ALLOWED_FORMATS, "text");
+        depth = resolveCliDepth(opts.depth, DEFAULT_DEPTH);
+    } catch (err) {
+        if (err && typeof err === "object" && (err.cliJson || Number.isInteger(err.exitCode))) {
+            if (opts.json && err.cliJson) console.log(JSON.stringify(err.cliJson, null, 2));
+            else console.error(err.message);
+            process.exit(err.exitCode ?? 1);
+        }
+        throw err;
+    }
     if (readWorkspaceMeta(root, opts.globalDir)) {
         return runWorkspaceBlastCommand(root, format, depth, opts);
     }

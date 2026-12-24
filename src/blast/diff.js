@@ -9,52 +9,127 @@ export { git };
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const MAX_HUNK_LINES = 24;
 const MAX_FILE_LINES = 200;
+const BATCH_CHUNK_SIZE = 128;
+const INVALID_REF_RE = /[\0\r\n]/;
+
+function isSafeGitRef(ref) {
+    return Boolean(ref && typeof ref === "string" && !ref.startsWith("-") && !INVALID_REF_RE.test(ref));
+}
+
+function normalizeSafeGitPath(filePath) {
+    if (!filePath || typeof filePath !== "string" || filePath.startsWith("-") || INVALID_REF_RE.test(filePath)) return null;
+    const normPath = filePath.replace(/^\/+/, "");
+    if (!normPath || normPath.split(/[\\/]+/).includes("..")) return null;
+    return normPath;
+}
+
+function unescapeGitQuotedPath(raw) {
+    const s = String(raw ?? "");
+    if (!s.startsWith('"') || !s.endsWith('"') || s.length < 2) return s;
+    const inner = s.slice(1, -1);
+    const bytes = [];
+    for (let i = 0; i < inner.length; i++) {
+        if (inner[i] !== "\\" || i + 1 >= inner.length) {
+            bytes.push(...Buffer.from(inner[i], "utf8"));
+            continue;
+        }
+        const next = inner[++i];
+        if (/[0-7]/.test(next) && i + 2 < inner.length && /[0-7]{2}/.test(inner.slice(i + 1, i + 3))) {
+            bytes.push(parseInt(inner.slice(i, i + 3), 8));
+            i += 2;
+        } else {
+            const map = { n: 10, r: 13, t: 9, b: 8, f: 12, v: 11, a: 7, "\\": 92, '"': 34 };
+            bytes.push(map[next] ?? next.charCodeAt(0));
+        }
+    }
+    return Buffer.from(bytes).toString("utf8");
+}
+
+function statusFromCode(code) {
+    if (code.startsWith("R")) return "renamed";
+    if (code.startsWith("C")) return "copied";
+    if (code.startsWith("A")) return "added";
+    if (code.startsWith("D")) return "deleted";
+    if (code.startsWith("T")) return "typechange";
+    if (code.startsWith("U")) return "unmerged";
+    return "modified";
+}
 
 export function refExists(root, ref) {
-    return Boolean(ref && !ref.startsWith("-") && git(resolve(root), ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]) !== null);
+    return Boolean(isSafeGitRef(ref) && git(resolve(root), ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]) !== null);
 }
 
 export function resolveBaseRef(root, base) {
-    if (!base || base.startsWith("-")) return null;
+    if (!isSafeGitRef(base)) return null;
     return git(resolve(root), ["merge-base", "--end-of-options", base, "HEAD"])?.trim() || base;
 }
 
 export function readPreImageFile(root, baseRef, filePath) {
-    if (!root || !baseRef || baseRef.startsWith("-") || !filePath || filePath.startsWith("-")) return null;
-    const normPath = filePath.replace(/^\/+/, "");
-    if (!normPath || normPath.split("/").includes("..")) return null;
+    if (!root || !isSafeGitRef(baseRef)) return null;
+    const normPath = normalizeSafeGitPath(filePath);
+    if (!normPath) return null;
     return git(resolve(root), ["show", "--end-of-options", `${baseRef}:./${normPath}`]);
 }
 
 export function readPreImageFilesBatch(root, baseRef, filePaths) {
-    if (!root || !baseRef || baseRef.startsWith("-") || !Array.isArray(filePaths) || !filePaths.length) return new Map();
+    if (!root || !isSafeGitRef(baseRef) || !Array.isArray(filePaths) || !filePaths.length) return new Map();
     const requested = [], seen = new Set();
     for (const filePath of filePaths) {
-        if (!filePath || filePath.startsWith("-") || seen.has(filePath)) continue;
-        const normPath = filePath.replace(/^\/+/, "");
-        if (!normPath || normPath.split("/").includes("..") || /[\0\r\n]/.test(normPath)) continue;
+        if (!filePath || seen.has(filePath)) continue;
+        const normPath = normalizeSafeGitPath(filePath);
+        if (!normPath) continue;
         seen.add(filePath);
         requested.push({ filePath, spec: `${baseRef}:./${normPath}` });
     }
     if (!requested.length) return new Map();
-    const res = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "--batch"], {
-        cwd: resolve(root), input: `${requested.map((r) => r.spec).join("\n")}\n`,
-        encoding: null, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
-    });
-    if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) return new Map();
+    const absRoot = resolve(root);
     const out = new Map();
-    const buf = res.stdout;
-    for (let idx = 0, pos = 0; idx < requested.length && pos < buf.length; idx++) {
-        const nl = buf.indexOf(0x0a, pos);
-        if (nl < 0) break;
-        const header = buf.subarray(pos, nl).toString("utf8");
-        pos = nl + 1;
-        if (header.endsWith(" missing")) continue;
-        const parts = header.split(" ");
-        const size = Number(parts[2]);
-        if (parts.length < 3 || !Number.isFinite(size) || size < 0 || pos + size > buf.length) break;
-        if (parts[1] === "blob") out.set(requested[idx].filePath, buf.subarray(pos, pos + size).toString("utf8"));
-        pos += size + 1;
+    // Inside Linux seccomp sandboxes, libuv AF_UNIX stdin socketpairs can stall `git cat-file --batch`
+    // waiting for EOF. For small working-tree diffs (<= 8 files), `git cat-file blob` avoids stdin entirely.
+    if (requested.length <= 8) {
+        const deadline = Date.now() + 10_000;
+        for (const r of requested) {
+            const rem = deadline - Date.now();
+            if (rem <= 50) break;
+            const res = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "blob", r.spec], {
+                cwd: absRoot,
+                stdio: ["ignore", "pipe", "pipe"],
+                encoding: null,
+                maxBuffer: 64 * 1024 * 1024,
+                timeout: rem,
+            });
+            if (!res.error && res.status === 0 && Buffer.isBuffer(res.stdout)) {
+                out.set(r.filePath, res.stdout.toString("utf8"));
+            }
+        }
+        return out;
+    }
+    for (let start = 0; start < requested.length; start += BATCH_CHUNK_SIZE) {
+        const chunk = requested.slice(start, start + BATCH_CHUNK_SIZE);
+        const res = process.platform !== "win32"
+            ? spawnSync(
+                "bash",
+                ["-c", 'printf "%s\\n" "$@" | git -c core.fsmonitor=false -c core.quotePath=false cat-file --batch', "--", ...chunk.map((r) => r.spec)],
+                { cwd: absRoot, stdio: ["ignore", "pipe", "pipe"], encoding: null, maxBuffer: 64 * 1024 * 1024, timeout: 30_000 },
+            )
+            : spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "--batch"], {
+                cwd: absRoot, input: `${chunk.map((r) => r.spec).join("\n")}\n`,
+                encoding: null, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
+            });
+        if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) continue;
+        const buf = res.stdout;
+        for (let idx = 0, pos = 0; idx < chunk.length && pos < buf.length; idx++) {
+            const nl = buf.indexOf(0x0a, pos);
+            if (nl < 0) break;
+            const header = buf.subarray(pos, nl).toString("utf8");
+            pos = nl + 1;
+            if (header.endsWith(" missing") || header.endsWith(" ambiguous") || header.endsWith(" excluded")) continue;
+            const parts = header.split(" ");
+            const size = Number(parts[2]);
+            if (parts.length < 3 || !Number.isFinite(size) || size < 0 || pos + size > buf.length) break;
+            if (parts[1] === "blob") out.set(chunk[idx].filePath, buf.subarray(pos, pos + size).toString("utf8"));
+            pos += size + 1;
+        }
     }
     return out;
 }
@@ -62,7 +137,7 @@ export function readPreImageFilesBatch(root, baseRef, filePaths) {
 export function changedFiles(root, base) {
     const dir = resolve(root);
     if (base !== undefined) {
-        if (!base || base.startsWith("-")) return null;
+        if (!isSafeGitRef(base)) return null;
         const basis = `${base}...HEAD`;
         const files = diffFiles(dir, [basis]);
         return files === null ? null : { basis, baseRef: resolveBaseRef(dir, base), files };
@@ -91,10 +166,10 @@ function parseRawDiffHeader(out) {
             if (tab2 < 0) return { files: [], patchStart: 0, needsZFallback: true };
             const oldPath = rest.slice(0, tab2), path = rest.slice(tab2 + 1);
             if (oldPath.startsWith('"') || path.startsWith('"')) return { files: [], patchStart: 0, needsZFallback: true };
-            files.push({ path, status: "renamed", oldPath, ranges: [], oldRanges: [], hunks: [] });
+            files.push({ path, status: statusFromCode(code), oldPath, ranges: [], oldRanges: [], hunks: [] });
         } else {
             if (rest.startsWith('"')) return { files: [], patchStart: 0, needsZFallback: true };
-            files.push({ path: rest, status: code.startsWith("A") ? "added" : code.startsWith("D") ? "deleted" : "modified", ranges: [], oldRanges: [], hunks: [] });
+            files.push({ path: rest, status: statusFromCode(code), ranges: [], oldRanges: [], hunks: [] });
         }
     }
     return { files, patchStart: pos, needsZFallback: false };
@@ -122,22 +197,26 @@ function diffFiles(dir, range) {
         if (code.startsWith("R") || code.startsWith("C")) {
             const oldPath = fields[i++], path = fields[i++];
             if (path === undefined) break;
-            files.push({ path, status: "renamed", oldPath, ranges: [], oldRanges: [], hunks: [] });
+            files.push({ path, status: statusFromCode(code), oldPath, ranges: [], oldRanges: [], hunks: [] });
         } else {
             const path = fields[i++];
             if (path === undefined) break;
-            files.push({ path, status: code.startsWith("A") ? "added" : code.startsWith("D") ? "deleted" : "modified", ranges: [], oldRanges: [], hunks: [] });
+            files.push({ path, status: statusFromCode(code), ranges: [], oldRanges: [], hunks: [] });
         }
     }
     if (files.length) applyHunks(files, combined);
     return files;
 }
 
-const stripPrefix = (raw) => raw.split("\t")[0].replace(/^"(.*)"$/, "$1").replace(/^[abciwo]\//, "");
+const stripPrefix = (raw) => unescapeGitQuotedPath(raw.split("\t")[0]).replace(/^[abciwo]\//, "");
 
 export function applyHunks(files, patch) {
     const byPath = new Map(files.map((f) => [f.path, f]));
-    const byOldPath = new Map(files.map((f) => [f.oldPath ?? f.path, f]));
+    const byOldPath = new Map();
+    for (const f of files) {
+        const key = f.oldPath ?? f.path;
+        if (f.status === "deleted" || f.status === "renamed" || !byOldPath.has(key)) byOldPath.set(key, f);
+    }
     let current, prevMinusPath, hunk, next = 0, kept = 0;
     for (const line of patch.split("\n")) {
         if (line.startsWith("diff --git ")) {
@@ -160,15 +239,20 @@ export function applyHunks(files, patch) {
                 Object.defineProperty(range, "rawStart", { value: start, enumerable: false, configurable: true });
             }
             if (oldCount > 0) (current.oldRanges ??= []).push({ start: oldStart, end: oldStart + oldCount - 1 });
-            hunk = { ...range, lines: [], dropped: 0 };
+            hunk = { ...range, lines: [], dropped: 0, droppedAdded: 0, droppedDeleted: 0 };
             if (current.status !== "deleted") current.ranges.push(range);
             current.hunks.push(hunk);
             next = start;
         } else if (hunk && (line.startsWith("+") || line.startsWith("-"))) {
             const sign = line[0];
-            const entry = { n: sign === "+" ? next++ : null, sign, text: line.slice(1) };
+            const cleanText = line.endsWith("\r") ? line.slice(1, -1) : line.slice(1);
+            const entry = { n: sign === "+" ? next++ : null, sign, text: cleanText };
             if (kept < MAX_FILE_LINES && hunk.lines.length < MAX_HUNK_LINES) { hunk.lines.push(entry); kept++; }
-            else hunk.dropped++;
+            else {
+                hunk.dropped++;
+                if (sign === "+") hunk.droppedAdded++;
+                else hunk.droppedDeleted++;
+            }
         }
     }
 }

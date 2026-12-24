@@ -3,6 +3,8 @@
  * Zero external dependencies. Strict UTF-8 byte budgets and zero-noise when clean.
  */
 
+import { createHash } from 'node:crypto';
+
 const SEVERITY_RANK = Object.freeze({
     error: 0,
     warning: 1,
@@ -12,7 +14,7 @@ const SEVERITY_RANK = Object.freeze({
 // Low-signal stylistic/unused warning codes & messages suppressed from PostToolUse inline nudges
 const LOW_SIGNAL_WARNING_CODE_RE = /^(?:TS6133|TS6196|TS6192|LocalUnused|ImportUnused|FunctionUnused|SameLineStatement|MultiLineStatement|reportUnusedVariable|reportUnusedImport|reportUnusedFunction|dead_code|unused_variables|unused_imports|unused_mut)$/i;
 const LOW_SIGNAL_WARNING_MSG_RE = /\b(?:is declared but its value is never read|is defined but never used|is never used|never read|unused import|unused variable)\b/i;
-const NEGATIVE_TEST_FIXTURE_RE = /(?:^|\/)(?:types?\/fail|fail|invalid|fixtures?)\/|\.fail\.[^/]+$/i;
+const NEGATIVE_TEST_FIXTURE_RE = /(?:^|\/)(?:(?:tests?|__tests__|specs?)\/(?:[^/]+\/)*(?:types?\/fail|fail|invalid)|types?\/fail|fixtures?|__fixtures__)\/|\.fail\.[^/]+$/i;
 const ROBLOX_AMBIENT_GLOBAL_FP_RE = /Unknown global '(?:game|workspace|script|Instance|Enum|Vector3|Vector2|CFrame|UDim2|UDim|Color3|BrickColor|task|typeof|tick|wait|spawn|delay|warn|shared|_G|Rect|NumberRange|NumberSequence|ColorSequence|TweenInfo|RaycastParams|OverlapParams|PhysicalProperties|Font|Buffer)'/i;
 
 export function isNegativeTestFixturePath(relFile) {
@@ -20,8 +22,12 @@ export function isNegativeTestFixturePath(relFile) {
     return NEGATIVE_TEST_FIXTURE_RE.test(normalizePathForMatch(relFile));
 }
 
-function isKnownRobloxGlobalFp(diag) {
+function isKnownRobloxGlobalFp(diag, relFile = '') {
     if (!diag) return false;
+    const src = String(diag.source || '').toLowerCase();
+    const file = String(diag.file || relFile || '');
+    if (src && src !== 'luau-lsp' && src !== 'luau' && !/\.luau?$/i.test(file)) return false;
+    if (!src && file && !/\.luau?$/i.test(file)) return false;
     const msg = String(diag.message || '');
     return ROBLOX_AMBIENT_GLOBAL_FP_RE.test(msg);
 }
@@ -29,7 +35,7 @@ function isKnownRobloxGlobalFp(diag) {
 export function diagnosticFingerprint(diag) {
     const code = String(diag?.code ?? '').trim();
     const msg = String(diag?.message ?? '').replace(/\s+/g, ' ').trim();
-    return `${code}|${msg}`;
+    return createHash('sha256').update(`${code}|${msg}`).digest('hex').slice(0, 16);
 }
 
 /**
@@ -40,13 +46,13 @@ export function filterDeltaDiagnostics(afterDiags, { beforeFingerprints = null, 
     if (list.length === 0 || isNegativeTestFixturePath(relFile)) return [];
     const target = relFile ? normalizePathForMatch(relFile) : '';
     const highSignal = list.filter((d) => {
-        if (!isHighSignalForPostEdit(d) || isKnownRobloxGlobalFp(d)) return false;
+        if (!isHighSignalForPostEdit(d) || isKnownRobloxGlobalFp(d, relFile)) return false;
         if (!target) return true;
         const df = normalizePathForMatch(d.file || '');
         return Boolean(df && (df === target || df.endsWith(`/${target}`)));
     });
     if (highSignal.length === 0) return [];
-    if (Array.isArray(beforeFingerprints) && beforeFingerprints.length > 0) {
+    if (Array.isArray(beforeFingerprints)) {
         const priorCounts = new Map();
         for (const fp of beforeFingerprints) priorCounts.set(fp, (priorCounts.get(fp) || 0) + 1);
         const delta = [];
@@ -144,8 +150,13 @@ export function formatDiagnostics(result, { maxItems = 25, maxBytes = 4000 } = {
             maxBytes,
         );
     }
+    if (!isArray && diagnostics.length === 0 && (meta.ok === false || meta.stale === true || meta.timedOut === true || meta.truncated === true)) {
+        const status = meta.stale ? 'stale' : meta.timedOut ? 'timed out' : meta.truncated ? 'truncated' : 'failed';
+        return truncateUtf8(`[plexer diag] unavailable (${status})${metaStr}`, maxBytes);
+    }
     if (diagnostics.length === 0) {
-        return truncateUtf8(`[plexer diag] clean (0 issues)${metaStr}`, maxBytes);
+        const partialNote = !isArray && meta.partial ? ' [partial: open files only]' : '';
+        return truncateUtf8(`[plexer diag] clean (0 issues)${partialNote}${metaStr}`, maxBytes);
     }
 
     const sorted = sortDiagnostics(diagnostics);
@@ -220,7 +231,7 @@ export function formatPostEditLspAdvisory(diagnostics, relFile, { maxItems = 3, 
 
     const target = normalizePathForMatch(relFile);
     const filtered = rawList.filter((d) => {
-        if (!isHighSignalForPostEdit(d) || isKnownRobloxGlobalFp(d)) return false;
+        if (!isHighSignalForPostEdit(d) || isKnownRobloxGlobalFp(d, relFile)) return false;
         const df = normalizePathForMatch(d.file || '');
         if (!df) return false;
         return df === target || df.endsWith(`/${target}`);
@@ -240,7 +251,7 @@ export function formatPostEditLspAdvisory(diagnostics, relFile, { maxItems = 3, 
     };
 
     if (picked.length === 1 && extra === 0) {
-        const single = `[plexer lsp] ${target}:${picked[0].line || 1} ${picked[0].code ? `[${picked[0].code}] ` : ''}${String(picked[0].message || '').replace(/\s+/g, ' ').trim()}`;
+        const single = `[plexer lsp] ${target}:${picked[0].line || 1} ${formatPart(picked[0]).replace(/^L\d+\s+/, '')}`;
         return truncateUtf8(single, maxBytes);
     }
 
