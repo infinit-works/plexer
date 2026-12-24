@@ -1058,7 +1058,7 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
     const segments = splitShellSegments(cmd, 'strict') ?? splitShellSegments(cmd, 'loose') ?? [];
     if (!segments.length) return null;
     const hits = new Set(), graphCache = new Map();
-    let curExec = resolve(repoRoot), activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
+    let curExec = resolve(opts.execCwd ?? repoRoot), activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
     const getIndexed = (gRepo) => {
         const key = resolve(gRepo);
         if (graphCache.has(key)) return graphCache.get(key);
@@ -1069,7 +1069,9 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
     for (const seg of segments) {
         const rawToks = tokenizeShellSegment(seg);
         if (rawToks?.[0] === 'cd' && rawToks.length === 2) {
-            curExec = resolve(curExec, unquoteArg(rawToks[1]));
+            const target = resolve(curExec, unquoteArg(rawToks[1]));
+            // The reported directory may already be the one the command ended in.
+            if (!opts.execCwd || existsSync(target)) curExec = target;
             activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
             continue;
         }

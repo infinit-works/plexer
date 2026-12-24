@@ -208,9 +208,9 @@ function handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input,
     return emitContextIfAny(hostKind, mergeHostPostContext(hint, drainedLsp), opts);
 }
 
-function handleHostShellTool({ hostKind, root, sid, toolInput, input, opts }) {
+function handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, opts }) {
     const cmd = extractNormalizedShellCmd(toolInput);
-    const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, root), touchedOnly: hostKind === 'claude' };
+    const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, rawDir), touchedOnly: hostKind === 'claude' };
     const effects = inspectShellEffects(cmd, root, shellOpts);
     if (!effects && !opts.lspPool) return emitContextIfAny(hostKind, '', opts);
     const agyState = readEngineSession(sid, opts);
@@ -302,7 +302,7 @@ export function handleHostPostTool(hostKind, input, opts = {}) {
     const sid = resolveHostSessionId(input, opts.envFlags);
 
     if (READ_TOOL_RE.test(toolName)) return handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input, opts });
-    if (SHELL_TOOL_RE.test(toolName)) return handleHostShellTool({ hostKind, root, sid, toolInput, input, opts });
+    if (SHELL_TOOL_RE.test(toolName)) return handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, opts });
     if (PLAN_EXIT_TOOL_RE.test(toolName)) {
         const agyState = readEngineSession(sid, opts);
         const labelDirs = resolveHostLabelDirs(input, agyState, root, opts);
