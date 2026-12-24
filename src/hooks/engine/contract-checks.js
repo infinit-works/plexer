@@ -53,14 +53,15 @@ function contractChange({ file, beforeText, afterText }, delta) {
         }
     }
     const change = {
-        tokens: [...new Set([...extractRemovedCliFlags(beforeText, afterText), ...removedExports, ...(delta?.removedEnvKeys ?? []), ...(delta?.removedSchemaCols ?? [])])].slice(0, 12),
+        tokens: [...new Set([...extractRemovedCliFlags(beforeText, afterText), ...removedExports, ...(delta?.removedEnvKeys ?? [])])].slice(0, 12),
         signatureChanges: signatureChanges.slice(0, 6),
         requiredAdditions: [...new Set([...(delta?.addedRequiredCliFlags ?? []), ...(delta?.addedRequiredFields ?? [])])].slice(0, 8),
         requiredSchemaCols: delta?.addedSchemaCols ?? [],
         removedRoutes: delta?.removedHttpPaths ?? [],
         removedMethods: delta?.removedHttpMethods ?? [],
     };
-    return Object.values(change).some((list) => list.length) ? change : null;
+    if (!Object.values(change).some((list) => list.length)) return null;
+    return { ...change, addedNames: [...(delta?.addedEnvKeys ?? []), ...(delta?.addedCliFlags ?? [])] };
 }
 
 function mergeChange(earlier, later) {

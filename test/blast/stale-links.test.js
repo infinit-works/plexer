@@ -261,3 +261,170 @@ describe('stays quiet without proof', () => {
         noStale(repo.edit('scripts/check.js', 'export function check() {}\n', ''));
     });
 });
+
+const compose = (api, more = '') => `services:\n  api:\n    image: node:22\n${api}${more}`;
+const step = (name) => `${workflow('node src/db.js')}        env:\n          ${name}: x\n`;
+const SERVER = 'const listen = process.argv.includes("--port");\nconsole.log(listen);\n';
+const ARGPARSE = 'import argparse\np = argparse.ArgumentParser()\np.add_argument("--name")\nprint(p.parse_args())\n';
+const python = (path) => `import requests\ndef create(body):\n    return requests.post("${path}", json=body)\n`;
+const HANDLED = 'import { create } from "./handlers.js";\nexport function register(app) {\n    app.post("/api/orders", create);\n}\n';
+const OLD_ROUTE = 'app.post("/api/orders", create);';
+const FASTAPI = 'from fastapi import APIRouter\n\nrouter = APIRouter()\n\n@router.post("/api/orders")\ndef create(body: dict):\n    return body\n';
+const routerFile = (path) => `import { Router } from "express";\nexport const router = Router();\nrouter.post("${path}", (req, res) => res.json({}));\n`;
+const appFile = (use) => `import express from "express";\nimport { router } from "./orders.js";\nexport const app = express();\n${use}\n`;
+const HOME = 'export const title = "Home";\nexport default function Home() {\n    return null;\n}\n';
+
+/** Runs each case as [name, files, edit, expected]. Without an expected line, the edit and the turn end must stay silent. */
+function cases(list) {
+    for (const [name, files, act, expected] of list) {
+        test(name, async (t) => {
+            const repo = await makeRepo(t, files);
+            const note = act(repo);
+            if (expected) return assert.match(note, expected);
+            assert.doesNotMatch(note, /⚠/);
+            assert.equal(repo.stop(), '');
+        });
+    }
+}
+
+describe('a removed flag', () => {
+    const dropFlag = (repo) => repo.edit('scripts/check.js', 'argv.includes("--strict-audit")', 'true');
+    const dropPort = (repo) => repo.edit('server.js', 'process.argv.includes("--port")', '3000');
+    const dropName = (file) => (repo) => repo.edit(file, 'p.add_argument("--name")\n', '');
+    cases([
+        ['still works through parseArgs', { 'scripts/check.js': CLI, '.github/workflows/d.yml': STRICT }, (repo) => repo.write('scripts/check.js',
+            'import { parseArgs } from "node:util";\nconst { values } = parseArgs({ options: { "strict-audit": { type: "boolean" } } });\nconsole.log(values);\n')],
+        ['still works through typer', { 'sync.py': 'import sys\ndry_run = "--dry-run" in sys.argv\nprint(dry_run)\n', '.github/workflows/d.yml': workflow('python sync.py --dry-run') },
+            (repo) => repo.write('sync.py', 'import typer\ndef main(dry_run: bool = False):\n    print(dry_run)\ntyper.run(main)\n')],
+        ['is renamed while a variable keeps its name', { 'server.js': SERVER.replaceAll('listen', 'port'), '.github/workflows/d.yml': workflow('node server.js --port 1') },
+            (repo) => repo.edit('server.js', '"--port"', '"--socket"'), /d\.yml:L7 still uses --port/],
+        ['belongs to node itself', { 'server.js': SERVER.replace('--port', '--watch'), 'package.json': '{\n  "scripts": {\n    "dev": "node --watch server.js"\n  }\n}\n' },
+            (repo) => repo.edit('server.js', 'process.argv.includes("--watch")', 'false')],
+        ['follows the file in an npm script', { 'server.js': SERVER, 'package.json': '{\n  "scripts": {\n    "dev": "node --watch server.js --port 1"\n  }\n}\n' }, dropPort, /package\.json:L3 still uses --port/],
+        ['belongs to another npm script', { 'scripts/check.js': CLI, 'package.json': '{\n  "scripts": {\n    "check": "node scripts/check.js",\n    "check:types": "tsc"\n  }\n}\n',
+            '.github/workflows/d.yml': workflow('npm run check:types -- --strict-audit && node scripts/check.js') }, dropFlag],
+        ['is passed through an npm script', { 'scripts/check.js': CLI, 'package.json': '{\n  "scripts": {\n    "check": "node scripts/check.js"\n  }\n}\n',
+            '.github/workflows/d.yml': workflow('npm run check -- --strict-audit') }, dropFlag, /d\.yml:L7 still uses --strict-audit/],
+        ['belongs to a tool that reads the file', { 'scripts/check.js': CLI, '.github/workflows/d.yml': workflow('node scripts/check.js && npx prettier scripts/check.js --strict-audit') }, dropFlag],
+        ['belongs to another compose service', { 'server.js': SERVER, 'docker-compose.yml': compose('    command: ["node", "server.js"]\n', '  mock:\n    image: prism\n    command: ["mock", "--port", "4010"]\n') }, dropPort],
+        ['is in the args list of the right container', { 'server.js': SERVER, 'k8s/app.yaml': 'spec:\n  containers:\n    - name: other\n      command: ["mock"]\n      args: ["--port"]\n    - name: api\n      command: ["node", "server.js"]\n      args:\n        - --port=1\n' },
+            dropPort, /app\.yaml:L9 still uses --port/],
+        ['is in the CMD of an image', { 'server.py': ARGPARSE, 'Dockerfile': 'FROM python:3.12\nCOPY server.py .\nENTRYPOINT ["python", "server.py"]\nCMD ["--name", "x"]\n' },
+            dropName('server.py'), /Dockerfile:L4 still uses --name/],
+        ['belongs to docker in a README', { 'server.py': ARGPARSE, 'README.md': '# API\n\n```sh\ndocker run --name api python:3.12 python /app/server.py\n```\n' }, dropName('server.py')],
+        ['belongs to a file of the same name', { 'services/api/main.py': ARGPARSE, 'services/worker/main.py': ARGPARSE,
+            '.github/workflows/d.yml': `${workflow('python services/api/main.py')}      - run: python main.py --name w1\n        working-directory: services/worker\n` }, dropName('services/api/main.py')],
+        ['is in a command run from the folder of the file', { 'services/api/main.py': ARGPARSE,
+            '.github/workflows/d.yml': workflow('python main.py --name w1').replace('- run', '- working-directory: services/api\n        run') }, dropName('services/api/main.py'), /d\.yml:L8 still uses --name/],
+        ['is only named by a doc sentence', { 'scripts/check.js': CLI, 'README.md': '# Checker\n\nSince 2.0 `scripts/check.js` no longer accepts `--strict-audit`.\n' }, dropFlag],
+        ['is only named by a trailing comment', { 'scripts/check.js': CLI, '.github/workflows/d.yml': workflow('node scripts/check.js # was --strict-audit') }, dropFlag],
+        ['is in a continued shell command', { 'scripts/check.js': CLI, Makefile: 'check:\n\tCI=1 $(NODE) scripts/check.js \\\n\t  --strict-audit\n' }, dropFlag, /Makefile:L3 still uses --strict-audit/],
+    ]);
+});
+
+describe('a removed env var', () => {
+    const DB = 'export const url = process.env.DATABASE_URL;\n';
+    const drop = (repo) => repo.edit('src/db.js', 'process.env.DATABASE_URL', 'load().url');
+    cases([
+        ['was renamed and the workflow lacks the new name', { 'src/db.js': 'console.log(process.env.API_TOKEN);\n', '.github/workflows/d.yml': step('API_TOKEN') },
+            (repo) => repo.edit('src/db.js', 'API_TOKEN', 'SERVICE_TOKEN'), /d\.yml:L9 sets API_TOKEN, not SERVICE_TOKEN/],
+        ['belongs to the database image', { 'src/db.js': 'export const password = process.env.POSTGRES_PASSWORD;\n',
+            'docker-compose.yml': compose('    command: node src/db.js\n', '  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: dev\n') },
+        (repo) => repo.edit('src/db.js', 'POSTGRES_PASSWORD', 'DATABASE_URL')],
+        ['is still read by a tool the script starts', { 'scripts/release.js': 'import { execSync } from "node:child_process";\nif (!process.env.GH_TOKEN) throw new Error("no token");\nexecSync("gh release create v1");\n',
+            '.github/workflows/d.yml': step('GH_TOKEN').replace('src/db.js', 'scripts/release.js') },
+        (repo) => repo.edit('scripts/release.js', 'if (!process.env.GH_TOKEN) throw new Error("no token");\n', '')],
+        ['is still read by a schema', { 'src/db.js': DB, 'prisma/schema.prisma': 'datasource db {\n  url = env("DATABASE_URL")\n}\n', '.github/workflows/d.yml': step('DATABASE_URL') }, drop],
+        ['is still read by a settings class', { 'app/config.py': 'import os\nTOKEN = os.environ["API_TOKEN"]\n', '.github/workflows/d.yml': step('API_TOKEN').replace('node src/db.js', 'python app/config.py') },
+            (repo) => repo.write('app/config.py', 'from pydantic_settings import BaseSettings\nclass Settings(BaseSettings):\n    api_token: str\n')],
+        ['is still read by another file in a folder without git', { 'src/db.js': DB, 'src/worker.js': DB, '.github/workflows/d.yml': step('DATABASE_URL') }, drop],
+    ]);
+});
+
+describe('a new requirement', () => {
+    const required = (repo) => repo.edit('load.py', '"--name")', '"--name")\np.add_argument("--config", required=True)');
+    cases([
+        ['of a function is not expected in a compose file', { 'src/db.js': 'export const pool = 1;\n', 'docker-compose.yml': compose('    command: node src/db.js\n') },
+            (repo) => repo.edit('src/db.js', 'export const pool', 'export function find(username) {\n    if (!username) throw new Error("username is required");\n}\nexport const pool')],
+        ['is not expected of an image that never runs the file', { 'load.py': ARGPARSE, Dockerfile: 'FROM python:3.12\nCOPY load.py /app/load.py\nCMD ["python", "-m", "http.server"]\n' }, required],
+        ['is reported for a workflow that runs the file', { 'load.py': ARGPARSE, '.github/workflows/d.yml': workflow('python load.py --name x') }, required, /d\.yml lacks --config/],
+        ['is reported for an image that runs the file', { 'load.py': ARGPARSE, Dockerfile: 'FROM python:3.12\nCOPY load.py .\nCMD ["python", "load.py"]\n' }, required, /Dockerfile lacks --config/],
+    ]);
+});
+
+describe('a removed export', () => {
+    const PLUGIN = 'export function setup() {\n    return 1;\n}\n';
+    const rename = (repo) => repo.edit('src/plugin.js', 'setup', 'start');
+    const lazyUses = {
+        'a namespace': 'export async function run() {\n    const plugin = await import("./plugin.js");\n    return plugin.setup();\n}\n',
+        'an awaited import': 'export async function run() {\n    const ready = true;\n    return (await import("./plugin.js")).setup(ready);\n}\n',
+        'a destructured import': 'export async function run() {\n    const path = "x";\n    const { setup } = await import("./plugin.js");\n    return setup(path);\n}\n',
+        'a then callback': 'export function run() {\n    return import("./plugin.js")\n        .then((m) => m.setup());\n}\n',
+    };
+    cases([
+        ['shares its name with an npm script suffix', { 'scripts/build.js': 'export function build() {}\nbuild();\n',
+            'package.json': '{\n  "scripts": {\n    "build": "node scripts/build.js",\n    "docs:build": "vitepress build",\n    "ci": "npm run docs:build"\n  }\n}\n' },
+        (repo) => repo.edit('scripts/build.js', 'build()', 'bundle()', { all: true })],
+        ['shares its name with a step output', { 'scripts/release.js': 'export function changelog() {}\nchangelog();\n',
+            '.github/workflows/d.yml': workflow('node scripts/release.js "${{ steps.notes.outputs.changelog }}"') },
+        (repo) => repo.edit('scripts/release.js', 'changelog()', 'renderNotes()', { all: true })],
+        ['is named by the module reference of a server command', { 'app/main.py': 'def application():\n    pass\n', Dockerfile: 'FROM python:3.12\nCOPY app/main.py app/\nCMD ["uvicorn", "app.main:application"]\n' },
+            (repo) => repo.edit('app/main.py', 'application', 'service'), /Dockerfile:L3 still uses application/],
+        ['shares its name with a key in a file that loads the module', { 'pages/Home.jsx': HOME, 'app.js': 'const Home = lazy(() => import("./pages/Home.jsx"));\nexport const routes = [\n    { path: "/", component: Home, title: "Start" },\n];\ndocument.title = "x";\n' },
+            (repo) => repo.edit('pages/Home.jsx', 'export const title = "Home";\n', '')],
+        ...Object.entries(lazyUses).map(([name, loader]) => [`is used through ${name}`, { 'src/plugin.js': PLUGIN, 'src/loader.js': loader }, rename, /loader\.js:L3 still uses setup/]),
+        ['is used by a loader of every plugin', { 'src/plugins/tax.js': PLUGIN,
+            'src/loader.js': 'import { readdirSync } from "node:fs";\nexport async function run() {\n    for (const f of readdirSync(new URL("./plugins", import.meta.url))) {\n        const mod = await import(new URL(`./plugins/${f}`, import.meta.url).href);\n        mod.setup();\n    }\n}\n' },
+        (repo) => repo.edit('src/plugins/tax.js', 'setup', 'start'), /loader\.js:L5 still uses setup/],
+    ]);
+});
+
+describe('a route', () => {
+    const base = { 'src/handlers.js': 'export function create(req, res) {}\n', 'src/routes.js': HANDLED, 'src/client.js': client('/api/orders') };
+    const both = { ...base, 'src/routes.js': HANDLED.replace(OLD_ROUTE, `app.get("/api/orders", create);\n    ${OLD_ROUTE}`) };
+    const rewrites = {
+        'a wrapped call': 'app.post(\n        "/api/orders",\n        create,\n    );',
+        'a generic call': 'app.post<Body>("/api/orders", create);',
+        'a constant': 'const ORDERS = "/api/orders";\n    app.post(ORDERS, create);',
+        'a template': 'const BASE = "/api";\n    app.post(`${BASE}/orders`, create);',
+        'an interpolated segment': 'const NAME = "orders";\n    app.post(`/api/${NAME}`, create);',
+        'a list of paths': 'app.post(["/api/orders", "/api/purchases"], create);',
+        'an options object': 'app.route({ method: "POST", url: "/api/orders", handler: create });',
+    };
+    const split = (path) => ({
+        'src/handlers.js': base['src/handlers.js'], 'src/client.js': client('/api/orders'), 'src/orders.js': routerFile(path),
+        'src/app.js': `import { create } from "./handlers.js";\nexport function register(app) {\n    app.get("/api/orders", create);\n    ${OLD_ROUTE}\n}\n`,
+    });
+    const mounted = { 'src/app.js': appFile('app.use(router);'), 'src/orders.js': routerFile('/api/orders'), 'src/client.js': client('/api/orders') };
+    const web = 'import { apiClient } from "./http.js";\nexport const order = (body) => apiClient.post("/api/orders", body);\n';
+    const toPurchases = (file) => (repo) => repo.edit(file, '"/api/orders"', '"/api/purchases"');
+    cases([
+        ...Object.entries(rewrites).flatMap(([name, code]) => [
+            [`is rewritten as ${name}`, base, (repo) => repo.edit('src/routes.js', OLD_ROUTE, code)],
+            [`beside another method is rewritten as ${name}`, both, (repo) => repo.edit('src/routes.js', OLD_ROUTE, code)],
+        ]),
+        ['gets a numeric parameter', { ...base, 'src/routes.js': HANDLED.replace('/api/orders', '/api/orders/:id'), 'src/client.js': 'export const get = (id) => fetch(`/api/orders/${id}`, { method: "POST" });\n' },
+            (repo) => repo.edit('src/routes.js', '/:id"', '/:id(\\\\d+)"')],
+        ['moves to a router under a prefix', split('/orders'), (repo) => repo.edit('src/app.js', `${OLD_ROUTE}\n}`, 'app.use("/api", router);\n}\nimport { router } from "./orders.js";')],
+        ['loses one method in the same file', both, (repo) => repo.edit('src/routes.js', `    ${OLD_ROUTE}\n`, ''), /client\.js:L3 still uses POST \/api\/orders/],
+        ['moves its prefix into a FastAPI router', { 'app/orders.py': FASTAPI, 'web/client.js': client('/api/orders') },
+            (repo) => repo.write('app/orders.py', FASTAPI.replace('APIRouter()', 'APIRouter(prefix="/api")').replace('"/api/orders"', '"/orders"'))],
+        ['is renamed after an unrelated edit to a client', { ...base, 'src/admin.js': client('/api/orders') }, (repo) => {
+            repo.edit('src/admin.js', 'create(body)', 'send(body)');
+            return toPurchases('src/routes.js')(repo);
+        }, /client\.js:L3 still uses \/api\/orders/],
+        ['is not defined by a client instance', { 'web/http.js': 'import axios from "axios";\nexport const apiClient = axios.create({});\n', 'web/orders.js': web, 'jobs/import.js': client('/api/orders') }, toPurchases('web/orders.js')],
+        ['shares its path with an imported module', { ...base, 'src/api/orders.js': 'export const toBody = (x) => x;\n',
+            'src/client.js': 'import axios from "axios";\nimport { toBody } from "./api/orders";\nexport const create = (x) => axios.post("/api/purchases", toBody(x));\n',
+            'src/other.js': 'import { toBody } from "@/api/orders";\nexport const post = (x) => fetch("/api/orders2", toBody(x));\n' }, toPurchases('src/routes.js')],
+        ['is called on another host', { ...base, 'src/client.js': client('https://api.partner.com/api/orders') }, (repo) => repo.edit('src/routes.js', 'app.post(', 'app.put(')],
+        ['is called on a local host', { 'app/orders.py': FASTAPI, 'scripts/seed.py': python('http://localhost:8000/api/orders') }, toPurchases('app/orders.py'), /seed\.py:L3 still uses \/api\/orders/],
+    ]);
+
+    test('gets its prefix from the app in a second edit', async (t) => {
+        const repo = await makeRepo(t, mounted);
+        assert.match(repo.edit('src/orders.js', '"/api/orders"', '"/orders"'), /client\.js:L3 still uses \/api\/orders/);
+        assert.doesNotMatch(repo.edit('src/app.js', 'app.use(router)', 'app.use("/api", router)'), /⚠/);
+        assert.equal(repo.stop(), '');
+    });
+});

@@ -554,7 +554,7 @@ function emitEnvContractLinksForArtifacts(state, artifactFiles, envOwners) {
     }
 }
 
-const ROUTE_CALL_RE = /(?:\b(fetcher|fetch|axios\.(get|post|put|patch|delete|request)|got(?:\.(get|post|put|patch|delete))?|http\.(Get|Post|NewRequest)|requests\.(get|post|put|patch|delete)|httpx\.(get|post|put|patch|delete)|client\.(get|post|put|patch|delete)|request)\s*\(\s*(?:["'`]([A-Z]+)["'`]\s*,\s*)?(["'`][^"'`\n]{4,180}["'`]|[A-Za-z_]\w*))/g;
+export const ROUTE_CALL_RE = /(?:\b(fetcher|fetch|axios\.(get|post|put|patch|delete|request)|got(?:\.(get|post|put|patch|delete))?|http\.(Get|Post|NewRequest)|requests\.(get|post|put|patch|delete)|httpx\.(get|post|put|patch|delete)|client\.(get|post|put|patch|delete)|request)\s*\(\s*(?:["'`]([A-Z]+)["'`]\s*,\s*)?(["'`][^"'`\n]{4,180}["'`]|[A-Za-z_]\w*))/g;
 const FETCH_METHOD_OPT_RE = /\bmethod\s*:\s*["'`](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)["'`]/i;
 const PY_ROUTE_METHODS_RE = /\bmethods\s*=\s*[\[(]([^\]\)\n]{2,80})[\])]/;
 
@@ -615,12 +615,12 @@ export function collectHttpRoutes(routeDefs, routeCalls, relPath, content, opts 
         }
     };
     const addCall = (rawPath, line, method) => {
-        const stripped = String(rawPath || "").replace(/^https?:\/\/[^/]+/, "");
+        const origin = /^https?:\/\/[^/]+/.exec(rawPath)?.[0] ?? "", stripped = String(rawPath || "").slice(origin.length);
         const norm = normalizeRouteLiteral(stripped);
         if (!norm || norm.split("/").filter(Boolean).length < 2) return;
         let list = routeCalls.get(norm);
         if (!list) routeCalls.set(norm, (list = []));
-        if (list.length < 24) list.push({ relPath, line, raw: stripped, method: normalizeHttpMethod(method) });
+        if (list.length < 24) list.push({ relPath, line, raw: stripped, origin, method: normalizeHttpMethod(method) });
     };
     const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {

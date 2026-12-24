@@ -34,6 +34,13 @@ export const HTTP_CLIENT_RECEIVERS = new Set([
     "axios", "got", "requests", "httpx", "client", "http", "https", "api", "fetcher",
     "superagent", "ky", "agent", "undici", "urllib", "session", "rest", "fetch",
 ]);
+
+/** Whether a receiver is named like an HTTP client. Its last word says what it is: `apiClient`, `axiosInstance`, but not `apiRouter`. */
+function isHttpClientName(name) {
+    const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+    return HTTP_CLIENT_RECEIVERS.has(words.filter((word) => word && word !== "instance").pop());
+}
+
 const ROUTE_DEF_RE = /(?:(?:([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|del|all|route|handle|HandleFunc|GET|POST|PUT|PATCH|DELETE)\s*\(\s*)|@(?:app|router|bp|blueprint)\.(route|get|post|put|patch|delete)\s*\(\s*)["'`](\/(?:[a-zA-Z0-9._:{}$<>-]+(?:\/[a-zA-Z0-9._:{}$<>-]+)*)?)["'`]/g;
 
 /** Match HTTP route definitions on a single source line, rejecting known HTTP client receivers (shared single source of truth). */
@@ -43,10 +50,10 @@ export function matchRouteDefsOnLine(line, isPy = false) {
     ROUTE_DEF_RE.lastIndex = 0;
     let m;
     while ((m = ROUTE_DEF_RE.exec(line)) !== null) {
-        const recv = m[1]?.toLowerCase() ?? "";
+        const recv = m[1] ?? "";
         const verb = m[2] || m[3] || "";
         // Go's `http.HandleFunc`/`http.Handle` define routes, whereas `http.Get`/`http.Post` are HTTP client calls.
-        if (recv && HTTP_CLIENT_RECEIVERS.has(recv) && !(recv === "http" && (verb === "HandleFunc" || verb === "Handle"))) continue;
+        if (isHttpClientName(recv) && !(recv === "http" && (verb === "HandleFunc" || verb === "Handle"))) continue;
         const methods = [];
         const directMethod = normalizeHttpMethod(verb);
         if (directMethod) methods.push(directMethod);
@@ -73,6 +80,11 @@ export function routeMethodKey(method, normPath) {
     return m && normPath ? `${m} ${normPath}` : null;
 }
 
+/** Writes `:id`, `:id(\d+)`, `{id}`, `${id}`, and `<id>` path parameters as `:param`. */
+export function normalizeRouteParams(path) {
+    return path.replace(/\/(?::[A-Za-z_]\w*(?:\([^)]*\))?|\$?\{[^}]+\}|<[^>]+>)/g, "/:param");
+}
+
 export function normalizeRoutePath(raw) {
     let clean = String(raw || "").split(/[?#]/)[0].trim();
     if (!clean) return "";
@@ -81,8 +93,7 @@ export function normalizeRoutePath(raw) {
     clean = clean.replace(/\/\(\?:[^)]+\)|\/\([^)]+\)|\/\[\^\/\]\+|\/\[[^\]]+\]\+|\/\\d\+|\/\.\+/g, "/:param");
     clean = clean.replace(/\/+$/, "");
     if (!clean.startsWith("/") || clean.length < 4 || GENERIC_ROUTE_PATHS.has(clean)) return "";
-    // Normalize :id / {id} / ${id} / <id> path parameters
-    return clean.replace(/\/(?::[A-Za-z_]\w*|\$?\{[^}]+\}|<[^>]+>)/g, "/:param");
+    return normalizeRouteParams(clean);
 }
 
 function resolveImportFile(fromRel, spec, fileSet) {
@@ -584,6 +595,7 @@ export function diffCodeContractSnapshots(beforeText, afterText, relPath = "", o
 
     const diffSet = (from, to) => [...from].filter((x) => !to.has(x));
     const removedEnvKeys = diffSet(b.envKeys, a.envKeys);
+    const addedEnvKeys = diffSet(a.envKeys, b.envKeys);
     const removedCliFlags = diffSet(b.cliFlags, a.cliFlags);
     const addedCliFlags = diffSet(a.cliFlags, b.cliFlags);
     const addedRequiredCliFlags = diffSet(a.requiredCliFlags, b.requiredCliFlags);
@@ -601,6 +613,7 @@ export function diffCodeContractSnapshots(beforeText, afterText, relPath = "", o
     if (!hasChange) return null;
     return {
         removedEnvKeys: removedEnvKeys.slice(0, 6),
+        addedEnvKeys: addedEnvKeys.slice(0, 6),
         removedCliFlags: removedCliFlags.slice(0, 6),
         addedCliFlags: addedCliFlags.slice(0, 6),
         addedRequiredCliFlags: addedRequiredCliFlags.slice(0, 6),

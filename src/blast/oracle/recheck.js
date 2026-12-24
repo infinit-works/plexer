@@ -7,6 +7,7 @@ import { isWithinRoot, tryRealpath } from '../../util/fs.js';
 import { escapeRegExp, resolveSafeRepoFile } from '../../util/spans.js';
 import { extractCodeContractSnapshot, readImportedFiles } from '../../graph/contract-facts.js';
 import { isTestPath } from '../../util/paths.js';
+import { linesWithoutComments, passesFlag, programRuns } from './commands.js';
 import { findRemovedUses } from './removed-uses.js';
 import {
     MAX_ORACLE_FILE_BYTES, extractExportedSymbols, findBalancedClose, langForFile,
@@ -287,7 +288,7 @@ function collectSignatureDrift(signatureChanges, { file, codeText, artText, code
     return out;
 }
 
-const CMD_ARTIFACT_PATH_RE = /(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|\.github\/workflows\/[^/]+\.ya?ml|package\.json|Makefile|Justfile)$|(?:^|\/)(?:k8s|deploy|infra|helm|charts|docker|manifests|cron|jobs)\/.*\.ya?ml$|\.sh$/i;
+const CMD_ARTIFACT_PATH_RE = /(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|\.github\/workflows\/[^/]+\.ya?ml|package\.json|Makefile|Justfile|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml)$|(?:^|\/)(?:k8s|deploy|infra|helm|charts|docker|manifests|cron|jobs)\/.*\.ya?ml$|\.sh$/i;
 const PURE_RUNNER_ARTIFACT_PATH_RE = /(?:^|\/)(?:\.github\/workflows\/[^/]+\.ya?ml|\.gitlab-ci\.ya?ml|Dockerfile(?:\.[^/]+)?|Makefile|Justfile|package(?:-lock)?\.json)$|\.sh$/i;
 const SCHEMA_ARTIFACT_PATH_RE = /\.(?:sql|prisma|graphql|gql|proto)$/i;
 const CONTRACT_FIELD_ARTIFACT_RE = /\.(?:ya?ml|json|proto|graphql|gql|sql|prisma)$/i;
@@ -295,25 +296,7 @@ const LOCALE_ARTIFACT_PATH_RE = /(?:^|\/)(?:locales?|i18n|translations?|messages
 const MIGRATION_SQL_PATH_RE = /(?:^|\/)migrations\/[^/]+\.sql$/i;
 const ENV_KEY_TOKEN_RE = /^[A-Z][A-Z0-9_]{2,}$/;
 const SCHEMA_BEARING_YAML_RE = /\b(?:openapi|swagger|asyncapi|properties|schemas|components)\s*:/;
-const RUNNER_DIRECTIVE_YAML_RE = /\b(?:command|args|containers|image)\s*:/;
 const CONFIG_VALUES_YAML_RE = /(?:^|\/)(?:values(?:[-_.][^/]*)?|config(?:map)?(?:[-_.][^/]*)?)\.ya?ml$/i;
-
-function stripHashCommentsPreserveQuotes(text) {
-    return String(text || '').split(/\r?\n/).map((line) => {
-        let quote = '';
-        for (let i = 0; i < line.length; i++) {
-            const ch = line[i];
-            if (quote) {
-                if (ch === '\\' && quote === '"') { i++; continue; }
-                if (ch === quote) quote = '';
-                continue;
-            }
-            if (ch === '"' || ch === "'") { quote = ch; continue; }
-            if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
-        }
-        return line;
-    }).join('\n');
-}
 
 function codeReferencesEnvKey(codeText, key) {
     const esc = escapeRegExp(key);
@@ -339,26 +322,25 @@ function migrationDirHasColumn(rootDir, artifactPath, col, sqlCache = null) {
     return false;
 }
 
-function collectMissingRequiredAdditions(requiredAdditions, codeText, artText, artifactPath, afterSnap = null) {
-    if (!Array.isArray(requiredAdditions) || !requiredAdditions.length) return [];
+function collectMissingRequiredAdditions(check, codeText, artText, afterSnap) {
+    const { requiredAdditions, artifactPath } = check;
     const missing = [];
     const isCmdArtifact = CMD_ARTIFACT_PATH_RE.test(artifactPath);
     const isPureRunnerArtifact = PURE_RUNNER_ARTIFACT_PATH_RE.test(artifactPath);
-    const isRunnerOnlyDeployYaml = isCmdArtifact && !isPureRunnerArtifact && /\.ya?ml$/i.test(artifactPath)
-        && !CONFIG_VALUES_YAML_RE.test(artifactPath)
-        && RUNNER_DIRECTIVE_YAML_RE.test(artText) && !SCHEMA_BEARING_YAML_RE.test(artText);
+    // Other YAML says how to run things, not which fields a request has.
+    const isFieldlessYaml = /\.ya?ml$/i.test(artifactPath) && !CONFIG_VALUES_YAML_RE.test(artifactPath) && !SCHEMA_BEARING_YAML_RE.test(artText);
     const isLocaleJson = LOCALE_ARTIFACT_PATH_RE.test(artifactPath);
-    const isContractFieldArtifact = CONTRACT_FIELD_ARTIFACT_RE.test(artifactPath) && !isPureRunnerArtifact && !isRunnerOnlyDeployYaml;
+    const isContractFieldArtifact = CONTRACT_FIELD_ARTIFACT_RE.test(artifactPath) && !isPureRunnerArtifact && !isFieldlessYaml;
     const hasI18nInCode = /\b(?:i18n\.t|\$?t|translate|formatMessage)\s*\(/.test(codeText);
-    let artNoComments = null;
+    let runs = null;
     for (const req of requiredAdditions) {
         if (!req || !codeText.includes(req)) continue;
         if (req.startsWith('--')) {
-            if (afterSnap && !afterSnap.requiredCliFlags?.has(req)) continue;
-            if (!isCmdArtifact || !/(?:\b(?:CMD|ENTRYPOINT|command|args)\b|\brun\s*:)/i.test(artText)) continue;
-            if (artNoComments === null) artNoComments = stripHashCommentsPreserveQuotes(artText);
-            const flagRe = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(req)}(?![A-Za-z0-9_-])`);
-            if (!flagRe.test(artNoComments)) missing.push({ ref: req, text: `lacks ${req}` });
+            if (!afterSnap.requiredCliFlags.has(req)) continue;
+            if (!isCmdArtifact) continue;
+            runs ??= programRuns(check, linesWithoutComments(artifactPath, artText));
+            // A command can take its flags from a variable.
+            if (runs.some((args) => !passesFlag(args, req) && !args.some(({ word }) => /^\$(?:[@*]|\w*(?:ARGS|FLAGS|OPTS))/.test(word)))) missing.push({ ref: req, text: `lacks ${req}` });
             continue;
         }
         if (ENV_KEY_TOKEN_RE.test(req) && isCmdArtifact && (req.includes('_') || codeReferencesEnvKey(codeText, req))) {
@@ -398,26 +380,20 @@ function collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText
 export function recheckRuntimeArtifactDrift(rootDir, check) {
     const {
         file, artifactPath, tokens = [], signatureChanges = [], requiredAdditions = [], requiredSchemaCols = [],
-        removedRoutes = [], removedMethods = [], mountPrefixes = [], via = null, editedFiles = [],
+        removedRoutes = [], removedMethods = [], addedNames = [], mountPrefixes = [], via = null, editedFiles = [],
     } = check ?? {};
     const checksUse = tokens.length || removedRoutes.length || removedMethods.length;
     if (!file || !artifactPath || !(checksUse || signatureChanges.length || requiredAdditions.length || requiredSchemaCols.length)) return [];
     const codeText = readOracleFile(rootDir, file);
     const artText = readOracleFile(rootDir, artifactPath);
     if (codeText === null || artText === null) return null;
-    const snapshotOpts = { rootDir, mountPrefixes };
-    const afterSnap = checksUse || requiredAdditions.length ? extractCodeContractSnapshot(codeText, file, snapshotOpts) : null;
     const stale = [];
     if (checksUse) {
         const imported = readImportedFiles(rootDir, file, codeText);
-        const siblings = [
-            ...imported.texts,
-            ...editedFiles.filter((f) => f !== file && f !== artifactPath && !isTestPath(f) && RECHECK_SUPPORTED_LANGS.has(langForFile(f)))
-                .map((f) => ({ relPath: f, content: readOracleFile(rootDir, f) })).filter((f) => f.content),
-        ];
+        const edited = editedFiles.filter((f) => f !== file && f !== artifactPath && !isTestPath(f) && RECHECK_SUPPORTED_LANGS.has(langForFile(f)));
         const uses = findRemovedUses({
-            rootDir, file, via, artifactPath, codeText, artText, tokens, removedRoutes, removedMethods,
-            providers: [afterSnap, ...siblings.map((f) => extractCodeContractSnapshot(f.content, f.relPath, { mountPrefixes }))],
+            rootDir, file, via, artifactPath, artText, tokens, addedNames, removedRoutes, removedMethods, mountPrefixes,
+            sources: [codeText, ...imported.texts.map((f) => f.content), ...edited.map((f) => readOracleFile(rootDir, f) ?? '')],
         });
         // The file may be mid-split. Wait until everything it imports exists.
         if (uses.length && imported.missing) return null;
@@ -428,7 +404,10 @@ export function recheckRuntimeArtifactDrift(rootDir, check) {
             file, codeText, artText, codeLang: langForFile(file), artLang: langForFile(artifactPath),
         }));
     }
-    stale.push(...collectMissingRequiredAdditions(requiredAdditions, codeText, artText, artifactPath, afterSnap));
+    if (requiredAdditions.length) {
+        const afterSnap = extractCodeContractSnapshot(codeText, file, { rootDir });
+        stale.push(...collectMissingRequiredAdditions({ rootDir, file, via, artifactPath, requiredAdditions }, codeText, artText, afterSnap));
+    }
     stale.push(...collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText, artifactPath, new Map()));
     return stale;
 }
