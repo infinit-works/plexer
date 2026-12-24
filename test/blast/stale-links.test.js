@@ -412,12 +412,20 @@ describe('a removed export', () => {
             (repo) => repo.edit('app/main.py', 'application', 'service'), /Dockerfile:L3 still uses application/],
         ['shares its name with a key in a file that loads the module', { 'pages/Home.jsx': HOME, 'app.js': 'const Home = lazy(() => import("./pages/Home.jsx"));\nexport const routes = [\n    { path: "/", component: Home, title: "Start" },\n];\ndocument.title = "x";\n' },
             (repo) => repo.edit('pages/Home.jsx', 'export const title = "Home";\n', '')],
-        ...Object.entries(lazyUses).map(([name, loader]) => [`is used through ${name}`, { 'src/plugin.js': PLUGIN, 'src/loader.js': loader }, rename, /⚠ .*loader\.js:L3/]),
+        ...Object.entries(lazyUses).map(([name, loader]) => [`is used through ${name}`, { 'src/plugin.js': PLUGIN, 'src/loader.js': loader }, rename, /destructured|function/.test(name) ? /⚠ .*loader\.js:L4/ : /⚠ .*loader\.js:L3/]),
+        ...Object.entries({
+            'import_module': 'import importlib\nmod = importlib.import_module("plugins.tax")\nmod.setup()\n',
+            'getattr': 'from importlib import import_module\nmod = import_module("plugins.tax")\ngetattr(mod, "setup")()\n',
+            'import_module of every plugin': 'import importlib\nfor name in ["tax"]: mod = importlib.import_module(f"plugins.{name}")\nmod.setup()\n',
+        }).map(([name, loader]) => [`is used through ${name}`, { 'plugins/tax.py': 'def setup():\n    pass\n', 'loader.py': loader }, (repo) => repo.edit('plugins/tax.py', 'setup', 'start'), /⚠ .*loader\.py:L3/]),
+        ['is read by its key', { 'src/plugin.js': PLUGIN, 'src/loader.js': 'const load = () => import("./plugin.js");\nexport async function run() { const plugin = await load();\n    return plugin["setup"]();\n}\n' }, rename, /⚠ .*loader\.js:L3/],
+        ['shares its name with a member of the next module', { 'src/plugin.js': PLUGIN, 'src/other.js': PLUGIN,
+            'src/loader.js': 'export async function run() {\n    let plugin = await import("./plugin.js");\n    console.log(plugin.name);\n    plugin = await import("./other.js");\n    return plugin.setup();\n}\n' }, rename],
         ['shares its name with an export of a module loaded beside it', { 'src/plugin.js': PLUGIN, 'src/other.js': PLUGIN,
             'src/loader.js': 'export async function run() {\n    const [plugin, other] = await Promise.all([import("./plugin.js"), import("./other.js")]);\n    return other.setup(plugin);\n}\n' }, rename],
         ['is used by a loader of every plugin', { 'src/plugins/tax.js': PLUGIN,
             'src/loader.js': 'import { readdirSync } from "node:fs";\nexport async function run() {\n    for (const f of readdirSync(new URL("./plugins", import.meta.url))) {\n        const mod = await import(new URL(`./plugins/${f}`, import.meta.url).href);\n        mod.setup();\n    }\n}\n' },
-        (repo) => repo.edit('src/plugins/tax.js', 'setup', 'start'), /loader\.js:L5 still uses setup/],
+        (repo) => repo.edit('src/plugins/tax.js', 'setup', 'start'), /⚠ .*loader\.js:L5/],
     ]);
 });
 
@@ -477,5 +485,42 @@ describe('a route', () => {
         assert.match(repo.edit('src/orders.js', '"/api/orders"', '"/orders"'), /client\.js:L3 still uses \/api\/orders/);
         assert.doesNotMatch(repo.edit('src/app.js', 'app.use(router)', 'app.use("/api", router)'), /⚠/);
         assert.equal(repo.stop(), '');
+    });
+});
+
+describe('a flag declared without dashes', () => {
+    const run = (command) => ({ '.github/workflows/d.yml': workflow(command) });
+    const parse = 'import { parseArgs } from "node:util";\nconst { values } = parseArgs({ options: { "dry-run": { type: "boolean" }, out: { type: "string" } } });\nconsole.log(values["dry-run"], values.out);\n';
+    const yargs = 'import yargs from "yargs";\nconst argv = yargs(process.argv.slice(2)).option("dry-run", { type: "boolean" }).argv;\nconsole.log(argv.dryRun);\n';
+    const rename = (file, ...names) => (repo) => repo.write(file, names.reduce((text, [a, b]) => text.replaceAll(a, b), { 'x.js': parse, 'y.js': yargs }[file.split('/').pop()]));
+    const stale = /d\.yml:L7 still uses --dry-run/;
+    cases([
+        ['in parseArgs', { 'bin/x.js': parse, ...run('node bin/x.js --dry-run') }, rename('bin/x.js', ['dry-run', 'preview']), stale],
+        ['in yargs', { 'bin/y.js': yargs, ...run('node bin/y.js --dry-run') }, rename('bin/y.js', ['dry-run', 'preview'], ['dryRun', 'preview']), stale],
+        ['that another program is given', { 'bin/x.js': parse, ...run('node bin/x.js && npm publish --dry-run') }, rename('bin/x.js', ['dry-run', 'preview'])],
+        ['that is still read', { 'bin/y.js': yargs, ...run('node bin/y.js --dry-run') }, rename('bin/y.js', ['.option("dry-run", { type: "boolean" })', ''])],
+        ['whose name is also a plain key', { 'bin/z.js': 'const options = { "dry-run": 1 };\nconsole.log(options, process.argv.slice(2));\n', ...run('node bin/z.js --dry-run') }, (repo) => repo.edit('bin/z.js', '"dry-run": 1', '"wet-run": 1')],
+    ]);
+});
+
+describe('an env var that several edits rename', () => {
+    const files = { 'src/db.js': 'const url = process.env.DATABASE_URL;\nconsole.log(url);\n', '.github/workflows/d.yml': step('DATABASE_URL') };
+    const line = (name) => `const url = process.env.${name};\n`;
+    const old = 'process.env.DATABASE_URL', both = 'process.env.PG_URL ?? process.env.DATABASE_URL';
+    const stale = /d\.yml:L9 sets DATABASE_URL, not PG_URL/;
+    const edits = (...list) => (repo) => list.map(([a, b]) => repo.edit('src/db.js', a, b)).join('\n');
+    cases([
+        ['by adding first', files, edits([line('DATABASE_URL'), line('DATABASE_URL') + line('PG_URL')], [line('DATABASE_URL'), '']), stale],
+        ['by deleting first', files, edits([line('DATABASE_URL'), ''], ['console.log(url);', `${line('PG_URL')}console.log(url);`]), stale],
+        ['through a fallback', files, edits([old, both], [both, 'process.env.PG_URL']), stale],
+        ['but still falls back', files, edits([old, both], ['console.log(url)', 'console.log(url, 1)'])],
+        ['and rename back', files, edits([old, 'process.env.PG_URL'], ['process.env.PG_URL', 'load().url'], ['load().url', old]), /sets/],
+        ['beside an unrelated one', files, edits([line('DATABASE_URL'), 'const url = load();\n'], ['console.log(url);', 'console.log(url, process.env.LOG_LEVEL);'])],
+    ]);
+    test('in different prompts is not one rename', async (t) => {
+        const repo = await makeRepo(t, files);
+        repo.edit('src/db.js', line('DATABASE_URL'), '');
+        await repo.prompt('Log more.');
+        assert.doesNotMatch(repo.edit('src/db.js', 'console.log(url);', `${line('PG_URL')}console.log(url);`), /⚠/);
     });
 });

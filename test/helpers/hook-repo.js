@@ -42,6 +42,10 @@ export async function makeRepo(t, files, { commit = false } = {}) {
     };
     return {
         root, opts, claude, postTool,
+        prompt(text) {
+            claude.prompt_id = `prompt-${Number(claude.prompt_id.split('-')[1]) + 1}`;
+            return dispatchHostEvent('user-prompt-submit', { ...claude, hook_event_name: 'UserPromptSubmit', prompt: text }, opts);
+        },
         edit(file, before, after, { all = false } = {}) {
             const path = join(root, file), originalFile = change(file, before, after, all);
             return postTool('Edit', { file_path: path, old_string: before, new_string: after, replace_all: all }, {

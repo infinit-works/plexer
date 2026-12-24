@@ -244,6 +244,62 @@ describe('a declaration file', () => {
     ]);
 });
 
+/** The start of a test that finds the source folder from its own place. */
+const VIEWER = 'import { readFileSync } from "node:fs";\nimport { join } from "node:path";\nimport vm from "node:vm";\nconst DIR = new URL("../src/viewer/", import.meta.url).pathname;\n';
+const LAYOUT = 'export function place(node) {\n    return node;\n}\nexport function settle(node) {\n    return node;\n}\n';
+const STATE = 'export const state = {};\n';
+const viewer = (file, text) => ({ 'src/viewer/state.js': STATE, 'src/viewer/layout.js': LAYOUT, [file]: text });
+const removePlace = (repo) => repo.write('src/viewer/layout.js', LAYOUT.slice(LAYOUT.indexOf('export function settle')));
+
+describe('a module loaded from a computed path', () => {
+    const load = (list, use) => `${VIEWER}const url = (file) => join(DIR, file);\nexport async function run() {\n    const [${list}] = await Promise.all([\n        import(url("state.js")),\n        import(url("layout.js")),\n    ]);\n    return ${use};\n}\n`;
+    const moved = viewer('test/run.js', load('state, layout', 'layout.place(state)').replace('../src/viewer/', '../src/other/'));
+    check([
+        ['in a list', viewer('test/run.js', load('state, layout', 'layout.place(state)')), removePlace, /place \(removed export\) -> test\/run\.js:L11/],
+        ['in a list that is unpacked twice', viewer('test/run.js', load('state, { place }', 'place(state)')), removePlace, /place \(removed export\) -> test\/run\.js:L11/],
+        ['with too few arguments', viewer('test/run.js', load('state, layout', 'layout.place(1)')), edit('src/viewer/layout.js', 'place(node) {\n    return node', 'place(node, by) {\n    return node * by'), /needs 2 args, got 1\) -> test\/run\.js:L11/],
+        ['beside the edited one', viewer('test/run.js', load('state, layout', 'state.place(layout)')), removePlace],
+        ['in another folder', { ...moved, 'src/other/layout.js': LAYOUT, 'src/other/state.js': STATE }, removePlace],
+        ['in a folder that is not known', viewer('test/run.js', load('state, layout', 'layout.place(state)').replace('new URL("../src/viewer/", import.meta.url).pathname', 'process.env.DIR')), removePlace],
+    ]);
+});
+
+test('a module loaded from a folder written in parts', async (t) => {
+    const layout = LAYOUT.replace('place(', 'placeNode(');
+    const load = 'import { join } from "node:path";\nconst DIR = join(process.cwd(), "src", "viewer");\nconst url = (file) => join(DIR, file);\nconst layout = await import(url("layout.js"));\nconst probe = { placeNode: layout.placeNode };\nexport const run = () => probe.placeNode(1);\n';
+    const repo = await makeRepo(t, { 'src/viewer/layout.js': layout, 'test/run.js': load });
+    assert.match(repo.write('src/viewer/layout.js', layout.slice(layout.indexOf('export function settle'))), /placeNode \(removed export\) -> test\/run\.js:L5/);
+});
+
+describe('a file that is run as text', () => {
+    const run = (body) => `${VIEWER}const strip = (text) => text.replace(/^export /gm, "");\n${body}`;
+    const files = 'const code = ["state.js", "layout.js"].map((file) => strip(readFileSync(join(DIR, file), "utf8"))).join("\\n");\nconst context = vm.createContext({});\n';
+    const expose = 'vm.runInContext(`${code}\\nglobalThis.api = { state, place };`, context);\ncontext.api.place(1);\n';
+    const inTest = (body) => viewer('test/run.test.js', run(body));
+    const direct = 'const code = strip(readFileSync(new URL("../src/viewer/layout.js", import.meta.url), "utf8"));\n';
+    const broken = (line) => new RegExp(`place \\(removed export\\) -> test\\/run\\.test\\.js:L${line}`);
+    check([
+        ['with others from a list', inTest(files + expose), removePlace, broken(8)],
+        ['by its own path', inTest(`${direct}const context = vm.createContext({});\n${expose}`), removePlace, broken(8)],
+        ['through a function', inTest(`${direct}export const api = new Function(\`\${code}\\nreturn { place };\`)();\n`), removePlace, broken(7)],
+        ['with the name as a global', inTest(`${files}vm.runInContext(code, context);\ncontext.place(1);\n`), removePlace, broken(9)],
+        ['and only loses the word export', inTest(files + expose), edit('src/viewer/layout.js', 'export function place', 'function place')],
+        ['while another file provides the name', { ...inTest(files + expose), 'src/viewer/state.js': `${STATE}function place() {}\n` }, removePlace],
+        ['while the test provides the name', inTest(files + expose.replace('globalThis', 'function place() {}\\nglobalThis')), removePlace],
+        ['but the name belongs to something else', inTest(`${files}vm.runInContext(code, context);\nconst board = { place() {} };\nboard.place(1);\n`), removePlace],
+        ['but is only read', inTest(`${direct}export const size = code.length;\nexport const api = { place: 1 };\n`), removePlace],
+    ]);
+    test('is reported at the end of the turn, until it is fixed', async (t) => {
+        const repo = await makeRepo(t, inTest(files + expose));
+        removePlace(repo);
+        assert.match(repo.stop(), /test\/run\.test\.js:L8 still uses place/);
+        repo.claude.prompt_id = 'prompt-2';
+        repo.edit('src/viewer/layout.js', 'settle(node)', 'settle(node, by = 1)');
+        repo.write('test/run.test.js', run(files + expose.replace('state, place', 'state').replace('api.place(1)', 'api.state')));
+        assert.equal(repo.stop(), '');
+    });
+});
+
 test('names a broken place once', async (t) => {
     const repo = await makeRepo(t, { 'price.js': PRICE, 'load.js': 'export async function run() {\n    const price = await import("./price.js");\n    return price.cost(1);\n}\n' });
     assert.equal(repo.edit('price.js', 'cost(base)', 'total(base)').match(/load\.js:L3/g).length, 1);

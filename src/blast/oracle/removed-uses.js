@@ -8,8 +8,8 @@ import {
     buildConstantIndex, extractGatewayRoutes, matchRouteDefsOnLine, normalizeRouteParams, normalizeRoutePath,
 } from '../../graph/contract-facts.js';
 import { escapeRegExp } from '../../util/spans.js';
+import { findFirstUse, parseImportBindings } from './callers.js';
 import { isCode, isDoc, linesWithoutComments, passesFlag, programRuns } from './commands.js';
-import { findBalancedClose, splitTopLevel } from './exports.js';
 
 const OPENAPI_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
 /** Stands for `${...}` in a written path. */
@@ -29,47 +29,6 @@ function bareFlagRe(flag) {
     return new RegExp([quoted, member, typed, defaulted, destructured].join('|'));
 }
 
-const BINDING = '\\{[^{}]*\\}|\\[[^\\[\\]=;]*\\]|[\\w$]+';
-/** What the value after it is assigned to: a pattern, whether that is a function returning the value, and the values before it in a list. */
-const ASSIGNED_RE = new RegExp(`(${BINDING})(?:\\s*:[^=;\\n]+)?\\s*(?:\\?\\?|\\|\\|)?=\\s*((?:async\\s*)?\\(\\)\\s*=>\\s*)?\\(?\\s*(?:await\\s+)?(?:Promise\\s*\\.\\s*all\\s*\\(\\s*\\[([^;]*)|\\w+\\s*\\.\\s*)?$`);
-const THEN_RE = new RegExp(`^\\s*\\.\\s*then\\s*\\(\\s*(?:async\\s*)?\\(?\\s*(${BINDING})`);
-
-/** Where code reads `name` from a module it loads with `import()` or `require()`. */
-function findLoadedNameUse(text, file, name) {
-    const n = escapeRegExp(name), nameRe = new RegExp(`(?<![\\w$]|:\\s*)${n}(?![\\w$])`);
-    // A computed path may load any file, and the graph already linked this one.
-    const loadsFile = new RegExp(`\\$\\{|(?:^|[/."'\`])${escapeRegExp(basename(file, extname(file)))}(?:\\.\\w+)?["'\`]`);
-    const lineAt = (index) => text.slice(0, index).split('\n').length;
-    const loads = [];
-    for (const { 0: call, index } of text.matchAll(/\b(?:import|require|import_module)\s*(?=\()/g)) {
-        const open = index + call.length, close = findBalancedClose(text, open);
-        if (close >= 0 && loadsFile.test(text.slice(open, close))) loads.push([index, close + 1]);
-    }
-    for (const [start, end] of loads) {
-        const from = Math.max(0, start - 400), after = text.slice(end);
-        const member = /^\s*\)?\s*\??\.\s*([\w$]+)/.exec(after);
-        if (member?.[1] === name) return lineAt(end + member[0].length);
-        const callback = THEN_RE.exec(after), assigned = member ? null : ASSIGNED_RE.exec(text.slice(from, start));
-        let [, target, isLoader, listed] = callback ?? assigned ?? [];
-        if (listed !== undefined) target = splitTopLevel(target.slice(1, -1))[splitTopLevel(listed).length];
-        if (!target) continue;
-        if (target.startsWith('{')) {
-            if (nameRe.test(target)) return lineAt(text.indexOf(target, callback ? end : from + assigned.index) + target.search(nameRe));
-            continue;
-        }
-        const alias = `(?<![\\w$.])${escapeRegExp(target)}`;
-        if (isLoader) {
-            for (const call of text.matchAll(new RegExp(`${alias}\\s*\\(\\)`, 'g'))) loads.push([call.index, call.index + call[0].length]);
-            continue;
-        }
-        // The alias means this module until it is assigned again.
-        const [scope] = after.split(new RegExp(`${alias}\\s*=(?![=>])`));
-        const use = new RegExp(`${alias}\\s*(?:\\??\\.\\s*|\\[["'])${n}(?![\\w$])|\\bgetattr\\(\\s*${escapeRegExp(target)}\\s*,\\s*["']${n}["']`).exec(scope);
-        if (use) return lineAt(end + use.index);
-    }
-    return null;
-}
-
 /** Whether `ref`, the part of `ref:name` or `ref.name` before the name, is the path or module name of `file`. */
 function refersToFile(ref, file, artifactPath) {
     const ext = extname(file), target = file.slice(0, -ext.length || undefined);
@@ -78,8 +37,8 @@ function refersToFile(ref, file, artifactPath) {
     return path === target || posix.join(posix.dirname(artifactPath), path) === target || (path.includes('/') && target.endsWith(`/${path}`));
 }
 
-function findNameUse({ file, artifactPath }, lines, name) {
-    if (isCode(artifactPath)) return findLoadedNameUse(lines.join('\n'), file, name);
+function findNameUse({ rootDir, file, artifactPath }, lines, name) {
+    if (isCode(artifactPath)) return findFirstUse(parseImportBindings(lines.join('\n'), artifactPath, file, rootDir), name);
     const re = new RegExp(`([\\w./-]+)[:.#]${escapeRegExp(name)}(?![\\w$-])`, 'g');
     const at = lines.findIndex((line) => line.includes(name) && [...line.matchAll(re)].some((m) => refersToFile(m[1], file, artifactPath)));
     return at + 1 || null;
