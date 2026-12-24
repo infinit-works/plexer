@@ -4,7 +4,7 @@
  */
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadGraphCached } from '../../context/graph-store.js';
 import { nearestPlexerRoot } from '../../graph/root.js';
@@ -982,17 +982,20 @@ function denyOnceThenAllow(agyState, key, reason) {
     return { decision: 'deny', reason };
 }
 
-function resolveIndexedTargetArg(rawArg, execRepo, graphRepo, indexedSet) {
-    const clean = rawArg && execRepo && graphRepo ? expandLeadingHomeTilde(rawArg).trim() : '';
-    if (!clean || clean === '-' || clean.startsWith('-') || /[*?[\]]|^(?:\/tmp\/|\\tmp\\)/.test(clean)) return null;
-    const rel = normalizeRelFile(relative(resolve(graphRepo), resolve(execRepo, clean)));
-    return !isOutsideRelativePath(rel) && !isIgnoredRepoSubpath(rel) && indexedSet.has(rel) ? rel : null;
+/** Finds an indexed file named by a command that ran in one of `dirs`. The candidate written last is the one it edited. */
+function resolveIndexedTargetArg(rawArg, dirs, realRoot, indexedSet) {
+    const clean = rawArg ? expandLeadingHomeTilde(rawArg).trim() : '';
+    if (!clean || clean.startsWith('-') || /[*?[\]]|^(?:\/tmp\/|\\tmp\\)/.test(clean)) return null;
+    const [edited] = dirs.map((dir) => ({ path: resolve(dir, clean), stat: tryStatSync(resolve(dir, clean)) }))
+        .filter(({ stat }) => stat?.isFile()).sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs);
+    if (!edited) return null;
+    const rel = normalizeRelFile(relative(realRoot, join(tryRealpath(dirname(edited.path)), basename(edited.path))));
+    return !isIgnoredRepoSubpath(rel) && indexedSet.has(rel) ? rel : null;
 }
 
-function detectShellSourceEditInSegment(tokens, execRepo, graphRepo, indexedSet, includeRedirects = false) {
+function detectShellSourceEditInSegment(tokens, resTarget, includeRedirects = false) {
     const prog = tokens?.[0];
     if (!prog) return [];
-    const resTarget = (a) => resolveIndexedTargetArg(a, execRepo, graphRepo, indexedSet);
     if (prog === 'sed' || prog === 'perl') {
         const isPerl = prog === 'perl', posArgs = [];
         let inPlace = false, sawScript = false;
@@ -1057,38 +1060,33 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
     if (typeof cmd !== 'string' || !repoRoot || !(includeRedirects ? /\b(?:sed|perl|python3?|node|tee)\b|>{1,2}/ : /\b(?:sed|perl|python3?|node)\b/).test(cmd)) return null;
     const segments = splitShellSegments(cmd, 'strict') ?? splitShellSegments(cmd, 'loose') ?? [];
     if (!segments.length) return null;
-    const hits = new Set(), graphCache = new Map();
-    let curExec = resolve(opts.execCwd ?? repoRoot), activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
-    const getIndexed = (gRepo) => {
-        const key = resolve(gRepo);
-        if (graphCache.has(key)) return graphCache.get(key);
-        const set = existsSync(contextDirFor(gRepo)) ? (getIndexedPathLookup(typeof getGraph === 'function' ? getGraph(gRepo) : loadGraphCached(contextDirFor(gRepo)))?.fileLike ?? null) : null;
-        graphCache.set(key, set);
-        return set;
+    const root = resolve(repoRoot), contextDir = contextDirFor(root);
+    const graph = !existsSync(contextDir) ? null : typeof getGraph === 'function' ? getGraph(root) : loadGraphCached(contextDir);
+    const indexedSet = getIndexedPathLookup(graph)?.fileLike;
+    if (!indexedSet?.size) return null;
+    const hits = new Set(), realRoot = tryRealpath(root), reported = resolve(opts.execCwd ?? root);
+    // The host may report the directory from before or after the command, so every place it may be in is kept.
+    let dirs = [reported, root];
+    const enter = (rawDir) => { // An unknown directory leaves no place, so nothing is claimed about it.
+        if (rawDir === '$(git rev-parse --show-toplevel)') return [root];
+        const dir = expandLeadingHomeTilde(rawDir);
+        if (isAbsolute(dir)) return [dir];
+        if (!dirs.length || !dir || /^[-~]|[$`]/.test(dir)) return [];
+        return [...dirs.map((from) => resolve(from, dir)), reported];
     };
     for (const seg of segments) {
         const rawToks = tokenizeShellSegment(seg);
-        if (rawToks?.[0] === 'cd' && rawToks.length === 2) {
-            const target = resolve(curExec, unquoteArg(rawToks[1]));
-            // The reported directory may already be the one the command ended in.
-            if (!opts.execCwd || existsSync(target)) curExec = target;
-            activeGraphRepo = nearestPlexerRoot(curExec)?.root ?? curExec;
+        if (rawToks?.[0] === 'cd') {
+            dirs = enter(rawToks.slice(1).join(' '));
             continue;
         }
         const u = rawToks?.length ? unwrapEnvCommandTokens(rawToks) : null;
-        const segExec = u?.envCwd ? resolve(curExec, unquoteArg(u.envCwd)) : curExec;
-        const segGraph = u?.envCwd ? (nearestPlexerRoot(segExec)?.root ?? segExec) : activeGraphRepo;
-        const indexedSet = getIndexed(segGraph);
-        if (!indexedSet?.size) continue;
-        if (includeRedirects && seg.includes('>')) {
-            for (const raw of extractUnquotedRedirectTargets(seg)) {
-                const hit = resolveIndexedTargetArg(raw, segExec, segGraph, indexedSet);
-                if (hit) hits.add(hit);
-            }
-        }
-        if (u?.rest?.length) for (const rel of detectShellSourceEditInSegment(u.rest, segExec, segGraph, indexedSet, includeRedirects)) hits.add(rel);
+        const segDirs = u?.envCwd ? enter(u.envCwd) : dirs;
+        const resTarget = (raw) => resolveIndexedTargetArg(raw, segDirs, realRoot, indexedSet);
+        const redirects = includeRedirects ? extractUnquotedRedirectTargets(seg).map(resTarget).filter(Boolean) : [];
+        for (const rel of [...redirects, ...detectShellSourceEditInSegment(u?.rest, resTarget, includeRedirects)]) hits.add(rel);
     }
-    return hits.size ? { repoKey: normalizeRelFile(resolve(activeGraphRepo)), files: [...hits].sort() } : null;
+    return hits.size ? { repoKey: normalizeRelFile(root), files: [...hits].sort() } : null;
 }
 
 export function detectShellSourceRead(cmd, repoRoot, execCwd = null) {

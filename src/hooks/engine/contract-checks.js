@@ -132,20 +132,24 @@ export function findStaleLinks(state, root, { file, beforeText, afterText, links
 
 const describeStale = ({ path, line, text }) => `${path}${line ? `:L${line}` : ''} ${text}`;
 
-/** One line per stale reference. Says how many did not fit. */
-export function formatStaleFindings(findings, { maxBytes = 420 } = {}) {
-    const lines = [...new Set(findings.map(describeStale))];
+/** Keeps whole lines within the limit and says how many did not fit. */
+function fitLines(lines, maxBytes, prefix = '') {
     const kept = [];
     let used = 0;
     for (const line of lines) {
-        const bytes = Buffer.byteLength(line, 'utf8') + 12;
+        const text = prefix + truncateUtf8Bytes(line, maxBytes - 40);
+        const bytes = Buffer.byteLength(text, 'utf8') + 1;
         if (kept.length && used + bytes > maxBytes - 24) break;
-        kept.push(`⚠ stale: ${truncateUtf8Bytes(line, maxBytes - 40)}`);
+        kept.push(text);
         used += bytes;
     }
-    if (kept.length < lines.length) kept.push(`⚠ stale: ${lines.length - kept.length} more`);
-    return kept.join('\n') || null;
+    if (kept.length < lines.length) kept.push(`${prefix}${lines.length - kept.length} more`);
+    return kept.join('\n');
 }
+
+/** One line per stale reference. */
+export const formatStaleFindings = (findings, { maxBytes = 420 } = {}) =>
+    fitLines([...new Set(findings.map(describeStale))], maxBytes, '⚠ stale: ') || null;
 
 export function hasPendingContractOrDriftChecks(state) {
     return Boolean(state?.pendingContractChecks?.length || state?.pendingDriftChecks?.length);
@@ -180,10 +184,9 @@ export function verifyContractChecks(state, roots, input, host) {
     if (continued) closeTask(state, task);
     const closed = state.closedContractTask === task || state.closedContractTasks?.includes(task);
     const active = new Set(roots.map((root) => resolve(root)));
-    const issues = new Map();
-    const report = (check, path, { ref, line, text }) => {
-        if (check.task !== task || closed) return;
-        issues.set(`${path}:${line}:${ref}`, `${describeStale({ path, line, text })} (changed in ${check.file})`);
+    const issues = new Set();
+    const report = (check, finding) => {
+        if (check.task === task && !closed) issues.add(`${describeStale(finding)} (changed in ${check.file})`);
     };
     if (state.pendingContractChecks?.length) {
         state.pendingContractChecks = state.pendingContractChecks.filter((check) => {
@@ -191,7 +194,7 @@ export function verifyContractChecks(state, roots, input, host) {
             const callers = recheckContractCallers(check.root, check);
             if (!callers) return true;
             if (!callers.length) return false;
-            for (const { file, line } of callers) report(check, file, { ref: check.symbol, line, text: `still uses ${check.symbol}` });
+            for (const caller of callers) report(check, { path: caller.file, ...caller });
             return true;
         });
     }
@@ -201,12 +204,12 @@ export function verifyContractChecks(state, roots, input, host) {
             const refs = recheckRuntimeArtifactDrift(check.root, { ...check, ...check.change, editedFiles: editedInPrompt(state, check.root) });
             if (!refs) return true;
             if (!refs.length) return false;
-            for (const ref of refs) report(check, ref.path ?? check.artifactPath, ref);
+            for (const ref of refs) report(check, { path: check.artifactPath, ...ref });
             return true;
         });
     }
     if (!issues.size) return null;
     closeTask(state, task);
     return '[plexer] Verify these apparent contract mismatches before reporting success. Check the affected callers and run a targeted test if available. Report anything unresolved.\n'
-        + truncateUtf8Bytes([...issues.values()].join('\n'), 550);
+        + fitLines([...issues], 800);
 }

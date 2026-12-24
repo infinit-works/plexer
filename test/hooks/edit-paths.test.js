@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { resolveEdit } from '../../src/hooks/engine/post-tool/before-text.js';
@@ -65,6 +65,48 @@ describe('shell edits from a subfolder', () => {
         assert.equal(repo.postTool('Bash', { command }, {}), BROKEN);
     });
 
+    for (const [command, start, end] of [
+        [`${RENAME} src/price.js && cd packages/web && ls`, '', 'packages/web'],
+        [`cd .. && ${RENAME} src/price.js`, 'src', ''],
+        [`cd ../.. && ${RENAME} src/price.js`, 'packages/web', ''],
+        [`${RENAME} price.js && cd .. && ls`, 'src', 'src'],
+        [`${RENAME} src/price.js && cd /tmp && ls`, '', ''],
+        [`${RENAME} src/price.js; cd ..; ls`, '', ''],
+        [`cd "$(git rev-parse --show-toplevel)" && ${RENAME} src/price.js`, 'packages/web', ''],
+    ]) {
+        test(`\`${command}\` run in ${start || 'the root'} and reported in ${end || 'the root'} is checked`, async (t) => {
+            const repo = await makeRepo(t, { ...SHOP, 'packages/web/src/price.js': 'export const unrelated = 1;\n' }, { commit: true });
+            execFileSync('bash', ['-c', command], { cwd: join(repo.root, start), stdio: 'ignore' });
+            repo.claude.cwd = join(repo.root, end);
+            assert.equal(repo.postTool('Bash', { command }, {}), BROKEN);
+            assert.match(stopReason(repo), /src\/buyer\.js:L1/);
+        });
+    }
+
+    test('an edit is checked when the command goes on in a nested project', async (t) => {
+        const repo = await makeRepo(t, SHOP, { commit: true });
+        mkdirSync(join(repo.root, 'nested/.git'), { recursive: true });
+        assert.equal(shell(repo, `${RENAME} src/price.js && cd nested && ls`), BROKEN);
+    });
+
+    test('an edit through a symlink to the project is checked', async (t) => {
+        const repo = await makeRepo(t, SHOP, { commit: true });
+        const link = `${repo.root}-link`;
+        symlinkSync(repo.root, link);
+        t.after(() => rmSync(link));
+        assert.equal(shell(repo, `cd ${link} && ${RENAME} src/price.js`), BROKEN);
+    });
+
+    test('an edit in a directory that is not known says nothing about this project', async (t) => {
+        const repo = await makeRepo(t, SHOP, { commit: true });
+        repo.edit('src/price.js', 'function cost', 'function total');
+        repo.claude.prompt_id = 'prompt-2';
+        for (const cd of ['cd "$OTHER"', 'cd $(mktemp -d)', 'cd -', 'cd']) {
+            assert.equal(repo.postTool('Bash', { command: `${cd} && ${RENAME} src/price.js` }, {}), '', cd);
+        }
+        assert.equal(repo.stop(), '');
+    });
+
     test('a file of a nested project is not taken for the one at the same path here', async (t) => {
         const repo = await makeRepo(t, SHOP, { commit: true });
         const nested = await makeRepo(t, SHOP);
@@ -102,6 +144,13 @@ describe('a break that was reverted and made again', () => {
 
     test('is not repeated by later commands of the same prompt', async (t) => {
         const repo = await makeRepo(t, SHOP, { commit: true });
+        assert.equal(shell(repo, `${RENAME} src/price.js`), BROKEN);
+        assert.doesNotMatch(shell(repo, "sed -i 's/base \\* 2/base * 3/' src/price.js"), /contract break/);
+    });
+
+    test('is not repeated when the host sends no prompt id', async (t) => {
+        const repo = await makeRepo(t, SHOP, { commit: true });
+        delete repo.claude.prompt_id;
         assert.equal(shell(repo, `${RENAME} src/price.js`), BROKEN);
         assert.doesNotMatch(shell(repo, "sed -i 's/base \\* 2/base * 3/' src/price.js"), /contract break/);
     });
@@ -178,4 +227,47 @@ describe('what the messages say', () => {
         assert.match(note, /calls ← .*src\/cart\.js:L4/);
         assert.doesNotMatch(note, /← .*src\/buyer\.js/);
     });
+
+    test('a missing argument is named at the end', async (t) => {
+        const repo = await makeRepo(t, SHOP);
+        repo.edit('src/price.js', 'cost(base)', 'cost(base, rate)');
+        assert.deepEqual(issues(repo), ['src/buyer.js:L4 calls cost with 1 of 2 required args (changed in src/price.js)']);
+    });
+
+    test('a caller whose break did not fit is still listed below', async (t) => {
+        const names = ['aaa', 'bbb', 'ccc'];
+        const code = names.map((name) => `export function ${name}(x) {\n    return x;\n}\n`).join('');
+        const repo = await makeRepo(t, { 'src/price.js': code, ...Object.fromEntries(names.map((name) => [
+            `src/${name}.js`, `import { ${name} } from "./price.js";\nexport const run = () => ${name}(1);\n`,
+        ])) });
+        const note = repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)'));
+        assert.match(note, /contract break: bbb .*src\/bbb\.js:L2/);
+        assert.match(note, /calls ← .*src\/ccc\.js:L2/);
+        assert.doesNotMatch(note, /← .*src\/bbb\.js/);
+    });
+
+    test('another call in a file named in a break is still listed', async (t) => {
+        const code = `${PRICE}export function tax(base) {\n    return base;\n}\n`;
+        const repo = await makeRepo(t, {
+            'src/price.js': code,
+            'src/buyer.js': `${BUYER.replace('{ cost }', '{ cost, tax }')}\nexport const show = (cart) => tax(cart.total);\n`,
+        });
+        const note = repo.edit('src/price.js', code, code.replace('cost(base)', 'cost(base, rate)').replace('return base;', 'return base / 5;'));
+        assert.match(note, /contract break: cost .*src\/buyer\.js:L4/);
+        assert.match(note, /← show \(src\/buyer\.js:L7\)/);
+    });
+
+    for (const [names, cut] of [[['cost', 'tax'], false], [['cost', 'tax', 'fee', 'sum'], true]]) {
+        test(`the end-of-turn message for ${names.length} functions has whole lines and ${cut ? 'counts the rest' : 'lists all'}`, async (t) => {
+            const code = names.map((name) => `export function ${name}(x) {\n    return x;\n}\n`).join('');
+            const caller = `import { ${names.join(', ')} } from "../../../../price.js";\n${names.map((name) => `${name}(1);\n`).join('')}`;
+            const repo = await makeRepo(t, { 'src/price.js': code, ...Object.fromEntries(['orders', 'invoices', 'subscriptions'].map((dir) => [
+                `src/features/${dir}/components/checkout/summary-panel.js`, caller,
+            ])) });
+            repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)'));
+            const lines = issues(repo), more = cut ? Number(/^(\d+) more$/.exec(lines.pop())?.[1]) : 0;
+            assert.ok(lines.every((line) => line.endsWith(' of 2 required args (changed in src/price.js)')));
+            assert.equal(lines.length + more, names.length * 3);
+        });
+    }
 });

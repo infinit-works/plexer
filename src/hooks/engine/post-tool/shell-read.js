@@ -243,9 +243,7 @@ export function isIndexedSourceFile(repoRoot, rel, opts = {}) {
 export function inspectShellEffects(cmd, repoRoot, opts) {
     if (!cmd) return null;
     const isGitMut = GIT_MUTATION_RE.test(cmd);
-    const anyEdit = !isGitMut ? detectShellSourceEdit(cmd, repoRoot, opts.getGraph, { includeRedirects: true, execCwd: opts.execCwd }) : null;
-    // Paths in another project's graph do not name files of this one.
-    const shellEdit = anyEdit?.repoKey === normalizeRelFile(resolve(repoRoot)) ? anyEdit : null;
+    const shellEdit = !isGitMut ? detectShellSourceEdit(cmd, repoRoot, opts.getGraph, { includeRedirects: true, execCwd: opts.execCwd }) : null;
     const shellRead = !isGitMut && !shellEdit ? detectShellSourceRead(cmd, repoRoot, opts.execCwd ?? repoRoot) : null;
     const inner = unwrapExecCommandForCheck(cmd);
     const extraTestRunners = resolveHookMiddlewareCfg(repoRoot, opts).extraTestRunners;

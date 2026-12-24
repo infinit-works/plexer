@@ -105,7 +105,7 @@ export function recheckContractCallers(rootDir, finding) {
         const masked = lines.map((line) => /['"`]/.test(line) ? maskLineStringsAndComments(line, lang) : line);
         if (masked.includes(null)) { incomplete = true; continue; }
         const hit = recheckCaller(caller, symbol, info, bindings, lines, masked, markIncomplete);
-        if (hit) confirmed.push(hit);
+        if (hit) confirmed.push({ ...hit, text: info ? arityText(symbol, hit.observedArgs, info.minRequiredArgs) : `still uses ${symbol}` });
     }
     return incomplete && !confirmed.length ? null : confirmed;
 }

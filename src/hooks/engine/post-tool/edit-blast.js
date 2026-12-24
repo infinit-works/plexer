@@ -594,13 +594,16 @@ function attachConfidenceTagToImpact(advisory, tag, maxBytes) {
 }
 
 function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, staleFindings, lspLine, radarLine, maxBytes }) {
-    // Do not list a file again when a line above already says what is wrong with it.
-    const reported = new Set([...staleFindings.map((f) => f.path), ...contractBreaks.flatMap((b) => b.callers.map((c) => c.file))]);
-    const pathOf = (item) => (typeof item === 'string' ? item : item.target ?? item.file ?? item.path);
-    const unreported = (items) => (items ?? []).filter((item) => !reported.has(pathOf(item)));
-    const restImpact = impact && { ...impact, callers: unreported(impact.callers), driftLinks: unreported(impact.driftLinks), tests: unreported(impact.tests) };
     const contractLine = contractBreaks.length ? formatContractBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) }) : null;
     const staleLines = formatStaleFindings(staleFindings, { maxBytes: Math.min(420, maxBytes) });
+    // Do not list a place again when a line above already says what is wrong with it.
+    const places = `${contractLine ?? ''} ${staleLines ?? ''}`.split(/[\s,]+/);
+    const shown = new Set(places), shownFiles = new Set(places.map((place) => place.replace(/:L\d+$/, '')));
+    const unshown = (items) => (items ?? []).filter((item) => !shownFiles.has(item.target ?? item.path ?? item));
+    const restImpact = impact && {
+        ...impact, callers: (impact.callers ?? []).filter((c) => !shown.has(`${c.file}:L${c.line}`)),
+        driftLinks: unshown(impact.driftLinks), tests: unshown(impact.tests),
+    };
     const prefixLines = [contractLine, staleLines, lspLine, radarLine].filter(Boolean);
     const confTag = formatPostEditConfidenceTag(rel, restImpact, contractBreaks);
     if (!prefixLines.length) {
@@ -641,7 +644,7 @@ function mountPrefixesOf(graph, repoRoot, rel, beforeText) {
  */
 function onlyNew(agyState, task, scope, items, keyOf) {
     const earlier = agyState.reportedSinceCommit;
-    const reported = task && earlier?.task === task ? earlier.keys : [];
+    const reported = earlier && earlier.task === task ? earlier.keys : [];
     const keyed = items.map((item) => [`${scope}:${keyOf(item)}`, item]);
     agyState.reportedSinceCommit = { task, keys: [...new Set([...reported, ...keyed.map(([key]) => key)])] };
     return keyed.filter(([key]) => !reported.includes(key)).map(([, item]) => item);
