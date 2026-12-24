@@ -4,8 +4,9 @@
 import { existsSync, openSync, readSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { tryCloseSync, tryRealpath } from '../../util/fs.js';
+import { EDIT_TOOL_RE, READ_ONLY_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
 
-const BOILERPLATE_LINE_RE = /^(?:\s*[-*]?\s*(?:Output contract|Assigned paths?|Deliverables?|Coordination|Messaging|Communication|Swarm protocol|Reporting|Workflow step|Stage)\s*:|\s*(?:Do not edit outside|Never modify files outside|Call `?(?:send_message|invoke_subagent|run_workflow)`?|Use `?(?:send_message)`? to|You must call `?send_message`?|Return a concise summary|Report back to|End your turn by))/i;
+const BOILERPLATE_LINE_RE = /^(?:\s*[-*]?\s*(?:Output contract|Deliverables?|Coordination|Messaging|Communication|Swarm protocol|Reporting|Workflow step|Stage)\s*:|\s*(?:Do not edit outside|Never modify files outside|Call `?(?:send_message|invoke_subagent|run_workflow)`?|Use `?(?:send_message)`? to|You must call `?send_message`?|Return a concise summary|Report back to|End your turn by))/i;
 const INLINE_BOILERPLATE_RE = /\b(?:use|call)\s+`?(?:send_message|run_workflow)`?\b[^.\n]*(?:\.|$)/gi;
 const READ_ONLY_SANDBOX_RE = /(?:\(\s*read-only\b|\[\s*read-only\s*\]|\b(?:(?:stay|remain|strictly|purely|operate|run)\s+read-only|read-only\s+(?:tools?|task|brief|pass|check|inspection|analysis|sandbox|access|mode|agent|analyst|worker|role|scope|audit|review|research|subagent|verifier|on\s+(?:the\s+)?(?:repo|repository|workspace|codebase))|without `?(?:run_command|shell)`?|no (?:shell|command|terminal) tool|cannot run commands|you do not have `?(?:run_command|edit_file|write_file|replace_file_content)`?|(?:without|no)\s+(?:edit(?:ing)?|writ(?:ing|e)|modify(?:ing)?)\s+(?:tools?|access|permissions?|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files|code|the\s+(?:repo|repository|workspace|codebase))|(?:you\s+are|act(?:ing)?\s+as|running\s+as|as)\s+(?:a|an)\s+research\s+subagent|(?:do not|don't|never)\s+(?:edit|modify|change|touch|write(?:\s+to)?)\s+(?:anything|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files(?!\s+outside\b)))\b|(?:^|\n)\s*research\s+subagent\b)/i;
 const READ_ONLY_LEAD_RE = /(?:^|\n)\s*(?:(?:You are (?:an?\s+)?(?:research|audit|review|analysis|inspection|read-only)\b[^.\n]*[.\n]\s*)?(?:(?:task|goal|brief|objective)\s*:\s*)?(?:please\s+)?)(?:audit|research|investigate|inspect|analyze|analyse|review|survey|catalog|catalogue|inventory|map\s+out|examine)\b/i;
@@ -13,12 +14,9 @@ const READ_ONLY_REPORT_CUE_RE = /(?:\b(?:return|provide|produce|deliver|output|w
 const NEGATED_EDIT_CLAUSE_RE = /\b(?:do\s+not|don't|never|without|not\s+to)\s+(?:[a-z]+\s+){0,2}(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire|write)\b/gi;
 const ACTIONABLE_EDIT_RE = /(?:^|[.!?\n]\s*)(?:please\s+)?(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire)\b|\b(?:and|then)\s+(?:then\s+)?(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire)\b/i;
 const TRANSCRIPT_READ_ONLY_RE = /(?:<(?:Research|Reviewer|Code-Reviewer|Auditor|Verifier|Explorer|Analyst)\s*\([^)\n]+\)>|\b(?:read-only\s+(?:tools?|subagent|mode|agent|role|sandbox|access|audit|review|research|scope|verifier)|research\s+subagent|without\s+(?:edit|write)(?:ing)?\s+(?:tools?|access|permissions?|files?)|no\s+(?:edit|write)\s+tools?|(?:you\s+do\s+not\s+have|lack)\s+`?(?:edit_file|write_file|replace_file_content)`?)\b)/i;
-const SHELL_TOOL_NAME_RE = /^(?:run_command|bash|shell|run_shell_command|execute_command)$/i;
-const EDIT_TOOL_NAME_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|Write|NotebookEdit|apply_patch|str_replace_editor|plexer_edit)$/i;
-const READ_TOOL_NAME_RE = /^(?:read_file|view_file|Read|read|grep_search|Grep|find_by_name|Glob|list_dir|send_message)$/i;
 const READ_ONLY_AGENTS = new Set([
     'research', 'researcher', 'ask', 'plan', 'code-reviewer', 'reviewer',
-    'luau-reviewer', 'studio-verifier', 'verifier', 'auditor', 'explorer', 'analyst',
+    'verifier', 'auditor', 'explorer', 'analyst',
 ]);
 const READ_ONLY_AGENT_RE = /(?:^|[-_\s])(?:review(?:er)?|verif(?:ier|y)|audit(?:or)?|research(?:er)?|explor(?:er|ation)|analy(?:st|zer)|read[-_\s]?only)(?:$|[-_\s])/i;
 const TRANSCRIPT_HEAD_BYTES = 8192;
@@ -42,8 +40,9 @@ function hasReadOnlyRoleFields(obj) {
 function hasReadOnlyToolSet(tools) {
     if (!Array.isArray(tools)) return false;
     const names = tools.map((t) => String(typeof t === 'string' ? t : (t?.name ?? '')).trim()).filter(Boolean);
-    if (!names.some((t) => SHELL_TOOL_NAME_RE.test(t))) return true;
-    return names.length > 0 && names.some((t) => READ_TOOL_NAME_RE.test(t)) && !names.some((t) => EDIT_TOOL_NAME_RE.test(t));
+    if (names.length === 0) return false;
+    if (names.some((t) => SHELL_TOOL_RE.test(t) || EDIT_TOOL_RE.test(t))) return false;
+    return names.some((t) => READ_ONLY_TOOL_RE.test(t));
 }
 
 function isReadOnlyPromptText(rawPrompt) {

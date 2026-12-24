@@ -1,20 +1,19 @@
-import { join } from 'node:path';
 import { ask as runAsk } from '../../ask/ask.js';
-import { loadFileCached, loadGraphCached, registerGraphCacheClearer } from '../../context/graph-store.js';
+import { queryCochangePartners } from '../../ask/git-history.js';
+import { loadGraphCached } from '../../context/graph-store.js';
 import { scopeOf, scopesOfGraph } from '../../context/scopes.js';
 import { nearestPlexerRoot } from '../../graph/root.js';
 import { linkTestsForGraph } from '../../context/test-links.js';
 import { federateAsk, readWorkspace } from '../../workspace/workspace.js';
 import { isFileLikeNode } from '../../util/fs.js';
+import { isContextEdge } from '../../util/graph-types.js';
 import { contextDirFor, isTestPath } from '../../util/paths.js';
-import { readJson, readStats } from '../../util/state.js';
+import { readStats } from '../../util/state.js';
 import { collectCoupledArtifacts } from '../engine/drift-links.js';
 import { detectPromptIntent } from './intent.js';
 import { distillPromptQueries } from './distill.js';
 import { countHitSubsystemDirs, enforceMergedHitsBudget, mergeMultiQueryHits, resolveHookBudgets } from './budget.js';
 
-const gitHistoryCache = new Map();
-registerGraphCacheClearer(() => gitHistoryCache.clear());
 const NON_CODE_FILE_EXT_RE = /\.(?:md|mdx|rst|adoc|txt|json|ya?ml|toml|ini|cfg|conf|lock|svg|png|jpe?g|gif|webp|ico|pdf|csv|html?|css|scss|less)$/i;
 
 export function lastFileScopeHint(dir, lastFile) {
@@ -66,7 +65,7 @@ export function computeCoupledArtifactsForHits(graph, hits, prompt = '') {
     if (!graph || !hits?.length) return [];
     const hitPaths = [...new Set(hits.map((h) => String(h.pointer ?? '').split(':')[0]).filter(Boolean))];
     if (!hitPaths.length) return [];
-    return collectCoupledArtifacts(graph, hitPaths, collectTargetNodes(hits, graph).map((n) => n.id), { contextText: prompt, maxItems: 3 });
+    return collectCoupledArtifacts(graph, hitPaths, collectTargetNodes(hits, graph).map((n) => n.id), { contextText: prompt, maxItems: 6 });
 }
 
 export function computeCoEditPointers(ctxDir, graph, hits) {
@@ -79,21 +78,26 @@ export function computeCoEditPointers(ctxDir, graph, hits) {
     const pointers = [];
     const seen = new Set(shownFiles);
 
-    const addCallPeers = (dirKey, otherKey, arrow) => {
+    function* callPeers(dirKey, otherKey, arrow) {
         for (const tn of targetNodes) {
             const edges = graph[dirKey] ? graph[dirKey].get(tn.id) : (graph.edges ?? []).filter((e) => e[dirKey === '_inEdges' ? 'target' : 'source'] === tn.id);
             for (const e of edges ?? []) {
-                if (e.relation !== 'calls' || e.typeOnly) continue;
+                if ((e.relation !== 'calls' && e.relation !== 'interface_dispatch') || !isContextEdge(e)) continue;
                 const peer = byId.get(e[otherKey]);
                 if (!peer?.path || isFileLikeNode(peer) || isTestPath(peer.path) || seen.has(peer.path)) continue;
                 seen.add(peer.path);
-                pointers.push(`${peer.span ? `${peer.path}:${peer.span}` : peer.path} (${arrow} ${tn.name})`);
-                if (pointers.length >= 2) return;
+                yield `${peer.span ? `${peer.path}:${peer.span}` : peer.path} (${arrow} ${tn.name})`;
             }
         }
-    };
-    addCallPeers('_inEdges', 'source', '←');
-    if (pointers.length < 2) addCallPeers('_outEdges', 'target', '→');
+    }
+    // Reserve space for both directions, then fill from the nonempty side.
+    const callers = callPeers('_inEdges', 'source', '←');
+    const callees = callPeers('_outEdges', 'target', '→');
+    for (const peers of [callers, callees, callers, callees]) {
+        const peer = peers.next().value;
+        if (peer) pointers.push(peer);
+        if (pointers.length === 2) break;
+    }
 
     if (pointers.length < 3) {
         const seedIds = new Set([...primaryFiles, ...targetNodes.map((n) => n.id)]);
@@ -121,17 +125,17 @@ export function computeCoEditPointers(ctxDir, graph, hits) {
         } else scan(graph.edges);
     }
 
-    const hist = pointers.length < 3 && ctxDir ? loadFileCached(gitHistoryCache, join(ctxDir, '.cache', 'git-history.json'), () => readJson(join(ctxDir, '.cache', 'git-history.json'))) : null;
-    if (hist?.coChanges && typeof hist.coChanges === 'object') {
-        for (const pf of primaryFiles) {
-            for (const c of hist.coChanges[pf] ?? []) {
-                if (!c?.file || seen.has(c.file) || isTestPath(c.file) || (c.coCommits ?? 0) < 3 || (c.couplingRatio ?? 0) < 0.5 || !byId.has(c.file)) continue;
-                seen.add(c.file);
-                pointers.push(`${c.file} (co-changed ${Math.round(c.couplingRatio * 100)}%)`);
+    if (pointers.length < 3 && ctxDir) {
+        try {
+            const partners = queryCochangePartners(ctxDir, primaryFiles, { limit: 6, minScore: 0.5, graph });
+            for (const c of partners) {
+                const file = c?.partner ?? c?.file;
+                if (!file || seen.has(file) || isTestPath(file) || (c.coCommits ?? 0) < 3 || (c.couplingRatio ?? 0) < 0.5 || !byId.has(file)) continue;
+                seen.add(file);
+                pointers.push(`${file} (co-changed ${Math.round(c.couplingRatio * 100)}%)`);
                 if (pointers.length >= 3) break;
             }
-            if (pointers.length >= 3) break;
-        }
+        } catch { /* optional */ }
     }
     if (pointers.length < 4) {
         try {
@@ -150,10 +154,8 @@ export function computeCoEditPointers(ctxDir, graph, hits) {
 function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts = {}) {
     if (readWorkspace(root, contextDir)) return federateAsk(root, contextDir, queries[0], { limit: 3, source: true, in: scope ?? undefined });
     const budgets = resolveHookBudgets(opts);
-    const geminiProfile = Boolean(opts?.geminiProfile);
     const baseOpts = {
-        source: true, wantsCallSites: intent.wantsCallSites, editEnvelope: intent.editEnvelope, geminiProfile,
-        ...(opts?.neonHighProfile ? { neonHighProfile: true } : {}),
+        source: true, wantsCallSites: intent.wantsCallSites, editEnvelope: intent.editEnvelope,
         ...(opts?.antiDoublePay !== undefined ? { antiDoublePay: opts.antiDoublePay } : {}),
         includeRankingMetadata: false, contextDir, in: scope ?? undefined,
     };
@@ -161,7 +163,7 @@ function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts =
         const single = runAsk(root, queries[0], {
             ...baseOpts, limit: 4, maxHitsToInline: budgets.singleQueryInline,
             maxSourceBytes: intent.editEnvelope ? budgets.editSingleHitBytes : budgets.qaSingleHitBytes,
-            suppressExploratorySource: !intent.editEnvelope,
+            suppressExploratorySource: !intent.editEnvelope && !opts?.planMode,
         });
         if (single) { single.isEditPrompt = intent.editEnvelope; single.wantsCallSites = Boolean(intent.wantsCallSites); }
         return single;
@@ -180,7 +182,7 @@ function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts =
     });
     const mergedHits = mergeMultiQueryHits(results, intent.editEnvelope);
     enforceMergedHitsBudget(mergedHits, intent, queries.length, budgets);
-    const topHits = mergedHits.slice(0, geminiProfile ? 4 : (queries.length >= 4 ? 5 : 4));
+    const topHits = mergedHits.slice(0, queries.length >= 4 ? 5 : 4);
     const fileQueryCount = new Map();
     for (const r of results) for (const f of new Set((r?.hits ?? []).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean))) fileQueryCount.set(f, (fileQueryCount.get(f) ?? 0) + 1);
     const multiQueryFiles = [...fileQueryCount.entries()].filter(([, c]) => c >= 2).map(([f]) => f);

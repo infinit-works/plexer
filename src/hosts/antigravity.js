@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, readlinkSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, symlinkSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { skillTemplate } from '../claude/shim-template.js';
 import { packageRootDir } from '../util/claude-paths.js';
 import { readJsonObject, writeOwned } from '../util/config-write.js';
-import { tryLstatSync, tryRealpath } from '../util/fs.js';
+import { tryLstatSync, tryRealpath, writeFileAtomic } from '../util/fs.js';
 
 const agyPaths = (home) => ({
     skillDir: join(home, '.gemini', 'skills', 'plexer'),
@@ -14,7 +15,38 @@ const agyPaths = (home) => ({
     hooksJson: join(home, '.gemini', 'config', 'hooks.json'),
 });
 
-export function ensureSymlink(id, linkPath, targetPath) {
+export function isManagedSkillDir(path) {
+    if (!tryLstatSync(path)?.isDirectory()) return false;
+    const entries = readdirSync(path);
+    const skill = join(path, 'SKILL.md');
+    return entries.length === 0 || (entries.length === 1 && entries[0] === 'SKILL.md'
+        && tryLstatSync(skill)?.isFile() && readFileSync(skill, 'utf8') === skillTemplate());
+}
+
+// Create the replacement before moving the old entry, even when junction creation fails.
+function replaceEntry(path, populate) {
+    mkdirSync(dirname(path), { recursive: true });
+    const stage = mkdtempSync(join(dirname(path), '.plexer-'));
+    const next = join(stage, 'next'), old = join(stage, 'old');
+    let keepBackup = false;
+    try {
+        populate(next);
+        if (tryLstatSync(path)) renameSync(path, old);
+        try { renameSync(next, path); }
+        catch (err) {
+            if (tryLstatSync(old)) {
+                keepBackup = true;
+                renameSync(old, path);
+                keepBackup = false;
+            }
+            throw err;
+        }
+    } finally {
+        if (!keepBackup) rmSync(stage, { recursive: true, force: true });
+    }
+}
+
+export function ensureSymlink(id, linkPath, targetPath, type = process.platform === 'win32' ? 'junction' : 'dir') {
     const st = tryLstatSync(linkPath);
     if (st) {
         if (st.isSymbolicLink()) {
@@ -22,21 +54,64 @@ export function ensureSymlink(id, linkPath, targetPath) {
             if (sameReal || resolve(dirname(linkPath), readlinkSync(linkPath)) === resolve(targetPath)) {
                 return { id, path: linkPath, action: 'unchanged' };
             }
-            rmSync(linkPath, { force: true });
         } else if (st.isDirectory()) {
-            const entries = readdirSync(linkPath);
-            if (entries.length === 0 || (entries.length === 1 && entries[0] === 'SKILL.md')) {
-                rmSync(linkPath, { recursive: true, force: true });
-            } else {
+            if (!isManagedSkillDir(linkPath)) {
                 return { id, path: linkPath, action: 'skipped-nonempty-dir' };
             }
         } else {
-            rmSync(linkPath, { force: true });
+            return { id, path: linkPath, action: 'skipped-existing-file' };
         }
     }
-    mkdirSync(dirname(linkPath), { recursive: true });
-    symlinkSync(targetPath, linkPath);
+    replaceEntry(linkPath, (path) => symlinkSync(resolve(targetPath), path, type));
     return { id, path: linkPath, action: 'linked' };
+}
+
+const PLUGIN_MARKER = '.plexer-managed';
+const PLUGIN_DIRS = ['agents', 'assets', 'bin', 'grammars', 'rules', 'sidecars', 'skills', 'src'];
+const PLUGIN_FILES = ['plugin.json', 'package.json', 'SKILL.md', 'hooks.json'];
+
+function pluginDigest(files, links) {
+    return createHash('sha256').update(JSON.stringify([files, links])).digest('hex');
+}
+
+export function managedPluginDigest(path) {
+    if (!tryLstatSync(path)?.isDirectory() || !tryLstatSync(join(path, PLUGIN_MARKER))?.isFile()) return null;
+    const entries = readdirSync(path);
+    const dirs = PLUGIN_DIRS.filter((name) => entries.includes(name));
+    if (entries.length !== dirs.length + PLUGIN_FILES.length + 1
+        || !PLUGIN_FILES.every((name) => tryLstatSync(join(path, name))?.isFile())
+        || !dirs.every((name) => tryLstatSync(join(path, name))?.isSymbolicLink())) return null;
+    const files = PLUGIN_FILES.map((name) => readFileSync(join(path, name), 'utf8'));
+    const links = dirs.map((name) => resolve(readlinkSync(join(path, name))));
+    const digest = pluginDigest(files, links);
+    return readFileSync(join(path, PLUGIN_MARKER), 'utf8') === digest ? digest : null;
+}
+
+export function windowsPluginLayout(pkgRoot) {
+    const files = PLUGIN_FILES.map((name) => {
+        const text = readFileSync(join(pkgRoot, name), 'utf8');
+        return name === 'hooks.json' ? text.replaceAll('sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs', 'node ./bin/plexer-hook-client.cjs') : text;
+    });
+    const links = PLUGIN_DIRS.map((name) => resolve(pkgRoot, name)).filter(existsSync);
+    return { files, links, digest: pluginDigest(files, links) };
+}
+
+function installWindowsPlugin(path, pkgRoot) {
+    const id = 'antigravity-plugin';
+    const st = tryLstatSync(path);
+    const current = managedPluginDigest(path);
+    if (st && !st.isSymbolicLink() && !current && !(st.isDirectory() && readdirSync(path).length === 0)) {
+        return { id, path, action: 'skipped-unmanaged' };
+    }
+    const { files, links, digest } = windowsPluginLayout(pkgRoot);
+    if (current === digest) return { id, path, action: 'unchanged' };
+    replaceEntry(path, (next) => {
+        mkdirSync(next);
+        PLUGIN_FILES.forEach((name, i) => writeFileAtomic(join(next, name), files[i]));
+        for (const target of links) symlinkSync(target, join(next, basename(target)), 'junction');
+        writeFileAtomic(join(next, PLUGIN_MARKER), digest);
+    });
+    return { id, path, action: st ? 'updated' : 'created' };
 }
 
 export function antigravitySkillTargets(home) {
@@ -65,7 +140,7 @@ function stripLegacyPlexerHooks(path) {
         rmSync(path, { force: true });
         return { id: 'antigravity-hooks-cleanup', path, action: 'deleted' };
     }
-    writeFileSync(path, `${JSON.stringify(loaded.root, null, 2)}\n`);
+    writeFileAtomic(path, `${JSON.stringify(loaded.root, null, 2)}\n`);
     return { id: 'antigravity-hooks-cleanup', path, action: 'updated' };
 }
 
@@ -88,7 +163,7 @@ export function installAntigravitySkill(home, opts = {}) {
     const pkgRoot = opts.pkgRoot ?? packageRootDir();
     const wantSharedSkill = opts.skills === true || (opts.skills !== false && (hasGeminiCli(home) || opts.hooks === false));
     if (wantSharedSkill) {
-        out.push(isSkillSymlink(p.skillDir)
+        out.push(isSkillSymlink(p.skillDir) || (tryLstatSync(p.skillDir) && !isManagedSkillDir(p.skillDir))
             ? { id: 'antigravity-skill', path: p.skill, action: 'unchanged' }
             : writeOwned('antigravity-skill', p.skill, skillTemplate()));
     }
@@ -99,7 +174,10 @@ export function installAntigravitySkill(home, opts = {}) {
     if ((existsSync(agyAppDir) || existsSync(join(home, '.gemini', 'antigravity-cli'))) && !existsSync(cfgDir)) {
         mkdirSync(cfgDir, { recursive: true });
     }
-    if (existsSync(join(pkgRoot, 'plugin.json'))) out.push(ensureSymlink('antigravity-plugin', p.plugin, pkgRoot));
+    if (existsSync(join(pkgRoot, 'plugin.json'))) {
+        const windows = (opts.platform ?? process.platform) === 'win32';
+        out.push(windows ? installWindowsPlugin(p.plugin, pkgRoot) : ensureSymlink('antigravity-plugin', p.plugin, pkgRoot));
+    }
 
     const cfgSkillsSt = tryLstatSync(join(cfgDir, 'skills'));
     if (cfgSkillsSt && !cfgSkillsSt.isSymbolicLink() && tryLstatSync(p.legacySkill)?.isSymbolicLink()) {
@@ -110,8 +188,8 @@ export function installAntigravitySkill(home, opts = {}) {
     const agySkillsSt = tryLstatSync(agySkillsParent);
     if (agySkillsSt && !agySkillsSt.isSymbolicLink()) {
         const st = tryLstatSync(staleAgySkill);
-        if (st?.isSymbolicLink() || st?.isFile()) out.push(removeIfExists('antigravity-stale-skill-cleanup', staleAgySkill));
-        else if (st?.isDirectory()) {
+        if (st?.isSymbolicLink()) out.push(removeIfExists('antigravity-stale-skill-cleanup', staleAgySkill));
+        else if (isManagedSkillDir(staleAgySkill)) {
             rmSync(staleAgySkill, { recursive: true, force: true });
             out.push({ id: 'antigravity-stale-skill-cleanup', path: staleAgySkill, action: 'deleted' });
         }

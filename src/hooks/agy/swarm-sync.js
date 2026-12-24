@@ -71,7 +71,7 @@ export function checkSwarmEditCollision(conversationId, repoRoot, targetPath, ag
     agyState.emittedSwarmCollisions = Array.isArray(agyState.emittedSwarmCollisions) ? agyState.emittedSwarmCollisions : [];
     if (agyState.emittedSwarmCollisions.includes(relTarget)) return null;
 
-    const matchesRel = (ef) => { const n = normalizeRelFile(ef); return n === relTarget || n.endsWith(`/${relTarget}`) || relTarget.endsWith(`/${n}`); };
+    const matchesRel = (ef) => normalizeRelFile(ef) === relTarget;
     const swarm = discoverConversationSwarm(conversationId, repoRoot, { appDataDirs: opts.appDataDirs });
     const peer = (swarm.workers ?? []).find((w) => w && w.state !== 'killed' && w.conversationId !== conversationId && w.editedFiles?.some(matchesRel));
     let hitLabel = peer ? `@${peer.name}` : null;

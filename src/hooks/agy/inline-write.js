@@ -8,7 +8,7 @@ const NODE_WRITE_CALL_RE = /\b(?:writeFileSync|writeFile|appendFileSync|appendFi
 const PY_WRITE_CALL_RE = /\b(?:open|shutil\.(?:copy2?|copyfile|move)|os\.replace)\s*\(/g;
 const PY_PATH_WRITE_RE = /\b(?:pathlib\.)?Path\s*\(/g;
 const PY_VAR_WRITE_RE = /\b([A-Za-z_]\w*)\s*\.\s*write_(?:text|bytes)\s*\(/g;
-const LITERAL_RE = /(['"`])((?:\\.|(?!\1).){1,240})\1/g;
+const LITERAL_RE = /(['"`])((?:\\.|(?!\1|\\).){1,240})\1/g;
 
 function extractBalancedCallArgs(code, openParenIdx) {
     const args = [];
@@ -93,8 +93,8 @@ export function detectInlineWriteIndexedFiles(parsed, isNode, ctx) {
     }
     if (needsFallback) {
         const sanitized = isNode
-            ? parsed.code.replace(/\bimport\s+[^;\n]*?\bfrom\s*(['"`])(?:\\.|(?!\1).)*\1/g, '').replace(/\bimport\s*(['"`])(?:\\.|(?!\1).)*\1/g, '').replace(/\b(?:require|readFileSync|readFile|existsSync|statSync)\s*\(\s*(['"`])(?:\\.|(?!\1).)*\1/g, '')
-            : parsed.code.replace(/\bopen\s*\(\s*(['"])(?:\\.|(?!\1).)*\1(?:\s*,\s*['"]r[^'"]*['"])?\s*\)/g, '').replace(/\b(?:pathlib\.)?Path\s*\(\s*(['"])(?:\\.|(?!\1).)*\1\s*\)\s*\.\s*read_(?:text|bytes)\s*\(/g, '');
+            ? parsed.code.replace(/\bimport\s+[^;\n]*?\bfrom\s*(['"`])(?:\\.|(?!\1|\\).)*\1/g, '').replace(/\bimport\s*(['"`])(?:\\.|(?!\1|\\).)*\1/g, '').replace(/\b(?:require|readFileSync|readFile|existsSync|statSync)\s*\(\s*(['"`])(?:\\.|(?!\1|\\).)*\1/g, '')
+            : parsed.code.replace(/\bopen\s*\(\s*(['"])(?:\\.|(?!\1|\\).)*\1(?:\s*,\s*['"]r[^'"]*['"])?\s*\)/g, '').replace(/\b(?:pathlib\.)?Path\s*\(\s*(['"])(?:\\.|(?!\1|\\).)*\1\s*\)\s*\.\s*read_(?:text|bytes)\s*\(/g, '');
         for (const hit of ctx.extractFallback(sanitized, parsed.extraArgs)) hits.add(hit);
     }
     return [...hits];

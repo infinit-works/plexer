@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { instructionBody, cursorRule, kiroSteering, windsurfRule } from './instructions.js';
 import { skillTemplate } from '../claude/shim-template.js';
 import { dirExists } from '../util/fs.js';
+import { codexHome } from '../util/paths.js';
 
 const hasAnyDir = (...paths) => paths.some(dirExists);
 const hasAnyFile = (...paths) => paths.some(existsSync);
@@ -11,7 +12,7 @@ export const HOSTS = [
     {
         id: 'agents', name: 'AGENTS.md hosts (Codex-style CLIs, editors that read AGENTS.md)',
         kind: 'section', relPath: 'AGENTS.md', content: instructionBody,
-        detect: (home) => hasAnyDir(join(home, '.codex'), join(home, '.config', 'agents')),
+        detect: (home) => hasAnyDir(codexHome(home), join(home, '.config', 'agents')),
     },
     {
         id: 'adal', name: 'AdaL', kind: 'owned', relPath: join('.adal', 'skills', 'plexer', 'SKILL.md'),

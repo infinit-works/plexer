@@ -1,11 +1,12 @@
 /**
  * Named-definition pinning for the prompt hook (`src/hooks/prompt/claude-pin.js`).
  */
-import { basename, join } from 'node:path';
-import { tryReadFileSync } from '../../util/fs.js';
+import { basename, join, resolve } from 'node:path';
+import { isWithinRoot, tryReadFileSync, tryRealpath, tryStatSync } from '../../util/fs.js';
+import { isContextEdge } from '../../util/graph-types.js';
 import { isGeneratedPath, isTestPath } from '../../util/paths.js';
 import { GENERIC_MEMBER_NAMES } from '../../util/id.js';
-import { escapeRegExp, fmtLine, hasInlinedLine, LINE_PREFIX_RE, spanRange } from '../../util/spans.js';
+import { escapeRegExp, fmtLine, hasInlinedLine, LINE_PREFIX_RE, resolveSafeRepoFile, spanRange } from '../../util/spans.js';
 
 const DEF_KINDS = new Set(['function', 'method', 'class', 'type', 'interface', 'struct', 'enum', 'trait', 'impl', 'variable', 'const', 'constant', 'field', 'doc']);
 const VALUE_KINDS = new Set(['variable', 'const', 'constant', 'field']);
@@ -20,7 +21,7 @@ const PIN_IN_RELS = new Set(['calls', 'interface_dispatch', 'imports', 'implemen
 const PIN_CTOR_KINDS = new Set(['struct', 'type', 'class', 'interface', 'trait']);
 
 export function namedIdentifiers(prompt) {
-    const text = String(prompt ?? '').replace(/^Working directory:.*$/gm, '').replace(/Important:[\s\S]*$/gm, '');
+    const text = String(prompt ?? '').replace(/^Working directory:.*$/gm, '');
     const found = new Map();
     const record = (name, strength, owner = null, qual = null) => {
         if (!name || (name.length < (qual ? 3 : 4) && !owner) || LITERAL_STOP.has(name.toLowerCase()) || (!qual && STOP.has(name.toLowerCase())) || /^\d/.test(name)) return;
@@ -79,7 +80,28 @@ function getByBareNameIndex(graph) {
     return m;
 }
 
+export function uniqueDefinitionLocation(root, graph, name) {
+    const nodes = graph?.byBareName?.get(name.toLowerCase());
+    if (nodes?.length !== 1) return null;
+    const node = nodes[0];
+    if (node.name !== name || node.kind === 'doc' || !isEligiblePinBareNode(node, name)) return null;
+    const path = join(root, node.path);
+    const stat = tryStatSync(path);
+    if (!stat?.isFile() || stat.size > 1024 * 1024 || !isWithinRoot(path, root)) return null;
+    const span = spanRange(node.span);
+    const lines = tryReadFileSync(path)?.split(/\r?\n/, span.start);
+    if (!lines?.[span.start - 1]?.match(new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`))) return null;
+    return { file: node.path, pointer: `${node.path}:L${span.start}-L${span.end}`, name, kind: node.kind };
+}
+
+export function mentionsRepoPath(text, path) {
+    if (!path?.includes('/') || !text.includes(path)) return false;
+    return new RegExp(`(?:^|[\\s\x60'"(\\[=:])(?:\\./)?${escapeRegExp(path)}(?=$|[\\s\x60'")\\]:,;!?]|\\.(?=\\s|$))`).test(text);
+}
+
 function disambiguateOverloadedDefs(graph, defs, fileNamedInPrompt, topHints, hints, compound) {
+    const explicit = defs.filter((n) => fileNamedInPrompt(n.path, true));
+    if (explicit.length) return explicit;
     let strong = defs.filter((n) => fileNamedInPrompt(n.path) || topHints.has(n.path));
     if (strong.length > 1) {
         const exp = strong.filter((n) => n.exported || fileNamedInPrompt(n.path));
@@ -143,13 +165,14 @@ export function resolveNamedDefinitions(graph, prompt, { maxPins = 3, hintFiles 
     const ids = namedIdentifiers(prompt);
     if (!ids.length) return [];
     const byBare = getByBareNameIndex(graph);
-    const promptText = String(prompt);
+    const promptText = String(prompt).replaceAll('\\', '/');
     const hints = new Set(hintFiles);
     const topHints = new Set(hintFiles.slice(0, 2));
-    const fileNamedInPrompt = (p) => {
+    const fileNamedInPrompt = (p, exactPath = false) => {
+        if (exactPath) return mentionsRepoPath(promptText, p);
         const base = basename(p);
         const stem = base.replace(/\.[a-z0-9]+$/i, '');
-        return promptText.includes(p) || promptText.includes(base) || (stem.length >= 8 && COMPOUND_ID_RE.test(stem) && promptText.includes(stem));
+        return promptText.includes(base) || (stem.length >= 8 && COMPOUND_ID_RE.test(stem) && promptText.includes(stem));
     };
     const out = [];
     const seenSpan = new Set();
@@ -189,7 +212,16 @@ export function resolveNamedDefinitions(graph, prompt, { maxPins = 3, hintFiles 
 
 function readCachedLines(root, relPath, cache) {
     if (cache.has(relPath)) return cache.get(relPath);
-    const raw = tryReadFileSync(join(root, relPath));
+    let absRoot = cache._absRoot;
+    let realRoot = cache._realRoot;
+    if (absRoot === undefined) {
+        absRoot = root ? resolve(root) : null;
+        realRoot = absRoot ? tryRealpath(absRoot) : null;
+        cache._absRoot = absRoot;
+        cache._realRoot = realRoot;
+    }
+    const safe = absRoot && realRoot ? resolveSafeRepoFile(absRoot, realRoot, relPath) : null;
+    const raw = safe?.stat?.isFile() && safe.stat.size <= 512_000 ? tryReadFileSync(safe.realFile) : null;
     const lines = raw !== null ? raw.split('\n') : null;
     cache.set(relPath, lines);
     return lines;
@@ -247,14 +279,15 @@ function findCallerSnippetLine(dLines, dsp, callRe) {
 }
 
 function appendCrossFileCallerSnippets(ctx, crossFileCallers) {
-    const { root, p, fileCache, seenDelegators, pinnedFileSet, state, budgetBytes, geminiProfile, narrowPrompt } = ctx;
-    if ((geminiProfile && narrowPrompt) || crossFileCallers.length < 1 || (!geminiProfile && crossFileCallers.length > 3)) return;
-    if (!(p.node.name?.length >= 3) || (geminiProfile && crossFileCallers.length > 3 && GENERIC_MEMBER_NAMES.has(p.node.name.toLowerCase()))) return;
-    const maxCallerB = geminiProfile ? 750 : Infinity;
+    const { root, p, fileCache, seenDelegators, pinnedFileSet, state, budgetBytes, budgetTier, narrowPrompt } = ctx;
+    const richContext = budgetTier !== 'compact';
+    if ((richContext && narrowPrompt) || crossFileCallers.length < 1 || (!richContext && crossFileCallers.length > 3)) return;
+    if (!(p.node.name?.length >= 3) || (richContext && crossFileCallers.length > 3 && GENERIC_MEMBER_NAMES.has(p.node.name.toLowerCase()))) return;
+    const maxCallerB = richContext ? 750 : Infinity;
     const callRe = new RegExp(`\\b${escapeRegExp(p.node.name)}\\b`);
     let addedB = 0, addedN = 0;
     for (const sn of crossFileCallers) {
-        if ((geminiProfile && addedN >= 2) || pinnedFileSet.has(sn.path) || seenDelegators.has(sn.path)) continue;
+        if ((richContext && addedN >= 2) || pinnedFileSet.has(sn.path) || seenDelegators.has(sn.path)) continue;
         const dsp = spanRange(sn.span);
         const dLines = dsp ? readCachedLines(root, sn.path, fileCache) : null;
         if (!dLines) continue;
@@ -275,8 +308,8 @@ function appendCrossFileCallerSnippets(ctx, crossFileCallers) {
 }
 
 function appendCompactCalleeSnippet(ctx, outList) {
-    const { root, p, byId, fileCache, seenDelegators, pinnedFileSet, state, budgetBytes, geminiProfile, fastProfile, narrowPrompt } = ctx;
-    if (!geminiProfile || fastProfile || narrowPrompt) return;
+    const { root, p, byId, fileCache, seenDelegators, pinnedFileSet, state, budgetBytes, budgetTier, narrowPrompt } = ctx;
+    if (budgetTier !== 'high' || narrowPrompt) return;
     const seenIds = new Set();
     for (const e of outList) {
         if (e.relation !== 'calls' && e.relation !== 'interface_dispatch') continue;
@@ -361,8 +394,12 @@ function enrichPinCode(ctx) {
             related.push(lbl);
         }
     };
-    const outList = graph?._outEdges ? (graph._outEdges.get(p.node.id) ?? []) : (graph?.edges ?? []).filter((e) => e.source === p.node.id);
-    const inList = graph?._inEdges ? (graph._inEdges.get(p.node.id) ?? []) : (graph?.edges ?? []).filter((e) => e.target === p.node.id);
+    const outList = graph?._outEdges
+        ? (graph._outEdges.get(p.node.id) ?? []).filter(isContextEdge)
+        : (graph?.edges ?? []).filter((e) => e.source === p.node.id && isContextEdge(e));
+    const inList = graph?._inEdges
+        ? (graph._inEdges.get(p.node.id) ?? []).filter(isContextEdge)
+        : (graph?.edges ?? []).filter((e) => e.target === p.node.id && isContextEdge(e));
     const crossFileCallers = collectPinRelationsAndDelegators(ctx, outList, inList, addRel);
     appendCrossFileCallerSnippets(ctx, crossFileCallers);
     appendCompactCalleeSnippet(ctx, outList);
@@ -415,8 +452,9 @@ function buildPinnedBody(p, lines, graph, promptIds, start, end, maxLinesPerPin,
     return body;
 }
 
-export function pinnedHits(root, graph, prompt, { budgetBytes = 4000, maxPins = 3, hintFiles = [], geminiProfile = false, fastProfile = false, narrowPrompt = false, contiguous = false } = {}) {
+export function pinnedHits(root, graph, prompt, { budgetBytes = 4000, maxPins = 3, hintFiles = [], budgetTier = 'default', narrowPrompt = false, contiguous = false } = {}) {
     const pins = resolveNamedDefinitions(graph, prompt, { maxPins, hintFiles });
+    if (!pins.length) return [];
     const promptIds = [...new Set([...namedIdentifiers(prompt).map((x) => x.name).filter((n) => n.length >= 4), ...[...String(prompt ?? '').matchAll(/\b[A-Z][A-Z0-9_]{2,}\b/g)].map((m) => m[0])])];
     const fileCache = new Map();
     const seenDelegators = new Set();
@@ -473,7 +511,7 @@ export function pinnedHits(root, graph, prompt, { budgetBytes = 4000, maxPins = 
         const related = !skipCode && state.code
             ? enrichPinCode({
                 root, p, lines, graph, byId, fileCache, seenDelegators, pinnedFileSet, state, budgetBytes,
-                geminiProfile, fastProfile, narrowPrompt,
+                budgetTier, narrowPrompt,
             })
             : [];
         used = state.used;

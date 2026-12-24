@@ -9,23 +9,22 @@ import { fileURLToPath } from 'node:url';
 import { loadGraphCached } from '../../context/graph-store.js';
 import { nearestPlexerRoot } from '../../graph/root.js';
 import { compileSafeUserRegex, translatePosixBreToEre } from '../../search/user-regexp.js';
-import { isFileLikeNode, tryStatSync } from '../../util/fs.js';
+import { isFileLikeNode, tryRealpath, tryStatSync } from '../../util/fs.js';
 import { contextDirFor, isLexicallyWithin } from '../../util/paths.js';
-import { escapeRegExp, invalidateSpanIfModified, isOutsideRelativePath, normalizeRelFile, unquoteArg } from '../../util/spans.js';
+import { promptDigest } from '../session.js';
+import { escapeRegExp, isOutsideRelativePath, normalizeRelFile, resolveSafeRepoFile, unquoteArg } from '../../util/spans.js';
+import { NON_CODE_DOC_CONFIG_EXTS, SEARCH_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
 import { detectInlineWriteIndexedFiles } from './inline-write.js';
 
 export const PKG_BIN_PLEXER = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'bin', 'plexer.js');
 const DEFAULT_SHELL_CAT_MAX_LINES = 220;
 export const BINARY_OR_MEDIA_EXTS = new Set('.png .jpg .jpeg .gif .webp .ico .bmp .tiff .pdf .mp3 .wav .ogg .mp4 .mov .webm .avi .wasm .zip .tar .gz .bz2 .xz .7z .bin .exe .so .dylib .dll .o .a .pyc .class .woff .woff2 .ttf .otf .eot .sqlite .db'.split(' '));
 const PLEXER_BATCHABLE_SUBCOMMANDS = new Set('read view ask callers callees impact skeleton grep map blast batch pack diag diff'.split(' '));
-const BROAD_SEARCH_SUBCOMMANDS = new Set(['grep', 'ask', 'map', 'skeleton']);
 const DEDUP_SEARCH_SUBCOMMANDS = new Set(['grep', 'callers', 'callees', 'ask', 'map', 'skeleton']);
 const IGNORED_SUBPATH_PARTS = new Set(['node_modules', '.git', '.agents', '.system_generated', '.gemini', 'plexer']);
-const SAFE_IGNORED_EXCLUDE_DIRS = new Set('.git node_modules __pycache__ plexer .plexer .venv venv dist build target .next .cache coverage .tox .mypy_cache .pytest_cache .sert Packages DevPackages'.split(' '));
+const SAFE_IGNORED_EXCLUDE_DIRS = new Set('.git node_modules __pycache__ plexer .plexer .venv venv dist build target .next .cache coverage .tox .mypy_cache .pytest_cache Packages DevPackages'.split(' '));
 const UNINDEXED_SEARCH_EXTS = new Set('.json .jsonc .sh .bash .zsh .md .mdx .yaml .yml .toml .ini .cfg .conf .txt .csv .tsv .lock .xml .svg .html .htm .css .scss .less .sql .env .pbtxt .proto .dockerfile'.split(' '));
-const EDIT_TOOL_RE = /^(?:edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|sed_file|Edit|MultiEdit|Write|apply_patch|replace)$/i;
-const NATIVE_BROAD_SEARCH_TOOL_RE = /^(?:grep_search|Grep|find_by_name|Glob)$/i;
-const PY_INLINE_WRITE_RE = /(?:open\s*\([^)]*,\s*['"][wa+]|Path\s*\([^)]*\)\s*\.\s*write_(?:text|bytes)|\.write_(?:text|bytes)\s*\(|shutil\.(?:copy|move)|os\.replace\s*\()/;
+const PY_INLINE_WRITE_RE = /(?:open\s*\([^)]*(?:,\s*['"][wa+]|\bmode\s*=\s*['"][wa+])|Path\s*\([^)]*\)\s*\.\s*write_(?:text|bytes)|\.write_(?:text|bytes)\s*\(|shutil\.(?:copy|move)|os\.replace\s*\()/;
 const NODE_INLINE_WRITE_RE = /(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|renameSync)\s*\(/;
 const SAFE_BRACE_PATH_TOKEN_RE = /^(?:~\/)?[A-Za-z0-9_./-]*\{[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+){1,23}\}[A-Za-z0-9_./-]*$/;
 const TRAILING_HARMLESS_OR_RE = /\s*\|\|\s*(?:true|:)\s*$/;
@@ -71,7 +70,7 @@ export function readTextLinesSafe(absPath, maxStatBytes = 1024 * 1024) {
     for (let i = 0, n = Math.min(buf.length, 4096); i < n; i++) if (buf[i] === 0) return null;
     const lines = buf.toString('utf8').split(/\r\n|\n/);
     if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
-    return { bytes: st.size, mtimeMs: st.mtimeMs, lines };
+    return { bytes: st.size, mtimeMs: st.mtimeMs, stat: st, lines };
 }
 
 function scanShellOutsideQuotes(raw, onUnquoted, { checkDquoteExpand = true } = {}) {
@@ -265,7 +264,8 @@ function clampSedRanges(ranges, total) {
     const out = [];
     for (const [a, b] of ranges) {
         if (a > total) return null;
-        out.push([a, Math.max(a, Number.isFinite(b) ? Math.min(total, b) : Math.min(total, a + DEFAULT_SHELL_CAT_MAX_LINES))]);
+        if (!Number.isFinite(b) && total - a + 1 > DEFAULT_SHELL_CAT_MAX_LINES) return null;
+        out.push([a, Math.max(a, Number.isFinite(b) ? Math.min(total, b) : total)]);
     }
     return out.length ? out : null;
 }
@@ -395,7 +395,7 @@ export function unwrapHarmlessShellTail(seg) {
     return { cmd: cleanedHead, tailPipe };
 }
 
-const resolveSafeCdTarget = (curExec, rawDir) => {
+export const resolveSafeCdTarget = (curExec, rawDir) => {
     if (!curExec) return null;
     const absCd = resolve(curExec, expandLeadingHomeTilde(rawDir));
     return isLexicallyWithin(curExec, absCd) || nearestPlexerRoot(absCd)?.root ? absCd : null;
@@ -446,7 +446,7 @@ function resolveSharedTargetGraphRepo(rawPaths, execRepo, defaultGraphRepo) {
 }
 
 const SLICE_PARSERS = {
-    cat(tokens, geminiProfile) {
+    cat(tokens) {
         const files = [];
         for (let i = 1; i < tokens.length; i++) {
             const t = tokens[i];
@@ -456,7 +456,7 @@ const SLICE_PARSERS = {
         }
         if (!files.length || files.length > 5) return null;
         const cap = files.length === 1 ? DEFAULT_SHELL_CAT_MAX_LINES : 120;
-        return { files, range: (total) => (geminiProfile === false && files.length === 1 && total > cap ? null : [1, Math.min(total, cap)]) };
+        return { files, range: (total) => (total > cap ? null : [1, total]) };
     },
     nl(tokens) {
         const files = [];
@@ -469,7 +469,7 @@ const SLICE_PARSERS = {
             else if (t.startsWith('-')) return null;
             else files.push(t);
         }
-        return files.length === 1 ? { files, range: (total) => [1, Math.min(total, DEFAULT_SHELL_CAT_MAX_LINES)] } : null;
+        return files.length === 1 ? { files, range: (total) => (total > DEFAULT_SHELL_CAT_MAX_LINES ? null : [1, total]) } : null;
     },
     head(tokens) {
         const ht = parseHeadTailArgs(tokens, 'head');
@@ -481,7 +481,9 @@ const SLICE_PARSERS = {
         return {
             files: ht.files,
             range: (total) => (ht.plusStart !== null
-                ? (ht.plusStart > total ? null : [Math.max(1, ht.plusStart), Math.min(total, Math.max(1, ht.plusStart) + DEFAULT_SHELL_CAT_MAX_LINES - 1)])
+                ? ((ht.plusStart > total || total - Math.max(1, ht.plusStart) + 1 > DEFAULT_SHELL_CAT_MAX_LINES)
+                    ? null
+                    : [Math.max(1, ht.plusStart), total])
                 : [Math.max(1, total - ht.nVal + 1), total]),
         };
     },
@@ -500,22 +502,29 @@ const SLICE_PARSERS = {
     },
 };
 
-function tryBuildFileSliceArgv(tokens, execRepo, graphRepo, geminiProfile = true, tailPipe = null) {
+function tryBuildFileSliceArgv(tokens, execRepo, graphRepo, tailPipe = null) {
     if (tailPipe?.sorted || tailPipe?.countLines) return null;
     const prog = tokens[0];
-    const spec = SLICE_PARSERS[prog === 'gawk' || prog === 'mawk' ? 'awk' : prog]?.(tokens, geminiProfile);
+    const spec = SLICE_PARSERS[prog === 'gawk' || prog === 'mawk' ? 'awk' : prog]?.(tokens);
     if (!spec) return null;
     const expandedFiles = expandSafeBracePaths(spec.files, 5);
     if (!expandedFiles?.length || (expandedFiles.length > 1 && tailPipe)) return null;
     const effRepo = resolveSharedTargetGraphRepo(expandedFiles, execRepo, graphRepo);
     if (!effRepo || !existsSync(contextDirFor(effRepo))) return null;
+    const absEffRepo = resolve(effRepo);
+    const realEffRepo = tryRealpath(absEffRepo);
+    if (!realEffRepo) return null;
     const spans = [];
     for (const f of expandedFiles) {
         if (!f || /[*?[\]]/.test(f)) return null;
         const clean = expandLeadingHomeTilde(f);
         if (!clean || clean === '-') return null;
-        const absFile = resolve(execRepo, clean), rel = normalizeRelFile(relative(resolve(effRepo), absFile));
-        const loaded = !isIgnoredRepoSubpath(rel) ? readTextLinesSafe(absFile) : null;
+        const absFile = resolve(execRepo, clean), rel = normalizeRelFile(relative(absEffRepo, absFile));
+        if (NON_CODE_DOC_CONFIG_EXTS.has(extname(absFile).toLowerCase())) return null;
+        if (isIgnoredRepoSubpath(rel)) return null;
+        const safe = resolveSafeRepoFile(absEffRepo, realEffRepo, rel, { maxBytes: 1024 * 1024 });
+        if (!safe) return null;
+        const loaded = readTextLinesSafe(safe.realFile);
         if (!loaded?.lines.length) return null;
         const total = loaded.lines.length;
         if (tailPipe?.sedRanges) {
@@ -533,7 +542,10 @@ function tryBuildFileSliceArgv(tokens, execRepo, graphRepo, geminiProfile = true
                 const [s, e] = bounds;
                 if (tailPipe.headLines !== null) bounds = [s, Math.min(e, s + tailPipe.headLines - 1)];
                 else if (prog !== 'cat' && prog !== 'nl') bounds = null;
-                else if (tailPipe.tailPlusStart !== null) bounds = tailPipe.tailPlusStart > total ? null : [Math.max(1, tailPipe.tailPlusStart), Math.min(total, Math.max(1, tailPipe.tailPlusStart) + DEFAULT_SHELL_CAT_MAX_LINES - 1)];
+                else if (tailPipe.tailPlusStart !== null) {
+                    const ps = Math.max(1, tailPipe.tailPlusStart);
+                    bounds = (ps > total || total - ps + 1 > DEFAULT_SHELL_CAT_MAX_LINES) ? null : [ps, total];
+                }
                 else if (tailPipe.tailLines !== null) bounds = [Math.max(1, total - tailPipe.tailLines + 1), total];
             }
             if (!bounds) return null;
@@ -788,7 +800,10 @@ function buildGrepArgvForRepo(repoDir, paths, parsed, combined, execRepo, getGra
     for (const ex of uniqueExts) argv.push('--ext', ex);
     if (hasDash) argv.push('--', ...combined.patterns);
     const exactKey = `cmd:${normalizeRelFile(absGraph)}:${argv.join('\0')}`;
-    if (agyState?.seenSearchKeys?.length && agyState.seenSearchKeys.some((k) => typeof k === 'string' && k.replace(/\\/g, '/') === exactKey)) return null;
+    if (agyState?.seenSearchKeys?.length) {
+        const digest = promptDigest(exactKey);
+        if (agyState.seenSearchKeys.some((k) => typeof k === 'string' && (k === digest || k.replace(/\\/g, '/') === exactKey))) return null;
+    }
     return argv;
 }
 
@@ -799,7 +814,7 @@ const appendSessionToArgv = (argv, cleanSid) => {
 };
 
 function resolveSearchSpec(tokens, execRepo, graphRepo, getGraph, agyState, tailPipe, { allowMultiRepo = false, cleanSid = '' } = {}) {
-    if (tailPipe && (tailPipe.tailLines !== null || tailPipe.tailPlusStart !== null || tailPipe.sedRanges || tailPipe.countLines)) return null;
+    if (tailPipe && (tailPipe.sorted || tailPipe.tailLines !== null || tailPipe.tailPlusStart !== null || tailPipe.sedRanges || tailPipe.countLines)) return null;
     const parsed = parseGrepLikeArgs(tokens);
     if (!parsed) return null;
     const rawPaths = parsed.globDirs.length ? (parsed.paths.length ? parsed.paths.filter((p) => p !== '.' && p !== './').concat(parsed.globDirs) : parsed.globDirs) : parsed.paths;
@@ -834,11 +849,10 @@ function resolveSearchSpec(tokens, execRepo, graphRepo, getGraph, agyState, tail
 
 function tryRewriteGitLogCommand(tokens, execRepo = null, repoRoot = null) {
     if (tokens[0] !== 'git' || tokens[1] !== 'log') return null;
-    if (tokens.some((t, i) => /^-\d+$/.test(t) || t === '-n' || t.startsWith('--max-count') || (i > 1 && tokens[i - 1] === '-n' && /^\d+$/.test(t)))) return null;
+    if (tokens.some((t, i) => /^-\d+$/.test(t) || t === '-n' || /^-n\d+$/.test(t) || t.startsWith('--max-count') || t.startsWith('-L') || (i > 1 && tokens[i - 1] === '-n' && /^\d+$/.test(t)))) return null;
     const envPrefix = execRepo && repoRoot && resolve(execRepo) !== resolve(repoRoot) ? `env -C ${quoteShellToken(execRepo)} ` : '';
     const insertExtra = (extra) => {
-        const dd = tokens.indexOf('--');
-        const out = dd >= 0 ? [...tokens.slice(0, dd), ...extra, ...tokens.slice(dd)] : [...tokens, ...extra];
+        const out = [...tokens.slice(0, 2), ...extra, ...tokens.slice(2)];
         return `${envPrefix}${out.map(quoteShellToken).join(' ')}`;
     };
     if (tokens.includes('-p') || tokens.includes('--patch')) return insertExtra(['-n', '3']);
@@ -846,11 +860,12 @@ function tryRewriteGitLogCommand(tokens, execRepo = null, repoRoot = null) {
     return insertExtra(tokens.some((t) => /^(?:--(?:oneline|stat|shortstat|numstat|name-only|name-status)$|--(?:format|pretty))/.test(t)) ? ['-n', '15'] : ['--oneline', '-n', '15']);
 }
 
-export function rewriteChainedExplorationToBatch(cmd, { repoRoot, sessionId = null, getGraph = null, agyState = null, geminiProfile = true } = {}) {
+export function rewriteChainedExplorationToBatch(cmd, { repoRoot, execCwd = null, sessionId = null, getGraph = null, agyState = null } = {}) {
     if (typeof cmd !== 'string' || (!cmd.includes('&&') && !cmd.includes(';')) || cmd.includes('\n')) return null;
     const segments = splitShellSegments(cmd, 'explore');
     if (!segments || segments.length < 2) return null;
-    let curExec = repoRoot ? resolve(repoRoot) : null, sharedRepo = null, sawRewritten = false;
+    const startDir = execCwd || repoRoot;
+    let curExec = startDir ? resolve(startDir) : null, sharedRepo = null, sawRewritten = false;
     const cleanSid = normalizeSessionId(sessionId), batchItems = [];
     for (const seg of segments) {
         const ut = unwrapHarmlessShellTail(seg), rawToks = ut ? tokenizeShellSegment(ut.cmd) : null;
@@ -874,7 +889,7 @@ export function rewriteChainedExplorationToBatch(cmd, { repoRoot, sessionId = nu
             itemArgv = cleanSid && !hasSess ? appendSessionToArgv(pParsed.argv, cleanSid) : pParsed.argv;
             itemRepo = segGraph;
         } else {
-            const built = tryBuildFileSliceArgv(u.rest, segExec, segGraph, geminiProfile, ut.tailPipe)
+            const built = tryBuildFileSliceArgv(u.rest, segExec, segGraph, ut.tailPipe)
                 ?? resolveSearchSpec(u.rest, segExec, segGraph, getGraph, agyState, ut.tailPipe);
             if (!built?.argv) return null;
             itemArgv = appendSessionToArgv(built.argv, cleanSid);
@@ -892,20 +907,21 @@ export function rewriteChainedExplorationToBatch(cmd, { repoRoot, sessionId = nu
         : formatPlexerEnvCmd(sharedRepo, ['_batch', Buffer.from(JSON.stringify(batchItems), 'utf8').toString('base64url')]);
 }
 
-export function rewriteShellExplorationCommand(cmd, { repoRoot, sessionId = null, getGraph = null, agyState = null, geminiProfile = true } = {}) {
+export function rewriteShellExplorationCommand(cmd, { repoRoot, execCwd = null, sessionId = null, getGraph = null, agyState = null } = {}) {
     if (typeof cmd !== 'string' || !cmd.trim() || cmd.includes('\n')) return null;
-    const r = resolveLeadingCdAndExecTokens(cmd, repoRoot, { allowHarmlessTail: true });
+    const startDir = execCwd || repoRoot;
+    const r = resolveLeadingCdAndExecTokens(cmd, startDir, { allowHarmlessTail: true });
     if (!r?.execRepo || !r.graphRepo) return null;
     const cleanSid = normalizeSessionId(sessionId);
-    const slice = tryBuildFileSliceArgv(r.tokens, r.execRepo, r.graphRepo, geminiProfile, r.tailPipe);
+    const slice = tryBuildFileSliceArgv(r.tokens, r.execRepo, r.graphRepo, r.tailPipe);
     if (slice) return formatPlexerEnvCmd(slice.graphRepo, appendSessionToArgv(slice.argv, cleanSid));
     const search = resolveSearchSpec(r.tokens, r.execRepo, r.graphRepo, getGraph, agyState, r.tailPipe, { allowMultiRepo: true, cleanSid });
     if (search) return search.kind === 'multi' ? search.cmd : formatPlexerEnvCmd(search.graphRepo, appendSessionToArgv(search.argv, cleanSid));
-    return !r.tailPipe && existsSync(contextDirFor(r.graphRepo)) ? tryRewriteGitLogCommand(r.tokens, r.execRepo, repoRoot) : null;
+    return !r.tailPipe && existsSync(contextDirFor(r.graphRepo)) ? tryRewriteGitLogCommand(r.tokens, r.execRepo, startDir) : null;
 }
 
 function classifyCommandSearch(cmd, repoRoot) {
-    const empty = { isBroadSearch: false, searchKey: null, diffKey: null };
+    const empty = { searchKey: null, diffKey: null };
     const r = typeof cmd === 'string' && cmd.trim() ? resolveLeadingCdAndExecTokens(cmd, repoRoot, { allowHarmlessTail: true }) : null;
     if (!r) return empty;
     const repoKey = normalizeRelFile(resolve(r.graphRepo || repoRoot || ''));
@@ -920,47 +936,13 @@ function classifyCommandSearch(cmd, repoRoot) {
             if (a === '--session' || a === '--dir') { i++; continue; }
             if (!a.startsWith('--session=') && !a.startsWith('--dir=') && a !== '--no-refresh') cleanArgv.push(a);
         }
-        return { isBroadSearch: BROAD_SEARCH_SUBCOMMANDS.has(cleanArgv[0]), searchKey: DEDUP_SEARCH_SUBCOMMANDS.has(cleanArgv[0]) ? `cmd:${repoKey}:${cleanArgv.join('\0')}${tailTag}` : null, diffKey: null };
+        return { searchKey: DEDUP_SEARCH_SUBCOMMANDS.has(cleanArgv[0]) ? `cmd:${repoKey}:${cleanArgv.join('\0')}${tailTag}` : null, diffKey: null };
     }
     const [prog, sub] = r.tokens;
-    if (prog === 'git' && sub === 'diff') return { isBroadSearch: false, searchKey: null, diffKey: `git-diff:${repoKey}:${r.tokens.slice(2).filter((t) => t !== '--no-pager').join('\0')}${tailTag}` };
-    if (prog === 'git' && (sub === 'grep' || sub === 'log')) return { isBroadSearch: true, searchKey: sub === 'grep' ? `git-grep:${repoKey}:${r.tokens.slice(2).join('\0')}${tailTag}` : null, diffKey: null };
-    if (/^(?:e?grep|fgrep|rg|find)$/.test(prog)) return { isBroadSearch: true, searchKey: prog === 'find' ? null : `raw-grep:${repoKey}:${r.tokens.join('\0')}${tailTag}`, diffKey: null };
+    if (prog === 'git' && sub === 'diff') return { searchKey: null, diffKey: `git-diff:${repoKey}:${r.tokens.slice(2).filter((t) => t !== '--no-pager').join('\0')}${tailTag}` };
+    if (prog === 'git' && (sub === 'grep' || sub === 'log')) return { searchKey: sub === 'grep' ? `git-grep:${repoKey}:${r.tokens.slice(2).join('\0')}${tailTag}` : null, diffKey: null };
+    if (/^(?:e?grep|fgrep|rg|find)$/.test(prog)) return { searchKey: prog === 'find' ? null : `raw-grep:${repoKey}:${r.tokens.join('\0')}${tailTag}`, diffKey: null };
     return empty;
-}
-
-function areEditTargetsSeen(agyState, relPrefix = '', repoRoot = '') {
-    const targets = (agyState?.planTargetFiles?.length ? agyState.planTargetFiles : agyState?.editTargetFiles ?? []).filter(Boolean);
-    if (!targets.length || !agyState?.seenSpans) return false;
-    return targets.every((t) => {
-        const rel = normalizeRelFile(t);
-        if (repoRoot) {
-            const abs = resolve(repoRoot, rel);
-            if (relPrefix) invalidateSpanIfModified(agyState, `${relPrefix}${rel}`, abs);
-            invalidateSpanIfModified(agyState, rel, abs);
-        }
-        const raw = agyState.seenSpans[relPrefix ? `${relPrefix}${rel}` : rel] ?? agyState.seenSpans[rel];
-        const sorted = Array.isArray(raw) ? raw.filter((p) => Array.isArray(p) && p.length >= 2 && Number(p[0]) >= 1 && Number(p[1]) >= Number(p[0])).map((p) => [Number(p[0]), Number(p[1])]).sort((a, b) => a[0] - b[0]) : [];
-        if (!sorted.length) return false;
-        let covered = 0, [cs, ce] = sorted[0];
-        for (let i = 1; i < sorted.length; i++) {
-            if (sorted[i][0] <= ce + 1) ce = Math.max(ce, sorted[i][1]);
-            else { covered += ce - cs + 1; [cs, ce] = sorted[i]; }
-        }
-        covered += ce - cs + 1;
-        if (covered >= 15) return true;
-        if (!repoRoot) return false;
-        const loaded = readTextLinesSafe(resolve(repoRoot, rel));
-        return Boolean(loaded?.lines.length && covered >= loaded.lines.length);
-    });
-}
-
-export function trackPreEditTurn(agyState, toolName, nowMs) {
-    if (!agyState || typeof agyState !== 'object') return;
-    if (EDIT_TOOL_RE.test(toolName)) { agyState.editedInPrompt = true; return; }
-    if (!agyState.isEditPrompt || agyState.editedInPrompt || agyState.orchestratorPhase === 'plan') return;
-    if (!agyState.lastPreEditToolAtMs || Math.abs(nowMs - Number(agyState.lastPreEditToolAtMs)) > 2500) agyState.preEditToolTurns = (Number(agyState.preEditToolTurns) || 0) + 1;
-    agyState.lastPreEditToolAtMs = nowMs;
 }
 
 export function recordBlockedKey(agyState, listKey, lastKey, value) {
@@ -978,6 +960,7 @@ function consumeBlockedSearchKey(agyState, key) {
 }
 
 function denyOnceThenAllow(agyState, key, reason) {
+    key = promptDigest(key);
     if (agyState?.lastBlockedSearchKey === key || agyState?.blockedSearchKeys?.includes(key)) {
         consumeBlockedSearchKey(agyState, key);
         return null;
@@ -1003,7 +986,6 @@ function detectShellSourceEditInSegment(tokens, execRepo, graphRepo, indexedSet,
         for (let i = 1; i < tokens.length; i++) {
             const t = tokens[i];
             if (t === '--') { posArgs.push(...tokens.slice(i + 1)); break; }
-            if (!isPerl && (t === '-n' || t === '--quiet' || t === '--silent')) return [];
             if (t === '--in-place' || t.startsWith('--in-place=') || (isPerl ? /^-[^-]*i/.test(t) : (t === '-i' || /^-(?:[A-Za-z]*i[A-Za-z]*|i.*)$/.test(t)))) {
                 inPlace = true; if (isPerl && t.includes('e')) sawScript = true;
             } else if ((isPerl ? (t === '-e' || t === '-E') : (t === '-e' || t === '-f')) && i + 1 < tokens.length) {
@@ -1037,8 +1019,24 @@ function detectShellSourceEditInSegment(tokens, execRepo, graphRepo, indexedSet,
     if (!code || !(isNode ? NODE_INLINE_WRITE_RE : PY_INLINE_WRITE_RE).test(code)) return [];
     return detectInlineWriteIndexedFiles({ code, extraArgs }, isNode, {
         resolveTarget: resTarget,
-        extractFallback: (c, extra) => [...new Set([...extra, ...[...c.matchAll(/(['"])((?:\\.|(?!\1).){1,240})\1/g)].map((m) => m[2])].map(resTarget).filter(Boolean))],
+        extractFallback: (c, extra) => [...new Set([...extra, ...[...c.matchAll(/(['"])((?:\\.|(?!\1|\\).){1,240})\1/g)].map((m) => m[2])].map(resTarget).filter(Boolean))],
     });
+}
+
+function extractUnquotedRedirectTargets(seg) {
+    const targets = [];
+    scanShellOutsideQuotes(seg, (_state, s, i, ch) => {
+        if (ch !== '>') return null;
+        const prev = i > 0 ? s[i - 1] : '';
+        if (prev === '>' || prev === '&') return null;
+        if (/[0-9]/.test(prev) && (i === 1 || /[\s|;&]/.test(s[i - 2]))) return null;
+        const m = /^>{1,2}\s*(?!&)(?:'([^']+)'|"([^"]+)"|([^\s;&|'"<>]+))/.exec(s.slice(i));
+        if (!m) return null;
+        const raw = m[1] ?? m[2] ?? m[3] ?? '';
+        if (raw && raw !== '/dev/null') targets.push(raw);
+        return i + m[0].length - 1;
+    }, { checkDquoteExpand: false });
+    return targets;
 }
 
 export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {}) {
@@ -1068,9 +1066,8 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
         const indexedSet = getIndexed(segGraph);
         if (!indexedSet?.size) continue;
         if (includeRedirects && seg.includes('>')) {
-            for (const m of seg.matchAll(/(?:^|[^0-9&>])>{1,2}\s*(?!&)(?:'([^']+)'|"([^"]+)"|([^\s;&|'"<>]+))/g)) {
-                const raw = m[1] ?? m[2] ?? m[3] ?? '';
-                const hit = raw && raw !== '/dev/null' ? resolveIndexedTargetArg(raw, segExec, segGraph, indexedSet) : null;
+            for (const raw of extractUnquotedRedirectTargets(seg)) {
+                const hit = resolveIndexedTargetArg(raw, segExec, segGraph, indexedSet);
                 if (hit) hits.add(hit);
             }
         }
@@ -1079,11 +1076,31 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
     return hits.size ? { repoKey: normalizeRelFile(resolve(activeGraphRepo)), files: [...hits].sort() } : null;
 }
 
-export function evaluateSearchAndGatePreTool({ toolName, toolArgs, effectiveCmd = null, repoRoot = '', relPrefix = '', agyState = null, geminiProfile = true, getGraph = null, isReadOnlySubagent = false, nowMs = Date.now() }) {
-    if (agyState) trackPreEditTurn(agyState, toolName, nowMs);
-    const isShell = /^(?:run_command|Bash|run_shell_command|shell)$/i.test(toolName);
-    const rawCmd = isShell ? (effectiveCmd ?? unquoteCommandLine(toolArgs?.CommandLine ?? toolArgs?.command)) : null;
-    if (geminiProfile && isShell && rawCmd && agyState) {
+export function detectShellSourceRead(cmd, repoRoot, execCwd = null) {
+    if (typeof cmd !== 'string' || !cmd.trim() || !repoRoot) return null;
+    if (/\bplexer(?:\.js)?\b/.test(cmd)) return null;
+    const segments = splitSafeChainedCommands(cmd);
+    if (!segments || segments.length !== 1) return null;
+    const unwrapped = unwrapHarmlessShellTail(segments[0]);
+    if (!unwrapped?.cmd) return null;
+    const rawToks = tokenizeShellSegment(unwrapped.cmd);
+    if (!rawToks?.length) return null;
+    const execRepo = execCwd ? resolve(execCwd) : resolve(repoRoot);
+    const built = tryBuildFileSliceArgv(rawToks, execRepo, resolve(repoRoot), unwrapped.tailPipe);
+    if (!built?.argv?.length || built.argv[0] !== 'read') return null;
+    const spans = [];
+    for (const spec of built.argv.slice(1)) {
+        const m = /^(.+):L(\d+)-L(\d+)$/.exec(String(spec));
+        if (!m) continue;
+        spans.push({ rel: normalizeRelFile(m[1]), start: Number(m[2]), end: Number(m[3]) });
+    }
+    return spans.length ? { repoRoot: built.graphRepo || resolve(repoRoot), spans } : null;
+}
+
+export function evaluateSearchAndGatePreTool({ toolName, toolArgs, effectiveCmd = null, repoRoot = '', agyState = null, getGraph = null }) {
+    const isShell = SHELL_TOOL_RE.test(toolName);
+    const rawCmd = isShell ? (effectiveCmd ?? unquoteCommandLine(toolArgs?.CommandLine ?? toolArgs?.command ?? toolArgs?.cmd)) : null;
+    if (isShell && rawCmd && agyState) {
         const shellEdit = detectShellSourceEdit(rawCmd, repoRoot, getGraph);
         if (shellEdit) {
             const targetList = shellEdit.files.join(', ');
@@ -1095,23 +1112,14 @@ export function evaluateSearchAndGatePreTool({ toolName, toolArgs, effectiveCmd 
             if (deny) return deny;
         }
     }
-    const searchInfo = isShell ? classifyCommandSearch(rawCmd, repoRoot) : (NATIVE_BROAD_SEARCH_TOOL_RE.test(toolName)
+    const searchInfo = isShell ? classifyCommandSearch(rawCmd, repoRoot) : (SEARCH_TOOL_RE.test(toolName)
         ? {
-            isBroadSearch: true, diffKey: null,
+            diffKey: null,
             searchKey: `native:${toolName.toLowerCase()}:${normalizeRelFile(resolve(repoRoot || ''))}:${unquoteArg(toolArgs?.SearchDirectory ?? toolArgs?.SearchPath ?? toolArgs?.path ?? '')}:${String(toolArgs?.Query ?? toolArgs?.Pattern ?? toolArgs?.pattern ?? '')}:${Boolean(toolArgs?.MatchPerLine === false ? false : toolArgs?.IsRegex === false || toolArgs?.fixed)}`,
         }
-        : { isBroadSearch: false, searchKey: null, diffKey: null });
-    const turnLimit = agyState?.orchestratorPhase === 'execute' ? 3 : 6;
-    if (searchInfo.isBroadSearch && !isReadOnlySubagent && !agyState?.isReadOnlySubagent && agyState?.isEditPrompt && !agyState.editedInPrompt && agyState.orchestratorPhase !== 'plan'
-        && (Number(agyState.preEditToolTurns) || 0) >= turnLimit && areEditTargetsSeen(agyState, relPrefix, repoRoot)) {
-        const targetPool = agyState.planTargetFiles?.length ? agyState.planTargetFiles : agyState.editTargetFiles;
-        const isUnconfirmedHigh = /(?:^|[-_\s(])(?:xhigh|extra|high)(?:$|[)\s_-])/i.test(String(agyState.lastObservedModel ?? '')) && agyState.orchestratorPhase !== 'execute';
-        return {
-            decision: 'allow',
-            additionalContext: `[plexer] Exploration budget reached (${agyState.preEditToolTurns} pre-edit turns, 0 edits) and localized target files (${targetPool.join(', ')}) are already in context. ${isUnconfirmedHigh ? 'Apply your edits (or call `exit_plan_mode` if in plan mode) now' : 'Apply your edits now'}; targeted file reads on a specific unseen file/symbol and build/test commands remain allowed.`,
-        };
-    }
+        : { searchKey: null, diffKey: null });
     if (searchInfo.diffKey && agyState) {
+        searchInfo.diffKey = promptDigest(searchInfo.diffKey);
         const curEditSeq = Number(agyState.editSeq) || 0;
         if (agyState.lastGitDiffKey === searchInfo.diffKey && Number(agyState.lastGitDiffEditSeq) === curEditSeq) {
             return denyOnceThenAllow(agyState, searchInfo.diffKey, '[plexer] No files have been modified since your previous git diff — reuse the diff already in context (or retry once to force re-running).');
@@ -1121,6 +1129,7 @@ export function evaluateSearchAndGatePreTool({ toolName, toolArgs, effectiveCmd 
         consumeBlockedSearchKey(agyState, searchInfo.diffKey);
     }
     if (searchInfo.searchKey && agyState) {
+        searchInfo.searchKey = promptDigest(searchInfo.searchKey);
         const seen = Array.isArray(agyState.seenSearchKeys) ? agyState.seenSearchKeys : [];
         if (seen.includes(searchInfo.searchKey)) {
             return denyOnceThenAllow(agyState, searchInfo.searchKey, '[plexer] Identical search already ran earlier in this session with no intervening file edits — reuse those results directly (or retry once to force re-running).');

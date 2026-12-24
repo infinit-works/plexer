@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { writeFileAtomic } from '../util/fs.js';
 
 export const PLEXER_START = '<!-- plexer:start -->';
 export const PLEXER_END = '<!-- plexer:end -->';
@@ -13,7 +14,7 @@ function fencedBlock(body, eol = '\n') {
 export function upsertSection(filePath, body) {
     if (!existsSync(filePath)) {
         mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(filePath, `${fencedBlock(body, '\n')}\n`);
+        writeFileAtomic(filePath, `${fencedBlock(body, '\n')}\n`);
         return { action: 'created' };
     }
     const text = readFileSync(filePath, 'utf8');
@@ -25,11 +26,11 @@ export function upsertSection(filePath, body) {
     if (s !== -1) {
         if (e !== -1 && lines.slice(s, e + 1).join('\n') === fencedBlock(body, '\n')) return { action: 'unchanged' };
         const end = e !== -1 ? e + 1 : s + 1;
-        writeFileSync(filePath, [...lines.slice(0, s), ...block.split(eol), ...lines.slice(end)].join(eol));
+        writeFileAtomic(filePath, [...lines.slice(0, s), ...block.split(eol), ...lines.slice(end)].join(eol));
         return { action: 'replaced' };
     }
     const doubleEol = eol + eol;
     const sep = text.endsWith(doubleEol) ? '' : text.endsWith(eol) ? eol : doubleEol;
-    writeFileSync(filePath, `${text}${sep}${block}${eol}`);
+    writeFileAtomic(filePath, `${text}${sep}${block}${eol}`);
     return { action: 'appended' };
 }

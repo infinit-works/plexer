@@ -1,16 +1,20 @@
-import { buildPortableRunnerProbe, formatPlexerHookCommand, isPlexerEntry } from '../util/config-write.js';
+import { formatHostHookCommand, formatPlexerHookCommand, projectDirExpression, withoutPlexerHooks } from '../util/config-write.js';
 
-const SL_CMD = formatPlexerHookCommand('${CLAUDE_PROJECT_DIR:-.}/.claude/helpers/plexer-statusline.cjs', '', { fallbackJson: '' });
+const PROJECT_DIR = projectDirExpression('CLAUDE');
+const REPO_HELPERS = `${PROJECT_DIR}/.claude/helpers`;
+const SL_CMD = formatPlexerHookCommand(`${REPO_HELPERS}/plexer-statusline.cjs`, '', { fallbackJson: '' });
 const FOOTER = 'plexer/[\\w./-]+\\.md';
 const ALLOW_ENTRIES = ['Bash(plexer:*)', 'Bash(npx plexer:*)', 'Bash(npx @plexer/cli:*)'];
-const REPO_HELPERS = '${CLAUDE_PROJECT_DIR:-.}/.claude/helpers';
-const RUNNER_PROBE = buildPortableRunnerProbe('${CLAUDE_PROJECT_DIR:-.}');
 
-function hookCmd(arg, helpers = REPO_HELPERS) {
-    const shimExpr = `${helpers}/plexer-hooks.cjs`;
-    const fallback = formatPlexerHookCommand(shimExpr, arg);
-    if (process.platform === 'win32') return fallback;
-    return `${RUNNER_PROBE}; if [ -n "$_r" ]; then exec sh "$_r" "${shimExpr}"${arg ? ` ${arg}` : ''}; fi; ${fallback}`;
+function hookCmd(arg, helpers = REPO_HELPERS, platform = process.platform) {
+    const isLiteral = helpers !== REPO_HELPERS;
+    return formatHostHookCommand(`${helpers}/plexer-hooks.cjs`, arg, {
+        portable: true,
+        literal: isLiteral,
+        projectDirExpr: PROJECT_DIR,
+        quoteArg: false,
+        platform,
+    });
 }
 
 const HOOK_SPECS = [
@@ -23,10 +27,10 @@ const HOOK_SPECS = [
     ['Stop', null, 'stop', 8],
 ];
 
-function plexerBlocks(helpers) {
+function plexerBlocks(helpers, platform = process.platform) {
     const out = {};
     for (const [event, matcher, arg, timeout] of HOOK_SPECS) {
-        const block = { hooks: [{ type: 'command', command: hookCmd(arg, helpers), timeout }] };
+        const block = { hooks: [{ type: 'command', command: hookCmd(arg, helpers, platform), timeout }] };
         if (matcher) block.matcher = matcher;
         (out[event] ??= []).push(block);
     }
@@ -34,7 +38,7 @@ function plexerBlocks(helpers) {
 }
 
 export const isPlexerAllowEntry = (entry) => /^Bash\((?:plexer|npx (?:plexer|@plexer\/cli))(?::|\))/.test(String(entry));
-export const isPlexerFooterRegex = (re) => String(re).includes('plexer/');
+export const isPlexerFooterRegex = (re) => String(re) === FOOTER;
 export const isPlexerStatusline = (value) => Boolean(value && typeof value === 'object' && typeof value.command === 'string' && value.command.includes('plexer-statusline.cjs'));
 
 export function statuslineWanted(opts = {}) {
@@ -68,11 +72,11 @@ export function mergePlexerSettings(existing, opts = {}) {
     return { merged, warnings };
 }
 
-export function mergePlexerHooks(existing, helpers) {
+export function mergePlexerHooks(existing, helpers, opts = {}) {
     const merged = { ...(existing ?? {}), hooks: { ...(existing?.hooks ?? {}) } };
-    for (const [event, blocks] of Object.entries(plexerBlocks(helpers))) {
+    for (const [event, blocks] of Object.entries(plexerBlocks(helpers, opts?.platform ?? process.platform))) {
         const prior = Array.isArray(merged.hooks[event]) ? merged.hooks[event] : [];
-        merged.hooks[event] = [...prior.filter((e) => !isPlexerEntry(e)), ...blocks];
+        merged.hooks[event] = [...withoutPlexerHooks(prior), ...blocks];
     }
     return { merged };
 }

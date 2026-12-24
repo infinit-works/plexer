@@ -24,7 +24,7 @@ export function isIgnoredTestDriftLink(editedIsTest, relation, refKind = '') {
     if (!editedIsTest) return false;
     return TEST_SOFT_DRIFT_RELATIONS.has(relation) || String(refKind || '').startsWith('dynamic_import');
 }
-const NON_CONTRACT_DATA_PATH_RE = /(?:^|\/)(?:archive|archives|fixtures|__fixtures__|testdata|__snapshots__|snapshots|reports|coverage|logs|examples?|samples?|demos?|bench|benchmarks?|tests?|__tests__|specs?|docs\/(?:changes|blog|news|changelog|releases?))\//i;
+const NON_CONTRACT_DATA_PATH_RE = /(?:^|\/)(?:archive|archives|fixtures|__fixtures__|testdata|__snapshots__|snapshots|reports|coverage|logs|examples?|samples?|demos?|bench|benchmarks?|tests?|__tests__|spec|docs\/(?:changes|blog|news|changelog|releases?))\//i;
 const NON_CONTRACT_DATA_FILE_RE = /(?:^|\/)(?:results[-_.][^/]*|package-lock|npm-shrinkwrap|pnpm-lock|yarn\.lock|composer\.lock)\.json$|(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|MIGRAT(?:ING|ION)[^/]*|RELEASE[-_]?NOTES|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|AUTHORS|CONTRIBUTORS|LICENSE)(?:\.[^/]*)?$/i;
 const GENERIC_ROOT_README_RE = /^readme(?:\.[a-z0-9]+)?$/i;
 
@@ -113,10 +113,13 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
     };
 
     for (const l of collectTransitiveIncomingArtifactLinks(graph, targetSet, byId)) {
-        const srcPath = normalizeRelFile(l.sourceNode?.path ?? (typeof l.source === 'string' && !l.source.includes('::') ? l.source : ''));
+        const isOut = l.direction === 'out';
+        const peerNode = isOut ? l.targetNode : l.sourceNode;
+        const peerRaw = isOut ? l.target : l.source;
+        const peerPath = peerPathFromEdgeEndpoint(peerRaw, peerNode);
         mergeCand({
-            path: srcPath, relation: l.relation, hop: l.hop ?? 1, via: l.via, rawRef: l.rawRef,
-            refKind: l.refKind, targetNode: l.targetNode ?? null, siteLine: l.sites?.[0] ?? null,
+            path: peerPath, relation: l.relation, hop: l.hop ?? 1, via: l.via, rawRef: l.rawRef,
+            refKind: l.refKind, targetNode: isOut ? (l.sourceNode ?? null) : (l.targetNode ?? null), siteLine: isOut ? null : (l.sites?.[0] ?? null),
         });
     }
 
@@ -147,8 +150,30 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
         for (const id of targetSet) { scanEdges(graph._inEdges?.get(id)); scanEdges(graph._outEdges?.get(id)); }
     } else scanEdges(graph.edges);
 
-    const all = [...bestByPath.values()].sort((a, b) => a.rank - b.rank || a.hop - b.hop || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const runtime = all.filter((item) => item.isRuntime);
+    const sqlSortKey = (p) => {
+        if (!/\.sql$/i.test(p)) return 0;
+        const m = /(?:^|\/)migrations?\/(\d+)/i.exec(p);
+        if (!m) return -1_000_000; // views, rollups, seed scripts before historical init migrations
+        return -Number(m[1]); // newest migration number first
+    };
+    const all = [...bestByPath.values()].sort((a, b) =>
+        a.rank - b.rank
+        || a.hop - b.hop
+        || (a.relation === 'schema_link' && b.relation === 'schema_link' ? sqlSortKey(a.path) - sqlSortKey(b.path) : 0)
+        || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const rawRuntime = all.filter((item) => item.isRuntime);
+    let runtime = rawRuntime;
+    if (!opts.includeAllMigrations) {
+        const seenMigDirs = new Set();
+        runtime = rawRuntime.filter((item) => {
+            const m = /^((?:.*\/)?migrations?)\/\d+[^/]*\.sql$/i.exec(item.path);
+            if (!m) return true;
+            const key = m[1].toLowerCase();
+            if (seenMigDirs.has(key)) return false;
+            seenMigDirs.add(key);
+            return true;
+        });
+    }
     const docs = all.filter((item) => !item.isRuntime).map((d) => ({
         ...d,
         exactContract: isExactContractDocAnchor(d),
@@ -157,7 +182,7 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
     }));
     const keptDocs = runtime.length < 2
         ? docs.filter((d) => !GENERIC_ROOT_README_RE.test(d.path) || d.exactContract || d.matchesContext)
-        : docs.filter((d) => d.matchesContext);
+        : docs.filter((d) => d.matchesContext || (!d.broadDoc && d.hop === 2));
     return [...runtime, ...keptDocs].slice(0, Math.max(1, opts.maxItems ?? 3));
 }
 
@@ -166,7 +191,7 @@ function fitPrefixedCoupledList(prefix, items, maxBytes, fallbackPrefix = null) 
     const fmt = (it) => `${it.path}${Number.isInteger(it.siteLine) && it.siteLine > 0 ? `:L${it.siteLine}` : ''} (${it.label})`;
     const build = (pfx) => {
         const kept = [];
-        for (const it of items.slice(0, 3)) {
+        for (const it of items) {
             if (Buffer.byteLength(`${pfx}${[...kept, fmt(it)].join(', ')}`, 'utf8') > maxBytes) break;
             kept.push(fmt(it));
         }

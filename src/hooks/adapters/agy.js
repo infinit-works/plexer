@@ -4,14 +4,14 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { contextDirFor } from '../../util/paths.js';
-import { pickRepoForTargetPath } from '../agy/multi-workspace.js';
+import { pickRepoForTargetPath } from '../agy/workspace-paths.js';
 import {
     activeWorkspaceDirs, emitHookPayload, isEarlyIsolatedBenchCall, isIsolatedBenchDir,
     labelPrefixForRepo, loadAgyContext, resolveToolTargetPath, saveAgyContext,
 } from '../agy-context.js';
 import { parseAgyTranscript } from '../agy-transcript.js';
 import { evaluateAgyPreTool } from '../engine/pre-tool.js';
-import { handleAgyPostEdit, handleAgyPostTool, handleAgyStop } from '../engine/post-tool.js';
+import { appendPendingAdvisory, handleAgyPostEdit, handleAgyPostTool, handleAgyStop } from '../engine/post-tool.js';
 import { lazyTurn0 } from './claude.js';
 
 export { handleAgyPostEdit, handleAgyPostTool, handleAgyStop };
@@ -37,10 +37,8 @@ export function handleAgyPreTool(input, opts = {}) {
         repoRoot: targetRepo, agyState, getGraph: opts.getGraph, lspPool: opts.lspPool,
         relPrefix: labelPrefixForRepo(labelDirs, targetRepo), sessionId: sid, hostKind: 'agy', envFlags: opts.envFlags,
     });
-    if (typeof raw?.additionalContext === 'string' && raw.additionalContext.trim() && agyState && typeof agyState === 'object') {
-        const adv = raw.additionalContext.trim();
-        if (!agyState.pendingAdvisory) agyState.pendingAdvisory = adv;
-        else if (!agyState.pendingAdvisory.includes(adv) && agyState.pendingAdvisory.length < 1000) agyState.pendingAdvisory = `${agyState.pendingAdvisory}\n${adv}`;
+    if (typeof raw?.additionalContext === 'string' && (agyState.pendingAdvisory?.length ?? 0) < 1000) {
+        appendPendingAdvisory(agyState, raw.additionalContext.trim());
     }
     const clean = {
         decision: raw?.decision || 'allow',

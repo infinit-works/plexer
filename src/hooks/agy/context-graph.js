@@ -5,19 +5,32 @@ import { pathToFileURL } from 'node:url';
 import { incomingEdges } from '../format.js';
 import { loadGraphCached } from '../../context/graph-store.js';
 import { isOutsideRelativePath, normalizeRelFile, parsePointerSpan } from '../../util/spans.js';
-import { lruMapSet, tryCloseSync, tryRealpath } from '../../util/fs.js';
+import { isWithinRoot, lruMapSet, tryCloseSync, tryRealpath } from '../../util/fs.js';
 import { readJson } from '../../util/state.js';
 import { agyLastRepoPath, agySessionPath, agyTempDir, readAgySession } from '../session.js';
 import { sqliteWalRevision } from '../../storage/sqlite-store.js';
 import { contextDirFor } from '../../util/paths.js';
+import { isValidConversationId } from '../tool-names.js';
 
 const IGNORED_ROLES = new Set(['narrator', 'monitor']);
 const WRITE_TOOLS = new Set(['write_to_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'edit_file', 'delete_file', 'edit', 'write', 'multiedit']);
 const READ_TOOLS = new Set(['view_file', 'read_file', 'read']);
 const TARGET_KEYS = ['TargetFile', 'AbsolutePath', 'Path', 'path', 'file_path', 'target_file', 'filePath'];
 const STALE_SWARM_ROSTER_MS = 24 * 60 * 60 * 1000;
+const TRANSCRIPT_CHUNK_BYTES = 65536;
+const TRANSCRIPT_MAX_SCAN_BYTES = 4 * 1024 * 1024;
+const MAX_CACHED_TOUCHES = 5000;
+const BRAIN_SCAN_TTL_MS = 5000;
 const transcriptTouchCache = new Map();
 const brainSwarmIndexCache = new Map();
+
+function safeBrainChildPath(appData, convId, ...rest) {
+    if (!isValidConversationId(convId)) return null;
+    const brainDir = join(appData, 'brain');
+    const convDir = join(brainDir, convId);
+    if (!isWithinRoot(convDir, brainDir, { allowEqual: false })) return null;
+    return rest.length ? join(convDir, ...rest) : convDir;
+}
 
 function statMtimeMs(p) {
     try { return Math.round(statSync(p).mtimeMs); } catch { return 0; }
@@ -66,9 +79,23 @@ function toRepoRelPath(rawTarget, repoRoot, realRepoRoot, altRoot = null, indexe
     return best;
 }
 
-function parseTranscriptDelta(transcriptPath, startOffset, endOffset, touches) {
-    const byteLen = endOffset - startOffset;
-    if (byteLen <= 0) return startOffset;
+function recordTouch(touches, touchSeen, kind, rawTarget) {
+    const key = `${kind}\0${rawTarget}`;
+    if (touchSeen.has(key)) return;
+    if (touches.length >= MAX_CACHED_TOUCHES) {
+        const dropped = touches.shift();
+        if (dropped) touchSeen.delete(`${dropped.kind}\0${dropped.rawTarget}`);
+    }
+    touchSeen.add(key);
+    touches.push({ kind, rawTarget });
+}
+
+function parseTranscriptDelta(transcriptPath, startOffset, endOffset, touches, touchSeen) {
+    let effStart = startOffset;
+    if (endOffset - effStart > TRANSCRIPT_MAX_SCAN_BYTES) effStart = endOffset - TRANSCRIPT_MAX_SCAN_BYTES;
+    const skippedHead = effStart > startOffset;
+    const byteLen = endOffset - effStart;
+    if (byteLen <= 0) return endOffset;
     let fd = null;
     const tryLine = (line) => {
         if (!line) return false;
@@ -79,32 +106,42 @@ function parseTranscriptDelta(transcriptPath, startOffset, endOffset, touches) {
                 if (!kind) continue;
                 const args = call?.args ?? call?.arguments ?? call?.input ?? {};
                 const rawTarget = TARGET_KEYS.map((k) => args?.[k]).find((v) => typeof v === 'string' && v.trim())?.trim();
-                if (rawTarget) touches.push({ kind, rawTarget });
+                if (rawTarget) recordTouch(touches, touchSeen, kind, rawTarget);
             }
             return true;
         } catch { return false; }
     };
     try {
         fd = openSync(transcriptPath, 'r');
-        const buf = Buffer.allocUnsafe(byteLen);
+        const chunk = Buffer.alloc(Math.min(TRANSCRIPT_CHUNK_BYTES, byteLen));
+        const parts = [];
         let totalRead = 0;
         while (totalRead < byteLen) {
-            const n = readSync(fd, buf, totalRead, byteLen - totalRead, startOffset + totalRead);
+            const want = Math.min(chunk.length, byteLen - totalRead);
+            const n = readSync(fd, chunk, 0, want, effStart + totalRead);
             if (n <= 0) break;
+            parts.push(Buffer.from(chunk.subarray(0, n)));
             totalRead += n;
         }
-        if (!totalRead) return startOffset;
-        const slice = totalRead === byteLen ? buf : buf.subarray(0, totalRead);
+        if (!totalRead) return effStart;
+        const rawSlice = parts.length === 1 ? parts[0] : Buffer.concat(parts, totalRead);
+        let sliceStart = 0;
+        if (skippedHead) {
+            const firstNl = rawSlice.indexOf(0x0a);
+            if (firstNl === -1) return endOffset;
+            sliceStart = firstNl + 1;
+        }
+        const slice = sliceStart > 0 ? rawSlice.subarray(sliceStart) : rawSlice;
         const lastNl = slice.lastIndexOf(0x0a);
-        let parsedEnd = startOffset;
+        let parsedEnd = effStart + sliceStart;
         if (lastNl !== -1) {
             for (const line of slice.subarray(0, lastNl + 1).toString('utf8').split('\n')) if (line.trim()) tryLine(line);
-            parsedEnd = startOffset + lastNl + 1;
+            parsedEnd = effStart + sliceStart + lastNl + 1;
         }
         const tailBuf = slice.subarray(lastNl + 1);
         if (tailBuf.length) {
             const tailText = tailBuf.toString('utf8').trim();
-            if (!tailText || tryLine(tailText)) parsedEnd = startOffset + totalRead;
+            if (!tailText || tryLine(tailText)) parsedEnd = effStart + totalRead;
         }
         return parsedEnd;
     } catch { return startOffset; }
@@ -119,15 +156,16 @@ function readTranscriptTouchSets(transcriptPath, repoRoot, realRepoRoot, altRoot
     const cached = transcriptTouchCache.get(transcriptPath);
     let touches;
     if (cached && cached.dev === st.dev && cached.ino === st.ino && st.size >= cached.offset) {
-        if (st.size > cached.offset) cached.offset = parseTranscriptDelta(transcriptPath, cached.offset, st.size, cached.touches);
+        if (st.size > cached.offset) cached.offset = parseTranscriptDelta(transcriptPath, cached.offset, st.size, cached.touches, cached.touchSeen);
         cached.mtimeMs = st.mtimeMs;
         cached.size = st.size;
         lruMapSet(transcriptTouchCache, transcriptPath, cached, 64);
         touches = cached.touches;
     } else {
         touches = [];
-        const offset = parseTranscriptDelta(transcriptPath, 0, st.size, touches);
-        lruMapSet(transcriptTouchCache, transcriptPath, { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, offset, touches }, 64);
+        const touchSeen = new Set();
+        const offset = parseTranscriptDelta(transcriptPath, 0, st.size, touches, touchSeen);
+        lruMapSet(transcriptTouchCache, transcriptPath, { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, size: st.size, offset, touches, touchSeen }, 64);
     }
     for (const { kind, rawTarget } of touches) {
         const rel = toRepoRelPath(rawTarget, repoRoot, realRepoRoot, altRoot, indexedRelSet);
@@ -149,18 +187,18 @@ function indexRosterFileMembers(entry, coordinatorId, membersPath, now, includeS
     clearCoord();
     const members = readJson(membersPath)?.members;
     for (const m of members && typeof members === 'object' ? Object.values(members) : []) {
-        if (m?.conversation_id) entry.memberToCoord.set(m.conversation_id, { coordinatorId, membersPath });
+        if (isValidConversationId(m?.conversation_id)) entry.memberToCoord.set(m.conversation_id, { coordinatorId, membersPath });
     }
 }
 
 export function locateSwarmRoster(conversationId, appDataDirsOrOpts, maybeOpts = {}) {
-    if (!conversationId) return null;
+    if (!isValidConversationId(conversationId)) return null;
     const isArr = Array.isArray(appDataDirsOrOpts);
     const opts = isArr ? (maybeOpts ?? {}) : (appDataDirsOrOpts && typeof appDataDirsOrOpts === 'object' ? appDataDirsOrOpts : (maybeOpts ?? {}));
     const appDataDirs = isArr ? appDataDirsOrOpts : (Array.isArray(opts.appDataDirs) ? opts.appDataDirs : findAppDataDirs(opts));
     for (const appData of appDataDirs) {
-        const directMembers = join(appData, 'brain', conversationId, '.system_generated', 'swarm', 'members.json');
-        if (!existsSync(directMembers)) continue;
+        const directMembers = safeBrainChildPath(appData, conversationId, '.system_generated', 'swarm', 'members.json');
+        if (!directMembers || !existsSync(directMembers)) continue;
         const roster = readJson(directMembers);
         if (roster && typeof roster === 'object') return { appData, coordinatorId: conversationId, membersPath: directMembers, roster };
     }
@@ -170,14 +208,20 @@ export function locateSwarmRoster(conversationId, appDataDirsOrOpts, maybeOpts =
         const brainDir = join(appData, 'brain');
         if (!existsSync(brainDir)) continue;
         const dirMtime = statMtimeMs(brainDir);
-        const entry = brainSwarmIndexCache.get(brainDir) ?? brainSwarmIndexCache.set(brainDir, { dirMtime: -1, rosterFiles: new Map(), memberToCoord: new Map() }).get(brainDir);
-        if (entry.dirMtime !== dirMtime) {
+        const entry = brainSwarmIndexCache.get(brainDir) ?? brainSwarmIndexCache.set(brainDir, { dirMtime: -1, scannedAt: 0, rosterFiles: new Map(), memberToCoord: new Map() }).get(brainDir);
+        if (entry.dirMtime !== dirMtime && (entry.scannedAt === 0 || now - entry.scannedAt >= BRAIN_SCAN_TTL_MS)) {
             entry.dirMtime = dirMtime;
-            let ids = [];
-            try { ids = readdirSync(brainDir); } catch { continue; }
-            for (const id of ids) {
-                const mp = join(brainDir, id, '.system_generated', 'swarm', 'members.json');
-                if (existsSync(mp)) indexRosterFileMembers(entry, id, mp, now, includeStale);
+            entry.scannedAt = now;
+            let entries = [];
+            try { entries = readdirSync(brainDir, { withFileTypes: true }); } catch { continue; }
+            for (const dirent of entries) {
+                if (!dirent.isDirectory()) continue;
+                const id = dirent.name;
+                if (!isValidConversationId(id)) continue;
+                const candidate = join(brainDir, id, '.system_generated', 'swarm', 'members.json');
+                if (!existsSync(candidate)) continue;
+                const mp = safeBrainChildPath(appData, id, '.system_generated', 'swarm', 'members.json');
+                if (mp) indexRosterFileMembers(entry, id, mp, now, includeStale);
             }
         }
         for (const mp of [...entry.rosterFiles.keys()]) indexRosterFileMembers(entry, basename(dirname(dirname(dirname(mp)))), mp, now, includeStale);
@@ -206,8 +250,8 @@ export function discoverConversationSwarm(conversationId, repoRoot, opts = {}) {
     const workers = [];
     for (const [name, member] of Object.entries(found.roster?.members ?? {})) {
         if (!member || member.state === 'killed' || IGNORED_ROLES.has(name.toLowerCase()) || IGNORED_ROLES.has(String(member.role ?? '').toLowerCase())) continue;
-        const workerConvId = member.conversation_id || null;
-        const transcriptPath = workerConvId ? join(found.appData, 'brain', workerConvId, '.system_generated', 'logs', 'transcript.jsonl') : null;
+        const workerConvId = isValidConversationId(member.conversation_id) ? member.conversation_id : null;
+        const transcriptPath = workerConvId ? safeBrainChildPath(found.appData, workerConvId, '.system_generated', 'logs', 'transcript.jsonl') : null;
         const { edited, read } = readTranscriptTouchSets(transcriptPath, repoRoot, realRepoRoot, member.workspace_path || member.cwd || null, indexedRelSet);
         const workerAgy = workerConvId ? readAgySession(workerConvId) : null;
         for (const rel of [...(workerAgy?.emittedBlastFiles ?? []), ...(workerAgy?.workingSet?.editedFiles ?? [])]) {
@@ -224,7 +268,7 @@ export function discoverConversationSwarm(conversationId, repoRoot, opts = {}) {
 }
 
 export function findLatestAgySessionForRepo(repoRoot) {
-    const dir = agyTempDir();
+    const dir = agyTempDir({ create: false });
     if (!existsSync(dir)) return { sid: null, state: null };
     const realTarget = tryRealpath(repoRoot), targetPrefix = `${basename(realTarget)}/`;
     let bestSid = null, bestMtime = 0, bestState = null, files = [];
@@ -257,14 +301,15 @@ export function computeSidecarRev({ repoRoot, sid, appDataDirs, skipBrainScan } 
     const walRev = sqliteWalRevision(ctxDir);
     const graphMtime = (walRev ? Math.round(walRev.mtimeMs + walRev.walMtimeMs) : 0)
         + statMtimeMs(join(ctxDir, '.graph', 'wiring.json')) + statMtimeMs(join(ctxDir, '.health', 'state.json'));
-    const sessMtime = sid ? statMtimeMs(agySessionPath(sid)) : statMtimeMs(agyLastRepoPath());
+    const sessMtime = sid ? statMtimeMs(agySessionPath(sid, { create: false })) : statMtimeMs(agyLastRepoPath({ create: false }));
     let swarmMtime = 0;
     if (sid) {
         const found = locateSwarmRoster(sid, findAppDataDirs({ appDataDirs }), { skipBrainScan });
         if (found) {
             swarmMtime = statMtimeMs(found.membersPath);
             for (const m of Object.values(found.roster?.members ?? {})) {
-                if (m?.conversation_id) swarmMtime += statMtimeMs(join(found.appData, 'brain', m.conversation_id, '.system_generated', 'logs', 'transcript.jsonl'));
+                const txPath = safeBrainChildPath(found.appData, m?.conversation_id, '.system_generated', 'logs', 'transcript.jsonl');
+                if (txPath) swarmMtime += statMtimeMs(txPath);
             }
         }
     }
@@ -318,10 +363,10 @@ function recordAgyStateActivity(activity, ctx) {
 
 function recordTranscriptAndSwarmActivity(activity, ctx) {
     const { activeSid, appDataDirs, swarm, resolvedRoot, realRepoRoot, indexedRelSet, coordActor } = ctx;
-    if (activeSid) {
+    if (activeSid && isValidConversationId(activeSid)) {
         for (const appData of findAppDataDirs({ appDataDirs })) {
-            const tx = join(appData, 'brain', activeSid, '.system_generated', 'logs', 'transcript.jsonl');
-            if (!existsSync(tx)) continue;
+            const tx = safeBrainChildPath(appData, activeSid, '.system_generated', 'logs', 'transcript.jsonl');
+            if (!tx || !existsSync(tx)) continue;
             const { edited, read } = readTranscriptTouchSets(tx, resolvedRoot, realRepoRoot, null, indexedRelSet);
             for (const rel of edited) addUniqueActor(ensureActivityEntry(activity, rel).editors, 'coordinator', { ...coordActor, action: 'edited' });
             for (const rel of read) addUniqueActor(ensureActivityEntry(activity, rel).readers, 'coordinator', { ...coordActor, action: 'read' });

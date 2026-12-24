@@ -1,53 +1,55 @@
 /**
  * Lean Turn-0 Orient & PreInvocation Engine (`src/hooks/engine/turn0.js`).
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute, relative, resolve } from 'node:path';
-import { loadGraphCached } from '../../context/graph-store.js';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { invalidateGraphCaches, loadGraphCached, loadGraphFileNodes } from '../../context/graph-store.js';
 import { getOrBuildRepoDossier } from '../../context/dossier.js';
-import { wiringPath } from '../../context/node-file.js';
-import { driftCount, isClean, probeDrift } from '../../graph/fingerprint.js';
+import { envTruthy, wiringPath } from '../../context/node-file.js';
+import { driftCount, hasIncompatibleExtractor, isClean, probeDrift } from '../../graph/fingerprint.js';
 import { ensureFreshGraph } from '../../graph/refresh.js';
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from '../../graph/root.js';
 import { readWorkspaceMeta } from '../../context/workspace-path.js';
-import { sqliteHasGraph } from '../../storage/sqlite-store.js';
+import { openSqliteStore, prepareStmt, sqliteHasGraph } from '../../storage/sqlite-store.js';
 import { buildUniqueRepoLabels, pickRepoForTargetPath, queryMultiWorkspaceContext } from '../agy/multi-workspace.js';
 import { buildPlanExecutionHandoff } from '../agy/plan-handoff.js';
 import { seedForkedSwarmSession } from '../agy/swarm-sync.js';
 import { filterDirsForExternalSubagentPrompt, isReadOnlySubagentInput, stripCliNudges, stripSubagentBoilerplate } from '../agy/subagent.js';
-import { formatWorkingSetAnchor } from '../agy/working-set.js';
-import { loadMiddlewareConfig } from '../../config/middleware.js';
-import { isFileLikeNode } from '../../util/fs.js';
+import { formatWorkingSetAnchor, recordWorkingSetFocus } from '../agy/working-set.js';
+import { expandWorkspaceMetaChildren } from '../agy/workspace-paths.js';
+import { contentHash } from '../../util/id.js';
+import { parseJsonc } from '../../util/jsonc.js';
+import { isFileLikeNode, isWithinRoot, tryStatSync } from '../../util/fs.js';
 import { contextDirFor, fileUriToPath } from '../../util/paths.js';
 import {
-    applySeenSpansFilter, escapeRegExp, invalidateSpanIfModified, isOutsideRelativePath, mergeSpan,
+    applySeenSpansFilter, escapeRegExp, extractInlinedSpansByFile, invalidateSpanIfModified, isOutsideRelativePath, mergeSpan,
     normalizeRelFile, recordEmittedRetrievalTextSpans, stampSeenMtime,
 } from '../../util/spans.js';
 import { truncateUtf8Bytes } from '../../util/truncate.js';
+import { formatLearningHints, queryMatchingLearnings } from '../../storage/learnings.js';
 import { queryPromptContext } from '../claude-hooks.js';
 import { getTerseDirective, shouldEmitTerseDirective } from '../prompt/terse.js';
+import { isHighOrExtraHighEffortInput, isNarrowPrompt, isOrchestratorInput, resolveBudgetTier } from '../prompt/budget.js';
 import {
-    isExtraHighEffortInput, isFastGeminiModelProfile, isGeminiModelProfile,
-    isHighOrExtraHighEffortInput, isNarrowPrompt, isNeonHighModelProfile, isOrchestratorInput,
-} from '../prompt/budget.js';
-import {
-    PLAN_SLASH_RE, READ_ONLY_SLASH_RE, hasNegativeRepoAccessConstraint,
+    PLAN_SLASH_RE, READ_ONLY_SLASH_RE, forbidsRepoReads, hasNegativeRepoAccessConstraint,
     isBroadMultiFileAuditPrompt, isConversationalOrMetaSlashPrompt, isGreenfieldNewFilePrompt,
-    isLikelyEditSessionPrompt, isSyntheticOrMetaPrompt, isTrivialDocOrLocalEditPrompt,
+    definitionLookupName, isLikelyEditSessionPrompt, isLocalDocumentTask, isSyntheticOrMetaPrompt, isTrivialDocOrLocalEditPrompt,
     stripLeadingSlashCommands,
 } from '../prompt/intent.js';
+import { uniqueDefinitionLocation } from '../prompt/claude-pin.js';
 import { capturePreCompactionTargets, extractMetadataContext, extractPathsFromText, stripUserRequestTags } from '../agy-transcript.js';
 import {
-    HOST_KINDS, activeWorkspaceDirs, buildMidLoopHint, emitHookPayload, fitAgyEphemeral,
-    formatAgyUserMarkdown, isEarlyIsolatedBenchCall, isInteractiveAgyAppInput, isIsolatedBenchDir,
+    HOST_KINDS, activeWorkspaceDirs, buildMidLoopHint, emitHookPayload, fitTurnContext,
+    isEarlyIsolatedBenchCall, isIsolatedBenchDir,
     labelPrefixForRepo, loadAgyContext, normalizePromptKey, pruneStaleAgySessions,
-    readAgyPlanExecuteFlag, readEngineSession, resolveHostProjectDir, resolveHostSessionId, saveAgyContext,
+    readAgyPlanExecuteFlag, readEngineSession, resolveHookMiddlewareCfg, resolveHostProjectDir, resolveHostSessionId, saveAgyContext,
 } from '../agy-context.js';
 import { MAX_MID_LOOP_HINTS_PER_SESSION, detectCompactionReset, isMidLoopExhausted, resetSessionForCompaction, writeAgyLastRepo } from '../session.js';
 import { incomingEdges, relevantRetrieval } from '../format.js';
 import { drainPendingLspDiagnostics, readOrientation, triggerBackgroundSync } from './post-tool.js';
 
 const INLINE_REFRESH_BUDGET_MS = 250;
+const DEFINITION_REFRESH_BUDGET_MS = 750;
 const NAMED_DRIFT_REFRESH_BUDGET_MS = 2500;
 const INLINE_REFRESH_MAX_DRIFT_FILES = 3;
 const NAMED_DRIFT_MAX_FILES = 50;
@@ -57,13 +59,9 @@ const EXPLORATORY_REPO_INTENT_RE = /\b(?:architecture|subsystem|pipeline|workflo
 const REPO_REF_RE = /\b(?:this\s+(?:repo(?:sitory)?|codebase|project|service|package|app|workspace|crate|module)|the\s+(?:repo(?:sitory)?|codebase|project)|codebase|repo\s+(?:layout|structure|architecture|map)|in\s+(?:src|lib|pkg|app)\b)\b/i;
 const NON_REPO_PROSE_RE = /^(?:draft|write\s+(?:a|an)\s+(?:blog|post|email|memo|essay|article|tweet)|compare\b|summarize\s+(?:this\s+)?(?:article|paper)|translate\b|brainstorm\s+(?:names|titles|ideas\s+for\s+a\s+blog))/i;
 const PURE_INTERROGATIVE_RE = /^(?:why|how|what|where|when|which|who|is|are|does|do|can|could|would|should)\b/i;
+const FOLLOW_UP_RE = /^(?:please\s+)?(?:continue|keep going|resume|proceed|go ahead|finish (?:it|this)|try again|(?:go (?:ahead )?with|follow|apply|implement|proceed with) (?:your|the|that) (?:recommendations?|suggestions?|plan|approach)|(?:fix|update|check|do) (?:the )?(?:other (?:one|ones)|rest|same|that|it)(?: too| as well)?)[.!\s]*$/i;
 const PLAN_APPROVAL_RE = /^(?:please\s+)?(?:proceed|go\s+ahead|approve[d]?|lgtm|yes|yep|sure|ok(?:ay)?|looks\s+good|ship\s+it|execute(?:\s+(?:it|the\s+plan))?|apply(?:\s+(?:it|the\s+plan))?|implement(?:\s+(?:it|the\s+plan))?)[.!?\s]*$/i;
-const ENV_DISABLE_FLAG_PAIRS = [
-    ['noExecCompress', 'execCompress'], ['noSyntaxGuard', 'syntaxGuard'], ['noDossier', 'dossier'],
-    ['noTurn2Starvation', 'turn2Starvation'], ['noAntiDoublePay', 'antiDoublePayTurn0'], ['noExecCache', 'execCache'],
-];
-
-const ephemeralFitBudget = (cfg, neonHighProfile = false) => (cfg?.qualityProfile === 'high' || neonHighProfile ? 16000 : 12000);
+const ephemeralFitBudget = (cfg, isHigh = false) => (cfg?.qualityProfile === 'high' || isHigh ? 16000 : (cfg?.qualityProfile === 'compact' ? 10000 : 12000));
 
 function promptMentionsDriftedFile(prompt, drift) {
     if (typeof prompt !== 'string' || !prompt.trim() || !drift) return false;
@@ -77,41 +75,74 @@ function promptMentionsDriftedFile(prompt, drift) {
     return false;
 }
 
-function recordTurn0Spans(agyState, text, dirs) {
-    agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === 'object' ? agyState.seenSpans : {};
-    const touchedKeys = recordEmittedRetrievalTextSpans(agyState.seenSpans, text, '');
-    for (const k of touchedKeys) stampSeenMtime(agyState, k, dirs);
-    agyState.turn0SeenKeys = [...touchedKeys];
+const FILE_HIT_HDR_RE = /^\s*\d+\.\s+[^:\r\n]+·\s*file(?:\s*\([^)]*\))?:\s+([^\s:,(]+)(?:\s|,|$)/;
+
+function recordFileHitFencedSpans(seenSpans, text, touchedSet, displayed) {
+    if (!seenSpans || typeof text !== 'string' || !text.includes('· file')) return;
+    let currentFile = '', fenceChar = null, fenceLen = 0, codeBuf = [];
+    const flush = () => {
+        if (currentFile && codeBuf.length > 0) {
+            for (const r of extractInlinedSpansByFile(codeBuf.join('\n'), currentFile)) {
+                mergeSpan(seenSpans, r.file, r.start, r.end);
+                touchedSet.add(r.file);
+                displayed.add(r.file);
+            }
+        }
+        codeBuf = [];
+    };
+    for (const line of text.split(/\r?\n/)) {
+        const m = !fenceChar ? FILE_HIT_HDR_RE.exec(line) : null;
+        if (m?.[1]) {
+            currentFile = normalizeRelFile(m[1]);
+            displayed.add(currentFile);
+            continue;
+        }
+        const fm = /^(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fm) {
+            if (fenceChar) {
+                if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+                    flush(); fenceChar = null; fenceLen = 0;
+                } else {
+                    codeBuf.push(line);
+                }
+            } else if (currentFile) {
+                fenceChar = fm[1][0]; fenceLen = fm[1].length; codeBuf = [];
+            }
+        } else if (fenceChar) codeBuf.push(line);
+        else if (!/^\s/.test(line) && line.trim() !== '') currentFile = '';
+    }
+    if (fenceChar) flush();
 }
 
-function resolveHookMiddlewareCfg(repoRoot, opts) {
-    const ef = opts?.envFlags;
-    const loadOpts = {
-        ...(opts?.globalConfigPath ? { globalPath: opts.globalConfigPath } : {}),
-        ...(ef?.middlewareEnv ? { env: { ...process.env, ...ef.middlewareEnv } } : {}),
-    };
-    const cfg = loadMiddlewareConfig(repoRoot || null, Object.keys(loadOpts).length ? loadOpts : undefined);
-    if (!ef || typeof ef !== 'object') return cfg;
-    for (const [envKey, cfgKey] of ENV_DISABLE_FLAG_PAIRS) if (ef[envKey] === true) cfg[cfgKey] = false;
-    if (typeof ef.terse === 'boolean') cfg.terse = ef.terse;
-    if (typeof ef.midLoop === 'boolean') cfg.midLoop = ef.midLoop;
-    if (typeof ef.exploreGuard === 'boolean') cfg.exploreGuard = ef.exploreGuard;
-    const clampInt = (raw, lo, hi) => (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw)) ? Math.max(lo, Math.min(hi, Math.floor(Number(raw)))) : null);
-    const execMax = clampInt(ef.execMaxBytes, 1500, 32000);
-    if (execMax !== null) cfg.execMaxBytes = execMax;
-    if (typeof ef.qualityProfile === 'string') {
-        const qp = ef.qualityProfile.trim().toLowerCase();
-        if (qp === 'default' || qp === 'high') cfg.qualityProfile = qp;
-    }
-    const editStage1 = clampInt(ef.exploreEditStage1At, 2, 12);
-    if (editStage1 !== null) cfg.exploreEditStage1At = editStage1;
-    const hubMinCallers = clampInt(ef.postEditHubMinCallers, 1, 20);
-    if (hubMinCallers !== null) cfg.postEditHubMinCallers = hubMinCallers;
-    return cfg;
+function recordTurn0Spans(agyState, text, dirs) {
+    agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === 'object' ? agyState.seenSpans : {};
+    const displayed = new Set();
+    const touchedSet = new Set(recordEmittedRetrievalTextSpans(agyState.seenSpans, text, '', displayed));
+    recordFileHitFencedSpans(agyState.seenSpans, text, touchedSet, displayed);
+    // Locations also expire on edits, but only delivered source counts as read.
+    for (const key of touchedSet) displayed.add(key);
+    for (const key of displayed) stampSeenMtime(agyState, key, dirs);
+    agyState.turn0SeenKeys = [...touchedSet];
+}
+
+function verifiedAfterRefresh(result, wsDir, outDir, opts) {
+    if (result?.refreshed) return true;
+    if (result?.refreshed !== false || result.note || result.drift || result.timedOut || envTruthy('PLEXER_NO_REFRESH')) return false;
+    // Another writer may have finished between the initial probe and the lock.
+    // Drop cached graph data and verify against disk before using its result.
+    if (typeof opts.onGraphRefreshed === 'function') opts.onGraphRefreshed(wsDir);
+    else invalidateGraphCaches(outDir);
+    if (!sqliteHasGraph(outDir) && !existsSync(wiringPath(outDir))) return false;
+    const current = probeDrift(wsDir, outDir);
+    return current != null && isClean(current);
 }
 
 export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
-    const budgetMs = opts.inlineRefreshBudgetMs ?? INLINE_REFRESH_BUDGET_MS;
+    const verified = new Set();
+    // A location-only answer requires a verified index. Give a single workspace
+    // time to finish a small refresh without multiplying the wait across roots.
+    const budgetMs = opts.inlineRefreshBudgetMs ?? (workspaceDirs.length === 1 && definitionLookupName(opts.prompt ?? '')
+        ? DEFINITION_REFRESH_BUDGET_MS : INLINE_REFRESH_BUDGET_MS);
     const scheduleBg = (wsDir) => (typeof opts.scheduleRefresh === 'function' ? opts.scheduleRefresh(wsDir) : triggerBackgroundSync(wsDir));
     for (const wsDir of workspaceDirs) {
         if (isIsolatedBenchDir(wsDir, opts.envFlags)) continue;
@@ -121,20 +152,30 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
         try {
             if (!sqliteHasGraph(outDir) && !existsSync(wiringPath(outDir))) {
                 const fresh = await executeLocked();
+                if (verifiedAfterRefresh(fresh, wsDir, outDir, opts)) verified.add(wsDir);
                 if (fresh?.refreshed && typeof opts.onGraphRefreshed === 'function') opts.onGraphRefreshed(wsDir);
                 continue;
             }
             const drift = typeof opts.probeDrift === 'function' ? opts.probeDrift(wsDir, outDir) : probeDrift(wsDir, outDir);
             const namedDrifted = promptMentionsDriftedFile(opts.prompt, drift);
             if (!namedDrifted && typeof opts.hasInFlightRefresh === 'function' && opts.hasInFlightRefresh(wsDir)) continue;
-            if (drift === null || driftCount(drift) > (namedDrifted ? NAMED_DRIFT_MAX_FILES : INLINE_REFRESH_MAX_DRIFT_FILES)) {
+            // A single-root upgrade needs a cold build. Bound it like a named
+            // change and avoid multiplying the wait across a workspace.
+            const upgrade = drift === null && workspaceDirs.length === 1 && hasIncompatibleExtractor(outDir);
+            if (drift === null ? !upgrade
+                : driftCount(drift) > (namedDrifted ? NAMED_DRIFT_MAX_FILES : INLINE_REFRESH_MAX_DRIFT_FILES)) {
                 scheduleBg(wsDir);
                 continue;
             }
-            if (isClean(drift)) continue;
-            const waitMs = namedDrifted ? (opts.namedDriftBudgetMs ?? Math.max(budgetMs, NAMED_DRIFT_REFRESH_BUDGET_MS)) : budgetMs;
+            if (drift && isClean(drift)) { verified.add(wsDir); continue; }
+            const waitMs = namedDrifted || (upgrade && opts.inlineRefreshBudgetMs == null)
+                ? (opts.namedDriftBudgetMs ?? Math.max(budgetMs, NAMED_DRIFT_REFRESH_BUDGET_MS)) : budgetMs;
             let timer = null;
-            const refreshPromise = Promise.resolve().then(executeLocked);
+            // Reuse this synchronous probe only when nothing can yield before
+            // lock acquisition. The graph lock re-probes after any wait.
+            const refreshPromise = opts.withRepoLock || opts.probeDrift || opts.hasInFlightRefresh
+                ? Promise.resolve().then(executeLocked)
+                : ensureFreshGraph(wsDir, { probeDrift: () => drift });
             refreshPromise.then((fresh) => { if (fresh?.refreshed && typeof opts.onGraphRefreshed === 'function') opts.onGraphRefreshed(wsDir); })
                 .catch((err) => { if (process.env.PLEXER_DEBUG) console.error(`[plexer] inline refresh failed (${err?.message ?? err})`); });
             const winner = await Promise.race([
@@ -142,47 +183,49 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
                 new Promise((res) => { timer = setTimeout(() => res({ timedOut: true }), waitMs); timer.unref?.(); }),
             ]);
             if (timer) clearTimeout(timer);
+            if (verifiedAfterRefresh(winner, wsDir, outDir, opts)) verified.add(wsDir);
             if (winner?.timedOut && typeof opts.scheduleRefresh !== 'function') triggerBackgroundSync(wsDir);
         } catch (err) {
             if (process.env.PLEXER_DEBUG) console.error(`[plexer] drift refresh failed (${err?.message ?? err})`);
         }
     }
+    return verified;
 }
 
-function canEmitPendingPlanHandoff(agyState, rawPrompt, isNewPrompt) {
+function canEmitPendingPlanHandoff(agyState, rawPrompt, _isNewPrompt) {
     const trimmed = String(rawPrompt ?? '').trim();
     const suppressed = Boolean(trimmed && (isConversationalOrMetaSlashPrompt(trimmed) || PLAN_SLASH_RE.test(trimmed)));
     return Boolean(!suppressed && (agyState.pendingPlanHandoff || agyState.pendingPlanText)
-        && (!agyState.pendingPlanAwaitApproval || isNewPrompt || agyState.orchestratorPhase === 'execute'));
+        && (!agyState.pendingPlanAwaitApproval || agyState.orchestratorPhase === 'execute' || PLAN_APPROVAL_RE.test(trimmed)));
 }
 
-function hasPendingWorkForTurn(agyState, hasPendingPlanHandoff, opts) {
+function needsPendingContext(agyState, hasPendingPlanHandoff, opts) {
     return Boolean(
-        agyState.pendingAdvisory || agyState.pendingBlastRadius || hasPendingPlanHandoff
+        hasPendingPlanHandoff
         || (opts?.lspPool && agyState.pendingLspFiles?.length > 0)
         || agyState.postCompactWorkingSetReady || agyState.postCompactAnchorFiles?.length > 0
         || (!isMidLoopExhausted(agyState) && agyState.pendingMidLoopFile),
     );
 }
 
-function collectPendingMessages(agyState, badgeInfo = null, { isNewPrompt = false, rawPrompt = '', input = null, workspaceDirs = [], opts = {} } = {}) {
-    const messages = [...drainPendingLspDiagnostics(agyState, opts)];
+function takePendingNotices(agyState, messages = []) {
     if (agyState.pendingAdvisory) { messages.unshift(agyState.pendingAdvisory); agyState.pendingAdvisory = null; }
     if (agyState.pendingBlastRadius) {
-        const m = /blast radius for ([^,]+),/.exec(agyState.pendingBlastRadius.split('\n')[0] || '');
-        if (badgeInfo) badgeInfo.blastFile = m ? m[1].trim() : (agyState.lastTouchedPath || null);
         messages.push(agyState.pendingBlastRadius);
         agyState.pendingBlastRadius = null;
-        agyState.lastRetrievalText = null;
     }
+    return messages;
+}
+
+function collectPendingMessages(agyState, { isNewPrompt = false, rawPrompt = '', input = null, workspaceDirs = [], opts = {} } = {}) {
+    const messages = takePendingNotices(agyState, [...drainPendingLspDiagnostics(agyState, opts)]);
     if (canEmitPendingPlanHandoff(agyState, rawPrompt, isNewPrompt)) {
         if (!agyState.pendingPlanHandoff && agyState.pendingPlanText) {
             const dirs = agyState.pendingPlanWorkspaceDirs?.length ? agyState.pendingPlanWorkspaceDirs : workspaceDirs;
-            const highProfile = isHighOrExtraHighEffortInput(input) || isHighOrExtraHighEffortInput({ modelName: agyState?.plannerModel })
-                || (isOrchestratorInput(input, agyState) && !/(?:^|[-_\s(])(?:low|medium)(?:$|[)\s_-])/i.test(String(input?.modelName ?? agyState?.plannerModel ?? '')));
+            const approved = agyState.orchestratorPhase === 'execute' || !agyState.pendingPlanAwaitApproval || PLAN_APPROVAL_RE.test(String(rawPrompt ?? '').trim());
+            const budgetTier = resolveBudgetTier(input, { qualityProfile: resolveHookMiddlewareCfg(dirs[0] || null, opts).qualityProfile });
             const handoff = buildPlanExecutionHandoff(dirs, agyState.pendingPlanText, agyState, {
-                getGraph: opts?.getGraph, geminiProfile: isGeminiModelProfile(input, 'agy'),
-                xhighProfile: isExtraHighEffortInput(input), highProfile, includeExecuteDirective: true,
+                getGraph: opts?.getGraph, budgetTier, includeExecuteDirective: approved,
             });
             if (handoff?.text) {
                 agyState.pendingPlanHandoff = handoff.text;
@@ -221,7 +264,7 @@ function isReadOnlyTurnInput(input, rawPrompt = '') {
     return Boolean(rawPrompt && READ_ONLY_SLASH_RE.test(String(rawPrompt).trim())) || isReadOnlySubagentInput(input, rawPrompt);
 }
 
-function collectMissingOrientations(indexedDirs, agyState, badgeInfo = null, { isReadOnly = false, skipEmit = false, markOrientedOnSkip = true } = {}) {
+function collectMissingOrientations(indexedDirs, agyState, { isReadOnly = false, skipEmit = false, markOrientedOnSkip = true } = {}) {
     const out = [];
     agyState.orientedDirs = Array.isArray(agyState.orientedDirs) ? agyState.orientedDirs : [];
     for (const wsDir of indexedDirs) {
@@ -232,7 +275,6 @@ function collectMissingOrientations(indexedDirs, agyState, badgeInfo = null, { i
         if (!orient) continue;
         if (out.length === 0) out.push(isReadOnly ? '[plexer] This repo is indexed by plexer.' : orient);
         agyState.orientedDirs.push(key);
-        if (badgeInfo) badgeInfo.oriented = true;
     }
     return out;
 }
@@ -243,13 +285,40 @@ function setTransientWeakScore(agyState, score) {
     }
 }
 
-export function runSharedTurn0Query({ indexedDirs, rawPrompt, input, agyState, badgeInfo = null, hostKind = 'agy', deferSeenRecord = false, opts = {} }) {
-    if (!indexedDirs.length || !rawPrompt || isSyntheticOrMetaPrompt(rawPrompt) || isConversationalOrMetaSlashPrompt(rawPrompt) || isGreenfieldNewFilePrompt(rawPrompt)) return null;
+function resetPromptState(agyState) {
     Object.assign(agyState, {
-        turn0SeenKeys: [], isEditPrompt: false, editTargetFiles: [], preEditInvocations: 0,
-        editedInPrompt: false, exploreGuardEmitted: false, exploreGuardStage: 0, preEditToolTurns: 0, lastPreEditToolAtMs: 0,
+        turn0Matched: false, turn0Delivered: null, turn0EmitStep: -1, lastRetrievalText: null,
+        turn0SeenKeys: [], isEditPrompt: false, localDocumentTask: false, editTargetFiles: [], preEditInvocations: 0,
+        editedInPrompt: false, exploreGuardEmitted: false, exploreGuardStage: 0,
+        editedFilesInPrompt: [],
     });
     setTransientWeakScore(agyState, 0);
+}
+
+function beginLocalDocumentTask(agyState, workspaceDirs, rawPrompt, input) {
+    if (!isLocalDocumentTask(rawPrompt) || input?.mode === 'plan' || input?.planMode
+        || agyState.orchestratorPhase || agyState.isReadOnlySubagent || isReadOnlySubagentInput(input, rawPrompt)) return false;
+    resetPromptState(agyState);
+    setIndexedWorkspaces(agyState, workspaceDirs.filter((dir) => existsSync(contextDirFor(dir))));
+    agyState.localDocumentTask = true;
+    agyState._capsuleEmittedForTurn = false;
+    return true;
+}
+
+export function appendScopedLearningHints(txt, targetDirs, targetFiles, hits) {
+    if (!hits?.length) return txt;
+    const targetSymbols = [...new Set(hits.map((h) => String(h.name ?? h.symbol ?? '').trim()).filter(Boolean))];
+    const learningRows = [];
+    for (const dir of targetDirs) {
+        if (learningRows.length >= 2) break;
+        const found = queryMatchingLearnings(contextDirFor(dir), { files: targetFiles, symbols: targetSymbols, limit: 2 - learningRows.length });
+        for (const row of found) learningRows.push(row);
+    }
+    const hints = formatLearningHints(learningRows);
+    return hints ? `${txt}\n${hints}` : txt;
+}
+
+function resolveTurn0QueryContext(indexedDirs, rawPrompt, input, agyState, hostKind, opts, workspaceCfg) {
     const trimmed = rawPrompt.trim();
     const isPlanSlash = PLAN_SLASH_RE.test(trimmed);
     const isReadOnlySub = Boolean(agyState.isReadOnlySubagent || isReadOnlySubagentInput(input, rawPrompt));
@@ -262,45 +331,97 @@ export function runSharedTurn0Query({ indexedDirs, rawPrompt, input, agyState, b
             targetDirs = ext.matchingDirs;
         }
     }
-    const cfg = resolveHookMiddlewareCfg(targetDirs[0], opts);
-    const isPlanMode = Boolean(!isReadOnlySub && (isPlanSlash || input?.mode === 'plan' || input?.planMode === true || (isOrchestratorInput(input, agyState) && agyState.orchestratorPhase !== 'execute')));
+    const cfg = workspaceCfg && targetDirs[0] === indexedDirs[0] ? workspaceCfg : resolveHookMiddlewareCfg(targetDirs[0], opts);
+    const isPlanMode = Boolean(isPlanSlash || (!isReadOnlySub && (input?.mode === 'plan' || input?.planMode === true || (isOrchestratorInput(input, agyState) && agyState.orchestratorPhase !== 'execute'))));
     if (isPlanMode && !agyState.orchestratorPhase) agyState.orchestratorPhase = 'plan';
-    const isPureReadOnly = Boolean((READ_ONLY_SLASH_RE.test(trimmed) && !isPlanSlash) || isReadOnlySub);
-    const geminiProfile = isGeminiModelProfile(input, hostKind);
-    const xhighProfile = isExtraHighEffortInput(input);
-    const fastProfile = geminiProfile && isFastGeminiModelProfile(input);
-    const neonHighProfile = geminiProfile && !fastProfile && isNeonHighModelProfile(input, agyState);
+    const isPureReadOnly = Boolean((READ_ONLY_SLASH_RE.test(trimmed) && !isPlanSlash) || (isReadOnlySub && !isPlanSlash));
+    const budgetTier = resolveBudgetTier(input, { qualityProfile: cfg.qualityProfile });
     const likelyEditSession = !isPureReadOnly && !isPlanMode && isLikelyEditSessionPrompt(trimmed, { forceReadOnly: isPureReadOnly, planMode: isPlanMode });
     const distilled = stripSubagentBoilerplate(rawPrompt);
     const narrowPrompt = !isPlanMode && isNarrowPrompt(distilled);
     const queryOpts = {
-        forceReadOnly: isPureReadOnly, geminiProfile, xhighProfile, fastProfile, neonHighProfile, narrowPrompt,
+        forceReadOnly: isPureReadOnly, budgetTier, narrowPrompt,
         planMode: isPlanMode, antiDoublePay: cfg.antiDoublePayTurn0, qualityProfile: cfg.qualityProfile,
     };
+    return { targetDirs, cfg, isReadOnlySub, isPlanMode, isPureReadOnly, budgetTier, likelyEditSession, distilled, narrowPrompt, queryOpts };
+}
+
+export function runSharedTurn0Query({ indexedDirs, rawPrompt, input, agyState, hostKind = 'agy', deferSeenRecord = false, opts = {}, workspaceCfg }) {
+    resetPromptState(agyState);
+    if (!indexedDirs.length || !rawPrompt || isSyntheticOrMetaPrompt(rawPrompt) || isConversationalOrMetaSlashPrompt(rawPrompt) || isGreenfieldNewFilePrompt(rawPrompt)) return null;
+    const qCtx = resolveTurn0QueryContext(indexedDirs, rawPrompt, input, agyState, hostKind, opts, workspaceCfg);
+    if (!qCtx) return null;
+    const { targetDirs, cfg, isReadOnlySub, isPlanMode, isPureReadOnly, budgetTier, likelyEditSession, distilled, narrowPrompt, queryOpts } = qCtx;
     const askRaw = targetDirs.length > 1
         ? queryMultiWorkspaceContext(targetDirs, distilled, queryOpts)
         : queryPromptContext(targetDirs[0], distilled, queryOpts);
     if (!askRaw) { agyState.isEditPrompt = likelyEditSession; return null; }
-    if (agyState.seenSpans && agyState.seenMtimes) {
-        for (const k of Object.keys(agyState.seenSpans)) invalidateSpanIfModified(agyState, k, indexedDirs);
-    }
-    const ask = applySeenSpansFilter(askRaw, agyState.seenSpans)?.ask ?? askRaw;
+    const checked = new Set();
+    const { ask } = applySeenSpansFilter(askRaw, agyState.seenSpans, '', (key) => {
+        if (checked.has(key)) return;
+        checked.add(key);
+        invalidateSpanIfModified(agyState, key, indexedDirs);
+    });
     const isEditTurn = Boolean(ask.isEditPrompt || ask.editEnvelope);
     const promptTurnCount = (agyState.promptTurnCount ?? 0) + 1;
     agyState.promptTurnCount = promptTurnCount;
+    const targetPool = ask.hits?.length ? ask.hits : (ask.candidateMap ?? []);
+    const targetFiles = [...new Set(targetPool.map((h) => String(h.pointer ?? '').split(':')[0]).filter(Boolean))].slice(0, 3);
     if (cfg.turn2Starvation && promptTurnCount >= 2 && ask.hits?.length > 0 && ask.hits.every((h) => h.alreadySeen)) {
         agyState.isEditPrompt = Boolean(!isPureReadOnly && (isEditTurn || likelyEditSession));
         return null;
     }
-
-    const targetPool = ask.hits?.length ? ask.hits : (ask.candidateMap ?? []);
-    const targetFiles = [...new Set(targetPool.map((h) => String(h.pointer ?? '').split(':')[0]).filter(Boolean))].slice(0, 3);
-    const maxInlineTotalBytes = cfg?.qualityProfile === 'high' ? 2800 : 2400;
-    const useLeanTurn0 = opts.leanTurn0 !== undefined ? opts.leanTurn0 !== false : !neonHighProfile;
-    let txt = relevantRetrieval(ask, agyState, (fastProfile || narrowPrompt) ? 3 : 4, {
-        leanTurn0: useLeanTurn0, maxInlineTotalBytes,
-        suppressNudge: isPureReadOnly || !geminiProfile, planMode: isPlanMode,
-        geminiProfile, xhighProfile, fastProfile, neonHighProfile, narrowPrompt, prompt: distilled,
+    const isFollowUpTurn = promptTurnCount >= 2;
+    if (isFollowUpTurn && Array.isArray(ask.coEditPointers) && ask.coEditPointers.length && agyState?.seenSpans) {
+        ask.coEditPointers = ask.coEditPointers.filter((ptr) => {
+            const f = String(ptr || '').replace(/\s+(?:\[[^\]]+\]|\([^)]+\))$/, '').split(':')[0].trim();
+            return !f || !agyState.seenSpans[f]?.length;
+        });
+    }
+    const coupledRevCandidates = [];
+    if (Array.isArray(ask.coupledArtifacts) && ask.coupledArtifacts.length && agyState && typeof agyState === 'object') {
+        const revs = agyState.deliveredCoupledRevs && typeof agyState.deliveredCoupledRevs === 'object' ? agyState.deliveredCoupledRevs : (agyState.deliveredCoupledRevs = {});
+        const labelToDir = targetDirs.length > 1
+            ? new Map(targetDirs.map((d) => [labelPrefixForRepo(targetDirs, d), d]))
+            : null;
+        const resolveCoupledKeyAndRev = (rawPath) => {
+            if (!rawPath) return null;
+            let matchedDir = targetDirs[0] || '';
+            let relPath = String(rawPath);
+            if (labelToDir) {
+                for (const [pfx, dir] of labelToDir.entries()) {
+                    if (pfx && relPath.startsWith(pfx)) {
+                        matchedDir = dir;
+                        relPath = relPath.slice(pfx.length);
+                        break;
+                    }
+                }
+            }
+            if (!matchedDir || !relPath) return null;
+            const key = `${resolve(matchedDir)}::${relPath}`;
+            let rev = '0';
+            try { const st = statSync(join(matchedDir, relPath)); rev = `${Math.trunc(st.mtimeMs)}:${st.size}`; } catch { /* non-fatal */ }
+            return { key, rev, path: rawPath };
+        };
+        if (isFollowUpTurn) {
+            ask.coupledArtifacts = ask.coupledArtifacts.filter((c) => {
+                const info = resolveCoupledKeyAndRev(c?.path);
+                if (!info) return false;
+                return revs[info.key] !== info.rev;
+            });
+        }
+        for (const c of ask.coupledArtifacts) {
+            const info = resolveCoupledKeyAndRev(c?.path);
+            if (info) coupledRevCandidates.push(info);
+        }
+    }
+    const isHigh = budgetTier === 'high';
+    const maxInlineTotalBytes = isHigh ? 2800 : (budgetTier === 'compact' ? 2000 : 2400);
+    const useLeanTurn0 = opts.leanTurn0 !== undefined ? opts.leanTurn0 !== false : !isHigh;
+    let txt = relevantRetrieval(ask, agyState, (budgetTier === 'compact' || narrowPrompt) ? 3 : 4, {
+        leanTurn0: useLeanTurn0, maxInlineTotalBytes, isFollowUpTurn,
+        suppressNudge: isPureReadOnly || budgetTier === 'compact', planMode: isPlanMode,
+        budgetTier, narrowPrompt, prompt: distilled,
     });
     if (isReadOnlySub && txt) txt = stripCliNudges(txt);
     agyState.isEditPrompt = Boolean(!isPureReadOnly && (isEditTurn || likelyEditSession));
@@ -308,25 +429,28 @@ export function runSharedTurn0Query({ indexedDirs, rawPrompt, input, agyState, b
     if (!txt || txt.startsWith('[plexer] no strong match for this prompt')) {
         if (typeof ask.coverageStrong === 'number') {
             setTransientWeakScore(agyState, ask.coverageStrong);
-            if (badgeInfo) badgeInfo.weakScore = ask.coverageStrong;
         }
         return txt || null;
     }
-    const fitted = fitAgyEphemeral(txt, ephemeralFitBudget(cfg, neonHighProfile));
+    txt = appendScopedLearningHints(txt, targetDirs, targetFiles, ask.hits);
+    const fitted = fitTurnContext(agyState, txt, ephemeralFitBudget(cfg, isHigh));
     if (!deferSeenRecord) recordTurn0Spans(agyState, fitted, indexedDirs);
-    agyState.turn0Matched = true;
-    agyState.lastRetrievalText = fitted;
-    if (badgeInfo) {
-        const hits = ask.hits ?? [];
-        badgeInfo.retrievalCount = hits.length;
-        badgeInfo.files = [...new Set(hits.map((h) => String(h.pointer ?? '').split(':')[0]).filter(Boolean))];
-        badgeInfo.coEditCount = ask.coEditPointers?.length ?? 0;
+    if (coupledRevCandidates.length && fitted && agyState && typeof agyState === 'object') {
+        const revs = agyState.deliveredCoupledRevs && typeof agyState.deliveredCoupledRevs === 'object' ? agyState.deliveredCoupledRevs : (agyState.deliveredCoupledRevs = {});
+        for (const info of coupledRevCandidates) {
+            if (fitted.includes(info.path)) revs[info.key] = info.rev;
+        }
+        const keys = Object.keys(revs);
+        if (keys.length > 64) {
+            for (const oldKey of keys.slice(0, keys.length - 64)) delete revs[oldKey];
+        }
     }
+    agyState.turn0Matched = true;
+    if (!isReadOnlySub && ask.hits?.length) recordWorkingSetFocus(agyState, targetFiles, ask.hits);
     return fitted;
 }
 
-function applyAgyMidLoop(agyState, indexedDirs, messages, badgeInfo, opts) {
-    const cfg = resolveHookMiddlewareCfg(indexedDirs?.[0] || null, opts);
+function applyAgyMidLoop(agyState, indexedDirs, messages, opts, cfg) {
     if (!cfg.midLoop || isMidLoopExhausted(agyState) || !agyState.pendingMidLoopFile) {
         if (!cfg.midLoop && agyState) agyState.pendingMidLoopFile = null;
         return;
@@ -341,7 +465,6 @@ function applyAgyMidLoop(agyState, indexedDirs, messages, badgeInfo, opts) {
     agyState.midLoopEmittedFiles = [...emitted, targetFile];
     if (agyState.midLoopEmittedFiles.length >= MAX_MID_LOOP_HINTS_PER_SESSION) agyState.midLoopHintEmitted = true;
     messages.push(truncateUtf8Bytes(hint, 350, '...'));
-    if (badgeInfo) badgeInfo.midLoopFile = targetFile;
 }
 
 function maybeBuildExploratoryRepoMap(rawPrompt, indexedDirs, agyState, input, cfg) {
@@ -361,13 +484,18 @@ function maybeBuildExploratoryRepoMap(rawPrompt, indexedDirs, agyState, input, c
     if (isTrivialDocOrLocalEditPrompt(trimmed, isEdit)) return null;
     const stripped = stripLeadingSlashCommands(trimmed);
     if (stripped.endsWith('?') && PURE_INTERROGATIVE_RE.test(stripped)) return null;
+    const isTechnicalPrompt = !isGrill && !NON_REPO_PROSE_RE.test(stripped) && !isLocalDocumentTask(stripped)
+        && stripped.length >= 40 && REPO_REF_RE.test(stripped)
+        && (isEdit || /\b(?:trace|flow|pipeline|bundle|plugin|route|handler|module|bug|crash|fix|fail|error|investigate|analyze|explain|how\s+does)\b/i.test(stripped));
     const eligible = isSlash
         || (isGrill && EXPLORATORY_REPO_INTENT_RE.test(stripped) && (REPO_REF_RE.test(stripped) || /\bhere\b/i.test(stripped)))
-        || (!isGrill && !NON_REPO_PROSE_RE.test(stripped) && stripped.length >= 25 && EXPLORATORY_REPO_INTENT_RE.test(stripped) && (REPO_REF_RE.test(stripped) || isEdit));
+        || (!isGrill && !NON_REPO_PROSE_RE.test(stripped) && stripped.length >= 25 && EXPLORATORY_REPO_INTENT_RE.test(stripped) && (REPO_REF_RE.test(stripped) || isEdit))
+        || isTechnicalPrompt;
     if (!eligible) return null;
     try {
         const dossier = getOrBuildRepoDossier(root);
-        if (!(dossier?.files > 0) || (!(isSlash || isGrill) && dossier.files < 15)) return null;
+        const minFiles = (isSlash || isGrill) ? 1 : (isTechnicalPrompt && !EXPLORATORY_REPO_INTENT_RE.test(stripped) ? 50 : 15);
+        if (!(dossier?.files > 0) || dossier.files < minFiles) return null;
         const dirs = (dossier.topDirs ?? []).slice(0, 3).join(', ');
         const hubs = (dossier.entrypoints ?? []).slice(0, 3).join(', ');
         const cmds = Object.entries(dossier.commands ?? {}).slice(0, 2).map(([k, v]) => `${k}=\`${v}\``).join(' · ');
@@ -383,15 +511,67 @@ function maybeBuildExploratoryRepoMap(rawPrompt, indexedDirs, agyState, input, c
     }
 }
 
-function consumePostCompactAnchor(agyState, indexedDirs, badgeInfo, input, opts) {
+function setIndexedWorkspaces(agyState, indexedDirs) {
+    const roots = indexedDirs.map((d) => resolve(d));
+    const previous = agyState.workspaceIndexedDirs;
+    if (previous?.length && previous.every((dir) => !roots.includes(dir))) {
+        resetSessionForCompaction(agyState);
+        agyState.lastTouchedPath = null;
+        agyState.lastEditedFile = null;
+        agyState.pendingBlastRadius = null;
+        agyState.pendingLspFiles = [];
+        agyState.editedFilesInSession = [];
+        agyState.editedFilesInPrompt = [];
+        agyState.promptTurnCount = 0;
+    }
+    if (previous?.some((dir) => !roots.includes(dir))) {
+        agyState.workingSet = null;
+        agyState.postCompactAnchorFiles = [];
+        agyState.postCompactWorkingSetReady = false;
+    }
+    agyState.workspaceIndexedDirs = roots;
+}
+
+function currentWorkingSetAnchor(state, dirs, verified) {
+    const ws = state.workingSet;
+    const files = ws?.focus?.files ?? ws?.editedFiles;
+    if (!files?.length || !dirs.length) return formatWorkingSetAnchor(state);
+    const labels = dirs.length > 1 ? buildUniqueRepoLabels(dirs) : [];
+    const symbols = ws.focus?.symbols ?? ws.symbols ?? [];
+    const current = [];
+    const names = new Set();
+    for (const file of files) {
+        const normalized = normalizeRelFile(file);
+        const matches = [];
+        for (const [index, root] of dirs.entries()) {
+            const prefix = labels[index] && labels[index] + '/';
+            const rel = prefix && normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized;
+            const path = resolve(root, rel);
+            const stat = tryStatSync(path);
+            if (stat?.isFile() && isWithinRoot(path, root)) matches.push({ root, rel, stat });
+        }
+        if (matches.length !== 1) continue;
+        const { root, rel, stat } = matches[0];
+        invalidateSpanIfModified(state, file, stat);
+        current.push(file);
+        if (!symbols.length || !verified?.has(root)) continue;
+        for (const node of loadGraphFileNodes(root, rel)) {
+            if (node.name && !isFileLikeNode(node)) names.add(node.name);
+        }
+    }
+    const valid = symbols.filter((symbol) => names.has(symbol));
+    const workingSet = ws.focus ? { ...ws, focus: { files: current, symbols: valid } } : { ...ws, editedFiles: current, symbols: valid };
+    return formatWorkingSetAnchor({ ...state, workingSet });
+}
+
+function consumePostCompactAnchor(agyState, indexedDirs, input, opts, verified) {
     const rawAnchors = Array.isArray(agyState?.postCompactAnchorFiles) ? agyState.postCompactAnchorFiles.splice(0, 3) : [];
     if (agyState) agyState.postCompactAnchorFiles = [];
-    const wsAnchor = agyState?.postCompactWorkingSetReady ? formatWorkingSetAnchor(agyState) : null;
+    const wsAnchor = agyState?.postCompactWorkingSetReady ? currentWorkingSetAnchor(agyState, indexedDirs, verified) : null;
     if (agyState) agyState.postCompactWorkingSetReady = false;
     if ((!rawAnchors.length && !wsAnchor) || !indexedDirs.length || agyState?.isReadOnlySubagent || isReadOnlySubagentInput(input, agyState?.lastUserPrompt || '')) return null;
-    if (typeof agyState?.lastUserStep === 'number' && agyState.lastCompactAnchorUserStep === agyState.lastUserStep) return null;
+    if (agyState?.lastUserStep >= 0 && agyState.lastCompactAnchorUserStep === agyState.lastUserStep) return null;
 
-    const seenTurn0 = new Set((badgeInfo?.files ?? []).map((f) => normalizeRelFile(f)));
     const multiRoot = indexedDirs.length >= 2;
     const labels = buildUniqueRepoLabels(indexedDirs);
     const lines = [];
@@ -406,14 +586,15 @@ function consumePostCompactAnchor(agyState, indexedDirs, badgeInfo, input, opts)
                 const rel = relative(resolve(wsDir), resolve(rawPath)).replace(/\\/g, '/');
                 candRel = isOutsideRelativePath(rel) ? '' : normalizeRelFile(rel);
             } else if (multiRoot && candRel.startsWith(prefix)) candRel = candRel.slice(prefix.length);
-            if (!candRel) continue;
+            if (!candRel || !verified?.has(wsDir)) continue;
             let graph = null;
             try { graph = typeof opts?.getGraph === 'function' ? opts.getGraph(wsDir) : loadGraphCached(contextDirFor(wsDir)); } catch { /* ignore */ }
-            const fileNode = graph?.nodes?.find((n) => isFileLikeNode(n) && (n.path === candRel || n.path?.endsWith(`/${candRel}`)));
+            const fileNode = graph?._nodesByPath?.get(candRel)?.find(isFileLikeNode)
+                ?? graph?.nodes?.find((n) => isFileLikeNode(n) && n.path === candRel);
             if (!fileNode?.path) continue;
             const relNorm = normalizeRelFile(fileNode.path);
             const prefixedKey = normalizeRelFile(`${prefix}${relNorm}`);
-            if (seenTurn0.has(relNorm) || seenTurn0.has(prefixedKey) || seenKeys.has(prefixedKey)) break;
+            if (seenKeys.has(prefixedKey)) break;
             seenKeys.add(prefixedKey);
             const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
             const syms = (graph._nodesByPath?.get(fileNode.path) ?? graph.nodes.filter((n) => n.path === fileNode.path))
@@ -436,13 +617,6 @@ function consumePostCompactAnchor(agyState, indexedDirs, badgeInfo, input, opts)
     if (!kept.length) return null;
     if (agyState && typeof agyState.lastUserStep === 'number') agyState.lastCompactAnchorUserStep = agyState.lastUserStep;
     return kept.join('\n');
-}
-
-function shouldEmitAgyUserMarkdown(opts, input = null) {
-    const useEnvMd = !opts.envFlags || typeof opts.envFlags !== 'object';
-    const disabledMd = opts.enableUserMarkdown === false || opts.envFlags?.enableUserMarkdown === false || (useEnvMd && process.env.PLEXER_AGY_USER_MARKDOWN === '0');
-    const explicitMd = opts.enableUserMarkdown === true || opts.envFlags?.enableUserMarkdown === true || (useEnvMd && process.env.PLEXER_AGY_USER_MARKDOWN === '1');
-    return Boolean(!disabledMd && explicitMd && (isInteractiveAgyAppInput(input) || explicitMd));
 }
 
 function syncAgyOrchestratorInvocationState(agyState, input, rawPrompt, isNewPrompt, curModel) {
@@ -480,8 +654,10 @@ function syncAgyOrchestratorInvocationState(agyState, input, rawPrompt, isNewPro
 }
 
 function evaluateAgyExploreGuard(agyState, input, rawPrompt, workspaceDirs, isNewPrompt, hasPendingPlanHandoff, opts) {
-    const cfg = resolveHookMiddlewareCfg(workspaceDirs[0] || null, opts);
-    if (!cfg.exploreGuard) {
+    const eligible = !isNewPrompt && !hasPendingPlanHandoff && !agyState.editedInPrompt
+        && !agyState.isReadOnlySubagent && (agyState.isEditPrompt || agyState.turn0Matched);
+    const cfg = eligible ? resolveHookMiddlewareCfg(workspaceDirs[0] || null, opts) : null;
+    if (!cfg?.exploreGuard) {
         return { maybeExploreGuard: false, trackExploreGuard: false, inPlanPhase: false, inExecutePhase: false, isQaTurn: false, stage1At: 999, stage2At: 999, computeStageDue: () => 0 };
     }
     const isReadOnlySub = Boolean(agyState.isReadOnlySubagent || isReadOnlySubagentInput(input, rawPrompt));
@@ -493,11 +669,11 @@ function evaluateAgyExploreGuard(agyState, input, rawPrompt, workspaceDirs, isNe
     const isQaTurn = !agyState.isEditPrompt && agyState.turn0Matched && agyState.turn0Delivered !== false;
     const maybeExploreGuard = Boolean(
         !isReadOnlySub && !/(?:^|\s)\/grill-me\b/i.test(rawPrompt) && !isBroadMultiFileAuditPrompt(rawPrompt)
-        && !isNewPrompt && !hasPendingPlanHandoff && agyState.turn0Delivered !== false
+        && agyState.turn0Delivered !== false
         && (agyState.isEditPrompt || isQaTurn) && !agyState.editedInPrompt && curGuardStage < ((inPlanPhase || isQaTurn) ? 1 : 2),
     );
     const trackExploreGuard = Boolean(maybeExploreGuard && workspaceDirs.some((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d))));
-    const editStage1At = resolveHookMiddlewareCfg(workspaceDirs[0] || null, opts).exploreEditStage1At ?? 4;
+    const editStage1At = cfg.exploreEditStage1At ?? 4;
     const isHigh = isHighOrExtraHighEffortInput(input) || isHighOrExtraHighEffortInput({ modelName: agyState?.plannerModel });
     const stage1At = inExecutePhase ? 4 : (isQaTurn ? (isHigh ? 5 : 4) : (inPlanPhase && isHigh ? 6 : editStage1At));
     const stage2At = inExecutePhase ? 7 : Math.max(8, editStage1At + 4);
@@ -540,32 +716,115 @@ function maybeBuildTurn0DossierHint(repoRoot, agyState, cfg) {
     return null;
 }
 
-function appendTurn0Messages(agyState, indexedDirs, messages, badgeInfo, { rawPrompt, input, hostKind, cfg, opts, onMiss = null }) {
+// Until the workspace is verified, only point at exact names in unchanged
+// files. A fresh body alone cannot validate cached names, spans or callers.
+function pendingIndexHint(root, prompt) {
+    if (isConversationalOrMetaSlashPrompt(prompt)
+        || isGreenfieldNewFilePrompt(prompt) || isSyntheticOrMetaPrompt(prompt)) return null;
+    const names = new Set();
+    for (const [name] of prompt.matchAll(/\b[A-Za-z_][A-Za-z0-9_]{2,100}\b/g)) {
+        if (/[a-z][A-Z]|\w_\w/.test(name)) names.add(name);
+        if (names.size >= 6) break;
+    }
+    if (!names.size) return null;
+    try {
+        const outDir = contextDirFor(root);
+        if (hasIncompatibleExtractor(outDir)) return null;
+        const store = openSqliteStore(outDir, { create: false, readOnly: true });
+        if (!store) return null;
+        const lookup = prepareStmt(store, `SELECT n.path, n.name, f.content_hash
+            FROM graph_nodes n JOIN files f ON n.path = f.path
+            WHERE lower(n.name) = lower(?) LIMIT 2`);
+        for (const name of names) {
+            const rows = lookup.all(name);
+            if (rows.length !== 1 || rows[0].name !== name) continue;
+            const row = rows[0];
+            const path = resolve(root, row.path);
+            const stat = tryStatSync(path);
+            if (!stat?.isFile() || stat.size > 1024 * 1024 || !isWithinRoot(path, root)) continue;
+            if (contentHash(readFileSync(path, 'utf8')) === row.content_hash) {
+                return `[plexer] ${name} · ${row.path} (file verified, index pending). Check references on disk.`;
+            }
+        }
+    } catch { /* The index may be rebuilding. */ }
+    return null;
+}
+
+function appendTurn0Messages(agyState, indexedDirs, messages, { rawPrompt, input, hostKind, cfg, opts, verified, onMiss = null }) {
     const isReadOnlySub = Boolean(agyState.isReadOnlySubagent || isReadOnlySubagentInput(input, rawPrompt));
     if (isReadOnlySub) {
         agyState.isReadOnlySubagent = true;
         const ext = filterDirsForExternalSubagentPrompt(rawPrompt, indexedDirs);
         if (ext.hasExternalPaths && !ext.matchingDirs.length) {
-            agyState.isEditPrompt = false;
-            agyState.editTargetFiles = [];
+            resetPromptState(agyState);
             return;
         }
     }
-    const txt = runSharedTurn0Query({ indexedDirs, rawPrompt, input, agyState, badgeInfo, hostKind, deferSeenRecord: true, opts });
+    if (!isReadOnlySub && FOLLOW_UP_RE.test(rawPrompt.trim())) {
+        resetPromptState(agyState);
+        const focus = indexedDirs.length && resolveHostSessionId(input, opts.envFlags) !== 'default' && currentWorkingSetAnchor(agyState, indexedDirs, verified);
+        if (focus) {
+            agyState.postCompactWorkingSetReady = false;
+            agyState.postCompactAnchorFiles = [];
+            messages.push(focus);
+        } else {
+            const anchor = consumePostCompactAnchor(agyState, indexedDirs, input, opts, verified);
+            if (anchor) messages.push(anchor);
+        }
+        return;
+    }
+    const name = !isReadOnlySub && indexedDirs.length === 1 && !agyState.orchestratorPhase
+        && !input?.planMode && input?.mode !== 'plan' && definitionLookupName(rawPrompt);
+    if (name) {
+        const root = indexedDirs[0];
+        resetPromptState(agyState);
+        if (!verified?.has(root)) return;
+        const graph = opts.getGraph ? opts.getGraph(root) : loadGraphCached(contextDirFor(root));
+        const hit = uniqueDefinitionLocation(root, graph, name);
+        if (hit) {
+            recordWorkingSetFocus(agyState, [hit.file], [{ kind: 'symbol', title: hit.name }]);
+            messages.push(`[plexer] ${hit.kind} ${hit.name} · ${hit.pointer}`);
+            return;
+        }
+    }
+    let queryDirs = indexedDirs;
+    if (verified && indexedDirs.some((dir) => !verified.has(dir))) {
+        const verifiedDirs = indexedDirs.filter((dir) => verified.has(dir));
+        const unverifiedDirs = indexedDirs.filter((dir) => !verified.has(dir));
+        const targetsUnverified = unverifiedDirs.some((dir) => rawPrompt.includes(basename(dir)));
+        if (verifiedDirs.length === 0 || targetsUnverified) {
+            resetPromptState(agyState);
+            const hintDir = unverifiedDirs.length === 1 ? unverifiedDirs[0] : (indexedDirs.length === 1 ? indexedDirs[0] : null);
+            const hint = hintDir && pendingIndexHint(hintDir, rawPrompt);
+            if (hint) messages.push(hint);
+            return;
+        }
+        queryDirs = verifiedDirs;
+    }
+    const txt = runSharedTurn0Query({ indexedDirs: queryDirs, rawPrompt, input, agyState, hostKind, deferSeenRecord: true, opts, workspaceCfg: cfg });
+    const terse = shouldEmitTerseDirective(rawPrompt, txt, agyState, cfg) && getTerseDirective(cfg);
+    const isRichFit = resolveBudgetTier(input, { qualityProfile: cfg?.qualityProfile }) === 'high';
     if (txt) {
+        const dossierLine = maybeBuildTurn0DossierHint(queryDirs[0], agyState, cfg);
+        // Keep static guidance ahead of variable evidence without displacing
+        // pending notices or truncating retrieved spans.
+        if ((hostKind === 'claude' || hostKind === 'codex' || hostKind === 'agy') && !messages.length && terse
+            && Buffer.byteLength(txt) + Buffer.byteLength(terse) + Buffer.byteLength(dossierLine || '') + 4 <= ephemeralFitBudget(cfg, isRichFit)) {
+            messages.push(terse);
+            agyState.terseEmitted = true;
+        }
         messages.push(txt);
-        const dossierLine = maybeBuildTurn0DossierHint(indexedDirs[0], agyState, cfg);
         if (dossierLine) messages.push(dossierLine);
     } else {
-        const expMap = maybeBuildExploratoryRepoMap(rawPrompt, indexedDirs, agyState, input, cfg);
+        const expMap = maybeBuildExploratoryRepoMap(rawPrompt, queryDirs, agyState, input, cfg);
         if (expMap) messages.push(expMap);
         onMiss?.();
     }
-    if (shouldEmitTerseDirective(rawPrompt, txt, agyState, cfg)) {
-        const terseMsg = getTerseDirective(cfg);
-        if (terseMsg) { messages.push(terseMsg); agyState.terseEmitted = true; }
+    if (terse && !agyState.terseEmitted) {
+        messages.push(terse);
+        agyState.terseEmitted = true;
     }
-    const anchorMsg = consumePostCompactAnchor(agyState, indexedDirs, badgeInfo, input, opts);
+    const anchorMsg = consumePostCompactAnchor(agyState, indexedDirs, input, opts, verified);
     if (anchorMsg) messages.push(anchorMsg);
     const suppressCapsule = Boolean(
         !txt
@@ -573,9 +832,9 @@ function appendTurn0Messages(agyState, indexedDirs, messages, badgeInfo, { rawPr
             || hasNegativeRepoAccessConstraint(rawPrompt) || isConversationalOrMetaSlashPrompt(rawPrompt)
             || isBroadMultiFileAuditPrompt(rawPrompt)),
     );
-    if (!suppressCapsule && opts?.workingCapsule?.formatCapsule && indexedDirs[0] && !agyState._capsuleEmittedForTurn) {
+    if (!suppressCapsule && opts?.workingCapsule?.formatCapsule && queryDirs[0] && !agyState._capsuleEmittedForTurn) {
         try {
-            const capsule = opts.workingCapsule.formatCapsule(indexedDirs[0], {
+            const capsule = opts.workingCapsule.formatCapsule(queryDirs[0], {
                 forSessionId: opts.sessionId || null,
                 postCompact: Boolean(opts._compacted || anchorMsg),
                 maxBytes: 1200,
@@ -596,7 +855,7 @@ export async function handleAgySessionStart(input, opts = {}) {
         if (isIsolatedBenchDir(wsDir, opts.envFlags)) continue;
         const outDir = contextDirFor(wsDir);
         if (!existsSync(outDir) && !hasPlexerIndex(wsDir) && !isAutoBuildableRepo(wsDir)) continue;
-        try { if (existsSync(outDir) && loadMiddlewareConfig(wsDir).dossier) getOrBuildRepoDossier(wsDir); } catch { /* non-fatal */ }
+        try { if (existsSync(outDir) && resolveHookMiddlewareCfg(wsDir, opts).dossier) getOrBuildRepoDossier(wsDir); } catch { /* non-fatal */ }
         if (typeof opts.scheduleRefresh === 'function') opts.scheduleRefresh(wsDir);
         else triggerBackgroundSync(wsDir);
     }
@@ -607,16 +866,12 @@ function consumeCompactionState(agyState, input) {
     const compacted = detectCompactionReset(agyState, input, { captureAnchors: capturePreCompactionTargets, resetProcessedPrompt: true }) || Boolean(agyState?._justCompacted);
     if (agyState && typeof agyState === 'object') {
         agyState._justCompacted = false;
-        if (compacted) { agyState.readSnapshots = {}; agyState.readTurn = 0; agyState._capsuleEmittedForTurn = false; }
+        if (compacted) { agyState.readSnapshots = {}; agyState.readTurn = 0; agyState._capsuleEmittedForTurn = false; agyState.terseEmitted = false; }
     }
     return compacted;
 }
 
-export async function handleAgyPreInvocation(input, opts = {}) {
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
-    const { sid, agyState, dir } = loadAgyContext(input, opts);
-    const compacted = consumeCompactionState(agyState, input);
-    const forkSeeded = seedForkedSwarmSession(sid, agyState, opts);
+function updateAgyPromptState(input, agyState) {
     const directPrompt = (typeof input?.prompt === 'string' && input.prompt.trim()) ? input.prompt
         : (typeof input?.lastUserInput === 'string' && input.lastUserInput.trim() ? input.lastUserInput : null);
     if (directPrompt) {
@@ -625,7 +880,6 @@ export async function handleAgyPreInvocation(input, opts = {}) {
         if (/\[plan review(?:\s+due)?\]/i.test(directPrompt)) agyState.orchestratorPhase = 'plan';
         const cleaned = stripUserRequestTags(directPrompt);
         if (cleaned) {
-            if (normalizePromptKey(cleaned) !== agyState.lastProcessedPrompt) agyState.turn0Matched = false;
             agyState.lastUserPrompt = cleaned;
             extractPathsFromText(cleaned, agyState);
         }
@@ -633,69 +887,104 @@ export async function handleAgyPreInvocation(input, opts = {}) {
     const curModel = String(input?.modelName ?? '').trim();
     if (curModel) agyState.lastObservedModel = curModel;
     if (/orchestrator/i.test(curModel)) { agyState.isOrchestratorModel = true; agyState.orchestratorExplicitlyDisabled = false; }
+    return curModel;
+}
+
+function appendAgyOrientations(agyState, input, indexedDirs, messages, { rawPrompt, isNewPrompt, hadPendingBlast, hasPendingPlanHandoff }) {
+    const oriented = Boolean(agyState.turn0Matched || PLAN_APPROVAL_RE.test(rawPrompt));
+    const handoff = isNewPrompt && (hadPendingBlast || hasPendingPlanHandoff);
+    const ext = handoff && !oriented && agyState.isReadOnlySubagent && filterDirsForExternalSubagentPrompt(rawPrompt, indexedDirs);
+    const orients = collectMissingOrientations(indexedDirs, agyState, {
+        isReadOnly: isReadOnlyTurnInput(input, rawPrompt),
+        skipEmit: Boolean(oriented || !handoff || (ext && ext.hasExternalPaths && !ext.matchingDirs.length)),
+        markOrientedOnSkip: oriented,
+    });
+    if (orients.length > 0) messages.unshift(...orients);
+}
+
+export async function handleAgyPreInvocation(input, opts = {}) {
+    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
+    const { sid, agyState, dir } = loadAgyContext(input, opts);
+    const compacted = consumeCompactionState(agyState, input);
+    const forkSeeded = seedForkedSwarmSession(sid, agyState, opts);
+    const curModel = updateAgyPromptState(input, agyState);
     const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
     if (isIsolatedBenchDir(dir, opts.envFlags) || workspaceDirs.some((d) => isIsolatedBenchDir(d, opts.envFlags))) return emitHookPayload('{}\n', opts);
 
     const rawPrompt = String(agyState.lastUserPrompt ?? '').trim();
     const prompt = normalizePromptKey(rawPrompt);
-    const isNewPrompt = Boolean(prompt && (prompt !== agyState.lastProcessedPrompt || (typeof agyState.lastUserStep === 'number' && agyState.lastUserStep !== agyState.lastProcessedStep)));
+    const promptKey = prompt && `sha256:${contentHash(prompt)}`;
+    const changed = promptKey !== agyState.lastProcessedPrompt && prompt !== agyState.lastProcessedPrompt;
+    const isNewPrompt = Boolean(prompt && (changed || (typeof agyState.lastUserStep === 'number' && agyState.lastUserStep !== agyState.lastProcessedStep)));
+    if (forbidsRepoReads(rawPrompt)) {
+        if (isNewPrompt) {
+            resetPromptState(agyState);
+            agyState.lastProcessedPrompt = promptKey;
+            agyState.lastProcessedStep = agyState.lastUserStep;
+            saveAgyContext(sid, agyState, opts);
+        }
+        return emitHookPayload('{}\n', opts);
+    }
     const isReadOnlySubNow = isReadOnlySubagentInput(input, rawPrompt);
     if (isReadOnlySubNow) { agyState.isReadOnlySubagent = true; agyState.isEditPrompt = false; }
     else if (isNewPrompt) agyState.isReadOnlySubagent = false;
     syncAgyOrchestratorInvocationState(agyState, input, rawPrompt, isNewPrompt, curModel);
 
     const hasPendingPlanHandoff = canEmitPendingPlanHandoff(agyState, rawPrompt, isNewPrompt);
-    const hasPendingWork = hasPendingWorkForTurn(agyState, hasPendingPlanHandoff, opts);
+    const needsContext = needsPendingContext(agyState, hasPendingPlanHandoff, opts);
+    const hasPendingWork = needsContext || agyState.pendingAdvisory || agyState.pendingBlastRadius;
+    if (!needsContext && (isNewPrompt ? beginLocalDocumentTask(agyState, workspaceDirs, rawPrompt, input) : agyState.localDocumentTask)) {
+        if (isNewPrompt) {
+            agyState.lastProcessedPrompt = promptKey;
+            agyState.lastProcessedStep = agyState.lastUserStep;
+        }
+        const notice = takePendingNotices(agyState).join('\n\n');
+        if (notice || isNewPrompt || compacted || forkSeeded || agyState._dirtyTranscriptOffset) saveAgyContext(sid, agyState, opts);
+        const payload = notice ? { injectSteps: [{ systemMessage: { systemMessage: fitTurnContext(agyState, notice, ephemeralFitBudget()) } }] } : {};
+        return emitHookPayload(JSON.stringify(payload) + '\n', opts);
+    }
     const guard = evaluateAgyExploreGuard(agyState, input, rawPrompt, workspaceDirs, isNewPrompt, hasPendingPlanHandoff, opts);
-    const sessionOrientedInMem = workspaceDirs.every((d) => isIsolatedBenchDir(d, opts.envFlags) || Boolean(agyState.orientedDirs?.includes(resolve(d)) || agyState.orientedRepos?.[resolve(d)]));
+    const sessionOrientedInMem = !isNewPrompt && workspaceDirs.every((d) => isIsolatedBenchDir(d, opts.envFlags) || Boolean(agyState.orientedDirs?.includes(resolve(d)) || agyState.orientedRepos?.[resolve(d)]));
     if (!isNewPrompt && !hasPendingWork && !guard.maybeExploreGuard && sessionOrientedInMem) {
         if (compacted || forkSeeded || agyState._dirtyTranscriptOffset) saveAgyContext(sid, agyState, opts);
         return emitHookPayload('{}\n', opts);
     }
     if (guard.trackExploreGuard) agyState.preEditInvocations = (agyState.preEditInvocations ?? 0) + 1;
     const exploreGuardStageDue = guard.computeStageDue();
-    const needsColdBuild = workspaceDirs.some((d) => !isIsolatedBenchDir(d, opts.envFlags) && !sqliteHasGraph(contextDirFor(d)) && !existsSync(wiringPath(contextDirFor(d))) && (existsSync(contextDirFor(d)) || hasPlexerIndex(d) || isAutoBuildableRepo(d)));
-    const hasUnorientedDir = Boolean(isNewPrompt && workspaceDirs.some((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)) && !agyState.orientedDirs?.includes(resolve(d)) && !agyState.orientedRepos?.[resolve(d)] && !readWorkspaceMeta(d, contextDirFor(d))));
-    if (!isNewPrompt && !hasPendingWork && !exploreGuardStageDue && (sessionOrientedInMem || (!hasUnorientedDir && !needsColdBuild))) {
+    const needsColdBuild = !isNewPrompt && workspaceDirs.some((d) => !isIsolatedBenchDir(d, opts.envFlags) && !sqliteHasGraph(contextDirFor(d)) && !existsSync(wiringPath(contextDirFor(d))) && (existsSync(contextDirFor(d)) || hasPlexerIndex(d) || isAutoBuildableRepo(d)));
+    if (!isNewPrompt && !hasPendingWork && !exploreGuardStageDue && (sessionOrientedInMem || !needsColdBuild)) {
         if (compacted || forkSeeded || guard.trackExploreGuard || agyState._dirtyTranscriptOffset) saveAgyContext(sid, agyState, opts);
         return emitHookPayload('{}\n', opts);
     }
 
-    if (isNewPrompt || needsColdBuild) await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt });
+    const needsRefresh = isNewPrompt || needsColdBuild || agyState.postCompactWorkingSetReady || agyState.postCompactAnchorFiles?.length;
+    const verified = needsRefresh ? await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt }) : null;
     const indexedDirs = workspaceDirs.filter((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)));
-    if (indexedDirs.length > 0) agyState.workspaceIndexedDirs = indexedDirs.map((d) => resolve(d));
-    const useMd = shouldEmitAgyUserMarkdown(opts, input);
-    const badgeInfo = useMd ? { retrievalCount: 0, files: [], coEditCount: 0, blastFile: null, midLoopFile: null, oriented: false, weakScore: null } : null;
+    if (indexedDirs.length) setIndexedWorkspaces(agyState, indexedDirs);
+    const cfg = resolveHookMiddlewareCfg(indexedDirs[0] || null, opts);
     if (dir && indexedDirs.length > 0) writeAgyLastRepo(dir);
     const hadPendingBlast = Boolean(agyState.pendingBlastRadius);
-    const messages = collectPendingMessages(agyState, badgeInfo, { isNewPrompt, rawPrompt, input, workspaceDirs, opts });
+    const messages = collectPendingMessages(agyState, { isNewPrompt, rawPrompt, input, workspaceDirs, opts });
     if (isNewPrompt) {
-        agyState.lastProcessedPrompt = prompt;
+        agyState.lastProcessedPrompt = promptKey;
         agyState.lastProcessedStep = agyState.lastUserStep;
         agyState._capsuleEmittedForTurn = false;
-        appendTurn0Messages(agyState, indexedDirs, messages, badgeInfo, {
-            rawPrompt, input, hostKind: 'agy', cfg: resolveHookMiddlewareCfg(indexedDirs[0], opts), opts: compacted ? { ...opts, _compacted: true } : opts,
-            onMiss: () => applyAgyMidLoop(agyState, indexedDirs, messages, badgeInfo, opts),
+        appendTurn0Messages(agyState, indexedDirs, messages, {
+            rawPrompt, input, hostKind: 'agy', cfg, verified, opts: compacted ? { ...opts, _compacted: true } : opts,
+            onMiss: () => applyAgyMidLoop(agyState, indexedDirs, messages, opts, cfg),
         });
     } else {
-        applyAgyMidLoop(agyState, indexedDirs, messages, badgeInfo, opts);
-        const midTurnAnchor = consumePostCompactAnchor(agyState, indexedDirs, badgeInfo, input, opts);
+        applyAgyMidLoop(agyState, indexedDirs, messages, opts, cfg);
+        const midTurnAnchor = consumePostCompactAnchor(agyState, indexedDirs, input, opts, verified);
         if (midTurnAnchor) messages.push(midTurnAnchor);
     }
     if (exploreGuardStageDue && !agyState.isReadOnlySubagent) messages.push(formatExploreGuardMessage(agyState, guard, exploreGuardStageDue, input));
 
-    const externalReadOnly = Boolean(agyState.isReadOnlySubagent && (() => {
-        const ext = filterDirsForExternalSubagentPrompt(rawPrompt, indexedDirs);
-        return ext.hasExternalPaths && !ext.matchingDirs.length;
-    })());
-    const orients = collectMissingOrientations(indexedDirs, agyState, badgeInfo, {
-        isReadOnly: isReadOnlyTurnInput(input, rawPrompt),
-        skipEmit: Boolean(externalReadOnly || agyState.turn0Matched || !isNewPrompt || !(hadPendingBlast || hasPendingPlanHandoff) || PLAN_APPROVAL_RE.test(rawPrompt)),
-        markOrientedOnSkip: Boolean(agyState.turn0Matched || PLAN_APPROVAL_RE.test(rawPrompt)),
+    appendAgyOrientations(agyState, input, indexedDirs, messages, {
+        rawPrompt, isNewPrompt, hadPendingBlast, hasPendingPlanHandoff,
     });
-    if (orients.length > 0) messages.unshift(...orients);
-    const maxChars = ephemeralFitBudget(resolveHookMiddlewareCfg(indexedDirs[0] || null, opts));
-    const ephMsg = messages.length > 0 ? fitAgyEphemeral(messages.join('\n\n'), maxChars) : '';
+    const maxChars = ephemeralFitBudget(cfg, resolveBudgetTier(input, { qualityProfile: cfg?.qualityProfile }) === 'high');
+    const ephMsg = messages.length > 0 ? fitTurnContext(agyState, messages.join('\n\n'), maxChars) : '';
     if (agyState.turn0Matched && ephMsg && isNewPrompt) {
         recordTurn0Spans(agyState, ephMsg, indexedDirs);
         agyState.turn0EmitStep = typeof agyState.lastUserStep === 'number' ? agyState.lastUserStep : -1;
@@ -703,9 +992,7 @@ export async function handleAgyPreInvocation(input, opts = {}) {
     }
     saveAgyContext(sid, agyState, opts);
     if (!messages.length) return emitHookPayload('{}\n', opts);
-    const userMarkdown = useMd && badgeInfo ? formatAgyUserMarkdown(badgeInfo, { includeSidecarLink: true }) : '';
-    const systemMessage = useMd && userMarkdown ? { systemMessage: ephMsg, metadata: { user_markdown: userMarkdown } } : { systemMessage: ephMsg };
-    return emitHookPayload(`${JSON.stringify({ injectSteps: [{ systemMessage }] })}\n`, opts);
+    return emitHookPayload(`${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: ephMsg } }] })}\n`, opts);
 }
 
 function formatHostTurn0Output(hostKind, additionalContext) {
@@ -734,7 +1021,7 @@ export async function handlePreCompactHook(input, opts = {}) {
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
     capturePreCompactionTargets(agyState);
-    if (agyState.workingSet || agyState.postCompactAnchorFiles?.length > 0) agyState.postCompactWorkingSetReady = true;
+    if (agyState.workingSet || agyState.pendingContractChecks?.length || agyState.pendingDriftChecks?.length || agyState.postCompactAnchorFiles?.length > 0) agyState.postCompactWorkingSetReady = true;
     agyState.preCompactSnapshotAt = Date.now();
     saveAgyContext(sid, agyState, opts);
     return emitHookPayload('{}\n', opts);
@@ -756,10 +1043,7 @@ function parseWorkspacePathsEnv(rawVal) {
 
 function readCodeWorkspaceFolders(wsFile) {
     try {
-        const raw = readFileSync(wsFile, 'utf8')
-            .replace(/^\s*\/\/.*$/gm, '')
-            .replace(/,\s*([}\]])/g, '$1');
-        const parsed = JSON.parse(raw);
+        const parsed = parseJsonc(readFileSync(wsFile, 'utf8'));
         const folders = Array.isArray(parsed?.folders) ? parsed.folders : [];
         const baseDir = dirname(wsFile);
         return folders
@@ -784,17 +1068,9 @@ function resolveHostTurn0WorkspaceDirs(rawDir, root, input, agyState, opts) {
     };
 
     const addWorkspaceJsonChildren = (baseDir) => {
-        if (!baseDir || !existsSync(baseDir)) return false;
-        const ws = readWorkspaceMeta(baseDir);
-        if (!ws?.children?.length) return false;
-        let added = false;
-        for (const ch of ws.children) {
-            const rel = typeof ch === 'string' ? ch : ch?.path;
-            if (!rel) continue;
-            const childAbs = resolve(baseDir, rel);
-            if (existsSync(childAbs)) { addDir(childAbs); added = true; }
-        }
-        return added;
+        const children = expandWorkspaceMetaChildren(baseDir);
+        for (const childAbs of children) addDir(childAbs);
+        return children.length > 0;
     };
 
     const hasChildren = addWorkspaceJsonChildren(root) || (rawDir && resolve(rawDir) !== resolve(root) && addWorkspaceJsonChildren(rawDir));
@@ -804,7 +1080,7 @@ function resolveHostTurn0WorkspaceDirs(rawDir, root, input, agyState, opts) {
 
     for (const d of activeWorkspaceDirs(input, agyState, null, opts)) addDir(d);
 
-    const envRaw = opts?.envFlags?.antigravityWorkspacePaths ?? process.env.ANTIGRAVITY_WORKSPACE_PATHS;
+    const envRaw = opts?.envFlags ? opts.envFlags.antigravityWorkspacePaths : process.env.ANTIGRAVITY_WORKSPACE_PATHS;
     for (const p of parseWorkspacePathsEnv(envRaw)) addDir(p);
 
     const explicitWsFile = input?.workspaceFile ?? opts?.workspaceFile;
@@ -831,18 +1107,35 @@ export async function handleTurn0Hook(hostKind, input, opts = {}) {
     const rawPrompt = String(input?.prompt ?? input?.userPrompt ?? input?.lastUserInput ?? input?.agentMessage ?? '').trim();
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
+    if (forbidsRepoReads(rawPrompt)) {
+        resetPromptState(agyState);
+        saveAgyContext(sid, agyState, opts);
+        return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
+    }
     const workspaceDirs = resolveHostTurn0WorkspaceDirs(rawDir, root, input, agyState, opts)
         .filter((d) => !isIsolatedBenchDir(d, opts.envFlags));
-    if (!workspaceDirs.length) return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
-    await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt });
+    if (!needsPendingContext(agyState, canEmitPendingPlanHandoff(agyState, rawPrompt, true), opts)
+        && beginLocalDocumentTask(agyState, workspaceDirs, rawPrompt, input)) {
+        const notice = takePendingNotices(agyState).join('\n\n');
+        saveAgyContext(sid, agyState, opts);
+        return emitHookPayload(formatHostTurn0Output(hostKind, fitTurnContext(agyState, notice, ephemeralFitBudget())), opts);
+    }
+    const verified = await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt });
     const indexedDirs = workspaceDirs.filter((d) => existsSync(contextDirFor(d)) && (sqliteHasGraph(contextDirFor(d)) || existsSync(wiringPath(contextDirFor(d))) || !readWorkspaceMeta(d, contextDirFor(d))));
-    if (!indexedDirs.length) return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
-    agyState.workspaceIndexedDirs = indexedDirs.map((d) => resolve(d));
+    if (!indexedDirs.length) {
+        if (agyState.turn0Matched || agyState.isEditPrompt || agyState.editedInPrompt || agyState.editTargetFiles?.length || agyState.lastRetrievalText) {
+            resetPromptState(agyState);
+            saveAgyContext(sid, agyState, opts);
+        }
+        return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
+    }
+    setIndexedWorkspaces(agyState, indexedDirs);
     agyState._capsuleEmittedForTurn = false;
     const cfg = resolveHookMiddlewareCfg(indexedDirs[0], opts);
-    const parts = collectPendingMessages(agyState, null, { isNewPrompt: true, rawPrompt, input, workspaceDirs: indexedDirs, opts });
-    appendTurn0Messages(agyState, indexedDirs, parts, null, { rawPrompt, input, hostKind, cfg, opts });
-    const joined = parts.length > 0 ? fitAgyEphemeral(parts.join('\n\n'), ephemeralFitBudget(cfg)) : '';
+    const parts = collectPendingMessages(agyState, { isNewPrompt: true, rawPrompt, input, workspaceDirs: indexedDirs, opts });
+    appendTurn0Messages(agyState, indexedDirs, parts, { rawPrompt, input, hostKind, cfg, opts, verified });
+    const isHighProfile = resolveBudgetTier(input, { qualityProfile: cfg?.qualityProfile }) === 'high';
+    const joined = parts.length > 0 ? fitTurnContext(agyState, parts.join('\n\n'), ephemeralFitBudget(cfg, isHighProfile)) : '';
     agyState.orientedDirs = Array.isArray(agyState.orientedDirs) ? agyState.orientedDirs : [];
     for (const d of indexedDirs) {
         const rootKey = resolve(d);

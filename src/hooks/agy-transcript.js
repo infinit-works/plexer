@@ -4,15 +4,18 @@ import { homedir } from 'node:os';
 import { resetSessionForCompaction } from './session.js';
 import { tryCloseSync } from '../util/fs.js';
 import { unquoteArg } from '../util/spans.js';
+import { EDIT_TOOL_RE } from './tool-names.js';
 
 let cachedSkillRoots = null;
+let cachedSkillRootsHome = null;
 const FULL_HYDRATE_CHUNK_BYTES = 65536;
 const FULL_HYDRATE_MAX_SCAN_BYTES = 4 * 1024 * 1024;
-const EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file)$/i;
+const MAX_TRANSCRIPT_SCAN_BYTES = 4 * 1024 * 1024;
 
 function skillTargetRoots() {
-    if (cachedSkillRoots) return cachedSkillRoots;
-    const roots = new Set(), home = homedir(), homeNorm = home.replace(/\\/g, '/');
+    const home = homedir();
+    if (cachedSkillRoots && cachedSkillRootsHome === home) return cachedSkillRoots;
+    const roots = new Set(), homeNorm = home.replace(/\\/g, '/');
     const addRoot = (p) => { if (p && p !== '/' && p !== homeNorm) roots.add(p); };
     const safeReal = (p) => { try { return realpathSync(p).replace(/\\/g, '/'); } catch { return null; } };
     for (const base of [join(home, '.gemini', 'skills'), join(home, '.claude', 'skills'), join(home, '.agents', 'skills')]) {
@@ -21,9 +24,10 @@ function skillTargetRoots() {
         try { names = readdirSync(base); } catch { /* ignore */ }
         for (const name of names) {
             const rt = safeReal(join(base, name));
-            if (rt) { addRoot(rt); addRoot(dirname(rt).replace(/\\/g, '/')); }
+            if (rt) addRoot(rt);
         }
     }
+    cachedSkillRootsHome = home;
     return (cachedSkillRoots = [...roots]);
 }
 
@@ -83,9 +87,9 @@ export function extractMetadataContext(raw, sessionState) {
         sessionState.isOrchestratorModel = true;
         sessionState.orchestratorExplicitlyDisabled = false;
         if (!sessionState.orchestratorPhase) sessionState.orchestratorPhase = 'plan';
-    } else if (/claude|gemini|neon|carbon|hydrogen|flash|gpt/i.test(targetModel)) {
+    } else if (!/^none$/i.test(fromModel)) {
         const known = modelDisplayMatchesId(targetModel, sessionState.plannerModel) || modelDisplayMatchesId(targetModel, sessionState.executorModel);
-        if (!/^none$/i.test(fromModel) && (/orchestrator/i.test(fromModel) || (sessionState.isOrchestratorModel && !known))) {
+        if (/orchestrator/i.test(fromModel) || (sessionState.isOrchestratorModel && !known)) {
             Object.assign(sessionState, { isOrchestratorModel: false, orchestratorExplicitlyDisabled: true, orchestratorPhase: null, plannerModel: null, executorModel: null });
         }
     }
@@ -114,7 +118,7 @@ function parseSubagentMsg(parsed, sessionState, mutate = true) {
     if (!m?.[2]) return '';
     const sender = /\bsender=([^\s]+)/i.exec(m[1] ?? '')?.[1] ?? '';
     if (sender && /\/task-\d+\b|(?:^|\/)(?:schedule|cron|timer)\b/i.test(sender)) return '';
-    if (sessionState?.lastUserPrompt && (!sessionState.subagentSenderId || !sender || sender !== sessionState.subagentSenderId)) return '';
+    if ((sessionState?.lastUserPrompt || sessionState?.lastProcessedPrompt) && (!sessionState.subagentSenderId || !sender || sender !== sessionState.subagentSenderId)) return '';
     const cleaned = m[2].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/i, '').trim();
     if (!cleaned || /^(?:Task id "|\[plan review(?:\s+due)?\])/i.test(cleaned)) return '';
     if (mutate && sessionState && !sessionState.subagentSenderId && sender) sessionState.subagentSenderId = sender;
@@ -251,13 +255,35 @@ export function parseAgyTranscript(transcriptPath, sessionState) {
         let offset = sessionState.transcriptOffset ?? 0;
         if (size < offset || offset < 0) offset = 0;
         if (size === offset) return sessionState;
-        const fd = openSync(transcriptPath, 'r'), buf = Buffer.alloc(size - offset);
+        const skippedHead = size - offset > MAX_TRANSCRIPT_SCAN_BYTES;
+        if (skippedHead) offset = size - MAX_TRANSCRIPT_SCAN_BYTES;
+        const readLen = size - offset;
+        const fd = openSync(transcriptPath, 'r');
+        const chunks = [];
         let bytesRead = 0;
-        try { bytesRead = readSync(fd, buf, 0, size - offset, offset); } finally { closeSync(fd); }
-        const rawSlice = buf.subarray(0, bytesRead), lastNl = rawSlice.lastIndexOf(0x0a);
+        try {
+            const chunk = Buffer.alloc(Math.min(FULL_HYDRATE_CHUNK_BYTES, readLen));
+            while (bytesRead < readLen) {
+                const want = Math.min(chunk.length, readLen - bytesRead);
+                const n = readSync(fd, chunk, 0, want, offset + bytesRead);
+                if (n <= 0) break;
+                chunks.push(Buffer.from(chunk.subarray(0, n)));
+                bytesRead += n;
+            }
+        } finally { closeSync(fd); }
+        if (!bytesRead) return sessionState;
+        const rawSlice = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bytesRead);
+        let sliceStart = 0;
+        if (skippedHead) {
+            const firstNl = rawSlice.indexOf(0x0a);
+            if (firstNl === -1) return sessionState;
+            sliceStart = firstNl + 1;
+        }
+        const boundedSlice = sliceStart > 0 ? rawSlice.subarray(sliceStart) : rawSlice;
+        const lastNl = boundedSlice.lastIndexOf(0x0a);
         let processable, consumed;
-        if (lastNl !== -1) { processable = rawSlice.subarray(0, lastNl + 1).toString('utf8'); consumed = lastNl + 1; }
-        else { processable = rawSlice.toString('utf8'); JSON.parse(processable.trim()); consumed = bytesRead; }
+        if (lastNl !== -1) { processable = boundedSlice.subarray(0, lastNl + 1).toString('utf8'); consumed = sliceStart + lastNl + 1; }
+        else { processable = boundedSlice.toString('utf8'); JSON.parse(processable.trim()); consumed = bytesRead; }
         const nextOffset = offset + consumed;
         if (nextOffset !== sessionState.transcriptOffset) {
             Object.defineProperty(sessionState, '_dirtyTranscriptOffset', { value: true, configurable: true, enumerable: false, writable: true });
@@ -266,7 +292,7 @@ export function parseAgyTranscript(transcriptPath, sessionState) {
         sessionState.transcriptSize = size;
 
         const parsedEntries = [], neededKeys = new Set();
-        const hydrationState = { hasDirectUserInput: Boolean(sessionState.hasDirectUserInput), lastUserPrompt: sessionState.lastUserPrompt, subagentSenderId: sessionState.subagentSenderId };
+        const hydrationState = { hasDirectUserInput: Boolean(sessionState.hasDirectUserInput), lastUserPrompt: sessionState.lastUserPrompt, lastProcessedPrompt: sessionState.lastProcessedPrompt, subagentSenderId: sessionState.subagentSenderId };
         for (const line of processable.split('\n')) {
             if (!line.trim()) continue;
             let parsed;

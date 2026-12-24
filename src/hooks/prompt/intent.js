@@ -1,13 +1,18 @@
 import { GENERIC_MEMBER_NAMES } from '../../util/id.js';
 
 export const MIN_PROMPT_CHARS = 12;
-export const LEADING_SLASH_COMMANDS_RE = /^(?:\/(?!tmp\b|app\b|var\b|opt\b|etc\b|usr\b|bin\b|home\b|root\b|srv\b|mnt\b|private\b|Users\b)[a-z][a-z0-9_-]*(?=\s|$)\s*)+/i;
+export const LEADING_SLASH_COMMANDS_RE = /^(?:\/(?!tmp\b|var\b|opt\b|etc\b|usr\b|bin\b|home\b|root\b|srv\b|mnt\b|private\b|Users\b)[a-z][a-z0-9_-]*(?=\s|$)\s*)+/i;
 export const PLAN_SLASH_RE = /^(?:\/[a-z][a-z0-9_-]*\s+)*\/(?:plan|grill-me)\b/i;
 export const READ_ONLY_SLASH_RE = /^(?:\/[a-z][a-z0-9_-]*\s+)*\/(?:plan|grill-me|review)\b/i;
 const STRICT_META_SLASH_RE = /^(?:\/[a-z][a-z0-9_-]*\s+)*\/(?:rewind|fork|btw|clear|help|status|model|cost|usage|memory|init|login|logout|settings)\b/i;
 const BARE_META_SLASH_RE = /^(?:\/[a-z][a-z0-9_-]*\s+)*\/compact\b/i;
 const NON_FILE_RUNTIME_NAME_RE = /(?<![/\\.\w-])(?:Node|Next|Nuxt|Vue|React|Three|Express|Chart|Nest|Bun|Deno|D3|P5|Alpine|Solid|Ember|Meteor|Electron|Web|Angular|Require|Socket)\.js\b/g;
-const NEGATIVE_REPO_ACCESS_RE = /\bwithout\s+(?:reading|inspecting|opening)\b[\s\S]{0,40}\b(?:repo|repository|files?|codebase|source)\b|\bwithout\s+(?:modifying|touching)\s+(?:the\s+|any\s+|this\s+)?(?:repo|repository|codebase|source(?:\s+files?)?|files?)\b/i;
+const NO_REPO_READ_RE = /(?:(?:^|[.!?\n]\s*)(?:please\s+)?(?:do\s+not|don['’]t|never)\s+(?:read|inspect|open|search|scan|access)\s+(?:(?:any|the|this|my|our|local|project)\s+)*(?:repo(?:sitory)?(?:\s+files?)?|codebase|source\s+files?)\b|\bwithout\s+(?:reading|inspecting|opening|searching|accessing)\s+(?:(?:any|the|this|my|our|local|project)\s+)*(?:repo(?:sitory)?(?:\s+files?)?|codebase|source\s+files?)\b)/i;
+export const forbidsRepoReads = (prompt) => {
+    const cleaned = String(prompt ?? '').replace(/`[^`\n]+`/g, ' ');
+    return NO_REPO_READ_RE.test(cleaned) && !/\b(?:at\s+runtime|in\s+prod(?:uction)?|on\s+startup|from\s+disk|during\s+tests?)\b/i.test(cleaned);
+};
+const NEGATIVE_REPO_ACCESS_RE = /\bwithout\s+(?:modifying|touching)\s+(?:the\s+|any\s+|this\s+)?(?:repo|repository|codebase|source(?:\s+files?)?|files?)\b/i;
 export const CODE_SIGNAL_RE = /`[^`\n]+`|[A-Za-z0-9_/-]+\.(?:py|go|js|ts|tsx|jsx|mjs|cjs|luau|lua|rs|c|cc|cpp|h|hpp|java|rb|php|cs|swift|kt|scala|sh|json|toml|yaml|yml|md)\b|[a-z][A-Z]|[A-Za-z0-9]+_[A-Za-z0-9]+/;
 export const CODE_FILE_EXT_RE = /(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:py[iw]?|go|rs|java|kt[sm]?|swift|php|rb|lua[uc]?|[jt]sx?|mjs|cjs|mts|cts|c|h|cc|hh|cpp|hpp|cs|r|scala|vue|svelte|astro)\b/gi;
 
@@ -15,7 +20,7 @@ const GRILL_ME_SLASH_RE = /^(?:\/[a-z][a-z0-9_-]*\s+)*\/grill-me\b/i;
 const CODE_ACTION_SLASH_RE = /^(?:\/[a-z][a-z0-9_-]*\s+)*\/(?:plan|review|boost|swarm|fix|simplify|goal|teamwork)\b/i;
 const GREENFIELD_CREATE_RE = /\b(?:create|write|add|scaffold|build)\s+(?:a\s+)?(?:brand[- ]?new|new\s+standalone|standalone)\s+(?:[a-z0-9_-]+\s+){0,2}(?:file|module|script|utility|helper|component|class|package)\b/i;
 const GREENFIELD_EXISTING_INTEGRATION_RE = /\b(?:update|wire|integrate|hook\s+into|callers?|callees?|blast\s+radius|existing\s+(?:caller|module|file|function|class|handler|router|service|code)|migrate|refactor|replace\s+existing)\b/i;
-const META_ONLY_RE = /^(?:(?:(?:tested|done|ok|okay|yes|yep|sure|thanks|thank\s+you|great|nice|awesome|perfect|please|now|good|lgtm|can\s+you|could\s+you|would\s+you|let'?s)[,.\s]+)*(?:commit|push|deploy|stage|merge|ship|run\s+(?:(?:all\s+)?(?:the\s+)?)?(?:unit\s+|integration\s+)?tests?(?:\s+suite)?|go\s+ahead|proceed|looks\s+good|continue)\b|what(?:'s|\s+is|\s+are)\s+(?:the\s+)?(?:current\s+)?(?:status|progress|state)\s+(?:of|on)\s+(?:the|this|our)\s+(?:project|repo|repository|task|work|plan|sprint)\b|where\s+are\s+we\s+(?:on|with|at)\s+(?:this|the|our)\s+(?:task|project|work|plan|feature|pr|branch)\b|how\s+is\s+(?:the|this|our)\s+(?:project|task|work)\s+(?:going|progressing|coming\s+along)\b|(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:explain|describe|summarize|tell\s+me(?:\s+about)?|walk\s+me\s+through|what\s+is)\s+(?:the\s+)?(?:high[- ]level\s+|overall\s+|core\s+|general\s+)?(?:philosophy|vision|motivation|purpose|goals?|rationale|design\s+philosophy|guiding\s+principles?)\s+(?:behind|of|for)\s+(?:this|the|our)\s+(?:project|repo|repository|tool|library|system)\b|why\s+is\s+\w+\s+(?:performing|running|working)\s+(?:worse|slower|better)\s+than\b)/i;
+const META_ONLY_RE = /^(?:(?:(?:tested|done|ok|okay|yes|yep|sure|thanks|thank\s+you|great|nice|awesome|perfect|please|now|good|lgtm|can\s+you|could\s+you|would\s+you|let'?s)[,.\s]+)*(?:commit|push|deploy|stage|merge|ship|run\s+(?:(?:all\s+)?(?:the\s+)?)?(?:unit\s+|integration\s+)?tests?(?:\s+suite)?|go\s+ahead|proceed|looks\s+good|continue)\b|what(?:'s|\s+is|\s+are)\s+(?:the\s+)?(?:current\s+)?(?:status|progress|state)\s+(?:of|on)\s+(?:the|this|our)\s+(?:project|repo|repository|task|work|plan|sprint)\b|where\s+are\s+we\s+(?:on|with|at)\s+(?:this|the|our)\s+(?:task|project|work|plan|feature|pr|branch)\b|how\s+is\s+(?:the|this|our)\s+(?:project|task|work)\s+(?:going|progressing|coming\s+along)\b|(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:explain|describe|summarize|tell\s+me(?:\s+about)?|walk\s+me\s+through|what\s+is)\s+(?:the\s+)?(?:high[- ]level\s+|overall\s+|core\s+|general\s+)?(?:philosophy|vision|motivation|purpose|goals?|rationale|design\s+philosophy|guiding\s+principles?)\s+(?:behind|of|for)\s+(?:this|the|our)\s+(?:project|repo|repository|tool|library|system)\b)/i;
 const SYNTHETIC_PREFIX_RE = /^(?:<task-notification>|<system-reminder>|<local-command-|<SYSTEM_MESSAGE>\b|The following is a <SYSTEM_MESSAGE>|\[plan review(?:\s+due)?\]|Another Claude session sent a message:|\[Request interrupted by user\]$)/i;
 const EDIT_VERB_LIST = 'implement|add|extend|replace|update|rewrite|centralize|expose|forward|support|fix|resolve|patch|repair|modify|change|refactor|migrate|remove|delete|rename|convert|extract|handle|prevent|avoid|normalize|validate|align|enforce|preserve|propagate';
 const EDIT_VERB_RE = new RegExp(`\\b(?:${EDIT_VERB_LIST})\\b`, 'i');
@@ -26,13 +31,15 @@ const LEADING_READ_ONLY_RE = /^(?:(?:can|could|would)\s+you\s+(?:please\s+)?|ple
 const CONFIG_DOC_EXT_RE = /(?:[A-Za-z0-9_.-]+\/)*(?:[A-Za-z0-9_.-]+\.(?:jsonc?|ya?ml|toml|ini|cfg|conf|env|lock|md|mdx|txt|csv|tsv|xml|html?|css|scss|less|svg)|Dockerfile|Makefile)\b/gi;
 const LOCAL_TRIVIAL_EDIT_RE = /\b(?:typo|typos|wording|spelling|whitespace|punctuation|formatting|docstring|comments?)\b/i;
 const SUBSTANTIVE_CODE_CHANGE_RE = /\b(?:bug|fix|crash|error|exception|logic|behavior|behaviour|implement|refactor|option|flag|method|function|class|endpoint|schema|validate|validation|test|tests|regression)\b/i;
-const CROSS_FILE_SCOPE_RE = /\b(?:across|all|every|callers?|callees?|who\s+calls|used\s+by|blast|rename|refactor|propagat|migrat|call\s+sites?)\b/i;
-const BROAD_AUDIT_PHRASE_RE = /\b(?:read-only\s+audit|audit\s+of\s+assigned\s+paths?|whole[- ]repo\s+(?:review|audit)|full[- ]repo\s+(?:review|audit)|review\s+all\s+files|audit\s+all\s+files|assigned\s+paths\s*:)\b/i;
+const CROSS_FILE_SCOPE_RE = /\b(?:across|all|every|callers?|callees?|who\s+calls|used\s+by|blast|rename|refactor|(?:propagat|migrat)(?:e|es|ed|ing|ion)|call\s+sites?|consumers?|dependents?|downstream|upstream)\b/i;
+const DOCUMENT_INTEGRATION_RE = /\b(?:dependenc(?:y|ies)|references?|contracts?|schemas?|workflows?|entrypoints?|imports?|exports?|functions?|class(?:es)?|methods?|endpoints?|handlers?|modules?)\b/i;
+const NEEDS_CODE_REVIEW_RE = /\b(?:api|cli|commands?|scripts?|implement|logic|behaviou?r|integration|code|source|build|deploy|requires?|trace|investigate)\b/i;
+const BROAD_AUDIT_PHRASE_RE = /\b(?:read-only\s+audit\s+of\s+(?:all\s+files|the\s+(?:entire|whole|full)\s+(?:repo|repository|codebase))|whole[- ]repo\s+(?:review|audit)|full[- ]repo\s+(?:review|audit)|review\s+all\s+files|audit\s+all\s+files)\b/i;
 const EXPLICIT_READ_ONLY_CONSTRAINT_RE = /\b(?:(?:do\s+not|don't|dont|never)\s+(?:edit|modify|change|write|alter|touch)\s+(?:any\s+)?(?:files?|anything)|read[- ]only\s+(?:audit|review|analysis|inspection)|without\s+(?:editing|modifying)\s+(?:any\s+)?(?:files?|code))\b/i;
 
 export const stripLeadingSlashCommands = (text) => String(text ?? '').trim().replace(LEADING_SLASH_COMMANDS_RE, '').trim();
 export const stripRuntimeTechNames = (text) => String(text ?? '').replace(NON_FILE_RUNTIME_NAME_RE, ' ');
-export const hasNegativeRepoAccessConstraint = (prompt) => NEGATIVE_REPO_ACCESS_RE.test(String(prompt ?? ''));
+export const hasNegativeRepoAccessConstraint = (prompt) => forbidsRepoReads(prompt) || NEGATIVE_REPO_ACCESS_RE.test(String(prompt ?? ''));
 const extractCodeFileMentions = (body) => new Set((stripRuntimeTechNames(body).match(CODE_FILE_EXT_RE) ?? []).map((s) => s.toLowerCase()));
 const stripNonImpEdit = (raw) => String(raw ?? '').replace(/`[^`\n]+`/g, ' ').replace(NON_IMPERATIVE_EDIT_NOUN_RE, ' ');
 
@@ -40,11 +47,7 @@ export function cleanPromptBoilerplate(raw) {
     return stripLeadingSlashCommands(
         stripLeadingSlashCommands(String(raw ?? ''))
             .replace(/^Working directory:.*$/gm, '')
-            .replace(/\nConstraints:\s*\n[\s\S]*$/im, '')
-            .replace(/`(?:file:)?Lx-Ly`/gi, '')
-            .replace(/\/(?:tmp|var\/tmp)\/[A-Za-z0-9._-]+\/(?=[A-Za-z0-9_])/g, '')
-            .replace(/`\/(?:tmp|app|workspace|home)\/[A-Za-z0-9._/-]*`/g, '')
-            .replace(/\/app\/(?=[A-Za-z0-9_])/g, ''),
+            .replace(/`(?:file:)?Lx-Ly`/gi, ''),
     );
 }
 
@@ -81,13 +84,15 @@ export function isSyntheticOrMetaPrompt(raw) {
     return !CODE_SIGNAL_RE.test(stripRuntimeTechNames(stripped)) && META_ONLY_RE.test(stripped);
 }
 
+const REPO_WIDE_HEALTH_HYGIENE_RE = /\b(?:(?:codebase|repo(?:sitory)?|project)\s+health|(?:audit|clean\s+up|resolve|fix|prune|remove)\b[\s\S]{0,60}\b(?:unused\s+imports?|dead[- ]?code|lint\s+(?:errors?|issues?|defects?)))\b[\s\S]{0,80}\bacross\s+(?:this|the)\s+(?:entire\s+)?(?:repo|repository|codebase|project)\b/i;
+
 function hasReadOnlyFollowUpEdit(cleaned) {
     const hasCode = CODE_SIGNAL_RE.test(stripRuntimeTechNames(cleaned));
     const sentences = cleaned.split(/(?<=[?;\n])\s*|\n+/).map((s) => s.trim().replace(/^(?:\d+[.)]|[-*])\s*/, '')).filter(Boolean);
     for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
         const sent = sentences[sIdx];
         if (sent.endsWith('?') || (sIdx > 0 && /^(?:how|why|what|where|which|who|whether|is|are|does|do|can|could|would|should|might)\b/i.test(sent))) continue;
-        const clauses = sent.split(/,\s*(?:(?:and|then)\s+)?|\b(?:and\s+(?:then\s+)?|then\s+)\b/i).map((c) => c.trim().replace(/^(?:\d+[.)]|[-*])\s*/, '')).filter(Boolean);
+        const clauses = sent.split(/:\s+|,\s*(?:(?:and|then)\s+)?|\b(?:and\s+(?:then\s+)?|then\s+)\b/i).map((c) => c.trim().replace(/^(?:\d+[.)]|[-*])\s*/, '')).filter(Boolean);
         if (clauses.slice(sIdx === 0 ? 1 : 0).some((c) => EDIT_VERB_RE.test(stripNonImpEdit(c)) && !LEADING_READ_ONLY_RE.test(c) && !LEADING_QUESTION_SENTENCE_RE.test(c) && (CODE_SIGNAL_RE.test(stripRuntimeTechNames(c)) || hasCode))) {
             return true;
         }
@@ -112,17 +117,29 @@ function hasActionableEditIntent(raw, opts = {}) {
     return !(/^(?:how\s+(?:does|do|is|are|did|can\s+we|could\s+we|should\s+we|would\s+we)|does\b|do\b|is\b|are\b|why\b|what\b|where\b|who\b|which\b)/i.test(cleaned) && cleaned.endsWith('?'));
 }
 
+const EDIT_CALLSITES_RE = /\b(callers?|call[\s-]?sites?|all\s+(?:callers?|references?|usages?|consumers?|handlers?|jobs?|endpoints?)|signature|parameters?|arguments?|return\s+(?:value|shape|object|type)|rename|migrate\s+(?:all|every|existing))\b/i;
+
 export function detectPromptIntent(prompt, opts = {}) {
     const raw = String(prompt ?? '');
     const editEnvelope = hasActionableEditIntent(raw, { forceReadOnly: Boolean(opts.forceReadOnly), planMode: Boolean(opts.planMode) });
-    const wantsCallSites = !editEnvelope && /\b(callers?|who\s+calls|direct\s+callers|second-hop\s+callers?|blast\s+radius|who\s+uses|used\s+by|where\s+is\b[\s\S]{0,40}\b(?:called|used|invoked)|which\s+(?:functions|modules|cli\s+commands|handlers)\b[\s\S]{0,60}\b(?:call|invoke))\b/i.test(raw);
+    const wantsCallSites = (!editEnvelope && /\b(callers?|call[\s-]?sites?|who\s+calls|direct\s+callers|blast\s+radius|interface\s+signature|implementations?|would\s+break|who\s+uses|used\s+by|where\s+is\b[\s\S]{0,40}\b(?:called|used|invoked)|which\s+(?:functions|modules|cli\s+commands|handlers)\b[\s\S]{0,60}\b(?:call|invoke))\b/i.test(raw))
+        || (editEnvelope && EDIT_CALLSITES_RE.test(raw));
     return { wantsCallSites, editEnvelope };
 }
+
+const BACKTICK_SHELL_CMD_RE = /^(?:(?:cd\s+\S+\s*(?:&&|;)\s*)|(?:env\s+(?:[A-Za-z_]\w*=\S+\s+|-C\s+\S+\s+)*))*(?:npm|pnpm|yarn|bun|npx|node|python3?|pytest|go|cargo|make|git|plexer|bash|sh|rg|grep)\b/i;
 
 export function isBroadMultiFileAuditPrompt(prompt) {
     const raw = String(prompt ?? '').trim();
     if (!raw) return false;
-    return BROAD_AUDIT_PHRASE_RE.test(raw) || (extractCodeFileMentions(raw).size >= 4 && /\b(?:audit|review|inspect|reviewer|check\s+all)\b/i.test(raw) && !hasActionableEditIntent(raw));
+    const cleaned = cleanPromptBoilerplate(raw).trim();
+    const codeFileMentions = extractCodeFileMentions(cleaned).size;
+    const backticks = [...cleaned.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+    const hasBacktickCode = backticks.some((bt) => !BACKTICK_SHELL_CMD_RE.test(bt));
+    return BROAD_AUDIT_PHRASE_RE.test(cleaned)
+        || (/\bread-only\s+audit\b/i.test(cleaned) && codeFileMentions >= 2)
+        || (codeFileMentions === 0 && !hasBacktickCode && REPO_WIDE_HEALTH_HYGIENE_RE.test(cleaned))
+        || (codeFileMentions >= 4 && /\b(?:audit|review|inspect|reviewer|check\s+all)\b/i.test(cleaned) && !hasActionableEditIntent(cleaned));
 }
 
 export function isLikelyEditSessionPrompt(prompt, opts = {}) {
@@ -144,12 +161,31 @@ function targetsGenericMemberTokens(body) {
     return [...symSet].every((s) => GENERIC_MEMBER_NAMES.has(s)) ? symSet : null;
 }
 
+export function definitionLookupName(prompt) {
+    const body = prompt.trim();
+    const fileQuery = /^(?:which|what)\s+file\s+(?:defines|declares|implements)\s+([`'"]?)([A-Za-z_$][\w$]*)\1(?:\(\))?[.?!]*$/i.exec(body);
+    if (fileQuery) return fileQuery[2];
+    const match = /^(?:please\s+)?(?:where\s+is\s+([`'"]?)([A-Za-z_$][\w$]*)\1(?:\(\))?\s+(?:defined|declared|implemented)|(?:find|locate|show)\s+(?:the\s+)?(?:definition|declaration)\s+of\s+([`'"]?)([A-Za-z_$][\w$]*)\3(?:\(\))?)[.?!]*$/i.exec(body);
+    return match?.[2] ?? match?.[4] ?? null;
+}
+
+export function isLocalDocumentTask(prompt) {
+    const body = String(prompt ?? '').trim();
+    const edit = /^(?:please\s+)?(?:set|update|change|edit|correct|replace|fix|adjust|bump)\b/i.test(body) && !body.includes('?');
+    const lookup = /^(?:(?:please\s+)?(?:read|inspect|print|show)|(?:what|which)\s+(?:is|value|version|name)\b.*\bin)\b/i.test(body);
+    if ((!edit && !lookup) || body.length > 400 || /[\r\n]/.test(body) || CROSS_FILE_SCOPE_RE.test(body)
+        || extractCodeFileMentions(body).size || DOCUMENT_INTEGRATION_RE.test(body) || NEEDS_CODE_REVIEW_RE.test(body)) return false;
+    const files = body.match(CONFIG_DOC_EXT_RE);
+    return files?.length === 1 && /\.(?:mdx?|txt|jsonc?|ini|cfg|conf|toml|ya?ml|csv|tsv)$/i.test(files[0]);
+}
+
 export function isTrivialDocOrLocalEditPrompt(prompt, isEdit = false) {
     const body = cleanPromptBoilerplate(prompt).trim();
     if (!body) return false;
     const codeFiles = extractCodeFileMentions(body);
-    const hasCross = CROSS_FILE_SCOPE_RE.test(body);
-    if ((body.match(CONFIG_DOC_EXT_RE)?.length ?? 0) > 0 && codeFiles.size === 0 && !hasCross) return true;
+    const docs = body.match(CONFIG_DOC_EXT_RE);
+    const hasCross = CROSS_FILE_SCOPE_RE.test(body) || Boolean(isEdit && docs && (docs.length > 1 || DOCUMENT_INTEGRATION_RE.test(body)));
+    if (docs && codeFiles.size === 0 && !hasCross) return true;
     const stripped = body.replace(/`[^`\n]+`/g, ' ').replace(/\bfix(?:ing)?\s+(?:(?:a|an|the|this|minor|small)\s+){0,2}(?:typo|typos|wording|spelling|whitespace|punctuation|formatting|docstring|comments?)\b/gi, ' ');
     return Boolean(isEdit && codeFiles.size <= 1 && !hasCross && LOCAL_TRIVIAL_EDIT_RE.test(body) && !SUBSTANTIVE_CODE_CHANGE_RE.test(stripped));
 }
@@ -178,7 +214,7 @@ export function shouldSuppressLowRoiTurn0(prompt, ask, { hasPinned = false, hasE
     return false;
 }
 
-export function classifyTurn0EmissionMode(prompt, ask, { hasPinned = false, hasExplicitPathMatch = false, hasExplicitNamedHit = false, repoFileCount = 0, repoCodeFileCount = 0 } = {}) {
+export function classifyTurn0EmissionMode(prompt, ask, { hasPinned = false, hasExplicitPathMatch = false, hasExplicitNamedHit = false, repoFileCount = 0, repoCodeFileCount = 0, planMode = false } = {}) {
     if (shouldSuppressLowRoiTurn0(prompt, ask, { hasPinned, hasExplicitPathMatch, hasExplicitNamedHit, repoCodeFileCount })) return 'suppress';
     if (ask?.isEditPrompt || ask?.editEnvelope || hasPinned || hasExplicitPathMatch || !prompt) return 'full';
     const body = cleanPromptBoilerplate(prompt).trim();
@@ -187,6 +223,7 @@ export function classifyTurn0EmissionMode(prompt, ask, { hasPinned = false, hasE
     const filePaths = (ask?.hits ?? []).slice(0, 4).map((h) => String(h?.pointer ?? '').split(':')[0].replace(/\\/g, '/')).filter(Boolean);
     const distinctFiles = new Set(filePaths).size;
     const strong = Number(ask?.coverageStrong ?? 0);
+    if (planMode && Number(ask?.coverage ?? 0) >= 0.55 && strong >= 0.16 && distinctFiles <= 4) return 'full';
     if (ask?.confidenceTier === 'exploratory' && strong < 0.30 && distinctFiles >= 3) return 'pointer_only';
     const filesCount = Number(repoFileCount || ask?.repoFileCount || 0);
     if (filesCount >= 1000) {

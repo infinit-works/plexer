@@ -1,18 +1,17 @@
 export function canonicalCoreRules({ hooks = false } = {}) {
     if (hooks) {
         return [
-            'Use Turn-0 `[plexer]` context first (skip `plexer/SKILL.md`; `plexer-health` only for `plexer health`).',
+            'Use Turn-0 `[plexer]` context first; never reread unchanged spans already shown.',
             '',
-            '- **0-tool & Edit-first:** Cite Turn-0 spans/`call sites` with 0 calls if answered; trust `(complete)` spans, skip `[seen:]` re-reads.',
-            '- **Find & Read:** Use `plexer grep`/`skeleton` -> one `plexer batch` or `read <file:sym|Lx-Ly>`; `plexer pack <sym>` or `plexer pack --for-bug "<symptom>"`.',
-            '- **Trace & After Edits:** Check `[plexer]` impact/drift first; run `plexer blast --diff`, `plexer test`, `diag`, or `health` only when needed.',
-            '- **Refactors:** Use `plexer rename`/`move`/`refactor ... --apply` for `>=3` files; edit 1-2 directly.',
+            '- **Find & Read** Read trivial single-file, doc, or config edits directly (skip plexer). For multi-file exploration, group reads/greps into ONE `plexer batch "read f:L1-L40" "grep pat"`, `plexer grep`, `plexer pack <sym>` or `plexer pack --for-bug "<symptom>"` instead of serial calls.',
+            '- **Trace & After Edits** Batch edits in one turn; act on `[plexer]` post-edit notices (`plexer blast --diff` only for gaps), run targeted tests (`plexer test` or repo test cmd) once, then stop.',
+            '- **Refactors & Health** Apply `plexer rename`/`move` (`--test` to verify; `--dry-run` only if ambiguous) or `patch --batch` directly for 4+ file updates. Use `plexer health` (`fix --apply`, `check`) for audits. If CLI fails, use MCP/local tools and report unchecked work.',
         ].join('\n');
     }
     return [
-        '- **Find & Read:** On indexed code, use `plexer grep`/`skeleton` -> one `plexer batch` (JSON DAGs ok) or `read <file:sym|Lx-Ly>` over raw `grep`/`rg`/`sed` or full `read_file`; use `plexer pack <sym>` or `plexer pack --for-bug "<symptom>"` for symbol+caller+test context (raw `grep` for unindexed docs/configs/logs).',
-        '- **Trace & After Edits:** Run `plexer blast --diff` / `callers <sym>` / `trace <sym> [--depth <n>]`; run `plexer test`, `plexer diag [file]` (warm LSP), and `plexer health check` on non-trivial diffs.',
-        '- **Refactors:** Use `plexer rename`/`move`/`refactor <change-signature|extract|prune-dead|split-file>` for `>=3` files; edit directly for 1-2.',
+        '- **Find & Read:** Read trivial single-file, doc, or config edits directly (skip plexer). For multi-file code exploration, use `plexer grep` or `skeleton` and combine all needed reads/greps into ONE `plexer batch` (JSON DAGs supported), `plexer pack <sym>` or `plexer pack --for-bug "<symptom>"` call instead of serial calls.',
+        '- **Trace & After Edits** For contract changes, check affected callers and linked files with `plexer blast --diff` or `trace <sym> [--depth <n>]`. Run the relevant check once with `plexer test` or `plexer diag [file]`.',
+        '- **Refactors** Preview multi-file changes with `plexer rename`, `move` or `refactor <change-signature|extract|prune-dead|split-file>` and `--dry-run`.',
     ].join('\n');
 }
 
@@ -20,7 +19,8 @@ export const instructionBody = (opts = {}) => [
     '## Plexer Code Graph Rules',
     '',
     canonicalCoreRules(opts),
-    '- **CLI / MCP:** `plexer pack|read|ask|grep|callers|trace|blast|diff|test|diag|batch|edit|patch|rename|move|refactor|map|status|health` (MCP: `plexer_batch`, `plexer_edit`).',
+    '- In MCP, use `plexer_batch` for reads and `plexer_edit` to patch, rename or move.',
+    ...(!opts.hooks ? ['- If automatic checks fail to run, use the CLI or MCP, warn once and list unverified checks before finishing.'] : []),
 ].join('\n');
 
 export const antigravityPluginRules = () => [
@@ -30,7 +30,6 @@ export const antigravityPluginRules = () => [
     '# Plexer Code Graph Rules',
     '',
     canonicalCoreRules({ hooks: true }),
-    '- **Plan mode:** Never `write_file`; cite `file:Lx-Ly` in `exit_plan_mode`.',
 ].join('\n');
 
 export const cursorRule = () => `---\ndescription: Use the Plexer context graph in plexer/ before exploring source\nalwaysApply: true\n---\n${instructionBody()}\n`;

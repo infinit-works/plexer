@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { HOSTS, detectHosts } from './registry.js';
 import { upsertSection } from './sections.js';
 import { CLI_MCP_OPT_IN_HOSTS, registerMcpConfigs } from './mcp-config.js';
-import { installCodexHooks, installCursorHooks, installGeminiHooks } from './codex-hooks.js';
+import { installCodexHooks, installCursorHooks, installGeminiHooks } from './hooks.js';
 import { installAntigravitySkill } from './antigravity.js';
 import { shouldSkipAntigravityAgentsMd } from './plan.js';
 import { writeOwned } from '../util/config-write.js';

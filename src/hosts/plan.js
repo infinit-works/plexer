@@ -10,7 +10,9 @@ import { claudeGlobalTargets, claudeTargets } from '../claude/init.js';
 const ANTIGRAVITY_LEGACY_CLEANUP_IDS = new Set(['antigravity-hook-shim', 'antigravity-hooks']);
 
 export function shouldSkipAntigravityAgentsMd(selectedIds, opts = {}) {
-    if (opts.global === false || opts.hooks === false) return false;
+    if (opts.skipAntigravityAgentsMd === true) return true;
+    if (opts.skipAntigravityAgentsMd === false) return false;
+    if ((opts.global === false && opts.globalPluginInstalled !== true) || opts.hooks === false) return false;
     const idSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
     if (!idSet.has('antigravity')) return false;
     return !HOSTS.some((h) => h.id !== 'antigravity' && h.relPath === 'AGENTS.md' && idSet.has(h.id));
@@ -27,6 +29,7 @@ function keepPlannedWrite(w, opts, { skipAgyAgents, home } = {}) {
     if (w.kind === 'instruction') return !(w.hostId === 'antigravity' && skipAgyAgents);
     if (w.kind === 'mcp') return opts.mcp !== false && (opts.mcp === true || !CLI_MCP_OPT_IN_HOSTS.has(w.hostId));
     if (w.kind === 'hook' || w.kind === 'plugin') return opts.hooks !== false;
+    if (w.kind === 'statusline') return opts.statusline !== false;
     if (w.kind === 'skill') {
         if (opts.skills === false) return false;
         return w.id !== 'antigravity-skill' || wantsAntigravitySharedSkill(w.path, home ? { ...opts, home } : opts);
@@ -45,8 +48,12 @@ export function planInit(repo, opts = {}) {
         cursor: () => cursorHookTargets(repo),
         antigravity: () => antigravitySkillTargets(home).filter((t) => !ANTIGRAVITY_LEGACY_CLEANUP_IDS.has(t.id) || existsSync(t.path)),
     };
+    const claudeRaw = [...claudeTargets(repo), ...claudeGlobalTargets(home)];
     const plans = [
-        { id: 'claude', name: 'Claude Code', detected: detectClaude(home, repo), writes: [...claudeTargets(repo), ...claudeGlobalTargets(home)] },
+        {
+            id: 'claude', name: 'Claude Code', detected: detectClaude(home, repo),
+            writes: hasExplicit ? claudeRaw.filter((w) => keepPlannedWrite(w, opts, { skipAgyAgents, home })) : claudeRaw,
+        },
         ...HOSTS.map((host) => {
             const raw = [
                 {

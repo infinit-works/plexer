@@ -5,28 +5,63 @@ import { incomingEdges } from './format.js';
 import { loadGraphCached } from '../context/graph-store.js';
 import { isBoundaryDir } from '../graph/root.js';
 import { agyTempDir, emptyAgySession, readAgyLastRepo, readAgySession, writeAgySession } from './session.js';
-import { buildUniqueRepoLabels, findNearestRepoAncestor, resolveAgyWorkspaceDirs } from './agy/multi-workspace.js';
+import { buildUniqueRepoLabels, findNearestRepoAncestor, resolveAgyWorkspaceDirs } from './agy/workspace-paths.js';
+import { loadMiddlewareConfig } from '../config/middleware.js';
 import { isFileLikeNode, tryRealpath } from '../util/fs.js';
 import { isSpanCovered, normalizeRelFile, spanRange, unquoteArg } from '../util/spans.js';
 import { closeUnclosedFence } from '../util/truncate.js';
 import { projectDir } from '../util/state.js';
 import { isIgnoredTouchedPath, normalizePromptKey, parseAgyTranscript } from './agy-transcript.js';
+import { isValidConversationId } from './tool-names.js';
 
 export { findNearestRepoAncestor, normalizePromptKey, unquoteArg };
+
+const ENV_DISABLE_FLAG_PAIRS = [
+    ['noExecCompress', 'execCompress'], ['noSyntaxGuard', 'syntaxGuard'], ['noDossier', 'dossier'],
+    ['noTurn2Starvation', 'turn2Starvation'], ['noAntiDoublePay', 'antiDoublePayTurn0'], ['noExecCache', 'execCache'],
+];
+
+export function resolveHookMiddlewareCfg(repoRoot, opts) {
+    const ef = opts?.envFlags;
+    const loadOpts = {
+        ...(opts?.globalConfigPath ? { globalPath: opts.globalConfigPath } : {}),
+        ...(ef?.middlewareEnv ? { env: { ...process.env, ...ef.middlewareEnv } } : {}),
+    };
+    const cfg = loadMiddlewareConfig(repoRoot || null, Object.keys(loadOpts).length ? loadOpts : undefined);
+    if (!ef || typeof ef !== 'object') return cfg;
+    for (const [envKey, cfgKey] of ENV_DISABLE_FLAG_PAIRS) if (ef[envKey] === true) cfg[cfgKey] = false;
+    for (const key of ['execCompress', 'execCache', 'syntaxGuard', 'dossier', 'turn2Starvation', 'antiDoublePayTurn0', 'terse', 'midLoop', 'exploreGuard']) {
+        if (typeof ef[key] === 'boolean') cfg[key] = ef[key];
+    }
+    const clampInt = (raw, lo, hi) => (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw)) ? Math.max(lo, Math.min(hi, Math.floor(Number(raw)))) : null);
+    const execMax = clampInt(ef.execMaxBytes, 1500, 32000);
+    if (execMax !== null) cfg.execMaxBytes = execMax;
+    const cacheTtl = clampInt(ef.execCacheTtlMs, 5000, 300_000);
+    if (cacheTtl !== null) cfg.execCacheTtlMs = cacheTtl;
+    if (typeof ef.qualityProfile === 'string') {
+        const qp = ef.qualityProfile.trim().toLowerCase();
+        if (qp === 'compact' || qp === 'default' || qp === 'high') cfg.qualityProfile = qp;
+    }
+    const editStage1 = clampInt(ef.exploreEditStage1At, 2, 12);
+    if (editStage1 !== null) cfg.exploreEditStage1At = editStage1;
+    const hubMinCallers = clampInt(ef.postEditHubMinCallers, 1, 20);
+    if (hubMinCallers !== null) cfg.postEditHubMinCallers = hubMinCallers;
+    return cfg;
+}
 
 const DEFAULT_PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const sessionJsonByCache = new WeakMap();
 
 export const HOST_KINDS = {
     claude: { id: 'claude', turn0Event: 'UserPromptSubmit', preToolEvent: 'PreToolUse', postToolEvent: 'PostToolUse', defaultPostToolName: '', emptyTurn0: '', emptyPostTool: '', emitOrientationOnTurn0: false },
+    codex: { id: 'codex', turn0Event: 'UserPromptSubmit', preToolEvent: 'PreToolUse', postToolEvent: 'PostToolUse', defaultPostToolName: '', emptyTurn0: '', emptyPostTool: '', emitOrientationOnTurn0: false },
     gemini: { id: 'gemini', turn0Event: 'BeforeAgent', preToolEvent: 'BeforeTool', postToolEvent: 'AfterTool', defaultPostToolName: '', emptyTurn0: '{}\n', emptyPostTool: '', emitOrientationOnTurn0: true },
     cursor: { id: 'cursor', turn0Event: null, preToolEvent: null, postToolEvent: null, defaultPostToolName: 'afterFileEdit', emptyTurn0: `${JSON.stringify({ continue: true })}\n`, emptyPostTool: '{}\n', emitOrientationOnTurn0: true },
 };
 
 const realPosix = (p) => (typeof p === 'string' && p ? tryRealpath(p).replace(/\\/g, '/') : null);
 
-export function isIsolatedBenchDir(dir, envFlags = null) {
-    if (typeof dir !== 'string' || !dir) return false;
+export function isIsolatedBenchDir(_dir, envFlags = null) {
     return envFlags?.disableHooks !== undefined
         ? Boolean(envFlags.disableHooks)
         : ((!envFlags || typeof envFlags !== 'object') && (process.env.PLEXER_DISABLE_HOOKS === '1' || process.env.PLEXER_DISABLED === '1'));
@@ -45,8 +80,8 @@ export function resolveHostProjectDir(input, envFlags = null) {
 export function resolveHostSessionId(input, envFlags = null) {
     const useEnv = !envFlags || typeof envFlags !== 'object';
     const raw = input?.conversationId ?? input?.conversation_id ?? input?.session_id ?? input?.sessionId ?? input?.trace_id
-        ?? envFlags?.plexerSessionId ?? envFlags?.sessionId ?? envFlags?.antigravityConversationId ?? envFlags?.claudeSessionId ?? envFlags?.cursorTraceId
-        ?? (useEnv ? (process.env.PLEXER_SESSION_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? process.env.CLAUDE_SESSION_ID ?? process.env.CURSOR_TRACE_ID) : null)
+        ?? envFlags?.plexerSessionId ?? envFlags?.sessionId ?? envFlags?.antigravityConversationId ?? envFlags?.claudeSessionId ?? envFlags?.codexThreadId ?? envFlags?.codexSessionId ?? envFlags?.cursorTraceId
+        ?? (useEnv ? (process.env.PLEXER_SESSION_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID ?? process.env.CLAUDE_SESSION_ID ?? process.env.CODEX_THREAD_ID ?? process.env.CODEX_SESSION_ID ?? process.env.CURSOR_TRACE_ID) : null)
         ?? 'default';
     return String(raw || 'default').replace(/[^A-Za-z0-9_.-]/g, '_');
 }
@@ -105,7 +140,7 @@ export function labelPrefixForRepo(workspaceDirs, repoRoot) {
 }
 
 export function pruneStaleAgySessions() {
-    const dir = agyTempDir();
+    const dir = agyTempDir({ create: false });
     if (!existsSync(dir)) return;
     const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
     let entries;
@@ -118,7 +153,7 @@ export function pruneStaleAgySessions() {
     }
 }
 
-const serializeForDirty = (st) => (st && typeof st === 'object' ? JSON.stringify({ ...st, lastPreEditToolAtMs: 0 }) : JSON.stringify(st));
+const serializeForDirty = (st) => JSON.stringify(st);
 
 function recordSessionCacheJson(cache, sid, state) {
     if (!cache) return;
@@ -189,38 +224,73 @@ export function buildMidLoopHint(repoRoot, ctxDir, relFile, opts = {}) {
     return Buffer.byteLength(msg, 'utf8') > 600 ? `${msg.slice(0, 585)}...` : msg;
 }
 
-export const isInteractiveAgyAppInput = (input) => /(?:^|[\\/])antigravity(?:-ide)?[\\/]/.test(String(input?.transcriptPath || input?.artifactDirectoryPath || ''));
+const RETRIEVAL_SECTION = /^\[plexer\] (?:targets|context|retrieved context|pointers|plan targets|candidate map)\b.*:$/;
 
-export function fitAgyEphemeral(text, maxChars = 12000) {
-    if (!text || text.length <= maxChars) return text;
-    let out = String(text);
-    const dropLast = (re) => {
-        const blocks = [...out.matchAll(re)];
-        if (!blocks.length) return false;
-        const last = blocks[blocks.length - 1];
-        out = `${out.slice(0, last.index)}${out.slice(last.index + last[0].length)}`.trim();
-        return true;
-    };
-    while (out.length > maxChars && (
-        dropLast(/\n\n\/\/ [^\n]+\n(?:L?\d+:[^\n]*\n?)+/g)
-        || dropLast(/\n\s*\d+\.\s[^\n]+(?:\n(?!\s*\d+\.\s|likely co-edits \/ tests:)[^\n]*)*/g)
-        || dropLast(/\n\n## [^\n]+\n[\s\S]*?(?=\n\n## |$)/g)
-    ));
-    if (out.length <= maxChars) return out;
-    return `${closeUnclosedFence(out.slice(0, maxChars - 16).replace(/\s+$/, ''), { dropTrailingFenceThreshold: maxChars * 0.5 })}\n...(truncated)`;
+// Remove whole retrieval entries, never the linked artifacts or warnings
+// that follow them. Numbered lines inside source fences are data.
+function fitRetrievalEntries(text, limit) {
+    const lines = text.split('\n');
+    const entries = [];
+    let fenceChar = null, fenceLen = 0, inRetrieval = false, active = null;
+    for (const [i, line] of lines.entries()) {
+        const fm = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+        if (fm) {
+            if (!fenceChar) {
+                fenceChar = fm[1][0];
+                fenceLen = fm[1].length;
+            } else if (fm[1][0] === fenceChar && fm[1].length >= fenceLen && fm[2].trim() === '') {
+                fenceChar = null;
+                fenceLen = 0;
+            }
+        } else if (!fenceChar && inRetrieval && /^\s*\d+\.\s/.test(line)) {
+            active = { start: i, end: i };
+            entries.push(active);
+        } else if (!fenceChar && /^\S/.test(line)) {
+            active = null;
+            inRetrieval = RETRIEVAL_SECTION.test(line);
+        }
+        if (active) active.end = i + 1;
+    }
+    let size = text.length;
+    for (let i = entries.length - 1; i >= 0 && size > limit; i--) {
+        const { start, end } = entries[i];
+        for (let j = start; j < end; j++) {
+            size -= lines[j].length + 1;
+            lines[j] = null;
+        }
+        if (start && RETRIEVAL_SECTION.test(lines[start - 1])) {
+            size -= lines[start - 1].length + 1;
+            lines[start - 1] = null;
+        }
+    }
+    return lines.filter((line) => line !== null).join('\n').trim();
 }
 
-export function formatAgyUserMarkdown({ retrievalCount = 0, files = [], coEditCount = 0, blastFile = null, midLoopFile = null, oriented = false, weakScore = null } = {}, { includeSidecarLink = false } = {}) {
-    const fl = files.slice(0, 3).map((f) => `\`${basename(f)}\``).join(', ');
-    const parts = [
-        retrievalCount > 0 && `${retrievalCount} span${retrievalCount === 1 ? '' : 's'}${fl ? ` in ${fl}` : ''}`,
-        coEditCount > 0 && `${coEditCount} co-edit pointer${coEditCount === 1 ? '' : 's'}`,
-        blastFile && `blast radius for \`${basename(blastFile)}\``,
-        midLoopFile && `graph context for \`${basename(midLoopFile)}\``,
-        oriented && 'repo orientation',
-        weakScore !== null && weakScore < 0.25 && retrievalCount === 0 && 'low lexical match',
-    ].filter(Boolean);
-    return parts.length ? `[plexer] ${parts.join(' · ')}${includeSidecarLink ? ' · [Graph](sidecar://plexer/viz/?tab=context)' : ''}` : '';
+export function fitAgyEphemeral(text, maxChars = 12000) {
+    if (maxChars <= 0) return '';
+    if (!text || text.length <= maxChars) return text;
+    const out = fitRetrievalEntries(String(text), maxChars);
+    if (out && out.length <= maxChars) return out;
+    const suffix = '\n...(truncated)';
+    const room = maxChars - suffix.length - 4;
+    if (room < 1) return '…';
+    const prefix = (out || text).slice(0, room).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+    const safe = prefix.replace(/^(\s*\d+\. [^\n]*?:L\d+(?:-L?\d+)?) \(complete\)/gm, '$1');
+    return closeUnclosedFence(safe, { dropTrailingFenceThreshold: maxChars * 0.5 }) + suffix;
+}
+
+export function fitTurnContext(state, text, limit) {
+    const fitted = fitAgyEphemeral(text, limit);
+    if (fitted !== text && state.injectedPointers?.length) {
+        const headers = (value) => value.split('\n').filter((line) => /^\s*\d+\. /.test(line));
+        const kept = new Set(headers(fitted));
+        const removed = headers(text).filter((line) => !kept.has(line));
+        state.injectedPointers = state.injectedPointers.filter((ptr) => {
+            const needle = ` ${ptr.split(',')[0].trim()} `;
+            return !removed.some((line) => (line + ' ').includes(needle));
+        });
+    }
+    return fitted;
 }
 
 function resolveAgyAppDataDir(input) {
@@ -233,7 +303,7 @@ function resolveAgyAppDataDir(input) {
 
 export function readAgyPlanExecuteFlag(input) {
     const cid = String(input?.conversationId ?? input?.conversation_id ?? '').trim();
-    const appDataDir = cid && /^[A-Za-z0-9_.-]+$/.test(cid) ? resolveAgyAppDataDir(input) : null;
+    const appDataDir = isValidConversationId(cid) ? resolveAgyAppDataDir(input) : null;
     const pbtxtPath = appDataDir ? join(appDataDir, 'annotations', `${cid}.pbtxt`) : null;
     if (!pbtxtPath || !existsSync(pbtxtPath)) return null;
     try {

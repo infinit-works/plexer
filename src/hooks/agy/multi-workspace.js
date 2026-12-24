@@ -1,113 +1,12 @@
-/**
- * Multi-workspace resolution, target routing, and RRF federated Turn-0 retrieval.
- */
-import { existsSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { fuseScopes, HIGH_FLOOR, STRONG_FLOOR } from '../../ask/fuse.js';
 import { queryPromptContext } from '../prompt/pin.js';
-import { hasAncestorRepoOrIndex, hasPlexerIndex, isAutoBuildableRepo, isBoundaryDir } from '../../graph/root.js';
-import { readWorkspaceMeta } from '../../context/workspace-path.js';
-import { tryRealpath } from '../../util/fs.js';
-import { contextDirFor, fileUriToPath } from '../../util/paths.js';
+import { contextDirFor } from '../../util/paths.js';
 import { escapeRegExp } from '../../util/spans.js';
+import { buildUniqueRepoLabels } from './workspace-paths.js';
 
-const tryRealpathNorm = (p) => {
-    const c = typeof p === 'string' && p.trim() ? fileUriToPath(p.trim()) : '';
-    return c ? tryRealpath(c).replace(/\\/g, '/') : '';
-};
-
-function walkAncestorsForRepo(startDir, checkIndex) {
-    let cur = startDir;
-    for (let i = 0; i < 25 && !isBoundaryDir(cur); i++) {
-        if (checkIndex) {
-            if ((hasPlexerIndex(cur) || existsSync(join(cur, 'plexer', 'INDEX.md'))) && (existsSync(join(cur, '.git')) || !hasAncestorRepoOrIndex(cur))) return cur;
-        } else if (isAutoBuildableRepo(cur)) return cur;
-        const parent = dirname(cur);
-        if (parent === cur) break;
-        cur = parent;
-    }
-    return null;
-}
-
-export function findNearestRepoAncestor(rawPath, { fallbackToStartDir = false } = {}) {
-    const candidate = typeof rawPath === 'string' && rawPath.trim() ? fileUriToPath(rawPath.trim()) : '';
-    if (!candidate) return null;
-    const resolved = resolve(candidate);
-    let startDir = dirname(resolved);
-    try { if (statSync(resolved).isDirectory()) startDir = resolved; } catch { /* file or missing */ }
-    return walkAncestorsForRepo(startDir, true) ?? walkAncestorsForRepo(startDir, false)
-        ?? (fallbackToStartDir && !isBoundaryDir(startDir) ? startDir : null);
-}
-
-function expandWorkspaceMetaChildren(dir) {
-    if (!dir) return [];
-    const meta = readWorkspaceMeta(dir);
-    if (!meta || !Array.isArray(meta.children) || meta.children.length === 0) return [];
-    const expanded = [];
-    for (const child of meta.children) {
-        const abs = resolve(dir, child);
-        if (existsSync(abs)) expanded.push(abs);
-    }
-    return expanded;
-}
-
-export function resolveAgyWorkspaceDirs(input, _sessionState = null, opts = {}) {
-    const out = [], seen = new Set();
-    const pushDir = (candidate) => {
-        const key = candidate ? tryRealpathNorm(candidate) : '';
-        if (key && !seen.has(key)) { seen.add(key); out.push(candidate); }
-    };
-    const pushWithWorkspace = (dir) => {
-        const children = expandWorkspaceMetaChildren(dir);
-        if (children.length > 0) {
-            for (const c of children) pushDir(c);
-            return;
-        }
-        pushDir(dir);
-    };
-    for (const raw of Array.isArray(input?.workspacePaths) ? input.workspacePaths : []) {
-        if (typeof raw !== 'string' || !raw.trim()) continue;
-        const resolvedRaw = resolve(fileUriToPath(raw.trim()));
-        if (expandWorkspaceMetaChildren(resolvedRaw).length > 0) {
-            pushWithWorkspace(resolvedRaw);
-            continue;
-        }
-        const repoDir = findNearestRepoAncestor(raw, { fallbackToStartDir: true });
-        if (repoDir) pushWithWorkspace(repoDir);
-    }
-    if (!out.length && opts.fallbackDir) pushWithWorkspace(resolve(opts.fallbackDir));
-    return out;
-}
-
-export function pickRepoForTargetPath(targetPath, workspaceDirs = [], fallbackDir = null) {
-    if (typeof targetPath !== 'string' || !targetPath) return fallbackDir;
-    const candidates = [tryRealpathNorm(targetPath), resolve(targetPath).replace(/\\/g, '/')];
-    let bestDir = null, bestLen = -1;
-    for (const dir of Array.isArray(workspaceDirs) ? workspaceDirs : []) {
-        if (!dir) continue;
-        for (const base of [tryRealpathNorm(dir).replace(/\/+$/, ''), resolve(dir).replace(/\\/g, '/').replace(/\/+$/, '')]) {
-            if (!base) continue;
-            for (const c of candidates) if ((c === base || c.startsWith(`${base}/`)) && base.length > bestLen) { bestLen = base.length; bestDir = dir; }
-        }
-    }
-    if (bestDir) return bestDir;
-    if (isAbsolute(targetPath)) {
-        const nearest = findNearestRepoAncestor(targetPath, { fallbackToStartDir: true });
-        if (nearest && hasPlexerIndex(nearest)) return nearest;
-    }
-    return fallbackDir;
-}
-
-export function buildUniqueRepoLabels(dirs) {
-    const counts = new Map();
-    for (const d of dirs) { const b = basename(d) || 'repo'; counts.set(b, (counts.get(b) || 0) + 1); }
-    return dirs.map((d) => {
-        const b = basename(d) || 'repo';
-        if ((counts.get(b) || 0) <= 1) return b;
-        const parent = basename(dirname(d));
-        return parent ? `${parent}/${b}` : b;
-    });
-}
+export { buildUniqueRepoLabels, findNearestRepoAncestor, pickRepoForTargetPath, resolveAgyWorkspaceDirs } from './workspace-paths.js';
 
 function findScopedWorkspaceIndex(dirs, labels, prompt) {
     const text = String(prompt ?? '');

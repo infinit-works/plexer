@@ -10,31 +10,26 @@ const mkBudget = (
     singleQueryInline, multiQueryInline, pinBytes, pinMax, editTotalBytes, qaMultiSubsystemMergedBytes,
 });
 
-export const HOOK_BUDGETS = mkBudget(2000, 2000, 2600, 3, 1800, 1400, 2000, 3, 2, 1, 1500, 3, 2100, 1800);
-export const CLAUDE_NARROW_HOOK_BUDGETS = mkBudget(1600, 1600, 2200, 2, 1400, 1200, 1600, 2, 2, 1, 1300, 2, 1700, 1500);
-export const GEMINI_NARROW_HOOK_BUDGETS = mkBudget(2400, 2000, 3600, 3, 2400, 1800, 3200, 2, 2, 1, 3200, 2, 3400, 2600);
-export const FAST_GEMINI_HOOK_BUDGETS = mkBudget(2600, 2200, 4200, 3, 2400, 1800, 3400, 3, 2, 2, 2800, 3, 3800, 3000);
-export const GEMINI_HOOK_BUDGETS = mkBudget(3600, 3000, 5400, 3, 3600, 2600, 5000, 3, 3, 2, 4400, 3, 5200, 3800);
-export const XHIGH_GEMINI_HOOK_BUDGETS = mkBudget(3600, 3000, 5800, 3, 3600, 2600, 5200, 3, 3, 2, 4400, 3, 5200, 3800);
-export const HIGH_QUALITY_GEMINI_NARROW_HOOK_BUDGETS = mkBudget(4800, 3600, 7600, 3, 4800, 3400, 7200, 3, 3, 2, 5600, 3, 7600, 5200);
-export const HIGH_QUALITY_GEMINI_HOOK_BUDGETS = mkBudget(5600, 4400, 9600, 3, 5600, 4200, 8800, 3, 3, 2, 6800, 3, 9200, 6400);
-export const NEON_HIGH_NARROW_HOOK_BUDGETS = mkBudget(3400, 2600, 4600, 3, 3400, 2400, 4400, 3, 3, 2, 4000, 3, 4600, 3400);
-export const NEON_HIGH_HOOK_BUDGETS = mkBudget(4000, 3200, 5400, 3, 3800, 3000, 5000, 3, 3, 2, 4600, 3, 5400, 4000);
+const PROFILE_BUDGETS = Object.freeze({
+    compact: mkBudget(2600, 2200, 4200, 3, 2400, 1800, 3400, 3, 2, 2, 2800, 3, 3800, 3000),
+    compactNarrow: mkBudget(2200, 1800, 3200, 2, 2000, 1600, 2800, 2, 2, 1, 2400, 2, 3000, 2400),
+    default: mkBudget(3600, 3000, 5200, 3, 3600, 2600, 4800, 3, 3, 2, 4200, 3, 5000, 3600),
+    defaultNarrow: mkBudget(2600, 2200, 3800, 3, 2600, 2000, 3400, 2, 2, 1, 3200, 2, 3600, 2800),
+    high: mkBudget(4800, 3800, 7600, 3, 4800, 3600, 7000, 3, 3, 2, 5600, 3, 7200, 4800),
+    highNarrow: mkBudget(3800, 3000, 5600, 3, 3800, 2800, 5200, 3, 3, 2, 4400, 3, 5400, 3800),
+});
+
+export const HOOK_BUDGETS = PROFILE_BUDGETS.default;
+export const DEFAULT_NARROW_HOOK_BUDGETS = PROFILE_BUDGETS.defaultNarrow;
+export const COMPACT_HOOK_BUDGETS = PROFILE_BUDGETS.compact;
+export const COMPACT_NARROW_HOOK_BUDGETS = PROFILE_BUDGETS.compactNarrow;
+export const HIGH_HOOK_BUDGETS = PROFILE_BUDGETS.high;
+export const HIGH_NARROW_HOOK_BUDGETS = PROFILE_BUDGETS.highNarrow;
 
 const modelStr = (input) => String(input?.modelName ?? input?.model ?? input?.agentModel ?? '').trim().toLowerCase();
 const effortStr = (input) => String(input?.effort ?? '').trim().toLowerCase();
 const byteLen = (s) => Buffer.byteLength(s, 'utf8');
 const NARROW_PROMPT_FILE_RE = /(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:py|go|js|ts|tsx|jsx|mjs|cjs|luau|lua|rs|c|cc|cpp|h|hpp|java|rb|php|cs|swift|kt|scala|sh|json|toml|yaml|yml|md)\b/g;
-
-export function isFastGeminiModelProfile(input) {
-    const m = modelStr(input);
-    if (!m || /orchestrator|neon|\bpro\b|carbon|claude|sonnet|opus|haiku|gpt-/.test(m)) return false;
-    if (/hydrogen/.test(m)) {
-        const eff = effortStr(input);
-        return eff !== 'high' && eff !== 'xhigh' && eff !== 'extra' && !/(?:^|[-_\s(])(?:high|xhigh|extra|orchestrator)(?:$|[)\s_-])/.test(m);
-    }
-    return /(?:flash|-lite\b)/.test(m);
-}
 
 export function isNarrowPrompt(prompt) {
     const text = cleanPromptBoilerplate(prompt).trim();
@@ -53,31 +48,21 @@ export function isHighOrExtraHighEffortInput(input) {
     return isExtraHighEffortInput(input) || effortStr(input) === 'high' || /(?:^|[-_\s(])high(?:$|[)\s_-])/.test(modelStr(input));
 }
 
-export function isNeonHighModelProfile(input, agyState = null) {
-    if (isOrchestratorInput(input, agyState)) return false;
-    const raw = modelStr(input) || String(agyState?.lastObservedModel ?? '').trim().toLowerCase();
-    if (!raw || /claude|sonnet|opus|haiku|gpt-|o1-|o3-|o4-|codex|orchestrator|hydrogen|flash|-lite\b/.test(raw)) return false;
-    if (!/(?:^|[-_\s])neon(?:$|[-_\s(])|gemini-4-neon/.test(raw)) return false;
-    return isHighOrExtraHighEffortInput({ ...input, modelName: raw });
+export function resolveBudgetTier(input = {}, opts = {}) {
+    const explicit = String(opts?.budgetTier ?? opts?.qualityProfile ?? '').trim().toLowerCase();
+    if (explicit === 'compact' || explicit === 'default' || explicit === 'high') return explicit;
+    if (isHighOrExtraHighEffortInput(input)) return 'high';
+    const eff = effortStr(input);
+    const m = modelStr(input);
+    if (eff === 'low' || /(?:^|[-_\s(])(?:flash|lite|mini|low)(?:$|[)\s_-])/.test(m)) return 'compact';
+    return 'default';
 }
 
 export function resolveHookBudgets(opts = {}) {
-    if (opts?.geminiProfile) {
-        if (opts?.qualityProfile === 'high' && !opts?.fastProfile) return opts?.narrowPrompt ? HIGH_QUALITY_GEMINI_NARROW_HOOK_BUDGETS : HIGH_QUALITY_GEMINI_HOOK_BUDGETS;
-        if (opts?.neonHighProfile && !opts?.fastProfile) return opts?.narrowPrompt ? NEON_HIGH_NARROW_HOOK_BUDGETS : NEON_HIGH_HOOK_BUDGETS;
-        if (opts?.narrowPrompt) return GEMINI_NARROW_HOOK_BUDGETS;
-        if (opts?.xhighProfile) return XHIGH_GEMINI_HOOK_BUDGETS;
-        return opts?.fastProfile ? FAST_GEMINI_HOOK_BUDGETS : GEMINI_HOOK_BUDGETS;
-    }
-    return opts?.narrowPrompt ? CLAUDE_NARROW_HOOK_BUDGETS : HOOK_BUDGETS;
-}
-
-export function isGeminiModelProfile(input, hostKind = 'claude') {
-    if (hostKind === 'gemini') return true;
-    const m = modelStr(input);
-    if (/claude|sonnet|opus|haiku|gpt-|o1-|o3-|o4-|codex/.test(m)) return false;
-    if (/gemini|orchestrator|neon|hydrogen|carbon|flash|gemma|^pro\b|-pro\b|^auto$/.test(m)) return true;
-    return hostKind === 'agy' && !m;
+    const tier = resolveBudgetTier(opts?.input, opts);
+    if (tier === 'high') return PROFILE_BUDGETS[opts?.narrowPrompt ? 'highNarrow' : 'high'];
+    if (tier === 'compact') return PROFILE_BUDGETS[opts?.narrowPrompt ? 'compactNarrow' : 'compact'];
+    return PROFILE_BUDGETS[opts?.narrowPrompt ? 'defaultNarrow' : 'default'];
 }
 
 export function isOrchestratorInput(input, agyState = null) {
@@ -111,94 +96,94 @@ export function mergeMultiQueryHits(results, editEnvelope) {
     return hits;
 }
 
+// Match generated source annotations only. A blank line and a comment can be part of the function.
+const HELPER_BREAK = /\n\n(?=\/\/ (?:(?:same-file (?:helper|caller)|cross-file (?:callee|caller)): |module return \(|(?:delegator|caller|constructor) in )[^\n]+:L\d+(?:-L?\d+)?\)?:?\n)/;
+const SYMBOL_FOOTER = /\n\/\/ other symbols in [^\n]+: [^\n]+$/;
+
+export function splitSourceBlocks(code) {
+    return code.split(HELPER_BREAK);
+}
+
+export function trimHelperBlocksToFit(code, baseBytes, maxBytes, keepHelpers = 0) {
+    if (baseBytes + byteLen(code) <= maxBytes) return code;
+    const blocks = splitSourceBlocks(code);
+    let bytes = baseBytes + byteLen(code);
+    while (bytes > maxBytes && blocks.length > 1 + keepHelpers) bytes -= byteLen(blocks.pop()) + 2;
+    return blocks.join('\n\n');
+}
+
 function dedupPreviousHitHelpers(mergedHits, idx, h) {
     const prevBlocks = new Set();
     for (let i = 0; i < idx; i++) {
-        for (const seg of (mergedHits[i]?.code ?? '').split('\n\n// ').slice(1)) {
-            const hdr = seg.split('\n')[0];
-            if (hdr) prevBlocks.add(hdr);
+        for (const seg of splitSourceBlocks(mergedHits[i]?.code ?? '').slice(1)) {
+            prevBlocks.add(seg.split('\n', 1)[0]);
         }
     }
-    if (prevBlocks.size && h.code.includes('\n\n// ')) {
-        const parts = h.code.split('\n\n// ');
-        h.code = [parts[0], ...parts.slice(1).filter((seg) => !prevBlocks.has(seg.split('\n')[0])).map((seg) => `// ${seg}`)].join('\n\n');
+    if (prevBlocks.size) {
+        h.code = splitSourceBlocks(h.code).filter((seg, i) => !i || !prevBlocks.has(seg.split('\n', 1)[0])).join('\n\n');
     }
     if (mergedHits.slice(0, idx).some((oh) => oh.code && oh.pointer?.split(':')[0] === h.pointer?.split(':')[0])) {
-        const dupIdx = h.code.indexOf('\n// other symbols in ');
-        if (dupIdx > 0) h.code = h.code.slice(0, dupIdx);
+        h.code = h.code.replace(SYMBOL_FOOTER, '');
     }
-}
-
-function trimHelperBlocksToFit(code, baseBytes, maxBytes) {
-    let cur = code;
-    while (cur.includes('\n\n// ') && baseBytes + byteLen(cur) > maxBytes) cur = cur.slice(0, cur.lastIndexOf('\n\n// '));
-    return cur;
 }
 
 function trimFirstHitHelpersForNext(h, mergedHits, maxMergedBytes) {
     const next = mergedHits.find((oh, i) => i > 0 && oh.code);
-    if (!next || !h.code.includes('\n\n// ')) return;
-    const nhIdx = next.code.indexOf('\n\n// ');
-    const nextPrimaryLen = byteLen(nhIdx > 0 ? next.code.slice(0, nhIdx) : next.code);
+    if (!next) return;
+    const blocks = splitSourceBlocks(h.code);
+    if (blocks.length === 1) return;
+    const nextBlocks = splitSourceBlocks(next.code);
+    const nextPrimaryLen = byteLen(nextBlocks[0]), nextLen = byteLen(next.code);
     const sameFile = h.pointer?.split(':')[0] === next.pointer?.split(':')[0];
     if (byteLen(h.code) + nextPrimaryLen <= maxMergedBytes
-        && !((h.code.split('\n\n// ').length - 1 >= 2 || (sameFile && next.code.split('\n\n// ').length - 1 >= 2))
-            && byteLen(h.code) + byteLen(next.code) > maxMergedBytes)) return;
-    const otherIdx = h.code.indexOf('\n// other symbols in ');
-    const footer = otherIdx > 0 ? h.code.slice(otherIdx) : '';
-    if (otherIdx > 0) h.code = h.code.slice(0, otherIdx);
-    const firstSplit = h.code.indexOf('\n\n// ');
-    if (firstSplit > 0) {
-        const hadThree = h.code.split('\n\n// ').slice(1).filter((s) => !s.startsWith('module return ')).length >= 3;
-        const nextLen = byteLen(next.code);
-        while (h.code.includes('\n\n// ') && h.code.lastIndexOf('\n\n// ') > firstSplit && byteLen(h.code) + nextLen > maxMergedBytes) {
-            h.code = h.code.slice(0, h.code.lastIndexOf('\n\n// '));
-        }
-        if ((byteLen(h.code) + nextPrimaryLen > maxMergedBytes || (!hadThree && byteLen(h.code) + nextLen > maxMergedBytes)) && byteLen(h.code) < 3200) {
-            h.code = h.code.slice(0, firstSplit);
+        && !((blocks.length >= 3 || (sameFile && nextBlocks.length >= 3))
+            && byteLen(h.code) + nextLen > maxMergedBytes)) return;
+    const footer = h.code.match(SYMBOL_FOOTER)?.[0] ?? '';
+    const baseCode = footer ? h.code.slice(0, -footer.length) : h.code;
+    const hadThree = blocks.slice(1).filter((s) => !s.startsWith('// module return ')).length >= 3;
+    const trimmed = trimHelperBlocksToFit(baseCode, nextLen, maxMergedBytes, 1);
+    const overBudget = byteLen(trimmed) + (hadThree ? nextPrimaryLen : nextLen) > maxMergedBytes;
+    h.code = (overBudget && byteLen(trimmed) < 3200 ? blocks[0] : trimmed) + footer;
+}
+
+function rebalanceFirstTwoHits(prev, h, blocks, inlinedBytes, maxMergedBytes) {
+    const previous = splitSourceBlocks(prev.code);
+    if (previous.length < 2) return null;
+    const otherBytes = inlinedBytes - byteLen(prev.code);
+    const candidate = blocks.slice(0, 3).join('\n\n');
+    let prevCode = trimHelperBlocksToFit(prev.code, otherBytes + byteLen(candidate), maxMergedBytes, 1);
+    let cand = trimHelperBlocksToFit(candidate, otherBytes + byteLen(prevCode), maxMergedBytes);
+    const kept = splitSourceBlocks(cand).length;
+    if (kept < blocks.length && previous.length === 2
+        && prev.pointer?.split(':')[0] === h.pointer?.split(':')[0] && byteLen(previous[0]) >= 1550) {
+        const fullCand = trimHelperBlocksToFit(h.code, otherBytes + byteLen(previous[0]), maxMergedBytes);
+        if (splitSourceBlocks(fullCand).length >= kept && byteLen(fullCand) > byteLen(cand)) {
+            prevCode = previous[0];
+            cand = fullCand;
         }
     }
-    if (footer && !h.code.includes('\n// other symbols in ')) h.code += footer;
+    const newTotal = otherBytes + byteLen(prevCode) + byteLen(cand);
+    if (newTotal > maxMergedBytes || !HELPER_BREAK.test(cand)) return null;
+    prev.code = prevCode;
+    h.code = cand;
+    return newTotal;
 }
 
 function tryInlineTrimmedOrReclaimedHit(mergedHits, idx, h, inlinedBytes, maxMergedBytes) {
-    if (h.code.includes('\n\n// ')) {
-        if (idx === 1 && mergedHits[0]?.code?.includes('\n\n// ')) {
-            let prevCode = mergedHits[0].code;
-            const firstPrev = prevCode.indexOf('\n\n// ');
-            const secondPrev = firstPrev > 0 ? prevCode.indexOf('\n\n// ', firstPrev + 6) : -1;
-            const h1 = h.code.indexOf('\n\n// '), h2 = h1 > 0 ? h.code.indexOf('\n\n// ', h1 + 6) : -1, h3 = h2 > 0 ? h.code.indexOf('\n\n// ', h2 + 6) : -1;
-            let cand = h3 > 0 ? h.code.slice(0, h3) : h.code;
-            const prevOrig = byteLen(mergedHits[0].code);
-            while (prevCode.includes('\n\n// ') && prevCode.lastIndexOf('\n\n// ') > firstPrev && inlinedBytes - prevOrig + byteLen(prevCode) + byteLen(cand) > maxMergedBytes) {
-                prevCode = prevCode.slice(0, prevCode.lastIndexOf('\n\n// '));
-            }
-            cand = trimHelperBlocksToFit(cand, inlinedBytes - prevOrig + byteLen(prevCode), maxMergedBytes);
-            const origH = h.code.split('\n\n// ').length - 1, candH = cand.split('\n\n// ').length - 1;
-            if ((candH < origH || (origH >= 3 && candH === 2)) && secondPrev === -1 && firstPrev > 0
-                && mergedHits[0].pointer?.split(':')[0] === h.pointer?.split(':')[0] && byteLen(prevCode.slice(0, firstPrev)) >= 1550) {
-                const prevNoH = prevCode.slice(0, firstPrev);
-                const fullCand = trimHelperBlocksToFit(h.code, inlinedBytes - prevOrig + byteLen(prevNoH), maxMergedBytes);
-                if (fullCand.split('\n\n// ').length - 1 >= candH && byteLen(fullCand) > byteLen(cand)) {
-                    prevCode = prevNoH;
-                    cand = fullCand;
-                }
-            }
-            const newTotal = inlinedBytes - prevOrig + byteLen(prevCode) + byteLen(cand);
-            if (newTotal <= maxMergedBytes && cand.includes('\n\n// ')) {
-                mergedHits[0].code = prevCode;
-                h.code = cand;
-                return newTotal;
-            }
+    const blocks = splitSourceBlocks(h.code);
+    if (blocks.length > 1) {
+        if (idx === 1 && mergedHits[0]?.code) {
+            const total = rebalanceFirstTwoHits(mergedHits[0], h, blocks, inlinedBytes, maxMergedBytes);
+            if (total !== null) return total;
         }
         const trimmed = trimHelperBlocksToFit(h.code, inlinedBytes, maxMergedBytes);
         if (inlinedBytes + byteLen(trimmed) <= maxMergedBytes) { h.code = trimmed; return inlinedBytes + byteLen(trimmed); }
     }
     if (idx > 0 && h.kind !== 'file' && !h.title?.endsWith(' · file') && !mergedHits.slice(0, idx).some((oh) => oh.code && oh.pointer?.split(':')[0] === h.pointer?.split(':')[0])) {
-        let cand = h.code.includes('\n\n// ') && inlinedBytes + byteLen(h.code) > maxMergedBytes ? h.code.slice(0, h.code.indexOf('\n\n// ')) : h.code;
+        const cand = inlinedBytes + byteLen(h.code) > maxMergedBytes ? blocks[0] : h.code;
         for (let i = idx - 1; i >= 0; i--) {
             const prev = mergedHits[i];
-            if (!prev?.code?.includes('\n\n// ')) continue;
+            if (!prev?.code || !HELPER_BREAK.test(prev.code)) continue;
             const orig = byteLen(prev.code);
             const nextPrev = trimHelperBlocksToFit(prev.code, inlinedBytes - orig + byteLen(cand), maxMergedBytes);
             if (orig > byteLen(nextPrev)) { prev.code = nextPrev; inlinedBytes -= (orig - byteLen(nextPrev)); }
@@ -220,19 +205,16 @@ export function countHitSubsystemDirs(hits, limit = 5) {
 
 export function enforceMergedHitsBudget(mergedHits, intent, queryCount, budgets = HOOK_BUDGETS) {
     const b = budgets ?? HOOK_BUDGETS;
-    const isHighGem = b === HIGH_QUALITY_GEMINI_HOOK_BUDGETS || b === HIGH_QUALITY_GEMINI_NARROW_HOOK_BUDGETS
-        || b === NEON_HIGH_HOOK_BUDGETS || b === NEON_HIGH_NARROW_HOOK_BUDGETS;
-    const isGemini = b === GEMINI_HOOK_BUDGETS || b === XHIGH_GEMINI_HOOK_BUDGETS || b === FAST_GEMINI_HOOK_BUDGETS || b === GEMINI_NARROW_HOOK_BUDGETS || isHighGem;
+    const isHigh = b === HIGH_HOOK_BUDGETS || b === HIGH_NARROW_HOOK_BUDGETS;
+    const isCompact = b === COMPACT_HOOK_BUDGETS || b === COMPACT_NARROW_HOOK_BUDGETS;
     let maxMergedBytes;
     if (intent.editEnvelope) {
-        maxMergedBytes = isGemini ? b.editMergedBytes : (queryCount >= 3 ? Math.min(b.editMergedBytes, 2400) : b.editMergedBytes);
+        maxMergedBytes = !isCompact ? b.editMergedBytes : (queryCount >= 3 ? Math.min(b.editMergedBytes, 2800) : b.editMergedBytes);
     } else {
-        const gemCsCap = b === FAST_GEMINI_HOOK_BUDGETS ? 4200 : (b === GEMINI_NARROW_HOOK_BUDGETS ? 3400 : (isHighGem ? Math.max(5200, b.qaMergedBytes - 400) : 5200));
+        const csCap = isCompact ? 3800 : (isHigh ? Math.max(5200, b.qaMergedBytes - 400) : Math.max(4000, b.qaMergedBytes - 400));
         maxMergedBytes = countHitSubsystemDirs(mergedHits) >= 3
-            ? Math.min(b.qaMergedBytes, b.qaMultiSubsystemMergedBytes ?? 2200)
-            : (intent.wantsCallSites ? Math.min(b.qaMergedBytes, isGemini ? gemCsCap : 3600) : b.qaMergedBytes);
-        const reserve = (!isGemini && intent.wantsCallSites && (mergedHits?.[0]?.callSites?.length ?? 0) > 4) ? Math.min(900, mergedHits[0].callSites.length * 45) : 0;
-        if (reserve > 0) maxMergedBytes = Math.max(1200, maxMergedBytes - reserve);
+            ? Math.min(b.qaMergedBytes, b.qaMultiSubsystemMergedBytes ?? 2800)
+            : (intent.wantsCallSites ? Math.min(b.qaMergedBytes, csCap) : b.qaMergedBytes);
     }
     const maxInlined = Math.min(3, intent.editEnvelope ? b.editMaxInlined : b.qaMaxInlined);
     let inlinedBytes = 0, inlinedCount = 0;
@@ -244,7 +226,7 @@ export function enforceMergedHitsBudget(mergedHits, intent, queryCount, budgets 
         if (idx > 0) dedupPreviousHitHelpers(mergedHits, idx, h);
         if (idx === 0 && byteLen(h.code) < 3800 && mergedHits.some((oh, i) => i > 0 && oh.code)) trimFirstHitHelpersForNext(h, mergedHits, maxMergedBytes);
         const fileKey = String(h.pointer ?? '').split(':')[0];
-        const hasLaterNewFile = !isGemini && intent.editEnvelope && fileKey && inlinedFiles.has(fileKey)
+        const hasLaterNewFile = isCompact && intent.editEnvelope && fileKey && inlinedFiles.has(fileKey)
             && mergedHits.slice(idx + 1).some((oh) => { const f = String(oh?.pointer ?? '').split(':')[0]; return oh?.code && f && !inlinedFiles.has(f); });
         const cap = hasLaterNewFile ? Math.max(0, maxMergedBytes - Math.min(900, Math.floor(maxMergedBytes * 0.45))) : maxMergedBytes;
         const hb = byteLen(h.code);

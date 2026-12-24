@@ -14,7 +14,7 @@ async function realBuild(dir) {
         execFileSync(process.execPath, args, { cwd: dir, stdio: 'ignore', timeout: 120000 });
         return;
     }
-    await buildGraph(dir, { contextDir: contextDirFor(dir) });
+    await buildGraph(dir, { contextDir: contextDirFor(dir), _lockToken: process.argv[3] });
 }
 
 async function runSync(dir, build = realBuild) {
@@ -30,7 +30,7 @@ async function runSync(dir, build = realBuild) {
     } catch {
         if (existsSync(dir) && existsSync(ctxDir)) patchStats(dir, { syncing: false });
     } finally {
-        if (existsSync(dir) && existsSync(ctxDir)) releaseLock(dir);
+        if (existsSync(dir) && existsSync(ctxDir)) releaseLock(dir, process.pid, process.argv[3]);
     }
 }
 

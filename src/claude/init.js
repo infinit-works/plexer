@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { hasPlexerIndex } from '../graph/root.js';
+import { writeFileAtomic } from '../util/fs.js';
 import { toPosixPath } from '../util/paths.js';
-import { BIN_LAUNCH, mergeJsonKey, readJsonObject, updateJsonConfig, writeOwned } from '../util/config-write.js';
-import { mergePlexerHooks, mergePlexerSettings } from './settings-merge.js';
+import { MCP_CODE_MODE_LAUNCH as BIN_LAUNCH, globalMcpLaunch, mergeJsonKey, readJsonObject, updateJsonConfig, writeOwned } from '../util/config-write.js';
+import { mergePlexerHooks, mergePlexerSettings, statuslineWanted } from './settings-merge.js';
 import { statuslineShim, hooksShim, skillTemplate } from './shim-template.js';
 import { claudeDistDir } from '../util/claude-paths.js';
 
@@ -32,10 +33,10 @@ export function installClaudeGlobal(home, opts = {}) {
         out.push(shimRes);
         if (shimRes.action !== 'skipped-unparseable') {
             const helpers = toPosixPath(globalHelpersDir(home));
-            out.push(tryGlobalStep(settings, () => updateJsonConfig(settings.id, settings.path, (e) => mergePlexerHooks(e, helpers).merged)));
+            out.push(tryGlobalStep(settings, () => updateJsonConfig(settings.id, settings.path, (e) => mergePlexerHooks(e, helpers, { platform: opts.platform }).merged)));
         }
     }
-    if (opts.mcp === true) out.push(tryGlobalStep(mcp, () => mergeJsonKey(mcp.id, mcp.path, 'mcpServers', BIN_LAUNCH)));
+    if (opts.mcp === true) out.push(tryGlobalStep(mcp, () => mergeJsonKey(mcp.id, mcp.path, 'mcpServers', globalMcpLaunch(opts))));
     return out;
 }
 
@@ -51,9 +52,9 @@ export function claudeTargets(dir) {
     const t = (path, what, kind = 'claude') => ({ hostId: 'claude', id: 'claude', path, scope: 'repo', kind, what });
     return [
         t(join(dir, '.claude', 'settings.json'), 'plexer statusline + hook blocks'),
-        t(join(dir, '.claude', 'helpers', 'plexer-statusline.cjs'), 'statusline shim'),
+        t(join(dir, '.claude', 'helpers', 'plexer-statusline.cjs'), 'statusline shim', 'statusline'),
         t(join(dir, '.claude', 'helpers', 'plexer-hooks.cjs'), 'hooks shim', 'hook'),
-        t(join(dir, '.claude', 'skills', 'plexer', 'SKILL.md'), 'plexer skill'),
+        t(join(dir, '.claude', 'skills', 'plexer', 'SKILL.md'), 'plexer skill', 'skill'),
         t(join(dir, '.mcp.json'), 'mcpServers.plexer', 'mcp'),
     ];
 }
@@ -67,20 +68,25 @@ export function runInit(dir, opts = {}) {
     } else {
         const res = mergePlexerSettings(loaded.root, { statusline: opts.statusline, hooks: opts.hooks });
         warnings = res.warnings;
-        mkdirSync(dirname(settings), { recursive: true });
-        writeFileSync(settings, `${JSON.stringify(res.merged, null, 2)}\n`);
+        if (!loaded.existed || JSON.stringify(res.merged) !== JSON.stringify(loaded.root)) {
+            mkdirSync(dirname(settings), { recursive: true });
+            writeFileAtomic(settings, `${JSON.stringify(res.merged, null, 2)}\n`);
+        }
     }
     const bakedDir = claudeDistDir();
-    writeOwned('claude-statusline', statusline, statuslineShim(bakedDir), 0o755);
-    const shims = [statusline];
+    const shims = [];
+    if (statuslineWanted(opts)) {
+        writeOwned('claude-statusline', statusline, statuslineShim(bakedDir), 0o755);
+        shims.push(statusline);
+    }
     if (opts.hooks !== false) {
         writeOwned('claude-hooks', hooks, hooksShim(bakedDir), 0o755);
         shims.push(hooks);
     }
-    writeOwned('claude-skill', skill, skillTemplate());
+    if (opts.skills !== false) writeOwned('claude-skill', skill, skillTemplate());
     const mcp = opts.mcp === true
-        ? mergeJsonKey('claude', mcpTarget, 'mcpServers', BIN_LAUNCH)
+        ? mergeJsonKey('claude', mcpTarget, 'mcpServers', (opts.platform ?? process.platform) === 'win32' ? globalMcpLaunch({ platform: opts.platform }) : BIN_LAUNCH)
         : { id: 'claude', path: mcpTarget, action: 'unchanged' };
-    const global = opts.global === false ? [] : installClaudeGlobal(opts.home ?? homedir(), { hooks: opts.hooks, mcp: opts.mcp });
+    const global = opts.global === false ? [] : installClaudeGlobal(opts.home ?? homedir(), { hooks: opts.hooks, mcp: opts.mcp, platform: opts.platform });
     return { settingsPath: settings, shims, skill, mcp, global, warnings, built: buildGraphIfMissing(dir, opts) };
 }

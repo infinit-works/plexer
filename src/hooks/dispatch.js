@@ -3,23 +3,23 @@
  */
 import { readStdin } from '../util/state.js';
 import { emitHookPayload } from './agy-context.js';
+import { fallbackPayloadForEvent } from './tool-names.js';
 import { handleAgyPreTool } from './adapters/agy.js';
 import { handleHostPreTool } from './adapters/claude.js';
 import { handleAgyPostEdit, handleAgyPostTool, handleAgyStop, handleHostPostTool, handleHostStopHook } from './engine/post-tool.js';
 
-export { handleAgyPreTool, handleHostPreTool };
+export { fallbackPayloadForEvent, handleAgyPreTool, handleHostPreTool };
 
 let turn0ModPromise = null;
 const loadTurn0 = () => (turn0ModPromise ??= import('./engine/turn0.js'));
 const turn0 = (fn, ...extra) => (p, o) => loadTurn0().then((m) => m[fn](...extra, p, o));
 
-export const fallbackPayloadForEvent = (event) => (
-    event === 'agy-pre-tool' || event === 'agy-stop' || event === 'agy-post-cascade-response' ? '{"decision":"allow"}\n' : '{}\n'
-);
-
 const claudePre = (p, o) => handleHostPreTool('claude', p, o);
 const claudePost = (p, o) => handleHostPostTool('claude', p, o);
 const claudeTurn0 = turn0('handleTurn0Hook', 'claude');
+const codexPre = (p, o) => handleHostPreTool('codex', p, o);
+const codexPost = (p, o) => handleHostPostTool('codex', p, o);
+const codexTurn0 = turn0('handleTurn0Hook', 'codex');
 
 const EVENT_HANDLERS = {
     'agy-session-start': turn0('handleAgySessionStart'),
@@ -33,16 +33,19 @@ const EVENT_HANDLERS = {
     'pre-compact': turn0('handlePreCompactHook'),
     'session-start': turn0('handleSessionStartHook'),
     'prompt': claudeTurn0,
+    'codex-prompt': codexTurn0,
     'user-prompt-submit': claudeTurn0,
     'pre-tool-use': claudePre,
     'claude-pre-tool': claudePre,
-    'codex-pre-tool': claudePre,
+    'codex-pre-tool': codexPre,
     'post-tool': claudePost,
     'post-tool-use': claudePost,
-    'codex-post-tool': claudePost,
+    'codex-post-tool': codexPost,
+    'codex-post-edit': codexPost,
     'post-edit': claudePost,
     'post-edit-sync': claudePost,
     'stop': handleHostStopHook,
+    'codex-stop': handleHostStopHook,
     'gemini-before-agent': turn0('handleTurn0Hook', 'gemini'),
     'gemini-before-tool': (p, o) => handleHostPreTool('gemini', p, o),
     'gemini-after-tool': (p, o) => handleHostPostTool('gemini', p, o),

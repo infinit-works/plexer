@@ -11,35 +11,29 @@ import { GENERIC_MEMBER_NAMES } from '../../util/id.js';
 import { contextDirFor } from '../../util/paths.js';
 import {
     extractInlinedSpansByFile, fileReader, fmtLine, invalidateSpanIfModified,
-    isOutsideRelativePath, isSpanCovered, normalizeRelFile, parseNodeSpan, parsePointerSpan,
+    isOutsideRelativePath, isSpanCovered, normalizeRelFile, parseNodeSpan,
 } from '../../util/spans.js';
 import { truncateFenceSafeBytes } from '../../util/truncate.js';
-import { buildUniqueRepoLabels } from './multi-workspace.js';
+import { buildUniqueRepoLabels } from './workspace-paths.js';
 
 const TOOL_SYMBOL_NAMES = new Set('edit_file read_file write_file run_command view_file replace_file_content multi_replace_file_content write_to_file grep_search find_by_name exit_plan_mode enter_plan_mode update_steps update_focus'.split(' '));
 const HANDOFF_STOP_SYMBOLS = new Set([...TOOL_SYMBOL_NAMES, ...'__init__ __str__ __repr__ __new__ main test setup teardown init run get set new close open start stop error data value result config options args params kwargs self this'.split(' ')]);
 
 function isFileOrSpanSeen(agyState, label, relPath, startLine = 1, endLine = 1) {
-    const norm = normalizeRelFile(relPath), seen = agyState?.seenSpans ?? {}, keys = [norm, `${label}/${norm}`];
-    if (isSpanCovered(seen, norm, startLine, endLine, 0.85) || isSpanCovered(seen, `${label}/${norm}`, startLine, endLine, 0.85)) return true;
-    const total = Math.max(1, endLine - startLine + 1);
-    return (agyState?.injectedPointers ?? []).some((ptr) => {
-        const p = parsePointerSpan(ptr);
-        return p && keys.includes(p.file) && Math.max(0, Math.min(endLine, p.end) - Math.max(startLine, p.start) + 1) / total >= 0.85;
-    });
+    const norm = normalizeRelFile(relPath), seen = agyState?.seenSpans;
+    return isSpanCovered(seen, norm, startLine, endLine, 1) || isSpanCovered(seen, `${label}/${norm}`, startLine, endLine, 1);
 }
 
 function hasAnySeenSpanInFile(agyState, label, relPath) {
-    const norm = normalizeRelFile(relPath), seen = agyState?.seenSpans ?? {}, keys = [norm, `${label}/${norm}`];
-    return Boolean(seen[norm]?.length || seen[`${label}/${norm}`]?.length
-        || (agyState?.injectedPointers ?? []).some((ptr) => { const p = parsePointerSpan(ptr); return p && keys.includes(p.file); }));
+    const norm = normalizeRelFile(relPath), seen = agyState?.seenSpans ?? {};
+    return Boolean(seen[norm]?.length || seen[`${label}/${norm}`]?.length);
 }
 
 function isWholeFileSeen(agyState, label, relPath, totalLines = 0) {
-    const norm = normalizeRelFile(relPath), seen = agyState?.seenSpans ?? {};
+    const norm = normalizeRelFile(relPath), seen = agyState?.seenSpans;
     return totalLines > 0
         ? (isSpanCovered(seen, norm, 1, totalLines, 0.85) || isSpanCovered(seen, `${label}/${norm}`, 1, totalLines, 0.85))
-        : Boolean(seen[norm]?.length || seen[`${label}/${norm}`]?.length);
+        : hasAnySeenSpanInFile(agyState, label, relPath);
 }
 
 function extractPlanReferences(planText, workspaceDirs) {
@@ -229,7 +223,7 @@ export function resolvePlanTargetFiles(workspaceDirs, planText, opts = {}) {
     if (typeof planText !== 'string' || !planText.trim()) return [];
     const dirs = (Array.isArray(workspaceDirs) ? workspaceDirs : [workspaceDirs]).filter(Boolean);
     if (!dirs.length) return [];
-    const { fileCandidates, symbolCandidates } = extractPlanReferences(planText, dirs);
+    const { fileCandidates, symbolCandidates, rangeCandidates } = extractPlanReferences(planText, dirs);
     if (!fileCandidates.length && !symbolCandidates.length) return [];
     const multiRoot = dirs.length >= 2, labels = buildUniqueRepoLabels(dirs), out = new Set();
     for (let i = 0; i < dirs.length; i++) {
@@ -238,7 +232,16 @@ export function resolvePlanTargetFiles(workspaceDirs, planText, opts = {}) {
         const graph = typeof opts.getGraph === 'function' ? opts.getGraph(dirs[i]) : loadGraphCached(ctxDir);
         if (!graph?.nodes?.length) continue;
         const prefix = multiRoot ? `${labels[i]}/` : '';
-        for (const rel of matchPlanRepoTargets(graph, fileCandidates, symbolCandidates).matchedFiles) out.add(`${prefix}${rel}`);
+        const { matchedFiles, matchedSymbols } = matchPlanRepoTargets(graph, fileCandidates, symbolCandidates);
+        for (const rel of matchedFiles) {
+            out.add(`${prefix}${rel}`);
+            opts.planRefs?.add(rel);
+        }
+        for (const node of matchedSymbols) opts.planRefs?.add(`${node.path}:${node.name}`);
+        for (const { file, start, end } of rangeCandidates) {
+            const rel = resolveGraphFile(graph, file);
+            if (matchedFiles.has(rel)) opts.planRefs?.add(`${rel}:L${start}-L${end}`);
+        }
     }
     return [...out];
 }
@@ -270,11 +273,11 @@ function resolvePlanRepoTargets(ctx) {
 }
 
 function appendUnseenFileSummaryBlocks(ctx) {
-    const { sortedFiles, handledFiles, graph, readLines, agyState, label, ptrPrefix, opts, inlineMaxLines, maxTargetBlocks, state } = ctx;
+    const { sortedFiles, handledFiles, graph, readLines, agyState, label, ptrPrefix, inlineMaxLines, maxTargetBlocks, state } = ctx;
     for (const rel of sortedFiles) {
         if (state.targetBlocks.length >= maxTargetBlocks || handledFiles.has(rel)) continue;
         const totalLines = fileLineCountForPath(graph, readLines, rel);
-        if (((opts.geminiProfile || totalLines > inlineMaxLines) && hasAnySeenSpanInFile(agyState, label, rel)) || isWholeFileSeen(agyState, label, rel, totalLines)) continue;
+        if ((totalLines > inlineMaxLines && hasAnySeenSpanInFile(agyState, label, rel)) || isWholeFileSeen(agyState, label, rel, totalLines)) continue;
         const lines = readLines(rel) || [];
         if (lines.length && lines.length <= inlineMaxLines) {
             state.targetBlocks.push(` • ${ptrPrefix}${rel}:L1-L${lines.length}\n\`\`\`\n${lines.map((t, idx) => fmtLine(idx + 1, t)).join('\n')}\n\`\`\``);
@@ -344,7 +347,7 @@ function processPlanWorkspaceRepo(ctx) {
     }
 }
 
-function formatPlanHandoffResult(state, opts, isExpanded) {
+function formatPlanHandoffResult(state, opts, isExpanded, tier = 'default') {
     const targetFiles = [...state.matchedFiles];
     if (!state.targetBlocks.length && (opts.includeExecuteDirective || (!state.callerItems.length && !state.testItems.length))) {
         if (!opts.includeExecuteDirective || !targetFiles.length) return null;
@@ -358,7 +361,7 @@ function formatPlanHandoffResult(state, opts, isExpanded) {
         ? '[plexer] execution handoff (unseen plan spans below; already-read files are in context — batch planned edits in 1 parallel turn without re-reading or returning to plan review):'
         : '[plexer] execution handoff (unseen plan targets & callers):';
     const sections = [header, state.targetBlocks.join('\n'), state.callerItems.length && `unseen callers: ${state.callerItems.join(', ')}`, state.testItems.length && `unseen tests: ${state.testItems.join(', ')}`].filter(Boolean);
-    const maxBytes = opts.maxBytes ?? (isExpanded ? 2200 : (opts.geminiProfile ? 1800 : 1600));
+    const maxBytes = opts.maxBytes ?? (isExpanded ? 2200 : (tier === 'compact' ? 1600 : 1800));
     const text = truncateFenceSafeBytes(sections.join('\n'), maxBytes, { footer: '', minKeepLines: 0, reserveBytes: 12 });
     return { text, spans: extractSurvivingHandoffSpans(text), targetFiles };
 }
@@ -373,9 +376,10 @@ export function buildPlanExecutionHandoff(workspaceDirs, planText, agyState, opt
     const matchTokens = [...new Set([...symbolCandidates, ...[...planText.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{3,40})\b/g)].map((m) => m[1])])].slice(0, 24);
     const state = { targetBlocks: [], callerItems: [], testItems: [], seenCallers: new Set(), seenTests: new Set(), seenBlockKeys: new Set(), emittedRangesByFile: new Map(), matchedFiles: new Set(), matchTokens };
     const multiRoot = dirs.length >= 2, labels = buildUniqueRepoLabels(dirs);
-    const isExpanded = Boolean(opts.geminiProfile && (opts.xhighProfile || opts.highProfile));
+    const tier = opts.budgetTier ?? 'default';
+    const isExpanded = tier === 'high';
     const maxTargetBlocks = opts.maxTargetBlocks ?? 4;
-    const inlineMaxLines = opts.inlineMaxLines ?? (isExpanded ? 65 : (opts.geminiProfile ? 50 : 45));
+    const inlineMaxLines = opts.inlineMaxLines ?? (isExpanded ? 65 : (tier === 'compact' ? 45 : 50));
 
     for (let i = 0; i < dirs.length; i++) {
         processPlanWorkspaceRepo({
@@ -383,5 +387,5 @@ export function buildPlanExecutionHandoff(workspaceDirs, planText, agyState, opt
             agyState, opts, maxTargetBlocks, inlineMaxLines, state,
         });
     }
-    return formatPlanHandoffResult(state, opts, isExpanded);
+    return formatPlanHandoffResult(state, opts, isExpanded, tier);
 }

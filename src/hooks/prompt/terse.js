@@ -4,7 +4,7 @@ import {
     isSyntheticOrMetaPrompt, isTrivialDocOrLocalEditPrompt, stripRuntimeTechNames,
 } from './intent.js';
 
-export const TERSE_DIRECTIVE = '[plexer terse] Reply concisely; no filler or narration between tool calls. Do not reprint unchanged code; keep code, symbols, file:Lx-Ly, commands, errors exact.';
+export const TERSE_DIRECTIVE = '[plexer terse] Skip narration between tool calls; batch reads/edits; do not reread inlined spans or reprint unchanged code. Keep final answers clear, exact, and concise.';
 const MULTI_STEP_CODING_RE = /\b(?:implement|refactor|migrate|debug|diagnose|investigate|trace|audit|fix|patch|rewrite|architect|benchmark|profile)\b/i;
 
 function isSubstantiveMultiStepCodingPrompt(rawPrompt) {

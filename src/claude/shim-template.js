@@ -16,7 +16,9 @@ const DEDUP_TARGETS = [
 
 function buildShimDedupBlock() {
     const checks = DEDUP_TARGETS.map(([dir, env, cfg, chk], idx) => {
-        const prefixExpr = `path.join(homeResolved, ${dir.split('/').map((s) => `'${s}'`).join(', ')}) + path.sep`;
+        const prefixExpr = env === 'CODEX_PROJECT_DIR'
+            ? "path.resolve(process.env.CODEX_HOME || path.join(homeResolved, '.codex'), 'hooks', 'plexer') + path.sep"
+            : `path.join(homeResolved, ${dir.split('/').map((s) => `'${s}'`).join(', ')}) + path.sep`;
         return `${idx === 0 ? 'if' : '} else if'} (__filename.startsWith(${prefixExpr})) {\n  if (hasLocalPlexerHook(process.env.${env} || process.cwd(), ${cfg}${chk})) { process.stdout.write(dedupOut); process.exit(0); }`;
     }).join('\n');
     return `const homeResolved = path.resolve(os.homedir());
@@ -25,7 +27,7 @@ function hasLocalPlexerHook(startDir, relConfigPath, checkFile) {
   for (let i = 0; i < 25 && cur && cur !== homeResolved; i++) {
     const cfg = path.join(cur, relConfigPath);
     try {
-      if ((!checkFile || fs.existsSync(path.join(cur, checkFile))) && fs.existsSync(cfg) && fs.readFileSync(cfg, 'utf8').includes('plexer')) return true;
+      if (path.dirname(cfg) !== path.resolve(__dirname, '..', '..') && (!checkFile || fs.existsSync(path.join(cur, checkFile))) && fs.existsSync(cfg) && fs.readFileSync(cfg, 'utf8').includes('plexer-hooks.cjs')) return true;
     } catch (err) {
       if (err && !['ENOENT', 'EISDIR', 'EACCES', 'ENOTDIR'].includes(err.code)) throw err;
     }
@@ -49,13 +51,13 @@ function buildShimInvokeBlock(entryFile, call, preferHookClient) {
     return `function runClient(p) {
   if (!p || !fs.existsSync(p)) return false;
   const c = require(p);
-  if (c && typeof c.main === 'function') { c.main().then(() => process.exit(0), () => process.exit(0)); return true; }
+  if (c && typeof c.main === 'function') { c.main().then(() => process.exit(0), () => { process.stdout.write(dedupOut); process.exit(0); }); return true; }
   return false;
 }
 if (!runClient(BAKED_CLIENT)) {
   const claudeTarget = entry(${JSON.stringify(entryFile)});
   const clientTarget = path.resolve(path.dirname(claudeTarget), '..', '..', 'bin', 'plexer-hook-client.cjs');
-  if (!runClient(clientTarget)) import(pathToFileURL(claudeTarget).href).then((m) => ${call}).catch(() => {});
+  if (!runClient(clientTarget)) import(pathToFileURL(claudeTarget).href).then((m) => ${call}).catch(() => { process.stdout.write(dedupOut); process.exit(0); });
 }`;
 }
 

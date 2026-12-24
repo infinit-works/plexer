@@ -68,7 +68,7 @@ function scoreClauseForFile(clause, base, stem, symToks) {
 
 function distillMultiFileQueries(vocab, outDir, cleaned, uniqueFiles) {
     const graph = loadGraphCached(outDir);
-    const targetFiles = uniqueFiles.slice(0, 4).map((p) => p.replace(/^\/(?:tmp|var\/tmp)\/[A-Za-z0-9._-]+\//, ''));
+    const targetFiles = uniqueFiles.slice(0, 4);
     const clauses = cleaned.split(/\n+/).map((s) => s.trim()).filter((s) => s.length > 15 && s.length < 220 && !/^[#<]/.test(s));
     const pairs = [];
     for (const fRel of targetFiles) {

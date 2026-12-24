@@ -55,10 +55,11 @@ function applyLspDiagnosticsSnapshot(agyState, pending, cached) {
         setLastLspDiags(agyState, lspKey, null);
         return null;
     }
-    const prevFps = Array.isArray(agyState?.lastLspDiags?.[lspKey]) ? agyState.lastLspDiags[lspKey] : [];
+    const prevFps = Array.isArray(agyState?.lastLspDiags?.[lspKey]) ? agyState.lastLspDiags[lspKey] : null;
+    const hasPrior = Boolean(prevFps && prevFps.length > 0);
     const delta = filterDeltaDiagnostics(diags, {
-        beforeFingerprints: prevFps,
-        touchedLines: prevFps.length === 0 ? pending.touchedLines : null,
+        beforeFingerprints: hasPrior ? prevFps : null,
+        touchedLines: hasPrior ? null : pending.touchedLines,
         relFile: pending.rel,
     });
     setLastLspDiags(agyState, lspKey, diags.map(diagnosticFingerprint));

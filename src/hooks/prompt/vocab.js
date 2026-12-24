@@ -1,4 +1,4 @@
-import { loadAskIndexCached, loadAskVocabCached, recordNodeCompoundVocab } from '../../ask/index-file.js';
+import { loadAskVocabCached, recordNodeCompoundVocab } from '../../ask/index-file.js';
 import { stemToken, tokenize } from '../../ask/tokenize.js';
 import { loadGraphCached, registerGraphCacheClearer } from '../../context/graph-store.js';
 import { isFileLikeNode, lruMapSet } from '../../util/fs.js';
@@ -35,49 +35,33 @@ export function buildCorpusVocab(outDir) {
         lruMapSet(corpusVocabCache, outDir, { idxRef: vh, graphRef: null, fromHydrated: true, vocab }, 32);
         return vocab;
     }
-    const idx = loadAskIndexCached(outDir);
-    if (idx?.vocabHydrated) {
-        if (cached?.fromHydrated && cached.idxRef === idx) return cached.vocab;
-        const vocab = deriveVocabFromHydrated(idx.vocabHydrated);
-        lruMapSet(corpusVocabCache, outDir, { idxRef: idx, graphRef: null, fromHydrated: true, vocab }, 32);
-        return vocab;
-    }
     const graph = loadGraphCached(outDir);
-    if (!idx && !graph) { corpusVocabCache.delete(outDir); return null; }
-    if (cached && !cached.fromHydrated && cached.idxRef === idx && cached.graphRef === graph) return cached.vocab;
+    if (!graph) { corpusVocabCache.delete(outDir); return null; }
+    if (cached && !cached.fromHydrated && cached.graphRef === graph) return cached.vocab;
     const vocab = {
-        dfMap: idx ? new Map(idx.df) : new Map(), stemDf: new Map(), nameTokens: new Set(),
+        dfMap: new Map(), stemDf: new Map(), nameTokens: new Set(),
         nameStems: new Map(), pathTokens: new Set(), compoundSymbols: new Map(),
-        nDocs: idx?.docCount || graph?.nodes?.length || 100,
+        nDocs: graph?.nodes?.length || 100,
     };
-    if (graph) {
-        for (const n of graph.nodes) {
-            if (!idx) {
-                const docStems = new Set();
-                for (const t of new Set([...tokenize(n.name ?? ''), ...tokenize(n.path ?? ''), ...tokenize(`${n.signature ?? ''} ${n.summary ?? ''} ${n.body_text ?? ''}`)])) {
-                    vocab.dfMap.set(t, (vocab.dfMap.get(t) ?? 0) + 1);
-                    docStems.add(stemToken(t));
-                }
-                for (const s of docStems) vocab.stemDf.set(s, (vocab.stemDf.get(s) ?? 0) + 1);
-            }
-            recordNodeCompoundVocab(n, vocab.compoundSymbols);
-            for (const t of tokenize(n.path ?? '')) if (t.length >= 3 && !PROMPT_BOILERPLATE_NOISE.has(t)) vocab.pathTokens.add(t);
-            if (isFileLikeNode(n)) continue;
-            const seenStems = new Set();
-            for (const t of tokenize(n.name ?? '')) {
-                if (t.length < 3 || PROMPT_BOILERPLATE_NOISE.has(t)) continue;
-                vocab.nameTokens.add(t);
-                const s = stemToken(t);
-                if (!seenStems.has(s)) { seenStems.add(s); vocab.nameStems.set(s, (vocab.nameStems.get(s) ?? 0) + 1); }
-            }
+    for (const n of graph.nodes) {
+        const docStems = new Set();
+        for (const t of new Set([...tokenize(n.name ?? ''), ...tokenize(n.path ?? ''), ...tokenize(`${n.signature ?? ''} ${n.summary ?? ''} ${n.body_text ?? ''}`)])) {
+            vocab.dfMap.set(t, (vocab.dfMap.get(t) ?? 0) + 1);
+            docStems.add(stemToken(t));
+        }
+        for (const s of docStems) vocab.stemDf.set(s, (vocab.stemDf.get(s) ?? 0) + 1);
+        recordNodeCompoundVocab(n, vocab.compoundSymbols);
+        for (const t of tokenize(n.path ?? '')) if (t.length >= 3 && !PROMPT_BOILERPLATE_NOISE.has(t)) vocab.pathTokens.add(t);
+        if (isFileLikeNode(n)) continue;
+        const seenStems = new Set();
+        for (const t of tokenize(n.name ?? '')) {
+            if (t.length < 3 || PROMPT_BOILERPLATE_NOISE.has(t)) continue;
+            vocab.nameTokens.add(t);
+            const s = stemToken(t);
+            if (!seenStems.has(s)) { seenStems.add(s); vocab.nameStems.set(s, (vocab.nameStems.get(s) ?? 0) + 1); }
         }
     }
-    for (const d of idx?.docs ?? []) {
-        const docStems = new Set();
-        for (const [t] of [...(d.name ?? []), ...(d.path ?? []), ...(d.body ?? [])]) docStems.add(stemToken(t));
-        for (const s of docStems) vocab.stemDf.set(s, (vocab.stemDf.get(s) ?? 0) + 1);
-    }
-    lruMapSet(corpusVocabCache, outDir, { idxRef: idx, graphRef: graph, fromHydrated: false, vocab }, 32);
+    lruMapSet(corpusVocabCache, outDir, { idxRef: null, graphRef: graph, fromHydrated: false, vocab }, 32);
     return vocab;
 }
 
