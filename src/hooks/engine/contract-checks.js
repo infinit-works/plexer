@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { isStillProvided } from '../../blast/oracle/callers.js';
 import { extractExportedSymbols } from '../../blast/oracle/exports.js';
@@ -48,24 +49,45 @@ function differingParts(a, b) {
     return [a.slice(start, a.length - end), b.slice(start, b.length - end)];
 }
 
-const ENV_READ_RE = /(\b(?:env|environ|getenv|Getenv|LookupEnv|env::var)(?:\.get)?\W{1,4})([A-Z][A-Z0-9_]{3,})\b/g;
-const envLines = (text) => text.split('\n').filter((line) => line.search(ENV_READ_RE) >= 0);
+/** Before the key, code that reads an env var: `process.env.KEY`, `os.environ["KEY"]`, `getenv("KEY")`, `env::var("KEY")`. */
+const ENV_READ_RE = /(\b(?:env|environ|getenv|Getenv|LookupEnv)(?:::var(?:_os)?|!)?(?:\??\.get)?(?:\??\.|(?:\?\.)?\[\s*["'`]|\(\s*["'`]))([A-Z][A-Z0-9_]{3,})\b/g;
+const shortHash = (text) => createHash('sha256').update(text).digest('base64url').slice(0, 10);
+
+/** The lines that read env vars, as their keys, the rest of the line, and the line before. Hashed, because a session file holds no source. */
+function envLines(text) {
+    const found = [];
+    let before = '';
+    for (const line of text.split('\n')) {
+        const keys = [...line.matchAll(ENV_READ_RE)].map((m) => m[2]);
+        if (keys.length) found.push({ keys, line: shortHash(line), rest: shortHash(line.replace(ENV_READ_RE, '$1')), before: shortHash(before) });
+        if (line.trim()) before = line;
+    }
+    return found;
+}
 
 /** Env-reading lines from before the first edit of this task, because a rename can take several edits. */
 function firstEnvLines(state, task, id, beforeText) {
     if (!state || !task) return envLines(beforeText);
     if (state.envLinesBefore?.task !== task) state.envLinesBefore = { task, files: {} };
-    return (state.envLinesBefore.files[id] ??= envLines(beforeText).slice(0, 64));
+    return (state.envLinesBefore.files[id] ??= envLines(beforeText));
 }
 
-/** Renamed env keys as `OLD NEW`: a line changed in nothing but the key. Any other new key may be unrelated. */
+/** Renamed env keys: a line in the same place that changed in nothing but the key. Any other new key may be unrelated. */
 function renamedEnvKeys(linesBefore, afterText) {
-    const linesAfter = envLines(afterText), shape = (line) => line.replace(ENV_READ_RE, '$1');
-    const gone = linesBefore.filter((line) => !linesAfter.includes(line)), fresh = linesAfter.filter((line) => !linesBefore.includes(line));
-    const keysOf = (line) => [...line.matchAll(ENV_READ_RE)].map((m) => m[2]);
-    const renamed = gone.flatMap((old) => fresh.filter((line) => shape(line) === shape(old))
-        .flatMap((line) => keysOf(old).map((key, i) => [key, keysOf(line)[i]])).filter(([key, newKey]) => key !== newKey));
-    return renamed;
+    if (!linesBefore.length) return [];
+    const linesAfter = envLines(afterText), without = (lines, others) => {
+        const known = new Set(others.map(({ line }) => line));
+        return lines.filter(({ line }) => !known.has(line));
+    };
+    const gone = without(linesBefore, linesAfter), fresh = without(linesAfter, linesBefore);
+    const goneLines = new Set(gone.map(({ line }) => line)), freshLines = new Set(fresh.map(({ line }) => line)), pairs = [];
+    for (const old of gone) {
+        const at = fresh.findIndex((line) => line.rest === old.rest && (line.before === old.before || (freshLines.has(line.before) && goneLines.has(old.before))));
+        if (at < 0) continue;
+        const [line] = fresh.splice(at, 1);
+        pairs.push(...old.keys.map((key, i) => [key, line.keys[i]]).filter(([key, newKey]) => key !== newKey));
+    }
+    return pairs;
 }
 
 /** Renamed env keys that code puts together from pieces: a line changed in nothing but the piece. */
