@@ -1,9 +1,9 @@
 /**
  * Batched CLI query runner (`plexer batch` / `plexer _batch`) with a shared ~9 KB water-fill cap.
  */
-import { poolTextBlocks } from "../util/truncate.js";
+import { BATCH_MAX_BYTES, poolTextBlocks } from "../util/truncate.js";
 
-export const BATCH_MAX_BYTES = 8800;
+export { BATCH_MAX_BYTES };
 export const BATCH_READ_MAX_BYTES = 16000;
 export const BATCH_SUBCOMMAND_ALIASES = {
     search: "grep", refs: "callers", deps: "callees", outline: "skeleton", symbols: "skeleton",
@@ -12,7 +12,7 @@ export const BATCH_SUBCOMMAND_ALIASES = {
 export const BATCHABLE_SUBCOMMANDS = new Set([
     "read", "view", "ask", "callers", "callees", "impact", "skeleton",
     "grep", "map", "blast", "diff", "dossier", "status", "patch", "edit", "rename", "move",
-    "test", "pack", "diag", "health", "refactor", "trace",
+    "test", "explore", "pack", "diag", "health", "refactor", "trace",
 ]);
 export const MUTATING_BATCH_OPS = new Set(["patch", "edit", "rename", "move", "refactor"]);
 export const isMutatingBatchSub = (sub) => MUTATING_BATCH_OPS.has(sub) || sub === "health" || sub === "test";

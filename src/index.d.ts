@@ -1026,6 +1026,33 @@ export function federateMap(root: string, override: string | undefined, opts: Re
 export function federateCheck(root: string, override?: string, opts?: CheckGraphOptions): Promise<FederatedCheckResult>;
 /** Synchronously retrieves ranked symbol hits and optional inline source for a query. */
 export function ask(dir: string, query: string, opts?: AskOptions): AskResult;
+export interface ExploreOptions {
+    /** Hard cap on `text`, in UTF-8 bytes. Defaults to 8000. */
+    budgetBytes?: number;
+    /** Index directory. Defaults to `<dir>/plexer`. */
+    contextDir?: string;
+    /** Limits question matching to these path prefixes. */
+    in?: string | string[];
+}
+export interface ExploreResult {
+    ok: boolean;
+    /** `symbol` for one name, `path` for several names, `flow` for a question, `empty` when nothing matched. */
+    mode: "symbol" | "path" | "flow" | "empty";
+    query: string;
+    /** Symbols shown, callers before the code they call. */
+    symbols: Array<{ name: string; kind: string; file: string; span: string }>;
+    /** Match strength, comparable between repositories for the same query. */
+    score: number;
+    /** In `flow` mode, whether the question clearly describes code in this repository. */
+    confident?: boolean;
+    /** Ready-to-print answer with line-numbered source. */
+    text: string;
+}
+/**
+ * Answers "how does X work", "how does X reach Y", or "what is X" in one call.
+ * @example explore(".", "how does an upload get retried").text
+ */
+export function explore(dir: string, query: string, opts?: ExploreOptions): ExploreResult;
 /** Asynchronously retrieves ranked symbol hits with optional loopback semantic embedding lookup. */
 export function askAsync(dir: string, query: string, opts?: AskOptions & { semanticQueryVector?: number[] | Float32Array; embedFn?: (texts: string[], opts?: Record<string, unknown>) => Promise<Array<number[] | Float32Array>>; fallbackOnUnavailable?: boolean }): Promise<AskResult>;
 export function formatAsk(result: AskResult): string;

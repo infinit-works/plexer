@@ -40,6 +40,7 @@ import { linkTestsForGraph } from "../context/test-links.js";
 import { queryMatchingLearnings } from "../storage/learnings.js";
 
 export const DEFAULT_PACK_BUDGET_BYTES = 6000;
+const MAX_CALL_TEXT_CHARS = 120;
 
 const VALID_MODES = new Set(["auto", "edit", "bug", "query"]);
 const MAX_WHOLE_FILE_LINES = 80;
@@ -525,6 +526,7 @@ function collectDirectEdges(graph, targets, maxCallers, maxCallees) {
                     kind: other.kind,
                     relation: e.relation,
                     ...(e.typeOnly ? { typeOnly: true } : {}),
+                    ...(direction === "in" && e.sites?.length > 1 ? { sites: e.sites } : {}),
                     isTest: isTestPath(other.path),
                 });
             }
@@ -593,12 +595,8 @@ function extractTestNamesFromFile(absRoot, realRoot, testFile, targetSymbolNames
 
     if (found.length <= MAX_TEST_NAMES_PER_FILE) return found;
     const lowerSyms = targetSymbolNames.map((s) => s.toLowerCase()).filter((s) => s.length >= 2);
-    const prioritized = [...found].sort((a, b) => {
-        const aHit = Number(lowerSyms.some((s) => a.toLowerCase().includes(s)));
-        const bHit = Number(lowerSyms.some((s) => b.toLowerCase().includes(s)));
-        return bHit - aHit;
-    });
-    return prioritized.slice(0, MAX_TEST_NAMES_PER_FILE);
+    // Without a match, the first names in a large file say nothing about this symbol.
+    return found.filter((name) => lowerSyms.some((s) => name.toLowerCase().includes(s))).slice(0, MAX_TEST_NAMES_PER_FILE);
 }
 
 function collectCoupledTests(absRoot, realRoot, graph, targets, maxTests) {
@@ -678,7 +676,7 @@ function collectRecentHistory(absRoot, targetFiles, maxCommits) {
     return commits;
 }
 
-function collectLinkedArtifacts(graph, targets) {
+function collectLinkedArtifacts(graph, targets, transitive = true) {
     if (!graph || targets.length === 0) return [];
     const idSet = new Set();
     for (const t of targets) {
@@ -690,7 +688,7 @@ function collectLinkedArtifacts(graph, targets) {
     const raw = artifactLinksForTarget(graph, idSet, {
         direction: "both",
         includeBroken: false,
-        transitive: true,
+        transitive,
         includeSchema: true,
     });
     return raw.slice(0, MAX_ARTIFACT_LINKS).map((l) => ({
@@ -727,10 +725,13 @@ export function compileTaskPack(repoRoot, targetOrQuery, opts = {}) {
     const contracts = buildContracts(graph, targets, absRoot, realRoot);
     const { callers, callees, allCallers } = collectDirectEdges(graph, targets, maxCallers, maxCallees);
     const coupledTests = collectCoupledTests(absRoot, realRoot, graph, targets, maxTests);
-    const linkedArtifacts = collectLinkedArtifacts(graph, targets);
+    const linkedArtifacts = collectLinkedArtifacts(graph, targets, opts.transitiveArtifacts !== false);
+    if (opts.callText) {
+        for (const caller of callers) caller.text = readRepoLines(absRoot, realRoot, caller.file)?.[caller.line - 1]?.trim().slice(0, MAX_CALL_TEXT_CHARS);
+    }
     const confidenceTiers = buildConfidenceTiers({
         impacted: allCallers,
-        artifactLinks: linkedArtifacts,
+        artifactLinks: targets.length && targets.every((t) => t.symbol) ? linkedArtifacts.map((l) => ({ ...l, aroundSymbol: true })) : linkedArtifacts,
         tests: coupledTests.map((t) => t.file),
         changedFiles: targetFiles,
     });
@@ -751,6 +752,7 @@ export function compileTaskPack(repoRoot, targetOrQuery, opts = {}) {
         targets: cleanTargets,
         contracts,
         callers,
+        ...(opts.callText && allCallers?.length > callers.length ? { hiddenCallers: allCallers.length - callers.length } : {}),
         callees,
         coupledTests,
         recentHistory,
@@ -792,14 +794,16 @@ function renderContractsSection(contracts) {
     return lines.join("\n");
 }
 
-function renderEdgesSection(callers, callees) {
+function renderEdgesSection(callers, callees, hiddenCallers = 0) {
     const hasIn = Array.isArray(callers) && callers.length > 0;
     const hasOut = Array.isArray(callees) && callees.length > 0;
     if (!hasIn && !hasOut) return "";
     const lines = ["## Callers & Callees"];
     for (const c of callers ?? []) {
-        lines.push(`← ${c.file}:${c.line} · ${c.symbol} (${c.relation})`);
+        const at = c.text ? [...new Set(c.sites ?? [c.line])].join(",") : c.line;
+        lines.push(`← ${c.file}:${at} · ${c.symbol} (${c.relation})${c.text ? `: ${c.text}` : ""}`);
     }
+    if (hiddenCallers) lines.push(`← ${hiddenCallers} more: \`plexer callers <symbol> --limit ${hiddenCallers + (callers?.length ?? 0)}\``);
     for (const c of callees ?? []) {
         lines.push(`→ ${c.file}:${c.line} · ${c.symbol} (${c.relation})`);
     }
@@ -933,7 +937,7 @@ export function formatTaskPack(pack, { maxBytes = pack?.budgetBytes ?? DEFAULT_P
     const rawSections = [
         { key: "target", weight: SECTION_WEIGHTS.target, isCode: true, text: renderTargetSection(pack.targets) },
         { key: "contracts", weight: SECTION_WEIGHTS.contracts, isCode: false, text: renderContractsSection(pack.contracts) },
-        { key: "edges", weight: SECTION_WEIGHTS.edges, isCode: false, text: renderEdgesSection(pack.callers, pack.callees) },
+        { key: "edges", weight: SECTION_WEIGHTS.edges, isCode: false, text: renderEdgesSection(pack.callers, pack.callees, pack.hiddenCallers) },
         { key: "tests", weight: SECTION_WEIGHTS.tests, isCode: false, text: renderTestsSection(pack.coupledTests) },
         { key: "history", weight: SECTION_WEIGHTS.history, isCode: false, text: renderHistorySection(pack.recentHistory) },
         { key: "artifacts", weight: SECTION_WEIGHTS.artifacts, isCode: false, text: renderArtifactsSection(pack.linkedArtifacts) },

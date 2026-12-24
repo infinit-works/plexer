@@ -127,6 +127,35 @@ export async function executeTestAction(ctx, targetsArg, opts) {
     if (res.exitCode) ctx.exit(res.exitCode);
 }
 
+export async function executeExploreAction(ctx, queryArgs, opts) {
+    const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
+    const query = (Array.isArray(queryArgs) ? queryArgs : [queryArgs]).filter(Boolean).join(" ");
+    await ctx.refreshBefore(dir, opts, { bounded: true });
+    const { DEFAULT_EXPLORE_BUDGET_BYTES, explore } = await import("../../graph/explore.js");
+    const budgetBytes = parseNonNegIntOption(opts.budget ?? opts.maxBytes, "--budget", ctx, 1000) ?? DEFAULT_EXPLORE_BUDGET_BYTES;
+    const print = (result, body) => {
+        if (opts.json) ctx.outLine(JSON.stringify(result, null, 2));
+        else ctx.writeOut(body);
+        if (!result.ok) ctx.exit(1);
+    };
+    const wsCtx = await loadWorkspaceTarget(root, globalDir);
+    if (!wsCtx) {
+        const result = explore(root, query, { budgetBytes, contextDir: globalDir });
+        print(result, result.text);
+        return;
+    }
+    const answers = wsCtx.repos.map((r) => ({ repo: r.label, ...explore(r.dir, query, { budgetBytes }) })).filter((a) => a.ok)
+        .sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || b.score - a.score);
+    if (!answers.length) {
+        const text = wsCtx.repos.length ? `Nothing in ${wsCtx.repos.length} workspace repos matches "${query}".\n` : "No built graphs in this workspace. Run `plexer build` first.\n";
+        print({ ok: false, mode: "empty", query, symbols: [], score: 0, text }, text);
+        return;
+    }
+    const [best, ...others] = answers;
+    const elsewhere = others.length ? `\nAlso matches in: ${others.map((a) => a.repo).join(", ")}. Run explore from that repo to see it.\n` : "";
+    print({ workspace: true, ...best, otherRepos: others.map((a) => a.repo) }, `## ${best.repo}/\n${best.text}${elsewhere}`);
+}
+
 export async function executePackAction(ctx, targetArgs, opts) {
     const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
     const posTarget = Array.isArray(targetArgs) ? targetArgs.filter(Boolean).join(" ") : String(targetArgs || "");

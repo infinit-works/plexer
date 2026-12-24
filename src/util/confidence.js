@@ -38,7 +38,8 @@ export function classifyHitConfidence(hit) {
  * Classify an artifact/drift link into `'willBreak' | 'may'`.
  */
 export function classifyArtifactLinkConfidence(link) {
-    if (!link) return "may";
+    // A link through a second file, or to the file around an edited symbol, survives most edits.
+    if (!link || link.hop >= 2 || link.aroundSymbol) return "may";
     const rel = String(link.relation || "").toLowerCase();
     if (link.isRuntime === true || RUNTIME_ARTIFACT_RELATIONS.has(rel)) return "willBreak";
     return "may";

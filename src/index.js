@@ -264,6 +264,7 @@ export { listSourceFiles } from "./graph/source-files.js";
 export { checkGraph, formatGraphCheckReport } from "./graph/check.js";
 export { readWorkspace, loadWorkspaceGraphs, federateAsk, federateSkeleton, federateGrep, federateCallers, federateRead, federateMap, federateCheck } from "./workspace/workspace.js";
 export { ask, askAsync, formatAsk, skeleton, formatSkeleton, readSpans, formatReadSpans } from "./ask/ask.js";
+export { explore } from "./graph/explore.js";
 export { grepGraph } from "./search/grep.js";
 export { formatGrepResult, runGrepCommand } from "./search/grep-cli.js";
 export { resolveSymbol } from "./context/symbol-query.js";

@@ -18,7 +18,7 @@ const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const MAX_VISITS_PER_NODE = 2;
 const MAX_EXPANDED = 2000;
 
-function getGraphIndex(graph) {
+export function getGraphIndex(graph) {
     const nodeById = graph._byId instanceof Map
         ? graph._byId
         : new Map((graph.nodes || []).map((n) => [n.id, n]));

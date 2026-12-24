@@ -19,6 +19,7 @@ const COMMAND_HANDLERS = {
     blast: async (ctx, p, o) => (await import("./commands/callers.js")).executeBlastAction(ctx, p, o),
     diff: async (ctx, p, o) => (await import("./commands/verify.js")).executeDiffAction(ctx, p[0], o),
     test: async (ctx, p, o) => (await import("./commands/verify.js")).executeTestAction(ctx, p, o),
+    explore: async (ctx, p, o) => (await import("./commands/verify.js")).executeExploreAction(ctx, p, o),
     pack: async (ctx, p, o) => (await import("./commands/verify.js")).executePackAction(ctx, p, o),
     diag: async (ctx, p, o) => (await import("./commands/verify.js")).executeDiagAction(ctx, p[0], o),
     patch: async (ctx, p, o) => (await import("./commands/edit.js")).executePatchAction(ctx, p[0], o),

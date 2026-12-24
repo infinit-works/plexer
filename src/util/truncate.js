@@ -88,6 +88,9 @@ export function truncateUtf8Bytes(text, maxBytes, suffix = '…') {
     return utf8Prefix(raw, maxBytes - Buffer.byteLength(suffix)) + suffix;
 }
 
+/** Default output limit of `plexer batch`. Hooks read it to avoid rewrites that would be cut. */
+export const BATCH_MAX_BYTES = 8800;
+
 /** Shares a byte limit across ordered blocks. Skip empty slots before joining with two newlines. */
 export function poolTextBlocks(blocks, maxBytes, { footer = '…' } = {}) {
     if (!blocks.length) return [];

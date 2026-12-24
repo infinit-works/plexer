@@ -140,6 +140,11 @@ const COMMAND_SPECS = [
         OPT_DRY_RUN, s("maxBytes", "--max-bytes", "cap rendered output bytes (default 6000)"),
         s("timeout", "--timeout", "test runner timeout in ms (default 60000)"), OPT_JSON, ...OPT_REFRESH,
     ]),
+    cmd("explore", "Start here: how X works, how X reaches Y, or everything about one symbol, with source, call paths, and impact", [pos("query", { variadic: true, optional: true })], [
+        s("budget", "--budget", "max output bytes (default 8000)"),
+        s("maxBytes", "--max-bytes", "alias for --budget"),
+        OPT_JSON, ...OPT_REFRESH,
+    ]),
     cmd("pack", "One-shot deterministic task context bundle: target body, contracts, callers, coupled tests, history & artifacts", [pos("target", { variadic: true, optional: true })], [
         s("forEdit", "--for-edit", "target file:symbol or file:Lx-Ly span to edit"),
         s("forBug", "--for-bug", "bug symptom or error message to diagnose"),

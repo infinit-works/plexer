@@ -1,0 +1,136 @@
+import '../helpers/surface-helpers.js';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { explore } from '../../src/graph/explore.js';
+import { buildGraph } from '../../src/graph/build.js';
+import { compileTaskPack } from '../../src/graph/pack.js';
+import { closeSqliteStores } from '../../src/storage/sqlite-store.js';
+
+const CLI = resolve(import.meta.dirname, '..', '..', 'bin', 'plexer.js');
+
+const FILES = {
+    'src/upload/controller.js': `import { validateUpload } from './validate.js';
+import { storeWithRetry } from './store.js';
+export function handleUpload(request) {
+    const file = validateUpload(request.file);
+    return storeWithRetry(file, 3);
+}
+`,
+    'src/upload/validate.js': `export function validateUpload(file) {
+    if (!file) throw new Error('missing file');
+    return file;
+}
+`,
+    'src/upload/store.js': `import { writeBlob } from '../storage/blob.js';
+import { backoffDelay } from '../util/backoff.js';
+export function storeWithRetry(file, attempts) {
+    for (let i = 0; i < attempts; i++) {
+        try { return writeBlob(file); } catch { backoffDelay(i); }
+    }
+    return null;
+}
+`,
+    'src/storage/blob.js': 'export function writeBlob(file) {\n    return file.id;\n}\n',
+    'src/util/backoff.js': 'export function backoffDelay(attempt) {\n    return 100 * 2 ** attempt;\n}\n',
+    'src/billing/tax.js': 'export function computeTax(amount) {\n    return amount * 0.2;\n}\n',
+    'src/shapes.js': `${['Circle', 'Square', 'Oval', 'Line', 'Star'].map((name) => `export class ${name}Upload {\n    render(ctx) {\n        return ctx.upload('${name}');\n    }\n}`).join('\n')}\n`,
+    'src/signal.js': `export function createCounter() {
+    let count = 0;
+    function bumpCounter() {
+        count += 1;
+        return count;
+    }
+    return { bumpCounter };
+}
+`,
+    'test/upload.test.js': "import { handleUpload } from '../src/upload/controller.js';\ntest('handleUpload stores', () => handleUpload({ file: { id: 1 } }));\n",
+    'package.json': '{ "name": "fixture", "main": "src/upload/controller.js" }\n',
+};
+
+describe('plexer explore', () => {
+    let repo;
+    before(async () => {
+        repo = mkdtempSync(join(tmpdir(), 'plexer-explore-'));
+        for (const [path, text] of Object.entries(FILES)) {
+            mkdirSync(join(repo, path, '..'), { recursive: true });
+            writeFileSync(join(repo, path), text);
+        }
+        await buildGraph(repo, { graphOnly: true });
+    });
+    after(() => {
+        closeSqliteStores();
+        rmSync(repo, { recursive: true, force: true });
+    });
+    const namesIn = (result) => result.symbols.map((s) => s.name);
+
+    it('answers a question with the connected flow, callers first, and its source', () => {
+        const result = explore(repo, 'how does an upload get stored and retried when it fails');
+        assert.equal(result.mode, 'flow');
+        const names = namesIn(result);
+        for (const name of ['handleUpload', 'storeWithRetry', 'writeBlob']) assert.ok(names.includes(name), `${name} missing from ${names}`);
+        assert.ok(names.indexOf('handleUpload') < names.indexOf('storeWithRetry'));
+        assert.match(result.text, /storeWithRetry {2}src\/upload\/store\.js:L3-L8 {2}← called at src\/upload\/controller\.js:5/);
+        assert.match(result.text, /5: {5}return storeWithRetry\(file, 3\);/);
+    });
+
+    it('does not let look-alike methods crowd out the flow', () => {
+        const names = namesIn(explore(repo, 'how does an upload render'));
+        assert.ok(names.filter((name) => name.endsWith('.render')).length <= 2, String(names));
+    });
+
+    it('shows a closure under the function that creates it', () => {
+        assert.ok(namesIn(explore(repo, 'how does the counter get created and bumped')).includes('bumpCounter'));
+    });
+
+    it('connects two named symbols through every hop, in either order', () => {
+        const forward = explore(repo, 'handleUpload writeBlob');
+        assert.equal(forward.mode, 'path');
+        assert.deepEqual(namesIn(forward), ['handleUpload', 'storeWithRetry', 'writeBlob']);
+        const backward = explore(repo, 'how does writeBlob reach handleUpload');
+        assert.deepEqual(namesIn(backward), ['handleUpload', 'storeWithRetry', 'writeBlob']);
+        assert.match(backward.text, /opposite to the order asked/);
+    });
+
+    it('names the shared caller when two symbols never call each other, and says so when nothing joins them', () => {
+        const shared = explore(repo, 'writeBlob backoffDelay');
+        assert.match(shared.text, /do not call each other\. Both run under storeWithRetry/);
+        const apart = explore(repo, 'writeBlob computeTax');
+        assert.match(apart.text, /No static call path joins writeBlob and computeTax/);
+        assert.deepEqual(namesIn(apart), ['writeBlob', 'computeTax']);
+    });
+
+    it('shows one symbol with the text of each call', () => {
+        const result = explore(repo, 'who calls storeWithRetry');
+        assert.equal(result.mode, 'symbol');
+        assert.match(result.text, /← src\/upload\/controller\.js:5 · handleUpload \(calls\): return storeWithRetry\(file, 3\);/);
+        assert.match(explore(repo, 'src/upload/store.js:storeWithRetry').text, /## Target\nstoreWithRetry/);
+        assert.match(explore(repo, 'src/upload/store.js').text, /storeWithRetry[\s\S]*handleUpload/);
+    });
+
+    it('keeps the byte budget and says what it left out', () => {
+        const small = explore(repo, 'how does an upload get stored and retried', { budgetBytes: 1400 });
+        assert.ok(Buffer.byteLength(small.text) <= 1400);
+        assert.match(small.text, /Source left out to fit 1400 bytes/);
+    });
+
+    it('fails plainly instead of guessing', () => {
+        assert.equal(explore(repo, 'zzqx wvvk').ok, false);
+        assert.equal(explore(repo, '').mode, 'empty');
+        assert.match(explore(mkdtempSync(join(tmpdir(), 'plexer-explore-empty-')), 'anything').text, /plexer build/);
+    });
+
+    it('does not claim that editing a function body breaks files that only mention its path', () => {
+        const { confidenceTiers } = compileTaskPack(repo, 'src/upload/controller.js:handleUpload');
+        assert.deepEqual(confidenceTiers.willBreak, []);
+    });
+
+    it('runs from the CLI and inside a batch', () => {
+        const run = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PLEXER_NO_DAEMON: '1' } });
+        assert.equal(JSON.parse(run('explore', 'handleUpload', 'writeBlob', '--json')).mode, 'path');
+        assert.match(run('batch', 'explore writeBlob', 'read src/billing/tax.js:L1-L2'), /# explore: writeBlob[\s\S]*computeTax/);
+    });
+});
