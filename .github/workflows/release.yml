@@ -23,11 +23,12 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node-version: ["22.13", "24"]
+        os: [ubuntu-latest, windows-latest]
+        node-version: ["22.13", "24", "26"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,82 +38,48 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Conventional Commits and CHANGELOG.md check
-        # Note: kept at @v1 to match release workflow contract in test/plexer.test.js; pin to a verified commit SHA together with that test when updating.
-        uses: kohltastrophe/release@v1
+      - name: Conventional Commits check
+        if: runner.os == 'Linux'
+        uses: kohltastrophe/release@19c1ef4be98019020f6169a5493c45498e74ab97 # v1
         with:
           mode: check
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
-      - name: Offline $0 verification gates (tests + 14 bench gates)
+      - name: Check TypeScript declarations (src/index.d.ts)
+        if: runner.os == 'Linux'
+        run: npx --yes -p typescript@5.8.3 tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck src/index.d.ts
+
+      - name: Offline $0 verification gates (tests + 16 bench gates)
+        if: runner.os == 'Linux'
         run: npm run eval:zero
 
       - name: Self-health gate (0 HIGH findings)
-        run: PLEXER_NO_DAEMON=1 node bin/plexer.js build && npm run health:gate
+        if: runner.os == 'Linux'
+        run: node bin/plexer.js build --no-daemon && npm run health:gate
 
-      - name: Packed tarball smoke test
-        run: |
-          set -euo pipefail
-          tarball="$(npm pack --ignore-scripts | tail -n1)"
-          smoke="$(mktemp -d)"
-          trap 'rm -rf "$smoke" "$tarball"' EXIT
-          tar -xzf "$tarball" -C "$smoke"
-          pkg="$smoke/package"
-          npm install --omit=dev --ignore-scripts --no-audit --no-fund --prefix "$pkg"
-          node "$pkg/bin/plexer.js" --version
+      - name: Windows full test suite
+        if: runner.os == 'Windows'
+        run: npm test
 
-          mkdir -p "$smoke/repo/src" "$smoke/home"
-          git -C "$smoke/repo" init -q
-          git -C "$smoke/repo" config user.name "Smoke Test"
-          git -C "$smoke/repo" config user.email "smoke@example.com"
-          cat <<'EOF' > "$smoke/repo/src/hello.js"
-          export function hello(name = "world") {
-            return `hello ${name}`;
-          }
-          EOF
-          git -C "$smoke/repo" add .
-          git -C "$smoke/repo" -c commit.gpgsign=false commit -q -m "init"
+      - name: Windows lookup, edit and multi-file rename
+        if: runner.os == 'Windows'
+        run: npm run bench:balanced
 
-          HOME="$smoke/home" node "$pkg/bin/plexer.js" init --no-global --no-hooks --no-mcp "$smoke/repo"
-          ask_out="$(node "$pkg/bin/plexer.js" ask "hello" "$smoke/repo" --source --dir "$smoke/repo/plexer")"
-          echo "$ask_out"
-          grep -q "hello" <<<"$ask_out"
-          node "$pkg/bin/plexer.js" health scan "$smoke/repo"
-
-          mcp_out="$(
-            printf '%s\n%s\n' \
-              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0.0"}}}' \
-              '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-            | node "$pkg/bin/plexer.js" mcp "$smoke/repo"
-          )"
-          node --input-type=module -e '
-            const lines = process.argv[1].trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
-            const initResp = lines.find((m) => m.id === 1);
-            const toolsResp = lines.find((m) => m.id === 2);
-            if (!initResp?.result?.serverInfo?.name) {
-              throw new Error("MCP initialize failed");
-            }
-            const tools = toolsResp?.result?.tools ?? [];
-            const names = tools.map((t) => t.name);
-            if (tools.length !== 2 || !names.includes("plexer_batch") || !names.includes("plexer_edit")) {
-              throw new Error(`Expected 2 code-mode MCP tools (plexer_batch, plexer_edit), got ${tools.length}: ${names.join(", ")}`);
-            }
-            console.log(`MCP smoke OK (${tools.length} tools): ${names.join(", ")}`);
-          ' "$mcp_out"
+      - name: Install and run the packed CLI, hooks and MCP server
+        run: npm run test:packed
 
   publish:
     needs: test
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run != true)
-    # Note: kept at @v1 to match release workflow contract in test/plexer.test.js; pin to a verified commit SHA together with that test when updating.
-    uses: kohltastrophe/release/.github/workflows/npm.yml@v1
+    uses: kohltastrophe/release/.github/workflows/npm.yml@19c1ef4be98019020f6169a5493c45498e74ab97 # v1
     permissions:
       actions: read
       contents: write
       pull-requests: write
       id-token: write
     with:
-      install-command: npm install --ignore-scripts --no-audit --no-fund
+      install-command: npm ci --ignore-scripts --no-audit --no-fund
       access: public
       provenance: "true"

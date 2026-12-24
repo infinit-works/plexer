@@ -51,16 +51,16 @@ In the programmatic API, pass `{ exportWiring: true }` to `buildGraph`.
 
 Edges now carry 1-based AST call-site line numbers in `sites_blob` and `EdgeV1.sites`. Commands such as `plexer ask`, `plexer callers`, and `plexer blast` use these line numbers to pinpoint exact call sites and compute confidence-weighted risk scores.
 
-### 20-language depth promotion
+### 19-language depth promotion
 
-Alongside the 9 core depth languages (TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, PHP, R), Luau, and the 3 single-file component containers (Vue, Svelte, Astro), v3 promotes **Rust, C, C++, C#, Ruby, and Elixir** to depth-tier symbol, edge, and call-site extraction.
+Alongside the 9 core depth languages (TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, PHP, R), Luau, and the 3 single-file component containers (Vue, Svelte, Astro), v3 promotes **Rust, C, C++, C#, Ruby, and Elixir** to depth-tier extraction. All 19 depth-tier languages now emit full symbol, edge, and exact call-site records.
 
-On `npm run bench:extract` across all 20 ground-truth languages:
+On `npm run bench:extract` across all 36 bundled languages and cross-artifact linkers:
 
 - `symbolF1 = 1.0000`
 - `edgeF1 = 1.0000`
 - `callSiteExactRate = 1.0000`
-- `falsePositiveRate = 0.0000` (`0/120` traps)
+- `falsePositiveRate = 0.0000` (`0/162` traps)
 
 ---
 
@@ -83,7 +83,7 @@ For security, `--semantic-endpoint` enforces a strict loopback guard: only `127.
 
 The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modules:
 
-- **Viewport Quadtree, LOD, and WebGL/Canvas rendering:** `spatial.js`, `lod.js`, `renderer.js`, and `gl-renderer.js` handle `O(log N)` frustum culling, hit-testing, and zoom-adaptive level of detail with warm layout caching.
+- **Viewport Quadtree, LOD, and WebGL/Canvas rendering:** `layout.js`, `quadtree.js`, `lod.js`, `renderer.js`, and `gl-renderer.js` handle `O(log N)` frustum culling, hit-testing, and zoom-adaptive level of detail with warm layout caching.
 - **Columnar gzip + SSE deltas:** `transport.js` decodes `plexer-cg-v2` payloads and applies live Server-Sent Events (SSE) deltas without full reloads.
 - **Native in-app treemap:** `treemap.js` renders `/api/treemap-data` directly inside the viewer instead of rebuilding an iframe.
 - **Standalone export:** `plexer viz --export <dir>` (and `plexer blast --export-viz <dir>`) still outputs a single self-contained `index.html` with an inlined Blob Worker and embedded data.
@@ -109,3 +109,16 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
 - `BuildGraphResult` adds `semantic?: { vectors?: number; model?: string; [key: string]: unknown }`.
 - `BlastImpactedSymbol` adds `siteCount?: number` and `confidence?: "extracted" | "inferred" | "interface_dispatch" | "ambiguous"`.
 - `BlastResult` adds `risk?: BlastRisk` with `score`, `level` (`"low" | "medium" | "high" | "critical"`), `siteCount`, `confidenceWeightedSites`, `directDependents`, `transitiveDependents`, `impactedFiles`, `untestedAreas`, `staleAreas`, `layerViolations`, and `coChanges`.
+
+---
+
+## v4.0.0 API and configuration breaking cleanups
+
+- `CheckGraphResult` drops the permanently empty `pending` and `pendingIds` fields (`src/index.d.ts`).
+- `runCallersCommand` and `runGrepCommand` throw structured errors (with `exitCode`) on failure instead of terminating the host process directly.
+- `addGraphLearning` now defaults `kind` to `"note"` (previously `"invariant"` in `src/storage/learnings.js`, aligning with CLI `argv.js`).
+- `ask({ semantic: true })` is read-only by default; pass `autoBuildEmbeddings: true` to build missing offline embeddings during a query.
+- MCP startup from an unusable root with empty `roots` no longer trusts arbitrary indexed repositories on disk; set `PLEXER_MCP_TRUST_INDEXED=1` to opt into the previous fallback.
+- `PLEXER_BENCH_HIDE_CLI` and `PLEXER_ENABLE_BENCH_HOOKS` are removed from production binaries, shims, and hook clients. Use `PLEXER_DISABLED=1` and `PLEXER_DISABLE_HOOKS=1`.
+- Private tool matchers were removed from production hooks and test compression; configure custom tools in `middleware.json` via `extraPostShellWatch` (`PLEXER_EXTRA_POST_SHELL_WATCH`) and `extraTestRunners` (`PLEXER_EXTRA_TEST_RUNNERS`).
+- `plexer setup` automatically invokes `ensureNativeShim()` when configuring hosts, so no separate manual shim install step is required.

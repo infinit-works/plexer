@@ -33,7 +33,9 @@ plexer health --in src/graph src/cli                 # scoped scan (or pass path
 plexer health --only slop,dead --top 20              # filter by category & limit
 plexer health --severity high --group-by rule        # built-in triage grouping (rule|file|category)
 plexer health --rule dep_cycle,ast_clone             # filter by exact rule name(s)
+plexer health --format compact                       # dense one-line-per-finding output
 plexer health --format sarif                         # SARIF 2.1.0 report for CI upload
+plexer health next [--limit 10]                      # highest-ROI remediation queue
 plexer health --save                                 # persist snapshot to SQLite history
 plexer health trend [--top 10] [--json]              # score & debt velocity across saved runs
 plexer health tree [dir] [--depth 3]                 # compact hotspot tree

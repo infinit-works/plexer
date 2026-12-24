@@ -5,3 +5,4 @@ node_modules/
 !plexer/
 plexer/.cache/
 plexer/.graph/
+plexer/.health/

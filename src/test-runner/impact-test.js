@@ -4,22 +4,23 @@
  * targets, enforces fail-loud policy when 0 coupled tests match, executes with
  * bounded timeout + orphan-pipe safety, and auto-localizes failures inline.
  */
-import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { blastRadiusIn } from "../blast/blast.js";
 import { changedFiles, refExists } from "../blast/diff.js";
 import { formatLocalizedFailure, localizeFailureToSymbols } from "../blast/localize.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
-import { ARTIFACT_LINK_RELATIONS, resolveSymbol } from "../context/symbol-query.js";
+import { resolveSymbol } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
-import { normalizeTerminalOutput } from "../exec/filters/ansi.js";
-import { filterTestOutput } from "../exec/filters/tests.js";
-import { createHeadTailCapture } from "../exec/run.js";
+import { normalizeTerminalOutput, stripAnsi, stripQuoted } from "../exec/filters/ansi.js";
+import { filterTestOutput, hasPassingTestSummary, loadConfiguredTestRunners } from "../exec/filters/tests.js";
+import { spawnCaptured } from "../exec/process.js";
 import { impactOfMany } from "../graph/traverse.js";
-import { resolveBinary } from "../lsp/registry.js";
+import { nodePackageEntry } from "../lsp/registry.js";
+import { isContainedWithinRoot, resolveBinary } from "../util/binary.js";
 import { readJson, tryStatSync } from "../util/fs.js";
+import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import { isTestPath, toPosixPath } from "../util/paths.js";
 import { isOutsideRelativePath, spanRange } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
@@ -31,7 +32,7 @@ const LUAU_MARKER_FILES = ["default.project.json", "rokit.toml", "aftman.toml", 
 const NODE_VALUE_FLAGS = new Set([
     "--import", "--loader", "--require", "-r", "--env-file", "--env-file-if-exists",
     "--conditions", "-C", "--test-reporter", "--test-reporter-destination",
-    "--test-name-pattern", "--test-timeout", "--test-concurrency", "--max-old-space-size",
+    "--test-name-pattern", "--test-skip-pattern", "--test-shard", "--test-timeout", "--test-concurrency", "--max-old-space-size",
 ]);
 const NODE_BOOL_FLAG_PREFIXES = ["--experimental-", "--no-", "--enable-", "--expose-", "--trace-", "--inspect", "--test-"];
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
@@ -56,14 +57,14 @@ function unquoteShellToken(tok) {
 
 function extractNodeTestFlags(script) {
     const segments = String(script || "").split(/&&|\|\||;|\n/);
-    const seg = segments.find((s) => /\bnode\b[^\n]*--test\b/i.test(s)) || "";
+    const seg = segments.find((s) => /\bnode\b[^\n]*--test\b/i.test(stripQuoted(s))) || "";
     const tokens = seg.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
     const nodeIdx = tokens.findIndex((t) => /^(?:node|node\.exe)$/i.test(unquoteShellToken(t)));
     if (nodeIdx < 0) return [];
     const flags = [];
     for (let i = nodeIdx + 1; i < tokens.length; i++) {
         const tok = unquoteShellToken(tokens[i]);
-        if (tok === "--" || tok === "|" || tok === ">" || tok === "2>&1") break;
+        if (tok === "--" || tok === "|" || tok === ">" || tok === "2>&1" || tok === "&&" || tok === "||" || tok === ";") break;
         if (tok === "--test") continue;
         if (!tok.startsWith("-")) continue;
         const eqIdx = tok.indexOf("=");
@@ -97,10 +98,33 @@ function hasExtensionShallow(absRoot, extRe) {
     return false;
 }
 
-function localNodeBin(absRoot, binName) {
-    const ext = process.platform === "win32" ? ".cmd" : "";
-    const p = join(absRoot, "node_modules", ".bin", `${binName}${ext}`);
-    return existsSync(p) ? p : null;
+function npmCommand(name, args) {
+    if (process.platform === "win32") {
+        // Spawn Node directly so test paths never pass through cmd.exe.
+        const npm = process.env.npm_execpath;
+        const dirs = [join(dirname(process.execPath), "node_modules", "npm", "bin")];
+        if (npm && isAbsolute(npm) && basename(npm) === "npm-cli.js") dirs.unshift(dirname(npm));
+        for (const dir of dirs) {
+            const entry = join(dir, `${name}-cli.js`);
+            if (existsSync(entry)) return { cmd: process.execPath, baseArgs: [entry, ...args] };
+        }
+    }
+    return { cmd: name, baseArgs: args };
+}
+
+function jsTestRunner(absRoot, kind) {
+    const args = kind === "vitest" ? ["run"] : [];
+    const fullCommand = ["npx", kind, ...args].join(" ");
+    const runner = { kind, name: kind, fullCommand, supportsFileArgs: true };
+    const modules = join(absRoot, "node_modules");
+    if (process.platform === "win32") {
+        const entry = nodePackageEntry(modules, kind, kind);
+        if (entry) return { ...runner, cmd: process.execPath, baseArgs: [entry, ...args] };
+    } else {
+        const bin = join(modules, ".bin", kind);
+        if (existsSync(bin) && isContainedWithinRoot(bin, absRoot)) return { ...runner, cmd: bin, baseArgs: args };
+    }
+    return { ...runner, ...npmCommand("npx", [kind, ...args]) };
 }
 
 function fileTextContains(absPath, re) {
@@ -118,37 +142,46 @@ function makeUnittestRunner() {
     };
 }
 
+function resolveConfiguredCustomRunner(absRoot) {
+    const entries = loadConfiguredTestRunners(absRoot);
+    for (const entry of entries) {
+        if (!entry || typeof entry !== "object") continue;
+        const cmd = typeof entry.cmd === "string" ? entry.cmd.trim() : "";
+        if (!cmd) continue;
+        const baseArgs = Array.isArray(entry.args) ? entry.args.map(String) : [];
+        const script = typeof entry.script === "string" ? entry.script.trim() : "";
+        if (script && !existsSync(join(absRoot, script))) continue;
+        return {
+            kind: typeof entry.kind === "string" && entry.kind ? entry.kind : "custom",
+            name: typeof entry.name === "string" && entry.name ? entry.name : basename(cmd),
+            fullCommand: `${cmd} ${baseArgs.join(" ")}`.trim(),
+            cmd,
+            baseArgs,
+            supportsFileArgs: entry.supportsFileArgs !== false,
+            ...(entry.timeoutFlag ? { timeoutFlag: String(entry.timeoutFlag) } : {}),
+        };
+    }
+    return null;
+}
+
 export function detectTestRunner(rootDir) {
     const absRoot = resolve(rootDir);
+    const customRunner = resolveConfiguredCustomRunner(absRoot);
+    if (customRunner) return customRunner;
     const pkgPath = join(absRoot, "package.json");
     if (existsSync(pkgPath)) {
         const pkg = readJson(pkgPath) ?? {};
         const script = String(pkg.scripts?.test || "");
+        const scriptCmds = stripQuoted(script)
+            .split(/&&|\|\||;|\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const hasRunnerSegment = (re) => scriptCmds.some((seg) => !/^(?:echo|printf)\b/i.test(seg) && re.test(seg));
         const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
 
-        if (/\bvitest\b/i.test(script)) {
-            const bin = localNodeBin(absRoot, "vitest");
-            return {
-                kind: "vitest",
-                name: "vitest",
-                fullCommand: "npx vitest run",
-                cmd: bin ?? "npx",
-                baseArgs: bin ? ["run"] : ["vitest", "run"],
-                supportsFileArgs: true,
-            };
-        }
-        if (/\bjest\b/i.test(script)) {
-            const bin = localNodeBin(absRoot, "jest");
-            return {
-                kind: "jest",
-                name: "jest",
-                fullCommand: "npx jest",
-                cmd: bin ?? "npx",
-                baseArgs: bin ? [] : ["jest"],
-                supportsFileArgs: true,
-            };
-        }
-        if (/\bbun\s+test\b/i.test(script)) {
+        if (hasRunnerSegment(/^(?:\S*\/)?vitest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?vitest\b/i)) return jsTestRunner(absRoot, "vitest");
+        if (hasRunnerSegment(/^(?:\S*\/)?jest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?jest\b/i)) return jsTestRunner(absRoot, "jest");
+        if (hasRunnerSegment(/^(?:\S*\/)?bun\s+test\b/i)) {
             return {
                 kind: "bun",
                 name: "bun test",
@@ -158,7 +191,7 @@ export function detectTestRunner(rootDir) {
                 supportsFileArgs: true,
             };
         }
-        if (/\bnode\b[^\n]*--test\b/i.test(script)) {
+        if (hasRunnerSegment(/^(?:\S*\/)?node(?:\.exe)?\b[^\n]*--test\b/i)) {
             const nodeFlags = extractNodeTestFlags(script);
             const baseArgs = [...nodeFlags, "--test"];
             return {
@@ -171,35 +204,14 @@ export function detectTestRunner(rootDir) {
             };
         }
         const isStubScript = !script || /Error:\s*no test specified/i.test(script);
-        if (isStubScript && "vitest" in deps) {
-            const bin = localNodeBin(absRoot, "vitest");
-            return {
-                kind: "vitest",
-                name: "vitest",
-                fullCommand: "npx vitest run",
-                cmd: bin ?? "npx",
-                baseArgs: bin ? ["run"] : ["vitest", "run"],
-                supportsFileArgs: true,
-            };
-        }
-        if (isStubScript && "jest" in deps) {
-            const bin = localNodeBin(absRoot, "jest");
-            return {
-                kind: "jest",
-                name: "jest",
-                fullCommand: "npx jest",
-                cmd: bin ?? "npx",
-                baseArgs: bin ? [] : ["jest"],
-                supportsFileArgs: true,
-            };
-        }
+        if (isStubScript && "vitest" in deps) return jsTestRunner(absRoot, "vitest");
+        if (isStubScript && "jest" in deps) return jsTestRunner(absRoot, "jest");
         if (!isStubScript) {
             return {
                 kind: "npm-test",
                 name: "npm test",
                 fullCommand: "npm test",
-                cmd: process.platform === "win32" ? "npm.cmd" : "npm",
-                baseArgs: ["test"],
+                ...npmCommand("npm", ["test"]),
                 supportsFileArgs: false,
             };
         }
@@ -267,18 +279,6 @@ export function detectTestRunner(rootDir) {
     }
 
     if (LUAU_MARKER_FILES.some((m) => existsSync(join(absRoot, m))) || hasExtensionShallow(absRoot, /\.luau$/i)) {
-        const sertCandidates = ["tools/sert.py", "sert.py", "scripts/sert.py"];
-        const sertScript = sertCandidates.find((rel) => existsSync(join(absRoot, rel)));
-        if (sertScript) {
-            return {
-                kind: "sert",
-                name: "sert",
-                fullCommand: `python3 ${sertScript} run --agent`,
-                cmd: "python3",
-                baseArgs: [sertScript, "run", "--agent"],
-                supportsFileArgs: true,
-            };
-        }
         return {
             kind: "lune",
             name: "lune",
@@ -310,11 +310,21 @@ export function detectTestRunner(rootDir) {
     };
 }
 
+function toUnittestTarget(relPath) {
+    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    if (!norm.endsWith(".py")) return norm;
+    const modParts = norm.slice(0, -3).split("/");
+    if (modParts.every((p) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(p))) {
+        return modParts.join(".");
+    }
+    return norm;
+}
+
 function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
-    if (runner.kind === "sert") {
+    if (runner.timeoutFlag) {
         const timeoutSec = String(Math.max(1, Math.ceil((Number(timeoutMs) || 60000) / 1000)));
-        const fileArgs = (all || testFiles.length === 0) ? [] : testFiles;
-        const args = [...runner.baseArgs, "--timeout", timeoutSec, ...fileArgs];
+        const fileArgs = (all || testFiles.length === 0 || !runner.supportsFileArgs) ? [] : testFiles;
+        const args = [...runner.baseArgs, runner.timeoutFlag, timeoutSec, ...fileArgs];
         return [{ cmd: runner.cmd, args, display: `${basename(runner.cmd)} ${args.join(" ")}` }];
     }
     if (all || testFiles.length === 0) {
@@ -336,13 +346,14 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
         return [{ cmd: process.execPath, args, display: `node ${args.join(" ")}` }];
     }
     if (runner.kind === "unittest") {
-        const args = [...runner.baseArgs, ...testFiles];
+        const targets = testFiles.map(toUnittestTarget);
+        const args = [...runner.baseArgs, ...targets];
         return [{ cmd: runner.cmd, args, display: `python3 ${args.join(" ")}` }];
     }
     if (runner.kind === "go-test") {
         const pkgs = [...new Set(testFiles.map((f) => {
-            const d = posix.dirname(toPosixPath(f));
-            return !d || d === "." ? "." : `./${d}`;
+            const d = posix.dirname(toPosixPath(f).replace(/^\.\//, ""));
+            return !d || d === "." ? "." : (d.startsWith("./") ? d : `./${d}`);
         }))].sort();
         const args = ["test", ...pkgs];
         return [{ cmd: runner.cmd, args, display: `go ${args.join(" ")}` }];
@@ -351,22 +362,27 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
         const integ = [];
         const filters = [];
         for (const f of testFiles) {
-            const norm = toPosixPath(f);
+            const norm = toPosixPath(f).replace(/^\.\//, "");
             if (norm.startsWith("tests/") && norm.endsWith(".rs")) {
                 integ.push(basename(norm, ".rs"));
             } else {
-                filters.push(basename(norm, ".rs").replace(/_test$/, ""));
+                const mod = basename(norm, ".rs").replace(/_test$/, "");
+                if (mod) filters.push(mod);
             }
         }
-        if (integ.length > 0 && filters.length === 0) {
-            const args = ["test", ...integ.flatMap((t) => ["--test", t])];
-            return [{ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` }];
+        const invocations = [];
+        if (integ.length > 0) {
+            const args = ["test", ...[...new Set(integ)].flatMap((t) => ["--test", t])];
+            invocations.push({ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` });
         }
-        if (filters.length === 1 && integ.length === 0) {
-            const args = ["test", filters[0]];
-            return [{ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` }];
+        if (filters.length > 0) {
+            const uniqueFilters = [...new Set(filters)];
+            const args = uniqueFilters.length === 1
+                ? ["test", "--lib", uniqueFilters[0]]
+                : ["test", "--lib", "--", ...uniqueFilters];
+            invocations.push({ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` });
         }
-        return [{ cmd: runner.cmd, args: ["test"], display: "cargo test" }];
+        return invocations.length > 0 ? invocations : [{ cmd: runner.cmd, args: ["test"], display: "cargo test" }];
     }
     if (runner.kind === "lune") {
         return testFiles.map((f) => ({ cmd: runner.cmd, args: ["run", f], display: `lune run ${f}` }));
@@ -473,7 +489,10 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
                 }
             }
             // Fallback: check direct incoming edges if symbol id matched
-            if (matched.length === 0 && graph._nodesByPath?.has(relCand)) {
+            const pathIndexed = graph._nodesByPath
+                ? graph._nodesByPath.has(relCand)
+                : graph.nodes.some((n) => n.path === relCand);
+            if (matched.length === 0 && pathIndexed) {
                 addSyntheticFile(relCand);
             }
         }
@@ -490,7 +509,7 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
         for (const sf of seedFiles) {
             for (const n of graph._nodesByPath?.get(sf.path) ?? []) {
                 for (const e of graph._inEdges.get(n.id) ?? []) {
-                    if (e.relation === "contains" || ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+                    if (e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
                     const src = byId?.get(e.source);
                     if (src?.path && isRunnableTestFile(absRoot, src.path)) merged.add(src.path);
                 }
@@ -504,108 +523,18 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
     };
 }
 
-function killProcessGroup(child, signal) {
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
-        try { process.kill(-child.pid, signal); return; } catch { /* fall back to direct kill */ }
-    }
-    try { child.kill(signal); } catch { /* ignore */ }
-}
-
 function spawnBounded(cmd, args, { cwd, timeoutMs }) {
-    return new Promise((resolveDone) => {
-        const startedAt = Date.now();
-        const childEnv = { ...process.env, PLEXER_NO_DAEMON: "1" };
-        delete childEnv.NODE_TEST_CONTEXT;
-        let child;
-        try {
-            child = spawn(cmd, args, {
-                cwd,
-                env: childEnv,
-                stdio: ["ignore", "pipe", "pipe"],
-                detached: process.platform !== "win32",
-            });
-        } catch (err) {
-            resolveDone({
-                exitCode: 127,
-                stdout: "",
-                stderr: err instanceof Error ? err.message : String(err),
-                timedOut: false,
-                durationMs: Date.now() - startedAt,
-            });
-            return;
-        }
-
-        const outBuf = createHeadTailCapture(MAX_CAPTURE_BYTES);
-        const errBuf = createHeadTailCapture(MAX_CAPTURE_BYTES);
-        let timedOut = false;
-        let finished = false;
-        let recordedCode = null;
-        let recordedSignal = null;
-        let timeoutTimer = null;
-        let killTimer = null;
-        let orphanTimer = null;
-
-        const finish = (fallbackCode = null, fallbackSignal = null) => {
-            if (finished) return;
-            finished = true;
-            if (timeoutTimer) clearTimeout(timeoutTimer);
-            if (killTimer) clearTimeout(killTimer);
-            if (orphanTimer) clearTimeout(orphanTimer);
-            const code = recordedCode ?? fallbackCode;
-            const signal = recordedSignal ?? fallbackSignal;
-            const exitCode = timedOut
-                ? 124
-                : (typeof code === "number" ? code : (signal ? 128 : 1));
-            resolveDone({
-                exitCode,
-                stdout: outBuf.toString(),
-                stderr: errBuf.toString(),
-                timedOut,
-                durationMs: Date.now() - startedAt,
-            });
-        };
-
-        child.stdout?.on("data", (d) => { outBuf.append(d); });
-        child.stderr?.on("data", (d) => { errBuf.append(d); });
-
-        child.on("error", (err) => {
-            errBuf.append(`${err.message}\n`);
-            recordedCode = 127;
-            finish(127, null);
-        });
-
-        child.on("exit", (code, signal) => {
-            recordedCode = code;
-            recordedSignal = signal;
-            if (!finished && !orphanTimer) {
-                orphanTimer = setTimeout(() => {
-                    try { child.stdout?.destroy(); } catch { /* ignore */ }
-                    try { child.stderr?.destroy(); } catch { /* ignore */ }
-                    finish(code, signal);
-                }, ORPHAN_PIPE_GRACE_MS);
-                orphanTimer.unref?.();
-            }
-        });
-
-        child.on("close", (code, signal) => {
-            finish(code, signal);
-        });
-
-        const limitMs = Math.max(100, Number(timeoutMs) || 60000);
-        timeoutTimer = setTimeout(() => {
-            if (finished) return;
-            timedOut = true;
-            killProcessGroup(child, "SIGTERM");
-            killTimer = setTimeout(() => {
-                killProcessGroup(child, "SIGKILL");
-                try { child.stdout?.destroy(); } catch { /* ignore */ }
-                try { child.stderr?.destroy(); } catch { /* ignore */ }
-                finish(124, "SIGKILL");
-            }, KILL_ESCALATION_MS);
-            killTimer.unref?.();
-        }, limitMs);
-        timeoutTimer.unref?.();
+    const childEnv = { ...process.env, PLEXER_NO_DAEMON: "1" };
+    delete childEnv.NODE_TEST_CONTEXT;
+    return spawnCaptured({
+        cmdArgv: [cmd, ...args],
+        cwd,
+        env: childEnv,
+        orphanPipeGraceMs: ORPHAN_PIPE_GRACE_MS,
+        maxCaptureBytes: MAX_CAPTURE_BYTES,
+        killOrphanGroup: true,
+        timeoutMs: Math.max(100, Number(timeoutMs) || 60000),
+        killEscalationMs: KILL_ESCALATION_MS,
     });
 }
 
@@ -738,7 +667,6 @@ export async function runImpactTests(
 
     let localized = null;
     let rootCause = "";
-    let priorFixHint = "";
     if (finalExitCode !== 0 || timedOut) {
         const rcBudget = Math.min(1400, Math.max(360, Math.floor(budget * 0.45)));
         localized = localizeFailureToSymbols(absRoot, activeGraph, rawOutput, {
@@ -747,11 +675,6 @@ export async function runImpactTests(
             contextLines: 3,
         });
         rootCause = formatLocalizedFailure(localized, { maxBytes: rcBudget });
-        try {
-            const { lookupVerifiedFix, formatPriorFixHint } = await import("../storage/verified-fixes.js");
-            const prior = lookupVerifiedFix(ctxDir, rawOutput, { targetCmd: displayCommand, failingFile: localized?.frames?.[0]?.file });
-            if (prior) priorFixHint = formatPriorFixHint(prior);
-        } catch { /* prior-fix lookup is best-effort */ }
     }
 
     const outBudget = rootCause ? Math.max(400, budget - Buffer.byteLength(rootCause, "utf8") - 160) : Math.max(400, budget - 160);
@@ -776,7 +699,6 @@ export async function runImpactTests(
         maxBytes: budget,
         ...(localized ? { localized } : {}),
         ...(rootCause ? { rootCause } : {}),
-        ...(priorFixHint ? { priorFixHint } : {}),
     };
 }
 
@@ -802,7 +724,9 @@ export function formatImpactTestResult(res) {
         return truncateUtf8Bytes(lines.join("\n"), budget, "...");
     }
 
-    const status = res.ok ? "PASS" : (res.timedOut ? "TIMEOUT" : `FAIL (exit ${res.exitCode})`);
+    const status = res.ok
+        ? (hasPassingTestSummary(stripAnsi(res.rawOutput ?? res.output ?? "")) ? "PASS" : "exit 0")
+        : (res.timedOut ? "TIMEOUT" : `FAIL (exit ${res.exitCode})`);
     const scope = res.all
         ? "all tests"
         : `${res.coupledTests?.length ?? 0} coupled test${(res.coupledTests?.length ?? 0) === 1 ? "" : "s"}`;
@@ -812,9 +736,6 @@ export function formatImpactTestResult(res) {
     ];
     if (!res.ok && res.rootCause) {
         parts.push("", res.rootCause);
-    }
-    if (!res.ok && res.priorFixHint) {
-        parts.push(res.priorFixHint);
     }
     if (res.output) {
         parts.push("", res.output);

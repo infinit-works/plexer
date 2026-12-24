@@ -26,7 +26,7 @@ _Plexer builds a local code graph for AI coding agents. It tracks symbols, calle
 
 </div>
 
-Plexer parses 36 languages and cross-file links across docs, manifests, workflows, and assets into a local SQLite database inside `<repo>/plexer/`. No external compiler toolchain is required, and incremental rebuilds update only the files that changed and their affected importers.
+Plexer parses 36 languages plus cross-file links across docs, manifests, workflows, and assets into a local SQLite database inside `<repo>/plexer/`. Bundled WASM Tree-sitter grammars require no external compiler. Incremental rebuilds update only changed files and their affected importers.
 
 ---
 
@@ -40,18 +40,18 @@ Requires **Node.js >= 22.13**.
 
 ```bash
 npm install -g @plexer/cli
-plexer init --global   # Install skills, hooks, and global CLI link
+plexer init --global   # Install global skills, hooks, and CLI link
 plexer init            # Index this repository and wire detected coding agents
 ```
 
 After setup, Plexer works in the background with your coding agent:
 
 - Injects compact symbol pointers before a prompt runs, and stays silent on unrelated or doc-only requests.
-- Compresses long passing test and build logs while preserving full failure traces.
-- Runs a fast syntax and code-hygiene check on edited lines right after each change.
+- Compresses long passing test and build logs while keeping full failure traces intact.
+- Runs fast syntax and code-hygiene checks on edited lines right after each change.
 - Surfaces affected callers, tests, docs, and workflows after edits so coupled files stay in sync.
 
-Use `plexer config` to toggle any background layer, or `plexer uninstall --yes` to remove host wiring cleanly.
+Use `plexer config` to toggle any background layer, `plexer setup --check` to audit host wiring, or `plexer uninstall --yes` to remove everything cleanly.
 
 </div>
 
@@ -59,48 +59,48 @@ Use `plexer config` to toggle any background layer, or `plexer uninstall --yes` 
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/infinit-works/plexer/main/.github/img/h3-ship-dark.svg"><img alt="Ship faster spend fewer tokens" src="https://raw.githubusercontent.com/infinit-works/plexer/main/.github/img/h3-ship.svg"></picture>
 
-<a href="https://github.com/infinit-works/plexer/blob/main/bench/README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/infinit-works/plexer/main/assets/chart-small-dark.svg"><img src="https://raw.githubusercontent.com/infinit-works/plexer/main/assets/chart-small.svg" width="100%" alt="Plexer v4 Benchmark Summary across 1,228 live paired sessions covering Drift misses, full API cost, input token cost, cumulative input tokens, wall time, tool calls, and peak vs. low-end floor workloads"></picture></a>
+<a href="https://github.com/infinit-works/plexer/blob/main/bench/README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/infinit-works/plexer/main/assets/chart-small-dark.svg"><img src="https://raw.githubusercontent.com/infinit-works/plexer/main/assets/chart-small.svg" width="100%" alt="Plexer v4.0.0 Benchmark Summary across 456 paired live sessions"></picture></a>
 
 </div>
 
-Across **1,228 live paired sessions** across **6 uncontaminated suites** on unseen repositories (up to 4,650 files), Plexer cut **cumulative input tokens by 36.5%**, **input-only token cost by 31.8%**, **full API cost by 25.9%** (including thinking tokens), **tool calls by 43.5%**, and **wall time by 19.3%** across the 600 main benchmark runs (**59.5% cumulative input tokens**, **49.9% post-Turn-1 uncached tokens**, **44.4% input token cost**, **35.2% full API cost**, and **30.0% wall time** with **20/20 wins** on Gemini 4 Neon High). On multi-file stress workloads (`S1`-`S6`), savings reach **61.4% cumulative input tokens**, **54.1% input token cost**, and **45.0% full API cost**, and on the 8-pillar Peak suite (`K1`-`K8`, 144 runs), Plexer cuts **30.6% cumulative input tokens**, **21.3% input token cost**, and **16.1% full API cost** combined (**56.4% cumulative input tokens**, **39.3% post-Turn-1 uncached tokens**, **36.2% input token cost**, **32.6% full API cost**, and **27.5% wall time** with **8/8 wins** on Gemini 4 Neon High). Across cross-artifact drift tasks, Plexer caught **19** cross-file bugs that baseline runs missed with zero regressions and zero false-positive drift nudges. Savings are smaller on tiny repositories under 15 files, brand-new greenfield files, or single-line config and typo edits where agents already need little navigation. See [`bench/README.md`](https://github.com/infinit-works/plexer/blob/main/bench/README.md) for per-model results, token-vs-API cost breakdowns, methodology, and all 15 offline verification gates.
+Across **456 paired live sessions** on unseen procedural and obfuscated repos up to 4,650 files (6 suites, 3 anonymized high-tier models, commit `688f7aa`), Plexer cuts v3 Main API cost by **24.2%** (`-31.9%` input cost, `-44.2%` input tokens), tool calls by **55.3%**, and wall time by **23.9%** at `60/60` pass. On Cross-Artifact Drift, it lifts catch rate from **77.8% to 93.1%** (`+11` saves, `0` regressions) while cutting cost by **26.7%**. Gains are smaller on tiny repos, greenfield files, and one-line edits; see [`bench/README.md`](https://github.com/infinit-works/plexer/blob/main/bench/README.md) for per-model tables, methodology, and all 17 offline `$0` gates.
 
 ---
 
 ## Supported Agents
 
-`plexer init` detects installed coding agents and writes matching instructions, skills, hooks, or MCP config (`plexer init --list-agents` lists all 12 IDs).
+`plexer init` detects installed agents and writes matching instructions, skills, hooks, or MCP config (`plexer init --list-agents` lists all 12 IDs).
 
 | Agent | Setup | Extras |
 | :--- | :--- | :--- |
 | **Claude Code** | Skill + hooks | Statusline, optional `--mcp` |
 | **Google Antigravity** | Plugin + skills + hooks | Live graph explorer sidecar, optional `--mcp` |
-| **Codex / `AGENTS.md` CLIs** | `AGENTS.md` + skill + hooks | Optional `--mcp` |
+| **Codex / `AGENTS.md` CLIs** | `AGENTS.md` + skill + hooks | Optional `--mcp` (`CODEX_HOME` supported) |
 | **Gemini CLI** | `GEMINI.md` + skill + hooks | Optional `--mcp` |
 | **Cursor** | `.cursor/rules/plexer.mdc` + hooks | MCP enabled by default |
 
-Plexer also configures **Windsurf**, **GitHub Copilot**, **OpenCode**, **Kiro**, **Grok**, **Hermes Agent**, and **AdaL**. Editors without hook support connect over stdio with `plexer mcp`, and multi-root workspaces declared in `.code-workspace` or `plexer/workspace.json` federate automatically.
+Plexer also configures **Windsurf**, **GitHub Copilot**, **OpenCode**, **Kiro**, **Grok**, **Hermes Agent**, and **AdaL**. Hookless editors connect over stdio with `plexer mcp`, and multi-root workspaces in `.code-workspace` or `plexer/workspace.json` federate automatically.
 
 ## Commands You Might Run
 
-Your coding agent runs Plexer's search, span-read, refactoring, and diagnostic commands automatically (run `plexer --help` for the full CLI, or see [`src/index.d.ts`](https://github.com/infinit-works/plexer/blob/main/src/index.d.ts) for the TypeScript API). These are the main commands you will run directly:
+Your agent invokes Plexer's search, span-read, batching, and refactoring commands automatically (see `plexer --help` or [`src/index.d.ts`](https://github.com/infinit-works/plexer/blob/main/src/index.d.ts)). Commands you will run directly:
 
 | Command | What it does |
 | :--- | :--- |
 | `plexer init [dir]` | Index the repository and wire detected agents (`--global` for global skills and hooks) |
-| `plexer status` | Check index freshness, daemon state, and indexed counts |
-| `plexer health` | Audit architecture, dead code, duplication, and tests (`check` for fast diff gates, `fix` for autofixes, `trend` for score history) |
-| `plexer viz` | Open the local interactive graph and treemap explorer (`--export <dir>` writes standalone HTML) |
-| `plexer blast --base main` | Show confidence-tiered callers (`WILL BREAK` / `LIKELY` / `MAY`), tests, and coupled docs for your branch diff |
-| `plexer trace <sym\|file>` | Trace bidirectional execution flows from entrypoints through a symbol to downstream sinks and artifacts |
+| `plexer status` | Show index freshness, daemon state, and indexed counts |
+| `plexer health` | Audit dead code, duplication, architecture, AI slop, and integrity (`check`, `fix`, `trend`) |
+| `plexer viz` | Open the local interactive graph and treemap explorer (`--export <dir>` for static HTML) |
+| `plexer blast --base main` | List confidence-tiered callers (`WILL BREAK` / `LIKELY` / `MAY`), tests, and coupled docs for a diff |
+| `plexer trace <sym\|file>` | Trace bidirectional execution flows from entrypoints to downstream sinks and artifacts |
 | `plexer config` | Toggle individual background hook layers on or off |
 | `plexer uninstall --yes` | Remove host wiring and local index files |
 
-Upgrading from v2? See [`MIGRATION-v3.md`](https://github.com/infinit-works/plexer/blob/main/MIGRATION-v3.md).
+Upgrading from v2 or v3? See [`MIGRATION-v3.md`](https://github.com/infinit-works/plexer/blob/main/MIGRATION-v3.md).
 
 ## Supported Languages
 
-Plexer ships bundled WASM Tree-sitter grammars for **36 languages and single-file components**, plus cross-file link tracking across Markdown, MDX, RST, AsciiDoc, HTML, CSS/SCSS, JSON/YAML/TOML configs, and CI workflows.
+Plexer bundles WASM Tree-sitter grammars for **36 languages and single-file components**, plus cross-file link tracking across Markdown, MDX, RST, AsciiDoc, HTML, CSS/SCSS, JSON/YAML/TOML configs, and CI workflows.
 
 <details>
 <summary>All 36 languages and file extensions</summary>
@@ -122,5 +122,5 @@ Plexer is free and [MIT-licensed](https://github.com/infinit-works/plexer/blob/m
 </p>
 
 <p align="center">
-  <a href="https://kohltastrophe.github.io/kohltastrophe/sponsors.svg"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kohltastrophe/kohltastrophe/badges/sponsors-dark.svg" /><img src="https://raw.githubusercontent.com/kohltastrophe/kohltastrophe/badges/sponsors-light.svg" alt="Sponsors" /></picture></a>
+  <a href="https://kohltastrophe.github.io/kohltastrophe/sponsors.svg"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kohltastrophe/kohltastrophe/badges/sponsors-dark.svg" /><img src="https://kohltastrophe/kohltastrophe/badges/sponsors-light.svg" alt="Sponsors" /></picture></a>
 </p>
