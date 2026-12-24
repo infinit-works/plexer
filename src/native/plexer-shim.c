@@ -56,10 +56,14 @@
 #define CLI_RPC_TIMEOUT_MS       5000
 #define CLI_HEALTH_TIMEOUT_MS    15000
 #define CLI_BATCH_TIMEOUT_MS     30000
-#define HOOK_CONNECT_TIMEOUT_MS    60
+#define HOOK_CONNECT_TIMEOUT_MS    120
 #define HOOK_RPC_TIMEOUT_MS        7500
 #define HOOK_TURN0_RPC_TIMEOUT_MS  12000
 #define STDIN_POLL_TIMEOUT_MS      5000
+#define MAX_UNIX_SOCK_BYTES        103U
+#define TOKEN_MAX_BYTES            256U
+#define WRITE_FD_TIMEOUT_MS        5000
+#define REGEX_CACHE_MAX            16U
 
 /* ------------------------------------------------------------------------- */
 /* Growable byte buffer                                                      */
@@ -183,8 +187,30 @@ static void trim_span(const char *s, const char **out_start, size_t *out_len) {
     *out_len = len;
 }
 
+static bool buf_eq_cstr(const Buf *b, const char *s) {
+    if (!b || !s) return false;
+    size_t slen = strlen(s);
+    return b->len == slen && (slen == 0 || (b->data && memcmp(b->data, s, slen) == 0));
+}
+
+static bool buf_eq(const Buf *a, const Buf *b) {
+    if (!a || !b || a->len != b->len) return false;
+    return a->len == 0 || (a->data && b->data && memcmp(a->data, b->data, a->len) == 0);
+}
+
+static char *dup_cstr(const char *s) {
+    size_t n = strlen(s);
+    char *copy = (char *)malloc(n + 1);
+    if (!copy) return NULL;
+    memcpy(copy, s, n + 1);
+    return copy;
+}
+
+static int64_t monotonic_ms(void);
+
 static bool write_all_fd(int fd, const char *buf, size_t len) {
     size_t off = 0;
+    int64_t deadline = monotonic_ms() + (int64_t)WRITE_FD_TIMEOUT_MS;
     while (off < len) {
         ssize_t n = write(fd, buf + off, len - off);
         if (n > 0) {
@@ -192,11 +218,21 @@ static bool write_all_fd(int fd, const char *buf, size_t len) {
         } else if (n < 0 && errno == EINTR) {
             continue;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            int64_t rem = deadline - monotonic_ms();
+            if (rem <= 0) return false;
             struct pollfd pfd;
             pfd.fd = fd;
             pfd.events = POLLOUT;
             pfd.revents = 0;
-            (void)poll(&pfd, 1, 50);
+            int wait_ms = rem < 50 ? (int)rem : 50;
+            int pr = poll(&pfd, 1, wait_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return false;
+            }
+            if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) && !(pfd.revents & POLLOUT)) {
+                return false;
+            }
         } else {
             return false;
         }
@@ -348,6 +384,7 @@ static bool json_parse_unicode_escape(JsonCur *c, Buf *out) {
     } else if (cp >= 0xDC00U && cp <= 0xDFFFU) {
         cp = 0xFFFDU;
     }
+    if (cp == 0 && out != NULL) return false; /* Reject NUL bytes in decoded JSON strings */
     return !out || buf_append_utf8(out, cp);
 }
 
@@ -524,7 +561,7 @@ static bool json_extract_top_string(const char *raw, size_t len, const char *tar
         if (c.pos >= c.len || c.s[c.pos] != ':') break;
         c.pos++;
         json_skip_ws(&c);
-        if (key.data && strcmp(key.data, target_key) == 0 && c.pos < c.len && c.s[c.pos] == '"') {
+        if (buf_eq_cstr(&key, target_key) && c.pos < c.len && c.s[c.pos] == '"') {
             if (json_parse_string(&c, out_val)) found = true;
             break;
         }
@@ -555,7 +592,7 @@ static bool json_extract_first_workspace_path(const char *raw, size_t len, Buf *
         if (c.pos >= c.len || c.s[c.pos] != ':') break;
         c.pos++;
         json_skip_ws(&c);
-        if (key.data && strcmp(key.data, "workspacePaths") == 0 && c.pos < c.len && c.s[c.pos] == '[') {
+        if (buf_eq_cstr(&key, "workspacePaths") && c.pos < c.len && c.s[c.pos] == '[') {
             c.pos++;
             json_skip_ws(&c);
             if (c.pos < c.len && c.s[c.pos] == '"' && json_parse_string(&c, out_val)) {
@@ -579,6 +616,7 @@ static bool json_extract_first_workspace_path(const char *raw, size_t len, Buf *
 typedef struct {
     bool ok;
     bool has_ok;
+    bool unauthorized;
     int exit_code;
     bool has_exit_code;
     bool restart_required;
@@ -637,25 +675,26 @@ static bool parse_daemon_response(const char *line, size_t len, DaemonResp *r) {
         json_skip_ws(&c);
         if (c.pos >= c.len) goto done;
 
-        const char *k = key.data ? key.data : "";
         char ch = c.s[c.pos];
-        if (strcmp(k, "ok") == 0 && (ch == 't' || ch == 'f')) {
+        if (buf_eq_cstr(&key, "ok") && (ch == 't' || ch == 'f')) {
             if (!parse_json_bool(&c, &r->ok)) goto done;
             r->has_ok = true;
-        } else if (strcmp(k, "restartRequired") == 0 && (ch == 't' || ch == 'f')) {
+        } else if (buf_eq_cstr(&key, "restartRequired") && (ch == 't' || ch == 'f')) {
             if (!parse_json_bool(&c, &r->restart_required)) goto done;
-        } else if (strcmp(k, "exitCode") == 0 && (ch == '-' || (ch >= '0' && ch <= '9'))) {
+        } else if (buf_eq_cstr(&key, "unauthorized") && (ch == 't' || ch == 'f')) {
+            if (!parse_json_bool(&c, &r->unauthorized)) goto done;
+        } else if (buf_eq_cstr(&key, "exitCode") && (ch == '-' || (ch >= '0' && ch <= '9'))) {
             double num = 0.0;
             if (!json_parse_number(&c, &num)) goto done;
             r->exit_code = (int)num;
             r->has_exit_code = true;
-        } else if (strcmp(k, "stdout") == 0 && ch == '"') {
+        } else if (buf_eq_cstr(&key, "stdout") && ch == '"') {
             if (!json_parse_string(&c, &r->out)) goto done;
-        } else if (strcmp(k, "stderr") == 0 && ch == '"') {
+        } else if (buf_eq_cstr(&key, "stderr") && ch == '"') {
             if (!json_parse_string(&c, &r->err)) goto done;
-        } else if (strcmp(k, "version") == 0 && ch == '"') {
+        } else if (buf_eq_cstr(&key, "version") && ch == '"') {
             if (!json_parse_string(&c, &r->version)) goto done;
-        } else if (strcmp(k, "codeStamp") == 0 && ch == '"') {
+        } else if (buf_eq_cstr(&key, "codeStamp") && ch == '"') {
             if (!json_parse_string(&c, &r->code_stamp)) goto done;
         } else {
             if (!json_skip_value(&c, 1)) goto done;
@@ -716,7 +755,17 @@ static bool resolve_pkg_root(const char *argv0, Buf *out) {
         const char *st = NULL;
         size_t sl = 0;
         trim_span(env_root, &st, &sl);
-        if (sl > 0) return buf_append(out, st, sl);
+        if (sl > 0) {
+            Buf cand;
+            buf_init(&cand);
+            bool valid = buf_append(&cand, st, sl) && is_pkg_root(cand.data);
+            if (valid) {
+                bool ok = buf_append(out, cand.data, cand.len);
+                buf_free(&cand);
+                return ok;
+            }
+            buf_free(&cand);
+        }
     }
 #ifdef PLEXER_PKG_ROOT
     if (PLEXER_PKG_ROOT[0] != '\0' && is_pkg_root(PLEXER_PKG_ROOT)) {
@@ -740,6 +789,27 @@ static bool resolve_pkg_root(const char *argv0, Buf *out) {
     return false;
 }
 
+static void fnv1a64_hex(const char *s, size_t len, char out[17]) {
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    const uint64_t prime = UINT64_C(0x100000001b3);
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint64_t)(unsigned char)s[i];
+        h *= prime;
+    }
+    (void)snprintf(out, 17, "%016llx", (unsigned long long)h);
+}
+
+static bool shorten_long_unix_socket_path(Buf *out) {
+    if (out->len <= MAX_UNIX_SOCK_BYTES) return true;
+    char hex[17];
+    fnv1a64_hex(out->data, out->len, hex);
+    char short_path[96];
+    int n = snprintf(short_path, sizeof(short_path), "/tmp/plexer-%lu/%s.sock", (unsigned long)getuid(), hex);
+    if (n <= 0 || (size_t)n >= sizeof(short_path)) return false;
+    out->len = 0;
+    return buf_append(out, short_path, (size_t)n);
+}
+
 /* Exact parity with resolveSocketPath() in src/util/ipc.cjs */
 static bool resolve_socket_path(Buf *out) {
     const char *sock_env = getenv("PLEXER_DAEMON_SOCK");
@@ -754,16 +824,53 @@ static bool resolve_socket_path(Buf *out) {
         size_t xl = strlen(xdg);
         while (xl > 1 && xdg[xl - 1] == '/') xl--;
         if (!buf_append(out, xdg, xl)) return false;
-        if (xl == 1 && xdg[0] == '/') return buf_append_str(out, "plexer-daemon.sock");
-        return buf_append_str(out, "/plexer-daemon.sock");
+        if (xl == 1 && xdg[0] == '/') {
+            if (!buf_append_str(out, "plexer-daemon.sock")) return false;
+        } else {
+            if (!buf_append_str(out, "/plexer-daemon.sock")) return false;
+        }
+        return shorten_long_unix_socket_path(out);
     }
     const char *home = resolve_home_dir();
     if (!home) return false;
     size_t hl = strlen(home);
     while (hl > 1 && home[hl - 1] == '/') hl--;
     if (!buf_append(out, home, hl)) return false;
-    if (hl == 1 && home[0] == '/') return buf_append_str(out, ".cache/plexer/daemon.sock");
-    return buf_append_str(out, "/.cache/plexer/daemon.sock");
+    if (hl == 1 && home[0] == '/') {
+        if (!buf_append_str(out, ".cache/plexer/daemon.sock")) return false;
+    } else {
+        if (!buf_append_str(out, "/.cache/plexer/daemon.sock")) return false;
+    }
+    return shorten_long_unix_socket_path(out);
+}
+
+static bool resolve_token_path(const char *sock_path, Buf *out) {
+    if (!sock_path || sock_path[0] == '\0') return false;
+    const char *slash = strrchr(sock_path, '/');
+    if (!slash) return buf_append_str(out, "daemon.token");
+    if (slash == sock_path) return buf_append_str(out, "/daemon.token");
+    return buf_append(out, sock_path, (size_t)(slash - sock_path)) && buf_append_str(out, "/daemon.token");
+}
+
+static bool read_daemon_token(const char *sock_path, Buf *out) {
+    Buf tok_path, raw;
+    buf_init(&tok_path);
+    buf_init(&raw);
+    bool ok = false;
+    if (resolve_token_path(sock_path, &tok_path)) {
+        struct stat st;
+        if (lstat(tok_path.data, &st) == 0 && S_ISREG(st.st_mode) &&
+            st.st_uid == getuid() && st.st_size > 0 && st.st_size <= (off_t)TOKEN_MAX_BYTES &&
+            read_file_all(tok_path.data, &raw, TOKEN_MAX_BYTES) && raw.data) {
+            const char *ts = NULL;
+            size_t tl = 0;
+            trim_span(raw.data, &ts, &tl);
+            if (tl > 0) ok = buf_append(out, ts, tl);
+        }
+    }
+    buf_free(&tok_path);
+    buf_free(&raw);
+    return ok;
 }
 
 static bool read_pkg_version(const char *pkg_root, Buf *ver_out) {
@@ -803,12 +910,49 @@ static long long stat_mtime_us(const struct stat *st) {
 }
 
 typedef struct {
+    dev_t dev;
+    ino_t ino;
+} DirId;
+
+typedef struct {
     long long count;
     long long size;
     long long max_mtime;
+    DirId *visited;
+    size_t visited_len;
+    size_t visited_cap;
 } StampAcc;
 
+static bool stamp_visit_dir(StampAcc *acc, const struct stat *st) {
+    for (size_t i = 0; i < acc->visited_len; i++) {
+        if (acc->visited[i].dev == st->st_dev && acc->visited[i].ino == st->st_ino) return false;
+    }
+    if (acc->visited_len == acc->visited_cap) {
+        size_t ncap = acc->visited_cap ? acc->visited_cap * 2 : 64;
+        DirId *np = (DirId *)realloc(acc->visited, ncap * sizeof(DirId));
+        if (!np) return false;
+        acc->visited = np;
+        acc->visited_cap = ncap;
+    }
+    acc->visited[acc->visited_len].dev = st->st_dev;
+    acc->visited[acc->visited_len].ino = st->st_ino;
+    acc->visited_len++;
+    return true;
+}
+
+static void add_stamp_file(const char *path, StampAcc *acc) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    acc->count += 1;
+    acc->size += (long long)st.st_size;
+    long long m = stat_mtime_us(&st);
+    if (m > acc->max_mtime) acc->max_mtime = m;
+}
+
 static void walk_stamp_tree(const char *dir, StampAcc *acc) {
+    struct stat dst;
+    if (stat(dir, &dst) != 0 || !S_ISDIR(dst.st_mode)) return;
+    if (!stamp_visit_dir(acc, &dst)) return;
     DIR *dp = opendir(dir);
     if (!dp) return;
     struct dirent *ent;
@@ -823,11 +967,8 @@ static void walk_stamp_tree(const char *dir, StampAcc *acc) {
         if (lstat(child.data, &lst) != 0) continue;
         if (S_ISDIR(lst.st_mode)) {
             walk_stamp_tree(child.data, acc);
-        } else if (S_ISREG(lst.st_mode)) {
-            acc->count += 1;
-            acc->size += (long long)lst.st_size;
-            long long m = stat_mtime_us(&lst);
-            if (m > acc->max_mtime) acc->max_mtime = m;
+        } else if (S_ISREG(lst.st_mode) || S_ISLNK(lst.st_mode)) {
+            add_stamp_file(child.data, acc);
         }
     }
     buf_free(&child);
@@ -836,7 +977,7 @@ static void walk_stamp_tree(const char *dir, StampAcc *acc) {
 
 /* Exact parity with computeCodeStamp(pkgRoot) in src/util/ipc.cjs */
 static bool compute_code_stamp(const char *pkg_root, Buf *ver_out, Buf *stamp_out) {
-    StampAcc acc = { 0, 0, 0 };
+    StampAcc acc = { 0, 0, 0, NULL, 0, 0 };
     Buf pkg_path, raw, sub_dir;
     buf_init(&pkg_path);
     buf_init(&raw);
@@ -852,12 +993,16 @@ static bool compute_code_stamp(const char *pkg_root, Buf *ver_out, Buf *stamp_ou
         }
     }
 
-    if (buf_append_str(&sub_dir, pkg_root) && buf_append_str(&sub_dir, "/bin")) {
-        walk_stamp_tree(sub_dir.data, &acc);
+    static const char *const trees[] = { "/bin", "/src", "/grammars" };
+    for (size_t i = 0; i < sizeof(trees) / sizeof(trees[0]); i++) {
+        sub_dir.len = 0;
+        if (buf_append_str(&sub_dir, pkg_root) && buf_append_str(&sub_dir, trees[i])) {
+            walk_stamp_tree(sub_dir.data, &acc);
+        }
     }
     sub_dir.len = 0;
-    if (buf_append_str(&sub_dir, pkg_root) && buf_append_str(&sub_dir, "/src")) {
-        walk_stamp_tree(sub_dir.data, &acc);
+    if (buf_append_str(&sub_dir, pkg_root) && buf_append_str(&sub_dir, "/hooks.json")) {
+        add_stamp_file(sub_dir.data, &acc);
     }
 
     bool ok = buf_append_str(stamp_out, ver_out->data ? ver_out->data : "") &&
@@ -868,6 +1013,7 @@ static bool compute_code_stamp(const char *pkg_root, Buf *ver_out, Buf *stamp_ou
               buf_append_char(stamp_out, ':') &&
               buf_append_ll(stamp_out, acc.max_mtime);
 
+    free(acc.visited);
     buf_free(&pkg_path);
     buf_free(&raw);
     buf_free(&sub_dir);
@@ -901,14 +1047,16 @@ static int connect_unix_timeout(const char *sock_path, int timeout_ms) {
     int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
     if (rc == 0) return fd;
     if (errno != EINPROGRESS && errno != EAGAIN) {
+        int saved_err = errno;
         close(fd);
+        errno = saved_err;
         return -1;
     }
 
     int64_t deadline = monotonic_ms() + (int64_t)timeout_ms;
     for (;;) {
         int64_t rem = deadline - monotonic_ms();
-        if (rem <= 0) { close(fd); return -1; }
+        if (rem <= 0) { close(fd); errno = ETIMEDOUT; return -1; }
         struct pollfd pfd;
         pfd.fd = fd;
         pfd.events = POLLOUT;
@@ -918,13 +1066,17 @@ static int connect_unix_timeout(const char *sock_path, int timeout_ms) {
             int so_err = 0;
             socklen_t slen = sizeof(so_err);
             if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
+                int saved_err = so_err ? so_err : errno;
                 close(fd);
+                errno = saved_err;
                 return -1;
             }
             return fd;
         }
         if (pr < 0 && errno == EINTR) continue;
+        int saved_err = errno;
         close(fd);
+        errno = saved_err;
         return -1;
     }
 }
@@ -1082,16 +1234,25 @@ static bool rewind_stdin(const Buf *buf, bool drain_rest) {
 
 static void exec_node_script(const char *script_path, int extra_argc, char **extra_argv) {
     const char *node_bin = resolve_node_bin();
+    char *node_copy = dup_cstr(node_bin);
+    char *script_copy = dup_cstr(script_path);
     size_t count = (size_t)extra_argc + 3;
     char **nargv = (char **)malloc(count * sizeof(char *));
-    if (!nargv) _exit(127);
-    nargv[0] = (char *)node_bin;
-    nargv[1] = (char *)script_path;
+    if (!node_copy || !script_copy || !nargv) {
+        free(node_copy);
+        free(script_copy);
+        free(nargv);
+        _exit(127);
+    }
+    nargv[0] = node_copy;
+    nargv[1] = script_copy;
     for (int i = 0; i < extra_argc; i++) nargv[2 + i] = extra_argv[i];
     nargv[2 + extra_argc] = NULL;
-    execvp(node_bin, nargv);
+    execvp(node_copy, nargv);
     int err = errno;
     free(nargv);
+    free(node_copy);
+    free(script_copy);
     _exit(err == EACCES ? 126 : 127);
 }
 
@@ -1121,6 +1282,28 @@ static bool is_read_fast_sub(const char *sub) {
     return false;
 }
 
+static bool is_mutating_health_cli(int argc, char **argv) {
+    const char *verb = NULL;
+    bool stateless = false;
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "--") == 0) break;
+        if (strcmp(a, "--apply") == 0 || strcmp(a, "--import") == 0 ||
+            strncmp(a, "--import=", 9) == 0 || strcmp(a, "--save") == 0) {
+            return true;
+        }
+        if (strcmp(a, "--stateless") == 0 || strcmp(a, "--no-save") == 0) {
+            stateless = true;
+            continue;
+        }
+        if (!verb && a[0] != '-') verb = a;
+    }
+    if (stateless || (verb && (strcmp(verb, "trend") == 0 || strcmp(verb, "next") == 0))) {
+        return false;
+    }
+    return true;
+}
+
 static bool cli_is_daemon_eligible(int argc, char **argv) {
     if (argc < 2) return false;
     const char *sub = argv[1];
@@ -1130,18 +1313,42 @@ static bool cli_is_daemon_eligible(int argc, char **argv) {
     bool is_health = (strcmp(sub, "health") == 0);
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
+        if (strcmp(a, "--") == 0) break;
         if (strcmp(a, "--dir") == 0 || strncmp(a, "--dir=", 6) == 0 || strcmp(a, "--no-daemon") == 0 ||
             strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             return false;
         }
-        if (is_health && (strcmp(a, "--apply") == 0 || strcmp(a, "--import") == 0 || strcmp(a, "--save") == 0)) {
-            return false;
-        }
     }
+    if (is_health && is_mutating_health_cli(argc, argv)) return false;
     return true;
 }
 
-/* Exact parity with batchNeedsStdin(argv) in bin/plexer.js:18-30 */
+static bool is_flag_in_list(const char *tok, const char *const *list, size_t count, bool match_eq) {
+    const char *eq = match_eq ? strchr(tok, '=') : NULL;
+    size_t len = eq ? (size_t)(eq - tok) : strlen(tok);
+    if (match_eq && !eq) return false;
+    for (size_t i = 0; i < count; i++) {
+        if (strlen(list[i]) == len && memcmp(tok, list[i], len) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_batch_flag_op(const char *tok, bool match_eq) {
+    static const char *const ops[] = {
+        "--read", "--view", "--grep", "--skeleton", "--callers", "--ask", "--blast", "--files"
+    };
+    return is_flag_in_list(tok, ops, sizeof(ops) / sizeof(ops[0]), match_eq);
+}
+
+static bool is_batch_value_flag(const char *tok, bool match_eq) {
+    static const char *const flags[] = {
+        "--max-bytes", "--max-lines", "--session", "--dir",
+        "--read", "--view", "--grep", "--skeleton", "--callers", "--ask", "--blast", "--files"
+    };
+    return is_flag_in_list(tok, flags, sizeof(flags) / sizeof(flags[0]), match_eq);
+}
+
+/* Exact parity with batchNeedsStdin(argv) in bin/plexer.js */
 static bool batch_needs_stdin(int argc, char **argv) {
     bool has_positional = false;
     bool explicit_stdin = false;
@@ -1152,10 +1359,10 @@ static bool batch_needs_stdin(int argc, char **argv) {
             break;
         }
         if (strcmp(tok, "--stdin") == 0) { explicit_stdin = true; continue; }
-        if (strcmp(tok, "--max-bytes") == 0 || strcmp(tok, "--session") == 0 || strcmp(tok, "--dir") == 0) {
-            i++;
-            continue;
-        }
+        if (is_batch_flag_op(tok, false)) { has_positional = true; i++; continue; }
+        if (is_batch_flag_op(tok, true)) { has_positional = true; continue; }
+        if (is_batch_value_flag(tok, false)) { i++; continue; }
+        if (is_batch_value_flag(tok, true)) continue;
         if (tok[0] == '-') continue;
         has_positional = true;
     }
@@ -1167,6 +1374,8 @@ static const char *resolve_env_session_id(void) {
     if ((v = env_nonempty("PLEXER_SESSION_ID")) != NULL) return v;
     if ((v = env_nonempty("ANTIGRAVITY_CONVERSATION_ID")) != NULL) return v;
     if ((v = env_nonempty("CLAUDE_SESSION_ID")) != NULL) return v;
+    if ((v = env_nonempty("CODEX_THREAD_ID")) != NULL) return v;
+    if ((v = env_nonempty("CODEX_SESSION_ID")) != NULL) return v;
     if ((v = env_nonempty("CURSOR_TRACE_ID")) != NULL) return v;
     return NULL;
 }
@@ -1182,6 +1391,7 @@ typedef struct {
     char **argv;
     const char *ver;
     const char *code_stamp;
+    const char *token;
     const char *cwd;
     const char *sid;
     const CliStdinState *stdin_st;
@@ -1223,8 +1433,11 @@ static bool build_cli_request(Buf *req, const CliReqCtx *ctx) {
     bool ok = buf_append_str(req, "{\"id\":1,\"type\":\"cli\",\"close\":true,\"version\":") &&
               buf_append_json_str(req, ctx->ver ? ctx->ver : "") &&
               buf_append_str(req, ",\"codeStamp\":") &&
-              buf_append_json_str(req, ctx->code_stamp ? ctx->code_stamp : "") &&
-              buf_append_str(req, ",\"argv\":[");
+              buf_append_json_str(req, ctx->code_stamp ? ctx->code_stamp : "");
+    if (ok && ctx->token && ctx->token[0] != '\0') {
+        ok = buf_append_str(req, ",\"token\":") && buf_append_json_str(req, ctx->token);
+    }
+    if (ok) ok = buf_append_str(req, ",\"argv\":[");
     for (int i = 1; ok && i < ctx->argc; i++) {
         if (i > 1) ok = buf_append_char(req, ',');
         if (ok) ok = buf_append_json_str(req, ctx->argv[i]);
@@ -1241,15 +1454,15 @@ static bool build_cli_request(Buf *req, const CliReqCtx *ctx) {
     return ok && buf_append_str(req, "}\n");
 }
 
-static bool try_dispatch_cli_response(const Buf *resp_line, const Buf *ver, const Buf *code_stamp, int *exit_code) {
+static bool try_dispatch_cli_response(const Buf *resp_line, const Buf *ver, const Buf *code_stamp, int *exit_code, bool *stale) {
     DaemonResp res;
     daemon_resp_init(&res);
     bool handled = false;
     if (parse_daemon_response(resp_line->data, resp_line->len, &res)) {
-        bool ver_mismatch = (ver->len > 0 && res.version.len > 0 && strcmp(res.version.data, ver->data) != 0);
-        bool stamp_mismatch = (code_stamp->len > 0 && res.code_stamp.len > 0 && strcmp(res.code_stamp.data, code_stamp->data) != 0);
-        bool is_stale = res.restart_required || ver_mismatch || stamp_mismatch;
-        if (!is_stale && res.has_exit_code) {
+        bool ver_mismatch = (ver->len > 0 && res.version.len > 0 && !buf_eq(&res.version, ver));
+        bool stamp_mismatch = (code_stamp->len > 0 && res.code_stamp.len > 0 && !buf_eq(&res.code_stamp, code_stamp));
+        *stale = res.restart_required || res.unauthorized || ver_mismatch || stamp_mismatch || (res.has_ok && !res.ok && !res.has_exit_code);
+        if (!*stale && res.has_exit_code) {
             if (res.out.len > 0) (void)write_all_fd(STDOUT_FILENO, res.out.data, res.out.len);
             if (res.err.len > 0) (void)write_all_fd(STDERR_FILENO, res.err.data, res.err.len);
             *exit_code = res.exit_code;
@@ -1261,11 +1474,14 @@ static bool try_dispatch_cli_response(const Buf *resp_line, const Buf *ver, cons
 }
 
 static bool parse_opt_int(const char *raw, long long *out);
+static bool regex_match_icase(const char *pattern, const char *text);
 
 static bool is_batch_bypass_sub(const char *tok, size_t len) {
     static const char *const bypass[] = {
         "patch", "edit", "rename", "move", "refactor", "test", "health"
     };
+    const char *colon = (const char *)memchr(tok, ':', len);
+    if (colon && colon > tok) len = (size_t)(colon - tok);
     for (size_t i = 0; i < sizeof(bypass) / sizeof(bypass[0]); i++) {
         size_t blen = strlen(bypass[i]);
         if (len == blen && memcmp(tok, bypass[i], blen) == 0) return true;
@@ -1273,7 +1489,7 @@ static bool is_batch_bypass_sub(const char *tok, size_t len) {
     return false;
 }
 
-static bool batch_cmd_line_bypasses_daemon(const char *s, size_t len) {
+static bool batch_segment_bypasses_daemon(const char *s, size_t len) {
     size_t i = 0;
     while (i < len && isspace((unsigned char)s[i])) i++;
     if (i >= len || s[i] == '#') return false;
@@ -1287,6 +1503,95 @@ static bool batch_cmd_line_bypasses_daemon(const char *s, size_t len) {
         tok_len = i - start;
     }
     return tok_len > 0 && is_batch_bypass_sub(s + start, tok_len);
+}
+
+static bool batch_cmd_line_bypasses_daemon(const char *s, size_t len) {
+    if (!s || len == 0) return false;
+    size_t seg_start = 0;
+    bool seg_blank = true;
+    char quote = '\0';
+    for (size_t i = 0; i < len; ) {
+        char ch = s[i];
+        if (quote != '\0') {
+            if (quote == '"' && ch == '\\' && i + 1 < len) {
+                i += 2;
+                continue;
+            }
+            if (ch == quote) quote = '\0';
+            i++;
+            continue;
+        }
+        if (ch == '\'' || ch == '"') {
+            quote = ch;
+            seg_blank = false;
+            i++;
+            continue;
+        }
+        if (ch == '\\' && i + 1 < len) {
+            seg_blank = false;
+            i += 2;
+            continue;
+        }
+        if (ch == '#' && seg_blank) {
+            while (i < len && s[i] != '\n') i++;
+            if (i < len) i++;
+            seg_start = i;
+            seg_blank = true;
+            continue;
+        }
+        if (ch == '\r' || ch == '\n') {
+            if (batch_segment_bypasses_daemon(s + seg_start, i - seg_start)) return true;
+            i++;
+            seg_start = i;
+            seg_blank = true;
+            continue;
+        }
+        if (ch == ';' && i + 1 < len && s[i + 1] == ';') {
+            if (batch_segment_bypasses_daemon(s + seg_start, i - seg_start)) return true;
+            i += 2;
+            seg_start = i;
+            seg_blank = true;
+            continue;
+        }
+        if (!isspace((unsigned char)ch)) seg_blank = false;
+        i++;
+    }
+    if (seg_start < len && batch_segment_bypasses_daemon(s + seg_start, len - seg_start)) return true;
+    return false;
+}
+
+static bool json_object_any_entry(
+    JsonCur *c,
+    int depth,
+    bool (*key_pred)(const Buf *key),
+    bool (*val_fn)(JsonCur *c, int depth, bool key_flag)
+) {
+    c->pos++;
+    json_skip_ws(c);
+    if (c->pos < c->len && c->s[c->pos] == '}') { c->pos++; return false; }
+    Buf key;
+    buf_init(&key);
+    bool hit = false;
+    for (;;) {
+        json_skip_ws(c);
+        if (!json_parse_string(c, &key)) break;
+        json_skip_ws(c);
+        if (c->pos >= c->len || c->s[c->pos] != ':') break;
+        c->pos++;
+        bool key_flag = key_pred(&key);
+        if (val_fn(c, depth + 1, key_flag)) { hit = true; break; }
+        json_skip_ws(c);
+        if (c->pos >= c->len) break;
+        if (c->s[c->pos] == ',') { c->pos++; continue; }
+        if (c->s[c->pos] == '}') { c->pos++; break; }
+        break;
+    }
+    buf_free(&key);
+    return hit;
+}
+
+static bool batch_is_cmd_key(const Buf *key) {
+    return buf_eq_cstr(key, "cmd") || buf_eq_cstr(key, "op") || buf_eq_cstr(key, "command") || buf_eq_cstr(key, "tool");
 }
 
 static bool batch_json_value_bypasses_daemon(JsonCur *c, int depth, bool expect_cmd_str) {
@@ -1315,32 +1620,85 @@ static bool batch_json_value_bypasses_daemon(JsonCur *c, int depth, bool expect_
             return false;
         }
     }
-    if (ch == '{') {
-        c->pos++;
-        json_skip_ws(c);
-        if (c->pos < c->len && c->s[c->pos] == '}') { c->pos++; return false; }
-        Buf key;
-        buf_init(&key);
-        bool hit = false;
-        for (;;) {
-            json_skip_ws(c);
-            if (!json_parse_string(c, &key)) break;
-            json_skip_ws(c);
-            if (c->pos >= c->len || c->s[c->pos] != ':') break;
-            c->pos++;
-            bool is_cmd_key = key.data && (strcmp(key.data, "cmd") == 0 || strcmp(key.data, "op") == 0 || strcmp(key.data, "command") == 0);
-            if (batch_json_value_bypasses_daemon(c, depth + 1, is_cmd_key)) { hit = true; break; }
-            json_skip_ws(c);
-            if (c->pos >= c->len) break;
-            if (c->s[c->pos] == ',') { c->pos++; continue; }
-            if (c->s[c->pos] == '}') { c->pos++; break; }
-            break;
-        }
-        buf_free(&key);
-        return hit;
-    }
+    if (ch == '{') return json_object_any_entry(c, depth, batch_is_cmd_key, batch_json_value_bypasses_daemon);
     (void)json_skip_value(c, depth + 1);
     return false;
+}
+
+static int b64url_val(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return 26 + (c - 'a');
+    if (c >= '0' && c <= '9') return 52 + (c - '0');
+    if (c == '-') return 62;
+    if (c == '_') return 63;
+    return -1;
+}
+
+static bool try_base64url_decode_json(const char *s, size_t len, Buf *out) {
+    if (len < 2 || len > STDIN_RPC_MAX_BYTES) return false;
+    while (len > 0 && s[len - 1] == '=') len--;
+    if (len < 2) return false;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (size_t i = 0; i < len; i++) {
+        int v = b64url_val((unsigned char)s[i]);
+        if (v < 0) { out->len = 0; return false; }
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            char byte = (char)((acc >> bits) & 0xFFU);
+            if (!buf_append_char(out, byte)) { out->len = 0; return false; }
+        }
+    }
+    return out->len > 0;
+}
+
+static bool batch_text_bypasses_daemon(const char *p, size_t len) {
+    if (!p || len == 0) return false;
+    size_t ws = 0;
+    while (ws < len && isspace((unsigned char)p[ws])) ws++;
+    if (ws >= len) return false;
+    size_t end = len;
+    while (end > ws && isspace((unsigned char)p[end - 1])) end--;
+    size_t tlen = end - ws;
+    if (p[ws] != '{' && p[ws] != '[' &&
+        memchr(p + ws, ' ', tlen) == NULL && memchr(p + ws, '\n', tlen) == NULL) {
+        Buf decoded;
+        buf_init(&decoded);
+        if (try_base64url_decode_json(p + ws, tlen, &decoded)) {
+            size_t dws = 0;
+            while (dws < decoded.len && isspace((unsigned char)decoded.data[dws])) dws++;
+            if (dws < decoded.len && (decoded.data[dws] == '{' || decoded.data[dws] == '[')) {
+                JsonCur dcur = { decoded.data, decoded.len, dws };
+                bool hit = batch_json_value_bypasses_daemon(&dcur, 0, false);
+                buf_free(&decoded);
+                if (hit) return true;
+            } else {
+                buf_free(&decoded);
+            }
+        } else {
+            buf_free(&decoded);
+        }
+    }
+    if (p[ws] == '{' || p[ws] == '[') {
+        JsonCur cur = { p, len, ws };
+        if (batch_json_value_bypasses_daemon(&cur, 0, false)) return true;
+        json_skip_ws(&cur);
+        if (cur.pos < len) {
+            Buf slice;
+            buf_init(&slice);
+            bool hit = false;
+            if (buf_append(&slice, p + ws, len - ws) && memchr(slice.data, '\0', slice.len) == NULL) {
+                hit = regex_match_icase("\"(cmd|op|command|tool)\"[[:space:]]*:[[:space:]]*\"([^\"[:cntrl:]]*;;)?[[:space:]]*(plexer[[:space:]]+)?(patch|edit|rename|move|refactor|test|health)([^[:alnum:]_]|$)", slice.data);
+            }
+            buf_free(&slice);
+            if (hit) return true;
+            if (batch_cmd_line_bypasses_daemon(p + ws, len - ws)) return true;
+        }
+        return false;
+    }
+    return batch_cmd_line_bypasses_daemon(p + ws, len - ws);
 }
 
 static bool batch_payload_bypasses_daemon(const char *sub, int argc, char **argv, const CliStdinState *stdin_st) {
@@ -1350,31 +1708,14 @@ static bool batch_payload_bypasses_daemon(const char *sub, int argc, char **argv
         const char *tok = argv[i];
         if (!after_dd) {
             if (strcmp(tok, "--") == 0) { after_dd = true; continue; }
-            if (strcmp(tok, "--max-bytes") == 0 || strcmp(tok, "--session") == 0 || strcmp(tok, "--dir") == 0) {
-                i++;
-                continue;
-            }
+            if (is_batch_value_flag(tok, false)) { i++; continue; }
+            if (is_batch_value_flag(tok, true)) continue;
             if (tok[0] == '-') continue;
         }
-        if (batch_cmd_line_bypasses_daemon(tok, strlen(tok))) return true;
+        if (batch_text_bypasses_daemon(tok, strlen(tok))) return true;
     }
     if (stdin_st && stdin_st->read && stdin_st->buf.data && stdin_st->buf.len > 0) {
-        const char *p = stdin_st->buf.data;
-        size_t len = stdin_st->buf.len;
-        size_t ws = 0;
-        while (ws < len && isspace((unsigned char)p[ws])) ws++;
-        if (ws < len && (p[ws] == '{' || p[ws] == '[')) {
-            JsonCur cur = { p, len, ws };
-            if (batch_json_value_bypasses_daemon(&cur, 0, false)) return true;
-        } else {
-            size_t off = 0;
-            while (off < len) {
-                const char *nl = (const char *)memchr(p + off, '\n', len - off);
-                size_t seg = nl ? (size_t)(nl - (p + off)) : (len - off);
-                if (batch_cmd_line_bypasses_daemon(p + off, seg)) return true;
-                off += seg + (nl ? 1 : 0);
-            }
-        }
+        if (batch_text_bypasses_daemon(stdin_st->buf.data, stdin_st->buf.len)) return true;
     }
     return false;
 }
@@ -1387,10 +1728,8 @@ static int run_cli_mode(const char *pkg_root, int argc, char **argv) {
         exec_node_cli(pkg_root, argc, argv);
     }
 
-    /* Disabled check (exact parity with bin/plexer.js:45-48) */
-    if (env_eq("PLEXER_DISABLED", "1") ||
-        env_eq("PLEXER_ENABLE_BENCH_HOOKS", "0") ||
-        env_eq("PLEXER_BENCH_HIDE_CLI", "1")) {
+    /* Disabled check (exact parity with bin/plexer.js) */
+    if (env_eq("PLEXER_DISABLED", "1")) {
         const char msg[] = "plexer: command not available in this environment\n";
         (void)write_all_fd(STDERR_FILENO, msg, sizeof(msg) - 1);
         return 127;
@@ -1414,38 +1753,59 @@ static int run_cli_mode(const char *pkg_root, int argc, char **argv) {
     }
 
     /* Connect BEFORE touching stdin */
+    errno = 0;
     int fd = connect_unix_timeout(sock_path.data, CLI_CONNECT_TIMEOUT_MS);
-    buf_free(&sock_path);
+    int conn_err = errno;
     if (fd < 0) {
+        buf_free(&sock_path);
+        if (conn_err == EACCES || conn_err == EPERM || conn_err == EROFS || conn_err == ENOTSUP) {
+            (void)setenv("PLEXER_NO_DAEMON", "1", 1);
+        }
         exec_node_cli(pkg_root, argc, argv);
     }
 
     CliStdinState stdin_st = { { NULL, 0, 0 }, false, false };
     if (!maybe_read_batch_stdin(sub, argc, argv, &stdin_st)) {
         close(fd);
-        (void)rewind_stdin(&stdin_st.buf, stdin_st.exceeded);
+        buf_free(&sock_path);
+        bool rewind_ok = rewind_stdin(&stdin_st.buf, stdin_st.exceeded);
         buf_free(&stdin_st.buf);
+        if (!rewind_ok) {
+            const char msg[] = "plexer: failed to rewind stdin for CLI fallback\n";
+            (void)write_all_fd(STDERR_FILENO, msg, sizeof(msg) - 1);
+            return 1;
+        }
         exec_node_cli(pkg_root, argc, argv);
     }
 
     if (batch_payload_bypasses_daemon(sub, argc, argv, &stdin_st)) {
         close(fd);
-        if (stdin_st.read) (void)rewind_stdin(&stdin_st.buf, false);
+        buf_free(&sock_path);
+        bool rewind_ok = !stdin_st.read || rewind_stdin(&stdin_st.buf, false);
         buf_free(&stdin_st.buf);
+        if (!rewind_ok) {
+            const char msg[] = "plexer: failed to rewind stdin for CLI fallback\n";
+            (void)write_all_fd(STDERR_FILENO, msg, sizeof(msg) - 1);
+            return 1;
+        }
         exec_node_cli(pkg_root, argc, argv);
     }
 
-    Buf ver, code_stamp, req, resp_line;
+    Buf ver, code_stamp, token, req, resp_line;
     buf_init(&ver);
     buf_init(&code_stamp);
+    buf_init(&token);
     buf_init(&req);
     buf_init(&resp_line);
+
+    (void)read_daemon_token(sock_path.data, &token);
+    buf_free(&sock_path);
 
     char cwd_buf[PATH_MAX];
     const char *cwd = getcwd(cwd_buf, sizeof(cwd_buf)) ? cwd_buf : "";
     bool ok = compute_code_stamp(pkg_root, &ver, &code_stamp);
     if (ok) {
-        CliReqCtx req_ctx = { argc, argv, ver.data, code_stamp.data, cwd, resolve_env_session_id(), &stdin_st };
+        CliReqCtx req_ctx = { argc, argv, ver.data, code_stamp.data, token.data, cwd, resolve_env_session_id(), &stdin_st };
         ok = build_cli_request(&req, &req_ctx);
     }
 
@@ -1467,10 +1827,12 @@ static int run_cli_mode(const char *pkg_root, int argc, char **argv) {
     close(fd);
 
     int exit_code = 0;
-    bool handled = ok && try_dispatch_cli_response(&resp_line, &ver, &code_stamp, &exit_code);
+    bool stale = false;
+    bool handled = ok && try_dispatch_cli_response(&resp_line, &ver, &code_stamp, &exit_code, &stale);
 
     buf_free(&resp_line);
     buf_free(&req);
+    buf_free(&token);
     buf_free(&code_stamp);
     buf_free(&ver);
 
@@ -1479,15 +1841,21 @@ static int run_cli_mode(const char *pkg_root, int argc, char **argv) {
         return exit_code;
     }
 
-    if (req_sent && read_timed_out) {
-        const char msg[] = "plexer: daemon RPC timed out while request was in flight; not re-executing locally to prevent duplicate side effects (re-run with --no-daemon or PLEXER_NO_DAEMON=1)\n";
-        (void)write_all_fd(STDERR_FILENO, msg, sizeof(msg) - 1);
+    /* Only a complete newline-terminated request can execute. Stale daemons reject it before dispatch. */
+    if (req_sent && !stale) {
+        const char *reason = read_timed_out ? "timed out" : "failed";
+        fprintf(stderr, "plexer: daemon RPC %s while request was in flight; not re-executing locally to prevent duplicate side effects (re-run with --no-daemon or PLEXER_NO_DAEMON=1)\n", reason);
         buf_free(&stdin_st.buf);
-        return 124;
+        return read_timed_out ? 124 : 1;
     }
 
-    if (stdin_st.read) (void)rewind_stdin(&stdin_st.buf, false);
+    bool rewind_ok = !stdin_st.read || rewind_stdin(&stdin_st.buf, false);
     buf_free(&stdin_st.buf);
+    if (!rewind_ok) {
+        const char msg[] = "plexer: failed to rewind stdin for CLI fallback\n";
+        (void)write_all_fd(STDERR_FILENO, msg, sizeof(msg) - 1);
+        return 1;
+    }
     exec_node_cli(pkg_root, argc, argv);
     return 127; /* unreachable */
 }
@@ -1571,7 +1939,48 @@ static bool append_env_str_field(Buf *b, bool *first, const char *key, const cha
     return buf_append_json_str(b, key) && buf_append_char(b, ':') && buf_append_json_str(b, val);
 }
 
-/* Parity with hasRepoAgentsHooksJson() in bin/plexer-hook-client.cjs:262-274 */
+static bool hooks_is_cmd_key(const Buf *key) {
+    return buf_eq_cstr(key, "command") || buf_eq_cstr(key, "args");
+}
+
+static bool json_hooks_references_plexer(JsonCur *c, int depth, bool in_command_key) {
+    if (depth > JSON_MAX_DEPTH) return false;
+    json_skip_ws(c);
+    if (c->pos >= c->len) return false;
+    char ch = c->s[c->pos];
+    if (ch == '"') {
+        Buf val;
+        buf_init(&val);
+        bool ok = json_parse_string(c, in_command_key ? &val : NULL);
+        bool hit = ok && in_command_key && val.data &&
+                   (strstr(val.data, "plexer-hook-run") != NULL ||
+                    strstr(val.data, "plexer-hooks") != NULL ||
+                    strstr(val.data, "plexer _hook") != NULL ||
+                    strstr(val.data, "plexer-hook-client") != NULL ||
+                    strstr(val.data, "/plexer") != NULL ||
+                    strstr(val.data, "\\plexer") != NULL);
+        buf_free(&val);
+        return hit;
+    }
+    if (ch == '[') {
+        c->pos++;
+        json_skip_ws(c);
+        if (c->pos < c->len && c->s[c->pos] == ']') { c->pos++; return false; }
+        for (;;) {
+            if (json_hooks_references_plexer(c, depth + 1, in_command_key)) return true;
+            json_skip_ws(c);
+            if (c->pos >= c->len) return false;
+            if (c->s[c->pos] == ',') { c->pos++; continue; }
+            if (c->s[c->pos] == ']') { c->pos++; return false; }
+            return false;
+        }
+    }
+    if (ch == '{') return json_object_any_entry(c, depth, hooks_is_cmd_key, json_hooks_references_plexer);
+    (void)json_skip_value(c, depth + 1);
+    return false;
+}
+
+/* Parity with hasRepoAgentsHooksJson() in bin/plexer-hook-client.cjs */
 static bool has_repo_agents_hooks_json(const char *start_dir) {
     if (!start_dir || start_dir[0] == '\0') return false;
     char cur[PATH_MAX];
@@ -1599,9 +2008,12 @@ static bool has_repo_agents_hooks_json(const char *start_dir) {
         content.len = 0;
         if (buf_append_str(&cfg, cur) && buf_append_str(&cfg, "/.agents/hooks.json") &&
             file_exists(cfg.data) && read_file_all(cfg.data, &content, 512U * 1024U) &&
-            content.data && strstr(content.data, "plexer") != NULL) {
-            found = true;
-            break;
+            content.data && content.len > 0) {
+            JsonCur jcur = { content.data, content.len, 0 };
+            if (json_hooks_references_plexer(&jcur, 0, false)) {
+                found = true;
+                break;
+            }
         }
         char *slash = strrchr(cur, '/');
         if (!slash) break;
@@ -1617,7 +2029,7 @@ static bool has_repo_agents_hooks_json(const char *start_dir) {
     return found;
 }
 
-static bool build_hook_request(Buf *req, const char *event, const char *version,
+static bool build_hook_request(Buf *req, const char *event, const char *version, const char *token,
                                const char *pkg_root, const char *input_json, size_t input_len) {
     static const char *const mw_keys[] = {
         "PLEXER_NO_EXEC_COMPRESS", "PLEXER_EXEC_COMPRESS", "PLEXER_EXEC_MAX_BYTES",
@@ -1634,8 +2046,13 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     if (!buf_append_str(req, "{\"id\":1,\"type\":\"hook\",\"close\":true,\"event\":") ||
         !buf_append_json_str(req, event) ||
         !buf_append_str(req, ",\"version\":") ||
-        !buf_append_json_str(req, version ? version : "") ||
-        !buf_append_str(req, ",\"input\":") ||
+        !buf_append_json_str(req, version ? version : "")) {
+        return false;
+    }
+    if (token && token[0] != '\0') {
+        if (!buf_append_str(req, ",\"token\":") || !buf_append_json_str(req, token)) return false;
+    }
+    if (!buf_append_str(req, ",\"input\":") ||
         !buf_append(req, input_json, input_len) ||
         !buf_append_str(req, ",\"envFlags\":{")) {
         return false;
@@ -1644,9 +2061,9 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     bool first = true;
     int dis_hooks = (env_eq("PLEXER_DISABLE_HOOKS", "1") || env_eq("PLEXER_DISABLED", "1")) ? 1 : -1;
     if (!append_env_bool_field(req, &first, "disableHooks", dis_hooks)) return false;
-    if (!append_env_bool_field(req, &first, "enableBenchHooks", strict_01(getenv("PLEXER_ENABLE_BENCH_HOOKS")))) return false;
     if (!append_env_bool_field(req, &first, "antigravityAgent", strict_01(getenv("ANTIGRAVITY_AGENT")))) return false;
-    if (!append_env_bool_field(req, &first, "enableUserMarkdown", strict_01(getenv("PLEXER_AGY_USER_MARKDOWN")))) return false;
+    if (!append_env_bool_field(req, &first, "noCache", no_flag("PLEXER_NO_CACHE"))) return false;
+    if (!append_env_bool_field(req, &first, "noRefresh", no_flag("PLEXER_NO_REFRESH"))) return false;
     if (!append_env_bool_field(req, &first, "noExecCompress", no_flag("PLEXER_NO_EXEC_COMPRESS"))) return false;
     if (!append_env_bool_field(req, &first, "noSyntaxGuard", no_flag("PLEXER_NO_SYNTAX_GUARD"))) return false;
     if (!append_env_bool_field(req, &first, "noDossier", no_flag("PLEXER_NO_DOSSIER"))) return false;
@@ -1704,10 +2121,14 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     if (!append_env_str_field(req, &first, "codexProjectDir", env_nonempty("CODEX_PROJECT_DIR"))) return false;
     if (!append_env_str_field(req, &first, "geminiProjectDir", env_nonempty("GEMINI_PROJECT_DIR"))) return false;
     if (!append_env_str_field(req, &first, "antigravityProjectDir", env_nonempty("ANTIGRAVITY_PROJECT_DIR"))) return false;
+    if (!append_env_str_field(req, &first, "antigravityWorkspacePaths", env_nonempty("ANTIGRAVITY_WORKSPACE_PATHS"))) return false;
+    if (!append_env_str_field(req, &first, "plexerDir", env_nonempty("PLEXER_DIR"))) return false;
     if (!append_env_str_field(req, &first, "cursorProjectDir", env_nonempty("CURSOR_PROJECT_DIR"))) return false;
     if (!append_env_str_field(req, &first, "plexerSessionId", env_nonempty("PLEXER_SESSION_ID"))) return false;
     if (!append_env_str_field(req, &first, "antigravityConversationId", env_nonempty("ANTIGRAVITY_CONVERSATION_ID"))) return false;
     if (!append_env_str_field(req, &first, "claudeSessionId", env_nonempty("CLAUDE_SESSION_ID"))) return false;
+    if (!append_env_str_field(req, &first, "codexThreadId", env_nonempty("CODEX_THREAD_ID"))) return false;
+    if (!append_env_str_field(req, &first, "codexSessionId", env_nonempty("CODEX_SESSION_ID"))) return false;
     if (!append_env_str_field(req, &first, "cursorTraceId", env_nonempty("CURSOR_TRACE_ID"))) return false;
 
     return buf_append_str(req, "}}\n");
@@ -1722,10 +2143,36 @@ static bool is_pre_bypass_event(const char *e) {
 static bool is_post_bypass_event(const char *e) {
     return e && (strcmp(e, "agy-post-tool") == 0 || strcmp(e, "post-tool-use") == 0 ||
                  strcmp(e, "post-tool") == 0 || strcmp(e, "codex-post-tool") == 0 ||
-                 strcmp(e, "gemini-after-tool") == 0);
+                 strcmp(e, "codex-post-edit") == 0 || strcmp(e, "gemini-after-tool") == 0);
 }
 
+typedef struct {
+    const char *pattern;
+    regex_t re;
+    bool valid;
+} CachedRegex;
+
 static bool regex_match_icase(const char *pattern, const char *text) {
+    static CachedRegex cache[REGEX_CACHE_MAX];
+    static size_t cache_len = 0;
+    const regex_t *compiled = NULL;
+    for (size_t i = 0; i < cache_len; i++) {
+        if (strcmp(cache[i].pattern, pattern) == 0) {
+            if (!cache[i].valid) return true;
+            compiled = &cache[i].re;
+            break;
+        }
+    }
+    if (!compiled && cache_len < REGEX_CACHE_MAX) {
+        CachedRegex *slot = &cache[cache_len++];
+        slot->pattern = pattern;
+        slot->valid = (regcomp(&slot->re, pattern, REG_EXTENDED | REG_ICASE | REG_NOSUB) == 0);
+        if (!slot->valid) return true;
+        compiled = &slot->re;
+    }
+    if (compiled) {
+        return regexec(compiled, text ? text : "", 0, NULL, 0) == 0;
+    }
     regex_t re;
     if (regcomp(&re, pattern, REG_EXTENDED | REG_ICASE | REG_NOSUB) != 0) return true;
     int rc = regexec(&re, text ? text : "", 0, NULL, 0);
@@ -1798,7 +2245,7 @@ static bool parse_args_object(JsonCur *c, Buf *cmd_out, bool *is_daemon_out) {
         c->pos++;
         json_skip_ws(c);
         const char *k = key.data ? key.data : "";
-        if ((strcmp(k, "CommandLine") == 0 || strcmp(k, "command") == 0) && cmd_out->len == 0) {
+        if ((strcmp(k, "CommandLine") == 0 || strcmp(k, "command") == 0 || strcmp(k, "cmd") == 0) && cmd_out->len == 0) {
             if (!parse_cmd_value(c, cmd_out)) goto done;
         } else if (strcmp(k, "IsDaemon") == 0 && c->pos < c->len && (c->s[c->pos] == 't' || c->s[c->pos] == 'f')) {
             bool b = false;
@@ -1912,30 +2359,35 @@ done:
             bypass = false;
         } else if (tlen > 0 && !regex_match_icase(
                        is_post
-                           ? "^(read_file|view_file|Read|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|Write|MultiEdit|apply_patch|replace|run_command|Bash|run_shell_command|shell|enter_plan_mode|EnterPlanMode|exit_plan_mode|ExitPlanMode)$"
-                           : "^(read_file|view_file|Read|read|run_command|Bash|run_shell_command|shell|grep_search|Grep|find_by_name|Glob)$",
+                           ? "^(read_file|view_file|Read|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|Write|MultiEdit|apply_patch|replace|run_command|Bash|run_shell_command|shell|exec_command|shell_command|local_shell|enter_plan_mode|EnterPlanMode|exit_plan_mode|ExitPlanMode)$"
+                           : "^(read_file|view_file|Read|read|run_command|Bash|run_shell_command|shell|exec_command|shell_command|local_shell|grep_search|Grep|find_by_name|Glob)$",
                        tstr)) {
             bypass = true;
-        } else if (!regex_match_icase("^(run_command|Bash|run_shell_command|shell)$", tstr)) {
+        } else if (!regex_match_icase("^(run_command|Bash|run_shell_command|shell|exec_command|shell_command|local_shell)$", tstr)) {
             bypass = false;
         } else if (is_post) {
-            bypass = !regex_match_icase(
-                "(^|[^[:alnum:]_])git[[:space:]]+(checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash[[:space:]]+(pop|apply))([^[:alnum:]_]|$)"
-                "|(^|[[:space:];/\\\\\"'`])(sed|perl)[[:space:]]+-i"
-                "|(^|[[:space:];/\\\\\"'`])(e?grep|fgrep|rg)([^[:alnum:]_]|$)"
-                "|(^|[^[:alnum:]_])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?grep([^[:alnum:]_]|$)"
-                "|(^|[^[:alnum:]_])(python3?|node)[[:space:]]+-[ce]([^[:alnum:]_]|$)"
-                "|(^|[^[:alnum:]_])(tee|mv|rm|cp)[[:space:]]+"
-                "|>{1,2}"
-                "|(^|[^[:alnum:]_])(plexer[[:space:]]+exec|node[[:space:]]+--test|npm[[:space:]]+(run[[:space:]]+)?(test|build|lint|typecheck|check|install|ci)|pnpm[[:space:]]+(test|build|lint|install)|yarn[[:space:]]+(test|build|lint)|bun[[:space:]]+test|pytest|python3?[[:space:]]+-m[[:space:]]+(pytest|unittest)|vitest|jest|mocha|ava|go[[:space:]]+(test|build|vet)|cargo[[:space:]]+(test|check|clippy|build)|tsc|eslint|biome|ruff|mypy|pyright|flake8|pylint|selene|stylua|luau-lsp|lune|sert(\\.py)?|studio[[:space:]]+run|make|cmake|mvn|gradle|dotnet)([^[:alnum:]_]|$)",
-                cstr);
+            if ((strcmp(event, "agy-post-tool") == 0 && regex_match_icase("^plexer[[:space:]]", cstr)) ||
+                regex_match_icase("(^|[^[:alnum:]_])plexer[[:space:]]+(exec|patch|edit|rename|move|refactor|build|health|init|uninstall|batch|_batch)([^[:alnum:]_]|$)", cstr)) {
+                bypass = false;
+            } else {
+                bypass = !regex_match_icase(
+                    "(^|[^[:alnum:]_])git[[:space:]]+(checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash[[:space:]]+(pop|apply))([^[:alnum:]_]|$)"
+                    "|(^|[[:space:];/\\\\\"'`])(sed|perl)[[:space:]]+-i"
+                    "|(^|[[:space:];/\\\\\"'`])(e?grep|fgrep|rg)([^[:alnum:]_]|$)"
+                    "|(^|[^[:alnum:]_])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?grep([^[:alnum:]_]|$)"
+                    "|(^|[^[:alnum:]_])(python3?|node)[[:space:]]+-[ce]([^[:alnum:]_]|$)"
+                    "|(^|[^[:alnum:]_])(tee|mv|rm|cp)[[:space:]]+"
+                    "|>{1,2}"
+                    "|(^|[^[:alnum:]_])(node[[:space:]]+--test|npm[[:space:]]+(run[[:space:]]+)?(test|build|lint|typecheck|check|install|ci)|pnpm[[:space:]]+(test|build|lint|install)|yarn[[:space:]]+(test|build|lint)|bun[[:space:]]+test|pytest|python3?[[:space:]]+-m[[:space:]]+(pytest|unittest)|vitest|jest|mocha|ava|go[[:space:]]+(test|build|vet)|cargo[[:space:]]+(test|check|clippy|build)|tsc|eslint|biome|ruff|mypy|pyright|flake8|pylint|selene|stylua|luau-lsp|lune|make|cmake|mvn|gradle|dotnet)([^[:alnum:]_]|$)",
+                    cstr);
+            }
         } else if (regex_match_icase("(^|[[:space:];/\\\\\"'`])plexer([^[:alnum:]_]|$)", cstr)) {
             bypass = false;
         } else if (is_daemon) {
             bypass = true;
         } else {
             bypass = !regex_match_icase(
-                "(^|[[:space:];/\\\\\"'`])(plexer|cat|head|tail|sed|nl|e?grep|fgrep|rg|find|fd|tree|node|npm|pnpm|yarn|bun|npx|pytest|python3?|vitest|jest|go|cargo|tsc|eslint|biome|ruff|mypy|pyright|selene|stylua|luau-lsp|luau|lune|flake8|studio|gh|perl|ruby|tee|awk|gawk|mawk|set|make|cmake|mvn|gradle|dotnet|uv|poetry|docker|kubectl|terraform)([^[:alnum:]_]|$)"
+                "(^|[[:space:];/\\\\\"'`])(plexer|cat|head|tail|sed|nl|e?grep|fgrep|rg|find|fd|tree|node|npm|pnpm|yarn|bun|npx|pytest|python3?|vitest|jest|go|cargo|tsc|eslint|biome|ruff|mypy|pyright|selene|stylua|luau-lsp|luau|lune|flake8|gh|perl|ruby|tee|awk|gawk|mawk|set|make|cmake|mvn|gradle|dotnet|uv|poetry|docker|kubectl|terraform)([^[:alnum:]_]|$)"
                 "|(^|[^[:alnum:]_])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?(grep|diff|log|show|blame)([^[:alnum:]_]|$)"
                 "|>{1,2}|\n",
                 cstr);
@@ -1973,16 +2425,11 @@ static void hook_compact_stdin_json(HookSession *hs) {
 static bool is_turn0_hook_event(const char *ev) {
     if (!ev) return false;
     return strcmp(ev, "prompt") == 0 ||
+           strcmp(ev, "codex-prompt") == 0 ||
            strcmp(ev, "agy-pre-invocation") == 0 ||
            strcmp(ev, "user-prompt-submit") == 0 ||
            strcmp(ev, "gemini-before-agent") == 0 ||
-           strcmp(ev, "cursor-before-submit") == 0 ||
-           strcmp(ev, "session-start") == 0 ||
-           strcmp(ev, "agy-session-start") == 0 ||
-           strcmp(ev, "UserPromptSubmit") == 0 ||
-           strcmp(ev, "PreInvocation") == 0 ||
-           strcmp(ev, "SessionStart") == 0 ||
-           strcmp(ev, "BeforeAgent") == 0;
+           strcmp(ev, "cursor-before-submit") == 0;
 }
 
 static int hook_fallback_exec_or_125(HookSession *hs, bool allow_exec, bool exceeded) {
@@ -1996,10 +2443,14 @@ static int hook_fallback_exec_or_125(HookSession *hs, bool allow_exec, bool exce
         }
     }
     if (allow_exec && hs->hook_client_path && rewind_ok) {
+        char *ev_copy = dup_cstr(hs->event ? hs->event : "");
         buf_free(&hs->compact_json);
         buf_free(&hs->raw_stdin);
-        char *fargv[1] = { (char *)hs->event };
-        exec_node_script(hs->hook_client_path, 1, fargv);
+        if (ev_copy) {
+            char *fargv[1] = { ev_copy };
+            exec_node_script(hs->hook_client_path, 1, fargv);
+            free(ev_copy);
+        }
     }
     buf_free(&hs->compact_json);
     buf_free(&hs->raw_stdin);
@@ -2012,6 +2463,14 @@ static bool hook_try_fast_bypass(HookSession *hs, int *rc_out) {
         ? buf_append_str(&hs->raw_stdin, hs->test_stdin)
         : (read_stdin_limited(&hs->raw_stdin, STDIN_RPC_MAX_BYTES, &hs->stdin_exceeded) && !hs->stdin_exceeded);
     if (!read_ok) {
+        if (!hs->stdin_exceeded && hs->raw_stdin.len > 0) {
+            /* Timeout or read error after partial stdin: fail open rather than feeding truncated JSON to Node. */
+            buf_free(&hs->compact_json);
+            buf_free(&hs->raw_stdin);
+            (void)write_all_fd(STDOUT_FILENO, hs->fallback_out, strlen(hs->fallback_out));
+            *rc_out = 0;
+            return true;
+        }
         *rc_out = hook_fallback_exec_or_125(hs, hs->used_fd0, hs->stdin_exceeded);
         return true;
     }
@@ -2057,8 +2516,8 @@ static bool hook_ensure_stdin_loaded(HookSession *hs, int fd, int *rc_out) {
         }
     } else if (!read_stdin_limited(&hs->raw_stdin, STDIN_RPC_MAX_BYTES, &hs->stdin_exceeded) || hs->stdin_exceeded) {
         close(fd);
-        if (hs->hook_client_path) {
-            (void)hook_fallback_exec_or_125(hs, true, hs->stdin_exceeded);
+        if (hs->hook_client_path && hs->stdin_exceeded) {
+            (void)hook_fallback_exec_or_125(hs, true, true);
         }
         buf_free(&hs->compact_json);
         buf_free(&hs->raw_stdin);
@@ -2069,6 +2528,148 @@ static bool hook_ensure_stdin_loaded(HookSession *hs, int fd, int *rc_out) {
     hs->stdin_loaded = true;
     hook_compact_stdin_json(hs);
     return true;
+}
+
+static bool has_local_plexer_hook_cfg(const char *start_dir, const char *rel_cfg,
+                                      const char *rel_check, const char *skip_parent_dir) {
+    if (!start_dir || start_dir[0] == '\0' || !rel_cfg) return false;
+    char cur[PATH_MAX];
+    if (!realpath(start_dir, cur)) {
+        if (strlen(start_dir) >= sizeof(cur)) return false;
+        strcpy(cur, start_dir);
+    }
+    char home_res[PATH_MAX];
+    home_res[0] = '\0';
+    const char *home = resolve_home_dir();
+    if (home) {
+        if (!realpath(home, home_res)) {
+            strncpy(home_res, home, sizeof(home_res) - 1);
+            home_res[sizeof(home_res) - 1] = '\0';
+        }
+    }
+
+    Buf cfg, chk, content;
+    buf_init(&cfg);
+    buf_init(&chk);
+    buf_init(&content);
+    bool found = false;
+    for (int i = 0; i < 25 && cur[0] != '\0'; i++) {
+        if (home_res[0] != '\0' && strcmp(cur, home_res) == 0) break;
+        cfg.len = 0;
+        chk.len = 0;
+        content.len = 0;
+        if (buf_append_str(&cfg, cur) && buf_append_char(&cfg, '/') && buf_append_str(&cfg, rel_cfg)) {
+            bool skip = false;
+            if (skip_parent_dir && skip_parent_dir[0] != '\0') {
+                const char *last_sl = strrchr(cfg.data, '/');
+                if (last_sl) {
+                    size_t dlen = (size_t)(last_sl - cfg.data);
+                    if (strlen(skip_parent_dir) == dlen && strncmp(cfg.data, skip_parent_dir, dlen) == 0) skip = true;
+                }
+            }
+            bool chk_ok = true;
+            if (!skip && rel_check && rel_check[0] != '\0') {
+                chk_ok = buf_append_str(&chk, cur) && buf_append_char(&chk, '/') &&
+                         buf_append_str(&chk, rel_check) && file_exists(chk.data);
+            }
+            if (!skip && chk_ok && file_exists(cfg.data) &&
+                read_file_all(cfg.data, &content, 512U * 1024U) &&
+                content.data && strstr(content.data, "plexer-hooks.cjs") != NULL) {
+                found = true;
+                break;
+            }
+        }
+        char *slash = strrchr(cur, '/');
+        if (!slash) break;
+        if (slash == cur) {
+            if (cur[1] == '\0') break;
+            cur[1] = '\0';
+        } else {
+            *slash = '\0';
+        }
+    }
+    buf_free(&cfg);
+    buf_free(&chk);
+    buf_free(&content);
+    return found;
+}
+
+static bool path_has_prefix_dir(const char *path, const char *dir_prefix) {
+    if (!path || !dir_prefix || dir_prefix[0] == '\0') return false;
+    size_t n = strlen(dir_prefix);
+    return strncmp(path, dir_prefix, n) == 0 && (path[n] == '/' || (n > 0 && dir_prefix[n - 1] == '/'));
+}
+
+static bool hook_has_global_shim_dedup(const HookSession *hs) {
+    if (!hs->hook_client_path || hs->test_stdin != NULL) return false;
+    const char *base = strrchr(hs->hook_client_path, '/');
+    if (strcmp(base ? base + 1 : hs->hook_client_path, "plexer-hooks.cjs") != 0) return false;
+
+    char shim_res[PATH_MAX];
+    if (!realpath(hs->hook_client_path, shim_res)) {
+        if (strlen(hs->hook_client_path) >= sizeof(shim_res)) return false;
+        strcpy(shim_res, hs->hook_client_path);
+    }
+    const char *home = resolve_home_dir();
+    if (!home || home[0] == '\0') return false;
+    char home_res[PATH_MAX];
+    if (!realpath(home, home_res)) {
+        if (strlen(home) >= sizeof(home_res)) return false;
+        strcpy(home_res, home);
+    }
+
+    char skip_dir[PATH_MAX];
+    skip_dir[0] = '\0';
+    strncpy(skip_dir, shim_res, sizeof(skip_dir) - 1);
+    skip_dir[sizeof(skip_dir) - 1] = '\0';
+    for (int up = 0; up < 3; up++) {
+        char *sl = strrchr(skip_dir, '/');
+        if (sl && sl != skip_dir) *sl = '\0';
+    }
+
+    char cwd_buf[PATH_MAX];
+    const char *cwd = getcwd(cwd_buf, sizeof(cwd_buf)) ? cwd_buf : "";
+    Buf pfx;
+    buf_init(&pfx);
+    bool dedup = false;
+
+    /* 1. ~/.claude/helpers/plexer-hooks.cjs */
+    if (buf_append_str(&pfx, home_res) && buf_append_str(&pfx, "/.claude/helpers") &&
+        path_has_prefix_dir(shim_res, pfx.data)) {
+        const char *start = env_nonempty("CLAUDE_PROJECT_DIR");
+        dedup = has_local_plexer_hook_cfg(start ? start : cwd, ".claude/settings.json", ".claude/helpers/plexer-hooks.cjs", skip_dir);
+    }
+    /* 2. ~/.gemini/hooks/plexer/plexer-hooks.cjs */
+    if (!dedup) {
+        pfx.len = 0;
+        if (buf_append_str(&pfx, home_res) && buf_append_str(&pfx, "/.gemini/hooks/plexer") &&
+            path_has_prefix_dir(shim_res, pfx.data)) {
+            const char *start = env_nonempty("GEMINI_PROJECT_DIR");
+            dedup = has_local_plexer_hook_cfg(start ? start : cwd, ".gemini/settings.json", ".gemini/helpers/plexer-hooks.cjs", skip_dir);
+        }
+    }
+    /* 3. $CODEX_HOME/hooks/plexer/plexer-hooks.cjs */
+    if (!dedup) {
+        pfx.len = 0;
+        const char *ch = env_nonempty("CODEX_HOME");
+        char ch_res[PATH_MAX];
+        if (ch) {
+            if (!realpath(ch, ch_res)) {
+                strncpy(ch_res, ch, sizeof(ch_res) - 1);
+                ch_res[sizeof(ch_res) - 1] = '\0';
+            }
+            (void)(buf_append_str(&pfx, ch_res) && buf_append_str(&pfx, "/hooks/plexer"));
+        } else {
+            (void)(buf_append_str(&pfx, home_res) && buf_append_str(&pfx, "/.codex/hooks/plexer"));
+        }
+        if (pfx.len > 0 && path_has_prefix_dir(shim_res, pfx.data)) {
+            const char *start = env_nonempty("CODEX_PROJECT_DIR");
+            dedup = has_local_plexer_hook_cfg(start ? start : cwd, ".codex/hooks.json", NULL, skip_dir);
+        }
+    }
+
+    buf_free(&pfx);
+    return dedup;
 }
 
 static bool hook_has_repo_plugin_dedup(const HookSession *hs) {
@@ -2091,17 +2692,23 @@ static bool hook_has_repo_plugin_dedup(const HookSession *hs) {
     return has_repo_cfg;
 }
 
-static bool hook_exchange_daemon_rpc(const HookSession *hs, int fd, bool *timed_out_out) {
-    if (timed_out_out) *timed_out_out = false;
-    Buf ver, req, resp_line;
+static bool hook_exchange_daemon_rpc(const HookSession *hs, int fd) {
+    Buf ver, sock_path, token, req, resp_line;
     buf_init(&ver);
+    buf_init(&sock_path);
+    buf_init(&token);
     buf_init(&req);
     buf_init(&resp_line);
     (void)read_pkg_version(hs->pkg_root, &ver);
+    if (resolve_socket_path(&sock_path)) {
+        (void)read_daemon_token(sock_path.data, &token);
+    }
+    buf_free(&sock_path);
 
-    bool ok = build_hook_request(&req, hs->event, ver.data ? ver.data : "", hs->pkg_root,
+    bool ok = build_hook_request(&req, hs->event, ver.data ? ver.data : "", token.data, hs->pkg_root,
                                  hs->compact_json.data ? hs->compact_json.data : "{}",
                                  hs->compact_json.data ? hs->compact_json.len : 2);
+    buf_free(&token);
 
     int rpc_ms = is_turn0_hook_event(hs->event) ? HOOK_TURN0_RPC_TIMEOUT_MS : HOOK_RPC_TIMEOUT_MS;
     long long custom_rt = 0;
@@ -2110,28 +2717,22 @@ static bool hook_exchange_daemon_rpc(const HookSession *hs, int fd, bool *timed_
     }
 
     int64_t deadline = monotonic_ms() + (int64_t)rpc_ms;
-    bool timed_out = false;
-    if (ok) {
-        ok = sock_write_all_timeout(fd, req.data, req.len, deadline);
-        if (!ok && monotonic_ms() >= deadline) timed_out = true;
-    }
-    if (ok) ok = sock_read_line_timeout(fd, &resp_line, RPC_RESP_MAX_BYTES, deadline, &timed_out);
+    bool sent = ok && sock_write_all_timeout(fd, req.data, req.len, deadline);
+    bool write_timed_out = ok && !sent && monotonic_ms() >= deadline;
+    bool received = sent && sock_read_line_timeout(fd, &resp_line, RPC_RESP_MAX_BYTES, deadline, NULL);
     close(fd);
-    if (timed_out_out) *timed_out_out = timed_out;
 
     DaemonResp res;
     daemon_resp_init(&res);
-    bool handled = false;
-    if (ok && parse_daemon_response(resp_line.data, resp_line.len, &res)) {
-        bool version_ok = (ver.len == 0 || res.version.len == 0 || strcmp(res.version.data, ver.data) == 0);
-        if (res.ok && !res.restart_required && version_ok) {
-            if (res.out.len > 0) {
-                (void)write_all_fd(STDOUT_FILENO, res.out.data, res.out.len);
-                if (res.out.data[res.out.len - 1] != '\n') (void)write_all_fd(STDOUT_FILENO, "\n", 1);
-            } else {
-                (void)write_all_fd(STDOUT_FILENO, hs->fallback_out, strlen(hs->fallback_out));
-            }
-            handled = true;
+    bool parsed = received && parse_daemon_response(resp_line.data, resp_line.len, &res);
+    bool stale = parsed && (res.restart_required || (ver.len > 0 && res.version.len > 0 && !buf_eq(&res.version, &ver)));
+    bool handled = write_timed_out || (sent && !stale);
+    if (handled) {
+        if (parsed && res.ok && res.out.len > 0) {
+            (void)write_all_fd(STDOUT_FILENO, res.out.data, res.out.len);
+            if (res.out.data[res.out.len - 1] != '\n') (void)write_all_fd(STDOUT_FILENO, "\n", 1);
+        } else {
+            (void)write_all_fd(STDOUT_FILENO, hs->fallback_out, strlen(hs->fallback_out));
         }
     }
 
@@ -2158,6 +2759,12 @@ static int run_hook_mode(const char *pkg_root, int argc, char **argv) {
         test_stdin == NULL, false, false, { NULL, 0, 0 }, { NULL, 0, 0 },
     };
 
+    /* Global-vs-local plexer-hooks.cjs dedup (parity with src/claude/shim-template.js) */
+    if (hook_has_global_shim_dedup(&hs)) {
+        (void)write_all_fd(STDOUT_FILENO, hs.fallback_out, strlen(hs.fallback_out));
+        return 0;
+    }
+
     /* For pre/post tool events, check fast-bypass BEFORE connecting to the socket */
     int rc = 0;
     if (hook_try_fast_bypass(&hs, &rc)) return rc;
@@ -2177,22 +2784,14 @@ static int run_hook_mode(const char *pkg_root, int argc, char **argv) {
         return 0;
     }
 
-    bool rpc_timed_out = false;
-    bool handled = hook_exchange_daemon_rpc(&hs, fd, &rpc_timed_out);
+    bool handled = hook_exchange_daemon_rpc(&hs, fd);
     buf_free(&hs.compact_json);
     if (handled) {
         buf_free(&hs.raw_stdin);
         return 0;
     }
 
-    /* Fail open on RPC timeout to prevent double-executing the hook via Node fallback */
-    if (rpc_timed_out) {
-        buf_free(&hs.raw_stdin);
-        (void)write_all_fd(STDOUT_FILENO, hs.fallback_out, strlen(hs.fallback_out));
-        return 0;
-    }
-
-    /* Stale / error AFTER reading stdin: rewind stdin & exec hook client */
+    /* Retry only a stale rejection or an unsent request. */
     if (hs.hook_client_path) {
         (void)hook_fallback_exec_or_125(&hs, true, false);
     }

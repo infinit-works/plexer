@@ -9,7 +9,7 @@ import {
     applySeenSpansFilter, invalidateEditedSpans, invalidateSpanIfModified,
     isSpanCovered, mergeSpan, parsePointerSpan, recordRetrievalSpans, stampSeenMtime,
 } from "../util/spans.js";
-import { resolveAgyWorkspaceDirs } from "../hooks/agy/multi-workspace.js";
+import { resolveAgyWorkspaceDirs } from "../hooks/agy/workspace-paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { ensureFreshChildren, ensureFreshGraph, refreshNote } from "../graph/refresh.js";
 import { contextDirFor } from "../context/node-file.js";
@@ -21,6 +21,7 @@ import { readAgyLastRepo } from "../hooks/session.js";
 import { isPlexerMcpTool } from "./tool-names.js";
 import { capMcpBytes, HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS, runSingleHealthTool, validateReadOnlyBatchHealthOp } from "./health-tool.js";
 import { callWorkspaceTool } from "./workspace-tools.js";
+import { poolTextBlocks } from "../util/truncate.js";
 
 const MOD_PATHS = {
     ask: "../ask/ask.js",
@@ -35,39 +36,26 @@ const MOD_PATHS = {
     blast: ["../blast/blast.js", "../blast/diff.js", "../blast/render.js"],
     grep: ["../search/grep.js", "../search/grep-cli.js"],
     map: "../graph/map.js",
-    history: "../util/git-history.js",
+    history: "../storage/git-history.js",
 };
 const _mods = {};
 const importMod = (k) => (_mods[k] ??= Array.isArray(MOD_PATHS[k]) ? Promise.all(MOD_PATHS[k].map((p) => import(p))) : import(MOD_PATHS[k]));
 
 const NO_GRAPH = "no graph found — run `plexer build` first";
 const MCP_HARD_MAX_BYTES = 8800;
-const freshnessCheckCache = new Map();
 const freshnessInFlight = new Map();
-let freshnessEpoch = 0;
 
 export function invalidateMcpFreshnessCache(repoRoot = null) {
-    freshnessEpoch += 1;
-    if (!repoRoot) { freshnessCheckCache.clear(); freshnessInFlight.clear(); return; }
+    if (!repoRoot) { freshnessInFlight.clear(); return; }
     const prefix = `${resolve(repoRoot)}::`;
-    for (const k of freshnessCheckCache.keys()) if (k.startsWith(prefix)) freshnessCheckCache.delete(k);
     for (const k of freshnessInFlight.keys()) if (k.startsWith(prefix)) freshnessInFlight.delete(k);
 }
 
 async function ensureFreshGraphCoalesced(targetRoot, opts = {}) {
-    const key = `${resolve(targetRoot)}::${opts.contextDir || ""}`;
-    const cached = freshnessCheckCache.get(key);
-    if (cached && Date.now() - cached.ts < 300) return { refreshed: false, drift: null, cached: true };
+    const key = `${resolve(targetRoot)}::${contextDirFor(targetRoot, opts.contextDir)}`;
     const inflight = freshnessInFlight.get(key);
     if (inflight) return inflight;
-    const epoch = freshnessEpoch;
-    const p = Promise.resolve().then(() => ensureFreshGraph(targetRoot, opts)).then((res) => {
-        if (epoch === freshnessEpoch) {
-            if (freshnessCheckCache.size >= 32) freshnessCheckCache.delete(freshnessCheckCache.keys().next().value);
-            freshnessCheckCache.set(key, { ts: Date.now() });
-        }
-        return res;
-    }).finally(() => {
+    const p = ensureFreshGraph(targetRoot, opts).finally(() => {
         if (freshnessInFlight.get(key) === p) freshnessInFlight.delete(key);
     });
     freshnessInFlight.set(key, p);
@@ -76,7 +64,8 @@ async function ensureFreshGraphCoalesced(targetRoot, opts = {}) {
 
 export const capMcpText = (text, maxBytes = MCP_HARD_MAX_BYTES) => capMcpBytes(text, maxBytes ?? MCP_HARD_MAX_BYTES);
 const READ_ONLY_ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const HEALTH_ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const HEALTH_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
+const EDIT_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
 const STR = { type: "string" }, NUM = { type: "number" }, BOOL = { type: "boolean" };
 const prop = (type, description, extra) => ({ ...(type ? { type } : {}), ...(description ? { description } : {}), ...extra });
@@ -91,8 +80,9 @@ export const TOOLS = [
         full: prop("boolean", "80L/hit"), in: prop("string", "path prefix"), dir: STR,
     }, ["query"]),
     mkTool("plexer_read", "Read file:Lx-Ly, file:symbol, or file spans (<n>: lines).", {
-        spans: prop(null, "file:Lx-Ly|Lx|symbol|file (csv/array)"), full: prop("boolean", "uncapped"),
-        fold: prop("boolean", "AST-fold siblings"), include_callers: prop("boolean", "cross-file callers"), dir: STR,
+        spans: prop(null, "file:Lx-Ly|Lx|symbol|file (csv/array)"), full: prop("boolean", "repeat source, up to 24 KB"),
+        fold: prop("boolean", "AST-fold siblings"), include_callers: prop("boolean", "cross-file callers"),
+        hashes: prop("boolean", "prefix lines with 2-hex content hash anchors"), dir: STR,
     }, ["spans"]),
     mkTool("plexer_file_api", "Signatures + spans for file(s).", {
         file: prop(null, "path(s) or basename(s) (csv/array)"), all_matches: BOOL, dir: STR,
@@ -113,7 +103,7 @@ export const TOOLS = [
         base: prop("string", "git ref"), depth: prop(null, 'hops or "all"'),
         format: prop("string", null, { enum: ["text", "markdown", "mermaid"] }), dir: STR,
     }),
-    mkTool("plexer_health", "Codebase health: scan, check, tree, fix, review, trend.", {
+    mkTool("plexer_health", "Codebase health: scan, check, tree, fix, review, trend, next.", {
         action: prop("string", null, { enum: HEALTH_MCP_ACTIONS }), format: prop("string", null, { enum: HEALTH_MCP_FORMATS }),
         path: STR, in: STR, subdir: STR, target: STR, only: STR, base: STR, diff: BOOL, fail_on: STR,
         top: NUM, summary: BOOL, save: BOOL, stateless: BOOL, depth: NUM, sort: STR, detail: BOOL,
@@ -122,9 +112,10 @@ export const TOOLS = [
     }, null, HEALTH_ANNOTATIONS),
 ];
 
+const MAX_BATCH_OPS = 12;
 export const CODE_MODE_TOOLS = [
-    mkTool("plexer_batch", "Run 1+ read/graph ops (ask|read|view|skeleton|callers|callees|trace|grep|map|blast|dossier|health|freshness) in one call.", {
-        ops: prop("array", "list of { op, ...args }", { items: { type: "object" } }), dir: STR,
+    mkTool("plexer_batch", "Batch reads within 14 KB. Use {op,...args}: ask(query), read/view(spans: ['file:sym','file:L1-L9']), skeleton(file), callers/callees(symbol), trace(target), grep(pattern), map, blast, dossier, health, freshness.", {
+        ops: prop("array", null, { minItems: 1, maxItems: MAX_BATCH_OPS, items: { type: "object" } }), dir: STR,
     }, ["ops"]),
     mkTool("plexer_edit", "AST-guarded patch, rename, or move.", {
         action: prop("string", null, { enum: ["patch", "rename", "move"] }),
@@ -135,7 +126,7 @@ export const CODE_MODE_TOOLS = [
         old_name: prop("string", "rename from"), new_name: prop("string", "rename to"),
         from: prop("string", "move src"), to: prop("string", "move dst"),
         in: prop("string", "path scope"), dry_run: BOOL, dir: STR,
-    }, ["action"], null),
+    }, ["action"], EDIT_ANNOTATIONS),
 ];
 
 const optIn = (args) => (typeof args.in === "string" && args.in ? args.in : undefined);
@@ -163,7 +154,8 @@ const parsePatternList = (raw) => toArray(raw).map((p) => String(p ?? "")).filte
 function ensureSeenMtimeState(seenSpans) {
     if (!seenSpans || typeof seenSpans !== "object") return null;
     if (!seenSpans._seenMtimes) Object.defineProperty(seenSpans, "_seenMtimes", { value: {}, enumerable: false, configurable: true });
-    return { seenSpans, seenMtimes: seenSpans._seenMtimes };
+    if (!seenSpans._seenVersions) Object.defineProperty(seenSpans, "_seenVersions", { value: {}, enumerable: false, configurable: true });
+    return { seenSpans, seenMtimes: seenSpans._seenMtimes, seenVersions: seenSpans._seenVersions };
 }
 
 function ensureReadDeltaState(seenSpans) {
@@ -181,17 +173,22 @@ function recordMergedSpan(seenSpans, file, start, end, rootDir) {
 
 function sessionSeenSpansFor(sessionState, targetRoot) {
     if (!sessionState || typeof sessionState !== "object") return null;
-    const key = tryRealpath(targetRoot);
+    const key = tryRealpath(targetRoot) ?? resolve(String(targetRoot ?? ""));
     sessionState.seenSpansByRepo ??= {};
     if (sessionState.seenSpansByRepo[key]) return sessionState.seenSpansByRepo[key];
     return (sessionState.seenSpansByRepo[key] = Object.keys(sessionState.seenSpansByRepo).length === 0 ? (sessionState.seenSpans ??= {}) : {});
 }
 
-function commitShownTargetSpans(seenSpans, shownTargetSpans, finalText, rawText, root) {
+// Only delivered source can suppress a later read or serve as a delta baseline.
+function cappedResult(raw, maxBytes, isError, onDelivered) {
+    const text = capMcpText(raw, maxBytes);
+    return { text, isError, onDelivered: text === raw ? onDelivered : undefined };
+}
+
+function commitShownTargetSpans(seenSpans, shownTargetSpans, root) {
     if (!seenSpans || !shownTargetSpans) return;
-    const trunc = finalText !== rawText;
     for (const sp of shownTargetSpans) {
-        if (!trunc || finalText.includes(sp.file)) recordMergedSpan(seenSpans, sp.file, sp.start, sp.end, root);
+        recordMergedSpan(seenSpans, sp.file, sp.start, sp.end, root);
     }
 }
 
@@ -199,7 +196,9 @@ function computeAskQueryBudgets(queryCount, isFull) {
     return {
         seenPointers: queryCount > 1 ? new Set() : undefined,
         maxHitsToInline: !isFull && queryCount > 1 ? 1 : undefined,
-        maxSourceBytes: isFull ? (queryCount > 1 ? 2800 : undefined) : (queryCount > 1 ? Math.max(1200, Math.floor(4800 / queryCount)) : 3800),
+        maxSourceBytes: isFull
+            ? (queryCount > 1 ? Math.max(800, Math.floor(6000 / queryCount)) : undefined)
+            : (queryCount > 2 ? Math.max(420, Math.floor(3600 / queryCount)) : (queryCount > 1 ? 1800 : 3800)),
     };
 }
 
@@ -225,9 +224,10 @@ function appendTransitiveArtifactLinksToBlock(block, symbol, direction, graph, c
     } else if (symbol.path) targetIds.add(symbol.path);
     const entries = [], seen = new Set();
     for (const l of collectLinks(graph, targetIds)) {
-        const ep = l.sourceNode?.path ?? l.source;
+        const isOut = l.direction === "out";
+        const ep = isOut ? (l.targetNode?.path ?? l.target) : (l.sourceNode?.path ?? l.source);
         if (!ep) continue;
-        const entry = `${ep}${Array.isArray(l.sites) && l.sites.length ? `:L${l.sites[0]}` : ""}`;
+        const entry = `${ep}${!isOut && Array.isArray(l.sites) && l.sites.length ? `:L${l.sites[0]}` : ""}`;
         if (seen.has(entry) || block.includes(ep)) continue;
         seen.add(entry); entries.push(entry);
         if (entries.length >= 6) break;
@@ -258,9 +258,7 @@ async function renderMatches(root, opts) {
         totalBytes += sourceBudget.bytes;
         return block;
     }).join("\n\n");
-    const finalText = capMcpText(rendered, MCP_HARD_MAX_BYTES);
-    commitShownTargetSpans(seenSpans, shownTargetSpans, finalText, rendered, root);
-    return finalText;
+    return cappedResult(rendered, MCP_HARD_MAX_BYTES, false, () => commitShownTargetSpans(seenSpans, shownTargetSpans, root));
 }
 
 async function runBlastOnRepo(root, dirOverride, args) {
@@ -279,11 +277,11 @@ async function runBlastOnRepo(root, dirOverride, args) {
     return { text: capMcpText(fmt === "markdown" ? markdownReport(report, { root }) : textReport(report)), isError: false };
 }
 
-function recordSurvivingAskSpans(seenSpans, askResults, finalText, rawText, rootDir) {
+function recordSurvivingAskSpans(seenSpans, askResults, rootDir) {
     if (!seenSpans || !Array.isArray(askResults)) return;
-    const trunc = finalText !== rawText, surviving = [];
+    const surviving = [];
     for (const r of askResults) for (const h of r?.hits ?? []) {
-        if (h?.code && !h.alreadySeen && (!trunc || !h.pointer || finalText.includes(h.pointer.split(",")[0]))) surviving.push(h);
+        if (h?.code && !h.alreadySeen) surviving.push(h);
     }
     if (surviving.length === 0) return;
     recordRetrievalSpans(seenSpans, { hits: surviving });
@@ -298,24 +296,22 @@ function applyReadSeenSpans(readResult, seenSpans, forceFull = false, rootDir = 
         if (!b || b.error || !b.file || !b.span || b.isDelta) continue;
         if (st && rootDir) invalidateSpanIfModified(st, b.file, [rootDir]);
         const p = parsePointerSpan(`${b.file}:${b.span}`);
-        if (p && !forceFull && isSpanCovered(seenSpans, p.file, p.start, p.end)) b.code = `// [seen: ${p.file}:L${p.start}-L${p.end}; full:true]`;
+        if (p && !forceFull && isSpanCovered(seenSpans, p.file, p.start, p.end, 1)) b.code = `// [seen: ${p.file}:L${p.start}-L${p.end}; full:true]`;
     }
 }
 
-function commitReadSeenSpans(readResult, seenSpans, forceFull, rootDir, finalText, rawText) {
+function commitReadSeenSpans(readResult, seenSpans, forceFull, rootDir) {
     if (!seenSpans || !Array.isArray(readResult?.blocks)) return;
-    const trunc = finalText !== rawText;
     for (const b of readResult.blocks) {
-        if (!b || b.error || !b.file || !b.span || (trunc && !finalText.includes(b.file))) continue;
+        if (!b || b.error || !b.file || !b.span) continue;
         const p = parsePointerSpan(`${b.file}:${b.span}`);
-        if (p && (forceFull || !isSpanCovered(seenSpans, p.file, p.start, p.end))) recordMergedSpan(seenSpans, p.file, p.start, p.end, rootDir);
+        if (p && (forceFull || !isSpanCovered(seenSpans, p.file, p.start, p.end, 1))) recordMergedSpan(seenSpans, p.file, p.start, p.end, rootDir);
     }
 }
 
-function recordGrepShownSpans(seenSpans, results, finalText, rootDir) {
-    if (!seenSpans || !Array.isArray(results) || !finalText) return;
-    for (const res of results) for (const g of res?.groups ?? []) {
-        if (!g?.path || !g.contextBlocks?.length || !finalText.includes(g.path)) continue;
+function recordGrepShownSpans(seenSpans, groups, rootDir) {
+    if (!seenSpans) return;
+    for (const g of groups) {
         for (const cb of g.contextBlocks) {
             const s = cb?.lines?.[0]?.line, e = cb?.lines?.[cb.lines.length - 1]?.line;
             if (Number.isInteger(s) && Number.isInteger(e) && e >= s) recordMergedSpan(seenSpans, g.path, s, e, rootDir);
@@ -323,10 +319,27 @@ function recordGrepShownSpans(seenSpans, results, finalText, rootDir) {
     }
 }
 
+function intactPrefixBlockCount(blocks, deliveredText, sep = "\n\n") {
+    let offset = 0;
+    let count = 0;
+    for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        if (i > 0) {
+            if (!deliveredText.startsWith(sep, offset)) break;
+            offset += sep.length;
+        }
+        if (!deliveredText.startsWith(block, offset)) break;
+        offset += block.length;
+        count++;
+    }
+    return count;
+}
+
 async function runAskBatch(root, args, seenSpans, runQuery, formatOpts) {
     const queries = parseQueriesList(args.query ?? args.queries);
     if (queries.length === 0) return { text: "plexer_find_code requires a query", isError: true };
-    const parsedLimit = parsePositiveLimit(args.limit, queries.length > 1 ? 3 : 5);
+    const defaultLimit = queries.length >= 4 ? 1 : (queries.length > 1 ? 3 : 5);
+    const parsedLimit = parsePositiveLimit(args.limit, defaultLimit);
     if (parsedLimit.error) return { text: parsedLimit.error, isError: true };
     const { formatAsk } = await importMod("ask");
     const isFull = args.full === true, budgets = computeAskQueryBudgets(queries.length, isFull), results = [];
@@ -336,9 +349,16 @@ async function runAskBatch(root, args, seenSpans, runQuery, formatOpts) {
         results.push(filtered);
         return formatAsk(filtered, formatOpts).trimEnd();
     });
-    const rawText = `${blocks.join("\n\n")}\n`, finalText = capMcpText(rawText);
-    if (seenSpans) recordSurvivingAskSpans(seenSpans, results, finalText, rawText, root);
-    return { text: finalText, isError: false };
+    const raw = `${blocks.join("\n\n")}\n`;
+    const text = capMcpText(raw, MCP_HARD_MAX_BYTES);
+    const deliveredCount = text === raw ? results.length : intactPrefixBlockCount(blocks, text, "\n\n");
+    return {
+        text,
+        isError: false,
+        onDelivered: deliveredCount > 0
+            ? () => recordSurvivingAskSpans(seenSpans, results.slice(0, deliveredCount), root)
+            : undefined,
+    };
 }
 
 async function runGrepBatch(root, args, seenSpans, runPattern) {
@@ -346,40 +366,62 @@ async function runGrepBatch(root, args, seenSpans, runPattern) {
     if (patterns.length === 0) return { text: "plexer_find_all requires a pattern", isError: true };
     const [, { formatGrepResult, zeroHitNote }] = await importMod("grep");
     const { isFull, explicitContext, contextLines, perPatternBudget, ignoreCase, fixed } = resolveGrepOptions(args, patterns.length);
-    const results = [];
+    const groupsByChunk = [];
     const chunks = patterns.map((pat) => {
+        const chunkGroups = [];
         const { result, coverage } = runPattern(pat, { ignoreCase, fixed, context: contextLines, source: contextLines > 0, in: optIn(args) });
-        results.push(result);
-        const text = result.totalHits === 0 ? zeroHitNote(result) : formatGrepResult(result, { maxBytes: perPatternBudget, seenSpans: !isFull ? seenSpans : null, explicitContext });
+        const text = result.totalHits === 0 ? zeroHitNote(result) : formatGrepResult(result, { maxBytes: perPatternBudget, seenSpans: !isFull ? seenSpans : null, explicitContext, shownGroups: chunkGroups });
+        groupsByChunk.push(chunkGroups);
         return coverage ? `${text}\n${coverage}` : text;
     });
-    const finalText = capMcpText(chunks.join("\n\n"));
-    if (seenSpans) recordGrepShownSpans(seenSpans, results, finalText, root);
-    return { text: finalText, isError: false };
+    const raw = chunks.join("\n\n");
+    const text = capMcpText(raw, MCP_HARD_MAX_BYTES);
+    const deliveredCount = text === raw ? chunks.length : intactPrefixBlockCount(chunks, text, "\n\n");
+    return {
+        text,
+        isError: false,
+        onDelivered: deliveredCount > 0
+            ? () => recordGrepShownSpans(seenSpans, groupsByChunk.slice(0, deliveredCount).flat(), root)
+            : undefined,
+    };
 }
 
 async function runBatchOps(args, { opMap, dispatch, unsupportedText }) {
-    const ops = Array.isArray(args.ops) ? args.ops.slice(0, 12) : [];
+    const ops = Array.isArray(args.ops) ? args.ops : [];
     if (ops.length === 0) return { text: "plexer_batch requires a non-empty ops array", isError: true };
-    const parts = [];
-    let okCount = 0, rejectedMutating = false;
+    if (ops.length > MAX_BATCH_OPS) return { text: `plexer_batch accepts at most ${MAX_BATCH_OPS} ops`, isError: true };
+    const parts = [], deliveries = [];
+    const failed = [];
+    let rejectedMutating = false;
     for (const item of ops) {
         const op = String(item?.op || "").toLowerCase();
-        const mapped = opMap[op];
-        if (!mapped) { parts.push(`[${op}] ${unsupportedText}`); continue; }
+        const mapped = Object.hasOwn(opMap, op) && opMap[op];
+        const reject = (text) => { failed.push(parts.length + 1); parts.push(text); };
+        if (!mapped) { reject(`[${op}] ${unsupportedText}`); continue; }
         let subArgs = { ...item };
         if (op === "health") {
             const guard = validateReadOnlyBatchHealthOp(subArgs);
-            if (!guard.ok) { rejectedMutating = true; parts.push(guard.error); continue; }
+            if (!guard.ok) { rejectedMutating = true; reject(guard.error); continue; }
             subArgs = guard.safeArgs;
         }
         if (op === "view") subArgs.fold = true;
         if (op === "callees") subArgs.direction = "out";
-        const res = await dispatch(op, mapped, subArgs);
-        if (res && !res.isError) okCount++;
-        parts.push(res ? res.text : `[${op}] unavailable in workspace mode`);
+        try {
+            const res = await dispatch(op, mapped, subArgs);
+            if (!res || res.isError) {
+                reject(res?.text || `[${op}] unavailable in workspace mode`);
+                continue;
+            }
+            deliveries[parts.length] = res?.onDelivered;
+            parts.push(res.text);
+        } catch (err) {
+            reject(`[${op}] ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
-    return { text: capMcpText(parts.join("\n\n"), 14000), isError: okCount === 0 || rejectedMutating };
+    const summary = failed.length ? `[plexer] ${failed.length} of ${ops.length} operations failed (steps ${failed.join(", ")})\n\n` : "";
+    const shown = poolTextBlocks(parts, 14000 - Buffer.byteLength(summary), { footer: "… [truncated in batch, narrow the request]" });
+    for (let i = 0; i < shown.length; i++) if (shown[i] === parts[i]) deliveries[i]?.();
+    return { text: summary + shown.join("\n\n"), isError: failed.length === ops.length || rejectedMutating };
 }
 
 const isFilesystemRoot = (p) => { if (!p || typeof p !== "string") return false; const c = tryRealpath(p); return c === parse(c).root; };
@@ -423,15 +465,19 @@ function isTrustedMcpTargetRoot(root, targetRoot, sessionState, getAgyRoots) {
     const hasStartup = Boolean(startupRoot && !isFilesystemRoot(startupRoot));
     const tmpWithMcp = mcpRoots.length > 0 && startupRoot === resolve(tmpdir());
     if (hasStartup || mcpRoots.length > 0) return (hasStartup && !tmpWithMcp && isInsideRoot(startupRoot, targetRoot)) || mcpRoots.some((r) => isInsideRoot(r, targetRoot));
+    if (process.env.PLEXER_MCP_TRUST_INDEXED !== "1") return false;
     return hasPlexerIndex(targetRoot) || getAgyRoots().some((d) => isInsideRoot(d, targetRoot));
 }
 
 async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
-    const p = (ws ? ensureFreshChildren(targetRoot, ws.children, { contextDir: dirOverride, autoBuild: true }) : ensureFreshGraphCoalesced(targetRoot, { contextDir: dirOverride, autoBuild: true })).catch(() => null);
+    const p = (ws ? ensureFreshChildren(targetRoot, ws.children, { contextDir: dirOverride, autoBuild: true }) : ensureFreshGraphCoalesced(targetRoot, { contextDir: dirOverride, autoBuild: true })).catch((err) => {
+        if (process.env.PLEXER_DEBUG) process.stderr.write(`[plexer mcp] refresh failed: ${err instanceof Error ? err.message : String(err)}\n`);
+        return null;
+    });
     let timer = null;
     const bounded = await Promise.race([p, new Promise((res) => { timer = setTimeout(() => res({ timedOut: true }), 200); timer.unref?.(); })]);
     if (timer) clearTimeout(timer);
-    if (!bounded || bounded.timedOut) return null;
+    if (!bounded || bounded.timedOut) return "[plexer] Graph freshness unverified. Refresh " + (bounded ? "timed out." : "failed.");
     if (seenSpans && bounded.refreshed) {
         for (const rel of [...(bounded.drift?.changed ?? []), ...(bounded.drift?.removed ?? [])]) invalidateEditedSpans(seenSpans, rel, 1);
         for (const ch of Array.isArray(bounded.children) ? bounded.children : []) {
@@ -447,7 +493,7 @@ async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
 
 const WORKSPACE_TOOL_DEPS = {
     NO_GRAPH, capMcpText, optIn, parseCommaOrArrayList, parseMaxDirs, resolveTraceDepth,
-    applyReadSeenSpans, commitReadSeenSpans, commitShownTargetSpans, runAskBatch, runGrepBatch,
+    cappedResult, singleRead, finishRead, commitShownTargetSpans, runAskBatch, runGrepBatch,
     runBatchOps, runBlastOnRepo, callSingleTool, invalidateFreshness: invalidateMcpFreshnessCache, importMod,
 };
 
@@ -464,10 +510,20 @@ export async function callTool(root, name, args, dirOverride, sessionState = nul
         const deltaState = ensureReadDeltaState(seenSpans);
         if (deltaState) deltaState.turnState.turn += 1;
         const st = ensureSeenMtimeState(seenSpans);
-        if (st && targetRoot) for (const k of Object.keys(st.seenMtimes)) invalidateSpanIfModified(st, k, [targetRoot]);
+        if (st) {
+            const dirs = [targetRoot];
+            for (const key of Object.keys(st.seenMtimes)) {
+                if (!Object.hasOwn(seenSpans, key)) {
+                    delete st.seenMtimes[key];
+                    delete st.seenVersions[key];
+                }
+                else invalidateSpanIfModified(st, key, dirs);
+            }
+        }
         const note = name === "plexer_check_freshness" ? null : await refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans);
-        const res = (ws ? await callWorkspaceTool(targetRoot, dirOverride, name, args, seenSpans, WORKSPACE_TOOL_DEPS) : null)
+        const { onDelivered, ...res } = (ws ? await callWorkspaceTool(targetRoot, dirOverride, name, args, seenSpans, WORKSPACE_TOOL_DEPS) : null)
             ?? (await callSingleTool(targetRoot, name, args, dirOverride, seenSpans));
+        onDelivered?.();
         return note ? { ...res, text: `${note}\n${res.text}` } : res;
     } catch (err) {
         return { text: err instanceof Error ? err.message : String(err), isError: true };
@@ -491,15 +547,23 @@ async function singleTraceCalls(root, args, dirOverride, seenSpans = null) {
     }
     const { edgeWalk } = await importMod("traverse");
     const direction = args.direction === "out" ? "out" : "in";
-    const includeLinks = typeof args.links === "boolean" ? args.links : (direction === "in" || args.mode === "impact");
-    const text = await renderMatches(root, {
+    const includeLinks = typeof args.links === "boolean" ? args.links : direction === "in";
+    return renderMatches(root, {
         direction, showDepth: parsedDepth.depth > 1, matches, hitsFor: (m) => edgeWalk(w, m, direction, parsedDepth.depth),
         graph: w, withSource: args.full === true ? true : args.source !== false, full: args.full === true, seenSpans, includeLinks,
     });
-    return { text, isError: false };
 }
 
-async function singleRead(root, args, dirOverride, seenSpans) {
+function finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots) {
+    applyReadSeenSpans(r, seenSpans, isFull, root);
+    const failed = r.blocks.length > 0 && r.blocks.every((b) => Boolean(b.error));
+    return cappedResult(formatReadSpans(r), isFull ? 24000 : MCP_HARD_MAX_BYTES, failed, () => {
+        for (const save of snapshots) save();
+        commitReadSeenSpans(r, seenSpans, isFull, root);
+    });
+}
+
+async function singleRead(root, args, dirOverride, seenSpans, child = "") {
     const specs = parseCommaOrArrayList(args.spans ?? args.file);
     if (specs.length === 0) return { text: "plexer_read requires spans", isError: true };
     if (args.fold === true) {
@@ -515,24 +579,24 @@ async function singleRead(root, args, dirOverride, seenSpans) {
         const extraFocus = specs.slice(1).map((s) => { const p = splitTarget(s); return p.tgt || s; });
         const folded = buildFoldedFileView(root, filePart, { contextDir: dirOverride, focus: isRange ? extraFocus : [tgt, ...extraFocus].filter(Boolean), lines: isRange ? tgt : undefined });
         if (folded.error) return { text: folded.error, isError: true };
-        if (seenSpans && folded.file && Array.isArray(folded.expandedRanges)) {
-            for (const [s, e] of folded.expandedRanges) recordMergedSpan(seenSpans, folded.file, s, e, root);
-        }
-        return { text: capMcpText(folded.text, args.full === true ? 24000 : 12000), isError: false };
+        return cappedResult(folded.text, args.full === true ? 24000 : 12000, false, () => {
+            if (!seenSpans || !folded.file) return;
+            const file = child ? `${child}/${folded.file}` : folded.file;
+            for (const [s, e] of folded.expandedRanges ?? []) recordMergedSpan(seenSpans, file, s, e, root);
+        });
     }
     const { readSpans, formatReadSpans } = await importMod("readSpans");
     const isFull = args.full === true;
-    const deltaState = ensureReadDeltaState(seenSpans);
+    const deltaState = ensureReadDeltaState(seenSpans), snapshots = [];
     const r = readSpans(root, specs, {
+        pendingSnapshots: snapshots,
         contextDir: dirOverride,
         full: isFull,
         callers: args.include_callers === true,
+        ...(args.hashes === true ? { hashes: true } : {}),
         ...(deltaState ? { readSnapshots: deltaState.readSnapshots, sessionTurn: deltaState.turnState.turn } : {}),
     });
-    applyReadSeenSpans(r, seenSpans, isFull, root);
-    const rawText = formatReadSpans(r), text = capMcpText(rawText, isFull ? 24000 : MCP_HARD_MAX_BYTES);
-    commitReadSeenSpans(r, seenSpans, isFull, root, text, rawText);
-    return { text, isError: r.blocks.length > 0 && r.blocks.every((b) => Boolean(b.error)) };
+    return finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots);
 }
 
 async function singleFileApi(root, args, dirOverride) {
@@ -550,6 +614,7 @@ function invalidateAfterEdit(root, seenSpans, files) {
 }
 
 async function editPatch(root, args, dirOverride, seenSpans, dryRun) {
+    if (typeof args.target !== "string" || !args.target.trim()) return { text: "plexer_edit patch requires string `target` (e.g. file:symbol or file:Lx-Ly)", isError: true };
     const rawMode = typeof args.mode === "string" ? args.mode.trim().toLowerCase() : "";
     const isDelete = args.delete === true || rawMode === "delete";
     const insertBefore = args.insert_before === true || args.insertBefore === true || rawMode === "insert_before" || rawMode === "insertbefore";
@@ -583,7 +648,13 @@ async function editMove(root, args, dirOverride, seenSpans, dryRun) {
     await warmMoveGrammars(graph.nodes.filter((n) => n.kind === "file" && n.path).map((n) => n.path));
     let res;
     try { res = moveFileOrDir(root, graph, fromArg, toArg, { dryRun, contextDir: ctxDir, rebuildGraph: true }); }
-    catch (err) { return { text: err instanceof Error ? err.message : String(err), isError: true }; }
+    catch (err) {
+        let msg = err instanceof Error ? err.message : String(err);
+        if (Array.isArray(err?.rollbackErrors) && err.rollbackErrors.length > 0 && !msg.includes("rollback errors:")) {
+            msg = `${msg} (rollback errors: ${err.rollbackErrors.join("; ")})`;
+        }
+        return { text: msg, isError: true };
+    }
     if (res._rebuildPromise) await res._rebuildPromise;
     if (!res.dry_run) invalidateAfterEdit(root, seenSpans, [res.from, res.to, ...(res.updated_importers ?? [])]);
     const artSuffix = res.updated_artifacts?.length ? `, ${res.updated_artifacts.length} artifact(s)` : "";
@@ -662,6 +733,6 @@ const SINGLE_TOOL_HANDLERS = {
 };
 
 function callSingleTool(root, name, args, dirOverride, seenSpans = null) {
-    const handler = SINGLE_TOOL_HANDLERS[name];
+    const handler = typeof name === "string" && Object.hasOwn(SINGLE_TOOL_HANDLERS, name) ? SINGLE_TOOL_HANDLERS[name] : null;
     return handler ? handler(root, args, dirOverride, seenSpans) : { text: `unknown tool: ${name}`, isError: true };
 }

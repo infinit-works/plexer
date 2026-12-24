@@ -20,8 +20,21 @@ if [ "${PLEXER_NO_SHIM:-}" != "1" ]; then
   elif [ -n "${HOME:-}" ]; then
     _shim="$HOME/.cache/plexer/bin/plexer-shim"
   fi
-  if [ -n "$_shim" ] && [ -x "$_shim" ]; then
-    PLEXER_PKG_ROOT="${PLEXER_PKG_ROOT:-$_pkg_root}" exec "$_shim" "$@"
+  if [ -n "$_shim" ] && [ -x "$_shim" ] && [ -r "$_shim.sha256" ] && [ -r "$_pkg_root/src/native/plexer-shim.c" ]; then
+    _recorded=""
+    IFS= read -r _recorded < "$_shim.sha256" || _recorded=""
+    _recorded="${_recorded%%[[:space:]]*}"
+    _actual=""
+    if command -v sha256sum >/dev/null 2>&1; then
+      _actual="$( (cat -- "$_pkg_root/src/native/plexer-shim.c"; printf '\0%s' "$_pkg_root") | sha256sum )"
+      _actual="${_actual%% *}"
+    elif command -v shasum >/dev/null 2>&1; then
+      _actual="$( (cat -- "$_pkg_root/src/native/plexer-shim.c"; printf '\0%s' "$_pkg_root") | shasum -a 256 )"
+      _actual="${_actual%% *}"
+    fi
+    if [ -n "$_actual" ] && [ "$_recorded" = "$_actual" ]; then
+      PLEXER_PKG_ROOT="$_pkg_root" exec "$_shim" "$@"
+    fi
   fi
 fi
 

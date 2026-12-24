@@ -1,9 +1,10 @@
 /**
  * Batched CLI query runner (`plexer batch` / `plexer _batch`) with a shared ~9 KB water-fill cap.
  */
-import { truncateFenceSafeBytes } from "../util/truncate.js";
+import { poolTextBlocks } from "../util/truncate.js";
 
 export const BATCH_MAX_BYTES = 8800;
+export const BATCH_READ_MAX_BYTES = 16000;
 export const BATCH_SUBCOMMAND_ALIASES = {
     search: "grep", refs: "callers", deps: "callees", outline: "skeleton", symbols: "skeleton",
     tree: "map", ls: "map", files: "map", overview: "map", edit: "patch",
@@ -14,6 +15,7 @@ export const BATCHABLE_SUBCOMMANDS = new Set([
     "test", "pack", "diag", "health", "refactor", "trace",
 ]);
 export const MUTATING_BATCH_OPS = new Set(["patch", "edit", "rename", "move", "refactor"]);
+export const isMutatingBatchSub = (sub) => MUTATING_BATCH_OPS.has(sub) || sub === "health" || sub === "test";
 const ZERO_ARG_BATCH_SUBCOMMANDS = new Set(["map", "status", "dossier", "blast", "diff", "test", "diag"]);
 const FLAG_OP_KEYS = ["read", "view", "grep", "skeleton", "callers", "ask", "blast"];
 const IMPLICIT_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|luau?|pyi?|rs|go|rb|php|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|bash|zsh|css|scss|less|html?|svelte|vue|astro|md|mdx|jsonc?|ya?ml|toml|sql|xml|svg)$/i;
@@ -107,7 +109,7 @@ function splitBatchLinesAndSegments(text) {
     return segments;
 }
 
-const OBJ_BOOL_FLAGS = [
+export const OBJ_BOOL_FLAGS = [
     ["full", "--full"], ["raw", "--raw"], ["fold", "--fold"], ["skeleton", "--skeleton"],
     ["callers", "--callers"], ["json", "--json"], ["fixed", "--fixed"],
     ["ignoreCase", "--ignore-case"], ["wordRegexp", "--word-regexp"],
@@ -115,12 +117,26 @@ const OBJ_BOOL_FLAGS = [
     ["links", "--links"], ["all", "--all"], ["dryRun", "--dry-run"], ["dry_run", "--dry-run"],
     ["friction", "--friction"], ["noRefresh", "--no-refresh"],
 ];
-const OBJ_VAL_FLAGS = [
+export const OBJ_VAL_FLAGS = [
     ["limit", "--limit"], ["depth", "--depth"], ["direction", "--direction"],
     ["context", "-C"], ["beforeContext", "-B"], ["afterContext", "-A"],
     ["maxCount", "-m"], ["maxLines", "--max-lines"], ["maxBytes", "--max-bytes"],
     ["confidence", "--confidence"], ["ext", "--ext"], ["focus", "--focus"], ["lines", "--lines"],
+    ["budget", "--budget"],
 ];
+
+export function tryParseJsonList(text, extraKeys = []) {
+    try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) return parsed;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const key of [...extraKeys, "commands", "ops", "batch"]) {
+                if (Array.isArray(parsed[key])) return parsed[key];
+            }
+        }
+        return null;
+    } catch { return null; }
+}
 
 function objectItemToArgv(item) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
@@ -156,23 +172,19 @@ function objectItemToArgv(item) {
 }
 
 function normalizeDecodedList(parsed) {
-    return parsed.map((item) => {
+    const commands = parsed.map((item) => {
         if (Array.isArray(item)) return normalizeBatchArgv(item.map(String));
         if (item && typeof item === "object") return normalizeBatchArgv(objectItemToArgv(item));
         const raw = String(item ?? "").trim().replace(/^plexer\s+/, "");
         return tryParseShorthandBatchItem(raw) ?? normalizeBatchArgv(tokenizeBatchSegment(raw));
-    }).filter(Boolean);
+    });
+    const invalid = commands.indexOf(null);
+    if (invalid >= 0) throw new Error(`invalid or unsupported command at item ${invalid + 1}`);
+    return commands;
 }
 
 function tryParseJsonArray(text) {
-    try {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed)) return parsed;
-        if (parsed && typeof parsed === "object" && Array.isArray(parsed.commands ?? parsed.ops ?? parsed.batch)) {
-            return parsed.commands ?? parsed.ops ?? parsed.batch;
-        }
-        return null;
-    } catch { return null; }
+    return tryParseJsonList(text);
 }
 
 function isStandaloneBatchSegment(seg) {
@@ -189,7 +201,7 @@ function isStandaloneBatchArgItem(item) {
     return segs.length > 0 && segs.every(isStandaloneBatchSegment);
 }
 
-function decodeBatchSegmentTokens(seg) {
+function decodeBatchSegmentTokens(seg, index) {
     const shorthand = tryParseShorthandBatchItem(seg);
     if (shorthand) return [shorthand];
     const toks = tokenizeBatchSegment(seg);
@@ -200,7 +212,7 @@ function decodeBatchSegmentTokens(seg) {
         const mapped = toks.map(tryParseShorthandBatchItem);
         if (mapped.every(Boolean)) return mapped;
     }
-    return [];
+    throw new Error(`invalid or unsupported command at segment ${index + 1}`);
 }
 
 export function decodeBatchPayload(rawArgs, opts = {}) {
@@ -237,6 +249,7 @@ export function decodeBatchPayload(rawArgs, opts = {}) {
     }
     if (!decoded && (joined.startsWith("[") || joined.startsWith("{"))) {
         decoded = tryParseJsonArray(joined);
+        if (!decoded) throw new Error("expected a JSON array of commands or an object with commands, ops or batch");
     }
     const rest = decoded
         ? normalizeDecodedList(decoded)
@@ -244,22 +257,53 @@ export function decodeBatchPayload(rawArgs, opts = {}) {
     return [...fromFlags, ...rest];
 }
 
-export function poolBatchOutputs(blocks, maxBytes = BATCH_MAX_BYTES) {
-    const clean = blocks.map((b) => String(b ?? "").trim()).filter(Boolean);
-    if (clean.length === 0) return "";
-    const full = `${clean.join("\n\n")}\n`;
-    if (Buffer.byteLength(full, "utf8") <= maxBytes) return full;
-
-    const available = Math.max(512, maxBytes - (2 * Math.max(0, clean.length - 1) + 1));
-    const lengths = clean.map((b) => Buffer.byteLength(b, "utf8"));
-    const sorted = [...lengths].sort((a, b) => a - b);
-    let remaining = available, waterCap = available;
-    for (let i = 0; i < sorted.length; i++) {
-        const share = Math.floor(remaining / (sorted.length - i));
-        if (sorted[i] <= share) remaining -= sorted[i];
-        else { waterCap = share; break; }
+export function adaptiveBatchMaxBytes(commands, { antigravityPipeCap = false } = {}) {
+    if (antigravityPipeCap || !Array.isArray(commands) || commands.length === 0) return BATCH_MAX_BYTES;
+    let readSpansCount = 0;
+    for (const argv of commands) {
+        const sub = argv?.[0];
+        if (sub !== "read" && sub !== "view") continue;
+        let spansInCmd = 0;
+        for (let i = 1; i < argv.length; i++) {
+            const tok = String(argv[i] ?? "");
+            if (!tok) continue;
+            if (tok === "--") { spansInCmd += argv.length - i - 1; break; }
+            if (tok.startsWith("-")) {
+                if (/^(?:--limit|-n|--max-bytes|--focus|-f|--lines|-l|--query|--section|--dir|--session)$/.test(tok)) i++;
+                continue;
+            }
+            spansInCmd++;
+        }
+        readSpansCount += Math.max(1, spansInCmd);
     }
-    return `${clean.map((b, idx) => (lengths[idx] <= waterCap ? b : truncateFenceSafeBytes(b.trimEnd(), waterCap, {
-        footer: "  … [truncated in batch — re-run standalone with --full if needed]", minKeepLines: 2, reserveBytes: 8,
-    }))).join("\n\n")}\n`;
+    if (readSpansCount <= 0) return BATCH_MAX_BYTES;
+    if (readSpansCount === 1) return 11200;
+    if (readSpansCount === 2) return 13600;
+    return BATCH_READ_MAX_BYTES;
+}
+
+export function poolBatchOutputs(blocks, maxBytes = BATCH_MAX_BYTES, onTruncate) {
+    const raw = blocks.map((b) => String(b ?? "").trim()).filter(Boolean);
+    const seenIndex = new Map();
+    const counts = [];
+    const clean = [];
+    for (const blk of raw) {
+        if (!blk.startsWith("✗ ") && seenIndex.has(blk)) {
+            counts[seenIndex.get(blk)] += 1;
+            continue;
+        }
+        seenIndex.set(blk, clean.length);
+        counts.push(1);
+        clean.push(blk);
+    }
+    const annotated = clean.map((blk, i) => {
+        if (counts[i] <= 1) return blk;
+        const note = `\n[×${counts[i]} identical output]`;
+        return Buffer.byteLength(blk + note, "utf8") <= Math.max(0, maxBytes - 1) ? `${blk}${note}` : blk;
+    });
+    const pooled = poolTextBlocks(annotated, maxBytes - 1, {
+        footer: "… [truncated in batch, rerun separately with --full]",
+    }).filter(Boolean);
+    if (onTruncate && annotated.some((block, i) => block !== pooled[i])) onTruncate();
+    return pooled.length ? `${pooled.join("\n\n")}\n` : "";
 }

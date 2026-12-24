@@ -12,10 +12,9 @@ export function toolSearchQuery(codeMode = false) {
 
 export function codeModeMcpInstructions() {
     return [
-        "Repo indexed by plexer (code-mode: 2 tools; auto-refreshes). Query first; skip [seen:].",
-        `Load if deferred: ToolSearch "${toolSearchQuery(true)}"`,
-        "- plexer_batch: multi-op read/query batch (`ops`: ask, read, view, callers, callees, trace, grep, skeleton, map, blast, dossier, health, freshness).",
-        "- plexer_edit: AST-guarded edits (`action`: patch | rename | move) with automatic syntax rollback.",
+        'Group related reads in plexer_batch. Example {"ops":[{"op":"read","spans":["src/a.js:run"]},{"op":"callers","symbol":"run"}]}.',
+        'Use trace for paths, blast for impact. Reuse [seen:] source or pass full:true to recover it.',
+        'Use plexer_edit (patch | rename | move) for authorized edits.',
     ].join("\n");
 }
 
@@ -31,7 +30,7 @@ export function mcpInstructions(opts = {}) {
         "- plexer_file_api: file signatures (~200 tok).",
         "- plexer_repo_map: dir hubs/hotspots.",
         "- plexer_blast: git diff impact (base, depth, format).",
-        "- plexer_health: scan, check, tree, fix, review, trend.",
+        "- plexer_health: scan, check, tree, fix, review, trend, next.",
         "- plexer_check_freshness: graph sync status.",
     ].join("\n");
 }

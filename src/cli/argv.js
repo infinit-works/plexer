@@ -44,7 +44,7 @@ const COMMAND_SPECS = [
         bf("exportWiring", "--export-wiring", "emit .graph/wiring.json alongside SQLite"),
         ...OPT_SEMANTIC, nb("gitignore", "--no-gitignore", "skip adding plexer/ to .gitignore"), nb("ignore", "--no-ignore", "skip writing .ignore"),
     ], { aliases: ["index", "sync"] }),
-    cmd("check", "Fail if plexer/ is stale relative to the code (for CI)", [pos("dir", { optional: true })], [OPT_EXT, OPT_JSON]),
+    cmd("check", "Fail if plexer/ is stale relative to the code (for CI)", [pos("dir", { optional: true })], [OPT_EXT, bf("strict", "--strict", "fail on missing or stale workspace repositories"), OPT_JSON]),
     cmd("ask", "Query the plexer/ graph — returns ranked nodes + exact file:line with source excerpts ($0, offline)", [pos("queries", { variadic: true, required: true })], [
         s("limit", "--limit", "max results", { short: "-n" }), ...OPT_SOURCE, ...OPT_FULL, OPT_IN, OPT_JSON,
         ...pair("graphRank", "--graph-rank", "--no-graph-rank", "enable graph-connectivity re-ranking", "rank by lexical relevance only"),
@@ -59,6 +59,7 @@ const COMMAND_SPECS = [
         ...OPT_FULL, bf("fold", "--fold", "AST-fold file keeping focused symbol(s) verbatim"),
         bf("skeleton", "--skeleton", "show signatures-only skeleton instead of body lines"),
         bf("callers", "--callers", "append top cross-file callers for symbols in span"),
+        bf("hashes", "--hashes", "prefix each line with a 2-hex content hash anchor (L#xx:) for hash-anchored patch edits"),
         r("focus", "--focus", "comma-separated symbol names to expand in folded view", { short: "-f", default: [] }),
         r("lines", "--lines", "comma-separated Lx-Ly line ranges to expand", { short: "-l", default: [] }),
         s("query", "--query", "extract JSON dotted key or regex matches from a spill log file"),
@@ -68,6 +69,7 @@ const COMMAND_SPECS = [
     cmd("batch", "Run multiple plexer commands via ';;'-separated inline args, bare file:span/cmd:arg shorthands, --files, --stdin/heredoc, or JSON arrays", [pos("payload", { variadic: true, optional: true })], [
         bf("stdin", "--stdin", "read batch commands or JSON payload from stdin"), s("maxBytes", "--max-bytes", "stdout water-fill cap in bytes (default 8800)"),
         s("maxLines", "--max-lines", "max lines per read span (forwarded to read ops)"),
+        bf("full", "--full", "forward --full to read/view ops and widen batch cap"),
         ...["read", "view", "grep", "skeleton", "callers", "ask", "blast"].map((k) => r(k, `--${k}`, `add a ${k} op to the batch`, { default: [], noSplitCommas: true })),
         r("files", "--files", "add file or file:span read targets to the batch", { default: [], noSplitCommas: true }),
         OPT_JSON,
@@ -89,9 +91,15 @@ const COMMAND_SPECS = [
     cmd("rename", "Graph-guided, scope-bound multi-file symbol rename (`<file:symbol>` or unambiguous `<symbol>`) with AST syntax guard", [pos("oldName", { required: true }), pos("newName", { required: true })], [
         OPT_IN, ...pair("lsp", "--lsp", "--no-lsp", "fuse live LSP references (auto-warms if cold)", "skip opportunistic warm LSP fusion", undefined),
         bf("apply", "--apply", "apply rename directly (default behavior)"),
+        bf("test", "--test", "run graph-coupled tests after applying"),
+        bf("rollbackOnFail", "--rollback-on-fail", "revert all files if --test fails"),
         OPT_DRY_RUN, OPT_JSON, ...OPT_REFRESH,
     ]),
-    cmd("move", "Move a file or directory and update AST imports/requires and doc/manifest/workflow/asset links", [pos("src", { required: true }), pos("dst", { required: true })], [bf("apply", "--apply", "apply move directly (default behavior)"), OPT_DRY_RUN, OPT_JSON, ...OPT_REFRESH]),
+    cmd("move", "Move a file or directory and update AST imports/requires and doc/manifest/workflow/asset links", [pos("src", { required: true }), pos("dst", { required: true })], [
+        bf("apply", "--apply", "apply move directly (default behavior)"),
+        bf("test", "--test", "run graph-coupled tests after applying"),
+        OPT_DRY_RUN, OPT_JSON, ...OPT_REFRESH,
+    ]),
     cmd("callers", "Who calls/references a symbol (callees for --direction out; impact for --depth 2)", [pos("symbols", { variadic: true, required: true })], [
         s("direction", "--direction", "edge direction: in (callers) or out (callees)"), s("depth", "--depth", "transitive hop depth or 'all'", { short: "-d" }),
         s("limit", "--limit", "max hits per matched symbol", { short: "-n" }), ...OPT_SOURCE, ...OPT_FULL,
@@ -170,17 +178,22 @@ const COMMAND_SPECS = [
     ]),
     cmd("grep", "Regex/literal search over indexed files grouped by enclosing symbol ($0, offline)", [pos("patterns", { variadic: true, required: true })], [
         bf("ignoreCase", "--ignore-case", "case-insensitive match", { short: "-i" }), bf("fixed", "--fixed", "literal string match", { short: "-F" }),
+        bf("extendedRegexp", "--extended-regexp", "extended regex (default; accepted for rg/grep parity)", { short: "-E" }),
+        bf("lineNumber", "--line-number", "show line numbers (default; accepted for rg/grep parity)", { short: "-n" }),
+        r("regexp", "--regexp", "search pattern (repeatable, like rg/grep -e)", { short: "-e", noSplitCommas: true }),
         bf("wordRegexp", "--word-regexp", "whole word/identifier boundaries only", { short: "-w" }),
         bf("filesWithMatches", "--files-with-matches", "print only matching file paths", { short: "-l" }),
         bf("count", "--count", "print per-file match counts", { short: "-c" }), s("maxCount", "--max-count", "stop matching a file after N hits", { short: "-m" }),
         s("afterContext", "--after-context", "trailing context lines", { short: "-A" }), s("beforeContext", "--before-context", "leading context lines", { short: "-B" }),
         s("context", "--context", "surrounding context lines", { short: "-C" }), r("ext", "--ext", "filter by file extension (e.g. .ts,.luau)"),
+        v("path", "--path", "alias for --in (narrow to paths under prefix)"),
         s("maxLines", "--max-lines", "cap rendered output lines"), s("maxBytes", "--max-bytes", "cap rendered output bytes"),
         ...OPT_SOURCE, ...OPT_FULL, OPT_IN, OPT_JSON, ...OPT_REFRESH,
     ], { allowDashPositionals: true }),
     cmd("map", "Token-budgeted repo orientation — directory clusters and hubs (optionally scoped to [path])", [pos("pathOrDir", { optional: true })], [
         OPT_IN, s("maxDirs", "--max-dirs", "max directory entries shown (default 16)"), s("limit", "--limit", "alias for --max-dirs", { short: "-n" }),
         s("maxLines", "--max-lines", "alias for --max-dirs"), s("depth", "--depth", "directory grouping depth hint"),
+        bf("clusters", "--clusters", "include subsystem community clusters and cross-cluster bridges"),
         bf("churn", "--churn", "include git commit churn hotspots"), s("since", "--since", "git history window for --churn"), OPT_JSON, ...OPT_REFRESH,
     ], { aliases: ["tree", "ls", "files", "overview"] }),
     cmd("dossier", "Compact verified repo dossier: test/build/lint commands, ecosystems, top dirs, and hub files", [pos("dir", { optional: true })], [bf("force", "--force", "rebuild dossier from disk"), OPT_JSON, ...OPT_REFRESH]),
@@ -201,7 +214,9 @@ const COMMAND_SPECS = [
         bf("listAgents", "--list-agents", "list known agent ids"), nb("statusline", "--no-statusline", "skip Claude statusLine"),
         ...OPT_SETUP_COMMON,
     ]),
-    cmd("setup", "Install global plexer binary symlink, skill links, and hooks — alias for `plexer init --global`", [], OPT_SETUP_COMMON),
+    cmd("setup", "Install or repair global integrations, or check Codex and Antigravity configuration", [], [
+        ...OPT_SETUP_COMMON, bf("check", "--check", "inspect Codex and Antigravity without writing files"), OPT_JSON,
+    ]),
     cmd("uninstall", "Remove every file and config entry plexer has written to this repo", [pos("dir", { optional: true, default: "." })], [
         bf("yes", "--yes", "actually remove files", { short: "-y" }), OPT_DRY_RUN, bf("keepCache", "--keep-cache", "keep plexer/ cache"),
         nb("global", "--no-global", "leave out-of-repo files alone"), OPT_JSON,
@@ -211,6 +226,14 @@ const COMMAND_SPECS = [
         s("maxBytes", "--max-bytes", "max compressed stdout bytes"), s("sh", "--sh", "shell command string via sh/bash -c"), s("b64", "--b64", "base64-encoded shell command string"),
     ], { passThrough: true }),
     cmd("config", "Get, set, or reset middleware token-economy configuration", [pos("action", { optional: true, default: "get" }), pos("key", { optional: true }), pos("value", { optional: true })], [bf("global", "--global", "use global ~/.config/plexer/config.json", { short: "-g" }), OPT_JSON]),
+    cmd("learn", "Store, list, or remove graph-anchored local learnings (scoped to file/symbol)", [pos("action", { optional: true, default: "list" }), pos("args", { variadic: true, optional: true })], [
+        s("file", "--file", "anchor file or directory path"),
+        s("scope", "--scope", "alias for --file"),
+        s("symbol", "--symbol", "anchor symbol name"),
+        s("kind", "--kind", "learning kind: invariant | pitfall | decision | note", { default: "note" }),
+        s("limit", "--limit", "max learnings to list (default 50)", { short: "-n" }),
+        OPT_JSON,
+    ]),
 ];
 
 const COMMAND_BY_NAME = new Map();
@@ -270,10 +293,11 @@ function parseGlobalOptionAt(args, i, globalOpts) {
     for (const [flag, key] of [["--dir", "dir"], ["--session", "session"]]) {
         if (tok === flag || tok.startsWith(`${flag}=`)) {
             const eq = tok.indexOf("=");
-            if (eq > 0) { globalOpts[key] = tok.slice(eq + 1); return i + 1; }
-            if (i + 1 >= args.length) return { error: `option '${tok}' requires a value` };
-            globalOpts[key] = args[i + 1];
-            return i + 2;
+            const val = eq > 0 ? tok.slice(eq + 1) : (i + 1 < args.length ? args[i + 1] : undefined);
+            if (val === undefined) return { error: `option '${tok}' requires a value` };
+            if (key === "dir" && !val.trim()) return { error: "option '--dir' requires a non-empty value" };
+            globalOpts[key] = val;
+            return eq > 0 ? i + 1 : i + 2;
         }
     }
     return null;
@@ -288,7 +312,11 @@ function formatRootHelp(version = "") {
         "  --no-daemon       skip local plexerd socket fast-path",
         "  -v, --version     output the version number",
         "  -h, --help        display help for command", "", "Commands:",
-        ...COMMAND_SPECS.filter((sp) => sp.name !== "_batch").map((sp) => `  ${`${sp.name}${sp.aliases?.length ? ` (${sp.aliases.join(", ")})` : ""}`.padEnd(20)}${sp.description}`),
+        ...COMMAND_SPECS.filter((sp) => sp.name !== "_batch").map((sp) => {
+            const label = `${sp.name}${sp.aliases?.length ? ` (${sp.aliases.join(", ")})` : ""}`;
+            const gap = label.length >= 22 ? "  " : " ".repeat(24 - label.length);
+            return `  ${label}${gap}${sp.description}`;
+        }),
     ].join("\n")}\n`;
 }
 
@@ -326,7 +354,8 @@ function applyLongOrShortOption(opt, rawInlineVal, ctx) {
     const splitCommas = opt.noSplitCommas ? false : opt.key !== "extensions";
     pushRepeatableValues(opts, opt.key, val, splitCommas);
     if (opt.type === "variadic" && rawInlineVal === null) {
-        const neededReqPos = Math.max(0, (spec.positionals ?? []).filter((p) => p.required).length - positionals.length);
+        const hasGrepRegexp = spec.name === "grep" && Array.isArray(opts.regexp) && opts.regexp.length > 0;
+        const neededReqPos = Math.max(0, (spec.positionals ?? []).filter((p) => p.required && !hasGrepRegexp).length - positionals.length);
         while (nextIdx < args.length) {
             const cand = args[nextIdx];
             if (cand === "--" || cand.startsWith("-")) break;
@@ -349,17 +378,29 @@ function tryConsumeShortClusterOrAttached(tok, ctx) {
     const firstOpt = lookup.byShort.get(`-${tok[1]}`);
     if (!firstOpt) return null;
     if (firstOpt.type !== "bool") return applyLongOrShortOption(firstOpt, tok.slice(2), ctx);
-    const chars = tok.slice(1).split("");
-    if (chars.some((ch) => lookup.byShort.get(`-${ch}`)?.type !== "bool")) return null;
-    for (const ch of chars) {
-        const opt = lookup.byShort.get(`-${ch}`);
+    const boolOpts = [];
+    for (let k = 1; k < tok.length; k++) {
+        const opt = lookup.byShort.get(`-${tok[k]}`);
+        if (!opt) return null;
+        if (opt.type === "bool") {
+            boolOpts.push(opt);
+            continue;
+        }
+        for (const bo of boolOpts) {
+            state.explicitOpts.add(bo.key);
+            state.opts[bo.key] = !bo.negates;
+        }
+        const attached = k + 1 < tok.length ? tok.slice(k + 1) : null;
+        return applyLongOrShortOption(opt, attached, ctx);
+    }
+    for (const opt of boolOpts) {
         state.explicitOpts.add(opt.key);
         state.opts[opt.key] = !opt.negates;
     }
     return i + 1;
 }
 
-function finalizePositionals(spec, positionals) {
+function finalizePositionals(spec, positionals, opts = {}) {
     const defs = spec.positionals ?? [];
     if (defs.length === 0) return { positionals };
     if (!defs.some((d) => d.variadic)) {
@@ -368,7 +409,8 @@ function finalizePositionals(spec, positionals) {
         return { positionals: defs.map((d, idx) => (positionals[idx] !== undefined ? positionals[idx] : d.default)) };
     }
     const reqDef = defs.find((d) => d.required);
-    if (reqDef && positionals.length === 0) return { error: `missing required argument '${reqDef.name}'` };
+    const satisfiedByRegexp = spec.name === "grep" && Array.isArray(opts.regexp) && opts.regexp.length > 0;
+    if (reqDef && positionals.length === 0 && !satisfiedByRegexp) return { error: `missing required argument '${reqDef.name}'` };
     return { positionals };
 }
 
@@ -392,13 +434,26 @@ function parseRawPassthrough(spec, invokedName, restArgs, globalOpts) {
     };
 }
 
+function hintForSpec(spec) {
+    if (spec.name === "refactor") {
+        return "\n  hint: plexer refactor change-signature <file:sym|sym> --add-param 'p = v' --pass-arg 'v' --apply | split-file <file> --symbols a,b --to <dst> --apply | prune-dead --apply | extract <file:Lx-Ly> <name> --apply";
+    }
+    if (spec.name === "move") {
+        return "\n  hint: plexer move <src> <dst> [--test] [--dry-run]";
+    }
+    return "";
+}
+
 export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), version = "" } = {}) {
     const args = Array.isArray(rawArgv) ? rawArgv.slice(2).map((x) => String(x ?? "")) : [];
     const globalOpts = { dir: undefined, session: undefined, daemon: true };
     let cmdIdx = -1;
     for (let i = 0; i < args.length;) {
         const tok = args[i];
-        if (tok === "--") break;
+        if (tok === "--") {
+            if (i + 1 < args.length) return { type: "error", code: 1, message: `✗ unexpected '--' before command '${args[i + 1]}'` };
+            break;
+        }
         if (tok === "-h" || tok === "--help") return { type: "help", command: null, text: formatRootHelp(version) };
         if (tok === "-v" || tok === "-V" || tok === "--version") return { type: "version", version };
         const gNext = parseGlobalOptionAt(args, i, globalOpts);
@@ -439,24 +494,13 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
                 i = res; continue;
             }
             if (spec.passThrough || spec.allowDashPositionals) { state.positionals.push(tok); i++; continue; }
-            const optHint = spec.name === "refactor"
-                ? "\n  hint: plexer refactor change-signature <file:sym|sym> --add-param 'p = v' --pass-arg 'v' --apply | split-file <file> --symbols a,b --to <dst> --apply | prune-dead --apply | extract <file:Lx-Ly> <name> --apply"
-                : spec.name === "move"
-                    ? "\n  hint: plexer move <src> <dst> [--dry-run]"
-                    : "";
-            return { type: "error", code: 1, message: `✗ unknown option '${tok}'${optHint}` };
+            return { type: "error", code: 1, message: `✗ unknown option '${tok}'${hintForSpec(spec)}` };
         }
         state.positionals.push(tok); i++;
     }
-    const fin = finalizePositionals(spec, state.positionals);
+    const fin = finalizePositionals(spec, state.positionals, state.opts);
     if (fin.error) {
-        const argHint = spec.name === "refactor"
-            ? "\n  hint: plexer refactor change-signature <file:sym|sym> --add-param 'p = v' --pass-arg 'v' --apply | split-file <file> --symbols a,b --to <dst> --apply | prune-dead --apply | extract <file:Lx-Ly> <name> --apply"
-            : spec.name === "move"
-                ? "\n  hint: plexer move <src> <dst> [--dry-run]"
-                : "";
-        return { type: "error", code: 1, message: `✗ ${fin.error}${argHint}` };
+        return { type: "error", code: 1, message: `✗ ${fin.error}${hintForSpec(spec)}` };
     }
-    if (state.opts.raw && spec.name !== "exec") state.opts.full = true;
     return { type: "run", command: spec.name, invokedName, globalOpts, opts: state.opts, positionals: fin.positionals, restArgs, explicitOpts: state.explicitOpts };
 }

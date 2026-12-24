@@ -34,19 +34,22 @@ export async function executeDiffAction(ctx, dirArg, opts) {
         const results = [];
         for (const r of wsCtx.repos) {
             try {
-                const res = await computeSemanticDiff(r.dir, { base: opts.base, contextDir: globalDir, depth });
+                const res = await computeSemanticDiff(r.dir, { base: opts.base, contextDir: undefined, depth });
                 results.push({ repo: r.label, ...res });
             } catch (err) {
                 results.push({ repo: r.label, ok: false, error: err instanceof Error ? err.message : String(err) });
             }
         }
+        const hasError = results.some((r) => r.ok === false || Boolean(r.error));
         if (opts.json) {
             ctx.outLine(JSON.stringify({ workspace: true, repos: results, ...(wsCtx.missing.length ? { missing: wsCtx.missing } : {}) }, null, 2));
+            if (hasError) ctx.exit(1);
             return;
         }
         const perRepoBytes = Math.max(512, Math.floor(maxBytes / Math.max(1, results.length)));
         const sections = results.map((r) => `## ${r.repo}/\n${r.error ? `✗ ${r.error}` : formatSemanticDiff(r, { maxBytes: perRepoBytes }).trimEnd()}`);
         ctx.outLine(sections.join("\n\n"));
+        if (hasError) ctx.exit(1);
         return;
     }
     const res = await computeSemanticDiff(root, { base: opts.base, contextDir: globalDir, depth });
@@ -97,7 +100,7 @@ export async function executeTestAction(ctx, targetsArg, opts) {
             const repoTargets = [...(byRepo.get(r.label) ?? []), ...unprefixed];
             const res = await runImpactTests(r.dir, {
                 base: opts.base, targets: repoTargets, all: Boolean(opts.all), strict: Boolean(opts.strict),
-                dryRun: Boolean(opts.dryRun), contextDir: globalDir, maxBytes, timeoutMs,
+                dryRun: Boolean(opts.dryRun), contextDir: undefined, maxBytes, timeoutMs,
             });
             if (res.exitCode && !exitCode) exitCode = res.exitCode;
             results.push({ repo: r.label, ...res });
@@ -154,7 +157,7 @@ export async function executePackAction(ctx, targetArgs, opts) {
         const dm = wsCtx.matchRepoLabelPrefix(normTarget, wsCtx.repos.map((r) => r.label));
         const dr = dm?.rest ? wsCtx.repos.find((r) => r.label === dm.label) : null;
         if (dr) {
-            const pack = compileTaskPack(dr.dir, dm.rest, { mode, budgetBytes, contextDir: globalDir });
+            const pack = compileTaskPack(dr.dir, dm.rest, { mode, budgetBytes, contextDir: undefined, json: Boolean(opts.json) });
             const out = { repo: dr.label, ...pack };
             if (opts.json) { ctx.outLine(JSON.stringify(out, null, 2)); return; }
             ctx.outLine(formatTaskPack(pack, { maxBytes: budgetBytes }));
@@ -162,7 +165,7 @@ export async function executePackAction(ctx, targetArgs, opts) {
         }
         const matched = [];
         for (const r of wsCtx.repos) {
-            const pack = compileTaskPack(r.dir, targetOrQuery, { mode, budgetBytes, contextDir: globalDir });
+            const pack = compileTaskPack(r.dir, targetOrQuery, { mode, budgetBytes, contextDir: undefined, json: Boolean(opts.json) });
             if (pack.targets?.length > 0) matched.push({ label: r.label, pack });
         }
         const exactOnly = matched.filter((m) => m.pack.resolution && m.pack.resolution.startsWith("exact_"));
@@ -191,7 +194,7 @@ export async function executePackAction(ctx, targetArgs, opts) {
         ctx.outLine(chosen.map((m) => `## ${m.label}/\n${formatTaskPack(m.pack, { maxBytes: perRepoBudget }).trimEnd()}`).join("\n\n"));
         return;
     }
-    const pack = compileTaskPack(root, targetOrQuery, { mode, budgetBytes, contextDir: globalDir });
+    const pack = compileTaskPack(root, targetOrQuery, { mode, budgetBytes, contextDir: globalDir, json: Boolean(opts.json) });
     if (opts.json) { ctx.outLine(JSON.stringify(pack, null, 2)); return; }
     ctx.outLine(formatTaskPack(pack, { maxBytes: budgetBytes }));
 }
@@ -301,7 +304,7 @@ export async function executeTraceAction(ctx, targetArg, opts) {
         const dm = wsCtx.matchRepoLabelPrefix(normTarget, wsCtx.repos.map((r) => r.label));
         const dr = dm?.rest ? wsCtx.repos.find((r) => r.label === dm.label) : null;
         if (dr) {
-            const g = loadGraphCached(contextDirFor(dr.dir, globalDir));
+            const g = loadGraphCached(contextDirFor(dr.dir));
             if (!g) { ctx.errLine(`✗ no graph found for workspace repo "${dr.label}"`); ctx.exit(1); return; }
             const res = traceExecutionFlow(g, dm.rest, { direction, depth, maxPaths });
             const out = { repo: dr.label, ...res };
@@ -312,7 +315,7 @@ export async function executeTraceAction(ctx, targetArg, opts) {
         }
         const matched = [];
         for (const r of wsCtx.repos) {
-            const g = loadGraphCached(contextDirFor(r.dir, globalDir));
+            const g = loadGraphCached(contextDirFor(r.dir));
             if (!g) continue;
             const res = traceExecutionFlow(g, target, { direction, depth, maxPaths });
             if (res.ok) matched.push({ label: r.label, res });

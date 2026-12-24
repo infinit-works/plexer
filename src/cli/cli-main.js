@@ -25,7 +25,7 @@ const COMMAND_HANDLERS = {
     rename: async (ctx, p, o) => (await import("./commands/edit.js")).executeRenameAction(ctx, p[0], p[1], o),
     move: async (ctx, p, o) => (await import("./commands/edit.js")).executeMoveAction(ctx, p[0], p[1], o),
     refactor: async (ctx, p, o) => (await import("./commands/edit.js")).executeRefactorAction(ctx, p[0], p[1], p[2], o),
-    batch: async (ctx, p, o) => (await import("./commands/admin.js")).executeBatchAction(ctx, p, o),
+    batch: async (ctx, p, o, parsed) => (await import("./commands/admin.js")).executeBatchAction(ctx, p, o, parsed.invokedName === "_batch"),
     health: async (ctx, _p, o, parsed) => (await import("./commands/admin.js")).executeHealthAction(ctx, parsed.restArgs, o),
     build: async (ctx, p, o) => (await import("./commands/admin.js")).executeBuildCommand(ctx, p[0], o),
     check: async (ctx, p, o) => (await import("./commands/admin.js")).executeCheckCommand(ctx, p[0], o),
@@ -36,6 +36,7 @@ const COMMAND_HANDLERS = {
     uninstall: async (ctx, p, o) => (await import("./commands/admin.js")).executeRetractCommand(ctx, p[0], o),
     exec: async (ctx, p, o) => (await import("./commands/admin.js")).executeExecAction(ctx, p, o),
     config: async (ctx, p, o) => (await import("./commands/admin.js")).executeConfigAction(ctx, p[0], p[1], p[2], o),
+    learn: async (ctx, p, o) => (await import("./commands/admin.js")).executeLearnAction(ctx, p, o),
 };
 
 export async function runCli(argv = process.argv, ioCtx = null) {
@@ -50,5 +51,15 @@ export async function runCli(argv = process.argv, ioCtx = null) {
     if (parsed.type === "version") return ctx.outLine(currentVersion);
     if (parsed.type === "help") return ctx.writeOut(parsed.text);
     if (parsed.type === "error") { ctx.errLine(parsed.message); ctx.exit(parsed.code ?? 1); return; }
-    await COMMAND_HANDLERS[parsed.command]?.(ctx, parsed.positionals, parsed.opts, parsed);
+    try {
+        await COMMAND_HANDLERS[parsed.command]?.(ctx, parsed.positionals, parsed.opts, parsed);
+    } catch (err) {
+        if (err && typeof err === "object" && Number.isInteger(err.exitCode)) {
+            if (parsed.opts?.json) ctx.outLine(JSON.stringify(err.cliJson ?? { error: err.message }, null, 2));
+            else if (err.message) ctx.errLine(err.message);
+            ctx.exit(err.exitCode);
+            return;
+        }
+        throw err;
+    }
 }

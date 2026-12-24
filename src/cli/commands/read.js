@@ -81,18 +81,34 @@ export async function executeAskAction(ctx, queriesArg, opts) {
     if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, askGlobalDir)) {
         const { runWorkspaceAsk } = await import("../../workspace/workspace-cli.js");
         const sessionId = ctx.getSessionId();
-        const { readEngineSession, saveAgyContext } = await loadSessionStoreHelpers();
+        const { readEngineSession, saveAgyContext } = await loadSessionStoreHelpers(dir);
         const agyState = !opts.full && sessionId && !opts.json ? readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache }) : null;
-        try {
-            await ctx.runExternal(() => {
+        if (opts.json && queries.length > 1) {
+            const { federateAsk } = await import("../../workspace/workspace.js");
+            const out = [];
+            try {
                 for (const query of queries) {
-                    runWorkspaceAsk(dir, askGlobalDir, query, {
-                        limit: limitOpt, source: useSource, full: opts.full, in: inOpt, graphRank: opts.graphRank, json: opts.json, ...sem, seenSpans: agyState?.seenSpans ?? null,
-                    });
+                    out.push(federateAsk(dir, askGlobalDir, query, {
+                        limit: limitOpt, source: useSource, full: opts.full, in: inOpt, graphRank: opts.graphRank, ...sem,
+                    }));
                 }
-            });
-            if (agyState && sessionId) saveAgyContext(sessionId, agyState, { sessionCache: ctx.io.sessionCache });
-        } catch (err) { ctx.errLine(`✗ ${err instanceof Error ? err.message : String(err)}`); ctx.exit(1); }
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                ctx.outLine(JSON.stringify({ error: msg }, null, 2));
+                ctx.exit(1);
+                return;
+            }
+            ctx.outLine(JSON.stringify(out, null, 2));
+            return;
+        }
+        await ctx.runExternal(() => {
+            for (const query of queries) {
+                runWorkspaceAsk(dir, askGlobalDir, query, {
+                    limit: limitOpt, source: useSource, full: opts.full, in: inOpt, graphRank: opts.graphRank, json: opts.json, ...sem, seenSpans: agyState?.seenSpans ?? null,
+                });
+            }
+        });
+        if (agyState && sessionId) saveAgyContext(sessionId, agyState, { sessionCache: ctx.io.sessionCache });
         return;
     }
 
@@ -114,29 +130,41 @@ export async function executeAskAction(ctx, queriesArg, opts) {
 
     if (opts.json) return ctx.outLine(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
     const sessionId = ctx.getSessionId();
-    let renderResults = results;
+    let renderResults = results, commitSeen;
     if (sessionId) {
-        const [{ readEngineSession, saveAgyContext }, { applySeenSpansFilter, recordRetrievalSpans }] = await Promise.all([loadSessionStoreHelpers(), import("../../util/spans.js")]);
+        const [{ readEngineSession, saveAgyContext }, { applySeenSpansFilter, recordRetrievalSpans }] = await Promise.all([loadSessionStoreHelpers(dir), import("../../util/spans.js")]);
         const agyState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
         const hadSeenSpans = Boolean(agyState.seenSpans && typeof agyState.seenSpans === "object");
-        agyState.seenSpans = hadSeenSpans ? agyState.seenSpans : {};
+        const seen = hadSeenSpans ? agyState.seenSpans : {};
+        // Deduplicate within a query list without committing excerpts the budget may drop.
+        const pending = queries.length > 1 && !opts.full ? { ...seen } : seen;
         let spansChanged = !hadSeenSpans;
         renderResults = results.map((r) => {
-            const { ask: filtered } = !opts.full ? applySeenSpansFilter(r, agyState.seenSpans) : { ask: r };
-            if (recordRetrievalSpans(agyState.seenSpans, r)) spansChanged = true;
+            const { ask: filtered } = !opts.full ? applySeenSpansFilter(r, pending) : { ask: r };
+            if (recordRetrievalSpans(pending, r)) spansChanged = true;
             return filtered;
         });
-        if (spansChanged) {
+        if (spansChanged) commitSeen = (kept) => {
+            if (kept < results.length) {
+                for (let i = 0; i < kept; i++) recordRetrievalSpans(seen, results[i]);
+                agyState.seenSpans = seen;
+            } else agyState.seenSpans = pending;
             saveAgyContext(sessionId, agyState, { sessionCache: ctx.io.sessionCache });
-        }
+        };
     }
     const rendered = renderResults.map((r) => askMod.formatAsk(r).trimEnd());
+    let kept = rendered.length;
     if (queries.length > 1 && !opts.full) {
-        for (let i = renderResults.length - 1; i >= 1 && Buffer.byteLength(rendered.join("\n\n"), "utf8") > 7800; i--) {
+        let bytes = rendered.reduce((sum, text) => sum + Buffer.byteLength(text) + 2, -2);
+        while (kept > 1 && bytes > 7800) {
+            const i = --kept;
+            bytes -= Buffer.byteLength(rendered[i]);
             for (const h of renderResults[i].hits ?? []) delete h.code;
             rendered[i] = askMod.formatAsk(renderResults[i]).trimEnd();
+            bytes += Buffer.byteLength(rendered[i]);
         }
     }
+    commitSeen?.(kept);
     ctx.writeOut(`${rendered.join("\n\n")}\n`);
 }
 
@@ -182,8 +210,8 @@ export async function executeSkeletonAction(ctx, filesArg, opts) {
     const [{ skeleton, formatSkeleton }, { readWorkspaceMeta }] = await Promise.all([import("../../ask/skeleton.js"), import("../../context/workspace-path.js")]);
     const skelOpts = { allMatches: Boolean(opts.allMatches), contextDir: globalDir };
     const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
-    const runOne = isWs ? (f) => federateSkeleton(dir, globalDir, f, skelOpts) : (f) => skeleton(dir, f, skelOpts);
     const federateSkeleton = isWs ? (await import("../../workspace/workspace.js")).federateSkeleton : null;
+    const runOne = isWs ? (f) => federateSkeleton(dir, globalDir, f, skelOpts) : (f) => skeleton(dir, f, skelOpts);
     const cap = (r) => (limit && !opts.full && Array.isArray(r?.entries) && r.entries.length > limit ? { ...r, entries: r.entries.slice(0, limit), truncated: true } : r);
     const results = [];
     for (let i = 0; i < mappedFiles.length; i++) {
@@ -200,12 +228,12 @@ export async function executeSkeletonAction(ctx, filesArg, opts) {
     if (results.every((r) => !r.entries?.length && (r.note || r.error))) ctx.exit(1);
 }
 
-async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, snapshotState = null) {
+async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir, snapshotState = null) {
     if (!sessionId || !Array.isArray(r?.blocks)) return;
-    const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([loadSessionStoreHelpers(), import("../../util/spans.js")]);
+    const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([loadSessionStoreHelpers(dir), import("../../util/spans.js")]);
     const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
     st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
-    const overPipe = (agyPipeCap || process.env.ANTIGRAVITY_AGENT === "1") && rendered && Buffer.byteLength(rendered, "utf8") > 9500;
+    const overPipe = agyPipeCap && rendered && Buffer.byteLength(rendered, "utf8") > 9500;
     let touched = false;
     if (snapshotState?.readSnapshots) {
         st.readSnapshots = snapshotState.readSnapshots;
@@ -251,17 +279,20 @@ function buildFoldArgsFromSpans(spansArg, opts) {
 }
 
 async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
-    const dir = ctx.queryRoot("."), globalDir = ctx.getGlobalDir();
-    const { fileArg, focus, lineRanges } = buildFoldArgsFromSpans(spansArg, opts);
+    const { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
+    const dir = ctx.queryRoot(dirArg), globalDir = ctx.getGlobalDir();
+    const { fileArg, focus, lineRanges } = buildFoldArgsFromSpans(rawList, opts);
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: fileArg ? [fileArg] : [] });
     const r = (await import("../../ask/fold.js")).buildFoldedFileView(dir, fileArg, { contextDir: globalDir, focus, lines: lineRanges.length ? lineRanges : undefined });
-    if (r.error) { ctx.errLine(r.error); ctx.exit(1); }
+    if (r.error) { ctx.errLine(r.error); ctx.exit(1); return; }
     if (opts.json) return ctx.outLine(JSON.stringify(r, null, 2));
-    ctx.outLine(maxBytes ? truncateFenceSafeBytes(r.text, maxBytes) : r.text);
+    const rendered = maxBytes ? truncateFenceSafeBytes(r.text, maxBytes - 1, { footer: "… [truncated]" }) : r.text;
+    ctx.outLine(rendered);
+    if (rendered !== r.text || (ctx.io.antigravityPipeCap && r.renderedBytes + 1 > 9500)) return;
     const sessionId = ctx.getSessionId();
     if (sessionId && r.expandedRanges?.length) {
         try {
-            const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([loadSessionStoreHelpers(), import("../../util/spans.js")]);
+            const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([loadSessionStoreHelpers(dir), import("../../util/spans.js")]);
             const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
             if (st) {
                 st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
@@ -298,18 +329,30 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
             ctx.outLine(res.text);
             return;
         }
+        if (opts.query || opts.section) {
+            ctx.errLine(`✗ --query/--section only applies to plexer exec spill log files (got "${spillCandidate}")`);
+            ctx.exit(1);
+            return;
+        }
     }
     if (opts.skeleton) {
         const files = (Array.isArray(spansArg) ? spansArg : [spansArg]).flatMap((s) => String(s).split(",")).map((s) => parseSpanSpec(s)?.file || s.trim()).filter(Boolean);
         return executeSkeletonAction(ctx, files, opts);
     }
     const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
-    const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
+    const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? (ctx.io.batchMaxBytes || undefined);
     if (shouldRouteToFoldedView(spansArg, opts, isViewAlias)) return executeFoldedView(ctx, spansArg, opts, maxBytes);
 
     let { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
-    if (!opts.fold && Array.isArray(opts.lines) && opts.lines.length > 0 && rawList.length === 1 && !parseSpanSpec(rawList[0])?.hasExplicitRange) {
-        rawList = opts.lines.map((rng) => `${rawList[0]}:${String(rng).trim()}`);
+    if (!opts.fold && Array.isArray(opts.lines) && opts.lines.length > 0) {
+        if (rawList.length > 1) {
+            ctx.errLine("✗ --lines requires a single file target when not using --fold");
+            ctx.exit(1);
+            return;
+        }
+        if (rawList.length === 1 && !parseSpanSpec(rawList[0])?.hasExplicitRange) {
+            rawList = opts.lines.map((rng) => `${rawList[0]}:${String(rng).trim()}`);
+        }
     }
     const dir = ctx.queryRoot(dirArg), globalDir = ctx.getGlobalDir();
     rawList = rawList.map((sp) => mapCwdRelativeTarget(ctx, dir, sp, true));
@@ -323,7 +366,7 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     let sessionState = null, readSnapshots = null, sessionTurn = null, maxTurnGap = undefined;
     if (sessionId) {
         try {
-            const { readEngineSession } = await loadSessionStoreHelpers();
+            const { readEngineSession } = await loadSessionStoreHelpers(dir);
             sessionState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
             if (sessionState && typeof sessionState === "object") {
                 sessionState.readSnapshots = sessionState.readSnapshots && typeof sessionState.readSnapshots === "object" ? sessionState.readSnapshots : {};
@@ -339,8 +382,11 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
             }
         } catch { /* non-fatal */ }
     }
+    const allowSeenStub = !opts.full && !opts.json && Boolean(sessionState?.seenSpans) && (Boolean(ctx.io.inBatch) || rawList.length >= 2);
     const readOpts = {
         full: Boolean(opts.full), callers: Boolean(opts.callers),
+        ...(opts.hashes ? { hashes: true } : {}),
+        ...(allowSeenStub ? { seenSpans: sessionState.seenSpans, seenMtimes: sessionState.seenMtimes, seenVersions: sessionState.seenVersions, allowSeenStub: true } : {}),
         ...(readSnapshots ? { readSnapshots, sessionTurn, ...(maxTurnGap !== undefined ? { maxTurnGap } : {}) } : {}),
         ...(limit !== undefined ? { limit } : {}), ...(maxBytes !== undefined ? { maxBytes } : {}), antigravityPipeCap: agyPipeCap,
     };
@@ -348,7 +394,7 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
         ? (await import("../../workspace/workspace.js")).federateRead(dir, globalDir, rawList, readOpts)
         : readSpans(dir, rawList, { contextDir: globalDir, ...readOpts });
     const rendered = opts.json ? "" : formatReadSpans(r);
-    await recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, readSnapshots ? { readSnapshots, readTurn: sessionTurn } : null);
+    await recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir, readSnapshots ? { readSnapshots, readTurn: sessionTurn } : null);
     if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
     else ctx.writeOut(rendered);
     if (r.blocks.every((b) => b.error)) ctx.exit(1);

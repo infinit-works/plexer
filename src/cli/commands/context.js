@@ -3,7 +3,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { contextDirFor } from "../../context/node-file.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../graph/root.js";
 import { readCurrentVersion } from "../../util/cli-meta.js";
@@ -30,21 +30,29 @@ export function cachedNearestPlexerRoot(dirPath, globalDir) {
 }
 
 const resolveSessionIdFromEnv = (env = process.env) =>
-    env.PLEXER_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_SESSION_ID || env.CURSOR_TRACE_ID || null;
+    env.PLEXER_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CURSOR_TRACE_ID || null;
 
-export async function loadSessionStoreHelpers() {
+export async function loadSessionStoreHelpers(root = null) {
     try {
         const mod = await import("../../hooks/agy-context.js");
-        if (mod?.readEngineSession && mod?.saveAgyContext) return mod;
+        if (!root) return mod;
+        const { invalidateSpanIfModified, stampSeenMtime } = await import("../../util/spans.js");
+        const dirs = [root];
+        return {
+            readEngineSession(sid, opts) {
+                const state = mod.readEngineSession(sid, opts);
+                for (const file of Object.keys(state.seenSpans ?? {})) invalidateSpanIfModified(state, file, dirs);
+                return state;
+            },
+            saveAgyContext(sid, state, opts) {
+                for (const file of Object.keys(state.seenSpans ?? {})) {
+                    if (state.seenMtimes?.[file] == null) stampSeenMtime(state, file, dirs);
+                }
+                mod.saveAgyContext(sid, state, opts);
+            },
+        };
     } catch { /* ignore */ }
     return { readEngineSession: () => ({ seenSpans: {} }), saveAgyContext: () => {} };
-}
-
-async function triggerBgSyncCompat(root) {
-    try {
-        const mod = await import("../../hooks/engine/post-tool.js");
-        if (typeof mod?.triggerBackgroundSync === "function") mod.triggerBackgroundSync(root);
-    } catch { /* non-fatal */ }
 }
 
 function createIoContext(ioCtx = null) {
@@ -52,13 +60,16 @@ function createIoContext(ioCtx = null) {
     const writeErr = ioCtx?.writeErr || ((chunk) => process.stderr.write(String(chunk ?? "")));
     return {
         isCaptured: Boolean(ioCtx?.isCaptured || ioCtx?.writeOut || ioCtx?.writeErr || ioCtx?.exit),
+        inBatch: Boolean(ioCtx?.inBatch),
+        batchMaxBytes: Number.isFinite(ioCtx?.batchMaxBytes) && ioCtx.batchMaxBytes > 0 ? ioCtx.batchMaxBytes : null,
         inDaemon: Boolean(ioCtx?.inDaemon),
         cwd: ioCtx?.cwd || process.cwd(),
         sessionId: ioCtx?.sessionId ?? null,
         sessionCache: ioCtx?.sessionCache ?? null,
         stdinText: typeof ioCtx?.stdinText === "string" ? ioCtx.stdinText : null,
         probeDrift: typeof ioCtx?.probeDrift === "function" ? ioCtx.probeDrift : null,
-        antigravityPipeCap: Boolean(ioCtx?.antigravityPipeCap),
+        checkedGraphs: ioCtx?.checkedGraphs,
+        antigravityPipeCap: ioCtx?.antigravityPipeCap !== undefined ? Boolean(ioCtx.antigravityPipeCap) : process.env.ANTIGRAVITY_AGENT === "1",
         skipIgnoredScan: Boolean(ioCtx?.skipIgnoredScan),
         skipPeelScopes: Boolean(ioCtx?.skipPeelScopes),
         cacheGet: typeof ioCtx?.cacheGet === "function" ? ioCtx.cacheGet : null,
@@ -132,7 +143,7 @@ export function resolveQueryRootDir(io, getGlobalDir, dir) {
         const resolved = resolve(io.cwd, dir);
         let isDir = false;
         try { isDir = statSync(resolved).isDirectory(); } catch { isDir = false; }
-        if (!isDir) { io.errLine(`✗ directory not found: ${dir}`); io.exit(1); }
+        if (!isDir) { io.errLine(`✗ directory not found: ${dir}`); io.exit(1); return resolved; }
         const { root, levels } = cachedNearestPlexerRoot(resolved, getGlobalDir());
         if (levels > 0) io.errLine(`[plexer] no plexer/ in ${dir} — answering from ${root}/plexer`);
         return root;
@@ -142,63 +153,46 @@ export function resolveQueryRootDir(io, getGlobalDir, dir) {
     return root;
 }
 
-function targetsIntersectDrift(root, targetPaths, drift) {
-    if (!drift || !targetPaths?.length) return false;
-    const dirty = [...(drift.changed ?? []), ...(drift.added ?? [])].map((p) => String(p).replace(/\\/g, "/").replace(/^\.\//, ""));
-    if (dirty.length === 0) return false;
-    return targetPaths.some((raw) => {
-        const spec = String(raw ?? "").trim();
-        if (!spec) return false;
-        const colonIdx = spec.lastIndexOf(":");
-        const filePart = colonIdx > 1 ? spec.slice(0, colonIdx) : spec;
-        const norm = (isAbsolute(filePart) ? relative(root, filePart) : filePart).replace(/\\/g, "/").replace(/^\.\//, "");
-        return norm && norm !== ".." && !norm.startsWith("../") && !norm.startsWith("..\\") && dirty.some((d) => d === norm || d.endsWith(`/${norm}`));
-    });
-}
-
-async function runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote, targetPaths = []) {
-    const outDir = contextDirFor(root, globalDir);
-    const [{ wiringPath }, { sqliteHasGraph }, { probeDrift, isClean, driftCount }] = await Promise.all([
-        import("../../context/node-file.js"), import("../../storage/sqlite-store.js"), import("../../graph/fingerprint.js"),
-    ]);
-    if (!sqliteHasGraph(outDir) && !existsSync(wiringPath(outDir))) return false;
-    const drift = io.probeDrift ? io.probeDrift(root, outDir) : probeDrift(root, outDir);
-    if (drift !== null && isClean(drift)) return true;
-    const intersects = targetsIntersectDrift(root, targetPaths, drift);
-    // Stale-while-revalidate: large drift (>3 files) refreshes asynchronously unless target intersects;
-    // even intersecting targets cap foreground wait to 250ms so grep/read never stall 6-19s.
-    if (!intersects && (drift === null || driftCount(drift) > 3)) {
-        if (!globalDir) void triggerBgSyncCompat(root);
-        return true;
-    }
-    const budgetMs = intersects ? 250 : 150;
-    let timedOut = false, timer = null;
-    const winner = await Promise.race([
-        ensureFreshGraph(root, { contextDir: globalDir, disabled: false }).catch(() => ({ timedOut: true })),
-        new Promise((res) => { timer = setTimeout(() => { timedOut = true; res({ timedOut: true }); }, budgetMs); timer.unref?.(); }),
-    ]);
-    if (timer) clearTimeout(timer);
-    if (winner?.timedOut || timedOut) { if (!globalDir) void triggerBgSyncCompat(root); return true; }
-    const note = refreshNote(winner);
-    if (note) io.errLine(note);
-    return true;
-}
-
-async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded = false, targetPaths = [] } = {}) {
+async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded = false, force = false } = {}) {
     if (opts.refresh === false) return;
     const globalDir = getGlobalDir(), root = resolve(io.cwd, dir);
-    const [{ readWorkspaceMeta }, { ensureFreshChildren, ensureFreshGraph, refreshNote }] = await Promise.all([
-        import("../../context/workspace-path.js"), import("../../graph/refresh.js"),
-    ]);
-    const ws = readWorkspaceMeta(root, globalDir);
-    if (ws) {
-        const note = refreshNote(await ensureFreshChildren(root, ws.children, { contextDir: globalDir, disabled: false }));
+    const outDir = contextDirFor(root, globalDir);
+    const graphKey = io.checkedGraphs && JSON.stringify([root, outDir]);
+    const forceExplicit = Boolean(force);
+    if (graphKey && !forceExplicit) {
+        if (io.checkedGraphs.has(graphKey)) return;
+        const inFlight = io.checkedGraphs._inFlight;
+        if (inFlight?.has(graphKey)) {
+            await inFlight.get(graphKey);
+            return;
+        }
+    }
+    const run = (async () => {
+        const [{ readWorkspaceMeta }, { ensureFreshChildren, ensureFreshGraph, refreshNote }] = await Promise.all([
+            import("../../context/workspace-path.js"), import("../../graph/refresh.js"),
+        ]);
+        const ws = readWorkspaceMeta(root, globalDir);
+        if (ws) {
+            const note = refreshNote(await ensureFreshChildren(root, ws.children, { contextDir: undefined, disabled: false }));
+            if (note) io.errLine(note);
+            return;
+        }
+        // A clean graph can serve subsequent reads in this batch. If changes cannot
+        // be bounded, finish the refresh before resolving any more symbols.
+        const result = await ensureFreshGraph(root, {
+            contextDir: globalDir, disabled: false, probeDrift: bounded ? io.probeDrift : null,
+        });
+        if (graphKey && (result.refreshed || !result.note)) io.checkedGraphs.add(graphKey);
+        const note = refreshNote(result);
         if (note) io.errLine(note);
+    })();
+    if (graphKey) {
+        const inFlight = (io.checkedGraphs._inFlight ??= new Map());
+        inFlight.set(graphKey, run);
+        try { await run; } finally { if (inFlight.get(graphKey) === run) inFlight.delete(graphKey); }
         return;
     }
-    if (bounded && await runBoundedSingleGraphRefresh(root, globalDir, io, ensureFreshGraph, refreshNote, targetPaths)) return;
-    const note = refreshNote(await ensureFreshGraph(root, { contextDir: globalDir, disabled: false }));
-    if (note) io.errLine(note);
+    await run;
 }
 
 export function parseNonNegIntOption(raw, flagName, ctx, min = 0) {
@@ -207,6 +201,7 @@ export function parseNonNegIntOption(raw, flagName, ctx, min = 0) {
     if (!Number.isInteger(parsed) || parsed < min) {
         ctx.errLine(`✗ invalid ${flagName} "${raw}" — expected a ${min >= 1 ? "positive" : "non-negative"} integer`);
         ctx.exit(1);
+        return undefined;
     }
     return parsed;
 }
@@ -221,7 +216,7 @@ export async function invalidateSessionFilesAfterEdit(ctx, files) {
         for (const f of relFiles) {
             if (st.seenSpans && invalidateEditedSpans(st.seenSpans, f, 1)) changed = true;
             const norm = normalizeRelFile(f);
-            for (const mapKey of ["seenMtimes", "fileSliceCounts", "lastFileReadEnd"]) {
+            for (const mapKey of ["seenMtimes", "seenVersions", "fileSliceCounts", "lastFileReadEnd"]) {
                 if (st[mapKey] && norm in st[mapKey]) { delete st[mapKey][norm]; changed = true; }
             }
         }
@@ -241,6 +236,7 @@ export async function invalidateSessionFilesAfterEdit(ctx, files) {
 
 export function createCliContext(globalOpts, currentVersion, ioCtx = null, explicitOpts = new Set(), runCliFn = null) {
     const io = createIoContext(ioCtx);
+    if (explicitOpts.has("refresh")) io.checkedGraphs?.clear();
     const getGlobalDir = () => globalOpts?.dir;
     const getSessionId = () => globalOpts?.session || io.sessionId || (io.inDaemon ? null : resolveSessionIdFromEnv()) || null;
     const isBlastRepoDir = (candidate) => {
@@ -257,6 +253,6 @@ export function createCliContext(globalOpts, currentVersion, ioCtx = null, expli
         splitTrailingDir: (arg, opts) => splitTrailingDirFromArg(io, getGlobalDir, arg, opts),
         queryRoot: (dir) => resolveQueryRootDir(io, getGlobalDir, dir),
         isBlastRepoDir,
-        refreshBefore: (dir, opts, refOpts) => refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, refOpts),
+        refreshBefore: (dir, opts, refOpts) => refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { ...refOpts, force: explicitOpts.has("refresh") }),
     };
 }

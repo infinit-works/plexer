@@ -6,7 +6,7 @@ import { contextDirFor } from "../context/node-file.js";
 import { truncateFenceSafeBytes } from "../util/truncate.js";
 
 export const MCP_HEALTH_MAX_BYTES = 16000;
-export const HEALTH_MCP_ACTIONS = ["scan", "check", "tree", "fix", "review", "trend"];
+export const HEALTH_MCP_ACTIONS = ["scan", "check", "tree", "fix", "review", "trend", "next"];
 export const HEALTH_MCP_FORMATS = ["text", "json", "sarif"];
 
 let healthModsPromise;
@@ -99,8 +99,8 @@ export async function runSingleHealthTool(root, rawArgs, dirOverride, { noGraphM
     try {
         if (action === "scan" || action === "check") {
             const res = action === "scan"
-                ? await healthApi.runHealthScan(root, { contextDir: dirOverride, diff: args.diff === true ? (optStr(args.base) ?? true) : optStr(args.diff), base: optStr(args.base), in: inPaths, only: optStr(args.only), failOn: optStr(args.failOn ?? args.fail_on), save: args.save === true, stateless: args.stateless === true })
-                : await healthApi.runHealthCheck(root, { contextDir: dirOverride, base: optStr(args.base) ?? optStr(args.target), in: inPaths, only: optStr(args.only), failOn: optStr(args.failOn ?? args.fail_on) });
+                ? await healthApi.runHealthScan(root, { contextDir: dirOverride, diff: args.diff === true ? (optStr(args.base) ?? true) : optStr(args.diff), base: optStr(args.base), in: inPaths, only: optStr(args.only), failOn: optStr(args.failOn ?? args.fail_on), newOnly: args.newOnly === true || args.new_only === true, ratchet: args.ratchet === true, save: args.save === true, stateless: args.stateless === true })
+                : await healthApi.runHealthCheck(root, { contextDir: dirOverride, base: optStr(args.base) ?? optStr(args.target), in: inPaths, only: optStr(args.only), failOn: optStr(args.failOn ?? args.fail_on), newOnly: args.newOnly === true || args.new_only === true, ratchet: args.ratchet === true });
             if (action === "scan" && !args.stateless) onMutate?.(root);
             const failed = Boolean(res.failCheck?.failed);
             return { text: capHealthOutput(res, fmt, fmtScanCheck(res)), isError: failed, thresholdFailed: failed };
@@ -112,6 +112,10 @@ export async function runSingleHealthTool(root, rawArgs, dirOverride, { noGraphM
         if (action === "trend") {
             const res = healthApi.runHealthTrend(root, { contextDir: dirOverride, scope: optStr(args.scope) ?? "repo", limit: optNum(args.top) ?? optNum(args.limit) ?? 10 });
             return { text: capHealthOutput(res, fmt, fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthTrend(res)), isError: false };
+        }
+        if (action === "next") {
+            const res = await healthApi.runHealthNext(root, { contextDir: dirOverride, in: inPaths, only: optStr(args.only), limit: optNum(args.top) ?? optNum(args.limit) ?? 5 });
+            return { text: capHealthOutput(res, fmt, fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthNext(res)), isError: false };
         }
         if (action === "fix") {
             const apply = args.apply === true && args.dryRun !== true && args.dry_run !== true;

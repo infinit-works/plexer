@@ -11,14 +11,17 @@ import {
     BATCH_MAX_BYTES,
     BATCH_SUBCOMMAND_ALIASES,
     BATCHABLE_SUBCOMMANDS,
+    OBJ_BOOL_FLAGS,
+    OBJ_VAL_FLAGS,
+    isMutatingBatchSub,
     poolBatchOutputs,
     tokenizeBatchSegment,
+    tryParseJsonList as tryParseSharedJsonList,
 } from "./batch.js";
-import { stripAnsi } from "../exec/filters/ansi.js";
+import { stripAnsi } from "../util/ansi.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 
-const DAG_EXTRA_SUBCOMMANDS = Object.freeze(["test", "pack", "diag", "health", "refactor"]);
-export const DAG_ALLOWED_SUBCOMMANDS = new Set([...BATCHABLE_SUBCOMMANDS, ...DAG_EXTRA_SUBCOMMANDS]);
+export const DAG_ALLOWED_SUBCOMMANDS = new Set(BATCHABLE_SUBCOMMANDS);
 
 const VALID_CONDITIONS = new Set(["ok", "fail", "always"]);
 const STEP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -32,39 +35,11 @@ const KNOWN_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|kts|swift|
 const SLASH_FILE_EXT_RE = /\.[A-Za-z][A-Za-z0-9]{0,7}$/;
 const IGNORED_PATH_PREFIX_RE = /^(?:https?:|file:|node:|internal\/|webpack:|data:)/i;
 
-const OBJ_BOOL_FLAGS = [
-    ["full", "--full"], ["raw", "--raw"], ["fold", "--fold"], ["skeleton", "--skeleton"],
-    ["callers", "--callers"], ["json", "--json"], ["fixed", "--fixed"],
-    ["ignoreCase", "--ignore-case"], ["wordRegexp", "--word-regexp"],
-    ["filesWithMatches", "--files-with-matches"], ["count", "--count"],
-    ["links", "--links"], ["all", "--all"], ["dryRun", "--dry-run"], ["dry_run", "--dry-run"],
-    ["friction", "--friction"], ["noRefresh", "--no-refresh"],
-];
-const OBJ_VAL_FLAGS = [
-    ["limit", "--limit"], ["depth", "--depth"], ["direction", "--direction"],
-    ["context", "-C"], ["beforeContext", "-B"], ["afterContext", "-A"],
-    ["maxCount", "-m"], ["maxLines", "--max-lines"], ["maxBytes", "--max-bytes"],
-    ["confidence", "--confidence"], ["ext", "--ext"], ["focus", "--focus"], ["lines", "--lines"],
-    ["budget", "--budget"],
-];
-
 function isPlainObject(val) {
     return Boolean(val) && typeof val === "object" && !Array.isArray(val);
 }
 
-function tryParseJsonList(text) {
-    try {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed)) return parsed;
-        if (isPlainObject(parsed)) {
-            const candidate = parsed.steps ?? parsed.dag ?? parsed.commands ?? parsed.ops ?? parsed.batch;
-            if (Array.isArray(candidate)) return candidate;
-        }
-        return null;
-    } catch {
-        return null;
-    }
-}
+const tryParseJsonList = (text) => tryParseSharedJsonList(text, ["steps", "dag"]);
 
 function extractRawDagList(rawArgs, opts = {}) {
     if (Array.isArray(rawArgs) && rawArgs.length > 0 && rawArgs.every(isPlainObject)) {
@@ -298,7 +273,7 @@ export function parseDagSteps(rawArgs, opts = {}) {
 function isPlausibleRepoPath(raw) {
     if (!raw || typeof raw !== "string") return false;
     const p = raw.replace(/\\/g, "/").replace(/^\.\//, "");
-    if (!p || p.length > 260 || p.startsWith("/") || p === ".." || p.startsWith("../") || IGNORED_PATH_PREFIX_RE.test(p)) return false;
+    if (!p || p.length > 260 || p.startsWith("/") || p.startsWith("-") || p === ".." || p.startsWith("../") || IGNORED_PATH_PREFIX_RE.test(p)) return false;
     if (/^\d+(?:\.\d+)+$/.test(p)) return false;
     if (p.includes("/")) return SLASH_FILE_EXT_RE.test(p);
     return KNOWN_FILE_EXT_RE.test(p);
@@ -559,13 +534,52 @@ function resolveTemplateRef(resultsById, stepId, field, indexStr) {
     return { empty: true, value: null, isArray: false };
 }
 
+const DAG_VALUE_FLAGS = new Set([
+    "--body", "--body-file", "--batch", "--mode", "--in", "--path", "--ext", "--dir", "--session",
+    "--limit", "-n", "--depth", "-d", "--direction", "--context", "-C", "--before-context", "-B",
+    "--after-context", "-A", "--max-count", "-m", "--max-lines", "--max-bytes", "--budget",
+    "--confidence", "--focus", "-f", "--lines", "-l", "--query", "--section", "--base", "--format",
+    "--export-viz", "--title", "--timeout", "--timeout-ms", "--max-items", "--max-paths",
+    "--add-param", "--pass-arg", "--remove-param", "--reorder", "--rename-param", "--symbols",
+    "--to", "--max-iterations", "--regexp", "-e", "--since", "--scope", "--file", "--kind",
+    "--only", "--rule", "--lens", "--import", "--fail-on", "--sort", "--top",
+]);
+
+function hasLaterFlagToken(argv, fromIdx) {
+    for (let j = fromIdx; j < argv.length; j++) {
+        const t = String(argv[j] ?? "");
+        if (t === "--" || t.startsWith("-")) return true;
+    }
+    return false;
+}
+
 export function interpolateDagArgv(argv, resultsById) {
     if (!Array.isArray(argv)) {
         return { argv: [], skipped: true, reason: "invalid argv" };
     }
     const expanded = [];
-    for (const rawArg of argv) {
-        const arg = String(rawArg);
+    let afterDd = false;
+    let prevExpectsValue = false;
+    const pushPositionalValue = (val, fullTok, rawIdx) => {
+        if (!afterDd && !prevExpectsValue && val.startsWith("-")) {
+            if (hasLaterFlagToken(argv, rawIdx + 1)) {
+                return { ok: false, reason: `refusing flag-like template expansion for ${fullTok}` };
+            }
+            expanded.push("--");
+            afterDd = true;
+        }
+        expanded.push(val);
+        prevExpectsValue = false;
+        return { ok: true };
+    };
+    for (let i = 0; i < argv.length; i++) {
+        const arg = String(argv[i]);
+        if (!afterDd && !prevExpectsValue && arg === "--") {
+            expanded.push(arg);
+            afterDd = true;
+            prevExpectsValue = false;
+            continue;
+        }
         const standalone = STANDALONE_TEMPLATE_RE.exec(arg);
         if (standalone) {
             const [fullTok, stepId, field, idxStr] = standalone;
@@ -574,9 +588,13 @@ export function interpolateDagArgv(argv, resultsById) {
                 return { argv: [], skipped: true, reason: `empty template ${fullTok}` };
             }
             if (resolved.isArray) {
-                for (const item of resolved.value) expanded.push(item);
+                for (const item of resolved.value) {
+                    const pushed = pushPositionalValue(item, fullTok, i);
+                    if (!pushed.ok) return { argv: [], skipped: true, reason: pushed.reason };
+                }
             } else {
-                expanded.push(resolved.value);
+                const pushed = pushPositionalValue(resolved.value, fullTok, i);
+                if (!pushed.ok) return { argv: [], skipped: true, reason: pushed.reason };
             }
             continue;
         }
@@ -596,7 +614,13 @@ export function interpolateDagArgv(argv, resultsById) {
         if (emptyTok) {
             return { argv: [], skipped: true, reason: `empty template ${emptyTok}` };
         }
+        if (replaced !== arg && !afterDd && !prevExpectsValue && !arg.startsWith("-") && replaced.startsWith("-")) {
+            const pushed = pushPositionalValue(replaced, arg, i);
+            if (!pushed.ok) return { argv: [], skipped: true, reason: pushed.reason };
+            continue;
+        }
         expanded.push(replaced);
+        prevExpectsValue = !afterDd && !prevExpectsValue && DAG_VALUE_FLAGS.has(replaced);
     }
 
     return { argv: expanded, skipped: false, reason: null };
@@ -631,7 +655,7 @@ function checkStepCondition(step, resultsById) {
     return { shouldRun: true, reason: null };
 }
 
-export async function executeDagBatch(stepsInput, runStepFn, { maxBytes = BATCH_MAX_BYTES } = {}) {
+export async function executeDagBatch(stepsInput, runStepFn, { maxBytes = BATCH_MAX_BYTES, onTruncate } = {}) {
     if (typeof runStepFn !== "function") {
         throw new Error("executeDagBatch requires a runStepFn callback");
     }
@@ -639,71 +663,35 @@ export async function executeDagBatch(stepsInput, runStepFn, { maxBytes = BATCH_
         ? stepsInput
         : parseDagSteps(stepsInput);
 
-    const budget = Math.max(256, Number(maxBytes) || BATCH_MAX_BYTES);
+    const budget = Math.max(0, Math.floor(Number(maxBytes)));
     const resultsById = new Map();
-    const stepResults = [];
+    const stepResults = new Array(steps.length);
     const blocks = [];
     const errors = [];
     let ran = 0;
     let skipped = 0;
     let failed = 0;
+    const DAG_READ_CONCURRENCY = 4;
 
-    for (let i = 0; i < steps.length; i++) {
-        const step = steps[i];
-        const cond = checkStepCondition(step, resultsById);
-        if (!cond.shouldRun) {
-            const rec = {
-                id: step.id,
-                subcommand: step.subcommand,
-                argv: [...step.argv],
-                skipped: true,
-                reason: cond.reason,
-                ok: false,
-                exitCode: null,
-                top: null,
-                files: [],
-                symbols: [],
-                text: "",
-                stdout: "",
-                stderr: "",
-            };
-            resultsById.set(step.id, rec);
-            stepResults.push(rec);
-            skipped++;
-            continue;
-        }
-
-        const interp = interpolateDagArgv(step.argv, resultsById);
-        if (interp.skipped) {
-            const rec = {
-                id: step.id,
-                subcommand: step.subcommand,
-                argv: [...step.argv],
-                skipped: true,
-                reason: interp.reason,
-                ok: false,
-                exitCode: null,
-                top: null,
-                files: [],
-                symbols: [],
-                text: "",
-                stdout: "",
-                stderr: "",
-            };
-            resultsById.set(step.id, rec);
-            stepResults.push(rec);
-            skipped++;
-            continue;
-        }
-
-        const subcmd = BATCH_SUBCOMMAND_ALIASES[interp.argv[0]] ?? interp.argv[0];
-        if (!DAG_ALLOWED_SUBCOMMANDS.has(subcmd)) {
-            throw new Error(`DAG step "${step.id}": disallowed subcommand "${interp.argv[0]}"`);
-        }
-
+    const makeSkippedRec = (step, reason) => ({
+        id: step.id,
+        subcommand: step.subcommand,
+        argv: [...step.argv],
+        skipped: true,
+        reason,
+        ok: false,
+        exitCode: null,
+        top: null,
+        files: [],
+        symbols: [],
+        text: "",
+        stdout: "",
+        stderr: "",
+    });
+    const runPreparedStep = async ({ idx, step, interp }) => {
         let rawRes;
         try {
-            rawRes = await runStepFn(interp.argv, { step, resultsById, index: i });
+            rawRes = await runStepFn(interp.argv, { step, resultsById, index: idx });
         } catch (err) {
             rawRes = {
                 stdout: "",
@@ -711,44 +699,101 @@ export async function executeDagBatch(stepsInput, runStepFn, { maxBytes = BATCH_
                 exitCode: 1,
             };
         }
-
         const stdout = String(rawRes?.stdout ?? "");
         const stderr = String(rawRes?.stderr ?? "");
         const exitCode = Number.isFinite(Number(rawRes?.exitCode)) ? Number(rawRes.exitCode) : 0;
         const extracted = extractStepOutputs(step.subcommand, stdout, exitCode);
-
-        const rec = {
-            id: step.id,
-            subcommand: step.subcommand,
-            argv: interp.argv,
-            skipped: false,
-            reason: null,
-            stdout,
-            stderr,
-            ...extracted,
+        return {
+            idx,
+            interp,
+            rec: {
+                id: step.id,
+                subcommand: step.subcommand,
+                argv: interp.argv,
+                skipped: false,
+                reason: null,
+                stdout,
+                stderr,
+                ...extracted,
+            },
         };
-        resultsById.set(step.id, rec);
-        stepResults.push(rec);
-        ran++;
-        if (!extracted.ok) failed++;
+    };
 
-        if (stdout.trim()) {
-            blocks.push(`[${step.id}] ${interp.argv.join(" ")}\n${stdout.trimEnd()}`);
+    const completed = new Set();
+    while (completed.size < steps.length) {
+        const runnable = [];
+        for (let i = 0; i < steps.length; i++) {
+            const step = steps[i];
+            if (completed.has(step.id)) continue;
+            if (!step.after.every((dep) => completed.has(dep))) continue;
+            const cond = checkStepCondition(step, resultsById);
+            if (!cond.shouldRun) {
+                const rec = makeSkippedRec(step, cond.reason);
+                resultsById.set(step.id, rec);
+                stepResults[i] = rec;
+                completed.add(step.id);
+                skipped++;
+                continue;
+            }
+            const interp = interpolateDagArgv(step.argv, resultsById);
+            if (interp.skipped) {
+                const rec = makeSkippedRec(step, interp.reason);
+                resultsById.set(step.id, rec);
+                stepResults[i] = rec;
+                completed.add(step.id);
+                skipped++;
+                continue;
+            }
+            const subcmd = BATCH_SUBCOMMAND_ALIASES[interp.argv[0]] ?? interp.argv[0];
+            if (!DAG_ALLOWED_SUBCOMMANDS.has(subcmd)) {
+                throw new Error(`DAG step "${step.id}": disallowed subcommand "${interp.argv[0]}"`);
+            }
+            runnable.push({ idx: i, step, interp, mutating: isMutatingBatchSub(subcmd) });
         }
-        if (stderr.trim()) {
-            errors.push(`[${step.id}] ${stderr.trimEnd()}`);
+        if (runnable.length === 0) continue;
+
+        const firstMut = runnable.findIndex((r) => r.mutating);
+        const wave = firstMut === 0
+            ? [runnable[0]]
+            : (firstMut > 0 ? runnable.slice(0, firstMut) : runnable);
+        let waveOut;
+        if (wave.length === 1) {
+            waveOut = [await runPreparedStep(wave[0])];
+        } else {
+            waveOut = new Array(wave.length);
+            let cursor = 0;
+            const workers = Array.from({ length: Math.min(DAG_READ_CONCURRENCY, wave.length) }, async () => {
+                while (cursor < wave.length) {
+                    const pos = cursor++;
+                    waveOut[pos] = await runPreparedStep(wave[pos]);
+                }
+            });
+            await Promise.all(workers);
+        }
+        for (const item of waveOut) {
+            resultsById.set(item.rec.id, item.rec);
+            stepResults[item.idx] = item.rec;
+            completed.add(item.rec.id);
+            ran++;
+            if (!item.rec.ok) failed++;
+        }
+    }
+
+    for (let i = 0; i < stepResults.length; i++) {
+        const rec = stepResults[i];
+        if (!rec || rec.skipped) continue;
+        if (rec.stdout.trim()) {
+            blocks.push(`[${rec.id}] ${rec.argv.join(" ")}\n${rec.stdout.trimEnd()}`);
+        }
+        if (rec.stderr.trim()) {
+            errors.push(`[${rec.id}] ${rec.stderr.trimEnd()}`);
         }
     }
 
     const summary = `dag: ${ran} ran, ${skipped} skipped, ${failed} failed`;
     const headerBytes = Buffer.byteLength(`${summary}\n`, "utf8");
-    const pooled = blocks.length > 0 && budget > headerBytes + 64
-        ? poolBatchOutputs(blocks, Math.max(128, budget - headerBytes - 1))
-        : "";
-    const combined = pooled ? `${summary}\n\n${pooled}` : `${summary}\n`;
-    const output = Buffer.byteLength(combined, "utf8") <= budget
-        ? combined
-        : truncateUtf8Bytes(combined, budget, "…");
+    const pooled = poolBatchOutputs(blocks, budget - headerBytes - 1, onTruncate);
+    const output = pooled ? `${summary}\n\n${pooled}` : truncateUtf8Bytes(`${summary}\n`, budget);
 
     return {
         ok: failed === 0,

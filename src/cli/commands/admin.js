@@ -7,9 +7,11 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { contextDirFor } from "../../context/node-file.js";
+import { assertCacheTarget } from "../../util/cache-target.js";
 import { nearestPlexerRoot } from "../../graph/root.js";
 import { normalizePathPrefix } from "../../util/paths.js";
-import { parseNonNegIntOption, resolveQueryRootDir } from "./context.js";
+import { loadSessionStoreHelpers, parseNonNegIntOption, resolveQueryRootDir } from "./context.js";
+import { isMutatingBatchSub } from "../batch.js";
 
 const VIZ_TABS = ["context", "code", "files", "symbols", "outline", "treemap"];
 const KNOWN_AGENT_LIST = "codex (agents), adal, cursor, gemini, grok, hermes, antigravity, copilot, kiro, windsurf, claude, opencode";
@@ -40,19 +42,21 @@ async function warnUnsupportedExtensions(exts, ctx) {
 function parseBuildConfigOptions(opts, ctx) {
     const buildConfigPatch = {};
     if (opts.includeDir?.length) {
-        buildConfigPatch.includeDirs = opts.includeDir.map((rawName) => {
+        buildConfigPatch.includeDirs = [];
+        for (const rawName of opts.includeDir) {
             const norm = normalizePathPrefix(rawName);
             if (!norm || norm === "." || isAbsolute(rawName) || rawName.startsWith("/") || norm.split("/").some((seg) => seg === ".." || seg.startsWith("."))) {
                 ctx.errLine(rawName.startsWith(".") ? `✗ --include-dir "${rawName}": dot-directories are never overridable` : `✗ --include-dir "${rawName}": expected a clean repo-relative directory name or prefix`);
                 ctx.exit(1);
+                return null;
             }
-            return norm;
-        });
+            buildConfigPatch.includeDirs.push(norm);
+        }
     }
     let onlyDirs;
     if (opts.onlyDir?.length) {
         onlyDirs = opts.onlyDir.map((p) => normalizePathPrefix(p)).filter(Boolean);
-        if (onlyDirs.length === 0) { ctx.errLine("✗ --only-dir: expected a non-empty repo-relative path"); ctx.exit(1); }
+        if (onlyDirs.length === 0) { ctx.errLine("✗ --only-dir: expected a non-empty repo-relative path"); ctx.exit(1); return null; }
     }
     const followSubmodulesWasExplicit = ctx.explicitOpts.has("followSubmodules");
     const followNestedReposWasExplicit = ctx.explicitOpts.has("followNestedRepos");
@@ -61,53 +65,63 @@ function parseBuildConfigOptions(opts, ctx) {
     return { buildConfigPatch, onlyDirs, followSubmodulesWasExplicit, followNestedReposWasExplicit };
 }
 
-async function runOptionalSemanticIndex(opts, buildRoot, g, ctx) {
-    if (!opts.semantic || g.semantic) return g.semantic ?? null;
-    let builder = null;
-    try { const askMod = await import("../../ask/ask.js"); builder = askMod?.buildAskEmbeddings || askMod?.buildAskEmbeddingsSync || null; } catch { /* optional */ }
-    if (typeof builder !== "function") return null;
-    try { return await builder(buildRoot, { contextDir: g.contextDir, semanticModel: opts.semanticModel, semanticEndpoint: opts.semanticEndpoint }); }
-    catch (err) { ctx.errLine(`✗ semantic indexing failed: ${err instanceof Error ? err.message : String(err)}`); ctx.exit(1); return null; }
-}
-
 export async function executeBuildCommand(ctx, dir, opts) {
+    await warnUnsupportedExtensions(opts.extensions, ctx);
+    const parsedCfg = parseBuildConfigOptions(opts, ctx);
+    if (!parsedCfg) return;
+    const { buildConfigPatch, onlyDirs, followSubmodulesWasExplicit, followNestedReposWasExplicit } = parsedCfg;
+    const prevNoGitignore = process.env.PLEXER_NO_GITIGNORE;
+    const prevNoIgnore = process.env.PLEXER_NO_IGNORE;
+    const noGitignore = opts.gitignore === false || Boolean(prevNoGitignore);
     if (opts.gitignore === false) process.env.PLEXER_NO_GITIGNORE = "1";
     if (opts.ignore === false) process.env.PLEXER_NO_IGNORE = "1";
-    await warnUnsupportedExtensions(opts.extensions, ctx);
-    const { buildConfigPatch, onlyDirs, followSubmodulesWasExplicit, followNestedReposWasExplicit } = parseBuildConfigOptions(opts, ctx);
-    const buildRoot = resolve(ctx.cwd, dir || "."), buildGlobalDir = ctx.getGlobalDir();
-    if (Object.keys(buildConfigPatch).length > 0) (await import("../../util/state.js")).patchBuildConfig(buildRoot, buildConfigPatch, buildGlobalDir);
-    if ((await import("../../workspace/workspace.js")).isWorkspaceBuildRoot(buildRoot, buildGlobalDir)) {
-        const { runWorkspaceBuild } = await import("../../workspace/workspace-cli.js");
-        return ctx.runExternal(() => runWorkspaceBuild(buildRoot, {
-            extensions: opts.extensions, reuse: opts.reuse, exportWiring: Boolean(opts.exportWiring),
-            childConfig: ctx.cliConfig(), override: buildGlobalDir, includeDirs: opts.includeDir,
-            followSubmodules: followSubmodulesWasExplicit ? opts.followSubmodules : undefined,
-            followNestedRepos: followNestedReposWasExplicit ? opts.followNestedRepos : undefined,
-        }));
+    try {
+        const buildRoot = resolve(ctx.cwd, dir || "."), buildGlobalDir = ctx.getGlobalDir();
+        if (Object.keys(buildConfigPatch).length > 0) {
+            assertCacheTarget(buildRoot, contextDirFor(buildRoot, buildGlobalDir));
+            (await import("../../util/state.js")).patchBuildConfig(buildRoot, buildConfigPatch, buildGlobalDir);
+        }
+        if ((await import("../../workspace/workspace.js")).isWorkspaceBuildRoot(buildRoot, buildGlobalDir)) {
+            const { runWorkspaceBuild } = await import("../../workspace/workspace-cli.js");
+            return await ctx.runExternal(() => runWorkspaceBuild(buildRoot, {
+                extensions: opts.extensions, reuse: opts.reuse, exportWiring: Boolean(opts.exportWiring),
+                childConfig: ctx.cliConfig(), override: buildGlobalDir, includeDirs: opts.includeDir,
+                followSubmodules: followSubmodulesWasExplicit ? opts.followSubmodules : undefined,
+                followNestedRepos: followNestedReposWasExplicit ? opts.followNestedRepos : undefined,
+            }));
+        }
+        const { buildGraph } = await import("../../graph/build.js");
+        const g = await buildGraph(buildRoot, {
+            contextDir: buildGlobalDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs,
+            cards: Boolean(opts.cards), exportWiring: Boolean(opts.exportWiring),
+            ...(opts.semantic ? { semantic: true } : {}), ...(opts.semanticModel ? { semanticModel: opts.semanticModel } : {}), ...(opts.semanticEndpoint ? { semanticEndpoint: opts.semanticEndpoint } : {}),
+            onProgress: ({ index, total, file }) => ctx.writeErr(`\rparsing ${index + 1}/${total}: ${file.slice(0, 50).padEnd(50)}`),
+        });
+        const semanticSummary = g.semantic;
+        const fmt = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
+        ctx.writeErr("\n");
+        ctx.outLine(`✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
+        ctx.outLine(`  parsed: ${g.parsed} of ${g.files} files (${g.reused} replayed from cache)`);
+        if (semanticSummary && typeof semanticSummary === "object") {
+            ctx.outLine(`  semantic: ${semanticSummary.embedded ?? semanticSummary.vectors ?? semanticSummary.count ?? 0} vector(s) (${semanticSummary.model || opts.semanticModel || "default"})`);
+        }
+        if (g.seededFrom) ctx.outLine(`  seeded: copied a starting graph from ${g.seededFrom} (git worktree)`);
+        ctx.outLine(`  → ${g.contextDir}`);
+        for (const e of g.errors) ctx.errLine(`✗ ${e}`);
+        const rel = relative(ctx.cwd, g.contextDir) || "plexer";
+        ctx.outLine(noGitignore
+            ? `  ${rel}/ is a local cache — add it to your gitignore if you want it untracked.`
+            : `  ${rel}/ is git-ignored (added automatically) — a local cache; teammates run \`plexer build\` to get their own.`);
+    } finally {
+        if (opts.gitignore === false) {
+            if (prevNoGitignore === undefined) delete process.env.PLEXER_NO_GITIGNORE;
+            else process.env.PLEXER_NO_GITIGNORE = prevNoGitignore;
+        }
+        if (opts.ignore === false) {
+            if (prevNoIgnore === undefined) delete process.env.PLEXER_NO_IGNORE;
+            else process.env.PLEXER_NO_IGNORE = prevNoIgnore;
+        }
     }
-    const { buildGraph } = await import("../../graph/build.js");
-    const g = await buildGraph(buildRoot, {
-        contextDir: buildGlobalDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs,
-        cards: Boolean(opts.cards), exportWiring: Boolean(opts.exportWiring),
-        ...(opts.semantic ? { semantic: true } : {}), ...(opts.semanticModel ? { semanticModel: opts.semanticModel } : {}), ...(opts.semanticEndpoint ? { semanticEndpoint: opts.semanticEndpoint } : {}),
-        onProgress: ({ index, total, file }) => ctx.writeErr(`\rparsing ${index + 1}/${total}: ${file.slice(0, 50).padEnd(50)}`),
-    });
-    const semanticSummary = await runOptionalSemanticIndex(opts, buildRoot, g, ctx);
-    const fmt = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
-    ctx.writeErr("\n");
-    ctx.outLine(`✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
-    ctx.outLine(`  parsed: ${g.parsed} of ${g.files} files (${g.reused} replayed from cache)`);
-    if (semanticSummary && typeof semanticSummary === "object") {
-        ctx.outLine(`  semantic: ${semanticSummary.embedded ?? semanticSummary.vectors ?? semanticSummary.count ?? 0} vector(s) (${semanticSummary.model || opts.semanticModel || "default"})`);
-    }
-    if (g.seededFrom) ctx.outLine(`  seeded: copied a starting graph from ${g.seededFrom} (git worktree)`);
-    ctx.outLine(`  → ${g.contextDir}`);
-    for (const e of g.errors) ctx.errLine(`✗ ${e}`);
-    const rel = relative(ctx.cwd, g.contextDir) || "plexer";
-    ctx.outLine(process.env.PLEXER_NO_GITIGNORE
-        ? `  ${rel}/ is a local cache — add it to your gitignore if you want it untracked.`
-        : `  ${rel}/ is git-ignored (added automatically) — a local cache; teammates run \`plexer build\` to get their own.`);
 }
 
 export async function executeCheckCommand(ctx, dirArg, opts) {
@@ -115,10 +129,10 @@ export async function executeCheckCommand(ctx, dirArg, opts) {
     const dir = ctx.queryRoot(dirArg), checkGlobalDir = ctx.getGlobalDir();
     if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, checkGlobalDir)) {
         const { runWorkspaceCheck } = await import("../../workspace/workspace-cli.js");
-        return ctx.runExternal(() => runWorkspaceCheck(dir, checkGlobalDir, { json: opts.json, extensions: opts.extensions }));
+        return ctx.runExternal(() => runWorkspaceCheck(dir, checkGlobalDir, { json: opts.json, extensions: opts.extensions, strict: Boolean(opts.strict) }));
     }
     const { checkGraph, formatGraphCheckReport } = await import("../../graph/check.js");
-    const g = await checkGraph(dir, { extensions: opts.extensions, contextDir: checkGlobalDir, probeDrift: ctx.io.probeDrift });
+    const g = await checkGraph(dir, { extensions: opts.extensions, contextDir: checkGlobalDir, strict: Boolean(opts.strict), probeDrift: ctx.io.probeDrift });
     ctx.outLine(opts.json ? JSON.stringify({ graph: g.missing ? null : g }, null, 2)
         : (g.missing ? "plexer check: NO GRAPH\n\nNo plexer/ graph found. Run `plexer build` first." : formatGraphCheckReport(g)));
     if (g.missing || !g.ok) ctx.exit(1);
@@ -128,14 +142,66 @@ class BatchExitSignal extends Error {
     constructor(code = 0) { super(`batch subcommand exit ${code}`); this.code = code; }
 }
 
+function cloneSessionSnapshot(state) {
+    if (!state || typeof state !== "object") return undefined;
+    const seenSpans = {};
+    if (state.seenSpans && typeof state.seenSpans === "object") {
+        for (const [k, ivs] of Object.entries(state.seenSpans)) {
+            if (Array.isArray(ivs)) seenSpans[k] = ivs.map((p) => (Array.isArray(p) ? [...p] : p));
+        }
+    }
+    return {
+        ...state,
+        seenSpans,
+        readSnapshots: state.readSnapshots && typeof state.readSnapshots === "object" ? { ...state.readSnapshots } : {},
+        seenMtimes: state.seenMtimes && typeof state.seenMtimes === "object" ? { ...state.seenMtimes } : {},
+        seenVersions: state.seenVersions && typeof state.seenVersions === "object" ? { ...state.seenVersions } : {},
+        fileSliceCounts: state.fileSliceCounts && typeof state.fileSliceCounts === "object" ? { ...state.fileSliceCounts } : {},
+        lastFileReadEnd: state.lastFileReadEnd && typeof state.lastFileReadEnd === "object" ? { ...state.lastFileReadEnd } : {},
+    };
+}
+
+// Stage read history until we know whether every captured excerpt reached the agent.
+function batchSessions(live, json) {
+    const pending = new Map();
+    const staged = {
+        _deferDiskWrite: true,
+        has: (id) => pending.has(id) || Boolean(live?.has?.(id)),
+        get(id) {
+            if (!pending.has(id)) {
+                if (!live) return undefined;
+                const state = live.get(id);
+                if (!state) return undefined;
+                pending.set(id, cloneSessionSnapshot(state));
+            }
+            return pending.get(id);
+        },
+        set: (id, state) => pending.set(id, state),
+    };
+    return {
+        cacheFor(mutating) {
+            // Keep prior staged read history separate until commit/truncation; mutating ops run against live.
+            return mutating || json ? live : staged;
+        },
+        onTruncate: () => pending.clear(),
+        async commit() {
+            if (!pending.size) return;
+            const { saveAgyContext } = await loadSessionStoreHelpers();
+            for (const [id, state] of pending) saveAgyContext(id, state, { sessionCache: live });
+            pending.clear();
+        },
+    };
+}
+
 async function runBatchSubcommandCaptured(ctx, subArgv, extraIo = {}) {
     let stdout = "", stderr = "", exitCode = 0;
     const toStr = (chunk, enc) => (Buffer.isBuffer(chunk) ? chunk.toString(typeof enc === "string" ? enc : "utf8") : String(chunk ?? ""));
     try {
         await ctx.runCliFn(["node", "plexer", ...subArgv], {
-            isCaptured: true, cwd: ctx.cwd, sessionId: ctx.getSessionId(), sessionCache: ctx.io.sessionCache,
+            isCaptured: true, inBatch: true, batchMaxBytes: extraIo.batchMaxBytes ?? null, cwd: ctx.cwd, sessionId: ctx.getSessionId(), sessionCache: extraIo.sessionCache,
             antigravityPipeCap: ctx.io.antigravityPipeCap,
             probeDrift: ctx.io.probeDrift,
+            checkedGraphs: extraIo.checkedGraphs,
             speculativeOracle: ctx.io.speculativeOracle,
             lspPool: ctx.io.lspPool,
             workingCapsule: ctx.io.workingCapsule,
@@ -156,11 +222,12 @@ async function runBatchSubcommandCaptured(ctx, subArgv, extraIo = {}) {
 const GREP_BOOL_SPECS = [
     ["fixed", "-F", "--fixed"], ["ignoreCase", "-i", "--ignore-case"], ["wordRegexp", "-w", "--word-regexp"],
     ["filesWithMatches", "-l", "--files-with-matches"], ["count", "-c", "--count"], ["full", "--full", "--raw"],
+    ["extendedRegexp", "-E", "--extended-regexp"], ["lineNumber", "-n", "--line-number"],
 ];
 const GREP_VAL_SPECS = [
     ["context", "-C", "--context"], ["beforeContext", "-B", "--before-context"], ["afterContext", "-A", "--after-context"],
     ["maxCount", "-m", "--max-count"], ["maxLines", "--max-lines"], ["maxBytes", "--max-bytes"],
-    ["in", "--in"], ["ext", "--ext"], ["dir", "--dir"], ["session", "--session"],
+    ["in", "--in", "--path"], ["ext", "--ext"], ["dir", "--dir"], ["session", "--session"],
 ];
 const BATCH_GREP_BOOL_FLAGS = { "--source": ["source", true], "--no-source": ["source", false], "--no-refresh": ["noRefresh", true], "--refresh": ["forceRefresh", true] };
 const COMBINED_GREP_SHORT_FLAGS = {};
@@ -171,8 +238,7 @@ for (const [key, ...flags] of GREP_BOOL_SPECS) {
     }
 }
 const BATCH_GREP_VAL_FLAGS = new Map(GREP_VAL_SPECS.flatMap(([k, ...fls]) => fls.map((f) => [f, k])));
-const BATCH_MUTATING_SUBCOMMANDS = new Set(["patch", "edit", "rename", "move", "refactor"]);
-const BATCH_NO_REFRESH_SUPPORTED = new Set(["read", "view", "ask", "callers", "callees", "impact", "skeleton", "grep", "map", "trace", "blast", "dossier", "status", "patch", "rename", "move", "pack", "refactor", "test", "diff"]);
+const batchMayWrite = isMutatingBatchSub;
 
 function parseBatchCoalescibleGrep(argv) {
     if (!Array.isArray(argv) || argv[0] !== "grep") return null;
@@ -187,7 +253,7 @@ function parseBatchCoalescibleGrep(argv) {
         if (!tok) { i++; continue; }
         if (tok === "--") return null;
         if (BATCH_GREP_BOOL_FLAGS[tok]) { const [k, v] = BATCH_GREP_BOOL_FLAGS[tok]; st[k] = v; i++; continue; }
-        if (/^-[iFwlc]{2,}$/.test(tok)) { for (let k = 1; k < tok.length; k++) st[COMBINED_GREP_SHORT_FLAGS[tok[k]]] = true; i++; continue; }
+        if (/^-[iFwlcEn]{2,}$/.test(tok)) { for (let k = 1; k < tok.length; k++) st[COMBINED_GREP_SHORT_FLAGS[tok[k]]] = true; i++; continue; }
         const eq = tok.indexOf("="), valKey = BATCH_GREP_VAL_FLAGS.get(eq > 0 ? tok.slice(0, eq) : tok);
         if (valKey) {
             const val = eq > 0 ? tok.slice(eq + 1) : (i + 1 < argv.length ? String(argv[i + 1]) : null);
@@ -205,16 +271,13 @@ function parseBatchCoalescibleGrep(argv) {
     return { ...st, key: JSON.stringify({ ...keyObj, inScopes, exts }), inScopes, exts, pattern: st.positionals[0] };
 }
 
-function buildSingleBatchQueueItem(raw, firstIdx, parentSessionId, parentDir, skipAutoNoRefresh = false) {
+function buildSingleBatchQueueItem(raw, parentSessionId, parentDir) {
+    const options = raw.includes("--") ? raw.slice(0, raw.indexOf("--")) : raw;
     const subArgv = [];
-    if (parentSessionId && !raw.some((a) => a === "--session" || a.startsWith("--session="))) subArgv.push("--session", parentSessionId);
-    if (parentDir && !raw.some((a) => a === "--dir" || a.startsWith("--dir="))) subArgv.push("--dir", parentDir);
+    if (parentSessionId && !options.some((a) => a === "--session" || a.startsWith("--session="))) subArgv.push("--session", parentSessionId);
+    if (parentDir && !options.some((a) => a === "--dir" || a.startsWith("--dir="))) subArgv.push("--dir", parentDir);
     subArgv.push(...raw);
-    if (firstIdx > 0 && !skipAutoNoRefresh && BATCH_NO_REFRESH_SUPPORTED.has(raw[0]) && !subArgv.includes("--no-refresh") && !subArgv.includes("--refresh")) {
-        const ddIdx = subArgv.indexOf("--");
-        if (ddIdx >= 0) subArgv.splice(ddIdx, 0, "--no-refresh"); else subArgv.push("--no-refresh");
-    }
-    return { subArgv, cmd: raw[0], isMutating: BATCH_MUTATING_SUBCOMMANDS.has(raw[0]), skipPeelScopes: false };
+    return { subArgv, cmd: raw[0], isMutating: batchMayWrite(raw[0]), skipPeelScopes: false };
 }
 
 function buildCoalescedGrepQueueItem(e, parentSessionId, parentDir) {
@@ -226,7 +289,7 @@ function buildCoalescedGrepQueueItem(e, parentSessionId, parentDir) {
     if (e.source === true) subArgv.push("--source"); else if (e.source === false) subArgv.push("--no-source");
     for (const sc of e.inScopes) subArgv.push("--in", sc);
     for (const ex of e.exts) subArgv.push("--ext", ex);
-    if (e.noRefresh || (e.firstIdx > 0 && !e.afterMutation && !e.forceRefresh)) subArgv.push("--no-refresh");
+    if (e.noRefresh && !e.forceRefresh) subArgv.push("--no-refresh");
     else if (e.forceRefresh) subArgv.push("--refresh");
     subArgv.push("--", ...e.patterns);
     return { subArgv, cmd: "grep", isMutating: false, skipPeelScopes: true };
@@ -234,96 +297,144 @@ function buildCoalescedGrepQueueItem(e, parentSessionId, parentDir) {
 
 function buildCoalescedBatchQueue(commands, parentSessionId, parentDir) {
     const groupsByKey = new Map(), entries = [];
-    let seenMutation = false;
     for (let i = 0; i < commands.length; i++) {
-        if (BATCH_MUTATING_SUBCOMMANDS.has(commands[i]?.[0])) {
+        if (batchMayWrite(commands[i]?.[0])) {
             groupsByKey.clear();
-            entries.push({ firstIdx: i, argv: [...commands[i]], afterMutation: seenMutation });
-            seenMutation = true; continue;
+            entries.push({ argv: commands[i] });
+            continue;
         }
         const parsed = parseBatchCoalescibleGrep(commands[i]);
-        if (!parsed) { entries.push({ firstIdx: i, argv: [...commands[i]], afterMutation: seenMutation }); continue; }
+        if (!parsed) { entries.push({ argv: commands[i] }); continue; }
         const existing = groupsByKey.get(parsed.key);
         if (existing) {
             existing.patterns.push(parsed.pattern);
             if (parsed.forceRefresh) existing.forceRefresh = true;
             if (!parsed.noRefresh) existing.noRefresh = false;
         } else {
-            const group = { ...parsed, firstIdx: i, patterns: [parsed.pattern], isGroup: true, afterMutation: seenMutation };
+            const group = { ...parsed, firstIdx: i, patterns: [parsed.pattern], isGroup: true };
             groupsByKey.set(parsed.key, group);
             entries.push(group);
         }
     }
     return entries.map((e) => (!e.isGroup || e.patterns.length < 2)
-        ? buildSingleBatchQueueItem(e.isGroup ? commands[e.firstIdx] : e.argv, e.firstIdx, parentSessionId, parentDir, e.afterMutation)
+        ? buildSingleBatchQueueItem(e.isGroup ? commands[e.firstIdx] : e.argv, parentSessionId, parentDir)
         : buildCoalescedGrepQueueItem(e, parentSessionId, parentDir));
 }
 
-export async function executeBatchAction(ctx, payloadArgs, opts = {}) {
-    const { decodeBatchPayload, poolBatchOutputs, BATCH_MAX_BYTES } = await import("../batch.js");
-    const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256) ?? BATCH_MAX_BYTES;
+function applyBatchReadFlags(argv, { maxLines, full }) {
+    if (argv?.[0] !== "read" && argv?.[0] !== "view") return argv;
+    const stop = argv.includes("--") ? argv.indexOf("--") : argv.length;
+    const options = argv.slice(0, stop);
+    const extra = [];
+    if (maxLines !== undefined && !options.some((arg) => /^(?:--limit|-n)(?:=|$)/.test(arg))) extra.push("--limit", String(maxLines));
+    if (full && !options.includes("--full")) extra.push("--full");
+    return extra.length ? [argv[0], ...extra, ...argv.slice(1)] : argv;
+}
+
+async function runBatchDagPayload(ctx, { payloadArgs, stdinText, opts, explicitMaxBytes, capAt8800, maxLines, adaptiveBatchMaxBytes, BATCH_MAX_BYTES, BATCH_READ_MAX_BYTES, setItemMaxBytes, runItem, sessions }) {
+    const { parseDagSteps, executeDagBatch } = await import("../dag-batch.js");
+    let steps;
+    try { steps = parseDagSteps(payloadArgs, { stdinText }); }
+    catch (err) { ctx.errLine(`✗ batch dag: ${err instanceof Error ? err.message : String(err)}`); ctx.exit(1); return; }
+    const readOpCount = steps.filter((s) => s.argv?.[0] === "read" || s.argv?.[0] === "view").length;
+    const applyPipeCap = capAt8800 && !opts.full && readOpCount < 2;
+    const baseMaxBytes = explicitMaxBytes ?? adaptiveBatchMaxBytes(steps.map((s) => s.argv), { antigravityPipeCap: applyPipeCap });
+    const dagMaxBytes = opts.full && explicitMaxBytes === undefined ? Math.max(baseMaxBytes, BATCH_READ_MAX_BYTES) : baseMaxBytes;
+    setItemMaxBytes(dagMaxBytes > BATCH_MAX_BYTES ? dagMaxBytes : null);
+    const parentSessionId = ctx.getSessionId(), parentDir = ctx.getGlobalDir();
+    const dagRes = await executeDagBatch(steps, (argv) =>
+        runItem(buildSingleBatchQueueItem(applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full) }), parentSessionId, parentDir)),
+        { maxBytes: dagMaxBytes, onTruncate: sessions.onTruncate });
+    await sessions.commit();
+    if (opts.json) {
+        ctx.outLine(JSON.stringify({ ok: dagRes.ok, summary: dagRes.summary, ran: dagRes.ran, skipped: dagRes.skipped, failed: dagRes.failed, steps: dagRes.steps }, null, 2));
+    } else {
+        if (dagRes.output) ctx.writeOut(dagRes.output);
+        if (dagRes.stderr) ctx.errLine(dagRes.stderr);
+    }
+    if (!dagRes.ok) ctx.exit(1);
+}
+
+async function runPartitionedBatchQueue(queue, runItem, concurrency = 4) {
+    const results = new Array(queue.length);
+    for (let i = 0; i < queue.length;) {
+        if (queue[i].isMutating) { results[i] = await runItem(queue[i]); i++; continue; }
+        let end = i;
+        while (end < queue.length && !queue[end].isMutating) end++;
+        if (end - i === 1) {
+            results[i] = await runItem(queue[i]);
+        } else {
+            let cursor = i;
+            await Promise.all(Array.from({ length: Math.min(concurrency, end - i) }, async () => {
+                while (cursor < end) { const idx = cursor++; results[idx] = await runItem(queue[idx]); }
+            }));
+        }
+        i = end;
+    }
+    return results;
+}
+
+export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternalBatch = false) {
+    const { decodeBatchPayload, poolBatchOutputs, adaptiveBatchMaxBytes, BATCH_MAX_BYTES, BATCH_READ_MAX_BYTES } = await import("../batch.js");
+    const sessions = batchSessions(ctx.io.sessionCache, opts.json);
+    const checkedGraphs = new Set();
+    let itemBatchMaxBytes = null;
+    const runItem = async (item) => {
+        if (item.isMutating) checkedGraphs.clear();
+        const result = await runBatchSubcommandCaptured(ctx, item.subArgv, {
+            sessionCache: sessions.cacheFor(item.isMutating), skipPeelScopes: item.skipPeelScopes,
+            checkedGraphs: item.isMutating ? undefined : checkedGraphs, batchMaxBytes: itemBatchMaxBytes,
+        });
+        if (result.exitCode !== 0) checkedGraphs.clear();
+        return result;
+    };
+    const explicitMaxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256);
+    const capAt8800 = Boolean(ctx.io.antigravityPipeCap) || Boolean(isInternalBatch);
     const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
     let stdinText = ctx.io.stdinText ?? "";
-    const hasFlagOps = ["read", "view", "grep", "skeleton", "callers", "ask", "blast"].some((k) => opts[k]?.length);
+    const hasFlagOps = ["read", "view", "grep", "skeleton", "callers", "ask", "blast", "files"].some((k) => opts[k]?.length);
     if ((opts.stdin || (!payloadArgs?.length && !hasFlagOps && !process.stdin.isTTY)) && !stdinText) {
         try { stdinText = readFileSync(0, "utf8"); } catch { stdinText = ""; }
     }
-    const { isDagBatchPayload, parseDagSteps, executeDagBatch } = await import("../dag-batch.js");
+    const { isDagBatchPayload } = await import("../dag-batch.js");
     if (!hasFlagOps && isDagBatchPayload(payloadArgs, { stdinText })) {
-        let steps;
-        try { steps = parseDagSteps(payloadArgs, { stdinText }); }
-        catch (err) { ctx.errLine(`✗ batch dag: ${err instanceof Error ? err.message : String(err)}`); ctx.exit(1); return; }
-        let mutated = false, ranCount = 0;
-        const parentSessionId = ctx.getSessionId(), parentDir = ctx.getGlobalDir();
-        const dagRes = await executeDagBatch(steps, async (stepArgv) => {
-            const sub = stepArgv[0];
-            const subArgv = [...stepArgv];
-            if (parentSessionId && !subArgv.includes("--session")) subArgv.push("--session", parentSessionId);
-            if (parentDir && !subArgv.includes("--dir")) subArgv.push("--dir", parentDir);
-            if (ranCount > 0 && !mutated && BATCH_NO_REFRESH_SUPPORTED.has(sub) && !subArgv.includes("--no-refresh") && !subArgv.includes("--refresh")) {
-                subArgv.push("--no-refresh");
-            }
-            const res = await runBatchSubcommandCaptured(ctx, subArgv, { skipIgnoredScan: ranCount > 0 && !mutated });
-            ranCount++;
-            if (BATCH_MUTATING_SUBCOMMANDS.has(sub) && res.exitCode === 0 && !subArgv.includes("--dry-run")) mutated = true;
-            return res;
-        }, { maxBytes });
-        if (opts.json) {
-            ctx.outLine(JSON.stringify({ ok: dagRes.ok, summary: dagRes.summary, ran: dagRes.ran, skipped: dagRes.skipped, failed: dagRes.failed, steps: dagRes.steps }, null, 2));
-        } else {
-            if (dagRes.output) ctx.writeOut(dagRes.output.endsWith("\n") ? dagRes.output : `${dagRes.output}\n`);
-            if (dagRes.stderr) ctx.errLine(dagRes.stderr);
-        }
-        if (!dagRes.ok) ctx.exit(1);
-        return;
+        return runBatchDagPayload(ctx, { payloadArgs, stdinText, opts, explicitMaxBytes, capAt8800, maxLines, adaptiveBatchMaxBytes, BATCH_MAX_BYTES, BATCH_READ_MAX_BYTES, setItemMaxBytes: (v) => { itemBatchMaxBytes = v; }, runItem, sessions });
     }
-    const rawCommands = decodeBatchPayload(payloadArgs, { ...opts, stdinText });
-    const commands = maxLines === undefined ? rawCommands : rawCommands.map((argv) => {
-        if ((argv?.[0] === "read" || argv?.[0] === "view") && !argv.includes("--limit") && !argv.includes("-n")) {
-            return [...argv, "--limit", String(maxLines)];
-        }
-        return argv;
-    });
+    let rawCommands;
+    try { rawCommands = decodeBatchPayload(payloadArgs, { ...opts, stdinText }); }
+    catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (opts.json) ctx.outLine(JSON.stringify({ results: [], error: message }));
+        else ctx.errLine(`✗ batch: ${message}`);
+        ctx.exit(1); return;
+    }
+    const readOpCount = rawCommands.filter((argv) => argv?.[0] === "read" || argv?.[0] === "view").length;
+    const applyPipeCap = capAt8800 && !opts.full && (Boolean(isInternalBatch) || readOpCount < 2);
+    const baseMaxBytes = explicitMaxBytes ?? adaptiveBatchMaxBytes(rawCommands, { antigravityPipeCap: applyPipeCap });
+    const maxBytes = opts.full && explicitMaxBytes === undefined ? Math.max(baseMaxBytes, BATCH_READ_MAX_BYTES) : baseMaxBytes;
+    itemBatchMaxBytes = maxBytes > BATCH_MAX_BYTES ? maxBytes : null;
+    const commands = rawCommands.map((argv) => applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full) }));
     if (commands.length === 0) {
         ctx.errLine("✗ batch: no valid commands supplied (pass inline 'cmd1 ;; cmd2', --stdin, newlines, repeated op flags, or JSON array)");
         ctx.exit(1); return;
     }
     const queue = buildCoalescedBatchQueue(commands, ctx.getSessionId(), ctx.getGlobalDir());
+    const results = await runPartitionedBatchQueue(queue, runItem, 4);
     const blocks = [], errors = [], jsonResults = [];
-    let anySuccess = false, mutated = false;
-    for (const item of queue) {
-        const res = await runBatchSubcommandCaptured(ctx, item.subArgv, { skipIgnoredScan: blocks.length > 0 && !mutated, skipPeelScopes: item.skipPeelScopes });
-        if (item.isMutating && res.exitCode === 0 && !item.subArgv.includes("--dry-run")) mutated = true;
+    let failed = false;
+    for (let i = 0; i < queue.length; i++) {
+        const item = queue[i], res = results[i];
         if (opts.json) jsonResults.push({ cmd: item.cmd, argv: item.subArgv, exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr });
         if (res.stdout.trim()) blocks.push(res.stdout.trimEnd());
         if (res.stderr.trim()) errors.push(res.stderr.trimEnd());
-        if (res.exitCode === 0) anySuccess = true;
+        if (res.exitCode !== 0) failed = true;
     }
-    if (opts.json) { ctx.outLine(JSON.stringify({ results: jsonResults }, null, 2)); if (!anySuccess) ctx.exit(1); return; }
+    if (opts.json) { ctx.outLine(JSON.stringify({ results: jsonResults }, null, 2)); if (failed) ctx.exit(1); return; }
     if (errors.length > 0) ctx.writeErr(`${errors.join("\n")}\n`);
-    const pooled = poolBatchOutputs(blocks, maxBytes);
+    const pooled = poolBatchOutputs(blocks, maxBytes, sessions.onTruncate);
+    await sessions.commit();
     if (pooled) ctx.writeOut(pooled);
-    if (!anySuccess) ctx.exit(1);
+    if (failed) ctx.exit(1);
 }
 
 export async function executeHealthAction(ctx, restArgs, opts) {
@@ -346,10 +457,11 @@ export async function executeVizAction(ctx, dirArg, opts) {
         if (bad.length > 0 || tabs.length === 0) {
             ctx.errLine(`✗ --tabs takes a comma-separated subset of ${VIZ_TABS.join(", ")}${bad.length ? ` — got "${bad.join('", "')}"` : ""}`);
             ctx.exit(1);
+            return;
         }
     }
     const root = resolve(ctx.cwd, ctx.queryRoot(dirArg)), contextDir = contextDirFor(root, ctx.getGlobalDir());
-    if (!existsSync(contextDir)) { ctx.errLine(`✗ no context graph at ${contextDir} — run \`plexer build\` first`); ctx.exit(1); }
+    if (!existsSync(contextDir)) { ctx.errLine(`✗ no context graph at ${contextDir} — run \`plexer build\` first`); ctx.exit(1); return; }
     if (opts.export) {
         const { exportViz } = await import("../../viz/export.js");
         const out = exportViz({ rootDir: root, contextDir, viewerDir: VIEWER_DIR, outDir: resolve(ctx.cwd, opts.export), repoName: root.split(/[\\/]/).pop(), subtitle: opts.title, tabs });
@@ -357,7 +469,7 @@ export async function executeVizAction(ctx, dirArg, opts) {
         return ctx.outLine(`plexer viz → ${out.file} (${Math.round(out.bytes / 1024)} kB, ${parts.join(", ")})`);
     }
     const rawPort = String(opts.port ?? "4400").trim(), portNum = Number(rawPort);
-    if (!/^\d+$/.test(rawPort) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) { ctx.errLine(`✗ invalid --port "${rawPort}" (expected integer 1–65535)`); ctx.exit(1); }
+    if (!/^\d+$/.test(rawPort) || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) { ctx.errLine(`✗ invalid --port "${rawPort}" (expected integer 1–65535)`); ctx.exit(1); return; }
     const { sqliteHasGraph } = await import("../../storage/sqlite-store.js");
     if (!sqliteHasGraph(contextDir) && !existsSync(join(contextDir, ".graph"))) {
         ctx.errLine(`! no codebase graph found at ${join(contextDir, ".cache", "index.sqlite")} — run \`plexer build\` to populate Files/Symbols`);
@@ -365,8 +477,18 @@ export async function executeVizAction(ctx, dirArg, opts) {
     const { startVizServer } = await import("../../viz/serve.js");
     const srv = await startVizServer({ root, contextDir, viewerDir: VIEWER_DIR, port: portNum, repoName: root.split(/[\\/]/).pop() });
     ctx.outLine(`plexer viz → ${srv.url}  (ctrl-c to stop)`);
+    const origClose = srv.close.bind(srv);
+    const detachSignals = () => {
+        process.off("SIGINT", stopViz);
+        process.off("SIGTERM", stopViz);
+    };
     const stopViz = () => srv.close().finally(() => ctx.exit(0));
-    process.once("SIGINT", stopViz); process.once("SIGTERM", stopViz);
+    srv.close = async () => {
+        detachSignals();
+        return origClose();
+    };
+    process.once("SIGINT", stopViz);
+    process.once("SIGTERM", stopViz);
     if (opts.open && !process.env.CI && !(process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY)) {
         const { spawn } = await import("node:child_process");
         const isWin = process.platform === "win32";
@@ -383,23 +505,53 @@ async function resolveValidatedAgentIds(ctx, rawAgents) {
     if (!Array.isArray(rawAgents) || rawAgents.length === 0) return null;
     const { allHostIds } = await import("../../hosts/registry.js");
     const { ids, unknown } = parseAndNormalizeAgentIds(rawAgents, allHostIds());
-    if (unknown.length > 0) { ctx.errLine(`✗ unknown agent(s): ${unknown.join(", ")} (known: ${KNOWN_AGENT_LIST})`); ctx.exit(1); }
+    if (unknown.length > 0) { ctx.errLine(`✗ unknown agent(s): ${unknown.join(", ")} (known: ${KNOWN_AGENT_LIST})`); ctx.exit(1); return null; }
     return ids;
 }
 
 export async function runGlobalOnlyInit(ctx, home, opts, explicitMcp) {
     const { globalSetupTargets, runGlobalSetup } = await import("../../hosts/setup.js");
     const setupOpts = { home, agents: await resolveValidatedAgentIds(ctx, opts.agents), bin: opts.bin, skills: opts.skills, hooks: opts.hooks, mcp: explicitMcp };
-    if (opts.dryRun) { for (const w of globalSetupTargets(setupOpts)) ctx.outLine(`${w.hostId}: ${w.path} (${w.what})`); return; }
-    const res = runGlobalSetup(setupOpts);
-    for (const item of [...res.bin, ...res.skills, ...res.hooks, ...res.mcp]) ctx.outLine(`${item.action}: ${item.path}`);
-    ctx.errLine("✓ global plexer binary, skill links, and hooks wired");
+    if (opts.json && !opts.check) { ctx.errLine("Use --json with setup --check."); return ctx.exit(1); }
+    if (opts.dryRun && !opts.check) { for (const w of globalSetupTargets(setupOpts)) ctx.outLine(`${w.hostId}: ${w.path} (${w.what})`); return; }
+    if (!opts.check) {
+        const res = runGlobalSetup(setupOpts);
+        for (const item of [...res.bin, ...res.skills, ...res.hooks, ...res.mcp]) ctx.outLine(`${item.action}: ${item.path}`);
+    }
+    await reportHostSetup(ctx, setupOpts, opts);
+}
+
+async function reportHostSetup(ctx, setupOpts, opts) {
+    const { verifySetup } = await import("../../hosts/verify.js");
+    const report = verifySetup(setupOpts);
+    if (!opts.check && !report.components.length) return;
+    if (!report.components.length) report.notes.push("Select a component with --agents codex,antigravity,claude,gemini and optionally --mcp.");
+    if (report.components.some((c) => c.status === "stale" || (c.status === "missing" && c.id !== "codex-home" && c.id !== "claude-home"))) {
+        const hostForId = (id) => (id.startsWith("antigravity") ? "antigravity" : id.startsWith("claude") ? "claude" : id.startsWith("gemini") ? "gemini" : "codex");
+        const hosts = [...new Set(report.components.filter((c) => c.status === "stale" || (c.status === "missing" && c.id !== "codex-home" && c.id !== "claude-home"))
+            .map((c) => hostForId(c.id)))];
+        const flags = [setupOpts.mcp && "--mcp", opts.hooks === false && "--no-hooks", opts.skills === false && "--no-skills"].filter(Boolean);
+        report.notes.push(`Repair with plexer setup --no-bin --agents ${hosts.join(",")} ${flags.join(" ")}`.trim());
+    }
+    if (opts.json) ctx.outLine(JSON.stringify(report));
+    else {
+        for (const c of report.components) ctx.outLine(`${c.id} ${c.status} (${c.path})`);
+        ctx.errLine(["Host activation unverified.", ...report.notes].join(" "));
+    }
+    if (opts.check && !report.ok) ctx.exit(1);
 }
 
 export async function executeInitCommand(ctx, dir, opts) {
     if (opts.listAgents) { for (const id of (await import("../../hosts/registry.js")).allHostIds()) ctx.outLine(id); return; }
     const allowGlobal = opts.global !== false, explicitMcp = ctx.explicitOpts.has("mcp") ? opts.mcp : undefined, home = homedir();
-    if (ctx.explicitOpts.has("global") && opts.global === true) return runGlobalOnlyInit(ctx, home, opts, explicitMcp);
+    if (ctx.explicitOpts.has("global") && opts.global === true) {
+        const ignored = [];
+        if (opts.allAgents) ignored.push("--all-agents");
+        if (ctx.explicitOpts.has("build") && opts.build === false) ignored.push("--no-build");
+        if (ctx.explicitOpts.has("statusline") && opts.statusline === false) ignored.push("--no-statusline");
+        if (ignored.length > 0) ctx.errLine(`⚠ --global ignores repo-only flag(s): ${ignored.join(", ")}`);
+        return runGlobalOnlyInit(ctx, home, opts, explicitMcp);
+    }
     const [{ planInit, selectedWrites }, { globalSetupTargets, runGlobalSetup }] = await Promise.all([import("../../hosts/plan.js"), import("../../hosts/setup.js")]);
     const repo = resolve(ctx.cwd, dir || "."), plan = planInit(repo, { home });
     const ids = (await resolveValidatedAgentIds(ctx, opts.agents)) ?? (opts.allAgents ? plan.map((p) => p.id) : plan.filter((p) => p.detected).map((p) => p.id));
@@ -420,11 +572,12 @@ export async function executeInitCommand(ctx, dir, opts) {
     const wantClaude = ids.includes("claude"), others = ids.filter((id) => id !== "claude");
     for (const target of targets) {
         runRetract(target, { home, apply: true, global: false, cache: false, exclude: ids });
-        if (wantClaude) runInit(target, { build: opts.build, cliPath: CLI_BIN_PATH, statusline: statuslineWanted({ statusline: opts.statusline }), mcp: explicitMcp, hooks: opts.hooks, global: false, home });
-        if (others.length > 0) runHostsInit(target, { agents: others, home, mcp: explicitMcp, hooks: opts.hooks, skills: opts.skills, global: false });
+        if (wantClaude) runInit(target, { build: opts.build, cliPath: CLI_BIN_PATH, statusline: statuslineWanted({ statusline: opts.statusline }), mcp: explicitMcp, hooks: opts.hooks, skills: opts.skills, global: false, home });
+        if (others.length > 0) runHostsInit(target, { agents: others, home, mcp: explicitMcp, hooks: opts.hooks, skills: opts.skills, global: false, globalPluginInstalled: allowGlobal });
         if (!wantClaude) buildGraphIfMissing(target, { build: opts.build, cliPath: CLI_BIN_PATH });
     }
-    ctx.errLine(`✓ wired ${ids.join(", ")} in ${repo}`);
+    if (allowGlobal && ids.some((id) => id === "agents" || id === "antigravity" || id === "claude" || id === "gemini")) await reportHostSetup(ctx, gOpts, opts);
+    ctx.errLine(`Repository setup finished for ${ids.join(", ")} in ${repo}`);
 }
 
 export async function executeRetractCommand(ctx, dir, opts) {
@@ -458,14 +611,69 @@ export async function executeConfigAction(ctx, action, key, value, opts) {
         return ctx.outLine(opts.json ? JSON.stringify(r, null, 2) : `Reset middleware config (${r.path})`);
     }
     if (action === "set") {
-        if (!key || value === undefined) { ctx.errLine("Usage: plexer config set <key> <value> [--global]"); ctx.exit(1); }
+        if (!key || value === undefined) { ctx.errLine("Usage: plexer config set <key> <value> [--global]"); ctx.exit(1); return; }
         const r = mod.setMiddlewareConfigValue(key, value, cfgOpts);
         return ctx.outLine(opts.json ? JSON.stringify(r, null, 2) : `Set ${r.key}=${r.value} (${r.path})`);
     }
     const cfg = mod.loadMiddlewareConfig(repoRoot, { overrideDir: ctx.getGlobalDir() });
-    if (key && action === "get" && !(key in cfg)) { ctx.errLine(`Unknown config key: ${key}`); ctx.exit(1); }
+    if (key && action === "get" && !(key in cfg)) { ctx.errLine(`Unknown config key: ${key}`); ctx.exit(1); return; }
     const lookupKey = key && action === "get" ? key : (action !== "get" && action in cfg ? action : null);
     if (lookupKey) return ctx.outLine(opts.json ? JSON.stringify({ [lookupKey]: cfg[lookupKey] }) : String(cfg[lookupKey]));
     if (opts.json) return ctx.outLine(JSON.stringify(cfg, null, 2));
     for (const [k, v] of Object.entries(cfg)) ctx.outLine(`${k}=${v}`);
+}
+
+export async function executeLearnAction(ctx, posArgs, opts) {
+    const action = String(posArgs?.[0] || "list").trim().toLowerCase();
+    const rest = (posArgs?.slice(1) ?? []).filter((x) => x !== undefined && x !== null).map(String);
+    const repoRoot = resolveQueryRootDir(ctx.io, ctx.getGlobalDir, ".");
+    const outDir = contextDirFor(repoRoot, ctx.getGlobalDir());
+    const mod = await import("../../storage/learnings.js");
+    const scopePath = String(opts.file || opts.scope || "").trim();
+    const symbol = String(opts.symbol || "").trim();
+
+    if (action === "add") {
+        const note = rest.join(" ").trim();
+        if (!note) {
+            ctx.errLine('Usage: plexer learn add "<note>" --file <path> [--symbol <name>] [--kind invariant|pitfall|decision|note]');
+            return ctx.exit(1);
+        }
+        const res = mod.addGraphLearning(outDir, { scopePath, symbol, kind: opts.kind, note });
+        if (!res.ok) {
+            ctx.errLine(`✗ ${res.error || "failed to save learning"}`);
+            return ctx.exit(1);
+        }
+        if (opts.json) return ctx.outLine(JSON.stringify(res, null, 2));
+        const anchor = [res.learning.scope_path, res.learning.symbol].filter(Boolean).join(":");
+        return ctx.outLine(`✓ saved learning #${res.learning.id}${anchor ? ` (${anchor})` : ""} [${res.learning.kind}]`);
+    }
+
+    if (action === "remove" || action === "rm" || action === "delete") {
+        const id = rest[0];
+        if (!id) {
+            ctx.errLine("Usage: plexer learn remove <id>");
+            return ctx.exit(1);
+        }
+        const res = mod.removeGraphLearning(outDir, id);
+        if (opts.json) return ctx.outLine(JSON.stringify(res, null, 2));
+        if (!res.ok || res.removed === 0) {
+            ctx.errLine(`✗ learning #${id} not found`);
+            return ctx.exit(1);
+        }
+        return ctx.outLine(`✓ removed learning #${id}`);
+    }
+
+    if (action !== "list" && action !== "ls") {
+        ctx.errLine(`Unknown learn action: ${action} (expected add, list, or remove)`);
+        return ctx.exit(1);
+    }
+
+    const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? 50;
+    const rows = mod.listGraphLearnings(outDir, { scopePath, symbol, limit });
+    if (opts.json) return ctx.outLine(JSON.stringify({ learnings: rows }, null, 2));
+    if (rows.length === 0) return ctx.outLine("No learnings recorded.");
+    for (const r of rows) {
+        const anchor = [r.scope_path, r.symbol].filter(Boolean).join(":");
+        ctx.outLine(`#${r.id} [${r.kind}]${anchor ? ` ${anchor} —` : ""} ${r.note}`);
+    }
 }

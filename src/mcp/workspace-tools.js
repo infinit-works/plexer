@@ -1,10 +1,12 @@
 /**
  * Workspace-federated MCP tool handlers (`src/mcp/workspace-tools.js`).
  */
-import { join } from "node:path";
+import { isAbsolute, join, posix } from "node:path";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
 import { invalidateEditedSpans } from "../util/spans.js";
 import { capHealthSarif, capMcpBytes, MCP_HEALTH_MAX_BYTES, runSingleHealthTool } from "./health-tool.js";
+
+const childCtxDir = (dirOverride) => (dirOverride && isAbsolute(dirOverride) ? undefined : dirOverride);
 
 let workspaceModPromise;
 const getWorkspaceMod = () => (workspaceModPromise ??= import("../workspace/workspace.js"));
@@ -54,17 +56,20 @@ async function tryWorkspaceFoldRead(root, dirOverride, specs, args, seenSpans, d
     if (groups.size === 0) return null;
     if (groups.size === 1) {
         const [only] = groups.values();
-        return deps.callSingleTool(join(root, only.childPath), "plexer_read", { ...args, spans: only.innerSpecs }, undefined, seenSpans);
+        return deps.singleRead(join(root, only.childPath), { ...args, spans: only.innerSpecs }, undefined, seenSpans, only.childPath);
     }
-    const multiChild = matchedChildren.size > 1, chunks = [];
+    const multiChild = matchedChildren.size > 1, chunks = [], deliveries = [];
     let okCount = 0;
     for (const { childPath, innerSpecs } of groups.values()) {
-        const res = await deps.callSingleTool(join(root, childPath), "plexer_read", { ...args, spans: innerSpecs }, undefined, seenSpans);
+        const res = await deps.singleRead(join(root, childPath), { ...args, spans: innerSpecs }, undefined, seenSpans, childPath);
+        if (res.onDelivered) deliveries.push(res.onDelivered);
         if (!res.isError) okCount++;
         const text = String(res.text ?? "").trimEnd();
         chunks.push(multiChild ? `## ${childPath}/\n${text}` : text);
     }
-    return { text: deps.capMcpText(`${chunks.join("\n\n")}\n`, args.full === true ? 24000 : 12000), isError: okCount === 0 };
+    return deps.cappedResult(`${chunks.join("\n\n")}\n`, args.full === true ? 24000 : 12000, okCount === 0, () => {
+        for (const deliver of deliveries) deliver();
+    });
 }
 
 async function workspaceRead(root, dirOverride, args, seenSpans, deps) {
@@ -73,8 +78,9 @@ async function workspaceRead(root, dirOverride, args, seenSpans, deps) {
     const folded = await tryWorkspaceFoldRead(root, dirOverride, specs, args, seenSpans, deps);
     if (folded) return folded;
     const [{ federateRead }, { formatReadSpans }, { suggestClosestFiles }] = await Promise.all([getWorkspaceMod(), deps.importMod("readSpans"), deps.importMod("textHelpers")]);
-    const isFull = args.full === true;
+    const isFull = args.full === true, snapshots = [];
     const r = federateRead(root, dirOverride, specs, {
+        pendingSnapshots: snapshots,
         full: isFull,
         callers: args.include_callers === true,
         ...(seenSpans?._readSnapshots ? { readSnapshots: seenSpans._readSnapshots, sessionTurn: seenSpans._readTurnState?.turn ?? 0 } : {}),
@@ -87,10 +93,7 @@ async function workspaceRead(root, dirOverride, args, seenSpans, deps) {
             if (hints.length) b.error = `${b.error} — did you mean: ${hints.join(", ")}?`;
         }
     }
-    deps.applyReadSeenSpans(r, seenSpans, isFull, root);
-    const rawText = formatReadSpans(r), text = isFull ? deps.capMcpText(rawText, 24000) : deps.capMcpText(rawText);
-    deps.commitReadSeenSpans(r, seenSpans, isFull, root, text, rawText);
-    return { text, isError: r.blocks.length > 0 && r.blocks.every((b) => Boolean(b.error)) };
+    return deps.finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots);
 }
 
 async function workspaceFileApi(root, dirOverride, args, _seenSpans, deps) {
@@ -118,12 +121,10 @@ async function workspaceTraceCalls(root, dirOverride, args, seenSpans, deps) {
     const wsMod = await getWorkspaceMod();
     const shownTargetSpans = seenSpans ? [] : null, isFull = args.full === true, direction = args.direction === "out" ? "out" : "in";
     const { text, found } = wsMod.federateCallers(root, dirOverride, symbols.length === 1 ? symbols[0] : symbols, {
-        direction, depth: parsedDepth.depth, links: typeof args.links === "boolean" ? args.links : (direction === "in" || args.mode === "impact"),
+        direction, depth: parsedDepth.depth, links: typeof args.links === "boolean" ? args.links : direction === "in",
         transitive: true, source: isFull ? true : args.source !== false, full: isFull, in: deps.optIn(args),
         seenSpans: isFull ? null : seenSpans, shownTargetSpans,
     });
-    const finalText = deps.capMcpText(text);
-    deps.commitShownTargetSpans(seenSpans, shownTargetSpans, finalText, text, root);
     if (!found && !text.includes("did you mean:")) {
         const { suggestNearTargets } = await deps.importMod("textHelpers");
         const hints = new Set();
@@ -136,7 +137,7 @@ async function workspaceTraceCalls(root, dirOverride, args, seenSpans, deps) {
         }
         if (hints.size) return { text: `${text.trimEnd()} — did you mean: ${[...hints].join(", ")}?\n`, isError: true };
     }
-    return { text: finalText, isError: !found };
+    return deps.cappedResult(text, undefined, !found, () => deps.commitShownTargetSpans(seenSpans, shownTargetSpans, root));
 }
 
 function capWorkspaceHealthJson(repos, maxBytes = MCP_HEALTH_MAX_BYTES) {
@@ -145,26 +146,33 @@ function capWorkspaceHealthJson(repos, maxBytes = MCP_HEALTH_MAX_BYTES) {
         if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
     }
     const names = Object.keys(repos);
-    const trimmed = Object.fromEntries(names.map((n) => {
-        const e = repos[n];
-        return [n, e && typeof e === "object" && Array.isArray(e.findings)
-            ? { ...e, findings: [], truncated: true, totalFindings: e.totalFindings ?? e.findings.length, omittedFindings: e.totalFindings ?? e.findings.length }
-            : e];
-    }));
-    if (Buffer.byteLength(`${JSON.stringify({ workspace: true, truncated: true, repos: trimmed })}\n`, "utf8") <= maxBytes) {
-        const work = structuredClone(trimmed), indices = Object.fromEntries(names.map((n) => [n, 0]));
-        for (let added = true; added;) {
-            added = false;
-            for (const n of names) {
-                const orig = repos[n]?.findings;
-                if (!Array.isArray(orig) || indices[n] >= orig.length) continue;
-                work[n].findings.push(orig[indices[n]]);
-                work[n].omittedFindings = Math.max(0, (work[n].totalFindings ?? orig.length) - work[n].findings.length);
-                if (Buffer.byteLength(`${JSON.stringify({ workspace: true, truncated: true, repos: work })}\n`, "utf8") <= maxBytes) { indices[n]++; added = true; }
-                else { work[n].findings.pop(); work[n].omittedFindings = Math.max(0, (work[n].totalFindings ?? orig.length) - work[n].findings.length); }
+    const totalAll = names.reduce((acc, n) => acc + (Array.isArray(repos[n]?.findings) ? repos[n].findings.length : 0), 0);
+    const renderWithBudget = (limitTotal) => {
+        const out = {};
+        let rem = limitTotal;
+        for (const n of names) {
+            const e = repos[n];
+            if (e && typeof e === "object" && Array.isArray(e.findings)) {
+                const take = Math.min(e.findings.length, rem);
+                rem -= take;
+                const total = e.totalFindings ?? e.findings.length;
+                out[n] = { ...e, findings: e.findings.slice(0, take), truncated: true, totalFindings: total, omittedFindings: Math.max(0, total - take) };
+            } else {
+                out[n] = e;
             }
         }
-        return `${JSON.stringify({ workspace: true, truncated: true, repos: work })}\n`;
+        return `${JSON.stringify({ workspace: true, truncated: true, repos: out })}\n`;
+    };
+    const zeroRender = renderWithBudget(0);
+    if (Buffer.byteLength(zeroRender, "utf8") <= maxBytes) {
+        let lo = 0, hi = totalAll, best = zeroRender;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const cand = renderWithBudget(mid);
+            if (Buffer.byteLength(cand, "utf8") <= maxBytes) { best = cand; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        return best;
     }
     const summaries = Object.fromEntries(names.map((n) => [n, { mode: repos[n]?.mode ?? "health", score: repos[n]?.score?.objective ?? null, activeCount: repos[n]?.score?.activeCount ?? null, failed: Boolean(repos[n]?.failCheck?.failed) }]));
     return `${JSON.stringify({ workspace: true, truncated: true, repos: summaries })}\n`;
@@ -180,7 +188,7 @@ async function workspaceHealth(root, dirOverride, args, _seenSpans, deps) {
     for (const child of children) {
         const childPath = typeof child === "string" ? child : child.path;
         const childName = typeof child === "string" ? child : (child.name ?? child.path);
-        const res = await runSingleHealthTool(join(root, childPath), childArgs, undefined, { noGraphMessage: deps.NO_GRAPH, onMutate: deps.invalidateFreshness });
+        const res = await runSingleHealthTool(join(root, childPath), childArgs, childCtxDir(dirOverride), { noGraphMessage: deps.NO_GRAPH, onMutate: deps.invalidateFreshness });
         if (res.isError && res.text === deps.NO_GRAPH) continue;
         if (res.isError && !res.thresholdFailed) return res;
         if (res.thresholdFailed) anyFailed = true;
@@ -216,16 +224,23 @@ async function workspaceEdit(root, dirOverride, args, seenSpans, deps) {
     if (!childPath) return { text: "plexer_edit in a workspace requires `target`, `from`, or `in` prefixed with a child repo path, or explicit `dir`", isError: true };
     const prefix = `${childPath}/`, childArgs = { ...args };
     if (args.action === "move" && typeof args.to === "string" && args.to.trim()) {
-        const toChild = resolveMatchedChildPath(ws, args.to.trim());
+        const normTo = posix.normalize(args.to.trim().replace(/\\/g, "/"));
+        if (normTo === ".." || normTo.startsWith("../") || normTo.startsWith("/")) {
+            return { text: `plexer_edit move destination escapes workspace repo: "${args.to}"`, isError: true };
+        }
+        const toChild = resolveMatchedChildPath(ws, normTo);
         if (toChild && toChild !== childPath) {
             return { text: `plexer_edit move cannot move across workspace repos ("${childPath}" -> "${toChild}")`, isError: true };
+        }
+        if (args.to.trim().replace(/\\/g, "/").startsWith(prefix) && !normTo.startsWith(prefix)) {
+            return { text: `plexer_edit move escapes workspace repo "${childPath}" via "${args.to}"`, isError: true };
         }
     }
     for (const k of ["target", "from", "to", "in"]) {
         if (typeof childArgs[k] === "string" && childArgs[k].startsWith(prefix)) childArgs[k] = childArgs[k].slice(prefix.length) || (k === "in" ? undefined : "");
     }
-    const res = await deps.callSingleTool(join(root, childPath), "plexer_edit", childArgs, undefined, seenSpans);
-    if (!res.isError && args.dry_run !== true) {
+    const res = await deps.callSingleTool(join(root, childPath), "plexer_edit", childArgs, childCtxDir(dirOverride), seenSpans);
+    if (!res.isError && args.dry_run !== true && args.dryRun !== true) {
         deps.invalidateFreshness?.(root);
         invalidateWorkspaceEditSpans(seenSpans, prefix, args);
     }
@@ -278,7 +293,7 @@ const WORKSPACE_TOOL_HANDLERS = {
         if (wg.loaded.length === 0) return { text: deps.NO_GRAPH, isError: true };
         const chunks = [];
         for (const { child } of wg.loaded) {
-            const res = await deps.runBlastOnRepo(join(root, child), undefined, args);
+            const res = await deps.runBlastOnRepo(join(root, child), childCtxDir(dirOverride), args);
             if (!res.isError) chunks.push(`## ${child}/\n${res.text.trimEnd()}`);
         }
         return chunks.length ? { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: false } : { text: "could not read a diff in any workspace repository", isError: true };
@@ -292,7 +307,7 @@ const WORKSPACE_TOOL_HANDLERS = {
         const chunks = [];
         for (const child of children) {
             const p = typeof child === "string" ? child : child.path, name = typeof child === "string" ? child : (child.name ?? child.path);
-            const rendered = formatRepoDossier(getOrBuildRepoDossier(join(root, p))).trimEnd();
+            const rendered = formatRepoDossier(getOrBuildRepoDossier(join(root, p), { contextDir: childCtxDir(dirOverride) })).trimEnd();
             if (rendered) chunks.push(`## ${name}/\n${rendered}`);
         }
         return chunks.length ? { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: false } : { text: deps.NO_GRAPH, isError: true };
@@ -305,6 +320,6 @@ const WORKSPACE_TOOL_HANDLERS = {
 };
 
 export async function callWorkspaceTool(root, dirOverride, name, args, seenSpans = null, deps = {}) {
-    const handler = WORKSPACE_TOOL_HANDLERS[name];
+    const handler = typeof name === "string" && Object.hasOwn(WORKSPACE_TOOL_HANDLERS, name) ? WORKSPACE_TOOL_HANDLERS[name] : null;
     return handler ? handler(root, dirOverride, args, seenSpans, deps) : null;
 }

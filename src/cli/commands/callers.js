@@ -3,7 +3,7 @@
  */
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { buildConfidenceTiers, formatConfidenceTiersText } from "../../blast/confidence.js";
+import { buildConfidenceTiers, formatConfidenceTiersText } from "../../util/confidence.js";
 import { contextDirFor } from "../../context/node-file.js";
 import { scopesHereClause } from "../../context/scopes.js";
 import { WALK_RELATIONS, isArtifactNode, isInterfaceDispatchEdge, resolveSymbol } from "../../context/symbol-query.js";
@@ -137,7 +137,7 @@ function findUnlinkedReceiverSites(graph, symbol, hits, direction, read, context
             if ((selfFile && ln >= symRange.start && ln <= symRange.end) || !raw.includes(leaf)) continue;
             const trimmed = raw.trim();
             if (/^(?:\/\/|#|--|\*)/.test(trimmed)) continue;
-            const code = raw.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "$1$1");
+            const code = raw.replace(/(["'`])(?:\\.|(?!\1|\\).)*\1/g, "$1$1");
             if (!callRe.test(code) || defRe.test(code)) continue;
             const enc = findEnclosingCodeNode(cands, ln, fn, null);
             if ((enc.kind !== "file" && homonymIds.has(enc.id) && spanRange(enc.span)?.start === ln) || linked.has(enc.id) || seenEnc.has(enc.id)) continue;
@@ -321,7 +321,7 @@ function findUnlinkedReceiverSitesSqlite(outDir, symbol, hits, direction, read, 
             if ((selfFile && ln >= symRange.start && ln <= symRange.end) || !raw.includes(leaf)) continue;
             const trimmed = raw.trim();
             if (/^(?:\/\/|#|--|\*)/.test(trimmed)) continue;
-            const code = raw.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, "$1$1");
+            const code = raw.replace(/(["'`])(?:\\.|(?!\1|\\).)*\1/g, "$1$1");
             if (!callRe.test(code) || defRe.test(code)) continue;
             const enc = findEnclosingCodeNode(cands, ln, fn, null);
             if ((enc.kind !== "file" && homonymIds.has(enc.id) && spanRange(enc.span)?.start === ln) || linked.has(enc.id) || seenEnc.has(enc.id)) continue;
@@ -473,14 +473,25 @@ export async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
     const [{ resolveDirection, resolveCliDepth, renderMatchBlock, symbolJson, hitJson, looseNoteFor }, { readWorkspaceMeta }] = await Promise.all([
         import("../../graph/traverse-cli.js"), import("../../context/workspace-path.js"),
     ]);
-    const direction = resolveDirection(forcedDirection ?? (ctx.invokedName === "callees" ? "out" : opts.direction));
-    const depth = resolveCliDepth(opts.depth ?? (ctx.invokedName === "impact" ? "2" : undefined));
+    let direction, depth;
+    try {
+        direction = resolveDirection(forcedDirection ?? (ctx.invokedName === "callees" ? "out" : opts.direction));
+        depth = resolveCliDepth(opts.depth ?? (ctx.invokedName === "impact" ? "2" : undefined));
+    } catch (err) {
+        if (err && typeof err === "object" && Number.isInteger(err.exitCode)) {
+            if (opts.json) ctx.outLine(JSON.stringify(err.cliJson ?? { error: err.message }, null, 2));
+            else if (err.message) ctx.errLine(`✗ ${err.message}`);
+            ctx.exit(err.exitCode);
+            return;
+        }
+        throw err;
+    }
     const useSource = opts.full ? true : opts.source !== false;
 
     if (readWorkspaceMeta(dir, globalDir)) {
         const { runWorkspaceCallers } = await import("../../workspace/workspace-cli.js");
         const sessionId = ctx.getSessionId();
-        const { readEngineSession, saveAgyContext } = await loadSessionStoreHelpers();
+        const { readEngineSession, saveAgyContext } = await loadSessionStoreHelpers(dir);
         const agyState = !opts.full && sessionId && !opts.json ? readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache }) : null;
         await ctx.runExternal(() => runWorkspaceCallers(dir, globalDir, symbols.length === 1 ? symbols[0] : symbols, {
             direction, depth, in: opts.in, source: useSource, full: opts.full, links: Boolean(opts.links), json: opts.json, seenSpans: agyState?.seenSpans ?? null,
@@ -529,7 +540,7 @@ export async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
     }
 
     const sessionId = ctx.getSessionId();
-    const { readEngineSession, saveAgyContext } = sessionId ? await loadSessionStoreHelpers() : { readEngineSession: null, saveAgyContext: null };
+    const { readEngineSession, saveAgyContext } = sessionId ? await loadSessionStoreHelpers(dir) : { readEngineSession: null, saveAgyContext: null };
     const agyState = !opts.full && sessionId ? readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache }) : null;
     const legacyState = !opts.full && sessionId ? spanMod.readSessionState(sessionId) : null;
     const initialSeenSpans = (agyState || legacyState) ? { ...(legacyState?.seenSpans ?? {}), ...(agyState?.seenSpans ?? {}) } : null;
@@ -545,7 +556,7 @@ export async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
     const blocks = [];
     let totalBytes = 0;
     for (let idx = 0; idx < allResults.length; idx++) {
-        if (totalBytes >= totalHardCap) { blocks.push(`… (+${allResults.length - idx} more symbols omitted to fit 9 KB budget — query remaining symbols separately)`); break; }
+        if (totalBytes >= totalHardCap) { blocks.push(`… (+${allResults.length - idx} more symbols omitted to fit ${Math.round(totalHardCap / 100) / 10} KB budget — query remaining symbols separately)`); break; }
         const { symbol, candidateCount, hits, limitTruncated } = allResults[idx];
         const remainingQuote = Math.max(0, quotePoolCap - totalBytes);
         const unlinked = sqliteOutDir ? findUnlinkedReceiverSitesSqlite(sqliteOutDir, symbol, hits, direction, read, contextDir, unlinkedHelpers) : undefined;
@@ -622,11 +633,15 @@ function mergeScopedLspHits(impact, collectedHits, limit) {
         applied = true;
     }
     if (!applied) return impact;
-    const confidenceTiers = buildConfidenceTiers({ impacted: callers, artifactLinks: impact.driftLinks ?? [], tests, changedFiles: [impact.file] });
+    const orderedCallers = [...callers.filter((c) => c.lspVerified), ...callers.filter((c) => !c.lspVerified)];
+    const callerCap = limit ? Math.max(limit, orderedCallers.filter((c) => c.lspVerified).length) : orderedCallers.length;
+    const finalCallers = orderedCallers.slice(0, callerCap);
+    const finalTests = limit ? tests.slice(0, Math.max(limit, tests.length)) : tests;
+    const confidenceTiers = buildConfidenceTiers({ impacted: finalCallers, artifactLinks: impact.driftLinks ?? [], tests: finalTests, changedFiles: [impact.file] });
     return {
         ...impact,
-        callers: limit ? callers.slice(0, Math.max(limit, impact.callers?.length ?? 0)) : callers,
-        tests: limit ? tests.slice(0, Math.max(limit, impact.tests?.length ?? 0)) : tests,
+        callers: finalCallers,
+        tests: finalTests,
         confidenceTiers, lspFused: true,
     };
 }
@@ -719,6 +734,113 @@ async function resolvePositionalBlastFiles(ctx, posArgs, opts) {
     return { files, rest: [] };
 }
 
+async function refreshWorkspaceChildRepo(ctx, childDir, globalDir, opts, targetPaths) {
+    if (!globalDir) {
+        await ctx.refreshBefore(childDir, opts, { bounded: true, targetPaths });
+        return;
+    }
+    if (opts.refresh === false) return;
+    const { ensureFreshGraph, refreshNote } = await import("../../graph/refresh.js");
+    const note = refreshNote(await ensureFreshGraph(childDir, { contextDir: undefined, disabled: false, probeDrift: ctx.io.probeDrift }));
+    if (note) ctx.errLine(note);
+}
+
+async function executeWorkspaceFileBlast(ctx, root, globalDir, repos, missing, requestedFiles, opts, diffBase, limit) {
+    const { matchRepoLabelPrefix } = await import("../../workspace/workspace.js");
+    const labels = repos.map((r) => r.label);
+    const resolvedEntries = [];
+    const byRepo = new Map();
+    for (const reqFile of requestedFiles) {
+        const relFromRoot = toPosixPath(isAbsolute(reqFile) ? relative(root, reqFile) : relative(root, resolve(ctx.cwd, reqFile))).replace(/^\.\//, "");
+        const mm = matchRepoLabelPrefix(relFromRoot, missing);
+        if (mm?.rest) { ctx.errLine(`✗ workspace repo "${mm.label}" is not built — run \`plexer build\` in ${mm.label}/`); ctx.exit(1); return; }
+        const dm = matchRepoLabelPrefix(relFromRoot, labels);
+        const dr = dm?.rest ? repos.find((r) => r.label === dm.label) : null;
+        if (!dr) { ctx.errLine(`✗ file "${reqFile}" does not match any built workspace repo`); ctx.exit(1); return; }
+        resolvedEntries.push({ repo: dr, rel: dm.rest, abs: resolve(dr.dir, dm.rest) });
+        const group = byRepo.get(dr.label) ?? { repo: dr, rels: [] };
+        group.rels.push(dm.rest);
+        byRepo.set(dr.label, group);
+    }
+    if (resolvedEntries.length === 1) {
+        const { repo: dr, rel } = resolvedEntries[0];
+        await refreshWorkspaceChildRepo(ctx, dr.dir, globalDir, opts, [rel]);
+        const [{ loadGraphCached }, { computeSymbolPostEditImpact }] = await Promise.all([
+            import("../../context/graph-store.js"), import("../../blast/blast.js"),
+        ]);
+        const g = loadGraphCached(contextDirFor(dr.dir));
+        if (!g) { ctx.errLine(`✗ no graph found at ${contextDirFor(dr.dir)} — run \`plexer build\` first`); ctx.exit(1); return; }
+        const baseRes = computeSymbolPostEditImpact(g, dr.dir, { file: rel, limit });
+        const fused = await fuseLspIntoScopedImpact(baseRes, g, dr.dir, opts, ctx.io?.lspPool ?? null, limit);
+        const prefixed = { ...fused, file: `${dr.label}/${fused.file}` };
+        if (opts.json || opts.format === "json") return ctx.outLine(JSON.stringify(prefixed, null, 2));
+        return ctx.outLine(formatSymbolPostEditImpactBlock(prefixed));
+    }
+    const [{ loadGraphCached }, { computeSymbolPostEditImpact }] = await Promise.all([
+        import("../../context/graph-store.js"), import("../../blast/blast.js"),
+    ]);
+    const sharedPool = ctx.io?.lspPool ?? null;
+    const repoImpacts = [];
+    for (const { repo: dr, rels } of byRepo.values()) {
+        await refreshWorkspaceChildRepo(ctx, dr.dir, globalDir, opts, rels);
+        const childCtxDir = contextDirFor(dr.dir);
+        const g = loadGraphCached(childCtxDir);
+        if (!g) { ctx.errLine(`✗ no graph found at ${childCtxDir} — run \`plexer build\` first`); ctx.exit(1); return; }
+        const files = [];
+        for (const rel of rels) {
+            const baseRes = computeSymbolPostEditImpact(g, dr.dir, { file: rel, limit });
+            const fused = await fuseLspIntoScopedImpact(baseRes, g, dr.dir, opts, sharedPool, limit);
+            files.push({ ...fused, file: `${dr.label}/${fused.file}` });
+        }
+        repoImpacts.push({ repo: dr.label, files });
+    }
+    if (opts.json || opts.format === "json") {
+        const flatFiles = repoImpacts.flatMap((ri) => ri.files);
+        return ctx.outLine(JSON.stringify({ workspace: true, repos: repoImpacts, files: flatFiles, ...(missing.length ? { missing } : {}) }, null, 2));
+    }
+    ctx.outLine(repoImpacts.map((ri) => `## ${ri.repo}/\n\n${ri.files.map(formatSymbolPostEditImpactBlock).join("\n\n")}`).join("\n\n"));
+}
+
+async function executeWorkspaceDiffBlast(ctx, repos, missing, opts, diffBase, limit) {
+    const [{ loadGraphCached }, { computeSymbolPostEditImpact }, { changedFiles }] = await Promise.all([
+        import("../../context/graph-store.js"), import("../../blast/blast.js"), import("../../blast/diff.js"),
+    ]);
+    const repoImpacts = [];
+    for (const r of repos) {
+        const diff = changedFiles(r.dir, diffBase);
+        if (!diff || diff.files.length === 0) continue;
+        const g = loadGraphCached(contextDirFor(r.dir));
+        if (!g) continue;
+        const files = diff.files.map((f) => {
+            const imp = f.status === "deleted"
+                ? { ...computeSymbolPostEditImpact(g, r.dir, { file: f.path, diffLines: f.oldRanges?.length ? f.oldRanges : undefined, limit }), status: "deleted", deleted: true }
+                : computeSymbolPostEditImpact(g, r.dir, { file: f.path, diffLines: f.ranges, limit });
+            return { ...imp, file: `${r.label}/${imp.file}` };
+        });
+        repoImpacts.push({ repo: r.label, basis: diff.basis, baseRef: diff.baseRef, files });
+    }
+    if (opts.json || opts.format === "json") {
+        return ctx.outLine(JSON.stringify({ workspace: true, repos: repoImpacts, ...(missing.length ? { missing } : {}) }, null, 2));
+    }
+    if (repoImpacts.length === 0) return ctx.outLine(`No changed files across ${repos.length} workspace repo(s).`);
+    ctx.outLine(repoImpacts.map((ri) => `## ${ri.repo}/ (${ri.basis}):\n\n${ri.files.map(formatSymbolPostEditImpactBlock).join("\n\n")}`).join("\n\n"));
+}
+
+async function executeWorkspaceBlast(ctx, root, globalDir, opts, diffBase, limit) {
+    const { listWorkspaceRepos } = await import("../../workspace/workspace.js");
+    const { repos, missing } = listWorkspaceRepos(root, globalDir);
+    if (repos.length === 0) {
+        ctx.errLine(`✗ no built graphs found in workspace ${root} — run \`plexer build\` first`);
+        ctx.exit(1);
+        return;
+    }
+    const requestedFiles = opts.files?.length ? opts.files : (opts.file ? [opts.file] : []);
+    if (requestedFiles.length > 0) {
+        return executeWorkspaceFileBlast(ctx, root, globalDir, repos, missing, requestedFiles, opts, diffBase, limit);
+    }
+    return executeWorkspaceDiffBlast(ctx, repos, missing, opts, diffBase, limit);
+}
+
 export async function executeBlastAction(ctx, targetsArg, maybeSecond, maybeOpts) {
     const isArrayCall = Array.isArray(targetsArg);
     const posArgs = isArrayCall ? targetsArg.filter((a) => a !== undefined) : [targetsArg, maybeSecond].filter((a) => a !== undefined);
@@ -734,46 +856,7 @@ export async function executeBlastAction(ctx, targetsArg, maybeSecond, maybeOpts
         const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? 5;
         const { readWorkspaceMeta } = await import("../../context/workspace-path.js");
         if (readWorkspaceMeta(root, globalDir)) {
-            const { listWorkspaceRepos, matchRepoLabelPrefix } = await import("../../workspace/workspace.js");
-            const { repos, missing } = listWorkspaceRepos(root, globalDir);
-            if (repos.length === 0) {
-                ctx.errLine(`✗ no built graphs found in workspace ${root} — run \`plexer build\` first`);
-                ctx.exit(1);
-                return;
-            }
-            if (opts.file) {
-                const relFromRoot = toPosixPath(isAbsolute(opts.file) ? relative(root, opts.file) : relative(root, resolve(ctx.cwd, opts.file))).replace(/^\.\//, "");
-                const mm = matchRepoLabelPrefix(relFromRoot, missing);
-                if (mm?.rest) { ctx.errLine(`✗ workspace repo "${mm.label}" is not built — run \`plexer build\` in ${mm.label}/`); ctx.exit(1); return; }
-                const dm = matchRepoLabelPrefix(relFromRoot, repos.map((r) => r.label));
-                const dr = dm?.rest ? repos.find((r) => r.label === dm.label) : null;
-                if (!dr) { ctx.errLine(`✗ file "${opts.file}" does not match any built workspace repo`); ctx.exit(1); return; }
-                await ctx.refreshBefore(dr.dir, opts, { bounded: true, targetPaths: [dm.rest] });
-                return runScopedSymbolBlast(ctx, dr.dir, contextDirFor(dr.dir, globalDir), { ...opts, file: resolve(dr.dir, dm.rest) }, diffBase, { limit });
-            }
-            const [{ loadGraphCached }, { computeSymbolPostEditImpact }, { changedFiles }] = await Promise.all([
-                import("../../context/graph-store.js"), import("../../blast/blast.js"), import("../../blast/diff.js"),
-            ]);
-            const repoImpacts = [];
-            for (const r of repos) {
-                const diff = changedFiles(r.dir, diffBase);
-                if (!diff || diff.files.length === 0) continue;
-                const g = loadGraphCached(contextDirFor(r.dir, globalDir));
-                if (!g) continue;
-                const files = diff.files.map((f) => {
-                    const imp = f.status === "deleted"
-                        ? { ...computeSymbolPostEditImpact(g, r.dir, { file: f.path, diffLines: f.oldRanges?.length ? f.oldRanges : undefined, limit }), status: "deleted", deleted: true }
-                        : computeSymbolPostEditImpact(g, r.dir, { file: f.path, diffLines: f.ranges, limit });
-                    return { ...imp, file: `${r.label}/${imp.file}` };
-                });
-                repoImpacts.push({ repo: r.label, basis: diff.basis, baseRef: diff.baseRef, files });
-            }
-            if (opts.json || opts.format === "json") {
-                return ctx.outLine(JSON.stringify({ workspace: true, repos: repoImpacts, ...(missing.length ? { missing } : {}) }, null, 2));
-            }
-            if (repoImpacts.length === 0) return ctx.outLine(`No changed files across ${repos.length} workspace repo(s).`);
-            ctx.outLine(repoImpacts.map((ri) => `## ${ri.repo}/ (${ri.basis}):\n\n${ri.files.map(formatSymbolPostEditImpactBlock).join("\n\n")}`).join("\n\n"));
-            return;
+            return executeWorkspaceBlast(ctx, root, globalDir, opts, diffBase, limit);
         }
         let preDiff, deletedImpacts;
         if (!opts.file && opts.diff !== undefined) {
@@ -797,7 +880,7 @@ export async function executeBlastAction(ctx, targetsArg, maybeSecond, maybeOpts
     }
     let base = opts.base, dirArg;
     if (secondArg !== undefined) {
-        if (opts.base !== undefined) { ctx.errLine(`✗ cannot pass both --base "${opts.base}" and a positional base ref "${firstArg}"`); ctx.exit(1); }
+        if (opts.base !== undefined) { ctx.errLine(`✗ cannot pass both --base "${opts.base}" and a positional base ref "${firstArg}"`); ctx.exit(1); return; }
         base = firstArg; dirArg = secondArg;
     } else if (firstArg !== undefined) {
         if (opts.base !== undefined || ctx.isBlastRepoDir(firstArg)) dirArg = firstArg; else base = firstArg;

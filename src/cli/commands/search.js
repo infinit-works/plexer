@@ -78,10 +78,22 @@ async function failOnMissingTrailingPathScope(patterns, dir, globalDir, ctx) {
 }
 
 export async function executeGrepAction(ctx, patternsArg, opts) {
-    const { rawList, dirArg } = ctx.io.skipPeelScopes ? { rawList: patternsArg, dirArg: undefined } : resolveGrepArgsAndDir(ctx, patternsArg);
-    const patterns = rawList.map(String).filter(Boolean);
+    const rawInput = Array.isArray(patternsArg) ? patternsArg : [];
+    const regexpFlags = (Array.isArray(opts.regexp) ? opts.regexp : (opts.regexp ? [opts.regexp] : [])).map(String).filter(Boolean);
+    const { rawList, dirArg } = ctx.io.skipPeelScopes
+        ? { rawList: rawInput, dirArg: undefined }
+        : (regexpFlags.length > 0 && rawInput.length === 0
+            ? { rawList: [...regexpFlags], dirArg: undefined }
+            : resolveGrepArgsAndDir(ctx, regexpFlags.length > 0 ? [...regexpFlags, ...rawInput] : rawInput));
+    const patterns = (regexpFlags.length > 0 && ctx.io.skipPeelScopes ? [...regexpFlags, ...rawList] : rawList).map(String).filter(Boolean);
+    if (patterns.length === 0) {
+        ctx.errLine("✗ grep: missing search pattern");
+        ctx.exit(1);
+        return;
+    }
     const dir = ctx.queryRoot(dirArg), globalDir = ctx.getGlobalDir();
-    const optScopes = (Array.isArray(opts.in) ? opts.in : (opts.in ? String(opts.in).split(",") : [])).map((s) => String(s).trim()).filter(Boolean);
+    const parseScopeList = (val) => (Array.isArray(val) ? val : (val ? [String(val)] : [])).map((s) => String(s).trim()).filter(Boolean);
+    const optScopes = [...parseScopeList(opts.in), ...parseScopeList(opts.path)];
     const peeledScopes = peelTrailingGrepScopes(patterns, resolve(dir), ctx.cwd, Boolean(ctx.io.skipPeelScopes));
     if (await failOnMissingTrailingPathScope(patterns, dir, globalDir, ctx)) return;
     const combinedScopes = [...new Set([...optScopes, ...peeledScopes])];
@@ -104,19 +116,49 @@ export async function executeGrepAction(ctx, patternsArg, opts) {
     };
     const sessionId = ctx.getSessionId();
     const seenSpans = !explicitContext && sessionId && !opts.json
-        ? (await loadSessionStoreHelpers()).readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache })?.seenSpans ?? null
+        ? (await loadSessionStoreHelpers(dir)).readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache })?.seenSpans ?? null
         : null;
 
     if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, globalDir)) {
         const { runWorkspaceGrep } = await import("../../workspace/workspace-cli.js");
-        try { await ctx.runExternal(() => { for (const pat of patterns) runWorkspaceGrep(dir, globalDir, pat, { ...commonOpts, seenSpans }); }); }
-        catch (err) { ctx.errLine(`✗ ${err instanceof Error ? err.message : String(err)}`); ctx.exit(1); }
+        if (opts.json && patterns.length > 1) {
+            const { federateGrep } = await import("../../workspace/workspace.js");
+            const out = [];
+            try {
+                for (const pat of patterns) {
+                    out.push(federateGrep(dir, globalDir, pat, {
+                        ignoreCase: commonOpts.ignoreCase, fixed: commonOpts.fixed, wordRegexp: commonOpts.wordRegexp,
+                        context: commonOpts.context, beforeContext: commonOpts.beforeContext, afterContext: commonOpts.afterContext,
+                        ext: commonOpts.ext, maxCount: commonOpts.maxCount, filesWithMatches: commonOpts.filesWithMatches,
+                        countOnly: commonOpts.countOnly, source: commonOpts.source, in: commonOpts.in,
+                    }).result);
+                }
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                ctx.outLine(JSON.stringify({ error: msg }, null, 2));
+                ctx.exit(1);
+                return;
+            }
+            ctx.outLine(JSON.stringify(out, null, 2));
+            return;
+        }
+        await ctx.runExternal(() => { for (const pat of patterns) runWorkspaceGrep(dir, globalDir, pat, { ...commonOpts, seenSpans }); });
         return;
     }
     const { runGrepCommand } = await import("../../search/grep-cli.js");
-    await ctx.runExternal(() => runGrepCommand(patterns.length === 1 ? patterns[0] : patterns, dir, {
-        ...commonOpts, globalDir, sessionId, seenSpans, skipIgnoredScan: Boolean(ctx.io?.skipIgnoredScan),
-    }));
+    try {
+        await ctx.runExternal(() => runGrepCommand(patterns.length === 1 ? patterns[0] : patterns, dir, {
+            ...commonOpts, globalDir, sessionId, seenSpans, skipIgnoredScan: Boolean(ctx.io?.skipIgnoredScan),
+        }));
+    } catch (err) {
+        if (err && typeof err === "object" && Number.isInteger(err.exitCode)) {
+            if (opts.json) ctx.outLine(JSON.stringify(err.cliJson ?? { error: err.message }, null, 2));
+            else if (err.message) ctx.errLine(err.message);
+            ctx.exit(err.exitCode);
+            return;
+        }
+        throw err;
+    }
 }
 
 function computeDepthGroupedEntries(nodes, inDegree, depth, maxDirs, languageLabelOf) {
@@ -165,7 +207,7 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
     if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(root, globalDir)) {
         const [{ runWorkspaceMap }, histMod] = await Promise.all([
             import("../../workspace/workspace-cli.js"),
-            opts.churn || opts.since ? import("../../util/git-history.js") : Promise.resolve({}),
+            opts.churn || opts.since ? import("../../storage/git-history.js") : Promise.resolve({}),
         ]);
         return ctx.runExternal(() => runWorkspaceMap(root, globalDir, {
             maxDirs: maxDirsW, ...(depthW !== undefined ? { depth: depthW } : {}), json: Boolean(opts.json), churn: Boolean(opts.churn || opts.since), since: opts.since, analyzeGitHistory: histMod.analyzeGitHistory,
@@ -175,7 +217,7 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
         import("../../graph/map.js"), import("../../context/graph-store.js"), import("../../context/symbol-query.js"), import("../../graph/languages.js"),
     ]);
     const contextDir = contextDirFor(root, globalDir);
-    const gitHistory = (opts.churn || opts.since) ? (await import("../../util/git-history.js")).analyzeGitHistory(root, contextDir, opts.since ? { since: opts.since } : {}) : null;
+    const gitHistory = (opts.churn || opts.since) ? (await import("../../storage/git-history.js")).analyzeGitHistory(root, contextDir, opts.since ? { since: opts.since } : {}) : null;
     const graph = loadGraphCached(contextDir);
     if (!graph) { ctx.errLine(`✗ no graph found at ${contextDir} — run \`plexer build\` first`); ctx.exit(1); return; }
     let mapGraph = graph;
@@ -184,7 +226,7 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
         if (scopedNodes.length === 0) { ctx.errLine(`✗ no indexed nodes under "${scopes.join(", ")}"`); ctx.exit(1); return; }
         mapGraph = { ...graph, nodes: scopedNodes, _inDegree: computeInDegree(graph), _inDegreeEdgeLen: graph.edges?.length ?? 0 };
     }
-    const map = buildRepoMap(mapGraph, { maxDirs: maxDirsW, ...(gitHistory ? { gitHistory } : {}) });
+    const map = buildRepoMap(mapGraph, { maxDirs: maxDirsW, ...(opts.clusters ? { includeClusters: true } : {}), ...(gitHistory ? { gitHistory } : {}) });
     if (depthW !== undefined) {
         const inDeg = mapGraph._inDegree ?? computeInDegree(graph);
         const grouped = computeDepthGroupedEntries(mapGraph.nodes ?? [], inDeg, depthW, maxDirsW, languageLabelOf);

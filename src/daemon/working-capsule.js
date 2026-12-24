@@ -7,7 +7,9 @@
  */
 import { resolve } from "node:path";
 import { tryRealpath } from "../util/fs.js";
+import { isTestPath } from "../util/paths.js";
 import { normalizeRelFile } from "../util/spans.js";
+import { truncateUtf8Bytes } from "../util/truncate.js";
 
 const DEFAULT_MAX_REPOS = 8;
 const DEFAULT_CAPSULE_TTL_MS = 30 * 60 * 1000;
@@ -24,17 +26,29 @@ const MAX_FRAMES = 6;
 const MAX_SPANS_PER_READ = 4;
 const MAX_CONFLICT_WARNING_BYTES = 280;
 
-const TEST_OR_SCRATCH_PATH_RE = /(?:^|\/)(?:tests?|__tests__|specs?|testdata|fixtures?|__fixtures__|__mocks__|tmp|temp|scratch)\/|\.(?:test|spec)\.[^./]+$|_(?:test|spec)\.[^./]+$|\.(?:tmp|bak|swp)$/i;
+const SCRATCH_PATH_RE = /(?:^|\/)(?:testdata|fixtures?|__fixtures__|__mocks__|tmp|temp|scratch)\/|\.(?:tmp|bak|swp)$/i;
 const CONE_RELATIONS = new Set([
     "calls", "imports", "reexports", "references", "instantiates", "extends", "implements", "overrides",
 ]);
 
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+function compareSpanLabels(a, b) {
+    const parse = (s) => {
+        const m = /^L?(\d+)(?:-L?(\d+))?/.exec(String(s ?? ""));
+        return m ? [Number(m[1]), m[2] ? Number(m[2]) : Number(m[1])] : null;
+    };
+    const pa = parse(a), pb = parse(b);
+    if (pa && pb) return pa[0] - pb[0] || pa[1] - pb[1] || cmpStr(a, b);
+    if (pa) return -1;
+    if (pb) return 1;
+    return cmpStr(a, b);
+}
+
 export function isTestOrScratchPath(relFile) {
     const norm = normalizeRelFile(relFile);
     if (!norm) return false;
-    return TEST_OR_SCRATCH_PATH_RE.test(norm);
+    return isTestPath(norm) || SCRATCH_PATH_RE.test(norm);
 }
 
 function shortSymbolName(name) {
@@ -156,19 +170,8 @@ function canonicalRepoKey(absRoot) {
 function truncateUtf8(text, maxBytes) {
     if (maxBytes <= 0) return "";
     if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
-    const ellipsis = "…";
-    const ellBytes = Buffer.byteLength(ellipsis, "utf8");
-    if (maxBytes <= ellBytes) return "";
-    const target = maxBytes - ellBytes;
-    let out = "";
-    let used = 0;
-    for (const ch of text) {
-        const b = Buffer.byteLength(ch, "utf8");
-        if (used + b > target) break;
-        out += ch;
-        used += b;
-    }
-    return `${out.trimEnd()}${ellipsis}`;
+    if (maxBytes <= Buffer.byteLength("…", "utf8")) return "";
+    return truncateUtf8Bytes(text, maxBytes, "…");
 }
 
 function evictOldestMapEntry(map, maxEntries) {
@@ -219,6 +222,7 @@ export function createWorkingCapsuleStore({
             repos.set(key, entry);
             return entry;
         }
+        if (repos.size >= repoCap) prune(now);
         while (repos.size >= repoCap) {
             const oldest = repos.keys().next().value;
             if (oldest === undefined) break;
@@ -549,7 +553,7 @@ export function createWorkingCapsuleStore({
         const prodReads = includeTests ? reads : reads.filter((r) => !isTestOrScratchPath(r.relFile));
         const displayReads = (prodReads.length > 0 || prodEdits.length > 0) ? prodReads : reads;
         for (const r of displayReads) {
-            const canonicalSpan = r.spans.length ? [...r.spans].sort(cmpStr)[0] : "";
+            const canonicalSpan = r.spans.length ? [...r.spans].sort(compareSpanLabels)[0] : "";
             const cur = hotByFile.get(r.relFile);
             if (cur) {
                 if (canonicalSpan) cur.span = canonicalSpan;
