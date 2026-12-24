@@ -1,5 +1,7 @@
 # Plexer v4.0.0 Benchmarks
 
+> **Being replaced.** These suites use tasks and answers written by Plexer's author. Every non-drift live pair passed with and without Plexer, so they cannot show a quality loss, and each ran once. The Plexer arm also received working instructions the baseline did not. The results predate `plexer explore` and were recorded on Antigravity, not Claude Code. Do not cite them.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="chart-dark.svg">
   <img src="chart.svg" width="100%" alt="Plexer v4.0.0 Benchmark Breakdown across 456 paired live sessions">

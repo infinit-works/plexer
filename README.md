@@ -16,7 +16,7 @@
 
 _Plexer builds a local code graph for AI coding agents. It tracks symbols, callers, cross-file links, and exact line ranges so your agent jumps straight to the code it needs instead of reading whole files._
 
-[![CI](https://img.shields.io/github/actions/workflow/status/infinit-works/plexer/release.yml?style=for-the-badge)](https://github.com/infinit-works/plexer/actions/workflow/status/infinit-works/plexer/release.yml) [![npm](https://img.shields.io/npm/v/@plexer/cli?style=for-the-badge)](https://www.npmjs.com/package/@plexer/cli) [![License](https://img.shields.io/github/license/infinit-works/plexer?style=for-the-badge)](https://github.com/infinit-works/plexer/blob/main/LICENSE) [![GitHub Release](https://img.shields.io/github/v/release/infinit-works/plexer?style=for-the-badge)](https://github.com/infinit-works/plexer/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/infinit-works/plexer/release.yml?style=for-the-badge)](https://github.com/infinit-works/plexer/actions/workflows/release.yml) [![npm](https://img.shields.io/npm/v/@plexer/cli?style=for-the-badge)](https://www.npmjs.com/package/@plexer/cli) [![License](https://img.shields.io/github/license/infinit-works/plexer?style=for-the-badge)](https://github.com/infinit-works/plexer/blob/main/LICENSE) [![GitHub Release](https://img.shields.io/github/v/release/infinit-works/plexer?style=for-the-badge)](https://github.com/infinit-works/plexer/releases)
 
 ---
 
@@ -47,7 +47,7 @@ plexer init            # Index this repository and wire detected coding agents
 After setup, Plexer works in the background with your coding agent:
 
 - Injects compact symbol pointers before a prompt runs, and stays silent on unrelated or doc-only requests. On Claude Code it also skips short replies, git requests, and app messages, and includes source only when the prompt names a file or symbol.
-- Compresses long passing test and build logs while keeping full failure traces intact. On Claude Code, hooks only add context and never change or approve a command, so logs stay as they are.
+- Compresses long passing test and build logs while keeping full failure traces intact. On Claude Code, hooks only add context and never change or approve a command, so logs stay as they are. `plexer init` pre-approves only read-only commands such as `explore`, `read`, and `grep`.
 - Runs fast syntax and code-hygiene checks on edited lines right after each change.
 - Surfaces affected callers, tests, docs, and workflows after edits so coupled files stay in sync. On Claude Code it mentions a doc or manifest only when the edit changed something it repeats, such as a symbol, signature, or command-line flag.
 - Rebuilds an index after an upgrade only when the new version changes how code is indexed.
@@ -58,15 +58,9 @@ Use `plexer config` to toggle any background layer, `plexer setup --check` to au
 
 ---
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/infinit-works/plexer/main/.github/img/h3-ship-dark.svg"><img alt="Ship faster spend fewer tokens" src="https://raw.githubusercontent.com/infinit-works/plexer/main/.github/img/h3-ship.svg"></picture>
+## Benchmarks
 
-<a href="https://github.com/infinit-works/plexer/blob/main/bench/README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/infinit-works/plexer/main/assets/chart-small-dark.svg"><img src="https://raw.githubusercontent.com/infinit-works/plexer/main/assets/chart-small.svg" width="100%" alt="Plexer v4.0.0 Benchmark Summary across 456 paired live sessions"></picture></a>
-
-</div>
-
-Across **456 paired live sessions** on unseen procedural and obfuscated repos up to 4,650 files (6 suites, 3 anonymized high-tier models, commit `688f7aa`), Plexer cuts v3 Main API cost by **24.2%** (`-31.9%` input cost, `-44.2%` input tokens), tool calls by **55.3%**, and wall time by **23.9%** at `60/60` pass. On Cross-Artifact Drift, it lifts catch rate from **77.8% to 93.1%** (`+11` saves, `0` regressions) while cutting cost by **26.7%**. Gains are smaller on tiny repos, greenfield files, and one-line edits; see [`bench/README.md`](https://github.com/infinit-works/plexer/blob/main/bench/README.md) for per-model tables, methodology, and all 18 offline `$0` gates.
-
----
+The earlier cost, speed, and drift figures have been withdrawn. They came from tasks we wrote ourselves, ran once each, predate `plexer explore`, and could not show whether answers got worse. A replacement built on public repositories, compiler output, and git history is in progress, and results will be published here, including where other tools do better.
 
 ## Supported Agents
 
@@ -124,5 +118,5 @@ Plexer is free and [MIT-licensed](https://github.com/infinit-works/plexer/blob/m
 </p>
 
 <p align="center">
-  <a href="https://kohltastrophe.github.io/kohltastrophe/sponsors.svg"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kohltastrophe/kohltastrophe/badges/sponsors-dark.svg" /><img src="https://kohltastrophe/kohltastrophe/badges/sponsors-light.svg" alt="Sponsors" /></picture></a>
+  <a href="https://kohltastrophe.github.io/kohltastrophe/sponsors.svg"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kohltastrophe/kohltastrophe/badges/sponsors-dark.svg" /><img src="https://raw.githubusercontent.com/kohltastrophe/kohltastrophe/badges/sponsors-light.svg" alt="Sponsors" /></picture></a>
 </p>
