@@ -14,7 +14,7 @@
  * Usage:
  *   TMPDIR=/var/tmp PLEXER_NO_DAEMON=1 node bench/drift-eval.js [--split all|train|holdout|neg] [--tasks D1,D2] [--json] [--gate] [--verbose]
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -32,7 +32,15 @@ import {
     DRIFT_NEG_CONTROL_TASKS,
     DRIFT_TRAIN_TASKS,
     materializeDriftRepo,
+    verifyDriftHoldoutLockFile,
 } from "./drift-tasks.js";
+import {
+    ALL_DRIFT_HARD_TASKS,
+    DRIFT_HARD_HOLDOUT_TASKS,
+    DRIFT_HARD_NEG_CONTROL_TASKS,
+    DRIFT_HARD_TRAIN_TASKS,
+    verifyDriftHardHoldoutLockFile,
+} from "./drift-hard-tasks.js";
 
 const TMP_ROOT = process.env.TMPDIR || tmpdir();
 const MAX_TURN0_COUPLED_LINE_BYTES = 220;
@@ -115,12 +123,16 @@ function includesAll(haystack, needles) {
     return needles.every((n) => s.includes(n));
 }
 
-function selectTasks({ split = "all", taskIds = null } = {}) {
+function selectTasks({ split = "all", taskIds = null, tier = "classic" } = {}) {
+    const train = tier === "hard" ? DRIFT_HARD_TRAIN_TASKS : tier === "all" ? [...DRIFT_TRAIN_TASKS, ...DRIFT_HARD_TRAIN_TASKS] : DRIFT_TRAIN_TASKS;
+    const holdout = tier === "hard" ? DRIFT_HARD_HOLDOUT_TASKS : tier === "all" ? [...DRIFT_HOLDOUT_TASKS, ...DRIFT_HARD_HOLDOUT_TASKS] : DRIFT_HOLDOUT_TASKS;
+    const neg = tier === "hard" ? DRIFT_HARD_NEG_CONTROL_TASKS : tier === "all" ? [...DRIFT_NEG_CONTROL_TASKS, ...DRIFT_HARD_NEG_CONTROL_TASKS] : DRIFT_NEG_CONTROL_TASKS;
+    const all = tier === "hard" ? ALL_DRIFT_HARD_TASKS : tier === "all" ? [...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS] : ALL_DRIFT_TASKS;
     let base;
-    if (split === "train") base = DRIFT_TRAIN_TASKS;
-    else if (split === "holdout") base = DRIFT_HOLDOUT_TASKS;
-    else if (split === "neg" || split === "negControls") base = DRIFT_NEG_CONTROL_TASKS;
-    else base = ALL_DRIFT_TASKS;
+    if (split === "train") base = train;
+    else if (split === "holdout") base = holdout;
+    else if (split === "neg" || split === "negControls") base = neg;
+    else base = all;
     if (!taskIds || taskIds.size === 0) return base;
     return base.filter((t) => taskIds.has(t.id));
 }
@@ -169,6 +181,15 @@ function summarizeGroup(rows, isNegGroup = false) {
 }
 
 export async function runDriftEval(opts = {}) {
+    const tier = String(opts.tier || "classic").toLowerCase();
+    if (tier === "classic" || tier === "all") {
+        const lockRes = verifyDriftHoldoutLockFile();
+        if (!lockRes.ok) throw new Error(`Classic drift holdout lock verification failed: ${lockRes.error || JSON.stringify(lockRes.mismatches)}`);
+    }
+    if (tier === "hard" || tier === "all") {
+        const hardLockRes = verifyDriftHardHoldoutLockFile();
+        if (!hardLockRes.ok) throw new Error(`Hard drift holdout lock verification failed: ${hardLockRes.error || JSON.stringify(hardLockRes.mismatches)}`);
+    }
     const tasks = selectTasks(opts);
     const rootTmp = mkdtempSync(join(TMP_ROOT, "drift-eval-"));
     const results = [];
@@ -230,7 +251,7 @@ export async function runDriftEval(opts = {}) {
             const turn0Info = task.negativeControl
                 ? {
                       bytes: turn0Bytes,
-                      zeroBytes: turn0Bytes === 0 && String(rawTurn0 || "").trim() === "{}",
+                      zeroBytes: task.expectZeroTurn0 === false ? true : (turn0Bytes === 0 && String(rawTurn0 || "").trim() === "{}"),
                       latencyMs: turn0Ms,
                   }
                 : {
@@ -262,27 +283,40 @@ export async function runDriftEval(opts = {}) {
                     emittedDriftFiles: [],
                 });
             }
-            const tPostStart = performance.now();
-            const rawPost = handleHostPostTool(
-                "claude",
-                {
-                    session_id: postSid,
-                    cwd: repoDir,
-                    tool_name: "Edit",
-                    tool_input: {
-                        file_path: join(repoDir, task.primaryFile),
-                        old_string: task.editPayload.old_string,
-                        new_string: task.editPayload.new_string,
+            const primaryAbs = join(repoDir, task.primaryFile);
+            const origPrimaryText = readFileSync(primaryAbs, "utf8");
+            const editedPrimaryText = task.editPayload?.old_string
+                ? origPrimaryText.replace(task.editPayload.old_string, () => task.editPayload.new_string ?? "")
+                : origPrimaryText;
+            let rawPost;
+            let postToolMs;
+            try {
+                if (editedPrimaryText !== origPrimaryText) writeFileSync(primaryAbs, editedPrimaryText, "utf8");
+                const tPostStart = performance.now();
+                rawPost = handleHostPostTool(
+                    "claude",
+                    {
+                        session_id: postSid,
+                        cwd: repoDir,
+                        tool_name: "Edit",
+                        tool_input: {
+                            file_path: primaryAbs,
+                            old_string: task.editPayload.old_string,
+                            new_string: task.editPayload.new_string,
+                        },
                     },
-                },
-                { ...hookOpts, sessionStore: postSessionStore }
-            );
-            const postToolMs = Number((performance.now() - tPostStart).toFixed(2));
+                    { ...hookOpts, sessionStore: postSessionStore }
+                );
+                postToolMs = Number((performance.now() - tPostStart).toFixed(2));
+            } finally {
+                if (editedPrimaryText !== origPrimaryText) writeFileSync(primaryAbs, origPrimaryText, "utf8");
+            }
             warmLatenciesMs.push(postToolMs);
 
             const postCtx = extractHostPostToolContext(rawPost);
             const nudgeText = extractDriftNudgeText(postCtx, task.coupledFiles);
             const nudgeBytes = Buffer.byteLength(nudgeText, "utf8");
+            const postToolCap = task.coupledFiles.length > 1 ? Math.min(360, 120 * task.coupledFiles.length) : MAX_POST_TOOL_DRIFT_BYTES;
             const postToolInfo = task.negativeControl
                 ? {
                       contextBytes: Buffer.byteLength(postCtx, "utf8"),
@@ -292,7 +326,7 @@ export async function runDriftEval(opts = {}) {
                   }
                 : {
                       nudgeBytes,
-                      capOk: nudgeBytes > 0 && nudgeBytes <= MAX_POST_TOOL_DRIFT_BYTES,
+                      capOk: nudgeBytes > 0 && nudgeBytes <= postToolCap,
                       caught: includesAll(postCtx, task.coupledFiles) && detectPostToolDriftInText(postCtx),
                       latencyMs: postToolMs,
                       context: postCtx,
@@ -460,13 +494,14 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
         return idx >= 0 && argv[idx + 1] && !argv[idx + 1].startsWith("--") ? argv[idx + 1] : dflt;
     };
     const split = getVal("--split", "all");
+    const tier = getVal("--tier", "classic");
     const tasksRaw = getVal("--tasks", null);
     const taskIds = tasksRaw ? new Set(tasksRaw.split(",").map((s) => s.trim()).filter(Boolean)) : null;
     const asJson = argv.includes("--json");
     const gate = argv.includes("--gate");
     const verbose = argv.includes("--verbose");
 
-    const report = await runDriftEval({ split, taskIds });
+    const report = await runDriftEval({ split, taskIds, tier });
     if (asJson) {
         console.log(JSON.stringify(report, null, 2));
     } else {

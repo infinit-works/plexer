@@ -13,31 +13,31 @@
   0,
   1.7933786249010992
  ],
- "neon-medium": [
+ "frontier-a-medium": [
   0.21844251404665282,
   0,
   3.1886217521897677,
   4.046990381803388
  ],
- "carbon-medium": [
+ "frontier-d-medium": [
   1.8037591925475667,
   0,
   4.5421180299432145,
   8.69255554788006
  ],
- "hydrogen-medium": [
+ "frontier-b-medium": [
   0.6145487446621103,
   0,
   2.6459954680919817,
   5.011541758464873
  ],
- "orch-neon-high-hydrogen-high": [
+ "orch-frontier-a-b-high": [
   0.3181544183959444,
   0,
   3.947188052135406,
   7.625135191622968
  ],
- "orch-neon-xhigh-hydrogen-xhigh": [
+ "orch-frontier-a-b-xhigh": [
   0.979435544227206,
   0,
   2.486482620502419,

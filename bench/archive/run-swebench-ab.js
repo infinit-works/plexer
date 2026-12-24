@@ -10,9 +10,9 @@
  *  - TypeScript (`tutao/tutanota`): `S7`, `S8`
  *
  * Supports model configurations across Antigravity (`agy`) and Claude Code (`claude`):
- *  - `neon-low` / `neon-medium` / `neon-high` / `neon-xhigh` (`agy --model gemini-4-neon-{low,medium,high,xhigh}`)
- *  - `carbon-low` / `carbon-medium` / `carbon-high` (`agy --model gemini-4-carbon-{low,medium,high}`)
- *  - `hydrogen-low` / `hydrogen-medium` / `hydrogen-high` / `hydrogen-xhigh` (`agy --model gemini-4-hydrogen-{low,medium,high,xhigh}`)
+ *  - `frontier-a-low` / `frontier-a-medium` / `frontier-a-high` / `frontier-a-xhigh` (`agy --model frontier-a-{low,medium,high,xhigh}`)
+ *  - `frontier-d-low` / `frontier-d-medium` / `frontier-d-high` (`agy --model frontier-d-{low,medium,high}`)
+ *  - `frontier-b-low` / `frontier-b-medium` / `frontier-b-high` / `frontier-b-xhigh` (`agy --model frontier-b-{low,medium,high,xhigh}`)
  *  - `sonnet` (`claude --model sonnet --effort medium`)
  *  - `opus` (`claude --model opus --effort medium`)
  *
@@ -45,6 +45,7 @@ import {
     resolveAgyModelConfig,
     shutdownBenchDaemon,
 } from "../agy-bench-helper.js";
+import { liveBudget, measuredCost } from "../live-budget.js";
 
 const SWEBENCH_TASKS = JSON.parse(
     readFileSync(resolve(import.meta.dirname, "..", "swebench/tasks.json"), "utf8")
@@ -55,13 +56,13 @@ const trialsIdx = rawArgs.indexOf("--trials");
 const TRIALS = trialsIdx >= 0 && Number(rawArgs[trialsIdx + 1]) > 0 ? Math.floor(Number(rawArgs[trialsIdx + 1])) : 1;
 const positionals = [];
 for (let i = 0; i < rawArgs.length; i++) {
-    if (rawArgs[i] === "--trials") {
+    if (rawArgs[i] === "--trials" || rawArgs[i] === "--max-usd") {
         i++;
         continue;
     }
     if (!rawArgs[i].startsWith("--")) positionals.push(rawArgs[i]);
 }
-const rawModelArg = positionals[0] || "sonnet"; // "neon-medium" | "carbon-medium" | "hydrogen-medium" | "orch-neon-high-hydrogen-high" | "orch-neon-xhigh-hydrogen-xhigh" | "sonnet" | "opus"
+const rawModelArg = positionals[0] || "sonnet"; // "frontier-a-medium" | "frontier-d-medium" | "frontier-b-medium" | "orch-frontier-a-b-high" | "orch-frontier-a-b-xhigh" | "sonnet" | "opus"
 export const CLAUDE_MODELS = {
     sonnet: "claude-sonnet-5-5",
     "sonnet-5-5": "claude-sonnet-5-5",
@@ -532,8 +533,8 @@ async function runOne(task, arm) {
             ...sterileOverlay,
             ...(arm === "plexer" ? { PLEXER_DAEMON_SOCK: benchDaemonSock } : {}),
             ...(arm === "plexer"
-                ? (isAgy ? {} : { PLEXER_ENABLE_BENCH_HOOKS: "1" })
-                : { PLEXER_ENABLE_BENCH_HOOKS: "0", PLEXER_DISABLE_HOOKS: "1", PLEXER_BENCH_HIDE_CLI: "1" }),
+                ? {}
+                : { PLEXER_DISABLE_HOOKS: "1", PLEXER_DISABLED: "1" }),
             GIT_CONFIG_COUNT: "2",
             GIT_CONFIG_KEY_0: "commit.gpgsign",
             GIT_CONFIG_VALUE_0: "false",
@@ -541,10 +542,8 @@ async function runOne(task, arm) {
             GIT_CONFIG_VALUE_1: "false",
         };
         if (arm === "plexer") {
-            if (isAgy)
-                delete env.PLEXER_ENABLE_BENCH_HOOKS;
             delete env.PLEXER_DISABLE_HOOKS;
-            delete env.PLEXER_BENCH_HIDE_CLI;
+            delete env.PLEXER_DISABLED;
         }
         delete env.PLEXER_DIR;
         const child = spawn(cmd, args, {
@@ -617,6 +616,11 @@ async function runWave(jobs, maxParallel) {
 }
 
 async function main() {
+    const limit = rawArgs.includes("--regrade") ? null : liveBudget(rawArgs);
+    if (limit === 0) {
+        console.log("Use --regrade for offline results or --live --max-usd <amount> for a live run.");
+        return;
+    }
     initRuntimeFiles();
 
     const selectedTasks = taskFilterSet ? SWEBENCH_TASKS.filter((t) => taskFilterSet.has(t.id)) : SWEBENCH_TASKS;
@@ -673,15 +677,22 @@ async function main() {
             sterileHome = createSterileBenchHome(`swe-${modelArg}`);
         }
 
+        let spent = 0;
         const jobs = [];
         for (const t of selectedTasks) {
             for (const arm of armsToRun) {
-                jobs.push(() => runOne(t, arm));
+                jobs.push(async () => {
+                    if (spent >= limit) return null;
+                    const result = await runOne(t, arm);
+                    spent += measuredCost(computeApiCostUsd(result.parsed, isAgy ? modelCfg.model : resolvedClaudeModel).totalUsd);
+                    return result;
+                });
             }
         }
 
         try {
             runs = (await runWave(jobs, concurrency)).filter((r) => {
+                if (!r) return false;
                 if (r.code !== 0 || r.parsed.cumulativeInputTokens === 0) {
                     console.error(`[${modelArg}] SKIPPING failed/empty run ${r.taskId} (${r.arm}) exit=${r.code} cumIn=${r.parsed.cumulativeInputTokens}`);
                     return false;

@@ -455,10 +455,11 @@ async function acquireViewerEsmHarness() {
     const { env, drawCounters } = createDomEnvironment();
     const restore = installGlobals(env);
     const modUrl = (file) => pathToFileURL(join(VIEWER_DIR, file)).href;
-    const [stateMod, transportMod, spatialMod, lodMod, rendererMod, outlineMod, treemapMod, appMod] = await Promise.all([
+    const [stateMod, transportMod, quadtreeMod, layoutMod, lodMod, rendererMod, outlineMod, treemapMod, appMod] = await Promise.all([
         import(modUrl("state.js")),
         import(modUrl("transport.js")),
-        import(modUrl("spatial.js")),
+        import(modUrl("quadtree.js")),
+        import(modUrl("layout.js")),
         import(modUrl("lod.js")),
         import(modUrl("renderer.js")),
         import(modUrl("outline.js")),
@@ -475,10 +476,10 @@ async function acquireViewerEsmHarness() {
         isFileNodeKind: stateMod.isFileNodeKind,
         decodeCompactCodeGraph: transportMod.decodeCompactCodeGraph,
         indexWiringGraph: transportMod.indexWiringGraph,
-        hasQuadtreeImpl: typeof spatialMod.Quadtree === "function" && typeof spatialMod.buildSpatialQuadtree === "function",
-        buildSpatialIndex: spatialMod.buildSpatialQuadtree,
-        layoutGraph: spatialMod.layoutGraph,
-        hitTestNode: spatialMod.hitTestNode,
+        hasQuadtreeImpl: typeof quadtreeMod.Quadtree === "function" && typeof quadtreeMod.buildSpatialQuadtree === "function",
+        buildSpatialIndex: quadtreeMod.buildSpatialQuadtree,
+        layoutGraph: layoutMod.layoutGraph,
+        hitTestNode: quadtreeMod.hitTestNode,
         assignLabelZoomThresholds: lodMod.assignLabelZoomThresholds,
         buildBundledEdges: lodMod.buildBundledEdges,
         syncNodeVisualTargets: lodMod.syncNodeVisualTargets,

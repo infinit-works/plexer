@@ -1,0 +1,6709 @@
+{
+  "suite": "plexer-v3-realistic",
+  "pricingTableVersion": "2026-12",
+  "pricing": {
+    "claude-opus-5-5": {
+      "uncachedInput": 4,
+      "cacheWrite": 5,
+      "cacheWrite1h": 8,
+      "cacheRead": 0.2,
+      "output": 20
+    },
+    "claude-sonnet-5-5": {
+      "uncachedInput": 2,
+      "cacheWrite": 2.5,
+      "cacheWrite1h": 4,
+      "cacheRead": 0.1,
+      "output": 10
+    },
+    "frontier-a": {
+      "uncachedInput": 3,
+      "cacheWrite": 3,
+      "cacheRead": 0.15,
+      "output": 15
+    },
+    "frontier-d": {
+      "uncachedInput": 4,
+      "cacheWrite": 4,
+      "cacheRead": 0.2,
+      "output": 20,
+      "introBeforeDec1": {
+        "uncachedInput": 2,
+        "cacheWrite": 2,
+        "cacheRead": 0.1,
+        "output": 10
+      }
+    },
+    "frontier-b": {
+      "uncachedInput": 1.5,
+      "cacheWrite": 1.5,
+      "cacheRead": 0.075,
+      "output": 7.5
+    },
+    "frontier-c": {
+      "uncachedInput": 1.5,
+      "cacheWrite": 1.5,
+      "cacheRead": 0.075,
+      "output": 7.5
+    },
+    "codex-tier": {
+      "uncachedInput": 2.5,
+      "cacheWrite": 2.5,
+      "cacheRead": 0.25,
+      "output": 15
+    }
+  },
+  "generatedAt": "2026-12-19T08:48:47.943Z",
+  "plexerVersion": "4.0.0",
+  "gitSha": "688f7aaba3c2",
+  "provenance": {
+    "gitSha": "688f7aaba3c2e7bab4e70c49ad8ec794dd4b5de6",
+    "gitDirty": false,
+    "nodeVersion": "v26.15.0",
+    "plexerVersion": "4.0.0",
+    "hostCliVersion": "1.6.1",
+    "pricingTableUsed": {
+      "version": "2026-12",
+      "currency": "USD",
+      "unit": "per_1m_tokens",
+      "modelKey": "frontier-c",
+      "rates": {
+        "modelKey": "frontier-c",
+        "uncachedInput": 1.5,
+        "cacheWrite": 1.5,
+        "cacheRead": 0.075,
+        "output": 7.5,
+        "unknownModel": false
+      },
+      "source": "Dec 2026 Frontier-C list API rates ($1.50/M uncached in, $0.075/M cached read [95% off], $7.50/M output incl. thinking)",
+      "table": {
+        "codex-tier": {
+          "uncachedInput": 2.5,
+          "cacheWrite": 2.5,
+          "cacheRead": 0.25,
+          "output": 15,
+          "cacheReadDiscountPct": 90,
+          "thinkingBilledAsOutput": true,
+          "source": "Dec 2026 Codex-Tier list API rates ($2.50/M uncached in, $0.25/M cached read [90% off], $15.00/M output incl. reasoning)"
+        },
+        "frontier-a": {
+          "uncachedInput": 3,
+          "cacheWrite": 3,
+          "cacheRead": 0.15,
+          "output": 15,
+          "cacheReadDiscountPct": 95,
+          "thinkingBilledAsOutput": true,
+          "source": "Dec 2026 Frontier-A list API rates ($3.00/M uncached in, $0.15/M cached read [95% off], $15.00/M output incl. thinking)"
+        },
+        "frontier-b": {
+          "uncachedInput": 1.5,
+          "cacheWrite": 1.5,
+          "cacheRead": 0.075,
+          "output": 7.5,
+          "cacheReadDiscountPct": 95,
+          "thinkingBilledAsOutput": true,
+          "source": "Dec 2026 Frontier-B list API rates ($1.50/M uncached in, $0.075/M cached read [95% off], $7.50/M output incl. thinking)"
+        },
+        "frontier-c": {
+          "uncachedInput": 1.5,
+          "cacheWrite": 1.5,
+          "cacheRead": 0.075,
+          "output": 7.5,
+          "cacheReadDiscountPct": 95,
+          "thinkingBilledAsOutput": true,
+          "source": "Dec 2026 Frontier-C list API rates ($1.50/M uncached in, $0.075/M cached read [95% off], $7.50/M output incl. thinking)"
+        },
+        "frontier-d": {
+          "uncachedInput": 4,
+          "cacheWrite": 4,
+          "cacheRead": 0.2,
+          "output": 20,
+          "introBeforeDec1": {
+            "uncachedInput": 2,
+            "cacheWrite": 2,
+            "cacheRead": 0.1,
+            "output": 10
+          },
+          "cacheReadDiscountPct": 95,
+          "thinkingBilledAsOutput": true,
+          "source": "Dec 2026 Frontier-D list API rates ($2.00/$0.10/$10.00 intro through 2026-11-30; $4.00/$0.20/$20.00 standard from 2026-12-01)"
+        },
+        "claude-opus-5-5": {
+          "uncachedInput": 4,
+          "cacheWrite": 5,
+          "cacheWrite1h": 8,
+          "cacheRead": 0.2,
+          "output": 20,
+          "cacheReadDiscountPct": 95,
+          "thinkingBilledAsOutput": true,
+          "source": "Dec 2026 Anthropic Claude Opus 5.5 list API rates ($4.00/M uncached in, $5.00/M 5m cache write, $8.00/M 1h cache write, $0.20/M cached read, $20.00/M output)"
+        },
+        "claude-sonnet-5-5": {
+          "uncachedInput": 2,
+          "cacheWrite": 2.5,
+          "cacheWrite1h": 4,
+          "cacheRead": 0.1,
+          "output": 10,
+          "cacheReadDiscountPct": 95,
+          "thinkingBilledAsOutput": true,
+          "source": "Dec 2026 Anthropic Claude Sonnet 5.5 list API rates ($2.00/M uncached in, $2.50/M 5m cache write, $4.00/M 1h cache write, $0.10/M cached read, $10.00/M output)"
+        }
+      }
+    },
+    "timestamp": "2026-12-19T08:48:47.943Z",
+    "suiteName": "plexer-v3-realistic",
+    "split": "all"
+  },
+  "modelAlias": "frontier-c-high",
+  "model": "frontier-c-high",
+  "harness": "agy",
+  "effort": "high",
+  "isOrchestrator": false,
+  "orchestrator": null,
+  "targetTrials": 1,
+  "split": "all",
+  "envConfig": {
+    "sharedEnvKeys": [],
+    "plexerEnvKeys": []
+  },
+  "plexerBuildMs": {
+    "baseByRepo": {},
+    "baseTotalMs": 0,
+    "overlayTotalMs": 929,
+    "totalMs": 929
+  },
+  "cumulativeRunSpendUsd": 1.9919,
+  "partialTrials": [],
+  "stoppedReason": null,
+  "integrity": {
+    "holdoutLockVerified": true,
+    "srcAntiGamingClean": true,
+    "crossArmCacheIsolationAlerts": 0,
+    "cacheOrder": {
+      "coldFirst": 3,
+      "plexerFirst": 3,
+      "unknownOrder": 0,
+      "unverified": 0,
+      "cacheObserved": 0,
+      "firstUsedMore": 3,
+      "secondUsedMore": 3,
+      "tied": 0,
+      "missingUsage": 0,
+      "tasksObserved": 6,
+      "tasksWithBothOrders": 0
+    },
+    "preToolProtojsonErrors": 0,
+    "symmetryViolations": 0
+  },
+  "activationSummary": {
+    "cold": {
+      "plexerCliCalls": 0,
+      "codeGrepTotal": 13,
+      "codeGrepRewritten": 0,
+      "codeGrepBypassed": 13,
+      "grepBypassReasons": {
+        "pipe": 9,
+        "chain": 1,
+        "other": 3
+      },
+      "shellSliceTotal": 0,
+      "shellSliceRewritten": 0,
+      "unboundedCodeReads": 46,
+      "effectivePlexerActivationPct": 0
+    },
+    "plexer": {
+      "plexerCliCalls": 14,
+      "codeGrepTotal": 4,
+      "codeGrepRewritten": 3,
+      "codeGrepBypassed": 1,
+      "grepBypassReasons": {
+        "pipe": 1
+      },
+      "shellSliceTotal": 0,
+      "shellSliceRewritten": 0,
+      "unboundedCodeReads": 9,
+      "effectivePlexerActivationPct": 94.4
+    }
+  },
+  "summary": {
+    "all": {
+      "tasks": 6,
+      "coldPass": "6/6",
+      "plexerPass": "6/6",
+      "coldApiCostUsd": 1.1886,
+      "plexerApiCostUsd": 0.8033,
+      "apiCostDeltaPct": -32.42,
+      "coldInputCostUsd": 0.7244,
+      "plexerInputCostUsd": 0.3922,
+      "inputCostDeltaPct": -45.86,
+      "coldCumulativeInputTokens": 2345410,
+      "plexerCumulativeInputTokens": 962755,
+      "cumulativeInputTokensDeltaPct": -58.95,
+      "coldPostTurn1UncachedTokens": 333005,
+      "plexerPostTurn1UncachedTokens": 180449,
+      "postTurn1UncachedDeltaPct": -45.81,
+      "spectrum": {
+        "bestUsdTask": {
+          "taskId": "R5",
+          "group": "realistic_shard",
+          "repo": "beacon-flags",
+          "coldUsd": 0.25987,
+          "plexerUsd": 0.126399,
+          "deltaPct": -51.36
+        },
+        "worstUsdTask": {
+          "taskId": "R4",
+          "group": "realistic_plan",
+          "repo": "prism-bundler",
+          "coldUsd": 0.297045,
+          "plexerUsd": 0.281526,
+          "deltaPct": -5.22
+        },
+        "bestWallTask": {
+          "taskId": "R2",
+          "group": "realistic_shard",
+          "repo": "kestrel-mesh",
+          "coldWallMs": 49738,
+          "plexerWallMs": 31261,
+          "deltaPct": -37.15
+        },
+        "worstWallTask": {
+          "taskId": "R4",
+          "group": "realistic_plan",
+          "repo": "prism-bundler",
+          "coldWallMs": 78331,
+          "plexerWallMs": 81852,
+          "deltaPct": 4.5
+        },
+        "usdDeltaPct": {
+          "min": -51.36,
+          "p10": -46.86,
+          "median": -39.91,
+          "p90": -12.54,
+          "max": -5.22
+        },
+        "wallDeltaPct": {
+          "min": -37.15,
+          "p10": -37.05,
+          "median": -33.97,
+          "p90": -9.78,
+          "max": 4.5
+        }
+      },
+      "pairedStats": {
+        "overall": {
+          "tasks": 6,
+          "resolved": {
+            "cold": 6,
+            "plexer": 6,
+            "verifiedPairs": 6,
+            "coldRate": 1,
+            "plexerRate": 1
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 6,
+              "coldTotal": 435280,
+              "plexerTotal": 320027,
+              "coldMedian": 64830.5,
+              "plexerMedian": 51713,
+              "pctDelta": -26.48,
+              "pctDeltaCI95": [
+                -35.33,
+                -12.67
+              ],
+              "wilcoxonP": 0.0625,
+              "signTestP": 0.21875,
+              "wtl": "5W/0T/1L"
+            },
+            "searchMs": {
+              "n": 6,
+              "coldTotal": 253000,
+              "plexerTotal": 152000,
+              "coldMedian": 38500,
+              "plexerMedian": 25000,
+              "pctDelta": -39.92,
+              "pctDeltaCI95": [
+                -49.31,
+                -29.24
+              ],
+              "wilcoxonP": 0.03125,
+              "signTestP": 0.03125,
+              "wtl": "6W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 6,
+              "coldTotal": 1.18865,
+              "plexerTotal": 0.803281,
+              "coldMedian": 0.19276749999999998,
+              "plexerMedian": 0.1147435,
+              "pctDelta": -32.42,
+              "pctDeltaCI95": [
+                -45.6,
+                -17.18
+              ],
+              "wilcoxonP": 0.03125,
+              "signTestP": 0.03125,
+              "wtl": "6W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 6,
+              "coldTotal": 2345410,
+              "plexerTotal": 962755,
+              "coldMedian": 407040,
+              "plexerMedian": 160995.5,
+              "pctDelta": -58.95,
+              "pctDeltaCI95": [
+                -66.09,
+                -48.66
+              ],
+              "wilcoxonP": 0.03125,
+              "signTestP": 0.03125,
+              "wtl": "6W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 6,
+              "coldTotal": 333005,
+              "plexerTotal": 180449,
+              "coldMedian": 56129.5,
+              "plexerMedian": 28119,
+              "pctDelta": -45.81,
+              "pctDeltaCI95": [
+                -58.95,
+                -29.31
+              ],
+              "wilcoxonP": 0.03125,
+              "signTestP": 0.03125,
+              "wtl": "6W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 6,
+              "coldTotal": 222370,
+              "plexerTotal": 138660,
+              "coldMedian": 26491,
+              "plexerMedian": 13381.5,
+              "pctDelta": -37.64,
+              "pctDeltaCI95": [
+                -56.72,
+                -14.2
+              ],
+              "wilcoxonP": 0.03125,
+              "signTestP": 0.03125,
+              "wtl": "6W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 6,
+              "coldTotal": 126448,
+              "plexerTotal": 79642,
+              "coldMedian": 13517.5,
+              "plexerMedian": 6444,
+              "pctDelta": -37.02,
+              "pctDeltaCI95": [
+                -60.7,
+                -12.72
+              ],
+              "wilcoxonP": 0.03125,
+              "signTestP": 0.03125,
+              "wtl": "6W/0T/0L"
+            },
+            "calls": {
+              "n": 6,
+              "coldTotal": 131,
+              "plexerTotal": 74,
+              "coldMedian": 22.5,
+              "plexerMedian": 13.5,
+              "pctDelta": -43.51,
+              "pctDeltaCI95": [
+                -60.84,
+                -29.01
+              ],
+              "wilcoxonP": 0.03125,
+              "signTestP": 0.03125,
+              "wtl": "6W/0T/0L"
+            }
+          }
+        },
+        "train": {
+          "tasks": 3,
+          "resolved": {
+            "cold": 3,
+            "plexer": 3,
+            "verifiedPairs": 3,
+            "coldRate": 1,
+            "plexerRate": 1
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 3,
+              "coldTotal": 206294,
+              "plexerTotal": 134749,
+              "coldMedian": 49738,
+              "plexerMedian": 31261,
+              "pctDelta": -34.68,
+              "pctDeltaCI95": [
+                -37.15,
+                -32.83
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "searchMs": {
+              "n": 3,
+              "coldTotal": 128000,
+              "plexerTotal": 67000,
+              "coldMedian": 39000,
+              "plexerMedian": 16000,
+              "pctDelta": -47.66,
+              "pctDeltaCI95": [
+                -58.97,
+                -38.81
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 3,
+              "coldTotal": 0.420675,
+              "plexerTotal": 0.273719,
+              "coldMedian": 0.14449,
+              "plexerMedian": 0.084355,
+              "pctDelta": -34.93,
+              "pctDeltaCI95": [
+                -41.62,
+                -19.86
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 3,
+              "coldTotal": 510815,
+              "plexerTotal": 272081,
+              "coldMedian": 171959,
+              "plexerMedian": 77618,
+              "pctDelta": -46.74,
+              "pctDeltaCI95": [
+                -54.86,
+                -41.96
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 3,
+              "coldTotal": 98466,
+              "plexerTotal": 51887,
+              "coldMedian": 33869,
+              "plexerMedian": 14941,
+              "pctDelta": -47.3,
+              "pctDeltaCI95": [
+                -55.89,
+                -39.02
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 3,
+              "coldTotal": 45609,
+              "plexerTotal": 27266,
+              "coldMedian": 15304,
+              "plexerMedian": 8793,
+              "pctDelta": -40.22,
+              "pctDeltaCI95": [
+                -55.49,
+                -19.4
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 3,
+              "coldTotal": 20942,
+              "plexerTotal": 12522,
+              "coldMedian": 6327,
+              "plexerMedian": 5447,
+              "pctDelta": -40.21,
+              "pctDeltaCI95": [
+                -69.55,
+                -10.46
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "calls": {
+              "n": 3,
+              "coldTotal": 65,
+              "plexerTotal": 27,
+              "coldMedian": 22,
+              "plexerMedian": 9,
+              "pctDelta": -58.46,
+              "pctDeltaCI95": [
+                -80,
+                -39.13
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            }
+          }
+        },
+        "holdout": {
+          "tasks": 3,
+          "resolved": {
+            "cold": 3,
+            "plexer": 3,
+            "verifiedPairs": 3,
+            "coldRate": 1,
+            "plexerRate": 1
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 3,
+              "coldTotal": 228986,
+              "plexerTotal": 185278,
+              "coldMedian": 78331,
+              "plexerMedian": 64439,
+              "pctDelta": -19.09,
+              "pctDeltaCI95": [
+                -35.12,
+                4.5
+              ],
+              "wilcoxonP": 0.5,
+              "signTestP": 1,
+              "wtl": "2W/0T/1L"
+            },
+            "searchMs": {
+              "n": 3,
+              "coldTotal": 125000,
+              "plexerTotal": 85000,
+              "coldMedian": 38000,
+              "plexerMedian": 27000,
+              "pctDelta": -32,
+              "pctDeltaCI95": [
+                -39.47,
+                -10
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 3,
+              "coldTotal": 0.767975,
+              "plexerTotal": 0.529562,
+              "coldMedian": 0.25987,
+              "plexerMedian": 0.126399,
+              "pctDelta": -31.04,
+              "pctDeltaCI95": [
+                -51.36,
+                -5.22
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 3,
+              "coldTotal": 1834595,
+              "plexerTotal": 690674,
+              "coldMedian": 628814,
+              "plexerMedian": 208516,
+              "pctDelta": -62.35,
+              "pctDeltaCI95": [
+                -71.03,
+                -52.52
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 3,
+              "coldTotal": 234539,
+              "plexerTotal": 128562,
+              "coldMedian": 78011,
+              "plexerMedian": 32389,
+              "pctDelta": -45.19,
+              "pctDeltaCI95": [
+                -63.28,
+                -17.6
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 3,
+              "coldTotal": 176761,
+              "plexerTotal": 111394,
+              "coldMedian": 67665,
+              "plexerMedian": 30333,
+              "pctDelta": -36.98,
+              "pctDeltaCI95": [
+                -60.02,
+                -5.02
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 3,
+              "coldTotal": 105506,
+              "plexerTotal": 67120,
+              "coldMedian": 41559,
+              "plexerMedian": 15583,
+              "pctDelta": -36.38,
+              "pctDeltaCI95": [
+                -62.5,
+                -5.51
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "calls": {
+              "n": 3,
+              "coldTotal": 66,
+              "plexerTotal": 47,
+              "coldMedian": 23,
+              "plexerMedian": 15,
+              "pctDelta": -28.79,
+              "pctDeltaCI95": [
+                -37.5,
+                -17.39
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            }
+          }
+        },
+        "negativeControl": {
+          "tasks": 0,
+          "resolved": {
+            "cold": 0,
+            "plexer": 0,
+            "verifiedPairs": 0,
+            "coldRate": null,
+            "plexerRate": null
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "searchMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "calls": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            }
+          }
+        },
+        "byTier": {
+          "unspecified": {
+            "tasks": 6,
+            "resolved": {
+              "cold": 6,
+              "plexer": 6,
+              "verifiedPairs": 6,
+              "coldRate": 1,
+              "plexerRate": 1
+            },
+            "metrics": {
+              "totalMs": {
+                "n": 6,
+                "coldTotal": 435280,
+                "plexerTotal": 320027,
+                "coldMedian": 64830.5,
+                "plexerMedian": 51713,
+                "pctDelta": -26.48,
+                "pctDeltaCI95": [
+                  -35.33,
+                  -12.67
+                ],
+                "wilcoxonP": 0.0625,
+                "signTestP": 0.21875,
+                "wtl": "5W/0T/1L"
+              },
+              "searchMs": {
+                "n": 6,
+                "coldTotal": 253000,
+                "plexerTotal": 152000,
+                "coldMedian": 38500,
+                "plexerMedian": 25000,
+                "pctDelta": -39.92,
+                "pctDeltaCI95": [
+                  -49.31,
+                  -29.24
+                ],
+                "wilcoxonP": 0.03125,
+                "signTestP": 0.03125,
+                "wtl": "6W/0T/0L"
+              },
+              "apiCostUsd": {
+                "n": 6,
+                "coldTotal": 1.18865,
+                "plexerTotal": 0.803281,
+                "coldMedian": 0.19276749999999998,
+                "plexerMedian": 0.1147435,
+                "pctDelta": -32.42,
+                "pctDeltaCI95": [
+                  -45.6,
+                  -17.18
+                ],
+                "wilcoxonP": 0.03125,
+                "signTestP": 0.03125,
+                "wtl": "6W/0T/0L"
+              },
+              "cumulativeInputTokens": {
+                "n": 6,
+                "coldTotal": 2345410,
+                "plexerTotal": 962755,
+                "coldMedian": 407040,
+                "plexerMedian": 160995.5,
+                "pctDelta": -58.95,
+                "pctDeltaCI95": [
+                  -66.09,
+                  -48.66
+                ],
+                "wilcoxonP": 0.03125,
+                "signTestP": 0.03125,
+                "wtl": "6W/0T/0L"
+              },
+              "postTurn1UncachedTokens": {
+                "n": 6,
+                "coldTotal": 333005,
+                "plexerTotal": 180449,
+                "coldMedian": 56129.5,
+                "plexerMedian": 28119,
+                "pctDelta": -45.81,
+                "pctDeltaCI95": [
+                  -58.95,
+                  -29.31
+                ],
+                "wilcoxonP": 0.03125,
+                "signTestP": 0.03125,
+                "wtl": "6W/0T/0L"
+              },
+              "netContextGrowthTokens": {
+                "n": 6,
+                "coldTotal": 222370,
+                "plexerTotal": 138660,
+                "coldMedian": 26491,
+                "plexerMedian": 13381.5,
+                "pctDelta": -37.64,
+                "pctDeltaCI95": [
+                  -56.72,
+                  -14.2
+                ],
+                "wilcoxonP": 0.03125,
+                "signTestP": 0.03125,
+                "wtl": "6W/0T/0L"
+              },
+              "toolOutputTokens": {
+                "n": 6,
+                "coldTotal": 126448,
+                "plexerTotal": 79642,
+                "coldMedian": 13517.5,
+                "plexerMedian": 6444,
+                "pctDelta": -37.02,
+                "pctDeltaCI95": [
+                  -60.7,
+                  -12.72
+                ],
+                "wilcoxonP": 0.03125,
+                "signTestP": 0.03125,
+                "wtl": "6W/0T/0L"
+              },
+              "calls": {
+                "n": 6,
+                "coldTotal": 131,
+                "plexerTotal": 74,
+                "coldMedian": 22.5,
+                "plexerMedian": 13.5,
+                "pctDelta": -43.51,
+                "pctDeltaCI95": [
+                  -60.84,
+                  -29.01
+                ],
+                "wilcoxonP": 0.03125,
+                "signTestP": 0.03125,
+                "wtl": "6W/0T/0L"
+              }
+            }
+          }
+        }
+      }
+    },
+    "spectrum": {
+      "bestUsdTask": {
+        "taskId": "R5",
+        "group": "realistic_shard",
+        "repo": "beacon-flags",
+        "coldUsd": 0.25987,
+        "plexerUsd": 0.126399,
+        "deltaPct": -51.36
+      },
+      "worstUsdTask": {
+        "taskId": "R4",
+        "group": "realistic_plan",
+        "repo": "prism-bundler",
+        "coldUsd": 0.297045,
+        "plexerUsd": 0.281526,
+        "deltaPct": -5.22
+      },
+      "bestWallTask": {
+        "taskId": "R2",
+        "group": "realistic_shard",
+        "repo": "kestrel-mesh",
+        "coldWallMs": 49738,
+        "plexerWallMs": 31261,
+        "deltaPct": -37.15
+      },
+      "worstWallTask": {
+        "taskId": "R4",
+        "group": "realistic_plan",
+        "repo": "prism-bundler",
+        "coldWallMs": 78331,
+        "plexerWallMs": 81852,
+        "deltaPct": 4.5
+      },
+      "usdDeltaPct": {
+        "min": -51.36,
+        "p10": -46.86,
+        "median": -39.91,
+        "p90": -12.54,
+        "max": -5.22
+      },
+      "wallDeltaPct": {
+        "min": -37.15,
+        "p10": -37.05,
+        "median": -33.97,
+        "p90": -9.78,
+        "max": 4.5
+      }
+    },
+    "train": {
+      "tasks": 3,
+      "coldPass": "3/3",
+      "plexerPass": "3/3",
+      "coldApiCostUsd": 0.4207,
+      "plexerApiCostUsd": 0.2737,
+      "apiCostDeltaPct": -34.93,
+      "coldInputCostUsd": 0.2269,
+      "plexerInputCostUsd": 0.1245,
+      "inputCostDeltaPct": -45.14,
+      "coldCumulativeInputTokens": 510815,
+      "plexerCumulativeInputTokens": 272081,
+      "cumulativeInputTokensDeltaPct": -46.74,
+      "coldPostTurn1UncachedTokens": 98466,
+      "plexerPostTurn1UncachedTokens": 51887,
+      "postTurn1UncachedDeltaPct": -47.3,
+      "spectrum": {
+        "bestUsdTask": {
+          "taskId": "R2",
+          "group": "realistic_shard",
+          "repo": "kestrel-mesh",
+          "coldUsd": 0.14449,
+          "plexerUsd": 0.084355,
+          "deltaPct": -41.62
+        },
+        "worstUsdTask": {
+          "taskId": "R1",
+          "group": "realistic_plan",
+          "repo": "helios-ledger",
+          "coldUsd": 0.10171,
+          "plexerUsd": 0.081514,
+          "deltaPct": -19.86
+        },
+        "bestWallTask": {
+          "taskId": "R2",
+          "group": "realistic_shard",
+          "repo": "kestrel-mesh",
+          "coldWallMs": 49738,
+          "plexerWallMs": 31261,
+          "deltaPct": -37.15
+        },
+        "worstWallTask": {
+          "taskId": "R3",
+          "group": "realistic_multiturn",
+          "repo": "vortex-ui",
+          "coldWallMs": 116146,
+          "plexerWallMs": 78011,
+          "deltaPct": -32.83
+        },
+        "usdDeltaPct": {
+          "min": -41.62,
+          "p10": -40.93,
+          "median": -38.19,
+          "p90": -23.53,
+          "max": -19.86
+        },
+        "wallDeltaPct": {
+          "min": -37.15,
+          "p10": -37.11,
+          "median": -36.95,
+          "p90": -33.65,
+          "max": -32.83
+        }
+      },
+      "pairedStats": {
+        "overall": {
+          "tasks": 3,
+          "resolved": {
+            "cold": 3,
+            "plexer": 3,
+            "verifiedPairs": 3,
+            "coldRate": 1,
+            "plexerRate": 1
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 3,
+              "coldTotal": 206294,
+              "plexerTotal": 134749,
+              "coldMedian": 49738,
+              "plexerMedian": 31261,
+              "pctDelta": -34.68,
+              "pctDeltaCI95": [
+                -37.15,
+                -32.83
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "searchMs": {
+              "n": 3,
+              "coldTotal": 128000,
+              "plexerTotal": 67000,
+              "coldMedian": 39000,
+              "plexerMedian": 16000,
+              "pctDelta": -47.66,
+              "pctDeltaCI95": [
+                -58.97,
+                -38.81
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 3,
+              "coldTotal": 0.420675,
+              "plexerTotal": 0.273719,
+              "coldMedian": 0.14449,
+              "plexerMedian": 0.084355,
+              "pctDelta": -34.93,
+              "pctDeltaCI95": [
+                -41.62,
+                -19.86
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 3,
+              "coldTotal": 510815,
+              "plexerTotal": 272081,
+              "coldMedian": 171959,
+              "plexerMedian": 77618,
+              "pctDelta": -46.74,
+              "pctDeltaCI95": [
+                -54.86,
+                -41.96
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 3,
+              "coldTotal": 98466,
+              "plexerTotal": 51887,
+              "coldMedian": 33869,
+              "plexerMedian": 14941,
+              "pctDelta": -47.3,
+              "pctDeltaCI95": [
+                -55.89,
+                -39.02
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 3,
+              "coldTotal": 45609,
+              "plexerTotal": 27266,
+              "coldMedian": 15304,
+              "plexerMedian": 8793,
+              "pctDelta": -40.22,
+              "pctDeltaCI95": [
+                -55.49,
+                -19.4
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 3,
+              "coldTotal": 20942,
+              "plexerTotal": 12522,
+              "coldMedian": 6327,
+              "plexerMedian": 5447,
+              "pctDelta": -40.21,
+              "pctDeltaCI95": [
+                -69.55,
+                -10.46
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "calls": {
+              "n": 3,
+              "coldTotal": 65,
+              "plexerTotal": 27,
+              "coldMedian": 22,
+              "plexerMedian": 9,
+              "pctDelta": -58.46,
+              "pctDeltaCI95": [
+                -80,
+                -39.13
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            }
+          }
+        },
+        "train": {
+          "tasks": 3,
+          "resolved": {
+            "cold": 3,
+            "plexer": 3,
+            "verifiedPairs": 3,
+            "coldRate": 1,
+            "plexerRate": 1
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 3,
+              "coldTotal": 206294,
+              "plexerTotal": 134749,
+              "coldMedian": 49738,
+              "plexerMedian": 31261,
+              "pctDelta": -34.68,
+              "pctDeltaCI95": [
+                -37.15,
+                -32.83
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "searchMs": {
+              "n": 3,
+              "coldTotal": 128000,
+              "plexerTotal": 67000,
+              "coldMedian": 39000,
+              "plexerMedian": 16000,
+              "pctDelta": -47.66,
+              "pctDeltaCI95": [
+                -58.97,
+                -38.81
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 3,
+              "coldTotal": 0.420675,
+              "plexerTotal": 0.273719,
+              "coldMedian": 0.14449,
+              "plexerMedian": 0.084355,
+              "pctDelta": -34.93,
+              "pctDeltaCI95": [
+                -41.62,
+                -19.86
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 3,
+              "coldTotal": 510815,
+              "plexerTotal": 272081,
+              "coldMedian": 171959,
+              "plexerMedian": 77618,
+              "pctDelta": -46.74,
+              "pctDeltaCI95": [
+                -54.86,
+                -41.96
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 3,
+              "coldTotal": 98466,
+              "plexerTotal": 51887,
+              "coldMedian": 33869,
+              "plexerMedian": 14941,
+              "pctDelta": -47.3,
+              "pctDeltaCI95": [
+                -55.89,
+                -39.02
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 3,
+              "coldTotal": 45609,
+              "plexerTotal": 27266,
+              "coldMedian": 15304,
+              "plexerMedian": 8793,
+              "pctDelta": -40.22,
+              "pctDeltaCI95": [
+                -55.49,
+                -19.4
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 3,
+              "coldTotal": 20942,
+              "plexerTotal": 12522,
+              "coldMedian": 6327,
+              "plexerMedian": 5447,
+              "pctDelta": -40.21,
+              "pctDeltaCI95": [
+                -69.55,
+                -10.46
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "calls": {
+              "n": 3,
+              "coldTotal": 65,
+              "plexerTotal": 27,
+              "coldMedian": 22,
+              "plexerMedian": 9,
+              "pctDelta": -58.46,
+              "pctDeltaCI95": [
+                -80,
+                -39.13
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            }
+          }
+        },
+        "holdout": {
+          "tasks": 0,
+          "resolved": {
+            "cold": 0,
+            "plexer": 0,
+            "verifiedPairs": 0,
+            "coldRate": null,
+            "plexerRate": null
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "searchMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "calls": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            }
+          }
+        },
+        "negativeControl": {
+          "tasks": 0,
+          "resolved": {
+            "cold": 0,
+            "plexer": 0,
+            "verifiedPairs": 0,
+            "coldRate": null,
+            "plexerRate": null
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "searchMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "calls": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            }
+          }
+        },
+        "byTier": {
+          "unspecified": {
+            "tasks": 3,
+            "resolved": {
+              "cold": 3,
+              "plexer": 3,
+              "verifiedPairs": 3,
+              "coldRate": 1,
+              "plexerRate": 1
+            },
+            "metrics": {
+              "totalMs": {
+                "n": 3,
+                "coldTotal": 206294,
+                "plexerTotal": 134749,
+                "coldMedian": 49738,
+                "plexerMedian": 31261,
+                "pctDelta": -34.68,
+                "pctDeltaCI95": [
+                  -37.15,
+                  -32.83
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "searchMs": {
+                "n": 3,
+                "coldTotal": 128000,
+                "plexerTotal": 67000,
+                "coldMedian": 39000,
+                "plexerMedian": 16000,
+                "pctDelta": -47.66,
+                "pctDeltaCI95": [
+                  -58.97,
+                  -38.81
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "apiCostUsd": {
+                "n": 3,
+                "coldTotal": 0.420675,
+                "plexerTotal": 0.273719,
+                "coldMedian": 0.14449,
+                "plexerMedian": 0.084355,
+                "pctDelta": -34.93,
+                "pctDeltaCI95": [
+                  -41.62,
+                  -19.86
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "cumulativeInputTokens": {
+                "n": 3,
+                "coldTotal": 510815,
+                "plexerTotal": 272081,
+                "coldMedian": 171959,
+                "plexerMedian": 77618,
+                "pctDelta": -46.74,
+                "pctDeltaCI95": [
+                  -54.86,
+                  -41.96
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "postTurn1UncachedTokens": {
+                "n": 3,
+                "coldTotal": 98466,
+                "plexerTotal": 51887,
+                "coldMedian": 33869,
+                "plexerMedian": 14941,
+                "pctDelta": -47.3,
+                "pctDeltaCI95": [
+                  -55.89,
+                  -39.02
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "netContextGrowthTokens": {
+                "n": 3,
+                "coldTotal": 45609,
+                "plexerTotal": 27266,
+                "coldMedian": 15304,
+                "plexerMedian": 8793,
+                "pctDelta": -40.22,
+                "pctDeltaCI95": [
+                  -55.49,
+                  -19.4
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "toolOutputTokens": {
+                "n": 3,
+                "coldTotal": 20942,
+                "plexerTotal": 12522,
+                "coldMedian": 6327,
+                "plexerMedian": 5447,
+                "pctDelta": -40.21,
+                "pctDeltaCI95": [
+                  -69.55,
+                  -10.46
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "calls": {
+                "n": 3,
+                "coldTotal": 65,
+                "plexerTotal": 27,
+                "coldMedian": 22,
+                "plexerMedian": 9,
+                "pctDelta": -58.46,
+                "pctDeltaCI95": [
+                  -80,
+                  -39.13
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              }
+            }
+          }
+        }
+      }
+    },
+    "holdout": {
+      "tasks": 3,
+      "coldPass": "3/3",
+      "plexerPass": "3/3",
+      "coldApiCostUsd": 0.768,
+      "plexerApiCostUsd": 0.5296,
+      "apiCostDeltaPct": -31.04,
+      "coldInputCostUsd": 0.4975,
+      "plexerInputCostUsd": 0.2677,
+      "inputCostDeltaPct": -46.18,
+      "coldCumulativeInputTokens": 1834595,
+      "plexerCumulativeInputTokens": 690674,
+      "cumulativeInputTokensDeltaPct": -62.35,
+      "coldPostTurn1UncachedTokens": 234539,
+      "plexerPostTurn1UncachedTokens": 128562,
+      "postTurn1UncachedDeltaPct": -45.19,
+      "spectrum": {
+        "bestUsdTask": {
+          "taskId": "R5",
+          "group": "realistic_shard",
+          "repo": "beacon-flags",
+          "coldUsd": 0.25987,
+          "plexerUsd": 0.126399,
+          "deltaPct": -51.36
+        },
+        "worstUsdTask": {
+          "taskId": "R4",
+          "group": "realistic_plan",
+          "repo": "prism-bundler",
+          "coldUsd": 0.297045,
+          "plexerUsd": 0.281526,
+          "deltaPct": -5.22
+        },
+        "bestWallTask": {
+          "taskId": "R6",
+          "group": "realistic_multiturn",
+          "repo": "cobalt-cli",
+          "coldWallMs": 99325,
+          "plexerWallMs": 64439,
+          "deltaPct": -35.12
+        },
+        "worstWallTask": {
+          "taskId": "R4",
+          "group": "realistic_plan",
+          "repo": "prism-bundler",
+          "coldWallMs": 78331,
+          "plexerWallMs": 81852,
+          "deltaPct": 4.5
+        },
+        "usdDeltaPct": {
+          "min": -51.36,
+          "p10": -49.56,
+          "median": -42.37,
+          "p90": -12.65,
+          "max": -5.22
+        },
+        "wallDeltaPct": {
+          "min": -35.12,
+          "p10": -32.91,
+          "median": -24.05,
+          "p90": -1.21,
+          "max": 4.5
+        }
+      },
+      "pairedStats": {
+        "overall": {
+          "tasks": 3,
+          "resolved": {
+            "cold": 3,
+            "plexer": 3,
+            "verifiedPairs": 3,
+            "coldRate": 1,
+            "plexerRate": 1
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 3,
+              "coldTotal": 228986,
+              "plexerTotal": 185278,
+              "coldMedian": 78331,
+              "plexerMedian": 64439,
+              "pctDelta": -19.09,
+              "pctDeltaCI95": [
+                -35.12,
+                4.5
+              ],
+              "wilcoxonP": 0.5,
+              "signTestP": 1,
+              "wtl": "2W/0T/1L"
+            },
+            "searchMs": {
+              "n": 3,
+              "coldTotal": 125000,
+              "plexerTotal": 85000,
+              "coldMedian": 38000,
+              "plexerMedian": 27000,
+              "pctDelta": -32,
+              "pctDeltaCI95": [
+                -39.47,
+                -10
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 3,
+              "coldTotal": 0.767975,
+              "plexerTotal": 0.529562,
+              "coldMedian": 0.25987,
+              "plexerMedian": 0.126399,
+              "pctDelta": -31.04,
+              "pctDeltaCI95": [
+                -51.36,
+                -5.22
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 3,
+              "coldTotal": 1834595,
+              "plexerTotal": 690674,
+              "coldMedian": 628814,
+              "plexerMedian": 208516,
+              "pctDelta": -62.35,
+              "pctDeltaCI95": [
+                -71.03,
+                -52.52
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 3,
+              "coldTotal": 234539,
+              "plexerTotal": 128562,
+              "coldMedian": 78011,
+              "plexerMedian": 32389,
+              "pctDelta": -45.19,
+              "pctDeltaCI95": [
+                -63.28,
+                -17.6
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 3,
+              "coldTotal": 176761,
+              "plexerTotal": 111394,
+              "coldMedian": 67665,
+              "plexerMedian": 30333,
+              "pctDelta": -36.98,
+              "pctDeltaCI95": [
+                -60.02,
+                -5.02
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 3,
+              "coldTotal": 105506,
+              "plexerTotal": 67120,
+              "coldMedian": 41559,
+              "plexerMedian": 15583,
+              "pctDelta": -36.38,
+              "pctDeltaCI95": [
+                -62.5,
+                -5.51
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "calls": {
+              "n": 3,
+              "coldTotal": 66,
+              "plexerTotal": 47,
+              "coldMedian": 23,
+              "plexerMedian": 15,
+              "pctDelta": -28.79,
+              "pctDeltaCI95": [
+                -37.5,
+                -17.39
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            }
+          }
+        },
+        "train": {
+          "tasks": 0,
+          "resolved": {
+            "cold": 0,
+            "plexer": 0,
+            "verifiedPairs": 0,
+            "coldRate": null,
+            "plexerRate": null
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "searchMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "calls": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            }
+          }
+        },
+        "holdout": {
+          "tasks": 3,
+          "resolved": {
+            "cold": 3,
+            "plexer": 3,
+            "verifiedPairs": 3,
+            "coldRate": 1,
+            "plexerRate": 1
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 3,
+              "coldTotal": 228986,
+              "plexerTotal": 185278,
+              "coldMedian": 78331,
+              "plexerMedian": 64439,
+              "pctDelta": -19.09,
+              "pctDeltaCI95": [
+                -35.12,
+                4.5
+              ],
+              "wilcoxonP": 0.5,
+              "signTestP": 1,
+              "wtl": "2W/0T/1L"
+            },
+            "searchMs": {
+              "n": 3,
+              "coldTotal": 125000,
+              "plexerTotal": 85000,
+              "coldMedian": 38000,
+              "plexerMedian": 27000,
+              "pctDelta": -32,
+              "pctDeltaCI95": [
+                -39.47,
+                -10
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 3,
+              "coldTotal": 0.767975,
+              "plexerTotal": 0.529562,
+              "coldMedian": 0.25987,
+              "plexerMedian": 0.126399,
+              "pctDelta": -31.04,
+              "pctDeltaCI95": [
+                -51.36,
+                -5.22
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 3,
+              "coldTotal": 1834595,
+              "plexerTotal": 690674,
+              "coldMedian": 628814,
+              "plexerMedian": 208516,
+              "pctDelta": -62.35,
+              "pctDeltaCI95": [
+                -71.03,
+                -52.52
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 3,
+              "coldTotal": 234539,
+              "plexerTotal": 128562,
+              "coldMedian": 78011,
+              "plexerMedian": 32389,
+              "pctDelta": -45.19,
+              "pctDeltaCI95": [
+                -63.28,
+                -17.6
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 3,
+              "coldTotal": 176761,
+              "plexerTotal": 111394,
+              "coldMedian": 67665,
+              "plexerMedian": 30333,
+              "pctDelta": -36.98,
+              "pctDeltaCI95": [
+                -60.02,
+                -5.02
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 3,
+              "coldTotal": 105506,
+              "plexerTotal": 67120,
+              "coldMedian": 41559,
+              "plexerMedian": 15583,
+              "pctDelta": -36.38,
+              "pctDeltaCI95": [
+                -62.5,
+                -5.51
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            },
+            "calls": {
+              "n": 3,
+              "coldTotal": 66,
+              "plexerTotal": 47,
+              "coldMedian": 23,
+              "plexerMedian": 15,
+              "pctDelta": -28.79,
+              "pctDeltaCI95": [
+                -37.5,
+                -17.39
+              ],
+              "wilcoxonP": 0.25,
+              "signTestP": 0.25,
+              "wtl": "3W/0T/0L"
+            }
+          }
+        },
+        "negativeControl": {
+          "tasks": 0,
+          "resolved": {
+            "cold": 0,
+            "plexer": 0,
+            "verifiedPairs": 0,
+            "coldRate": null,
+            "plexerRate": null
+          },
+          "metrics": {
+            "totalMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "searchMs": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "apiCostUsd": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "cumulativeInputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "postTurn1UncachedTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "netContextGrowthTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "toolOutputTokens": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            },
+            "calls": {
+              "n": 0,
+              "coldTotal": 0,
+              "plexerTotal": 0,
+              "coldMedian": 0,
+              "plexerMedian": 0,
+              "pctDelta": 0,
+              "pctDeltaCI95": [
+                0,
+                0
+              ],
+              "wilcoxonP": 1,
+              "signTestP": 1,
+              "wtl": "0W/0T/0L"
+            }
+          }
+        },
+        "byTier": {
+          "unspecified": {
+            "tasks": 3,
+            "resolved": {
+              "cold": 3,
+              "plexer": 3,
+              "verifiedPairs": 3,
+              "coldRate": 1,
+              "plexerRate": 1
+            },
+            "metrics": {
+              "totalMs": {
+                "n": 3,
+                "coldTotal": 228986,
+                "plexerTotal": 185278,
+                "coldMedian": 78331,
+                "plexerMedian": 64439,
+                "pctDelta": -19.09,
+                "pctDeltaCI95": [
+                  -35.12,
+                  4.5
+                ],
+                "wilcoxonP": 0.5,
+                "signTestP": 1,
+                "wtl": "2W/0T/1L"
+              },
+              "searchMs": {
+                "n": 3,
+                "coldTotal": 125000,
+                "plexerTotal": 85000,
+                "coldMedian": 38000,
+                "plexerMedian": 27000,
+                "pctDelta": -32,
+                "pctDeltaCI95": [
+                  -39.47,
+                  -10
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "apiCostUsd": {
+                "n": 3,
+                "coldTotal": 0.767975,
+                "plexerTotal": 0.529562,
+                "coldMedian": 0.25987,
+                "plexerMedian": 0.126399,
+                "pctDelta": -31.04,
+                "pctDeltaCI95": [
+                  -51.36,
+                  -5.22
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "cumulativeInputTokens": {
+                "n": 3,
+                "coldTotal": 1834595,
+                "plexerTotal": 690674,
+                "coldMedian": 628814,
+                "plexerMedian": 208516,
+                "pctDelta": -62.35,
+                "pctDeltaCI95": [
+                  -71.03,
+                  -52.52
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "postTurn1UncachedTokens": {
+                "n": 3,
+                "coldTotal": 234539,
+                "plexerTotal": 128562,
+                "coldMedian": 78011,
+                "plexerMedian": 32389,
+                "pctDelta": -45.19,
+                "pctDeltaCI95": [
+                  -63.28,
+                  -17.6
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "netContextGrowthTokens": {
+                "n": 3,
+                "coldTotal": 176761,
+                "plexerTotal": 111394,
+                "coldMedian": 67665,
+                "plexerMedian": 30333,
+                "pctDelta": -36.98,
+                "pctDeltaCI95": [
+                  -60.02,
+                  -5.02
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "toolOutputTokens": {
+                "n": 3,
+                "coldTotal": 105506,
+                "plexerTotal": 67120,
+                "coldMedian": 41559,
+                "plexerMedian": 15583,
+                "pctDelta": -36.38,
+                "pctDeltaCI95": [
+                  -62.5,
+                  -5.51
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              },
+              "calls": {
+                "n": 3,
+                "coldTotal": 66,
+                "plexerTotal": 47,
+                "coldMedian": 23,
+                "plexerMedian": 15,
+                "pctDelta": -28.79,
+                "pctDeltaCI95": [
+                  -37.5,
+                  -17.39
+                ],
+                "wilcoxonP": 0.25,
+                "signTestP": 0.25,
+                "wtl": "3W/0T/0L"
+              }
+            }
+          }
+        }
+      }
+    },
+    "procedural": null,
+    "obfuscated": null,
+    "multiturn": null,
+    "negativeControl": null,
+    "edgeFloor": null,
+    "edgePeak": null,
+    "peakRefactor": null,
+    "peakImpactTest": null,
+    "peakDeepTrace": null,
+    "peakHealthCleanup": null,
+    "peakWideMove": null,
+    "peakWorkspace": null,
+    "peakLongSession": null,
+    "peakLspDiag": null,
+    "totalColdMedianUsd": 1.1886,
+    "totalPlexerMedianUsd": 0.8033
+  },
+  "tasks": [
+    {
+      "id": "R1",
+      "split": "train",
+      "holdout": false,
+      "negativeControl": false,
+      "group": "realistic_plan",
+      "kind": "diagnosis",
+      "repo": "helios-ledger",
+      "trialsCompleted": 1,
+      "cold": {
+        "arm": "cold",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "fcabf76c-54a5-42a9-8562-41fd206ec569",
+        "cacheIsolateNonce": "2be802b5fda4413fed30b81c3e4a453d",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 5,
+          "totalGroups": 5,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 72,
+          "minLineCitations": 2,
+          "fileHits": 4,
+          "minFileHits": 3,
+          "modifiedFiles": []
+        },
+        "turns": 7,
+        "calls": 20,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 40410,
+            "thinkingTokens": 2733,
+            "outputTokens": 7529
+          }
+        ],
+        "uncachedInputTokens": 26663,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 69977,
+        "cachedInputTokens": 69977,
+        "cumulativeInputTokens": 96640,
+        "turn1ContextTokens": 5998,
+        "turn1UncachedTokens": 5998,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 20665,
+        "netContextGrowthTokens": 10549,
+        "toolOutputTokens": 6327,
+        "finalContextTokens": 16547,
+        "totalModelOutputTokens": 7529,
+        "thinkingTokens": 2733,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 0,
+        "plexerSubcommands": {},
+        "codeGrepTotal": 2,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 2,
+        "grepBypassReasons": {
+          "pipe": 2
+        },
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 13,
+        "effectivePlexerActivationPct": 0,
+        "searchMs": 22000,
+        "totalMs": 40410,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.10171,
+        "thinkingUsd": 0.020497,
+        "visibleOutputUsd": 0.03597,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 40410,
+            "median": 40410,
+            "p75": 40410,
+            "iqr": 0,
+            "samples": [
+              40410
+            ]
+          },
+          "searchMs": {
+            "p25": 22000,
+            "median": 22000,
+            "p75": 22000,
+            "iqr": 0,
+            "samples": [
+              22000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.10171,
+            "median": 0.10171,
+            "p75": 0.10171,
+            "iqr": 0,
+            "samples": [
+              0.10171
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 96640,
+            "median": 96640,
+            "p75": 96640,
+            "iqr": 0,
+            "samples": [
+              96640
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 20665,
+            "median": 20665,
+            "p75": 20665,
+            "iqr": 0,
+            "samples": [
+              20665
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 10549,
+            "median": 10549,
+            "p75": 10549,
+            "iqr": 0,
+            "samples": [
+              10549
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 6327,
+            "median": 6327,
+            "p75": 6327,
+            "iqr": 0,
+            "samples": [
+              6327
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 26663,
+            "median": 26663,
+            "p75": 26663,
+            "iqr": 0,
+            "samples": [
+              26663
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 69977,
+            "median": 69977,
+            "p75": 69977,
+            "iqr": 0,
+            "samples": [
+              69977
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 69977,
+            "median": 69977,
+            "p75": 69977,
+            "iqr": 0,
+            "samples": [
+              69977
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 7529,
+            "median": 7529,
+            "p75": 7529,
+            "iqr": 0,
+            "samples": [
+              7529
+            ]
+          },
+          "calls": {
+            "p25": 20,
+            "median": 20,
+            "p75": 20,
+            "iqr": 0,
+            "samples": [
+              20
+            ]
+          },
+          "turns": {
+            "p25": 7,
+            "median": 7,
+            "p75": 7,
+            "iqr": 0,
+            "samples": [
+              7
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 16547,
+            "median": 16547,
+            "p75": 16547,
+            "iqr": 0,
+            "samples": [
+              16547
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "plexer": {
+        "arm": "plexer",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "52c17e06-f7b3-4bc4-a720-b4783daa1a2b",
+        "cacheIsolateNonce": "d9bda7431eb1e697c2e92100a812e39c",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 5,
+          "totalGroups": 5,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 54,
+          "minLineCitations": 2,
+          "fileHits": 4,
+          "minFileHits": 3,
+          "modifiedFiles": []
+        },
+        "turns": 4,
+        "calls": 4,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 25477,
+            "thinkingTokens": 2259,
+            "outputTokens": 6677
+          }
+        ],
+        "uncachedInputTokens": 19109,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 36978,
+        "cachedInputTokens": 36978,
+        "cumulativeInputTokens": 56087,
+        "turn1ContextTokens": 6508,
+        "turn1UncachedTokens": 6508,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 12601,
+        "netContextGrowthTokens": 8502,
+        "toolOutputTokens": 5665,
+        "finalContextTokens": 15010,
+        "totalModelOutputTokens": 6677,
+        "thinkingTokens": 2259,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 548,
+        "turn0FilesInjected": 3,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 4,
+        "plexerSubcommands": {
+          "batch": 4
+        },
+        "codeGrepTotal": 0,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 0,
+        "grepBypassReasons": {},
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 0,
+        "effectivePlexerActivationPct": 100,
+        "searchMs": 10000,
+        "totalMs": 25477,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.081514,
+        "thinkingUsd": 0.016942,
+        "visibleOutputUsd": 0.033135,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 25477,
+            "median": 25477,
+            "p75": 25477,
+            "iqr": 0,
+            "samples": [
+              25477
+            ]
+          },
+          "searchMs": {
+            "p25": 10000,
+            "median": 10000,
+            "p75": 10000,
+            "iqr": 0,
+            "samples": [
+              10000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.081514,
+            "median": 0.081514,
+            "p75": 0.081514,
+            "iqr": 0,
+            "samples": [
+              0.081514
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 56087,
+            "median": 56087,
+            "p75": 56087,
+            "iqr": 0,
+            "samples": [
+              56087
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 12601,
+            "median": 12601,
+            "p75": 12601,
+            "iqr": 0,
+            "samples": [
+              12601
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 8502,
+            "median": 8502,
+            "p75": 8502,
+            "iqr": 0,
+            "samples": [
+              8502
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 5665,
+            "median": 5665,
+            "p75": 5665,
+            "iqr": 0,
+            "samples": [
+              5665
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 19109,
+            "median": 19109,
+            "p75": 19109,
+            "iqr": 0,
+            "samples": [
+              19109
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 36978,
+            "median": 36978,
+            "p75": 36978,
+            "iqr": 0,
+            "samples": [
+              36978
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 36978,
+            "median": 36978,
+            "p75": 36978,
+            "iqr": 0,
+            "samples": [
+              36978
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 6677,
+            "median": 6677,
+            "p75": 6677,
+            "iqr": 0,
+            "samples": [
+              6677
+            ]
+          },
+          "calls": {
+            "p25": 4,
+            "median": 4,
+            "p75": 4,
+            "iqr": 0,
+            "samples": [
+              4
+            ]
+          },
+          "turns": {
+            "p25": 4,
+            "median": 4,
+            "p75": 4,
+            "iqr": 0,
+            "samples": [
+              4
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 15010,
+            "median": 15010,
+            "p75": 15010,
+            "iqr": 0,
+            "samples": [
+              15010
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "apiCostDeltaPct": -19.86,
+      "wallTimeDeltaPct": -36.95,
+      "trials": [
+        {
+          "trial": 1,
+          "armOrder": [
+            "plexer",
+            "cold"
+          ],
+          "cold": {
+            "arm": "cold",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "fcabf76c-54a5-42a9-8562-41fd206ec569",
+            "cacheIsolateNonce": "2be802b5fda4413fed30b81c3e4a453d",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 5,
+              "totalGroups": 5,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 72,
+              "minLineCitations": 2,
+              "fileHits": 4,
+              "minFileHits": 3,
+              "modifiedFiles": []
+            },
+            "turns": 7,
+            "calls": 20,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 40410,
+                "thinkingTokens": 2733,
+                "outputTokens": 7529
+              }
+            ],
+            "uncachedInputTokens": 26663,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 69977,
+            "cachedInputTokens": 69977,
+            "cumulativeInputTokens": 96640,
+            "turn1ContextTokens": 5998,
+            "turn1UncachedTokens": 5998,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 20665,
+            "netContextGrowthTokens": 10549,
+            "toolOutputTokens": 6327,
+            "finalContextTokens": 16547,
+            "totalModelOutputTokens": 7529,
+            "thinkingTokens": 2733,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 0,
+            "turn0FilesInjected": 0,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 0,
+            "plexerSubcommands": {},
+            "codeGrepTotal": 2,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 2,
+            "grepBypassReasons": {
+              "pipe": 2
+            },
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 13,
+            "effectivePlexerActivationPct": 0,
+            "searchMs": 22000,
+            "totalMs": 40410,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.10171,
+            "thinkingUsd": 0.020497,
+            "visibleOutputUsd": 0.03597,
+            "symmetryViolations": []
+          },
+          "plexer": {
+            "arm": "plexer",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "52c17e06-f7b3-4bc4-a720-b4783daa1a2b",
+            "cacheIsolateNonce": "d9bda7431eb1e697c2e92100a812e39c",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 5,
+              "totalGroups": 5,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 54,
+              "minLineCitations": 2,
+              "fileHits": 4,
+              "minFileHits": 3,
+              "modifiedFiles": []
+            },
+            "turns": 4,
+            "calls": 4,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 25477,
+                "thinkingTokens": 2259,
+                "outputTokens": 6677
+              }
+            ],
+            "uncachedInputTokens": 19109,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 36978,
+            "cachedInputTokens": 36978,
+            "cumulativeInputTokens": 56087,
+            "turn1ContextTokens": 6508,
+            "turn1UncachedTokens": 6508,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 12601,
+            "netContextGrowthTokens": 8502,
+            "toolOutputTokens": 5665,
+            "finalContextTokens": 15010,
+            "totalModelOutputTokens": 6677,
+            "thinkingTokens": 2259,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 548,
+            "turn0FilesInjected": 3,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 4,
+            "plexerSubcommands": {
+              "batch": 4
+            },
+            "codeGrepTotal": 0,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 0,
+            "grepBypassReasons": {},
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 0,
+            "effectivePlexerActivationPct": 100,
+            "searchMs": 10000,
+            "totalMs": 25477,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.081514,
+            "thinkingUsd": 0.016942,
+            "visibleOutputUsd": 0.033135,
+            "symmetryViolations": []
+          },
+          "cacheIsolation": {
+            "passed": true,
+            "violations": [],
+            "status": "cold",
+            "coldTurn1CachePct": 0,
+            "plexerTurn1CachePct": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "R2",
+      "split": "train",
+      "holdout": false,
+      "negativeControl": false,
+      "group": "realistic_shard",
+      "kind": "diagnosis",
+      "repo": "kestrel-mesh",
+      "trialsCompleted": 1,
+      "cold": {
+        "arm": "cold",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "357a7c68-eaff-42a4-a06f-3425b6c544e7",
+        "cacheIsolateNonce": "b6715d52414f1410eae2baf22b856c8e",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 4,
+          "totalGroups": 4,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 26,
+          "minLineCitations": 2,
+          "fileHits": 3,
+          "minFileHits": 2,
+          "modifiedFiles": []
+        },
+        "turns": 11,
+        "calls": 22,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 49738,
+            "thinkingTokens": 5288,
+            "outputTokens": 9969
+          }
+        ],
+        "uncachedInputTokens": 39877,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 132082,
+        "cachedInputTokens": 132082,
+        "cumulativeInputTokens": 171959,
+        "turn1ContextTokens": 6008,
+        "turn1UncachedTokens": 6008,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 33869,
+        "netContextGrowthTokens": 19756,
+        "toolOutputTokens": 9984,
+        "finalContextTokens": 25764,
+        "totalModelOutputTokens": 9969,
+        "thinkingTokens": 5288,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 0,
+        "plexerSubcommands": {},
+        "codeGrepTotal": 1,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 1,
+        "grepBypassReasons": {
+          "pipe": 1
+        },
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 10,
+        "effectivePlexerActivationPct": 0,
+        "searchMs": 39000,
+        "totalMs": 49738,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.14449,
+        "thinkingUsd": 0.03966,
+        "visibleOutputUsd": 0.035107,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 49738,
+            "median": 49738,
+            "p75": 49738,
+            "iqr": 0,
+            "samples": [
+              49738
+            ]
+          },
+          "searchMs": {
+            "p25": 39000,
+            "median": 39000,
+            "p75": 39000,
+            "iqr": 0,
+            "samples": [
+              39000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.14449,
+            "median": 0.14449,
+            "p75": 0.14449,
+            "iqr": 0,
+            "samples": [
+              0.14449
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 171959,
+            "median": 171959,
+            "p75": 171959,
+            "iqr": 0,
+            "samples": [
+              171959
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 33869,
+            "median": 33869,
+            "p75": 33869,
+            "iqr": 0,
+            "samples": [
+              33869
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 19756,
+            "median": 19756,
+            "p75": 19756,
+            "iqr": 0,
+            "samples": [
+              19756
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 9984,
+            "median": 9984,
+            "p75": 9984,
+            "iqr": 0,
+            "samples": [
+              9984
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 39877,
+            "median": 39877,
+            "p75": 39877,
+            "iqr": 0,
+            "samples": [
+              39877
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 132082,
+            "median": 132082,
+            "p75": 132082,
+            "iqr": 0,
+            "samples": [
+              132082
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 132082,
+            "median": 132082,
+            "p75": 132082,
+            "iqr": 0,
+            "samples": [
+              132082
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 9969,
+            "median": 9969,
+            "p75": 9969,
+            "iqr": 0,
+            "samples": [
+              9969
+            ]
+          },
+          "calls": {
+            "p25": 22,
+            "median": 22,
+            "p75": 22,
+            "iqr": 0,
+            "samples": [
+              22
+            ]
+          },
+          "turns": {
+            "p25": 11,
+            "median": 11,
+            "p75": 11,
+            "iqr": 0,
+            "samples": [
+              11
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 25764,
+            "median": 25764,
+            "p75": 25764,
+            "iqr": 0,
+            "samples": [
+              25764
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "plexer": {
+        "arm": "plexer",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "e2f24276-f9e1-4950-8e7c-9413ed812d0f",
+        "cacheIsolateNonce": "3582c4780fcbffba9820aab99a7e09d8",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 4,
+          "totalGroups": 4,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 22,
+          "minLineCitations": 2,
+          "fileHits": 3,
+          "minFileHits": 2,
+          "modifiedFiles": []
+        },
+        "turns": 5,
+        "calls": 9,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 31261,
+            "thinkingTokens": 3480,
+            "outputTokens": 6193
+          }
+        ],
+        "uncachedInputTokens": 22516,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 55102,
+        "cachedInputTokens": 55102,
+        "cumulativeInputTokens": 77618,
+        "turn1ContextTokens": 7575,
+        "turn1UncachedTokens": 7575,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 14941,
+        "netContextGrowthTokens": 8793,
+        "toolOutputTokens": 5447,
+        "finalContextTokens": 16368,
+        "totalModelOutputTokens": 6193,
+        "thinkingTokens": 3480,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 3314,
+        "turn0FilesInjected": 3,
+        "turn0FilesReread": 1,
+        "turn0CodeInlinedFiles": 2,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 1,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 1,
+        "plexerSubcommands": {
+          "batch": 1
+        },
+        "codeGrepTotal": 2,
+        "codeGrepRewritten": 1,
+        "codeGrepBypassed": 1,
+        "grepBypassReasons": {
+          "pipe": 1
+        },
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 1,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 4,
+        "effectivePlexerActivationPct": 66.7,
+        "searchMs": 16000,
+        "totalMs": 31261,
+        "plexerBuildMs": 225,
+        "apiCostUsd": 0.084355,
+        "thinkingUsd": 0.0261,
+        "visibleOutputUsd": 0.020348,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 31261,
+            "median": 31261,
+            "p75": 31261,
+            "iqr": 0,
+            "samples": [
+              31261
+            ]
+          },
+          "searchMs": {
+            "p25": 16000,
+            "median": 16000,
+            "p75": 16000,
+            "iqr": 0,
+            "samples": [
+              16000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.084355,
+            "median": 0.084355,
+            "p75": 0.084355,
+            "iqr": 0,
+            "samples": [
+              0.084355
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 77618,
+            "median": 77618,
+            "p75": 77618,
+            "iqr": 0,
+            "samples": [
+              77618
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 14941,
+            "median": 14941,
+            "p75": 14941,
+            "iqr": 0,
+            "samples": [
+              14941
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 8793,
+            "median": 8793,
+            "p75": 8793,
+            "iqr": 0,
+            "samples": [
+              8793
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 5447,
+            "median": 5447,
+            "p75": 5447,
+            "iqr": 0,
+            "samples": [
+              5447
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 22516,
+            "median": 22516,
+            "p75": 22516,
+            "iqr": 0,
+            "samples": [
+              22516
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 55102,
+            "median": 55102,
+            "p75": 55102,
+            "iqr": 0,
+            "samples": [
+              55102
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 55102,
+            "median": 55102,
+            "p75": 55102,
+            "iqr": 0,
+            "samples": [
+              55102
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 6193,
+            "median": 6193,
+            "p75": 6193,
+            "iqr": 0,
+            "samples": [
+              6193
+            ]
+          },
+          "calls": {
+            "p25": 9,
+            "median": 9,
+            "p75": 9,
+            "iqr": 0,
+            "samples": [
+              9
+            ]
+          },
+          "turns": {
+            "p25": 5,
+            "median": 5,
+            "p75": 5,
+            "iqr": 0,
+            "samples": [
+              5
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 16368,
+            "median": 16368,
+            "p75": 16368,
+            "iqr": 0,
+            "samples": [
+              16368
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "apiCostDeltaPct": -41.62,
+      "wallTimeDeltaPct": -37.15,
+      "trials": [
+        {
+          "trial": 1,
+          "armOrder": [
+            "cold",
+            "plexer"
+          ],
+          "cold": {
+            "arm": "cold",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "357a7c68-eaff-42a4-a06f-3425b6c544e7",
+            "cacheIsolateNonce": "b6715d52414f1410eae2baf22b856c8e",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 4,
+              "totalGroups": 4,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 26,
+              "minLineCitations": 2,
+              "fileHits": 3,
+              "minFileHits": 2,
+              "modifiedFiles": []
+            },
+            "turns": 11,
+            "calls": 22,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 49738,
+                "thinkingTokens": 5288,
+                "outputTokens": 9969
+              }
+            ],
+            "uncachedInputTokens": 39877,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 132082,
+            "cachedInputTokens": 132082,
+            "cumulativeInputTokens": 171959,
+            "turn1ContextTokens": 6008,
+            "turn1UncachedTokens": 6008,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 33869,
+            "netContextGrowthTokens": 19756,
+            "toolOutputTokens": 9984,
+            "finalContextTokens": 25764,
+            "totalModelOutputTokens": 9969,
+            "thinkingTokens": 5288,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 0,
+            "turn0FilesInjected": 0,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 0,
+            "plexerSubcommands": {},
+            "codeGrepTotal": 1,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 1,
+            "grepBypassReasons": {
+              "pipe": 1
+            },
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 10,
+            "effectivePlexerActivationPct": 0,
+            "searchMs": 39000,
+            "totalMs": 49738,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.14449,
+            "thinkingUsd": 0.03966,
+            "visibleOutputUsd": 0.035107,
+            "symmetryViolations": []
+          },
+          "plexer": {
+            "arm": "plexer",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "e2f24276-f9e1-4950-8e7c-9413ed812d0f",
+            "cacheIsolateNonce": "3582c4780fcbffba9820aab99a7e09d8",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 4,
+              "totalGroups": 4,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 22,
+              "minLineCitations": 2,
+              "fileHits": 3,
+              "minFileHits": 2,
+              "modifiedFiles": []
+            },
+            "turns": 5,
+            "calls": 9,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 31261,
+                "thinkingTokens": 3480,
+                "outputTokens": 6193
+              }
+            ],
+            "uncachedInputTokens": 22516,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 55102,
+            "cachedInputTokens": 55102,
+            "cumulativeInputTokens": 77618,
+            "turn1ContextTokens": 7575,
+            "turn1UncachedTokens": 7575,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 14941,
+            "netContextGrowthTokens": 8793,
+            "toolOutputTokens": 5447,
+            "finalContextTokens": 16368,
+            "totalModelOutputTokens": 6193,
+            "thinkingTokens": 3480,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 3314,
+            "turn0FilesInjected": 3,
+            "turn0FilesReread": 1,
+            "turn0CodeInlinedFiles": 2,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 1,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 1,
+            "plexerSubcommands": {
+              "batch": 1
+            },
+            "codeGrepTotal": 2,
+            "codeGrepRewritten": 1,
+            "codeGrepBypassed": 1,
+            "grepBypassReasons": {
+              "pipe": 1
+            },
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 1,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 4,
+            "effectivePlexerActivationPct": 66.7,
+            "searchMs": 16000,
+            "totalMs": 31261,
+            "plexerBuildMs": 225,
+            "apiCostUsd": 0.084355,
+            "thinkingUsd": 0.0261,
+            "visibleOutputUsd": 0.020348,
+            "symmetryViolations": []
+          },
+          "cacheIsolation": {
+            "passed": true,
+            "violations": [],
+            "status": "cold",
+            "coldTurn1CachePct": 0,
+            "plexerTurn1CachePct": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "R3",
+      "split": "train",
+      "holdout": false,
+      "negativeControl": false,
+      "group": "realistic_multiturn",
+      "kind": "multiturn",
+      "repo": "vortex-ui",
+      "trialsCompleted": 1,
+      "cold": {
+        "arm": "cold",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "10d68452-1a88-417c-8fe3-96a0957483ca",
+        "cacheIsolateNonce": "7ec7fb68e9c5e353ee3cb8ec6b079d28",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "held_out_test",
+          "passed": true,
+          "durationMs": 17,
+          "tail": "R3 held-out Luau test passed\n",
+          "modifiedFiles": [
+            "src/events/bus.luau",
+            "tests/run.luau"
+          ]
+        },
+        "turns": 15,
+        "calls": 23,
+        "userTurns": 2,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 42800,
+            "thinkingTokens": 2887,
+            "outputTokens": 5905
+          },
+          {
+            "turn": 2,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 73346,
+            "thinkingTokens": 3875,
+            "outputTokens": 8337
+          }
+        ],
+        "uncachedInputTokens": 65812,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 176404,
+        "cachedInputTokens": 176404,
+        "cumulativeInputTokens": 242216,
+        "turn1ContextTokens": 5986,
+        "turn1UncachedTokens": 5986,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 43932,
+        "netContextGrowthTokens": 15304,
+        "toolOutputTokens": 4631,
+        "finalContextTokens": 21290,
+        "totalModelOutputTokens": 8337,
+        "thinkingTokens": 3875,
+        "cacheMissTurns": 1,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 0,
+        "plexerSubcommands": {},
+        "codeGrepTotal": 3,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 3,
+        "grepBypassReasons": {
+          "chain": 1,
+          "pipe": 1,
+          "other": 1
+        },
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 6,
+        "effectivePlexerActivationPct": 0,
+        "searchMs": 67000,
+        "totalMs": 116146,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.174475,
+        "thinkingUsd": 0.029063,
+        "visibleOutputUsd": 0.033465,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 116146,
+            "median": 116146,
+            "p75": 116146,
+            "iqr": 0,
+            "samples": [
+              116146
+            ]
+          },
+          "searchMs": {
+            "p25": 67000,
+            "median": 67000,
+            "p75": 67000,
+            "iqr": 0,
+            "samples": [
+              67000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.174475,
+            "median": 0.174475,
+            "p75": 0.174475,
+            "iqr": 0,
+            "samples": [
+              0.174475
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 242216,
+            "median": 242216,
+            "p75": 242216,
+            "iqr": 0,
+            "samples": [
+              242216
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 43932,
+            "median": 43932,
+            "p75": 43932,
+            "iqr": 0,
+            "samples": [
+              43932
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 15304,
+            "median": 15304,
+            "p75": 15304,
+            "iqr": 0,
+            "samples": [
+              15304
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 4631,
+            "median": 4631,
+            "p75": 4631,
+            "iqr": 0,
+            "samples": [
+              4631
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 65812,
+            "median": 65812,
+            "p75": 65812,
+            "iqr": 0,
+            "samples": [
+              65812
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 176404,
+            "median": 176404,
+            "p75": 176404,
+            "iqr": 0,
+            "samples": [
+              176404
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 176404,
+            "median": 176404,
+            "p75": 176404,
+            "iqr": 0,
+            "samples": [
+              176404
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 8337,
+            "median": 8337,
+            "p75": 8337,
+            "iqr": 0,
+            "samples": [
+              8337
+            ]
+          },
+          "calls": {
+            "p25": 23,
+            "median": 23,
+            "p75": 23,
+            "iqr": 0,
+            "samples": [
+              23
+            ]
+          },
+          "turns": {
+            "p25": 15,
+            "median": 15,
+            "p75": 15,
+            "iqr": 0,
+            "samples": [
+              15
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 21290,
+            "median": 21290,
+            "p75": 21290,
+            "iqr": 0,
+            "samples": [
+              21290
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "plexer": {
+        "arm": "plexer",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "43f89ef3-8125-493d-90ea-fae2b727acca",
+        "cacheIsolateNonce": "e52a52589518f3088adec38c23ab8612",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "held_out_test",
+          "passed": true,
+          "durationMs": 17,
+          "tail": "R3 held-out Luau test passed\n",
+          "modifiedFiles": [
+            "src/events/bus.luau",
+            "tests/run.luau"
+          ]
+        },
+        "turns": 9,
+        "calls": 14,
+        "userTurns": 2,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 33732,
+            "thinkingTokens": 3005,
+            "outputTokens": 5337
+          },
+          {
+            "turn": 2,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 44279,
+            "thinkingTokens": 3460,
+            "outputTokens": 7029
+          }
+        ],
+        "uncachedInputTokens": 31406,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 106970,
+        "cachedInputTokens": 106970,
+        "cumulativeInputTokens": 138376,
+        "turn1ContextTokens": 7061,
+        "turn1UncachedTokens": 7061,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 24345,
+        "netContextGrowthTokens": 9971,
+        "toolOutputTokens": 1410,
+        "finalContextTokens": 17032,
+        "totalModelOutputTokens": 7029,
+        "thinkingTokens": 3460,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 3349,
+        "turn0FilesInjected": 6,
+        "turn0FilesReread": 1,
+        "turn0CodeInlinedFiles": 2,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 2,
+        "plexerSubcommands": {
+          "grep": 2
+        },
+        "codeGrepTotal": 0,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 0,
+        "grepBypassReasons": {},
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 2,
+        "effectivePlexerActivationPct": 100,
+        "searchMs": 41000,
+        "totalMs": 78011,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.10785,
+        "thinkingUsd": 0.02595,
+        "visibleOutputUsd": 0.026767,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 78011,
+            "median": 78011,
+            "p75": 78011,
+            "iqr": 0,
+            "samples": [
+              78011
+            ]
+          },
+          "searchMs": {
+            "p25": 41000,
+            "median": 41000,
+            "p75": 41000,
+            "iqr": 0,
+            "samples": [
+              41000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.10785,
+            "median": 0.10785,
+            "p75": 0.10785,
+            "iqr": 0,
+            "samples": [
+              0.10785
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 138376,
+            "median": 138376,
+            "p75": 138376,
+            "iqr": 0,
+            "samples": [
+              138376
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 24345,
+            "median": 24345,
+            "p75": 24345,
+            "iqr": 0,
+            "samples": [
+              24345
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 9971,
+            "median": 9971,
+            "p75": 9971,
+            "iqr": 0,
+            "samples": [
+              9971
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 1410,
+            "median": 1410,
+            "p75": 1410,
+            "iqr": 0,
+            "samples": [
+              1410
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 31406,
+            "median": 31406,
+            "p75": 31406,
+            "iqr": 0,
+            "samples": [
+              31406
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 106970,
+            "median": 106970,
+            "p75": 106970,
+            "iqr": 0,
+            "samples": [
+              106970
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 106970,
+            "median": 106970,
+            "p75": 106970,
+            "iqr": 0,
+            "samples": [
+              106970
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 7029,
+            "median": 7029,
+            "p75": 7029,
+            "iqr": 0,
+            "samples": [
+              7029
+            ]
+          },
+          "calls": {
+            "p25": 14,
+            "median": 14,
+            "p75": 14,
+            "iqr": 0,
+            "samples": [
+              14
+            ]
+          },
+          "turns": {
+            "p25": 9,
+            "median": 9,
+            "p75": 9,
+            "iqr": 0,
+            "samples": [
+              9
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 17032,
+            "median": 17032,
+            "p75": 17032,
+            "iqr": 0,
+            "samples": [
+              17032
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "apiCostDeltaPct": -38.19,
+      "wallTimeDeltaPct": -32.83,
+      "trials": [
+        {
+          "trial": 1,
+          "armOrder": [
+            "plexer",
+            "cold"
+          ],
+          "cold": {
+            "arm": "cold",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "10d68452-1a88-417c-8fe3-96a0957483ca",
+            "cacheIsolateNonce": "7ec7fb68e9c5e353ee3cb8ec6b079d28",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "held_out_test",
+              "passed": true,
+              "durationMs": 17,
+              "tail": "R3 held-out Luau test passed\n",
+              "modifiedFiles": [
+                "src/events/bus.luau",
+                "tests/run.luau"
+              ]
+            },
+            "turns": 15,
+            "calls": 23,
+            "userTurns": 2,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 42800,
+                "thinkingTokens": 2887,
+                "outputTokens": 5905
+              },
+              {
+                "turn": 2,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 73346,
+                "thinkingTokens": 3875,
+                "outputTokens": 8337
+              }
+            ],
+            "uncachedInputTokens": 65812,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 176404,
+            "cachedInputTokens": 176404,
+            "cumulativeInputTokens": 242216,
+            "turn1ContextTokens": 5986,
+            "turn1UncachedTokens": 5986,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 43932,
+            "netContextGrowthTokens": 15304,
+            "toolOutputTokens": 4631,
+            "finalContextTokens": 21290,
+            "totalModelOutputTokens": 8337,
+            "thinkingTokens": 3875,
+            "cacheMissTurns": 1,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 0,
+            "turn0FilesInjected": 0,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 0,
+            "plexerSubcommands": {},
+            "codeGrepTotal": 3,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 3,
+            "grepBypassReasons": {
+              "chain": 1,
+              "pipe": 1,
+              "other": 1
+            },
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 6,
+            "effectivePlexerActivationPct": 0,
+            "searchMs": 67000,
+            "totalMs": 116146,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.174475,
+            "thinkingUsd": 0.029063,
+            "visibleOutputUsd": 0.033465,
+            "symmetryViolations": []
+          },
+          "plexer": {
+            "arm": "plexer",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "43f89ef3-8125-493d-90ea-fae2b727acca",
+            "cacheIsolateNonce": "e52a52589518f3088adec38c23ab8612",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "held_out_test",
+              "passed": true,
+              "durationMs": 17,
+              "tail": "R3 held-out Luau test passed\n",
+              "modifiedFiles": [
+                "src/events/bus.luau",
+                "tests/run.luau"
+              ]
+            },
+            "turns": 9,
+            "calls": 14,
+            "userTurns": 2,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 33732,
+                "thinkingTokens": 3005,
+                "outputTokens": 5337
+              },
+              {
+                "turn": 2,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 44279,
+                "thinkingTokens": 3460,
+                "outputTokens": 7029
+              }
+            ],
+            "uncachedInputTokens": 31406,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 106970,
+            "cachedInputTokens": 106970,
+            "cumulativeInputTokens": 138376,
+            "turn1ContextTokens": 7061,
+            "turn1UncachedTokens": 7061,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 24345,
+            "netContextGrowthTokens": 9971,
+            "toolOutputTokens": 1410,
+            "finalContextTokens": 17032,
+            "totalModelOutputTokens": 7029,
+            "thinkingTokens": 3460,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 3349,
+            "turn0FilesInjected": 6,
+            "turn0FilesReread": 1,
+            "turn0CodeInlinedFiles": 2,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 2,
+            "plexerSubcommands": {
+              "grep": 2
+            },
+            "codeGrepTotal": 0,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 0,
+            "grepBypassReasons": {},
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 2,
+            "effectivePlexerActivationPct": 100,
+            "searchMs": 41000,
+            "totalMs": 78011,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.10785,
+            "thinkingUsd": 0.02595,
+            "visibleOutputUsd": 0.026767,
+            "symmetryViolations": []
+          },
+          "cacheIsolation": {
+            "passed": true,
+            "violations": [],
+            "status": "cold",
+            "coldTurn1CachePct": 0,
+            "plexerTurn1CachePct": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "R4",
+      "split": "holdout",
+      "holdout": true,
+      "negativeControl": false,
+      "group": "realistic_plan",
+      "kind": "diagnosis",
+      "repo": "prism-bundler",
+      "trialsCompleted": 1,
+      "cold": {
+        "arm": "cold",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "9a60358e-4d87-46e8-8c71-50fdf81675fc",
+        "cacheIsolateNonce": "990395d415eda797018e5675244c074c",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 4,
+          "totalGroups": 4,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 120,
+          "minLineCitations": 2,
+          "fileHits": 3,
+          "minFileHits": 2,
+          "modifiedFiles": []
+        },
+        "turns": 15,
+        "calls": 23,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 78331,
+            "thinkingTokens": 5029,
+            "outputTokens": 17354
+          }
+        ],
+        "uncachedInputTokens": 84020,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 544794,
+        "cachedInputTokens": 544794,
+        "cumulativeInputTokens": 628814,
+        "turn1ContextTokens": 6009,
+        "turn1UncachedTokens": 6009,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 78011,
+        "netContextGrowthTokens": 67665,
+        "toolOutputTokens": 46896,
+        "finalContextTokens": 73674,
+        "totalModelOutputTokens": 17354,
+        "thinkingTokens": 5029,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 0,
+        "plexerSubcommands": {},
+        "codeGrepTotal": 2,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 2,
+        "grepBypassReasons": {
+          "pipe": 2
+        },
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 3,
+        "effectivePlexerActivationPct": 0,
+        "searchMs": 30000,
+        "totalMs": 78331,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.297045,
+        "thinkingUsd": 0.037718,
+        "visibleOutputUsd": 0.092438,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 78331,
+            "median": 78331,
+            "p75": 78331,
+            "iqr": 0,
+            "samples": [
+              78331
+            ]
+          },
+          "searchMs": {
+            "p25": 30000,
+            "median": 30000,
+            "p75": 30000,
+            "iqr": 0,
+            "samples": [
+              30000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.297045,
+            "median": 0.297045,
+            "p75": 0.297045,
+            "iqr": 0,
+            "samples": [
+              0.297045
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 628814,
+            "median": 628814,
+            "p75": 628814,
+            "iqr": 0,
+            "samples": [
+              628814
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 78011,
+            "median": 78011,
+            "p75": 78011,
+            "iqr": 0,
+            "samples": [
+              78011
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 67665,
+            "median": 67665,
+            "p75": 67665,
+            "iqr": 0,
+            "samples": [
+              67665
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 46896,
+            "median": 46896,
+            "p75": 46896,
+            "iqr": 0,
+            "samples": [
+              46896
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 84020,
+            "median": 84020,
+            "p75": 84020,
+            "iqr": 0,
+            "samples": [
+              84020
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 544794,
+            "median": 544794,
+            "p75": 544794,
+            "iqr": 0,
+            "samples": [
+              544794
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 544794,
+            "median": 544794,
+            "p75": 544794,
+            "iqr": 0,
+            "samples": [
+              544794
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 17354,
+            "median": 17354,
+            "p75": 17354,
+            "iqr": 0,
+            "samples": [
+              17354
+            ]
+          },
+          "calls": {
+            "p25": 23,
+            "median": 23,
+            "p75": 23,
+            "iqr": 0,
+            "samples": [
+              23
+            ]
+          },
+          "turns": {
+            "p25": 15,
+            "median": 15,
+            "p75": 15,
+            "iqr": 0,
+            "samples": [
+              15
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 73674,
+            "median": 73674,
+            "p75": 73674,
+            "iqr": 0,
+            "samples": [
+              73674
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "plexer": {
+        "arm": "plexer",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "178d4306-3f92-439c-a832-3207ceedd143",
+        "cacheIsolateNonce": "7542ea0f2958ea45ffd25d68826b0175",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 4,
+          "totalGroups": 4,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 145,
+          "minLineCitations": 2,
+          "fileHits": 3,
+          "minFileHits": 2,
+          "modifiedFiles": []
+        },
+        "turns": 7,
+        "calls": 19,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 81852,
+            "thinkingTokens": 7434,
+            "outputTokens": 21148
+          }
+        ],
+        "uncachedInputTokens": 70544,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 227999,
+        "cachedInputTokens": 227999,
+        "cumulativeInputTokens": 298543,
+        "turn1ContextTokens": 6264,
+        "turn1UncachedTokens": 6264,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 64280,
+        "netContextGrowthTokens": 64269,
+        "toolOutputTokens": 44314,
+        "finalContextTokens": 70533,
+        "totalModelOutputTokens": 21148,
+        "thinkingTokens": 7434,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 429,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 5,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 4,
+        "plexerSubcommands": {
+          "batch": 4
+        },
+        "codeGrepTotal": 1,
+        "codeGrepRewritten": 1,
+        "codeGrepBypassed": 0,
+        "grepBypassReasons": {},
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 1,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 4,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 2,
+        "effectivePlexerActivationPct": 100,
+        "searchMs": 27000,
+        "totalMs": 81852,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.281526,
+        "thinkingUsd": 0.055755,
+        "visibleOutputUsd": 0.102855,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 81852,
+            "median": 81852,
+            "p75": 81852,
+            "iqr": 0,
+            "samples": [
+              81852
+            ]
+          },
+          "searchMs": {
+            "p25": 27000,
+            "median": 27000,
+            "p75": 27000,
+            "iqr": 0,
+            "samples": [
+              27000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.281526,
+            "median": 0.281526,
+            "p75": 0.281526,
+            "iqr": 0,
+            "samples": [
+              0.281526
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 298543,
+            "median": 298543,
+            "p75": 298543,
+            "iqr": 0,
+            "samples": [
+              298543
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 64280,
+            "median": 64280,
+            "p75": 64280,
+            "iqr": 0,
+            "samples": [
+              64280
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 64269,
+            "median": 64269,
+            "p75": 64269,
+            "iqr": 0,
+            "samples": [
+              64269
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 44314,
+            "median": 44314,
+            "p75": 44314,
+            "iqr": 0,
+            "samples": [
+              44314
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 70544,
+            "median": 70544,
+            "p75": 70544,
+            "iqr": 0,
+            "samples": [
+              70544
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 227999,
+            "median": 227999,
+            "p75": 227999,
+            "iqr": 0,
+            "samples": [
+              227999
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 227999,
+            "median": 227999,
+            "p75": 227999,
+            "iqr": 0,
+            "samples": [
+              227999
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 21148,
+            "median": 21148,
+            "p75": 21148,
+            "iqr": 0,
+            "samples": [
+              21148
+            ]
+          },
+          "calls": {
+            "p25": 19,
+            "median": 19,
+            "p75": 19,
+            "iqr": 0,
+            "samples": [
+              19
+            ]
+          },
+          "turns": {
+            "p25": 7,
+            "median": 7,
+            "p75": 7,
+            "iqr": 0,
+            "samples": [
+              7
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 70533,
+            "median": 70533,
+            "p75": 70533,
+            "iqr": 0,
+            "samples": [
+              70533
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "apiCostDeltaPct": -5.22,
+      "wallTimeDeltaPct": 4.5,
+      "trials": [
+        {
+          "trial": 1,
+          "armOrder": [
+            "cold",
+            "plexer"
+          ],
+          "cold": {
+            "arm": "cold",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "9a60358e-4d87-46e8-8c71-50fdf81675fc",
+            "cacheIsolateNonce": "990395d415eda797018e5675244c074c",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 4,
+              "totalGroups": 4,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 120,
+              "minLineCitations": 2,
+              "fileHits": 3,
+              "minFileHits": 2,
+              "modifiedFiles": []
+            },
+            "turns": 15,
+            "calls": 23,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 78331,
+                "thinkingTokens": 5029,
+                "outputTokens": 17354
+              }
+            ],
+            "uncachedInputTokens": 84020,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 544794,
+            "cachedInputTokens": 544794,
+            "cumulativeInputTokens": 628814,
+            "turn1ContextTokens": 6009,
+            "turn1UncachedTokens": 6009,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 78011,
+            "netContextGrowthTokens": 67665,
+            "toolOutputTokens": 46896,
+            "finalContextTokens": 73674,
+            "totalModelOutputTokens": 17354,
+            "thinkingTokens": 5029,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 0,
+            "turn0FilesInjected": 0,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 0,
+            "plexerSubcommands": {},
+            "codeGrepTotal": 2,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 2,
+            "grepBypassReasons": {
+              "pipe": 2
+            },
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 3,
+            "effectivePlexerActivationPct": 0,
+            "searchMs": 30000,
+            "totalMs": 78331,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.297045,
+            "thinkingUsd": 0.037718,
+            "visibleOutputUsd": 0.092438,
+            "symmetryViolations": []
+          },
+          "plexer": {
+            "arm": "plexer",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "178d4306-3f92-439c-a832-3207ceedd143",
+            "cacheIsolateNonce": "7542ea0f2958ea45ffd25d68826b0175",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 4,
+              "totalGroups": 4,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 145,
+              "minLineCitations": 2,
+              "fileHits": 3,
+              "minFileHits": 2,
+              "modifiedFiles": []
+            },
+            "turns": 7,
+            "calls": 19,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 81852,
+                "thinkingTokens": 7434,
+                "outputTokens": 21148
+              }
+            ],
+            "uncachedInputTokens": 70544,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 227999,
+            "cachedInputTokens": 227999,
+            "cumulativeInputTokens": 298543,
+            "turn1ContextTokens": 6264,
+            "turn1UncachedTokens": 6264,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 64280,
+            "netContextGrowthTokens": 64269,
+            "toolOutputTokens": 44314,
+            "finalContextTokens": 70533,
+            "totalModelOutputTokens": 21148,
+            "thinkingTokens": 7434,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 429,
+            "turn0FilesInjected": 0,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 5,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 4,
+            "plexerSubcommands": {
+              "batch": 4
+            },
+            "codeGrepTotal": 1,
+            "codeGrepRewritten": 1,
+            "codeGrepBypassed": 0,
+            "grepBypassReasons": {},
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 1,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 4,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 2,
+            "effectivePlexerActivationPct": 100,
+            "searchMs": 27000,
+            "totalMs": 81852,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.281526,
+            "thinkingUsd": 0.055755,
+            "visibleOutputUsd": 0.102855,
+            "symmetryViolations": []
+          },
+          "cacheIsolation": {
+            "passed": true,
+            "violations": [],
+            "status": "cold",
+            "coldTurn1CachePct": 0,
+            "plexerTurn1CachePct": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "R5",
+      "split": "holdout",
+      "holdout": true,
+      "negativeControl": false,
+      "group": "realistic_shard",
+      "kind": "diagnosis",
+      "repo": "beacon-flags",
+      "trialsCompleted": 1,
+      "cold": {
+        "arm": "cold",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "86da404d-eb36-47b2-823b-9748a23d5832",
+        "cacheIsolateNonce": "4198ca921545cec626c102893a84ff4a",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 3,
+          "totalGroups": 3,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 26,
+          "minLineCitations": 2,
+          "fileHits": 1,
+          "minFileHits": 1,
+          "modifiedFiles": []
+        },
+        "turns": 11,
+        "calls": 24,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 51330,
+            "thinkingTokens": 6622,
+            "outputTokens": 10412
+          }
+        ],
+        "uncachedInputTokens": 94201,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 539716,
+        "cachedInputTokens": 539716,
+        "cumulativeInputTokens": 633917,
+        "turn1ContextTokens": 6000,
+        "turn1UncachedTokens": 6000,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 88201,
+        "netContextGrowthTokens": 75870,
+        "toolOutputTokens": 41559,
+        "finalContextTokens": 81870,
+        "totalModelOutputTokens": 10412,
+        "thinkingTokens": 6622,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 0,
+        "plexerSubcommands": {},
+        "codeGrepTotal": 3,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 3,
+        "grepBypassReasons": {
+          "pipe": 2,
+          "other": 1
+        },
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 11,
+        "effectivePlexerActivationPct": 0,
+        "searchMs": 38000,
+        "totalMs": 51330,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.25987,
+        "thinkingUsd": 0.049665,
+        "visibleOutputUsd": 0.028425,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 51330,
+            "median": 51330,
+            "p75": 51330,
+            "iqr": 0,
+            "samples": [
+              51330
+            ]
+          },
+          "searchMs": {
+            "p25": 38000,
+            "median": 38000,
+            "p75": 38000,
+            "iqr": 0,
+            "samples": [
+              38000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.25987,
+            "median": 0.25987,
+            "p75": 0.25987,
+            "iqr": 0,
+            "samples": [
+              0.25987
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 633917,
+            "median": 633917,
+            "p75": 633917,
+            "iqr": 0,
+            "samples": [
+              633917
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 88201,
+            "median": 88201,
+            "p75": 88201,
+            "iqr": 0,
+            "samples": [
+              88201
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 75870,
+            "median": 75870,
+            "p75": 75870,
+            "iqr": 0,
+            "samples": [
+              75870
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 41559,
+            "median": 41559,
+            "p75": 41559,
+            "iqr": 0,
+            "samples": [
+              41559
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 94201,
+            "median": 94201,
+            "p75": 94201,
+            "iqr": 0,
+            "samples": [
+              94201
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 539716,
+            "median": 539716,
+            "p75": 539716,
+            "iqr": 0,
+            "samples": [
+              539716
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 539716,
+            "median": 539716,
+            "p75": 539716,
+            "iqr": 0,
+            "samples": [
+              539716
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 10412,
+            "median": 10412,
+            "p75": 10412,
+            "iqr": 0,
+            "samples": [
+              10412
+            ]
+          },
+          "calls": {
+            "p25": 24,
+            "median": 24,
+            "p75": 24,
+            "iqr": 0,
+            "samples": [
+              24
+            ]
+          },
+          "turns": {
+            "p25": 11,
+            "median": 11,
+            "p75": 11,
+            "iqr": 0,
+            "samples": [
+              11
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 81870,
+            "median": 81870,
+            "p75": 81870,
+            "iqr": 0,
+            "samples": [
+              81870
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "plexer": {
+        "arm": "plexer",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "8521df33-0562-4fb6-9e1e-4c3e505d4d67",
+        "cacheIsolateNonce": "3e1ec57aa93bae46b30f331f746257d7",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "rubric",
+          "passed": true,
+          "matchedGroups": 3,
+          "totalGroups": 3,
+          "missedGroups": [],
+          "missedSymbolPairs": [],
+          "lineCitationCount": 28,
+          "minLineCitations": 2,
+          "fileHits": 1,
+          "minFileHits": 1,
+          "modifiedFiles": []
+        },
+        "turns": 6,
+        "calls": 15,
+        "userTurns": 1,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 38987,
+            "thinkingTokens": 4630,
+            "outputTokens": 7275
+          }
+        ],
+        "uncachedInputTokens": 40748,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 142867,
+        "cachedInputTokens": 142867,
+        "cumulativeInputTokens": 183615,
+        "turn1ContextTokens": 8359,
+        "turn1UncachedTokens": 8359,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 32389,
+        "netContextGrowthTokens": 30333,
+        "toolOutputTokens": 15583,
+        "finalContextTokens": 38692,
+        "totalModelOutputTokens": 7275,
+        "thinkingTokens": 4630,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 5195,
+        "turn0FilesInjected": 4,
+        "turn0FilesReread": 4,
+        "turn0CodeInlinedFiles": 2,
+        "turn0CodeInlinedReread": 2,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 3,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 0,
+        "plexerSubcommands": {},
+        "codeGrepTotal": 1,
+        "codeGrepRewritten": 1,
+        "codeGrepBypassed": 0,
+        "grepBypassReasons": {},
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 1,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 2,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 0,
+        "effectivePlexerActivationPct": 100,
+        "searchMs": 23000,
+        "totalMs": 38987,
+        "plexerBuildMs": 704,
+        "apiCostUsd": 0.126399,
+        "thinkingUsd": 0.034725,
+        "visibleOutputUsd": 0.019838,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 38987,
+            "median": 38987,
+            "p75": 38987,
+            "iqr": 0,
+            "samples": [
+              38987
+            ]
+          },
+          "searchMs": {
+            "p25": 23000,
+            "median": 23000,
+            "p75": 23000,
+            "iqr": 0,
+            "samples": [
+              23000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.126399,
+            "median": 0.126399,
+            "p75": 0.126399,
+            "iqr": 0,
+            "samples": [
+              0.126399
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 183615,
+            "median": 183615,
+            "p75": 183615,
+            "iqr": 0,
+            "samples": [
+              183615
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 32389,
+            "median": 32389,
+            "p75": 32389,
+            "iqr": 0,
+            "samples": [
+              32389
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 30333,
+            "median": 30333,
+            "p75": 30333,
+            "iqr": 0,
+            "samples": [
+              30333
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 15583,
+            "median": 15583,
+            "p75": 15583,
+            "iqr": 0,
+            "samples": [
+              15583
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 40748,
+            "median": 40748,
+            "p75": 40748,
+            "iqr": 0,
+            "samples": [
+              40748
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 142867,
+            "median": 142867,
+            "p75": 142867,
+            "iqr": 0,
+            "samples": [
+              142867
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 142867,
+            "median": 142867,
+            "p75": 142867,
+            "iqr": 0,
+            "samples": [
+              142867
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 7275,
+            "median": 7275,
+            "p75": 7275,
+            "iqr": 0,
+            "samples": [
+              7275
+            ]
+          },
+          "calls": {
+            "p25": 15,
+            "median": 15,
+            "p75": 15,
+            "iqr": 0,
+            "samples": [
+              15
+            ]
+          },
+          "turns": {
+            "p25": 6,
+            "median": 6,
+            "p75": 6,
+            "iqr": 0,
+            "samples": [
+              6
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 38692,
+            "median": 38692,
+            "p75": 38692,
+            "iqr": 0,
+            "samples": [
+              38692
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "apiCostDeltaPct": -51.36,
+      "wallTimeDeltaPct": -24.05,
+      "trials": [
+        {
+          "trial": 1,
+          "armOrder": [
+            "plexer",
+            "cold"
+          ],
+          "cold": {
+            "arm": "cold",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "86da404d-eb36-47b2-823b-9748a23d5832",
+            "cacheIsolateNonce": "4198ca921545cec626c102893a84ff4a",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 3,
+              "totalGroups": 3,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 26,
+              "minLineCitations": 2,
+              "fileHits": 1,
+              "minFileHits": 1,
+              "modifiedFiles": []
+            },
+            "turns": 11,
+            "calls": 24,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 51330,
+                "thinkingTokens": 6622,
+                "outputTokens": 10412
+              }
+            ],
+            "uncachedInputTokens": 94201,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 539716,
+            "cachedInputTokens": 539716,
+            "cumulativeInputTokens": 633917,
+            "turn1ContextTokens": 6000,
+            "turn1UncachedTokens": 6000,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 88201,
+            "netContextGrowthTokens": 75870,
+            "toolOutputTokens": 41559,
+            "finalContextTokens": 81870,
+            "totalModelOutputTokens": 10412,
+            "thinkingTokens": 6622,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 0,
+            "turn0FilesInjected": 0,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 0,
+            "plexerSubcommands": {},
+            "codeGrepTotal": 3,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 3,
+            "grepBypassReasons": {
+              "pipe": 2,
+              "other": 1
+            },
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 11,
+            "effectivePlexerActivationPct": 0,
+            "searchMs": 38000,
+            "totalMs": 51330,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.25987,
+            "thinkingUsd": 0.049665,
+            "visibleOutputUsd": 0.028425,
+            "symmetryViolations": []
+          },
+          "plexer": {
+            "arm": "plexer",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "8521df33-0562-4fb6-9e1e-4c3e505d4d67",
+            "cacheIsolateNonce": "3e1ec57aa93bae46b30f331f746257d7",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "rubric",
+              "passed": true,
+              "matchedGroups": 3,
+              "totalGroups": 3,
+              "missedGroups": [],
+              "missedSymbolPairs": [],
+              "lineCitationCount": 28,
+              "minLineCitations": 2,
+              "fileHits": 1,
+              "minFileHits": 1,
+              "modifiedFiles": []
+            },
+            "turns": 6,
+            "calls": 15,
+            "userTurns": 1,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 38987,
+                "thinkingTokens": 4630,
+                "outputTokens": 7275
+              }
+            ],
+            "uncachedInputTokens": 40748,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 142867,
+            "cachedInputTokens": 142867,
+            "cumulativeInputTokens": 183615,
+            "turn1ContextTokens": 8359,
+            "turn1UncachedTokens": 8359,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 32389,
+            "netContextGrowthTokens": 30333,
+            "toolOutputTokens": 15583,
+            "finalContextTokens": 38692,
+            "totalModelOutputTokens": 7275,
+            "thinkingTokens": 4630,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 5195,
+            "turn0FilesInjected": 4,
+            "turn0FilesReread": 4,
+            "turn0CodeInlinedFiles": 2,
+            "turn0CodeInlinedReread": 2,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 3,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 0,
+            "plexerSubcommands": {},
+            "codeGrepTotal": 1,
+            "codeGrepRewritten": 1,
+            "codeGrepBypassed": 0,
+            "grepBypassReasons": {},
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 1,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 2,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 0,
+            "effectivePlexerActivationPct": 100,
+            "searchMs": 23000,
+            "totalMs": 38987,
+            "plexerBuildMs": 704,
+            "apiCostUsd": 0.126399,
+            "thinkingUsd": 0.034725,
+            "visibleOutputUsd": 0.019838,
+            "symmetryViolations": []
+          },
+          "cacheIsolation": {
+            "passed": true,
+            "violations": [],
+            "status": "cold",
+            "coldTurn1CachePct": 0,
+            "plexerTurn1CachePct": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "R6",
+      "split": "holdout",
+      "holdout": true,
+      "negativeControl": false,
+      "group": "realistic_multiturn",
+      "kind": "multiturn",
+      "repo": "cobalt-cli",
+      "trialsCompleted": 1,
+      "cold": {
+        "arm": "cold",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "b782b505-9efa-485a-beaf-18a6f43e5cec",
+        "cacheIsolateNonce": "cdb6453a38ffad14edd73b88fb6682f7",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "held_out_test",
+          "passed": true,
+          "durationMs": 47,
+          "tail": "",
+          "modifiedFiles": [
+            "src/cobalt/layout.py",
+            "tests/test_formatting.py"
+          ]
+        },
+        "turns": 19,
+        "calls": 19,
+        "userTurns": 2,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 40396,
+            "thinkingTokens": 1626,
+            "outputTokens": 4754
+          },
+          {
+            "turn": 2,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 58929,
+            "thinkingTokens": 3307,
+            "outputTokens": 8301
+          }
+        ],
+        "uncachedInputTokens": 74324,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 497540,
+        "cachedInputTokens": 497540,
+        "cumulativeInputTokens": 571864,
+        "turn1ContextTokens": 5997,
+        "turn1UncachedTokens": 5997,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 68327,
+        "netContextGrowthTokens": 33226,
+        "toolOutputTokens": 17051,
+        "finalContextTokens": 39223,
+        "totalModelOutputTokens": 8301,
+        "thinkingTokens": 3307,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 0,
+        "turn0FilesInjected": 0,
+        "turn0FilesReread": 0,
+        "turn0CodeInlinedFiles": 0,
+        "turn0CodeInlinedReread": 0,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 0,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 0,
+        "plexerSubcommands": {},
+        "codeGrepTotal": 2,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 2,
+        "grepBypassReasons": {
+          "other": 1,
+          "pipe": 1
+        },
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 0,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 3,
+        "effectivePlexerActivationPct": 0,
+        "searchMs": 57000,
+        "totalMs": 99325,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.21106,
+        "thinkingUsd": 0.024803,
+        "visibleOutputUsd": 0.037455,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 99325,
+            "median": 99325,
+            "p75": 99325,
+            "iqr": 0,
+            "samples": [
+              99325
+            ]
+          },
+          "searchMs": {
+            "p25": 57000,
+            "median": 57000,
+            "p75": 57000,
+            "iqr": 0,
+            "samples": [
+              57000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.21106,
+            "median": 0.21106,
+            "p75": 0.21106,
+            "iqr": 0,
+            "samples": [
+              0.21106
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 571864,
+            "median": 571864,
+            "p75": 571864,
+            "iqr": 0,
+            "samples": [
+              571864
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 68327,
+            "median": 68327,
+            "p75": 68327,
+            "iqr": 0,
+            "samples": [
+              68327
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 33226,
+            "median": 33226,
+            "p75": 33226,
+            "iqr": 0,
+            "samples": [
+              33226
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 17051,
+            "median": 17051,
+            "p75": 17051,
+            "iqr": 0,
+            "samples": [
+              17051
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 74324,
+            "median": 74324,
+            "p75": 74324,
+            "iqr": 0,
+            "samples": [
+              74324
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 497540,
+            "median": 497540,
+            "p75": 497540,
+            "iqr": 0,
+            "samples": [
+              497540
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 497540,
+            "median": 497540,
+            "p75": 497540,
+            "iqr": 0,
+            "samples": [
+              497540
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 8301,
+            "median": 8301,
+            "p75": 8301,
+            "iqr": 0,
+            "samples": [
+              8301
+            ]
+          },
+          "calls": {
+            "p25": 19,
+            "median": 19,
+            "p75": 19,
+            "iqr": 0,
+            "samples": [
+              19
+            ]
+          },
+          "turns": {
+            "p25": 19,
+            "median": 19,
+            "p75": 19,
+            "iqr": 0,
+            "samples": [
+              19
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 39223,
+            "median": 39223,
+            "p75": 39223,
+            "iqr": 0,
+            "samples": [
+              39223
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "plexer": {
+        "arm": "plexer",
+        "incomplete": false,
+        "trial": 1,
+        "conversationId": "2c3fa23b-fb97-43c8-adfd-911e09213984",
+        "cacheIsolateNonce": "f38ce9c922a9d63895d5021c682389dc",
+        "exitCode": 0,
+        "timedOut": false,
+        "passed": true,
+        "score": 8,
+        "maxScore": 8,
+        "gradeDetail": {
+          "mode": "held_out_test",
+          "passed": true,
+          "durationMs": 74,
+          "tail": "",
+          "modifiedFiles": [
+            "src/cobalt/layout.py",
+            "tests/test_formatting.py"
+          ]
+        },
+        "turns": 9,
+        "calls": 13,
+        "userTurns": 2,
+        "turnMeta": [
+          {
+            "turn": 1,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 24800,
+            "thinkingTokens": 1611,
+            "outputTokens": 3983
+          },
+          {
+            "turn": 2,
+            "exitCode": 0,
+            "timedOut": false,
+            "durationMs": 39639,
+            "thinkingTokens": 2713,
+            "outputTokens": 6487
+          }
+        ],
+        "uncachedInputTokens": 40242,
+        "cacheWriteTokens": 0,
+        "cacheWrite1hTokens": 0,
+        "cacheReadTokens": 168274,
+        "cachedInputTokens": 168274,
+        "cumulativeInputTokens": 208516,
+        "turn1ContextTokens": 8349,
+        "turn1UncachedTokens": 8349,
+        "turn1CacheReadTokens": 0,
+        "postTurn1UncachedTokens": 31893,
+        "netContextGrowthTokens": 16792,
+        "toolOutputTokens": 7223,
+        "finalContextTokens": 25141,
+        "totalModelOutputTokens": 6487,
+        "thinkingTokens": 2713,
+        "cacheMissTurns": 0,
+        "modelSwitchColdMisses": 0,
+        "over200kSteps": 0,
+        "turn0DeliveredBytes": 6680,
+        "turn0FilesInjected": 10,
+        "turn0FilesReread": 1,
+        "turn0CodeInlinedFiles": 3,
+        "turn0CodeInlinedReread": 1,
+        "preToolProtojsonErrors": 0,
+        "preToolDenies": 0,
+        "preToolOverwrites": 1,
+        "preToolHookAdvisories": 0,
+        "plexerCliCalls": 3,
+        "plexerSubcommands": {
+          "grep": 2,
+          "test": 1
+        },
+        "codeGrepTotal": 0,
+        "codeGrepRewritten": 0,
+        "codeGrepBypassed": 0,
+        "grepBypassReasons": {},
+        "shellSliceTotal": 0,
+        "shellSliceRewritten": 0,
+        "rewriteBreakdown": {
+          "plexerGrep": 0,
+          "plexerRead": 0,
+          "plexerBatch": 0,
+          "plexerExec": 0,
+          "readWiden": 1,
+          "waitBump": 0
+        },
+        "unboundedCodeReads": 1,
+        "effectivePlexerActivationPct": 100,
+        "searchMs": 35000,
+        "totalMs": 64439,
+        "plexerBuildMs": 0,
+        "apiCostUsd": 0.121637,
+        "thinkingUsd": 0.020348,
+        "visibleOutputUsd": 0.028305,
+        "symmetryViolations": [],
+        "trials": 1,
+        "unreplicated": true,
+        "trialStats": {
+          "totalMs": {
+            "p25": 64439,
+            "median": 64439,
+            "p75": 64439,
+            "iqr": 0,
+            "samples": [
+              64439
+            ]
+          },
+          "searchMs": {
+            "p25": 35000,
+            "median": 35000,
+            "p75": 35000,
+            "iqr": 0,
+            "samples": [
+              35000
+            ]
+          },
+          "apiCostUsd": {
+            "p25": 0.121637,
+            "median": 0.121637,
+            "p75": 0.121637,
+            "iqr": 0,
+            "samples": [
+              0.121637
+            ]
+          },
+          "cumulativeInputTokens": {
+            "p25": 208516,
+            "median": 208516,
+            "p75": 208516,
+            "iqr": 0,
+            "samples": [
+              208516
+            ]
+          },
+          "postTurn1UncachedTokens": {
+            "p25": 31893,
+            "median": 31893,
+            "p75": 31893,
+            "iqr": 0,
+            "samples": [
+              31893
+            ]
+          },
+          "netContextGrowthTokens": {
+            "p25": 16792,
+            "median": 16792,
+            "p75": 16792,
+            "iqr": 0,
+            "samples": [
+              16792
+            ]
+          },
+          "toolOutputTokens": {
+            "p25": 7223,
+            "median": 7223,
+            "p75": 7223,
+            "iqr": 0,
+            "samples": [
+              7223
+            ]
+          },
+          "uncachedInputTokens": {
+            "p25": 40242,
+            "median": 40242,
+            "p75": 40242,
+            "iqr": 0,
+            "samples": [
+              40242
+            ]
+          },
+          "cacheWriteTokens": {
+            "p25": 0,
+            "median": 0,
+            "p75": 0,
+            "iqr": 0,
+            "samples": [
+              0
+            ]
+          },
+          "cacheReadTokens": {
+            "p25": 168274,
+            "median": 168274,
+            "p75": 168274,
+            "iqr": 0,
+            "samples": [
+              168274
+            ]
+          },
+          "cachedInputTokens": {
+            "p25": 168274,
+            "median": 168274,
+            "p75": 168274,
+            "iqr": 0,
+            "samples": [
+              168274
+            ]
+          },
+          "totalModelOutputTokens": {
+            "p25": 6487,
+            "median": 6487,
+            "p75": 6487,
+            "iqr": 0,
+            "samples": [
+              6487
+            ]
+          },
+          "calls": {
+            "p25": 13,
+            "median": 13,
+            "p75": 13,
+            "iqr": 0,
+            "samples": [
+              13
+            ]
+          },
+          "turns": {
+            "p25": 9,
+            "median": 9,
+            "p75": 9,
+            "iqr": 0,
+            "samples": [
+              9
+            ]
+          },
+          "finalContextTokens": {
+            "p25": 25141,
+            "median": 25141,
+            "p75": 25141,
+            "iqr": 0,
+            "samples": [
+              25141
+            ]
+          },
+          "score": {
+            "p25": 8,
+            "median": 8,
+            "p75": 8,
+            "iqr": 0,
+            "samples": [
+              8
+            ]
+          }
+        },
+        "resolved": true,
+        "passRate": "1/1"
+      },
+      "apiCostDeltaPct": -42.37,
+      "wallTimeDeltaPct": -35.12,
+      "trials": [
+        {
+          "trial": 1,
+          "armOrder": [
+            "cold",
+            "plexer"
+          ],
+          "cold": {
+            "arm": "cold",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "b782b505-9efa-485a-beaf-18a6f43e5cec",
+            "cacheIsolateNonce": "cdb6453a38ffad14edd73b88fb6682f7",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "held_out_test",
+              "passed": true,
+              "durationMs": 47,
+              "tail": "",
+              "modifiedFiles": [
+                "src/cobalt/layout.py",
+                "tests/test_formatting.py"
+              ]
+            },
+            "turns": 19,
+            "calls": 19,
+            "userTurns": 2,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 40396,
+                "thinkingTokens": 1626,
+                "outputTokens": 4754
+              },
+              {
+                "turn": 2,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 58929,
+                "thinkingTokens": 3307,
+                "outputTokens": 8301
+              }
+            ],
+            "uncachedInputTokens": 74324,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 497540,
+            "cachedInputTokens": 497540,
+            "cumulativeInputTokens": 571864,
+            "turn1ContextTokens": 5997,
+            "turn1UncachedTokens": 5997,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 68327,
+            "netContextGrowthTokens": 33226,
+            "toolOutputTokens": 17051,
+            "finalContextTokens": 39223,
+            "totalModelOutputTokens": 8301,
+            "thinkingTokens": 3307,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 0,
+            "turn0FilesInjected": 0,
+            "turn0FilesReread": 0,
+            "turn0CodeInlinedFiles": 0,
+            "turn0CodeInlinedReread": 0,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 0,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 0,
+            "plexerSubcommands": {},
+            "codeGrepTotal": 2,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 2,
+            "grepBypassReasons": {
+              "other": 1,
+              "pipe": 1
+            },
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 0,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 3,
+            "effectivePlexerActivationPct": 0,
+            "searchMs": 57000,
+            "totalMs": 99325,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.21106,
+            "thinkingUsd": 0.024803,
+            "visibleOutputUsd": 0.037455,
+            "symmetryViolations": []
+          },
+          "plexer": {
+            "arm": "plexer",
+            "incomplete": false,
+            "trial": 1,
+            "conversationId": "2c3fa23b-fb97-43c8-adfd-911e09213984",
+            "cacheIsolateNonce": "f38ce9c922a9d63895d5021c682389dc",
+            "exitCode": 0,
+            "timedOut": false,
+            "passed": true,
+            "score": 8,
+            "maxScore": 8,
+            "gradeDetail": {
+              "mode": "held_out_test",
+              "passed": true,
+              "durationMs": 74,
+              "tail": "",
+              "modifiedFiles": [
+                "src/cobalt/layout.py",
+                "tests/test_formatting.py"
+              ]
+            },
+            "turns": 9,
+            "calls": 13,
+            "userTurns": 2,
+            "turnMeta": [
+              {
+                "turn": 1,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 24800,
+                "thinkingTokens": 1611,
+                "outputTokens": 3983
+              },
+              {
+                "turn": 2,
+                "exitCode": 0,
+                "timedOut": false,
+                "durationMs": 39639,
+                "thinkingTokens": 2713,
+                "outputTokens": 6487
+              }
+            ],
+            "uncachedInputTokens": 40242,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "cacheReadTokens": 168274,
+            "cachedInputTokens": 168274,
+            "cumulativeInputTokens": 208516,
+            "turn1ContextTokens": 8349,
+            "turn1UncachedTokens": 8349,
+            "turn1CacheReadTokens": 0,
+            "postTurn1UncachedTokens": 31893,
+            "netContextGrowthTokens": 16792,
+            "toolOutputTokens": 7223,
+            "finalContextTokens": 25141,
+            "totalModelOutputTokens": 6487,
+            "thinkingTokens": 2713,
+            "cacheMissTurns": 0,
+            "modelSwitchColdMisses": 0,
+            "over200kSteps": 0,
+            "turn0DeliveredBytes": 6680,
+            "turn0FilesInjected": 10,
+            "turn0FilesReread": 1,
+            "turn0CodeInlinedFiles": 3,
+            "turn0CodeInlinedReread": 1,
+            "preToolProtojsonErrors": 0,
+            "preToolDenies": 0,
+            "preToolOverwrites": 1,
+            "preToolHookAdvisories": 0,
+            "plexerCliCalls": 3,
+            "plexerSubcommands": {
+              "grep": 2,
+              "test": 1
+            },
+            "codeGrepTotal": 0,
+            "codeGrepRewritten": 0,
+            "codeGrepBypassed": 0,
+            "grepBypassReasons": {},
+            "shellSliceTotal": 0,
+            "shellSliceRewritten": 0,
+            "rewriteBreakdown": {
+              "plexerGrep": 0,
+              "plexerRead": 0,
+              "plexerBatch": 0,
+              "plexerExec": 0,
+              "readWiden": 1,
+              "waitBump": 0
+            },
+            "unboundedCodeReads": 1,
+            "effectivePlexerActivationPct": 100,
+            "searchMs": 35000,
+            "totalMs": 64439,
+            "plexerBuildMs": 0,
+            "apiCostUsd": 0.121637,
+            "thinkingUsd": 0.020348,
+            "visibleOutputUsd": 0.028305,
+            "symmetryViolations": []
+          },
+          "cacheIsolation": {
+            "passed": true,
+            "violations": [],
+            "status": "cold",
+            "coldTurn1CachePct": 0,
+            "plexerTurn1CachePct": 0
+          }
+        }
+      ]
+    }
+  ]
+}

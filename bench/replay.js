@@ -23,7 +23,7 @@
  * deliberately doesn't inline tests.
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const argv = process.argv.slice(2);
@@ -36,10 +36,10 @@ const ARMS = new Set(argVal("--arms", "cold").split(","));
 const OUT = resolve(argVal("--out", DEFAULT_SPANS));
 
 export const LOG_ROOTS = [
-    { dir: "/tmp/plexer-claude-logs", suite: "T" },
-    { dir: "/tmp/plexer-agy-logs", suite: "T" },
-    { dir: "/tmp/plexer-swebench-logs", suite: "S" },
-    { dir: "/tmp/plexer-large-logs", suite: "L" },
+    { dir: join(tmpdir(), "plexer-claude-logs"), suite: "T" },
+    { dir: join(tmpdir(), "plexer-agy-logs"), suite: "T" },
+    { dir: join(tmpdir(), "plexer-swebench-logs"), suite: "S" },
+    { dir: join(tmpdir(), "plexer-large-logs"), suite: "L" },
 ];
 
 export const TEST_PATH = /(^|\/)(tests?|spec|specs|__tests__|testdata|fixtures)\/|[._-](test|spec)\.[a-z]+$|_test\.go$/i;

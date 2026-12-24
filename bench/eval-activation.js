@@ -354,7 +354,7 @@ async function runSuite({ gate = false, json = false, verbose = false } = {}) {
         }
         const midLoopOk = mlHintsEmitted >= 4 && mlHintsEmitted <= 5;
 
-        // PostTool 1-shot raw code grep nudge (fires on 2nd raw grep, silent on 1st & 3rd)
+        // PostTool raw code grep zero-drag check (silent across repeated raw greps; PreToolUse handles rewrites)
         const nudgeStore = new Map();
         const nudgeSid = "raw-grep-nudge";
         const runRawPost = (cmd) => handleAgyPostTool(
@@ -365,10 +365,9 @@ async function runSuite({ gate = false, json = false, verbose = false } = {}) {
         const adv1 = nudgeStore.get(nudgeSid)?.pendingAdvisory ?? null;
         runRawPost('grep -rn "checkSession" src/ | grep -v test');
         const adv2 = nudgeStore.get(nudgeSid)?.pendingAdvisory ?? null;
-        nudgeStore.get(nudgeSid).pendingAdvisory = null;
         runRawPost('grep -rn "handleRequest" src/ | grep -v test');
         const adv3 = nudgeStore.get(nudgeSid)?.pendingAdvisory ?? null;
-        const rawGrepNudgeOk = adv1 === null && Boolean(adv2 && adv2.includes("plexer grep")) && adv3 === null;
+        const rawGrepNudgeOk = adv1 === null && adv2 === null && adv3 === null;
 
         // Verify PreToolUse dispatches chained batch & single rewrites end-to-end
         const preRes = evaluateAgyPreTool(
@@ -413,7 +412,7 @@ async function runSuite({ gate = false, json = false, verbose = false } = {}) {
             console.log(`  4. NC1-NC4 0 B controls    : ${report.ncZeroBytes} clean`);
             console.log(`  5. Exploratory repo map    : ${report.exploratoryRepoMap} emitted (<=350B)`);
             console.log(`  6. Multi-file mid-loop     : ${mlHintsEmitted} hints emitted (cap 5) -> ${midLoopOk ? "PASS" : "FAIL"}`);
-            console.log(`  7. Raw-grep 1-shot nudge   : ${rawGrepNudgeOk ? "PASS" : "FAIL"}`);
+            console.log(`  7. Raw-grep zero-drag silent: ${rawGrepNudgeOk ? "PASS" : "FAIL"}`);
             console.log(`  8. PreToolUse dispatch     : ${preDispatchOk ? "PASS" : "FAIL"}`);
             console.log(`  Gate: ${allPass ? "PASS" : "FAIL"}`);
             if (!allPass || verbose) {

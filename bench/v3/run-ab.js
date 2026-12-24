@@ -24,10 +24,18 @@ import { REALISTIC_BASE_BENCH_ADDENDUM, REALISTIC_TASKS, verifyRealisticHoldoutL
 import { EDGE_TASKS, verifyEdgeHoldoutLockFile } from "./edge-tasks.js";
 import { PEAK_TASKS, verifyPeakHoldoutLockFile } from "./peak-tasks.js";
 import { ensureV3Bases, PLEXER_ROOT, V3_BASE_DIR } from "./ensure-base.js";
+import { createSpendQueue, liveBudget, measuredCost } from "../live-budget.js";
 import { auditSourceAntiGaming, auditSuiteLeakage } from "../audit-leakage.js";
-import { computeApiCostUsd, MODEL_PRICING_USD_PER_M, PRICING_TABLE_VERSION, resolveModelPricing } from "../cost-model.js";
-import { checkCrossArmCacheIsolation, parseTranscript } from "../grade.js";
+import { collectBenchProvenance, computeApiCostUsd, MODEL_PRICING_USD_PER_M, PRICING_TABLE_VERSION, resolveModelPricing } from "../cost-model.js";
+import { checkCrossArmCacheIsolation, parseTranscript, summarizeCacheOrder } from "../grade.js";
 import { aggregateTrials, quantile, summarizePairedSuite } from "../stats.js";
+import {
+    createSterileCodexHome,
+    isCodexModelAlias,
+    parseCodexTranscript,
+    resolveCodexModelConfig,
+    runSingleCodexTurn,
+} from "../codex-bench-helper.js";
 import {
     attachProcessTimeout,
     buildAgyCliArgs,
@@ -42,7 +50,7 @@ import {
 } from "../agy-bench-helper.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const GEMINI_V3_MODELS = ["orch-neon-high-hydrogen-high", "neon-high", "hydrogen-high"];
+const GEMINI_V3_MODELS = ["orch-frontier-a-c-high", "frontier-a-high", "frontier-c-high"];
 const CLAUDE_V3_MODELS = ["opus-5-5-high", "sonnet-5-5-high"];
 const CORE_V3_MODELS = [...GEMINI_V3_MODELS, ...CLAUDE_V3_MODELS];
 const V3_TMP_ROOT = process.env.PLEXER_V3_TMP_ROOT || "/var/tmp";
@@ -58,10 +66,21 @@ function isClaudeModelSpec(rawModel, modelCfg) {
 }
 
 function resolveV3Harness(rawModel, modelCfg, harnessOpt) {
+    if (harnessOpt === "codex") return "codex";
     if (harnessOpt === "claude") return "claude";
     if (harnessOpt === "agy") return "agy";
+    if (isCodexModelAlias(rawModel) || modelCfg?.harness === "codex") return "codex";
     if (isClaudeModelSpec(rawModel, modelCfg) && process.env.ANTHROPIC_API_KEY) return "claude";
     return "agy";
+}
+
+function resolveBenchModelConfig(rawModel, effortOverride) {
+    if (isCodexModelAlias(rawModel)) {
+        return resolveCodexModelConfig(rawModel, effortOverride || "medium");
+    }
+    const cfg = resolveAgyModelConfig(rawModel, effortOverride || "high");
+    if (effortOverride && !cfg.isOrchestrator) cfg.effort = effortOverride;
+    return cfg;
 }
 
 function toClaudeCliModelId(modelCfg) {
@@ -82,17 +101,21 @@ Plexer v3/v4 Uncontaminated Live Paired A/B Benchmark Runner.
 Options:
   --suite <name>           Benchmark suite: v3 | stress | realistic | edge | peak (default: v3)
   --model <spec>           Model alias(es), comma-separated, or preset: core|all|gemini|claude
-                           (default: orch-neon-high-hydrogen-high)
-  --harness <kind>         Execution harness: auto | agy | claude (default: auto)
+                           (default: orch-frontier-a-b-high)
+  --harness <kind>         Execution harness: auto | agy | claude | codex (default: auto)
+  --codex-sandbox <mode>   Codex sandbox mode: workspace-write | danger-full-access (default: workspace-write)
+  --codex-daemon-dir <dir> Optional extra writable dir for Codex (--add-dir)
+  --mcp                    Enable Plexer MCP server on Codex plexer arm (default: off)
   --effort <level>         Override reasoning effort (low|medium|high|xhigh)
   --trials <n>             Paired trials per task (default: 3)
   --split <name>           Task split filter: all | train | holdout (default: all)
   --tasks <ids>            Comma-separated task IDs to run (default: all)
-  --max-usd <amount>       Hard spend cap in USD before stopping (default: 75)
+  --live                   Allow paid calls with an explicit budget
+  --max-usd <amount>       Stop launching work at this measured USD total across all models
   --min-5h <pct>           Minimum 5h quota % guardrail (default: 35)
   --min-weekly <pct>       Minimum weekly quota % guardrail (default: 60)
   --timeout-sec <sec>      Per-turn timeout in seconds (default: 420)
-  --task-concurrency <n>   Parallel task workers (1-4; cold/plexer stay sequential per pair; default: 1)
+  --task-concurrency <n>   Task workers (1-4, default 1). Billable arms share a serial spend guard.
   --quota-cmd <cmd>        Shell command outputting JSON quota percentages
   --out <path>             Custom output JSON path (single-model runs)
   --env <K=V>              Extra env var passed to BOTH arms (repeatable)
@@ -104,7 +127,7 @@ Options:
 Examples:
   node bench/v3/run-ab.js --dry-run
   node bench/v3/run-ab.js --suite edge --dry-run
-  node bench/v3/run-ab.js --suite edge --model neon-high --trials 1
+  node bench/v3/run-ab.js --suite edge --model frontier-a-high --trials 1 --live --max-usd <amount>
 `;
 
 function parseCliArgs(argv) {
@@ -113,7 +136,7 @@ function parseCliArgs(argv) {
         return idx >= 0 && argv[idx + 1] && !argv[idx + 1].startsWith("--") ? argv[idx + 1] : dflt;
     };
     const help = argv.includes("--help") || argv.includes("-h");
-    const modelArg = getVal("--model", null) || getVal("--models", "orch-neon-high-hydrogen-high");
+    const modelArg = getVal("--model", null) || getVal("--models", "orch-frontier-a-b-high");
     const models = modelArg === "core" || modelArg === "all"
         ? [...CORE_V3_MODELS]
         : modelArg === "gemini"
@@ -122,11 +145,14 @@ function parseCliArgs(argv) {
                 ? [...CLAUDE_V3_MODELS]
                 : modelArg.split(",").map((s) => s.trim()).filter(Boolean);
     const harness = getVal("--harness", "auto");
+    const codexSandbox = getVal("--codex-sandbox", "workspace-write");
+    const codexDaemonDir = getVal("--codex-daemon-dir", null);
+    const enableMcp = argv.includes("--mcp");
     const effortOverride = getVal("--effort", null);
     const trials = Math.max(1, Math.floor(Number(getVal("--trials", "3")) || 3));
     const split = getVal("--split", "all");
     const tasksRaw = getVal("--tasks", "all");
-    const maxUsd = Number(getVal("--max-usd", "75")) || 75;
+    const maxUsd = liveBudget(argv);
     const min5h = Number(getVal("--min-5h", "35")) || 35;
     const minWeekly = Number(getVal("--min-weekly", "60")) || 60;
     const timeoutSec = Number(getVal("--timeout-sec", "420")) || 420;
@@ -154,6 +180,9 @@ function parseCliArgs(argv) {
         help,
         models,
         harness,
+        codexSandbox,
+        codexDaemonDir,
+        enableMcp,
         effortOverride,
         trials,
         split,
@@ -515,27 +544,28 @@ async function warmOrchestratorBasePrefix({ modelCfg, sterileHome, logDir }) {
             TMPDIR: V3_TMP_ROOT,
             PLEXER_DISABLED: "1",
             PLEXER_DISABLE_HOOKS: "1",
-            PLEXER_ENABLE_BENCH_HOOKS: "0",
         };
-        await runSingleAgyTurn({
+        const logPath = join(logDir, `warm-${randomBytes(4).toString("hex")}.jsonl`);
+        const warm = await runSingleAgyTurn({
             promptText: "Reply with OK only. Do not call any tools.",
             arm: "cold",
             modelCfg,
             resumeCid: null,
             workDir: warmDir,
             env,
-            logPath: join(logDir, `warm-${randomBytes(4).toString("hex")}.jsonl`),
+            logPath,
             timeoutMs: 30_000,
             label: `warm/${modelCfg.canonicalAlias}`,
         });
-    } catch {
-        // best-effort warmup
+        const parsed = parseTranscript(logPath, "cold", warm.durationMs);
+        return measuredCost(computeArmRealUsd(parsed, modelCfg).apiCostUsd);
     } finally {
         rmSync(warmDir, { recursive: true, force: true });
     }
 }
 
 async function runSingleArm({
+    recordSpend,
     task,
     arm,
     trial,
@@ -550,6 +580,9 @@ async function runSingleArm({
     timeoutMs,
     sharedEnv = {},
     plexerEnv = {},
+    codexSandbox = "workspace-write",
+    codexDaemonDir = null,
+    enableMcp = false,
 }) {
     const randId = randomBytes(6).toString("hex");
     const cacheIsolateNonce = randomBytes(16).toString("hex");
@@ -561,6 +594,7 @@ async function runSingleArm({
     const sockPath = join(V3_TMP_ROOT, `plexerd-v3-${randId}.sock`);
     const logPath = join(logDir, `${task.id}-${arm}-t${trial}-${randId}.jsonl`);
     const claudeSysFile = harness === "claude" ? join(logDir, `${task.id}-${arm}-t${trial}-${randId}-sys.txt`) : null;
+    let codexHome = null;
     let overlayBuildMs = 0;
 
     const buildPlexerRoots = () => {
@@ -638,6 +672,18 @@ async function runSingleArm({
             ? `${noncePrefix}${effectiveBasePrompt}\n\n${skillBody}\n`
             : `${noncePrefix}${effectiveBasePrompt}\n\nIMPORTANT: Do NOT run \`plexer\` commands; use standard repository tools only.\n`;
         writeFileSync(claudeSysFile, sysBody, "utf8");
+    } else if (harness === "codex") {
+        codexHome = createSterileCodexHome({
+            tag: `v3-${task.id.toLowerCase()}-t${trial}`,
+            tmpRoot: V3_TMP_ROOT,
+            arm,
+            modelCfg,
+            basePrompt: effectiveBasePrompt,
+            cacheIsolateNonce,
+            sandbox: codexSandbox,
+            enableMcp,
+            hookClientPath: PLEXER_HOOK_CLIENT,
+        });
     } else {
         configureAgyWorktreeArm({
             workDir,
@@ -658,6 +704,7 @@ async function runSingleArm({
     const runEnv = {
         ...process.env,
         ...(harness === "agy" && sterileHome ? sterileHome.envOverlay : {}),
+        ...(harness === "codex" && codexHome ? codexHome.envOverlay : {}),
         ...sharedEnv,
         ...(arm === "plexer" ? plexerEnv : {}),
         ...(task.env || {}),
@@ -665,9 +712,8 @@ async function runSingleArm({
         PYTHONDONTWRITEBYTECODE: "1",
         TMPDIR: V3_TMP_ROOT,
         PLEXER_DAEMON_SOCK: sockPath,
-        PLEXER_ENABLE_BENCH_HOOKS: arm === "plexer" ? "1" : "0",
         PLEXER_DISABLE_HOOKS: arm === "plexer" ? "0" : "1",
-        ...(arm === "cold" ? { PLEXER_DISABLED: "1", PLEXER_BENCH_HIDE_CLI: "1" } : {}),
+        ...(arm === "cold" ? { PLEXER_DISABLED: "1" } : {}),
     };
 
     const firstPrompt = typeof task.prompt === "function" ? task.prompt() : task.prompt;
@@ -681,6 +727,7 @@ async function runSingleArm({
     let anyTimedOut = false;
     let authOrQuotaError = null;
     const turnMeta = [];
+    let incomplete = false;
 
     try {
         for (let ti = 0; ti < prompts.length; ti++) {
@@ -698,20 +745,33 @@ async function runSingleArm({
                     timeoutMs,
                     label: `${task.id}/${arm}/t${trial}/turn${ti + 1}`,
                 })
-                : await runSingleAgyTurn({
-                    promptText: prompts[ti],
-                    arm,
-                    modelCfg,
-                    resumeCid: cid,
-                    workDir,
-                    env: runEnv,
-                    logPath,
-                    timeoutMs,
-                    label: `${task.id}/${arm}/t${trial}/turn${ti + 1}`,
-                });
+                : harness === "codex"
+                    ? await runSingleCodexTurn({
+                        promptText: prompts[ti],
+                        modelCfg,
+                        resumeSessionId: cid,
+                        workDir,
+                        env: runEnv,
+                        logPath,
+                        timeoutMs,
+                        label: `${task.id}/${arm}/t${trial}/turn${ti + 1}`,
+                        sandbox: codexSandbox,
+                        addDirs: codexDaemonDir ? [codexDaemonDir] : [],
+                    })
+                    : await runSingleAgyTurn({
+                        promptText: prompts[ti],
+                        arm,
+                        modelCfg,
+                        resumeCid: cid,
+                        workDir,
+                        env: runEnv,
+                        logPath,
+                        timeoutMs,
+                        label: `${task.id}/${arm}/t${trial}/turn${ti + 1}`,
+                    });
             cid = turnRes.conversationId || cid;
             totalDurationMs += turnRes.durationMs;
-            if (harness === "claude") {
+            if (harness === "claude" || harness === "codex") {
                 streamThinkingTokens += turnRes.thinkingTokens || 0;
             } else if ((turnRes.thinkingTokens || 0) > 0) {
                 streamThinkingTokens = Math.max(streamThinkingTokens, turnRes.thinkingTokens);
@@ -728,6 +788,13 @@ async function runSingleArm({
                 outputTokens: turnRes.outputTokens,
             });
             if (turnRes.timedOut || authOrQuotaError || !cid) break;
+            if (ti + 1 < prompts.length) {
+                const partial = readArmUsage(harness, logPath, cid, arm, totalDurationMs, streamThinkingTokens, codexHome?.dir);
+                if (recordSpend(computeArmRealUsd(partial, modelCfg).apiCostUsd)) {
+                    incomplete = true;
+                    break;
+                }
+            }
         }
     } finally {
         await shutdownBenchDaemon(sockPath);
@@ -735,111 +802,86 @@ async function runSingleArm({
     }
 
     if (authOrQuotaError) {
+        if (codexHome) codexHome.cleanup();
         rmSync(workDir, { recursive: true, force: true });
         const err = new Error(`Auth/quota error on ${task.id}/${arm}/t${trial}: ${authOrQuotaError}`);
         err.isAuthOrQuota = true;
         throw err;
     }
 
-    let parsed = null;
-    if (harness === "claude") {
-        if (existsSync(logPath)) {
-            try {
-                parsed = parseTranscript(logPath, arm, totalDurationMs);
-            } catch {
-                parsed = null;
-            }
-        }
-    } else {
-        if (cid) {
-            try {
-                parsed = parseTranscript(cid, arm, totalDurationMs);
-            } catch {
-                parsed = null;
-            }
-        }
-        if (!parsed && existsSync(logPath)) {
-            try {
-                parsed = parseTranscript(logPath, arm, totalDurationMs);
-            } catch {
-                parsed = null;
-            }
-        }
-    }
-    if (!parsed) {
-        throw new Error(`Failed to parse transcript for ${task.id}/${arm}/t${trial} (cid=${cid}, exit=${lastExitCode})`);
-    }
-
-    if (streamThinkingTokens > 0) {
-        parsed.thinkingTokens = streamThinkingTokens;
-        if (parsed.modelBreakdown && Object.keys(parsed.modelBreakdown).length === 1) {
-            const onlyModel = Object.keys(parsed.modelBreakdown)[0];
-            parsed.modelBreakdown[onlyModel].thinkingTokens = streamThinkingTokens;
-        }
-    }
-
-    // Grade BEFORE cleaning up worktree!
+    let parsed;
     let passed = false;
     let gradeDetail = null;
-    const GENERATED_CACHE_RE = /(?:^|\/)(?:__pycache__\/|[^/]+\.py[co]$|\.pytest_cache\/)|^(?:plexer|\.agents?|\.gemini|\.claude)\//i;
-    const modSet = new Set();
-    const diffRoots = workspaceRoots
-        ? [
-            ...workspaceRoots.map((sub) => ({ prefix: `${sub}/`, dir: join(workDir, sub) })),
-            ...(existsSync(join(workDir, ".git")) ? [{ prefix: "", dir: workDir }] : []),
-        ]
-        : [{ prefix: "", dir: workDir }];
-    for (const { prefix, dir } of diffRoots) {
-        for (const gitArgs of [
-            ["diff", "--name-only"],
-            ["diff", "--cached", "--name-only"],
-            ["ls-files", "--others", "--exclude-standard"],
-        ]) {
-            try {
-                const diffOut = execFileSync("git", gitArgs, { cwd: dir, encoding: "utf8" }).trim();
-                for (const f of diffOut ? diffOut.split("\n").filter(Boolean) : []) {
-                    const norm = f.replace(/\\/g, "/");
-                    if (!GENERATED_CACHE_RE.test(norm)) modSet.add(`${prefix}${norm}`);
+    try {
+        try {
+            parsed = readArmUsage(harness, logPath, cid, arm, totalDurationMs, streamThinkingTokens, codexHome?.dir);
+        } finally {
+            if (codexHome) codexHome.cleanup();
+        }
+
+        recordSpend(computeArmRealUsd(parsed, modelCfg).apiCostUsd);
+        // Grade BEFORE cleaning up worktree!
+        const GENERATED_CACHE_RE = /(?:^|\/)(?:__pycache__\/|[^/]+\.py[co]$|\.pytest_cache\/)|^(?:plexer|\.agents?|\.gemini|\.claude)\//i;
+        const modSet = new Set();
+        const diffRoots = workspaceRoots
+            ? [
+                ...workspaceRoots.map((sub) => ({ prefix: `${sub}/`, dir: join(workDir, sub) })),
+                ...(existsSync(join(workDir, ".git")) ? [{ prefix: "", dir: workDir }] : []),
+            ]
+            : [{ prefix: "", dir: workDir }];
+        for (const { prefix, dir } of diffRoots) {
+            for (const gitArgs of [
+                ["diff", "--name-only"],
+                ["diff", "--cached", "--name-only"],
+                ["ls-files", "--others", "--exclude-standard"],
+            ]) {
+                try {
+                    const diffOut = execFileSync("git", gitArgs, { cwd: dir, encoding: "utf8" }).trim();
+                    for (const f of diffOut ? diffOut.split("\n").filter(Boolean) : []) {
+                        const norm = f.replace(/\\/g, "/");
+                        if (!GENERATED_CACHE_RE.test(norm)) modSet.add(`${prefix}${norm}`);
+                    }
+                } catch {
+                    // ignore
                 }
-            } catch {
-                // ignore
             }
         }
-    }
-    const modifiedFiles = [...modSet];
-    const isCodeEditTask = task.kind === "code_edit" || task.kind === "multiturn";
+        const modifiedFiles = [...modSet];
+        const isCodeEditTask = task.kind === "code_edit" || task.kind === "multiturn";
 
-    if (typeof task.grade === "function") {
-        const customGrade = await task.grade({ workDir, parsed, modifiedFiles });
-        const editCheckOk = !isCodeEditTask || modifiedFiles.length > 0;
-        passed = Boolean(customGrade?.passed) && editCheckOk;
-        gradeDetail = {
-            mode: "custom_exec",
-            ...customGrade,
-            modifiedFiles,
-            ...(!editCheckOk ? { detail: `${customGrade?.detail || ""} [FAIL: code_edit modified 0 files]`.trim() } : {}),
-        };
-    } else if (task.heldOutTest) {
-        const execGrade = runHeldOutVerification(task, workDir, runEnv);
-        const editCheckOk = !isCodeEditTask || modifiedFiles.length > 0;
-        passed = Boolean(execGrade?.passed) && editCheckOk;
-        gradeDetail = {
-            mode: "held_out_test",
-            ...execGrade,
-            modifiedFiles,
-            ...(!editCheckOk ? { detail: "FAIL: code_edit modified 0 files" } : {}),
-        };
-    } else {
-        const rub = gradeTextRubric(task, parsed.finalResponse);
-        passed = rub.passed && modifiedFiles.length === 0;
-        gradeDetail = { mode: "rubric", ...rub, modifiedFiles };
+        if (typeof task.grade === "function") {
+            const customGrade = await task.grade({ workDir, parsed, modifiedFiles });
+            const editCheckOk = !isCodeEditTask || modifiedFiles.length > 0;
+            passed = Boolean(customGrade?.passed) && editCheckOk;
+            gradeDetail = {
+                mode: "custom_exec",
+                ...customGrade,
+                modifiedFiles,
+                ...(!editCheckOk ? { detail: `${customGrade?.detail || ""} [FAIL: code_edit modified 0 files]`.trim() } : {}),
+            };
+        } else if (task.heldOutTest) {
+            const execGrade = runHeldOutVerification(task, workDir, runEnv);
+            const editCheckOk = !isCodeEditTask || modifiedFiles.length > 0;
+            passed = Boolean(execGrade?.passed) && editCheckOk;
+            gradeDetail = {
+                mode: "held_out_test",
+                ...execGrade,
+                modifiedFiles,
+                ...(!editCheckOk ? { detail: "FAIL: code_edit modified 0 files" } : {}),
+            };
+        } else {
+            const rub = gradeTextRubric(task, parsed.finalResponse);
+            passed = rub.passed && modifiedFiles.length === 0;
+            gradeDetail = { mode: "rubric", ...rub, modifiedFiles };
+        }
+    } finally {
+        rmSync(workDir, { recursive: true, force: true });
     }
-
-    rmSync(workDir, { recursive: true, force: true });
 
     const cost = computeArmRealUsd(parsed, modelCfg);
     return {
         arm,
+        incomplete,
         trial,
         conversationId: cid || parsed.conversationId,
         cacheIsolateNonce,
@@ -851,7 +893,7 @@ async function runSingleArm({
         gradeDetail,
         turns: parsed.turns,
         calls: parsed.calls,
-        userTurns: prompts.length,
+        userTurns: turnMeta.length,
         turnMeta,
         uncachedInputTokens: parsed.uncachedInputTokens,
         cacheWriteTokens: parsed.cacheWriteTokens,
@@ -876,9 +918,12 @@ async function runSingleArm({
         turn0DeliveredBytes: parsed.turn0DeliveredBytes || 0,
         turn0FilesInjected: parsed.turn0FilesInjected || 0,
         turn0FilesReread: parsed.turn0FilesReread || 0,
+        turn0CodeInlinedFiles: parsed.turn0CodeInlinedFiles || 0,
+        turn0CodeInlinedReread: parsed.turn0CodeInlinedReread || 0,
         preToolProtojsonErrors: parsed.preToolProtojsonErrors || 0,
         preToolDenies: parsed.preToolDenies || 0,
         preToolOverwrites: parsed.preToolOverwrites || 0,
+        preToolHookAdvisories: parsed.preToolHookAdvisories || 0,
         plexerCliCalls: parsed.plexerCliCalls || 0,
         plexerSubcommands: parsed.plexerSubcommands || {},
         codeGrepTotal: parsed.codeGrepTotal || 0,
@@ -899,6 +944,29 @@ async function runSingleArm({
         symmetryViolations: parsed.symmetryViolations || [],
         ...pickOrchResultMeta(parsed),
     };
+}
+
+function readArmUsage(harness, logPath, cid, arm, durationMs, thinkingTokens, codexHomeDir = null) {
+    if (harness === "codex") {
+        const parsed = parseCodexTranscript({ logPath, codexHomeDir, threadId: cid, arm, durationMs });
+        if (parsed.rolloutPath && existsSync(parsed.rolloutPath) && logPath) {
+            try { cpSync(parsed.rolloutPath, logPath.replace(/\.jsonl$/, ".rollout.jsonl")); } catch { /* ignore copy failure */ }
+        }
+        if (thinkingTokens > 0 && !(parsed.thinkingTokens > 0)) parsed.thinkingTokens = thinkingTokens;
+        return parsed;
+    }
+    let parsed;
+    if (harness !== "claude" && cid) {
+        try { parsed = parseTranscript(cid, arm, durationMs); } catch { /* try captured output */ }
+    }
+    if (!parsed && existsSync(logPath)) parsed = parseTranscript(logPath, arm, durationMs);
+    if (!parsed) throw new Error("Missing transcript for " + arm);
+    if (thinkingTokens > 0) {
+        parsed.thinkingTokens = thinkingTokens;
+        const models = Object.values(parsed.modelBreakdown ?? {});
+        if (models.length === 1) models[0].thinkingTokens = thinkingTokens;
+    }
+    return parsed;
 }
 
 function round2(n) {
@@ -976,7 +1044,21 @@ function summarizeGroup(taskEntries, filterFn, { includeCacheNormalized = false 
     if (sub.length === 0) return null;
     const coldUsd = sub.reduce((a, t) => a + (t.cold?.apiCostUsd || 0), 0);
     const plexUsd = sub.reduce((a, t) => a + (t.plexer?.apiCostUsd || 0), 0);
-    const armInputUsd = (arm) => Math.max(0, (arm?.apiCostUsd || 0) - (arm?.thinkingUsd || 0) - (arm?.visibleOutputUsd || 0));
+    const armInputUsd = (arm) => {
+        if (!arm) return 0;
+        if (typeof arm.inputCostUsd === "number" && Number.isFinite(arm.inputCostUsd)) {
+            return Math.max(0, arm.inputCostUsd);
+        }
+        if (typeof arm.visibleOutputUsd === "number" && typeof arm.thinkingUsd === "number") {
+            return Math.max(0, (arm.apiCostUsd || 0) - arm.thinkingUsd - arm.visibleOutputUsd);
+        }
+        const modelKey = arm.model || arm.modelKey || undefined;
+        if (modelKey && (arm.uncachedInputTokens > 0 || arm.cacheReadTokens > 0 || arm.cacheWriteTokens > 0 || arm.cachedInputTokens > 0)) {
+            const c = computeApiCostUsd(arm, modelKey);
+            return c.inputUsd + c.cacheWriteUsd + c.cacheReadUsd;
+        }
+        return Math.max(0, (arm.apiCostUsd || 0) - (arm.thinkingUsd || 0) - (arm.visibleOutputUsd || 0));
+    };
     const coldInputUsd = sub.reduce((a, t) => a + armInputUsd(t.cold), 0);
     const plexInputUsd = sub.reduce((a, t) => a + armInputUsd(t.plexer), 0);
     const coldCumIn = sub.reduce((a, t) => a + (t.cold?.cumulativeInputTokens || 0), 0);
@@ -1032,6 +1114,7 @@ export function buildResultPayload({
     opts,
     taskTrialsMap,
     totalSpentUsd,
+    partialTrials = [],
     stoppedReason,
     baseBuildMs = null,
 }) {
@@ -1049,7 +1132,9 @@ export function buildResultPayload({
             overlayBuildTotalMs += Number(tr.plexer?.plexerBuildMs || 0);
         }
     }
-    const emitNormalizedCost = totalIsoAlerts > 0;
+    const cacheOrder = summarizeCacheOrder([...taskTrialsMap.values()].flatMap(entry =>
+        (entry.trials ?? []).map(tr => ({ ...tr, taskId: entry.task.id }))));
+    const emitNormalizedCost = !cacheOrder.unverified && (totalIsoAlerts > 0 || cacheOrder.cacheObserved > 0);
     let totalColdNormUsd = 0;
     let totalPlexerNormUsd = 0;
 
@@ -1182,15 +1267,27 @@ export function buildResultPayload({
     const allSummary = summarizeGroup(taskList, () => true, sumOpts);
     const overallSpectrum = allSummary?.spectrum || computeSpectrum(taskList);
 
+    const generatedAt = new Date().toISOString();
+    const resolvedModel = harness === "claude" ? toClaudeCliModelId(modelCfg) : modelCfg.model;
+    const provenance = collectBenchProvenance({
+        suiteName,
+        split: opts.split,
+        harness,
+        model: resolvedModel,
+        repoRoot: PLEXER_ROOT,
+        timestamp: generatedAt,
+    });
+
     return {
         suite: suiteName,
         pricingTableVersion: PRICING_TABLE_VERSION,
         pricing: MODEL_PRICING_USD_PER_M,
-        generatedAt: new Date().toISOString(),
+        generatedAt,
         plexerVersion: meta.version,
         gitSha: meta.gitSha,
+        provenance,
         modelAlias: modelCfg.canonicalAlias,
-        model: harness === "claude" ? toClaudeCliModelId(modelCfg) : modelCfg.model,
+        model: resolvedModel,
         harness,
         effort: modelCfg.effort,
         isOrchestrator: modelCfg.isOrchestrator,
@@ -1208,11 +1305,13 @@ export function buildResultPayload({
             totalMs: baseTotalMs + overlayBuildTotalMs,
         },
         cumulativeRunSpendUsd: Number(totalSpentUsd.toFixed(4)),
+        partialTrials,
         stoppedReason: stoppedReason || null,
         integrity: {
             holdoutLockVerified: true,
             srcAntiGamingClean: true,
             crossArmCacheIsolationAlerts: totalIsoAlerts,
+            cacheOrder,
             preToolProtojsonErrors: totalProtojsonErrors,
             symmetryViolations: totalSymmetryViolations,
         },
@@ -1325,8 +1424,7 @@ async function main() {
         console.log(`Version: ${meta.version} (${meta.gitSha}) | Pricing: ${PRICING_TABLE_VERSION}`);
         console.log(`Holdout locks: PASS (${lockRes.lockedCount} locked) | src/ anti-gaming: PASS (${srcAudit.filesScanned} files) | Task leakage: PASS (${suiteAudit.cleanTasks}/${suiteAudit.totalTasks}, repo_overlap=${suiteAudit.repoOverlap.overlapCount}/${suiteAudit.repoOverlap.totalUniqueRepos})`);
         const resolvedSpecs = opts.models.map((m) => {
-            const cfg = resolveAgyModelConfig(m, opts.effortOverride || "high");
-            if (opts.effortOverride && !cfg.isOrchestrator) cfg.effort = opts.effortOverride;
+            const cfg = resolveBenchModelConfig(m, opts.effortOverride);
             const h = resolveV3Harness(m, cfg, opts.harness);
             return `${cfg.canonicalAlias} (${h}:${h === "claude" ? toClaudeCliModelId(cfg) : cfg.model}, effort=${cfg.effort || "orch"})`;
         });
@@ -1362,28 +1460,30 @@ async function main() {
     const claudeHooksSettingsFile = join(logDir, "plexer-v3-claude-settings.json");
     writeFileSync(claudeHooksSettingsFile, buildPlexerClaudeSettingsJson(PLEXER_HOOK_CLIENT), "utf8");
 
-    let totalSpentUsd = 0;
+    const budget = createSpendQueue(opts.maxUsd);
 
     for (const rawModel of opts.models) {
-        const modelCfg = resolveAgyModelConfig(rawModel, opts.effortOverride || "high");
-        if (opts.effortOverride && !modelCfg.isOrchestrator) modelCfg.effort = opts.effortOverride;
+        const modelCfg = resolveBenchModelConfig(rawModel, opts.effortOverride);
         const harness = resolveV3Harness(rawModel, modelCfg, opts.harness);
+        const slug = modelCfg.canonicalAlias || normalizeAgyModelAlias(rawModel);
         const outPath = opts.outArg && opts.models.length === 1
             ? resolve(opts.outArg)
             : opts.suite === "stress"
-                ? join(__dirname, "ablations", `results-v3-stress-${normalizeAgyModelAlias(rawModel)}.json`)
+                ? join(__dirname, "ablations", `results-v3-stress-${slug}.json`)
                 : opts.suite === "realistic"
-                    ? join(__dirname, "ablations", `results-v3-realistic-${normalizeAgyModelAlias(rawModel)}.json`)
+                    ? join(__dirname, "ablations", `results-v3-realistic-${slug}.json`)
                     : opts.suite === "edge"
-                        ? join(__dirname, "ablations", `results-v3-edge-${normalizeAgyModelAlias(rawModel)}.json`)
+                        ? join(__dirname, "ablations", `results-v3-edge-${slug}.json`)
                         : opts.suite === "peak"
-                            ? join(__dirname, "ablations", `results-v3-peak-${normalizeAgyModelAlias(rawModel)}.json`)
-                            : join(__dirname, `results-v3-${normalizeAgyModelAlias(rawModel)}.json`);
+                            ? join(__dirname, "ablations", `results-v3-peak-${slug}.json`)
+                            : join(__dirname, `results-v3-${slug}.json`);
 
         const taskTrialsMap = new Map();
+        const partialTrials = [];
         if (opts.resume && existsSync(outPath)) {
             try {
                 const prev = JSON.parse(readFileSync(outPath, "utf8"));
+                if (Array.isArray(prev.partialTrials)) partialTrials.push(...prev.partialTrials);
                 for (const pt of prev.tasks || []) {
                     const spec = activeTasks.find((x) => x.id === pt.id);
                     if (spec && Array.isArray(pt.trials) && pt.trials.length > 0) {
@@ -1421,8 +1521,8 @@ async function main() {
                             console.log(`  [skip] ${task.id} t${trial} already completed`);
                             continue;
                         }
-                        if (totalSpentUsd >= opts.maxUsd) {
-                            stoppedReason = `Spend cap reached ($${totalSpentUsd.toFixed(2)} >= $${opts.maxUsd})`;
+                        if (budget.spent >= opts.maxUsd) {
+                            stoppedReason = `Spend cap reached ($${budget.spent.toFixed(2)} >= $${opts.maxUsd})`;
                             console.warn(`[STOP] ${stoppedReason}`);
                             break;
                         }
@@ -1437,15 +1537,24 @@ async function main() {
                         // For Orchestrator, warm the identical built-in base prompt once before armOrder[0] so both arms
                         // observe symmetric Turn-1 built-in prefix cache behavior (while per-arm random nonces isolate rules/repo).
                         if (harness === "agy" && modelCfg.isOrchestrator) {
-                            await warmOrchestratorBasePrefix({ modelCfg, sterileHome, logDir });
+                            const warm = await budget.run(async () => ({
+                                apiCostUsd: await warmOrchestratorBasePrefix({ modelCfg, sterileHome, logDir }),
+                            }));
+                            if (!warm) { stoppedReason ||= "Spend limit reached"; break; }
                         }
                         const armOrder = (ti + trial) % 2 === 0 ? ["cold", "plexer"] : ["plexer", "cold"];
                         const armResults = {};
                         let pairAborted = false;
                         for (const arm of armOrder) {
+                            if (stoppedReason || budget.spent >= opts.maxUsd) {
+                                stoppedReason ||= "Spend limit reached";
+                                pairAborted = true;
+                                break;
+                            }
                             console.log(`  [run] ${modelCfg.canonicalAlias} (${harness}) | ${task.id} (${task.repo}) t${trial} arm=${arm} ...`);
                             try {
-                                const r = await runSingleArm({
+                                const r = await budget.run((_, recordSpend) => runSingleArm({
+                                    recordSpend,
                                     task,
                                     arm,
                                     trial,
@@ -1460,9 +1569,16 @@ async function main() {
                                     timeoutMs: opts.timeoutMs,
                                     sharedEnv: opts.sharedEnv,
                                     plexerEnv: opts.plexerEnv,
-                                });
-                                armResults[arm] = r;
-                                totalSpentUsd += r.apiCostUsd || 0;
+                                    codexSandbox: opts.codexSandbox,
+                                    codexDaemonDir: opts.codexDaemonDir,
+                                    enableMcp: opts.enableMcp,
+                                }));
+                                if (r) armResults[arm] = r;
+                                if (!r || r.incomplete) {
+                                    stoppedReason ||= "Spend limit reached";
+                                    pairAborted = true;
+                                    break;
+                                }
                                 const t0Info = arm === "plexer"
                                     ? ` T0=${r.turn0DeliveredBytes}B reread=${r.turn0FilesReread}/${r.turn0FilesInjected}`
                                     : "";
@@ -1478,10 +1594,15 @@ async function main() {
                                     pairAborted = true;
                                     break;
                                 }
+                                stoppedReason = "Arm failed. Reported spend may be incomplete.";
+                                partialTrials.push({ taskId: task.id, trial, armOrder, ...armResults, failedArm: arm, stoppedReason });
                                 throw err;
                             }
                         }
-                        if (pairAborted) break;
+                        if (pairAborted) {
+                            if (Object.keys(armResults).length) partialTrials.push({ taskId: task.id, trial, armOrder, ...armResults, stoppedReason });
+                            break;
+                        }
 
                         const iso = checkCrossArmCacheIsolation(armResults.cold, armResults.plexer);
                         if (!iso.passed) {
@@ -1495,7 +1616,7 @@ async function main() {
                             cacheIsolation: iso,
                         });
 
-                        const snap = buildResultPayload({ modelCfg, harness, meta, opts, taskTrialsMap, totalSpentUsd, stoppedReason, baseBuildMs });
+                        const snap = buildResultPayload({ modelCfg, harness, meta, opts, taskTrialsMap, totalSpentUsd: budget.spent, partialTrials, stoppedReason, baseBuildMs });
                         mkdirSync(dirname(outPath), { recursive: true });
                         writeFileSync(outPath, `${JSON.stringify(snap, null, 2)}\n`, "utf8");
                     }
@@ -1505,14 +1626,17 @@ async function main() {
             }
         };
 
-        await Promise.all(Array.from({ length: workerCount }, (_, w) => runWorker(w)));
+        const workers = await Promise.allSettled(Array.from({ length: workerCount }, (_, w) => runWorker(w)));
+        const failed = workers.find(result => result.status === "rejected");
+        if (failed) stoppedReason = "Worker failed. Reported spend may be incomplete.";
 
-        const finalPayload = buildResultPayload({ modelCfg, harness, meta, opts, taskTrialsMap, totalSpentUsd, stoppedReason, baseBuildMs });
+        const finalPayload = buildResultPayload({ modelCfg, harness, meta, opts, taskTrialsMap, totalSpentUsd: budget.spent, partialTrials, stoppedReason, baseBuildMs });
         mkdirSync(dirname(outPath), { recursive: true });
         writeFileSync(outPath, `${JSON.stringify(finalPayload, null, 2)}\n`, "utf8");
         console.log(`\nSaved ${outPath}`);
         console.log(JSON.stringify(finalPayload.summary, null, 2));
-        if (stoppedReason) break;
+        if (failed) throw failed.reason;
+        if (stoppedReason || budget.spent >= opts.maxUsd) break;
     }
 }
 

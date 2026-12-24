@@ -279,7 +279,7 @@ export async function runLatencyLadder({ gate = false, json = false, thresholds 
                         cwd: repoDir,
                         workspacePaths: [repoDir],
                         prompt: "how does billing calculate regional tax and settlement quotas",
-                        modelName: "gemini-4-neon-high",
+                        modelName: "frontier-a-high",
                     },
                     { captureStdout: true, sessionStore: new Map(), envFlags: { enableBenchHooks: true, disableHooks: false } },
                 );

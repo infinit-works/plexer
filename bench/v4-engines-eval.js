@@ -195,7 +195,7 @@ async function evalHealthV2AndLsp(repoDir) {
             "  saveRemote();",
             "  return eval(userCode);",
             "}",
-            'export const API_TOKEN = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";',
+            'export const API_TOKEN = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";', // plexer-ignore[hardcoded_secret]: synthetic test fixture for detector eval
         ].join("\n"));
         writeFileSync(join(badDir, "test", "only.test.js"), [
             'import { it } from "node:test";',

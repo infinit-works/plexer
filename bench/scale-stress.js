@@ -192,7 +192,7 @@ export function computeScaleThresholds(targetNodes = 25000) {
  */
 export async function runScaleStress({ targetNodes = 25000, gate = false, json = false } = {}) {
     const repoDir = mkdtempSync(join(tmpdir(), "plexer-scale-repo-"));
-    const daemonSock = `/tmp/plexer-scale-${process.pid}-${Date.now()}.sock`;
+    const daemonSock = join(tmpdir(), `plexer-scale-${process.pid}-${Date.now()}.sock`);
     const scale = Math.max(1, targetNodes / 25000);
     let daemon = null;
     let peakRssBytes = process.memoryUsage().rss;

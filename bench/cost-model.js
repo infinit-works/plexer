@@ -17,41 +17,159 @@
  *
  * Usage: node bench/cost-model.js   — prints coefficients, R², leave-one-out MAPE.
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { anonymizeProviderModelId } from "./agy-bench-helper.js";
 
 export const PRICING_TABLE_VERSION = "2026-12";
-export const CARBON_STANDARD_START_MS = Date.parse("2026-12-01T00:00:00Z");
+export const FRONTIER_D_STANDARD_START_MS = Date.parse("2026-12-01T00:00:00Z");
 
 /**
  * Published per-1M-token USD pricing rates (`$/1M` tokens, Nov/Dec 2026 list rates).
- * Mirrors `token-telemetry`:
- *  - Gemini 4 Neon:     $3.00 in / $0.15 cache read (95% off) / $15.00 out+thinking
- *  - Gemini 4 Hydrogen: $1.50 in / $0.075 cache read (95% off) / $7.50 out+thinking
- *  - Gemini 4 Carbon:   $2.00/$0.10/$10.00 through Nov 30, 2026; $4.00/$0.20/$20.00 Dec 1, 2026+
- *  - Claude 5.5:        1.25x 5m write, 2.0x 1h write, 0.05x cache read
+ *  - Frontier-A:  $3.00 in / $0.15 cache read (95% off) / $15.00 out+thinking
+ *  - Frontier-B:  $1.50 in / $0.075 cache read (95% off) / $7.50 out+thinking
+ *  - Frontier-D:  $2.00/$0.10/$10.00 through Nov 30, 2026; $4.00/$0.20/$20.00 Dec 1, 2026+
+ *  - Claude 5.5:  1.25x 5m write, 2.0x 1h write, 0.05x cache read
+ *  - Codex-Tier:  $2.50 in / $0.25 cache read (90% off) / $15.00 out+reasoning
  */
 export const MODEL_PRICING_USD_PER_M = {
     "claude-opus-5-5": { uncachedInput: 4.0, cacheWrite: 5.0, cacheWrite1h: 8.0, cacheRead: 0.2, output: 20.0 },
     "claude-sonnet-5-5": { uncachedInput: 2.0, cacheWrite: 2.5, cacheWrite1h: 4.0, cacheRead: 0.1, output: 10.0 },
-    "gemini-4-neon": { uncachedInput: 3.0, cacheWrite: 3.0, cacheRead: 0.15, output: 15.0 },
-    "gemini-4-carbon": {
+    "frontier-a": { uncachedInput: 3.0, cacheWrite: 3.0, cacheRead: 0.15, output: 15.0 },
+    "frontier-d": {
         uncachedInput: 4.0, cacheWrite: 4.0, cacheRead: 0.2, output: 20.0,
         introBeforeDec1: { uncachedInput: 2.0, cacheWrite: 2.0, cacheRead: 0.1, output: 10.0 },
     },
-    "gemini-4-hydrogen": { uncachedInput: 1.5, cacheWrite: 1.5, cacheRead: 0.075, output: 7.5 },
+    "frontier-b": { uncachedInput: 1.5, cacheWrite: 1.5, cacheRead: 0.075, output: 7.5 },
+    "frontier-c": { uncachedInput: 1.5, cacheWrite: 1.5, cacheRead: 0.075, output: 7.5 },
+    "codex-tier": { uncachedInput: 2.5, cacheWrite: 2.5, cacheRead: 0.25, output: 15.0 },
 };
+
+/**
+ * Auditable pricing table metadata with per-model provenance sources for result JSON stamping.
+ */
+export const MODEL_PRICING_METADATA = {
+    version: PRICING_TABLE_VERSION,
+    currency: "USD",
+    unit: "per_1m_tokens",
+    models: {
+        "codex-tier": {
+            ...MODEL_PRICING_USD_PER_M["codex-tier"],
+            cacheReadDiscountPct: 90,
+            thinkingBilledAsOutput: true,
+            source: "Dec 2026 Codex-Tier list API rates ($2.50/M uncached in, $0.25/M cached read [90% off], $15.00/M output incl. reasoning)",
+        },
+        "frontier-a": {
+            ...MODEL_PRICING_USD_PER_M["frontier-a"],
+            cacheReadDiscountPct: 95,
+            thinkingBilledAsOutput: true,
+            source: "Dec 2026 Frontier-A list API rates ($3.00/M uncached in, $0.15/M cached read [95% off], $15.00/M output incl. thinking)",
+        },
+        "frontier-b": {
+            ...MODEL_PRICING_USD_PER_M["frontier-b"],
+            cacheReadDiscountPct: 95,
+            thinkingBilledAsOutput: true,
+            source: "Dec 2026 Frontier-B list API rates ($1.50/M uncached in, $0.075/M cached read [95% off], $7.50/M output incl. thinking)",
+        },
+        "frontier-c": {
+            ...MODEL_PRICING_USD_PER_M["frontier-c"],
+            cacheReadDiscountPct: 95,
+            thinkingBilledAsOutput: true,
+            source: "Dec 2026 Frontier-C list API rates ($1.50/M uncached in, $0.075/M cached read [95% off], $7.50/M output incl. thinking)",
+        },
+        "frontier-d": {
+            ...MODEL_PRICING_USD_PER_M["frontier-d"],
+            cacheReadDiscountPct: 95,
+            thinkingBilledAsOutput: true,
+            source: "Dec 2026 Frontier-D list API rates ($2.00/$0.10/$10.00 intro through 2026-11-30; $4.00/$0.20/$20.00 standard from 2026-12-01)",
+        },
+        "claude-opus-5-5": {
+            ...MODEL_PRICING_USD_PER_M["claude-opus-5-5"],
+            cacheReadDiscountPct: 95,
+            thinkingBilledAsOutput: true,
+            source: "Dec 2026 Anthropic Claude Opus 5.5 list API rates ($4.00/M uncached in, $5.00/M 5m cache write, $8.00/M 1h cache write, $0.20/M cached read, $20.00/M output)",
+        },
+        "claude-sonnet-5-5": {
+            ...MODEL_PRICING_USD_PER_M["claude-sonnet-5-5"],
+            cacheReadDiscountPct: 95,
+            thinkingBilledAsOutput: true,
+            source: "Dec 2026 Anthropic Claude Sonnet 5.5 list API rates ($2.00/M uncached in, $2.50/M 5m cache write, $4.00/M 1h cache write, $0.10/M cached read, $10.00/M output)",
+        },
+    },
+};
+
+function probeHostCliVersion(harness) {
+    const bin = harness === "codex" ? "codex" : harness === "agy" ? "agy" : harness === "claude" ? "claude" : null;
+    if (!bin) return null;
+    try {
+        const out = execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+        return out.split(/\r?\n/)[0]?.trim() || null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Stamp reproducible provenance metadata onto every benchmark result JSON.
+ */
+export function collectBenchProvenance({
+    suiteName = "unknown",
+    split = "all",
+    harness = null,
+    model = null,
+    repoRoot = resolve(import.meta.dirname, ".."),
+    timestamp = new Date().toISOString(),
+    hostCliVersion = undefined,
+} = {}) {
+    let gitSha = "unknown";
+    let gitDirty = null;
+    let plexerVersion = "unknown";
+    try {
+        gitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "pipe"] }).trim() || "unknown";
+    } catch { /* ignore */ }
+    try {
+        const st = execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+        gitDirty = st.length > 0;
+    } catch { /* ignore */ }
+    try {
+        const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+        if (pkg?.version) plexerVersion = String(pkg.version);
+    } catch { /* ignore */ }
+
+    const resolvedCli = hostCliVersion !== undefined ? hostCliVersion : probeHostCliVersion(harness);
+    const resolvedPricing = model ? resolveModelPricing(model) : null;
+    const modelMeta = resolvedPricing?.modelKey ? MODEL_PRICING_METADATA.models[resolvedPricing.modelKey] || null : null;
+
+    return {
+        gitSha,
+        gitDirty,
+        nodeVersion: process.version,
+        plexerVersion,
+        hostCliVersion: resolvedCli,
+        pricingTableUsed: {
+            version: PRICING_TABLE_VERSION,
+            currency: MODEL_PRICING_METADATA.currency,
+            unit: MODEL_PRICING_METADATA.unit,
+            ...(resolvedPricing ? { modelKey: resolvedPricing.modelKey, rates: resolvedPricing, source: modelMeta?.source || null } : {}),
+            table: MODEL_PRICING_METADATA.models,
+        },
+        timestamp,
+        suiteName: String(suiteName),
+        split: String(split),
+    };
+}
 
 const roundUsd = (x) => Number((Number.isFinite(x) ? x : 0).toFixed(6));
 
 /**
- * Resolve pricing entry for a model name or benchmark alias (date-aware for Carbon).
+ * Resolve pricing entry for a model name or benchmark alias (date-aware for Frontier-D).
  */
 export function resolveModelPricing(modelName = "claude-sonnet-5-5", timestampMs = Date.now()) {
-    const raw = String(modelName || "").trim().toLowerCase();
+    const raw = anonymizeProviderModelId(String(modelName || "").trim()).toLowerCase();
     const pick = (key, unknownModel = false) => {
         const base = MODEL_PRICING_USD_PER_M[key];
-        if (base?.introBeforeDec1 && Number.isFinite(timestampMs) && timestampMs < CARBON_STANDARD_START_MS) {
+        if (base?.introBeforeDec1 && Number.isFinite(timestampMs) && timestampMs < FRONTIER_D_STANDARD_START_MS) {
             return { modelKey: key, ...base.introBeforeDec1, unknownModel };
         }
         return { modelKey: key, ...base, unknownModel };
@@ -60,9 +178,11 @@ export function resolveModelPricing(modelName = "claude-sonnet-5-5", timestampMs
     if (MODEL_PRICING_USD_PER_M[raw]) return pick(raw, false);
     if (raw.includes("opus")) return pick("claude-opus-5-5", false);
     if (raw.includes("sonnet")) return pick("claude-sonnet-5-5", false);
-    if (raw.includes("neon")) return pick("gemini-4-neon", false);
-    if (raw.includes("carbon")) return pick("gemini-4-carbon", false);
-    if (raw.includes("hydrogen") || raw.includes("h2")) return pick("gemini-4-hydrogen", false);
+    if (raw.includes("frontier-a")) return pick("frontier-a", false);
+    if (raw.includes("frontier-d")) return pick("frontier-d", false);
+    if (raw.includes("frontier-b") || raw.includes("h2")) return pick("frontier-b", false);
+    if (raw.includes("frontier-c")) return pick("frontier-c", false);
+    if (raw.includes("codex-tier") || raw.includes("gpt-6") || raw.includes("codex")) return pick("codex-tier", false);
     return pick("claude-sonnet-5-5", true);
 }
 
@@ -180,63 +300,64 @@ export const RESULT_FILES = {
 };
 
 export const OPTIONAL_RESULT_FILES = {
-    "neon-xhigh": [
-        "results-neon-xhigh.json",
-        "results-swebench-neon-xhigh.json",
-        "results-large-neon-xhigh.json",
+    "frontier-a-xhigh": [
+        "results-frontier-a-xhigh.json",
+        "results-swebench-frontier-a-xhigh.json",
+        "results-large-frontier-a-xhigh.json",
     ],
-    "neon-high": [
-        "results-neon-high.json",
-        "results-swebench-neon-high.json",
-        "results-large-neon-high.json",
+    "frontier-a-high": [
+        "results-frontier-a-high.json",
+        "results-swebench-frontier-a-high.json",
+        "results-large-frontier-a-high.json",
     ],
-    "neon-medium": [
-        "results-neon-medium.json",
-        "results-swebench-neon-medium.json",
-        "results-large-neon-medium.json",
+    "frontier-a-medium": [
+        "results-frontier-a-medium.json",
+        "results-swebench-frontier-a-medium.json",
+        "results-large-frontier-a-medium.json",
     ],
-    "carbon-medium": [
-        "results-carbon-medium.json",
-        "results-swebench-carbon-medium.json",
-        "results-large-carbon-medium.json",
+    "frontier-d-medium": [
+        "results-frontier-d-medium.json",
+        "results-swebench-frontier-d-medium.json",
+        "results-large-frontier-d-medium.json",
     ],
-    "hydrogen-medium": [
-        "results-hydrogen-medium.json",
-        "results-swebench-hydrogen-medium.json",
-        "results-large-hydrogen-medium.json",
+    "frontier-b-medium": [
+        "results-frontier-b-medium.json",
+        "results-swebench-frontier-b-medium.json",
+        "results-large-frontier-b-medium.json",
     ],
-    "orch-neon-high-hydrogen-high": [
-        "results-orch-neon-high-hydrogen-high.json",
-        "results-swebench-orch-neon-high-hydrogen-high.json",
-        "results-large-orch-neon-high-hydrogen-high.json",
+    "orch-frontier-a-b-high": [
+        "results-orch-frontier-a-b-high.json",
+        "results-swebench-orch-frontier-a-b-high.json",
+        "results-large-orch-frontier-a-b-high.json",
     ],
-    "orch-neon-high-hydrogen-xhigh": [
-        "results-orch-neon-high-hydrogen-xhigh.json",
-        "results-swebench-orch-neon-high-hydrogen-xhigh.json",
-        "results-large-orch-neon-high-hydrogen-xhigh.json",
+    "orch-frontier-a-high-b-xhigh": [
+        "results-orch-frontier-a-high-b-xhigh.json",
+        "results-swebench-orch-frontier-a-high-b-xhigh.json",
+        "results-large-orch-frontier-a-high-b-xhigh.json",
     ],
-    "orch-neon-xhigh-hydrogen-xhigh": [
-        "results-orch-neon-xhigh-hydrogen-xhigh.json",
-        "results-swebench-orch-neon-xhigh-hydrogen-xhigh.json",
-        "results-large-orch-neon-xhigh-hydrogen-xhigh.json",
+    "orch-frontier-a-b-xhigh": [
+        "results-orch-frontier-a-b-xhigh.json",
+        "results-swebench-orch-frontier-a-b-xhigh.json",
+        "results-large-orch-frontier-a-b-xhigh.json",
     ],
 };
 
 export const V3_RESULT_FILES = {
-    "orch-neon-high-hydrogen-high": ["v3/results-v3-orch-neon-high-hydrogen-high.json"],
-    "neon-high": ["v3/results-v3-neon-high.json"],
-    "hydrogen-high": ["v3/results-v3-hydrogen-high.json"],
-    "neon-xhigh": ["v3/results-v3-neon-xhigh.json"],
+    "orch-frontier-a-b-high": ["v3/results-v3-orch-frontier-a-b-high.json"],
+    "frontier-a-high": ["v3/results-v3-frontier-a-high.json"],
+    "frontier-c-high": ["v3/results-v3-frontier-c-high.json"],
+    "frontier-b-high": ["v3/results-v3-frontier-b-high.json"],
+    "frontier-a-xhigh": ["v3/results-v3-frontier-a-xhigh.json"],
 };
 
 export const V2_RESULT_FILES = {
     opus: ["results-v2-opus.json"],
     sonnet: ["results-v2-sonnet.json"],
-    "neon-xhigh": ["results-v2-neon-xhigh.json"],
-    "neon-high": ["results-v2-neon-high.json"],
-    "neon-medium": ["results-v2-neon-medium.json"],
-    "hydrogen-medium": ["results-v2-hydrogen-medium.json"],
-    "orch-neon-high-hydrogen-high": ["results-v2-orch-neon-high-hydrogen-high.json"],
+    "frontier-a-xhigh": ["results-v2-frontier-a-xhigh.json"],
+    "frontier-a-high": ["results-v2-frontier-a-high.json"],
+    "frontier-a-medium": ["results-v2-frontier-a-medium.json"],
+    "frontier-b-medium": ["results-v2-frontier-b-medium.json"],
+    "orch-frontier-a-b-high": ["results-v2-orch-frontier-a-b-high.json"],
 };
 
 /** Ordinary least squares via normal equations (Gauss-Jordan). Returns coefficient array. */
@@ -300,24 +421,24 @@ function extractUsdBreakdown(x, family, fallbackUnc, fallbackCacheRead) {
         ? { ...x, uncachedInputTokens: fallbackUnc, cachedInputTokens: x.cachedInputTokens ?? fallbackCacheRead }
         : x;
     const apiCost = computeApiCostUsd(metricInput, family);
-    let neonUsd = 0;
-    let h2Usd = 0;
-    let neonOut = 0;
-    let h2Out = 0;
-    let neonUnc = 0;
-    let h2Unc = 0;
+    let plannerUsd = 0;
+    let executorUsd = 0;
+    let plannerOut = 0;
+    let executorOut = 0;
+    let plannerUnc = 0;
+    let executorUnc = 0;
     if (x.modelBreakdown && typeof x.modelBreakdown === "object") {
         for (const [subModel, sub] of Object.entries(x.modelBreakdown)) {
             const low = subModel.toLowerCase();
             const part = apiCost.byModel?.[subModel];
-            if (low.includes("neon")) {
-                neonUsd += part?.totalUsd ?? 0;
-                neonOut += sub?.totalModelOutputTokens || 0;
-                neonUnc += sub?.uncachedInputTokens || 0;
-            } else if (low.includes("hydrogen") || low.includes("h2")) {
-                h2Usd += part?.totalUsd ?? 0;
-                h2Out += sub?.totalModelOutputTokens || 0;
-                h2Unc += sub?.uncachedInputTokens || 0;
+            if (low.includes("frontier-a")) {
+                plannerUsd += part?.totalUsd ?? 0;
+                plannerOut += sub?.totalModelOutputTokens || 0;
+                plannerUnc += sub?.uncachedInputTokens || 0;
+            } else if (low.includes("frontier-b") || low.includes("h2")) {
+                executorUsd += part?.totalUsd ?? 0;
+                executorOut += sub?.totalModelOutputTokens || 0;
+                executorUnc += sub?.uncachedInputTokens || 0;
             }
         }
     }
@@ -326,20 +447,20 @@ function extractUsdBreakdown(x, family, fallbackUnc, fallbackCacheRead) {
         inputUsd: apiCost.inputUsd,
         cacheReadUsd: apiCost.cacheReadUsd + apiCost.cacheWriteUsd,
         outputUsd: apiCost.outputUsd,
-        neonUsd: roundUsd(neonUsd),
-        h2Usd: roundUsd(h2Usd),
-        neonOut,
-        h2Out,
-        neonUnc,
-        h2Unc,
+        plannerUsd: roundUsd(plannerUsd),
+        executorUsd: roundUsd(executorUsd),
+        plannerOut,
+        executorOut,
+        plannerUnc,
+        executorUnc,
     };
 }
 
 /**
- * Load per-task live rows: {family, suite, id, arm, turns, calls, out, ms, apiMs, cum, final, unc, cacheRead, cost, usd, neonUsd, h2Usd, neonOut, h2Out}.
+ * Load per-task live rows: {family, suite, id, arm, turns, calls, out, ms, apiMs, cum, final, unc, cacheRead, cost, usd, plannerUsd, executorUsd, plannerOut, executorOut}.
  * `t0Tok` is filled in later by the caller (it is an offline quantity).
  * Default `opus`/`sonnet` rows stay strictly pinned to `RESULT_FILES` for `eval-fast.js` calibration,
- * while optional families (`neon-medium`, `carbon-medium`, `hydrogen-medium`, `orch-neon-high-hydrogen-high`, `orch-neon-high-hydrogen-xhigh`, `orch-neon-xhigh-hydrogen-xhigh`) are loaded when present.
+ * while optional families (`frontier-a-medium`, `frontier-d-medium`, `frontier-b-medium`, `orch-frontier-a-b-high`, `orch-frontier-a-high-b-xhigh`, `orch-frontier-a-b-xhigh`) are loaded when present.
  */
 export function loadRows(benchDir = import.meta.dirname, options = {}) {
     const { includeOptional = true, includeV2 = true, families = null } = options;
@@ -398,12 +519,12 @@ export function loadRows(benchDir = import.meta.dirname, options = {}) {
                         inputUsd: usdInfo.inputUsd,
                         cacheReadUsd: usdInfo.cacheReadUsd,
                         outputUsd: usdInfo.outputUsd,
-                        neonUsd: usdInfo.neonUsd,
-                        h2Usd: usdInfo.h2Usd,
-                        neonOut: usdInfo.neonOut,
-                        h2Out: usdInfo.h2Out,
-                        neonUnc: usdInfo.neonUnc,
-                        h2Unc: usdInfo.h2Unc,
+                        plannerUsd: usdInfo.plannerUsd,
+                        executorUsd: usdInfo.executorUsd,
+                        plannerOut: usdInfo.plannerOut,
+                        executorOut: usdInfo.executorOut,
+                        plannerUnc: usdInfo.plannerUnc,
+                        executorUnc: usdInfo.executorUnc,
                         score: x.score,
                     });
                 }
@@ -421,7 +542,7 @@ function calibrateEffectiveUsdRates(rows) {
     const totalUnc = sum("unc");
     const totalCr = sum("cacheRead");
     const totalOut = sum("out");
-    const fallback = resolveModelPricing(family.includes("orch") ? "gemini-4-neon" : family);
+    const fallback = resolveModelPricing(family.includes("orch") ? "frontier-a" : family);
     return {
         unc: totalUnc > 0 ? (sum("inputUsd") * 1e6) / totalUnc : fallback.uncachedInput,
         cr: totalCr > 0 ? (sum("cacheReadUsd") * 1e6) / totalCr : fallback.cacheRead,

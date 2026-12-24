@@ -29,10 +29,10 @@ const BENCH_REPOS_DIR = process.env.PLEXER_BENCH_REPOS_DIR || "";
 
 const REPOS = [
     { name: "plexer", src: resolve(import.meta.dirname, "../.."), ref: "0362ee2" },
-    { name: "sert", src: join(BENCH_REPOS_DIR, "sert"), ref: "0a928ab" },
-    { name: "kohls-admin", src: join(BENCH_REPOS_DIR, "kohls-admin"), ref: "a8b4b465" },
-    { name: "flux", src: join(BENCH_REPOS_DIR, "flux"), ref: "75090db" },
-    { name: "building-tools", src: join(BENCH_REPOS_DIR, "building-tools"), ref: "d910e7b" },
+    { name: "luau-test", src: join(BENCH_REPOS_DIR, "luau-test"), ref: "0a928ab" },
+    { name: "luau-admin", src: join(BENCH_REPOS_DIR, "luau-admin"), ref: "a8b4b465" },
+    { name: "luau-ui", src: join(BENCH_REPOS_DIR, "luau-ui"), ref: "75090db" },
+    { name: "luau-tools", src: join(BENCH_REPOS_DIR, "luau-tools"), ref: "d910e7b" },
     { name: "z", src: join(BENCH_REPOS_DIR, "z"), ref: "dc76d03" },
 ];
 
@@ -119,37 +119,37 @@ export async function ensureAbBaseRepos(onlyRepos = null, opts = {}) {
                 "utf8"
             );
         }
-        if (existsSync(join(r.src, ".sert"))) {
-            cpSync(join(r.src, ".sert"), join(cleanDir, ".sert"), { recursive: true });
-            const pinnedSertSrc = r.name === "sert" ? join(cleanDir, "src") : join(AB_BASE_DIR, "clean", "sert", "src");
-            const localSertSrc = join(cleanDir, ".sert", "sert", "src");
-            if (existsSync(pinnedSertSrc) && existsSync(join(cleanDir, ".sert", "sert"))) {
+        if (existsSync(join(r.src, ".luau-test"))) {
+            cpSync(join(r.src, ".luau-test"), join(cleanDir, ".luau-test"), { recursive: true });
+            const pinnedSertSrc = r.name === "luau-test" ? join(cleanDir, "src") : join(AB_BASE_DIR, "clean", "luau-test", "src");
+            const localSertSrc = join(cleanDir, ".luau-test", "luau-test", "src");
+            if (existsSync(pinnedSertSrc) && existsSync(join(cleanDir, ".luau-test", "luau-test"))) {
                 rmSync(localSertSrc, { recursive: true, force: true });
                 cpSync(pinnedSertSrc, localSertSrc, { recursive: true });
             }
             const rootLuauRcPath = join(cleanDir, ".luaurc");
             const rootLuauRc = existsSync(rootLuauRcPath) ? readFileSync(rootLuauRcPath, "utf8") : "";
-            if (rootLuauRc.includes("./.sert/pkg/")) {
-                const pkgDir = join(cleanDir, ".sert", "pkg");
+            if (rootLuauRc.includes("./.luau-test/pkg/")) {
+                const pkgDir = join(cleanDir, ".luau-test", "pkg");
                 mkdirSync(pkgDir, { recursive: true });
-                const fluxPkgSrc = existsSync(join(AB_BASE_DIR, "clean", "flux"))
-                    ? join(AB_BASE_DIR, "clean", "flux")
+                const fluxPkgSrc = existsSync(join(AB_BASE_DIR, "clean", "luau-ui"))
+                    ? join(AB_BASE_DIR, "clean", "luau-ui")
                     : join(r.src, "Packages", "Flux");
-                if (!existsSync(join(pkgDir, "flux")) && existsSync(fluxPkgSrc)) {
-                    cpSync(fluxPkgSrc, join(pkgDir, "flux"), { recursive: true });
+                if (!existsSync(join(pkgDir, "luau-ui")) && existsSync(fluxPkgSrc)) {
+                    cpSync(fluxPkgSrc, join(pkgDir, "luau-ui"), { recursive: true });
                 }
-                const fluxUiPkgSrc = existsSync(join(cleanDir, ".sert", "local", "flux-ui"))
-                    ? join(cleanDir, ".sert", "local", "flux-ui")
+                const fluxUiPkgSrc = existsSync(join(cleanDir, ".luau-test", "local", "luau-ui-kit"))
+                    ? join(cleanDir, ".luau-test", "local", "luau-ui-kit")
                     : join(r.src, "Packages", "FluxUI");
-                if (!existsSync(join(pkgDir, "flux-ui")) && existsSync(fluxUiPkgSrc)) {
-                    cpSync(fluxUiPkgSrc, join(pkgDir, "flux-ui"), { recursive: true });
+                if (!existsSync(join(pkgDir, "luau-ui-kit")) && existsSync(fluxUiPkgSrc)) {
+                    cpSync(fluxUiPkgSrc, join(pkgDir, "luau-ui-kit"), { recursive: true });
                 }
-                const sertLuauRcPath = join(cleanDir, ".sert", ".luaurc");
+                const sertLuauRcPath = join(cleanDir, ".luau-test", ".luaurc");
                 if (existsSync(sertLuauRcPath)) {
                     const parsed = JSON.parse(readFileSync(sertLuauRcPath, "utf8"));
                     if (parsed && typeof parsed.aliases === "object") {
-                        if (existsSync(join(pkgDir, "flux", "src"))) parsed.aliases.flux = "./pkg/flux/src";
-                        if (existsSync(join(pkgDir, "flux-ui", "src"))) parsed.aliases.fluxui = "./pkg/flux-ui/src";
+                        if (existsSync(join(pkgDir, "luau-ui", "src"))) parsed.aliases["luau-ui"] = "./pkg/luau-ui/src";
+                        if (existsSync(join(pkgDir, "luau-ui-kit", "src"))) parsed.aliases.luau_ui_kit = "./pkg/luau-ui-kit/src";
                         writeFileSync(sertLuauRcPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
                     }
                 }

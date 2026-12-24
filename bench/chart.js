@@ -6,8 +6,9 @@
  *   - `assets/chart-small.svg` & `assets/chart-small-dark.svg`
  *   - `bench/chart.svg` & `bench/chart-dark.svg`
  */
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { computeApiCostUsd } from "./cost-model.js";
 import { bootstrapPairedPctDeltaCI } from "./stats.js";
 
@@ -64,9 +65,12 @@ const SPECTRUM = SPECTRUM_HUES.map((H) => oklchToHex(0.52, 0.17, H));
 const [CRIMSON, OCHRE, EMERALD, CERULEAN, VIOLET] = SPECTRUM;
 
 const MODEL_COLORS = {
-    "neon-high": CRIMSON,
-    "orch-neon-high-hydrogen-high": OCHRE,
-    "hydrogen-high": EMERALD,
+    "frontier-a-high": CRIMSON,
+    "codex-tier-high": "url(#hatch-cerulean)",
+    "orch-frontier-a-c-high": OCHRE,
+    "orch-frontier-a-b-high": OCHRE,
+    "frontier-c-high": EMERALD,
+    "frontier-b-high": EMERALD,
     "opus-5-5-high": CERULEAN,
     "sonnet-5-5-high": VIOLET,
 };
@@ -102,50 +106,46 @@ function modelColor(modelKey, fallbackIdx = 0) {
     return MODEL_COLORS[modelKey] || SPECTRUM[fallbackIdx % SPECTRUM.length];
 }
 
-// Verified $0 offline gate metrics (npm run eval:zero + plexer health scan --summary --no-save)
+// Verified $0 offline gate metrics measured on this checkout (see bench/README.md Section 4)
 const OFFLINE_ZERO_METRICS = {
-    offlineGates: "15/15",
-    testsPass: "721/721",
+    offlineGates: "17/17 PASS (eval:zero)",
+    testsPass: "1,132/1,132 PASS",
     extractSuites: 38,
     extractF1: "1.000",
     healthPrecision: "100%",
     healthRecall: "100%",
     healthSloppyHits: "30/30",
     healthCleanScore: "100/100",
-    healthDiffMs: "28.1ms",
-    healthSelfScore: "92.9/100",
-    healthSelfGrade: "A",
-    healthSelfSec: "0.67s",
+    healthDiffMs: "27ms",
+    healthSelfScore: "88.2/100",
+    healthSelfGrade: "B",
+    healthSelfSec: "0.80s",
     healthDims: [
-        { label: "Integrity", score: 99.8, color: CERULEAN, note: "cross-artifact doc/config & test links" },
-        { label: "Duplication", score: 99.4, color: CRIMSON, note: "AST structural clone scan" },
-        { label: "Architecture", score: 98.5, color: EMERALD, note: "cycle, fan-out & layer analysis" },
-        { label: "Dead Code", score: 92.7, color: VIOLET, note: "unused exports & unreachable paths" },
-        { label: "AI Slop", score: 79.4, color: OCHRE, note: "100% P/R on 30/30 sloppy traps" },
+        { label: "Dead Code", score: 92.8, color: VIOLET, note: "unused exports & unreachable paths" },
+        { label: "Duplication", score: 98.9, color: CRIMSON, note: "AST structural clone scan" },
+        { label: "Architecture", score: 96.2, color: EMERALD, note: "cycle, fan-out & layer analysis" },
+        { label: "AI Slop", score: 64.3, color: OCHRE, note: "100% P/R on 30/30 sloppy traps" },
+        { label: "Integrity", score: 97.9, color: CERULEAN, note: "0 active critical/high · health:gate PASS" },
     ],
     refactorExact: "100% (14/14)",
     refactorColdCalls: 41,
     refactorPlexerCalls: 6,
     refactorColdTok: 3810,
     refactorPlexerTok: 953,
-    shimP50Ms: "2.4ms",
-    coldCliMs: "33.4ms",
-    warmHookP95Ms: "11.1ms",
-    driftHookP95Ms: "12.3ms",
-    scale25kDirty1Ms: "34.8ms",
-    scale25kAskP50Ms: "4.9ms",
-    scale25kRssMb: "314 MB",
-    viz50kFilesMs: "1.29ms",
-    viz50kSymsMs: "4.38ms",
-    viz50kGzipRatio: 33.3,
+    shimP50Ms: "2.61ms",
+    warmHookP95Ms: "10.7ms",
+    scale25kAskP50Ms: "3.64ms",
+    viz50kFilesMs: "1.68ms",
+    viz50kSymsMs: "9.21ms",
+    viz50kGzipRatio: 32.8,
     viz50kGzipPct: "-97.0%",
 };
 
 const PKG_VERSION = (() => {
     try {
-        return JSON.parse(readFileSync(resolve(import.meta.dirname, "../package.json"), "utf8")).version || "3.2.0";
+        return JSON.parse(readFileSync(resolve(import.meta.dirname, "../package.json"), "utf8")).version || "4.0.0";
     } catch {
-        return "3.2.0";
+        return "4.0.0";
     }
 })();
 
@@ -181,7 +181,11 @@ function makeDefs(t) {
         "</linearGradient>" +
         '<mask id="capfade" maskContentUnits="objectBoundingBox">' +
         '<rect width="1" height="1" fill="url(#capgrad)"/>' +
-        "</mask>";
+        "</mask>" +
+        `<pattern id="hatch-cerulean" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
+        `<rect width="8" height="8" fill="${CERULEAN}"/>` +
+        '<line x1="0" y1="0" x2="0" y2="8" stroke="rgba(255,255,255,0.28)" stroke-width="3"/>' +
+        "</pattern>";
     return `<defs>${style}${capGrad}</defs>`;
 }
 
@@ -308,16 +312,65 @@ function computeTaskSpectrum(rows, valFn = (arm) => arm.apiCostUsd || 0) {
     };
 }
 
-function armInputCostUsd(arm) {
+function listTrackedBenchFiles(benchDir) {
+    try {
+        const out = execFileSync("git", ["ls-files", "."], {
+            cwd: benchDir,
+            encoding: "utf8",
+            timeout: 3000,
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+        return new Set(out.split(/\r?\n/).filter(Boolean).map((p) => p.replace(/\\/g, "/")));
+    } catch {
+        return null;
+    }
+}
+
+function armInputCostUsd(arm, modelKey = undefined) {
     if (!arm) return 0;
+    if (typeof arm.inputCostUsd === "number" && Number.isFinite(arm.inputCostUsd)) {
+        return Math.max(0, arm.inputCostUsd);
+    }
+    if (typeof arm.visibleOutputUsd === "number" && typeof arm.thinkingUsd === "number") {
+        return Math.max(0, (arm.apiCostUsd || 0) - arm.thinkingUsd - arm.visibleOutputUsd);
+    }
+    const resolvedModel = arm.model || arm.modelKey || modelKey || undefined;
+    const hasTokens =
+        (arm.uncachedInputTokens || 0) > 0 ||
+        (arm.cacheWriteTokens || 0) > 0 ||
+        (arm.cacheReadTokens || 0) > 0 ||
+        (arm.cachedInputTokens || 0) > 0 ||
+        (arm.modelBreakdown && Object.keys(arm.modelBreakdown).length > 0);
+    if (hasTokens && resolvedModel) {
+        const c = computeApiCostUsd(arm, resolvedModel);
+        return Math.max(0, c.inputUsd + c.cacheWriteUsd + c.cacheReadUsd);
+    }
     return Math.max(0, (arm.apiCostUsd || 0) - (arm.thinkingUsd || 0) - (arm.visibleOutputUsd || 0));
 }
 
-function summarizeTaskRows(rows) {
+function describeTrialCounts(rows, fallbackTarget = 1) {
+    const counts = rows.map((r) => {
+        if (Array.isArray(r.trials) && r.trials.length > 0) return r.trials.length;
+        if (typeof r.trialsCompleted === "number" && r.trialsCompleted > 0) return r.trialsCompleted;
+        return fallbackTarget;
+    });
+    const hist = new Map();
+    for (const c of counts) hist.set(c, (hist.get(c) || 0) + 1);
+    const unique = [...hist.keys()].sort((a, b) => b - a);
+    if (unique.length === 0) return { label: `N=${fallbackTarget}`, uniformN: fallbackTarget, isMixed: false };
+    if (unique.length === 1) return { label: `N=${unique[0]}`, uniformN: unique[0], isMixed: false };
+    return {
+        label: unique.map((n) => `${hist.get(n)}×N=${n}`).join(", "),
+        uniformN: null,
+        isMixed: true,
+    };
+}
+
+function summarizeTaskRows(rows, modelKey = undefined) {
     const coldUsd = rows.reduce((a, r) => a + (r.cold?.apiCostUsd || 0), 0);
     const plexerUsd = rows.reduce((a, r) => a + (r.plexer?.apiCostUsd || 0), 0);
-    const coldInputUsd = rows.reduce((a, r) => a + armInputCostUsd(r.cold), 0);
-    const plexerInputUsd = rows.reduce((a, r) => a + armInputCostUsd(r.plexer), 0);
+    const coldInputUsd = rows.reduce((a, r) => a + armInputCostUsd(r.cold, r._pricingModel || modelKey), 0);
+    const plexerInputUsd = rows.reduce((a, r) => a + armInputCostUsd(r.plexer, r._pricingModel || modelKey), 0);
     const coldWallMs = rows.reduce((a, r) => a + (r.cold?.totalMs || 0), 0);
     const plexerWallMs = rows.reduce((a, r) => a + (r.plexer?.totalMs || 0), 0);
     const coldCalls = Math.round(rows.reduce((a, r) => a + (r.cold?.calls || 0), 0));
@@ -343,11 +396,17 @@ function summarizeTaskRows(rows) {
     let sessionRuns = 0;
     for (const r of rows) {
         if (Array.isArray(r.trials) && r.trials.length > 0) sessionRuns += r.trials.length * 2;
-        else sessionRuns += (r.trialsCompleted || 3) * 2;
+        else sessionRuns += (r.trialsCompleted || 1) * 2;
     }
+    const trialInfo = describeTrialCounts(rows, 1);
+    const usdCi = rows.length >= 2
+        ? bootstrapPairedPctDeltaCI(rows.map((r) => r.cold?.apiCostUsd || 0), rows.map((r) => r.plexer?.apiCostUsd || 0), { iterations: 1000 })
+        : null;
     return {
         count: rows.length,
         sessionRuns,
+        trialInfo,
+        usdCi,
         coldUsd,
         plexerUsd,
         usdDeltaPct: pctNum(coldUsd, plexerUsd),
@@ -394,34 +453,75 @@ const COMPACTION_SUITE = {
     sub: "ask --source tokens vs. raw target files across 6 repos (14,475 nodes · 29,088 edges · 100% Recall@1)",
     groups: [
         { label: "plexer", baseline: "1,181 tok", bars: [{ arm: "plexer", val: 1181, delta: "-95.9%", amount: "1,181 tok", extra: "14.0 ms ask --source" }, { arm: "cold", val: 28541, amount: "28,541 raw tok", extra: "1,973 nodes" }] },
-        { label: "flux", baseline: "1,290 tok", bars: [{ arm: "plexer", val: 1290, delta: "-95.3%", amount: "1,290 tok", extra: "6.8 ms ask --source" }, { arm: "cold", val: 27441, amount: "27,441 raw tok", extra: "1,445 nodes" }] },
-        { label: "z", baseline: "1,234 tok", bars: [{ arm: "plexer", val: 1234, delta: "-91.8%", amount: "1,234 tok", extra: "20.6 ms ask --source" }, { arm: "cold", val: 15116, amount: "15,116 raw tok", extra: "3,614 nodes" }] },
-        { label: "sert", baseline: "938 tok", bars: [{ arm: "plexer", val: 938, delta: "-91.3%", amount: "938 tok", extra: "11.6 ms ask --source" }, { arm: "cold", val: 10757, amount: "10,757 raw tok", extra: "2,926 nodes" }] },
-        { label: "luau-admin", baseline: "1,161 tok", bars: [{ arm: "plexer", val: 1161, delta: "-89.0%", amount: "1,161 tok", extra: "11.9 ms ask --source" }, { arm: "cold", val: 10574, amount: "10,574 raw tok", extra: "2,547 nodes" }] },
-        { label: "building-tools", baseline: "1,346 tok", bars: [{ arm: "plexer", val: 1346, delta: "-74.6%", amount: "1,346 tok", extra: "10.5 ms ask --source" }, { arm: "cold", val: 5306, amount: "5,306 raw tok", extra: "1,970 nodes" }] },
+        { label: "repo-a", baseline: "1,290 tok", bars: [{ arm: "plexer", val: 1290, delta: "-95.3%", amount: "1,290 tok", extra: "6.8 ms ask --source" }, { arm: "cold", val: 27441, amount: "27,441 raw tok", extra: "1,445 nodes" }] },
+        { label: "repo-b", baseline: "1,234 tok", bars: [{ arm: "plexer", val: 1234, delta: "-91.8%", amount: "1,234 tok", extra: "20.6 ms ask --source" }, { arm: "cold", val: 15116, amount: "15,116 raw tok", extra: "3,614 nodes" }] },
+        { label: "repo-c", baseline: "938 tok", bars: [{ arm: "plexer", val: 938, delta: "-91.3%", amount: "938 tok", extra: "11.6 ms ask --source" }, { arm: "cold", val: 10757, amount: "10,757 raw tok", extra: "2,926 nodes" }] },
+        { label: "repo-d", baseline: "1,161 tok", bars: [{ arm: "plexer", val: 1161, delta: "-89.0%", amount: "1,161 tok", extra: "11.9 ms ask --source" }, { arm: "cold", val: 10574, amount: "10,574 raw tok", extra: "2,547 nodes" }] },
+        { label: "repo-e", baseline: "1,346 tok", bars: [{ arm: "plexer", val: 1346, delta: "-74.6%", amount: "1,346 tok", extra: "10.5 ms ask --source" }, { arm: "cold", val: 5306, amount: "5,306 raw tok", extra: "1,970 nodes" }] },
     ],
 };
 
-export function buildBenchmarkData(benchDir = import.meta.dirname) {
+export function buildBenchmarkData(benchDir = import.meta.dirname, opts = {}) {
+    const strict = Boolean(opts.strict);
+    const includeUntracked = Boolean(opts.includeUntracked);
+    const tracked = listTrackedBenchFiles(benchDir);
+    const warnings = [];
+    const strictErrors = [];
+    const cleanShas = new Set();
+    let loadedLiveFiles = 0;
+    let dirtyOrLegacyFiles = 0;
+    const canRead = (absPath, label) => {
+        if (!existsSync(absPath)) {
+            return false;
+        }
+        const rel = relative(benchDir, absPath).replace(/\\/g, "/");
+        if (tracked && !tracked.has(rel)) {
+            if (strict) strictErrors.push(`untracked: ${label}`);
+            if (!includeUntracked) {
+                warnings.push(`skipped untracked: ${label}`);
+                return false;
+            }
+        }
+        return true;
+    };
+    const checkProvenance = (j, label) => {
+        loadedLiveFiles += 1;
+        if (!j?.provenance) {
+            dirtyOrLegacyFiles += 1;
+            warnings.push(`missing provenance: ${label}`);
+            if (strict) strictErrors.push(`missing provenance: ${label}`);
+            return "pre-v4.0.0";
+        }
+        if (j.provenance.gitDirty === true) {
+            dirtyOrLegacyFiles += 1;
+            warnings.push(`dirty provenance: ${label}`);
+            if (strict) strictErrors.push(`dirty provenance (gitDirty=true): ${label}`);
+            return "dirty";
+        }
+        if (typeof j.provenance.gitSha === "string" && j.provenance.gitSha.length >= 7) {
+            cleanShas.add(j.provenance.gitSha.slice(0, 7));
+        }
+        return "clean";
+    };
     const sum = (rows, arm, fn) => rows.reduce((a, r) => a + fn(r[arm]), 0);
 
     // ---- Legacy v2 Scale Ladder (used for archived reference & v2 fixture test compatibility) ----
     const V2_MODEL_ORDER = [
-        "orch-neon-high-hydrogen-high",
-        "orch-neon-high-hydrogen-xhigh",
-        "orch-neon-xhigh-hydrogen-xhigh",
-        "neon-xhigh",
-        "neon-high",
-        "neon-medium",
-        "carbon-medium",
-        "hydrogen-medium",
+        "orch-frontier-a-b-high",
+        "orch-frontier-a-high-b-xhigh",
+        "orch-frontier-a-b-xhigh",
+        "frontier-a-xhigh",
+        "frontier-a-high",
+        "frontier-a-medium",
+        "frontier-d-medium",
+        "frontier-b-medium",
         "opus",
         "sonnet",
     ];
     const V2_LABEL_MAP = {
-        "orch-neon-high-hydrogen-high": "orch-neon+h2-h",
-        "orch-neon-high-hydrogen-xhigh": "orch-neon-h+h2-xh",
-        "orch-neon-xhigh-hydrogen-xhigh": "orch-neon+h2-xh",
+        "orch-frontier-a-b-high": "orch-a+b-h",
+        "orch-frontier-a-high-b-xhigh": "orch-a-h+b-xh",
+        "orch-frontier-a-b-xhigh": "orch-a+b-xh",
         opus: "opus-5.5",
         sonnet: "sonnet-5.5",
     };
@@ -517,55 +617,74 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         };
     }
 
-    // ---- Canonical v3/v4 Live Suites ----
+    // ---- Canonical Tracked Live Suites ----
     const V3_CANONICAL_SPECS = [
-        { modelKey: "neon-high", label: "neon-high", shortName: "Gemini 4 Neon High", versionTag: "4.0", family: "gemini", files: ["results-v3-neon-high.json"] },
-        { modelKey: "orch-neon-high-hydrogen-high", label: "orch (N-H→H-H)", shortName: "Orchestrator (N-H→H-H)", versionTag: "4.0", family: "gemini", files: ["results-v3-orch-neon-high-hydrogen-high.json"] },
-        { modelKey: "hydrogen-high", label: "hydrogen-high", shortName: "Gemini 4 Hydrogen High", versionTag: "4.0", family: "gemini", files: ["results-v3-hydrogen-high.json"] },
-        { modelKey: "opus-5-5-high", label: "opus-5.5-high", shortName: "Claude Opus 5.5 High", versionTag: "3.4", family: "claude", files: ["results-v3-opus-5-5-high.json", "results-v3-opus-5-5.json", "results-v3-opus.json"] },
-        { modelKey: "sonnet-5-5-high", label: "sonnet-5.5-high", shortName: "Claude Sonnet 5.5 High", versionTag: "3.4", family: "claude", files: ["results-v3-sonnet-5-5-high.json", "results-v3-sonnet-5-5.json", "results-v3-sonnet.json"] },
+        { modelKey: "frontier-a-high", label: "frontier-a-high", shortName: "Frontier-A High", family: "frontier", files: ["results-v3-frontier-a-high.json"] },
+        { modelKey: "codex-tier-high", label: "codex-tier-high", shortName: "Codex-Tier High", family: "codex", files: ["results-v3-codex-tier-high.json"] },
+        { modelKey: "frontier-c-high", label: "frontier-c-high", shortName: "Frontier-C High", family: "frontier", files: ["results-v3-frontier-c-high.json"] },
+        { modelKey: "frontier-b-high", label: "frontier-b-high", shortName: "Frontier-B High", family: "frontier", files: ["results-v3-frontier-b-high.json"] },
+        { modelKey: "orch-frontier-a-c-high", label: "orch (A->C)", shortName: "Orchestrator (A->C)", family: "frontier", files: ["results-v3-orch-frontier-a-c-high.json"] },
+        { modelKey: "orch-frontier-a-b-high", label: "orch (A->B)", shortName: "Orchestrator (A->B)", family: "frontier", files: ["results-v3-orch-frontier-a-b-high.json"] },
+        { modelKey: "opus-5-5-high", label: "opus-5.5-high", shortName: "Claude Opus 5.5 High", family: "claude", files: ["results-v3-opus-5-5-high.json", "results-v3-opus-5-5.json", "results-v3-opus.json"] },
+        { modelKey: "sonnet-5-5-high", label: "sonnet-5.5-high", shortName: "Claude Sonnet 5.5 High", family: "claude", files: ["results-v3-sonnet-5-5-high.json", "results-v3-sonnet-5-5.json", "results-v3-sonnet.json"] },
     ];
     const v3Dir = resolve(benchDir, "v3");
     const v3AblationsDir = resolve(v3Dir, "ablations");
     const v3Models = [];
     for (const spec of V3_CANONICAL_SPECS) {
-        const matchedFile = spec.files.find((f) => existsSync(resolve(v3Dir, f)));
+        const matchedFile = spec.files.find((f) => canRead(resolve(v3Dir, f), `v3/${f}`));
         if (!matchedFile) continue;
         const j = readJsonExact(resolve(v3Dir, matchedFile));
-        const rows = (j?.tasks || []).filter((t) => t.cold && t.plexer);
+        const provState = checkProvenance(j, `v3/${matchedFile}`);
+        const rows = (j?.tasks || []).filter((t) => t.cold && t.plexer).map((r) => ({ ...r, _pricingModel: spec.modelKey }));
         if (rows.length > 0) {
+            const st = summarizeTaskRows(rows, spec.modelKey);
             v3Models.push({
                 ...spec,
+                versionTag: `${provState} · ${st.trialInfo.label}`,
+                provState,
                 file: matchedFile,
                 rows,
-                trials: j?.targetTrials || 3,
-                stats: summarizeTaskRows(rows),
-                isNeon: spec.modelKey === "neon-high",
-                isNeonHigh: spec.modelKey === "neon-high",
-                isOrchHigh: spec.modelKey === "orch-neon-high-hydrogen-high",
+                trials: st.trialInfo.uniformN ?? j?.targetTrials ?? 1,
+                stats: st,
+                isFrontierA: spec.modelKey === "frontier-a-high",
+                isFrontierAHigh: spec.modelKey === "frontier-a-high",
+                isOrchHigh: spec.modelKey === "orch-frontier-a-c-high" || spec.modelKey === "orch-frontier-a-b-high",
             });
         }
     }
 
     const loadSubSuite = (prefix) => {
         const specs = [
-            { modelKey: "neon-high", shortName: "Gemini 4 Neon High", compactName: "Neon High", versionTag: "4.0", file: `results-v3-${prefix}-neon-high.json` },
-            { modelKey: "orch-neon-high-hydrogen-high", shortName: "Orchestrator (N-H→H-H)", compactName: "Orchestrator", versionTag: "4.0", file: `results-v3-${prefix}-orch-neon-high-hydrogen-high.json` },
-            { modelKey: "hydrogen-high", shortName: "Gemini 4 Hydrogen High", compactName: "Hydrogen High", versionTag: "4.0", file: `results-v3-${prefix}-hydrogen-high.json` },
+            { modelKey: "frontier-a-high", shortName: "Frontier-A High", compactName: "Frontier-A High", file: `results-v3-${prefix}-frontier-a-high.json` },
+            { modelKey: "codex-tier-high", shortName: "Codex-Tier High", compactName: "Codex-Tier High", file: `results-v3-${prefix}-codex-tier-high.json` },
+            { modelKey: "frontier-c-high", shortName: "Frontier-C High", compactName: "Frontier-C High", file: `results-v3-${prefix}-frontier-c-high.json` },
+            { modelKey: "frontier-b-high", shortName: "Frontier-B High", compactName: "Frontier-B High", file: `results-v3-${prefix}-frontier-b-high.json` },
+            { modelKey: "opus-5-5-high", shortName: "Claude Opus 5.5 High", compactName: "Opus 5.5 High", file: `results-v3-${prefix}-opus-5-5-high.json` },
+            { modelKey: "orch-frontier-a-c-high", shortName: "Orchestrator (A->C)", compactName: "Orchestrator", file: `results-v3-${prefix}-orch-frontier-a-c-high.json` },
+            { modelKey: "orch-frontier-a-b-high", shortName: "Orchestrator (A->B)", compactName: "Orchestrator", file: `results-v3-${prefix}-orch-frontier-a-b-high.json` },
         ];
         const models = [];
         for (const s of specs) {
-            const p = existsSync(resolve(v3AblationsDir, s.file)) ? resolve(v3AblationsDir, s.file) : resolve(v3Dir, s.file);
-            const j = readJsonExact(p);
-            const rows = (j?.tasks || []).filter((t) => t.cold && t.plexer);
+            const abP = resolve(v3AblationsDir, s.file);
+            const dirP = resolve(v3Dir, s.file);
+            const chosen = existsSync(abP) ? abP : dirP;
+            const label = existsSync(abP) ? `v3/ablations/${s.file}` : `v3/${s.file}`;
+            if (!canRead(chosen, label)) continue;
+            const j = readJsonExact(chosen);
+            const provState = checkProvenance(j, label);
+            const rows = (j?.tasks || []).filter((t) => t.cold && t.plexer).map((r) => ({ ...r, _pricingModel: s.modelKey }));
             if (!rows.length) continue;
+            const st = summarizeTaskRows(rows, s.modelKey);
             models.push({
                 ...s,
+                versionTag: `${provState} · ${st.trialInfo.label}`,
+                provState,
                 rows,
-                trials: j?.targetTrials || 3,
-                stats: summarizeTaskRows(rows),
-                floorStats: rows.some((r) => r.group === "edge_floor") ? summarizeTaskRows(rows.filter((r) => r.group === "edge_floor")) : null,
-                peakStats: rows.some((r) => r.group === "edge_peak") ? summarizeTaskRows(rows.filter((r) => r.group === "edge_peak")) : null,
+                trials: st.trialInfo.uniformN ?? j?.targetTrials ?? 1,
+                stats: st,
+                floorStats: rows.some((r) => r.group === "edge_floor") ? summarizeTaskRows(rows.filter((r) => r.group === "edge_floor"), s.modelKey) : null,
+                peakStats: rows.some((r) => r.group === "edge_peak") ? summarizeTaskRows(rows.filter((r) => r.group === "edge_peak"), s.modelKey) : null,
             });
         }
         const allRows = models.flatMap((m) => m.rows);
@@ -583,39 +702,58 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
     const edgeSuite = loadSubSuite("edge");
     const peakSuite = loadSubSuite("peak");
 
-    // Drift suite (5 models: 3 v4.0 Gemini + 2 v3.4 Claude)
+    // Drift suite: count strict catch consistently (coupledUpdated && e2ePassed when present)
+    const isStrictDriftCatch = (arm) => {
+        if (!arm) return false;
+        if (typeof arm.coupledUpdated === "boolean" && typeof arm.e2ePassed === "boolean") {
+            return arm.coupledUpdated && arm.e2ePassed;
+        }
+        return Boolean(arm.passed);
+    };
     const DRIFT_SPECS = [
-        { modelKey: "hydrogen-high", shortName: "Gemini 4 Hydrogen High", versionTag: "4.0", file: "results-drift-hydrogen-high.json" },
-        { modelKey: "opus-5-5-high", shortName: "Claude Opus 5.5 High", versionTag: "3.4", file: "results-drift-opus-5-5-high.json" },
-        { modelKey: "sonnet-5-5-high", shortName: "Claude Sonnet 5.5 High", versionTag: "3.4", file: "results-drift-sonnet-5-5-high.json" },
-        { modelKey: "orch-neon-high-hydrogen-high", shortName: "Orchestrator (N-H→H-H)", versionTag: "4.0", file: "results-drift-orch-neon-high-hydrogen-high.json" },
-        { modelKey: "neon-high", shortName: "Gemini 4 Neon High", versionTag: "4.0", file: "results-drift-neon-high.json" },
+        { modelKey: "frontier-a-high", shortName: "Frontier-A High", file: "results-drift-frontier-a-high.json" },
+        { modelKey: "codex-tier-high", shortName: "Codex-Tier High", file: "results-drift-codex-tier-high.json" },
+        { modelKey: "frontier-c-high", shortName: "Frontier-C High", file: "results-drift-frontier-c-high.json" },
+        { modelKey: "frontier-b-high", shortName: "Frontier-B High", file: "results-drift-frontier-b-high.json" },
+        { modelKey: "opus-5-5-high", shortName: "Claude Opus 5.5 High", file: "results-drift-opus-5-5-high.json" },
+        { modelKey: "sonnet-5-5-high", shortName: "Claude Sonnet 5.5 High", file: "results-drift-sonnet-5-5-high.json" },
+        { modelKey: "orch-frontier-a-c-high", shortName: "Orchestrator (A->C)", file: "results-drift-orch-frontier-a-c-high.json" },
+        { modelKey: "orch-frontier-a-b-high", shortName: "Orchestrator (A->B)", file: "results-drift-orch-frontier-a-b-high.json" },
     ];
     const driftModels = [];
     for (const ds of DRIFT_SPECS) {
-        const j = readJsonExact(resolve(v3Dir, ds.file));
+        const dp = resolve(v3Dir, ds.file);
+        if (!canRead(dp, `v3/${ds.file}`)) continue;
+        const j = readJsonExact(dp);
         if (!j?.summary?.overall) continue;
+        const provState = checkProvenance(j, `v3/${ds.file}`);
         const ov = j.summary.overall;
         const pairs = j.pairs || [];
         const driftPairs = pairs.filter((p) => !p.negativeControl);
-        const coldPass = driftPairs.filter((p) => p.cold?.passed).length;
-        const plexerPass = driftPairs.filter((p) => p.plexer?.passed).length;
-        const regressions = driftPairs.filter((p) => p.cold?.passed && !p.plexer?.passed).length;
+        const coldCatchCount = driftPairs.filter((p) => isStrictDriftCatch(p.cold)).length;
+        const plexerCatchCount = driftPairs.filter((p) => isStrictDriftCatch(p.plexer)).length;
+        const saves = driftPairs.filter((p) => !isStrictDriftCatch(p.cold) && isStrictDriftCatch(p.plexer)).length;
+        const regressions = driftPairs.filter((p) => isStrictDriftCatch(p.cold) && !isStrictDriftCatch(p.plexer)).length;
+        const driftCount = driftPairs.length;
+        const coldCatchPct = (coldCatchCount / Math.max(1, driftCount)) * 100;
+        const plexerCatchPct = (plexerCatchCount / Math.max(1, driftCount)) * 100;
         driftModels.push({
             ...ds,
+            versionTag: `${provState} · ${pairs.length}p`,
+            provState,
             pairCount: pairs.length,
             sessionRuns: pairs.length * 2,
-            driftCount: driftPairs.length,
-            coldCatchCount: coldPass,
-            plexerCatchCount: plexerPass,
-            coldMissCount: driftPairs.length - coldPass,
-            plexerMissCount: driftPairs.length - plexerPass,
-            coldCatchPct: (ov.driftCatchRate?.cold ?? 0) * 100,
-            plexerCatchPct: (ov.driftCatchRate?.plexer ?? 0) * 100,
-            coldMissPct: (1 - (ov.driftCatchRate?.cold ?? 0)) * 100,
-            plexerMissPct: (1 - (ov.driftCatchRate?.plexer ?? 0)) * 100,
-            deltaCatchPp: (ov.driftCatchRate?.delta ?? 0) * 100,
-            saves: ov.coldFailGraphSavePairs?.count ?? 0,
+            driftCount,
+            coldCatchCount,
+            plexerCatchCount,
+            coldMissCount: driftCount - coldCatchCount,
+            plexerMissCount: driftCount - plexerCatchCount,
+            coldCatchPct,
+            plexerCatchPct,
+            coldMissPct: 100 - coldCatchPct,
+            plexerMissPct: 100 - plexerCatchPct,
+            deltaCatchPp: plexerCatchPct - coldCatchPct,
+            saves,
             regressions,
             coldUnrelated: ov.falsePositiveNoise?.coldUnrelatedEdits ?? 0,
             plexerUnrelated: ov.falsePositiveNoise?.plexerUnrelatedEdits ?? 0,
@@ -674,8 +812,8 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         negControlCombined = summarizeTaskRows(v3AllRows.filter((r) => r.group === "negative_control"));
 
         v3Headline = {
-            title: "v3 Uncontaminated Multi-Model Suite",
-            sub: `20 tasks (10 train + 10 locked holdout · N=3 · ${mainCombined.sessionRuns} live runs · 2026-12 USD)`,
+            title: "v3 Multi-Model Suite",
+            sub: `20 tasks (10 train + 10 locked holdout · ${mainCombined.trialInfo.label} · ${mainCombined.sessionRuns} live runs)`,
             groups: [
                 {
                     label: "API cost ($)",
@@ -706,7 +844,7 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
 
         v3ModelHeadline = {
             title: "v3 per-model API cost ($)",
-            sub: "N=3 medians across all 20 tasks (real 2026-12 USD)",
+            sub: `Historical medians across 20 tasks (${mainCombined.trialInfo.label} · 2026-12 USD)`,
             groups: v3Models.map((m) => ({
                 label: m.label,
                 baseline: fmtUsd(m.stats.plexerUsd),
@@ -725,7 +863,7 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         ];
         v3CategoryDetail = {
             title: "v3 by task category",
-            sub: "Zero pretraining exposure across 5 models (100 task medians)",
+            sub: `Zero pretraining exposure across ${v3Models.length} models (${mainCombined.count} task medians)`,
             groups: catSpecs
                 .map((cs) => {
                     const sub = v3AllRows.filter((r) => r.group === cs.key);
@@ -761,12 +899,63 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         }
     }
 
+    // Value Pillars suite (anonymized; tracked JSONs only unless --include-untracked)
+    const PILLARS_SPECS = [
+        { modelKey: "frontier-a-high", shortName: "Frontier-A High", compactName: "Frontier-A High", file: "results-pillars-frontier-a-high.json" },
+        { modelKey: "codex-tier-high", shortName: "Codex-Tier High", compactName: "Codex-Tier High", file: "results-pillars-codex-tier-high.json" },
+        { modelKey: "frontier-c-high", shortName: "Frontier-C High", compactName: "Frontier-C High", file: "results-pillars-frontier-c-high.json" },
+        { modelKey: "frontier-b-high", shortName: "Frontier-B High", compactName: "Frontier-B High", file: "results-pillars-frontier-b-high.json" },
+    ];
+    const pillarsModels = [];
+    for (const ps of PILLARS_SPECS) {
+        const pp = resolve(v3Dir, ps.file);
+        if (!canRead(pp, `v3/${ps.file}`)) continue;
+        const j = readJsonExact(pp);
+        const provState = checkProvenance(j, `v3/${ps.file}`);
+        const pairs = (j?.pairs || []).filter((p) => p.cold && p.plexer);
+        if (!pairs.length) continue;
+        const rows = pairs.map((p) => ({
+            id: p.taskId || p.id,
+            group: p.pillar || "pillars",
+            holdout: p.split === "holdout",
+            trialsCompleted: 1,
+            _pricingModel: ps.modelKey,
+            cold: { ...p.cold, totalMs: p.cold.wallTimeMs ?? p.cold.totalMs ?? 0, resolved: p.cold.passed },
+            plexer: { ...p.plexer, totalMs: p.plexer.wallTimeMs ?? p.plexer.totalMs ?? 0, resolved: p.plexer.passed },
+        }));
+        const st = summarizeTaskRows(rows, ps.modelKey);
+        pillarsModels.push({
+            ...ps,
+            versionTag: `${provState} · N=1`,
+            provState,
+            rows,
+            trials: 1,
+            stats: st,
+        });
+    }
+    const pillarsAllRows = pillarsModels.flatMap((m) => m.rows);
+    const pillarsSuite = {
+        models: pillarsModels,
+        allRows: pillarsAllRows,
+        combined: pillarsAllRows.length ? summarizeTaskRows(pillarsAllRows) : null,
+    };
+
+    if (strict && loadedLiveFiles === 0) {
+        strictErrors.push("no tracked live benchmark JSONs loaded");
+    }
+    if (strict && strictErrors.length > 0) {
+        throw new Error(`Strict benchmark chart validation failed (${strictErrors.length} issues):\n  - ${strictErrors.join("\n  - ")}`);
+    }
+    const allClean = loadedLiveFiles > 0 && dirtyOrLegacyFiles === 0;
+    const cleanSha = cleanShas.size === 1 ? [...cleanShas][0] : cleanShas.size > 1 ? `${[...cleanShas][0]}+` : null;
+
     const totalLiveSessions =
         (mainCombined?.sessionRuns || 0) +
         (stressSuite.combined?.sessionRuns || 0) +
         (realisticSuite.combined?.sessionRuns || 0) +
         (edgeSuite.combined?.sessionRuns || 0) +
         (peakSuite.combined?.sessionRuns || 0) +
+        (pillarsSuite.combined?.sessionRuns || 0) +
         (driftCombined?.sessionRuns || 0);
     const suiteCount = [
         mainCombined,
@@ -774,6 +963,7 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         realisticSuite.combined,
         edgeSuite.combined,
         peakSuite.combined,
+        pillarsSuite.combined,
         driftCombined,
     ].filter(Boolean).length;
 
@@ -782,8 +972,20 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         ? [v3CategoryDetail, ...(v3StressAblationDetail ? [v3StressAblationDetail] : []), ...(v2Detail ? [v2Detail] : []), COMPACTION_SUITE]
         : [...(v2Detail ? [v2Detail] : []), COMPACTION_SUITE];
 
+    const maxTrials = hasV3
+        ? Math.max(1, ...v3Models.map((m) => m.trials || 1))
+        : Math.max(1, ...v2Models.map((m) => m.trials || 1));
+    const trialBadge = hasV3
+        ? mainCombined?.usdCi && maxTrials >= 2
+            ? `${mainCombined?.trialInfo?.label || `N=${maxTrials}`} · 95% CI`
+            : `${mainCombined?.trialInfo?.label || `N=${maxTrials}`} (unreplicated)`
+        : maxTrials >= 2
+          ? `N=${maxTrials} · 95% CI`
+          : "N=1 (unreplicated)";
     return {
         hasV3,
+        warnings,
+        strictErrors,
         headlineSuites,
         detailSuites,
         v2Models,
@@ -797,11 +999,15 @@ export function buildBenchmarkData(benchDir = import.meta.dirname) {
         realisticSuite,
         edgeSuite,
         peakSuite,
+        pillarsSuite,
         driftModels,
         driftCombined,
         totalLiveSessions,
         suiteCount,
-        trialBadge: hasV3 ? "N=3 · 95% CI" : `N=${Math.max(1, ...v2Models.map((m) => m.trials || 1))} · 95% CI`,
+        maxTrials,
+        allClean,
+        cleanSha,
+        trialBadge,
         verificationBadge: hasV3 || v2Models.some((m) => m.useDocker) ? "exec-verified" : "rubric",
     };
 }
@@ -891,12 +1097,13 @@ function drawGroupHead(canvas, y, nBars, label, subLabel = "", versionTag = "") 
     canvas.groupIndex += 1;
 
     const mid = y + gh / 2;
-    const verSpan = versionTag ? `<tspan class="tm s85" font-weight="400" dx="4">${esc(versionTag)}</tspan>` : "";
-    if (subLabel) {
-        canvas.front.push(`<text x="${X0 - 12}" y="${(mid - 1).toFixed(1)}" class="tt b6 e s11">${esc(label)}${verSpan}</text>`);
-        canvas.front.push(`<text x="${X0 - 12}" y="${(mid + 10.5).toFixed(1)}" class="tm mono e s85">${esc(subLabel)}</text>`);
+    const shortVer = versionTag ? versionTag.replace(/pre-v4\.0\.0/g, "pre-v4") : "";
+    const combinedSub = [subLabel, shortVer].filter(Boolean).join(" · ");
+    if (combinedSub) {
+        canvas.front.push(`<text x="${X0 - 12}" y="${(mid - 1).toFixed(1)}" class="tt b6 e s11">${esc(label)}</text>`);
+        canvas.front.push(`<text x="${X0 - 12}" y="${(mid + 10.5).toFixed(1)}" class="tm mono e s83">${esc(combinedSub)}</text>`);
     } else {
-        canvas.front.push(`<text x="${X0 - 12}" y="${(mid + 4).toFixed(1)}" class="tt b6 e s11">${esc(label)}${verSpan}</text>`);
+        canvas.front.push(`<text x="${X0 - 12}" y="${(mid + 4).toFixed(1)}" class="tt b6 e s11">${esc(label)}</text>`);
     }
     return gh;
 }
@@ -985,7 +1192,7 @@ function drawHealthScoreSection(canvas, y) {
         canvas,
         y,
         "5-dimension health self-scan",
-        `0..100 objective score (longer = healthier) · ${m.healthSelfScore} (${m.healthSelfGrade}) in ${m.healthSelfSec} · 0 waived · ${m.healthPrecision} P/R · ${m.healthDiffMs} diff check`,
+        `0..100 objective score (longer = healthier) · ${m.healthSelfScore} (${m.healthSelfGrade}) in ${m.healthSelfSec} · 1 waived · ${m.healthPrecision} P/R · ${m.healthDiffMs} diff check`,
     );
 
     // Mini 0..100 scale tick header aligned to the health bars
@@ -1012,12 +1219,22 @@ function drawHealthScoreSection(canvas, y) {
     for (const d of dims) {
         const gh = drawGroupHead(canvas, y, 1, d.label, "");
         const w = (Math.max(0, Math.min(100, d.score)) / 100) * PLOT_W;
-        canvas.front.push(`<rect x="${X0}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${BAR_H}" rx="3" fill="${d.color}"/>`);
+        const barW = d.score > 0 ? w : 3;
+        canvas.front.push(`<rect x="${X0}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${BAR_H}" rx="3" fill="${d.color}"/>`);
         const ty = y + BAR_H - 3.6;
-        canvas.front.push(
-            `<text x="${X0 + 8}" y="${ty.toFixed(1)}" class="tw s93"><tspan class="b">${d.score.toFixed(1)} / 100</tspan>` +
-                `<tspan class="o9 s85" font-weight="400" dx="6">${esc(d.note)}</tspan></text>`,
-        );
+        const primary = `${d.score.toFixed(1)} / 100`;
+        const estLabel = primary.length * 5.8 + d.note.length * 4.9 + 24;
+        if (w >= estLabel) {
+            canvas.front.push(
+                `<text x="${X0 + 8}" y="${ty.toFixed(1)}" class="tw s93"><tspan class="b">${esc(primary)}</tspan>` +
+                    `<tspan class="o9 s85" font-weight="400" dx="6">${esc(d.note)}</tspan></text>`,
+            );
+        } else {
+            canvas.front.push(
+                `<text x="${(X0 + barW + 8).toFixed(1)}" y="${ty.toFixed(1)}" class="tt s93"><tspan class="b">${esc(primary)}</tspan>` +
+                    `<tspan class="tm s85" font-weight="400" dx="6">${esc(d.note)}</tspan></text>`,
+            );
+        }
         y += gh + 6;
     }
     return y + 4;
@@ -1052,9 +1269,11 @@ function computeHeadlineMetrics(data) {
     const wallRatio = main ? main.coldWallMs / Math.max(1e-6, main.plexerWallMs) : 1;
     const callsRatio = main ? main.coldCalls / Math.max(1e-6, main.plexerCalls) : 1;
 
-    const geoInputs = [costRatio, inputCostRatio, cumTokRatio, wallRatio, callsRatio, ...(driftMissRatio ? [driftMissRatio] : [])];
+    // Non-redundant hero geometric mean (cost, wall time, tool calls, drift miss rate) — no triple-weighting cost/tokens
+    const geoInputs = [costRatio, wallRatio, callsRatio, ...(driftMissRatio ? [driftMissRatio] : [])];
     const geoCold = Math.exp(geoInputs.reduce((a, v) => a + Math.log(Math.max(v, 1e-6)), 0) / geoInputs.length);
 
+    const driftSavesWord = (n) => `${n} ${n === 1 ? "save" : "saves"}`;
     const pillars = [];
     if (drift) {
         pillars.push({
@@ -1066,7 +1285,7 @@ function computeHeadlineMetrics(data) {
                     arm: "plexer",
                     val: drift.plexerMissPct,
                     primary: `plexer 1.0× (${drift.plexerMissPct.toFixed(0)}% miss)`,
-                    detail: `${drift.plexerCatchPct.toFixed(0)}% catch · ${drift.saves} saves · ${drift.regressions} regr · ${drift.plexerUnrelated} unrelated`,
+                    detail: `${drift.plexerCatchPct.toFixed(0)}% catch · ${driftSavesWord(drift.saves)} · ${drift.regressions} regr · USD ${fmtSigned(drift.usdDeltaPct)}`,
                 },
                 {
                     arm: "cold",
@@ -1141,7 +1360,7 @@ function computeHeadlineMetrics(data) {
                     arm: "plexer",
                     val: main.plexerWallMs,
                     delta: fmtSigned(main.wallDeltaPct),
-                    detail: `${fmtSec(main.plexerWallMs)} · ${main.count} task medians`,
+                    detail: `${fmtSec(main.plexerWallMs)} · ${main.count} ${data.maxTrials >= 2 ? "task medians" : "paired tasks"}`,
                 },
                 {
                     arm: "cold",
@@ -1173,9 +1392,9 @@ function computeHeadlineMetrics(data) {
     // Best single stress task + worst single stress task (for honest range callouts)
     const stressBestTask = stress?.spectrum ? `${stress.spectrum.bestId} ${fmtSigned(stress.spectrum.minDelta)}` : "";
     const stressWorstTask = stress?.spectrum ? `${stress.spectrum.worstId} ${fmtSigned(stress.spectrum.maxDelta)}` : "";
-    const neonStress = data.stressSuite?.models?.find((m) => m.modelKey === "neon-high");
-    const neonPeak = data.peakSuite?.models?.find((m) => m.modelKey === "neon-high");
-    const orchEdgeFloor = data.edgeSuite?.models?.find((m) => m.modelKey === "orch-neon-high-hydrogen-high")?.floorStats;
+    const frontierAStress = data.stressSuite?.models?.find((m) => m.modelKey === "frontier-a-high");
+    const frontierAPeak = data.peakSuite?.models?.find((m) => m.modelKey === "frontier-a-high");
+    const orchEdgeFloor = data.edgeSuite?.models?.find((m) => m.modelKey === "orch-frontier-a-c-high" || m.modelKey === "orch-frontier-a-b-high")?.floorStats;
 
     const peakFloor = [];
     if (stress) {
@@ -1193,25 +1412,25 @@ function computeHeadlineMetrics(data) {
                 {
                     arm: "cold",
                     val: stress.coldUsd,
-                    detail: `${fmtUsd(stress.coldUsd)}${neonStress ? ` · Neon ${fmtSigned(neonStress.stats.usdDeltaPct)}` : ""} · calls ${fmtSigned(stress.callsDeltaPct)}`,
+                    detail: `${fmtUsd(stress.coldUsd)}${frontierAStress ? ` · Frontier-A ${fmtSigned(frontierAStress.stats.usdDeltaPct)}` : ""} · calls ${fmtSigned(stress.callsDeltaPct)}`,
                 },
             ],
         });
     }
     if (peak) {
-        const neonPeakNote = neonPeak ? ` · Neon ${fmtSigned(neonPeak.stats.usdDeltaPct)} (${fmtSigned(neonPeak.stats.cumDeltaPct, 0)} tok)` : "";
+        const frontierAPeakNote = frontierAPeak ? ` · Frontier-A ${fmtSigned(frontierAPeak.stats.usdDeltaPct)} (${fmtSigned(frontierAPeak.stats.cumDeltaPct, 0)} tok)` : "";
         peakFloor.push({
             label: "peak · Peak K1-K8",
             baseline: fmtUsd(Math.min(peak.plexerUsd, peak.coldUsd)),
             color: CERULEAN,
             bars: peak.coldUsd < peak.plexerUsd
                 ? [
-                      { arm: "cold", val: peak.coldUsd, detail: `${fmtUsd(peak.coldUsd)} · ${peak.sessionRuns} runs${neonPeakNote}` },
+                      { arm: "cold", val: peak.coldUsd, detail: `${fmtUsd(peak.coldUsd)} · ${peak.sessionRuns} runs${frontierAPeakNote}` },
                       { arm: "plexer", val: peak.plexerUsd, delta: fmtSigned(peak.usdDeltaPct), detail: `${fmtUsd(peak.plexerUsd)} · in$ ${fmtSigned(peak.inputUsdDeltaPct)} · tok ${fmtSigned(peak.cumDeltaPct)} · calls ${fmtSigned(peak.callsDeltaPct)}` },
                   ]
                 : [
                       { arm: "plexer", val: peak.plexerUsd, delta: fmtSigned(peak.usdDeltaPct), detail: `${fmtUsd(peak.plexerUsd)} · in$ ${fmtSigned(peak.inputUsdDeltaPct)} · tok ${fmtSigned(peak.cumDeltaPct)} · calls ${fmtSigned(peak.callsDeltaPct)}` },
-                      { arm: "cold", val: peak.coldUsd, detail: `${fmtUsd(peak.coldUsd)} · ${peak.sessionRuns} runs${neonPeakNote}` },
+                      { arm: "cold", val: peak.coldUsd, detail: `${fmtUsd(peak.coldUsd)} · ${peak.sessionRuns} runs${frontierAPeakNote}` },
                   ],
         });
     }
@@ -1272,7 +1491,7 @@ function computeHeadlineMetrics(data) {
                           arm: "plexer",
                           val: nc.plexerUsd,
                           delta: fmtSigned(nc.usdDeltaPct),
-                          detail: `${fmtUsd(nc.plexerUsd)} · 0 B Turn-0${stressWorstTask ? ` · worst stress ${stressWorstTask}` : ""}`,
+                          detail: `${fmtUsd(nc.plexerUsd)} · 0 B Turn-0 · post-T1 ${fmtSigned(nc.postT1DeltaPct)}`,
                       },
                   ]
                 : [
@@ -1301,10 +1520,13 @@ function renderSmallV4Chart(data, theme = "light") {
     const canvas = makeCanvas();
     const { geoCold, geoCount, pillars, peakFloor } = computeHeadlineMetrics(data);
 
+    const cleanTag = data.allClean
+        ? `clean ${data.cleanSha || "v4.0.0"} · gitDirty=false`
+        : "pre-v4.0.0 historical · pending clean re-run";
     const axisTop = drawHeader(
         canvas,
-        "Plexer v4 benchmark",
-        `${data.totalLiveSessions.toLocaleString("en-US")} live paired sessions · ${data.suiteCount} suites · ${data.trialBadge} · ${data.verificationBadge} · shorter = better`,
+        data.allClean ? `Plexer v${PKG_VERSION} benchmark` : `Plexer v${PKG_VERSION} benchmark (pre-v4.0.0 historical)`,
+        `${data.totalLiveSessions.toLocaleString("en-US")} paired sessions · ${data.suiteCount} suites · ${data.v3Models.length} models · ${data.trialBadge} · ${cleanTag}`,
     );
 
     let y = drawHero(
@@ -1312,7 +1534,8 @@ function renderSmallV4Chart(data, theme = "light") {
         t,
         axisTop,
         geoCold,
-        `over ${geoCount} headline pillars · Drift misses, API $, input token $, input tokens, wall & calls`,
+        `over ${geoCount} non-redundant pillars · API $, wall time, calls & Drift misses`,
+        "4.0.0",
     );
 
     y += 10;
@@ -1320,7 +1543,7 @@ function renderSmallV4Chart(data, theme = "light") {
         canvas,
         y,
         "headline pillars",
-        `v3 Main (${data.mainCombined?.sessionRuns || 600} runs) + Cross-Artifact Drift (${data.driftCombined?.sessionRuns || 160} runs) · 100/100 Main pass`,
+        `v3 Main (${data.mainCombined?.sessionRuns || 0} runs) + Cross-Artifact Drift (${data.driftCombined?.sessionRuns || 0} runs) · ${data.mainCombined?.plexerPass || 0}/${data.mainCombined?.count || 0} Main pass`,
     );
     for (const g of pillars) {
         y = drawPairedGroup(canvas, t, y, g);
@@ -1341,17 +1564,23 @@ function renderSmallV4Chart(data, theme = "light") {
 
     const gridBottom = y - GROUP_PAD + 4;
     const totalH = Math.ceil(y + 58);
+    const footerLine1 = data.allClean
+        ? `Clean v${PKG_VERSION} paired live A/B runs on commit ${data.cleanSha || "HEAD"} (gitDirty=false, anonymized model labels) · normalized per row to best arm (1.0×).`
+        : "Pre-v4.0.0 historical tracked runs (pending clean v4.0.0 live A/B re-run; anonymized model labels) · normalized per row to best arm (1.0×).";
+    const footerLine2 = `Faded bars exceed ${MAX_REL}× (true multiple labeled) · 2026-12 USD/1M (full API $ incl. thinking + input-only $) · ${data.maxTrials >= 2 ? "bootstrap 95% CIs rendered per model" : "per-suite min..max ranges rendered"}.`;
     const footer = renderFooter(totalH, [
-        "Procedural + obfuscated OSS repos (50/50 counterbalanced, 32-hex nonce isolation, held-out runtime tests) · normalized per row to best arm (1.0×).",
-        `Faded bars exceed ${MAX_REL}× (true multiple labeled) · 2026-12 USD/1M (full API $ incl. thinking + input-only token $) · Gemini 4 (v4.0) + Claude 5.5 (v3.4).`,
-        `Full per-model, ${data.suiteCount}-suite, token-cost, Drift, 5-dimension Health, AST refactor, and $0 offline engine breakdown in bench/README.md.`,
+        footerLine1,
+        footerLine2,
+        `Full per-model, ${data.suiteCount}-suite, Drift, 5-dimension Health, AST refactor, and $0 offline engine breakdown in bench/README.md.`,
     ]);
 
     return wrapSvg(
         canvas.behind.join("") + renderGrid(axisTop + 2, gridBottom) + canvas.front.join("") + footer,
         totalH,
         theme,
-        `Plexer v4 Benchmark Summary across ${data.totalLiveSessions.toLocaleString("en-US")} live paired sessions covering Drift misses, full API cost, input token cost, cumulative input tokens, wall time, tool calls, and peak vs. low-end floor workloads`,
+        data.allClean
+            ? `Plexer v${PKG_VERSION} Benchmark Summary (${data.totalLiveSessions.toLocaleString("en-US")} paired live sessions across ${data.suiteCount} suites)`
+            : `Plexer v${PKG_VERSION} Benchmark Summary (pre-v4.0.0 historical tracked runs across ${data.totalLiveSessions.toLocaleString("en-US")} sessions, pending clean v4.0.0 live A/B re-run)`,
     );
 }
 
@@ -1360,12 +1589,15 @@ function renderSmallV4Chart(data, theme = "light") {
 function modelCostGroup(m, idx, extraBuilder) {
     const st = m.stats;
     const bestIsCold = st.coldUsd < st.plexerUsd;
+    const ciStr = st.usdCi && st.count >= 2 && !st.trialInfo?.isMixed && (st.trialInfo?.uniformN ?? 1) >= 2
+        ? `CI95 [${st.usdCi.ciLow >= 0 ? "+" : ""}${st.usdCi.ciLow.toFixed(0)},${st.usdCi.ciHigh >= 0 ? "+" : ""}${st.usdCi.ciHigh.toFixed(0)}%]`
+        : "";
     const rangeStr = st.spectrum
         ? `range ${fmtSigned(st.spectrum.minDelta, 0)}..${fmtSigned(st.spectrum.maxDelta, 0)}`
         : "";
     const plexerDetail = extraBuilder
         ? extraBuilder(m, st, rangeStr)
-        : `${fmtUsd(st.plexerUsd)} · in$ ${fmtSigned(st.inputUsdDeltaPct, 0)} · tok ${fmtSigned(st.cumDeltaPct, 0)} · calls ${fmtSigned(st.callsDeltaPct, 0)}${rangeStr ? ` · ${rangeStr}` : ""}`;
+        : `${fmtUsd(st.plexerUsd)} · in$ ${fmtSigned(st.inputUsdDeltaPct, 0)} · tok ${fmtSigned(st.cumDeltaPct, 0)}${ciStr ? ` · ${ciStr}` : rangeStr ? ` · ${rangeStr}` : ""}`;
     const coldDetail = `${fmtUsd(st.coldUsd)} · ${fmtTok(st.coldCum)} · wall ${fmtSec(st.coldWallMs)} · ${st.coldCalls} calls`;
     const plexerBar = { arm: "plexer", val: st.plexerUsd, delta: fmtSigned(st.usdDeltaPct), detail: plexerDetail };
     const coldBar = { arm: "cold", val: st.coldUsd, detail: coldDetail };
@@ -1383,10 +1615,13 @@ function renderFullV4Chart(data, theme = "light") {
     const canvas = makeCanvas();
     const { geoCold, geoCount, pillars } = computeHeadlineMetrics(data);
 
+    const cleanTag = data.allClean
+        ? `clean ${data.cleanSha || "v4.0.0"} · gitDirty=false`
+        : "pre-v4.0.0 historical · pending clean re-run";
     const axisTop = drawHeader(
         canvas,
-        "Plexer v4 full benchmark",
-        `${data.totalLiveSessions.toLocaleString("en-US")} live paired sessions · ${data.suiteCount} suites · ${data.trialBadge} · ${data.verificationBadge} · shorter = better`,
+        data.allClean ? `Plexer v${PKG_VERSION} full benchmark` : `Plexer v${PKG_VERSION} full benchmark (pre-v4.0.0 historical)`,
+        `${data.totalLiveSessions.toLocaleString("en-US")} paired sessions · ${data.suiteCount} suites · ${data.v3Models.length} models · ${data.trialBadge} · ${cleanTag}`,
     );
 
     let y = drawHero(
@@ -1394,7 +1629,8 @@ function renderFullV4Chart(data, theme = "light") {
         t,
         axisTop,
         geoCold,
-        `over ${geoCount} headline pillars · Drift misses, API $, input token $, input tokens, wall & calls`,
+        `over ${geoCount} non-redundant pillars · API $, wall time, calls & Drift misses`,
+        "4.0.0",
     );
 
     // 1. Headline Pillars (shared with chart-small)
@@ -1403,7 +1639,7 @@ function renderFullV4Chart(data, theme = "light") {
         canvas,
         y,
         "headline pillars",
-        `v3 Main (${data.mainCombined?.sessionRuns || 600} runs) + Cross-Artifact Drift (${data.driftCombined?.sessionRuns || 160} runs) · 100/100 Main pass`,
+        `v3 Main (${data.mainCombined?.sessionRuns || 0} runs) + Cross-Artifact Drift (${data.driftCombined?.sessionRuns || 0} runs) · ${data.mainCombined?.plexerPass || 0}/${data.mainCombined?.count || 0} Main pass`,
     );
     for (const g of pillars) {
         y = drawPairedGroup(canvas, t, y, g);
@@ -1418,7 +1654,7 @@ function renderFullV4Chart(data, theme = "light") {
         canvas,
         y,
         "v3 Main per-model API cost ($)",
-        `20 tasks (10 train + 10 locked holdout) · N=3 · ${data.mainCombined?.sessionRuns || 600} runs · 100/100 pass`,
+        `20 tasks (10 train + 10 locked holdout) · ${data.v3Models.length} models · ${data.mainCombined?.sessionRuns || 0} runs · ${data.mainCombined?.plexerPass || 0}/${data.mainCombined?.count || 0} pass`,
     );
     for (let i = 0; i < data.v3Models.length; i++) {
         y = drawPairedGroup(canvas, t, y, modelCostGroup(data.v3Models[i], i));
@@ -1432,6 +1668,7 @@ function renderFullV4Chart(data, theme = "light") {
             data.realisticSuite?.combined ? { label: "Realistic (R1-R6)", st: data.realisticSuite.combined, color: VIOLET } : null,
             data.edgeSuite?.combined ? { label: "Edge (E1-E6)", st: data.edgeSuite.combined, color: OCHRE } : null,
             data.peakSuite?.combined ? { label: "Peak (K1-K8)", st: data.peakSuite.combined, color: CRIMSON } : null,
+            data.pillarsSuite?.combined ? { label: "Pillars (PL1-PL12)", st: data.pillarsSuite.combined, color: "url(#hatch-cerulean)" } : null,
         ].filter(Boolean);
         if (tokenSuites.length > 0) {
             y += 8;
@@ -1444,11 +1681,12 @@ function renderFullV4Chart(data, theme = "light") {
             for (const ts of tokenSuites) {
                 const st = ts.st;
                 const bestIsCold = st.coldCum < st.plexerCum;
+                const postT1Part = st.coldPostT1 > 0 || st.plexerPostT1 > 0 ? ` · post-T1 ${fmtSigned(st.postT1DeltaPct)}` : "";
                 const pBar = {
                     arm: "plexer",
                     val: st.plexerCum,
                     delta: fmtSigned(st.cumDeltaPct),
-                    detail: `${fmtTok(st.plexerCum)} · in$ ${fmtSigned(st.inputUsdDeltaPct)} (${fmtUsd(st.plexerInputUsd)}) · full$ ${fmtSigned(st.usdDeltaPct)} · post-T1 ${fmtSigned(st.postT1DeltaPct)}`,
+                    detail: `${fmtTok(st.plexerCum)} · in$ ${fmtSigned(st.inputUsdDeltaPct)} (${fmtUsd(st.plexerInputUsd)}) · full$ ${fmtSigned(st.usdDeltaPct)}${postT1Part}`,
                 };
                 const cBar = {
                     arm: "cold",
@@ -1472,7 +1710,7 @@ function renderFullV4Chart(data, theme = "light") {
             canvas,
             y,
             "v3 Main by task category",
-            "0% pretraining procedural + obfuscated OSS + 3-turn resume + negative controls (100 medians)",
+            `0% pretraining procedural + obfuscated OSS + 3-turn resume + negative controls (${data.mainCombined?.count || 0} ${data.maxTrials >= 2 ? "medians" : "paired tasks"})`,
         );
         const catColorMap = {
             procedural: CERULEAN,
@@ -1511,7 +1749,7 @@ function renderFullV4Chart(data, theme = "light") {
             canvas,
             y,
             "Middleware Stress Suite (S1-S6)",
-            `N=3 · ${data.stressSuite.combined.sessionRuns} runs · noisy tests, 12-file renames, 850L file · S4 Luau rename is floor outlier`,
+            `${data.stressSuite.combined.trialInfo.label} · ${data.stressSuite.combined.sessionRuns} runs · noisy tests, 12-file renames, 850L file · S4 Luau rename is floor outlier`,
         );
         for (let i = 0; i < data.stressSuite.models.length; i++) {
             y = drawPairedGroup(canvas, t, y, modelCostGroup(data.stressSuite.models[i], i));
@@ -1525,7 +1763,7 @@ function renderFullV4Chart(data, theme = "light") {
             canvas,
             y,
             "Realistic Workflow Suite (R1-R6)",
-            `N=3 · ${data.realisticSuite.combined.sessionRuns} runs · exploratory /plan traces, read-only review shards, 2-turn feature+refactor`,
+            `${data.realisticSuite.combined.trialInfo.label} · ${data.realisticSuite.combined.sessionRuns} runs · exploratory /plan traces, read-only review shards, 2-turn feature+refactor`,
         );
         for (let i = 0; i < data.realisticSuite.models.length; i++) {
             y = drawPairedGroup(canvas, t, y, modelCostGroup(data.realisticSuite.models[i], i));
@@ -1539,7 +1777,7 @@ function renderFullV4Chart(data, theme = "light") {
             canvas,
             y,
             "Edge-Spectrum Suite (E1-E6)",
-            `N=3 · ${data.edgeSuite.combined.sessionRuns} runs · E1-E3 low-end floor (tiny/greenfield/cold build) vs. E4-E6 peak (move/health/drift)`,
+            `${data.edgeSuite.combined.trialInfo.label} · ${data.edgeSuite.combined.sessionRuns} runs · E1-E3 low-end floor (tiny/greenfield/cold build) vs. E4-E6 peak (move/health/drift)`,
         );
         for (let i = 0; i < data.edgeSuite.models.length; i++) {
             const m = data.edgeSuite.models[i];
@@ -1589,34 +1827,48 @@ function renderFullV4Chart(data, theme = "light") {
             canvas,
             y,
             "Peak Live Suite (K1-K8)",
-            `N=${data.peakSuite.models[0]?.trials || 3} · ${data.peakSuite.combined.sessionRuns} runs · 30-caller AST refactor, impact test, 6-hop trace, health split, 28-caller move, polyglot workspace, 8-turn, LSP`,
+            `${data.peakSuite.combined.sessionRuns} runs · 30-caller AST refactor, impact test, 6-hop trace, health split, 28-caller move, polyglot workspace, 8-turn, LSP`,
         );
         for (let i = 0; i < data.peakSuite.models.length; i++) {
             y = drawPairedGroup(canvas, t, y, modelCostGroup(data.peakSuite.models[i], i));
         }
     }
 
-    // 7. Cross-Artifact Drift Miss Rate (D1-D12 + DNC1-DNC4)
+    // 6c. Value Pillars Suite (PL1-PL12)
+    if (data.pillarsSuite?.models?.length) {
+        y += 8;
+        y = drawSectionHead(
+            canvas,
+            y,
+            "Value Pillars Suite (PL1-PL12)",
+            `${data.pillarsSuite.combined.sessionRuns} runs · 6 disjoint pillars (large trace, wide blast, full anti-drift, 3-turn session, noisy exec, zero-drag NC)`,
+        );
+        for (let i = 0; i < data.pillarsSuite.models.length; i++) {
+            y = drawPairedGroup(canvas, t, y, modelCostGroup(data.pillarsSuite.models[i], i));
+        }
+    }
+
+    // 7. Cross-Artifact Drift Miss Rate (Classic D1-D12 + Hard DH1-DH12 + NCs)
     if (data.driftModels?.length) {
         y += 8;
         y = drawSectionHead(
             canvas,
             y,
-            "Cross-Artifact Drift Miss Rate (D1-D12 + DNC1-DNC4)",
-            `${data.driftCombined.sessionRuns} runs · ${data.driftCombined.saves} saves · ${data.driftCombined.regressions} regressions · ${data.driftCombined.plexerUnrelated} unrelated edits · shorter = fewer bugs missed`,
+            "Cross-Artifact Drift Miss Rate (Classic + Hard)",
+            `${data.driftCombined.sessionRuns} runs · ${data.driftCombined.saves} saves · ${data.driftCombined.regressions} regressions · ${data.driftCombined.plexerUnrelated} vs ${data.driftCombined.coldUnrelated} cold extra edits · shorter = fewer bugs missed`,
         );
         for (let i = 0; i < data.driftModels.length; i++) {
             const dm = data.driftModels[i];
             const zeroPlexerMiss = dm.plexerMissCount === 0;
             const normBase = zeroPlexerMiss ? 100 / Math.max(1, dm.driftCount) : Math.min(dm.plexerMissPct, dm.coldMissPct);
-            const saveText = dm.saves > 0 ? `+${dm.saves} saves` : "0 saves";
+            const saveText = dm.saves > 0 ? `+${dm.saves} ${dm.saves === 1 ? "save" : "saves"}` : "0 saves";
             const usdText = `USD ${fmtSigned(dm.usdDeltaPct)} · wall ${fmtSigned(dm.wallDeltaPct)}`;
             const pBar = zeroPlexerMiss
                 ? {
                       arm: "plexer",
                       val: 0,
                       zeroCap: true,
-                      primary: "plexer 0% miss (100% catch)",
+                      primary: `plexer 0% miss (0/${dm.driftCount})`,
                       detail: `${saveText} · ${usdText}`,
                   }
                 : {
@@ -1625,7 +1877,7 @@ function renderFullV4Chart(data, theme = "light") {
                       primary: `plexer ${fmtMult(dm.plexerMissPct / normBase)} (${dm.plexerMissPct.toFixed(0)}% miss)`,
                       detail: `${dm.plexerCatchPct.toFixed(0)}% catch · ${saveText} · ${usdText}`,
                   };
-            const coldRel = dm.coldMissPct / Math.max(normBase, 1e-9);
+            const coldRel = zeroPlexerMiss ? Math.min(MAX_REL, dm.coldMissPct / Math.max(normBase, 1e-9)) : dm.coldMissPct / Math.max(normBase, 1e-9);
             const cBar = {
                 arm: "cold",
                 val: dm.coldMissPct,
@@ -1660,7 +1912,7 @@ function renderFullV4Chart(data, theme = "light") {
             canvas,
             y,
             "$0 offline engine & AST refactor",
-            `${m.offlineGates} offline gates PASS (npm run eval:zero) · shim ${m.shimP50Ms} · hook p95 ${m.warmHookP95Ms} · 25k ask ${m.scale25kAskP50Ms} · excluded from live geomean`,
+            `Verified checkout measurements (see bench/README.md) · hook p95 ${m.warmHookP95Ms} · 25k ask ${m.scale25kAskP50Ms} · excluded from live geomean`,
         );
         const offlineGroups = [
             {
@@ -1692,11 +1944,20 @@ function renderFullV4Chart(data, theme = "light") {
             },
             {
                 label: "50k-node viz wire",
-                baseline: `${m.viz50kFilesMs} p95`,
+                baseline: `${m.viz50kGzipPct} gzip`,
                 color: CRIMSON,
                 bars: [
-                    { arm: "plexer", val: 1, delta: m.viz50kGzipPct, detail: `gzip payload · files ${m.viz50kFilesMs} · syms ${m.viz50kSymsMs} p95` },
-                    { arm: "cold", val: m.viz50kGzipRatio, detail: `uncompressed JSON · ${m.extractSuites} langs ${m.extractF1} F1` },
+                    { arm: "plexer", val: 1, delta: m.viz50kGzipPct, detail: "gzip columnar payload (304 cache enabled)" },
+                    { arm: "cold", val: m.viz50kGzipRatio, detail: `uncompressed JSON · ${m.viz50kGzipRatio.toFixed(1)}× larger wire size` },
+                ],
+            },
+            {
+                label: "50k-node viz latency",
+                baseline: `${m.viz50kFilesMs} p95`,
+                color: OCHRE,
+                bars: [
+                    { arm: "plexer", val: parseFloat(m.viz50kFilesMs) || 1, hideMult: true, primary: `files p95 ${m.viz50kFilesMs}`, detail: `symbols p95 ${m.viz50kSymsMs}` },
+                    { arm: "cold", val: parseFloat(m.viz50kSymsMs) || 1, hideMult: true, primary: `symbols p95 ${m.viz50kSymsMs}`, detail: `${m.extractSuites} extract suites · ${m.extractF1} F1` },
                 ],
             },
         ];
@@ -1744,16 +2005,20 @@ function renderFullV4Chart(data, theme = "light") {
 
     const totalH = Math.ceil(y + 58);
     const footer = renderFooter(totalH, [
-        "Pricing: 2026-12 USD/1M incl. thinking (Neon $3/$0.15/$15 · Hydrogen $1.50/$0.075/$7.50 · Opus 5.5 $4/$0.20/$20 · Sonnet 5.5 $2/$0.10/$10).",
-        `Faded bars exceed ${MAX_REL}× (true multiple labeled) · 50/50 counterbalanced w/ 32-hex nonce isolation · 0 PreToolUse protojson errors.`,
-        "Canonical JSONs in bench/v3/ & bench/v3/ablations/ · archived v3.4 Gemini runs in bench/archive/v3.4/ · regenerate via npm run bench:chart.",
+        "Pricing: 2026-12 USD/1M incl. thinking (Frontier-A $3/$0.15/$15 · Frontier-C $1.50/$0.075/$7.50 · Orchestrator A->C per-step split).",
+        data.allClean
+            ? `Faded bars exceed ${MAX_REL}× (true multiple labeled) · clean v${PKG_VERSION} commit ${data.cleanSha || "HEAD"} (gitDirty=false) · lower is better.`
+            : `Faded bars exceed ${MAX_REL}× (true multiple labeled) · pre-v4.0.0 historical tracked runs (pending clean v4.0.0 live A/B re-run).`,
+        "Tracked JSONs in bench/v3/ & bench/v3/ablations/ · regenerate via npm run bench:chart (--strict enforces tracked clean JSONs).",
     ]);
 
     return wrapSvg(
         canvas.behind.join("") + renderGrid(axisTop + 2, gridBottom) + canvas.front.join("") + footer,
         totalH,
         theme,
-        `Plexer v4 Full Multi-Suite Benchmark Breakdown across ${data.totalLiveSessions.toLocaleString("en-US")} live paired sessions and ${OFFLINE_ZERO_METRICS.offlineGates} offline $0 engine gates`,
+        data.allClean
+            ? `Plexer v${PKG_VERSION} Benchmark Breakdown (${data.totalLiveSessions.toLocaleString("en-US")} paired live sessions across ${data.suiteCount} suites)`
+            : `Plexer v${PKG_VERSION} Benchmark Breakdown (pre-v4.0.0 historical tracked runs across ${data.totalLiveSessions.toLocaleString("en-US")} sessions, pending clean v4.0.0 re-run)`,
     );
 }
 
@@ -1804,7 +2069,7 @@ function renderLegacyV2Fallback(data, theme = "light") {
 
 export function renderChart(includeDetail, benchDir = import.meta.dirname, opts = {}) {
     const theme = opts.theme || "light";
-    const data = buildBenchmarkData(benchDir);
+    const data = buildBenchmarkData(benchDir, opts);
     if (!data.hasV3) return renderLegacyV2Fallback(data, theme);
     return includeDetail ? renderFullV4Chart(data, theme) : renderSmallV4Chart(data, theme);
 }
@@ -1814,14 +2079,21 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
         const i = process.argv.indexOf(flag);
         return i >= 0 && process.argv[i + 1] ? resolve(process.argv[i + 1]) : dflt;
     };
+    const strict = process.argv.includes("--strict");
+    const includeUntracked = process.argv.includes("--include-untracked");
     const benchDir = argVal("--bench-dir", import.meta.dirname);
     const outDir = argVal("--out-dir", import.meta.dirname);
     mkdirSync(outDir, { recursive: true });
 
-    const smallLight = renderChart(false, benchDir, { theme: "light" });
-    const smallDark = renderChart(false, benchDir, { theme: "dark" });
-    const fullLight = renderChart(true, benchDir, { theme: "light" });
-    const fullDark = renderChart(true, benchDir, { theme: "dark" });
+    const chartOpts = { strict, includeUntracked };
+    const data = buildBenchmarkData(benchDir, chartOpts);
+    if (!strict && data.warnings?.length) {
+        console.error(`[bench:chart] ${data.warnings.length} warning(s) (pass --strict to fail):\n  - ${data.warnings.slice(0, 12).join("\n  - ")}${data.warnings.length > 12 ? `\n  ... (+${data.warnings.length - 12} more)` : ""}`);
+    }
+    const smallLight = !data.hasV3 ? renderLegacyV2Fallback(data, "light") : renderSmallV4Chart(data, "light");
+    const smallDark = !data.hasV3 ? renderLegacyV2Fallback(data, "dark") : renderSmallV4Chart(data, "dark");
+    const fullLight = !data.hasV3 ? renderLegacyV2Fallback(data, "light") : renderFullV4Chart(data, "light");
+    const fullDark = !data.hasV3 ? renderLegacyV2Fallback(data, "dark") : renderFullV4Chart(data, "dark");
 
     writeFileSync(resolve(outDir, "chart.svg"), fullLight, "utf8");
     writeFileSync(resolve(outDir, "chart-dark.svg"), fullDark, "utf8");

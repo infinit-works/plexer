@@ -4,28 +4,21 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const BASE_AGY_MODELS = {
-    "neon-low": { model: "gemini-4-neon-low", effort: "low" },
-    "neon-medium": { model: "gemini-4-neon-medium", effort: "medium" },
-    "neon-high": { model: "gemini-4-neon-high", effort: "high" },
-    "neon-xhigh": { model: "gemini-4-neon-xhigh", effort: "xhigh" },
-    "gemini-4-neon-low": { model: "gemini-4-neon-low", effort: "low" },
-    "gemini-4-neon-medium": { model: "gemini-4-neon-medium", effort: "medium" },
-    "gemini-4-neon-high": { model: "gemini-4-neon-high", effort: "high" },
-    "gemini-4-neon-xhigh": { model: "gemini-4-neon-xhigh", effort: "xhigh" },
-    "carbon-low": { model: "gemini-4-carbon-low", effort: "low" },
-    "carbon-medium": { model: "gemini-4-carbon-medium", effort: "medium" },
-    "carbon-high": { model: "gemini-4-carbon-high", effort: "high" },
-    "gemini-4-carbon-low": { model: "gemini-4-carbon-low", effort: "low" },
-    "gemini-4-carbon-medium": { model: "gemini-4-carbon-medium", effort: "medium" },
-    "gemini-4-carbon-high": { model: "gemini-4-carbon-high", effort: "high" },
-    "hydrogen-low": { model: "gemini-4-hydrogen-low", effort: "low" },
-    "hydrogen-medium": { model: "gemini-4-hydrogen-medium", effort: "medium" },
-    "hydrogen-high": { model: "gemini-4-hydrogen-high", effort: "high" },
-    "hydrogen-xhigh": { model: "gemini-4-hydrogen-xhigh", effort: "xhigh" },
-    "gemini-4-hydrogen-low": { model: "gemini-4-hydrogen-low", effort: "low" },
-    "gemini-4-hydrogen-medium": { model: "gemini-4-hydrogen-medium", effort: "medium" },
-    "gemini-4-hydrogen-high": { model: "gemini-4-hydrogen-high", effort: "high" },
-    "gemini-4-hydrogen-xhigh": { model: "gemini-4-hydrogen-xhigh", effort: "xhigh" },
+    "frontier-a-low": { model: "frontier-a-low", effort: "low" },
+    "frontier-a-medium": { model: "frontier-a-medium", effort: "medium" },
+    "frontier-a-high": { model: "frontier-a-high", effort: "high" },
+    "frontier-a-xhigh": { model: "frontier-a-xhigh", effort: "xhigh" },
+    "frontier-d-low": { model: "frontier-d-low", effort: "low" },
+    "frontier-d-medium": { model: "frontier-d-medium", effort: "medium" },
+    "frontier-d-high": { model: "frontier-d-high", effort: "high" },
+    "frontier-b-low": { model: "frontier-b-low", effort: "low" },
+    "frontier-b-medium": { model: "frontier-b-medium", effort: "medium" },
+    "frontier-b-high": { model: "frontier-b-high", effort: "high" },
+    "frontier-b-xhigh": { model: "frontier-b-xhigh", effort: "xhigh" },
+    "frontier-c-low": { model: "frontier-c-low", effort: "low" },
+    "frontier-c-medium": { model: "frontier-c-medium", effort: "medium" },
+    "frontier-c-high": { model: "frontier-c-high", effort: "high" },
+    "frontier-c-xhigh": { model: "frontier-c-xhigh", effort: "xhigh" },
     sonnet: { model: "claude-sonnet-5-5-medium", effort: "medium" },
     "sonnet-agy": { model: "claude-sonnet-5-5-medium", effort: "medium" },
     "sonnet-5-5": { model: "claude-sonnet-5-5-high", effort: "high" },
@@ -38,70 +31,157 @@ export const BASE_AGY_MODELS = {
     "opus-5-5-high": { model: "claude-opus-5-5-high", effort: "high" },
     "claude-opus-5-5-high": { model: "claude-opus-5-5-high", effort: "high" },
     "claude-opus-5-5-medium": { model: "claude-opus-5-5-medium", effort: "medium" },
-    "orch-neon-high-hydrogen-high": {
-        model: "gemini-pro-orchestrator-neon",
+    "orch-frontier-a-c-high": {
+        model: "orchestrator-frontier-a",
         effort: null,
         isOrchestrator: true,
         orchestrator: {
-            planner: "gemini-4-neon-high",
-            executor: "gemini-4-hydrogen-high",
+            planner: "frontier-a-high",
+            executor: "frontier-c-high",
         },
     },
-    "orch-neon-high": {
-        model: "gemini-pro-orchestrator-neon",
+    "orch-frontier-a-b-high": {
+        model: "orchestrator-frontier-a",
         effort: null,
         isOrchestrator: true,
         orchestrator: {
-            planner: "gemini-4-neon-high",
-            executor: "gemini-4-hydrogen-high",
+            planner: "frontier-a-high",
+            executor: "frontier-b-high",
         },
     },
-    "orch-neon": {
-        model: "gemini-pro-orchestrator-neon",
+    "orch-frontier-a-high": {
+        model: "orchestrator-frontier-a",
         effort: null,
         isOrchestrator: true,
         orchestrator: {
-            planner: "gemini-4-neon-high",
-            executor: "gemini-4-hydrogen-high",
+            planner: "frontier-a-high",
+            executor: "frontier-b-high",
         },
     },
-    "orch-neon-high-hydrogen-xhigh": {
-        model: "gemini-pro-orchestrator-neon",
+    "orch-frontier-a": {
+        model: "orchestrator-frontier-a",
         effort: null,
         isOrchestrator: true,
         orchestrator: {
-            planner: "gemini-4-neon-high",
-            executor: "gemini-4-hydrogen-xhigh",
+            planner: "frontier-a-high",
+            executor: "frontier-b-high",
         },
     },
-    "orch-neon-h-xh": {
-        model: "gemini-pro-orchestrator-neon",
+    "orch-frontier-a-high-b-xhigh": {
+        model: "orchestrator-frontier-a",
         effort: null,
         isOrchestrator: true,
         orchestrator: {
-            planner: "gemini-4-neon-high",
-            executor: "gemini-4-hydrogen-xhigh",
+            planner: "frontier-a-high",
+            executor: "frontier-b-xhigh",
         },
     },
-    "orch-neon-xhigh-hydrogen-xhigh": {
-        model: "gemini-pro-orchestrator-neon",
+    "orch-frontier-a-h-b-xh": {
+        model: "orchestrator-frontier-a",
         effort: null,
         isOrchestrator: true,
         orchestrator: {
-            planner: "gemini-4-neon-xhigh",
-            executor: "gemini-4-hydrogen-xhigh",
+            planner: "frontier-a-high",
+            executor: "frontier-b-xhigh",
         },
     },
-    "orch-neon-xhigh": {
-        model: "gemini-pro-orchestrator-neon",
+    "orch-frontier-a-b-xhigh": {
+        model: "orchestrator-frontier-a",
         effort: null,
         isOrchestrator: true,
         orchestrator: {
-            planner: "gemini-4-neon-xhigh",
-            executor: "gemini-4-hydrogen-xhigh",
+            planner: "frontier-a-xhigh",
+            executor: "frontier-b-xhigh",
+        },
+    },
+    "orch-frontier-a-xhigh": {
+        model: "orchestrator-frontier-a",
+        effort: null,
+        isOrchestrator: true,
+        orchestrator: {
+            planner: "frontier-a-xhigh",
+            executor: "frontier-b-xhigh",
         },
     },
 };
+
+let cachedModelMapRaw = null;
+let cachedModelMap = null;
+
+/**
+ * Parse optional runtime model map from `PLEXER_BENCH_MODEL_MAP` (JSON object).
+ * Maps anonymized public aliases (e.g. `frontier-a-high`) to local provider CLI
+ * identifiers at spawn time and reverses them when recording transcripts or pricing.
+ * Values may be either a string or `{ cli: string, aliases?: string[] }`.
+ */
+export function parseRuntimeModelMap(env = process.env) {
+    const raw = typeof env?.PLEXER_BENCH_MODEL_MAP === "string" ? env.PLEXER_BENCH_MODEL_MAP.trim() : "";
+    if (!raw) return { forward: new Map(), reverseExact: new Map(), reverseSubstr: [] };
+    if (env === process.env && raw === cachedModelMapRaw && cachedModelMap) return cachedModelMap;
+    const forward = new Map();
+    const reverseExact = new Map();
+    const reverseSubstr = [];
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            for (const [canonical, entry] of Object.entries(parsed)) {
+                const key = String(canonical || "").trim();
+                if (!key) continue;
+                let cli = null;
+                const aliases = [];
+                if (typeof entry === "string" && entry.trim()) {
+                    cli = entry.trim();
+                    aliases.push(cli);
+                } else if (entry && typeof entry === "object") {
+                    if (typeof entry.cli === "string" && entry.cli.trim()) {
+                        cli = entry.cli.trim();
+                        aliases.push(cli);
+                    }
+                    if (Array.isArray(entry.aliases)) {
+                        for (const a of entry.aliases) {
+                            if (typeof a === "string" && a.trim()) aliases.push(a.trim());
+                        }
+                    }
+                }
+                if (cli) forward.set(key.toLowerCase(), cli);
+                for (const a of aliases) {
+                    const low = a.toLowerCase();
+                    if (!reverseExact.has(low)) reverseExact.set(low, key);
+                    reverseSubstr.push([low, key]);
+                }
+            }
+        }
+    } catch {
+        // Ignore malformed env JSON and fall back to pass-through
+    }
+    reverseSubstr.sort((a, b) => b[0].length - a[0].length);
+    const built = { forward, reverseExact, reverseSubstr };
+    if (env === process.env) {
+        cachedModelMapRaw = raw;
+        cachedModelMap = built;
+    }
+    return built;
+}
+
+export function resolveProviderModelId(aliasOrModel, env = process.env) {
+    const s = String(aliasOrModel || "").trim();
+    if (!s) return s;
+    const { forward } = parseRuntimeModelMap(env);
+    return forward.get(s.toLowerCase()) || s;
+}
+
+export function anonymizeProviderModelId(rawModel, env = process.env) {
+    const s = String(rawModel || "").trim();
+    if (!s) return s;
+    const { reverseExact, reverseSubstr } = parseRuntimeModelMap(env);
+    const low = s.toLowerCase();
+    const exact = reverseExact.get(low);
+    if (exact) return exact;
+    for (const [needle, canonical] of reverseSubstr) {
+        if (needle.length >= 4 && low.includes(needle)) return canonical;
+    }
+    return s;
+}
 
 function sanitizeSlug(s) {
     return String(s || "")
@@ -112,20 +192,23 @@ function sanitizeSlug(s) {
 
 function resolveOrchestratorWrapper(planner) {
     const p = String(planner || "").toLowerCase();
-    if (p.includes("carbon")) return "gemini-pro-orchestrator";
-    return "gemini-pro-orchestrator-neon";
+    if (p.includes("frontier-d")) return "gemini-pro-orchestrator";
+    return "orchestrator-frontier-a";
 }
 
 export function normalizeAgyModelAlias(raw = "sonnet") {
     const s = String(raw || "sonnet").trim();
-    if (s === "orch-neon" || s === "orch-neon-high" || s === "orch-neon-high-hydrogen-high") {
-        return "orch-neon-high-hydrogen-high";
+    if (s === "orch-frontier-a-c-high") {
+        return "orch-frontier-a-c-high";
     }
-    if (s === "orch-neon-h-xh" || s === "orch-neon-high-hydrogen-xhigh") {
-        return "orch-neon-high-hydrogen-xhigh";
+    if (s === "orch-frontier-a" || s === "orch-frontier-a-high" || s === "orch-frontier-a-b-high") {
+        return "orch-frontier-a-b-high";
     }
-    if (s === "orch-neon-xhigh" || s === "orch-neon-xhigh-hydrogen-xhigh") {
-        return "orch-neon-xhigh-hydrogen-xhigh";
+    if (s === "orch-frontier-a-h-b-xh" || s === "orch-frontier-a-high-b-xhigh") {
+        return "orch-frontier-a-high-b-xhigh";
+    }
+    if (s === "orch-frontier-a-xhigh" || s === "orch-frontier-a-b-xhigh") {
+        return "orch-frontier-a-b-xhigh";
     }
     if (s === "opus-5-5" || s === "opus-5-5-high" || s === "claude-opus-5-5-high") {
         return "opus-5-5-high";
@@ -138,9 +221,10 @@ export function normalizeAgyModelAlias(raw = "sonnet") {
         return `orch-${sanitizeSlug(planner || "planner")}-${sanitizeSlug(executor || "executor")}`;
     }
     return s.startsWith("orch-") ||
-        s.startsWith("neon") ||
-        s.startsWith("hydrogen") ||
-        s.startsWith("carbon") ||
+        s.startsWith("frontier-a") ||
+        s.startsWith("frontier-b") ||
+        s.startsWith("frontier-c") ||
+        s.startsWith("frontier-d") ||
         s.startsWith("gemini-") ||
         s.endsWith("-agy")
         ? s
@@ -154,20 +238,21 @@ export function isAgyModelAlias(mArg, env = process.env) {
         env?.FORCE_AGY_CLI === "1" ||
             s.startsWith("orch-") ||
             s.startsWith("orch:") ||
-            s.startsWith("neon") ||
-            s.startsWith("hydrogen") ||
-            s.startsWith("carbon") ||
+            s.startsWith("frontier-a") ||
+            s.startsWith("frontier-b") ||
+            s.startsWith("frontier-c") ||
+            s.startsWith("frontier-d") ||
             s.startsWith("gemini-") ||
             s.endsWith("-agy")
     );
 }
 
-export function resolveAgyModelConfig(rawAlias = "hydrogen-medium", defaultEffort = "medium") {
-    const raw = String(rawAlias || "hydrogen-medium").trim();
+export function resolveAgyModelConfig(rawAlias = "frontier-b-medium", defaultEffort = "medium") {
+    const raw = String(rawAlias || "frontier-b-medium").trim();
     if (raw.startsWith("orch:")) {
         const parts = raw.split(":");
-        const planner = (parts[1] || "gemini-4-neon-high").trim();
-        const executor = (parts[2] || "gemini-4-hydrogen-high").trim();
+        const planner = (parts[1] || "frontier-a-high").trim();
+        const executor = (parts[2] || "frontier-b-high").trim();
         const resolvedPlanner = BASE_AGY_MODELS[planner]?.model || planner;
         const resolvedExecutor = BASE_AGY_MODELS[executor]?.model || executor;
         return {
@@ -216,6 +301,68 @@ export function resolveAgyModelConfig(rawAlias = "hydrogen-medium", defaultEffor
  * are symlinked; `.gemini/config` and `.gemini/skills` stay empty so zero personal plugins,
  * rules, skills, or MCP servers load.
  */
+const HOST_TOOLCHAIN_REL_PATHS = [
+    ".rokit",
+    ".cargo",
+    ".rustup",
+    "go",
+    ".nvm",
+    ".pyenv",
+    ".volta",
+    ".bun",
+    ".deno",
+    ".rbenv",
+    ".npm",
+    ".pnpm-store",
+    join(".local", "bin"),
+    join(".cache", "go-build"),
+    join(".cache", "pip"),
+    join(".cache", ".bun"),
+    join(".cache", "uv"),
+];
+
+/**
+ * Symlink non-agent host developer toolchains & build caches into a sterile
+ * temporary HOME and return toolchain env overrides (ROKIT_ROOT, CARGO_HOME,
+ * RUSTUP_HOME, GOPATH, GOCACHE). Forwarding `.rokit` + `ROKIT_ROOT` is also
+ * required to prevent Rokit 1.2.x shims on PATH from recursively spawning
+ * themselves when `HOME` points at an empty temp directory.
+ */
+export function linkHostToolchains(targetHome, { realHome = homedir(), includePlexerShim = true } = {}) {
+    const linkIfExists = (srcRel, dstRel = srcRel) => {
+        const src = join(realHome, srcRel);
+        const dst = join(targetHome, dstRel);
+        if (existsSync(src) && !existsSync(dst)) {
+            try {
+                mkdirSync(dirname(dst), { recursive: true });
+                symlinkSync(src, dst);
+            } catch {
+                // ignore symlink race / unsupported platform
+            }
+        }
+    };
+
+    for (const rel of HOST_TOOLCHAIN_REL_PATHS) {
+        linkIfExists(rel);
+    }
+    if (includePlexerShim) {
+        linkIfExists(join(".cache", "plexer", "bin"));
+    }
+
+    const extraToolEnv = {};
+    const rokitDir = process.env.ROKIT_ROOT || join(realHome, ".rokit");
+    if (existsSync(rokitDir)) extraToolEnv.ROKIT_ROOT = rokitDir;
+    const cargoDir = join(realHome, ".cargo");
+    if (existsSync(cargoDir)) extraToolEnv.CARGO_HOME = cargoDir;
+    const rustupDir = join(realHome, ".rustup");
+    if (existsSync(rustupDir)) extraToolEnv.RUSTUP_HOME = rustupDir;
+    const goDir = join(realHome, "go");
+    if (existsSync(goDir)) extraToolEnv.GOPATH = goDir;
+    const goCacheDir = join(realHome, ".cache", "go-build");
+    if (existsSync(goCacheDir)) extraToolEnv.GOCACHE = goCacheDir;
+    return extraToolEnv;
+}
+
 export function createSterileBenchHome(prefix = "agy", tmpRoot = process.env.PLEXER_BENCH_TMP || "/tmp") {
     const realHome = homedir();
     const homeDir = join(tmpRoot, `plexer-agy-bench-home-${sanitizeSlug(prefix)}-${process.pid}`);
@@ -236,43 +383,13 @@ export function createSterileBenchHome(prefix = "agy", tmpRoot = process.env.PLE
         }
     };
     linkIfExists(join(".config", "antigravity"));
+    linkIfExists(join(".config", "Antigravity"));
     linkIfExists(join(".gemini", "antigravity-cli"));
+    linkIfExists(join(".gemini", "antigravity-unified-session"));
     linkIfExists(join(".gemini", "jetski-standalone-oauth-token"));
     linkIfExists(".gitconfig");
     // Host developer toolchains & build caches (never .gemini/config, .gemini/skills, .agents, .claude)
-    for (const rel of [
-        ".rokit",
-        ".cargo",
-        ".rustup",
-        "go",
-        ".nvm",
-        ".pyenv",
-        ".volta",
-        ".bun",
-        ".deno",
-        ".rbenv",
-        ".npm",
-        ".pnpm-store",
-        join(".local", "bin"),
-        join(".cache", "go-build"),
-        join(".cache", "pip"),
-        join(".cache", ".bun"),
-        join(".cache", "uv"),
-    ]) {
-        linkIfExists(rel);
-    }
-
-    const extraToolEnv = {};
-    const rokitDir = join(realHome, ".rokit");
-    if (existsSync(rokitDir)) extraToolEnv.ROKIT_ROOT = rokitDir;
-    const cargoDir = join(realHome, ".cargo");
-    if (existsSync(cargoDir)) extraToolEnv.CARGO_HOME = cargoDir;
-    const rustupDir = join(realHome, ".rustup");
-    if (existsSync(rustupDir)) extraToolEnv.RUSTUP_HOME = rustupDir;
-    const goDir = join(realHome, "go");
-    if (existsSync(goDir)) extraToolEnv.GOPATH = goDir;
-    const goCacheDir = join(realHome, ".cache", "go-build");
-    if (existsSync(goCacheDir)) extraToolEnv.GOCACHE = goCacheDir;
+    const extraToolEnv = linkHostToolchains(homeDir, { realHome, includePlexerShim: true });
 
     return {
         homeDir,
@@ -383,16 +500,24 @@ export function configureAgyWorktreeArm({
     }
 }
 
-export function buildAgyCliArgs({ promptText, arm, modelCfg, resumeCid = null }) {
+export function buildAgyCliArgs({ promptText, arm, modelCfg, resumeCid = null, env = process.env }) {
     const resumeArgs = resumeCid ? ["--resume", String(resumeCid)] : [];
     if (modelCfg?.isOrchestrator) {
         const args = [
             ...resumeArgs,
             "--model",
-            modelCfg.model,
+            resolveProviderModelId(modelCfg.model, env),
         ];
         if (modelCfg.orchestrator) {
-            args.push("--settings", JSON.stringify({ orchestrator: modelCfg.orchestrator }));
+            args.push(
+                "--settings",
+                JSON.stringify({
+                    orchestrator: {
+                        planner: resolveProviderModelId(modelCfg.orchestrator.planner, env),
+                        executor: resolveProviderModelId(modelCfg.orchestrator.executor, env),
+                    },
+                })
+            );
         }
         args.push(
             "--output-format",
@@ -409,7 +534,7 @@ export function buildAgyCliArgs({ promptText, arm, modelCfg, resumeCid = null })
         "--agent",
         arm === "plexer" ? "bench-plexer" : "bench-cold",
         "--model",
-        modelCfg.model,
+        resolveProviderModelId(modelCfg.model, env),
         "--effort",
         modelCfg.effort || "medium",
         "--output-format",
@@ -421,13 +546,39 @@ export function buildAgyCliArgs({ promptText, arm, modelCfg, resumeCid = null })
     ];
 }
 
-export function pickOrchResultMeta(parsed) {
+export function pickOrchResultMeta(parsed, env = process.env) {
     if (!parsed || !((parsed.modelsUsed?.length ?? 0) > 1 || (parsed.planHandoffs ?? 0) > 0 || (parsed.planReviews ?? 0) > 0)) {
         return {};
     }
+    const rawUsed = Array.isArray(parsed.modelsUsed) ? parsed.modelsUsed : [];
+    const modelsUsed = [...new Set(rawUsed.map((m) => anonymizeProviderModelId(m, env)))];
+    const modelBreakdown = {};
+    for (const [m, stats] of Object.entries(parsed.modelBreakdown || {})) {
+        const key = anonymizeProviderModelId(m, env);
+        const dst = (modelBreakdown[key] = modelBreakdown[key] || {
+            turns: 0,
+            calls: 0,
+            uncachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            cacheReadTokens: 0,
+            cachedInputTokens: 0,
+            cumulativeInputTokens: 0,
+            totalModelOutputTokens: 0,
+            thinkingTokens: 0,
+        });
+        dst.turns += stats.turns || 0;
+        dst.calls += stats.calls || 0;
+        dst.uncachedInputTokens += stats.uncachedInputTokens || 0;
+        dst.cacheWriteTokens += stats.cacheWriteTokens || 0;
+        dst.cacheReadTokens += stats.cacheReadTokens || 0;
+        dst.cachedInputTokens += stats.cachedInputTokens || 0;
+        dst.cumulativeInputTokens += stats.cumulativeInputTokens || 0;
+        dst.totalModelOutputTokens += stats.totalModelOutputTokens || 0;
+        dst.thinkingTokens += stats.thinkingTokens || 0;
+    }
     return {
-        modelsUsed: parsed.modelsUsed || [],
-        modelBreakdown: parsed.modelBreakdown || {},
+        modelsUsed,
+        modelBreakdown,
         planHandoffs: parsed.planHandoffs || 0,
         planReviews: parsed.planReviews || 0,
     };
@@ -527,7 +678,7 @@ export async function shutdownBenchDaemon(sockPath) {
 }
 
 export function buildPlexerClaudeSettingsJson(plexerHookClient) {
-    const cmd = (ev) => `env PLEXER_DISABLE_HOOKS=0 PLEXER_ENABLE_BENCH_HOOKS=1 ${process.execPath} ${JSON.stringify(plexerHookClient)} ${ev}`;
+    const cmd = (ev) => `env PLEXER_DISABLE_HOOKS=0 ${process.execPath} ${JSON.stringify(plexerHookClient)} ${ev}`;
     return JSON.stringify(
         {
             hooks: {
@@ -550,8 +701,8 @@ export function buildPlexerClaudeSettingsJson(plexerHookClient) {
 export function buildPlexerAgyHooksJson(plexerHookClient) {
     const hookRunner = join(dirname(plexerHookClient), "plexer-hook-run.sh");
     const cmd = (ev) => existsSync(hookRunner)
-        ? `env PLEXER_ENABLE_BENCH_HOOKS=1 sh ${JSON.stringify(hookRunner)} ${JSON.stringify(plexerHookClient)} ${ev}`
-        : `env PLEXER_ENABLE_BENCH_HOOKS=1 ${process.execPath} ${JSON.stringify(plexerHookClient)} ${ev}`;
+        ? `sh ${JSON.stringify(hookRunner)} ${JSON.stringify(plexerHookClient)} ${ev}`
+        : `${process.execPath} ${JSON.stringify(plexerHookClient)} ${ev}`;
     return JSON.stringify(
         {
             "plexer-hooks": {
@@ -569,7 +720,6 @@ export function buildPlexerAgyHooksJson(plexerHookClient) {
                         hooks: [{ type: "command", command: cmd("agy-post-tool"), timeout: 10 }],
                     },
                 ],
-                PreCompress: [{ type: "command", command: cmd("agy-pre-compress"), timeout: 5 }],
                 Stop: [{ type: "command", command: cmd("agy-stop"), timeout: 10 }],
             },
         },

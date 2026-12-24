@@ -83,7 +83,7 @@ function parseArgs(argv) {
     };
     return {
         split: getVal("--split", "train"),
-        model: getVal("--model", "gemini-4-neon-high"),
+        model: getVal("--model", "frontier-a-high"),
         gate: argv.includes("--gate"),
         skipProbe: argv.includes("--skip-probe"),
         json: argv.includes("--json"),
@@ -160,7 +160,7 @@ function summarizeRows(rows) {
  * Real subprocess latency probe exercising `bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs`
  * for `agy-pre-invocation` and `agy-pre-tool` against a live indexed v3 repo.
  */
-export async function runSubprocessHookLatencyProbe({ repoDir, iterations = 8, model = "gemini-4-neon-high" } = {}) {
+export async function runSubprocessHookLatencyProbe({ repoDir, iterations = 8, model = "frontier-a-high" } = {}) {
     const noDaemon = process.env.PLEXER_NO_DAEMON === "1";
     const runSh = join(PLEXER_ROOT, "bin", "plexer-hook-run.sh");
     const hookClientRel = "./bin/plexer-hook-client.cjs";
@@ -172,7 +172,7 @@ export async function runSubprocessHookLatencyProbe({ repoDir, iterations = 8, m
         ...process.env,
         TMPDIR: tmpRoot,
         PLEXER_DAEMON_SOCK: probeSock,
-        PLEXER_ENABLE_BENCH_HOOKS: "1",
+        PLEXER_DISABLE_HOOKS: "0",
         PLEXER_DISABLE_HOOKS: "0",
         ...(noDaemon ? { PLEXER_NO_DAEMON: "1" } : {}),
     };
@@ -288,7 +288,7 @@ export async function runSubprocessHookLatencyProbe({ repoDir, iterations = 8, m
 
 export async function runOfflineReplay({
     split = "train",
-    model = "gemini-4-neon-high",
+    model = "frontier-a-high",
     gate = false,
     skipProbe = false,
 } = {}) {

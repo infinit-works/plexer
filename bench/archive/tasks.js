@@ -8,9 +8,9 @@
  *  2. Zero `plexer`-specific trivia: no tasks ask for "top 3 hub modules" or
  *     graph topology statistics that only `plexer` computes.
  *  3. Real multi-file code edits (T9-T12): 4 concrete feature/refactor tasks
- *     across JS (`plexer`) and Luau (`flux`, `sert`, `building-tools`) verified
+ *     across JS (`plexer`) and Luau (`luau-ui`, `luau-test`, `luau-tools`) verified
  *     by running each repository's automated test suite plus behavioral specs.
- *  4. Holdout repositories (`building-tools`, `z`): unseen during `plexer`
+ *  4. Holdout repositories (`luau-tools`, `z`): unseen during `plexer`
  *     development to test out-of-distribution generalization.
  */
 import { execFileSync } from "node:child_process";
@@ -49,7 +49,7 @@ export const TASKS = [
     {
         id: "T1",
         category: "diagnosis",
-        repo: "kohls-admin",
+        repo: "luau-admin",
         holdout: false,
         title: "Diagnose command target validation & group-role fail-closed behavior",
         prompt: (repoDir) =>
@@ -100,7 +100,7 @@ export const TASKS = [
     {
         id: "T2",
         category: "diagnosis",
-        repo: "flux",
+        repo: "luau-ui",
         holdout: false,
         title: "Diagnose runaway reactive effect loop detection and disposal",
         prompt: (repoDir) =>
@@ -152,14 +152,14 @@ export const TASKS = [
     {
         id: "T3",
         category: "diagnosis",
-        repo: "sert",
+        repo: "luau-test",
         holdout: false,
         title: "Diagnose stateful model test command-redraw shrinking stability",
         prompt: (repoDir) =>
             `Working directory: ${repoDir}\n\n` +
-            `In stateful model testing (\`sert.model\`), when \`redraw = true\` is enabled and a drawn command's precondition (\`pre\`) refuses the current model state, the runner redraws from the remaining commands. Answer concisely with exact \`file:Lx-Ly\` citations:\n` +
+            `In stateful model testing (\`luau_test.model\`), when \`redraw = true\` is enabled and a drawn command's precondition (\`pre\`) refuses the current model state, the runner redraws from the remaining commands. Answer concisely with exact \`file:Lx-Ly\` citations:\n` +
             `1. If shrinking later deletes an earlier step in the command sequence, why would a naive tape replay cause the refused command draws in a subsequent step to shift into a different command?\n` +
-            `2. What exact tape mechanism does \`sert.model\` use when a command is accepted after one or more refusals so that shrinking treats the step as if it drew the accepted command on the first try?`,
+            `2. What exact tape mechanism does \`luau_test.model\` use when a command is accepted after one or more refusals so that shrinking treats the step as if it drew the accepted command on the first try?`,
         rubric: [
             {
                 id: "model_and_prop_cited",
@@ -315,7 +315,7 @@ export const TASKS = [
     {
         id: "T6",
         category: "blast-radius",
-        repo: "kohls-admin",
+        repo: "luau-admin",
         holdout: false,
         title: "Blast radius of refactoring user permission flag checks",
         prompt: (repoDir) =>
@@ -375,7 +375,7 @@ export const TASKS = [
     {
         id: "T7",
         category: "blast-radius",
-        repo: "flux",
+        repo: "luau-ui",
         holdout: false,
         title: "Blast radius of refactoring manual/engine frame step wiring",
         prompt: (repoDir) =>
@@ -437,7 +437,7 @@ export const TASKS = [
     {
         id: "T8",
         category: "blast-radius",
-        repo: "building-tools",
+        repo: "luau-tools",
         holdout: true,
         title: "Blast radius of refactoring chunked transport invocation (Holdout)",
         prompt: (repoDir) =>
@@ -564,7 +564,7 @@ export const TASKS = [
     {
         id: "T10",
         category: "code-edit",
-        repo: "flux",
+        repo: "luau-ui",
         holdout: false,
         title: "Implement `Store.clear(proxy)` and re-export on `Flux.Store.clear`",
         prompt: (repoDir) =>
@@ -638,7 +638,7 @@ export const TASKS = [
     {
         id: "T11",
         category: "code-edit",
-        repo: "sert",
+        repo: "luau-test",
         holdout: false,
         title: "Add `delay` and `cancel` to simulator `HostHooks`, `server.host`, and `client.host`",
         prompt: (repoDir) =>
@@ -698,7 +698,7 @@ export const TASKS = [
     {
         id: "T12",
         category: "code-edit",
-        repo: "building-tools",
+        repo: "luau-tools",
         holdout: true,
         title: "Implement `History.clear` and `Actions.clearHistory` (Holdout)",
         prompt: (repoDir) =>

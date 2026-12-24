@@ -21,7 +21,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { TASKS } from "./archive/tasks.js";
 import { computeApiCostUsd } from "./cost-model.js";
-import { mergeModelBreakdownTotals, pickOrchResultMeta } from "./agy-bench-helper.js";
+import { anonymizeProviderModelId, mergeModelBreakdownTotals, pickOrchResultMeta } from "./agy-bench-helper.js";
 
 const BRAIN_DIR = join(homedir(), ".gemini", "antigravity", "brain");
 const CLI_BRAIN_DIR = join(homedir(), ".gemini", "antigravity-cli", "brain");
@@ -205,6 +205,7 @@ export function isCodeSearchGrepCommand(cmd) {
 export function isCodeShellSliceCommand(cmd) {
     const s = String(cmd ?? "").trim();
     if (!s || DIRECT_PLEXER_CMD_RE.test(s) || !HEAD_SLICE_CMD_RE.test(s)) return false;
+    if (/^\s*(?:(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:env\s+(?:-C\s+\S+\s+)*)?)?cat\s*(?:<<|>|>>)/.test(s)) return false;
     if (LOG_OR_SYS_CMD_RE.test(s) && !CODE_PATH_HINT_RE.test(s)) return false;
     return /\.(?:[cm]?[jt]sx?|py|luau?|go|rs|java|kt|rb|php|cs|c|cc|cpp|h|hpp)\b/i.test(s);
 }
@@ -408,7 +409,7 @@ function parseClaudeTranscript(filePath, arm) {
                 if (seenUsageMsgIds.size === 1) {
                     turn1ContextTokens = stepCtx;
                     turn1UncachedTokens = stepUncached;
-                    turn1CacheReadTokens = stepCacheRead;
+                    turn1CacheReadTokens = u.cache_read_input_tokens ?? null;
                 } else {
                     if (stepCacheRead === 0 && prevContextTokens > 0 && stepUncached > prevContextTokens * 0.8) {
                         cacheMissTurns += 1;
@@ -587,7 +588,13 @@ function parseClaudeTranscript(filePath, arm) {
     };
 }
 
-export function parseTranscript(conversationId, arm, streamDurationMs = null) {
+export function parseTranscript(conversationId, arm, streamDurationMs = null, opts = {}) {
+    if (streamDurationMs && typeof streamDurationMs === "object") {
+        opts = streamDurationMs;
+        streamDurationMs = null;
+    }
+    const brainDir = opts?.brainDir ?? BRAIN_DIR;
+    const cliBrainDir = opts?.cliBrainDir ?? opts?.brainDir ?? CLI_BRAIN_DIR;
     if ((conversationId.endsWith(".jsonl") || conversationId.endsWith(".jsonl.tmp")) && existsSync(conversationId)) {
         const rawLines = readFileSync(conversationId, "utf8").split("\n").filter((l) => l.trim().length > 0);
         const firstLine = rawLines[0];
@@ -608,21 +615,21 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
                         }
                     }
                     const cliBrainTranscript = join(
-                        CLI_BRAIN_DIR,
+                        cliBrainDir,
                         firstObj.conversation_id,
                         ".system_generated",
                         "logs",
                         "transcript_full.jsonl"
                     );
                     const cliBrainCompact = join(
-                        CLI_BRAIN_DIR,
+                        cliBrainDir,
                         firstObj.conversation_id,
                         ".system_generated",
                         "logs",
                         "transcript.jsonl"
                     );
                     if (existsSync(cliBrainTranscript) || existsSync(cliBrainCompact)) {
-                        return parseTranscript(firstObj.conversation_id, arm, durMs);
+                        return parseTranscript(firstObj.conversation_id, arm, durMs, { brainDir, cliBrainDir });
                     }
                 }
             } catch {
@@ -631,8 +638,8 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
         }
         return parseClaudeTranscript(conversationId, arm);
     }
-    const primaryLogDir = join(BRAIN_DIR, conversationId, ".system_generated", "logs");
-    const cliLogDir = join(CLI_BRAIN_DIR, conversationId, ".system_generated", "logs");
+    const primaryLogDir = join(brainDir, conversationId, ".system_generated", "logs");
+    const cliLogDir = join(cliBrainDir, conversationId, ".system_generated", "logs");
     const logDir = existsSync(primaryLogDir) ? primaryLogDir : cliLogDir;
     const fullPath = join(logDir, "transcript_full.jsonl");
     const compactPath = join(logDir, "transcript.jsonl");
@@ -736,12 +743,13 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
                 ? step.thinking_tokens
                 : (typeof step.thinking === "string" && step.thinking.length > 0 ? Math.min(stepOut, Math.round(step.thinking.length / 4)) : 0);
             const stepCtx = stepUncached + stepCached;
-            const curModel = typeof step.model === "string" && step.model.trim() ? step.model.trim() : "unknown";
+            const rawCurModel = typeof step.model === "string" && step.model.trim() ? step.model.trim() : "unknown";
+            const curModel = anonymizeProviderModelId(rawCurModel);
             if (stepCtx > 200_000) over200kSteps += 1;
             if (plannerStepCount === 1) {
                 turn1ContextTokens = stepCtx;
                 turn1UncachedTokens = stepUncached;
-                turn1CacheReadTokens = stepCacheRead;
+                turn1CacheReadTokens = step.cache_read_tokens ?? null;
             } else {
                 if (stepCached === 0 && prevContextTokens > 0 && stepUncached > prevContextTokens * 0.8) {
                     cacheMissTurns += 1;
@@ -952,23 +960,63 @@ export function parseTranscript(conversationId, arm, streamDurationMs = null) {
     };
 }
 
-/**
- * Verify Turn-1 prompt-cache isolation across a paired `(cold, plexer)` trial.
- * Flags cross-arm cache contamination whenever one arm hits a warm Turn-1 prefix cache
- * (>35% of Turn-1 context served from cache) while its paired arm paid a full cold miss.
- */
+function firstCacheShare(arm) {
+    const context = arm?.turn1ContextTokens;
+    const cached = arm?.turn1CacheReadTokens;
+    if (!Number.isSafeInteger(context) || context <= 0 ||
+        !Number.isSafeInteger(cached) || cached < 0 || cached > context) return null;
+    return cached / context;
+}
+
+/** Check first-request cache counters for missing data and cross-arm asymmetry. */
 export function checkCrossArmCacheIsolation(coldParsed, plexerParsed) {
     const violations = [];
-    const cCtx = coldParsed?.turn1ContextTokens || 0;
-    const pCtx = plexerParsed?.turn1ContextTokens || 0;
-    const cHit = cCtx > 0 ? (coldParsed?.turn1CacheReadTokens || 0) / cCtx : 0;
-    const pHit = pCtx > 0 ? (plexerParsed?.turn1CacheReadTokens || 0) / pCtx : 0;
-    if ((pHit >= 0.35 && cHit < 0.05) || (cHit >= 0.35 && pHit < 0.05)) {
+    const cHit = firstCacheShare(coldParsed);
+    const pHit = firstCacheShare(plexerParsed);
+    const measured = cHit !== null && pHit !== null;
+    if (!measured) violations.push("Missing or invalid first-request cache counters");
+    if (coldParsed?.cacheIsolateNonce && coldParsed.cacheIsolateNonce === plexerParsed?.cacheIsolateNonce) {
+        violations.push("Both arms used the same cache isolation nonce");
+    }
+    if (measured && ((pHit >= 0.35 && cHit < 0.05) || (cHit >= 0.35 && pHit < 0.05))) {
         violations.push(
             `Cross-arm Turn-1 cache asymmetry: coldTurn1Cache=${(cHit * 100).toFixed(1)}% vs plexerTurn1Cache=${(pHit * 100).toFixed(1)}%`
         );
     }
-    return { passed: violations.length === 0, violations, coldTurn1CachePct: +(cHit * 100).toFixed(1), plexerTurn1CachePct: +(pHit * 100).toFixed(1) };
+    const pct = share => share === null ? null : +(share * 100).toFixed(1);
+    return {
+        passed: violations.length === 0, violations,
+        status: !measured ? "unverified" : violations.length ? "flagged" : cHit || pHit ? "cache-observed" : "cold",
+        coldTurn1CachePct: pct(cHit), plexerTurn1CachePct: pct(pHit),
+    };
+}
+
+export function summarizeCacheOrder(pairs) {
+    const tasks = new Map();
+    const summary = { coldFirst: 0, plexerFirst: 0, unknownOrder: 0, unverified: 0,
+        cacheObserved: 0, firstUsedMore: 0, secondUsedMore: 0, tied: 0, missingUsage: 0 };
+    for (const pair of pairs) {
+        const status = pair.cacheIsolation?.status;
+        if (!status || status === "unverified") summary.unverified++;
+        if (status === "cache-observed") summary.cacheObserved++;
+        const order = pair.armOrder ?? pair.order;
+        if (!Array.isArray(order) || !["cold,plexer", "plexer,cold"].includes(order.join(","))) {
+            summary.unknownOrder++;
+            continue;
+        }
+        const [first, second] = order;
+        summary[first + "First"]++;
+        if (pair.taskId) {
+            if (!tasks.has(pair.taskId)) tasks.set(pair.taskId, new Set());
+            tasks.get(pair.taskId).add(first);
+        }
+        const a = pair[first]?.uncachedInputTokens, b = pair[second]?.uncachedInputTokens;
+        if (![a, b].every(n => Number.isSafeInteger(n) && n >= 0)) summary.missingUsage++;
+        else if (a === b) summary.tied++;
+        else if (a > b) summary.firstUsedMore++;
+        else summary.secondUsedMore++;
+    }
+    return { ...summary, tasksObserved: tasks.size, tasksWithBothOrders: [...tasks.values()].filter(s => s.size === 2).length };
 }
 
 /**

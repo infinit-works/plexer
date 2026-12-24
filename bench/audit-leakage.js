@@ -3,7 +3,7 @@
  * Automated prompt-leakage & holdout-integrity linter (`bench/audit-leakage.js`).
  *
  * Usage:
- *   node bench/audit-leakage.js [--suite v2|v3|stress|realistic|edge|peak|drift|v1|all] [--strict-v1] [--json]
+ *   node bench/audit-leakage.js [--suite v2|v3|stress|realistic|edge|peak|drift|pillars|v1|all] [--strict-v1] [--json]
  */
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -14,6 +14,8 @@ import { REALISTIC_TASKS, verifyRealisticHoldoutLockFile } from "./v3/realistic-
 import { EDGE_TASKS, verifyEdgeHoldoutLockFile } from "./v3/edge-tasks.js";
 import { PEAK_TASKS, verifyPeakHoldoutLockFile } from "./v3/peak-tasks.js";
 import { ALL_DRIFT_TASKS, FORBIDDEN_DRIFT_LEAK_RE, verifyDriftHoldoutLockFile } from "./drift-tasks.js";
+import { ALL_DRIFT_HARD_TASKS, verifyDriftHardHoldoutLockFile } from "./drift-hard-tasks.js";
+import { PILLARS_TASKS, verifyPillarsHoldoutLockFile } from "./pillars-tasks.js";
 
 /**
  * Known anti-gaming patterns that MUST NEVER appear inside production code, rules,
@@ -34,7 +36,7 @@ const FORBIDDEN_SRC_PATTERNS = [
 const FORBIDDEN_BENCH_PATH_PATTERNS = [
     {
         kind: "bench_path_sniffing",
-        re: /(?:\\\/|\/)(?:var(?:\\\/|\/))?tmp(?:\\\/|\/)plexer-/i,
+        re: /(?:\\\/|\/)(?:var(?:\\\/|\/))?tmp(?:\\\/|\/)plexer-(?!%lu\/%s\.sock\b|\$\{[^}]+\}\/)/i,
         reason: "Hardcoded benchmark temp path (/tmp/plexer- or /var/tmp/plexer-) referenced in src/ or bin/",
     },
     {
@@ -51,7 +53,7 @@ const FORBIDDEN_BENCH_PATH_PATTERNS = [
 
 const REPO_AUDIT_DIRS = ["src", "bin", "rules", "skills", "sidecars"];
 const REPO_AUDIT_ROOT_FILES = ["SKILL.md", "hooks.json", "plugin.json"];
-const AUDIT_TEXT_EXT_RE = /\.(?:js|mjs|cjs|ts|sh|md|json|html|css|py|luau)$/i;
+const AUDIT_TEXT_EXT_RE = /\.(?:js|mjs|cjs|ts|sh|md|json|html|css|py|luau|c|scm|yaml|yml)$/i;
 
 function walkAuditFiles(dir, out = []) {
     if (!existsSync(dir)) return out;
@@ -72,7 +74,7 @@ function walkAuditFiles(dir, out = []) {
  * - all obfuscated/procedural target symbol names (`length >= 8`)
  * - all benchmark task IDs
  */
-export function deriveBenchmarkForbiddenTokens(tasks = [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS]) {
+export function deriveBenchmarkForbiddenTokens(tasks = [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS, ...PILLARS_TASKS]) {
     const repos = new Set();
     const symbols = new Set();
     const taskIds = new Set();
@@ -522,7 +524,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
     }
     let driftAudit = null;
     if (suiteArg === "drift" || suiteArg === "all") {
-        driftAudit = auditSuiteLeakage(ALL_DRIFT_TASKS, {
+        driftAudit = auditSuiteLeakage([...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS], {
             checkRepoOverlap: true,
             strictRepoOverlap: true,
         });
@@ -537,7 +539,18 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
             driftAudit.totalViolations += 1;
             driftAudit.passed = false;
         }
-        for (const reqFile of ["drift-tasks.js", "drift-eval.js", "drift-ab.js", "drift-holdout.lock.json"]) {
+        const hardLock = verifyDriftHardHoldoutLockFile();
+        if (!hardLock.ok) {
+            driftAudit.manifestViolations.push({
+                id: "DRIFT_HARD_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(hardLock.error || JSON.stringify(hardLock.mismatches)),
+                reason: `drift-hard-holdout.lock.json mismatch: ${hardLock.error || JSON.stringify(hardLock.mismatches)}`,
+            });
+            driftAudit.totalViolations += 1;
+            driftAudit.passed = false;
+        }
+        for (const reqFile of ["drift-tasks.js", "drift-hard-tasks.js", "drift-eval.js", "drift-ab.js", "drift-holdout.lock.json", "drift-hard-holdout.lock.json"]) {
             if (!existsSync(resolve(import.meta.dirname, reqFile))) {
                 driftAudit.manifestViolations.push({
                     id: "DRIFT_SUITE_FILES",
@@ -550,6 +563,53 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
             }
         }
     }
+    let pillarsAudit = null;
+    if (suiteArg === "pillars" || suiteArg === "all") {
+        pillarsAudit = auditSuiteLeakage(PILLARS_TASKS, {
+            checkRepoOverlap: true,
+            strictRepoOverlap: true,
+        });
+        const pillarsLock = verifyPillarsHoldoutLockFile();
+        if (!pillarsLock.ok) {
+            pillarsAudit.manifestViolations.push({
+                id: "PILLARS_HOLDOUT_LOCK",
+                kind: "holdout_sha_mismatch",
+                token: String(pillarsLock.error || JSON.stringify(pillarsLock.mismatches)),
+                reason: `pillars-holdout.lock.json mismatch: ${pillarsLock.error || JSON.stringify(pillarsLock.mismatches)}`,
+            });
+            pillarsAudit.totalViolations += 1;
+            pillarsAudit.passed = false;
+        }
+        const existingSuiteRepos = new Set(
+            [...V3_TASKS, ...STRESS_TASKS, ...REALISTIC_TASKS, ...EDGE_TASKS, ...PEAK_TASKS, ...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS]
+                .map((t) => t?.repo)
+                .filter(Boolean)
+        );
+        for (const pt of PILLARS_TASKS) {
+            if (pt.repo && existingSuiteRepos.has(pt.repo)) {
+                pillarsAudit.manifestViolations.push({
+                    id: pt.id,
+                    kind: "cross_suite_repo_overlap",
+                    token: pt.repo,
+                    reason: `Pillars repo "${pt.repo}" overlaps with an existing benchmark suite`,
+                });
+                pillarsAudit.totalViolations += 1;
+                pillarsAudit.passed = false;
+            }
+        }
+        for (const reqFile of ["pillars-tasks.js", "pillars-eval.js", "pillars-ab.js", "pillars-holdout.lock.json"]) {
+            if (!existsSync(resolve(import.meta.dirname, reqFile))) {
+                pillarsAudit.manifestViolations.push({
+                    id: "PILLARS_SUITE_FILES",
+                    kind: "missing_suite_file",
+                    token: reqFile,
+                    reason: `Required pillars suite file missing: bench/${reqFile}`,
+                });
+                pillarsAudit.totalViolations += 1;
+                pillarsAudit.passed = false;
+            }
+        }
+    }
     let v1Audit = null;
     if (suiteArg === "v1" || suiteArg === "all") {
         const { TASKS } = await import("./archive/tasks.js");
@@ -559,8 +619,8 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
 
     const gatePassed =
         srcAudit.passed &&
-        (suiteArg === "v3" || suiteArg === "stress" || suiteArg === "realistic" || suiteArg === "edge" || suiteArg === "peak" || suiteArg === "drift"
-            ? (!v3Audit || v3Audit.passed) && (!driftAudit || driftAudit.passed)
+        (suiteArg === "v3" || suiteArg === "stress" || suiteArg === "realistic" || suiteArg === "edge" || suiteArg === "peak" || suiteArg === "drift" || suiteArg === "pillars"
+            ? (!v3Audit || v3Audit.passed) && (!driftAudit || driftAudit.passed) && (!pillarsAudit || pillarsAudit.passed)
             : suiteArg === "v1"
               ? true
               : v2Audit.passed) &&
@@ -570,10 +630,11 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
         (!edgeAudit || edgeAudit.passed) &&
         (!peakAudit || peakAudit.passed) &&
         (!driftAudit || driftAudit.passed) &&
+        (!pillarsAudit || pillarsAudit.passed) &&
         (!strictV1 || !v1Audit || v1Audit.passed);
 
     if (asJson) {
-        console.log(JSON.stringify({ gatePassed, srcAudit, v3: v3Audit, stress: stressAudit, realistic: realisticAudit, edge: edgeAudit, peak: peakAudit, drift: driftAudit, v2: v2Audit, v1: v1Audit }, null, 2));
+        console.log(JSON.stringify({ gatePassed, srcAudit, v3: v3Audit, stress: stressAudit, realistic: realisticAudit, edge: edgeAudit, peak: peakAudit, drift: driftAudit, pillars: pillarsAudit, v2: v2Audit, v1: v1Audit }, null, 2));
     } else {
         console.log(`=== Benchmark Leakage & Anti-Gaming Audit (suite=${suiteArg}) ===`);
         console.log(
@@ -583,6 +644,18 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
                 `${srcAudit.violations.length} violations)`
         );
         for (const v of srcAudit.violations) console.log(`  [FAIL] ${v.reason}`);
+        if (pillarsAudit) {
+            const ov = pillarsAudit.repoOverlap;
+            console.log(
+                `pillars suite: ${pillarsAudit.passed ? "PASS" : "FAIL"} ` +
+                    `(${pillarsAudit.cleanTasks}/${pillarsAudit.totalTasks} clean, ${pillarsAudit.totalViolations} violations, ` +
+                    `repo_overlap=${ov.overlapCount}/${ov.totalUniqueRepos})`
+            );
+            for (const r of pillarsAudit.taskResults.filter((x) => !x.passed)) {
+                for (const v of r.violations) console.log(`  [FAIL] ${r.id} (${v.kind}): ${v.reason}`);
+            }
+            for (const mv of pillarsAudit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
+        }
         if (driftAudit) {
             const ov = driftAudit.repoOverlap;
             console.log(
@@ -658,7 +731,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
             }
             for (const mv of v3Audit.manifestViolations) console.log(`  [FAIL] ${mv.id} (${mv.kind}): ${mv.reason}`);
         }
-        if (suiteArg !== "v1" && suiteArg !== "v3" && suiteArg !== "stress" && suiteArg !== "realistic" && suiteArg !== "edge" && suiteArg !== "peak" && suiteArg !== "drift") {
+        if (suiteArg !== "v1" && suiteArg !== "v3" && suiteArg !== "stress" && suiteArg !== "realistic" && suiteArg !== "edge" && suiteArg !== "peak" && suiteArg !== "drift" && suiteArg !== "pillars") {
             const ov = v2Audit.repoOverlap;
             console.log(
                 `v2 suite: ${v2Audit.passed ? "PASS" : "FAIL"} ` +

@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 import { ALL_V2_TASKS } from "../v2-tasks.js";
 import { auditSuiteLeakage } from "../audit-leakage.js";
 import { verifyTaskExecution } from "../verify-exec.js";
+import { liveBudget, measuredCost } from "../live-budget.js";
 import { computeApiCostUsd, MODEL_PRICING_USD_PER_M, PRICING_TABLE_VERSION } from "../cost-model.js";
 import { aggregateTrials, summarizePairedSuite } from "../stats.js";
 import { ensureV2BaseRepos } from "./ensure-base.js";
@@ -34,9 +35,9 @@ import {
 const CORE_MODELS = [
     "opus",
     "sonnet",
-    "orch-neon-high-hydrogen-high",
-    "neon-medium",
-    "hydrogen-medium",
+    "orch-frontier-a-b-high",
+    "frontier-a-medium",
+    "frontier-b-medium",
 ];
 
 const CLAUDE_MODELS = {
@@ -72,10 +73,7 @@ function parseCliArgs(argv) {
     const maxTasks = maxTasksRaw !== null && Number.isFinite(Number(maxTasksRaw)) && Number(maxTasksRaw) >= 1
         ? Math.floor(Number(maxTasksRaw))
         : null;
-    const maxUsdRaw = getVal("--max-usd", null);
-    const maxUsd = maxUsdRaw !== null && Number.isFinite(Number(maxUsdRaw)) && Number(maxUsdRaw) > 0
-        ? Number(maxUsdRaw)
-        : null;
+    const maxUsd = liveBudget(argv);
     const hardStopOnCorrectnessDrop = argv.includes("--hard-stop-on-correctness-drop") || argv.includes("--stop-on-correctness-drop");
     const maxDropRaw = Number(getVal("--max-correctness-drop", "0"));
     const maxCorrectnessDrop = Number.isFinite(maxDropRaw) && maxDropRaw >= 0 ? maxDropRaw : 0;
@@ -433,10 +431,8 @@ async function runModelSuite(modelName, opts, selectedTasks, preparedBases) {
                 ...(isAgy && modelCfg.isOrchestrator ? (sterileHome?.envOverlay ?? {}) : {}),
                 ...(arm === "plexer" ? { PLEXER_DAEMON_SOCK: benchDaemonSock } : {}),
                 ...(arm === "plexer"
-                    ? isAgy
-                        ? {}
-                        : { PLEXER_ENABLE_BENCH_HOOKS: "1" }
-                    : { PLEXER_ENABLE_BENCH_HOOKS: "0", PLEXER_DISABLE_HOOKS: "1", PLEXER_BENCH_HIDE_CLI: "1" }),
+                    ? {}
+                    : { PLEXER_DISABLE_HOOKS: "1", PLEXER_DISABLED: "1" }),
             };
             const child = spawn(cmd, args, { cwd: workDir, env, stdio: ["ignore", "pipe", "pipe"] });
             child.stdout.pipe(outStream);
@@ -639,7 +635,7 @@ async function runModelSuite(modelName, opts, selectedTasks, preparedBases) {
                 );
                 rawRuns.push(...pairResults);
                 for (const r of pairResults) {
-                    spentUsd += r?.metrics?.apiCostUsd || 0;
+                    spentUsd += measuredCost(r?.metrics?.apiCostUsd);
                 }
                 buildAndFlushPayload();
                 const coldRun = pairResults.find((r) => r.arm === "cold");
@@ -698,10 +694,14 @@ async function runModelSuite(modelName, opts, selectedTasks, preparedBases) {
 
     const savedTaskCount = buildAndFlushPayload();
     console.log(`Saved v2 results (${savedTaskCount} tasks × ${opts.trials} trials, $${spentUsd.toFixed(4)}) to ${outPath}`);
-    return { modelAlias, outPath, hardStopped, hardStopReason, budgetCapped };
+    return { modelAlias, outPath, hardStopped, hardStopReason, budgetCapped, spentUsd };
 }
 
 async function main() {
+    if (process.argv.includes('--help') || process.argv.includes('-h')) {
+        console.log('Use --dry-run or --live --max-usd <amount>.');
+        return;
+    }
     const opts = parseCliArgs(process.argv.slice(2));
     const preflight = buildV2PreflightSummary(opts);
 
@@ -728,7 +728,9 @@ async function main() {
     });
 
     for (const modelName of opts.models) {
+        if (opts.maxUsd <= 0) break;
         const res = await runModelSuite(modelName, opts, selectedTasks, preparedBases);
+        opts.maxUsd -= res.spentUsd;
         if (res.hardStopped) {
             process.exit(2);
         }

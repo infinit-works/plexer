@@ -157,7 +157,7 @@ if (process.argv.includes("--quiet")) {
     const orig = console.log;
     console.log = (...a) => {
         const s = String(a[0] ?? "");
-        if (/^(TOTAL|NeedCov|GEMINI_NeedCov|V2_|N1-N4|ORCH_|SCORE|GEMINI_SCORE|ORCH_SCORE|opus|sonnet|neon-medium|hydrogen-medium|carbon-medium|orch-neon-high-hydrogen-high|orch-neon-high-hydrogen-xhigh|orch-neon-xhigh-hydrogen-xhigh|\s+plexer|\s+Planner|\s+Executor|budgets|gemini budgets|calibrated)/.test(s)) orig(...a);
+        if (/^(TOTAL|NeedCov|GEMINI_NeedCov|V2_|N1-N4|ORCH_|SCORE|GEMINI_SCORE|ORCH_SCORE|opus|sonnet|frontier-a-medium|frontier-b-medium|frontier-d-medium|orch-frontier-a-b-high|orch-frontier-a-high-b-xhigh|orch-frontier-a-b-xhigh|\s+plexer|\s+Planner|\s+Executor|budgets|gemini budgets|calibrated)/.test(s)) orig(...a);
     };
 }
 
@@ -343,21 +343,21 @@ function printOrchRoleBreakdown(plexerRows, tc, turnX, costModel, totalEst, fami
     const execLoc = avg(execFeats, "locCov") * 100;
 
     // Use live modelBreakdown shares when recorded; otherwise attribute using Planner vs Executor pricing & role turns.
-    const liveNeonUsd = plexerRows.reduce((a, r) => a + (r.neonUsd || 0), 0);
-    const liveH2Usd = plexerRows.reduce((a, r) => a + (r.h2Usd || 0), 0);
-    const hasLiveSplit = liveNeonUsd + liveH2Usd > 0;
+    const livePlannerUsd = plexerRows.reduce((a, r) => a + (r.plannerUsd || 0), 0);
+    const liveExecutorUsd = plexerRows.reduce((a, r) => a + (r.executorUsd || 0), 0);
+    const hasLiveSplit = livePlannerUsd + liveExecutorUsd > 0;
     let planCostShare;
     let planTurnShare;
     let splitMode;
     if (hasLiveSplit) {
-        planCostShare = liveNeonUsd / (liveNeonUsd + liveH2Usd);
-        const liveNeonOut = plexerRows.reduce((a, r) => a + (r.neonOut || 0), 0);
-        const liveH2Out = plexerRows.reduce((a, r) => a + (r.h2Out || 0), 0);
-        planTurnShare = liveNeonOut + liveH2Out > 0 ? liveNeonOut / (liveNeonOut + liveH2Out) : 0.3;
+        planCostShare = livePlannerUsd / (livePlannerUsd + liveExecutorUsd);
+        const livePlannerOut = plexerRows.reduce((a, r) => a + (r.plannerOut || 0), 0);
+        const liveExecutorOut = plexerRows.reduce((a, r) => a + (r.executorOut || 0), 0);
+        planTurnShare = livePlannerOut + liveExecutorOut > 0 ? livePlannerOut / (livePlannerOut + liveExecutorOut) : 0.3;
         splitMode = "live-breakdown";
     } else {
-        const neonPrice = MODEL_PRICING_USD_PER_M["gemini-4-neon"]?.output || 15;
-        const h2Price = MODEL_PRICING_USD_PER_M["gemini-4-hydrogen"]?.output || 3;
+        const plannerPrice = MODEL_PRICING_USD_PER_M["frontier-a"]?.output || 15;
+        const executorPrice = MODEL_PRICING_USD_PER_M["frontier-b"]?.output || 3;
         // Planner typically runs ~1-2 planning turns; Executor runs remaining execution turns.
         let planTurnsSum = 0;
         let execTurnsSum = 0;
@@ -371,16 +371,16 @@ function printOrchRoleBreakdown(plexerRows, tc, turnX, costModel, totalEst, fami
         }
         const totalRoleTurns = Math.max(1, planTurnsSum + execTurnsSum);
         planTurnShare = planTurnsSum / totalRoleTurns;
-        const planWeighted = planTurnsSum * neonPrice;
-        const execWeighted = execTurnsSum * h2Price;
+        const planWeighted = planTurnsSum * plannerPrice;
+        const execWeighted = execTurnsSum * executorPrice;
         planCostShare = planWeighted / Math.max(1e-9, planWeighted + execWeighted);
         splitMode = "role-modeled";
     }
 
     const execCostShare = 1 - planCostShare;
     const execTurnShare = 1 - planTurnShare;
-    const planLabel = family.includes("xhigh") ? "Planner  (neon-xhigh)" : "Planner  (neon-high) ";
-    const execLabel = family.includes("xhigh") ? "Executor (h2-xhigh)  " : "Executor (h2-high)   ";
+    const planLabel = family.includes("xhigh") ? "Planner  (frontier-a-xhigh)" : "Planner  (frontier-a-high) ";
+    const execLabel = family.includes("xhigh") ? "Executor (frontier-b-xhigh)  " : "Executor (frontier-b-high)   ";
 
     console.log(
         `    ${planLabel} [${splitMode}] | NeedCov=${planNeed.toFixed(1)}% LocCov=${planLoc.toFixed(1)}% | ` +
@@ -407,11 +407,11 @@ function predictLive() {
     console.log("\n=== Live-calibrated predictions (cost model + NeedCov turn model) ===");
     evaluateFamilies(rows, ["opus", "sonnet"], FEATURES, "SCORE");
     if (GEMINI_FEATURES.size) {
-        evaluateFamilies(rows, ["neon-medium", "carbon-medium", "hydrogen-medium"], (r) => (r.family === "hydrogen-medium" ? FAST_GEMINI_FEATURES : GEMINI_FEATURES).get(r.id), "GEMINI_SCORE");
+        evaluateFamilies(rows, ["frontier-a-medium", "frontier-d-medium", "frontier-b-medium"], (r) => (r.family === "frontier-b-medium" ? FAST_GEMINI_FEATURES : GEMINI_FEATURES).get(r.id), "GEMINI_SCORE");
         evaluateFamilies(
             rows,
-            ["orch-neon-high-hydrogen-high", "orch-neon-high-hydrogen-xhigh", "orch-neon-xhigh-hydrogen-xhigh"],
-            (r) => (r.family === "orch-neon-xhigh-hydrogen-xhigh" ? XHIGH_GEMINI_FEATURES : GEMINI_FEATURES).get(r.id),
+            ["orch-frontier-a-b-high", "orch-frontier-a-high-b-xhigh", "orch-frontier-a-b-xhigh"],
+            (r) => (r.family === "orch-frontier-a-b-xhigh" ? XHIGH_GEMINI_FEATURES : GEMINI_FEATURES).get(r.id),
             "ORCH_SCORE",
         );
     }

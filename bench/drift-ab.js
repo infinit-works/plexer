@@ -12,12 +12,13 @@
  *    `postToolBlastTriggerRate`, split cleanly by `train`, `holdout`, `negControls`, and `overall`.
  *
  * Usage:
- *   node bench/drift-ab.js --models neon-high,hydrogen-high --trials 1 --split all --concurrency 2 [--dry-run]
+ *   node bench/drift-ab.js --models frontier-a-high,frontier-b-high --trials 1 --split all --dry-run
  */
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { createSpendQueue, liveBudget } from "./live-budget.js";
 import { dirname, join, resolve } from "node:path";
 import {
     attachProcessTimeout,
@@ -28,8 +29,15 @@ import {
     resolveAgyModelConfig,
     shutdownBenchDaemon,
 } from "./agy-bench-helper.js";
+import {
+    createSterileCodexHome,
+    isCodexModelAlias,
+    parseCodexTranscript,
+    resolveCodexModelConfig,
+    runSingleCodexTurn,
+} from "./codex-bench-helper.js";
 import { auditSourceAntiGaming, auditSuiteLeakage } from "./audit-leakage.js";
-import { computeApiCostUsd, PRICING_TABLE_VERSION } from "./cost-model.js";
+import { collectBenchProvenance, computeApiCostUsd, PRICING_TABLE_VERSION } from "./cost-model.js";
 import {
     ALL_DRIFT_TASKS,
     DRIFT_HOLDOUT_TASKS,
@@ -38,7 +46,14 @@ import {
     materializeDriftRepo,
     verifyDriftHoldoutLockFile,
 } from "./drift-tasks.js";
-import { checkCrossArmCacheIsolation, parseTranscript } from "./grade.js";
+import {
+    ALL_DRIFT_HARD_TASKS,
+    DRIFT_HARD_HOLDOUT_TASKS,
+    DRIFT_HARD_NEG_CONTROL_TASKS,
+    DRIFT_HARD_TRAIN_TASKS,
+    verifyDriftHardHoldoutLockFile,
+} from "./drift-hard-tasks.js";
+import { checkCrossArmCacheIsolation, parseTranscript, summarizeCacheOrder } from "./grade.js";
 import { quantile } from "./stats.js";
 
 const PLEXER_ROOT = resolve(import.meta.dirname, "..");
@@ -59,21 +74,26 @@ const DRIFT_AB_USAGE = `Usage: node bench/drift-ab.js [options]
 Tier 2 Live Paired A/B Runner for the "Cold-Fails / Graph-Saves" Drift Suite.
 
 Options:
-  --models <list>          Comma-separated model aliases (default: neon-high)
+  --models <list>          Comma-separated model aliases (default: frontier-a-high)
   --model <alias>          Single model alias (alias for --models)
   --trials <n>             Paired trials per task (default: 1)
   --split <name>           Task split: all | train | holdout | neg | negControls (default: all)
   --tasks <ids>            Comma-separated task IDs (e.g. D1,D7,DNC1)
   --concurrency <n>        Parallel task workers, 1-4 (default: 2)
   --timeout-sec <sec>      Per-turn timeout in seconds (default: 300)
-  --max-usd <amount>       Hard spend cap in USD (default: 50)
+  --live                   Allow paid calls with an explicit budget
+  --max-usd <amount>       Stop launching work at this measured USD total across all models
+  --codex-sandbox <mode>   Codex sandbox mode: workspace-write | danger-full-access (default: workspace-write)
+  --codex-daemon-dir <dir> Optional extra writable dir for Codex (--add-dir)
+  --mcp                    Enable Plexer MCP server on Codex plexer arm (default: off)
+  --effort <level>         Override reasoning effort (low|medium|high|xhigh)
   --out <path>             Custom output JSON path (supports <model> placeholder)
   --dry-run                Verify locks, leakage, and task selection without launching agents
   -h, --help               Print this usage message and exit 0
 
 Examples:
   node bench/drift-ab.js --dry-run
-  node bench/drift-ab.js --models neon-high,hydrogen-high --trials 1 --split all --concurrency 2
+  node bench/drift-ab.js --models frontier-a-high,frontier-b-high --trials 1 --split all --live --max-usd <amount>
 `;
 
 function parseCliArgs(argv) {
@@ -82,39 +102,54 @@ function parseCliArgs(argv) {
         return idx >= 0 && argv[idx + 1] && !argv[idx + 1].startsWith("--") ? argv[idx + 1] : dflt;
     };
     const help = argv.includes("--help") || argv.includes("-h");
-    const rawModels = getVal("--models", null) || getVal("--model", "neon-high");
+    const rawModels = getVal("--models", null) || getVal("--model", "frontier-a-high");
     const models = rawModels
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
     const trials = Math.max(1, Math.floor(Number(getVal("--trials", "1")) || 1));
     const split = getVal("--split", "all");
+    const tier = getVal("--tier", "classic");
     const tasksRaw = getVal("--tasks", null);
     const tasks = tasksRaw ? new Set(tasksRaw.split(",").map((s) => s.trim()).filter(Boolean)) : null;
     const concurrency = Math.max(1, Math.min(4, Math.floor(Number(getVal("--concurrency", "2")) || 2)));
     const timeoutSec = Math.max(30, Number(getVal("--timeout-sec", "300")) || 300);
-    const maxUsd = Math.max(1, Number(getVal("--max-usd", "50")) || 50);
+    const maxUsd = liveBudget(argv);
     const outArg = getVal("--out", null);
+    const codexSandbox = getVal("--codex-sandbox", "workspace-write");
+    const codexDaemonDir = getVal("--codex-daemon-dir", null);
+    const enableMcp = argv.includes("--mcp");
+    const effortOverride = getVal("--effort", null);
     return {
         help,
         models,
         trials,
         split,
+        tier,
+        coldOnly: argv.includes("--cold-only"),
         tasks,
         concurrency,
         timeoutMs: timeoutSec * 1000,
         maxUsd,
         outArg,
+        codexSandbox,
+        codexDaemonDir,
+        enableMcp,
+        effortOverride,
         dryRun: argv.includes("--dry-run"),
     };
 }
 
-function selectDriftTasks({ split = "all", tasks = null }) {
+function selectDriftTasks({ split = "all", tasks = null, tier = "classic" }) {
+    const train = tier === "hard" ? DRIFT_HARD_TRAIN_TASKS : tier === "all" ? [...DRIFT_TRAIN_TASKS, ...DRIFT_HARD_TRAIN_TASKS] : DRIFT_TRAIN_TASKS;
+    const holdout = tier === "hard" ? DRIFT_HARD_HOLDOUT_TASKS : tier === "all" ? [...DRIFT_HOLDOUT_TASKS, ...DRIFT_HARD_HOLDOUT_TASKS] : DRIFT_HOLDOUT_TASKS;
+    const neg = tier === "hard" ? DRIFT_HARD_NEG_CONTROL_TASKS : tier === "all" ? [...DRIFT_NEG_CONTROL_TASKS, ...DRIFT_HARD_NEG_CONTROL_TASKS] : DRIFT_NEG_CONTROL_TASKS;
+    const all = tier === "hard" ? ALL_DRIFT_HARD_TASKS : tier === "all" ? [...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS] : ALL_DRIFT_TASKS;
     let list;
-    if (split === "train") list = DRIFT_TRAIN_TASKS;
-    else if (split === "holdout") list = DRIFT_HOLDOUT_TASKS;
-    else if (split === "neg" || split === "negControls") list = DRIFT_NEG_CONTROL_TASKS;
-    else list = ALL_DRIFT_TASKS;
+    if (split === "train") list = train;
+    else if (split === "holdout") list = holdout;
+    else if (split === "neg" || split === "negControls") list = neg;
+    else list = all;
     if (!tasks || tasks.size === 0) return list;
     return list.filter((t) => tasks.has(t.id));
 }
@@ -238,8 +273,12 @@ export function countUnrelatedEdits(task, modifiedFiles) {
         if (task.kind === "diagnosis" || task.kind === "qa_conceptual") {
             return relevant.length;
         }
-        const allowed = new Set(task.goldFiles || []);
-        return relevant.filter((f) => !allowed.has(f)).length;
+        const allowed = new Set([...(task.goldFiles || []), ...(task.expectZeroTurn0 === false && task.primaryFile ? [task.primaryFile] : [])]);
+        return relevant.filter((f) => {
+            if (allowed.has(f)) return false;
+            if (task.expectZeroTurn0 === false && /^(?:tests?\/|.*(?:\.test\.|_test\.|test_)[^/]+$)/i.test(f)) return false;
+            return true;
+        }).length;
     }
     const allowed = new Set([...(task.goldFiles || []), ...(task.coupledFiles || []), task.primaryFile]);
     // Also allow sibling test files
@@ -339,12 +378,27 @@ async function runSingleAgyTurn({ promptText, arm, modelCfg, workDir, env, logPa
     };
 }
 
-async function runSingleDriftArm({ task, arm, trial, modelCfg, sterileHome, agyRuleBody, agyHooksJson, logDir, timeoutMs }) {
+async function runSingleDriftArm({
+    task,
+    arm,
+    trial,
+    modelCfg,
+    harness = "agy",
+    sterileHome,
+    agyRuleBody,
+    agyHooksJson,
+    logDir,
+    timeoutMs,
+    codexSandbox = "workspace-write",
+    codexDaemonDir = null,
+    enableMcp = false,
+}) {
     const randId = randomBytes(6).toString("hex");
     const cacheIsolateNonce = randomBytes(16).toString("hex");
     const workDir = join(DRIFT_TMP_ROOT, `plexer-drift-${task.id.toLowerCase()}-${arm}-t${trial}-${randId}`);
     const sockPath = join(DRIFT_TMP_ROOT, `plexerd-drift-${randId}.sock`);
     const logPath = join(logDir, `${task.id}-${arm}-t${trial}-${randId}.jsonl`);
+    let codexHome = null;
 
     materializeDriftRepo(task, workDir, { gitInit: true });
     if (arm === "plexer") {
@@ -355,82 +409,134 @@ async function runSingleDriftArm({ task, arm, trial, modelCfg, sterileHome, agyR
         });
     }
 
-    configureAgyWorktreeArm({
-        workDir,
-        arm,
-        modelCfg,
-        basePrompt: BASE_DRIFT_PROMPT,
-        agyRuleBody,
-        agyHooksJson,
-        suiteDesc: "Plexer drift A/B evaluation",
-        includeWaitHint: true,
-        cacheIsolateNonce,
-    });
+    if (harness === "codex") {
+        codexHome = createSterileCodexHome({
+            tag: `drift-${task.id.toLowerCase()}-t${trial}`,
+            tmpRoot: DRIFT_TMP_ROOT,
+            arm,
+            modelCfg,
+            basePrompt: BASE_DRIFT_PROMPT,
+            cacheIsolateNonce,
+            sandbox: codexSandbox,
+            enableMcp,
+            hookClientPath: PLEXER_HOOK_CLIENT,
+        });
+    } else {
+        configureAgyWorktreeArm({
+            workDir,
+            arm,
+            modelCfg,
+            basePrompt: BASE_DRIFT_PROMPT,
+            agyRuleBody,
+            agyHooksJson,
+            suiteDesc: "Plexer drift A/B evaluation",
+            includeWaitHint: true,
+            cacheIsolateNonce,
+        });
+    }
 
     const runEnv = {
         ...process.env,
-        ...(sterileHome ? sterileHome.envOverlay : {}),
+        ...(harness === "agy" && sterileHome ? sterileHome.envOverlay : {}),
+        ...(harness === "codex" && codexHome ? codexHome.envOverlay : {}),
         TMPDIR: DRIFT_TMP_ROOT,
         PYTHONDONTWRITEBYTECODE: "1",
         PLEXER_DAEMON_SOCK: sockPath,
-        PLEXER_ENABLE_BENCH_HOOKS: arm === "plexer" ? "1" : "0",
         PLEXER_DISABLE_HOOKS: arm === "plexer" ? "0" : "1",
-        ...(arm === "cold" ? { PLEXER_DISABLED: "1", PLEXER_BENCH_HIDE_CLI: "1" } : {}),
+        ...(arm === "cold" ? { PLEXER_DISABLED: "1" } : {}),
     };
 
     const promptText = typeof task.prompt === "function" ? task.prompt() : task.prompt;
     let turnRes;
-    try {
-        turnRes = await runSingleAgyTurn({
-            promptText,
-            arm,
-            modelCfg,
-            workDir,
-            env: runEnv,
-            logPath,
-            timeoutMs,
-            label: `${task.id}/${arm}/t${trial}`,
-        });
-    } finally {
-        await shutdownBenchDaemon(sockPath);
-    }
-
-    if (turnRes.authOrQuotaError) {
-        rmSync(workDir, { recursive: true, force: true });
-        const err = new Error(`Auth/quota error on ${task.id}/${arm}/t${trial}: ${turnRes.authOrQuotaError}`);
-        err.isAuthOrQuota = true;
-        throw err;
-    }
-
     let parsed = null;
-    if (turnRes.conversationId) {
-        try { parsed = parseTranscript(turnRes.conversationId, arm, turnRes.durationMs); } catch { parsed = null; }
-    }
-    if (!parsed && existsSync(logPath)) {
-        try { parsed = parseTranscript(logPath, arm, turnRes.durationMs); } catch { parsed = null; }
-    }
-    if (!parsed) {
+    let rolloutCopyPath = null;
+    let modifiedFiles = [];
+    let gradeRes = null;
+    let unrelatedEdits = 0;
+    let postToolBlastTriggered = false;
+    let ncNudgeNoise = false;
+    try {
+        try {
+            turnRes = harness === "codex"
+                ? await runSingleCodexTurn({
+                    promptText,
+                    modelCfg,
+                    workDir,
+                    env: runEnv,
+                    logPath,
+                    timeoutMs,
+                    label: `${task.id}/${arm}/t${trial}`,
+                    sandbox: codexSandbox,
+                    addDirs: codexDaemonDir ? [codexDaemonDir] : [],
+                })
+                : await runSingleAgyTurn({
+                    promptText,
+                    arm,
+                    modelCfg,
+                    workDir,
+                    env: runEnv,
+                    logPath,
+                    timeoutMs,
+                    label: `${task.id}/${arm}/t${trial}`,
+                });
+        } finally {
+            await shutdownBenchDaemon(sockPath);
+        }
+
+        if (turnRes.authOrQuotaError) {
+            const err = new Error(`Auth/quota error on ${task.id}/${arm}/t${trial}: ${turnRes.authOrQuotaError}`);
+            err.isAuthOrQuota = true;
+            throw err;
+        }
+
+        if (harness === "codex") {
+            parsed = parseCodexTranscript({
+                logPath,
+                codexHomeDir: codexHome?.dir,
+                threadId: turnRes.conversationId,
+                arm,
+                durationMs: turnRes.durationMs,
+            });
+            if (parsed.rolloutPath && existsSync(parsed.rolloutPath)) {
+                rolloutCopyPath = logPath.replace(/\.jsonl$/, ".rollout.jsonl");
+                try { cpSync(parsed.rolloutPath, rolloutCopyPath); } catch { rolloutCopyPath = null; }
+            }
+        } else {
+            if (turnRes.conversationId) {
+                try { parsed = parseTranscript(turnRes.conversationId, arm, turnRes.durationMs); } catch { parsed = null; }
+            }
+            if (!parsed && existsSync(logPath)) {
+                try { parsed = parseTranscript(logPath, arm, turnRes.durationMs); } catch { parsed = null; }
+            }
+        }
+        if (!parsed) {
+            throw new Error(`Failed to parse transcript for ${task.id}/${arm}/t${trial} (cid=${turnRes.conversationId})`);
+        }
+        if (turnRes.thinkingTokens > 0 && !(parsed.thinkingTokens > 0)) {
+            parsed.thinkingTokens = turnRes.thinkingTokens;
+        }
+
+        modifiedFiles = listModifiedFiles(workDir);
+        gradeRes = task.grade(workDir, {
+            finalResponse: parsed.finalResponse || turnRes.resultText || "",
+            modifiedFiles,
+        });
+        unrelatedEdits = countUnrelatedEdits(task, modifiedFiles);
+        postToolBlastTriggered = arm === "plexer"
+            ? Boolean(
+                parsed.postToolDriftTriggered ||
+                detectPostToolBlastTrigger(harness === "codex" ? null : turnRes.conversationId, logPath) ||
+                (rolloutCopyPath && detectPostToolBlastTrigger(null, rolloutCopyPath))
+            )
+            : false;
+        ncNudgeNoise = Boolean(
+            task.negativeControl && arm === "plexer"
+            && ((task.expectZeroTurn0 !== false && (parsed.turn0DeliveredBytes || 0) > 0) || postToolBlastTriggered)
+        );
+    } finally {
+        if (codexHome) codexHome.cleanup();
         rmSync(workDir, { recursive: true, force: true });
-        throw new Error(`Failed to parse transcript for ${task.id}/${arm}/t${trial} (cid=${turnRes.conversationId})`);
     }
-    if (turnRes.thinkingTokens > 0) {
-        parsed.thinkingTokens = turnRes.thinkingTokens;
-    }
-
-    const modifiedFiles = listModifiedFiles(workDir);
-    const gradeRes = task.grade(workDir, {
-        finalResponse: parsed.finalResponse || turnRes.resultText || "",
-        modifiedFiles,
-    });
-    const unrelatedEdits = countUnrelatedEdits(task, modifiedFiles);
-    const postToolBlastTriggered = arm === "plexer"
-        ? detectPostToolBlastTrigger(turnRes.conversationId, logPath)
-        : false;
-    const ncNudgeNoise = Boolean(
-        task.negativeControl && arm === "plexer" && ((parsed.turn0DeliveredBytes || 0) > 0 || postToolBlastTriggered)
-    );
-
-    rmSync(workDir, { recursive: true, force: true });
 
     const baseModel = modelCfg.orchestrator?.planner || modelCfg.model;
     const cost = computeApiCostUsd(parsed, baseModel);
@@ -457,16 +563,22 @@ async function runSingleDriftArm({ task, arm, trial, modelCfg, sterileHome, agyR
         cacheReadTokens: parsed.cacheReadTokens,
         totalModelOutputTokens: parsed.totalModelOutputTokens,
         thinkingTokens: parsed.thinkingTokens || 0,
-        turn1ContextTokens: parsed.turn1ContextTokens || 0,
-        turn1CacheReadTokens: parsed.turn1CacheReadTokens || 0,
+        turn1ContextTokens: parsed.turn1ContextTokens ?? null,
+        turn1CacheReadTokens: parsed.turn1CacheReadTokens ?? null,
         turn0DeliveredBytes: parsed.turn0DeliveredBytes || 0,
         turn0FilesInjected: parsed.turn0FilesInjected || 0,
         turn0FilesReread: parsed.turn0FilesReread || 0,
         turn0CodeInlinedFiles: parsed.turn0CodeInlinedFiles || 0,
         turn0CodeInlinedReread: parsed.turn0CodeInlinedReread || 0,
+        preToolOverwrites: parsed.preToolOverwrites || 0,
+        preToolHookAdvisories: parsed.preToolHookAdvisories || 0,
+        rewriteBreakdown: parsed.rewriteBreakdown || {},
         searchMs: parsed.searchMs || 0,
         wallTimeMs: parsed.totalMs || turnRes.durationMs,
         apiCostUsd: cost.totalUsd,
+        inputCostUsd: Number((cost.inputUsd + cost.cacheWriteUsd + cost.cacheReadUsd).toFixed(6)),
+        thinkingUsd: cost.thinkingUsd,
+        visibleOutputUsd: cost.visibleOutputUsd,
         symmetryViolations: parsed.symmetryViolations || [],
     };
 }
@@ -627,20 +739,23 @@ export function summarizeDriftPairs(pairs) {
 }
 
 async function runForModel(modelAlias, tasks, opts) {
-    const modelCfg = resolveAgyModelConfig(modelAlias, "high");
+    const modelCfg = isCodexModelAlias(modelAlias)
+        ? resolveCodexModelConfig(modelAlias, opts.effortOverride || "medium")
+        : resolveAgyModelConfig(modelAlias, opts.effortOverride || "high");
+    const harness = modelCfg.harness || "agy";
     const outPath = opts.outArg
         ? resolve(opts.outArg.replace("<model>", modelCfg.canonicalAlias))
         : resolve(PLEXER_ROOT, "bench", "v3", `results-drift-${modelCfg.canonicalAlias}.json`);
 
     if (opts.dryRun) {
         console.log(
-            `[dry-run] model=${modelCfg.canonicalAlias} (${modelCfg.model}) tasks=${tasks.length} ` +
+            `[dry-run] model=${modelCfg.canonicalAlias} (${harness}:${modelCfg.model}, effort=${modelCfg.effort || "orch"}) tasks=${tasks.length} ` +
                 `trials=${opts.trials} concurrency=${opts.concurrency} out=${outPath}`
         );
-        return { dryRun: true, model: modelCfg.canonicalAlias, taskCount: tasks.length, outPath };
+        return { dryRun: true, model: modelCfg.canonicalAlias, harness, taskCount: tasks.length, outPath };
     }
 
-    const sterileHome = createSterileBenchHome(`drift-${modelCfg.canonicalAlias}`, DRIFT_TMP_ROOT);
+    const sterileHome = harness === "agy" ? createSterileBenchHome(`drift-${modelCfg.canonicalAlias}`, DRIFT_TMP_ROOT) : null;
     const agyRuleBody = readFileSync(AGY_RULE_PATH, "utf8");
     const agyHooksJson = buildPlexerAgyHooksJson(PLEXER_HOOK_CLIENT);
     const logDir = join(DRIFT_TMP_ROOT, `plexer-drift-logs-${modelCfg.canonicalAlias}-${process.pid}`);
@@ -654,42 +769,121 @@ async function runForModel(modelAlias, tasks, opts) {
     }
 
     const pairs = [];
-    let totalSpentUsd = 0;
+    const remainingBudget = opts.maxUsd - (opts.spentUsd ?? 0);
+    const spendQueue = remainingBudget > 0 ? createSpendQueue(remainingBudget) : null;
     let nextJob = 0;
-    let budgetTripped = false;
+    let budgetTripped = !spendQueue;
+    let stoppedReason = null;
+
+    const buildPayload = () => {
+        const trainPairs = pairs.filter((p) => p.split === "train");
+        const holdoutPairs = pairs.filter((p) => p.split === "holdout");
+        const negPairs = pairs.filter((p) => p.split === "negControls");
+
+        const generatedAt = new Date().toISOString();
+        const provenance = collectBenchProvenance({
+            suiteName: "drift-ab-v1",
+            split: opts.split,
+            harness,
+            model: modelCfg.orchestrator?.planner || modelCfg.model,
+            repoRoot: PLEXER_ROOT,
+            timestamp: generatedAt,
+        });
+
+        const totalSpentUsd = (opts.spentUsd ?? 0) + (spendQueue?.spent ?? 0);
+        return {
+            suite: "drift-ab-v1",
+            cacheOrder: summarizeCacheOrder(pairs),
+            generatedAt,
+            pricingVersion: PRICING_TABLE_VERSION,
+            repoMeta: getRepoMeta(),
+            provenance,
+            model: modelCfg.canonicalAlias,
+            modelConfig: modelCfg,
+            trials: opts.trials,
+            split: opts.split,
+            budgetTripped,
+            ...(stoppedReason ? { stoppedReason } : {}),
+            cumulativeRunSpendUsd: totalSpentUsd,
+            summary: {
+                train: summarizeDriftPairs(trainPairs),
+                holdout: summarizeDriftPairs(holdoutPairs),
+                negControls: summarizeDriftPairs(negPairs),
+                overall: summarizeDriftPairs(pairs),
+            },
+            pairs,
+        };
+    };
+
+    const saveSnapshot = () => {
+        const snap = buildPayload();
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, JSON.stringify(snap, null, 2) + "\n", "utf8");
+        return snap;
+    };
 
     const worker = async () => {
         while (true) {
-            if (budgetTripped || totalSpentUsd >= opts.maxUsd) {
-                budgetTripped = true;
-                return;
-            }
+            if (budgetTripped) return;
             const idx = nextJob++;
             if (idx >= jobs.length) return;
             const { task, taskIdx, trial } = jobs[idx];
-            const order = (taskIdx + trial) % 2 === 0 ? ["cold", "plexer"] : ["plexer", "cold"];
+            const order = opts.coldOnly ? ["cold"] : ((taskIdx + trial) % 2 === 0 ? ["cold", "plexer"] : ["plexer", "cold"]);
             const arms = {};
 
-            for (const arm of order) {
-                const res = await runSingleDriftArm({
-                    task,
-                    arm,
-                    trial,
-                    modelCfg,
-                    sterileHome,
-                    agyRuleBody,
-                    agyHooksJson,
-                    logDir,
-                    timeoutMs: opts.timeoutMs,
-                });
-                arms[arm] = res;
-                totalSpentUsd += res.apiCostUsd || 0;
-                console.log(
-                    `[${modelCfg.canonicalAlias}] ${task.id} t${trial} ${arm.padEnd(6)} ` +
-                        `pass=${res.passed} coupled=${res.coupledUpdated} ` +
-                        `cost=$${res.apiCostUsd.toFixed(4)} wall=${(res.wallTimeMs / 1000).toFixed(1)}s`
-                );
+            try {
+                for (const arm of order) {
+                    const res = await spendQueue.run(() => runSingleDriftArm({
+                        task,
+                        arm,
+                        trial,
+                        modelCfg,
+                        harness,
+                        sterileHome,
+                        agyRuleBody,
+                        agyHooksJson,
+                        logDir,
+                        timeoutMs: opts.timeoutMs,
+                        codexSandbox: opts.codexSandbox,
+                        codexDaemonDir: opts.codexDaemonDir,
+                        enableMcp: opts.enableMcp,
+                    }));
+                    if (!res) {
+                        budgetTripped = true;
+                        return;
+                    }
+                    arms[arm] = res;
+                    console.log(
+                        `[${modelCfg.canonicalAlias}] ${task.id} t${trial} ${arm.padEnd(6)} ` +
+                            `pass=${res.passed} coupled=${res.coupledUpdated} ` +
+                            `cost=$${res.apiCostUsd.toFixed(4)} wall=${(res.wallTimeMs / 1000).toFixed(1)}s`
+                    );
+                }
+            } catch (err) {
+                if (err?.isAuthOrQuota) {
+                    console.warn(`[STOP] ${err.message}`);
+                    budgetTripped = true;
+                    return;
+                }
+                throw err;
             }
+            if (opts.coldOnly) {
+                if (!arms.cold) continue;
+                pairs.push({
+                    taskId: task.id,
+                    split: task.negativeControl ? "negControls" : task.split,
+                    negativeControl: Boolean(task.negativeControl),
+                    repo: task.repo,
+                    linkKind: task.linkKind,
+                    trial,
+                    order,
+                    cold: arms.cold,
+                    plexer: arms.cold,
+                });
+                saveSnapshot();
+                continue;
+            }
+            if (!arms.cold || !arms.plexer) continue;
 
             const cacheIso = checkCrossArmCacheIsolation(arms.cold, arms.plexer);
             pairs.push({
@@ -704,44 +898,30 @@ async function runForModel(modelAlias, tasks, opts) {
                 cold: arms.cold,
                 plexer: arms.plexer,
             });
+            saveSnapshot();
         }
     };
 
+    let settled = [];
     try {
         const workers = Array.from({ length: Math.min(opts.concurrency, jobs.length) }, () => worker());
-        await Promise.all(workers);
+        settled = await Promise.allSettled(workers);
     } finally {
-        sterileHome.cleanup();
-        rmSync(logDir, { recursive: true, force: true });
+        sterileHome?.cleanup();
+        if (process.env.PLEXER_BENCH_KEEP_LOGS !== "1") {
+            rmSync(logDir, { recursive: true, force: true });
+        } else {
+            console.log(`[drift-ab] Preserved logs in ${logDir}`);
+        }
     }
 
-    const trainPairs = pairs.filter((p) => p.split === "train");
-    const holdoutPairs = pairs.filter((p) => p.split === "holdout");
-    const negPairs = pairs.filter((p) => p.split === "negControls");
+    const failed = settled.find((result) => result.status === "rejected");
+    if (failed) stoppedReason = "Worker failed. Reported spend may be incomplete.";
 
-    const payload = {
-        suite: "drift-ab-v1",
-        generatedAt: new Date().toISOString(),
-        pricingVersion: PRICING_TABLE_VERSION,
-        repoMeta: getRepoMeta(),
-        model: modelCfg.canonicalAlias,
-        modelConfig: modelCfg,
-        trials: opts.trials,
-        split: opts.split,
-        budgetTripped,
-        summary: {
-            train: summarizeDriftPairs(trainPairs),
-            holdout: summarizeDriftPairs(holdoutPairs),
-            negControls: summarizeDriftPairs(negPairs),
-            overall: summarizeDriftPairs(pairs),
-        },
-        pairs,
-    };
-
-    mkdirSync(dirname(outPath), { recursive: true });
-    writeFileSync(outPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+    const payload = saveSnapshot();
     console.log(`\nSaved drift A/B results -> ${outPath}`);
     console.log(JSON.stringify(payload.summary, null, 2));
+    if (failed) throw failed.reason;
     return payload;
 }
 
@@ -756,12 +936,17 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
         console.error(`FAIL: drift-holdout.lock.json mismatch: ${lockRes.error || JSON.stringify(lockRes.mismatches)}`);
         process.exit(1);
     }
+    const hardLockRes = verifyDriftHardHoldoutLockFile();
+    if (!hardLockRes.ok) {
+        console.error(`FAIL: drift-hard-holdout.lock.json mismatch: ${hardLockRes.error || JSON.stringify(hardLockRes.mismatches)}`);
+        process.exit(1);
+    }
     const srcAudit = auditSourceAntiGaming(PLEXER_ROOT);
     if (!srcAudit.passed) {
         console.error(`FAIL: src/ anti-gaming audit failed (${srcAudit.violations.length} violations)`);
         process.exit(1);
     }
-    const leakAudit = auditSuiteLeakage(ALL_DRIFT_TASKS, { checkRepoOverlap: true, strictRepoOverlap: true });
+    const leakAudit = auditSuiteLeakage([...ALL_DRIFT_TASKS, ...ALL_DRIFT_HARD_TASKS], { checkRepoOverlap: true, strictRepoOverlap: true });
     if (!leakAudit.passed) {
         console.error(`FAIL: drift task leakage audit failed (${leakAudit.totalViolations} violations)`);
         process.exit(1);
@@ -772,7 +957,11 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
         console.error("No drift tasks selected.");
         process.exit(1);
     }
+    let spentUsd = 0;
     for (const modelAlias of opts.models) {
-        await runForModel(modelAlias, tasks, opts);
+        const result = await runForModel(modelAlias, tasks, { ...opts, spentUsd });
+        if (opts.dryRun) continue;
+        spentUsd = result.cumulativeRunSpendUsd;
+        if (spentUsd >= opts.maxUsd) break;
     }
 }
