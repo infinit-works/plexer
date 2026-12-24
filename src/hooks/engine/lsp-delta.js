@@ -129,7 +129,7 @@ export async function waitForWarmPendingLspAdvisory(agyState, repoRoot, rel, opt
         }
         const rem = deadline - Date.now();
         if (rem <= 0) break;
-        await new Promise((r) => { const t = setTimeout(r, Math.min(pollMs, rem)); t.unref?.(); });
+        await new Promise((r) => setTimeout(r, Math.min(pollMs, rem)));
     }
     return null;
 }

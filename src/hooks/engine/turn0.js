@@ -192,7 +192,7 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
                 .catch((err) => { if (process.env.PLEXER_DEBUG) console.error(`[plexer] inline refresh failed (${err?.message ?? err})`); });
             const winner = await Promise.race([
                 refreshPromise,
-                new Promise((res) => { timer = setTimeout(() => res({ timedOut: true }), waitMs); timer.unref?.(); }),
+                new Promise((res) => { timer = setTimeout(() => res({ timedOut: true }), waitMs); }),
             ]);
             if (timer) clearTimeout(timer);
             if (verifiedAfterRefresh(winner, wsDir, outDir, opts)) verified.add(wsDir);

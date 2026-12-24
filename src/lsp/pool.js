@@ -176,7 +176,7 @@ function raceWithTimeout(promise, timeoutMs) {
     return Promise.race([
         promise.finally(() => { if (timer) clearTimeout(timer); }),
         new Promise((res) => {
-            timer = unrefTimer(setTimeout(() => res(null), timeoutMs));
+            timer = setTimeout(() => res(null), timeoutMs);
         }),
     ]);
 }

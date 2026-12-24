@@ -475,7 +475,7 @@ async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
         return null;
     });
     let timer = null;
-    const bounded = await Promise.race([p, new Promise((res) => { timer = setTimeout(() => res({ timedOut: true }), 200); timer.unref?.(); })]);
+    const bounded = await Promise.race([p, new Promise((res) => { timer = setTimeout(() => res({ timedOut: true }), 200); })]);
     if (timer) clearTimeout(timer);
     if (!bounded || bounded.timedOut) return "[plexer] Graph freshness unverified. Refresh " + (bounded ? "timed out." : "failed.");
     if (seenSpans && bounded.refreshed) {

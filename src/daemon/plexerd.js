@@ -828,7 +828,7 @@ export async function awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadO
     if (!hasGraph) { await safePending; return { awaited: true, timedOut: false }; }
     const boundMs = Number.isFinite(Number(opts.boundMs)) ? Math.max(1, Number(opts.boundMs)) : (isReadOnlyCli ? READ_ONLY_REFRESH_AWAIT_MS : MUTATING_REFRESH_AWAIT_MS);
     let timedOut = false, timer = null;
-    await Promise.race([safePending, new Promise((r) => { timer = unrefTimer(setTimeout(() => { timedOut = true; r(); }, boundMs)); })]);
+    await Promise.race([safePending, new Promise((r) => { timer = setTimeout(() => { timedOut = true; r(); }, boundMs); })]);
     if (timer) clearTimeout(timer);
     return { awaited: true, timedOut };
 }
