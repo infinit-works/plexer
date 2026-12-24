@@ -7,9 +7,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { runCli } from "../../src/cli/cli-main.js";
-import { startDaemon } from "../../src/daemon/plexerd.js";
+import { computeRefreshDebounceMs, startDaemon } from "../../src/daemon/plexerd.js";
 import { buildGraph } from "../../src/graph/build.js";
+import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
+import { sendDaemonRpc } from "../../src/util/socket-path.js";
+import { acquireLockIn, releaseLockIn } from "../../src/util/state.js";
 import { buildNativeShim, detectCompiler } from "../../src/util/shim.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
@@ -448,6 +451,70 @@ test("Finding #29: workspace ask under captured daemon/batch does not swallow ex
         });
         assert.doesNotMatch(batchAsk.stdout + batchAsk.stderr, /✗\s*batch subcommand exit 1/i, `unexpected duplicate batch exit error:\n${batchAsk.stdout}\n${batchAsk.stderr}`);
     } finally {
+        closeSqliteStores();
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockWaitMs=0, out-of-process refresh, and JS/C timeout parity", { skip: process.platform === "win32" && "POSIX only" }, async () => {
+    // 1) Adaptive backoff damps rapid edit churn while keeping single edits at 40ms
+    const now = 100_000;
+    assert.equal(computeRefreshDebounceMs(null, now), 40);
+    assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 5000, burstCount: 5 }, now), 40);
+    assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 1 }, now), 400);
+    assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 2 }, now), 800);
+    assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 3 }, now), 1600);
+    assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 4 }, now), 3200);
+    assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 9 }, now), 4000);
+
+    // 2) JS and C99 shim default CLI RPC timeouts stay in parity
+    const jsSrc = readFileSync(BIN_NODE_CLI, "utf8");
+    const cSrc = readFileSync(join(REPO_ROOT, "src", "native", "plexer-shim.c"), "utf8");
+    assert.match(jsSrc, /if \(sub === "batch" \|\| sub === "_batch"\) return 60000;/);
+    assert.match(jsSrc, /return \(sub === "health" \|\| sub === "diag"\) \? 30000 : 15000;/);
+    assert.match(cSrc, /#define CLI_RPC_TIMEOUT_MS\s+15000/);
+    assert.match(cSrc, /#define CLI_HEALTH_TIMEOUT_MS\s+30000/);
+    assert.match(cSrc, /#define CLI_BATCH_TIMEOUT_MS\s+60000/);
+
+    // 3) ensureFreshGraph with lockWaitMs: 0 returns immediately instead of waiting 2000ms when lock is held
+    const tmp = makeTempDir("rpc-timeout-hardening");
+    const repo = join(tmp, "repo");
+    const sockPath = join(tmp, "daemon.sock");
+    let daemon = null;
+    try {
+        mkdirSync(join(repo, "src"), { recursive: true });
+        writeFileSync(join(repo, "src", "a.js"), "export function alpha() { return 1; }\n", "utf8");
+        await buildGraph(repo, { graphOnly: true });
+
+        writeFileSync(join(repo, "src", "a.js"), "export function alpha() { return 2; }\n", "utf8");
+        const cacheDir = join(repo, "plexer", ".cache");
+        const lockTok = "test-busy-lock";
+        assert.equal(acquireLockIn(cacheDir, lockTok), lockTok);
+        try {
+            const t0 = performance.now();
+            const res = await ensureFreshGraph(repo, { lockWaitMs: 0 });
+            const elapsed = performance.now() - t0;
+            assert.equal(res.refreshed, false);
+            assert.match(String(res.note ?? ""), /already in flight/i);
+            assert.ok(elapsed < 500, `lockWaitMs: 0 should not stall on busy lock, took ${elapsed.toFixed(1)}ms`);
+        } finally {
+            releaseLockIn(cacheDir, process.pid, lockTok);
+        }
+
+        // 4) Out-of-process refresh worker refreshes dirty repo while daemon stays responsive to ping/CLI RPC
+        daemon = await startDaemon({ socketPath: sockPath, idleTimeoutMs: 15_000 });
+        const warmRes = await sendDaemonRpc(sockPath, { id: 1, type: "cli", argv: ["symbols", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
+        assert.equal(warmRes.ok, true, warmRes.stderr);
+
+        writeFileSync(join(repo, "src", "a.js"), "export function alpha() { return 3; }\nexport function beta() { return 4; }\n", "utf8");
+        const pingRes = await sendDaemonRpc(sockPath, { id: 2, type: "ping" }, { connectTimeoutMs: 500, rpcTimeoutMs: 2000 });
+        assert.equal(pingRes.ok, true);
+
+        const afterRes = await sendDaemonRpc(sockPath, { id: 3, type: "cli", argv: ["symbols", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
+        assert.equal(afterRes.ok, true, afterRes.stderr);
+        assert.match(afterRes.stdout, /beta/);
+    } finally {
+        if (daemon) await daemon.close();
         closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });
     }

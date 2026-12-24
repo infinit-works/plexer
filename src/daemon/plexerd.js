@@ -2,6 +2,7 @@
  * Hot-RAM local daemon (`plexerd`) keeping repo graphs and session state cached
  * across multi-host hook steps and CLI queries over a user-scoped Unix socket.
  */
+import { fork } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, constants, existsSync, openSync, renameSync, writeSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
@@ -35,6 +36,14 @@ const DRIFT_STAMP_TTL_MS = 3000;
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
 const MAX_CONN_PENDING = 16;
 const PKG_ROOT = resolve(fileURLToPath(new URL('../../', import.meta.url)));
+const REFRESH_WORKER_PATH = fileURLToPath(new URL('./refresh-worker.js', import.meta.url));
+const REFRESH_WORKER_IDLE_MS = 30_000;
+const REFRESH_WORKER_JOB_TIMEOUT_MS = 60_000;
+const REFRESH_WORKER_COLD_BUILD_TIMEOUT_MS = 600_000;
+const REFRESH_DEBOUNCE_BASE_MS = 40;
+const REFRESH_COOLDOWN_WINDOW_MS = 3000;
+const REFRESH_COOLDOWN_RESET_MS = 5000;
+const REFRESH_DEBOUNCE_MAX_MS = 4000;
 const EXEC_SPILL_RE = /plexer-exec-logs-|full output saved to/i;
 const READ_ONLY_CLI_SUBS = new Set(['read', 'view', 'ask', 'callers', 'callees', 'impact', 'skeleton', 'grep', 'map', 'tree', 'ls', 'files', 'overview', 'outline', 'symbols', 'trace', 'blast', 'diff', 'pack', 'diag', 'dossier', '_batch', 'batch', 'status', 'check', 'health']);
 const SPAN_WRITING_CLI_SUBS = new Set(['read', 'view', 'callers', 'callees', 'impact', 'grep', '_batch', 'batch']);
@@ -70,7 +79,7 @@ function loadRuntimeMods() {
         readAgySession: agySess.readAgySession, writeAgySession: agySess.writeAgySession,
         mergeSpan: agySpans.mergeSpan, decodeBatchPayload: cliBatch.decodeBatchPayload,
         loadGraphCached: graphStore.loadGraphCached, invalidateGraphCaches: graphStore.invalidateGraphCaches,
-        wiringPath: nodeFile.wiringPath, probeDrift: fp.probeDrift, isClean: fp.isClean, driftCount: fp.driftCount,
+        wiringPath: nodeFile.wiringPath, probeDrift: fp.probeDrift, isClean: fp.isClean, driftCount: fp.driftCount, hasIncompatibleExtractor: fp.hasIncompatibleExtractor,
         ensureFreshGraph: refresh.ensureFreshGraph, nearestPlexerRoot: root.nearestPlexerRoot,
         resolveHostSessionId: agyCtx.resolveHostSessionId, sqliteHasGraph: sqliteStore.sqliteHasGraph,
         sqliteStoreExists: sqliteStore.sqliteStoreExists, recordFrictionEvent: sqliteStore.recordFrictionEvent,
@@ -335,6 +344,167 @@ function resolveCachedRepoRoot(state, rt, baseCwd) {
     return root;
 }
 
+export function computeRefreshDebounceMs(stats, now = Date.now()) {
+    if (!stats || !Number.isFinite(stats.lastFinishMs) || now - stats.lastFinishMs >= REFRESH_COOLDOWN_WINDOW_MS) {
+        return REFRESH_DEBOUNCE_BASE_MS;
+    }
+    const burst = Math.max(1, Number(stats.burstCount) || 1);
+    return Math.min(REFRESH_DEBOUNCE_MAX_MS, 400 * (2 ** Math.min(burst - 1, 4)));
+}
+
+function recordRepoRefreshFinish(state, absRoot, now = Date.now()) {
+    if (!state.repoRefreshStats) return;
+    const prev = state.repoRefreshStats.get(absRoot);
+    const burstCount = prev && now - prev.lastFinishMs < REFRESH_COOLDOWN_RESET_MS ? (prev.burstCount || 1) + 1 : 1;
+    if (!prev && state.repoRefreshStats.size >= 64) {
+        state.repoRefreshStats.delete(state.repoRefreshStats.keys().next().value);
+    }
+    state.repoRefreshStats.delete(absRoot);
+    state.repoRefreshStats.set(absRoot, { lastFinishMs: now, burstCount });
+}
+
+/** Runs graph refreshes one at a time in a child process. `limits` overrides the worker script and its timeouts in tests. */
+export function createBackgroundRefreshRunner(state, limits = {}) {
+    const { workerPath = REFRESH_WORKER_PATH, jobTimeoutMs = REFRESH_WORKER_JOB_TIMEOUT_MS, coldBuildTimeoutMs = REFRESH_WORKER_COLD_BUILD_TIMEOUT_MS } = limits;
+    let child = null;
+    let idleTimer = null;
+    let nextId = 1;
+    let forkUnavailable = false;
+    const pending = new Map();
+
+    const clearIdle = () => {
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    };
+
+    const failAllPending = (reason) => {
+        for (const entry of pending.values()) {
+            clearTimeout(entry.timer);
+            entry.resolve({ refreshed: false, note: reason });
+        }
+        pending.clear();
+    };
+
+    // The worker runs one job at a time, so only the oldest job's clock may run.
+    // Otherwise a small refresh queued behind a long build would time out and kill it.
+    const armOldestJob = () => {
+        const [id, entry] = pending.entries().next().value ?? [];
+        if (!entry || entry.timer) return;
+        entry.timer = unrefTimer(setTimeout(() => {
+            if (!pending.delete(id)) return;
+            entry.resolve({ refreshed: false, note: 'graph refresh skipped: background worker timed out' });
+            disposeChild(false);
+        }, entry.timeoutMs));
+    };
+
+    const disposeChild = (graceful = false) => {
+        clearIdle();
+        const cur = child;
+        child = null;
+        if (!graceful) failAllPending('graph refresh skipped: background worker stopped');
+        if (!cur) return;
+        if (graceful && cur.connected && cur.exitCode === null && !cur.killed) {
+            try {
+                cur.send({ type: 'shutdown' });
+                const killTimer = unrefTimer(setTimeout(() => {
+                    if (cur.exitCode === null && !cur.killed) try { cur.kill(); } catch { /* ignore */ }
+                }, 200));
+                cur.once('exit', () => clearTimeout(killTimer));
+                return;
+            } catch { /* fall through to hard terminate */ }
+        }
+        if (cur.connected) try { cur.disconnect(); } catch { /* ignore */ }
+        if (cur.exitCode === null && !cur.killed) try { cur.kill(); } catch { /* ignore */ }
+    };
+
+    const scheduleIdleEvict = () => {
+        clearIdle();
+        if (!child || pending.size > 0) return;
+        idleTimer = unrefTimer(setTimeout(() => {
+            if (pending.size === 0) disposeChild(true);
+        }, REFRESH_WORKER_IDLE_MS));
+    };
+
+    const ensureChild = () => {
+        if (child && child.connected && child.exitCode === null && !child.killed) {
+            clearIdle();
+            return child;
+        }
+        disposeChild(false);
+        const workerEnv = { ...process.env, PLEXER_NO_DAEMON: '1' };
+        delete workerEnv.NODE_TEST_CONTEXT;
+        const spawned = fork(workerPath, [], {
+            execArgv: ['--v8-pool-size=2'],
+            stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+            env: workerEnv,
+        });
+        spawned.unref();
+        spawned.on('message', (msg) => {
+            if (!msg || typeof msg !== 'object') return;
+            const entry = pending.get(msg.id);
+            if (!entry) return;
+            pending.delete(msg.id);
+            clearTimeout(entry.timer);
+            if (msg.ok) entry.resolve(msg.refreshed ?? { refreshed: false });
+            else entry.resolve({ refreshed: false, note: `graph refresh skipped: ${msg.error || 'worker error'}` });
+            armOldestJob();
+            scheduleIdleEvict();
+        });
+        const onDrop = () => {
+            // A replaced worker already failed its own jobs. Its late exit must not fail the new worker's.
+            if (child !== spawned) return;
+            child = null;
+            clearIdle();
+            failAllPending('graph refresh skipped: worker exited');
+        };
+        spawned.once('exit', onDrop);
+        spawned.once('error', onDrop);
+        child = spawned;
+        return spawned;
+    };
+
+    return {
+        async run(absRoot, rt) {
+            if (state.inProcessRefresh || forkUnavailable || process.env.PLEXER_NO_WORKERS === '1') {
+                return rt.ensureFreshGraph(absRoot);
+            }
+            let proc;
+            try {
+                proc = ensureChild();
+            } catch (err) {
+                forkUnavailable = true;
+                debugDaemonError('refresh worker fork fallback', err);
+                return rt.ensureFreshGraph(absRoot);
+            }
+            const id = nextId++;
+            // This only picks the timeout, so a locked database must not cancel the refresh.
+            let cold = false;
+            try {
+                const outDir = contextDirFor(absRoot);
+                cold = !rt.sqliteHasGraph(outDir) || rt.hasIncompatibleExtractor(outDir);
+            } catch (err) { debugDaemonError('index version check', err); }
+            return new Promise((resolveJob) => {
+                const entry = { resolve: resolveJob, timer: null, timeoutMs: cold ? coldBuildTimeoutMs : jobTimeoutMs };
+                pending.set(id, entry);
+                armOldestJob();
+                try {
+                    proc.send({ id, repoRoot: absRoot });
+                } catch (err) {
+                    if (pending.delete(id)) {
+                        clearTimeout(entry.timer);
+                        disposeChild(false);
+                        debugDaemonError('refresh worker send', err);
+                        resolveJob({ refreshed: false, note: 'graph refresh skipped: worker IPC send failed' });
+                    }
+                }
+            });
+        },
+        close() {
+            failAllPending('graph refresh skipped: daemon closing');
+            disposeChild(false);
+        },
+    };
+}
+
 function launchRepoRefreshJob(state, absRoot) {
     if (state.closing || state.draining || !absRoot) return null;
     return runSerializedForRepo(state, absRoot, async () => {
@@ -343,7 +513,10 @@ function launchRepoRefreshJob(state, absRoot) {
             const rt = await loadRuntimeMods();
             const outDir = contextDirFor(absRoot);
             const epochBefore = state.workspaceWatcher?.getWatchEpoch(absRoot) ?? 0;
-            const refreshed = await rt.ensureFreshGraph(absRoot);
+            const refreshed = state.refreshWorker
+                ? await state.refreshWorker.run(absRoot, rt)
+                : await rt.ensureFreshGraph(absRoot);
+            if (state.closing || state.draining) return;
             invalidateDriftCache(state, absRoot);
             rt.invalidateGraphCaches(outDir);
             const graph = getHotGraphForState(state, absRoot);
@@ -351,13 +524,22 @@ function launchRepoRefreshJob(state, absRoot) {
             if (!refreshFailed && graph && state.workspaceWatcher) {
                 state.workspaceWatcher.markRepoVerifiedClean(absRoot, epochBefore, null, outDir);
             }
-            if (!refreshFailed && graph && state.speculativeOracle) {
+            if (process.env.PLEXER_SPECULATIVE_HEALTH === '1' && state.inFlight === 0 && !refreshFailed && graph && state.speculativeOracle) {
                 state.speculativeOracle.scheduleWarm(absRoot, getRepoEditGen(state, absRoot), graph?.meta?.graphVersion || 0, { graph, outDir });
             }
         } catch (err) {
             debugDaemonError('background refresh', err);
+        } finally {
+            recordRepoRefreshFinish(state, absRoot);
         }
     });
+}
+
+/** Runs a full build off the event loop, so one repo's upgrade never stalls hooks and commands for the others. */
+async function runColdBuildInWorker(state, rt, repoRoot) {
+    const absRoot = resolve(repoRoot);
+    try { return await state.refreshWorker.run(absRoot, rt); }
+    finally { invalidateDriftCache(state, absRoot); }
 }
 
 function scheduleRefreshForState(state, repoRoot) {
@@ -366,10 +548,11 @@ function scheduleRefreshForState(state, repoRoot) {
     invalidateDriftCache(state, absRoot);
     const prev = state.pendingRefreshTimers.get(absRoot);
     if (prev) clearTimeout(prev);
+    const delayMs = computeRefreshDebounceMs(state.repoRefreshStats?.get(absRoot));
     const timer = unrefTimer(setTimeout(() => {
         state.pendingRefreshTimers.delete(absRoot);
         void launchRepoRefreshJob(state, absRoot);
-    }, 40));
+    }, delayMs));
     state.pendingRefreshTimers.set(absRoot, timer);
 }
 
@@ -384,6 +567,7 @@ async function closeDaemonServer(state) {
             activeWorkspaceWatchers.delete(state.workspaceWatcher);
             syncGlobalCleanRepoChecker();
         }
+        state.refreshWorker?.close();
         state.speculativeOracle?.clear();
         state.workingCapsule?.clear();
         try { await state.lspPool?.shutdownAll(); } catch { /* ignore shutdown errors */ }
@@ -443,6 +627,7 @@ async function handleHookMessage(state, msg) {
         getGraph: fileRead ? undefined : (r) => getHotGraphForState(state, r),
         probeDrift: (r, o) => probeDriftCached(state, r, o),
         withRepoLock: (r, fn) => runSerializedForRepo(state, r, fn),
+        coldBuild: (r) => runColdBuildInWorker(state, rt, r),
         scheduleRefresh: (r) => scheduleRefreshForState(state, r),
         hasInFlightRefresh: (r) => Boolean(r && state.repoRefreshChains.has(resolve(r))),
         onFileEdited: (r) => { bumpRepoEditGen(state, r); invalidateDriftCache(state, r); state.speculativeOracle?.invalidate(r); scheduleRefreshForState(state, r); },
@@ -693,14 +878,16 @@ async function handleCliMessage(state, msg) {
     const isMutatingBatch = isMutatingBatchCli(rt, sub, argv, msg.stdinText);
     const isMutatingHealth = isMutatingHealthCli(sub, argv);
     const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub) && !isMutatingBatch && !isMutatingHealth;
-    await awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli);
+    const refreshWait = await awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli);
     if (targetRoot && !state.warmedRepos.has(resolve(targetRoot))) getHotGraphForState(state, targetRoot);
     const probe = (r, o) => probeDriftCached(state, r, o);
     const daemonExtras = {
         speculativeOracle: state.speculativeOracle,
         lspPool: state.lspPool,
         workingCapsule: state.workingCapsule,
+        coldBuild: (r) => runColdBuildInWorker(state, rt, r),
         getEditGen: (r) => getRepoEditGen(state, r),
+        ...(isReadOnlyCli && refreshWait.timedOut ? { refreshLockWaitMs: 0 } : {}),
     };
     let res;
     if (isReadOnlyCli) {
@@ -1072,22 +1259,28 @@ export async function startDaemon(opts = {}) {
             sessionCache: createSessionLru(),
             sessionChains: new Map(), driftCache: new Map(), repoEditGen: new Map(),
             execCache: new Map(), repoRootCache: new Map(), warmedRepos: new Set(),
-            pendingRefreshTimers: new Map(), repoRefreshChains: new Map(), activeConns: new Set(),
+            pendingRefreshTimers: new Map(), repoRefreshChains: new Map(), repoRefreshStats: new Map(), activeConns: new Set(),
+            inProcessRefresh: Boolean(opts.inProcessRefresh), refreshWorker: null,
             runCliCached: null, hookDispatchCached: null, idleTimer: null, workspaceWatcher: null,
             speculativeOracle: null, workingCapsule: createWorkingCapsuleStore(),
             lspPool: createLspPool({ maxServers: 2, idleMs: 5 * 60_000 }),
             closing: false, draining: false, closePromise: null, inFlight: 0, server: null, socketIdentity: null,
         };
+        state.refreshWorker = createBackgroundRefreshRunner(state);
         state.speculativeOracle = createSpeculativeOracle({
             onError: (err) => debugDaemonError('speculative', err),
+            debounceMs: 1500,
             computeFn: async (absRoot, editGen, _graphRev, ctx) => {
                 try {
+                    if (state.closing || state.draining || state.inFlight > 0) {
+                        return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
+                    }
                     const [{ changedFiles }, { blastRadiusIn }, { runHealthCheck, getHealthCheckCacheKey }] = await Promise.all([
                         import('../blast/diff.js'), import('../blast/blast.js'), import('../health/index.js'),
                     ]);
                     const diffRes = changedFiles(absRoot);
                     const changed = Array.isArray(diffRes) ? diffRes : (diffRes?.files ?? []);
-                    if (!changed?.length || !ctx?.graph) return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
+                    if (!changed?.length || changed.length > 50 || !ctx?.graph) return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
                     const br = blastRadiusIn(ctx.graph, ctx.outDir, changed, 'working tree', 1, { rootDir: absRoot });
                     const coupledTests = (br?.areas ?? []).flatMap((a) => a.testFiles ?? []);
                     let healthAlerts = [];

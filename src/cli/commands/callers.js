@@ -741,7 +741,8 @@ async function refreshWorkspaceChildRepo(ctx, childDir, globalDir, opts, targetP
     }
     if (opts.refresh === false) return;
     const { ensureFreshGraph, refreshNote } = await import("../../graph/refresh.js");
-    const note = refreshNote(await ensureFreshGraph(childDir, { contextDir: undefined, disabled: false, probeDrift: ctx.io.probeDrift }));
+    const lockOpt = ctx.io.refreshLockWaitMs !== undefined ? { lockWaitMs: ctx.io.refreshLockWaitMs } : {};
+    const note = refreshNote(await ensureFreshGraph(childDir, { contextDir: undefined, disabled: false, probeDrift: ctx.io.probeDrift, coldBuild: ctx.io.coldBuild, ...lockOpt }));
     if (note) ctx.errLine(note);
 }
 

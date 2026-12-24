@@ -11,6 +11,7 @@ import { isAutoBuildableRepo } from "./root.js";
 const LOCK_WAIT_MS = 2000;
 const LOCK_POLL_MS = 50;
 const CLEAN = { refreshed: false };
+const BUSY_NOTE = "a graph rebuild is already in flight — answering from the current graph";
 let buildModPromise, seedModPromise;
 const loadBuildMod = () => (buildModPromise ??= import("./build.js"));
 const loadSeedMod = () => (seedModPromise ??= import("./seed.js"));
@@ -50,13 +51,15 @@ function releaseOnSignal(cache, token) {
     };
 }
 
-async function withGraphLock(outDir, fn) {
+async function withGraphLock(outDir, fn, lockWaitMs = LOCK_WAIT_MS) {
     const token = crypto.randomUUID();
     const cache = join(outDir, CACHE_DIR);
     let waited = false;
     if (!acquireLockIn(cache, token)) {
+        const waitMs = Number.isFinite(lockWaitMs) ? Math.max(0, lockWaitMs) : LOCK_WAIT_MS;
+        if (waitMs <= 0) return { acquired: false, waited: false };
         waited = true;
-        const deadline = Date.now() + LOCK_WAIT_MS;
+        const deadline = Date.now() + waitMs;
         while (!acquireLockIn(cache, token)) {
             if (Date.now() >= deadline) return { acquired: false, waited };
             await new Promise((r) => setTimeout(r, LOCK_POLL_MS));
@@ -92,6 +95,13 @@ async function autoBuildMissingGraph(dir, outDir, opts, seed) {
         : CLEAN;
 }
 
+/** Hands a full build to the caller's worker, so a long-lived process keeps serving other requests meanwhile. */
+async function runColdBuild(dir, outDir, coldBuild, seedNote) {
+    const result = await coldBuild(dir);
+    invalidateGraphCaches(outDir);
+    return seedNote && !result?.note ? { ...result, note: seedNote } : (result ?? CLEAN);
+}
+
 async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts) {
     const res = await withGraphLock(outDir, async (waited, token) => {
         // A writer can replace or remove the fingerprint while we wait.
@@ -115,16 +125,22 @@ async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts)
         });
         invalidateGraphCaches(outDir, { keepSqlite: true, keepPriorNodes: true, keepFingerprint: true });
         return { refreshed: true, drift: activeDrift ?? undefined, note: seedNote };
-    });
+    }, opts.lockWaitMs);
     if (res.acquired) return res.value;
-    const busy = "a graph rebuild is already in flight — answering from the current graph";
-    return { refreshed: false, drift: drift ?? undefined, note: seedNote ? `${seedNote}; ${busy}` : busy };
+    return { refreshed: false, drift: drift ?? undefined, note: seedNote ? `${seedNote}; ${BUSY_NOTE}` : BUSY_NOTE };
 }
 
+/**
+ * Brings the graph up to date with the files on disk.
+ *
+ * `opts.coldBuild(dir)` takes over when only a full build will do: no graph yet, or one from another plexer version.
+ * It is skipped for a custom `contextDir`, which the worker would not see.
+ */
 export async function ensureFreshGraph(root, opts = {}) {
     if (opts.disabled || envTruthy("PLEXER_NO_REFRESH")) return CLEAN;
     try {
         const dir = resolve(root), outDir = contextDirFor(dir, opts.contextDir);
+        const offload = typeof opts.coldBuild === "function" && !opts.contextDir;
         let seededFrom;
         if (!hasBuiltGraph(outDir)) {
             const { canSeedGraph, seedGraph } = await loadSeedMod();
@@ -137,11 +153,20 @@ export async function ensureFreshGraph(root, opts = {}) {
             }
             seededFrom = seed.from;
             if (seed.seeded) invalidateGraphCaches(outDir);
-            if (!hasBuiltGraph(outDir)) return await autoBuildMissingGraph(dir, outDir, opts, seed);
+            if (!hasBuiltGraph(outDir)) {
+                return offload && !seed.busy && opts.autoBuild !== false && isAutoBuildableRepo(dir)
+                    ? await runColdBuild(dir, outDir, opts.coldBuild)
+                    : await autoBuildMissingGraph(dir, outDir, opts, seed);
+            }
         }
         const seedNote = seededFrom ? `copied the graph from the main checkout (${seededFrom})` : undefined;
         const drift = (opts.probeDrift ?? probeDrift)(dir, outDir);
         if (drift && isClean(drift)) return seedNote ? { refreshed: false, note: seedNote } : CLEAN;
+        if (drift === null && offload) {
+            // A caller that already waited for a running refresh wants the current graph.
+            if (opts.lockWaitMs === 0) return { refreshed: false, note: BUSY_NOTE };
+            return await runColdBuild(dir, outDir, opts.coldBuild, seedNote);
+        }
         return await rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts);
     } catch (err) {
         if (err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError) throw err;

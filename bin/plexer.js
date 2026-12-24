@@ -150,8 +150,8 @@ function batchPayloadBypassesDaemon(argv, stdinText) {
 function resolveCliRpcTimeoutMs(sub) {
     const custom = Number(process.env.PLEXER_CLI_RPC_TIMEOUT_MS);
     if (Number.isFinite(custom) && custom >= 50 && custom <= 120000) return Math.floor(custom);
-    if (sub === "batch" || sub === "_batch") return 30000;
-    return (sub === "health" || sub === "diag") ? 15000 : 5000;
+    if (sub === "batch" || sub === "_batch") return 60000;
+    return (sub === "health" || sub === "diag") ? 30000 : 15000;
 }
 
 function batchNeedsStdin(argv) {

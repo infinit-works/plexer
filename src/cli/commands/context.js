@@ -78,6 +78,8 @@ function createIoContext(ioCtx = null) {
         lspPool: ioCtx?.lspPool ?? null,
         workingCapsule: ioCtx?.workingCapsule ?? null,
         getEditGen: typeof ioCtx?.getEditGen === "function" ? ioCtx.getEditGen : null,
+        coldBuild: typeof ioCtx?.coldBuild === "function" ? ioCtx.coldBuild : undefined,
+        refreshLockWaitMs: Number.isFinite(ioCtx?.refreshLockWaitMs) ? Math.max(0, ioCtx.refreshLockWaitMs) : undefined,
         writeOut, writeErr,
         exit: ioCtx?.exit || ((code = 0) => process.exit(code)),
         outLine: (line = "") => writeOut(`${line}\n`),
@@ -171,16 +173,17 @@ async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded 
         const [{ readWorkspaceMeta }, { ensureFreshChildren, ensureFreshGraph, refreshNote }] = await Promise.all([
             import("../../context/workspace-path.js"), import("../../graph/refresh.js"),
         ]);
+        const lockOpt = io.refreshLockWaitMs !== undefined ? { lockWaitMs: io.refreshLockWaitMs } : {};
         const ws = readWorkspaceMeta(root, globalDir);
         if (ws) {
-            const note = refreshNote(await ensureFreshChildren(root, ws.children, { contextDir: undefined, disabled: false }));
+            const note = refreshNote(await ensureFreshChildren(root, ws.children, { contextDir: undefined, disabled: false, coldBuild: io.coldBuild, ...lockOpt }));
             if (note) io.errLine(note);
             return;
         }
         // A clean graph can serve subsequent reads in this batch. If changes cannot
         // be bounded, finish the refresh before resolving any more symbols.
         const result = await ensureFreshGraph(root, {
-            contextDir: globalDir, disabled: false, probeDrift: bounded ? io.probeDrift : null,
+            contextDir: globalDir, disabled: false, probeDrift: bounded ? io.probeDrift : null, coldBuild: io.coldBuild, ...lockOpt,
         });
         if (graphKey && (result.refreshed || !result.note)) io.checkedGraphs.add(graphKey);
         const note = refreshNote(result);

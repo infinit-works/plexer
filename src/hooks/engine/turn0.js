@@ -148,9 +148,17 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
         if (isIsolatedBenchDir(wsDir, opts.envFlags)) continue;
         const outDir = contextDirFor(wsDir);
         if (!existsSync(outDir) && !hasPlexerIndex(wsDir) && !isAutoBuildableRepo(wsDir)) continue;
-        const executeLocked = () => (typeof opts.withRepoLock === 'function' ? opts.withRepoLock(wsDir, () => ensureFreshGraph(wsDir)) : ensureFreshGraph(wsDir));
+        const refresh = () => ensureFreshGraph(wsDir, { coldBuild: opts.coldBuild });
+        const executeLocked = () => (typeof opts.withRepoLock === 'function' ? opts.withRepoLock(wsDir, refresh) : refresh());
+        // Session start only has to begin a full build. The first prompt waits for it.
+        const startColdBuild = () => {
+            Promise.resolve().then(executeLocked)
+                .then((fresh) => { if (fresh?.refreshed) opts.onGraphRefreshed?.(wsDir); })
+                .catch((err) => { if (process.env.PLEXER_DEBUG) console.error(`[plexer] full build failed (${err?.message ?? err})`); });
+        };
         try {
             if (!sqliteHasGraph(outDir) && !existsSync(wiringPath(outDir))) {
+                if (opts.detachColdBuild) { startColdBuild(); continue; }
                 const fresh = await executeLocked();
                 if (verifiedAfterRefresh(fresh, wsDir, outDir, opts)) verified.add(wsDir);
                 if (fresh?.refreshed && typeof opts.onGraphRefreshed === 'function') opts.onGraphRefreshed(wsDir);
@@ -158,10 +166,12 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
             }
             const drift = typeof opts.probeDrift === 'function' ? opts.probeDrift(wsDir, outDir) : probeDrift(wsDir, outDir);
             const namedDrifted = promptMentionsDriftedFile(opts.prompt, drift);
-            if (!namedDrifted && typeof opts.hasInFlightRefresh === 'function' && opts.hasInFlightRefresh(wsDir)) continue;
             // A single-root upgrade needs a cold build. Bound it like a named
             // change and avoid multiplying the wait across a workspace.
             const upgrade = drift === null && workspaceDirs.length === 1 && hasIncompatibleExtractor(outDir);
+            // An upgrade build that is already running is worth the same bounded wait.
+            if (!namedDrifted && !upgrade && typeof opts.hasInFlightRefresh === 'function' && opts.hasInFlightRefresh(wsDir)) continue;
+            if (upgrade && opts.detachColdBuild) { startColdBuild(); continue; }
             if (drift === null ? !upgrade
                 : driftCount(drift) > (namedDrifted ? NAMED_DRIFT_MAX_FILES : INLINE_REFRESH_MAX_DRIFT_FILES)) {
                 scheduleBg(wsDir);
@@ -1012,7 +1022,7 @@ export async function handleSessionStartHook(input, opts = {}) {
         saveAgyContext(sid, agyState, opts);
     }
     try { if (existsSync(contextDirFor(root)) && resolveHookMiddlewareCfg(root, opts).dossier) getOrBuildRepoDossier(root); } catch { /* non-fatal */ }
-    await refreshWorkspaceDirs([root], opts);
+    await refreshWorkspaceDirs([root], { ...opts, detachColdBuild: typeof opts.coldBuild === 'function' });
     return emitHookPayload('', opts);
 }
 

@@ -886,12 +886,15 @@ test('MCP truncated multi-query plexer_find_code records intact delivered prefix
     const second = await callTool(ROOT, 'plexer_find_code', args, undefined, session);
     assert.equal(second.isError, false);
     assert.match(second.text, /\[seen:/, 'second call should deduplicate intact blocks delivered in the first call');
-    // Call 2 delivers the previously truncated tail queries, so call 3 should drop sharply
+    // Each call delivers more of the truncated tail. Once every query has been delivered, a repeat is all stubs.
     const third = await callTool(ROOT, 'plexer_find_code', args, undefined, session);
     assert.equal(third.isError, false);
+    const settled = await callTool(ROOT, 'plexer_find_code', args, undefined, session);
+    assert.equal(settled.isError, false);
+    assert.equal(settled.text.match(/\[seen:/g)?.length, args.queries.length, 'every delivered block should be a stub');
     assert.ok(
-        Buffer.byteLength(third.text, 'utf8') < Buffer.byteLength(first.text, 'utf8') * 0.7,
-        `expected settled repeated MCP call to shrink sharply: first=${Buffer.byteLength(first.text)}B, second=${Buffer.byteLength(second.text)}B, third=${Buffer.byteLength(third.text)}B`,
+        Buffer.byteLength(settled.text) < Buffer.byteLength(first.text) * 0.7,
+        `expected settled repeated MCP call to shrink sharply: first=${Buffer.byteLength(first.text)}B, settled=${Buffer.byteLength(settled.text)}B`,
     );
 });
 });
