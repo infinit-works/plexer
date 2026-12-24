@@ -57,11 +57,11 @@ function renamedEnvKeys({ removedEnvKeys, addedEnvKeys }, beforeText, afterText)
 function contractChange({ root, file, beforeText, afterText }, delta) {
     const removedExports = [], signatureChanges = [];
     if (CONTRACT_CHECK_FILE_RE.test(file)) {
-        const afterExports = extractExportedSymbols(afterText, file);
-        for (const [symbol, before] of extractExportedSymbols(beforeText, file)) {
+        const beforeExports = extractExportedSymbols(beforeText, file), afterExports = extractExportedSymbols(afterText, file);
+        for (const [symbol, before] of beforeExports) {
             const after = afterExports.get(symbol);
             if (!after) {
-                if (symbol.length >= 3 && !isStillProvided(root, file, afterText, symbol, afterExports)) removedExports.push(symbol);
+                if (symbol.length >= 3 && !isStillProvided(root, file, afterText, symbol, { afterExports, beforeExports })) removedExports.push(symbol);
                 continue;
             }
             if (!before?.callable || !after.callable || symbol.length < 2) continue;

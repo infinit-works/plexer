@@ -697,7 +697,7 @@ function recordObjectExports(stripped, open, { exportsMap, exportLists }) {
     const close = findBalancedClose(stripped, open, '{', '}');
     for (const part of close > open ? splitTopLevel(stripped.slice(open + 1, close)) : []) {
         const [, name, value] = /^(?:(?:async|get)\s+|\*\s*)*["']?([A-Za-z_$][\w$]*)["']?\s*(?:$|\(|:\s*([\s\S]*))/.exec(part) ?? [];
-        if (!name) recordExport(exportsMap, UNKNOWN_NAMES);
+        if (!name) recordUnknownNames(exportsMap, part);
         else if (value === undefined && !part.endsWith(name)) recordExport(exportsMap, { name, kind: 'function', callable: false, onDefault: true });
         else if (/^[\w$]+$/.test(value ?? name)) exportLists.push({ localName: value ?? name, expName: name, onDefault: true });
         else recordExport(exportsMap, { name, kind: 'const', callable: false, onDefault: true });
@@ -811,7 +811,7 @@ function parseJsExportForm(line, pos, state) {
             if (namedFn) recordExport(exportsMap, { name: namedFn[1], kind: 'function', ...rhs });
         } else if (rhs?.aliasOf) {
             aliases.push({ isExp: true, name: 'default', target: rhs.aliasOf, isWholeModule: true });
-        } else recordExport(exportsMap, UNKNOWN_NAMES);
+        } else recordUnknownNames(exportsMap, line);
     }
 }
 
@@ -826,8 +826,10 @@ function advanceBraceDepth(stripped, pos, end, depth) {
     return nextDepth;
 }
 
-/** Stands for exports that cannot be listed, such as those of `module.exports = build()`. */
-const UNKNOWN_NAMES = Object.freeze({ name: '*', kind: 'export', callable: false });
+/** Records `*` for exports that cannot be listed, such as those of `module.exports = build()`, with the code that makes them. */
+function recordUnknownNames(map, source) {
+    map.set('*', { name: '*', kind: 'export', callable: false, source: `${map.get('*')?.source ?? ''}${source.trim()}\n` });
+}
 /** Exports that do not start a line, or whose names are computed. The line parser does not see them. */
 const UNREAD_EXPORT_RE = /(?<!^)\bexport\s*\{|\bexport\s*=(?!=)|(?<!^|[\w$.])(?:module\.)?exports\s*(?:\.\s*[\w$]+\s*)?=(?!=)|(?<![\w$.])(?:module\.)?exports\s*[[,)]/m;
 
@@ -846,11 +848,12 @@ function extractJsExports(text) {
         depth = advanceBraceDepth(stripped, pos, end, depth);
     });
 
-    if (UNREAD_EXPORT_RE.test(stripped) && UNREAD_EXPORT_RE.test(stripCommentsPreserveLines(text, 'js', { blankStrings: true }))) recordExport(exportsMap, UNKNOWN_NAMES);
+    if (UNREAD_EXPORT_RE.test(stripped) && UNREAD_EXPORT_RE.test(stripCommentsPreserveLines(text, 'js', { blankStrings: true }))) recordUnknownNames(exportsMap, stripped);
     for (const a of aliases) {
         const tgt = locals.get(a.target), extra = a.onDefault ? { onDefault: true } : {};
         if (tgt?.callable) { const info = { ...tgt, ...extra, name: a.name }; locals.set(a.name, info); if (a.isExp) recordExport(exportsMap, info); }
-        else if (a.isExp) recordExport(exportsMap, a.isWholeModule ? UNKNOWN_NAMES : { name: a.name, kind: 'export', callable: false, ...extra });
+        else if (a.isWholeModule) recordUnknownNames(exportsMap, a.target);
+        else if (a.isExp) recordExport(exportsMap, { name: a.name, kind: 'export', callable: false, ...extra });
     }
     for (const { localName, expName, onDefault } of exportLists) {
         const tgt = locals.get(localName) ?? { kind: 'export', callable: false };
@@ -982,9 +985,14 @@ function mayHaveMember(text, symbol) {
 }
 
 /** Whether this text may still export `name` itself. False only when it certainly does not. */
-export function mayStillExport(text, file, name, exportsMap = extractExportedSymbols(text, file)) {
-    if (exportsMap.has(name) || exportsMap.has('*')) return true;
-    const lang = langForFile(file), stripped = stripCommentsPreserveLines(text, lang);
+export function mayStillExport(text, file, name, { afterExports = extractExportedSymbols(text, file), beforeExports } = {}) {
+    if (afterExports.has(name)) return true;
+    const lang = langForFile(file), stripped = stripCommentsPreserveLines(text, lang), unknown = afterExports.get('*');
+    if (unknown) {
+        // `module.exports = app` did not take over the name if it was there before the edit and nothing adds the name to an object.
+        const n = escapeRegExp(name), isAdded = new RegExp(`(?:[.{,]\\s*|["'\`])${n}(?![\\w$])|(?<![\\w$])${n}\\s*[:,}]`);
+        if (unknown.source !== beforeExports?.get('*')?.source || isAdded.test(stripped)) return true;
+    }
     if (name.includes('.')) return mayHaveMember(stripped, name);
     const declares = DECLARATIONS[lang]?.(escapeRegExp(name));
     return Boolean(declares) && new RegExp(declares, 'm').test(dropBodies(stripped, lang));

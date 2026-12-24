@@ -5,7 +5,6 @@ import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isFileLikeNode, walkDir } from "../util/fs.js";
 import { assertCacheTarget } from "../util/cache-target.js";
-import { parseJsonc } from "../util/jsonc.js";
 import { CACHE_DIR, contextDirFor, ensureGitignored, ensureSearchable, wiringPath } from "../context/node-file.js";
 import { peekGraphCache, registerExternalNodesLookup, registerGraphCacheClearer, registerGraphLoadedHook } from "../context/graph-store.js";
 import { contentHash, ensureMapSet, GENERIC_MEMBER_NAMES } from "../util/id.js";
@@ -18,12 +17,13 @@ import {
 } from "./extract-cache.js";
 import {
     collectResolverConfigPaths, isResolverConfigFilename, readFingerprint,
-    resolveExtendedTsConfigTarget, snapshotDirMtimes, writeFingerprint,
+    snapshotDirMtimes, writeFingerprint,
 } from "./fingerprint.js";
 export { collectResolverConfigPaths, isResolverConfigFilename };
 import { resolveGitDirs, seedGraph } from "./seed.js";
 import { filterByOnlyDirs, listSourceStats } from "./source-files.js";
 import { resolveEdges } from "./resolve.js";
+import { isTsOrJsConfigName, readPackageConfigs, readTsConfigs } from "./resolve/configs.js";
 import { compareUtf16, edgeOrder, writeGraphStreaming } from "../storage/wiring-io.js";
 import { extractAndResolveArtifactLinks, extractCodeFileArtifactEdgesOnly, readArtifactFilesBundle } from "./artifact-links.js";
 import { hasAnyCrossFileArtifactIndicator } from "./artifact-code-links.js";
@@ -66,10 +66,6 @@ const BUILTIN_HIERARCHY_SKIP = new Set([
     "float32array", "float64array", "bigint64array", "biguint64array", "arraybuffer",
     "dataview", "url", "urlsearchparams", "eventtarget", "eventemitter", "stream",
     "readable", "writable", "transform", "duplex", "abortcontroller", "abortsignal",
-]);
-const TS_CONFIG_PRIORITY = new Map([
-    ["tsconfig.json", 0], ["tsconfig.app.json", 1], ["jsconfig.json", 2],
-    [".jsconfig", 3], ["tsconfig.base.json", 4],
 ]);
 const CMAKE_INC_KEYWORDS = new Set(["PUBLIC", "PRIVATE", "INTERFACE", "SYSTEM", "BEFORE", "AFTER"]);
 const SYM_DEP_BUCKETS = [4, 16, 64, 256];
@@ -160,113 +156,6 @@ function readGoModules(root, repoFiles) {
         } catch { /* skip unreadable go.mod */ }
     }
     return mods;
-}
-
-const isTsOrJsConfigName = (b) => b === ".jsconfig" || /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(b);
-const expandConfigDir = (raw) => (typeof raw === "string" && raw.includes("${configDir}") ? raw.replace(/\$\{configDir\}/g, ".") : raw);
-
-function rebaseTsConfigPathsMap(pathsMap, absFromBase, absToBase) {
-    if (!pathsMap || typeof pathsMap !== "object") return null;
-    const rebased = {};
-    for (const [pattern, targets] of Object.entries(pathsMap)) {
-        if (!Array.isArray(targets)) continue;
-        rebased[pattern] = targets.map((raw) => {
-            if (typeof raw !== "string" || !raw) return raw;
-            const t = expandConfigDir(raw);
-            if (!t || t.startsWith("/") || t.includes("${") || absFromBase === absToBase) return t;
-            let rel = relPosix(absToBase, resolve(absFromBase, t)) || ".";
-            if (t.endsWith("/") && rel !== "." && !rel.endsWith("/")) rel += "/";
-            return rel;
-        });
-    }
-    return rebased;
-}
-
-function mergeTsConfigExtends(abs, exts, parsedCache, resolvedCache, absRoot, visited) {
-    let baseAbs = null, paths = null, pathsBaseAbs = null;
-    for (const extRaw of exts) {
-        const extPath = resolveExtendedTsConfigTarget(abs, extRaw, absRoot);
-        const parent = extPath && resolveTsConfigChain(extPath, parsedCache, resolvedCache, absRoot, visited);
-        if (!parent) continue;
-        if (parent.absBaseUrl) baseAbs = parent.absBaseUrl;
-        if (!parent.paths || typeof parent.paths !== "object") continue;
-        const targetBase = parent.absBaseUrl ?? dirname(resolve(extPath));
-        if (!paths) { paths = { ...parent.paths }; pathsBaseAbs = targetBase; }
-        else paths = { ...paths, ...rebaseTsConfigPathsMap(parent.paths, targetBase, pathsBaseAbs ?? targetBase) };
-    }
-    return { baseAbs, paths, pathsBaseAbs };
-}
-
-function resolveTsConfigChain(filePath, parsedCache, resolvedCache, absRoot = null, visited = new Set()) {
-    const abs = resolve(filePath);
-    if (resolvedCache.has(abs)) return resolvedCache.get(abs);
-    if (visited.has(abs)) return null;
-    visited.add(abs);
-    let parsed = parsedCache.get(abs);
-    if (parsed === undefined) {
-        try { parsed = parseJsonc(readFileSync(abs, "utf8")); } catch { parsed = null; }
-        parsedCache.set(abs, parsed);
-    }
-    if (!parsed || typeof parsed !== "object") { visited.delete(abs); return null; }
-
-    const exts = typeof parsed.extends === "string"
-        ? [parsed.extends]
-        : (Array.isArray(parsed.extends) ? parsed.extends.filter((x) => typeof x === "string") : []);
-    const inh = mergeTsConfigExtends(abs, exts, parsedCache, resolvedCache, absRoot, visited);
-    visited.delete(abs);
-
-    const cfgDir = dirname(abs);
-    const ownBase = typeof parsed.compilerOptions?.baseUrl === "string" ? expandConfigDir(parsed.compilerOptions.baseUrl) : null;
-    const absBaseUrl = ownBase !== null ? resolve(cfgDir, ownBase) : inh.baseAbs;
-    const anchor = absBaseUrl ?? cfgDir;
-    let mergedPaths = inh.paths ? rebaseTsConfigPathsMap(inh.paths, inh.pathsBaseAbs ?? cfgDir, anchor) : null;
-    if (parsed.compilerOptions?.paths && typeof parsed.compilerOptions.paths === "object") {
-        const own = rebaseTsConfigPathsMap(parsed.compilerOptions.paths, cfgDir, anchor);
-        mergedPaths = mergedPaths ? { ...mergedPaths, ...own } : own;
-    }
-    const result = { absBaseUrl, baseUrl: absBaseUrl ? (relPosix(cfgDir, absBaseUrl) || ".") : null, paths: mergedPaths };
-    resolvedCache.set(abs, result);
-    return result;
-}
-
-function readTsConfigs(root, repoFiles) {
-    const absRoot = resolve(root);
-    const configs = [], seen = new Set(), parsedCache = new Map(), resolvedCache = new Map();
-    const dotJsCfg = join(root, ".jsconfig");
-    const candidates = existsSync(dotJsCfg) ? [...repoFiles, dotJsCfg] : repoFiles;
-    for (const f of candidates) {
-        const b = basename(f);
-        if (!isTsOrJsConfigName(b)) continue;
-        const abs = resolve(f);
-        if (seen.has(abs)) continue;
-        seen.add(abs);
-        const cfg = resolveTsConfigChain(abs, parsedCache, resolvedCache, absRoot);
-        if (!cfg) continue;
-        configs.push({
-            dir: relPosix(root, dirname(abs)), baseUrl: cfg.baseUrl, paths: cfg.paths,
-            _priority: TS_CONFIG_PRIORITY.get(b) ?? 5, _name: b,
-        });
-    }
-    configs.sort((a, b) => b.dir.length - a.dir.length || compareUtf16(a.dir, b.dir) || a._priority - b._priority || compareUtf16(a._name, b._name));
-    return configs.map(({ dir, baseUrl, paths }) => ({ dir, baseUrl, paths }));
-}
-
-function readPackageConfigs(root, repoFiles) {
-    const pkgs = [];
-    for (const f of repoFiles) {
-        if (basename(f) !== "package.json") continue;
-        try {
-            const p = JSON.parse(readFileSync(f, "utf8"));
-            if (!p || typeof p !== "object") continue;
-            const str = (v) => (typeof v === "string" ? v : null);
-            pkgs.push({
-                dir: relPosix(root, dirname(f)), name: str(p.name), main: str(p.main),
-                module: str(p.module), types: str(p.types) ?? str(p.typings),
-                exports: p.exports ?? null, imports: p.imports ?? null,
-            });
-        } catch { /* skip unreadable package.json */ }
-    }
-    return pkgs.sort((a, b) => b.dir.length - a.dir.length || compareUtf16(a.dir, b.dir));
 }
 
 const joinRelDir = (dirPrefix, raw) => {

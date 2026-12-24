@@ -8,7 +8,7 @@ import { collectMarkdownDocFiles } from "../ask/index-file.js";
 import { registerGraphCacheClearer, statOf } from "../context/graph-store.js";
 import { CACHE_DIR, envTruthy } from "../context/node-file.js";
 import { SQLITE_SCHEMA_VERSION, getSqliteMeta, openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";
-import { createGitignoreMatcher, dirVisitMode, tryRealpath, tryStatSync, tryUnlinkSync, walkDir } from "../util/fs.js";
+import { createGitignoreMatcher, dirVisitMode, tryStatSync, tryUnlinkSync, walkDir } from "../util/fs.js";
 import { resolveGitDirs } from "../util/git.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
@@ -19,8 +19,10 @@ import { collectArtifactFiles } from "./artifact-links.js";
 import { MAX_ARTIFACT_BYTES } from "./artifact-shared.js";
 import { extractorStamp, pruneSidecars } from "./extractor-stamp.js";
 import { discoverManifestMounts } from "./manifest-mounts.js";
+import { resolveExtendedTsConfigTarget } from "./resolve/configs.js";
 import { isCodeSourceFile, listSourceStats } from "./source-files.js";
 import { readWalkConfig } from "./walk-config.js";
+export { resolveExtendedTsConfigTarget };
 
 const BINARY_ARTIFACT_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|flac|pdf|wasm|gresources|glb|fbx|zip|gz|tar|tgz|br|zst|exe|dll|so|dylib|o|a|class|jar|pyc|sqlite|db)$/i;
 const MAX_CONFIG_READ_BYTES = 2 * 1024 * 1024;
@@ -151,33 +153,6 @@ export function isResolverConfigFilename(b) {
     return b === ".luaurc" || b === ".jsconfig" || b === ".gitignore" || b === "CMakeLists.txt"
         || b === "wally.toml" || b === "pesde.toml" || b.endsWith(".project.json")
         || /^(?:ts|js)config(?:\..+)?\.json$/i.test(b) || SCOPE_MARKER_FILENAMES.has(b);
-}
-
-export function resolveExtendedTsConfigTarget(configFile, extRaw, absRoot = null) {
-    if (typeof extRaw !== "string") return null;
-    const norm = extRaw.replace(/\$\{configDir\}/g, ".");
-    if (!norm.startsWith(".") && !norm.startsWith("/")) return null;
-    const cand = resolve(dirname(configFile), norm);
-    let target = null;
-    if (tryStatSync(cand)?.isFile()) target = cand;
-    else if (existsSync(`${cand}.json`)) target = `${cand}.json`;
-    else {
-        const nested = join(cand, "tsconfig.json");
-        if (existsSync(nested)) target = nested;
-    }
-    if (!target) return null;
-    if (absRoot) {
-        const rootAbs = resolve(absRoot);
-        const targetAbs = resolve(target);
-        if (!isLexicallyWithin(rootAbs, targetAbs)) return null;
-        const nmAbs = join(rootAbs, "node_modules");
-        if (!isLexicallyWithin(nmAbs, targetAbs)) {
-            const realRoot = tryRealpath(rootAbs) ?? rootAbs;
-            const realTarget = tryRealpath(targetAbs);
-            if (realTarget && !isLexicallyWithin(realRoot, realTarget)) return null;
-        }
-    }
-    return target;
 }
 
 function collectTsConfigExtendsTargets(absSet, absRoot = null) {

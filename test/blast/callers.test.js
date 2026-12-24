@@ -8,6 +8,7 @@ const BUYER = 'import { cost } from "./price.js";\nconsole.log(cost(2));\n';
 const GO_PRICE = 'package price\n\nfunc Cost(b int) int {\n\treturn b * 2\n}\n\nfunc Tax(b int) int { return b }\n';
 const GO_COST = 'package price\n\nfunc Cost(b int) int {\n\treturn b * 2\n}\n';
 const GO_MAIN = 'package main\n\nimport "ex/price"\n\nfunc main() {\n\tprintln(price.Cost(2))\n}\n';
+const APP = 'const app = express();\nfunction cost(base) {\n    return base;\n}\nmodule.exports = app;\n';
 const PY_COST = 'def cost(base):\n    return base * 2\n';
 const PY_PRICE = `${PY_COST}\ndef tax(base):\n    return base\n`;
 const PY_BUYER = 'from price import cost\n\nprint(cost(2))\n';
@@ -59,6 +60,7 @@ describe('a call through the whole module', () => {
 
 describe('a Go name belongs to its package', () => {
     const files = { 'go.mod': 'module ex\n', 'price/price.go': GO_PRICE, 'main.go': GO_MAIN };
+    const LINE = 'package price\n\ntype Line struct {\n\tCost int\n}\n\nfunc Buy() Line {\n\treturn Line{Cost: Tax(2)}\n}\n\nfunc (l Line) Cost() int { return 1 }\n';
     const remove = write('price/price.go', 'package price\n\nfunc Tax(b int) int { return b }\n');
     const moveTo = (file, text) => (repo) => { repo.write(file, text); return remove(repo); };
     check([
@@ -67,6 +69,8 @@ describe('a Go name belongs to its package', () => {
         ['a field of the same name is not the function', files, moveTo('price/order.go', 'package price\n\ntype Order struct {\n\tCost int\n}\n'), /Cost \(removed export\) -> main\.go:L6/],
         ['only a test declares it', files, moveTo('price/cost_test.go', GO_COST), /Cost \(removed export\) -> main\.go:L6/],
         ['removed from the package', files, remove, /Cost \(removed export\) -> main\.go:L6/],
+        ['a field, a key and a method of the same name are not the function', { ...files, 'main.go': 'package main\n', 'price/line.go': LINE.replace('Tax(2)', 'Cost(2)') }, (repo) => { repo.edit('price/line.go', 'Cost(2)', 'Tax(2)'); return remove(repo); }],
+        ['used beside a key of the same name', { ...files, 'main.go': 'package main\n', 'price/line.go': LINE.replace('Tax(2)', 'Cost(2)') }, remove, /Cost \(removed export\) -> price\/line\.go:L8/],
         ['removed from the root package', { 'go.mod': 'module example.com/price\n', 'price.go': GO_PRICE, 'cmd/main.go': GO_MAIN.replace('ex/price', 'example.com/price') },
             write('price.go', 'package price\n\nfunc Tax(b int) int { return b }\n'), /Cost \(removed export\) -> cmd\/main\.go:L6/],
     ]);
@@ -92,6 +96,7 @@ describe('an export written another way is still there', () => {
         ['a wrapped value in module.exports', ...js('module.exports = { cost: memoize(cost) };\n', cjsBuyer)],
         ['a method in module.exports', ...js('module.exports = {\n    cost(base) {\n        return base;\n    },\n};\n', cjsBuyer)],
         ['spread into module.exports', ...js('module.exports = { ...require("./rates") };\n', cjsBuyer)],
+        ['added to an exported value that is built elsewhere', { 'price.js': `${APP}module.exports.cost = cost;\n`, 'buyer.js': cjsBuyer }, edit('price.js', 'module.exports.cost', 'app.cost')],
         ['assigned with Object.assign', ...js('Object.assign(exports, require("./rates"));\n', cjsBuyer)],
         ['a constant behind exports.name', { 'price.js': 'exports.RATE = 1.2;\n', 'buyer.js': 'const { RATE } = require("./price");\nconsole.log(RATE);\n' },
             edit('price.js', 'exports.RATE = 1.2;', 'const RATE = Number(process.env.RATE);\nexports.RATE = RATE;')],
@@ -107,6 +112,7 @@ describe('an export written another way is still there', () => {
 
     const isGone = /cost \(removed export\)/;
     check([
+        ['removed beside an exported value that is built elsewhere', { 'price.js': `${APP}module.exports.cost = cost;\n`, 'buyer.js': cjsBuyer }, edit('price.js', 'module.exports.cost = cost;\n', ''), isGone],
         ['export star of a file without it', { 'price.js': PRICE, 'buyer.js': BUYER, 'tax.js': 'export const tax = 1;\n' }, write('price.js', 'export * from "./tax.js";\n'), isGone],
         ['a private function left behind is not an export', ...js(PRICE.replace('export function', 'function')), isGone],
         ['the old name as a value is not an export', ...js('function cost(base) {\n    return base;\n}\nexport { cost as total };\n'), isGone],
@@ -150,16 +156,28 @@ describe('a caller that no longer uses the export', () => {
 describe('every way to import a file is still followed', () => {
     const rename = (file) => edit(file, 'cost(base)', 'total(base)');
     const through = (spec) => `import { cost } from "${spec}";\nexport const buy = () => cost(2);\n`;
+    const alias = (from, to, spec) => ({ 'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { [from]: [to] } } }), 'src/price.ts': COST, 'src/buyer.ts': through(spec) });
     const isGone = (file, line) => new RegExp(`cost \\(removed export\\) -> ${file}:L${line}`);
     check([
         ['two barrels', { 'price.js': PRICE, 'lib/index.js': 'export * from "../price.js";\n', 'index.js': 'export { cost } from "./lib/index.js";\n', 'buyer.js': through('./index.js') }, addRate(), /needs 2 args, got 1\) -> buyer\.js:L2/],
         ['a barrel that imports and then exports', { 'price.js': PRICE, 'index.js': 'import { cost } from "./price.js";\nexport { cost };\n', 'buyer.js': through('./index.js') }, addRate(), /-> buyer\.js:L2/],
         ['a path alias', { 'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}', 'src/price.ts': COST, 'src/buyer.ts': through('@/price') }, rename('src/price.ts'), isGone('src/buyer\\.ts', 2)],
+        ['a named path alias', alias('@utils/*', 'src/*', '@utils/price'), rename('src/price.ts'), isGone('src/buyer\\.ts', 2)],
+        ['a named path alias, new parameter', alias('@utils/*', 'src/*', '@utils/price'), addRate('src/price.ts'), /needs 2 args, got 1\) -> src\/buyer\.ts:L2/],
+        ['an alias for one file', alias('@costs', 'src/price.ts', '@costs'), rename('src/price.ts'), isGone('src/buyer\\.ts', 2)],
+        ['an alias for a barrel', { ...alias('@utils/*', 'src/*', '@utils/index'), 'src/index.ts': 'export * from "./price";\n' }, rename('src/price.ts'), isGone('src/buyer\\.ts', 2)],
+        ['an alias for another file', { ...alias('@utils/*', 'lib/*', '@utils/price'), 'lib/price.ts': COST }, rename('src/price.ts')],
+        ['a package import', { 'package.json': '{"imports":{"#price":"./src/price.js"}}', 'src/price.js': COST, 'app/buyer.js': through('#price') }, rename('src/price.js'), isGone('app/buyer\\.js', 2)],
+        ['a file of a workspace package', { 'package.json': '{"workspaces":["packages/*"]}', 'packages/core/package.json': '{"name":"@acme/core"}', 'packages/core/src/price.js': COST, 'app/buyer.js': through('@acme/core/price') },
+            rename('packages/core/src/price.js'), isGone('app/buyer\\.js', 2)],
+        ['a query', { 'price.js': COST, 'buyer.js': through('./price.js?v=1') }, rename('price.js'), isGone('buyer\\.js', 2)],
         ['a workspace package', { 'package.json': '{"workspaces":["packages/*"]}', 'packages/core/package.json': '{"name":"pricing","main":"src/index.js"}', 'packages/core/src/index.js': COST, 'app/buyer.js': through('pricing') }, rename('packages/core/src/index.js'), isGone('app/buyer\\.js', 2)],
         ['a Python module', { 'price.py': PY_PRICE, 'buyer.py': 'import price\n\nprint(price.cost(2))\n' }, rename('price.py'), isGone('buyer\\.py', 3)],
         ['a Python star import', { 'price.py': PY_PRICE, 'buyer.py': 'from price import *\n\nprint(cost(2))\n' }, rename('price.py'), isGone('buyer\\.py', 3)],
         ['a Rust module path', { 'src/lib.rs': 'pub mod price;\npub mod buyer;\n', 'src/price.rs': 'pub fn cost(base: i32) -> i32 { base }\n', 'src/buyer.rs': 'use crate::price;\n\npub fn buy() -> i32 { price::cost(2) }\n' },
             edit('src/price.rs', 'cost(base: i32)', 'total(base: i32)'), isGone('src/buyer\\.rs', 3)],
+        ['a Rust name passed on by its parent module', { 'src/lib.rs': 'pub mod a;\npub mod buyer;\n', 'src/a/mod.rs': 'mod price;\npub use price::cost;\n', 'src/a/price.rs': 'pub fn cost(base: i32) -> i32 { base }\n', 'src/buyer.rs': 'use crate::a::cost;\n\npub fn buy() -> i32 { cost(2) }\n' },
+            edit('src/a/price.rs', 'cost(base: i32)', 'cost(base: i32, rate: i32)'), /needs 2 args, got 1\) -> src\/buyer\.rs:L3/],
     ]);
 });
 
@@ -170,5 +188,32 @@ describe('a call on another object in a file that loads the module', () => {
     check([
         ['is not a call to the export', { 'config.js': config, 'app.js': loader('config.get("A", "b")') }, addFallback],
         ['does not hide the real call', { 'config.js': config, 'app.js': loader('config.get("A")') }, addFallback, /⚠.*app\.js:L5/],
+        ['is not a call to the export when the value depends on it', { 'config.js': config, 'app.js': 'import * as config from "./config.js";\nconst cache = config ? new Map() : null;\ncache.get("x");\n' }, addFallback],
     ]);
+});
+
+describe('a module value that is used on the spot', () => {
+    const cjs = 'function cost(base) {\n    return base;\n}\nfunction tax(base) {\n    return base;\n}\nmodule.exports = { cost, tax };\n';
+    const factory = 'function createLogger(name) {\n    return { info: () => name };\n}\nfunction info(message) {\n    return message;\n}\nmodule.exports = createLogger;\nmodule.exports.info = info;\n';
+    const logger = (args) => ({ 'log.js': factory, 'app.js': `const log = require("./log")(${args});\n\nlog("start");\nlog.info("start");\n` });
+    const needsTwo = (line) => new RegExp(`needs 2 args, got 1\\) -> app\\.js:L${line}`);
+    check([
+        ['what a factory returns is not the module', logger('"app"'), edit('log.js', 'info(message)', 'info(message, level)')],
+        ['what a factory returns is not the factory', logger('"app", {}'), edit('log.js', '(name)', '(name, options)')],
+        ['the call to the factory', logger('"app"'), edit('log.js', '(name)', '(name, options)'), needsTwo(1)],
+        ['a member of require', { 'price.js': cjs, 'app.js': 'const { log } = console;\nlog(require("./price").cost(2));\n' }, addRate(), needsTwo(2)],
+        ['a member of require, removed', { 'price.js': cjs, 'app.js': 'const { log } = console;\nlog(require("./price").cost(2));\n' }, edit('price.js', '{ cost, tax }', '{ tax }'), /cost \(removed export\) -> app\.js:L2/],
+        ['a member of an awaited import', { 'price.js': PRICE, 'app.js': 'export async function run() {\n    return (await import("./price.js")).cost(2);\n}\n' }, addRate(), /⚠.*app\.js:L2/],
+        ['a member in a promise callback', { 'price.js': PRICE, 'app.js': 'export const run = () => import("./price.js")\n    .then((price) => price.cost(2));\n' }, addRate(), /⚠.*app\.js:L2/],
+        ['the same member of another module', { 'price.js': PRICE, 'other.js': COST, 'app.js': 'export async function run() {\n    return (await import("./other.js")).cost((await import("./price.js")).RATE);\n}\n' }, addRate()],
+    ]);
+});
+
+test('a large caller takes no longer than its size', async (t) => {
+    const row = (_, i) => `    { id: ${i}, label: "a generated row", value: price.RATE + ${i} },\n`;
+    const table = (rows) => `import * as price from "./price.js";\nexport const rows = [\n${Array.from({ length: rows }, row).join('')}];\nexport const first = price.cost(1, 2);\n`;
+    const repo = await makeRepo(t, { 'price.js': PRICE, 'buyer.js': table(8000) });
+    const start = performance.now();
+    addRate()(repo);
+    assert.ok(performance.now() - start < 300);
 });

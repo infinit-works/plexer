@@ -13,7 +13,7 @@ import {
     MAX_ORACLE_FILE_BYTES, extractExportedSymbols, findBalancedClose, langForFile,
     maskLineStringsAndComments, splitTopLevel, stripCommentsPreserveLines,
 } from './exports.js';
-import { callableNames, inspectArityCallOnLine, isStillProvided, localNames, parseImportBindings, usePattern } from './callers.js';
+import { LOADED, callableNames, inspectArityCallOnLine, isStillProvided, localNames, parseImportBindings, usePattern } from './callers.js';
 
 function ambiguousJsUse(lines, text, i, name) {
     const at = text.indexOf(name);
@@ -63,13 +63,13 @@ function recheckCaller(caller, symbol, info, bindings, lines, masked, markIncomp
     const { lang } = bindings, binding = bindings.named.get(symbol), names = [];
     if (!info && binding) return { file: caller, line: binding.line };
     for (const { name, via } of localNames(bindings, symbol)) {
-        if (!masked.some((line) => usePattern([name]).test(line))) continue;
-        if (via ? unambiguousBinding(masked, via, lang) : lang === 'go') names.push(name);
+        if (!masked.some((line) => usePattern([name], lang).test(line))) continue;
+        if (via ? via.ns === LOADED || unambiguousBinding(masked, via, lang) : lang === 'go') names.push(name);
         else markIncomplete();
     }
     if (!names.length) return null;
     if (!info) {
-        const at = masked.findIndex((line) => usePattern(names).test(line));
+        const at = masked.findIndex((line) => usePattern(names, lang).test(line));
         return at < 0 ? null : { file: caller, line: at + 1 };
     }
     for (let i = 0; i < lines.length; i++) {
@@ -99,11 +99,11 @@ export function recheckContractCallers(rootDir, finding) {
         if (!RECHECK_SUPPORTED_LANGS.has(lang)) continue;
         const raw = readOracleFile(rootDir, caller);
         if (raw === null) { incomplete = true; continue; }
-        const lines = stripCommentsPreserveLines(raw, lang).split(/\r?\n/);
+        const bindings = parseImportBindings(stripCommentsPreserveLines(raw, lang), caller, file, rootDir);
+        const lines = bindings.text.split(/\r?\n/);
         // The line matcher cannot distinguish a call inside a multiline literal.
         const masked = lines.map((line) => /['"`]/.test(line) ? maskLineStringsAndComments(line, lang) : line);
         if (masked.includes(null)) { incomplete = true; continue; }
-        const bindings = parseImportBindings(lines.join('\n'), caller, file, rootDir);
         const hit = recheckCaller(caller, symbol, info, bindings, lines, masked, markIncomplete);
         if (hit) confirmed.push(hit);
     }
@@ -197,8 +197,8 @@ function collectSignatureDrift(signatureChanges, { rootDir, file, artifactPath, 
     const codeLang = langForFile(file), artLang = langForFile(artifactPath);
     const afterMap = extractExportedSymbols(codeText, file);
     const codeLines = RECHECK_SUPPORTED_LANGS.has(codeLang) ? stripCommentsPreserveLines(codeText, codeLang).split(/\r?\n/) : [];
-    const artLines = RECHECK_SUPPORTED_LANGS.has(artLang) ? stripCommentsPreserveLines(artText, artLang).split(/\r?\n/) : [];
-    const bindings = artLines.length ? parseImportBindings(artLines.join('\n'), artifactPath, file, rootDir) : null;
+    const bindings = RECHECK_SUPPORTED_LANGS.has(artLang) ? parseImportBindings(stripCommentsPreserveLines(artText, artLang), artifactPath, file, rootDir) : null;
+    const artLines = bindings?.text.split(/\r?\n/) ?? [];
     const reported = new Set();
     const out = [];
     for (const sc of signatureChanges) {
