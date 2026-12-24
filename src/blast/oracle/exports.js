@@ -808,6 +808,8 @@ function extractJsExports(text) {
     let depth = 0;
 
     forEachLine(stripped, (line, pos, end) => {
+        // Braces inside a regex can throw the count off. An export is only legal at the top level.
+        if (/^export\b/.test(line)) depth = 0;
         if (depth === 0 && !parseJsTopLevelDecl(line, pos, state)) {
             parseJsExportForm(line, pos, state);
         }

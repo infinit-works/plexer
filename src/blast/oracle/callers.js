@@ -378,6 +378,8 @@ function buildContractOracleContext(rootDir, normRel, graph) {
     return { normRel, fileInEdges, resolveSrc, readCaller, getBindings, resolveEdgeExportedName, symEdgesFor, candidateLinesFor };
 }
 
+const NO_BINDINGS = { namedBindings: new Map(), namespaceAliases: [] };
+
 function findRemovedExportCallers(ctx, { symName, bareName, beforeInfo, maxCallersPerFinding }) {
     const callers = [], seen = new Set(), seenFiles = new Set();
     const add = (file, line, relation) => {
@@ -389,8 +391,12 @@ function findRemovedExportCallers(ctx, { symName, bareName, beforeInfo, maxCalle
         const { srcNode, srcFile } = ctx.resolveSrc(e), lines = ctx.readCaller(srcFile);
         if (!lines) continue;
         const cLang = langForFile(srcFile);
-        const alias = !beforeInfo.isMethod ? ctx.getBindings(srcFile, e.sites, e._targetFile ?? ctx.normRel).namedBindings.get(symName)?.localName : null;
-        const nameRes = [bareName, ...(alias && alias !== bareName ? [alias] : [])].map((n) => new RegExp(`\\b${escapeRegExp(n)}\\b`));
+        const { namedBindings, namespaceAliases } = beforeInfo.isMethod ? NO_BINDINGS : ctx.getBindings(srcFile, e.sites, e._targetFile ?? ctx.normRel);
+        const alias = namedBindings.get(symName)?.localName;
+        // In JavaScript, `x.name` uses this export only when x is an import of the file.
+        const names = cLang === 'js' && !beforeInfo.isMethod ? '(?<![\\w$])(?<!(?<!\\.\\.)\\.\\s*)' : '\\b';
+        const nameRes = [bareName, ...(alias && alias !== bareName ? [alias] : [])].map((n) => new RegExp(`${names}${escapeRegExp(n)}\\b`))
+            .concat(namespaceAliases.map(({ ns }) => new RegExp(`\\b${escapeRegExp(ns)}\\s*\\.\\s*${escapeRegExp(bareName)}\\b`)));
         const hitLn = ctx.candidateLinesFor(e, srcNode, lines.length).find((ln) => {
             const m = maskLineStringsAndComments(lines[ln - 1], cLang);
             return Boolean(m && nameRes.some((re) => re.test(m)));
@@ -431,12 +437,12 @@ function findArityBreakCallers(ctx, { symName, bareName, afterInfo, maxCallersPe
         const { srcNode, srcFile } = ctx.resolveSrc(e), lines = ctx.readCaller(srcFile);
         if (!lines) continue;
         const cLang = langForFile(srcFile);
-        const bindings = !afterInfo.isMethod ? ctx.getBindings(srcFile, e.sites, e._targetFile ?? ctx.normRel) : { namedBindings: new Map(), namespaceAliases: [] };
+        const bindings = !afterInfo.isMethod ? ctx.getBindings(srcFile, e.sites, e._targetFile ?? ctx.normRel) : NO_BINDINGS;
         const alias = bindings.namedBindings.get(symName)?.localName;
         const callNames = [bareName, ...(alias && alias !== bareName ? [alias] : [])];
         for (const ln of ctx.candidateLinesFor(e, srcNode, lines.length)) {
             if (callers.length >= maxCallersPerFinding) break;
-            const hit = inspectArityCallOnLine(lines[ln - 1], callNames, bindings.namespaceAliases, { allowDotCall: true, isClass: afterInfo.kind === 'class', lang: cLang, lines, index: ln - 1, requiredArgs: afterInfo.minRequiredArgs });
+            const hit = inspectArityCallOnLine(lines[ln - 1], callNames, bindings.namespaceAliases, { allowDotCall: afterInfo.isMethod || cLang !== 'js', isClass: afterInfo.kind === 'class', lang: cLang, lines, index: ln - 1, requiredArgs: afterInfo.minRequiredArgs });
             if (hit) add(srcFile, ln, hit.observedArgs);
         }
     }
