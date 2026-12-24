@@ -149,8 +149,11 @@ export async function initSidecarIntegration() {
 
   const startRevTimer = () => {
     if (sidecarState.revTimer) return;
+    let backoffTicks = 0;
     sidecarState.revTimer = setInterval(() => {
-      if (revErrorStreak === 0 || Math.random() <= 1 / (revErrorStreak + 1)) pollSidecarRev();
+      if (revErrorStreak === 0) { backoffTicks = 0; pollSidecarRev(); return; }
+      const waitTicks = Math.min(8, 2 ** Math.min(revErrorStreak, 3));
+      if (++backoffTicks >= waitTicks) { backoffTicks = 0; pollSidecarRev(); }
     }, 2000);
   };
   const stopRevTimer = () => { if (sidecarState.revTimer) { clearInterval(sidecarState.revTimer); sidecarState.revTimer = 0; } };

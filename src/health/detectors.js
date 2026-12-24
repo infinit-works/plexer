@@ -62,7 +62,7 @@ const SECRET_PATTERNS = Object.freeze([
     { label: "private key header", prefix: "PRIVATE KEY", re: /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/ },
 ]);
 
-const TEST_ONLY_RE = /\b((?:describe|it|test|suite|context)\.only)\s*\(/;
+const TEST_ONLY_RE = /(?<![.\w$])((?:describe|it|test|suite|context)\.only)\s*\(/;
 const TEST_SKIP_RE = /\b((?:describe|it|test|suite)\.skip)\s*\(|\b(x(?:it|describe|test))\s*\(|(@pytest\.mark\.skip)\b/;
 const TEST_SETTIMEOUT_RE = /\bsetTimeout\s*\(([^,]+),\s*(\d+)\s*\)/g;
 const TEST_PY_SLEEP_RE = /\btime\.sleep\s*\(\s*(\d+(?:\.\d+)?)\s*\)/g;
@@ -76,7 +76,9 @@ const ASSERT_EQ_SAME_RE = /^assert\.(?:strictEqual|equal|deepEqual|deepStrictEqu
 const SHELL_EXEC_START_RE = /(?:(?<![.\w$])exec(?:Sync)?|\b(?:child_process|childProcess|cp|shell)\s*\.\s*exec(?:Sync)?|\b[A-Za-z_$][\w$]*\.execSync)\s*\(/g;
 const SQL_CALL_START_RE = /\.(?:query|exec|execute|prepare)\s*\(/g;
 const SQL_VERB_RE = /\b(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER)\b/i;
-const DYNAMIC_EVAL_START_RE = /(?:(?<![.\w$])eval|\bnew\s+Function)\s*\(/g;
+const PY_SHELL_SINK_RE = /\b(?:os\.system|subprocess\.(?:run|Popen|call|check_output|check_call))\s*\(/g;
+const CONCAT_SHELL_ARG_RE = /^\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*\+/;
+const CONCAT_SQL_ARG_RE = /^\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\s*\+/;
 
 const ENV_REF_TRIGGER_RE = /\b(?:process\.env(?:\.|\[)|os\.(?:environ\.get|getenv)\s*\(|os\.environ\s*\[)/g;
 const ENV_EXTRACTORS = Object.freeze([
@@ -119,7 +121,7 @@ function normalizeTouchedLines(touchedLines) {
 function resolveTouchedScope(touchedLinesByFile, relPath) {
     if (!touchedLinesByFile) return { skip: false, touchedLines: null };
     const isMap = touchedLinesByFile instanceof Map;
-    if ((isMap ? touchedLinesByFile.size : Object.keys(touchedLinesByFile).length) === 0) return { skip: false, touchedLines: null };
+    if ((isMap ? touchedLinesByFile.size : Object.keys(touchedLinesByFile).length) === 0) return { skip: true, touchedLines: null };
     const p = normPath(relPath);
     if (!(isMap ? touchedLinesByFile.has(p) : Object.hasOwn(touchedLinesByFile, p))) return { skip: true, touchedLines: null };
     const raw = isMap ? touchedLinesByFile.get(p) : touchedLinesByFile[p];
@@ -208,45 +210,105 @@ function scanPyMask(content, pushBoth, pushCode) {
     }
 }
 
+function matchLuauLongOpen(content, idx) {
+    if (content.charCodeAt(idx) !== 91) return null;
+    let k = idx + 1;
+    while (k < content.length && content.charCodeAt(k) === 61) k++;
+    if (content.charCodeAt(k) !== 91) return null;
+    return { contentStart: k + 1, closer: `]${"=".repeat(k - (idx + 1))}]` };
+}
+
+function scanLuauBacktickTail(content, st) {
+    const len = content.length;
+    const s = st.i;
+    while (st.i < len) {
+        const cc = content.charCodeAt(st.i);
+        if (cc === 92 && st.i + 1 < len) { st.i += 2; continue; }
+        if (cc === 96) {
+            if (st.i > s) st.pushCode(s, st.i);
+            st.i++;
+            return;
+        }
+        if (cc === 123) {
+            if (st.i > s) st.pushCode(s, st.i);
+            st.i++;
+            st.interpBraceStack.push(0);
+            return;
+        }
+        st.i++;
+    }
+    if (len > s) st.pushCode(s, len);
+}
+
 function scanLuauMask(content, pushBoth, pushCode) {
     const len = content.length;
-    let i = 0;
-    while (i < len) {
-        const c = content.charCodeAt(i);
-        if (c === 45 && content.charCodeAt(i + 1) === 45) {
-            const s = i;
-            if (content.charCodeAt(i + 2) === 91) {
-                let k = i + 3;
-                while (k < len && content.charCodeAt(k) === 61) k++;
-                if (content.charCodeAt(k) === 91) {
-                    const closer = `]${"=".repeat(k - (i + 3))}]`;
-                    const endIdx = content.indexOf(closer, k + 1);
-                    const stop = endIdx >= 0 ? endIdx + closer.length : len;
-                    pushBoth(s, stop);
-                    i = stop;
-                    continue;
-                }
+    const st = { i: 0, interpBraceStack: [], pushCode };
+    while (st.i < len) {
+        const c = content.charCodeAt(st.i);
+        if (c === 45 && content.charCodeAt(st.i + 1) === 45) {
+            const s = st.i;
+            const longOpen = matchLuauLongOpen(content, st.i + 2);
+            if (longOpen) {
+                const endIdx = content.indexOf(longOpen.closer, longOpen.contentStart);
+                const stop = endIdx >= 0 ? endIdx + longOpen.closer.length : len;
+                pushBoth(s, stop);
+                st.i = stop;
+                continue;
             }
-            while (i < len && content.charCodeAt(i) !== 10) i++;
-            pushBoth(s, i);
+            while (st.i < len && content.charCodeAt(st.i) !== 10) st.i++;
+            pushBoth(s, st.i);
             continue;
         }
-        if (c === 39 || c === 34 || c === 96) {
-            const multiline = c === 96;
-            const s = i + 1;
-            i++;
-            while (i < len) {
-                const cc = content.charCodeAt(i);
-                if (cc === 92 && i + 1 < len) { i += 2; continue; }
-                if (cc === c) { pushCode(s, i); i++; break; }
-                if (!multiline && cc === 10) { pushCode(s, i); break; }
-                i++;
+        if (c === 91) {
+            const longOpen = matchLuauLongOpen(content, st.i);
+            if (longOpen) {
+                const endIdx = content.indexOf(longOpen.closer, longOpen.contentStart);
+                const innerEnd = endIdx >= 0 ? endIdx : len;
+                if (innerEnd > longOpen.contentStart) pushCode(longOpen.contentStart, innerEnd);
+                st.i = endIdx >= 0 ? endIdx + longOpen.closer.length : len;
+                continue;
             }
-            if (i >= len) pushCode(s, len);
+        }
+        if (c === 123 && st.interpBraceStack.length > 0) {
+            st.interpBraceStack[st.interpBraceStack.length - 1]++;
+            st.i++;
             continue;
         }
-        i++;
+        if (c === 125 && st.interpBraceStack.length > 0) {
+            if (st.interpBraceStack[st.interpBraceStack.length - 1] === 0) {
+                st.interpBraceStack.pop();
+                st.i++;
+                scanLuauBacktickTail(content, st);
+                continue;
+            }
+            st.interpBraceStack[st.interpBraceStack.length - 1]--;
+            st.i++;
+            continue;
+        }
+        if (c === 96) {
+            st.i++;
+            scanLuauBacktickTail(content, st);
+            continue;
+        }
+        if (c === 39 || c === 34) {
+            const s = st.i + 1;
+            st.i++;
+            while (st.i < len) {
+                const cc = content.charCodeAt(st.i);
+                if (cc === 92 && st.i + 1 < len) { st.i += 2; continue; }
+                if (cc === c) { pushCode(s, st.i); st.i++; break; }
+                if (cc === 10) { pushCode(s, st.i); break; }
+                st.i++;
+            }
+            if (st.i >= len) pushCode(s, len);
+            continue;
+        }
+        st.i++;
     }
+}
+
+export function buildLuauCodeMask(content) {
+    return buildCodeMask(String(content ?? ""), "luau");
 }
 
 function scanJsTemplateTail(content, st) {
@@ -764,13 +826,13 @@ export function detectTestTrapsInFile(relPath, content, { touchedLines = null, d
                 `Focused test trap \`${onlyM[1]}(...)\` silently skips the rest of the test suite.`));
         }
 
-        if (diffMode) {
-            const skipM = TEST_SKIP_RE.exec(codeLine);
-            if (skipM) {
-                const sym = skipM[1] || skipM[2] || skipM[3];
-                findings.push(makeFinding("test_skip", "integrity_tests", "medium", normFile, lineNum, sym,
-                    `Skipped test \`${sym}\` introduced in diff reduces test coverage.`));
-            }
+        const skipM = TEST_SKIP_RE.exec(codeLine);
+        if (skipM) {
+            const sym = skipM[1] || skipM[2] || skipM[3];
+            const msg = diffMode
+                ? `Skipped test \`${sym}\` introduced in diff reduces test coverage.`
+                : `Skipped test \`${sym}\` reduces test coverage.`;
+            findings.push(makeFinding("test_skip", "integrity_tests", "medium", normFile, lineNum, sym, msg));
         }
 
         let m;
@@ -894,9 +956,9 @@ function buildLocalSqlSafetyContext(noComments) {
         const kind = m[1], name = m[2], rhs = m[3].trim();
         if (!isDirectSafeSqlExpr(rhs)) continue;
         if (kind === "let") {
-            const assignRe = new RegExp(`(?<![.\\w$])${name}\\s*=(?!=)`, "g");
+            const assignRe = new RegExp(`(?<![.\\w$])${name}\\s*(?:[+\\-*/%&|^]|\\?\\?|\\|\\||&&)?=(?!=)`, "g");
             const matches = noComments.match(assignRe);
-            if (!matches || matches.length > 1) continue;
+            if (!matches || matches.length !== 1) continue;
         }
         safeBindings.add(name);
         if (STATIC_IDENT_LITERAL_RE.test(rhs)) safeStaticIdentBindings.add(name);
@@ -952,17 +1014,38 @@ function buildLocalSqlSafetyContext(noComments) {
     return { safeBindings, safeStaticIdentBindings };
 }
 
+function findEnclosingScopeStart(noComments, callOffset) {
+    let depth = 0;
+    for (let i = Math.min(callOffset - 1, noComments.length - 1); i >= 0; i--) {
+        const ch = noComments[i];
+        if (ch === "}") depth++;
+        else if (ch === "{") {
+            if (depth === 0) {
+                const lineStart = noComments.lastIndexOf("\n", Math.max(0, i - 1)) + 1;
+                const head = noComments.slice(lineStart, i);
+                if (/\bfunction\b|=>\s*$|\)\s*$/.test(head) && !/\b(?:if|for|while|switch|catch|try|else)\b/.test(head)) {
+                    return Math.max(0, lineStart - 1);
+                }
+            } else {
+                depth--;
+            }
+        }
+    }
+    return 0;
+}
+
 function isSafePragmaTableIdent(ident, callOffset, noComments, sqlCtx) {
     if (!SIMPLE_IDENT_RE.test(ident)) return false;
     if (sqlCtx.safeBindings.has(ident) || sqlCtx.safeStaticIdentBindings.has(ident)) return true;
 
+    const scopeStart = findEnclosingScopeStart(noComments, callOffset);
+    const scopePrefix = noComments.slice(scopeStart, callOffset);
     const validatedRe = new RegExp(
         `(?:\\^\\[A-Za-z_\\]\\[A-Za-z0-9_\\]\\*\\$\\/[a-z]*\\.test\\s*\\(\\s*${ident}\\s*\\)|\\b[A-Z][A-Z0-9_]*\\s*\\.(?:has|includes)\\s*\\(\\s*${ident}\\s*\\))`,
     );
-    if (validatedRe.test(noComments)) return true;
+    if (validatedRe.test(scopePrefix)) return true;
 
-    const lineStart = noComments.lastIndexOf("\n", callOffset) + 1;
-    const windowStart = Math.max(0, noComments.lastIndexOf("\n", Math.max(0, lineStart - 2)) - 200);
+    const windowStart = Math.max(0, Math.max(scopeStart, callOffset - 4000));
     const prefix = noComments.slice(windowStart, callOffset);
 
     let helperName = null;
@@ -1080,9 +1163,12 @@ function isPureStaticStringArgList(argsText) {
 /**
  * Detector 3: High-precision production unsafe sink & live hardcoded secret detector.
  */
+const DYNAMIC_EVAL_START_RE = /(?:(?<![.\w$])eval|\bnew\s+Function)\s*\(/g;
+
 export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null, zone = null } = {}) {
     const normFile = normPath(relPath);
-    if ((zone ?? classifyZone(normFile)) !== "production" || typeof content !== "string") return [];
+    const effZone = zone ?? classifyZone(normFile);
+    if ((effZone !== "production" && effZone !== "script") || typeof content !== "string") return [];
     if (DOC_PATH_RE.test(normFile) || TYPE_DECL_EXT_RE.test(normFile) || !PROD_CODE_EXT_RE.test(normFile)) return [];
 
     const touchedSet = normalizeTouchedLines(touchedLines);
@@ -1107,24 +1193,57 @@ export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null,
             SHELL_EXEC_START_RE.lastIndex = 0;
             while ((m = SHELL_EXEC_START_RE.exec(codeLine)) !== null) {
                 const openAbs = lineOffset + m.index + m[0].length - 1;
-                if (!readTemplateLiteralAt(noComments, openAbs + 1)?.hasInterpolation) continue;
+                const argsBody = extractParenBody(noComments, openAbs);
+                const firstArg = argsBody ? (splitTopLevelArgs(argsBody)[0] ?? "") : "";
+                const hasInterp = Boolean(readTemplateLiteralAt(noComments, openAbs + 1)?.hasInterpolation);
+                const hasConcat = CONCAT_SHELL_ARG_RE.test(firstArg);
+                if (!hasInterp && !hasConcat) continue;
                 flaggedOffsets.add(openAbs);
                 const callee = m[0].replace(/\s*\($/, "").trim();
                 findings.push(makeFinding("unsafe_sink", "slop_correctness", "high", normFile, lineNum, callee,
-                    `Unsafe shell sink: \`${callee}(...)\` interpolates a template literal directly; use \`execFile\` / \`spawn\` with an argument array.`));
+                    `Unsafe shell sink: \`${callee}(...)\` ${hasConcat ? "concatenates a command string" : "interpolates a template literal directly"}; use \`execFile\` / \`spawn\` with an argument array.`));
             }
             SQL_CALL_START_RE.lastIndex = 0;
             while ((m = SQL_CALL_START_RE.exec(codeLine)) !== null) {
                 const openAbs = lineOffset + m.index + m[0].length - 1;
                 if (flaggedOffsets.has(openAbs)) continue;
                 const tpl = readTemplateLiteralAt(noComments, openAbs + 1);
-                if (!tpl?.hasInterpolation || !SQL_VERB_RE.test(tpl.raw)) continue;
-                sqlCtx ??= buildLocalSqlSafetyContext(noComments);
-                if (!tpl.expressions.some((e) => !isSafeSqlInterpolationExpr(e, tpl.raw, openAbs, noComments, sqlCtx))) continue;
+                let isUnsafeSql = false;
+                if (tpl?.hasInterpolation && SQL_VERB_RE.test(tpl.raw)) {
+                    sqlCtx ??= buildLocalSqlSafetyContext(noComments);
+                    isUnsafeSql = tpl.expressions.some((e) => !isSafeSqlInterpolationExpr(e, tpl.raw, openAbs, noComments, sqlCtx));
+                } else {
+                    const argsBody = extractParenBody(noComments, openAbs);
+                    const firstArg = argsBody ? (splitTopLevelArgs(argsBody)[0] ?? "") : "";
+                    const cm = CONCAT_SQL_ARG_RE.exec(firstArg);
+                    if (cm && SQL_VERB_RE.test(cm[1] || cm[2] || "")) isUnsafeSql = true;
+                }
+                if (!isUnsafeSql) continue;
                 flaggedOffsets.add(openAbs);
                 const callee = m[0].replace(/\s*\($/, "").trim();
                 findings.push(makeFinding("unsafe_sink", "slop_correctness", "high", normFile, lineNum, callee,
-                    `Unsafe SQL sink: \`${callee}(...)\` interpolates values into a SQL query template; use parameterized placeholders.`));
+                    `Unsafe SQL sink: \`${callee}(...)\` interpolates or concatenates values into a SQL query; use parameterized placeholders.`));
+            }
+        }
+        if (lang === "py") {
+            PY_SHELL_SINK_RE.lastIndex = 0;
+            let m;
+            while ((m = PY_SHELL_SINK_RE.exec(codeLine)) !== null) {
+                const openAbs = lineOffset + m.index + m[0].length - 1;
+                const argsBody = extractParenBody(noComments, openAbs);
+                if (!argsBody) continue;
+                const args = splitTopLevelArgs(argsBody);
+                const firstArg = args[0] ?? "";
+                const callee = m[0].replace(/\s*\($/, "").trim();
+                if (callee === "os.system") {
+                    if (firstArg && !STATIC_QUOTED_STR_RE.test(firstArg)) {
+                        findings.push(makeFinding("unsafe_sink", "slop_correctness", "high", normFile, lineNum, callee,
+                            `Unsafe Python shell sink: \`${callee}(...)\` passes a dynamic command string; use \`subprocess.run([...])\` with \`shell=False\`.`));
+                    }
+                } else if (args.some((a) => /\bshell\s*=\s*True\b/.test(a)) && firstArg && !STATIC_QUOTED_STR_RE.test(firstArg)) {
+                    findings.push(makeFinding("unsafe_sink", "slop_correctness", "high", normFile, lineNum, callee,
+                        `Unsafe Python shell sink: \`${callee}(..., shell=True)\` passes a dynamic command string; pass an argument list with \`shell=False\`.`));
+                }
             }
         }
         if (lang === "js" || lang === "py") {
@@ -1139,14 +1258,13 @@ export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null,
             }
         }
 
-        if (!SECRET_IGNORE_LINE_RE.test(rawLine) && !/\bRegExp\b/.test(rawLine)) {
-            for (const spec of SECRET_PATTERNS) {
-                const sm = spec.re.exec(rawLine);
-                if (!sm || isInsideRegexRange(regexRanges, lineOffset + sm.index, lineOffset + sm.index + sm[0].length)) continue;
-                findings.push(makeFinding("hardcoded_secret", "slop_correctness", "critical", normFile, lineNum, spec.prefix,
-                    `Hardcoded ${spec.label} (\`${spec.prefix}\`) detected in production source; move credentials to environment variables.`));
-                break;
-            }
+        for (const spec of SECRET_PATTERNS) {
+            const sm = spec.re.exec(rawLine);
+            if (!sm || SECRET_IGNORE_LINE_RE.test(sm[0])) continue;
+            if (isInsideRegexRange(regexRanges, lineOffset + sm.index, lineOffset + sm.index + sm[0].length)) continue;
+            findings.push(makeFinding("hardcoded_secret", "slop_correctness", "critical", normFile, lineNum, spec.prefix,
+                `Hardcoded ${spec.label} (\`${spec.prefix}\`) detected in production source; move credentials to environment variables.`));
+            break;
         }
     }
     return findings;
@@ -1217,7 +1335,13 @@ const putDetectorLru = (key, findings) => lruMapSet(detectorLru, key, findings, 
 function materializeDetectorFindings(findings, normFile, touchedSet) {
     const out = [];
     for (const f of findings) {
-        if (touchedSet && !touchedSet.has(f.line)) continue;
+        if (touchedSet) {
+            const start = Math.max(1, Number(f.line) || 1);
+            const end = Math.max(start, Number(f.endLine ?? start) || start);
+            let hit = false;
+            for (let ln = start; ln <= end; ln++) if (touchedSet.has(ln)) { hit = true; break; }
+            if (!hit) continue;
+        }
         out.push({ ...f, file: normFile });
     }
     return out;
@@ -1248,15 +1372,15 @@ export function runFileHealthDetectorsCached(
     const normFile = normPath(relPath);
     if (typeof content !== "string") return [];
     const resolvedZone = zone ?? classifyZone(normFile);
-    if (resolvedZone !== "test" && resolvedZone !== "production") return [];
-    if (resolvedZone === "production" && (DOC_PATH_RE.test(normFile) || TYPE_DECL_EXT_RE.test(normFile) || !PROD_CODE_EXT_RE.test(normFile))) {
+    if (resolvedZone !== "test" && resolvedZone !== "production" && resolvedZone !== "script") return [];
+    if ((resolvedZone === "production" || resolvedZone === "script") && (DOC_PATH_RE.test(normFile) || TYPE_DECL_EXT_RE.test(normFile) || !PROD_CODE_EXT_RE.test(normFile))) {
         return [];
     }
 
     const isDiff = Boolean(diffMode);
     const touchedSet = normalizeTouchedLines(touchedLines);
     const lang = detectLang(normFile);
-    const modeFlag = resolvedZone === "test" ? (isDiff ? "d" : "f") : "p";
+    const modeFlag = resolvedZone === "test" ? (isDiff ? "d" : "f") : (resolvedZone === "script" ? "s" : "p");
     const ch = typeof contentHash === "string" && contentHash
         ? contentHash
         : createHash("sha1").update(content).digest("base64url").slice(0, 16);
@@ -1319,7 +1443,7 @@ export function runGraphHealthDetectors(repoRoot, graph, fileContents, { fileFil
         const { skip, touchedLines } = resolveTouchedScope(touchedLinesByFile, relPath);
         if (skip) continue;
         const zone = classifyZone(relPath);
-        if (zone === "test" || zone === "production") {
+        if (zone === "test" || zone === "production" || zone === "script") {
             rawFindings.push(...runFileHealthDetectorsCached(relPath, fileMap.get(relPath), { zone, diffMode, touchedLines, noCache }));
         }
     }

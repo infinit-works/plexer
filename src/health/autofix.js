@@ -3,7 +3,7 @@
  */
 import { accessSync, constants as fsConstants, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkSyntaxDeltaSync, warmAstGuardGrammars, wasmGrammarForFile } from "../graph/ast-guard.js";
+import { checkSyntaxDeltaSync, warmAstGuardGrammars } from "../graph/ast-guard.js";
 import { formatImpactTestResult, runImpactTests } from "../test-runner/impact-test.js";
 import { tryRealpath, writeFileAtomic } from "../util/fs.js";
 import { resolveSafeRepoFile } from "../util/spans.js";
@@ -41,18 +41,48 @@ const PURE_CONDITION_TYPES = new Set([
     "regex",
     "regex_pattern",
     "regex_flags",
-    "member_expression",
-    "optional_chain",
-    "subscript_expression",
-    "attribute",
     "unary_expression",
     "not_operator",
     "binary_expression",
     "comparison_operator",
     "boolean_operator",
 ]);
+const SIDE_EFFECT_EXPR_TYPES = new Set([
+    "call_expression",
+    "new_expression",
+    "await_expression",
+    "yield_expression",
+    "assignment_expression",
+    "augmented_assignment_expression",
+    "update_expression",
+    "delete_expression",
+    "member_expression",
+    "subscript_expression",
+    "optional_chain",
+]);
+const PURE_INIT_LITERAL_TYPES = new Set([
+    "number",
+    "integer",
+    "float",
+    "string",
+    "string_fragment",
+    "escape_sequence",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "none",
+    "regex",
+    "regex_pattern",
+    "regex_flags",
+    "identifier",
+    "arrow_function",
+    "function_expression",
+    "function",
+    "generator_function",
+]);
 const PURE_UNARY_OPS = new Set(["!", "typeof", "+", "-", "~", "void"]);
-const TEST_ONLY_RE = /\b(describe|it|test|suite|context)\.only(?=\s*\()/g;
+const TEST_ONLY_RE = /(?<![.\w$])(describe|it|test|suite|context)\.only(?=\s*\()/g;
 const STRING_NODE_TYPES = new Set(["string", "string_fragment", "template_string", "template_chars"]);
 
 export const BUILTIN_FIXERS = Object.freeze([
@@ -98,14 +128,15 @@ function fixerMatchesRule(fixer, rule) {
 }
 
 function applyByteEdits(content, edits) {
-    if (edits.length === 0) return content;
-    let out = content, lastStart = Infinity;
+    if (edits.length === 0) return { content, appliedCount: 0 };
+    let out = content, lastStart = Infinity, appliedCount = 0;
     for (const e of [...edits].sort((a, b) => b.start - a.start || b.end - a.end)) {
         if (e.end > lastStart) continue;
         out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
         lastStart = e.start;
+        appliedCount++;
     }
-    return out;
+    return { content: out, appliedCount };
 }
 
 export function expandLineRemoval(content, startIdx, endIdx) {
@@ -113,9 +144,77 @@ export function expandLineRemoval(content, startIdx, endIdx) {
     while (s > 0 && (content[s - 1] === " " || content[s - 1] === "\t")) s--;
     if (s > 0 && content[s - 1] !== "\n") return { start: startIdx, end: endIdx };
     while (e < content.length && (content[e] === " " || content[e] === "\t" || content[e] === ";")) e++;
+    // Preserve leading indentation and any trailing same-line code/comments (and never eat leading JSDoc blocks).
+    if (e < content.length && content[e] !== "\r" && content[e] !== "\n") {
+        return { start: startIdx, end: endIdx };
+    }
     if (content[e] === "\r") e++;
     if (content[e] === "\n") e++;
     return { start: s, end: e };
+}
+
+function subtreeHasSideEffect(node) {
+    if (!node) return false;
+    const stack = [node];
+    while (stack.length > 0) {
+        const cur = stack.pop();
+        if (!cur || COMMENT_TYPES.has(cur.type)) continue;
+        if (cur.hasError || SIDE_EFFECT_EXPR_TYPES.has(cur.type)) return true;
+        for (let i = (cur.namedChildCount || 0) - 1; i >= 0; i--) stack.push(cur.namedChild(i));
+    }
+    return false;
+}
+
+function isPureInitializer(node) {
+    if (!node || node.hasError) return false;
+    if (PURE_INIT_LITERAL_TYPES.has(node.type)) return true;
+    if (node.type === "parenthesized_expression" || node.type === "unary_expression" || node.type === "binary_expression") {
+        if (node.type === "unary_expression" && !PURE_UNARY_OPS.has(node.childForFieldName?.("operator")?.text ?? "")) return false;
+        for (let i = 0, n = node.namedChildCount || 0; i < n; i++) {
+            const ch = node.namedChild(i);
+            if (ch && !COMMENT_TYPES.has(ch.type) && !isPureInitializer(ch)) return false;
+        }
+        return true;
+    }
+    if (node.type === "template_string") {
+        for (let i = 0, n = node.namedChildCount || 0; i < n; i++) {
+            const ch = node.namedChild(i);
+            if (!ch || COMMENT_TYPES.has(ch.type) || ch.type === "string_fragment" || ch.type === "template_chars" || ch.type === "escape_sequence") continue;
+            if (ch.type === "template_substitution") {
+                for (let j = 0, m = ch.namedChildCount || 0; j < m; j++) {
+                    if (!isPureInitializer(ch.namedChild(j))) return false;
+                }
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+    if (node.type === "array") {
+        for (let i = 0, n = node.namedChildCount || 0; i < n; i++) {
+            const ch = node.namedChild(i);
+            if (ch && !COMMENT_TYPES.has(ch.type) && !isPureInitializer(ch)) return false;
+        }
+        return true;
+    }
+    if (node.type === "object") {
+        for (let i = 0, n = node.namedChildCount || 0; i < n; i++) {
+            const ch = node.namedChild(i);
+            if (!ch || COMMENT_TYPES.has(ch.type)) continue;
+            if (ch.type === "pair") {
+                const k = ch.childForFieldName?.("key");
+                const v = ch.childForFieldName?.("value");
+                if (k?.type === "computed_property_name" && !isPureInitializer(k.namedChild(0))) return false;
+                if (!isPureInitializer(v)) return false;
+            } else if (ch.type === "shorthand_property_identifier") {
+                continue;
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 function collectDebugLogEdits(root, content, targetFindings) {
@@ -125,9 +224,10 @@ function collectDebugLogEdits(root, content, targetFindings) {
         const node = stack.pop();
         if (!node) continue;
         if (targetLines.has((node.startPosition?.row ?? 0) + 1)) {
-            const isDebugStmt = node.type === "debugger_statement"
-                || (node.type === "expression_statement" && node.namedChild(0)?.type === "call_expression"
-                    && DEBUG_FIX_CALLEE_RE.test(node.namedChild(0).childForFieldName?.("function")?.text?.trim() ?? ""));
+            const callExpr = node.type === "expression_statement" ? node.namedChild(0) : null;
+            const isDebugCall = callExpr?.type === "call_expression"
+                && DEBUG_FIX_CALLEE_RE.test(callExpr.childForFieldName?.("function")?.text?.trim() ?? "");
+            const isDebugStmt = node.type === "debugger_statement" || (isDebugCall && !subtreeHasSideEffect(callExpr.childForFieldName?.("arguments")));
             if (isDebugStmt) {
                 if (SAFE_STMT_CONTAINERS.has(node.parent?.type)) edits.push({ ...expandLineRemoval(content, node.startIndex, node.endIndex), replacement: "" });
                 continue;
@@ -149,14 +249,14 @@ function collectUnusedImportEdits(root, content, targetFindings) {
         if (!clause) continue;
         const namedSpecs = [];
         let defaultId = null, namespaceNode = null;
-        const walk = (x) => {
+        const walk = (x, depth = 0) => {
             if (!x) return;
-            if (x.type === "identifier" && x.parent === clause) defaultId = x;
+            if (x.type === "identifier" && depth === 1) defaultId = x;
             else if (x.type === "namespace_import") namespaceNode = x;
             else if (x.type === "import_specifier") namedSpecs.push({ node: x, local: (x.childForFieldName?.("alias") ?? x.childForFieldName?.("name") ?? x.namedChild(0))?.text ?? "" });
-            else for (let k = 0, c = x.namedChildCount || 0; k < c; k++) walk(x.namedChild(k));
+            else for (let k = 0, c = x.namedChildCount || 0; k < c; k++) walk(x.namedChild(k), depth + 1);
         };
-        walk(clause);
+        walk(clause, 0);
         const defUnused = defaultId ? unusedNames.has(defaultId.text) : true;
         const nsUnused = namespaceNode ? unusedNames.has(namespaceNode.namedChild(namespaceNode.namedChildCount - 1)?.text) : true;
         const kept = namedSpecs.filter((s) => !unusedNames.has(s.local));
@@ -165,15 +265,12 @@ function collectUnusedImportEdits(root, content, targetFindings) {
             edits.push({ ...expandLineRemoval(content, node.startIndex, node.endIndex), replacement: "" });
             continue;
         }
-        const srcNode = node.childForFieldName?.("source");
-        if (!srcNode) continue;
         const parts = [];
         if (defaultId && !defUnused) parts.push(defaultId.text);
         if (namespaceNode && !nsUnused) parts.push(namespaceNode.text);
         if (kept.length > 0) parts.push(`{ ${kept.map((s) => s.node.text).join(", ")} }`);
-        const prefix = /^import\s+type\b/.test(node.text || "") ? "import type " : "import ";
-        const semi = (node.text || "").trimEnd().endsWith(";") ? ";" : "";
-        edits.push({ start: node.startIndex, end: node.endIndex, replacement: `${prefix}${parts.join(", ")} from ${srcNode.text}${semi}` });
+        // Edit only the import_clause range so `import type`, quotes, semicolons, and `with { type: "json" }` attributes stay intact.
+        edits.push({ start: clause.startIndex, end: clause.endIndex, replacement: parts.join(", ") });
     }
     return edits;
 }
@@ -197,18 +294,16 @@ function collectDeadExportEdits(root, content, targetFindings) {
     return edits;
 }
 
-function collectCommentedCodeEdits(root, content, targetFindings, relFile = "") {
-    if (targetFindings.length === 0 || (!root && wasmGrammarForFile(relFile))) return [];
-    const astCommentLines = root ? extractCommentOnlyLines(root, content.split(/\r?\n/)) : null;
+function collectCommentedCodeEdits(root, content, targetFindings) {
+    if (targetFindings.length === 0 || !root) return [];
+    const astCommentLines = extractCommentOnlyLines(root, content.split(/\r?\n/));
     const lineOffsets = computeLineOffsets(content);
     const edits = [];
     for (const f of targetFindings) {
         const s = Math.max(1, f.line), e = Math.min(lineOffsets.length - 1, Math.max(s, f.endLine ?? s));
-        if (astCommentLines) {
-            let ok = true;
-            for (let ln = s; ln <= e; ln++) if (!astCommentLines.has(ln)) { ok = false; break; }
-            if (!ok) continue;
-        }
+        let ok = true;
+        for (let ln = s; ln <= e; ln++) if (!astCommentLines.has(ln)) { ok = false; break; }
+        if (!ok) continue;
         const start = lineOffsets[s - 1], end = lineOffsets[e];
         if (start !== undefined && end !== undefined && end > start) edits.push({ start, end, replacement: "" });
     }
@@ -276,7 +371,7 @@ function isPureConditionExpr(node) {
 
 function formatIdenticalBranchReplacement(ifNode, consNode, content) {
     const raw = content.slice(consNode.startIndex, consNode.endIndex);
-    if (consNode.type !== "block") return raw;
+    if (consNode.type !== "block" && consNode.type !== "statement_block") return raw;
     const ifCol = ifNode.startPosition?.column ?? 0;
     const consCol = consNode.startPosition?.column ?? ifCol;
     const dedent = Math.max(0, consCol - ifCol);
@@ -329,7 +424,10 @@ function extractTopLevelPrivateDeclName(node) {
         return nameNode?.type === "identifier" ? nameNode.text : null;
     }
     if (node.type === "lexical_declaration" && node.namedChildCount === 1 && node.namedChild(0)?.type === "variable_declarator") {
-        const nameNode = node.namedChild(0).childForFieldName?.("name");
+        const declarator = node.namedChild(0);
+        const initNode = declarator.childForFieldName?.("value");
+        if (!isPureInitializer(initNode)) return null;
+        const nameNode = declarator.childForFieldName?.("name");
         return nameNode?.type === "identifier" ? nameNode.text : null;
     }
     return null;
@@ -416,13 +514,45 @@ function restoreOriginalFiles(entries) {
     return restoreErrors;
 }
 
+function collectSameLineByteEdits(before, after) {
+    const beforeLines = before.split("\n");
+    const afterLines = after.split("\n");
+    if (beforeLines.length !== afterLines.length) return null;
+    const edits = [];
+    let offset = 0;
+    for (let i = 0; i < beforeLines.length; i++) {
+        const b = beforeLines[i], a = afterLines[i];
+        if (b !== a) edits.push({ start: offset, end: offset + b.length, replacement: a });
+        offset += b.length + 1;
+    }
+    return edits;
+}
+
+function remapTargetLinesAfterEdits(content, byteEdits, targetFindings) {
+    const lineOffsets = computeLineOffsets(content);
+    const applied = [...byteEdits].sort((a, b) => a.start - b.start);
+    const shiftForLine = (ln) => {
+        const pos = lineOffsets[Math.max(0, Math.min(lineOffsets.length - 1, ln - 1))] ?? 0;
+        let deltaLines = 0;
+        for (const e of applied) {
+            if (e.end > pos) break;
+            let removed = 0, added = 0;
+            for (let k = e.start; k < e.end; k++) if (content[k] === "\n") removed++;
+            for (let k = 0; k < e.replacement.length; k++) if (e.replacement[k] === "\n") added++;
+            deltaLines += added - removed;
+        }
+        return Math.max(1, ln + deltaLines);
+    };
+    return targetFindings.map((f) => ({ ...f, line: shiftForLine(f.line), endLine: f.endLine != null ? shiftForLine(f.endLine) : undefined }));
+}
+
 function stageFileFix(absRoot, realRoot, relFile, fileFindings, selectedIds, adapterFixers) {
     const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, { allowDot: true, noSymlinks: true });
     if (!safe || !existsSync(safe.realFile)) return null;
     let originalBytes;
     try { originalBytes = readFileSync(safe.realFile); } catch { return null; }
     const before = originalBytes.toString("utf8");
-    const appliedRules = [], allByteEdits = [];
+    const appliedRules = [], allByteEdits = [], warnings = [];
     const root = parseAstSync(relFile, before)?.root ?? null;
     try {
         for (const [id, ruleSet, needsRoot, collector] of BUILTIN_COLLECTORS) {
@@ -434,20 +564,40 @@ function stageFileFix(absRoot, realRoot, relFile, fileFindings, selectedIds, ada
     } finally {
         root?._tree?.delete?.();
     }
-    let current = allByteEdits.length > 0 ? applyByteEdits(before, allByteEdits) : before;
-    let totalEdits = allByteEdits.length;
+    const postAdapterFallbacks = [];
     for (const af of adapterFixers) {
         const targets = fileFindings.filter((f) => f.rule === (af.rule ?? af.id));
         if (targets.length === 0) continue;
+        const res = af.applyFile(relFile, before, targets);
+        if (!res.changed) continue;
+        const lineEdits = collectSameLineByteEdits(before, res.content);
+        if (lineEdits && lineEdits.length > 0) {
+            allByteEdits.push(...lineEdits);
+            appliedRules.push(af.id);
+            if (af.semanticWarning) warnings.push(`${af.id} (${relFile}): ${af.semanticWarning}`);
+        } else {
+            postAdapterFallbacks.push(af);
+        }
+    }
+    const appliedRes = applyByteEdits(before, allByteEdits);
+    let current = appliedRes.content;
+    let totalEdits = appliedRes.appliedCount;
+    for (const af of postAdapterFallbacks) {
+        const targets = remapTargetLinesAfterEdits(before, allByteEdits, fileFindings.filter((f) => f.rule === (af.rule ?? af.id)));
         const res = af.applyFile(relFile, current, targets);
-        if (res.changed) { current = res.content; totalEdits += res.edits; appliedRules.push(af.id); }
+        if (res.changed) {
+            current = res.content;
+            totalEdits += res.edits;
+            appliedRules.push(af.id);
+            if (af.semanticWarning) warnings.push(`${af.id} (${relFile}): ${af.semanticWarning}`);
+        }
     }
     if (current === before || totalEdits === 0) return null;
     const syntax = checkSyntaxDeltaSync(relFile, before, current);
     if (syntax && !syntax.ok) {
         return { skipped: { file: relFile, rules: appliedRules, line: syntax.firstErrorLine, snippet: syntax.firstErrorSnippet } };
     }
-    return { staged: { relFile, realFile: safe.realFile, originalBytes, nextContent: current, rules: appliedRules, edits: totalEdits } };
+    return { staged: { relFile, realFile: safe.realFile, originalBytes, nextContent: current, rules: appliedRules, edits: totalEdits, warnings } };
 }
 
 function writeStagedFilesAtomic(staged, changes) {
@@ -522,15 +672,23 @@ async function verifyAppliedFixesWithTests(absRoot, contextDir, staged, changes,
 export async function applyHealthFixes(
     repoRoot,
     findings,
-    { rule = null, apply = false, test = false, rollbackOnFail = false, contextDir = null } = {},
+    { rule = null, rules = null, apply = false, test = false, rollbackOnFail = false, contextDir = null } = {},
 ) {
     const absRoot = resolve(repoRoot);
     const available = listAvailableFixers(absRoot);
-    const selected = rule ? available.filter((f) => fixerMatchesRule(f, rule)) : available;
-    if (rule && selected.length === 0) {
+    const requested = [
+        ...(Array.isArray(rules) ? rules : []),
+        ...(rule ? [rule] : []),
+    ].map((r) => String(r || "").trim()).filter(Boolean);
+    const unknown = requested.filter((r) => !available.some((f) => fixerMatchesRule(f, r)));
+    const selected = requested.length > 0
+        ? available.filter((f) => requested.some((r) => fixerMatchesRule(f, r)))
+        : available;
+    if (requested.length > 0 && (unknown.length > 0 || selected.length === 0)) {
+        const bad = unknown.length > 0 ? unknown.join(", ") : requested.join(", ");
         return {
             ok: false,
-            error: `Unknown fixer "${rule}". Available: ${available.map((f) => f.id).join(", ")}`,
+            error: `Unknown fixer "${bad}". Available: ${available.map((f) => f.id).join(", ")}`,
             applied: false,
             rolledBack: false,
             changes: [],
@@ -549,7 +707,7 @@ export async function applyHealthFixes(
     await Promise.all([warmHealthGrammars(touchedFiles), warmAstGuardGrammars(touchedFiles)]);
     const selectedIds = new Set(selected.map((s) => s.id));
     const adapterFixers = isRobloxAdapterActive(absRoot) ? LUAU_ROBLOX_FIXERS.filter((af) => selectedIds.has(af.id)) : [];
-    const changes = [], staged = [], skippedSyntaxErrors = [], realRoot = tryRealpath(absRoot) || absRoot;
+    const changes = [], staged = [], skippedSyntaxErrors = [], warnings = [], realRoot = tryRealpath(absRoot) || absRoot;
 
     // Stage all syntax-verified edits and capture exact original Buffers in memory before any write.
     for (const [relFile, fileFindings] of byFile) {
@@ -557,6 +715,7 @@ export async function applyHealthFixes(
         if (!res) continue;
         if (res.skipped) { skippedSyntaxErrors.push(res.skipped); continue; }
         staged.push(res.staged);
+        if (res.staged.warnings?.length) warnings.push(...res.staged.warnings);
         changes.push({ file: relFile, rules: res.staged.rules, edits: res.staged.edits, written: false });
     }
 
@@ -566,6 +725,7 @@ export async function applyHealthFixes(
         totalEdits: changes.reduce((sum, c) => sum + c.edits, 0),
         changes,
         skippedSyntaxErrors,
+        ...(warnings.length > 0 ? { warnings } : {}),
     };
     if (!apply) return { ok: true, applied: false, dryRun: true, rolledBack: false, ...baseSummary };
 

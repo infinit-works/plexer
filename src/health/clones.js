@@ -109,14 +109,18 @@ export function queryPrefixIndex(index, queryHashes, threshold, skipFn = null) {
 }
 
 const shingleIndexCache = new Map();
+let skippedHighDfPostingsTotal = 0;
+
+export const getCloneIndexStats = () => ({ skippedHighDfPostings: skippedHighDfPostingsTotal });
 
 function getCachedRepoShingleIndex(store, threshold = DEFAULT_REINVENTION_THRESHOLD, minTokens = 28) {
     if (!store) return null;
     let revKey = "0";
     try {
         const v = store.db?.prepare?.("SELECT value FROM meta WHERE key = 'graph_version'").get()?.value ?? "0";
-        const c = store.db?.prepare?.("SELECT COUNT(*) AS c FROM ast_shingles").get()?.c ?? 0;
-        revKey = `${v}:${c}`;
+        const row = store.db?.prepare?.("SELECT COUNT(*) AS c, COALESCE(MAX(rowid), 0) AS m FROM ast_shingles").get();
+        const dv = store.db?.prepare?.("PRAGMA data_version").get()?.data_version ?? 0;
+        revKey = `${v}:${row?.c ?? 0}:${row?.m ?? 0}:${dv}`;
     } catch { /* ignore */ }
     const cacheKey = `${store.dbPath ?? store.outDir ?? store.path ?? "mem"}|${revKey}|${threshold}|${minTokens}`;
     const hit = shingleIndexCache.get(cacheKey);
@@ -229,7 +233,8 @@ function collectCandidateIndices(index, i, threshold) {
     const candidates = new Set();
     for (let k = 0; k < pLen; k++) {
         const list = index.postings.get(ordered[k]);
-        if (!list || list.length > 120) continue;
+        if (!list) continue;
+        if (list.length > 120) { skippedHighDfPostingsTotal++; continue; }
         for (let j = 0; j < list.length; j++) if (list[j] > i) candidates.add(list[j]);
     }
     return candidates;

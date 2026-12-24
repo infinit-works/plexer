@@ -11,7 +11,10 @@ import { barePackageName, extractJsTsImportSpecifiers, isVirtualOrHostDep, parse
 import { isStrictExtractedEdge } from "./graph-metrics.js";
 import { classifyZone, normPath } from "./store.js";
 
-const ASSERTION_CALL_RE = /\b(?:assert\w*|expect|should|fail|rejects|throws|doesNotThrow|deepEqual|deepStrictEqual|strictEqual|equal|notEqual|match|ok|check|verify|require|t\.(?:Error|Fatal|Fail|Equal|True|False)|pytest\.raises|assert_eq|assert_ne|assert!)\b/i;
+const ASSERTION_CALL_RE = /(?<![.\w$])(?:assert(?:\.\w+)*\s*\(|assert\s+\S|assert!|assert_eq!|assert_ne!|expect(?:TypeOf)?\s*\(|self\.assert\w*\s*\(|t\.(?:Error|Fatal|Fail|Equal|True|False|Helper)\w*\s*\(|pytest\.raises\s*\(|(?:rejects|throws|doesNotThrow|deepEqual|deepStrictEqual|strictEqual|notStrictEqual|equal|notEqual)\s*\(|\.\s*(?:rejects|throws|doesNotThrow|deepEqual|deepStrictEqual|strictEqual|notStrictEqual|equal|notEqual|ok|fail|match)\s*\(|\bshould\.(?:be|equal|have|exist|throw)\b)/;
+const COMMENT_OR_STR_STRIP_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+const COMMENT_ONLY_STRIP_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*/g;
+const escapeDepRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const TEST_WRAPPER_CALLEE_RE = /^(?:it|test|describe\.only|it\.only|test\.only|Deno\.test|Bun\.test)$/;
 const FIXTURE_PATH_RE = /(?:^|\/)(?:fixtures?|testdata|__fixtures__|goldens?)\/[^/]+$/i;
 const CODE_TEST_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx|py|go|rs|luau|lua|rb|java|kt|cs|php|swift)$/i;
@@ -79,22 +82,26 @@ function checkManifestDependencies(repoRoot, fileContents, fileFilter, opts = {}
     const allScriptsText = scriptParts.join(" ");
     const imported = collectImportedPackagesFromContents(fileContents, opts);
 
-    for (const [pkg, loc] of imported) {
-        if (allDeclared.has(pkg) || allDeclared.has(`@types/${pkg}`) || selfNames.has(pkg) || (fileFilter && !fileFilter(loc.file))) continue;
-        findings.push({
-            rule: "phantom_dep", category: "integrity_tests", severity: "high",
-            file: loc.file, line: loc.line, endLine: loc.line, symbol: pkg,
-            message: `Phantom dependency: \`${pkg}\` is imported in ${loc.file}:L${loc.line} but not declared in package.json.`,
-        });
+    if (!opts.skipPhantomDeps) {
+        for (const [pkg, loc] of imported) {
+            if (allDeclared.has(pkg) || allDeclared.has(`@types/${pkg}`) || selfNames.has(pkg) || (fileFilter && !fileFilter(loc.file))) continue;
+            findings.push({
+                rule: "phantom_dep", category: "integrity_tests", severity: "high",
+                file: loc.file, line: loc.line, endLine: loc.line, symbol: pkg,
+                message: `Phantom dependency: \`${pkg}\` is imported in ${loc.file}:L${loc.line} but not declared in package.json.`,
+            });
+        }
     }
     if (!fileFilter) {
         for (const m of npmManifests) {
             for (const dep of m.dependencies) {
                 if (dep.startsWith("@types/") || imported.has(dep)) continue;
                 const binHint = dep.includes("/") ? dep.split("/").pop() : dep;
-                if (allScriptsText.includes(dep) || (binHint?.length >= 3 && allScriptsText.includes(binHint))) continue;
+                const depBoundaryRe = new RegExp(`(?<![A-Za-z0-9_$-])${escapeDepRe(dep)}(?![A-Za-z0-9_$-])`);
+                const binBoundaryRe = binHint?.length >= 3 ? new RegExp(`(?<![A-Za-z0-9_$-])${escapeDepRe(binHint)}(?![A-Za-z0-9_$-])`) : null;
+                if (depBoundaryRe.test(allScriptsText) || (binBoundaryRe && binBoundaryRe.test(allScriptsText))) continue;
                 let mentioned = false;
-                for (const text of fileContents.values()) if (typeof text === "string" && text.includes(dep)) { mentioned = true; break; }
+                for (const text of fileContents.values()) if (typeof text === "string" && depBoundaryRe.test(text)) { mentioned = true; break; }
                 if (mentioned) continue;
                 findings.push({
                     rule: "unused_dep", category: "integrity_tests", severity: "low",
@@ -109,8 +116,16 @@ function checkManifestDependencies(repoRoot, fileContents, fileFilter, opts = {}
 
 function checkScriptsAndFixtures(repoRoot, graph, fileFilter) {
     const findings = [];
-    for (const raw of inspectRepoScripts(repoRoot, graph).orphanScripts) {
+    const repoScripts = inspectRepoScripts(repoRoot, graph);
+    const referencedBins = new Set(
+        (repoScripts.scriptFiles ?? [])
+            .filter((sf) => sf.referenced && sf.path.startsWith("bin/"))
+            .map((sf) => sf.path.replace(/\.(?:[cm]?js|sh|cmd|ps1)$/i, "")),
+    );
+    for (const raw of repoScripts.orphanScripts) {
         const sp = normPath(raw);
+        // Skip extensionless launcher shims that pair with an existing referenced bin/<name>.{js,mjs,cjs,sh,cmd,ps1}.
+        if (sp.startsWith("bin/") && !sp.includes(".") && referencedBins.has(sp)) continue;
         if (!fileFilter || fileFilter(sp)) {
             findings.push({
                 rule: "orphan_script", category: "integrity_tests", severity: "low",
@@ -170,7 +185,8 @@ function checkTestCoverageIntegrity(graph, fileContents, fileFilter) {
     for (const testMap of testLinks.fileTests.values()) for (const tf of testMap.keys()) linkedTests.add(normPath(tf));
     for (const tf of allTestFiles) {
         if (linkedTests.has(tf) || (fileFilter && !fileFilter(tf))) continue;
-        if (/\b(?:spawn|spawnSync|execFile|execFileSync|execSync|bin\/)\b/.test(fileContents?.get?.(tf) ?? "")) continue;
+        const codeNoComments = String(fileContents?.get?.(tf) ?? "").replace(COMMENT_ONLY_STRIP_RE, "");
+        if (/\b(?:spawn|spawnSync|execFile|execFileSync|execSync|bin\/)\b|from\s+['"][^'"]*\/bench\//.test(codeNoComments)) continue;
         findings.push({
             rule: "orphan_test", category: "integrity_tests", severity: "low",
             file: tf, line: 1, endLine: 1, symbol: posix.basename(tf),
@@ -194,7 +210,8 @@ export function checkHollowTestsInFile(filePath, content, { root = null, touched
         const s = (node.startPosition?.row ?? 0) + 1, e = (node.endPosition?.row ?? s - 1) + 1;
         if (touchedLines?.size > 0 && ![...touchedLines].some((ln) => ln >= s && ln <= e)) return;
         const bodyText = bodyNode ? content.slice(bodyNode.startIndex, bodyNode.endIndex) : "";
-        if (bodyText.length > 0 && !ASSERTION_CALL_RE.test(bodyText)) {
+        const strippedBody = bodyText.replace(COMMENT_OR_STR_STRIP_RE, " ");
+        if (bodyText.length > 0 && !ASSERTION_CALL_RE.test(strippedBody)) {
             findings.push({
                 rule: "hollow_test", category: "integrity_tests", severity: "high",
                 file: normFile, line: s, endLine: e, symbol: sym,
@@ -268,10 +285,10 @@ export function checkMonolithAccretion(diffFiles, repoRoot) {
     return findings;
 }
 
-export function runIntegrityChecks(repoRoot, graph, { fileContents = new Map(), astRootsByFile = null, precomputedImports = null, skipHollowTests = false, diffFiles = null, fileFilter = null } = {}) {
+export function runIntegrityChecks(repoRoot, graph, { fileContents = new Map(), astRootsByFile = null, precomputedImports = null, skipHollowTests = false, skipPhantomDeps = false, diffFiles = null, fileFilter = null } = {}) {
     const findings = [
         ...checkArtifactIntegrity(repoRoot, graph, fileFilter),
-        ...checkManifestDependencies(repoRoot, fileContents, fileFilter, { astRootsByFile, precomputedImports }),
+        ...checkManifestDependencies(repoRoot, fileContents, fileFilter, { astRootsByFile, precomputedImports, skipPhantomDeps }),
         ...checkScriptsAndFixtures(repoRoot, graph, fileFilter),
         ...checkTestCoverageIntegrity(graph, fileContents, fileFilter),
     ];

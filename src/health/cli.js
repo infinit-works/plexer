@@ -1,15 +1,15 @@
 /**
- * 6-verb `plexer health` CLI parser and dispatcher (`src/health/cli.js`).
+ * 7-verb `plexer health` CLI parser and dispatcher (`src/health/cli.js`).
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { refExists } from "../blast/diff.js";
-import { formatHealthFix, formatHealthJson, formatHealthReview, formatHealthSarif, formatHealthText, formatHealthTree, formatHealthTrend } from "./format.js";
-import { runHealthCheck, runHealthFix, runHealthReview, runHealthScan, runHealthTree, runHealthTrend } from "./index.js";
+import { formatHealthFix, formatHealthJson, formatHealthNext, formatHealthReview, formatHealthSarif, formatHealthText, formatHealthTree, formatHealthTrend } from "./format.js";
+import { runHealthCheck, runHealthFix, runHealthNext, runHealthReview, runHealthScan, runHealthTree, runHealthTrend } from "./index.js";
 import { evaluateRatchet } from "./regression.js";
 import { evaluateFailThreshold } from "./scoring.js";
 
-const VERBS = new Set(["scan", "check", "tree", "fix", "review", "trend"]);
+const VERBS = new Set(["scan", "check", "tree", "fix", "next", "review", "trend"]);
 const VALID_FORMATS = new Set(["text", "json", "sarif", "compact"]);
 const VALID_SORTS = new Set(["issues", "loc", "coupling", "churn"]);
 
@@ -20,6 +20,7 @@ Verbs:
   check [base]                   Fast (<150ms) diff-scoped anti-slop & integrity gate
   tree [dir]                     Directory/file hotspot tree (--depth, --sort, --detail)
   fix [rule]                     Safe AST autofixers (--dry-run default, --apply to write, --test, --rollback-on-fail)
+  next [--limit n]               Highest-ROI remediation queue ordered by severity × blast × fixability
   review [--prepare|--import f]  Decoupled 5-lens graph-verified qualitative review
   trend                          Score & debt velocity across recent saved runs
 
@@ -37,7 +38,7 @@ Options:
   --top, --limit <n>             Max active findings shown in text output (default 25)
   --summary                      Show score & dimension bars only
   --fail-on <sev>                Exit 1 if active findings >= severity (critical|high|medium|low|info)
-  -f, --format <fmt>             Output format: text | json | sarif
+  -f, --format <fmt>             Output format: text | compact | json | sarif
   --json                         Alias for --format json
   --dir <path>                   Override plexer context directory
   --save / --no-save             Persist (or skip persisting) snapshot to SQLite
@@ -48,7 +49,7 @@ Options:
   --sort <metric>                Tree sort: issues | loc | coupling | churn
   --detail                       Show per-file issues inside tree output
   --prepare                      Emit bounded 5-lens qualitative review prompt
-  --import <file|->              Graph-verify & import qualitative review JSON
+  --import <file|->              Graph-verify & import qualitative review JSON (file resolves relative to cwd, max 10 MB)
   -h, --help                     Show this help
 `;
 
@@ -62,7 +63,7 @@ function writeStream(stream, text, fallback) {
 const BOOL_FLAGS = {
     "-h": (o) => { o.help = true; }, "--help": (o) => { o.help = true; },
     "--json": (o) => { o.format = "json"; }, "--summary": (o) => { o.summary = true; },
-    "--compact": (o) => { o.summary = true; },
+    "--compact": (o) => { o.compact = true; if (!o.topExplicit) o.top = 15; },
     "--save": (o) => { o.save = true; }, "--no-save": (o) => { o.save = false; },
     "--no-refresh": (o) => { o.noRefresh = true; }, "--stateless": (o) => { o.stateless = true; },
     "--apply": (o) => { o.apply = true; o.dryRun = false; }, "--dry-run": (o) => { o.dryRun = true; o.apply = false; },
@@ -137,7 +138,7 @@ function formatUnknownHealthOptionError(tok) {
         if (best) hint = `Did you mean \`${best}\`?`;
     }
     const hintPart = hint ? ` ${hint}` : "";
-    return `Unknown health option "${tok}".${hintPart} Valid verbs: scan, check, tree, fix, review, trend. Common flags: --diff, --in, --only, --top, --summary, --fail-on, --format, --save/--no-save, --stateless, --no-refresh, --apply/--dry-run. Run \`plexer health --help\`.`;
+    return `Unknown health option "${tok}".${hintPart} Valid verbs: scan, check, tree, fix, next, review, trend. Common flags: --diff, --in, --only, --top, --summary, --fail-on, --format, --save/--no-save, --stateless, --no-refresh, --apply/--dry-run. Run \`plexer health --help\`.`;
 }
 
 function expandHealthRawArgs(rawArgs) {
@@ -155,7 +156,7 @@ function createDefaultHealthOpts(defaultJson) {
     return {
         verb: "scan", positionals: [], diff: false, base: undefined, in: [], only: undefined,
         rule: [], severity: undefined, groupBy: undefined,
-        top: 25, summary: false, failOn: undefined, format: defaultJson ? "json" : "text",
+        top: 25, topExplicit: false, summary: false, compact: false, failOn: undefined, format: defaultJson ? "json" : "text",
         save: undefined, noRefresh: false, stateless: false, apply: false, dryRun: true,
         newOnly: false, ratchet: false, includePreexisting: false, test: false, rollbackOnFail: false,
         depth: 2, sort: "issues", detail: false, prepare: false, importFile: undefined, help: false, contextDir: undefined,
@@ -177,6 +178,7 @@ function parsePositiveIntFlag(state, flag, field) {
     const n = Number(r.value);
     if (!Number.isInteger(n) || n < 1) return { error: `Invalid ${flag} value "${r.value}".` };
     state.opts[field] = n;
+    if (field === "top") state.opts.topExplicit = true;
     return null;
 }
 
@@ -241,12 +243,12 @@ const VALUE_FLAG_HANDLERS = {
     "--fail-on": (st) => parseStringFieldFlag(st, "--fail-on", "failOn"),
     "--format": (st) => {
         const err = parseEnumFlag(st, { flag: "--format", field: "format", valid: VALID_FORMATS, allowed: "text, compact, json, sarif" });
-        if (!err && st.opts.format === "compact") { st.opts.format = "text"; st.opts.top = Math.min(st.opts.top, 15); }
+        if (!err && st.opts.format === "compact") { st.opts.format = "text"; st.opts.compact = true; if (!st.opts.topExplicit) st.opts.top = 15; }
         return err;
     },
     "-f": (st) => {
         const err = parseEnumFlag(st, { flag: "--format", field: "format", valid: VALID_FORMATS, allowed: "text, compact, json, sarif" });
-        if (!err && st.opts.format === "compact") { st.opts.format = "text"; st.opts.top = Math.min(st.opts.top, 15); }
+        if (!err && st.opts.format === "compact") { st.opts.format = "text"; st.opts.compact = true; if (!st.opts.topExplicit) st.opts.top = 15; }
         return err;
     },
     "--sort": (st) => parseEnumFlag(st, { flag: "--sort", field: "sort", valid: VALID_SORTS, allowed: "issues, loc, coupling, churn" }),
@@ -302,11 +304,19 @@ function applyTriageFilters(res, opts) {
         next.failCheck = evaluateFailThreshold(failTarget, opts.failOn);
     }
     if (res.ratchet?.active || opts.ratchet || opts.newOnly) {
-        next.ratchet = evaluateRatchet(
+        const nextRatchet = evaluateRatchet(
             { ...next, failOn: opts.failOn },
-            null,
+            res.baseline ?? null,
             { ratchet: Boolean(opts.ratchet), newOnly: Boolean(opts.newOnly), failOn: opts.failOn },
         );
+        // Preserve unfiltered baseline score-drop failures even when --rule/--severity narrows displayed findings.
+        const scoreDropReasons = (res.ratchet?.reasons ?? []).filter((r) => /^objective score dropped/i.test(r));
+        if (scoreDropReasons.length > 0 && nextRatchet.active && !nextRatchet.reasons.some((r) => /^objective score dropped/i.test(r))) {
+            nextRatchet.reasons.push(...scoreDropReasons);
+            nextRatchet.passed = false;
+            if (nextRatchet.scoreDelta == null && res.ratchet?.scoreDelta != null) nextRatchet.scoreDelta = res.ratchet.scoreDelta;
+        }
+        next.ratchet = nextRatchet;
     }
     return next;
 }
@@ -338,7 +348,13 @@ function emitScanOrCheck(res, opts, stdout, stderr) {
         ? formatHealthJson(filtered, { summary: opts.summary, groupBy: opts.groupBy, top: opts.top })
         : opts.format === "sarif"
             ? formatHealthSarif(filtered)
-            : formatHealthText(filtered, { top: opts.top, summary: opts.summary, groupBy: opts.groupBy, includePreexisting: Boolean(opts.includePreexisting) });
+            : formatHealthText(filtered, {
+                top: opts.top,
+                summary: opts.summary,
+                compact: Boolean(opts.compact),
+                groupBy: opts.groupBy,
+                includePreexisting: Boolean(opts.includePreexisting),
+            });
     writeStream(stdout, out, process.stdout);
     const ratchetFailed = Boolean(filtered.ratchet?.active && filtered.ratchet.passed === false);
     return (filtered.failCheck?.failed || ratchetFailed) ? 1 : 0;
@@ -355,10 +371,16 @@ export async function runHealthCli(args = [], ctx = {}) {
 
     try {
         if (opts.verb === "scan") {
+            if (!opts.diff && (opts.ratchet || opts.newOnly)) {
+                const flags = [opts.ratchet && "--ratchet", opts.newOnly && "--new-only"].filter(Boolean).join(" / ");
+                writeStream(stderr, `plexer health: ${flags} requires \`--diff\` or the \`check\` subcommand.\n`, process.stderr);
+                return 2;
+            }
             const inList = [...opts.in, ...opts.positionals];
             return emitScanOrCheck(await runHealthScan(repoRoot, {
                 contextDir, diff: opts.diff, base: opts.base, in: inList.length > 0 ? inList : undefined,
                 only: opts.only, failOn: opts.failOn, save: opts.save, noRefresh: opts.noRefresh, stateless: opts.stateless,
+                newOnly: opts.newOnly, ratchet: opts.ratchet,
             }), opts, stdout, stderr);
         }
         if (opts.verb === "check") {
@@ -383,9 +405,27 @@ export async function runHealthCli(args = [], ctx = {}) {
             writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthTree(res, { depth: opts.depth, sort: opts.sort, detail: opts.detail }), process.stdout);
             return 0;
         }
+        if (opts.verb === "next") {
+            const inList = [...opts.in, ...opts.positionals];
+            const res = await runHealthNext(repoRoot, {
+                contextDir, in: inList.length > 0 ? inList : undefined, only: opts.only,
+                limit: opts.top || 5, noRefresh: opts.noRefresh,
+            });
+            writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthNext(res), process.stdout);
+            return 0;
+        }
         if (opts.verb === "fix") {
+            const requestedRules = [
+                ...(opts.positionals[0] ? [opts.positionals[0]] : []),
+                ...opts.rule,
+            ];
             const res = await runHealthFix(repoRoot, {
-                contextDir, rule: opts.positionals[0] ?? null, in: opts.in.length > 0 ? opts.in : undefined,
+                contextDir,
+                rule: requestedRules.length === 1 ? requestedRules[0] : null,
+                rules: requestedRules.length > 1 ? requestedRules : null,
+                only: opts.only,
+                severity: opts.severity,
+                in: opts.in.length > 0 ? opts.in : undefined,
                 apply: opts.apply, test: opts.test, rollbackOnFail: opts.rollbackOnFail,
             });
             writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthFix(res), process.stdout);
@@ -401,7 +441,11 @@ export async function runHealthCli(args = [], ctx = {}) {
                 const trimmed = importPayload.trim();
                 if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
                     try {
-                        importPayload = readFileSync(resolve(ctx.cwd ? resolve(ctx.cwd) : repoRoot, trimmed), "utf8");
+                        const reviewPath = resolve(ctx.cwd ? resolve(ctx.cwd) : repoRoot, trimmed);
+                        const st = statSync(reviewPath);
+                        if (!st.isFile()) throw Object.assign(new Error("Not a regular file"), { code: "EISDIR" });
+                        if (st.size > 10 * 1024 * 1024) throw new Error("Review file exceeds 10 MB limit.");
+                        importPayload = readFileSync(reviewPath, "utf8");
                         importIsPayload = true;
                     } catch (err) {
                         const detail = err?.code === "ENOENT" ? `Review file not found: ${trimmed}` : `Unable to read review file "${trimmed}": ${err?.message || err}`;

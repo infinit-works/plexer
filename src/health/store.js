@@ -14,7 +14,7 @@ import { resolveSafeRepoFile } from "../util/spans.js";
 
 const REVIEW_META_KEY = "health_review_v2_json";
 const HEALTH_AST_CACHE_META_KEY = "health_ast_cache_v1_json";
-export const HEALTH_AST_CACHE_VERSION = "v4.7-calibrated";
+export const HEALTH_AST_CACHE_VERSION = "health-cache-v10";
 const HEALTH_FILE_CACHE_VERSION = 1;
 const HEALTH_FILE_CACHE_DDL = "CREATE TABLE IF NOT EXISTS health_file_cache (path TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL)";
 const ensuredHealthFileCacheDbs = new WeakSet();
@@ -101,7 +101,9 @@ export function dedupeAndSortFindings(findings) {
     const seen = new Set(), out = [];
     for (const raw of findings) {
         const f = normalizeFinding(raw);
-        const key = `${f.rule}\0${f.file}\0${f.line}\0${f.symbol ?? ""}\0${f.message.slice(0, 80)}`;
+        const key = f.rule === "phantom_dep"
+            ? `${f.rule}\0${f.file}\0${f.line}\0${f.symbol ?? ""}`
+            : `${f.rule}\0${f.file}\0${f.line}\0${f.symbol ?? ""}\0${f.message.slice(0, 80)}`;
         if (!seen.has(key)) { seen.add(key); out.push(f); }
     }
     return out.sort((a, b) =>
@@ -123,8 +125,21 @@ export function parsePlexerIgnore(text) {
         const reason = (hashIdx >= 0 ? trimmed.slice(hashIdx + 2).trim() : "") || ".plexerignore";
         if (!body) continue;
         let rule = "*", pattern = body;
-        const m = /^([a-z0-9_*-]+)(?::|\s+)(.+)$/i.exec(body);
-        if (m) { rule = m[1].trim(); pattern = m[2].trim(); }
+        const colonMatch = /^([a-z0-9_*-]+):(.+)$/i.exec(body);
+        if (colonMatch) {
+            rule = colonMatch[1].trim();
+            pattern = colonMatch[2].trim();
+        } else {
+            const wsMatch = /^([a-z0-9_*-]+)\s+(.+)$/i.exec(body);
+            if (wsMatch) {
+                const tok = wsMatch[1].trim();
+                const tokLow = tok.toLowerCase();
+                if (tok === "*" || Object.hasOwn(RULE_CATEGORY_MAP, tokLow) || VALID_DIMENSIONS.has(tokLow)) {
+                    rule = tok;
+                    pattern = wsMatch[2].trim();
+                }
+            }
+        }
         if (pattern) entries.push({ rule, pattern, regex: globToRegExp(pattern), reason });
     }
     return entries;
@@ -198,11 +213,15 @@ export function saveHealthRun(contextDir, { gitSha = null, scope = "repo", objec
                 const endLine = Math.max(startLine, Number(f.endLine ?? f.end_line ?? startLine) || startLine);
                 return { ...f, line: startLine, startLine, start_line: startLine, endLine, end_line: endLine };
             }));
-            store.db.prepare("DELETE FROM health_findings WHERE run_id NOT IN (SELECT id FROM health_runs ORDER BY id DESC LIMIT 50)").run();
-            store.db.prepare("DELETE FROM health_runs WHERE id NOT IN (SELECT id FROM health_runs ORDER BY id DESC LIMIT 50)").run();
+            store.db.prepare("DELETE FROM health_findings WHERE run_id IN (SELECT id FROM health_runs WHERE scope = ? AND id NOT IN (SELECT id FROM health_runs WHERE scope = ? ORDER BY id DESC LIMIT 50))").run(scope, scope);
+            store.db.prepare("DELETE FROM health_runs WHERE scope = ? AND id NOT IN (SELECT id FROM health_runs WHERE scope = ? ORDER BY id DESC LIMIT 50)").run(scope, scope);
         });
         return { runId, saved: true };
-    } catch { return { runId: null, saved: false }; }
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (process.env.PLEXER_DEBUG) process.stderr.write(`[plexer health] saveHealthRun failed: ${msg}\n`);
+        return { runId: null, saved: false, error: msg };
+    }
 }
 
 export function loadLatestHealthRun(contextDir, scope = null) {
@@ -250,9 +269,8 @@ function ensureHealthFileCacheTable(store) {
 
 function resolveCacheRowVersion(version) {
     if (typeof version === "number" && Number.isInteger(version)) return version;
-    if (version == null || version === HEALTH_AST_CACHE_VERSION) return HEALTH_FILE_CACHE_VERSION;
     let h = 2166136261;
-    const s = String(version);
+    const s = `${HEALTH_FILE_CACHE_VERSION}:${version ?? HEALTH_AST_CACHE_VERSION}`;
     for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
     return (h >>> 0) || 1;
 }
@@ -420,29 +438,35 @@ export function loadHealthTrend(contextDir, { scope = "repo", limit = 10 } = {})
             throw err;
         }
         if (!Array.isArray(rows) || rows.length === 0) return empty;
-        const runs = rows.reverse().map((r) => ({
-            id: Number(r.id),
-            createdAt: Number(r.created_at),
-            gitSha: r.git_sha ?? null,
-            scope: r.scope ?? null,
-            objectiveScore: Number(r.objective_score),
-            dimScores: parseDimScoresSafe(r.dim_scores_json),
-            findingsCount: Number(r.findings_count),
-            waivedCount: Number(r.waived_count),
-        }));
+        const runs = rows.reverse().map((r) => {
+            const findingsCount = Number(r.findings_count);
+            const waivedCount = Number(r.waived_count);
+            return {
+                id: Number(r.id),
+                createdAt: Number(r.created_at),
+                gitSha: r.git_sha ?? null,
+                scope: r.scope ?? null,
+                objectiveScore: Number(r.objective_score),
+                dimScores: parseDimScoresSafe(r.dim_scores_json),
+                findingsCount,
+                waivedCount,
+                activeCount: Math.max(0, findingsCount - waivedCount),
+            };
+        });
         const latest = runs[runs.length - 1];
         const previous = runs.length > 1 ? runs[runs.length - 2] : null;
         if (!previous) {
-            return { scope, runs, latest, previous: null, scoreDelta: 0, findingsDelta: 0, direction: "initial" };
+            return { scope, runs, latest, previous: null, scoreDelta: 0, findingsDelta: 0, totalFindingsDelta: 0, direction: "initial" };
         }
         const scoreDelta = Math.round((latest.objectiveScore - previous.objectiveScore) * 10) / 10;
-        const findingsDelta = latest.findingsCount - previous.findingsCount;
+        const findingsDelta = latest.activeCount - previous.activeCount;
+        const totalFindingsDelta = latest.findingsCount - previous.findingsCount;
         let direction = "stable";
         if (scoreDelta > 0) direction = "improving";
         else if (scoreDelta < 0) direction = "regressing";
         else if (findingsDelta < 0) direction = "improving";
         else if (findingsDelta > 0) direction = "regressing";
-        return { scope, runs, latest, previous, scoreDelta, findingsDelta, direction };
+        return { scope, runs, latest, previous, scoreDelta, findingsDelta, totalFindingsDelta, direction };
     } catch { return empty; }
 }
 

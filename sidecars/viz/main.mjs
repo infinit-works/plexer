@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeStats, readStats } from '../../src/util/state.js';
@@ -21,10 +21,17 @@ import { buildAgyContextGraph, computeSidecarRev } from '../../src/hooks/agy/con
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const VIEWER_DIR = resolve(PACKAGE_ROOT, 'src', 'viewer');
 
+const VALID_SID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const sanitizeSid = (raw) => {
+    const s = String(raw ?? '').trim();
+    return VALID_SID_RE.test(s) ? s : '';
+};
+
 function parseMultiWorkspaceRawValue(rawMulti) {
     if (typeof rawMulti !== 'string') return [];
     const trimmed = rawMulti.trim();
     if (!trimmed) return [];
+    if (trimmed.includes(',') && existsSync(trimmed)) return [trimmed];
     const splitRe = delimiter === ':' ? /[,\n]|(?<!\bfile):(?!\/\/)/ : /[,\n;]/;
     if (trimmed.startsWith('[')) {
         try {
@@ -192,8 +199,9 @@ function authorizeSidecarRepo(data, { allowedRoots, strictWs, hostEnv, envSid, s
     return { ok: true, repo: fallback };
 }
 
+// Allow auxiliary-pane webview ancestors while keeping scripts, base URI, and object loads locked down.
 const PAGE_CSP =
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'";
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'self'; frame-ancestors 'self' vscode-webview: http://127.0.0.1:* http://localhost:* https://*.vscode-cdn.net";
 
 function createViewerAssetReader(viewerDir) {
     const staticCache = new Map();
@@ -236,11 +244,16 @@ function buildSidecarPages(ResponseClass, readViewerAsset, baseSecHeaders) {
     return pages;
 }
 
-function jsonApiResponse(ResponseClass, body, { status = 200, etag = null, noCache = false } = {}) {
+function jsonApiResponse(ResponseClass, body, { status = 200, etag = null, noCache = false, gzip = false } = {}) {
     const headers = {};
     if (etag) headers.etag = etag;
     if (noCache) headers['cache-control'] = 'no-cache';
-    return makeResponse(ResponseClass, typeof body === 'string' ? body : JSON.stringify(body), {
+    if (gzip) {
+        headers['content-encoding'] = 'gzip';
+        headers.vary = 'Accept-Encoding';
+    }
+    const payload = gzip ? body : (typeof body === 'string' ? body : JSON.stringify(body));
+    return makeResponse(ResponseClass, payload, {
         contentType: 'application/json; charset=utf-8',
         status,
         headers: Object.keys(headers).length ? headers : undefined,
@@ -279,13 +292,20 @@ function notModifiedResponse(ResponseClass, etag) {
     });
 }
 
+function wantsGzip(data, req) {
+    const ae = readHeaderCaseInsensitive(req?.headers, 'accept-encoding')
+        || readHeaderCaseInsensitive(data?.headers, 'accept-encoding');
+    return /\bgzip\b/i.test(ae);
+}
+
 function buildCodeGraphApiResponse(ResponseClass, repo, data, req) {
     const cached = getCachedCodeGraphPayload(contextDirFor(repo), repo);
     if (!cached) return jsonApiResponse(ResponseClass, { nodes: [], edges: [] }, { noCache: true });
     if (cached.etag && etagMatchesHeader(readIfNoneMatch(data, req), cached.etag)) {
         return notModifiedResponse(ResponseClass, cached.etag);
     }
-    return jsonApiResponse(ResponseClass, cached.json, { etag: cached.etag, noCache: true });
+    const useGzip = Boolean(ResponseClass) && wantsGzip(data, req) && Boolean(cached.gzip);
+    return jsonApiResponse(ResponseClass, useGzip ? cached.gzip : cached.json, { etag: cached.etag, noCache: true, gzip: useGzip });
 }
 
 function buildSourceApiResponse(ResponseClass, repo, data) {
@@ -303,7 +323,8 @@ function buildTreemapDataApiResponse(ResponseClass, repo, data, req) {
     if (cached.etag && etagMatchesHeader(readIfNoneMatch(data, req), cached.etag)) {
         return notModifiedResponse(ResponseClass, cached.etag);
     }
-    return jsonApiResponse(ResponseClass, cached.json, { etag: cached.etag, noCache: true });
+    const useGzip = Boolean(ResponseClass) && wantsGzip(data, req) && Boolean(cached.gzip);
+    return jsonApiResponse(ResponseClass, useGzip ? cached.gzip : cached.json, { etag: cached.etag, noCache: true, gzip: useGzip });
 }
 
 function buildSidecarApis({ ResponseClass, authorizeRepoOf, sessionIdOf, forbiddenResponse, appDataDirs }) {
@@ -341,8 +362,8 @@ export function createSidecarHandlers({
     const readViewerAsset = createViewerAssetReader(viewerDir);
     const hostEnv = env ?? {};
     const hasPinnedRoots = Array.isArray(allowedRoots);
-    const envSid = () => String(hostEnv.ANTIGRAVITY_CONVERSATION_ID || '');
-    const sessionIdOf = (data) => ((hasPinnedRoots || strictWs) ? envSid() : String(data?.sid || envSid()));
+    const envSid = () => sanitizeSid(hostEnv.ANTIGRAVITY_CONVERSATION_ID);
+    const sessionIdOf = (data) => ((hasPinnedRoots || strictWs) ? envSid() : (sanitizeSid(data?.sid) || envSid()));
     const authorizeRepoOf = (data) => authorizeSidecarRepo(data, {
         allowedRoots,
         strictWs,
@@ -449,10 +470,14 @@ async function runMain() {
     if (process.argv.includes('--daemon')) {
         const daemon = await startDaemon({ persistent: true, argv: ['--persistent'] });
         attachDaemonShutdownHooks(daemon);
+        return;
     }
+    process.stderr.write('[plexer-viz] Missing ANTIGRAVITY_SIDECAR_WEB_PORT and --daemon; exiting.\n');
+    process.exitCode = 1;
 }
 
-const isEntry = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+const isEntry = Boolean(process.argv[1])
+    && tryRealpath(resolve(process.argv[1])) === tryRealpath(resolve(fileURLToPath(import.meta.url)));
 if (isEntry) {
     await runMain();
 }

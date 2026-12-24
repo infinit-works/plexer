@@ -14,8 +14,11 @@ const DIMENSION_BY_ID = new Map(HEALTH_DIMENSIONS.map((d) => [d.id, d]));
 
 const SEVERITY_WEIGHT = Object.freeze({ critical: 6.0, high: 3.0, medium: 1.2, low: 0.4, info: 0.1 });
 const ADVISORY_STYLE_RULES = new Set([
-    "cognitive_complexity", "param_bloat", "over_fragmentation", "passthrough_wrapper",
-    "restating_comment", "comment_bloat", "low_cohesion", "over_exported", "deep_nesting", "speculative_interface",
+    "over_fragmentation", "passthrough_wrapper",
+    "restating_comment", "comment_bloat", "over_exported", "speculative_interface",
+]);
+const SEVERITY_GATED_ADVISORY_RULES = new Set([
+    "cognitive_complexity", "param_bloat", "low_cohesion", "deep_nesting",
 ]);
 const DIM_NORM_CFG = { architecture: [6, 0.65], dead_code: [8, 1.15], duplication: [6, 0.75], slop_correctness: [10, 1.45], integrity_tests: [6, 0.75] };
 
@@ -45,7 +48,11 @@ function findingDebtWeight(f, normScale) {
     }
     const blast = Math.max(0, Number(f.blastRadius ?? f.meta?.blastRadius ?? 0));
     const blastMult = blast > 0 ? 1 + Math.min(2.0, Math.log2(1 + blast) * 0.35) : 1;
-    const ruleMult = ADVISORY_STYLE_RULES.has(f.rule) ? 0.25 : 1.0;
+    const ruleMult = ADVISORY_STYLE_RULES.has(f.rule)
+        ? 0.25
+        : (SEVERITY_GATED_ADVISORY_RULES.has(f.rule)
+            ? (f.severity === "low" || f.severity === "info" ? 0.35 : f.severity === "medium" ? 0.65 : 1.0)
+            : 1.0);
     const zoneMult = f.rule === "unused_import" && f.file && classifyZone(f.file) !== "production" ? 0.25 : 1.0;
     return base * blastMult * ruleMult * zoneMult;
 }
@@ -53,7 +60,7 @@ function findingDebtWeight(f, normScale) {
 export function computeHealthScore(findings, context = {}) {
     const prodFileCount = Math.max(1, Number(context.prodFileCount ?? context.fileCount ?? 1));
     const buckets = new Map(HEALTH_DIMENSIONS.map((d) => [d.id, {
-        ...d, normScale: dimNormScale(d.id, prodFileCount), weightedDebt: 0, totalCount: 0, activeCount: 0, waivedCount: 0, bySeverity: emptySev(),
+        ...d, normScale: dimNormScale(d.id, prodFileCount), weightedDebt: 0, activeWeightedDebt: 0, totalCount: 0, activeCount: 0, waivedCount: 0, bySeverity: emptySev(),
     }]));
     let totalCount = 0, activeCount = 0, waivedCount = 0;
     const bySeverity = emptySev(), activeBySeverity = emptySev();
@@ -61,26 +68,35 @@ export function computeHealthScore(findings, context = {}) {
     for (const f of findings) {
         const b = buckets.get(dimensionForFinding(f));
         const sev = Object.hasOwn(SEVERITY_WEIGHT, f.severity) ? f.severity : "medium";
-        b.weightedDebt += findingDebtWeight(f, b.normScale);
+        const debt = findingDebtWeight(f, b.normScale);
+        b.weightedDebt += debt;
         b.totalCount++; b.bySeverity[sev]++; totalCount++; bySeverity[sev]++;
         if (f.waived) { b.waivedCount++; waivedCount++; }
-        else { b.activeCount++; activeCount++; activeBySeverity[sev]++; }
+        else { b.activeWeightedDebt += debt; b.activeCount++; activeCount++; activeBySeverity[sev]++; }
     }
 
     const dimensions = {};
     let weightedSum = 0;
+    let lenientWeightedSum = 0;
     for (const d of HEALTH_DIMENSIONS) {
         const b = buckets.get(d.id);
         const score = round1(Math.max(0, Math.min(100, 100 * Math.exp(-b.weightedDebt / b.normScale))));
+        const lenientScore = round1(Math.max(0, Math.min(100, 100 * Math.exp(-b.activeWeightedDebt / b.normScale))));
         weightedSum += score * d.weight;
+        lenientWeightedSum += lenientScore * d.weight;
         dimensions[d.id] = {
-            id: d.id, label: d.label, weight: d.weight, score, weightedDebt: round1(b.weightedDebt),
+            id: d.id, label: d.label, weight: d.weight, score, lenientScore, weightedDebt: round1(b.weightedDebt),
             totalCount: b.totalCount, activeCount: b.activeCount, waivedCount: b.waivedCount, bySeverity: b.bySeverity,
         };
     }
     const objective = round1(Math.max(0, Math.min(100, weightedSum)));
+    const lenient = round1(Math.max(0, Math.min(100, lenientWeightedSum)));
+    const waiverGap = round1(Math.max(0, lenient - objective));
     const grade = objective >= 90 ? "A" : objective >= 80 ? "B" : objective >= 70 ? "C" : objective >= 55 ? "D" : "F";
-    return { objective, grade, prodFileCount, totalCount, activeCount, waivedCount, bySeverity, activeBySeverity, dimensions };
+    return {
+        objective, strict: objective, lenient, waiverGap, grade,
+        prodFileCount, totalCount, activeCount, waivedCount, bySeverity, activeBySeverity, dimensions,
+    };
 }
 
 export function evaluateFailThreshold(findings, failOn) {

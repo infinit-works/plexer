@@ -12,7 +12,8 @@ import {
   queuePortDot, queueArrowhead, flushTerminalBatches, drawCubicFlowStreaks,
 } from "./curves.js";
 import { UI_FONT_STACK, getCachedLabelEntry, measureTextWidthFast, fitSingleLinePretext, fitAdaptiveTextPretext } from "./text-layout.js";
-import { buildSpatialQuadtree, rebuildClusterHulls } from "./spatial.js";
+import { buildSpatialQuadtree } from "./quadtree.js";
+import { rebuildClusterHulls } from "./layout.js";
 import { buildBundledEdges } from "./lod.js";
 import { initWebGL2Renderer, isWebGL2Active, renderWebGL2Frame } from "./gl-renderer.js";
 export const initOptionalWebGL2Pass = initWebGL2Renderer;
@@ -395,16 +396,20 @@ function drawVisibleEdgesLOD() {
   for (let c = 1; c <= 5; c++) bgCategoryEdgeBuckets[c].length = 0;
   const maxBg = M > 3000 ? 1500 : M, minLen2 = F.k < 0.85 ? (3 / F.k) ** 2 : 0;
   const stride = M > 4000 && F.k < 1.0 ? Math.max(1, Math.floor(M / 2500)) : 1, straight = F.k < 0.65 || M > 600;
+  // Neutral frames have no active overlays. Visit only the background
+  // samples in their original order and stop once the drawing cap is met.
+  const neutral = state.channelsAreNeutral, step = neutral ? stride : 1;
   let bgDrawn = 0;
   ctx.beginPath();
-  for (let i = 0; i < M; i++) {
+  for (let i = 0; i < M; i += step) {
+    if (neutral && bgDrawn >= maxBg) break;
     const s = eSrc[i], t = eTgt[i];
     if (s < 0 || t < 0) continue;
     const sx = xs[s], sy = ys[s], tx = xs[t], ty = ys[t];
     if (!inViewSeg(sx, sy, tx, ty)) continue;
-    const maxCh = edgeMaxChannel(soa, i);
+    const maxCh = neutral ? 0 : edgeMaxChannel(soa, i);
     if (maxCh > 0.01) activeEdgeIdxScratch.push(i);
-    if (maxCh >= 0.96 || (stride > 1 && i % stride !== 0) || bgDrawn >= maxBg) continue;
+    if (maxCh >= 0.96 || (!neutral && stride > 1 && i % stride !== 0) || bgDrawn >= maxBg) continue;
     if ((tx - sx) ** 2 + (ty - sy) ** 2 >= minLen2) { bgDrawn++; appendFallbackBgEdge(i, maxCh, straight); }
   }
   ctx.strokeStyle = F.theme.edgeBase; ctx.lineWidth = F.invSqrtK; ctx.globalAlpha = F.bgEdgeAlpha * bgScale; ctx.stroke();

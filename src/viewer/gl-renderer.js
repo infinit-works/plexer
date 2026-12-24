@@ -247,8 +247,9 @@ void main() {
 }`;
 
 const glState = {
-  initialized: false, available: false, lost: false, gl: null,
+  initialized: false, available: false, lost: false, gl: null, maxDim: 4096,
   containerProg: null, edgeProg: null, nodeProg: null,
+  quadVbo: null, edgeQuadVbo: null,
   containerVao: null, containerVbo: null, containerCount: 0, containerVer: -1,
   detailEdgeVao: null, detailEdgeVbo: null, detailEdgeCount: 0, edgesVer: -1,
   nodeVao: null, nodeStaticVbo: null, nodeVisVbo: null, nodeCount: 0, nodesPosVer: -1, nodesVisVer: -1,
@@ -273,7 +274,7 @@ export function recordVizPerfSample(dt, drawMs, moving, now) {
   if (!perfHudState.hud && typeof document !== "undefined") {
     const d = document.createElement("div");
     d.id = "perf-hud";
-    d.style.cssText = "position:fixed;top:64px;right:14px;z-index:99;padding:4px 9px;border-radius:8px;font:500 11px/1.35 ui-monospace,monospace;background:var(--surface-container-highest);color:var(--on-surface);border:1px solid var(--outline-variant);pointer-events:none;";
+    d.style.cssText = "position:fixed;top:64px;right:14px;z-index:99;padding:4px 9px;border-radius:8px;font:500 11px/1.35 ui-monospace,monospace;background:var(--m3-s4);color:var(--m3-fg);border:1px solid var(--m3-olv);pointer-events:none;";
     document.body.appendChild(d);
     perfHudState.hud = d;
   }
@@ -348,6 +349,11 @@ function glSetupProgramsAndBuffers(gl) {
   const makeStaticVbo = (verts) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW); return b; };
   const quadVbo = makeStaticVbo(GL_QUAD_VERTS);
   const edgeQuadVbo = makeStaticVbo(GL_EDGE_QUAD_VERTS);
+  glState.quadVbo = quadVbo; glState.edgeQuadVbo = edgeQuadVbo;
+  const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 4096;
+  const vpDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+  const maxVp = vpDims ? Math.min(vpDims[0] || maxRb, vpDims[1] || maxRb) : maxRb;
+  glState.maxDim = Math.max(256, Math.min(maxRb, maxVp));
 
   const c = glCreateInstancedVao(gl, quadVbo, [{ stride: 48, attrs: [[1, 4, 0], [2, 3, 16], [3, 4, 28], [4, 1, 44]] }]);
   glState.containerVao = c.vao; glState.containerVbo = c.vbos[0];
@@ -388,6 +394,22 @@ export function initWebGL2Renderer() {
 }
 
 export const isWebGL2Active = () => glState.available && !glState.lost && glState.gl !== null;
+
+export function disposeWebGL2() {
+  const gl = glState.gl;
+  if (gl && !glState.lost) {
+    for (const key of ["quadVbo", "edgeQuadVbo", "containerVbo", "detailEdgeVbo", "nodeStaticVbo", "nodeVisVbo"]) {
+      if (glState[key]) { gl.deleteBuffer(glState[key]); glState[key] = null; }
+    }
+    for (const key of ["containerVao", "detailEdgeVao", "nodeVao"]) {
+      if (glState[key]) { gl.deleteVertexArray(glState[key]); glState[key] = null; }
+    }
+    for (const key of ["containerProg", "edgeProg", "nodeProg"]) {
+      if (glState[key]?.prog) { gl.deleteProgram(glState[key].prog); glState[key] = null; }
+    }
+  }
+  glState.gl = null; glState.available = false; glState.initialized = false; glState.lastFrameKey = "";
+}
 
 function ensureGlFloatBuf(key, needed, minLen) {
   if (!glState[key] || glState[key].length < needed) glState[key] = new Float32Array(Math.max(needed, minLen));
@@ -520,7 +542,10 @@ function glSyncNodes(gl, soa, isLight) {
 
 export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDenseSymbols, themeArg) {
   if (!isWebGL2Active()) return false;
-  const gl = glState.gl, canvas = el.glCanvas, targetW = Math.round(rect.width * dpr), targetH = Math.round(rect.height * dpr);
+  const gl = glState.gl, canvas = el.glCanvas;
+  const maxDim = glState.maxDim || 4096;
+  const targetW = Math.min(maxDim, Math.round(rect.width * dpr));
+  const targetH = Math.min(maxDim, Math.round(rect.height * dpr));
   if (targetW <= 0 || targetH <= 0) return true;
   const resized = canvas.width !== targetW || canvas.height !== targetH;
   if (resized) { canvas.width = targetW; canvas.height = targetH; glState.lastFrameKey = ""; }

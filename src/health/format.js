@@ -89,15 +89,29 @@ function summarizeGroupedFindings(findings, groupBy, maxTop = 25) {
     return [...buckets.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key)).slice(0, maxTop);
 }
 
-function appendScoreHeaderLines(lines, result) {
+function formatPreviousDeltaSuffix(prev) {
+    if (!prev || typeof prev.deltaScore !== "number") return "";
+    const parts = [];
+    if (prev.deltaScore !== 0) parts.push(`${prev.deltaScore > 0 ? "+" : ""}${prev.deltaScore} vs prev`);
+    if (typeof prev.deltaActive === "number" && prev.deltaActive !== 0) {
+        parts.push(`${prev.deltaActive > 0 ? "+" : ""}${prev.deltaActive} active`);
+    }
+    return parts.length ? ` [${parts.join(", ")}]` : "";
+}
+
+function appendScoreHeaderLines(lines, result, { compact = false } = {}) {
     const sc = result.score ?? {};
     const modeLabel = result.mode === "check"
         ? `plexer health check (${result.basis || "diff"}, ${result.changedFilesCount ?? 0} file(s))`
         : `plexer health (${result.scope || "repo"})`;
+    const waiverSuffix = (sc.waivedCount ?? 0) > 0 && typeof sc.lenient === "number" && sc.lenient > (sc.objective ?? 100)
+        ? ` (Strict ${sc.objective ?? 100} · Lenient ${sc.lenient}, gap +${sc.waiverGap ?? 0})`
+        : "";
+    const deltaSuffix = formatPreviousDeltaSuffix(result.previousScore);
     lines.push(
-        `${modeLabel} — Objective ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${sc.activeCount ?? 0} active · ${sc.waivedCount ?? 0} waived · ${result.durationMs ?? 0}ms`,
+        `${modeLabel} — Objective ${sc.objective ?? 100}/100 (${sc.grade ?? "A"})${waiverSuffix}${deltaSuffix} · ${sc.activeCount ?? 0} active · ${sc.waivedCount ?? 0} waived · ${result.durationMs ?? 0}ms`,
     );
-    if (!sc.dimensions) return;
+    if (compact || !sc.dimensions) return;
     lines.push("");
     for (const d of HEALTH_DIMENSIONS) {
         const dim = sc.dimensions[d.id];
@@ -156,7 +170,7 @@ function appendGroupedFindings(lines, active, groupBy, maxTop) {
     if (groups.length === 0) { lines.push("No active findings."); return; }
     lines.push(`Grouped by ${groupBy} (${groups.length} groups, ${active.length} active findings):`);
     for (const g of groups) {
-        const sevParts = ["critical", "high", "medium", "low"].filter((s) => g.bySeverity[s]).map((s) => `${s}:${g.bySeverity[s]}`).join(" ");
+        const sevParts = ["critical", "high", "medium", "low", "info"].filter((s) => g.bySeverity[s]).map((s) => `${s}:${g.bySeverity[s]}`).join(" ");
         const sample = g.sample ? ` — e.g. ${g.sample.file}:${fmtSpan(g.sample)}` : "";
         lines.push(`  ${String(g.count).padStart(4)}  ${g.key} (${sevParts})${sample}`);
     }
@@ -179,9 +193,10 @@ function appendHealthFooters(lines, result) {
         if (lensSummary) lines.push(`  Lenses: ${lensSummary}`);
     }
     if (result.ratchet?.active) {
+        const note = result.ratchet.scopeNote ? ` (${result.ratchet.scopeNote})` : "";
         const ratchetLine = result.ratchet.passed
-            ? "Ratchet: PASS"
-            : `Ratchet: FAIL — ${(result.ratchet.reasons ?? []).join("; ") || "regression detected"}`;
+            ? `Ratchet: PASS${note}`
+            : `Ratchet: FAIL — ${(result.ratchet.reasons ?? []).join("; ") || "regression detected"}${note}`;
         lines.push("", ratchetLine);
     }
     if (result.failCheck?.failed) {
@@ -189,9 +204,9 @@ function appendHealthFooters(lines, result) {
     }
 }
 
-export function formatHealthText(result, { top = 25, summary = false, groupBy = null, includePreexisting = false } = {}) {
+export function formatHealthText(result, { top = 25, summary = false, compact = false, groupBy = null, includePreexisting = false } = {}) {
     const lines = [];
-    appendScoreHeaderLines(lines, result);
+    appendScoreHeaderLines(lines, result, { compact: Boolean(compact) });
     const allFindings = result.findings ?? [];
     const active = allFindings.filter((f) => !f.waived);
     const triage = computeCheckTriage(result, active, allFindings);
@@ -350,6 +365,7 @@ export function buildTreemapData(graph, findings, scoreResult, {
                 rule: f.rule, category: f.category, severity: f.severity, span: fmtSpan(f),
                 line: f.line, endLine: f.endLine, symbol: f.symbol, message: f.message, detector: f.rule, summary: f.message,
             })),
+            ...(fileFindings.length > 50 ? { issues_truncated: fileFindings.length - 50 } : {}),
         });
     }
 
@@ -395,14 +411,25 @@ export function formatHealthTree(treemapPayload, { depth = 2, sort = "issues", d
 }
 
 export function formatHealthFix(fixResult) {
-    if (!fixResult.ok) return `Error: ${fixResult.error}\n`;
-    const lines = [`plexer health fix [${fixResult.applied ? "APPLIED" : "DRY-RUN"}] (${fixResult.fixers.join(", ")}) — ${fixResult.filesChanged} file(s), ${fixResult.totalEdits} edit(s)`];
+    if (!fixResult.ok && !fixResult.testsFailed) return `Error: ${fixResult.error}\n`;
+    const statusLabel = fixResult.rolledBack ? "ROLLED BACK" : (fixResult.applied ? "APPLIED" : "DRY-RUN");
+    const lines = [`plexer health fix [${statusLabel}] (${(fixResult.fixers ?? []).join(", ")}) — ${fixResult.filesChanged} file(s), ${fixResult.totalEdits} edit(s)`];
     for (const c of fixResult.changes ?? []) lines.push(`  ${c.written ? "✓" : "~"} ${c.file} — ${c.edits} edit(s) [${c.rules.join(", ")}]`);
+    if (fixResult.warnings?.length > 0) {
+        lines.push("Warnings:");
+        for (const w of fixResult.warnings) lines.push(`  ! ${w}`);
+    }
     if (fixResult.skippedSyntaxErrors?.length > 0) {
         lines.push(`Skipped ${fixResult.skippedSyntaxErrors.length} file(s) due to syntax guard:`);
         for (const s of fixResult.skippedSyntaxErrors) lines.push(`  ! ${s.file}:L${s.line ?? "?"} (${s.rules.join(", ")})`);
     }
-    if (!fixResult.applied && fixResult.filesChanged > 0) lines.push("Pass `--apply` to write these syntax-verified edits.");
+    if (fixResult.testSummary) lines.push(`Tests: ${fixResult.testSummary}`);
+    if (fixResult.testsFailed) lines.push(`Error: ${fixResult.error || "Coupled tests failed after autofix."}`);
+    if (fixResult.restoreErrors?.length > 0) {
+        lines.push("Rollback errors:");
+        for (const re of fixResult.restoreErrors) lines.push(`  ! ${re.file}: ${re.error}`);
+    }
+    if (!fixResult.applied && !fixResult.rolledBack && fixResult.filesChanged > 0) lines.push("Pass `--apply` to write these syntax-verified edits.");
     return `${lines.join("\n")}\n`;
 }
 
@@ -490,6 +517,32 @@ export function formatHealthTrend(trend) {
         const act = String(activeFindingsOfRun(r)).padStart(6);
         const wv = String(Number(r?.waivedCount ?? 0) || 0).padStart(7);
         lines.push(`  ${runLabel} ${dateStr}  ${sha}  [${bar}] ${sc.toFixed(1).padStart(5)}  ${act} ${wv}`);
+    }
+    return `${lines.join("\n")}\n`;
+}
+
+export function formatHealthNext(result) {
+    const sc = result?.score ?? {};
+    const items = result?.items ?? [];
+    const lines = [
+        `plexer health next — Strict ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${items.length} priority target(s) of ${result?.totalActive ?? 0} active`,
+    ];
+    if (items.length === 0) {
+        lines.push("  No actionable findings remain.");
+        return `${lines.join("\n")}\n`;
+    }
+    lines.push("");
+    for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const fixHint = it.autofixable && (it.autofixRule || it.topRule)
+            ? ` · autofix: plexer health fix ${it.autofixRule || it.topRule} --apply`
+            : (SPLIT_RULES.has(it.topRule) && SPLITTABLE_FILE_RE.test(it.file) ? ` · split: plexer refactor split-file ${it.file} --by-cluster --apply` : "");
+        lines.push(`${i + 1}. [${String(it.maxSeverity || "medium").toUpperCase()}] ${it.file}:${it.span} (${it.count} finding(s), roi=${it.roi})${fixHint}`);
+        for (const f of it.findings.slice(0, 3)) {
+            lines.push(`   - ${f.rule}@${fmtSpan(f)}: ${f.message}`);
+        }
+        if (it.findings.length > 3) lines.push(`   - … (+${it.findings.length - 3} more in this file)`);
+        lines.push(`   verify: plexer test ${it.file}`);
     }
     return `${lines.join("\n")}\n`;
 }

@@ -13,8 +13,10 @@ import {
 import { indexWiringGraph, applyCodeGraphDelta, fetchOrReadEmbeddedGraphs, connectSseUpdates } from "./transport.js";
 import {
   buildSpatialQuadtree, screenToWorld, hitTestNode, hitTestClusterHeader, hitTestClusterContainer,
+} from "./quadtree.js";
+import {
   rebuildClusterHulls, updateClusterHullsFast, runWarmLayout, restoreOrComputeLayout, rebindContainerMembers,
-} from "./spatial.js";
+} from "./layout.js";
 import { assignLabelZoomThresholds, buildBundledEdges, invalidateFocusCache, syncNodeVisualTargets } from "./lod.js";
 import { drawCanvas, initOptionalWebGL2Pass } from "./renderer.js";
 import { isPerfHudEnabled, recordVizPerfSample } from "./gl-renderer.js";
@@ -444,7 +446,12 @@ function rebuildActiveView(resetLayout = true) {
 
 function setActiveTab(rawTab, pushHistory = false) {
   const tab = normalizeTabName(rawTab);
-  if (tab === "outline") { toggleOutlineSidebar(true); return; }
+  if (tab === "outline") {
+    toggleOutlineSidebar(true);
+    if (!state.hasInitialLoad) setActiveTab(VIEWER_TABS.FILES, pushHistory);
+    else syncUrlHash(pushHistory);
+    return;
+  }
   if (state.activeTab !== tab) state.legendFilter = null;
   state.activeTab = tab;
   for (const btn of el.tabs.querySelectorAll(".tab")) {
@@ -481,10 +488,14 @@ function zoomToScale(nextK) {
 }
 const zoomByFactor = (f) => zoomToScale((state.camTarget.active ? state.camTarget.k : state.cam.k) * f);
 
+const flashBtnTimers = new WeakMap();
+
 function flashBtnText(btn, doneLabel, idleLabel, ms = 1200) {
   if (!btn) return;
+  const prev = flashBtnTimers.get(btn);
+  if (prev) clearTimeout(prev);
   btn.textContent = doneLabel;
-  setTimeout(() => { btn.textContent = idleLabel; }, ms);
+  flashBtnTimers.set(btn, setTimeout(() => { flashBtnTimers.delete(btn); btn.textContent = idleLabel; }, ms));
 }
 
 function copyTextWithFeedback(text, btn, idleLabel, doneLabel = "Copied") {
@@ -978,7 +989,6 @@ if (!globalThis.__PLEXER_VIZ_NO_BOOT__) {
         }
         if (applyCodeGraphDelta(delta)) {
           clearReloadCaches(); rebuildActiveView(false);
-          if (state.activeTab === VIEWER_TABS.TREEMAP) ensureTreemapLoaded(true);
           if (state.selectedId) openInspector(state.selectedId, false, false);
         } else await loadGraphs(true);
       }).catch(logSseErr);

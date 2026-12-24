@@ -13,7 +13,8 @@ export { VIEWER_ESM_ORDER };
 
 const DEFAULT_VIEWER_DIR = fileURLToPath(new URL("../viewer/", import.meta.url));
 const LINK_TAG = '<link rel="stylesheet" href="/style.css">';
-const SCRIPT_TAG = '<script type="module" src="/app.js"></script>';
+const VIEWPORT_META_TAG = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+const EXPORT_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data:;">';
 const REGEX_PRECEDING_KEYWORDS = new Set([
     "return", "case", "throw", "typeof", "in", "of", "void",
     "delete", "new", "yield", "await", "else", "do", "export", "default",
@@ -154,6 +155,43 @@ function isNamedDefaultDecl(src, afterDefault) {
     return false;
 }
 
+const SCRIPT_TAG = '<script type="module" src="/app.js"></script>';
+
+function emitExportAliasBindings(specText, bindingState) {
+    const cleaned = specText.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
+    const lines = [];
+    for (const part of cleaned.split(",")) {
+        const item = part.trim();
+        if (!item) continue;
+        const m = /^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(item);
+        if (!m) continue;
+        const [, local, exported] = m;
+        if (exported === "default") {
+            lines.push(`const __plexerDefault_${bindingState.moduleIndex}_${bindingState.counter++} = ${local};`);
+        } else if (exported !== local) {
+            lines.push(`const ${exported} = ${local};`);
+        }
+    }
+    return lines.join(" ");
+}
+
+function dedupeTreemapIssuesForExport(treemapData, health) {
+    const byFile = health?.by_file;
+    if (!treemapData?.tree || !byFile) return treemapData;
+    const stripNode = (node) => {
+        if (!node || typeof node !== "object") return node;
+        if (node.kind === "file") {
+            if (Array.isArray(node.issues) && node.issues.length > 0 && node.path && Object.hasOwn(byFile, node.path) && Array.isArray(byFile[node.path]?.issues)) {
+                const { issues: _dup, ...rest } = node;
+                return { ...rest, issuesRef: 1 };
+            }
+            return node;
+        }
+        return Array.isArray(node.children) ? { ...node, children: node.children.map(stripNode) } : node;
+    };
+    return { ...treemapData, tree: stripNode(treemapData.tree) };
+}
+
 function matchStaticExport(src, kwEnd, bindingState) {
     const afterKw = skipWsAndComments(src, kwEnd);
     const ch = src[afterKw];
@@ -174,7 +212,8 @@ function matchStaticExport(src, kwEnd, bindingState) {
         const from = matchSticky(IDENT_RE, src, skipWsAndComments(src, afterBraces));
         if (from?.text === "from") return matchLocalFromSpecifier(src, from.end);
         const semiPos = skipWsAndComments(src, afterBraces);
-        return { end: src[semiPos] === ";" ? semiPos + 1 : afterBraces, replacement: "" };
+        const aliasBindings = emitExportAliasBindings(src.slice(afterKw + 1, Math.max(afterKw + 1, afterBraces - 1)), bindingState);
+        return { end: src[semiPos] === ";" ? semiPos + 1 : afterBraces, replacement: aliasBindings };
     }
     const next = matchSticky(IDENT_RE, src, afterKw);
     if (!next) return null;
@@ -285,8 +324,12 @@ export function exportViz(opts) {
     else if (codeNodes === 0 && treemapData && effectiveTabs.includes("treemap")) defaultTab = "treemap";
 
     const contextGraph = { ...context, meta: { ...context.meta, repoName: opts.repoName, subtitle: opts.subtitle, defaultTab, tabs: effectiveTabs } };
-    const data = `<script>window.__PLEXER_DATA__ = {\n  health: ${inlineJson(health)},\n  treemapData: ${inlineJson(treemapData)},\n  contextGraph: ${inlineJson(contextGraph)},\n  codeGraph: ${inlineJson(rawCode ? encodeCompactCodeGraph(rawCode) : null)}\n};</script>`;
-    const page = html
+    const compactTreemap = dedupeTreemapIssuesForExport(treemapData, health);
+    const data = `<script>window.__PLEXER_DATA__ = {\n  health: ${inlineJson(health)},\n  treemapData: ${inlineJson(compactTreemap)},\n  contextGraph: ${inlineJson(contextGraph)},\n  codeGraph: ${inlineJson(rawCode ? encodeCompactCodeGraph(rawCode) : null)}\n};</script>`;
+    const htmlWithCsp = /http-equiv\s*=\s*["']content-security-policy["']/i.test(html)
+        ? html
+        : html.replace(VIEWPORT_META_TAG, `${VIEWPORT_META_TAG}\n  ${EXPORT_CSP_META}`);
+    const page = htmlWithCsp
         .replace(LINK_TAG, () => `<style>\n${css.replace(/<\/style/gi, "<\\/style")}\n</style>`)
         .replace(SCRIPT_TAG, () => `${data}\n<script type="module">\n${bundleJs.replace(/<\/script/gi, "<\\/script")}\n</script>`);
     mkdirSync(opts.outDir, { recursive: true });

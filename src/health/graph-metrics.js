@@ -16,7 +16,8 @@ const NON_CODE_KINDS = new Set(["doc", "manifest", "workflow", "web", "asset", "
 const SKIP_DEAD_KINDS = new Set(["field", "property", "enum_member", "parameter"]);
 
 const ENTRYPOINT_BASENAME_RE = /^(?:index|main|cli|server|app|entry|mod|lib|__init__|__main__|init)\.[a-z0-9]+$/i;
-const LIFECYCLE_OR_FRAMEWORK_NAME_RE = /^(?:constructor|__[a-z0-9_]+__|toString|valueOf|toJSON|dispose|close|init|setup|teardown|beforeEach|afterEach|beforeAll|afterAll|render|mounted|created|connectedCallback|disconnectedCallback|attributeChangedCallback|default|main|GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i;
+const LIFECYCLE_OR_FRAMEWORK_NAME_RE = /^(?:constructor|__[a-z0-9_]+__|toString|valueOf|toJSON|dispose|close|init|setup|teardown|beforeEach|afterEach|beforeAll|afterAll|render|mounted|created|connectedCallback|disconnectedCallback|attributeChangedCallback|default|main)$/i;
+const HTTP_HANDLER_NAME_RE = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/;
 const TYPE_DECL_FILE_RE = /\.d\.(?:ts|mts|cts|luau)$/i;
 const DEFAULT_FOUNDATION_SEG_RE = /(?:^|\/)(?:util|utils|shared|common|types|constants|primitives)\//i;
 const DEFAULT_TOP_LAYER_SEG_RE = /(?:^|\/)(?:cli|app|ui|viewer|server|routes|controllers|mcp|daemon)\//i;
@@ -143,6 +144,20 @@ function skipSlashComment(text, i, len) {
     return -1;
 }
 
+function skipStringLiteral(text, i, len) {
+    const q = text.charCodeAt(i);
+    if (q !== 39 && q !== 34 && q !== 96) return -1;
+    let j = i + 1;
+    while (j < len) {
+        const c = text.charCodeAt(j);
+        if (c === 92 && j + 1 < len) { j += 2; continue; }
+        if (c === q) return j + 1;
+        if (q !== 96 && c === 10) return j + 1;
+        j++;
+    }
+    return len;
+}
+
 function buildIdentCountMap(src) {
     const counts = new Map();
     if (!src) return counts;
@@ -153,6 +168,8 @@ function buildIdentCountMap(src) {
             const jumped = skipSlashComment(text, i, len);
             if (jumped !== -1) { i = jumped; continue; }
         }
+        const strEnd = skipStringLiteral(text, i, len);
+        if (strEnd !== -1) { i = strEnd; continue; }
         if (isIdentStart(ch)) {
             const start = i++;
             while (i < len && isIdentPart(text.charCodeAt(i))) i++;
@@ -190,17 +207,15 @@ function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings)
     const isPublicReexported = Boolean(reexporters && [...reexporters].some((rx) => publicApiFiles.has(rx)));
     const isImplicitExportLang = IMPLICIT_EXPORT_EXT_RE.test(f);
     const fileSyms = idx.symbolsByFile.get(f) ?? [];
-    const liveContainerSpans = [];
+    const exportedContainerSpans = [];
     for (const s of fileSyms) {
         if (!s.exported || s.kind === "method" || s.kind === "function" || s.kind === "module") continue;
-        const sCross = idx.incomingSymbolCross.get(s.id)?.size ?? 0;
-        if (!isPublicApi && !isPublicReexported && sCross === 0 && !isReferencedByAnyImporter(s.name, importers, getIdentCounts)) continue;
         const sp = parseNodeSpan(s);
-        if (sp && sp.end > sp.start) liveContainerSpans.push(sp);
+        if (sp && sp.end > sp.start) exportedContainerSpans.push(sp);
     }
 
     for (const sym of fileSyms) {
-        if (!sym.name || sym.name.startsWith("_") || LIFECYCLE_OR_FRAMEWORK_NAME_RE.test(sym.name) || SKIP_DEAD_KINDS.has(sym.kind)) continue;
+        if (!sym.name || sym.name.startsWith("_") || LIFECYCLE_OR_FRAMEWORK_NAME_RE.test(sym.name) || HTTP_HANDLER_NAME_RE.test(sym.name) || SKIP_DEAD_KINDS.has(sym.kind)) continue;
         if (sym.kind === "module") continue;
         const bare = bareSymbolIdent(sym.name);
         const span = parseNodeSpan(sym) ?? { start: 1, end: 1 };
@@ -209,7 +224,7 @@ function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings)
 
         if (sym.exported) {
             if (isPublicApi || isPublicReexported || crossCallers > 0 || isReferencedByAnyImporter(sym.name, importers, getIdentCounts)) continue;
-            if (sym.kind === "method" && liveContainerSpans.some((cs) => span.start > cs.start && span.end <= cs.end)) continue;
+            if (sym.kind === "method" && (sym.owner || exportedContainerSpans.some((cs) => span.start >= cs.start && span.end <= cs.end))) continue;
             const ownCounts = getIdentCounts(f);
             const ownRefs = Math.max(ownCounts?.get(sym.name) || 0, bare ? (ownCounts?.get(bare) || 0) : 0);
             const overExported = intraCallers > 0 || ownRefs >= 2;
@@ -501,8 +516,8 @@ function detectLowCohesion(idx, graph, fileFilter) {
             findings.push({
                 rule: "low_cohesion", category: "architecture", severity: loc >= 1200 && multi >= 6 ? "medium" : "low",
                 file: f, line: 1, endLine: loc, symbol: posix.basename(f), blastRadius: idx.runtimeImportIn.get(f)?.size ?? 0,
-                message: `Low intra-file cohesion (LCOM4=${components.length}, ${multi} multi-function clusters across ${fns.length} functions in ${loc} LOC) — consider splitting by responsibility.`,
-                meta: { lcom4: components.length, multiSymbolClusters: multi, functions: fns.length, loc },
+                message: `Low intra-file cohesion (${components.length} call-graph components, ${multi} multi-function clusters across ${fns.length} functions in ${loc} LOC) — consider splitting by responsibility.`,
+                meta: { components: components.length, lcom4: components.length, multiSymbolClusters: multi, functions: fns.length, loc },
             });
         }
     }

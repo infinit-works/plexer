@@ -165,6 +165,20 @@ export async function fetchOrReadEmbeddedGraphs() {
     state.contextGraph = window.__PLEXER_DATA__.contextGraph ?? null;
     state.codeGraph = decodeCompactCodeGraph(window.__PLEXER_DATA__.codeGraph ?? null);
     state.health = window.__PLEXER_DATA__.health ?? null;
+    const tmTree = window.__PLEXER_DATA__.treemapData?.tree;
+    const byFile = state.health?.by_file;
+    if (tmTree && byFile) {
+      const hydrate = (node) => {
+        if (!node || typeof node !== "object") return;
+        if (node.kind === "file" && node.issuesRef && !node.issues && node.path && Object.hasOwn(byFile, node.path)) {
+          node.issues = byFile[node.path]?.issues ?? [];
+          delete node.issuesRef;
+        } else if (Array.isArray(node.children)) {
+          for (const ch of node.children) hydrate(ch);
+        }
+      };
+      hydrate(tmTree);
+    }
     return true;
   }
   const reqId = ++graphFetchSeq;

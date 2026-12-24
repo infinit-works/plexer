@@ -20,7 +20,7 @@ async function run() {
         let im = null;
         try {
             if (root && JS_TS_RE.test(relPath)) im = extractJsTsImportSpecifiers(root, content);
-            f.push(...checkFileAstSlop(relPath, content, { root, graph: null, repoRoot, fastGuard: false }));
+            f.push(...checkFileAstSlop(relPath, content, { root, graph: null, repoRoot, skipPhantomDeps: true, fastGuard: false }));
             if (root && z === "production") sb.push(...extractSubBlockShingles(relPath, root, undefined, undefined, content).map((b) => ({ ...b, hashes: Array.from(b.hashes) })));
             else if (root && z === "test") f.push(...checkHollowTestsInFile(relPath, content, { root }));
             if (robloxActive) f.push(...checkLuauRobloxFile(relPath, content));

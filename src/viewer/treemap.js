@@ -438,11 +438,16 @@ export async function ensureTreemapLoaded(force = false) {
     const res = await apiFetch("/api/treemap-data");
     if (reqId !== sidecarState.treemapReqSeq) return;
     if (res?.ok) {
-      tmState.payload = await res.json(); sidecarState.treemapLoadedKey = key;
+      const payload = await res.json();
+      if (reqId !== sidecarState.treemapReqSeq) return;
+      tmState.payload = payload; sidecarState.treemapLoadedKey = key;
       if (els) populateTreemapFilterDropdowns(els, tmState.payload?.tree);
       tmState.navStack = [tmState.payload.tree]; tmState.currentNode = tmState.payload.tree; tmState.selectedFileNode = null;
       syncTreemapFocus(); return;
     }
-  } catch { tmState.payload = null; }
+  } catch {
+    if (reqId !== sidecarState.treemapReqSeq) return;
+    tmState.payload = null;
+  }
   if (reqId === sidecarState.treemapReqSeq) { tmState.payload = null; renderNativeTreemap(); }
 }

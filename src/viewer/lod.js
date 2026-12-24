@@ -6,7 +6,8 @@ import {
   ensureSoABuffers, syncNodesPositionsFromSoA, prefersReducedMotion,
 } from "./state.js";
 import { computePortAnchoredCubic, evalCubic } from "./curves.js";
-import { buildSpatialQuadtree, rebuildClusterHulls, updateClusterHullsFast } from "./spatial.js";
+import { buildSpatialQuadtree } from "./quadtree.js";
+import { rebuildClusterHulls, updateClusterHullsFast } from "./layout.js";
 
 export function assignLabelZoomThresholds(nodes) {
   const N = nodes.length;

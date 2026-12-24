@@ -16,6 +16,7 @@ const REVIEW_LENSES = Object.freeze([
 ]);
 const REVIEW_LENS_IDS = new Set(REVIEW_LENSES.map((l) => l.id));
 const FILE_LEVEL_NODE_KINDS = new Set(["file", "doc", "manifest", "workflow", "config", "web"]);
+const MAX_REVIEW_FILE_BYTES = 10 * 1024 * 1024;
 
 export function prepareHealthReview(repoRoot, graph, { diffFiles = null, maxFiles = 20, lenses = null } = {}) {
     const activeLenses = Array.isArray(lenses) && lenses.length > 0 ? REVIEW_LENSES.filter((l) => lenses.includes(l.id)) : REVIEW_LENSES;
@@ -81,9 +82,10 @@ function parseReviewInput(absRoot, realRoot, rawInput, { fromStdin, isPayload })
     let jsonText = trimmed;
     if (!fromStdin && !isPayload && !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
         const safe = resolveSafeRepoFile(absRoot, realRoot, trimmed, { allowDot: true, noSymlinks: true });
-        let isFile = false;
-        try { isFile = Boolean(safe && existsSync(safe.realFile) && statSync(safe.realFile).isFile()); } catch { isFile = false; }
-        if (!isFile) return { error: `Review file not found or outside repository root: ${trimmed}` };
+        let st = null;
+        try { st = safe && existsSync(safe.realFile) ? statSync(safe.realFile) : null; } catch { st = null; }
+        if (!st?.isFile()) return { error: `Review file not found or outside repository root: ${trimmed}` };
+        if (st.size > MAX_REVIEW_FILE_BYTES) return { error: `Review file exceeds ${MAX_REVIEW_FILE_BYTES} byte limit: ${trimmed}` };
         jsonText = readFileSync(safe.realFile, "utf8");
     }
     try { return { parsed: JSON.parse(jsonText) }; }
@@ -115,7 +117,12 @@ export function importHealthReview(repoRoot, contextDir, graph, rawInput, { from
         if (indexedFiles.size > 0 && !indexedFiles.has(relFile)) { lineCountCache.set(relFile, null); return null; }
         const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, { allowDot: true, noSymlinks: true });
         let cnt = null;
-        try { if (safe && existsSync(safe.realFile)) cnt = readFileSync(safe.realFile, "utf8").split(/\r?\n/).length; } catch { cnt = null; }
+        try {
+            if (safe && existsSync(safe.realFile)) {
+                const st = statSync(safe.realFile);
+                if (st.isFile() && st.size <= MAX_REVIEW_FILE_BYTES) cnt = readFileSync(safe.realFile, "utf8").split(/\r?\n/).length;
+            }
+        } catch { cnt = null; }
         lineCountCache.set(relFile, cnt);
         return cnt;
     };

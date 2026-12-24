@@ -3,7 +3,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { loadWasmLanguage, parseWasm } from "../graph/generic.js";
 import { normalizeLuauForParse } from "../graph/luau/normalize.js";
 import { getWarmedWasmGrammar, wasmGrammarForFile } from "../graph/ast-guard.js";
@@ -26,9 +26,17 @@ const SIDECAR_PATH_RE = /(?:^|\/)sidecars?\//i;
 const PKG_DEPS_CACHE = new Map();
 const LANG_ALIASES = { js: "typescript", javascript: "typescript", mjs: "typescript", cjs: "typescript", ts: "typescript", typescript: "typescript", jsx: "tsx", tsx: "tsx", py: "python", python: "python" };
 
+export function isSidecarPath(filePath) {
+    return SIDECAR_PATH_RE.test(filePath || "");
+}
+
+export function isCliOutputPath(filePath) {
+    return CLI_OUTPUT_PATH_RE.test(filePath || "");
+}
+
 export function isVirtualOrHostDep(spec, pkg, filePath) {
     return VIRTUAL_SPEC_RE.test(spec || "") || BUILTIN_NODE_MODULES.has(pkg) || BUILTIN_NODE_MODULES.has(spec)
-        || (SIDECAR_HOST_MODULES.has(pkg) && SIDECAR_PATH_RE.test(filePath || ""));
+        || (SIDECAR_HOST_MODULES.has(pkg) && isSidecarPath(filePath));
 }
 
 const resolveWasmName = (filePath, lang) => (lang ? (LANG_ALIASES[String(lang).toLowerCase()] ?? String(lang).toLowerCase()) : wasmGrammarForFile(filePath));
@@ -125,9 +133,7 @@ export function normalizeAstNodeText(node, content = null) {
     return out.replace(/\s+/g, " ").trim();
 }
 
-function collectDeclaredNpmDeps(repoRoot) {
-    if (!repoRoot) return null;
-    const pkgPath = join(resolve(repoRoot), "package.json");
+function readSinglePackageDeps(pkgPath) {
     if (!existsSync(pkgPath)) return null;
     const cached = PKG_DEPS_CACHE.get(pkgPath);
     try {
@@ -144,6 +150,28 @@ function collectDeclaredNpmDeps(repoRoot) {
         if (err instanceof SyntaxError || (err && typeof err === "object" && "code" in err)) return null;
         throw err;
     }
+}
+
+export function collectDeclaredNpmDeps(repoRoot, relFile = null) {
+    if (!repoRoot) return null;
+    const absRoot = resolve(repoRoot);
+    if (!relFile) return readSinglePackageDeps(join(absRoot, "package.json"));
+    let merged = null;
+    let cur = dirname(resolve(absRoot, normPath(relFile)));
+    const seenDirs = new Set();
+    while (cur.startsWith(absRoot) && !seenDirs.has(cur)) {
+        seenDirs.add(cur);
+        const pkgDeps = readSinglePackageDeps(join(cur, "package.json"));
+        if (pkgDeps) {
+            if (!merged) merged = new Set(pkgDeps);
+            else for (const d of pkgDeps) merged.add(d);
+        }
+        if (cur === absRoot) break;
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+    }
+    return merged;
 }
 
 export function barePackageName(spec) {
@@ -264,7 +292,7 @@ function recordUsedName(cursor, type, content, usedNames) {
     }
 }
 
-function checkImportsAndPhantomDeps(filePath, root, wasm, content, { touchedSet, fastGuard = false, repoRoot, declaredDeps, precomputedUsedNames = null, findings }) {
+function checkImportsAndPhantomDeps(filePath, root, wasm, content, { touchedSet, fastGuard = false, repoRoot, declaredDeps, skipPhantomDeps = false, precomputedUsedNames = null, findings }) {
     const imports = [];
     let anyTouched = false;
     for (let i = 0, n = root.namedChildCount || 0; i < n; i++) {
@@ -289,7 +317,7 @@ function checkImportsAndPhantomDeps(filePath, root, wasm, content, { touchedSet,
             return false;
         });
     }
-    const deps = declaredDeps ?? (wasm === "typescript" || wasm === "tsx" ? collectDeclaredNpmDeps(repoRoot) : null);
+    const deps = skipPhantomDeps ? null : (declaredDeps ?? (wasm === "typescript" || wasm === "tsx" ? collectDeclaredNpmDeps(repoRoot, filePath) : null));
     const pyReexport = wasm === "python" ? collectPythonReexportedNames(root, content) : null;
     const impZone = classifyZone(filePath);
     for (const imp of imports) {
@@ -561,7 +589,7 @@ function checkDebugLogNode(filePath, node, zone, touchedSet, findings) {
     if (node.type === "debugger_statement") {
         return emit(findings, "debug_log", "slop_correctness", "high", filePath, startLine, endLine, "debugger", "Stray `debugger` statement in production code.");
     }
-    if (zone === "test" || zone === "script" || CLI_OUTPUT_PATH_RE.test(filePath)) return;
+    if (zone === "test" || zone === "script" || isCliOutputPath(filePath)) return;
     if (node.type === "call_expression" || node.type === "call" || node.type === "macro_invocation") {
         const fnText = (node.childForFieldName?.("function") ?? node.childForFieldName?.("macro") ?? node.namedChild(0))?.text?.trim() ?? "";
         if (DEBUG_CALL_RE.test(fnText) || (node.type === "macro_invocation" && fnText === "dbg")) {
@@ -738,7 +766,7 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
         });
 
         checkImportsAndPhantomDeps(normFile, root, wasm, content, {
-            touchedSet, fastGuard, repoRoot: opts.repoRoot ?? null, declaredDeps: opts.declaredDeps ?? null, precomputedUsedNames: usedNames, findings,
+            touchedSet, fastGuard, repoRoot: opts.repoRoot ?? null, declaredDeps: opts.declaredDeps ?? null, skipPhantomDeps: Boolean(opts.skipPhantomDeps), precomputedUsedNames: usedNames, findings,
         });
         if (!fastGuard && zone === "production") checkAntiGoodhart(normFile, privateHelperDecls, callNameCounts, findings);
         if (!fastGuard) {

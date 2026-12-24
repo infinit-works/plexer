@@ -34,9 +34,9 @@ const LOOPBACK_HOST_RE = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i;
 const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i;
 const SECRET_DIR_SEGMENTS = new Set([".git", ".aws", ".ssh", ".gnupg", ".kube", ".docker", ".azure", ".gcloud", ".gem"]);
 const ENV_TEMPLATE_BASENAME_RE = /^\.env\.(?:example|sample|template|defaults|dist|schema)$/i;
-const SECRET_BASENAME_RE = /^(?:\.env(?:$|[._-].*)|\.envrc(?:\..+)?|\.npmrc|\.pypirc|\.netrc|\.htpasswd|\.pgpass|\.my\.cnf|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa).*)$/i;
-const SECRET_DATA_BASENAME_RE = /^(?:credentials|secrets?)(?:$|(?:[._-][^./]+)*\.(?:json|jsonc|ya?ml|toml|ini|cfg|conf|xml|txt|env|properties|bak|local|prod|dev|staging))$/i;
-const SECRET_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn|gpg|age)$/i;
+const SECRET_BASENAME_RE = /^(?:\.env(?:$|[._-].*)|\.envrc(?:\..+)?|\.npmrc|\.pypirc|\.netrc|\.htpasswd|\.pgpass|\.my\.cnf|\.git-credentials|\.dockercfg|id_(?:rsa|ed25519|ecdsa|dsa).*|service-account.*\.json|client_secret.*\.json|terraform\.tfstate.*)$/i;
+const SECRET_DATA_BASENAME_RE = /^(?:(?:credentials|secrets?|auth|tokens?|api[_-]key)|.+_(?:credentials|secrets?))(?:$|(?:[._-][^./]+)*\.(?:json|jsonc|ya?ml|toml|ini|cfg|conf|xml|txt|env|properties|bak|local|prod|dev|staging))$/i;
+const SECRET_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn|gpg|age|tfvars)$/i;
 const BINARY_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|psd|pdf|zip|tar|gz|tgz|bz2|xz|7z|rar|woff2?|ttf|otf|eot|mp3|mp4|m4a|m4v|mov|avi|mkv|webm|wav|ogg|flac|wasm|sqlite3?|db|exe|dll|so|dylib|bin|class|pyc|pyo|o|a|obj|lib|rbxl|rbxm|icns|cur)$/i;
 const VIZ_WALK_SKIP_DIRS = new Set([
     ...SKIP_DIRS, ...SECRET_DIR_SEGMENTS,
@@ -179,6 +179,7 @@ export function collectRepoFileInventory(repoRoot, contextDir = null, opts = {})
     if (!absRoot || !tryStatSync(absRoot)?.isDirectory()) return new Set();
     const contextRelPrefix = resolveContextRelPrefix(absRoot, contextDir), cacheKey = `${absRoot}|${contextRelPrefix}`;
     const gitDir = resolveGitDirPath(absRoot);
+    // Untracked files created inside nested subdirectories refresh after the 3s inventory TTL (or immediately on /api/source miss).
     const stamp = gitDir ? `git:${statStamp(join(gitDir, "index"))}|${statStamp(join(gitDir, "HEAD"))}|${statStamp(absRoot)}` : `nogit:${statStamp(absRoot)}`;
     const now = Date.now(), hit = !opts?.bypassCache && repoInventoryCache.get(cacheKey);
     if (hit && hit.stamp === stamp && now - hit.ts < REPO_INVENTORY_TTL_MS) { lruMapSet(repoInventoryCache, cacheKey, hit, MAX_VIZ_PAYLOAD_CACHE); return hit.files; }
@@ -342,7 +343,7 @@ export function healthRevStamp(absRoot, absCtx) {
     try {
         const store = openSqliteStore(absCtx, { create: false, readOnly: true });
         const run = store ? getLatestHealthRun(store, "repo") : null;
-        if (run) runStamp = `${run.id}:${run.createdAt ?? ""}:${run.findingsCount ?? 0}:${run.waivedCount ?? 0}`;
+        if (run) runStamp = `${run.id}:${run.createdAt ?? ""}:${run.objectiveScore ?? ""}:${run.findingsCount ?? 0}:${run.waivedCount ?? 0}`;
     } catch { runStamp = "none"; }
     return `${runStamp}|${statStamp(join(absRoot, ".plexerignore"))}`;
 }
@@ -573,7 +574,12 @@ export function ensureAllVizWatchers(ctxDir, watchers, notifyChange, repoRoot = 
         const parentDir = dirname(ctxDir);
         if (watchers.has(parentDir)) { closeWatcherSafe(watchers.get(parentDir).watcher); watchers.delete(parentDir); }
         watchDirSafe(watchers, ctxDir, () => { reensure(); notifyChange(); });
-    } else watchDirSafe(watchers, dirname(ctxDir), () => { reensure(); notifyChange(); });
+    } else {
+        const expectedName = basename(ctxDir);
+        watchDirSafe(watchers, dirname(ctxDir), (_ev, filename) => {
+            if (!filename || String(filename) === expectedName) { reensure(); notifyChange(); }
+        });
+    }
     for (const subDir of [join(ctxDir, ".graph"), join(ctxDir, ".cache")]) {
         watchDirSafe(watchers, subDir, (ev) => { if (ev === "rename") reensure(); notifyChange(); });
     }
@@ -636,6 +642,11 @@ function listen(server, port) {
 }
 
 async function bindVizPortWithFallback(server, requestedPort) {
+    if (requestedPort !== undefined && requestedPort !== null) {
+        if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+            throw new RangeError(`Invalid viz port "${requestedPort}" — expected integer 0..65535.`);
+        }
+    }
     if (requestedPort === 0 && await listen(server, 0)) {
         const addr = server.address();
         if (addr && typeof addr === "object" && addr.port) return addr.port;
@@ -656,7 +667,7 @@ export async function startVizServer(opts) {
     const broadcaster = createVizDeltaBroadcaster(resolvedOpts, repoRoot, sseClients);
 
     const apiRoutes = {
-        "/api/context-graph": (_u, _m, _req, res) => sendJson(res, 200, { nodes: [], edges: [], meta: { repoName: resolvedOpts.repoName } }),
+        "/api/context-graph": (_u, _m, _req, res) => sendJson(res, 200, { nodes: [], edges: [], meta: { repoName: resolvedOpts.repoName, standalone: true } }),
         "/api/code-graph": (_u, method, req, res) => {
             const cached = getCachedCodeGraphPayload(resolvedOpts.contextDir, repoRoot);
             if (!cached) { sendJson(res, 404, { error: "no wiring graph in this context dir — run `plexer build` first" }); return; }
