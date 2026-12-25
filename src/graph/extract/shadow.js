@@ -19,7 +19,7 @@ const CALLABLE_INIT_TYPES = new Set(["arrow_function", "function_expression", "f
 const DEF_LANG_MAP = { function_definition: "python", method_declaration: "go", function_item: "rust" };
 
 /** Compare tree-sitter syntax node identity across weakly-cached wrapper instances. */
-export const sameSyntaxNode = (a, b) => !!a && !!b && a.tree === b.tree && a.id === b.id;
+export const sameSyntaxNode = (a, b) => !!a && a === b;
 
 function addTarget(text, shadowed, secondary) {
     shadowed.add(text);

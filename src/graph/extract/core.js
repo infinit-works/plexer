@@ -10,7 +10,7 @@ import { collectShadowedLocals, sameSyntaxNode } from "./shadow.js";
 import { MAX_AST_DEPTH, MAX_MEMBER_CHAIN_DEPTH } from "./lang-helpers.js";
 import { isNodeExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
-import { loadWasmLanguage, parseWasm } from "../generic.js";
+import { loadWasmLanguage, parsePlain } from "../generic.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
 const EMPTY_SET = new Set();
@@ -456,71 +456,61 @@ function makeFileNode(rel, source, endLine, opts) {
  * The TypeScript grammar can't tell that a type member ends when the next line starts with "<", and may give up on the
  * rest of the file. A ";" before that line says so without moving anything.
  */
-function parseTypeScript(grammar, source, parseMeta) {
-    const root = parseWasm(grammar, source, parseMeta);
+function parseTypeScript(grammar, source, failure) {
+    const root = parsePlain(grammar, source, failure);
     if (!root?.hasError) return root;
     const separated = source.replace(/[ \t](?=<)(?<=\n[ \t]*)/g, ";");
-    const retried = separated === source ? null : parseWasm(grammar, separated, {});
-    const isBetter = Boolean(retried && !retried.hasError);
-    (isBetter ? root : retried)?._tree.delete();
-    return isBetter ? retried : root;
+    const retried = separated === source ? null : parsePlain(grammar, separated);
+    return retried && !retried.hasError ? retried : root;
 }
 
 export function createDepthExtractor(specsByLang) {
     return function extractFile(rel, source, lang = languageOf(rel), opts = null) {
         const grammar = DEPTH_GRAMMARS.get(lang);
-        const parseMeta = {};
-        const parse = lang === "typescript" || lang === "tsx" ? parseTypeScript : parseWasm;
-        const root = grammar ? parse(grammar, source, parseMeta) : null;
+        const failure = {};
+        const parse = lang === "typescript" || lang === "tsx" ? parseTypeScript : parsePlain;
+        const root = grammar ? parse(grammar, source, failure) : null;
         const spec = root ? specsByLang[lang] : null;
         if (!root || !spec) {
-            root?._tree?.delete?.();
             return {
                 nodes: [makeFileNode(rel, source, Math.max(1, source.split("\n").length), opts)],
                 rawEdges: [],
-                ...(parseMeta.timedOut ? { warning: formatParseTimeoutWarning(rel, parseMeta.timeoutMs) } : {}),
-                ...(!parseMeta.timedOut && parseMeta.error ? { warning: `${rel}: ${parseMeta.error}` } : {}),
+                ...(failure.timeoutMs ? { warning: formatParseTimeoutWarning(rel, failure.timeoutMs) } : {}),
+                ...(failure.error ? { warning: `${rel}: ${failure.error}` } : {}),
             };
         }
-        let nodes;
-        let rawEdges;
-        let ctx;
-        try {
-            const bindings = collectBindings(root, lang, source);
-            const importedSymbols = spec.collectImportedSymbols(root, lang, source);
-            if (opts?.includeImportedSymbols instanceof Map) {
-                for (const [k, v] of importedSymbols) opts.includeImportedSymbols.set(k, v);
-            }
-            nodes = [makeFileNode(rel, source, root.endPosition.row + 1, opts)];
-            rawEdges = [];
-            ctx = {
-                rel, source, lines: source.split("\n"), lang, kinds: spec.kinds, adapters: opts?.adapters ?? null,
-                scope: [], enclosingKind: null, parentId: rel, bindings, enclosingClass: null,
-                goReceiverVar: null, importedSymbols, pyAllExports: EMPTY_SET,
-                shadowedNames: EMPTY_SET, nonCallableShadows: EMPTY_SET, exportedNames: new Set(), defaultExportNames: new Set(),
-                rR6Access: null, rGenerics: EMPTY_SET, rSuperClass: null,
-                varTypeArgs: null, extraVarTypes: null, extraReturnTypes: null, varRecvChains: null,
-                sameFileCallables: null,
-                walkFn: (n, c, o, e, m) => walk(n, c, o, e, m, spec),
-            };
-            if (spec.collectFileExtras) Object.assign(ctx, spec.collectFileExtras(root, ctx));
-            let hasNsImport = false;
-            for (const imp of importedSymbols.values()) {
-                if (imp.isNamespace || imp.isDefault) { hasNsImport = true; break; }
-            }
-            ctx._canSkipMemberRef = Boolean(
-                (lang === "typescript" || lang === "tsx" || lang === "javascript") &&
-                !hasNsImport &&
-                bindings.map.size === 0 &&
-                bindings.factoryMap.size === 0 &&
-                !ctx.extraVarTypes?.size &&
-                !ctx.varRecvChains?.size,
-            );
-            spec.emitFileExtras?.(root, ctx, rawEdges);
-            walkNamedChildren(root.namedChildren, ctx, nodes, rawEdges, new Set([rel]), spec);
-        } finally {
-            root._tree?.delete?.();
+        const bindings = collectBindings(root, lang, source);
+        const importedSymbols = spec.collectImportedSymbols(root, lang, source);
+        if (opts?.includeImportedSymbols instanceof Map) {
+            for (const [k, v] of importedSymbols) opts.includeImportedSymbols.set(k, v);
         }
+        const nodes = [makeFileNode(rel, source, root.endPosition.row + 1, opts)];
+        const rawEdges = [];
+        const ctx = {
+            rel, source, lines: source.split("\n"), lang, kinds: spec.kinds, adapters: opts?.adapters ?? null,
+            scope: [], enclosingKind: null, parentId: rel, bindings, enclosingClass: null,
+            goReceiverVar: null, importedSymbols, pyAllExports: EMPTY_SET,
+            shadowedNames: EMPTY_SET, nonCallableShadows: EMPTY_SET, exportedNames: new Set(), defaultExportNames: new Set(),
+            rR6Access: null, rGenerics: EMPTY_SET, rSuperClass: null,
+            varTypeArgs: null, extraVarTypes: null, extraReturnTypes: null, varRecvChains: null,
+            sameFileCallables: null,
+            walkFn: (n, c, o, e, m) => walk(n, c, o, e, m, spec),
+        };
+        if (spec.collectFileExtras) Object.assign(ctx, spec.collectFileExtras(root, ctx));
+        let hasNsImport = false;
+        for (const imp of importedSymbols.values()) {
+            if (imp.isNamespace || imp.isDefault) { hasNsImport = true; break; }
+        }
+        ctx._canSkipMemberRef = Boolean(
+            (lang === "typescript" || lang === "tsx" || lang === "javascript") &&
+            !hasNsImport &&
+            bindings.map.size === 0 &&
+            bindings.factoryMap.size === 0 &&
+            !ctx.extraVarTypes?.size &&
+            !ctx.varRecvChains?.size,
+        );
+        spec.emitFileExtras?.(root, ctx, rawEdges);
+        walkNamedChildren(root.namedChildren, ctx, nodes, rawEdges, new Set([rel]), spec);
         if (ctx.exportedNames.size > 0 || ctx.defaultExportNames.size > 0) {
             for (const n of nodes) {
                 if (n.kind === "file" || n.id.slice(rel.length + 1).includes(".")) continue;

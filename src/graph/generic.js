@@ -6,6 +6,7 @@ import { contentHash, mintId } from "../util/id.js";
 import { defScope, enclosingDef, extractLeadingSummary, KIND } from "./extract/ast.js";
 import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning, parseTreeWithTimeout } from "./parse-timeout.js";
+import { parserFor, parseSyntax } from "./syntax-tree.js";
 import { genericExported } from "./extract/visibility.js";
 import { GENERIC_LANGS, genericExtensions, genericLangOf } from "./languages.js";
 import { BREADTH_UNQUOTE, collectBreadthDesc, enclosingContainerDef, firstBreadthDesc, pushHeritageEdge, walkBreadth } from "./breadth/shared.js";
@@ -20,9 +21,8 @@ export { GENERIC_LANGS, genericExtensions, genericLangOf };
 const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const QUERY_DIRS = [join(HERE, "queries"), join(HERE, "..", "..", "src", "graph", "queries")];
-const loaded = new Map(), PARSERS = new WeakMap(), KIND_BY_NODE_TYPE = new Map();
+const loaded = new Map(), KIND_BY_NODE_TYPE = new Map();
 const failedWasm = new Set(), warnedQueries = new Set();
-const PARSE_CHUNK = 16384;
 let tsMod = null, initPromise = null;
 
 async function ensureWasmInit() {
@@ -110,16 +110,16 @@ export async function warmGenericGrammars(langNames = GENERIC_LANGS.map((l) => l
     }));
 }
 
-function getParser(language) {
-    let p = PARSERS.get(language);
-    if (!p) { p = new tsMod.Parser(); p.setLanguage(language); PARSERS.set(language, p); }
-    return p;
+/** Parses into plain objects. Returns null and sets `error` or `timeoutMs` on `failure` when the source can't be parsed. */
+export function parsePlain(language, source, failure = {}) {
+    try { return parseSyntax(tsMod, language, source, { failure }); }
+    catch (err) { failure.error = err instanceof Error ? err.message : String(err); return null; }
 }
 
 export function parseWasm(language, source, parseMeta = null) {
     if (!tsMod) return null;
     try {
-        const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(getParser(language), source, PARSE_CHUNK);
+        const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(parserFor(tsMod, language), source);
         if (timedOut) { if (parseMeta && typeof parseMeta === "object") { parseMeta.timedOut = true; parseMeta.timeoutMs = timeoutMs; } return null; }
         if (!tree) return null;
         // Each rootNode access creates a new wrapper. Hand ownership to the caller.
@@ -429,11 +429,11 @@ function recordTagDefCapture(cap, ctx, defNameAt) {
 }
 
 function tagsExtract(ctx) {
-    const { query, root, rel, defs, rawEdges, langName, importAliases, contexts } = ctx;
+    const { root, rel, defs, rawEdges, langName, importAliases, contexts } = ctx;
     const defNameAt = new Set(), ignoreRanges = [], calls = [], seenCallAt = new Set(), refs = [], seenRefAt = new Set();
-    for (const m of query.matches(root)) {
+    for (const captures of root.matches) {
         const cap = {};
-        for (const c of m.captures) {
+        for (const c of captures) {
             if (c.name === "ignore" && c.node) ignoreRanges.push({ start: c.node.startIndex, end: c.node.endIndex });
             else if (!(c.name in cap)) cap[c.name] = c.node;
         }
@@ -572,59 +572,58 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     }];
     const rawEdges = [], entry = loaded.get(langName);
     if (!entry || !tsMod) return { nodes, rawEdges };
-    let parsed;
-    try { parsed = parseTreeWithTimeout(getParser(entry.language), source, PARSE_CHUNK); }
+    const failure = {};
+    let root;
+    try { root = parseSyntax(tsMod, entry.language, source, { query: entry.query, failure }); }
     catch (err) { throw new Error(`${langName} grammar threw: ${err instanceof Error ? err.message : String(err)}`); }
-    if (parsed.timedOut) return { nodes, rawEdges, warning: formatParseTimeoutWarning(rel, parsed.timeoutMs) };
-    if (!parsed.tree) return { nodes, rawEdges };
-    try {
-        const root = parsed.tree.rootNode, lines = source.split("\n"), defs = [], minted = new Set([rel]), spanSeen = new Set();
-        const isHeader = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i.test(rel), isCpp = langName === "c" || langName === "cpp" || langName === "cuda";
-        const visibilityCtx = langName === "ruby" ? collectRubyVisibility(root) : null;
-        const contexts = {
-            rustCtx: langName === "rust" ? createRustExtractorContext(root) : null,
-            cppCtx: isCpp ? createCppExtractorContext(root) : null,
-            csCtx: langName === "c_sharp" ? createCSharpExtractorContext(root) : null,
-            rubyCtx: langName === "ruby" ? createRubyExtractorContext(root) : null,
+    if (failure.timeoutMs) return { nodes, rawEdges, warning: formatParseTimeoutWarning(rel, failure.timeoutMs) };
+    if (!root) return { nodes, rawEdges };
+    const lines = source.split("\n"), defs = [], minted = new Set([rel]), spanSeen = new Set();
+    const isHeader = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i.test(rel), isCpp = langName === "c" || langName === "cpp" || langName === "cuda";
+    const visibilityCtx = langName === "ruby" ? collectRubyVisibility(root) : null;
+    const contexts = {
+        rustCtx: langName === "rust" ? createRustExtractorContext(root) : null,
+        cppCtx: isCpp ? createCppExtractorContext(root) : null,
+        csCtx: langName === "c_sharp" ? createCSharpExtractorContext(root) : null,
+        rubyCtx: langName === "ruby" ? createRubyExtractorContext(root) : null,
+    };
+    const activeCtx = contexts.rustCtx ?? contexts.cppCtx ?? contexts.csCtx ?? contexts.rubyCtx;
+    const mkDef = (name, kind, whole, owner = null, extraMeta = null) => {
+        if (spanSeen.has(whole.startIndex)) return;
+        spanSeen.add(whole.startIndex);
+        const effKind = owner && kind === "function" ? "method" : kind, id = mintId(`${rel}#${owner ? `${owner}.${name}` : name}`, minted);
+        const startRow = whole.startPosition.row, rawSlice = source.slice(whole.startIndex, whole.endIndex);
+        const retEntry = activeCtx?.fnReturns?.get(owner ? `${owner}.${name}` : name);
+        const returnType = typeof retEntry === "string" ? retEntry : (retEntry?.type ?? null);
+        const returnTypeArgs = typeof retEntry === "object" ? retEntry?.typeArgs : null;
+        const typeParams = effKind !== "function" && effKind !== "method" ? (activeCtx?.typeParamsByType?.get(name) ?? null) : null;
+        const node = {
+            id, name, kind: effKind, path: rel, span: `L${startRow + 1}-L${whole.endPosition.row + 1}`,
+            signature: (lines[startRow] ?? "").trim().replace(/\s*\{?\s*$/, "") || null,
+            exported: genericExported(langName, whole, name, visibilityCtx), origin: "generic",
+            body_hash: contentHash(rawSlice), summary_state: "pending",
+            summary: extractLeadingSummary(lines, startRow, rawSlice, langName), crux: null,
+            ...(owner ? { owner } : {}), ...(extraMeta?.declaration ? { declaration: true } : {}),
+            ...(returnType ? { returnType } : {}), ...(returnTypeArgs?.length ? { returnTypeArgs } : {}),
+            ...(typeParams?.length ? { typeParams } : {}),
         };
-        const activeCtx = contexts.rustCtx ?? contexts.cppCtx ?? contexts.csCtx ?? contexts.rubyCtx;
-        const mkDef = (name, kind, whole, owner = null, extraMeta = null) => {
-            if (spanSeen.has(whole.startIndex)) return;
-            spanSeen.add(whole.startIndex);
-            const effKind = owner && kind === "function" ? "method" : kind, id = mintId(`${rel}#${owner ? `${owner}.${name}` : name}`, minted);
-            const startRow = whole.startPosition.row, rawSlice = source.slice(whole.startIndex, whole.endIndex);
-            const retEntry = activeCtx?.fnReturns?.get(owner ? `${owner}.${name}` : name);
-            const returnType = typeof retEntry === "string" ? retEntry : (retEntry?.type ?? null);
-            const returnTypeArgs = typeof retEntry === "object" ? retEntry?.typeArgs : null;
-            const typeParams = effKind !== "function" && effKind !== "method" ? (activeCtx?.typeParamsByType?.get(name) ?? null) : null;
-            const node = {
-                id, name, kind: effKind, path: rel, span: `L${startRow + 1}-L${whole.endPosition.row + 1}`,
-                signature: (lines[startRow] ?? "").trim().replace(/\s*\{?\s*$/, "") || null,
-                exported: genericExported(langName, whole, name, visibilityCtx), origin: "generic",
-                body_hash: contentHash(rawSlice), summary_state: "pending",
-                summary: extractLeadingSummary(lines, startRow, rawSlice, langName), crux: null,
-                ...(owner ? { owner } : {}), ...(extraMeta?.declaration ? { declaration: true } : {}),
-                ...(returnType ? { returnType } : {}), ...(returnTypeArgs?.length ? { returnTypeArgs } : {}),
-                ...(typeParams?.length ? { typeParams } : {}),
-            };
-            nodes.push(node);
-            defs.push({ id, startIndex: whole.startIndex, endIndex: whole.endIndex, name, kind: effKind, owner });
-        };
-        const importAliases = new Map();
-        let rustImportedSymbols = null;
-        if (isCpp || langName === "objc") extractIncludes(root, rel, rawEdges);
-        else if (langName !== "rust") extractBreadthImports(langName, root, rel, rawEdges, importAliases, source);
-        if (entry.query) tagsExtract({ query: entry.query, root, rel, mkDef, defs, rawEdges, langName, isHeaderFile: isHeader, importAliases, contexts });
-        else walkExtract(root, mkDef);
-        if (langName === "rust") {
-            rustImportedSymbols = extractRustImportsAndExtras(root, rel, defs, rawEdges);
-            if (rustImportedSymbols) extractRustCallbackRefs(root, rel, defs, rawEdges, rustImportedSymbols, contexts.rustCtx);
-        }
-        if (langName === "elixir") extractElixirExtras(root, rel, defs, mkDef, rawEdges);
-        else if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
-        else if (langName === "c_sharp") extractCSharpExtras(root, rel, defs, rawEdges);
-        else if (isCpp) extractCppExtras(root, rel, defs, rawEdges);
-        else if (["hcl", "solidity", "objc", "scala", "dart", "graphql"].includes(langName)) extractTreeExtras(langName, root, rel, defs, mkDef, rawEdges);
-    } finally { parsed.tree.delete?.(); }
+        nodes.push(node);
+        defs.push({ id, startIndex: whole.startIndex, endIndex: whole.endIndex, name, kind: effKind, owner });
+    };
+    const importAliases = new Map();
+    let rustImportedSymbols = null;
+    if (isCpp || langName === "objc") extractIncludes(root, rel, rawEdges);
+    else if (langName !== "rust") extractBreadthImports(langName, root, rel, rawEdges, importAliases, source);
+    if (entry.query) tagsExtract({ root, rel, mkDef, defs, rawEdges, langName, isHeaderFile: isHeader, importAliases, contexts });
+    else walkExtract(root, mkDef);
+    if (langName === "rust") {
+        rustImportedSymbols = extractRustImportsAndExtras(root, rel, defs, rawEdges);
+        if (rustImportedSymbols) extractRustCallbackRefs(root, rel, defs, rawEdges, rustImportedSymbols, contexts.rustCtx);
+    }
+    if (langName === "elixir") extractElixirExtras(root, rel, defs, mkDef, rawEdges);
+    else if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
+    else if (langName === "c_sharp") extractCSharpExtras(root, rel, defs, rawEdges);
+    else if (isCpp) extractCppExtras(root, rel, defs, rawEdges);
+    else if (["hcl", "solidity", "objc", "scala", "dart", "graphql"].includes(langName)) extractTreeExtras(langName, root, rel, defs, mkDef, rawEdges);
     return { nodes, rawEdges };
 }

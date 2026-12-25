@@ -1,6 +1,7 @@
 import { contentHash } from "../../util/id.js";
 import { enclosingDef } from "../extract/ast.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
+import { parseSyntax } from "../syntax-tree.js";
 import {
     evalInstancePath, evalLuauCallPath, extractAccessChain, extractLuauAssignmentVars, extractParamNames, extractRequireSpec,
     extractStringLiteral, instancePathToSpec, isInsideNestedFunction, isInsideRequireCall,
@@ -12,7 +13,7 @@ import {
 } from "./extract-defs.js";
 import {
     extractTypeofRequires, LUAU_CONSTRUCTOR_NAMES, LUAU_GLOBAL_BUILTINS,
-    LUAU_STDLIB_TABLES, maskLuauProtectedSpans, normalizeLuauForParse, parseLuauSyntaxTree,
+    LUAU_STDLIB_TABLES, maskLuauProtectedSpans, normalizeLuauForParse,
 } from "./normalize.js";
 import {
     collectTypeAliasesAndFnReturns, inferExprModuleTarget,
@@ -471,36 +472,33 @@ export function extractLuau(rel, rawSource, entry, tsMod) {
     };
     const nodes = [fileNode], rawEdges = [];
     if (!entry || !tsMod) return { nodes, rawEdges };
-    const masked = maskLuauProtectedSpans(rawSource), typeofReqs = extractTypeofRequires(masked.text, masked.saved, masked.re), parseMeta = {};
-    const tree = parseLuauSyntaxTree(normalizeLuauForParse(rawSource, masked), entry, tsMod, parseMeta);
-    if (!tree) return { nodes, rawEdges, ...(parseMeta.timedOut ? { warning: formatParseTimeoutWarning(rel, parseMeta.timeoutMs) } : {}) };
-    try {
-        const luauCtx = buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, tree.rootNode);
-        extractLuauQueryDefs(luauCtx, entry, tree.rootNode);
-        scanLuauExtraDefs(tree.rootNode, luauCtx);
-        scanLuauBindings(tree.rootNode, luauCtx);
-        collectTypeAliasesAndFnReturns(tree.rootNode, luauCtx);
-        for (const tr of typeofReqs) {
-            let spec = tr.spec;
-            if (!spec && tr.argExpr) {
-                const st = parseLuauSyntaxTree(`return require(${tr.argExpr})`, entry, tsMod);
-                try { spec = st ? extractRequireSpec(st.rootNode.namedChild(0)?.namedChild(0)?.namedChild(0), luauCtx.instancePaths, luauCtx.isBarrelTarget) : null; }
-                finally { st?.delete?.(); }
-            }
-            if (!spec) continue;
-            rawEdges.push({ source: rel, relation: "imports", specifier: spec, file: rel, ...lineMeta(tr.line), ...(tr.typeOnly ? { typeOnly: true } : {}) });
-            if (tr.field) luauCtx.submodules[tr.field] = { spec, chain: [], ...(tr.typeOnly ? { typeOnly: true } : {}) };
+    const masked = maskLuauProtectedSpans(rawSource), typeofReqs = extractTypeofRequires(masked.text, masked.saved, masked.re), failure = {};
+    const root = parseSyntax(tsMod, entry.language, normalizeLuauForParse(rawSource, masked), { query: entry.query, failure });
+    if (!root) return { nodes, rawEdges, ...(failure.timeoutMs ? { warning: formatParseTimeoutWarning(rel, failure.timeoutMs) } : {}) };
+    const luauCtx = buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, root);
+    extractLuauQueryDefs(luauCtx, root);
+    scanLuauExtraDefs(root, luauCtx);
+    scanLuauBindings(root, luauCtx);
+    collectTypeAliasesAndFnReturns(root, luauCtx);
+    for (const tr of typeofReqs) {
+        let spec = tr.spec;
+        if (!spec && tr.argExpr) {
+            const call = parseSyntax(tsMod, entry.language, `return require(${tr.argExpr})`)?.namedChild(0)?.namedChild(0)?.namedChild(0);
+            spec = call ? extractRequireSpec(call, luauCtx.instancePaths, luauCtx.isBarrelTarget) : null;
         }
-        for (const k of ["submodules", "barrelExports", "instanceExports"]) if (Object.keys(luauCtx[k]).length) fileNode[k] = luauCtx[k];
-        const del = findLuauDelegateTarget(tree.rootNode, luauCtx);
-        if (del) {
-            if (del.line) fileNode.delegateLine = del.line;
-            if (del.spec && !del.chain?.length) fileNode.delegateSpec = del.spec; else fileNode.delegateTarget = del;
-        }
-        scanLuauReexports(tree.rootNode, luauCtx);
-        for (const d of luauCtx.defs) if (d.kind === "function" || d.kind === "method") luauCtx.sameFileFnNames.add(d.name);
-        scanLuauCallsAndTypes(tree.rootNode, luauCtx, new Map());
-        finalizeLuauRawEdges(luauCtx);
-    } finally { tree.delete?.(); }
+        if (!spec) continue;
+        rawEdges.push({ source: rel, relation: "imports", specifier: spec, file: rel, ...lineMeta(tr.line), ...(tr.typeOnly ? { typeOnly: true } : {}) });
+        if (tr.field) luauCtx.submodules[tr.field] = { spec, chain: [], ...(tr.typeOnly ? { typeOnly: true } : {}) };
+    }
+    for (const k of ["submodules", "barrelExports", "instanceExports"]) if (Object.keys(luauCtx[k]).length) fileNode[k] = luauCtx[k];
+    const del = findLuauDelegateTarget(root, luauCtx);
+    if (del) {
+        if (del.line) fileNode.delegateLine = del.line;
+        if (del.spec && !del.chain?.length) fileNode.delegateSpec = del.spec; else fileNode.delegateTarget = del;
+    }
+    scanLuauReexports(root, luauCtx);
+    for (const d of luauCtx.defs) if (d.kind === "function" || d.kind === "method") luauCtx.sameFileFnNames.add(d.name);
+    scanLuauCallsAndTypes(root, luauCtx, new Map());
+    finalizeLuauRawEdges(luauCtx);
     return { nodes, rawEdges };
 }

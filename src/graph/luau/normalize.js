@@ -1,8 +1,3 @@
-import { parseTreeWithTimeout } from "../parse-timeout.js";
-
-const PARSE_CHUNK = 16384;
-const LUAU_PARSERS = new WeakMap();
-
 export const LUAU_PRIMITIVE_TYPES = new Set(["any", "unknown", "never", "nil", "boolean", "number", "string", "thread", "buffer", "vector"]);
 export const LUAU_CONSTRUCTOR_NAMES = new Set(["new", "create", "from", "default", "getInstance"]);
 export const HIGHER_ORDER_DEF_WRAPPERS = new Set(["debounce", "throttle", "compute", "memoize", "wrap"]);
@@ -208,19 +203,4 @@ export function normalizeLuauForParse(src, preMasked = null) {
         .replace(/(^|[({,;\n]\s*|\blocal\s+)\b(thread|number|string|boolean|type|export|typeof)(\s*:(?!:|=)(?!\s*[A-Za-z_]\w*\s*[\({"'`\[]))/gm, "$1$2_$3")
         .replace(/>>(?![=>])/g, "> >").replace(/>>(?![=>])/g, "> >");
     return unmaskLuauText(normalized, saved, maskedRe);
-}
-
-export function parseLuauSyntaxTree(normSource, entry, tsMod, parseMeta = null) {
-    try {
-        let parser = LUAU_PARSERS.get(entry.language);
-        if (!parser) { parser = new tsMod.Parser(); parser.setLanguage(entry.language); LUAU_PARSERS.set(entry.language, parser); }
-        const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(parser, normSource, PARSE_CHUNK);
-        if (timedOut) {
-            if (parseMeta && typeof parseMeta === "object") { parseMeta.timedOut = true; parseMeta.timeoutMs = timeoutMs; }
-            return null;
-        }
-        return tree;
-    } catch (err) {
-        throw new Error(`luau grammar threw: ${err instanceof Error ? err.message : String(err)}`);
-    }
 }

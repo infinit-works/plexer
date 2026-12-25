@@ -171,10 +171,9 @@ function applyChainNaming(chain, inNestedFn, { fileNode, isBarrelTarget, isPrima
     return isPrimaryTable(chain[0]) ? { symName: chain.slice(1).join("."), exported: !inNestedFn } : { symName: chain.join("."), exported: false };
 }
 
-export function extractLuauQueryDefs(luauCtx, entry, rootNode) {
-    if (!entry.query) return;
-    for (const m of entry.query.matches(rootNode)) {
-        const cap = Object.fromEntries(m.captures.map((c) => [c.name, c.node]));
+export function extractLuauQueryDefs(luauCtx, root) {
+    for (const captures of root.matches ?? []) {
+        const cap = Object.fromEntries(captures.map((c) => [c.name, c.node]));
         const defKey = Object.keys(cap).find((k) => k.startsWith("definition."));
         if (!defKey || !cap.name) continue;
         const rawDef = cap[defKey], whole = defScope(rawDef), inNested = isInsideNestedFunction(whole);

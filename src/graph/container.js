@@ -2,7 +2,7 @@ import { spanRange } from "../util/spans.js";
 import { contentHash } from "../util/id.js";
 import { extractFile, mintId, warmDepthGrammars } from "./extract.js";
 import { astLine, withSite } from "./extract/core.js";
-import { loadWasmLanguage, parseWasm } from "./generic.js";
+import { loadWasmLanguage, parsePlain } from "./generic.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { CONTAINER_LANGS, containerExtensions, containerLangOf } from "./languages.js";
 
@@ -238,46 +238,44 @@ function collectTemplateMarkupEdges(root, rel, scriptSyms, rawEdges, importedByN
 
 export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const langSpec = typeof lang === "string" ? CONTAINER_LANGS.find((l) => l.name === lang) : lang;
-    const nodes = [], rawEdges = [], warnings = [], parseMeta = {};
+    const nodes = [], rawEdges = [], warnings = [], failure = {};
     const language = langSpec ? loaded.get(langSpec.name) : null;
     if (langSpec && !language) warnings.push(`container grammar not warmed: ${langSpec.name}`);
-    const root = language ? parseWasm(language, source, parseMeta) : null;
-    if (parseMeta.timedOut) warnings.push(formatParseTimeoutWarning(rel, parseMeta.timeoutMs));
+    const root = language ? parsePlain(language, source, failure) : null;
+    if (failure.timeoutMs) warnings.push(formatParseTimeoutWarning(rel, failure.timeoutMs));
     if (root) {
-        try {
-            const minted = new Set([rel]), templateImports = new Map();
-            for (const { body, innerLang } of extractScriptBlocks(root, langSpec)) {
-                const blockImports = new Map();
-                let inner;
-                try { inner = extractFile(rel, source.slice(body.startIndex, body.endIndex), innerLang, { includeImportedSymbols: blockImports }); }
-                catch (err) {
-                    warnings.push(`script block parse failed in ${rel}: ${err instanceof Error ? err.message : String(err)}`);
-                    continue;
-                }
-                for (const [k, v] of blockImports) if (!templateImports.has(k)) templateImports.set(k, v);
-                if (inner?.warning) warnings.push(inner.warning);
-                const [, ...symbols] = inner.nodes, shift = body.startPosition.row, renamed = new Map();
-                for (const node of symbols) {
-                    const id = mintId(node.id, minted);
-                    if (id !== node.id) renamed.set(node.id, id);
-                    nodes.push({ ...node, id, span: shiftSpan(node.span, shift) });
-                }
-                for (const edge of inner.rawEdges) {
-                    const src = renamed.get(edge.source) ?? edge.source;
-                    const tgt = edge.targetId === undefined ? undefined : (renamed.get(edge.targetId) ?? edge.targetId);
-                    const spec = typeof edge.specifier === "string" ? edge.specifier : "";
-                    const [specPath, specQuery = ""] = spec.split("?");
-                    const isVirtualModule = /(?:^|&)(?:component|inline)(?:=|&|$)/i.test(specQuery);
-                    const isAsset = edge.relation === "imports" && !isVirtualModule && (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) && WEB_ASSET_EXT_RE.test(specPath.split("#")[0]);
-                    rawEdges.push(shiftEdgeSites({
-                        ...edge, source: src, ...(tgt === undefined ? {} : { targetId: tgt }),
-                        ...(isAsset ? { relation: "asset_link", rawRef: edge.specifier, refKind: "script_asset_import" } : {}),
-                    }, shift));
-                }
+        const minted = new Set([rel]), templateImports = new Map();
+        for (const { body, innerLang } of extractScriptBlocks(root, langSpec)) {
+            const blockImports = new Map();
+            let inner;
+            try { inner = extractFile(rel, source.slice(body.startIndex, body.endIndex), innerLang, { includeImportedSymbols: blockImports }); }
+            catch (err) {
+                warnings.push(`script block parse failed in ${rel}: ${err instanceof Error ? err.message : String(err)}`);
+                continue;
             }
-            collectTemplateMarkupEdges(root, rel, nodes, rawEdges, templateImports);
-            collectContainerAssetLinks(root, source, rel, rawEdges);
-        } finally { root._tree?.delete?.(); }
+            for (const [k, v] of blockImports) if (!templateImports.has(k)) templateImports.set(k, v);
+            if (inner?.warning) warnings.push(inner.warning);
+            const [, ...symbols] = inner.nodes, shift = body.startPosition.row, renamed = new Map();
+            for (const node of symbols) {
+                const id = mintId(node.id, minted);
+                if (id !== node.id) renamed.set(node.id, id);
+                nodes.push({ ...node, id, span: shiftSpan(node.span, shift) });
+            }
+            for (const edge of inner.rawEdges) {
+                const src = renamed.get(edge.source) ?? edge.source;
+                const tgt = edge.targetId === undefined ? undefined : (renamed.get(edge.targetId) ?? edge.targetId);
+                const spec = typeof edge.specifier === "string" ? edge.specifier : "";
+                const [specPath, specQuery = ""] = spec.split("?");
+                const isVirtualModule = /(?:^|&)(?:component|inline)(?:=|&|$)/i.test(specQuery);
+                const isAsset = edge.relation === "imports" && !isVirtualModule && (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) && WEB_ASSET_EXT_RE.test(specPath.split("#")[0]);
+                rawEdges.push(shiftEdgeSites({
+                    ...edge, source: src, ...(tgt === undefined ? {} : { targetId: tgt }),
+                    ...(isAsset ? { relation: "asset_link", rawRef: edge.specifier, refKind: "script_asset_import" } : {}),
+                }, shift));
+            }
+        }
+        collectTemplateMarkupEdges(root, rel, nodes, rawEdges, templateImports);
+        collectContainerAssetLinks(root, source, rel, rawEdges);
     }
     nodes.unshift({
         id: rel, name: rel.split("/").pop() ?? rel, kind: "file", path: rel, span: `L1-L${Math.max(1, source.split("\n").length)}`,
