@@ -1,7 +1,6 @@
 /** How Rust names, types and calls things. */
+import { field, named, positionOf } from "./nodes.js";
 
-const named = (node) => node?.namedChildren ?? [];
-const field = (node, name) => node?.childForFieldName(name);
 const inner = (node, t) => t.of(node.namedChildren.find((child) => child.type !== "mutable_specifier" && child.type !== "lifetime"));
 const literal = (_node, t) => t.literal();
 const definition = (node, t) => t.definition(node);
@@ -109,7 +108,7 @@ function declareUse(node, prefix, declare) {
 
 /** Binds the names in a pattern to their part of the value. `after` is the last node that still sees the names before. */
 function bind(pattern, value, declare, options) {
-    const each = (parts, of = () => value) => parts.forEach((part, i) => bind(part, of(i), declare, options));
+    const each = (parts, of = () => value) => { for (const part of parts) bind(part, of(positionOf(part)), declare, options); };
     switch (pattern?.type) {
         case "identifier": case "shorthand_field_identifier": if (!isUpper(pattern.text)) declare.variable(pattern, value, options); break;
         case "match_pattern": bind(pattern.namedChildren[0], value, declare, options); break;

@@ -1,11 +1,12 @@
 /** How Python names, types and calls things. */
+import { named } from "./nodes.js";
+
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
 const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_parameter", "tuple", "list", "binary_operator", "union_type"]);
 /** Types of the language that have the members of their first argument. */
 const WRAPPERS = /(?:^|\.)(?:Annotated|ClassVar|Final|NotRequired|Optional|Required|Type|type)$/;
 const DOTTED_NAME = /[A-Za-z_][\w.]*/g;
 const TYPE_NAME = /(?:^|\.)_*[A-Z]\w*[a-z]\w*$/;
-const named = (node) => node?.namedChildren ?? [];
 
 /** Whether an expression stands for a type: in an annotation, among the parents of a class, or by the case of its name. */
 function isTypeExpression(node) {

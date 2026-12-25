@@ -13,6 +13,7 @@
  *   ["item", of]                an element of a collection
  *   ["at", of, position]        a value of a tuple
  *   ["with", of, [types]]       a type or function with type arguments
+ *   ["promise", of]             a promise of the type; ["awaited", of] is what it gives
  *   ["first", [terms]]          the first term that leads somewhere
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there
@@ -49,6 +50,8 @@ export class Terms {
     item(of) { return this.step("item", of); }
     at(of, position) { return this.step("at", of, position); }
     with(of, types) { return types.length ? this.step("with", of, types) : of; }
+    promise(of) { return this.step("promise", of); }
+    awaited(of) { return this.step("awaited", of); }
     parameter(of, position, inner = null) { return this.step("parameter", of, position, inner); }
     module(specifier, isDefault) { return this.add(["module", specifier, isDefault]); }
     tuple(terms) { return this.add(["tuple", terms]); }

@@ -93,7 +93,9 @@ export class Evaluator {
             case "call": return each(a, (value) => this.result(value));
             case "new": return each(a, (value) => this.instance(value));
             case "item": return each(a, (value) => this.item(value));
-            case "at": return each(a, (value) => this.at(value, b));
+            case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
+            case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
+            case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
             case "with": return this.with(of(a), b.map(of));
             case "first": return this.firstOf(a.map(of));
             case "any": return this.anyOf(a.map(of));
@@ -143,17 +145,21 @@ export class Evaluator {
         return file ? { file, ...own(file.defs, node.id.slice(node.path.length + 1)) } : null;
     }
 
+    hasParameter({ args }, depth = 0) {
+        return depth < MAX_NESTING && Boolean(args?.some((arg) => arg && (arg.param !== undefined || this.hasParameter(arg, depth + 1))));
+    }
+
     /** A type parameter becomes the type argument of the class that the member was found on. */
-    substitute(value, { owner, receiver } = {}) {
+    substitute(value, { owner, receiver, called } = {}) {
         if (!value) return null;
-        if (value.anyOf) return this.each(value, (one) => this.substitute(one, { owner, receiver }));
+        if (value.anyOf) return this.each(value, (one) => this.substitute(one, { owner, receiver, called }));
         if (value.isSelf && receiver) return { ...receiver, isInstance: true, skipsOwn: false };
         if (value.param !== undefined) {
-            const at = typeof value.param === "number" ? value.param : owner && this.facts(owner.node)?.typeParams?.indexOf(value.param);
-            return owner?.args?.[at] ?? value;
+            const argument = (of) => of?.args?.[typeof value.param === "number" ? value.param : this.facts(of.node)?.typeParams?.indexOf(value.param)];
+            return argument(called) ?? argument(owner) ?? value;
         }
         if (value.signature && owner && !value.owner) return { ...value, owner, receiver };
-        return value.args?.some((arg) => arg?.param !== undefined) ? { ...value, args: value.args.map((arg) => this.substitute(arg, { owner })) } : value;
+        return this.hasParameter(value) ? { ...value, args: value.args.map((arg) => this.substitute(arg, { owner, called })) } : value;
     }
 
     /** What a definition holds: the value of a variable, or the result of a property. */
@@ -279,9 +285,16 @@ export class Evaluator {
         return of?.isOutside || (of && !of.isInstance) ? of : null;
     }
 
+    /** The key or the value when a loop goes over a map: `for (const [key, value] of users)`. */
+    entry(file, term, position) {
+        const [op, of] = file.terms[term], map = op === "item" ? this.unaliased(this.held(this.evaluate(file, of))) : null;
+        return map?.isOutside && map.args?.length === 2 ? this.instance(map.args[position]) : null;
+    }
+
     at(value, position) {
         const of = this.unaliased(this.held(value));
         if (of?.tuple) return this.instance(of.tuple[position]);
+        if (of?.args?.length === 1 && of.isOutside) return this.instance(of.args[0]);
         return of?.isOutside ? of : null;
     }
 
@@ -305,7 +318,7 @@ export class Evaluator {
         if (isFunction(type)) {
             const facts = this.facts(type.node), declared = facts?.signature === undefined ? [] : this.signaturesOf(this.evaluate(facts.file, facts.signature), depth + 1);
             if (declared.length) return declared;
-            return facts ? [{ file: facts.file, params: facts.params ?? [], result: facts.type, owner: type.owner, receiver: type.receiver }] : [];
+            return facts ? [{ file: facts.file, params: facts.params ?? [], result: facts.type, owner: type.owner, receiver: type.receiver, called: type }] : [];
         }
         if (type?.signature) return [{ ...type.signature, file: type.file, owner: type.owner, receiver: type.receiver }];
         if (type?.param !== undefined) return depth < MAX_NESTING ? this.signaturesOf(type.bound, depth + 1) : [];

@@ -338,6 +338,7 @@ class Collector extends Terms {
             set(scope.suffix, "type", this.result(scope));
             if (scope.params.length) set(scope.suffix, "params", this.params(scope));
             set(scope.suffix, "home", scope.home?.(this));
+            set(scope.suffix, "typeParams", scope.typeParams);
             set(scope.suffix, "signature", this.of(this.language.declaredType?.(scope.node)));
         }
         for (const scope of known.filter((s) => s.kind !== "function")) {

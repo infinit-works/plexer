@@ -1,5 +1,6 @@
 /** How TypeScript and JavaScript name, type and call things. */
 import { USE } from "./collect.js";
+import { field, named, positionOf } from "./nodes.js";
 
 const FUNCTIONS = ["function_declaration", "generator_function_declaration", "method_definition", "arrow_function", "function_expression", "generator_function", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"];
 const CLASSES = ["class_declaration", "abstract_class_declaration", "class", "interface_declaration", "enum_declaration", "type_alias_declaration"];
@@ -9,8 +10,6 @@ const FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "gener
 /** Types of the language that have the members of their first argument. */
 const WRAPPERS = /^(?:Awaited|NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
 const FUNCTION_WRAPPERS = /(?:^|\.)(?:memo|forwardRef)$/;
-const named = (node) => node?.namedChildren ?? [];
-const field = (node, name) => node?.childForFieldName(name);
 const kindsOf = (kind, types) => types.map((type) => [type, kind]);
 const inner = (node, t) => t.of(node.namedChildren[0]);
 const literal = (_node, t) => t.literal();
@@ -18,11 +17,23 @@ const unquoted = (text) => text.replace(/^(['"`])(.*)\1$/s, "$2");
 
 /** The definition whose value a function is: `const run = () => 1`, `run = memo(() => 1)`. */
 function definitionOf(node) {
+    if (node.type === "function_signature") return implementationOf(node);
     if (!FUNCTION_VALUES.has(node.type)) return node;
     let value = node;
     while (value.parent?.type === "arguments" && FUNCTION_WRAPPERS.test(field(value.parent.parent, "function")?.text)) value = value.parent.parent;
     const { parent } = value, isValue = value.fieldName === "value" || value.fieldName === "right";
     return isValue && parent.type !== "pair" ? parent : node;
+}
+
+/** The function that follows its overloads, which have no definition of their own. */
+function implementationOf(signature) {
+    const isExported = signature.parent.type === "export_statement", name = field(signature, "name").text;
+    for (let next = (isExported ? signature.parent : signature).nextNamedSibling; next; next = next.nextNamedSibling) {
+        const of = field(next, "declaration") ?? next;
+        if (field(of, "name")?.text !== name) break;
+        if (of.type !== "function_signature") return of;
+    }
+    return signature;
 }
 
 /** The specifier in `import("./a")` and `require("./a")`. */
@@ -39,7 +50,7 @@ function bind(target, value, declare, options) {
         case "assignment_pattern": case "object_assignment_pattern": bind(field(target, "left"), (t) => t.first([value(t), t.of(field(target, "right"))]), declare, options); break;
         case "pair_pattern": bind(field(target, "value"), value, declare, options); break;
         case "rest_pattern": bind(target.namedChildren[0], () => null, declare); break;
-        case "array_pattern": named(target).forEach((part, i) => bind(part, (t) => t.at(value(t), i), declare, options)); break;
+        case "array_pattern": for (const part of named(target)) bind(part, (t) => t.at(value(t), positionOf(part)), declare, options); break;
         case "object_pattern":
             for (const part of named(target)) {
                 const key = field(part, "key") ?? (part.type === "object_assignment_pattern" ? field(part, "left") : part);
@@ -215,7 +226,7 @@ export const typescript = {
     terms: Object.fromEntries([
         ...FUNCTIONS.map((type) => [type, (node, t) => t.definition(node)]),
         ...CLASSES.map((type) => [type, (node, t) => t.definition(node)]),
-        ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "await_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type", "type_query"].map((type) => [type, inner]),
+        ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type", "type_query"].map((type) => [type, inner]),
         ...["string", "template_string", "number", "regex", "true", "false", "null", "undefined", "literal_type", "template_literal_type", "unary_expression"].map((type) => [type, literal]),
         ...["object", "object_type"].map((type) => [type, members]),
         ...["union_type", "intersection_type"].map((type) => [type, (node, t) => t.any(node.namedChildren.map((part) => t.of(part)))]),
@@ -226,7 +237,12 @@ export const typescript = {
         this_type: (node, t) => t.self(node.scope),
         super: (node, t) => t.super(node.scope),
         predefined_type: (node, t) => (/^(?:any|unknown)$/.test(node.text) ? null : t.literal()),
-        generic_type: (node, t) => (WRAPPERS.test(field(node, "name").text) ? t.of(field(node, "type_arguments").namedChildren[0]) : t.with(t.of(field(node, "name")), named(field(node, "type_arguments")).map((type) => t.of(type)))),
+        generic_type(node, t) {
+            const name = field(node, "name"), args = named(field(node, "type_arguments"));
+            if (WRAPPERS.test(name.text)) return t.of(args[0]);
+            return /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type)));
+        },
+        await_expression: (node, t) => t.awaited(inner(node, t)),
         tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
         conditional_type: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         ternary_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
@@ -245,7 +261,7 @@ export const typescript = {
         call_expression(node, t) {
             const specifier = loadedModule(node);
             if (specifier !== null) return t.module(specifier, field(node, "function").text === "require");
-            return t.call(t.of(field(node, "function")), named(field(node, "arguments")).length);
+            return t.call(t.with(t.of(field(node, "function")), named(field(node, "type_arguments")).map((type) => t.of(type))), named(field(node, "arguments")).length);
         },
     }))),
 };

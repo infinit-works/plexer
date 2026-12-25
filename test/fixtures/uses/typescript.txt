@@ -1,0 +1,87 @@
+-- package.json --
+{ "name": "app", "type": "module" }
+-- src/shapes.ts --
+export interface Shape { area(): number; name?: string }
+export const Shape = { make(): Shape { return new Square(1); } };    // -> Shape, Square
+export type Named = Shape & { label: Tag };    // -> Shape, Tag
+export type Tree = Shape | Tree[];    // -> Shape
+export enum Color { Red, Blue }
+
+export abstract class Base implements Shape {    // -> Shape
+    constructor(protected readonly tag: Tag) {}    // -> Tag
+    abstract area(): number;
+    twice() { return this.area() * 2; }    // -> Base.area, Square.area
+    get size() { return this.area(); }    // -> Base.area, Square.area
+    set size(value: number) { this.resize(value); }    // -> Base.resize
+    protected resize(value: number) {}
+    static of(tag: Tag) { return new Square(1); }    // -> Square, Tag
+}
+export class Square extends Base {    // -> Base
+    side: number;
+    constructor(side: number) { super(new Tag()); this.side = side; }    // -> Square.side, Tag
+    area() { return this.side ** 2; }    // -> Square.side
+    title() { return this.tag.text(); }    // -> Tag.text
+}
+export class Tag { text() { return "tag"; } }
+-- src/repo.ts --
+import type { Shape } from "./shapes";
+export class Repo<T extends Shape> {    // -> Shape
+    items: T[] = [];
+    byName = new Map<string, T>();
+    first(): T { return this.items[0]; }    // -> Repo.items
+    async all(): Promise<T[]> { return this.items; }    // -> Repo.items
+    each(visit: (item: T, index: number) => void) { this.items.forEach(visit); }    // -> Repo.items
+}
+export default function open<T extends Shape>(name: string): Repo<T> { return new Repo<T>(); }    // -> Repo, Shape
+export function find(id: string): Shape;    // -> Shape
+export function find(id: number): Shape;    // -> Shape
+export function find(id: any): any { return id; }
+export const lazy = async () => new Repo();    // -> Repo
+-- src/index.ts --
+export * from "./shapes";
+export { default as openRepo, find as lookUp } from "./repo";
+export * as repo from "./repo";
+-- src/app.ts --
+import connect, { find } from "./repo";
+import { Color, openRepo, repo, Shape, Square, type Named, type Tag } from "./index";
+import { Square as Box } from "outside";
+
+const shape: Shape = Shape.make();    // -> Shape, Shape.make, Shape~2
+shape.area();    // -> Base.area, Shape.area, Square.area
+new Square(1).title();    // -> Square, Square.title
+new Box(1).title();
+Square.of(shape.tag).twice();    // -> Base.of, Base.twice, Square
+if (Color.Red) find("1").area();    // -> Base.area, Color, Shape.area, Square.area, find
+
+export async function run(named: Named, tag: Tag) {    // -> Named, Tag
+    const squares = connect<Square>("a");    // -> Square, open
+    squares.first().title();    // -> Repo.first, Square.title
+    for (const one of await squares.all()) one.title();    // -> Repo.all, Square.title
+    for (const [, one] of squares.byName) one.title();    // -> Repo.byName, Square.title
+    squares.each((item, index) => { item.title(); index.toFixed(); });    // -> Repo.each, Square.title
+    squares.items.map((item) => item.tag);    // -> Repo.items
+    squares.byName.get("a")?.title();    // -> Repo.byName, Square.title
+    openRepo("b").first();    // -> Repo.first, open
+    (await repo.lazy()).first();    // -> Repo.first, lazy
+    named.label.text();    // -> Tag.text
+    named.area();    // -> Base.area, Shape.area, Square.area
+    const { items: [head], first } = squares;    // -> Repo.first, Repo.items
+    head.title();    // -> Square.title
+    let current;
+    current = new Square(2);    // -> Square
+    current.title();    // -> Square.title
+    [1, 2].map((side) => new Square(side)).forEach((square) => square.title());    // -> Square
+    const handlers = { onOpen: (square: Square) => square.title() };    // -> Square, Square.title
+    handlers.onOpen(current);
+    const tag2 = tag ?? current.tag;
+    tag2.text();    // -> Tag.text
+    (await import("./repo")).find(1);    // -> find
+    unknown.title();
+}
+
+class Service {
+    #square = new Square(3);    // -> Square
+    size = this.#square.size;    // -> Base.size, Base.size~2, Service.#square
+    constructor(private repo: ReturnType<typeof connect>, readonly options: { square: Square }) {}    // -> Square, open
+    go = () => { this.options.square.size = 1; this.#square.title(); };    // -> Base.size, Base.size~2, Service.#square, Square.title
+}

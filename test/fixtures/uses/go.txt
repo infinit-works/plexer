@@ -1,0 +1,119 @@
+-- go.mod --
+module example.com/app
+
+go 1.22
+-- main.go --
+package main
+
+import (
+	"fmt"
+	"net/http"
+
+	st "example.com/app/store"
+	"example.com/app/model"
+)
+
+type server struct {
+	*st.Store    // -> Store
+	users map[string]*model.User    // -> User
+	log   func(string) *model.User    // -> User
+}
+
+func (s *server) handle(w http.ResponseWriter, r *http.Request) {    // -> server
+	s.Find("a").Greet()    // -> Store.Find, User.Greet
+	if u, ok := s.users["a"]; ok {    // -> server.users
+		u.Greet()    // -> User.Greet
+	}
+	s.log("a").Greet()    // -> User.Greet, server.log
+	w.Header().Get("a")
+}
+
+func main() {
+	s := &server{Store: st.New(), users: nil}    // -> New, server, server.users
+	http.HandleFunc("/", s.handle)    // -> server.handle
+	for _, u := range s.users {    // -> server.users
+		u.Greet()    // -> User.Greet
+	}
+	u, err := s.Load("a")    // -> Store.Load
+	if err != nil {
+		panic(err)
+	}
+	u.Greet()    // -> User.Greet
+	defer s.Close()    // -> Store.Close
+	go func(g model.Greeter) { g.Greet() }(u)    // -> Greeter, Greeter.Greet, User.Greet
+	fmt.Println(model.Limit, u.Name)    // -> Limit, User.Name
+	users := []model.User{{Name: "a"}}    // -> User, User.Name
+	users[0].Greet()    // -> User.Greet
+	switch v := any(u).(type) {
+	case *model.User:    // -> User
+		v.Greet()    // -> User.Greet
+	}
+	st.Map(users, func(u model.User) string { return u.Greet() })    // -> Map, User, User.Greet
+	st.First[model.User](users).Greet()    // -> First, User, User.Greet
+}
+-- model/user.go --
+package model
+
+const Limit = 10
+
+type Greeter interface {
+	Greet() string
+}
+
+type User struct {
+	Name string
+	Home Address    // -> Address
+}
+
+type Address struct{ City string }
+
+func (a Address) Line() string { return a.City }    // -> Address, Address.City
+
+func (u User) Greet() string {    // -> User
+	return helper(u.Home.Line())    // -> Address.Line, User.Home, helper
+}
+-- model/helper.go --
+package model
+
+func helper(s string) string { return s }
+
+type Bot struct{ User }    // -> User
+
+type Alias = User    // -> User
+-- store/store.go --
+package store
+
+import "example.com/app/model"
+
+type Store struct {
+	items []*model.User    // -> User
+	close func()
+}
+
+func New() *Store { return &Store{} }    // -> Store
+
+func (s *Store) Find(name string) *model.User {    // -> Store, User
+	for _, item := range s.items {    // -> Store.items
+		if item.Name == name {    // -> User.Name
+			return item
+		}
+	}
+	return nil
+}
+
+func (s *Store) Load(name string) (*model.User, error) { return s.Find(name), nil }    // -> Store, Store.Find, User
+
+func (s *Store) Close() { s.close() }    // -> Store, Store.close
+
+func Map[T, R any](list []T, f func(T) R) []R { return nil }
+
+func First[T any](list []T) *T { return &list[0] }
+-- store/store_test.go --
+package store
+
+import "testing"
+
+func TestFind(t *testing.T) {
+	New().Find("a").Greet()    // -> New, Store.Find, User.Greet
+	t.Run("a", func(t *testing.T) { New().Close() })    // -> New, Store.Close
+}

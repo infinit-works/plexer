@@ -1,8 +1,8 @@
 /** How Go names, types and calls things. */
 import { posix } from "node:path";
+import { named } from "./nodes.js";
 
-const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression", "type_assertion_expression", "keyed_element"]);
-const named = (node) => node?.namedChildren ?? [];
+const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression", "type_assertion_expression", "keyed_element", "generic_type"]);
 
 /** The type of a literal in braces. An inner literal can leave it out: `[]Point{{1, 2}}`. */
 function literalType(body, t) {
@@ -31,7 +31,8 @@ export const go = {
     },
     names: new Set(["identifier", "type_identifier", "package_identifier"]),
     access: { selector_expression: ["operand", "field"], qualified_type: ["package", "name"] },
-    calls: { call_expression: "function" },
+    calls: { call_expression: "function", type_conversion_expression: "type" },
+    carriers: { generic_type: "type" },
     skip: new Set(["import_declaration", "comment", "package_clause", "label_name"]),
     builtins: new Set([
         "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
@@ -113,7 +114,8 @@ export const go = {
         type_constraint: (node, t) => t.first(node.namedChildren.map((type) => t.of(type))),
         composite_literal: (node, t) => t.type(node.childForFieldName("type")),
         type_assertion_expression: (node, t) => t.type(node.childForFieldName("type")),
-        type_conversion_expression: (node, t) => t.type(node.childForFieldName("type")),
+        // `First[User](users)` looks like the conversion to a generic type, and may be a call.
+        type_conversion_expression: (node, t) => t.call(t.of(node.childForFieldName("type")), 1),
         slice_type: (node, t) => t.with(t.literal(), [t.of(node.childForFieldName("element"))]),
         array_type: (node, t) => t.with(t.literal(), [t.of(node.childForFieldName("element"))]),
         implicit_length_array_type: (node, t) => t.with(t.literal(), [t.of(node.childForFieldName("element"))]),

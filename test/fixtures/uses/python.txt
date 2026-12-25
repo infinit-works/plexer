@@ -1,0 +1,111 @@
+-- shop/__init__.py --
+from .models import Order, Item as Product
+from . import store
+-- shop/models.py --
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import Generic, Iterator, Optional, Protocol, TypeVar
+
+T = TypeVar("T")
+RATE = 1.2
+
+class Priced(Protocol):
+    def price(self) -> float: ...
+
+@dataclass
+class Item:
+    name: str
+    parent: Optional["Item"] = None    # -> Item
+
+    def price(self) -> float:
+        return RATE    # -> RATE
+
+    @property
+    def root(self) -> Item:    # -> Item
+        return self.parent.root if self.parent else self    # -> Item.parent
+
+    @classmethod
+    def free(cls) -> "Item":    # -> Item
+        return cls("free")
+
+    @staticmethod
+    def check(name: str) -> bool:
+        return bool(name)
+
+class Order:
+    LIMIT = 10
+    def __init__(self, items: list[Item]):    # -> Item
+        self.items = items
+        self.first = items[0]
+        self.by_name: dict[str, Item] = {}    # -> Item
+
+    def __iter__(self) -> Iterator[Item]:    # -> Item
+        yield from self.items
+
+    def total(self):
+        return sum(item.price() for item in self.items)    # -> Item.price
+
+    def close(self):
+        self.first.price()    # -> Item.price
+        self.by_name["a"].root.price()    # -> Item.price, Item.root
+        return self
+
+class Rush(Order):    # -> Order
+    def close(self):
+        super().close()    # -> Order.close
+        self.total()    # -> Order.total
+        return self.LIMIT    # -> Order.LIMIT
+
+class Box(Generic[T]):    # -> T
+    def __init__(self, value: T):    # -> T
+        self.value = value
+    def get(self) -> T:    # -> T
+        return self.value
+-- shop/store.py --
+from shop.models import *
+from shop import models
+import shop.models as m
+import requests
+from requests import Session as Order2
+
+def load(name) -> Order:    # -> Order
+    return Order([Item(name)])    # -> Item, Order
+
+def boxed() -> Box[Item]: ...    # -> Box, Item
+
+def log(fn):
+    return fn
+
+@log    # -> log
+def main(session: Session, callback=load):    # -> load
+    order = load("a")    # -> load
+    order.close().total()    # -> Order.close, Order.total, Rush.close
+    order = order.close()    # -> Order.close, Rush.close
+    order.close()    # -> Order.close, Rush.close
+    Rush([]).close()    # -> Rush, Rush.close
+    models.Item.free().price()    # -> Item, Item.free, Item.price
+    m.Item.check("a")    # -> Item, Item.check
+    boxed().get().price()    # -> Box.get, Item.price, boxed
+    for item in order.items:
+        item.price()    # -> Item.price
+    with open("a") as f:
+        f.close()
+    requests.get("x").close()
+    Order2().close()
+    callback("a")
+    if isinstance(order, Rush):    # -> Rush
+        order.close()    # -> Order.close, Rush.close
+    [one.root for one in order.items]    # -> Item.root
+    lambda o: o.close()
+
+def many(*items: Item, **options: Order):    # -> Item, Order
+    items[0].price()    # -> Item.price
+    options["a"].close()    # -> Order.close, Rush.close
+-- tests/test_store.py --
+import shop
+from shop import Product, store
+
+def test_main():
+    store.load("a").close()    # -> Order.close, Rush.close, load
+    shop.Order([Product("a")]).total()    # -> Item, Order, Order.total
+    shop.store.main(None)    # -> main
