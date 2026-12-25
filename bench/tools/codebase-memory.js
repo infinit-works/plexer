@@ -27,14 +27,10 @@ function store() {
     return dir;
 }
 
+/** Its service leaves other databases in the same folder, some without tables, so only the project's own one is opened. */
 function database(root) {
-    const dir = store();
-    for (const file of readdirSync(dir)) {
-        if (!file.endsWith(".db") || file.startsWith("_") || file === "activity.db") continue;
-        const db = new DatabaseSync(join(dir, file), { readOnly: true });
-        if (db.prepare("SELECT 1 FROM projects WHERE root_path = ?").get(root)) return db;
-        db.close();
-    }
+    const db = new DatabaseSync(join(store(), `${project(root)}.db`), { readOnly: true });
+    if (db.prepare("SELECT 1 FROM projects WHERE root_path = ?").get(root)) return db;
     throw new Error(`codebase-memory-mcp has no index for ${root}`);
 }
 
