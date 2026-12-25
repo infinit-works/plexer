@@ -1,0 +1,22 @@
+{
+	"hono": { "lang": "typescript", "set": "tuning", "repo": "honojs/hono", "sha": "4e045df87f25992af6ec0be559f1e372ca10a382" },
+	"flask": { "lang": "python", "set": "tuning", "repo": "pallets/flask", "sha": "49943b5a94413a530761350f04e896f76e8d620e", "note": "Also used to test the drift hooks before this benchmark existed." },
+	"chi": { "lang": "go", "set": "tuning", "repo": "go-chi/chi", "sha": "7a71d40988a63728d8a700c0667325ed29fd3933" },
+	"ripgrep": { "lang": "rust", "set": "tuning", "repo": "BurntSushi/ripgrep", "sha": "496a9db8afade4e21334133af92fabff15f7cf4e" },
+	"ion": { "lang": "luau", "set": "tuning", "repo": "OpenLuau/ion", "sha": "b4c7cbdd6cc72e7992ff05cfd54212557f4faec6", "note": "Preliminary: a Plexer maintainer owns this project." },
+	"zod": { "lang": "typescript", "set": "sealed", "repo": "colinhacks/zod", "sha": "43ef1883df72bf73116cd49c5f9e5be057a6ced1" },
+	"click": { "lang": "python", "set": "sealed", "repo": "pallets/click", "sha": "433aba86a63681012bf7173a8881d3aca0ecc9e8", "note": "Named in a retired Plexer benchmark." },
+	"httpx": {
+		"lang": "python", "set": "sealed", "graphOnly": true,
+		"url": "https://files.pythonhosted.org/packages/9a/d5/b4d2c4d397b7c0222635cd069098f232fb5cba31f6749e77b339e263b52c/httpx-0.29.0.tar.gz",
+		"sha256": "700928ee6c1f4213795e67c47eba8f8553639069fea89199f71d654e38edc593"
+	},
+	"cobra": { "lang": "go", "set": "sealed", "repo": "spf13/cobra", "sha": "7e347144575b042e329f09a3d14110197f6d293a" },
+	"gin": {
+		"lang": "go", "set": "sealed", "graphOnly": true,
+		"url": "https://proxy.golang.org/github.com/gin-gonic/gin/@v/v1.12.0.zip",
+		"sha256": "ae8cf99332b133a0d527acbb68c0177a4290b781cb4089fc4893a261e45ab63e"
+	},
+	"clap": { "lang": "rust", "set": "sealed", "repo": "clap-rs/clap", "sha": "275db34ea9ac56b0f07bba784ab77a535bb492cc" },
+	"flux": { "lang": "luau", "set": "sealed", "repo": "kohltastrophe/flux", "sha": "4d3cc58a3c16cdadb8255dec3d5d6789b2abbebd", "note": "Preliminary: a Plexer maintainer owns this project." }
+}

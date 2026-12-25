@@ -1,0 +1,20 @@
+/** colbymchenry/codegraph, installed from npm. */
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { CACHE } from "../corpus.js";
+import { cleanEnv, runTool } from "./env.js";
+
+const cli = join(CACHE, "tools", "codegraph", "node_modules", ".bin", "codegraph");
+export const env = cleanEnv("codegraph", { CODEGRAPH_TELEMETRY: "0", DO_NOT_TRACK: "1", CODEGRAPH_NO_DAEMON: "1" });
+export const run = (root, args, options) => runTool(cli, args, { cwd: root, env, ...options });
+
+export const version = () => run(CACHE, ["--version"]).trim();
+export const index = (root) => { run(root, ["init", "."]); };
+
+export function links(root) {
+    const db = new DatabaseSync(join(root, ".codegraph", "codegraph.db"), { readOnly: true });
+    const rows = db.prepare(`SELECT t.name, t.file_path file, t.start_line start, t.end_line end, s.file_path user, s.start_line userStart, s.end_line userEnd, e.line, e.kind
+        FROM edges e JOIN nodes t ON t.id = e.target JOIN nodes s ON s.id = e.source WHERE e.kind <> 'contains'`).all();
+    db.close();
+    return rows.map((row) => ({ name: row.name, file: row.file, start: row.start, end: row.end, by: { file: row.user, start: row.userStart, end: row.userEnd }, sites: row.line ? [row.line] : [], tier: row.kind }));
+}

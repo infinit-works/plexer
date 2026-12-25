@@ -1,0 +1,88 @@
+/**
+ * Rebuilds the frozen answers of the graph suite: node bench/truth/graph.js [project...]
+ *
+ * Needs the network and the compiler tools listed in bench/README.md. Everyday benchmark runs read the result from
+ * bench/truth/data and need neither.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+import { CACHE, checkout, CORPUS, pinnedCommit } from "../corpus.js";
+import { luauAnswers } from "./luau.js";
+import { answersFromScip, rustScopes } from "./scip.js";
+import { typescriptScopes } from "./scopes-ts.js";
+
+const SCIP_TOOLS = join(CACHE, "tools", "scip");
+const bin = (name) => join(SCIP_TOOLS, "node_modules", ".bin", name);
+const here = (name) => fileURLToPath(new URL(name, import.meta.url));
+
+function run(command, args, options = {}) {
+    return execFileSync(command, args, { encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"], ...options });
+}
+
+const tracked = (root, pattern) => run("git", ["ls-files"], { cwd: root }).split("\n").filter((file) => pattern.test(file) && existsSync(join(root, file)));
+
+/** Installs a project's dependencies without running their scripts. */
+export const INSTALL = {
+    typescript(root) {
+        if (existsSync(join(root, "pnpm-lock.yaml"))) run("npx", ["--yes", "pnpm@10", "install", "--ignore-scripts", "--frozen-lockfile"], { cwd: root });
+        else run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--legacy-peer-deps", "--no-package-lock"], { cwd: root });
+    },
+    python(root) {
+        // Editable, so that tests resolve to the project's source and not to an installed copy of it.
+        run("uv", ["venv", "-q", ".venv"], { cwd: root });
+        run("uv", ["pip", "install", "-q", "--python", ".venv", "pip", "pytest", "trio", "python-dotenv", "asgiref", "--editable", "."], { cwd: root });
+    },
+    go(root) { run("go", ["mod", "download"], { cwd: root }); },
+    rust(root) { run("cargo", ["fetch", "-q"], { cwd: root }); },
+    luau() {},
+};
+
+const INDEX = {
+    typescript(root, index) {
+        // The compiler flags of each package decide which files count, so a workspace is indexed package by package.
+        const projects = existsSync(join(root, "packages")) ? tracked(root, /^packages\/[^/]+\/tsconfig\.json$/).map((file) => join(file, "..")) : [];
+        run(bin("scip-typescript"), ["index", "--output", index, ...projects], { cwd: root, env: { ...process.env, NODE_OPTIONS: "--max-old-space-size=6000" } });
+        const ts = createRequire(join(SCIP_TOOLS, "package.json"))("typescript");
+        return typescriptScopes(ts, root, tracked(root, /\.(?:[mc]?[jt]s|[jt]sx)$/));
+    },
+    python(root, index, name) {
+        run(bin("scip-python"), ["index", ".", "--project-name", name, "--project-version", "0", "--output", index], { cwd: root, env: { ...process.env, PATH: `${join(root, ".venv", "bin")}:${process.env.PATH}` } });
+        return JSON.parse(run("python3", ["-I", here("scopes.py"), root], { input: tracked(root, /\.pyi?$/).join("\n") }));
+    },
+    go(root, index) {
+        run(join(CACHE, "tools", "go", "scip-go"), ["index", "--output", index, "./..."], { cwd: root });
+        return JSON.parse(run("go", ["run", here("scopes.go"), root], { input: tracked(root, /\.go$/).join("\n") }));
+    },
+    rust(root, index) {
+        run("rust-analyzer", ["scip", ".", "--output", index], { cwd: root });
+        return rustScopes({ index, toolsDir: SCIP_TOOLS, root });
+    },
+};
+
+export const answersFile = (name) => here(`data/graph-${name}.json.gz`);
+
+export async function buildAnswers(name) {
+    const { lang } = CORPUS[name];
+    const root = checkout(name, "truth");
+    INSTALL[lang](root);
+    if (lang === "luau") return luauAnswers(root, tracked(root, /\.luau?$/));
+    const index = join(CACHE, "truth", `${name}.scip`);
+    execFileSync("mkdir", ["-p", join(CACHE, "truth")]);
+    const scopes = await INDEX[lang](root, index, name);
+    return answersFromScip({ index, toolsDir: SCIP_TOOLS, root, scopes });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+    const chosen = process.argv.slice(2);
+    for (const name of chosen.length ? chosen : Object.keys(CORPUS)) {
+        const started = Date.now();
+        const answers = { project: name, commit: pinnedCommit(name), ...await buildAnswers(name) };
+        const bytes = gzipSync(JSON.stringify(answers), { level: 9 });
+        writeFileSync(answersFile(name), bytes);
+        console.log(`${name}: ${answers.definitions.length} definitions, ${answers.refs.length / 4} uses, ${answers.files.length} files, ${Math.round(bytes.length / 1024)} KB, ${Math.round((Date.now() - started) / 1000)}s`);
+    }
+}
