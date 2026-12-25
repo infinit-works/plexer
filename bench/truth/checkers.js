@@ -59,8 +59,9 @@ export const CHECK = {
         }
         return errors;
     },
+    /** Its messages spell recursive types differently in each run, and quote line numbers of other files. Neither is a new error. */
     luau(root) {
         const { stdout, stderr } = output(tool("luau", "luau-lsp"), ["analyze", "--platform=standard", ...["src", "test", "tests", "bench"].filter((dir) => existsSync(join(root, dir)))], root);
-        return [...(stdout + stderr).matchAll(/^(\S[^(\n]*)\((\d+),\d+\): ((?:Type|Syntax)Error: .*)$/gm)].map(([, file, line, message]) => `${file}:${line}\t${message}`);
+        return [...(stdout + stderr).matchAll(/^(\S[^(\n]*)\((\d+),\d+\): ((?:Type|Syntax)Error: .*)$/gm)].map(([, file, line, message]) => `${file}:${line}\t${message.replace(/ where t\d+ = .*/s, "").replace(/\bt\d+\b/g, "t").replace(/:\d+:/g, ":")}`);
     },
 };

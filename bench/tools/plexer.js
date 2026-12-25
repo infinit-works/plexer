@@ -1,12 +1,16 @@
-/** Plexer, from this checkout or from PLEXER_BENCH_ROOT (used to compare against a baseline commit). */
+/** Plexer from this checkout or from PLEXER_BENCH_ROOT. Imported as `plexer.js?baseline`, it is an older commit of Plexer. */
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { CACHE } from "../corpus.js";
 import { cleanEnv, lineSpan, runTool, search } from "./env.js";
 
-export const source = resolve(process.env.PLEXER_BENCH_ROOT ?? join(import.meta.dirname, "..", ".."));
+/** The commit just before this benchmark was written. Move it to the last published version after a release. */
+export const BASELINE = "0e05d44";
+const isBaseline = import.meta.url.endsWith("?baseline");
+export const source = isBaseline ? join(CACHE, "baseline", BASELINE) : resolve(process.env.PLEXER_BENCH_ROOT ?? join(import.meta.dirname, "..", ".."));
 const cli = join(source, "bin", "plexer.js");
-export const env = cleanEnv("plexer");
+export const env = cleanEnv(isBaseline ? "baseline" : "plexer");
 export const run = (root, args, options) => runTool(process.execPath, [cli, "--no-daemon", ...args], { cwd: root, env, ...options });
 
 export const version = () => JSON.parse(readFileSync(join(source, "package.json"), "utf8")).version;

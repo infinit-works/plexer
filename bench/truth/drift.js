@@ -6,12 +6,13 @@
  * there that it did not report before. `--generated` keeps the real edits, which take most of the time.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { checkout, CORPUS, pinnedCommit } from "../corpus.js";
+import { CACHE, checkout, CORPUS, pinnedCommit } from "../corpus.js";
 import { loadAnswers } from "../graph.js";
 import { CHECK } from "./checkers.js";
 import { generateEdits, lineChange } from "./edits.js";
@@ -58,27 +59,49 @@ function realCommits(root, lang) {
     return commits;
 }
 
+/**
+ * A build takes up to an hour, so it saves its state and a restarted one continues. The key covers everything that decides
+ * the result, so a changed rule starts afresh.
+ */
+function progressOf(name) {
+    const inputs = ["drift.js", "checkers.js", "edits.js", "files.js", `data/graph-${name}.json.gz`].map((file) => readFileSync(new URL(file, import.meta.url)));
+    const key = inputs.reduce((hash, bytes) => hash.update(bytes), createHash("sha256")).update(pinnedCommit(name)).digest("hex").slice(0, 16);
+    const dir = join(CACHE, "progress"), file = join(dir, `drift-${name}-${key}.json`);
+    mkdirSync(dir, { recursive: true });
+    return {
+        load: () => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { edits: [], generated: 0, next: 0, searched: 0, broken: 0, others: 0, unreadable: 0 }),
+        save(state) {
+            const { bavail, bsize } = statfsSync(dir);
+            if (bavail * bsize < 5e9) throw new Error(`less than 5 GB of disk is free; make room and run this again to continue ${name}`);
+            writeFileSync(`${file}.new`, JSON.stringify(state));
+            renameSync(`${file}.new`, file);
+        },
+    };
+}
+
 export async function buildDrift(name, { generatedOnly = false } = {}) {
     const { lang } = CORPUS[name];
     const saved = generatedOnly ? JSON.parse(gunzipSync(readFileSync(driftFile(name)))) : null;
     const root = checkout(name, "truth-drift"), check = () => CHECK[lang](root);
     INSTALL[lang](root);
-    const edits = [];
+    const progress = progressOf(name), state = progress.load();
 
     const answers = loadAnswers(name), clean = check();
     const read = (file) => readFileSync(join(root, file), "utf8");
-    for (const { after, definition, ...edit } of generateEdits({ answers, lang, read, perKind: PER_KIND, isTest })) {
+    for (const { after, definition, ...edit } of generateEdits({ answers, lang, read, perKind: PER_KIND, isTest }).slice(state.generated)) {
         const before = read(edit.file);
         writeFileSync(join(root, edit.file), after);
         const errors = check(), found = breaks(clean, errors, edit.file);
         writeFileSync(join(root, edit.file), before);
         // Files that use the definition but show no error may still be broken where the checker sees no types.
         const unsure = [...new Set(answers.refs.filter((r) => r[0] === definition).map((r) => answers.files[r[1]]))].filter((file) => file !== edit.file && !found[file]);
-        edits.push({ ...edit, name: answers.names[answers.definitions[definition][1]], change: lineChange(before, after), breaks: found, unsure: edit.harmless ? [] : unsure, ...ownErrorsIn(edit.file, clean, errors) });
+        state.edits.push({ ...edit, name: answers.names[answers.definitions[definition][1]], change: lineChange(before, after), breaks: found, unsure: edit.harmless ? [] : unsure, ...ownErrorsIn(edit.file, clean, errors) });
+        state.generated++;
+        progress.save(state);
     }
-    if (saved) return { ...saved, edits: [...edits, ...saved.edits.filter((edit) => edit.commit)] };
+    if (saved) return { ...saved, edits: [...state.edits.filter((edit) => !edit.commit), ...saved.edits.filter((edit) => edit.commit)] };
 
-    return { project: name, commit: pinnedCommit(name), ...await realEdits(name, edits) };
+    return { project: name, commit: pinnedCommit(name), ...await realEdits(name, state, progress) };
 }
 
 /** Applies each source file of one commit alone to the commit's parent. Null when the checker cannot load that parent. */
@@ -104,24 +127,26 @@ function checkCommit(root, lang, { sha, files }) {
 }
 
 /** Commits are checked side by side in rounds, and counted in history order, so the result does not depend on speed. */
-async function realEdits(name, edits) {
+async function realEdits(name, state, progress) {
     const { lang } = CORPUS[name], commits = realCommits(checkout(name, "truth-drift"), lang);
     const workers = Array.from({ length: WORKERS }, (_, id) => new Worker(new URL(import.meta.url), { workerData: { name, id } }));
     const ask = (worker, commit) => new Promise((resolve, reject) => { worker.once("message", resolve); worker.once("error", reject); worker.postMessage(commit); });
-    let searched = 0, broken = 0, others = 0, unreadable = 0;
-    for (let from = 0; from < commits.length && searched < SEARCHED && broken < KEPT_BREAKS; from += ROUND) {
-        const round = commits.slice(from, from + ROUND), queue = [...round.keys()], results = [];
+    while (state.next < commits.length && state.searched < SEARCHED && state.broken < KEPT_BREAKS) {
+        const round = commits.slice(state.next, state.next + ROUND), queue = [...round.keys()], results = [];
         await Promise.all(workers.map(async (worker) => { while (queue.length) { const i = queue.shift(); results[i] = await ask(worker, round[i]); worker.removeAllListeners("error"); } }));
         for (const result of results) {
-            if (searched >= SEARCHED || broken >= KEPT_BREAKS) break;
-            if (!result) { unreadable++; continue; }
+            if (state.searched >= SEARCHED || state.broken >= KEPT_BREAKS) break;
+            if (!result) { state.unreadable++; continue; }
             for (const edit of result) {
-                searched++;
-                if (Object.keys(edit.breaks).length ? broken++ < KEPT_BREAKS : others++ < KEPT_OTHERS) edits.push(edit);
+                state.searched++;
+                if (Object.keys(edit.breaks).length ? state.broken++ < KEPT_BREAKS : state.others++ < KEPT_OTHERS) state.edits.push(edit);
             }
         }
+        state.next += ROUND;
+        progress.save(state);
     }
     await Promise.all(workers.map((worker) => worker.terminate()));
+    const { searched, broken, unreadable, edits } = state;
     return { searched, broken, unreadable, edits };
 }
 

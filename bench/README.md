@@ -44,7 +44,20 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 - Three independent reviewers looked for unfair treatment of other tools, wrong answers and ways to game the scores. What they found was fixed before the first published result.
 - Breaking Plexer on purpose lowers its scores: dropping half its call links, searching for the wrong words, warning about everything, and never warning. Two runs give the same scores.
 - 125 definitions per tool were compared through the real `callers` commands. Neither Plexer nor codegraph knows more there than in the stored graph we score, apart from same-named code.
+- The correct answers, fed in as if they were a tool's output, score 100% in the graph and drift suites. The one exception is the function score on hono, 99.6%, where some lines define the same name twice.
 - Nothing in `src/` may mention a benchmark project, commit or answer. A test checks this.
+
+## Settings of each tool
+
+| Tool | Version | Index | Main search | Also measured | Why |
+| :-- | :-- | :-- | :-- | :-- | :-- |
+| Plexer | this checkout | `plexer build` | `plexer explore "<request>"` | `plexer ask` | `SKILL.md` tells agents to start with `explore` |
+| Plexer before | `0e05d44` | same | same | same | shows what changed since |
+| codegraph | 1.6.7 | `codegraph init .`, `sync` after edits | `codegraph explore "<request>"` | `query --limit 50`, `context` | README: "Reach for `codegraph_explore` for almost anything", and `context` is "for a task description" |
+| codebase-memory | 0.13.0 | `cli index_repository` | `cli search_graph --query "<request>"` | `--max-output-tokens 8000 --limit 200` | README: every tool "can be invoked as a local, one-shot command"; semantic search takes keywords, so sentences go to `--query` |
+| text | | none | functions ranked by the words they share with the request (BM25) | | the floor any graph should beat |
+
+Nothing limits a tool except the size at which an answer is scored. The graph suite reads each tool's whole index, so no output limit applies there. Codegraph's telemetry is off. Its background service is off too; the fairness review measured no slowdown from that.
 
 ## Limits
 
@@ -58,6 +71,9 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 - Drift edits to files that were added or deleted are not covered. Real edits break other files rarely, so that sample is small. Most generated edits break something by design, and say nothing about how often it happens.
 - Settings, flags, routes and docs were labelled by a model that read the history without seeing any tool's output.
 - No other tool here has a post-edit hook. codebase-memory's `detect_changes` and codegraph's `impact` answer a related question and are not measured, so drift is compared only with a search for the names an edit stopped declaring.
+- Plexer with language servers is not scored, because the same servers wrote the answers. Its score would only show that they agree with themselves.
+- There is no hand-labelled set for dynamic calls. Reading samples of disagreements found links compilers miss, but too few to score.
+- luau-lsp does not know Roblox's own types here, so Ion and flux start with many errors, and only new ones count. Ion has just 11 real edits to check and none broke anything.
 - The scan for benchmark names in `src/` cannot see an encoded or reworded special case.
 
 ## The live suite

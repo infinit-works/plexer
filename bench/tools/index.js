@@ -8,6 +8,7 @@
 import * as codegraph from "./codegraph.js";
 import * as memory from "./codebase-memory.js";
 import * as plexer from "./plexer.js";
+import * as baseline from "./plexer.js?baseline";
 import * as text from "./text.js";
 
-export const TOOLS = { plexer, codegraph, "codebase-memory": memory, text };
+export const TOOLS = { plexer, baseline, codegraph, "codebase-memory": memory, text };

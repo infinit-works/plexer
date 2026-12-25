@@ -21,7 +21,7 @@ import { gunzipSync } from "node:zlib";
 import { checkout, CORPUS } from "./corpus.js";
 import { codeOnly } from "./graph.js";
 import { seededRng } from "./stats.js";
-import * as plexer from "./tools/plexer.js";
+import { TOOLS } from "./tools/index.js";
 import { COVERS } from "./truth/checkers.js";
 import { applyLineChange, lineChange } from "./truth/edits.js";
 
@@ -107,7 +107,8 @@ export function stepsOf(before, after, diff) {
 }
 
 /** Runs a share of one project's edits and returns a row per edit. */
-export async function runDrift(name, { part = 0, parts = 1, limit } = {}) {
+export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, limit } = {}) {
+    const plexer = TOOLS[tool];
     const edits = limit ? sampleOf(loadEdits(name), limit) : loadEdits(name);
     // Forget the caller's environment, so no language server or user setting reaches the hooks.
     for (const key of Object.keys(process.env)) if (!/^(?:PLEXER_BENCH|LANG|TMPDIR)/.test(key)) delete process.env[key];
@@ -115,7 +116,7 @@ export async function runDrift(name, { part = 0, parts = 1, limit } = {}) {
     const load = (path) => import(pathToFileURL(join(plexer.source, "src", path)));
     const { dispatchHostEvent } = await load("hooks/dispatch.js");
     const { buildGraph } = await load("graph/build.js");
-    const root = checkout(name, `plexer-drift-${part}`);
+    const root = checkout(name, `${tool}-drift-${part}`);
     const { lang } = CORPUS[name], age = new Map(git(root, "rev-list", "HEAD").trim().split("\n").map((sha, i) => [sha, i]));
     const order = [...edits.keys()].sort((a, b) => (edits[a].commit ? age.get(edits[a].commit) : -1) - (edits[b].commit ? age.get(edits[b].commit) : -1));
     // Neighbouring commits stay together, so a rebuild between them is small. Real edits need one each, so they weigh more.

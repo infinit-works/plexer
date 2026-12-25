@@ -46,21 +46,27 @@ function offTopicTable(jobs) {
 }
 
 function driftTables(jobs) {
-    const rows = jobs.flatMap((j) => j.result.map((row) => ({ ...row, project: j.project }))), projects = unique(jobs.map((j) => j.project));
+    const rowsOf = (tool) => jobs.filter((j) => j.tool === tool).flatMap((j) => j.result.map((row) => ({ ...row, project: j.project })));
+    const rows = rowsOf("plexer"), older = rowsOf("baseline"), projects = unique(jobs.map((j) => j.project));
     const fields = { claimed: "Plexer's explicit warnings", linked: "Plexer, any file it lists", search: "search for names no longer declared" };
-    const score = (list) => Object.entries(fields).map(([field, label]) => {
+    const line = (list, field, label) => {
         const s = scoreDrift(list, field);
         const spread = (key) => { const [low, high] = bootstrapRange(list, (drawn) => scoreDrift(drawn, field)[key] ?? 0, 400); return ` (${Math.round(100 * low)}–${Math.round(100 * high)})`; };
         return [label, s.broke ? `${s.warned} of ${s.broke}${spread("warnedShare")}` : "–", s.precision === null ? "–" : percent(s.precision) + spread("precision"), percent(s.recall), s.quiet ? `${s.alarms} of ${s.quiet}` : "–", ...projects.map((project) => { const p = scoreDrift(list.filter((r) => r.project === project), field); return p.broke ? `${p.warned}/${p.broke}` : "–"; })];
-    });
+    };
+    const score = (keep) => [
+        ...Object.entries(fields).map(([field, label]) => line(rows.filter(keep), field, label)),
+        ...(older.length ? [line(older.filter(keep), "claimed", "older Plexer's explicit warnings")] : []),
+    ];
     const head = ["", "breaking edits caught", "named files that broke", "broken files named", "alarms on edits that broke nothing", ...projects.map((p) => `caught, ${p}`)];
-    const real = rows.filter((r) => r.kind === "real"), text = rows.filter((r) => r.kind === "text"), made = rows.filter((r) => !["real", "text"].includes(r.kind));
+    const isReal = (r) => r.kind === "real", isText = (r) => r.kind === "text", isMade = (r) => !isReal(r) && !isText(r);
+    const real = rows.filter(isReal), text = rows.filter(isText), made = rows.filter(isMade);
     const kinds = unique(made.filter((r) => !r.harmless).map((r) => r.kind));
     const perKind = kinds.map((kind) => [kind, ...projects.map((project) => { const s = scoreDrift(made.filter((r) => r.kind === kind && r.project === project), "claimed"); return s.broke ? `${s.warned}/${s.broke}` : made.some((r) => r.kind === kind && r.project === project) ? "broke nothing" : "–"; })]);
     const quiet = rows.filter((r) => !r.broken.length && !r.unsure.length && !r.ownErrors), sizes = rows.map((r) => r.bytes);
     const history = projects.map((project) => { const { searched, broken, unreadable } = loadDrift(project); return `${project} ${broken} of ${searched}${unreadable ? ` (${unreadable} commits could not be checked)` : ""}`; });
     const notes = `Real edits that break another file are rare, so every one found was kept, but only 40 per project of the others: ${history.join(", ")}. Half of Plexer's notes are under ${quantile(sizes, 0.5)} bytes and 95% under ${Math.round(quantile(sizes, 0.95))}. It wrote something on ${quiet.filter((r) => r.bytes).length} of ${quiet.length} edits that broke nothing. ${rows.reduce((sum, r) => sum + r.unjudged, 0)} warnings named files that no checker covers.`;
-    return [`### Drift: ${real.length} real edits from project history\n\n${notes}\n\n${table(head, score(real))}`, `### Drift: ${made.length} generated edits\n\n${table(head, score(made))}`, ...(text.length ? [`### Drift: ${text.length} real edits to settings, flags, routes and names used in text\n\n${table(head, score(text))}`] : []), `### Drift: explicit warnings by kind of edit\n\n${table(["edit", ...projects], perKind)}`].join("\n\n");
+    return [`### Drift: ${real.length} real edits from project history\n\n${notes}\n\n${table(head, score(isReal))}`, `### Drift: ${made.length} generated edits\n\n${table(head, score(isMade))}`, ...(text.length ? [`### Drift: ${text.length} real edits to settings, flags, routes and names used in text\n\n${table(head, score(isText))}`] : []), `### Drift: explicit warnings by kind of edit\n\n${table(["edit", ...projects], perKind)}`].join("\n\n");
 }
 
 function speedTable(jobs) {

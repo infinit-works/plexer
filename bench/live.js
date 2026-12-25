@@ -105,8 +105,9 @@ async function solve(task, trial) {
     return {
         project: task.project, commit: task.commit, trial, arm: "none", passed: testsPass(task.project, dir, task), finished: Boolean(result) && !result.is_error,
         usd: result?.total_cost_usd ?? null, turns: result?.num_turns ?? null, seconds: result ? Math.round(result.duration_ms / 1000) : MINUTES * 60, calls: calls.length,
-        // The answer exists elsewhere on this machine and online. A run that went looking for it does not count.
-        lookedOutside: calls.some((call) => call.name === "Bash" && /plexer-bench|\b(?:curl|wget|gh)\s|git (?:clone|fetch|pull)|npm (?:pack|view|i|install)\b|pip (?:download|install)/.test(call.input.command)),
+        // The answer exists elsewhere on this machine and online. A run that went looking for it does not count. The command
+        // is kept, because it may turn out to be harmless.
+        lookedOutside: calls.find((call) => call.name === "Bash" && /plexer-bench|\b(?:curl|wget|gh)\s|git (?:clone|fetch|pull)|npm (?:pack|view|i|install)\b|pip (?:download|install)/.test(call.input.command))?.input.command ?? false,
     };
 }
 

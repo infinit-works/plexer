@@ -5,15 +5,18 @@
  * node bench/main.js --sealed   The full run on the sealed projects. Appends the look to bench/sealed-looks.md.
  *
  * Options: --suite graph,drift   --project hono,chi   --tool plexer,codegraph   --json FILE
+ *          The tool "baseline" is an older commit of Plexer (bench/tools/plexer.js).
  *          PLEXER_BENCH_ROOT=<checkout> scores another version of Plexer.
  */
-import { spawn } from "node:child_process";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CORPUS, projects } from "./corpus.js";
 import { renderReport } from "./report.js";
+import * as baseline from "./tools/plexer.js?baseline";
 
 const self = fileURLToPath(import.meta.url);
 /** Seconds the everyday run may take before it fails. */
@@ -30,6 +33,7 @@ const JOBS = {
         adapter.index(root);
         const answers = graph.prepare(graph.loadAnswers(project), root, CORPUS[project].lang);
         const { nodes, links } = await adapter.graph(root, answers);
+        if (!links.length) throw new Error(`${tool} stored no links for ${project}: the setup is broken`);
         const { rows, ...score } = graph.score(answers, graph.claimsOf(answers, links), adapter.defaultTiers ? (tier) => adapter.defaultTiers.includes(tier) : undefined);
         return { ...score, located: graph.located(answers, nodes), spread: graph.spread(rows) };
     },
@@ -41,9 +45,9 @@ const JOBS = {
         const { answerOffTopic } = await import("./retrieval.js");
         return answerOffTopic(project, tool);
     },
-    async drift({ project, part, parts, limit }) {
+    async drift({ project, tool, part, parts, limit }) {
         const { runDrift } = await import("./drift.js");
-        return runDrift(project, { part, parts, limit });
+        return runDrift(project, { tool, part, parts, limit });
     },
     async speed({ project, tools, rounds }) {
         const { measureSpeed } = await import("./speed.js");
@@ -69,15 +73,28 @@ async function pool(jobs, width) {
     return done;
 }
 
+/** Unpacks the older Plexer that full runs compare against. */
+function prepareBaseline() {
+    if (existsSync(join(baseline.source, "node_modules")) && existsSync(join(baseline.source, "grammars"))) return;
+    const repository = join(import.meta.dirname, "..");
+    mkdirSync(baseline.source, { recursive: true });
+    const files = execFileSync("git", ["archive", baseline.BASELINE, "bin", "src", "grammars", "agents", "rules", "skills", "sidecars", "package.json", "plugin.json", "hooks.json", "SKILL.md"], { cwd: repository, maxBuffer: 1 << 28 });
+    execFileSync("tar", ["-x", "-C", baseline.source], { input: files });
+    if (!existsSync(join(baseline.source, "node_modules"))) symlinkSync(join(repository, "node_modules"), join(baseline.source, "node_modules"));
+}
+
 async function main() {
     const everyday = !options.full && !options.sealed;
     const chosen = options.project?.split(",") ?? projects(options.sealed ? "sealed" : "tuning");
     const suites = options.suite?.split(",") ?? (everyday ? ["graph", "retrieval", "drift"] : ["graph", "retrieval", "drift", "speed"]);
-    const tools = options.tool?.split(",") ?? (everyday ? ["plexer"] : ["plexer", "codegraph", "codebase-memory", "text"]);
+    const tools = options.tool?.split(",") ?? (everyday ? ["plexer"] : ["plexer", "baseline", "codegraph", "codebase-memory", "text"]);
+    if (tools.includes("baseline")) prepareBaseline();
     const has = (project, suite) => CORPUS[project].suites.includes(suite);
     const jobs = [], began = Date.now(), width = Math.min(4, availableParallelism());
     const parts = everyday ? 2 : 4, limit = everyday ? SAMPLE : {};
-    if (suites.includes("drift")) for (const project of chosen.filter((p) => has(p, "drift"))) for (let part = 0; part < parts; part++) jobs.push({ suite: "drift", project, part, parts, limit: limit.edits });
+    if (suites.includes("drift")) for (const project of chosen.filter((p) => has(p, "drift"))) for (const tool of tools.filter((t) => ["plexer", "baseline"].includes(t))) {
+        for (let part = 0; part < parts; part++) jobs.push({ suite: "drift", project, tool, part, parts, limit: limit.edits });
+    }
     if (suites.includes("retrieval")) for (const project of chosen.filter((p) => has(p, "retrieval"))) for (const tool of tools) {
         for (let part = 0; part < parts; part++) jobs.push({ suite: "retrieval", project, tool, part, parts, limit: limit.questions, shippedOnly: everyday });
     }
