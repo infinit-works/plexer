@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { buildGraph } from '../../src/graph/build.js';
 import { handleAgyPreInvocation } from '../../src/hooks/engine/turn0.js';
+import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
 import { checkoutFixture, writeFiles } from '../helpers/fixture.js';
+import { makeTrackedTempDir } from '../helpers/git-fixture.js';
 
 const KINDS = ['validator', 'normalizer', 'formatter', 'mapper', 'serializer', 'filter', 'scorer', 'partitioner', 'codec', 'sampler', 'projector', 'accumulator'];
 
@@ -83,4 +85,26 @@ describe('a prompt for a small edit to a named non-code file adds nothing', () =
     for (const [fixture, prompt] of cases) {
         test(fixture, async (t) => assert.equal((await answer(t, fixture, prompt)).trim(), '{}'));
     }
+});
+
+test('an edit lists a function once when a function nested in it matches too', async (t) => {
+    const root = makeTrackedTempDir(t);
+    writeFiles(root, {
+        'src/parcel.js': `export function weighParcel(parcel) {
+    const total = parcel.items.length;
+    function roundParcelWeight(weight) {
+        return Math.round(weight * 10) / 10;
+    }
+    return roundParcelWeight(total * parcel.unit);
+}
+`,
+        ...Object.fromEntries(['label', 'route', 'invoice', 'manifest'].map((name) => [`src/${name}.js`, `export function ${name}Parcel(parcel) {
+    return { ${name}: parcel.weight };
+}
+`])),
+    });
+    await buildGraph(root);
+    const pointers = queryPromptContext(root, 'fix the parcel weight so it rounds up to the next full unit').hits.map((hit) => hit.pointer);
+    assert.equal(pointers.filter((pointer) => pointer === 'src/parcel.js:L1-L7').length, 1, pointers.join('\n'));
+    assert.equal(new Set(pointers).size, 4, 'the next place takes the free slot');
 });

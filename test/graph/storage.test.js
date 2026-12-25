@@ -39,7 +39,7 @@ import { linkTestsForGraph } from "../../src/context/test-links.js";
 import { writeCards, writeIndex } from "../../src/graph/cards.js";
 
 describe("graph storage: locks, sessions, git history, schema and lock handoff", () => {
-const { makeTempDir, cleanup } = createTempTracker("plexer-wave1-");
+const { makeTempDir, cleanup } = createTempTracker("plexer-storage-");
 
 after(() => {
     closeSqliteStores();
@@ -47,7 +47,7 @@ after(() => {
     cleanup();
 });
 
-describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractors & Workspace Dispatch", () => {
+describe("storage, state, context caches, dirty cone, refresh, extractors and workspace dispatch", () => {
     it("auto-rebuilds older DBs cleanly, omits eager wiring.json, persists sites/confidence/embeddings, and enforces LRU caps", async () => {
         assert.ok(SQLITE_SCHEMA_VERSION >= 5);
         const dirs = [];
@@ -252,7 +252,7 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
         writeSession(sessRepo, "s2", { ok: 2 });
         assert.equal(existsSync(staleFile), true, "writeSession pruning must be throttled within 60s");
 
-        // Git history lives in the unified SQLite index (RA-048/VG-011), not a side JSON file
+        // Git history lives in the unified SQLite index, not a side JSON file
         const gitRepo = makeTempDir("git-hist-");
         writeFileSync(join(gitRepo, "a.js"), "export const a = 1;\n");
         initGitCommit(gitRepo);
@@ -737,9 +737,9 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
 });
 });
 
-describe("graph storage: review fixes", () => {
+describe("graph storage: incremental edits, isolation and workspaces", () => {
 function makeTempDir(prefix) {
-    return mkdtempSync(join(tmpdir(), `plexer-fix-${prefix}-`));
+    return mkdtempSync(join(tmpdir(), `plexer-graph-${prefix}-`));
 }
 
 function writeFiles(root, files) {
@@ -750,7 +750,7 @@ function writeFiles(root, files) {
     }
 }
 
-test("#2 & #3: incremental code->artifact edits, art.skipped cone preservation, and mount_link cleanup", async () => {
+test("incremental code->artifact edits, art.skipped cone preservation, and mount_link cleanup", async () => {
     const root = makeTempDir("art-inc");
     const outDir = contextDirFor(root);
     try {
@@ -781,7 +781,7 @@ test("#2 & #3: incremental code->artifact edits, art.skipped cone preservation, 
             "initial build has public/index.html -> src/ui.js mount_link",
         );
 
-        // #2 direct iterable support in extractCodeFileArtifactEdgesOnly
+        // direct iterable support in extractCodeFileArtifactEdgesOnly
         const setEdges = extractCodeFileArtifactEdgesOnly(root, loaded.nodes, new Set(["src/b.js"]), {
             repoFileSet: new Set(["data/config.json", "src/a.js", "src/b.js", "src/ui.js", "public/index.html"]),
             repoDirSet: new Set(["data", "src", "public"]),
@@ -791,7 +791,7 @@ test("#2 & #3: incremental code->artifact edits, art.skipped cone preservation, 
             "extractCodeFileArtifactEdgesOnly accepts Set input",
         );
 
-        // #3: edit src/a.js (pulls src/b.js into conePaths while art.skipped is true)
+        // edit src/a.js (pulls src/b.js into conePaths while art.skipped is true)
         writeFileSync(join(root, "src/a.js"), "export function alpha() { return 1; }\nexport function gamma() { return 2; }\n", "utf8");
         await buildGraph(root, { exportWiring: true });
         loaded = readGraphFromSqlite(outDir).graph;
@@ -805,7 +805,7 @@ test("#2 & #3: incremental code->artifact edits, art.skipped cone preservation, 
             "art.skipped cone rebuild preserves src/b.js -> data/config.json in wiring.json",
         );
 
-        // #2: body-only edit to src/a.js adding a new readFileSync("data/config.json")
+        // body-only edit to src/a.js adding a new readFileSync("data/config.json")
         writeFileSync(
             join(root, "src/a.js"),
             'import { readFileSync } from "node:fs";\nexport function alpha() { return readFileSync("data/config.json", "utf8").length; }\nexport function gamma() { return 2; }\n',
@@ -818,7 +818,7 @@ test("#2 & #3: incremental code->artifact edits, art.skipped cone preservation, 
             "incremental body-only edit persists newly added code->artifact edge",
         );
 
-        // #2 & #3: removing DOM mount from src/ui.js triggers artifact rescan AND cleans stale mount_link from SQLite + wiring.json
+        // removing DOM mount from src/ui.js triggers artifact rescan AND cleans stale mount_link from SQLite + wiring.json
         writeFileSync(join(root, "src/ui.js"), "export function mount() { return 42; }\n", "utf8");
         await buildGraph(root, { exportWiring: true });
         loaded = readGraphFromSqlite(outDir).graph;
@@ -834,7 +834,7 @@ test("#2 & #3: incremental code->artifact edits, art.skipped cone preservation, 
             "removed mount_link is deleted from wiring.json",
         );
 
-        // #2: re-adding DOM mount in src/ui.js detects DOM-mount indicator and restores mount_link
+        // re-adding DOM mount in src/ui.js detects DOM-mount indicator and restores mount_link
         writeFileSync(join(root, "src/ui.js"), 'export function mount() { return document.querySelector("[data-widget=\\"clock\\"]"); }\n', "utf8");
         await buildGraph(root, { exportWiring: true });
         loaded = readGraphFromSqlite(outDir).graph;
@@ -849,10 +849,10 @@ test("#2 & #3: incremental code->artifact edits, art.skipped cone preservation, 
     }
 });
 
-test("#23 & #24: Kotlin extension return types and Go NewX() cross-file interface factory upgrade", async () => {
+test("Kotlin extension return types and Go NewX() cross-file interface factory upgrade", async () => {
     await warmDepthGrammars(["kotlin", "go"]);
 
-    // #23: Kotlin extension function receiver must NOT be treated as return type
+    // Kotlin extension function receiver must NOT be treated as return type
     const ktSrc = [
         "class Foo { fun run() {} }",
         "class Baz { fun execute() {} }",
@@ -875,7 +875,7 @@ test("#23 & #24: Kotlin extension return types and Go NewX() cross-file interfac
         "x = f.toBaz(); x.execute() resolves through Foo.toBaz returnType to Baz.execute",
     );
 
-    // #24: Go cross-file NewStore() returning interface Storage upgrades s.Save()
+    // Go cross-file NewStore() returning interface Storage upgrades s.Save()
     const goFactory = [
         "package data",
         "type Storage interface {",
@@ -905,7 +905,7 @@ test("#23 & #24: Kotlin extension return types and Go NewX() cross-file interfac
     );
 });
 
-test("#25: ensureFreshChildren returns per-child drift and refreshNote avoids double-prefixing", async () => {
+test("ensureFreshChildren returns per-child drift and refreshNote avoids double-prefixing", async () => {
     const wsRoot = makeTempDir("refresh-ws");
     const childA = join(wsRoot, "repoA");
     try {
@@ -949,7 +949,7 @@ test("untyped calls consider dotted and exact methods together and ignore fields
     assert.deepEqual(targets(exact, dotted), []);
 });
 
-test("#26: CHA subtype reachability enforces fixture/bench isolation in monorepos and root+1-subpackage scopes", () => {
+test("CHA subtype reachability enforces fixture/bench isolation in monorepos and root+1-subpackage scopes", () => {
     const nodes = [
         { id: "packages/a/src/base.js", path: "packages/a/src/base.js", kind: "file", name: "base.js", span: "L1-L5", exported: true },
         { id: "packages/a/src/base.js#Base", path: "packages/a/src/base.js", kind: "class", name: "Base", span: "L1-L5", exported: true },
@@ -992,7 +992,7 @@ test("#26: CHA subtype reachability enforces fixture/bench isolation in monorepo
     );
 });
 
-test("#27: fixture opt-in via config.json includeDirs and buildGraph(onlyDirs) preserves targeted fixture files", async () => {
+test("fixture opt-in via config.json includeDirs and buildGraph(onlyDirs) preserves targeted fixture files", async () => {
     const root = makeTempDir("fixture-optin");
     const outDir = contextDirFor(root);
     try {
@@ -1026,7 +1026,7 @@ test("#27: fixture opt-in via config.json includeDirs and buildGraph(onlyDirs) p
     }
 });
 
-test("#44, #45 & #78: RO->RW handle upgrade with create:false, pre-Wave-1 v4 RO safety, and custom gramSize shingles", async () => {
+test("RO->RW handle upgrade with create:false, read-only safety of older v4 databases, and custom gramSize shingles", async () => {
     const root = makeTempDir("sqlite-ro");
     const outDir = contextDirFor(root);
     try {
@@ -1034,7 +1034,7 @@ test("#44, #45 & #78: RO->RW handle upgrade with create:false, pre-Wave-1 v4 RO 
         await buildGraph(root, { graphOnly: true });
         closeSqliteStores(outDir);
 
-        // #44: sqliteHasGraph caches a readOnly handle; recordFrictionEvent & flushWiringJsonIfDirty must upgrade it
+        // sqliteHasGraph caches a readOnly handle; recordFrictionEvent & flushWiringJsonIfDirty must upgrade it
         assert.equal(sqliteHasGraph(outDir), true);
         const recOk = recordFrictionEvent(outDir, { kind: "test_upgrade", command: "status", durationMs: 12 });
         assert.equal(recOk, true, "recordFrictionEvent upgrades cached RO handle even with create:false");
@@ -1045,7 +1045,7 @@ test("#44, #45 & #78: RO->RW handle upgrade with create:false, pre-Wave-1 v4 RO 
         const flushed = flushWiringJsonIfDirty(outDir);
         assert.equal(flushed, true, "flushWiringJsonIfDirty upgrades cached RO handle with create:false");
 
-        // #45: Drop Wave-1 additive tables to simulate pre-Wave-1 v4 DB, reopen readOnly, and query safely
+        // Drop the additive tables to simulate an older v4 DB, reopen readOnly, and query safely
         const rw = openSqliteStore(outDir, { create: false, readOnly: false });
         rw.db.exec("DROP TABLE IF EXISTS ast_shingles; DROP TABLE IF EXISTS health_findings; DROP TABLE IF EXISTS health_runs; DROP TABLE IF EXISTS friction_events;");
         closeSqliteStores(outDir);
@@ -1057,7 +1057,7 @@ test("#44, #45 & #78: RO->RW handle upgrade with create:false, pre-Wave-1 v4 RO 
         assert.deepEqual(getHealthFindings(ro, 1), []);
         assert.deepEqual(listFrictionEvents(ro), []);
 
-        // #78: computeNormalizedShingles honors custom gramSize (2, 3, 5)
+        // computeNormalizedShingles honors custom gramSize (2, 3, 5)
         const s3 = computeNormalizedShingles("return a;", { gramSize: 3 });
         const s3Dup = computeNormalizedShingles("return b;", { gramSize: 3 });
         assert.equal(s3.tokenCount, 3);
@@ -1073,7 +1073,7 @@ test("#44, #45 & #78: RO->RW handle upgrade with create:false, pre-Wave-1 v4 RO 
     }
 });
 
-test("#49 & #50: workspace multi-prefix opts.in stripping and renderFederatedCallersChild links/seenSpans", async () => {
+test("workspace multi-prefix opts.in stripping and renderFederatedCallersChild links/seenSpans", async () => {
     const ws = makeTempDir("workspace-multi");
     const repoA = join(ws, "repoA");
     const repoB = join(ws, "repoB");
@@ -1098,7 +1098,7 @@ test("#49 & #50: workspace multi-prefix opts.in stripping and renderFederatedCal
         await buildGraph(repoC, { graphOnly: true });
         writeWorkspace(ws, { children: ["repoA", "repoB", "repoC"] });
 
-        // #49: multi-prefix opts.in strips child prefixes and skips repoC
+        // multi-prefix opts.in strips child prefixes and skips repoC
         const grepRes = federateGrep(ws, undefined, "targetFn", { in: ["repoA/src", "repoB/lib"] }).result;
         const grepPaths = new Set(grepRes.groups.map((g) => g.path));
         assert.ok(grepPaths.has("repoA/src/mod.js"), "federateGrep matches repoA/src");
@@ -1110,7 +1110,7 @@ test("#49 & #50: workspace multi-prefix opts.in stripping and renderFederatedCal
         assert.ok(askRes.hits.some((h) => String(h.pointer ?? h.id ?? "").startsWith("repoB/lib/")));
         assert.equal(askRes.hits.some((h) => String(h.pointer ?? h.id ?? "").startsWith("repoC/")), false);
 
-        // #50: federateCallers forwards links: true and honors child-prefixed seenSpans
+        // federateCallers forwards links: true and honors child-prefixed seenSpans
         const shownTargetSpans = [];
         const callers1 = federateCallers(ws, undefined, "targetFn", {
             in: ["repoA/src", "repoB/lib"],
@@ -1139,7 +1139,7 @@ test("#49 & #50: workspace multi-prefix opts.in stripping and renderFederatedCal
     }
 });
 
-test("#62: incremental new symbol-less file and dynamic_load prefix invalidation", async () => {
+test("incremental new symbol-less file and dynamic_load prefix invalidation", async () => {
     const root = makeTempDir("inc-dyn");
     const outDir = contextDirFor(root);
     try {
@@ -1173,10 +1173,10 @@ test("#62: incremental new symbol-less file and dynamic_load prefix invalidation
     }
 });
 
-test("#65, #66, #67 & #80: Python relative importlib, CJS non-export require, Java visibility, and isWithinRoot symlink escape", async () => {
+test("Python relative importlib, CJS non-export require, Java visibility, and isWithinRoot symlink escape", async () => {
     await warmDepthGrammars(["python", "typescript", "java"]);
 
-    // #65: Python relative importlib.import_module ascends package levels
+    // Python relative importlib.import_module ascends package levels
     const pySrc = [
         "import importlib",
         'm = importlib.import_module("..sibling", package="pkg.a.b")',
@@ -1193,7 +1193,7 @@ test("#65, #66, #67 & #80: Python relative importlib, CJS non-export require, Ja
         "Python ..plugins.{name} with package=pkg.a.b resolves prefixDir to pkg.a.plugins.",
     );
 
-    // #66: Non-export obj.prop = require(...) must not emit reexports
+    // Non-export obj.prop = require(...) must not emit reexports
     const jsSrc = [
         "const config = {};",
         'config.db = require("./db");',
@@ -1216,7 +1216,7 @@ test("#65, #66, #67 & #80: Python relative importlib, CJS non-export require, Ja
         "module.exports = require() emits star reexports",
     );
 
-    // #67: Java public/protected fields, enum constants, and interface methods are exported
+    // Java public/protected fields, enum constants, and interface methods are exported
     const javaSrc = [
         "public class Demo {",
         "  public int pubField = 1;",
@@ -1240,7 +1240,7 @@ test("#65, #66, #67 & #80: Python relative importlib, CJS non-export require, Ja
     assert.equal(byName.get("RED")?.exported, true);
     assert.equal(byName.get("GREEN")?.exported, true);
 
-    // #80: isWithinRoot rejects non-existent paths under outbound symlinks and dangling symlinks
+    // isWithinRoot rejects non-existent paths under outbound symlinks and dangling symlinks
     const outer = makeTempDir("sym-outer");
     const repo = join(outer, "repo");
     const secretDir = join(outer, "secret");
@@ -1290,8 +1290,8 @@ async function withTmpDirAsync(prefix, fn) {
     }
 }
 
-describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Unification", () => {
-    it("Finding #2: unifies sensitive/secret path detection across paths.js, spans.js, and walkDir (git + filesystem)", () => {
+describe("graph, storage, retrieval and secret paths", () => {
+    it("unifies sensitive/secret path detection across paths.js, spans.js, and walkDir (git + filesystem)", () => {
         assert.strictEqual(isSensitivePathFromPaths, isSensitivePathFromSpans);
         for (const seg of [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud"]) {
             assert.equal(SENSITIVE_DIR_SEGMENTS.has(seg), true, `SENSITIVE_DIR_SEGMENTS missing ${seg}`);
@@ -1335,7 +1335,7 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         };
 
         // 1) Non-git filesystem walker
-        withTmpDir("plexer-w1-sec-fs-", (root) => {
+        withTmpDir("plexer-sec-fs-", (root) => {
             seedRepo(root);
             const rels = walkDir(root, [".aws", ".ssh"]).map((p) => p.slice(root.length + 1).replace(/\\/g, "/"));
             assert.ok(rels.includes("src/app.js"));
@@ -1348,7 +1348,7 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         });
 
         // 2) Git-backed walker (git ls-files)
-        withTmpDir("plexer-w1-sec-git-", (root) => {
+        withTmpDir("plexer-sec-git-", (root) => {
             runGit(root, ["init"]);
             seedRepo(root);
             const rels = walkDir(root, [".aws", ".ssh"]).map((p) => p.slice(root.length + 1).replace(/\\/g, "/"));
@@ -1362,13 +1362,13 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         });
     });
 
-    it("Finding #9: poolReadBlocksToBudget preserves --hashes anchors and source lines without undefined", () => {
+    it("poolReadBlocksToBudget preserves --hashes anchors and source lines without undefined", () => {
         assert.equal(hasInlinedLine("12: const a = 1;", 12), true);
         assert.equal(hasInlinedLine("12#af: const a = 1;", 12), true);
         assert.equal(hasInlinedLine("L12#09: const a = 1;", 12), true);
         assert.equal(hasInlinedLine("13#af: const a = 1;", 12), false);
 
-        withTmpDir("plexer-w1-hashes-pool-", (root) => {
+        withTmpDir("plexer-hashes-pool-", (root) => {
             mkdirSync(join(root, "src"), { recursive: true });
             const mkLines = (tag, count) =>
                 Array.from({ length: count }, (_, i) => `export const ${tag}_${i + 1} = "${"x".repeat(45)}_${i + 1}";`).join("\n") + "\n";
@@ -1392,8 +1392,8 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         });
     });
 
-    it("Finding #10: semantic embedding and the search index survive vanished source files cleanly", async () => {
-        await withTmpDirAsync("plexer-w1-vanished-", async (root) => {
+    it("semantic embedding and the search index survive vanished source files cleanly", async () => {
+        await withTmpDirAsync("plexer-vanished-", async (root) => {
             mkdirSync(join(root, "src"), { recursive: true });
             const keptPath = join(root, "src", "kept.js");
             const gonePath = join(root, "src", "gone.js");
@@ -1420,8 +1420,8 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         });
     });
 
-    it("Finding #11 + Q2: buildGraph wires SQLite git history, ask() accepts several folders, and git history evicts syncedHeadCache on cache clear", async () => {
-        await withTmpDirAsync("plexer-w1-git-wired-", async (root) => {
+    it("buildGraph wires SQLite git history, ask() accepts several folders, and git history evicts syncedHeadCache on cache clear", async () => {
+        await withTmpDirAsync("plexer-git-wired-", async (root) => {
             mkdirSync(join(root, "src", "net"), { recursive: true });
             mkdirSync(join(root, "src", "db"), { recursive: true });
             mkdirSync(join(root, "src", "other"), { recursive: true });
@@ -1476,10 +1476,10 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         });
     });
 
-    it("Finding #20: grepGraph blocks parent-dir symlink swaps", async () => {
+    it("grepGraph blocks parent-dir symlink swaps", async () => {
         // grepGraph safe-path cache blocks parent directory symlink swap on long-lived graph
         if (process.platform !== "win32") {
-            await withTmpDirAsync("plexer-w1-grep-symlink-", async (outer) => {
+            await withTmpDirAsync("plexer-grep-symlink-", async (outer) => {
                 const repo = join(outer, "repo");
                 const outside = join(outer, "outside");
                 mkdirSync(join(repo, "src", "sub"), { recursive: true });
@@ -1505,8 +1505,8 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         }
     });
 
-    it("Finding #21: worktree SQLite bootstrap uses VACUUM INTO on non-empty WAL and validates via PRAGMA quick_check", async () => {
-        await withTmpDirAsync("plexer-w1-worktree-wal-", async (outer) => {
+    it("worktree SQLite bootstrap uses VACUUM INTO on non-empty WAL and validates via PRAGMA quick_check", async () => {
+        await withTmpDirAsync("plexer-worktree-wal-", async (outer) => {
             const parent = join(outer, "parent");
             const wt = join(outer, "wt");
             mkdirSync(join(parent, "src"), { recursive: true });
@@ -1549,7 +1549,7 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         });
     });
 
-    it("Q1 & Q3: verified-fixes.js is deleted and makeContractKey dead export is removed from contract-facts.js", () => {
+    it("verified-fixes.js is deleted and makeContractKey dead export is removed from contract-facts.js", () => {
         assert.equal(existsSync(join(REPO_ROOT, "src", "storage", "verified-fixes.js")), false);
         assert.equal("makeContractKey" in contractFacts, false);
     });
@@ -1558,7 +1558,7 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
 
 describe("graph storage: design decisions", () => {
 function makeTempDir(prefix) {
-    return mkdtempSync(join(tmpdir(), `plexer-q-${prefix}-`));
+    return mkdtempSync(join(tmpdir(), `plexer-design-${prefix}-`));
 }
 
 function writeFiles(root, files) {
@@ -1569,7 +1569,7 @@ function writeFiles(root, files) {
     }
 }
 
-test("Q12: unwired worktree-delta overlay API is removed while prepareWorktreeDeltaIndex still bootstraps linked worktrees", async () => {
+test("unwired worktree-delta overlay API is removed while prepareWorktreeDeltaIndex still bootstraps linked worktrees", async () => {
     assert.equal("worktreeDeltaDbPath" in worktreeMod, false, "worktreeDeltaDbPath must be removed");
     assert.equal("writeWorktreeDeltaOverlay" in worktreeMod, false, "writeWorktreeDeltaOverlay must be removed");
     assert.equal("readWorktreeOverlayGraph" in worktreeMod, false, "readWorktreeOverlayGraph must be removed");
@@ -1605,7 +1605,7 @@ test("Q12: unwired worktree-delta overlay API is removed while prepareWorktreeDe
         const parentDb = sqliteStorePath(contextDirFor(parent));
         const parentMtime = statSync(parentDb).mtimeMs;
 
-        git(parent, ["worktree", "add", "-q", "-b", "wt-q12", wtRoot]);
+        git(parent, ["worktree", "add", "-q", "-b", "wt-linked", wtRoot]);
         writeFileSync(join(wtRoot, "src/c.js"), "export function gamma() { return 3; }\n", "utf8");
 
         const prep = worktreeMod.prepareWorktreeDeltaIndex(wtRoot, { computeDelta: true });
@@ -1626,7 +1626,7 @@ test("Q12: unwired worktree-delta overlay API is removed while prepareWorktreeDe
     }
 });
 
-test("Q13a: modules.js drops dead hasConcepts/labelOf scaffolding and PHP require/include extraction works without unreachable handler", async () => {
+test("modules.js drops dead hasConcepts/labelOf scaffolding and PHP require/include extraction works without unreachable handler", async () => {
     const idx = moduleIndex("/unused");
     assert.equal("hasConcepts" in idx, false, "dead hasConcepts property removed");
     assert.equal("labelOf" in idx, false, "dead labelOf property removed");
@@ -1651,7 +1651,7 @@ test("Q13a: modules.js drops dead hasConcepts/labelOf scaffolding and PHP requir
     assert.ok(importSpecs.includes("./helpers.php"), `expected ./helpers.php import, got ${JSON.stringify(importSpecs)}`);
 });
 
-test("Q15: linkTestsForGraph excludes CHA interface_dispatch edges while retaining extracted call/import test links", () => {
+test("linkTestsForGraph excludes CHA interface_dispatch edges while retaining extracted call/import test links", () => {
     const graph = {
         nodes: [
             { id: "src/service.ts", path: "src/service.ts", kind: "file", name: "service.ts" },
@@ -1688,7 +1688,7 @@ test("Q15: linkTestsForGraph excludes CHA interface_dispatch edges while retaini
     );
 });
 
-test("Q16: multiline HTML elements extract mount_link anchors while script/style bodies are ignored", async () => {
+test("multiline HTML elements extract mount_link anchors while script/style bodies are ignored", async () => {
     const root = makeTempDir("html-multiline");
     const outDir = contextDirFor(root);
     try {
@@ -1744,7 +1744,7 @@ test("Q16: multiline HTML elements extract mount_link anchors while script/style
     }
 });
 
-test("Q21a: writeCards and listExistingCards normalize relative outDir without self-pruning written cards", () => {
+test("writeCards and listExistingCards normalize relative outDir without self-pruning written cards", () => {
     const tmpBase = makeTempDir("cards-rel");
     const absOut = join(tmpBase, "cards-out");
     const relOut = relative(process.cwd(), absOut);

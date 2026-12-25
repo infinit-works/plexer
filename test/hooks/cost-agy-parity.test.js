@@ -45,7 +45,7 @@ function makeTempDir(prefix) {
     return mkdtempSync(join(tmpdir(), prefix));
 }
 
-describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
+describe('cost, daemon, exec, search rewrite and Luau', () => {
     it('forwards AUTO_ELIGIBLE_RE commands, shell-edit verbs, and middleware envFlags through plexer-hook-run.sh -> plexer-hook-client.cjs Node launcher', async (t) => {
         if (process.platform === 'win32') {
             t.skip('POSIX only');
@@ -324,7 +324,7 @@ describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
         }
     });
 
-    it('fixes antiDoublePayTurn0 crux regex, bounds pinned formatRetrieval cap, and caps handleTurn0Hook outer output', async () => {
+    it('fixes antiDoublePay on a truncated second excerpt, bounds pinned formatRetrieval cap, and caps handleTurn0Hook outer output', async () => {
         const repo = makeTempDir('plexer-adp-');
         try {
             mkdirSync(join(repo, 'src'), { recursive: true });
@@ -339,13 +339,13 @@ describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
             ];
             const hitsOn = makeHits();
             inlineSource(repo, hitsOn, graph, false, 'primaryFn secondaryBig', {
-                dropHeavyOmissionOverLines: 75, editEnvelope: true, maxHitsToInline: 3, maxSourceBytes: 3600, antiDoublePay: true,
+                editEnvelope: true, maxHitsToInline: 3, maxSourceBytes: 1200, antiDoublePay: true,
             });
-            assert.equal(hitsOn[1].code, undefined, 'antiDoublePay must drop heavily truncated secondary excerpt matching crux marker');
+            assert.equal(hitsOn[1].code, undefined, 'antiDoublePay must drop heavily truncated secondary excerpt');
 
             const hitsOff = makeHits();
             inlineSource(repo, hitsOff, graph, false, 'primaryFn secondaryBig', {
-                dropHeavyOmissionOverLines: 75, editEnvelope: true, maxHitsToInline: 3, maxSourceBytes: 3600, antiDoublePay: false,
+                editEnvelope: true, maxHitsToInline: 3, maxSourceBytes: 1200, antiDoublePay: false,
             });
             assert.ok(typeof hitsOff[1].code === 'string' && hitsOff[1].code.length > 0, 'disabling antiDoublePay preserves secondary excerpt');
 
@@ -489,7 +489,7 @@ describe('P0 Cost, Daemon, Exec, Search Rewrite & Luau Fixes', () => {
     });
 });
 
-describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
+describe('AGY unification, multi-harness parity and output size', () => {
     it('unifies compaction reset across spans, CHECKPOINT transcript, and turn0 while preserving workingSet', () => {
         const empty = emptyAgySession();
         assert.equal('nudges' in empty, false, 'dead nudges field removed from emptyAgySession');
@@ -603,10 +603,10 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
     });
 
     it('gates AGY mid-loop hints, skips redundant symbols when seen in full, fixes orientation gate, antigravity-cli setup, statusline, MCP code-mode, and cleanups', async () => {
-        const repo = makeTempDir('plexer-p2-');
+        const repo = makeTempDir('plexer-agy-');
         const fakeHome = makeTempDir('plexer-home-cli-');
-        const sidAgy = `p2-agy-${process.pid}-${Date.now()}`;
-        const sidGem = `p2-gem-${process.pid}-${Date.now()}`;
+        const sidAgy = `agy-parity-${process.pid}-${Date.now()}`;
+        const sidGem = `gem-parity-${process.pid}-${Date.now()}`;
         try {
             mkdirSync(join(repo, 'src'), { recursive: true });
             writeFileSync(join(repo, 'README.md'), '# Readme\n');

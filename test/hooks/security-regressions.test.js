@@ -7,9 +7,6 @@ import { makeTempDir } from '../helpers/surface-helpers.js';
 import { buildGraph } from '../../src/graph/build.js';
 import { locateSwarmRoster } from '../../src/hooks/agy/context-graph.js';
 import {
-    COMPACT_HOOK_BUDGETS,
-    HIGH_HOOK_BUDGETS,
-    HOOK_BUDGETS,
     resolveBudgetTier,
     resolveHookBudgets,
 } from '../../src/hooks/prompt/budget.js';
@@ -40,11 +37,7 @@ describe('Hooks security & neutral-tier parity regressions (HH-001, HH-008, HH-0
         assert.equal(resolveBudgetTier({ modelName: 'frontier-a-high' }, { qualityProfile: 'compact' }), 'compact');
         assert.equal(resolveBudgetTier({ modelName: 'frontier-a-high' }, { qualityProfile: 'auto' }), 'high');
 
-        assert.equal(resolveHookBudgets({ budgetTier: 'compact' }), COMPACT_HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ budgetTier: 'default' }), HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ budgetTier: 'high' }), HIGH_HOOK_BUDGETS);
-        assert.ok(COMPACT_HOOK_BUDGETS.editTotalBytes < HOOK_BUDGETS.editTotalBytes);
-        assert.ok(HOOK_BUDGETS.editTotalBytes < HIGH_HOOK_BUDGETS.editTotalBytes);
+        assert.deepEqual(['compact', 'default', 'high'].map((budgetTier) => resolveHookBudgets({ budgetTier }).editTotalBytes), [3800, 5000, 7200]);
     });
 
     it('applies inlineCoupledEditContext identically across Claude and non-Claude edit prompts (HH-009)', async (t) => {

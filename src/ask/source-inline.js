@@ -3,7 +3,6 @@
  * and Turn-0 edit-envelope context packing for `plexer ask` (`src/ask/source-inline.js`).
  */
 import { isFileLikeNode } from "../util/fs.js";
-import { isTestPath } from "../util/paths.js";
 import { fileReader, parseSpan } from "../util/spans.js";
 import { extractLiterals, stemToken, tokenize, tokenizeExact } from "./tokenize.js";
 import {
@@ -28,20 +27,11 @@ function createInlineState(root, graph, full, query, opts) {
         shownPointers,
         inlinedLinesByPath: opts.seenPointers ? (opts.seenPointers._inlinedLinesByPath ??= new Map()) : new Map(),
         constsByPath: new Map(), qTerms, qStems,
-        qExactCode: opts.qExactCode instanceof Set ? opts.qExactCode : new Set(tokenizeExact(query)),
-        qLiterals: opts.qLiterals instanceof Set ? opts.qLiterals : new Set(extractLiterals(query)),
-        query,
+        qExactCode: new Set(tokenizeExact(query)),
+        qLiterals: new Set(extractLiterals(query)),
         full, opts,
         isMultiQuery: Boolean(opts.maxHitsToInline && opts.maxHitsToInline <= 2),
         editEnvelope: Boolean(opts.editEnvelope),
-        maxTopSpanLines: Number.isFinite(Number(opts.maxTopSpanLines)) && Number(opts.maxTopSpanLines) > 0 ? Math.floor(Number(opts.maxTopSpanLines)) : null,
-        maxSecondarySpanLines: Number.isFinite(Number(opts.maxSecondarySpanLines)) && Number(opts.maxSecondarySpanLines) > 0 ? Math.floor(Number(opts.maxSecondarySpanLines)) : null,
-        maxSubQuerySpanLines: Number.isFinite(Number(opts.maxSubQuerySpanLines)) && Number(opts.maxSubQuerySpanLines) > 0 ? Math.floor(Number(opts.maxSubQuerySpanLines)) : null,
-        maxDominantSpanLines: Number.isFinite(Number(opts.maxDominantSpanLines)) && Number(opts.maxDominantSpanLines) > 0 ? Math.floor(Number(opts.maxDominantSpanLines)) : null,
-        bypassCruxUnderLines: Number.isFinite(Number(opts.bypassCruxUnderLines)) && Number(opts.bypassCruxUnderLines) > 0 ? Math.floor(Number(opts.bypassCruxUnderLines)) : 0,
-        includeDirectCallers: Boolean(opts.includeDirectCallers),
-        dropHeavyOmissionOverLines: Number.isFinite(Number(opts.dropHeavyOmissionOverLines)) && Number(opts.dropHeavyOmissionOverLines) > 0 ? Math.floor(Number(opts.dropHeavyOmissionOverLines)) : 0,
-        zeroReserveUnderLines: Number.isFinite(Number(opts.zeroReserveUnderLines)) && Number(opts.zeroReserveUnderLines) > 0 ? Math.floor(Number(opts.zeroReserveUnderLines)) : 0,
         explicitMaxBytes: opts.maxSourceBytes !== undefined && Number.isFinite(Number(opts.maxSourceBytes)),
         wantsCallSites: Boolean(opts.wantsCallSites) || WANTS_CALL_SITES_RE.test(query),
         maxHitsToInline: opts.maxHitsToInline ?? SOURCE_TOP_HITS,
@@ -50,18 +40,12 @@ function createInlineState(root, graph, full, query, opts) {
     };
 }
 
-const BUG_DIAGNOSIS_QUERY_RE = /\b(?:fail|fails|failing|error|bug|crash|exception|unbalanced|incorrect|wrong|broken|defect|regression)\b/i;
-
 function expandPrimaryHitHelpers(i, meta, hits, state) {
     const { h, node, s, lines } = meta;
     if (!node || isFileLikeNode(node) || !lines || !h.code) return;
     const isTinyType = isTypeKind(node.kind) && meta.spanLen <= 12;
-    const preferDownstream = !state.wantsCallSites && BUG_DIAGNOSIS_QUERY_RE.test(state.query ?? "");
-    const directCallers = (state.includeDirectCallers && i === 0 && !state.editEnvelope && !preferDownstream && meta.spanLen <= 50)
-        ? (state.srcIdx.inCallsById.get(node.id) ?? []).filter((cid) => !isTestPath(state.srcIdx.byId.get(cid)?.path ?? ""))
-        : [];
     if (state.totalInlinedBytes < state.maxTotalBytes + (isTinyType ? 1400 : 0)) {
-        const cands = collectSameFileCandidatesForHit(meta, i, state.srcIdx, state.shownPointers, state.qTerms, state.qStems, state.wantsCallSites, directCallers.length >= 1 && directCallers.length <= 3);
+        const cands = collectSameFileCandidatesForHit(meta, i, state.srcIdx, state.shownPointers, state.qTerms, state.qStems, state.wantsCallSites);
         if (cands.size) {
             const scored = [];
             for (const c of cands.values()) {

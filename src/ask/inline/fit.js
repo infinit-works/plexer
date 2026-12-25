@@ -6,7 +6,7 @@ import { isTestPath, pushMap } from "../../util/paths.js";
 import { LINE_PREFIX_RE, needlesForName, parseSpan, referenceLines, spanRange } from "../../util/spans.js";
 import { MAX_CONTIGUOUS_SECONDARY_LINES, MAX_CONTIGUOUS_TOP_LINES, MAX_CRUX_LINES, MAX_SPAN_LINES, sliceContiguousEditWindow, sliceSpan, synthesizeCrux } from "../crux.js";
 import { tokenize } from "../tokenize.js";
-import { ANY_TRUNCATION_RE, HEADER_RE, HEAVY_OMISSION_RE, getInEdgesOf, prependMatchingFileConstants } from "./constants.js";
+import { ANY_TRUNCATION_RE, HEADER_RE, getInEdgesOf, prependMatchingFileConstants } from "./constants.js";
 
 function collectCallersIntoQueue(inEdges, activeCallers, seenRel, byId, maxLen, viaNode, acceptCaller) {
     for (const e of inEdges ?? []) {
@@ -208,70 +208,35 @@ export function dedupeSubsequentInlinedHits(hits, afterHitRef, state) {
     }
 }
 
-function isAntiDoublePayEnabled(opts) {
-    if (opts?.antiDoublePay === false || opts?.antiDoublePayTurn0 === false) return false;
-    if (opts?.antiDoublePay === true || opts?.antiDoublePayTurn0 === true) return true;
-    return process.env.PLEXER_NO_ANTI_DOUBLE_PAY !== "1";
-}
+const isAntiDoublePayEnabled = (opts) => opts?.antiDoublePay ?? process.env.PLEXER_NO_ANTI_DOUBLE_PAY !== "1";
 
 function buildPrimaryHitRenderParams(hits, node, spanLen, effSpanLen, state) {
-    const {
-        opts, isMultiQuery, editEnvelope, inlinedHitCount, totalInlinedBytes, maxTotalBytes,
-        maxTopSpanLines, maxSecondarySpanLines, maxSubQuerySpanLines, maxDominantSpanLines,
-    } = state;
-    const isSubSec = isMultiQuery && (opts.subQueryIndex ?? 0) > 0;
-    const isDomTop = !isSubSec && inlinedHitCount === 0 && (hits.length === 1 || (hits[0]?.score ?? 0) >= 1.15 * (hits[1]?.score ?? 0) || opts.maxHitsToInline === 1);
+    const { opts, isMultiQuery, editEnvelope, inlinedHitCount, totalInlinedBytes, maxTotalBytes } = state;
     const isTopOrAfterTiny = inlinedHitCount === 0 || (editEnvelope && totalInlinedBytes < 500);
-    const adp = isAntiDoublePayEnabled(opts);
-    const remBytes = Math.max(0, maxTotalBytes - totalInlinedBytes);
     let maxContiguous;
     if (isTopOrAfterTiny) {
-        if (editEnvelope) {
-            if (maxTopSpanLines !== null) {
-                const envCap = adp && !isMultiQuery ? maxTopSpanLines : Math.min(maxTopSpanLines, 80);
-                maxContiguous = effSpanLen <= envCap ? envCap : (isMultiQuery ? Math.min(maxTopSpanLines, 56) : Math.min(maxTopSpanLines, 78));
-            } else {
-                maxContiguous = effSpanLen <= 56 ? 56 : (isMultiQuery ? 44 : 52);
-            }
-        } else if (isSubSec) {
-            maxContiguous = maxSubQuerySpanLines ?? 30;
-        } else if (isDomTop) {
-            const domCap = maxDominantSpanLines ?? 80;
-            maxContiguous = maxDominantSpanLines !== null && adp && effSpanLen <= domCap ? domCap : Math.min(domCap, 95);
-        } else if (isMultiQuery) {
-            maxContiguous = maxTopSpanLines !== null ? Math.min(maxTopSpanLines, 60) : 60;
-        } else if (maxTopSpanLines !== null) {
-            maxContiguous = adp && effSpanLen <= maxTopSpanLines ? maxTopSpanLines : Math.min(maxTopSpanLines, 75);
-        } else {
-            maxContiguous = MAX_CONTIGUOUS_TOP_LINES;
-        }
+        const isDominant = hits.length === 1 || (hits[0]?.score ?? 0) >= 1.15 * (hits[1]?.score ?? 0) || opts.maxHitsToInline === 1;
+        if (editEnvelope) maxContiguous = effSpanLen <= 56 ? 56 : isMultiQuery ? 44 : 52;
+        else maxContiguous = isDominant ? 80 : isMultiQuery ? 60 : MAX_CONTIGUOUS_TOP_LINES;
     } else {
-        const baseSec = maxSecondarySpanLines ?? MAX_CONTIGUOUS_SECONDARY_LINES;
-        const secCap = Number.isFinite(remBytes) && remBytes < 1200 ? Math.min(24, baseSec) : baseSec;
-        maxContiguous = editEnvelope
-            ? (maxSecondarySpanLines !== null ? (effSpanLen <= baseSec ? baseSec : Math.max(Math.min(44, baseSec), secCap)) : (effSpanLen <= secCap ? secCap : 34))
-            : secCap;
+        maxContiguous = maxTotalBytes - totalInlinedBytes < 1200 ? 24 : MAX_CONTIGUOUS_SECONDARY_LINES;
+        if (editEnvelope && effSpanLen > maxContiguous) maxContiguous = 34;
     }
-    const maxCrux = isFileLikeNode(node) ? (spanLen > 200 ? 22 : 16) : inlinedHitCount !== 0 ? 18 : editEnvelope ? 26 : isSubSec ? 16 : (isMultiQuery ? 28 : MAX_CRUX_LINES);
+    const maxCrux = isFileLikeNode(node) ? (spanLen > 200 ? 22 : 16) : inlinedHitCount !== 0 ? 18 : editEnvelope ? 26 : isMultiQuery ? 28 : MAX_CRUX_LINES;
     return { isTopOrAfterTiny, maxSpan: inlinedHitCount < 2 ? MAX_SPAN_LINES : 40, maxContiguous, maxCrux };
 }
 
 function shouldDropAntiDoublePayExcerpt(code, effSpanLen, state) {
-    if (!isAntiDoublePayEnabled(state.opts) || state.inlinedHitCount <= 0 || state.full) return false;
-    if (state.dropHeavyOmissionOverLines > 0 && effSpanLen > state.dropHeavyOmissionOverLines && HEAVY_OMISSION_RE.test(code)) return true;
-    if (ANY_TRUNCATION_RE.test(code)) {
-        let emitted = 0;
-        for (const line of String(code ?? "").split("\n")) if (LINE_PREFIX_RE.test(line)) emitted++;
-        if (emitted < 35 && effSpanLen > Math.max(45, emitted + 15)) return true;
-    }
-    return false;
+    if (!isAntiDoublePayEnabled(state.opts) || state.inlinedHitCount <= 0 || state.full || !ANY_TRUNCATION_RE.test(code)) return false;
+    const emitted = code.split("\n").filter((line) => LINE_PREFIX_RE.test(line)).length;
+    return emitted < 35 && effSpanLen > Math.max(45, emitted + 15);
 }
 
 function fitPrimaryCodeWithinBudget(code, state, { lines, s, effStart, effEnd, hitQTerms, isTopOrAfterTiny }) {
-    const { full, editEnvelope, isMultiQuery, maxHitsToInline, maxTotalBytes, explicitMaxBytes, zeroReserveUnderLines, qStems } = state;
+    const { full, editEnvelope, isMultiQuery, maxHitsToInline, maxTotalBytes, explicitMaxBytes, qStems } = state;
     const effSpanLen = effEnd - effStart + 1;
     const helperReserve = state.inlinedHitCount > 0
-        ? ((editEnvelope || (zeroReserveUnderLines > 0 && effSpanLen <= zeroReserveUnderLines)) && effSpanLen <= MAX_CONTIGUOUS_SECONDARY_LINES ? 0
+        ? (editEnvelope && effSpanLen <= MAX_CONTIGUOUS_SECONDARY_LINES ? 0
             : (isMultiQuery && maxHitsToInline >= 2 && state.inlinedHitCount === 1 ? 250 : Math.min(950, Math.floor(maxTotalBytes * 0.28))))
         : 0;
     const effectiveBudget = !explicitMaxBytes && isTopOrAfterTiny && editEnvelope && effSpanLen <= 52 ? Math.max(maxTotalBytes, 2550) : maxTotalBytes - helperReserve;
@@ -296,8 +261,7 @@ export function inlinePrimaryHitSpan(h, hitIdx, hits, state) {
     if (state.inlinedHitCount >= effMaxHits || state.totalInlinedBytes >= maxTotalBytes) return;
     const rawSpan = parseSpan(h.pointer) ?? (fileSpanByPath.has(h.pointer) ? parseSpan(`${h.pointer}:${fileSpanByPath.get(h.pointer)}`) : null);
     if (!rawSpan) return;
-    const rawSpanLen = rawSpan.end - rawSpan.start + 1;
-    if (!full && !editEnvelope && !(state.bypassCruxUnderLines > 0 && rawSpanLen <= state.bypassCruxUnderLines)) {
+    if (!full && !editEnvelope) {
         const crux = cruxByPointer.get(h.pointer);
         if (crux) {
             const cruxCode = `${crux}\n… (excerpt — full definition at ${h.pointer}; rerun with --full)`;

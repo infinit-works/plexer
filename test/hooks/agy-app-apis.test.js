@@ -100,7 +100,7 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
         assert.equal(canSeedGraph(remoteRepo), false);
     });
 
-    it('resolves multi-root workspacePaths, routes PreToolUse/PostToolUse, and fuses cross-repo Turn-0 results with RRF', async () => {
+    it('resolves multi-root workspacePaths, routes PreToolUse/PostToolUse, and merges Turn-0 results across repos', async () => {
         const repoA = await buildSampleRepo('plexer-test-w2-wsA-', {
             'src/authService.js': [
                 'export function validateSessionToken(token) {',

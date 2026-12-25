@@ -819,7 +819,7 @@ function hasSubstantialLexicalRetrieval(ask, explicitPathMatch, rawPrompt = '') 
     }
     if (topBare && GENERIC_MEMBER_NAMES.has(topBare) && !explicitPathMatch && strong < 0.25 && broad < 0.35) return false;
     if (ask.confidenceTier === 'high' && broad >= 0.55 && (topHit?.score ?? 0) >= 0.6 && (ask.hits?.length ?? 0) >= 2) return true;
-    if (ask.confidenceTier === 'high' && strong >= 0.10 && broad >= 0.14 && (topHit?.score ?? 0) >= 0.85 && (ask.hits?.length ?? 0) >= 2 && (ask.hits[1]?.score ?? 0) >= 0.5) {
+    if (ask.confidenceTier === 'high' && strong >= 0.10 && broad >= 0.14 && (ask.hits?.length ?? 0) >= 2 && (ask.hits[1]?.score ?? 0) >= 0.5) {
         const dirOf = (p) => { const f = String(p ?? '').split(':')[0].replace(/\\/g, '/'); const idx = f.lastIndexOf('/'); return idx > 0 ? f.slice(0, idx) : ''; };
         const d0 = dirOf(topHit?.pointer);
         if (d0 && ask.hits.slice(1, 4).some((h) => (h?.score ?? 0) >= 0.5 && dirOf(h?.pointer) === d0)) return true;

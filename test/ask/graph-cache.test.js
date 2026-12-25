@@ -4,10 +4,10 @@ import { askSourceLinesCache, graphCacheMatches, graphCacheStamp, setHiddenProps
 import { markdownFence } from "../../src/ask/text-helpers.js";
 import { invalidateGraphCaches } from "../../src/context/graph-store.js";
 
-describe("ask-cache: graph stamps and helpers", () => {
+describe("graph-cache: graph stamps and helpers", () => {
     it("clearing one repository keeps the shared source lines, clearing all drops them", () => {
         askSourceLinesCache.set("src/x.js", ["x"]);
-        invalidateGraphCaches("/tmp/plexer-ask-cache-a");
+        invalidateGraphCaches("/tmp/plexer-graph-cache-a");
         assert.equal(askSourceLinesCache.has("src/x.js"), true);
         invalidateGraphCaches();
         assert.equal(askSourceLinesCache.size, 0);

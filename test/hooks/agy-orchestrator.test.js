@@ -13,9 +13,6 @@ import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
 import {
-    DEFAULT_NARROW_HOOK_BUDGETS,
-    HIGH_HOOK_BUDGETS,
-    HOOK_BUDGETS,
     isExtraHighEffortInput,
     isHighOrExtraHighEffortInput,
     isOrchestratorInput,
@@ -62,13 +59,13 @@ describe("Antigravity orchestrator support", () => {
         assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-a-xhigh" }), true);
         assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-a-medium" }), false);
         assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-b-low" }), false);
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" } }), HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-xhigh" } }), HIGH_HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" }, narrowPrompt: true }), DEFAULT_NARROW_HOOK_BUDGETS);
-        assert.equal(HIGH_HOOK_BUDGETS.editTotalBytes, 7200);
-        assert.equal(HIGH_HOOK_BUDGETS.qaMergedBytes, 7600);
-        assert.equal(resolveHookBudgets({ input: { modelName: "claude-sonnet-5-5-high" } }), HIGH_HOOK_BUDGETS, "tiers are vendor-neutral");
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-b-xhigh" } }), HIGH_HOOK_BUDGETS);
+        const high = resolveHookBudgets({ input: { modelName: "frontier-a-xhigh" } });
+        assert.equal(high.editTotalBytes, 7200);
+        assert.equal(high.qaMergedBytes, 7600);
+        assert.equal(resolveHookBudgets({ input: { modelName: "claude-sonnet-5-5-high" } }), high, "tiers are vendor-neutral");
+        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-b-xhigh" } }), high);
+        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" } }).editTotalBytes, 5000);
+        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" }, narrowPrompt: true }).editTotalBytes, 3600);
     });
 
     it("handles <USER_SETTINGS_CHANGE>, [plan review] SYSTEM_MESSAGE, PLANNER_RESPONSE switches, and CHECKPOINT compaction", () => {

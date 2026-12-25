@@ -3,7 +3,6 @@
  */
 import { basename } from "node:path";
 import { isFileLikeNode } from "../../util/fs.js";
-import { isTestPath } from "../../util/paths.js";
 import { hasInlinedLine, parseSpan } from "../../util/spans.js";
 import { sliceSpan, synthesizeCrux } from "../crux.js";
 import { stemToken, tokenize } from "../tokenize.js";
@@ -13,7 +12,7 @@ import {
 } from "./constants.js";
 import { isSpanFullyInlined, recordInlinedCode } from "./fit.js";
 
-function addGraphHelperNeighbours(fromId, hop, allowCallers, viaTinyCallee, node, sPath, srcIdx, shownPointers, sameFileCands, allowCrossCallers = false) {
+function addGraphHelperNeighbours(fromId, hop, allowCallers, viaTinyCallee, node, sPath, srcIdx, shownPointers, sameFileCands) {
     const outIds = srcIdx.outCallsById.get(fromId) ?? [];
     const inIds = allowCallers ? (srcIdx.inCallsById.get(fromId) ?? []) : [];
     for (const nid of [...outIds, ...inIds]) {
@@ -21,10 +20,10 @@ function addGraphHelperNeighbours(fromId, hop, allowCallers, viaTinyCallee, node
         const nn = srcIdx.byId.get(nid);
         if (!nn || isFileLikeNode(nn)) continue;
         const isSameFile = nn.path === sPath, isCallee = outIds.includes(nid);
-        if (!isSameFile && !isCallee && !(allowCrossCallers && hop === 1 && !isTestPath(nn.path))) continue;
+        if (!isSameFile && !isCallee) continue;
         const ptr = `${nn.path}:${nn.span}`;
         if (shownPointers.has(ptr)) continue;
-        sameFileCands.set(nid, { node: nn, ptr, hop, isSameFile, isCallee, allowCrossCaller: Boolean(allowCrossCallers && !isCallee && hop === 1), viaTinyCallee: viaTinyCallee && isCallee, fromGraph: true });
+        sameFileCands.set(nid, { node: nn, ptr, hop, isSameFile, isCallee, viaTinyCallee: viaTinyCallee && isCallee, fromGraph: true });
     }
 }
 
@@ -96,11 +95,11 @@ function scanTextHelperCalls(lines, sPath, nodeId, startLine, endLine, hop, viaT
     }
 }
 
-export function collectSameFileCandidatesForHit(meta, hitIdx, srcIdx, shownPointers, qTerms, qStems, wantsCallSites, isSmallLeafCallerTopHit) {
+export function collectSameFileCandidatesForHit(meta, hitIdx, srcIdx, shownPointers, qTerms, qStems, wantsCallSites) {
     const { node, s, lines, spanLen } = meta, { nodesByPath } = srcIdx;
     const sameFileCands = new Map();
-    const allowCallers = isSmallLeafCallerTopHit || Boolean(lines?.length > 200) || (wantsCallSites ? spanLen <= 35 : spanLen <= 55);
-    addGraphHelperNeighbours(node.id, 1, allowCallers, false, node, s.path, srcIdx, shownPointers, sameFileCands, isSmallLeafCallerTopHit);
+    const allowCallers = Boolean(lines?.length > 200) || (wantsCallSites ? spanLen <= 35 : spanLen <= 55);
+    addGraphHelperNeighbours(node.id, 1, allowCallers, false, node, s.path, srcIdx, shownPointers, sameFileCands);
     scanTextHelperCalls(lines, s.path, node.id, s.start, s.end, 1, false, nodesByPath, shownPointers, sameFileCands);
     const isT = isTypeKind(node.kind);
     if (!sameFileCands.size || isT || hitIdx === 0) {
@@ -166,7 +165,7 @@ function resolveEligibleHelperSpan(cand, meta, readLines, wantsCallSites) {
     if (!cs) return null;
     const hSpanLen = cs.end - cs.start + 1;
     const isTypedFactory = (node.kind === "type" || node.kind === "interface") && /^(?:new|create)$/.test(cand.node.name);
-    const maxSpan = cand.isSameFile ? (isTypedFactory ? 260 : 120) : (cand.allowCrossCaller ? 95 : 28);
+    const maxSpan = cand.isSameFile ? (isTypedFactory ? 260 : 120) : 28;
     if (hSpanLen > maxSpan) return null;
     const overlapLen = cand.isSameFile ? Math.max(0, Math.min(cs.end, effEnd) - Math.max(cs.start, effStart) + 1) : 0;
     const isNested = Boolean(cand.isSameFile && node.id !== cand.node.id && ((cs.start >= effStart && cs.end <= effEnd) || overlapLen / hSpanLen >= 0.85));
@@ -215,7 +214,6 @@ function scoreHelperStructure(cand, meta, hSpanLen) {
     else if (cand.isCallee && cand.hop === 1 && (hSpanLen <= 20 || (cand.node.name === node.name && hSpanLen <= 28))) {
         score += cand.node.name === node.name ? 11.5 : (hSpanLen <= 12 ? 6.5 : 5.0);
     }
-    if (cand.allowCrossCaller && !cand.isCallee && cand.fromGraph && cand.hop === 1) score += 9.0;
     return score;
 }
 
@@ -254,8 +252,8 @@ export function evaluateHelperCandidate(cand, meta, readLines, qTerms, qStems, w
     const structScore = scoreHelperStructure(cand, meta, hSpanLen);
     const { score: queryScore, qMatchCount } = scoreHelperQueryRelevance(cand, meta.s.path, spanInfo, qTerms, qStems);
     const hScore = structScore + queryScore;
-    if (cand.isSameFile && hSpanLen > 52 && (cand.hop !== 1 || (!cand.allowCrossCaller && qMatchCount < 2 && !cand.viaTinyCallee && !(cand.fromGraph && cand.isCallee && qMatchCount >= 1)))) return null;
-    if (qMatchCount === 0 && !cand.allowCrossCaller && !(cand.fromGraph && cand.isSameFile) && !(cand.isSameFile && (hSpanLen <= 12 || (cand.viaTinyCallee && hSpanLen <= 90)))) return null;
+    if (cand.isSameFile && hSpanLen > 52 && (cand.hop !== 1 || (qMatchCount < 2 && !cand.viaTinyCallee && !(cand.fromGraph && cand.isCallee && qMatchCount >= 1)))) return null;
+    if (qMatchCount === 0 && !(cand.fromGraph && cand.isSameFile) && !(cand.isSameFile && (hSpanLen <= 12 || (cand.viaTinyCallee && hSpanLen <= 90)))) return null;
     return { ...cand, cs, candLines, hSpanLen, hScore };
 }
 
@@ -291,7 +289,7 @@ function findHelperLookbackStart(hCand) {
 
 function renderHelperBlockWithinBudget(hCand, hStart, hIdx, hitQTerms, state, limits, hitHelperBytes) {
     const { full, qStems, maxTotalBytes } = state;
-    const hContig = hCand.constructsTypeLit && hCand.hSpanLen > 16 ? 12 : (hCand.allowCrossCaller ? 24 : (hIdx === 0 && hCand.hSpanLen <= 48 ? 48 : 26));
+    const hContig = hCand.constructsTypeLit && hCand.hSpanLen > 16 ? 12 : (hIdx === 0 && hCand.hSpanLen <= 48 ? 48 : 26);
     const hCode = full ? sliceSpan(hCand.candLines, hCand.node.path, hStart, hCand.cs.end, 48)
         : synthesizeCrux(hCand.candLines, hCand.node.path, hStart, hCand.cs.end, hitQTerms, qStems, hContig, null, hCand.constructsTypeLit && hCand.hSpanLen > 16 ? 10 : 22, state.qExactCode, state.qLiterals);
     if (!hCode) return null;
@@ -300,7 +298,7 @@ function renderHelperBlockWithinBudget(hCand, hStart, hIdx, hitQTerms, state, li
     let block = `// ${label}: ${dispName} (${hCand.ptr})\n${hCode}`;
     let bLen = Buffer.byteLength(block, "utf8");
     const effMaxTotal = (full || state.editEnvelope) && hIdx === 0 ? maxTotalBytes + limits.singleHelperBonus : maxTotalBytes;
-    const effMaxHit = hCand.allowCrossCaller ? Math.min(1150, limits.maxHelperBytesForHit) : (hIdx === 0 ? limits.maxHelperBytesForHit + limits.singleHelperBonus : limits.maxHelperBytesForHit);
+    const effMaxHit = limits.maxHelperBytesForHit + (hIdx === 0 ? limits.singleHelperBonus : 0);
     if (!full && (state.totalInlinedBytes + bLen > effMaxTotal || hitHelperBytes + bLen > effMaxHit)) {
         const compactH = synthesizeCrux(hCand.candLines, hCand.node.path, hStart, hCand.cs.end, hitQTerms, qStems, 16, null, 16, state.qExactCode, state.qLiterals);
         if (compactH) { block = `// ${label}: ${dispName} (${hCand.ptr})\n${compactH}`; bLen = Buffer.byteLength(block, "utf8"); }

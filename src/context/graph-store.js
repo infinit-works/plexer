@@ -82,7 +82,7 @@ export function resolveFastQueryMode(outDir, opts = {}) {
     return { mode: "ram", graph: loadGraphCached(absDir) };
 }
 
-export function loadFileCached(cache, path, parse, maxEntries = 0) {
+function loadFileCached(cache, path, parse, maxEntries = 0) {
     const st = statOf(path);
     if (!st) { cache.delete(path); return null; }
     const cached = cache.get(path);

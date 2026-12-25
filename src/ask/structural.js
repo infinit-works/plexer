@@ -1,9 +1,8 @@
 /** Structural intent query routing ("callers of X", "what does X import", "blast radius of X"). */
 import { resolveSymbol } from "../context/symbol-query.js";
-import { openSqliteStore, queryIncomingEdgesFromSqlite, queryOutgoingEdgesFromSqlite } from "../storage/sqlite-store.js";
 import { isContextEdge } from "../util/graph-types.js";
 import { isTestPath, pathUnderPrefix, pushMap } from "../util/paths.js";
-import { graphCacheMatches, graphCacheStamp, graphEdgeCount, hasLazyUnloadedEdges, setHiddenProps } from "./graph-cache.js";
+import { graphCacheMatches, graphCacheStamp, graphEdgeCount, setHiddenProps } from "./graph-cache.js";
 
 const INCOMING_RELS = ["calls", "interface_dispatch", "reexports", "references", "implements", "extends"];
 const OUTGOING_RELS = [...INCOMING_RELS, "imports"];
@@ -52,14 +51,6 @@ function parseStructuralQuery(query) {
 
 function getStructuralNeighbors(graph, subjects, outgoing, includeImports) {
     const rels = outgoing || includeImports ? OUTGOING_RELS : INCOMING_RELS;
-    if (hasLazyUnloadedEdges(graph) && graph._sqliteOutDir) {
-        const store = openSqliteStore(graph._sqliteOutDir, { create: false, readOnly: true });
-        if (store) {
-            const ids = subjects.map((s) => s.id);
-            const edges = outgoing ? queryOutgoingEdgesFromSqlite(store, ids, rels) : queryIncomingEdgesFromSqlite(store, ids, rels);
-            return edges.map((e) => ({ other: outgoing ? e.target : e.source, relation: e.relation, sites: e.sites }));
-        }
-    }
     const prop = outgoing ? "_structAdjOut" : (includeImports ? "_structAdjInImports" : "_structAdjIn");
     const stampProp = `${prop}Stamp`;
     const edgeLen = graphEdgeCount(graph);

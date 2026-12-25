@@ -11,10 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { buildGraph } from '../../src/graph/build.js';
 import { loadMiddlewareConfig, setMiddlewareConfigValue } from '../../src/config/middleware.js';
 import {
-    COMPACT_HOOK_BUDGETS,
-    HIGH_HOOK_BUDGETS,
-    HIGH_NARROW_HOOK_BUDGETS,
-    HOOK_BUDGETS,
     resolveHookBudgets,
 } from '../../src/hooks/prompt/budget.js';
 import { recordWorkingSetCheck, recordWorkingSetEdit } from '../../src/hooks/agy/working-set.js';
@@ -633,8 +629,8 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             const defCfg = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: {} });
             assert.equal(defCfg.qualityProfile, 'auto', 'unset qualityProfile auto-detects the tier from effort/model');
             assert.equal(defCfg.exploreEditStage1At, 4);
-            assert.equal(resolveHookBudgets({ qualityProfile: defCfg.qualityProfile }), HOOK_BUDGETS);
-            assert.equal(resolveHookBudgets({ input: { effort: 'xhigh' }, qualityProfile: defCfg.qualityProfile }), HIGH_HOOK_BUDGETS);
+            assert.equal(resolveHookBudgets({ qualityProfile: defCfg.qualityProfile }).editTotalBytes, 5000);
+            assert.equal(resolveHookBudgets({ input: { effort: 'xhigh' }, qualityProfile: defCfg.qualityProfile }).editTotalBytes, 7200);
 
             // Opt-in via global config and env overrides
             setMiddlewareConfigValue('qualityProfile', 'high', { global: true, globalPath: cfgFile });
@@ -652,12 +648,12 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             assert.equal(envOverride.exploreEditStage1At, 5);
 
             // Budget resolution honors an explicit qualityProfile: 'high' over auto-detected compact models
-            assert.equal(resolveHookBudgets({ qualityProfile: 'high' }), HIGH_HOOK_BUDGETS);
-            assert.equal(resolveHookBudgets({ narrowPrompt: true, qualityProfile: 'high' }), HIGH_NARROW_HOOK_BUDGETS);
-            assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'auto' }), COMPACT_HOOK_BUDGETS);
-            assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'high' }), HIGH_HOOK_BUDGETS);
-            assert.ok(HIGH_HOOK_BUDGETS.qaMergedBytes >= 7000 && HIGH_HOOK_BUDGETS.qaMergedBytes <= 10000);
-            assert.ok(HIGH_HOOK_BUDGETS.editTotalBytes >= 7000 && HIGH_HOOK_BUDGETS.editTotalBytes <= 10000);
+            const high = resolveHookBudgets({ qualityProfile: 'high' });
+            assert.equal(high.editTotalBytes, 7200);
+            assert.equal(resolveHookBudgets({ narrowPrompt: true, qualityProfile: 'high' }).editTotalBytes, 5400);
+            assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'auto' }).editTotalBytes, 3800);
+            assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'high' }), high);
+            assert.ok(high.qaMergedBytes >= 7000 && high.qaMergedBytes <= 10000);
 
             // An edit of two 3.3 KB functions shows source of both within the high budget
             const bigRepo = join(tmp, 'big');
@@ -670,7 +666,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             for (const file of ['src/a.js', 'src/b.js']) {
                 assert.ok(bigHits.some((h) => h.pointer === `${file}:L1-L23` && h.code), `high qualityProfile must show source of ${file}`);
             }
-            assert.ok(bigHits.reduce((sum, h) => sum + Buffer.byteLength(h.code ?? ''), 0) <= HIGH_HOOK_BUDGETS.editTotalBytes);
+            assert.ok(bigHits.reduce((sum, h) => sum + Buffer.byteLength(h.code ?? ''), 0) <= high.editTotalBytes);
 
             // exploreGuard respects opt-in exploreEditStage1At: 6 (silent turns 1..5, fires at 6, stage 2 at 10)
             writeFileSync(join(repo, 'src', 'billing.js'), 'export function calcTax(v) { return v * 0.1; }\n');

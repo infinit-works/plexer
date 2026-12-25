@@ -150,17 +150,24 @@ export function computeCoEditPointers(ctxDir, graph, hits) {
     return pointers.slice(0, 4);
 }
 
+/** An edit widens a hit to the function around it, which can be a hit too. Lists each place once, so the next one moves up. */
+function withoutRepeats({ hits, candidateMap = [] }) {
+    const seen = new Set();
+    const places = [...hits, ...candidateMap].filter(({ pointer }) => !seen.has(pointer) && seen.add(pointer));
+    return { hits: places.slice(0, hits.length), candidateMap: places };
+}
+
 function findContext(root, contextDir, prompt, intent, scope, opts = {}) {
     if (readWorkspace(root, contextDir)) return federateAsk(root, contextDir, prompt, { limit: 3, source: true, in: scope ?? undefined });
     const budgets = resolveHookBudgets(opts);
     const found = runAsk(root, prompt, {
         source: true, wantsCallSites: intent.wantsCallSites, editEnvelope: intent.editEnvelope,
         ...(opts?.antiDoublePay !== undefined ? { antiDoublePay: opts.antiDoublePay } : {}),
-        contextDir, in: scope ?? undefined, limit: 4, maxHitsToInline: budgets.singleQueryInline,
+        contextDir, in: scope ?? undefined, limit: 4, maxHitsToInline: budgets.maxInline,
         maxSourceBytes: intent.editEnvelope ? budgets.editSingleHitBytes : budgets.qaSingleHitBytes,
         suppressExploratorySource: !intent.editEnvelope && !opts?.planMode,
     });
-    return Object.assign(found, { isEditPrompt: intent.editEnvelope, wantsCallSites: Boolean(intent.wantsCallSites) });
+    return Object.assign(found, withoutRepeats(found), { isEditPrompt: intent.editEnvelope, wantsCallSites: Boolean(intent.wantsCallSites) });
 }
 
 export function qualifyBareMethodHits(graph, hits) {
@@ -254,7 +261,7 @@ export function searchPromptContext(dir, prompt, opts = {}) {
         const intent = detectPromptIntent(prompt, opts);
         const question = cleanPromptBoilerplate(prompt) || prompt;
         let chosen = findContext(root, contextDir, question, intent, scopeHint, opts);
-        const actionable = Boolean(chosen?.hits?.length && ((chosen.coverageStrong ?? 0) >= 0.15 || chosen.confidenceTier === 'high' || (chosen.hits[0]?.code && (chosen.hits[0].score ?? 0) >= 0.35)));
+        const actionable = Boolean(chosen?.hits?.length && ((chosen.coverageStrong ?? 0) >= 0.15 || chosen.confidenceTier === 'high' || chosen.hits[0].code));
         if (scopeHint && !actionable) {
             const unscoped = findContext(root, contextDir, question, intent, null, opts);
             const uS = unscoped?.coverageStrong ?? 0, sS = chosen?.coverageStrong ?? 0;

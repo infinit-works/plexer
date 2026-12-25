@@ -54,7 +54,7 @@ async function withTempDirAsync(prefix, fn) {
     }
 }
 
-describe("v34 M3: span.js secret enforcement vs allowlisted dotfiles", () => {
+describe("span.js secret enforcement vs allowlisted dotfiles", () => {
     it("blocks all sensitive paths even when allowDot is true, while allowing CI/config dotfiles", () => {
         const sensitivePaths = [
             ".env",
@@ -141,8 +141,8 @@ describe("v34 M3: span.js secret enforcement vs allowlisted dotfiles", () => {
     });
 
     it("enforces isSensitivePath in resolveSafeRepoFile even with allowDot: true and rejects directories cleanly", () => {
-        withTempDir("plexer-m3-span-", (repo) => {
-            const outside = mkdtempSync(join(tmpdir(), "plexer-m3-out-"));
+        withTempDir("plexer-jail-span-", (repo) => {
+            const outside = mkdtempSync(join(tmpdir(), "plexer-jail-out-"));
             try {
                 mkdirSync(join(repo, ".github", "workflows"), { recursive: true });
                 mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
@@ -179,11 +179,11 @@ describe("v34 M3: span.js secret enforcement vs allowlisted dotfiles", () => {
     });
 });
 
-describe("v34 C5 + H1: patch & rename path jail, custom contextDir, and prose/property guards", () => {
+describe("patch & rename path jail, custom contextDir, and prose/property guards", () => {
     it("jails applyPlexerPatch against secrets, .git/hooks, directories, symlinks, and refreshes custom contextDir", async () => {
-        await withTempDirAsync("plexer-c5-patch-", async (repo) => {
-            const customCtx = mkdtempSync(join(tmpdir(), "plexer-c5-ctx-"));
-            const outside = mkdtempSync(join(tmpdir(), "plexer-c5-out-"));
+        await withTempDirAsync("plexer-patch-", async (repo) => {
+            const customCtx = mkdtempSync(join(tmpdir(), "plexer-patch-ctx-"));
+            const outside = mkdtempSync(join(tmpdir(), "plexer-patch-out-"));
             try {
                 mkdirSync(join(repo, "src"), { recursive: true });
                 mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
@@ -230,8 +230,8 @@ describe("v34 C5 + H1: patch & rename path jail, custom contextDir, and prose/pr
     });
 
     it("guards applyPlexerRename against prose/JSON/YAML mutation and unrelated property/shorthand keys", async () => {
-        await withTempDirAsync("plexer-c5-rename-", async (repo) => {
-            const customCtx = mkdtempSync(join(tmpdir(), "plexer-c5-rctx-"));
+        await withTempDirAsync("plexer-rename-", async (repo) => {
+            const customCtx = mkdtempSync(join(tmpdir(), "plexer-rename-ctx-"));
             try {
                 mkdirSync(join(repo, "src"), { recursive: true });
                 writeFileSync(
@@ -279,7 +279,7 @@ describe("v34 C5 + H1: patch & rename path jail, custom contextDir, and prose/pr
     });
 });
 
-describe("v34 Phase 4 NC3: grep-cli subdirectory diversification & zeroHitNote", () => {
+describe("grep-cli subdirectory diversification & zeroHitNote", () => {
     it("diversifies grouped hits round-robin across subdirectories so one noisy dir never hides others", () => {
         const groups = [];
         for (let i = 0; i < 18; i++) {
@@ -335,7 +335,7 @@ describe("v34 Phase 4 NC3: grep-cli subdirectory diversification & zeroHitNote",
     });
 });
 
-describe("v34 Phase 4: source-inline class+module dedupe, secondary cap 48, and large-file sibling preference", () => {
+describe("source-inline class+module dedupe, secondary cap 48, and large-file sibling preference", () => {
     it("does not duplicate a class starting at L1 inside a module span starting at L1", () => {
         withTempDir("plexer-inline-dedupe-", (repo) => {
             mkdirSync(join(repo, "src"), { recursive: true });
@@ -459,7 +459,7 @@ describe("v34 Phase 4: source-inline class+module dedupe, secondary cap 48, and 
     });
 });
 
-describe("v34 Phase 3: blast artifact seeds, top-of-report coupled summary, and read --callers artifact links", () => {
+describe("blast artifact seeds, top-of-report coupled summary, and read --callers artifact links", () => {
     it("treats changed artifact nodes as valid blast seeds (not unindexed) and captures outgoing artifact/schema links", () => {
         const graph = {
             nodes: [
@@ -574,9 +574,9 @@ describe("v34 Phase 3: blast artifact seeds, top-of-report coupled summary, and 
 });
 });
 
-describe("retrieval: review fixes", () => {
+describe("retrieval: safe paths, grep, blast risk and embedding caches", () => {
 const tmpRoots = [];
-function makeTmpDir(prefix = "plexer-fix3-") {
+function makeTmpDir(prefix = "plexer-retrieval-") {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     tmpRoots.push(dir);
     return dir;
@@ -594,8 +594,8 @@ after(() => {
     }
 });
 
-describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
-    it("#1 buildFoldedFileView rejects out-of-root, traversal, .env, outbound symlink, and directory paths cleanly", () => {
+describe("ask, search and blast", () => {
+    it("buildFoldedFileView rejects out-of-root, traversal, .env, outbound symlink, and directory paths cleanly", () => {
         const parent = makeTmpDir("plexer-fold-sec-");
         const repo = join(parent, "repo");
         const outside = join(parent, "outside-secret.txt");
@@ -633,7 +633,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         assert.match(okRes.text, /return 'ok';/);
     });
 
-    it("#14 an update finds every word of an edited Markdown section", async () => {
+    it("an update finds every word of an edited Markdown section", async () => {
         const repo = makeTmpDir("plexer-ask-inc-");
         mkdirSync(join(repo, "src"), { recursive: true });
         mkdirSync(join(repo, "docs"), { recursive: true });
@@ -652,7 +652,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         assert.deepEqual(pointers("initdocterm44"), []);
     });
 
-    it("#42 grep catches post-cache symlink swaps out of repo and to sensitive dotfiles", () => {
+    it("grep catches post-cache symlink swaps out of repo and to sensitive dotfiles", () => {
         const parent = makeTmpDir("plexer-grep-sym-");
         const repo = join(parent, "repo");
         const outside = join(parent, "outside.txt");
@@ -694,7 +694,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         assert.equal(staleRead.totalHits, 0, "stale textCache entry must be evicted after symlink swap");
     });
 
-    it("#43 grep matches $ anchors on CRLF files and counts missing/unreadable files in truncated.files", () => {
+    it("grep matches $ anchors on CRLF files and counts missing/unreadable files in truncated.files", () => {
         const repo = makeTmpDir("plexer-grep-crlf-");
         mkdirSync(join(repo, "src"), { recursive: true });
         writeFileSync(join(repo, "src", "win.js"), "const x = 1;\r\nreturn crlfTarget;\r\n");
@@ -736,8 +736,8 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         }
     });
 
-    it("#75 & #76 grep-cli rejects overlong regex without literal fallback and preserves daemon grep caches", async () => {
-        // #75: Overlong pattern (>512 chars) must fail fast without falling back to fixed literal search
+    it("grep-cli rejects overlong regex without literal fallback and preserves daemon grep caches", async () => {
+        // Overlong pattern (>512 chars) must fail fast without falling back to fixed literal search
         const overlong = "a".repeat(600);
         let calls = 0;
         assert.throws(
@@ -761,7 +761,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         assert.equal(fallbackCalls, 2);
         assert.match(fallbackRes.regexFallbackNote, /matched literal "foo\(bar"/);
 
-        // #76: runGrepCommand preserves daemon caches (_grepSymbolIndex, _grepTextCache, _grepSafePathCache)
+        // runGrepCommand preserves daemon caches (_grepSymbolIndex, _grepTextCache, _grepSafePathCache)
         // even when fixtures or minified files exist in the indexed graph
         const repo = makeTmpDir("plexer-grep-cache-");
         mkdirSync(join(repo, "src"), { recursive: true });
@@ -820,7 +820,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         assert.equal(scopedFixture.files[0].path, "fixtures/sample.js");
     });
 
-    it("#59 blastRadiusIn preserves artifactLinks in res.risk", () => {
+    it("blastRadiusIn preserves artifactLinks in res.risk", () => {
         const repo = makeTmpDir("plexer-blast-art-");
         mkdirSync(join(repo, "src"), { recursive: true });
         mkdirSync(join(repo, "docs"), { recursive: true });
@@ -852,7 +852,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         assert.ok(inDir.risk.score >= 4, `expected at least 4 risk points from 2 artifactLinks, got ${inDir.risk.score}`);
     });
 
-    it("#13 & #57 semantic.js cache invalidation, force orphan cleanup, model-keyed ONNX cache, batch/HTTP/async guards", async () => {
+    it("semantic.js cache invalidation, force orphan cleanup, model-keyed ONNX cache, batch/HTTP/async guards", async () => {
         // 1. Model-keyed ONNX cache + non-sticky failure
         const loadLog = [];
         let failOnce = true;
@@ -873,7 +873,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         const pA1 = await tryLoadLocalOnnxEmbedder("model-a", mockLoader);
         const pA2 = await tryLoadLocalOnnxEmbedder("model-a", mockLoader);
         const pB1 = await tryLoadLocalOnnxEmbedder("model-b", mockLoader);
-        // RA-106: generic runtime errors propagate instead of silently degrading to offline vectors
+        // Generic runtime errors propagate instead of silently degrading to offline vectors
         await assert.rejects(tryLoadLocalOnnxEmbedder("model-flaky", mockLoader), /transient load failure/);
         const pFlakyRetry = await tryLoadLocalOnnxEmbedder("model-flaky", mockLoader);
         // A model that simply is not installed locally is an expected miss -> null
@@ -1041,7 +1041,7 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
 });
 
 describe("retrieval: tokenize, index, spans, traverse and blast", () => {
-const tracker = createTempTracker("plexer-wave2-");
+const tracker = createTempTracker("plexer-retrieval-");
 after(() => {
     closeSqliteStores();
     tracker.cleanup();
@@ -1057,7 +1057,7 @@ function commitRepo(root, files, message = "update") {
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-qm", message], { cwd: root });
 }
 
-describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", () => {
+describe("tokenize, index, ask, spans, search, traverse, map and blast", () => {
     it("tokenize handles double-consonant -er/-or, compound stems, and tightened structured literals", () => {
         assert.equal(stemToken("logger"), "log");
         assert.equal(stemToken("wrapper"), "wrap");
@@ -1069,7 +1069,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
         const sc = stemCounts(new Map([["mtime", 1], ["bits", 1]]));
         assert.equal(sc.get("modify"), 1);
         assert.equal(sc.get("time"), 1);
-        // Q4/RA-044: benchmark-specific synonym expansions (bits -> binary) were purged
+        // No benchmark-specific synonyms (bits -> binary)
         assert.equal(sc.get("bit"), 1);
         assert.equal(sc.has("binary"), false);
 
@@ -1096,7 +1096,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
     });
 
     it("an update drops a deleted file and keeps the documentation", async () => {
-        const repo = tracker.makeTempDir("w2-index-");
+        const repo = tracker.makeTempDir("index-");
         writeFilesAndCommit(repo, {
             "docs/guide.md": "# Guide\nHow payment settlement works.\n",
             "src/alpha.js": "export function computeOrder() { return fromHelper(); }\n",
@@ -1114,14 +1114,14 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
     });
 
     it("ask finds a function whose name is a common word", async () => {
-        const repo = tracker.makeTempDir("w2-common-");
+        const repo = tracker.makeTempDir("common-");
         writeFilesAndCommit(repo, { "src/list.js": "export function from(items) { return items; }\nexport function otherFn() { return 1; }\n" });
         await buildGraph(repo);
         assert.equal(ask(repo, "from").hits[0]?.title, "from · function");
     });
 
     it("ask scores the best hit 1 and formats it compactly", async () => {
-        const repo = tracker.makeTempDir("w2-ask-");
+        const repo = tracker.makeTempDir("ask-");
         writeFilesAndCommit(repo, {
             "src/sub/billing.js": [
                 "export const TAX_RATE = 0.08;",
@@ -1160,7 +1160,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
     });
 
     it("source, span, read-spans, and skeleton strip BOM/trailing-newline, qualify methods, coalesce transitively, and enforce caps", async () => {
-        const repo = tracker.makeTempDir("w2-spans-");
+        const repo = tracker.makeTempDir("spans-");
         const bomContent = "\uFEFF" + [
             "class ClassA {",
             "  render() { return 'a'; }",
@@ -1242,7 +1242,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
     });
 
     it("grep, grep-cli, and user-regexp support multiline, literal --fixed, inDegree, bounded quantifiers, and multi-pattern dedup", async () => {
-        const repo = tracker.makeTempDir("w2-grep-");
+        const repo = tracker.makeTempDir("grep-");
         writeFilesAndCommit(repo, {
             "src/a.js": [
                 "import { helper } from './b.js';",
@@ -1289,7 +1289,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
     });
 
     it("traverse, traverse-cli, and map deduplicate edges, detect truncation, surface unlinked calls, and respect caps", async () => {
-        const repo = tracker.makeTempDir("w2-trav-");
+        const repo = tracker.makeTempDir("trav-");
         writeFilesAndCommit(repo, {
             "src/target.js": [
                 "export class Worker {",
@@ -1404,7 +1404,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
     });
 
     it("blast handles pure deletions, pure insertions, subdir pre-image, cat-file binary/missing, import extensions, private helpers, owners cache, and caveat truncation", async () => {
-        const repo = tracker.makeTempDir("w2-blast-");
+        const repo = tracker.makeTempDir("blast-");
         writeFilesAndCommit(repo, {
             "pkg/sub/mod.js": [
                 "function privateHelper() { return 1; }",
@@ -1455,7 +1455,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
         assert.equal(importSpecMatchesPath("pkg/a.ts", "./sub/widget.ts", "pkg/sub/widget.ts"), true);
         assert.equal(importSpecMatchesPath("pkg/a.ts", "./sub/widget.js", "pkg/sub/widget.ts"), true);
         assert.equal(importSpecMatchesPath("src/a.py", "pkg.sub.widget", "pkg/sub/widget.py"), true);
-        // Q4/RA-136: a scoped package spec is not blindly stripped to match any same-named local file
+        // A scoped package spec is not blindly stripped to match any same-named local file
         assert.equal(importSpecMatchesPath("src/a.ts", "@scope/widget.ts", "pkg/sub/widget.ts"), false);
 
         // applyHunks pure deletion marks pureDeletion, preserves rawStart, and clamps start >= 1
@@ -1568,7 +1568,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
     });
 
     it("CLI smoke: plexer blast from subdir resolves pre-image and seeds fileNode for deleted exported fn body", () => {
-        const repo = tracker.makeTempDir("w2-cli-");
+        const repo = tracker.makeTempDir("cli-");
         writeFilesAndCommit(repo, {
             "pkg/lib.js": [
                 "export function dropFn() {",

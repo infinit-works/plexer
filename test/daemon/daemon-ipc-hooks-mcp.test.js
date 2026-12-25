@@ -7,11 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-    COMPACT_HOOK_BUDGETS,
-    HIGH_HOOK_BUDGETS,
-    HOOK_BUDGETS,
-} from '../../src/hooks/prompt/budget.js';
+import { resolveHookBudgets } from '../../src/hooks/prompt/budget.js';
 import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
 import { searchPromptContext } from '../../src/hooks/prompt/search.js';
 import { pinnedHits } from '../../src/hooks/prompt/claude-pin.js';
@@ -291,11 +287,11 @@ describe('Daemon & IPC', () => {
 
 describe('Turn-0, Budgets, Intent & Formatting', () => {
     it('enforces neutral capability-tier budgets (compact < default < high, pinBytes <= editTotalBytes)', async () => {
-        assert.ok(COMPACT_HOOK_BUDGETS.editTotalBytes < HOOK_BUDGETS.editTotalBytes && HOOK_BUDGETS.editTotalBytes < HIGH_HOOK_BUDGETS.editTotalBytes);
-        assert.ok(COMPACT_HOOK_BUDGETS.editTotalBytes < HOOK_BUDGETS.editTotalBytes && HOOK_BUDGETS.editTotalBytes < HIGH_HOOK_BUDGETS.editTotalBytes);
-        assert.equal(HOOK_BUDGETS.editTotalBytes, 5000);
-        assert.equal(COMPACT_HOOK_BUDGETS.qaMultiSubsystemMergedBytes, 3000);
-        for (const b of [COMPACT_HOOK_BUDGETS, HOOK_BUDGETS, HIGH_HOOK_BUDGETS]) assert.ok(b.pinBytes <= b.editTotalBytes);
+        const [compact, standard, high] = ['compact', 'default', 'high'].map((budgetTier) => resolveHookBudgets({ budgetTier }));
+        assert.ok(compact.editTotalBytes < standard.editTotalBytes && standard.editTotalBytes < high.editTotalBytes);
+        assert.equal(standard.editTotalBytes, 5000);
+        assert.equal(compact.qaMultiSubsystemMergedBytes, 3000);
+        for (const b of [compact, standard, high]) assert.ok(b.pinBytes <= b.editTotalBytes);
 
         // Multi-subsystem Q&A caps inlined code bytes to qaMultiSubsystemMergedBytes (3000B on the compact tier)
         const repo = makeTmpDir('plexer-budget-');
@@ -308,7 +304,7 @@ describe('Turn-0, Budgets, Intent & Formatting', () => {
         const { hits } = queryPromptContext(repo, 'How do dispatchOne, dispatchTwo, dispatchThree and dispatchFour handle a job?', { budgetTier: 'compact' });
         assert.equal(new Set(hits.map((h) => h.pointer.split(':')[0])).size, 4, 'every subsystem should be listed');
         const totalCodeBytes = hits.reduce((sum, h) => sum + (h.code ? Buffer.byteLength(h.code, 'utf8') : 0), 0);
-        assert.ok(totalCodeBytes > 0 && totalCodeBytes <= COMPACT_HOOK_BUDGETS.qaMultiSubsystemMergedBytes, `got ${totalCodeBytes}B`);
+        assert.ok(totalCodeBytes > 0 && totalCodeBytes <= compact.qaMultiSubsystemMergedBytes, `got ${totalCodeBytes}B`);
     });
 
     it('guards hasActionableEditIntent / isLikelyEditSessionPrompt against leading read-only imperatives while allowing edit clauses', () => {

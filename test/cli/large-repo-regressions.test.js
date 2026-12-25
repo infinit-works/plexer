@@ -12,11 +12,6 @@ import { pinnedHits, resolveNamedDefinitions } from '../../src/hooks/prompt/clau
 import { formatBlastRadius } from '../../src/hooks/format.js';
 import { ask } from '../../src/ask/ask.js';
 import {
-    COMPACT_HOOK_BUDGETS,
-    COMPACT_NARROW_HOOK_BUDGETS,
-    DEFAULT_NARROW_HOOK_BUDGETS,
-    HIGH_HOOK_BUDGETS,
-    HOOK_BUDGETS,
     resolveBudgetTier,
     isNarrowPrompt,
     resolveHookBudgets,
@@ -161,11 +156,11 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
         );
         assert.equal(isNarrowPrompt('Update all callers across the repo for `timeoutFor`'), false);
 
-        assert.equal(resolveHookBudgets({ budgetTier: 'compact', narrowPrompt: true }), COMPACT_NARROW_HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ budgetTier: 'compact' }), COMPACT_HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ budgetTier: 'default', narrowPrompt: true }), DEFAULT_NARROW_HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ budgetTier: 'default' }), HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ budgetTier: 'high' }), HIGH_HOOK_BUDGETS);
+        assert.equal(resolveHookBudgets({ budgetTier: 'compact', narrowPrompt: true }).editTotalBytes, 3000);
+        assert.equal(resolveHookBudgets({ budgetTier: 'compact' }).editTotalBytes, 3800);
+        assert.equal(resolveHookBudgets({ budgetTier: 'default', narrowPrompt: true }).editTotalBytes, 3600);
+        assert.equal(resolveHookBudgets({ budgetTier: 'default' }).editTotalBytes, 5000);
+        assert.equal(resolveHookBudgets({ budgetTier: 'high' }).editTotalBytes, 7200);
     });
 
     it('suppresses SessionStart orientation, Claude shell rewrites, and Turn-6 Orchestrator planning hard-deny', async () => {

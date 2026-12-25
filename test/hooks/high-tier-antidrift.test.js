@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/util/paths.js";
-import { resolveBudgetTier, resolveHookBudgets, HIGH_HOOK_BUDGETS, HIGH_NARROW_HOOK_BUDGETS, HOOK_BUDGETS } from "../../src/hooks/prompt/budget.js";
+import { resolveBudgetTier, resolveHookBudgets } from "../../src/hooks/prompt/budget.js";
 import { collectCoupledArtifacts, formatCoupledFooter } from "../../src/hooks/engine/drift-links.js";
 import { formatHealthText } from "../../src/health/format.js";
 import { formatRefactorResult, runStructuralRefactor } from "../../src/edit/refactor.js";
@@ -34,9 +34,9 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
         assert.equal(resolveBudgetTier({}), "default");
         assert.equal(resolveBudgetTier({ modelName: "frontier-a-high" }, { budgetTier: "compact" }), "compact", "explicit tier wins");
 
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-high" } }), HIGH_HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ budgetTier: "high", narrowPrompt: true }), HIGH_NARROW_HOOK_BUDGETS);
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" } }), HOOK_BUDGETS);
+        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-high" } }).editTotalBytes, 7200);
+        assert.equal(resolveHookBudgets({ budgetTier: "high", narrowPrompt: true }).editTotalBytes, 5400);
+        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" } }).editTotalBytes, 5000);
     });
 
     it("adds actionable Autofix summary to default formatHealthText and dry-run line previews to formatRefactorResult", () => {

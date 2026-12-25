@@ -1,5 +1,5 @@
 /**
- * `buildGraph` — build SQLite graph index, ask index, and optional wiring.json / cards.
+ * `buildGraph` — build SQLite graph index, search index, and optional wiring.json / cards.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
@@ -1379,7 +1379,7 @@ function buildConeResolvedGraph(ctx, conePaths, contextPaths, dirtyPlusDeleted, 
             ? dedupeAndSortEdges((prior.edges ?? readGraphEdgesFromSqlite(sqliteStore) ?? []).filter((e) => (!priorConeNodeIds.has(e.source) || (ARTIFACT_LINK_RELATIONS.has(e.relation) && e.relation !== "dynamic_load") || (e.relation === "schema_link" && Boolean(e.refKind))) && !removedNodeIds.has(e.target)), newConeEdges)
             : mergeConeFullEdges(prior, art, priorConeNodeIds, removedNodeIds, newConeEdges, sqliteStore);
     const graph = { meta: buildGraphMeta(nodes.length, edges ? edges.length : (prior.meta?.edgeCount ?? 0), ctx, scopes, configHash, mountsMeta), nodes, edges: edges ?? [] };
-    return { nodes, edges, graph, subsetRawEdges, newConeEdges, removedNodeIds, sortedDirty, prevTouchedNodes, queriedCleanConeNodes, art };
+    return { nodes, edges, graph, subsetRawEdges, newConeEdges, removedNodeIds, sortedDirty, queriedCleanConeNodes, art };
 }
 
 function appendDirtyNodesToPathMap(targetMap, list, filterSet = null, priorMap = null) {
@@ -1457,7 +1457,7 @@ function updateConeNodeIndexMaps(prior, coneRes, dirtyPaths, deletedPaths, coneP
 
 function persistDirtyConeToSqlite(ctx, coneRes, coneDeps, nextNodePathById, sqlOnlyFast) {
     const { sqliteStore, outDir, extractRes, mtimeUpdates, deletedPaths, dirtyPaths, configHash, root, artifactBundle } = ctx;
-    const { nodes, graph, newConeEdges, removedNodeIds, sortedDirty, prevTouchedNodes, art } = coneRes;
+    const { nodes, graph, newConeEdges, removedNodeIds, sortedDirty, art } = coneRes;
     const dirtyShingles = [];
     scanShingleTargets(root, groupShingleTargetsByPath(sortedDirty, dirtyPaths), (file, node, startLine, endLine, tokenCount, hashes) => {
         dirtyShingles.push({ file, symbolId: node.id, kind: node.kind, startLine, endLine, tokenCount, shingleHashesBlob: encodeShingleHashes(hashes) });
@@ -1614,7 +1614,7 @@ function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntri
 }
 
 function runFullResolutionBuildPath(ctx) {
-    const { outDir, exportWiring, extractRes, cleanPaths, discoveredScopes, root, goModules, tsConfigs, packageConfigs, ecoManifests, configBundle, artifactBundle, sortedLanguages, sqliteStore, dbMeta, manifestMounts } = ctx;
+    const { outDir, exportWiring, extractRes, cleanPaths, discoveredScopes, root, goModules, tsConfigs, packageConfigs, ecoManifests, configBundle, artifactBundle, manifestMounts } = ctx;
     const walked = ctx.walked ?? ctx.ensureWalked().walked;
     const { nodes: codeNodes, fullRawEdges, fullEntries, compactFpEntries } = prepareFullBuildInputs(outDir, extractRes, cleanPaths);
     stampDependencyNodes(codeNodes, manifestMounts);

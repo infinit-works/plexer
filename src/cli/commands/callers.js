@@ -545,7 +545,7 @@ export async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
             source: useSource && remainingQuote > 0, full: Boolean(opts.full), links: Boolean(opts.links),
             omitQuotes: remainingQuote <= 0, hardMaxBytes: Math.max(400, totalHardCap - totalBytes), seenSourceIds,
             sourceBudget: { bytes: 0, maxBytes: Math.min(maxBytesPerSymbol, remainingQuote) },
-            seenSpans: initialSeenSpans, shownTargetSpans, graph, contextDir, askIndex: null, testLinks,
+            seenSpans: initialSeenSpans, shownTargetSpans, graph, contextDir, testLinks,
             ...(unlinked !== undefined ? { unlinked } : {}),
         }), hits, direction);
         const truncNote = (hits.truncated || limitTruncated) ? `\n  … (closure truncated at ${hits.length} ${direction === "out" ? "callees" : "callers"})` : "";

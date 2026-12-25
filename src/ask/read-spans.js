@@ -1,5 +1,5 @@
 /**
- * Lightweight `plexer read` span slicer isolated from BM25F/PageRank/SQLite indexing.
+ * Lightweight `plexer read` span slicer: it looks symbols up in the graph but never ranks or searches.
  */
 import { isAbsolute, resolve } from "node:path";
 import { resolveFastQueryMode } from "../context/graph-store.js";

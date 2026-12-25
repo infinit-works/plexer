@@ -1,9 +1,7 @@
 /**
  * Inline source index caching and file-level constant prepending (`src/ask/inline/constants.js`).
  */
-import {
-    MAX_CACHED_SOURCE_FILES, askSourceLinesCache, getSqliteEdgeList, graphCacheMatches, graphCacheStamp, graphEdgeCount, hasLazyUnloadedEdges,
-} from "../graph-cache.js";
+import { MAX_CACHED_SOURCE_FILES, askSourceLinesCache, graphCacheMatches, graphCacheStamp, graphEdgeCount } from "../graph-cache.js";
 import { isFileLikeNode } from "../../util/fs.js";
 import { isContextEdge } from "../../util/graph-types.js";
 import { pushMap } from "../../util/paths.js";
@@ -17,7 +15,6 @@ export const GENERIC_HELPER_VERB_TOKENS = new Set(["format", "get", "set", "run"
 export const TINY_TYPE_OR_PROP_KINDS = new Set(["type", "interface", "property", "field", "enum_member"]);
 export const HEADER_RE = /^\s*(?:async\s+)?(?:function\b|local\s+function\b|def\s+|fn\s+|if\b|else\b|elif\b|for\b|while\b|switch\b|match\b|try\b|catch\b|public\b|private\b|export\b)/;
 export const GUARD_CONST_RE = /(?:LIMIT|MAX|MIN|PASS|PASSES|GUARD|BOUND|SIZE|TIMEOUT|RETRY|COUNT|CAP|THRESHOLD)/;
-export const HEAVY_OMISSION_RE = /… \(\+(?:[2-9]\d|\d{3,}) more lines|… \(excerpt of \d+L/;
 export const ANY_TRUNCATION_RE = /… \(\+\d+ more lines|… \(excerpt|… \(\d+ lines omitted\)|… \(continued at /;
 export const ESC_RE = /[.*+?^${}()|[\]\\]/g;
 
@@ -46,7 +43,7 @@ function buildLazyInlineSourceIndex(graph, byId, nodesByPath) {
     const getInFiltered = (id) => {
         let f = inEdgeCache.get(id);
         if (f !== undefined) return f;
-        const list = hasLazyUnloadedEdges(graph) ? getSqliteEdgeList(graph, id, false) : ((inEdges ??= graph._inEdges)?.get(id) ?? []);
+        const list = (inEdges ??= graph._inEdges)?.get(id) ?? [];
         inEdgeCache.set(id, (f = list.filter((e) => edgeMatchesInline(e, byId))));
         return f;
     };
@@ -62,7 +59,7 @@ function buildLazyInlineSourceIndex(graph, byId, nodesByPath) {
             get(id) {
                 let out = outCache.get(id);
                 if (out !== undefined) return out;
-                const list = hasLazyUnloadedEdges(graph) ? getSqliteEdgeList(graph, id, true) : ((outEdges ??= graph._outEdges)?.get(id) ?? []);
+                const list = (outEdges ??= graph._outEdges)?.get(id) ?? [];
                 outCache.set(id, (out = list.filter((e) => edgeMatchesInline(e, byId)).map((e) => e.target)));
                 return out;
             },

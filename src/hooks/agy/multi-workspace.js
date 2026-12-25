@@ -31,10 +31,10 @@ const prefixPointer = (label, pointer) => {
     return !raw || raw.startsWith(`${label}/`) ? raw : `${label}/${raw}`;
 };
 
-export function queryMultiWorkspaceContext(workspaceDirs, distilledPrompt, queryOpts = {}) {
+export function queryMultiWorkspaceContext(workspaceDirs, prompt, queryOpts = {}) {
     const dirs = (Array.isArray(workspaceDirs) ? workspaceDirs : []).filter((d) => d && existsSync(contextDirFor(d)));
     if (!dirs.length) return null;
-    if (dirs.length === 1) return queryPromptContext(dirs[0], distilledPrompt, queryOpts);
+    if (dirs.length === 1) return queryPromptContext(dirs[0], prompt, queryOpts);
 
     const cappedDirs = dirs.slice(0, 6), labels = buildUniqueRepoLabels(cappedDirs);
     const prefixSingleRepoResult = (res, dir, label) => ({
@@ -45,10 +45,10 @@ export function queryMultiWorkspaceContext(workspaceDirs, distilledPrompt, query
         repoLabel: label,
         multiRoot: false,
     });
-    const scopedIdx = findScopedWorkspaceIndex(cappedDirs, labels, distilledPrompt);
+    const scopedIdx = findScopedWorkspaceIndex(cappedDirs, labels, prompt);
     if (scopedIdx !== -1) {
-        const res = queryPromptContext(cappedDirs[scopedIdx], distilledPrompt, queryOpts);
-        if (res?.hits?.length && ((res.coverageStrong ?? 0) >= 0.1 || res.hits.some((h) => h.pinned))) {
+        const res = queryPromptContext(cappedDirs[scopedIdx], prompt, queryOpts);
+        if (res?.hits?.length && ((res.coverageStrong ?? 0) >= STRONG_FLOOR || res.hits.some((h) => h.pinned))) {
             return prefixSingleRepoResult(res, cappedDirs[scopedIdx], labels[scopedIdx]);
         }
     }
@@ -56,7 +56,7 @@ export function queryMultiWorkspaceContext(workspaceDirs, distilledPrompt, query
     const perRepo = [];
     let bestWeak = null;
     for (let i = 0; i < cappedDirs.length; i++) {
-        const res = queryPromptContext(cappedDirs[i], distilledPrompt, queryOpts);
+        const res = queryPromptContext(cappedDirs[i], prompt, queryOpts);
         if (!res) continue;
         if (!bestWeak || (res.coverageStrong ?? 0) > (bestWeak.coverageStrong ?? 0)) bestWeak = res;
         if (res.hits?.length && (res.hits.some((h) => h.pinned) || (res.coverageStrong ?? 0) >= STRONG_FLOOR || (res.coverage ?? 0) >= HIGH_FLOOR)) {
@@ -88,7 +88,7 @@ export function queryMultiWorkspaceContext(workspaceDirs, distilledPrompt, query
     }
     ranked.sort((a, b) => b.score - a.score);
     return {
-        query: distilledPrompt, hits: [...pinnedOut, ...ranked], coEditPointers: coEdits.slice(0, 6),
+        query: prompt, hits: [...pinnedOut, ...ranked], coEditPointers: coEdits.slice(0, 6),
         ...(coupledOut.length ? { coupledArtifacts: coupledOut.slice(0, 4) } : {}),
         coverageStrong: maxStrong, coverage: maxBroad, isEditPrompt: anyEdit, editEnvelope: anyEdit,
         multiRoot: true, federatedRepos: perRepo.map((p) => p.label),

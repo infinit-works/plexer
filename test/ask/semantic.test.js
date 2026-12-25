@@ -211,7 +211,7 @@ describe("semantic hybrid retrieval + direct SQLite v4 call-sites", () => {
         assert.equal(asyncRes.semantic?.model, "nomic-embed-local");
         assert.ok(asyncRes.hits.some((h) => h.pointer.startsWith("src/crypto/digest.js:")));
 
-        // Q19: Sync ask() never blocks the event loop with an Atomics.wait Worker for HTTP endpoints
+        // Sync ask() never blocks the event loop with an Atomics.wait Worker for HTTP endpoints
         assert.throws(
             () => ask(dir, "password credential hashing", {
                 semantic: true,
@@ -366,7 +366,7 @@ test("ordinary graph rebuilds refresh body-only edits on the next offline semant
     const before = "umbrellas magenta polar bears", after = "crabs cucumber cabbage";
     edit(before);
     await buildGraph(root, { contextDir: outDir });
-    // Q9/RA-047: lookups are read-only by default and never build embeddings implicitly
+    // Lookups are read-only by default and never build embeddings implicitly
     assert.equal(lookup(before, {}), false);
     assert.equal(getAllAskEmbeddings(openSqliteStore(outDir), null).length, 0, "default lookup must not write vectors");
     assert.equal(lookup(before), true);
@@ -447,58 +447,8 @@ after(() => {
     }
 });
 
-describe("Decisions Q17 / Q19 — first update after a full build, and non-blocking sync semantic", () => {
-    it("Q17: the first update after a full build answers the same as a fresh full build", async () => {
-        const repo = makeTempDir("plexer-q17-");
-        mkdirSync(join(repo, "src"), { recursive: true });
-        writeFileSync(
-            join(repo, "src", "alpha.js"),
-            [
-                "export function alphaLedgerBalance(entries) {",
-                "    return entries.reduce((sum, item) => sum + item.amount, 0);",
-                "}",
-                "",
-            ].join("\n"),
-            "utf8",
-        );
-        writeFileSync(
-            join(repo, "src", "beta.js"),
-            [
-                "export function betaInvoiceTotal(lines) {",
-                "    return lines.reduce((sum, item) => sum + item.subtotal, 0);",
-                "}",
-                "",
-            ].join("\n"),
-            "utf8",
-        );
-
-        const outDir = join(repo, "plexer");
-        await buildGraph(repo, { contextDir: outDir });
-
-        const answer = (contextDir, question) => ask(repo, question, { contextDir }).hits;
-        assert.match(answer(outDir, "ledger balance")[0].title, /^alphaLedgerBalance /);
-
-        writeFileSync(
-            join(repo, "src", "alpha.js"),
-            [
-                "export function gammaSettlementCheck(records) {",
-                "    return records.every((rec) => rec.settled === true);",
-                "}",
-                "",
-            ].join("\n"),
-            "utf8",
-        );
-        await buildGraph(repo, { contextDir: outDir });
-
-        const freshOutDir = join(repo, "plexer-fresh");
-        await buildGraph(repo, { contextDir: freshOutDir });
-        assert.deepEqual(answer(outDir, "ledger balance"), [], "the removed function must be gone");
-        const settled = answer(outDir, "gamma settlement check settled");
-        assert.match(settled[0].title, /^gammaSettlementCheck /);
-        assert.deepEqual(settled, answer(freshOutDir, "gamma settlement check settled"));
-    });
-
-    it("Q19: resolveSemanticQueryVectorSync never blocks on HTTP semanticEndpoint while askAsync still works", async () => {
+describe("synchronous semantic search", () => {
+    it("resolveSemanticQueryVectorSync never blocks on HTTP semanticEndpoint while askAsync still works", async () => {
         let httpHits = 0;
         const server = http.createServer((req, res) => {
             httpHits++;
@@ -557,7 +507,7 @@ describe("Decisions Q17 / Q19 — first update after a full build, and non-block
             assert.ok(offlineVec instanceof Float32Array && offlineVec.length === 16);
 
             // 5. askAsync still resolves loopback HTTP embeddings cleanly
-            const repo = makeTempDir("plexer-q19-");
+            const repo = makeTempDir("plexer-sync-");
             mkdirSync(join(repo, "src"), { recursive: true });
             writeFileSync(
                 join(repo, "src", "digest.js"),

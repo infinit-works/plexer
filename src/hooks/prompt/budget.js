@@ -1,8 +1,8 @@
 import { cleanPromptBoilerplate, stripRuntimeTechNames } from './intent.js';
 
 /** `qa` limits answer a question and `edit` limits prepare a change. A single hit, the whole context, and pinned source each have their own. */
-const budget = (qaSingleHitBytes, qaMergedBytes, qaMultiSubsystemMergedBytes, editSingleHitBytes, editTotalBytes, singleQueryInline, pinBytes, pinMax) => ({
-    qaSingleHitBytes, qaMergedBytes, qaMultiSubsystemMergedBytes, editSingleHitBytes, editTotalBytes, singleQueryInline, pinBytes, pinMax,
+const budget = (qaSingleHitBytes, qaMergedBytes, qaMultiSubsystemMergedBytes, editSingleHitBytes, editTotalBytes, maxInline, pinBytes, pinMax) => ({
+    qaSingleHitBytes, qaMergedBytes, qaMultiSubsystemMergedBytes, editSingleHitBytes, editTotalBytes, maxInline, pinBytes, pinMax,
 });
 
 const PROFILE_BUDGETS = Object.freeze({
@@ -15,11 +15,6 @@ const PROFILE_BUDGETS = Object.freeze({
 });
 
 export const HOOK_BUDGETS = PROFILE_BUDGETS.default;
-export const DEFAULT_NARROW_HOOK_BUDGETS = PROFILE_BUDGETS.defaultNarrow;
-export const COMPACT_HOOK_BUDGETS = PROFILE_BUDGETS.compact;
-export const COMPACT_NARROW_HOOK_BUDGETS = PROFILE_BUDGETS.compactNarrow;
-export const HIGH_HOOK_BUDGETS = PROFILE_BUDGETS.high;
-export const HIGH_NARROW_HOOK_BUDGETS = PROFILE_BUDGETS.highNarrow;
 
 const modelStr = (input) => String(input?.modelName ?? input?.model ?? input?.agentModel ?? '').trim().toLowerCase();
 const effortStr = (input) => String(input?.effort ?? '').trim().toLowerCase();

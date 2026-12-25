@@ -1,9 +1,9 @@
 /**
- * Unified Git Commit-Message & Temporal Co-Change Index in SQLite (`src/storage/git-history.js`).
+ * Git commits and temporal co-change in SQLite (`src/storage/git-history.js`).
  *
- * Single source of truth for commit-message search, file churn decay (120-day half-life),
- * and temporal co-change coupling. Uses additive SQLite tables (`git_history_meta`,
- * `git_commit_docs`, `git_cochange_edges`) inside Plexer's existing SQLite store.
+ * Single source of truth for file churn decay (120-day half-life) and co-change coupling.
+ * Uses additive SQLite tables (`git_history_meta`, `git_commit_docs`, `git_cochange_edges`)
+ * inside Plexer's existing SQLite store.
  */
 import { resolve } from "node:path";
 import {
@@ -29,8 +29,6 @@ import {
     untouchedCoChanges,
     validateSinceArg,
 } from "../util/git-history.js";
-import { pathUnderPrefix } from "../util/paths.js";
-import { tokenize } from "../util/tokenize.js";
 
 export {
     MAX_COMMITS_INDEXED,
@@ -314,21 +312,6 @@ export function syncGitHistoryIndex(absRoot, ctxDir, { maxCommits = MAX_COMMITS_
         commitsIndexed: commits.length,
         cochangeEdges: edges.length,
     });
-}
-
-function normalizePrefixFilter(inPrefix) {
-    if (!inPrefix) return null;
-    if (Array.isArray(inPrefix)) {
-        const list = inPrefix.map((p) => normalizeRelPath(p).replace(/\/+$/, "")).filter(Boolean);
-        return list.length > 0 ? list : null;
-    }
-    const norm = normalizeRelPath(inPrefix).replace(/\/+$/, "");
-    return norm || null;
-}
-
-function matchesPrefix(relPath, prefix) {
-    if (!prefix) return true;
-    return pathUnderPrefix(relPath, prefix);
 }
 
 function safeParseFilesJson(raw) {

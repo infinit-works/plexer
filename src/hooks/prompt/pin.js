@@ -1,7 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { STRONG_FLOOR } from '../../ask/relevance.js';
-import { completeShortBody, isExplicitlyNamedHit } from '../format.js';
 import { loadGraphCached } from '../../context/graph-store.js';
 import { nearestPlexerRoot } from '../../graph/root.js';
 import { tryRealpath } from '../../util/fs.js';
@@ -78,7 +76,7 @@ function trimRestHitCodeToBudget(rest, pins, rawPins, { pointerCovers: covers, p
     const pinnedInlined = pins.filter((p) => p?.code).length + pinnedRest.filter((h) => h.code).length;
     let totalBytes = pins.reduce((a, p) => a + byteLen(p.code), 0) + pinnedRest.reduce((a, h) => a + byteLen(h.code), 0);
     let restInlined = 0;
-    const maxTotalBytes = opts?.maxTotalBytesOverride ?? budgets.editTotalBytes ?? 4600;
+    const maxTotalBytes = opts?.maxTotalBytesOverride ?? budgets.editTotalBytes;
     const maxRestInlined = Math.max(0, Math.min(opts?.narrowPrompt ? 1 : 2, 3 - pinnedInlined));
     const inlinedFiles = new Set([...pins, ...pinnedRest].map((p) => (p.pointer ?? '').split(':')[0]).filter(Boolean));
     const matchPin = (h) => h.code ? rawPins.find((p) => p.a && p.b && (h.pointer ?? '').split(':')[0] === (p.pointer ?? '').split(':')[0] && hasInlinedLine(h.code, p.a) && hasInlinedLine(h.code, p.b)) : null;
@@ -161,8 +159,7 @@ function scopeDuplicateDefinitions(hits, prompt) {
     });
 }
 
-// A weak keyword match should not seed more tests or co-edits when
-// a complete, named target already resolves a focused request.
+// The files that share an edge with `file`, or null when there are too many edges to tell what belongs to it.
 function linkedPromptFiles(graph, file) {
     const nodes = graph?._nodesByPath?.get(file);
     if (!nodes?.length || !graph._inEdges || !graph._outEdges || !graph._byId) return null;
@@ -180,21 +177,6 @@ function linkedPromptFiles(graph, file) {
         }
     }
     return linked;
-}
-
-function focusPromptHits(hits, graph, prompt, opts) {
-    const top = hits[0];
-    if (hits.length < 2 || !top?.pointer || !top.completeSpan || opts.planMode || opts.forceReadOnly
-        || !hits.some((hit) => hit.score < STRONG_FLOOR) || !isExplicitlyNamedHit(top, prompt, true)
-        || !completeShortBody(top)) return hits;
-    const prose = prompt.replace(/`[^`\n]+`/g, ' ');
-    if (/\b(?:across|all|every|both|compare|trace|audit|diagnose|investigate|references?|callers?|dependencies|downstream|upstream)\b/i.test(prose)) return hits;
-    const file = top.pointer.split(':')[0];
-    if (hits.some((hit) => hit.pointer?.split(':')[0] !== file
-        && (hit.score >= STRONG_FLOOR || isExplicitlyNamedHit(hit, prompt)))) return hits;
-    const linked = linkedPromptFiles(graph, file);
-    if (!linked) return hits;
-    return hits.filter((hit) => !(hit.score < STRONG_FLOOR) || linked.has(hit.pointer?.split(':')[0]) || isExplicitlyNamedHit(hit, prompt));
 }
 
 function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
@@ -221,7 +203,7 @@ function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
             const pf = /([A-Za-z0-9_.-]+\.(?:py|go|js|ts|tsx|jsx|mjs|cjs|luau|lua|rs|c|cc|cpp|h|hpp|java|rb|php|cs|swift|kt|scala))/.exec(String(prompt ?? ''))?.[1];
             const topCovers = Boolean(rankedHits[0]?.code && (!pf || (rankedHits[0]?.pointer ?? '').split(':')[0].includes(pf)));
             if (!(narrowPrompt && topCovers)) {
-                const cands = runPins(root, graph, prompt, { budgetBytes: Math.min(budgets.pinBytes ?? 4800, budgets.qaMergedBytes), maxPins: budgets.pinMax, hintFiles, budgetTier, narrowPrompt });
+                const cands = runPins(root, graph, prompt, { budgetBytes: Math.min(budgets.pinBytes, budgets.qaMergedBytes), maxPins: budgets.pinMax, hintFiles, budgetTier, narrowPrompt });
                 if (cands.length >= 2) rawPins = cands;
             }
         }
@@ -240,12 +222,9 @@ function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
         return obj;
     };
 
-    const focus = (hits) => !res?.wantsCallSites && !res?.multiRoot
-        ? focusPromptHits(hits, graph, prompt, opts) : hits;
     const canPruneEdit = Boolean(isEdit && !res?.multiRoot);
     if (!pins.length) {
         if (res?.hits?.length) {
-            res.hits = focus(res.hits);
             if (canPruneEdit) res.hits = pruneDisconnectedUnpinnedHits(res.hits, graph, prompt, opts, linkedPromptFiles);
             backfillCompactPointerHits(root, res.hits, maxTotalBytes, covers, { narrowPrompt });
         }
@@ -260,14 +239,14 @@ function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
     }
 
     const rest = rankedHits.filter((h) => !pins.some((p) => covers(p.pointer, h.pointer)));
-    const qaCap = !isEdit && countHitSubsystemDirs(rankedHits) >= 3 ? Math.min(budgets.qaMergedBytes, budgets.qaMultiSubsystemMergedBytes ?? 4600) : budgets.qaMergedBytes;
+    const qaCap = !isEdit && countHitSubsystemDirs(rankedHits) >= 3 ? Math.min(budgets.qaMergedBytes, budgets.qaMultiSubsystemMergedBytes) : budgets.qaMergedBytes;
     trimRestHitCodeToBudget(rest, pins, rawPins, { pointerCovers: covers, pointersOverlap: overlaps }, !isEdit ? { ...opts, maxTotalBytesOverride: qaCap } : opts);
     const pinnedRestCount = rest.filter((h) => h.pinned).length;
     const pinnedFiles = new Set([...pins, ...rest.filter((h) => h.pinned)].map((p) => (p.pointer ?? '').split(':')[0]).filter(Boolean));
     const remHits = ((pins.length + pinnedRestCount) >= 3 && !rest.some((h) => !h.pinned && h.code))
         ? rest.filter((h) => h.pinned || !pinnedFiles.has((h.pointer ?? '').split(':')[0])).slice(0, (budgetTier !== 'compact' && !narrowPrompt ? 2 : 1) + pinnedRestCount)
         : rest;
-    const finalHitsRaw = focus([...pins, ...remHits]);
+    const finalHitsRaw = [...pins, ...remHits];
     const finalHits = canPruneEdit
         ? pruneDisconnectedUnpinnedHits(finalHitsRaw, graph, prompt, opts, linkedPromptFiles)
         : finalHitsRaw;
