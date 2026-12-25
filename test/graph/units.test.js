@@ -106,10 +106,10 @@ describe("src/graph/breadth/shared.js", () => {
             { source: "src/a.ts", relation: "implements", file: "src/a.ts", name: "IFoo", line: 21 },
         ]);
 
-        const leaf = mkNode("call_expression");
-        const fn = mkNode("method_declaration", { namedChildren: [leaf] });
+        // The parser hands out a new object for the same method on each access.
+        const leaf = Object.defineProperty(mkNode("call_expression"), "parent", { get: () => mkNode("method_declaration", { id: 7 }) });
         let calls = 0;
-        const ctx = { fnBindingsCache: new WeakMap() };
+        const ctx = { fnBindingsCache: new Map() };
         const collectFn = () => {
             calls += 1;
             return new Map([["x", "Widget"]]);
@@ -119,7 +119,7 @@ describe("src/graph/breadth/shared.js", () => {
         assert.equal(first, second);
         assert.equal(first.get("x"), "Widget");
         assert.equal(calls, 1);
-        assert.equal(resolveBreadthNodeBindings(fn, ctx, "function_declaration", "method_declaration", collectFn), null);
+        assert.equal(resolveBreadthNodeBindings(mkNode("method_declaration"), ctx, "function_declaration", "method_declaration", collectFn), null);
     });
 });
 

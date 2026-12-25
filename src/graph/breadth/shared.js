@@ -52,8 +52,9 @@ export function resolveBreadthNodeBindings(node, ctx, fnTypeA, fnTypeB, collectF
     let fn = node?.parent;
     while (fn && fn.type !== fnTypeA && fn.type !== fnTypeB) fn = fn.parent;
     if (!fn) return null;
-    if (ctx.fnBindingsCache.has(fn)) return ctx.fnBindingsCache.get(fn);
+    // The parser wraps a syntax node in a new object on each access. Only its id stays the same.
+    if (ctx.fnBindingsCache.has(fn.id)) return ctx.fnBindingsCache.get(fn.id);
     const map = collectFn(fn, ctx);
-    ctx.fnBindingsCache.set(fn, map);
+    ctx.fnBindingsCache.set(fn.id, map);
     return map;
 }

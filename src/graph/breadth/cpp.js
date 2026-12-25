@@ -74,7 +74,7 @@ function unwrapDeclaratorFnName(decl) {
 }
 
 export function createCppExtractorContext(root) {
-    const typeParamsByType = new Map(), fnReturns = new Map(), fnBindingsCache = new WeakMap();
+    const typeParamsByType = new Map(), fnReturns = new Map(), fnBindingsCache = new Map();
     walkBreadth(root, (n) => {
         if (n.type === "template_declaration") {
             const params = n.childForFieldName?.("parameters");

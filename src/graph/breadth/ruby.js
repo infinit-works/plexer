@@ -75,7 +75,7 @@ export function collectRubyVisibility(root) {
 }
 
 export function createRubyExtractorContext(root) {
-    const fnReturns = new Map(), fnBindingsCache = new WeakMap();
+    const fnReturns = new Map(), fnBindingsCache = new Map();
     walkBreadth(root, (n) => {
         if (n.type !== "method" && n.type !== "singleton_method") return;
         const name = n.childForFieldName?.("name")?.text, owner = rubyEnclosingClass(n);

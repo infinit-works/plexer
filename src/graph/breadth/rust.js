@@ -42,7 +42,7 @@ function rustEnclosingOwner(node, stopAtFn = false) {
 }
 
 export function createRustExtractorContext(root) {
-    const fieldsByStruct = new Map(), typeParamsByType = new Map(), fnReturns = new Map(), fnBindingsCache = new WeakMap();
+    const fieldsByStruct = new Map(), typeParamsByType = new Map(), fnReturns = new Map(), fnBindingsCache = new Map();
     walkBreadth(root, (n) => {
         if (GENERIC_DEFS.has(n.type)) {
             const name = n.childForFieldName?.("name")?.text, tp = n.childForFieldName?.("type_parameters");

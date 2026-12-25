@@ -452,11 +452,26 @@ function makeFileNode(rel, source, endLine, opts) {
     };
 }
 
+/**
+ * The TypeScript grammar can't tell that a type member ends when the next line starts with "<", and may give up on the
+ * rest of the file. A ";" before that line says so without moving anything.
+ */
+function parseTypeScript(grammar, source, parseMeta) {
+    const root = parseWasm(grammar, source, parseMeta);
+    if (!root?.hasError) return root;
+    const separated = source.replace(/[ \t](?=<)(?<=\n[ \t]*)/g, ";");
+    const retried = separated === source ? null : parseWasm(grammar, separated, {});
+    const isBetter = Boolean(retried && !retried.hasError);
+    (isBetter ? root : retried)?._tree.delete();
+    return isBetter ? retried : root;
+}
+
 export function createDepthExtractor(specsByLang) {
     return function extractFile(rel, source, lang = languageOf(rel), opts = null) {
         const grammar = DEPTH_GRAMMARS.get(lang);
         const parseMeta = {};
-        const root = grammar ? parseWasm(grammar, source, parseMeta) : null;
+        const parse = lang === "typescript" || lang === "tsx" ? parseTypeScript : parseWasm;
+        const root = grammar ? parse(grammar, source, parseMeta) : null;
         const spec = root ? specsByLang[lang] : null;
         if (!root || !spec) {
             root?._tree?.delete?.();

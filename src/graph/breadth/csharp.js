@@ -43,7 +43,7 @@ function csEnclosingClass(node) {
 }
 
 export function createCSharpExtractorContext(root) {
-    const typeParamsByType = new Map(), fnReturns = new Map(), fnBindingsCache = new WeakMap();
+    const typeParamsByType = new Map(), fnReturns = new Map(), fnBindingsCache = new Map();
     walkBreadth(root, (n) => {
         if (CS_TYPE_DECLS.has(n.type)) {
             const name = n.childForFieldName?.("name")?.text, tpl = n.namedChildren.find((c) => c.type === "type_parameter_list");

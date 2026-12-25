@@ -56,7 +56,7 @@ describe('calls to external packages', () => {
         assert.deepEqual(await targets({ ...CLIENT, ...tsMain('../store/client') }, 'app/main.ts#run', 'calls'), ['store/client.ts#Client', 'store/client.ts#Client.connect']);
     });
 
-    test('python: an external function does not link to a repo function', { todo: 'A function imported from an external Python module links to an unrelated repo function of the same name.' }, async () => {
+    test('python: an external function does not link to a repo function', async () => {
         assert.deepEqual(await targets({ ...PY_GET, ...pyMain('requests') }, 'app/main.py#run', 'calls'), []);
     });
 
@@ -64,7 +64,7 @@ describe('calls to external packages', () => {
         assert.deepEqual(await targets({ ...PHP_FN, ...phpMain('GuzzleHttp') }, 'app/main.php#run', 'calls'), []);
     });
 
-    test('js: a call on an external namespace does not link to a repo function', { todo: 'A member call on an external namespace import links to the only repo function with that name.' }, async () => {
+    test('js: a call on an external namespace does not link to a repo function', async () => {
         assert.deepEqual(await targets({ ...COPY, ...jsMain('fs-extra') }, 'app/main.js#run', 'calls'), []);
     });
 
@@ -285,11 +285,19 @@ describe('go: names shared with other scopes and packages', () => {
         assert.deepEqual(await used(['s := NewShelf()', 's.Put("a")', 'func(s int) {}(1)']), ['store.go#Shelf.Put']);
     });
 
-    test('a call into the standard library does not link to a repo method', { todo: 'A qualified call such as strings.TrimSpace links to the only repo method with that name.' }, async () => {
+    test('a call into the standard library does not link to a repo method', async () => {
         assert.deepEqual(await used(['strings.TrimSpace(" a ")'], '\nimport "strings"\n'), []);
     });
 
     test('a struct literal is linked to its type', { todo: 'A Go type used in a struct literal or a parameter gets no references edge.' }, async () => {
         assert.deepEqual(await used(['s := Shelf{}', '_ = s']), ['store.go#Shelf']);
     });
+});
+
+test('typescript: members that start with "<" do not hide the types after them', async () => {
+    const member = (n) => `  // Route ${n}\n  <P extends string, R = any>(\n    path: P,\n    ...handlers: [H<P, R>, H<P>]\n  ): Router<S & Schema<'get', P, R>>\n`;
+    const root = makeRepo({ 'types.ts': `export interface Handler {\n${member(1)}${member(2)}${member(3)}}\n\nexport type Result<T> = { value: T }\n` });
+    await buildGraph(root);
+    const { graph } = readGraphFromSqlite(join(root, 'plexer'));
+    assert.equal(graph.nodes.find((n) => n.id === 'types.ts#Result')?.span, 'L19-L19');
 });

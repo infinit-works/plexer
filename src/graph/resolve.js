@@ -395,7 +395,7 @@ function collectSubtypeMethodTargets(baseType, methodName, file, resIdx, argCoun
 
 function resolveImportedMemberCall(e, resIdx, emit, opts, rawSites) {
     const tf = resolveSpecFile(e, resIdx, opts);
-    if (!tf) return false;
+    if (!tf) return;
     if (e.file.endsWith(".go")) {
         const pkgFiles = (resIdx.goFilesByDir.get(fileDirPrefix(tf)) ?? [tf]).filter((f) => !f.endsWith("_test.go"));
         const matches = [];
@@ -403,19 +403,18 @@ function resolveImportedMemberCall(e, resIdx, emit, opts, rawSites) {
             matches.push(...(lookupPerFileNodes(resIdx.perFileName, pf, e.name) ?? []).filter((n) => n.kind === "function" || n.kind === "struct" || n.kind === "interface" || n.kind === "type"));
         }
         if (matches.length === 1) emit(e.source, matches[0].id, "calls", "extracted", Boolean(e.typeOnly), rawSites);
-        return matches.length >= 1;
+        return;
     }
     const found = resolveExportedSymbolInFile(followSubModule(tf, e.subModule, resIdx, opts), e.name, e.kinds ?? ["function", "method", "class"], resIdx, opts);
-    if (found) { emit(e.source, found.node.id, "calls", "extracted", Boolean(e.typeOnly || found.typeOnly), rawSites); return true; }
-    return false;
+    if (found) emit(e.source, found.node.id, "calls", "extracted", Boolean(e.typeOnly || found.typeOnly), rawSites);
 }
 
 function resolveViaMemberCall(e, resIdx, emit, opts, rawSites) {
     const recv = resolveEffectiveRecvType(e, resIdx, opts);
     if (!recv) {
         if (e.specifier) {
-            if (resolveImportedMemberCall(e, resIdx, emit, opts, rawSites)) return true;
-            if (resolveSpecFile(e, resIdx, opts)) return true;
+            resolveImportedMemberCall(e, resIdx, emit, opts, rawSites);
+            return true;
         }
         const inf = resolveUniqueUntypedMember(e, resIdx);
         if (inf) emit(e.source, inf.id, "calls", inf.confidence, Boolean(e.typeOnly), rawSites);
@@ -435,7 +434,7 @@ function resolveViaMemberCall(e, resIdx, emit, opts, rawSites) {
 
 function resolveImportedNonMemberCall(e, callKinds, isKt, resIdx, emit, opts, rawSites) {
     const tf = resolveSpecFile(e, resIdx, opts);
-    if (!tf) return e.file.endsWith(".php") || PY_EXT.test(e.file);
+    if (!tf) return e.file.endsWith(".php");
     let found = resolveExportedSymbolInFile(tf, e.name, callKinds, resIdx, opts, new Set(), Boolean(e.isDefault));
     if (!found && e.fallbackSpecifier) {
         const fb = resolveImportTargetForFile(e.fallbackSpecifier, e.file, resIdx, opts);
