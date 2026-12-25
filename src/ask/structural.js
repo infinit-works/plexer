@@ -2,7 +2,7 @@
 import { resolveSymbol } from "../context/symbol-query.js";
 import { isContextEdge } from "../util/graph-types.js";
 import { isTestPath, pathUnderPrefix, pushMap } from "../util/paths.js";
-import { graphCacheMatches, graphCacheStamp, graphEdgeCount, setHiddenProps } from "./graph-cache.js";
+import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./graph-cache.js";
 
 const INCOMING_RELS = ["calls", "interface_dispatch", "reexports", "references", "implements", "extends"];
 const OUTGOING_RELS = [...INCOMING_RELS, "imports"];
@@ -53,8 +53,7 @@ function getStructuralNeighbors(graph, subjects, outgoing, includeImports) {
     const rels = outgoing || includeImports ? OUTGOING_RELS : INCOMING_RELS;
     const prop = outgoing ? "_structAdjOut" : (includeImports ? "_structAdjInImports" : "_structAdjIn");
     const stampProp = `${prop}Stamp`;
-    const edgeLen = graphEdgeCount(graph);
-    if (!graph[prop] || !graphCacheMatches(graph[stampProp], graph, edgeLen)) {
+    if (!graph[prop] || !graphCacheMatches(graph[stampProp], graph)) {
         const relSet = new Set(rels);
         const adj = new Map();
         for (const e of graph.edges) {
@@ -62,7 +61,7 @@ function getStructuralNeighbors(graph, subjects, outgoing, includeImports) {
                 pushMap(adj, outgoing ? e.source : e.target, { other: outgoing ? e.target : e.source, relation: e.relation });
             }
         }
-        setHiddenProps(graph, { [prop]: adj, [stampProp]: graphCacheStamp(graph, edgeLen) });
+        setHiddenProps(graph, { [prop]: adj, [stampProp]: graphCacheStamp(graph) });
     }
     return subjects.flatMap((s) => graph[prop].get(s.id) ?? []);
 }

@@ -54,7 +54,7 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 | Tool | Version | Index | Main search | Also measured | Why |
 | :-- | :-- | :-- | :-- | :-- | :-- |
 | Plexer | this checkout | `plexer build` | `plexer explore "<request>"` | `plexer ask` | `SKILL.md` tells agents to start with `explore` |
-| Plexer `0e05d44` | the commit before this benchmark | same | same | same | shows what changed since; nothing in `src/` has yet |
+| Plexer `0e05d44` | the commit before this benchmark | same | same | same | shows what changed since |
 | codegraph | 1.6.7 | `codegraph init .`, `sync` after edits | `codegraph explore "<request>"` | `query --limit 50`, `context` | README: "Reach for `codegraph_explore` for almost anything", and `context` is "for a task description" |
 | codebase-memory | 0.13.0 | `cli index_repository` | `cli search_graph --query "<request>"` | `--max-output-tokens 8000 --limit 200` | README: every tool "can be invoked as a local, one-shot command"; semantic search takes keywords, so sentences go to `--query` |
 | no graph | | none | functions ranked by the words they share with the request (BM25), as a list of places | the same ranking with source code printed | the floor any graph should beat. The graph suite uses a whole-word search instead, given the names to look for |
@@ -68,7 +68,7 @@ Nothing limits a tool except the size at which an answer is scored. The graph su
 - Flask was used to fix drift bugs before this benchmark existed, and Click appeared in an older one.
 - Compilers miss dynamic calls, so some links counted wrong are real.
 - By hand, 2 of 150 sampled uses were wrong (Flask, since fixed, and Ion), and 2 of 50 sampled definitions missed a real use (both in Ion).
-- Every tool can read the project's history up to the parent commit. Without it, 40 of 48 Plexer answers stay the same.
+- Every tool can read the project's history up to the parent commit. Plexer's ranking does not use it.
 - Commit messages describe finished work, by people who know the code, so they share words with it. People ask for changes less precisely, which is why the everyday questions exist. Prefixes such as `fix(cors):` are removed, which makes a few requests very hard for every tool.
 - The everyday questions, 15 per project, were written and checked by a model that read the code but never this repository or a tool's answer. They cover functions, types, constants and top-level code; the commit questions cover only functions.
 - A list of places fits about four times as many functions in 8 KB as an answer with source code does. The word ranking is therefore also scored with source printed, and every tool has a second score for the share of the wanted source lines it prints, where a list of places gets zero.

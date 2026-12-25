@@ -200,7 +200,7 @@ function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
         if (isEdit && budgets.pinMax > 0) {
             rawPins = runPins(root, graph, prompt, { budgetBytes: budgets.pinBytes, maxPins: budgets.pinMax, hintFiles, budgetTier, narrowPrompt, contiguous: true });
         } else if (!isEdit && budgets.pinMax > 0) {
-            const pf = /([A-Za-z0-9_.-]+\.(?:py|go|js|ts|tsx|jsx|mjs|cjs|luau|lua|rs|c|cc|cpp|h|hpp|java|rb|php|cs|swift|kt|scala))/.exec(String(prompt ?? ''))?.[1];
+            const pf = /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+\.(?:py|go|js|ts|tsx|jsx|mjs|cjs|luau|lua|rs|c|cc|cpp|h|hpp|java|rb|php|cs|swift|kt|scala))/.exec(String(prompt ?? ''))?.[1];
             const topCovers = Boolean(rankedHits[0]?.code && (!pf || (rankedHits[0]?.pointer ?? '').split(':')[0].includes(pf)));
             if (!(narrowPrompt && topCovers)) {
                 const cands = runPins(root, graph, prompt, { budgetBytes: Math.min(budgets.pinBytes, budgets.qaMergedBytes), maxPins: budgets.pinMax, hintFiles, budgetTier, narrowPrompt });

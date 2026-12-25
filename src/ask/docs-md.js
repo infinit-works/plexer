@@ -1,10 +1,11 @@
-/** Markdown documentation discovery, section parsing, and digest helpers for `src/ask/*`. */
+/** Finds the Markdown files of a repository and splits them into sections. */
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { walkDir } from "../util/fs.js";
 import { isNestedFixtureSubprojectPath, relPosix } from "../util/paths.js";
 
 const MARKDOWN_EXT_RE = /\.mdx?$/i;
+const MAX_FILES = 500;
 const FENCE_OPEN_RE = /^(`{3,}|~{3,})/;
 
 function stepMarkdownFence(trimmed, fence) {
@@ -18,7 +19,7 @@ function stepMarkdownFence(trimmed, fence) {
     return { fence, isFenceLine: false };
 }
 
-export function collectMarkdownDocFiles(repoRoot, maxFiles = 500, opts = {}) {
+export function collectMarkdownDocFiles(repoRoot, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot)) return [];
     const absRoot = resolve(repoRoot);
     const outRel = opts.outDir ? relPosix(absRoot, resolve(opts.outDir)).replace(/\/+$/, "") : "";
@@ -27,20 +28,13 @@ export function collectMarkdownDocFiles(repoRoot, maxFiles = 500, opts = {}) {
     const found = [];
     const consider = (relPath, absPath) => {
         if (!MARKDOWN_EXT_RE.test(relPath)) return;
-        if (relPath === "plexer" || relPath.startsWith("plexer/")) return;
+        if (relPath.startsWith("plexer/")) return;
         if (outInside && (relPath === outRel || relPath.startsWith(`${outRel}/`))) return;
         if (isNestedFixtureSubprojectPath(relPath, absRoot, { _markerCache: markerCache })) return;
-        if (found.length >= maxFiles) return;
+        if (found.length >= MAX_FILES) return;
         found.push({ relPath, absPath });
     };
-    if (opts.repoCatalog?.byCategory?.doc) {
-        for (const { relPath, absPath } of opts.repoCatalog.byCategory.doc) consider(relPath, absPath);
-    } else {
-        for (const absPath of opts.walked ?? walkDir(absRoot)) {
-            if (!MARKDOWN_EXT_RE.test(absPath)) continue;
-            consider(relPosix(absRoot, absPath), absPath);
-        }
-    }
+    for (const absPath of opts.walked ?? walkDir(absRoot)) consider(relPosix(absRoot, absPath), absPath);
     found.sort((a, b) => a.relPath.localeCompare(b.relPath));
     return found;
 }

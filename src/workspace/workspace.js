@@ -168,7 +168,7 @@ export function federateAskRepos(repos, missing, query, opts = {}, { contextDir,
         ...(includeRepoMeta ? { repoLabel: label, repoDir: dir } : {}),
     }))).sort((a, b) => b.score - a.score).slice(0, limit);
 
-    const result = { query, mode: hits.length ? used[0].answer.mode : "empty", hits, confidenceTier: relevant.length ? "high" : "exploratory", ...meta };
+    const result = { query, mode: hits.length ? used[0].answer.mode : "empty", hits, confidenceTier: used.some(({ answer }) => answer.confidenceTier === "high") ? "high" : "exploratory", ...meta };
     for (const key of ["coverage", "coverageStrong"]) result[key] = Math.max(0, ...answers.map(({ answer }) => answer[key] ?? 0));
     if (hits.length) {
         const shown = new Set(hits.map(({ scope }) => scope));

@@ -83,6 +83,34 @@ describe('word index', () => {
         }
     });
 
+    it('knows a common noun from the everyday words around it', async () => {
+        const nouns = ['User', 'Project', 'Person', 'Invoice', 'Order', 'Ticket', 'Account', 'Path', 'Trace', 'Part', 'Include'];
+        for (const noun of nouns) write(`src/${noun.toLowerCase()}s.js`, `export function create${noun}(input) {\n    return { ...input };\n}\n\nexport function delete${noun}(id) {\n    return id;\n}\n`);
+        await buildGraph(repo, { graphOnly: true });
+        for (const [question, name] of [
+            ['how is a user created', 'createUser'], ['who creates users', 'createUser'], ['how is a project deleted', 'deleteProject'], ['where is a person deleted', 'deletePerson'],
+            ['how is a path created', 'createPath'], ['how are traces created', 'createTrace'], ['how is a part created', 'createPart'], ['where is an include deleted', 'deleteInclude'],
+        ]) assert.equal(best(question)?.split('#')[1], name, question);
+    });
+
+    it('says which word it read as a typo, and is not sure when nothing else matches', async () => {
+        write('src/plugins.js', 'export function unloadPlugin(plugin) {\n    return plugin.stop();\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        for (const answer of [ask(repo, 'where do we upload it'), explore(repo, 'where do we upload it')]) {
+            assert.match(answer.note ?? answer.text, /"upload".*"unload"/);
+            assert.ok(answer.confidenceTier === 'exploratory' || answer.confident === false);
+        }
+        assert.ok(explore(repo, 'which plugin do we upload').confident);
+    });
+
+    it('scans every file for a method named like a very common word', async () => {
+        for (let i = 0; i < 20; i++) write(`src/part${i}.js`, `export const part${i} = ${i};\n`);
+        write('src/client.js', 'export function connect(service) {\n    service.use(1); service.get(2);\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        const files = loadGraphCached(outDir()).nodes.filter((node) => node.id === node.path);
+        for (const name of ['use', 'get']) assert.ok(filesUsingName(files, name, outDir()).some(({ path }) => path === 'src/client.js'), name);
+    });
+
     it('scans a file for a name when part of its text is not indexed', async () => {
         for (let i = 0; i < 16; i++) write(`src/part${i}.js`, `export const part${i} = ${i};\n`);
         write('src/long.js', `export function build(db) {\n    db.run("${'x '.repeat(1200)}"); db.reducers(1);\n}\n`);
@@ -95,7 +123,8 @@ describe('word index', () => {
     it('reads a long run of letters and digits quickly', () => {
         const start = performance.now();
         wordsOfFile([{ id: 'a.js', path: 'a.js', span: 'L1-L200', kind: 'file' }], `"${'0a1b2c3d'.repeat(230)}"\n`.repeat(200));
-        assert.ok(performance.now() - start < 200, `${performance.now() - start} ms`);
+        wordsOfFile([{ id: 'a.js', path: 'a.js', span: 'L1-L200', kind: 'file' }], `"${'GATTACA'.repeat(260)}"\n`.repeat(200));
+        assert.ok(performance.now() - start < 400, `${performance.now() - start} ms`);
     });
 
     it('asks for a build when the word index is missing', async () => {

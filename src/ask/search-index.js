@@ -6,7 +6,7 @@
  * when read, and dropped when their word is next written or when half of all numbers are gone.
  */
 import { SQLITE_SCHEMA_VERSION, createBatchInserter, getSqliteMeta, openSqliteStore, prepareStmt, setSqliteMeta } from "../storage/sqlite-store.js";
-import { NOT_ALL_INDEXED, nameWords } from "./words.js";
+import { NOT_ALL_INDEXED, searchWords } from "./words.js";
 
 /** The store in `outDir`, or null when it has no word index of this version. */
 export function openSearchIndex(outDir) {
@@ -104,10 +104,10 @@ export function readSearchDocs(store) {
     return { nodeIds, lengths, average: total / Math.max(1, nodeIds.size) };
 }
 
-/** Alternating symbol number and weight of every live symbol that uses the word. */
-export function readPairs(store, term, docs) {
+/** Alternating symbol number and weight of every symbol in `live` that uses the word. */
+export function readPairs(store, term, live) {
     const row = prepareStmt(store, "SELECT pairs FROM search_terms WHERE term = ?").get(term);
-    return row ? decodePairs(row.pairs, docs.nodeIds) : [];
+    return row ? decodePairs(row.pairs, live) : [];
 }
 
 /** Whether one letter was left out, added, changed or swapped with its neighbour. */
@@ -126,10 +126,10 @@ export function closestWord(store, word) {
     return near.find(({ term }) => isOneSlipAway(word, term))?.term;
 }
 
-/** Which of `paths` may use a name: those the index says do, and those with text it does not hold. */
+/** Which of `paths` may use a name: those the index says do, and those with text it does not hold. Very common words are only indexed as names, so they rule out nothing. */
 export function pathsUsingName(store, name, paths) {
     const pathOf = new Map(prepareStmt(store, "SELECT id, path FROM search_docs").all().map(({ id, path }) => [id, path])), indexed = new Set(pathOf.values());
-    const holding = (word) => new Set(readPairs(store, word, { nodeIds: pathOf }).filter((_, i) => i % 2 === 0).map((id) => pathOf.get(id)));
-    const partly = holding(NOT_ALL_INDEXED), users = nameWords(name).map(holding);
+    const holding = (word) => new Set(readPairs(store, word, pathOf).filter((_, i) => i % 2 === 0).map((id) => pathOf.get(id)));
+    const partly = holding(NOT_ALL_INDEXED), users = searchWords(name).map(holding);
     return paths.filter((path) => !indexed.has(path) || partly.has(path) || users.every((files) => files.has(path)));
 }

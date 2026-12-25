@@ -16,7 +16,7 @@ const toEntry = (n) => ({
 });
 
 function ensureByPathIndex(graph) {
-    if (graphCacheMatches(graph._skeletonStamp, graph, 0) && graph._skeletonByPath) return graph._skeletonByPath;
+    if (graphCacheMatches(graph._skeletonStamp, graph) && graph._skeletonByPath) return graph._skeletonByPath;
     const byPath = new Map();
     for (const n of graph.nodes) {
         if (!n.path) continue;
@@ -25,7 +25,7 @@ function ensureByPathIndex(graph) {
         if (n.kind !== "file") list.push(n);
     }
     for (const list of byPath.values()) list.sort(sortBySpan);
-    setHiddenProps(graph, { _skeletonByPath: byPath, _skeletonStamp: graphCacheStamp(graph, 0) });
+    setHiddenProps(graph, { _skeletonByPath: byPath, _skeletonStamp: graphCacheStamp(graph) });
     return byPath;
 }
 

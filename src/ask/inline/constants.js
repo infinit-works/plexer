@@ -1,7 +1,7 @@
 /**
  * Inline source index caching and file-level constant prepending (`src/ask/inline/constants.js`).
  */
-import { MAX_CACHED_SOURCE_FILES, askSourceLinesCache, graphCacheMatches, graphCacheStamp, graphEdgeCount } from "../graph-cache.js";
+import { MAX_CACHED_SOURCE_FILES, askSourceLinesCache, graphCacheMatches, graphCacheStamp } from "../graph-cache.js";
 import { isFileLikeNode } from "../../util/fs.js";
 import { isContextEdge } from "../../util/graph-types.js";
 import { pushMap } from "../../util/paths.js";
@@ -88,9 +88,8 @@ export function getOrBuildInlineSourceIndex(graph, extraNodes = null) {
             outCallsById: new Map(), inCallsById: new Map(), inCallEdgesById: new Map(), nodesByPath: new Map(),
         };
     }
-    const edgeLen = graphEdgeCount(graph);
     const cached = graph._inlineSourceIndex;
-    let baseIdx = graphCacheMatches(cached, graph, edgeLen) ? cached : null;
+    let baseIdx = graphCacheMatches(cached, graph) ? cached : null;
     if (!baseIdx) {
         const byId = graph._byId ?? new Map();
         if (graph._nodesByPath && graph._byId && "_outEdges" in graph && "_inEdges" in graph) {
@@ -116,7 +115,7 @@ export function getOrBuildInlineSourceIndex(graph, extraNodes = null) {
             baseIdx = { cruxByPointer, fileSpanByPath, nodeByPointer, byId, outCallsById, inCallsById, inCallEdgesById, nodesByPath };
         }
         Object.defineProperty(graph, "_inlineSourceIndex", {
-            value: { ...graphCacheStamp(graph, edgeLen), ...baseIdx }, enumerable: false, configurable: true, writable: true,
+            value: { ...graphCacheStamp(graph), ...baseIdx }, enumerable: false, configurable: true, writable: true,
         });
     }
     if (!extraNodes?.length) return baseIdx;

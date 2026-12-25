@@ -14,7 +14,7 @@ const COMPOUND_STEMS = new Map([
 ]);
 function normalizeId(text) {
     if (!/[A-Z]/.test(text)) return text.toLowerCase();
-    return text.replace(/([A-Z]+)([A-Z](?:[a-rt-z]|s[a-z]))/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+    return text.replace(/(?<![A-Z])([A-Z]+)([A-Z](?:[a-rt-z]|s[a-z]))/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
 }
 
 function hasAsciiInRange(text, min, max) {

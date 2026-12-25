@@ -38,6 +38,8 @@ export function storeWithRetry(file, attempts) {
     'src/util/backoff.js': 'export function backoffDelay(attempt) {\n    return 100 * 2 ** attempt;\n}\n',
     'src/banner.js': `export function drawBanner() {\n    return "${'#'.repeat(60_000)}";\n}\n`,
     'src/routes.js': "const unrelatedLine = 1;\n\n\n\n\n// list the warehouse pallets\napp.get('/warehouse/pallets', (req, res) => res.send([]));\n",
+    'src/turbine.js': "import { drawBanner } from './banner.js';\ndrawBanner();\n",
+    'src/settings.js': `export default { ${Array.from({ length: 60 }, (_, i) => `setting${i}: ${i}`).join(', ')}, harbourCranes: 4 };\n`,
     'src/billing/tax.js': 'export function computeTax(amount) {\n    return amount * 0.2;\n}\n',
     'src/shapes.js': `${['Circle', 'Square', 'Oval', 'Line', 'Star'].map((name) => `export class ${name}Upload {\n    render(ctx) {\n        return ctx.upload('${name}');\n    }\n}`).join('\n')}\n`,
     'src/signal.js': `export function createCounter() {
@@ -157,6 +159,35 @@ describe('plexer explore', () => {
         assert.ok(ok, text);
         assert.match(text, /src\/routes\.js[\s\S]*app\.get\('\/warehouse\/pallets'/);
         assert.doesNotMatch(text, /unrelatedLine/);
+    });
+
+    it('lists a file that only its path or a long line describes', () => {
+        for (const [question, file] of [['how does the turbine work', 'src/turbine.js'], ['where are the harbour cranes configured', 'src/settings.js']]) {
+            const { text } = explore(repo, question);
+            assert.ok(text.includes(file), text);
+        }
+    });
+
+    it('finds a symbol named twice without a path to itself', () => {
+        assert.doesNotMatch(explore(repo, 'who calls computeTax and what does computeTax return').text, /do not call each other/);
+    });
+
+    it('prints the next match when the best one is gone, shorter than indexed or too long', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'plexer-explore-stale-')), file = (name) => join(root, name);
+        writeFileSync(file('best.js'), `${'\n'.repeat(30)}export function palletWarehouse(pallet) {\n    return pallet.warehouse;\n}\n`);
+        writeFileSync(file('next.js'), 'export function palletSmall(pallet) {\n    return pallet;\n}\n');
+        writeFileSync(file('other.js'), 'export function invoiceTotal(invoice) {\n    return invoice;\n}\n');
+        await buildGraph(root, { graphOnly: true });
+        writeFileSync(file('best.js'), '\n');
+        const shorter = explore(root, 'where is the pallet warehouse');
+        assert.doesNotMatch(shorter.text, /```\w*\n\s*```/);
+        assert.match(shorter.text, /1: export function palletSmall/);
+        rmSync(file('best.js'));
+        assert.match(explore(root, 'where is the pallet warehouse').text, /1: export function palletSmall/);
+        writeFileSync(file('best.js'), `export function palletWarehouse(pallet) {\n${`    pallet.warehouse("${'x'.repeat(230)}");\n`.repeat(60)}}\n`);
+        await buildGraph(root, { graphOnly: true });
+        assert.match(explore(root, 'where is the pallet warehouse', { budgetBytes: 1500 }).text, /1: export function palletSmall/);
+        rmSync(root, { recursive: true, force: true });
     });
 
     it('is not confident about a long request on another subject', () => {

@@ -6,22 +6,20 @@ import { assertPrefixIndexed, scopeOf, scopesOfGraph } from "../context/scopes.j
 import { getGraphIndex } from "../graph/trace.js";
 import { isFileLikeNode } from "../util/fs.js";
 import { isContextEdge } from "../util/graph-types.js";
-import { isDependencyPath, isGeneratedPath, isTestPath, normalizePathPrefix } from "../util/paths.js";
+import { isTestPath, normalizePathPrefix } from "../util/paths.js";
 import { sectionFromId } from "./docs-md.js";
 import { formatAsk } from "./format-ask.js";
 import { rank } from "./rank.js";
 import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "./read-spans.js";
-import { relevance } from "./relevance.js";
+import { correctionNote, relevance } from "./relevance.js";
 import { DEFAULT_SEMANTIC_MODEL, buildAskEmbeddings, buildAskEmbeddingsSync, embedTexts, isLoopbackEndpoint, querySemanticCandidates } from "./semantic.js";
 import { formatSkeleton, skeleton } from "./skeleton.js";
 import { inlineSource } from "./source-inline.js";
 import { structural } from "./structural.js";
-import { isRedundantSnippet, suggestClosestFiles, suggestNearTargets } from "./text-helpers.js";
 
 export {
     DEFAULT_SEMANTIC_MODEL, buildAskEmbeddings, buildAskEmbeddingsSync, canFastSliceExplicitSpans,
-    formatAsk, formatReadSpans, formatSkeleton, isDependencyPath, isGeneratedPath,
-    isRedundantSnippet, isTestPath, readSpans, skeleton, suggestClosestFiles, suggestNearTargets,
+    formatAsk, formatReadSpans, formatSkeleton, readSpans, skeleton,
 };
 
 const NO_INDEX = "no wiring graph — run `plexer build` first";
@@ -35,7 +33,7 @@ const NEARLY_AS_GOOD = 0.5, FAR_WEAKER = 0.3;
 /** Adds the callers and callees of a hit, unless its source excerpt already names them. */
 function addNeighbors(hit, idx) {
     const node = idx.nodeById.get(hit.id);
-    if (!node || hit.callerCount !== undefined) return;
+    if (!node) return;
     const named = (edges, end) => [...new Set((edges ?? []).filter((edge) => (edge.relation === "calls" || edge.relation === "interface_dispatch") && isContextEdge(edge)).map((edge) => edge[end]))]
         .map((id) => idx.nodeById.get(id)).filter((other) => other && other.id !== node.id && !isFileLikeNode(other));
     const callees = named(idx.outEdges.get(node.id), "target"), callers = named(idx.inEdges.get(node.id), "source");
@@ -87,14 +85,14 @@ function askByWords(root, query, graph, limit, within, opts) {
         idx, within, nodeOf: (id) => idx.nodeById.get(id) ?? sectionFromId(id), useLinks: opts.graphRank, similar: similar?.map(({ id }) => id),
     });
     if (!answer) return { result: { query, mode: "empty", confidenceTier: "exploratory", hits: [], note: NO_INDEX }, sections: [] };
-    const { ranked, rarity, isVague } = answer, { coverage, coverageStrong, isRelevant } = relevance(ranked, rarity, isVague);
+    const { ranked } = answer, { coverage, coverageStrong, isRelevant } = relevance(answer);
     const hits = withoutRepeats(ranked.filter(({ score }) => score >= FAR_WEAKER * ranked[0].score)).slice(0, Math.max(limit, CANDIDATES)).map((place) => hitOf(place, ranked[0].score));
     const result = {
         query, mode: hits.length ? "lexical" : "empty", confidenceTier: isRelevant ? "high" : "exploratory",
         hits: hits.slice(0, limit), candidateMap: hits.slice(0, CANDIDATES), coverage, coverageStrong,
         ...labelPackages(graph, hits, ranked),
         ...(similar ? { semantic: { enabled: true, model: similar[0]?.model ?? opts.semanticModel ?? DEFAULT_SEMANTIC_MODEL, candidates: similar.length, ...(opts.semanticFallbackReason ? { fallbackReason: opts.semanticFallbackReason } : {}) } } : {}),
-        note: hits.length ? undefined : "no matching nodes — try different words, or `plexer build` if plexer/ is empty",
+        note: hits.length ? correctionNote(answer) || undefined : "no matching nodes — try different words, or `plexer build` if plexer/ is empty",
     };
     return { result, sections: ranked.slice(0, limit).map(({ node }) => node).filter((node) => node.kind === "doc") };
 }

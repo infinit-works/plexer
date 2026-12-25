@@ -332,7 +332,7 @@ function readResolverConfigBundle(root, repoFiles, scopes, outDir = null, priorB
 
 function readMarkdownDocsBundle(root, includeDocs, opts = {}) {
     const docSnapshots = {}, markdownDocs = [], hashItems = [];
-    for (const { relPath, absPath } of collectMarkdownDocFiles(resolve(root), undefined, opts)) {
+    for (const { relPath, absPath } of collectMarkdownDocFiles(resolve(root), opts)) {
         try {
             const st = statSync(absPath);
             if (!st.isFile()) continue;

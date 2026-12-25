@@ -11,23 +11,11 @@ export function setHiddenProps(obj, props) {
     }
 }
 
-export function graphCacheStamp(graph, edgeLen = 0) {
-    const nodes = graph?.nodes;
-    const nodeLen = Array.isArray(nodes) ? nodes.length : 0;
-    const firstId = nodeLen > 0 ? (nodes[0]?.id ?? null) : null;
-    const edges = graph && typeof Object.getOwnPropertyDescriptor(graph, "edges")?.get === "function" ? undefined : graph?.edges;
-    return { nodeLen, firstId, edges, edgeLen };
+/** What tells one state of a graph from another. */
+export function graphCacheStamp(graph) {
+    return { nodeCount: graph.nodes.length, firstId: graph.nodes[0]?.id, edges: graph.edges, edgeCount: graph.edges?.length };
 }
 
-export function graphCacheMatches(cached, graph, edgeLen = 0) {
-    if (!cached || !graph) return false;
-    const nodes = graph.nodes;
-    const nodeLen = Array.isArray(nodes) ? nodes.length : 0;
-    if (cached.nodeLen !== nodeLen) return false;
-    const firstId = nodeLen > 0 ? (nodes[0]?.id ?? null) : null;
-    if (cached.firstId !== firstId) return false;
-    const edges = typeof Object.getOwnPropertyDescriptor(graph, "edges")?.get === "function" ? undefined : graph.edges;
-    return cached.edges === edges && cached.edgeLen === edgeLen;
+export function graphCacheMatches(stamp, graph) {
+    return Boolean(stamp) && Object.entries(graphCacheStamp(graph)).every(([key, value]) => stamp[key] === value);
 }
-
-export const graphEdgeCount = (graph) => graph?.edges?.length ?? 0;

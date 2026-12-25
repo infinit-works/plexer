@@ -2,6 +2,7 @@
 import { scopeLabel } from "../context/scopes.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { plural } from "../util/spans.js";
+import { NO_GOOD_MATCH } from "./relevance.js";
 import { isRedundantSnippet, isRepeatedCaller, markdownFence } from "./text-helpers.js";
 
 function filterDisplayRelated(h) {
@@ -47,7 +48,7 @@ export function formatAsk(r, opts = {}) {
     const nudge = escalationNudge(r, Boolean(opts?.mcpMode));
     if (!r.hits.length) return `${head}\n\n${noteBlock || "no matches."}${nudge}\n`;
     const lines = noteBlock ? [head, "", noteBlock, ""] : [head, ""];
-    if (r.mode === "lexical" && r.confidenceTier === "exploratory") lines.push("Nothing in this code matches the question well. Closest:", "");
+    if (r.mode === "lexical" && r.confidenceTier === "exploratory") lines.push(NO_GOOD_MATCH, "");
     if (r.mode === "structural") {
         for (const h of r.hits) {
             const tail = h.snippet && !isRedundantSnippet(h.snippet, h.code, h.pointer) ? ` — ${h.snippet}` : "";

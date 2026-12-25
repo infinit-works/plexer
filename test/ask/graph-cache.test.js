@@ -13,28 +13,15 @@ describe("graph-cache: graph stamps and helpers", () => {
         assert.equal(askSourceLinesCache.size, 0);
     });
 
-    it("graphCacheMatches tracks node count, first id, edges identity, and edge length", () => {
-        const graph = { nodes: [{ id: "a" }, { id: "b" }], edges: [{ source: "a", target: "b" }] };
-        const stamp = graphCacheStamp(graph, 1);
-        assert.deepEqual(stamp, { nodeLen: 2, firstId: "a", edges: graph.edges, edgeLen: 1 });
-        assert.equal(graphCacheMatches(stamp, graph, 1), true);
-        assert.equal(graphCacheMatches(stamp, graph, 2), false, "edge length change");
-        assert.equal(graphCacheMatches(stamp, { ...graph, edges: [...graph.edges] }, 1), false, "edges array replaced");
-        assert.equal(graphCacheMatches(stamp, { ...graph, nodes: [{ id: "z" }, { id: "b" }] }, 1), false, "first id changed");
-        assert.equal(graphCacheMatches(stamp, { ...graph, nodes: [{ id: "a" }] }, 1), false, "node count changed");
+    it("a stamp no longer matches once nodes or edges change", () => {
+        const graph = { nodes: [{ id: "a" }, { id: "b" }], edges: [{ source: "a", target: "b" }] }, stamp = graphCacheStamp(graph);
+        assert.equal(graphCacheMatches(stamp, graph), true);
+        assert.equal(graphCacheMatches(stamp, { ...graph, edges: [...graph.edges] }), false, "edges array replaced");
+        assert.equal(graphCacheMatches(stamp, { ...graph, nodes: [{ id: "z" }, { id: "b" }] }), false, "first id changed");
+        assert.equal(graphCacheMatches(stamp, { ...graph, nodes: [{ id: "a" }] }), false, "node count changed");
         assert.equal(graphCacheMatches(null, graph), false);
-        assert.equal(graphCacheMatches(stamp, null), false);
-    });
-
-    it("graphCacheStamp ignores lazy edge getters so stamping never hydrates edges", () => {
-        let hydrated = 0;
-        const lazy = { nodes: [{ id: "a" }] };
-        Object.defineProperty(lazy, "edges", { get() { hydrated++; return []; }, enumerable: true });
-        const stamp = graphCacheStamp(lazy, 0);
-        assert.equal(stamp.edges, undefined);
-        assert.equal(graphCacheMatches(stamp, lazy, 0), true);
-        assert.equal(hydrated, 0, "lazy edges getter must not run");
-        assert.deepEqual(graphCacheStamp(undefined), { nodeLen: 0, firstId: null, edges: undefined, edgeLen: 0 });
+        graph.edges.push({ source: "b", target: "a" });
+        assert.equal(graphCacheMatches(stamp, graph), false, "edge added in place");
     });
 
     it("setHiddenProps defines writable, non-enumerable properties", () => {
