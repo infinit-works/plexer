@@ -1,0 +1,23 @@
+-- lib/decoy.lua --
+local D = {}
+
+function D.decoy_format(x)
+    return tostring(x)
+end
+
+return D
+-- lib/util.lua --
+local M = {}
+
+function M.format_id(x)
+    return tostring(x)
+end
+
+return M
+-- main.lua --
+local util = require("lib.util")
+
+function boot_app(id)
+    -- decoy_format(id) must never link
+    return util.format_id(id)
+end

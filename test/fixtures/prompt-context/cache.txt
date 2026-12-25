@@ -1,0 +1,45 @@
+-- package.json --
+{ "name": "cache", "type": "module", "scripts": { "test": "node --test" } }
+-- src/cache/ttl.js --
+export function computeExpiresAt(nowMs, ttlMs) {
+    return ttlMs > 0 ? nowMs + ttlMs : null;
+}
+-- src/cache/codec.js --
+export function encodeEntry(entry) {
+    return JSON.stringify(entry);
+}
+-- src/cache/metrics.js --
+export function hitRatio(stats) {
+    return stats.hits / (stats.hits + stats.misses);
+}
+-- src/cache/store.js --
+import { computeExpiresAt } from "./ttl.js";
+
+export class LayeredCache {
+    constructor(clock = Date.now) {
+        this.clock = clock;
+        this.map = new Map();
+        this.stats = { hits: 0, misses: 0, invalidations: 0 };
+    }
+    set(key, value, ttlMs) {
+        this.map.set(key, { value, expiresAt: computeExpiresAt(this.clock(), ttlMs) });
+    }
+    get(key) {
+        const entry = this.map.get(key);
+        this.stats[entry ? "hits" : "misses"] += 1;
+        return entry?.value;
+    }
+}
+-- src/index.js --
+export { LayeredCache } from "./cache/store.js";
+export * from "./cache/ttl.js";
+-- test/cache.test.js --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { LayeredCache } from "../src/index.js";
+
+test("stores and returns a value", () => {
+    const cache = new LayeredCache();
+    cache.set("user:1", "alice");
+    assert.equal(cache.get("user:1"), "alice");
+});

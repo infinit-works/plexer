@@ -21,12 +21,6 @@ import {
     isOrchestratorInput,
     resolveHookBudgets,
 } from "../../src/hooks/prompt/budget.js";
-import {
-    buildAgyCliArgs,
-    normalizeAgyModelAlias,
-    resolveAgyModelConfig,
-} from "../../bench/agy-bench-helper.js";
-import { parseTranscript } from "../../bench/grade.js";
 
 function makeTempRepo(prefix) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -39,7 +33,7 @@ function extractSysMsg(rawJson) {
     return obj.injectSteps?.[0]?.systemMessage?.systemMessage || "";
 }
 
-describe("Antigravity full-matrix Orchestrator support & grader", () => {
+describe("Antigravity orchestrator support", () => {
     it("resolves effort/profile helpers and preserves Orchestrator state across concrete planner & executor modelNames", () => {
         const st = emptyAgySession();
         st.isOrchestratorModel = true;
@@ -450,126 +444,17 @@ describe("Antigravity full-matrix Orchestrator support & grader", () => {
         }
     });
 
-    it("resolves Orchestrator benchmark aliases, CLI flags, and dual-model grade.js breakdowns", () => {
-        assert.equal(normalizeAgyModelAlias("orch-frontier-a"), "orch-frontier-a-b-high");
-        const cfgDefault = resolveAgyModelConfig("orch-frontier-a");
-        assert.deepEqual(cfgDefault.orchestrator, { planner: "frontier-a-high", executor: "frontier-b-high" });
-
-        assert.equal(normalizeAgyModelAlias("orch-frontier-a-high"), "orch-frontier-a-b-high");
-        const cfgHigh = resolveAgyModelConfig("orch-frontier-a-high");
-        assert.equal(cfgHigh.isOrchestrator, true);
-        assert.equal(cfgHigh.model, "orchestrator-frontier-a");
-        assert.deepEqual(cfgHigh.orchestrator, { planner: "frontier-a-high", executor: "frontier-b-high" });
-        const cliHighArgs = buildAgyCliArgs({ promptText: "Fix bug", arm: "plexer", modelCfg: cfgHigh });
-        assert.ok(!cliHighArgs.includes("--agent"));
-        assert.ok(!cliHighArgs.includes("--effort"));
-        assert.ok(cliHighArgs.includes("--settings"));
-
-        assert.equal(normalizeAgyModelAlias("orch-frontier-a-h-b-xh"), "orch-frontier-a-high-b-xhigh");
-        assert.equal(normalizeAgyModelAlias("orch-frontier-a-high-b-xhigh"), "orch-frontier-a-high-b-xhigh");
-        const cfgHybrid = resolveAgyModelConfig("orch-frontier-a-h-b-xh");
-        assert.equal(cfgHybrid.isOrchestrator, true);
-        assert.equal(cfgHybrid.model, "orchestrator-frontier-a");
-        assert.deepEqual(cfgHybrid.orchestrator, { planner: "frontier-a-high", executor: "frontier-b-xhigh" });
-        const cliHybridArgs = buildAgyCliArgs({ promptText: "Fix bug", arm: "plexer", modelCfg: cfgHybrid });
-        assert.ok(!cliHybridArgs.includes("--agent"));
-        assert.ok(!cliHybridArgs.includes("--effort"));
-        assert.ok(cliHybridArgs.includes("--settings"));
-
-        assert.equal(normalizeAgyModelAlias("orch-frontier-a-xhigh"), "orch-frontier-a-b-xhigh");
-        const cfg = resolveAgyModelConfig("orch-frontier-a-xhigh");
-        assert.equal(cfg.isOrchestrator, true);
-        assert.equal(cfg.model, "orchestrator-frontier-a");
-        assert.deepEqual(cfg.orchestrator, { planner: "frontier-a-xhigh", executor: "frontier-b-xhigh" });
-
-        const customCfg = resolveAgyModelConfig("orch:claude-opus-5-5-high:claude-sonnet-5-5-high");
-        assert.equal(customCfg.canonicalAlias, "orch-claude-opus-5-5-high-claude-sonnet-5-5-high");
-        assert.deepEqual(customCfg.orchestrator, { planner: "claude-opus-5-5-high", executor: "claude-sonnet-5-5-high" });
-
-        const cliArgs = buildAgyCliArgs({ promptText: "Fix bug", arm: "plexer", modelCfg: cfg });
-        assert.ok(!cliArgs.includes("--agent"));
-        assert.ok(!cliArgs.includes("--effort"));
-        assert.ok(cliArgs.includes("--settings"));
-
-        // Verify parseTranscript aggregates modelBreakdown, planHandoffs, and planReviews across both models
-        const tmpDir = mkdtempSync(join(tmpdir(), "plexer-orch-grade-"));
-        const convId = `test-orch-${process.pid}-${Date.now()}`;
+    it("emits no plan handoff when the plan names no indexed code", async () => {
+        const repo = makeTempRepo("plexer-handoff-empty-");
         try {
-            const brainDir = join(tmpDir, "brain");
-            mkdirSync(brainDir, { recursive: true });
-            const streamJsonl = join(tmpDir, "run.jsonl");
-            const txDir = join(brainDir, convId, ".system_generated", "logs");
-            mkdirSync(txDir, { recursive: true });
-            const txFile = join(txDir, "transcript_full.jsonl");
-            const steps = [
-                { step_index: 0, type: "USER_INPUT", created_at: "2026-11-22T10:00:00Z", content: "Implement feature" },
-                {
-                    step_index: 1,
-                    type: "PLANNER_RESPONSE",
-                    created_at: "2026-11-22T10:00:05Z",
-                    model: "frontier-a-xhigh",
-                    input_tokens: 1000,
-                    cache_read_tokens: 0,
-                    output_tokens: 200,
-                    tool_calls: [{ name: "exit_plan_mode", args: { plan: "Edit a.js" } }],
-                },
-                {
-                    step_index: 2,
-                    type: "GENERIC",
-                    created_at: "2026-11-22T10:00:06Z",
-                    content: "Created At: 2026-11-22T10:00:05Z\nCompleted At: 2026-11-22T10:00:06Z\nExited plan mode",
-                },
-                {
-                    step_index: 3,
-                    type: "PLANNER_RESPONSE",
-                    created_at: "2026-11-22T10:00:10Z",
-                    model: "frontier-b-xhigh",
-                    input_tokens: 1200,
-                    cache_read_tokens: 0,
-                    output_tokens: 150,
-                    tool_calls: [{ name: "edit_file", args: { Path: "/tmp/a.js" } }],
-                },
-                {
-                    step_index: 4,
-                    type: "GENERIC",
-                    created_at: "2026-11-22T10:00:11Z",
-                    content: "Created At: 2026-11-22T10:00:10Z\nCompleted At: 2026-11-22T10:00:11Z\nEdited",
-                },
-                {
-                    step_index: 5,
-                    type: "SYSTEM_MESSAGE",
-                    created_at: "2026-11-22T10:00:12Z",
-                    content: "[plan review due]",
-                },
-                {
-                    step_index: 6,
-                    type: "PLANNER_RESPONSE",
-                    created_at: "2026-11-22T10:00:15Z",
-                    model: "frontier-a-xhigh",
-                    input_tokens: 500,
-                    cache_read_tokens: 1500,
-                    output_tokens: 80,
-                    content: "Done.",
-                },
-            ];
-            writeFileSync(txFile, `${steps.map((s) => JSON.stringify(s)).join("\n")}\n`, "utf8");
-            writeFileSync(
-                streamJsonl,
-                `${JSON.stringify({ event: "init", conversation_id: convId })}\n${JSON.stringify({ event: "result", result: { duration_seconds: 15 } })}\n`,
-                "utf8",
-            );
-
-            const parsed = parseTranscript(streamJsonl, "plexer", null, { brainDir, cliBrainDir: brainDir });
-            assert.deepEqual(parsed.modelsUsed, ["frontier-a-xhigh", "frontier-b-xhigh"]);
-            assert.equal(parsed.planHandoffs, 1);
-            assert.equal(parsed.planReviews, 1);
-            assert.equal(parsed.modelBreakdown["frontier-a-xhigh"].turns, 2);
-            assert.equal(parsed.modelBreakdown["frontier-a-xhigh"].calls, 1);
-            assert.equal(parsed.modelBreakdown["frontier-b-xhigh"].turns, 1);
-            assert.equal(parsed.modelBreakdown["frontier-b-xhigh"].calls, 1);
-            assert.equal(parsed.didModifyFile, true);
+            writeFileSync(join(repo, "src", "app.js"), "export function bootApp() { return 1; }\n");
+            writeFileSync(join(repo, "README.md"), "# Repo\nFix typo comit -> commit\n");
+            await buildGraph(repo, { force: true });
+            const plan = "# Plan\n- Update `README.md` to fix typo `comit` -> `commit`.\n";
+            const handoff = buildPlanExecutionHandoff([repo], plan, { seenSpans: {} }, { includeExecuteDirective: true, modelName: "frontier-b-high" });
+            assert.equal(handoff, null);
         } finally {
-            rmSync(tmpDir, { recursive: true, force: true });
+            rmSync(repo, { recursive: true, force: true });
         }
     });
 

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { buildGraph } from "../../src/index.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
 import {
+    detectPromptIntent,
     isConversationalOrMetaSlashPrompt,
     isGreenfieldNewFilePrompt,
     shouldSuppressLowRoiTurn0,
@@ -162,4 +163,21 @@ describe("Low-End Zero-Drag Turn-0 Guardrails", () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+    it("an explicit read-only request overrides edit intent", () => {
+        const intent = detectPromptIntent("We plan to change the signature of `validate_fencing_token`. Map all callers and blast radius. Do not edit any files.");
+        assert.equal(intent.editEnvelope, false);
+        assert.equal(intent.wantsCallSites, true);
+    });
+
+    for (const [name, prompt, suppressed] of [
+        ["a README typo gets no context", "Fix the typo `comit` -> `commit` in `README.md`. Do not modify any code files.", true],
+        ["a config value change gets no context", "Update `config/defaults.json` to change `settlementCutoffHourUtc` from 21 to 22.", true],
+        ["a code fix still gets context", "Fix fee rounding bug in `src/clearing/fee-engine.js`.", false],
+    ]) {
+        it(`${name} when the file is named exactly`, () => {
+            const retrieval = { isEditPrompt: true, confidenceTier: "high", hits: [] };
+            assert.equal(shouldSuppressLowRoiTurn0(prompt, retrieval, { hasPinned: true, hasExplicitPathMatch: true }), suppressed);
+        });
+    }
 });

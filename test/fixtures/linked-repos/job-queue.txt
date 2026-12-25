@@ -1,0 +1,39 @@
+-- services/assets/src/jobs/queues.js --
+export const MEDIA_Q_PREFIX = "media.transcode";
+export const THUMB_QUEUE = `${MEDIA_Q_PREFIX}.thumbnail`;
+-- services/assets/src/jobs/enqueue_asset.js --
+import { THUMB_QUEUE } from "./queues.js";
+
+export function enqueueAssetRender(queueClient, asset) {
+  const assetId = String(asset?.assetId ?? "").trim();
+  const format = String(asset?.format ?? "webp").trim();
+  if (!assetId) throw new Error("assetId required");
+  const job = { assetId, format };
+  queueClient.add(THUMB_QUEUE, job);
+  return job;
+}
+-- workers/imaging/src/config/queues.py --
+QUEUE_NS = "media.transcode"
+THUMB_TOPIC = f"{QUEUE_NS}.thumbnail"
+-- workers/imaging/src/validators/thumb_job.py --
+def validate_thumbnail_spec(job: dict) -> dict:
+    asset_id = str((job or {}).get("assetId", "")).strip()
+    fmt = str((job or {}).get("format", "")).strip()
+    if not asset_id or not fmt:
+        raise ValueError("invalid job")
+    return {"assetId": asset_id, "format": fmt}
+-- workers/imaging/src/thumbnail_worker.py --
+from workers.imaging.src.config.queues import THUMB_TOPIC
+from workers.imaging.src.validators.thumb_job import validate_thumbnail_spec
+
+
+def bind_worker(runner):
+    runner.subscribe(THUMB_TOPIC, validate_thumbnail_spec)
+-- infra/k8s/imaging-worker-config.yaml --
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: imaging-worker-contract
+data:
+  queue: media.transcode.thumbnail
+  requiredFields: "assetId,format"

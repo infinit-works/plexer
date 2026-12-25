@@ -1,0 +1,41 @@
+-- services/freight/src/domain/leg_record.js --
+export const LEG_COLUMNS = ["leg_id", "route_code", "gross_grams"];
+
+export function buildLegRecord(input) {
+  const leg_id = String(input?.leg_id ?? "").trim();
+  const route_code = String(input?.route_code ?? "").trim();
+  const gross_grams = Number(input?.gross_grams ?? 0);
+  if (!leg_id || !route_code || gross_grams <= 0) throw new Error("invalid leg");
+  return { leg_id, route_code, gross_grams };
+}
+-- services/freight/src/repos/shipment_leg_repo.js --
+import { buildLegRecord, LEG_COLUMNS } from "../domain/leg_record.js";
+
+function sqliteTable(name, defs) { return { name, defs }; }
+export const shipmentLegsTable = sqliteTable("shipment_legs", { leg_id: "text" });
+
+export class ShipmentLegRepo {
+  constructor() {
+    this.table = "shipment_legs";
+    this.columns = LEG_COLUMNS;
+  }
+
+  prepareInsert(input) {
+    const row = buildLegRecord(input);
+    const cols = this.columns.join(", ");
+    return { sql: `INSERT INTO shipment_legs (${cols}) VALUES (${this.columns.map(() => "?").join(", ")})`, params: this.columns.map((c) => row[c]) };
+  }
+}
+-- migrations/001_init_shipment_legs.sql --
+CREATE TABLE shipment_legs (
+  leg_id TEXT PRIMARY KEY,
+  route_code TEXT NOT NULL
+);
+-- migrations/002_shipment_legs_idx.sql --
+CREATE INDEX idx_shipment_legs_route ON shipment_legs (route_code);
+-- migrations/003_shipment_legs_view.sql --
+CREATE VIEW active_shipment_routes AS SELECT DISTINCT route_code FROM shipment_legs;
+-- migrations/004_shipment_legs_weight.sql --
+ALTER TABLE shipment_legs ADD COLUMN gross_grams INTEGER NOT NULL DEFAULT 1;
+-- scripts/seed_legs.sql --
+INSERT INTO shipment_legs (leg_id, route_code, gross_grams) VALUES ('SEED-1', 'US-CA', 950);

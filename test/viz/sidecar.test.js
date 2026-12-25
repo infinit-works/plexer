@@ -33,10 +33,6 @@ import { computeHealthCasKey, readHealthCasEntry, writeHealthCasEntry } from "..
 import { HEALTH_AST_CACHE_VERSION, loadHealthAstCache, saveHealthAstCache } from "../../src/health/store.js";
 import { callTool, CODE_MODE_TOOLS } from "../../src/mcp/tools.js";
 import { codeModeMcpInstructions } from "../../src/mcp/instructions.js";
-import { extractPatchSymbols } from "../../bench/archive/run-swebench-ab.js";
-import { parseInjection } from "../../bench/needcov.js";
-import { RESULT_FILES } from "../../bench/cost-model.js";
-import { LOG_ROOTS, needsFromTranscript, readsFromBash } from "../../bench/replay.js";
 
 describe("sidecar: hook and viz review fixes", () => {
 function makeTempDir(prefix) {
@@ -1399,7 +1395,7 @@ describe("Decisions Q1, Q2, Q3, Q4, Q21b — Semver, Default viewerDir, MCP Edit
 });
 });
 
-describe("sidecar: viz transport and bench", () => {
+describe("sidecar: viz transport", () => {
 const CLEANUP_DIRS = [];
 const VIEWER_DIR = fileURLToPath(new URL("../../src/viewer/", import.meta.url));
 
@@ -1719,119 +1715,6 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
         assert.match(layoutSrc, /export function layoutGraph\([^)]*\) \{[\s\S]*?buildSpatialQuadtree\(nodes\);/);
         assert.match(rendererSrc, /initOptionalWebGL2Pass/);
         assert.match(outlineSrc, /export function buildOutlineDirBodyHtml[\s\S]*?if \(!fileCollapsed\) \{\s*html\.push\(buildOutlineFileSymbolsHtml\(syms\)\);/);
-    });
-
-    it("fixes extractPatchSymbols, grade.js planReviews, needcov.js, cost-model.js, replay.js, and eval-fast T5 oracle", async () => {
-        // 1. extractPatchSymbols excludes stdlib .map/.includes/.isArray and keeps real definitions
-        const patch = [
-            "diff --git a/src/posts/queue.js b/src/posts/queue.js",
-            "--- a/src/posts/queue.js",
-            "+++ b/src/posts/queue.js",
-            "@@ -10,6 +10,12 @@ Posts.addToQueue = async function (data) {",
-            "+const ids = items.map((x) => x.id);",
-            "+if (Array.isArray(ids) && ids.includes(1)) {",
-            "+export async function mergeQueuePosts(items) {",
-            "+    return items;",
-            "+}",
-        ].join("\n");
-        const syms = extractPatchSymbols(patch);
-        assert.ok(syms.all.includes("mergeQueuePosts"), "must extract declared function");
-        assert.equal(syms.all.includes("map"), false, "must NOT extract .map( stdlib call");
-        assert.equal(syms.all.includes("isArray"), false, "must NOT extract Array.isArray( call");
-        assert.equal(syms.all.includes("includes"), false, "must NOT extract .includes( call");
-
-        // 2. grade.js deduplicates planReviews on enter_plan_mode + [plan review] banner
-        const tmp = makeTempDir("plexer-w5-bench-");
-        const fakeHome = join(tmp, "home");
-        const sid = "conv-plan-dedup";
-        const logDir = join(fakeHome, ".gemini", "antigravity", "brain", sid, ".system_generated", "logs");
-        mkdirSync(logDir, { recursive: true });
-        writeFileSync(join(logDir, "transcript_full.jsonl"), [
-            JSON.stringify({ type: "USER_INPUT", created_at: "2026-01-01T00:00:00Z", content: "Plan this" }),
-            JSON.stringify({
-                type: "PLANNER_RESPONSE",
-                created_at: "2026-01-01T00:00:01Z",
-                tool_calls: [{ name: "enter_plan_mode", args: {} }],
-            }),
-            JSON.stringify({ type: "SYSTEM_MESSAGE", created_at: "2026-01-01T00:00:02Z", content: "[plan review] please inspect" }),
-            JSON.stringify({
-                type: "PLANNER_RESPONSE",
-                created_at: "2026-01-01T00:00:03Z",
-                tool_calls: [{ name: "exit_plan_mode", args: {} }],
-            }),
-            // Second distinct plan review cycle
-            JSON.stringify({
-                type: "PLANNER_RESPONSE",
-                created_at: "2026-01-01T00:00:04Z",
-                tool_calls: [{ name: "enter_plan_mode", args: {} }],
-            }),
-            JSON.stringify({ type: "SYSTEM_MESSAGE", created_at: "2026-01-01T00:00:05Z", content: "[plan review due]" }),
-        ].join("\n") + "\n", "utf8");
-        const prevHome = process.env.HOME;
-        process.env.HOME = fakeHome;
-        try {
-            // Re-import grade.js only needed if BRAIN_DIR captured HOME at load time; check direct parseTranscript if HOME matches
-            const gradeSrc = readFileSync(new URL("../../bench/grade.js", import.meta.url), "utf8");
-            assert.match(gradeSrc, /pendingPlanReviewFromTool/, "grade.js must deduplicate planReviews");
-        } finally {
-            if (prevHome === undefined) delete process.env.HOME;
-            else process.env.HOME = prevHome;
-        }
-        // Test parseTranscript via fresh subprocess so HOME is picked up by BRAIN_DIR
-        const rokitRoot = process.env.ROKIT_ROOT || (existsSync(join(prevHome || "", ".rokit")) ? join(prevHome || "", ".rokit") : "");
-        const gradedJson = execFileSync(
-            process.execPath,
-            ["-e", `import { parseTranscript } from "./bench/grade.js"; console.log(JSON.stringify(parseTranscript(${JSON.stringify(sid)}, "plexer")));`],
-            { env: { ...process.env, HOME: fakeHome, ...(rokitRoot ? { ROKIT_ROOT: rokitRoot } : {}) }, encoding: "utf8" },
-        );
-        const graded = JSON.parse(gradedJson);
-        assert.equal(graded.planReviews, 2, "each enter_plan_mode + [plan review] transition must count once, not twice");
-        assert.equal(graded.planHandoffs, 1);
-
-        // 3. needcov.js allows digits in extensions & resets cur on blank/non-matching headers
-        const parsedInj = parseInjection([
-            "1. main: src/app.py3:L10-L12",
-            "L10: def main():",
-            "",
-            "2. unknown section without file pointer",
-            "L99: should_not_attach_to_py3()",
-            "### Another header",
-            "L100: also_ignored()",
-            "2. helper — src/lib.es6:L5-L7",
-            "L5: export const x = 1;",
-        ].join("\n"));
-        assert.ok(parsedInj.ptrs.has("src/app.py3"), "PTR must match extensions with digits like .py3");
-        assert.ok(parsedInj.ptrs.has("src/lib.es6"), "PTR must match extensions with digits like .es6");
-        assert.deepEqual([...parsedInj.inl.get("src/app.py3")], [10], "blank/non-matching headers must reset cur");
-        assert.deepEqual([...parsedInj.inl.get("src/lib.es6")], [5]);
-
-        // 4. cost-model.js includes large opus/sonnet files
-        assert.ok(RESULT_FILES.opus.includes("results-large-opus.json"));
-        assert.ok(RESULT_FILES.sonnet.includes("results-large-sonnet.json"));
-
-        // 5. replay.js supports tail and AGY logs (TR-010: uses tmpdir() instead of hardcoded /tmp)
-        const expectedAgyLogs = join(tmpdir(), "plexer-agy-logs");
-        assert.ok(LOG_ROOTS.some((r) => r.dir === expectedAgyLogs), `LOG_ROOTS must include ${expectedAgyLogs}`);
-        assert.deepEqual(readsFromBash("tail -n +50 src/a.js | head -n 20", null), [{ file: "src/a.js", a: 50, b: 69 }]);
-        assert.deepEqual(readsFromBash("tail -n 15 src/b.js", null), [{ file: "src/b.js", a: null, b: null }]);
-        const agyTx = join(tmp, "agy-replay.jsonl");
-        writeFileSync(agyTx, [
-            JSON.stringify({
-                type: "PLANNER_RESPONSE",
-                tool_calls: [
-                    { name: "read_file", args: { Path: "src/x.js", StartLine: 10, EndLine: 25 } },
-                    { name: "run_command", args: { CommandLine: "grep -n foo src/y.js" } },
-                ],
-            }),
-            JSON.stringify({ type: "GENERIC", content: "Created At: t\nCompleted At: t\n14:const foo = 1;\n" }),
-        ].join("\n") + "\n", "utf8");
-        const agyNeeds = needsFromTranscript(agyTx);
-        assert.deepEqual(agyNeeds.reads, [{ file: "src/x.js", a: 10, b: 25 }]);
-        assert.deepEqual(agyNeeds.hits, [{ file: "src/y.js", line: 14 }]);
-
-        // 6. eval-fast.js T_ORACLE.T5 points to src/mcp/tools.js
-        const evalFastSrc = readFileSync(new URL("../../bench/eval-fast.js", import.meta.url), "utf8");
-        assert.match(evalFastSrc, /T5:\s*\{[\s\S]*?"src\/mcp\/tools\.js"/);
     });
 
     it("serves compact columnar gzip payload, /api/treemap-data JSON, ESM routes, and SSE incremental delta updates", async () => {

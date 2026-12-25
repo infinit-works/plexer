@@ -1,0 +1,27 @@
+-- scripts/decoy.sh --
+#!/usr/bin/env bash
+decoy_step() {
+    echo "decoy"
+}
+-- scripts/deploy.sh --
+#!/usr/bin/env bash
+source ./lib.sh
+
+deploy_app() {
+    # decoy_step should never link
+    format_tag "prod"
+    ./helper.sh "ok"
+}
+
+deploy_app
+-- scripts/helper.sh --
+#!/usr/bin/env bash
+run_helper() {
+    echo "helper:$1"
+}
+run_helper "$1"
+-- scripts/lib.sh --
+#!/usr/bin/env bash
+format_tag() {
+    echo "v1:$1"
+}

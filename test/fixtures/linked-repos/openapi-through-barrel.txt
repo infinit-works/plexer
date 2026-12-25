@@ -1,0 +1,51 @@
+-- services/licensing/src/core/seat_grant.js --
+export function evaluateSeatGrant(req) {
+  const planTier = String(req?.planTier ?? "").trim();
+  const seats = Number(req?.seats ?? 0);
+  if (!planTier || seats <= 0) throw new Error("invalid seat grant");
+  return { granted: true, planTier, seats };
+}
+-- services/licensing/src/index.js --
+export { evaluateSeatGrant } from "./core/seat_grant.js";
+-- services/licensing/src/routes/licenses_api.js --
+import { evaluateSeatGrant } from "../index.js";
+
+export function mountLicenseApi(app) {
+  app.post("/api/v3/licenses/grants", (req, res) => res.status(200).json(evaluateSeatGrant(req.body)));
+}
+-- specs/services/licenses.openapi.yaml --
+openapi: 3.1.0
+info:
+  title: Obsidian Licensing API
+  version: 3.0.0
+paths:
+  /api/v3/licenses/grants:
+    post:
+      operationId: issueLicenseGrant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LicenseGrantInput'
+      responses:
+        '200':
+          description: OK
+components:
+  schemas:
+    LicenseGrantInput:
+      type: object
+      required:
+        - planTier
+        - seats
+      properties:
+        planTier:
+          type: string
+        seats:
+          type: integer
+-- docs/runbooks/license-audit.md --
+# License Audit Runbook
+
+Reference contract: [licenses.openapi.yaml](../../specs/services/licenses.openapi.yaml)
+
+When replaying failed grants against `POST /api/v3/licenses/grants`, supply required JSON fields: `planTier`, `seats`.

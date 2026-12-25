@@ -1,0 +1,41 @@
+-- pyproject.toml --
+[project]
+name = "obsidian-archiver"
+version = "1.0.0"
+
+[project.scripts]
+obsidian-sync = "obsidian.facade:run_archive_sync"
+-- obsidian/core/sync_args.py --
+def parse_sync_argv(argv: list[str]) -> dict:
+    if "--mode" not in argv:
+        raise ValueError("--mode is required")
+    idx = argv.index("--mode")
+    mode = argv[idx + 1] if idx + 1 < len(argv) else ""
+    if not mode:
+        raise ValueError("--mode is required")
+    return {"mode": mode}
+-- obsidian/facade.py --
+from obsidian.core.sync_args import parse_sync_argv
+
+
+def run_archive_sync(argv: list[str]) -> dict:
+    return parse_sync_argv(argv)
+-- deploy/overlays/archiver/Dockerfile --
+FROM python:3.12-slim
+WORKDIR /app
+COPY . /app
+CMD ["obsidian-sync", "--mode", "full"]
+-- deploy/k8s/archiver-cronjob.yaml --
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: obsidian-archive
+spec:
+  schedule: "0 2 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: sync
+              command: ["obsidian-sync", "--mode", "incremental"]

@@ -1,0 +1,36 @@
+-- src/plugins/tax_plugin.js --
+export function computeTaxAdjustment(subtotalCents) {
+    return Math.round(subtotalCents * 0.08);
+}
+
+export default function handleEntry(entry) {
+    return {
+        kind: "tax",
+        taxCents: computeTaxAdjustment(entry.subtotalCents),
+    };
+}
+-- src/loader.js --
+import { readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const discovered = typeof import.meta.glob === "function"
+    ? import.meta.glob("./plugins/*.js")
+    : null;
+
+export async function runAllPlugins(entry) {
+    const results = [];
+    if (discovered) {
+        for (const load of Object.values(discovered)) {
+            const mod = await load();
+            results.push(mod.default(entry));
+        }
+        return results;
+    }
+    const pluginDir = join(dirname(fileURLToPath(import.meta.url)), "plugins");
+    for (const file of readdirSync(pluginDir).filter((f) => f.endsWith(".js")).sort()) {
+        const mod = await import(new URL(`./plugins/${file}`, import.meta.url).href);
+        results.push(mod.default(entry));
+    }
+    return results;
+}

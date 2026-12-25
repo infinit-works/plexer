@@ -1,0 +1,275 @@
+-- README.md --
+# Defective project
+
+Entry point: [Entry](src/index.js)
+Missing architecture doc: [Architecture](src/missing/architecture-guide.js)
+Missing pipeline spec: [Pipeline](docs/nonexistent-pipeline.md)
+Missing runbook: [Runbook](docs/missing-runbook.md)
+-- game/init.luau --
+local ScoreMath = require(script.score_math)
+
+local GameEntry = {}
+function GameEntry.init(base: number): number
+    return ScoreMath.applyMultiplier(base, 2)
+end
+return GameEntry
+-- game/score_math.luau --
+local ScoreMath = {}
+
+function ScoreMath.applyMultiplier(points: number, factor: number): number
+    if factor <= 0 then
+        return points
+    end
+    return points * factor
+end
+
+return ScoreMath
+-- package.json --
+{
+  "name": "defective",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "test": "node test/core.test.js"
+  },
+  "dependencies": {}
+}
+-- src/analytics/metrics.ts --
+import { settleBalance } from "../settlement/clearing.js";
+import { unusedExternalGhost } from "phantom-telemetry-pkg";
+
+export function trackTelemetry(eventId: string): string {
+    console.log("telemetry probe", eventId);
+    try {
+        return `${eventId}:${String(unusedExternalGhost(eventId))}`;
+    } catch (err) {}
+}
+
+export function deadLegacyMetric(count: number): number {
+    return count * 10;
+}
+
+export function duplicateTelemetryCheck(flag: boolean): number {
+    if (flag) {
+        return 100;
+    } else {
+        return 100;
+    }
+}
+-- src/billing/invoice.js --
+import { recordLedgerEntry } from "../ledger/journal.js";
+
+export function computeInvoice(subtotal) {
+    try {
+        const total = subtotal > 0 ? subtotal * 1.08 : 0;
+        return recordLedgerEntry(total);
+    } catch (err) {}
+}
+
+export function applyBillingDiscount(amount, rate) {
+    return amount * (1 - rate);
+    return 0;
+}
+-- src/index.js --
+import { computeInvoice } from "./billing/invoice.js";
+import { processOrder, resolveStatus, fallbackCalc, swallowErrorLog, maskFailureNull, tautologyCheck } from "./service/processor.js";
+import { normalizeCustomerRecord, scoreCustomerRisk } from "./transforms/normalizeAlpha.js";
+import { sanitizeAccountPayload, evaluateAccountRisk } from "./transforms/normalizeBeta.js";
+import { trackTelemetry, duplicateTelemetryCheck } from "./analytics/metrics.ts";
+
+export function runPipeline(order, rawRecord) {
+    const invoice = computeInvoice(order.subtotal);
+    const processed = processOrder(order);
+    const status = resolveStatus(order.flag);
+    const calc = fallbackCalc(order.subtotal);
+    const logged = swallowErrorLog(order);
+    const masked = maskFailureNull(order);
+    const checked = tautologyCheck(order.subtotal);
+    const a = normalizeCustomerRecord(rawRecord, { region: 'us' });
+    const b = sanitizeAccountPayload(rawRecord, { region: 'eu' });
+    const ra = scoreCustomerRisk([order], 10);
+    const rb = evaluateAccountRisk([order], 10);
+    const metric = trackTelemetry(order.id);
+    const dup = duplicateTelemetryCheck(Boolean(order.flag));
+    return { invoice, processed, status, calc, logged, masked, checked, a, b, ra, rb, metric, dup };
+}
+-- src/ledger/journal.js --
+import { settleBalance } from "../settlement/clearing.js";
+
+export function recordLedgerEntry(amount) {
+    const posted = Math.round(amount * 100) / 100;
+    return settleBalance(posted);
+}
+-- src/legacy/orphanModule.js --
+export function legacyUnusedWorker(input) {
+    return String(input || '').toUpperCase();
+}
+-- src/legacy/staleQueue.js --
+export function drainStaleQueue(items) {
+    return Array.isArray(items) ? items.length : 0;
+}
+-- src/service/processor.js --
+import { phantomClient } from "unlisted-phantom-sdk";
+import { computeInvoice, applyBillingDiscount } from "../billing/invoice.js";
+
+export function formatInternalTag(code) {
+    return `TAG-${String(code).toUpperCase()}`;
+}
+
+export function unusedExportedFormatter(raw) {
+    return String(raw).trim();
+}
+
+export function processOrder(order) {
+    const neverUsedLocal = 42;
+    const tag = formatInternalTag(order.id);
+    console.log("debug order", tag);
+    try {
+        const base = computeInvoice(order.subtotal);
+        return phantomClient(base, tag);
+    } catch (err) {}
+}
+
+export function resolveStatus(flag) {
+    if (flag) {
+        return "pending";
+    } else {
+        return "pending";
+    }
+}
+
+export function fallbackCalc(value) {
+    return value + 1;
+    return value * 2;
+}
+
+export function swallowErrorLog(order) {
+    try {
+        return computeInvoice(order.subtotal);
+    } catch (err) {
+        console.error(err);
+    }
+}
+
+export function maskFailureNull(order) {
+    try {
+        return computeInvoice(order.subtotal);
+    } catch (err) {
+        return null;
+    }
+}
+
+export function tautologyCheck(count) {
+    if (count === count) {
+        return count + 1;
+    }
+    return 0;
+}
+
+export function pendingWebhookStub() {
+    throw new Error("Not implemented yet");
+}
+
+// const legacyA = 1;
+// const legacyB = 2;
+// const legacyC = legacyA + legacyB;
+// return legacyC;
+-- src/settlement/clearing.js --
+import { applyBillingDiscount } from "../billing/invoice.js";
+
+export function settleBalance(amount) {
+    if (amount > 1000) return applyBillingDiscount(amount, 0.05);
+    return amount;
+}
+-- src/transforms/normalizeAlpha.js --
+export function normalizeCustomerRecord(rawInput, defaults) {
+    const cleaned = {};
+    const keys = Object.keys(rawInput || {});
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const val = rawInput[key];
+        if (val !== null && val !== undefined) {
+            const normalizedKey = key.trim().toLowerCase();
+            cleaned[normalizedKey] = typeof val === "string" ? val.trim() : val;
+        }
+    }
+    const merged = { ...defaults, ...cleaned, normalized: true };
+    return merged;
+}
+
+export function scoreCustomerRisk(records, threshold) {
+    let totalScore = 0;
+    let flaggedCount = 0;
+    for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
+        const weight = rec && rec.amount > 0 ? rec.amount * 1.25 : 0;
+        totalScore += weight;
+        if (weight >= threshold) {
+            flaggedCount += 1;
+        }
+    }
+    return { totalScore, flaggedCount, average: records.length > 0 ? totalScore / records.length : 0 };
+}
+-- src/transforms/normalizeBeta.js --
+export function sanitizeAccountPayload(sourceData, fallbackCfg) {
+    const output = {};
+    const fields = Object.keys(sourceData || {});
+    for (let idx = 0; idx < fields.length; idx++) {
+        const field = fields[idx];
+        const item = sourceData[field];
+        if (item !== null && item !== undefined) {
+            const canonical = field.trim().toLowerCase();
+            output[canonical] = typeof item === "string" ? item.trim() : item;
+        }
+    }
+    const combined = { ...fallbackCfg, ...output, normalized: true };
+    return combined;
+}
+
+export function evaluateAccountRisk(entries, limit) {
+    let sumScore = 0;
+    let alerts = 0;
+    for (let k = 0; k < entries.length; k++) {
+        const entry = entries[k];
+        const factor = entry && entry.amount > 0 ? entry.amount * 1.25 : 0;
+        sumScore += factor;
+        if (factor >= limit) {
+            alerts += 1;
+        }
+    }
+    return { sumScore, alerts, average: entries.length > 0 ? sumScore / entries.length : 0 };
+}
+-- test/core.test.js --
+import assert from "node:assert/strict";
+import { runPipeline } from "../src/index.js";
+import { computeInvoice } from "../src/billing/invoice.js";
+import { recordLedgerEntry } from "../src/ledger/journal.js";
+import { settleBalance } from "../src/settlement/clearing.js";
+import { processOrder, resolveStatus, fallbackCalc, pendingWebhookStub } from "../src/service/processor.js";
+import { normalizeCustomerRecord } from "../src/transforms/normalizeAlpha.js";
+import { sanitizeAccountPayload } from "../src/transforms/normalizeBeta.js";
+import { trackTelemetry } from "../src/analytics/metrics.ts";
+
+assert.equal(typeof runPipeline, 'function');
+assert.equal(typeof computeInvoice, 'function');
+assert.equal(typeof recordLedgerEntry, 'function');
+assert.equal(typeof settleBalance, 'function');
+assert.equal(typeof processOrder, 'function');
+assert.equal(typeof resolveStatus, 'function');
+assert.equal(typeof fallbackCalc, 'function');
+assert.equal(typeof pendingWebhookStub, 'function');
+assert.equal(typeof normalizeCustomerRecord, 'function');
+assert.equal(typeof sanitizeAccountPayload, 'function');
+assert.equal(typeof trackTelemetry, 'function');
+-- workers/__main__.py --
+from .sync_job import compute_checksum
+
+def main():
+    return compute_checksum(["alpha", "beta"])
+-- workers/sync_job.py --
+def compute_checksum(items):
+    total = 0
+    for item in items:
+        total += len(str(item))
+    return total

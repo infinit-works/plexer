@@ -1,0 +1,62 @@
+-- src/com/acme/Audited.java --
+package com.acme;
+public @interface Audited {
+    String value() default "";
+}
+-- src/com/acme/BoxTarget.java --
+package com.acme;
+public class BoxTarget {
+    public boolean deliver(String msg) { return msg.length() > 0; }
+}
+-- src/com/acme/Builder.java --
+package com.acme;
+public class Builder {
+    public Builder withTag(String tag) { return this; }
+    public FluentTarget build() { return new FluentTarget(); }
+    public static Builder create() { return new Builder(); }
+}
+-- src/com/acme/DecoyNotifier.java --
+package com.acme;
+public class DecoyNotifier {
+    public boolean send(String msg) { return false; }
+}
+-- src/com/acme/FluentTarget.java --
+package com.acme;
+public class FluentTarget {
+    public boolean commit(String tag) { return tag.length() > 0; }
+}
+-- src/com/acme/Holder.java --
+package com.acme;
+public class Holder<T> {
+    private final T item;
+    public Holder(T item) { this.item = item; }
+    public T get() { return this.item; }
+}
+-- src/com/acme/Notifier.java --
+package com.acme;
+public interface Notifier {
+    boolean send(String msg);
+}
+-- src/com/acme/Runner.java --
+package com.acme;
+import java.util.List;
+public class Runner {
+    private final Notifier notifier;
+    public Runner(Notifier notifier) { this.notifier = notifier; }
+    public boolean formatTag(String s) { return s.length() > 0; }
+    public void run(List<String> items) {
+        // DecoyNotifier.send("ignored")
+        Holder<BoxTarget> h = new Holder<>(new BoxTarget());
+        h.get().deliver("box");
+        Builder.create().withTag("v1").build().commit("fluent");
+        items.forEach(this::formatTag);
+        this.notifier.send("cha");
+    }
+}
+-- src/com/acme/SlackNotifier.java --
+package com.acme;
+@Audited("slack")
+public class SlackNotifier implements Notifier {
+    @Override
+    public boolean send(String msg) { return msg.length() > 0; }
+}

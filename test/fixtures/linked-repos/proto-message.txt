@@ -1,0 +1,51 @@
+-- contracts/v1/quota_meter.proto --
+syntax = "proto3";
+package cobalt.telemetry.v1;
+
+service QuotaMeter {
+  rpc RecordUsage(UsageSample) returns (UsageAck);
+}
+
+message UsageSample {
+  string accountId = 1;
+  int64 units = 2;
+}
+
+message UsageAck {
+  bool accepted = 1;
+  string accountId = 2;
+  int64 units = 3;
+}
+-- services/meter/src/domain/sample_rules.js --
+export function validateSampleInput(sample) {
+  const accountId = String(sample?.accountId ?? "").trim();
+  const units = Number(sample?.units ?? 0);
+  if (!accountId || !Number.isFinite(units) || units <= 0) {
+    throw new Error("invalid usage sample");
+  }
+  return { accountId, units };
+}
+-- services/meter/src/grpc/quota_meter.js --
+import { validateSampleInput } from "../domain/sample_rules.js";
+
+export class QuotaMeterHandler {
+  recordUsage(sample) {
+    const clean = validateSampleInput(sample);
+    return { accepted: true, ...clean };
+  }
+}
+-- clients/py-sdk/src/usage_reporter.py --
+"""Python client adapter for UsageSample telemetry."""
+
+
+class UsageSample:
+    def __init__(self, account_id: str, units: int):
+        self.account_id = account_id
+        self.units = int(units)
+
+    def to_wire(self) -> dict:
+        return {"accountId": self.account_id, "units": self.units}
+
+
+def build_usage_sample(account_id: str, units: int, region_tag: str = "us-east") -> dict:
+    return UsageSample(account_id, units).to_wire()

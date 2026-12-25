@@ -1,0 +1,25 @@
+-- src/cli.py --
+FORMAT_FLAG = "--format"
+
+
+def parse_inspect_flags(argv):
+    mode = "json"
+    for i, tok in enumerate(argv):
+        if tok == FORMAT_FLAG and i + 1 < len(argv):
+            mode = argv[i + 1]
+    return {"mode": mode}
+
+
+def format_inspect_report(payload, argv=()):
+    cfg = parse_inspect_flags(list(argv))
+    if cfg["mode"] == "text":
+        return f"count={len(payload)}"
+    return f'{{"count":{len(payload)}}}'
+-- docs/cli-reference.md --
+# Zephyr Inspect Reference
+
+See the [Inspect entrypoint](../src/cli.py) for command arguments and serialization.
+
+## Supported Options
+
+- `--format <json|text>`: Choose serialization encoding (default: `json`).

@@ -1,0 +1,47 @@
+-- services/accounting/src/domain/credit_payload.py --
+"""Domain serializer for credit note entries."""
+
+CREDIT_FIELDS = ("memo_id", "tenant_id", "credit_amount_cents", "issued_at")
+
+
+def serialize_credit_note(data: dict) -> dict:
+    memo_id = str((data or {}).get("memo_id", "")).strip()
+    tenant_id = str((data or {}).get("tenant_id", "")).strip()
+    cents = int((data or {}).get("credit_amount_cents") or 0)
+    issued_at = str((data or {}).get("issued_at", "")).strip()
+    if not memo_id or not tenant_id or cents <= 0 or not issued_at:
+        raise ValueError("invalid credit note")
+    return {
+        "memo_id": memo_id,
+        "tenant_id": tenant_id,
+        "credit_amount_cents": cents,
+        "issued_at": issued_at,
+    }
+-- services/accounting/src/repos/credit_memo_repo.py --
+from services.accounting.src.domain.credit_payload import CREDIT_FIELDS, serialize_credit_note
+
+
+class CreditMemoRepo:
+    __tablename__ = "credit_memos"
+
+    def persist(self, conn, raw_note: dict):
+        row = serialize_credit_note(raw_note)
+        cols = ", ".join(CREDIT_FIELDS)
+        qs = ", ".join(["?"] * len(CREDIT_FIELDS))
+        conn.execute(f"INSERT INTO credit_memos ({cols}) VALUES ({qs})", [row[c] for c in CREDIT_FIELDS])
+        return row
+-- migrations/001_create_credit_memos.sql --
+CREATE TABLE credit_memos (
+  memo_id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  issued_at TEXT NOT NULL
+);
+-- migrations/002_credit_memos_index.sql --
+CREATE INDEX idx_credit_memos_tenant ON credit_memos (tenant_id);
+-- migrations/003_credit_memos_columns.sql --
+ALTER TABLE credit_memos ADD COLUMN credit_amount_cents INTEGER NOT NULL DEFAULT 0;
+-- analytics/sql/quarterly_credit_rollups.sql --
+CREATE VIEW quarterly_credit_rollups AS
+SELECT tenant_id, SUM(credit_amount_cents) AS total_credits
+FROM credit_memos
+GROUP BY tenant_id;

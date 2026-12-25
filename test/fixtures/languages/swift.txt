@@ -1,0 +1,58 @@
+-- Sources/App.swift --
+func formatTag(_ s: String) -> String {
+    return s
+}
+func applyClosure(_ items: [String], _ fn: (String) -> String) -> [String] {
+    return items.map { fn($0) }
+}
+func runApp(transport: Transport, items: [String]) -> Bool {
+    // DecoyTransport.send("ignored")
+    let box: Box<BoxTarget> = Box(item: BoxTarget())
+    _ = box.unwrap().deliver("box")
+    _ = Builder.create().withRetry(2).build().commit("fluent")
+    _ = applyClosure(items) { formatTag($0) }
+    return transport.send("cha")
+}
+-- Sources/Contracts.swift --
+protocol Transport {
+    func send(_ payload: String) -> Bool
+}
+class BoxTarget {
+    func deliver(_ msg: String) -> Bool {
+        return !msg.isEmpty
+    }
+}
+struct Box<T> {
+    let item: T
+    func unwrap() -> T {
+        return item
+    }
+}
+-- Sources/Decoy.swift --
+class DecoyTransport {
+    func send(_ payload: String) -> Bool {
+        return false
+    }
+}
+-- Sources/HttpTransport.swift --
+class HttpTransport: Transport {
+    func send(_ payload: String) -> Bool {
+        return !payload.isEmpty
+    }
+}
+class FluentTarget {
+    func commit(_ tag: String) -> Bool {
+        return !tag.isEmpty
+    }
+}
+class Builder {
+    func withRetry(_ n: Int) -> Builder {
+        return self
+    }
+    func build() -> FluentTarget {
+        return FluentTarget()
+    }
+    static func create() -> Builder {
+        return Builder()
+    }
+}

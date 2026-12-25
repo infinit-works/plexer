@@ -1,0 +1,38 @@
+-- package.json --
+{
+  "name": "@aurora/catalog-audit",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/audit_cli.test.js",
+    "audit:run": "node src/audit_cli.js --scope catalog"
+  }
+}
+-- src/audit_cli.js --
+import { pathToFileURL } from "node:url";
+
+export function parseAuditCliArgs(argv = []) {
+    let scope = "default";
+    for (let i = 0; i < argv.length; i++) {
+        if (argv[i] === "--scope" && argv[i + 1]) {
+            scope = argv[i + 1];
+            i++;
+        }
+    }
+    return { scope };
+}
+
+export function runCatalogAudit(argv = []) {
+    const cfg = parseAuditCliArgs(argv);
+    return { ok: true, ...cfg };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    try {
+        const out = runCatalogAudit(process.argv.slice(2));
+        console.log(JSON.stringify(out));
+    } catch (err) {
+        console.error(err.message);
+        process.exit(1);
+    }
+}

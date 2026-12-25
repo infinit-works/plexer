@@ -1,0 +1,12 @@
+-- services/alerts/src/config/limits.js --
+export function readBurstLimit(env = process.env) {
+  const raw = env?.ALERT_BURST_LIMIT;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 50;
+}
+-- deploy/overlays/alerts/docker-compose.yml --
+services:
+  alerts:
+    image: granite/alerts:1.0
+    environment:
+      ALERT_BURST_LIMIT: "80"

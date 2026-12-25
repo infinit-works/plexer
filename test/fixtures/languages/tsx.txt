@@ -1,0 +1,43 @@
+-- src/Badge.tsx --
+export function Badge(props: { label: string }) {
+    return <span>{props.label}</span>;
+}
+-- src/Panel.tsx --
+import { withMemo, createFormatter } from "./hooks";
+import { Badge } from "./Badge";
+export function renderItem(text: string) {
+    return <Badge label={text} />;
+}
+@withMemo
+export class DashboardPanel {
+    render(items: string[], unknownFmt: any) {
+        // DecoyFormatter.formatLabel("ignored")
+        const label = createFormatter().formatLabel("hdr");
+        unknownFmt.formatLabel("trap");
+        return (
+            <section>
+                <Badge label={label} />
+                {items.map((x) => renderItem(x))}
+            </section>
+        );
+    }
+}
+-- src/decoy.tsx --
+export class DecoyFormatter {
+    formatLabel(raw: string): string {
+        return raw;
+    }
+}
+export function DecoyBadge() {
+    return <div />;
+}
+-- src/hooks.ts --
+export function withMemo(target: any) { return target; }
+export class LabelFormatter {
+    formatLabel(raw: string): string {
+        return raw.trim();
+    }
+}
+export function createFormatter(): LabelFormatter {
+    return new LabelFormatter();
+}

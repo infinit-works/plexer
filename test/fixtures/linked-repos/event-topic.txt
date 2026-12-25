@@ -1,0 +1,42 @@
+-- services/fulfillment/src/events/topics.js --
+export const FREIGHT_NS = "ops.parcel";
+export const HANDOVER_CHANNEL = `${FREIGHT_NS}.cleared`;
+-- services/fulfillment/src/dispatch/parcel_emitter.js --
+import { HANDOVER_CHANNEL } from "../events/topics.js";
+
+export function emitParcelHandover(bus, parcel) {
+  const docId = String(parcel?.docId ?? "").trim();
+  const weightKg = Number(parcel?.weightKg ?? 0);
+  if (!docId || weightKg <= 0) throw new Error("invalid parcel");
+  const payload = { docId, weightKg };
+  bus.publish(HANDOVER_CHANNEL, payload);
+  return payload;
+}
+-- workers/compliance/src/config/channels.py --
+CHANNEL_NS = "ops.parcel"
+CLEARED_TOPIC = f"{CHANNEL_NS}.cleared"
+-- workers/compliance/src/validators/manifest_check.py --
+"""Pure domain validator for compliance manifest records."""
+
+
+def check_manifest_record(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    doc_id = str(payload.get("docId", "")).strip()
+    weight_kg = float(payload.get("weightKg", 0))
+    if not doc_id or weight_kg <= 0:
+        raise ValueError("invalid record")
+    return {"docId": doc_id, "weightKg": weight_kg}
+-- workers/compliance/src/handlers/queue_runner.py --
+from workers.compliance.src.config.channels import CLEARED_TOPIC
+from workers.compliance.src.validators.manifest_check import check_manifest_record
+
+
+def bind_compliance_runner(broker):
+    broker.subscribe(CLEARED_TOPIC, check_manifest_record)
+-- infra/alerts/customs-contract.yaml --
+alert: customs-clearance-contract
+topic: ops.parcel.cleared
+required_fields:
+  - docId
+  - weightKg

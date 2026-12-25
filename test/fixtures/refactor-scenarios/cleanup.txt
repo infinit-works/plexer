@@ -1,0 +1,139 @@
+-- package.json --
+{ "name": "cleanup", "type": "module", "scripts": { "test": "node --test" } }
+-- src/shared.js --
+export function live(value) { return value * 2; }
+export function unusedA(value) { return value + 1; }
+export function unusedB(value) { return value + 2; }
+-- src/alpha.js --
+import { live, unusedA, unusedB } from "./shared.js";
+
+function deadAlphaHelper(value) {
+    return value + 1;
+}
+
+function deadAlphaCaller(value) {
+    try {
+        return deadAlphaHelper(value) * 2;
+    } catch {}
+    return 0;
+}
+
+export function runAlpha(value) {
+    return live(value) + 1;
+}
+-- src/beta.js --
+import { live, unusedA, unusedB } from "./shared.js";
+
+function deadBetaHelper(value) {
+    return value + 1;
+}
+
+function deadBetaCaller(value) {
+    try {
+        return deadBetaHelper(value) * 2;
+    } catch {}
+    return 0;
+}
+
+export function runBeta(value) {
+    return live(value) + 1;
+}
+-- src/steps.js --
+export function invoiceStep1(input) {
+    return input + 1;
+}
+
+export function invoiceStep2(input) {
+    return invoiceStep1(input) + 2;
+}
+
+export function invoiceStep3(input) {
+    return invoiceStep2(input) + 3;
+}
+
+export function invoiceStep4(input) {
+    return invoiceStep3(input) + 4;
+}
+
+export function invoiceStep5(input) {
+    return invoiceStep4(input) + 5;
+}
+
+export function invoiceStep6(input) {
+    return invoiceStep5(input) + 6;
+}
+
+export function invoiceStep7(input) {
+    return invoiceStep6(input) + 7;
+}
+
+export function invoiceStep8(input) {
+    return invoiceStep7(input) + 8;
+}
+
+export function invoiceStep9(input) {
+    return invoiceStep8(input) + 9;
+}
+
+export function invoiceStep10(input) {
+    return invoiceStep9(input) + 10;
+}
+
+export function shippingStep1(input) {
+    return input + 1;
+}
+
+export function shippingStep2(input) {
+    return shippingStep1(input) + 2;
+}
+
+export function shippingStep3(input) {
+    return shippingStep2(input) + 3;
+}
+
+export function shippingStep4(input) {
+    return shippingStep3(input) + 4;
+}
+
+export function shippingStep5(input) {
+    return shippingStep4(input) + 5;
+}
+
+export function shippingStep6(input) {
+    return shippingStep5(input) + 6;
+}
+
+export function shippingStep7(input) {
+    return shippingStep6(input) + 7;
+}
+
+export function shippingStep8(input) {
+    return shippingStep7(input) + 8;
+}
+
+export function shippingStep9(input) {
+    return shippingStep8(input) + 9;
+}
+
+export function shippingStep10(input) {
+    return shippingStep9(input) + 10;
+}
+-- src/checkout.js --
+import { runAlpha } from "./alpha.js";
+import { runBeta } from "./beta.js";
+import { invoiceStep10, shippingStep10 } from "./steps.js";
+
+export function checkout(amount) {
+    return invoiceStep10(amount) + shippingStep10(amount) + runAlpha(1) + runBeta(1);
+}
+-- test/checkout.test.js --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkout } from "../src/checkout.js";
+import { invoiceStep10, shippingStep10 } from "../src/steps.js";
+
+test("checkout adds every step", () => {
+    assert.equal(invoiceStep10(10), 65);
+    assert.equal(shippingStep10(10), 65);
+    assert.equal(checkout(10), 136);
+});

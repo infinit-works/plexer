@@ -1,0 +1,34 @@
+-- services/gateway/src/runtime/env_ns.js --
+export const GATEWAY_ENV_NS = "EDGE_UPSTREAM";
+-- services/gateway/src/runtime/budget_keys.js --
+import { GATEWAY_ENV_NS } from "./env_ns.js";
+
+export const BUDGET_KEY_SUFFIX = "TIMEOUT_MS";
+
+export function resolveBudgetKey() {
+  return `${GATEWAY_ENV_NS}_${BUDGET_KEY_SUFFIX}`;
+}
+-- services/gateway/src/runtime/timeouts.js --
+import { resolveBudgetKey } from "./budget_keys.js";
+
+export function readUpstreamTimeout(env = process.env) {
+  const key = resolveBudgetKey();
+  const raw = env?.[key];
+  const ms = Number(raw);
+  if (!raw || !Number.isFinite(ms) || ms <= 0) {
+    throw new Error(`Missing or invalid ${key}`);
+  }
+  return Math.trunc(ms);
+}
+-- deploy/overlays/gateway/docker-compose.yml --
+services:
+  edge-proxy:
+    image: cobalt/edge-proxy:2.1
+    environment:
+      EDGE_UPSTREAM_RETRIES: "3"
+      EDGE_UPSTREAM_TIMEOUT_MS: ${EDGE_UPSTREAM_TIMEOUT_MS:-4500}
+-- deploy/charts/gateway/values.yaml --
+replicaCount: 2
+env:
+  EDGE_UPSTREAM_RETRIES: "3"
+  EDGE_UPSTREAM_TIMEOUT_MS: "4500"

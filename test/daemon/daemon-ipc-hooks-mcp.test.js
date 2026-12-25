@@ -33,7 +33,6 @@ import { rewriteShellExplorationCommand, splitSafeChainedCommands } from '../../
 import { recordReadPostTool, handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
 import { buildPlanExecutionHandoff } from '../../src/hooks/agy/plan-handoff.js';
 import { grepGraph } from '../../src/search/grep.js';
-import { loadRows, fitFamily, predict } from '../../bench/cost-model.js';
 import { handleAgyPreInvocation } from '../../src/hooks/engine/turn0.js';
 import { parseAgyTranscript } from '../../src/hooks/agy-transcript.js';
 import { seedForkedSwarmSession, checkSwarmEditCollision } from '../../src/hooks/agy/swarm-sync.js';
@@ -949,7 +948,7 @@ describe('Retract, MCP Config, CLI & MCP Tools', () => {
         assert.equal(Boolean(ok.isError), false);
     });
 
-    it('plexerd runs read-only CLI queries concurrently, grep caches safe paths with invalidation, and cost-model computes Gemini USD + Orchestrator splits', async () => {
+    it('plexerd runs read-only CLI queries concurrently and grep caches safe paths with invalidation', async () => {
         const tmp = makeTmpDir('plexer-w3-fast-');
         const repo = join(tmp, 'repo');
         mkdirSync(join(repo, 'src'), { recursive: true });
@@ -984,31 +983,5 @@ describe('Retract, MCP Config, CLI & MCP Tools', () => {
         const g2 = grepGraph(g, repo, 'bNeedle');
         assert.equal(g2.totalHits, 0);
         assert.equal(g._grepSafePathCache?.has('src/b.js'), false);
-
-        // cost-model.js computes published USD + Orchestrator planner/executor breakdown + t0-aware outTok.
-        // Archived live JSONs were removed, so drive loadRows from a synthetic results fixture (never vacuous).
-        const benchFixture = makeTmpDir('plexer-cost-rows-');
-        const mkArm = (plannerOut, executorOut, turns) => ({
-            turns, calls: turns, totalMs: 1000 * turns, cumulativeInputTokens: 40000 * turns, finalContextTokens: 20000,
-            totalModelOutputTokens: plannerOut + executorOut, uncachedInputTokens: 9000, cacheReadTokens: 30000, cacheWriteTokens: 0,
-            modelBreakdown: {
-                'frontier-a-high': { uncachedInputTokens: 6000, cacheReadTokens: 20000, cacheWriteTokens: 0, totalModelOutputTokens: plannerOut },
-                'frontier-b-high': { uncachedInputTokens: 3000, cacheReadTokens: 10000, cacheWriteTokens: 0, totalModelOutputTokens: executorOut },
-            },
-        });
-        writeFileSync(join(benchFixture, 'results-orch-frontier-a-b-high.json'), JSON.stringify({
-            tasks: [1, 2, 3, 4].map((i) => ({ id: `t${i}`, cold: mkArm(2000 * i, 900 * i, 4 + i), plexer: mkArm(1200 * i, 600 * i, 2 + i) })),
-        }));
-        const rows = loadRows(benchFixture, { includeOptional: true, families: ['orch-frontier-a-b-high'] });
-        const orchRows = rows.filter((r) => r.family === 'orch-frontier-a-b-high');
-        assert.equal(orchRows.length, 8, 'every task arm must load from the synthetic fixture');
-        assert.ok(orchRows.every((r) => typeof r.usd === 'number' && r.usd > 0));
-        assert.ok(orchRows.every((r) => r.plannerUsd > r.executorUsd), 'frontier-a planner spend must exceed cheaper frontier-b executor spend');
-        assert.ok(orchRows.every((r) => Math.abs(r.plannerUsd + r.executorUsd - r.usd) < 1e-5), 'planner + executor USD must account for the whole arm');
-        const fitted = fitFamily(orchRows, (r) => (r.arm === 'plexer' ? 1500 : 0));
-        const predLow = predict(fitted, 5, 500);
-        const predHigh = predict(fitted, 5, 3000);
-        assert.ok(predHigh.usd > predLow.usd);
-        assert.ok(predHigh.outTok >= predLow.outTok);
     });
 });

@@ -20,7 +20,6 @@ import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { agySessionPath, emptyAgySession, readAgySession } from "../../src/hooks/session.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
-import { createActivationTracker } from "../../bench/grade.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { antigravityPluginRules } from "../../src/hosts/instructions.js";
 
@@ -59,7 +58,7 @@ function makeTempRepo() {
     return repo;
 }
 
-describe("v3.5 Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
+describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
     it("translates POSIX BRE constructs to JS ERE and rejects unsupported backrefs/POSIX classes", () => {
         assert.equal(translatePosixBreToEre("AUTH\\.mode"), "AUTH\\.mode");
         assert.equal(translatePosixBreToEre("foo\\|bar"), "foo|bar");
@@ -256,22 +255,6 @@ describe("v3.5 Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () =>
             } finally {
                 rmSync(agySessionPath(fastSid), { force: true });
             }
-
-            // Activation tracker in bench/grade.js
-            const tracker = createActivationTracker();
-            tracker.recordToolCall("run_command", { CommandLine: '"plexer batch \\"map ;; grep foo\\""' });
-            tracker.recordToolResult("Command exited with code 0.");
-            tracker.recordToolCall("run_command", { CommandLine: '"grep -rn \\"foo\\" src/ | head -n 20"' });
-            tracker.recordToolResult("A pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\n\"foo\" — 1 hits in 1 symbols across 1 files");
-            tracker.recordToolCall("run_command", { CommandLine: '"grep -rn \\"foo\\" src/ | grep -v test"' });
-            tracker.recordToolResult("Command exited with code 0.");
-            const stats = tracker.finalize();
-            assert.equal(stats.plexerCliCalls, 1);
-            assert.equal(stats.codeGrepTotal, 2);
-            assert.equal(stats.codeGrepRewritten, 1);
-            assert.equal(stats.codeGrepBypassed, 1);
-            assert.equal(stats.grepBypassReasons.pipe, 1);
-            assert.equal(stats.effectivePlexerActivationPct, 66.7);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

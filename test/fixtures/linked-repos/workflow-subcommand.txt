@@ -1,0 +1,23 @@
+-- src/reconcile_runner.js --
+export const DEFAULT_MODE = "audit-ledger";
+
+export function executeLedgerCheck(cmd, entries = []) {
+    if (cmd !== DEFAULT_MODE) {
+        throw new Error(`Unknown command: ${cmd}`);
+    }
+    const total = entries.reduce((sum, entry) => sum + entry.cents, 0);
+    return { ok: true, command: cmd, total };
+}
+
+if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+    const out = executeLedgerCheck(process.argv[2], [{ cents: 100 }, { cents: 250 }]);
+    console.log(JSON.stringify(out));
+}
+-- .github/workflows/verify.yml --
+name: Verify Billing
+on: [push]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node src/reconcile_runner.js audit-ledger --quiet

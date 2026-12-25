@@ -1,0 +1,23 @@
+-- infra/decoy.tf --
+resource "aws_s3_bucket" "decoy_bucket" {}
+-- infra/main.tf --
+# decoy_bucket must never link
+module "vpc" {
+  source = "./modules/vpc"
+}
+
+resource "aws_s3_bucket" "assets" {}
+
+variable "env" {}
+
+output "bucket_name" {
+  value = "assets"
+}
+-- infra/modules/vpc/main.tf --
+variable "cidr_block" {}
+
+resource "aws_vpc" "main" {}
+
+output "vpc_id" {
+  value = "vpc-1"
+}

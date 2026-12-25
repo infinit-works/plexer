@@ -1,0 +1,163 @@
+-- .editorconfig --
+root = true
+
+[*]
+indent_style = space
+indent_size = 4
+-- .github/workflows/ci.yml --
+name: CI
+on: [push]
+jobs:
+  verify:
+    steps:
+      - uses: actions/cache@v4
+        with:
+          key: k-${{ hashFiles('package.json') }}
+      - run: bash scripts/check.sh
+-- .gitlab/build.yml --
+build:
+  script:
+    - bash scripts/check.sh
+-- .gitlab/ci.yml --
+include:
+  - local: '.gitlab/build.yml'
+-- .pre-commit-config.yaml --
+repos:
+  - repo: local
+    hooks:
+      - id: check
+        entry: bash scripts/check.sh
+-- CHANGELOG.md --
+# Changelog
+
+## 1.0.0
+Initial release.
+-- README.md --
+# Demo Repo
+
+See [App](src/app.js) and broken [Missing](docs/missing.md).
+External docs: [Web](https://example.com/fake.js).
+Optional dotfile mention: `.github/copilot-instructions.md`.
+-- assets/logo.svg --
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>
+-- config/schema.json --
+{
+  "type": "object"
+}
+-- config/settings.json --
+{
+  "mode": "ok"
+}
+-- data/template.txt --
+hello-template
+-- deploy.yml --
+targets:
+  files: [config/settings.json, config/schema.json]
+-- docs/guide.rst --
+Guide
+=====
+
+.. include:: snippet.rst
+.. literalinclude:: ../src/app.js
+
+See :doc:`snippet` for details.
+-- docs/manual.adoc --
+= Manual
+
+include::snippet.rst[]
+
+See xref:guide.rst[Guide].
+-- docs/page.mdx --
+import {
+  Widget
+} from "../src/widget.tsx";
+
+# MDX Page
+
+<Widget />
+-- docs/snippet.rst --
+Shared snippet text.
+-- netlify.toml --
+[build]
+  publish = "./web"
+  environment = "web"
+
+[plugins]
+  cfg = { path = "config/settings.json" }
+-- package.json --
+{
+  "$schema": "./config/schema.json",
+  "name": "linked-files",
+  "version": "1.2.3",
+  "homepage": "https://example.com/fake.js",
+  "license": "MIT",
+  "integrity": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+  "dependencies": {
+    "some-pkg": "^2.4.1"
+  },
+  "release": {
+    "versions": ["config/settings.json"]
+  },
+  "lint-staged": {
+    "*.js": ["scripts/check.sh"]
+  }
+}
+-- scripts/check.sh --
+#!/usr/bin/env bash
+echo "ok"
+-- src/app.js --
+import "./styles/app.css";
+import settings from "../config/settings.json";
+import { promises as fs } from "node:fs";
+
+export async function loadTemplate() {
+    const raw = await fs.readFile("data/template.txt", "utf8");
+    return `${settings.mode}:${raw}`;
+}
+-- src/styles/app.css --
+@import "./tokens.css";
+
+.hero {
+  background-image: url("../../assets/logo.svg");
+}
+-- src/styles/tokens.css --
+:root {
+  --accent: #09f;
+}
+-- src/widget.tsx --
+export function Widget() {
+    return <div>Widget</div>;
+}
+-- tsconfig.base.json --
+{
+  "compilerOptions": {
+    "strict": true
+  }
+}
+-- tsconfig.json --
+{
+  "extends": "./tsconfig.base.json",
+  "include": ["${configDir}/src/app.js"]
+}
+-- web/index.html --
+<!doctype html>
+<html>
+<head>
+  <link rel="stylesheet" href="../src/styles/app.css">
+  <link rel="stylesheet" href="../src/styles/missing.css">
+</head>
+<body>
+  <img src="../assets/logo.svg" alt="logo">
+  <script src="../src/app.js"></script>
+</body>
+</html>
+-- .gitignore --
+ignored-notes.md
+-- ignored-notes.md --
+# Ignored by gitignore
+-- .env --
+API_SECRET=dummy
+-- certs/tls.key --
+dummy-private-key
+-- .env.example --
+API_SECRET=placeholder

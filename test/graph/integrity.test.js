@@ -21,8 +21,6 @@ import { contextDirFor } from "../../src/context/node-file.js";
 import { collectCoupledArtifacts } from "../../src/hooks/engine/drift-links.js";
 import { editTargetsByPath, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import { enforceMergedHitsBudget, HIGH_HOOK_BUDGETS } from "../../src/hooks/prompt/budget.js";
-import { parseCodexTranscript } from "../../bench/codex-bench-helper.js";
-import { checkCrossArmCacheIsolation } from "../../bench/grade.js";
 
 describe("integrity: graph edge integrity", () => {
 function makeTempRepo(prefix) {
@@ -985,23 +983,6 @@ describe("v4.4 dual-review regression fixes", () => {
         assert.ok(coupled.some((c) => c.path === "src/auth.js" && c.hop === 2), "drift-links resolves 2-hop outgoing schema peer");
         const impact = computeSymbolPostEditImpact(graph, "/tmp/repo", { file: "src/billing.js", lines: [1], limit: 1 });
         assert.equal(impact.driftLinks[0].target, "z_spec/api.yaml", "hop-1 schema sorts ahead of alphabetically earlier hop-2 peer");
-    });
-
-    it("preserves missing Codex cached_input_tokens as null and ignores aggregate stdout fallback for Turn-1 isolation", () => {
-        const tmp = mkdtempSync(join(tmpdir(), "plexer-codex-null-"));
-        try {
-            const logPath = join(tmp, "stdout.jsonl");
-            writeFileSync(logPath, [
-                JSON.stringify({ type: "thread.started", thread_id: "t-missing" }),
-                JSON.stringify({ type: "turn.completed", usage: { input_tokens: 15000, output_tokens: 400 } }),
-            ].join("\n") + "\n", "utf8");
-            const a = parseCodexTranscript({ logPath, arm: "cold", durationMs: 1000 });
-            const b = parseCodexTranscript({ logPath, arm: "plexer", durationMs: 1000 });
-            assert.equal(a.turn1CacheReadTokens, null);
-            assert.equal(checkCrossArmCacheIsolation(a, b).status, "unverified");
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
-        }
     });
 });
 });

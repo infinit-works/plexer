@@ -4,7 +4,12 @@
  * resolves its canvas/elements at module load.
  */
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { describe, it } from "node:test";
+import { buildGraph } from "../../src/graph/build.js";
+import { startVizServer } from "../../src/viz/serve.js";
+import { writeFiles } from "../helpers/fixture.js";
+import { makeTrackedTempDir } from "../helpers/git-fixture.js";
 
 function installViewerDomStub() {
     const noop = () => {};
@@ -30,6 +35,7 @@ function installViewerDomStub() {
         querySelectorAll: () => [],
     };
     globalThis.window ??= { innerWidth: 1200, innerHeight: 800, devicePixelRatio: 1, addEventListener: noop, matchMedia: () => ({ matches: false, addEventListener: noop }) };
+    globalThis.__PLEXER_VIZ_NO_BOOT__ = true;
     globalThis.getComputedStyle ??= () => ({ getPropertyValue: () => "" });
     globalThis.requestAnimationFrame ??= (fn) => setTimeout(fn, 0);
 }
@@ -41,6 +47,9 @@ const quadtree = await import("../../src/viewer/quadtree.js");
 const treemap = await import("../../src/viewer/treemap.js");
 const layout = await import("../../src/viewer/layout.js");
 const lod = await import("../../src/viewer/lod.js");
+const transport = await import("../../src/viewer/transport.js");
+const outline = await import("../../src/viewer/outline.js");
+const app = await import("../../src/viewer/app.js");
 const { state } = viewerState;
 
 const close = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
@@ -391,5 +400,61 @@ describe("viewer runtime: layout and level of detail", () => {
         assert.deepEqual([...lod.resolveCanvasFocusIds("src/a.js")], ["src/a.js#run"], "symbols tab expands a file to its visible symbols");
         assert.deepEqual([...lod.resolveCanvasFocusIds("nope")], []);
         assert.deepEqual([...lod.resolveCanvasFocusIds("")], []);
+    });
+});
+
+describe("viewer runtime: context, treemap and outline views", () => {
+    it("the context view keeps every node and finds the cycle among them", () => {
+        const ids = Array.from({ length: 12 }, (_, i) => `file${i}`);
+        const edges = ids.slice(1).map((target, i) => ({ source: ids[i], target, relation: "impacts" }));
+        state.contextGraph = {
+            nodes: ids.map((id, i) => ({ id, name: `${id}.ts`, type: ["changed", "affected"][i % 2], relFile: `src/${id}.ts` })),
+            edges: [...edges, { source: "file3", target: "file0", relation: "impacts" }],
+        };
+        state.legendFilter = null;
+        const view = app.buildContextView();
+        assert.deepEqual(view.nodes.map((n) => [n.id, n.path]), ids.map((id) => [id, `src/${id}.ts`]));
+        assert.equal(view.edges.length, ids.length);
+        resetGraphState(view.nodes, view.edges, "context");
+        viewerState.computeGraphCycles();
+        assert.deepEqual([...state.cycleNodeIds].sort(), ["file0", "file1", "file2", "file3"]);
+        assert.equal(state.cycleEdgeKeys.size, 4);
+    });
+
+    it("the files of a served treemap fill the whole rectangle", async (t) => {
+        const root = makeTrackedTempDir(t, "plexer-treemap-");
+        const paths = ["index.js", "src/a.js", "src/b.js", "src/deep/c.js", "lib/d.js"];
+        writeFiles(root, Object.fromEntries(paths.map((path, i) => [path, "export const x = 1;\n".repeat(i * 7 + 1)])));
+        await buildGraph(root);
+        const server = await startVizServer({ root, contextDir: join(root, "plexer"), port: 0 });
+        t.after(() => server.close());
+        const { tree } = await (await fetch(`${server.url}/api/treemap-data`)).json();
+        const filesOf = (node) => (node.children?.length ? node.children.flatMap(filesOf) : [node]);
+        const files = filesOf(tree);
+        assert.deepEqual(files.map((f) => f.path).sort(), [...paths].sort());
+        const tiles = treemap.squarifyTreemap(files.map((f) => ({ id: f.path, value: f.loc })), { x: 0, y: 0, w: 1200, h: 760 });
+        assert.equal(tiles.length, paths.length);
+        assert.ok(close(tiles.reduce((sum, tile) => sum + tile.w * tile.h, 0), 1200 * 760, 0.1));
+    });
+
+    it("the outline counts and shows every file, code or not", () => {
+        const files = [
+            ["README.md", "doc"], ["package.json", "manifest"], ["ci.yml", "workflow"], ["index.html", "web"],
+            ["logo.svg", "asset"], ["tsconfig.json", "config"], ["notes.dat", "other"], ["a.js", "file"], ["b.js", "file"],
+        ];
+        state.codeGraph = {
+            nodes: [
+                ...files.map(([path, kind]) => ({ id: path, kind, name: path, path })),
+                { id: "a.js#run", kind: "function", name: "run", path: "a.js", span: "L1-L2" },
+            ],
+            edges: [],
+        };
+        Object.assign(state, { search: "", scopeFilter: "", legendFilter: null });
+        transport.indexWiringGraph(state.codeGraph);
+        outline.renderOutlineView(false);
+        assert.deepEqual(state.outlineSortedFiles.map((f) => f.path), files.map(([path]) => path).sort());
+        assert.equal(viewerState.el.outlineCount.textContent, "9f / 1s");
+        const html = viewerState.el.outlineList.innerHTML;
+        for (const [path] of files) assert.ok(html.includes(path), `${path} in ${html}`);
     });
 });

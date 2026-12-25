@@ -1,0 +1,68 @@
+-- src/cjs-barrel.cjs --
+module.exports = require("./cjs-core.cjs");
+-- src/cjs-caller.cjs --
+const { createPipeline } = require("./cjs-barrel.cjs");
+const { normalizeKey } = require("./esm-helper.mjs");
+function runCjsEntry(key) {
+    const p = createPipeline();
+    p.send(normalizeKey(key));
+}
+module.exports = { runCjsEntry };
+-- src/cjs-core.cjs --
+class PipelineClient {
+    send(msg) {
+        return String(msg).trim();
+    }
+}
+function createPipeline() {
+    return new PipelineClient();
+}
+exports.VERSION = 1;
+module.exports = { PipelineClient, createPipeline };
+-- src/decoy.js --
+export class DecoyClient {
+    send(msg) {
+        return "";
+    }
+}
+export class DecoyQuery {
+    execute() {
+        return 0;
+    }
+}
+-- src/esm-caller.mjs --
+import cjsBarrel from "./cjs-barrel.cjs";
+import { normalizeKey, makeQuery } from "./esm-helper.mjs";
+function mapWith(xs, fn) {
+    return xs.map((x) => fn(x));
+}
+export async function runEsmEntry(items, unknownObj) {
+    // DecoyClient.send("ignored")
+    const client = cjsBarrel.createPipeline();
+    client.send("esm");
+    makeQuery().where("a").execute();
+    mapWith(items, normalizeKey);
+    const plugin = await import("./lazy-plugin.mjs");
+    plugin.initPlugin("p");
+    unknownObj.send("trap");
+    unknownObj.execute();
+}
+-- src/esm-helper.mjs --
+export function normalizeKey(k) {
+    return k.trim().toLowerCase();
+}
+export class FluentQuery {
+    where(q) {
+        return this;
+    }
+    execute() {
+        return 1;
+    }
+}
+export function makeQuery() {
+    return new FluentQuery();
+}
+-- src/lazy-plugin.mjs --
+export function initPlugin(name) {
+    return name.length > 0;
+}

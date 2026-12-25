@@ -1,0 +1,37 @@
+-- services/notifications/src/models/statement_vars.js --
+export function buildStatementVars({ total, currency, dueDate } = {}) {
+  if (!total || !currency) throw new Error("total and currency are required");
+  return { total, currency };
+}
+-- services/notifications/src/renderers/namespaces.js --
+export const STATEMENT_NS = "billing.statement";
+-- services/notifications/src/renderers/statement_mail.js --
+import { buildStatementVars } from "../models/statement_vars.js";
+import { STATEMENT_NS } from "./namespaces.js";
+
+export function interpolate(template, params) {
+  return String(template).replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k) => {
+    if (!(k in params)) throw new Error(`Missing param: ${k}`);
+    return String(params[k]);
+  });
+}
+
+export function formatStatementSummary(translate, input = {}) {
+  const vars = buildStatementVars(input);
+  return translate(`${STATEMENT_NS}.balance_due`, vars);
+}
+-- locales/en/statements.json --
+{
+  "billing.statement.balance_due": "Balance due: {total} {currency}",
+  "billing.statement.paid": "Paid in full"
+}
+-- locales/es/statements.json --
+{
+  "billing.statement.balance_due": "Saldo pendiente: {total} {currency}",
+  "billing.statement.paid": "Pagado"
+}
+-- locales/fr/statements.json --
+{
+  "billing.statement.balance_due": "Solde dû : {total} {currency}",
+  "billing.statement.paid": "Payé"
+}

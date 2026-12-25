@@ -1,0 +1,33 @@
+-- scripts/release.py --
+import json
+import sys
+
+
+def parse_release_args(argv):
+    digest = None
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--digest" and i + 1 < len(argv):
+            digest = argv[i + 1]
+            i += 2
+            continue
+        i += 1
+    if not digest:
+        raise ValueError("Missing required --digest <value> flag")
+    return {"digest": digest}
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(parse_release_args(sys.argv[1:])))
+    except ValueError as err:
+        print(str(err), file=sys.stderr)
+        sys.exit(1)
+-- .github/workflows/release.yml --
+name: Release Stamp
+on: [push]
+jobs:
+  stamp:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python3 scripts/release.py --digest abc123def

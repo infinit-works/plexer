@@ -1,0 +1,62 @@
+-- pkg/__init__.py --
+from .sub import normalize_item
+-- pkg/app.py --
+from .contracts import Box, BoxTarget, Storage
+from .impl import create_builder
+from . import normalize_item
+def apply_all(items, fn):
+    return [fn(x) for x in items]
+def run_pipeline(store: Storage, unknown_dep, items):
+    # DecoyStorage.save("ignored")
+    box = Box[BoxTarget](BoxTarget())
+    box.unwrap().deliver("box")
+    create_builder().limit(5).build().commit("fluent")
+    apply_all(items, normalize_item)
+    unknown_dep.save("trap")
+    return store.save("cha")
+-- pkg/contracts.py --
+from abc import ABC, abstractmethod
+from typing import Generic, TypeVar
+T = TypeVar("T")
+def trace_call(fn):
+    return fn
+class Storage(ABC):
+    @abstractmethod
+    def save(self, key: str) -> bool:
+        pass
+class BoxTarget:
+    def deliver(self, msg: str) -> bool:
+        return len(msg) > 0
+class Box(Generic[T]):
+    def __init__(self, item: T):
+        self.item = item
+    def unwrap(self) -> T:
+        return self.item
+-- pkg/decoy.py --
+class DecoyStorage:
+    def save(self, key: str) -> bool:
+        return False
+class ShadowBox:
+    def unwrap(self) -> int:
+        return 0
+-- pkg/impl.py --
+from .contracts import Storage, trace_call
+class DiskStorage(Storage):
+    @trace_call
+    def save(self, key: str) -> bool:
+        return len(key) > 0
+class FluentTarget:
+    def commit(self, tag: str) -> bool:
+        return len(tag) > 0
+class QueryBuilder:
+    def limit(self, n: int) -> "QueryBuilder":
+        return self
+    def build(self) -> FluentTarget:
+        return FluentTarget()
+def create_builder() -> QueryBuilder:
+    return QueryBuilder()
+-- pkg/sub/__init__.py --
+from .worker import normalize_item
+-- pkg/sub/worker.py --
+def normalize_item(raw: str) -> str:
+    return raw.strip()

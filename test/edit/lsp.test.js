@@ -1,11 +1,10 @@
 import test, { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { buildLspChildEnv, createJsonRpcLspClient, createJsonRpcParser, encodeJsonRpcMessage, filePathToUri } from "../../src/lsp/jsonrpc-client.js";
-import { createSterileCodexHome } from "../../bench/codex-bench-helper.js";
 import { clearBinaryCache, detectRepoLspTargets, parseCliDiagnostics, resolveLuauLspExtras } from "../../src/lsp/registry.js";
 import { createLspPool } from "../../src/lsp/pool.js";
 import { diagnosticFingerprint, filterDeltaDiagnostics, formatDiagnostics, formatPostEditLspAdvisory, isNegativeTestFixturePath } from "../../src/lsp/format.js";
@@ -943,42 +942,6 @@ test('createJsonRpcLspClient cleans up descendant process-group children on shut
 
     const alive = !(await waitFor(() => !isPidAlive(grandchildPid)));
     assert.equal(alive, false, `grandchild PID ${grandchildPid} should be terminated with LSP process group`);
-});
-
-test('createSterileCodexHome forwards host .rokit and ROKIT_ROOT while isolating cold arm from plexer-shim', () => {
-    // TR-003: use a fake host HOME so the result never depends on the developer's real ~/.rokit or ~/.rustup
-    const tmpBase = makeTempRepo('codex-sterile');
-    const fakeHome = join(tmpBase, 'host-home');
-    for (const rel of ['.rokit/bin', '.rustup/toolchains', '.cargo/bin', '.cache/plexer/bin']) mkdirSync(join(fakeHome, rel), { recursive: true });
-    writeFileSync(join(fakeHome, '.cache/plexer/bin/plexer-shim'), '#!/bin/sh\n', 'utf8');
-    const prevHome = process.env.HOME, prevRokit = process.env.ROKIT_ROOT, prevXdgCache = process.env.XDG_CACHE_HOME;
-    process.env.HOME = fakeHome;
-    delete process.env.ROKIT_ROOT;
-    delete process.env.XDG_CACHE_HOME;
-    let cold = null, explicit = null;
-    try {
-        cold = createSterileCodexHome({ tag: 'rokit-test', tmpRoot: tmpBase, arm: 'cold', modelCfg: { model: 'codex-tier', effort: 'medium' } });
-        assert.equal(cold.envOverlay.ROKIT_ROOT, join(fakeHome, '.rokit'));
-        assert.equal(cold.envOverlay.RUSTUP_HOME, join(fakeHome, '.rustup'));
-        assert.equal(cold.envOverlay.CARGO_HOME, join(fakeHome, '.cargo'));
-        assert.equal(cold.envOverlay.HOME, cold.homeDir);
-        assert.notEqual(cold.homeDir, fakeHome);
-        assert.ok(lstatSync(join(cold.homeDir, '.rokit')).isSymbolicLink(), '.rokit should be symlinked into sterile Codex HOME');
-        assert.equal(existsSync(join(cold.homeDir, '.cache', 'plexer', 'bin', 'plexer-shim')), false, 'cold arm must not receive plexer-shim');
-
-        // An explicit ROKIT_ROOT wins over the HOME default
-        const customRokit = join(tmpBase, 'custom-rokit');
-        mkdirSync(customRokit, { recursive: true });
-        process.env.ROKIT_ROOT = customRokit;
-        explicit = createSterileCodexHome({ tag: 'rokit-env', tmpRoot: tmpBase, arm: 'cold' });
-        assert.equal(explicit.envOverlay.ROKIT_ROOT, customRokit);
-    } finally {
-        cold?.cleanup();
-        explicit?.cleanup();
-        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
-        if (prevRokit === undefined) delete process.env.ROKIT_ROOT; else process.env.ROKIT_ROOT = prevRokit;
-        if (prevXdgCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = prevXdgCache;
-    }
 });
 });
 

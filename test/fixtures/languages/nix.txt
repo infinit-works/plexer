@@ -1,0 +1,15 @@
+-- default.nix --
+let
+  sub = import ./lib/sub.nix;
+  # decoyPkg must never link
+  result = sub.buildPkg "demo";
+in
+result
+-- lib/decoy.nix --
+{
+  decoyPkg = name: name;
+}
+-- lib/sub.nix --
+{
+  buildPkg = name: name;
+}

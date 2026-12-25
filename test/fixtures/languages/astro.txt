@@ -1,0 +1,33 @@
+-- src/components/DecoyTile.astro --
+---
+export function formatTitle(s: string): string { return s; }
+---
+<div>decoy</div>
+-- src/components/MetricTile.astro --
+---
+export function buildMetric(n: number): string { return String(n); }
+---
+<div>{buildMetric(5)}</div>
+-- src/lib/format.ts --
+export class TitleFormatter {
+    formatTitle(s: string): string { return s.trim(); }
+}
+export function createFormatter(): TitleFormatter {
+    return new TitleFormatter();
+}
+-- src/pages/Dashboard.astro --
+---
+import MetricTile from "../components/MetricTile.astro";
+import { createFormatter } from "../lib/format";
+export function loadPage(unknownDep: any) {
+    // DecoyTile.formatTitle("ignored")
+    unknownDep.formatTitle("trap");
+    return createFormatter().formatTitle("dash");
+}
+---
+<MetricTile />
+<main>{loadPage(null)}</main>
+<script>
+  function initClient() { return true; }
+  initClient();
+</script>

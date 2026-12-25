@@ -1,0 +1,12 @@
+-- pyproject.toml --
+[project]
+name = "zephyr-export"
+version = "0.4.0"
+
+[project.scripts]
+zephyr-export = "src.export_tool:run_export"
+-- src/export_tool.py --
+def run_export(target_dir="build", format_name="json"):
+    if not target_dir or not format_name:
+        raise ValueError("target_dir and format_name are required")
+    return {"status": "exported", "target_dir": target_dir, "format": format_name}

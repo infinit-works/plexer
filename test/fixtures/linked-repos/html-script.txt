@@ -1,0 +1,22 @@
+-- src/widget.js --
+export function mountWidget(rootEl) {
+    if (!rootEl || !rootEl.id) {
+        throw new Error("Widget root element is required");
+    }
+    return {
+        mountedId: rootEl.id,
+        markup: `<section data-mounted="${rootEl.id}">Storefront Ready</section>`,
+    };
+}
+-- web/index.html --
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Aurora Storefront</title>
+    <script type="module" src="../src/widget.js"></script>
+  </head>
+  <body>
+    <div id="widget-root"></div>
+  </body>
+</html>

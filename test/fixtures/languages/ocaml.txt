@@ -1,0 +1,14 @@
+-- lib/app.ml --
+open Utils
+
+let run_app n =
+  (* decoy_format n must never link *)
+  format_item n
+-- lib/decoy.ml --
+let decoy_format x = x
+-- lib/utils.ml --
+type item = int
+let format_item x = x + 1
+-- lib/utils.mli --
+type item = int
+val format_item : item -> int

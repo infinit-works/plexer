@@ -1,0 +1,19 @@
+-- api/dispatch.graphql --
+type DispatchSlot {
+  slotId: ID!
+  dockZone: String!
+  capacityKg: Int!
+}
+
+type Query {
+  getDispatchSlot(slotId: ID!): DispatchSlot
+}
+-- src/dispatch_resolver.js --
+export class DispatchSlotResolver {
+    constructor() {
+        this.fields = ["slotId", "dockZone", "capacityKg"];
+    }
+    resolveSlot(slotId) {
+        return { slotId, dockZone: "north-bay", capacityKg: 1200 };
+    }
+}

@@ -1,0 +1,21 @@
+-- ios/AppService.m --
+#import "BaseService.m"
+
+@interface AppService : BaseService
+- (void)start;
+@end
+
+@implementation AppService
+- (void)start {
+    // decoyRun must never link
+    [self boot];
+}
+@end
+-- ios/BaseService.m --
+@implementation BaseService
+- (void)boot {}
+@end
+-- ios/DecoyService.m --
+@implementation DecoyService
+- (void)decoyRun {}
+@end

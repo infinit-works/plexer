@@ -1,0 +1,120 @@
+-- package.json --
+{
+  "name": "rates",
+  "type": "module",
+  "main": "src/billing/rate.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./rate": "./src/billing/rate.js"
+  },
+  "scripts": {
+    "check:rate": "node src/billing/rate.js",
+    "test": "node --test"
+  }
+}
+-- README.md --
+# Rates
+
+The rate module is [rate.js](src/billing/rate.js) (`src/billing/rate.js:L1-L5`).
+Orders are priced in [checkout.ts](src/api/checkout.ts).
+-- docs/guide.md --
+# Guide
+
+See the [rate module](../src/billing/rate.js), or run `src/billing/rate.js`.
+-- .github/workflows/ci.yml --
+name: CI
+on: [push]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node --check src/billing/rate.js
+      - run: node --test
+-- src/billing/rate.js --
+// computeRate prices a subtotal for one customer tier.
+export function computeRate(subtotal, tier) {
+    return clampCurrency(subtotal * (tier === "growth" ? 0.9 : 1));
+}
+
+export const RATE_LABEL = "computeRate";
+
+export function clampCurrency(value) {
+    return Math.round(Math.max(0, value) * 100) / 100;
+}
+-- src/index.js --
+export { computeRate } from "./billing/rate.js";
+-- src/api/checkout.ts --
+import { computeRate } from "../billing/rate.js";
+
+export function buildCheckoutTotal(order: { subtotal: number; tier: string }): number {
+    return computeRate(order.subtotal, order.tier) + 5;
+}
+-- src/reports/summary.js --
+import { clampCurrency, computeRate } from "../billing/rate.js";
+
+export function sumRates(items, tier) {
+    let total = 0;
+    for (const item of items) total += computeRate(item.subtotal, tier);
+    return clampCurrency(total);
+}
+-- src/reports/discount.js --
+import { computeRate } from "../index.js";
+
+export function discountTwice(subtotal) {
+    return computeRate(computeRate(subtotal, "growth"), "growth");
+}
+-- src/billing/shadow.js --
+import { clampCurrency } from "./rate.js";
+
+export function addOne(raw) {
+    const computeRate = clampCurrency(raw) + 1;
+    return computeRate;
+}
+-- src/shipping/rate.js --
+export function computeRate(weightKg, zone) {
+    return (zone === "intl" ? 18 : 7) + weightKg * 2.5;
+}
+-- test/rate.test.js --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { computeRate } from "../src/billing/rate.js";
+import { discountTwice } from "../src/reports/discount.js";
+import { sumRates } from "../src/reports/summary.js";
+import { addOne } from "../src/billing/shadow.js";
+
+test("prices", () => {
+    assert.equal(computeRate(100, "growth"), 90);
+    assert.equal(discountTwice(100), 81);
+    assert.equal(sumRates([{ subtotal: 10 }, { subtotal: 20 }], "growth"), 27);
+    assert.equal(addOne(1), 2);
+});
+-- scores/__init__.py --
+-- scores/calc.py --
+def score_order(amount, bonus=0):
+    return round(amount * 1.1 + bonus, 2)
+
+def banner(total):
+    return f"total: {total}"
+-- scores/runner.py --
+from .calc import score_order, banner
+
+def run_batch(amounts):
+    return banner(sum(score_order(a, 1) for a in amounts))
+-- scores/other.py --
+def score_order(x):
+    return x + 99
+-- game/math.luau --
+local function applyBoost(points: number, mult: number): number
+    return points * mult
+end
+
+local function computeFinalScore(points: number): number
+    return applyBoost(math.max(0, points), 2)
+end
+
+return { computeFinalScore = computeFinalScore }
+-- game/other.luau --
+local function applyBoost(v: number): number
+    return v + 10
+end
+return applyBoost

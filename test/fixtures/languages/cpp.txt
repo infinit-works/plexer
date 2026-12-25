@@ -1,0 +1,80 @@
+-- include/contracts.hpp --
+#pragma once
+namespace acme {
+class Transport {
+public:
+    virtual ~Transport() = default;
+    virtual bool send(int code) = 0;
+};
+class BoxTarget {
+public:
+    bool deliver(int msg) { return msg > 0; }
+};
+template<typename T>
+class Box {
+    T item;
+public:
+    explicit Box(T v) : item(v) {}
+    T unwrap() { return item; }
+};
+}
+-- include/http_transport.hpp --
+#pragma once
+#include "contracts.hpp"
+namespace acme {
+class HttpTransport : public Transport {
+public:
+    [[nodiscard]] bool send(int code) override;
+};
+class FluentTarget {
+public:
+    bool commit(int id);
+};
+class Builder {
+public:
+    Builder& with_retry(int n);
+    FluentTarget build();
+    static Builder create();
+};
+}
+-- src/app.cpp --
+#include "http_transport.hpp"
+using namespace acme;
+int format_code(int c) { return c + 1; }
+template<typename F>
+int apply_fn(int v, F fn) { return fn(v); }
+bool run_app(Transport* t) {
+    // DecoyTransport().send(0)
+    Box<BoxTarget> b(BoxTarget{});
+    b.unwrap().deliver(1);
+    Builder::create().with_retry(2).build().commit(3);
+    apply_fn(4, [](int x) { return format_code(x); });
+    return t->send(5);
+}
+-- src/decoy.hpp --
+#pragma once
+namespace decoy {
+class DecoyTransport {
+public:
+    bool send(int code) { return false; }
+};
+}
+-- src/http_transport.cpp --
+#include "http_transport.hpp"
+namespace acme {
+bool HttpTransport::send(int code) {
+    return code > 0;
+}
+bool FluentTarget::commit(int id) {
+    return id > 0;
+}
+Builder& Builder::with_retry(int n) {
+    return *this;
+}
+FluentTarget Builder::build() {
+    return FluentTarget();
+}
+Builder Builder::create() {
+    return Builder();
+}
+}

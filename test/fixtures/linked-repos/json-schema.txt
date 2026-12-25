@@ -1,0 +1,51 @@
+-- schemas/common_defs.schema.json --
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "nonEmptyStr": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
+-- schemas/payout_event.schema.json --
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PayoutEvent",
+  "type": "object",
+  "required": [
+    "payoutId",
+    "amountMinor"
+  ],
+  "properties": {
+    "payoutId": {
+      "$ref": "./common_defs.schema.json#/$defs/nonEmptyStr"
+    },
+    "amountMinor": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
+-- services/payouts/src/emit_payout.js --
+export const PAYOUT_SCHEMA_FILE = "schemas/payout_event.schema.json";
+
+export function buildPayoutEvent({ payoutId, amountMinor, settlementRail = "sepa" }) {
+  if (!payoutId || Number(amountMinor) <= 0) throw new Error("invalid payout");
+  return { payoutId, amountMinor: Number(amountMinor) };
+}
+-- workers/treasury/src/domain/payout_rules.py --
+def check_payout_fields(payload: dict) -> dict:
+    payout_id = str((payload or {}).get("payoutId", "")).strip()
+    amount = int((payload or {}).get("amountMinor") or 0)
+    if not payout_id or amount <= 0:
+        raise ValueError("invalid payout payload")
+    return {"payoutId": payout_id, "amountMinor": amount}
+-- workers/treasury/src/verify_payout.py --
+from workers.treasury.src.domain.payout_rules import check_payout_fields
+
+SCHEMA_PATH = "schemas/payout_event.schema.json"
+
+
+def verify_payout_payload(payload: dict) -> dict:
+    return check_payout_fields(payload)

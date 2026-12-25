@@ -291,7 +291,7 @@ describe("CLI argv flags, hints, health help, map --depth, dossier/status --refr
     });
 });
 
-describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, and CI/bench hygiene", () => {
+describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, and CI", () => {
     it("keeps rules/AGENTS.md synced, fixes pack syntax, and omits hook phrases on hookless hosts", () => {
         const agentsMd = readFileSync(join(REPO_ROOT, "rules", "AGENTS.md"), "utf8").trim();
         assert.equal(agentsMd, antigravityPluginRules().trim());
@@ -340,7 +340,7 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
         }
     });
 
-    it("keeps SKILL.md, README.md, MIGRATION-v3.md, package.json, release.yml, and bench duplicates clean", () => {
+    it("keeps SKILL.md, README.md, MIGRATION-v3.md, package.json and release.yml consistent", () => {
         const skillMd = readFileSync(join(REPO_ROOT, "SKILL.md"), "utf8");
         assert.match(skillMd, /plexer explore "/);
 
@@ -357,19 +357,6 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
         assert.equal(pkg.exports["./package.json"], "./package.json");
 
         const releaseYml = readFileSync(join(REPO_ROOT, ".github", "workflows", "release.yml"), "utf8");
-        assert.match(releaseYml, /npm run eval:zero/);
-
-        assert.equal(existsSync(join(REPO_ROOT, "bench", "chart-small.svg")), false);
-        for (const name of [
-            "results-v3-frontier-a-high.json",
-            "results-v3-frontier-c-high.json",
-            "results-v3-orch-frontier-a-c-high.json",
-            "results-drift-frontier-a-high.json",
-            "results-drift-frontier-c-high.json",
-            "results-drift-orch-frontier-a-c-high.json",
-        ]) {
-            assert.equal(existsSync(join(REPO_ROOT, "bench", "archive", "v3.4", name)), false, `duplicate archive/${name} should be removed`);
-            assert.equal(existsSync(join(REPO_ROOT, "bench", "v3", name)), true, `canonical bench/v3/${name} must remain`);
-        }
+        assert.match(releaseYml, /run: npm test/);
     });
 });

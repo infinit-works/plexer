@@ -1,0 +1,53 @@
+-- src/Contracts.cs --
+using System;
+namespace Acme.Contracts;
+[AttributeUsage(AttributeTargets.Class)]
+public sealed class AuditedAttribute : Attribute {}
+public interface IStore {
+    bool Put(string key);
+}
+public class BoxTarget {
+    public bool Deliver(string msg) => msg.Length > 0;
+}
+public class Box<T> {
+    private readonly T _item;
+    public Box(T item) { _item = item; }
+    public T Unwrap() => _item;
+}
+-- src/Decoy.cs --
+namespace Acme.Decoy;
+public class DecoyStore {
+    public bool Put(string key) => false;
+}
+-- src/Impl.cs --
+using Acme.Contracts;
+namespace Acme.Impl;
+[Audited]
+public class MemStore : IStore {
+    public bool Put(string key) => key.Length > 0;
+}
+public class FluentTarget {
+    public bool Commit(string tag) => tag.Length > 0;
+}
+public class StoreBuilder {
+    public StoreBuilder WithTag(string tag) => this;
+    public FluentTarget Build() => new FluentTarget();
+    public static StoreBuilder Create() => new StoreBuilder();
+}
+-- src/Runner.cs --
+using System;
+using Acme.Contracts;
+using Acme.Impl;
+namespace Acme.App;
+public class Runner {
+    public string FormatKey(string k) => k.Trim();
+    public void ApplyCb(string v, Func<string, string> fn) { fn(v); }
+    public bool Execute(IStore store) {
+        // DecoyStore.Put("ignored")
+        var box = new Box<BoxTarget>(new BoxTarget());
+        box.Unwrap().Deliver("box");
+        StoreBuilder.Create().WithTag("v1").Build().Commit("fluent");
+        ApplyCb("x", s => FormatKey(s));
+        return store.Put("cha");
+    }
+}

@@ -1,0 +1,20 @@
+-- db/decoy.sql --
+CREATE TABLE decoy_audit (
+    id INT PRIMARY KEY
+);
+-- db/schema.sql --
+CREATE TABLE users (
+    id INT PRIMARY KEY,
+    email TEXT NOT NULL
+);
+-- db/views.sql --
+\i schema.sql
+-- decoy_audit must never link
+
+CREATE VIEW active_users AS
+SELECT id, email FROM users;
+
+CREATE TABLE orders (
+    id INT PRIMARY KEY,
+    user_id INT REFERENCES users(id)
+);

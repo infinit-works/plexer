@@ -1,0 +1,115 @@
+-- package.json --
+{
+  "name": "ledger",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/reconcile.test.js",
+    "reconcile": "node src/cli/reconcile.js --ledger-date 2026-12-01"
+  }
+}
+-- src/db/ledger_repo.js --
+export const INSERT_LEDGER_SQL = `INSERT INTO ledger_entries (entry_id, ledger_date, amount_cents) VALUES ($1, $2, $3)`;
+
+export function buildLedgerRow({ entryId, ledgerDate, amountCents }) {
+    return {
+        table: 'ledger_entries',
+        entry_id: entryId,
+        ledger_date: ledgerDate,
+        amount_cents: amountCents,
+    };
+}
+-- src/cli/reconcile.js --
+import { fileURLToPath } from "node:url";
+import { buildLedgerRow } from "../db/ledger_repo.js";
+
+export const RECONCILE_ROUTE = "/v1/ledger/reconcile";
+
+export function parseReconcileArgs(argv) {
+    const idx = argv.indexOf('--ledger-date');
+    const ledgerDate = idx >= 0 ? argv[idx + 1] : null;
+    if (!ledgerDate || ledgerDate.startsWith('--')) {
+        throw new Error('Missing required --ledger-date <YYYY-MM-DD>');
+    }
+    return { ledgerDate };
+}
+
+export function reconcileLedger(opts) {
+    const row = buildLedgerRow({
+        entryId: `rec-${opts.ledgerDate}`,
+        ledgerDate: opts.ledgerDate,
+        amountCents: 12500,
+    });
+    return { ok: true, route: RECONCILE_ROUTE, row };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+    const parsed = parseReconcileArgs(process.argv.slice(2));
+    console.log(JSON.stringify(reconcileLedger(parsed)));
+}
+-- schema/ledger.sql --
+CREATE TABLE ledger_entries (
+    entry_id TEXT PRIMARY KEY,
+    ledger_date TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL
+);
+-- api/openapi.yaml --
+openapi: 3.1.0
+info:
+  title: Ledger Service
+  version: 1.0.0
+paths:
+  /v1/ledger/reconcile:
+    post:
+      operationId: reconcileLedger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ledger_date]
+              properties:
+                ledger_date:
+                  type: string
+-- Dockerfile --
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json ./
+COPY src ./src
+CMD ["node", "src/cli/reconcile.js", "--ledger-date", "2026-12-01"]
+-- .github/workflows/reconcile.yml --
+name: Nightly Reconcile
+on: [workflow_dispatch]
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run ledger reconcile
+        run: node src/cli/reconcile.js --ledger-date 2026-12-01
+-- docs/RUNBOOK.md --
+# Ledger Runbook
+
+Entrypoint: [reconcile.js](../src/cli/reconcile.js) (`parseReconcileArgs`, `reconcileLedger`).
+Schema: [ledger.sql](../schema/ledger.sql).
+
+## Manual Execution
+
+```bash
+node src/cli/reconcile.js --ledger-date 2026-12-01
+```
+-- test/reconcile.test.js --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseReconcileArgs, reconcileLedger } from "../src/cli/reconcile.js";
+
+test("parseReconcileArgs parses ledger-date", () => {
+    assert.deepEqual(parseReconcileArgs(["--ledger-date", "2026-12-01"]), { ledgerDate: "2026-12-01" });
+});
+
+test("reconcileLedger builds row", () => {
+    const res = reconcileLedger({ ledgerDate: "2026-12-01" });
+    assert.equal(res.ok, true);
+    assert.equal(res.row.ledger_date, "2026-12-01");
+});

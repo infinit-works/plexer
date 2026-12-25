@@ -1,0 +1,17 @@
+-- src/App/Auth.hs --
+module App.Auth where
+
+data Session = Session Int
+
+verifyToken x = x + 1
+-- src/App/Decoy.hs --
+module App.Decoy where
+
+decoyVerify x = x
+-- src/Main.hs --
+module Main where
+
+import qualified App.Auth as A
+
+runApp x = A.verifyToken x
+-- decoyVerify x must never link

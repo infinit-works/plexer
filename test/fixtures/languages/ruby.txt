@@ -1,0 +1,51 @@
+-- lib/app.rb --
+require_relative "mem_store"
+def normalize_key(k)
+  k.downcase
+end
+def run_with_block(items)
+  items.each { |x| yield(x) }
+end
+def execute(items, unknown_dep)
+  # DecoyStore.new.save("ignored")
+  StoreBuilder.create.with_tag("v1").build.save("fluent")
+  run_with_block(items) { |x| normalize_key(x) }
+  unknown_dep.save("trap")
+end
+-- lib/contracts.rb --
+module Auditable
+  def audit_log(msg)
+    msg.strip
+  end
+end
+class BaseStore
+  def save(key)
+    !key.empty?
+  end
+end
+-- lib/decoy.rb --
+class DecoyStore
+  def save(key)
+    false
+  end
+end
+-- lib/mem_store.rb --
+require_relative "contracts"
+class MemStore < BaseStore
+  include Auditable
+  def save(key)
+    audit_log(key)
+    super(key)
+  end
+end
+class StoreBuilder
+  def with_tag(tag)
+    self
+  end
+  def build
+    MemStore.new
+  end
+  def self.create
+    new
+  end
+end

@@ -1,0 +1,33 @@
+-- src/components/CartView.vue --
+<template>
+  <LineItem @click="handleSubmit" />
+</template>
+<script setup lang="ts">
+import LineItem from "./LineItem.vue";
+import { useCart } from "../composables/useCart";
+function handleSubmit(unknownDep: any) {
+    // DecoyCard.checkout("ignored")
+    useCart().withCurrency("USD").checkout("ord_1");
+    unknownDep.checkout("trap");
+}
+</script>
+-- src/components/DecoyCard.vue --
+<script setup lang="ts">
+function checkout(id: string): boolean { return false; }
+</script>
+<template><div>decoy</div></template>
+-- src/components/LineItem.vue --
+<script setup lang="ts">
+export function formatPrice(n: number): string {
+    return `$${n}`;
+}
+</script>
+<template><span>{{ formatPrice(10) }}</span></template>
+-- src/composables/useCart.ts --
+export class CartClient {
+    withCurrency(c: string): this { return this; }
+    checkout(id: string): boolean { return id.length > 0; }
+}
+export function useCart(): CartClient {
+    return new CartClient();
+}

@@ -1,7 +1,7 @@
 import '../helpers/surface-helpers.js';
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -10,8 +10,6 @@ import * as plexerIndex from "../../src/index.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { callTool, capMcpText, CODE_MODE_TOOLS, TOOLS } from "../../src/mcp/tools.js";
 import { capHealthText, HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS } from "../../src/mcp/health-tool.js";
-import { FALLBACK_STUB_MARKER, obfuscateRepo } from "../../bench/v3/obfuscate.js";
-import { evaluateReplayGate } from "../../bench/v3/replay-real.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 
@@ -30,7 +28,7 @@ function makeGitRepo(prefix, files) {
     return dir;
 }
 
-describe("Review Fixes: MCP, TypeScript .d.ts, Packaging, CI & Bench", () => {
+describe("MCP tools, TypeScript declarations, packaging and CI", () => {
     it("plexer_batch honors readOnlyHint:true by rejecting mutating health ops (fix --apply, review --import, save:true)", async () => {
         const repo = makeGitRepo("plexer-batch-ro-", {
             "src/a.js": "export function run() {\n    console.log('debug');\n    return 1;\n}\n",
@@ -230,40 +228,5 @@ describe("Review Fixes: MCP, TypeScript .d.ts, Packaging, CI & Bench", () => {
         assert.equal("commander" in (pkg.dependencies ?? {}), false, "unused commander must be removed from dependencies");
         assert.ok("tree-sitter-wasm" in (pkg.dependencies ?? {}));
         assert.ok("web-tree-sitter" in (pkg.dependencies ?? {}));
-    });
-
-    it("bench/v3/obfuscate.js falls back cleanly without cached OSS dirs and replay gate fails on 0% retrieval", () => {
-        const tmpBase = mkdtempSync(join(tmpdir(), "plexer-obf-fallback-"));
-        try {
-            const res = obfuscateRepo("cobalt-cli", tmpBase, {
-                sourceDir: join(tmpBase, "missing-oss-source"),
-            });
-            assert.equal(res.repo, "cobalt-cli");
-            assert.equal(res.fallback, true);
-            assert.ok(existsSync(join(res.dir, FALLBACK_STUB_MARKER)));
-        } finally {
-            rmSync(tmpBase, { recursive: true, force: true });
-        }
-
-        const zeroFailures = evaluateReplayGate({
-            overall: {
-                activeCount: 16,
-                avgActiveBytes: 0,
-                goldFileRecall: 0,
-                symbolRecall: 0,
-                negControlCount: 4,
-                negControlZeroPct: 1,
-                anyUserMarkdownBug: false,
-            },
-            splits: {
-                holdout: { activeCount: 8, symbolRecall: 0 },
-            },
-            rows: [],
-            latencyProbe: null,
-        });
-        assert.ok(zeroFailures.length >= 3, `expected >= 3 gate failures on 0% retrieval, got ${zeroFailures.length}`);
-        assert.ok(zeroFailures.some((f) => /avgActiveBytes/.test(f)));
-        assert.ok(zeroFailures.some((f) => /goldFileRecall/.test(f)));
-        assert.ok(zeroFailures.some((f) => /symbolRecall/.test(f)));
     });
 });

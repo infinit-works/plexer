@@ -1,0 +1,45 @@
+-- src/App.kt --
+package acme
+fun normalize(s: String): String = s.lowercase()
+fun runBlock(items: List<String>, fn: (String) -> String): List<String> = items.map { fn(it) }
+fun execute(enc: Encoder, items: List<String>) {
+    // DecoyEncoder.encode("ignored")
+    val b: Box<BoxTarget> = Box(BoxTarget())
+    b.unwrap().deliver("box")
+    Builder.create().withMode("fast").build().commit("fluent")
+    runBlock(items) { normalize(it) }
+    enc.encode("cha")
+}
+-- src/Contracts.kt --
+package acme
+annotation class Tracked
+interface Encoder {
+    fun encode(v: String): String
+}
+class BoxTarget {
+    fun deliver(msg: String): Boolean = msg.isNotEmpty()
+}
+class Box<T>(val value: T) {
+    fun unwrap(): T = value
+}
+-- src/Decoy.kt --
+package acme
+class DecoyEncoder {
+    fun encode(v: String): String = v
+}
+-- src/Impl.kt --
+package acme
+@Tracked
+open class JsonEncoder : Encoder {
+    override fun encode(v: String): String = v.trim()
+}
+class FluentTarget {
+    fun commit(tag: String): Boolean = tag.isNotEmpty()
+}
+class Builder {
+    fun withMode(m: String): Builder = this
+    fun build(): FluentTarget = FluentTarget()
+    companion object {
+        fun create(): Builder = Builder()
+    }
+}

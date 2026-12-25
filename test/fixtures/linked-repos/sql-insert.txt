@@ -1,0 +1,26 @@
+-- schema/orders.sql --
+CREATE TABLE orders (
+    order_id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    ship_priority TEXT NOT NULL DEFAULT 'standard',
+    total_cents INTEGER NOT NULL
+);
+-- src/order_repository.js --
+export class OrderRepository {
+    constructor() {
+        this.columns = ["order_id", "customer_id", "ship_priority", "total_cents"];
+        this.rows = new Map();
+    }
+    insertOrder(record) {
+        for (const col of this.columns) {
+            if (record[col] === undefined) throw new Error(`Missing required field: ${col}`);
+        }
+        this.rows.set(record.order_id, { ...record });
+        return this.rows.get(record.order_id);
+    }
+    buildInsertStatement() {
+        const cols = this.columns.join(", ");
+        const placeholders = this.columns.map(() => "?").join(", ");
+        return `INSERT INTO orders (${cols}) VALUES (${placeholders})`;
+    }
+}

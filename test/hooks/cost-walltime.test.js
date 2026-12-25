@@ -11,7 +11,6 @@ import { handleTurn0Hook } from '../../src/hooks/engine/turn0.js';
 import { handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
 import { textReport } from '../../src/blast/render.js';
 import { runCli } from '../../src/cli/cli-main.js';
-import { parseCodexTranscript } from '../../bench/codex-bench-helper.js';
 
 async function withTempRepo(fn) {
     const dir = mkdtempSync(join(tmpdir(), 'plexer-v45-'));
@@ -22,7 +21,7 @@ async function withTempRepo(fn) {
     }
 }
 
-describe('v4.5 cost & wall-time optimization invariants', () => {
+describe('cost and wall-time invariants', () => {
     it('enables wantsCallSites on contract/signature edit prompts and emits compact test hint on Turn-1 edits', async () => {
         const intent = detectPromptIntent('Update `computeRate` signature to require a fourth options object and update all callers.');
         assert.equal(intent.editEnvelope, true);
@@ -125,7 +124,7 @@ describe('v4.5 cost & wall-time optimization invariants', () => {
         assert.ok(Buffer.byteLength(out, 'utf8') < 300, `expected compact clean blast report, got ${Buffer.byteLength(out, 'utf8')}B`);
     });
 
-    it('forwards --full in plexer batch to read ops and parses Codex 0.178 code-mode custom_tool_call exec', async () => {
+    it('forwards --full in plexer batch to read ops', async () => {
         await withTempRepo(async (repo) => {
             mkdirSync(join(repo, 'src'), { recursive: true });
             const body = Array.from({ length: 60 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
@@ -146,21 +145,6 @@ describe('v4.5 cost & wall-time optimization invariants', () => {
             });
             assert.match(out2, /v0 = 0/, 'batch --full must forward --full to read ops instead of emitting [seen] stub');
             assert.doesNotMatch(out2, /\[seen:/);
-        });
-
-        await withTempRepo((dir) => {
-            const sessionsDir = join(dir, 'sessions', '2026', '12', '16');
-            mkdirSync(sessionsDir, { recursive: true });
-            const tid = '01999999-aaaa-bbbb-cccc-1234567890ab';
-            const rolloutPath = join(sessionsDir, `rollout-2026-12-16-${tid}.jsonl`);
-            writeFileSync(rolloutPath, [
-                JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'c1', input: 'text((await tools.exec_command({cmd:`plexer batch "read src/a.js:L1-L20"`})).output)' } }),
-                JSON.stringify({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: 'c2', input: 'text(await tools.apply_patch(`*** Begin Patch\\n*** End Patch`))' } }),
-            ].join('\n') + '\n', 'utf8');
-            const parsed = parseCodexTranscript({ logPath: null, codexHomeDir: dir, threadId: tid, arm: 'plexer', durationMs: 1000 });
-            assert.equal(parsed.plexerCliCalls, 1);
-            assert.equal(parsed.plexerSubcommands.batch, 1);
-            assert.equal(parsed.didModifyFile, true);
         });
     });
 });

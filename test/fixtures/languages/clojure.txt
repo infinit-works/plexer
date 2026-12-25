@@ -1,0 +1,17 @@
+-- src/app/core.clj --
+(ns app.core
+  (:require [app.db :as db]))
+
+(defn persist-user [name]
+  ;; (decoy-save name) must never link
+  (db/save-record name))
+-- src/app/db.clj --
+(ns app.db)
+
+(defn save-record [item]
+  {:saved item})
+-- src/app/decoy.clj --
+(ns app.decoy)
+
+(defn decoy-save [item]
+  {:decoy item})

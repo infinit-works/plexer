@@ -1,0 +1,27 @@
+-- lib/base.dart --
+abstract class BaseWidget {
+  void render();
+}
+
+abstract class Clickable {
+  void onTap();
+}
+-- lib/btn.dart --
+import './base.dart';
+
+class ActionButton extends BaseWidget implements Clickable {
+  void _internalPrep() {}
+
+  void render() {
+    // DecoyWidget().render() must never link
+    _internalPrep();
+  }
+
+  void onTap() {
+    render();
+  }
+}
+-- lib/decoy.dart --
+class DecoyWidget {
+  void render() {}
+}

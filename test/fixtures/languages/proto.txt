@@ -1,0 +1,28 @@
+-- api/common.proto --
+syntax = "proto3";
+package api;
+
+message CommonId {
+  string value = 1;
+}
+-- api/decoy.proto --
+syntax = "proto3";
+package api;
+
+message DecoyMsg {
+  string value = 1;
+}
+-- api/user.proto --
+syntax = "proto3";
+package api;
+
+import "common.proto";
+
+// DecoyMsg must never link
+message UserRecord {
+  CommonId id = 1;
+}
+
+service UserService {
+  rpc GetUser (CommonId) returns (UserRecord);
+}

@@ -1,0 +1,29 @@
+-- src/components/Badge.svelte --
+<script lang="ts">
+export function renderLabel(s: string): string { return s.toUpperCase(); }
+</script>
+<span>{renderLabel("ok")}</span>
+-- src/components/DecoyBadge.svelte --
+<script lang="ts">
+export function submit(id: string): boolean { return false; }
+</script>
+<span>decoy</span>
+-- src/components/OrderPanel.svelte --
+<script lang="ts">
+import Badge from "./Badge.svelte";
+import { createOrderService } from "../stores/orders";
+export function submitOrder(unknownDep: any) {
+    // DecoyBadge.submit("ignored")
+    createOrderService().submit("o_1");
+    unknownDep.submit("trap");
+}
+</script>
+<Badge />
+<button>{submitOrder(null)}</button>
+-- src/stores/orders.ts --
+export class OrderService {
+    submit(id: string): boolean { return id.length > 0; }
+}
+export function createOrderService(): OrderService {
+    return new OrderService();
+}

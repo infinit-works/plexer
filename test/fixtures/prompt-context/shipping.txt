@@ -1,0 +1,69 @@
+-- package.json --
+{
+  "name": "shipping",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/smoke.test.js"
+  }
+}
+-- services/allocation/splitter.js --
+export function partitionLineItems(items) {
+    const physical = [];
+    const digital = [];
+    for (const item of items || []) {
+        if (Number(item.weightGrams || 0) > 0) physical.push(item);
+        else digital.push(item);
+    }
+    return { physical, digital };
+}
+-- services/shipping/tariffs.js --
+export function computeZoneSurcharge(parcel, tariff) {
+    if (!parcel || parcel.weightGrams <= 0) return 0;
+    const baseRateCents = Number(tariff?.baseRateCents ?? 500);
+    const handlingCents = Number(tariff?.handlingCents ?? 200);
+    const hazardMult = parcel.hazardous ? Number(tariff?.hazardMultiplier ?? 1.5) : 1;
+    return Math.round((baseRateCents + handlingCents) * hazardMult);
+}
+-- services/settlement/reconciler.js --
+export function finalizeSettlementCents(items, shippingCents) {
+    const subtotalCents = (items || []).reduce((acc, it) => acc + Number(it.priceCents || 0), 0);
+    const totalWeightGrams = (items || []).reduce((acc, it) => acc + Number(it.weightGrams || 0), 0);
+    const weightedAlloc = (items || []).reduce((acc, it) => {
+        const share = Number(it.weightGrams || 0) / totalWeightGrams;
+        return acc + share * shippingCents;
+    }, 0);
+    return {
+        subtotalCents,
+        shippingCents: Math.round(weightedAlloc),
+        totalCents: Math.round(subtotalCents + weightedAlloc),
+    };
+}
+-- core/orchestrator.js --
+import { partitionLineItems } from "../services/allocation/splitter.js";
+import { computeZoneSurcharge } from "../services/shipping/tariffs.js";
+import { finalizeSettlementCents } from "../services/settlement/reconciler.js";
+
+export function executeFulfillmentPlan(order, tariff = { baseRateCents: 600, handlingCents: 200, hazardMultiplier: 1.5 }) {
+    const { physical, digital } = partitionLineItems(order.items);
+    const shippingCents = physical.reduce((acc, p) => acc + computeZoneSurcharge(p, tariff), 0);
+    const settlement = finalizeSettlementCents(order.items, shippingCents);
+    return {
+        physicalCount: physical.length,
+        digitalCount: digital.length,
+        ...settlement,
+    };
+}
+-- test/smoke.test.js --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { executeFulfillmentPlan } from "../core/orchestrator.js";
+
+test("standard physical order computes settlement", () => {
+    const res = executeFulfillmentPlan({
+        items: [{ sku: 'A1', priceCents: 2000, weightGrams: 500, hazardous: false }],
+    });
+    assert.equal(res.subtotalCents, 2000);
+    assert.equal(res.shippingCents, 800);
+    assert.equal(res.totalCents, 2800);
+});

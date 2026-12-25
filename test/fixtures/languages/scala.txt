@@ -1,0 +1,29 @@
+-- src/demo/App.scala --
+package demo
+
+import demo.{Helper => H}
+
+class AppService extends BaseRunner {
+  def run(x: Int): Int = {
+    // Decoy.decoyCompute(x) must never link
+    H.compute(x)
+  }
+}
+-- src/demo/BaseRunner.scala --
+package demo
+
+trait BaseRunner {
+  def start(): Int = 1
+}
+-- src/demo/Decoy.scala --
+package demo
+
+object Decoy {
+  def decoyCompute(x: Int): Int = x
+}
+-- src/demo/Helper.scala --
+package demo
+
+object Helper {
+  def compute(x: Int): Int = x + 1
+}

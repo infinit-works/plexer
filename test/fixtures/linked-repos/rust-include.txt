@@ -1,0 +1,43 @@
+-- src/alert_tokens.rs --
+pub const ALERT_TEMPLATE: &str = "[ALERT] {msg}";
+
+pub fn format_alert_line(msg: &str) -> String {
+    ALERT_TEMPLATE.replace("{msg}", msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_alert_message() {
+        assert_eq!(format_alert_line("disk"), "[ALERT] disk");
+    }
+}
+-- embed_host/src/bundle.rs --
+pub const EMBEDDED_SOURCE: &str = include_str!("../../src/alert_tokens.rs");
+
+fn extract_notice_pattern(src: &str) -> String {
+    let line = src
+        .lines()
+        .find(|l| l.contains("pub const ") && l.contains("{msg}"))
+        .expect("missing notice pattern");
+    let start = line.find('"').expect("open quote") + 1;
+    let end = line.rfind('"').expect("close quote");
+    line[start..end].to_string()
+}
+
+pub fn render_embedded_notice(body: &str) -> String {
+    let rendered = extract_notice_pattern(EMBEDDED_SOURCE).replace("{msg}", body);
+    assert!(
+        !rendered.contains('{') && !rendered.contains('}'),
+        "Unexpanded brace token in notice: {}",
+        rendered
+    );
+    rendered
+}
+
+fn main() {
+    let out = render_embedded_notice("disk");
+    println!("EMBED_OK:{}", out);
+}

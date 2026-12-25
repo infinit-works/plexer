@@ -1,0 +1,70 @@
+-- package.json --
+{
+  "name": "telemetry",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/smoke.test.js"
+  }
+}
+-- services/ingest/decoder.js --
+export function decodeMetricBatch(rawSamples) {
+    if (!Array.isArray(rawSamples)) return [];
+    return rawSamples.map((s) => ({
+        series: String(s.series || 'default'),
+        value: Number(s.value ?? 0),
+        cost: Number(s.cost ?? 1),
+    }));
+}
+-- services/rollup/window.js --
+export function aggregateWindowBuckets(samples) {
+    let totalDelta = 0;
+    let prev = null;
+    for (const s of samples) {
+        const curr = Number(s.value ?? 0);
+        if (prev !== null) {
+            const delta = curr - prev;
+            totalDelta += delta;
+        }
+        prev = curr;
+    }
+    return { sampleCount: samples.length, totalDelta };
+}
+-- services/quota/enforcer.js --
+export function evaluateBurstAllowance(remaining, cost) {
+    const rem = Number(remaining ?? 0);
+    const c = Number(cost ?? 0);
+    const allowed = rem > c;
+    return {
+        allowed,
+        remainingAfter: allowed ? rem - c : rem,
+    };
+}
+-- core/pipeline.js --
+import { decodeMetricBatch } from "../services/ingest/decoder.js";
+import { aggregateWindowBuckets } from "../services/rollup/window.js";
+import { evaluateBurstAllowance } from "../services/quota/enforcer.js";
+
+export function runTelemetryPipeline(rawSamples, burstBudget = 10) {
+    const decoded = decodeMetricBatch(rawSamples);
+    const rollup = aggregateWindowBuckets(decoded);
+    const totalCost = decoded.reduce((acc, item) => acc + item.cost, 0);
+    const quota = evaluateBurstAllowance(burstBudget, totalCost);
+    return {
+        decodedCount: decoded.length,
+        totalDelta: rollup.totalDelta,
+        allowed: quota.allowed,
+        remainingAfter: quota.remainingAfter,
+    };
+}
+-- test/smoke.test.js --
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runTelemetryPipeline } from "../core/pipeline.js";
+
+test("monotonic telemetry samples aggregate cleanly", () => {
+    const res = runTelemetryPipeline([{ value: 10, cost: 2 }, { value: 25, cost: 3 }], 10);
+    assert.equal(res.totalDelta, 15);
+    assert.equal(res.allowed, true);
+    assert.equal(res.remainingAfter, 5);
+});

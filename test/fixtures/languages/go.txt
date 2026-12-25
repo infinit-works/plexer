@@ -1,0 +1,81 @@
+-- cmd/app/main.go --
+package main
+import (
+    "example.com/app/pkg/builder"
+    "example.com/app/pkg/store"
+)
+func formatKey(s string) string {
+    return s
+}
+func applyFn(v string, fn func(string) string) string {
+    return fn(v)
+}
+func Run(s store.Store, items []string) bool {
+    // DecoyStore.Put("ignored")
+    box := &store.Box[*store.BoxTarget]{Val: &store.BoxTarget{}}
+    box.Get().Deliver("box")
+    builder.NewBuilder().WithTag("v1").Build().Commit("fluent")
+    fac := store.NewStore()
+    fac.Put("factory")
+    applyFn(items[0], formatKey)
+    fn := func(x string) bool { return s.Put(x) }
+    return fn("cha")
+}
+-- go.mod --
+module example.com/app
+go 1.22
+-- pkg/builder/builder.go --
+package builder
+type FluentTarget struct{}
+func (f *FluentTarget) Commit(tag string) bool {
+    return len(tag) > 0
+}
+type Builder struct {
+    tag string
+}
+func NewBuilder() *Builder {
+    return &Builder{}
+}
+func (b *Builder) WithTag(t string) *Builder {
+    b.tag = t
+    return b
+}
+func (b *Builder) Build() *FluentTarget {
+    return &FluentTarget{}
+}
+-- pkg/decoy/decoy.go --
+package decoy
+type DecoyStore struct{}
+func (d *DecoyStore) Put(k string) bool {
+    return false
+}
+type DecoyBox struct{}
+func (d *DecoyBox) Get() int {
+    return 0
+}
+-- pkg/store/store.go --
+package store
+type Store interface {
+    Put(k string) bool
+    Has(k string) bool
+}
+type MemStore struct{}
+func (m *MemStore) Put(k string) bool {
+    return len(k) > 0
+}
+func (m *MemStore) Has(k string) bool {
+    return len(k) > 0
+}
+type BoxTarget struct{}
+func (bt *BoxTarget) Deliver(msg string) bool {
+    return len(msg) > 0
+}
+type Box[T any] struct {
+    Val T
+}
+func (b *Box[T]) Get() T {
+    return b.Val
+}
+func NewStore() Store {
+    return &MemStore{}
+}

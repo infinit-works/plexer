@@ -2,8 +2,8 @@ import '../helpers/surface-helpers.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { hookFor } from '../../bench/host-compat.js';
-import { discoverHosts } from '../../bench/host-discovery.js';
+import { hookFor } from '../../scripts/release/host-compat.js';
+import { discoverHosts } from '../../scripts/release/host-discovery.js';
 
 test('hook routing rejects missing, overlapping and misdirected commands', () => {
     const hook = (matcher, sub) => ({ matcher, hooks: [{ type: 'command', command: 'node client.cjs ' + sub }] });

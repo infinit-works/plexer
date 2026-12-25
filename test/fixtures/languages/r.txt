@@ -1,0 +1,46 @@
+-- R/app.R --
+source("R/helpers.R")
+source("R/classes.R")
+run_pipeline <- function(items) {
+  # DecoyRepo$save("ignored")
+  repo <- DiskRepo$new()
+  repo$save("direct")
+  create_builder()$with_tag("v1")$build()$save("fluent")
+  apply_cb(items, normalize_val)
+}
+-- R/classes.R --
+BaseRepo <- R6::R6Class("BaseRepo",
+  public = list(
+    save = function(v) { TRUE }
+  )
+)
+DiskRepo <- R6::R6Class("DiskRepo",
+  inherit = BaseRepo,
+  public = list(
+    save = function(v) {
+      super$save(v)
+    }
+  )
+)
+Builder <- R6::R6Class("Builder",
+  public = list(
+    with_tag = function(t) { self },
+    build = function() { DiskRepo$new() }
+  )
+)
+create_builder <- function() {
+  Builder$new()
+}
+-- R/decoy.R --
+DecoyRepo <- R6::R6Class("DecoyRepo",
+  public = list(
+    save = function(v) { FALSE }
+  )
+)
+-- R/helpers.R --
+normalize_val <- function(x) {
+  trimws(x)
+}
+apply_cb <- function(xs, fn) {
+  lapply(xs, function(item) fn(item))
+}

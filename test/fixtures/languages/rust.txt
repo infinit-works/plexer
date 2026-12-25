@@ -1,0 +1,80 @@
+-- Cargo.toml --
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2021"
+-- src/contracts.rs --
+pub trait Store {
+    fn put(&self, key: &str) -> bool;
+}
+pub struct BoxTarget;
+impl BoxTarget {
+    pub fn deliver(&self, msg: &str) -> bool {
+        !msg.is_empty()
+    }
+}
+pub struct Boxed<T> {
+    pub item: T,
+}
+impl<T> Boxed<T> {
+    pub fn unwrap(self) -> T {
+        self.item
+    }
+}
+-- src/decoy.rs --
+pub struct DecoyStore;
+impl DecoyStore {
+    pub fn put(&self, _key: &str) -> bool { false }
+}
+pub struct ShadowBox;
+impl ShadowBox {
+    pub fn unwrap(self) -> i32 { 0 }
+}
+-- src/impls.rs --
+use crate::contracts::Store;
+#[derive(Default)]
+pub struct MemStore;
+impl Store for MemStore {
+    fn put(&self, key: &str) -> bool {
+        !key.is_empty()
+    }
+}
+pub struct FluentTarget;
+impl FluentTarget {
+    pub fn commit(&self, tag: &str) -> bool {
+        !tag.is_empty()
+    }
+}
+pub struct Builder;
+impl Builder {
+    pub fn new() -> Self { Self }
+    pub fn with_tag(self, _tag: &str) -> Self { self }
+    pub fn build(self) -> FluentTarget { FluentTarget }
+}
+-- src/inner/leaf.rs --
+pub fn format_key(k: &str) -> String {
+    k.trim().to_string()
+}
+-- src/inner/mod.rs --
+pub mod leaf;
+pub use leaf::format_key;
+-- src/lib.rs --
+pub mod contracts;
+pub mod impls;
+pub mod inner;
+pub mod decoy;
+pub use inner::format_key;
+use contracts::{BoxTarget, Boxed, Store};
+use impls::Builder;
+fn apply_cb(s: &str, cb: fn(&str) -> String) -> String {
+    cb(s)
+}
+pub fn run_all(store: &dyn Store, raw: &str) -> bool {
+    // DecoyStore::put("ignored")
+    let b = Boxed { item: BoxTarget };
+    b.unwrap().deliver("box");
+    Builder::new().with_tag("v1").build().commit("fluent");
+    apply_cb(raw, format_key);
+    let closure = |k: &str| store.put(k);
+    closure("cha")
+}

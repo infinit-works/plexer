@@ -1,0 +1,63 @@
+-- services/scheduler/src/domain/window_policy.py --
+def validate_pause_request(slot_id: str, body: dict) -> dict:
+    reason = str((body or {}).get("reason", "")).strip()
+    if not slot_id or not reason:
+        raise ValueError("slot_id and reason are required")
+    return {"slotId": slot_id, "state": "paused", "reason": reason}
+-- services/scheduler/src/routes/windows.py --
+from services.scheduler.src.domain.window_policy import validate_pause_request
+
+
+class MiniRouter:
+    def __init__(self):
+        self.routes = []
+
+    def post(self, path):
+        def deco(fn):
+            self.routes.append(("POST", path, fn))
+            return fn
+        return deco
+
+
+router = MiniRouter()
+
+
+@router.post("/{slot_id}/pause")
+def pause_window(slot_id: str, body: dict) -> dict:
+    return validate_pause_request(slot_id, body)
+-- services/scheduler/src/app.py --
+from services.scheduler.src.routes.windows import router as windows_router
+
+WINDOWS_PREFIX = "/api/v3/windows"
+
+
+class MiniApp:
+    def __init__(self):
+        self.routes = []
+
+    def include_router(self, r, prefix=""):
+        for method, sub, fn in r.routes:
+            self.routes.append((method, f"{prefix}{sub}", fn))
+
+
+def build_app():
+    app = MiniApp()
+    app.include_router(windows_router, prefix=WINDOWS_PREFIX)
+    return app
+-- gateway/nginx.conf --
+server {
+  listen 8080;
+  location ~ ^/api/v3/windows/[^/]+/pause$ {
+    proxy_set_header X-Required-Fields "reason";
+    proxy_pass http://scheduler_upstream;
+  }
+}
+-- clients/web-portal/src/api/schedules_client.js --
+const WINDOWS_API_BASE = "/api/v3/windows";
+
+export async function suspendSlot(slotId, reason, operatorId = "op-admin", fetcher = fetch) {
+  return fetcher(`${WINDOWS_API_BASE}/${slotId}/pause`, {
+    method: "POST",
+    body: JSON.stringify({ reason }),
+  });
+}

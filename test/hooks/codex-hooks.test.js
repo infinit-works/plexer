@@ -11,7 +11,6 @@ import {
     COMPACT_HOOK_BUDGETS, DEFAULT_NARROW_HOOK_BUDGETS, HIGH_HOOK_BUDGETS, HOOK_BUDGETS,
     resolveBudgetTier, resolveHookBudgets,
 } from '../../src/hooks/prompt/budget.js';
-import { resolveModelPricing } from '../../bench/cost-model.js';
 
 test('codexHookEntries matches exec_command, shell_command, local_shell, Bash, and shell', () => {
     const entries = codexHookEntries('/tmp/shim.cjs');
@@ -24,7 +23,7 @@ test('codexHookEntries matches exec_command, shell_command, local_shell, Bash, a
     }
 });
 
-test('Codex budget tiers and pricing profiles resolve from neutral capability tiers', () => {
+test('Codex budget tiers resolve from neutral capability tiers', () => {
     // Budget tiers derive from effort/capability, never from vendor or preview model names.
     assert.equal(resolveBudgetTier({ model: 'gpt-6.3-codex-tier' }), 'default');
     assert.equal(resolveBudgetTier({ model: 'gpt-6.3-codex-tier', effort: 'high' }), 'high');
@@ -34,11 +33,6 @@ test('Codex budget tiers and pricing profiles resolve from neutral capability ti
     assert.deepEqual(resolveHookBudgets({ input: { model: 'gpt-6.3-codex-tier' }, narrowPrompt: true }), DEFAULT_NARROW_HOOK_BUDGETS);
     assert.deepEqual(resolveHookBudgets({ budgetTier: 'high' }), HIGH_HOOK_BUDGETS);
     assert.deepEqual(resolveHookBudgets({ budgetTier: 'compact' }), COMPACT_HOOK_BUDGETS);
-
-    const pricing = resolveModelPricing('gpt-6.3-codex-tier');
-    assert.equal(pricing.unknownModel, false);
-    assert.equal(pricing.modelKey, 'codex-tier');
-    assert.ok(pricing.cacheRead < pricing.uncachedInput);
 });
 
 test('Codex PreToolUse handles exec_command with cmd key and avoids unsupported additionalContext', async (t) => {

@@ -70,12 +70,25 @@ describe('plexer explore', () => {
     it('answers a question with the connected flow, callers first, and its source', () => {
         const result = explore(repo, 'how does an upload get stored and retried when it fails');
         assert.equal(result.mode, 'flow');
+        assert.equal(result.confident, true);
         const names = namesIn(result);
         for (const name of ['handleUpload', 'storeWithRetry', 'writeBlob']) assert.ok(names.includes(name), `${name} missing from ${names}`);
         assert.ok(names.indexOf('handleUpload') < names.indexOf('storeWithRetry'));
         assert.match(result.text, /storeWithRetry {2}src\/upload\/store\.js:L3-L8 {2}← called at src\/upload\/controller\.js:5/);
         assert.match(result.text, /5: {5}return storeWithRetry\(file, 3\);/);
     });
+
+    for (const question of [
+        'how does photosynthesis work in plants',
+        'how does kubernetes schedule pods onto nodes',
+        'what happens when a pull request targets a protected branch',
+        'how is the weather in Paris changing this week',
+        'how does a mortgage work? Explain what happens when interest rates go up, and trace the effect on monthly payments.',
+        'how do airplanes stay in the air? Follow the flow of air from the front of the wing to the back, and explain what happens when the angle is too steep.',
+        'how does the immune system respond to a virus? Trace it from first contact to recovery, including how memory cells are made.',
+    ]) {
+        it(`is not confident about another subject: ${question}`, () => assert.ok(!explore(repo, question).confident));
+    }
 
     it('does not let look-alike methods crowd out the flow', () => {
         const names = namesIn(explore(repo, 'how does an upload render'));

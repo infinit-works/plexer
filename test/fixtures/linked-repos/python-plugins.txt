@@ -1,0 +1,30 @@
+-- src/plugins/__init__.py --
+from .metrics_hook import execute_metrics_hook
+
+__all__ = ["execute_metrics_hook"]
+-- src/plugins/metrics_hook.py --
+def execute_metrics_hook(payload):
+    return {"hook": "metrics", "count": len(payload)}
+
+
+def execute(payload):
+    return execute_metrics_hook(payload)
+-- src/plugin_loader.py --
+import importlib.util
+from pathlib import Path
+
+PLUGINS_INIT = Path(__file__).parent / "plugins/__init__.py"
+
+
+def dispatch_all_plugins(payload):
+    plugin_dir = PLUGINS_INIT.parent
+    results = []
+    for path in sorted(plugin_dir.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if hasattr(mod, "execute"):
+            results.append(mod.execute(payload))
+    return results

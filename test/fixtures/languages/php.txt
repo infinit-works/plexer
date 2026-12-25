@@ -1,0 +1,59 @@
+-- src/Boot.php --
+<?php
+function bootHelper(string $s): string {
+    return trim($s);
+}
+-- src/Contracts.php --
+<?php
+namespace App;
+#[\Attribute]
+class Route {
+    public function __construct(public string $path) {}
+}
+interface CacheDriver {
+    public function put(string $k): bool;
+}
+trait MetricsTrait {
+    public function recordMetric(string $name): void {}
+}
+-- src/DecoyCache.php --
+<?php
+namespace App;
+class DecoyCache {
+    public function put(string $k): bool {
+        return false;
+    }
+}
+-- src/RedisCache.php --
+<?php
+namespace App;
+#[Route("/cache")]
+class RedisCache implements CacheDriver {
+    use MetricsTrait;
+    public function put(string $k): bool {
+        $this->recordMetric($k);
+        return strlen($k) > 0;
+    }
+}
+class CacheBuilder {
+    public function withTtl(int $ttl): self {
+        return $this;
+    }
+    public function build(): RedisCache {
+        return new RedisCache();
+    }
+    public static function create(): self {
+        return new self();
+    }
+}
+-- src/Runner.php --
+<?php
+namespace App;
+require_once __DIR__ . '/Boot.php';
+function runPipeline(CacheDriver $driver, array $items): bool {
+    // DecoyCache->put("ignored")
+    CacheBuilder::create()->withTtl(60)->build()->put("fluent");
+    $fn = fn($x) => bootHelper($x);
+    $fn("boot");
+    return $driver->put("cha");
+}

@@ -6,10 +6,8 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { buildGraph } from '../../src/graph/build.js';
 import { CODE_MODE_TOOLS, TOOLS, callTool } from '../../src/mcp/tools.js';
-import { STRESS_TASKS, verifyStressHoldoutLockFile } from '../../bench/v3/stress-tasks.js';
-import { auditSuiteLeakage } from '../../bench/audit-leakage.js';
 
-describe('Code-Mode MCP (--code-mode), Folded plexer_read, & v3 Stress Suite Contracts', () => {
+describe('Code-mode MCP (--code-mode) and folded plexer_read', () => {
     it('reduces MCP schema prefix by >=65% in --code-mode while keeping standard 9-tool TOOLS <=5.2KB', () => {
         const stdBytes = Buffer.byteLength(JSON.stringify(TOOLS), 'utf8');
         const cmBytes = Buffer.byteLength(JSON.stringify(CODE_MODE_TOOLS), 'utf8');
@@ -72,14 +70,5 @@ describe('Code-Mode MCP (--code-mode), Folded plexer_read, & v3 Stress Suite Con
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
-    });
-
-    it('verifies v3 procedural stress suite SHA-256 holdout locks and 6/6 leakage cleanliness', () => {
-        const lock = verifyStressHoldoutLockFile();
-        assert.equal(lock.ok, true, JSON.stringify(lock));
-        assert.equal(lock.lockedCount, 3);
-        const audit = auditSuiteLeakage(STRESS_TASKS, {});
-        assert.equal(audit.passed, true, JSON.stringify(audit.taskResults.filter((r) => !r.passed)));
-        assert.equal(audit.totalTasks, 6);
     });
 });

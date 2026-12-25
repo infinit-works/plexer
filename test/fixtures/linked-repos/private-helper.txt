@@ -1,0 +1,18 @@
+-- services/billing/src/routes/invoices.js --
+function formatLineLabel(raw) {
+  return String(raw ?? "").trim();
+}
+
+export function createInvoiceHandler(req, res) {
+  const label = formatLineLabel(req?.body?.label);
+  if (!label) return res.status(400).json({ error: "label_required" });
+  return res.status(200).json({ ok: true, label });
+}
+
+export function mountInvoiceRoutes(app) {
+  app.post("/api/v2/invoices/create", createInvoiceHandler);
+}
+-- clients/web-portal/src/api/invoices_client.js --
+export async function sendInvoice(label, fetcher = fetch) {
+  return fetcher("/api/v2/invoices/create", { method: "POST", body: JSON.stringify({ label }) });
+}

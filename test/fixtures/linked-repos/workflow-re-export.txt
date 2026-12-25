@@ -1,0 +1,27 @@
+-- src/pricing.js --
+export function calculateNetTotal(items) {
+    if (!Array.isArray(items)) throw new Error("items must be an array");
+    const totalCents = items.reduce((sum, item) => sum + item.priceCents * (item.qty ?? 1), 0);
+    return { totalCents };
+}
+-- src/index.js --
+export * from "./pricing.js";
+import * as pricing from "./pricing.js";
+import { pathToFileURL } from "node:url";
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    const [op, rawItems, ...rest] = process.argv.slice(2);
+    if (typeof pricing[op] !== "function") {
+        throw new Error(`Unknown exported op: ${op}`);
+    }
+    const items = JSON.parse(rawItems || "[]");
+    console.log(JSON.stringify(pricing[op](items, ...rest)));
+}
+-- .github/workflows/smoke.yml --
+name: Pricing Smoke
+on: [push]
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node src/index.js calculateNetTotal '[{"priceCents":1200,"qty":2}]'
