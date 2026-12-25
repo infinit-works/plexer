@@ -1,0 +1,30 @@
+{
+  "note": "Written and checked by independent agents that saw neither this repository nor any tool's answers. Any one accepted place counts.",
+  "questions": [
+    {"question": "Our site is available in English and Brazilian Portuguese (pt-BR). Somebody whose browser only sends plain \"pt\" ends up on the English version, which seems wrong to me, shouldn't it pick the closest one?", "kind": "bug", "accept": [{"file": "src/middleware/language/language.ts", "name": "normalizeLanguage", "line": 84}]},
+    {"question": "Another app on our domain sets a cookie whose value is just raw JSON, double quotes and all. The browser sends it, I can see it in devtools, but on the server it's simply not there. All the other cookies come through fine.", "kind": "bug", "accept": [{"file": "src/utils/cookie.ts", "name": "parse", "line": 123}, {"file": "src/utils/cookie.ts", "name": "validCookieValueRegEx", "line": 98}]},
+    {"question": "numbers in inline styles get px added where they shouldnt, e.g. shapeImageThreshold: 0.5 is rendered as 0.5px and the browser ignores it", "kind": "bug", "accept": [{"file": "src/jsx/utils.ts", "name": "styleObjectForEach", "line": 169}]},
+    {"question": "When the code feeding my server-sent events connection throws halfway, the browser never hears about it. The connection just closes and the only trace is a line in the server console. I haven't set up an error callback, but I'd still expect the client to get some kind of error event.", "kind": "bug", "accept": [{"file": "src/helper/streaming/sse.ts", "name": "run", "line": 48}, {"file": "src/helper/streaming/sse.ts", "name": "streamSSE", "line": 73}]},
+    {"question": "The request log rounds everything above a second to whole seconds, so a 1.1s request and a 1.4s one look identical. Can we show a decimal or two?", "kind": "change", "accept": [{"file": "src/middleware/logger/index.ts", "name": "time", "line": 23}]},
+    {"question": "Can you add brotli to the on-the-fly response compression? Right now it only ever answers with gzip or deflate.", "kind": "change", "accept": [{"file": "src/middleware/compress/index.ts", "name": "ENCODING_TYPES", "line": 12}, {"file": "src/middleware/compress/index.ts", "name": "compress", "line": 72}]},
+    {"question": "We run on several machines and their clocks drift by a second or two, so freshly issued login tokens sometimes get rejected as not valid yet or issued in the future. I'd like a setting for a few seconds of tolerance when a token is checked.", "kind": "change", "accept": [{"file": "src/utils/jwt/jwt.ts", "name": "verify", "line": 109}, {"file": "src/utils/jwt/jwt.ts", "name": "VerifyOptions", "line": 89}]},
+    {"question": "What happens if a middleware calls next() twice by accident?", "kind": "how", "accept": [{"file": "src/compose.ts", "name": "compose", "line": 18}, {"file": "src/compose.ts", "name": "dispatch", "line": 35}]},
+    {"question": "I know there's more than one route matching engine in here. How does the default app decide which of them it ends up using for my routes, and does it stick with that choice?", "kind": "how", "accept": [{"file": "src/router/smart-router/router.ts", "name": "SmartRouter", "line": 4}, {"file": "src/router/smart-router/router.ts", "name": "match", "line": 21}, {"file": "src/hono.ts", "name": "Hono", "line": 16}, {"file": "src/hono.ts", "name": "constructor", "line": 26}]},
+    {"question": "Say I plug a smaller app into a bigger one under /admin and both have their own error handler. Which one gets the exception when an admin page blows up?", "kind": "how", "accept": [{"file": "src/hono-base.ts", "name": "route", "line": 217}]},
+    {"question": "Where do we treat /about and /about/ as the same page when strict mode is off? Not the redirect thing, I mean the one that quietly ignores the slash at the end.", "kind": "where", "accept": [{"file": "src/utils/url.ts", "name": "getPathNoStrict", "line": 154}]},
+    {"question": "when exporting the app as a static site, where is it decided what each output file is called and which extention it gets?", "kind": "where", "accept": [{"file": "src/helper/ssg/ssg.ts", "name": "generateFilePath", "line": 61}, {"file": "src/helper/ssg/ssg.ts", "name": "determineExtension", "line": 110}, {"file": "src/helper/ssg/ssg.ts", "name": "defaultExtensionMap", "line": 101}]},
+    {"question": "Which error class tells me that somebody's login token has simply run out, as opposed to being broken or fake?", "kind": "type", "accept": [{"file": "src/utils/jwt/types.ts", "name": "JwtTokenExpired", "line": 41}]},
+    {"question": "What's the constant with the list of connection-level headers that never get passed along when we forward a request to another server?", "kind": "type", "accept": [{"file": "src/helper/proxy/index.ts", "name": "hopByHopHeaders", "line": 10}]},
+    {"question": "Markdown files from my public folder are served as a generic binary download. Could we have .md known out of the box, next to the other file extensions?", "kind": "top-level", "accept": [{"file": "src/utils/mime.ts", "name": "_baseMimes", "line": 36}, {"file": "src/utils/mime.ts", "name": "baseMimes", "line": 95}]}
+  ],
+  "unrelated": [
+    "Fix the flaky login test on the iOS simulator",
+    "Upgrade our Terraform modules to the new AWS provider",
+    "Why is the nightly Spark job running out of memory?",
+    "add dark mode to the settings screen of the Android app",
+    "The invoice PDFs come out with the logo cut off on the right side. It only happens for customers with A5 paper selected. Can you find out where the page margins are calculated?",
+    "Our Postgres replica keeps falling behind during the weekly import. I'd like an alert when the lag goes above five minutes. Ideally it lands in the ops channel.",
+    "The enemy pathfinding gets stuck on corners since the last level update. Can you make the units slide along the wall instead?",
+    "I want to retrain the churn model with last quarter's data. Please split the data set by customer so nobody appears in both training and validation, and save the metrics to the experiment tracker."
+  ]
+}

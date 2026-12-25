@@ -17,6 +17,7 @@ import { parseArgs } from "node:util";
 import { CORPUS, projects } from "./corpus.js";
 import { renderReport } from "./report.js";
 import { TOOLS } from "./tools/index.js";
+import { plainFile } from "./truth/retrieval.js";
 import * as baseline from "./tools/plexer.js?baseline";
 
 const self = fileURLToPath(import.meta.url), SEALED_LOOKS = new URL("./sealed-looks.md", import.meta.url);
@@ -42,9 +43,9 @@ const JOBS = {
         const { answerQuestions } = await import("./retrieval.js");
         return answerQuestions(project, tool, { part, parts, limit, shippedOnly });
     },
-    async offtopic({ project, tool }) {
-        const { answerOffTopic } = await import("./retrieval.js");
-        return answerOffTopic(project, tool);
+    async plain({ project, tool, shippedOnly }) {
+        const { answerPlain } = await import("./retrieval.js");
+        return answerPlain(project, tool, { shippedOnly });
     },
     async drift({ project, tool, part, parts, limit }) {
         const { runDrift } = await import("./drift.js");
@@ -104,7 +105,7 @@ async function main() {
     if (suites.includes("retrieval")) for (const project of chosen.filter((p) => has(p, "retrieval"))) for (const tool of tools) {
         for (let part = 0; part < parts; part++) jobs.push({ suite: "retrieval", project, tool, part, parts, limit: limit.questions, shippedOnly: everyday });
     }
-    if (suites.includes("retrieval") && !everyday) for (const project of chosen.filter((p) => has(p, "retrieval"))) for (const tool of tools) jobs.push({ suite: "offtopic", project, tool });
+    if (suites.includes("retrieval")) for (const project of chosen.filter((p) => existsSync(plainFile(p)))) for (const tool of tools) jobs.push({ suite: "plain", project, tool, shippedOnly: everyday });
     if (suites.includes("graph")) for (const project of chosen) for (const tool of tools) jobs.push({ suite: "graph", project, tool });
 
     const results = await pool(jobs, width);

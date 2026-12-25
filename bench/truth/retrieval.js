@@ -74,6 +74,8 @@ export function buildQuestions(name) {
 }
 
 export const questionsFile = (name) => fileURLToPath(new URL(`data/retrieval-${name}.json`, import.meta.url));
+/** Written by hand, unlike the commit questions. */
+export const plainFile = (name) => fileURLToPath(new URL(`data/plain-${name}.json`, import.meta.url));
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const name of process.argv.slice(2)) {

@@ -1,0 +1,30 @@
+{
+  "note": "Written and checked by independent agents that saw neither this repository nor any tool's answers. Any one accepted place counts.",
+  "questions": [
+    {"question": "I load a JSON schema where a field is a uri-reference, and relative links such as /about/team get rejected as invalid. Those are perfectly legal there.", "kind": "bug", "accept": [{"file": "packages/zod/src/v4/classic/from-json-schema.ts", "name": "convertBaseSchema", "line": 390}]},
+    {"question": "turning a title into a url friendly string eats accented letters, \"Crème brûlée\" comes out as crme-brle", "kind": "bug", "accept": [{"file": "packages/zod/src/v4/core/util.ts", "name": "slugify", "line": 539}]},
+    {"question": "People paste their bank account number the way it's printed on the statement, in blocks of four with spaces (DE89 3704 0044 ...) and we tell them it's invalid. Without the spaces it passes. Card numbers with spaces are fine, so this feels inconsistent.", "kind": "bug", "accept": [{"file": "packages/zod/src/v4/core/schemas.ts", "name": "isValidIBAN", "line": 1189}, {"file": "packages/zod/src/v4/core/regexes.ts", "name": "iban", "line": 106}, {"file": "packages/zod/src/v4/core/schemas.ts", "name": "$ZodIBAN", "line": 1203}]},
+    {"question": "The readable error text jumps around: problems with the same nested object aren't next to each other, they come out in a different order than in the raw issue list.", "kind": "bug", "accept": [{"file": "packages/zod/src/v4/core/errors.ts", "name": "prettifyError", "line": 537}]},
+    {"question": "Exporting a schema with a Map or a Set in it to JSON schema just throws. Could it write an array instead, with unique items for sets?", "kind": "change", "accept": [{"file": "packages/zod/src/v4/core/json-schema-processors.ts", "name": "mapProcessor", "line": 385}, {"file": "packages/zod/src/v4/core/json-schema-processors.ts", "name": "setProcessor", "line": 389}]},
+    {"question": "Our JSON schemas are split over several files that point to each other. Right now importing one fails because only pointers inside the same document are allowed, I'd like to pass in a function that fetches the others.", "kind": "change", "accept": [{"file": "packages/zod/src/v4/classic/from-json-schema.ts", "name": "resolveRef", "line": 125}, {"file": "packages/zod/src/v4/classic/from-json-schema.ts", "name": "fromJSONSchema", "line": 917}, {"file": "packages/zod/src/v4/classic/from-json-schema.ts", "name": "FromJSONSchemaParams", "line": 12}]},
+    {"question": "If I register two schemas under the same id the second one quietly takes over. I want a warning or an error right away.", "kind": "change", "accept": [{"file": "packages/zod/src/v4/core/registries.ts", "name": "add", "line": 33}, {"file": "packages/zod/src/v4/core/registries.ts", "name": "$ZodRegistry", "line": 27}]},
+    {"question": "Which error text wins if I have one on the field, one passed in with the parse call, and a translated language pack loaded?", "kind": "how", "accept": [{"file": "packages/zod/src/v4/core/util.ts", "name": "finalizeIssue", "line": 1021}]},
+    {"question": "We run on cloudflare workers and have a strict content security policy. How does it find out that generating code at runtime isn't allowed, and what does it do then?", "kind": "how", "accept": [{"file": "packages/zod/src/v4/core/util.ts", "name": "allowsEval", "line": 556}, {"file": "packages/zod/src/v4/core/schemas.ts", "name": "$ZodObjectJIT", "line": 2335}]},
+    {"question": "what happens when I encode a value back to its raw form and theres a one-way transform somewhere in the middle?", "kind": "how", "accept": [{"file": "packages/zod/src/v4/core/schemas.ts", "name": "$ZodTransform", "line": 3905}, {"file": "packages/zod/src/v4/classic/schemas.ts", "name": "ZodTransform", "line": 2270}, {"file": "packages/zod/src/v4/core/core.ts", "name": "$ZodEncodeError", "line": 177}]},
+    {"question": "Where's the check digit math for credit cards?", "kind": "where", "accept": [{"file": "packages/zod/src/v4/core/schemas.ts", "name": "isLuhnAlgo", "line": 1127}]},
+    {"question": "Looking for the code that turns a list of keys and indexes into something like users[0].name for printing.", "kind": "where", "accept": [{"file": "packages/zod/src/v4/core/errors.ts", "name": "toDotPath", "line": 521}]},
+    {"question": "Which type describes the global settings, the ones where you can turn off runtime compiling or set your own error function for everything?", "kind": "type", "accept": [{"file": "packages/zod/src/v4/core/core.ts", "name": "$ZodConfig", "line": 197}]},
+    {"question": "What is the constant called that holds the smallest and largest allowed value for things like int32 and float32?", "kind": "type", "accept": [{"file": "packages/zod/src/v4/core/util.ts", "name": "NUMBER_FORMAT_RANGES", "line": 783}]},
+    {"question": "Somewhere there must be a lookup that renames our string formats to the official JSON schema ones on export, e.g. url becomming uri. Where is it?", "kind": "top-level", "accept": [{"file": "packages/zod/src/v4/core/json-schema-processors.ts", "name": "formatMap", "line": 130}]}
+  ],
+  "unrelated": [
+    "The printer icon is missing in the toolbar",
+    "set up a staging server for the shop",
+    "Why does the video player stutter on Safari?",
+    "move the audio files to cheaper storage",
+    "Our support inbox gets the same ticket twice whenever a customer replies from their phone. Please find out why and merge the ones we already have.",
+    "I'd like the calendar to show public holidays for the country of each employee. HR keeps a list per country that we can import once a year.",
+    "The nightly job that resizes photos has been failing since the server moved to ARM. The log only says illegal instruction. Can you get it running again?",
+    "Dragging a card to another column on the board sometimes puts it back after a second. It happens mostly when two people move cards at the same time."
+  ]
+}

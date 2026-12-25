@@ -17,6 +17,7 @@ Add `-- --suite graph --project chi` to run a part. `PLEXER_BENCH_ROOT=../old np
 | :-- | :-- | :-- |
 | Graph | Who uses this function or type? | The language's own compiler index |
 | Retrieval | Given a request, does the first answer contain the code to change? | The functions a real commit changed; the request is its message |
+| Retrieval, everyday questions | Given a question the way people type it, does the answer show a right place? | Places picked by a model that read the code and saw no tool's answer; any one of them counts |
 | Drift | After an edit, is the broken code named, and nothing else? | New type errors in other files; labels for settings, flags, routes and docs |
 | Speed | How long do builds, questions, updates and hooks take? | |
 | Live | Does Claude Code solve real tasks for less? | The project's own tests |
@@ -68,7 +69,8 @@ Nothing limits a tool except the size at which an answer is scored. The graph su
 - Compilers miss dynamic calls, so some links counted wrong are real.
 - By hand, 2 of 150 sampled uses were wrong (Flask, since fixed, and Ion), and 2 of 50 sampled definitions missed a real use (both in Ion).
 - Every tool can read the project's history up to the parent commit. Without it, 40 of 48 Plexer answers stay the same.
-- Commit messages describe finished work, by people who know the code, so they share words with it. People ask for changes less precisely. That favours the word ranking: with little shared vocabulary it is no better than the graph tools. Prefixes such as `fix(cors):` are removed, which makes a few requests very hard for every tool.
+- Commit messages describe finished work, by people who know the code, so they share words with it. People ask for changes less precisely, which is why the everyday questions exist. Prefixes such as `fix(cors):` are removed, which makes a few requests very hard for every tool.
+- The everyday questions, 15 per project, were written and checked by a model that read the code but never this repository or a tool's answer. They cover functions, types, constants and top-level code; the commit questions cover only functions.
 - A list of places fits about four times as many functions in 8 KB as an answer with source code does. The word ranking is therefore also scored with source printed, and every tool has a second score for the share of the wanted source lines it prints, where a list of places gets zero.
 - Drift edits to files that were added or deleted are not covered. Each file of a commit is applied alone. In 105 of the 119 real edits that broke something, the same commit also fixed every broken file, so a warning there tells the author what else has to change, not about a mistake. Six of the 33 Flask edits break only type annotations. Most generated edits break something by design, and say nothing about how often it happens.
 - Settings, flags, routes and docs were labelled by a model that read the history without seeing any tool's output.

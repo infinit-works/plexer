@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { checkout, CORPUS } from "./corpus.js";
 import { TOOLS } from "./tools/index.js";
 import { SOURCE } from "./truth/files.js";
-import { questionsFile } from "./truth/retrieval.js";
+import { plainFile, questionsFile } from "./truth/retrieval.js";
 
 export const SIZES = [2048, 4096, 8192];
 export const loadQuestions = (name) => JSON.parse(readFileSync(questionsFile(name), "utf8")).questions;
@@ -84,21 +84,30 @@ export function scoreAnswer(output, targets, files) {
     return { bytes: Buffer.byteLength(output), shown: SIZES.map((size) => at.filter((offset) => offset <= size).length / targets.length), whole: at.filter((offset) => offset < Infinity).length / targets.length };
 }
 
-/** Requests about things none of these libraries contain. The right answer is nothing, or close to it. */
-const OFF_TOPIC = [
-    "rotate the Kubernetes ingress certificates before they expire", "why does the shopping cart total ignore the discount voucher", "train the speech recognition model on the new dataset",
-    "the invoice PDF cuts off the customer's postal address", "add a dark theme to the settings screen of the iOS app", "tune the Postgres vacuum settings for the orders table",
-];
-
-/** Bytes a tool prints, and code files it names, for each unrelated request. */
-export function answerOffTopic(project, toolName) {
-    const { lang } = CORPUS[project], tool = TOOLS[toolName], root = checkout(project, `${toolName}-offtopic`);
+/**
+ * Everyday questions: how people type them, about functions, types, constants and top-level code. A model that
+ * read the code and saw no tool's answer wrote them, with every place that answers each. One such place is enough, so a question scores 0 or 1.
+ * A place counts as printed when the line that declares it can be read.
+ *
+ * Unrelated requests: software work that has nothing to do with the project. The right answer is nothing, or close to it.
+ */
+export function answerPlain(project, toolName, { shippedOnly = false } = {}) {
+    const { lang } = CORPUS[project], tool = TOOLS[toolName], root = checkout(project, `${toolName}-plain`);
+    const { questions, unrelated } = JSON.parse(readFileSync(plainFile(project), "utf8"));
     tool.index(root);
-    const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n").filter((file) => SOURCE[lang].test(file)), paths = new Set(files);
-    return OFF_TOPIC.map((question) => {
-        const output = tool.searches[tool.defaultSearch](root, question, { lang, files });
-        return { bytes: Buffer.byteLength(output), named: new Set([...output.matchAll(PATH)].map(([path]) => path).filter((path) => paths.has(path))).size };
-    });
+    const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n"), files = tracked.filter((file) => SOURCE[lang].test(file)), paths = new Set(tracked), code = new Set(files);
+    const lineOf = (file, line) => readFileSync(join(root, file), "utf8").split("\n")[line - 1];
+    return Object.entries(tool.searches).filter(([search]) => !shippedOnly || search === tool.defaultSearch).flatMap(([search, ask]) => [
+        ...questions.map(({ question, kind, accept }, i) => {
+            const output = ask(root, question, { lang, files }), places = accept.map(({ file, name, line }) => ({ file, name, start: line, end: line, source: [lineOf(file, line)] }));
+            const first = Math.min(...shownAt(output, places, paths));
+            return { question: i, kind, search, bytes: Buffer.byteLength(output), shown: SIZES.map((size) => Number(first <= size)), printed: Math.max(...places.map((place) => sourcePrinted(output, [place], paths))) };
+        }),
+        ...unrelated.map((question, i) => {
+            const output = ask(root, question, { lang, files });
+            return { unrelated: i, search, bytes: Buffer.byteLength(output), named: new Set([...output.matchAll(PATH)].map(([path]) => path).filter((path) => code.has(path))).size };
+        }),
+    ]);
 }
 
 /** Asks one tool a share of a project's questions. Every question gets a fresh index of its own commit. */

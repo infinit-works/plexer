@@ -1,0 +1,30 @@
+{
+  "note": "Written and checked by independent agents that saw neither this repository nor any tool's answers. Any one accepted place counts.",
+  "questions": [
+    {"question": "I marked an option as hidden because it's only for us, yet it shows up in the yaml reference pages we generate. In the markdown version it's gone like it should be.", "kind": "bug", "accept": [{"file": "doc/yaml_docs.go", "name": "genFlagResult", "line": 149}, {"file": "doc/yaml_docs.go", "name": "GenYamlCustom", "line": 93}]},
+    {"question": "Every time my command fails with some ordinary error, like the network being down, the whole usage text gets dumped on screen after it and the real message scrolls away.", "kind": "bug", "accept": [{"file": "command.go", "name": "ExecuteC", "line": 1084}, {"file": "command.go", "name": "SilenceUsage", "line": 239}]},
+    {"question": "If I mistype a second level command, say `app server strat`, I don't get an error or a \"did you mean\". It just runs or shows `server` as if nothing was wrong. At the top level the same typo is caught fine.", "kind": "bug", "accept": [{"file": "args.go", "name": "legacyArgs", "line": 28}, {"file": "command.go", "name": "Find", "line": 757}]},
+    {"question": "Customers on Windows double click our exe, a window pops up with a short note and closes itself after a few seconds without doing anything.", "kind": "bug", "accept": [{"file": "command_win.go", "name": "preExecHook", "line": 30}, {"file": "cobra.go", "name": "MousetrapHelpText", "line": 72}, {"file": "cobra.go", "name": "MousetrapDisplayDuration", "line": 81}]},
+    {"question": "The markdown docs change in git every single day because of the date at the bottom. Can we make that date respect SOURCE_DATE_EPOCH, like the man pages already do?", "kind": "change", "accept": [{"file": "doc/md_docs.go", "name": "GenMarkdownCustom", "line": 57}]},
+    {"question": "when a mandatory option is missing, id like the error to also show its one letter form, not just the long name", "kind": "change", "accept": [{"file": "command.go", "name": "ValidateRequiredFlags", "line": 1180}]},
+    {"question": "The list of guesses you get after a typo can be really long in our tool. Show at most three and put the closest one first.", "kind": "change", "accept": [{"file": "command.go", "name": "SuggestionsFor", "line": 863}, {"file": "command.go", "name": "findSuggestions", "line": 781}]},
+    {"question": "If both the root command and a child have a persistent setup hook, do both run or just one? And in what order?", "kind": "how", "accept": [{"file": "command.go", "name": "execute", "line": 905}, {"file": "cobra.go", "name": "EnableTraverseRunHooks", "line": 66}]},
+    {"question": "How does tab completion know to stop offering --yaml once I've already typed --json, when the two can't be used together?", "kind": "how", "accept": [{"file": "flag_groups.go", "name": "enforceFlagGroupsForCompletion", "line": 225}]},
+    {"question": "what happens when a user sets an environment variable to switch off the descriptions in the completion list? Which name does it look for first?", "kind": "how", "accept": [{"file": "completions.go", "name": "getEnvConfig", "line": 1018}, {"file": "completions.go", "name": "initCompleteCmd", "line": 231}, {"file": "completions.go", "name": "configEnvVar", "line": 1006}]},
+    {"question": "Where is it decided that -v means version, unless somebody already took that letter?", "kind": "where", "accept": [{"file": "command.go", "name": "InitDefaultVersionFlag", "line": 1238}]},
+    {"question": "where do the debug messages i print from my own go completion function get writen to a file", "kind": "where", "accept": [{"file": "completions.go", "name": "CompDebug", "line": 955}]},
+    {"question": "What do I set to get rid of the completion subcommand that is added on its own? I'm looking for the struct that holds those switches.", "kind": "type", "accept": [{"file": "completions.go", "name": "CompletionOptions", "line": 107}, {"file": "completions.go", "name": "DisableDefaultCmd", "line": 109}]},
+    {"question": "Which type stands for a heading that subcommands get sorted under in the help output?", "kind": "type", "accept": [{"file": "command.go", "name": "Group", "line": 45}]},
+    {"question": "I want to see the full list of helper functions I can use inside a custom help or usage template. Where is that defined?", "kind": "top-level", "accept": [{"file": "cobra.go", "name": "templateFuncs", "line": 32}]}
+  ],
+  "unrelated": [
+    "Make the login button bigger on phones",
+    "why do product images load twice?",
+    "upgrade our Postgres to version 16",
+    "Send a reminder email before the trial ends",
+    "The checkout page shows the wrong tax for orders shipped to Canada. It seems to use the rate of the billing address. Finance wants this fixed before the end of the month.",
+    "We need to import about two million contacts from a spreadsheet. The current upload times out after thirty seconds, so do it in the background and show how far along it is.",
+    "The charts on the sales dashboard are off by one day for people in Asia. I think we group by UTC instead of the viewer's own time zone.",
+    "Please add two factor sign in with an authenticator app. People should get ten backup codes they can print, and admins need a way to reset it for someone who lost their phone."
+  ]
+}

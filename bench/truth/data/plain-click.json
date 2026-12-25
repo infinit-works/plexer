@@ -1,0 +1,30 @@
+{
+  "note": "Written and checked by independent agents that saw neither this repository nor any tool's answers. Any one accepted place counts.",
+  "questions": [
+    {"question": "We write our settings file with the safe mode so nobody ever ends up with a half written one. But if something blows up halfway through the with block, the old file still gets replaced by the truncated version. Isn't that the exact thing it should protect against?", "kind": "bug", "accept": [{"file": "src/click/_compat.py", "name": "close", "line": 466}, {"file": "src/click/_compat.py", "name": "__exit__", "line": 479}, {"file": "src/click/_compat.py", "name": "_AtomicFile", "line": 455}, {"file": "src/click/utils.py", "name": "__exit__", "line": 181}]},
+    {"question": "when somebody types a password that isn't shown on screen and it gets rejected, bits of what they typed can still be read in the error line that comes back", "kind": "bug", "accept": [{"file": "src/click/termui.py", "name": "_mask_hidden_input", "line": 61}, {"file": "src/click/termui.py", "name": "prompt", "line": 168}]},
+    {"question": "On my mac I keep getting told tab completion isn't supported because my shell is too old. I installed a recent one with homebrew and that's what I'm actually running, so the check must be looking at the wrong thing.", "kind": "bug", "accept": [{"file": "src/click/shell_completion.py", "name": "_check_version", "line": 395}]},
+    {"question": "In our CI logs the progress bar only prints its title once and then goes silent for ten minutes, people think the job hangs.", "kind": "bug", "accept": [{"file": "src/click/_termui_impl.py", "name": "render_progress", "line": 250}, {"file": "src/click/_termui_impl.py", "name": "generator", "line": 349}]},
+    {"question": "I'd like people to be able to type just the start of a subcommand, like `st` for `status`, as long as only one matches.", "kind": "change", "accept": [{"file": "src/click/core.py", "name": "resolve_command", "line": 2495}, {"file": "src/click/core.py", "name": "get_command", "line": 2382}]},
+    {"question": "can we accept web style colours like #ff8800 for text, not only the names and rgb numbers", "kind": "change", "accept": [{"file": "src/click/termui.py", "name": "_interpret_color", "line": 616}]},
+    {"question": "Our users keep writing \"enabled\" and \"disabled\" for yes/no options and get an error. Please make those two words count as on and off.", "kind": "change", "accept": [{"file": "src/click/types.py", "name": "bool_states", "line": 793}, {"file": "src/click/types.py", "name": "BoolParamType", "line": 790}]},
+    {"question": "If the same setting is given on the command line, in an environment variable and in the config defaults, which one wins?", "kind": "how", "accept": [{"file": "src/click/core.py", "name": "_consume_value", "line": 3044}, {"file": "src/click/core.py", "name": "_consume_value", "line": 4173}, {"file": "src/click/core.py", "name": "ParameterSource", "line": 200}]},
+    {"question": "What happens when two different options store into the same variable and the user only passes one of them? How is it decided whose value sticks?", "kind": "how", "accept": [{"file": "src/click/core.py", "name": "_handle_parse_result", "line": 3322}]},
+    {"question": "how does it work out the program name to show in the usage line when I start my tool with python -m?", "kind": "how", "accept": [{"file": "src/click/utils.py", "name": "_detect_program_name", "line": 515}]},
+    {"question": "Where do we pick which text editor to open?", "kind": "where", "accept": [{"file": "src/click/_termui_impl.py", "name": "get_editor", "line": 694}]},
+    {"question": "I'm trying to find the bit that knows where an app should keep its per-user config on windows, mac and linux.", "kind": "where", "accept": [{"file": "src/click/utils.py", "name": "get_app_dir", "line": 437}]},
+    {"question": "Which class stands in for a file that isn't really opened untill something first reads or writes it?", "kind": "type", "accept": [{"file": "src/click/utils.py", "name": "_LazyFile", "line": 98}]},
+    {"question": "What's the object I get back after running a command inside a test, the one with the exit code and captured output on it?", "kind": "type", "accept": [{"file": "src/click/testing.py", "name": "Result", "line": 255}]},
+    {"question": "Where's the table that lists which shells get completion out of the box? I want to see if nushell is in there.", "kind": "top-level", "accept": [{"file": "src/click/shell_completion.py", "name": "_available_shells", "line": 550}]}
+  ],
+  "unrelated": [
+    "Add dark mode to the settings page",
+    "Why is the nightly database backup so slow?",
+    "rotate the signing keys for the payment webhook",
+    "the map markers vanish when I zoom out",
+    "Our Kubernetes pods get killed for using too much memory about an hour after each deploy. Can you find out what is holding on to it and set sensible limits?",
+    "Customers in Brazil see prices in dollars instead of reais. The currency should come from the shipping address, not from the browser language.",
+    "I want the search page to load more results when you scroll to the bottom. Right now there's a next button that nobody finds. Keep the filters when it loads the next batch.",
+    "The mobile app logs people out every time they switch from wifi to cellular. It looks like the session token is tied to the IP address, so please change that."
+  ]
+}

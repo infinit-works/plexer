@@ -30,6 +30,9 @@ function benchmarkNames() {
             for (const target of targets) if (target.name.length >= 14 && !PUBLIC_API.has(target.name)) names.add(target.name);
         }
     }
+    for (const file of readdirSync(join(root, "bench/truth/data")).filter((name) => name.startsWith("plain-"))) {
+        for (const { accept } of JSON.parse(readFileSync(join(root, "bench/truth/data", file), "utf8")).questions) for (const { name } of accept) if (name.length >= 14) names.add(name);
+    }
     return [...names];
 }
 

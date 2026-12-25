@@ -3,6 +3,7 @@ import { CORPUS } from "./corpus.js";
 import { loadDrift, scoreDrift } from "./drift.js";
 import { SIZES } from "./retrieval.js";
 import { bootstrapRange, mean, quantile } from "./stats.js";
+import { TOOLS } from "./tools/index.js";
 import { BASELINE } from "./tools/plexer.js";
 
 const percent = (x) => (x === null || x === undefined || Number.isNaN(x) ? "–" : `${(100 * x).toFixed(0)}%`);
@@ -28,8 +29,11 @@ function summary(of) {
         const some = graph.filter((j) => (CORPUS[j.project].lang === "luau") === Boolean(lang));
         if (some.length) compare(`Files that use a definition${lang ? ", Luau" : ""}`, rivals(some), (tool) => mean(some.filter((j) => j.tool === tool).map((j) => j.result.file.f1)));
     }
-    for (const named of [false, true]) if (asked.length) compare(`Code to change shown in 8 KB, request ${named ? "names it" : "does not name it"}`, rivals(asked), (tool) => mean(asked.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.shipped && r.named === named).map((r) => r.shown[2])));
+    for (const named of [false, true]) if (asked.length) compare(`Code to change named or printed in 8 KB, request ${named ? "names it" : "does not name it"}`, rivals(asked), (tool) => mean(asked.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.shipped && r.named === named).map((r) => r.shown[2])));
     if (asked.length) compare("Source of the code to change printed in 8 KB, request does not name it", rivals(asked), (tool) => mean(asked.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.shipped && !r.named).map((r) => r.printed)));
+    const plain = of("plain"), main = (tool) => plain.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.kind && r.search === TOOLS[tool].defaultSearch);
+    if (plain.length) compare("Everyday questions with a right place named or printed in 8 KB", rivals(plain), (tool) => mean(main(tool).map((r) => r.shown[2])));
+    if (plain.length) compare("Everyday questions with a right place printed in 8 KB", rivals(plain), (tool) => mean(main(tool).map((r) => r.printed)));
     if (edits.length) for (const [what, keep] of [["Real", (r) => r.kind === "real"], ["Generated", (r) => !["real", "text"].includes(r.kind)]]) {
         const some = edits.filter(keep), caught = (field) => scoreDrift(some, field).warnedShare;
         lines.push([caught("claimed") - caught("search"), [`${what} breaking edits that get a warning`, percent(caught("claimed")), `${percent(caught("search"))}, search for vanished names`]]);
@@ -70,9 +74,18 @@ function retrievalTable(jobs) {
     return out.join("\n\n");
 }
 
-function offTopicTable(jobs) {
-    const rows = unique(jobs.map((j) => j.tool)).map((tool) => { const all = jobs.filter((j) => j.tool === tool).flatMap((j) => j.result); return [label(tool), `${all.filter((r) => !r.named).length} of ${all.length}`, mean(all.map((r) => r.named)).toFixed(1), `${(mean(all.map((r) => r.bytes)) / 1024).toFixed(1)} KB`]; });
-    return `### Retrieval: requests that have nothing to do with the project\n\n${table(["tool", "correctly named no code", "code files named", "answer size"], rows)}`;
+function plainTables(jobs) {
+    const tools = unique(jobs.map((j) => j.tool)), projects = unique(jobs.map((j) => j.project));
+    const all = jobs.flatMap((j) => j.result.map((row) => ({ ...row, project: j.project, tool: j.tool })));
+    const searches = tools.flatMap((tool) => unique(all.filter((r) => r.tool === tool).map((r) => r.search)).map((search) => ({ name: `${label(tool)} \`${search}\``, rows: all.filter((r) => r.tool === tool && r.search === search) })));
+    const kinds = unique(all.map((r) => r.kind).filter(Boolean)), size = (rows) => `${(mean(rows.map((r) => r.bytes)) / 1024).toFixed(1)} KB`;
+    const asked = searches.map(({ name, rows }) => {
+        const mine = rows.filter((r) => r.kind), shown = (some) => percent(mean(some.map((r) => r.shown[2])));
+        return [name, ...SIZES.map((_, i) => `${percent(mean(mine.map((r) => r.shown[i])))} (${range(mine.map((r) => r.shown[i]))})`), ...projects.map((p) => shown(mine.filter((r) => r.project === p))), ...kinds.map((kind) => shown(mine.filter((r) => r.kind === kind))), percent(mean(mine.map((r) => r.printed))), size(mine)];
+    });
+    const unrelated = searches.map(({ name, rows }) => { const mine = rows.filter((r) => !r.kind); return [name, `${mine.filter((r) => !r.named).length} of ${mine.length}`, `${mine.filter((r) => r.bytes < 1024).length} of ${mine.length}`, mean(mine.map((r) => r.named)).toFixed(1), size(mine)]; });
+    const count = all.filter((r) => r.kind && r.tool === tools[0] && r.search === all[0].search).length;
+    return `### Retrieval: ${count} everyday questions, one right place is enough\n\n${table(["tool", ...SIZES.map((s) => `in ${s / 1024} KB`), ...projects.map((p) => `${p}, 8 KB`), ...kinds.map((k) => `${k}, 8 KB`), "declaration printed, 8 KB", "answer size"], asked)}\n\n### Retrieval: requests that have nothing to do with the project\n\n${table(["tool", "named no code", "under 1 KB", "code files named", "answer size"], unrelated)}`;
 }
 
 function driftTables(jobs) {
@@ -110,14 +123,14 @@ function speedTable(jobs) {
     return `### Speed: typical time (slowest run)\n\n${table(["project", "tool", ...Object.values(steps), "peak memory while indexing"], jobs.flatMap(({ project, result }) => Object.entries(result).map(([tool, r]) => [project, label(tool), ...Object.keys(steps).map((step) => (r[step] ? `${time(r[step].p50)} (${time(r[step].slowest)})` : "–")), `${r.build.mb} MB`])))}\n\nRuns per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks. The slowest run varies a lot, even between two copies of the same Plexer.\n\n- **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.\n- **After an edit**, Plexer runs \`callers\`, which refreshes the index. codegraph runs \`sync\` and \`callers\`; codebase-memory \`index_repository\` and \`trace_path\`. In a session their servers can also watch the files themselves.\n- **\\* Running server:** Plexer runs \`explore\`; its older version has only \`ask\` there, a shorter answer. codegraph runs \`codegraph_explore\` and codebase-memory \`search_graph\`.`;
 }
 
-const LEGEND = `How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.`;
+const LEGEND = `How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.`;
 
 export function renderReport(results, { seconds, sealed, versions = "" }) {
     const of = (suite) => results.filter((job) => job.suite === suite), parts = [];
     const spent = unique(results.map((job) => job.suite)).map((suite) => `${suite} ${of(suite).reduce((sum, job) => sum + job.seconds, 0)} s`).join(", ");
     if (of("graph").length) parts.push(graphTables(of("graph")));
     if (of("retrieval").length) parts.push(retrievalTable(of("retrieval")));
-    if (of("offtopic").length) parts.push(offTopicTable(of("offtopic")));
+    if (of("plain").length) parts.push(plainTables(of("plain")));
     if (of("drift").length) parts.push(driftTables(of("drift")));
     if (of("speed").length) parts.push(speedTable(of("speed")));
     return `${sealed ? "Sealed projects." : "Tuning projects."} ${seconds} s (all processes together: ${spent}).\n\n${[LEGEND, versions, ...summary(of), ...parts].filter(Boolean).join("\n\n")}\n`;
