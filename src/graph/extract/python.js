@@ -1,18 +1,10 @@
 /**
  * Python depth-tier extraction module.
  */
-import { emitExtractedDefNode, resolveCallFactoryMeta, resolveCallNamespaceMeta, resolveReceiverType, resolveReceiverTypeArgs } from "./core.js";
-import { resolveRecvFactory } from "./bindings.js";
+import { emitExtractedDefNode } from "./core.js";
+import { typeAliasName } from "../types/python.js";
 import { sameSyntaxNode } from "./shadow.js";
 import * as H from "./lang-helpers.js";
-
-const PY_MEMBER_CFG = {
-    leaf: (n) => (n.type === "identifier" ? n.text : n.type === "call" && n.childForFieldName("function")?.text === "super" ? "super" : undefined),
-    memberType: "attribute",
-    objField: "object",
-    propField: "attribute",
-    fallbackLast: true,
-};
 
 const pyAttrNode = (n) => n.childForFieldName("attribute") ?? n.namedChildren.at(-1);
 const pyImportModNode = (node) => node.childForFieldName("module_name") ?? H.findChild(node, "dotted_name", "relative_import");
@@ -50,75 +42,18 @@ function collectPythonImportedSymbols(root) {
                 }
                 else if (child.type === "dotted_name") {
                     const rootPkg = child.text.split(".")[0];
-                    out.set(child.text, { specifier: child.text, isNamespace: true });
-                    if (rootPkg && !out.has(rootPkg)) out.set(rootPkg, { specifier: child.text, isNamespace: true });
+                    out.set(rootPkg, { specifier: rootPkg, isNamespace: true });
                 }
             }
             return;
         }
         const specifier = pyImportSpecifier(node);
         if (!specifier) return;
-        const isBareRel = /^\.+$/.test(specifier);
-        for (const item of pythonFromImportItems(node)) {
-            out.set(item.local, {
-                name: item.name, specifier: isBareRel ? `${specifier}${item.name}` : specifier,
-                ...(isBareRel ? { fallbackSpecifier: specifier } : {}),
-            });
-        }
+        for (const item of pythonFromImportItems(node)) out.set(item.local, { name: item.name, specifier });
     });
 }
 
-function pyExtractTypeNameAndArgs(typeNode, aliases) {
-    if (!typeNode) return null;
-    if (typeNode.type === "type") return pyExtractTypeNameAndArgs(typeNode.namedChildren[0], aliases);
-    const leafName = typeNode.type === "string" ? pyStringText(typeNode)
-        : typeNode.type === "identifier" ? typeNode.text
-            : typeNode.type === "attribute" && pyAttrNode(typeNode)?.type === "identifier" ? pyAttrNode(typeNode).text : null;
-    if (leafName) return { typeName: aliases?.get(leafName) ?? leafName, typeArgs: [] };
-    if (typeNode.type !== "generic_type" && typeNode.type !== "subscript") return null;
-    const baseInfo = pyExtractTypeNameAndArgs(typeNode.type === "subscript" ? typeNode.childForFieldName("value") : typeNode.namedChildren[0], aliases);
-    if (!baseInfo?.typeName) return null;
-    const tp = typeNode.type === "subscript" ? typeNode.childForFieldName("subscript") : H.findChild(typeNode, "type_parameter");
-    const typeArgs = [];
-    H.walkAst(tp, (n) => {
-        if (n.type === "tuple" || n.type === "type_parameter") return;
-        const parsed = pyExtractTypeNameAndArgs(n, aliases);
-        if (parsed?.typeName) typeArgs.push(parsed.typeName);
-        return false;
-    });
-    return { typeName: baseInfo.typeName, typeArgs };
-}
-
-function pyBaseClassName(node, skipGeneric = false) {
-    if (!node) return null;
-    if (node.type === "identifier") return node.text;
-    if (node.type === "attribute") return pyAttrNode(node)?.type === "identifier" ? pyAttrNode(node).text : null;
-    if (node.type !== "subscript") return null;
-    const val = node.childForFieldName("value");
-    const base = val?.type === "identifier" ? val.text : val?.type === "attribute" ? (val.childForFieldName("attribute")?.text ?? null) : null;
-    return base && (!skipGeneric || (base !== "Generic" && base !== "Protocol")) ? base : null;
-}
-
-function pyInferReturnTypeFromBody(bodyNode, enclosingClass, aliases) {
-    if (!bodyNode) return null;
-    const found = new Set();
-    H.walkAst(bodyNode, (n) => {
-        if (n.type === "function_definition" || n.type === "class_definition" || n.type === "lambda") return false;
-        if (n.type !== "return_statement") return;
-        const ret = n.namedChildren[0];
-        if (ret?.type === "identifier" && ret.text === "self" && enclosingClass) found.add(enclosingClass);
-        else if (ret?.type === "call") {
-            const fn = ret.childForFieldName("function");
-            const raw = fn?.type === "identifier" ? fn.text : fn?.type === "attribute" ? pyAttrNode(fn)?.text : null;
-            if (raw && /^[A-Z]/.test(raw)) found.add(aliases?.get(raw) ?? raw);
-        }
-        return false;
-    });
-    return found.size === 1 ? [...found][0] : null;
-}
-
-function collectPythonExtras(root, ctx) {
-    const aliases = H.collectImportAliases(ctx.importedSymbols, true);
+function collectPythonExtras(root) {
     const pyAllExports = new Set();
     for (const stmt of root.namedChildren) {
         const assign = stmt.type === "expression_statement" ? stmt.namedChildren[0] : stmt;
@@ -130,64 +65,13 @@ function collectPythonExtras(root, ctx) {
             }
         }
     }
-    return H.collectScopedExtras(root, { pyAllExports, pyAliases: aliases, extraVarTypes: new Map(), extraReturnTypes: new Map() }, {
-        defName: (n) => (n.type === "class_definition" || n.type === "function_definition" ? (n.childForFieldName("name")?.text ?? null) : null),
-        isClass: (n) => n.type === "class_definition",
-        onNode: (node, scopePath, enclosingClass, state) => {
-            if (node.type === "typed_parameter" || node.type === "typed_default_parameter") {
-                const name = (node.childForFieldName("name") ?? H.findChild(node, "identifier"))?.text;
-                H.setTypeArgs(state.varTypeArgs, scopePath, name, pyExtractTypeNameAndArgs(node.childForFieldName("type"), aliases)?.typeArgs);
-            }
-            else if (node.type === "assignment") {
-                const left = node.childForFieldName("left");
-                const right = node.childForFieldName("right");
-                if (left?.type !== "identifier") return;
-                H.setTypeArgs(state.varTypeArgs, scopePath, left.text, pyExtractTypeNameAndArgs(node.childForFieldName("type"), aliases)?.typeArgs);
-                if (right?.type !== "call") return;
-                const fn = right.childForFieldName("function");
-                if (fn?.type === "subscript") {
-                    const sub = pyExtractTypeNameAndArgs(fn, aliases);
-                    if (sub?.typeName) state.extraVarTypes.set(`${scopePath}|${left.text}`, sub.typeName);
-                    H.setTypeArgs(state.varTypeArgs, scopePath, left.text, sub?.typeArgs);
-                }
-                else H.recordRecvChain(right, scopePath, left.text, enclosingClass, ctx, state, pythonSpec);
-            }
-            else if (node.type === "function_definition" && !enclosingClass && !ctx.bindings.getNodeReturnType?.(node)) {
-                const fnName = node.childForFieldName("name")?.text;
-                const ret = fnName ? pyExtractTypeNameAndArgs(node.childForFieldName("return_type"), aliases)?.typeName : null;
-                if (ret) state.extraReturnTypes.set(fnName, ret);
-            }
-        },
-    });
-}
-
-function pyCollectNodeExtras(node, desc, ctx) {
-    const extras = {};
-    if (desc.kind === "class") {
-        const typeParams = [];
-        for (const c of node.childForFieldName("superclasses")?.namedChildren ?? []) {
-            const base = c.type === "subscript" ? pyBaseClassName(c) : null;
-            if (base === "Generic" || base === "Protocol") {
-                H.walkAst(c.childForFieldName("subscript"), (n) => {
-                    if (n.type === "identifier") typeParams.push(n.text);
-                    else if (n.type !== "tuple") return false;
-                });
-            }
-        }
-        if (typeParams.length > 0) extras.typeParams = typeParams;
-    }
-    if ((desc.kind === "function" || desc.kind === "method") && !ctx.bindings.getNodeReturnType?.(node)) {
-        const ret = pyExtractTypeNameAndArgs(node.childForFieldName("return_type"), ctx.pyAliases ?? null)?.typeName
-            ?? pyInferReturnTypeFromBody(node.childForFieldName("body"), ctx.enclosingClass, ctx.pyAliases ?? null);
-        if (ret) extras.returnType = ret;
-    }
-    return extras;
+    return { pyAllExports };
 }
 
 function describePy(node, ctx) {
     if (node.type === "type_alias_statement") {
-        const name = node.childForFieldName("name")?.text ?? node.namedChildren[0]?.text;
-        return name ? { name, kind: "type", headerEnd: node.endIndex, hashNode: node } : null;
+        const nameNode = typeAliasName(node);
+        return { name: nameNode.text, nameNode, kind: "type", headerEnd: node.endIndex, hashNode: node };
     }
     if (node.type === "expression_statement") {
         const inClass = ctx.enclosingKind === "class" && node.parent?.type === "block" && node.parent?.parent?.type === "class_definition";
@@ -197,8 +81,8 @@ function describePy(node, ctx) {
         if (!name || name === "__all__" || (name.startsWith("__") && name.endsWith("__"))) return null;
         const hasType = Boolean(expr.childForFieldName("type"));
         const isUpper = /^[A-Z][A-Z0-9_]*$/.test(name);
-        if (inClass) return hasType || isUpper || expr.childForFieldName("right")?.type === "call" ? { name, kind: "field", headerEnd: expr.endIndex, hashNode: node } : null;
-        return hasType || isUpper ? { name, kind: isUpper ? "constant" : "variable", headerEnd: expr.endIndex, hashNode: node } : null;
+        if (inClass) return hasType || isUpper || expr.childForFieldName("right")?.type === "call" ? { name, nameNode: left, kind: "field", headerEnd: expr.endIndex, hashNode: node } : null;
+        return hasType || isUpper ? { name, nameNode: left, kind: isUpper ? "constant" : "variable", headerEnd: expr.endIndex, hashNode: node } : null;
     }
     const mapped = ctx.kinds[node.type];
     const name = mapped ? node.childForFieldName("name")?.text : null;
@@ -266,48 +150,6 @@ function emitPyDynamicImportEdge(node, ctx, edges) {
     }
 }
 
-function pyCalleeName(node, ctx) {
-    const fn = node.childForFieldName("function");
-    if (!fn) return null;
-    if (fn.type === "identifier") return { name: fn.text, viaMember: false, siteNode: fn };
-    if (fn.type === "subscript") {
-        const val = fn.childForFieldName("value");
-        if (val?.type === "identifier") return { name: val.text, viaMember: false, kinds: ["class", "function"], siteNode: val };
-        const a = val?.type === "attribute" ? pyAttrNode(val) : null;
-        return a ? { name: a.text, viaMember: true, receiver: H.memberChain(val.childForFieldName("object"), PY_MEMBER_CFG), kinds: ["class", "function"], siteNode: a } : null;
-    }
-    const a = fn.type === "attribute" ? pyAttrNode(fn) : null;
-    const obj = a ? fn.childForFieldName("object") : null;
-    return a ? H.memberCallee(a, obj, H.memberChain(obj, PY_MEMBER_CFG), ctx, pythonSpec, true) : null;
-}
-
-function emitPyMemberRefEdge(node, ctx, edges) {
-    if (node.type !== "attribute") return;
-    const parent = node.parent;
-    if ((parent?.type === "call" && parent.childForFieldName("function")?.id === node.id)
-        || (parent?.type === "assignment" && parent.childForFieldName("left")?.id === node.id)) return;
-    const propNode = pyAttrNode(node);
-    const name = propNode?.type === "identifier" ? propNode.text : null;
-    const receiver = name && !(name.startsWith("__") && name.endsWith("__")) ? H.memberChain(node.childForFieldName("object"), PY_MEMBER_CFG) : null;
-    if (!receiver) return;
-    const recvType = resolveReceiverType(receiver, ctx, pythonSpec);
-    const recvDefImp = recvType ? ctx.importedSymbols.get(recvType) : undefined;
-    const { factoryName, factorySpec, factoryOwner, factoryIsDefault } = resolveCallFactoryMeta(!recvType ? resolveRecvFactory(receiver, ctx) : undefined, ctx);
-    const { nsImported, nsSpec, nsFallbackSpec, subModule } = resolveCallNamespaceMeta({ viaMember: true, receiver }, recvType, ctx, pythonSpec);
-    const recvTypeArgs = recvType ? resolveReceiverTypeArgs(receiver, ctx) : undefined;
-    if (!recvType && !factoryName && !nsSpec) return;
-    const edge = { source: ctx.parentId, relation: "references", name, viaMember: true, file: ctx.rel };
-    const opt = {
-        recvType, recvTypeArgs: recvTypeArgs?.length ? recvTypeArgs : undefined,
-        recvSpecifier: recvDefImp?.isDefault ? recvDefImp.specifier : undefined, recvIsDefault: recvDefImp?.isDefault || undefined,
-        specifier: nsSpec, fallbackSpecifier: nsFallbackSpec, subModule,
-        factoryName, factorySpecifier: factorySpec, factoryOwner, factoryIsDefault: factoryIsDefault || undefined,
-        typeOnly: nsImported?.typeOnly || undefined,
-    };
-    for (const [k, v] of Object.entries(opt)) if (v !== undefined) edge[k] = v;
-    H.pushEdge(edges, edge, propNode ?? node);
-}
-
 function emitPyImportEdges(node, ctx, edges) {
     const spec = pyImportSpecifier(node);
     if (!spec) return;
@@ -337,23 +179,10 @@ export const pythonSpec = H.buildSpec({
     callTypes: ["call"],
     typeKinds: ["class"],
     importTypes: ["import_statement", "import_from_statement"],
-    memberCfg: PY_MEMBER_CFG,
     describe: describePy,
     collectImportedSymbols: collectPythonImportedSymbols,
     collectFileExtras: collectPythonExtras,
-    collectNodeExtras: pyCollectNodeExtras,
     docstringText: (_node, nodeText) => nodeText,
-    resolveNamespaceMeta: (ns) => (!ns.isNamespace && ns.specifier && ns.name
-        ? { nsSpec: /^\.+$/.test(ns.specifier) ? `${ns.specifier}${ns.name}` : `${ns.specifier}.${ns.name}`, nsFallbackSpec: ns.specifier }
-        : null),
-    extractHeritage: (node, classId, ctx) => {
-        const edges = [];
-        for (const c of node.childForFieldName("superclasses")?.namedChildren ?? []) {
-            const name = pyBaseClassName(c, true);
-            if (name) H.pushEdge(edges, { source: classId, relation: "extends", name, file: ctx.rel }, c);
-        }
-        return edges;
-    },
     handleCustomWalk: (node, ctx, out, edges, minted) => {
         if (node.type !== "decorated_definition") return false;
         const defChild = H.findChild(node, "function_definition", "class_definition");
@@ -368,15 +197,4 @@ export const pythonSpec = H.buildSpec({
     },
     onCallNode: emitPyDynamicImportEdge,
     emitImportEdges: emitPyImportEdges,
-    emitMemberRefEdge: emitPyMemberRefEdge,
-    calleeName: pyCalleeName,
-    unwrapChainExpr: (expr, ctx) => {
-        const fn = expr?.type === "call" ? expr.childForFieldName("function") : null;
-        if (fn?.type === "subscript") {
-            const val = fn.childForFieldName("value");
-            return val?.type === "identifier" ? { name: val.text, viaMember: false, typeArgs: pyExtractTypeNameAndArgs(fn, ctx?.pyAliases ?? null)?.typeArgs } : null;
-        }
-        return H.unwrapCallChain(expr, { callType: "call", memberType: "attribute", objField: "object", propField: "attribute", fallbackLast: true });
-    },
-    firstClassSuperName: (node) => pyBaseClassName(H.findChild(node.childForFieldName("superclasses"), "identifier", "attribute", "subscript")),
 });

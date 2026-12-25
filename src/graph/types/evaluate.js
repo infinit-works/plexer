@@ -12,7 +12,7 @@
  * Classes and outside types can carry `args`, their type arguments. `null` means unknown: a caller may still guess by name,
  * but not for something from outside the repository.
  */
-const OUTSIDE = Object.freeze({ isOutside: true });
+export const OUTSIDE = Object.freeze({ isOutside: true });
 const ACTIVE = Symbol("active");
 const TOO_DEEP = Symbol("too deep");
 const MAX_DEPTH = 200;
@@ -76,7 +76,7 @@ export class Evaluator {
         const of = (term) => this.evaluate(file, term);
         switch (op) {
             case "def": return this.definition(file, a);
-            case "name": return this.named(file, a);
+            case "name": return this.index.free(this, file, a);
             case "self": return { ...this.definition(file, a), isInstance: true, isSelf: true };
             case "super": return { ...this.definition(file, a), isInstance: true, skipsOwn: true };
             case "param": return { param: a, bound: of(b) };
@@ -105,11 +105,10 @@ export class Evaluator {
 
     with(value, args) { return value && { ...value, args }; }
 
-    named(file, name) {
-        const imported = file.imports.get(name);
-        if (imported) return this.index.imported(this, file, imported, name);
-        const node = this.index.visible(file, name);
-        return node ? { node } : OUTSIDE;
+    /** A variable of a module or a field of a class, without a definition of its own. */
+    field(file, suffix, name) {
+        const term = own(own(file.defs, suffix)?.fields, name);
+        return term === undefined ? null : this.instance(this.evaluate(file, term));
     }
 
     /** What is known about a definition: `{ file, type, params, parents, … }`, with the terms of its own file. */
@@ -174,8 +173,9 @@ export class Evaluator {
         if (held.members) return own(held.members, name) === undefined ? null : this.instance(this.evaluate(held.file, held.members[name]));
         if (held.isOutside) return this.memberOfArgs(held, name) ?? held;
         if (!held.node) return OUTSIDE;
-        if (held.node.kind === "file") return this.index.exported(this, held.node, name);
-        return this.memberOfClass(held, name) ?? OUTSIDE;
+        if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
+        const found = this.memberOfClass(held, name);
+        return found === undefined ? OUTSIDE : found;
     }
 
     /** An unknown container of something from the repository, such as a list or a promise, often passes its members on. */
@@ -189,25 +189,37 @@ export class Evaluator {
         return null;
     }
 
-    memberOfClass(type, name, receiver = type, seen = new Set()) {
-        const { node } = type;
-        if (seen.has(node.id)) return null;
-        seen.add(node.id);
-        const facts = this.facts(node);
-        if (!type.skipsOwn) {
-            const member = this.ownMember(node, name);
-            if (member) return { node: member, owner: type, receiver };
-            const field = own(facts?.fields, name);
-            if (field !== undefined) return this.substitute(this.instance(this.evaluate(facts.file, field)), { owner: type, receiver });
-        }
-        for (const parent of this.parents(node, facts)) {
-            const base = this.unaliased(this.substitute(parent, { owner: type }));
-            const found = base?.node && isClass(base.node) ? this.memberOfClass({ ...base, skipsOwn: false }, name, receiver, seen) : null;
-            if (found) return found;
-        }
-        if (facts?.alias == null) return null;
+    /**
+     * The member of a class or its parents, or undefined when there is none. A definition wins over a stored value, also
+     * one of a parent: `self.debug = True` can call the setter of a parent.
+     */
+    memberOfClass(type, name) {
+        const definition = this.inherited(type, (owner) => {
+            const node = this.ownMember(owner.node, name);
+            return node ? { node, owner, receiver: type } : undefined;
+        });
+        if (definition) return definition;
+        const stored = this.inherited(type, (owner) => {
+            const facts = this.facts(owner.node), field = own(facts?.fields, name);
+            return field === undefined ? undefined : this.substitute(this.instance(this.evaluate(facts.file, field)), { owner, receiver: type });
+        });
+        if (stored !== undefined) return stored;
         const target = this.unaliased(type);
-        return target?.node === node ? null : this.member(target, name);
+        return target?.node === type.node ? undefined : this.member(target, name);
+    }
+
+    /** The first result of `find` for a class and then its parents, or undefined. */
+    inherited(type, find, seen = new Set()) {
+        if (seen.has(type.node)) return undefined;
+        seen.add(type.node);
+        const found = type.skipsOwn ? undefined : find(type);
+        if (found !== undefined) return found;
+        for (const parent of this.parents(type.node)) {
+            const base = this.unaliased(this.substitute(parent, { owner: type }));
+            const value = base?.node && isClass(base.node) ? this.inherited({ ...base, skipsOwn: false }, find, seen) : undefined;
+            if (value !== undefined) return value;
+        }
+        return undefined;
     }
 
     parents(node, facts = this.facts(node)) { return (facts?.parents ?? []).map((term) => this.evaluate(facts.file, term)); }

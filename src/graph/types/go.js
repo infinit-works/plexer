@@ -16,7 +16,9 @@ function declareValues(names, values, type, declare) {
     names.forEach((name, i) => {
         if (name.type !== "identifier" || name.text === "_") return;
         if (type) declare.variable(name, (t) => t.type(type), { isTyped: true });
-        else declare.variable(name, (t) => (values.length === names.length ? t.of(values[i]) : t.at(t.of(values[0]), i)));
+        else if (values.length === names.length) declare.variable(name, (t) => t.of(values[i]));
+        else if (values[0]?.type === "call_expression") declare.variable(name, (t) => t.at(t.of(values[0]), i));
+        else declare.variable(name, (t) => (i === 0 ? t.of(values[0]) : null)); // `value, ok := cache[key]`
     });
 }
 

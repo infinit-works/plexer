@@ -625,7 +625,8 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         writeFileSync(join(isoRepo, "src", "main.c"), '#include "calc.h"\nint main() { return calc_sum(1, 2); }\n');
         await buildGraph(isoRepo);
         const isoG = readGraphFromSqlite(join(isoRepo, "plexer"))?.graph;
-        assert.equal(isoG.edges.some((e) => e.source.startsWith("src.py") && e.relation === "calls" && e.target.endsWith("#uniqueHelper")), false, "Python unresolved import must neither hit same-file nor cross into TS");
+        const pyCalls = isoG.edges.filter((e) => e.source.startsWith("src.py") && e.relation === "calls").map((e) => e.target);
+        assert.deepEqual(pyCalls, ["src.py#uniqueHelper"], "a later def replaces the import, and no call crosses into TS");
         assert.equal(isoG.edges.some((e) => e.source.startsWith("index.php") && e.relation === "calls" && e.target.endsWith("#uniqueHelper")), false, "PHP unresolved import must neither hit same-file nor cross into TS");
         assert.equal(isoG.edges.some((e) => e.source.startsWith("caller.ts") && e.target.includes("privateHelper")), false, "unexported TS standalone fn must not resolve repo-wide via member call");
         assert.equal(isoG.edges.some((e) => e.source === "caller.ts#go" && e.target === "doc.ts#Doc.text"), true, "closure-scoped d.text() must still resolve to imported Doc.text");

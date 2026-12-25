@@ -1,7 +1,7 @@
 /** Turns the uses that `collect.js` recorded into links between definitions. */
 import { reachable } from "../languages.js";
 import { USE } from "./collect.js";
-import { CLASS_KINDS, Evaluator } from "./evaluate.js";
+import { CLASS_KINDS, Evaluator, OUTSIDE } from "./evaluate.js";
 import { Subtypes } from "./subtypes.js";
 import { TYPE_LANGUAGES } from "./languages.js";
 import { resolveImportTargetForFile } from "../resolve/imports.js";
@@ -35,29 +35,64 @@ class Repository {
         return path ? this.byPath.get(path) ?? [] : [...this.files.keys()].flatMap((p) => this.byPath.get(p) ?? []);
     }
 
-    /** The file that an import names, or null when it is outside the repository. */
+    /** What is known about the file that an import names, or null when it is outside the repository. */
     target(file, specifier) {
         const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options);
-        return this.files.has(path) ? this.node(path) : null;
+        return this.files.get(path) ?? null;
     }
 
-    topLevel(path, name) { return this.node(`${path}#${name}`); }
-
-    /** A name from another file that needs no import, as in a Go package. */
+    /** A name of another file that needs no import, as in a Go package. */
     visible(file, name) {
         const { isVisible } = file.language;
         if (!isVisible) return null;
-        return this.named(name).find((node) => node.path !== file.path && node === this.topLevel(node.path, name) && reachable(file.path, node.path) && isVisible(file.path, node.path)) ?? null;
-    }
-
-    imported(evaluator, file, imported) {
-        const target = this.target(file, imported.specifier);
-        return target ? { node: target } : { isOutside: true };
-    }
-
-    exported(evaluator, module, name) {
-        const file = this.file(module.id), node = this.topLevel(module.id, name) ?? this.visible(file, name);
+        const node = this.named(name).find(({ id, path }) => path !== file.path && id === `${path}#${name}` && reachable(file.path, path) && isVisible(file.path, path));
         return node ? { node } : null;
+    }
+
+    /** The files whose names a file has without listing them, as with `from app import *`. */
+    starred(file) {
+        const reexports = this.resolution.reexportsByFile.get(file.path) ?? [];
+        return reexports.filter((r) => r.star && !r.exportedName).map((r) => this.target(file, r.specifier)).filter(Boolean);
+    }
+
+    fromStars(evaluator, file, name, seen) {
+        for (const target of this.starred(file)) {
+            const value = this.exported(evaluator, target, name, seen);
+            if (value) return value;
+        }
+        return null;
+    }
+
+    /** What a name stands for that its file does not define. */
+    free(evaluator, file, name) {
+        const imported = file.imports.get(name);
+        return imported ? this.imported(evaluator, file, imported) : this.visible(file, name) ?? this.fromStars(evaluator, file, name) ?? OUTSIDE;
+    }
+
+    imported(evaluator, file, { specifier, name, isNamespace }, seen) {
+        const target = this.target(file, specifier);
+        if (isNamespace) return target ? { node: this.node(target.path) } : OUTSIDE;
+        const value = target && this.exported(evaluator, target, name, seen);
+        return value ?? this.submodule(file, specifier, name) ?? (target ? null : OUTSIDE);
+    }
+
+    submodule(file, specifier, name) {
+        const inside = file.language.submodule?.(specifier, name), target = inside && this.target(file, inside);
+        return target ? { node: this.node(target.path) } : null;
+    }
+
+    /** What `name` is when another file reads it from `file`. */
+    exported(evaluator, file, name, seen = new Set()) {
+        const key = `${file.path}#${name}`;
+        if (seen.has(key)) return null;
+        seen.add(key);
+        const node = this.node(key);
+        if (node) return { node };
+        const variable = evaluator.field(file, "", name);
+        if (variable) return variable;
+        const imported = file.imports.get(name);
+        return (imported && this.imported(evaluator, file, imported, seen)) ?? this.visible(file, name)
+            ?? this.fromStars(evaluator, file, name, seen) ?? this.submodule(file, ".", name);
     }
 }
 

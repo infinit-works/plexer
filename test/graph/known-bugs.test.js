@@ -127,7 +127,7 @@ describe('renamed base classes', () => {
         assert.deepEqual(await targets(ts('Base as B', 'B'), 'child.ts#Child', 'extends'), ['base.ts#Base']);
     });
 
-    test('python: a renamed base class is linked', { todo: 'Extending a renamed Python import records the local name instead of the real base class.' }, async () => {
+    test('python: a renamed base class is linked', async () => {
         assert.deepEqual(await targets(py('Base as B', 'B'), 'child.py#Child', 'extends'), ['base.py#Base']);
     });
 });
@@ -194,7 +194,7 @@ describe('incremental build', () => {
         assert.deepEqual(incremental, cold);
     });
 
-    test('a new import gives the same edges as a cold build', { todo: 'When a file gains only an import, files that import it are not resolved again.' }, async () => {
+    test('a new import gives the same edges as a cold build', async () => {
         const { incremental, cold } = await incrementalAndCold({ 'b.js': "import { C } from './c.js';\nexport function b() {\n    return C.name;\n}\n" });
         assert.deepEqual(incremental, cold);
     });
@@ -254,7 +254,7 @@ describe('receiver types of local variables', () => {
         assert.deepEqual(await tsCalls('let x = new One(); x = new Two(); return x.go();'), ['kinds.ts#Two.go']);
     });
 
-    test('python: a later reassignment does not change an earlier call', { todo: 'Reassigning a Python variable changes the receiver type of calls made before it.' }, async () => {
+    test('python: a later reassignment does not change an earlier call', async () => {
         assert.deepEqual(await pyCalls(['x = One()', 'x.go()', 'x = Two()']), ['kinds.py#One.go']);
     });
 });

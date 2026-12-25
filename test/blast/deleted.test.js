@@ -32,11 +32,19 @@ const GO = {
     "main.go": "package main\n\nimport \"example.com/shop/price\"\n\nfunc main() { println(price.Cost(2), price.Zone()) }\n\nfunc apply(r price.Rate) int { return r.Apply(3) }\n\nfunc Cost() int { return 1 }\n\nfunc own() int { return Cost() }\n",
 };
 
+const PYTHON = {
+    "shop/__init__.py": "",
+    "shop/price.py": "class Rate:\n    def apply(self, base):\n        return base\n\n    def zone(self):\n        return 1\n\ndef cost(base):\n    return base\n\ndef tax(base):\n    return base\n",
+    "shop/app.py": "from .price import cost as price_of, Rate\nfrom . import price\n\ndef main():\n    return price_of(2)\n\ndef other():\n    return price.cost(2)\n\ndef apply(rate: Rate):\n    return rate.apply(2)\n\ndef own(cost):\n    return cost(2)\n",
+};
+
 describe("users of a deleted definition", () => {
     const cases = [
         ["a Go function", GO, "price/price.go", GO["price/price.go"].replace(/func Cost.*\n/, ""), ["main.go", "main.go#main", "price/total.go#Total"]],
         ["a Go function of another file in the package", GO, "price/zone.go", "package price\n", ["main.go#main"]],
         ["a Go method", GO, "price/price.go", GO["price/price.go"].replace(/func \(r Rate.*\n/, ""), ["main.go", "main.go#apply"]],
+        ["a Python function", PYTHON, "shop/price.py", PYTHON["shop/price.py"].replace(/def cost.*\n.*\n/, ""), ["shop/app.py", "shop/app.py#main", "shop/app.py#other"]],
+        ["a Python method", PYTHON, "shop/price.py", PYTHON["shop/price.py"].replace(/ +def apply.*\n.*\n/, ""), ["shop/app.py", "shop/app.py#apply"]],
     ];
     for (const [name, files, file, text, expected] of cases) {
         test(name, async (t) => assert.deepEqual(await usersAfter(t, files, file, text), expected));

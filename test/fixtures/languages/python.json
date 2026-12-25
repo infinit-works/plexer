@@ -55,7 +55,11 @@
     { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [10] },
     { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/app.py", "name": "apply_all" }, "callSiteLines": [11] },
     { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/contracts.py", "name": "save", "owner": "Storage" }, "callSiteLines": [13] },
-    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "save", "owner": "DiskStorage" }, "callSiteLines": [13] }
+    { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/impl.py", "name": "save", "owner": "DiskStorage" }, "callSiteLines": [13] },
+    { "relation": "references", "source": { "path": "pkg/contracts.py", "name": "Box" }, "target": { "path": "pkg/contracts.py", "name": "T" } },
+    { "relation": "references", "source": { "path": "pkg/contracts.py", "name": "__init__", "owner": "Box" }, "target": { "path": "pkg/contracts.py", "name": "T" } },
+    { "relation": "references", "source": { "path": "pkg/contracts.py", "name": "unwrap", "owner": "Box" }, "target": { "path": "pkg/contracts.py", "name": "T" } },
+    { "relation": "references", "source": { "path": "pkg/impl.py", "name": "limit", "owner": "QueryBuilder" }, "target": { "path": "pkg/impl.py", "name": "QueryBuilder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "pkg/app.py", "name": "run_pipeline" }, "target": { "path": "pkg/decoy.py", "name": "save", "owner": "DecoyStorage" }, "reason": "untyped unknown_dep.save must not link to DecoyStorage" },

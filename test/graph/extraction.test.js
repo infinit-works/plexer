@@ -839,15 +839,19 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             "from . import sub",
             "MAX_RETRIES = 3",
             "type ProcId = int",
+            "class BaseProc:",
+            "    def error(self): ...",
             "class GUIProcess(BaseProc[int]):",
             "    def on_err(self):",
             "        super().error()",
         ].join("\n"), "python");
         assert.ok(py.nodes.some((n) => n.name === "MAX_RETRIES" && n.kind === "constant"));
         assert.ok(py.nodes.some((n) => n.name === "ProcId" && n.kind === "type"));
-        assert.ok(py.rawEdges.some((e) => e.relation === "extends" && e.name === "BaseProc"));
+        const linksOf = ({ nodes, rawEdges }) => resolveEdges(nodes, rawEdges).map((e) => `${e.relation} ${e.source.split("#")[1]} -> ${e.target.split("#")[1]}`);
+        const pyLinks = linksOf(py);
+        assert.ok(pyLinks.includes("extends GUIProcess -> BaseProc"));
         assert.ok(py.rawEdges.some((e) => e.relation === "imports" && e.specifier === ".sub"));
-        assert.ok(py.rawEdges.some((e) => e.relation === "calls" && e.name === "error" && e.recvType === "BaseProc"), "super().error()");
+        assert.ok(pyLinks.includes("calls GUIProcess.on_err -> BaseProc.error"), "super().error()");
 
         // 3. Go
         const go = extractFile("internal/svc.go", [
@@ -860,7 +864,7 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             "func (s *Service) Run() { s.repo.Save() }",
         ].join("\n"), "go");
         assert.ok(go.nodes.some((n) => n.name === "MaxConn" && n.kind === "constant"));
-        const goLinks = resolveEdges(go.nodes, go.rawEdges).map((e) => `${e.relation} ${e.source.split("#")[1]} -> ${e.target.split("#")[1]}`);
+        const goLinks = linksOf(go);
         assert.ok(goLinks.includes("extends Service -> Base"), "Go struct embedding");
         assert.ok(goLinks.includes("calls Service.Run -> Repo.Save"), "Go chained s.repo.Save()");
 
