@@ -68,7 +68,7 @@ describe('calls to external packages', () => {
         assert.deepEqual(await targets({ ...COPY, ...jsMain('fs-extra') }, 'app/main.js#run', 'calls'), []);
     });
 
-    test('ts: a method of an external class does not link to a repo class', { todo: 'A method call on an instance of an external class links to a repo class with the same name.' }, async () => {
+    test('ts: a method of an external class does not link to a repo class', async () => {
         assert.deepEqual(await targets({ ...CLIENT, ...tsMain('pg') }, 'app/main.ts#run', 'calls'), []);
     });
 });
@@ -85,19 +85,19 @@ describe('typescript type references', () => {
         assert.deepEqual(await typeTargets('use.ts#Cart.order', 'export class Cart { order: Order; }'), expected);
     });
 
-    test('parameter types are linked', { todo: 'A type used only as a parameter type gets no references edge.' }, async () => {
+    test('parameter types are linked', async () => {
         assert.deepEqual(await typeTargets('use.ts#run', 'export function run(o: Order) { return 1; }'), expected);
     });
 
-    test('return types are linked', { todo: 'A type used only as a return type gets no references edge.' }, async () => {
+    test('return types are linked', async () => {
         assert.deepEqual(await typeTargets('use.ts#run', 'export function run(): Order { return { id: "1" }; }'), expected);
     });
 
-    for (const [name, todo, code] of [
-        ['interface member types are linked', 'A type used only in an interface member gets no references edge.', 'export interface Cart { order: Order }'],
-        ['type alias bodies are linked', 'A type used only in a type alias gets no references edge.', 'export type Cart = Order | null;'],
+    for (const [name, code] of [
+        ['interface member types are linked', 'export interface Cart { order: Order }'],
+        ['type alias bodies are linked', 'export type Cart = Order | null;'],
     ]) {
-        test(name, { todo }, async () => {
+        test(name, async () => {
             const { edges } = await buildEdges(makeRepo({
                 'order.ts': 'export interface Order { id: string }\n',
                 'use.ts': `import type { Order } from './order';\n${code}\n`,
@@ -106,6 +106,15 @@ describe('typescript type references', () => {
             assert.deepEqual(found, expected);
         });
     }
+});
+
+test('ts: a type and a value with the same name stay apart', async () => {
+    const { edges } = await buildEdges(makeRepo({
+        'shape.ts': 'export interface Shape { area(): number }\nexport const Shape = { make() { return null; } };\n',
+        'use.ts': "import { Shape } from './shape';\nexport function make() { return Shape; }\nexport function area(shape: Shape) { return shape.area(); }\n",
+    }));
+    const found = edges.filter((e) => e.source.startsWith('use.ts#')).map((e) => `${e.source} -> ${e.target}`).sort();
+    assert.deepEqual(found, ['use.ts#area -> shape.ts#Shape', 'use.ts#area -> shape.ts#Shape.area', 'use.ts#make -> shape.ts#Shape~2']);
 });
 
 describe('renamed base classes', () => {
@@ -123,7 +132,7 @@ describe('renamed base classes', () => {
         assert.deepEqual(await targets(py('Base', 'Base'), 'child.py#Child', 'extends'), ['base.py#Base']);
     });
 
-    test('ts: a renamed base class is linked', { todo: 'Extending a renamed TypeScript import records the local name instead of the real base class.' }, async () => {
+    test('ts: a renamed base class is linked', async () => {
         assert.deepEqual(await targets(ts('Base as B', 'B'), 'child.ts#Child', 'extends'), ['base.ts#Base']);
     });
 
@@ -157,13 +166,13 @@ describe('two classes with the same name', () => {
         assert.deepEqual(await targets(files, 'b/use.ts#use', 'calls'), ['b/base.ts#BaseB.draw']);
     });
 
-    test('an inherited method uses the parent of the imported class', { todo: 'Classes with the same name share their parents, so an inherited call links to the wrong base class.' }, async () => {
+    test('an inherited method uses the parent of the imported class', async () => {
         const { edges } = await buildEdges(makeRepo(INHERITED));
         const calls = edges.filter((e) => e.relation === 'calls').map((e) => `${e.source} -> ${e.target}`).sort();
         assert.deepEqual(calls, ['a/use.ts#use -> a/base.ts#BaseA.draw', 'b/use.ts#use -> b/base.ts#BaseB.draw']);
     });
 
-    test('subclasses of the other class are not call targets', { todo: 'Classes with the same name share their subclasses, so a call links to an unrelated override.' }, async () => {
+    test('subclasses of the other class are not call targets', async () => {
         const files = { ...DIRECT, 'a/big.ts': "import { Widget } from './widget';\nexport class Big extends Widget { draw() { return 3; } }\n" };
         assert.deepEqual(await targets(files, 'b/use.ts#use', 'calls'), ['b/widget.ts#Widget.draw']);
     });
@@ -246,11 +255,11 @@ describe('receiver types of local variables', () => {
         assert.deepEqual(await tsCalls('const x = new One(); function inner() { const x = new Two(); return x; } return x.go();'), ['kinds.ts#One.go']);
     });
 
-    test('a shadowing variable in an inner block has no effect', { todo: 'A variable declared in an inner block replaces the type of the outer variable with the same name.' }, async () => {
+    test('a shadowing variable in an inner block has no effect', async () => {
         assert.deepEqual(await tsCalls('const x = new One(); if (flag) { const x = new Two(); } return x.go();'), ['kinds.ts#One.go']);
     });
 
-    test('ts: a call after a reassignment uses the new type', { todo: 'A TypeScript variable keeps its first type after it is reassigned.' }, async () => {
+    test('ts: a call after a reassignment uses the new type', async () => {
         assert.deepEqual(await tsCalls('let x = new One(); x = new Two(); return x.go();'), ['kinds.ts#Two.go']);
     });
 

@@ -1,6 +1,8 @@
 /** How Python names, types and calls things. */
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
 const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_parameter", "tuple", "list", "binary_operator", "union_type"]);
+/** Types of the language that have the members of their first argument. */
+const WRAPPERS = /(?:^|\.)(?:Annotated|ClassVar|Final|NotRequired|Optional|Required|Type|type)$/;
 const DOTTED_NAME = /[A-Za-z_][\w.]*/g;
 const TYPE_NAME = /(?:^|\.)_*[A-Z]\w*[a-z]\w*$/;
 const named = (node) => node?.namedChildren ?? [];
@@ -16,7 +18,7 @@ function isTypeExpression(node) {
 function quotedType(node, t) {
     const names = node.text.replace(/^\w*['"]+|['"]+$/g, "").split("|").map((part) => part.trim());
     if (!names.every((name) => /^[\w.]+$/.test(name))) return null;
-    return t.first(names.filter((name) => name !== "None").map((name) => dotted(name, node, t)));
+    return t.any(names.filter((name) => name !== "None").map((name) => dotted(name, node, t)));
 }
 
 /** The name in `type Pairs[T] = list[tuple[T, T]]`. */
@@ -75,7 +77,7 @@ function returnedValues(node) {
     return values;
 }
 
-const either = (node, t) => t.first(node.namedChildren.map((part) => t.of(part)));
+const either = (node, t) => t.any(node.namedChildren.map((part) => t.of(part)));
 const collection = (value) => (node, t) => t.with(t.literal(), [t.of(value(node))]);
 const inner = (node, t) => t.of(node.namedChildren[0]);
 
@@ -152,13 +154,17 @@ export const python = {
         subscript(node, t) {
             const of = node.childForFieldName("value");
             if (!isTypeExpression(node) && !TYPE_NAME.test(of.text)) return t.item(t.of(of));
-            return t.with(t.of(of), node.childrenForFieldName("subscript").flatMap((arg) => (arg.type === "tuple" ? arg.namedChildren : [arg])).map((arg) => t.of(arg)));
+            const args = node.childrenForFieldName("subscript");
+            return WRAPPERS.test(of.text) ? t.of(args[0].type === "tuple" ? args[0].namedChildren[0] : args[0]) : t.with(t.of(of), args.flatMap((arg) => (arg.type === "tuple" ? arg.namedChildren : [arg])).map((arg) => t.of(arg)));
         },
-        generic_type: (node, t) => t.with(t.of(node.namedChildren[0]), named(node.namedChildren[1]).map((arg) => t.of(arg))),
+        generic_type(node, t) {
+            const [of, args] = node.namedChildren;
+            return WRAPPERS.test(of.text) ? t.of(args.namedChildren[0]) : t.with(t.of(of), named(args).map((arg) => t.of(arg)));
+        },
         parenthesized_expression: inner,
         await: inner,
         named_expression: (node, t) => t.of(node.childForFieldName("value")),
-        conditional_expression: (node, t) => t.first([t.of(node.namedChildren[0]), t.of(node.namedChildren[2])]),
+        conditional_expression: (node, t) => t.any([t.of(node.namedChildren[0]), t.of(node.namedChildren[2])]),
         boolean_operator: either,
         binary_operator: either,
         union_type: either,

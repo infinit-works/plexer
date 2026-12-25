@@ -333,6 +333,7 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         ...(owner !== undefined ? { owner } : {}),
         ...(desc.arity !== undefined ? { arity: desc.arity } : {}),
         ...(desc.variadic ? { variadic: true } : {}),
+        ...(desc.declaration ? { declaration: true } : {}),
         ...(isDefaultExp ? { defaultExport: true } : {}),
         ...(returnType ? { returnType } : {}),
         ...(nodeExtras.typeParams?.length ? { typeParams: nodeExtras.typeParams } : {}),
@@ -488,9 +489,6 @@ export function createDepthExtractor(specsByLang) {
         const definitions = typeLanguage ? new Definitions() : null;
         const bindings = definitions ? null : collectBindings(root, lang, source);
         const importedSymbols = spec.collectImportedSymbols(root, lang, source);
-        if (opts?.includeImportedSymbols instanceof Map) {
-            for (const [k, v] of importedSymbols) opts.includeImportedSymbols.set(k, v);
-        }
         const nodes = [makeFileNode(rel, source, root.endPosition.row + 1, opts)];
         const rawEdges = [];
         const ctx = {

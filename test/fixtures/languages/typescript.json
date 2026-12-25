@@ -63,7 +63,9 @@
     { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/metrics.ts", "name": "recordLatency" }, "callSiteLines": [14] },
     { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/lazy.ts", "name": "runLazyTask" }, "callSiteLines": [16] },
     { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/contracts.ts", "name": "send", "owner": "Transport" }, "callSiteLines": [18] },
-    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [18] }
+    { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/transports.ts", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [18] },
+    { "relation": "references", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/contracts.ts", "name": "Transport" } },
+    { "relation": "references", "source": { "path": "src/transports.ts", "name": "withPrefix", "owner": "FluentBuilder" }, "target": { "path": "src/transports.ts", "name": "prefix", "owner": "FluentBuilder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/app.ts", "name": "orchestrate" }, "target": { "path": "src/decoy.ts", "name": "send", "owner": "DecoyTransport" }, "reason": "ambiguous send() on DecoyTransport must not link" },

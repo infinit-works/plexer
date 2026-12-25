@@ -1,18 +1,9 @@
 /**
  * TypeScript / JavaScript / TSX / JSX depth-tier extraction module.
  */
-import {
-    DEF_KIND,
-    buildRecvChainFromExpr,
-    resolveCallFactoryMeta,
-    resolveCallNamespaceMeta,
-    resolveReceiverType,
-    resolveReceiverTypeArgs,
-    scopedLookup,
-    withSite,
-} from "./core.js";
-import { FN_VALUE_TYPES, resolveRecvFactory, tsNewTypeInfo, tsTypeNodeInfo, unwrapAwaitExpr } from "./bindings.js";
-import { MAX_AST_DEPTH, MAX_MEMBER_CHAIN_DEPTH, pushSyntheticNode, tsScopeSegment } from "./lang-helpers.js";
+import { DEF_KIND, withSite } from "./core.js";
+import { FN_VALUE_TYPES } from "./bindings.js";
+import { MAX_AST_DEPTH, pushSyntheticNode } from "./lang-helpers.js";
 import { tsDefaultExported } from "./visibility.js";
 import { contentHash } from "../../util/id.js";
 
@@ -33,38 +24,16 @@ const TS_KINDS = {
 };
 const TS_CALL_TYPES = new Set(["call_expression", "new_expression"]);
 const TS_TYPE_KINDS = new Set(["class", "interface", "struct"]);
-const TS_FN_DECL_TYPES = new Set(["function_declaration", "generator_function_declaration", "method_definition"]);
+
 const TS_MODULE_EXPORT_RHS_TYPES = new Set([...FN_VALUE_TYPES, "class", "class_declaration", "function_declaration", "generator_function_declaration"]);
-const TS_EXTRAS_SKIP_TYPES = new Set([
-    "import_statement", "export_clause", "import_clause", "interface_declaration", "type_alias_declaration",
-    "enum_declaration", "type_annotation", "type_parameters", "extends_clause", "implements_clause",
-    "class_heritage", "return_statement", "member_expression", "subscript_expression", "binary_expression",
-    "unary_expression", "update_expression", "string", "template_string", "comment", "jsx_text",
-]);
 
 const readStringText = (node) =>
     node?.type === "string"
         ? (node.namedChildren.find((c) => c.type === "string_fragment")?.text ?? node.text.replace(/^['"]|['"]$/g, ""))
         : null;
 
-const isThisReturnAnnotation = (fnNode) => {
-    const retNode = fnNode.childForFieldName("return_type");
-    return retNode?.namedChildren?.[0]?.type === "this_type" || retNode?.text?.replace(/^:\s*/, "").trim() === "this";
-};
-
 const pushFileEdge = (edges, ctx, relation, fields, siteNode) =>
     edges.push(withSite({ source: ctx.rel, relation, ...fields, file: ctx.rel }, siteNode));
-
-const pushRefEdge = (edges, ctx, name, imp, siteNode, extra = null) =>
-    edges.push(withSite({
-        source: ctx.parentId,
-        relation: "references",
-        name: imp ? (imp.isDefault ? name : imp.name) : name,
-        ...(imp?.specifier ? { specifier: imp.specifier } : {}),
-        ...(imp?.isDefault ? { isDefault: true } : {}),
-        ...(extra ?? {}),
-        file: ctx.rel,
-    }, siteNode));
 
 function pushImportedReexport(edges, ctx, imp, exportedName, localText, siteNode, extraTypeOnly = false) {
     if (!imp?.specifier) return;
@@ -75,110 +44,6 @@ function pushImportedReexport(edges, ctx, imp, exportedName, localText, siteNode
         ...(imp.isDefault ? { isDefault: true } : {}),
         ...(imp.typeOnly || extraTypeOnly ? { typeOnly: true } : {}),
     }, siteNode);
-}
-
-function tsInferReturnTypeFromBody(bodyNode, enclosingClass, aliases) {
-    if (!bodyNode) return null;
-    const found = new Set();
-    const visit = (n) => {
-        if (!n || FN_VALUE_TYPES.has(n.type) || n.type === "function_declaration" || n.type === "generator_function_declaration" || n.type === "class_declaration") return;
-        if (n.type === "return_statement") {
-            const retExpr = unwrapAwaitExpr(n.namedChildren[0]);
-            if (retExpr?.type === "this" && enclosingClass) found.add(enclosingClass);
-            else if (retExpr?.type === "new_expression") {
-                const nt = tsNewTypeInfo(retExpr, aliases, true);
-                if (nt?.type) found.add(nt.type);
-            }
-            return;
-        }
-        for (const c of n.namedChildren ?? []) visit(c);
-    };
-    visit(bodyNode);
-    return found.size === 1 ? [...found][0] : null;
-}
-
-function recordTypeArgsAndCtor(state, keys, typeNode, valNode) {
-    const ann = state.hasAngle ? tsTypeNodeInfo(typeNode, state.aliases) : null;
-    const newInfo = state.hasNew ? tsNewTypeInfo(valNode, state.aliases, true) : null;
-    if (newInfo && !ann) for (const k of keys) state.concreteCtorVars.set(k, true);
-    const args = ann?.typeArgs?.length ? ann.typeArgs : newInfo?.typeArgs;
-    if (args?.length) for (const k of keys) state.varTypeArgs.set(k, args);
-}
-
-function recordVarDeclaratorExtras(node, scopePath, enclosingClass, ctx, state) {
-    const nameNode = node.childForFieldName("name");
-    const val = node.childForFieldName("value");
-    if (nameNode?.type !== "identifier" || (val && FN_VALUE_TYPES.has(val.type))) return;
-    recordTypeArgsAndCtor(state, [`${scopePath}|${nameNode.text}`], node.childForFieldName("type"), val);
-    const unwrapped = val ? unwrapAwaitExpr(val) : null;
-    if (unwrapped?.type !== "call_expression") return;
-    const ch = buildRecvChainFromExpr(unwrapped, {
-        ...ctx, scope: scopePath ? scopePath.split(".") : [], enclosingClass,
-        varTypeArgs: state.varTypeArgs, extraReturnTypes: state.extraReturnTypes, varRecvChains: state.varRecvChains,
-    }, tsJsSpec);
-    if (ch) state.varRecvChains.set(`${scopePath}|${nameNode.text}`, ch);
-}
-
-function recordParamTypeArgs(node, scopePath, state) {
-    if (!state.hasAngle) return;
-    let pat = node.childForFieldName("pattern");
-    if (pat?.type === "assignment_pattern") pat = pat.childForFieldName("left");
-    const ann = pat?.type === "identifier" ? tsTypeNodeInfo(node.childForFieldName("type"), state.aliases) : null;
-    if (ann?.typeArgs?.length) state.varTypeArgs.set(`${scopePath}|${pat.text}`, ann.typeArgs);
-}
-
-function recordPublicFieldExtras(node, scopePath, enclosingClass, state) {
-    if (!enclosingClass || (!state.hasAngle && !state.hasNew)) return;
-    const fname = node.childForFieldName("name")?.text;
-    const val = node.childForFieldName("value");
-    if (fname && (!val || !FN_VALUE_TYPES.has(val.type))) {
-        recordTypeArgsAndCtor(state, [`${scopePath}|this.${fname}`, `${scopePath}|${enclosingClass}.${fname}`], node.childForFieldName("type"), val);
-    }
-}
-
-function recordThisAssignmentCtor(node, scopePath, enclosingClass, state) {
-    if (enclosingClass === null || !state.hasNew || !state.hasThis) return;
-    const left = node.childForFieldName("left");
-    const right = node.childForFieldName("right");
-    const prop = left?.type === "member_expression" && left.childForFieldName("object")?.type === "this" ? left.childForFieldName("property")?.text : null;
-    if (!prop || !right || !tsNewTypeInfo(right, state.aliases, true)) return;
-    state.concreteCtorVars.set(`${scopePath}|this.${prop}`, true);
-    const clsScope = scopePath.includes(".") ? scopePath.slice(0, scopePath.lastIndexOf(".")) : scopePath;
-    if (clsScope) state.concreteCtorVars.set(`${clsScope}|this.${prop}`, true);
-}
-
-function recordInferredFnReturn(node, enclosingClass, ctx, state) {
-    if (!state.hasNew && !state.hasThis) return;
-    const fnName = node.childForFieldName("name")?.text;
-    const existingRet = ctx.bindings.getNodeReturnType?.(node);
-    const body = fnName && (!existingRet || existingRet === "this") && !(isThisReturnAnnotation(node) && enclosingClass)
-        ? node.childForFieldName("body") : null;
-    if (!body) return;
-    const slice = ctx.source ? ctx.source.slice(body.startIndex, body.endIndex) : null;
-    if (slice && !(slice.includes("return") && (/\bnew\b/.test(slice) || slice.includes("this")))) return;
-    const inferred = tsInferReturnTypeFromBody(body, enclosingClass, state.aliases);
-    if (inferred && !enclosingClass) state.extraReturnTypes.set(fnName, inferred);
-}
-
-function visitTsExtrasNode(node, scopePath, enclosingClass, ctx, state, depth = 0) {
-    if (!node || depth > MAX_AST_DEPTH || node.namedChildCount === 0) return;
-    const t = node.type;
-    if (TS_EXTRAS_SKIP_TYPES.has(t)) return;
-    if (t === "variable_declarator") recordVarDeclaratorExtras(node, scopePath, enclosingClass, ctx, state);
-    else if (t === "required_parameter" || t === "optional_parameter") recordParamTypeArgs(node, scopePath, state);
-    else if (t === "public_field_definition") recordPublicFieldExtras(node, scopePath, enclosingClass, state);
-    else if (t === "assignment_expression") recordThisAssignmentCtor(node, scopePath, enclosingClass, state);
-    else if (TS_FN_DECL_TYPES.has(t)) recordInferredFnReturn(node, enclosingClass, ctx, state);
-
-    let nextScope = scopePath;
-    let nextCls = enclosingClass;
-    const dn = tsScopeSegment(node, FN_VALUE_TYPES, new Set(Object.keys(TS_KINDS)), TS_MODULE_EXPORT_RHS_TYPES);
-    if (dn) {
-        nextScope = scopePath ? `${scopePath}.${dn}` : dn;
-        if (t === "class_declaration" || t === "abstract_class_declaration" || t === "class") nextCls = dn;
-    }
-    const count = node.namedChildCount ?? 0;
-    for (let i = 0; i < count; i++) visitTsExtrasNode(node.namedChild(i), nextScope, nextCls, ctx, state, depth + 1);
 }
 
 function collectPendingExports(root, pendingExported, pendingDefault) {
@@ -219,49 +84,10 @@ function collectPendingExports(root, pendingExported, pendingDefault) {
     }
 }
 
-function collectTsExtras(root, ctx) {
-    const src = ctx.source ?? "";
-    const hasAngle = src.includes("<");
-    const hasNew = /\bnew\b/.test(src);
-    const hasThis = src.includes("this");
-    const aliases = new Map();
-    for (const [local, imp] of ctx.importedSymbols) {
-        if (!imp.isDefault && !imp.isNamespace && imp.name && local !== imp.name) aliases.set(local, imp.name);
-    }
+function collectTsExtras(root) {
     const pendingExportedNames = new Set(), pendingDefaultExportNames = new Set();
     collectPendingExports(root, pendingExportedNames, pendingDefaultExportNames);
-    const state = { varTypeArgs: new Map(), extraReturnTypes: new Map(), varRecvChains: new Map(), concreteCtorVars: new Map(), aliases, hasAngle, hasNew, hasThis };
-    if (hasAngle || hasNew || hasThis || src.includes("=")) visitTsExtrasNode(root, "", null, ctx, state);
-    return {
-        varTypeArgs: state.varTypeArgs, extraReturnTypes: state.extraReturnTypes, varRecvChains: state.varRecvChains, concreteCtorVars: state.concreteCtorVars,
-        tsAliases: aliases, pendingExportedNames, pendingDefaultExportNames,
-        _tsHasAngle: hasAngle, _tsHasNewOrThis: hasNew || hasThis,
-    };
-}
-
-function tsCollectNodeExtras(node, desc, ctx) {
-    const extras = {};
-    if (ctx._tsHasAngle !== false) {
-        const tp = node.childForFieldName("type_parameters") ?? node.namedChildren.find((c) => c.type === "type_parameters");
-        const typeParams = tp ? tp.namedChildren.filter((p) => p.type === "type_parameter")
-            .map((p) => p.childForFieldName("name")?.text ?? p.namedChildren.find((c) => c.type === "type_identifier")?.text).filter(Boolean) : [];
-        if (typeParams.length) extras.typeParams = typeParams;
-    }
-    if (ctx._tsHasNewOrThis === false) return extras;
-    const boundRet = ctx.bindings.getNodeReturnType?.(node);
-    const fnNode = (desc.kind === DEF_KIND.FUNCTION || desc.kind === DEF_KIND.METHOD) && (!boundRet || boundRet === "this")
-        ? ((node.type === "variable_declarator" || node.type === "public_field_definition") ? node.childForFieldName("value") : node) : null;
-    if (!fnNode) return extras;
-    if (isThisReturnAnnotation(fnNode) && ctx.enclosingClass) {
-        extras.returnType = ctx.enclosingClass;
-    } else if (!boundRet) {
-        const body = fnNode.childForFieldName("body");
-        if (body && (!ctx.source || ctx.source.slice(body.startIndex, body.endIndex).includes("return"))) {
-            const inferred = tsInferReturnTypeFromBody(body, ctx.enclosingClass, ctx.tsAliases ?? null);
-            if (inferred) extras.returnType = inferred;
-        }
-    }
-    return extras;
+    return { pendingExportedNames, pendingDefaultExportNames };
 }
 
 function isTsStatementTypeKeyword(node, keyword) {
@@ -446,7 +272,7 @@ function unwrapTsReactHocFn(value) {
 
 function collectDestructuredPatternIdents(pat, out = []) {
     if (!pat) return out;
-    if (pat.type === "identifier" || pat.type === "shorthand_property_identifier_pattern") { out.push(pat.text); return out; }
+    if (pat.type === "identifier" || pat.type === "shorthand_property_identifier_pattern") { out.push(pat); return out; }
     if (pat.type === "assignment_pattern" || pat.type === "object_assignment_pattern") return collectDestructuredPatternIdents(pat.childForFieldName("left") ?? pat.namedChild(0), out);
     if (pat.type === "pair_pattern") return collectDestructuredPatternIdents(pat.childForFieldName("value"), out);
     if (pat.type === "object_pattern" || pat.type === "array_pattern" || pat.type === "rest_pattern") {
@@ -554,48 +380,7 @@ function describeTs(node, ctx) {
     const name = mapped ? node.childForFieldName("name")?.text : null;
     if (!name) return null;
     const body = node.childForFieldName("body") ?? (t === "type_alias_declaration" ? node.childForFieldName("value") : null);
-    return { name, kind: mapped, headerEnd: body ? body.startIndex : node.endIndex, hashNode: node };
-}
-
-function readMemberChain(expr, unwrap = false, depth = 0) {
-    const cur = unwrap ? unwrapAwaitExpr(expr) : expr;
-    if (!cur || depth > MAX_MEMBER_CHAIN_DEPTH) return undefined;
-    if (cur.type === "this" || cur.type === "super") return cur.type;
-    if (cur.type === "identifier") return cur.text;
-    if (cur.type === "member_expression") {
-        const inner = readMemberChain(cur.childForFieldName("object"), unwrap, depth + 1);
-        const prop = cur.childForFieldName("property")?.text;
-        return inner && prop ? `${inner}.${prop}` : undefined;
-    }
-    return undefined;
-}
-
-function tsCalleeName(node, ctx) {
-    if (node.type === "new_expression") {
-        const ctor = node.childForFieldName("constructor");
-        if (ctor?.type === "identifier") return { name: ctor.text, viaMember: false, kinds: ["class", "function"], siteNode: ctor };
-        if (ctor?.type === "member_expression") {
-            const prop = ctor.childForFieldName("property");
-            return prop ? { name: prop.text, viaMember: true, receiver: readMemberChain(ctor.childForFieldName("object")), kinds: ["class", "function"], siteNode: prop } : null;
-        }
-        return null;
-    }
-    const fn = node.childForFieldName("function");
-    if (!fn) return null;
-    if (fn.type === "identifier") return { name: fn.text, viaMember: false, siteNode: fn };
-    if (fn.type !== "member_expression") return null;
-    const p = fn.childForFieldName("property") ?? fn.namedChildren.at(-1);
-    if (!p) return null;
-    const obj = fn.childForFieldName("object");
-    const receiver = readMemberChain(obj);
-    if (receiver) {
-        const isConcrete = Boolean(ctx.concreteCtorVars && scopedLookup(ctx.concreteCtorVars, ctx.scope, receiver));
-        return { name: p.text, viaMember: true, receiver, siteNode: p, ...(receiver === "super" || isConcrete ? { isSuper: true } : {}) };
-    }
-    return {
-        name: p.text, viaMember: true, recvChain: (obj ? buildRecvChainFromExpr(obj, ctx, tsJsSpec) : null) ?? undefined,
-        siteNode: p, ...(unwrapAwaitExpr(obj)?.type === "new_expression" ? { isSuper: true } : {}),
-    };
+    return { name, kind: mapped, headerEnd: body ? body.startIndex : node.endIndex, hashNode: node, declaration: /_signature$/.test(t) };
 }
 
 function emitTsExportEdges(node, ctx, edges) {
@@ -639,17 +424,6 @@ function emitTsExportEdges(node, ctx, edges) {
     }
 }
 
-function emitTypeIdentifierRefs(rootNode, ctx, edges) {
-    const walk = (t) => {
-        if (t.type === "type_identifier" && (t.text.length > 1 || ctx.importedSymbols.has(t.text))) {
-            const imp = ctx.importedSymbols.get(t.text);
-            if (!imp || !imp.isNamespace) pushRefEdge(edges, ctx, t.text, imp, t, imp?.typeOnly ? { typeOnly: true } : null);
-        }
-        for (const c of t.namedChildren ?? []) walk(c);
-    };
-    walk(rootNode);
-}
-
 function emitTsSpecialStatementEdges(node, ctx, edges) {
     if (node.type === "export_statement") { emitTsExportEdges(node, ctx, edges); return true; }
     if (node.type === "assignment_expression" && ctx.enclosingKind === null) {
@@ -669,25 +443,6 @@ function emitTsSpecialStatementEdges(node, ctx, edges) {
                 }
             }
         }
-    }
-    if (node.type === "jsx_opening_element" || node.type === "jsx_self_closing_element") {
-        const nameNode = node.childForFieldName("name");
-        if (nameNode?.type === "identifier" && /^[A-Z]/.test(nameNode.text)) {
-            pushRefEdge(edges, ctx, nameNode.text, ctx.importedSymbols.get(nameNode.text), node);
-        } else if (nameNode?.type === "member_expression") {
-            const obj = nameNode.childForFieldName("object");
-            const prop = nameNode.childForFieldName("property");
-            if (obj?.type === "identifier" && prop) {
-                const imp = ctx.importedSymbols.get(obj.text);
-                edges.push(withSite({ source: ctx.parentId, relation: "references", name: prop.text, ...(imp?.specifier ? { specifier: imp.specifier } : {}), file: ctx.rel }, node));
-            }
-        }
-        return true;
-    }
-    if (node.type === "type_arguments") { emitTypeIdentifierRefs(node, ctx, edges); return true; }
-    if (node.type === "type_annotation" && (node.parent?.type === "variable_declarator" || node.parent?.type === "public_field_definition")) {
-        emitTypeIdentifierRefs(node, ctx, edges);
-        return true;
     }
     return false;
 }
@@ -791,47 +546,7 @@ export const tsJsSpec = {
             if (spec) edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, typeOnly: true, ...(m[1].toLowerCase() === "types" ? { optionalSubmodule: true } : {}), file: ctx.rel }, i + 1));
         }
     },
-    collectNodeExtras: tsCollectNodeExtras,
-    extractHeritage(node, classId, ctx) {
-        const edges = [];
-        const heritage = node.namedChildren.find((c) => c.type === "class_heritage");
-        const directExtends = node.namedChildren.find((c) => c.type === "extends_type_clause");
-        for (const clause of [...(heritage?.namedChildren ?? []), ...(directExtends ? [directExtends] : [])]) {
-            const relation = clause.type === "implements_clause" ? "implements" : (clause.type === "extends_clause" || clause.type === "extends_type_clause") ? "extends" : null;
-            if (!relation) continue;
-            for (const t of clause.namedChildren) {
-                const n = t.type === "generic_type" ? t.childForFieldName("name") : t;
-                const name = (n?.type === "identifier" || n?.type === "type_identifier") ? n.text
-                    : n?.type === "member_expression" ? n.childForFieldName("property")?.text
-                        : n?.type === "nested_type_identifier" ? n.namedChildren.findLast((c) => c.type === "type_identifier")?.text : null;
-                if (name) edges.push(withSite({ source: classId, relation, name, file: ctx.rel }, t));
-            }
-        }
-        return edges;
-    },
-    extractDefEdges(node, sourceId, ctx) {
-        const edges = [];
-        const decorators = node.namedChildren.filter((c) => c.type === "decorator");
-        if (node.parent?.type === "export_statement") for (const c of node.parent.namedChildren) if (c.type === "decorator") decorators.push(c);
-        for (let prev = node.previousNamedSibling; prev?.type === "decorator"; prev = prev.previousNamedSibling) decorators.push(prev);
-        for (const c of decorators) {
-            const expr = c.namedChildren[0];
-            const fn = expr?.type === "call_expression" ? expr.childForFieldName("function") : expr;
-            const name = fn?.type === "identifier" ? fn.text : fn?.type === "member_expression" ? fn.childForFieldName("property")?.text : null;
-            if (name) {
-                const imp = ctx.importedSymbols.get(name);
-                edges.push(withSite({ source: sourceId, relation: "references", name: imp ? (imp.isDefault ? name : imp.name) : name, ...(imp?.specifier ? { specifier: imp.specifier } : {}), file: ctx.rel }, c));
-            }
-        }
-        return edges;
-    },
     handleCustomWalk(node, ctx, out, edges, minted) {
-        if (node.type === "decorator") {
-            const expr = node.namedChildren[0];
-            const args = expr?.type === "call_expression" ? expr.childForFieldName("arguments") : null;
-            if (args) ctx.walkFn(args, ctx, out, edges, minted);
-            return true;
-        }
         if (node.type === "variable_declarator" && node.parent?.parent?.type === "export_statement") {
             const nameNode = node.childForFieldName("name");
             const val = node.childForFieldName("value");
@@ -841,8 +556,8 @@ export const tsJsSpec = {
                 const bh = contentHash(raw);
                 for (const ident of collectDestructuredPatternIdents(nameNode)) {
                     pushSyntheticNode(out, edges, minted, ctx, {
-                        name: ident, kind: /^[A-Z][A-Z0-9_]*$/.test(ident) ? "constant" : "variable",
-                        node, signature: ident, exported: true, bodyHash: bh,
+                        name: ident.text, nameNode: ident, kind: /^[A-Z][A-Z0-9_]*$/.test(ident.text) ? "constant" : "variable",
+                        node, signature: ident.text, exported: true, bodyHash: bh,
                     });
                 }
                 if (val) ctx.walkFn(val, ctx, out, edges, minted);
@@ -858,49 +573,4 @@ export const tsJsSpec = {
     },
     emitSpecialStatementEdges: emitTsSpecialStatementEdges,
     onCallNode: emitTsCallExtras,
-    emitMemberRefEdge(node, ctx, edges) {
-        if (node.type !== "member_expression") return;
-        const p = node.parent;
-        if ((p?.type === "call_expression" && p.childForFieldName("function")?.id === node.id) || (p?.type === "assignment_expression" && p.childForFieldName("left")?.id === node.id)) return;
-        const propNode = node.childForFieldName("property");
-        if (propNode?.type !== "property_identifier") return;
-        const receiver = readMemberChain(node.childForFieldName("object"));
-        if (!receiver) return;
-        const recvType = resolveReceiverType(receiver, ctx, tsJsSpec);
-        const recvDefaultImp = recvType ? ctx.importedSymbols.get(recvType) : undefined;
-        const { factoryName, factorySpec, factoryOwner, factoryIsDefault } = resolveCallFactoryMeta(!recvType ? resolveRecvFactory(receiver, ctx) : undefined, ctx);
-        const { nsImported, nsSpec, nsFallbackSpec, subModule } = resolveCallNamespaceMeta({ viaMember: true, receiver }, recvType, ctx);
-        const recvTypeArgs = recvType ? resolveReceiverTypeArgs(receiver, ctx) : undefined;
-        if (!recvType && !factoryName && !nsSpec) return;
-        edges.push(withSite({
-            source: ctx.parentId, relation: "references", name: propNode.text, viaMember: true, file: ctx.rel,
-            ...(recvType ? { recvType } : {}), ...(recvTypeArgs?.length ? { recvTypeArgs } : {}),
-            ...(recvDefaultImp?.isDefault ? { recvSpecifier: recvDefaultImp.specifier, recvIsDefault: true } : {}),
-            ...(nsSpec ? { specifier: nsSpec } : {}), ...(nsFallbackSpec ? { fallbackSpecifier: nsFallbackSpec } : {}),
-            ...(subModule ? { subModule } : {}),
-            ...(factoryName ? { factoryName } : {}), ...(factorySpec ? { factorySpecifier: factorySpec } : {}),
-            ...(factoryOwner ? { factoryOwner } : {}), ...(factoryIsDefault ? { factoryIsDefault: true } : {}),
-            ...(nsImported?.typeOnly ? { typeOnly: true } : {}),
-        }, propNode));
-    },
-    calleeName: tsCalleeName,
-    unwrapChainExpr(expr) {
-        const cur = unwrapAwaitExpr(expr);
-        if (cur?.type !== "call_expression") return null;
-        const fn = cur.childForFieldName("function");
-        if (fn?.type === "identifier") return { name: fn.text, viaMember: false };
-        if (fn?.type === "member_expression") {
-            const prop = fn.childForFieldName("property") ?? fn.namedChildren.at(-1);
-            const obj = fn.childForFieldName("object");
-            return prop && obj ? { name: prop.text, viaMember: true, receiverExpr: obj } : null;
-        }
-        return null;
-    },
-    unwrapCtorExpr(expr, ctx) {
-        const nt = tsNewTypeInfo(expr, ctx?.tsAliases ?? null, true);
-        if (!nt?.type) return null;
-        const imp = ctx.importedSymbols.get(nt.type);
-        return { typeName: imp ? (imp.isDefault ? nt.type : imp.name) : nt.type, typeArgs: nt.typeArgs ?? [] };
-    },
-    receiverExprName: (expr) => readMemberChain(expr, true) ?? null,
 };

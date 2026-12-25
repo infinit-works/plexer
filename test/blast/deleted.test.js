@@ -38,6 +38,12 @@ const PYTHON = {
     "shop/app.py": "from .price import cost as price_of, Rate\nfrom . import price\n\ndef main():\n    return price_of(2)\n\ndef other():\n    return price.cost(2)\n\ndef apply(rate: Rate):\n    return rate.apply(2)\n\ndef own(cost):\n    return cost(2)\n",
 };
 
+const TYPESCRIPT = {
+    "src/price.ts": "export class Rate {\n  apply(base: number) { return base; }\n  zone() { return 1; }\n}\nexport const cost = (base: number) => base;\nexport function tax(base: number) { return base; }\nexport interface Options { fast: boolean }\n",
+    "src/index.ts": "export { cost as priceOf } from './price';\nexport * from './price';\n",
+    "src/app.ts": "import { cost, Rate } from './price';\nimport * as price from './price';\nimport type { Options } from './price';\nexport function main() { return cost(2); }\nexport function other() { return price.cost(2); }\nexport function apply(rate: Rate) { return rate.apply(2); }\nexport function own(cost: (n: number) => number) { return cost(2); }\nexport function start(options: Options) { return options; }\n",
+};
+
 describe("users of a deleted definition", () => {
     const cases = [
         ["a Go function", GO, "price/price.go", GO["price/price.go"].replace(/func Cost.*\n/, ""), ["main.go", "main.go#main", "price/total.go#Total"]],
@@ -45,6 +51,9 @@ describe("users of a deleted definition", () => {
         ["a Go method", GO, "price/price.go", GO["price/price.go"].replace(/func \(r Rate.*\n/, ""), ["main.go", "main.go#apply"]],
         ["a Python function", PYTHON, "shop/price.py", PYTHON["shop/price.py"].replace(/def cost.*\n.*\n/, ""), ["shop/app.py", "shop/app.py#main", "shop/app.py#other"]],
         ["a Python method", PYTHON, "shop/price.py", PYTHON["shop/price.py"].replace(/ +def apply.*\n.*\n/, ""), ["shop/app.py", "shop/app.py#apply"]],
+        ["a TypeScript function", TYPESCRIPT, "src/price.ts", TYPESCRIPT["src/price.ts"].replace(/export const cost.*\n/, ""), ["src/app.ts", "src/app.ts#main", "src/app.ts#other", "src/index.ts"]],
+        ["a TypeScript method", TYPESCRIPT, "src/price.ts", TYPESCRIPT["src/price.ts"].replace(/ +apply.*\n/, ""), ["src/app.ts", "src/app.ts#apply", "src/index.ts"]],
+        ["a TypeScript type", TYPESCRIPT, "src/price.ts", TYPESCRIPT["src/price.ts"].replace(/export interface.*\n/, ""), ["src/app.ts", "src/app.ts#start", "src/index.ts"]],
     ];
     for (const [name, files, file, text, expected] of cases) {
         test(name, async (t) => assert.deepEqual(await usersAfter(t, files, file, text), expected));

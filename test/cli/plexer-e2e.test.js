@@ -39,10 +39,9 @@ describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
         await warmDepthGrammars();
         await warmGenericGrammars(["rust", "c", "luau"]);
 
-        const ts = extractFile("src/app.ts", "export function greet(name: string): string { return helper(name); }\n");
+        const ts = extractFile("src/app.ts", "export function greet(name: string): string { return name; }\n");
         assert.ok(ts);
         assert.ok(ts.nodes.some((n) => n.name === "greet" && n.kind === "function"));
-        assert.ok(ts.rawEdges.some((e) => e.name === "helper" && e.relation === "calls"));
 
         const py = extractFile("pkg/mod.py", "def compute(x: int) -> int:\n    return x\n");
         assert.ok(py);

@@ -3,8 +3,9 @@
  * use of a name. Local variables disappear: a use of `x` becomes the term of the value that `x` holds there.
  *
  * A language is a table:
- *   scopes      node type → "class", "function" or "block"
+ *   scopes      node type → "class", "function", "module" or "block"
  *   names       node types that name something by themselves
+ *   typeNames   those of `names` that only name types, where a type and a value can share a name
  *   access      node type → [field of the object, field of the member name]
  *   calls       node type → field of the called expression
  *   carriers    node type → field of the expression that is called when the node is, as in `Box[int](1)`
@@ -15,7 +16,9 @@
  *   skip        node types without uses, such as imports
  *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit
  *   sourceOf    (node) → the definition that the uses in a node belong to, such as the function below a decorator
+ *   declaredType  (function node) → the function type that is declared for it elsewhere, as in `const run: Handler = …`
  *   returned    (function node) → the nodes of the values it returns, for a function without a declared result
+ *   hasExports       whether another file sees only what this one exports
  *   implicitSelf     whether a bare name can be a member of the enclosing class
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
  */
@@ -61,8 +64,9 @@ class Scope {
 function lookup(name, from, position, sharesNames) {
     let isOuter = false;
     for (let scope = from; scope; scope = scope.parent) {
-        const bindings = scope.kind === "class" && scope !== from ? undefined : scope.names.get(name);
-        if (bindings) {
+        let bindings = scope.names.get(name);
+        if (bindings && scope.kind === "class" && scope !== from) bindings = bindings.filter((b) => b.isTypeParameter);
+        if (bindings?.length) {
             const known = isOuter ? bindings.at(-1) : bindings.findLast((b) => b.start <= position);
             if (known) return known;
             if (sharesNames || scope.kind === "module") return bindings[0];
@@ -77,11 +81,11 @@ class Declare {
     constructor(collector) { this.collector = collector; }
 
     /** `value` gets the terms of the file and returns the term of the variable. */
-    variable(name, value = UNKNOWN, { isTyped = false } = {}) {
+    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
-        scope.bind(name.text, { start: name.startIndex, value, isTyped, scope, suffix: this.collector.definitions.byName.get(name) });
+        scope.bind(name.text, { start: name.startIndex, value, isTyped, isTypeParameter, scope, suffix: this.collector.definitions.byName.get(name) });
     }
 
     /** The function writes to the variable of the module, as after `global` in Python. */
@@ -107,7 +111,7 @@ class Declare {
 
     typeParameter(name, bound = UNKNOWN) {
         if (!name) return;
-        this.variable(name, (t) => t.param(name.text, bound(t)));
+        this.variable(name, (t) => t.param(name.text, bound(t)), { isTypeParameter: true });
         this.typeParameters([name.text]);
     }
 
@@ -131,9 +135,14 @@ class Declare {
 
     /** The use of a name that `terms` can't work out from its place in the tree, such as a key in a literal. */
     use(name, value) {
-        this.collector.declared.add(name);
         this.collector.pending.push({ node: name, name, value, source: this.source, isType: false });
     }
+
+    /** A name that other files can import. */
+    export(name, value) { (this.scope.exports ??= []).push([name, value]); }
+
+    /** A way to call the values of a type, such as `(event: Event): void` in an interface. */
+    signature(scope, value) { (scope.signatures ??= []).push(value); }
 
     /** The type that the enclosing definition is another name for. */
     alias(value) { this.scope.alias = value; }
@@ -208,7 +217,7 @@ class Collector extends Terms {
 
     read(node) {
         const { language } = this, access = language.access[node.type];
-        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex);
+        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex, language.typeNames?.has(node.type));
         if (access) return this.get(this.of(node.childForFieldName(access[0])), node.childForFieldName(access[1])?.text);
         return language.terms[node.type]?.(node, this) ?? null;
     }
@@ -216,22 +225,22 @@ class Collector extends Terms {
     /** A value of the type that a type annotation names. */
     type(node) { return this.instance(this.of(node)); }
 
-    named(name, scope, position) {
+    named(name, scope, position, isType) {
         const binding = this.lookup(name, scope, position);
         if (binding) {
-            const known = this.bound(binding);
+            const known = this.bound(binding, isType);
             // `try: import x` and then `x = None`.
-            return known === null && binding.scope.kind === "module" && this.imports.has(name) ? this.name(name) : known;
+            return known === null && binding.scope.kind === "module" && this.imports.has(name) ? this.name(name, isType) : known;
         }
-        const free = this.language.builtins.has(name) ? this.literal() : this.name(name);
+        const free = this.language.builtins.has(name) ? this.literal() : this.name(name, isType);
         if (!this.language.implicitSelf) return free;
         const members = [];
         for (let owner = scope.enclosingClass; owner; owner = owner.parent?.enclosingClass) members.push(this.get(this.self(owner), name));
         return this.first([...members, free]);
     }
 
-    bound(binding) {
-        if (binding.suffix !== undefined) return this.def(binding.suffix);
+    bound(binding, isType) {
+        if (binding.suffix !== undefined) return this.def(binding.suffix, isType);
         if (binding.term === undefined) {
             binding.term = null;
             binding.term = binding.value(this);
@@ -242,7 +251,9 @@ class Collector extends Terms {
     self(scope) {
         const owner = scope?.enclosingClass;
         if (!owner) return null;
-        return owner.suffix === undefined ? owner.self?.(this) ?? null : this.add(["self", owner.suffix]);
+        // An anonymous class has at least the members of its parent.
+        const known = () => owner.self?.(this) ?? this.instance(owner.parents?.[0].value(this));
+        return owner.suffix === undefined ? known() : this.add(["self", owner.suffix]);
     }
 
     class(scope) {
@@ -253,6 +264,12 @@ class Collector extends Terms {
     super(scope) {
         const suffix = scope?.enclosingClass?.suffix;
         return suffix === undefined ? null : this.add(["super", suffix]);
+    }
+
+    /** The definition at a node, or the signature of a function that has none. */
+    definition(node) {
+        const suffix = this.definitions.byDeclaration.get(this.language.definitionOf?.(node) ?? node);
+        return suffix === undefined ? node.opens?.kind === "function" ? this.signature(node.opens) : null : this.def(suffix);
     }
 
     signature(scope) { return this.function(this.params(scope), this.result(scope)); }
@@ -272,17 +289,23 @@ class Collector extends Terms {
     facts() {
         const facts = new Map(), of = (suffix) => facts.get(suffix) ?? facts.set(suffix, {}).get(suffix);
         const set = (suffix, key, value) => { if (value != null && value?.length !== 0) of(suffix)[key] ??= value; };
-        const known = this.scopes.filter((scope) => scope.suffix !== undefined);
+        const known = this.scopes.filter((scope) => scope.suffix !== undefined), functions = new Set(known.filter((s) => s.kind === "function").map((s) => s.suffix));
         for (const scope of known.filter((s) => s.kind === "function")) {
             set(scope.suffix, "type", this.result(scope));
             if (scope.params.length) set(scope.suffix, "params", this.params(scope));
             set(scope.suffix, "home", scope.home?.(this));
+            set(scope.suffix, "signature", this.of(this.language.declaredType?.(scope.node)));
         }
         for (const scope of known.filter((s) => s.kind !== "function")) {
             set(scope.suffix, "typeParams", scope.typeParams);
             set(scope.suffix, "parents", (scope.parents ?? []).map(({ value }) => value(this)).filter((t) => t != null));
             set(scope.suffix, "alias", scope.alias?.(this));
-            this.nameFacts(scope, scope.suffix, set, of);
+            set(scope.suffix, "signatures", scope.signatures?.map((value) => value(this)));
+            for (const [name, value] of scope.exports ?? []) {
+                const term = value(this);
+                if (term != null) keep(of(scope.suffix).exports ??= {}, name, term);
+            }
+            this.nameFacts(scope, set, of, functions);
         }
         for (const { owner, name, value } of this.fields) {
             if (owner.suffix === undefined) continue;
@@ -296,13 +319,13 @@ class Collector extends Terms {
     }
 
     /** Variables of a module or a class: a fact of their own definition, or a field of the module or class. */
-    nameFacts(scope, suffix, set, of) {
+    nameFacts(scope, set, of, functions) {
         for (const [name, bindings] of scope.names) {
             const binding = bindings.findLast((b) => b.isTyped) ?? bindings.at(-1);
             if (binding.isDefinition) continue;
             const term = binding.value(this);
-            if (binding.suffix !== undefined) set(binding.suffix, "type", term);
-            else if (term != null) keep(of(suffix).fields ??= {}, name, term);
+            if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
+            else if (term != null) keep(of(scope.suffix).fields ??= {}, name, term);
         }
     }
 

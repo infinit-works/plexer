@@ -88,7 +88,9 @@ export const go = {
         type_alias(node, declare) { go.declare.type_spec(node, declare); },
         keyed_element(node, declare) {
             const key = node.namedChildren[0]?.namedChildren[0];
-            if (key?.type === "identifier") declare.use(key, (t) => t.get(t.instance(literalType(node.parent, t)), key.text));
+            if (key?.type !== "identifier") return;
+            declare.label(key);
+            declare.use(key, (t) => t.get(t.instance(literalType(node.parent, t)), key.text));
         },
     },
 

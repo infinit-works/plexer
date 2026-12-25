@@ -18,6 +18,7 @@ import { getWarmedWasmGrammar, inspectSyntaxErrorsSync, warmAstGuardGrammars } f
 import { extractGeneric, parseWasm, warmGenericGrammars } from "../../src/graph/generic.js";
 import { extractFile, warmDepthGrammars } from "../../src/graph/extract.js";
 import { extractContainer, warmContainerGrammars } from "../../src/graph/container.js";
+import { outsideNames } from "../../src/graph/types/names.js";
 import { languageLabelOf, languageOf } from "../../src/graph/languages.js";
 import { DEFAULT_PARSE_TIMEOUT_MS, formatParseTimeoutWarning, parseTreeWithTimeout, resolveParseTimeoutMs } from "../../src/graph/parse-timeout.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
@@ -816,12 +817,15 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             "  }",
             "}",
         ].join("\n"), "tsx");
-        assert.ok(tsx.rawEdges.some((e) => e.relation === "references" && e.name === "Header"), "same-file JSX <Header />");
-        assert.ok(tsx.rawEdges.some((e) => e.relation === "references" && e.name === "LocalCard" && e.specifier === "./card"), "imported JSX <LocalCard />");
-        assert.ok(tsx.rawEdges.some((e) => e.relation === "references" && e.name === "Btn" && e.specifier === "./ns"), "member JSX <Ns.Btn />");
-        assert.ok(tsx.rawEdges.some((e) => e.relation === "references" && e.name === "Component"), "@Decorator reference");
-        assert.ok(tsx.rawEdges.some((e) => e.relation === "extends" && e.name === "Component"), "qualified extends React.Component");
-        assert.ok(tsx.rawEdges.some((e) => e.relation === "calls" && e.name === "Repo"), "TS new Repo() constructor edge");
+        const linksOf = ({ nodes, rawEdges }) => resolveEdges(nodes, rawEdges).map((e) => `${e.relation} ${e.source.split("#")[1]} -> ${e.target.split("#")[1]}`);
+        const namesOf = ({ rawEdges }) => rawEdges.flatMap((e) => (e.types ? [...outsideNames(e)] : []));
+        const tsxLinks = linksOf(tsx), tsxNames = namesOf(tsx);
+        assert.ok(tsxLinks.includes("references Panel.render -> Header"), "same-file JSX <Header />");
+        assert.ok(tsxLinks.includes("references Panel -> Component"), "@Decorator reference");
+        assert.ok(tsxNames.some((e) => e.relation === "references" && e.name === "LocalCard" && e.specifier === "./card"), "imported JSX <LocalCard />");
+        assert.ok(tsxNames.some((e) => e.relation === "references" && e.name === "Btn" && e.specifier === "./ns"), "member JSX <Ns.Btn />");
+        assert.ok(tsxNames.some((e) => e.relation === "extends" && e.name === "Component"), "qualified extends React.Component");
+        assert.ok(tsxNames.some((e) => e.relation === "calls" && e.name === "Repo"), "TS new Repo() constructor edge");
 
         const cjs = extractFile("src/reset.js", [
             "const helper = require('./helper').validate;",
@@ -831,7 +835,9 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
         ].join("\n"), "typescript");
         assert.ok(cjs.nodes.some((n) => n.name === "VERSION" && n.exported), "exports.VERSION constant node");
         assert.ok(cjs.nodes.some((n) => n.name === "send" && n.exported), "module.exports = { send } marks exported");
-        assert.ok(cjs.rawEdges.some((e) => e.relation === "calls" && e.name === "validate" && e.specifier === "./helper"), "chained require().prop");
+        const chained = [["src/helper.js", "exports.validate = function () {};"], ["src/reset.js", "const helper = require('./helper').validate;\nfunction send(uid) { return helper(uid); }"]]
+            .map(([path, code]) => extractFile(path, code, "typescript"));
+        assert.ok(linksOf({ nodes: chained.flatMap((f) => f.nodes), rawEdges: chained.flatMap((f) => f.rawEdges) }).includes("calls send -> validate"), "chained require().prop");
 
         // 2. Python
         const py = extractFile("pkg/proc.py", [
@@ -847,7 +853,6 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
         ].join("\n"), "python");
         assert.ok(py.nodes.some((n) => n.name === "MAX_RETRIES" && n.kind === "constant"));
         assert.ok(py.nodes.some((n) => n.name === "ProcId" && n.kind === "type"));
-        const linksOf = ({ nodes, rawEdges }) => resolveEdges(nodes, rawEdges).map((e) => `${e.relation} ${e.source.split("#")[1]} -> ${e.target.split("#")[1]}`);
         const pyLinks = linksOf(py);
         assert.ok(pyLinks.includes("extends GUIProcess -> BaseProc"));
         assert.ok(py.rawEdges.some((e) => e.relation === "imports" && e.specifier === ".sub"));
@@ -922,8 +927,10 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             "</script>",
         ].join("\n"), "vue");
         assert.ok(vue.nodes.some((n) => n.name === "save" && n.span === "L6-L6"), "preserves exact script span");
-        assert.ok(vue.rawEdges.some((e) => e.relation === "references" && e.name === "UserCard" && e.specifier === "./UserCard.vue"));
-        assert.ok(vue.rawEdges.some((e) => e.relation === "calls" && e.name === "save"));
+        const card = extractContainer("components/UserCard.vue", "<template><b /></template>", "vue");
+        const links = resolveEdges([...vue.nodes, ...card.nodes], vue.rawEdges).map((e) => `${e.relation} ${e.target} ${e.line ?? e.sites}`);
+        assert.ok(links.includes("references components/UserCard.vue 2"), String(links));
+        assert.ok(links.includes("calls components/Page.vue#save 2"), String(links));
     });
 
     await t.test("Generic 15 existing + 9 new WASM languages", () => {

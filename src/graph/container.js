@@ -1,8 +1,8 @@
-import { spanRange } from "../util/spans.js";
 import { contentHash } from "../util/id.js";
-import { extractFile, mintId, warmDepthGrammars } from "./extract.js";
+import { extractFile, warmDepthGrammars } from "./extract.js";
 import { astLine, withSite } from "./extract/core.js";
 import { loadWasmLanguage, parsePlain } from "./generic.js";
+import { USE } from "./types/collect.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { CONTAINER_LANGS, containerExtensions, containerLangOf } from "./languages.js";
 
@@ -13,7 +13,6 @@ const NON_JS_SCRIPT_TYPES = new Set(["application/ld+json", "application/json", 
 const WEB_ASSET_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|wasm)$/i;
 const CODE_SCRIPT_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 const ASSET_LINK_RELS = new Set(["stylesheet", "icon", "shortcut", "apple-touch-icon", "manifest", "preload", "modulepreload", "prefetch", "mask-icon"]);
-const TEMPLATE_KEYWORDS = new Set(["true", "false", "null", "undefined", "this", "event", "arguments", "typeof", "instanceof", "return", "new", "if", "else", "for", "of", "in", "let", "const", "var", "await", "async", "slot", "component", "template"]);
 const TEMPLATE_EXPR_NODE_TYPES = new Set(["raw_text_expr", "attribute_js_expr", "interpolation", "html_interpolation"]);
 
 export async function warmContainerGrammars(langNames) {
@@ -26,13 +25,6 @@ export async function warmContainerGrammars(langNames) {
         if (language) loaded.set(name, language);
     }
 }
-
-const shiftSpan = (span, lines) => { const r = spanRange(span); return r ? `L${r.start + lines}-L${r.end + lines}` : span; };
-const shiftEdgeSites = (edge, shift) => !shift ? edge : {
-    ...edge,
-    ...(typeof edge.line === "number" && Number.isFinite(edge.line) ? { line: edge.line + shift } : {}),
-    ...(Array.isArray(edge.sites) ? { sites: edge.sites.map((ln) => (typeof ln === "number" && Number.isFinite(ln) ? ln + shift : ln)) } : {}),
-};
 
 function readTagAttribute(tagNode, attrName) {
     const wanted = attrName.toLowerCase();
@@ -179,61 +171,61 @@ function collectContainerAssetLinks(node, source, rel, rawEdges) {
     for (let i = 0; i < (node.namedChildCount ?? 0); i++) collectContainerAssetLinks(node.namedChild(i), source, rel, rawEdges);
 }
 
-function collectTemplateMarkupEdges(root, rel, scriptSyms, rawEdges, importedByName = null) {
-    const symByName = new Map(), impByName = new Map(), edgeSitesByKey = new Map();
-    for (const s of scriptSyms) if (s.kind && s.name && !symByName.has(s.name)) symByName.set(s.name, s);
-    for (const [loc, info] of importedByName instanceof Map ? importedByName : []) {
-        if (info?.specifier && !impByName.has(loc)) impByName.set(loc, { name: info.isDefault ? loc : (info.name || loc), specifier: info.specifier, isDefault: info.isDefault, typeOnly: info.typeOnly });
-    }
-    for (const e of rawEdges) {
-        if ((e.relation === "references" || e.relation === "calls") && e.name && e.specifier && !impByName.has(e.name)) {
-            impByName.set(e.name, { name: e.name, specifier: e.specifier, isDefault: e.isDefault, typeOnly: e.typeOnly });
-        }
-    }
-    const pushRef = (name, relation, siteNode) => {
-        const imp = impByName.get(name), key = `${relation}\0${name}\0${imp?.specifier ?? ""}`, line = astLine(siteNode);
-        const existing = edgeSitesByKey.get(key);
-        if (existing) { if (line && !existing.sites.includes(line)) existing.sites.push(line); return; }
-        const base = imp?.specifier
-            ? { source: rel, relation, name: imp.name || name, specifier: imp.specifier, file: rel, ...(imp.isDefault ? { isDefault: true } : {}), ...(imp.typeOnly ? { typeOnly: true } : {}) }
-            : symByName.has(name) ? { source: rel, relation, name, file: rel, sameFileOnly: true } : null;
-        if (!base) return;
-        const edge = withSite(base, line);
-        edge.sites ??= [];
-        edgeSitesByKey.set(key, edge);
-        rawEdges.push(edge);
+/**
+ * Adds what the markup uses of the scripts: `<UserCard>`, `{{ cart.total() }}` and `@click="save"`. `names` are the
+ * definitions of the scripts.
+ */
+function collectTemplateUses(root, types, names) {
+    const uses = (types.uses[""] ??= []), known = new Set(), variables = types.defs[""]?.fields ?? {};
+    const add = (term) => types.terms.push(term) - 1;
+    const use = (text, isCall, node) => {
+        const [first, ...members] = text.split("."), isDefinition = names.has(first);
+        let term = isDefinition || Object.hasOwn(types.imports, first) ? add([isDefinition ? "def" : "name", first]) : null;
+        const record = (isLast, isMember) => {
+            const flags = (isLast && isCall ? USE.CALL : 0) | (isMember ? USE.MEMBER : 0), key = `${astLine(node)} ${flags} ${text}`;
+            if (!known.has(key)) uses.push(astLine(node), flags, term);
+            known.add(key);
+        };
+        if (term !== null) record(members.length === 0, false);
+        else if (Object.hasOwn(variables, first)) term = variables[first];
+        else return;
+        members.forEach((member, i) => {
+            term = add(["get", term, member]);
+            record(i === members.length - 1, true);
+        });
     };
     const visit = (node) => {
-        if (!node || node.type === "script_element" || node.type === "style_element" || node.type === "frontmatter") return;
+        if (node.type === "script_element" || node.type === "style_element" || node.type === "frontmatter") return;
         if (node.type === "start_tag" || node.type === "self_closing_tag") {
-            const tagNode = node.namedChildren?.find((c) => c.type === "tag_name"), raw = tagNode?.text?.trim();
-            if (raw) {
-                const cand = raw.includes("-") ? raw.split("-").filter(Boolean).map((p) => p[0].toUpperCase() + p.slice(1)).join("")
-                    : raw.includes(".") ? raw.split(".")[0] : (/^[A-Z]/.test(raw) ? raw : null);
-                if (cand) pushRef(cand, "references", tagNode ?? node);
-            }
+            const tag = node.namedChildren.find((c) => c.type === "tag_name"), name = tag?.text.trim() ?? "";
+            if (name.includes("-")) use(name.replace(/(?:^|-)(\w)/g, (_all, letter) => letter.toUpperCase()), false, tag);
+            else if (/^[A-Z]|\./.test(name)) use(name.split(".")[0], false, tag);
         }
-        const isDir = node.type === "attribute_value" && (node.parent?.parent?.type === "directive_attribute" || node.parent?.parent?.parent?.type === "directive_attribute");
-        if ((isDir || TEMPLATE_EXPR_NODE_TYPES.has(node.type)) && node.text) {
-            const dirNode = isDir ? (node.parent?.parent?.type === "directive_attribute" ? node.parent.parent : node.parent?.parent?.parent) : null;
-            const dirName = dirNode?.namedChildren?.find((c) => c.type === "directive_name" || c.type === "attribute_name")?.text
-                ?? dirNode?.text?.trimStart().split(/\s*=/, 1)[0]
-                ?? "";
-            const isEventDir = isDir && /^(?:@|v-on:|on:|on[A-Z]|\()/.test(dirName);
-            const stripped = stripJsStringLiterals(node.text);
-            const isSingleBare = /^\s*[A-Za-z_$][\w$]*\s*$/.test(stripped);
-            for (const m of stripped.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)(?:\s*(\()|\s*:(?!:))?/g)) {
-                if (!m[1] || TEMPLATE_KEYWORDS.has(m[1])) continue;
-                const isObjKey = !m[2] && m[0].trimEnd().endsWith(":");
-                if (isObjKey) continue;
-                if (symByName.has(m[1]) || impByName.has(m[1])) {
-                    pushRef(m[1], m[2] || (isSingleBare && isEventDir) ? "calls" : "references", node);
-                }
-            }
+        const directive = node.type === "attribute_value" ? [node.parent?.parent, node.parent?.parent?.parent].find((n) => n?.type === "directive_attribute") : null;
+        if (directive || TEMPLATE_EXPR_NODE_TYPES.has(node.type)) {
+            const code = stripJsStringLiterals(node.text), isHandler = directive && /^\s*(?:@|v-on:|on:|on[A-Z]|\()/.test(directive.text) && /^\s*[\w$.]+\s*$/.test(code);
+            for (const [, text, isCall] of code.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*)(?![\w$]|\s*:(?!:))\s*(\()?/g)) use(text.replaceAll("?", ""), Boolean(isCall || isHandler), node);
         }
-        for (let i = 0; i < (node.namedChildCount ?? 0); i++) visit(node.namedChild(i));
+        for (const child of node.namedChildren) visit(child);
     };
     visit(root);
+}
+
+/** The scripts of a file as one module: everything around them becomes blank, so each line keeps its number. */
+function scriptsOnly(source, blocks) {
+    let text = "", end = 0;
+    for (const { body } of blocks) {
+        text += source.slice(end, body.startIndex).replace(/[^\n]/g, " ") + source.slice(body.startIndex, body.endIndex);
+        end = body.endIndex;
+    }
+    return text;
+}
+
+/** An import such as `./logo.svg` in a script is a link to that file. A query such as `?component` makes it code. */
+function asAssetLink(edge) {
+    const [path, query = ""] = (edge.specifier ?? "").split("?");
+    const isAsset = edge.relation === "imports" && /^\.{0,2}\//.test(path) && WEB_ASSET_EXT_RE.test(path.split("#")[0]) && !/(?:^|&)(?:component|inline)(?:=|&|$)/i.test(query);
+    return isAsset ? { ...edge, relation: "asset_link", rawRef: edge.specifier, refKind: "script_asset_import" } : edge;
 }
 
 export function extractContainer(rel, source, lang = containerLangOf(rel)) {
@@ -244,37 +236,15 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const root = language ? parsePlain(language, source, failure) : null;
     if (failure.timeoutMs) warnings.push(formatParseTimeoutWarning(rel, failure.timeoutMs));
     if (root) {
-        const minted = new Set([rel]), templateImports = new Map();
-        for (const { body, innerLang } of extractScriptBlocks(root, langSpec)) {
-            const blockImports = new Map();
-            let inner;
-            try { inner = extractFile(rel, source.slice(body.startIndex, body.endIndex), innerLang, { includeImportedSymbols: blockImports }); }
-            catch (err) {
-                warnings.push(`script block parse failed in ${rel}: ${err instanceof Error ? err.message : String(err)}`);
-                continue;
-            }
-            for (const [k, v] of blockImports) if (!templateImports.has(k)) templateImports.set(k, v);
-            if (inner?.warning) warnings.push(inner.warning);
-            const [, ...symbols] = inner.nodes, shift = body.startPosition.row, renamed = new Map();
-            for (const node of symbols) {
-                const id = mintId(node.id, minted);
-                if (id !== node.id) renamed.set(node.id, id);
-                nodes.push({ ...node, id, span: shiftSpan(node.span, shift) });
-            }
-            for (const edge of inner.rawEdges) {
-                const src = renamed.get(edge.source) ?? edge.source;
-                const tgt = edge.targetId === undefined ? undefined : (renamed.get(edge.targetId) ?? edge.targetId);
-                const spec = typeof edge.specifier === "string" ? edge.specifier : "";
-                const [specPath, specQuery = ""] = spec.split("?");
-                const isVirtualModule = /(?:^|&)(?:component|inline)(?:=|&|$)/i.test(specQuery);
-                const isAsset = edge.relation === "imports" && !isVirtualModule && (spec.startsWith("./") || spec.startsWith("../") || spec.startsWith("/")) && WEB_ASSET_EXT_RE.test(specPath.split("#")[0]);
-                rawEdges.push(shiftEdgeSites({
-                    ...edge, source: src, ...(tgt === undefined ? {} : { targetId: tgt }),
-                    ...(isAsset ? { relation: "asset_link", rawRef: edge.specifier, refKind: "script_asset_import" } : {}),
-                }, shift));
-            }
+        const blocks = extractScriptBlocks(root, langSpec);
+        if (blocks.length) {
+            const script = extractFile(rel, scriptsOnly(source, blocks), blocks.some((b) => b.innerLang === "tsx") ? "tsx" : blocks[0].innerLang);
+            if (script.warning) warnings.push(script.warning);
+            nodes.push(...script.nodes.slice(1));
+            rawEdges.push(...script.rawEdges.map(asAssetLink));
+            const { types } = script.rawEdges.find((edge) => edge.types) ?? {};
+            if (types) collectTemplateUses(root, types, new Set(nodes.filter((node) => node.id === `${rel}#${node.name}`).map((node) => node.name)));
         }
-        collectTemplateMarkupEdges(root, rel, nodes, rawEdges, templateImports);
         collectContainerAssetLinks(root, source, rel, rawEdges);
     }
     nodes.unshift({

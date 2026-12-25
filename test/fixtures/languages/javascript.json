@@ -45,7 +45,10 @@
     { "relation": "imports", "source": { "path": "src/cjs-caller.cjs" }, "target": { "path": "src/esm-helper.mjs" } },
     { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "createPipeline" }, "callSiteLines": [4] },
     { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/cjs-core.cjs", "name": "send", "owner": "PipelineClient" }, "callSiteLines": [5] },
-    { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "normalizeKey" }, "callSiteLines": [5] }
+    { "relation": "calls", "source": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" }, "target": { "path": "src/esm-helper.mjs", "name": "normalizeKey" }, "callSiteLines": [5] },
+    { "relation": "references", "source": { "path": "src/cjs-caller.cjs" }, "target": { "path": "src/cjs-caller.cjs", "name": "runCjsEntry" } },
+    { "relation": "references", "source": { "path": "src/cjs-core.cjs" }, "target": { "path": "src/cjs-core.cjs", "name": "PipelineClient" } },
+    { "relation": "references", "source": { "path": "src/cjs-core.cjs" }, "target": { "path": "src/cjs-core.cjs", "name": "createPipeline" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/esm-caller.mjs", "name": "runEsmEntry" }, "target": { "path": "src/decoy.js", "name": "send", "owner": "DecoyClient" }, "reason": "untyped unknownObj.send() must not link to DecoyClient.send" },
