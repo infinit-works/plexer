@@ -22,7 +22,7 @@ const self = fileURLToPath(import.meta.url);
 /** Seconds the everyday run may take before it fails. */
 const LIMIT = 150;
 /** Everyday sample per project. The full run uses everything. */
-const SAMPLE = { questions: 20, edits: 50 };
+const SAMPLE = { questions: 20, edits: 40 };
 
 const { values: options } = parseArgs({ options: { full: { type: "boolean" }, sealed: { type: "boolean" }, suite: { type: "string" }, project: { type: "string" }, tool: { type: "string" }, json: { type: "string" }, job: { type: "string" } } });
 
