@@ -131,7 +131,7 @@ describe('Claude PreToolUse never changes, approves, or denies a call', () => {
         const ask = async (prompt, event = 'prompt') => dispatchHostEvent(event, { cwd: repo, session_id: `q-${Math.random()}`, prompt }, { captureStdout: true, sessionStore: newStore(), envFlags: {} });
         const answer = JSON.parse(await ask('How does checkout compute the invoice total? Name every function with line numbers. Do not edit any files.')).hookSpecificOutput.additionalContext;
         assert.match(answer, /`plexer explore` already ran on this question/);
-        assert.match(answer, /checkout {2}src\/cart\.js:L2-L2[\s\S]*→ computeInvoiceTotal {2}src\/billing\.js:L1-L3/);
+        assert.match(answer, /src\/cart\.js:L2-L2 {2}checkout[\s\S]*src\/billing\.js:L1-L3 {2}computeInvoiceTotal {2}← checkout, line 2/);
         for (const prompt of [
             'How do I center a div in CSS?',
             'How should we write a good commit message for the invoice?',

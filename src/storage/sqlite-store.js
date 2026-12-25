@@ -26,7 +26,7 @@ function loadNodeSqlite() {
 export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
-export const SQLITE_SCHEMA_VERSION = 4;
+export const SQLITE_SCHEMA_VERSION = 5;
 const GRAPH_RELATIONS_LIST = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",
@@ -88,6 +88,11 @@ CREATE TABLE IF NOT EXISTS graph_edges (
   target_path TEXT, confidence TEXT NOT NULL DEFAULT 'extracted', type_only INTEGER NOT NULL DEFAULT 0,
   sites_blob BLOB, meta_json TEXT, PRIMARY KEY (source, relation, target)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS search_docs (
+  id INTEGER PRIMARY KEY, node_id TEXT NOT NULL, path TEXT NOT NULL, length INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_search_docs_path ON search_docs(path);
+CREATE TABLE IF NOT EXISTS search_terms (term TEXT PRIMARY KEY, pairs BLOB NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS ask_docs (
   doc_id INTEGER PRIMARY KEY, node_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL,
   name TEXT NOT NULL, span TEXT NOT NULL, signature TEXT, summary TEXT, exported INTEGER NOT NULL,
@@ -116,7 +121,7 @@ CREATE INDEX IF NOT EXISTS idx_ask_embeddings_model ON ask_embeddings(model);
 ${WAVE1_ADDITIVE_TABLES_DDL}`;
 
 const DROP_TABLES_SQL = [
-    "ask_embeddings",
+    "ask_embeddings", "search_docs", "search_terms",
     "ask_doc_terms", "ask_term_postings", "ask_vocab", "ask_df", "ask_postings",
     "ask_docs", "graph_edges", "graph_nodes", "symbol_deps", "files", "meta",
 ].map((t) => `DROP TABLE IF EXISTS ${t};`).join("\n");

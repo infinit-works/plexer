@@ -1,0 +1,83 @@
+import '../helpers/surface-helpers.js';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { rank } from '../../src/ask/rank.js';
+import { updateSearchIndex, writeSearchIndex } from '../../src/ask/search-index.js';
+import { wordsOfFile } from '../../src/ask/words.js';
+import { loadGraphCached } from '../../src/context/graph-store.js';
+import { buildGraph } from '../../src/graph/build.js';
+import { getGraphIndex } from '../../src/graph/trace.js';
+import { closeSqliteStores, openSqliteStore, prepareStmt, withSqliteTransaction } from '../../src/storage/sqlite-store.js';
+
+describe('word index', () => {
+    let repo;
+    const write = (path, text) => { mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), text); };
+    const outDir = () => join(repo, 'plexer');
+    const rankIn = (question) => {
+        const idx = getGraphIndex(loadGraphCached(outDir()));
+        return rank(outDir(), question, { idx, nodeOf: (id) => idx.nodeById.get(id) }).ranked.map(({ node, score }) => [node.id, Number(score.toFixed(9))]);
+    };
+    const best = (question) => rankIn(question)[0]?.[0];
+    beforeEach(() => {
+        repo = mkdtempSync(join(tmpdir(), 'plexer-words-'));
+        write('src/store.js', 'export function save(item) {\n    const receipt = item.id;\n    return receipt;\n}\n\nexport function load(id) {\n    return id;\n}\n');
+        write('src/tax.js', '/** Rounds down to whole cents. */\nexport function computeTax(amount) {\n    return Math.floor(amount * 0.2);\n}\n');
+        write('src/queue.js', 'import { save } from "./store.js";\nexport class Queue {\n    capacity = 10;\n    push(job) {\n        return save(job);\n    }\n}\n');
+        write('docs/guide.md', '# Guide\n\n## Quarantine\n\nBroken jobs wait here.\n');
+    });
+    afterEach(() => { closeSqliteStores(); rmSync(repo, { recursive: true, force: true }); });
+
+    it('finds a symbol by a word in its body, and by the comment above it', async () => {
+        await buildGraph(repo, { graphOnly: true });
+        assert.equal(best('receipt'), 'src/store.js#save');
+        assert.equal(best('cents'), 'src/tax.js#computeTax');
+    });
+
+    it('counts the lines of a method for the method, not for its class', async () => {
+        await buildGraph(repo, { graphOnly: true });
+        assert.match(best('job'), /push/);
+        assert.match(best('capacity'), /Queue/);
+    });
+
+    it('ranks the same after an edit, a deletion and a new file as after a full build', async () => {
+        await buildGraph(repo, { graphOnly: true });
+        write('src/store.js', 'export function save(item) {\n    const voucher = item.id;\n    return voucher;\n}\n');
+        unlinkSync(join(repo, 'src/tax.js'));
+        write('src/mail.js', 'import { save } from "./store.js";\nexport function deliver(letter) {\n    return save(letter);\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        const questions = ['voucher', 'save a letter', 'queue push job', 'receipt', 'cents'];
+        const updated = questions.map(rankIn);
+        assert.equal(updated[0][0][0], 'src/store.js#save');
+        assert.deepEqual([updated[3], updated[4]], [[], []]);
+        closeSqliteStores();
+        rmSync(outDir(), { recursive: true });
+        await buildGraph(repo, { graphOnly: true });
+        assert.deepEqual(updated, questions.map(rankIn));
+    });
+
+    it('keeps its order through many edits', async () => {
+        await buildGraph(repo, { graphOnly: true });
+        const store = openSqliteStore(outDir(), { create: true }), before = rankIn('save the receipt of a job');
+        const files = ['src/store.js', 'src/tax.js', 'src/queue.js'].map((path) => [path, prepareStmt(store, 'SELECT * FROM search_docs WHERE path = ?').all(path)]);
+        const graph = loadGraphCached(outDir());
+        const words = (path) => [path, wordsOfFile(graph.nodes.filter((node) => node.path === path), { 'src/store.js': 'x' }[path] ?? 'y')];
+        withSqliteTransaction(store, () => { for (let i = 0; i < 12; i++) updateSearchIndex(store, ['src/tax.js'], [words('src/tax.js')]); });
+        assert.ok(prepareStmt(store, 'SELECT MAX(id) AS id FROM search_docs').get().id < 20, 'numbers are given out again');
+        assert.equal(prepareStmt(store, 'SELECT COUNT(*) AS n FROM search_docs WHERE path = ?').get('src/tax.js').n, files[1][1].length);
+        assert.deepEqual(rankIn('save the receipt of a job').map(([id]) => id), before.map(([id]) => id));
+    });
+
+    it('holds more than 128 symbols and weights', () => {
+        const nodes = Array.from({ length: 300 }, (_, i) => ({ id: `a.js#f${i}`, path: 'a.js', name: `f${i}`, kind: 'function', span: `L${i + 1}-L${i + 1}` }));
+        const source = nodes.map((_, i) => (i === 299 ? 'needle '.repeat(200) : 'needle')).join('\n');
+        const store = openSqliteStore(outDir(), { create: true });
+        withSqliteTransaction(store, () => writeSearchIndex(store, [['a.js', wordsOfFile(nodes, source)]]));
+        const nodeById = new Map(nodes.map((node) => [node.id, node]));
+        const { ranked } = rank(outDir(), 'needle', { idx: { inEdges: new Map(), outEdges: new Map() }, nodeOf: (id) => nodeById.get(id) });
+        assert.equal(ranked.length, 300);
+        assert.equal(ranked[0].node.id, 'a.js#f299');
+    });
+});

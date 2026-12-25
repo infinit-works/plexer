@@ -49,8 +49,8 @@ after(() => {
 });
 
 describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractors & Workspace Dispatch", () => {
-    it("bumps SQLITE_SCHEMA_VERSION=4, auto-rebuilds v1/v2/v3 DBs cleanly, omits eager wiring.json, persists sites/confidence/embeddings, and enforces LRU caps", async () => {
-        assert.equal(SQLITE_SCHEMA_VERSION, 4);
+    it("auto-rebuilds older DBs cleanly, omits eager wiring.json, persists sites/confidence/embeddings, and enforces LRU caps", async () => {
+        assert.ok(SQLITE_SCHEMA_VERSION >= 5);
         const dirs = [];
         const stores = [];
         for (let i = 0; i < 15; i++) {
@@ -83,7 +83,7 @@ describe("Wave 1: Storage, State, Context Caches, Dirty-Cone, Refresh, Extractor
             const upgraded = openSqliteStore(upgradeDir, { create: true });
             const verRow = prepareStmt(upgraded, "SELECT value FROM meta WHERE key = 'schema_version'").get();
             const staleRow = prepareStmt(upgraded, "SELECT value FROM meta WHERE key = 'stale_key'").get();
-            assert.equal(verRow?.value, "4", `schema v${legacyVer} must auto-upgrade to v4`);
+            assert.equal(verRow?.value, String(SQLITE_SCHEMA_VERSION), `schema v${legacyVer} must auto-upgrade`);
             assert.equal(staleRow, undefined, `stale metadata from v${legacyVer} must be wiped on rebuild`);
 
             // Verify v4 columns and ask_embeddings table exist on rebuilt DB

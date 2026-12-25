@@ -28,6 +28,7 @@ import { compareUtf16, edgeOrder, writeGraphStreaming } from "../storage/wiring-
 import { extractAndResolveArtifactLinks, extractCodeFileArtifactEdgesOnly, readArtifactFilesBundle } from "./artifact-links.js";
 import { hasAnyCrossFileArtifactIndicator } from "./artifact-code-links.js";
 import { MAX_ARTIFACT_BYTES, readSmallTextStatus } from "./artifact-shared.js";
+import { buildSearchIndex } from "../ask/build-index.js";
 import { collectMarkdownDocFiles, computeStaticPagerankArray, writeAskIndex } from "../ask/index-file.js";
 import { hasGitRepo, syncGitHistoryIndex } from "../ask/git-history.js";
 import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
@@ -951,6 +952,7 @@ function saveBuildFingerprint(ctx, fpEntries, extra = null) {
 
 function tryWriteAskIndex(ctx, graph, opts) {
     try {
+        buildSearchIndex(ctx.outDir, graph, { root: ctx.root, docsDigest: ctx.docsBundle.docsDigest, markdownDocs: ctx.docsBundle.markdownDocs, ...opts });
         writeAskIndex(ctx.outDir, graph, {
             root: ctx.root, alreadySorted: true,
             docsDigest: ctx.docsBundle.docsDigest, markdownDocs: ctx.docsBundle.markdownDocs, ...opts,
@@ -1606,7 +1608,7 @@ function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntri
         tryWriteAskIndex(ctx, graph, {
             dirtyPaths: useIncrementalAsk ? dirtyPaths : undefined,
             deletedPaths: useIncrementalAsk ? deletedPaths : undefined,
-            pageranks, askNodeMeta: extractRes.askNodeMeta, workerVocabCounts: extractRes.workerVocabCounts,
+            words: extractRes.words, pageranks, askNodeMeta: extractRes.askNodeMeta, workerVocabCounts: extractRes.workerVocabCounts,
         });
         extractRes.askNodeMeta = null;
         extractRes.workerVocabCounts = null;

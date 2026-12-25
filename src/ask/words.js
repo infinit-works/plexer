@@ -1,0 +1,56 @@
+/**
+ * The words each symbol can be found by. Extract workers call this once per file, right after parsing.
+ *
+ * A symbol owns the words of its name, class, path, the comment directly above it and its whole body. A class leaves
+ * the lines of its members to them. Lines that belong to no symbol go to the node of the file itself.
+ */
+import { isGeneratedPath } from "../util/paths.js";
+import { parseNodeSpan } from "../util/spans.js";
+import { stemToken, tokenize } from "../util/tokenize.js";
+
+export const CONTAINER_KINDS = new Set(["class", "struct", "trait", "interface", "impl", "object", "module", "enum", "namespace"]);
+/** One use in a name or path says more about a symbol than one use in its body. */
+const NAME_WEIGHT = 3, PATH_WEIGHT = 2;
+const MAX_WORD = 40;
+/** Longer lines are data or minified code. */
+const MAX_LINE = 2000;
+const MAX_COMMENT_LINES = 40;
+const COMMENT_LINE = /^\s*(?:\/\/|\/?\*|#(?!\[)|--)/;
+
+export const searchWords = (text) => tokenize(text).filter((word) => word.length <= MAX_WORD).map(stemToken);
+
+/**
+ * @param {object[]} nodes All nodes of one file.
+ * @param {string} source The file's text.
+ * @returns {{ ids: string[], lengths: number[], terms: string, hits: Uint32Array } | null} `hits` holds (symbol, term, weight) triples.
+ */
+export function wordsOfFile(nodes, source) {
+    const symbols = nodes.map((node) => ({ node, span: parseNodeSpan(node), isFile: node.id === node.path }))
+        .filter(({ span }) => span).sort((a, b) => a.span.start - b.span.start || b.span.end - a.span.end);
+    if (!symbols.length) return null;
+    const lines = isGeneratedPath(symbols[0].node.path) ? [] : source.split("\n"), innermost = [], wordsAt = [];
+    for (const symbol of symbols) if (!symbol.isFile) for (let line = symbol.span.start; line <= symbol.span.end; line++) innermost[line] = symbol;
+    const lineWords = (line) => (wordsAt[line] ??= (lines[line - 1]?.length ?? 0) > MAX_LINE ? [] : searchWords(lines[line - 1]));
+
+    const termIds = new Map(), ids = [], lengths = [], hits = [];
+    const pathWords = searchWords(symbols[0].node.path);
+    for (const symbol of symbols) {
+        const { node, span, isFile } = symbol, weights = new Map();
+        let length = 0;
+        const add = (words, weight) => { length += words.length; for (const word of words) weights.set(word, (weights.get(word) ?? 0) + weight); };
+        add(pathWords, PATH_WEIGHT);
+        if (!isFile) { add(searchWords(node.name), NAME_WEIGHT); add(searchWords(node.owner), 1); }
+        const keepsOwnLinesOnly = isFile || CONTAINER_KINDS.has(node.kind);
+        for (let line = span.start; line <= span.end && line <= lines.length; line++) {
+            if (!keepsOwnLinesOnly || innermost[line] === (isFile ? undefined : symbol)) add(lineWords(line), 1);
+        }
+        if (!isFile) for (let line = span.start - 1; line >= 1 && span.start - line <= MAX_COMMENT_LINES && COMMENT_LINE.test(lines[line - 1] ?? ""); line--) add(lineWords(line), 1);
+        for (const [word, weight] of weights) {
+            if (!termIds.has(word)) termIds.set(word, termIds.size);
+            hits.push(ids.length, termIds.get(word), weight);
+        }
+        ids.push(node.id);
+        lengths.push(length);
+    }
+    return { ids, lengths, terms: [...termIds.keys()].join("\n"), hits: Uint32Array.from(hits) };
+}

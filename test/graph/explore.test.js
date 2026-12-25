@@ -74,8 +74,17 @@ describe('plexer explore', () => {
         const names = namesIn(result);
         for (const name of ['handleUpload', 'storeWithRetry', 'writeBlob']) assert.ok(names.includes(name), `${name} missing from ${names}`);
         assert.ok(names.indexOf('handleUpload') < names.indexOf('storeWithRetry'));
-        assert.match(result.text, /storeWithRetry {2}src\/upload\/store\.js:L3-L8 {2}← called at src\/upload\/controller\.js:5/);
+        assert.match(result.text, /src\/upload\/store\.js:L3-L8 {2}storeWithRetry {2}← handleUpload, line 5/);
         assert.match(result.text, /5: {5}return storeWithRetry\(file, 3\);/);
+    });
+
+    it('finds a function by a word that only its body has', () => {
+        assert.ok(namesIn(explore(repo, 'where is the missing file error thrown')).includes('validateUpload'));
+    });
+
+    it('answers an unrelated question in a few lines', () => {
+        const result = explore(repo, 'how does photosynthesis work in plants');
+        assert.ok(Buffer.byteLength(result.text) < 1000 && !result.text.includes('```'), result.text);
     });
 
     for (const question of [
@@ -95,8 +104,10 @@ describe('plexer explore', () => {
         assert.ok(names.filter((name) => name.endsWith('.render')).length <= 2, String(names));
     });
 
-    it('shows a closure under the function that creates it', () => {
-        assert.ok(namesIn(explore(repo, 'how does the counter get created and bumped')).includes('bumpCounter'));
+    it('prints a closure once, inside the function that creates it', () => {
+        const { text } = explore(repo, 'how does the counter get created and bumped');
+        assert.match(text, /3: {5}function bumpCounter/);
+        assert.equal(text.split('function bumpCounter').length, 2, 'printed once');
     });
 
     it('connects two named symbols through every hop, in either order', () => {
@@ -124,10 +135,10 @@ describe('plexer explore', () => {
         assert.match(explore(repo, 'src/upload/store.js').text, /storeWithRetry[\s\S]*handleUpload/);
     });
 
-    it('keeps the byte budget and says what it left out', () => {
+    it('keeps the byte budget and lists what it did not print', () => {
         const small = explore(repo, 'how does an upload get stored and retried', { budgetBytes: 1400 });
         assert.ok(Buffer.byteLength(small.text) <= 1400);
-        assert.match(small.text, /Source left out to fit 1400 bytes/);
+        assert.match(small.text, /Further places, best first:\nsrc\//);
     });
 
     it('fails plainly instead of guessing', () => {

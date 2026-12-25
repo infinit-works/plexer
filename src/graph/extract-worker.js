@@ -1,4 +1,5 @@
 import { openSync, writeSync } from "node:fs";
+import { wordsOfFile } from "../ask/words.js";
 import { encodeWorkerAskFile } from "../ask/worker-encode.js";
 import { tryCloseSync } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
@@ -61,15 +62,16 @@ function workerCasLangKey(it) {
     });
 }
 
-function finalizeWorkerResult(base, hash, nodes, rawEdges, warningObj, casHit, collectAskPayloads, vocabCounts, askState) {
+function finalizeWorkerResult(base, hash, source, nodes, rawEdges, warningObj, casHit, collectAskPayloads, vocabCounts, askState) {
+    const words = collectAskPayloads ? { words: wordsOfFile(nodes, source) } : {};
     const relOffsets = collectAskPayloads && askState.fd >= 0 && nodes.length > 0 ? [] : null;
     const askBuf = collectAskPayloads && nodes.length > 0 ? encodeWorkerAskFile(nodes, vocabCounts, relOffsets, askState.dict) : null;
     if (askBuf && askState.fd >= 0) {
         const baseOff = appendWorkerAskChunk(askState, askBuf);
         for (let oi = 0; oi < relOffsets.length; oi++) relOffsets[oi] += baseOff;
-        return { ...base, hash, nodes, rawEdges, askOffs: relOffsets, error: null, ...(casHit ? { casHit: true } : {}), ...warningObj };
+        return { ...base, ...words, hash, nodes, rawEdges, askOffs: relOffsets, error: null, ...(casHit ? { casHit: true } : {}), ...warningObj };
     }
-    return { ...base, hash, nodes, rawEdges, ...(askBuf ? { askBuf: new Uint8Array(askBuf) } : {}), error: null, ...(casHit ? { casHit: true } : {}), ...warningObj };
+    return { ...base, ...words, hash, nodes, rawEdges, ...(askBuf ? { askBuf: new Uint8Array(askBuf) } : {}), error: null, ...(casHit ? { casHit: true } : {}), ...warningObj };
 }
 
 function parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askState, casWriteStamp, deferredCas, adapters = null) {
@@ -94,7 +96,7 @@ function parseSingleWorkerMiss(miss, mods, collectAskPayloads, vocabCounts, askS
             if (deferredCas) deferredCas.push(entry);
             else writeAstCasEntry(entry);
         }
-        return finalizeWorkerResult(base, hash, nodes, rawEdges, warningObj, false, collectAskPayloads, vocabCounts, askState);
+        return finalizeWorkerResult(base, hash, source, nodes, rawEdges, warningObj, false, collectAskPayloads, vocabCounts, askState);
     } catch (err) {
         return { ...base, hash, nodes: [], rawEdges: [], error: `${it.rel}: parse failed — ${err instanceof Error ? err.message : String(err)}` };
     }
@@ -178,7 +180,7 @@ async function runWorkerBatch(rawItems, collectAskPayloads = false, askChunkPath
             if (!it.prepared && casReadStamp && langKey) {
                 const hit = readAstCasEntry({ stamp: casReadStamp, relPath: it.rel, hash, langKey });
                 if (hit) {
-                    results[i] = finalizeWorkerResult(base, hash, hit.nodes, hit.rawEdges, {}, true, collectAskPayloads, vocabCounts, askState);
+                    results[i] = finalizeWorkerResult(base, hash, source, hit.nodes, hit.rawEdges, {}, true, collectAskPayloads, vocabCounts, askState);
                     continue;
                 }
             }

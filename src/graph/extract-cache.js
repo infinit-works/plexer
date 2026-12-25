@@ -582,6 +582,7 @@ async function parseQueuedWithWorkers(toParse, state, collectAskPayloads = false
                         state.parsed++;
                     }
                     if (r.warning) state.errors.push(r.warning);
+                    if (r.words) (state.words ??= new Map()).set(r.rel, r.words);
                     if (askNodeMeta) { r._fi = fi; attachWorkerAskNodeMeta(askNodeMeta, r); }
                     for (let ni = 0; ni < r.nodes.length; ni++) state.nodes.push(r.nodes[ni]);
                     rawList.push(r.rawEdges);
@@ -735,7 +736,7 @@ export async function extractSourceFiles(files, prevCache, opts = {}) {
         state.toParse.push({ f, rel, source, hash, ...classified });
     }
     await parseQueuedSourceFiles(state, Boolean(opts.collectAskPayloads), opts.onWorkersStarted ?? null, casReadStamp, casStamp, false, opts.outDir ?? null, opts.adapters ?? null);
-    return pickStateResult(state, { askNodeMeta: state.askNodeMeta, workerVocabCounts: state.workerVocabCounts });
+    return pickStateResult(state, { words: state.words, askNodeMeta: state.askNodeMeta, workerVocabCounts: state.workerVocabCounts });
 }
 
 function readIncrementalCandidate(f, classified, st, checkHashMatch, dirtyPaths, mtimeUpdates, cleanPaths, state, casReadStamp = null) {
@@ -827,7 +828,7 @@ export async function extractSourceFilesIncremental(files, outDir, opts = {}) {
     const deletedPaths = [...statsMap.keys()].filter((oldPath) => !seenPaths.has(oldPath));
     await parseQueuedSourceFiles(state, Boolean(opts.collectAskPayloads), opts.onWorkersStarted ?? null, casReadStamp, casStamp, true, outDir, opts.adapters ?? null);
     return pickStateResult(state, {
-        mode: "sqlite", askNodeMeta: state.askNodeMeta ?? null, workerVocabCounts: state.workerVocabCounts ?? null,
+        mode: "sqlite", words: state.words, askNodeMeta: state.askNodeMeta ?? null, workerVocabCounts: state.workerVocabCounts ?? null,
         dirtyPaths, deletedPaths, cleanPaths, mtimeUpdates, rojoModeSig: curRojoSig,
     });
 }
