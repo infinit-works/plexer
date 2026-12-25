@@ -29,6 +29,7 @@ function summary(of) {
         if (some.length) compare(`Files that use a definition${lang ? ", Luau" : ""}`, rivals(some), (tool) => mean(some.filter((j) => j.tool === tool).map((j) => j.result.file.f1)));
     }
     for (const named of [false, true]) if (asked.length) compare(`Code to change shown in 8 KB, request ${named ? "names it" : "does not name it"}`, rivals(asked), (tool) => mean(asked.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.shipped && r.named === named).map((r) => r.shown[2])));
+    if (asked.length) compare("Source of the code to change printed in 8 KB, request does not name it", rivals(asked), (tool) => mean(asked.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.shipped && !r.named).map((r) => r.printed)));
     if (edits.length) for (const [what, keep] of [["Real", (r) => r.kind === "real"], ["Generated", (r) => !["real", "text"].includes(r.kind)]]) {
         const some = edits.filter(keep), caught = (field) => scoreDrift(some, field).warnedShare;
         lines.push([caught("claimed") - caught("search"), [`${what} breaking edits that get a warning`, percent(caught("claimed")), `${percent(caught("search"))}, search for vanished names`]]);
@@ -60,11 +61,11 @@ function retrievalTable(jobs) {
             for (const search of unique(all.map((row) => row.search))) {
                 const mine = all.filter((row) => row.search === search && row.named === named);
                 if (!mine.length) continue;
-                rows.push([`${label(tool)} \`${search}\`${mine[0].shipped ? "" : " (alternative)"}`, ...SIZES.map((_, i) => `${percent(mean(mine.map((r) => r.shown[i])))} (${range(mine.map((r) => r.shown[i]))})`), ...projects.map((p) => percent(mean(mine.filter((r) => r.project === p).map((r) => r.shown[2])))), percent(mean(mine.map((r) => r.whole))), `${(mean(mine.map((r) => r.bytes)) / 1024).toFixed(1)} KB`]);
+                rows.push([`${label(tool)} \`${search}\`${mine[0].shipped ? "" : " (alternative)"}`, ...SIZES.map((_, i) => `${percent(mean(mine.map((r) => r.shown[i])))} (${range(mine.map((r) => r.shown[i]))})`), ...projects.map((p) => percent(mean(mine.filter((r) => r.project === p).map((r) => r.shown[2])))), percent(mean(mine.map((r) => r.printed))), percent(mean(mine.map((r) => r.whole))), `${(mean(mine.map((r) => r.bytes)) / 1024).toFixed(1)} KB`]);
             }
         }
         const count = jobs.filter((j) => j.tool === tools[0]).flatMap((j) => j.result).filter((r) => r.shipped && r.named === named).length;
-        out.push(`### Retrieval: ${count} requests that ${named ? "name the code (easy)" : "do not name the code (main score)"}\n\n${table(["tool", ...SIZES.map((s) => `in ${s / 1024} KB`), ...projects.map((p) => `${p}, 8 KB`), "whole answer", "answer size"], rows)}`);
+        out.push(`### Retrieval: ${count} requests that ${named ? "name the code (easy)" : "do not name the code (main score)"}\n\n${table(["tool", ...SIZES.map((s) => `in ${s / 1024} KB`), ...projects.map((p) => `${p}, 8 KB`), "source printed, 8 KB", "whole answer", "answer size"], rows)}`);
     }
     return out.join("\n\n");
 }
@@ -109,7 +110,7 @@ function speedTable(jobs) {
     return `### Speed: typical time (slowest run)\n\n${table(["project", "tool", ...Object.values(steps), "peak memory while indexing"], jobs.flatMap(({ project, result }) => Object.entries(result).map(([tool, r]) => [project, label(tool), ...Object.keys(steps).map((step) => (r[step] ? `${time(r[step].p50)} (${time(r[step].slowest)})` : "–")), `${r.build.mb} MB`])))}\n\nRuns per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks. The slowest run varies a lot, even between two copies of the same Plexer.\n\n- **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.\n- **After an edit**, Plexer runs \`callers\`, which refreshes the index. codegraph runs \`sync\` and \`callers\`; codebase-memory \`index_repository\` and \`trace_path\`. In a session their servers can also watch the files themselves.\n- **\\* Running server:** Plexer's has no \`explore\`, so this is \`ask\`, a shorter answer. codegraph runs \`codegraph_explore\` and codebase-memory \`search_graph\`.`;
 }
 
-const LEGEND = `How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer. A dash means there was nothing to score.`;
+const LEGEND = `How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.`;
 
 export function renderReport(results, { seconds, sealed, versions = "" }) {
     const of = (suite) => results.filter((job) => job.suite === suite), parts = [];

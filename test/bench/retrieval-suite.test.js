@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { scoreAnswer, shownAt } from "../../bench/retrieval.js";
+import { scoreAnswer, shownAt, sourcePrinted } from "../../bench/retrieval.js";
 import { asQuestion, namesTheCode } from "../../bench/truth/retrieval.js";
 
 const target = { file: "src/cors.ts", name: "cors", start: 60, end: 90 };
@@ -57,4 +57,14 @@ test("questions lose commit prefixes, issue numbers and trailers", () => {
     assert.equal(asQuestion("fix(etag)!: keep commas in quoted tags (#5353)\n\nThe parser split them.\n\nCo-Authored-By: A <a@b.c>"), "keep commas in quoted tags. The parser split them.");
     assert.ok(namesTheCode("make cors faster", [target]));
     assert.ok(!namesTheCode("make requests faster", [target]));
+});
+
+test("source counts only when its lines are printed below the right file", () => {
+    const wanted = [{ ...target, source: ["export function cors(options) {", "  const headers = new Headers();", "  return headers;", "}"] }];
+    const printed = (output) => sourcePrinted(output, wanted);
+    assert.equal(printed("src/cors.ts:10-13 cors\n10: export function cors(options) {\n11:   const headers = new Headers();\n12:   return headers;\n13: }"), 1);
+    assert.equal(printed("src/cors.ts\n```\n10\texport function cors(options) {\n11\t  const headers = new Headers();\n```"), 2 / 3);
+    assert.equal(printed("src/cors.ts:10-13 cors export function cors(options) {"), 0);
+    assert.equal(printed("src/other.ts\n10: export function cors(options) {"), 0);
+    assert.equal(sourcePrinted(`src/cors.ts\n${"x".repeat(9000)}\n12:   return headers;`, wanted), 0);
 });

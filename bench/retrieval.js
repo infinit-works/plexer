@@ -9,9 +9,13 @@
  * name on a line with that path or below it, up to the next path. In printed code with line numbers the name counts only
  * inside the function itself, because a call or a comment does not show it. When several functions of the file share the name, only the line
  * range or the function's own first source line counts.
+ *
+ * A place still has to be read before it can be changed, so a second score counts how much of the wanted source itself is
+ * printed: the share of a function's lines that appear below its file's path. A bare list of places scores zero.
  */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { checkout, CORPUS } from "./corpus.js";
 import { TOOLS } from "./tools/index.js";
 import { SOURCE } from "./truth/files.js";
@@ -52,6 +56,28 @@ export function shownAt(output, targets, files) {
     return found;
 }
 
+const LINE_NUMBER = /^\s*\d+(?:\s*[:|│→]\s?|\t|\s+)/;
+/** Lines that say something. A lone bracket is not evidence of anything. */
+const telling = (lines) => lines.map((line) => line.trim()).filter((line) => (line.match(/\w/g)?.length ?? 0) >= 3);
+
+/** Mean share of each wanted function's lines printed within the first `size` bytes. `target.source` holds its lines. */
+export function sourcePrinted(output, targets, files, size = SIZES.at(-1)) {
+    const printed = new Map();
+    let current = null, offset = 0;
+    for (const line of output.split("\n")) {
+        offset += Buffer.byteLength(line) + 1;
+        if (offset > size) break;
+        const code = line.replace(LINE_NUMBER, "").trim(), numbered = LINE_NUMBER.test(line);
+        const path = numbered ? null : [...line.matchAll(PATH)].map(([match]) => match.replace(/^\.\//, "")).findLast((file) => !files || files.has(file));
+        if (path) current = path;
+        else if (current) printed.set(current, (printed.get(current) ?? new Set()).add(code));
+    }
+    return targets.reduce((sum, { file, source }) => {
+        const lines = telling(source);
+        return sum + (lines.length ? lines.filter((line) => printed.get(file)?.has(line)).length / lines.length : 0);
+    }, 0) / targets.length;
+}
+
 /** Share of wanted functions shown per size, and in the whole answer. */
 export function scoreAnswer(output, targets, files) {
     const at = shownAt(output, targets, files);
@@ -83,9 +109,11 @@ export async function answerQuestions(project, toolName, { part = 0, parts = 1, 
         const root = checkout(project, `${toolName}-retrieval-${part}`, `${commit}^`);
         tool.index(root);
         const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n"), files = tracked.filter((file) => SOURCE[lang].test(file)), paths = new Set(tracked);
+        const wanted = targets.map((target) => ({ ...target, source: readFileSync(join(root, target.file), "utf8").split("\n").slice(target.start - 1, target.end) }));
         for (const [search, ask] of Object.entries(tool.searches)) {
             if (shippedOnly && search !== tool.defaultSearch) continue;
-            rows.push({ question: i, named, search, shipped: search === tool.defaultSearch, ...scoreAnswer(ask(root, question, { lang, files }), targets, paths) });
+            const output = ask(root, question, { lang, files });
+            rows.push({ question: i, named, search, shipped: search === tool.defaultSearch, ...scoreAnswer(output, wanted, paths), printed: sourcePrinted(output, wanted, paths) });
         }
     }
     return rows;
