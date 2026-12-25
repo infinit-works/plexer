@@ -46,7 +46,7 @@ export const speed = {
     ask: (root, question) => ["explore", question],
     callers: (root, name) => ["callers", name],
     server: () => ["mcp"], serverEnv: { PLEXER_DAEMON_IDLE_MS: "20000" },
-    call: (root, question) => ({ name: "plexer_batch", arguments: { ops: [{ op: "ask", query: question }] } }), // the server has no `explore`
+    call: (root, question) => ({ name: "plexer_batch", arguments: { ops: [{ op: isBaseline ? "ask" : "explore", query: question }] } }), // the older server has no `explore`
     hook: ["sh", join(source, "bin", "plexer-hook-run.sh"), join(source, "bin", "plexer-hook-client.cjs"), "post-tool-use"],
     remove: ["plexer", join(env.HOME, ".cache", "plexer")], // the second holds parsed files of earlier builds
 };
