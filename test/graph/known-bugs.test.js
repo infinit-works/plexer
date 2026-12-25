@@ -268,3 +268,28 @@ test('a command that runs a Go program is linked to it', { todo: 'A workflow, Ma
     const files = { 'go.mod': 'module ex\n', 'cmd/tool/main.go': 'package main\n\nfunc main() {}\n', Makefile: 'x:\n\tgo run cmd/tool/main.go --dry-run\n' };
     assert.deepEqual(await targets(files, 'Makefile', 'manifest_link', 'workflow_link'), ['cmd/tool/main.go']);
 });
+
+describe('go: names shared with other scopes and packages', () => {
+    const go = (body, imports = '') => ({
+        'go.mod': 'module ex\n',
+        'store.go': 'package ex\n\ntype Shelf struct{}\n\nfunc NewShelf() *Shelf { return &Shelf{} }\n\nfunc (s *Shelf) Put(k string) {}\n\ntype Names []string\n\nfunc (n Names) TrimSpace(s string) string { return s }\n',
+        'use.go': `package ex\n${imports}\nfunc Run() {\n${body.map((line) => `\t${line}\n`).join('')}}\n`,
+    });
+    const used = async (...args) => (await targets(go(...args), 'use.go#Run', 'calls', 'references')).filter((id) => id !== 'store.go#NewShelf');
+
+    test('a method call on a local variable is linked', async () => {
+        assert.deepEqual(await used(['s := NewShelf()', 's.Put("a")', 'func(n int) {}(1)']), ['store.go#Shelf.Put']);
+    });
+
+    test('a closure parameter does not hide the outer variable', { todo: 'A Go closure parameter with the name of an outer variable drops every method call on that variable.' }, async () => {
+        assert.deepEqual(await used(['s := NewShelf()', 's.Put("a")', 'func(s int) {}(1)']), ['store.go#Shelf.Put']);
+    });
+
+    test('a call into the standard library does not link to a repo method', { todo: 'A qualified call such as strings.TrimSpace links to the only repo method with that name.' }, async () => {
+        assert.deepEqual(await used(['strings.TrimSpace(" a ")'], '\nimport "strings"\n'), []);
+    });
+
+    test('a struct literal is linked to its type', { todo: 'A Go type used in a struct literal or a parameter gets no references edge.' }, async () => {
+        assert.deepEqual(await used(['s := Shelf{}', '_ = s']), ['store.go#Shelf']);
+    });
+});
