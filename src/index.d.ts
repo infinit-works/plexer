@@ -181,6 +181,7 @@ export interface AskOptions {
     seenPointers?: Set<string>;
     maxSourceBytes?: number;
     maxHitsToInline?: number;
+    /** Leave out source when the question hardly matches. Default true. */
     suppressExploratorySource?: boolean;
 }
 
@@ -1037,8 +1038,8 @@ export interface ExploreResult {
     symbols: Array<{ name: string; kind: string; file: string; span: string }>;
     /** Match strength, comparable between repositories for the same query. */
     score: number;
-    /** In `flow` mode, whether the question clearly describes code in this repository. */
-    confident?: boolean;
+    /** Whether the question clearly describes code in this repository. */
+    confident: boolean;
     /** Ready-to-print answer with line-numbered source. */
     text: string;
 }

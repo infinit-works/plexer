@@ -2,11 +2,17 @@
  * The word index behind `explore` and `ask`: which symbols use a word, and how often.
  *
  * `search_docs` has one row per symbol. `search_terms` has one row per word, with its (symbol, weight) pairs as varints.
- * An edited file gets new symbol numbers. Pairs that point at removed numbers are skipped when read, and dropped when
- * their word is next written or when half of all numbers are gone.
+ * An edited file gets new symbol numbers, and no number is used twice. Pairs that point at removed numbers are skipped
+ * when read, and dropped when their word is next written or when half of all numbers are gone.
  */
-import { createBatchInserter, prepareStmt } from "../storage/sqlite-store.js";
-import { searchWords } from "./words.js";
+import { SQLITE_SCHEMA_VERSION, createBatchInserter, getSqliteMeta, openSqliteStore, prepareStmt, setSqliteMeta } from "../storage/sqlite-store.js";
+import { NOT_ALL_INDEXED, nameWords } from "./words.js";
+
+/** The store in `outDir`, or null when it has no word index of this version. */
+export function openSearchIndex(outDir) {
+    const store = openSqliteStore(outDir, { create: false, readOnly: true });
+    return store && getSqliteMeta(store, "schema_version") === String(SQLITE_SCHEMA_VERSION) && getSqliteMeta(store, "search_ready") === "1" ? store : null;
+}
 
 function encodePairs(pairs) {
     const bytes = [];
@@ -44,6 +50,7 @@ function addFiles(store, files, next) {
         next += ids.length;
     }
     docs.flush();
+    setSqliteMeta(store, "search_last_id", String(next - 1));
     return byTerm;
 }
 
@@ -67,12 +74,13 @@ function renumber(store) {
     const rows = createBatchInserter(store, "INSERT INTO search_docs(id, node_id, path, length)", 4);
     for (const { id, node_id: nodeId, path, length } of docs) rows.push(newId.get(id), nodeId, path, length);
     rows.flush();
+    setSqliteMeta(store, "search_last_id", String(docs.length));
     writeTerms(store, terms.map(({ term, pairs }) => [term, decodePairs(pairs, newId).map((value, i) => (i % 2 ? value : newId.get(value)))]));
 }
 
 /** Replaces the symbols of the `removed` paths by those of `files`. */
 export function updateSearchIndex(store, removed, files) {
-    const last = prepareStmt(store, "SELECT MAX(id) AS id FROM search_docs").get().id ?? 0;
+    const last = Number(getSqliteMeta(store, "search_last_id"));
     const forget = prepareStmt(store, "DELETE FROM search_docs WHERE path = ?");
     for (const path of removed) forget.run(path);
     const live = new Set(prepareStmt(store, "SELECT id FROM search_docs").all().map(({ id }) => id)), added = addFiles(store, files, last + 1);
@@ -102,12 +110,26 @@ export function readPairs(store, term, docs) {
     return row ? decodePairs(row.pairs, docs.nodeIds) : [];
 }
 
-/** Paths of the files that use every word of `name`, or null when the index cannot tell. */
-export function filesWithName(store, name) {
-    const words = searchWords(name);
-    if (!words.length || !store) return null;
-    const pathOf = new Map(prepareStmt(store, "SELECT id, path FROM search_docs").all().map(({ id, path }) => [id, path])), docs = { nodeIds: pathOf };
-    if (!pathOf.size) return null;
-    const files = words.map((word) => new Set(readPairs(store, word, docs).filter((_, i) => i % 2 === 0).map((id) => pathOf.get(id))));
-    return files.reduce((all, some) => new Set([...all].filter((path) => some.has(path))));
+/** Whether one letter was left out, added, changed or swapped with its neighbour. */
+function isOneSlipAway(a, b) {
+    let start = 0, end = 0;
+    while (start < a.length && a[start] === b[start]) start++;
+    while (end < a.length - start && end < b.length - start && a.at(-1 - end) === b.at(-1 - end)) end++;
+    const x = a.slice(start, a.length - end), y = b.slice(start, b.length - end);
+    return x.length + y.length <= 1 || (x.length === 1 && y.length === 1) || (x.length === 2 && x[1] + x[0] === y);
+}
+
+/** The most used word that a misspelled one may stand for. The first letter is taken to be right. */
+export function closestWord(store, word) {
+    const near = prepareStmt(store, "SELECT term FROM search_terms WHERE term > ? AND term < ? AND length(term) BETWEEN ? AND ? ORDER BY length(pairs) DESC")
+        .all(word[0], `${word[0]}~`, word.length - 1, word.length + 1);
+    return near.find(({ term }) => isOneSlipAway(word, term))?.term;
+}
+
+/** Which of `paths` may use a name: those the index says do, and those with text it does not hold. */
+export function pathsUsingName(store, name, paths) {
+    const pathOf = new Map(prepareStmt(store, "SELECT id, path FROM search_docs").all().map(({ id, path }) => [id, path])), indexed = new Set(pathOf.values());
+    const holding = (word) => new Set(readPairs(store, word, { nodeIds: pathOf }).filter((_, i) => i % 2 === 0).map((id) => pathOf.get(id)));
+    const partly = holding(NOT_ALL_INDEXED), users = nameWords(name).map(holding);
+    return paths.filter((path) => !indexed.has(path) || partly.has(path) || users.every((files) => files.has(path)));
 }

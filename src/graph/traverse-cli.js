@@ -2,15 +2,14 @@
  * CLI wiring for `plexer callers` and its `--direction` / `--depth` flags.
  */
 import { resolve } from "node:path";
-import { filesWithName } from "../ask/search-index.js";
+import { openSearchIndex, pathsUsingName } from "../ask/search-index.js";
 import { suggestNearTargets } from "../ask/text-helpers.js";
-import { openSqliteStore } from "../storage/sqlite-store.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { isArtifactNode, resolveSymbol } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
-import { isGeneratedPath, isTestPath, pushMap } from "../util/paths.js";
+import { isTestPath, pushMap } from "../util/paths.js";
 import {
     escapeRegExp, fileReader, fmtLine, isSpanCovered, mergeSpan,
     needlesForName, readSessionState, referenceLines, spanRange, writeSessionState,
@@ -195,11 +194,12 @@ function findSmallestEnclosing(candidates, ln, excludeId = null) {
     return best?.node ?? null;
 }
 
-/** Leaves out files that the word index knows do not use the name. The index holds no text of generated files. */
+/** Leaves out files that the word index knows do not use the name. */
 export function filesUsingName(files, name, contextDir) {
-    if (files.length <= 15 || !contextDir) return files;
-    const using = filesWithName(openSqliteStore(contextDir, { create: false, readOnly: true }), name);
-    return using ? files.filter(({ path }) => using.has(path) || isGeneratedPath(path)) : files;
+    const store = files.length > 15 && contextDir ? openSearchIndex(contextDir) : null;
+    if (!store) return files;
+    const using = new Set(pathsUsingName(store, name, files.map(({ path }) => path)));
+    return files.filter(({ path }) => using.has(path));
 }
 
 function scanReceiverCallSites(filesToScan, ctx) {

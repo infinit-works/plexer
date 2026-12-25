@@ -47,6 +47,7 @@ export function formatAsk(r, opts = {}) {
     const nudge = escalationNudge(r, Boolean(opts?.mcpMode));
     if (!r.hits.length) return `${head}\n\n${noteBlock || "no matches."}${nudge}\n`;
     const lines = noteBlock ? [head, "", noteBlock, ""] : [head, ""];
+    if (r.mode === "lexical" && r.confidenceTier === "exploratory") lines.push("Nothing in this code matches the question well. Closest:", "");
     if (r.mode === "structural") {
         for (const h of r.hits) {
             const tail = h.snippet && !isRedundantSnippet(h.snippet, h.code, h.pointer) ? ` — ${h.snippet}` : "";

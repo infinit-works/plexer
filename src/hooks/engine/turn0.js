@@ -769,7 +769,7 @@ function answerBehaviorQuestion(agyState, dir, rawPrompt) {
     const question = behaviorQuestion(rawPrompt);
     if (!question) return null;
     const result = explore(dir, question);
-    if (!result.ok || (result.mode === 'flow' && !result.confident)) return null;
+    if (!result.confident) return null;
     resetPromptState(agyState);
     agyState.promptTurnCount = (agyState.promptTurnCount ?? 0) + 1;
     agyState.turn0Matched = true;

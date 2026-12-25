@@ -6,17 +6,17 @@
  * would rank above it. A symbol also gets part of the score of its best caller and callee, so a function between two
  * good matches rises.
  */
-import { openSqliteStore } from "../storage/sqlite-store.js";
 import { isFileLikeNode } from "../util/fs.js";
 import { isDependencyPath, isGeneratedPath, isTestPath, pathUnderPrefix } from "../util/paths.js";
-import { readPairs, readSearchDocs } from "./search-index.js";
-import { nameWords } from "./words.js";
+import { tellingWords } from "./relevance.js";
+import { closestWord, openSearchIndex, readPairs, readSearchDocs } from "./search-index.js";
+import { codeNames } from "./words.js";
 
 const K1 = 1.2, B = 0.75;
 const CALLABLE_KINDS = new Set(["function", "method", "constructor", "component", "hook"]);
 /** In a schema the declarations are the code. */
 const SCHEMA_FILE = /\.(?:graphql|gql|proto|prisma|sql|thrift)$/i;
-const DECLARATION = 0.5, TEST = 0.3, NOT_OURS = 0.5;
+const DECLARATION = 0.8, TEST = 0.3, TEST_ASKED_FOR = 0.6, NOT_OURS = 0.5;
 const LINK = 0.3, SIMILAR = 0.25, NAMED = 0.5;
 const RELATION_WEIGHT = { calls: 1, interface_dispatch: 0.9, instantiates: 0.8, overrides: 0.7, implements: 0.6, extends: 0.5, references: 0.45 };
 /** Only the best matches lend their score. */
@@ -28,15 +28,23 @@ export function relationWeight(edge) {
 }
 
 function factorOf(node, aboutTests) {
-    return (CALLABLE_KINDS.has(node.kind) || SCHEMA_FILE.test(node.path) ? 1 : DECLARATION) * (!aboutTests && isTestPath(node.path) ? TEST : 1)
+    return (CALLABLE_KINDS.has(node.kind) || SCHEMA_FILE.test(node.path) ? 1 : DECLARATION) * (!isTestPath(node.path) ? 1 : aboutTests ? TEST_ASKED_FOR : TEST)
         * (isGeneratedPath(node.path) || isDependencyPath(node.path) ? NOT_OURS : 1);
 }
 
-/** @returns {Map<string, { score: number, matched: Set<string> }>} */
-function scoreWords(store, words, nodeOf, within, aboutTests) {
+/** A longer word that nothing holds is taken for a typo. Shorter ones have too many neighbours to guess, and code is meant as written. */
+const MIN_CORRECTED = 6;
+
+/** @returns {{ found: Map<string, { node: object, score: number, matched: Set<string>, factor: number }>, rarity: Map<string, number> }} */
+function scoreWords(store, { words, exact }, nodeOf, within, aboutTests) {
     const docs = readSearchDocs(store), found = new Map(), rarity = new Map();
-    for (const word of words) {
-        const pairs = readPairs(store, word, docs), holders = pairs.length / 2;
+    for (const asked of words) {
+        let word = asked, pairs = readPairs(store, word, docs);
+        if (!pairs.length && word.length >= MIN_CORRECTED && !exact.has(word)) {
+            word = closestWord(store, asked) ?? asked;
+            pairs = words.has(word) ? [] : readPairs(store, word, docs);
+        }
+        const holders = pairs.length / 2;
         const idf = Math.log(1 + docs.nodeIds.size / (holders + 1));
         rarity.set(word, idf);
         for (let i = 0; i < pairs.length; i += 2) {
@@ -56,13 +64,11 @@ function scoreWords(store, words, nodeOf, within, aboutTests) {
     return { found, rarity };
 }
 
-/** Words written like code: `in backticks`, called(), after.a dot, or inCompoundForm. */
-const CODE_NAME = /(?<=[`.:#])[A-Za-z_$][\w$]+|[A-Za-z_$][\w$]+(?=\()|\b\w*(?:[a-z\d][A-Z]|[A-Za-z\d]_+[A-Za-z\d])\w*|^\s*[\w$]+\s*$/g;
 const bestScore = (found) => [...found.values()].reduce((max, { score }) => Math.max(max, score), 0);
 
 /** Symbols that share a name share its bonus. */
 function favorNamed(found, question, aboutTests) {
-    const names = new Map([...question.matchAll(CODE_NAME)].map(([name]) => [name.trim(), []]));
+    const names = new Map([...codeNames(question)].map((name) => [name, []]));
     if (!names.size) return;
     for (const entry of found.values()) if (aboutTests || !isTestPath(entry.node.path)) names.get(entry.node.name)?.push(entry);
     const bonus = NAMED * bestScore(found);
@@ -102,15 +108,17 @@ function lendAlongLinks(found, idx, nodeOf, within) {
  * @param {string} question
  * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[], useLinks?: boolean, similar?: string[] }} graph
  *   `similar` holds the ids an embedding model finds closest to the question, best first.
- * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number> }} Best first. `rarity` weighs the question's words.
+ * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, isVague: boolean } | null}
+ *   Best first, with the weight of each word searched for. Null when the index has to be built first.
  */
 export function rank(outDir, question, { nodeOf, idx, within, useLinks = true, similar = [] }) {
-    const store = openSqliteStore(outDir, { create: false, readOnly: true });
-    if (!store) return { ranked: [], rarity: new Map() };
-    const aboutTests = ABOUT_TESTS.test(question), { found, rarity } = scoreWords(store, new Set(nameWords(question)), nodeOf, within, aboutTests);
+    const store = openSearchIndex(outDir);
+    if (!store) return null;
+    const asked = tellingWords(question), aboutTests = ABOUT_TESTS.test(question);
+    const { found, rarity } = scoreWords(store, asked, nodeOf, within, aboutTests);
     favorNamed(found, question, aboutTests);
     addSimilar(found, similar, nodeOf);
     if (useLinks) lendAlongLinks(found, idx, nodeOf, within);
     const ranked = [...found.values()].sort((a, b) => b.score - a.score || (a.node.id < b.node.id ? -1 : 1));
-    return { ranked, rarity };
+    return { ranked, rarity, isVague: asked.isVague };
 }

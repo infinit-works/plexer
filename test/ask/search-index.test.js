@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { ask } from '../../src/ask/ask.js';
+import { explore } from '../../src/graph/explore.js';
+import { filesUsingName } from '../../src/graph/traverse-cli.js';
 import { rank } from '../../src/ask/rank.js';
 import { updateSearchIndex, writeSearchIndex } from '../../src/ask/search-index.js';
 import { wordsOfFile } from '../../src/ask/words.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { buildGraph } from '../../src/graph/build.js';
 import { getGraphIndex } from '../../src/graph/trace.js';
-import { closeSqliteStores, openSqliteStore, prepareStmt, withSqliteTransaction } from '../../src/storage/sqlite-store.js';
+import { closeSqliteStores, openSqliteStore, prepareStmt, setSqliteMeta, withSqliteTransaction } from '../../src/storage/sqlite-store.js';
 
 describe('word index', () => {
     let repo;
@@ -52,6 +54,60 @@ describe('word index', () => {
         for (const question of ['chargeInvoice', 'How does chargeInvoice work?', 'why does `chargeInvoice` add up the lines']) assert.equal(best(question), 'src/charge.js#chargeInvoice', question);
     });
 
+    it('does not give the words of a deleted file to the next edited one', async () => {
+        await buildGraph(repo, { graphOnly: true });
+        write('src/z.js', 'export function wormhole(galaxy) {\n    return galaxy.telescope;\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        unlinkSync(join(repo, 'src/z.js'));
+        await buildGraph(repo, { graphOnly: true });
+        write('src/store.js', 'export function save(item) {\n    return item;\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        assert.deepEqual(rankIn('galaxy telescope wormhole'), []);
+    });
+
+    it('ranks by the telling words of a chatty request', async () => {
+        write('src/themes.js', 'export function pickThem(them) {\n    return them.same || them.time;\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        assert.equal(best('I have the same trouble with them every time, could you look at how the receipt is made'), 'src/store.js#save');
+        assert.equal(best("the receipt is wrong and I don't know why"), 'src/store.js#save');
+        assert.equal(best('why is the reciept empty'), 'src/store.js#save');
+        assert.deepEqual(rankIn('`reciept`'), [], 'a name written as code is meant as written');
+    });
+
+    it('finds a function named like an everyday word', async () => {
+        write('src/tracing.js', 'export function trace(span) {\n    return span.id;\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        for (const question of ['trace', 'trace()', 'how does trace work', 'what is `trace` for']) {
+            assert.equal(ask(repo, question).confidenceTier, 'high', question);
+            assert.match(explore(repo, question).text, /1: export function trace/, question);
+        }
+    });
+
+    it('scans a file for a name when part of its text is not indexed', async () => {
+        for (let i = 0; i < 16; i++) write(`src/part${i}.js`, `export const part${i} = ${i};\n`);
+        write('src/long.js', `export function build(db) {\n    db.run("${'x '.repeat(1200)}"); db.reducers(1);\n}\n`);
+        write('src/fixtures/seed.js', 'export function seed(db) {\n    db.reducers(2);\n}\n');
+        await buildGraph(repo, { graphOnly: true });
+        const files = loadGraphCached(outDir()).nodes.filter((node) => node.id === node.path);
+        assert.deepEqual(filesUsingName(files, 'reducers', outDir()).map(({ path }) => path).sort(), ['src/fixtures/seed.js', 'src/long.js']);
+    });
+
+    it('reads a long run of letters and digits quickly', () => {
+        const start = performance.now();
+        wordsOfFile([{ id: 'a.js', path: 'a.js', span: 'L1-L200', kind: 'file' }], `"${'0a1b2c3d'.repeat(230)}"\n`.repeat(200));
+        assert.ok(performance.now() - start < 200, `${performance.now() - start} ms`);
+    });
+
+    it('asks for a build when the word index is missing', async () => {
+        await buildGraph(repo, { graphOnly: true, exportWiring: true });
+        const store = openSqliteStore(outDir(), { create: true });
+        store.db.exec("UPDATE meta SET value = '5' WHERE key = 'schema_version'; DROP TABLE search_docs; DROP TABLE search_terms;");
+        closeSqliteStores();
+        assert.match(ask(repo, 'receipt').note, /plexer build/);
+        assert.match(explore(repo, 'receipt').text, /plexer build/);
+        assert.equal(filesUsingName(Array(20).fill({ path: 'src/store.js' }), 'save', outDir()).length, 20);
+    });
+
     it('counts the lines of a method for the method, not for its class', async () => {
         await buildGraph(repo, { graphOnly: true });
         assert.match(best('job'), /push/);
@@ -90,7 +146,7 @@ describe('word index', () => {
         const nodes = Array.from({ length: 300 }, (_, i) => ({ id: `a.js#f${i}`, path: 'a.js', name: `f${i}`, kind: 'function', span: `L${i + 1}-L${i + 1}` }));
         const source = nodes.map((_, i) => (i === 299 ? 'needle '.repeat(200) : 'needle')).join('\n');
         const store = openSqliteStore(outDir(), { create: true });
-        withSqliteTransaction(store, () => writeSearchIndex(store, [['a.js', wordsOfFile(nodes, source)]]));
+        withSqliteTransaction(store, () => { writeSearchIndex(store, [['a.js', wordsOfFile(nodes, source)]]); setSqliteMeta(store, 'search_ready', '1'); });
         const nodeById = new Map(nodes.map((node) => [node.id, node]));
         const { ranked } = rank(outDir(), 'needle', { idx: { inEdges: new Map(), outEdges: new Map() }, nodeOf: (id) => nodeById.get(id) });
         assert.equal(ranked.length, 300);

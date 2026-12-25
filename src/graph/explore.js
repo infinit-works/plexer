@@ -15,7 +15,7 @@ import { fileReader, parseNodeSpan } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import { rank, relationWeight } from "../ask/rank.js";
 import { LOOKUP_WORDS, relevance } from "../ask/relevance.js";
-import { CONTAINER_KINDS, searchWords } from "../ask/words.js";
+import { CONTAINER_KINDS, codeNames, searchWords, startWithComment } from "../ask/words.js";
 
 export const DEFAULT_EXPLORE_BUDGET_BYTES = 8000;
 const MAX_PATH_HOPS = 10;
@@ -26,18 +26,25 @@ const FULL_BODY_LINES = 26;
 const SOURCE_SHARE = 0.5;
 const MAX_SOURCE_LINES = 40;
 const MAX_SIGNATURE = 60;
+/** Longer lines are cut: they hold data. */
+const MAX_LINE = 300;
+const MAX_TITLE = 120;
+/** Lines shown of the code that is outside every function and class of a file. */
+const MAX_TOP_LEVEL_LINES = 8;
 /** Overrides of one method look alike, so the list names the others. */
 const MAX_SAME_NAME = 2;
 const WEAK_ANSWER_BYTES = 900;
 const isTestish = (node) => isTestPath(node.path) || /(?:^|\/)(?:bench|benchmarks?|examples?|fixtures?|mocks?)\//.test(node.path) || /(?:^|_)mocks?\./i.test(node.path);
 const isSymbol = (node) => Boolean(node?.path && node.span && !isFileLikeNode(node) && !isArtifactNode(node));
-const labelOf = (node) => qualifiedName(node) || node.name;
+const isWholeFile = (node) => node.id === node.path;
+const labelOf = (node) => (isWholeFile(node) ? "top level" : qualifiedName(node) || node.name);
+const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const pointerOf = (node) => `${node.path}:${node.span}`;
 
 /** Symbols the question names outright, in the order it names them. */
 function namedSymbols(graph, query) {
     const words = query.split(/[\s,;"'`()?]+/).map((w) => w.replace(/^[.:]+|[.:!]+$/g, "")).filter(Boolean);
-    const content = words.filter((w) => !LOOKUP_WORDS.has(w.toLowerCase()));
+    const code = codeNames(query), content = words.filter((w) => code.has(w) || !LOOKUP_WORDS.has(w.toLowerCase()));
     const found = [];
     const leftover = [];
     for (const word of content) {
@@ -45,7 +52,7 @@ function namedSymbols(graph, query) {
         const file = colon > 0 ? word.slice(0, colon) : null;
         const name = colon > 0 ? word.slice(colon + 1) : word;
         const bare = name.split(/[.#]|::/).pop();
-        const looksLikeCode = file || /[a-z][A-Z]|_|[.#]|::|^[A-Z][a-z]+[A-Z]/.test(word);
+        const looksLikeCode = file || code.has(bare) || /[.#]|::/.test(word);
         const matches = (looksLikeCode || content.length === 1 ? graph.nodes : [])
             .filter((n) => isSymbol(n) && (n.name === name || (n.name === bare && qualifiedName(n).endsWith(name)))
                 && (!file || n.path === file || n.path.endsWith(`/${file}`)));
@@ -174,6 +181,8 @@ function renderMap(idx, rows) {
     });
 }
 
+const valueOf = (line, rarity) => [...new Set(searchWords(line))].reduce((sum, word) => sum + (rarity.get(word) ?? 0), 0);
+
 /**
  * Whole body when short. Otherwise the signature plus the lines that call the next hop or mention the question.
  * `rarity` weighs the question's words.
@@ -190,22 +199,46 @@ function excerpt(lines, node, keyLines, rarity, maxLines, wholeUpTo = FULL_BODY_
         want(span.start, 100);
         for (const line of keyLines) { want(line, 50); want(line - 1, 20); want(line + 1, 20); }
         for (let l = span.start; l <= end; l++) {
-            const matched = [...new Set(searchWords(lines[l - 1]))].reduce((sum, word) => sum + (rarity.get(word) ?? 0), 0);
+            const matched = valueOf(lines[l - 1], rarity);
             const isBranch = /\b(?:if|elif|switch|case|match|raise|throw|await|yield|return\s+\S)/.test(lines[l - 1]);
             if (matched || isBranch) want(l, matched + (isBranch ? 1 : 0));
         }
     }
-    const kept = [...keep].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, maxLines).map(([line]) => line).sort((a, b) => a - b);
-    const out = [];
-    let previous = span.start - 1;
-    for (const line of kept) {
-        if (line === previous + 2) out.push(`${line - 1}: ${lines[line - 2]}`);
-        else if (line > previous + 1) out.push("…");
-        out.push(`${line}: ${lines[line - 1]}`);
+    return printLines(lines, best(keep, maxLines), span.start, end);
+}
+
+/** The line numbers with the highest values, in file order. */
+const best = (values, count) => [...values].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, count).map(([line]) => line).sort((a, b) => a - b);
+
+function printLines(lines, kept, start, end) {
+    const out = [], print = (line) => out.push(`${line}: ${clip(lines[line - 1], MAX_LINE)}`);
+    let previous = start - 1, complete = kept.every((line) => lines[line - 1].length <= MAX_LINE);
+    for (const line of [...kept, end + 1]) {
+        if (line === previous + 2 && line <= end) print(line - 1);
+        else if (line > previous + 1) { out.push("…"); complete = false; }
+        if (line <= end) print(line);
         previous = line;
     }
-    if (previous < end) out.push("…");
-    return { text: out.join("\n"), complete: !out.includes("…"), lines: kept };
+    return { text: out.join("\n"), complete, lines: kept };
+}
+
+/** @returns {(path: string) => Map<number, number>} The lines outside every function and class that mention the question, with their value. */
+function topLevelFinder(graph, read, rarity) {
+    const known = new Map();
+    return (path) => {
+        if (known.has(path)) return known.get(path);
+        const lines = read(path) ?? [], inside = new Set(), found = new Map();
+        for (const node of graph._nodesByPath.get(path) ?? []) {
+            const span = isSymbol(node) ? parseNodeSpan(node) : null;
+            if (span) for (let line = startWithComment(span, lines); line <= span.end; line++) inside.add(line);
+        }
+        lines.forEach((text, i) => {
+            const value = inside.has(i + 1) || text.length > MAX_LINE ? 0 : valueOf(text, rarity);
+            if (value) found.set(i + 1, value);
+        });
+        known.set(path, found);
+        return found;
+    };
 }
 
 const blockOf = (node, cut, note = "") => `${pointerOf(node)}  ${labelOf(node)}${note}${cut.complete ? "" : "  (excerpt)"}\n\`\`\`\n${cut.text}\n\`\`\``;
@@ -275,17 +308,21 @@ function assemble({ root, idx, title, heading, rows, notes, budget }) {
     return truncateUtf8Bytes(out, budget, "…\n");
 }
 
-const contains = (outer, inner) => outer.path === inner.path && parseNodeSpan(outer).start <= parseNodeSpan(inner).start && parseNodeSpan(outer).end >= parseNodeSpan(inner).end;
+const contains = (outer, inner) => !isWholeFile(outer) && outer.path === inner.path && parseNodeSpan(outer).start <= parseNodeSpan(inner).start && parseNodeSpan(outer).end >= parseNodeSpan(inner).end;
 
-/** Source of the best places that fit, callers before callees. */
-function bestSources(root, idx, places, rarity, budget) {
-    const read = fileReader(root), cuts = new Map();
+/** Source of the best places that fit, callers before callees. `view` holds what one question needs. */
+function bestSources({ idx, read, rarity, topLevel }, places, budget) {
+    const cuts = new Map();
     let used = 0;
     for (const { node } of places) {
         const chosen = [...cuts.keys()];
         if (chosen.some((seen) => contains(seen, node)) || chosen.filter((seen) => seen.name === node.name).length >= MAX_SAME_NAME) continue;
-        const cut = [MAX_SOURCE_LINES, 16, 6].map((maxLines) => excerpt(read(node.path), node, [], rarity, maxLines, maxLines))
-            .find((candidate, i) => candidate && ((cuts.size === 0 && i === 2) || used + Buffer.byteLength(blockOf(node, candidate)) + 2 <= budget));
+        if (isWholeFile(node) && !topLevel(node.path).size) continue;
+        const lines = read(node.path);
+        const cut = [MAX_SOURCE_LINES, 16, 6].map((maxLines) => (isWholeFile(node)
+            ? printLines(lines, best(topLevel(node.path), Math.min(maxLines, MAX_TOP_LEVEL_LINES)), 1, lines.length)
+            : excerpt(lines, node, [], rarity, maxLines, maxLines)))
+            .find((candidate) => candidate && used + Buffer.byteLength(blockOf(node, candidate)) + 2 <= budget);
         if (!cut) break;
         cuts.set(node, cut);
         used += Buffer.byteLength(blockOf(node, cut)) + 2;
@@ -299,16 +336,18 @@ function bestSources(root, idx, places, rarity, budget) {
 function oneLine(node) {
     const signature = (node.signature ?? "").replace(/\s+/g, " "), at = signature.indexOf(node.name);
     const text = labelOf(node) + (at < 0 ? "" : signature.slice(at + node.name.length));
-    return text.length > MAX_SIGNATURE ? `${text.slice(0, MAX_SIGNATURE - 1)}…` : text;
+    return clip(text, MAX_SIGNATURE);
 }
 
 /** One line per place, grouped by file. */
-function furtherPlaces(places, shown, budget) {
+function furtherPlaces({ read, topLevel }, places, shown, budget) {
     const byFile = new Map();
     let used = 0;
     for (const { node } of places) {
-        if (shown.some((seen) => contains(seen, node))) continue;
-        const line = `  ${node.span.replaceAll("L", "")}  ${oneLine(node)}`;
+        if (shown.some((seen) => seen === node || contains(seen, node))) continue;
+        const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [];
+        if (isWholeFile(node) && !at) continue;
+        const line = at ? `  ${at}  ${clip(read(node.path)[at - 1].trim(), MAX_SIGNATURE)}` : `  ${node.span.replaceAll("L", "")}  ${oneLine(node)}`;
         const bytes = Buffer.byteLength(line) + 1 + (byFile.has(node.path) ? 0 : Buffer.byteLength(node.path) + 1);
         if (used + bytes > budget) break;
         used += bytes;
@@ -320,16 +359,17 @@ function furtherPlaces(places, shown, budget) {
 /**
  * @param {string} dir Repository root.
  * @param {string} query A question, one symbol, or several symbols to connect.
- * @param {{ budgetBytes?: number, contextDir?: string, in?: string | string[] }} [opts]
- * @returns {{ ok: boolean, mode: "symbol" | "path" | "flow" | "empty", query: string, symbols: object[], score: number, confident?: boolean, text: string }}
+ * @param {{ budgetBytes?: number, contextDir?: string }} [opts]
+ * @returns {{ ok: boolean, mode: "symbol" | "path" | "flow" | "empty", query: string, symbols: object[], score: number, confident: boolean, text: string }}
  */
 export function explore(dir, query, opts = {}) {
     const root = resolve(dir);
     const budget = opts.budgetBytes ?? DEFAULT_EXPLORE_BUDGET_BYTES;
     const text = String(query ?? "").trim();
     const graph = loadGraphCached(contextDirFor(root, opts.contextDir));
-    const empty = (message) => ({ ok: false, mode: "empty", query: text, symbols: [], score: 0, text: `${message}\n` });
-    if (!graph?.nodes?.length) return empty("No index here. Run `plexer build` first.");
+    const empty = (message) => ({ ok: false, mode: "empty", query: text, symbols: [], score: 0, confident: false, text: `${message}\n` });
+    const noIndex = "No index here. Run `plexer build` first.", asked = clip(text, MAX_TITLE);
+    if (!graph?.nodes?.length) return empty(noIndex);
     if (!text) return empty("Pass a question or symbol names, for example: plexer explore \"how does login refresh tokens\".");
     const idx = getGraphIndex(graph);
     const realRoot = tryRealpath(root) ?? root;
@@ -342,8 +382,8 @@ export function explore(dir, query, opts = {}) {
         const target = namedFile ? namedFile.path : (nodes.length === 1 ? `${nodes[0].path}:${nodes[0].name}` : found[0].word);
         const pack = compileTaskPack(root, target, { budgetBytes: budget, maxCallers: 16, maxCallees: 10, maxCommits: 0, callText: true, transitiveArtifacts: false, contextDir: opts.contextDir });
         if (pack.targets.length) {
-            const body = formatTaskPack(pack, { maxBytes: budget }).replace(/^# plexer pack .*\n/, `# explore: ${text}\n`);
-            return { ok: true, mode: "symbol", query: text, symbols: describe(nodes), score: 1, text: body };
+            const body = formatTaskPack(pack, { maxBytes: budget }).replace(/^# plexer pack .*\n/, `# explore: ${asked}\n`);
+            return { ok: true, mode: "symbol", query: text, symbols: describe(nodes), score: 1, confident: true, text: body };
         }
     }
 
@@ -351,20 +391,22 @@ export function explore(dir, query, opts = {}) {
         const { steps, notes } = resolvePath(graph, idx, found);
         if (steps.length) {
             const rows = describePath(idx, steps);
-            return { ok: true, mode: "path", query: text, symbols: describe(rows.map((r) => r.node)), score: 1, text: assemble({ root: realRoot, idx, title: `# explore: ${text}`, heading: steps.some((s) => s.path.length > 1) ? "Call path:" : "Symbols:", rows, notes, budget }) };
+            return { ok: true, mode: "path", query: text, symbols: describe(rows.map((r) => r.node)), score: 1, confident: true, text: assemble({ root: realRoot, idx, title: `# explore: ${asked}`, heading: steps.some((s) => s.path.length > 1) ? "Call path:" : "Symbols:", rows, notes, budget }) };
         }
     }
 
-    const { ranked, rarity } = rank(contextDirFor(root, opts.contextDir), text, { nodeOf: (id) => idx.nodeById.get(id), idx, within: opts.in });
-    const places = ranked.filter(({ node }) => isSymbol(node));
-    if (!places.length) return empty(`Nothing in the index matches "${text}". Try a symbol name, or \`plexer grep\` for literal text.`);
-    const title = `# explore: ${text}\n`;
-    if (!relevance(places, rarity).isRelevant) {
-        const closest = furtherPlaces(places, [], WEAK_ANSWER_BYTES - 200);
+    const answer = rank(contextDirFor(root, opts.contextDir), text, { nodeOf: (id) => idx.nodeById.get(id), idx });
+    if (!answer) return empty(noIndex);
+    const { rarity, isVague } = answer, read = fileReader(realRoot), view = { idx, read, rarity, topLevel: topLevelFinder(graph, read, rarity) };
+    const places = answer.ranked.filter(({ node }) => isSymbol(node) || (isWholeFile(node) && !isArtifactNode(node)));
+    if (!places.length) return empty(`Nothing in the index matches "${asked}". Try a symbol name, or \`plexer grep\` for literal text.`);
+    const title = `# explore: ${asked}\n`;
+    if (!relevance(places, rarity, isVague).isRelevant) {
+        const closest = furtherPlaces(view, places, [], WEAK_ANSWER_BYTES - 200);
         return { ok: true, mode: "flow", query: text, symbols: [], score: places[0].score, confident: false, text: `${title}\nNothing in this code matches the question well. Closest:\n${closest}\n` };
     }
-    const { shown, source } = bestSources(realRoot, idx, places, rarity, budget * SOURCE_SHARE);
-    const further = furtherPlaces(places, shown, budget - Buffer.byteLength(title + source) - 40);
+    const { shown, source } = bestSources(view, places, budget * SOURCE_SHARE);
+    const further = furtherPlaces(view, places, shown, budget - Buffer.byteLength(title + source) - 40);
     return {
         ok: true, mode: "flow", query: text, symbols: describe(shown), score: places[0].score, confident: true,
         text: `${title}\n${source}${further ? `\n\nFurther places, best first:\n${further}` : ""}\n`,

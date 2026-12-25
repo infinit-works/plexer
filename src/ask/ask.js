@@ -24,6 +24,7 @@ export {
     isRedundantSnippet, isTestPath, readSpans, skeleton, suggestClosestFiles, suggestNearTargets,
 };
 
+const NO_INDEX = "no wiring graph — run `plexer build` first";
 const MAX_HITS = 64;
 /** Hooks show this many bare places when no single one stands out. */
 const CANDIDATES = 8;
@@ -82,10 +83,11 @@ function withoutRepeats(ranked) {
 function askByWords(root, query, graph, limit, within, opts) {
     const outDir = contextDirFor(root, opts.contextDir), idx = getGraphIndex(graph);
     const similar = opts.semantic ? querySemanticCandidates(root, outDir, query, graph, { ...opts, inPrefix: within }) : null;
-    const { ranked, rarity } = rank(outDir, query, {
+    const answer = rank(outDir, query, {
         idx, within, nodeOf: (id) => idx.nodeById.get(id) ?? sectionFromId(id), useLinks: opts.graphRank, similar: similar?.map(({ id }) => id),
     });
-    const { coverage, coverageStrong, isRelevant } = relevance(ranked, rarity);
+    if (!answer) return { result: { query, mode: "empty", confidenceTier: "exploratory", hits: [], note: NO_INDEX }, sections: [] };
+    const { ranked, rarity, isVague } = answer, { coverage, coverageStrong, isRelevant } = relevance(ranked, rarity, isVague);
     const hits = withoutRepeats(ranked.filter(({ score }) => score >= FAR_WEAKER * ranked[0].score)).slice(0, Math.max(limit, CANDIDATES)).map((place) => hitOf(place, ranked[0].score));
     const result = {
         query, mode: hits.length ? "lexical" : "empty", confidenceTier: isRelevant ? "high" : "exploratory",
@@ -106,7 +108,7 @@ function askByWords(root, query, graph, limit, within, opts) {
 export function ask(dir, query, opts = {}) {
     const root = resolve(dir), limit = opts.limit ?? (opts.source ? 5 : 8), seen = opts.seenPointers;
     const graph = loadGraphCached(contextDirFor(root, opts.contextDir));
-    if (!graph) return { query, mode: "empty", confidenceTier: "exploratory", hits: [], note: "no wiring graph — run `plexer build` first", rawTopPointer: null, rawTopScore: 0 };
+    if (!graph) return { query, mode: "empty", confidenceTier: "exploratory", hits: [], note: NO_INDEX, rawTopPointer: null, rawTopScore: 0 };
     const within = opts.in?.length ? normalizePathPrefix(opts.in) : undefined;
     if (within) assertPrefixIndexed(graph, within);
 
@@ -125,7 +127,7 @@ export function ask(dir, query, opts = {}) {
         result.hits = (fresh.length ? fresh : result.hits).slice(0, limit);
     }
     if (opts.source) {
-        const isDoubtful = opts.suppressExploratorySource && result.confidenceTier === "exploratory" && !opts.full;
+        const isDoubtful = (opts.suppressExploratorySource ?? true) && result.confidenceTier === "exploratory" && !opts.full;
         result.usedSourceBytes = isDoubtful ? 0 : inlineSource(root, result.hits, graph, opts.full ?? false, query, { ...opts, extraNodes: sections });
     } else for (const hit of seen ? result.hits : []) seen.add(hit.pointer);
     for (const hit of result.hits) addNeighbors(hit, getGraphIndex(graph));

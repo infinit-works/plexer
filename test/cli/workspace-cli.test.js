@@ -79,6 +79,12 @@ describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-
         const overMcp = await callTool(wsRoot, "plexer_explore", { query: "verifyBearerJwt" });
         assert.equal(overMcp.isError, false, overMcp.text);
         assert.match(overMcp.text, /^## auth-svc\/[\s\S]*verifyBearerJwt/);
+        assert.equal((await callTool(wsRoot, "plexer_explore", { query: "zzqx wvvk" })).isError, false, "finding nothing is an answer");
+
+        // a question that matches weakly still gets the closest places, without their source
+        const weak = JSON.parse(runCli(wsRoot, ["ask", "send the settle letters for the marathon runners to the post office in the village", "--json"]).stdout);
+        assert.equal(weak.confidenceTier, "exploratory");
+        assert.ok(weak.hits.length > 0 && weak.hits.every((h) => !h.code), JSON.stringify(weak.hits));
 
         // 4. callers finds workspace callers & exits 1 on unknown symbol
         const callersOk = runCli(wsRoot, ["callers", "verifyBearerJwt"]);

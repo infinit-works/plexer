@@ -26,7 +26,7 @@ function loadNodeSqlite() {
 export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
-export const SQLITE_SCHEMA_VERSION = 6;
+export const SQLITE_SCHEMA_VERSION = 7;
 const GRAPH_RELATIONS_LIST = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",

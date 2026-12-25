@@ -275,7 +275,7 @@ async function workspaceTrace(root, dirOverride, args, _seenSpans, deps) {
 const WORKSPACE_TOOL_HANDLERS = {
     plexer_explore: async (root, dirOverride, args, _seenSpans, deps) => {
         const result = (await getWorkspaceMod()).federateExplore(root, dirOverride, args.query);
-        return { text: deps.capMcpText(result.text), isError: !result.ok };
+        return { text: deps.capMcpText(result.text), isError: false };
     },
     plexer_find_code: async (root, dirOverride, args, seenSpans, deps) => {
         const { federateAsk } = await getWorkspaceMod();

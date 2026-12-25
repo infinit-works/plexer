@@ -1205,7 +1205,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.ok(lexCallersOut.includes("scheduler.ts · file · src/scheduler.ts"), "filename scheduler.ts should resolve to file node rather than symbol named ts");
 
             // ask --source prepends MAX_RERUNS and appends same-file helpers
-            const askRes = ask(tmp, "runaway infinite effect loop guard during flush", { source: true });
+            const askRes = ask(tmp, "runaway loop guard during flush", { source: true });
             const askText = formatAsk(askRes);
             assert.ok(askText.includes("MAX_RERUNS = 100"), "ask --source should include referenced module-level constant");
             assert.ok(askText.includes("checkGuard"), "ask --source should include checkGuard");
@@ -1233,19 +1233,19 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             // CLI ask defaults to --source ON, while --no-source omits inline source blocks
             const cliAskDefault = execFileSync(
                 process.execPath,
-                [cliPath, "ask", "runaway infinite effect loop guard during flush", tmp, "--no-refresh"],
+                [cliPath, "ask", "runaway loop guard during flush", tmp, "--no-refresh"],
                 { encoding: "utf8" },
             );
             assert.ok(cliAskDefault.includes("```"), "CLI plexer ask should inline source blocks by default");
             const cliAskNoSource = execFileSync(
                 process.execPath,
-                [cliPath, "ask", "runaway infinite effect loop guard during flush", tmp, "--no-source", "--no-refresh"],
+                [cliPath, "ask", "runaway loop guard during flush", tmp, "--no-source", "--no-refresh"],
                 { encoding: "utf8" },
             );
             assert.ok(!cliAskNoSource.includes("```"), "CLI plexer ask --no-source should omit inline source blocks");
 
             // Programmatic ask() without opts.source remains source: false by default
-            const progAskDefault = ask(tmp, "runaway infinite effect loop guard during flush");
+            const progAskDefault = ask(tmp, "runaway loop guard during flush");
             assert.equal(progAskDefault.hits[0].source, undefined, "programmatic ask() defaults to source: false");
 
             // Variadic CLI skeleton <f1> <f2>

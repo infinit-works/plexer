@@ -162,13 +162,13 @@ export function federateAskRepos(repos, missing, query, opts = {}, { contextDir,
         const answer = ask(dir, query, { ...opts, limit, seenPointers: undefined, contextDir, in: childIn });
         if (answer.hits.length) answers.push({ label, dir, answer });
     });
-    const isRelevant = ({ answer }) => onlyChild || answer.confidenceTier === "high";
-    const hits = answers.filter(isRelevant).flatMap(({ label, dir, answer }) => answer.hits.map((hit) => ({
+    const relevant = answers.filter(({ answer }) => onlyChild || answer.confidenceTier === "high"), used = relevant.length ? relevant : answers;
+    const hits = used.flatMap(({ label, dir, answer }) => answer.hits.map((hit) => ({
         ...(includeRepoMeta && !multiRoot ? { ...hit, scope: label } : qualifyHit(label, hit, (hit.score ?? 1) * (answer.coverage ?? 1))),
         ...(includeRepoMeta ? { repoLabel: label, repoDir: dir } : {}),
     }))).sort((a, b) => b.score - a.score).slice(0, limit);
 
-    const result = { query, mode: hits.length ? answers.find(isRelevant).answer.mode : "empty", hits, confidenceTier: hits.length ? "high" : "exploratory", ...meta };
+    const result = { query, mode: hits.length ? used[0].answer.mode : "empty", hits, confidenceTier: relevant.length ? "high" : "exploratory", ...meta };
     for (const key of ["coverage", "coverageStrong"]) result[key] = Math.max(0, ...answers.map(({ answer }) => answer[key] ?? 0));
     if (hits.length) {
         const shown = new Set(hits.map(({ scope }) => scope));
@@ -187,16 +187,16 @@ export function federateAsk(root, override, query, opts = {}) {
 
 /** Answers from the repository that matches best and names the others that match too. */
 export function federateExplore(root, override, query, opts = {}) {
-    const { repos } = listWorkspaceRepos(root, override);
+    const { repos, missing } = listWorkspaceRepos(root, override), coverage = coverageNote({ loaded: repos, missing }), note = coverage ? `\n${coverage}\n` : "";
     const answers = repos.map(({ label, dir }) => ({ repo: label, ...explore(dir, query, opts) })).filter(({ ok }) => ok)
-        .sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || Number(b.confident ?? true) - Number(a.confident ?? true) || b.score - a.score);
+        .sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || Number(b.confident) - Number(a.confident) || b.score - a.score);
     if (!answers.length) {
-        const text = repos.length ? `Nothing in ${repos.length} workspace repos matches "${query}".\n` : "No built graphs in this workspace. Run `plexer build` first.\n";
-        return { ok: false, mode: "empty", query, symbols: [], score: 0, text };
+        const text = repos.length ? `Nothing in ${repos.length} workspace repos matches the question.\n` : "No built graphs in this workspace. Run `plexer build` first.\n";
+        return { ok: false, mode: "empty", query, symbols: [], score: 0, confident: false, text: text + note };
     }
-    const [best, ...others] = answers, otherRepos = others.filter(({ confident }) => confident ?? true).map(({ repo }) => repo);
+    const [best, ...others] = answers, otherRepos = others.filter(({ confident }) => confident).map(({ repo }) => repo);
     const elsewhere = otherRepos.length ? `\nAlso matches in: ${otherRepos.join(", ")}. Run explore from that repo to see it.\n` : "";
-    return { workspace: true, ...best, otherRepos, text: `## ${best.repo}/\n${best.text}${elsewhere}` };
+    return { workspace: true, ...best, otherRepos, text: `## ${best.repo}/\n${best.text}${elsewhere}${note}` };
 }
 
 export function federateGrepRepos(repos, missing, pattern, opts = {}) {

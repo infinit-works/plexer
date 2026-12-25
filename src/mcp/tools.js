@@ -691,7 +691,7 @@ const SINGLE_BATCH_OP_TO_TOOL = {
 const SINGLE_TOOL_HANDLERS = {
     plexer_explore: async (root, args, dirOverride) => {
         const { explore } = await importMod("explore"), result = explore(root, args.query, { contextDir: dirOverride });
-        return { text: capMcpText(result.text, MCP_HARD_MAX_BYTES), isError: !result.ok };
+        return { text: capMcpText(result.text, MCP_HARD_MAX_BYTES), isError: false };
     },
     plexer_find_code: async (root, args, dirOverride, seenSpans) => {
         const { ask } = await importMod("ask");

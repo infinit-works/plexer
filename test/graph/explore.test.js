@@ -36,6 +36,8 @@ export function storeWithRetry(file, attempts) {
 `,
     'src/storage/blob.js': 'export function writeBlob(file) {\n    return file.id;\n}\n',
     'src/util/backoff.js': 'export function backoffDelay(attempt) {\n    return 100 * 2 ** attempt;\n}\n',
+    'src/banner.js': `export function drawBanner() {\n    return "${'#'.repeat(60_000)}";\n}\n`,
+    'src/routes.js': "const unrelatedLine = 1;\n\n\n\n\n// list the warehouse pallets\napp.get('/warehouse/pallets', (req, res) => res.send([]));\n",
     'src/billing/tax.js': 'export function computeTax(amount) {\n    return amount * 0.2;\n}\n',
     'src/shapes.js': `${['Circle', 'Square', 'Oval', 'Line', 'Star'].map((name) => `export class ${name}Upload {\n    render(ctx) {\n        return ctx.upload('${name}');\n    }\n}`).join('\n')}\n`,
     'src/signal.js': `export function createCounter() {
@@ -139,6 +141,26 @@ describe('plexer explore', () => {
         const small = explore(repo, 'how does an upload get stored and retried', { budgetBytes: 1400 });
         assert.ok(Buffer.byteLength(small.text) <= 1400);
         assert.match(small.text, /Further places, best first:\nsrc\//);
+    });
+
+    it('keeps the budget when a line or the question is very long', () => {
+        const long = explore(repo, 'how is the banner drawn', { budgetBytes: 2000 });
+        assert.match(long.text, /drawBanner/);
+        assert.ok(Buffer.byteLength(long.text) <= 2000, `${Buffer.byteLength(long.text)} bytes`);
+        const log = `computeTax fails with this log: ${'worker 17 finished step 4 at 12:01 '.repeat(500)}`;
+        assert.ok(explore(repo, log).text.length < 8000);
+        assert.ok(explore(repo, 'zzqx '.repeat(4000)).text.length < 400);
+    });
+
+    it('shows code outside functions', () => {
+        const { ok, text } = explore(repo, 'where are the warehouse pallets listed');
+        assert.ok(ok, text);
+        assert.match(text, /src\/routes\.js[\s\S]*app\.get\('\/warehouse\/pallets'/);
+        assert.doesNotMatch(text, /unrelatedLine/);
+    });
+
+    it('is not confident about a long request on another subject', () => {
+        assert.ok(!explore(repo, 'Our nightly job that sends the monthly invoices to customers crashed again. It wrote half of the letters, then the mail server refused the connection and nobody noticed. Please add an alert and send a file with the missing letters to accounting.').confident);
     });
 
     it('fails plainly instead of guessing', () => {
