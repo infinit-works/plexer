@@ -59,7 +59,7 @@ function envLines(text) {
     let before = '';
     for (const line of text.split('\n')) {
         const keys = [...line.matchAll(ENV_READ_RE)].map((m) => m[2]);
-        if (keys.length) found.push({ keys, line: shortHash(line), rest: shortHash(line.replace(ENV_READ_RE, '$1')), before: shortHash(before) });
+        if (keys.length) found.push({ keys, line: shortHash(line), rest: shortHash(line.replace(ENV_READ_RE, '$1')), before: shortHash(before), falls: /\?\?|\|\||\bor\b/.test(line) });
         if (line.trim()) before = line;
     }
     return found;
@@ -85,6 +85,8 @@ function renamedEnvKeys(linesBefore, afterText) {
         const at = fresh.findIndex((line) => line.rest === old.rest && (line.before === old.before || (freshLines.has(line.before) && goneLines.has(old.before))));
         if (at < 0) continue;
         const [line] = fresh.splice(at, 1);
+        // The other keys of a fallback still work.
+        if (old.falls && old.keys.some((key) => line.keys.includes(key))) continue;
         pairs.push(...old.keys.map((key, i) => [key, line.keys[i]]).filter(([key, newKey]) => key !== newKey));
     }
     return pairs;
@@ -95,7 +97,8 @@ function renamedEnvPieces({ removedEnvKeys, addedEnvKeys }, beforeText, afterTex
     if (!removedEnvKeys.length || !addedEnvKeys.length) return [];
     const afterLines = new Set(afterText.split('\n')), goneLines = beforeText.split('\n').filter((line) => !afterLines.has(line));
     const becomes = ([a, b]) => goneLines.some((line) => line.includes(a) && afterLines.has(line.replaceAll(a, b)));
-    return removedEnvKeys.flatMap((key) => addedEnvKeys.map((newKey) => [key, newKey]))
+    const readWhole = new Set([...beforeText.matchAll(ENV_READ_RE)].map((m) => m[2]));
+    return removedEnvKeys.filter((key) => !readWhole.has(key)).flatMap((key) => addedEnvKeys.map((newKey) => [key, newKey]))
         .filter((pair) => becomes(pair) || becomes(differingParts(...pair)));
 }
 

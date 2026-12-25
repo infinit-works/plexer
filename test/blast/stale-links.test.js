@@ -510,6 +510,14 @@ describe('a flag declared without dashes', () => {
             'is forwarded to another program': [{}, 'import { spawnSync } from "node:child_process";\nspawnSync("node", ["lib/cli.js", ...process.argv.slice(2)], { stdio: "inherit" });\n'],
             'is spelled in one word': [{}, 'import yargs from "yargs";\nconsole.log(yargs(process.argv.slice(2)).option("dryRun", { type: "boolean" }).argv);\n'],
         }).map(([name, [more, code]]) => [`that ${name}`, { 'bin/x.js': parse, ...more, ...run('node bin/x.js --dry-run') }, (repo) => repo.write('bin/x.js', code)]),
+        ['that a script handles itself', { 'scripts/deploy.sh': 'for arg in "$@"; do\n  case "$arg" in\n    --dry-run) DRY_RUN=1 ;;\n    *) exit 1 ;;\n  esac\ndone\n', ...run('./scripts/deploy.sh --dry-run') },
+            (repo) => repo.edit('scripts/deploy.sh', '--dry-run)', '--preview)'), stale],
+        ['that a program hands to its own main', { 'bin/x.js': 'function main(...args) {\n    if (args.includes("--dry-run")) console.log(1);\n}\nmain(...process.argv.slice(2));\n', ...run('node bin/x.js --dry-run') },
+            (repo) => repo.edit('bin/x.js', '--dry-run', '--preview'), stale],
+        ['that a wrapper script hands on', { 'scripts/deploy.sh': 'if [ "$1" = "--dry-run" ]; then echo dry; fi\n', ...run('./scripts/deploy.sh --dry-run') },
+            (repo) => repo.write('scripts/deploy.sh', 'exec node bin/x.js "$@"\n')],
+        ['that the opposite of a boolean still covers', { 'c.py': 'import argparse\np = argparse.ArgumentParser()\np.add_argument("--no-cache", action="store_true")\n', ...run('python c.py --no-cache') },
+            (repo) => repo.edit('c.py', '"--no-cache", action="store_true"', '"--cache", action=argparse.BooleanOptionalAction, default=True')],
         ['that becomes a shorthand', { 'bin/x.js': parse.replaceAll('dry-run', 'force'), ...run('node bin/x.js --force') },
             (repo) => repo.write('bin/x.js', 'import { parseArgs } from "node:util";\nconst force = { type: "boolean" };\nconst { values } = parseArgs({ options: { force } });\nconsole.log(values);\n')],
         ['that another program is given', { 'bin/x.js': parse, ...run('node bin/x.js && npm publish --dry-run') }, rename('bin/x.js', ['dry-run', 'preview'])],
@@ -544,6 +552,16 @@ describe('an env var that several edits rename', () => {
         ['of a child process', { 'src/db.js': child('DATABASE_URL'), '.github/workflows/d.yml': step('DATABASE_URL') }, edits(['DATABASE_URL', 'TEST_DATABASE_URL'])],
         ['that is a plain variable', { 'src/db.js': 'const env = "STAGE_ONE";\nconsole.log(env);\n', '.github/workflows/d.yml': step('STAGE_ONE') }, edits(['STAGE_ONE', 'STAGE_TWO'])],
         ['that is also a Dockerfile word', { 'src/db.js': 'console.log(process.env.USER);\n', Dockerfile: 'FROM node:22\nCOPY . .\nUSER node\nCMD node src/db.js\n' }, edits(['env.USER', 'env.DEPLOY_USER'])],
+    ]);
+    const compose = 'services:\n  api:\n    command: node src/server.js\n    environment: &env\n      DATABASE_URL: x\n  worker:\n    command: node src/db.js\n    environment:\n      <<: *env\n';
+    const two = (first, second) => `const url = process.env.${first} ?? process.env.${second};\nconsole.log(url);\n`;
+    cases([
+        ['in a container', { ...files, '.github/workflows/d.yml': '', 'k8s/app.yaml': 'spec:\n  containers:\n    - name: app\n      command: ["node", "src/db.js"]\n      env:\n        - name: DATABASE_URL\n          value: postgres://db\n' }, edits([old, 'process.env.PG_URL']), /app\.yaml:L6 sets DATABASE_URL/],
+        ['in a shared YAML block', { ...files, 'docker-compose.yml': compose }, edits([old, 'process.env.PG_URL']), /compose\.yml:L5 sets DATABASE_URL/],
+        ['of another service', { ...files, '.github/workflows/d.yml': '', 'docker-compose.yml': compose.replace(' &env', '').replace('    environment:\n      <<: *env\n', '') }, edits([old, 'process.env.PG_URL'])],
+        ['for later steps', { ...files, '.github/workflows/d.yml': 'jobs:\n  d:\n    steps:\n      - run: |\n          echo "DATABASE_URL=x" >> "$GITHUB_ENV"\n      - run: node src/db.js\n' }, edits([old, 'process.env.PG_URL']), /d\.yml:L5 sets DATABASE_URL/],
+        ['as a Makefile default', { ...files, Makefile: 'export\nDATABASE_URL ?= postgres://localhost\nrun:\n\tnode src/db.js\n' }, edits([old, 'process.env.PG_URL']), /Makefile:L2 sets DATABASE_URL/],
+        ['with a fallback that stays', { 'src/db.js': two('MAIN_URL', 'DATABASE_URL'), '.github/workflows/d.yml': `${step('MAIN_URL')}          DATABASE_URL: y\n` }, edits(['env.MAIN_URL', 'env.PG_URL'])],
     ]);
     test('two in one list are told apart', async (t) => {
         const repo = await makeRepo(t, { 'src/db.js': list('DATABASE_URL', 'REDIS_URL'), '.github/workflows/d.yml': `${step('DATABASE_URL')}          REDIS_URL: y\n` });

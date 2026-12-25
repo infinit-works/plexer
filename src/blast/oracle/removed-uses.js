@@ -9,6 +9,7 @@ import {
 } from '../../graph/contract-facts.js';
 import { escapeRegExp } from '../../util/spans.js';
 import { findFirstUse, parseImportBindings } from './callers.js';
+import { findBalancedClose } from './exports.js';
 import { isCode, isDoc, linesWithoutComments, passesFlag, programRuns } from './commands.js';
 
 const OPENAPI_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
@@ -29,19 +30,40 @@ function bareFlagRe(flag, inParser) {
     return new RegExp([quoted, member, typed, defaulted, destructured, ...(inParser ? [`[{,]\\s*${name}\\s*(?=[,}])`] : [])].join('|'));
 }
 
-/** A program that hands its own arguments to another one may still take any flag. */
-const FORWARDS_RE = /\.\.\.\s*process\s*\.\s*argv|\bargv\s*\.\s*slice\([^)]*\)\s*,\s*\{\s*stdio|\*\s*sys\.argv|\+\s*sys\.argv\[|"\$@"/;
+const SPAWN_CALL_RE = /\b(?:spawn\w*|exec(?:File|Sync|a|v)\w*|fork|subprocess\.\w+)\s*(?=\()/g;
+
+/** Whether a program hands its own arguments to another one, which may take any flag. */
+function forwardsArguments(text) {
+    const functions = new Set([...text.matchAll(/^\s*(?:function\s+)?([\w-]+)\s*\(\)/gm)].map((m) => m[1]));
+    const commands = [...text.matchAll(/^\s*(?:exec\s+)?([\w./-]+)\s[^=\n]*"\$@"/gm)].map((m) => m[1]);
+    if (commands.some((command) => !functions.has(command) && !/^(?:for|set|while|echo|printf)$/.test(command))) return true;
+    if (!/\bargv\b/.test(text)) return false;
+    const names = [...text.matchAll(/([\w$]+)\s*=[^;\n=]*\b(?:process|sys)\.argv/g)].map((m) => escapeRegExp(m[1]));
+    const passed = new RegExp(`(?<![\\w$]|[\\w$]\\.)(?:${['(?:process|sys)\\.argv', ...names].join('|')})(?![\\w$])`);
+    return [...text.matchAll(SPAWN_CALL_RE)].some((m) => {
+        const open = m.index + m[0].length, close = findBalancedClose(text, open);
+        return close > open && passed.test(text.slice(open, close));
+    });
+}
 
 /** The line that gives an env var a value. In YAML, a line that belongs to another service or step than the program does not count. */
 function findEnvSetting(check, lines, key) {
-    const set = new RegExp(`(?:^|[^\\w$.-])${key}["']?\\s*(?:=|:(?!\\w))|\\b(?:ENV|ARG|export)\\s+${key}\\b|^\\s*-\\s*["']?${key}["']?\\s*$|-e\\s+${key}\\b`);
+    const set = new RegExp(`(?:^|[^\\w$.-])${key}["']?\\s*(?:[?+:]?=|:(?!\\w))|\\b(?:ENV|ARG|export)\\s+${key}\\b|^\\s*-\\s*["']?${key}["']?\\s*$|\\bname:\\s*["']?${key}["']?\\s*$|-e\\s+${key}\\b`);
     const found = lines.flatMap((line, i) => (set.test(line) ? [i] : []));
     if (!found.length || !/\.ya?ml$/i.test(check.artifactPath)) return found.length ? found[0] + 1 : null;
-    const runLines = programRuns(check, lines).map((run) => run.at), inside = (i) => {
+    const runLines = programRuns(check, lines).map((run) => run.at);
+    const reaches = (i, seen = new Set()) => {
+        // What a step writes to GITHUB_ENV is set for every later step.
+        if (/\bGITHUB_ENV\b/.test(lines[i])) return runLines.some((line) => line > i + 1);
         const [from, to] = yamlOwner(lines, i);
-        return runLines.some((line) => line > from && line <= to);
+        if (runLines.some((line) => line > from && line <= to)) return true;
+        const anchors = lines.slice(from, i + 1).flatMap((line) => /:\s*&([\w-]+)/.exec(line)?.[1] ?? []).filter((name) => !seen.has(name));
+        return anchors.some((name) => {
+            const alias = new RegExp(`\\*${name}(?![\\w-])`);
+            return lines.some((line, at) => alias.test(line) && reaches(at, seen.add(name)));
+        });
     };
-    const own = runLines.length ? found.find(inside) : found[0];
+    const own = runLines.length ? found.find((i) => reaches(i)) : found[0];
     return own === undefined ? null : own + 1;
 }
 
@@ -156,7 +178,10 @@ export function findRemovedUses(check) {
     for (const token of tokens) {
         if (!token || !lines.some((line) => line.includes(token)) || written(wordRe(token))) continue;
         if (token.startsWith('--')) {
-            if (written(bareFlagRe(token, /\b(?:parseArgs|yargs)\b/.test(sources[0]))) || FORWARDS_RE.test(sources[0])) continue;
+            const isDeclared = (flag) => written(bareFlagRe(flag, /\b(?:parseArgs|yargs)\b/.test(sources[0])));
+            // Some parsers take `--no-cache` for a boolean `cache`.
+            const positive = token.startsWith('--no-') ? `--${token.slice(5)}` : null;
+            if (isDeclared(token) || (positive && (written(wordRe(positive)) || isDeclared(positive))) || forwardsArguments(sources[0])) continue;
             runs ??= programRuns(check, lines);
             add(token, runs.map((args) => passesFlag(args, token)).find(Boolean)?.line, `still uses ${token}`);
         } else if (!isDoc(artifactPath)) add(token, findNameUse(check, lines, token), `still uses ${token}`);
