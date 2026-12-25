@@ -1,0 +1,44 @@
+/** Who used something that an edit just deleted. The index no longer has it, so the users come from their own text. */
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import { blastRadiusIn, warmBlastGrammars } from "../../src/blast/blast.js";
+import { changedFiles } from "../../src/blast/diff.js";
+import { loadGraphCached } from "../../src/context/graph-store.js";
+import { buildGraph } from "../../src/graph/build.js";
+import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
+import { contextDirFor } from "../../src/util/paths.js";
+import { makeTrackedTempDir, writeFilesAndCommit } from "../helpers/git-fixture.js";
+
+after(() => closeSqliteStores());
+
+/** The definitions that `blast` names after `file` got a new text. */
+async function usersAfter(t, files, file, text) {
+    const root = makeTrackedTempDir(t);
+    writeFilesAndCommit(root, files);
+    writeFileSync(join(root, file), text);
+    await buildGraph(root, { graphOnly: true });
+    const contextDir = contextDirFor(root), graph = loadGraphCached(contextDir), { files: changed, basis, baseRef } = changedFiles(root);
+    await warmBlastGrammars(changed, graph);
+    return blastRadiusIn(graph, contextDir, changed, basis, 1, { rootDir: root, baseRef }).impacted.map((hit) => hit.id).sort();
+}
+
+const GO = {
+    "go.mod": "module example.com/shop\n",
+    "price/price.go": "package price\n\ntype Rate struct{ Value int }\n\nfunc (r Rate) Apply(base int) int { return base * r.Value }\n\nfunc Cost(base int) int { return base }\n",
+    "price/total.go": "package price\n\nfunc Total() int { return Cost(2) }\n",
+    "price/zone.go": "package price\n\nfunc Zone() int { return 1 }\n",
+    "main.go": "package main\n\nimport \"example.com/shop/price\"\n\nfunc main() { println(price.Cost(2), price.Zone()) }\n\nfunc apply(r price.Rate) int { return r.Apply(3) }\n\nfunc Cost() int { return 1 }\n\nfunc own() int { return Cost() }\n",
+};
+
+describe("users of a deleted definition", () => {
+    const cases = [
+        ["a Go function", GO, "price/price.go", GO["price/price.go"].replace(/func Cost.*\n/, ""), ["main.go", "main.go#main", "price/total.go#Total"]],
+        ["a Go function of another file in the package", GO, "price/zone.go", "package price\n", ["main.go#main"]],
+        ["a Go method", GO, "price/price.go", GO["price/price.go"].replace(/func \(r Rate.*\n/, ""), ["main.go", "main.go#apply"]],
+    ];
+    for (const [name, files, file, text, expected] of cases) {
+        test(name, async (t) => assert.deepEqual(await usersAfter(t, files, file, text), expected));
+    }
+});

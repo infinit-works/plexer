@@ -12,7 +12,7 @@ const SRC = fileURLToPath(new URL("..", import.meta.url));
  * missing one leaves indexes silently wrong, so `test/graph/extractor-stamp.test.js` checks the list against the
  * imports of the build.
  */
-export const EXTRACTOR_DIRS = ["graph/breadth", "graph/extract", "graph/luau", "graph/queries", "graph/resolve", "../grammars"];
+export const EXTRACTOR_DIRS = ["graph/breadth", "graph/extract", "graph/luau", "graph/queries", "graph/resolve", "graph/types", "../grammars"];
 export const EXTRACTOR_FILES = [
     ...["build-index", "docs-md", "search-index", "words"].map((f) => `ask/${f}.js`),
     ...["graph-store", "node-file", "scopes", "symbol-query"].map((f) => `context/${f}.js`),

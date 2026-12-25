@@ -858,8 +858,6 @@ test("Kotlin extension return types and Go NewX() cross-file interface factory u
     ].join("\n");
     const f1 = extractFile("pkg/store.go", goFactory, "go");
     const f2 = extractFile("pkg/caller.go", goCaller, "go");
-    const saveRaw = f2.rawEdges.find((e) => e.relation === "calls" && e.name === "Save");
-    assert.equal(saveRaw?.factoryName, "NewStore", "Go short-var NewStore() preserves factoryName alongside heuristic recvType");
     const resolved = resolveEdges([...f1.nodes, ...f2.nodes], [...f1.rawEdges, ...f2.rawEdges], {});
     assert.ok(
         resolved.some((e) => e.source === "pkg/caller.go#Run" && e.relation === "calls" && e.target === "pkg/store.go#Storage.Save"),

@@ -281,7 +281,7 @@ describe('go: names shared with other scopes and packages', () => {
         assert.deepEqual(await used(['s := NewShelf()', 's.Put("a")', 'func(n int) {}(1)']), ['store.go#Shelf.Put']);
     });
 
-    test('a closure parameter does not hide the outer variable', { todo: 'A Go closure parameter with the name of an outer variable drops every method call on that variable.' }, async () => {
+    test('a closure parameter does not hide the outer variable', async () => {
         assert.deepEqual(await used(['s := NewShelf()', 's.Put("a")', 'func(s int) {}(1)']), ['store.go#Shelf.Put']);
     });
 
@@ -289,7 +289,7 @@ describe('go: names shared with other scopes and packages', () => {
         assert.deepEqual(await used(['strings.TrimSpace(" a ")'], '\nimport "strings"\n'), []);
     });
 
-    test('a struct literal is linked to its type', { todo: 'A Go type used in a struct literal or a parameter gets no references edge.' }, async () => {
+    test('a struct literal is linked to its type', async () => {
         assert.deepEqual(await used(['s := Shelf{}', '_ = s']), ['store.go#Shelf']);
     });
 });

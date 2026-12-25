@@ -8,9 +8,9 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { collectCoupledEdges, computeInDegree, isArtifactNode } from "../context/symbol-query.js";
 import { canonicalFileStem } from "../context/test-links.js";
-import { containerLangOf, extractContainer } from "../graph/container.js";
-import { extractFile, languageOf } from "../graph/extract.js";
-import { extractGeneric, genericLangOf } from "../graph/generic.js";
+import { extractAnyFile, warmGrammarsFor } from "../graph/extract-any.js";
+import { reachable } from "../graph/languages.js";
+import { outsideNames } from "../graph/types/names.js";
 import { artifactLinksForTarget, collectTransitiveIncomingArtifactLinks, impactOfMany, parseWalkDepth } from "../graph/traverse.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge, qualifiedName } from "../util/graph-types.js";
@@ -316,13 +316,6 @@ function extractFallbackPreImageNodes(relPath, source) {
     return out;
 }
 
-function extractAnyFile(relPath, source) {
-    if (containerLangOf(relPath)) return extractContainer(relPath, source);
-    if (languageOf(relPath)) return extractFile(relPath, source);
-    if (genericLangOf(relPath)) return extractGeneric(relPath, source);
-    return null;
-}
-
 function shouldParseModifiedPreImage(file, prePath, postSyms, idx) {
     if (!file.oldRanges?.length) return false;
     if (file.hunks?.some((h) => h.dropped > 0 || h.lines?.some((l) => l.sign === "-" && PRE_DECL_LIKE_RE.test(l.text)))) return true;
@@ -419,7 +412,9 @@ function symbolOwnerName(sym) {
 
 function collectCandidateDepFiles(targetIds, prePath, filePath, idx) {
     const depFiles = new Set(), barrelFiles = new Set(), visited = new Set(), queue = [];
-    for (const tid of targetIds) if (tid && !visited.has(tid)) { visited.add(tid); queue.push({ target: tid, hops: 0 }); }
+    // A Go import names a package, and its link goes to one file of it.
+    const siblings = prePath.endsWith(".go") ? (idx.goFilesByDir.get(posix.dirname(toPosixPath(prePath))) ?? []) : [];
+    for (const tid of [...targetIds, ...siblings]) if (tid && !visited.has(tid)) { visited.add(tid); queue.push({ target: tid, hops: 0 }); }
     for (let head = 0; head < queue.length; head++) {
         const { target, hops } = queue[head];
         for (const edge of idx.importersByTarget.get(target) ?? []) {
@@ -432,11 +427,7 @@ function collectCandidateDepFiles(targetIds, prePath, filePath, idx) {
             }
         }
     }
-    if (prePath.endsWith(".go")) {
-        for (const sibling of idx.goFilesByDir.get(posix.dirname(toPosixPath(prePath))) ?? []) {
-            if (sibling !== prePath && sibling !== filePath) depFiles.add(sibling);
-        }
-    }
+    for (const sibling of siblings) if (sibling !== prePath && sibling !== filePath) depFiles.add(sibling);
     return { depFiles: [...depFiles], barrelFiles };
 }
 
@@ -451,7 +442,7 @@ function extractDepRaw(depFile, rootDir, depCache) {
     const extracted = extractAnyFile(depFile, depSource);
     const nodes = extracted?.nodes ?? [];
     const localNames = new Set(nodes.filter((n) => n.kind !== "file" && n.name).map((n) => n.name));
-    const entry = { depSource, nodes, rawEdges: extracted?.rawEdges ?? [], localNames };
+    const entry = { depSource, nodes, rawEdges: (extracted?.rawEdges ?? []).flatMap((e) => (e.types ? [...outsideNames(e)] : e)), localNames };
     depCache.set(depFile, entry);
     return entry;
 }
@@ -475,6 +466,12 @@ function buildMissingSymbolMeta(missingPreSyms) {
     return { missingNames, missingQuals, missingMethodOwners, ownerWordReByName, missingTypeNames, hasDefaultMissing };
 }
 
+/** Whether a Go import can name the package of a file. The root package has the name of the module, which has a host. */
+function isGoImportOf(specifier, path) {
+    const dir = posix.dirname(path);
+    return path.endsWith(".go") && (dir === "." ? /^[^/]+\./.test(specifier) : specifier === dir || specifier.endsWith(`/${dir}`));
+}
+
 function matchesMissingRawEdge(e, depFile, depSource, depLocalNames, meta, targetPaths, barrelFiles, isSameGoPkg) {
     const leafName = e.name ? e.name.split(/[.:]/).pop() : "";
     const recvHint = e.recvType ?? e.receiver ?? null;
@@ -483,7 +480,7 @@ function matchesMissingRawEdge(e, depFile, depSource, depLocalNames, meta, targe
         || meta.missingQuals.has(e.name) || (recvHint && meta.missingQuals.has(`${recvHint}.${e.name}`))
     ));
     if (e.specifier) {
-        const specMatches = targetPaths.some((p) => importSpecMatchesPath(depFile, e.specifier, p))
+        const specMatches = targetPaths.some((p) => importSpecMatchesPath(depFile, e.specifier, p) || isGoImportOf(e.specifier, p))
             || [...barrelFiles].some((b) => importSpecMatchesPath(depFile, e.specifier, b));
         return specMatches && ((Boolean(e.isDefault) && meta.hasDefaultMissing) || nameHit);
     }
@@ -1091,6 +1088,16 @@ function collectLayerViolations(graph, changed, rules) {
         }
     }
     return violations.sort((a, b) => a.sourceFile.localeCompare(b.sourceFile) || a.targetFile.localeCompare(b.targetFile) || a.ruleFrom.localeCompare(b.ruleFrom) || a.ruleTo.localeCompare(b.ruleTo));
+}
+
+/**
+ * `blastRadiusIn` reads old versions of changed files, and the files that used what is gone. Call this first: loading a
+ * grammar takes a promise.
+ */
+export async function warmBlastGrammars(files, graph) {
+    const changed = files.filter((f) => f.status !== "added").map((f) => f.oldPath ?? f.path);
+    const oneOfEachType = new Map(graph.nodes.filter((n) => n.kind === "file").map((n) => [posix.extname(n.path), n.path])).values();
+    await warmGrammarsFor([...changed, ...[...oneOfEachType].filter((path) => changed.some((from) => reachable(path, from)))]);
 }
 
 function blastRadiusFromDir(dir, rawOpts) {

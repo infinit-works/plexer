@@ -2,6 +2,8 @@
  * Shared depth-tier extraction engine (`extractFile`), grammar warmup,
  * call-site line tracking, and chained-call / generic-arg unwinding.
  */
+import { Definitions, collectTypes } from "../types/collect.js";
+import { TYPE_LANGUAGES } from "../types/languages.js";
 import { basename } from "node:path";
 import { contentHash, mintId } from "../../util/id.js";
 import { extractLeadingSummary } from "./ast.js";
@@ -312,7 +314,7 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
     const nodeText = desc.hashNode.text;
     const isDefaultExp = Boolean(desc.isDefaultExport || spec.isDefaultExportNode?.(node));
     const nodeExtras = spec.collectNodeExtras?.(node, desc, ctx) ?? {};
-    const returnType = nodeExtras.returnType ?? ctx.bindings.getNodeReturnType?.(node);
+    const returnType = nodeExtras.returnType ?? ctx.bindings?.getNodeReturnType?.(node);
     const exported = typeof desc.exported === "boolean" ? desc.exported : (isDefaultExp || isNodeExported(node, desc.name, ctx));
 
     out.push({
@@ -337,6 +339,7 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         ...(nodeExtras.companionName ? { companionName: nodeExtras.companionName } : {}),
     });
     edges.push(withSite({ source: ctx.parentId, relation: "contains", targetId: id, file: ctx.rel }, desc.hashNode));
+    ctx.definitions?.add(id, node, desc.nameNode ?? node.childForFieldName("name"));
     if (spec.isTypeDecl?.(desc.kind) && spec.extractHeritage) edges.push(...spec.extractHeritage(node, id, ctx));
     if (spec.extractDefEdges) edges.push(...spec.extractDefEdges(node, id, ctx));
     preWalkHook?.(id);
@@ -348,7 +351,7 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         parentId: id,
         enclosingClass: spec.isTypeDecl?.(desc.kind) ? desc.name : (desc.owner ?? ctx.enclosingClass),
         goReceiverVar: spec.receiverVarFor?.(node) ?? ctx.goReceiverVar,
-        ...deriveChildShadows(node, desc, ctx, spec),
+        ...(ctx.definitions ? null : deriveChildShadows(node, desc, ctx, spec)),
         rSuperClass: (desc.kind === DEF_KIND.CLASS || desc.kind === DEF_KIND.STRUCT)
             ? (spec.firstClassSuperName?.(node, ctx) ?? ctx.rSuperClass)
             : ctx.rSuperClass,
@@ -400,7 +403,7 @@ function emitImportedIdentifierRefEdge(node, callTypes, ctx, edges) {
 function walk(node, ctx, out, edges, minted, spec, depth = 0) {
     if (!node || depth > MAX_AST_DEPTH) return;
     const t = node.type;
-    if (t === "identifier" && node.namedChildCount === 0 && !spec.callTypes.has(t)) {
+    if (!ctx.definitions && t === "identifier" && node.namedChildCount === 0 && !spec.callTypes.has(t)) {
         const nameText = ctx.source.slice(node.startIndex, node.endIndex);
         const imported = ctx.importedSymbols.get(nameText);
         if ((imported && !imported.isNamespace) || (!imported && ctx.sameFileCallables?.has(nameText) && !ctx.shadowedNames?.has(nameText))) {
@@ -415,7 +418,9 @@ function walk(node, ctx, out, edges, minted, spec, depth = 0) {
     if (!spec.emitSpecialStatementEdges?.(node, ctx, edges)) {
         if (spec.callTypes.has(t)) {
             spec.onCallNode?.(node, ctx, edges);
-            emitExtractedCallEdge(node, ctx, edges, spec);
+            if (!ctx.definitions) emitExtractedCallEdge(node, ctx, edges, spec);
+        } else if (ctx.definitions) {
+            // `collectTypes` records the uses.
         } else if (t === "identifier") {
             emitImportedIdentifierRefEdge(node, spec.callTypes, ctx, edges);
         } else if (!(t === "member_expression" && ctx._canSkipMemberRef && !ctx.enclosingClass)) {
@@ -479,7 +484,9 @@ export function createDepthExtractor(specsByLang) {
                 ...(failure.error ? { warning: `${rel}: ${failure.error}` } : {}),
             };
         }
-        const bindings = collectBindings(root, lang, source);
+        const typeLanguage = TYPE_LANGUAGES[lang];
+        const definitions = typeLanguage ? new Definitions() : null;
+        const bindings = definitions ? null : collectBindings(root, lang, source);
         const importedSymbols = spec.collectImportedSymbols(root, lang, source);
         if (opts?.includeImportedSymbols instanceof Map) {
             for (const [k, v] of importedSymbols) opts.includeImportedSymbols.set(k, v);
@@ -488,7 +495,7 @@ export function createDepthExtractor(specsByLang) {
         const rawEdges = [];
         const ctx = {
             rel, source, lines: source.split("\n"), lang, kinds: spec.kinds, adapters: opts?.adapters ?? null,
-            scope: [], enclosingKind: null, parentId: rel, bindings, enclosingClass: null,
+            definitions, scope: [], enclosingKind: null, parentId: rel, bindings, enclosingClass: null,
             goReceiverVar: null, importedSymbols, pyAllExports: EMPTY_SET,
             shadowedNames: EMPTY_SET, nonCallableShadows: EMPTY_SET, exportedNames: new Set(), defaultExportNames: new Set(),
             rR6Access: null, rGenerics: EMPTY_SET, rSuperClass: null,
@@ -502,7 +509,7 @@ export function createDepthExtractor(specsByLang) {
             if (imp.isNamespace || imp.isDefault) { hasNsImport = true; break; }
         }
         ctx._canSkipMemberRef = Boolean(
-            (lang === "typescript" || lang === "tsx" || lang === "javascript") &&
+            bindings && (lang === "typescript" || lang === "tsx" || lang === "javascript") &&
             !hasNsImport &&
             bindings.map.size === 0 &&
             bindings.factoryMap.size === 0 &&
@@ -521,6 +528,7 @@ export function createDepthExtractor(specsByLang) {
                 }
             }
         }
+        if (definitions) rawEdges.push({ source: rel, relation: "uses", file: rel, lang, types: collectTypes(root, typeLanguage, definitions, importedSymbols) });
         return { nodes, rawEdges };
     };
 }

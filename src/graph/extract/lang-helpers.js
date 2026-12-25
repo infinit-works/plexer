@@ -262,6 +262,7 @@ export function pushSyntheticNode(out, edges, minted, ctx, opts) {
         body_hash: opts.bodyHash, summary_state: "pending",
         summary: opts.summary ?? null, crux: null, ...(opts.owner ? { owner: opts.owner } : {}),
     });
+    ctx.definitions?.add(id, opts.node, opts.nameNode);
     pushEdge(edges, { source: opts.parentId ?? ctx.parentId, relation: "contains", targetId: id, file: ctx.rel }, opts.node);
     return id;
 }

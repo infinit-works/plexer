@@ -1,0 +1,63 @@
+/** Methods that a call can reach because the value may be of a more specific type than the one in the code. */
+import { posix } from "node:path";
+import { isTestPath } from "../../util/paths.js";
+
+/** Past this, an interface such as "has a String method" says nothing about who is called. */
+const MAX_TARGETS = 24;
+
+export class Subtypes {
+    constructor(repository, evaluator) {
+        this.repository = repository;
+        this.evaluator = evaluator;
+        this.children = new Map();
+        for (const node of repository.classes()) this.addParents(node);
+    }
+
+    add(parent, child) {
+        const known = this.children.get(parent.id);
+        if (!known) this.children.set(parent.id, new Set([child]));
+        else known.add(child);
+    }
+
+    addParents(node) {
+        const facts = this.evaluator.facts(node);
+        for (const parent of this.evaluator.parents(node, facts)) if (parent?.node && parent.node !== node) this.add(parent.node, node);
+        if (node.kind === "interface" && facts.file.language.isStructural) for (const type of this.satisfying(node)) this.add(node, type);
+    }
+
+    /** In Go, a type satisfies an interface by having its methods. */
+    satisfying(node) {
+        const required = this.methods(node, new Set()), types = new Set();
+        for (const name of required) {
+            for (const method of this.repository.named(name)) {
+                const home = method.kind === "method" ? this.evaluator.home(method) : null;
+                if (home && home.kind !== "interface") types.add(home);
+            }
+        }
+        const found = [...types].filter((type) => required.every((name) => this.evaluator.memberOfClass({ node: type }, name)));
+        return found.length <= MAX_TARGETS ? found : found.filter((type) => posix.dirname(type.path) === posix.dirname(node.path));
+    }
+
+    methods(node, seen) {
+        if (seen.has(node)) return [];
+        seen.add(node);
+        const inherited = this.evaluator.parents(node).flatMap((parent) => (parent?.node ? this.methods(parent.node, seen) : []));
+        return [...new Set([...this.repository.members(node).filter((m) => m.kind === "method").map((m) => m.name), ...inherited])];
+    }
+
+    /** The overrides that a call of a member can reach, except the member itself. */
+    overrides({ node: member, receiver }, caller) {
+        const targets = new Set(), queue = [receiver.node], seen = new Set(queue);
+        for (const type of queue) {
+            for (const child of this.children.get(type.id) ?? []) {
+                if (seen.has(child)) continue;
+                seen.add(child);
+                queue.push(child);
+                const method = this.evaluator.ownMember(child, member.name);
+                if (method && method !== member) targets.add(method);
+            }
+        }
+        const inProduct = [...targets].filter((node) => isTestPath(caller) || !isTestPath(node.path));
+        return inProduct.length <= MAX_TARGETS ? inProduct : [];
+    }
+}

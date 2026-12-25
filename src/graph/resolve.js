@@ -4,6 +4,7 @@ import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
 import { toPosixPath } from "../util/paths.js";
 import { reachable } from "./languages.js";
 import { resolveLuauEdges } from "./luau/resolve-edges.js";
+import { linkUses } from "./types/links.js";
 import {
     C_EXT, isLuauModeEdge, preferConcreteDefs, PY_EXT,
     resolveExportedSymbolInFile, resolveImportTargetForFile, resolveRustUse, SWIFT_EXT,
@@ -609,6 +610,8 @@ export function resolveEdges(nodes, rawEdges, opts = {}) {
     const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
     if (hasLua) resolveLuauEdges(nodes, rawEdges, emit, opts);
     for (const e of rawEdges) if (!hasLua || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
+    const uses = rawEdges.filter((e) => e.types);
+    if (uses.length) linkUses(uses, resIdx, opts, { emit, guess: (name, file, source) => resolveUniqueUntypedMember({ name, file, source }, resIdx) });
     emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
     return out;
 }

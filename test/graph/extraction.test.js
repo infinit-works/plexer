@@ -860,8 +860,9 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             "func (s *Service) Run() { s.repo.Save() }",
         ].join("\n"), "go");
         assert.ok(go.nodes.some((n) => n.name === "MaxConn" && n.kind === "constant"));
-        assert.ok(go.rawEdges.some((e) => e.relation === "extends" && e.name === "Base"), "Go struct embedding");
-        assert.ok(go.rawEdges.some((e) => e.relation === "calls" && e.name === "Save" && e.recvType === "Repo"), "Go chained s.repo.Save()");
+        const goLinks = resolveEdges(go.nodes, go.rawEdges).map((e) => `${e.relation} ${e.source.split("#")[1]} -> ${e.target.split("#")[1]}`);
+        assert.ok(goLinks.includes("extends Service -> Base"), "Go struct embedding");
+        assert.ok(goLinks.includes("calls Service.Run -> Repo.Save"), "Go chained s.repo.Save()");
 
         // 4. Java + Kotlin + Swift + PHP + R
         const java = extractFile("src/UserService.java", [
