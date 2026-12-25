@@ -12,13 +12,14 @@ function literalType(body, t) {
     return outer?.type === "literal_value" ? t.item(literalType(outer, t)) : null;
 }
 
-function declareValues(names, values, type, declare) {
+function declareValues(node, names, values, type, declare) {
+    const after = { after: node };
     names.forEach((name, i) => {
         if (name.type !== "identifier" || name.text === "_") return;
         if (type) declare.variable(name, (t) => t.type(type), { isTyped: true });
-        else if (values.length === names.length) declare.variable(name, (t) => t.of(values[i]));
-        else if (values[0]?.type === "call_expression") declare.variable(name, (t) => t.at(t.of(values[0]), i));
-        else declare.variable(name, (t) => (i === 0 ? t.of(values[0]) : null)); // `value, ok := cache[key]`
+        else if (values.length === names.length) declare.variable(name, (t) => t.of(values[i]), after);
+        else if (values[0]?.type === "call_expression") declare.variable(name, (t) => t.at(t.of(values[0]), i), after);
+        else declare.variable(name, (t) => (i === 0 ? t.of(values[0]) : null), after); // `value, ok := cache[key]`
     });
 }
 
@@ -59,9 +60,9 @@ export const go = {
             const type = node.childForFieldName("type");
             declare.parameter(node.childForFieldName("name"), (t) => t.with(t.literal(), [t.of(type)]));
         },
-        var_spec: (node, declare) => declareValues(node.childrenForFieldName("name"), named(node.childForFieldName("value")), node.childForFieldName("type"), declare),
-        const_spec: (node, declare) => declareValues(node.childrenForFieldName("name"), named(node.childForFieldName("value")), node.childForFieldName("type"), declare),
-        short_var_declaration: (node, declare) => declareValues(named(node.childForFieldName("left")), named(node.childForFieldName("right")), null, declare),
+        var_spec: (node, declare) => declareValues(node, node.childrenForFieldName("name"), named(node.childForFieldName("value")), node.childForFieldName("type"), declare),
+        const_spec: (node, declare) => declareValues(node, node.childrenForFieldName("name"), named(node.childForFieldName("value")), node.childForFieldName("type"), declare),
+        short_var_declaration: (node, declare) => declareValues(node, named(node.childForFieldName("left")), named(node.childForFieldName("right")), null, declare),
         range_clause(node, declare) {
             const [key, value] = named(node.childForFieldName("left")), over = node.childForFieldName("right");
             if (node.children.every((c) => c.type !== ":=")) return;

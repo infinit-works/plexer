@@ -15,6 +15,7 @@ class Repository {
         this.resolution = resolution;
         this.options = options;
         this.files = new Map();
+        this.parentsOf = new Map();
         for (const record of records) {
             this.files.set(record.file, {
                 ...record.types, path: record.file, language: TYPE_LANGUAGES[record.lang],
@@ -22,6 +23,17 @@ class Repository {
             });
         }
     }
+
+    /** Reads the parents that types get outside their own file, before anything asks for the members of a type. */
+    readImplementations(evaluator) {
+        const found = [];
+        for (const file of this.files.values()) {
+            for (const [type, parent] of file.parents ?? []) found.push([evaluator.valueOf(file, type)?.node, evaluator.valueOf(file, parent)]);
+        }
+        for (const [node, parent] of found) if (node && parent) this.parentsOf.set(node, [...this.implemented(node), parent]);
+    }
+
+    implemented(node) { return this.parentsOf.get(node) ?? []; }
 
     node(id) { return this.resolution.byId.get(id); }
     named(name) { return this.resolution.globalName.get(name) ?? []; }
@@ -58,11 +70,25 @@ class Repository {
     }
 
     /** A name of another file that needs no import, as in a Go package. */
-    visible(file, name) {
-        const { isVisible } = file.language;
+    visible(evaluator, file, name) {
+        const { isVisible, macroName } = file.language, macro = macroName?.(name);
+        if (macro) {
+            const root = ({ path }) => this.around(this.file(path), "crate"), own = root(file);
+            const found = this.named(macro).filter((node) => this.sharedMacros(evaluator).has(node)), near = found.filter((node) => root(node) === own);
+            return near.length === 1 ? { node: near[0] } : found.length === 1 ? { node: found[0] } : null;
+        }
         if (!isVisible) return null;
         const node = this.named(name).find(({ id, path }) => path !== file.path && id === `${path}#${name}` && reachable(file.path, path) && isVisible(file.path, path));
         return node ? { node } : null;
+    }
+
+    sharedMacros(evaluator) {
+        if (!this.macros) {
+            const isMacro = (node) => node.signature?.startsWith("macro_rules!");
+            const shared = [...this.files.values()].flatMap((file) => (file.shared ?? []).map((term) => evaluator.unaliased(evaluator.valueOf(file, term))?.node));
+            this.macros = new Set(shared.flatMap((node) => (node?.kind === "file" ? this.nodes(node.path).filter(isMacro) : node ?? [])));
+        }
+        return this.macros;
     }
 
     /** The files whose names a file has without listing them, as with `from app import *`. */
@@ -71,7 +97,13 @@ class Repository {
         return reexports.filter((r) => r.star && !r.exportedName).map((r) => this.target(file, r.specifier)).filter(Boolean);
     }
 
-    fromStars(evaluator, file, name, seen) {
+    fromStars(evaluator, file, name, seen = new Set()) {
+        for (const star of file.stars ?? []) {
+            const of = evaluator.unaliased(evaluator.evaluate(file, star));
+            const value = of?.node?.kind === "file" ? this.exported(evaluator, this.file(of.node.path), name, seen) : of?.node && evaluator.member(of, name);
+            if (value && !value.isOutside) return value;
+        }
+        if (file.stars) return null;
         for (const target of this.starred(file)) {
             const value = this.exported(evaluator, target, name, seen);
             if (value) return value;
@@ -82,11 +114,38 @@ class Repository {
     /** What a name stands for that its file does not define. */
     free(evaluator, file, name) {
         const imported = file.imports.get(name);
-        return imported ? this.imported(evaluator, file, imported) : this.visible(file, name) ?? this.fromStars(evaluator, file, name) ?? OUTSIDE;
+        if (imported) return this.imported(evaluator, file, imported);
+        const root = file.language.rootModule?.(name);
+        return this.visible(evaluator, file, name) ?? this.fromStars(evaluator, file, name) ?? (root ? this.module(evaluator, file, root) : OUTSIDE);
+    }
+
+    /** The file that `crate` or `super` names: the one that a chain of `mod` leads from, or the one above. */
+    around(file, specifier) {
+        if (!file.language.isModuleTree || !/^(?:crate|(?:super::)*super)$/.test(specifier)) return null;
+        this.above ??= this.modulesAbove();
+        let steps = specifier === "crate" ? Infinity : specifier.split("::").length;
+        for (const seen = new Set(); steps > 0 && this.above.has(file) && !seen.has(file); steps--) {
+            seen.add(file);
+            file = this.above.get(file);
+        }
+        return steps === 0 || steps === Infinity ? file : null;
+    }
+
+    modulesAbove() {
+        const above = new Map();
+        for (const file of this.files.values()) {
+            for (const { alias } of file.language.isModuleTree ? Object.values(file.defs) : []) {
+                const target = file.terms[alias]?.[0] === "module" ? this.target(file, file.terms[alias][1]) : null;
+                if (target && target !== file && !above.has(target)) above.set(target, file);
+            }
+        }
+        return above;
     }
 
     /** A file as a value. With `isDefault`, what it exports as a whole, if anything. */
     module(evaluator, file, specifier, isDefault, seen) {
+        const around = this.around(file, specifier);
+        if (around) return { node: this.node(around.path) };
         const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options), target = this.files.get(path);
         if (isComponent(path)) return { node: this.node(path) };
         if (!target) return OUTSIDE;
@@ -122,18 +181,21 @@ class Repository {
         seen.add(key);
         if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen);
         const node = this.node(key);
+        if (node?.kind === "module") return { node, called: () => evaluator.field(file, "", name) };
         if (node) return { node };
         const variable = evaluator.field(file, "", name);
         if (variable) return variable;
         const imported = file.imports.get(name);
-        return (imported && this.imported(evaluator, file, imported, seen)) ?? this.visible(file, name)
+        return (imported && this.imported(evaluator, file, imported, seen)) ?? this.visible(evaluator, file, name)
             ?? this.fromStars(evaluator, file, name, seen) ?? this.submodule(file, ".", name);
     }
 }
 
 /** `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
 export function linkUses(records, resolution, options, { emit, guess }) {
-    const repository = new Repository(records, resolution, options), evaluator = new Evaluator(repository), subtypes = new Subtypes(repository, evaluator);
+    const repository = new Repository(records, resolution, options), evaluator = new Evaluator(repository);
+    repository.readImplementations(evaluator);
+    const subtypes = new Subtypes(repository, evaluator);
 
     /** The parents come first in `uses`, so a call of a parent such as `Base()` adds nothing to them. */
     function link(value, { path, source, flags, line, name, parents }) {
@@ -159,7 +221,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
             for (let i = 0; i < uses.length; i += 3) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.valueOf(file, term);
-                for (const one of value?.anyOf ?? [value]) link(one, { path, source, flags, line, name: file.terms[term][2], parents });
+                for (const one of value?.anyOf ?? [(flags & USE.CALL && value?.called?.()) || value]) link(one, { path, source, flags, line, name: file.terms[term][2], parents });
             }
         }
     }

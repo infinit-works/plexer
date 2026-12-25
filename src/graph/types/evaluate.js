@@ -9,6 +9,7 @@
  *   { signature, file }       a function type or a function without a definition of its own
  *   { tuple }, { members }    values inside values
  *   { anyOf }                 one of several values
+ *   { node, called }          a module, and a function for what a call of the same name means
  *
  * Classes and outside types can carry `args`, their type arguments. `null` means unknown: a caller may still guess by name,
  * but not for something from outside the repository.
@@ -184,6 +185,7 @@ export class Evaluator {
     result(value) {
         if (!value) return null;
         if (value.isOutside) return passedOn(value);
+        if (value.called) return this.result(value.called());
         if (value.anyOf) return this.each(value, (one) => this.result(one));
         if (value.param !== undefined) return this.result(value.bound);
         if (value.node && !value.isInstance) {
@@ -202,6 +204,7 @@ export class Evaluator {
         if (held.param !== undefined) return this.member(held.bound, name);
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.isOutside) return (held.isPassedOn && this.memberOfArgs(held, name)) || passedOn(held);
+        if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         if (!held.node) return OUTSIDE;
         if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
         const found = this.memberOfClass(held, name);
@@ -210,7 +213,7 @@ export class Evaluator {
 
     /** The member of a type argument of an outside type. */
     memberOfArgs({ args }, name, depth = 0) {
-        for (const arg of (depth < MAX_NESTING && args) || []) {
+        for (const arg of depth < MAX_NESTING && args ? args.toReversed() : []) {
             const type = this.held(arg);
             const found = type?.node && isClass(type.node) ? this.memberOfClass(type, name) : type?.isOutside ? this.memberOfArgs(type, name, depth + 1) : null;
             if (found) return found;
@@ -234,10 +237,11 @@ export class Evaluator {
         });
         if (stored !== undefined) return stored;
         const target = this.unaliased(type);
-        if (target?.node === type.node || this.expanding.has(type.node)) return undefined;
-        this.expanding.add(type.node); // `type Tree = Leaf | Tree[]` contains itself.
+        const step = `${type.node.id}.${name}`;
+        if (target?.node === type.node || this.expanding.has(step)) return undefined;
+        this.expanding.add(step); // `type Tree = Leaf | Tree[]` contains itself.
         try { return this.member(target, name); }
-        finally { this.expanding.delete(type.node); }
+        finally { this.expanding.delete(step); }
     }
 
     /** The first result of `find` for a class and then its parents, or undefined. */
@@ -254,7 +258,10 @@ export class Evaluator {
         return undefined;
     }
 
-    parents(node, facts = this.facts(node)) { return (facts?.parents ?? []).map((term) => this.evaluate(facts.file, term)).flatMap((value) => value?.anyOf ?? [value]); }
+    parents(node, facts = this.facts(node)) {
+        const own = (facts?.parents ?? []).map((term) => this.evaluate(facts.file, term));
+        return [...own, ...this.index.implemented(node)].flatMap((value) => value?.anyOf ?? [value]);
+    }
 
     /** The class of a method that is written outside its class. */
     home(method) {
@@ -301,6 +308,7 @@ export class Evaluator {
             return facts ? [{ file: facts.file, params: facts.params ?? [], result: facts.type, owner: type.owner, receiver: type.receiver }] : [];
         }
         if (type?.signature) return [{ ...type.signature, file: type.file, owner: type.owner, receiver: type.receiver }];
+        if (type?.param !== undefined) return depth < MAX_NESTING ? this.signaturesOf(type.bound, depth + 1) : [];
         const inside = type?.anyOf ?? type?.tuple ?? (type?.isOutside ? type.args : null);
         if (inside) return depth < MAX_NESTING ? inside.flatMap((part) => this.signaturesOf(part, depth + 1)) : [];
         const facts = type?.node && isClass(type.node) ? this.facts(type.node) : null;

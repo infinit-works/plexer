@@ -20,6 +20,7 @@
  *   returned    (function node) → the nodes of the values it returns, for a function without a declared result
  *   hasExports       whether another file sees only what this one exports
  *   implicitSelf     whether a bare name can be a member of the enclosing class
+ *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
  */
 import { Terms } from "./terms.js";
@@ -61,11 +62,11 @@ class Scope {
  * Finds the binding of a name for a use at `position`. A closure can run later, so it sees the last value. With
  * `sharesNames`, a use before the first value still means that variable.
  */
-function lookup(name, from, position, sharesNames) {
+function lookup(name, from, position, { sharesNames, seesClassBody }) {
     let isOuter = false;
     for (let scope = from; scope; scope = scope.parent) {
         let bindings = scope.names.get(name);
-        if (bindings && scope.kind === "class" && scope !== from) bindings = bindings.filter((b) => b.isTypeParameter);
+        if (bindings && scope.kind === "class" && (scope !== from || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter);
         if (bindings?.length) {
             const known = isOuter ? bindings.at(-1) : bindings.findLast((b) => b.start <= position);
             if (known) return known;
@@ -80,12 +81,15 @@ function lookup(name, from, position, sharesNames) {
 class Declare {
     constructor(collector) { this.collector = collector; }
 
-    /** `value` gets the terms of the file and returns the term of the variable. */
-    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false } = {}) {
+    /**
+     * `value` gets the terms of the file and returns the term of the variable. Up to the end of `after`, the name still means
+     * what it did before, as in `let x = x.trim()`.
+     */
+    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, after = null } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
-        scope.bind(name.text, { start: name.startIndex, value, isTyped, isTypeParameter, scope, suffix: this.collector.definitions.byName.get(name) });
+        scope.bind(name.text, { start: after ? after.endIndex : name.startIndex, value, isTyped, isTypeParameter, scope, suffix: this.collector.definitions.byName.get(name) });
     }
 
     /** The function writes to the variable of the module, as after `global` in Python. */
@@ -101,12 +105,12 @@ class Declare {
     }
 
     /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
-    assign(name, value) {
+    assign(name, value, { after = null } = {}) {
         const known = this.collector.lookup(name.text, this.scope, name.startIndex);
-        if (!known) { this.variable(name, value); return; }
+        if (!known) { this.variable(name, value, { after }); return; }
         if (known.isTyped || known.suffix !== undefined) return;
         const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
-        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: name.startIndex, value });
+        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value });
     }
 
     typeParameter(name, bound = UNKNOWN) {
@@ -129,6 +133,20 @@ class Declare {
         const owner = this.scope.enclosingClass;
         if (owner) (owner.parents ??= []).push({ line: node.startPosition.row + 1, value, relation });
     }
+
+    /** A type gets a parent outside its own definition, as with `impl Display for Point`. */
+    implement(node, type, parent) { this.collector.implementations.push({ line: node.startPosition.row + 1, type, parent }); }
+
+    /** The name of a type that gets members here. That is no use of the type in the file that defines it. */
+    reopen(name) { this.collector.reopened.add(name); }
+
+    /** A macro, or a module with macros, that is not only for its own file. */
+    share(value) { this.collector.shared.push(value); }
+
+    /** All names of `value` can be used in this file, as with `use shapes::*`. */
+    star(value) { this.collector.stars.push(value); }
+
+    suffixOf(node) { return this.collector.definitions.byDeclaration.get(node); }
 
     /** The class of a method that is written outside its class. */
     home(value) { this.scope.home = value; }
@@ -157,11 +175,15 @@ class Collector extends Terms {
         this.declared = new Set();
         this.pending = [];
         this.fields = [];
+        this.implementations = [];
+        this.stars = [];
+        this.shared = [];
+        this.reopened = new Set();
         this.scopes = [];
         this.declare = new Declare(this);
     }
 
-    lookup(name, scope, position) { return lookup(name, scope, position, this.language.sharesNames); }
+    lookup(name, scope, position) { return lookup(name, scope, position, this.language); }
 
     open(kind, parent, suffix) {
         const scope = new Scope(kind, parent, suffix);
@@ -187,7 +209,11 @@ class Collector extends Terms {
     visit(node, scope, source, isType) {
         const { language } = this, { type } = node;
         node.scope = scope;
-        if (language.skip.has(type)) return;
+        if (language.skip.has(type)) {
+            this.declare.scope = scope;
+            language.declare[type]?.(node, this.declare);
+            return;
+        }
         const suffix = this.definitions.byDeclaration.get(language.sourceOf?.(node) ?? node);
         if (suffix !== undefined) source = suffix;
         isType ||= language.isType(node);
@@ -217,16 +243,18 @@ class Collector extends Terms {
 
     read(node) {
         const { language } = this, access = language.access[node.type];
-        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex, language.typeNames?.has(node.type));
-        if (access) return this.get(this.of(node.childForFieldName(access[0])), node.childForFieldName(access[1])?.text);
+        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex, language.typeNames?.has(node.type), this.isCalled(node));
+        if (access && !language.terms[node.type]) return this.get(this.of(node.childForFieldName(access[0])), node.childForFieldName(access[1])?.text);
         return language.terms[node.type]?.(node, this) ?? null;
     }
 
     /** A value of the type that a type annotation names. */
     type(node) { return this.instance(this.of(node)); }
 
-    named(name, scope, position, isType) {
-        const binding = this.lookup(name, scope, position);
+    named(name, scope, position, isType, isCall) {
+        let binding = this.lookup(name, scope, position);
+        // In Rust, a module and an imported function can have the same name.
+        if (isCall && binding?.isDefinition) binding = binding.scope.names.get(name).find((b) => b.isAlias) ?? binding;
         if (binding) {
             const known = this.bound(binding, isType);
             // `try: import x` and then `x = None`.
@@ -286,6 +314,22 @@ class Collector extends Terms {
         return terms.size === 1 ? [...terms][0] : null;
     }
 
+    /**
+     * Parents that are given outside the type. For a type of this file they join its own. Otherwise this returns them as
+     * pairs of terms.
+     */
+    implemented() {
+        const scopes = new Map(this.scopes.filter((s) => s.suffix !== undefined).map((s) => [s.suffix, s])), elsewhere = [];
+        for (const { line, type, parent } of this.implementations) {
+            let of = type(this);
+            while (this.list[of]?.[0] === "with") of = this.list[of][1];
+            const scope = this.list[of]?.[0] === "def" ? scopes.get(this.list[of][1]) : null;
+            if (scope) (scope.parents ??= []).push({ line, value: parent, relation: USE.IMPLEMENTS });
+            else if (of != null && parent(this) != null) elsewhere.push([of, parent(this), line]);
+        }
+        return elsewhere;
+    }
+
     facts() {
         const facts = new Map(), of = (suffix) => facts.get(suffix) ?? facts.set(suffix, {}).get(suffix);
         const set = (suffix, key, value) => { if (value != null && value?.length !== 0) of(suffix)[key] ??= value; };
@@ -321,7 +365,7 @@ class Collector extends Terms {
     /** Variables of a module or a class: a fact of their own definition, or a field of the module or class. */
     nameFacts(scope, set, of, functions) {
         for (const [name, bindings] of scope.names) {
-            const binding = bindings.findLast((b) => b.isTyped) ?? bindings.at(-1);
+            const binding = bindings.findLast((b) => b.isTyped || b.isAlias) ?? bindings.at(-1);
             if (binding.isDefinition) continue;
             const term = binding.value(this);
             if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
@@ -347,12 +391,12 @@ class Collector extends Terms {
             const isMember = node !== name;
             if (!isMember && !value) {
                 const binding = this.lookup(name.text, node.scope, node.startIndex);
-                if (binding && binding.suffix === undefined && binding.scope.kind !== "module") continue;
+                if (binding && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias) continue;
             }
             const isCall = this.isCalled(node), term = value ? value(this) : this.of(node);
             // An unknown receiver still leaves the name of the called method to go by.
             const known = term ?? (isMember && isCall ? this.add(["get", null, name.text]) : null);
-            if (known == null) continue;
+            if (known == null || (this.reopened.has(name) && this.list[known][0] === "def")) continue;
             const flags = (isCall ? USE.CALL : 0) | (isMember ? USE.MEMBER : 0) | (isType ? USE.TYPE : 0);
             add(source, name.startPosition.row + 1, flags, known);
         }
@@ -382,6 +426,11 @@ export class Definitions {
 export function collectTypes(root, language, definitions, imports) {
     const collector = new Collector(language, definitions, imports);
     collector.visit(root, collector.open("module", null, ""), "", false);
-    const defs = collector.facts(), uses = collector.uses();
-    return { terms: collector.list, defs, imports: Object.fromEntries(imports), uses };
+    const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses();
+    for (const [, parent, line] of parents) (uses[""] ??= []).unshift(line, USE.IMPLEMENTS, parent);
+    const [stars, shared] = [collector.stars, collector.shared].map((values) => values.map((value) => value(collector)).filter((term) => term != null));
+    return {
+        terms: collector.list, defs, imports: Object.fromEntries(imports), uses,
+        ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(shared.length ? { shared } : {}),
+    };
 }

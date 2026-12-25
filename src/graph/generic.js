@@ -10,7 +10,10 @@ import { parserFor, parseSyntax } from "./syntax-tree.js";
 import { genericExported } from "./extract/visibility.js";
 import { GENERIC_LANGS, genericExtensions, genericLangOf } from "./languages.js";
 import { BREADTH_UNQUOTE, collectBreadthDesc, enclosingContainerDef, firstBreadthDesc, pushHeritageEdge, walkBreadth } from "./breadth/shared.js";
-import { createRustCallResolver, createRustExtractorContext, extractRustCallbackRefs, extractRustImportsAndExtras } from "./breadth/rust.js";
+import { extractRustImports } from "./breadth/rust.js";
+import { collectTypes, Definitions } from "./types/collect.js";
+import { TYPE_LANGUAGES } from "./types/languages.js";
+import { parseMacroCalls } from "./types/rust.js";
 import { classifyCCppFnNode, cppEnclosingOwner, createCppCallResolver, createCppExtractorContext, extractCppExtras, extractIncludes } from "./breadth/cpp.js";
 import { createCSharpCallResolver, createCSharpExtractorContext, extractCSharpExtras, extractCSharpImports } from "./breadth/csharp.js";
 import { collectRubyVisibility, createRubyCallResolver, createRubyExtractorContext, extractRubyExtras, extractRubyImports, rubyNodeConstName } from "./breadth/ruby.js";
@@ -340,6 +343,7 @@ const SIMPLE_OWNER_CONTAINERS = {
     scala: new Set(["class_definition", "object_definition", "trait_definition", "enum_definition"]),
     solidity: new Set(["contract_declaration", "interface_declaration", "library_declaration"]),
 };
+const RUST_MEMBER_KINDS = new Set(["function", "method", "constant", "type"]);
 const OBJC_CONTAINERS = new Set(["class_interface", "class_implementation", "protocol_declaration"]);
 const ZIG_CONTAINERS = new Set(["struct_declaration", "enum_declaration", "union_declaration"]);
 const DART_CONTAINERS = new Set(["class_definition", "enum_declaration", "extension_declaration"]);
@@ -364,7 +368,7 @@ LANG_OWNER_STEP.ocaml_interface = LANG_OWNER_STEP.ocaml;
 
 function genericEnclosingOwner(langName, defKind, scopeNode, defNode) {
     if (langName === "rust") {
-        if (defKind !== "function" && defKind !== "method") return null;
+        if (!RUST_MEMBER_KINDS.has(defKind)) return null;
         for (let p = defNode?.parent; p; p = p.parent) {
             if ((p.type === "function_item" || p.type === "function_signature_item") && p.startIndex !== scopeNode?.startIndex) return null;
             if (p.type === "impl_item") return firstBreadthDesc(p.childForFieldName?.("type"), "type_identifier")?.text ?? null;
@@ -425,7 +429,7 @@ function recordTagDefCapture(cap, ctx, defNameAt) {
     }
     defNameAt.add(cap.name.startIndex);
     const scopeNode = defScope(cap[defKey], ctx.langName);
-    ctx.mkDef(cap.name.text, defKind, scopeNode, genericEnclosingOwner(ctx.langName, defKind, scopeNode, cap[defKey]), isDecl ? { declaration: true } : null);
+    ctx.mkDef(cap.name.text, defKind, scopeNode, genericEnclosingOwner(ctx.langName, defKind, scopeNode, cap[defKey]), { declaration: isDecl, nameNode: cap.name });
 }
 
 function tagsExtract(ctx) {
@@ -447,6 +451,7 @@ function tagsExtract(ctx) {
             refs.push({ name: cap.name.text, at: cap.name.startIndex, end: cap.name.endIndex, line: cap.name.startPosition.row + 1 });
         }
     }
+    if (ctx.definitions) return;
     ignoreRanges.sort((a, b) => a.start - b.start || a.end - b.end);
     const mergedIgnores = [];
     for (const r of ignoreRanges) {
@@ -465,8 +470,7 @@ function tagsExtract(ctx) {
         }
         return false;
     };
-    const callResolver = contexts.rustCtx ? createRustCallResolver(contexts.rustCtx)
-        : contexts.cppCtx ? createCppCallResolver(contexts.cppCtx)
+    const callResolver = contexts.cppCtx ? createCppCallResolver(contexts.cppCtx)
             : contexts.csCtx ? createCSharpCallResolver(contexts.csCtx, importAliases)
                 : contexts.rubyCtx ? createRubyCallResolver(contexts.rubyCtx) : null;
     for (const c of calls) {
@@ -574,20 +578,21 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     if (!entry || !tsMod) return { nodes, rawEdges };
     const failure = {};
     let root;
-    try { root = parseSyntax(tsMod, entry.language, source, { query: entry.query, failure }); }
+    const parse = (text) => parseSyntax(tsMod, entry.language, text, { query: entry.query, failure });
+    try { root = langName === "rust" ? parseMacroCalls(parse, source) : parse(source); }
     catch (err) { throw new Error(`${langName} grammar threw: ${err instanceof Error ? err.message : String(err)}`); }
     if (failure.timeoutMs) return { nodes, rawEdges, warning: formatParseTimeoutWarning(rel, failure.timeoutMs) };
     if (!root) return { nodes, rawEdges };
     const lines = source.split("\n"), defs = [], minted = new Set([rel]), spanSeen = new Set();
     const isHeader = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i.test(rel), isCpp = langName === "c" || langName === "cpp" || langName === "cuda";
+    const typeLanguage = TYPE_LANGUAGES[langName], definitions = typeLanguage ? new Definitions() : null;
     const visibilityCtx = langName === "ruby" ? collectRubyVisibility(root) : null;
     const contexts = {
-        rustCtx: langName === "rust" ? createRustExtractorContext(root) : null,
         cppCtx: isCpp ? createCppExtractorContext(root) : null,
         csCtx: langName === "c_sharp" ? createCSharpExtractorContext(root) : null,
         rubyCtx: langName === "ruby" ? createRubyExtractorContext(root) : null,
     };
-    const activeCtx = contexts.rustCtx ?? contexts.cppCtx ?? contexts.csCtx ?? contexts.rubyCtx;
+    const activeCtx = contexts.cppCtx ?? contexts.csCtx ?? contexts.rubyCtx;
     const mkDef = (name, kind, whole, owner = null, extraMeta = null) => {
         if (spanSeen.has(whole.startIndex)) return;
         spanSeen.add(whole.startIndex);
@@ -608,18 +613,16 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
             ...(typeParams?.length ? { typeParams } : {}),
         };
         nodes.push(node);
+        definitions?.add(id, whole, extraMeta?.nameNode);
         defs.push({ id, startIndex: whole.startIndex, endIndex: whole.endIndex, name, kind: effKind, owner });
     };
     const importAliases = new Map();
-    let rustImportedSymbols = null;
     if (isCpp || langName === "objc") extractIncludes(root, rel, rawEdges);
-    else if (langName !== "rust") extractBreadthImports(langName, root, rel, rawEdges, importAliases, source);
-    if (entry.query) tagsExtract({ root, rel, mkDef, defs, rawEdges, langName, isHeaderFile: isHeader, importAliases, contexts });
+    else if (langName === "rust") extractRustImports(root, rel, rawEdges);
+    else extractBreadthImports(langName, root, rel, rawEdges, importAliases, source);
+    if (entry.query) tagsExtract({ root, rel, mkDef, defs, rawEdges, langName, isHeaderFile: isHeader, importAliases, contexts, definitions });
     else walkExtract(root, mkDef);
-    if (langName === "rust") {
-        rustImportedSymbols = extractRustImportsAndExtras(root, rel, defs, rawEdges);
-        if (rustImportedSymbols) extractRustCallbackRefs(root, rel, defs, rawEdges, rustImportedSymbols, contexts.rustCtx);
-    }
+    if (definitions) rawEdges.push({ source: rel, relation: "uses", file: rel, lang: langName, types: collectTypes(root, typeLanguage, definitions, new Map()) });
     if (langName === "elixir") extractElixirExtras(root, rel, defs, mkDef, rawEdges);
     else if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
     else if (langName === "c_sharp") extractCSharpExtras(root, rel, defs, rawEdges);

@@ -36,10 +36,10 @@ function dotted(name, node, t) {
 const typeOf = (node, t) => (node?.type === "string" ? t.instance(quotedType(node, t)) : t.type(node));
 
 /** Binds each name on the left of `=`, `for` or `as` to its part of the value. */
-function bind(target, value, declare, options) {
+function bind(target, value, declare, { isTyped = false, after = null } = {}) {
     if (!target) return;
-    if (target.type === "identifier") declare.variable(target, value, options);
-    else if (SEQUENCES.has(target.type)) named(target).forEach((part, i) => bind(part, (t) => t.at(value(t), i), declare));
+    if (target.type === "identifier") declare.variable(target, value, { isTyped, after });
+    else if (SEQUENCES.has(target.type)) named(target).forEach((part, i) => bind(part, (t) => t.at(value(t), i), declare, { after }));
     else if (target.type === "list_splat_pattern") bind(target.namedChildren[0], () => null, declare);
     else if (target.type === "as_pattern_target" || target.type === "parenthesized_expression") bind(target.namedChildren[0], value, declare);
     else if (target.type === "attribute" && /^(?:self|cls)$/.test(target.childForFieldName("object").text)) declare.field(target.childForFieldName("attribute").text, value);
@@ -90,6 +90,7 @@ export const python = {
     skip: new Set(["import_statement", "import_from_statement", "future_import_statement", "comment"]),
     builtins: new Set(["object", "str", "bytes", "int", "float", "bool", "len", "isinstance", "getattr", "hasattr", "print", "range", "Exception", "ValueError", "TypeError"]),
     sharesNames: true,
+    seesClassBody: true,
     isType: (node) => node.type === "type",
     sourceOf: (node) => (node.type === "decorated_definition" ? node.childForFieldName("definition") : null),
     resultOf: (node) => node.childForFieldName("return_type"),
@@ -117,7 +118,7 @@ export const python = {
         lambda_parameters(node, declare) { for (const parameter of node.namedChildren) declareParameter(parameter, declare); },
         assignment(node, declare) {
             const type = node.childForFieldName("type"), right = node.childForFieldName("right");
-            bind(node.childForFieldName("left"), type ? (t) => typeOf(type, t) : (t) => t.of(right), declare, { isTyped: Boolean(type) });
+            bind(node.childForFieldName("left"), type ? (t) => typeOf(type, t) : (t) => t.of(right), declare, { isTyped: Boolean(type), after: node });
         },
         named_expression: (node, declare) => declare.variable(node.childForFieldName("name"), (t) => t.of(node.childForFieldName("value"))),
         for_statement: (node, declare) => bind(node.childForFieldName("left"), (t) => t.item(t.of(node.childForFieldName("right"))), declare),

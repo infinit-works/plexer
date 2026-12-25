@@ -44,6 +44,13 @@ const TYPESCRIPT = {
     "src/app.ts": "import { cost, Rate } from './price';\nimport * as price from './price';\nimport type { Options } from './price';\nexport function main() { return cost(2); }\nexport function other() { return price.cost(2); }\nexport function apply(rate: Rate) { return rate.apply(2); }\nexport function own(cost: (n: number) => number) { return cost(2); }\nexport function start(options: Options) { return options; }\n",
 };
 
+const RUST = {
+    "Cargo.toml": "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n",
+    "src/price.rs": "pub struct Rate;\nimpl Rate {\n    pub fn apply(&self, base: u32) -> u32 { base }\n    pub fn zone(&self) -> u32 { 1 }\n}\npub fn cost(base: u32) -> u32 { base }\npub fn tax(base: u32) -> u32 { base }\n",
+    "src/lib.rs": "pub mod price;\npub mod app;\n",
+    "src/app.rs": "use crate::price::{self, cost as price_of, Rate};\npub fn main() -> u32 { price_of(2) }\npub fn other() -> u32 { price::cost(2) }\npub fn apply(rate: &Rate) -> u32 { rate.apply(2) }\npub fn own(cost: fn(u32) -> u32) -> u32 { cost(2) }\n",
+};
+
 describe("users of a deleted definition", () => {
     const cases = [
         ["a Go function", GO, "price/price.go", GO["price/price.go"].replace(/func Cost.*\n/, ""), ["main.go", "main.go#main", "price/total.go#Total"]],
@@ -54,6 +61,8 @@ describe("users of a deleted definition", () => {
         ["a TypeScript function", TYPESCRIPT, "src/price.ts", TYPESCRIPT["src/price.ts"].replace(/export const cost.*\n/, ""), ["src/app.ts", "src/app.ts#main", "src/app.ts#other", "src/index.ts"]],
         ["a TypeScript method", TYPESCRIPT, "src/price.ts", TYPESCRIPT["src/price.ts"].replace(/ +apply.*\n/, ""), ["src/app.ts", "src/app.ts#apply", "src/index.ts"]],
         ["a TypeScript type", TYPESCRIPT, "src/price.ts", TYPESCRIPT["src/price.ts"].replace(/export interface.*\n/, ""), ["src/app.ts", "src/app.ts#start", "src/index.ts"]],
+        ["a Rust function", RUST, "src/price.rs", RUST["src/price.rs"].replace(/pub fn cost.*\n/, ""), ["src/app.rs", "src/app.rs#main", "src/app.rs#other", "src/lib.rs"]],
+        ["a Rust method", RUST, "src/price.rs", RUST["src/price.rs"].replace(/ +pub fn apply.*\n/, ""), ["src/app.rs", "src/app.rs#apply", "src/lib.rs"]],
     ];
     for (const [name, files, file, text, expected] of cases) {
         test(name, async (t) => assert.deepEqual(await usersAfter(t, files, file, text), expected));

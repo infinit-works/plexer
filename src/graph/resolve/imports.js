@@ -192,7 +192,7 @@ function dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod, isRus
     if (file.endsWith(".java") || file.endsWith(".kt") || file.endsWith(".kts")) return resolveJavaImport(spec, resIdx.javaFilesBySuffix);
     if (C_EXT.test(file)) return resolveCInclude(spec, file, resIdx.byId, resIdx.cFilesBySuffix, resIdx.cIncludeDirs);
     if (file.endsWith(".rs")) {
-        if (isRustInclude || (isRustMod && (spec.startsWith("./") || spec.startsWith("../")))) {
+        if (isRustInclude || spec.startsWith("./") || spec.startsWith("../")) {
             const relDir = posix.dirname(fastPosix(file));
             const clean = posix.normalize(relDir === "." ? spec : posix.join(relDir, spec)).replace(/^\.\//, "");
             return resIdx.byId.has(clean) ? clean : spec;
@@ -619,8 +619,8 @@ function resolveRustModuleCandidates(baseDir, segs, rootFallbackRels, byId) {
         if (hits.length > 1) return null;
     }
     if (segs.length <= 1 && rootFallbackRels.length) {
-        const hits = rootFallbackRels.filter((c) => byId.has(c));
-        if (hits.length === 1) return hits[0];
+        const hit = rootFallbackRels.find((c) => byId.has(c)); // The library comes before the program.
+        if (hit) return hit;
     }
     return null;
 }

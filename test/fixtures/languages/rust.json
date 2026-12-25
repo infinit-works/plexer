@@ -51,7 +51,12 @@
     { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/lib.rs", "name": "apply_cb" }, "callSiteLines": [16] },
     { "relation": "references", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/inner/leaf.rs", "name": "format_key" } },
     { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/contracts.rs", "name": "put", "owner": "Store" }, "callSiteLines": [17] },
-    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "put", "owner": "MemStore" }, "callSiteLines": [17] }
+    { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "put", "owner": "MemStore" }, "callSiteLines": [17] },
+    { "relation": "references", "source": { "path": "src/impls.rs", "name": "build", "owner": "Builder" }, "target": { "path": "src/impls.rs", "name": "FluentTarget" } },
+    { "relation": "references", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/contracts.rs", "name": "BoxTarget" } },
+    { "relation": "references", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/contracts.rs", "name": "Boxed" } },
+    { "relation": "references", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/contracts.rs", "name": "Store" } },
+    { "relation": "references", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/impls.rs", "name": "Builder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/lib.rs", "name": "run_all" }, "target": { "path": "src/decoy.rs", "name": "put", "owner": "DecoyStore" }, "reason": "unrelated DecoyStore::put must not link" },
