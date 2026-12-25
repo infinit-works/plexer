@@ -1,1 +1,0 @@
-Shared snippet text.

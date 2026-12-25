@@ -1,0 +1,60 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { asEditCall, claimLines, filesIn, scoreDrift, vanishedNames } from "../../bench/drift.js";
+import { applyLineChange, BREAKING, generateEdits, HARMLESS, lineChange } from "../../bench/truth/edits.js";
+
+const row = (fields) => ({ broken: [], unsure: [], claimed: [], ownErrors: false, ...fields });
+
+test("a perfect tool scores 100%, a silent one 0%, a noisy one gets alarms", () => {
+    const edits = [row({ broken: ["b.ts", "c.ts"] }), row({ unsure: ["d.ts"] }), row({})];
+    const perfect = scoreDrift(edits.map((r) => ({ ...r, claimed: r.broken })), "claimed");
+    assert.deepEqual([perfect.warnedShare, perfect.precision, perfect.recall, perfect.alarmsPer100], [1, 1, 1, 0]);
+    const silent = scoreDrift(edits, "claimed");
+    assert.deepEqual([silent.warnedShare, silent.precision, silent.recall, silent.alarmsPer100], [0, null, 0, 0]);
+    const noisy = scoreDrift(edits.map((r) => ({ ...r, claimed: ["b.ts", "x.ts"] })), "claimed");
+    assert.deepEqual([noisy.warnedShare, noisy.alarmsPer100], [1, 100]);
+    assert.ok(noisy.precision < 0.5);
+});
+
+test("files the checker cannot judge count neither way", () => {
+    const { wrong, quiet } = scoreDrift([row({ unsure: ["d.ts"], claimed: ["d.ts"] }), row({ ownErrors: true, claimed: ["e.ts"] })], "claimed");
+    assert.deepEqual([wrong, quiet], [0, 0]);
+});
+
+test("only warning lines are claims, and file names match whole", () => {
+    const text = "⚠ contract break: f (removed export) -> src/a.ts:L4\n • calls ← g (src/b.ts:L2)";
+    const files = new Set(["src/a.ts", "src/b.ts", "a.ts"]);
+    assert.deepEqual([...filesIn(claimLines(text), files)], ["src/a.ts"]);
+    assert.deepEqual([...filesIn(text, files)], ["src/a.ts", "src/b.ts"]);
+});
+
+test("edit calls are small, unique, and rebuild the file", () => {
+    const before = "a\nx\nb\nx\nc\n", after = "a\nx\nb\ny\nc\n";
+    const { old_string, new_string } = asEditCall(before, after);
+    assert.equal(before.replace(old_string, () => new_string), after);
+    assert.equal(before.split(old_string).length, 2);
+    assert.equal(applyLineChange(before, lineChange(before, after)), after);
+});
+
+test("the search baseline finds names that left the file", () => {
+    const others = new Map([["b.ts", new Set(["cost"])], ["c.ts", new Set(["other"])]]);
+    assert.deepEqual([...vanishedNames("function cost() {}\n", "function price() {}\n", others)], ["b.ts"]);
+    assert.deepEqual([...vanishedNames("cost()\ncost()\n", "cost()\n", others)], []);
+});
+
+test("each kind of edit changes what it says", () => {
+    const text = "export function price(base: number, rate: number): number {\n    return base * rate;\n}\n";
+    const answers = { files: ["src/a.ts", "src/b.ts"], names: ["price"], definitions: [[0, 0, "function", 1]], refs: [[0, 1, 1, 1]], functions: [[[1, 3, 1]], []] };
+    const made = Object.fromEntries(generateEdits({ answers, lang: "typescript", read: () => text, perKind: 1, isTest: () => false }).map((e) => [e.kind, e.after.split("\n")[0]]));
+    assert.equal(made.rename, "export function priceRenamed(base: number, rate: number): number {");
+    assert.equal(made.remove, "");
+    assert.equal(made.hide, "function price(base: number, rate: number): number {");
+    assert.equal(made["add a parameter"], "export function price(added: string, base: number, rate: number): number {");
+    assert.equal(made["drop a parameter"], "export function price(base: number): number {");
+    assert.equal(made["reorder parameters"], "export function price( rate: number,base: number): number {");
+    assert.equal(made["retype a parameter"], "export function price(base: symbol, rate: number): number {");
+    assert.equal(made["retype the result"], "export function price(base: number, rate: number): symbol {");
+    assert.equal(made["make it async"], "export async function price(base: number, rate: number): number {");
+    assert.equal(made["add an optional parameter"], "export function price(base: number, rate: number, added?: string): number {");
+    assert.ok(Object.keys({ ...BREAKING, ...HARMLESS }).length >= 13);
+});

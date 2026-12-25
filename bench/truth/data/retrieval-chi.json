@@ -1,0 +1,707 @@
+{
+ "eligible": 367,
+ "questions": [
+  {
+   "commit": "eeee8a2d341047d83f0f283cae4fa25c7eccc5ee",
+   "question": "Cleanup wildcard URLParam which connects the subrouter. * Cleanup wildcard URLParam which connects the subrouter",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "Mount",
+     "start": 280,
+     "end": 322
+    }
+   ]
+  },
+  {
+   "commit": "1077ab2d6c86614c1411d08a985e9bdc5e9c6c4e",
+   "question": "middleware.Recoverer leave response body empty in case app wants to handle it, but still send 500 status header",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/recoverer.go",
+     "name": "Recoverer",
+     "start": 18,
+     "end": 39
+    }
+   ]
+  },
+  {
+   "commit": "ce60d2532275e1e807765b21dbeff7c9179bbfd5",
+   "question": "Move respond.go into main render.go",
+   "named": false,
+   "targets": [
+    {
+     "file": "render/content_type.go",
+     "name": "getContentType",
+     "start": 37,
+     "end": 60
+    }
+   ]
+  },
+  {
+   "commit": "18b0822853e29daeaae47c8cb0b47f8e8e357cc2",
+   "question": "Provide ability to set MethodNotAllowed handler on a *Mux,",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "routeHTTP",
+     "start": 325,
+     "end": 357
+    }
+   ]
+  },
+  {
+   "commit": "29164f023bf9319e74d5961a21a712653bb98c83",
+   "question": "don't drop handlers that collide with a Mount()/Route() pattern. Mount() (and Route(), which is sugar for it) registers a synthetic \"stub\" handler on its exact mount pattern to connect it to the subrouter. node.routes() used that stub as a signal to hide the whole node from Routes()/Walk() — but if a real handler was also registered on that same pattern (e.g. r.Get(\"/bar\", h) next to r.Route(\"/bar\", ...)), it got hidden too, even though the route is perfectly routable.",
+   "named": true,
+   "targets": [
+    {
+     "file": "tree.go",
+     "name": "routes",
+     "start": 628,
+     "end": 674
+    }
+   ]
+  },
+  {
+   "commit": "9fb4a15daa6d4ccd5e7286c1227d58872f89f4cb",
+   "question": "update reverseMethodMap in RegisterMethod",
+   "named": true,
+   "targets": [
+    {
+     "file": "tree.go",
+     "name": "RegisterMethod",
+     "start": 60,
+     "end": 75
+    }
+   ]
+  },
+  {
+   "commit": "e52df60c92c859bc68232c0fb75d402bddbcef69",
+   "question": "Minor changes to reuse variables",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "handle",
+     "start": 117,
+     "end": 147
+    },
+    {
+     "file": "mux.go",
+     "name": "ServeHTTPC",
+     "start": 212,
+     "end": 236,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "818fdcfc4786168651768377ba647cf9dd5b3953",
+   "question": "set Request.Pattern from RoutePattern(). Use the composed RoutePattern() value instead of the per-router routePattern field so nested routes populate http.Request.Pattern correctly on Go 1.23+.",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "routeHTTP",
+     "start": 441,
+     "end": 485
+    }
+   ]
+  },
+  {
+   "commit": "f3105d4f534ddf08d2bd0cc351cec4053e765e6e",
+   "question": "Prevent mounting a nil handler. * Prevent mounting a nil handler",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "Route",
+     "start": 263,
+     "end": 270
+    },
+    {
+     "file": "mux.go",
+     "name": "Mount",
+     "start": 279,
+     "end": 317
+    }
+   ]
+  },
+  {
+   "commit": "296a8a351b4d30a2e9edd738085134789647b6ed",
+   "question": "Allow wildcards for subtypes in compressor",
+   "named": false,
+   "targets": [
+    {
+     "file": "middleware/compress.go",
+     "name": "NewCompressor",
+     "start": 50,
+     "end": 108
+    },
+    {
+     "file": "middleware/compress.go",
+     "name": "Handler",
+     "start": 171,
+     "end": 196
+    },
+    {
+     "file": "middleware/compress.go",
+     "name": "WriteHeader",
+     "start": 309,
+     "end": 342
+    }
+   ]
+  },
+  {
+   "commit": "3a33ba578e0dd93444e0ff386cc26e665d92e31e",
+   "question": "SupressNotFound must not mutate the request's route context. SupressNotFound ran its preflight Match on the live route context. Match descends into mounted subrouters and rewrites RoutePath and URLParams, so the following dispatch routed the mount's suffix against the root router:",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/supress_notfound.go",
+     "name": "SupressNotFound",
+     "start": 15,
+     "end": 27
+    }
+   ]
+  },
+  {
+   "commit": "aba86186a27484f3cadc55b8d6448d2049af71bf",
+   "question": "panic on Mount() when a router is mounted onto itself. With() and Group() return a new inline *Mux that shares the same underlying tree pointer as the original router rather than copying it. Mounting such a derived mux back onto its origin (e.g. r.Mount(\"/\", r.Group(fn))) wires a mount whose target handler routes through the exact same tree the mount itself lives in.",
+   "named": true,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "Mount",
+     "start": 295,
+     "end": 346
+    }
+   ]
+  },
+  {
+   "commit": "d132b31857e5922a2cc7963f4fcfd8f46b3f2e97",
+   "question": "middleware.GetHead. Add Match(..) bool to chi.Routes, and add middleware.GetHead to automatically route missing head requests to GET handlers",
+   "named": true,
+   "targets": [
+    {
+     "file": "context.go",
+     "name": "reset",
+     "start": 52,
+     "end": 62
+    },
+    {
+     "file": "mux.go",
+     "name": "ServeHTTP",
+     "start": 60,
+     "end": 82
+    },
+    {
+     "file": "mux.go",
+     "name": "Mount",
+     "start": 269,
+     "end": 318
+    },
+    {
+     "file": "mux.go",
+     "name": "Routes",
+     "start": 327,
+     "end": 329
+    },
+    {
+     "file": "mux.go",
+     "name": "routeHTTP",
+     "start": 384,
+     "end": 424
+    },
+    {
+     "file": "tree.go",
+     "name": "FindRoute",
+     "start": 344,
+     "end": 367
+    },
+    {
+     "file": "tree.go",
+     "name": "matchPattern",
+     "start": 517,
+     "end": 557
+    }
+   ]
+  },
+  {
+   "commit": "7765b0916fdc6791938554e9d53d39cae059ac8c",
+   "question": "Remove CloseNotify middleware for go 1.8+, its the default behaviour",
+   "named": false,
+   "targets": [
+    {
+     "file": "middleware/logger.go",
+     "name": "Write",
+     "start": 102,
+     "end": 132
+    }
+   ]
+  },
+  {
+   "commit": "43097498be03c1a12a01dd82d36f4465cde9bcb4",
+   "question": "Avoid hiding multiple calls to WriteHeader in compressResponseWriter",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/compress.go",
+     "name": "WriteHeader",
+     "start": 309,
+     "end": 341
+    }
+   ]
+  },
+  {
+   "commit": "91a3777c41c3d3493a446f690b572d93a76cba73",
+   "question": "Route trailing slash on mounted sub-routers",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "Mount",
+     "start": 271,
+     "end": 314
+    }
+   ]
+  },
+  {
+   "commit": "6ceb498b221efa11f559602beb2463b8b52c2161",
+   "question": "Fix `Mux.Find` not correctly handling nested routes. * Fix Mux.Find not correctly handling nested routes",
+   "named": true,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "Find",
+     "start": 374,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "commit": "a6c4604f05321d7ebe0e0ce7664fcf5411584825",
+   "question": "Fix for standard middleware chaining",
+   "named": false,
+   "targets": [
+    {
+     "file": "util.go",
+     "name": "mwrap",
+     "start": 58,
+     "end": 82
+    }
+   ]
+  },
+  {
+   "commit": "3e75f5173360368fdb31ab6e64be44668ce6b493",
+   "question": "Fix merge for v2",
+   "named": false,
+   "targets": [
+    {
+     "file": "middleware/strip.go",
+     "name": "StripSlashes",
+     "start": 12,
+     "end": 27
+    },
+    {
+     "file": "middleware/strip.go",
+     "name": "RedirectSlashes",
+     "start": 31,
+     "end": 48
+    }
+   ]
+  },
+  {
+   "commit": "0dcaf76138c83279bb7f656c55392001526f936c",
+   "question": "preserve request preconditions in NoCache",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/nocache.go",
+     "name": "NoCache",
+     "start": 40,
+     "end": 59
+    }
+   ]
+  },
+  {
+   "commit": "d9d5e318c2701f0dfd1decf6f77566501d720d20",
+   "question": "allow multiple informational status. Informational status in the range 100-199 may be sent multiple times, unlike statuses in the range 200-599.",
+   "named": false,
+   "targets": [
+    {
+     "file": "middleware/wrap_writer.go",
+     "name": "WriteHeader",
+     "start": 83,
+     "end": 91
+    }
+   ]
+  },
+  {
+   "commit": "6eb35881c0e438ffb663ddbad3a61babaa5e5d8a",
+   "question": "harden RedirectSlashes handler",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/strip.go",
+     "name": "RedirectSlashes",
+     "start": 41,
+     "end": 62
+    }
+   ]
+  },
+  {
+   "commit": "235fa5d9ba51003bd4c40a69bb9e7c4d82a5ef39",
+   "question": "Add support for Brotli compression. * Add support for Brotli compression",
+   "named": false,
+   "targets": [
+    {
+     "file": "middleware/compress.go",
+     "name": "Compress",
+     "start": 46,
+     "end": 71
+    },
+    {
+     "file": "middleware/compress.go",
+     "name": "selectEncoding",
+     "start": 73,
+     "end": 114
+    },
+    {
+     "file": "middleware/compress.go",
+     "name": "WriteHeader",
+     "start": 125,
+     "end": 171
+    }
+   ]
+  },
+  {
+   "commit": "bade339a435c87350a7bc09676f515683b005f03",
+   "question": "Record routing pattern when building the tree, faster for routing",
+   "named": false,
+   "targets": [
+    {
+     "file": "tree.go",
+     "name": "FindRoute",
+     "start": 69,
+     "end": 85
+    },
+    {
+     "file": "tree.go",
+     "name": "InsertRoute",
+     "start": 87,
+     "end": 161
+    },
+    {
+     "file": "tree.go",
+     "name": "addChild",
+     "start": 181,
+     "end": 255
+    },
+    {
+     "file": "tree.go",
+     "name": "findRoute",
+     "start": 313,
+     "end": 386
+    }
+   ]
+  },
+  {
+   "commit": "1f6d23d5f0a72371d6f512de677403d5636ac9f0",
+   "question": "Use JSON encoder (with go1.7's features) instead of buffer",
+   "named": true,
+   "targets": [
+    {
+     "file": "render/content_type.go",
+     "name": "getContentType",
+     "start": 35,
+     "end": 58
+    },
+    {
+     "file": "render/respond.go",
+     "name": "JSON",
+     "start": 55,
+     "end": 83
+    }
+   ]
+  },
+  {
+   "commit": "fff8bb28cbeb658c3c916aff02a780b89532841e",
+   "question": "add Deprecation (RFC 9745), make Sunset RFC 8594 only. Sunset used to set Deprecation to an HTTP-date, following the old draft. RFC 9745 defines Deprecation as a Structured Field Date (e.g. @1766571600), so that value was unparseable for compliant clients. It also conflated the deprecation date with the sunset date.",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/sunset.go",
+     "name": "Sunset",
+     "start": 11,
+     "end": 25
+    }
+   ]
+  },
+  {
+   "commit": "a012bfb2043e2e2dd2477558e0eacfd3a23256b2",
+   "question": "Flush compressed streams",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/compress.go",
+     "name": "Flush",
+     "start": 385,
+     "end": 389
+    }
+   ]
+  },
+  {
+   "commit": "45e2c82f3a180a3c94dc36207f115621a1b48731",
+   "question": "Assign method not allowed handler to sub router",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "Mount",
+     "start": 236,
+     "end": 272
+    }
+   ]
+  },
+  {
+   "commit": "2aa13bb4f4df390212ae3575daedf11417b952c5",
+   "question": "Get rid of ModifyResponse()",
+   "named": false,
+   "targets": [
+    {
+     "file": "render/presenter.go",
+     "name": "register",
+     "start": 101,
+     "end": 140
+    },
+    {
+     "file": "render/respond.go",
+     "name": "Respond",
+     "start": 14,
+     "end": 46
+    }
+   ]
+  },
+  {
+   "commit": "df44563f0692b1e677f18220b9be165e481cf51b",
+   "question": "Fix middleware.Recoverer under Go 1.17+ (again)",
+   "named": false,
+   "targets": [
+    {
+     "file": "middleware/recoverer.go",
+     "name": "PrintPrettyStack",
+     "start": 43,
+     "end": 53
+    },
+    {
+     "file": "middleware/recoverer.go",
+     "name": "parse",
+     "start": 58,
+     "end": 99
+    }
+   ]
+  },
+  {
+   "commit": "7e6b856011d49775bb45d829339287a416a85f66",
+   "question": "Flatten Context.URLParams data structure",
+   "named": false,
+   "targets": [
+    {
+     "file": "context.go",
+     "name": "reset",
+     "start": 50,
+     "end": 59
+    },
+    {
+     "file": "context.go",
+     "name": "URLParam",
+     "start": 61,
+     "end": 70,
+     "twins": true
+    },
+    {
+     "file": "context.go",
+     "name": "Add",
+     "start": 101,
+     "end": 109
+    },
+    {
+     "file": "mux.go",
+     "name": "Mount",
+     "start": 269,
+     "end": 318
+    },
+    {
+     "file": "tree.go",
+     "name": "FindRoute",
+     "start": 344,
+     "end": 370
+    }
+   ]
+  },
+  {
+   "commit": "1a43680df08fbdeae828c03891ee08282ec8f2a4",
+   "question": "middleware.Logger update LogEntry.Write to include more details",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/logger.go",
+     "name": "RequestLogger",
+     "start": 35,
+     "end": 50
+    },
+    {
+     "file": "middleware/logger.go",
+     "name": "Write",
+     "start": 125,
+     "end": 151
+    }
+   ]
+  },
+  {
+   "commit": "b50b48421696e921beb2974e94db9701e6c38cb1",
+   "question": "provided ability to set request id header",
+   "named": false,
+   "targets": [
+    {
+     "file": "middleware/request_id.go",
+     "name": "RequestID",
+     "start": 63,
+     "end": 75
+    }
+   ]
+  },
+  {
+   "commit": "0265fcd786c95e79fe50423a35fa2770ef36683a",
+   "question": "iterative wildcard collapsing and add test for consecutive wildcards",
+   "named": false,
+   "targets": [
+    {
+     "file": "context.go",
+     "name": "replaceWildcards",
+     "start": 138,
+     "end": 143
+    }
+   ]
+  },
+  {
+   "commit": "5091bb07e2331509a6a13f1bbe88771115df44c2",
+   "question": "Fix GetRequestID API",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/logger.go",
+     "name": "NewLogEntry",
+     "start": 69,
+     "end": 94
+    },
+    {
+     "file": "middleware/request_id.go",
+     "name": "GetRequestID",
+     "start": 75,
+     "end": 83
+    }
+   ]
+  },
+  {
+   "commit": "0b14e8384c6d0c96b934e9060ac23e1b9c494c1a",
+   "question": "simplify compressor handler",
+   "named": true,
+   "targets": [
+    {
+     "file": "middleware/compress.go",
+     "name": "Handler",
+     "start": 182,
+     "end": 208
+    },
+    {
+     "file": "middleware/compress.go",
+     "name": "Compress",
+     "start": 304,
+     "end": 307
+    }
+   ]
+  },
+  {
+   "commit": "fb48a47641af106c7eae2f09864e7fecd54237bf",
+   "question": "Memory alignment on structs",
+   "named": false,
+   "targets": [
+    {
+     "file": "chain.go",
+     "name": "Handler",
+     "start": 12,
+     "end": 14
+    },
+    {
+     "file": "chain.go",
+     "name": "HandlerFunc",
+     "start": 18,
+     "end": 20
+    },
+    {
+     "file": "tree.go",
+     "name": "routes",
+     "start": 594,
+     "end": 642
+    }
+   ]
+  },
+  {
+   "commit": "eed6f4012a809100c2df33df0a79d11e6214aec4",
+   "question": "Get rid of DefaultPresenter - users must be explicit",
+   "named": false,
+   "targets": [
+    {
+     "file": "render/respond.go",
+     "name": "Respond",
+     "start": 12,
+     "end": 40
+    },
+    {
+     "file": "render/respond.go",
+     "name": "channelEventStream",
+     "start": 103,
+     "end": 154
+    },
+    {
+     "file": "render/respond.go",
+     "name": "channelIntoSlice",
+     "start": 157,
+     "end": 187
+    }
+   ]
+  },
+  {
+   "commit": "7936e7b3e934693f927c9bffa049178c82b7ba0e",
+   "question": "Support for nested inline middleware groups",
+   "named": false,
+   "targets": [
+    {
+     "file": "mux.go",
+     "name": "Group",
+     "start": 165,
+     "end": 182
+    }
+   ]
+  },
+  {
+   "commit": "c8430c73cebf532dbb68ba80c01375ac207ebb93",
+   "question": "Improve tree findPattern()",
+   "named": true,
+   "targets": [
+    {
+     "file": "tree.go",
+     "name": "findPattern",
+     "start": 174,
+     "end": 195
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,764 @@
+{
+ "eligible": 1148,
+ "questions": [
+  {
+   "commit": "58f3536a8f5dfc18e559c518ae38cba52bec90a9",
+   "question": "error for render_template outside app context",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/flask/templating.py",
+     "name": "render_template",
+     "start": 133,
+     "end": 152
+    },
+    {
+     "file": "src/flask/templating.py",
+     "name": "render_template_string",
+     "start": 155,
+     "end": 166
+    }
+   ]
+  },
+  {
+   "commit": "bdbca923ef26424f605b4c744131512a5edb0f1e",
+   "question": "Addressing Issue 1809. document kwargs for Flask.register_blueprint",
+   "named": true,
+   "targets": [
+    {
+     "file": "flask/app.py",
+     "name": "register_blueprint",
+     "start": 935,
+     "end": 952
+    }
+   ]
+  },
+  {
+   "commit": "c9e000b9cea2e117218d460874d86301fbb43c43",
+   "question": "with_appcontext lasts for the lifetime of the click context",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/flask/cli.py",
+     "name": "with_appcontext",
+     "start": 411,
+     "end": 423
+    },
+    {
+     "file": "src/flask/cli.py",
+     "name": "decorator",
+     "start": 418,
+     "end": 421,
+     "twins": true
+    },
+    {
+     "file": "src/flask/cli.py",
+     "name": "get_command",
+     "start": 649,
+     "end": 665
+    }
+   ]
+  },
+  {
+   "commit": "4c27f7a8c4bbe6621681178be716e6270067a3ad",
+   "question": "Removed incorrect JSON exception subclasses",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "return_json",
+     "start": 36,
+     "end": 38,
+     "twins": true
+    },
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "test_json_bad_requests_content_type",
+     "start": 43,
+     "end": 53
+    },
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "return_json",
+     "start": 45,
+     "end": 47,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "723e6650048bc8097da20b23ebddcd4c0ad6bc61",
+   "question": "remove deprecated Request.module",
+   "named": true,
+   "targets": [
+    {
+     "file": "flask/helpers.py",
+     "name": "url_for",
+     "start": 196,
+     "end": 340
+    },
+    {
+     "file": "flask/wrappers.py",
+     "name": "module",
+     "start": 164,
+     "end": 175
+    }
+   ]
+  },
+  {
+   "commit": "7c40aa9e50d97b7c412745a53c8cdc2597c46680",
+   "question": "Import app from wsgi.py or app.py if FLASK_APP is not defined",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/cli.py",
+     "name": "prepare_exec_for_file",
+     "start": 150,
+     "end": 176
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "locate_app",
+     "start": 179,
+     "end": 207
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "load_app",
+     "start": 316,
+     "end": 344
+    }
+   ]
+  },
+  {
+   "commit": "829aa65e642baf2f90bc29f940c8cbf180848dbc",
+   "question": "Support loading configuration from text files. TOML is a very popular format now, and is taking hold in the Python ecosystem via pyproject.toml (among others). This allows toml config files via,",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/config.py",
+     "name": "from_json",
+     "start": 179,
+     "end": 202
+    }
+   ]
+  },
+  {
+   "commit": "846ee2c62e369ed06190b8791088748bd3a83557",
+   "question": "add assert message for errorhandler exception type",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/app.py",
+     "name": "_get_exc_class_and_code",
+     "start": 1259,
+     "end": 1278
+    }
+   ]
+  },
+  {
+   "commit": "daa3f272da477470d23481d409d54f989136ac32",
+   "question": "Allow to specify subdomain and/or url_scheme in app.test_request_context()",
+   "named": true,
+   "targets": [
+    {
+     "file": "flask/app.py",
+     "name": "test_request_context",
+     "start": 1776,
+     "end": 1786
+    },
+    {
+     "file": "flask/testing.py",
+     "name": "make_test_environ_builder",
+     "start": 23,
+     "end": 36
+    }
+   ]
+  },
+  {
+   "commit": "de1652467b0584fe9ee4060bc42101e8255838a3",
+   "question": "Remove busy-work.. It is entirely sufficient to walk the MRO of the exception class, no need to check for classes re-appearing later on, no need to add the MRO of any superclass.",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/app.py",
+     "name": "find_handler",
+     "start": 1437,
+     "end": 1456
+    },
+    {
+     "file": "flask/app.py",
+     "name": "_find_error_handler",
+     "start": 1430,
+     "end": 1466
+    }
+   ]
+  },
+  {
+   "commit": "43b6d0a6d062ace75cc2b0f7200b770eac23edcd",
+   "question": "Ensure that config file is closed immediately",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/config.py",
+     "name": "from_pyfile",
+     "start": 110,
+     "end": 135
+    }
+   ]
+  },
+  {
+   "commit": "83d358d2c43c79b7d7fe5365e079447296c65eaf",
+   "question": "remove _blueprint_order, dicts are ordered. This code originates from supporting Python 2.4. Dicts are ordered in supported Pythons as of 3.6. An OrderedDict could be used to indicate that order matters, but is not since we don't rely on the implementation differences.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/app.py",
+     "name": "__init__",
+     "start": 364,
+     "end": 498
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "register_blueprint",
+     "start": 968,
+     "end": 1003
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "iter_blueprints",
+     "start": 1005,
+     "end": 1010
+    }
+   ]
+  },
+  {
+   "commit": "b759aa2b955cccf7050ece74b84c32089443e47e",
+   "question": "Add test for naming module and fix logic to cover",
+   "named": false,
+   "targets": [
+    {
+     "file": "scripts/flaskext_migrate.py",
+     "name": "fix_from_imports",
+     "start": 37,
+     "end": 61
+    },
+    {
+     "file": "scripts/flaskext_migrate.py",
+     "name": "fix_standard_imports",
+     "start": 64,
+     "end": 83
+    }
+   ]
+  },
+  {
+   "commit": "7a7a163ff18c4491b8c2a6cd0630a6f4e4ce2984",
+   "question": "shorten output when ImportError due to app bug.. Before:\r ```\r C:\\dev\\tmp>py -2 -m flask run\r Traceback (most recent call last):\r File \"C:\\Python27\\lib\\runpy.py\", line 174, in _run_module_as_main\r \"__main__\", fname, loader, pkg_name)\r File \"C:\\Python27\\lib\\runpy.py\", line 72, in _run_code\r exec code in run_globals\r File \"c:\\dev\\sourcetree\\flask\\flask\\__main__.py\", line 15, in <module>\r main(as_module=True)\r File \"c:\\dev\\sourcetree\\flask\\flask\\cli.py\", line 523, in main\r cli.main(args=args, prog_name=name)\r File \"c:\\dev\\sourcetree\\flask\\flask\\cli.py\", line 383, in main\r return AppGroup.main(self, *args, **kwargs)\r File \"C:\\Python27\\lib\\site-packages\\click\\core.py\", line 697, in main\r rv = self.invoke(ctx)\r File \"C:\\Python27\\lib\\site-packages\\click\\core.py\", line 1066, in invoke\r return _process_result(sub_ctx.command.invoke(sub_ctx))\r File \"C:\\Python27\\lib\\site-packages\\click\\core.py\", line 895, in invoke\r return ctx.invoke(self.callback, **ctx.params)\r File \"C:\\Python27\\lib\\site-packages\\click\\core.py\", line 535, in invoke\r return callback(*args, **kwargs)\r File \"C:\\Python27\\lib\\site-packages\\click\\decorators.py\", line 64, in new_func\r return ctx.invoke(f, obj, *args[1:], **kwargs)\r File \"C:\\Python27\\lib\\site-packages\\click\\core.py\", line 535, in invoke\r return callback(*args, **kwargs)\r File \"c:\\dev\\sourcetree\\flask\\flask\\cli.py\", line 433, in run_command\r app = DispatchingApp(info.load_app, use_eager_loading=eager_loading)\r File \"c:\\dev\\sourcetree\\flask\\flask\\cli.py\", line 153, in __init__\r self._load_unlocked()\r File \"c:\\dev\\sourcetree\\flask\\flask\\cli.py\", line 177, in _load_unlocked\r self._app = rv = self.loader()\r File \"c:\\dev\\sourcetree\\flask\\flask\\cli.py\", line 238, in load_app\r rv = locate_app(self.app_import_path)\r File \"c:\\dev\\sourcetree\\flask\\flask\\cli.py\", line 91, in locate_app\r __import__(module)\r File \"C:\\dev\\tmp\\error.py\", line 1, in <module>\r import whatisthisidonteven\r ImportError: No module named whatisthisidonteven\r ```",
+   "named": true,
+   "targets": [
+    {
+     "file": "flask/cli.py",
+     "name": "locate_app",
+     "start": 81,
+     "end": 112
+    }
+   ]
+  },
+  {
+   "commit": "8f5168cb31a34c54c9a751cb386b8615e03fb148",
+   "question": "Add explicit `(lazy loading)` message to `flask run` related to",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/cli.py",
+     "name": "show_server_banner",
+     "start": 617,
+     "end": 636
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "run_command",
+     "start": 718,
+     "end": 767
+    }
+   ]
+  },
+  {
+   "commit": "ed70b42798a31bce951917ff22b996c810e2c3a9",
+   "question": "Make sure that windows servers do not allow downloading arbitrary files",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/helpers.py",
+     "name": "send_from_directory",
+     "start": 388,
+     "end": 421
+    }
+   ]
+  },
+  {
+   "commit": "28d5a4d71824ff5823ae310e3fd014b48b33d583",
+   "question": "add encoding parameter to open_resource",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/flask/app.py",
+     "name": "open_resource",
+     "start": 323,
+     "end": 348
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "open_instance_resource",
+     "start": 350,
+     "end": 360
+    },
+    {
+     "file": "src/flask/blueprints.py",
+     "name": "open_resource",
+     "start": 104,
+     "end": 129
+    }
+   ]
+  },
+  {
+   "commit": "2ef2000a39541d8424f3163ef5feeabacc81e681",
+   "question": "Enable threads by default for the dev server. Enable threads by default for dev server",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/cli.py",
+     "name": "run_command",
+     "start": 581,
+     "end": 636
+    }
+   ]
+  },
+  {
+   "commit": "8aaf3025864acbb803b652495d282bc5aa7a8128",
+   "question": "Disable direct passthrough for accessing the data attribute on newer Werkzeugs",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "test_send_file_regular",
+     "start": 154,
+     "end": 162
+    },
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "test_send_file_object",
+     "start": 176,
+     "end": 229
+    }
+   ]
+  },
+  {
+   "commit": "d44f1c65239c3e33509224aa1931631243dbfa7f",
+   "question": "relax type hint for bytes io",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/helpers.py",
+     "name": "send_file",
+     "start": 400,
+     "end": 523
+    }
+   ]
+  },
+  {
+   "commit": "c09a4317e4cfa64bf59e712405aded84157756a1",
+   "question": "Record blueprint registration order.",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/app.py",
+     "name": "__init__",
+     "start": 320,
+     "end": 530
+    },
+    {
+     "file": "flask/app.py",
+     "name": "register_blueprint",
+     "start": 891,
+     "end": 907
+    },
+    {
+     "file": "flask/templating.py",
+     "name": "_iter_loaders",
+     "start": 79,
+     "end": 87
+    },
+    {
+     "file": "flask/templating.py",
+     "name": "list_templates",
+     "start": 89,
+     "end": 101
+    }
+   ]
+  },
+  {
+   "commit": "56a7e8361d978c9ae2981167f3b4d959f2cf21e2",
+   "question": "Update config.py. I want to load all of my `CELERY_` options from the config and leave `CELERY_` on there.",
+   "named": true,
+   "targets": [
+    {
+     "file": "flask/config.py",
+     "name": "get_namespace",
+     "start": 216,
+     "end": 250
+    }
+   ]
+  },
+  {
+   "commit": "b394a994e6d632643d0061e0e67772f076925951",
+   "question": "update `__version__` deprecation",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/__init__.py",
+     "name": "__getattr__",
+     "start": 46,
+     "end": 60
+    }
+   ]
+  },
+  {
+   "commit": "0bf777ed81d5296fb722931d35e5db4333e3de39",
+   "question": "Do not use Date, use Last-Modified. This",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/helpers.py",
+     "name": "send_file",
+     "start": 257,
+     "end": 392
+    }
+   ]
+  },
+  {
+   "commit": "4995a775df21a206b529403bc30d71795a994fd4",
+   "question": "fix subdomain_matching=False behavior",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/app.py",
+     "name": "create_url_adapter",
+     "start": 423,
+     "end": 461
+    }
+   ]
+  },
+  {
+   "commit": "f1918093ac70d589a4d67af0d77140734c06c13d",
+   "question": "Changed teardown error handling to be more reliable.",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/app.py",
+     "name": "wsgi_app",
+     "start": 1768,
+     "end": 1798
+    },
+    {
+     "file": "flask/ctx.py",
+     "name": "__exit__",
+     "start": 359,
+     "end": 369,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "7321a480ea60ee212b06cd6698e1e3ab62b5e7f5",
+   "question": "Simplified click integration a bit",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/app.py",
+     "name": "__init__",
+     "start": 337,
+     "end": 547
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "_no_such_app",
+     "start": 134,
+     "end": 137
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "load_app",
+     "start": 160,
+     "end": 176
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "make_default_cli",
+     "start": 421,
+     "end": 426
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "cli",
+     "start": 429,
+     "end": 443
+    }
+   ]
+  },
+  {
+   "commit": "6c5ef2bc5c7c304c8d4a2ddbb8666167ae73d4c4",
+   "question": "Use `content_type` kwarg instead of manipulating headers",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/testing.py",
+     "name": "make_test_environ_builder",
+     "start": 24,
+     "end": 49
+    }
+   ]
+  },
+  {
+   "commit": "c3844d11026f84400d5a088dd5c24c6a4a04dcd1",
+   "question": "Rename _get_package_path to get_root_path to avoid confusion",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/helpers.py",
+     "name": "get_package_path",
+     "start": 469,
+     "end": 474
+    },
+    {
+     "file": "flask/helpers.py",
+     "name": "__init__",
+     "start": 542,
+     "end": 555,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "6e23239567efde1c2e272db87c53444d6c22a1bb",
+   "question": "add View.init_every_request attribute",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/flask/views.py",
+     "name": "as_view",
+     "start": 69,
+     "end": 103
+    },
+    {
+     "file": "src/flask/views.py",
+     "name": "view",
+     "start": 82,
+     "end": 84
+    },
+    {
+     "file": "src/flask/views.py",
+     "name": "dispatch_request",
+     "start": 149,
+     "end": 158,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "522cd0009367d1f775b0e978681426773f51ce14",
+   "question": "fix_unicode (but without six.u())",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/json.py",
+     "name": "default",
+     "start": 40,
+     "end": 63
+    },
+    {
+     "file": "flask/sessions.py",
+     "name": "_tag",
+     "start": 60,
+     "end": 81
+    },
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "return_json",
+     "start": 37,
+     "end": 39,
+     "twins": true
+    },
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "return_json",
+     "start": 46,
+     "end": 48,
+     "twins": true
+    },
+    {
+     "file": "flask/testsuite/helpers.py",
+     "name": "add",
+     "start": 98,
+     "end": 100
+    }
+   ]
+  },
+  {
+   "commit": "54e05a282428e9a44dbd414ca70231a83ebd710d",
+   "question": "use ruff linter and formatter",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/app.py",
+     "name": "make_response",
+     "start": 1079,
+     "end": 1217
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "do_teardown_request",
+     "start": 1274,
+     "end": 1305
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "do_teardown_appcontext",
+     "start": 1307,
+     "end": 1330
+    },
+    {
+     "file": "src/flask/helpers.py",
+     "name": "stream_with_context",
+     "start": 50,
+     "end": 126
+    },
+    {
+     "file": "src/flask/sansio/app.py",
+     "name": "redirect",
+     "start": 895,
+     "end": 909
+    }
+   ]
+  },
+  {
+   "commit": "19df249c8907d79d58b8c9dc5fa5cea6e40ad2e7",
+   "question": "Change logic to support when current_app is not available",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/wrappers.py",
+     "name": "on_json_loading_failed",
+     "start": 165,
+     "end": 180
+    }
+   ]
+  },
+  {
+   "commit": "d5f88dafaf03a21aa4b6f0a273228fe9263a4a78",
+   "question": "refactor variable choices into if blocks",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/app.py",
+     "name": "run",
+     "start": 883,
+     "end": 989
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "create_url_adapter",
+     "start": 2130,
+     "end": 2166
+    }
+   ]
+  },
+  {
+   "commit": "d8259eb11900285af9b80b0fa47f841174c054e3",
+   "question": "use Jinja name consistently",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/sansio/app.py",
+     "name": "create_global_jinja_loader",
+     "start": 523,
+     "end": 534
+    }
+   ]
+  },
+  {
+   "commit": "b7501776a12c15e64b6cdac1e3b903a00df7d285",
+   "question": "remove deprecated safe_join",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/flask/helpers.py",
+     "name": "safe_join",
+     "start": 630,
+     "end": 650
+    }
+   ]
+  },
+  {
+   "commit": "a1d9ebe4abebdb824aa9a397b001de5f9130e7a3",
+   "question": "Added Support for cookie's SameSite attribute.",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/sessions.py",
+     "name": "save_session",
+     "start": 340,
+     "end": 375,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "7c5261407dae61679c268b44c63d73909c3fe652",
+   "question": "blueprint name may not contain a dot",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/blueprints.py",
+     "name": "__init__",
+     "start": 171,
+     "end": 201,
+     "twins": true
+    },
+    {
+     "file": "src/flask/blueprints.py",
+     "name": "add_url_rule",
+     "start": 353,
+     "end": 369,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "fa069f94dec3aeec4a81a00e7bbd8d95e400bf5f",
+   "question": "Allow category filtering in get_flashed_messages to allow rending categories in separate html blocks",
+   "named": true,
+   "targets": [
+    {
+     "file": "flask/helpers.py",
+     "name": "get_flashed_messages",
+     "start": 267,
+     "end": 293
+    }
+   ]
+  },
+  {
+   "commit": "94f436013792249a9bb7206c2868d4c6c21fd887",
+   "question": "Explain is_package AttributeError in find_package. When a PEP 302 import hook is used that doesn't implement .is_package() an AttributeError is raised. This looks like a bug in Flask. This change fixes that problem in the sense that it explains, that the AttributeError is intentional.",
+   "named": true,
+   "targets": [
+    {
+     "file": "flask/helpers.py",
+     "name": "find_package",
+     "start": 652,
+     "end": 700
+    }
+   ]
+  }
+ ]
+}

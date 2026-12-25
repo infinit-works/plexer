@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cleanEnv, lineSpan, runTool } from "./env.js";
+import { cleanEnv, lineSpan, runTool, search } from "./env.js";
 
 export const source = resolve(process.env.PLEXER_BENCH_ROOT ?? join(import.meta.dirname, "..", ".."));
 const cli = join(source, "bin", "plexer.js");
@@ -27,3 +27,22 @@ export async function graph(root) {
     });
     return { nodes: nodes.map(place), links };
 }
+
+/** SKILL.md tells agents to start with `explore`. */
+export const searches = {
+    "explore": (root, question) => search(run, root, ["explore", question]),
+    "ask": (root, question) => search(run, root, ["ask", question]),
+};
+export const defaultSearch = "explore";
+
+/** What the speed suite runs. `update` is empty because Plexer refreshes its own index when asked a question. */
+export const speed = {
+    command: [process.execPath, cli, "--no-daemon"],
+    build: () => ["build"], update: null,
+    ask: (root, question) => ["explore", question],
+    callers: (root, name) => ["callers", name],
+    server: () => ["mcp"], serverEnv: { PLEXER_DAEMON_IDLE_MS: "20000" },
+    call: (root, question) => ({ name: "plexer_batch", arguments: { ops: [{ op: "ask", query: question }] } }), // the server has no `explore`
+    hook: ["sh", join(source, "bin", "plexer-hook-run.sh"), join(source, "bin", "plexer-hook-client.cjs"), "post-tool-use"],
+    remove: ["plexer"],
+};

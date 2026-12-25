@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CACHE } from "../corpus.js";
-import { cleanEnv, runTool } from "./env.js";
+import { cleanEnv, runTool, search } from "./env.js";
 
 const cli = join(CACHE, "tools", "codegraph", "node_modules", ".bin", "codegraph");
 export const env = cleanEnv("codegraph", { CODEGRAPH_TELEMETRY: "0", DO_NOT_TRACK: "1", CODEGRAPH_NO_DAEMON: "1" });
@@ -20,3 +20,20 @@ export function graph(root) {
     const links = rows.map((row) => ({ name: row.name, file: row.file, start: row.start, end: row.end, by: { file: row.user, start: row.userStart, end: row.userEnd }, sites: row.line ? [row.line] : [], tier: row.kind }));
     return { nodes, links };
 }
+
+/** `explore` prints what codegraph_explore, its one default MCP tool, returns. */
+export const searches = {
+    "explore": (root, question) => search(run, root, ["explore", question]),
+    "query": (root, question) => search(run, root, ["query", question, "--limit", "50"]),
+};
+export const defaultSearch = "explore";
+
+export const speed = {
+    command: [cli],
+    build: () => ["init", "."], update: () => ["sync"],
+    ask: (root, question) => ["explore", question],
+    callers: (root, name) => ["callers", name],
+    server: () => ["serve", "--mcp"], serverEnv: {},
+    call: (root, question) => ({ name: "codegraph_explore", arguments: { query: question } }),
+    remove: [".codegraph"],
+};

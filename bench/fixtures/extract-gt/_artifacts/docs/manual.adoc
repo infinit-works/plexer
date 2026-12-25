@@ -1,5 +1,0 @@
-= Manual
-
-include::snippet.rst[]
-
-See xref:guide.rst[Guide].

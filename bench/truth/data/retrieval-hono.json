@@ -1,0 +1,731 @@
+{
+ "eligible": 684,
+ "questions": [
+  {
+   "commit": "588ec13fa68ea44fed1b5e1b503341db2bf09d70",
+   "question": "only serve GET and HEAD requests",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/serve-static/index.ts",
+     "name": "serveStatic",
+     "start": 37,
+     "end": 131
+    }
+   ]
+  },
+  {
+   "commit": "a86f3cea5f3cc028a881863ac4ec1d2281d2441d",
+   "question": "add `onFound` option",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/serve-static/index.ts",
+     "name": "serveStatic",
+     "start": 32,
+     "end": 139
+    }
+   ]
+  },
+  {
+   "commit": "4b2095626f7addeacb1ca3f936831243dac87d80",
+   "question": "don't throw the error with `c.header()` when it's finalized",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/context.ts",
+     "name": "res",
+     "start": 412,
+     "end": 445,
+     "twins": true
+    },
+    {
+     "file": "src/context.ts",
+     "name": "header",
+     "start": 526,
+     "end": 563
+    }
+   ]
+  },
+  {
+   "commit": "0e4dfe587d740b8a6ef4bc8d70bba577b367b587",
+   "question": "APIGWProxyResult should contain either of headers or multiValueHeaders, not both. header merge mechanism",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/adapter/aws-lambda/handler.ts",
+     "name": "handle",
+     "start": 163,
+     "end": 180
+    },
+    {
+     "file": "src/adapter/aws-lambda/handler.ts",
+     "name": "createResult",
+     "start": 224,
+     "end": 252
+    },
+    {
+     "file": "src/adapter/aws-lambda/handler.ts",
+     "name": "setCookies",
+     "start": 254,
+     "end": 267
+    },
+    {
+     "file": "src/adapter/aws-lambda/handler.ts",
+     "name": "setCookiesToResult",
+     "start": 289,
+     "end": 295,
+     "twins": true
+    },
+    {
+     "file": "src/adapter/aws-lambda/handler.ts",
+     "name": "setCookiesToResult",
+     "start": 368,
+     "end": 376,
+     "twins": true
+    },
+    {
+     "file": "src/adapter/aws-lambda/handler.ts",
+     "name": "setCookiesToResult",
+     "start": 449,
+     "end": 461,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "67ac19a99ff2d3a70f9c4df03b1e41bdbe090298",
+   "question": "skip undefined values in form data serialization",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/client/client.ts",
+     "name": "fetch",
+     "start": 53,
+     "end": 126
+    }
+   ]
+  },
+  {
+   "commit": "488ea6ab3e601d89fc57438db7275734af14a3b3",
+   "question": "Normalize input extension to lowercase before MIME check",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/utils/mime.ts",
+     "name": "getMimeType",
+     "start": 6,
+     "end": 20
+    }
+   ]
+  },
+  {
+   "commit": "e9830c6ba19052d81ef0aeba9d65a1a130f7cf9e",
+   "question": "use `| 0` instead of `Math.floor`",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/utils/cookie.ts",
+     "name": "_serialize",
+     "start": 132,
+     "end": 209
+    },
+    {
+     "file": "src/utils/jwt/jwt.ts",
+     "name": "verify",
+     "start": 63,
+     "end": 100
+    }
+   ]
+  },
+  {
+   "commit": "eb2d0c238adbcee5933d0f8c15f1a65a88f50565",
+   "question": "widen jsx and jsxFn children to Child[]",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/jsx/base.ts",
+     "name": "jsx",
+     "start": 305,
+     "end": 321
+    },
+    {
+     "file": "src/jsx/base.ts",
+     "name": "jsxFn",
+     "start": 324,
+     "end": 360
+    }
+   ]
+  },
+  {
+   "commit": "3059741b6ec3afe73a88c705f44eadeb71e1546e",
+   "question": "sort handlers by score only when necessary. * perf(router): sort handlers by score only when necessary",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/trie-router/node.ts",
+     "name": "search",
+     "start": 108,
+     "end": 206
+    }
+   ]
+  },
+  {
+   "commit": "408dd6b24538c3d4c58b25d8a1ce4347de6bc675",
+   "question": "pass the route path to UnsupportedPathError in LinearRouter and PatternRouter",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/linear-router/router.ts",
+     "name": "add",
+     "start": 15,
+     "end": 39
+    },
+    {
+     "file": "src/router/pattern-router/router.ts",
+     "name": "add",
+     "start": 12,
+     "end": 49
+    }
+   ]
+  },
+  {
+   "commit": "79f23af6080ad49f35f9e4fd1a4d9becb63c552f",
+   "question": "reject line breaks in `retry`",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/helper/streaming/sse.ts",
+     "name": "writeSSE",
+     "start": 18,
+     "end": 45
+    }
+   ]
+  },
+  {
+   "commit": "7087b13a27439c47fed07f95bfb7762dac9d3d35",
+   "question": "add `props` to `ExecutionContext`",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/adapter/cloudflare-pages/handler.ts",
+     "name": "handle",
+     "start": 30,
+     "end": 43
+    }
+   ]
+  },
+  {
+   "commit": "03358245b7398ee121e9262d4df60465358ff85c",
+   "question": "reject a regex parameter with a backreference or a named group. The check found that PatternRouter rejected [(?<]+ and [\\1a]+, which work today, and that one RegExpRouter test passed without the fix. The check now removes character classes and escapes before it looks for a group or a backreference, and the weak test is dropped.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/pattern-router/router.ts",
+     "name": "add",
+     "start": 12,
+     "end": 53
+    },
+    {
+     "file": "src/router/reg-exp-router/node.ts",
+     "name": "insert",
+     "start": 55,
+     "end": 155
+    }
+   ]
+  },
+  {
+   "commit": "0c1e89964ee3d40ac0c0167858f0ec35eb1b6ebf",
+   "question": "Allow form data will mutliple values appended",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/validator/validator.ts",
+     "name": "validator",
+     "start": 30,
+     "end": 151
+    }
+   ]
+  },
+  {
+   "commit": "936db9bfa14e22685a490cc924f9750c29a2416f",
+   "question": "Use Signed Cookie in JWT Middleware. * Pass options to getCookie/getSignedCookie",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/middleware/jwt/jwt.ts",
+     "name": "jwt",
+     "start": 59,
+     "end": 116
+    }
+   ]
+  },
+  {
+   "commit": "669ab941301c89eab72a1ec4cef8ee57db69d023",
+   "question": "prevent duplicate applications",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/timing/timing.ts",
+     "name": "timing",
+     "start": 87,
+     "end": 120
+    }
+   ]
+  },
+  {
+   "commit": "79bd2775db214be949e258783caed80ac1e11d06",
+   "question": "match a regex parameter with a lazy quantifier",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/router/linear-router/router.ts",
+     "name": "match",
+     "start": 33,
+     "end": 175
+    }
+   ]
+  },
+  {
+   "commit": "17e4455f1fb5b618764c40301a03b36d9fee77c7",
+   "question": "use protected methods instead of computed properties to allow `tree shaking`",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/reg-exp-router/matcher.ts",
+     "name": "match",
+     "start": 11,
+     "end": 34
+    },
+    {
+     "file": "src/router/reg-exp-router/prepared-router.ts",
+     "name": "buildInitParams",
+     "start": 95,
+     "end": 149
+    }
+   ]
+  },
+  {
+   "commit": "346281e8e8bb7bd8b91e39f43d3a3fc17ff045a1",
+   "question": "ignore a value written to a shared signal on the server",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/jsx/base.ts",
+     "name": "childrenToStringToBuffer",
+     "start": 235,
+     "end": 261
+    },
+    {
+     "file": "src/jsx/base.ts",
+     "name": "toStringToBuffer",
+     "start": 338,
+     "end": 385,
+     "twins": true
+    },
+    {
+     "file": "src/jsx/signal/index.ts",
+     "name": "createSignal",
+     "start": 187,
+     "end": 210
+    },
+    {
+     "file": "src/jsx/signal/index.ts",
+     "name": "read",
+     "start": 190,
+     "end": 193,
+     "twins": true
+    },
+    {
+     "file": "src/jsx/signal/index.ts",
+     "name": "peek",
+     "start": 207,
+     "end": 207,
+     "twins": true
+    },
+    {
+     "file": "src/jsx/signal/index.ts",
+     "name": "createComputed",
+     "start": 212,
+     "end": 273
+    },
+    {
+     "file": "src/jsx/signal/index.ts",
+     "name": "read",
+     "start": 257,
+     "end": 264,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "17ad0e21f5a91c939eeafa3df05793a8ea60f016",
+   "question": "allow `c.header()` after the response body is consumed",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/context.ts",
+     "name": "header",
+     "start": 519,
+     "end": 531
+    }
+   ]
+  },
+  {
+   "commit": "b0d28c42987c0c8a4e3c99cdbbbb57450e06dfda",
+   "question": "support line terminators in route paths for v5",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/reg-exp-router/node.ts",
+     "name": "compareKey",
+     "start": 23,
+     "end": 46
+    },
+    {
+     "file": "src/router/reg-exp-router/node.ts",
+     "name": "insert",
+     "start": 54,
+     "end": 149
+    },
+    {
+     "file": "src/router/reg-exp-router/trie.ts",
+     "name": "insert",
+     "start": 14,
+     "end": 57
+    }
+   ]
+  },
+  {
+   "commit": "10a5e65e85ebfffecff8648e2f1eaae00abe748d",
+   "question": "improve performance of router. * perf(router): improve performance of router",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/linear-router/router.ts",
+     "name": "add",
+     "start": 15,
+     "end": 19
+    },
+    {
+     "file": "src/router/linear-router/router.ts",
+     "name": "match",
+     "start": 21,
+     "end": 131
+    },
+    {
+     "file": "src/router/pattern-router/router.ts",
+     "name": "match",
+     "start": 40,
+     "end": 53
+    },
+    {
+     "file": "src/router/smart-router/router.ts",
+     "name": "match",
+     "start": 21,
+     "end": 59
+    },
+    {
+     "file": "src/router/trie-router/node.ts",
+     "name": "insert",
+     "start": 38,
+     "end": 87
+    },
+    {
+     "file": "src/router/trie-router/node.ts",
+     "name": "gHSets",
+     "start": 90,
+     "end": 113
+    },
+    {
+     "file": "src/router/trie-router/node.ts",
+     "name": "search",
+     "start": 115,
+     "end": 204
+    },
+    {
+     "file": "src/router/trie-router/router.ts",
+     "name": "add",
+     "start": 13,
+     "end": 23
+    }
+   ]
+  },
+  {
+   "commit": "95431d13f868cfd40ad49475d8c1999ca132ff84",
+   "question": "send the compressed response headers for HEAD requests",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/compress/index.ts",
+     "name": "compress",
+     "start": 88,
+     "end": 135
+    }
+   ]
+  },
+  {
+   "commit": "c63251172cd3fa26bb147f2c0674a60326262459",
+   "question": "remove slow types",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/compose.ts",
+     "name": "compose",
+     "start": 33,
+     "end": 94
+    },
+    {
+     "file": "src/jsx/intrinsic-element/components.ts",
+     "name": "input",
+     "start": 171,
+     "end": 171
+    },
+    {
+     "file": "src/jsx/intrinsic-element/components.ts",
+     "name": "button",
+     "start": 172,
+     "end": 172
+    }
+   ]
+  },
+  {
+   "commit": "e4602ad11a2879eeb4f06d5114d21e0565c114a9",
+   "question": "use `Math.floor` instead of bitwise OR for safe timestamp. The bitwise OR operator `| 0` truncates numbers to 32-bit signed integers, causing overflow after 2038-01-19 when Unix timestamps exceed 2^31-1. This would make expired JWT tokens pass validation.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/utils/jwt/jwt.ts",
+     "name": "verify",
+     "start": 96,
+     "end": 182
+    }
+   ]
+  },
+  {
+   "commit": "7b23ea055eae567d6bbf1069c0e367c67aff86fa",
+   "question": "do not override HEAD and OPTIONS requests",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/method-override/index.ts",
+     "name": "methodOverride",
+     "start": 70,
+     "end": 161
+    }
+   ]
+  },
+  {
+   "commit": "a1e4ac7d46a3e627c143c4dd6dcf7bc59031bb9a",
+   "question": "pre-join static array header options during initialization",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/cors/index.ts",
+     "name": "cors",
+     "start": 96,
+     "end": 156
+    }
+   ]
+  },
+  {
+   "commit": "e0cdeb0a89e777e6b2d75c59f516962670fb47dc",
+   "question": "set duplex when forwarding a stream body in query mode",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/method-override/index.ts",
+     "name": "methodOverride",
+     "start": 61,
+     "end": 136
+    }
+   ]
+  },
+  {
+   "commit": "1a32ef4d9df75315452f6a4191e9451c5cd4e664",
+   "question": "allow custom vary header",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/cors/index.ts",
+     "name": "cors",
+     "start": 79,
+     "end": 134
+    }
+   ]
+  },
+  {
+   "commit": "7ebf8544f4d599452a4c5151695a74ca65ca340a",
+   "question": "add alb event requestContext undefined check for testing convenience. * Add alb event null check for testing convenience",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/adapter/aws-lambda/handler.ts",
+     "name": "isProxyEventALB",
+     "start": 473,
+     "end": 475
+    }
+   ]
+  },
+  {
+   "commit": "267186d65e739c257041324f5e8f9a64300df763",
+   "question": "silence `NotFound` warning on Deno. fix(serve-static): silence `NotFound` warning on Deno",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/adapter/deno/serve-static.ts",
+     "name": "getContent",
+     "start": 13,
+     "end": 21
+    },
+    {
+     "file": "src/adapter/deno/serve-static.ts",
+     "name": "serveStatic",
+     "start": 12,
+     "end": 39
+    }
+   ]
+  },
+  {
+   "commit": "00ee875728e2369b98a9ab7dda0690b77afedcff",
+   "question": "don't match an empty path segment as a param. `/u/:id/posts` matched `/u//posts` and set `id` to an empty string. RegExpRouter, TrieRouter and PatternRouter all return 404 for that path.",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/router/linear-router/router.ts",
+     "name": "match",
+     "start": 25,
+     "end": 150
+    }
+   ]
+  },
+  {
+   "commit": "f0ed2465913f2a89ebdf65cc54d6254915fc3ff6",
+   "question": "respect Accept-Encoding when encoding option is set. When the encoding option is set, the middleware previously compressed responses unconditionally, regardless of the Accept-Encoding header. This could send a response in an encoding the client cannot decode (for example, returning gzip when the client only advertised deflate, or when Accept-Encoding is absent).",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/middleware/compress/index.ts",
+     "name": "compress",
+     "start": 37,
+     "end": 72
+    }
+   ]
+  },
+  {
+   "commit": "a19462879716e7b600daed8eb3a1b2af4bd68feb",
+   "question": "prevent prefix overmatch on wildcard routes",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/linear-router/router.ts",
+     "name": "match",
+     "start": 25,
+     "end": 143
+    },
+    {
+     "file": "src/router/pattern-router/router.ts",
+     "name": "add",
+     "start": 12,
+     "end": 42
+    }
+   ]
+  },
+  {
+   "commit": "a8ae5b1d6e8502ce61cd9e7b853d8107e377fc7b",
+   "question": "do not depend on DOM-only types",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/helper/websocket/index.ts",
+     "name": "createWSMessageEvent",
+     "start": 95,
+     "end": 99
+    }
+   ]
+  },
+  {
+   "commit": "48a7ccbc0eca7df63e4f4aca6d94d9fbe68fa0d8",
+   "question": "make bearerAuth generic for typed context in verifyToken",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/middleware/bearer-auth/index.ts",
+     "name": "bearerAuth",
+     "start": 103,
+     "end": 218
+    }
+   ]
+  },
+  {
+   "commit": "ff715fca4bd50d6bf16ee8149f79a7394543604d",
+   "question": "internal structure of `PreparedRegExpRouter` for optimization and added tests",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/router/reg-exp-router/prepared-router.ts",
+     "name": "add",
+     "start": 19,
+     "end": 63
+    },
+    {
+     "file": "src/router/reg-exp-router/prepared-router.ts",
+     "name": "buildInitParams",
+     "start": 72,
+     "end": 123
+    },
+    {
+     "file": "src/router/reg-exp-router/prepared-router.ts",
+     "name": "serializeInitParams",
+     "start": 125,
+     "end": 141
+    }
+   ]
+  },
+  {
+   "commit": "aeb5e626edf458862f2eb9f18d6154406e5c5ca6",
+   "question": "escape scriptNonce in Suspense and ErrorBoundary scripts. CodeQL flagged the /<script[^>]*>/g pattern in the scriptNonce test. The test now counts the escaped script tag with a plain string search.",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/jsx/components.ts",
+     "name": "ErrorBoundary",
+     "start": 51,
+     "end": 258
+    },
+    {
+     "file": "src/jsx/streaming.ts",
+     "name": "Suspense",
+     "start": 51,
+     "end": 148
+    }
+   ]
+  },
+  {
+   "commit": "1821a1c1624d177dd2fc1e371dec00af0e2ded48",
+   "question": "take only a function returned by a ref callback as its cleanup",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/jsx/dom/render.ts",
+     "name": "applyProps",
+     "start": 218,
+     "end": 336
+    }
+   ]
+  },
+  {
+   "commit": "d6c0b0de163a3b709e4dc57de0e0e8581aa08b7b",
+   "question": "skip undefined header and cookie values",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/client/client.ts",
+     "name": "fetch",
+     "start": 53,
+     "end": 129
+    }
+   ]
+  }
+ ]
+}

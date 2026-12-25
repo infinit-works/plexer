@@ -1,3 +1,0 @@
-{
-  buildPkg = name: name;
-}

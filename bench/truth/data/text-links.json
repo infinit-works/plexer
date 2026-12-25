@@ -1,0 +1,937 @@
+[
+ {
+  "kind": "setting",
+  "project": "chi",
+  "commit": "4918cd60763b11e5d12c2431f634e37557f7b920",
+  "file": "docgen/util.go",
+  "token": "GOPATH",
+  "labels": {
+   "CONTRIBUTING.md": "fine",
+   "docgen/builder.go": "unsure"
+  },
+  "why": "Both files use GOPATH on their own, but the same edit deletes getFuncInfo, which builder.go still calls."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "024f0d384cf5bb65c76ac59f8ddce464b2dc2ca1",
+  "file": "examples/javascript/setup.py",
+  "token": "js_example",
+  "labels": {
+   "examples/javascript/MANIFEST.in": "fine",
+   "examples/javascript/README.rst": "fine",
+   "examples/javascript/js_example/__init__.py": "fine",
+   "examples/javascript/js_example/views.py": "fine",
+   "examples/javascript/setup.cfg": "fine",
+   "examples/javascript/tests/conftest.py": "fine"
+  },
+  "why": "js_example is still the package's real name; only the setup() arguments left setup.py."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "097353695e3178a38403b204ae4889c8a32bf997",
+  "file": "flask/testsuite/basic.py",
+  "token": "HTTP_HOST",
+  "labels": {
+   "docs/deploying/wsgi-standalone.rst": "fine",
+   "docs/patterns/appdispatch.rst": "fine"
+  },
+  "why": "HTTP_HOST is a standard WSGI environ key; only a test moved."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "0ec7f713d679ceed2c605e62ac5d38d579f29fa0",
+  "file": "src/flask/sansio/app.py",
+  "token": "USE_X_SENDFILE",
+  "labels": {
+   "docs/config.rst": "unsure",
+   "src/flask/helpers.py": "unsure"
+  },
+  "why": "The default leaves this file for a new app.py that the supposition excludes, so helpers.py would index a missing config key and the documented default is arguable.",
+  "movedTo": "src/flask/app.py"
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "0ec7f713d679ceed2c605e62ac5d38d579f29fa0",
+  "file": "src/flask/sansio/app.py",
+  "token": "FLASK_DEBUG",
+  "labels": {
+   "docs/config.rst": "fine",
+   "src/flask/cli.py": "fine",
+   "src/flask/helpers.py": "fine",
+   "tests/conftest.py": "fine",
+   "tests/test_helpers.py": "fine"
+  },
+  "why": "The FLASK_DEBUG environment variable is still read by helpers.get_debug_flag and set by the CLI."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "0ec7f713d679ceed2c605e62ac5d38d579f29fa0",
+  "file": "src/flask/sansio/app.py",
+  "token": "SESSION_COOKIE_PATH",
+  "labels": {
+   "docs/config.rst": "unsure",
+   "src/flask/sessions.py": "unsure",
+   "tests/test_basic.py": "fine"
+  },
+  "why": "The default leaves this file for a new app.py that the supposition excludes, so sessions.py would index a missing config key, while the test sets the key itself.",
+  "movedTo": "src/flask/app.py"
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "26da6a5365e1fd229932f167a299128f30fae154",
+  "file": "flask/app.py",
+  "token": "cache_timeout",
+  "labels": {
+   "flask/helpers.py": "fine",
+   "flask/testsuite/helpers.py": "fine"
+  },
+  "why": "The app's override duplicated the base-class hook in helpers.py, which still supplies cache_timeout."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "39f93632964ecabfcb9c1980e2add922098aad80",
+  "file": "src/flask/helpers.py",
+  "token": "APPLICATION_ROOT",
+  "labels": {
+   "docs/config.rst": "fine",
+   "src/flask/app.py": "fine",
+   "src/flask/sessions.py": "fine",
+   "src/flask/testing.py": "fine",
+   "tests/test_basic.py": "fine",
+   "tests/test_testing.py": "fine"
+  },
+  "why": "Only a docstring mention went away; the setting is still defined and read."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "39f93632964ecabfcb9c1980e2add922098aad80",
+  "file": "src/flask/helpers.py",
+  "token": "PREFERRED_URL_SCHEME",
+  "labels": {
+   "docs/config.rst": "fine",
+   "src/flask/app.py": "fine",
+   "src/flask/testing.py": "fine",
+   "tests/test_appctx.py": "fine"
+  },
+  "why": "Only a docstring mention went away; the setting is still defined and read."
+ },
+ {
+  "kind": "flag",
+  "project": "flask",
+  "commit": "3c7625e8c0243fc7777031253e081b7140f57604",
+  "file": "Makefile",
+  "token": "--cov-report",
+  "labels": {
+   "CONTRIBUTING.rst": "stale"
+  },
+  "why": "The guide says make cov ensures pytest-cov is installed and runs it, but the target now uses coverage directly."
+ },
+ {
+  "kind": "flag",
+  "project": "flask",
+  "commit": "3c7625e8c0243fc7777031253e081b7140f57604",
+  "file": "Makefile",
+  "token": "--browse",
+  "labels": {
+   "scripts/flaskext_tester.py": "fine"
+  },
+  "why": "The script itself defines --browse; the Makefile only lost a shortcut that used it."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "491d331e6e0a7915c9e6d9b3287688ac7a3f56ca",
+  "file": "flask/app.py",
+  "token": "FLASK_RUN_FROM_CLI_SERVER",
+  "labels": {
+   "flask/cli.py": "stale"
+  },
+  "why": "app.py now checks FLASK_RUN_FROM_CLI, but cli.py still sets the old name, so app.run() is no longer ignored."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "491d331e6e0a7915c9e6d9b3287688ac7a3f56ca",
+  "file": "flask/cli.py",
+  "token": "FLASK_RUN_FROM_CLI_SERVER",
+  "labels": {
+   "flask/app.py": "stale"
+  },
+  "why": "cli.py no longer sets this variable, so app.py waits for something that never arrives."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "4eb5e9455b2a8f15f3dc5065a47f8e43ac47e539",
+  "file": "src/flask/config.py",
+  "token": "FLASK_SECRET_KEY",
+  "labels": {
+   "docs/config.rst": "unsure"
+  },
+  "why": "Setting FLASK_SECRET_KEY still works as shown, but the same docs section gives the default prefix as FLASK_, which is now FLASK."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "4f03a769d44f6740490dd4ddf70e094c12a6090c",
+  "file": "src/flask/debughelpers.py",
+  "token": "WERKZEUG_RUN_MAIN",
+  "labels": {
+   "src/flask/cli.py": "fine",
+   "tests/conftest.py": "fine"
+  },
+  "why": "Werkzeug still sets this variable, cli.py reads it by itself and the test fixture only clears it."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "4f03a769d44f6740490dd4ddf70e094c12a6090c",
+  "file": "src/flask/cli.py",
+  "token": "FLASK_RUN_FROM_CLI",
+  "labels": {
+   "src/flask/app.py": "stale",
+   "tests/conftest.py": "fine"
+  },
+  "why": "Nothing sets FLASK_RUN_FROM_CLI any more, so the app.py check never triggers; the test fixture only clears it."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "4f03a769d44f6740490dd4ddf70e094c12a6090c",
+  "file": "src/flask/cli.py",
+  "token": "WERKZEUG_RUN_MAIN",
+  "labels": {
+   "src/flask/debughelpers.py": "fine",
+   "tests/conftest.py": "fine"
+  },
+  "why": "Werkzeug still sets this variable, debughelpers.py reads it by itself and the test fixture only clears it."
+ },
+ {
+  "kind": "flag",
+  "project": "flask",
+  "commit": "5d8e35653fca0d7ee01519d556c7851089de82ea",
+  "file": "src/flask/cli.py",
+  "token": "--lazy-loading",
+  "labels": {
+   "docs/server.rst": "stale"
+  },
+  "why": "The docs tell readers to pass --lazy-loading, which flask run no longer accepts."
+ },
+ {
+  "kind": "flag",
+  "project": "flask",
+  "commit": "65b22926f7673b419a9da82f3213d7243c968af1",
+  "file": "tox.ini",
+  "token": "--cov-report",
+  "labels": {
+   "CONTRIBUTING.rst": "fine"
+  },
+  "why": "The guide tells readers to install pytest-cov themselves before using --cov-report, so tox no longer matters."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "6650764e9719402de2aaa6f321bdec587699c6b2",
+  "file": "src/flask/json/provider.py",
+  "token": "json_decoder",
+  "labels": {
+   "src/flask/app.py": "stale",
+   "src/flask/blueprints.py": "stale",
+   "src/flask/json/__init__.py": "stale",
+   "src/flask/scaffold.py": "stale"
+  },
+  "why": "The JSON provider no longer looks at json_decoder, so the attributes and the docs saying they override decoding have no effect."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "6650764e9719402de2aaa6f321bdec587699c6b2",
+  "file": "src/flask/app.py",
+  "token": "JSONIFY_MIMETYPE",
+  "labels": {
+   "docs/config.rst": "stale",
+   "src/flask/json/provider.py": "stale"
+  },
+  "why": "The default was removed, so the provider indexes a missing config key and the docs list a setting Flask no longer defines."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "6650764e9719402de2aaa6f321bdec587699c6b2",
+  "file": "src/flask/json/provider.py",
+  "token": "JSON_AS_ASCII",
+  "labels": {
+   "docs/config.rst": "stale",
+   "src/flask/app.py": "stale"
+  },
+  "why": "The provider was the only reader of JSON_AS_ASCII, so the docs and the leftover default have no effect."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "66b1b752da1ccc67c1073d4a99c4141a1b2be445",
+  "file": "flask/app.py",
+  "token": "LOGGER_HANDLER_POLICY",
+  "labels": {
+   "docs/config.rst": "stale",
+   "docs/upgrading.rst": "fine",
+   "flask/logging.py": "stale",
+   "tests/test_basic.py": "unsure",
+   "tests/test_helpers.py": "unsure",
+   "tests/test_testing.py": "unsure"
+  },
+  "why": "The default was removed, so logging.py indexes a missing key and the documented default is wrong; tests set the key explicitly and logging.py would still read it; the 0.11 upgrade note is history."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "66b1b752da1ccc67c1073d4a99c4141a1b2be445",
+  "file": "flask/app.py",
+  "token": "LOGGER_NAME",
+  "labels": {
+   "docs/config.rst": "stale"
+  },
+  "why": "LOGGER_NAME is no longer a default nor read from config, but the docs still list it."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "66b1b752da1ccc67c1073d4a99c4141a1b2be445",
+  "file": "flask/logging.py",
+  "token": "LOGGER_HANDLER_POLICY",
+  "labels": {
+   "docs/config.rst": "stale",
+   "docs/upgrading.rst": "fine",
+   "flask/app.py": "stale",
+   "tests/test_basic.py": "stale",
+   "tests/test_helpers.py": "stale",
+   "tests/test_testing.py": "stale"
+  },
+  "why": "logging.py was the only reader of the policy, so its docs, default and test settings have no effect; the 0.11 upgrade note is history."
+ },
+ {
+  "kind": "route",
+  "project": "flask",
+  "commit": "69f9845ef2da3051d74d4dade3e88ccf5b2ee3de",
+  "file": "src/flask/json/__init__.py",
+  "token": "/users/me",
+  "labels": {
+   "docs/api.rst": "fine",
+   "docs/testing.rst": "fine"
+  },
+  "why": "/users/me was only an example route in a docstring, and the other files use their own examples."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "69f9845ef2da3051d74d4dade3e88ccf5b2ee3de",
+  "file": "src/flask/json/__init__.py",
+  "token": "JSONIFY_PRETTYPRINT_REGULAR",
+  "labels": {
+   "docs/config.rst": "unsure",
+   "src/flask/app.py": "unsure",
+   "tests/test_basic.py": "unsure"
+  },
+  "why": "jsonify was the only reader of this setting, so its docs, default and tests describe something with no effect until the new provider is added.",
+  "movedTo": "src/flask/json/provider.py"
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "69f9845ef2da3051d74d4dade3e88ccf5b2ee3de",
+  "file": "src/flask/json/__init__.py",
+  "token": "JSONIFY_MIMETYPE",
+  "labels": {
+   "docs/config.rst": "unsure",
+   "src/flask/app.py": "unsure",
+   "tests/test_basic.py": "unsure"
+  },
+  "why": "jsonify was the only reader of this setting, so its docs, default and test describe something with no effect until the new provider is added.",
+  "movedTo": "src/flask/json/provider.py"
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "7029674775023c076a1dc03367214d178423809a",
+  "file": "src/flask/scaffold.py",
+  "token": "response_class",
+  "labels": {
+   "docs/patterns/streaming.rst": "fine",
+   "docs/shell.rst": "fine",
+   "docs/testing.rst": "fine",
+   "src/flask/app.py": "fine",
+   "src/flask/helpers.py": "fine",
+   "src/flask/json/__init__.py": "fine",
+   "src/flask/testing.py": "fine",
+   "src/flask/wrappers.py": "fine",
+   "tests/test_basic.py": "fine"
+  },
+  "why": "Only a docstring cross-reference was reworded; response_class still exists and is used everywhere."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "7029674775023c076a1dc03367214d178423809a",
+  "file": "src/flask/scaffold.py",
+  "token": "process_response",
+  "labels": {
+   "docs/shell.rst": "fine",
+   "docs/testing.rst": "fine",
+   "src/flask/app.py": "fine"
+  },
+  "why": "Only a docstring cross-reference to process_response was removed; the method is still there."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "7a08331ac062ee1e2ae3c7547f77c2d342ddb3df",
+  "file": "flask/app.py",
+  "token": "url_prefix",
+  "labels": {
+   "docs/patterns/appfactories.rst": "fine",
+   "docs/patterns/packages.rst": "fine",
+   "flask/module.py": "unsure",
+   "tests/flask_tests.py": "fine",
+   "tests/moduleapp/apps/admin/__init__.py": "fine"
+  },
+  "why": "app.py no longer applies module.url_prefix or runs the module's setup events and instead needs blueprint registration that module.py lacks; the docs and tests still show the supported API.",
+  "movedTo": "flask/blueprints.py"
+ },
+ {
+  "kind": "route",
+  "project": "flask",
+  "commit": "817b72d484d353800d907b3580c899314bf7f3c6",
+  "file": "flask/testsuite/blueprints.py",
+  "token": "/foo/bar",
+  "labels": {
+   "flask/testsuite/basic.py": "fine"
+  },
+  "why": "/foo/bar was only a route inside a deleted test; the other test defines its own."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "817b72d484d353800d907b3580c899314bf7f3c6",
+  "file": "flask/testsuite/blueprints.py",
+  "token": "LOGGER_HANDLER_POLICY",
+  "labels": {
+   "docs/config.rst": "fine",
+   "docs/upgrading.rst": "fine",
+   "flask/app.py": "fine",
+   "flask/logging.py": "fine",
+   "flask/testsuite/basic.py": "fine",
+   "flask/testsuite/helpers.py": "fine",
+   "flask/testsuite/testing.py": "fine"
+  },
+  "why": "Only deleted tests stopped using the setting; it is still defined, read and documented."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "84c722044ad03f7f5384f5314c8350b3a13d8dfa",
+  "file": "src/flask/ctx.py",
+  "token": "DEBUG",
+  "labels": {
+   "docs/config.rst": "stale",
+   "src/flask/app.py": "fine",
+   "src/flask/config.py": "fine",
+   "src/flask/logging.py": "fine",
+   "tests/test_apps/blueprintapp/__init__.py": "fine",
+   "tests/test_basic.py": "unsure",
+   "tests/test_json.py": "fine",
+   "tests/test_logging.py": "fine",
+   "tests/test_templating.py": "fine"
+  },
+  "why": "The docs say the context is kept on errors when DEBUG is true, which the new context code no longer does; a test comment beside its DEBUG loop repeats the claim; other DEBUG uses are unaffected."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "8590d65a57ad57c99a82fdf4e1c57921d7e1bdcd",
+  "file": "flask/wrappers.py",
+  "token": "get_json",
+  "labels": {
+   "docs/api.rst": "fine",
+   "docs/testing.rst": "fine",
+   "examples/javascript/tests/test_js_example.py": "fine",
+   "tests/test_helpers.py": "fine",
+   "tests/test_testing.py": "fine"
+  },
+  "why": "get_json is now inherited from Werkzeug's JSONMixin with the same behaviour."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "9074bc46af69f168e059dc977f90bbeb6d250077",
+  "file": "examples/flaskr/flaskr.py",
+  "token": "/tmp/flaskr.db",
+  "labels": {
+   "docs/tutorial/dbinit.rst": "stale",
+   "docs/tutorial/setup.rst": "stale"
+  },
+  "why": "The tutorial mirrors this example app, which now keeps its database in the app folder instead of /tmp/flaskr.db."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "9f7c602a84faa8371be4ece23e4405282d1283d2",
+  "file": "src/flask/scaffold.py",
+  "token": "OPTIONS",
+  "labels": {
+   "docs/api.rst": "fine",
+   "docs/blueprints.rst": "fine",
+   "docs/patterns/methodoverrides.rst": "fine",
+   "docs/quickstart.rst": "fine",
+   "src/flask/app.py": "fine",
+   "src/flask/cli.py": "fine",
+   "src/flask/debughelpers.py": "fine",
+   "tests/test_basic.py": "fine",
+   "tests/test_cli.py": "fine",
+   "tests/test_views.py": "fine"
+  },
+  "why": "OPTIONS is the HTTP method here, and its automatic handling did not change."
+ },
+ {
+  "kind": "flag",
+  "project": "flask",
+  "commit": "a0a61acdecd925cf2a1ffe5fb7acd27c1695f1d8",
+  "file": ".azure-pipelines.yml",
+  "token": "--junitxml",
+  "labels": {
+   "tox.ini": "fine"
+  },
+  "why": "--junitxml is pytest's own flag and tox.ini passes it by itself."
+ },
+ {
+  "kind": "flag",
+  "project": "flask",
+  "commit": "a0a61acdecd925cf2a1ffe5fb7acd27c1695f1d8",
+  "file": "tox.ini",
+  "token": "--junitxml",
+  "labels": {
+   ".azure-pipelines.yml": "unsure"
+  },
+  "why": "The --junitxml argument still reaches pytest through posargs, but the same edit removes the nightly and coverage-ci environments this pipeline runs."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "a3a72e2d8d8df53164689fd84a5db2c6cd04f28a",
+  "file": "flask/ctx.py",
+  "token": "SERVER_NAME",
+  "labels": {
+   "docs/config.rst": "fine",
+   "flask/app.py": "fine",
+   "tests/flask_tests.py": "fine"
+  },
+  "why": "SERVER_NAME is still defined and supported; reading it was only moved behind an app method."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "acac64e36a046cebae07bee7f3e8106b4a80288a",
+  "file": "flask/app.py",
+  "token": "TRAP_BAD_REQUEST_KEY_ERRORS",
+  "labels": {
+   "docs/config.rst": "stale",
+   "tests/flask_tests.py": "stale"
+  },
+  "why": "The setting was renamed to TRAP_BAD_REQUEST_ERRORS, so the docs and test use a name the code ignores."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "c43edfc7c08b8dbe883761bec14fa75ee7db1bf3",
+  "file": "src/flask/json/__init__.py",
+  "token": "utf-16",
+  "labels": {
+   "tests/test_helpers.py": "fine"
+  },
+  "why": "The hand-written encoding detection was dropped because json.loads detects UTF-16 itself, so the test still holds."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "c43edfc7c08b8dbe883761bec14fa75ee7db1bf3",
+  "file": "src/flask/json/__init__.py",
+  "token": "utf-32-le",
+  "labels": {
+   "tests/test_helpers.py": "fine"
+  },
+  "why": "json.loads detects UTF-32 itself, so the test still holds without the removed helper."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "c4ec6954e57b1ab3cb5a0d178e6030f8bab6c149",
+  "file": "flask/cli.py",
+  "token": "PROPAGATE_EXCEPTIONS",
+  "labels": {
+   "docs/config.rst": "fine",
+   "flask/app.py": "fine",
+   "tests/test_basic.py": "fine"
+  },
+  "why": "Only the CLI stopped passing the value on; the setting is still defined and read, and the test exercises app.run."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "dc11cdb4a4627b9f8c79e47e39aa7e1357151896",
+  "file": "src/flask/helpers.py",
+  "token": "x-sendfile",
+  "labels": {
+   "tests/test_helpers.py": "fine"
+  },
+  "why": "Werkzeug's send_file still sets the X-Sendfile header and header lookup ignores case, so these assertions hold."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "e853a0f73959ad12cdabc2d74324cdc9329ae794",
+  "file": "flask/app.py",
+  "token": "environ_overrides",
+  "labels": {
+   "flask/testing.py": "fine",
+   "tests/flask_tests.py": "fine"
+  },
+  "why": "environ_overrides is a Werkzeug argument that callers can still pass; only app.py's internal use went away."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "e853a0f73959ad12cdabc2d74324cdc9329ae794",
+  "file": "flask/app.py",
+  "token": "HTTP_HOST",
+  "labels": {
+   "docs/deploying/others.rst": "fine",
+   "docs/patterns/appdispatch.rst": "fine",
+   "tests/flask_tests.py": "fine"
+  },
+  "why": "HTTP_HOST is a standard WSGI environ key that the docs and tests use independently."
+ },
+ {
+  "kind": "setting",
+  "project": "flask",
+  "commit": "ef95998d79eed3b8350d8db825e3d98f25c179f2",
+  "file": "src/flask/cli.py",
+  "token": "FLASK_ENV",
+  "labels": {
+   "docs/cli.rst": "stale",
+   "docs/config.rst": "stale",
+   "docs/debugging.rst": "stale",
+   "docs/server.rst": "stale",
+   "src/flask/app.py": "fine",
+   "src/flask/helpers.py": "fine",
+   "tests/conftest.py": "fine",
+   "tests/test_helpers.py": "fine"
+  },
+  "why": "FLASK_ENV is still read by helpers.py, but these docs pair it with the --env option that was removed from the command."
+ },
+ {
+  "kind": "name",
+  "project": "flask",
+  "commit": "f6798885e6cc97bccd1e0fd861b54b01fcdb9605",
+  "file": "flask/app.py",
+  "token": "create_jinja_loader",
+  "labels": {
+   "docs/upgrading.rst": "fine"
+  },
+  "why": "The upgrade note is history and already says the function is gone."
+ },
+ {
+  "kind": "route",
+  "project": "hono",
+  "commit": "01e7ba0f513292d24ab91025d952777228410862",
+  "file": "src/hono-base.ts",
+  "token": "/api/*",
+  "labels": {
+   "docs/MIGRATION.md": "stale",
+   "src/middleware/bearer-auth/index.ts": "fine",
+   "src/middleware/combine/index.ts": "fine",
+   "src/middleware/cors/index.test.ts": "fine",
+   "src/middleware/cors/index.ts": "fine",
+   "src/middleware/mount/index.test.ts": "fine",
+   "src/router/common.case.test.ts": "fine",
+   "src/router/reg-exp-router/router.test.ts": "fine",
+   "src/router/trie-router/node.test.ts": "fine"
+  },
+  "why": "The migration guide shows notFound() taking a path and middleware, which was reverted; the other files use /api/* as their own example route."
+ },
+ {
+  "kind": "flag",
+  "project": "hono",
+  "commit": "163657a411645562af19ee4a4ec01e7a0f5f17b1",
+  "file": ".github/workflows/ci.yml",
+  "token": "--minify",
+  "labels": {
+   "benchmarks/jsx/package.json": "fine"
+  },
+  "why": "The benchmark script passes esbuild's own --minify flag, unrelated to the CI job."
+ },
+ {
+  "kind": "flag",
+  "project": "hono",
+  "commit": "163657a411645562af19ee4a4ec01e7a0f5f17b1",
+  "file": ".github/workflows/ci.yml",
+  "token": "--bundle",
+  "labels": {
+   "benchmarks/jsx/package.json": "fine"
+  },
+  "why": "The benchmark scripts pass esbuild's own --bundle flag, unrelated to the CI job."
+ },
+ {
+  "kind": "flag",
+  "project": "hono",
+  "commit": "271dd0b1e83d04763fbec7b9de9c8ffb870e6c6d",
+  "file": ".github/workflows/release.yml",
+  "token": "--set-version",
+  "labels": {
+   "docs/MAINTAINING.md": "stale"
+  },
+  "why": "The maintainer guide says release.yml runs deno publish --set-version, which it no longer does."
+ },
+ {
+  "kind": "name",
+  "project": "hono",
+  "commit": "2fbb2409fcae6776441066ba0bb5129613f42b21",
+  "file": "package.json",
+  "token": "cloudflare-pages",
+  "labels": {
+   "jsr.json": "stale",
+   "src/adapter/cloudflare-pages/conninfo.ts": "stale",
+   "src/adapter/cloudflare-pages/handler.ts": "stale"
+  },
+  "why": "The hono/cloudflare-pages export is gone, so the adapter docs show an import that fails and say 'will be removed', and the build's export check rejects the leftover jsr.json entry."
+ },
+ {
+  "kind": "flag",
+  "project": "hono",
+  "commit": "535ae553fd32db848381db8f40d832c4a4f61ecb",
+  "file": ".github/workflows/release.yml",
+  "token": "--frozen-lockfile",
+  "labels": {
+   ".github/actions/perf-measures/action.yml": "fine",
+   ".github/workflows/autofix.yml": "fine",
+   ".github/workflows/ci.yml": "fine",
+   ".github/workflows/cr.yml": "fine",
+   "benchmarks/http-server/benchmark.ts": "fine",
+   "benchmarks/routers/README.md": "fine",
+   "docs/CONTRIBUTING.md": "fine"
+  },
+  "why": "One workflow switched to pnpm; bun install --frozen-lockfile still works in the other files."
+ },
+ {
+  "kind": "flag",
+  "project": "hono",
+  "commit": "535ae553fd32db848381db8f40d832c4a4f61ecb",
+  "file": ".github/actions/perf-measures/action.yml",
+  "token": "--frozen-lockfile",
+  "labels": {
+   ".github/workflows/autofix.yml": "fine",
+   ".github/workflows/ci.yml": "fine",
+   ".github/workflows/cr.yml": "fine",
+   ".github/workflows/release.yml": "fine",
+   "benchmarks/http-server/benchmark.ts": "fine",
+   "benchmarks/routers/README.md": "fine",
+   "docs/CONTRIBUTING.md": "fine"
+  },
+  "why": "One action switched to pnpm; bun install --frozen-lockfile still works in the other files."
+ },
+ {
+  "kind": "flag",
+  "project": "hono",
+  "commit": "535ae553fd32db848381db8f40d832c4a4f61ecb",
+  "file": ".github/workflows/autofix.yml",
+  "token": "--frozen-lockfile",
+  "labels": {
+   ".github/actions/perf-measures/action.yml": "fine",
+   ".github/workflows/ci.yml": "fine",
+   ".github/workflows/cr.yml": "fine",
+   ".github/workflows/release.yml": "fine",
+   "benchmarks/http-server/benchmark.ts": "fine",
+   "benchmarks/routers/README.md": "fine",
+   "docs/CONTRIBUTING.md": "fine"
+  },
+  "why": "One workflow switched to pnpm; bun install --frozen-lockfile still works in the other files."
+ },
+ {
+  "kind": "route",
+  "project": "hono",
+  "commit": "59dc47d7be4ea39ce3a5423995200a97075e6436",
+  "file": "src/request.ts",
+  "token": "/posts/:id",
+  "labels": {
+   "src/client/client.test.ts": "fine",
+   "src/helper/route/index.ts": "fine",
+   "src/hono.test.ts": "fine",
+   "src/router/common.case.test.ts": "fine",
+   "src/router/reg-exp-router/router.test.ts": "fine",
+   "src/router/trie-router/node.test.ts": "fine",
+   "src/validator/validator.test.ts": "fine"
+  },
+  "why": "The path was only an example in a removed docstring; the other files use their own example routes."
+ },
+ {
+  "kind": "route",
+  "project": "hono",
+  "commit": "d07b2c1272493a79f569091d250fee24a36b576d",
+  "file": "src/utils/url.ts",
+  "token": "/api/animals",
+  "labels": {
+   "src/router/common.case.test.ts": "fine",
+   "src/utils/url.test.ts": "unsure"
+  },
+  "why": "The function the test imports was removed from url.ts; the router test uses the route independently.",
+  "movedTo": "src/router/utils.ts"
+ },
+ {
+  "kind": "route",
+  "project": "hono",
+  "commit": "d07b2c1272493a79f569091d250fee24a36b576d",
+  "file": "src/utils/url.ts",
+  "token": "/api/animals/:type",
+  "labels": {
+   "src/router/common.case.test.ts": "fine",
+   "src/utils/url.test.ts": "unsure"
+  },
+  "why": "The function the test imports was removed from url.ts; the router test uses the route independently.",
+  "movedTo": "src/router/utils.ts"
+ },
+ {
+  "kind": "name",
+  "project": "hono",
+  "commit": "d1c072a5f76c2774a76ea43a121340e96d96e497",
+  "file": "vitest.config.ts",
+  "token": "/../src/jsx",
+  "labels": {
+   ".vitest.config/jsx-runtime-default.ts": "stale",
+   ".vitest.config/jsx-runtime-dom.ts": "stale",
+   "benchmarks/jsx/src/hono.ts": "fine",
+   "benchmarks/jsx/src/react-jsx/page-hono.tsx": "fine",
+   "package.json": "unsure",
+   "runtime-tests/bun/index.test.tsx": "fine",
+   "runtime-tests/deno-jsx/deno.precompile.json": "fine",
+   "runtime-tests/deno-jsx/deno.react-jsx.json": "fine",
+   "runtime-tests/deno-jsx/jsx.test.tsx": "fine",
+   "runtime-tests/deno/deno.json": "fine"
+  },
+  "why": "The two configs override top-level settings that moved into projects, and package.json's test script still runs them; the other paths are independent imports."
+ },
+ {
+  "kind": "flag",
+  "project": "ripgrep",
+  "commit": "082245dadb3854238e62b91aa95a46018cf16ef1",
+  "file": "build.rs",
+  "token": "--help",
+  "labels": {
+   "FAQ.md": "unsure",
+   "GUIDE.md": "fine",
+   "ci/test-complete": "fine",
+   "complete/_rg": "fine",
+   "crates/core/app.rs": "unsure",
+   "crates/core/args.rs": "fine",
+   "doc/rg.1.txt.tpl": "unsure",
+   "tests/regression.rs": "fine",
+   "tests/util.rs": "fine"
+  },
+  "why": "rg --help is untouched, but build.rs no longer generates the man page that the FAQ describes, app.rs says it feeds and the template exists for.",
+  "movedTo": "crates/core/flags/defs.rs"
+ },
+ {
+  "kind": "flag",
+  "project": "ripgrep",
+  "commit": "082245dadb3854238e62b91aa95a46018cf16ef1",
+  "file": "build.rs",
+  "token": "--format",
+  "labels": {
+   "crates/cli/src/decompress.rs": "fine"
+  },
+  "why": "This is xz's own --format flag, unrelated to a2x."
+ },
+ {
+  "kind": "flag",
+  "project": "ripgrep",
+  "commit": "4c953731c4ea06ecce1a6f1e0229f1dc18a967ff",
+  "file": ".github/workflows/release.yml",
+  "token": "--release",
+  "labels": {
+   "README.md": "fine",
+   "benchsuite/runs/2018-01-08-archlinux-cheetah/README": "fine",
+   "benchsuite/runs/2020-10-14-archlinux-frink/README.md": "fine",
+   "benchsuite/runs/2022-12-16-archlinux-duff/README.md": "fine"
+  },
+  "why": "cargo build --release still works, and the benchmark notes are historical."
+ },
+ {
+  "kind": "flag",
+  "project": "ripgrep",
+  "commit": "59644d45928fff5ae2ef509a2ed6a5b63a7baf8c",
+  "file": "ci/utils.sh",
+  "token": "--force",
+  "labels": {
+   "benchsuite/benchsuite": "fine"
+  },
+  "why": "benchsuite defines its own --force option, unrelated to cargo install."
+ },
+ {
+  "kind": "name",
+  "project": "ripgrep",
+  "commit": "609838aebd17fa44c2532ca7c85ec3f9629e6ac6",
+  "file": ".github/workflows/ci.yml",
+  "token": "macos-latest",
+  "labels": {
+   ".github/workflows/release.yml": "fine"
+  },
+  "why": "macos-latest is still a valid runner label in the separate release workflow."
+ },
+ {
+  "kind": "flag",
+  "project": "ripgrep",
+  "commit": "81341702af83ce3a3f087d581565c14ba0df4de4",
+  "file": "crates/core/args.rs",
+  "token": "--line-regexp",
+  "labels": {
+   "complete/_rg": "fine",
+   "crates/core/app.rs": "fine"
+  },
+  "why": "The -x/--line-regexp flag still exists; only where it is handled moved."
+ },
+ {
+  "kind": "flag",
+  "project": "ripgrep",
+  "commit": "81341702af83ce3a3f087d581565c14ba0df4de4",
+  "file": "crates/core/args.rs",
+  "token": "--word-regexp",
+  "labels": {
+   "GUIDE.md": "fine",
+   "complete/_rg": "fine",
+   "crates/core/app.rs": "fine"
+  },
+  "why": "The -w/--word-regexp flag still exists; only a comment about it was removed."
+ },
+ {
+  "kind": "name",
+  "project": "ripgrep",
+  "commit": "cff2849fd49557c2184a3b2858469a2bfbe20753",
+  "file": "crates/core/flags/doc/help.rs",
+  "token": "unstable-index",
+  "labels": {
+   ".github/workflows/ci.yml": "fine",
+   "Cargo.toml": "fine",
+   "crates/core/flags/defs.rs": "fine",
+   "crates/core/flags/doc/man.rs": "fine",
+   "crates/core/flags/hiargs.rs": "fine",
+   "crates/core/index/mod.rs": "fine",
+   "tests/tests.rs": "fine"
+  },
+  "why": "The cargo feature is still defined in Cargo.toml and still gates the other files; only the help generator stopped checking it."
+ }
+]

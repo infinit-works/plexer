@@ -13,7 +13,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { seededRng } from "./stats.js";
+import { bootstrapRange } from "./stats.js";
 import { unpack } from "./truth/scip.js";
 
 const IMPORT = 2, CALL = 1;
@@ -183,12 +183,5 @@ export function summary(rows) {
     return { precision, recall, f1: f1(precision, recall), ...total };
 }
 
-/** 95% range of precision, recall and F1 when definitions are resampled. */
-export function spread(rows, draws = 400) {
-    const random = seededRng(7), samples = { precision: [], recall: [], f1: [] };
-    for (let i = 0; i < draws; i++) {
-        const s = summary(rows.map(() => rows[Math.floor(random() * rows.length)]));
-        for (const key in samples) samples[key].push(s[key] ?? 0);
-    }
-    return Object.fromEntries(Object.entries(samples).map(([key, xs]) => { xs.sort((a, b) => a - b); return [key, [xs[Math.floor(draws * 0.025)], xs[Math.floor(draws * 0.975)]]]; }));
-}
+/** 95% range of F1 when definitions are resampled. */
+export const spread = (rows) => bootstrapRange(rows, (drawn) => summary(drawn).f1, 400);

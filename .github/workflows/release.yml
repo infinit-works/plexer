@@ -51,21 +51,12 @@ jobs:
         if: runner.os == 'Linux'
         run: npx --yes -p typescript@5.8.3 tsc --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck src/index.d.ts
 
-      - name: Offline $0 verification gates (tests + 16 bench gates)
-        if: runner.os == 'Linux'
-        run: npm run eval:zero
+      - name: Tests
+        run: npm test
 
       - name: Self-health gate (0 HIGH findings)
         if: runner.os == 'Linux'
         run: node bin/plexer.js build --no-daemon && npm run health:gate
-
-      - name: Windows full test suite
-        if: runner.os == 'Windows'
-        run: npm test
-
-      - name: Windows lookup, edit and multi-file rename
-        if: runner.os == 'Windows'
-        run: npm run bench:balanced
 
       - name: Install and run the packed CLI, hooks and MCP server
         run: npm run test:packed

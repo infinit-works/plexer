@@ -1,3 +1,0 @@
-class DecoyWidget {
-  void render() {}
-}

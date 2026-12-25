@@ -1,0 +1,958 @@
+{
+ "eligible": 330,
+ "questions": [
+  {
+   "commit": "292bc54e64e55b69fec806bf3ee6481958e2946f",
+   "question": "support `-r/--replace` with `--json`. This adds a `replacement` field to each submatch object in the JSON output. In effect, this extends the `-r/--replace` flag so that it works with `--json`.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "name": "printer_json",
+     "start": 584,
+     "end": 593
+    },
+    {
+     "file": "crates/printer/src/json.rs",
+     "name": "default",
+     "start": 32,
+     "end": 34
+    },
+    {
+     "file": "crates/printer/src/json.rs",
+     "name": "sink",
+     "start": 468,
+     "end": 483
+    },
+    {
+     "file": "crates/printer/src/json.rs",
+     "name": "sink_with_path",
+     "start": 489,
+     "end": 509
+    },
+    {
+     "file": "crates/printer/src/json.rs",
+     "name": "matched",
+     "start": 687,
+     "end": 727
+    },
+    {
+     "file": "crates/printer/src/json.rs",
+     "name": "context",
+     "start": 729,
+     "end": 756
+    },
+    {
+     "file": "crates/printer/src/json.rs",
+     "name": "new",
+     "start": 834,
+     "end": 853,
+     "twins": true
+    },
+    {
+     "file": "crates/printer/src/jsont.rs",
+     "name": "serialize",
+     "start": 143,
+     "end": 154,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "581a35e568c3acd32461d276a4cfe746524e17cd",
+   "question": "fix --multiline anchored match bug. This fixes a bug where using \\A or (?-m)^ in combination with -U/--multiline would permit matches that aren't anchored to the beginning of the file. The underlying cause was an optimization that occurred when mmaps couldn't be used. Namely, ripgrep tries to still read the input incrementally if it knows the pattern can't match through a new line. But the detection logic was flawed, since it didn't account for line anchors. This commit fixes that.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/regex/src/non_matching.rs",
+     "name": "remove_matching_bytes",
+     "start": 14,
+     "end": 58
+    }
+   ]
+  },
+  {
+   "commit": "e8b49b6758d49d67428d3510e3fc4270515f2b11",
+   "question": "`-g !DIRNAME/` couldn't match when the CWD is `DIRNAME`",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "matched",
+     "start": 208,
+     "end": 217
+    }
+   ]
+  },
+  {
+   "commit": "2d4fa85141d91c411352bae3c516608684aeeacc",
+   "question": "skip empty absolute parent matchers. When no ancestor above the walk root has ignore rules, we now skip constructing an absolute path and checking parent matchers. Repository boundaries still affect Git ignore rules, even when the repository has no rules of its own.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "add_parents",
+     "start": 192,
+     "end": 254
+    },
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "add_child_path_with_found_ignore_files",
+     "start": 336,
+     "end": 463
+    },
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "matched_ignore",
+     "start": 544,
+     "end": 681
+    },
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "build_with_cwd",
+     "start": 813,
+     "end": 858
+    }
+   ]
+  },
+  {
+   "commit": "144ea1e95d73ae79ffa3fd839f2c6b67c5416d28",
+   "question": "hyperlink paths that are not valid UTF-8. On Unix, a path may contain bytes that are not valid UTF-8. These were copied verbatim into the hyperlink URI, which makes for an invalid URI and puts raw bytes outside 32-126 into the OSC 8 escape sequence.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/printer/src/hyperlink/mod.rs",
+     "name": "encode",
+     "start": 898,
+     "end": 927
+    }
+   ]
+  },
+  {
+   "commit": "7fa391dd8c628db7e3689267a877dbf67bf7138c",
+   "question": "skip path resolution when hyperlinks are disabled",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/printer/src/standard.rs",
+     "name": "start_hyperlink",
+     "start": 1454,
+     "end": 1466
+    }
+   ]
+  },
+  {
+   "commit": "fdf7d95485ec69c599418b7e7154baa4518fed2c",
+   "question": "continue reading ignore files after invalid UTF-8 lines",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "add",
+     "start": 408,
+     "end": 437
+    }
+   ]
+  },
+  {
+   "commit": "64174b8e68b59e560ad459f3c11cc9c4f00964bd",
+   "question": "preserve line terminator when using `--crlf` and `--replace`",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/printer/src/util.rs",
+     "name": "replace_all",
+     "start": 51,
+     "end": 103
+    },
+    {
+     "file": "crates/printer/src/util.rs",
+     "name": "find_iter_at_in_context",
+     "start": 467,
+     "end": 522
+    },
+    {
+     "file": "crates/printer/src/util.rs",
+     "name": "trim_line_terminator",
+     "start": 527,
+     "end": 540
+    },
+    {
+     "file": "crates/printer/src/util.rs",
+     "name": "replace_with_captures_in_context",
+     "start": 545,
+     "end": 570
+    }
+   ]
+  },
+  {
+   "commit": "241b87b3377136659ef0f57948b8e0739e9a691b",
+   "question": "support `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` for `core.excludesFile`. `gitconfig_excludes_path()` resolves the global gitignore by reading `core.excludesFile` from `$HOME/.gitconfig` and `$XDG_CONFIG_HOME/git/config`, but git 2.32 (June 2021) introduced `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` environment variables that override these locations. The `ignore` crate doesn't check either of them, so users who point `GIT_CONFIG_GLOBAL` at a non-standard path (e.g. NixOS managing git config at `/etc/git/config`) have their global gitignore silently ignored by ripgrep while `git` itself respects it.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "gitconfig_excludes_path",
+     "start": 570,
+     "end": 584
+    },
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "gitconfig_home_contents",
+     "start": 588,
+     "end": 599
+    },
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "gitconfig_xdg_contents",
+     "start": 603,
+     "end": 614
+    },
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "excludes_file_default",
+     "start": 619,
+     "end": 624
+    }
+   ]
+  },
+  {
+   "commit": "7534d5144f5c5e89d67c791e663cdc0bee069b0e",
+   "question": "fix recursive suffix over matching. Previous, 'foo/**' would match 'foo', but it shouldn't have. In this case, not matching 'foo' is what is documented and also seems consistent with other recursive globbing implementations (like that in zsh).",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "prefix",
+     "start": 402,
+     "end": 433
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "tokens_to_regex",
+     "start": 657,
+     "end": 728
+    }
+   ]
+  },
+  {
+   "commit": "e2b508de363c9f16fff2a6bb50e8692287cba015",
+   "question": "honor custom line terminators in the regex engine. The searcher's fast path searches a whole buffer at once, so `(?m:^)` and `(?m:$)` need the regex engine to treat NUL as a line boundary when `--null-data` is used. Without that, the searcher fell back to walking every NUL as its own empty record.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/regex/src/config.rs",
+     "name": "to_regex",
+     "start": 242,
+     "end": 260
+    },
+    {
+     "file": "crates/searcher/src/searcher/core.rs",
+     "name": "is_line_by_line_fast",
+     "start": 660,
+     "end": 695
+    }
+   ]
+  },
+  {
+   "commit": "8b766a2522f419ac33552b2f82ec2ad79646c601",
+   "question": "disable hyperlinks by default. As a result of discussion in , it seems prudent to disable hyperlinks by default. Ideally they would be enabled, but it looks like some environments may barf on them. Since this is the first release with hyperlink support, it makes sense to me at least to make users opt into them. This does not preclude enabling them by default in future releases.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/app.rs",
+     "name": "flag_hyperlink_format",
+     "start": 1522,
+     "end": 1602
+    },
+    {
+     "file": "crates/core/args.rs",
+     "name": "hyperlink_config",
+     "start": 1133,
+     "end": 1150
+    }
+   ]
+  },
+  {
+   "commit": "f3241fd657c83284f0ec17854e41cab9fe3ce446",
+   "question": "'--no-ignore-dot' should also '.rgignore'",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/args.rs",
+     "name": "walker_builder",
+     "start": 842,
+     "end": 882
+    }
+   ]
+  },
+  {
+   "commit": "f722268814e878b133d926143f3019c164ef4bc1",
+   "question": "Take RIPGREP_CONFIG_PATH into account. The fish completions now also pay attention to the configuration file to determine whether to suggest negation options and not just to the current command line.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/flags/complete/fish.rs",
+     "name": "generate",
+     "start": 12,
+     "end": 68
+    }
+   ]
+  },
+  {
+   "commit": "6d7550d58e88583deeb142b56e0dbe52f5102cbf",
+   "question": "Avoid contention on num_pending. Previously, every worker would increment the shared num_pending count on every new work item, and decrement it after finishing them, leading to lots of contention. Now, we only track the number of workers actively running, so there is no contention except when workers go to sleep or wake up.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "visit",
+     "start": 1229,
+     "end": 1304,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "run",
+     "start": 1498,
+     "end": 1505,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "get_work",
+     "start": 1665,
+     "end": 1715
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "num_pending",
+     "start": 1728,
+     "end": 1730
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "send",
+     "start": 1733,
+     "end": 1736
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "work_done",
+     "start": 1749,
+     "end": 1751
+    }
+   ]
+  },
+  {
+   "commit": "626b8951acbced7ff710f4e01624a05f219eec38",
+   "question": "refactor `is_hidden`. This does the more sensible thing of putting the implementation within the routine instead of repeating the docs.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "matched_dir_entry",
+     "start": 485,
+     "end": 494
+    },
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "is_hidden",
+     "start": 11,
+     "end": 19,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "is_hidden",
+     "start": 28,
+     "end": 45,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "is_hidden",
+     "start": 51,
+     "end": 57,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "5302ffaeb2d8b582603f5c88bf352d4c631cf684",
+   "question": "add `--max-bytes` flag to limit bytes per file",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "name": "from_low_args",
+     "start": 113,
+     "end": 322,
+     "twins": true
+    },
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "name": "searcher",
+     "start": 714,
+     "end": 751
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "name": "default",
+     "start": 188,
+     "end": 205,
+     "twins": true
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "name": "search_file_maybe_path",
+     "start": 678,
+     "end": 714
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "name": "search_reader_impl",
+     "start": 746,
+     "end": 783
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "name": "fill_multi_line_buffer_from_file",
+     "start": 958,
+     "end": 987
+    }
+   ]
+  },
+  {
+   "commit": "6e527e9202f85a39ab2c4698636710204eb096e0",
+   "question": "add routine for checking if a path is hidden or not. This needs to do a bit more work on Windows unfortunately, but this will only be used in incremental checking.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "is_hidden_entry",
+     "start": 20,
+     "end": 62
+    },
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "imp",
+     "start": 22,
+     "end": 30,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "imp",
+     "start": 33,
+     "end": 50,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "imp",
+     "start": 53,
+     "end": 59,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "7c7ffc02b0a598b4038380e676fd2233d384add2",
+   "question": "keep the builder root in an empty matcher. `GitignoreBuilder::build` returns `Gitignore::empty()` when no globs were added, and that constructor hard-codes an empty root. Callers build one matcher per directory and then walk it with `path()`, so an empty matcher made from a real root reports `\"\"` and the directory walk goes nowhere.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "empty",
+     "start": 151,
+     "end": 160
+    },
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "build",
+     "start": 349,
+     "end": 369
+    }
+   ]
+  },
+  {
+   "commit": "daa157b5f99c064eac7cd4593e4ec07bb8fd9bef",
+   "question": "actually implement --sortr=path. This is an embarrassing oversight. A `todo!()` actually made its way into a release! Oof.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "name": "sort",
+     "start": 752,
+     "end": 803
+    }
+   ]
+  },
+  {
+   "commit": "0e6e9417f1b16bde7ad4db009611f3923f1412e5",
+   "question": "add message when a binary file is skipped. The way we do this is a little hokey but I believe it is correct.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/printer/src/standard.rs",
+     "name": "binary_data",
+     "start": 885,
+     "end": 892
+    },
+    {
+     "file": "crates/printer/src/util.rs",
+     "name": "as_path",
+     "start": 347,
+     "end": 358
+    }
+   ]
+  },
+  {
+   "commit": "229d1a8d41b0023420e7815578fa0b39c0d5c2e4",
+   "question": "fix arbitrary execution of program bug. This fixes a bug only present on Windows that would permit someone to execute an arbitrary program if they crafted an appropriate directory tree. Namely, if someone put an executable named 'xz.exe' in the root of a directory tree and one ran 'rg -z foo' from the root of that tree, then the 'xz.exe' executable in that tree would execute if there are any 'xz' files anywhere in the tree.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/cli/src/decompress.rs",
+     "name": "associate",
+     "start": 86,
+     "end": 103
+    },
+    {
+     "file": "crates/cli/src/decompress.rs",
+     "name": "cmd",
+     "start": 353,
+     "end": 363
+    },
+    {
+     "file": "crates/cli/src/decompress.rs",
+     "name": "default_decompression_commands",
+     "start": 343,
+     "end": 378
+    },
+    {
+     "file": "crates/core/args.rs",
+     "name": "search_worker",
+     "start": 282,
+     "end": 299
+    },
+    {
+     "file": "crates/core/search.rs",
+     "name": "preprocessor",
+     "start": 115,
+     "end": 121
+    }
+   ]
+  },
+  {
+   "commit": "578e1992fa21d3612d3e613d8869dbbb16e33cbe",
+   "question": "add --field-{context,match}-separator flags. These flags permit configuring the bytes used to delimit fields in match or context lines, where \"fields\" are things like the file path, line number, column number and the match/context itself.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/app.rs",
+     "name": "all_args_and_flags",
+     "start": 542,
+     "end": 646
+    },
+    {
+     "file": "crates/core/args.rs",
+     "name": "printer_standard",
+     "start": 766,
+     "end": 797
+    }
+   ]
+  },
+  {
+   "commit": "8bc7a7a6b56038a9d58b15febdf3d8ac6b6f15da",
+   "question": "parse trailing spaces correctly in gitignore patterns. Git's gitignore trailing-whitespace trimming only strips unescaped trailing spaces, preserving one escaped space (backslash+space) even when followed by further plain trailing spaces. ripgrep's previous check only handled a line ending in exactly one \"\\ \" and otherwise did a blind trim_right(), which stripped the escaped space too, leaving a dangling backslash and a parse error.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "add_line",
+     "start": 485,
+     "end": 573
+    }
+   ]
+  },
+  {
+   "commit": "1c4b5adb7b4a239e433d4a1dc2aa4b09ee30573d",
+   "question": "fix another inner literal bug. It looks like `is_simple` wasn't quite correct.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/regex/src/literal.rs",
+     "name": "is_simple",
+     "start": 324,
+     "end": 336
+    },
+    {
+     "file": "crates/regex/src/literal.rs",
+     "name": "regression_1319",
+     "start": 410,
+     "end": 418
+    }
+   ]
+  },
+  {
+   "commit": "d869038cf610f10a8b7aca24284719e65a477e1a",
+   "question": "improve multithreading heuristic. This copies the one found in ripgrep.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "threads",
+     "start": 1306,
+     "end": 1312,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "b138d5740a0e723a84014ce41614a30c44866baa",
+   "question": "add message about number of threads used",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "name": "from_low_args",
+     "start": 112,
+     "end": 319,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "d4b77a8d8967ce1bf701ec65ceb9a75e85e5f2e0",
+   "question": "fix a performance bug with `-A/--after-context`. Previously (with the previous commit):",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/searcher/src/searcher/core.rs",
+     "name": "roll",
+     "start": 185,
+     "end": 209
+    }
+   ]
+  },
+  {
+   "commit": "7227e94ce5f661355a1547a1838284bb7ad5b815",
+   "question": "use non-capture groups in regex transform. We currently implement globs by converting them to regexes, and in doing so, sometimes use grouping. In all but one case, we used non-capturing groups. But for alternations, we used capturing groups, which was likely just an oversight. We don't make use of capture groups at all, and while they usually don't have any overhead, they lead to weird cases like this",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "tokens_to_regex",
+     "start": 675,
+     "end": 746
+    }
+   ]
+  },
+  {
+   "commit": "b621e65b4fc8a50b55576b07526f21c5d051ad71",
+   "question": "add incremental checking. This adds a new increment checker for ignore files, overrides and file type selection. This effectively makes it possible to check individual file paths as to whether they are ignored or not by any ignore file in the directory tree (including parent gitignores). This is particularly useful in the context of implementing a file watcher, where one wants to make a decision about whether a newly added file should be included *without* doing a full re-traversal of the directory tree.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "matched",
+     "start": 500,
+     "end": 544
+    },
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "matched_ignore",
+     "start": 548,
+     "end": 685
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "build",
+     "start": 592,
+     "end": 645,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "build_parallel",
+     "start": 652,
+     "end": 669
+    }
+   ]
+  },
+  {
+   "commit": "5f5da483079c61966ea34565387867609d4e22f2",
+   "question": "support nested alternates. For example, `**/{node_modules/**/*/{ts,js},crates/**/*.{rs,toml}`.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "build",
+     "start": 583,
+     "end": 612
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "push_alternate",
+     "start": 807,
+     "end": 812
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "pop_alternate",
+     "start": 814,
+     "end": 820
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "push_token",
+     "start": 822,
+     "end": 827
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "pop_token",
+     "start": 829,
+     "end": 834
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "have_tokens",
+     "start": 836,
+     "end": 841
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "parse_comma",
+     "start": 843,
+     "end": 852
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "parse_star",
+     "start": 868,
+     "end": 927
+    }
+   ]
+  },
+  {
+   "commit": "e2362d4d5185d02fa857bf381e7bd52e66fafc73",
+   "question": "add log message noting detected encoding. This helps improve diagnostics. Otherwise it can be easy to miss that ripgrep is doing transcoding.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "name": "slice_has_bom",
+     "start": 1002,
+     "end": 1009
+    }
+   ]
+  },
+  {
+   "commit": "7155f6408d370e699795dc75e954635abfaf08a6",
+   "question": "treat dotfiles ending in a dot as hidden. `file_name()` returned `None` for any path ending in `.` on Unix, which was meant to cover the `.` and `..` components but also matched real names like `.foo.`. The hidden check then found no file name and treated those files as visible. Only a final component that is exactly `.` or `..` has no file name now.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/pathutil.rs",
+     "name": "imp",
+     "start": 146,
+     "end": 163,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "ca740d9ace9065103036c101ca973b79e59ae85a",
+   "question": "add new inner literal extractor. This is mostly a copy of the prefix literal extractor in regex-syntax, but with a tweaked notion of Seq that keeps track of whether it's a prefix of an expression or not. If it isn't, then we can't cross it as a suffix to another Seq.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/regex/src/literal.rs",
+     "name": "new",
+     "start": 28,
+     "end": 34
+    },
+    {
+     "file": "crates/regex/src/literal.rs",
+     "name": "one_regex",
+     "start": 48,
+     "end": 53
+    },
+    {
+     "file": "crates/regex/src/matcher.rs",
+     "name": "build_many",
+     "start": 60,
+     "end": 99
+    }
+   ]
+  },
+  {
+   "commit": "119407d0a918ca54da1e0a5e8806dbb8cd7e2be0",
+   "question": "use std::path::absolute on Windows. This specifically avoids touching the file system, which can lead to fairly dramatic speed-ups in large repositories with lots of matches.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/printer/src/hyperlink.rs",
+     "name": "from_path",
+     "start": 704,
+     "end": 812,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "f596a5d8750a6a6db1b87ad95a78667322c06cbd",
+   "question": "add `allow_unclosed_class` toggle. When enabled, patterns like `[abc`, `[]`, `[!]` are treated as if the opening `[` is just a literal. This is in contrast the default behavior, which prioritizes better error messages, of returning a parse error.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "default",
+     "start": 235,
+     "end": 242
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "build",
+     "start": 589,
+     "end": 619
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "parse",
+     "start": 802,
+     "end": 816
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "parse_class",
+     "start": 941,
+     "end": 1020
+    },
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "new",
+     "start": 320,
+     "end": 328,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "add_line",
+     "start": 442,
+     "end": 522
+    },
+    {
+     "file": "crates/ignore/src/overrides.rs",
+     "name": "new",
+     "start": 122,
+     "end": 124
+    }
+   ]
+  },
+  {
+   "commit": "5370064f00856b781c468aabfeaa875408171e03",
+   "question": "remove/tweak some dead code. It looks like the dead code detector got better, so do a little code cleanup.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "compile_strategic_matcher",
+     "start": 272,
+     "end": 277
+    },
+    {
+     "file": "crates/ignore/src/types.rs",
+     "name": "matched",
+     "start": 269,
+     "end": 312
+    },
+    {
+     "file": "crates/searcher/src/searcher/core.rs",
+     "name": "sink_before_context",
+     "start": 457,
+     "end": 483
+    },
+    {
+     "file": "crates/searcher/src/searcher/core.rs",
+     "name": "sink_after_context",
+     "start": 485,
+     "end": 514
+    },
+    {
+     "file": "crates/searcher/src/searcher/core.rs",
+     "name": "sink_other_context",
+     "start": 516,
+     "end": 542
+    },
+    {
+     "file": "crates/searcher/src/searcher/glue.rs",
+     "name": "new",
+     "start": 97,
+     "end": 110,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "d9bd261be8c52a280f767e5165de5dba6152830c",
+   "question": "some small cleanup in 'strip.rs'. We also utilize bstr's methods to get rid of some helpers we had written by hand.",
+   "named": true,
+   "targets": [
+    {
+     "file": "crates/regex/src/error.rs",
+     "name": "generic",
+     "start": 35,
+     "end": 37
+    },
+    {
+     "file": "crates/regex/src/error.rs",
+     "name": "fmt",
+     "start": 74,
+     "end": 85
+    },
+    {
+     "file": "crates/regex/src/strip.rs",
+     "name": "strip_from_match",
+     "start": 18,
+     "end": 32
+    },
+    {
+     "file": "crates/regex/src/strip.rs",
+     "name": "strip_from_match_ascii",
+     "start": 36,
+     "end": 95
+    }
+   ]
+  },
+  {
+   "commit": "14f4957b3d605f14ad58bc67e54197a3084fef5a",
+   "question": "fix filtering searching subdir or .ignore in parent dir. The previous code deleted too many parts of the path when constructing the absolute path, resulting in a shortened final path. This patch creates the correct absolute path by only removing the necessary parts.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "matched_ignore",
+     "start": 413,
+     "end": 532
+    }
+   ]
+  },
+  {
+   "commit": "8ba6ccd159ba6bee6ad869a2a09565f3625febb7",
+   "question": "fix failing test. This fixes fallout from fixing .",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/dir.rs",
+     "name": "git_info_exclude_in_linked_worktree",
+     "start": 1142,
+     "end": 1197
+    }
+   ]
+  }
+ ]
+}

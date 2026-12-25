@@ -1,9 +1,9 @@
 /** DeusData/codebase-memory-mcp, built from its release tag. It stores one line per call and none for other uses. */
-import { existsSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { CACHE } from "../corpus.js";
-import { cleanEnv, runTool } from "./env.js";
+import { cleanEnv, runTool, search } from "./env.js";
 
 const cli = join(CACHE, "tools", "cbm", "codebase-memory-mcp");
 export const env = cleanEnv("codebase-memory");
@@ -11,11 +11,25 @@ export const run = (root, args, options) => runTool(cli, args, { cwd: root, env,
 const USES = ["CALLS", "CALL_REFERENCE", "USAGE", "WRITES", "IMPLEMENTS", "INHERITS", "IMPORTS"];
 
 export const version = () => run(CACHE, ["--version"]).trim().split(" ").at(-1);
-export const index = (root) => { run(root, ["cli", "--quiet", "index_repository", "--repo-path", root]); };
+/** The index command answers with the name it stored the project under, which is not always the name it was given. */
+const stored = new Map();
+const project = (root) => stored.get(root) ?? root.split("/").at(-1);
+
+/** Starts from nothing: a re-index would keep facts from the previous commit's database. */
+export function index(root) {
+    for (const file of readdirSync(store()).filter((name) => name.startsWith(`${project(root)}.db`))) rmSync(join(store(), file), { force: true });
+    stored.set(root, JSON.parse(run(root, ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)])).project);
+}
+
+function store() {
+    const dir = join(env.HOME, ".cache", "codebase-memory-mcp");
+    mkdirSync(dir, { recursive: true });
+    return dir;
+}
 
 function database(root) {
-    const dir = join(env.HOME, ".cache", "codebase-memory-mcp");
-    for (const file of existsSync(dir) ? readdirSync(dir) : []) {
+    const dir = store();
+    for (const file of readdirSync(dir)) {
         if (!file.endsWith(".db") || file.startsWith("_") || file === "activity.db") continue;
         const db = new DatabaseSync(join(dir, file), { readOnly: true });
         if (db.prepare("SELECT 1 FROM projects WHERE root_path = ?").get(root)) return db;
@@ -34,3 +48,24 @@ export function graph(root) {
     const links = rows.map((row) => ({ name: row.name, file: row.file, start: row.start, end: row.end, by: { file: row.user, start: row.userStart, end: row.userEnd }, sites: row.line ? [row.line] : [], tier: row.type }));
     return { nodes, links };
 }
+
+/** `query` is the documented way to search by sentence. Its semantic search takes single keywords instead. */
+const searchGraph = (root, question, extra = []) => search(run, root, ["cli", "--quiet", "search_graph", "--project", project(root), "--query", question, ...extra])
+    // Rows start with the project name, which here holds this cache's long path. A normal checkout has a short one.
+    .replaceAll(project(root), root.split("/").at(-1));
+export const searches = {
+    "search_graph": (root, question) => searchGraph(root, question),
+    "search_graph, more rows": (root, question) => searchGraph(root, question, ["--max-output-tokens", "8000", "--limit", "200"]),
+};
+export const defaultSearch = "search_graph";
+
+export const speed = {
+    command: [cli],
+    build: (root) => ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)],
+    update: (root) => ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)],
+    ask: (root, question) => ["cli", "--quiet", "search_graph", "--project", project(root), "--query", question],
+    callers: (root, name) => ["cli", "--quiet", "trace_path", "--project", project(root), "--function-name", name, "--direction", "inbound", "--depth", "1"],
+    server: () => [], serverEnv: {},
+    call: (root, question) => ({ name: "search_graph", arguments: { project: project(root), query: question } }),
+    remove: [join(env.HOME, ".cache", "codebase-memory-mcp")],
+};

@@ -56,7 +56,7 @@ const INDEX = {
     },
     python(root, index, name) {
         run(bin("scip-python"), ["index", ".", "--project-name", name, "--project-version", "0", "--output", index], { cwd: root, env: { ...process.env, PATH: `${join(root, ".venv", "bin")}:${process.env.PATH}` } });
-        return JSON.parse(run("python3", ["-I", here("scopes.py"), root], { input: tracked(root, /\.pyi?$/).join("\n") }));
+        return JSON.parse(run("python3", ["-I", "-W", "ignore", here("scopes.py"), root], { input: tracked(root, /\.pyi?$/).join("\n") }));
     },
     go(root, index) {
         run(join(CACHE, "tools", "go", "scip-go"), ["index", "--output", index, "./..."], { cwd: root });

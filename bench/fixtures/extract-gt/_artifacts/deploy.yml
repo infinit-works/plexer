@@ -1,2 +1,0 @@
-targets:
-  files: [config/settings.json, config/schema.json]

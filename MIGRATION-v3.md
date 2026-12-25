@@ -55,13 +55,6 @@ Edges now carry 1-based AST call-site line numbers in `sites_blob` and `EdgeV1.s
 
 Alongside the 9 core depth languages (TypeScript, JavaScript, Python, Go, Java, Kotlin, Swift, PHP, R), Luau, and the 3 single-file component containers (Vue, Svelte, Astro), v3 promotes **Rust, C, C++, C#, Ruby, and Elixir** to depth-tier extraction. All 19 depth-tier languages now emit full symbol, edge, and exact call-site records.
 
-On `npm run bench:extract` across all 36 bundled languages and cross-artifact linkers:
-
-- `symbolF1 = 1.0000`
-- `edgeF1 = 1.0000`
-- `callSiteExactRate = 1.0000`
-- `falsePositiveRate = 0.0000` (`0/162` traps)
-
 ---
 
 ## Opt-in local semantic hybrid retrieval

@@ -78,8 +78,8 @@ export function checkout(name, tool, commit = pinnedCommit(name)) {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
     git(dir, "init", "-q");
-    git(dir, "fetch", "-q", "--no-tags", source, commit);
-    git(dir, "checkout", "-q", "-B", "main", commit);
+    git(dir, "fetch", "-q", "--no-tags", "--update-shallow", source, git(source, "rev-parse", commit).trim());
+    git(dir, "checkout", "-q", "-B", "main", "FETCH_HEAD");
     return dir;
 }
 

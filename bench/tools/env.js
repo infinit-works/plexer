@@ -29,3 +29,11 @@ export function runTool(command, args, { cwd, env, input, timeout = 300_000 }) {
     return execFileSync(command, args, { cwd, env, input, timeout, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] });
 }
 
+
+/** Runs a search. Tools exit with status 1 when nothing matches; that is an answer, and a crash is not. */
+export function search(run, root, args) {
+    try { return run(root, args); } catch (error) {
+        if (error.status === 1 && !/\bat .+:\d+:\d+/.test(error.stderr) && (error.stdout || !error.stderr)) return error.stdout;
+        throw error;
+    }
+}

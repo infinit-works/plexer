@@ -1,3 +1,0 @@
-{
-  decoyPkg = name: name;
-}

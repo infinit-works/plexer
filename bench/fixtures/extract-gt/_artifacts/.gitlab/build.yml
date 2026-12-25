@@ -1,3 +1,0 @@
-build:
-  script:
-    - bash scripts/check.sh
