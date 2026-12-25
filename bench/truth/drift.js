@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { checkout, CORPUS, pinnedCommit } from "../corpus.js";
 import { loadAnswers } from "../graph.js";
@@ -21,7 +22,7 @@ import { INSTALL } from "./graph.js";
  * Real edits are searched newest first. Every one that breaks another file is kept, up to a limit. Few real edits do, so
  * only the newest of the others are kept, to measure false alarms. The file records how many were searched.
  */
-const SEARCHED = 600, KEPT_BREAKS = 40, KEPT_OTHERS = 40, PER_KIND = 6;
+const SEARCHED = 600, KEPT_BREAKS = 40, KEPT_OTHERS = 40, PER_KIND = 6, WORKERS = 4, ROUND = 24;
 
 /**
  * When the edited file itself no longer compiles, cargo does not check the crates that depend on it, and other checkers may
@@ -77,38 +78,60 @@ export async function buildDrift(name, { generatedOnly = false } = {}) {
     }
     if (saved) return { ...saved, edits: [...edits, ...saved.edits.filter((edit) => edit.commit)] };
 
-    // A checker that cannot load an old commit reports nothing, which must not read as "nothing broke".
-    const seesErrorsIn = (file, base) => {
+    return { project: name, commit: pinnedCommit(name), ...await realEdits(name, edits) };
+}
+
+/** Applies each source file of one commit alone to the commit's parent. Null when the checker cannot load that parent. */
+function checkCommit(root, lang, { sha, files }) {
+    const check = () => CHECK[lang](root), read = (file) => readFileSync(join(root, file), "utf8");
+    git(root, "checkout", "-q", "-f", `${sha}^`);
+    const present = files.filter((file) => existsSync(join(root, file)));
+    if (!present.length) return null;
+    const withText = (file, text) => {
         const before = read(file);
-        writeFileSync(join(root, file), `${before}\n${CANARY[lang]}\n`);
-        const seen = check().some((error) => error.startsWith(`${file}:`) && !base.includes(error));
+        writeFileSync(join(root, file), text);
+        const errors = check();
         writeFileSync(join(root, file), before);
-        return seen;
+        return errors;
     };
+    const base = check();
+    // A checker that cannot load an old commit reports nothing, which must not read as "nothing broke".
+    if (!withText(present[0], `${read(present[0])}\n${CANARY[lang]}\n`).some((error) => error.startsWith(`${present[0]}:`) && !base.includes(error))) return null;
+    return present.map((file) => {
+        const errors = withText(file, git(root, "show", `${sha}:${file}`));
+        return { commit: sha, file, breaks: breaks(base, errors, file), ...ownErrorsIn(file, base, errors) };
+    });
+}
+
+/** Commits are checked side by side in rounds, and counted in history order, so the result does not depend on speed. */
+async function realEdits(name, edits) {
+    const { lang } = CORPUS[name], commits = realCommits(checkout(name, "truth-drift"), lang);
+    const workers = Array.from({ length: WORKERS }, (_, id) => new Worker(new URL(import.meta.url), { workerData: { name, id } }));
+    const ask = (worker, commit) => new Promise((resolve, reject) => { worker.once("message", resolve); worker.once("error", reject); worker.postMessage(commit); });
     let searched = 0, broken = 0, others = 0, unreadable = 0;
-    for (const { sha, files } of realCommits(root, lang)) {
-        if (searched >= SEARCHED || broken >= KEPT_BREAKS) break;
-        git(root, "checkout", "-q", "-f", `${sha}^`);
-        const present = files.filter((file) => existsSync(join(root, file)));
-        const base = check();
-        if (!present.length || !seesErrorsIn(present[0], base)) { unreadable++; continue; }
-        for (const file of present) {
-            const before = read(file);
-            writeFileSync(join(root, file), git(root, "show", `${sha}:${file}`));
-            const errors = check();
-            writeFileSync(join(root, file), before);
-            searched++;
-            const found = breaks(base, errors, file), breaking = Object.keys(found).length > 0;
-            if (breaking ? broken++ >= KEPT_BREAKS : others++ >= KEPT_OTHERS) continue;
-            edits.push({ commit: sha, file, breaks: found, ...ownErrorsIn(file, base, errors) });
+    for (let from = 0; from < commits.length && searched < SEARCHED && broken < KEPT_BREAKS; from += ROUND) {
+        const round = commits.slice(from, from + ROUND), queue = [...round.keys()], results = [];
+        await Promise.all(workers.map(async (worker) => { while (queue.length) { const i = queue.shift(); results[i] = await ask(worker, round[i]); worker.removeAllListeners("error"); } }));
+        for (const result of results) {
+            if (searched >= SEARCHED || broken >= KEPT_BREAKS) break;
+            if (!result) { unreadable++; continue; }
+            for (const edit of result) {
+                searched++;
+                if (Object.keys(edit.breaks).length ? broken++ < KEPT_BREAKS : others++ < KEPT_OTHERS) edits.push(edit);
+            }
         }
     }
-    return { project: name, commit: pinnedCommit(name), searched, broken, unreadable, edits };
+    await Promise.all(workers.map((worker) => worker.terminate()));
+    return { searched, broken, unreadable, edits };
 }
 
 export const driftFile = (name) => fileURLToPath(new URL(`data/drift-${name}.json.gz`, import.meta.url));
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (!isMainThread) {
+    const { name, id } = workerData, { lang } = CORPUS[name], root = checkout(name, `truth-drift-${id}`);
+    INSTALL[lang](root);
+    parentPort.on("message", (commit) => parentPort.postMessage(checkCommit(root, lang, commit)));
+} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const generatedOnly = process.argv.includes("--generated");
     for (const name of process.argv.slice(2).filter((arg) => arg !== "--generated")) {
         const started = Date.now();
