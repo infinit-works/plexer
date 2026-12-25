@@ -18,6 +18,7 @@ const EXPECTED_CODE_MODE_TOOLS = [
 ];
 
 const EXPECTED_LEGACY_TOOLS = [
+    "plexer_explore",
     "plexer_find_code",
     "plexer_read",
     "plexer_file_api",
@@ -147,7 +148,7 @@ class McpStdioClient {
 after(cleanup);
 
 describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
-    it("validates roots/list from cwd=/tmp, rejects unauthorized dir=\"/\", deduplicates seenSpans, and serves default 2-tool code mode AND --legacy-tools 9-tool mode", async () => {
+    it("validates roots/list from cwd=/tmp, rejects unauthorized dir=\"/\", deduplicates seenSpans, and serves default 2-tool code mode AND --legacy-tools mode", async () => {
         const repo = makeTempRepo("plexer-mcp-repo-");
         mkdirSync(join(repo, "src"), { recursive: true });
         mkdirSync(join(repo, "test"), { recursive: true });
@@ -209,6 +210,7 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
                 name: "plexer_batch",
                 arguments: {
                     ops: [
+                        { op: "explore", query: "calculateLedgerBalance" },
                         { op: "ask", query: "calculateLedgerBalance" },
                         { op: "callers", symbol: "calculateLedgerBalance" },
                     ],
@@ -218,6 +220,7 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.ok(codeClient.rootsRequests >= 1, "code-mode server must request roots/list on notifications/initialized");
             assert.match(batchRes.content[0].text, /calculateLedgerBalance/);
             assert.match(batchRes.content[0].text, /settleAccount/);
+            assert.match(batchRes.content[0].text, /# explore: calculateLedgerBalance/);
 
             const codeRootReject = await codeClient.request("tools/call", {
                 name: "plexer_batch",
@@ -229,7 +232,7 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.equal(codeExit, 0, `expected code-mode MCP stdio server exit 0, stderr: ${codeClient.stderr}`);
         }
 
-        // Part B: Legacy 9-tool mode (`plexer mcp --legacy-tools`)
+        // Part B: Legacy tools (`plexer mcp --legacy-tools`)
         const client = new McpStdioClient(tmpdir(), ["mcp", "--legacy-tools"], [repo]);
         try {
             // 1. initialize + notifications/initialized -> triggers roots/list
@@ -238,10 +241,10 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.ok(typeof initRes.instructions === "string" && initRes.instructions.length > 0);
             client.notify("notifications/initialized");
 
-            // 2. tools/list returns all 9 canonical legacy tools
+            // 2. tools/list returns all canonical legacy tools
             const listRes = await client.request("tools/list");
             const names = listRes.tools.map((t) => t.name);
-            assert.deepEqual(names, EXPECTED_LEGACY_TOOLS, `expected exact 9 legacy MCP tools, got ${names.join(", ")}`);
+            assert.deepEqual(names, EXPECTED_LEGACY_TOOLS, `expected exactly the legacy MCP tools, got ${names.join(", ")}`);
 
             // 3. Root-validated workspace works from cwd=/tmp WITHOUT passing explicit dir
             const findRes = await client.request("tools/call", {
@@ -251,6 +254,10 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.equal(findRes.isError, false, findRes.content[0].text);
             assert.ok(client.rootsRequests >= 1, "server must request roots/list on notifications/initialized");
             assert.match(findRes.content[0].text, /calculateLedgerBalance/);
+
+            const explored = await client.request("tools/call", { name: "plexer_explore", arguments: { query: "calculateLedgerBalance settleAccount" } });
+            assert.equal(explored.isError, false, explored.content[0].text);
+            assert.match(explored.content[0].text, /Call path:[\s\S]*calculateLedgerBalance/);
 
             // 4. Reject filesystem root "/" traversal when not authorized
             const rootReject = await client.request("tools/call", {

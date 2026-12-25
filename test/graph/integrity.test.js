@@ -20,7 +20,6 @@ import { textReport } from "../../src/blast/render.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { collectCoupledArtifacts } from "../../src/hooks/engine/drift-links.js";
 import { editTargetsByPath, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
-import { enforceMergedHitsBudget, HIGH_HOOK_BUDGETS } from "../../src/hooks/prompt/budget.js";
 
 describe("integrity: graph edge integrity", () => {
 function makeTempRepo(prefix) {
@@ -948,23 +947,13 @@ describe("v4.4 dual-review regression fixes", () => {
         });
     });
 
-    it("handles Codex cmd patches, Python/Luau // floor division, high-tier wantsCallSites cap, and 2-hop schema direction/priority", () => {
+    it("handles Codex cmd patches, Python/Luau // floor division, and 2-hop schema direction/priority", () => {
         const targets = editTargetsByPath({ tool_input: { cmd: "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: src/a.js\n-const x = 1;\n+const x = 2;\n*** End Patch\nEOF" } }, "/tmp/repo");
         assert.equal(targets.has("/tmp/repo/src/a.js"), true, "accepts tool_input.cmd for apply_patch");
 
         assert.equal(isPureCommentOrWhitespaceEdit([{ oldText: "// 2", newText: "// 0" }], "calc.py"), false, "Python floor division is not a comment");
         assert.equal(isPureCommentOrWhitespaceEdit([{ oldText: "// 2", newText: "// 0" }], "calc.luau"), false, "Luau floor division is not a comment");
         assert.equal(isPureCommentOrWhitespaceEdit([{ oldText: "// old", newText: "// new" }], "calc.js"), true, "JS // line is a comment");
-
-        // High-tier wantsCallSites preserves its QA merged budget instead of clamping down to 2700
-        const bigBody = "export function foo() {\n" + "  const x = 1;\n".repeat(170) + "}\n"; // ~2.6KB
-        const secondBody = "export function bar() {\n" + "  const y = 2;\n".repeat(100) + "}\n"; // ~1.5KB
-        const hits = [
-            { pointer: "src/a.js:L1-L172", code: bigBody, callSites: Array.from({ length: 8 }, (_, i) => `c${i}`) },
-            { pointer: "src/b.js:L1-L102", code: secondBody },
-        ];
-        enforceMergedHitsBudget(hits, { editEnvelope: false, wantsCallSites: true }, 1, HIGH_HOOK_BUDGETS);
-        assert.ok(hits[0].code && hits[1].code, `high tier retains both hits (~4.1KB <= ${HIGH_HOOK_BUDGETS.qaMergedBytes}B) on wantsCallSites`);
 
         // 2-hop schema_link direction + hop-1 priority over hop-2
         const graph = {

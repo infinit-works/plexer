@@ -5,8 +5,7 @@
 import { isFileLikeNode } from "../util/fs.js";
 import { isTestPath } from "../util/paths.js";
 import { fileReader, parseSpan } from "../util/spans.js";
-import * as indexFile from "./index-file.js";
-import { stemToken, tokenize, tokenizeExact } from "./tokenize.js";
+import { extractLiterals, stemToken, tokenize, tokenizeExact } from "./tokenize.js";
 import {
     MAX_CACHED_SOURCE_FILES, SOURCE_TOP_HITS, askSourceLinesCache,
     getOrBuildInlineSourceIndex, isTypeKind,
@@ -17,7 +16,6 @@ import {
     collectSameFileCandidatesForHit, evaluateHelperCandidate, prependEditEnvelopeBestType,
 } from "./inline/helpers.js";
 
-const { extractLiterals } = indexFile;
 const WANTS_CALL_SITES_RE = /\b(callers?|called|calls|invokes?|invoked|who\s+uses|used\s+by|blast\s+radius|refactor|references?|where\s+is\b.*\bused)\b/i;
 
 function createInlineState(root, graph, full, query, opts) {
@@ -59,7 +57,7 @@ function expandPrimaryHitHelpers(i, meta, hits, state) {
     if (!node || isFileLikeNode(node) || !lines || !h.code) return;
     const isTinyType = isTypeKind(node.kind) && meta.spanLen <= 12;
     const preferDownstream = !state.wantsCallSites && BUG_DIAGNOSIS_QUERY_RE.test(state.query ?? "");
-    const directCallers = (state.includeDirectCallers && !state.opts.subQueryIndex && i === 0 && !state.editEnvelope && !preferDownstream && meta.spanLen <= 50)
+    const directCallers = (state.includeDirectCallers && i === 0 && !state.editEnvelope && !preferDownstream && meta.spanLen <= 50)
         ? (state.srcIdx.inCallsById.get(node.id) ?? []).filter((cid) => !isTestPath(state.srcIdx.byId.get(cid)?.path ?? ""))
         : [];
     if (state.totalInlinedBytes < state.maxTotalBytes + (isTinyType ? 1400 : 0)) {

@@ -3,7 +3,7 @@
  */
 import { extractLeadingSummary } from "./ast.js";
 import { phpClosureName } from "./bindings.js";
-import { contentHash, searchBody } from "../../util/id.js";
+import { contentHash } from "../../util/id.js";
 import * as H from "./lang-helpers.js";
 
 const PHP_INCLUDE_TYPES = new Set(["include_expression", "include_once_expression", "require_expression", "require_once_expression"]);
@@ -138,7 +138,7 @@ function walkPhpChildren(children, ctx, out, edges, minted, walkFn) {
         const body = ctx.source.slice(n.startIndex, last.endIndex);
         const id = H.pushSyntheticNode(out, edges, minted, ctx, {
             name: enumName, kind: "enum", node: n, endRow: last.endPosition.row, signature: `enum ${enumName}`,
-            exported: true, bodyHash: contentHash(body), bodyText: searchBody(body), summary: extractLeadingSummary(ctx.lines, n.startPosition.row, body),
+            exported: true, bodyHash: contentHash(body), summary: extractLeadingSummary(ctx.lines, n.startPosition.row, body),
         });
         const childCtx = { ...ctx, scope: [...ctx.scope, enumName], enclosingKind: "enum", enclosingClass: enumName, parentId: id };
         for (const g of group) {

@@ -5,6 +5,7 @@
  */
 /** The tools plexer advertises, as their canonical names. */
 export const PLEXER_MCP_TOOL_CANONICAL = [
+    'plexer_explore',
     'plexer_find_code',
     'plexer_read',
     'plexer_trace_calls',

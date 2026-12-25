@@ -3,7 +3,7 @@
  */
 import { basename, relative, resolve } from 'node:path';
 import { isRedundantSnippet, isRepeatedCaller } from '../ask/text-helpers.js';
-import { HIGH_FLOOR, STRONG_FLOOR } from '../ask/fuse.js';
+import { HIGH_FLOOR, STRONG_FLOOR } from '../ask/relevance.js';
 import { GENERIC_MEMBER_NAMES } from '../util/id.js';
 import { escapeRegExp, isOutsideRelativePath, isSpanCovered, parsePointerSpan } from '../util/spans.js';
 import { truncateUtf8Bytes } from '../util/truncate.js';
@@ -789,7 +789,7 @@ export function formatRetrieval(ask, cap = 5, opts = {}) {
         ? 5
         : ((ask.multiRoot || hasCoupledInline)
             ? 4
-            : (ask.multiQuery && (ask.queryCount ?? 0) >= 2 ? Math.max(3, Math.min(ask.queryCount, 4)) : 3));
+            : 3);
     const pinMult = isHigh ? 1.25 : 1.6;
     return retrievalBody(hits, isEdit, coEdits, hasPinned ? Math.round(highCap * pinMult) : highCap, { ...opts, maxInlinedSpans }, ask.coupledArtifacts);
 }

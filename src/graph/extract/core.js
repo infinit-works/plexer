@@ -3,7 +3,7 @@
  * call-site line tracking, and chained-call / generic-arg unwinding.
  */
 import { basename } from "node:path";
-import { contentHash, fileResidual, mintId, searchBody } from "../../util/id.js";
+import { contentHash, mintId } from "../../util/id.js";
 import { extractLeadingSummary } from "./ast.js";
 import { collectBindings, resolveRecvFactory, resolveRecvType } from "./bindings.js";
 import { collectShadowedLocals, sameSyntaxNode } from "./shadow.js";
@@ -325,7 +325,6 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         exported,
         origin: "ast",
         body_hash: contentHash(nodeText),
-        body_text: searchBody(nodeText),
         summary_state: "pending",
         summary: extractLeadingSummary(ctx.lines, desc.hashNode.startPosition.row, spec.docstringText?.(node, nodeText) ?? "", ctx.lang),
         crux: null,
@@ -517,7 +516,6 @@ export function createDepthExtractor(specsByLang) {
                 }
             }
         }
-        nodes[0].body_text = fileResidual(source, nodes.slice(1));
         return { nodes, rawEdges };
     };
 }

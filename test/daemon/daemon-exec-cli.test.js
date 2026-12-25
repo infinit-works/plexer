@@ -1,10 +1,9 @@
 import '../helpers/surface-helpers.js';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { emptyAgySession, resetSessionForCompaction } from '../../src/hooks/session.js';
 import { decodeBatchPayload } from '../../src/cli/batch.js';
 import { runCli } from '../../src/cli/cli-main.js';
@@ -13,9 +12,7 @@ import { sendDaemonRpc } from '../../src/util/socket-path.js';
 import { isCacheableReadOnlyCommand, shouldAutoCompressCommand } from '../../src/exec/compress.js';
 import { runExecCommand } from '../../src/exec/run.js';
 import { buildGraph } from '../../src/graph/build.js';
-import * as distillMod from '../../src/hooks/prompt/distill.js';
-
-const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+import { queryPromptContext } from '../../src/hooks/claude-hooks.js';
 
 async function runCliCaptured(argv, opts = {}) {
     let stdout = '';
@@ -43,15 +40,9 @@ async function runCliCaptured(argv, opts = {}) {
     return { exitCode, stdout, stderr };
 }
 
-describe('v3.4 daemon, exec, CLI, prompt distill, and cycle-break regressions', () => {
-    it('distillPromptQueries handles regex-metachar filenames, preserves superstrings, drops /app/ hardcoding, and hides internal exports', async () => {
-        assert.deepEqual(Object.keys(distillMod), ['distillPromptQueries']);
-        const distillSrc = readFileSync(join(REPO_ROOT, 'src/hooks/prompt/distill.js'), 'utf8');
-        const vocabSrc = readFileSync(join(REPO_ROOT, 'src/hooks/prompt/vocab.js'), 'utf8');
-        assert.equal(distillSrc.includes('/app/'), false, 'distill.js must have zero /app/ hardcoding');
-        assert.equal(vocabSrc.includes('/app/'), false, 'vocab.js must have zero /app/ hardcoding');
-
-        const repo = mkdtempSync(join(tmpdir(), 'plexer-distill-v34-'));
+describe('v3.4 daemon, exec, CLI, prompt context, and cycle-break regressions', () => {
+    it('prompt context handles regex characters in filenames and names that contain each other', async () => {
+        const repo = mkdtempSync(join(tmpdir(), 'plexer-prompt-v34-'));
         try {
             mkdirSync(join(repo, 'src', 'pages'), { recursive: true });
             writeFileSync(
@@ -68,30 +59,26 @@ describe('v3.4 daemon, exec, CLI, prompt distill, and cycle-break regressions', 
             );
             await buildGraph(repo, { force: true });
 
-            // Regex metacharacters in filenames ([id].tsx, c++.cpp) must not throw and must be retained
+            // Regex metacharacters in filenames ([id].tsx, c++.cpp) must not throw, and both functions must be shown
             const metaPrompt = [
                 '## Routing & Native Parser',
                 '- Update `renderDetailPage` inside `src/pages/[id].tsx` so dynamic route params validate cleanly before rendering.',
                 '- Update `computeMatrixRank` inside `src/c++.cpp` so zero-dimension inputs return early without overflowing.',
             ].join('\n');
-            const metaQueries = distillMod.distillPromptQueries(repo, null, metaPrompt);
-            assert.ok(Array.isArray(metaQueries) && metaQueries.length >= 2);
-            const joinedMeta = metaQueries.join(' ');
-            assert.ok(joinedMeta.includes('[id].tsx') || joinedMeta.includes('renderDetailPage'));
-            assert.ok(joinedMeta.includes('c++.cpp') || joinedMeta.includes('computeMatrixRank'));
+            const metaPointers = queryPromptContext(repo, metaPrompt).hits.map((h) => h.pointer);
+            assert.ok(metaPointers.includes('src/pages/[id].tsx:L1-L1'), `Expected renderDetailPage, got: ${metaPointers}`);
+            assert.ok(metaPointers.includes('src/c++.cpp:L1-L1'), `Expected computeMatrixRank, got: ${metaPointers}`);
 
-            // Superstring preservation: Node must never corrupt NodeList into List
+            // Node must not hide NodeList, whose name contains it
             const superPrompt = [
                 '## DOM Traversal',
                 '- Ensure `Node` instances serialize cleanly with their parent references preserved across updates.',
                 '- Ensure `NodeList` iteration via `walkNodeList` skips detached children without mutating the underlying array.',
                 '- Ensure `NodeList` length checks handle empty collections gracefully when `Node` has no children.',
             ].join('\n');
-            const superQueries = distillMod.distillPromptQueries(repo, null, superPrompt);
-            assert.ok(Array.isArray(superQueries) && superQueries.length >= 1);
-            const joinedSuper = superQueries.join(' ');
-            assert.ok(joinedSuper.includes('NodeList') || joinedSuper.includes('walkNodeList'), `Expected NodeList preserved, got: ${joinedSuper}`);
-            assert.equal(/\bList\b/.test(joinedSuper), false, `Node must not corrupt NodeList into bare List: ${joinedSuper}`);
+            const superTitles = queryPromptContext(repo, superPrompt).hits.map((h) => h.title);
+            assert.ok(superTitles.some((t) => t.startsWith('walkNodeList ')), `Expected walkNodeList, got: ${superTitles}`);
+            assert.ok(superTitles.some((t) => t.startsWith('NodeList ')), `Expected NodeList, got: ${superTitles}`);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

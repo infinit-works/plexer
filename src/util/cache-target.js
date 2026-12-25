@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
+import { lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tryCloseSync } from "./fs.js";

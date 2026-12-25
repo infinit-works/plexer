@@ -2,7 +2,7 @@
  * Finds where a linked file still uses a flag, env var, name, or route that an edit removed.
  * Reports a use only when it clearly refers to the edited program and nothing shows that it still works.
  */
-import { basename, extname, posix } from 'node:path';
+import { extname, posix } from 'node:path';
 import { collectHttpRoutes, ROUTE_CALL_RE } from '../../graph/artifact-code-links.js';
 import {
     buildConstantIndex, extractGatewayRoutes, matchRouteDefsOnLine, normalizeRouteParams, normalizeRoutePath,

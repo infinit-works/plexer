@@ -430,8 +430,8 @@ describe('H9, L3 & Phase 3: MCP tools & workspace federation', () => {
     });
 });
 
-describe('Phase 4 & H2/H4/H8: Multi-query inlining, hook-runner, H2 sync refresh, H8 parity, shell globs', () => {
-    it('inlines top hit #0 of sub-queries #2 and #3 within merged budget on multi-query Turn-0', async () => {
+describe('Phase 4 & H2/H4/H8: Numbered prompt inlining, hook-runner, H2 sync refresh, H8 parity, shell globs', () => {
+    it('lists every function a numbered prompt names and inlines at least three on Turn-0', async () => {
         const repo = makeTempDir('plexer-multiquery-v34-');
         try {
             mkdirSync(join(repo, 'src'), { recursive: true });
@@ -450,14 +450,16 @@ describe('Phase 4 & H2/H4/H8: Multi-query inlining, hook-runner, H2 sync refresh
             ].join('\n');
 
             const res = searchPromptContext(repo, prompt, { geminiProfile: true });
-            assert.ok(res && Array.isArray(res.hits), 'Expected multi-query search result');
-            assert.equal(res.multiQuery, true);
+            assert.ok(res && Array.isArray(res.hits), 'Expected a search result');
+            for (const name of ['parseAlphaHeader', 'validateBetaChecksum', 'serializeGammaPayload', 'dispatchDeltaEvent']) {
+                assert.ok(res.hits.some((h) => h.title.startsWith(`${name} · `)), `Expected ${name} in ${JSON.stringify(res.hits.map((h) => h.title))}`);
+            }
             const inlinedHits = res.hits.filter((h) => Boolean(h.code));
-            assert.ok(inlinedHits.length >= 3, `Expected >=3 sub-query top hits inlined, got ${inlinedHits.length}: ${JSON.stringify(res.hits.map((h) => ({ p: h.pointer, hasCode: Boolean(h.code) })))}`);
+            assert.ok(inlinedHits.length >= 3, `Expected >=3 named functions inlined, got ${inlinedHits.length}: ${JSON.stringify(res.hits.map((h) => ({ p: h.pointer, hasCode: Boolean(h.code) })))}`);
 
             const rendered = formatRetrieval(res, 4, { geminiProfile: true });
             const fenceCount = (rendered.match(/^```$/gm) ?? []).length / 2;
-            assert.ok(fenceCount >= 3, `Expected >=3 code fences in multi-query Turn-0 output, got ${fenceCount}:\n${rendered}`);
+            assert.ok(fenceCount >= 3, `Expected >=3 code fences in Turn-0 output, got ${fenceCount}:\n${rendered}`);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

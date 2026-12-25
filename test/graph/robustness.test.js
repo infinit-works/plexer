@@ -5,7 +5,6 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ask, buildGraph, checkGraph } from "../../src/index.js";
-import { queryAskPostings } from "../../src/ask/index-file.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { extractFile, warmDepthGrammars } from "../../src/graph/extract.js";
@@ -22,7 +21,7 @@ import { makeShortSocketDir } from "../helpers/git-fixture.js";
 import { readSourceFile } from "../../src/util/source.js";
 import { createGitignoreMatcher, isWithinRoot, tryRealpath, walkDir } from "../../src/util/fs.js";
 import { MAX_SPAN_LINES, sliceSpan } from "../../src/ask/crux.js";
-import { stemToken, tokenize, tokenizeExact, tokenizeRegularAndExact } from "../../src/ask/tokenize.js";
+import { stemToken, tokenize, tokenizeExact } from "../../src/ask/tokenize.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { moveFileOrDir } from "../../src/edit/move.js";
 import { applyPlexerPatch } from "../../src/edit/patch.js";
@@ -38,7 +37,6 @@ import { grepGraph } from "../../src/search/grep.js";
 import { compileSafeUserRegex, translatePosixBreToEre } from "../../src/search/user-regexp.js";
 import { normalizePathPrefix } from "../../src/util/paths.js";
 import { isHiddenDotPath, isSensitivePath, resolveSafeRepoFile } from "../../src/util/spans.js";
-import { personalizedPageRank, personalizedPageRankPrepared, preparePageRankTopology } from "../../src/ask/graph-rank.js";
 import { buildShinglePrefixIndex, jaccardSortedUint32, queryPrefixIndex } from "../../src/health/clones.js";
 
 describe("robustness: fuzzing and concurrency", () => {
@@ -274,7 +272,6 @@ describe("Fuzzing & Concurrency Stress Suite", () => {
                         );
                         await ensureFreshGraph(repo, { contextDir: outDir });
                         ask(repo, `computeUnit_${w}`, { contextDir: outDir });
-                        queryAskPostings(outDir, { name: ["compute", "unit"] });
                     })()
                 );
             }
@@ -949,11 +946,8 @@ describe("Property-Based Historical Bug Regression Suite (Seeded PBT)", () => {
                 const exact = tokenizeExact(ident);
                 assert.ok(exact.length >= toks.length, "tokenizeExact must be a superset of tokenize");
 
-                const regMap = new Map();
-                const exMap = new Map();
-                tokenizeRegularAndExact(ident, regMap, exMap);
                 for (const t of toks) {
-                    assert.ok((regMap.get(t) ?? 0) >= 1, `tokenizeRegularAndExact missed regular token ${t}`);
+                    assert.ok(exact.includes(t), `tokenizeExact missed token ${t}`);
                     const st = stemToken(t);
                     assert.ok(typeof st === "string" && st.length > 0);
                     // Crucial invariant relied upon by crux.js stemPrefix2 optimization:
@@ -1922,65 +1916,15 @@ describe("Invariant 6: Cross-Artifact Drift Soundness & 0-FP", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. Ask Ranking (BM25F + PPR + Quickselect + Crux)
+// 7. Ask Ranking
 // ---------------------------------------------------------------------------
 
-describe("Invariant 7: Ask Ranking (BM25F + PPR + Quickselect + Crux)", () => {
+describe("Invariant 7: Ask Ranking", () => {
     /**
-     * Proof sketch:
-     *   - PPR: On a directed weighted graph G = (V, E, w ≥ 0) with stochastic transitions P
-     *     and normalized non-negative seed vector s (∑ s_v = 1, s_v ≥ 0):
-     *       r^{(t+1)} = α s + (1 - α) (P^T r^{(t)} + d^{(t)} s)
-     *     By induction on t, r^{(t)}_v ≥ 0 and ∑_v r^{(t)}_v = 1 (probability conservation;
-     *     dangling mass d^{(t)} is redistributed to s). Final max-normalization divides by
-     *     max(r) > 0, giving ∀v: 0 < score(v) ≤ 1 with max = 1, independent of vertex/edge
-     *     insertion order (up to floating-point associativity ≤ 1e-12).
-     *   - Monotonicity: Adding a matching query term increases TF(t, d) > 0 while BM25F
-     *     saturation tf / (tf + k1 * norm) is strictly increasing in tf ≥ 0.
-     *   - Non-finite safety: preparePprSeedVectors & selectTopKDescending must reject NaN/Inf
-     *     weights rather than poisoning finite seeds (Counterexample #5).
+     * Proof sketch: a word of the question adds weight > 0 to every symbol that uses it, and the BM25 term
+     * weight / (weight + k1 * norm) is strictly increasing in weight ≥ 0.
      */
-    test("7a: PPR permutation invariance, non-negativity, max-normalization, and prepared equivalence", () => {
-        const rng = makeRng(INV_SEED ^ 0x7777);
-        for (let trial = 0; trial < 15; trial++) {
-            const n = rng.int(5, 25);
-            const nodes = Array.from({ length: n }, (_, i) => ({
-                id: `src/f${i}.js#fn${i}`,
-                kind: "function",
-                name: `fn${i}`,
-                path: `src/f${i}.js`,
-                span: "L1-L5",
-            }));
-            const edges = [];
-            for (let e = 0; e < n * 2; e++) {
-                const a = rng.pick(nodes).id;
-                const b = rng.pick(nodes).id;
-                if (a !== b) edges.push({ source: a, target: b, relation: rng.pick(["calls", "imports"]) });
-            }
-            const g1 = { nodes, edges };
-            const g2 = { nodes: rng.shuffle(nodes), edges: rng.shuffle(edges) };
-            const seeds = new Map([[nodes[0].id, 2.5], [nodes[1].id, 1.0]]);
-
-            const r1 = personalizedPageRank(g1, seeds);
-            const r2 = personalizedPageRank(g2, seeds);
-            const rPrep = personalizedPageRankPrepared(preparePageRankTopology(g1), seeds);
-
-            assert.equal(r1.size, r2.size);
-            assert.equal(r1.size, rPrep.size);
-            let maxScore = 0;
-            for (const [id, v1] of r1) {
-                assert.ok(Number.isFinite(v1) && v1 > 0 && v1 <= 1 + 1e-12, `PPR score out of (0,1]: ${v1}`);
-                if (v1 > maxScore) maxScore = v1;
-                const v2 = r2.get(id);
-                const vp = rPrep.get(id);
-                assert.ok(Math.abs(v1 - v2) < 1e-6, `PPR permutation drift on ${id}: ${v1} vs ${v2}`);
-                assert.ok(Math.abs(v1 - vp) < 1e-6, `PPR prepared mismatch on ${id}: ${v1} vs ${vp}`);
-            }
-            assert.ok(Math.abs(maxScore - 1) < 1e-12, `PPR max-normalized peak must equal 1, got ${maxScore}`);
-        }
-    });
-
-    test("7b: BM25F ask determinism and score monotonicity under matching term addition", async () => {
+    test("7a: ask determinism and score monotonicity under matching term addition", async () => {
         await withTempDirAsync("plexer-inv-ask-", async (dir) => {
             writeFileSync(join(dir, "a.js"), "export function alphaWidget() { return 1; }\n");
             writeFileSync(join(dir, "b.js"), "export function betaWidget() { return 2; }\n");
@@ -2004,35 +1948,6 @@ describe("Invariant 7: Ask Ranking (BM25F + PPR + Quickselect + Crux)", () => {
         });
     });
 
-    test("7c [Counterexample #5]: PPR filters NaN/Infinity seeds and sparse selectTopKDescending preserves top-K under ties", () => {
-        const nodes = Array.from({ length: 40 }, (_, i) => ({
-            id: `f.js#n${i}`,
-            kind: "function",
-            name: `n${i}`,
-            path: "f.js",
-            span: `L${i + 1}-L${i + 1}`,
-        }));
-        const edges = [];
-        for (let i = 1; i < nodes.length; i++) {
-            edges.push({ source: nodes[0].id, target: nodes[i].id, relation: "calls" });
-        }
-        const graph = { nodes, edges };
-
-        // Counterexample #5: NaN or Infinity seed must NOT poison valid seed n0
-        const withNaN = personalizedPageRank(graph, new Map([[nodes[0].id, 1.0], [nodes[1].id, Number.NaN]]));
-        const withInf = personalizedPageRank(graph, new Map([[nodes[0].id, 1.0], [nodes[1].id, Number.POSITIVE_INFINITY]]));
-        const clean = personalizedPageRank(graph, new Map([[nodes[0].id, 1.0]]));
-
-        assert.ok(withNaN.size > 0, "NaN seed must be ignored rather than poisoning PPR into empty Map");
-        assert.ok(withInf.size > 0, "Infinity seed must be ignored rather than poisoning PPR into empty Map");
-        assert.equal(withNaN.get(nodes[0].id), clean.get(nodes[0].id));
-        assert.equal(withInf.get(nodes[0].id), clean.get(nodes[0].id));
-
-        // Sparse PPR path with heavy ties (all 39 neighbors receive identical score)
-        const sparse = personalizedPageRank(graph, new Map([[nodes[0].id, 1.0]]), { maxActive: 10 });
-        assert.ok(sparse.size <= 10 && sparse.size >= 1);
-        assert.equal(sparse.get(nodes[0].id), 1, "Top seed must always survive selectTopKDescending under ties");
-    });
 });
 
 // ---------------------------------------------------------------------------

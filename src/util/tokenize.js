@@ -28,18 +28,6 @@ function hasAsciiInRange(text, min, max) {
 const splitTokens = (text) => (text && typeof text === "string" ? normalizeId(text).split(/[^a-z0-9]+/) : []);
 export const tokenize = (text) => splitTokens(text).filter((t) => t.length > 1 && !STOP.has(t));
 export const tokenizeExact = (text) => splitTokens(text).filter((t) => t.length >= 2);
-export const isTokenDroppedByTokenize = (tok) => !tok || tok.length <= 1 || STOP.has(tok) || !hasAsciiInRange(tok, 97, 122);
-
-export function tokenizeRegularAndExact(text, regularMap = null, exactMap = null) {
-    if (!text || typeof text !== "string") return;
-    for (const t of splitTokens(text)) {
-        if (t.length < 2) continue;
-        const isStop = STOP.has(t);
-        if (regularMap && !isStop) regularMap.set(t, (regularMap.get(t) ?? 0) + 1);
-        if (exactMap && (isStop || !hasAsciiInRange(t, 97, 122))) exactMap.set(t, (exactMap.get(t) ?? 0) + 1);
-    }
-}
-
 const QUOTED_LITERAL_RE = /'([^'\\\n]{3,120})'|"([^"\\\n]{3,120})"|`([^`\\\n]{3,120})`/g;
 const QUOTED_FLAG_RE = /(?:^|\s)(--?[a-zA-Z][a-zA-Z0-9_-]*)(?=$|[\s=])/g;
 const PRIMITIVE_TYPE_ANN_RE = /:(?:string|number|boolean|any|void|null|undefined|int|str|bool|float|usize|u32|i32)\b/i;
@@ -98,19 +86,24 @@ export function extractLiterals(text) {
 }
 
 const STEM_MEMO = new Map();
+/** The word before "-ing" or "-ed" was added: "running" to "run", "pacing" to "pace". */
+function undoubled(w) {
+    if (/([bcdgklmnprstvz])\1$/.test(w)) return w.length > 3 ? w.slice(0, -1) : w;
+    return /^[^aeiou][aeiouy][^aeiouwxy]$/.test(w) ? `${w}e` : w;
+}
+
 function stripStemInflection(raw) {
     let w = raw.length > 4 && raw.endsWith("ies") ? `${raw.slice(0, -3)}y`
         : raw.length > 4 && /(ches|shes|xes|zes|ses)$/.test(raw) ? raw.slice(0, -2)
         : raw.length > 3 && raw.endsWith("s") && !/(ss|us|is)$/.test(raw) ? raw.slice(0, -1) : raw;
     if (w.length > 5 && w.endsWith("ing") && !PROTECTED_ING.has(w) && /[aeiouy]/.test(w.slice(0, -3))) {
-        w = w.slice(0, -3);
-        return /([bcdgklmnprstvz])\1$/.test(w) ? w.slice(0, -1) : w;
+        return undoubled(w.slice(0, -3));
     }
     if (w.length > 5 && w.endsWith("tion")) return w.slice(0, -3);
     if (w.length > 4 && w.endsWith("ed")) {
         w = w.slice(0, -2);
         if (w.endsWith("i")) return `${w.slice(0, -1)}y`;
-        return /([bcdgklmnprstvz])\1$/.test(w) ? w.slice(0, -1) : w;
+        return undoubled(w);
     }
     if (w.length > 5 && /(er|or)$/.test(w) && !PROTECTED_ER_OR.has(w)) {
         w = w.slice(0, -2);

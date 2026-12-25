@@ -6,6 +6,7 @@
  * their word is next written or when half of all numbers are gone.
  */
 import { createBatchInserter, prepareStmt } from "../storage/sqlite-store.js";
+import { searchWords } from "./words.js";
 
 function encodePairs(pairs) {
     const bytes = [];
@@ -99,4 +100,14 @@ export function readSearchDocs(store) {
 export function readPairs(store, term, docs) {
     const row = prepareStmt(store, "SELECT pairs FROM search_terms WHERE term = ?").get(term);
     return row ? decodePairs(row.pairs, docs.nodeIds) : [];
+}
+
+/** Paths of the files that use every word of `name`, or null when the index cannot tell. */
+export function filesWithName(store, name) {
+    const words = searchWords(name);
+    if (!words.length || !store) return null;
+    const pathOf = new Map(prepareStmt(store, "SELECT id, path FROM search_docs").all().map(({ id, path }) => [id, path])), docs = { nodeIds: pathOf };
+    if (!pathOf.size) return null;
+    const files = words.map((word) => new Set(readPairs(store, word, docs).filter((_, i) => i % 2 === 0).map((id) => pathOf.get(id))));
+    return files.reduce((all, some) => new Set([...all].filter((path) => some.has(path))));
 }

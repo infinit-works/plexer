@@ -5,14 +5,13 @@ import '../helpers/surface-helpers.js';
  * - Phase 2: zero-FP Luau auto-wiring & delta LSP
  * - Phase 3: forgiving batch shorthand, health check paths & triage filters, BRE grep, sert runner, tree alias
  * - Phase 4: warm health scan speed & stale-while-revalidate refresh
- * - Core hub coverage: corpus, lang-helpers, visibility
+ * - Core hub coverage: lang-helpers, visibility
  */
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { fastTermCount, hasTerm } from "../../src/ask/corpus.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { shouldAutoCompressCommand } from "../../src/exec/compress.js";
@@ -125,10 +124,7 @@ describe("Plexer v4.1 Session-Driven Overhaul Regressions", () => {
         }
     });
 
-    it("covers core ask/graph hub utilities (corpus, lang-helpers, visibility)", () => {
-        const doc = new Map([["alpha", 2]]);
-        assert.equal(fastTermCount(doc, null, "alpha", "alphas", ""), 2);
-        assert.equal(hasTerm(doc, "alpha", null, null), true);
+    it("covers core graph hub utilities (lang-helpers, visibility)", () => {
         assert.equal(findChild({ namedChildCount: 1, namedChild: (i) => [{ type: "identifier", text: "foo" }][i] }, "identifier")?.text, "foo");
         assert.equal(rustExported({ namedChildCount: 1, namedChildren: [{ type: "visibility_modifier", text: "pub" }], parent: null }), true);
         assert.equal(rustExported({ namedChildCount: 0, namedChildren: [], parent: null }), false);

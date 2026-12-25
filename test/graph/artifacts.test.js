@@ -14,8 +14,7 @@ import { blastRadius } from "../../src/blast/blast.js";
 import { markdownReport, textReport } from "../../src/blast/render.js";
 import { invalidateGraphCaches, loadGraphCached, readWiring } from "../../src/context/graph-store.js";
 import { ARTIFACT_LINK_RELATIONS, isArtifactNode, resolveSymbol, RUNTIME_ARTIFACT_RELATIONS, WALK_RELATIONS } from "../../src/context/symbol-query.js";
-import { personalizedPageRank } from "../../src/ask/graph-rank.js";
-import { closeSqliteStores, openSqliteStore, prepareStmt } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { fileReader } from "../../src/util/spans.js";
 import { ask } from "../../src/ask/ask.js";
 import { reachable } from "../../src/graph/languages.js";
@@ -431,27 +430,19 @@ test("Turn-0 segregation, callers --links, blast doc/config footer, cards, check
         const graph = loadGraphCached(outDir);
         assert.ok(graph);
 
-        // 1. Strict Turn-0 segregation in SQLite ask_docs:
-        //    No artifact nodes (`manifest`, `workflow`, `asset`, or file-level `doc` with id === path) in ask_docs!
-        const store = openSqliteStore(outDir, { create: false, readOnly: true });
-        const askRows = prepareStmt(store, "SELECT node_id, kind FROM ask_docs").all();
-        assert.equal(askRows.some((r) => r.kind === "manifest" || r.kind === "workflow" || r.kind === "asset"), false);
-        assert.equal(askRows.some((r) => r.node_id === "README.md" || r.node_id === "SKILL.md" || r.node_id === "hooks.json"), false);
+        // 1. Answers name code and Markdown sections, never a manifest, workflow, asset or whole document
+        const found = ask(root, "engine skill demo hooks command", { limit: 20 }).hits.map((h) => h.id);
+        assert.ok(found.includes("src/engine.js#runEngine") && found.some((id) => id.startsWith("doc:SKILL.md#")), found.join(", "));
+        assert.equal(found.some((id) => ["README.md", "SKILL.md", "hooks.json"].includes(id)), false, found.join(", "));
 
-        // 2. PageRank strictly ignores doc_link / manifest_link edges and artifact nodes
-        const pr = personalizedPageRank(graph, new Map([["src/engine.js#runEngine", 1]]));
-        assert.equal(pr.has("README.md"), false);
-        assert.equal(pr.has("SKILL.md"), false);
-        assert.equal(pr.has("hooks.json"), false);
-
-        // 3. writeCards skips artifact nodes (does NOT mirror README.md, SKILL.md, hooks.json)
+        // 2. writeCards skips artifact nodes (does NOT mirror README.md, SKILL.md, hooks.json)
         const cardRes = writeCards(graph, outDir);
         assert.equal(existsSync(join(outDir, "README.md")), false);
         assert.equal(existsSync(join(outDir, "SKILL.md")), false);
         assert.equal(existsSync(join(outDir, "hooks.md")), false);
         assert.equal(cardRes.files.some((f) => f.path === "src/engine.js"), true);
 
-        // 4. Default callers / impact stays 100% code-only; --links opts in to docs/configs footer
+        // 3. Default callers / impact stays 100% code-only; --links opts in to docs/configs footer
         const [engineSym] = resolveSymbol(graph, "runEngine");
         assert.ok(engineSym);
         const defaultHits = edgeWalk(graph, engineSym, "in", 1);
@@ -469,7 +460,7 @@ test("Turn-0 segregation, callers --links, blast doc/config footer, cards, check
         const directArtLinks = artifactLinksForTarget(graph, [engineSym.id, engineSym.path]);
         assert.ok(directArtLinks.length >= 2);
 
-        // 5. Blast surfaces compact 1-3 line doc/config links footer and factors artifactLinks into scoreBlastRisk
+        // 4. Blast surfaces compact 1-3 line doc/config links footer and factors artifactLinks into scoreBlastRisk
         const blast = blastRadius(graph, [{ path: "src/engine.js", status: "modified", ranges: [{ start: 1, end: 3 }] }], "working tree", { depth: 2 });
         assert.ok(Array.isArray(blast.artifactLinks) && blast.artifactLinks.length >= 2);
         const blastText = textReport(blast);
@@ -489,14 +480,14 @@ test("Turn-0 segregation, callers --links, blast doc/config footer, cards, check
         assert.ok(blast.risk.score >= codeOnlyBlast.risk.score, `expected blast risk (${blast.risk.score}) >= code-only risk (${codeOnlyBlast.risk.score})`);
         assert.equal(blast.risk.artifactLinks, blast.artifactLinks.length);
 
-        // 6. checkGraph passes cleanly when artifact nodes/edges exist (no false `removed` nodes!)
+        // 5. checkGraph passes cleanly when artifact nodes/edges exist (no false `removed` nodes!)
         const check1 = await checkGraph(root);
         assert.equal(check1.ok, true, `expected checkGraph ok, got: ${JSON.stringify(check1)}`);
         assert.deepEqual(check1.removed, []);
         assert.deepEqual(check1.added, []);
         assert.deepEqual(check1.changed, []);
 
-        // 7. Fingerprint detects artifact-only edit & incremental build refreshes WITHOUT re-parsing code!
+        // 6. Fingerprint detects artifact-only edit & incremental build refreshes WITHOUT re-parsing code!
         const cleanDrift = probeDrift(root, outDir);
         assert.ok(cleanDrift && isClean(cleanDrift), `expected clean drift, got ${JSON.stringify(cleanDrift)}`);
 
@@ -526,7 +517,7 @@ test("Turn-0 segregation, callers --links, blast doc/config footer, cards, check
         const check2 = await checkGraph(root);
         assert.equal(check2.ok, true, `expected checkGraph ok after refresh, got: ${JSON.stringify(check2)}`);
 
-        // 8. Dirty-cone code edit repairs broken doc_link automatically
+        // 7. Dirty-cone code edit repairs broken doc_link automatically
         const newlyCreated = join(root, "src/missing-after-edit.js");
         writeFileSync(newlyCreated, "export function fixed() { return 42; }\n", "utf8");
         const coneRes = await buildGraph(root);

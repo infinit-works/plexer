@@ -14,7 +14,7 @@ import {
 import { FN_VALUE_TYPES, resolveRecvFactory, tsNewTypeInfo, tsTypeNodeInfo, unwrapAwaitExpr } from "./bindings.js";
 import { MAX_AST_DEPTH, MAX_MEMBER_CHAIN_DEPTH, pushSyntheticNode, tsScopeSegment } from "./lang-helpers.js";
 import { tsDefaultExported } from "./visibility.js";
-import { contentHash, searchBody } from "../../util/id.js";
+import { contentHash } from "../../util/id.js";
 
 const TS_KINDS = {
     class_declaration: "class",
@@ -838,11 +838,11 @@ export const tsJsSpec = {
             const reqCall = val ? unwrapCallExpression(val) : null;
             if (nameNode && (nameNode.type === "object_pattern" || nameNode.type === "array_pattern") && (!reqCall || !tsCallDynamicImportInfo(reqCall)?.specifier)) {
                 const raw = node.text;
-                const bh = contentHash(raw), bt = searchBody(raw);
+                const bh = contentHash(raw);
                 for (const ident of collectDestructuredPatternIdents(nameNode)) {
                     pushSyntheticNode(out, edges, minted, ctx, {
                         name: ident, kind: /^[A-Z][A-Z0-9_]*$/.test(ident) ? "constant" : "variable",
-                        node, signature: ident, exported: true, bodyHash: bh, bodyText: bt,
+                        node, signature: ident, exported: true, bodyHash: bh,
                     });
                 }
                 if (val) ctx.walkFn(val, ctx, out, edges, minted);

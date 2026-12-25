@@ -18,10 +18,10 @@ import {
     fileReader, fmtHashedLine, fmtLine, isSensitiveOrDotPath, isSpanCovered, parseSpanSpec,
     resolveSafeRepoFile, spanRange,
 } from "../util/spans.js";
-import { markdownFence, setHiddenProps } from "./ask-cache.js";
+import { setHiddenProps } from "./graph-cache.js";
 import { findCoverageEntry, isCoverageRevisionFresh } from "./coverage.js";
 import { computeGuardedReadDelta, getReadSnapshot, recordReadSnapshot } from "./read-delta.js";
-import { suggestClosestFiles, suggestClosestSymbols } from "./text-helpers.js";
+import { markdownFence, suggestClosestFiles, suggestClosestSymbols } from "./text-helpers.js";
 
 const MAX_SINGLE_SPAN_LINES = 320;
 const MIN_READ_SEEN_EDGE_TRIM_LINES = 20;

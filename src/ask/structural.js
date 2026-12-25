@@ -3,8 +3,7 @@ import { resolveSymbol } from "../context/symbol-query.js";
 import { openSqliteStore, queryIncomingEdgesFromSqlite, queryOutgoingEdgesFromSqlite } from "../storage/sqlite-store.js";
 import { isContextEdge } from "../util/graph-types.js";
 import { isTestPath, pathUnderPrefix, pushMap } from "../util/paths.js";
-import { graphEdgeCount, hasLazyUnloadedEdges } from "./corpus.js";
-import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./ask-cache.js";
+import { graphCacheMatches, graphCacheStamp, graphEdgeCount, hasLazyUnloadedEdges, setHiddenProps } from "./graph-cache.js";
 
 const INCOMING_RELS = ["calls", "interface_dispatch", "reexports", "references", "implements", "extends"];
 const OUTGOING_RELS = [...INCOMING_RELS, "imports"];

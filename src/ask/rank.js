@@ -2,19 +2,22 @@
  * Ranks symbols for a question. One ranking serves `explore`, `ask` and the prompt hook.
  *
  * The score is BM25 over each symbol's words (words.js). Code that runs counts more than declarations, and tests,
- * generated files and vendored files count less. A symbol also gets part of the score of its best caller and callee,
- * so a function between two good matches rises.
+ * generated files and vendored files count less. A symbol the question names gets a bonus, or its many short callers
+ * would rank above it. A symbol also gets part of the score of its best caller and callee, so a function between two
+ * good matches rises.
  */
 import { openSqliteStore } from "../storage/sqlite-store.js";
 import { isFileLikeNode } from "../util/fs.js";
 import { isDependencyPath, isGeneratedPath, isTestPath, pathUnderPrefix } from "../util/paths.js";
 import { readPairs, readSearchDocs } from "./search-index.js";
-import { searchWords } from "./words.js";
+import { nameWords } from "./words.js";
 
 const K1 = 1.2, B = 0.75;
 const CALLABLE_KINDS = new Set(["function", "method", "constructor", "component", "hook"]);
+/** In a schema the declarations are the code. */
+const SCHEMA_FILE = /\.(?:graphql|gql|proto|prisma|sql|thrift)$/i;
 const DECLARATION = 0.5, TEST = 0.3, NOT_OURS = 0.5;
-const LINK = 0.3;
+const LINK = 0.3, SIMILAR = 0.25, NAMED = 0.5;
 const RELATION_WEIGHT = { calls: 1, interface_dispatch: 0.9, instantiates: 0.8, overrides: 0.7, implements: 0.6, extends: 0.5, references: 0.45 };
 /** Only the best matches lend their score. */
 const LENDERS = 400;
@@ -25,7 +28,7 @@ export function relationWeight(edge) {
 }
 
 function factorOf(node, aboutTests) {
-    return (CALLABLE_KINDS.has(node.kind) ? 1 : DECLARATION) * (!aboutTests && isTestPath(node.path) ? TEST : 1)
+    return (CALLABLE_KINDS.has(node.kind) || SCHEMA_FILE.test(node.path) ? 1 : DECLARATION) * (!aboutTests && isTestPath(node.path) ? TEST : 1)
         * (isGeneratedPath(node.path) || isDependencyPath(node.path) ? NOT_OURS : 1);
 }
 
@@ -34,7 +37,7 @@ function scoreWords(store, words, nodeOf, within, aboutTests) {
     const docs = readSearchDocs(store), found = new Map(), rarity = new Map();
     for (const word of words) {
         const pairs = readPairs(store, word, docs), holders = pairs.length / 2;
-        const idf = Math.log(1 + (docs.nodeIds.size - holders + 0.5) / (holders + 0.5));
+        const idf = Math.log(1 + docs.nodeIds.size / (holders + 1));
         rarity.set(word, idf);
         for (let i = 0; i < pairs.length; i += 2) {
             const id = docs.nodeIds.get(pairs[i]), weight = pairs[i + 1];
@@ -51,6 +54,30 @@ function scoreWords(store, words, nodeOf, within, aboutTests) {
     }
     for (const [id, entry] of found) if (!entry) found.delete(id);
     return { found, rarity };
+}
+
+/** Words written like code: `in backticks`, called(), after.a dot, or inCompoundForm. */
+const CODE_NAME = /(?<=[`.:#])[A-Za-z_$][\w$]+|[A-Za-z_$][\w$]+(?=\()|\b\w*(?:[a-z\d][A-Z]|[A-Za-z\d]_+[A-Za-z\d])\w*|^\s*[\w$]+\s*$/g;
+const bestScore = (found) => [...found.values()].reduce((max, { score }) => Math.max(max, score), 0);
+
+/** Symbols that share a name share its bonus. */
+function favorNamed(found, question, aboutTests) {
+    const names = new Map([...question.matchAll(CODE_NAME)].map(([name]) => [name.trim(), []]));
+    if (!names.size) return;
+    for (const entry of found.values()) if (aboutTests || !isTestPath(entry.node.path)) names.get(entry.node.name)?.push(entry);
+    const bonus = NAMED * bestScore(found);
+    for (const entries of names.values()) for (const entry of entries) entry.score += bonus / entries.length;
+}
+
+/** Being close in meaning is worth up to a quarter of the best score. */
+function addSimilar(found, similar, nodeOf) {
+    const best = bestScore(found) || 1;
+    similar.forEach((id, i) => {
+        const node = nodeOf(id);
+        if (!node) return;
+        if (!found.has(id)) found.set(id, { node, score: 0, matched: new Set() });
+        found.get(id).score += SIMILAR * best * factorOf(node, false) / (1 + i / 60);
+    });
 }
 
 /** Lends each symbol a share of its best caller's and best callee's score. */
@@ -73,14 +100,17 @@ function lendAlongLinks(found, idx, nodeOf, within) {
 /**
  * @param {string} outDir The index folder.
  * @param {string} question
- * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[] }} graph
+ * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[], useLinks?: boolean, similar?: string[] }} graph
+ *   `similar` holds the ids an embedding model finds closest to the question, best first.
  * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number> }} Best first. `rarity` weighs the question's words.
  */
-export function rank(outDir, question, { nodeOf, idx, within }) {
+export function rank(outDir, question, { nodeOf, idx, within, useLinks = true, similar = [] }) {
     const store = openSqliteStore(outDir, { create: false, readOnly: true });
     if (!store) return { ranked: [], rarity: new Map() };
-    const { found, rarity } = scoreWords(store, new Set(searchWords(question)), nodeOf, within, ABOUT_TESTS.test(question));
-    lendAlongLinks(found, idx, nodeOf, within);
+    const aboutTests = ABOUT_TESTS.test(question), { found, rarity } = scoreWords(store, new Set(nameWords(question)), nodeOf, within, aboutTests);
+    favorNamed(found, question, aboutTests);
+    addSimilar(found, similar, nodeOf);
+    if (useLinks) lendAlongLinks(found, idx, nodeOf, within);
     const ranked = [...found.values()].sort((a, b) => b.score - a.score || (a.node.id < b.node.id ? -1 : 1));
     return { ranked, rarity };
 }

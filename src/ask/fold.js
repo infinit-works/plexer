@@ -9,7 +9,7 @@ import { readSourceFile } from "../util/source.js";
 import {
     isHiddenDotPath, isOutsideRelativePath, isSensitivePath, parseNodeSpan, resolveSafeRepoFile,
 } from "../util/spans.js";
-import { markdownFence } from "./ask-cache.js";
+import { markdownFence } from "./text-helpers.js";
 
 const normalizeRel = (p) => String(p || "").replace(/\\/g, "/").replace(/^\.\//, "");
 const overlapsAny = (s, e, ranges) => ranges.some(([rs, re]) => s <= re && e >= rs);

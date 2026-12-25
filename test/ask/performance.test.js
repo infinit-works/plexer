@@ -3,11 +3,9 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { buildGraph } from "../../src/index.js";
+import { ask, buildGraph } from "../../src/index.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { probeDrift, readFingerprint } from "../../src/graph/fingerprint.js";
-import { loadAskVocabCached } from "../../src/ask/index-file.js";
-import { personalizedPageRank, preparePageRankTopology } from "../../src/ask/graph-rank.js";
 import { TOOLS } from "../../src/mcp/tools.js";
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
 import { mergeSpan, spanStart } from "../../src/util/spans.js";
@@ -70,75 +68,38 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
         }
     });
 
-    it("caches loadAskVocabCached by SQLite WAL revision and invalidates on rebuild", async () => {
-        const repo = makeTempRepo("plexer-vocab-cache-");
+    it("answers from the new graph after a rebuild in the same process", async () => {
+        const repo = makeTempRepo("plexer-rebuild-");
         try {
             const aPath = join(repo, "src", "svc.js");
+            const names = (question) => ask(repo, question).hits.map((hit) => hit.title);
             writeFileSync(aPath, "export function alphaToken() { return 1; }\n", "utf8");
             await buildGraph(repo, { force: true });
-            const outDir = contextDirFor(repo);
-
-            const v1 = loadAskVocabCached(outDir);
-            const v2 = loadAskVocabCached(outDir);
-            assert.ok(v1, "vocab loaded from sqlite");
-            assert.equal(v1, v2, "consecutive loadAskVocabCached calls must return the same cached reference");
-            assert.equal(v1.nameTokens.has("alpha"), true);
+            assert.deepEqual(names("alpha"), ["alphaToken · function"]);
 
             writeFileSync(aPath, "export function zebraSignalToken() { return 2; }\n", "utf8");
             await buildGraph(repo, { force: true });
-            const v3 = loadAskVocabCached(outDir);
-            assert.notEqual(v3, v1, "vocab cache must invalidate after graph rebuild");
-            assert.equal(v3.nameTokens.has("zebra"), true);
+            assert.deepEqual(names("alpha"), []);
+            assert.deepEqual(names("zebra"), ["zebraSignalToken · function"]);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
     });
 
-    it("pre-normalizes attachCsr edge weights and preserves PageRank topology ordering", () => {
-        const graph = {
-            nodes: [
-                { id: "src/a.js#seedFn", name: "seedFn", kind: "function", path: "src/a.js", span: "L1-L3" },
-                { id: "src/b.js#leafCaller", name: "leafCaller", kind: "function", path: "src/b.js", span: "L1-L3" },
-                { id: "src/c.js#coldNode", name: "coldNode", kind: "function", path: "src/c.js", span: "L1-L3" },
-            ],
-            edges: [
-                { source: "src/b.js#leafCaller", target: "src/a.js#seedFn", relation: "calls" },
-                { source: "src/c.js#coldNode", target: "src/b.js#leafCaller", relation: "calls" },
-            ],
-        };
-        const topo = preparePageRankTopology(graph);
-        const csr = topo._csr;
-        assert.ok(csr, "preparePageRankTopology attaches CSR");
-        for (let u = 0; u < csr.nodeIds.length; u++) {
-            const start = csr.offsets[u];
-            const end = csr.offsets[u + 1];
-            if (start < end && csr.outWeightSum[u] > 0) {
-                assert.equal(csr.outWeightSum[u], 1);
-                let rowSum = 0;
-                for (let e = start; e < end; e++) rowSum += csr.weights[e];
-                assert.ok(Math.abs(rowSum - 1) < 1e-12, `expected pre-normalized row sum ~1, got ${rowSum}`);
-            }
-        }
-        const ranks = personalizedPageRank(graph, new Map([["src/a.js#seedFn", 1]]));
-        const rSeed = ranks.get("src/a.js#seedFn") ?? 0;
-        const rCaller = ranks.get("src/b.js#leafCaller") ?? 0;
-        const rCold = ranks.get("src/c.js#coldNode") ?? 0;
-        assert.ok(rSeed === 1 && rCaller > rCold && rCold > 0, "PPR propagates rank monotonically along call hops");
-    });
-
-    it("keeps compressed MCP TOOLS schema under 5.2 KB with all 9 tools and required fields intact", () => {
-        assert.equal(TOOLS.length, 9);
+    it("keeps compressed MCP TOOLS schema under 5.2 KB with all 10 tools and required fields intact", () => {
+        assert.equal(TOOLS.length, 10);
         const bytes = Buffer.byteLength(JSON.stringify(TOOLS), "utf8");
         assert.ok(bytes <= 5200, `expected MCP TOOLS <= 5200B, got ${bytes}B`);
         const byName = new Map(TOOLS.map((t) => [t.name, t]));
         for (const name of [
-            "plexer_find_code", "plexer_read", "plexer_file_api", "plexer_check_freshness",
+            "plexer_explore", "plexer_find_code", "plexer_read", "plexer_file_api", "plexer_check_freshness",
             "plexer_trace_calls", "plexer_find_all", "plexer_repo_map", "plexer_blast", "plexer_health",
         ]) {
             const tool = byName.get(name);
             assert.ok(tool, `missing tool ${name}`);
             assert.equal(tool.annotations?.readOnlyHint, name !== "plexer_health");
         }
+        assert.deepEqual(byName.get("plexer_explore").inputSchema.required, ["query"]);
         assert.deepEqual(byName.get("plexer_find_code").inputSchema.required, ["query"]);
         assert.deepEqual(byName.get("plexer_read").inputSchema.required, ["spans"]);
         assert.deepEqual(byName.get("plexer_file_api").inputSchema.required, ["file"]);

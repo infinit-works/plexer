@@ -17,12 +17,6 @@ export function edgeOrder(a, b) {
     return compareUtf16(a.source, b.source) || compareUtf16(a.relation, b.relation) || compareUtf16(a.target, b.target);
 }
 
-function stripBodyText(node) {
-    if (node.body_text === undefined) return node;
-    const { body_text: _ignored, ...rest } = node;
-    return rest;
-}
-
 function sortedNodesEdges(graph, opts) {
     const already = Boolean(opts?.alreadySorted);
     return {
@@ -33,7 +27,7 @@ function sortedNodesEdges(graph, opts) {
 
 export function serializeGraph(graph, opts = {}) {
     const { nodes, edges } = sortedNodesEdges(graph, opts);
-    const json = JSON.stringify({ ...graph, nodes: nodes.map(stripBodyText), edges });
+    const json = JSON.stringify({ ...graph, nodes, edges });
     return { json, graphHash: contentHash(json) };
 }
 
@@ -58,12 +52,12 @@ export function writeGraphStreaming(graph, outDir, opts = {}) {
     const hash = createHash("sha256");
     let fd = null;
     const emit = (chunk) => { hash.update(chunk); writeAllSync(fd, chunk); };
-    const emitArray = (items, mapItem) => {
+    const emitArray = (items) => {
         emit("[");
         for (let off = 0; off < items.length; off += 256) {
             const end = Math.min(items.length, off + 256);
             const parts = new Array(end - off);
-            for (let i = off; i < end; i++) parts[i - off] = JSON.stringify(mapItem ? mapItem(items[i]) : items[i]);
+            for (let i = off; i < end; i++) parts[i - off] = JSON.stringify(items[i]);
             emit((off === 0 ? "" : ",") + parts.join(","));
         }
         emit("]");
@@ -72,9 +66,9 @@ export function writeGraphStreaming(graph, outDir, opts = {}) {
         const openFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
         fd = openSync(tmp, openFlags, 0o666);
         emit(`{"meta":${JSON.stringify(graph.meta)},"nodes":`);
-        emitArray(nodes, stripBodyText);
+        emitArray(nodes);
         emit(',"edges":');
-        emitArray(edges, null);
+        emitArray(edges);
         emit("}");
         fsyncSync(fd);
         closeSync(fd);

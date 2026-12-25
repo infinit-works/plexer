@@ -1216,7 +1216,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             }
 
             // 5. Default-tier >3-caller inlining & <=28L backfill (neutral calibrated budgets)
-            assert.equal(HOOK_BUDGETS.editMergedBytes, 4800);
+            assert.equal(HOOK_BUDGETS.editTotalBytes, 5000);
             assert.ok(HOOK_BUDGETS.editTotalBytes <= 5200 && HOOK_BUDGETS.editTotalBytes >= 4800);
             assert.ok(HOOK_BUDGETS.pinBytes <= HOOK_BUDGETS.editTotalBytes);
             const gemPin = queryPromptContext(repo, "Update `hubRouter` in `src/hub.js`.", { budgetTier: "default" });

@@ -9,18 +9,15 @@ import { tmpdir } from "node:os";
 import { once } from "node:events";
 import { buildGraph } from "../../src/index.js";
 import { ask } from "../../src/ask/ask.js";
-import { loadAskVocabCached, queryAskPostings, queryAskPostingsFast } from "../../src/ask/index-file.js";
 import { checkGraph } from "../../src/graph/check.js";
 import { seedGraph } from "../../src/graph/seed.js";
-import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, hasIncomingArtifact, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, listHealthRuns, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, hasIncomingArtifact, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, listHealthRuns, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
 import { createTempTracker, initGitCommit, makeShortSocketDir } from "../helpers/git-fixture.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { invalidateGraphCaches, loadGraphCached, readGraphRevision } from "../../src/context/graph-store.js";
 import { wiringPath } from "../../src/context/node-file.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { serializeGraph, writeGraphStreaming } from "../../src/storage/wiring-io.js";
-import { personalizedPageRank, preparePageRankTopology } from "../../src/ask/graph-rank.js";
-import { computeStaticPagerankArray } from "../../src/ask/static-pr.js";
 import { awaitPendingRepoBuildForCli, maybeRecordDaemonCliFriction, READ_ONLY_REFRESH_AWAIT_MS, startDaemon } from "../../src/daemon/plexerd.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
 import { runCli } from "../../src/cli/cli-main.js";
@@ -57,8 +54,8 @@ after(() => {
     cleanup();
 });
 
-describe("SQLite WAL Persistence, Postings, Dirty-Cone Parity, & Drift/Seed Edge Cases", () => {
-    it("persists index.sqlite with 0 extract.*.json files, queries O(|Q|) postings, and preserves dirty-cone parity & .md wiring stability", async () => {
+describe("SQLite WAL Persistence, Dirty-Cone Parity, & Drift/Seed Edge Cases", () => {
+    it("persists index.sqlite with 0 extract.*.json files, answers from it, and preserves dirty-cone parity & .md wiring stability", async () => {
         const incRepo = makeTempDir("plexer-cone-inc-");
         const coldRepo = makeTempDir("plexer-cone-cold-");
 
@@ -95,17 +92,9 @@ describe("SQLite WAL Persistence, Postings, Dirty-Cone Parity, & Drift/Seed Edge
         const extractJsonFiles = readdirSync(cacheDir).filter((f) => f.startsWith("extract.") && f.endsWith(".json"));
         assert.equal(extractJsonFiles.length, 0, "legacy extract.*.json files must not exist when index.sqlite is active");
 
-        // Verify O(|Q|) queryAskPostings direct lookup across name, exact_ident and stem channels
-        const postings = queryAskPostings(join(incRepo, "plexer"), {
-            name: ["compute", "discount", "charge", "order"],
-            exact_ident: ["from"],
-            stem: ["discount", "order"],
-        });
-        assert.ok(postings && postings.docCount > 0, "queryAskPostings should return active corpus docCount");
-        assert.ok(postings.docs instanceof Map && postings.docs.size >= 2, "queryAskPostings.docs must return matched documents");
-        assert.ok(postings.postings.name.get("compute")?.length >= 1, "name postings must index identifier split compute");
-        assert.ok(postings.postings.exact_ident.get("from")?.length >= 1, "exact_ident postings must index stopword token from");
-        assert.ok(postings.postings.stem.get("discount")?.length >= 1, "stem postings must index discount");
+        // A question in plain words finds the functions whose names hold them
+        const found = ask(incRepo, "compute discount and charge order").hits.map((h) => h.title);
+        assert.ok(found.includes("computeDiscount · function") && found.includes("chargeOrder · function"), found.join(", "));
 
         // .md-only doc update refreshes docs index WITHOUT touching wiring.json
         const wiringFile = join(incRepo, "plexer", ".graph", "wiring.json");
@@ -309,51 +298,7 @@ function writeSyntheticRepo(root, fileCount = 72) {
 }
 
 describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () => {
-    it("preserves static ranks for ordered and interleaved sources with ignored edges", () => {
-        const nodes = ["a", "b", "c", "d"].map(id => ({ id }));
-        const edges = [["a", "b"], ["a", "c"], ["b", "c"], ["c", "a"]]
-            .map(([source, target]) => ({ source, target, relation: "calls" }));
-        const rank = computeStaticPagerankArray(nodes, edges);
-        assert.ok(rank[2] > rank[3]);
-        assert.deepEqual(computeStaticPagerankArray(nodes, [
-            edges[2], edges[0], { ...edges[0], target: "missing" }, edges[3],
-            { ...edges[3], target: "c" }, edges[1], { ...edges[3], relation: "asset_link" },
-        ]), rank);
-    });
-
-    it("keeps posting requests independent across fields with different cached terms", async () => {
-        const root = makeTempDir("plexer-field-misses-");
-        try {
-            writeSyntheticRepo(root, 8);
-            await buildGraph(root, { graphOnly: true });
-            const out = contextDirFor(root);
-            const { db } = openSqliteStore(out);
-            const row = db.prepare("SELECT df FROM ask_term_postings WHERE channel = ? AND term = ?");
-            queryAskPostingsFast(out, { name: ["quota"], path: ["mod"] });
-            const common = [" QUOTA ", "mod", "shared", "quota", "missingword"];
-            const terms = { name: common, path: common, body: common, sig: ["quota", "shared"], summary: ["shared"] };
-            for (let i = 0; i < 2; i++) {
-                const { df, packedPostings } = queryAskPostingsFast(out, terms);
-                for (const [field, raw] of Object.entries(terms)) {
-                    const expected = new Map();
-                    for (const word of raw) {
-                        const term = word.trim().toLowerCase();
-                        const record = row.get(field, term);
-                        if (record) expected.set(term, record.df);
-                    }
-                    assert.deepEqual(df[field], expected);
-                    for (const [term, count] of expected) assert.equal(packedPostings[field].get(term).length, count * 2);
-                }
-                assert.ok(df.name.get("quota") > 0);
-                common.push("helper");
-            }
-        } finally {
-            closeSqliteStores();
-            rmSync(root, { recursive: true, force: true });
-        }
-    });
-
-    it("keeps BM25F scores stable across buffer growth and overlapping queries", async () => {
+    it("gives a repeated question the same scores in a large repository", async () => {
         const root = makeTempDir("plexer-score-growth-");
         try {
             writeSyntheticRepo(root, 8);
@@ -363,13 +308,6 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
             assert.ok(search().length);
             writeSyntheticRepo(root, 380);
             await buildGraph(root, { graphOnly: true, force: true });
-            const { db } = openSqliteStore(contextDirFor(root));
-            const ids = db.prepare("SELECT doc_id FROM ask_docs ORDER BY doc_id DESC").all().map(r => r.doc_id);
-            assert.ok(ids.length > 1024);
-            const snapshot = queryAskPostingsFast(contextDirFor(root), { name: ["quota"] });
-            assert.deepEqual([...snapshot.hydrateDocs(ids).keys()], ids);
-            const mixed = [ids.at(-1), -1, ids[0], ids.at(-1)];
-            assert.deepEqual([...snapshot.hydrateDocs(mixed).keys()], [ids.at(-1), ids[0]]);
             const first = search();
             assert.ok(first.length && first.every(([, score]) => Number.isFinite(score)));
             ask(root, "verifyLimit commonSharedToken", { source: true });
@@ -450,52 +388,6 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
             for (const row of rows) assert.equal(row.value[0], row.id % 251);
         } finally {
             db.close();
-        }
-    });
-
-    it("upgrades legacy v3 schema DBs to include ask_term_postings and ask_docs.terms_blob", () => {
-        const tmp = makeTempDir("plexer-v3-mig-");
-        try {
-            const outDir = join(tmp, ".plexer");
-            mkdirSync(join(outDir, ".cache"), { recursive: true });
-            const dbFile = sqliteStorePath(outDir);
-            const raw = new DatabaseSync(dbFile);
-            raw.exec(`
-                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-                INSERT INTO meta(key, value) VALUES ('schema_version', '${SQLITE_SCHEMA_VERSION}');
-                CREATE TABLE ask_docs (
-                    doc_id INTEGER PRIMARY KEY,
-                    node_id TEXT NOT NULL UNIQUE,
-                    path TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    span TEXT NOT NULL,
-                    signature TEXT,
-                    summary TEXT,
-                    exported INTEGER NOT NULL DEFAULT 0,
-                    len_name INTEGER NOT NULL DEFAULT 0,
-                    len_path INTEGER NOT NULL DEFAULT 0,
-                    len_sig INTEGER NOT NULL DEFAULT 0,
-                    len_summary INTEGER NOT NULL DEFAULT 0,
-                    len_literals INTEGER NOT NULL DEFAULT 0,
-                    len_body INTEGER NOT NULL DEFAULT 0,
-                    len_exact INTEGER NOT NULL DEFAULT 0,
-                    pagerank REAL NOT NULL DEFAULT 0
-                );
-            `);
-            raw.close();
-
-            const store = openSqliteStore(outDir, { create: false });
-            assert.ok(store);
-            const cols = store.db.prepare("PRAGMA table_info(ask_docs)").all().map((c) => c.name);
-            assert.ok(cols.includes("terms_blob"), "ask_docs should gain terms_blob column on schema upgrade");
-            const tbl = store.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='ask_term_postings'").get();
-            assert.equal(tbl?.name, "ask_term_postings");
-            assert.equal(getSqliteMeta(store, "schema_version"), String(SQLITE_SCHEMA_VERSION));
-            closeSqliteStores(outDir);
-        }
-        finally {
-            rmSync(tmp, { recursive: true, force: true });
         }
     });
 
@@ -596,30 +488,13 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
         }
     });
 
-    it("keeps incremental packed dirty1 refresh, binary-search postings merge, ask_vocab deltas, and sparse PPR equivalent", async () => {
+    it("answers the same after an incremental refresh as after a full build", async () => {
         const tmp = makeTempDir("plexer-v3-inc-");
         try {
             const repoInc = join(tmp, "repo-inc");
             const repoFull = join(tmp, "repo-full");
-            const outInc = contextDirFor(repoInc);
-            const outFull = contextDirFor(repoFull);
             writeSyntheticRepo(repoInc, 48);
             await buildGraph(repoInc, { force: true });
-
-            // Verify packed storage is active
-            const storeInc = openSqliteStore(outInc, { create: false, readOnly: true });
-            assert.equal(getSqliteMeta(storeInc, "postings_packed"), "1");
-            const legacyPostingsCnt = storeInc.db.prepare("SELECT COUNT(*) AS c FROM ask_postings").get().c;
-            assert.equal(legacyPostingsCnt, 0);
-            const commonBlobRow = storeInc.db
-                .prepare("SELECT df, postings FROM ask_term_postings WHERE channel='body' AND term='common'")
-                .get();
-            assert.ok(commonBlobRow && commonBlobRow.df >= 48 && commonBlobRow.postings.byteLength === commonBlobRow.df * 8);
-            const exactBlobRow = storeInc.db
-                .prepare("SELECT df, postings FROM ask_term_postings WHERE channel='name' AND term='quota'")
-                .get();
-            assert.ok(exactBlobRow && exactBlobRow.df >= 48 && exactBlobRow.postings.byteLength === exactBlobRow.df * 8);
-            closeSqliteStores(outInc);
 
             // Mutate 2 files (updating shared commonSharedToken + adding new symbol + removing old step) across both clones
             const f1Rel = "pkg_00/mod_000.ts";
@@ -635,35 +510,16 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
             writeFileSync(join(repoFull, f2Rel), nextPy, "utf8");
             await buildGraph(repoFull, { force: true });
 
-            const askInc = ask(repoInc, "uniqueBrandNewTarget", { source: true });
-            const askFull = ask(repoFull, "uniqueBrandNewTarget", { source: true });
-            assert.ok(askInc.hits[0]?.title.startsWith("uniqueBrandNewTarget"));
-            assert.ok(askFull.hits[0]?.title.startsWith("uniqueBrandNewTarget"));
-            assert.ok(Math.abs(askInc.hits[0].score - askFull.hits[0].score) < 1e-6);
-
-            const vocabInc = loadAskVocabCached(outInc);
-            const vocabFull = loadAskVocabCached(outFull);
-            assert.equal(vocabInc.nameTokens.has("unique"), vocabFull.nameTokens.has("unique"));
-            assert.equal(vocabInc.nameTokens.has("internal"), vocabFull.nameTokens.has("internal"));
-            assert.equal(vocabInc.dfMap.get("common"), vocabFull.dfMap.get("common"));
-            assert.equal(vocabInc.stemDf.get("common"), vocabFull.stemDf.get("common"));
-
-            const fastCommon = queryAskPostingsFast(outInc, { body: ["common", "alpha"], name: ["quota"] });
-            const fullCommon = queryAskPostingsFast(outFull, { body: ["common", "alpha"], name: ["quota"] });
-            assert.equal(fastCommon.packedPostings.body.get("common").length >>> 1, fullCommon.packedPostings.body.get("common").length >>> 1);
-            assert.equal(fastCommon.packedPostings.name.get("quota").length >>> 1, fullCommon.packedPostings.name.get("quota").length >>> 1);
-            assert.equal(fastCommon.packedPostings.body.get("alpha").length >>> 1, 1);
-
-            const g = loadGraphCached(outInc);
-            const topo = preparePageRankTopology(g);
-            const seedNode = g.nodes.find((n) => n.name === "uniqueBrandNewTarget");
-            const pprSparse = personalizedPageRank(g, new Map([[seedNode.id, 1]]), { maxActive: 16 });
-            const pprTopo = personalizedPageRank({ nodes: g.nodes, edges: g.edges }, new Map([[seedNode.id, 1]]), { maxActive: 0 });
-            assert.ok(topo.ids.has(seedNode.id));
-            assert.equal(pprSparse.get(seedNode.id), 1);
-            assert.equal(pprTopo.get(seedNode.id), 1);
-            const callerNode = g.nodes.find((n) => n.name === "computeQuota_0");
-            assert.ok((pprSparse.get(callerNode.id) ?? 0) > 0);
+            const answer = (repo, question) => ask(repo, question, { source: true, limit: 20 }).hits
+                .map(({ pointer, title, score, code }) => ({ pointer, title, score: Number(score.toFixed(6)), code }));
+            for (const question of ["uniqueBrandNewTarget", "common shared token quota", "brand new alpha signal", "internal step", "python limit"]) {
+                const incremental = answer(repoInc, question);
+                assert.ok(incremental.length, question);
+                assert.deepEqual(incremental, answer(repoFull, question), question);
+            }
+            const titles = answer(repoInc, "uniqueBrandNewTarget").map(({ title }) => title);
+            assert.equal(titles[0], "uniqueBrandNewTarget · function");
+            assert.ok(titles.includes("computeQuota_0 · function"), "the function it calls is listed too");
         }
         finally {
             closeSqliteStores(contextDirFor(join(tmp, "repo-inc")));
@@ -1261,33 +1117,35 @@ async function withEnv(overrides, fn) {
     }
 }
 
-it("keeps search bodies in deferred worker cache entries", async () => {
+it("counts the same words for files that come from the deferred parse cache", async () => {
     await withTempDirAsync(async (dir) => {
         const source = 'export function label() { return "cedar-orchard"; }\n';
-        const casDir = join(dir, "cas");
         const items = Array.from({ length: 65 }, (_, i) => ({
             ...makeFileStat(dir, `label-${i}.ts`, source), lang: "typescript",
         }));
-        const worker = fork(new URL("../../src/graph/extract-worker.js", import.meta.url), [], {
-            execArgv: [], serialization: "advanced", timeout: 20000,
-            env: { ...process.env, PLEXER_AST_CAS_DIR: casDir, PLEXER_NO_AST_CAS: "0" },
-        });
-        try {
-            const exit = once(worker, "exit");
-            const reply = once(worker, "message");
-            worker.send({ items, collectAskPayloads: true, casWriteStamp: "deferred" });
-            const [batch] = await Promise.race([reply, exit]);
-            assert.ok(batch?.results?.[0]?.askBuf?.length, batch?.fatal ?? "missing search payload");
-            assert.ok(batch.vocabPairs instanceof Map && batch.vocabPairs.size > 0);
-            assert.ok([...batch.vocabPairs.values()].every(count => Number.isInteger(count) && count > 0));
-            worker.send({ shutdown: true });
-            assert.equal((await exit)[0], 0);
-            const hit = readAstCasEntry({ casDir, stamp: "deferred", hash: contentHash(source),
-                relPath: "moved.ts", langKey: "depth:typescript" });
-            assert.match(hit?.nodes.find(n => n.name === "label")?.body_text ?? "", /cedar-orchard/);
-        } finally {
-            if (worker.exitCode === null) worker.kill();
-        }
+        const extract = async (stamps) => {
+            const worker = fork(new URL("../../src/graph/extract-worker.js", import.meta.url), [], {
+                execArgv: [], serialization: "advanced", timeout: 20000,
+                env: { ...process.env, PLEXER_AST_CAS_DIR: join(dir, "cas"), PLEXER_NO_AST_CAS: "0" },
+            });
+            try {
+                const exit = once(worker, "exit");
+                const reply = once(worker, "message");
+                worker.send({ items, countWords: true, ...stamps });
+                const [batch] = await Promise.race([reply, exit]);
+                worker.send({ shutdown: true });
+                assert.equal((await exit)[0], 0);
+                assert.ok(batch?.results?.length, batch?.fatal ?? "missing results");
+                return batch.results;
+            } finally {
+                if (worker.exitCode === null) worker.kill();
+            }
+        };
+        const [parsed] = await extract({ casWriteStamp: "deferred" });
+        assert.ok(["cedar", "orchard"].every((word) => parsed.words.terms.split("\n").includes(word)));
+        const [cached] = await extract({ casReadStamp: "deferred" });
+        assert.equal(cached.casHit, true);
+        assert.deepEqual(cached.words, parsed.words);
     });
 });
 
@@ -1543,7 +1401,7 @@ describe("Pillar 3.1 — Bounded Private Global AST CAS", () => {
                 relPath: `src/f${i}.ts`,
                 hash: contentHash(`content-${i}`),
                 langKey: "depth:typescript",
-                nodes: [{ id: `src/f${i}.ts`, path: `src/f${i}.ts`, kind: "file", name: `f${i}.ts`, body_text: "x".repeat(200) }],
+                nodes: [{ id: `src/f${i}.ts`, path: `src/f${i}.ts`, kind: "file", name: `f${i}.ts`, summary: "x".repeat(200) }],
                 rawEdges: [],
                 casDir,
             });

@@ -5,7 +5,7 @@ import { contextDirFor } from "../context/node-file.js";
 import { queryFileNodesSqlite, queryIndexedFilesSqlite } from "../storage/sqlite-query.js";
 import { isTestPath, resolveModuleIndexPath } from "../util/paths.js";
 import { spanStart } from "../util/spans.js";
-import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./ask-cache.js";
+import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./graph-cache.js";
 import { suggestClosestFiles } from "./text-helpers.js";
 
 const stripExt = (p) => String(p ?? "").replace(/\.[a-z0-9]+$/i, "");

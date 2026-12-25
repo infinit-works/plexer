@@ -70,7 +70,7 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             assert.equal(trace2.isError, false);
             assert.match(trace2.text, /\[seen: src\/service\.js:L1-L19/);
 
-            assert.equal(TOOLS.length, 9);
+            assert.equal(TOOLS.length, 10);
             const instr = mcpInstructions();
             assert.ok(instr.length <= 1000);
             assert.ok(instr.includes("<n>:"));

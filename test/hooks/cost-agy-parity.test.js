@@ -9,7 +9,7 @@ import { describe, it } from 'node:test';
 import { createRequire } from 'node:module';
 
 import { buildGraph } from '../../src/graph/build.js';
-import { invalidateGraphCaches, loadGraphCached } from '../../src/context/graph-store.js';
+import { loadGraphCached } from '../../src/context/graph-store.js';
 import { startDaemon } from '../../src/daemon/plexerd.js';
 import { sendDaemonRpc } from '../../src/util/socket-path.js';
 import { classifyExecFilterKind, compressCommandOutput } from '../../src/exec/compress.js';
@@ -32,7 +32,6 @@ import { parseAgyTranscript } from '../../src/hooks/agy-transcript.js';
 import { buildMidLoopHint, fitAgyEphemeral } from '../../src/hooks/agy-context.js';
 import { handleTurn0Hook, resetCompactSessionState } from '../../src/hooks/engine/turn0.js';
 import { handleAgyPostEdit, handleAgyPostTool, handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
-import { buildCorpusVocab } from '../../src/hooks/prompt/vocab.js';
 import { globalSetupTargets, runGlobalSetup } from '../../src/hosts/setup.js';
 import { installAntigravitySkill } from '../../src/hosts/antigravity.js';
 import { codeModeMcpInstructions, mcpInstructions } from '../../src/mcp/instructions.js';
@@ -603,7 +602,7 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
         }
     });
 
-    it('gates AGY mid-loop hints, skips redundant symbols when seen in full, fixes orientation gate, antigravity-cli setup, statusline, vocab cache, MCP code-mode, and cleanups', async () => {
+    it('gates AGY mid-loop hints, skips redundant symbols when seen in full, fixes orientation gate, antigravity-cli setup, statusline, MCP code-mode, and cleanups', async () => {
         const repo = makeTempDir('plexer-p2-');
         const fakeHome = makeTempDir('plexer-home-cli-');
         const sidAgy = `p2-agy-${process.pid}-${Date.now()}`;
@@ -675,14 +674,7 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
             assert.match(statusOut, /151K/, `statusline must count cached input tokens, got: ${statusOut}`);
             assert.doesNotMatch(statusOut, /!compact/i, `statusline must not emit compact notices, got: ${statusOut}`);
 
-            // 6. corpusVocabCache clears via registerGraphCacheClearer
-            const v1 = buildCorpusVocab(join(repo, 'plexer'));
-            assert.ok(v1 !== null);
-            invalidateGraphCaches(join(repo, 'plexer'));
-            const v2 = buildCorpusVocab(join(repo, 'plexer'));
-            assert.ok(v2 !== null && v2 !== v1, 'invalidateGraphCaches must clear corpusVocabCache');
-
-            // 7. MCP --code-mode instructions are compact and list plexer_batch + plexer_edit
+            // 6. MCP --code-mode instructions are compact and list plexer_batch + plexer_edit
             const cmInstr = mcpInstructions({ codeMode: true });
             assert.equal(cmInstr, codeModeMcpInstructions());
             assert.match(cmInstr, /plexer_batch/);
@@ -713,7 +705,7 @@ describe('P1/P2 AGY Unification, Multi-Harness Parity & Anti-Bloat', () => {
             assert.match(String(initReply?.result?.instructions || ''), /plexer_batch/);
             assert.doesNotMatch(String(initReply?.result?.instructions || ''), /plexer_find_code/);
 
-            // 8. Shared fence-safe truncation + cleanups
+            // 7. Shared fence-safe truncation + cleanups
             const fenced = 'header\n```js\n' + Array.from({ length: 40 }, (_, i) => `const x${i} = ${i};`).join('\n') + '\n```';
             const trunc = truncateFenceSafeBytes(fenced, 200, { footer: '...cut' });
             assert.equal((trunc.match(/^```/gm) || []).length % 2, 0, 'truncated markdown must keep fences balanced');

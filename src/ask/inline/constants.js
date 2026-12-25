@@ -1,12 +1,13 @@
 /**
  * Inline source index caching and file-level constant prepending (`src/ask/inline/constants.js`).
  */
-import { MAX_CACHED_SOURCE_FILES, askSourceLinesCache, graphCacheMatches, graphCacheStamp } from "../ask-cache.js";
+import {
+    MAX_CACHED_SOURCE_FILES, askSourceLinesCache, getSqliteEdgeList, graphCacheMatches, graphCacheStamp, graphEdgeCount, hasLazyUnloadedEdges,
+} from "../graph-cache.js";
 import { isFileLikeNode } from "../../util/fs.js";
 import { isContextEdge } from "../../util/graph-types.js";
 import { pushMap } from "../../util/paths.js";
 import { fmtLine, hasInlinedLine } from "../../util/spans.js";
-import { createLayeredMapView, getSqliteEdgeList, graphEdgeCount, hasLazyUnloadedEdges } from "../corpus.js";
 import { stemToken, tokenize } from "../tokenize.js";
 
 export const SOURCE_TOP_HITS = 4;
@@ -76,6 +77,12 @@ function buildLazyInlineSourceIndex(graph, byId, nodesByPath) {
         inCallEdgesById: { get: getInFiltered },
     };
 }
+
+const createLayeredMapView = (baseMap, extraMap) =>
+    !extraMap?.size ? baseMap : {
+        get: (k) => baseMap.get(k) ?? extraMap.get(k),
+        has: (k) => baseMap.has(k) || extraMap.has(k),
+    };
 
 export function getOrBuildInlineSourceIndex(graph, extraNodes = null) {
     if (!graph) {

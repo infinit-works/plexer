@@ -2,7 +2,7 @@
  * Java depth-tier extraction module.
  */
 import { clean } from "./core.js";
-import { contentHash, searchBody } from "../../util/id.js";
+import { contentHash } from "../../util/id.js";
 import * as H from "./lang-helpers.js";
 
 const JAVA_KINDS = {
@@ -157,7 +157,7 @@ export const javaSpec = H.buildSpec({
         const nodeText = node.text;
         const id = H.pushSyntheticNode(out, edges, minted, ctx, {
             name: "{anonymous}", kind: "class", node, signature: clean(ctx.source.slice(node.startIndex, body.startIndex)),
-            exported: false, bodyHash: contentHash(nodeText), bodyText: searchBody(nodeText),
+            exported: false, bodyHash: contentHash(nodeText),
         });
         const superName = javaTypeName(node.childForFieldName("type"), true);
         if (superName) H.pushEdge(edges, { source: id, relation: "implements", name: superName, file: ctx.rel }, node);

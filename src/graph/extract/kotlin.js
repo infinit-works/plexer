@@ -143,7 +143,7 @@ export const kotlinSpec = H.buildSpec({
             if (name) {
                 H.pushSyntheticNode(out, edges, minted, childCtx, {
                     name, kind: "field", node: cp, signature: cp.text.replace(/\s+/g, " ").trim(),
-                    exported: isNodeExported(cp, name, childCtx), bodyHash: "", bodyText: cp.text, owner: desc.name, parentId: id,
+                    exported: isNodeExported(cp, name, childCtx), bodyHash: "", owner: desc.name, parentId: id,
                 });
             }
         }

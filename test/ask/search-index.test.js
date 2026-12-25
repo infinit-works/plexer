@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { ask } from '../../src/ask/ask.js';
 import { rank } from '../../src/ask/rank.js';
 import { updateSearchIndex, writeSearchIndex } from '../../src/ask/search-index.js';
 import { wordsOfFile } from '../../src/ask/words.js';
@@ -34,6 +35,21 @@ describe('word index', () => {
         await buildGraph(repo, { graphOnly: true });
         assert.equal(best('receipt'), 'src/store.js#save');
         assert.equal(best('cents'), 'src/tax.js#computeTax');
+    });
+
+    it('keeps the documentation when everything is indexed again', async () => {
+        const inDocs = async () => (await ask(repo, 'where do broken jobs wait')).hits.some(({ pointer }) => pointer.startsWith('docs/guide.md'));
+        await buildGraph(repo, { graphOnly: true });
+        assert.ok(await inDocs());
+        await buildGraph(repo, { graphOnly: true, reuse: false });
+        assert.ok(await inDocs());
+    });
+
+    it('puts a named function above its many short callers', async () => {
+        write('src/charge.js', `export function chargeInvoice(invoice) {\n${'    invoice.total += invoice.lines.length;\n'.repeat(80)}    return invoice;\n}\n`);
+        for (let i = 0; i < 8; i++) write(`src/job${i}.js`, `import { chargeInvoice } from "./charge.js";\nexport function job${i}() { return chargeInvoice(${i}); }\n`);
+        await buildGraph(repo, { graphOnly: true });
+        for (const question of ['chargeInvoice', 'How does chargeInvoice work?', 'why does `chargeInvoice` add up the lines']) assert.equal(best(question), 'src/charge.js#chargeInvoice', question);
     });
 
     it('counts the lines of a method for the method, not for its class', async () => {

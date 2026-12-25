@@ -60,7 +60,6 @@ export interface GraphNode {
     summary_state?: string;
     crux?: string | null;
     body_hash?: string;
-    body_text?: string;
 }
 
 export interface GraphEdge {
@@ -179,14 +178,9 @@ export interface AskOptions {
     semantic?: boolean;
     semanticModel?: string;
     semanticEndpoint?: string;
-    fileFirst?: boolean;
-    fileComplement?: boolean;
-    fileTopLock?: boolean;
-    includeRankingMetadata?: boolean;
     seenPointers?: Set<string>;
     maxSourceBytes?: number;
     maxHitsToInline?: number;
-    gitHistory?: boolean;
     suppressExploratorySource?: boolean;
 }
 

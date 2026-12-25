@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
-import { contentHash, fileResidual, mintId, searchBody } from "../util/id.js";
+import { contentHash, mintId } from "../util/id.js";
 import { defScope, enclosingDef, extractLeadingSummary, KIND } from "./extract/ast.js";
 import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning, parseTreeWithTimeout } from "./parse-timeout.js";
@@ -601,7 +601,7 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
                 id, name, kind: effKind, path: rel, span: `L${startRow + 1}-L${whole.endPosition.row + 1}`,
                 signature: (lines[startRow] ?? "").trim().replace(/\s*\{?\s*$/, "") || null,
                 exported: genericExported(langName, whole, name, visibilityCtx), origin: "generic",
-                body_hash: contentHash(rawSlice), body_text: searchBody(rawSlice), summary_state: "pending",
+                body_hash: contentHash(rawSlice), summary_state: "pending",
                 summary: extractLeadingSummary(lines, startRow, rawSlice, langName), crux: null,
                 ...(owner ? { owner } : {}), ...(extraMeta?.declaration ? { declaration: true } : {}),
                 ...(returnType ? { returnType } : {}), ...(returnTypeArgs?.length ? { returnTypeArgs } : {}),
@@ -626,6 +626,5 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
         else if (isCpp) extractCppExtras(root, rel, defs, rawEdges);
         else if (["hcl", "solidity", "objc", "scala", "dart", "graphql"].includes(langName)) extractTreeExtras(langName, root, rel, defs, mkDef, rawEdges);
     } finally { parsed.tree.delete?.(); }
-    nodes[0].body_text = fileResidual(source, nodes.slice(1));
     return { nodes, rawEdges };
 }

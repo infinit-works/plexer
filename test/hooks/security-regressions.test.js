@@ -43,8 +43,8 @@ describe('Hooks security & neutral-tier parity regressions (HH-001, HH-008, HH-0
         assert.equal(resolveHookBudgets({ budgetTier: 'compact' }), COMPACT_HOOK_BUDGETS);
         assert.equal(resolveHookBudgets({ budgetTier: 'default' }), HOOK_BUDGETS);
         assert.equal(resolveHookBudgets({ budgetTier: 'high' }), HIGH_HOOK_BUDGETS);
-        assert.ok(COMPACT_HOOK_BUDGETS.editMergedBytes < HOOK_BUDGETS.editMergedBytes);
-        assert.ok(HOOK_BUDGETS.editMergedBytes < HIGH_HOOK_BUDGETS.editMergedBytes);
+        assert.ok(COMPACT_HOOK_BUDGETS.editTotalBytes < HOOK_BUDGETS.editTotalBytes);
+        assert.ok(HOOK_BUDGETS.editTotalBytes < HIGH_HOOK_BUDGETS.editTotalBytes);
     });
 
     it('applies inlineCoupledEditContext identically across Claude and non-Claude edit prompts (HH-009)', async (t) => {

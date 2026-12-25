@@ -133,27 +133,13 @@ export async function executeExploreAction(ctx, queryArgs, opts) {
     await ctx.refreshBefore(dir, opts, { bounded: true });
     const { DEFAULT_EXPLORE_BUDGET_BYTES, explore } = await import("../../graph/explore.js");
     const budgetBytes = parseNonNegIntOption(opts.budget ?? opts.maxBytes, "--budget", ctx, 1000) ?? DEFAULT_EXPLORE_BUDGET_BYTES;
-    const print = (result, body) => {
-        if (opts.json) ctx.outLine(JSON.stringify(result, null, 2));
-        else ctx.writeOut(body);
-        if (!result.ok) ctx.exit(1);
-    };
-    const wsCtx = await loadWorkspaceTarget(root, globalDir);
-    if (!wsCtx) {
-        const result = explore(root, query, { budgetBytes, contextDir: globalDir });
-        print(result, result.text);
-        return;
-    }
-    const answers = wsCtx.repos.map((r) => ({ repo: r.label, ...explore(r.dir, query, { budgetBytes }) })).filter((a) => a.ok)
-        .sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || b.score - a.score);
-    if (!answers.length) {
-        const text = wsCtx.repos.length ? `Nothing in ${wsCtx.repos.length} workspace repos matches "${query}".\n` : "No built graphs in this workspace. Run `plexer build` first.\n";
-        print({ ok: false, mode: "empty", query, symbols: [], score: 0, text }, text);
-        return;
-    }
-    const [best, ...others] = answers;
-    const elsewhere = others.length ? `\nAlso matches in: ${others.map((a) => a.repo).join(", ")}. Run explore from that repo to see it.\n` : "";
-    print({ workspace: true, ...best, otherRepos: others.map((a) => a.repo) }, `## ${best.repo}/\n${best.text}${elsewhere}`);
+    const { readWorkspaceMeta } = await import("../../context/workspace-path.js");
+    const result = readWorkspaceMeta(root, globalDir)
+        ? (await import("../../workspace/workspace.js")).federateExplore(root, globalDir, query, { budgetBytes })
+        : explore(root, query, { budgetBytes, contextDir: globalDir });
+    if (opts.json) ctx.outLine(JSON.stringify(result, null, 2));
+    else ctx.writeOut(result.text);
+    if (!result.ok) ctx.exit(1);
 }
 
 export async function executePackAction(ctx, targetArgs, opts) {

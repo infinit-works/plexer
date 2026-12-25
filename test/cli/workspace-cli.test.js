@@ -3,6 +3,7 @@ import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { callTool } from "../../src/mcp/tools.js";
 import { createTempTracker, runPlexerCli as runCli, writeFilesAndCommit as initGitChild } from "../helpers/git-fixture.js";
 
 const { makeTempDir, cleanup } = createTempTracker("plexer-ws-cli-");
@@ -10,7 +11,7 @@ const { makeTempDir, cleanup } = createTempTracker("plexer-ws-cli-");
 after(cleanup);
 
 describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-workspace`)", () => {
-    it("runs build, check, ask, callers, grep, and map across child git repos via CLI", () => {
+    it("runs build, check, ask, callers, grep, and map across child git repos via CLI", async () => {
         const wsRoot = makeTempDir();
         writeFileSync(
             join(wsRoot, "project.code-workspace"),
@@ -69,6 +70,15 @@ describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-
         const askJson = JSON.parse(askScoped.stdout);
         assert.ok(askJson.hits.length >= 1);
         assert.ok(askJson.hits.every((h) => h.pointer.startsWith("billing-svc/")));
+
+        // explore answers from the repository that matches and never leaves an answer to another one unsaid
+        const explored = runCli(wsRoot, ["explore", "how is a bearer jwt token verified"]);
+        assert.equal(explored.status, 0, explored.stderr);
+        assert.match(explored.stdout, /^## auth-svc\/[\s\S]*return token\.startsWith/);
+        assert.doesNotMatch(explored.stdout, /billing-svc/);
+        const overMcp = await callTool(wsRoot, "plexer_explore", { query: "verifyBearerJwt" });
+        assert.equal(overMcp.isError, false, overMcp.text);
+        assert.match(overMcp.text, /^## auth-svc\/[\s\S]*verifyBearerJwt/);
 
         // 4. callers finds workspace callers & exits 1 on unknown symbol
         const callersOk = runCli(wsRoot, ["callers", "verifyBearerJwt"]);

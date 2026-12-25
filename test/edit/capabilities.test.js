@@ -1070,16 +1070,15 @@ describe('Wave 1-2 v4.7 principled fixes & review hardening', () => {
         }
     });
 
-    it('prunes graph-disconnected lexical filler hits while preserving legitimate subQueryTopHit and graph neighbors', () => {
+    it('prunes graph-disconnected lexical filler hits while preserving graph neighbors', () => {
         const hits = [
             { pointer: 'src/pricing.js:L1-L5', title: 'calc (named in prompt)', pinned: true, score: 1, code: '1: export function calc() {}' },
             { pointer: 'src/unrelated.js:L1-L5', title: 'BASE_UNIT', score: 0.02, code: '1: export const BASE_UNIT = 1;' },
             { pointer: 'src/consumer.js:L1-L5', title: 'useCalc', score: 0.2, code: '1: calc();' },
-            { pointer: 'src/webhook.js:L1-L5', title: 'retryWebhook', score: 0.22, subQueryTopHit: true, code: '1: export function retryWebhook() {}' },
         ];
         const linkedFn = (_g, f) => (f === 'src/pricing.js' ? new Set(['src/pricing.js', 'src/consumer.js']) : new Set([f]));
         const pruned = pruneDisconnectedUnpinnedHits(hits, {}, 'Update `calc` and update unit tests', {}, linkedFn);
-        assert.deepEqual(pruned.map((h) => h.pointer), ['src/pricing.js:L1-L5', 'src/consumer.js:L1-L5', 'src/webhook.js:L1-L5']);
+        assert.deepEqual(pruned.map((h) => h.pointer), ['src/pricing.js:L1-L5', 'src/consumer.js:L1-L5']);
     });
 
     it('delivers coupled artifacts, windowed >32L artifacts, and 3 tiny sibling locales through formatRetrieval, while rejecting symlinks/secrets and clipped (complete) labels', () => {

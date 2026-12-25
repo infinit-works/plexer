@@ -259,7 +259,7 @@ export function pushSyntheticNode(out, edges, minted, ctx, opts) {
         id, name: opts.name, kind: opts.kind, path: ctx.rel,
         span: `L${opts.node.startPosition.row + 1}-L${(opts.endRow ?? opts.node.endPosition.row) + 1}`,
         signature: opts.signature, exported: opts.exported, origin: "ast",
-        body_hash: opts.bodyHash, body_text: opts.bodyText, summary_state: "pending",
+        body_hash: opts.bodyHash, summary_state: "pending",
         summary: opts.summary ?? null, crux: null, ...(opts.owner ? { owner: opts.owner } : {}),
     });
     pushEdge(edges, { source: opts.parentId ?? ctx.parentId, relation: "contains", targetId: id, file: ctx.rel }, opts.node);

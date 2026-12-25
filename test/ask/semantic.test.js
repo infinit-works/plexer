@@ -4,17 +4,12 @@ import http, { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { buildGraph } from "../../src/index.js";
 import { contextDirFor } from "../../src/context/node-file.js";
-import { closeSqliteStores, getAllAskEmbeddings, openSqliteStore, replaceArtifactsInSqlite, sqliteStorePath, updateGraphConeInSqlite, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, getAllAskEmbeddings, openSqliteStore, replaceArtifactsInSqlite, updateGraphConeInSqlite, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { ask, askAsync, buildAskEmbeddings, DEFAULT_SEMANTIC_MODEL, formatAsk } from "../../src/ask/ask.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { lexical } from "../../src/ask/bm25f.js";
-import { writeAskIndex } from "../../src/ask/write-index.js";
 import { buildAskEmbeddingsSync, querySemanticCandidates, resolveSemanticQueryVectorSync } from "../../src/ask/semantic.js";
-import * as indexFile from "../../src/ask/index-file.js";
-import { encodeWorkerAskFile } from "../../src/ask/worker-encode.js";
 
 describe("semantic: hybrid ranking", () => {
 const tmpDirs = [];
@@ -323,41 +318,43 @@ function fixture(t) {
         closeSqliteStores(outDir);
         rmSync(root, { recursive: true, force: true });
     });
-    const nodes = ["a", "b", "c"].map((id) => ({
-        id, kind: "function", path: id + ".js", name: id, span: "L1-L1", body_text: "umbrellas magenta polar bears",
-    }));
+    const setBody = (id, words) => writeFileSync(join(root, id + ".js"), words);
+    const nodes = ["a", "b", "c"].map((id) => ({ id, kind: "function", path: id + ".js", name: id, span: "L1-L1" }));
+    for (const { id } of nodes) setBody(id, "umbrellas magenta polar bears");
     const graph = { meta: { root, version: 1 }, nodes, edges: [] };
     const store = openSqliteStore(outDir, { create: true });
-    return { root, outDir, graph, nodes, store, rows: () => getAllAskEmbeddings(store, null) };
+    return { root, outDir, graph, nodes, store, setBody, rows: () => getAllAskEmbeddings(store, null) };
 }
 
-test("related symbols refresh after a same-size edge replacement", () => {
-    const nodes = ["parseInvoice", "oldValidator", "newValidator"].map(name =>
-        ({ id: name, name, path: "src/" + name + ".js", kind: "function", span: "L1-L2" }));
-    const edge = target => ({ source: "parseInvoice", target, relation: "calls" });
-    const graph = { nodes, edges: [edge("oldValidator")] };
-    const lookup = () => lexical("parseInvoice", { graph }, 5, true, "src", false).candidateMap[0].related;
-    assert.deepEqual(lookup(), ["→ oldValidator"]);
-    const before = graph._inPrefixCsrCache.byPrefix.get("src");
-    graph.edges = [edge("newValidator")];
-    assert.deepEqual(lookup(), ["→ newValidator"]);
-    assert.notEqual(graph._inPrefixCsrCache.byPrefix.get("src"), before);
+test("related symbols refresh after a same-size edge replacement", async (t) => {
+    const { root, outDir } = fixture(t);
+    const edit = (validator) => writeFileSync(join(root, "invoice.js"), [
+        "export function parseInvoice(text) { return " + validator + "(text); }",
+        "function oldValidator(text) { return text; }",
+        "function newValidator(text) { return text; }",
+        "",
+    ].join("\n"));
+    const related = () => ask(root, "parseInvoice", { contextDir: outDir }).hits[0].related;
+    edit("oldValidator");
+    await buildGraph(root, { contextDir: outDir });
+    assert.deepEqual(related(), ["→ oldValidator"]);
+    edit("newValidator");
+    await buildGraph(root, { contextDir: outDir });
+    assert.deepEqual(related(), ["→ newValidator"]);
 });
 
-test("packed BM25F filters by exact path or directory before the global ranking cutoff", (t) => {
-    const { root, outDir, graph } = fixture(t);
+test("a path filter finds a weak match behind many better ones outside it", async (t) => {
+    const { root, outDir } = fixture(t);
     mkdirSync(join(root, "selected"));
-    writeFileSync(join(root, "selected", "one.js"), "function target() { return tangerine; }");
-    graph.nodes = [{ id: "target", path: "selected/one.js", name: "target", span: "L1-L1", kind: "function" }];
-    for (let i = 0; i < 2401; i++) {
-        graph.nodes.push({ id: "other" + i, path: "selected-extra/" + i + ".js", name: "tangerine", kind: "function", span: "L1-L1", body_text: "" });
-    }
-    writeAskIndex(outDir, graph, { root });
-    const search = (prefix) => lexical("tangerine", { root, outDir, graph }, 5, null, prefix, false).hits;
-    assert.equal(search("selected")[0]?.pointer, "selected/one.js:L1-L1");
-    assert.match(search(null)[0].pointer, /^selected-extra\//);
-    assert.equal(search(["missing", "selected/one.js"])[0]?.pointer, "selected/one.js:L1-L1");
-    assert.deepEqual(search("select%"), []);
+    mkdirSync(join(root, "selected-extra"));
+    writeFileSync(join(root, "selected", "one.js"), "export function target() { return tangerine; }\n");
+    writeFileSync(join(root, "selected-extra", "many.js"), Array.from({ length: 2401 }, (_, i) => `export function tangerine_${i}() {}\n`).join(""));
+    await buildGraph(root, { contextDir: outDir });
+    const search = (prefix) => ask(root, "tangerine", { contextDir: outDir, limit: 5, in: prefix }).hits;
+    assert.deepEqual(search("selected").map((hit) => hit.pointer), ["selected/one.js:L1-L1"]);
+    assert.match(search()[0].pointer, /^selected-extra\//);
+    assert.equal(search(["a.js", "selected/one.js"])[0]?.pointer, "selected/one.js:L1-L1");
+    assert.throws(() => search("select%"), /nothing indexed under "select%\/"/);
 });
 
 test("ordinary graph rebuilds refresh body-only edits on the next offline semantic lookup", async (t) => {
@@ -380,38 +377,38 @@ test("ordinary graph rebuilds refresh body-only edits on the next offline semant
 });
 
 test("replacing source, artifacts and full graphs evicts vectors even when IDs survive", (t) => {
-    const { root, outDir, graph, nodes, store, rows } = fixture(t);
+    const { root, outDir, graph, nodes, store, setBody, rows } = fixture(t);
     nodes[2].kind = "doc";
     writeGraphToSqlite(store, graph);
     buildAskEmbeddingsSync(root, { graph, contextDir: outDir });
     const score = () => querySemanticCandidates(root, outDir, "umbrellas magenta polar bears", graph, { semanticMinSim: -1, autoBuildEmbeddings: true })
         .find((r) => r.id === "a")?.sim;
     const original = score();
-    nodes[0].body_text = "crabs cucumber cabbage";
+    setBody("a", "crabs cucumber cabbage");
     updateGraphConeInSqlite(store, {
         meta: graph.meta, dirtyNodes: [nodes[0]], dirtyPaths: new Set(["a.js"]), conePaths: new Set(["a.js"]),
         deletedPaths: new Set(), newConeEdges: [],
     });
     assert.deepEqual(rows().map((r) => r.nodeId).sort(), ["b", "c"]);
     assert.ok(score() < original);
-    nodes[2].body_text = "new document";
+    setBody("c", "new document");
     replaceArtifactsInSqlite(store, [nodes[2]], []);
     assert.deepEqual(rows().map((r) => r.nodeId).sort(), ["a", "b"]);
-    nodes[0].body_text = "umbrellas magenta polar bears";
+    setBody("a", "umbrellas magenta polar bears");
     writeGraphToSqlite(store, graph);
     assert.equal(rows().length, 0);
     assert.equal(score(), original);
 });
 
 test("equal-sized vectors from different models cannot be mixed, including incremental fallback", async (t) => {
-    const { root, outDir, graph, nodes, rows } = fixture(t);
+    const { root, outDir, graph, setBody, rows } = fixture(t);
     const opts = { graph, contextDir: outDir, semanticModel: "model-a", batchSize: 1 };
     await buildAskEmbeddings(root, { ...opts, embedFn: (texts) => texts.map(() => [1, 0]) });
     const query = (semanticModel) => querySemanticCandidates(root, outDir, "polar", graph, { semanticModel, semanticQueryVector: [1, 0] });
     assert.equal(query("model-a").length, 3);
     assert.deepEqual(query("model-b"), []);
-    nodes[0].body_text = "new content";
-    nodes[1].body_text = "more changes";
+    setBody("a", "new content");
+    setBody("b", "more changes");
     let count = 0;
     t.mock.method(globalThis, "fetch", async () => {
         if (++count > 1) throw new Error("provider unavailable");
@@ -450,40 +447,8 @@ after(() => {
     }
 });
 
-describe("Decisions Q13b / Q17 / Q19 — Ask exports, terms_blob full build, and non-blocking sync semantic", () => {
-    it("Q13b: src/ask/index-file.js prunes unreferenced internal re-exports while keeping active facade API", () => {
-        const pruned = [
-            "ASK_CHANNELS",
-            "ASK_INDEX_FILE",
-            "ASK_INDEX_VERSION",
-            "DEFAULT_SEMANTIC_MODEL",
-            "askIndexPath",
-            "buildAskEmbeddings",
-            "buildAskEmbeddingsSync",
-            "computeMarkdownDocsDigest",
-            "encodeWorkerAskFile",
-        ];
-        for (const name of pruned) {
-            assert.equal(name in indexFile, false, `pruned internal re-export ${name} should not be exported by index-file.js`);
-        }
-        const retained = [
-            "writeAskIndex",
-            "readAskIndex",
-            "queryAskPostings",
-            "queryAskPostingsFast",
-            "loadAskIndexCached",
-            "loadAskVocabCached",
-            "tokenize",
-            "stemToken",
-            "extractLiterals",
-            "collectMarkdownDocFiles",
-        ];
-        for (const name of retained) {
-            assert.equal(typeof indexFile[name], "function", `active facade export ${name} must remain exported`);
-        }
-    });
-
-    it("Q17: full writeAskIndex populates terms_blob (fallback + pre-encoded paths) and first incremental update stays consistent", async () => {
+describe("Decisions Q17 / Q19 — first update after a full build, and non-blocking sync semantic", () => {
+    it("Q17: the first update after a full build answers the same as a fresh full build", async () => {
         const repo = makeTempDir("plexer-q17-");
         mkdirSync(join(repo, "src"), { recursive: true });
         writeFileSync(
@@ -510,48 +475,9 @@ describe("Decisions Q13b / Q17 / Q19 — Ask exports, terms_blob full build, and
         const outDir = join(repo, "plexer");
         await buildGraph(repo, { contextDir: outDir });
 
-        // 1. Verify every row written by full buildGraph -> writeAskIndex has non-null terms_blob
-        closeSqliteStores();
-        const db1 = new DatabaseSync(sqliteStorePath(outDir), { readOnly: true });
-        const rowsAfterFull = db1.prepare("SELECT doc_id, node_id, path, terms_blob FROM ask_docs").all();
-        db1.close();
-        assert.ok(rowsAfterFull.length >= 2, "full build must write ask_docs rows");
-        for (const row of rowsAfterFull) {
-            assert.ok(
-                row.terms_blob && row.terms_blob.byteLength >= 4,
-                `expected non-null terms_blob on full build for ${row.node_id}`,
-            );
-        }
+        const answer = (contextDir, question) => ask(repo, question, { contextDir }).hits;
+        assert.match(answer(outDir, "ledger balance")[0].title, /^alphaLedgerBalance /);
 
-        // 2. Also verify pre-encoded askNodeMeta full-build path populates terms_blob
-        const preOutDir = join(repo, "plexer-pre");
-        mkdirSync(preOutDir, { recursive: true });
-        const preNodes = [
-            {
-                id: "src/alpha.js#alphaLedgerBalance",
-                path: "src/alpha.js",
-                kind: "function",
-                name: "alphaLedgerBalance",
-                span: "L1-L3",
-                signature: "function alphaLedgerBalance(entries)",
-                summary: "Sums ledger entry amounts",
-                exported: true,
-                body_text: "return entries.reduce((sum, item) => sum + item.amount, 0);",
-            },
-        ];
-        const offsets = [];
-        const rawBuf = encodeWorkerAskFile(preNodes, null, offsets, null);
-        const copiedBuf = new Uint8Array(rawBuf);
-        const askNodeMeta = new Map([[preNodes[0], { buf: copiedBuf, off: offsets[0] }]]);
-        indexFile.writeAskIndex(preOutDir, { nodes: preNodes, edges: [] }, { root: repo, includeDocs: false, askNodeMeta });
-        closeSqliteStores();
-        const dbPre = new DatabaseSync(sqliteStorePath(preOutDir), { readOnly: true });
-        const preRows = dbPre.prepare("SELECT node_id, terms_blob FROM ask_docs").all();
-        dbPre.close();
-        assert.equal(preRows.length, 1);
-        assert.ok(preRows[0].terms_blob && preRows[0].terms_blob.byteLength >= 4, "pre-encoded full build must populate terms_blob");
-
-        // 3. First incremental edit after full build: replace alphaLedgerBalance with gammaSettlementCheck
         writeFileSync(
             join(repo, "src", "alpha.js"),
             [
@@ -564,41 +490,12 @@ describe("Decisions Q13b / Q17 / Q19 — Ask exports, terms_blob full build, and
         );
         await buildGraph(repo, { contextDir: outDir });
 
-        // Verify stale term is gone and new term is indexed, matching a fresh full build
-        const afterIncOld = indexFile.queryAskPostings(outDir, { name: ["ledger", "alpha", "balance"], body: ["ledger"] });
-        const afterIncNew = indexFile.queryAskPostings(outDir, { name: ["gamma", "settlement", "check"], body: ["settled"] });
-        const incOldIds = [...afterIncOld.docs.values()].map((d) => d.nodeId);
-        const incNewIds = [...afterIncNew.docs.values()].map((d) => d.nodeId).sort();
-        assert.equal(
-            incOldIds.some((id) => id.includes("alphaLedgerBalance")),
-            false,
-            "incremental update using full-build terms_blob must remove stale symbol postings",
-        );
-        assert.equal(
-            incNewIds.some((id) => id.includes("gammaSettlementCheck")),
-            true,
-            "incremental update must index newly added symbol postings",
-        );
-
-        // Compare against a brand-new full build on the same edited repo
         const freshOutDir = join(repo, "plexer-fresh");
         await buildGraph(repo, { contextDir: freshOutDir });
-        const freshNew = indexFile.queryAskPostings(freshOutDir, { name: ["gamma", "settlement", "check"], body: ["settled"] });
-        const freshIds = [...freshNew.docs.values()].map((d) => d.nodeId).sort();
-        assert.deepEqual(incNewIds, freshIds, "incremental postings after full build must match fresh full build");
-
-        // Verify all rows after incremental update still have populated terms_blob
-        closeSqliteStores();
-        const db2 = new DatabaseSync(sqliteStorePath(outDir), { readOnly: true });
-        const rowsAfterInc = db2.prepare("SELECT node_id, terms_blob FROM ask_docs").all();
-        db2.close();
-        assert.ok(rowsAfterInc.length >= 2);
-        for (const row of rowsAfterInc) {
-            assert.ok(
-                row.terms_blob && row.terms_blob.byteLength >= 4,
-                `expected non-null terms_blob after incremental update for ${row.node_id}`,
-            );
-        }
+        assert.deepEqual(answer(outDir, "ledger balance"), [], "the removed function must be gone");
+        const settled = answer(outDir, "gamma settlement check settled");
+        assert.match(settled[0].title, /^gammaSettlementCheck /);
+        assert.deepEqual(settled, answer(freshOutDir, "gamma settlement check settled"));
     });
 
     it("Q19: resolveSemanticQueryVectorSync never blocks on HTTP semanticEndpoint while askAsync still works", async () => {

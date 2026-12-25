@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { git } from "../util/git.js";
 import { tryReadFileSync, tryRealpath } from "../util/fs.js";
 import { isHiddenDotPath, isSensitivePath, resolveSafeRepoFile } from "../util/spans.js";

@@ -1,7 +1,7 @@
 /**
  * `buildGraph` — build SQLite graph index, ask index, and optional wiring.json / cards.
  */
-import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { isFileLikeNode, walkDir } from "../util/fs.js";
 import { assertCacheTarget } from "../util/cache-target.js";
@@ -29,8 +29,8 @@ import { extractAndResolveArtifactLinks, extractCodeFileArtifactEdgesOnly, readA
 import { hasAnyCrossFileArtifactIndicator } from "./artifact-code-links.js";
 import { MAX_ARTIFACT_BYTES, readSmallTextStatus } from "./artifact-shared.js";
 import { buildSearchIndex } from "../ask/build-index.js";
-import { collectMarkdownDocFiles, computeStaticPagerankArray, writeAskIndex } from "../ask/index-file.js";
-import { hasGitRepo, syncGitHistoryIndex } from "../ask/git-history.js";
+import { collectMarkdownDocFiles } from "../ask/docs-md.js";
+import { hasGitRepo, syncGitHistoryIndex } from "../storage/git-history.js";
 import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
 import { scopeOf } from "../context/scopes.js";
 import { discoverScopes } from "./scope-discovery.js";
@@ -342,16 +342,13 @@ function readMarkdownDocsBundle(root, includeDocs, opts = {}) {
             docSnapshots[relPath] = [st.size, st.mtimeMs, hash];
             if (includeDocs !== false) {
                 hashItems.push([relPath, hash]);
-                if (!oversized) markdownDocs.push({ relPath, absPath, content: raw, hash });
+                if (!oversized) markdownDocs.push({ relPath, content: raw });
             }
         } catch { /* ignore unreadable doc */ }
     }
     const docsDigest = includeDocs === false ? "disabled"
         : hashItems.length === 0 ? "empty"
             : contentHash(hashItems.map(([rel, h]) => `${rel}\0${h}`).join("\n"));
-    if (opts.priorDocsHash && docsDigest === opts.priorDocsHash) {
-        for (let i = 0; i < markdownDocs.length; i++) markdownDocs[i] = { ...markdownDocs[i], content: null };
-    }
     return { docsDigest, docSnapshots, markdownDocs };
 }
 
@@ -950,19 +947,13 @@ function saveBuildFingerprint(ctx, fpEntries, extra = null) {
     });
 }
 
-function tryWriteAskIndex(ctx, graph, opts) {
+function tryWriteSearchIndex(ctx, graph, opts) {
     try {
         buildSearchIndex(ctx.outDir, graph, { root: ctx.root, docsDigest: ctx.docsBundle.docsDigest, markdownDocs: ctx.docsBundle.markdownDocs, ...opts });
-        writeAskIndex(ctx.outDir, graph, {
-            root: ctx.root, alreadySorted: true,
-            docsDigest: ctx.docsBundle.docsDigest, markdownDocs: ctx.docsBundle.markdownDocs, ...opts,
-        });
     } catch (err) {
-        // Savepoint rollback restored prior ask tables; clear ask freshness metadata so outer tx does not claim they match the new graph_version.
-        if (ctx.sqliteStore) {
-            try { setSqliteMetaMany(ctx.sqliteStore, { docs_hash: "", vocab_ready: "0" }); } catch { /* ignore */ }
-        }
-        ctx.errors.push(`ask-index: ${err instanceof Error ? err.message : String(err)}`);
+        // The rollback restored the previous word index, which no longer matches the graph. The next build rewrites it.
+        try { setSqliteMetaMany(ctx.sqliteStore, { docs_hash: "", search_ready: "0" }); } catch { /* ignore */ }
+        ctx.errors.push(`search-index: ${err instanceof Error ? err.message : String(err)}`);
     }
 }
 
@@ -983,10 +974,10 @@ function dedupeAndSortEdges(primaryEdges, secondaryEdges) {
 }
 
 function readBuildDbMeta(sqliteStore) {
-    const empty = { vocabReady: false, depsReady: false, stampMatch: false, docsHash: null, artifactsHash: null, graphHash: null, graphVersion: 0, wiringDirty: false, legacyCleaned: false };
+    const empty = { searchReady: false, depsReady: false, stampMatch: false, docsHash: null, artifactsHash: null, graphHash: null, graphVersion: 0, wiringDirty: false, legacyCleaned: false };
     try {
         return {
-            vocabReady: getSqliteMeta(sqliteStore, "vocab_ready") === "1" || Boolean(getSqliteMeta(sqliteStore, "vocab_json")),
+            searchReady: getSqliteMeta(sqliteStore, "search_ready") === "1",
             depsReady: getSqliteMeta(sqliteStore, "symbol_deps_ready") === "1",
             stampMatch: getSqliteMeta(sqliteStore, "extractor_stamp") === (extractorStamp() ?? ""),
             docsHash: getSqliteMeta(sqliteStore, "docs_hash"),
@@ -1073,7 +1064,7 @@ function runUnchangedSqliteBuild(ctx) {
     if ((exportWiring || !ctx.graphOnly) && prior.edges === null) prior.edges = readGraphEdgesFromSqlite(sqliteStore) ?? [];
     if (docsDirty) {
         if (prior.edges === null) prior.edges = [];
-        tryWriteAskIndex(ctx, prior, { dirtyPaths: [], deletedPaths: [] });
+        tryWriteSearchIndex(ctx, prior, { dirtyPaths: [], deletedPaths: [] });
     }
     if (mtimeDirty && mtimeUpdates.length > 0) {
         writeExtractCacheIncremental(outDir, { updateStats: mtimeUpdates, skipLegacyCleanup: dbMeta.legacyCleaned });
@@ -1121,7 +1112,7 @@ function runArtifactOnlyRefreshBuild(ctx) {
             artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
             git_head: ctx.gitHead ?? "",
         });
-        if (docsDirty) tryWriteAskIndex(ctx, { meta: nextMeta, nodes, edges: [] }, { dirtyPaths: [], deletedPaths: [] });
+        if (docsDirty) tryWriteSearchIndex(ctx, { meta: nextMeta, nodes, edges: [] }, { dirtyPaths: [], deletedPaths: [] });
     });
     if (mtimeDirty && mtimeUpdates.length > 0)
         writeExtractCacheIncremental(outDir, { updateStats: mtimeUpdates, skipLegacyCleanup: dbMeta.legacyCleaned });
@@ -1502,7 +1493,7 @@ function persistDirtyConeToSqlite(ctx, coneRes, coneDeps, nextNodePathById, sqlO
             rojo_lua_mode: ctx.manifestMounts?.hasRojoProject ? "1" : "0",
             git_head: ctx.gitHead ?? "",
         });
-        tryWriteAskIndex(ctx, graph, { dirtyPaths, deletedPaths, dirtyNodes: sortedDirty, prevTouchedNodes });
+        tryWriteSearchIndex(ctx, graph, { dirtyPaths, deletedPaths, dirtyNodes: sortedDirty });
     });
     return { fastCounts, nextGraphVersion };
 }
@@ -1518,7 +1509,7 @@ function tryBuildDirtyConePath(ctx) {
     const { conePaths, contextPaths } = computeDirtyConeAndContext(sqliteStore, dirtyPaths, deletedPaths, prior.nodes, extractRes.nodes, extractRes.entries, currentPathSet, prior.nodesByPath);
     if (conePaths.size > Math.max(8, Math.floor(files.length * 0.75))) return null;
 
-    const sqlOnlyFast = Boolean(!exportWiring && graphOnly && dirtyPaths.size <= 32 && ctx.dbMeta.vocabReady);
+    const sqlOnlyFast = Boolean(!exportWiring && graphOnly && dirtyPaths.size <= 32 && ctx.dbMeta.searchReady);
     const coneRes = buildConeResolvedGraph(ctx, conePaths, contextPaths, dirtyPlusDeleted, !sqlOnlyFast);
     coneRes.conePaths = conePaths;
     const { nextNodePathById, cachedNodePathById, nextNodesByPath, depNodesByPath, applyPathOverlay } = updateConeNodeIndexMaps(prior, coneRes, dirtyPaths, deletedPaths, conePaths, Boolean(coneRes.art?.skipped));
@@ -1578,7 +1569,6 @@ function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntri
     const { sqliteStore, outDir, extractRes, dbMeta, dirtyPaths, deletedPaths, artifactBundle, manifestMounts } = ctx;
     const { nodes, edges } = graph;
     const pathById = buildNodePathMap(nodes);
-    const pageranks = computeStaticPagerankArray(codeNodes, edges);
     let nextGraphVersion = dbMeta.graphVersion;
     let hasArtifactNodes = false, hasWebNodes = false;
     for (let i = 0; i < nodes.length; i++) {
@@ -1604,14 +1594,12 @@ function persistFullBuildToSqlite(ctx, graph, codeNodes, fullRawEdges, fullEntri
             writer.flush();
         }
         tryExecSqlitePragma(sqliteStore.db, "PRAGMA shrink_memory;");
-        const useIncrementalAsk = extractRes.mode === "sqlite" && dbMeta.vocabReady;
-        tryWriteAskIndex(ctx, graph, {
-            dirtyPaths: useIncrementalAsk ? dirtyPaths : undefined,
-            deletedPaths: useIncrementalAsk ? deletedPaths : undefined,
-            words: extractRes.words, pageranks, askNodeMeta: extractRes.askNodeMeta, workerVocabCounts: extractRes.workerVocabCounts,
+        const isIncremental = extractRes.mode === "sqlite" && dbMeta.searchReady;
+        tryWriteSearchIndex(ctx, graph, {
+            dirtyPaths: isIncremental ? dirtyPaths : undefined,
+            deletedPaths: isIncremental ? deletedPaths : undefined,
+            words: extractRes.words,
         });
-        extractRes.askNodeMeta = null;
-        extractRes.workerVocabCounts = null;
         setSqliteMetaMany(sqliteStore, {
             config_hash: finalConfigHash, artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
             rojo_lua_mode: manifestMounts?.hasRojoProject ? "1" : "0",
@@ -1740,7 +1728,7 @@ function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, en
     }
     const w = ensureWalked();
     const discoveredScopes = pre.discoveredScopes ?? discoverScopes(root, w.repoFiles, opts.contextDir);
-    const docsBundle = pre.docsBundle ?? readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked, priorDocsHash: dbMeta?.docsHash });
+    const docsBundle = pre.docsBundle ?? readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
     const artifactBundle = pre.artifactBundle ?? readArtifactFilesBundle(root, { outDir, walked: w.walked });
     const deletedSet = extractRes.deletedPaths instanceof Set ? extractRes.deletedPaths : new Set(extractRes.deletedPaths);
     const scopeNodes = discoveredScopes.length > 1 && extractRes.mode === "sqlite"
@@ -1849,7 +1837,7 @@ export async function buildGraph(dir, opts = {}) {
         const pre = {};
         extractRes = await extractSourceFilesIncremental(files, outDir, {
             reuse: opts.reuse, onProgress: opts.onProgress, hasRojoProject: walkCfg.manifestMounts?.hasRojoProject,
-            rojoMountPrefixes: walkCfg.manifestMounts?.rojoMountPrefixes, knownDrift, collectAskPayloads: true,
+            rojoMountPrefixes: walkCfg.manifestMounts?.rojoMountPrefixes, knownDrift, countWords: true,
             onWorkersStarted: () => {
                 try {
                     sqliteStore = openSqliteStore(outDir, { create: true });
@@ -1857,7 +1845,7 @@ export async function buildGraph(dir, opts = {}) {
                     if (!canDeferWalk) {
                         const w = walker.ensureWalked();
                         pre.discoveredScopes = discoverScopes(root, w.repoFiles, opts.contextDir);
-                        pre.docsBundle = readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked, priorDocsHash: dbMeta?.docsHash });
+                        pre.docsBundle = readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
                         pre.artifactBundle = readArtifactFilesBundle(root, { outDir, walked: w.walked });
                         Object.assign(pre, readAllManifestInputs(root, w.walked));
                     }
@@ -1877,7 +1865,7 @@ export async function buildGraph(dir, opts = {}) {
         const env = resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, walker.ensureWalked, pre);
         const artifactsDirty = dbMeta.artifactsHash !== env.artifactBundle.artifactsDigest;
         const isCodeUnchanged = opts.reuse !== false && (!seed.from || seed.worktreeSqliteSeed) && extractRes.mode === "sqlite" && parsed === 0 &&
-            deletedPaths.length === 0 && dbMeta.vocabReady && dbMeta.depsReady && prior !== null && prior.meta?.config_hash === env.configHash;
+            deletedPaths.length === 0 && dbMeta.searchReady && dbMeta.depsReady && prior !== null && prior.meta?.config_hash === env.configHash;
         const buildCtx = {
             root, outDir, gitHead: readGitHeadSha(root), walked: env.walked ?? walker.getWalked(), ensureWalked: walker.ensureWalked,
             files, ...env, preWalkDirMtimes, extractRes, sortedLanguages, prior, sqliteStore, dbMeta,
@@ -1898,18 +1886,6 @@ export async function buildGraph(dir, opts = {}) {
             edges: built.edgeCount ?? (built.edges?.length ?? 0), byKind, byRelation, languages: sortedLanguages, errors,
         };
     } finally {
-        try {
-            const cleanupErrors = [];
-            for (const fp of extractRes?.askNodeMeta?.chunkFiles ?? []) {
-                if (!fp) continue;
-                try { unlinkSync(fp); }
-                catch (err) { if (err?.code !== "ENOENT") cleanupErrors.push(err); }
-            }
-            if (cleanupErrors.length > 0 && extractRes?.errors) {
-                for (const err of cleanupErrors) extractRes.errors.push(`chunk-cleanup: ${err instanceof Error ? err.message : String(err)}`);
-            }
-        } finally {
-            if (!delegated) releaseLockIn(lockCache, process.pid, token);
-        }
+        if (!delegated) releaseLockIn(lockCache, process.pid, token);
     }
 }

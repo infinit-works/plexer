@@ -4,7 +4,6 @@
  */
 import { readFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
-import { STRONG_FLOOR } from '../../ask/fuse.js';
 import { tryRealpath } from '../../util/fs.js';
 import { resolveSafeRepoFile } from '../../util/spans.js';
 import { isExplicitlyNamedHit } from '../format.js';
@@ -81,11 +80,6 @@ export function pruneDisconnectedUnpinnedHits(hits, graph, prompt, opts, linkedF
         if (!h) continue;
         const file = String(h.pointer ?? '').split(':')[0];
         if (h.pinned || !file || linked.has(file) || isExplicitlyNamedHit(h, prompt, true)) {
-            out.push(h);
-            continue;
-        }
-        // Preserve legitimate multi-query secondary top hits while dropping weak lexical filler.
-        if (h.subQueryTopHit && Number(h.score ?? 0) >= STRONG_FLOOR) {
             out.push(h);
             continue;
         }

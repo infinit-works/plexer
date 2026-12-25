@@ -30,7 +30,7 @@ import {
     validateSinceArg,
 } from "../util/git-history.js";
 import { pathUnderPrefix } from "../util/paths.js";
-import { stemToken, tokenize } from "../util/tokenize.js";
+import { tokenize } from "../util/tokenize.js";
 
 export {
     MAX_COMMITS_INDEXED,
@@ -342,96 +342,6 @@ function safeParseFilesJson(raw) {
 }
 
 /**
- * Scores indexed git commit subjects against `query` tokens/stems and aggregates
- * normalized scores in (0, 1] per touched file. Excludes bulk megacommits in SQL.
- */
-export function queryGitCommitHistory(ctxDir, query, { limit = 10, inPrefix = null } = {}) {
-    if (!ctxDir || !query || typeof query !== "string") return [];
-    const rawTokens = tokenize(query);
-    if (rawTokens.length === 0) return [];
-
-    const queryTokens = [...new Set(rawTokens)];
-    const queryStems = queryTokens.map((t) => stemToken(t));
-    const maxResults = Math.max(1, Number(limit) || 10);
-    const prefix = normalizePrefixFilter(inPrefix);
-
-    const store = openSqliteStore(ctxDir, { create: false, readOnly: true });
-    if (!store || store.closed) return [];
-
-    let rows = withMissingTableFallback(
-        () => prepareStmt(store, "SELECT sha, ts, subject, files_json FROM git_commit_docs WHERE is_bulk = 0 ORDER BY ts DESC, rowid ASC").all(),
-        null,
-    );
-    if (rows === null) {
-        rows = withMissingTableFallback(
-            () => prepareStmt(store, "SELECT sha, ts, subject, files_json FROM git_commit_docs ORDER BY ts DESC, rowid ASC").all(),
-            null,
-        );
-    }
-    if (!rows || rows.length === 0) return [];
-
-    const byFile = new Map();
-    const newestTs = Number(rows[0]?.ts ?? 0) || 0;
-
-    for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const files = safeParseFilesJson(row.files_json);
-        if (files.length === 0 || files.length > MAX_FILES_PER_COMMIT) continue;
-
-        const subjTokens = tokenize(row.subject);
-        if (subjTokens.length === 0) continue;
-        const subjTokSet = new Set(subjTokens);
-        const subjStemSet = new Set(subjTokens.map((t) => stemToken(t)));
-
-        let matchedWeight = 0;
-        let matchedDistinct = 0;
-        for (let k = 0; k < queryTokens.length; k++) {
-            const qt = queryTokens[k];
-            const qs = queryStems[k];
-            if (subjTokSet.has(qt)) {
-                matchedWeight += 1.0;
-                matchedDistinct++;
-            } else if (subjStemSet.has(qs)) {
-                matchedWeight += 0.8;
-                matchedDistinct++;
-            }
-        }
-        if (matchedDistinct === 0) continue;
-
-        const coverage = matchedDistinct / queryTokens.length;
-        const fileSpreadPenalty = 1 / Math.sqrt(files.length);
-        const ageDays = newestTs > 0 && row.ts > 0 ? Math.max(0, (newestTs - Number(row.ts)) / 86400) : 0;
-        const recencyBoost = 1 + 0.15 / (1 + ageDays / 90);
-        const commitScore = matchedWeight * (0.5 + 0.5 * coverage) * fileSpreadPenalty * recencyBoost;
-
-        for (let j = 0; j < files.length; j++) {
-            const f = files[j];
-            if (!matchesPrefix(f, prefix)) continue;
-            let acc = byFile.get(f);
-            if (!acc) {
-                acc = { file: f, score: 0, matchedCommits: [] };
-                byFile.set(f, acc);
-            }
-            acc.score += commitScore;
-            acc.matchedCommits.push({ sha: row.sha, subject: row.subject, _score: commitScore });
-        }
-    }
-
-    const sorted = [...byFile.values()]
-        .sort((a, b) => b.score - a.score || (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
-        .slice(0, maxResults);
-    const maxScore = sorted[0]?.score ?? 0;
-    return sorted.map((entry) => ({
-        file: entry.file,
-        score: maxScore > 0 ? Math.round((entry.score / maxScore) * 10000) / 10000 : 0,
-        matchedCommits: entry.matchedCommits
-            .sort((a, b) => b._score - a._score)
-            .slice(0, 5)
-            .map(({ sha, subject }) => ({ sha, subject })),
-    }));
-}
-
-/**
  * Returns top temporal co-change partner files NOT already in `relFiles`.
  * Emits canonical `BlastCoChange` fields (`source`, `partner`, `coCommits`,
  * `totalCommits`, `couplingRatio`, `hasStaticEdge`, `lastAt`) plus legacy
@@ -510,39 +420,6 @@ export function queryCochangePartners(ctxDir, relFiles, { limit = 8, minScore = 
     return [...bestByPartner.values()]
         .sort((a, b) => Number(a.hasStaticEdge) - Number(b.hasStaticEdge) || b.couplingRatio - a.couplingRatio || b.coCommits - a.coCommits || (a.partner < b.partner ? -1 : a.partner > b.partner ? 1 : 0))
         .slice(0, maxResults);
-}
-
-/**
- * Fast SQLite lookup of recent commits touching `relFile`.
- * @internal
- */
-export function recentCommitsForFile(ctxDir, relFile, { limit = 3 } = {}) {
-    const target = normalizeRelPath(relFile);
-    if (!ctxDir || !target) return [];
-    const maxResults = Math.max(1, Number(limit) || 3);
-
-    const store = openSqliteStore(ctxDir, { create: false, readOnly: true });
-    if (!store || store.closed) return [];
-
-    const needle = JSON.stringify(target);
-    const rows = withMissingTableFallback(
-        () => prepareStmt(
-            store,
-            "SELECT sha, ts, subject, files_json FROM git_commit_docs WHERE instr(files_json, ?) > 0 ORDER BY ts DESC, rowid ASC",
-        ).all(needle),
-        null,
-    );
-    if (!rows || rows.length === 0) return [];
-
-    const out = [];
-    for (const r of rows) {
-        const files = safeParseFilesJson(r.files_json);
-        if (files.includes(target)) {
-            out.push({ sha: r.sha, ts: Number(r.ts), subject: r.subject });
-            if (out.length >= maxResults) break;
-        }
-    }
-    return out;
 }
 
 /**

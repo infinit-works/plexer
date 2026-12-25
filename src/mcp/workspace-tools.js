@@ -12,6 +12,7 @@ let workspaceModPromise;
 const getWorkspaceMod = () => (workspaceModPromise ??= import("../workspace/workspace.js"));
 
 export const WORKSPACE_BATCH_OP_TO_TOOL = {
+    explore: "plexer_explore",
     ask: "plexer_find_code", find: "plexer_find_code", read: "plexer_read", view: "plexer_read",
     skeleton: "plexer_file_api", callers: "plexer_trace_calls", callees: "plexer_trace_calls",
     trace: "plexer_trace",
@@ -272,6 +273,10 @@ async function workspaceTrace(root, dirOverride, args, _seenSpans, deps) {
 }
 
 const WORKSPACE_TOOL_HANDLERS = {
+    plexer_explore: async (root, dirOverride, args, _seenSpans, deps) => {
+        const result = (await getWorkspaceMod()).federateExplore(root, dirOverride, args.query);
+        return { text: deps.capMcpText(result.text), isError: !result.ok };
+    },
     plexer_find_code: async (root, dirOverride, args, seenSpans, deps) => {
         const { federateAsk } = await getWorkspaceMod();
         return deps.runAskBatch(root, args, seenSpans, (q, opts) => federateAsk(root, dirOverride, q, opts));

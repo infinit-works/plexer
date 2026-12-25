@@ -11,12 +11,12 @@ import {
     COMPACT_HOOK_BUDGETS,
     HIGH_HOOK_BUDGETS,
     HOOK_BUDGETS,
-    mergeMultiQueryHits,
-    enforceMergedHitsBudget,
 } from '../../src/hooks/prompt/budget.js';
+import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
 import { searchPromptContext } from '../../src/hooks/prompt/search.js';
 import { pinnedHits } from '../../src/hooks/prompt/claude-pin.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
+import { buildGraph } from '../../src/graph/build.js';
 import { detectPromptIntent, isLikelyEditSessionPrompt } from '../../src/hooks/prompt/intent.js';
 import { relevantRetrieval, formatRetrieval } from '../../src/hooks/format.js';
 import { hooksShim } from '../../src/claude/shim-template.js';
@@ -290,25 +290,25 @@ describe('Daemon & IPC', () => {
 });
 
 describe('Turn-0, Budgets, Intent & Formatting', () => {
-    it('enforces neutral capability-tier budgets (compact < default < high, pinBytes <= editTotalBytes)', () => {
+    it('enforces neutral capability-tier budgets (compact < default < high, pinBytes <= editTotalBytes)', async () => {
         assert.ok(COMPACT_HOOK_BUDGETS.editTotalBytes < HOOK_BUDGETS.editTotalBytes && HOOK_BUDGETS.editTotalBytes < HIGH_HOOK_BUDGETS.editTotalBytes);
-        assert.ok(COMPACT_HOOK_BUDGETS.editMergedBytes < HOOK_BUDGETS.editMergedBytes && HOOK_BUDGETS.editMergedBytes < HIGH_HOOK_BUDGETS.editMergedBytes);
-        assert.equal(HOOK_BUDGETS.editMergedBytes, 4800);
+        assert.ok(COMPACT_HOOK_BUDGETS.editTotalBytes < HOOK_BUDGETS.editTotalBytes && HOOK_BUDGETS.editTotalBytes < HIGH_HOOK_BUDGETS.editTotalBytes);
+        assert.equal(HOOK_BUDGETS.editTotalBytes, 5000);
         assert.equal(COMPACT_HOOK_BUDGETS.qaMultiSubsystemMergedBytes, 3000);
         for (const b of [COMPACT_HOOK_BUDGETS, HOOK_BUDGETS, HIGH_HOOK_BUDGETS]) assert.ok(b.pinBytes <= b.editTotalBytes);
 
         // Multi-subsystem Q&A caps inlined code bytes to qaMultiSubsystemMergedBytes (3000B on the compact tier)
-        const medCode = Array.from({ length: 12 }, (_, i) => `L${i + 1}: const x_${i} = "${'a'.repeat(50)}";`).join('\n');
-        const hits = [
-            { kind: 'symbol', pointer: 'src/a/one.js:L1-L12', title: 'one', code: medCode, _score: 10 },
-            { kind: 'symbol', pointer: 'src/b/two.js:L1-L12', title: 'two', code: medCode, _score: 9 },
-            { kind: 'symbol', pointer: 'src/c/three.js:L1-L12', title: 'three', code: medCode, _score: 8 },
-            { kind: 'symbol', pointer: 'src/d/four.js:L1-L12', title: 'four', code: medCode, _score: 7 },
-        ];
-        const merged = mergeMultiQueryHits([{ hits }], null, { isClaude: true });
-        enforceMergedHitsBudget(merged, { editEnvelope: false, wantsCallSites: false }, 2, COMPACT_HOOK_BUDGETS);
-        const totalCodeBytes = merged.reduce((sum, h) => sum + (h.code ? Buffer.byteLength(h.code, 'utf8') : 0), 0);
-        assert.ok(totalCodeBytes <= COMPACT_HOOK_BUDGETS.qaMultiSubsystemMergedBytes, `got ${totalCodeBytes}B`);
+        const repo = makeTmpDir('plexer-budget-');
+        const body = Array.from({ length: 12 }, (_, i) => `  const x_${i} = "${'a'.repeat(50)}";`).join('\n');
+        for (const name of ['One', 'Two', 'Three', 'Four']) {
+            mkdirSync(join(repo, 'src', name.toLowerCase()), { recursive: true });
+            writeFileSync(join(repo, 'src', name.toLowerCase(), 'job.js'), `export function dispatch${name}(job) {\n${body}\n  return job;\n}\n`);
+        }
+        await buildGraph(repo);
+        const { hits } = queryPromptContext(repo, 'How do dispatchOne, dispatchTwo, dispatchThree and dispatchFour handle a job?', { budgetTier: 'compact' });
+        assert.equal(new Set(hits.map((h) => h.pointer.split(':')[0])).size, 4, 'every subsystem should be listed');
+        const totalCodeBytes = hits.reduce((sum, h) => sum + (h.code ? Buffer.byteLength(h.code, 'utf8') : 0), 0);
+        assert.ok(totalCodeBytes > 0 && totalCodeBytes <= COMPACT_HOOK_BUDGETS.qaMultiSubsystemMergedBytes, `got ${totalCodeBytes}B`);
     });
 
     it('guards hasActionableEditIntent / isLikelyEditSessionPrompt against leading read-only imperatives while allowing edit clauses', () => {

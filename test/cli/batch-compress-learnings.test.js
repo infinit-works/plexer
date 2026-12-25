@@ -31,7 +31,6 @@ import { runStructuralRefactor } from "../../src/edit/refactor.js";
 import { extractExportedSymbols } from "../../src/blast/oracle/exports.js";
 import { detectBreakingContracts } from "../../src/blast/oracle/callers.js";
 import { createSpeculativeOracle } from "../../src/blast/oracle/speculative.js";
-import { lexical, sameHit } from "../../src/ask/bm25f.js";
 import { inlineSource } from "../../src/ask/source-inline.js";
 import { handleHostPostTool, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool.js";
 
@@ -305,8 +304,6 @@ test("Wave 3: split module facades and shared utility hubs preserve contracts", 
     assert.equal(typeof extractExportedSymbols, "function");
     assert.equal(typeof detectBreakingContracts, "function");
     assert.equal(typeof createSpeculativeOracle, "function");
-    assert.equal(typeof lexical, "function");
-    assert.equal(typeof sameHit, "function");
     assert.equal(typeof inlineSource, "function");
     assert.equal(typeof handleHostPostTool, "function");
     assert.equal(typeof isPureCommentOrWhitespaceEdit, "function");

@@ -26,7 +26,7 @@ function loadNodeSqlite() {
 export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
-export const SQLITE_SCHEMA_VERSION = 5;
+export const SQLITE_SCHEMA_VERSION = 6;
 const GRAPH_RELATIONS_LIST = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",
@@ -35,11 +35,6 @@ const GRAPH_RELATIONS_LIST = [
 export const GRAPH_RELATIONS = new Set(GRAPH_RELATIONS_LIST);
 const MAX_OPEN_STORES = 12;
 const MAX_CACHED_STMTS = 64;
-
-const ASK_TERM_POSTINGS_DDL = `CREATE TABLE IF NOT EXISTS ask_term_postings (
-  channel TEXT NOT NULL, term TEXT NOT NULL, df INTEGER NOT NULL, postings BLOB NOT NULL,
-  PRIMARY KEY (channel, term)
-) WITHOUT ROWID;`;
 
 const WAVE1_ADDITIVE_TABLES_DDL = `
 CREATE TABLE IF NOT EXISTS ast_shingles (
@@ -93,26 +88,6 @@ CREATE TABLE IF NOT EXISTS search_docs (
 );
 CREATE INDEX IF NOT EXISTS idx_search_docs_path ON search_docs(path);
 CREATE TABLE IF NOT EXISTS search_terms (term TEXT PRIMARY KEY, pairs BLOB NOT NULL) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS ask_docs (
-  doc_id INTEGER PRIMARY KEY, node_id TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL,
-  name TEXT NOT NULL, span TEXT NOT NULL, signature TEXT, summary TEXT, exported INTEGER NOT NULL,
-  field_lens_json TEXT NOT NULL DEFAULT '{}', len_name INTEGER NOT NULL DEFAULT 0,
-  len_path INTEGER NOT NULL DEFAULT 0, len_sig INTEGER NOT NULL DEFAULT 0,
-  len_summary INTEGER NOT NULL DEFAULT 0, len_literals INTEGER NOT NULL DEFAULT 0,
-  len_body INTEGER NOT NULL DEFAULT 0, len_exact INTEGER NOT NULL DEFAULT 0,
-  pagerank REAL NOT NULL DEFAULT 0, terms_blob BLOB
-);
-CREATE TABLE IF NOT EXISTS ask_postings (
-  channel TEXT NOT NULL, term TEXT NOT NULL, doc_id INTEGER NOT NULL, tf INTEGER NOT NULL,
-  PRIMARY KEY (channel, term, doc_id)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS ask_df (
-  channel TEXT NOT NULL, term TEXT NOT NULL, df INTEGER NOT NULL, PRIMARY KEY (channel, term)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS ask_vocab (
-  kind TEXT NOT NULL, token TEXT NOT NULL, df INTEGER NOT NULL, PRIMARY KEY (kind, token)
-) WITHOUT ROWID;
-${ASK_TERM_POSTINGS_DDL}
 CREATE TABLE IF NOT EXISTS ask_embeddings (
   node_id TEXT PRIMARY KEY, model TEXT NOT NULL, dim INTEGER NOT NULL, scale REAL NOT NULL,
   vector BLOB NOT NULL, body_hash TEXT, updated_at INTEGER NOT NULL DEFAULT 0
@@ -215,12 +190,9 @@ function ensureSchema(db) {
     if (!ver || String(ver.value) !== String(SQLITE_SCHEMA_VERSION) || !hasTable("ask_embeddings") || !hasCol("graph_edges", "sites_blob") || !hasCol("graph_edges", "confidence")) {
         return resetSchema(db);
     }
-    if (!hasTable("ask_term_postings")) db.exec(ASK_TERM_POSTINGS_DDL);
-    if (!hasCol("ask_docs", "terms_blob")) db.exec("ALTER TABLE ask_docs ADD COLUMN terms_blob BLOB;");
     db.exec(WAVE1_ADDITIVE_TABLES_DDL);
     db.exec("CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));");
     db.exec(ARTIFACT_TARGET_INDEX);
-    db.exec("DROP TABLE IF EXISTS ask_doc_terms;");
 }
 
 function closeEntry(key, entry, checkpoint = true) {
@@ -430,12 +402,6 @@ export function checkpointSqliteStore(outDir, mode = "TRUNCATE") {
     catch (err) { if (err && typeof err === "object" && ("code" in err || "errcode" in err)) return false; throw err; }
 }
 
-export function stripNodeBodyText(node) {
-    if (!node || typeof node !== "object" || node.body_text === undefined) return node;
-    const { body_text: _ignored, ...rest } = node;
-    return rest;
-}
-
 export const getSqliteMeta = (store, key) => prepareStmt(store, "SELECT value FROM meta WHERE key = ?").get(String(key))?.value ?? null;
 
 export function getAllSqliteMeta(store) {
@@ -457,7 +423,7 @@ export function setSqliteMetaMany(store, entries) {
 
 const NODE_BASE_KEYS = new Set([
     "id", "path", "kind", "name", "span", "signature", "exported",
-    "origin", "owner", "body_hash", "chars", "summary", "body_text",
+    "origin", "owner", "body_hash", "chars", "summary",
 ]);
 
 function encodeNodeExtraJson(node) {

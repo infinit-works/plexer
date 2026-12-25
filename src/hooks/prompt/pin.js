@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { STRONG_FLOOR } from '../../ask/fuse.js';
+import { STRONG_FLOOR } from '../../ask/relevance.js';
 import { completeShortBody, isExplicitlyNamedHit } from '../format.js';
 import { loadGraphCached } from '../../context/graph-store.js';
 import { nearestPlexerRoot } from '../../graph/root.js';
@@ -194,8 +194,7 @@ function focusPromptHits(hits, graph, prompt, opts) {
         && (hit.score >= STRONG_FLOOR || isExplicitlyNamedHit(hit, prompt)))) return hits;
     const linked = linkedPromptFiles(graph, file);
     if (!linked) return hits;
-    return hits.filter((hit) => !(hit.score < STRONG_FLOOR) || hit.subQueryTopHit
-        || linked.has(hit.pointer?.split(':')[0]) || isExplicitlyNamedHit(hit, prompt));
+    return hits.filter((hit) => !(hit.score < STRONG_FLOOR) || linked.has(hit.pointer?.split(':')[0]) || isExplicitlyNamedHit(hit, prompt));
 }
 
 function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
@@ -207,8 +206,7 @@ function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
     const isEdit = !opts.forceReadOnly && (res?.isEditPrompt ?? detectPromptIntent(prompt, opts).editEnvelope);
     if (isEdit && res?.hits && !res.wantsCallSites) res.hits = scopeDuplicateDefinitions(res.hits, prompt);
     const rankedHits = res?.hits ?? [];
-    const distinctFiles = new Set(rankedHits.map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean)).size;
-    const budgets = resolveHookBudgets({ ...opts, budgetTier, multiFileEdit: Boolean(isEdit && !narrowPrompt && (res?.multiQuery || distinctFiles >= 3)) });
+    const budgets = resolveHookBudgets({ ...opts, budgetTier });
 
     const pins = [];
     let rawPins = [], graph = null, ctxDir = null, root = dir;
@@ -216,7 +214,7 @@ function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
         root = nearestPlexerRoot(dir)?.root ?? dir;
         ctxDir = contextDirFor(root);
         graph = loadGraphCached(ctxDir);
-        const hintFiles = res?.allFiles ?? [...new Set(rankedHits.map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean))];
+        const hintFiles = [...new Set(rankedHits.map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean))];
         if (isEdit && budgets.pinMax > 0) {
             rawPins = runPins(root, graph, prompt, { budgetBytes: budgets.pinBytes, maxPins: budgets.pinMax, hintFiles, budgetTier, narrowPrompt, contiguous: true });
         } else if (!isEdit && budgets.pinMax > 0) {
@@ -242,7 +240,7 @@ function finalizePinnedPromptContext(dir, prompt, opts = {}, pinApi) {
         return obj;
     };
 
-    const focus = (hits) => !res?.multiQuery && !res?.wantsCallSites && !res?.multiRoot
+    const focus = (hits) => !res?.wantsCallSites && !res?.multiRoot
         ? focusPromptHits(hits, graph, prompt, opts) : hits;
     const canPruneEdit = Boolean(isEdit && !res?.multiRoot);
     if (!pins.length) {

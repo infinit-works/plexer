@@ -1,10 +1,14 @@
 import '../helpers/surface-helpers.js';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { buildGraph } from '../../src/graph/build.js';
 import { formatLeanTurn0, formatRetrieval, incomingEdges, relevantRetrieval } from '../../src/hooks/format.js';
 import { formatAsk } from '../../src/ask/format-ask.js';
 import { fitAgyEphemeral, fitTurnContext } from '../../src/hooks/agy-context.js';
-import { enforceMergedHitsBudget, HOOK_BUDGETS } from '../../src/hooks/prompt/budget.js';
+import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
 
 const code = 'function calculateTax(value) {\n\n// Keep the rounding step.\nreturn Math.round(value * 0.1);\n}';
 const tax = { pointer: 'src/tax.js:L1-L5', title: 'calculateTax', code, completeSpan: true };
@@ -75,16 +79,31 @@ test('a complete lean body retains internal comments but excludes appended helpe
     assert.doesNotMatch(compact, /complete|function calculateTax/);
 });
 
-test('merged hits deduplicate generated helpers without dropping matching source comments', () => {
-    const other = code.replace('calculateTax', 'computeNet');
-    const hits = [{ ...tax, code: code + helper }, { pointer: 'net.js:L1-L5', code: other + helper }];
-    enforceMergedHitsBudget(hits, {}, 2);
-    assert.equal(hits[0].code, code + helper);
-    assert.equal(hits[1].code, other);
-    const small = [{ ...tax }, { pointer: 'net.js:L1-L5', code: other }];
-    enforceMergedHitsBudget(small, {}, 2, { ...HOOK_BUDGETS, qaMergedBytes: Buffer.byteLength(code) + 40 });
-    assert.equal(small[0].code, code);
-    assert.equal(small[1].code, undefined);
+test('a shared helper is printed once and matching source comments stay', async (t) => {
+    const repo = mkdtempSync(join(tmpdir(), 'plexer-boundaries-'));
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    mkdirSync(join(repo, 'src'));
+    const caller = (name, rate) => `import { roundTax } from "./round.js";\nexport function ${name}(value) {\n\n    // Keep the rounding step.\n    return roundTax(value * ${rate});\n}\n`;
+    writeFileSync(join(repo, 'src/tax.js'), caller('calculateTax', 0.1));
+    writeFileSync(join(repo, 'src/net.js'), caller('computeNet', 0.9));
+    writeFileSync(join(repo, 'src/round.js'), 'export function roundTax(value) {\n    const cents = value * 100;\n    return Math.round(cents) / 100;\n}\n');
+    await buildGraph(repo);
+    for (const prompt of ['Update `calculateTax` in `src/tax.js` and `computeNet` in `src/net.js` to round up.', 'How do `calculateTax` and `computeNet` work?']) {
+        const { hits } = queryPromptContext(repo, prompt, {});
+        for (const file of ['src/tax.js', 'src/net.js']) {
+            assert.match(hits.find((h) => h.pointer === `${file}:L2-L6`)?.code ?? '', /Keep the rounding step\.\n5: {5}return roundTax/, prompt);
+        }
+        assert.equal(hits.map((h) => h.code ?? '').join('\n').split('Math.round(cents)').length, 2, prompt);
+    }
+});
+
+test('a second source that exceeds the byte cap keeps only its location', () => {
+    const net = { pointer: 'src/net.js:L1-L5', title: 'computeNet', code: code.replace('calculateTax', 'computeNet'), completeSpan: true };
+    const opts = { prompt: 'Edit calculateTax and computeNet' };
+    const cap = Buffer.byteLength(formatLeanTurn0({ hits: [tax] }, opts)) + 40;
+    const text = formatLeanTurn0({ hits: [tax, net] }, { ...opts, maxInlineTotalBytes: cap });
+    assert.ok(text.includes(code), text);
+    assert.ok(text.includes(net.pointer) && !text.includes('function computeNet'), text);
 });
 
 test('optional co-edit metadata yields to source locations under a tight byte cap', () => {

@@ -10,11 +10,10 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { resolvePreloadedMarkdownDocs } from "../../src/ask/docs-md.js";
+import { ask } from "../../src/ask/ask.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
 import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "../../src/ask/read-spans.js";
 import { buildAskEmbeddings } from "../../src/ask/semantic.js";
-import { writeAskIndex } from "../../src/ask/write-index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { collectWatchedDirsFromGraph, createWorkspaceWatcher } from "../../src/daemon/workspace-cache.js";
@@ -217,20 +216,22 @@ test("sidecars/viz/main.mjs: resolveSidecarRepo ignores broken symlink in lastTo
     }
 });
 
-test("ask/docs-md.js: resolvePreloadedMarkdownDocs loads items without item.hash when explicitDigest changes", () => {
+test("ask finds Markdown sections after a doc edit and after a full rebuild with unchanged docs", async () => {
     const tmp = makeTempDir("md");
     try {
-        const mdPath = join(tmp, "GUIDE.md");
-        writeFileSync(mdPath, "# Setup\nInstall and run tests.\n", "utf8");
-        const res = resolvePreloadedMarkdownDocs(
-            [{ relPath: "GUIDE.md", absPath: mdPath }],
-            "digest-new",
-            "digest-old",
-        );
-        assert.equal(res.docsDigest, "digest-new");
-        assert.ok(res.mdNodes.length >= 1, "should load markdown sections even without item.hash");
-        assert.equal(res.mdNodes[0].name, "Setup");
+        writeFileSync(join(tmp, "a.js"), "export function one() { return 1; }\n", "utf8");
+        writeFileSync(join(tmp, "GUIDE.md"), "# Setup\nInstall and run tests.\n", "utf8");
+        await buildGraph(tmp);
+        assert.equal(ask(tmp, "install and run tests").hits[0]?.pointer, "GUIDE.md:L1-L3");
+
+        writeFileSync(join(tmp, "GUIDE.md"), "# Setup\nInstall and run tests.\n\n# Rollback\nRevert the deployment.\n", "utf8");
+        await buildGraph(tmp);
+        assert.equal(ask(tmp, "revert the deployment").hits[0]?.pointer, "GUIDE.md:L4-L6");
+
+        await buildGraph(tmp, { reuse: false });
+        assert.equal(ask(tmp, "revert the deployment").hits[0]?.pointer, "GUIDE.md:L4-L6", "a full rebuild must keep unchanged docs");
     } finally {
+        closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });
     }
 });
@@ -299,27 +300,23 @@ test("ask/semantic.js: buildSemanticEmbeddings prunes orphaned node_ids regardle
     }
 });
 
-test("ask/write-index.js: triggers full compaction & doc_id renumbering when maxDocId > liveDocCount * 2 && maxDocId > 256", async () => {
+test("the word index stays compact and correct after many edits of one file", async () => {
     const tmp = makeTempDir("compact");
     try {
         mkdirSync(join(tmp, "src"), { recursive: true });
         writeFileSync(join(tmp, "src", "a.js"), "export function one() { return 1; }\nexport function two() { return 2; }\n", "utf8");
+        writeFileSync(join(tmp, "src", "b.js"), "export function parseInvoice(text) { return text.trim(); }\n", "utf8");
         await buildGraph(tmp, { force: true });
-        const outDir = contextDirFor(tmp);
-        const graph = loadGraphCached(outDir);
+        for (let i = 0; i < 6; i++) {
+            writeFileSync(join(tmp, "src", "a.js"), `export function one() { return ${i}; }\nexport function edition${i}() { return 2; }\n`, "utf8");
+            await buildGraph(tmp);
+        }
 
-        // Simulate doc_id drift > 256 and > 2 * liveDocCount
-        const store = openSqliteStore(outDir, { create: true });
-        const firstRow = store.db.prepare("SELECT doc_id FROM ask_docs ORDER BY doc_id ASC LIMIT 1").get();
-        store.db.prepare("UPDATE ask_docs SET doc_id = 600 WHERE doc_id = ?").run(firstRow.doc_id);
-        const beforeMax = Number(store.db.prepare("SELECT MAX(doc_id) AS m FROM ask_docs").get().m);
-        assert.equal(beforeMax, 600);
-
-        // Incremental writeAskIndex should detect drift and trigger full compaction
-        writeAskIndex(outDir, graph, { dirtyPaths: ["src/a.js"], deletedPaths: [], repoRoot: tmp });
-        const afterMax = Number(store.db.prepare("SELECT MAX(doc_id) AS m FROM ask_docs").get().m);
-        const afterCount = Number(store.db.prepare("SELECT COUNT(*) AS c FROM ask_docs").get().c);
-        assert.equal(afterMax, afterCount, `doc_id should be compacted to 1..${afterCount}, got max=${afterMax}`);
+        const { last, count } = openSqliteStore(contextDirFor(tmp), { create: false, readOnly: true }).db.prepare("SELECT MAX(id) AS last, COUNT(*) AS count FROM search_docs").get();
+        assert.equal(last, count, `symbols should be numbered 1..${count}, got max=${last}`);
+        assert.equal(ask(tmp, "parse invoice").hits[0]?.pointer, "src/b.js:L1-L1", "an untouched file must still be found");
+        assert.match(ask(tmp, "edition5").hits[0]?.title ?? "", /^edition5 /);
+        assert.equal(ask(tmp, "edition0").hits.length, 0, "a removed function must not be found");
     } finally {
         closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });

@@ -11,7 +11,7 @@ import { applyMultiFilePatch, applyPlexerPatch } from "../../src/edit/patch.js";
 import { applyPlexerRename } from "../../src/edit/rename.js";
 import { warmAstGuardGrammars } from "../../src/graph/ast-guard.js";
 import { recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
-import { MAX_COMMITS_INDEXED, MAX_FILES_PER_COMMIT, MIN_COCHANGE_COMMITS, MIN_COCHANGE_SCORE, queryCochangePartners, queryGitCommitHistory, recentCommitsForFile, syncGitHistoryIndex } from "../../src/ask/git-history.js";
+import { MAX_COMMITS_INDEXED, MAX_FILES_PER_COMMIT, MIN_COCHANGE_COMMITS, MIN_COCHANGE_SCORE, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { formatRefactorResult, runStructuralRefactor } from "../../src/edit/refactor.js";
 import { closeSqliteStores, recordFrictionEvent } from "../../src/storage/sqlite-store.js";
@@ -660,7 +660,7 @@ describe("Wave 6 Track #4: Deterministic AST Structural Refactors (src/edit/refa
     });
 });
 
-describe("Wave 6 Track #6: Git Commit-Message & Co-Change Index (src/ask/git-history.js)", () => {
+describe("Wave 6 Track #6: Git Co-Change Index (src/storage/git-history.js)", () => {
     it("exports expected guardrails and cleanly no-ops on gitless directories", () => {
         assert.equal(MAX_COMMITS_INDEXED, 500);
         assert.equal(MAX_FILES_PER_COMMIT, 15);
@@ -671,13 +671,11 @@ describe("Wave 6 Track #6: Git Commit-Message & Co-Change Index (src/ask/git-his
             const ctxDir = contextDirFor(dir);
             const syncRes = syncGitHistoryIndex(dir, ctxDir);
             assert.equal(syncRes.available, false);
-            assert.deepEqual(queryGitCommitHistory(ctxDir, "stale websocket timeout"), []);
             assert.deepEqual(queryCochangePartners(ctxDir, ["src/schema.js"]), []);
-            assert.deepEqual(recentCommitsForFile(ctxDir, "src/schema.js"), []);
         });
     });
 
-    it("indexes commits & co-change in SQLite, ignores 20-file bulk commits, matches symptom wording, and is instant/idempotent on repeat sync", () => {
+    it("indexes commits & co-change in SQLite, ignores 20-file bulk commits, and is instant/idempotent on repeat sync", () => {
         withTmpRepo("plexer-w6-git-hist-", (repo) => {
             const ctxDir = contextDirFor(repo);
             mkdirSync(join(repo, "src"), { recursive: true });
@@ -705,7 +703,7 @@ describe("Wave 6 Track #6: Git Commit-Message & Co-Change Index (src/ask/git-his
             runGit(repo, ["add", "."]);
             runGit(repo, ["commit", "-m", "add audit columns to schema and migration"]);
 
-            // Commit 4: transport.js with symptom wording NOT present in the code itself
+            // Commit 4: transport.js
             writeFileSync(join(repo, "src", "transport.js"), "export const DELAY = 30000;\n");
             runGit(repo, ["add", "."]);
             runGit(repo, ["commit", "-m", "fix stale websocket timeout"]);
@@ -715,7 +713,7 @@ describe("Wave 6 Track #6: Git Commit-Message & Co-Change Index (src/ask/git-his
             runGit(repo, ["add", "."]);
             runGit(repo, ["commit", "-m", "add startup banner text"]);
 
-            // Commit 6: bulk commit touching 20 files (MUST be ignored by co-change & commit-history search!)
+            // Commit 6: bulk commit touching 20 files (MUST be ignored by co-change!)
             for (let i = 0; i < 20; i++) {
                 writeFileSync(join(repo, "bulk", `f${i}.js`), `export const x${i} = ${i};\n`);
             }
@@ -740,13 +738,6 @@ describe("Wave 6 Track #6: Git Commit-Message & Co-Change Index (src/ask/git-his
             assert.equal(s2.cochangeEdges, 1);
             assert.ok(elapsedMs < 500, `expected cached sync to stay fast (<500ms under load), took ${elapsedMs.toFixed(2)}ms`);
 
-            // Commit-message query finds transport.js from symptom wording not in code, ignoring bulk commit
-            const hits = queryGitCommitHistory(ctxDir, "stale websocket timeout");
-            assert.ok(hits.length >= 1);
-            assert.equal(hits[0].file, "src/transport.js");
-            assert.equal(hits[0].matchedCommits[0].subject, "fix stale websocket timeout");
-            assert.ok(!hits.some((h) => h.file.startsWith("bulk/")), "bulk megacommit files must be ignored");
-
             // Co-change partners for src/schema.js returns src/migration.js and ignores all bulk files
             const partners = queryCochangePartners(ctxDir, ["src/schema.js"]);
             assert.equal(partners.length, 1);
@@ -754,15 +745,6 @@ describe("Wave 6 Track #6: Git Commit-Message & Co-Change Index (src/ask/git-his
             assert.equal(partners[0].partnerOf, "src/schema.js");
             assert.equal(partners[0].sharedCommits, 3);
             assert.equal(partners[0].score, 1);
-
-            // recentCommitsForFile returns recent commits touching src/transport.js
-            const recent = recentCommitsForFile(ctxDir, "src/transport.js", { limit: 3 });
-            assert.equal(recent.length, 1);
-            assert.equal(recent[0].subject, "fix stale websocket timeout");
-
-            // inPrefix filters commit-history search results
-            assert.equal(queryGitCommitHistory(ctxDir, "stale websocket timeout", { inPrefix: "other" }).length, 0);
-            assert.equal(queryGitCommitHistory(ctxDir, "stale websocket timeout", { inPrefix: "src" }).length, 1);
 
             // Advancing HEAD triggers a fresh resync (cached: false)
             writeFileSync(join(repo, "src", "transport.js"), "export const DELAY = 15000;\n");
@@ -773,9 +755,6 @@ describe("Wave 6 Track #6: Git Commit-Message & Co-Change Index (src/ask/git-his
             assert.equal(s3.cached, false);
             assert.equal(s3.commitsIndexed, 7);
             assert.notEqual(s3.headSha, s1.headSha);
-            const recentAfter = recentCommitsForFile(ctxDir, "src/transport.js", { limit: 3 });
-            assert.equal(recentAfter.length, 2);
-            assert.equal(recentAfter[0].subject, "tune websocket reconnect backoff");
         });
     });
 

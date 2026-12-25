@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { collectMarkdownDocFiles } from "../ask/index-file.js";
+import { collectMarkdownDocFiles } from "../ask/docs-md.js";
 import { registerGraphCacheClearer, statOf } from "../context/graph-store.js";
 import { CACHE_DIR, envTruthy } from "../context/node-file.js";
 import { SQLITE_SCHEMA_VERSION, getSqliteMeta, openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";

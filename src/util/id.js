@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { spanRange } from "./spans.js";
 
 export const contentHash = (input) => createHash("sha256").update(input).digest("hex");
 export const stripOrdinals = (idTail) => idTail.replace(/~\d+(?=\.|$)/g, "");
@@ -18,21 +17,6 @@ export function stripNodeOrdinals(n) {
     const stripped = hashIdx === -1 ? lowerId : lowerId.slice(0, hashIdx + 1) + stripOrdinals(lowerId.slice(hashIdx + 1));
     Object.defineProperty(n, "_strippedId", { value: stripped, enumerable: false, configurable: true, writable: true });
     return stripped;
-}
-
-export function searchBody(text, max = 5000) {
-    const norm = text.replace(/\s+/g, " ").trim();
-    return norm.length > max ? norm.slice(0, max) : norm;
-}
-
-export function fileResidual(source, symbols) {
-    const lines = source.split("\n");
-    const covered = new Uint8Array(lines.length + 2);
-    for (const s of symbols) {
-        const r = spanRange(s.span);
-        if (r) for (let i = r.start; i <= r.end && i < covered.length; i++) covered[i] = 1;
-    }
-    return searchBody(lines.filter((_, i) => !covered[i + 1]).join(" "), 16000);
 }
 
 export const GENERIC_MEMBER_NAMES = new Set([

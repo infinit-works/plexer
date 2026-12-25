@@ -65,7 +65,7 @@ describe("Antigravity orchestrator support", () => {
         assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" } }), HOOK_BUDGETS);
         assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-xhigh" } }), HIGH_HOOK_BUDGETS);
         assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" }, narrowPrompt: true }), DEFAULT_NARROW_HOOK_BUDGETS);
-        assert.equal(HIGH_HOOK_BUDGETS.editMergedBytes, 7000);
+        assert.equal(HIGH_HOOK_BUDGETS.editTotalBytes, 7200);
         assert.equal(HIGH_HOOK_BUDGETS.qaMergedBytes, 7600);
         assert.equal(resolveHookBudgets({ input: { modelName: "claude-sonnet-5-5-high" } }), HIGH_HOOK_BUDGETS, "tiers are vendor-neutral");
         assert.equal(resolveHookBudgets({ input: { modelName: "frontier-b-xhigh" } }), HIGH_HOOK_BUDGETS);

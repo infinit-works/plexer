@@ -411,11 +411,11 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
                 await srv.close();
             }
 
-            // MCP tool calls (9-tool parity + annotations + multi-item batching)
+            // MCP tool calls (10-tool parity + annotations + multi-item batching)
             const { TOOLS } = await import("../../src/mcp/tools.js");
             const { PLEXER_MCP_TOOL_CANONICAL } = await import("../../src/mcp/tool-names.js");
             const { mcpInstructions, toolSearchQuery } = await import("../../src/mcp/instructions.js");
-            assert.equal(TOOLS.length, 9);
+            assert.equal(TOOLS.length, 10);
             assert.deepEqual(
                 TOOLS.map((t) => t.name).sort(),
                 [...PLEXER_MCP_TOOL_CANONICAL].sort(),
@@ -512,7 +512,7 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
 
 describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolution", () => {
     it("splits acronyms and stems morphological variants deterministically", async () => {
-        const { tokenize, stemToken } = await import("../../src/ask/index-file.js");
+        const { tokenize, stemToken } = await import("../../src/ask/tokenize.js");
         const toks = tokenize("HTMLParser parseJSONURL camelCase");
         assert.deepEqual(toks, ["html", "parser", "parse", "jsonurl", "camel", "case"]);
         assert.equal(stemToken("validating"), stemToken("validate"));
@@ -1295,8 +1295,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.ok(!orient.includes("# Big Index"), "formatOrientation should omit INDEX.md prose");
             assert.ok(orient.length < 300, "formatOrientation should remain compact");
 
-            // distillPromptQueries strips Steps to reproduce before splitting numbered lists
-            const { distillPromptQueries } = await import("../../src/claude/hooks.js");
+            // Reproduction steps in a prompt do not hide the functions its requirements name
+            const { queryPromptContext } = await import("../../src/claude/hooks.js");
             const { readSession } = await import("../../src/util/state.js");
             const prPrompt = [
                 "## Description",
@@ -1309,8 +1309,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 "- Update `checkGuard` in `src/scheduler.ts`",
                 "- Update `runTick` in `src/consumer.ts`",
             ].join("\n");
-            const prQueries = distillPromptQueries(tmp, undefined, prPrompt);
-            assert.ok(prQueries.some((q) => q.includes("checkGuard") || q.includes("scheduler.ts")), "distillPromptQueries should preserve Requirements after Steps to Reproduce");
+            const prTitles = queryPromptContext(tmp, prPrompt).hits.map((h) => h.title);
+            for (const name of ["checkGuard", "runTick"]) assert.ok(prTitles.some((t) => t.startsWith(`${name} `)), `prompt context should show ${name}, got: ${prTitles}`);
 
             // post-edit hook deduplicates per-file blast radius within a session
             const hookPayload = JSON.stringify({
@@ -1405,12 +1405,12 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(pathUnderPrefix("packages/web-extra/a.ts", "packages/web"), false);
 
             const gPath = writeGraph(
-                { meta: { version: 1 }, nodes: [{ id: "n1", name: "n1", body_text: "drop" }], edges: [] },
+                { meta: { version: 1 }, nodes: [{ id: "n1", name: "n1" }], edges: [] },
                 join(tmp, "plexer"),
             );
             assert.equal(gPath, wiringPath(join(tmp, "plexer")));
             const loadedG = readGraph(gPath);
-            assert.equal(loadedG.nodes[0].body_text, undefined);
+            assert.equal(loadedG.nodes[0].id, "n1");
             assert.equal(hasPlexerIndex(tmp), true);
             assert.equal(nearestPlexerRoot(tmp).root, tmp);
             assert.equal(isAutoBuildableRepo("/"), false);
@@ -1744,7 +1744,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     });
 
     it("covers stemToken protected roots, Turn-0 gating/dedup, near-match hints, multi-lang exports/shadowing/typeOnly, and SDK parity", async () => {
-        const { stemToken } = await import("../../src/ask/index-file.js");
+        const { stemToken } = await import("../../src/ask/tokenize.js");
         const { cleanPromptBoilerplate, isSyntheticOrMetaPrompt } = await import("../../src/claude/hooks.js");
         const { readSpans } = await import("../../src/ask/ask.js");
         const { formatRepoMap } = await import("../../src/graph/map.js");

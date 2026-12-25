@@ -17,7 +17,6 @@ import { relevantRetrieval } from "../../src/hooks/format.js";
 import { queryPromptContext } from "../../src/claude/hooks.js";
 import { pinnedHits } from "../../src/hooks/prompt/claude-pin.js";
 import { detectPromptIntent, shouldSuppressLowRoiTurn0 } from "../../src/hooks/prompt/intent.js";
-import { extractBacktickPhrases, extractCamelAndCompoundPhrases } from "../../src/hooks/prompt/vocab.js";
 import { backfillCompactPointerHits } from "../../src/hooks/prompt/pin.js";
 
 function makeTempRepo(prefix) {
@@ -277,13 +276,20 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
         assert.ok(formatted && formatted.includes("src/ask/ask.js:L1072-L1118"));
     });
 
-    it("excludes CLI example arguments from compound phrase priority and keeps 2-phase pin fairness", () => {
+    it("puts the named command before a CLI example argument and keeps 2-phase pin fairness", async () => {
         const cleaned = "Currently, running `plexer skeleton init.js` refuses with an ambiguity error. Add `--all-matches` to `skeleton`.";
-        const { backtickPhrases, cliExampleArgs } = extractBacktickPhrases(cleaned);
-        assert.ok(cliExampleArgs.has("init.js"), "CLI example arg should be tracked");
-        assert.ok(backtickPhrases.includes("skeleton"), "command name should be extracted");
-        const { camelOrCodePhrases } = extractCamelAndCompoundPhrases(cleaned, new Set(), cliExampleArgs);
-        assert.ok(!camelOrCodePhrases.includes("init.js"), "CLI example arg init.js must not steal phrase priority");
+        const cliRepo = makeTempRepo("plexer-v3-cli-arg-");
+        try {
+            writeFileSync(join(cliRepo, "src/init.js"), "export function init(root) { return root; }\n");
+            writeFileSync(join(cliRepo, "src/skeleton.js"), "export function skeleton(target, opts) {\n    if (!target) throw new Error('ambiguous target');\n    return opts;\n}\n");
+            await buildGraph(cliRepo, { force: true });
+            const { hits } = queryPromptContext(cliRepo, cleaned, {});
+            assert.equal(hits[0].pointer, "src/skeleton.js:L1-L4", "the named command comes first");
+            assert.match(hits[0].title, /named in prompt/);
+            assert.ok(hits.every((h) => !h.pointer.startsWith("src/init.js") || !h.pinned), "CLI example arg init.js must not count as a named target");
+        } finally {
+            rmSync(cliRepo, { recursive: true, force: true });
+        }
 
         const dir = makeTempRepo("plexer-v3-pins-");
         try {
@@ -396,7 +402,7 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
         }
     });
 
-    it("preserves exploratory edit-envelope inlining and multi-query sub-query top files without clipping", async () => {
+    it("preserves exploratory edit-envelope inlining and the files of every numbered step without clipping", async () => {
         const exploratoryEdit = {
             query: "ErrorReply emit errorOccurred",
             mode: "lexical",
@@ -461,10 +467,9 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
                 "2. Add `clearHistory: () -> ()` to `ActionsController` delegating to the history store.",
             ].join("\n");
             const res = queryPromptContext(dir, prompt, {});
-            assert.ok(res && Array.isArray(res.allFiles), "multi-query prompt returns allFiles");
             assert.ok(
-                res.allFiles.includes("src/systems/Actions.ts"),
-                "sub-query #1 top file must remain in allFiles even if type body was trimmed under tight budget",
+                res?.hits.some((h) => h.pointer.split(":")[0] === "src/systems/Actions.ts"),
+                "the file of the second numbered step must be listed even if its type body was trimmed",
             );
         } finally {
             rmSync(dir, { recursive: true, force: true });

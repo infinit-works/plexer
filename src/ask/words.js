@@ -17,7 +17,20 @@ const MAX_LINE = 2000;
 const MAX_COMMENT_LINES = 40;
 const COMMENT_LINE = /^\s*(?:\/\/|\/?\*|#(?!\[)|--)/;
 
-export const searchWords = (text) => tokenize(text).filter((word) => word.length <= MAX_WORD).map(stemToken);
+const COMPOUND_NAME = /[A-Za-z\d]*(?:[a-z\d][A-Z]|[A-Za-z\d]_+[A-Za-z\d])\w*/g;
+
+/** The words of a text, and each compound name also as a whole: `readFile` gives "read", "file" and "readfile". */
+export function searchWords(text) {
+    const words = tokenize(text).map(stemToken);
+    for (const [name] of String(text ?? "").matchAll(COMPOUND_NAME)) words.push(name.replaceAll("_", "").toLowerCase());
+    return words.filter((word) => word.length <= MAX_WORD);
+}
+
+/** Like `searchWords`, but a name made only of common words (`get`, `from`) stands for itself. */
+export function nameWords(name) {
+    const words = searchWords(name);
+    return words.length || !name ? words : String(name).toLowerCase().match(/[\w$]+/g) ?? [];
+}
 
 /**
  * @param {object[]} nodes All nodes of one file.
@@ -39,7 +52,7 @@ export function wordsOfFile(nodes, source) {
         let length = 0;
         const add = (words, weight) => { length += words.length; for (const word of words) weights.set(word, (weights.get(word) ?? 0) + weight); };
         add(pathWords, PATH_WEIGHT);
-        if (!isFile) { add(searchWords(node.name), NAME_WEIGHT); add(searchWords(node.owner), 1); }
+        if (!isFile) { add(nameWords(node.name), NAME_WEIGHT); add(searchWords(node.owner), 1); }
         const keepsOwnLinesOnly = isFile || CONTAINER_KINDS.has(node.kind);
         for (let line = span.start; line <= span.end && line <= lines.length; line++) {
             if (!keepsOwnLinesOnly || innermost[line] === (isFile ? undefined : symbol)) add(lineWords(line), 1);

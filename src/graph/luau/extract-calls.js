@@ -1,4 +1,4 @@
-import { contentHash, fileResidual } from "../../util/id.js";
+import { contentHash } from "../../util/id.js";
 import { enclosingDef } from "../extract/ast.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 import {
@@ -502,6 +502,5 @@ export function extractLuau(rel, rawSource, entry, tsMod) {
         scanLuauCallsAndTypes(tree.rootNode, luauCtx, new Map());
         finalizeLuauRawEdges(luauCtx);
     } finally { tree.delete?.(); }
-    fileNode.body_text = fileResidual(rawSource, nodes.slice(1));
     return { nodes, rawEdges };
 }

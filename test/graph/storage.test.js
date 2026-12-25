@@ -8,7 +8,7 @@ import { buildGraph, checkGraph, Plexer, resolveSymbol } from "../../src/index.j
 import { invalidateGraphCaches, loadGraphCached, statOf } from "../../src/context/graph-store.js";
 import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, deleteAskEmbeddingsByNodeIds, dequantizeInt8ToFloat32, encodeSitesBlob, flushWiringJsonIfDirty, getAllAskEmbeddings, getAskEmbedding, getAskEmbeddingsByNodeIds, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, listHealthRuns, openSqliteStore, prepareArrayStmt, prepareStmt, quantizeFloat32ToInt8, queryAstShingles, queryEdgesBySourcePathFromSqlite, queryIncomingEdgesFromSqlite, queryNodesByIdsFromSqlite, queryNodesByPathFromSqlite, queryOutgoingEdgesFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, upsertAskEmbedding, upsertAskEmbeddingsBatch, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
-import { analyzeGitHistoryUnified } from "../../src/storage/git-history.js";
+import { analyzeGitHistoryUnified, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { extractFile, warmDepthGrammars } from "../../src/graph/extract.js";
 import { extractGeneric, warmGenericGrammars } from "../../src/graph/generic.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
@@ -26,9 +26,8 @@ import { resolveEdges } from "../../src/graph/resolve.js";
 import { isSecretFile, isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
 import { CACHE_DIR, contextDirFor, isSensitivePath as isSensitivePathFromPaths, SENSITIVE_DIR_SEGMENTS } from "../../src/util/paths.js";
 import { ask, buildAskEmbeddingsSync, formatAsk } from "../../src/ask/ask.js";
-import { queryCochangePartners, queryGitCommitHistory, syncGitHistoryIndex } from "../../src/ask/git-history.js";
 import { poolReadBlocksToBudget, readSpans } from "../../src/ask/read-spans.js";
-import { writeAskIndex } from "../../src/ask/write-index.js";
+import { buildSearchIndex } from "../../src/ask/build-index.js";
 import * as contractFacts from "../../src/graph/contract-facts.js";
 import { grepGraph } from "../../src/search/grep.js";
 import { prepareWorktreeDeltaIndex } from "../../src/storage/worktree.js";
@@ -1393,7 +1392,7 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
         });
     });
 
-    it("Finding #10: semantic embedding and writeAskIndex survive vanished source files cleanly", async () => {
+    it("Finding #10: semantic embedding and the search index survive vanished source files cleanly", async () => {
         await withTmpDirAsync("plexer-w1-vanished-", async (root) => {
             mkdirSync(join(root, "src"), { recursive: true });
             const keptPath = join(root, "src", "kept.js");
@@ -1414,20 +1413,14 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
             assert.ok(sem.totalNodes > 0);
             assert.ok(sem.embedded > 0);
 
-            // 2) writeAskIndex with nodes lacking body_text referencing the vanished file must not throw ENOENT
-            const nodesWithoutBody = graph.nodes.map((n) => {
-                const copy = { ...n };
-                delete copy.body_text;
-                return copy;
-            });
-            const strippedGraph = { ...graph, nodes: nodesWithoutBody };
-            const res = writeAskIndex(ctxDir, strippedGraph, { root });
-            assert.equal(res, sqliteStorePath(ctxDir));
-            assert.equal(existsSync(res), true);
+            // 2) Indexing a graph that still names the vanished file must not throw ENOENT
+            buildSearchIndex(ctxDir, graph, { root, docsDigest: "" });
+            assert.equal(ask(root, "keep alive", { source: true }).hits[0]?.title, "keepAlive · function");
+            assert.equal(ask(root, "vanish soon", { source: true }).hits[0]?.title, "vanishSoon · function");
         });
     });
 
-    it("Finding #11 + Q2: buildGraph wires SQLite git history, ask() formats hits cleanly, supports array inPrefix, and evicts syncedHeadCache on cache clear", async () => {
+    it("Finding #11 + Q2: buildGraph wires SQLite git history, ask() accepts several folders, and git history evicts syncedHeadCache on cache clear", async () => {
         await withTmpDirAsync("plexer-w1-git-wired-", async (root) => {
             mkdirSync(join(root, "src", "net"), { recursive: true });
             mkdirSync(join(root, "src", "db"), { recursive: true });
@@ -1445,39 +1438,27 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
                 runGit(root, ["commit", "-m", `update database schema and migration step ${i}`]);
             }
 
-            // Symptom-only wording in commit message (not present in code identifiers)
             writeFileSync(join(root, "src", "net", "socket.js"), "export const MAX_WAIT = 42000;\n");
+            writeFileSync(join(root, "src", "other", "extra.js"), "export const MAX_EXTRA_WAIT = 1;\n");
             runGit(root, ["add", "."]);
             runGit(root, ["commit", "-m", "resolve phantom keepalive hangup race"]);
-
-            writeFileSync(join(root, "src", "other", "extra.js"), "export const EXTRA = 1;\n");
-            runGit(root, ["add", "."]);
-            runGit(root, ["commit", "-m", "fix phantom keepalive hangup in other module"]);
 
             // Build graph ONLY — must automatically populate SQLite git history without manual syncGitHistoryIndex()
             await buildGraph(root);
             const ctxDir = contextDirFor(root);
 
-            // Co-change & commit-history tables are populated by buildGraph
+            // The co-change table is populated by buildGraph
             const partners = queryCochangePartners(ctxDir, ["src/db/schema.js"]);
             assert.equal(partners.length, 1);
             assert.equal(partners[0].file, "src/db/migration.js");
 
-            // Array inPrefix filtering excludes out-of-scope src/other/extra.js
-            const scoped = queryGitCommitHistory(ctxDir, "phantom keepalive hangup", { inPrefix: ["src/net", "src/db"] });
-            assert.equal(scoped.length, 1);
-            assert.equal(scoped[0].file, "src/net/socket.js");
-
-            // ask() enriches exploratory/zero-hit queries with well-formed title + snippet
-            const askRes = ask(root, "phantom keepalive hangup", { in: ["src/net", "src/db"] });
-            const gitHit = askRes.hits.find((h) => h.gitHistoryMatch);
-            assert.ok(gitHit, "expected gitHistoryMatch hit from ask()");
-            assert.equal(gitHit.file, "src/net/socket.js");
-            assert.ok(gitHit.title && !gitHit.title.includes("undefined"), `invalid hit title: ${gitHit.title}`);
-            assert.match(gitHit.snippet, /git: resolve phantom keepalive hangup race/);
-            const rendered = formatAsk(askRes);
-            assert.doesNotMatch(rendered, /\bundefined\b/);
-            assert.match(rendered, /resolve phantom keepalive hangup race/);
+            // Several folders exclude out-of-scope src/other/extra.js
+            assert.ok(ask(root, "max wait schema").hits.some((h) => h.pointer.startsWith("src/other/")));
+            const askRes = ask(root, "max wait schema", { in: ["src/net", "src/db"] });
+            const files = new Set(askRes.hits.map((h) => h.pointer.split(":")[0]));
+            assert.ok(files.has("src/net/socket.js") && files.has("src/db/schema.js"), [...files].join(", "));
+            assert.equal([...files].some((file) => file.startsWith("src/other/")), false);
+            assert.doesNotMatch(formatAsk(askRes), /\bundefined\b/);
 
             // Evicting caches via invalidateGraphCaches clears syncedHeadCache so recreated DB rebuilds tables at same HEAD
             invalidateGraphCaches(ctxDir);
@@ -1485,47 +1466,18 @@ describe("Worker 1 Review Fixes — Graph, Storage, Retrieval & Security Path Un
             const rebuilt = syncGitHistoryIndex(root, ctxDir);
             assert.equal(rebuilt.available, true);
             assert.equal(rebuilt.cached, false, "must rebuild after invalidateGraphCaches + DB recreation at same HEAD");
-            assert.ok(queryGitCommitHistory(ctxDir, "phantom keepalive hangup").length >= 1);
+            assert.equal(queryCochangePartners(ctxDir, ["src/db/schema.js"]).length, 1);
 
             // Legacy src/util/git-history.js exported API remains intact
             const legacy = analyzeGitHistory(root, ctxDir);
-            assert.ok(legacy.commitsScanned >= 5);
+            assert.ok(legacy.commitsScanned >= 4);
             const untouched = untouchedCoChanges(["src/db/schema.js"], legacy);
             assert.ok(Array.isArray(untouched));
         });
     });
 
-    it("Finding #20: parallel worker ask chunks use 0o700 private dir + 0o600 wx mode, and grepGraph blocks parent-dir symlink swaps", async () => {
-        // 1) Worker ask chunks in private 0o700 directory (and verify extract-worker uses "wx", 0o600)
-        const workerSrc = readFileSync(join(REPO_ROOT, "src", "graph", "extract-worker.js"), "utf8");
-        assert.match(workerSrc, /openSync\(askChunkPath,\s*"wx",\s*0o600\)/);
-
-        await withTmpDirAsync("plexer-w1-worker-chunks-", async (root) => {
-            mkdirSync(join(root, "src"), { recursive: true });
-            for (let i = 0; i < 72; i++) {
-                writeFileSync(join(root, "src", `mod${i}.js`), `export function fn${i}(x) { return x + ${i}; }\n`);
-            }
-            const prevWorkers = process.env.PLEXER_WORKERS;
-            const prevNoWorkers = process.env.PLEXER_NO_WORKERS;
-            process.env.PLEXER_WORKERS = "2";
-            delete process.env.PLEXER_NO_WORKERS;
-            try {
-                const res = await buildGraph(root);
-                assert.ok(res.files >= 72);
-                const chunkDir = join(contextDirFor(root), CACHE_DIR, "worker-chunks");
-                assert.equal(existsSync(chunkDir), true, "expected private worker-chunks directory under <outDir>/.cache");
-                if (process.platform !== "win32") {
-                    assert.equal(statSync(chunkDir).mode & 0o777, 0o700, "worker-chunks dir must be 0o700");
-                }
-            } finally {
-                if (prevWorkers === undefined) delete process.env.PLEXER_WORKERS;
-                else process.env.PLEXER_WORKERS = prevWorkers;
-                if (prevNoWorkers === undefined) delete process.env.PLEXER_NO_WORKERS;
-                else process.env.PLEXER_NO_WORKERS = prevNoWorkers;
-            }
-        });
-
-        // 2) grepGraph safe-path cache blocks parent directory symlink swap on long-lived graph
+    it("Finding #20: grepGraph blocks parent-dir symlink swaps", async () => {
+        // grepGraph safe-path cache blocks parent directory symlink swap on long-lived graph
         if (process.platform !== "win32") {
             await withTmpDirAsync("plexer-w1-grep-symlink-", async (outer) => {
                 const repo = join(outer, "repo");

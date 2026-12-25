@@ -1,17 +1,16 @@
 /**
  * CLI wiring for `plexer callers` and its `--direction` / `--depth` flags.
  */
-import { statSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import { loadAskIndexCached, queryAskPostings } from "../ask/index-file.js";
+import { resolve } from "node:path";
+import { filesWithName } from "../ask/search-index.js";
 import { suggestNearTargets } from "../ask/text-helpers.js";
-import { tokenize } from "../ask/tokenize.js";
+import { openSqliteStore } from "../storage/sqlite-store.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { isArtifactNode, resolveSymbol } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
-import { isTestPath, pushMap } from "../util/paths.js";
+import { isGeneratedPath, isTestPath, pushMap } from "../util/paths.js";
 import {
     escapeRegExp, fileReader, fmtLine, isSpanCovered, mergeSpan,
     needlesForName, readSessionState, referenceLines, spanRange, writeSessionState,
@@ -24,7 +23,6 @@ const DEFAULT_DEPTH = 1;
 const MAX_SUBJECT_SOURCE_LINES = 50;
 const MAX_SHORT_CALLER_LINES = 30;
 const MAX_SOURCE_CALLERS = 12;
-const MAX_ASK_INDEXED_BODY_CHARS = 5000;
 
 const headerOf = (n) => (n.span ? `${n.name} · ${n.kind} · ${n.path}:${n.span}` : `${n.name} · ${n.kind}`);
 const leafOf = (name) => String(name ?? "").split(/[.:#]/).pop() ?? "";
@@ -197,88 +195,11 @@ function findSmallestEnclosing(candidates, ln, excludeId = null) {
     return best?.node ?? null;
 }
 
-function filterScanFilesBySqlitePostings(candidateFiles, leafToks, contextDir) {
-    const res = queryAskPostings(contextDir, { sig: leafToks, summary: leafToks, body: leafToks, exact_ident: leafToks, literals: leafToks });
-    if (!res) return null;
-    let matchedDocIds = null;
-    for (const tok of leafToks) {
-        const tokIds = new Set();
-        for (const ch of ["sig", "summary", "body", "exact_ident", "literals"]) {
-            for (const [docId] of res.postings?.[ch]?.get(tok) ?? []) tokIds.add(docId);
-        }
-        if (matchedDocIds === null) matchedDocIds = tokIds;
-        else for (const id of matchedDocIds) if (!tokIds.has(id)) matchedDocIds.delete(id);
-        if (!matchedDocIds.size) return [];
-    }
-    const allowedPaths = new Set();
-    for (const docId of matchedDocIds ?? []) {
-        const p = res.docs?.get(docId)?.path;
-        if (p) allowedPaths.add(p);
-    }
-    return candidateFiles.filter((f) => allowedPaths.has(f.path));
-}
-
-function hasLargeSymbolBodyInFile(fn, byPath, read, repoRoot) {
-    if (!read) return false;
-    if (typeof fn?.chars === "number" && Number.isFinite(fn.chars) && fn.chars <= MAX_ASK_INDEXED_BODY_CHARS)
-        return false;
-    if (repoRoot) {
-        try {
-            if (statSync(isAbsolute(fn.path) ? fn.path : join(repoRoot, fn.path)).size <= MAX_ASK_INDEXED_BODY_CHARS)
-                return false;
-        }
-        catch { return false; }
-    }
-    const lines = read(fn.path);
-    if (!lines?.length) return false;
-    const syms = byPath?.get(fn.path);
-    const ranges = syms?.length ? syms.map((s) => [Math.max(1, s.start) - 1, Math.min(lines.length, s.end)]) : [[0, lines.length]];
-    for (const [lo, hi] of ranges) {
-        let chars = 0;
-        for (let i = lo; i < hi; i++) {
-            chars += (lines[i]?.length ?? 0) + 1;
-            if (chars > MAX_ASK_INDEXED_BODY_CHARS) return true;
-        }
-    }
-    return false;
-}
-
-function docMatchesAllTokens(doc, hydratedDoc, leafToks) {
-    const channels = [
-        hydratedDoc?.body ?? new Set((doc.body ?? []).map((p) => p[0])),
-        hydratedDoc?.name ?? new Set((doc.name ?? []).map((p) => p[0])),
-        hydratedDoc?.sig ?? new Set((doc.sig ?? []).map((p) => p[0])),
-        hydratedDoc?.summary ?? new Set((doc.summary ?? []).map((p) => p[0])),
-        hydratedDoc?.exactIdent ?? new Set((doc.exact_ident ?? doc.exactIdent ?? []).map((p) => p[0])),
-        hydratedDoc?.literals ?? new Set((doc.literals ?? []).map((p) => p[0])),
-    ];
-    return leafToks.every((t) => channels.some((c) => c.has(t)));
-}
-
-function filterScanFilesByAskIndex(candidateFiles, leaf, graph, contextDir, preloadedAskIdx, byPath, read, rootOverride = null) {
-    if (candidateFiles.length <= 15 || !contextDir) return candidateFiles;
-    const leafToks = tokenize(leaf);
-    if (!leafToks.length) return candidateFiles;
-    const repoRoot = rootOverride || graph?.repoRoot || null;
-    if (preloadedAskIdx == null) {
-        const sqliteMatch = filterScanFilesBySqlitePostings(candidateFiles, leafToks, contextDir);
-        if (sqliteMatch !== null) {
-            const matchedSet = new Set(sqliteMatch.map((f) => f.path));
-            return candidateFiles.filter((f) => matchedSet.has(f.path) || hasLargeSymbolBodyInFile(f, byPath, read, repoRoot));
-        }
-    }
-    const rawIdx = preloadedAskIdx ?? loadAskIndexCached(contextDir);
-    if (!Array.isArray(rawIdx?.docs)) return candidateFiles;
-    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
-    const hydratedById = rawIdx._hydrated?.byId;
-    const allowedPaths = new Set();
-    for (const doc of rawIdx.docs) {
-        if (docMatchesAllTokens(doc, hydratedById?.get(doc.id), leafToks)) {
-            const p = byId.get(doc.id)?.path;
-            if (p) allowedPaths.add(p);
-        }
-    }
-    return candidateFiles.filter((f) => allowedPaths.has(f.path) || hasLargeSymbolBodyInFile(f, byPath, read, repoRoot));
+/** Leaves out files that the word index knows do not use the name. The index holds no text of generated files. */
+export function filesUsingName(files, name, contextDir) {
+    if (files.length <= 15 || !contextDir) return files;
+    const using = filesWithName(openSqliteStore(contextDir, { create: false, readOnly: true }), name);
+    return using ? files.filter(({ path }) => using.has(path) || isGeneratedPath(path)) : files;
 }
 
 function scanReceiverCallSites(filesToScan, ctx) {
@@ -326,7 +247,7 @@ function scanReceiverCallSites(filesToScan, ctx) {
         : { sites: sites.slice(0, 16), truncated, scannedFiles: ctx.scannedFiles };
 }
 
-function collectUnlinkedReceiverCallSites(graph, symbol, hits, direction, read, contextDir = null, preloadedAskIdx = undefined, rootOverride = null) {
+function collectUnlinkedReceiverCallSites(graph, symbol, hits, direction, read, contextDir = null) {
     if (direction !== "in" || !Array.isArray(graph?.nodes) || !symbol || symbol.kind === "file")
         return { sites: [], truncated: false };
     const rawName = String(symbol.name ?? "");
@@ -351,7 +272,7 @@ function collectUnlinkedReceiverCallSites(graph, symbol, hits, direction, read, 
     else {
         for (const e of graph.edges ?? []) if (e.relation === "calls" && homonymIds.has(e.target)) alreadyLinkedCallerIds.add(e.source);
     }
-    const filesToScan = filterScanFilesByAskIndex(candidateFiles, leaf, graph, contextDir, preloadedAskIdx, spansByPath, read, rootOverride);
+    const filesToScan = filesUsingName(candidateFiles, leaf, contextDir);
     return scanReceiverCallSites(filesToScan, {
         symbol, leaf, byPath: spansByPath, alreadyLinkedCallerIds, homonymIds, read, scannedFiles: candidateFiles.length,
     });
@@ -448,7 +369,7 @@ function appendHitMatchLines(ctx) {
 
 export function renderMatchBlock(symbol, hits, direction, showDepth, candidateCount, read, opts = {}) {
     const testLinks = opts.testLinks ?? (opts.graph ? linkTestsForGraph(opts.graph) : null);
-    const unlinked = opts.unlinked ?? (opts.graph ? collectUnlinkedReceiverCallSites(opts.graph, symbol, hits, direction, read, opts.contextDir, opts.askIndex, opts.root ?? null) : null);
+    const unlinked = opts.unlinked ?? (opts.graph ? collectUnlinkedReceiverCallSites(opts.graph, symbol, hits, direction, read, opts.contextDir) : null);
     const artifactLinks = opts.links && opts.graph ? collectSymbolArtifactLinks(opts.graph, symbol, direction) : null;
     const seenSourceIds = opts.seenSourceIds ?? new Set();
     const sourceBudget = opts.sourceBudget ?? { bytes: 0, maxBytes: 5400 };
@@ -587,7 +508,7 @@ function formatCallersJsonPayload(queries, allResults, ctx) {
         matches: allResults.map((r) => {
             const m = { symbol: symbolJson(r.symbol), hits: r.hits.map(hitJson) };
             if (r.hits.truncated) m.truncated = true;
-            const unlinked = collectUnlinkedReceiverCallSites(graph, r.symbol, r.hits, direction, read, contextDir, undefined, root);
+            const unlinked = collectUnlinkedReceiverCallSites(graph, r.symbol, r.hits, direction, read, contextDir);
             if (unlinked.sites.length) m.unlinkedCallSites = unlinked.sites;
             if (opts.links) {
                 const links = collectSymbolArtifactLinks(graph, r.symbol, direction);

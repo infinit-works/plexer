@@ -154,3 +154,6 @@ export function suggestNearTargets(graph, query, inPrefix, max = 3) {
     }
     return suggestClosestSymbols(q, scoped, { max });
 }
+
+/** A fence longer than any run of backticks in the code. */
+export const markdownFence = (code) => "`".repeat(Math.max(2, ...(String(code ?? "").match(/`{3,}/g) ?? []).map((run) => run.length)) + 1);

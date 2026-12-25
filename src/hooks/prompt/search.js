@@ -1,5 +1,5 @@
 import { ask as runAsk } from '../../ask/ask.js';
-import { queryCochangePartners } from '../../ask/git-history.js';
+import { queryCochangePartners } from '../../storage/git-history.js';
 import { loadGraphCached } from '../../context/graph-store.js';
 import { scopeOf, scopesOfGraph } from '../../context/scopes.js';
 import { nearestPlexerRoot } from '../../graph/root.js';
@@ -10,9 +10,8 @@ import { isContextEdge } from '../../util/graph-types.js';
 import { contextDirFor, isTestPath } from '../../util/paths.js';
 import { readStats } from '../../util/state.js';
 import { collectCoupledArtifacts } from '../engine/drift-links.js';
-import { detectPromptIntent } from './intent.js';
-import { distillPromptQueries } from './distill.js';
-import { countHitSubsystemDirs, enforceMergedHitsBudget, mergeMultiQueryHits, resolveHookBudgets } from './budget.js';
+import { cleanPromptBoilerplate, detectPromptIntent } from './intent.js';
+import { resolveHookBudgets } from './budget.js';
 
 const NON_CODE_FILE_EXT_RE = /\.(?:md|mdx|rst|adoc|txt|json|ya?ml|toml|ini|cfg|conf|lock|svg|png|jpe?g|gif|webp|ico|pdf|csv|html?|css|scss|less)$/i;
 
@@ -151,51 +150,17 @@ export function computeCoEditPointers(ctxDir, graph, hits) {
     return pointers.slice(0, 4);
 }
 
-function runScopedPromptQueries(root, contextDir, queries, intent, scope, opts = {}) {
-    if (readWorkspace(root, contextDir)) return federateAsk(root, contextDir, queries[0], { limit: 3, source: true, in: scope ?? undefined });
+function findContext(root, contextDir, prompt, intent, scope, opts = {}) {
+    if (readWorkspace(root, contextDir)) return federateAsk(root, contextDir, prompt, { limit: 3, source: true, in: scope ?? undefined });
     const budgets = resolveHookBudgets(opts);
-    const baseOpts = {
+    const found = runAsk(root, prompt, {
         source: true, wantsCallSites: intent.wantsCallSites, editEnvelope: intent.editEnvelope,
         ...(opts?.antiDoublePay !== undefined ? { antiDoublePay: opts.antiDoublePay } : {}),
-        includeRankingMetadata: false, contextDir, in: scope ?? undefined,
-    };
-    if (queries.length === 1) {
-        const single = runAsk(root, queries[0], {
-            ...baseOpts, limit: 4, maxHitsToInline: budgets.singleQueryInline,
-            maxSourceBytes: intent.editEnvelope ? budgets.editSingleHitBytes : budgets.qaSingleHitBytes,
-            suppressExploratorySource: !intent.editEnvelope && !opts?.planMode,
-        });
-        if (single) { single.isEditPrompt = intent.editEnvelope; single.wantsCallSites = Boolean(intent.wantsCallSites); }
-        return single;
-    }
-    const seen = new Set();
-    const results = queries.map((q, qIdx) => {
-        const maxSourceBytes = intent.editEnvelope ? budgets.editMultiHitBytes
-            : (intent.wantsCallSites ? (qIdx === 0 ? budgets.qaMultiHitBytes + 1100 : 2600)
-                : (queries.length >= 3 ? Math.min(budgets.qaMultiHitBytes, Math.max(850, Math.floor((budgets.qaMergedBytes * 0.9) / queries.length))) : budgets.qaMultiHitBytes));
-        const r = runAsk(root, q, {
-            ...baseOpts, limit: 3, subQueryIndex: qIdx, seenPointers: seen, maxSourceBytes,
-            maxHitsToInline: (qIdx === 0 && !intent.editEnvelope && intent.wantsCallSites) ? 2 : Math.max(1, budgets.multiQueryInline),
-        });
-        if (r?.hits?.[0]) r.hits[0].subQueryTopHit = true;
-        return r;
+        contextDir, in: scope ?? undefined, limit: 4, maxHitsToInline: budgets.singleQueryInline,
+        maxSourceBytes: intent.editEnvelope ? budgets.editSingleHitBytes : budgets.qaSingleHitBytes,
+        suppressExploratorySource: !intent.editEnvelope && !opts?.planMode,
     });
-    const mergedHits = mergeMultiQueryHits(results, intent.editEnvelope);
-    enforceMergedHitsBudget(mergedHits, intent, queries.length, budgets);
-    const topHits = mergedHits.slice(0, queries.length >= 4 ? 5 : 4);
-    const fileQueryCount = new Map();
-    for (const r of results) for (const f of new Set((r?.hits ?? []).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean))) fileQueryCount.set(f, (fileQueryCount.get(f) ?? 0) + 1);
-    const multiQueryFiles = [...fileQueryCount.entries()].filter(([, c]) => c >= 2).map(([f]) => f);
-    const highSub = results.filter((r) => r?.confidenceTier === 'high').length;
-    const maxStrong = Math.max(0, ...results.map((r) => r?.coverageStrong ?? 0));
-    const confidenceTier = (countHitSubsystemDirs(topHits) >= 3 && !topHits.some((h) => h.pinned) ? (highSub >= 2 || (highSub >= 1 && maxStrong >= 0.30)) : highSub >= 1) ? 'high' : 'exploratory';
-    return {
-        query: queries.join(' ; '), mode: 'lexical', hits: topHits, isEditPrompt: intent.editEnvelope,
-        wantsCallSites: Boolean(intent.wantsCallSites), multiQuery: true, queryCount: queries.length, confidenceTier,
-        allFiles: [...new Set([...results.map((r) => (r?.hits?.[0]?.pointer ?? '').split(':')[0]).filter(Boolean), ...topHits.filter((h) => h.code || !h.title?.includes(' · type')).map((h) => (h.pointer ?? '').split(':')[0]).filter(Boolean), ...multiQueryFiles])],
-        coverage: Math.max(...results.map((r) => r?.coverage ?? 0)),
-        coverageStrong: maxStrong,
-    };
+    return Object.assign(found, { isEditPrompt: intent.editEnvelope, wantsCallSites: Boolean(intent.wantsCallSites) });
 }
 
 export function qualifyBareMethodHits(graph, hits) {
@@ -287,11 +252,11 @@ export function searchPromptContext(dir, prompt, opts = {}) {
     } catch { /* ignore */ }
     try {
         const intent = detectPromptIntent(prompt, opts);
-        const queries = distillPromptQueries(root, contextDir, prompt);
-        let chosen = runScopedPromptQueries(root, contextDir, queries, intent, scopeHint, opts);
+        const question = cleanPromptBoilerplate(prompt) || prompt;
+        let chosen = findContext(root, contextDir, question, intent, scopeHint, opts);
         const actionable = Boolean(chosen?.hits?.length && ((chosen.coverageStrong ?? 0) >= 0.15 || chosen.confidenceTier === 'high' || (chosen.hits[0]?.code && (chosen.hits[0].score ?? 0) >= 0.35)));
         if (scopeHint && !actionable) {
-            const unscoped = runScopedPromptQueries(root, contextDir, queries, intent, null, opts);
+            const unscoped = findContext(root, contextDir, question, intent, null, opts);
             const uS = unscoped?.coverageStrong ?? 0, sS = chosen?.coverageStrong ?? 0;
             if (unscoped?.hits?.length && (!chosen?.hits?.length || uS > sS || (uS === sS && (unscoped.coverage ?? 0) > (chosen.coverage ?? 0)))) chosen = unscoped;
         }

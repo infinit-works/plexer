@@ -3,16 +3,14 @@ import { resolve } from "node:path";
 import { loadGraphCached, registerGraphCacheClearer } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import {
-    deleteAskEmbeddingsByNodeIds, getAllAskEmbeddings, getSqliteMeta, openSqliteStore, quantizeFloat32ToInt8,
+    deleteAskEmbeddingsByNodeIds, getAllAskEmbeddings, getSqliteMeta, openSqliteStore, prepareStmt, quantizeFloat32ToInt8,
     sameWalRevision, sqliteWalRevision, upsertAskEmbeddingsBatch, withSqliteTransaction,
 } from "../storage/sqlite-store.js";
 import { tryRealpath } from "../util/fs.js";
-import { contentHash, searchBody } from "../util/id.js";
+import { contentHash } from "../util/id.js";
 import { pathUnderPrefix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { resolveSafeRepoFile, spanRange } from "../util/spans.js";
-import { fetchAskDocRows } from "./ask-cache.js";
-import { RRF_K } from "./fuse.js";
 import { stemToken, tokenize, tokenizeExact } from "./tokenize.js";
 
 export const DEFAULT_SEMANTIC_MODEL = "plexer-subword-v1";
@@ -264,7 +262,6 @@ const emptyBuildSummary = (model, dim) => ({
 
 function buildNodeEmbeddingText(n, rootCtx, fileLineCache) {
     const base = `${n.name ?? ""} ${n.path ?? ""} ${n.signature ?? ""} ${n.summary ?? ""}`.trim();
-    if (typeof n.body_text === "string" && n.body_text) return `${base}\n${n.body_text.slice(0, 1800)}`;
     if (!rootCtx?.absRoot || !n.path || !n.span) return base;
     let lines = fileLineCache.get(n.path);
     if (lines === undefined) {
@@ -282,7 +279,7 @@ function buildNodeEmbeddingText(n, rootCtx, fileLineCache) {
         fileLineCache.set(n.path, lines);
     }
     const sr = lines ? spanRange(n.span) : null;
-    return sr ? `${base}\n${searchBody(lines.slice(Math.max(0, sr.start - 1), Math.min(lines.length, sr.end)).join("\n"), 1800)}`.trim() : base;
+    return sr ? `${base}\n${lines.slice(Math.max(0, sr.start - 1), sr.end).join(" ").replace(/\s+/g, " ").trim().slice(0, 1800)}`.trim() : base;
 }
 
 function prepareEmbeddingBuild(dir, opts, requestedModel) {
@@ -293,17 +290,13 @@ function prepareEmbeddingBuild(dir, opts, requestedModel) {
     if (!nodes.length) return { outDir, nodes, store: null };
     const store = openSqliteStore(outDir, { create: true });
     const version = getSqliteMeta(store, "graph_version");
-    const { rows, isArray } = fetchAskDocRows(store, "SELECT node_id, model, body_hash, dim FROM ask_embeddings", null);
+    const rows = prepareStmt(store, "SELECT node_id AS nodeId, model, body_hash AS bodyHash, dim FROM ask_embeddings").all();
     let existingDim = opts.dim ?? (requestedModel === DEFAULT_SEMANTIC_MODEL && !opts.embedFn && !opts.semanticEndpoint ? DEFAULT_SEMANTIC_DIM : null);
     const existing = new Map();
     const allExistingIds = new Set();
-    for (const r of rows) {
-        const nodeId = isArray ? r[0] : r.node_id;
-        const model = isArray ? r[1] : r.model;
-        const bodyHash = isArray ? r[2] : r.body_hash;
+    for (const { nodeId, model, bodyHash, dim } of rows) {
         allExistingIds.add(nodeId);
         if (model !== requestedModel) continue;
-        const dim = isArray ? r[3] : r.dim;
         existingDim ??= dim;
         if (dim === existingDim) existing.set(nodeId, bodyHash);
     }
@@ -473,33 +466,4 @@ export function querySemanticCandidates(dir, outDir, query, graph, opts = {}) {
         scored.push({ id: r.nodeId, sim, model: r.model });
     }
     return scored.sort((a, b) => b.sim - a.sim || a.id.localeCompare(b.id)).slice(0, opts.semanticTopK ?? 48);
-}
-
-export function fuseLexicalAndSemanticCandidates(singleCandidates, semanticCandidates, byId, testFactor, opts = {}) {
-    if (!Array.isArray(semanticCandidates) || !semanticCandidates.length) return singleCandidates;
-    const semWeight = Number.isFinite(opts.semanticWeight) ? opts.semanticWeight : 0.45;
-    const inPrefix = opts.inPrefix ?? null;
-    const sortedLex = [...singleCandidates].sort((a, b) => b.baseline - a.baseline || a.id.localeCompare(b.id));
-    const candIds = new Set(sortedLex.map((c) => c.id));
-    const semInfo = new Map();
-    for (const s of semanticCandidates) {
-        if (inPrefix) {
-            const sn = byId?.get(s.id);
-            if (!sn || !pathUnderPrefix(sn.path, inPrefix)) continue;
-        }
-        if (!semInfo.has(s.id)) semInfo.set(s.id, { rank: semInfo.size + 1, sim: s.sim });
-    }
-    const out = sortedLex.map((c) => {
-        const info = semInfo.get(c.id);
-        return { ...c, semantic: info?.sim ?? 0, baseline: c.baseline * (1 + (info ? semWeight * ((RRF_K + 1) / (RRF_K + info.rank)) * 0.55 : 0)) };
-    });
-    const rescueMinSim = opts.semanticRescueMinSim ?? 0.36;
-    for (const [id, { rank, sim }] of semInfo) {
-        const n = !candIds.has(id) && sim >= rescueMinSim ? byId.get(id) : null;
-        if (!n) continue;
-        const rankFactor = testFactor ? testFactor(n.path, n) : 1;
-        const baseline = Math.min(0.62, sim * semWeight * ((RRF_K + 1) / (RRF_K + rank)) * 1.15) * rankFactor;
-        if (baseline > 0) out.push({ id, n, lexical: 0, graph: 0, semantic: sim, rankFactor, baseline });
-    }
-    return out;
 }

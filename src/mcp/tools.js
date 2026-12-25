@@ -28,6 +28,7 @@ const MOD_PATHS = {
     readSpans: "../ask/read-spans.js",
     skeleton: "../ask/skeleton.js",
     textHelpers: "../ask/text-helpers.js",
+    explore: "../graph/explore.js",
     traverse: "../graph/traverse.js",
     traverseCli: "../graph/traverse-cli.js",
     testLinks: "../context/test-links.js",
@@ -75,7 +76,10 @@ const mkTool = (name, description, properties, required = null, annotations = RE
 });
 
 export const TOOLS = [
-    mkTool("plexer_find_code", "Rank repo symbols with <n>: source.", {
+    mkTool("plexer_explore", "Start here. How X works, how X reaches Y, or everything about one symbol: source, call paths, further places.", {
+        query: prop("string", "question or symbol names"), dir: STR,
+    }, ["query"]),
+    mkTool("plexer_find_code", "Short ranked list of symbols with <n>: source.", {
         query: prop(null, 'query, ";"-split, or string[]'), limit: NUM,
         full: prop("boolean", "80L/hit"), in: prop("string", "path prefix"), dir: STR,
     }, ["query"]),
@@ -114,7 +118,7 @@ export const TOOLS = [
 
 const MAX_BATCH_OPS = 12;
 export const CODE_MODE_TOOLS = [
-    mkTool("plexer_batch", "Batch reads within 14 KB. Use {op,...args}: ask(query), read/view(spans: ['file:sym','file:L1-L9']), skeleton(file), callers/callees(symbol), trace(target), grep(pattern), map, blast, dossier, health, freshness.", {
+    mkTool("plexer_batch", "Batch reads within 14 KB. Use {op,...args}: explore(query), ask(query), read/view(spans: ['file:sym','file:L1-L9']), skeleton(file), callers/callees(symbol), trace(target), grep(pattern), map, blast, dossier, health, freshness.", {
         ops: prop("array", null, { minItems: 1, maxItems: MAX_BATCH_OPS, items: { type: "object" } }), dir: STR,
     }, ["ops"]),
     mkTool("plexer_edit", "AST-guarded patch, rename, or move.", {
@@ -676,6 +680,7 @@ async function singleEdit(root, args, dirOverride, seenSpans = null) {
 }
 
 const SINGLE_BATCH_OP_TO_TOOL = {
+    explore: "plexer_explore",
     ask: "plexer_find_code", find: "plexer_find_code", read: "plexer_read", view: "plexer_read",
     skeleton: "plexer_file_api", callers: "plexer_trace_calls", callees: "plexer_trace_calls",
     trace: "plexer_trace",
@@ -684,6 +689,10 @@ const SINGLE_BATCH_OP_TO_TOOL = {
 };
 
 const SINGLE_TOOL_HANDLERS = {
+    plexer_explore: async (root, args, dirOverride) => {
+        const { explore } = await importMod("explore"), result = explore(root, args.query, { contextDir: dirOverride });
+        return { text: capMcpText(result.text, MCP_HARD_MAX_BYTES), isError: !result.ok };
+    },
     plexer_find_code: async (root, args, dirOverride, seenSpans) => {
         const { ask } = await importMod("ask");
         return runAskBatch(root, args, seenSpans, (q, opts) => ask(root, q, { contextDir: dirOverride, ...opts }), { mcpMode: true });

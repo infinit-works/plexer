@@ -2,8 +2,7 @@
 import { scopeLabel } from "../context/scopes.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { plural } from "../util/spans.js";
-import { markdownFence } from "./ask-cache.js";
-import { isRedundantSnippet, isRepeatedCaller } from "./text-helpers.js";
+import { isRedundantSnippet, isRepeatedCaller, markdownFence } from "./text-helpers.js";
 
 function filterDisplayRelated(h) {
     if (!h.related?.length) return [];

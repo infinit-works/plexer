@@ -238,7 +238,7 @@ function collectTemplateMarkupEdges(root, rel, scriptSyms, rawEdges, importedByN
 
 export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const langSpec = typeof lang === "string" ? CONTAINER_LANGS.find((l) => l.name === lang) : lang;
-    const nodes = [], rawEdges = [], residuals = [], warnings = [], parseMeta = {};
+    const nodes = [], rawEdges = [], warnings = [], parseMeta = {};
     const language = langSpec ? loaded.get(langSpec.name) : null;
     if (langSpec && !language) warnings.push(`container grammar not warmed: ${langSpec.name}`);
     const root = language ? parseWasm(language, source, parseMeta) : null;
@@ -256,8 +256,7 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
                 }
                 for (const [k, v] of blockImports) if (!templateImports.has(k)) templateImports.set(k, v);
                 if (inner?.warning) warnings.push(inner.warning);
-                const [scriptFile, ...symbols] = inner.nodes, shift = body.startPosition.row, renamed = new Map();
-                if (scriptFile?.body_text) residuals.push(scriptFile.body_text);
+                const [, ...symbols] = inner.nodes, shift = body.startPosition.row, renamed = new Map();
                 for (const node of symbols) {
                     const id = mintId(node.id, minted);
                     if (id !== node.id) renamed.set(node.id, id);
@@ -283,7 +282,7 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     nodes.unshift({
         id: rel, name: rel.split("/").pop() ?? rel, kind: "file", path: rel, span: `L1-L${Math.max(1, source.split("\n").length)}`,
         signature: null, exported: true, origin: "ast", body_hash: contentHash(source), chars: source.length,
-        body_text: residuals.join("\n"), summary_state: "pending", summary: null, crux: null,
+        summary_state: "pending", summary: null, crux: null,
     });
     return { nodes, rawEdges, ...(warnings.length ? { warning: warnings[0] } : {}) };
 }

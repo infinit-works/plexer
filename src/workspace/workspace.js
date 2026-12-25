@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { assertCacheTarget, removeCacheFiles } from "../util/cache-target.js";
 import { contextDirFor, wiringPath } from "../context/node-file.js";
 import { loadGraphCached } from "../context/graph-store.js";
+import { explore } from "../graph/explore.js";
 import { buildRepoMap, formatRepoMap } from "../graph/map.js";
 import { discoverWorkspaceChildren } from "../graph/scope-discovery.js";
 import { hitJson, looseNoteFor, renderMatchBlock, symbolJson } from "../graph/traverse-cli.js";
@@ -10,11 +11,9 @@ import { resolveSymbol } from "../context/symbol-query.js";
 import { edgeWalk, parseWalkDepth } from "../graph/traverse.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { sqliteHasGraph } from "../storage/sqlite-store.js";
-import { ask, readSpans, sameHit, skeleton } from "../ask/ask.js";
+import { ask, readSpans, skeleton } from "../ask/ask.js";
 import { getReadSnapshot } from "../ask/read-delta.js";
 import { poolReadBlocksToBudget } from "../ask/read-spans.js";
-import { roundRobinQueues } from "../ask/file-selection.js";
-import { fuseScopes, STRONG_FLOOR, HIGH_FLOOR } from "../ask/fuse.js";
 import { grepGraph } from "../search/grep.js";
 import { fileReader } from "../util/spans.js";
 import { normalizePathPrefix } from "../util/paths.js";
@@ -153,111 +152,51 @@ export function forEachScopedRepo(repos, missing, rawIn, fn) {
     return scope;
 }
 
+/** Asks every repository and merges the answers. A repository that matches more of the question comes first. */
 export function federateAskRepos(repos, missing, query, opts = {}, { contextDir, includeRepoMeta = false } = {}) {
-    const limit = opts.limit ?? 8;
-    const multiRoot = repos.length + missing.length > 1;
-    const federatedRepos = repos.map((r) => r.label);
-    if (includeRepoMeta && repos.length === 0) {
-        return { query, mode: "empty", hits: [], multiRoot, federatedRepos, note: "no built graphs found for workspace — run `plexer build` in its folders" };
-    }
-    const runs = [];
-    const scope = forEachScopedRepo(repos, missing, opts.in, ({ label, dir }, cs) => {
-        const r = ask(dir, query, {
-            ...opts, seenPointers: undefined, contextDir,
-            limit: Math.max(limit * 4, 20), source: opts.source, full: opts.full, graphRank: opts.graphRank,
-            in: cs.childIn, fileFirst: false, fileComplement: true, includeRankingMetadata: true,
-        });
-        if (r.hits.length === 0) return;
-        const topGroup = r.ranking?.groups[0];
-        runs.push({
-            child: label, dir, res: r, hits: r.hits, ranking: r.ranking,
-            coverage: topGroup?.coverage ?? r.coverage ?? 0,
-            coverageStrong: topGroup?.coverageStrong ?? r.coverageStrong ?? 0,
-            baselineCoverage: r.ranking?.baselineCoverage ?? r.coverage ?? 0,
-            baselineCoverageStrong: r.ranking?.baselineCoverageStrong ?? r.coverageStrong ?? 0,
-        });
+    const limit = opts.limit ?? 8, multiRoot = repos.length + missing.length > 1, federatedRepos = repos.map(({ label }) => label);
+    const meta = includeRepoMeta ? { multiRoot, federatedRepos } : {};
+    if (includeRepoMeta && !repos.length) return { query, mode: "empty", hits: [], ...meta, note: "no built graphs found for workspace — run `plexer build` in its folders" };
+    const answers = [];
+    const { onlyChild } = forEachScopedRepo(repos, missing, opts.in, ({ label, dir }, { childIn }) => {
+        const answer = ask(dir, query, { ...opts, limit, seenPointers: undefined, contextDir, in: childIn });
+        if (answer.hits.length) answers.push({ label, dir, answer });
     });
+    const isRelevant = ({ answer }) => onlyChild || answer.confidenceTier === "high";
+    const hits = answers.filter(isRelevant).flatMap(({ label, dir, answer }) => answer.hits.map((hit) => ({
+        ...(includeRepoMeta && !multiRoot ? { ...hit, scope: label } : qualifyHit(label, hit, (hit.score ?? 1) * (answer.coverage ?? 1))),
+        ...(includeRepoMeta ? { repoLabel: label, repoDir: dir } : {}),
+    }))).sort((a, b) => b.score - a.score).slice(0, limit);
 
-    const gatedOut = [], survivors = [], baselineSurvivors = [];
-    for (const run of runs) {
-        const baseOk = scope.onlyChild || run.baselineCoverageStrong >= STRONG_FLOOR || run.baselineCoverage >= HIGH_FLOOR;
-        const fileOk = scope.onlyChild || run.coverageStrong >= STRONG_FLOOR || run.coverage >= HIGH_FLOOR;
-        if (baseOk) baselineSurvivors.push(run);
-        if (baseOk || fileOk) survivors.push(run);
-        else gatedOut.push({ scope: run.child, bestId: prefixPointer(run.child, (run.ranking?.groups[0]?.hits[0] ?? run.hits[0]).pointer) });
-    }
-
-    const qHit = (run, hit, score, sc) => {
-        const base = includeRepoMeta && !multiRoot ? { ...hit, score, scope: sc } : qualifyHit(run.child, hit, score, sc);
-        return includeRepoMeta ? { ...base, repoLabel: run.child, repoDir: run.dir } : base;
-    };
-
-    const baseDocs = [], baseBack = new Map();
-    for (const run of baselineSurvivors) {
-        (run.ranking?.baseline ?? run.hits.map((hit, i) => ({ group: `singleton:${i}`, hit }))).forEach((e, i) => {
-            const id = `${run.child} ${i}`;
-            baseDocs.push({ id, scope: e.hit.scope ? `${run.child}/${e.hit.scope}` : run.child, score: e.hit.score });
-            baseBack.set(id, { run, group: `${run.child}\0${e.group}`, hit: e.hit });
-        });
-    }
-    const baseTopRanked = fuseScopes(baseDocs).ranked[0];
-    const baseTopBack = baseTopRanked ? baseBack.get(baseTopRanked.id) : undefined;
-    const baseTop = baseTopRanked && baseTopBack ? qHit(baseTopBack.run, baseTopBack.hit, baseTopRanked.score, baseTopRanked.scope) : undefined;
-
-    const fileDocs = [], fileBack = new Map();
-    for (const run of survivors) {
-        (run.ranking?.groups ?? run.hits.map((hit, i) => ({ key: `singleton:${i}`, hits: [hit], baselineHits: [hit] }))).forEach((g, i) => {
-            if (!g.hits[0]) return;
-            const id = `${run.child} file ${String(i).padStart(8, "0")}`;
-            fileDocs.push({ id, scope: g.hits[0].scope ? `${run.child}/${g.hits[0].scope}` : run.child, score: g.hits[0].score ?? 0 });
-            fileBack.set(id, { key: `${run.child}\0${g.key}`, run, hits: g.hits, baselineHits: g.baselineHits ?? [g.hits[0]] });
-        });
-    }
-    const fileFused = fuseScopes(fileDocs);
-    const rankedGroups = fileFused.ranked.flatMap((rk) => {
-        const g = fileBack.get(rk.id);
-        return g ? [{ ...g, hits: g.hits.map((h) => qHit(g.run, h, rk.score, h.scope ? `${g.run.child}/${h.scope}` : g.run.child)), baselineHits: g.baselineHits.map((h) => qHit(g.run, h, h.score, h.scope ? `${g.run.child}/${h.scope}` : g.run.child)) }] : [];
-    });
-
-    let projected = rankedGroups;
-    if (baseTop && baseTopBack) {
-        const key = baseTopBack.group;
-        const existing = rankedGroups.find((g) => g.key === key);
-        const projScore = existing?.hits[0]?.score ?? baseTop.score;
-        const locked = existing
-            ? { ...existing, hits: [baseTop, ...(existing.baselineHits ?? [baseTop]).filter((h) => !sameHit(h, baseTop)).map((h) => ({ ...h, score: projScore }))] }
-            : { key, run: baseTopBack.run, hits: [baseTop], baselineHits: [baseTop] };
-        projected = [locked, ...rankedGroups.filter((g) => g.key !== key)];
-    }
-
-    const hits = roundRobinQueues(projected.map((g) => g.hits), limit);
-    const note = coverageNote({ loaded: repos, missing });
-    const result = { query, mode: hits.length ? "lexical" : "empty", hits, ...(includeRepoMeta ? { multiRoot, federatedRepos } : {}) };
-    if (includeRepoMeta) {
-        if (survivors.length === 1) {
-            result.confidenceTier = survivors[0].res.confidenceTier;
-            result.coverage = survivors[0].res.coverage;
-            result.coverageStrong = survivors[0].res.coverageStrong;
-        } else {
-            result.confidenceTier = hits.length > 0 ? (survivors.find((s) => s.child === hits[0].repoLabel) ?? survivors[0])?.res?.confidenceTier : "exploratory";
-        }
-    }
+    const result = { query, mode: hits.length ? answers.find(isRelevant).answer.mode : "empty", hits, confidenceTier: hits.length ? "high" : "exploratory", ...meta };
+    for (const key of ["coverage", "coverageStrong"]) result[key] = Math.max(0, ...answers.map(({ answer }) => answer[key] ?? 0));
     if (hits.length) {
-        const federated = [...new Set([...(baseTop?.scope ? [baseTop.scope] : []), ...fileFused.federated])];
-        const fedSet = new Set(federated);
-        result.scopes = { federated, alsoMatched: [...fileFused.alsoMatched, ...gatedOut].filter((m) => !fedSet.has(m.scope)) };
-    } else {
-        result.note = includeRepoMeta
-            ? `no matching nodes across ${repos.length} workspace repo(s)`
-            : `no matching nodes across ${repos.length} workspace repo(s) — try different words, or \`plexer build\` at a child`;
+        const shown = new Set(hits.map(({ scope }) => scope));
+        const others = answers.map(({ label, answer }) => ({ scope: label, bestId: prefixPointer(label, answer.hits[0].pointer) }));
+        result.scopes = { federated: [...shown], alsoMatched: others.filter(({ scope }) => ![...shown].some((name) => name === scope || name.startsWith(`${scope}/`))) };
     }
-    if (note) result.note = result.note ? `${result.note}\n${note}` : note;
-    return result;
+    const nothing = `no matching nodes across ${repos.length} workspace repo(s)${includeRepoMeta ? "" : " — try different words, or `plexer build` at a child"}`;
+    const note = [hits.length ? "" : nothing, coverageNote({ loaded: repos, missing })].filter(Boolean).join("\n");
+    return note ? { ...result, note } : result;
 }
 
 export function federateAsk(root, override, query, opts = {}) {
     const { repos, missing } = listWorkspaceRepos(root, override);
     return federateAskRepos(repos, missing, query, opts);
+}
+
+/** Answers from the repository that matches best and names the others that match too. */
+export function federateExplore(root, override, query, opts = {}) {
+    const { repos } = listWorkspaceRepos(root, override);
+    const answers = repos.map(({ label, dir }) => ({ repo: label, ...explore(dir, query, opts) })).filter(({ ok }) => ok)
+        .sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || Number(b.confident ?? true) - Number(a.confident ?? true) || b.score - a.score);
+    if (!answers.length) {
+        const text = repos.length ? `Nothing in ${repos.length} workspace repos matches "${query}".\n` : "No built graphs in this workspace. Run `plexer build` first.\n";
+        return { ok: false, mode: "empty", query, symbols: [], score: 0, text };
+    }
+    const [best, ...others] = answers, otherRepos = others.filter(({ confident }) => confident ?? true).map(({ repo }) => repo);
+    const elsewhere = otherRepos.length ? `\nAlso matches in: ${otherRepos.join(", ")}. Run explore from that repo to see it.\n` : "";
+    return { workspace: true, ...best, otherRepos, text: `## ${best.repo}/\n${best.text}${elsewhere}` };
 }
 
 export function federateGrepRepos(repos, missing, pattern, opts = {}) {

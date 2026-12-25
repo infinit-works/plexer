@@ -3,7 +3,6 @@ import { describe, it, test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ASK_CHANNELS, bagLen, buildChannelPostings, emptyFieldLens, encodeDocTermsBlob, encodeWorkerAskFile, recordNodeCompoundVocab, recordNodeVocabFromChannels } from "../../src/ask/worker-encode.js";
 import { BREADTH_UNQUOTE, collectBreadthDesc, CONTAINER_DEF_KINDS, enclosingContainerDef, firstBreadthDesc, pushHeritageEdge, resolveBreadthNodeBindings } from "../../src/graph/breadth/shared.js";
 import { collectBindings, goReceiverTypeOf, goReceiverVarOf, phpClosureName, R_ASSIGN_OPS, R_RIGHT_ASSIGN_OPS, resolveRecvFactory, resolveRecvType } from "../../src/graph/extract/bindings.js";
 import { exprContainsRequire, extractAccessChain, extractParamNames, extractStringLiteral, findChunkReturnedFunctionParam, findReturnedTableName, isChunkReturnedFunction, isInitLuau, isInsideChunkReturnedFunction, isInsideNestedFunction, isInsideRequireCall, isLuauAstTypeContext, nodeLine, tableWrapperArg0, unwrapExpr, unwrapFunctionDef, unwrapTableConstructor } from "../../src/graph/luau/ast-utils.js";
@@ -15,7 +14,6 @@ import { contextDirFor } from "../../src/util/paths.js";
 
 /**
  * Focused unit tests for core hub modules and shared utilities:
- *  - src/ask/worker-encode.js
  *  - src/graph/breadth/shared.js
  *  - src/graph/extract/bindings.js
  *  - src/graph/luau/ast-utils.js
@@ -64,164 +62,6 @@ function mkNode(type, opts = {}) {
     }
     return node;
 }
-
-describe("src/ask/worker-encode.js", () => {
-    it("exposes all 8 channels, zeroed fieldLens, and bagLen for Map/Array", () => {
-        assert.equal(ASK_CHANNELS.length, 8);
-        assert.deepEqual(emptyFieldLens(), {
-            name: 0,
-            path: 0,
-            sig: 0,
-            summary: 0,
-            literals: 0,
-            body: 0,
-            stem: 0,
-            exact_ident: 0,
-        });
-        assert.equal(bagLen(new Map([["a", 2], ["b", 3]])), 5);
-        assert.equal(bagLen([["a", 1], ["b", 4]]), 5);
-        assert.equal(bagLen(null), 0);
-    });
-
-    it("records compound vocabulary for basenames, prefixed symbols, and qualified owners", () => {
-        const compounds = new Map();
-        recordNodeCompoundVocab(
-            { kind: "function", path: "src/auth/tokenManager.js", name: "handleRefreshToken", owner: "Session" },
-            compounds,
-        );
-        assert.equal(compounds.get("tokenmanager"), "tokenManager");
-        assert.equal(compounds.get("handlerefreshtoken"), "handleRefreshToken");
-        assert.equal(compounds.get("refreshtoken"), "handleRefreshToken");
-
-        const qual = new Map();
-        recordNodeCompoundVocab(
-            { kind: "method", path: "src/db.js", name: "query", owner: "Storage" },
-            qual,
-        );
-        assert.equal(qual.get("storagquery"), "Storage.query");
-
-        // Owner.method compounds need >= 8 stemmed chars; full stems keep `Command.run` (RA-044)
-        const commandRun = new Map();
-        recordNodeCompoundVocab(
-            { kind: "method", path: "src/cmd.js", name: "run", owner: "Command" },
-            commandRun,
-        );
-        assert.deepEqual([...commandRun], [["commandrun", "Command.run"]]);
-
-        const skippedOwner = new Map();
-        recordNodeCompoundVocab({ kind: "method", path: "src/cmd.js", name: "run", owner: "Cmd" }, skippedOwner);
-        recordNodeCompoundVocab({ kind: "method", path: "src/cmd.js", name: "run", owner: "exports" }, skippedOwner);
-        assert.equal(skippedOwner.size, 0, "short qualified keys and module/exports owners are skipped");
-    });
-
-    it("builds channel postings with pathCache and pool reuse, isolating body stems", () => {
-        const pathCache = { path: null, pathMap: null, pathExactMap: null, pathVocabTokens: null };
-        const pool = {
-            name: new Map(), sig: new Map(), summary: new Map(), body: new Map(),
-            literals: new Map(), stem: new Map(), exact_ident: new Map(),
-        };
-        const doc = {
-            kind: "function",
-            path: "src/orders/checkoutFlow.js",
-            name: "processPayment",
-            signature: "(orderId: string)",
-            summary: "Validates card details",
-        };
-        const { channels, fieldLens } = buildChannelPostings(
-            doc,
-            'const status = "PAYMENT_OK"; return validatingPayments(orderId);',
-            pathCache,
-            pool,
-        );
-        assert.equal(pathCache.path, doc.path);
-        assert.ok(fieldLens.name > 0);
-        assert.ok(fieldLens.path > 0);
-        assert.ok(fieldLens.literals > 0);
-        assert.ok(channels.literals.has("payment_ok"));
-        assert.ok(channels.body.has("validating"));
-        assert.ok(channels.stem.size > 0);
-        // Path-only token must not leak into body stem channel.
-        assert.equal(channels.stem.has("checkout"), false);
-
-        const vocabCounts = new Map();
-        const tmpCompounds = new Map();
-        recordNodeVocabFromChannels(doc, channels.path, channels.name, pathCache, tmpCompounds, vocabCounts);
-        assert.ok(vocabCounts.get("name_tok\0process") >= 1);
-        assert.ok(vocabCounts.get("path_tok\0orders") >= 1);
-        assert.ok(Array.isArray(pathCache.pathVocabTokens));
-
-        const blobCopy = encodeDocTermsBlob(channels, true);
-        assert.ok(blobCopy instanceof Uint8Array);
-        assert.ok(blobCopy.byteLength > 0);
-    });
-
-    it("writes every worker field length even for skipped terms and empty channels", () => {
-        const nodes = [
-            { kind: "doc", path: "api/read.md", name: "readRecord", signature: "read(id)", summary: "read twice", body_text: 'read read "sample" 123' },
-            { kind: "doc", path: "", body_text: "x".repeat(65536) },
-            { kind: "doc", path: "", body_text: "" },
-        ];
-        const fields = ["name", "path", "sig", "summary", "literals", "body", "exact_ident"];
-        const expected = nodes.map((node) => buildChannelPostings(node, node.body_text).fieldLens);
-        for (const dict of [null, { chMaps: ASK_CHANNELS.map(() => new Map()), entries: [] }]) {
-            const offsets = [];
-            const bytes = encodeWorkerAskFile(nodes, null, offsets, dict);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            assert.equal(offsets.length, nodes.length);
-            for (const [i, offset] of offsets.entries()) {
-                for (const [j, field] of fields.entries()) {
-                    assert.equal(view.getUint16(offset + 2 * j, true), expected[i][field], field);
-                }
-            }
-        }
-    });
-
-    it("packs worker ask file payloads with offsets and optional workerDict", () => {
-        assert.equal(encodeWorkerAskFile([], new Map()), null);
-
-        const nodes = [
-            {
-                kind: "function",
-                path: "src/cache/lruStore.js",
-                name: "evictOldestEntry",
-                signature: "(cache)",
-                summary: "Evicts LRU entry",
-                body_text: 'if (cache.size > limit) return "evicted";',
-            },
-            {
-                kind: "doc",
-                path: "docs/cache.md",
-                name: "cache-doc",
-                body_text: "Documentation for LRU eviction",
-            },
-        ];
-        const vocabCounts = new Map();
-        const offsets = [];
-        const workerDict = {
-            chMaps: Array.from({ length: ASK_CHANNELS.length }, () => new Map()),
-            entries: [],
-        };
-        const packed = encodeWorkerAskFile(nodes, vocabCounts, offsets, workerDict);
-        assert.ok(packed instanceof Uint8Array);
-        assert.ok(packed.byteLength > 44);
-        assert.equal(offsets.length, 2);
-        assert.equal(offsets[0], 0);
-        const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
-        for (const [i, offset] of offsets.entries()) {
-            assert.equal(view.getUint32(offset + 14, true), 0);
-            const count = view.getUint32(offset + 18, true);
-            assert.ok(count > 0);
-            assert.equal(offset + 22 + count * 6, offsets[i + 1] ?? packed.byteLength);
-        }
-        const plain = encodeWorkerAskFile([nodes[1]], null);
-        const header = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
-        assert.ok(header.getUint32(14, true) > 0);
-        assert.equal(nodes[0].body_text, undefined);
-        assert.equal(nodes[1].body_text, "Documentation for LRU eviction");
-        assert.ok(workerDict.entries.length > 0);
-        assert.ok(vocabCounts.size > 0);
-    });
-});
 
 describe("src/graph/breadth/shared.js", () => {
     it("unquotes literals and traverses breadth AST descriptors with stopAt pruning", () => {

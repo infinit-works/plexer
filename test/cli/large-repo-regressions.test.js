@@ -11,7 +11,6 @@ import { resolveEdges } from '../../src/graph/resolve.js';
 import { pinnedHits, resolveNamedDefinitions } from '../../src/hooks/prompt/claude-pin.js';
 import { formatBlastRadius } from '../../src/hooks/format.js';
 import { ask } from '../../src/ask/ask.js';
-import { personalizedPageRank } from '../../src/ask/graph-rank.js';
 import {
     COMPACT_HOOK_BUDGETS,
     COMPACT_NARROW_HOOK_BUDGETS,
@@ -235,8 +234,10 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
             formatBlastRadius(g, 'src/a.js', 8, tmp);
             assert.ok(g._basenameCounts instanceof Map, 'formatBlastRadius must cache _basenameCounts');
 
-            const pr = personalizedPageRank(g, new Map([['src/a.js#x', 1]]));
-            assert.ok((pr.get('src/b.js#y') ?? 0) > 0, 'sparse PPR must propagate along incoming call edge');
+            writeFileSync(join(tmp, 'src', 'a.js'), 'export function parseInvoice(text) { return text.trim(); }\n');
+            writeFileSync(join(tmp, 'src', 'b.js'), "import { parseInvoice as read } from './a.js';\n\nexport function nightly(text) { return read(text); }\n");
+            await buildGraph(tmp);
+            assert.ok(ask(tmp, 'parse invoice').hits.some((h) => h.id === 'src/b.js#nightly'), 'ask must also list the caller of a matching function');
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }

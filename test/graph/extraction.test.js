@@ -11,7 +11,7 @@ import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite
 import { FILE_NODE_KINDS, isMinifiedBundle, isSecretFile, NON_CODE_FILE_NODE_KINDS } from "../../src/util/fs.js";
 import { isNestedFixtureSubprojectPath, listRepoFiles, listSourceFiles } from "../../src/graph/source-files.js";
 import { detectActiveAdapters } from "../../src/graph/adapters.js";
-import { loadAskMarkdownDocs } from "../../src/ask/docs-md.js";
+import { ask } from "../../src/ask/ask.js";
 import { classifyZone } from "../../src/health/store.js";
 import { runGraphMetrics } from "../../src/health/graph-metrics.js";
 import { getWarmedWasmGrammar, inspectSyntaxErrorsSync, warmAstGuardGrammars } from "../../src/graph/ast-guard.js";
@@ -159,11 +159,12 @@ test("1. Unified ignore policy: skips VCS/build/caches/minified/secrets while al
             assert.equal(paths.has(allowed), true, `expected ${allowed} to be included`);
         }
 
-        // ask/docs-md indexes .md and .mdx across all non-ignored dirs
-        const { mdNodes } = loadAskMarkdownDocs(root, true);
-        assert.equal(mdNodes.some((n) => n.path === "README.md"), true);
-        assert.equal(mdNodes.some((n) => n.path === "docs/nested/guide.mdx"), true);
-        assert.equal(mdNodes.some((n) => n.path === "secret_dir/notes.md"), false);
+        // Questions search .md and .mdx files in all folders that are not ignored
+        await buildGraph(root);
+        const docPaths = ask(root, "demo, nested mdx body text and secret notes", { limit: 20 }).hits.map((h) => h.pointer.split(":")[0]);
+        assert.equal(docPaths.includes("README.md"), true);
+        assert.equal(docPaths.includes("docs/nested/guide.mdx"), true);
+        assert.equal(docPaths.includes("secret_dir/notes.md"), false);
     }
     finally {
         closeSqliteStores();

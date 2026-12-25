@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readSpans } from '../../src/ask/read-spans.js';
-import { scanMarkdownDocNodes } from '../../src/ask/docs-md.js';
+import { ask as askRepo } from '../../src/ask/ask.js';
 import { buildGraph } from '../../src/graph/build.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { ensureFreshGraph } from '../../src/graph/refresh.js';
@@ -177,8 +177,8 @@ test('same-size replacements with restored timestamps refresh code and documenta
     replace(key, source(41));
     replace('README.md', '# Quota before\n\nLimit 41.\n');
     await buildGraph(repo);
-    const graph = {};
-    assert.match(JSON.stringify(scanMarkdownDocNodes(repo, graph)), /Quota before/i);
+    const readme = () => askRepo(repo, 'What is the quota limit?', { source: true }).hits.find((h) => h.pointer.startsWith('README.md:'))?.code;
+    assert.match(readme(), /Quota before[^]*Limit 41/);
     const states = new Map([['codex', {}], ['agy', {}]]);
     const ask = (hostKind) => runSharedTurn0Query({
         indexedDirs: [repo], rawPrompt: 'Explain normalizeQuota in src/quota.js.', input: {}, hostKind, agyState: states.get(hostKind),
@@ -192,7 +192,7 @@ test('same-size replacements with restored timestamps refresh code and documenta
     t.after(() => registerCleanRepoChecker(null));
     replace(key, source(93));
     replace('README.md', '# Quota update\n\nLimit 93.\n');
-    assert.match(JSON.stringify(scanMarkdownDocNodes(repo, graph)), /Quota update/i);
+    assert.match(readme(), /Quota update[^]*Limit 93/);
     for (const host of states.keys()) {
         const text = ask(host);
         assert.match(text, /Math.min\(value, 93\)/);

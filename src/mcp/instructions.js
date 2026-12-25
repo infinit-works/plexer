@@ -12,7 +12,7 @@ export function toolSearchQuery(codeMode = false) {
 
 export function codeModeMcpInstructions() {
     return [
-        'Group related reads in plexer_batch. Example {"ops":[{"op":"read","spans":["src/a.js:run"]},{"op":"callers","symbol":"run"}]}.',
+        'Start with plexer_batch {"ops":[{"op":"explore","query":"how X works"}]}. Group reads: [{"op":"read","spans":["src/a.js:run"]},{"op":"callers","symbol":"run"}].',
         'Use trace for paths, blast for impact. Reuse [seen:] source or pass full:true to recover it.',
         'Use plexer_edit (patch | rename | move) for authorized edits.',
     ].join("\n");
@@ -23,7 +23,8 @@ export function mcpInstructions(opts = {}) {
     return [
         "Repo indexed by plexer (spans + edges; auto-refreshes). Query first; skip [seen:].",
         `Load all if deferred: ToolSearch "${toolSearchQuery()}"`,
-        "- plexer_find_code: rank symbols (<n>: source, `in`).",
+        "- plexer_explore: how X works or connects (<n>: source). Start here.",
+        "- plexer_find_code: short ranked list (`in`).",
         "- plexer_read: exact <file:sym|Lx-Ly> (`include_callers`).",
         "- plexer_trace_calls: callers/callees (direction, depth).",
         "- plexer_find_all: regex/literal grep (fixed:true).",

@@ -15,7 +15,6 @@ import {
     HIGH_HOOK_BUDGETS,
     HIGH_NARROW_HOOK_BUDGETS,
     HOOK_BUDGETS,
-    enforceMergedHitsBudget,
     resolveHookBudgets,
 } from '../../src/hooks/prompt/budget.js';
 import { recordWorkingSetCheck, recordWorkingSetEdit } from '../../src/hooks/agy/working-set.js';
@@ -27,14 +26,13 @@ import { mergePlexerHooks } from '../../src/claude/settings-merge.js';
 import { installCodexHooks, installGeminiHooks } from '../../src/hosts/codex-hooks.js';
 import { antigravityPluginRules } from '../../src/hosts/instructions.js';
 import { BIN_LAUNCH, mcpTargets } from '../../src/hosts/mcp-config.js';
-import { PROMPT_BOILERPLATE_NOISE } from '../../src/hooks/prompt/vocab.js';
 import {
     cleanPromptBoilerplate,
     classifyTurn0EmissionMode,
     hasNegativeRepoAccessConstraint,
     isSyntheticOrMetaPrompt,
 } from '../../src/hooks/prompt/intent.js';
-import { distillPromptQueries } from '../../src/hooks/prompt/distill.js';
+import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
 import { TERSE_DIRECTIVE, shouldEmitTerseDirective } from '../../src/hooks/prompt/terse.js';
 import { dispatchHostEvent, handleHostPreTool } from '../../src/hooks/dispatch.js';
 import { handleAgyPreInvocation, handleTurn0Hook } from '../../src/hooks/engine/turn0.js';
@@ -50,11 +48,7 @@ const HOOK_RUNNER = join(REPO_ROOT, 'bin', 'plexer-hook-run.sh');
 const HOOK_CLIENT = join(REPO_ROOT, 'bin', 'plexer-hook-client.cjs');
 
 describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cleanup', () => {
-    it('purges benchmark-shaped heuristics in vocab.js, intent.js, distill.js, and bin/plexer.js', () => {
-        for (const leaked of ['numeric', 'trigger', 'triggers', 'offending', 'exceeded', 'lx', 'ly', 'grill', 'philosophy', 'performing', 'regressed']) {
-            assert.equal(PROMPT_BOILERPLATE_NOISE.has(leaked), false, `vocab should not hardcode benchmark stopword "${leaked}"`);
-        }
-
+    it('has no benchmark-shaped heuristics in prompt handling and bin/plexer.js', async () => {
         // Benchmark evaluation phrases are no longer suppressed by META_EVALUATION_RE
         assert.equal(isSyntheticOrMetaPrompt('Why is retrieval performing worse on wall-time saved and token usage?'), false);
 
@@ -65,8 +59,8 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         const sweWrapped = cleanPromptBoilerplate('A code repository is available in /repo\n<pr_description>\nFix bug\n</pr_description>');
         assert.ok(sweWrapped.includes('<pr_description>'), 'legacy SWE-bench pr_description tag should not be stripped');
 
-        // Generic markdown heading extraction in distill.js works for arbitrary headings
-        const repo = mkdtempSync(join(tmpdir(), 'plexer-distill-'));
+        // A prompt with arbitrary markdown headings finds the function of every section
+        const repo = mkdtempSync(join(tmpdir(), 'plexer-headings-'));
         try {
             mkdirSync(join(repo, 'src'), { recursive: true });
             writeFileSync(join(repo, 'src', 'auth.js'), 'export function validateSessionToken(tok) { return Boolean(tok); }\n');
@@ -77,9 +71,9 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                 '## Throttling Policy',
                 '- Enforce `checkRateBucket` in `src/rate.js` before forwarding requests to upstream handlers.',
             ].join('\n');
-            const queries = distillPromptQueries(repo, null, mdPrompt);
-            assert.ok(Array.isArray(queries) && queries.length >= 1);
-            assert.ok(queries.join(' ').includes('validateSessionToken'));
+            await buildGraph(repo, { force: true });
+            const titles = queryPromptContext(repo, mdPrompt, {}).hits.map((h) => h.title.split(' · ')[0]);
+            assert.ok(titles.includes('validateSessionToken') && titles.includes('checkRateBucket'), titles.join(', '));
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
@@ -589,7 +583,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         }
     });
 
-    it('defaults MCP server & host configs to --code-mode (2 tools) with --legacy-tools (9 tools) escape hatch', async () => {
+    it('defaults MCP server & host configs to --code-mode (2 tools) with --legacy-tools (10 tools) escape hatch', async () => {
         // Host MCP configs default to --code-mode and support legacyTools escape hatch
         assert.deepEqual(BIN_LAUNCH.args, ['mcp', '--code-mode']);
         const repo = mkdtempSync(join(tmpdir(), 'plexer-mcp-w3-'));
@@ -599,7 +593,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             const legacyTarget = mcpTargets(repo, ['cursor'], { legacyTools: true })[0];
             assert.deepEqual(legacyTarget.entry.args, ['mcp', '--legacy-tools']);
 
-            // Direct startMcpServer defaults to 2 tools (code-mode) and exposes 9 tools under legacyTools: true
+            // Direct startMcpServer defaults to 2 tools (code-mode) and exposes 10 tools under legacyTools: true
             const queryServerTools = (optsExpr) => new Promise((resolveDone, rejectDone) => {
                 const child = spawn(process.execPath, [
                     '--input-type=module',
@@ -622,7 +616,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             assert.deepEqual(defaultTools.map((t) => t.name), ['plexer_batch', 'plexer_edit']);
 
             const legacyTools = await queryServerTools('{ legacyTools: true }');
-            assert.equal(legacyTools.length, 9);
+            assert.equal(legacyTools.length, 10);
             assert.ok(legacyTools.some((t) => t.name === 'plexer_find_code'));
         } finally {
             rmSync(repo, { recursive: true, force: true });
@@ -663,15 +657,20 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'auto' }), COMPACT_HOOK_BUDGETS);
             assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'high' }), HIGH_HOOK_BUDGETS);
             assert.ok(HIGH_HOOK_BUDGETS.qaMergedBytes >= 7000 && HIGH_HOOK_BUDGETS.qaMergedBytes <= 10000);
-            assert.ok(HIGH_HOOK_BUDGETS.editMergedBytes >= 7000 && HIGH_HOOK_BUDGETS.editMergedBytes <= 10000);
+            assert.ok(HIGH_HOOK_BUDGETS.editTotalBytes >= 7000 && HIGH_HOOK_BUDGETS.editTotalBytes <= 10000);
 
-            // enforceMergedHitsBudget retains ~6.6 KB across 2 hits under HIGH_HOOK_BUDGETS
-            const bigHits = [
-                { pointer: 'src/a.js:L1-L80', title: 'alpha', code: 'a'.repeat(3300) },
-                { pointer: 'src/b.js:L1-L80', title: 'beta', code: 'b'.repeat(3300) },
-            ];
-            enforceMergedHitsBudget(bigHits, { editEnvelope: true, wantsCallSites: false }, 2, HIGH_HOOK_BUDGETS);
-            assert.ok(bigHits[0].code && bigHits[1].code, 'high qualityProfile must retain both 3.3 KB hits within the 7 KB edit budget');
+            // An edit of two 3.3 KB functions shows source of both within the high budget
+            const bigRepo = join(tmp, 'big');
+            mkdirSync(join(bigRepo, 'src'), { recursive: true });
+            const bigFunction = (name, word) => `export function ${name}(v) {\n${Array.from({ length: 20 }, (_, i) => `    const ${word}${i} = v * ${i}; // ${word.repeat(26)}`).join('\n')}\n    return v;\n}\n`;
+            writeFileSync(join(bigRepo, 'src', 'a.js'), bigFunction('settleLedger', 'entry'));
+            writeFileSync(join(bigRepo, 'src', 'b.js'), bigFunction('closeInvoice', 'total'));
+            await buildGraph(bigRepo, { force: true });
+            const bigHits = queryPromptContext(bigRepo, 'Update `settleLedger` in `src/a.js` and `closeInvoice` in `src/b.js` to round the result.', { qualityProfile: 'high' }).hits;
+            for (const file of ['src/a.js', 'src/b.js']) {
+                assert.ok(bigHits.some((h) => h.pointer === `${file}:L1-L23` && h.code), `high qualityProfile must show source of ${file}`);
+            }
+            assert.ok(bigHits.reduce((sum, h) => sum + Buffer.byteLength(h.code ?? ''), 0) <= HIGH_HOOK_BUDGETS.editTotalBytes);
 
             // exploreGuard respects opt-in exploreEditStage1At: 6 (silent turns 1..5, fires at 6, stage 2 at 10)
             writeFileSync(join(repo, 'src', 'billing.js'), 'export function calcTax(v) { return v * 0.1; }\n');

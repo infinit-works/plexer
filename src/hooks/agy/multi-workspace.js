@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { fuseScopes, HIGH_FLOOR, STRONG_FLOOR } from '../../ask/fuse.js';
+import { HIGH_FLOOR, STRONG_FLOOR } from '../../ask/relevance.js';
 import { queryPromptContext } from '../prompt/pin.js';
 import { contextDirFor } from '../../util/paths.js';
 import { escapeRegExp } from '../../util/spans.js';
@@ -66,7 +66,7 @@ export function queryMultiWorkspaceContext(workspaceDirs, distilledPrompt, query
     if (!perRepo.length) return bestWeak;
     if (perRepo.length === 1) return prefixSingleRepoResult(perRepo[0].res, perRepo[0].dir, perRepo[0].label);
 
-    const hitById = new Map(), docs = [], pinnedOut = [], seenPins = new Set(), coEdits = [], seenCo = new Set();
+    const ranked = [], pinnedOut = [], seenPins = new Set(), coEdits = [], seenCo = new Set();
     const coupledOut = [], seenCoupled = new Set();
     let maxStrong = 0, maxBroad = 0, anyEdit = false;
     for (const { dir, label, res } of perRepo) {
@@ -83,14 +83,12 @@ export function queryMultiWorkspaceContext(workspaceDirs, distilledPrompt, query
             const ptr = prefixPointer(label, h.pointer);
             const hit = { ...h, pointer: ptr, title: h.title ? `${h.title}` : ptr, repoLabel: label, repoDir: dir };
             if (h.pinned) { if (!seenPins.has(ptr)) { seenPins.add(ptr); pinnedOut.push(hit); } return; }
-            const docId = `${label}::${idx}::${ptr}`;
-            hitById.set(docId, hit);
-            docs.push({ id: docId, scope: label, score: typeof h.score === 'number' && Number.isFinite(h.score) && h.score > 0 ? h.score : 1 / (idx + 1) });
+            ranked.push({ ...hit, score: (hit.score > 0 ? hit.score : 1 / (idx + 1)) * (res.coverage || 1) });
         });
     }
-    const rankedHits = fuseScopes(docs).ranked.map((r) => hitById.get(r.id)).filter(Boolean);
+    ranked.sort((a, b) => b.score - a.score);
     return {
-        query: distilledPrompt, hits: [...pinnedOut, ...rankedHits], coEditPointers: coEdits.slice(0, 6),
+        query: distilledPrompt, hits: [...pinnedOut, ...ranked], coEditPointers: coEdits.slice(0, 6),
         ...(coupledOut.length ? { coupledArtifacts: coupledOut.slice(0, 4) } : {}),
         coverageStrong: maxStrong, coverage: maxBroad, isEditPrompt: anyEdit, editEnvelope: anyEdit,
         multiRoot: true, federatedRepos: perRepo.map((p) => p.label),

@@ -1,11 +1,11 @@
 import { moduleStem } from "../../context/symbol-query.js";
-import { contentHash, mintId, searchBody } from "../../util/id.js";
+import { contentHash, mintId } from "../../util/id.js";
 import { defScope, extractLeadingSummary, KIND } from "../extract/ast.js";
 import {
-    exprContainsRequire, extractAccessChain, extractLuauAssignmentVars, extractParamNames, extractStringLiteral,
-    findChunkReturnedFunctionParam, findFnReturnTypeNode, findReturnedTableName,
-    isInitLuau, isInsideChunkReturnedFunction, isInsideNestedFunction,
-    nodeLine, tableWrapperArg0, unwrapExpr, unwrapFunctionDef,
+    exprContainsRequire, extractAccessChain, extractLuauAssignmentVars, extractStringLiteral,
+    findChunkReturnedFunctionParam, findFnReturnTypeNode, findReturnedTableName, isInitLuau,
+    isInsideChunkReturnedFunction, isInsideNestedFunction, nodeLine, tableWrapperArg0, unwrapExpr,
+    unwrapFunctionDef,
 } from "./ast-utils.js";
 import { LUAU_PRIMITIVE_TYPES } from "./normalize.js";
 
@@ -158,7 +158,7 @@ export function appendLuauDef(luauCtx, name, kind, whole, exported = true) {
     const retMeta = (kind === "function" || kind === "method") ? inspectFnNodeReturnMetadata(whole, isPrimaryTable) : null;
     const nodeObj = {
         id, name, kind, path: rel, span: `L${startRow + 1}-L${endRow + 1}`, signature: sigLine || null,
-        exported, origin: "generic", body_hash: contentHash(rawSlice), body_text: searchBody(rawSlice),
+        exported, origin: "generic", body_hash: contentHash(rawSlice),
         summary_state: "pending", summary: extractLeadingSummary(lines, startRow, rawSlice), crux: null, ...(retMeta ?? {}),
     };
     nodes.push(nodeObj);

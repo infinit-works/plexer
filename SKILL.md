@@ -22,7 +22,7 @@ plexer explore "handleUpload writeBlob"                              # the call 
 plexer explore "src/upload/store.js:storeWithRetry"                  # one symbol: body, callers, tests, impact
 ```
 
-It prints line-numbered source from the current files, so treat those lines as already read and edit from them. Read only what it says it left out. If the first answer misses, ask again with a symbol name it showed you or a word the code would use.
+It prints line-numbered source from the current files, so treat those lines as already read and edit from them. Further places follow, best first: `plexer read` the ones you need. If the answer misses, ask again with a name it showed or a word the code would use.
 
 ## Pick the next step
 

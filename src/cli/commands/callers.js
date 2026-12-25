@@ -90,27 +90,8 @@ function runLexicalFallbackHits(graph, symbol, read, { needlesForName, reference
     return hits;
 }
 
-function filterFilesByPostings(files, leaf, contextDir, { queryAskPostings, tokenize }) {
-    if (files.length <= 15 || !contextDir) return files;
-    const toks = tokenize(leaf);
-    const res = toks.length ? queryAskPostings(contextDir, { sig: toks, summary: toks, body: toks }) : null;
-    if (!res?.docs) return files;
-    const matched = new Set();
-    for (const ch of ["sig", "summary", "body"]) {
-        const map = res.postings?.[ch];
-        if (!map) continue;
-        for (const tok of toks) {
-            for (const [docId] of map.get(tok) ?? []) {
-                const p = res.docs.get(docId)?.path;
-                if (p) matched.add(p);
-            }
-        }
-    }
-    return files.filter((f) => matched.has(f.path));
-}
-
 function findUnlinkedReceiverSites(graph, symbol, hits, direction, read, contextDir, helpers) {
-    const { escapeRegExp, spanRange, reachable } = helpers;
+    const { escapeRegExp, spanRange, reachable, filesUsingName } = helpers;
     if (direction !== "in" || !graph?.nodes || !symbol || symbol.kind === "file") return [];
     const rawName = String(symbol.name ?? ""), leaf = rawName.split(/[.:#]/).pop() ?? "";
     const eligible = symbol.kind === "method" || (symbol.kind === "function" && (Boolean(symbol.owner) || rawName.includes(".") || Boolean(symbol.exported)));
@@ -122,7 +103,7 @@ function findUnlinkedReceiverSites(graph, symbol, hits, direction, read, context
     }
     const linked = new Set([symbol.id, ...hits.map((h) => h.id)]);
     for (const hid of homonymIds) for (const e of graph._inEdges?.get(hid) ?? []) if (e.relation === "calls") linked.add(e.source);
-    const files = filterFilesByPostings(fileNodes.filter((fn) => reachable(fn.path, symbol.path)), leaf, contextDir, helpers);
+    const files = filesUsingName(fileNodes.filter((fn) => reachable(fn.path, symbol.path)), leaf, contextDir);
     const esc = escapeRegExp(leaf), isGeneric = GENERIC_MEMBER_NAMES.has(leaf.toLowerCase());
     const callParts = [`(?:\\.|::|:|->)\\s*${esc}\\s*\\(`, `(?:\\.|::)\\s*${esc}\\b(?!\\s*[=(:])`, ...(!isGeneric && leaf.length >= 4 ? [`(?<![A-Za-z0-9_$.])\\b${esc}\\s*\\(`] : [])];
     const callRe = new RegExp(callParts.join("|"));
@@ -283,7 +264,7 @@ function buildSqliteCoveringTestLinks(outDir, allResults) {
 }
 
 function findUnlinkedReceiverSitesSqlite(outDir, symbol, hits, direction, read, contextDir, helpers) {
-    const { escapeRegExp, spanRange, reachable } = helpers;
+    const { escapeRegExp, spanRange, reachable, filesUsingName } = helpers;
     if (direction !== "in" || !symbol || symbol.kind === "file") return { sites: [], truncated: false };
     const rawName = String(symbol.name ?? ""), leaf = rawName.split(/[.:#]/).pop() ?? "";
     const eligible = symbol.kind === "method" || (symbol.kind === "function" && (Boolean(symbol.owner) || rawName.includes(".") || Boolean(symbol.exported)));
@@ -298,7 +279,7 @@ function findUnlinkedReceiverSitesSqlite(outDir, symbol, hits, direction, read, 
     if (homonymIds.size > 0) {
         for (const e of queryIncomingEdgesSqlite(outDir, homonymIds, { relations: ["calls"], maxEdges: Infinity })) linked.add(e.source);
     }
-    const files = filterFilesByPostings(candidateFiles, leaf, contextDir, helpers);
+    const files = filesUsingName(candidateFiles, leaf, contextDir);
     const esc = escapeRegExp(leaf), isGeneric = GENERIC_MEMBER_NAMES.has(leaf.toLowerCase());
     const callParts = [`(?:\\.|::|:|->)\\s*${esc}\\s*\\(`, `(?:\\.|::)\\s*${esc}\\b(?!\\s*[=(:])`, ...(!isGeneric && leaf.length >= 4 ? [`(?<![A-Za-z0-9_$.])\\b${esc}\\s*\\(`] : [])];
     const callRe = new RegExp(callParts.join("|"));
@@ -500,13 +481,13 @@ export async function runCallersAction(ctx, symbolsArg, opts, forcedDirection) {
         return;
     }
 
-    const [{ loadGraphCached, resolveFastQueryMode }, { edgeWalk, impactOfMany, artifactLinksForTarget, MAX_CLOSURE_NODES }, { linkTestsForGraph }, spanMod, { reachable }, { queryAskPostings }, { tokenize }] = await Promise.all([
+    const [{ loadGraphCached, resolveFastQueryMode }, { edgeWalk, impactOfMany, artifactLinksForTarget, MAX_CLOSURE_NODES }, { linkTestsForGraph }, spanMod, { reachable }, { filesUsingName }] = await Promise.all([
         import("../../context/graph-store.js"), import("../../graph/traverse.js"), import("../../context/test-links.js"),
-        import("../../util/spans.js"), import("../../graph/languages.js"), import("../../ask/index-file.js"), import("../../ask/tokenize.js"),
+        import("../../util/spans.js"), import("../../graph/languages.js"), import("../../graph/traverse-cli.js"),
     ]);
     const root = resolve(ctx.cwd, dir), contextDir = contextDirFor(root, globalDir);
     const read = spanMod.fileReader(root);
-    const unlinkedHelpers = { escapeRegExp: spanMod.escapeRegExp, spanRange: spanMod.spanRange, reachable, queryAskPostings, tokenize };
+    const unlinkedHelpers = { escapeRegExp: spanMod.escapeRegExp, spanRange: spanMod.spanRange, reachable, filesUsingName };
     const fast = resolveFastQueryMode(contextDir, opts);
     let graph = null;
     let sqliteOutDir = null;

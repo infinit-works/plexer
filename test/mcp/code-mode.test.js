@@ -8,10 +8,10 @@ import { buildGraph } from '../../src/graph/build.js';
 import { CODE_MODE_TOOLS, TOOLS, callTool } from '../../src/mcp/tools.js';
 
 describe('Code-mode MCP (--code-mode) and folded plexer_read', () => {
-    it('reduces MCP schema prefix by >=65% in --code-mode while keeping standard 9-tool TOOLS <=5.2KB', () => {
+    it('reduces MCP schema prefix by >=65% in --code-mode while keeping the standard TOOLS <=5.2KB', () => {
         const stdBytes = Buffer.byteLength(JSON.stringify(TOOLS), 'utf8');
         const cmBytes = Buffer.byteLength(JSON.stringify(CODE_MODE_TOOLS), 'utf8');
-        assert.equal(TOOLS.length, 9);
+        assert.equal(TOOLS.length, 10);
         assert.ok(stdBytes <= 5200);
         assert.equal(CODE_MODE_TOOLS.length, 2);
         assert.ok(cmBytes <= stdBytes * 0.35, `Expected >=65% schema reduction: ${cmBytes} vs ${stdBytes}`);

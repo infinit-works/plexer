@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import http from "node:http";
 import { execFileSync } from "node:child_process";
-import { DatabaseSync } from "node:sqlite";
 import { MAX_CONTIGUOUS_SECONDARY_LINES } from "../../src/ask/crux.js";
 import { canFastSliceExplicitSpans, readSpans } from "../../src/ask/read-spans.js";
 import { inlineSource } from "../../src/ask/source-inline.js";
@@ -20,17 +19,13 @@ import { formatGrepResult, runGrepCommand, runGrepWithRegexFallback, zeroHitNote
 import { tryRealpath } from "../../src/util/fs.js";
 import { fileReader, isHiddenDotPath, isSensitiveOrDotPath, isSensitivePath, resolveSafeRepoFile } from "../../src/util/spans.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
-import { writeAskIndex } from "../../src/ask/write-index.js";
 import { ask, askAsync, formatAsk } from "../../src/ask/ask.js";
 import { buildAskEmbeddings, buildAskEmbeddingsSync, DEFAULT_SEMANTIC_MODEL, embedTexts, querySemanticCandidates, resolveSemanticQueryVectorSync, tryLoadLocalOnnxEmbedder } from "../../src/ask/semantic.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { grepGraph, grepGraphMany } from "../../src/search/grep.js";
 import { compileSafeUserRegex } from "../../src/search/user-regexp.js";
-import { closeSqliteStores, getAllAskEmbeddings, openSqliteStore, prepareStmt, sqliteStorePath } from "../../src/storage/sqlite-store.js";
-import { extractLiterals, isTokenDroppedByTokenize, stemCounts, stemToken, tokenize } from "../../src/ask/tokenize.js";
-import { queryAskPostings } from "../../src/ask/index-file.js";
-import { personalizedPageRank } from "../../src/ask/graph-rank.js";
-import { combineComparableScopes } from "../../src/ask/fuse.js";
+import { closeSqliteStores, getAllAskEmbeddings, openSqliteStore } from "../../src/storage/sqlite-store.js";
+import { extractLiterals, stemCounts, stemToken, tokenize } from "../../src/ask/tokenize.js";
 import { isRedundantSnippet } from "../../src/ask/text-helpers.js";
 import { formatSkeleton, skeleton } from "../../src/ask/skeleton.js";
 import { readSourceFile } from "../../src/util/source.js";
@@ -638,59 +633,23 @@ describe("Fix Worker 3 regressions: Ask, Search & Blast", () => {
         assert.match(okRes.text, /return 'ok';/);
     });
 
-    it("#14 incremental writeAskIndex handles Float64Array pageranks and preserves 100-term isDoc cap", () => {
+    it("#14 an update finds every word of an edited Markdown section", async () => {
         const repo = makeTmpDir("plexer-ask-inc-");
         mkdirSync(join(repo, "src"), { recursive: true });
         mkdirSync(join(repo, "docs"), { recursive: true });
+        const words = (prefix) => Array.from({ length: 45 }, (_, i) => `${prefix}${String(i).padStart(2, "0")}`);
+        const pointers = (question) => ask(repo, question).hits.map((hit) => hit.pointer);
         writeFileSync(join(repo, "src", "a.js"), "export function alphaWorker() { return 1; }\n");
         writeFileSync(join(repo, "src", "b.js"), "export function betaWorker() { return 2; }\n");
+        writeFileSync(join(repo, "docs", "guide.md"), `# Guide\n\n${words("initdocterm").join(" ")}\n`);
+        await buildGraph(repo);
+        assert.deepEqual(pointers("initdocterm44"), ["docs/guide.md:L1-L4"]);
 
-        const initialTokens = Array.from({ length: 45 }, (_, i) => `initdocterm${String(i).padStart(2, "0")}`).join(" ");
-        writeFileSync(join(repo, "docs", "guide.md"), `# Guide\n\n${initialTokens}\n`);
-
-        const outDir = contextDirFor(repo);
-        const graph = {
-            meta: { version: 1, root: repo },
-            nodes: [
-                { id: "src/a.js", kind: "file", path: "src/a.js", name: "a.js", span: "L1-L1" },
-                { id: "src/a.js#alphaWorker", kind: "function", path: "src/a.js", name: "alphaWorker", span: "L1-L1", exported: true },
-                { id: "src/b.js", kind: "file", path: "src/b.js", name: "b.js", span: "L1-L1" },
-                { id: "src/b.js#betaWorker", kind: "function", path: "src/b.js", name: "betaWorker", span: "L1-L1", exported: true },
-            ],
-            edges: [],
-        };
-
-        // Initial full build
-        writeAskIndex(outDir, graph, { root: repo, fullRebuild: true, alreadySorted: true });
-
-        // Update both src/a.js and docs/guide.md with 45 distinctive body terms (> MAX_BODY_TERMS_PER_DOC=20)
         writeFileSync(join(repo, "src", "a.js"), "export function alphaWorker() { return 42; }\n");
-        const updatedTerms = Array.from({ length: 45 }, (_, i) => `incdoctoken${String(i).padStart(2, "0")}`);
-        writeFileSync(join(repo, "docs", "guide.md"), `# Guide\n\n${updatedTerms.join(" ")}\n`);
-
-        const floatPr = new Float64Array([0.12, 0.77, 0.25, 0.88]);
-        assert.doesNotThrow(() => {
-            writeAskIndex(outDir, graph, {
-                root: repo,
-                alreadySorted: true,
-                dirtyPaths: ["src/a.js"],
-                pageranks: floatPr,
-            });
-        });
-
-        const store = openSqliteStore(outDir, { create: false, readOnly: true });
-        const prRows = new Map(
-            prepareStmt(store, "SELECT node_id, pagerank FROM ask_docs WHERE kind != 'doc'")
-                .all()
-                .map((r) => [r.node_id, r.pagerank]),
-        );
-        assert.ok(Math.abs(prRows.get("src/a.js#alphaWorker") - 0.77) < 1e-6, "dirty node should receive Float64Array pagerank");
-        assert.ok(Math.abs(prRows.get("src/b.js#betaWorker") - 0.88) < 1e-6, "unchanged node should also update pagerank from Float64Array");
-
-        const indexedDocTerms = prepareStmt(store, "SELECT term FROM ask_term_postings WHERE channel = 'body' AND term LIKE 'incdoctoken%'")
-            .all()
-            .map((r) => r.term);
-        assert.equal(indexedDocTerms.length, 45, `expected all 45 markdown doc terms to survive incremental update (got ${indexedDocTerms.length}, truncated to 20 if isDoc omitted)`);
+        writeFileSync(join(repo, "docs", "guide.md"), `# Guide\n\n${words("incdoctoken").join(" ")}\n`);
+        await buildGraph(repo);
+        for (const word of words("incdoctoken")) assert.deepEqual(pointers(word), ["docs/guide.md:L1-L4"], word);
+        assert.deepEqual(pointers("initdocterm44"), []);
     });
 
     it("#42 grep catches post-cache symlink swaps out of repo and to sensitive dotfiles", () => {
@@ -1114,9 +1073,7 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
         assert.equal(sc.get("bit"), 1);
         assert.equal(sc.has("binary"), false);
 
-        assert.equal(isTokenDroppedByTokenize("a"), true);
-        assert.equal(isTokenDroppedByTokenize("from"), true);
-        assert.equal(isTokenDroppedByTokenize("compute"), false);
+        assert.deepEqual(tokenize("a from compute"), ["compute"]);
 
         const lits = extractLiterals([
             "const x = a - 10; // -delta negative expression",
@@ -1138,65 +1095,32 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
         assert.ok(lits.includes("--dry-run"));
     });
 
-    it("index-file keeps stem body-only, trims exact_ident, caches docs, prunes vanished nodes, and updates lens_sums_json", async () => {
+    it("an update drops a deleted file and keeps the documentation", async () => {
         const repo = tracker.makeTempDir("w2-index-");
         writeFilesAndCommit(repo, {
             "docs/guide.md": "# Guide\nHow payment settlement works.\n",
             "src/alpha.js": "export function computeOrder() { return fromHelper(); }\n",
             "src/beta.js": "export function otherFn() { return 1; }\n",
         });
+        const pointers = (question) => ask(repo, question).hits.map((hit) => hit.pointer);
         await buildGraph(repo);
-        const outDir = contextDirFor(repo);
-        const g1 = loadGraphCached(outDir);
+        assert.deepEqual(pointers("otherFn"), ["src/beta.js:L1-L1"]);
 
-        // stem channel must contain body stems only, NOT symbol/path-only tokens like "alpha"
-        const alphaPostings = queryAskPostings(outDir, { stem: ["alpha", "comput"] });
-        assert.equal(alphaPostings.postings.stem.get("alpha")?.length ?? 0, 0);
-        // exact_ident channel skips tokens kept by tokenize() ("otherFn"), keeps dropped tokens ("from")
-        const exactPostings = queryAskPostings(outDir, { exact_ident: ["otherFn", "from", "fromHelper"] });
-        assert.equal(exactPostings.postings.exact_ident.get("otherFn")?.length ?? 0, 0);
-        assert.ok((exactPostings.postings.exact_ident.get("from")?.length ?? 0) > 0);
-
-        const db = new DatabaseSync(sqliteStorePath(outDir), { readOnly: true });
-        const beforeDocsVersion = db.prepare("SELECT doc_id FROM ask_docs WHERE kind = 'doc'").all();
-        assert.equal(beforeDocsVersion.length, 1);
-        const metaRaw = db.prepare("SELECT value FROM meta WHERE key = 'lens_sums_json'").get();
-        assert.ok(metaRaw && typeof metaRaw.value === "string");
-        const sumsBefore = JSON.parse(metaRaw.value);
-        assert.ok(sumsBefore.name > 0 && sumsBefore.stem > 0);
-        db.close();
-
-        // Incremental rebuild with deleted src/beta.js passed via deletedPaths omitted (only codeNodes updated)
-        const g2 = {
-            ...g1,
-            nodes: g1.nodes.filter((n) => n.path !== "src/beta.js"),
-        };
-        writeAskIndex(outDir, g2, { repoRoot: repo });
-        const q2 = queryAskPostings(outDir, { stem: ["comput"] });
-        assert.ok(q2);
-        assert.equal(typeof q2.vocab, "object");
-        const db2 = new DatabaseSync(sqliteStorePath(outDir), { readOnly: true });
-        const betaLeft = db2.prepare("SELECT doc_id FROM ask_docs WHERE path = 'src/beta.js'").all();
-        assert.equal(betaLeft.length, 0);
-        db2.close();
-        assert.equal(existsSync(sqliteStorePath(outDir)), true);
-
-        // Preloaded markdownDocs uses item.content without reading non-existent absPath
-        writeAskIndex(outDir, g2, {
-            repoRoot: repo,
-            dirtyPaths: ["src/alpha.js"],
-            markdownDocs: [{
-                relPath: "docs/inmem.md",
-                absPath: join(repo, "docs/does-not-exist-on-disk.md"),
-                content: "# InMemoryGuide\nPreloaded content token inmemtoken.\n",
-                hash: "inmem-hash-1",
-            }],
-        });
-        const inMemPostings = queryAskPostings(outDir, { stem: ["inmemtoken"] });
-        assert.ok((inMemPostings.postings.stem.get("inmemtoken")?.length ?? 0) > 0);
+        unlinkSync(join(repo, "src/beta.js"));
+        await buildGraph(repo);
+        assert.deepEqual(pointers("otherFn"), []);
+        assert.deepEqual(pointers("compute order"), ["src/alpha.js:L1-L1"]);
+        assert.deepEqual(pointers("payment settlement"), ["docs/guide.md:L1-L3"]);
     });
 
-    it("ask, graph-rank, fuse, and text-helpers normalize single-scope, prune PPR, and compact output", async () => {
+    it("ask finds a function whose name is a common word", async () => {
+        const repo = tracker.makeTempDir("w2-common-");
+        writeFilesAndCommit(repo, { "src/list.js": "export function from(items) { return items; }\nexport function otherFn() { return 1; }\n" });
+        await buildGraph(repo);
+        assert.equal(ask(repo, "from").hits[0]?.title, "from · function");
+    });
+
+    it("ask scores the best hit 1 and formats it compactly", async () => {
         const repo = tracker.makeTempDir("w2-ask-");
         writeFilesAndCommit(repo, {
             "src/sub/billing.js": [
@@ -1214,36 +1138,11 @@ describe("Wave 2: Tokenize, Index, Ask, Spans, Search, Traverse, Map & Blast", (
         const singleScope = ask(repo, "computeInvoiceTotal", { in: "src/sub", source: true });
         assert.ok(singleScope.hits.length >= 1);
         assert.ok(singleScope.hits[0].title.includes("computeInvoiceTotal"));
+        assert.equal(singleScope.hits[0].score, 1);
         const txt = formatAsk(singleScope);
         // 1-line title + pointer without [symbol] tag
         assert.ok(!txt.includes("[symbol]"));
         assert.ok(/1\. computeInvoiceTotal · function — src\/sub\/billing\.js:L2-L4/.test(txt));
-
-        // graph-rank pruning preserves seeds & above-floor neighbors, drops tiny tails
-        const pprGraph = {
-            nodes: [
-                { id: "seed", kind: "function", name: "seed", path: "a.js" },
-                { id: "warm", kind: "function", name: "warm", path: "a.js" },
-                { id: "cold", kind: "function", name: "cold", path: "b.js" },
-            ],
-            edges: [
-                { source: "seed", target: "warm", relation: "calls" },
-                { source: "warm", target: "cold", relation: "calls" },
-            ],
-        };
-        const unpruned = personalizedPageRank(pprGraph, new Map([["seed", 1]]), {});
-        const pruned = personalizedPageRank(pprGraph, new Map([["seed", 1]]), { rescueFloor: 0.65 });
-        assert.ok((unpruned.get("cold") ?? 0) > 0);
-        assert.equal(pruned.has("seed"), true);
-        assert.equal(pruned.has("cold"), false);
-
-        // fuse single-scope passthrough normalization to [0, 1]
-        const fused = combineComparableScopes([
-            { scope: "sub", score: 10, id: "a" },
-            { scope: "sub", score: 5, id: "b" },
-        ]);
-        assert.equal(fused.ranked[0].score, 1);
-        assert.equal(fused.ranked[1].score, 0.5);
 
         // isRedundantSnippet inspects L<start>: line when pointer is passed
         const withConst = [

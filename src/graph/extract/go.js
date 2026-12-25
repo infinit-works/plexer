@@ -1,7 +1,7 @@
 /**
  * Go depth-tier extraction module.
  */
-import { contentHash, searchBody } from "../../util/id.js";
+import { contentHash } from "../../util/id.js";
 import { emitExtractedDefNode } from "./core.js";
 import { goReceiverTypeOf, goReceiverVarOf } from "./bindings.js";
 import * as H from "./lang-helpers.js";
@@ -165,11 +165,11 @@ export const goSpec = H.buildSpec({
             ...(isStructField ? { owner: ctx.enclosingClass } : {}),
         }, ctx, out, edges, minted, goSpec);
         const raw = node.text;
-        const bh = contentHash(raw), bt = searchBody(raw);
+        const bh = contentHash(raw);
         for (let i = 1; i < names.length; i++) {
             H.pushSyntheticNode(out, edges, minted, ctx, {
                 name: names[i].text, kind, node, signature: raw.replace(/\s+/g, " ").trim(),
-                exported: /^\p{Lu}/u.test(names[i].text), bodyHash: bh, bodyText: bt,
+                exported: /^\p{Lu}/u.test(names[i].text), bodyHash: bh,
                 ...(isStructField ? { owner: ctx.enclosingClass } : {}),
             });
         }

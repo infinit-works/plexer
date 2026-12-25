@@ -14,6 +14,7 @@ import { contextDirFor, isTestPath, pushMap } from "../util/paths.js";
 import { fileReader, parseNodeSpan } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import { rank, relationWeight } from "../ask/rank.js";
+import { LOOKUP_WORDS, relevance } from "../ask/relevance.js";
 import { CONTAINER_KINDS, searchWords } from "../ask/words.js";
 
 export const DEFAULT_EXPLORE_BUDGET_BYTES = 8000;
@@ -27,20 +28,7 @@ const MAX_SOURCE_LINES = 40;
 const MAX_SIGNATURE = 60;
 /** Overrides of one method look alike, so the list names the others. */
 const MAX_SAME_NAME = 2;
-/** A question is about this code when one of the best places has this many of its telling words, or this share of their weight. */
-const MANY_WORDS = 3, MUCH_WEIGHT = 0.3, PLACES_CHECKED = 10;
 const WEAK_ANSWER_BYTES = 900;
-const LOOKUP_FILLER = new Set("who what where which show explain find me calls call called callers callees uses users of used defined definition implementation work works flow path trace reach reaches between does do how is are the a an to from and".split(" "));
-
-/** Words that shape a question without naming anything in the code. They do not count as a match. */
-const PROSE = new Set(`about after again all along also another any anyone app application around away back because been before being both but
-came code codebase come comes could describe during each either else end ends ending even every exact exactly explain far few follow fully gets getting give given goes
-going gone happen happened happens have having here how however if in include includes including inside instead into its itself just keep keeps kind know later let like
-look made make makes making many may might more most much must need needs never now off often one ones only other others our out over own part people person project
-put rather repo repository same see several should since so some someone something soon still such take takes tell than that their them themselves then there these they
-thing things this those though thus together too turn turns two under until up upon us very want was way ways well went were what whatever when whenever where
-whether which whichever while whole whose why will within without would yet you your`.split(/\s+/));
-
 const isTestish = (node) => isTestPath(node.path) || /(?:^|\/)(?:bench|benchmarks?|examples?|fixtures?|mocks?)\//.test(node.path) || /(?:^|_)mocks?\./i.test(node.path);
 const isSymbol = (node) => Boolean(node?.path && node.span && !isFileLikeNode(node) && !isArtifactNode(node));
 const labelOf = (node) => qualifiedName(node) || node.name;
@@ -49,7 +37,7 @@ const pointerOf = (node) => `${node.path}:${node.span}`;
 /** Symbols the question names outright, in the order it names them. */
 function namedSymbols(graph, query) {
     const words = query.split(/[\s,;"'`()?]+/).map((w) => w.replace(/^[.:]+|[.:!]+$/g, "")).filter(Boolean);
-    const content = words.filter((w) => !LOOKUP_FILLER.has(w.toLowerCase()));
+    const content = words.filter((w) => !LOOKUP_WORDS.has(w.toLowerCase()));
     const found = [];
     const leftover = [];
     for (const word of content) {
@@ -314,16 +302,6 @@ function oneLine(node) {
     return text.length > MAX_SIGNATURE ? `${text.slice(0, MAX_SIGNATURE - 1)}…` : text;
 }
 
-const FILLER_WORDS = new Set([...LOOKUP_FILLER, ...PROSE].flatMap(searchWords));
-
-function isAboutThisCode(places, rarity) {
-    const telling = [...rarity].filter(([word]) => !FILLER_WORDS.has(word)), total = telling.reduce((sum, [, weight]) => sum + weight, 0);
-    return places.slice(0, PLACES_CHECKED).some(({ matched }) => {
-        const shared = telling.filter(([word]) => matched.has(word));
-        return shared.length >= MANY_WORDS || shared.reduce((sum, [, weight]) => sum + weight, 0) >= MUCH_WEIGHT * total;
-    });
-}
-
 /** One line per place, grouped by file. */
 function furtherPlaces(places, shown, budget) {
     const byFile = new Map();
@@ -381,7 +359,7 @@ export function explore(dir, query, opts = {}) {
     const places = ranked.filter(({ node }) => isSymbol(node));
     if (!places.length) return empty(`Nothing in the index matches "${text}". Try a symbol name, or \`plexer grep\` for literal text.`);
     const title = `# explore: ${text}\n`;
-    if (!isAboutThisCode(places, rarity)) {
+    if (!relevance(places, rarity).isRelevant) {
         const closest = furtherPlaces(places, [], WEAK_ANSWER_BYTES - 200);
         return { ok: true, mode: "flow", query: text, symbols: [], score: places[0].score, confident: false, text: `${title}\nNothing in this code matches the question well. Closest:\n${closest}\n` };
     }

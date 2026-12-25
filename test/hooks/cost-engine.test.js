@@ -13,10 +13,7 @@ import { buildPostEditGuardAdvisory } from '../../src/hooks/engine/post-tool/edi
 import { computeReadPreToolWidening, evaluateAgyPreTool } from '../../src/hooks/engine/pre-tool.js';
 import { rewriteShellExplorationCommand } from '../../src/hooks/agy/shell-rewrite.js';
 import { formatRetrieval } from '../../src/hooks/format.js';
-import {
-    HIGH_HOOK_BUDGETS, HIGH_NARROW_HOOK_BUDGETS,
-    enforceMergedHitsBudget, resolveHookBudgets,
-} from '../../src/hooks/prompt/budget.js';
+import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
 import { antigravityPluginRules, canonicalCoreRules, instructionBody } from '../../src/hosts/instructions.js';
 import { closeSqliteStores } from '../../src/storage/sqlite-store.js';
 import { contextDirFor } from '../../src/util/paths.js';
@@ -40,15 +37,20 @@ async function withTmpRepo(files, fn) {
 
 describe('Cost engine & anti-drift hook fixes', () => {
     it('gives high-tier Codex rich edit-ready Turn-0 on Turn 1, stays compact on Turn 2, and keeps NC prompts at 0B', async () => {
-        // Budget calibration: multi-query edit does not crush the high tier down to 2400B
-        assert.ok(HIGH_HOOK_BUDGETS.editMergedBytes >= 4200);
-        assert.ok(HIGH_NARROW_HOOK_BUDGETS.editMergedBytes >= 3800);
-        const hits = [
-            { pointer: 'src/a.js:L1-L25', code: `1: ${'a'.repeat(1600)}` },
-            { pointer: 'src/b.js:L1-L25', code: `1: ${'b'.repeat(1600)}` },
-        ];
-        enforceMergedHitsBudget(hits, { editEnvelope: true }, 3, resolveHookBudgets({ budgetTier: 'high' }));
-        assert.ok(hits[0].code && hits[1].code, 'high-tier multi-query edit must preserve both hits within editMergedBytes');
+        // An edit with several steps shows two 1.6 KB functions in full on the high tier
+        const longFunction = (name, word) => `export function ${name}(v) {\n${Array.from({ length: 20 }, (_, i) => `    const ${word}${i} = v * ${i}; // ${word.repeat(9)}`).join('\n')}\n    return v;\n}\n`;
+        await withTmpRepo({ 'src/a.js': longFunction('settleLedger', 'entry'), 'src/b.js': longFunction('closeInvoice', 'total') }, async (repo) => {
+            await buildGraph(repo, { quiet: true, force: true });
+            const { hits } = queryPromptContext(repo, [
+                'Please do this:',
+                '1. Update `settleLedger` in `src/a.js` to round the result',
+                '2. Update `closeInvoice` in `src/b.js` to round the result',
+                '3. Keep the callers of both working',
+            ].join('\n'), { budgetTier: 'high' });
+            for (const file of ['src/a.js', 'src/b.js']) {
+                assert.match(hits.find((h) => h.pointer === `${file}:L1-L23`)?.code ?? '', /^1: export function [^]*\n23: }/, `${file} must be shown in full`);
+            }
+        });
 
         // Adaptive Complete-or-Pointer demotes truncated secondary hit on the high tier
         const adaptiveOut = formatRetrieval({
