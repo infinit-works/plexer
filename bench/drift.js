@@ -23,6 +23,7 @@ import { codeOnly } from "./graph.js";
 import { seededRng } from "./stats.js";
 import { TOOLS } from "./tools/index.js";
 import { COVERS } from "./truth/checkers.js";
+import { SOURCE } from "./truth/files.js";
 import { applyLineChange, lineChange } from "./truth/edits.js";
 
 const data = (file) => readFileSync(new URL(`./truth/data/${file}`, import.meta.url));
@@ -66,13 +67,15 @@ export function filesIn(text, files) {
 }
 
 /** Lines that say something is broken, with or without the warning sign. Files on other lines are only listed as linked. */
-export const claimLines = (text) => text.split("\n").filter((line) => /⚠|still uses|contract break|\bstale\b|\bbroken\b/i.test(line)).join("\n");
+export const claimLines = (text) => text.split("\n").filter((line) => /⚠|still uses|contract break|\bstale\b|\bbroken\b|with \d+ of \d+ required args/i.test(line)).join("\n");
 
+/** Local variables and nested object keys are not declarations that other files can use. */
 const DECLARED = [
-    /\b(?:function|def|fn|class|type|interface|struct|enum|trait|const|let|var|static|mod|macro_rules!|local)\s+(?:mut\s+|function\s+)?([A-Za-z_]\w*)/g,
+    /\b(?:function|def|fn|class|type|interface|struct|enum|trait|static|mod|macro_rules!)\s+(?:mut\s+)?([A-Za-z_]\w*)/g,
+    /^(?:export\s+|pub(?:\([^)]*\))?\s+)?(?:const|let|var|local)\s+(?:mut\s+|function\s+)?([A-Za-z_]\w*)/gm,
     /\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/g,
     /\bfunction\s+(?:\w+[.:])+([A-Za-z_]\w*)/g,
-    /^\s*(?:(?:public|private|protected|static|async|readonly|pub(?:\([^)]*\))?)\s+)*([A-Za-z_]\w*)\??\s*(?::(?!:|=)|\([^)]*\)\s*(?::[^{]+)?\{)/gm,
+    /^(?: {0,4}|\t)(?:(?:public|private|protected|static|async|readonly|pub(?:\([^)]*\))?)\s+)*([A-Za-z_]\w*)\??\s*(?::(?!:|=)|\([^)]*\)\s*(?::[^{]+)?\{)/gm,
     /^\t([A-Z]\w*)\s+[\w*[\]]/gm,
 ];
 const declaredIn = (code) => new Set(DECLARED.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[1])).filter((name) => name.length > 2));
@@ -144,8 +147,7 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         if (before === after) continue;
         // Every edit starts from a graph of the unedited code. Plexer rebuilds in the background when a turn ends, so wait for that.
         await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
-        const extension = edit.file.slice(edit.file.lastIndexOf("."));
-        words ??= new Map([...files].filter((file) => file.endsWith(extension) && existsSync(join(root, file))).map((file) => [file, new Set(readFileSync(join(root, file), "utf8").match(/[A-Za-z_]\w{2,}/g))]));
+        words ??= new Map([...files].filter((file) => SOURCE[lang].test(file) && existsSync(join(root, file))).map((file) => [file, new Set(readFileSync(join(root, file), "utf8").match(/[A-Za-z_]\w{2,}/g))]));
         const others = new Map([...words].filter(([file]) => file !== edit.file));
 
         const session = { session_id: `bench-${name}-${i}`, prompt_id: "p1", cwd: root };
@@ -177,17 +179,17 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
 
 /** Scores one way of answering (claimed, linked or search) over rows. */
 export function scoreDrift(rows, field) {
-    const total = { broke: 0, warned: 0, right: 0, wrong: 0, files: 0, quiet: 0, alarms: 0 };
+    const total = { broke: 0, warned: 0, right: 0, sure: 0, wrong: 0, files: 0, quiet: 0, alarms: 0 };
     for (const row of rows) {
         const broken = new Set(row.broken), named = row.judged ? row[field].filter((file) => row.judged.includes(file)) : row[field];
         const right = named.filter((file) => broken.has(file)).length;
-        // A checker that stopped at the edited file's own errors says nothing about the files it never reached.
-        const judged = row.ownErrors ? 0 : named.filter((file) => !broken.has(file) && !row.unsure.includes(file)).length;
+        // A checker that stopped at the edited file's own errors says nothing about the files it never reached, so such an
+        // edit does not count for precision at all.
+        if (!row.ownErrors) { total.sure += right; total.wrong += named.filter((file) => !broken.has(file) && !row.unsure.includes(file)).length; }
         total.right += right;
-        total.wrong += judged;
         total.files += broken.size;
         if (broken.size) { total.broke++; if (right) total.warned++; } else if (!row.unsure.length && !row.ownErrors) { total.quiet++; if (named.length) total.alarms++; }
     }
     const share = (a, b) => (b ? a / b : null);
-    return { ...total, warnedShare: share(total.warned, total.broke), precision: share(total.right, total.right + total.wrong), recall: share(total.right, total.files), alarmsPer100: total.quiet ? (100 * total.alarms) / total.quiet : null };
+    return { ...total, warnedShare: share(total.warned, total.broke), precision: share(total.sure, total.sure + total.wrong), recall: share(total.right, total.files), alarmsPer100: total.quiet ? (100 * total.alarms) / total.quiet : null };
 }

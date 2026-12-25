@@ -6,7 +6,8 @@
  * within the first 2, 4 and 8 KB of output, because that is what an agent pays for.
  *
  * A function counts as shown when the text gives its file's path followed by a line range that covers it, or contains its
- * name on a line with that path or below it, up to the next path. When several functions of the file share the name, only the line
+ * name on a line with that path or below it, up to the next path. In printed code with line numbers the name counts only
+ * inside the function itself, because a call or a comment does not show it. When several functions of the file share the name, only the line
  * range or the function's own first source line counts.
  */
 import { execFileSync } from "node:child_process";
@@ -32,6 +33,7 @@ export function shownAt(output, targets, files) {
     for (const line of output.split("\n")) {
         offset += Buffer.byteLength(line) + 1;
         const paths = [...line.matchAll(PATH)].map((match) => ({ file: match[0].replace(/^\.\//, ""), after: line.slice(match.index + match[0].length) })).filter(({ file }) => !files || files.has(file));
+        const printed = Number(/^\s*(\d+)(?:[\s:|│]|$)/.exec(line)?.[1] ?? 0);
         const rest = paths.length ? line.replace(PATH, " ") : line;
         targets.forEach((target, i) => {
             const own = paths.filter(({ file }) => file === target.file);
@@ -42,8 +44,8 @@ export function shownAt(output, targets, files) {
                 const [from, to] = range;
                 return to ? from <= target.start + 2 && to >= target.end - 2 && to - from <= 2 * (target.end - target.start) + 10 : from >= target.start && from <= target.end;
             });
-            const ownLine = new RegExp(`^\\s*${target.start}[\\s:|]`).test(line);
-            if (covered || (target.twins ? ownLine : names[i].test(rest))) found[i] = offset;
+            const ownLine = printed === target.start, elsewhere = printed && !paths.length && (printed < target.start || printed > target.end);
+            if (covered || (target.twins ? ownLine : names[i].test(rest) && !elsewhere)) found[i] = offset;
         });
         if (paths.length) current = paths.at(-1).file;
     }

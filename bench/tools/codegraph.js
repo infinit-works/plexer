@@ -24,7 +24,8 @@ export function graph(root) {
 /** `explore` prints what codegraph_explore, its one default MCP tool, returns. */
 export const searches = {
     "explore": (root, question) => search(run, root, ["explore", question]),
-    "query": (root, question) => search(run, root, ["query", question, "--limit", "50"]),
+    // Each result is a name with its place on the next line. Joined, the scorer reads them as one.
+    "query": (root, question) => search(run, root, ["query", question, "--limit", "50"]).replace(/^(\w+ +\S+)\n +(?=\S+:\d+$)/gm, "$1 "),
     "context": (root, question) => search(run, root, ["context", question]),
 };
 export const defaultSearch = "explore";

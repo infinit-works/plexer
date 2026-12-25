@@ -36,7 +36,7 @@ function timed(command, { cwd, env, input, mayFindNothing = false }) {
     return result;
 }
 
-const summarize = (runs) => ({ p50: quantile(runs.map((r) => r.ms), 0.5), p95: quantile(runs.map((r) => r.ms), 0.95), runs: runs.length });
+const summarize = (runs) => ({ p50: quantile(runs.map((r) => r.ms), 0.5), slowest: Math.max(...runs.map((r) => r.ms)), runs: runs.length });
 
 /** Resident memory in MB of all processes whose HOME is the tool's, Linux only. */
 function residentMemory(home) {
@@ -82,7 +82,7 @@ async function served(tool, root, questions) {
         await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "bench", version: "1" } });
         child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
         const runs = [];
-        for (const [i, question] of [questions[0], ...questions].entries()) {
+        for (const [i, question] of ["how are errors reported", ...questions].entries()) {
             const began = performance.now();
             const { result } = await request("tools/call", call(root, question));
             if (!result || result.isError) throw new Error(`the server answered with an error: ${JSON.stringify(result).slice(0, 200)}`);

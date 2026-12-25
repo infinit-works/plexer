@@ -1,5 +1,5 @@
 {
- "eligible": 1141,
+ "eligible": 1077,
  "questions": [
   {
    "commit": "d597db67ded68d4aedf42b9d1d4570573fb79cd6",
@@ -75,6 +75,19 @@
    ]
   },
   {
+   "commit": "aa3d8398fd1a38b449b64fea4979f358f3c711e3",
+   "question": "Config is now available in templates, context processors no longer override keys",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/templating.py",
+     "name": "_default_template_ctx_processor",
+     "start": 16,
+     "end": 25
+    }
+   ]
+  },
+  {
    "commit": "2bf477cfeafd87c69b88e1ec58b5eb67abf756e2",
    "question": "Add JSONIFY_MIMETYPE configuration variable. Allow jsonify responses' mimetype to be configured",
    "named": true,
@@ -123,20 +136,6 @@
      "name": "explain_ignored_app_run",
      "start": 164,
      "end": 174
-    }
-   ]
-  },
-  {
-   "commit": "4bea6bbe6d2200dfdbcca3dfc2fe561488c82a8e",
-   "question": "Make DebugFilesKeyError.__str__ return str on 3.x",
-   "named": false,
-   "targets": [
-    {
-     "file": "flask/debughelpers.py",
-     "name": "__init__",
-     "start": 24,
-     "end": 36,
-     "twins": true
     }
    ]
   },
@@ -211,19 +210,6 @@
    ]
   },
   {
-   "commit": "ed70b42798a31bce951917ff22b996c810e2c3a9",
-   "question": "Make sure that windows servers do not allow downloading arbitrary files",
-   "named": false,
-   "targets": [
-    {
-     "file": "flask/helpers.py",
-     "name": "send_from_directory",
-     "start": 388,
-     "end": 421
-    }
-   ]
-  },
-  {
    "commit": "93fe1d54bd44b190aa0f58990bc397bf22324452",
    "question": "make external_url_handler example py3 compliant. - a raises statement with multiple values is no longer allowed in python 3",
    "named": false,
@@ -233,68 +219,6 @@
      "name": "url_for",
      "start": 186,
      "end": 320
-    }
-   ]
-  },
-  {
-   "commit": "62e7275bdf2bce19eb9fcfd31780e9314f96f092",
-   "question": "Use assert_false where appropriate",
-   "named": false,
-   "targets": [
-    {
-     "file": "flask/testsuite/basic.py",
-     "name": "test_request_dispatching",
-     "start": 65,
-     "end": 86
-    },
-    {
-     "file": "flask/testsuite/basic.py",
-     "name": "test_url_mapping",
-     "start": 88,
-     "end": 110
-    },
-    {
-     "file": "flask/testsuite/basic.py",
-     "name": "test_flashes",
-     "start": 345,
-     "end": 355
-    },
-    {
-     "file": "flask/testsuite/basic.py",
-     "name": "test_debug_mode_complains_after_first_request",
-     "start": 964,
-     "end": 986
-    },
-    {
-     "file": "flask/testsuite/config.py",
-     "name": "test_config_from_envvar",
-     "start": 52,
-     "end": 69
-    },
-    {
-     "file": "flask/testsuite/config.py",
-     "name": "test_config_missing",
-     "start": 89,
-     "end": 100
-    },
-    {
-     "file": "flask/testsuite/reqctx.py",
-     "name": "test_context_test",
-     "start": 98,
-     "end": 108
-    },
-    {
-     "file": "flask/testsuite/reqctx.py",
-     "name": "g",
-     "start": 134,
-     "end": 143,
-     "twins": true
-    },
-    {
-     "file": "flask/testsuite/testing.py",
-     "name": "test_test_client_context_binding",
-     "start": 137,
-     "end": 165
     }
    ]
   },
@@ -363,19 +287,6 @@
    ]
   },
   {
-   "commit": "7ed3196e8d1861acd027c409c47e51cce812ba63",
-   "question": "returns the filename used by send_from_directory.",
-   "named": true,
-   "targets": [
-    {
-     "file": "flask/helpers.py",
-     "name": "send_from_directory",
-     "start": 391,
-     "end": 427
-    }
-   ]
-  },
-  {
    "commit": "53b8f08218796d95764c5252bccd8a50a173a6fb",
    "question": "push preserved contexts in correct order",
    "named": false,
@@ -385,19 +296,6 @@
      "name": "open",
      "start": 204,
      "end": 247
-    }
-   ]
-  },
-  {
-   "commit": "ed49fe3db1babe0273e295067db9716a69bfbf88",
-   "question": "Removed leftover from the module system.",
-   "named": false,
-   "targets": [
-    {
-     "file": "flask/templating.py",
-     "name": "_iter_loaders",
-     "start": 65,
-     "end": 81
     }
    ]
   },
@@ -485,21 +383,15 @@
    ]
   },
   {
-   "commit": "8aaf3025864acbb803b652495d282bc5aa7a8128",
-   "question": "Disable direct passthrough for accessing the data attribute on newer Werkzeugs",
+   "commit": "bfeee756967ba1f6a74a6f2f4c3c617b4c0c4245",
+   "question": "Changed session cookie defaults to work better with google chrome",
    "named": false,
    "targets": [
     {
-     "file": "flask/testsuite/helpers.py",
-     "name": "test_send_file_regular",
-     "start": 154,
-     "end": 162
-    },
-    {
-     "file": "flask/testsuite/helpers.py",
-     "name": "test_send_file_object",
-     "start": 176,
-     "end": 229
+     "file": "flask/sessions.py",
+     "name": "get_cookie_domain",
+     "start": 187,
+     "end": 201
     }
    ]
   },
@@ -525,6 +417,57 @@
      "name": "_find_app",
      "start": 44,
      "end": 48
+    }
+   ]
+  },
+  {
+   "commit": "4532e89efe9ef1161d4cdbd12687dac0c19c49b7",
+   "question": "Refactored script info to allow more advanced patterns.",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/cli.py",
+     "name": "__init__",
+     "start": 113,
+     "end": 119,
+     "twins": true
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "_load_unlocked",
+     "start": 121,
+     "end": 123
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "__call__",
+     "start": 125,
+     "end": 133
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "__init__",
+     "start": 142,
+     "end": 145,
+     "twins": true
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "get_app_import_path",
+     "start": 147,
+     "end": 155
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "load_app",
+     "start": 157,
+     "end": 163
+    },
+    {
+     "file": "flask/cli.py",
+     "name": "run_command",
+     "start": 262,
+     "end": 301
     }
    ]
   },
@@ -634,28 +577,65 @@
    ]
   },
   {
-   "commit": "1f20a11284e3e9bcfc08939c48e3ab590da7c7a4",
-   "question": "Fall back to imports w/exotic pkg loaders, .. Needs a test, which likely requires introducing a mock library.",
+   "commit": "ef72b78042d7feffc864e7f2da3f62835fc63ee8",
+   "question": "Imply the |safe on tojson in templates and change escaping logic",
    "named": false,
    "targets": [
     {
-     "file": "flask/helpers.py",
-     "name": "find_package",
-     "start": 512,
-     "end": 553
+     "file": "flask/app.py",
+     "name": "create_jinja_environment",
+     "start": 639,
+     "end": 663
+    },
+    {
+     "file": "flask/app.py",
+     "name": "do_teardown_request",
+     "start": 1689,
+     "end": 1715
+    },
+    {
+     "file": "flask/json.py",
+     "name": "htmlsafe_dumps",
+     "start": 160,
+     "end": 169
+    },
+    {
+     "file": "flask/json.py",
+     "name": "htmlsafe_dump",
+     "start": 172,
+     "end": 174
     }
    ]
   },
   {
-   "commit": "f88cc2d2f9d14d97e33ddd2bbaa4b1885db06e1c",
-   "question": "Fix broken test_appcontext_signals test case. This and ensures that Flask is tested with blinker installed.",
+   "commit": "a3b30b7e3b026e821716be63d586e078eaa6ee7f",
+   "question": "Handle zip & interactive cases in module helpers.",
    "named": false,
    "targets": [
     {
-     "file": "flask/testsuite/signals.py",
-     "name": "record_pop",
-     "start": 104,
-     "end": 105
+     "file": "flask/helpers.py",
+     "name": "get_root_path",
+     "start": 491,
+     "end": 502
+    },
+    {
+     "file": "flask/helpers.py",
+     "name": "find_package",
+     "start": 505,
+     "end": 545
+    }
+   ]
+  },
+  {
+   "commit": "187cb80dcc1b087f1a7b7d4d67afbd531ad01cd2",
+   "question": "Documented instance root",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/helpers.py",
+     "name": "open_resource",
+     "start": 568,
+     "end": 590
     }
    ]
   },
@@ -673,40 +653,27 @@
    ]
   },
   {
-   "commit": "f8f2e2dff481e55fa9ae7cc3f70f36d61bcf56d7",
-   "question": "Added more tests for the new stack behavior.",
+   "commit": "c6316132b173f96a6f5a90ff3b62f706f8a62560",
+   "question": "Context preserving is now part of Flask and not the test client. This",
    "named": false,
    "targets": [
     {
-     "file": "flask/helpers.py",
-     "name": "url_for",
-     "start": 177,
-     "end": 237
+     "file": "flask/testing.py",
+     "name": "open",
+     "start": 90,
+     "end": 107
     },
     {
-     "file": "flask/testsuite/appctx.py",
-     "name": "test_basic_support",
-     "start": 21,
-     "end": 32
-    }
-   ]
-  },
-  {
-   "commit": "fa6eded6f572dd4bc23b030f025156cdd1e63305",
-   "question": "Fixed the cli system failing syntax errors.",
-   "named": false,
-   "targets": [
-    {
-     "file": "flask/cli.py",
-     "name": "get_command",
-     "start": 263,
-     "end": 273
+     "file": "flask/testing.py",
+     "name": "__exit__",
+     "start": 115,
+     "end": 117
     },
     {
-     "file": "flask/cli.py",
-     "name": "list_commands",
-     "start": 275,
-     "end": 284
+     "file": "flask/testing.py",
+     "name": "_pop_reqctx_if_necessary",
+     "start": 119,
+     "end": 125
     }
    ]
   },
@@ -720,6 +687,19 @@
      "name": "safe_join",
      "start": 605,
      "end": 633
+    }
+   ]
+  },
+  {
+   "commit": "3e485009a8ca606c742c88c92cfd178547b708cd",
+   "question": "add TEMPLATES_AUTO_RELOAD option to config",
+   "named": false,
+   "targets": [
+    {
+     "file": "flask/app.py",
+     "name": "create_jinja_environment",
+     "start": 640,
+     "end": 664
     }
    ]
   },
@@ -750,25 +730,6 @@
    ]
   },
   {
-   "commit": "9a70e62b8d545c8de7e3728e544cebe289a39254",
-   "question": "No longer swallow important import errors.. This implements a simple but elegant method to find out if an import error can be swallowed to try the next module or if the import error is important and must be reraised.",
-   "named": false,
-   "targets": [
-    {
-     "file": "flask/ext/__init__.py",
-     "name": "load_module",
-     "start": 49,
-     "end": 64
-    },
-    {
-     "file": "scripts/flaskext_compat.py",
-     "name": "load_module",
-     "start": 38,
-     "end": 52
-    }
-   ]
-  },
-  {
    "commit": "4305ebdf6692956a7e21a7195b90505d92f559d8",
    "question": "Check for a request ctx before using the request.. Use the app json coder when blueprint json coder is set to none. Revert the failling test to using an app_context re",
    "named": false,
@@ -788,15 +749,73 @@
    ]
   },
   {
-   "commit": "a3a843999b8f98a96fb44f573515d44648d72bab",
-   "question": "normpath is now used before loading templates",
+   "commit": "39f93632964ecabfcb9c1980e2add922098aad80",
+   "question": "finish moving url_for to app. move entire implementation to app make special build args actual keyword-only args handle no app context in method mention other config in server_name error implicit external with scheme use adapter.build url_scheme argument rewrite documentation",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/flask/app.py",
+     "name": "__init__",
+     "start": 397,
+     "end": 540
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "url_for",
+     "start": 1665,
+     "end": 1707
+    },
+    {
+     "file": "src/flask/app.py",
+     "name": "handle_url_build_error",
+     "start": 1907,
+     "end": 1928
+    },
+    {
+     "file": "src/flask/helpers.py",
+     "name": "url_for",
+     "start": 194,
+     "end": 308
+    }
+   ]
+  },
+  {
+   "commit": "46b39e2698697408c6f8f8693e526cd1bb085684",
+   "question": "fix errorhandler type check",
    "named": false,
    "targets": [
     {
-     "file": "flask/templating.py",
-     "name": "get_source",
-     "start": 38,
-     "end": 52
+     "file": "src/flask/typing.py",
+     "name": "__call__",
+     "start": 55,
+     "end": 56
+    }
+   ]
+  },
+  {
+   "commit": "4104f29956b16f3e351462651ec3c6cc5a0dd069",
+   "question": "type hint fix for flask.send_file",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/flask/helpers.py",
+     "name": "send_file",
+     "start": 389,
+     "end": 512
+    }
+   ]
+  },
+  {
+   "commit": "055cdc2625c0cdf8cea87524f5c6bcf07f7e5005",
+   "question": "click detects program name when run as module",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/flask/cli.py",
+     "name": "main",
+     "start": 956,
+     "end": 958,
+     "twins": true
     }
    ]
   }

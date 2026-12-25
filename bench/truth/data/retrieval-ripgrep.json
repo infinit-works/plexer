@@ -300,19 +300,6 @@
    ]
   },
   {
-   "commit": "af55fc2b38cc5d31e24f3392ec2d03ab5f6428c4",
-   "question": "make -d a short flag for --max-depth. Interestingly, ripgrep now only has two available ASCII letter short",
-   "named": false,
-   "targets": [
-    {
-     "file": "crates/core/flags/defs.rs",
-     "name": "test_max_depth",
-     "start": 3869,
-     "end": 3884
-    }
-   ]
-  },
-  {
    "commit": "626b8951acbced7ff710f4e01624a05f219eec38",
    "question": "refactor `is_hidden`. This does the more sensible thing of putting the implementation within the routine instead of repeating the docs.",
    "named": true,
@@ -922,6 +909,19 @@
      "name": "remove_matching_bytes",
      "start": 14,
      "end": 58
+    }
+   ]
+  },
+  {
+   "commit": "9c49a258944543082630246983b373525bb9f851",
+   "question": "fall back past MAX_LOOK_AHEAD in multi-line match discovery",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/printer/src/util.rs",
+     "name": "find_iter_at_in_context",
+     "start": 510,
+     "end": 567
     }
    ]
   }

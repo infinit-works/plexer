@@ -45,6 +45,17 @@ test("the search baseline finds names that left the file", () => {
     }
 });
 
+test("local variables and nested keys are not names other files can use", () => {
+    const others = new Map([["b.ts", new Set(["total", "retries"])]]);
+    assert.equal(vanishedNames("function f() {\n  const total = 1\n}\nf({\n      retries: 3,\n})\n", "function f() {}\n", others, "typescript").size, 0);
+    assert.equal(vanishedNames("export const total = 1\n", "\n", others, "typescript").size, 1);
+});
+
+test("an edit whose own file no longer compiles says nothing about precision", () => {
+    const score = scoreDrift([row({ broken: ["b.ts"], claimed: ["b.ts", "x.ts"], ownErrors: true }), row({ broken: ["b.ts"], claimed: ["b.ts", "x.ts"] })], "claimed");
+    assert.deepEqual([score.warnedShare, score.precision, score.recall], [1, 0.5, 1]);
+});
+
 test("a commit's change is replayed place by place", () => {
     const diff = "@@ -1 +1 @@\n-a\n+A\n@@ -2,0 +3 @@\n+new\n@@ -4 +4,0 @@\n-d\n";
     assert.deepEqual(stepsOf("a\nb\nc\nd\n", "A\nb\nnew\nc\n", diff), ["a\nb\nc\nd\n", "a\nb\nc\n", "a\nb\nnew\nc\n", "A\nb\nnew\nc\n"]);

@@ -35,6 +35,12 @@ test("file names inside printed code do not end a file's section", () => {
     assert.ok(shownAt(output, [target], new Set(["src/cors.ts"]))[0] < Infinity);
 });
 
+test("in printed code with line numbers, a call or comment does not show the function", () => {
+    assert.ok(!shown("src/cors.ts\n12: app.use(cors())"));
+    assert.ok(!shown("**`src/cors.ts`**\n\n120\t// like cors"));
+    assert.ok(shown("src/cors.ts\n60: export const cors = () => {"));
+});
+
 test("a name shared inside the file needs its line", () => {
     assert.ok(!shown("src/cors.ts\n handle()", twin));
     assert.ok(shown("src/cors.ts:L60-L90 handle", twin));
