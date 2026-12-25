@@ -30,9 +30,10 @@ export const INSTALL = {
     typescript(root) {
         if (existsSync(join(root, "pnpm-lock.yaml"))) {
             // zod names a package manager that is not on npm. pnpm reads its lock file once the workspace is declared its way.
+            // It also lists one package under two names, which pnpm takes for a mix-up in its store. Checksums are still verified.
             const workspace = join(root, "pnpm-workspace.yaml"), { workspaces } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
             if (workspaces && !existsSync(workspace)) writeFileSync(workspace, `packages: ${JSON.stringify(workspaces)}\n`);
-            run("npx", ["--yes", "pnpm@10", "install", "--ignore-scripts", "--no-frozen-lockfile", "--config.package-manager-strict=false", "--config.manage-package-manager-versions=false"], { cwd: root });
+            run("npx", ["--yes", "pnpm@10", "install", "--ignore-scripts", "--no-frozen-lockfile", "--config.package-manager-strict=false", "--config.manage-package-manager-versions=false", "--config.strict-store-pkg-content-check=false"], { cwd: root });
         }
         else run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--legacy-peer-deps", "--no-package-lock"], { cwd: root });
     },

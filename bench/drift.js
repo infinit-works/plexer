@@ -135,7 +135,6 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         const edit = edits[i], start = edit.commit ? `${edit.commit}^` : "main";
         if (start !== at) {
             git(root, "checkout", "-q", "-f", start);
-            await buildGraph(root, { quiet: true });
             files = new Set(git(root, "ls-files").split("\n").filter(Boolean));
             words = null;
             at = start;
@@ -143,6 +142,8 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         const path = join(root, edit.file), before = readFileSync(path, "utf8");
         const after = edit.commit ? git(root, "show", `${edit.commit}:${edit.file}`) : applyLineChange(before, edit.change);
         if (before === after) continue;
+        // Every edit starts from a graph of the unedited code. Plexer rebuilds in the background when a turn ends, so wait for that.
+        await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
         const extension = edit.file.slice(edit.file.lastIndexOf("."));
         words ??= new Map([...files].filter((file) => file.endsWith(extension) && existsSync(join(root, file))).map((file) => [file, new Set(readFileSync(join(root, file), "utf8").match(/[A-Za-z_]\w{2,}/g))]));
         const others = new Map([...words].filter(([file]) => file !== edit.file));

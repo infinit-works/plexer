@@ -29,9 +29,10 @@ done = subprocess.run(sys.argv[1:], stdin=sys.stdin, stdout=subprocess.PIPE, std
 ms = (time.perf_counter() - began) * 1000
 json.dump({"ms": ms, "code": done.returncode, "out": done.stdout.decode("utf8", "replace"), "err": done.stderr.decode("utf8", "replace")[-500:]}, sys.stdout)`;
 
-function timed(command, { cwd, env, input }) {
+function timed(command, { cwd, env, input, mayFindNothing = false }) {
     const result = JSON.parse(spawnSync("python3", ["-I", "-c", TIMER, ...command], { cwd, env, input, encoding: "utf8", maxBuffer: 1 << 28 }).stdout);
-    if (result.code) throw new Error(`${command.join(" ")} failed: ${result.err}`);
+    // Tools exit with status 1 when nothing matches. That is an answer.
+    if (result.code && !(mayFindNothing && result.code === 1 && result.out && !result.err)) throw new Error(`${command.join(" ")} failed: ${result.err}`);
     return result;
 }
 
@@ -102,11 +103,11 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
     const { lang } = CORPUS[name], questions = loadQuestions(name).slice(0, rounds * 2).map((q) => q.question);
     const state = tools.map((id) => ({ id, tool: TOOLS[id], root: checkout(name, `${id}-speed`), build: [], ask: [], fresh: [], hook: [] }));
     const [file, called] = localCall(loadAnswers(name), state[0].root);
-    const exec = ({ tool, root }, args, input) => timed([...tool.speed.command, ...args], { cwd: root, env: tool.env, input });
+    const exec = ({ tool, root }, args, input, mayFindNothing) => timed([...tool.speed.command, ...args], { cwd: root, env: tool.env, input, mayFindNothing });
     const clear = (s) => { for (const path of s.tool.speed.remove) rmSync(isAbsolute(path) ? path : join(s.root, path), { recursive: true, force: true }); };
     for (let round = 0; round < rounds; round++) for (const s of state) { clear(s); s.build.push(exec(s, s.tool.speed.build(s.root))); }
     for (const s of state) { clear(s); s.mb = await peakMemory(s); if (s.tool.speed.before) exec(s, s.tool.speed.before); }
-    for (const question of questions) for (const s of state) s.ask.push(exec(s, s.tool.speed.ask(s.root, question)));
+    for (const question of questions) for (const s of state) s.ask.push(exec(s, s.tool.speed.ask(s.root, question), undefined, true));
     for (let round = 0; round < rounds; round++) {
         for (const s of state) {
             const path = join(s.root, file), text = readFileSync(path, "utf8"), wanted = `${lang === "python" || lang === "rust" ? "bench_caller_" : "benchCaller"}${round}`;
