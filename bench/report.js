@@ -17,23 +17,32 @@ const range = (xs) => bootstrapRange(xs, mean).map((x) => Math.round(100 * x)).j
 const LABEL = { plexer: "Plexer", baseline: `Plexer ${BASELINE}`, text: "no graph" };
 const label = (tool) => LABEL[tool] ?? tool;
 
-/** One line per main score: Plexer against the best other tool, losses first. */
+/** One line per main score, losses first: Plexer as shipped against the best other tool, at whichever setting suits that tool best. */
 function summary(of) {
     const rivals = (jobs) => unique(jobs.map((j) => j.tool)).filter((tool) => !["plexer", "baseline"].includes(tool)), lines = [];
-    const compare = (what, tools, score) => {
-        const [best] = tools.map((tool) => [score(tool), label(tool)]).sort((a, b) => b[0] - a[0]);
-        if (best) lines.push([score("plexer") - best[0], [what, percent(score("plexer")), `${percent(best[0])}, ${best[1]}`]]);
+    const add = (what, ours, others) => {
+        const [best] = others.sort((a, b) => b[0] - a[0]);
+        if (best) lines.push([ours - best[0], [what, percent(ours), `${percent(best[0])}, ${best[1]}`]]);
     };
-    const graph = of("graph"), asked = of("retrieval"), edits = of("drift").filter((j) => j.tool === "plexer").flatMap((j) => j.result);
+    const compareAnswers = (what, jobs, keep, valueOf) => {
+        const score = (tool, search) => mean(jobs.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.search === search && keep(r)).map(valueOf));
+        const searches = (tool) => unique(jobs.filter((j) => j.tool === tool).flatMap((j) => j.result.map((r) => r.search)));
+        add(what, score("plexer", TOOLS.plexer.defaultSearch), rivals(jobs).flatMap((tool) => searches(tool).map((search) => [score(tool, search), `${label(tool)} \`${search}\``])));
+    };
+    const graph = of("graph"), asked = of("retrieval"), plain = of("plain"), edits = of("drift").filter((j) => j.tool === "plexer").flatMap((j) => j.result);
     for (const lang of ["", "luau"]) {
         const some = graph.filter((j) => (CORPUS[j.project].lang === "luau") === Boolean(lang));
-        if (some.length) compare(`Files that use a definition${lang ? ", Luau" : ""}`, rivals(some), (tool) => mean(some.filter((j) => j.tool === tool).map((j) => j.result.file.f1)));
+        const score = (tool) => mean(some.filter((j) => j.tool === tool).map((j) => j.result.file.f1));
+        if (some.length) add(`Files that use a definition${lang ? ", Luau" : ""}`, score("plexer"), rivals(some).map((tool) => [score(tool), label(tool)]));
     }
-    for (const named of [false, true]) if (asked.length) compare(`Code to change named or printed in 8 KB, request ${named ? "names it" : "does not name it"}`, rivals(asked), (tool) => mean(asked.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.shipped && r.named === named).map((r) => r.shown[2])));
-    if (asked.length) compare("Source of the code to change printed in 8 KB, request does not name it", rivals(asked), (tool) => mean(asked.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.shipped && !r.named).map((r) => r.printed)));
-    const plain = of("plain"), main = (tool) => plain.filter((j) => j.tool === tool).flatMap((j) => j.result).filter((r) => r.kind && r.search === TOOLS[tool].defaultSearch);
-    if (plain.length) compare("Everyday questions with a right place named or printed in 8 KB", rivals(plain), (tool) => mean(main(tool).map((r) => r.shown[2])));
-    if (plain.length) compare("Everyday questions with a right place printed in 8 KB", rivals(plain), (tool) => mean(main(tool).map((r) => r.printed)));
+    if (asked.length) {
+        for (const named of [false, true]) compareAnswers(`Code to change named or printed in 8 KB, request ${named ? "names it" : "does not name it"}`, asked, (r) => r.named === named, (r) => r.shown[2]);
+        compareAnswers("Source of the code to change printed in 8 KB, request does not name it", asked, (r) => !r.named, (r) => r.printed);
+    }
+    if (plain.length) {
+        compareAnswers("Everyday questions with a right place named or printed in 8 KB", plain, (r) => r.kind, (r) => r.shown[2]);
+        compareAnswers("Everyday questions with a right place printed in 8 KB", plain, (r) => r.kind, (r) => r.printed);
+    }
     if (edits.length) for (const [what, keep] of [["Real", (r) => r.kind === "real"], ["Generated", (r) => !["real", "text"].includes(r.kind)]]) {
         const some = edits.filter(keep), caught = (field) => scoreDrift(some, field).warnedShare;
         lines.push([caught("claimed") - caught("search"), [`${what} breaking edits that get a warning`, percent(caught("claimed")), `${percent(caught("search"))}, search for vanished names`]]);

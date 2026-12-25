@@ -1,6 +1,6 @@
-Tuning projects. 1493 s (all processes together: drift 1422 s, retrieval 2728 s, offtopic 117 s, graph 74 s, speed 407 s).
+Tuning projects. 1922 s (all processes together: drift 1884 s, retrieval 3305 s, plain 524 s, graph 89 s, speed 472 s).
 
-How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer. A dash means there was nothing to score.
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
 
 Measured on 2026-12-25, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plexer 4.0.0, Plexer 0e05d44 (before this benchmark), codegraph 1.6.7, codebase-memory 0.13.0.
 
@@ -8,12 +8,15 @@ Measured on 2026-12-25, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plex
 
 |  | Plexer | best other |
 | :-- | --: | --: |
-| Code to change shown in 8 KB, request does not name it | 35% | 71%, no graph |
 | Real breaking edits that get a warning | 19% | 40%, search for vanished names |
 | Files that use a definition | 73% | 89%, codegraph |
-| Code to change shown in 8 KB, request names it | 87% | 96%, no graph |
 | Generated breaking edits that get a warning | 19% | 27%, search for vanished names |
+| Code to change named or printed in 8 KB, request names it | 94% | 96%, no graph `word ranking` |
+| Source of the code to change printed in 8 KB, request does not name it | 40% | 41%, no graph `word ranking, with source` |
+| Code to change named or printed in 8 KB, request does not name it | 77% | 71%, no graph `word ranking` |
 | Files that use a definition, Luau | 93% | 77%, codebase-memory |
+| Everyday questions with a right place printed in 8 KB | 37% | 18%, codegraph `explore` |
+| Everyday questions with a right place named or printed in 8 KB | 85% | 50%, no graph `word ranking` |
 
 ### Graph: which files use a definition?
 
@@ -22,7 +25,7 @@ Measured on 2026-12-25, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plex
 | hono (typescript) | 76% (98% right, 62% found) ±4 | 76% (98% right, 62% found) ±4 | 84% (99% right, 72% found) ±5 | 69% (81% right, 60% found) ±6 | 48% (31% right, 100% found) ±6 |
 | flask (python) | 89% (97% right, 83% found) ±4 | 89% (97% right, 83% found) ±4 | 88% (99% right, 79% found) ±4 | 84% (86% right, 82% found) ±5 | 12% (7% right, 100% found) ±3 |
 | chi (go) | 69% (79% right, 61% found) ±13 | 69% (79% right, 61% found) ±13 | 97% (100% right, 94% found) ±3 | 70% (66% right, 74% found) ±12 | 53% (36% right, 100% found) ±11 |
-| ripgrep (rust) | 60% (95% right, 43% found) ±4 | 60% (95% right, 43% found) ±4 | 87% (95% right, 80% found) ±2 | 69% (66% right, 73% found) ±4 | 13% (7% right, 100% found) ±1 |
+| ripgrep (rust) | 60% (95% right, 43% found) ±4 | 60% (95% right, 43% found) ±4 | 87% (95% right, 80% found) ±2 | 69% (66% right, 73% found) ±3 | 13% (7% right, 100% found) ±1 |
 | ion (luau) | 93% (88% right, 99% found) ±3 | 93% (88% right, 99% found) ±3 | 62% (99% right, 45% found) ±11 | 77% (76% right, 79% found) ±8 | 37% (23% right, 100% found) ±7 |
 | **mean without Luau** | **73%** (64–84) | **73%** (64–84) | **89%** (85–95) | **73%** (69–80) | **32%** (13–52) |
 
@@ -48,45 +51,67 @@ Measured on 2026-12-25, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plex
 
 ### Retrieval: 124 requests that do not name the code (main score)
 
-| tool | in 2 KB | in 4 KB | in 8 KB | hono, 8 KB | flask, 8 KB | chi, 8 KB | ripgrep, 8 KB | whole answer | answer size |
-| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| Plexer `explore` | 27% (20–35) | 28% (22–36) | 35% (27–43) | 34% | 30% | 42% | 34% | 35% | 6.2 KB |
-| Plexer `ask` (alternative) | 17% (11–24) | 31% (23–39) | 34% (26–42) | 29% | 34% | 47% | 28% | 34% | 4.7 KB |
-| Plexer 0e05d44 `explore` | 27% (20–35) | 28% (22–36) | 35% (27–43) | 34% | 30% | 42% | 34% | 35% | 6.2 KB |
-| Plexer 0e05d44 `ask` (alternative) | 17% (11–24) | 31% (23–39) | 34% (26–42) | 29% | 34% | 47% | 28% | 34% | 4.7 KB |
-| codegraph `explore` | 16% (10–22) | 20% (14–26) | 26% (19–33) | 22% | 32% | 42% | 13% | 37% | 15.1 KB |
-| codegraph `query` (alternative) | 18% (12–24) | 31% (23–38) | 31% (23–38) | 23% | 36% | 37% | 29% | 31% | 4.2 KB |
-| codegraph `context` (alternative) | 19% (13–26) | 19% (13–26) | 20% (13–26) | 21% | 20% | 26% | 14% | 20% | 3.7 KB |
-| codebase-memory `search_graph` | 24% (17–32) | 32% (24–40) | 37% (29–45) | 23% | 29% | 60% | 37% | 37% | 4.4 KB |
-| codebase-memory `search_graph, more rows` (alternative) | 24% (17–32) | 32% (24–40) | 40% (32–48) | 24% | 36% | 67% | 38% | 49% | 15.1 KB |
-| no graph `word ranking` | 53% (44–60) | 63% (54–71) | 71% (63–77) | 72% | 79% | 83% | 55% | 80% | 14.6 KB |
-| no graph `word ranking, with source` (alternative) | 24% (17–32) | 32% (24–40) | 42% (34–50) | 39% | 56% | 52% | 26% | 52% | 23.2 KB |
+| tool | in 2 KB | in 4 KB | in 8 KB | hono, 8 KB | flask, 8 KB | chi, 8 KB | ripgrep, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 38% (30–46) | 54% (46–62) | 77% (71–83) | 79% | 76% | 80% | 76% | 40% | 77% | 7.1 KB |
+| Plexer `ask` (alternative) | 32% (24–39) | 44% (36–52) | 53% (45–61) | 49% | 56% | 52% | 55% | 22% | 53% | 4.4 KB |
+| Plexer 0e05d44 `explore` | 27% (20–35) | 28% (22–36) | 35% (27–43) | 34% | 30% | 42% | 34% | 18% | 35% | 6.2 KB |
+| Plexer 0e05d44 `ask` (alternative) | 17% (11–24) | 31% (23–39) | 34% (26–42) | 29% | 34% | 47% | 28% | 18% | 34% | 4.7 KB |
+| codegraph `explore` | 16% (10–22) | 20% (14–26) | 26% (19–33) | 22% | 32% | 42% | 13% | 15% | 37% | 15.1 KB |
+| codegraph `query` (alternative) | 18% (12–24) | 31% (23–38) | 31% (23–38) | 23% | 36% | 37% | 29% | 1% | 31% | 4.2 KB |
+| codegraph `context` (alternative) | 19% (13–26) | 19% (13–26) | 20% (13–26) | 21% | 20% | 26% | 14% | 14% | 20% | 3.7 KB |
+| codebase-memory `search_graph` | 24% (17–32) | 32% (24–40) | 37% (29–45) | 23% | 29% | 60% | 37% | 0% | 37% | 4.4 KB |
+| codebase-memory `search_graph, more rows` (alternative) | 24% (17–32) | 32% (24–40) | 40% (32–48) | 24% | 36% | 67% | 38% | 0% | 49% | 15.1 KB |
+| no graph `word ranking` | 53% (44–60) | 63% (54–71) | 71% (63–77) | 72% | 79% | 83% | 55% | 0% | 80% | 14.6 KB |
+| no graph `word ranking, with source` (alternative) | 24% (17–32) | 32% (24–40) | 42% (34–50) | 39% | 56% | 52% | 26% | 41% | 52% | 23.2 KB |
 
 ### Retrieval: 36 requests that name the code (easy)
 
-| tool | in 2 KB | in 4 KB | in 8 KB | hono, 8 KB | flask, 8 KB | chi, 8 KB | ripgrep, 8 KB | whole answer | answer size |
-| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| Plexer `explore` | 82% (71–94) | 82% (71–94) | 87% (76–96) | 63% | 91% | 99% | 82% | 87% | 6.0 KB |
-| Plexer `ask` (alternative) | 73% (61–86) | 82% (72–92) | 83% (74–93) | 63% | 86% | 95% | 76% | 83% | 4.6 KB |
-| Plexer 0e05d44 `explore` | 82% (71–94) | 82% (71–94) | 87% (76–96) | 63% | 91% | 99% | 82% | 87% | 6.0 KB |
-| Plexer 0e05d44 `ask` (alternative) | 73% (61–86) | 82% (72–92) | 83% (74–93) | 63% | 86% | 95% | 76% | 83% | 4.6 KB |
-| codegraph `explore` | 68% (53–82) | 70% (57–83) | 81% (69–92) | 56% | 82% | 99% | 63% | 86% | 14.6 KB |
-| codegraph `query` (alternative) | 74% (60–86) | 81% (70–90) | 81% (70–90) | 94% | 73% | 85% | 57% | 81% | 4.1 KB |
-| codegraph `context` (alternative) | 55% (39–70) | 55% (40–70) | 55% (40–70) | 38% | 75% | 60% | 25% | 55% | 3.6 KB |
-| codebase-memory `search_graph` | 75% (64–86) | 85% (76–94) | 85% (77–94) | 75% | 92% | 94% | 60% | 85% | 4.0 KB |
-| codebase-memory `search_graph, more rows` (alternative) | 75% (64–86) | 85% (76–94) | 88% (79–96) | 81% | 92% | 96% | 60% | 94% | 14.1 KB |
-| no graph `word ranking` | 81% (70–91) | 91% (82–98) | 96% (92–99) | 100% | 96% | 100% | 77% | 98% | 16.0 KB |
-| no graph `word ranking, with source` (alternative) | 37% (23–50) | 48% (34–63) | 58% (44–73) | 38% | 65% | 75% | 22% | 83% | 27.6 KB |
+| tool | in 2 KB | in 4 KB | in 8 KB | hono, 8 KB | flask, 8 KB | chi, 8 KB | ripgrep, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 65% (51–78) | 83% (74–93) | 94% (89–99) | 94% | 91% | 100% | 83% | 72% | 94% | 7.6 KB |
+| Plexer `ask` (alternative) | 65% (50–79) | 82% (71–92) | 84% (73–93) | 69% | 88% | 90% | 82% | 40% | 84% | 4.6 KB |
+| Plexer 0e05d44 `explore` | 82% (71–94) | 82% (71–94) | 87% (76–96) | 63% | 91% | 99% | 82% | 61% | 87% | 6.0 KB |
+| Plexer 0e05d44 `ask` (alternative) | 73% (61–86) | 82% (72–92) | 83% (74–93) | 63% | 86% | 95% | 76% | 36% | 83% | 4.6 KB |
+| codegraph `explore` | 68% (53–82) | 70% (57–83) | 81% (69–92) | 56% | 82% | 99% | 63% | 61% | 86% | 14.6 KB |
+| codegraph `query` (alternative) | 74% (60–86) | 81% (70–90) | 81% (70–90) | 94% | 73% | 85% | 57% | 1% | 81% | 4.1 KB |
+| codegraph `context` (alternative) | 55% (39–70) | 55% (40–70) | 55% (40–70) | 38% | 75% | 60% | 25% | 45% | 55% | 3.6 KB |
+| codebase-memory `search_graph` | 75% (64–86) | 85% (76–94) | 85% (77–94) | 75% | 92% | 94% | 60% | 0% | 85% | 4.0 KB |
+| codebase-memory `search_graph, more rows` (alternative) | 75% (64–86) | 85% (76–94) | 88% (79–96) | 81% | 92% | 96% | 60% | 0% | 94% | 14.1 KB |
+| no graph `word ranking` | 81% (70–91) | 91% (82–98) | 96% (92–99) | 100% | 96% | 100% | 77% | 0% | 98% | 16.0 KB |
+| no graph `word ranking, with source` (alternative) | 37% (23–50) | 48% (34–63) | 58% (44–73) | 38% | 65% | 75% | 22% | 58% | 83% | 27.6 KB |
+
+### Retrieval: 60 everyday questions, one right place is enough
+
+| tool | in 2 KB | in 4 KB | in 8 KB | hono, 8 KB | flask, 8 KB | chi, 8 KB | ripgrep, 8 KB | bug, 8 KB | change, 8 KB | how, 8 KB | where, 8 KB | type, 8 KB | top-level, 8 KB | declaration printed, 8 KB | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 37% (25–48) | 48% (35–60) | 85% (75–93) | 80% | 80% | 87% | 93% | 88% | 92% | 100% | 75% | 75% | 50% | 37% | 6.9 KB |
+| Plexer `ask` | 27% (17–38) | 43% (32–57) | 48% (37–60) | 53% | 53% | 40% | 47% | 56% | 67% | 33% | 50% | 38% | 25% | 23% | 4.3 KB |
+| Plexer 0e05d44 `explore` | 37% (25–48) | 37% (25–48) | 47% (33–60) | 47% | 47% | 47% | 47% | 44% | 50% | 67% | 50% | 38% | 0% | 32% | 6.8 KB |
+| Plexer 0e05d44 `ask` | 25% (15–37) | 32% (22–43) | 37% (25–50) | 27% | 53% | 33% | 33% | 25% | 50% | 33% | 38% | 50% | 25% | 20% | 4.9 KB |
+| codegraph `explore` | 13% (5–23) | 15% (7–25) | 23% (13–35) | 13% | 27% | 27% | 27% | 13% | 50% | 17% | 38% | 13% | 0% | 18% | 15.6 KB |
+| codegraph `query` | 23% (13–35) | 35% (23–47) | 42% (30–53) | 7% | 47% | 73% | 40% | 50% | 42% | 42% | 38% | 50% | 0% | 0% | 5.0 KB |
+| codegraph `context` | 13% (7–22) | 13% (7–22) | 13% (7–22) | 13% | 13% | 13% | 13% | 13% | 33% | 8% | 13% | 0% | 0% | 7% | 3.9 KB |
+| codebase-memory `search_graph` | 22% (12–32) | 32% (20–43) | 37% (25–48) | 7% | 47% | 53% | 40% | 38% | 33% | 67% | 38% | 13% | 0% | 0% | 4.5 KB |
+| codebase-memory `search_graph, more rows` | 22% (12–32) | 32% (20–43) | 47% (33–58) | 13% | 60% | 67% | 47% | 44% | 50% | 67% | 63% | 25% | 0% | 0% | 17.8 KB |
+| no graph `word ranking` | 30% (20–40) | 42% (30–55) | 50% (37–63) | 47% | 60% | 53% | 40% | 63% | 42% | 83% | 38% | 25% | 0% | 0% | 18.2 KB |
+| no graph `word ranking, with source` | 8% (2–15) | 10% (3–18) | 12% (3–20) | 20% | 13% | 7% | 7% | 6% | 17% | 8% | 38% | 0% | 0% | 12% | 32.2 KB |
 
 ### Retrieval: requests that have nothing to do with the project
 
-| tool | correctly named no code | code files named | answer size |
-| :-- | --: | --: | --: |
-| Plexer | 1 of 24 | 7.2 | 5.1 KB |
-| Plexer 0e05d44 | 1 of 24 | 7.2 | 5.1 KB |
-| codegraph | 0 of 24 | 12.8 | 15.8 KB |
-| codebase-memory | 0 of 24 | 18.8 | 4.6 KB |
-| no graph | 0 of 24 | 51.0 | 16.1 KB |
+| tool | named no code | under 1 KB | code files named | answer size |
+| :-- | --: | --: | --: | --: |
+| Plexer `explore` | 0 of 32 | 29 of 32 | 7.3 | 1.5 KB |
+| Plexer `ask` | 0 of 32 | 19 of 32 | 3.4 | 1.6 KB |
+| Plexer 0e05d44 `explore` | 1 of 32 | 1 of 32 | 8.2 | 5.6 KB |
+| Plexer 0e05d44 `ask` | 0 of 32 | 0 of 32 | 6.9 | 4.8 KB |
+| codegraph `explore` | 0 of 32 | 0 of 32 | 11.9 | 15.7 KB |
+| codegraph `query` | 0 of 32 | 0 of 32 | 21.2 | 5.1 KB |
+| codegraph `context` | 0 of 32 | 0 of 32 | 4.1 | 4.0 KB |
+| codebase-memory `search_graph` | 0 of 32 | 0 of 32 | 20.8 | 4.7 KB |
+| codebase-memory `search_graph, more rows` | 0 of 32 | 0 of 32 | 50.6 | 17.9 KB |
+| no graph `word ranking` | 0 of 32 | 0 of 32 | 54.1 | 16.7 KB |
+| no graph `word ranking, with source` | 0 of 32 | 0 of 32 | 11.3 | 29.4 KB |
 
 ### Drift: 290 real edits from project history
 
@@ -136,25 +161,25 @@ Each changed file of a commit is applied alone to the code before it. "Broke" th
 
 | project | tool | first index | one question, from the shell | answer correct after an edit | question to a running server* | post-edit hook, harmless edit | peak memory while indexing |
 | :-- | --: | --: | --: | --: | --: | --: | --: |
-| hono | Plexer | 3.3 s (3.4 s) | 208 ms (224 ms) | 1.0 s (1.1 s) | 19 ms (27 ms) | 49 ms (93 ms) | 588 MB |
-| hono | Plexer 0e05d44 | 3.2 s (3.3 s) | 207 ms (215 ms) | 1.0 s (1.1 s) | 19 ms (29 ms) | 47 ms (72 ms) | 593 MB |
-| hono | codegraph | 4.3 s (4.4 s) | 336 ms (364 ms) | 1.2 s (1.3 s) | 42 ms (229 ms) | – | 589 MB |
-| hono | codebase-memory | 2.5 s (2.5 s) | 505 ms (511 ms) | 2.8 s (2.8 s) | 15 ms (20 ms) | – | 193 MB |
-| flask | Plexer | 1.2 s (1.2 s) | 174 ms (188 ms) | 651 ms (658 ms) | 17 ms (28 ms) | 89 ms (115 ms) | 531 MB |
-| flask | Plexer 0e05d44 | 1.2 s (1.2 s) | 174 ms (188 ms) | 633 ms (645 ms) | 16 ms (26 ms) | 89 ms (110 ms) | 515 MB |
-| flask | codegraph | 1.5 s (1.6 s) | 318 ms (354 ms) | 941 ms (959 ms) | 48 ms (164 ms) | – | 352 MB |
-| flask | codebase-memory | 1.8 s (1.8 s) | 508 ms (524 ms) | 2.1 s (2.1 s) | 19 ms (25 ms) | – | 166 MB |
-| chi | Plexer | 832 ms (868 ms) | 145 ms (170 ms) | 385 ms (410 ms) | 17 ms (28 ms) | 44 ms (61 ms) | 561 MB |
-| chi | Plexer 0e05d44 | 841 ms (868 ms) | 147 ms (167 ms) | 387 ms (400 ms) | 18 ms (29 ms) | 41 ms (54 ms) | 560 MB |
-| chi | codegraph | 1.0 s (1.0 s) | 291 ms (310 ms) | 762 ms (782 ms) | 30 ms (157 ms) | – | 328 MB |
-| chi | codebase-memory | 1.5 s (1.5 s) | 505 ms (517 ms) | 1.8 s (1.8 s) | 14 ms (23 ms) | – | 152 MB |
-| ripgrep | Plexer | 2.9 s (3.0 s) | 236 ms (266 ms) | 478 ms (486 ms) | 21 ms (35 ms) | 43 ms (64 ms) | 760 MB |
-| ripgrep | Plexer 0e05d44 | 2.9 s (3.0 s) | 235 ms (267 ms) | 463 ms (483 ms) | 22 ms (41 ms) | 45 ms (59 ms) | 757 MB |
-| ripgrep | codegraph | 2.4 s (2.5 s) | 398 ms (451 ms) | 757 ms (773 ms) | 91 ms (308 ms) | – | 504 MB |
-| ripgrep | codebase-memory | 2.3 s (2.5 s) | 504 ms (519 ms) | 2.8 s (2.9 s) | 32 ms (58 ms) | – | 202 MB |
+| hono | Plexer | 3.8 s (3.8 s) | 155 ms (162 ms) | 1.2 s (1.3 s) | 15 ms (21 ms) | 69 ms (102 ms) | 580 MB |
+| hono | Plexer 0e05d44 | 3.8 s (4.0 s) | 257 ms (279 ms) | 1.2 s (1.3 s) | 24 ms (36 ms) | 60 ms (96 ms) | 626 MB |
+| hono | codegraph | 5.0 s (5.2 s) | 415 ms (447 ms) | 1.5 s (1.5 s) | 50 ms (263 ms) | – | 651 MB |
+| hono | codebase-memory | 2.8 s (3.1 s) | 542 ms (560 ms) | 3.2 s (3.4 s) | 17 ms (22 ms) | – | 201 MB |
+| flask | Plexer | 1.3 s (1.3 s) | 131 ms (144 ms) | 707 ms (734 ms) | 12 ms (17 ms) | 108 ms (147 ms) | 525 MB |
+| flask | Plexer 0e05d44 | 1.4 s (1.4 s) | 208 ms (236 ms) | 717 ms (781 ms) | 20 ms (28 ms) | 102 ms (130 ms) | 522 MB |
+| flask | codegraph | 1.8 s (1.8 s) | 397 ms (439 ms) | 1.1 s (1.1 s) | 52 ms (198 ms) | – | 347 MB |
+| flask | codebase-memory | 1.8 s (1.8 s) | 540 ms (557 ms) | 2.1 s (2.1 s) | 20 ms (29 ms) | – | 176 MB |
+| chi | Plexer | 965 ms (1.0 s) | 111 ms (138 ms) | 443 ms (457 ms) | 9 ms (12 ms) | 50 ms (70 ms) | 523 MB |
+| chi | Plexer 0e05d44 | 1.1 s (1.1 s) | 181 ms (234 ms) | 485 ms (500 ms) | 21 ms (33 ms) | 50 ms (65 ms) | 557 MB |
+| chi | codegraph | 1.3 s (1.5 s) | 393 ms (451 ms) | 938 ms (1.0 s) | 38 ms (191 ms) | – | 324 MB |
+| chi | codebase-memory | 1.5 s (1.8 s) | 549 ms (559 ms) | 2.2 s (2.2 s) | 14 ms (26 ms) | – | 148 MB |
+| ripgrep | Plexer | 3.3 s (3.5 s) | 149 ms (162 ms) | 561 ms (589 ms) | 18 ms (26 ms) | 53 ms (83 ms) | 747 MB |
+| ripgrep | Plexer 0e05d44 | 3.5 s (3.6 s) | 288 ms (327 ms) | 552 ms (558 ms) | 24 ms (41 ms) | 54 ms (82 ms) | 756 MB |
+| ripgrep | codegraph | 2.9 s (3.3 s) | 501 ms (559 ms) | 898 ms (927 ms) | 104 ms (363 ms) | – | 501 MB |
+| ripgrep | codebase-memory | 2.8 s (2.8 s) | 540 ms (553 ms) | 3.2 s (3.2 s) | 36 ms (66 ms) | – | 207 MB |
 
 Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks. The slowest run varies a lot, even between two copies of the same Plexer.
 
 - **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
 - **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
-- **\* Running server:** Plexer's has no `explore`, so this is `ask`, a shorter answer. codegraph runs `codegraph_explore` and codebase-memory `search_graph`.
+- **\* Running server:** Plexer runs `explore`; its older version has only `ask` there, a shorter answer. codegraph runs `codegraph_explore` and codebase-memory `search_graph`.
