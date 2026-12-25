@@ -51,6 +51,14 @@ const RUST = {
     "src/app.rs": "use crate::price::{self, cost as price_of, Rate};\npub fn main() -> u32 { price_of(2) }\npub fn other() -> u32 { price::cost(2) }\npub fn apply(rate: &Rate) -> u32 { rate.apply(2) }\npub fn own(cost: fn(u32) -> u32) -> u32 { cost(2) }\n",
 };
 
+const JAVA = {
+    "src/shop/price/Rate.java": "package shop.price;\npublic class Rate {\n    public int apply(int base) { return base; }\n    public int zone() { return 1; }\n    public static int cost(int base) { return base; }\n}\n",
+    "src/shop/price/Tax.java": "package shop.price;\npublic class Tax {}\n",
+    "src/shop/price/Total.java": "package shop.price;\nclass Total {\n    int all() { return Rate.cost(2); }\n    Tax tax() { return new Tax(); }\n}\n",
+    "src/shop/App.java": "package shop;\nimport shop.price.Rate;\nimport shop.price.Tax;\nclass App {\n    int main() { return Rate.cost(2); }\n    Rate rate;\n    int run() { return rate.apply(2); }\n    int zone() { return rate.zone(); }\n    int own() { return cost(2); }\n    int cost(int base) { return base; }\n    Object tax() { return new Tax(); }\n}\n",
+};
+
+// Everything that names the class `Rate` counts as well, because its text changed.
 describe("users of a deleted definition", () => {
     const cases = [
         ["a Go function", GO, "price/price.go", GO["price/price.go"].replace(/func Cost.*\n/, ""), ["main.go", "main.go#main", "price/total.go#Total"]],
@@ -63,6 +71,9 @@ describe("users of a deleted definition", () => {
         ["a TypeScript type", TYPESCRIPT, "src/price.ts", TYPESCRIPT["src/price.ts"].replace(/export interface.*\n/, ""), ["src/app.ts", "src/app.ts#start", "src/index.ts"]],
         ["a Rust function", RUST, "src/price.rs", RUST["src/price.rs"].replace(/pub fn cost.*\n/, ""), ["src/app.rs", "src/app.rs#main", "src/app.rs#other", "src/lib.rs"]],
         ["a Rust method", RUST, "src/price.rs", RUST["src/price.rs"].replace(/ +pub fn apply.*\n/, ""), ["src/app.rs", "src/app.rs#apply", "src/lib.rs"]],
+        ["a Java method", JAVA, "src/shop/price/Rate.java", JAVA["src/shop/price/Rate.java"].replace(/ +public int apply.*\n/, ""), ["src/shop/App.java", "src/shop/App.java#App.main", "src/shop/App.java#App.rate", "src/shop/App.java#App.run", "src/shop/price/Total.java#Total.all"]],
+        ["a static Java method", JAVA, "src/shop/price/Rate.java", JAVA["src/shop/price/Rate.java"].replace(/ +public static.*\n/, ""), ["src/shop/App.java", "src/shop/App.java#App.main", "src/shop/App.java#App.rate", "src/shop/price/Total.java#Total.all"]],
+        ["a Java class", JAVA, "src/shop/price/Tax.java", "package shop.price;\n", ["src/shop/App.java", "src/shop/App.java#App.tax", "src/shop/price/Total.java#Total.tax"]],
     ];
     for (const [name, files, file, text, expected] of cases) {
         test(name, async (t) => assert.deepEqual(await usersAfter(t, files, file, text), expected));

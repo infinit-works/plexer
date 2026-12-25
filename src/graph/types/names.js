@@ -8,20 +8,25 @@ import { USE } from "./collect.js";
 function typeName(terms, index) {
     const [op, of, name] = terms[index] ?? [];
     if (op === "new" || op === "with") return typeName(terms, of);
-    return op === "name" ? of : op === "get" ? name : undefined;
+    return op === "name" ? of : op === "global" ? lastName(of) : op === "get" ? name : undefined;
 }
+
+const lastName = (path) => path.slice(path.lastIndexOf(".") + 1);
+
+/** A bare name that can also be a member of the class around it ends with the name itself. */
+const plain = (terms, term) => (term?.[0] === "first" ? terms[term[1].at(-1)] : term);
 
 export function* outsideNames({ file, types: { terms, imports, uses } }) {
     for (const [suffix, list] of Object.entries(uses)) {
         for (let i = 0; i < list.length; i += 3) {
-            const flags = list[i + 1], [op, of, member] = terms[list[i + 2]];
-            if (op !== "name" && op !== "get") continue;
-            const isMember = op === "get", receiver = isMember ? terms[of] : null;
+            const flags = list[i + 1], [op, of, member] = plain(terms, terms[list[i + 2]]);
+            if (op !== "name" && op !== "get" && op !== "global") continue;
+            const isMember = op === "get", receiver = isMember ? plain(terms, terms[of]) : null;
             const imported = Object.hasOwn(imports, isMember ? receiver?.[1] : of) && (!isMember || receiver[0] === "name") ? imports[isMember ? receiver[1] : of] : null;
             yield {
                 source: suffix ? `${file}#${suffix}` : file,
                 relation: flags & USE.CALL ? "calls" : flags & USE.EXTENDS ? "extends" : flags & USE.IMPLEMENTS ? "implements" : "references",
-                name: isMember ? member : imported?.name ?? of,
+                name: isMember ? member : imported?.name ?? lastName(of),
                 typeOnly: Boolean(flags & USE.TYPE),
                 ...(isMember ? { viaMember: true, recvType: typeName(terms, of) } : {}),
                 ...(imported && (!isMember || imported.isNamespace) ? { specifier: imported.specifier, isDefault: imported.isDefault } : {}),

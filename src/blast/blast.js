@@ -29,6 +29,8 @@ import { dirLabel, moduleIndex, parentDir, shortLabel } from "./modules.js";
 import { resolveEdgeEvidenceForHit, scoreBlastRisk } from "./risk.js";
 
 const BARREL_FILE_RE = /^(?:index|init(?:\.(?:client|server))?|mod|__init__)\.[a-z0-9]+$/i;
+/** Languages where files of one directory see each other's names without an import. */
+const SHARED_PACKAGE_EXT = /\.(?:go|java|kts?|cs|swift|php|r)$/i;
 const TS_JS_PY_EXT = /\.(?:[cm]?[jt]sx?|pyi?|vue|svelte|astro)$/i;
 const TS_TYPE_FILE_EXT = /\.(?:[cm]?tsx?|vue|svelte|astro)$/i;
 const PRE_DECL_LIKE_RE = /(?:\b(?:export|pub|function|def|fn|func|class|interface|struct|trait|enum|type|local|module\.exports|exports)\b|=>)/;
@@ -70,6 +72,14 @@ function seedsForFile(symbols, ranges) {
     return [...hit.values()];
 }
 
+const directoryOf = (path) => posix.dirname(toPosixPath(path));
+
+/** The files that can use the names of `path` without an import, because they are in the same package. */
+function packageOf(path, idx) {
+    const files = SHARED_PACKAGE_EXT.test(path) ? idx.packageFiles(directoryOf(path)) ?? [] : [];
+    return files.filter((file) => reachable(path, file));
+}
+
 function findFileNodeInBucket(list) {
     if (!list) return undefined;
     let fallback;
@@ -89,25 +99,16 @@ function buildIndexedBlastGraphView(graph, byId, nodesByPath, inEdges, outEdges)
     const outCache = new Map();
     const symCache = new Map();
     const impCache = new Map();
-    let goDirs = null;
+    let dirs = null;
     let unresolved = null;
-    const getGoDirs = () => {
-        if (goDirs) return goDirs;
-        goDirs = new Map();
-        for (const n of graph.nodes) {
-            if (n.kind === "file" && n.path.endsWith(".go") && !n.path.endsWith("_test.go")) {
-                pushMap(goDirs, posix.dirname(toPosixPath(n.path)), n.path);
-            }
-        }
-        return goDirs;
-    };
+    const filesByDir = () => dirs ??= Map.groupBy(graph.nodes.filter((n) => n.kind === "file" && SHARED_PACKAGE_EXT.test(n.path)).map((n) => n.path), directoryOf);
     return {
         byId,
         fileNodes: {
             has: (p) => findFileNodeInBucket(nodesByPath.get(p)) !== undefined,
             get: (p) => findFileNodeInBucket(nodesByPath.get(p)),
         },
-        goFilesByDir: { has: (d) => getGoDirs().has(d), get: (d) => getGoDirs().get(d) },
+        packageFiles: (dir) => filesByDir().get(dir),
         symbolsByFile: {
             get(p) {
                 if (symCache.has(p)) return symCache.get(p);
@@ -168,14 +169,14 @@ function buildIndexedBlastGraphView(graph, byId, nodesByPath, inEdges, outEdges)
 }
 
 function buildScanBlastGraphView(graph, byId) {
-    const fileNodes = new Map(), goFilesByDir = new Map(), symbolsByFile = new Map();
+    const fileNodes = new Map(), filesByDir = new Map(), symbolsByFile = new Map();
     const edgesBySource = new Map(), importersByTarget = new Map(), incomingTargets = new Set(), unresolvedImports = [];
     for (const n of graph.nodes) {
         if (isArtifactNode(n)) {
             if (n.path && !fileNodes.has(n.path)) fileNodes.set(n.path, n);
         } else if (n.kind === "file") {
             fileNodes.set(n.path, n);
-            if (n.path.endsWith(".go") && !n.path.endsWith("_test.go")) pushMap(goFilesByDir, posix.dirname(toPosixPath(n.path)), n.path);
+            if (SHARED_PACKAGE_EXT.test(n.path)) pushMap(filesByDir, directoryOf(n.path), n.path);
         } else {
             const b = spanRange(n.span);
             if (b) pushMap(symbolsByFile, n.path, { node: n, ...b });
@@ -188,7 +189,7 @@ function buildScanBlastGraphView(graph, byId) {
         if (e.relation === "imports" || e.relation === "reexports") pushMap(importersByTarget, e.target, e);
         if (e.relation === "imports" && !byId.has(e.target)) unresolvedImports.push(e);
     }
-    return { byId, fileNodes, goFilesByDir, symbolsByFile, edgesBySource, importersByTarget, incomingTargets, unresolvedImports };
+    return { byId, fileNodes, packageFiles: (dir) => filesByDir.get(dir), symbolsByFile, edgesBySource, importersByTarget, incomingTargets, unresolvedImports };
 }
 
 function indexBlastGraphNodes(graph) {
@@ -352,8 +353,7 @@ function collectPreImageSeeds(prePath, preRanges, idx, rootDir, baseRef, preImag
 
 function resolveFileWalkSeeds(file, idx, rootDir, baseRef, preImageByPath) {
     const prePath = file.status === "renamed" ? (file.oldPath ?? file.path) : file.path;
-    const hasSamePkgSiblings = prePath.endsWith(".go") && idx.goFilesByDir.has(posix.dirname(toPosixPath(prePath)));
-    const isIndexed = idx.fileNodes.has(file.path) || idx.fileNodes.has(prePath) || idx.incomingTargets.has(prePath) || hasSamePkgSiblings;
+    const isIndexed = idx.fileNodes.has(file.path) || idx.fileNodes.has(prePath) || idx.incomingTargets.has(prePath) || packageOf(prePath, idx).length > 0;
     const unresolvedSpecs = file.status === "deleted" || file.status === "renamed"
         ? unresolvedImportTargetsForPath(idx.unresolvedImports, prePath)
         : [];
@@ -412,8 +412,8 @@ function symbolOwnerName(sym) {
 
 function collectCandidateDepFiles(targetIds, prePath, filePath, idx) {
     const depFiles = new Set(), barrelFiles = new Set(), visited = new Set(), queue = [];
-    // A Go import names a package, and its link goes to one file of it.
-    const siblings = prePath.endsWith(".go") ? (idx.goFilesByDir.get(posix.dirname(toPosixPath(prePath))) ?? []) : [];
+    // An import can name a package, and its link goes to one file of it.
+    const siblings = packageOf(prePath, idx);
     for (const tid of [...targetIds, ...siblings]) if (tid && !visited.has(tid)) { visited.add(tid); queue.push({ target: tid, hops: 0 }); }
     for (let head = 0; head < queue.length; head++) {
         const { target, hops } = queue[head];
@@ -472,7 +472,7 @@ function isGoImportOf(specifier, path) {
     return path.endsWith(".go") && (dir === "." ? /^[^/]+\./.test(specifier) : specifier === dir || specifier.endsWith(`/${dir}`));
 }
 
-function matchesMissingRawEdge(e, depFile, depSource, depLocalNames, meta, targetPaths, barrelFiles, isSameGoPkg) {
+function matchesMissingRawEdge(e, depFile, depSource, depLocalNames, meta, targetPaths, barrelFiles, isSamePackage) {
     const leafName = e.name ? e.name.split(/[.:]/).pop() : "";
     const recvHint = e.recvType ?? e.receiver ?? null;
     const nameHit = Boolean(e.name && (
@@ -486,7 +486,7 @@ function matchesMissingRawEdge(e, depFile, depSource, depLocalNames, meta, targe
     }
     if (!nameHit) return false;
     const isMember = Boolean(e.viaMember || recvHint);
-    if (!isMember && !isSameGoPkg && depLocalNames.has(e.name)) return false;
+    if (!isMember && !isSamePackage && depLocalNames.has(e.name)) return false;
     const isHeritage = e.relation === "extends" || e.relation === "implements";
     if (GENERIC_MEMBER_NAMES.has(leafName.toLowerCase()) && !isHeritage) {
         const owners = meta.missingMethodOwners.get(leafName) ?? [];
@@ -529,7 +529,7 @@ function scanDepLinesForMissing(depFile, depSource, names, idx, targetPaths, bar
     return [...out.values()];
 }
 
-function findRecoveredDepMatches(depFile, rootDir, depCache, missingPreSyms, targetPaths, barrelFiles, idx, isSameGoPkg) {
+function findRecoveredDepMatches(depFile, rootDir, depCache, missingPreSyms, targetPaths, barrelFiles, idx, isSamePackage) {
     const depEntry = extractDepRaw(depFile, rootDir, depCache);
     if (!depEntry) return [];
     const meta = buildMissingSymbolMeta(missingPreSyms);
@@ -539,7 +539,7 @@ function findRecoveredDepMatches(depFile, rootDir, depCache, missingPreSyms, tar
     const matched = new Map();
     for (const e of depEntry.rawEdges) {
         if (!/^(?:calls|references|extends|implements)$/.test(e.relation)) continue;
-        if (!matchesMissingRawEdge(e, depFile, depEntry.depSource, depEntry.localNames, meta, targetPaths, barrelFiles, isSameGoPkg)) continue;
+        if (!matchesMissingRawEdge(e, depFile, depEntry.depSource, depEntry.localNames, meta, targetPaths, barrelFiles, isSamePackage)) continue;
         const hitNode = idx.byId.get(e.source) ?? idx.fileNodes.get(depFile);
         if (!hitNode) continue;
         const prev = matched.get(hitNode.id);
@@ -598,11 +598,10 @@ function mergeRecoveredPreImageHits(graph, idx, file, resolved, depth, rootDir, 
     const { depFiles, barrelFiles } = collectCandidateDepFiles(targetIds, resolved.prePath, file.path, idx);
     if (!depFiles.length) return;
     const targetPaths = [...new Set([resolved.prePath, file.path].filter(Boolean))];
-    const preDir = posix.dirname(toPosixPath(resolved.prePath));
     const allMatches = [];
     for (const depFile of depFiles) {
-        const isSameGoPkg = resolved.prePath.endsWith(".go") && depFile.endsWith(".go") && posix.dirname(toPosixPath(depFile)) === preDir;
-        for (const match of findRecoveredDepMatches(depFile, rootDir, depCache, resolved.missingPreSyms, targetPaths, barrelFiles, idx, isSameGoPkg)) {
+        const isSamePackage = packageOf(resolved.prePath, idx).includes(depFile);
+        for (const match of findRecoveredDepMatches(depFile, rootDir, depCache, resolved.missingPreSyms, targetPaths, barrelFiles, idx, isSamePackage)) {
             mergeBlastHit(merged, toImpacted({ node: match.node, relation: match.relation, depth: 1, typeOnly: match.typeOnly }, match.typeOnly), file.path);
             allMatches.push(match);
         }
@@ -635,8 +634,7 @@ function collectNeededPreImagePaths(changed, idx) {
         const hasUnresolved = () => unresolvedImportTargetsForPath(idx.unresolvedImports, prePath).length > 0;
         let needed = false;
         if (file.status === "deleted") {
-            const hasSamePkg = prePath.endsWith(".go") && idx.goFilesByDir.has(posix.dirname(toPosixPath(prePath)));
-            needed = idx.fileNodes.has(file.path) || idx.fileNodes.has(prePath) || idx.incomingTargets.has(prePath) || hasSamePkg || hasUnresolved();
+            needed = idx.fileNodes.has(file.path) || idx.fileNodes.has(prePath) || idx.incomingTargets.has(prePath) || packageOf(prePath, idx).length > 0 || hasUnresolved();
         } else if (file.status === "renamed") {
             needed = Boolean(file.oldRanges?.length) || hasUnresolved();
         } else if (file.status === "modified" && file.oldRanges?.length) {
