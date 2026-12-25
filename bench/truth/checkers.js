@@ -45,7 +45,8 @@ export const CHECK = {
         return stdout.split("\n").filter(Boolean);
     },
     rust(root) {
-        const { stdout } = output("cargo", ["check", "-q", "--workspace", "--all-targets", "--keep-going", "--message-format=json"], root);
+        // Incremental state is kept per change: hundreds of edits to clap filled 20 GB.
+        const { stdout } = output("cargo", ["check", "-q", "--workspace", "--all-targets", "--keep-going", "--message-format=json"], root, { CARGO_INCREMENTAL: "0", CARGO_PROFILE_DEV_DEBUG: "0" });
         const errors = [];
         for (const line of stdout.split("\n")) {
             const { reason, message } = line.startsWith("{") ? JSON.parse(line) : {};
