@@ -3,10 +3,11 @@
  * `app` is". Terms refer to each other by index, so equal terms are stored once per file. `evaluate.js` works them out.
  *
  *   ["def", suffix, isType]     a definition of this file, by the part of its id after "#" ("" is the file)
- *   ["name", text, isType]      a name that this file does not define
+ *   ["name", text, isType, ns]  a name that this file does not define, used in the namespace `ns` if that is not the file's
+ *   ["global", "a.b.C"]         a definition by its full name, or a namespace
  *   ["self", suffix]            an instance of the class whose method is running; ["super", suffix] skips the class itself
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
- *   ["literal"]                 a value from outside the repository, such as a string
+ *   ["literal", type]           a value from outside the repository, such as a string
  *   ["get", of, name]           a member
  *   ["call", of, count]         the result of a call with that many arguments
  *   ["new", of]                 a value of the type
@@ -41,9 +42,10 @@ export class Terms {
     step(op, of, ...rest) { return of == null ? null : this.add([op, of, ...rest]); }
 
     def(suffix, isType) { return this.add(isType ? ["def", suffix, 1] : ["def", suffix]); }
-    name(text, isType) { return this.add(isType ? ["name", text, 1] : ["name", text]); }
+    name(text, isType, namespace) { return this.add(namespace !== undefined ? ["name", text, isType ? 1 : 0, namespace] : isType ? ["name", text, 1] : ["name", text]); }
+    global(path) { return this.add(["global", path]); }
     param(name, bound = null) { return this.add(["param", name, bound]); }
-    literal() { return this.add(["literal"]); }
+    literal(type) { return this.add(type ? ["literal", type] : ["literal"]); }
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
     instance(of) { return this.step("new", of); }

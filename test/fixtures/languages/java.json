@@ -49,9 +49,17 @@
     { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Builder.java", "name": "withTag", "owner": "Builder" }, "callSiteLines": [11] },
     { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Builder.java", "name": "build", "owner": "Builder" }, "callSiteLines": [11] },
     { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/FluentTarget.java", "name": "commit", "owner": "FluentTarget" }, "callSiteLines": [11] },
-    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Runner.java", "name": "formatTag", "owner": "Runner" }, "callSiteLines": [12] },
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Runner.java", "name": "formatTag", "owner": "Runner" }, "callSiteLines": [12] },
     { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Notifier.java", "name": "send", "owner": "Notifier" }, "callSiteLines": [13] },
-    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/SlackNotifier.java", "name": "send", "owner": "SlackNotifier" }, "callSiteLines": [13] }
+    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/SlackNotifier.java", "name": "send", "owner": "SlackNotifier" }, "callSiteLines": [13] },
+    { "relation": "references", "source": { "path": "src/com/acme/Builder.java", "name": "withTag", "owner": "Builder" }, "target": { "path": "src/com/acme/Builder.java", "name": "Builder" } },
+    { "relation": "references", "source": { "path": "src/com/acme/Holder.java", "name": "Holder", "owner": "Holder" }, "target": { "path": "src/com/acme/Holder.java", "name": "item", "owner": "Holder" } },
+    { "relation": "references", "source": { "path": "src/com/acme/Holder.java", "name": "get", "owner": "Holder" }, "target": { "path": "src/com/acme/Holder.java", "name": "item", "owner": "Holder" } },
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "name": "Runner", "owner": "Runner" }, "target": { "path": "src/com/acme/Notifier.java", "name": "Notifier" } },
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "name": "Runner", "owner": "Runner" }, "target": { "path": "src/com/acme/Runner.java", "name": "notifier", "owner": "Runner" } },
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "name": "notifier", "owner": "Runner" }, "target": { "path": "src/com/acme/Notifier.java", "name": "Notifier" } },
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Builder.java", "name": "Builder" } },
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/Runner.java", "name": "notifier", "owner": "Runner" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "run", "owner": "Runner" }, "target": { "path": "src/com/acme/DecoyNotifier.java", "name": "send", "owner": "DecoyNotifier" }, "reason": "DecoyNotifier does not implement Notifier and must not link" },
@@ -59,6 +67,6 @@
     { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "anySymbol": true }, "target": { "path": "src/com/acme/DecoyNotifier.java", "anySymbol": true }, "reason": "decoy must not be referenced" },
     { "relation": "implements", "source": { "path": "src/com/acme/DecoyNotifier.java", "name": "DecoyNotifier" }, "target": { "path": "src/com/acme/Notifier.java", "name": "Notifier" }, "reason": "DecoyNotifier does not implement Notifier" },
     { "relation": "calls", "source": { "path": "src/com/acme/Builder.java", "anySymbol": true }, "target": { "path": "src/com/acme/DecoyNotifier.java", "anySymbol": true }, "reason": "Builder must not link to decoy" },
-    { "relation": "calls", "source": { "path": "src/com/acme/Runner.java", "name": "formatTag", "owner": "Runner" }, "target": { "path": "src/com/acme/DecoyNotifier.java", "anySymbol": true }, "reason": "formatTag must not link to decoy" }
+    { "relation": "references", "source": { "path": "src/com/acme/Runner.java", "name": "formatTag", "owner": "Runner" }, "target": { "path": "src/com/acme/DecoyNotifier.java", "anySymbol": true }, "reason": "formatTag must not link to decoy" }
   ]
 }

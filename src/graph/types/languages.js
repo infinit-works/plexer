@@ -1,7 +1,8 @@
 /** The languages whose types and uses `collect.js` reads, by the name that `../languages.js` gives them. */
 import { go } from "./go.js";
+import { java } from "./java.js";
 import { python } from "./python.js";
 import { rust } from "./rust.js";
 import { typescript } from "./typescript.js";
 
-export const TYPE_LANGUAGES = { go, python, rust, typescript, tsx: typescript, javascript: typescript };
+export const TYPE_LANGUAGES = { go, java, python, rust, typescript, tsx: typescript, javascript: typescript };

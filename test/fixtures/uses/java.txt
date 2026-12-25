@@ -1,0 +1,250 @@
+-- src/app/model/Entity.java --
+package app.model;
+
+public abstract class Entity {
+    public static final int LIMIT = 10;
+    protected int id;
+    private Level level = Level.LOW;  // -> Level, Level.LOW
+
+    public abstract String title();
+
+    public String line() { return title() + id; }  // -> Admin.title, Entity.id, Entity.title, User.title
+    public Level level() { return level; }  // -> Entity.level, Level
+}
+-- src/app/model/Named.java --
+package app.model;
+
+public interface Named {
+    String getName();
+
+    default String initials() { return getName().substring(0, 1); }  // -> Main.run.{anonymous}.getName, Named.getName, User.getName
+}
+-- src/app/model/User.java --
+package app.model;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class User extends Entity implements Named {  // -> Entity, Named
+    private final String name;
+    private User boss;  // -> User
+    final List<User> friends = new ArrayList<>();  // -> User
+    private final Tag tag = new Tag();  // -> src/app/model/Tag.java#Tag
+
+    public User(String name) { this.name = name; }  // -> User.name
+    public User(String name, User boss) {  // -> User
+        this(name);
+        this.boss = boss;  // -> User.boss
+    }
+
+    @Override public String title() { return tag.show() + id; }  // -> Entity.id, User.tag, src/app/model/Tag.java#Tag.show
+
+    public String getName() { return name; }  // -> User.name
+    public User getBoss() { return boss; }  // -> User, User.boss
+    public List<User> getFriends() { return friends; }  // -> User, User.friends
+    public static User rename(String name) { return new User(name); }  // -> User
+}
+-- src/app/model/Admin.java --
+package app.model;
+
+public final class Admin extends User {  // -> User
+    public Admin(String name) { super(name); friends.add(this); }  // -> User.friends
+    @Override public String title() { return "admin " + super.title(); }  // -> User.title
+}
+-- src/app/model/Level.java --
+package app.model;
+
+public enum Level {
+    LOW,
+    HIGH { @Override int weight() { return 9; } };
+
+    static final Level TOP = HIGH;  // -> Level, Level.HIGH
+
+    int weight() { return ordinal(); }
+    public String label() { return name() + weight(); }  // -> Level.HIGH.weight, Level.weight
+    public static Level of(String text) { return text.isEmpty() ? TOP : valueOf(text); }  // -> Level, Level.TOP
+}
+-- src/app/model/Tag.java --
+package app.model;
+
+public class Tag { public String show() { return "tag"; } }
+-- src/app/legacy/Tag.java --
+package app.legacy;
+
+public class Tag {
+    public String show() { return upgrade().show(); }  // -> Tag.upgrade, src/app/model/Tag.java#Tag.show
+    public app.model.Tag upgrade() { return new app.model.Tag(); }  // -> src/app/model/Tag.java#Tag
+}
+-- src/app/util/Text.java --
+package app.util;
+
+public final class Text {
+    public static final String DASH = "-";
+
+    public static String slug(String text) { return slug(text, DASH); }  // -> Text.DASH, Text.slug~2
+    public static String slug(String text, String dash) { return text.trim().replace(" ", dash); }
+    public static String trim(String text) { return text.trim(); }
+}
+-- src/app/util/Audited.java --
+package app.util;
+
+public @interface Audited { String value(); }
+-- src/app/store/Repo.java --
+package app.store;
+
+import app.model.*;
+import java.util.*;
+import java.util.function.Function;
+
+public class Repo<T extends Entity> {  // -> Entity
+    protected final List<T> items = new ArrayList<>();
+    private final Map<String, T> byTitle = new HashMap<>();
+    int saves;
+
+    public T save(T item) {
+        items.add(item);  // -> Repo.items
+        byTitle.put(item.title(), item);  // -> Admin.title, Entity.title, Repo.byTitle, User.title
+        return item;
+    }
+
+    public void save(T item, int times) {
+        for (int i = 0; i < times; i++) save(item);  // -> AuditRepo.save, Repo.save
+        saves += times;  // -> Repo.saves
+    }
+
+    public T find(String title) { return byTitle.get(title); }  // -> Repo.byTitle
+    public Optional<T> first() { return items.stream().findFirst(); }  // -> Repo.items
+    public <R> List<R> map(Function<T, R> mapper) { return items.stream().map(mapper).toList(); }  // -> Repo.items
+    public Cursor cursor() { return new Cursor(); }  // -> Repo.Cursor
+
+    public class Cursor {
+        private int at;
+        public T next() { return items.get(at++); }  // -> Repo.Cursor.at, Repo.items
+        public void copy() { save(next()); }  // -> AuditRepo.save, Repo.Cursor.next, Repo.save
+    }
+
+    public static class Entry<V> { public V value; }
+}
+-- src/app/store/UserRepo.java --
+package app.store;
+
+import app.model.User;
+
+public class UserRepo extends Repo<User> {  // -> Repo, User
+    private static final UserRepo SHARED = new UserRepo();  // -> UserRepo
+
+    public static UserRepo open() { return SHARED; }  // -> UserRepo, UserRepo.SHARED
+    public int count() { return items.size() + saves; }  // -> Repo.items, Repo.saves
+    public User bossOf(String title) { return find(title).getBoss(); }  // -> Repo.find, User, User.getBoss
+}
+-- src/app/store/AuditRepo.java --
+package app.store;
+
+import app.model.User;
+import java.util.*;
+
+class AuditRepo extends UserRepo {  // -> UserRepo
+    private final Queue queue = new Queue();  // -> Queue
+    @Override
+    public User save(User user) {  // -> User
+        queue.add(user.getName());  // -> AuditRepo.queue, Queue.add, User.getName
+        return super.save(user);  // -> Repo.save
+    }
+}
+-- src/app/store/Queue.java --
+package app.store;
+
+public class Queue {
+    private final StringBuilder text = new StringBuilder();
+    void add(String line) { text.append(line); }  // -> Queue.text
+}
+-- src/app/store/AdminRepo.java --
+package app.store;
+
+import app.model.Admin;
+
+public class AdminRepo extends Repo<Admin> {}  // -> Admin, Repo
+-- src/app/Report.java --
+package app;
+
+import app.model.Level;
+import app.model.User;
+
+record Report(User user, Level level) {  // -> Level, User
+    String text() { return user.line() + level.label(); }  // -> Entity.line, Level.label
+}
+-- src/app/Main.java --
+package app;
+
+import static app.model.Entity.LIMIT;
+import static app.util.Text.*;
+
+import app.legacy.Tag;
+import app.model.*;
+import app.store.*;
+import app.util.Audited;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Queue;
+import java.util.function.Function;
+
+public class Main {
+    private final UserRepo repo = UserRepo.open();  // -> UserRepo, UserRepo.open
+    private final AdminRepo admins = new AdminRepo();  // -> AdminRepo
+
+    @Audited("run")  // -> Audited
+    void run(Named named) {  // -> Named
+        User user = repo.find("a");  // -> Main.repo, Repo.find, User
+        user.getBoss().getName();  // -> User.getBoss, User.getName
+        user.initials();  // -> Named.initials
+        user.title();  // -> Admin.title, User.title
+        named.getName();  // -> Main.run.{anonymous}.getName, Named.getName, User.getName
+        repo.save(user);  // -> AuditRepo.save, Main.repo, Repo.save
+        repo.save(user, 2);  // -> Main.repo, Repo.save~2
+        admins.save(new Admin("b"));  // -> Admin, Main.admins, Repo.save
+        new UserRepo().save(user);  // -> Repo.save, UserRepo
+        var first = repo.first();  // -> Main.repo, Repo.first
+        first.ifPresent(one -> one.getFriends());  // -> User.getFriends
+        for (User friend : user.getFriends()) {  // -> User, User.getFriends
+            friend.getName();  // -> User.getName
+        }
+        user.getFriends().stream()  // -> User.getFriends
+            .filter(friend -> friend.level() == Level.HIGH)  // -> Entity.level~2, Level, Level.HIGH
+            .map(User::getBoss)  // -> User, User.getBoss
+            .map(boss -> boss.getName().trim())  // -> User.getName
+            .forEach(System.out::println);
+        List<User> bosses = repo.map(one -> one.getBoss());  // -> Main.repo, Repo.map, User, User.getBoss
+        bosses.get(0).getName();  // -> User.getName
+        bosses.add(user);
+        Function<String, User> maker = User::new;  // -> User
+        maker.apply("c").getName();  // -> User.getName
+        repo.map(this::describe);  // -> Main.describe, Main.repo, Repo.map
+        repo.cursor().next().getName();  // -> Main.repo, Repo.Cursor.next, Repo.cursor, User.getName
+        Repo.Entry<User> entry = new Repo.Entry<>();  // -> Repo, Repo.Entry, User
+        entry.value.getBoss();  // -> Repo.Entry.value, User.getBoss
+        Named guest = new Named() {  // -> Named
+            public String getName() { return slug(DASH + LIMIT); }  // -> Entity.LIMIT, Text.DASH, Text.slug
+        };
+        guest.initials();  // -> Named.initials
+    }
+
+    String describe(Entity entity) {  // -> Entity
+        Level.LOW.label();  // -> Level, Level.LOW, Level.label
+        Level.of("LOW").label();  // -> Level, Level.label, Level.of
+        if (entity instanceof User user) user.getBoss();  // -> User, User.getBoss
+        entity = new Admin("d");  // -> Admin
+        entity.title();  // -> Admin.title, Entity.title, User.title
+        switch (entity.level()) {  // -> Entity.level~2
+            case HIGH: return entity.line();  // -> Entity.line, Level.HIGH
+            default: return new Report(User.rename("e"), null).user().getName();  // -> Report, User, User.getName, User.rename
+        }
+    }
+
+    static void outside(Queue<String> repo, String admins) {
+        repo.add(admins.trim());
+        Queue<Tag> tags = new LinkedList<>();  // -> src/app/legacy/Tag.java#Tag
+        tags.peek().upgrade().show();  // -> Tag.upgrade, src/app/model/Tag.java#Tag.show
+        String user = trim(" a ");  // -> Text.trim
+        user.trim();
+    }
+}

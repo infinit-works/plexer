@@ -875,13 +875,14 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
 
         // 4. Java + Kotlin + Swift + PHP + R
         const java = extractFile("src/UserService.java", [
-            "import com.acme.Repo;",
+            "class Repo { void flush() {} }",
+            "class Outer { static class Inner {} }",
             "enum Role { ADMIN }",
             "class UserService { private final Repo repo; void save() { new Outer.Inner(); repo::flush; } }",
         ].join("\n"), "java");
         assert.ok(java.nodes.some((n) => n.name === "ADMIN" && n.kind === "field"));
-        assert.ok(java.rawEdges.some((e) => e.relation === "calls" && e.name === "Outer.Inner"));
-        assert.ok(java.rawEdges.some((e) => e.relation === "calls" && e.name === "flush" && e.recvType === "Repo"));
+        assert.ok(linksOf(java).includes("calls UserService.save -> Outer.Inner"));
+        assert.ok(linksOf(java).includes("references UserService.save -> Repo.flush"));
 
         const kt = extractFile("src/Service.kt", [
             "import com.acme.Repo as AcmeRepo",

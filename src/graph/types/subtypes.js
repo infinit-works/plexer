@@ -10,7 +10,7 @@ export class Subtypes {
         this.repository = repository;
         this.evaluator = evaluator;
         this.children = new Map();
-        for (const node of repository.classes()) this.addParents(node);
+        for (const node of repository.classes()) if (repository.whole(node) === node) this.addParents(node);
     }
 
     add(parent, child) {
@@ -20,9 +20,8 @@ export class Subtypes {
     }
 
     addParents(node) {
-        const facts = this.evaluator.facts(node);
-        for (const parent of this.evaluator.parents(node, facts)) if (parent?.node && parent.node !== node) this.add(parent.node, node);
-        if (node.kind === "interface" && facts.file.language.isStructural) for (const type of this.satisfying(node)) this.add(node, type);
+        for (const parent of this.evaluator.parents(node)) if (parent?.node && parent.node !== node) this.add(parent.node, node);
+        if (node.kind === "interface" && this.repository.file(node.path).language.isStructural) for (const type of this.satisfying(node)) this.add(node, type);
     }
 
     /** In Go, a type satisfies an interface by having its methods. */
@@ -46,15 +45,15 @@ export class Subtypes {
     }
 
     /** The overrides that a call of a member can reach, except the member itself. */
-    overrides({ node: member, receiver }, caller) {
+    overrides({ node: member, receiver }, count, caller) {
         const targets = new Set(), queue = [receiver.node], seen = new Set(queue);
         for (const type of queue) {
             for (const child of this.children.get(type.id) ?? []) {
                 if (seen.has(child)) continue;
                 seen.add(child);
                 queue.push(child);
-                const method = this.evaluator.ownMember(child, member.name);
-                if (method && method !== member) targets.add(method);
+                const methods = this.evaluator.ownMembers(child, member.name);
+                for (const method of methods) if (method !== member && (count === undefined || this.evaluator.accepts(method, count))) targets.add(method);
             }
         }
         const inProduct = [...targets].filter((node) => isTestPath(caller) || !isTestPath(node.path));
