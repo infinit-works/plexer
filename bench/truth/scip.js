@@ -8,7 +8,7 @@
  *   - Overloads and other repeated definitions of one symbol are one definition with several lines.
  *   - `new X()` counts as a use of X, not of its constructor.
  *   - A use of an interface or base method is "via" each implementation: a tool that links it to an implementation
- *     is neither right nor wrong.
+ *     is neither right nor wrong. So is a link between the base declaration itself and an implementation.
  *   - Any other occurrence of a definition's name is kept as "elsewhere", so a wrong link can be told apart from one
  *     the compiler could not check.
  */
@@ -136,6 +136,10 @@ export function freeze({ files, definitions, uses, bases, scopes }) {
     const implementations = new Map();
     for (const [symbol, i] of position) for (const base of ancestors(symbol, bases)) implementations.set(base, [...(implementations.get(base) ?? []), i]);
     const refs = [], via = [], elsewhere = [];
+    for (const [base, targets] of implementations) {
+        const { file, lines } = definitions.get(base) ?? { lines: [] };
+        for (const line of lines) for (const i of targets) via.push([i, file, line]);
+    }
     for (const { symbol, name, file, line, use } of uses) {
         if (position.has(symbol)) refs.push([position.get(symbol), file, line, use]);
         else if (nameIndex.has(name)) elsewhere.push([nameIndex.get(name), file, line]);

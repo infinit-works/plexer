@@ -15,14 +15,15 @@ export const index = (root) => { run(root, ["build"]); };
 /** `plexer callers` leaves interface dispatch out by default, so those links carry their own tier. */
 export const defaultTiers = ["extracted", "inferred"];
 
-export async function links(root) {
+export async function graph(root) {
     const { loadGraphCached } = await import(pathToFileURL(join(source, "src", "context", "graph-store.js")));
     const { nodes, edges } = loadGraphCached(join(root, "plexer"));
     const byId = new Map(nodes.map((node) => [node.id, node]));
-    return edges.filter((edge) => edge.relation !== "contains" && edge.relation !== "doc_link").flatMap((edge) => {
+    const place = ({ name, path, span }) => { const [start, end] = lineSpan(span); return { name, file: path, start, end: end ?? start }; };
+    const links = edges.filter((edge) => edge.relation !== "contains" && edge.relation !== "doc_link").flatMap((edge) => {
         const target = byId.get(edge.target), user = byId.get(edge.source);
         if (!target || !user) return [];
-        const [start, end] = lineSpan(target.span), [from, to] = lineSpan(user.span);
-        return { name: target.name, file: target.path, start, end: end ?? start, by: { file: user.path, start: from, end: to ?? from }, sites: edge.sites ?? [], tier: edge.confidence };
+        return { ...place(target), by: place(user), sites: edge.sites ?? [], tier: edge.confidence };
     });
+    return { nodes: nodes.map(place), links };
 }

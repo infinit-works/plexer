@@ -109,14 +109,20 @@ function matchDefinition(answers, link) {
     return best;
 }
 
+/** Share of the scored functions and types a tool has a node for. */
+export function located(answers, nodes) {
+    const found = new Set(nodes.map((node) => matchDefinition(answers, node)));
+    const scored = answers.definitions.map((_, i) => i).filter((i) => answers.definitions[i][2] !== "value");
+    return scored.filter((i) => found.has(i)).length / scored.length;
+}
+
 /** Claimed pairs with the tiers that support them. */
 export function claimsOf(answers, links) {
-    const claims = new Map(), located = new Set();
+    const claims = new Map();
     const claim = (key, tier) => { const tiers = claims.get(key); if (tiers) tiers.add(tier); else claims.set(key, new Set([tier])); };
     for (const link of links) {
         const def = matchDefinition(answers, link);
         if (def < 0) continue;
-        located.add(def);
         const file = answers.fileIndex.get(link.by.file);
         if (file === undefined) continue;
         const ranges = answers.functions[file];
@@ -129,14 +135,14 @@ export function claimsOf(answers, links) {
             if (scope) claim(`${def}|${file}|${scope}`, link.tier);
         }
     }
-    return { claims, located };
+    return claims;
 }
 
 const ratio = (a, b) => (b ? a / b : null);
 export const f1 = (p, r) => (p && r ? (2 * p * r) / (p + r) : 0);
 
 /** Counts for one tool on one project. `accept` picks the tiers that count as claims. */
-export function score(answers, { claims }, accept = () => true) {
+export function score(answers, claims, accept = () => true) {
     const rows = { file: new Map(), function: new Map() };
     const strata = {}, tiers = {};
     const row = (level, def) => { let r = rows[level].get(def); if (!r) rows[level].set(def, r = { hit: 0, all: 0, wrong: 0, unchecked: 0 }); return r; };
@@ -160,7 +166,7 @@ export function score(answers, { claims }, accept = () => true) {
         const right = answers.uses.has(key);
         const [def, file, scope] = key.split("|");
         const unchecked = !right && answers.unchecked.has([answers.definitions[def][1], file, ...(scope === undefined ? [] : [scope])].join("|"));
-        if (scope === undefined && kindOf(def) === "main" && !answers.neutral.has(key)) {
+        if (scope === undefined && kindOf(def) === "main" && (right || !answers.neutral.has(key))) {
             for (const tier of supported) { const t = tiers[tier] ??= { right: 0, wrong: 0, unchecked: 0 }; t[right ? "right" : unchecked ? "unchecked" : "wrong"]++; }
         }
         if (right || answers.neutral.has(key) || ![...supported].some(accept)) continue;

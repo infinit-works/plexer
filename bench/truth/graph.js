@@ -5,7 +5,7 @@
  * bench/truth/data and need neither.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,12 @@ const tracked = (root, pattern) => run("git", ["ls-files"], { cwd: root }).split
 /** Installs a project's dependencies without running their scripts. */
 export const INSTALL = {
     typescript(root) {
-        if (existsSync(join(root, "pnpm-lock.yaml"))) run("npx", ["--yes", "pnpm@10", "install", "--ignore-scripts", "--frozen-lockfile"], { cwd: root });
+        if (existsSync(join(root, "pnpm-lock.yaml"))) {
+            // zod names a package manager that is not on npm. pnpm reads its lock file once the workspace is declared its way.
+            const workspace = join(root, "pnpm-workspace.yaml"), { workspaces } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+            if (workspaces && !existsSync(workspace)) writeFileSync(workspace, `packages: ${JSON.stringify(workspaces)}\n`);
+            run("npx", ["--yes", "pnpm@10", "install", "--ignore-scripts", "--no-frozen-lockfile", "--config.package-manager-strict=false", "--config.manage-package-manager-versions=false"], { cwd: root });
+        }
         else run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--legacy-peer-deps", "--no-package-lock"], { cwd: root });
     },
     python(root) {
@@ -71,7 +76,7 @@ export async function buildAnswers(name) {
     INSTALL[lang](root);
     if (lang === "luau") return luauAnswers(root, tracked(root, /\.luau?$/));
     const index = join(CACHE, "truth", `${name}.scip`);
-    execFileSync("mkdir", ["-p", join(CACHE, "truth")]);
+    mkdirSync(join(CACHE, "truth"), { recursive: true });
     const scopes = await INDEX[lang](root, index, name);
     return answersFromScip({ index, toolsDir: SCIP_TOOLS, root, scopes });
 }

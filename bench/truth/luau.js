@@ -19,10 +19,10 @@ export async function luauAnswers(root, files) {
     files = [...files].sort();
     const server = await luauServer(root, files);
     const lines = files.map((file) => readFileSync(join(root, file), "utf8").split(/\r?\n/));
-    const scopes = {}, definitions = new Map(), uses = [];
+    const scopes = {}, definitions = new Map(), uses = [], aliases = [];
     const document = (file) => ({ uri: server.uri(files[file]) });
     const fileOf = (uri) => files.indexOf(decodeURIComponent(uri.slice(server.uri("").length)).replace(/^\//, ""));
-    const seen = new Set();
+    const seen = new Set(), bases = new Map();
     const at = (file, position) => `${file}:${position.line}:${position.character}`;
 
     for (let file = 0; file < files.length; file++) {
@@ -43,6 +43,9 @@ export async function luauAnswers(root, files) {
                     const used = fileOf(uri);
                     if (used < 0 || seen.has(at(used, range.start))) continue;
                     seen.add(at(used, range.start));
+                    // `Api.name = Module.name` re-exports it, so a use of `Api.name` is "via" the original.
+                    const alias = /^(\s*(?:[\w.]+\.)?)([A-Za-z_]\w*)\s*=\s*[\w.]+\s*(?:::.*)?[,;]?\s*$/.exec(lines[used][range.start.line]);
+                    if (alias && range.start.character > alias[0].indexOf("=")) aliases.push({ of: id, file: used, position: { line: range.start.line, character: alias[1].length } });
                     const after = lines[used][range.start.line].slice(range.end.character);
                     uses.push({ symbol: id, name, file: used, line: range.start.line + 1, use: /^\s*[("'{]/.test(after) ? USE.call : USE.other });
                 }
@@ -51,6 +54,19 @@ export async function luauAnswers(root, files) {
         };
         for (const symbol of await server.request("textDocument/documentSymbol", { textDocument: document(file) })) await visit(symbol, false);
         scopes[files[file]] = { functions, imports: [] };
+    }
+
+    for (const alias of aliases) {
+        const id = at(alias.file, alias.position);
+        bases.set(alias.of, [...(bases.get(alias.of) ?? []), id]);
+        const found = await server.request("textDocument/references", { textDocument: document(alias.file), position: alias.position, context: { includeDeclaration: false } });
+        for (const { uri, range } of found ?? []) {
+            const used = fileOf(uri);
+            if (used < 0) continue;
+            const name = lines[used][range.start.line].slice(range.start.character, range.end.character);
+            uses.push({ symbol: id, name, file: used, line: range.start.line + 1 });
+            seen.add(at(used, range.start));
+        }
     }
 
     // A same-named identifier that resolves to something else shows a wrong link. One that resolves to nothing is unknown.
@@ -66,5 +82,5 @@ export async function luauAnswers(root, files) {
         }
     }
     server.stop();
-    return freeze({ files, definitions, uses, bases: new Map(), scopes });
+    return freeze({ files, definitions, uses, bases, scopes });
 }

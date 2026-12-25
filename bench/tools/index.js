@@ -1,10 +1,9 @@
 /**
  * The tools under test. Each adapter exposes:
- *   version(), index(root), links(root), and later suites add ask() and callers().
+ *   version(), index(root) and graph(root), which returns { nodes, links }.
  *
- * links() returns every "X is used here" claim a tool stores, as
- *   { name, file, start, end, by: { file, start, end }, sites: [line], tier }
- * where file/start/end locate the definition and `by` locates the code that uses it.
+ * A node is { name, file, start, end }. A link is a stored "this node is used here" claim: the used node's fields plus
+ * by: the node that uses it, sites: the lines it is used on when the tool keeps them, and tier: the tool's own label.
  */
 import * as codegraph from "./codegraph.js";
 import * as memory from "./codebase-memory.js";
