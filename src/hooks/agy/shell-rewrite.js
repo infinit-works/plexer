@@ -1068,9 +1068,13 @@ function extractUnquotedRedirectTargets(seg) {
     return targets;
 }
 
-/** Leaves out text that `cat` or `tee` only writes to a file, and joins lines that a backslash continues. */
+/** Leaves out text that `cat` or `tee` only writes to a file and nothing runs, and joins lines that a backslash continues. */
 const withoutWrittenText = (cmd) => cmd
-    .replace(/^((?:.*[;&|(]\s*)?(?:cat|tee)\b[^\n]*?<<-?[ \t]*(["']?)(\w+)\2[^\n]*)\n(?:[^]*?\n)??[ \t]*\3[ \t]*(?=\n|$)/gm, '$1')
+    .replace(/^((?:.*[;&|(]\s*)?(?:cat|tee)\b[^\n]*?<<-?[ \t]*(["']?)(\w+)\2[^\n]*)\n(?:[^]*?\n)??[ \t]*\3[ \t]*(?=\n|$)/gm, (all, first, _quote, _end, at) => {
+        const file = /(?:>|\btee\s)\s*["']?([^\s"'<>|]+)/.exec(first)?.[1];
+        const runs = file && new RegExp(`(?:^|[;&|\\n(])\\s*(?:(?:ba|z|da)?sh\\s+(?:-\\w+\\s+)*|source\\s+|\\.\\s+)?["']?(?:\\./)?${escapeRegExp(file)}`);
+        return runs && runs.test(cmd.slice(at + all.length)) ? all : first;
+    })
     .replace(/\\\r?\n/g, ' ');
 
 /** The text that `bash -c "..."` runs. After a script name, `-c` belongs to the script. */

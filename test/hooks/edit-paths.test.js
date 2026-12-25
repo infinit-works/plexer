@@ -83,6 +83,7 @@ describe('shell edits from a subfolder', () => {
         [`cd src && sh -lc "${RENAME} price.js"`, '', ''],
         [`# 1) rename the function\n${RENAME} src/price.js`, '', ''],
         [`cat > NOTES.md <<'EOF'\n1) rename cost to total\nEOF\n${RENAME} src/price.js`, '', ''],
+        [`cat > rename.sh <<'EOF'\n${RENAME} src/price.js\nEOF\nbash rename.sh && rm rename.sh`, '', ''],
         [`case "$(uname)" in\n  Darwin) SED=gsed ;;\n  *) SED=sed ;;\nesac\n${RENAME} src/price.js`, '', ''],
         [`files=(\n  src/price.js\n)\n${RENAME} src/price.js`, '', ''],
         [`ls # step a)\n${RENAME} src/price.js`, '', ''],
