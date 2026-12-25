@@ -6,7 +6,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
-import { blastRadiusIn } from "../blast/blast.js";
+import { blastRadiusIn, warmBlastGrammars } from "../blast/blast.js";
 import { changedFiles, refExists } from "../blast/diff.js";
 import { formatLocalizedFailure, localizeFailureToSymbols } from "../blast/localize.js";
 import { loadGraphCached } from "../context/graph-store.js";
@@ -585,6 +585,7 @@ export async function runImpactTests(
             const diff = changedFiles(absRoot, base);
             const diffFiles = diff?.files ?? [];
             changedPaths = diffFiles.map((f) => f.path).sort();
+            if (activeGraph) await warmBlastGrammars(diffFiles, activeGraph);
             const blast = activeGraph && diffFiles.length > 0
                 ? blastRadiusIn(activeGraph, ctxDir, diffFiles, diff.basis, 3, {
                     rootDir: absRoot,

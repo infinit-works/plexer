@@ -1,9 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { loadGraphCached } from '../context/graph-store.js';
-import { containerLangOf, extractContainer, warmContainerGrammars } from '../graph/container.js';
-import { extractFile, languageOf, warmDepthGrammars } from '../graph/extract.js';
-import { extractGeneric, genericLangOf, warmGenericGrammars } from '../graph/generic.js';
+import { extractAnyFile, warmGrammarsFor } from '../graph/extract-any.js';
 import { ensureFreshGraph } from '../graph/refresh.js';
 import { checkSyntaxDelta, warmAstGuardGrammars } from '../graph/ast-guard.js';
 import { diagnosticFingerprint, filterDeltaDiagnostics } from '../lsp/format.js';
@@ -327,21 +325,8 @@ export function resolvePatchTargetFile(absRoot, realRoot, graph, filePart) {
 async function extractLiveFileNodes(rel, source) {
     if (!rel || typeof source !== 'string') return null;
     try {
-        const cLang = containerLangOf(rel);
-        if (cLang) {
-            await warmContainerGrammars([cLang.name]);
-            return extractContainer(rel, source)?.nodes ?? null;
-        }
-        const dLang = languageOf(rel);
-        if (dLang) {
-            await warmDepthGrammars([dLang]);
-            return extractFile(rel, source)?.nodes ?? null;
-        }
-        const gLang = genericLangOf(rel);
-        if (gLang) {
-            await warmGenericGrammars([gLang.name]);
-            return extractGeneric(rel, source)?.nodes ?? null;
-        }
+        await warmGrammarsFor([rel]);
+        return extractAnyFile(rel, source)?.nodes ?? null;
     } catch (err) {
         if (process.env.PLEXER_DEBUG) {
             process.emitWarning(`extractLiveFileNodes failed on ${rel}: ${err instanceof Error ? err.message : String(err)}`);

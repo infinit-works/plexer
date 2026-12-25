@@ -1275,12 +1275,13 @@ export async function startDaemon(opts = {}) {
                     if (state.closing || state.draining || state.inFlight > 0) {
                         return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
                     }
-                    const [{ changedFiles }, { blastRadiusIn }, { runHealthCheck, getHealthCheckCacheKey }] = await Promise.all([
+                    const [{ changedFiles }, { blastRadiusIn, warmBlastGrammars }, { runHealthCheck, getHealthCheckCacheKey }] = await Promise.all([
                         import('../blast/diff.js'), import('../blast/blast.js'), import('../health/index.js'),
                     ]);
                     const diffRes = changedFiles(absRoot);
                     const changed = Array.isArray(diffRes) ? diffRes : (diffRes?.files ?? []);
                     if (!changed?.length || changed.length > 50 || !ctx?.graph) return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
+                    await warmBlastGrammars(changed, ctx.graph);
                     const br = blastRadiusIn(ctx.graph, ctx.outDir, changed, 'working tree', 1, { rootDir: absRoot });
                     const coupledTests = (br?.areas ?? []).flatMap((a) => a.testFiles ?? []);
                     let healthAlerts = [];

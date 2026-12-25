@@ -5,62 +5,14 @@ import { basename, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
-import { containerLangOf, warmContainerGrammars } from "../graph/container.js";
-import { languageOf, warmDepthGrammars } from "../graph/extract.js";
-import { genericLangOf, warmGenericGrammars } from "../graph/generic.js";
 import { resolveCliChoice, resolveCliDepth } from "../graph/traverse-cli.js";
 import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
-import { blastRadiusIn, importSpecMatchesPath, regroupBlastReport } from "./blast.js";
+import { blastRadiusIn, regroupBlastReport, warmBlastGrammars } from "./blast.js";
 import { changedFiles, git, refExists } from "./diff.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
 
 const DEFAULT_DEPTH = 2;
 const ALLOWED_FORMATS = ["text", "markdown", "mermaid", "json"];
-
-async function warmBlastGrammars(diff, graph) {
-    const depthWarm = new Set(), genericWarm = new Set(), containerWarm = new Set();
-    const addLang = (rel) => {
-        if (!rel) return;
-        const c = containerLangOf(rel), d = languageOf(rel), g = genericLangOf(rel);
-        if (c) containerWarm.add(c.name);
-        else if (d) depthWarm.add(d);
-        else if (g) genericWarm.add(g.name);
-    };
-    const targets = new Set(), delOrRen = [];
-    for (const f of diff.files) {
-        if (f.status === "added") continue;
-        const rel = f.oldPath ?? f.path;
-        addLang(rel);
-        targets.add(f.path);
-        if (f.oldPath) targets.add(f.oldPath);
-        if (f.status === "deleted" || f.status === "renamed") delOrRen.push(rel);
-    }
-    if (graph._inEdges && delOrRen.length === 0) {
-        const frontier = [...targets];
-        for (let i = 0; i < frontier.length; i++) {
-            for (const e of graph._inEdges.get(frontier[i]) ?? []) {
-                if (e.relation !== "imports" && e.relation !== "reexports") continue;
-                addLang(e.source);
-                if (e.relation === "reexports" && !targets.has(e.source)) { targets.add(e.source); frontier.push(e.source); }
-            }
-        }
-    } else {
-        const edges = graph.edges ?? [];
-        let grew = true;
-        while (grew) {
-            grew = false;
-            for (const e of edges) {
-                if (e.relation !== "imports" && e.relation !== "reexports") continue;
-                if (!targets.has(e.target) && !delOrRen.some((p) => importSpecMatchesPath(e.source, e.target, p))) continue;
-                addLang(e.source);
-                if (e.relation === "reexports" && !targets.has(e.source)) { targets.add(e.source); grew = true; }
-            }
-        }
-    }
-    if (containerWarm.size) await warmContainerGrammars([...containerWarm]);
-    if (depthWarm.size) await warmDepthGrammars([...depthWarm]);
-    if (genericWarm.size) await warmGenericGrammars([...genericWarm]);
-}
 
 const MAX_BLAST_LSP_SEEDS = 4;
 
@@ -144,7 +96,7 @@ async function runWorkspaceBlastCommand(root, format, depth, opts) {
         const childCtxDir = contextDirFor(childDir, opts.globalDir);
         const graph = loadGraphCached(childCtxDir);
         if (!graph) continue;
-        await warmBlastGrammars(diff, graph);
+        await warmBlastGrammars(diff.files, graph);
         const report = blastRadiusIn(graph, childCtxDir, diff.files, diff.basis, depth, { rootDir: childDir, baseRef: diff.baseRef });
         await fuseLspIntoBlastReport(report, graph, childDir, opts);
         if (opts.owners !== false) {
@@ -203,7 +155,7 @@ export async function runBlastCommand(dir, opts) {
     }
     const diff = changedFiles(root, opts.base);
     if (!diff) { console.error(`✗ could not read a diff in ${root} — is this a git repository?`); process.exit(1); }
-    await warmBlastGrammars(diff, graph);
+    await warmBlastGrammars(diff.files, graph);
     const report = blastRadiusIn(graph, contextDir, diff.files, diff.basis, depth, { rootDir: root, baseRef: diff.baseRef });
     await fuseLspIntoBlastReport(report, graph, root, opts);
     if (opts.owners !== false) {

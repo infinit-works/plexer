@@ -10,9 +10,8 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { isArtifactNode } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
-import { containerLangOf, extractContainer, warmContainerGrammars } from "../graph/container.js";
-import { extractFile, languageOf, warmDepthGrammars } from "../graph/extract.js";
-import { extractGeneric, genericLangOf, warmGenericGrammars } from "../graph/generic.js";
+import { extractAnyFile, warmGrammarsFor } from "../graph/extract-any.js";
+import { isCodeSourceFile } from "../graph/source-files.js";
 import { parseWalkDepth } from "../graph/traverse.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
@@ -26,34 +25,9 @@ const CALLER_REL_RANK = { calls: 0, reexports: 1, implements: 2, extends: 3, ref
 const EXPORT_PREFIX_RE = /^(?:export\s+default\s+|export\s+|pub(?:\s*\([^)]*\))?\s+|public\s+|private\s+|protected\s+)/i;
 const CONTAINER_KINDS = new Set(["class", "interface", "struct", "trait", "enum", "module", "impl"]);
 
-function isCodeExtractablePath(relPath) {
-    return Boolean(relPath && (containerLangOf(relPath) || languageOf(relPath) || genericLangOf(relPath)));
-}
-
-async function warmGrammarsForPaths(paths) {
-    const depth = new Set();
-    const generic = new Set();
-    const container = new Set();
-    for (const rel of paths) {
-        if (!rel) continue;
-        const c = containerLangOf(rel);
-        const d = languageOf(rel);
-        const g = genericLangOf(rel);
-        if (c) container.add(c.name);
-        else if (d) depth.add(d);
-        else if (g) generic.add(g.name);
-    }
-    if (container.size) await warmContainerGrammars([...container]);
-    if (depth.size) await warmDepthGrammars([...depth]);
-    if (generic.size) await warmGenericGrammars([...generic]);
-}
-
 function extractSymbolsFromSource(relPath, source) {
     if (!relPath || typeof source !== "string") return [];
-    let extracted = null;
-    if (containerLangOf(relPath)) extracted = extractContainer(relPath, source);
-    else if (languageOf(relPath)) extracted = extractFile(relPath, source);
-    else if (genericLangOf(relPath)) extracted = extractGeneric(relPath, source);
+    const extracted = extractAnyFile(relPath, source);
     if (!extracted?.nodes?.length) return [];
     return extracted.nodes.filter((n) => n && n.kind !== "file" && !isFileLikeNode(n));
 }
@@ -429,7 +403,7 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         if (f.status !== "deleted") postPaths.push(f.path);
     }
 
-    await warmGrammarsForPaths(allPaths);
+    await warmGrammarsFor(allPaths);
     const preImageMap = effectiveBaseRef ? readPreImageFilesBatch(absRoot, effectiveBaseRef, prePaths) : new Map();
     const postImageMap = base !== undefined ? readPreImageFilesBatch(absRoot, "HEAD", postPaths) : null;
 
@@ -487,7 +461,7 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
 
         const coupledTests = collectFileCoupledTests(activeGraph, blast, testLinks, f, absRoot);
         for (const tf of coupledTests) aggregateTests.add(tf);
-        const isProdCode = !isTestPath(f.path) && f.status !== "deleted" && isCodeExtractablePath(f.path);
+        const isProdCode = !isTestPath(f.path) && f.status !== "deleted" && isCodeSourceFile(f.path);
         const uncovered = Boolean(isProdCode && coupledTests.length === 0);
         if (uncovered) uncoveredProdFiles.push(f.path);
 

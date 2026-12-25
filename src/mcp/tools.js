@@ -270,12 +270,13 @@ async function runBlastOnRepo(root, dirOverride, args) {
     if (!w) return { text: NO_GRAPH, isError: true };
     const parsedDepth = resolveTraceDepth(args.depth, 2);
     if (parsedDepth.error) return { text: parsedDepth.error, isError: true };
-    const [{ blastRadiusIn }, { changedFiles, refExists }, { markdownReport, mermaidDiagram, textReport }] = await importMod("blast");
+    const [{ blastRadiusIn, warmBlastGrammars }, { changedFiles, refExists }, { markdownReport, mermaidDiagram, textReport }] = await importMod("blast");
     const base = typeof args.base === "string" && args.base.trim() ? args.base.trim() : undefined;
     if (base !== undefined && !refExists(root, base)) return { text: `base ref "${base}" is not in this checkout — fetch enough history for the merge base`, isError: true };
     const diff = changedFiles(root, base);
     if (!diff) return { text: `could not read a diff in ${root} — is this a git repository?`, isError: true };
-    const report = blastRadiusIn(w, contextDir, diff.files, diff.basis, parsedDepth.depth, { rootDir: root });
+    await warmBlastGrammars(diff.files, w);
+    const report = blastRadiusIn(w, contextDir, diff.files, diff.basis, parsedDepth.depth, { rootDir: root, baseRef: diff.baseRef });
     const fmt = args.format === "markdown" || args.format === "mermaid" ? args.format : "text";
     if (fmt === "mermaid") return { text: capMcpText(mermaidDiagram(report) ?? "%% no dependents to draw"), isError: false };
     return { text: capMcpText(fmt === "markdown" ? markdownReport(report, { root }) : textReport(report)), isError: false };
