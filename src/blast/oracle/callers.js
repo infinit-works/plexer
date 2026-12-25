@@ -182,8 +182,8 @@ function bindLoads(bindings, matches) {
         const id = `(?<![\\w$.])${escapeRegExp(loader)}\\s*\\(\\)`;
         for (const call of text.matchAll(new RegExp(`(?<![\\w$)\\]])\\(\\s*await\\s+${id}\\s*\\)|${id}`, 'g'))) bind(call.index, call.index + call[0].length);
     }
-    for (const [ns, places] of [...own]) {
-        text = hideRebound(text, ns, places, lang);
+    for (const { ns } of [...namespaces]) {
+        if (own.has(ns)) text = hideRebound(text, ns, own.get(ns), lang);
         for (const m of text.matchAll(new RegExp(`=\\s*\\(?\\s*(?:await\\s+)?${escapeRegExp(ns)}(?![\\w$])`, 'g'))) {
             const end = m.index + m[0].length;
             bindValue(bindings, text, end - ns.length, end);
@@ -362,11 +362,13 @@ export function localNames({ lang, text, named, namespaces, star }, name) {
 /** The ways that break when the export is gone. Code that first checks a module for the name works without it. */
 export function neededNames(bindings, name) {
     const { text, lang } = bindings;
+    // A test that asserts the name fails without it.
+    const asserted = '(?<!\\b(?:assert[\\w$.]*|expect)\\s*\\(?\\s*)';
     const isChecked = ({ ns }) => {
         const owner = `(?<![\\w$.])${escapeRegExp(ns)}`, use = `${owner}\\s*(?:\\?\\.|\\.)\\s*${escapeRegExp(name)}(?![\\w$])`, key = `["'\`]${escapeRegExp(name)}["'\`]`;
         return new RegExp([
-            `\\btypeof\\s+${use}`, `${use}\\s*(?:\\?\\.|\\?(?![.?])|\\?\\?|&&|\\|\\|)`, `(?:\\b(?:if|elif|while)\\b|&&|\\|\\||!|\\bnot\\b)\\s*\\(?\\s*!*${use}\\s*(?:\\)|&&|\\|\\||then\\b|:)`,
-            `${key}\\s+in\\s+${owner}(?![\\w$])`, `\\bhasattr\\(\\s*${owner}\\s*,\\s*${key}`, `\\bgetattr\\(\\s*${owner}\\s*,\\s*${key}\\s*,`,
+            `${asserted}\\btypeof\\s+${use}`, `${use}\\s*(?:\\?\\.|\\?(?![.?])|\\?\\?|&&|\\|\\|)`, `(?:\\b(?:if|elif|while)\\b|&&|\\|\\||!|\\bnot\\b)\\s*\\(?\\s*!*${use}\\s*(?:\\)|&&|\\|\\||then\\b|:)`,
+            `${asserted}${key}\\s+in\\s+${owner}(?![\\w$])`, `${asserted}\\bhasattr\\(\\s*${owner}\\s*,\\s*${key}`, `\\bgetattr\\(\\s*${owner}\\s*,\\s*${key}\\s*,`,
         ].join('|')).test(text);
     };
     return localNames(bindings, name).filter(({ via }) => !via?.ns || !text.includes(name) || lang === 'go' || lang === 'rust' || !isChecked(via));

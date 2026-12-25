@@ -339,6 +339,14 @@ describe('a module variable', () => {
         ['comes from a loader with a callback', 'const load = () => import("./plugin.js");\nexport const run = () => load().then((m) => m.setup());\n', 2],
         ['comes from an awaited loader', 'const load = () => import("./plugin.js");\nexport const run = async () => (await load()).setup();\n', 2],
         ['has another callback with the same parameter', 'import("./plugin.js").then((m) => m.name);\nimport("./other.js").then((m) => m.setup());\n'],
+        ['is imported whole and unpacked later', 'import * as plugin from "./plugin.js";\n\nconst { name, setup } = plugin;\nsetup(name);\n', 4],
+        ['is used after a text at the left edge', `export async function run(load) {\n    const plugin = ${load};\n    const doc = load(\`\nitems:\n  - a\n\`);\n    return plugin.setup(doc);\n}\n`, 7],
+        ['is an index beside an unpacked list', 'const plugin = require("./plugin.js");\nexport function run(items) {\n    const totals = {};\n    for (const [id, qty] of items) {\n        totals[plugin.setup(id)] = qty;\n    }\n    return totals;\n}\n', 5],
+        ['is named in a test title', 'const plugin = require("./plugin.js");\ntest("wait for plugin in time", () => {\n    plugin.setup();\n});\n', 3],
+        ['is a key of an unpacked parameter', 'const plugin = require("./plugin.js");\nexport function run({ plugin: name }) {\n    return plugin.setup(name);\n}\n', 3],
+        ['is part of a default value', 'const plugin = require("./plugin.js");\nexport function run(deps = { plugin }) {\n    return plugin.setup(deps);\n}\n', 3],
+        ['is asserted to have the member', `import assert from "node:assert";\nconst plugin = ${load};\nassert.equal(typeof plugin.setup, "function");\nassert.equal(plugin.setup(), 1);\n`, 3],
+        ['is expected to have the member', `const plugin = ${load};\ntest("has it", () => expect(typeof plugin.setup).toBe("function"));\ntest("works", () => {\n    plugin.setup();\n});\n`, 2],
         ['is called only if it has the member', `const p = ${load};\np.setup?.();\n`],
         ['is checked with typeof', `const p = ${load};\nif (typeof p.setup === "function") p.setup();\n`],
         ['is checked with in', `const p = ${load};\nif ("setup" in p) p.setup();\n`],
@@ -351,6 +359,9 @@ describe('a module variable', () => {
     const built = (from, more = '') => ({ 'src/plugin.js': plugin, 'test/build.test.js': `import { mkdtempSync } from "node:fs";\nimport { tmpdir } from "node:os";\nimport { join } from "node:path";\nimport { name } from "../src/plugin.js";\n${from}\nawait build({ from: "../src", to: out });\n${more}const built = await import(join(out, "plugin.js"));\nbuilt.setup(name);\n` });
     check([
         ['is put in a Luau table', shop('local deps = { Price = Price }'), edit('src/Price.luau', 'setup', 'start'), /Shop\.luau:L5/],
+        ['is a Luau table field', shop('local App = {\n\tPrice = Price.setup(2),\n\tName = "x",\n}'), edit('src/Price.luau', 'setup', 'start'), /Shop\.luau:L3/],
+        ['names a Luau type', { ...shop(''), 'src/Shop.luau': 'local Price = require(script.Parent.Price)\nlocal function run(o: Price.Options)\n\treturn Price.setup(o)\nend\nreturn run\n' }, edit('src/Price.luau', 'setup', 'start'), /Shop\.luau:L3/],
+        ['is asserted to have a Python member', python('tax.py', 'mod = importlib.import_module("tax")\n\ndef test_has():\n    assert hasattr(mod, "setup")\n\ndef test_works():\n    assert mod.setup() == 1\n'), edit('tax.py', 'setup', 'start'), /⚠ .*loader\.py:L8/],
         ['has a Luau method that takes a table', shop('Price:Configure({ rate = 2 })'), edit('src/Price.luau', 'setup', 'start'), /Shop\.luau:L5/],
         ['comes from a relative Python module', python('plugins/tax.py', 'mod = importlib.import_module(".tax", package="plugins")\nmod.setup()\n'), edit('plugins/tax.py', 'setup', 'start'), /⚠ .*loader\.py:L3/],
         ['comes from a Python module of every plugin', python('plugins/tax/main.py', 'for n in ["tax"]:\n    mod = importlib.import_module(f"plugins.{n}.main")\n    mod.setup()\n'), edit('plugins/tax/main.py', 'setup', 'start'), /⚠ .*loader\.py:L4/],
@@ -362,6 +373,14 @@ describe('a module variable', () => {
 test('names a broken place once', async (t) => {
     const repo = await makeRepo(t, { 'price.js': PRICE, 'load.js': 'export async function run() {\n    const price = await import("./price.js");\n    return price.cost(1);\n}\n' });
     assert.equal(repo.edit('price.js', 'cost(base)', 'total(base)').match(/load\.js:L3/g).length, 1);
+});
+
+test('a caller with many loops takes no longer than its size', async (t) => {
+    const loops = 'for (const [a, b] of list) {\n  price.tax(a, b)\n}\n'.repeat(1500);
+    const repo = await makeRepo(t, { 'price.js': 'export function cost(base) {\n    return base;\n}\nexport function tax(a, b) {\n    return a + b;\n}\n', 'buyer.js': `const price = require("./price.js")\n${loops}price.cost(2)\n` });
+    const start = performance.now();
+    assert.match(repo.edit('price.js', 'cost(base)', 'total(base)'), /buyer\.js:L4502/);
+    assert.ok(performance.now() - start < 600);
 });
 
 test('a caller with many strings takes no longer than its size', async (t) => {
