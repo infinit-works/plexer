@@ -15,13 +15,13 @@ import { functionRanges } from "./ranges.js";
 
 const PER_PROJECT = 40, MAX_FILES = 6, MAX_FUNCTIONS = 10;
 /** Work with no code to find: releases, dependencies, formatting, docs, build setup, reverts and merges. */
-const SKIP = /^(?:v?\d+\.\d+|release|bump|merge|revert|update dev|start version|deps\b|chore\b|ci\b|build\b|docs?\b|style\b|test|lint|fmt|format|msrv|changelog|readme|typo)|\b(?:typos?|clippy|rustfmt|prettier|eslint|pre-commit|gofmt|cargo fmt|dependenc(?:y|ies)|changelog|readme|docs?|docstrings?|document|documentation|comments?|wording|spelling|lints?)\b/i;
+const SKIP = /^(?:v?\d+\.\d+|release|bump|merge|revert|update dev|start version|deps\b|chore\b|ci\b|build\b|docs?\b|style\b|test|lint|fmt|format|msrv|changelog|readme|typo)|\b(?:typos?|clippy|rustfmt|prettier|eslint|pre-commit|gofmt|cargo fmt|dependenc(?:y|ies)|changelog|readme|docs?|docstrings?|document|documentation|comments?|wording|spelling|lint(?:s|er|ing)?|ruff|formatter|formatting|failing test)\b/i;
 
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
 
 /** The message as a person would type it: no commit prefix, issue numbers, links or trailers. */
 export function asQuestion(message) {
-    const [subject, ...body] = message.split("\n");
+    const [subject, ...body] = message.split(/\r?\n/);
     const clean = (text) => text.replace(/\(?(?:\b(?:clos|fix|resolv)e[sd]? |\bper |\bsee )?(?:#\d+|\bGH-\d+\b|https?:\/\/\S+)\)?:?/gi, "").replace(/[ \t]+/g, " ").trim();
     const kept = body.filter((line) => !/^\s*(?:[A-Z][\w-]+(?: [a-z]+)?: \S.*|(?:clos|fix|resolv|ref)\w* #\d.*|PR .*|\* .*|[-—*]{3,}|```.*)$/i.test(line));
     // A squashed pull request lists its commits; the first paragraph is what describes the request.

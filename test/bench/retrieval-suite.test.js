@@ -24,6 +24,17 @@ test("the name must belong to the right file", () => {
     assert.ok(!shown("src/cors.ts:L1-L200 whole file"));
 });
 
+test("counts, and lines of other files, are not line numbers", () => {
+    for (const output of ["`BaseMime` (src/cors.ts:35) — 70 callers in `src/x.ts`", "70 callers in src/cors.ts", "tree src/cors.ts:L7-L16 ← called at src/mux.ts:70"]) assert.ok(!shown(output, twin), output);
+    assert.ok(shown("called at src/cors.ts:70", twin));
+});
+
+test("file names inside printed code do not end a file's section", () => {
+    const output = "src/cors.ts\n 61 import './x.js'\n 62 cors";
+    assert.equal(shownAt(output, [target])[0], Infinity);
+    assert.ok(shownAt(output, [target], new Set(["src/cors.ts"]))[0] < Infinity);
+});
+
 test("a name shared inside the file needs its line", () => {
     assert.ok(!shown("src/cors.ts\n handle()", twin));
     assert.ok(shown("src/cors.ts:L60-L90 handle", twin));

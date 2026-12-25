@@ -8,24 +8,30 @@
  *   linked:  broken files mentioned anywhere in the output, including the plain list of callers and tests.
  * Settings, flags, routes and docs have their own table, labelled by hand from real commits without seeing any tool's
  * output (truth/data/text-links.json). There, only the files that mention the changed name are judged.
- * Files the checker cannot judge count neither way. A false alarm is any claim on an edit that broke nothing.
+ * Files the checker cannot judge or does not cover count neither way. A false alarm is any claim on an edit that broke nothing.
  *
- * The floor to beat is "vanished names": search the project for names the edit removed from the file.
+ * A real change is sent as one Edit per changed place, as an agent would, and judged by all output up to the Stop hook.
+ * The rival is a search: which other files contain a name that the edited file no longer declares?
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { checkout } from "./corpus.js";
+import { checkout, CORPUS } from "./corpus.js";
+import { codeOnly } from "./graph.js";
+import { seededRng } from "./stats.js";
 import * as plexer from "./tools/plexer.js";
+import { COVERS } from "./truth/checkers.js";
 import { applyLineChange, lineChange } from "./truth/edits.js";
 
 const data = (file) => readFileSync(new URL(`./truth/data/${file}`, import.meta.url));
 
+export const loadDrift = (name) => JSON.parse(gunzipSync(data(`drift-${name}.json.gz`)));
+
 /** Checked edits plus the hand-labelled ones, whose settings, flags, routes and docs no type checker follows. */
 export function loadEdits(name) {
-    const { edits } = JSON.parse(gunzipSync(data(`drift-${name}.json.gz`)));
+    const { edits } = loadDrift(name);
     const labelled = JSON.parse(data("text-links.json")).filter((entry) => entry.project === name).map(({ commit, file, labels }) => {
         const having = (label) => Object.keys(labels).filter((path) => labels[path] === label);
         return { kind: "text", commit, file, breaks: Object.fromEntries(having("stale").map((path) => [path, true])), unsure: having("unsure"), judged: Object.keys(labels) };
@@ -59,24 +65,45 @@ export function filesIn(text, files) {
     return found;
 }
 
-export const claimLines = (text) => text.split("\n").filter((line) => line.includes("⚠")).join("\n");
+/** Lines that say something is broken, with or without the warning sign. Files on other lines are only listed as linked. */
+export const claimLines = (text) => text.split("\n").filter((line) => /⚠|still uses|contract break|\bstale\b|\bbroken\b/i.test(line)).join("\n");
 
-/** Names on the removed lines that no longer occur in the file, and the other files that still contain them. */
-export function vanishedNames(before, after, others) {
-    const [head, removed] = lineChange(before, after);
-    const left = new Set(after.match(/[A-Za-z_]\w{2,}/g));
-    const gone = new Set((before.split("\n").slice(head, head + removed).join("\n").match(/[A-Za-z_]\w{2,}/g) ?? []).filter((name) => !left.has(name)));
-    const found = new Set();
-    if (gone.size) for (const [file, words] of others) for (const name of gone) if (words.has(name)) { found.add(file); break; }
-    return found;
+const DECLARED = [
+    /\b(?:function|def|fn|class|type|interface|struct|enum|trait|const|let|var|static|mod|macro_rules!|local)\s+(?:mut\s+|function\s+)?([A-Za-z_]\w*)/g,
+    /\bfunc\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/g,
+    /\bfunction\s+(?:\w+[.:])+([A-Za-z_]\w*)/g,
+    /^\s*(?:(?:public|private|protected|static|async|readonly|pub(?:\([^)]*\))?)\s+)*([A-Za-z_]\w*)\??\s*(?::(?!:|=)|\([^)]*\)\s*(?::[^{]+)?\{)/gm,
+    /^\t([A-Z]\w*)\s+[\w*[\]]/gm,
+];
+const declaredIn = (code) => new Set(DECLARED.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[1])).filter((name) => name.length > 2));
+
+/** Names the edit stopped declaring, and the other files that still contain them. */
+export function vanishedNames(before, after, others, lang) {
+    const left = declaredIn(codeOnly(after, lang));
+    const gone = [...declaredIn(codeOnly(before, lang))].filter((name) => !left.has(name));
+    return new Set([...others].filter(([, words]) => gone.some((name) => words.has(name))).map(([file]) => file));
 }
 
-/** An even share of the edits: every kind of generated edit, and real edits that did and did not break something. */
-function sampleOf(edits, limit) {
-    const groups = Object.values(Object.groupBy(edits, (edit) => edit.kind ?? `real ${Object.keys(edit.breaks).length > 0}`));
-    const picked = [];
-    for (let i = 0; picked.length < Math.min(limit, edits.length); i++) for (const group of groups) if (group[i]) picked.push(group[i]);
-    return picked.slice(0, limit);
+/** A fixed random sample: half real edits, half generated, each spread evenly over its groups. */
+export function sampleOf(edits, limit) {
+    const random = seededRng(20261225);
+    const spread = (list) => {
+        const groups = Object.values(Object.groupBy(list, (edit) => edit.kind ?? `real ${Object.keys(edit.breaks).length > 0}`)).map((group) => group.map((edit) => [random(), edit]).sort((a, b) => a[0] - b[0]).map(([, edit]) => edit));
+        return Array.from({ length: Math.max(0, ...groups.map((group) => group.length)) }, (_, i) => groups.map((group) => group[i]).filter(Boolean)).flat();
+    };
+    const real = spread(edits.filter((edit) => edit.commit)), made = spread(edits.filter((edit) => !edit.commit));
+    const fromReal = Math.min(real.length, Math.max(Math.ceil(limit / 2), limit - made.length));
+    return [...real.slice(0, fromReal), ...made.slice(0, limit - fromReal)];
+}
+
+/** The texts an agent would pass through when it makes a commit's changes to a file one place at a time. */
+export function stepsOf(before, after, diff) {
+    const texts = [before], a = before.split("\n"), b = after.split("\n");
+    const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, from, removed = 1, to, added = 1]) => ({ from: Number(from) - (Number(removed) ? 1 : 0), removed: Number(removed), to: Number(to) - (Number(added) ? 1 : 0), added: Number(added) }));
+    // From the end of the file, so that earlier line numbers stay valid.
+    for (const { from, removed, to, added } of hunks.reverse()) { a.splice(from, removed, ...b.slice(to, to + added)); texts.push(a.join("\n")); }
+    if (texts.at(-1) !== after) texts.push(after);
+    return texts;
 }
 
 /** Runs a share of one project's edits and returns a row per edit. */
@@ -89,10 +116,12 @@ export async function runDrift(name, { part = 0, parts = 1, limit } = {}) {
     const { dispatchHostEvent } = await load("hooks/dispatch.js");
     const { buildGraph } = await load("graph/build.js");
     const root = checkout(name, `plexer-drift-${part}`);
-        const age = new Map(git(root, "rev-list", "HEAD").trim().split("\n").map((sha, i) => [sha, i]));
+    const { lang } = CORPUS[name], age = new Map(git(root, "rev-list", "HEAD").trim().split("\n").map((sha, i) => [sha, i]));
     const order = [...edits.keys()].sort((a, b) => (edits[a].commit ? age.get(edits[a].commit) : -1) - (edits[b].commit ? age.get(edits[b].commit) : -1));
-    // Neighbouring commits stay together, so a rebuild between them is small.
-    const share = order.slice(Math.floor((order.length * part) / parts), Math.floor((order.length * (part + 1)) / parts));
+    // Neighbouring commits stay together, so a rebuild between them is small. Real edits need one each, so they weigh more.
+    const cost = order.map((i) => (edits[i].commit ? 8 : 1)), total = cost.reduce((a, b) => a + b, 0);
+    let spent = 0;
+    const share = order.filter((_, n) => { const mine = Math.floor((spent / total) * parts) === part; spent += cost[n]; return mine; });
 
     const rows = [];
     let at = null, files, words;
@@ -114,22 +143,26 @@ export async function runDrift(name, { part = 0, parts = 1, limit } = {}) {
 
         const session = { session_id: `bench-${name}-${i}`, prompt_id: "p1", cwd: root };
         const options = { sessionStore: new Map(), captureStdout: true, warmContracts: false, envFlags: {} };
-        const call = asEditCall(before, after);
-        writeFileSync(path, after);
-        const began = performance.now();
-        const reply = textOf(await dispatchHostEvent("post-edit", { ...session, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: path, ...call }, tool_response: { filePath: path, oldString: call.old_string, newString: call.new_string, originalFile: before } }, options));
-        const ms = performance.now() - began;
+        const steps = edit.commit ? stepsOf(before, after, git(root, "diff", "-U0", `${edit.commit}^`, edit.commit, "--", edit.file)) : [before, after];
+        const replies = [];
+        for (let step = 1; step < steps.length; step++) {
+            const originalFile = steps[step - 1], call = asEditCall(originalFile, steps[step]);
+            writeFileSync(path, steps[step]);
+            replies.push(textOf(await dispatchHostEvent("post-edit", { ...session, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: path, ...call }, tool_response: { filePath: path, oldString: call.old_string, newString: call.new_string, originalFile } }, options)));
+        }
         const stop = textOf(await dispatchHostEvent("stop", { ...session, hook_event_name: "Stop", stop_hook_active: false }, options));
         writeFileSync(path, before);
 
-        const output = `${reply}\n${stop}`;
-        const other = (set) => [...set].filter((file) => file !== edit.file);
+        const output = [...replies, stop].join("\n");
+        // The same servers produce the correct answers, so their help would be Plexer copying them.
+        if (/\[lsp\]|lspVerified/.test(output)) throw new Error(`a language server answered for ${name} ${edit.file}`);
+        const other = (set) => [...set].filter((file) => file !== edit.file), judged = (set) => other(set).filter((file) => edit.judged || COVERS[lang].test(file));
         rows[i] = {
             kind: edit.kind ?? "real", harmless: edit.harmless ?? false, file: edit.file, commit: edit.commit,
             broken: Object.keys(edit.breaks), unsure: edit.unsure ?? [], judged: edit.judged, ownErrors: edit.ownErrors ?? false,
-            claimed: other(filesIn(claimLines(output), files)), linked: other(filesIn(output, files)), search: [...vanishedNames(before, after, others)],
-            bytes: Buffer.byteLength(reply) + Buffer.byteLength(stop), ms,
-            languageServer: /\[lsp\]|lspVerified/.test(output),
+            claimed: judged(filesIn(claimLines(output), files)), linked: judged(filesIn(output, files)), search: judged(vanishedNames(before, after, others, lang)),
+            unjudged: other(filesIn(claimLines(output), files)).filter((file) => !edit.judged && !COVERS[lang].test(file)).length,
+            bytes: Buffer.byteLength(output.trim()),
         };
     }
     return rows.filter(Boolean);

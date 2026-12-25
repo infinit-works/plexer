@@ -15,6 +15,18 @@ function output(command, args, root, env) {
 /** Python errors that mean code fails when it runs, besides syntax errors, which have no rule. Purely typed complaints break nothing. */
 const PYTHON_RULES = new Set(["reportMissingImports", "reportAttributeAccessIssue", "reportCallIssue", "reportUndefinedVariable"]);
 
+/**
+ * Files each check covers. A warning about any other file is not judged: hono checks only src, Go skips folders that start
+ * with an underscore, and no checker reads docs.
+ */
+export const COVERS = {
+    typescript: /^src\/.*\.tsx?$/,
+    python: /^(?:src|tests)\/.*\.py$/,
+    go: /^(?!(?:.*\/)?[_.]).*\.go$/,
+    rust: /^(?!fuzz\/).*\.rs$/,
+    luau: /^(?:src|tests|bench)\/.*\.luau$/,
+};
+
 export const CHECK = {
     typescript(root) {
         const config = ["tsconfig.spec.json", "tsconfig.json"].find((name) => existsSync(join(root, name)));

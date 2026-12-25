@@ -5,10 +5,11 @@
  *   - A definition is a named function, method, type, macro or module-level value inside the project. Locals,
  *     parameters, plain fields and enum members are left out, because not every tool claims to record them.
  *     A field that holds a function counts as a function.
- *   - Overloads and other repeated definitions of one symbol are one definition with several lines.
+ *   - Overloads, property setters and other repeated definitions of one symbol are one definition with several lines.
  *   - `new X()` counts as a use of X, not of its constructor.
  *   - A use of an interface or base method is "via" each implementation: a tool that links it to an implementation
- *     is neither right nor wrong. So is a link between the base declaration itself and an implementation.
+ *     is neither right nor wrong. So is a link between the base declaration itself and an implementation, and a use of
+ *     an object member that only holds the definition (`api = { sign }`).
  *   - Any other occurrence of a definition's name is kept as "elsewhere", so a wrong link can be told apart from one
  *     the compiler could not check.
  */
@@ -68,11 +69,13 @@ export async function answersFromScip({ index, toolsDir, root, scopes }) {
     const { documents } = await readIndex(index, toolsDir);
     const documentsInRoot = documents.filter((d) => scopes[d.relativePath]).sort((a, b) => (a.relativePath < b.relativePath ? -1 : 1));
     const files = documentsInRoot.map((d) => d.relativePath);
-    const definitions = new Map(), uses = [], bases = new Map();
+    const definitions = new Map(), uses = [], bases = new Map(), held = [];
     documentsInRoot.forEach((document, file) => {
         const lines = readFileSync(join(root, document.relativePath), "utf8").split(/\r?\n/);
         const slice = slicer(document.positionEncoding);
-        const { functions, imports } = scopes[document.relativePath];
+        const { functions, imports, members = [] } = scopes[document.relativePath];
+        const localDefinitions = new Set(document.occurrences.filter((o) => o.symbolRoles & DEFINITION && o.symbol.startsWith("local ")).map((o) => o.symbol));
+        const symbolsAt = new Map();
         const functionNames = new Set(functions.map((f) => f[2]));
         const inImport = (line) => imports.some(([a, b]) => line >= a && line <= b);
         for (const info of document.symbols) {
@@ -86,7 +89,11 @@ export async function answersFromScip({ index, toolsDir, root, scopes }) {
             const [name, after] = slice(lines[range[0]] ?? "", range[1], range[2]);
             if (!NAME.test(name)) continue;
             const local = occurrence.symbol.startsWith("local ");
+            // An import the compiler could not follow is a local without a definition.
+            if (local && !localDefinitions.has(occurrence.symbol)) continue;
             const symbol = local ? null : occurrence.symbol.replace(CONSTRUCTOR, "");
+            const position = `${range[0]}:${range[1]}`;
+            if (symbol) symbolsAt.set(position, [...(symbolsAt.get(position) ?? []), symbol]);
             if (occurrence.symbolRoles & DEFINITION) {
                 const kind = !local && !CONSTRUCTOR.test(occurrence.symbol) && definitionKind(symbol, functionNames.has(line));
                 if (!kind) continue;
@@ -95,11 +102,33 @@ export async function answersFromScip({ index, toolsDir, root, scopes }) {
                 else if (known.file === file && !known.lines.includes(line)) known.lines.push(line);
                 continue;
             }
+            // scip-python marks only the first `def` of an overload or property as its definition.
+            const redefined = functionNames.has(line) && definitions.get(symbol);
+            if (redefined && redefined.file === file && new RegExp(`^\\s*(?:async\\s+)?def\\s+${redefined.name}\\b`).test(lines[range[0]])) {
+                if (!redefined.lines.includes(line)) redefined.lines.push(line);
+                continue;
+            }
             uses.push({ symbol, name, file, line, use: inImport(line) ? USE.import : CALL.test(after) ? USE.call : USE.other });
         }
+        for (const [key, value] of members) {
+            for (const symbol of symbolsAt.get(value) ?? []) for (const holder of symbolsAt.get(key) ?? []) held.push([symbol, holder]);
+        }
     });
+    for (const [symbol, holder] of held) if (definitions.has(symbol) && !definitions.has(holder)) bases.set(symbol, [...(bases.get(symbol) ?? []), holder]);
+    matchTypeLiterals(definitions, uses);
     rustTraitMethods(definitions, uses, bases);
     return freeze({ files, definitions, uses, bases, scopes });
+}
+
+/** scip-typescript numbers the type literals of a file anew in every file that uses them. */
+function matchTypeLiterals(definitions, uses) {
+    const plain = (symbol) => symbol.replace(/typeLiteral\d+/g, "typeLiteral"), byPlain = new Map();
+    for (const symbol of definitions.keys()) if (symbol.includes("typeLiteral")) byPlain.set(plain(symbol), [...(byPlain.get(plain(symbol)) ?? []), symbol]);
+    for (const use of uses) {
+        if (!use.symbol?.includes("typeLiteral") || definitions.has(use.symbol)) continue;
+        const matches = byPlain.get(plain(use.symbol));
+        if (matches?.length === 1) use.symbol = matches[0];
+    }
 }
 
 /** rust-analyzer does not relate `impl Trait for Type` methods to the trait, so they are matched by trait and method name. */
@@ -139,6 +168,7 @@ export function freeze({ files, definitions, uses, bases, scopes }) {
     for (const [base, targets] of implementations) {
         const { file, lines } = definitions.get(base) ?? { lines: [] };
         for (const line of lines) for (const i of targets) via.push([i, file, line]);
+        if (position.has(base)) for (const i of targets) for (const line of ordered[i][1].lines) via.push([position.get(base), ordered[i][1].file, line]);
     }
     for (const { symbol, name, file, line, use } of uses) {
         if (position.has(symbol)) refs.push([position.get(symbol), file, line, use]);

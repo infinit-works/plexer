@@ -7,11 +7,15 @@
  *   served   one question to the tool's running MCP server
  *   hook     Plexer's post-edit hook, as registered (no other tool here has one)
  *
+ * Peak memory is the sum over every process with the tool's own home folder, because some index in a background process.
+ *
  * Times depend on the machine, so they are only compared within one run. Tools take turns, so a slow moment hits all.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { setTimeout as timer } from "node:timers";
+import { setTimeout } from "node:timers/promises";
 import { checkout, CORPUS } from "./corpus.js";
 import { loadAnswers } from "./graph.js";
 import { loadQuestions } from "./retrieval.js";
@@ -19,12 +23,11 @@ import { quantile } from "./stats.js";
 import { TOOLS } from "./tools/index.js";
 import { isTest } from "./truth/files.js";
 
-/** Python's resource module is the simplest portable way to read a child's peak memory. */
-const TIMER = `import json, resource, subprocess, sys, time
+const TIMER = `import json, subprocess, sys, time
 began = time.perf_counter()
 done = subprocess.run(sys.argv[1:], stdin=sys.stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 ms = (time.perf_counter() - began) * 1000
-json.dump({"ms": ms, "kb": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, "code": done.returncode, "out": done.stdout.decode("utf8", "replace"), "err": done.stderr.decode("utf8", "replace")[-500:]}, sys.stdout)`;
+json.dump({"ms": ms, "code": done.returncode, "out": done.stdout.decode("utf8", "replace"), "err": done.stderr.decode("utf8", "replace")[-500:]}, sys.stdout)`;
 
 function timed(command, { cwd, env, input }) {
     const result = JSON.parse(spawnSync("python3", ["-I", "-c", TIMER, ...command], { cwd, env, input, encoding: "utf8", maxBuffer: 1 << 28 }).stdout);
@@ -32,7 +35,29 @@ function timed(command, { cwd, env, input }) {
     return result;
 }
 
-const summarize = (runs) => ({ p50: quantile(runs.map((r) => r.ms), 0.5), p95: quantile(runs.map((r) => r.ms), 0.95), mb: Math.round(Math.max(...runs.map((r) => r.kb ?? 0)) / 1024) || null, runs: runs.length });
+const summarize = (runs) => ({ p50: quantile(runs.map((r) => r.ms), 0.5), p95: quantile(runs.map((r) => r.ms), 0.95), runs: runs.length });
+
+/** Resident memory in MB of all processes whose HOME is the tool's, Linux only. */
+function residentMemory(home) {
+    let total = 0;
+    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+        try {
+            if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`HOME=${home}`)) continue;
+            total += Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? 0);
+        } catch { /* the process ended */ }
+    }
+    return Math.round(total / 1024);
+}
+
+/** Runs one more build, untimed, and samples its memory. */
+async function peakMemory({ tool, root }) {
+    if (!existsSync("/proc/self/environ")) return null;
+    const [command, ...args] = [...tool.speed.command, ...tool.speed.build(root)], child = spawn(command, args, { cwd: root, env: tool.env, stdio: "ignore" });
+    let peak = 0, done = false;
+    child.on("exit", () => { done = true; });
+    while (!done) { peak = Math.max(peak, residentMemory(tool.env.HOME)); await setTimeout(10); }
+    return peak;
+}
 
 /** Calls one tool of a running MCP server and returns the time of each call. */
 async function served(tool, root, questions) {
@@ -49,7 +74,7 @@ async function served(tool, root, questions) {
     const request = (method, params) => new Promise((resolve, reject) => {
         waiting.set(++id, resolve);
         child.on("exit", () => reject(new Error("the server stopped")));
-        setTimeout(() => reject(new Error(`no answer to ${method} in 60 s`)), 60_000).unref();
+        timer(() => reject(new Error(`no answer to ${method} in 60 s`)), 60_000).unref();
         child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
     try {
@@ -78,12 +103,9 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
     const state = tools.map((id) => ({ id, tool: TOOLS[id], root: checkout(name, `${id}-speed`), build: [], ask: [], fresh: [], hook: [] }));
     const [file, called] = localCall(loadAnswers(name), state[0].root);
     const exec = ({ tool, root }, args, input) => timed([...tool.speed.command, ...args], { cwd: root, env: tool.env, input });
-    for (let round = 0; round < rounds; round++) {
-        for (const s of state) {
-            for (const path of s.tool.speed.remove) rmSync(isAbsolute(path) ? path : join(s.root, path), { recursive: true, force: true });
-            s.build.push(exec(s, s.tool.speed.build(s.root)));
-        }
-    }
+    const clear = (s) => { for (const path of s.tool.speed.remove) rmSync(isAbsolute(path) ? path : join(s.root, path), { recursive: true, force: true }); };
+    for (let round = 0; round < rounds; round++) for (const s of state) { clear(s); s.build.push(exec(s, s.tool.speed.build(s.root))); }
+    for (const s of state) { clear(s); s.mb = await peakMemory(s); if (s.tool.speed.before) exec(s, s.tool.speed.before); }
     for (const question of questions) for (const s of state) s.ask.push(exec(s, s.tool.speed.ask(s.root, question)));
     for (let round = 0; round < rounds; round++) {
         for (const s of state) {
@@ -98,9 +120,10 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
             s.fresh.push({ ms: correct ? performance.now() - began : Infinity });
         }
     }
+    for (const s of state) if (s.tool.speed.after) exec(s, s.tool.speed.after);
     const out = {};
     for (const s of state) {
-        out[s.id] = { build: summarize(s.build), ask: summarize(s.ask), fresh: summarize(s.fresh), served: summarize(await served(s.tool, s.root, questions)), ...(s.tool.speed.hook ? { hook: summarize(hookRuns(s, file, lang, called, rounds * 4)) } : {}) };
+        out[s.id] = { build: { ...summarize(s.build), mb: s.mb }, ask: summarize(s.ask), fresh: summarize(s.fresh), served: summarize(await served(s.tool, s.root, questions)), ...(s.tool.speed.hook ? { hook: summarize(hookRuns(s, file, lang, called, rounds * 4)) } : {}) };
     }
     return out;
 }

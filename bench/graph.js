@@ -126,7 +126,8 @@ export function claimsOf(answers, links) {
         const file = answers.fileIndex.get(link.by.file);
         if (file === undefined) continue;
         const ranges = answers.functions[file];
-        const own = ranges.filter(([, , name]) => name >= link.by.start && name <= link.by.end).sort((a, b) => a[2] - b[2])[0]?.[2];
+        // A source node stands for a function only when that function fills it. A file or class node holds many.
+        const own = ranges.find(([start, end, name]) => name >= link.by.start && name <= link.by.end && start >= link.by.start - 3 && end >= link.by.end - 1)?.[2];
         const scopes = link.sites.length ? link.sites.map((line) => functionAt(ranges, line)) : [own ?? (link.by.start ? functionAt(ranges, link.by.start) : 0)];
         const sameFile = answers.definitions[def][0] === file;
         for (const scope of new Set(scopes)) {

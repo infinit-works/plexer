@@ -7,6 +7,8 @@ import { seededRng } from "../stats.js";
 const TYPE_PARAMETER = { typescript: "symbol", python: "complex", go: "chan struct{}", rust: "std::net::Ipv6Addr", luau: "thread" };
 const NEW_PARAMETER = { typescript: "added: string", python: "added", go: "added string", rust: "added: u8", luau: "added: string" };
 const OPTIONAL_PARAMETER = { typescript: "added?: string", python: "added=None", luau: "added: string?" };
+/** The declared result after a parameter list: what comes before it, and the type itself. */
+const RESULT = { typescript: /^(\s*:\s*)([^{=]+?)(?=\s*(?:\{|=>))/, python: /^(\s*->\s*)([^:]+)(?=:)/, go: /^(\s)([\w.*[\]]+)(?= \{)/, rust: /^(\s*->\s*)([^{;]+?)(?=\s*(?:\{|;|where))/, luau: /^(\s*:\s*)([^\n]+)/ };
 const COMMENT = { typescript: "//", python: "#", go: "//", rust: "//", luau: "--" };
 
 /** Finds the parameter list that follows a name. Offsets are into `text`. */
@@ -43,7 +45,8 @@ const splice = (text, start, end, insert) => text.slice(0, start) + insert + tex
 
 /** Every edit kind, as (context) => new file text, or null when the definition has nothing to change that way. */
 export const BREAKING = {
-    "rename": ({ text, at, name }) => splice(text, at, at + name.length, `${name}Renamed`),
+    // The file's own uses follow, as in a real edit. What is left behind is in other files.
+    "rename": ({ text, name, places }) => places.toSorted((a, b) => b - a).reduce((out, at) => splice(out, at, at + name.length, `${name}Renamed`), text),
     "remove": ({ text, body }) => (body ? splice(text, body.start, body.end, "") : null),
     "hide": ({ text, at, lang }) => {
         const line = text.lastIndexOf("\n", at) + 1;
@@ -69,13 +72,16 @@ export const BREAKING = {
         return typed ? splice(text, p.start + typed[1].length, p.start + typed[1].length + typed[2].trimEnd().length, TYPE_PARAMETER[lang]) : null;
     },
     "retype the result": ({ text, sig, lang }) => {
-        const typed = sig && { typescript: /^(\s*:\s*)([^{=]+?)(?=\s*(?:\{|=>))/, python: /^(\s*->\s*)([^:]+)(?=:)/, go: /^(\s)([\w.*[\]]+)(?= \{)/, rust: /^(\s*->\s*)([^{;]+?)(?=\s*(?:\{|;|where))/, luau: /^(\s*:\s*)([^\n]+)/ }[lang].exec(text.slice(sig.close + 1, sig.close + 300));
+        const typed = sig && RESULT[lang].exec(text.slice(sig.close + 1, sig.close + 300));
         return typed ? splice(text, sig.close + 1 + typed[1].length, sig.close + 1 + typed[0].length, TYPE_PARAMETER[lang]) : null;
     },
-    "make it async": ({ text, at, lang }) => {
+    "make it async": ({ text, at, sig, lang }) => {
         const line = text.lastIndexOf("\n", at) + 1;
         const word = { typescript: /\bfunction $/, python: /\bdef $/, rust: /\bfn $/ }[lang]?.exec(text.slice(line, at));
-        return word && !/\basync\b/.test(text.slice(line, at)) ? splice(text, line + word.index, line + word.index, "async ") : null;
+        if (!word || /\basync\b/.test(text.slice(line, at))) return null;
+        const result = lang === "typescript" && sig && RESULT.typescript.exec(text.slice(sig.close + 1, sig.close + 300));
+        const typed = result ? splice(text, sig.close + 1 + result[1].length, sig.close + 1 + result[0].length, `Promise<${result[2]}>`) : text;
+        return splice(typed, line + word.index, line + word.index, "async ");
     },
     "rename a field": ({ text, at, kind }) => {
         if (kind !== "type") return null;
@@ -119,11 +125,13 @@ export function generateEdits({ answers, lang, read, perKind, isTest }) {
             const file = answers.files[fileIndex], name = answers.names[nameIndex], text = read(file);
             const starts = [0];
             for (let p = text.indexOf("\n"); p >= 0; p = text.indexOf("\n", p + 1)) starts.push(p + 1);
-            const column = text.slice(starts[line - 1], starts[line]).search(new RegExp(`(?<![\\w$])${name.replace(/[$#]/g, "\\$&")}(?![\\w$])`));
-            if (column < 0) continue;
-            const at = starts[line - 1] + column;
+            const word = new RegExp(`(?<![\\w$])${name.replace(/[$#]/g, "\\$&")}(?![\\w$])`, "g");
+            const placesOn = (n) => [...text.slice(starts[n - 1], starts[n]).matchAll(word)].map((match) => starts[n - 1] + match.index);
+            const [at] = placesOn(line);
+            if (at === undefined) continue;
+            const places = [at, ...new Set(answers.refs.filter(([def, user, used]) => def === i && user === fileIndex && used !== line).map((ref) => ref[2]).flatMap(placesOn))];
             const range = answers.functions[fileIndex].find((f) => f[2] === line);
-            const after = apply({ text, at, name, lang, kind: definitionKind, sig: definitionKind === "function" ? signature(text, at + name.length) : null, body: range && { start: starts[range[0] - 1], end: starts[range[1]] ?? text.length } });
+            const after = apply({ text, at, places, name, lang, kind: definitionKind, sig: definitionKind === "function" ? signature(text, at + name.length) : null, body: range && { start: starts[range[0] - 1], end: starts[range[1]] ?? text.length } });
             if (after === null || after === text) continue;
             made++;
             edits.push({ kind, file, definition: i, after, ...(kind in HARMLESS ? { harmless: true } : {}) });

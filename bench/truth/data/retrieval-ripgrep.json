@@ -1,5 +1,5 @@
 {
- "eligible": 330,
+ "eligible": 323,
  "questions": [
   {
    "commit": "292bc54e64e55b69fec806bf3ee6481958e2946f",
@@ -55,19 +55,6 @@
      "start": 143,
      "end": 154,
      "twins": true
-    }
-   ]
-  },
-  {
-   "commit": "581a35e568c3acd32461d276a4cfe746524e17cd",
-   "question": "fix --multiline anchored match bug. This fixes a bug where using \\A or (?-m)^ in combination with -U/--multiline would permit matches that aren't anchored to the beginning of the file. The underlying cause was an optimization that occurred when mmaps couldn't be used. Namely, ripgrep tries to still read the input incrementally if it knows the pattern can't match through a new line. But the detection logic was flawed, since it didn't account for line anchors. This commit fixes that.",
-   "named": false,
-   "targets": [
-    {
-     "file": "crates/regex/src/non_matching.rs",
-     "name": "remove_matching_bytes",
-     "start": 14,
-     "end": 58
     }
    ]
   },
@@ -217,21 +204,33 @@
    ]
   },
   {
-   "commit": "7534d5144f5c5e89d67c791e663cdc0bee069b0e",
-   "question": "fix recursive suffix over matching. Previous, 'foo/**' would match 'foo', but it shouldn't have. In this case, not matching 'foo' is what is documented and also seems consistent with other recursive globbing implementations (like that in zsh).",
+   "commit": "4566882521b880274c510ef65d58995d0b049b6a",
+   "question": "add -. as short option for --hidden. This is somewhat non-standard, but it seems nice on the surface: short flag names are in short supply, --hidden is probably somewhat common and -. has an obvious connection with how hidden files are named on Unix.",
    "named": false,
    "targets": [
     {
-     "file": "crates/globset/src/glob.rs",
-     "name": "prefix",
-     "start": 402,
-     "end": 433
+     "file": "crates/core/app.rs",
+     "name": "flag_hidden",
+     "start": 1439,
+     "end": 1462
     },
     {
-     "file": "crates/globset/src/glob.rs",
-     "name": "tokens_to_regex",
-     "start": 657,
-     "end": 728
+     "file": "crates/core/app.rs",
+     "name": "flag_no_ignore_dot",
+     "start": 1983,
+     "end": 2003
+    },
+    {
+     "file": "crates/core/app.rs",
+     "name": "flag_passthru",
+     "start": 2351,
+     "end": 2374
+    },
+    {
+     "file": "crates/core/app.rs",
+     "name": "flag_unrestricted",
+     "start": 2987,
+     "end": 3005
     }
    ]
   },
@@ -255,34 +254,35 @@
    ]
   },
   {
-   "commit": "8b766a2522f419ac33552b2f82ec2ad79646c601",
-   "question": "disable hyperlinks by default. As a result of discussion in , it seems prudent to disable hyperlinks by default. Ideally they would be enabled, but it looks like some environments may barf on them. Since this is the first release with hyperlink support, it makes sense to me at least to make users opt into them. This does not preclude enabling them by default in future releases.",
+   "commit": "c21302b4096f9ce1af095fbe8b14828a90ecfecb",
+   "question": "tweak inner literal heuristic. Previously, we had logic to skip our own inner literal optimization if the regex itself was already (likely) accelerated. It turns out that the presence of a Unicode word boundary can defeat acceleration to a point. It's likely enough that even if the underlying regex is accelerated, it would be prudent to do our own inner literal optimization if the pattern has a Unicode word boundary.",
    "named": false,
    "targets": [
     {
-     "file": "crates/core/app.rs",
-     "name": "flag_hyperlink_format",
-     "start": 1522,
-     "end": 1602
-    },
-    {
-     "file": "crates/core/args.rs",
-     "name": "hyperlink_config",
-     "start": 1133,
-     "end": 1150
+     "file": "crates/regex/src/literal.rs",
+     "name": "new",
+     "start": 55,
+     "end": 86,
+     "twins": true
     }
    ]
   },
   {
-   "commit": "f3241fd657c83284f0ec17854e41cab9fe3ce446",
-   "question": "'--no-ignore-dot' should also '.rgignore'",
+   "commit": "f34fd5c4b68480f5969b94709f54d493e79b3257",
+   "question": "introduce option to keep empty alternates. Add a method GlobBuilder::empty_alternates and supporting mechanisms.",
    "named": false,
    "targets": [
     {
-     "file": "crates/core/args.rs",
-     "name": "walker_builder",
-     "start": 842,
-     "end": 882
+     "file": "crates/globset/src/glob.rs",
+     "name": "default",
+     "start": 214,
+     "end": 220
+    },
+    {
+     "file": "crates/globset/src/glob.rs",
+     "name": "tokens_to_regex",
+     "start": 661,
+     "end": 732
     }
    ]
   },
@@ -300,47 +300,15 @@
    ]
   },
   {
-   "commit": "6d7550d58e88583deeb142b56e0dbe52f5102cbf",
-   "question": "Avoid contention on num_pending. Previously, every worker would increment the shared num_pending count on every new work item, and decrement it after finishing them, leading to lots of contention. Now, we only track the number of workers actively running, so there is no contention except when workers go to sleep or wake up.",
-   "named": true,
+   "commit": "af55fc2b38cc5d31e24f3392ec2d03ab5f6428c4",
+   "question": "make -d a short flag for --max-depth. Interestingly, ripgrep now only has two available ASCII letter short",
+   "named": false,
    "targets": [
     {
-     "file": "crates/ignore/src/walk.rs",
-     "name": "visit",
-     "start": 1229,
-     "end": 1304,
-     "twins": true
-    },
-    {
-     "file": "crates/ignore/src/walk.rs",
-     "name": "run",
-     "start": 1498,
-     "end": 1505,
-     "twins": true
-    },
-    {
-     "file": "crates/ignore/src/walk.rs",
-     "name": "get_work",
-     "start": 1665,
-     "end": 1715
-    },
-    {
-     "file": "crates/ignore/src/walk.rs",
-     "name": "num_pending",
-     "start": 1728,
-     "end": 1730
-    },
-    {
-     "file": "crates/ignore/src/walk.rs",
-     "name": "send",
-     "start": 1733,
-     "end": 1736
-    },
-    {
-     "file": "crates/ignore/src/walk.rs",
-     "name": "work_done",
-     "start": 1749,
-     "end": 1751
+     "file": "crates/core/flags/defs.rs",
+     "name": "test_max_depth",
+     "start": 3869,
+     "end": 3884
     }
    ]
   },
@@ -375,6 +343,52 @@
      "start": 51,
      "end": 57,
      "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "793c1179ccd7e755d635beee8be5c1e2202d404b",
+   "question": "allow filtering with predicate. Adds `WalkBuilder::filter_entry` that takes a predicate to be applied to all entries. If the predicate returns `false` on a given entry, that entry and all children will be skipped.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "new",
+     "start": 523,
+     "end": 535,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "build",
+     "start": 538,
+     "end": 583,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "build_parallel",
+     "start": 590,
+     "end": 601
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "skip_entry",
+     "start": 908,
+     "end": 929
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "visit",
+     "start": 1190,
+     "end": 1266,
+     "twins": true
+    },
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "generate_work",
+     "start": 1481,
+     "end": 1542
     }
    ]
   },
@@ -477,15 +491,99 @@
    ]
   },
   {
-   "commit": "daa157b5f99c064eac7cd4593e4ec07bb8fd9bef",
-   "question": "actually implement --sortr=path. This is an embarrassing oversight. A `todo!()` actually made its way into a release! Oof.",
+   "commit": "805fa32d184f9b163e7355dd335abc96440f0d2b",
+   "question": "work around NUL line terminator bug. As the FIXME comment says, ripgrep is not yet using the new line terminator option in regex-automata exposed for exactly this purpose. Because of that, line anchors like `(?m:^)` and `(?m:$)` will only match `\\n` as a line terminator. This means that when --null-data is used in combination with --line-regexp, the anchors inserted by --line-regexp will not match correctly. This is only a big deal in the \"fast\" path, which requires the regex engine to deal with line terminators itself correctly. The slow path strips line terminators regardless of what they are, and so the line anchors can match (begin/end of haystack).",
    "named": false,
    "targets": [
     {
-     "file": "crates/core/flags/hiargs.rs",
-     "name": "sort",
-     "start": 752,
-     "end": 803
+     "file": "crates/searcher/src/searcher/core.rs",
+     "name": "is_line_by_line_fast",
+     "start": 605,
+     "end": 629
+    }
+   ]
+  },
+  {
+   "commit": "286de9564e511f01f13756c207e9b26ec781591d",
+   "question": "rejigger --version to include PCRE2 info. This adds info about whether PCRE2 is available or not to the output of --version. Essentially, --version now subsumes --pcre2-version, although we do retain the former because it (usefully) emits an exit code based on whether PCRE2 is available or not.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/flags/doc/version.rs",
+     "name": "generate_long",
+     "start": 31,
+     "end": 44
+    },
+    {
+     "file": "crates/core/main.rs",
+     "name": "special",
+     "start": 383,
+     "end": 397
+    },
+    {
+     "file": "crates/core/main.rs",
+     "name": "version_pcre2",
+     "start": 400,
+     "end": 420
+    }
+   ]
+  },
+  {
+   "commit": "8bc7a7a6b56038a9d58b15febdf3d8ac6b6f15da",
+   "question": "parse trailing spaces correctly in gitignore patterns. Git's gitignore trailing-whitespace trimming only strips unescaped trailing spaces, preserving one escaped space (backslash+space) even when followed by further plain trailing spaces. ripgrep's previous check only handled a line ending in exactly one \"\\ \" and otherwise did a blind trim_right(), which stripped the escaped space too, leaving a dangling backslash and a parse error.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/gitignore.rs",
+     "name": "add_line",
+     "start": 485,
+     "end": 573
+    }
+   ]
+  },
+  {
+   "commit": "3a6a24a52ad43d55554240b43e8be989c78e4efe",
+   "question": "add engine flag. This permits switching between the different regex engine modes that ripgrep supports. The purpose of this flag is to make it easier to extend ripgrep with additional regex engines.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/core/app.rs",
+     "name": "all_args_and_flags",
+     "start": 538,
+     "end": 640
+    },
+    {
+     "file": "crates/core/app.rs",
+     "name": "flag_auto_hybrid_regex",
+     "start": 705,
+     "end": 750
+    },
+    {
+     "file": "crates/core/app.rs",
+     "name": "flag_pcre2",
+     "start": 2273,
+     "end": 2312
+    },
+    {
+     "file": "crates/core/args.rs",
+     "name": "matcher",
+     "start": 579,
+     "end": 587,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "d869038cf610f10a8b7aca24284719e65a477e1a",
+   "question": "improve multithreading heuristic. This copies the one found in ripgrep.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/ignore/src/walk.rs",
+     "name": "threads",
+     "start": 1306,
+     "end": 1312,
+     "twins": true
     }
    ]
   },
@@ -509,118 +607,15 @@
    ]
   },
   {
-   "commit": "229d1a8d41b0023420e7815578fa0b39c0d5c2e4",
-   "question": "fix arbitrary execution of program bug. This fixes a bug only present on Windows that would permit someone to execute an arbitrary program if they crafted an appropriate directory tree. Namely, if someone put an executable named 'xz.exe' in the root of a directory tree and one ran 'rg -z foo' from the root of that tree, then the 'xz.exe' executable in that tree would execute if there are any 'xz' files anywhere in the tree.",
+   "commit": "d51c6c005aaac90329f61baa20821fafc96b841a",
+   "question": "permit deserializing Glob from String",
    "named": false,
    "targets": [
     {
-     "file": "crates/cli/src/decompress.rs",
-     "name": "associate",
-     "start": 86,
-     "end": 103
-    },
-    {
-     "file": "crates/cli/src/decompress.rs",
-     "name": "cmd",
-     "start": 353,
-     "end": 363
-    },
-    {
-     "file": "crates/cli/src/decompress.rs",
-     "name": "default_decompression_commands",
-     "start": 343,
-     "end": 378
-    },
-    {
-     "file": "crates/core/args.rs",
-     "name": "search_worker",
-     "start": 282,
-     "end": 299
-    },
-    {
-     "file": "crates/core/search.rs",
-     "name": "preprocessor",
-     "start": 115,
-     "end": 121
-    }
-   ]
-  },
-  {
-   "commit": "578e1992fa21d3612d3e613d8869dbbb16e33cbe",
-   "question": "add --field-{context,match}-separator flags. These flags permit configuring the bytes used to delimit fields in match or context lines, where \"fields\" are things like the file path, line number, column number and the match/context itself.",
-   "named": false,
-   "targets": [
-    {
-     "file": "crates/core/app.rs",
-     "name": "all_args_and_flags",
-     "start": 542,
-     "end": 646
-    },
-    {
-     "file": "crates/core/args.rs",
-     "name": "printer_standard",
-     "start": 766,
-     "end": 797
-    }
-   ]
-  },
-  {
-   "commit": "8bc7a7a6b56038a9d58b15febdf3d8ac6b6f15da",
-   "question": "parse trailing spaces correctly in gitignore patterns. Git's gitignore trailing-whitespace trimming only strips unescaped trailing spaces, preserving one escaped space (backslash+space) even when followed by further plain trailing spaces. ripgrep's previous check only handled a line ending in exactly one \"\\ \" and otherwise did a blind trim_right(), which stripped the escaped space too, leaving a dangling backslash and a parse error.",
-   "named": false,
-   "targets": [
-    {
-     "file": "crates/ignore/src/gitignore.rs",
-     "name": "add_line",
-     "start": 485,
-     "end": 573
-    }
-   ]
-  },
-  {
-   "commit": "1c4b5adb7b4a239e433d4a1dc2aa4b09ee30573d",
-   "question": "fix another inner literal bug. It looks like `is_simple` wasn't quite correct.",
-   "named": true,
-   "targets": [
-    {
-     "file": "crates/regex/src/literal.rs",
-     "name": "is_simple",
-     "start": 324,
-     "end": 336
-    },
-    {
-     "file": "crates/regex/src/literal.rs",
-     "name": "regression_1319",
-     "start": 410,
-     "end": 418
-    }
-   ]
-  },
-  {
-   "commit": "d869038cf610f10a8b7aca24284719e65a477e1a",
-   "question": "improve multithreading heuristic. This copies the one found in ripgrep.",
-   "named": false,
-   "targets": [
-    {
-     "file": "crates/ignore/src/walk.rs",
-     "name": "threads",
-     "start": 1306,
-     "end": 1312,
-     "twins": true
-    }
-   ]
-  },
-  {
-   "commit": "b138d5740a0e723a84014ce41614a30c44866baa",
-   "question": "add message about number of threads used",
-   "named": false,
-   "targets": [
-    {
-     "file": "crates/core/flags/hiargs.rs",
-     "name": "from_low_args",
-     "start": 112,
-     "end": 319,
-     "twins": true
+     "file": "crates/globset/src/serde_impl.rs",
+     "name": "deserialize",
+     "start": 16,
+     "end": 21
     }
    ]
   },
@@ -634,19 +629,6 @@
      "name": "roll",
      "start": 185,
      "end": 209
-    }
-   ]
-  },
-  {
-   "commit": "7227e94ce5f661355a1547a1838284bb7ad5b815",
-   "question": "use non-capture groups in regex transform. We currently implement globs by converting them to regexes, and in doing so, sometimes use grouping. In all but one case, we used non-capturing groups. But for alternations, we used capturing groups, which was likely just an oversight. We don't make use of capture groups at all, and while they usually don't have any overhead, they lead to weird cases like this",
-   "named": false,
-   "targets": [
-    {
-     "file": "crates/globset/src/glob.rs",
-     "name": "tokens_to_regex",
-     "start": 675,
-     "end": 746
     }
    ]
   },
@@ -765,27 +747,15 @@
    ]
   },
   {
-   "commit": "ca740d9ace9065103036c101ca973b79e59ae85a",
-   "question": "add new inner literal extractor. This is mostly a copy of the prefix literal extractor in regex-syntax, but with a tweaked notion of Seq that keeps track of whether it's a prefix of an expression or not. If it isn't, then we can't cross it as a suffix to another Seq.",
-   "named": true,
+   "commit": "04dde9a4eb5bbf6856e0a4ad16a6a9e3f1dd38ab",
+   "question": "tweak DFA settings. This increases the limits a bit for when the regex engine will build and use a fully compiled DFA. They can faster in some circumstances. For example, '(?-u)^\\w{30,}$' gets a nice speed boost from state acceleration.",
+   "named": false,
    "targets": [
     {
-     "file": "crates/regex/src/literal.rs",
-     "name": "new",
-     "start": 28,
-     "end": 34
-    },
-    {
-     "file": "crates/regex/src/literal.rs",
-     "name": "one_regex",
-     "start": 48,
-     "end": 53
-    },
-    {
-     "file": "crates/regex/src/matcher.rs",
-     "name": "build_many",
-     "start": 60,
-     "end": 99
+     "file": "crates/regex/src/config.rs",
+     "name": "to_regex",
+     "start": 232,
+     "end": 241
     }
    ]
   },
@@ -854,77 +824,65 @@
    ]
   },
   {
-   "commit": "5370064f00856b781c468aabfeaa875408171e03",
-   "question": "remove/tweak some dead code. It looks like the dead code detector got better, so do a little code cleanup.",
+   "commit": "f30a30867e2ad79ca7b556e5c0dbbe8c58a89267",
+   "question": "name aliases for file types. We also make py/python, md/markdown and ts/typescript aliases of one another.",
    "named": false,
    "targets": [
     {
-     "file": "crates/globset/src/glob.rs",
-     "name": "compile_strategic_matcher",
-     "start": 272,
-     "end": 277
-    },
-    {
      "file": "crates/ignore/src/types.rs",
-     "name": "matched",
-     "start": 269,
-     "end": 312
-    },
-    {
-     "file": "crates/searcher/src/searcher/core.rs",
-     "name": "sink_before_context",
-     "start": 457,
-     "end": 483
-    },
-    {
-     "file": "crates/searcher/src/searcher/core.rs",
-     "name": "sink_after_context",
-     "start": 485,
-     "end": 514
-    },
-    {
-     "file": "crates/searcher/src/searcher/core.rs",
-     "name": "sink_other_context",
-     "start": 516,
-     "end": 542
-    },
-    {
-     "file": "crates/searcher/src/searcher/glue.rs",
-     "name": "new",
-     "start": 97,
-     "end": 110,
-     "twins": true
+     "name": "add_defaults",
+     "start": 489,
+     "end": 497
     }
    ]
   },
   {
-   "commit": "d9bd261be8c52a280f767e5165de5dba6152830c",
-   "question": "some small cleanup in 'strip.rs'. We also utilize bstr's methods to get rid of some helpers we had written by hand.",
-   "named": true,
+   "commit": "bc76a30c23317526441a76f99ff397f65acea607",
+   "question": "fix -w when regex can match empty string. This is a weird bug where our optimization for handling -w more quickly than we would otherwise failed. In particular, if the original regex can match the empty string, then our word boundary detection would produce invalid indices to the start the next search at. We \"fix\" it by simply bailing when the indices are known to be incorrect.",
+   "named": false,
    "targets": [
     {
-     "file": "crates/regex/src/error.rs",
-     "name": "generic",
-     "start": 35,
-     "end": 37
+     "file": "crates/matcher/src/lib.rs",
+     "name": "with_start",
+     "start": 118,
+     "end": 121
     },
     {
-     "file": "crates/regex/src/error.rs",
-     "name": "fmt",
-     "start": 74,
-     "end": 85
+     "file": "crates/matcher/src/lib.rs",
+     "name": "with_end",
+     "start": 130,
+     "end": 133
     },
     {
-     "file": "crates/regex/src/strip.rs",
-     "name": "strip_from_match",
-     "start": 18,
-     "end": 32
+     "file": "crates/regex/src/word.rs",
+     "name": "fast_find",
+     "start": 77,
+     "end": 121
+    }
+   ]
+  },
+  {
+   "commit": "4fcb1b2202b97c5a21894672232700225223a138",
+   "question": "replace atty with std::io::IsTerminal. The `atty` crate is unmaintained[1] and `std::io::IsTerminal` was stabilized in Rust 1.70.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/cli/src/lib.rs",
+     "name": "is_tty_stdin",
+     "start": 217,
+     "end": 219
     },
     {
-     "file": "crates/regex/src/strip.rs",
-     "name": "strip_from_match_ascii",
-     "start": 36,
-     "end": 95
+     "file": "crates/cli/src/lib.rs",
+     "name": "is_tty_stdout",
+     "start": 229,
+     "end": 231
+    },
+    {
+     "file": "crates/cli/src/lib.rs",
+     "name": "is_tty_stderr",
+     "start": 235,
+     "end": 237
     }
    ]
   },
@@ -942,15 +900,28 @@
    ]
   },
   {
-   "commit": "8ba6ccd159ba6bee6ad869a2a09565f3625febb7",
-   "question": "fix failing test. This fixes fallout from fixing .",
+   "commit": "6a13a4f64dc7648e15a914b470f0aaae0fc3f6f0",
+   "question": "remove stray 'dbg!'",
    "named": false,
    "targets": [
     {
-     "file": "crates/ignore/src/dir.rs",
-     "name": "git_info_exclude_in_linked_worktree",
-     "start": 1142,
-     "end": 1197
+     "file": "crates/searcher/src/searcher/core.rs",
+     "name": "match_by_line",
+     "start": 110,
+     "end": 116
+    }
+   ]
+  },
+  {
+   "commit": "581a35e568c3acd32461d276a4cfe746524e17cd",
+   "question": "fix --multiline anchored match bug. This fixes a bug where using \\A or (?-m)^ in combination with -U/--multiline would permit matches that aren't anchored to the beginning of the file. The underlying cause was an optimization that occurred when mmaps couldn't be used. Namely, ripgrep tries to still read the input incrementally if it knows the pattern can't match through a new line. But the detection logic was flawed, since it didn't account for line anchors. This commit fixes that.",
+   "named": false,
+   "targets": [
+    {
+     "file": "crates/regex/src/non_matching.rs",
+     "name": "remove_matching_bytes",
+     "start": 14,
+     "end": 58
     }
    ]
   }

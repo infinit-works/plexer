@@ -52,7 +52,8 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 - Commit messages describe finished work. People ask for changes less precisely.
 - Drift edits to files that were added or deleted are not covered. Real edits break other files rarely, so that sample is small. Most generated edits break something by design, and say nothing about how often it happens.
 - Settings, flags, routes and docs were labelled by a model that read the history without seeing any tool's output.
-- Only Plexer has an edit hook, so drift has no rival, only a search for the names an edit removed.
+- No other tool here has a post-edit hook. codebase-memory's `detect_changes` and codegraph's `impact` answer a related question and are not measured, so drift is compared only with a search for the names an edit stopped declaring.
+- The scan for benchmark names in `src/` cannot see an encoded or reworded special case.
 
 ## Tools for `bench:truth`
 

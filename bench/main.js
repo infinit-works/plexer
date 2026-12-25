@@ -19,7 +19,7 @@ const self = fileURLToPath(import.meta.url);
 /** Seconds the everyday run may take before it fails. */
 const LIMIT = 150;
 /** Everyday sample per project. The full run uses everything. */
-const SAMPLE = { questions: 20, edits: 70 };
+const SAMPLE = { questions: 20, edits: 50 };
 
 const { values: options } = parseArgs({ options: { full: { type: "boolean" }, sealed: { type: "boolean" }, suite: { type: "string" }, project: { type: "string" }, tool: { type: "string" }, json: { type: "string" }, job: { type: "string" } } });
 
@@ -33,9 +33,9 @@ const JOBS = {
         const { rows, ...score } = graph.score(answers, graph.claimsOf(answers, links), adapter.defaultTiers ? (tier) => adapter.defaultTiers.includes(tier) : undefined);
         return { ...score, located: graph.located(answers, nodes), spread: graph.spread(rows) };
     },
-    async retrieval({ project, tool, part, parts, limit }) {
+    async retrieval({ project, tool, part, parts, limit, shippedOnly }) {
         const { answerQuestions } = await import("./retrieval.js");
-        return answerQuestions(project, tool, { part, parts, limit });
+        return answerQuestions(project, tool, { part, parts, limit, shippedOnly });
     },
     async drift({ project, part, parts, limit }) {
         const { runDrift } = await import("./drift.js");
@@ -49,10 +49,11 @@ const JOBS = {
 
 function runJob(job) {
     return new Promise((resolve) => {
+        const began = performance.now();
         const child = spawn(process.execPath, ["--no-warnings", self, "--job", JSON.stringify(job)], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
         let result;
         child.on("message", (message) => { result = message; });
-        child.on("exit", (code) => resolve(code || !result ? { ...job, failed: true } : { ...job, result }));
+        child.on("exit", (code) => resolve(code || !result ? { ...job, failed: true } : { ...job, result, seconds: Math.round((performance.now() - began) / 1000) }));
     });
 }
 
@@ -74,7 +75,7 @@ async function main() {
     const parts = everyday ? 2 : 4, limit = everyday ? SAMPLE : {};
     if (suites.includes("drift")) for (const project of chosen.filter((p) => has(p, "drift"))) for (let part = 0; part < parts; part++) jobs.push({ suite: "drift", project, part, parts, limit: limit.edits });
     if (suites.includes("retrieval")) for (const project of chosen.filter((p) => has(p, "retrieval"))) for (const tool of tools) {
-        for (let part = 0; part < parts; part++) jobs.push({ suite: "retrieval", project, tool, part, parts, limit: limit.questions });
+        for (let part = 0; part < parts; part++) jobs.push({ suite: "retrieval", project, tool, part, parts, limit: limit.questions, shippedOnly: everyday });
     }
     if (suites.includes("graph")) for (const project of chosen) for (const tool of tools) jobs.push({ suite: "graph", project, tool });
 

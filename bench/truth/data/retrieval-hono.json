@@ -1,5 +1,5 @@
 {
- "eligible": 684,
+ "eligible": 682,
  "questions": [
   {
    "commit": "588ec13fa68ea44fed1b5e1b503341db2bf09d70",
@@ -159,7 +159,7 @@
   },
   {
    "commit": "3059741b6ec3afe73a88c705f44eadeb71e1546e",
-   "question": "sort handlers by score only when necessary. * perf(router): sort handlers by score only when necessary",
+   "question": "sort handlers by score only when necessary",
    "named": false,
    "targets": [
     {
@@ -248,28 +248,15 @@
    ]
   },
   {
-   "commit": "936db9bfa14e22685a490cc924f9750c29a2416f",
-   "question": "Use Signed Cookie in JWT Middleware. * Pass options to getCookie/getSignedCookie",
-   "named": true,
-   "targets": [
-    {
-     "file": "src/middleware/jwt/jwt.ts",
-     "name": "jwt",
-     "start": 59,
-     "end": 116
-    }
-   ]
-  },
-  {
-   "commit": "669ab941301c89eab72a1ec4cef8ee57db69d023",
-   "question": "prevent duplicate applications",
+   "commit": "a9e4176d117f6d89ca534b56511c412802ea296a",
+   "question": "use promise all for better performance",
    "named": false,
    "targets": [
     {
-     "file": "src/middleware/timing/timing.ts",
-     "name": "timing",
-     "start": 87,
-     "end": 120
+     "file": "src/utils/buffer.ts",
+     "name": "timingSafeEqual",
+     "start": 29,
+     "end": 46
     }
    ]
   },
@@ -397,8 +384,21 @@
    ]
   },
   {
+   "commit": "cb55866ab8ca633ffb0ca00cb863e8aee951f7ae",
+   "question": "allow suffix includes `-` and `_`",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/utils/filepath.ts",
+     "name": "getFilePath",
+     "start": 12,
+     "end": 30
+    }
+   ]
+  },
+  {
    "commit": "10a5e65e85ebfffecff8648e2f1eaae00abe748d",
-   "question": "improve performance of router. * perf(router): improve performance of router",
+   "question": "improve performance of router",
    "named": false,
    "targets": [
     {
@@ -542,21 +542,8 @@
    ]
   },
   {
-   "commit": "1a32ef4d9df75315452f6a4191e9451c5cd4e664",
-   "question": "allow custom vary header",
-   "named": false,
-   "targets": [
-    {
-     "file": "src/middleware/cors/index.ts",
-     "name": "cors",
-     "start": 79,
-     "end": 134
-    }
-   ]
-  },
-  {
    "commit": "7ebf8544f4d599452a4c5151695a74ca65ca340a",
-   "question": "add alb event requestContext undefined check for testing convenience. * Add alb event null check for testing convenience",
+   "question": "add alb event requestContext undefined check for testing convenience",
    "named": false,
    "targets": [
     {
@@ -724,6 +711,19 @@
      "name": "fetch",
      "start": 53,
      "end": 129
+    }
+   ]
+  },
+  {
+   "commit": "e6459e7304df223e4884bc54cbb8d1f4d759b622",
+   "question": "Fixed a bug that caused Script elements to turn into Style elements.",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/jsx/dom/intrinsic-element/components.ts",
+     "name": "script",
+     "start": 226,
+     "end": 234
     }
    ]
   }

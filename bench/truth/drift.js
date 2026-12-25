@@ -1,15 +1,15 @@
 /**
- * Rebuilds the frozen answers of the drift suite: node bench/truth/drift.js [project...]
+ * Rebuilds the frozen answers of the drift suite: node bench/truth/drift.js [--generated] [project...]
  *
  * Two sources of edits, one judge. Real edits are the files of real commits, each applied alone to the commit's parent.
  * Generated edits come from edits.js. In both cases an edit breaks another file when the type checker reports an error
- * there that it did not report before.
+ * there that it did not report before. `--generated` keeps the real edits, which take most of the time.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { checkout, CORPUS, pinnedCommit } from "../corpus.js";
 import { loadAnswers } from "../graph.js";
 import { CHECK } from "./checkers.js";
@@ -22,6 +22,12 @@ import { INSTALL } from "./graph.js";
  * only the newest of the others are kept, to measure false alarms. The file records how many were searched.
  */
 const SEARCHED = 600, KEPT_BREAKS = 40, KEPT_OTHERS = 40, PER_KIND = 6;
+
+/**
+ * When the edited file itself no longer compiles, cargo does not check the crates that depend on it, and other checkers may
+ * skip code too. Such edits count what was found, but nothing else is held against a warning.
+ */
+const ownErrorsIn = (file, before, after) => (after.some((error) => error.startsWith(`${file}:`) && !before.includes(error)) ? { ownErrors: true } : {});
 
 /** A line every working checker rejects. */
 const CANARY = { typescript: "canaryUndefined;", python: "canary_undefined", go: "var _ = canaryUndefined", rust: "const CANARY: u8 = canary_undefined;", luau: ")canary(" };
@@ -51,8 +57,9 @@ function realCommits(root, lang) {
     return commits;
 }
 
-export async function buildDrift(name) {
+export async function buildDrift(name, { generatedOnly = false } = {}) {
     const { lang } = CORPUS[name];
+    const saved = generatedOnly ? JSON.parse(gunzipSync(readFileSync(driftFile(name)))) : null;
     const root = checkout(name, "truth-drift"), check = () => CHECK[lang](root);
     INSTALL[lang](root);
     const edits = [];
@@ -62,12 +69,13 @@ export async function buildDrift(name) {
     for (const { after, definition, ...edit } of generateEdits({ answers, lang, read, perKind: PER_KIND, isTest })) {
         const before = read(edit.file);
         writeFileSync(join(root, edit.file), after);
-        const found = breaks(clean, check(), edit.file);
+        const errors = check(), found = breaks(clean, errors, edit.file);
         writeFileSync(join(root, edit.file), before);
         // Files that use the definition but show no error may still be broken where the checker sees no types.
         const unsure = [...new Set(answers.refs.filter((r) => r[0] === definition).map((r) => answers.files[r[1]]))].filter((file) => file !== edit.file && !found[file]);
-        edits.push({ ...edit, name: answers.names[answers.definitions[definition][1]], change: lineChange(before, after), breaks: found, unsure: edit.harmless ? [] : unsure });
+        edits.push({ ...edit, name: answers.names[answers.definitions[definition][1]], change: lineChange(before, after), breaks: found, unsure: edit.harmless ? [] : unsure, ...ownErrorsIn(edit.file, clean, errors) });
     }
+    if (saved) return { ...saved, edits: [...edits, ...saved.edits.filter((edit) => edit.commit)] };
 
     // A checker that cannot load an old commit reports nothing, which must not read as "nothing broke".
     const seesErrorsIn = (file, base) => {
@@ -92,9 +100,7 @@ export async function buildDrift(name) {
             searched++;
             const found = breaks(base, errors, file), breaking = Object.keys(found).length > 0;
             if (breaking ? broken++ >= KEPT_BREAKS : others++ >= KEPT_OTHERS) continue;
-            // When the edited file itself no longer compiles, some checkers skip the code that depends on it.
-            const ownErrors = errors.some((e) => e.startsWith(`${file}:`) && !base.includes(e));
-            edits.push({ commit: sha, file, breaks: found, ...(ownErrors ? { ownErrors } : {}) });
+            edits.push({ commit: sha, file, breaks: found, ...ownErrorsIn(file, base, errors) });
         }
     }
     return { project: name, commit: pinnedCommit(name), searched, broken, unreadable, edits };
@@ -103,9 +109,10 @@ export async function buildDrift(name) {
 export const driftFile = (name) => fileURLToPath(new URL(`data/drift-${name}.json.gz`, import.meta.url));
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-    for (const name of process.argv.slice(2)) {
+    const generatedOnly = process.argv.includes("--generated");
+    for (const name of process.argv.slice(2).filter((arg) => arg !== "--generated")) {
         const started = Date.now();
-        const result = await buildDrift(name);
+        const result = await buildDrift(name, { generatedOnly });
         writeFileSync(driftFile(name), gzipSync(JSON.stringify(result), { level: 9 }));
         const broke = (list) => `${list.filter((e) => Object.keys(e.breaks).length).length}/${list.length}`;
         console.log(`${name}: generated ${broke(result.edits.filter((e) => e.kind && !e.harmless))} break, harmless ${broke(result.edits.filter((e) => e.harmless))} break, real ${broke(result.edits.filter((e) => e.commit))} break, ${result.broken} breaks in ${result.searched} real edits searched, ${result.unreadable} commits the checker could not load, ${Math.round((Date.now() - started) / 1000)}s`);

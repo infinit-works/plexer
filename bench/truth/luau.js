@@ -46,8 +46,9 @@ export async function luauAnswers(root, files) {
                     // `Api.name = Module.name` re-exports it, so a use of `Api.name` is "via" the original.
                     const alias = /^(\s*(?:[\w.]+\.)?)([A-Za-z_]\w*)\s*=\s*[\w.]+\s*(?:::.*)?[,;]?\s*$/.exec(lines[used][range.start.line]);
                     if (alias && range.start.character > alias[0].indexOf("=")) aliases.push({ of: id, file: used, position: { line: range.start.line, character: alias[1].length } });
+                    const exported = Boolean(alias) || /^\s*export type \w+(?:<[^>]*>)?\s*=\s*[\w.]+(?:<[^>]*>)?\s*$/.test(lines[used][range.start.line]);
                     const after = lines[used][range.start.line].slice(range.end.character);
-                    uses.push({ symbol: id, name, file: used, line: range.start.line + 1, use: /^\s*[("'{]/.test(after) ? USE.call : USE.other });
+                    uses.push({ symbol: id, name, file: used, line: range.start.line + 1, use: exported ? USE.import : /^\s*[("'{]/.test(after) ? USE.call : USE.other });
                 }
             }
             for (const child of symbol.children ?? []) await visit(child, true);
@@ -73,12 +74,15 @@ export async function luauAnswers(root, files) {
     const names = new Set([...definitions.values()].map((d) => d.name));
     for (let file = 0; file < files.length; file++) {
         for (const [index, text] of lines[file].entries()) {
+            const elsewhere = new Set(), unknown = new Set();
             for (const match of text.replace(/--.*$/, "").matchAll(/[A-Za-z_]\w*/g)) {
                 const position = { line: index, character: match.index };
                 if (!names.has(match[0]) || seen.has(at(file, position))) continue;
                 const target = await server.request("textDocument/definition", { textDocument: document(file), position });
-                if ([target].flat().some(Boolean)) uses.push({ symbol: null, name: match[0], file, line: index + 1 });
+                ([target].flat().some(Boolean) ? elsewhere : unknown).add(match[0]);
             }
+            // `enum = Codecs.enum`: when the server cannot follow one of two same names, the line stays unknown.
+            for (const name of elsewhere) if (!unknown.has(name)) uses.push({ symbol: null, name, file, line: index + 1 });
         }
     }
     server.stop();

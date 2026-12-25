@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { asEditCall, claimLines, filesIn, scoreDrift, vanishedNames } from "../../bench/drift.js";
+import { asEditCall, claimLines, filesIn, sampleOf, scoreDrift, stepsOf, vanishedNames } from "../../bench/drift.js";
 import { applyLineChange, BREAKING, generateEdits, HARMLESS, lineChange } from "../../bench/truth/edits.js";
 
 const row = (fields) => ({ broken: [], unsure: [], claimed: [], ownErrors: false, ...fields });
@@ -38,8 +38,23 @@ test("edit calls are small, unique, and rebuild the file", () => {
 
 test("the search baseline finds names that left the file", () => {
     const others = new Map([["b.ts", new Set(["cost"])], ["c.ts", new Set(["other"])]]);
-    assert.deepEqual([...vanishedNames("function cost() {}\n", "function price() {}\n", others)], ["b.ts"]);
-    assert.deepEqual([...vanishedNames("cost()\ncost()\n", "cost()\n", others)], []);
+    assert.deepEqual([...vanishedNames("function cost() {}\n", "// was cost\nfunction price() {}\ncost()\n", others, "typescript")], ["b.ts"]);
+    assert.deepEqual([...vanishedNames("cost()\ncost()\n", "cost()\n", others, "typescript")], []);
+    for (const [lang, code] of Object.entries({ go: "func (m *Mux) Cost(a int) {\n}", rust: "pub fn cost<T>(a: T) {}", python: "    def cost(self):", luau: "function Module.cost(a)" })) {
+        assert.equal(vanishedNames(`${code}\n`, "\n", new Map([["b", new Set(["cost", "Cost"])]]), lang).size, 1, lang);
+    }
+});
+
+test("a commit's change is replayed place by place", () => {
+    const diff = "@@ -1 +1 @@\n-a\n+A\n@@ -2,0 +3 @@\n+new\n@@ -4 +4,0 @@\n-d\n";
+    assert.deepEqual(stepsOf("a\nb\nc\nd\n", "A\nb\nnew\nc\n", diff), ["a\nb\nc\nd\n", "a\nb\nc\n", "a\nb\nnew\nc\n", "A\nb\nnew\nc\n"]);
+});
+
+test("the everyday sample is half real edits and always the same", () => {
+    const edits = Array.from({ length: 80 }, (_, i) => (i % 2 ? { commit: `c${i}`, breaks: i % 4 === 1 ? { a: 1 } : {} } : { kind: `kind ${i % 5}`, breaks: {} }));
+    const sample = sampleOf(edits, 20);
+    assert.equal(sample.filter((edit) => edit.commit).length, 10);
+    assert.deepEqual(sample, sampleOf(edits, 20));
 });
 
 test("each kind of edit changes what it says", () => {
@@ -54,7 +69,7 @@ test("each kind of edit changes what it says", () => {
     assert.equal(made["reorder parameters"], "export function price( rate: number,base: number): number {");
     assert.equal(made["retype a parameter"], "export function price(base: symbol, rate: number): number {");
     assert.equal(made["retype the result"], "export function price(base: number, rate: number): symbol {");
-    assert.equal(made["make it async"], "export async function price(base: number, rate: number): number {");
+    assert.equal(made["make it async"], "export async function price(base: number, rate: number): Promise<number> {");
     assert.equal(made["add an optional parameter"], "export function price(base: number, rate: number, added?: string): number {");
     assert.ok(Object.keys({ ...BREAKING, ...HARMLESS }).length >= 13);
 });

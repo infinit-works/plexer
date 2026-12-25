@@ -65,6 +65,8 @@ export const speed = {
     update: (root) => ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)],
     ask: (root, question) => ["cli", "--quiet", "search_graph", "--project", project(root), "--query", question],
     callers: (root, name) => ["cli", "--quiet", "trace_path", "--project", project(root), "--function-name", name, "--direction", "inbound", "--depth", "1"],
+    // Its command line is slower without the background service that agent sessions keep running.
+    before: ["daemon", "start"], after: ["daemon", "stop"],
     server: () => [], serverEnv: {},
     call: (root, question) => ({ name: "search_graph", arguments: { project: project(root), query: question } }),
     remove: [join(env.HOME, ".cache", "codebase-memory-mcp")],

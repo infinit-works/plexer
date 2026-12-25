@@ -25,6 +25,7 @@ export function graph(root) {
 export const searches = {
     "explore": (root, question) => search(run, root, ["explore", question]),
     "query": (root, question) => search(run, root, ["query", question, "--limit", "50"]),
+    "context": (root, question) => search(run, root, ["context", question]),
 };
 export const defaultSearch = "explore";
 

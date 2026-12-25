@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CORPUS } from "../../bench/corpus.js";
+import { loadEdits } from "../../bench/drift.js";
 
 const root = join(import.meta.dirname, "..", "..");
 const SHIPPED = ["src", "bin", "agents", "rules", "skills", "sidecars", "SKILL.md", "hooks.json", "plugin.json"];
@@ -12,15 +13,16 @@ function* textFiles(path) {
     else for (const name of readdirSync(path)) yield* textFiles(join(path, name));
 }
 
-/** Public framework functions that Plexer has to know to find routes. */
-const PUBLIC_API = new Set(["register_blueprint"]);
+/** A framework function that Plexer has to know to find routes, and a Node function that chi happens to share. */
+const PUBLIC_API = new Set(["register_blueprint", "timingSafeEqual"]);
 
 /** Project names alone are not enough to forbid: Flask and Hono are frameworks Plexer supports. */
 function benchmarkNames() {
     const names = new Set(["plexer-bench"]);
-    for (const [name, { repo, sha }] of Object.entries(CORPUS)) {
+    for (const [name, { repo, sha, suites }] of Object.entries(CORPUS)) {
         if (repo) names.add(repo);
         if (sha) names.add(sha.slice(0, 12));
+        if (suites.includes("drift") && existsSync(join(root, "bench/truth/data", `drift-${name}.json.gz`))) for (const edit of loadEdits(name)) if (edit.commit || (edit.name.length >= 14 && !PUBLIC_API.has(edit.name))) names.add(edit.commit?.slice(0, 12) ?? edit.name);
         let questions = [];
         try { ({ questions } = JSON.parse(readFileSync(join(root, "bench/truth/data", `retrieval-${name}.json`), "utf8"))); } catch (error) { if (error.code !== "ENOENT") throw error; }
         for (const { commit, targets } of questions) {

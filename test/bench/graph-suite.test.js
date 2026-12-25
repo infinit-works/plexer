@@ -78,3 +78,9 @@ test("comments and strings are not code", () => {
     assert.equal(codeOnly("a --[[ b\nc ]] d -- e", "luau").replace(/\s+/g, " ").trim(), "a d");
     assert.equal(codeOnly("let c = '\"'; b(\"x\") // y", "rust").replace(/\s+/g, " ").trim(), "let c = ; b( )");
 });
+
+test("a use by a whole file is not credited to its first function", () => {
+    const { function: byFunction, file } = result([{ name: "used", file: "a.ts", start: 1, end: 1, by: { file: "b.ts", start: 1, end: 8 }, sites: [], tier: "t" }]);
+    assert.equal(file.hit, 1);
+    assert.equal(byFunction.hit + byFunction.wrong + byFunction.unchecked, 0);
+});

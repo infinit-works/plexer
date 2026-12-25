@@ -47,6 +47,9 @@ export function functionRanges(lang, root, files) {
     for (const [file, { functions }] of Object.entries(RANGES[lang](root, files))) {
         const lines = readFileSync(join(root, file), "utf8").split("\n");
         ranges[file] = functions.map(([start, end, line]) => { const found = NAME[lang].exec(lines[line - 1]); return { name: (found?.[1] ?? found?.[2] ?? "").replace(/^['"#]/, ""), start, end }; }).filter((f) => f.name);
+        // Rust keeps unit tests at the end of the file they test.
+        const tests = lang === "rust" ? lines.findIndex((line) => /^mod tests? \{/.test(line)) : -1;
+        if (tests >= 0) ranges[file] = ranges[file].filter((f) => f.start <= tests);
     }
     return ranges;
 }
