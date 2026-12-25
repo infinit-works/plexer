@@ -11,7 +11,7 @@ import { buildGraph } from "../../src/index.js";
 import { ask } from "../../src/ask/ask.js";
 import { checkGraph } from "../../src/graph/check.js";
 import { seedGraph } from "../../src/graph/seed.js";
-import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, hasIncomingArtifact, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, listHealthRuns, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, listHealthRuns, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
 import { createTempTracker, initGitCommit, makeShortSocketDir } from "../helpers/git-fixture.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { invalidateGraphCaches, loadGraphCached, readGraphRevision } from "../../src/context/graph-store.js";
@@ -32,7 +32,7 @@ import { clearReadSnapshots, computeGuardedReadDelta, recordReadSnapshot } from 
 import { formatReadSpans, readSpans } from "../../src/ask/read-spans.js";
 import { contentHash } from "../../src/util/id.js";
 
-describe("sqlite: dirty-cone incremental updates", () => {
+describe("sqlite: updates of an index", () => {
 const { makeTempDir, cleanup } = createTempTracker("plexer-sqlite-cone-");
 
 function normalizeGraphSnapshot(g) {
@@ -54,8 +54,8 @@ after(() => {
     cleanup();
 });
 
-describe("SQLite WAL Persistence, Dirty-Cone Parity, & Drift/Seed Edge Cases", () => {
-    it("persists index.sqlite with 0 extract.*.json files, answers from it, and preserves dirty-cone parity & .md wiring stability", async () => {
+describe("SQLite WAL Persistence, Update Parity, & Drift/Seed Edge Cases", () => {
+    it("persists index.sqlite with 0 extract.*.json files, answers from it, and preserves update parity & .md wiring stability", async () => {
         const incRepo = makeTempDir("plexer-cone-inc-");
         const coldRepo = makeTempDir("plexer-cone-cold-");
 
@@ -115,7 +115,7 @@ describe("SQLite WAL Persistence, Dirty-Cone Parity, & Drift/Seed Edge Cases", (
             "ask must pick up updated markdown docs",
         );
 
-        // Dirty-cone incremental rebuild parity vs cold build: modify 1 file, add 1 file, delete 1 file
+        // Update parity vs cold build: modify 1 file, add 1 file, delete 1 file
         const updatedFiles = {
             "src/core.ts": [
                 "export function computeDiscount(price: number): number {",
@@ -139,12 +139,12 @@ describe("SQLite WAL Persistence, Dirty-Cone Parity, & Drift/Seed Edge Cases", (
             }
         }
 
-        await buildGraph(incRepo, { exportWiring: true }); // incremental dirty-cone rebuild + exportWiring
+        await buildGraph(incRepo, { exportWiring: true }); // update + exportWiring
         await buildGraph(coldRepo, { force: true, reuse: false, exportWiring: true }); // clean cold build + exportWiring
 
         const incWiring = normalizeGraphSnapshot(JSON.parse(readFileSync(wiringFile, "utf8")));
         const coldWiring = normalizeGraphSnapshot(JSON.parse(readFileSync(join(coldRepo, "plexer", ".graph", "wiring.json"), "utf8")));
-        assert.deepEqual(incWiring, coldWiring, "dirty-cone incremental rebuild must match cold build node-for-node and edge-for-edge");
+        assert.deepEqual(incWiring, coldWiring, "an update must match cold build node-for-node and edge-for-edge");
     });
 
     it("detects tsconfig.base.json drift, prunes .gitignore entries, tracks linked-worktree .git index mtime, and seeds file:// + # + config.json", async () => {
@@ -337,26 +337,6 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
         } finally {
             closeSqliteStores();
             rmSync(root, { recursive: true, force: true });
-        }
-    });
-
-    it("checks incoming artifacts by path or ID and distinguishes mount links", async () => {
-        const tmp = makeTempDir("plexer-artifact-index-");
-        try {
-            writeFileSync(join(tmp, "app.js"), "export function total() { return 42; }\n");
-            await buildGraph(tmp, { graphOnly: true });
-            const store = openSqliteStore(contextDirFor(tmp));
-            const add = store.db.prepare("INSERT INTO graph_edges(source, source_path, relation, target, target_path) VALUES ('test', 'test', ?, ?, ?)");
-            add.run("calls", "ignored.js", "ignored.js");
-            add.run("workflow_link", "app.js#total", "app.js");
-            add.run("mount_link", "mount.js", null);
-            assert.equal(hasIncomingArtifact(store, ["ignored.js"]), false);
-            assert.equal(hasIncomingArtifact(store, ["ignored.js", "app.js"]), true);
-            assert.equal(hasIncomingArtifact(store, ["app.js"], { mountsOnly: true }), false);
-            assert.equal(hasIncomingArtifact(store, ["mount.js"], { mountsOnly: true }), true);
-        } finally {
-            closeSqliteStores();
-            rmSync(tmp, { recursive: true, force: true });
         }
     });
 

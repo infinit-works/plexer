@@ -12,7 +12,6 @@ import {
     collectEventChannels,
     collectHttpRoutes,
     collectSqlSchemaTables,
-    emitDomMountLinksForCodeFile,
     emitEventChannelLinks,
     emitHttpRouteLinks,
     emitSqlSchemaLinks,
@@ -166,9 +165,9 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
         if (!relPath || relPath === ".." || relPath.startsWith("../") || relPath.startsWith("..\\") || isAbsolute(relPath)) return false;
         try {
             const absTarget = join(absRoot, relPath);
-            if (!isWithinRoot(absTarget, absRoot, { allowEqual: false })) return false;
             const st = statSync(absTarget);
-            return st.isFile() ? "file" : st.isDirectory() ? "dir" : false;
+            const kind = st.isFile() ? "file" : st.isDirectory() ? "dir" : false;
+            return kind && isWithinRoot(absTarget, absRoot, { allowEqual: false }) ? kind : false;
         }
         catch (err) { if (isFsErr(err)) return false; throw err; }
     });
@@ -407,31 +406,6 @@ export function extractAndResolveArtifactLinks(repoRoot, codeNodes, opts = {}) {
         extractSchemaAndI18nArtifactLinks(state, artifactFiles);
     }
     return finalizeArtifactResult(state, opts.existingEdges);
-}
-
-/** Fast single-file artifact link extraction for dirty code files during incremental refresh. */
-export function extractCodeFileArtifactEdgesOnly(repoRoot, codeNodes, targetRelPaths, opts = {}) {
-    const rels = Array.isArray(targetRelPaths)
-        ? targetRelPaths
-        : (targetRelPaths && typeof targetRelPaths !== "string" && typeof targetRelPaths[Symbol.iterator] === "function" ? [...targetRelPaths] : []);
-    if (!repoRoot || rels.length === 0) return [];
-    const absRoot = resolve(repoRoot);
-    const matched = [];
-    for (const relPath of rels) {
-        const content = readSmallText(join(absRoot, relPath), MAX_ARTIFACT_BYTES);
-        if (content !== null && hasCodeArtifactFastIndicator(content)) {
-            matched.push({ relPath, content });
-        }
-    }
-    if (matched.length === 0) return [];
-    const state = buildResolverState(absRoot, codeNodes ?? [], [], {
-        repoFileSet: opts.repoFileSet ?? new Set(), repoDirSet: opts.repoDirSet ?? new Set(), adapters: opts.adapters ?? null, outDir: opts.outDir,
-    });
-    for (const m of matched) {
-        scanSingleSourceForArtifactLinks(state, m.relPath, m.content, { isWorkflowScript: false });
-        emitDomMountLinksForCodeFile(state, m.relPath, m.content);
-    }
-    return [...state.edgeMap.values()];
 }
 
 /** Inspect cross-artifact links from an existing graph or freshly extracted from `repoRoot`. */

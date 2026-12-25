@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { buildGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/context/node-file.js";
-import { computeNormalizedShingles, getHealthFindings, openSqliteStore, replaceAstShinglesForFiles, withSqliteTransaction } from "../../src/storage/sqlite-store.js";
+import { getHealthFindings, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { checkFileAstSlop, parseAstSync, warmHealthGrammars } from "../../src/health/ast-slop.js";
 import { applyHealthFixes, listAvailableFixers } from "../../src/health/autofix.js";
 import { parseHealthArgs, runHealthCli } from "../../src/health/cli.js";
@@ -1018,21 +1018,6 @@ export function brokenBlock() {
         await warmHealthGrammars(["src/edited.js"]);
 
         const store = openSqliteStore(ctxDir, { create: false });
-        // Ensure ast_shingles has existing.js populated
-        const existingSrc = readFileSync(join(root, "src/existing.js"), "utf8");
-        const { tokenCount, hashes } = computeNormalizedShingles(existingSrc);
-        withSqliteTransaction(store, () => {
-            replaceAstShinglesForFiles(store, ["src/existing.js"], [{
-                file: "src/existing.js",
-                symbolId: "src/existing.js#normalizeUserRecord",
-                kind: "function",
-                startLine: 2,
-                endLine: 11,
-                tokenCount,
-                hashes,
-            }]);
-        });
-
         const editedContent = readFileSync(join(root, "src/edited.js"), "utf8");
         const touchedLines = new Set([2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 19, 20, 21]);
 

@@ -204,7 +204,7 @@ describe("Fuzzing & Concurrency Stress Suite", () => {
         assert.equal(graph.nodes.some((n) => n.path.includes("dangling")), false, "broken symlink must not appear as indexed node");
     });
 
-    it("survives concurrent plexerd queries, simultaneous dirty-cone writes, and SQLite WAL lock contention", async () => {
+    it("survives concurrent plexerd queries, simultaneous updates, and SQLite WAL lock contention", async () => {
         const repo = makeTempDir("plexer-conc-");
         mkdirSync(join(repo, "src"), { recursive: true });
         for (let i = 0; i < 6; i++) {
@@ -1454,22 +1454,7 @@ function bruteForceJaccard(a, b) {
 // 1. Incremental Dirty-Cone Equivalence: incrementalBuild(G, Δ) ≡ coldBuild(files')
 // ---------------------------------------------------------------------------
 
-describe("Invariant 1: Incremental Dirty-Cone Equivalence", () => {
-    /**
-     * Proof sketch (by structural induction over edit sequence Δ₁, …, Δₖ):
-     *   Base case (k = 0): initial buildGraph = coldBuild(files₀).
-     *   Inductive step: given G_{i-1} ≡ coldBuild(files_{i-1}) and edit Δᵢ producing
-     *   dirty set D and deleted set R:
-     *     (a) All nodes/rawEdges for p ∈ D are re-extracted identically to cold extraction.
-     *     (b) Cone C = D ∪ dependents(D ∪ R) recomputes all outgoing edges whose target or
-     *         transitive barrel/hierarchy signature changed.
-     *     (c) Context set K ⊇ C ∪ transitive_deps(C) supplies every raw reexport/hierarchy
-     *         edge needed by resolveEdges(codeNodes, rawEdges[K]).
-     *     (d) All rows for p ∈ R are purged from nodes, graph_edges, files, and symbol_deps.
-     *   Condition (c) requires seeding K from BOTH prior SQLite symbol_deps AND newly
-     *   extracted dirtyEntries (Counterexample #1), and dir-level fast drift scanning must
-     *   honor .gitignore (Counterexample #6).
-     */
+describe("Invariant 1: an update equals a new index", () => {
     test("1a: randomized edits, additions, deletions, and artifact updates match coldBuild", async () => {
         await withTempDirAsync("plexer-inv-inc-", async (base) => {
             const incDir = join(base, "inc");

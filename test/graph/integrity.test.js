@@ -195,7 +195,7 @@ describe("graph-integrity-v34", () => {
         assert.equal(Object.hasOwn(y.safe.inline, "prototype"), false);
     });
 
-    it("H3: coneOnly rebuild preserves schema_link and removing dynamic_loader/code_dir_io removes SQLite ghost rows", async () => {
+    it("H3: an update preserves schema_link and removing dynamic_loader/code_dir_io removes SQLite ghost rows", async () => {
         const root = makeTempRepo("h3-schema-ghosts");
         try {
             writeFiles(root, {
@@ -237,7 +237,7 @@ describe("graph-integrity-v34", () => {
                 "initial build emits code_import asset_link for styles.css",
             );
 
-            // 1) Incremental edit to billing_repo.ts (triggers coneOnly rebuild) must preserve schema_link
+            // 1) Incremental edit to billing_repo.ts must preserve schema_link
             const future1 = new Date(Date.now() + 2000);
             writeFileSync(
                 join(root, "src/billing_repo.ts"),
@@ -248,9 +248,9 @@ describe("graph-integrity-v34", () => {
             assert.equal(r1.refreshed, true, "refresh runs after handler edit");
             invalidateGraphCaches(ctxDir);
             const afterHandlerEdit = loadGraphCached(ctxDir);
-            assert.equal(hasSchemaLink(afterHandlerEdit), true, "coneOnly handler edit preserves schema_link");
+            assert.equal(hasSchemaLink(afterHandlerEdit), true, "handler edit preserves schema_link");
 
-            // 2) Incremental edit to db/schema.sql (triggers coneOnly rebuild) must preserve schema_link
+            // 2) Incremental edit to db/schema.sql must preserve schema_link
             const future2 = new Date(Date.now() + 4000);
             writeFileSync(
                 join(root, "db/schema.sql"),
@@ -261,7 +261,7 @@ describe("graph-integrity-v34", () => {
             assert.equal(r2.refreshed, true, "refresh runs after schema edit");
             invalidateGraphCaches(ctxDir);
             const afterSchemaEdit = loadGraphCached(ctxDir);
-            assert.equal(hasSchemaLink(afterSchemaEdit), true, "coneOnly schema edit preserves schema_link");
+            assert.equal(hasSchemaLink(afterSchemaEdit), true, "schema edit preserves schema_link");
 
             // 3) Removing dynamic_loader & code_dir_io references removes ghost asset_links while preserving styles.css code_import
             const future3 = new Date(Date.now() + 6000);
@@ -880,7 +880,7 @@ async function withTmpRepo(files, fn) {
 }
 
 describe("v4.4 dual-review regression fixes", () => {
-    it("incremental refresh preserves clean-cone schema_link, cleans stale artifact schema_link, and detects new schemas/user.json refs", async () => {
+    it("incremental refresh preserves schema_link of unchanged files, cleans stale artifact schema_link, and detects new schemas/user.json refs", async () => {
         await withTmpRepo({
             "schema/orders.sql": "CREATE TABLE billing_orders (id INT PRIMARY KEY);\n",
             "schemas/user.json": JSON.stringify({ $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", properties: { id: { type: "string" } } }),
@@ -894,7 +894,7 @@ describe("v4.4 dual-review regression fixes", () => {
             let g = loadGraphCached(outDir);
             assert.ok(g.edges.some((e) => e.relation === "schema_link" && e.source === "src/repo.js" && e.target === "schema/orders.sql"), "initial SQL schema_link exists");
 
-            // Edit unrelated dependency src/utils.js so src/repo.js enters conePaths with art.skipped=true
+            // Edit unrelated dependency src/utils.js of src/repo.js
             writeFileSync(join(dir, "src/utils.js"), "export function fmt(x) { return String(x).trim(); }\n", "utf8");
             await buildGraph(dir, { quiet: true, incremental: true });
             invalidateGraphCaches(outDir);

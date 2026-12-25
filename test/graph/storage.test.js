@@ -6,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { buildGraph, checkGraph, Plexer, resolveSymbol } from "../../src/index.js";
 import { invalidateGraphCaches, loadGraphCached, statOf } from "../../src/context/graph-store.js";
-import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, encodeSitesBlob, flushWiringJsonIfDirty, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, listHealthRuns, openSqliteStore, prepareArrayStmt, prepareStmt, queryAstShingles, queryEdgesBySourcePathFromSqlite, queryIncomingEdgesFromSqlite, queryNodesByIdsFromSqlite, queryNodesByPathFromSqlite, queryOutgoingEdgesFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, encodeSitesBlob, flushWiringJsonIfDirty, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, listHealthRuns, openSqliteStore, prepareArrayStmt, prepareStmt, queryAstShingles, queryNodesByPathFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
 import { analyzeGitHistoryUnified, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { extractFile, warmDepthGrammars } from "../../src/graph/extract.js";
@@ -20,7 +20,6 @@ import { seedGraph } from "../../src/graph/seed.js";
 import { federateAsk, federateCallers, federateGrep, writeWorkspace } from "../../src/workspace/workspace.js";
 import { edgeOrder } from "../../src/storage/wiring-io.js";
 import { createTempTracker, initGitCommit } from "../helpers/git-fixture.js";
-import { extractCodeFileArtifactEdgesOnly } from "../../src/graph/artifact-links.js";
 import { ensureFreshChildren, refreshNote } from "../../src/graph/refresh.js";
 import { resolveEdges } from "../../src/graph/resolve.js";
 import { isSecretFile, isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
@@ -142,10 +141,6 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.deepEqual(impEdge?.sites, [1]);
 
         assert.equal(queryNodesByPathFromSqlite(v4Store, "src/a.ts").length, 2);
-        assert.equal(queryNodesByIdsFromSqlite(v4Store, ["src/b.ts#Callee"]).length, 1);
-        assert.equal(queryEdgesBySourcePathFromSqlite(v4Store, "src/a.ts").length, 3);
-        assert.equal(queryIncomingEdgesFromSqlite(v4Store, ["src/b.ts#Callee"], ["calls"]).length, 1);
-        assert.equal(queryOutgoingEdgesFromSqlite(v4Store, ["src/a.ts#Caller"], ["schema_link"]).length, 1);
 
         // Verify cross-process fingerprint.delta.jsonl invalidation & config/doc snapshot updates
         const fpRepo = makeTempDir("fp-cross-proc-");
@@ -290,7 +285,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         invalidateGraphCaches(join(outDir, "."));
     });
 
-    it("fixes dirty-cone zombie edges, dotted/ext/__init__ symbol_deps, multi-level CHA, INDEX.md count, and build lock enforcement", async () => {
+    it("updates leave no old links behind, whatever names the changed file: dotted imports, extensions, __init__, overrides over several levels, INDEX.md count, and build lock enforcement", async () => {
         const incRepo = makeTempDir("cone-zombie-inc-");
         const coldRepo = makeTempDir("cone-zombie-cold-");
         const initial = {
@@ -727,7 +722,7 @@ function writeFiles(root, files) {
     }
 }
 
-test("incremental code->artifact edits, art.skipped cone preservation, and mount_link cleanup", async () => {
+test("links between code and other files after edits", async () => {
     const root = makeTempDir("art-inc");
     const outDir = contextDirFor(root);
     try {
@@ -758,28 +753,18 @@ test("incremental code->artifact edits, art.skipped cone preservation, and mount
             "initial build has public/index.html -> src/ui.js mount_link",
         );
 
-        // direct iterable support in extractCodeFileArtifactEdgesOnly
-        const setEdges = extractCodeFileArtifactEdgesOnly(root, loaded.nodes, new Set(["src/b.js"]), {
-            repoFileSet: new Set(["data/config.json", "src/a.js", "src/b.js", "src/ui.js", "public/index.html"]),
-            repoDirSet: new Set(["data", "src", "public"]),
-        });
-        assert.ok(
-            setEdges.some((e) => e.source === "src/b.js" && e.relation === "asset_link" && e.target === "data/config.json"),
-            "extractCodeFileArtifactEdgesOnly accepts Set input",
-        );
-
-        // edit src/a.js (pulls src/b.js into conePaths while art.skipped is true)
+        // edit a file that src/b.js imports
         writeFileSync(join(root, "src/a.js"), "export function alpha() { return 1; }\nexport function gamma() { return 2; }\n", "utf8");
         await buildGraph(root, { exportWiring: true });
         loaded = readGraphFromSqlite(outDir).graph;
         assert.ok(
             loaded.edges.some((e) => e.source === "src/b.js" && e.relation === "asset_link" && e.target === "data/config.json"),
-            "art.skipped cone rebuild preserves src/b.js -> data/config.json in SQLite",
+            "an update keeps src/b.js -> data/config.json in SQLite",
         );
         const wiring = JSON.parse(readFileSync(join(outDir, ".graph", "wiring.json"), "utf8"));
         assert.ok(
             wiring.edges.some((e) => e.source === "src/b.js" && e.relation === "asset_link" && e.target === "data/config.json"),
-            "art.skipped cone rebuild preserves src/b.js -> data/config.json in wiring.json",
+            "an update keeps src/b.js -> data/config.json in wiring.json",
         );
 
         // body-only edit to src/a.js adding a new readFileSync("data/config.json")
@@ -795,7 +780,7 @@ test("incremental code->artifact edits, art.skipped cone preservation, and mount
             "incremental body-only edit persists newly added code->artifact edge",
         );
 
-        // removing DOM mount from src/ui.js triggers artifact rescan AND cleans stale mount_link from SQLite + wiring.json
+        // removing DOM mount from src/ui.js removes the mount_link from SQLite + wiring.json
         writeFileSync(join(root, "src/ui.js"), "export function mount() { return 42; }\n", "utf8");
         await buildGraph(root, { exportWiring: true });
         loaded = readGraphFromSqlite(outDir).graph;

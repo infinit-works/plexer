@@ -70,9 +70,6 @@ CREATE TABLE IF NOT EXISTS files (
   path TEXT PRIMARY KEY, mtime_ms REAL NOT NULL, size INTEGER NOT NULL,
   content_hash TEXT NOT NULL, nodes_json TEXT NOT NULL, raw_edges_json TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS symbol_deps (
-  source_path TEXT NOT NULL, dep_key TEXT NOT NULL, PRIMARY KEY (source_path, dep_key)
-) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS graph_nodes (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
   span TEXT NOT NULL, signature TEXT, exported INTEGER NOT NULL, origin TEXT, owner TEXT,
@@ -165,18 +162,6 @@ function resetSchema(db) {
     db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)").run(String(SQLITE_SCHEMA_VERSION));
 }
 
-const ARTIFACT_FILTER = "relation IN ('doc_link','manifest_link','workflow_link','schema_link','mount_link','asset_link')";
-const ARTIFACT_TARGET_INDEX = `CREATE INDEX IF NOT EXISTS idx_graph_artifact_targets
-    ON graph_edges(target_path, target, relation) WHERE ${ARTIFACT_FILTER};`;
-
-export function hasIncomingArtifact(store, paths, { mountsOnly = false } = {}) {
-    const mount = mountsOnly ? " AND relation = 'mount_link'" : "";
-    const stmt = prepareStmt(store, `SELECT 1 FROM graph_edges WHERE ${ARTIFACT_FILTER}${mount}
-        AND (target_path = ? OR target = ?) LIMIT 1`);
-    for (const path of paths) if (stmt.get(path, path)) return true;
-    return false;
-}
-
 function ensureSchema(db) {
     const hasTable = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
     const hasCol = (tbl, col) => Boolean(db.prepare(`SELECT 1 FROM pragma_table_info('${tbl}') WHERE name = ?`).get(col));
@@ -187,7 +172,6 @@ function ensureSchema(db) {
     }
     db.exec(WAVE1_ADDITIVE_TABLES_DDL);
     db.exec("CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));");
-    db.exec(ARTIFACT_TARGET_INDEX);
 }
 
 function closeEntry(key, entry, checkpoint = true) {
@@ -605,40 +589,6 @@ const runTargetedNodeQuery = (store, sql, args) => queryDecodedRows(store, sql, 
 const runTargetedEdgeQuery = (store, sql, args) => queryDecodedRows(store, sql, args, decodeEdgeArrayRow, decodeEdgeObjectRow);
 export const queryNodesByPathFromSqlite = (store, path) => (store && path ? runTargetedNodeQuery(store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE path = ?`, [path]) : []);
 
-function forEachInChunk(items, chunkSize, fn) {
-    const list = Array.isArray(items) ? items : [...items];
-    for (let off = 0; off < list.length; off += chunkSize) {
-        const slice = list.slice(off, off + chunkSize);
-        fn(slice, slice.map(() => "?").join(","));
-    }
-}
-
-export function queryNodesByIdsFromSqlite(store, ids) {
-    if (!store) return [];
-    const out = [];
-    forEachInChunk(ids, 250, (slice, ph) => {
-        for (const row of runTargetedNodeQuery(store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE id IN (${ph})`, slice)) out.push(row);
-    });
-    return out;
-}
-
-export const queryEdgesBySourcePathFromSqlite = (store, sourcePath) => (store && sourcePath ? runTargetedEdgeQuery(store, `SELECT ${EDGE_COLS_SQL} FROM graph_edges WHERE source_path = ?`, [sourcePath]) : []);
-
-function queryDirectionalEdgesFromSqlite(store, column, ids, relations = null) {
-    if (!store) return [];
-    const relList = relations ? (Array.isArray(relations) ? relations : [...relations]) : null;
-    const relClause = relList?.length ? ` AND relation IN (${relList.map(() => "?").join(",")})` : "";
-    const out = [];
-    forEachInChunk(ids, 200, (slice, ph) => {
-        const args = relList?.length ? [...slice, ...relList] : slice;
-        for (const row of runTargetedEdgeQuery(store, `SELECT ${EDGE_COLS_SQL} FROM graph_edges WHERE ${column} IN (${ph})${relClause}`, args)) out.push(row);
-    });
-    return out;
-}
-
-export const queryIncomingEdgesFromSqlite = (store, targetIds, relations = null) => queryDirectionalEdgesFromSqlite(store, "target", targetIds, relations);
-export const queryOutgoingEdgesFromSqlite = (store, sourceIds, relations = null) => queryDirectionalEdgesFromSqlite(store, "source", sourceIds, relations);
-
 export function padBucketArgs(slice, bucketSize) {
     if (slice.length === bucketSize) return slice;
     const out = new Array(bucketSize);
@@ -748,7 +698,6 @@ export function writeGraphToSqlite(store, graph, outRefs = null) {
     if (store.db.prepare("SELECT 1 FROM graph_nodes LIMIT 1").get() || store.db.prepare("SELECT 1 FROM graph_edges LIMIT 1").get()) {
         store.db.exec(`
             DROP INDEX IF EXISTS idx_graph_edges_source_path;
-            DROP INDEX IF EXISTS idx_graph_artifact_targets;
             DROP INDEX IF EXISTS idx_graph_edges_in_walk;
             DROP INDEX IF EXISTS idx_graph_nodes_path;
             DROP INDEX IF EXISTS idx_graph_nodes_name_lower;
@@ -768,63 +717,10 @@ export function writeGraphToSqlite(store, graph, outRefs = null) {
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));
         CREATE INDEX IF NOT EXISTS idx_graph_edges_source_path ON graph_edges(source_path);
-        ${ARTIFACT_TARGET_INDEX}
         CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
     `);
     const nextVersion = commitGraphMetaVersion(store, graph.meta);
     if (outRefs && typeof outRefs === "object") outRefs.pathById = pathById;
-    return nextVersion;
-}
-
-const PRESERVED_CONE_ARTIFACT_RELATIONS = new Set([
-    "doc_link", "manifest_link", "workflow_link", "asset_link", "mount_link",
-]);
-
-export function updateGraphConeInSqlite(store, { meta, allNodes, dirtyNodes, nodePathById, dirtyPaths, deletedPaths, conePaths, newConeEdges, removedNodeIds, trackEdgeDelta, preserveArtifactLinks = false }) {
-    const delNode = prepareStmt(store, "DELETE FROM graph_nodes WHERE path = ?");
-    for (const p of dirtyPaths) delNode.run(p);
-    for (const p of deletedPaths) delNode.run(p);
-    const insNode = prepareStmt(store, `${INSERT_NODES_PREFIX} VALUES (${new Array(13).fill("?").join(", ")})`);
-    for (const n of (Array.isArray(dirtyNodes) ? dirtyNodes : allNodes)) {
-        if (dirtyPaths.has(n.path)) pushNodeCols((...cols) => insNode.run(...cols), n);
-    }
-    const edgeDelBySrc = prepareStmt(
-        store,
-        preserveArtifactLinks
-            ? "DELETE FROM graph_edges WHERE source_path = ? AND relation NOT IN ('doc_link','manifest_link','workflow_link','asset_link','mount_link') AND NOT (relation = 'schema_link' AND meta_json LIKE '%\"refKind\":\"%')"
-            : "DELETE FROM graph_edges WHERE source_path = ?",
-    );
-    const edgeDelAllBySrc = preserveArtifactLinks ? prepareStmt(store, "DELETE FROM graph_edges WHERE source_path = ?") : edgeDelBySrc;
-    let deletedEdgeCount = 0;
-    for (const p of conePaths) deletedEdgeCount += Number(edgeDelBySrc.run(p)?.changes ?? 0);
-    for (const p of deletedPaths) {
-        if (!conePaths.has(p) || preserveArtifactLinks) deletedEdgeCount += Number(edgeDelAllBySrc.run(p)?.changes ?? 0);
-    }
-    if (removedNodeIds?.size > 0) {
-        const edgeDelByTgt = prepareStmt(store, "DELETE FROM graph_edges WHERE target = ?");
-        for (const id of removedNodeIds) deletedEdgeCount += Number(edgeDelByTgt.run(id)?.changes ?? 0);
-    }
-    let localPathById = nodePathById ?? null;
-    if (!localPathById && Array.isArray(allNodes) && allNodes.length > 0 && newConeEdges.length > 64) {
-        localPathById = new Map();
-        for (const n of allNodes) localPathById.set(n.id, n.path ?? "");
-    }
-    let addedEdgeCount = 0;
-    if (trackEdgeDelta) {
-        const existsStmt = prepareStmt(store, "SELECT 1 FROM graph_edges WHERE source = ? AND relation = ? AND target = ? LIMIT 1");
-        const seenKeys = new Set();
-        for (const e of newConeEdges) {
-            const k = `${e.source}\0${e.relation}\0${e.target}`;
-            if (seenKeys.has(k)) continue;
-            seenKeys.add(k);
-            if (!existsStmt.get(e.source, e.relation, e.target)) addedEdgeCount++;
-        }
-    }
-    writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, newConeEdges, localPathById, 64, true);
-    const nextMeta = trackEdgeDelta
-        ? { ...meta, edgeCount: Math.max(0, Number(meta?.edgeCount ?? 0) - deletedEdgeCount + addedEdgeCount) }
-        : meta;
-    const nextVersion = commitGraphMetaVersion(store, nextMeta);
     return nextVersion;
 }
 
@@ -877,9 +773,6 @@ export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pa
     writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edgesList, localPathById, 256, true);
     const curVersion = Number(getSqliteMeta(store, "graph_version") ?? 0);
     setSqliteMetaMany(store, {
-        has_artifact_nodes: nodesList.length > 0 ? "1" : "0",
-        has_web_nodes: nodesList.some((n) => n?.kind === "web") ? "1" : "0",
-        has_mount_links: edgesList.some((e) => e?.relation === "mount_link") ? "1" : "0",
         ...(curVersion > 0 ? { graph_version: String(curVersion + 1) } : {}),
     });
     notifySqliteMutation(store.outDir);
@@ -1180,18 +1073,9 @@ export function createAstShinglesBatchWriter(store, { clearAll = false } = {}) {
     };
 }
 
-export function replaceAstShinglesForFiles(store, filesToReplace, rows) {
-    if (!store) return 0;
-    const delStmt = prepareStmt(store, "DELETE FROM ast_shingles WHERE file = ?");
-    for (const f of (Array.isArray(filesToReplace) ? filesToReplace : [...(filesToReplace ?? [])])) delStmt.run(f);
-    const list = Array.isArray(rows) ? rows : [];
-    if (list.length === 0) return 0;
-    const writer = createAstShinglesBatchWriter(store);
-    for (const r of list) {
-        writer.push(r.file, r.symbolId, r.kind, Number(r.startLine) || 0, Number(r.endLine) || 0, Number(r.tokenCount) || 0, r.shingleHashesBlob ?? r.hashes ?? []);
-    }
-    writer.flush();
-    return list.length;
+export function deleteAstShinglesOfFiles(store, files) {
+    const statement = prepareStmt(store, "DELETE FROM ast_shingles WHERE file = ?");
+    for (const file of files) statement.run(file);
 }
 
 export function queryAstShingles(store, file = null, opts = {}) {

@@ -233,27 +233,6 @@ function resolveRepoParentTypeName(raw, resIdx) {
     return null;
 }
 
-function collectConeSymbolFilter(rawEdges, opts) {
-    if (!opts?.coneOnly || rawEdges.length > 256) return null;
-    const contextFiles = new Set(opts.contextPaths ?? []), referencedNames = new Set();
-    const addIdent = (raw) => {
-        if (!raw || typeof raw !== "string") return;
-        referencedNames.add(raw);
-        const dot = raw.lastIndexOf(".");
-        if (dot >= 0 && dot + 1 < raw.length) { referencedNames.add(raw.slice(dot + 1)); referencedNames.add(raw.slice(0, dot)); }
-    };
-    for (const e of rawEdges) {
-        if (e.file) contextFiles.add(e.file);
-        if (typeof e.source === "string") { const h = e.source.indexOf("#"); if (h > 0) contextFiles.add(e.source.slice(0, h)); }
-        for (const s of [e.name, e.altName, e.recvType, e.ownerName, e.factoryName, e.qualifier, e.factoryOwner]) addIdent(s);
-        if (Array.isArray(e.recvChain)) for (const st of e.recvChain) { addIdent(st?.name); addIdent(st?.recvType); addIdent(st?.owner); }
-        else if (e.recvChain) {
-            for (const s of [e.recvChain.recvType, e.recvChain.factoryName, e.recvChain.factoryOwner, ...(e.recvChain.chain ?? [])]) addIdent(s);
-        }
-    }
-    return { contextFiles, referencedNames };
-}
-
 function indexHierarchyAndReexports(rawEdges, resIdx, hasLua) {
     for (const e of rawEdges) {
         if (hasLua && isLuauModeEdge(e, resIdx.byId)) continue;
@@ -294,28 +273,16 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
         cHeaderImpls: new Map(), csNamespaceFiles: new Map(), typeParamsByName: new Map(), companionByOwner: new Map(),
         schemaNodes: [], fileIds: [], hasLuaNode: false,
     };
-    const coneFilter = nodes.length > 512 ? collectConeSymbolFilter(rawEdges, opts) : null;
     const goNodes = edgeLangs.hasGo ? [] : null;
-    let lastSymbolPath = null, inContext = false;
-    for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i];
-        if (n.kind === "file") { resIdx.byId.set(n.id, n); resIdx.fileIds.push(n.id); indexFileNode(n, resIdx, edgeLangs); continue; }
+    for (const n of nodes) {
+        resIdx.byId.set(n.id, n);
+        if (n.kind === "file") { resIdx.fileIds.push(n.id); indexFileNode(n, resIdx, edgeLangs); continue; }
         if (REPO_TYPE_KINDS.has(n.kind) && n.name) {
             resIdx.repoTypeNames.add(n.name);
             if (n.path) ensureMapSet(resIdx.repoTypePathsByName, n.name).add(n.path);
         }
         if (goNodes && n.path?.endsWith(".go")) goNodes.push(n);
-        if (coneFilter && (lastSymbolPath !== n.path || n.path == null)) {
-            lastSymbolPath = n.path;
-            inContext = coneFilter.contextFiles.has(n.path);
-        }
-        if (!coneFilter || inContext || n.defaultExport || coneFilter.referencedNames.has(n.name) ||
-            (n.owner && coneFilter.referencedNames.has(n.owner)) ||
-            (n.companionName && coneFilter.referencedNames.has(n.companionName)) ||
-            (n.name?.includes(".") && coneFilter.referencedNames.has(n.name.slice(n.name.lastIndexOf(".") + 1)))) {
-            resIdx.byId.set(n.id, n);
-            indexSymbolNode(n, resIdx);
-        }
+        indexSymbolNode(n, resIdx);
     }
     for (const files of resIdx.goFilesByDir.values()) {
         files.sort((a, b) => (a.endsWith("_test.go") ? 1 : 0) - (b.endsWith("_test.go") ? 1 : 0) || (a < b ? -1 : a > b ? 1 : 0));

@@ -317,8 +317,7 @@ function resolveLuauCallOrRefEdge(e, idx, factoryClasses, emit) {
 
 export function resolveLuauEdges(nodes, rawEdges, addEdge, opts = {}) {
     const luauFileSet = new Set(nodes.filter((n) => n.kind === "file" && (n.path.endsWith(".luau") || n.luauMode)).map((n) => n.path));
-    const conePathSet = opts?.conePaths ? (opts.conePaths instanceof Set ? opts.conePaths : new Set(opts.conePaths)) : null;
-    const luauRaw = rawEdges.filter((e) => e.file && (e.file.endsWith(".luau") || luauFileSet.has(e.file)) && (!conePathSet || conePathSet.has(e.file)));
+    const luauRaw = rawEdges.filter((e) => e.file && (e.file.endsWith(".luau") || luauFileSet.has(e.file)));
     if (!luauRaw.length) return;
     const idx = buildLuauResolutionIndex(nodes, opts, luauFileSet), factoryClasses = new Map(), pending = new Map();
     const emit = (source, target, relation, confidence, typeOnly = false, sites = null) => {

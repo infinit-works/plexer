@@ -367,16 +367,6 @@ export function resolvePreferredOwners(fileSet, maxOwners = 3) {
     return chosen.sort(compareUtf16);
 }
 
-function hasEnvVarIndicator(content) {
-    return Boolean(content && (
-        content.includes("process.env") || content.includes("import.meta.env")
-        || content.includes("env?.") || content.includes("env[")
-        || content.includes("os.environ") || content.includes("getenv")
-        || content.includes("Getenv") || content.includes("LookupEnv")
-        || content.includes("env::var")
-    ));
-}
-
 function hasCliFlagIndicator(content) {
     if (!content || (!content.includes('"--') && !content.includes("'--") && !content.includes("`--"))) return false;
     return /["'`]--[a-z][a-z0-9-]{2,40}(?:["'`=\s<\[])/.test(content);
@@ -386,31 +376,6 @@ function hasI18nCallIndicator(content) {
     if (!content || (!content.includes("t(") && !content.includes("translate(") && !content.includes("formatMessage"))) return false;
     return content.includes("formatMessage")
         || /(?:^|[^A-Za-z0-9_$])(?:i18n\.t|\$?t|translate)\s*\(\s*(?:["'`]|[A-Za-z_]\w*)/.test(content);
-}
-
-function hasSchemaContractIndicator(relPath, content) {
-    if (relPath && /\.(?:sql|prisma|graphql|gql|proto)$/i.test(relPath)) return true;
-    if (!content) return false;
-    if (
-        content.includes(".schema.json")
-        || content.includes("schemas/")
-        || content.includes("schema/")
-        || content.includes("openapi")
-        || content.includes("swagger")
-    ) return true;
-    JSON_SCHEMA_REF_RE.lastIndex = 0;
-    return content.includes(".json") && JSON_SCHEMA_REF_RE.test(content);
-}
-
-export function hasAnyCrossFileArtifactIndicator(relPath, content) {
-    if (!content) return false;
-    return hasHttpRouteIndicator(content)
-        || hasEventBusIndicator(content)
-        || hasSqlSchemaIndicator(content)
-        || hasEnvVarIndicator(content)
-        || hasCliFlagIndicator(content)
-        || hasI18nCallIndicator(content)
-        || hasSchemaContractIndicator(relPath, content);
 }
 
 const COMPOSED_ENV_KEY_RE = /^[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}$/;

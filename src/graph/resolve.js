@@ -607,19 +607,9 @@ export function resolveEdges(nodes, rawEdges, opts = {}) {
     const emit = (source, target, relation, confidence, typeOnly = false, sites = undefined, meta = null) =>
         recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly, sites, meta);
     const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
-    const conePathSet = opts?.coneOnly && opts?.conePaths ? opts.conePaths : null;
-    const ranLuau = !opts?.skipLuau && hasLua;
-    if (ranLuau) resolveLuauEdges(nodes, rawEdges, emit, conePathSet ? { ...opts, conePaths: conePathSet } : opts);
-    for (let i = 0; i < rawEdges.length; i++) {
-        const e = rawEdges[i];
-        if (conePathSet) { const ef = e.file ?? resIdx.byId.get(e.source)?.path; if (ef && !conePathSet.has(ef)) continue; }
-        if (!ranLuau || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
-    }
-    if (resIdx.schemaNodes.length) {
-        const scopePaths = opts?.coneOnly ? (opts.conePaths ?? opts.contextPaths) : null;
-        const targets = scopePaths ? resIdx.schemaNodes.filter((sn) => scopePaths.has(sn.path)) : resIdx.schemaNodes;
-        if (targets.length) emitUnambiguousSchemaLinks(nodes, targets, emit);
-    }
+    if (hasLua) resolveLuauEdges(nodes, rawEdges, emit, opts);
+    for (const e of rawEdges) if (!hasLua || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
+    emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
     return out;
 }
 
