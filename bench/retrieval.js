@@ -56,6 +56,23 @@ export function scoreAnswer(output, targets, files) {
     return { bytes: Buffer.byteLength(output), shown: SIZES.map((size) => at.filter((offset) => offset <= size).length / targets.length), whole: at.filter((offset) => offset < Infinity).length / targets.length };
 }
 
+/** Requests about things none of these libraries contain. The right answer is nothing, or close to it. */
+const OFF_TOPIC = [
+    "rotate the Kubernetes ingress certificates before they expire", "why does the shopping cart total ignore the discount voucher", "train the speech recognition model on the new dataset",
+    "the invoice PDF cuts off the customer's postal address", "add a dark theme to the settings screen of the iOS app", "tune the Postgres vacuum settings for the orders table",
+];
+
+/** Bytes a tool prints, and code files it names, for each unrelated request. */
+export function answerOffTopic(project, toolName) {
+    const { lang } = CORPUS[project], tool = TOOLS[toolName], root = checkout(project, `${toolName}-offtopic`);
+    tool.index(root);
+    const files = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n").filter((file) => SOURCE[lang].test(file)), paths = new Set(files);
+    return OFF_TOPIC.map((question) => {
+        const output = tool.searches[tool.defaultSearch](root, question, { lang, files });
+        return { bytes: Buffer.byteLength(output), named: new Set([...output.matchAll(PATH)].map(([path]) => path).filter((path) => paths.has(path))).size };
+    });
+}
+
 /** Asks one tool a share of a project's questions. Every question gets a fresh index of its own commit. */
 export async function answerQuestions(project, toolName, { part = 0, parts = 1, limit = Infinity, shippedOnly = false } = {}) {
     const { lang } = CORPUS[project], tool = TOOLS[toolName], rows = [];

@@ -1,0 +1,796 @@
+{
+ "eligible": 776,
+ "questions": [
+  {
+   "commit": "a8f9885250579d632aa9f6adc2a9ca17ab0833a1",
+   "question": "Be more explicit in how takes_values is used",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_builder/src/builder/arg.rs",
+     "name": "_build",
+     "start": 4505,
+     "end": 4556
+    }
+   ]
+  },
+  {
+   "commit": "5900216569d0ed0b9967e930c996644e6b86a53b",
+   "question": "Update link for derive attributes",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "push_attrs",
+     "start": 419,
+     "end": 895
+    }
+   ]
+  },
+  {
+   "commit": "c2f5d8d7b767c9b173782eef84e91ef563b10a0c",
+   "question": "Reduce amount of code for rendering args. Rendering of usage is not in a critical path, so should be more worried about binary size than performance. That only leaves avoiding coloring spaces. That shouldn't be a problem, so let's make the binary smaller.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/builder/arg.rs",
+     "name": "fmt",
+     "start": 4425,
+     "end": 4464,
+     "twins": true
+    },
+    {
+     "file": "src/builder/arg.rs",
+     "name": "display_arg_val",
+     "start": 4528,
+     "end": 4586
+    },
+    {
+     "file": "src/output/help.rs",
+     "name": "val",
+     "start": 295,
+     "end": 327
+    }
+   ]
+  },
+  {
+   "commit": "af71ada3f408a2aaaf70fa91896067d5d420d650",
+   "question": "Allow `update_from` when explicit requireds used",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "gen_augment",
+     "start": 165,
+     "end": 391
+    },
+    {
+     "file": "clap_derive/src/derives/into_app.rs",
+     "name": "command_for_update",
+     "start": 85,
+     "end": 88,
+     "twins": true
+    },
+    {
+     "file": "clap_derive/src/derives/subcommand.rs",
+     "name": "gen_augment",
+     "start": 125,
+     "end": 347
+    }
+   ]
+  },
+  {
+   "commit": "36bc641648e108d839b7bb6f218a66ca47003f51",
+   "question": "Remove extraneous text from built-ins. This is an intermediate solution for . As there were no agreeed upon goals, I went with what I felt read well and that I saw commonly used on non-clap commands.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/builder/command.rs",
+     "name": "_check_help_and_version",
+     "start": 4230,
+     "end": 4308
+    }
+   ]
+  },
+  {
+   "commit": "13a79804c958c5b58ac509f97edee9bf10aaad43",
+   "question": "Suppress a useless space completion",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/shells/bash.rs",
+     "name": "option_details_for_path",
+     "start": 164,
+     "end": 219
+    }
+   ]
+  },
+  {
+   "commit": "d3bf5450ff2101d36b8b64dcfa5ab69bff321535",
+   "question": "Reserve the T group name. Since the `name` is changed to be the package name, we can't use it as (1) its not as predictable and (2) it can lead to conflicts if a `Parser` is flattened into a `Parser`",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "gen_augment",
+     "start": 154,
+     "end": 327
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_args_struct",
+     "start": 56,
+     "end": 70
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_subcommand_enum",
+     "start": 72,
+     "end": 86
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_value_enum",
+     "start": 88,
+     "end": 111
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_subcommand_variant",
+     "start": 113,
+     "end": 157
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_value_enum_variant",
+     "start": 159,
+     "end": 181
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_args_field",
+     "start": 183,
+     "end": 233
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "new",
+     "start": 235,
+     "end": 259,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "06d20499311b359ab73a52029d531e8e0006e59e",
+   "question": "Support 'Option' when flattening",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "gen_augment",
+     "start": 165,
+     "end": 380
+    },
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "gen_constructor",
+     "start": 382,
+     "end": 466
+    },
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "gen_updater",
+     "start": 468,
+     "end": 549
+    }
+   ]
+  },
+  {
+   "commit": "67adc4acf99058657d30d51e2060f0d2c9d24ad8",
+   "question": "Apply default_missing_value per occurrence. This both simplifies the code and the model we present to the user, making more sense.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/parser/parser.rs",
+     "name": "parse_opt_value",
+     "start": 947,
+     "end": 1034
+    },
+    {
+     "file": "src/parser/parser.rs",
+     "name": "react",
+     "start": 1131,
+     "end": 1267
+    },
+    {
+     "file": "src/parser/parser.rs",
+     "name": "add_default_value",
+     "start": 1350,
+     "end": 1483
+    }
+   ]
+  },
+  {
+   "commit": "1dd1056cd7f989deca3c2bc2f61f6fb571dbb6ee",
+   "question": "Check for real optional arguments",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/shells/fish.rs",
+     "name": "gen_subcommand_helpers",
+     "start": 211,
+     "end": 265
+    }
+   ]
+  },
+  {
+   "commit": "d0dcaac2aba81852b2e3f03ad3390799a9ceac90",
+   "question": "Only add ArgGroup to ArgMatches for command-line. This will fix `clap_derive`s behavior for optional-flattened groups as it will properly detect when the group is present .",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/parser/parser.rs",
+     "name": "start_custom_arg",
+     "start": 1487,
+     "end": 1501
+    }
+   ]
+  },
+  {
+   "commit": "7dd8df1b46027c31ed50733a0a35f548eadc031a",
+   "question": "Disable gen last-args",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete_nushell/src/lib.rs",
+     "name": "append_argument",
+     "start": 134,
+     "end": 202
+    },
+    {
+     "file": "clap_complete_nushell/src/lib.rs",
+     "name": "generate_completion",
+     "start": 204,
+     "end": 242
+    }
+   ]
+  },
+  {
+   "commit": "144e5cb46d946f97e51b7122eadd3134ee127bef",
+   "question": "Allow --help to propagate up through subcommands with ignore_erros",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_builder/src/parser/parser.rs",
+     "name": "parse_subcommand",
+     "start": 717,
+     "end": 760
+    }
+   ]
+  },
+  {
+   "commit": "d001952ac4643bc517e88fd931f8c9fcd5861bc7",
+   "question": "Clarify required gathering",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/output/usage.rs",
+     "name": "get_required_usage_from",
+     "start": 328,
+     "end": 454
+    }
+   ]
+  },
+  {
+   "commit": "943de7350014a880ca787ddca5675ec4fed3dde1",
+   "question": "Move related functions next to each other",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete_value_candidates_str",
+     "start": 482,
+     "end": 491
+    }
+   ]
+  },
+  {
+   "commit": "56fe50eab8a20d79af22db42a2f8a979d3df44cf",
+   "question": "I think this fixes a bug?. The existing behavior is hard to explain, so this is the best I've figured is going on.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/output/help.rs",
+     "name": "help",
+     "start": 537,
+     "end": 664
+    }
+   ]
+  },
+  {
+   "commit": "cdfd455ee63b20f2dcce13dc6ad8196da5f8f32e",
+   "question": "Always trim output. This ensures we don't end up with accidental leading or trailing newlines due to help template variables not being used when a section is empty.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/output/help.rs",
+     "name": "write_help",
+     "start": 77,
+     "end": 110
+    }
+   ]
+  },
+  {
+   "commit": "671914b590910c771fbd0cb2acc8ab31c040f2b2",
+   "question": "Make whitespace consistent with self/help. Sometimes errors would use a tab, sometimes four spaces. This makes it always four spaces and shares a definition with help.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/error/format.rs",
+     "name": "write_dynamic_context",
+     "start": 97,
+     "end": 383
+    }
+   ]
+  },
+  {
+   "commit": "f90a96636ad3b62c17790a97c1192a525b7db286",
+   "question": "Use spaces for indentation in fish. For this switch from explicit control characters (\\t and \\n) to implicit ones to avoid that all 4 spaces for one indentation level needs to be escaped. The zsh.rs uses the same approach for its string.",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/aot/shells/fish.rs",
+     "name": "gen_subcommand_helpers",
+     "start": 215,
+     "end": 275
+    }
+   ]
+  },
+  {
+   "commit": "36afe99bfae3c845bad8f2177e101a68731071b2",
+   "question": "Skip `[OPTIONS]` if help/version action. Our code for detecting when to skip this in the usage was never updated for actions.",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_builder/src/output/usage.rs",
+     "name": "needs_options_tag",
+     "start": 203,
+     "end": 236
+    }
+   ]
+  },
+  {
+   "commit": "ac0d148f7e21068fd1f544230456f30c95311f78",
+   "question": "Index-aware ValueCompleter. Add `ValueCompleter::complete_at(arg_index, current)` and a matching `ArgValueCompleter::complete_at` shim. The default trait impl delegates to `complete`, so existing implementors are unaffected. The dynamic engine now threads each value's position within an argument's `num_args` range into the completer, so a multi-value argument can return different candidates per slot (for example, a remote name first and a branch name second for `--set-upstream <REMOTE> <BRANCH>`).",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete_arg",
+     "start": 135,
+     "end": 227
+    },
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete_option",
+     "start": 229,
+     "end": 325
+    },
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete_arg_value",
+     "start": 327,
+     "end": 412
+    }
+   ]
+  },
+  {
+   "commit": "2f66432721bd24602455dc3e31765195c6107c34",
+   "question": "Only parse arguments before current",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/aot/shells/bash.rs",
+     "name": "generate",
+     "start": 16,
+     "end": 79
+    }
+   ]
+  },
+  {
+   "commit": "e6577b284e38afb7c60551d4e91c88366150292b",
+   "question": "Prevent require equal when it won't work",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/builder/debug_asserts.rs",
+     "name": "assert_arg",
+     "start": 630,
+     "end": 741
+    }
+   ]
+  },
+  {
+   "commit": "67b74fb6e712945905c7d90343e070f3c300bfc6",
+   "question": "Check takes_values from num_args, not action. This should be more accurate",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete",
+     "start": 13,
+     "end": 117
+    },
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "parse_shortflags",
+     "start": 564,
+     "end": 597
+    }
+   ]
+  },
+  {
+   "commit": "5ef803f01a24725865e2bd5a95ebac0d36b739ba",
+   "question": "Move close to use",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/output/usage.rs",
+     "name": "get_required_usage_from",
+     "start": 354,
+     "end": 472
+    }
+   ]
+  },
+  {
+   "commit": "2d86f96d64b9d483204119a8b896a120d0efd27d",
+   "question": "Stylize escape suggestions",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/error/format.rs",
+     "name": "write_dynamic_context",
+     "start": 85,
+     "end": 387
+    }
+   ]
+  },
+  {
+   "commit": "5571b83c8a322ee2cf4342402d930cf2806fa2f1",
+   "question": "Trailing space after zsh directory completions. zsh dynamic completions would add a trailing space after all completions, including directories. This prevented natural path completion. Users had to delete the trailing space before continuing to type or tab-complete within the directory.",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/env/shells.rs",
+     "name": "write_registration",
+     "start": 358,
+     "end": 396,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "f9e1ba2c1e11dd7c46f12c39479657c4dc92bda1",
+   "question": "Improve the default span",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_args_struct",
+     "start": 56,
+     "end": 63
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_subcommand_enum",
+     "start": 65,
+     "end": 72
+    },
+    {
+     "file": "clap_derive/src/item.rs",
+     "name": "from_value_enum",
+     "start": 74,
+     "end": 81
+    }
+   ]
+  },
+  {
+   "commit": "148e102ac37bd0e5ca99cfe9c5d57ffc6243cf66",
+   "question": "Allow custom flag definitions. The goal is to allow getting the position of repeated flags for",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_builder/src/builder/debug_asserts.rs",
+     "name": "assert_arg",
+     "start": 696,
+     "end": 810
+    }
+   ]
+  },
+  {
+   "commit": "8cf344b7072b1fa70f901f25f81d1dbd22313710",
+   "question": "Extract top-level command methods. Apply initial and final command methods in the callers of both argument and subcommand augmentation, keeping field construction separate.",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "gen_for_struct",
+     "start": 58,
+     "end": 165
+    },
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "augment_args",
+     "start": 157,
+     "end": 159
+    },
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "augment_args_for_update",
+     "start": 160,
+     "end": 162
+    },
+    {
+     "file": "clap_derive/src/derives/args.rs",
+     "name": "gen_augment",
+     "start": 169,
+     "end": 441
+    },
+    {
+     "file": "clap_derive/src/derives/subcommand.rs",
+     "name": "gen_for_enum",
+     "start": 46,
+     "end": 136
+    },
+    {
+     "file": "clap_derive/src/derives/subcommand.rs",
+     "name": "augment_subcommands",
+     "start": 125,
+     "end": 127
+    },
+    {
+     "file": "clap_derive/src/derives/subcommand.rs",
+     "name": "augment_subcommands_for_update",
+     "start": 128,
+     "end": 130
+    },
+    {
+     "file": "clap_derive/src/derives/subcommand.rs",
+     "name": "gen_augment",
+     "start": 138,
+     "end": 363
+    }
+   ]
+  },
+  {
+   "commit": "9048857bc4b46ce588e9a238f6a548c93104392b",
+   "question": "Pull out possible values candidate conversion",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete_arg_value",
+     "start": 343,
+     "end": 432
+    },
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete_value_candidates_str",
+     "start": 456,
+     "end": 465
+    }
+   ]
+  },
+  {
+   "commit": "2f07f3cc61dcbc9a9d81f92abb2aa7e27cc3dca5",
+   "question": "Remove manual path splitting",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/engine/complete.rs",
+     "name": "complete_path",
+     "start": 344,
+     "end": 393
+    }
+   ]
+  },
+  {
+   "commit": "261116d4b445dd10b6ea8756350c97484d370cc1",
+   "question": "Rename CustomCompleter::completions to candidates. After thinking on this, I feel like it gives a better sense that the user doesn't get a say in the completion but they give us the options and we take care of it.",
+   "named": true,
+   "targets": [
+    {
+     "file": "clap_complete/src/dynamic/complete.rs",
+     "name": "complete_custom_arg_value",
+     "start": 404,
+     "end": 417
+    },
+    {
+     "file": "clap_complete/src/dynamic/custom.rs",
+     "name": "completions",
+     "start": 38,
+     "end": 40,
+     "twins": true
+    },
+    {
+     "file": "clap_complete/src/dynamic/custom.rs",
+     "name": "completions",
+     "start": 58,
+     "end": 58,
+     "twins": true
+    },
+    {
+     "file": "clap_complete/src/dynamic/custom.rs",
+     "name": "completions",
+     "start": 65,
+     "end": 67,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "58b0c504d83d7ec9585b228651ffc45670333cf8",
+   "question": "Emit value terminators on zsh. Emit the user-defined value terminator into the zsh completion pattern to avoid doubled rest-arguments definitions:",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/shells/zsh.rs",
+     "name": "write_positionals_of",
+     "start": 620,
+     "end": 658
+    }
+   ]
+  },
+  {
+   "commit": "3c466c63f7778d9881fd55ec5e4876450103c855",
+   "question": "Flatten required_unless logic",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/parser/validator.rs",
+     "name": "validate_required",
+     "start": 235,
+     "end": 304
+    },
+    {
+     "file": "src/parser/validator.rs",
+     "name": "is_missing_required_ok",
+     "start": 306,
+     "end": 315
+    },
+    {
+     "file": "src/parser/validator.rs",
+     "name": "validate_required_unless",
+     "start": 317,
+     "end": 334
+    }
+   ]
+  },
+  {
+   "commit": "6ace0410c182a1c17930b218fee9dfeb87db454f",
+   "question": "Clarify leading-space removal",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_derive/src/utils/doc_comments.rs",
+     "name": "process_doc_comment",
+     "start": 11,
+     "end": 73
+    }
+   ]
+  },
+  {
+   "commit": "c2e80beed295df17bdbc1b7772fa562796acdd6a",
+   "question": "Allow stylized help template",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/builder/styled_str.rs",
+     "name": "good",
+     "start": 15,
+     "end": 17
+    },
+    {
+     "file": "src/builder/styled_str.rs",
+     "name": "warning",
+     "start": 19,
+     "end": 21
+    },
+    {
+     "file": "src/builder/styled_str.rs",
+     "name": "error",
+     "start": 23,
+     "end": 25
+    },
+    {
+     "file": "src/builder/styled_str.rs",
+     "name": "hint",
+     "start": 28,
+     "end": 30
+    },
+    {
+     "file": "src/builder/styled_str.rs",
+     "name": "none",
+     "start": 32,
+     "end": 34
+    },
+    {
+     "file": "src/builder/styled_str.rs",
+     "name": "stylize",
+     "start": 36,
+     "end": 40
+    },
+    {
+     "file": "src/output/help.rs",
+     "name": "write_help",
+     "start": 78,
+     "end": 104
+    }
+   ]
+  },
+  {
+   "commit": "1039c61c5388ab3b549e256e6a5c09d654f45949",
+   "question": "Be more consistent in error quoting",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/error/format.rs",
+     "name": "write_dynamic_context",
+     "start": 85,
+     "end": 397
+    },
+    {
+     "file": "src/error/format.rs",
+     "name": "quote",
+     "start": 450,
+     "end": 453
+    },
+    {
+     "file": "src/error/format.rs",
+     "name": "escape",
+     "start": 455,
+     "end": 462
+    }
+   ]
+  },
+  {
+   "commit": "35b5f9b2765f78a95edc98849a6475779da230af",
+   "question": "Remove an always-true check. The `text` variable here is clearly never empty, so don't check if it is.",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/shells/zsh.rs",
+     "name": "add_subcommands",
+     "start": 150,
+     "end": 162
+    }
+   ]
+  },
+  {
+   "commit": "89cae3a2b3a56f7e02fcfef3b05625a30c235a08",
+   "question": "Fix handling of multiple arguments",
+   "named": false,
+   "targets": [
+    {
+     "file": "clap_complete/src/shells/zsh.rs",
+     "name": "write_opts_of",
+     "start": 441,
+     "end": 497
+    },
+    {
+     "file": "clap_complete/src/shells/zsh.rs",
+     "name": "write_flags_of",
+     "start": 537,
+     "end": 612
+    },
+    {
+     "file": "clap_complete/src/shells/zsh.rs",
+     "name": "write_positionals_of",
+     "start": 614,
+     "end": 653
+    }
+   ]
+  }
+ ]
+}

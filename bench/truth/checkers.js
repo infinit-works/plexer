@@ -16,15 +16,15 @@ function output(command, args, root, env) {
 const PYTHON_RULES = new Set(["reportMissingImports", "reportAttributeAccessIssue", "reportCallIssue", "reportUndefinedVariable"]);
 
 /**
- * Files each check covers. A warning about any other file is not judged: hono checks only src, Go skips folders that start
+ * Files each check covers. A warning about any other file is not judged: hono checks only src, zod leaves out its docs, Go skips folders that start
  * with an underscore, and no checker reads docs.
  */
 export const COVERS = {
-    typescript: /^src\/.*\.tsx?$/,
+    typescript: /^(?:src\/|packages\/(?!docs\/)).*(?<!\.d)\.tsx?$/,
     python: /^(?:src|tests)\/.*\.py$/,
     go: /^(?!(?:.*\/)?[_.]).*\.go$/,
     rust: /^(?!fuzz\/).*\.rs$/,
-    luau: /^(?:src|tests|bench)\/.*\.luau$/,
+    luau: /^(?:src|tests?|bench)\/.*\.luau$/,
 };
 
 export const CHECK = {
@@ -59,7 +59,7 @@ export const CHECK = {
         return errors;
     },
     luau(root) {
-        const { stdout, stderr } = output(tool("luau", "luau-lsp"), ["analyze", "--platform=standard", "src", "tests", "bench"], root);
+        const { stdout, stderr } = output(tool("luau", "luau-lsp"), ["analyze", "--platform=standard", ...["src", "test", "tests", "bench"].filter((dir) => existsSync(join(root, dir)))], root);
         return [...(stdout + stderr).matchAll(/^(\S[^(\n]*)\((\d+),\d+\): ((?:Type|Syntax)Error: .*)$/gm)].map(([, file, line, message]) => `${file}:${line}\t${message}`);
     },
 };

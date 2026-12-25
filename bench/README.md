@@ -17,7 +17,7 @@ Add `-- --suite graph --project chi` to run a part. `PLEXER_BENCH_ROOT=../old np
 | :-- | :-- | :-- |
 | Graph | Who uses this function or type? | The language's own compiler index |
 | Retrieval | Given a request, does the first answer contain the code to change? | The functions a real commit changed; the request is its message |
-| Drift | After an edit, is the broken code named, and nothing else? | New type errors in other files |
+| Drift | After an edit, is the broken code named, and nothing else? | New type errors in other files; labels for settings, flags, routes and docs |
 | Speed | How long do builds, questions, updates and hooks take? | |
 | Live | Does Claude Code solve real tasks for less? | The project's own tests |
 
@@ -41,6 +41,9 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 - No tool can reach a language server. Plexer can use one in daily work, but the same servers produce the correct answers here.
 - Matching rules were committed before any tool was scored. What a checker cannot decide counts neither for nor against a tool.
 - Retrieval checkouts contain nothing newer than the parent commit. Requests that already name the code are scored apart.
+- Three independent reviewers looked for unfair treatment of other tools, wrong answers and ways to game the scores. What they found was fixed before the first published result.
+- Breaking Plexer on purpose lowers its scores: dropping half its call links, searching for the wrong words, warning about everything, and never warning. Two runs give the same scores.
+- 125 definitions per tool were compared through the real `callers` commands. Neither Plexer nor codegraph knows more there than in the stored graph we score, apart from same-named code.
 - Nothing in `src/` may mention a benchmark project, commit or answer. A test checks this.
 
 ## Limits
@@ -49,11 +52,23 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 - Ion and flux belong to Plexer's author, so Luau results are preliminary.
 - Flask was used to fix drift bugs before this benchmark existed, and Click appeared in an older one.
 - Compilers miss dynamic calls, so some links counted wrong are real.
+- By hand, 2 of 150 sampled uses were wrong (Flask, since fixed, and Ion), and 2 of 50 sampled definitions missed a real use (both in Ion).
+- Every tool can read the project's history up to the parent commit. Without it, 40 of 48 Plexer answers stay the same.
 - Commit messages describe finished work. People ask for changes less precisely.
 - Drift edits to files that were added or deleted are not covered. Real edits break other files rarely, so that sample is small. Most generated edits break something by design, and say nothing about how often it happens.
 - Settings, flags, routes and docs were labelled by a model that read the history without seeing any tool's output.
 - No other tool here has a post-edit hook. codebase-memory's `detect_changes` and codegraph's `impact` answer a related question and are not measured, so drift is compared only with a search for the names an edit stopped declaring.
 - The scan for benchmark names in `src/` cannot see an encoded or reworded special case.
+
+## The live suite
+
+```bash
+node bench/live.js --prepare
+node bench/live.js --live --sessions 24
+node bench/live.js --report
+```
+
+It runs real Claude Code sessions, so it costs money or plan usage and never runs by itself. Tasks are recent commits whose tests fail before the change and pass after it. Claude sees the commit message, never the tests. The pilot runs each task twice without any code graph, to find tasks that Claude solves some of the time. It says nothing about Plexer. Claude may remember these public projects, which helps every tool equally.
 
 ## Tools for `bench:truth`
 

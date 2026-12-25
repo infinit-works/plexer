@@ -1,0 +1,886 @@
+{
+ "eligible": 479,
+ "questions": [
+  {
+   "commit": "2d94892a8bec681d65a129e0a94b2e0d87e52cb9",
+   "question": "Custom completion handle multiple shorhand flags together. Flag definitions like `-asd` are not handled correctly by the custom completion logic. They should be treated as multiple flags. For details refer to .",
+   "named": false,
+   "targets": [
+    {
+     "file": "completions.go",
+     "name": "checkIfFlagCompletion",
+     "start": 455,
+     "end": 522
+    }
+   ]
+  },
+  {
+   "commit": "9e7273d5469dd5e04a35fd8823ba510117448c0b",
+   "question": "Remove some wonky error handling, as upstream seems correct now.. Also, it's buggy for nested commands.",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "isBooleanShortFlag",
+     "start": 264,
+     "end": 268
+    },
+    {
+     "file": "command.go",
+     "name": "execute",
+     "start": 396,
+     "end": 429
+    },
+    {
+     "file": "command.go",
+     "name": "Execute",
+     "start": 452,
+     "end": 528
+    }
+   ]
+  },
+  {
+   "commit": "77530f537eb200c0781aac768e568bf35191525c",
+   "question": "Help command must use Stdout instead of Stderr",
+   "named": true,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "getOut",
+     "start": 137,
+     "end": 146
+    },
+    {
+     "file": "command.go",
+     "name": "Out",
+     "start": 148,
+     "end": 150
+    },
+    {
+     "file": "command.go",
+     "name": "getOutOrStdout",
+     "start": 152,
+     "end": 154
+    },
+    {
+     "file": "command.go",
+     "name": "UsageFunc",
+     "start": 198,
+     "end": 213
+    },
+    {
+     "file": "command.go",
+     "name": "execute",
+     "start": 514,
+     "end": 597
+    },
+    {
+     "file": "command.go",
+     "name": "Print",
+     "start": 808,
+     "end": 810
+    },
+    {
+     "file": "command.go",
+     "name": "Usage",
+     "start": 827,
+     "end": 831
+    },
+    {
+     "file": "command.go",
+     "name": "Help",
+     "start": 836,
+     "end": 840
+    },
+    {
+     "file": "command.go",
+     "name": "UsageString",
+     "start": 842,
+     "end": 849
+    }
+   ]
+  },
+  {
+   "commit": "458d79748e944cc033fd025058f824a88cba6a45",
+   "question": "Add merging of CommandLine flags to Root command",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "updateParentsPflags",
+     "start": 1254,
+     "end": 1273
+    }
+   ]
+  },
+  {
+   "commit": "347767f8bd6647d7c11e9169adfc51f0630331e2",
+   "question": "Partial revert of 4d2c4af 'Improve template mechanism'. There were template functions which we defined and others started using. Although we no longer want those functions, since others use them, deleting them breaks our API. Putting those (unused) functions back.",
+   "named": false,
+   "targets": [
+    {
+     "file": "cobra.go",
+     "name": "trimTrailingWhitespaces",
+     "start": 62,
+     "end": 64
+    },
+    {
+     "file": "cobra.go",
+     "name": "tmpl",
+     "start": 73,
+     "end": 76
+    }
+   ]
+  },
+  {
+   "commit": "5c2c1d627d35a00153764a3d37400efc66eaca1c",
+   "question": "Consistent annotation names. Add `Annotation` suffix to the private annotations to allow nicer code using the constants.",
+   "named": false,
+   "targets": [
+    {
+     "file": "flag_groups.go",
+     "name": "MarkFlagsRequiredTogether",
+     "start": 33,
+     "end": 45
+    },
+    {
+     "file": "flag_groups.go",
+     "name": "MarkFlagsOneRequired",
+     "start": 49,
+     "end": 61
+    },
+    {
+     "file": "flag_groups.go",
+     "name": "MarkFlagsMutuallyExclusive",
+     "start": 65,
+     "end": 77
+    },
+    {
+     "file": "flag_groups.go",
+     "name": "ValidateFlagGroups",
+     "start": 81,
+     "end": 109
+    },
+    {
+     "file": "flag_groups.go",
+     "name": "enforceFlagGroupsForCompletion",
+     "start": 225,
+     "end": 290
+    }
+   ]
+  },
+  {
+   "commit": "f5d2d93abf258f767a5bf73c2b12a47a231d27f6",
+   "question": "turn generated man pages non k8s specific.",
+   "named": false,
+   "targets": [
+    {
+     "file": "man_docs.go",
+     "name": "manPreamble",
+     "start": 69,
+     "end": 80
+    }
+   ]
+  },
+  {
+   "commit": "45360a55ccccf909b35f4290242bfb8a6bfbef66",
+   "question": "Allow sourcing zsh completion script. Although it is not the recommended approach, sourcing a completion script is the simplest way to get people to try using shell completion. Not allowing it for zsh has turned out to complicate shell completion adoption. Further, many tools modify the zsh script to allow sourcing.",
+   "named": false,
+   "targets": [
+    {
+     "file": "completions.go",
+     "name": "InitDefaultCompletionCmd",
+     "start": 660,
+     "end": 816
+    },
+    {
+     "file": "zsh_completions.go",
+     "name": "genZshComp",
+     "start": 87,
+     "end": 307
+    }
+   ]
+  },
+  {
+   "commit": "5a138f143f25d616c6c195356a6560ed4fbbfdd4",
+   "question": "Make Powershell completion script work in constrained mode. Creating CompletionResult objects is not allowed in Powershell constrained mode, so return results as strings if constrained mode is enabled",
+   "named": false,
+   "targets": [
+    {
+     "file": "powershell_completions.go",
+     "name": "genPowerShellComp",
+     "start": 28,
+     "end": 286
+    }
+   ]
+  },
+  {
+   "commit": "3d8ac432bdad89db04ab0890754b2444d7b4e1cf",
+   "question": "Micro-optimizations. There likely isn't actually more than once to split in the source strings in these cases, but avoid doing so anyway as we're only interested in the first.",
+   "named": false,
+   "targets": [
+    {
+     "file": "args.go",
+     "name": "OnlyValidArgs",
+     "start": 51,
+     "end": 66
+    },
+    {
+     "file": "bash_completions.go",
+     "name": "writeRequiredNouns",
+     "start": 618,
+     "end": 630
+    },
+    {
+     "file": "cobra.go",
+     "name": "ld",
+     "start": 188,
+     "end": 221
+    },
+    {
+     "file": "command.go",
+     "name": "argsMinusFirstX",
+     "start": 684,
+     "end": 717
+    },
+    {
+     "file": "command.go",
+     "name": "findSuggestions",
+     "start": 750,
+     "end": 765
+    },
+    {
+     "file": "completions.go",
+     "name": "initCompleteCmd",
+     "start": 194,
+     "end": 264
+    },
+    {
+     "file": "flag_groups.go",
+     "name": "processFlagForGroupAnnotation",
+     "start": 121,
+     "end": 142
+    },
+    {
+     "file": "flag_groups.go",
+     "name": "enforceFlagGroupsForCompletion",
+     "start": 225,
+     "end": 290
+    }
+   ]
+  },
+  {
+   "commit": "5144a3aa19b64be9931d984ef359ccb8f7c39f60",
+   "question": "add a flag to disable autogen tag in man and markdown generators. Inherits from parent commands all the way to root",
+   "named": true,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "Root",
+     "start": 477,
+     "end": 489
+    },
+    {
+     "file": "man_docs.go",
+     "name": "genMarkdown",
+     "start": 169,
+     "end": 213
+    },
+    {
+     "file": "md_docs.go",
+     "name": "GenMarkdownCustom",
+     "start": 61,
+     "end": 112,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "b711e8760b73c6aa1b4aa1bef3a26da5926f175d",
+   "question": "Don't complete --help flag when flag parsing disabled. When a command sets `DisableFlagParsing = true` it requests the responsibility of doing all the flag parsing. Therefore even the `--help/-f/--version/-v` flags should not be automatically completed by Cobra in such a case.",
+   "named": false,
+   "targets": [
+    {
+     "file": "completions.go",
+     "name": "getCompletions",
+     "start": 271,
+     "end": 516
+    }
+   ]
+  },
+  {
+   "commit": "6d00909120c77b54b0c9974a4e20ffc540901b98",
+   "question": "Pass context to completion",
+   "named": false,
+   "targets": [
+    {
+     "file": "completions.go",
+     "name": "getCompletions",
+     "start": 204,
+     "end": 394
+    }
+   ]
+  },
+  {
+   "commit": "a684a6d7f5e37385d954dd3b5a14fc6912c6ab9d",
+   "question": "Fish completion using Go completion",
+   "named": false,
+   "targets": [
+    {
+     "file": "args.go",
+     "name": "OnlyValidArgs",
+     "start": 35,
+     "end": 44
+    },
+    {
+     "file": "bash_completions.go",
+     "name": "writePreamble",
+     "start": 22,
+     "end": 348
+    },
+    {
+     "file": "bash_completions.go",
+     "name": "writeRequiredNouns",
+     "start": 547,
+     "end": 556
+    },
+    {
+     "file": "custom_completions.go",
+     "name": "initCompleteCmd",
+     "start": 77,
+     "end": 125
+    },
+    {
+     "file": "custom_completions.go",
+     "name": "getCompletions",
+     "start": 127,
+     "end": 180
+    }
+   ]
+  },
+  {
+   "commit": "d689184a421607457a18131e0a2b602fec22e3b4",
+   "question": "Support for case-insensitive command names. Add a global `EnableCaseInsensitive` variable to allow case-insensitive command names.",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "findNext",
+     "start": 676,
+     "end": 693
+    },
+    {
+     "file": "command.go",
+     "name": "HasAlias",
+     "start": 1329,
+     "end": 1336
+    }
+   ]
+  },
+  {
+   "commit": "4f9ef8cdbbc88c5302be95e0e67fd78ebbfa9dd2",
+   "question": "Update command.go. Fix spelling in the help output.",
+   "named": true,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "defaultUsageFunc",
+     "start": 1974,
+     "end": 2040
+    }
+   ]
+  },
+  {
+   "commit": "0745e5576205cd05fada5bb2e01500d97e1a04be",
+   "question": "improve detection for flags that accept multiple values. The completion code attempts to detect whether a flag can be specified more than once, and therefore should provide completion even if already set.",
+   "named": false,
+   "targets": [
+    {
+     "file": "completions.go",
+     "name": "getCompletions",
+     "start": 273,
+     "end": 528
+    }
+   ]
+  },
+  {
+   "commit": "df12a0a24975e4c9f278e62927ca08d000b9be71",
+   "question": "two fixes for identifying flag usage:. Fixed after input from @eparis: - Decide on option parameter by checking NoOptDefVal - Slices also could be specified multiple times.",
+   "named": false,
+   "targets": [
+    {
+     "file": "zsh_completions.go",
+     "name": "genFlagEntryForSingleOptionFlag",
+     "start": 131,
+     "end": 145
+    },
+    {
+     "file": "zsh_completions.go",
+     "name": "genFlagEntryForMultiOptionFlag",
+     "start": 147,
+     "end": 160
+    },
+    {
+     "file": "zsh_completions.go",
+     "name": "genZshFlagEntryExtras",
+     "start": 162,
+     "end": 173
+    }
+   ]
+  },
+  {
+   "commit": "1d99c8ff6d52f1eb13911279773bf1b74856c9b2",
+   "question": "add optional frontmatter- and linkadjustment-funcs. The automatic Markdown generator works great!",
+   "named": false,
+   "targets": [
+    {
+     "file": "md_docs.go",
+     "name": "GenMarkdown",
+     "start": 49,
+     "end": 100
+    },
+    {
+     "file": "md_docs.go",
+     "name": "GenMarkdownTree",
+     "start": 102,
+     "end": 124
+    }
+   ]
+  },
+  {
+   "commit": "e5f66de850af3302fbe378c8acded2b0fa55472c",
+   "question": "Support default value of $GOPATH. Add support for go1.8 of blank $GOPATH",
+   "named": false,
+   "targets": [
+    {
+     "file": "cobra/cmd/helpers.go",
+     "name": "init",
+     "start": 29,
+     "end": 40
+    }
+   ]
+  },
+  {
+   "commit": "e784a5991089b1209b46c73889ddc34fa9660a0f",
+   "question": "fix missing newline in help output introduced in bf480fe628",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "UsageTemplate",
+     "start": 207,
+     "end": 239
+    }
+   ]
+  },
+  {
+   "commit": "fb2146e9e527b9ebcc19fa30e26aa294ab786578",
+   "question": "Add support for help command",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "Find",
+     "start": 56,
+     "end": 75
+    },
+    {
+     "file": "command.go",
+     "name": "Commander",
+     "start": 77,
+     "end": 93
+    },
+    {
+     "file": "command.go",
+     "name": "execute",
+     "start": 100,
+     "end": 121
+    },
+    {
+     "file": "command.go",
+     "name": "Usage",
+     "start": 163,
+     "end": 169
+    },
+    {
+     "file": "commander.go",
+     "name": "NewCommander",
+     "start": 38,
+     "end": 44
+    },
+    {
+     "file": "commander.go",
+     "name": "Execute",
+     "start": 60,
+     "end": 67
+    },
+    {
+     "file": "commander.go",
+     "name": "defaultUsage",
+     "start": 76,
+     "end": 82
+    },
+    {
+     "file": "commander.go",
+     "name": "SetOutput",
+     "start": 91,
+     "end": 94
+    },
+    {
+     "file": "commander.go",
+     "name": "initTemplates",
+     "start": 96,
+     "end": 119
+    }
+   ]
+  },
+  {
+   "commit": "993cc5372a05240dfd59e3ba952748b36b2cd117",
+   "question": "Adjustments per PR review feedback from @bogem",
+   "named": false,
+   "targets": [
+    {
+     "file": "cobra/main.go",
+     "name": "main",
+     "start": 22,
+     "end": 26
+    },
+    {
+     "file": "cobra/main.go",
+     "name": "runMain",
+     "start": 28,
+     "end": 30
+    }
+   ]
+  },
+  {
+   "commit": "7d22e77cce369986db33eb3f03dbde82d4d6f62a",
+   "question": "Fix incorrect merge of pflag.CommandLine to cmd.Flags()",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "mergePersistentFlags",
+     "start": 1277,
+     "end": 1281
+    }
+   ]
+  },
+  {
+   "commit": "7039e1fa214cfc1de404ed6540158c8fda64a758",
+   "question": "Add '--version' flag to Help output",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "InitDefaultHelpCmd",
+     "start": 1090,
+     "end": 1134
+    }
+   ]
+  },
+  {
+   "commit": "e5762054c9a6429fa7c234897707d53740d6ad5d",
+   "question": "Limit the verbose test workaround to \"cobra.test\" only. so that full path to the executable or a renamed executable parses command-line arguments correctly as before.",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "Execute",
+     "start": 600,
+     "end": 660
+    }
+   ]
+  },
+  {
+   "commit": "3dc021e8c7363960a8b66dea85f385b7aedac9e1",
+   "question": "add gpl2 license",
+   "named": false,
+   "targets": [
+    {
+     "file": "cobra/cmd/licenses.go",
+     "name": "init",
+     "start": 46,
+     "end": 1379
+    }
+   ]
+  },
+  {
+   "commit": "93d1913fb03362f97e95aeacc7d1541764cafc2f",
+   "question": "Add OnFinalize method. This method is the OnInitialize counterpart. Like OnInitialize which allows loading the configuration before each command is executed, OnFinalize allows saving the configuration after each command has been executed.",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "execute",
+     "start": 782,
+     "end": 899
+    }
+   ]
+  },
+  {
+   "commit": "a0a6ae020bb3899ff0276067863e50523f897370",
+   "question": "Improve API to get flag completion function. The new API is simpler and matches the `c.RegisterFlagCompletionFunc()` API. By removing the global function `GetFlagCompletion()` we are more future proof if we ever move from a global map of flag completion functions to something associated with the command.",
+   "named": true,
+   "targets": [
+    {
+     "file": "completions.go",
+     "name": "GetFlagCompletion",
+     "start": 149,
+     "end": 155
+    },
+    {
+     "file": "completions.go",
+     "name": "GetFlagCompletionByName",
+     "start": 158,
+     "end": 165
+    }
+   ]
+  },
+  {
+   "commit": "4c22a20fd45b379d3e9b9223dd76445e269199e4",
+   "question": "vgo - remove unused methods",
+   "named": false,
+   "targets": [
+    {
+     "file": "cobra/cmd/init.go",
+     "name": "initializeProject",
+     "start": 74,
+     "end": 88
+    },
+    {
+     "file": "cobra/cmd/init.go",
+     "name": "createLicenseFile",
+     "start": 90,
+     "end": 105
+    },
+    {
+     "file": "cobra/cmd/init.go",
+     "name": "createMainFile",
+     "start": 107,
+     "end": 133
+    },
+    {
+     "file": "cobra/cmd/init.go",
+     "name": "createRootCmdFile",
+     "start": 135,
+     "end": 233
+    }
+   ]
+  },
+  {
+   "commit": "2246fa82e91dda4486b9466fab691b41b516f747",
+   "question": "'allows to'. The use in generated bash completion files is getting flagged by Lintian (the Debian package linting tool).",
+   "named": false,
+   "targets": [
+    {
+     "file": "bash_completions.go",
+     "name": "writePreamble",
+     "start": 36,
+     "end": 402
+    },
+    {
+     "file": "bash_completionsV2.go",
+     "name": "genBashComp",
+     "start": 31,
+     "end": 379
+    }
+   ]
+  },
+  {
+   "commit": "20217d8f5e2a9f356ef9079c7fa79e71fadbeac1",
+   "question": "Expose OutOrStdout and OutOrStderr and don't make assumptions if output is not set",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "getOutOrStdout",
+     "start": 179,
+     "end": 181
+    },
+    {
+     "file": "command.go",
+     "name": "getOutOrStderr",
+     "start": 183,
+     "end": 185
+    },
+    {
+     "file": "command.go",
+     "name": "Usage",
+     "start": 237,
+     "end": 241
+    },
+    {
+     "file": "command.go",
+     "name": "Help",
+     "start": 246,
+     "end": 250
+    },
+    {
+     "file": "command.go",
+     "name": "Print",
+     "start": 837,
+     "end": 839
+    }
+   ]
+  },
+  {
+   "commit": "b5d8e8f46a2f829f755b6e33b454e25c61c935e1",
+   "question": "cache command name",
+   "named": true,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "Name",
+     "start": 966,
+     "end": 976
+    }
+   ]
+  },
+  {
+   "commit": "8cb30f9ca53a004a6fe88c5cfcc79ac7b24fc638",
+   "question": "add CompletionWithDesc helper. The code has also been refactored to use a type alias for completion and a completion helper",
+   "named": false,
+   "targets": [
+    {
+     "file": "active_help.go",
+     "name": "AppendActiveHelp",
+     "start": 38,
+     "end": 40
+    },
+    {
+     "file": "command.go",
+     "name": "InitDefaultHelpCmd",
+     "start": 1264,
+     "end": 1310
+    },
+    {
+     "file": "completions.go",
+     "name": "NoFileCompletions",
+     "start": 128,
+     "end": 130
+    },
+    {
+     "file": "completions.go",
+     "name": "FixedCompletions",
+     "start": 137,
+     "end": 141
+    },
+    {
+     "file": "completions.go",
+     "name": "getCompletions",
+     "start": 293,
+     "end": 551
+    },
+    {
+     "file": "completions.go",
+     "name": "getFlagNameCompletions",
+     "start": 565,
+     "end": 596
+    },
+    {
+     "file": "completions.go",
+     "name": "completeRequireFlags",
+     "start": 598,
+     "end": 621
+    }
+   ]
+  },
+  {
+   "commit": "65a708cee0a4424f4e353d031ce440643e312f92",
+   "question": "Allow bash-completion to work with full-path executable",
+   "named": false,
+   "targets": [
+    {
+     "file": "bash_completions.go",
+     "name": "preamble",
+     "start": 19,
+     "end": 212
+    }
+   ]
+  },
+  {
+   "commit": "f8fdd173832c65ef5c7d97a8bccb32f1ba567038",
+   "question": "Complete command names even if ValidArgs present",
+   "named": false,
+   "targets": [
+    {
+     "file": "bash_completions.go",
+     "name": "writePreamble",
+     "start": 22,
+     "end": 348
+    }
+   ]
+  },
+  {
+   "commit": "fae133554dc5857b3d06e556fbcb0b03ebbf4d60",
+   "question": "Fixing error messaging when upstream flag library is inconsistent.",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "execute",
+     "start": 262,
+     "end": 275
+    },
+    {
+     "file": "command.go",
+     "name": "ParseFlags",
+     "start": 573,
+     "end": 587
+    }
+   ]
+  },
+  {
+   "commit": "5b1685faaa2b08aec83e0ea49d00e0a49735a773",
+   "question": "vgo - generate license",
+   "named": false,
+   "targets": [
+    {
+     "file": "cobra/cmd/project.go",
+     "name": "Create",
+     "start": 31,
+     "end": 65
+    }
+   ]
+  },
+  {
+   "commit": "c2c23ac0bdd41359a2a0a0f055d8eea7f2320f8d",
+   "question": "adding support for prefix matching against aliases & names",
+   "named": false,
+   "targets": [
+    {
+     "file": "command.go",
+     "name": "Find",
+     "start": 274,
+     "end": 309
+    }
+   ]
+  },
+  {
+   "commit": "2e73a96a489dd767c9713fd6bab7a95c234bdb41",
+   "question": "Right aligns \"Use\" and \"Additional help topics\" even if they are longer than the min padding",
+   "named": false,
+   "targets": [
+    {
+     "file": "cobra.go",
+     "name": "tmpl",
+     "start": 70,
+     "end": 79
+    },
+    {
+     "file": "command.go",
+     "name": "UsageTemplate",
+     "start": 156,
+     "end": 180
+    },
+    {
+     "file": "command.go",
+     "name": "AddCommand",
+     "start": 359,
+     "end": 367
+    }
+   ]
+  }
+ ]
+}

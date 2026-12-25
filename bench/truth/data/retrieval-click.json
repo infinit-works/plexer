@@ -1,0 +1,824 @@
+{
+ "eligible": 914,
+ "questions": [
+  {
+   "commit": "6e981edefaeafa6c16b478dc131fba4d936024f1",
+   "question": "Narrow down type ignore",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/types.py",
+     "name": "convert",
+     "start": 541,
+     "end": 570,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "8ac004faaf2bc40ceab3688968fa2ab63bbb5ec1",
+   "question": "Add choices to autocompletion",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_bashcomplete.py",
+     "name": "get_choices",
+     "start": 41,
+     "end": 73
+    },
+    {
+     "file": "click/core.py",
+     "name": "__init__",
+     "start": 1267,
+     "end": 1291,
+     "twins": true
+    },
+    {
+     "file": "click/core.py",
+     "name": "__init__",
+     "start": 1703,
+     "end": 1714,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "d8e987eae723fbb0ccc355d125d0e179a1bf5fd8",
+   "question": "stop closing buffer. The NamedTextIOWrapper is closing the buffers that are owned by the StreamMixer, so implement a close() method that prevents it from doing that.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/testing.py",
+     "name": "__del__",
+     "start": 101,
+     "end": 111
+    }
+   ]
+  },
+  {
+   "commit": "cf2a337ef242da8b788de10bbb91abe3c1d2a780",
+   "question": "Silence open's messages on OS X.",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_termui_impl.py",
+     "name": "open_url",
+     "start": 371,
+     "end": 416
+    }
+   ]
+  },
+  {
+   "commit": "7b1429d0fe234b59617bd771ddff31e228f0ff58",
+   "question": "add newline padding for multi-line option help",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/formatting.py",
+     "name": "write_dl",
+     "start": 173,
+     "end": 210
+    }
+   ]
+  },
+  {
+   "commit": "4e85c776ec1590b7322868666305ef691058c7c3",
+   "question": "refactor open_stream and text stream utilities",
+   "named": true,
+   "targets": [
+    {
+     "file": "click/_compat.py",
+     "name": "_is_compatible_text_stream",
+     "start": 332,
+     "end": 345
+    },
+    {
+     "file": "click/_compat.py",
+     "name": "_force_correct_text_reader",
+     "start": 347,
+     "end": 375
+    },
+    {
+     "file": "click/_compat.py",
+     "name": "_force_correct_text_writer",
+     "start": 377,
+     "end": 405
+    },
+    {
+     "file": "click/_compat.py",
+     "name": "open_stream",
+     "start": 471,
+     "end": 551
+    }
+   ]
+  },
+  {
+   "commit": "91e388027d2270966e5a75e7a55b8cea3becc66b",
+   "question": "completion arguments may start with a \"/\"",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/shell_completion.py",
+     "name": "_start_of_option",
+     "start": 451,
+     "end": 453
+    }
+   ]
+  },
+  {
+   "commit": "280827938a505b2a380ee96b16d2f431605bad83",
+   "question": "Allow a callable default to have its own string representation. As it was before 78a62b37c956e71b32689a0d5c75a684aa9ab56d.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/core.py",
+     "name": "get_help_record",
+     "start": 2656,
+     "end": 2753,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "598c6d76fbc036fb3219d9f09948a682cda66601",
+   "question": "Fix test runner not saving caller env correctly. isolate() captures current env variable values, overwrites them, yields, then restores them. Unfortunately the capturing code was broken and the env variables were wiped out during the restore phase.",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/testing.py",
+     "name": "isolation",
+     "start": 137,
+     "end": 241
+    }
+   ]
+  },
+  {
+   "commit": "75e8d694182deac71ea2d85a3867731cdf5c6be0",
+   "question": "Avoid use of filter() in format_commands, it breaks on Python3.",
+   "named": true,
+   "targets": [
+    {
+     "file": "click/core.py",
+     "name": "format_commands",
+     "start": 1023,
+     "end": 1037
+    }
+   ]
+  },
+  {
+   "commit": "aa752fda86c1682b99ae59a5afaabca21f9fff47",
+   "question": "Do not fail on missing flush",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_compat.py",
+     "name": "write",
+     "start": 51,
+     "end": 55
+    }
+   ]
+  },
+  {
+   "commit": "92cebe902aa7f03a89f6b261d897964dd9c5fa43",
+   "question": "fix readable path check error message",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/types.py",
+     "name": "convert",
+     "start": 840,
+     "end": 912,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "6ef691bf11ea69bec771230e6a4858d98cfc4377",
+   "question": "longer eta(>1day) support",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_termui_impl.py",
+     "name": "format_eta",
+     "start": 130,
+     "end": 133
+    }
+   ]
+  },
+  {
+   "commit": "b61ec644fad6ed03b3e73f77c7c1242ebf0a3933",
+   "question": "Fix bash completion when defaults are present and the way subcommands are handled.. This makes the completion logic behave the same way the paser does.",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_bashcomplete.py",
+     "name": "resolve_ctx",
+     "start": 67,
+     "end": 88
+    },
+    {
+     "file": "click/_bashcomplete.py",
+     "name": "get_choices",
+     "start": 179,
+     "end": 227
+    },
+    {
+     "file": "click/core.py",
+     "name": "__init__",
+     "start": 211,
+     "end": 338,
+     "twins": true
+    },
+    {
+     "file": "click/core.py",
+     "name": "resolve_command",
+     "start": 1137,
+     "end": 1161
+    },
+    {
+     "file": "click/core.py",
+     "name": "full_process_value",
+     "start": 1409,
+     "end": 1418,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "9f0bcdf0d868edfc71435cd0aac2dcc08cf94828",
+   "question": "Add `Parameter.spec` and deprecate `human_readable_name`",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/click/core.py",
+     "name": "_outside_click_stacklevel",
+     "start": 108,
+     "end": 125
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "__init__",
+     "start": 2356,
+     "end": 2438,
+     "twins": true
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "human_readable_name",
+     "start": 2519,
+     "end": 2524,
+     "twins": true
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "handle_parse_result",
+     "start": 2835,
+     "end": 2921
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "get_error_hint",
+     "start": 2929,
+     "end": 2937,
+     "twins": true
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "human_readable_name",
+     "start": 3837,
+     "end": 3841,
+     "twins": true
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "get_help_record",
+     "start": 3886,
+     "end": 3897,
+     "twins": true
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "get_error_hint",
+     "start": 3899,
+     "end": 3902,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "11c286a37d55357b82c7e5db7237544cd79fe25a",
+   "question": "fix edit() require_save check for fast editors. If a fast editor is used and the filesystem only provides a resolution of 1 second, edit() returns None if the file is edited and saved very quickly.",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "edit",
+     "start": 474,
+     "end": 513
+    }
+   ]
+  },
+  {
+   "commit": "bc32a92cd2ae77afb2352f79ebdf00997f35d333",
+   "question": "Refactor pager stream handling; drop text/binary branching",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/_compat.py",
+     "name": "should_strip_ansi",
+     "start": 502,
+     "end": 513
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_has_binary_buffer",
+     "start": 41,
+     "end": 46
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "__init__",
+     "start": 398,
+     "end": 400,
+     "twins": true
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "write",
+     "start": 402,
+     "end": 405
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_pager_contextmanager",
+     "start": 408,
+     "end": 436
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "get_pager_file",
+     "start": 439,
+     "end": 474
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_pipepager",
+     "start": 477,
+     "end": 584
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_tempfilepager",
+     "start": 587,
+     "end": 646
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_nullpager",
+     "start": 649,
+     "end": 666
+    }
+   ]
+  },
+  {
+   "commit": "a1de45c1aa4bd87c6516755de61b7ca52e135462",
+   "question": "more relative imports",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/_unicodefun.py",
+     "name": "_check_for_unicode_literals",
+     "start": 32,
+     "end": 52
+    },
+    {
+     "file": "src/click/testing.py",
+     "name": "isolation",
+     "start": 163,
+     "end": 277
+    }
+   ]
+  },
+  {
+   "commit": "da0a1647325677448efffd0a7649ec81edd6eb60",
+   "question": "Moved textwrap functions into a delayed import to speed up execution time if help is not needed.",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_termui_impl.py",
+     "name": "render_progress",
+     "start": 182,
+     "end": 214
+    },
+    {
+     "file": "click/formatting.py",
+     "name": "term_len",
+     "start": 8,
+     "end": 9
+    },
+    {
+     "file": "click/formatting.py",
+     "name": "_cutdown",
+     "start": 28,
+     "end": 34
+    },
+    {
+     "file": "click/formatting.py",
+     "name": "_handle_long_word",
+     "start": 36,
+     "end": 44
+    },
+    {
+     "file": "click/formatting.py",
+     "name": "extra_indent",
+     "start": 46,
+     "end": 56
+    },
+    {
+     "file": "click/formatting.py",
+     "name": "indent_only",
+     "start": 58,
+     "end": 65
+    },
+    {
+     "file": "click/formatting.py",
+     "name": "wrap_text",
+     "start": 68,
+     "end": 128
+    }
+   ]
+  },
+  {
+   "commit": "90a2973f85fffc4d8a20effb2bcdff3f394c5e62",
+   "question": "Add `context_settings` parameter to `CliRunner.invoke`",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/click/testing.py",
+     "name": "invoke",
+     "start": 626,
+     "end": 769
+    }
+   ]
+  },
+  {
+   "commit": "851ce7fc58d5ee57e3910a12094d3df986bb0ff8",
+   "question": "Pop the context after closing and not before. This",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/core.py",
+     "name": "__exit__",
+     "start": 320,
+     "end": 324
+    }
+   ]
+  },
+  {
+   "commit": "7951a73dddb1cd114004bef63703b150b4dc26e2",
+   "question": "Always work on Unicode in Python 2.. Previously there was a bug which caused some strings to remain byte strings in unittesting environments.",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/types.py",
+     "name": "convert",
+     "start": 110,
+     "end": 122,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "05f6fd0df4ecbd104eb7a229f9f185c2484dee69",
+   "question": "Always return a help record for an `Argument`",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/core.py",
+     "name": "format_arguments",
+     "start": 1312,
+     "end": 1326
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "get_help_record",
+     "start": 3806,
+     "end": 3810,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "c2a5bb011c17ef18ecb9d8f96102fc6779c32900",
+   "question": "click.confirm with default=None repeats prompt",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/click/termui.py",
+     "name": "confirm",
+     "start": 167,
+     "end": 210
+    }
+   ]
+  },
+  {
+   "commit": "271effb3d96da5575eb527216ce3552bd7628fab",
+   "question": "Add `Option.get_help_spec` to return the option's help left part. Follows up on: ,",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/core.py",
+     "name": "get_help_record",
+     "start": 3366,
+     "end": 3409,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "2fdde68324c386bd967b00ce422daa357432f7cd",
+   "question": "Cleanup. Link to PR in changelog, move implementation details to Python code, fix changed version and align `.gitignore` syntax",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/shell_completion.py",
+     "name": "format_completion",
+     "start": 423,
+     "end": 436,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "6308703c56d4e70883123c5c21a5ee54e412efe9",
+   "question": "Ignore KeyboardInterrupt while writing to pager.",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_termui_impl.py",
+     "name": "_pipepager",
+     "start": 282,
+     "end": 326
+    }
+   ]
+  },
+  {
+   "commit": "c9633645dd5f568e9ab6a1cf39df9a77b0c83ca2",
+   "question": "Use the realpath of original filename in _AtomicFile",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_compat.py",
+     "name": "open_stream",
+     "start": 438,
+     "end": 483
+    }
+   ]
+  },
+  {
+   "commit": "34723d12b1e5abe1459813ce0596535da53b55d8",
+   "question": "Fix _pipepager()/_tempfilepage() to work with multi-call binaries. Programs such as BusyBox, Toybox and Coreutils (also gzib, bzip etc) in multi-call mode derive their identity from the symlink. Resolving the symlink causes them to misbehave.",
+   "named": true,
+   "targets": [
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_pipepager",
+     "start": 411,
+     "end": 501
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_tempfilepager",
+     "start": 504,
+     "end": 546
+    }
+   ]
+  },
+  {
+   "commit": "3eb2c48e1179f6b131f9ac1b2311cd16170821d0",
+   "question": "Added tests for styling",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/termui.py",
+     "name": "style",
+     "start": 277,
+     "end": 342
+    }
+   ]
+  },
+  {
+   "commit": "6f85d26dcd50c1745e81040ed4f2b61f8bf293cf",
+   "question": "Do not trigger a `BytesWarning` under `python -bb`",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/types.py",
+     "name": "convert",
+     "start": 1099,
+     "end": 1170,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "b47b11755f45788878b7206bcbbceb4a324b9906",
+   "question": "Fixed invisible progressbars.. This",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_termui_impl.py",
+     "name": "render_progress",
+     "start": 192,
+     "end": 229
+    }
+   ]
+  },
+  {
+   "commit": "f82ee1ff81bd466493d8746a0146065c306da747",
+   "question": "getting default value doesn't perform type cast",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/core.py",
+     "name": "get_default",
+     "start": 2185,
+     "end": 2223,
+     "twins": true
+    },
+    {
+     "file": "src/click/core.py",
+     "name": "process_value",
+     "start": 2307,
+     "end": 2317
+    }
+   ]
+  },
+  {
+   "commit": "e08755d07896d9f1bb3841ed1912add26168c56b",
+   "question": "Factor build opt tables into method.",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/core.py",
+     "name": "_parse_args",
+     "start": 1382,
+     "end": 1720
+    }
+   ]
+  },
+  {
+   "commit": "7996a89c5a4ce1c451e2e1c9c5a00eb0c844d4ce",
+   "question": "Help pages no longer break a line within a hyphenated word",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/_textwrap.py",
+     "name": "_truncate_visible",
+     "start": 11,
+     "end": 35
+    },
+    {
+     "file": "src/click/_textwrap.py",
+     "name": "_handle_long_word",
+     "start": 48,
+     "end": 64
+    },
+    {
+     "file": "src/click/_textwrap.py",
+     "name": "_wrap_chunks",
+     "start": 66,
+     "end": 162
+    },
+    {
+     "file": "src/click/formatting.py",
+     "name": "wrap_text",
+     "start": 31,
+     "end": 107
+    }
+   ]
+  },
+  {
+   "commit": "299efb82e1a3d34d870129dc0c677c6efb42d811",
+   "question": "Use subprocess instead of os.system",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "pager",
+     "start": 361,
+     "end": 393
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_pipepager",
+     "start": 396,
+     "end": 443
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "_tempfilepager",
+     "start": 446,
+     "end": 464
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "get_editor",
+     "start": 490,
+     "end": 502
+    },
+    {
+     "file": "src/click/_termui_impl.py",
+     "name": "open_url",
+     "start": 574,
+     "end": 631
+    }
+   ]
+  },
+  {
+   "commit": "b38cb0e2b1372c933ea42975632ee5792cef08cf",
+   "question": "version detection works with python -m package",
+   "named": false,
+   "targets": [
+    {
+     "file": "src/click/decorators.py",
+     "name": "version_option",
+     "start": 250,
+     "end": 348
+    }
+   ]
+  },
+  {
+   "commit": "dce3b868b128618a8deff8470fe50eee438802c8",
+   "question": "Repaired incorrect call to fail function in optparse",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_optparse.py",
+     "name": "_process_short_opts",
+     "start": 463,
+     "end": 500
+    }
+   ]
+  },
+  {
+   "commit": "af627c2ec72059566614b82827253d7c300f696d",
+   "question": "Fixed text wrapping on 3.x. This",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/_textwrap.py",
+     "name": "_cutdown",
+     "start": 8,
+     "end": 14
+    }
+   ]
+  },
+  {
+   "commit": "38b3b4151e1ad3ba709f43d8b69a82db57eb402e",
+   "question": "Added support for alternative prefix chars",
+   "named": false,
+   "targets": [
+    {
+     "file": "click/core.py",
+     "name": "_parse_decls",
+     "start": 848,
+     "end": 876,
+     "twins": true
+    },
+    {
+     "file": "click/core.py",
+     "name": "_parse_decls",
+     "start": 994,
+     "end": 1004,
+     "twins": true
+    },
+    {
+     "file": "click/parser.py",
+     "name": "__init__",
+     "start": 24,
+     "end": 40,
+     "twins": true
+    },
+    {
+     "file": "click/parser.py",
+     "name": "add_option",
+     "start": 69,
+     "end": 74
+    },
+    {
+     "file": "click/parser.py",
+     "name": "_process_args_for_options",
+     "start": 96,
+     "end": 116
+    },
+    {
+     "file": "click/parser.py",
+     "name": "_process_short_opts",
+     "start": 196,
+     "end": 233
+    }
+   ]
+  }
+ ]
+}

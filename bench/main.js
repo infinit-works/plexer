@@ -37,6 +37,10 @@ const JOBS = {
         const { answerQuestions } = await import("./retrieval.js");
         return answerQuestions(project, tool, { part, parts, limit, shippedOnly });
     },
+    async offtopic({ project, tool }) {
+        const { answerOffTopic } = await import("./retrieval.js");
+        return answerOffTopic(project, tool);
+    },
     async drift({ project, part, parts, limit }) {
         const { runDrift } = await import("./drift.js");
         return runDrift(project, { part, parts, limit });
@@ -77,6 +81,7 @@ async function main() {
     if (suites.includes("retrieval")) for (const project of chosen.filter((p) => has(p, "retrieval"))) for (const tool of tools) {
         for (let part = 0; part < parts; part++) jobs.push({ suite: "retrieval", project, tool, part, parts, limit: limit.questions, shippedOnly: everyday });
     }
+    if (suites.includes("retrieval") && !everyday) for (const project of chosen.filter((p) => has(p, "retrieval"))) for (const tool of tools) jobs.push({ suite: "offtopic", project, tool });
     if (suites.includes("graph")) for (const project of chosen) for (const tool of tools) jobs.push({ suite: "graph", project, tool });
 
     const results = await pool(jobs, width);

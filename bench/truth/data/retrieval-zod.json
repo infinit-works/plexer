@@ -1,0 +1,832 @@
+{
+ "eligible": 419,
+ "questions": [
+  {
+   "commit": "aedcc06eb953c47efb1e7e089cafffd756eb9ba4",
+   "question": "Make object masking methods strict",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/mini/schemas.ts",
+     "name": "pick",
+     "start": 912,
+     "end": 917
+    },
+    {
+     "file": "packages/zod/src/v4/mini/schemas.ts",
+     "name": "omit",
+     "start": 922,
+     "end": 927
+    }
+   ]
+  },
+  {
+   "commit": "41e286c2a1233a3b088d2d2608f2209536b73aea",
+   "question": "stop shared nodes from doubling the issue count per level. A repeat visit replays the issues its first visit recorded, so a failing node reached through n levels of shared references produced 2^n issues and ran out of memory around 20 to 40 levels. A visit that recorded more than 100 issues now keeps one for its repeat visits, an aborting one if any so a parent still skips its checks. Smaller shared nodes report at every path as before.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/memoizer.ts",
+     "name": "record",
+     "start": 48,
+     "end": 56
+    }
+   ]
+  },
+  {
+   "commit": "d3389cbfa1888ac45634a185d4aaa2df7de0aef5",
+   "question": "change if in else to else if",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "runChecks",
+     "start": 202,
+     "end": 245
+    }
+   ]
+  },
+  {
+   "commit": "1bd44af56281dc2908f17b4625076a892b4b7f83",
+   "question": "stop the memoizer copying every issue below each recursive node. The memoizer cached each container's result with a full copy of its issues, paths included, so a recursive schema stored every issue below each node again at every level: memory grew with the cube of the depth. A 15 KB reply chain with 2000 failing leaves at the bottom of an 800-deep `next` chain held ~5 GB and crashed Node at its default heap.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/memoizer.ts",
+     "name": "cloneIssues",
+     "start": 37,
+     "end": 39
+    },
+    {
+     "file": "packages/zod/src/v4/core/memoizer.ts",
+     "name": "wrapped",
+     "start": 252,
+     "end": 314,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "508e3065ca2debf43a2a8c27845ab7c7d4fe3bb0",
+   "question": "Fix type inference in ZodMiniType check method",
+   "named": false,
+   "targets": [
+    {
+     "file": "play.ts",
+     "name": "uri",
+     "start": 14,
+     "end": 14
+    }
+   ]
+  },
+  {
+   "commit": "d40c329910436e528d3c26cb1b9179e05abebf05",
+   "question": "unwind the memoizer's stack when a parse throws",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/memoizer.ts",
+     "name": "wrapped",
+     "start": 356,
+     "end": 451,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "1e099241d9fa2dd2f029dd43a8488ba5ceae1f4e",
+   "question": "list null in nullable enums in openapi-3.0 output. OpenAPI 3.0.3's `nullable` only widens a `type` in the same Schema Object, and every other keyword still applies. So `User.nullable()` emitted `nullable` beside an `allOf` holding the `$ref`, and `z.enum([...]).nullable()` emitted an `enum` without `null`; a conformant validator rejected null for both while Zod accepted it.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "literalProcessor",
+     "start": 295,
+     "end": 336
+    },
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "nullableProcessor",
+     "start": 729,
+     "end": 739
+    },
+    {
+     "file": "packages/zod/src/v4/core/to-json-schema.ts",
+     "name": "flattenRef",
+     "start": 576,
+     "end": 654
+    }
+   ]
+  },
+  {
+   "commit": "19c40d2072288b4cafec851e9d056a72a88e5973",
+   "question": "copy a path a transform pushes before any receiver prefixes it. Receivers prefix issue paths in place since , so a transform, preprocess function or codec that pushed a raw issue with a path it reuses had that array grow on every parse: [\"k\"] became [\"a\", \"k\"] and then [\"a\", \"a\", \"k\"]. The object JIT copied the path before , so sync parses, z.compile and decode regressed; async parses, jitless and zod/mini already grew on 4.6.7.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handleCodecTxResult",
+     "start": 4570,
+     "end": 4578
+    }
+   ]
+  },
+  {
+   "commit": "2e1f2b414f13fe85c86007cb6bfb30e02a52b3c6",
+   "question": "drop the superseded lazy-install helpers. `installLazyMethods` and `installLazyProps` had no callers anywhere — their own doc comments said `$constructor`'s `proto` parameter superseded them — and neither did the two types that existed only for their signatures. `defineCached` was left with exactly one caller, so it folds into `installLazyProp`, and its `key !== \"~standard\"` default goes with it: nothing reaches `defineCached` through that path, since `~standard` installs through a prototype getter, and both live call sites pass `enumerable` explicitly. The parameter is now required.",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "defineCached",
+     "start": 1111,
+     "end": 1129
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "get",
+     "start": 1116,
+     "end": 1124,
+     "twins": true
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "set",
+     "start": 1125,
+     "end": 1127,
+     "twins": true
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "installLazyMethods",
+     "start": 1157,
+     "end": 1165
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "installLazyProps",
+     "start": 1168,
+     "end": 1175
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "installLazyProp",
+     "start": 1236,
+     "end": 1239
+    }
+   ]
+  },
+  {
+   "commit": "3a49696865f3347a70852b544b0274692a00ad15",
+   "question": "make record input keys optional when the value can fill them. An exhaustive record runs its value schema against every declared key, so a value that accepts an absent slot — a default, a prefault, an optional — already fills the missing key at parse time. The input type said otherwise, requiring every key, and `toJSONSchema(..., { io: \"input\" })` emitted the full `required` list to match. `z.object()` has always inferred these keys as optional.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "recordProcessor",
+     "start": 451,
+     "end": 496
+    }
+   ]
+  },
+  {
+   "commit": "87ffeb0f50d21881f64ed8926a5df8df6ff355e2",
+   "question": "an absent key on the middle rung supplies nothing. The optin ladder defines \"optional\" as \"the container may omit it; nothing is supplied in its place\". An absent key whose schema declares that rung was still assigned whatever the schema made of `undefined`, so `z.object({ a: z.coerce.string().exactOptional() }).parse({})` returned `{ a: \"undefined\" }`.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/compile.ts",
+     "name": "generateObjectCheck",
+     "start": 1011,
+     "end": 1133
+    },
+    {
+     "file": "packages/zod/src/v4/core/compile.ts",
+     "name": "generateTupleCheck",
+     "start": 1461,
+     "end": 1537
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handlePropertyResult",
+     "start": 1862,
+     "end": 1898
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handleCatchall",
+     "start": 1968,
+     "end": 2018
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "generateFastpass",
+     "start": 2120,
+     "end": 2217
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handleTupleResults",
+     "start": 2961,
+     "end": 2996
+    }
+   ]
+  },
+  {
+   "commit": "db9653efdfcbb54ef76a3f785ca9287c30422dea",
+   "question": "Disallow unsound pick/omit on object schemas with refinements. Add runtime checks in pick() and omit() to detect refinements and throw descriptive errors when present. This prevents silent loss of validation logic that occurs when refinements are discarded.",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "pick",
+     "start": 593,
+     "end": 614
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "omit",
+     "start": 616,
+     "end": 637
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "safeExtend",
+     "start": 661,
+     "end": 675
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "partial",
+     "start": 693,
+     "end": 736
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "required",
+     "start": 738,
+     "end": 777
+    }
+   ]
+  },
+  {
+   "commit": "c2f7775808bd38e051850ec347005529f786f5d5",
+   "question": "fail an intersection whose operand stopped at a rejected key. When a record rejected a key inside `z.intersection`, its `.pipe()` or `.refine()` never ran, and the intersection then dropped the key's issue because the other side accepted the key. The input passed without the pipe or refinement ever seeing it.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "runChecks",
+     "start": 233,
+     "end": 279
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "pushUnionIssues",
+     "start": 2507,
+     "end": 2542
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handleIntersectionResults",
+     "start": 2956,
+     "end": 3021
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handlePipeResult",
+     "start": 4534,
+     "end": 4542
+    }
+   ]
+  },
+  {
+   "commit": "757f0b0f5217e0e7125478cd91af1e2c0cd21aa9",
+   "question": "apply util.Writeable<T> in strictObject/looseObject for shape display parity. z.object() wraps its shape in util.Writeable<T> to strip readonly modifiers from the displayed shape (e.g. for getter-defined keys used in recursive schemas, or shapes built from `as const`). z.strictObject() and z.looseObject() were missed by that change and surfaced `readonly` modifiers in tooltips for identical input.",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "strictObject",
+     "start": 1322,
+     "end": 1332
+    },
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "looseObject",
+     "start": 1336,
+     "end": 1346
+    }
+   ]
+  },
+  {
+   "commit": "3c9ca1d9bdc3c08939f2aa099158ee552c70ef80",
+   "question": "emit a root $ref when the root schema has an id. A schema carrying `meta({ id })` was hoisted into $defs everywhere except at the root, where the id was silently dropped. The root is now extracted like any other, so `z.toJSONSchema(User)` emits `{ \"$ref\": \"#/$defs/User\", \"$defs\": { … } }`.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/to-json-schema.ts",
+     "name": "makeURI",
+     "start": 320,
+     "end": 349
+    },
+    {
+     "file": "packages/zod/src/v4/core/to-json-schema.ts",
+     "name": "finalize",
+     "start": 433,
+     "end": 597
+    }
+   ]
+  },
+  {
+   "commit": "7f87df1e8ae61679ed9dc3ba223572ce3d7bc716",
+   "question": "remove unnecessary type assertions",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/from-json-schema.ts",
+     "name": "convertBaseSchema",
+     "start": 146,
+     "end": 539
+    },
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "string",
+     "start": 431,
+     "end": 433
+    },
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "number",
+     "start": 877,
+     "end": 879
+    },
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "boolean",
+     "start": 932,
+     "end": 934
+    },
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "bigint",
+     "start": 983,
+     "end": 985
+    },
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "nativeEnum",
+     "start": 1701,
+     "end": 1707
+    }
+   ]
+  },
+  {
+   "commit": "b53e53ccb3941bd3c8c651b4b1dcf1b5484726b0",
+   "question": "use exact flag in English locale too_small/too_big messages. The exact branch varies only the comparator, so it belongs in the same ternary as inclusive rather than in a duplicated pair of returns. Output is unchanged; the existing snapshots pass as-is.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/locales/en.ts",
+     "name": "error",
+     "start": 5,
+     "end": 128
+    }
+   ]
+  },
+  {
+   "commit": "9446b5cc14c5bf137790f1f66abf602044871223",
+   "question": "preserve undefined prefault outputs and object keys",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/compile.ts",
+     "name": "generateObjectCheck",
+     "start": 1179,
+     "end": 1333
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handlePropertyResult",
+     "start": 1951,
+     "end": 1992
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "generateFastpass",
+     "start": 2231,
+     "end": 2334
+    },
+    {
+     "file": "packages/zod/src/v4/mini/schemas.ts",
+     "name": "prefault",
+     "start": 1598,
+     "end": 1609
+    }
+   ]
+  },
+  {
+   "commit": "fa338a3b885e6f8aeefc439b50982132ec0af1b5",
+   "question": "JSON schema min/max intersection for draft-04 and openapi-3.0. When both minimum and exclusiveMinimum exist (e.g., from .int().positive()), the conversion now picks the more restrictive constraint. Previously, the inclusive minimum would overwrite the exclusive one, producing incorrect output like `minimum: -9007199254740991` instead of `minimum: 0`.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "numberProcessor",
+     "start": 62,
+     "end": 101
+    },
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "arrayProcessor",
+     "start": 281,
+     "end": 290
+    }
+   ]
+  },
+  {
+   "commit": "291c1ca9864570e68a6c104d869de467f665da86",
+   "question": "Add should-build script",
+   "named": false,
+   "targets": [
+    {
+     "file": "play.ts",
+     "name": "foo",
+     "start": 5,
+     "end": 19
+    },
+    {
+     "file": "play.ts",
+     "name": "makeSchema",
+     "start": 21,
+     "end": 34
+    }
+   ]
+  },
+  {
+   "commit": "2849df8907b011ab056d67ae8e3d27577ac4ed3e",
+   "question": "improve Dutch (nl) localization. - Add missing 'verb' property to Sizable object for consistency with other locales - Fix error messages: 'Te lang/Te kort' -> 'Te groot/Te klein' to properly match English 'Too big/Too small' - Update error message structure to use verb property correctly - Add comprehensive test coverage for Dutch locale",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/locales/nl.ts",
+     "name": "error",
+     "start": 5,
+     "end": 120
+    },
+    {
+     "file": "packages/zod/src/v4/locales/nl.ts",
+     "name": "getSizing",
+     "start": 13,
+     "end": 15
+    }
+   ]
+  },
+  {
+   "commit": "d941e959d0f537a4a9e650c1eb15b3c771318009",
+   "question": "merge each pair of intersection outputs once, keeping cycles and shared nodes. tracked only the pairs open on the current path, so a node shared by two paths was merged once per path. On a cyclic graph whose nodes also share a child that is exponential (20 nodes took over a second), as it was for shared nodes before 4.5. The scan of open pairs was also linear in depth at every level.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "mergeValues",
+     "start": 2896,
+     "end": 2940
+    }
+   ]
+  },
+  {
+   "commit": "fef16cba0cf6668eb25ecc32fdfe2ce0a46f6f80",
+   "question": "omit internal format names for includes/startsWith/endsWith in toJSONSchema",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "string_format",
+     "start": 95,
+     "end": 100
+    },
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "aggregateChecks",
+     "start": 104,
+     "end": 127
+    }
+   ]
+  },
+  {
+   "commit": "78b523f0e81c0f19939cd8ffeb945ebca76d1d2f",
+   "question": "keep preprocess object properties required in input mode. `z.preprocess(fn, inner)` builds a pipe whose `in` is a transform. A bare transform reports `optin: \"optional\"` (needed so the preprocessor still runs on absent keys at parse time), and ZodPipe inherits `optin` from its `in`, so the object processor marked preprocessed properties as not-required in `toJSONSchema(..., { io: \"input\" })` — a regression since v4.4.3 .",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "objectProcessor",
+     "start": 266,
+     "end": 316
+    }
+   ]
+  },
+  {
+   "commit": "3a2080512f4bb43b22879968856d987aaccf6125",
+   "question": "match z.templateLiteral with string parts in linear time. A template literal compiled to one regex, and each unbounded string part became `[\\s\\S]*`. Two of them around a literal backtracked polynomially on a failing input: `${string}@${string}.${string}` took ~0.7 s on 20 KB, and `${string}-${string}-${string}!` took ~2 min on 5 KB.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/compile.ts",
+     "name": "generateTemplateLiteralCheck",
+     "start": 2151,
+     "end": 2162
+    }
+   ]
+  },
+  {
+   "commit": "69be843f4864a6c320fb02a4f58f0e700526553c",
+   "question": "stop the object JIT fastpass keeping a swallowed issue's value. The `optin`/`optout`-optional codegen branch suppressed the issue on an absent key but still ran the assignment, so a value written by a failing check landed in a successful result:",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "generateFastpass",
+     "start": 2059,
+     "end": 2162
+    }
+   ]
+  },
+  {
+   "commit": "81e631457e191330e2d8e7d1960202a7244a4de6",
+   "question": "reject prototype keys in z.hash and restore the built hostname check. Follow-up to . The hash lookup table inherits from Object.prototype, so `z.hash(\"_\", { enc: \"proto__\" })` built a schema that threw a TypeError on parse instead of rejecting the format. Check own keys.",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "hash",
+     "start": 1097,
+     "end": 1127
+    },
+    {
+     "file": "packages/zod/src/v4/mini/schemas.ts",
+     "name": "hash",
+     "start": 583,
+     "end": 614
+    }
+   ]
+  },
+  {
+   "commit": "9a5d3c65dac56e310db159b033451d8c96d2a70e",
+   "question": "Improve metadata tracking across child-parent relationships",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "fileProcessor",
+     "start": 221,
+     "end": 245
+    },
+    {
+     "file": "packages/zod/src/v4/core/to-json-schema.ts",
+     "name": "process",
+     "start": 138,
+     "end": 212
+    },
+    {
+     "file": "packages/zod/src/v4/core/to-json-schema.ts",
+     "name": "finalize",
+     "start": 356,
+     "end": 472
+    },
+    {
+     "file": "packages/zod/src/v4/core/to-json-schema.ts",
+     "name": "flattenRef",
+     "start": 368,
+     "end": 403
+    }
+   ]
+  },
+  {
+   "commit": "573fcb75f7e08e8789cb9a1dbfa3a6128232d4af",
+   "question": "use own-property semantics in every error-tree walker. The path walkers built their tree with `curr[el] = curr[el] || {...}`, so a path segment naming an inherited member resolved to the prototype instead of creating a node. For \"toString\" or \"constructor\" the walker then threw; for \"__proto__\" it rebound onto Object.prototype and wrote there.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v3/ZodError.ts",
+     "name": "processError",
+     "start": 224,
+     "end": 260
+    },
+    {
+     "file": "packages/zod/src/v4/core/errors.ts",
+     "name": "flattenError",
+     "start": 265,
+     "end": 277
+    },
+    {
+     "file": "packages/zod/src/v4/core/errors.ts",
+     "name": "processError",
+     "start": 295,
+     "end": 327,
+     "twins": true
+    },
+    {
+     "file": "packages/zod/src/v4/core/errors.ts",
+     "name": "processError",
+     "start": 349,
+     "end": 389,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "d4108872383318e67c372eb7316244154ccda19b",
+   "question": "correct the date/time format keywords in both JSON Schema directions. JSON Schema's `time` format is RFC 3339 `full-time` — seconds mandatory, `Z` or a numeric offset mandatory. `z.iso.time()` is `partial-time`, so the mapping was inverted at every point:",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/from-json-schema.ts",
+     "name": "convertBaseSchema",
+     "start": 196,
+     "end": 593
+    },
+    {
+     "file": "packages/zod/src/v4/core/json-schema-processors.ts",
+     "name": "stringProcessor",
+     "start": 30,
+     "end": 62
+    }
+   ]
+  },
+  {
+   "commit": "73bacbbb6b83b49b679e141f73f2fd915a514911",
+   "question": "drop redundant inclusive bound for draft-04 exclusive ranges. In draft-04 `exclusiveMinimum: true` makes the sibling `minimum` exclusive rather than an independent bound, so the converter emitted one check more than the source schema declares: `.min(5)` alongside `.gt(5)`.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/from-json-schema.ts",
+     "name": "convertBaseSchema",
+     "start": 196,
+     "end": 591
+    }
+   ]
+  },
+  {
+   "commit": "a4a049bf88bbcf442c0e3ad3028ca7bd2398297f",
+   "question": "reconcile intersection keys in linear time. An intersection matched the keys both sides output, and the keys both sides rejected, by scanning a key list once per key. Its cost grew with the square of the input's key count: two records over 40k keys took ~0.9 s and two strict objects ~1.7 s, against ~12 ms for one record. Both now take one lookup per key. The merged value and the reported issues are unchanged, and the compiled path shares the same merge.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "mergeValues",
+     "start": 2859,
+     "end": 2917
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handleIntersectionResults",
+     "start": 2919,
+     "end": 2971
+    },
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "collect",
+     "start": 2925,
+     "end": 2942
+    }
+   ]
+  },
+  {
+   "commit": "28e1ebd89d26147bacb164af988da6ed6de738d4",
+   "question": "measure string length in Unicode code points. `.min()`, `.max()` and `.length()` counted UTF-16 code units, so `z.string().max(5)` rejected five emoji and `z.string().min(5)` accepted three. Every non-JS consumer of a length bound — Postgres, MySQL, Go, Python, and JSON Schema's own `maxLength` that `z.toJSONSchema()` emits — counts code points, and the docs already said \"characters\".",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/compile.ts",
+     "name": "generateChecks",
+     "start": 302,
+     "end": 376
+    }
+   ]
+  },
+  {
+   "commit": "cede2c63739a5823d6aa5093d291e9a111da943d",
+   "question": "reject tuple holes before required defaults",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "handleTupleResults",
+     "start": 2759,
+     "end": 2798
+    }
+   ]
+  },
+  {
+   "commit": "456af1ea1324c6278a463d15bc24934d79776b40",
+   "question": "Support metadata in `z.fromJSONSchema()`. Added validation keywords (uniqueItems, contains, minContains, maxContains, minProperties, maxProperties), core schema keywords ($id, id, $comment, $anchor, $vocabulary, $dynamicRef, $dynamicAnchor), and content keywords (contentEncoding, contentMediaType, contentSchema) to RECOGNIZED_KEYS.",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/from-json-schema.ts",
+     "name": "convertSchema",
+     "start": 465,
+     "end": 514
+    },
+    {
+     "file": "packages/zod/src/v4/classic/from-json-schema.ts",
+     "name": "fromJSONSchema",
+     "start": 518,
+     "end": 536
+    }
+   ]
+  },
+  {
+   "commit": "87cf0f93cd0f34bdc69f11c9377568e6812841c4",
+   "question": "normalize input via JSON round-trip. `fromJSONSchema` previously stack-overflowed on cyclic JS object inputs (e.g. dereferenced JSON Schemas where `$ref` strings have been replaced with live object references) and on inputs with infinite-loop-on-access getters or Proxies. JSON Schema is JSON, and JSON has no cycles — these inputs are off-spec.",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/from-json-schema.ts",
+     "name": "fromJSONSchema",
+     "start": 629,
+     "end": 648
+    }
+   ]
+  },
+  {
+   "commit": "c9ec89e0025775eabc1528a311ad1c0e8b2051b9",
+   "question": "drop the seal and the per-key WeakSet from the lazy internals. restored two behaviours with two mechanisms: a $constructor-level seal, so a derived constructor could replace what its base installed on the shared prototype, and a WeakSet per key to break recursive reads. Both cost bundle size, which lands hardest on zod/mini.",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/core.ts",
+     "name": "export",
+     "start": 24,
+     "end": 110
+    },
+    {
+     "file": "packages/zod/src/v4/core/core.ts",
+     "name": "_",
+     "start": 77,
+     "end": 99
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "defineLazyInternal",
+     "start": 1072,
+     "end": 1108
+    },
+    {
+     "file": "packages/zod/src/v4/core/util.ts",
+     "name": "get",
+     "start": 1085,
+     "end": 1103,
+     "twins": true
+    }
+   ]
+  },
+  {
+   "commit": "937f73c90cac90bd3b99b12c792c289b50416510",
+   "question": "Fix tsconfig issue in bench",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/core/schemas.ts",
+     "name": "generateFastpass",
+     "start": 1892,
+     "end": 1937
+    }
+   ]
+  },
+  {
+   "commit": "3cd45ebcbcf06a3f16e702a010074dfceca3ea50",
+   "question": "fix (v4) : adds strict validation to httpUrl(). - Move /^https?$/ to regexes.httpProtocol shared constant - Compare def.protocol.source exactly against the constant - Only enforce :// check when normalize is off",
+   "named": true,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/classic/schemas.ts",
+     "name": "httpUrl",
+     "start": 517,
+     "end": 523
+    },
+    {
+     "file": "packages/zod/src/v4/mini/schemas.ts",
+     "name": "httpUrl",
+     "start": 201,
+     "end": 207
+    }
+   ]
+  },
+  {
+   "commit": "06666fe222b68de831a772e8b062d2f40b4a608f",
+   "question": "remove hyphen in \"non-optionnel\"",
+   "named": false,
+   "targets": [
+    {
+     "file": "packages/zod/src/v4/locales/fr.ts",
+     "name": "error",
+     "start": 5,
+     "end": 127
+    }
+   ]
+  }
+ ]
+}

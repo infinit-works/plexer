@@ -1,0 +1,178 @@
+[
+ {
+  "project": "chi",
+  "commit": "a13852e080eae0ce6855d94aaab2a3e0ce92f23b",
+  "prompt": "make RouteHeaders selection deterministic. HeaderRouter.Handler ranged over the header map, so a request matching more than one header picked its handler from Go's randomized map order. Collect the header names and visit them in sorted order instead.",
+  "tests": [
+   "middleware/route_headers_test.go"
+  ],
+  "files": [
+   "middleware/route_headers.go"
+  ]
+ },
+ {
+  "project": "chi",
+  "commit": "26b9ddf137b09e5e9a470df9d4a1d7a5e923be98",
+  "prompt": "Fix RouteHeaders middleware to handle Host header correctly. Go's http server promotes the Host header to r.Host and removes it from the Header map. This means r.Header.Get(\"Host\") always returns empty.",
+  "tests": [
+   "middleware/route_headers_test.go"
+  ],
+  "files": [
+   "middleware/route_headers.go"
+  ]
+ },
+ {
+  "project": "flask",
+  "commit": "fb54159861708558b5f5658ebdc14709d984361c",
+  "prompt": "fix key list ordering. The `itsdangerous` serializer interface[1] expects keys to be provided with the oldest key at index zero and the active signing key at the end of the list.",
+  "tests": [
+   "tests/test_basic.py"
+  ],
+  "files": [
+   "src/flask/sessions.py"
+  ]
+ },
+ {
+  "project": "flask",
+  "commit": "438edcdf01c392619449a6bdbb18f6cf72ef7bb9",
+  "prompt": "Allow self as an argument to url_for. This makes the Flask.url_for self argument positional only (Flask supports Python 3.8+) thereby restoring the ability to pass self as a value argument to url_for.",
+  "tests": [
+   "tests/test_helpers.py"
+  ],
+  "files": [
+   "src/flask/app.py"
+  ]
+ },
+ {
+  "project": "ripgrep",
+  "commit": "f831189dc54701fe93dd8764de2c28723e744293",
+  "prompt": "add --in/--in0 flags for reading file paths. Adds `--in` and `--in0` command-line options, which read files or directories to be searched from their arguments, as if they were specified on the command line. The value `-` means the list of files should be read from stdin.",
+  "tests": [
+   "tests/input.rs",
+   "tests/tests.rs",
+   "tests/util.rs"
+  ],
+  "files": [
+   "crates/core/flags/defs.rs",
+   "crates/core/flags/hiargs.rs",
+   "crates/core/flags/lowargs.rs",
+   "crates/core/flags/parse.rs"
+  ]
+ },
+ {
+  "project": "ripgrep",
+  "commit": "5302ffaeb2d8b582603f5c88bf352d4c631cf684",
+  "prompt": "add `--max-bytes` flag to limit bytes per file",
+  "tests": [
+   "tests/max_bytes.rs",
+   "tests/tests.rs",
+   "tests/util.rs"
+  ],
+  "files": [
+   "crates/core/flags/defs.rs",
+   "crates/core/flags/hiargs.rs",
+   "crates/core/flags/lowargs.rs",
+   "crates/searcher/src/searcher/mod.rs"
+  ]
+ },
+ {
+  "project": "ripgrep",
+  "commit": "b610d1cb1506feab33459c5853e4c0d0cb16a6e2",
+  "prompt": "fix global gitignore bug that arises with absolute paths. The `ignore` crate currently handles two different kinds of \"global\" and gitignores passed in via `WalkBuilder::add_ignore` (corresponding to ripgrep's `--ignore-file` flag).",
+  "tests": [
+   "tests/regression.rs"
+  ],
+  "files": [
+   "crates/core/flags/hiargs.rs",
+   "crates/ignore/src/dir.rs",
+   "crates/ignore/src/gitignore.rs",
+   "crates/ignore/src/walk.rs"
+  ]
+ },
+ {
+  "project": "hono",
+  "commit": "d07b2c1272493a79f569091d250fee24a36b576d",
+  "prompt": "reject an optional parameter right after a wildcard. `/files/*/:name?` was registered as `/files/*` and `/files/*/:name`. The first route turns the one-segment wildcard into a trailing one, so it matched `/files`, `/files/a/` and `/files/a/b/c` as well, and some routers ran the handler twice for `/files/a/b`. Throw UnsupportedPathError in checkOptionalParameter and in PatternRouter, which expands optional parameters by itself.",
+  "tests": [
+   "src/router/common.case.test.ts",
+   "src/router/utils.test.ts",
+   "src/utils/url.test.ts"
+  ],
+  "files": [
+   "src/router/linear-router/router.ts",
+   "src/router/pattern-router/router.ts",
+   "src/router/reg-exp-router/router.ts",
+   "src/router/trie-router/router.ts",
+   "src/router/utils.ts",
+   "src/utils/url.ts"
+  ]
+ },
+ {
+  "project": "hono",
+  "commit": "009db6b3a8ad5959e6e09a09cd0526e8056fcf75",
+  "prompt": "correct wildcard middleware coverage. `Node.insert` collects the key of every node it passes, and `Trie.paths` registers static paths too, with index -1 as the terminal node does. Nothing reads the keys yet.",
+  "tests": [
+   "src/router/common.case.test.ts",
+   "src/router/linear-router/router.test.ts",
+   "src/router/reg-exp-router/prepared-router.test.ts",
+   "src/router/reg-exp-router/router.test.ts"
+  ],
+  "files": [
+   "src/router/linear-router/router.ts",
+   "src/router/reg-exp-router/node.ts",
+   "src/router/reg-exp-router/prepared-router.ts",
+   "src/router/reg-exp-router/router.ts",
+   "src/router/reg-exp-router/trie.ts",
+   "src/router/trie-router/node.ts"
+  ]
+ },
+ {
+  "project": "hono",
+  "commit": "81909bed19701b06a14bd631433ad7ef7d392944",
+  "prompt": "do not write through a file symlink that points outside the output directory",
+  "tests": [
+   "src/helper/ssg/ssg.test.tsx"
+  ],
+  "files": [
+   "adapters/ant/src/ssg.ts",
+   "adapters/bun/src/ssg.ts",
+   "adapters/deno/src/deno.d.ts",
+   "adapters/deno/src/ssg.ts",
+   "src/helper/ssg/ssg.ts"
+  ]
+ },
+ {
+  "project": "hono",
+  "commit": "64d4cd2234af8d6fffec31f94d67720017ce386b",
+  "prompt": "keep a leading UTF-8 BOM in a text body",
+  "tests": [
+   "adapters/aws-lambda/src/handler.test.ts",
+   "adapters/lambda-edge/src/handler.test.ts",
+   "src/adapter/aws-lambda/handler.test.ts",
+   "src/adapter/lambda-edge/handler.test.ts"
+  ],
+  "files": [
+   "adapters/aws-lambda/src/handler.ts",
+   "adapters/lambda-edge/src/handler.ts",
+   "src/adapter/aws-lambda/handler.ts",
+   "src/adapter/lambda-edge/handler.ts"
+  ]
+ },
+ {
+  "project": "hono",
+  "commit": "b982c0292eefe44e1c898acc3952ec5bb80a30f4",
+  "prompt": "Merge commit from fork. Preserve percent escapes during fallback decoding and prevent malformed escapes from changing meaning after URL serialization, while keeping stable paths such as /100% unchanged.",
+  "tests": [
+   "src/hono.test.ts",
+   "src/middleware/mount/index.test.ts",
+   "src/utils/mount.test.ts",
+   "src/utils/url.test.ts"
+  ],
+  "files": [
+   "src/hono-base.ts",
+   "src/middleware/mount/index.ts",
+   "src/utils/mount.ts",
+   "src/utils/url.ts"
+  ]
+ }
+]

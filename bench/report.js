@@ -40,6 +40,11 @@ function retrievalTable(jobs) {
     return out.join("\n\n");
 }
 
+function offTopicTable(jobs) {
+    const rows = unique(jobs.map((j) => j.tool)).map((tool) => { const all = jobs.filter((j) => j.tool === tool).flatMap((j) => j.result); return [tool, `${all.filter((r) => !r.named).length} of ${all.length}`, mean(all.map((r) => r.named)).toFixed(1), `${(mean(all.map((r) => r.bytes)) / 1024).toFixed(1)} KB`]; });
+    return `### Retrieval: requests that have nothing to do with the project\n\n${table(["tool", "named no code", "code files named", "answer size"], rows)}`;
+}
+
 function driftTables(jobs) {
     const rows = jobs.flatMap((j) => j.result.map((row) => ({ ...row, project: j.project }))), projects = unique(jobs.map((j) => j.project));
     const fields = { claimed: "Plexer's explicit warnings", linked: "Plexer, any file it lists", search: "search for names no longer declared" };
@@ -68,6 +73,7 @@ export function renderReport(results, { seconds, sealed }) {
     const spent = unique(results.map((job) => job.suite)).map((suite) => `${suite} ${of(suite).reduce((sum, job) => sum + job.seconds, 0)} s`).join(", ");
     if (of("graph").length) parts.push(graphTables(of("graph")));
     if (of("retrieval").length) parts.push(retrievalTable(of("retrieval")));
+    if (of("offtopic").length) parts.push(offTopicTable(of("offtopic")));
     if (of("drift").length) parts.push(driftTables(of("drift")));
     if (of("speed").length) parts.push(speedTable(of("speed")));
     return `${sealed ? "Sealed projects." : "Tuning projects."} ${seconds} s (all processes together: ${spent}).\n\n${parts.join("\n\n")}\n`;
