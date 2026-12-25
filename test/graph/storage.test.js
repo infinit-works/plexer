@@ -6,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { buildGraph, checkGraph, Plexer, resolveSymbol } from "../../src/index.js";
 import { invalidateGraphCaches, loadGraphCached, statOf } from "../../src/context/graph-store.js";
-import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, deleteAskEmbeddingsByNodeIds, dequantizeInt8ToFloat32, encodeSitesBlob, flushWiringJsonIfDirty, getAllAskEmbeddings, getAskEmbedding, getAskEmbeddingsByNodeIds, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, listHealthRuns, openSqliteStore, prepareArrayStmt, prepareStmt, quantizeFloat32ToInt8, queryAstShingles, queryEdgesBySourcePathFromSqlite, queryIncomingEdgesFromSqlite, queryNodesByIdsFromSqlite, queryNodesByPathFromSqlite, queryOutgoingEdgesFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, upsertAskEmbedding, upsertAskEmbeddingsBatch, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, encodeSitesBlob, flushWiringJsonIfDirty, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, listHealthRuns, openSqliteStore, prepareArrayStmt, prepareStmt, queryAstShingles, queryEdgesBySourcePathFromSqlite, queryIncomingEdgesFromSqlite, queryNodesByIdsFromSqlite, queryNodesByPathFromSqlite, queryOutgoingEdgesFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
 import { analyzeGitHistoryUnified, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { extractFile, warmDepthGrammars } from "../../src/graph/extract.js";
@@ -25,7 +25,7 @@ import { ensureFreshChildren, refreshNote } from "../../src/graph/refresh.js";
 import { resolveEdges } from "../../src/graph/resolve.js";
 import { isSecretFile, isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
 import { CACHE_DIR, contextDirFor, isSensitivePath as isSensitivePathFromPaths, SENSITIVE_DIR_SEGMENTS } from "../../src/util/paths.js";
-import { ask, buildAskEmbeddingsSync, formatAsk } from "../../src/ask/ask.js";
+import { ask, formatAsk } from "../../src/ask/ask.js";
 import { poolReadBlocksToBudget, readSpans } from "../../src/ask/read-spans.js";
 import { buildSearchIndex } from "../../src/ask/build-index.js";
 import * as contractFacts from "../../src/graph/contract-facts.js";
@@ -66,8 +66,8 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.equal(stores[2].closed, true);
         assert.equal(stores[14].closed, false);
 
-        // Verify v1, v2, and v3 schemas get dropped and recreated cleanly as v4 on open
-        for (const legacyVer of ["1", "2", "3"]) {
+        // Older schemas are dropped and recreated on open
+        for (const legacyVer of ["1", "2", "3", "7"]) {
             const upgradeDir = makeTempDir(`sqlite-v${legacyVer}-upgrade-`);
             mkdirSync(join(upgradeDir, ".cache"), { recursive: true });
             const oldPath = sqliteStorePath(upgradeDir);
@@ -75,6 +75,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
             rawDb.exec(
                 `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);` +
                 `CREATE TABLE graph_edges (source TEXT NOT NULL, target TEXT NOT NULL, relation TEXT NOT NULL, confidence TEXT, weight REAL, data_json TEXT, PRIMARY KEY (source, target, relation));` +
+                `CREATE TABLE ask_embeddings (node_id TEXT PRIMARY KEY, vector BLOB NOT NULL);` +
                 `INSERT INTO meta VALUES ('schema_version', '${legacyVer}'), ('stale_key', 'old');`,
             );
             rawDb.close();
@@ -85,11 +86,9 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
             assert.equal(verRow?.value, String(SQLITE_SCHEMA_VERSION), `schema v${legacyVer} must auto-upgrade`);
             assert.equal(staleRow, undefined, `stale metadata from v${legacyVer} must be wiped on rebuild`);
 
-            // Verify v4 columns and ask_embeddings table exist on rebuilt DB
             const edgeCols = upgraded.db.prepare("PRAGMA table_info(graph_edges)").all().map((c) => c.name);
             assert.ok(edgeCols.includes("sites_blob"), "v4 graph_edges must include sites_blob");
-            const embCols = upgraded.db.prepare("PRAGMA table_info(ask_embeddings)").all().map((c) => c.name);
-            assert.ok(embCols.includes("vector") && embCols.includes("scale") && embCols.includes("model") && embCols.includes("dim"));
+            assert.equal(prepareStmt(upgraded, "SELECT name FROM sqlite_master WHERE name = 'ask_embeddings'").get(), undefined, "vectors of the removed semantic search must be dropped");
         }
 
         // Verify full buildGraph auto-rebuilds a repo containing a legacy v3 index.sqlite without crashing
@@ -114,7 +113,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.equal(existsSync(join(staleV3Repo, "plexer", ".graph", "wiring.json")), true);
         assert.equal(flushWiringJsonIfDirty(join(staleV3Repo, "plexer")), false, "flushWiringJsonIfDirty is a no-op once clean");
 
-        // Verify v4 richer edge fields (sites, confidence defaults, all 11 relations), targeted queries & ask_embeddings
+        // Verify v4 richer edge fields (sites, confidence defaults, all 11 relations) and targeted queries
         const v4Dir = makeTempDir("sqlite-v4-features-");
         const v4Store = openSqliteStore(v4Dir, { create: true });
         const sampleGraph = {
@@ -147,28 +146,6 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.equal(queryEdgesBySourcePathFromSqlite(v4Store, "src/a.ts").length, 3);
         assert.equal(queryIncomingEdgesFromSqlite(v4Store, ["src/b.ts#Callee"], ["calls"]).length, 1);
         assert.equal(queryOutgoingEdgesFromSqlite(v4Store, ["src/a.ts#Caller"], ["schema_link"]).length, 1);
-
-        const q1 = quantizeFloat32ToInt8([0.5, -1.0, 0.25, 0.0]);
-        const dq1 = dequantizeInt8ToFloat32(q1.vector, q1.scale);
-        assert.equal(dq1.length, 4);
-        assert.ok(Math.abs(dq1[1] - (-1.0)) < 0.02);
-        upsertAskEmbedding(v4Store, { nodeId: "src/b.ts#Callee", model: "local-minilm", floatVector: [0.5, -1.0, 0.25, 0.0], bodyHash: "bh1" });
-        upsertAskEmbeddingsBatch(v4Store, [{ nodeId: "src/a.ts#Caller", model: "local-minilm", floatVector: [0.1, 0.2, -0.3, 0.4], bodyHash: "bh2" }]);
-        const gotEmb = getAskEmbedding(v4Store, "src/b.ts#Callee");
-        assert.equal(gotEmb?.model, "local-minilm");
-        assert.equal(gotEmb?.dim, 4);
-        assert.equal(gotEmb?.vector?.length, 4);
-        const dqEmb = dequantizeInt8ToFloat32(gotEmb.vector, gotEmb.scale, gotEmb.dim);
-        assert.ok(Math.abs(dqEmb[0] - 0.5) < 0.02 && Math.abs(dqEmb[1] - (-1.0)) < 0.02 && Math.abs(dqEmb[2] - 0.25) < 0.02);
-        const batchMap = getAskEmbeddingsByNodeIds(v4Store, ["src/a.ts#Caller", "src/b.ts#Callee"]);
-        assert.equal(batchMap.size, 2);
-        assert.equal(batchMap.get("src/a.ts#Caller")?.dim, 4);
-        assert.equal(batchMap.get("src/a.ts#Caller")?.vector?.length, 4);
-        const dqBatch = dequantizeInt8ToFloat32(batchMap.get("src/a.ts#Caller").vector, batchMap.get("src/a.ts#Caller").scale, 4);
-        assert.ok(Math.abs(dqBatch[3] - 0.4) < 0.02);
-        assert.equal(getAllAskEmbeddings(v4Store, "local-minilm").length, 2);
-        deleteAskEmbeddingsByNodeIds(v4Store, ["src/a.ts#Caller"]);
-        assert.equal(getAllAskEmbeddings(v4Store).length, 1);
 
         // Verify cross-process fingerprint.delta.jsonl invalidation & config/doc snapshot updates
         const fpRepo = makeTempDir("fp-cross-proc-");
@@ -1392,7 +1369,7 @@ describe("graph, storage, retrieval and secret paths", () => {
         });
     });
 
-    it("semantic embedding and the search index survive vanished source files cleanly", async () => {
+    it("the search index survives vanished source files", async () => {
         await withTmpDirAsync("plexer-vanished-", async (root) => {
             mkdirSync(join(root, "src"), { recursive: true });
             const keptPath = join(root, "src", "kept.js");
@@ -1408,12 +1385,7 @@ describe("graph, storage, retrieval and secret paths", () => {
             // Delete src/gone.js after indexing to simulate mid-edit/vanished file
             unlinkSync(gonePath);
 
-            // 1) buildAskEmbeddingsSync must not throw ENOENT
-            const sem = buildAskEmbeddingsSync(root, { graph });
-            assert.ok(sem.totalNodes > 0);
-            assert.ok(sem.embedded > 0);
-
-            // 2) Indexing a graph that still names the vanished file must not throw ENOENT
+            // Indexing a graph that still names the vanished file must not throw ENOENT
             buildSearchIndex(ctxDir, graph, { root, docsDigest: "" });
             assert.equal(ask(root, "keep alive", { source: true }).hits[0]?.title, "keepAlive · function");
             assert.equal(ask(root, "vanish soon", { source: true }).hits[0]?.title, "vanishSoon · function");

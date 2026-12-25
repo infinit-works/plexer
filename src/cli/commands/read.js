@@ -60,14 +60,6 @@ function splitAskQueries(rawList) {
     });
 }
 
-function semanticOpts(opts) {
-    return {
-        ...(opts.semantic ? { semantic: true } : {}),
-        ...(opts.semanticModel ? { semanticModel: opts.semanticModel } : {}),
-        ...(opts.semanticEndpoint ? { semanticEndpoint: opts.semanticEndpoint } : {}),
-    };
-}
-
 export async function executeAskAction(ctx, queriesArg, opts) {
     const { rawList, dirArg } = ctx.splitTrailingDir(queriesArg, { requirePlexerDir: false });
     const queries = splitAskQueries(rawList);
@@ -76,7 +68,6 @@ export async function executeAskAction(ctx, queriesArg, opts) {
     const limitOpt = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
     const useSource = opts.full ? true : opts.source !== false;
     const inOpt = Array.isArray(opts.in) && opts.in.length === 1 ? opts.in[0] : opts.in;
-    const sem = semanticOpts(opts);
 
     if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, askGlobalDir)) {
         const { runWorkspaceAsk } = await import("../../workspace/workspace-cli.js");
@@ -89,7 +80,7 @@ export async function executeAskAction(ctx, queriesArg, opts) {
             try {
                 for (const query of queries) {
                     out.push(federateAsk(dir, askGlobalDir, query, {
-                        limit: limitOpt, source: useSource, full: opts.full, in: inOpt, graphRank: opts.graphRank, ...sem,
+                        limit: limitOpt, source: useSource, full: opts.full, in: inOpt,
                     }));
                 }
             } catch (err) {
@@ -104,7 +95,7 @@ export async function executeAskAction(ctx, queriesArg, opts) {
         await ctx.runExternal(() => {
             for (const query of queries) {
                 runWorkspaceAsk(dir, askGlobalDir, query, {
-                    limit: limitOpt, source: useSource, full: opts.full, in: inOpt, graphRank: opts.graphRank, json: opts.json, ...sem, seenSpans: agyState?.seenSpans ?? null,
+                    limit: limitOpt, source: useSource, full: opts.full, in: inOpt, json: opts.json, seenSpans: agyState?.seenSpans ?? null,
                 });
             }
         });
@@ -113,14 +104,13 @@ export async function executeAskAction(ctx, queriesArg, opts) {
     }
 
     const askMod = await loadAskMod();
-    const askFn = opts.semantic && typeof askMod.askAsync === "function" ? askMod.askAsync : askMod.ask;
     const perQueryLimit = limitOpt ?? (queries.length > 1 ? 3 : undefined);
     const seenPointers = queries.length > 1 ? new Set() : undefined;
     const results = [];
     try {
         for (const q of queries) {
-            results.push(await askFn(dir, q, {
-                limit: perQueryLimit, source: useSource, full: opts.full, in: inOpt, graphRank: opts.graphRank, ...sem,
+            results.push(askMod.ask(dir, q, {
+                limit: perQueryLimit, source: useSource, full: opts.full, in: inOpt,
                 seenPointers, maxHitsToInline: queries.length > 1 ? 1 : undefined,
                 maxSourceBytes: queries.length > 1 ? (opts.full ? 2800 : Math.max(950, Math.min(2100, Math.floor(7200 / queries.length)))) : undefined,
                 contextDir: askGlobalDir,

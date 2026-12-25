@@ -20,7 +20,6 @@ const OPT_REFRESH = pair("refresh", "--refresh", "--no-refresh", "force graph fr
 const OPT_FULL = [bf("full", "--full", "return full output without truncation"), b("full", "--raw", "alias for --full")];
 const OPT_SOURCE = [b("source", "--source", "inline source excerpts (default: true)", { default: true }), nb("source", "--no-source", "omit inlined source excerpts", undefined)];
 const OPT_EXT = v("extensions", "--extensions", "code extensions to include", { short: "-e" });
-const OPT_SEMANTIC = [bf("semantic", "--semantic", "semantic embedding index/ranking"), s("semanticModel", "--semantic-model", "override embedding model"), s("semanticEndpoint", "--semantic-endpoint", "override embedding endpoint URL")];
 const OPT_SETUP_COMMON = [
     v("agents", "--agents", "only these agents"),
     nb("bin", "--no-bin", "skip linking ~/.local/bin/plexer"),
@@ -42,13 +41,12 @@ const COMMAND_SPECS = [
         r("onlyDir", "--only-dir", "only index files under this repo-relative path", { default: [] }),
         bf("cards", "--cards", "also write passive per-file markdown cards"),
         bf("exportWiring", "--export-wiring", "emit .graph/wiring.json alongside SQLite"),
-        ...OPT_SEMANTIC, nb("gitignore", "--no-gitignore", "skip adding plexer/ to .gitignore"), nb("ignore", "--no-ignore", "skip writing .ignore"),
+        nb("gitignore", "--no-gitignore", "skip adding plexer/ to .gitignore"), nb("ignore", "--no-ignore", "skip writing .ignore"),
     ], { aliases: ["index", "sync"] }),
     cmd("check", "Fail if plexer/ is stale relative to the code (for CI)", [pos("dir", { optional: true })], [OPT_EXT, bf("strict", "--strict", "fail on missing or stale workspace repositories"), OPT_JSON]),
     cmd("ask", "Query the plexer/ graph — returns ranked nodes + exact file:line with source excerpts ($0, offline)", [pos("queries", { variadic: true, required: true })], [
         s("limit", "--limit", "max results", { short: "-n" }), ...OPT_SOURCE, ...OPT_FULL, OPT_IN, OPT_JSON,
-        ...pair("graphRank", "--graph-rank", "--no-graph-rank", "enable graph-connectivity re-ranking", "rank by lexical relevance only"),
-        ...OPT_SEMANTIC, ...OPT_REFRESH,
+        ...OPT_REFRESH,
     ], { allowDashPositionals: true }),
     cmd("skeleton", "Signatures-only view of one or more files from the wiring graph", [pos("files", { variadic: true, required: true })], [
         bf("allMatches", "--all-matches", "return skeletons for all matching files"),

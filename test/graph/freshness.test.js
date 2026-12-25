@@ -30,13 +30,12 @@ test('failed builds release the lock for subsequent requests', async t => {
     await buildGraph(root, { lockTimeoutMs: 0 });
 });
 
-test('per-call directory takes precedence for graph, semantic index and queries', async t => {
+test('per-call directory takes precedence for graph and queries', async t => {
     const root = fixture(t);
     const p = new Plexer({ contextDir: 'constructor-index' });
     const opts = { contextDir: 'alternate' };
-    const graph = await p.graph(root, { ...opts, semantic: true });
+    const graph = await p.graph(root, opts);
     assert.equal(graph.contextDir, join(root, opts.contextDir));
-    assert.ok(graph.semantic.embedded > 0);
     assert.equal(existsSync(join(root, 'constructor-index')), false);
     assert.ok((await p.check(root, opts)).ok);
     assert.ok(p.ask(root, 'oldName', opts).hits.length);

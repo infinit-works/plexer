@@ -3,7 +3,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, u
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
-import http from "node:http";
 import { execFileSync } from "node:child_process";
 import { MAX_CONTIGUOUS_SECONDARY_LINES } from "../../src/ask/crux.js";
 import { canFastSliceExplicitSpans, readSpans } from "../../src/ask/read-spans.js";
@@ -19,12 +18,11 @@ import { formatGrepResult, runGrepCommand, runGrepWithRegexFallback, zeroHitNote
 import { tryRealpath } from "../../src/util/fs.js";
 import { fileReader, isHiddenDotPath, isSensitiveOrDotPath, isSensitivePath, resolveSafeRepoFile } from "../../src/util/spans.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
-import { ask, askAsync, formatAsk } from "../../src/ask/ask.js";
-import { buildAskEmbeddings, buildAskEmbeddingsSync, DEFAULT_SEMANTIC_MODEL, embedTexts, querySemanticCandidates, resolveSemanticQueryVectorSync, tryLoadLocalOnnxEmbedder } from "../../src/ask/semantic.js";
+import { ask, formatAsk } from "../../src/ask/ask.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { grepGraph, grepGraphMany } from "../../src/search/grep.js";
 import { compileSafeUserRegex } from "../../src/search/user-regexp.js";
-import { closeSqliteStores, getAllAskEmbeddings, openSqliteStore } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { extractLiterals, stemCounts, stemToken, tokenize } from "../../src/ask/tokenize.js";
 import { isRedundantSnippet } from "../../src/ask/text-helpers.js";
 import { formatSkeleton, skeleton } from "../../src/ask/skeleton.js";
@@ -574,7 +572,7 @@ describe("blast artifact seeds, top-of-report coupled summary, and read --caller
 });
 });
 
-describe("retrieval: safe paths, grep, blast risk and embedding caches", () => {
+describe("retrieval: safe paths, grep and blast risk", () => {
 const tmpRoots = [];
 function makeTmpDir(prefix = "plexer-retrieval-") {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -850,192 +848,6 @@ describe("ask, search and blast", () => {
         assert.equal(inDir.risk.artifactLinks, 2, "blastRadiusIn must preserve risk.artifactLinks");
         assert.equal(inDir.risk.score, direct.risk.score, "blastRadiusIn risk score must include artifactLinks points");
         assert.ok(inDir.risk.score >= 4, `expected at least 4 risk points from 2 artifactLinks, got ${inDir.risk.score}`);
-    });
-
-    it("semantic.js cache invalidation, force orphan cleanup, model-keyed ONNX cache, batch/HTTP/async guards", async () => {
-        // 1. Model-keyed ONNX cache + non-sticky failure
-        const loadLog = [];
-        let failOnce = true;
-        const mockLoader = async (model) => {
-            loadLog.push(model);
-            if (model === "model-flaky" && failOnce) {
-                failOnce = false;
-                throw new Error("transient load failure");
-            }
-            if (model === "model-missing") {
-                throw Object.assign(new Error("model-missing not found locally"), { code: "ENOENT" });
-            }
-            return {
-                pipeline: async (_task, m) => async () => ({ data: m === "model-a" ? [1, 0, 0, 0] : [0, 1, 0, 0] }),
-            };
-        };
-
-        const pA1 = await tryLoadLocalOnnxEmbedder("model-a", mockLoader);
-        const pA2 = await tryLoadLocalOnnxEmbedder("model-a", mockLoader);
-        const pB1 = await tryLoadLocalOnnxEmbedder("model-b", mockLoader);
-        // Generic runtime errors propagate instead of silently degrading to offline vectors
-        await assert.rejects(tryLoadLocalOnnxEmbedder("model-flaky", mockLoader), /transient load failure/);
-        const pFlakyRetry = await tryLoadLocalOnnxEmbedder("model-flaky", mockLoader);
-        // A model that simply is not installed locally is an expected miss -> null
-        const pMissing = await tryLoadLocalOnnxEmbedder("model-missing", mockLoader);
-
-        assert.ok(pA1 && pA1 === pA2, "same model should hit ONNX cache");
-        assert.ok(pB1 && pB1 !== pA1, "different model must not reuse first model's ONNX pipeline");
-        assert.equal(pMissing, null, "locally-missing ONNX model should return null");
-        assert.ok(typeof pFlakyRetry === "function", "transient ONNX load failure must not be cached permanently");
-        assert.deepEqual(loadLog, ["model-a", "model-b", "model-flaky", "model-flaky", "model-missing"]);
-
-        // Verify distinct vectors per model
-        const vA = await pA1(["hello"]);
-        const vB = await pB1(["hello"]);
-        assert.ok(vA[0][0] > 0.9 && vB[0][1] > 0.9);
-
-        // 2. Force rebuild cleans orphan rows + embeddingsCache eviction via clearGraphCache(outDir)
-        const repo = makeTmpDir("plexer-sem-cache-");
-        mkdirSync(join(repo, "src"), { recursive: true });
-        writeFileSync(join(repo, "src", "one.js"), "export function tokenVerify() { return 1; }\n");
-        writeFileSync(join(repo, "src", "two.js"), "export function oldRemovedFn() { return 2; }\n");
-        const outDir = contextDirFor(repo);
-        const fullGraph = {
-            meta: { version: 1, root: repo },
-            nodes: [
-                { id: "src/one.js#tokenVerify", kind: "function", path: "src/one.js", name: "tokenVerify", span: "L1-L1" },
-                { id: "src/two.js#oldRemovedFn", kind: "function", path: "src/two.js", name: "oldRemovedFn", span: "L1-L1" },
-            ],
-            edges: [],
-        };
-        const shrunkGraph = {
-            meta: { version: 1, root: repo },
-            nodes: [fullGraph.nodes[0]],
-            edges: [],
-        };
-
-        const r1 = buildAskEmbeddingsSync(repo, { contextDir: outDir, graph: fullGraph });
-        assert.equal(r1.embedded, 2);
-        // Populate embeddingsCache under composite `${resolve(outDir)}\0${model}` key
-        const cands1 = querySemanticCandidates(repo, outDir, "oldRemovedFn", fullGraph, { semanticModel: DEFAULT_SEMANTIC_MODEL });
-        assert.ok(cands1.length >= 1);
-
-        // Force rebuild with shrunkGraph must delete orphan row and evict composite cache key
-        const r2 = buildAskEmbeddingsSync(repo, { contextDir: outDir, graph: shrunkGraph, force: true });
-        assert.equal(r2.deleted, 1, "force rebuild sync must delete orphaned node from ask_embeddings");
-        const store = openSqliteStore(outDir, { create: false, readOnly: true });
-        const rowsAfterSync = getAllAskEmbeddings(store, null);
-        assert.deepEqual(rowsAfterSync.map((r) => r.nodeId), ["src/one.js#tokenVerify"]);
-
-        // Repeat orphan check for async buildAskEmbeddings(..., { force: true })
-        buildAskEmbeddingsSync(repo, { contextDir: outDir, graph: fullGraph });
-        const r3 = await buildAskEmbeddings(repo, { contextDir: outDir, graph: shrunkGraph, force: true });
-        assert.equal(r3.deleted, 1, "force rebuild async must delete orphaned node from ask_embeddings");
-        invalidateGraphCaches(outDir);
-        const rowsAfterAsync = getAllAskEmbeddings(openSqliteStore(outDir, { create: false, readOnly: true }), null);
-        assert.deepEqual(rowsAfterAsync.map((r) => r.nodeId), ["src/one.js#tokenVerify"]);
-
-        // 3. resolveSemanticQueryVectorSync with rejecting async embedFn must NOT leak UnhandledPromiseRejection
-        let unhandled = false;
-        const onUnhandled = () => { unhandled = true; };
-        process.on("unhandledRejection", onUnhandled);
-        try {
-            const syncVec = resolveSemanticQueryVectorSync("auth token", 128, {
-                embedFn: async () => { throw new Error("async embed boom"); },
-            });
-            assert.equal(syncVec, null, "async embedFn in sync path must return null, not offline vector");
-            await new Promise((r) => setTimeout(r, 25));
-            assert.equal(unhandled, false, "must not leak UnhandledPromiseRejection");
-
-            assert.throws(
-                () => resolveSemanticQueryVectorSync("auth token", 128, {
-                    embedFn: async () => [[1, 0, 0, 0]],
-                    fallbackOnUnavailable: false,
-                }),
-                /askAsync/,
-            );
-        }
-        finally {
-            process.off("unhandledRejection", onUnhandled);
-        }
-
-        // 4. Local HTTP endpoint: redirect rejection, vector-count validation, mid-batch fallback uniformity, askAsync model alignment
-        let reqCount = 0;
-        const server = http.createServer((req, res) => {
-            let body = "";
-            req.on("data", (c) => { body += c; });
-            req.on("end", () => {
-                if (req.url === "/redirect") {
-                    res.writeHead(302, { location: "http://127.0.0.1:1/other" });
-                    res.end();
-                    return;
-                }
-                if (req.url === "/bad-count") {
-                    res.writeHead(200, { "content-type": "application/json" });
-                    res.end(JSON.stringify({ embeddings: [[1, 0, 0, 0]] }));
-                    return;
-                }
-                if (req.url === "/flaky-batch") {
-                    reqCount++;
-                    if (reqCount === 1) {
-                        res.writeHead(200, { "content-type": "application/json" });
-                        res.end(JSON.stringify({ embeddings: [[1, 0, 0, 0]] }));
-                    }
-                    else {
-                        res.writeHead(503, { "content-type": "application/json" });
-                        res.end(JSON.stringify({ error: "down" }));
-                    }
-                    return;
-                }
-                res.writeHead(503);
-                res.end();
-            });
-        });
-        await new Promise((r) => server.listen(0, "127.0.0.1", r));
-        const { port } = server.address();
-        const base = `http://127.0.0.1:${port}`;
-        try {
-            // Redirect rejected when fallback disabled
-            await assert.rejects(
-                () => embedTexts(["a"], { semanticEndpoint: `${base}/redirect`, semanticModel: "remote-m", fallbackOnUnavailable: false }),
-                /redirect|fetch/i,
-            );
-
-            // Vector count mismatch rejected when fallback disabled
-            await assert.rejects(
-                () => embedTexts(["a", "b"], { semanticEndpoint: `${base}/bad-count`, semanticModel: "remote-m", fallbackOnUnavailable: false }),
-                /count mismatch/i,
-            );
-
-            // Mid-batch fallback must NOT commit mixed-model/mixed-dim rows
-            reqCount = 0;
-            const resMixed = await buildAskEmbeddings(repo, {
-                contextDir: outDir,
-                graph: fullGraph,
-                force: true,
-                batchSize: 1,
-                semanticEndpoint: `${base}/flaky-batch`,
-                semanticModel: "remote-768",
-            });
-            assert.equal(resMixed.provider, "offline-fallback");
-            assert.equal(resMixed.model, DEFAULT_SEMANTIC_MODEL);
-            const committed = getAllAskEmbeddings(openSqliteStore(outDir, { create: false, readOnly: true }), null);
-            assert.equal(committed.length, 2);
-            const models = new Set(committed.map((r) => r.model));
-            const dims = new Set(committed.map((r) => r.dim));
-            assert.deepEqual([...models], [DEFAULT_SEMANTIC_MODEL], "all rows must share uniform fallback model");
-            assert.equal(dims.size, 1, "all rows must share uniform dimension");
-
-            // askAsync after endpoint fallback must forward res.model (DEFAULT_SEMANTIC_MODEL), matching offline rows
-            await buildGraph(repo, { outDir });
-            await buildAskEmbeddings(repo, { contextDir: outDir, force: true });
-            const askRes = await askAsync(repo, "verify oauth credential", {
-                contextDir: outDir,
-                semantic: true,
-                semanticEndpoint: `${base}/down`,
-                semanticModel: "remote-768",
-            });
-            assert.ok(Array.isArray(askRes.hits) && askRes.hits.length >= 1, "askAsync fallback should match offline embeddings via res.model");
-        }
-        finally {
-            await new Promise((r) => server.close(r));
-        }
     });
 });
 });

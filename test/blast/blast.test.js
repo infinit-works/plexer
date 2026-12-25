@@ -39,7 +39,7 @@ const ISOLATION_NONE = Number(process.versions.node.split(".")[0]) >= 24
  * - `autofix` / `moveFileOrDir` pre-flight conflict & destination collision guards
  * - Blast Radius v4 risk scoring (`edge.sites`, `edge.confidence`, test coverage, layer violations)
  * - MCP session-level span dedup (`plexer_find_all`, mtime drift) & token budgets
- * - CLI host parity (`codex` -> `agents`, comma parsing), `--semantic` flags, pruned v2 `init` flags
+ * - CLI host parity (`codex` -> `agents`, comma parsing), pruned v2 `init` flags
  */
 describe("blast: risk scoring, MCP dedupe and health surface", () => {
 function makeTmp(prefix) {
@@ -277,7 +277,7 @@ describe("Wave 2: Health precision, incremental cache, Blast v4 risk, MCP dedup,
         }
     });
 
-    it("6. aligns CLI host aliases (codex -> agents), --semantic flags, and pruned v2 init flags", async () => {
+    it("6. aligns CLI host aliases (codex -> agents) and pruned v2 init flags", async () => {
         const tmp = makeTmp("plexer-w2-cli-");
         try {
             mkdirSync(join(tmp, "src"), { recursive: true });
@@ -303,13 +303,13 @@ describe("Wave 2: Health precision, incremental cache, Blast v4 risk, MCP dedup,
                 () => execFileSync("node", [bin, "init", tmp, "-y"], { encoding: "utf8", stdio: "pipe" }),
             );
 
-            const buildOut = execFileSync("node", [bin, "build", tmp, "--semantic"], { encoding: "utf8" });
+            const buildOut = execFileSync("node", [bin, "build", tmp], { encoding: "utf8" });
             assert.match(buildOut, /wiring:/);
-            const askOut = execFileSync("node", [bin, "ask", "alphaService", tmp, "--semantic", "--semantic-model", "mini", "--no-refresh"], { encoding: "utf8" });
+            const askOut = execFileSync("node", [bin, "ask", "alphaService", tmp, "--no-refresh"], { encoding: "utf8" });
             assert.match(askOut, /alphaService/);
 
             const px = new Plexer();
-            const sdkRes = await px.graph(tmp, { semantic: true });
+            const sdkRes = await px.graph(tmp);
             assert.ok(sdkRes.nodes >= 2);
         } finally {
             rmSync(tmp, { recursive: true, force: true });

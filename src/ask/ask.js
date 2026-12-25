@@ -12,15 +12,11 @@ import { formatAsk } from "./format-ask.js";
 import { rank } from "./rank.js";
 import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "./read-spans.js";
 import { correctionNote, relevance } from "./relevance.js";
-import { DEFAULT_SEMANTIC_MODEL, buildAskEmbeddings, buildAskEmbeddingsSync, embedTexts, isLoopbackEndpoint, querySemanticCandidates } from "./semantic.js";
 import { formatSkeleton, skeleton } from "./skeleton.js";
 import { inlineSource } from "./source-inline.js";
 import { structural } from "./structural.js";
 
-export {
-    DEFAULT_SEMANTIC_MODEL, buildAskEmbeddings, buildAskEmbeddingsSync, canFastSliceExplicitSpans,
-    formatAsk, formatReadSpans, formatSkeleton, readSpans, skeleton,
-};
+export { canFastSliceExplicitSpans, formatAsk, formatReadSpans, formatSkeleton, readSpans, skeleton };
 
 const NO_INDEX = "no wiring graph — run `plexer build` first";
 const MAX_HITS = 64;
@@ -78,12 +74,9 @@ function withoutRepeats(ranked) {
     });
 }
 
-function askByWords(root, query, graph, limit, within, opts) {
-    const outDir = contextDirFor(root, opts.contextDir), idx = getGraphIndex(graph);
-    const similar = opts.semantic ? querySemanticCandidates(root, outDir, query, graph, { ...opts, inPrefix: within }) : null;
-    const answer = rank(outDir, query, {
-        idx, within, nodeOf: (id) => idx.nodeById.get(id) ?? sectionFromId(id), useLinks: opts.graphRank, similar: similar?.map(({ id }) => id),
-    });
+function askByWords(outDir, query, graph, limit, within) {
+    const idx = getGraphIndex(graph);
+    const answer = rank(outDir, query, { idx, within, nodeOf: (id) => idx.nodeById.get(id) ?? sectionFromId(id) });
     if (!answer) return { result: { query, mode: "empty", confidenceTier: "exploratory", hits: [], note: NO_INDEX }, sections: [] };
     const { ranked } = answer, { coverage, coverageStrong, isRelevant } = relevance(answer);
     const hits = withoutRepeats(ranked.filter(({ score }) => score >= FAR_WEAKER * ranked[0].score)).slice(0, Math.max(limit, CANDIDATES)).map((place) => hitOf(place, ranked[0].score));
@@ -91,7 +84,6 @@ function askByWords(root, query, graph, limit, within, opts) {
         query, mode: hits.length ? "lexical" : "empty", confidenceTier: isRelevant ? "high" : "exploratory",
         hits: hits.slice(0, limit), candidateMap: hits.slice(0, CANDIDATES), coverage, coverageStrong,
         ...labelPackages(graph, hits, ranked),
-        ...(similar ? { semantic: { enabled: true, model: similar[0]?.model ?? opts.semanticModel ?? DEFAULT_SEMANTIC_MODEL, candidates: similar.length, ...(opts.semanticFallbackReason ? { fallbackReason: opts.semanticFallbackReason } : {}) } } : {}),
         note: hits.length ? correctionNote(answer) || undefined : "no matching nodes — try different words, or `plexer build` if plexer/ is empty",
     };
     return { result, sections: ranked.slice(0, limit).map(({ node }) => node).filter((node) => node.kind === "doc") };
@@ -104,9 +96,9 @@ function askByWords(root, query, graph, limit, within, opts) {
  * @returns {import("../index.d.ts").AskResult}
  */
 export function ask(dir, query, opts = {}) {
-    const root = resolve(dir), limit = opts.limit ?? (opts.source ? 5 : 8), seen = opts.seenPointers;
-    const graph = loadGraphCached(contextDirFor(root, opts.contextDir));
-    if (!graph) return { query, mode: "empty", confidenceTier: "exploratory", hits: [], note: NO_INDEX, rawTopPointer: null, rawTopScore: 0 };
+    const root = resolve(dir), outDir = contextDirFor(root, opts.contextDir), limit = opts.limit ?? (opts.source ? 5 : 8), seen = opts.seenPointers;
+    const graph = loadGraphCached(outDir);
+    if (!graph) return { query, mode: "empty", confidenceTier: "exploratory", hits: [], note: NO_INDEX };
     const within = opts.in?.length ? normalizePathPrefix(opts.in) : undefined;
     if (within) assertPrefixIndexed(graph, within);
 
@@ -115,11 +107,9 @@ export function ask(dir, query, opts = {}) {
     let result = asked?.result, sections = [];
     if (result) result.confidenceTier ??= result.hits.length ? "high" : "exploratory";
     else {
-        ({ result, sections } = askByWords(root, query, graph, fetched, within, opts));
+        ({ result, sections } = askByWords(outDir, query, graph, fetched, within));
         if (asked?.fallthroughNote) result.note = [asked.fallthroughNote, result.note].filter(Boolean).join("\n");
     }
-    result.rawTopPointer = result.hits[0]?.pointer ?? null;
-    result.rawTopScore = result.hits[0]?.score ?? 0;
     if (seen) {
         const fresh = result.hits.filter((hit) => !seen.has(hit.pointer));
         result.hits = (fresh.length ? fresh : result.hits).slice(0, limit);
@@ -130,26 +120,4 @@ export function ask(dir, query, opts = {}) {
     } else for (const hit of seen ? result.hits : []) seen.add(hit.pointer);
     for (const hit of result.hits) addNeighbors(hit, getGraphIndex(graph));
     return result;
-}
-
-/** Like `ask`, for an embedding model behind a local endpoint or an async `embedFn`. */
-export async function askAsync(dir, query, opts = {}) {
-    const endpoint = opts.semanticEndpoint ?? process.env.PLEXER_SEMANTIC_ENDPOINT ?? null;
-    if (opts.semantic && endpoint && !isLoopbackEndpoint(endpoint)) {
-        throw new Error(`Refusing non-loopback semanticEndpoint "${endpoint}" — only 127.0.0.1/localhost/[::1] allowed`);
-    }
-    const usesBuiltInModel = !endpoint && typeof opts.embedFn !== "function" && (opts.semanticModel ?? DEFAULT_SEMANTIC_MODEL) === DEFAULT_SEMANTIC_MODEL;
-    if (!opts.semantic || opts.semanticQueryVector || usesBuiltInModel) return ask(dir, query, opts);
-    const { embedFn: _embedFn, semanticEndpoint: _semanticEndpoint, ...rest } = opts;
-    let embedded;
-    try { embedded = await embedTexts([query], opts); }
-    catch (err) {
-        if (err instanceof TypeError || err instanceof ReferenceError || err instanceof SyntaxError || opts.fallbackOnUnavailable === false) throw err;
-        return ask(dir, query, { ...rest, semanticModel: DEFAULT_SEMANTIC_MODEL, semanticFallbackReason: err instanceof Error ? err.message : String(err) });
-    }
-    const vector = embedded.vectors?.[0];
-    return ask(dir, query, {
-        ...rest, semanticModel: embedded.model ?? rest.semanticModel, semanticFallbackReason: embedded.fallbackReason,
-        ...(vector ? { semanticQueryVector: vector } : {}),
-    });
 }

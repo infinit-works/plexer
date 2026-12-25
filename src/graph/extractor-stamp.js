@@ -14,7 +14,7 @@ const SRC = fileURLToPath(new URL("..", import.meta.url));
  */
 export const EXTRACTOR_DIRS = ["graph/breadth", "graph/extract", "graph/luau", "graph/queries", "graph/resolve", "../grammars"];
 export const EXTRACTOR_FILES = [
-    ...["build-index", "docs-md", "search-index", "semantic", "tokenize", "words"].map((f) => `ask/${f}.js`),
+    ...["build-index", "docs-md", "search-index", "words"].map((f) => `ask/${f}.js`),
     ...["graph-store", "node-file", "scopes", "symbol-query"].map((f) => `context/${f}.js`),
     ...[
         "adapters", "artifact-code-links", "artifact-docs", "artifact-links", "artifact-manifests", "artifact-schemas", "artifact-shared",

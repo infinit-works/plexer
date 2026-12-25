@@ -121,9 +121,6 @@ export interface BuildGraphOptions {
     includeFixtures?: boolean;
     includeDocs?: boolean;
     lockTimeoutMs?: number;
-    semantic?: boolean;
-    semanticModel?: string;
-    semanticEndpoint?: string;
     onProgress?: (event: BuildProgressEvent) => void;
 }
 
@@ -142,11 +139,6 @@ export interface BuildGraphResult {
     languages: string[];
     errors: string[];
     skipped?: boolean;
-    semantic?: {
-        vectors?: number;
-        model?: string;
-        [key: string]: unknown;
-    };
 }
 
 export interface CheckGraphOptions {
@@ -167,17 +159,13 @@ export interface CheckGraphResult {
     nodes: number;
 }
 
-/** Options controlling symbol retrieval, ranking, semantic hybrid scoring, and source inlining. */
+/** Options controlling symbol retrieval, ranking, and source inlining. */
 export interface AskOptions {
     contextDir?: string;
     limit?: number;
     source?: boolean;
     full?: boolean;
     in?: string | string[];
-    graphRank?: boolean;
-    semantic?: boolean;
-    semanticModel?: string;
-    semanticEndpoint?: string;
     seenPointers?: Set<string>;
     maxSourceBytes?: number;
     maxHitsToInline?: number;
@@ -213,8 +201,6 @@ export interface AskResult {
     hits: AskHit[];
     coverage?: number;
     coverageStrong?: number;
-    rawTopPointer?: string | null;
-    rawTopScore?: number;
     usedSourceBytes?: number;
     scopes?: {
         federated: string[];
@@ -1048,8 +1034,6 @@ export interface ExploreResult {
  * @example explore(".", "how does an upload get retried").text
  */
 export function explore(dir: string, query: string, opts?: ExploreOptions): ExploreResult;
-/** Asynchronously retrieves ranked symbol hits with optional loopback semantic embedding lookup. */
-export function askAsync(dir: string, query: string, opts?: AskOptions & { semanticQueryVector?: number[] | Float32Array; embedFn?: (texts: string[], opts?: Record<string, unknown>) => Promise<Array<number[] | Float32Array>>; fallbackOnUnavailable?: boolean }): Promise<AskResult>;
 export function formatAsk(result: AskResult): string;
 /** Returns the indexed symbol outline for a file path or filename query. */
 export function skeleton(dir: string, file: string, opts?: SkeletonOptions): SkeletonResult;

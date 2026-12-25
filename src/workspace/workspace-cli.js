@@ -33,7 +33,7 @@ export async function runWorkspaceBuild(root, opts) {
 
 export function runWorkspaceAsk(root, override, query, opts) {
     let r;
-    try { r = federateAsk(root, override, query, { limit: opts.limit, source: opts.source, full: opts.full, in: opts.in, graphRank: opts.graphRank }); }
+    try { r = federateAsk(root, override, query, { limit: opts.limit, source: opts.source, full: opts.full, in: opts.in }); }
     catch (err) { failCli(err); return; }
     if (opts.json) { console.log(JSON.stringify(r, null, 2)); return; }
     const toRender = opts.seenSpans && !opts.full ? (applySeenSpansFilter(r, opts.seenSpans)?.ask ?? r) : r;

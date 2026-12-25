@@ -17,7 +17,7 @@ const CALLABLE_KINDS = new Set(["function", "method", "constructor", "component"
 /** In a schema the declarations are the code. */
 const SCHEMA_FILE = /\.(?:graphql|gql|proto|prisma|sql|thrift)$/i;
 const DECLARATION = 0.8, TEST = 0.3, TEST_ASKED_FOR = 0.6, NOT_OURS = 0.5;
-const LINK = 0.3, SIMILAR = 0.25, NAMED = 0.5;
+const LINK = 0.3, NAMED = 0.5;
 const RELATION_WEIGHT = { calls: 1, interface_dispatch: 0.9, instantiates: 0.8, overrides: 0.7, implements: 0.6, extends: 0.5, references: 0.45 };
 /** Only the best matches lend their score. */
 const LENDERS = 400;
@@ -82,17 +82,6 @@ function favorNamed(found, question, aboutTests) {
     for (const entries of names.values()) for (const entry of entries) entry.score += bonus / entries.length;
 }
 
-/** Being close in meaning is worth up to a quarter of the best score. */
-function addSimilar(found, similar, nodeOf) {
-    const best = bestScore(found) || 1;
-    similar.forEach((id, i) => {
-        const node = nodeOf(id);
-        if (!node) return;
-        if (!found.has(id)) found.set(id, { node, score: 0, matched: new Set() });
-        found.get(id).score += SIMILAR * best * factorOf(node, false) / (1 + i / 60);
-    });
-}
-
 /** Lends each symbol a share of its best caller's and best callee's score. */
 function lendAlongLinks(found, idx, nodeOf, within) {
     const lenders = [...found].map(([id, { score }]) => [id, score]).sort((a, b) => b[1] - a[1]).slice(0, LENDERS);
@@ -113,19 +102,17 @@ function lendAlongLinks(found, idx, nodeOf, within) {
 /**
  * @param {string} outDir The index folder.
  * @param {string} question
- * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[], useLinks?: boolean, similar?: string[] }} graph
- *   `similar` holds the ids an embedding model finds closest to the question, best first.
+ * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[] }} graph
  * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean } | null}
  *   Best first, with the weight of each word searched for, and the words taken for typos. Null when the index has to be built first.
  */
-export function rank(outDir, question, { nodeOf, idx, within, useLinks = true, similar = [] }) {
+export function rank(outDir, question, { nodeOf, idx, within }) {
     const store = openSearchIndex(outDir);
     if (!store) return null;
     const text = question.slice(0, MAX_QUESTION), words = wordsOfQuestion(text), aboutTests = ABOUT_TESTS.test(text);
     const { found, rarity, corrected } = scoreWords(store, words, nodeOf, within, aboutTests);
     favorNamed(found, text, aboutTests);
-    addSimilar(found, similar, nodeOf);
-    if (useLinks) lendAlongLinks(found, idx, nodeOf, within);
+    lendAlongLinks(found, idx, nodeOf, within);
     const asWritten = (word) => text.match(/\w+/g).find((written) => searchWords(written).includes(word)) ?? word;
     const ranked = [...found.values()].sort((a, b) => b.score - a.score || (a.node.id < b.node.id ? -1 : 1));
     return { ranked, rarity, corrected: new Map([...corrected].map(([asked, word]) => [asWritten(asked), word])), isVague: words.isVague };

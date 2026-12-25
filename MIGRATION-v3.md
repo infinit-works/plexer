@@ -1,6 +1,6 @@
 # Migrating from Plexer v2 to v3 and v4
 
-Plexer v3 moved graph persistence to SQLite v4, dropped eager `.graph/wiring.json` writes on default builds, promoted six more languages to depth-tier call-site extraction, added opt-in local semantic hybrid retrieval, and replaced the `plexer viz` frontend with zero-bundler ESM modules. Plexer v4 builds on the same SQLite store and adds `plexer pack`, `plexer trace`, `plexer test`, `plexer diag`, `plexer refactor`, confidence-tiered `plexer blast`, and the optional native IPC shim.
+Plexer v3 moved graph persistence to SQLite v4, dropped eager `.graph/wiring.json` writes on default builds, promoted six more languages to depth-tier call-site extraction, and replaced the `plexer viz` frontend with zero-bundler ESM modules. Plexer v4 builds on the same SQLite store and adds `plexer pack`, `plexer trace`, `plexer test`, `plexer diag`, `plexer refactor`, confidence-tiered `plexer blast`, and the optional native IPC shim.
 
 ## Upgrade steps
 
@@ -26,10 +26,9 @@ plexer setup
 Plexer v3 sets `SQLITE_SCHEMA_VERSION = 4` in `plexer/.cache/index.sqlite` (`node:sqlite` WAL mode). Schema v4 adds:
 
 - `graph_edges.sites_blob` and `graph_edges.confidence` (`extracted`, `inferred`, `ambiguous`) for exact AST call-site lines and Blast Radius v4 risk scoring.
-- `ask_embeddings` for int8-quantized local semantic vectors.
 - Packed `ask_term_postings` and `ask_vocab` tables for faster BM25F queries and incremental updates.
 
-When `ensureSchema` opens a database whose `meta.schema_version` is missing or `< 4` (or lacks `ask_embeddings`, `graph_edges.sites_blob`, or `graph_edges.confidence`), it drops the legacy schema tables and recreates v4 tables without crashing.
+When `ensureSchema` opens a database whose `meta.schema_version` is missing or `< 4` (or lacks `graph_edges.sites_blob`, or `graph_edges.confidence`), it drops the legacy schema tables and recreates v4 tables without crashing.
 
 ### Non-eager `.graph/wiring.json`
 
@@ -57,21 +56,6 @@ Alongside the 9 core depth languages (TypeScript, JavaScript, Python, Go, Java, 
 
 ---
 
-## Opt-in local semantic hybrid retrieval
-
-`plexer build --semantic` indexes int8-quantized vectors into `ask_embeddings`, and `plexer ask --semantic` blends semantic similarity with BM25F and graph-rank scores:
-
-```bash
-plexer build --semantic
-plexer ask "retry with exponential backoff" --semantic
-```
-
-By default, Plexer uses the offline zero-dependency `plexer-subword-v1` encoder (128 dimensions). To use a local embedding server instead, pass `--semantic-model <model>` and `--semantic-endpoint <url>` on both `build` and `ask`.
-
-For security, `--semantic-endpoint` enforces a strict loopback guard: only `127.0.0.1`, `localhost`, and `[::1]` URLs are accepted (Ollama `/api/embed` or `/api/embeddings`, or OpenAI-compatible `/v1/embeddings`). Non-loopback URLs are rejected.
-
----
-
 ## `plexer viz` overhaul
 
 The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modules:
@@ -92,14 +76,11 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
 | `plexer init --no-agents` | Skipped writing host files | **Removed.** Use `plexer init --agents <ids...>` (for example, `plexer init --agents claude`) or `--no-hooks` / `--no-mcp` |
 | `plexer init -y` / `--yes` | No-op non-interactive flag | **Removed.** `plexer init` is non-interactive by default; `-y` / `--yes` remains required on `plexer uninstall` / `plexer retract` |
 | `plexer init --agents` / `setup --agents` | Exact canonical IDs | Accepts comma- or space-separated lists, maps `codex`/`openai-codex` -> `agents`, `agy` -> `antigravity`, `claude-code` -> `claude`, and rejects unknown IDs |
-| `plexer build` | Always wrote `.graph/wiring.json` | Writes SQLite v4 only by default; added `--export-wiring`, `--semantic`, `--semantic-model`, `--semantic-endpoint` |
-| `plexer ask` | Lexical + graph rank only | Added `--semantic`, `--semantic-model`, `--semantic-endpoint` |
+| `plexer build` | Always wrote `.graph/wiring.json` | Writes SQLite v4 only by default; added `--export-wiring` |
 
 ### TypeScript declaration updates (`src/index.d.ts`)
 
 - `GraphEdge.confidence` adds `"ambiguous"` alongside `"extracted"`, `"inferred"`, and `"interface_dispatch"`.
-- `BuildGraphOptions` and `AskOptions` add `semantic`, `semanticModel`, and `semanticEndpoint`.
-- `BuildGraphResult` adds `semantic?: { vectors?: number; model?: string; [key: string]: unknown }`.
 - `BlastImpactedSymbol` adds `siteCount?: number` and `confidence?: "extracted" | "inferred" | "interface_dispatch" | "ambiguous"`.
 - `BlastResult` adds `risk?: BlastRisk` with `score`, `level` (`"low" | "medium" | "high" | "critical"`), `siteCount`, `confidenceWeightedSites`, `directDependents`, `transitiveDependents`, `impactedFiles`, `untestedAreas`, `staleAreas`, `layerViolations`, and `coChanges`.
 
@@ -110,7 +91,7 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
 - `CheckGraphResult` drops the permanently empty `pending` and `pendingIds` fields (`src/index.d.ts`).
 - `runCallersCommand` and `runGrepCommand` throw structured errors (with `exitCode`) on failure instead of terminating the host process directly.
 - `addGraphLearning` now defaults `kind` to `"note"` (previously `"invariant"` in `src/storage/learnings.js`, aligning with CLI `argv.js`).
-- `ask({ semantic: true })` is read-only by default; pass `autoBuildEmbeddings: true` to build missing offline embeddings during a query.
+- Semantic search is gone: it found no more code than the word ranking. This removes `askAsync`, the `semantic*` options, `--semantic`, `--semantic-model` and `--semantic-endpoint`. `--graph-rank` and `--no-graph-rank` are gone too, because links between symbols always count.
 - MCP startup from an unusable root with empty `roots` no longer trusts arbitrary indexed repositories on disk; set `PLEXER_MCP_TRUST_INDEXED=1` to opt into the previous fallback.
 - `PLEXER_BENCH_HIDE_CLI` and `PLEXER_ENABLE_BENCH_HOOKS` are removed from production binaries, shims, and hook clients. Use `PLEXER_DISABLED=1` and `PLEXER_DISABLE_HOOKS=1`.
 - Private tool matchers were removed from production hooks and test compression; configure custom tools in `middleware.json` via `extraPostShellWatch` (`PLEXER_EXTRA_POST_SHELL_WATCH`) and `extraTestRunners` (`PLEXER_EXTRA_TEST_RUNNERS`).

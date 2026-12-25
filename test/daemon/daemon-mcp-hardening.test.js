@@ -13,7 +13,6 @@ import test from "node:test";
 import { ask } from "../../src/ask/ask.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
 import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "../../src/ask/read-spans.js";
-import { buildAskEmbeddings } from "../../src/ask/semantic.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { collectWatchedDirsFromGraph, createWorkspaceWatcher } from "../../src/daemon/workspace-cache.js";
@@ -274,28 +273,6 @@ test("ask/read-spans.js & fold.js: $-prefixed symbol spans, '/' suffix boundary,
         const coversEnd = folded.expandedRanges.some(([s, e]) => s <= 12 && e >= 12);
         assert.equal(coversEnd, true, `closing brace line 12 should be recorded in expandedRanges: ${JSON.stringify(folded.expandedRanges)}`);
     } finally {
-        rmSync(tmp, { recursive: true, force: true });
-    }
-});
-
-test("ask/semantic.js: buildSemanticEmbeddings prunes orphaned node_ids regardless of model", async () => {
-    const tmp = makeTempDir("sem-orphan");
-    try {
-        mkdirSync(join(tmp, "src"), { recursive: true });
-        writeFileSync(join(tmp, "src", "a.js"), "export function alpha() { return 1; }\n", "utf8");
-        await buildGraph(tmp, { force: true });
-        const outDir = contextDirFor(tmp);
-        const store = openSqliteStore(outDir, { create: true });
-        store.db.prepare(
-            "INSERT OR REPLACE INTO ask_embeddings(node_id, model, dim, scale, vector, body_hash, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        ).run("deleted/old.js#ghost", "other-model-v0", 4, 1.0, Buffer.from([1, 2, 3, 4]), "h0", Date.now());
-
-        const res = await buildAskEmbeddings(tmp, { force: true });
-        assert.ok(res.deleted >= 1, "orphaned embedding from another model should be pruned");
-        const left = store.db.prepare("SELECT node_id FROM ask_embeddings WHERE node_id = ?").get("deleted/old.js#ghost");
-        assert.equal(left, undefined, "orphaned embedding row must be deleted");
-    } finally {
-        closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });
     }
 });

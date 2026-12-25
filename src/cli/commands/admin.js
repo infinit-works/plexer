@@ -94,17 +94,12 @@ export async function executeBuildCommand(ctx, dir, opts) {
         const g = await buildGraph(buildRoot, {
             contextDir: buildGlobalDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs,
             cards: Boolean(opts.cards), exportWiring: Boolean(opts.exportWiring),
-            ...(opts.semantic ? { semantic: true } : {}), ...(opts.semanticModel ? { semanticModel: opts.semanticModel } : {}), ...(opts.semanticEndpoint ? { semanticEndpoint: opts.semanticEndpoint } : {}),
             onProgress: ({ index, total, file }) => ctx.writeErr(`\rparsing ${index + 1}/${total}: ${file.slice(0, 50).padEnd(50)}`),
         });
-        const semanticSummary = g.semantic;
         const fmt = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
         ctx.writeErr("\n");
         ctx.outLine(`✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
         ctx.outLine(`  parsed: ${g.parsed} of ${g.files} files (${g.reused} replayed from cache)`);
-        if (semanticSummary && typeof semanticSummary === "object") {
-            ctx.outLine(`  semantic: ${semanticSummary.embedded ?? semanticSummary.vectors ?? semanticSummary.count ?? 0} vector(s) (${semanticSummary.model || opts.semanticModel || "default"})`);
-        }
         if (g.seededFrom) ctx.outLine(`  seeded: copied a starting graph from ${g.seededFrom} (git worktree)`);
         ctx.outLine(`  → ${g.contextDir}`);
         for (const e of g.errors) ctx.errLine(`✗ ${e}`);

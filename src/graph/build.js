@@ -1876,11 +1876,7 @@ export async function buildGraph(dir, opts = {}) {
         };
         const built = selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty);
         const { cardsWritten, byKind, byRelation } = await finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguages);
-        const semantic = opts.semantic && await (await import("../ask/semantic.js")).buildAskEmbeddings(root, {
-            contextDir: outDir, semanticModel: opts.semanticModel, semanticEndpoint: opts.semanticEndpoint,
-        });
         return {
-            ...(semantic ? { semantic } : {}),
             contextDir: outDir, graphPath: built.graphPath, cards: cardsWritten, files: files.length,
             parsed, reused, seededFrom: seed.from, nodes: built.nodeCount ?? built.nodes.length,
             edges: built.edgeCount ?? (built.edges?.length ?? 0), byKind, byRelation, languages: sortedLanguages, errors,

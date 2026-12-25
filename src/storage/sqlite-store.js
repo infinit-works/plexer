@@ -26,7 +26,7 @@ function loadNodeSqlite() {
 export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
-export const SQLITE_SCHEMA_VERSION = 7;
+export const SQLITE_SCHEMA_VERSION = 8;
 const GRAPH_RELATIONS_LIST = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",
@@ -88,11 +88,6 @@ CREATE TABLE IF NOT EXISTS search_docs (
 );
 CREATE INDEX IF NOT EXISTS idx_search_docs_path ON search_docs(path);
 CREATE TABLE IF NOT EXISTS search_terms (term TEXT PRIMARY KEY, pairs BLOB NOT NULL) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS ask_embeddings (
-  node_id TEXT PRIMARY KEY, model TEXT NOT NULL, dim INTEGER NOT NULL, scale REAL NOT NULL,
-  vector BLOB NOT NULL, body_hash TEXT, updated_at INTEGER NOT NULL DEFAULT 0
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS idx_ask_embeddings_model ON ask_embeddings(model);
 ${WAVE1_ADDITIVE_TABLES_DDL}`;
 
 const DROP_TABLES_SQL = [
@@ -187,7 +182,7 @@ function ensureSchema(db) {
     const hasCol = (tbl, col) => Boolean(db.prepare(`SELECT 1 FROM pragma_table_info('${tbl}') WHERE name = ?`).get(col));
     if (!hasTable("meta")) return resetSchema(db);
     const ver = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
-    if (!ver || String(ver.value) !== String(SQLITE_SCHEMA_VERSION) || !hasTable("ask_embeddings") || !hasCol("graph_edges", "sites_blob") || !hasCol("graph_edges", "confidence")) {
+    if (!ver || String(ver.value) !== String(SQLITE_SCHEMA_VERSION) || !hasCol("graph_edges", "sites_blob") || !hasCol("graph_edges", "confidence")) {
         return resetSchema(db);
     }
     db.exec(WAVE1_ADDITIVE_TABLES_DDL);
@@ -768,16 +763,6 @@ export function writeGraphToSqlite(store, graph, outRefs = null) {
         pushNodeCols(nodeBatch.push, n);
     }
     nodeBatch.flush();
-    if (prepareStmt(store, "SELECT 1 FROM ask_embeddings LIMIT 1").get()) {
-        store.db.exec(`
-            DELETE FROM ask_embeddings
-            WHERE NOT EXISTS (
-                SELECT 1 FROM graph_nodes n
-                WHERE n.id = ask_embeddings.node_id
-                  AND COALESCE(n.body_hash, '') = COALESCE(ask_embeddings.body_hash, '')
-            )
-        `);
-    }
     writeGraphEdgesBatch(store, INSERT_EDGES_PREFIX, graph.edges, pathById, 900);
     store.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
@@ -796,11 +781,6 @@ const PRESERVED_CONE_ARTIFACT_RELATIONS = new Set([
 ]);
 
 export function updateGraphConeInSqlite(store, { meta, allNodes, dirtyNodes, nodePathById, dirtyPaths, deletedPaths, conePaths, newConeEdges, removedNodeIds, trackEdgeDelta, preserveArtifactLinks = false }) {
-    if (prepareStmt(store, "SELECT 1 FROM ask_embeddings LIMIT 1").get()) {
-        const invalidate = prepareStmt(store, "DELETE FROM ask_embeddings WHERE node_id IN (SELECT id FROM graph_nodes WHERE path = ?)");
-        for (const p of dirtyPaths) invalidate.run(p);
-        for (const p of deletedPaths) invalidate.run(p);
-    }
     const delNode = prepareStmt(store, "DELETE FROM graph_nodes WHERE path = ?");
     for (const p of dirtyPaths) delNode.run(p);
     for (const p of deletedPaths) delNode.run(p);
@@ -822,8 +802,7 @@ export function updateGraphConeInSqlite(store, { meta, allNodes, dirtyNodes, nod
     }
     if (removedNodeIds?.size > 0) {
         const edgeDelByTgt = prepareStmt(store, "DELETE FROM graph_edges WHERE target = ?");
-        const embDelById = prepareStmt(store, "DELETE FROM ask_embeddings WHERE node_id = ?");
-        for (const id of removedNodeIds) { deletedEdgeCount += Number(edgeDelByTgt.run(id)?.changes ?? 0); embDelById.run(id); }
+        for (const id of removedNodeIds) deletedEdgeCount += Number(edgeDelByTgt.run(id)?.changes ?? 0);
     }
     let localPathById = nodePathById ?? null;
     if (!localPathById && Array.isArray(allNodes) && allNodes.length > 0 && newConeEdges.length > 64) {
@@ -866,9 +845,6 @@ export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pa
     const edgesList = Array.isArray(artifactEdges) ? artifactEdges : [];
     const nextArtIds = new Set(nodesList.map((n) => n.id));
     const removedArtIds = prevArtRows.map((r) => r.id).filter((id) => !nextArtIds.has(id));
-    if (prevArtRows.length && prepareStmt(store, "SELECT 1 FROM ask_embeddings LIMIT 1").get()) {
-        deleteAskEmbeddingsByNodeIds(store, prevArtRows.map((r) => r.id));
-    }
     store.db.exec(`
         DELETE FROM graph_edges WHERE relation IN ('workflow_link', 'mount_link');
         DELETE FROM graph_edges WHERE relation IN ('doc_link', 'manifest_link', 'asset_link') AND source IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}));
@@ -919,106 +895,6 @@ export function flushWiringJsonIfDirty(outDir) {
     withSqliteTransaction(store, () => setSqliteMetaMany(store, { wiring_dirty: "0", graph_hash: graphHash }));
     checkpointSqliteStore(outDir, "PASSIVE");
     return true;
-}
-
-export function quantizeFloat32ToInt8(vec) {
-    const dim = vec?.length ?? 0;
-    const out = new Int8Array(dim);
-    let maxAbs = 0;
-    for (let i = 0; i < dim; i++) {
-        const a = Math.abs(Number(vec[i]) || 0);
-        if (a > maxAbs) maxAbs = a;
-    }
-    const scale = maxAbs > 0 ? maxAbs / 127 : 1;
-    const invScale = maxAbs > 0 ? 127 / maxAbs : 0;
-    for (let i = 0; i < dim; i++) {
-        const q = Math.round((Number(vec[i]) || 0) * invScale);
-        out[i] = q > 127 ? 127 : q < -127 ? -127 : q;
-    }
-    return { vector: new Uint8Array(out.buffer, out.byteOffset, out.byteLength), scale, dim };
-}
-
-export function dequantizeInt8ToFloat32(blob, scale, dim = null) {
-    if (!blob) return new Float32Array(0);
-    const u8 = toU8(blob);
-    const len = dim != null ? Math.min(Number(dim), u8.byteLength) : u8.byteLength;
-    const i8 = new Int8Array(u8.buffer, u8.byteOffset, len);
-    const out = new Float32Array(len);
-    const s = Number(scale) || 0;
-    for (let i = 0; i < len; i++) out[i] = i8[i] * s;
-    return out;
-}
-
-function encodeEmbeddingVectorParam(entry) {
-    const rawVec = entry.vector ?? entry.floatVector;
-    if (rawVec instanceof Int8Array || rawVec instanceof Uint8Array || Buffer.isBuffer(rawVec)) {
-        const vector = rawVec instanceof Int8Array ? new Uint8Array(rawVec.buffer, rawVec.byteOffset, rawVec.byteLength) : rawVec;
-        return { vector, scale: Number(entry.scale ?? 1), dim: Number(entry.dim ?? rawVec.byteLength) };
-    }
-    return quantizeFloat32ToInt8(rawVec ?? []);
-}
-
-const EMB_COLS_SQL = "node_id, model, dim, scale, vector, body_hash, updated_at";
-const decodeEmbeddingRow = (node_id, model, dim, scale, vector, body_hash, updated_at) => {
-    const u8 = toU8(vector);
-    return {
-        nodeId: node_id, model, dim: Number(dim), scale: Number(scale),
-        vector: new Int8Array(u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength)),
-        bodyHash: body_hash ?? null, updatedAt: Number(updated_at ?? 0),
-    };
-};
-const decodeEmbArr = (r) => decodeEmbeddingRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
-const decodeEmbObj = (r) => decodeEmbeddingRow(r.node_id, r.model, r.dim, r.scale, r.vector, r.body_hash, r.updated_at);
-
-export function upsertAskEmbedding(store, entry) {
-    const { vector, scale, dim } = encodeEmbeddingVectorParam(entry);
-    prepareStmt(store, `INSERT OR REPLACE INTO ask_embeddings(${EMB_COLS_SQL}) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
-        entry.nodeId, String(entry.model ?? "default"), dim, scale, vector, entry.bodyHash ?? null, Number(entry.updatedAt ?? Date.now()),
-    );
-}
-
-export function upsertAskEmbeddingsBatch(store, entries) {
-    if (!Array.isArray(entries) || entries.length === 0) return 0;
-    const batch = createBatchInserter(store, `INSERT OR REPLACE INTO ask_embeddings(${EMB_COLS_SQL})`, 7, 96);
-    const now = Date.now();
-    for (const entry of entries) {
-        const { vector, scale, dim } = encodeEmbeddingVectorParam(entry);
-        batch.push(entry.nodeId, String(entry.model ?? "default"), dim, scale, vector, entry.bodyHash ?? null, Number(entry.updatedAt ?? now));
-    }
-    batch.flush();
-    return entries.length;
-}
-
-export function getAskEmbedding(store, nodeId, model = null) {
-    const row = model
-        ? prepareStmt(store, `SELECT ${EMB_COLS_SQL} FROM ask_embeddings WHERE node_id = ? AND model = ?`).get(nodeId, model)
-        : prepareStmt(store, `SELECT ${EMB_COLS_SQL} FROM ask_embeddings WHERE node_id = ?`).get(nodeId);
-    return row ? decodeEmbObj(row) : null;
-}
-
-export function getAskEmbeddingsByNodeIds(store, nodeIds, model = null) {
-    const out = new Map();
-    if (!store) return out;
-    forEachInChunk(nodeIds, 200, (slice, ph) => {
-        const sql = `SELECT ${EMB_COLS_SQL} FROM ask_embeddings WHERE node_id IN (${ph})${model ? " AND model = ?" : ""}`;
-        for (const r of prepareStmt(store, sql).all(...(model ? [...slice, model] : slice))) out.set(r.node_id, decodeEmbObj(r));
-    });
-    return out;
-}
-
-export function getAllAskEmbeddings(store, model = null) {
-    const sql = `SELECT ${EMB_COLS_SQL} FROM ask_embeddings${model ? " WHERE model = ?" : ""}`;
-    return queryDecodedRows(store, sql, model ? [model] : [], decodeEmbArr, decodeEmbObj);
-}
-
-export function deleteAskEmbeddingsByNodeIds(store, nodeIds) {
-    const list = Array.isArray(nodeIds) ? nodeIds : [...nodeIds];
-    if (!store || list.length === 0) return 0;
-    let changes = 0;
-    forEachInChunk(list, 250, (slice, ph) => {
-        changes += Number(prepareStmt(store, `DELETE FROM ask_embeddings WHERE node_id IN (${ph})`).run(...slice)?.changes ?? 0);
-    });
-    return changes;
 }
 
 const RAW_EDGES_MAGIC = [0x50, 0x58, 0x5a, 0x01]; // PXZ\x01

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 
 import * as plexerPublicApi from "../../src/index.js";
-import { Plexer, askAsync, buildGraph, edgeWalk, federateCallers } from "../../src/index.js";
+import { Plexer, buildGraph, edgeWalk, federateCallers } from "../../src/index.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { runHealthCli } from "../../src/health/cli.js";
@@ -67,7 +67,6 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             dtsExports.add(m[1]);
         }
         assert.deepEqual([...dtsExports].sort(), jsExports);
-        assert.equal(typeof askAsync, "function");
 
         for (const token of [
             "configStale: boolean;",
@@ -95,7 +94,6 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             "followNestedRepos?: boolean",
             "in?: string | string[];",
             "suppressExploratorySource?: boolean;",
-            "export function askAsync(",
             "pattern: string | string[]",
             "query: string | string[]",
             "shownTargetSpans?: Array<",
@@ -122,9 +120,6 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             const defaultWalk = edgeWalk(wiring, leafNode);
             assert.ok(Array.isArray(defaultWalk) && defaultWalk.length >= 1, "edgeWalk with omitted direction/depth must walk incoming callers at depth 1");
             assert.ok(defaultWalk.some((h) => h.node?.name === "midFn"));
-
-            const resAsync = await askAsync(repo, "leafFn", { limit: 3 });
-            assert.ok(resAsync.hits.length >= 1);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

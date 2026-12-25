@@ -171,7 +171,6 @@ export class Plexer {
             contextDir: opts.contextDir ?? this.cfg.contextDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs: opts.onlyDirs,
             cards: opts.cards, graphOnly: opts.graphOnly, exportWiring: opts.exportWiring,
             includeFixtures: opts.includeFixtures, includeDocs: opts.includeDocs, lockTimeoutMs: opts.lockTimeoutMs,
-            semantic: opts.semantic, semanticModel: opts.semanticModel, semanticEndpoint: opts.semanticEndpoint,
             onProgress: opts.onProgress,
         });
     }
@@ -263,7 +262,7 @@ export { buildGraph } from "./graph/build.js";
 export { listSourceFiles } from "./graph/source-files.js";
 export { checkGraph, formatGraphCheckReport } from "./graph/check.js";
 export { readWorkspace, loadWorkspaceGraphs, federateAsk, federateSkeleton, federateGrep, federateCallers, federateRead, federateMap, federateCheck } from "./workspace/workspace.js";
-export { ask, askAsync, formatAsk, skeleton, formatSkeleton, readSpans, formatReadSpans } from "./ask/ask.js";
+export { ask, formatAsk, skeleton, formatSkeleton, readSpans, formatReadSpans } from "./ask/ask.js";
 export { explore } from "./graph/explore.js";
 export { grepGraph } from "./search/grep.js";
 export { formatGrepResult, runGrepCommand } from "./search/grep-cli.js";
