@@ -74,6 +74,7 @@ Nothing limits a tool except the size at which an answer is scored. The graph su
 - Plexer with language servers is not scored, because the same servers wrote the answers. Its score would only show that they agree with themselves.
 - There is no hand-labelled set for dynamic calls. Reading samples of disagreements found links compilers miss, but too few to score.
 - luau-lsp does not know Roblox's own types here, so Ion and flux start with many errors, and only new ones count. Ion has just 11 real edits to check and none broke anything.
+- Drift is scored with Plexer's syntax checker already loaded, as in a session that is under way. Plexer loads it in the background, so in real use the first edit or two can get a different note.
 - The scan for benchmark names in `src/` cannot see an encoded or reworded special case.
 
 ## The live suite

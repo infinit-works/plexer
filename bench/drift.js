@@ -15,7 +15,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { checkout, CORPUS } from "./corpus.js";
@@ -117,6 +117,11 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
     const { dispatchHostEvent } = await load("hooks/dispatch.js");
     const { buildGraph } = await load("graph/build.js");
     const root = checkout(name, `${tool}-drift-${part}`);
+    // Plexer loads its syntax checker in the background after the first edit, so without this the first notes depend on
+    // how busy the machine is.
+    const { warmAstSlopModule } = await load("hooks/engine/ast-guard.js"), { warmAstGuardGrammars } = await load("graph/ast-guard.js"), { warmHealthGrammars } = await load("health/ast-slop.js");
+    const samples = [...new Set(edits.map((edit) => edit.file))].filter((file, i, all) => all.findIndex((other) => extname(other) === extname(file)) === i);
+    await Promise.all([warmAstSlopModule(), warmAstGuardGrammars(samples), warmHealthGrammars(samples)]);
     const { lang } = CORPUS[name], age = new Map(git(root, "rev-list", "HEAD").trim().split("\n").map((sha, i) => [sha, i]));
     const order = [...edits.keys()].sort((a, b) => (edits[a].commit ? age.get(edits[a].commit) : -1) - (edits[b].commit ? age.get(edits[b].commit) : -1));
     // Neighbouring commits stay together, so a rebuild between them is small. Real edits need one each, so they weigh more.
@@ -163,7 +168,7 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
             broken: Object.keys(edit.breaks), unsure: edit.unsure ?? [], judged: edit.judged, ownErrors: edit.ownErrors ?? false,
             claimed: judged(filesIn(claimLines(output), files)), linked: judged(filesIn(output, files)), search: judged(vanishedNames(before, after, others, lang)),
             unjudged: other(filesIn(claimLines(output), files)).filter((file) => !edit.judged && !COVERS[lang].test(file)).length,
-            bytes: Buffer.byteLength(output.trim()),
+            bytes: Buffer.byteLength(output.trim()), note: output.trim(),
         };
     }
     return rows.filter(Boolean);

@@ -65,12 +65,15 @@ function runJob(job) {
     });
 }
 
-/** Runs jobs side by side, except that codebase-memory-mcp jobs wait for each other: they share one service and index store. */
+/**
+ * Runs jobs side by side, except that codebase-memory-mcp jobs wait for each other: they share one service and index store.
+ * Results keep the order of the jobs, so that two runs write the same report.
+ */
 async function pool(jobs, width) {
-    const shared = jobs.filter((job) => job.tool === "codebase-memory"), queue = jobs.filter((job) => job.tool !== "codebase-memory"), done = [];
-    const work = async (list) => { while (list.length) done.push(await runJob(list.shift())); };
+    const shared = jobs.filter((job) => job.tool === "codebase-memory"), queue = jobs.filter((job) => job.tool !== "codebase-memory"), done = new Map();
+    const work = async (list) => { while (list.length) { const job = list.shift(); done.set(job, await runJob(job)); } };
     await Promise.all(Array.from({ length: width }, async (_, i) => { if (i === 0) await work(shared); await work(queue); }));
-    return done;
+    return jobs.map((job) => done.get(job));
 }
 
 /** Unpacks the older Plexer that full runs compare against. */
