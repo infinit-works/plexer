@@ -188,6 +188,9 @@ class Declare {
     /** All names of `value` can be used in this file, as with `use shapes::*`. With `isGlobal`, in the whole project. */
     star(value, { isGlobal = false } = {}) { (isGlobal ? this.collector.globalStars : this.collector.stars).push(value); }
 
+    /** The same in the current scope only, for the names that `accepts` allows. */
+    include(value, accepts = () => true) { (this.scope.included ??= []).push({ value, accepts }); }
+
     suffixOf(node) { return this.collector.definitions.byDeclaration.get(node); }
 
     /** The class of a method that is written outside its class. With `isParameter`, the first parameter is the value it is called on. */
@@ -346,7 +349,16 @@ class Collector extends Terms {
             // `try: import x` and then `x = None`.
             return known === null && binding.scope.kind === "module" && this.imports.has(name) ? this.name(name, isType) : known;
         }
-        return this.language.builtins.has(name) ? this.literal(name) : this.name(name, isType, scope.namespace === this.namespace ? undefined : scope.namespace);
+        if (this.language.builtins.has(name)) return this.literal(name);
+        const free = this.name(name, isType, scope.namespace === this.namespace ? undefined : scope.namespace), included = this.included(name, scope);
+        return included.length ? this.first([...included, free]) : free;
+    }
+
+    /** What a name can be from the values that the scopes around it include. */
+    included(name, scope) {
+        const found = [];
+        for (; scope; scope = scope.parent) for (const { value, accepts } of scope.included ?? []) if (accepts(name)) found.push(this.get(value(this), name));
+        return found;
     }
 
     /**
