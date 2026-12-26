@@ -314,7 +314,10 @@ export class Evaluator {
         const known = this.members.get(owner) ?? new Map();
         if (!known.size) this.members.set(owner, known);
         if (!known.has(name)) {
-            const inside = this.index.parts(owner).flatMap((part) => this.index.variants(this.index.node(`${part.id}.${name}`)));
+            const inside = this.index.parts(owner).flatMap((part) => {
+                const members = this.facts(part)?.members;
+                return members ? (own(members, name) ?? []).map((suffix) => this.index.node(`${part.path}#${suffix}`)) : this.index.variants(this.index.node(`${part.id}.${name}`));
+            });
             const isConstructor = name === owner.name && this.index.file(owner.path)?.language.hasNamedConstructors;
             const all = isConstructor ? [] : [...new Set([...inside, ...this.index.named(name).filter((node) => this.home(node) === owner)])];
             const withBody = all.filter((node) => !node.declaration), found = withBody.length ? withBody : all;

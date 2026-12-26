@@ -42,6 +42,9 @@ const UNKNOWN = () => null;
 /** Keeps the first value of a key. A name in the code can be that of an inherited property, such as `constructor`. */
 function keep(object, key, value) { if (!Object.hasOwn(object, key)) object[key] = value; }
 
+/** What the ids of the members of a class start with. */
+const memberPrefix = ({ suffix }) => `${suffix.replace(/~\d+$/, "")}.`;
+
 class Scope {
     constructor(kind, parent, suffix) {
         this.kind = kind;
@@ -414,6 +417,7 @@ class Collector extends Terms {
             set(scope.suffix, "parents", (scope.parents ?? []).map(({ value }) => value(this)).filter((t) => t != null));
             set(scope.suffix, "alias", scope.alias?.(this));
             set(scope.suffix, "isPart", scope.isPart || null);
+            set(scope.suffix, "members", this.ownMembers(scope));
             set(scope.suffix, "signatures", scope.signatures?.map((value) => value(this)));
             for (const [name, value] of scope.exports ?? []) {
                 const term = value(this);
@@ -432,6 +436,14 @@ class Collector extends Terms {
         return Object.fromEntries(facts);
     }
 
+    /** The members of a class that shares its name with another one in the file. Their ids do not tell which of the two they belong to. */
+    ownMembers(scope) {
+        const prefix = memberPrefix(scope);
+        if (scope.kind !== "class" || !this.definitions.suffixes.has(`${prefix.slice(0, -1)}~2`)) return null;
+        const members = [...this.definitions.byDeclaration].filter(([node, suffix]) => suffix.startsWith(prefix) && node.scope?.enclosingClass === scope);
+        return Object.fromEntries(Map.groupBy(members.map(([, suffix]) => suffix), (suffix) => suffix.slice(prefix.length).replace(/~\d+$/, "")));
+    }
+
     /** Variables of a module or a class: a fact of their own definition, or a field of the module or class. */
     nameFacts(scope, set, of, functions) {
         for (const [name, bindings] of scope.names) {
@@ -439,7 +451,7 @@ class Collector extends Terms {
             if (binding.isAlias && this.language.visibleSpaces) continue; // An import of a file is not visible to others.
             if (binding.isDefinition) {
                 // A nested type whose id does not say where it is.
-                if (scope.kind === "class" && binding.suffix !== undefined && !binding.suffix.startsWith(`${scope.suffix}.`)) keep(of(scope.suffix).fields ??= {}, name, this.def(binding.suffix));
+                if (scope.kind === "class" && binding.suffix !== undefined && !binding.suffix.startsWith(memberPrefix(scope))) keep(of(scope.suffix).fields ??= {}, name, this.def(binding.suffix));
                 continue;
             }
             const term = binding.value(this);
