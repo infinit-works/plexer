@@ -11,7 +11,7 @@ import { readStats } from '../../util/state.js';
 import { isIgnoredTouchedPath } from '../agy-transcript.js';
 import {
     HOST_KINDS, activeWorkspaceDirs, buildMidLoopHint, emitHookPayload, findNearestRepoAncestor,
-    isEarlyIsolatedBenchCall, isIsolatedBenchDir, labelPrefixForRepo, loadAgyContext,
+    hooksAreOff, labelPrefixForRepo, loadAgyContext,
     pruneStaleAgySessions, readEngineSession, resolveHookMiddlewareCfg, resolveHostProjectDir, resolveHostSessionId,
     resolveToolTargetPath, saveAgyContext, unquoteArg,
 } from '../agy-context.js';
@@ -115,12 +115,12 @@ function dispatchAgyEditTools({ agyState, input, toolArgs, targetPath, workspace
 }
 
 export function handleAgyPostTool(input, opts = {}) {
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{}\n', opts);
     const fallbackEdit = Boolean(opts._fallbackLastEditedFile);
     const directTarget = resolveToolTargetPath(input);
     const { sid, agyState, dir } = loadAgyContext(input, (fallbackEdit && !directTarget) ? opts : { ...opts, skipTranscriptParse: true });
     const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
-    const isIndexedDir = (d) => Boolean(d && !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)));
+    const isIndexedDir = (d) => Boolean(d && !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)));
     const indexedDirs = workspaceDirs.filter(isIndexedDir);
     const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter(isIndexedDir) : [];
     const labelDirsFor = (repo) => {
@@ -146,7 +146,7 @@ export function handleAgyPostTool(input, opts = {}) {
         Object.assign(agyState, { isOrchestratorModel: true, orchestratorPhase: 'plan', pendingPlanHandoff: null, pendingPlanText: null, pendingPlanWorkspaceDirs: [], pendingPlanSpans: [], pendingPlanAwaitApproval: false, ...(m ? { executorModel: m } : {}) });
         return finish();
     }
-    if (stagePlanHandoff({ workspaceDirs, toolName, toolInput: toolArgs, input, targetPath, agyState, opts: { ...callOpts, deferHandoffBuild: true } }) || isIsolatedBenchDir(repoRoot, opts.envFlags)) return finish();
+    if (stagePlanHandoff({ workspaceDirs, toolName, toolInput: toolArgs, input, targetPath, agyState, opts: { ...callOpts, deferHandoffBuild: true } }) || hooksAreOff(opts.envFlags)) return finish();
     if (READ_TOOL_RE.test(toolName)) {
         recordReadPostTool({ agyState, workspaceDirs: labelDirsFor(repoRoot), repoRoot, targetPath, toolArgs, input, opts: callOpts });
     } else if (SHELL_TOOL_RE.test(toolName)) {
@@ -169,7 +169,7 @@ export const handleAgyPostEdit = (input, opts = {}) => handleAgyPostTool(input, 
 
 export function handleAgyStop(input, opts = {}) {
     const allow = '{"decision":"allow"}\n';
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload(allow, opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload(allow, opts);
     if (!opts.sessionStore && Math.random() < 0.05) { try { pruneStaleAgySessions(); } catch { /* ignore */ } }
     const { sid, agyState, dir } = loadAgyContext(input, opts);
     const roots = activeWorkspaceDirs(input, agyState, dir, opts);
@@ -178,7 +178,7 @@ export function handleAgyStop(input, opts = {}) {
         const reason = hasChecks && verifyContractChecks(agyState, roots, input, 'agy');
         if (agyState._dirtyTranscriptOffset || hasChecks) saveAgyContext(sid, agyState, opts);
         for (const wsDir of roots) {
-            if (isIsolatedBenchDir(wsDir, opts.envFlags)) continue;
+            if (hooksAreOff(opts.envFlags)) continue;
             if (typeof opts.scheduleRefresh === 'function') { if (existsSync(contextDirFor(wsDir)) && readStats(wsDir)?.dirty) opts.scheduleRefresh(wsDir); }
             else handleStop(input, wsDir);
         }
@@ -200,7 +200,7 @@ function mergeHostPostContext(primary, drainedLsp) {
 }
 
 function resolveHostLabelDirs(input, agyState, repo, opts) {
-    const isIndexed = (d) => Boolean(d && !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)));
+    const isIndexed = (d) => Boolean(d && !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)));
     const absRepo = resolve(repo);
     const stored = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter(isIndexed) : [];
     if (stored.some((d) => resolve(d) === absRepo)) return stored;
@@ -211,7 +211,7 @@ function resolveHostLabelDirs(input, agyState, repo, opts) {
 function handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input, opts }) {
     const readPath = targetPath && resolve(root, targetPath);
     const targetRepo = nearestPlexerRoot(readPath || root)?.root ?? root;
-    if (isIsolatedBenchDir(targetRepo, opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitContextIfAny(hostKind, '', opts);
+    if (hooksAreOff(opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitContextIfAny(hostKind, '', opts);
     const agyState = readEngineSession(sid, opts);
     const labelDirs = resolveHostLabelDirs(input, agyState, targetRepo, opts);
     const rel = recordReadPostTool({ agyState, workspaceDirs: labelDirs, repoRoot: targetRepo, targetPath: readPath, toolArgs: toolInput, input, recordMidLoop: false, hostKind, opts });
@@ -269,7 +269,7 @@ function handleHostEditTools({ hostKind, rawDir, root, toolName, toolInput, targ
         const absEdited = isAbsolute(edited) ? edited : join(root, edited);
         const targetRepo = hostKind === 'cursor' ? root : (nearestPlexerRoot(absEdited)?.root ?? root);
         return { edited, absEdited, targetRepo, rel: resolveRepoRel(targetRepo, absEdited)?.rel ?? '' };
-    }).filter(({ absEdited, targetRepo }) => (hostKind === 'cursor' || !isIsolatedBenchDir(targetRepo, opts.envFlags)) && !isIgnoredTouchedPath(absEdited, targetRepo));
+    }).filter(({ absEdited, targetRepo }) => (hostKind === 'cursor' || !hooksAreOff(opts.envFlags)) && !isIgnoredTouchedPath(absEdited, targetRepo));
     return whenReady(edits.filter(({ rel }) => rel).map(({ targetRepo, rel }) => ({ root: targetRepo, file: rel })),
         () => finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, opts, isOnlyEdit: editedList.length === 1 }));
 }
@@ -312,7 +312,7 @@ function finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, 
 export function handleHostPostTool(hostKind, input, opts = {}) {
     const spec = HOST_KINDS[hostKind] ?? HOST_KINDS.claude;
     const rawDir = resolveHostProjectDir(input, opts.envFlags), root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
-    if (isIsolatedBenchDir(root, opts.envFlags)) return emitHookPayload(spec.emptyPostTool, opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload(spec.emptyPostTool, opts);
     const toolName = String(input?.tool_name ?? input?.toolName ?? input?.toolCall?.name ?? spec.defaultPostToolName);
     const toolInput = input?.tool_input ?? input?.toolCall?.args ?? input?.args ?? {};
     const targetPath = unquoteArg(toolInput?.file_path ?? toolInput?.path ?? toolInput?.Path ?? input?.file_path ?? '');
@@ -337,7 +337,7 @@ export function handleHostPostTool(hostKind, input, opts = {}) {
 
 export function handleHostStopHook(input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags), root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
-    if (isIsolatedBenchDir(root, opts.envFlags)) return emitHookPayload('', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('', opts);
     handleStop(input, root);
     if (contractTask(null, input, 'claude')) {
         const sid = resolveHostSessionId(input, opts.envFlags), state = readEngineSession(sid, opts);

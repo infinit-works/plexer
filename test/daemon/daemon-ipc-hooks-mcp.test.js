@@ -18,7 +18,7 @@ import { relevantRetrieval, formatRetrieval } from '../../src/hooks/format.js';
 import { hooksShim } from '../../src/claude/shim-template.js';
 import { startDaemon } from '../../src/daemon/plexerd.js';
 import {
-    isIsolatedBenchDir,
+    hooksAreOff,
     resolveHostProjectDir,
     resolveHostSessionId,
     saveAgyContext,
@@ -237,11 +237,10 @@ describe('Daemon & IPC', () => {
             assert.equal(resolveHostSessionId({}, {}), 'default');
             assert.equal(resolveHostProjectDir({}, { antigravityProjectDir: repo }), repo);
             assert.notEqual(resolveHostProjectDir({}, {}), '/tmp/leaked-parent-dir');
-            assert.equal(isIsolatedBenchDir(repo, { disableHooks: true }), true);
-            assert.equal(isIsolatedBenchDir(repo, { disableHooks: false }), false);
-            assert.equal(isIsolatedBenchDir(repo, {}), false, 'explicit envFlags object must not fall back to process.env.PLEXER_DISABLE_HOOKS');
-            assert.equal(isIsolatedBenchDir('/var/tmp/plexer-bench-123', {}), false, 'must not sniff bench directory paths without disableHooks flag');
-            assert.equal(isIsolatedBenchDir(repo), true, 'without envFlags, honors process.env.PLEXER_DISABLE_HOOKS=1');
+            assert.equal(hooksAreOff({ disableHooks: true }), true);
+            assert.equal(hooksAreOff({ disableHooks: false }), false);
+            assert.equal(hooksAreOff({}), false, 'explicit envFlags object must not fall back to process.env.PLEXER_DISABLE_HOOKS');
+            assert.equal(hooksAreOff(), true, 'without envFlags, honors process.env.PLEXER_DISABLE_HOOKS=1');
         } finally {
             if (prevSid === undefined) delete process.env.PLEXER_SESSION_ID;
             else process.env.PLEXER_SESSION_ID = prevSid;

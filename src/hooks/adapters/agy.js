@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { contextDirFor } from '../../util/paths.js';
 import { pickRepoForTargetPath } from '../agy/workspace-paths.js';
 import {
-    activeWorkspaceDirs, emitHookPayload, isEarlyIsolatedBenchCall, isIsolatedBenchDir,
+    activeWorkspaceDirs, emitHookPayload, hooksAreOff,
     labelPrefixForRepo, loadAgyContext, resolveToolTargetPath, saveAgyContext,
 } from '../agy-context.js';
 import { parseAgyTranscript } from '../agy-transcript.js';
@@ -19,15 +19,15 @@ export const handleAgyPreInvocation = lazyTurn0('handleAgyPreInvocation');
 export const handleAgySessionStart = lazyTurn0('handleAgySessionStart');
 
 export function handleAgyPreTool(input, opts = {}) {
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{"decision":"allow"}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{"decision":"allow"}\n', opts);
     const { sid, agyState, dir } = loadAgyContext(input, { ...opts, skipTranscriptParse: true });
     if (agyState?.turn0Delivered === 'pending' && input?.transcriptPath) parseAgyTranscript(input.transcriptPath, agyState);
     const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
     const targetRepo = pickRepoForTargetPath(resolveToolTargetPath(input), workspaceDirs, dir);
-    if (isIsolatedBenchDir(dir, opts.envFlags) || isIsolatedBenchDir(targetRepo, opts.envFlags)) return emitHookPayload('{"decision":"allow"}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{"decision":"allow"}\n', opts);
 
-    const indexedDirs = workspaceDirs.filter((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)));
-    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter((d) => d && !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d))) : [];
+    const indexedDirs = workspaceDirs.filter((d) => !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)));
+    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter((d) => d && !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d))) : [];
     const labelDirs = indexedDirs.some((d) => resolve(d) === resolve(targetRepo))
         ? indexedDirs
         : (storedIndexed.some((d) => resolve(d) === resolve(targetRepo)) ? storedIndexed : [targetRepo]);

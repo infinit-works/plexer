@@ -59,7 +59,8 @@ export const HOST_KINDS = {
 
 const realPosix = (p) => (typeof p === 'string' && p ? tryRealpath(p).replace(/\\/g, '/') : null);
 
-export function isIsolatedBenchDir(_dir, envFlags = null) {
+/** Whether the person switched the hooks off. `envFlags` are the settings of the calling process, when the background service answers for it. */
+export function hooksAreOff(envFlags = null) {
     return envFlags?.disableHooks !== undefined
         ? Boolean(envFlags.disableHooks)
         : ((!envFlags || typeof envFlags !== 'object') && (process.env.PLEXER_DISABLE_HOOKS === '1' || process.env.PLEXER_DISABLED === '1'));
@@ -121,12 +122,6 @@ export function activeWorkspaceDirs(input, agyState, primaryDir, opts = {}) {
 export function resolveToolTargetPath(input) {
     const args = input?.toolCall?.args ?? input?.tool_input ?? input?.args ?? {};
     return unquoteArg(args?.Path ?? args?.AbsolutePath ?? args?.TargetFile ?? args?.file_path ?? args?.path ?? args?.Cwd ?? '');
-}
-
-export function isEarlyIsolatedBenchCall(input, opts = {}) {
-    const tp = resolveToolTargetPath(input);
-    return [input?.cwd, input?.toolCall?.args?.Cwd, tp, (!tp && !input?.cwd) ? (input?.workspacePaths?.[0] || null) : null]
-        .filter(Boolean).some((c) => isIsolatedBenchDir(c, opts.envFlags));
 }
 
 export function labelPrefixForRepo(workspaceDirs, repoRoot) {

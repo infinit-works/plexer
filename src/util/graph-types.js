@@ -10,6 +10,10 @@ export const ARTIFACT_NODE_KINDS = new Set(["doc", "manifest", "workflow", "web"
 
 export const isArtifactNode = (node) => Boolean(node && ARTIFACT_NODE_KINDS.has(node.kind));
 export const isInterfaceDispatchEdge = (edge) => Boolean(edge && (edge.relation === "interface_dispatch" || edge.confidence === "interface_dispatch"));
+/** A test loads, mounts and configures files all the time, so such a link from an edited test is not worth a note. */
+export const isIgnoredTestLink = (isTestEdited, relation, refKind) => (
+    isTestEdited && (["dynamic_load", "mount_link", "manifest_link"].includes(relation) || String(refKind ?? "").startsWith("dynamic_import"))
+);
 export const isContextEdge = (edge) => !edge.broken && !(edge.typeOnly && (edge.relation === "calls" || edge.relation === "interface_dispatch"));
 
 /** Return canonical qualified symbol name (`Owner.name` or `name`), tolerating nodes without a stored `.qualified` field. */

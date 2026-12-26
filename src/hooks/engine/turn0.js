@@ -42,7 +42,7 @@ import { uniqueDefinitionLocation } from '../prompt/claude-pin.js';
 import { capturePreCompactionTargets, extractMetadataContext, extractPathsFromText, stripUserRequestTags } from '../agy-transcript.js';
 import {
     HOST_KINDS, activeWorkspaceDirs, buildMidLoopHint, emitHookPayload, fitTurnContext,
-    isEarlyIsolatedBenchCall, isIsolatedBenchDir,
+    hooksAreOff,
     labelPrefixForRepo, loadAgyContext, normalizePromptKey, pruneStaleAgySessions,
     readAgyPlanExecuteFlag, readEngineSession, resolveHookMiddlewareCfg, resolveHostProjectDir, resolveHostSessionId, saveAgyContext,
 } from '../agy-context.js';
@@ -147,7 +147,7 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
         ? DEFINITION_REFRESH_BUDGET_MS : INLINE_REFRESH_BUDGET_MS);
     const scheduleBg = (wsDir) => (typeof opts.scheduleRefresh === 'function' ? opts.scheduleRefresh(wsDir) : triggerBackgroundSync(wsDir));
     for (const wsDir of workspaceDirs) {
-        if (isIsolatedBenchDir(wsDir, opts.envFlags)) continue;
+        if (hooksAreOff(opts.envFlags)) continue;
         const outDir = contextDirFor(wsDir);
         if (!existsSync(outDir) && !hasPlexerIndex(wsDir) && !isAutoBuildableRepo(wsDir)) continue;
         const refresh = () => ensureFreshGraph(wsDir, { coldBuild: opts.coldBuild });
@@ -686,7 +686,7 @@ function evaluateAgyExploreGuard(agyState, input, rawPrompt, workspaceDirs, isNe
         && agyState.turn0Delivered !== false
         && (agyState.isEditPrompt || isQaTurn) && !agyState.editedInPrompt && curGuardStage < ((inPlanPhase || isQaTurn) ? 1 : 2),
     );
-    const trackExploreGuard = Boolean(maybeExploreGuard && workspaceDirs.some((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d))));
+    const trackExploreGuard = Boolean(maybeExploreGuard && workspaceDirs.some((d) => !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d))));
     const editStage1At = cfg.exploreEditStage1At ?? 4;
     const isHigh = isHighOrExtraHighEffortInput(input) || isHighOrExtraHighEffortInput({ modelName: agyState?.plannerModel });
     const stage1At = inExecutePhase ? 4 : (isQaTurn ? (isHigh ? 5 : 4) : (inPlanPhase && isHigh ? 6 : editStage1At));
@@ -885,11 +885,11 @@ function appendTurn0Messages(agyState, indexedDirs, messages, { rawPrompt, input
 }
 
 export async function handleAgySessionStart(input, opts = {}) {
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{}\n', opts);
     try { if (!opts.sessionStore) pruneStaleAgySessions(); } catch { /* best-effort */ }
     const { agyState, dir } = loadAgyContext(input, { ...opts, skipTranscriptParse: true });
     for (const wsDir of activeWorkspaceDirs(input, agyState, dir, opts)) {
-        if (isIsolatedBenchDir(wsDir, opts.envFlags)) continue;
+        if (hooksAreOff(opts.envFlags)) continue;
         const outDir = contextDirFor(wsDir);
         if (!existsSync(outDir) && !hasPlexerIndex(wsDir) && !isAutoBuildableRepo(wsDir)) continue;
         try { if (existsSync(outDir) && resolveHookMiddlewareCfg(wsDir, opts).dossier) getOrBuildRepoDossier(wsDir); } catch { /* non-fatal */ }
@@ -940,13 +940,13 @@ function appendAgyOrientations(agyState, input, indexedDirs, messages, { rawProm
 }
 
 export async function handleAgyPreInvocation(input, opts = {}) {
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{}\n', opts);
     const { sid, agyState, dir } = loadAgyContext(input, opts);
     const compacted = consumeCompactionState(agyState, input);
     const forkSeeded = seedForkedSwarmSession(sid, agyState, opts);
     const curModel = updateAgyPromptState(input, agyState);
     const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
-    if (isIsolatedBenchDir(dir, opts.envFlags) || workspaceDirs.some((d) => isIsolatedBenchDir(d, opts.envFlags))) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{}\n', opts);
 
     const rawPrompt = String(agyState.lastUserPrompt ?? '').trim();
     const prompt = normalizePromptKey(rawPrompt);
@@ -981,14 +981,14 @@ export async function handleAgyPreInvocation(input, opts = {}) {
         return emitHookPayload(JSON.stringify(payload) + '\n', opts);
     }
     const guard = evaluateAgyExploreGuard(agyState, input, rawPrompt, workspaceDirs, isNewPrompt, hasPendingPlanHandoff, opts);
-    const sessionOrientedInMem = !isNewPrompt && workspaceDirs.every((d) => isIsolatedBenchDir(d, opts.envFlags) || Boolean(agyState.orientedDirs?.includes(resolve(d)) || agyState.orientedRepos?.[resolve(d)]));
+    const sessionOrientedInMem = !isNewPrompt && workspaceDirs.every((d) => Boolean(agyState.orientedDirs?.includes(resolve(d)) || agyState.orientedRepos?.[resolve(d)]));
     if (!isNewPrompt && !hasPendingWork && !guard.maybeExploreGuard && sessionOrientedInMem) {
         if (compacted || forkSeeded || agyState._dirtyTranscriptOffset) saveAgyContext(sid, agyState, opts);
         return emitHookPayload('{}\n', opts);
     }
     if (guard.trackExploreGuard) agyState.preEditInvocations = (agyState.preEditInvocations ?? 0) + 1;
     const exploreGuardStageDue = guard.computeStageDue();
-    const needsColdBuild = !isNewPrompt && workspaceDirs.some((d) => !isIsolatedBenchDir(d, opts.envFlags) && !sqliteHasGraph(contextDirFor(d)) && !existsSync(wiringPath(contextDirFor(d))) && (existsSync(contextDirFor(d)) || hasPlexerIndex(d) || isAutoBuildableRepo(d)));
+    const needsColdBuild = !isNewPrompt && workspaceDirs.some((d) => !hooksAreOff(opts.envFlags) && !sqliteHasGraph(contextDirFor(d)) && !existsSync(wiringPath(contextDirFor(d))) && (existsSync(contextDirFor(d)) || hasPlexerIndex(d) || isAutoBuildableRepo(d)));
     if (!isNewPrompt && !hasPendingWork && !exploreGuardStageDue && (sessionOrientedInMem || !needsColdBuild)) {
         if (compacted || forkSeeded || guard.trackExploreGuard || agyState._dirtyTranscriptOffset) saveAgyContext(sid, agyState, opts);
         return emitHookPayload('{}\n', opts);
@@ -996,7 +996,7 @@ export async function handleAgyPreInvocation(input, opts = {}) {
 
     const needsRefresh = isNewPrompt || needsColdBuild || agyState.postCompactWorkingSetReady || agyState.postCompactAnchorFiles?.length;
     const verified = needsRefresh ? await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt }) : null;
-    const indexedDirs = workspaceDirs.filter((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)));
+    const indexedDirs = workspaceDirs.filter((d) => !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)));
     if (indexedDirs.length) setIndexedWorkspaces(agyState, indexedDirs);
     const cfg = resolveHookMiddlewareCfg(indexedDirs[0] || null, opts);
     if (dir && indexedDirs.length > 0) writeAgyLastRepo(dir);
@@ -1041,7 +1041,7 @@ function formatHostTurn0Output(hostKind, additionalContext) {
 export async function handleSessionStartHook(input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags);
     const root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
-    if (isIsolatedBenchDir(root, opts.envFlags)) return emitHookPayload('', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('', opts);
     const sid = resolveHostSessionId(input, opts.envFlags);
     if (input?.source === 'compact' || input?.reason === 'compact' || input?.trigger === 'compact') {
         const agyState = readEngineSession(sid, opts);
@@ -1054,7 +1054,7 @@ export async function handleSessionStartHook(input, opts = {}) {
 }
 
 export async function handlePreCompactHook(input, opts = {}) {
-    if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{}\n', opts);
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
     capturePreCompactionTargets(agyState);
@@ -1140,7 +1140,7 @@ function resolveHostTurn0WorkspaceDirs(rawDir, root, input, agyState, opts) {
 export async function handleTurn0Hook(hostKind, input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags);
     const root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
-    if (isIsolatedBenchDir(root, opts.envFlags)) return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
     const rawPrompt = String(input?.prompt ?? input?.userPrompt ?? input?.lastUserInput ?? input?.agentMessage ?? '').trim();
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
@@ -1150,7 +1150,7 @@ export async function handleTurn0Hook(hostKind, input, opts = {}) {
         return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
     }
     const workspaceDirs = resolveHostTurn0WorkspaceDirs(rawDir, root, input, agyState, opts)
-        .filter((d) => !isIsolatedBenchDir(d, opts.envFlags));
+        .filter((d) => !hooksAreOff(opts.envFlags));
     if (!needsPendingContext(agyState, canEmitPendingPlanHandoff(agyState, rawPrompt, true), opts)
         && beginLocalDocumentTask(agyState, workspaceDirs, rawPrompt, input)) {
         const notice = takePendingNotices(agyState).join('\n\n');

@@ -7,7 +7,7 @@ import { nearestPlexerRoot } from '../../graph/root.js';
 import { contextDirFor } from '../../util/paths.js';
 import { resolveBudgetTier } from '../prompt/budget.js';
 import {
-    activeWorkspaceDirs, emitHookPayload, isIsolatedBenchDir, labelPrefixForRepo, readEngineSession,
+    activeWorkspaceDirs, emitHookPayload, hooksAreOff, labelPrefixForRepo, readEngineSession,
     resolveHookMiddlewareCfg, resolveHostProjectDir, resolveHostSessionId, saveAgyContext, unquoteArg,
 } from '../agy-context.js';
 import { READ_TOOL_RE, SEARCH_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
@@ -56,14 +56,14 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags);
     const root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
     const toolName = String(input?.tool_name ?? input?.toolName ?? input?.toolCall?.name ?? '').trim();
-    if (isIsolatedBenchDir(root, opts.envFlags) || !(READ_TOOL_RE.test(toolName) || SHELL_TOOL_RE.test(toolName) || SEARCH_TOOL_RE.test(toolName))) {
+    if (hooksAreOff(opts.envFlags) || !(READ_TOOL_RE.test(toolName) || SHELL_TOOL_RE.test(toolName) || SEARCH_TOOL_RE.test(toolName))) {
         return emitHookPayload('{}\n', opts);
     }
     const toolInput = input?.tool_input ?? input?.toolCall?.args ?? input?.args ?? {};
     const shellWorkdir = unquoteArg(toolInput?.workdir ?? toolInput?.cwd ?? toolInput?.Cwd ?? '');
     const targetPath = unquoteArg(toolInput?.file_path ?? toolInput?.path ?? toolInput?.Path ?? toolInput?.SearchDirectory ?? toolInput?.SearchPath ?? '') || shellWorkdir;
     const targetRepo = targetPath ? (nearestPlexerRoot(isAbsolute(targetPath) ? targetPath : resolve(root, targetPath))?.root ?? root) : root;
-    if (isIsolatedBenchDir(targetRepo, opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitHookPayload('{}\n', opts);
     const resolvedWorkdir = shellWorkdir ? (isAbsolute(shellWorkdir) ? resolve(shellWorkdir) : resolve(rawDir, shellWorkdir)) : null;
     const execCwd = resolvedWorkdir && existsSync(resolvedWorkdir) ? resolvedWorkdir : (existsSync(rawDir) ? resolve(rawDir) : targetRepo);
 
@@ -76,8 +76,8 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
         saveAgyContext(sid, agyState, opts);
         return emitHookPayload(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext } })}\n`, opts);
     }
-    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter((d) => d && !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d))) : [];
-    const discoveredIndexed = activeWorkspaceDirs(input, agyState, targetRepo, opts).filter((d) => !isIsolatedBenchDir(d, opts.envFlags) && existsSync(contextDirFor(d)));
+    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter((d) => d && !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d))) : [];
+    const discoveredIndexed = activeWorkspaceDirs(input, agyState, targetRepo, opts).filter((d) => !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)));
     const labelDirs = storedIndexed.some((d) => resolve(d) === resolve(targetRepo))
         ? storedIndexed
         : (discoveredIndexed.some((d) => resolve(d) === resolve(targetRepo)) ? discoveredIndexed : [targetRepo]);

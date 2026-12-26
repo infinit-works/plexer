@@ -4,6 +4,7 @@
 import { basename } from 'node:path';
 import { collectTransitiveIncomingArtifactLinks } from '../../graph/traverse.js';
 import { isFileLikeNode } from '../../util/fs.js';
+import { isIgnoredTestLink } from '../../util/graph-types.js';
 import { isTestPath } from '../../util/paths.js';
 import { escapeRegExp, normalizeRelFile } from '../../util/spans.js';
 
@@ -25,12 +26,7 @@ const CLI_FLAG_RE = /(?:^|[\s"'`])--[a-z][\w-]+(?![\w-]*\s*:)/;
 export const isUntouchedReference = (link) => REFERENCE_RELATIONS.has(link.relation) && !link.touched;
 
 const INCIDENT_RUNTIME_RELATIONS = new Set(['schema_link', 'dynamic_load', 'mount_link']);
-const TEST_SOFT_DRIFT_RELATIONS = new Set(['dynamic_load', 'mount_link', 'manifest_link']);
 
-export function isIgnoredTestDriftLink(editedIsTest, relation, refKind = '') {
-    if (!editedIsTest) return false;
-    return TEST_SOFT_DRIFT_RELATIONS.has(relation) || String(refKind || '').startsWith('dynamic_import');
-}
 const NON_CONTRACT_DATA_PATH_RE = /(?:^|\/)(?:archive|archives|fixtures|__fixtures__|testdata|__snapshots__|snapshots|reports|coverage|logs|examples?|samples?|demos?|bench|benchmarks?|tests?|__tests__|spec|docs\/(?:changes|blog|news|changelog|releases?))\//i;
 const NON_CONTRACT_DATA_FILE_RE = /(?:^|\/)(?:results[-_.][^/]*|package-lock|npm-shrinkwrap|pnpm-lock|yarn\.lock|composer\.lock)\.json$|(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|MIGRAT(?:ING|ION)[^/]*|RELEASE[-_]?NOTES|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|AUTHORS|CONTRIBUTORS|LICENSE)(?:\.[^/]*)?$/i;
 const GENERIC_ROOT_README_RE = /^readme(?:\.[a-z0-9]+)?$/i;
@@ -104,7 +100,7 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
     const mergeCand = (cand) => {
         const meta = COUPLED_RELATION_META[cand.relation];
         if (!meta || !cand.path || selfPaths.has(cand.path) || NON_CONTRACT_DATA_PATH_RE.test(cand.path) || NON_CONTRACT_DATA_FILE_RE.test(cand.path)) return;
-        if (isIgnoredTestDriftLink(allTargetsAreTests, cand.relation, cand.refKind)) return;
+        if (isIgnoredTestLink(allTargetsAreTests, cand.relation, cand.refKind)) return;
         if (typeof opts.excludePath === 'function' && opts.excludePath(cand.path)) return;
         // One doc can link the file and also name the edited symbol. Only the best link is kept, so note a match on any.
         if (REFERENCE_RELATIONS.has(cand.relation) && (flagChanged || docLinkMatchesContextText(cand, opts.contextText, selfPaths))) touchedPaths.add(cand.path);

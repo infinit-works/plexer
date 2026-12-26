@@ -13,7 +13,7 @@ import { reachable } from "../graph/languages.js";
 import { outsideNames } from "../graph/types/names.js";
 import { artifactLinksForTarget, collectTransitiveIncomingArtifactLinks, impactOfMany, parseWalkDepth } from "../graph/traverse.js";
 import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
-import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge, qualifiedName } from "../util/graph-types.js";
+import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isIgnoredTestLink, isInterfaceDispatchEdge, qualifiedName } from "../util/graph-types.js";
 import { analyzeGitHistory, queryCochangePartners, untouchedCoChanges } from "../storage/git-history.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { globToRegExp, isTestPath, pushMap, toPosixPath } from "../util/paths.js";
@@ -38,7 +38,6 @@ const MAX_DEP_BARREL_HOPS = 6;
 const MAX_AREAS = 5;
 const BLAST_TEST_TIER_RANK = { symbol_call: 3, module_import: 2, stem_companion: 1 };
 const POST_EDIT_REL_RANK = { calls: 0, reexports: 1, implements: 2, extends: 3, references: 4, imports: 5 };
-const TEST_SOFT_DRIFT_RELATIONS = new Set(["dynamic_load", "mount_link", "manifest_link"]);
 
 const isBlastWalkEdge = (e) => e.relation !== "contains" && !NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation);
 const isTestOnly = (mod) => mod.files.length > 0 && mod.files.every((f) => isTestPath(f));
@@ -1186,14 +1185,9 @@ function readSnippetAtLine(absRoot, realRoot, relFile, line, lineCache) {
     return trimmed.length > 120 ? `${trimmed.slice(0, 117)}…` : trimmed;
 }
 
-function isIgnoredTestDriftLinkLocal(editedIsTest, relation, refKind = "") {
-    if (!editedIsTest) return false;
-    return TEST_SOFT_DRIFT_RELATIONS.has(relation) || String(refKind || "").startsWith("dynamic_import");
-}
-
 function isIgnoredPostEditDriftEdge(e, editedIsTest, isIncoming, byId) {
     const refKind = String(e.refKind ?? e.meta?.refKind ?? "");
-    if (isIgnoredTestDriftLinkLocal(editedIsTest, e.relation, refKind)) return true;
+    if (isIgnoredTestLink(editedIsTest, e.relation, refKind)) return true;
     if (e.relation === "dynamic_load" && !isIncoming && refKind.startsWith("dynamic_import")) {
         const srcPath = byId.get(e.source)?.path ?? (typeof e.source === "string" ? e.source.split("#")[0] : "");
         if (isTestPath(srcPath)) return true;
@@ -1302,7 +1296,7 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         }
     }
     for (const l of collectTransitiveIncomingArtifactLinks(graph, fileTargetSet, byId)) {
-        if (isIgnoredTestDriftLinkLocal(editedIsTest, l.relation, l.refKind)) continue;
+        if (isIgnoredTestLink(editedIsTest, l.relation, l.refKind)) continue;
         const otherNode = l.direction === "out" ? l.targetNode : l.sourceNode;
         const otherPath = l.direction === "out" ? (l.targetNode?.path ?? l.target) : (l.sourceNode?.path ?? l.source);
         pushDrift(otherPath, l.relation, l.refKind ?? (otherNode?.kind && otherNode.kind !== "file" ? otherNode.kind : "artifact"), l.hop ?? 1);
