@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
+import { compareUtf16 } from "../storage/wiring-io.js";
 import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
 import { toPosixPath } from "../util/paths.js";
 import { reachable } from "./languages.js";
@@ -332,7 +333,7 @@ export function resolveEdges(nodes, rawEdges, opts = {}) {
     const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
     if (hasLua) resolveLuauEdges(nodes, rawEdges, emit, opts);
     for (const e of rawEdges) if (!hasLua || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
-    const uses = rawEdges.filter((e) => e.types);
+    const uses = rawEdges.filter((e) => e.types).sort((a, b) => compareUtf16(a.file, b.file)); // An update gets the edited files first.
     if (uses.length) linkUses(uses, resIdx, opts, { emit, guess: (name, file, source) => resolveUniqueUntypedMember(name, file, source, resIdx) });
     emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
     return out;

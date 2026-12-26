@@ -209,3 +209,18 @@ test("a comment in a list does not move what comes after it", async () => {
         assert.ok(found.some((name) => /^B\.run$/i.test(name)), `${path}: ${found}`);
     }
 });
+
+test("an update after an edit gives the links of a new index, also when several files define the type", async () => {
+    const root = mkdtempSync(join(tmpdir(), "plexer-types-"));
+    roots.push(root);
+    writeFileSync(join(root, "Writer.Async.cs"), "public partial class Writer { public void Later() {} }\n");
+    writeFileSync(join(root, "Writer.cs"), "public partial class Writer { public void Now() {} }\n");
+    writeFileSync(join(root, "Text.cs"), "class Text : Writer { void Run() { Now(); Later(); } }\n");
+    const links = async (options) => {
+        await buildGraph(root, options);
+        return readGraphFromSqlite(join(root, "plexer")).graph.edges.map((e) => `${e.source} ${e.relation} ${e.target}`);
+    };
+    await links();
+    writeFileSync(join(root, "Writer.cs"), "public partial class Writer { public void Now() {} public void Other() {} }\n");
+    assert.deepEqual(await links(), await links({ reuse: false }));
+});
