@@ -80,11 +80,14 @@ class Repository {
         return seen.reduce((best, node) => (shared(node) > shared(best) ? node : best));
     }
 
-    /** A function that the repository adds to an outside type, as with `fun String.slug()` in Kotlin. */
-    extension(evaluator, { name: type }, name) {
-        const isFor = (node) => { const facts = evaluator.facts(node), home = facts?.home == null ? null : evaluator.evaluate(facts.file, facts.home); return home?.isOutside && home.name === type; };
-        const node = type && this.named(name).find(isFor);
-        return node ? { node } : null;
+    /**
+     * A function that the repository adds to an outside type, as with `fun String.slug()` in Kotlin. One for another
+     * outside type can be meant too: a `List` is an `Iterable`. That is null, for unknown.
+     */
+    extension(evaluator, receiver, name) {
+        const { name: type } = receiver;
+        const all = this.named(name).filter((node) => evaluator.homeType(node)?.isOutside), node = type && all.find((one) => evaluator.homeType(one).name === type);
+        return node ? evaluator.with({ node }, evaluator.inferred(node, receiver)) : all.length ? null : undefined;
     }
 
     /** Reads the parents that types get outside their own file, before anything asks for the members of a type. */

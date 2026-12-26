@@ -174,8 +174,11 @@ class Declare {
 
     suffixOf(node) { return this.collector.definitions.byDeclaration.get(node); }
 
-    /** The class of a method that is written outside its class. */
-    home(value) { this.scope.home = value; }
+    /** The class of a method that is written outside its class. With `isParameter`, the first parameter is the value it is called on. */
+    home(value, { isParameter = false } = {}) {
+        this.scope.home = value;
+        this.scope.takesReceiver = isParameter;
+    }
 
     /** The use of a name that `terms` can't work out from its place in the tree, such as a key in a literal. */
     use(name, value) {
@@ -402,6 +405,7 @@ class Collector extends Terms {
             if (scope.params.length) set(scope.suffix, "params", this.params(scope));
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, scope.hasRest ? null : scope.params.length]);
             set(scope.suffix, "home", scope.home?.(this));
+            set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
             set(scope.suffix, "typeParams", scope.typeParams);
             set(scope.suffix, "signature", this.of(this.language.declaredType?.(scope.node)));
         }

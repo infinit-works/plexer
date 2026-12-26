@@ -140,7 +140,7 @@ export class Evaluator {
 
     each(value, step) { return value?.anyOf ? this.anyOf(value.anyOf.map(step)) : step(value); }
 
-    with(value, args) { return value && { ...value, args }; }
+    with(value, args) { return value && args ? { ...value, args } : value; }
 
     /** A variable of a module or a field of a class, without a definition of its own. */
     field(file, suffix, name) {
@@ -225,7 +225,11 @@ export class Evaluator {
         if (held.param !== undefined) return this.member(held.bound, name);
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.inSpace(held.file, held.space, name);
-        if (held.isOutside) return this.index.extension(this, held, name) || (held.isPassedOn && this.memberOfArgs(held, name)) || passedOn(held);
+        if (held.isOutside) {
+            const extension = this.index.extension(this, held, name);
+            return extension || (held.isPassedOn && this.memberOfArgs(held, name)) || (extension === null ? null : passedOn(held));
+        }
+        if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         // In Java, the component of a record is `user` inside and `user()` outside.
         if (held.signature?.params.length === 0) return this.member(this.evaluate(held.file, held.signature.result), name);
@@ -252,7 +256,7 @@ export class Evaluator {
     memberOfClass(type, name) {
         const definition = this.inherited(type, (owner) => {
             const [node] = this.ownMembers(owner.node, name);
-            return node ? { node, owner, receiver: type } : undefined;
+            return node ? this.with({ node, owner, receiver: type }, this.inferred(node, type)) : undefined;
         });
         if (definition) return definition;
         const stored = this.inherited(type, (owner) => {
@@ -289,8 +293,20 @@ export class Evaluator {
 
     /** The class of a method that is written outside its class. */
     home(method) {
+        const type = this.homeType(method);
+        return (type?.param === undefined ? type : type.bound)?.node ?? null;
+    }
+
+    homeType(method) {
         const facts = this.facts(method);
-        return (facts?.home != null && this.evaluate(facts.file, facts.home)?.node) || null;
+        return facts?.home == null ? null : this.evaluate(facts.file, facts.home);
+    }
+
+    /** The type arguments that a method gets from the value it is called on, as in `Each<T>(this List<T> all)`. */
+    inferred(method, receiver) {
+        const type = this.homeType(method), names = type && this.facts(method).typeParams;
+        const find = (name, of, actual) => (of?.param === name ? actual : of?.args?.map((arg, i) => find(name, arg, actual?.args?.[i])).find(Boolean));
+        return names?.map((name) => find(name, type, receiver) ?? null);
     }
 
     /** The definitions of a member, such as its overloads. Those with a body come before mere declarations. */
@@ -313,9 +329,12 @@ export class Evaluator {
         if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all : [node];
         // In Java a field and a method can have the same name.
         if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : [node];
-        const fitting = (nodes) => { const fit = nodes.filter((one) => FUNCTION_KINDS.has(one.kind) && this.accepts(one, count)); return fit.length ? fit : undefined; };
+        const fitting = (nodes) => { const fit = nodes.filter((one) => FUNCTION_KINDS.has(one.kind) && this.accepts(one, count + this.receiverCount(one, owner))); return fit.length ? fit : undefined; };
         return fitting(all) ?? (receiver && this.inherited(receiver, (type) => fitting(this.ownMembers(type.node, node.name)))) ?? all;
     }
+
+    /** 1 when the value that a method is called on fills its first parameter, as with `this User user` in C#. */
+    receiverCount(node, owner) { return this.facts(node)?.takesReceiver && (!owner || this.home(node) === owner.node) ? 1 : 0; }
 
     accepts(node, count) {
         const facts = this.facts(node), [min, max] = facts?.arity ?? [facts?.params?.length ?? 0, facts?.params?.length ?? 0];
@@ -361,7 +380,8 @@ export class Evaluator {
         if (isFunction(type)) {
             const facts = this.facts(type.node), declared = facts?.signature === undefined ? [] : this.signaturesOf(this.evaluate(facts.file, facts.signature), depth + 1);
             if (declared.length) return declared;
-            return facts ? [{ file: facts.file, params: facts.params ?? [], result: facts.type, owner: type.owner, receiver: type.receiver, called: type }] : [];
+            const params = facts?.params?.slice(this.receiverCount(type.node, type.owner)) ?? [];
+            return facts ? [{ file: facts.file, params, result: facts.type, owner: type.owner, receiver: type.receiver, called: type }] : [];
         }
         if (type?.signature) return [{ ...type.signature, file: type.file, owner: type.owner, receiver: type.receiver }];
         if (type?.param !== undefined) return depth < MAX_NESTING ? this.signaturesOf(type.bound, depth + 1) : [];
