@@ -754,7 +754,7 @@ export class Evaluator {
         const known = this.members.get(owner) ?? new Map();
         if (!known.size) this.members.set(owner, known);
         if (!known.has(name)) {
-            const rank = (node) => (this.facts(node).replaces === "interface" ? 2 : Number(FUNCTION_KINDS.has(node.kind)));
+            const rank = (node) => (this.facts(node)?.replaces === "interface" ? 2 : Number(FUNCTION_KINDS.has(node.kind)));
             const isConstructor = name === owner.name && this.index.file(owner.path)?.language.hasNamedConstructors;
             const found = this.defined(isConstructor ? [] : [...new Set([...this.withHome(name).get(owner) ?? [], ...this.index.nested(owner, name)])]);
             known.set(name, found.sort((a, b) => rank(a) - rank(b)));
@@ -808,9 +808,9 @@ export class Evaluator {
 
     definitions({ node, owner, receiver, overloads }) {
         if (overloads) return overloads;
-        const { replacesByName } = this.index.file(node.path).language, isLike = (one) => this.facts(one).replaces === this.facts(node).replaces;
-        if (receiver) return this.membersOf(owner, node.name).filter((one) => !replacesByName || isLike(one));
-        return replacesByName ? [node] : [...new Set(this.index.parts(node).flatMap((part) => this.index.variants(part)))];
+        const facts = this.facts(node), isByName = facts?.file.language.replacesByName; // A page without a script has no facts.
+        if (receiver) return this.membersOf(owner, node.name).filter((one) => !isByName || this.facts(one).replaces === facts.replaces);
+        return isByName ? [node] : [...new Set(this.index.parts(node).flatMap((part) => this.index.variants(part)))];
     }
 
     /** The overloads that take `count` arguments, of the class and its parents, or else of another file. */
