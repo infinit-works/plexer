@@ -104,6 +104,7 @@ export class Evaluator {
             case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
             case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
             case "with": return this.with(of(a), b.map(of));
+            case "narrowed": return this.narrowed(this.instance(of(a)), of(b));
             case "first": return b ? this.firstType(a.map(of)) : this.firstOf(a.map(of));
             case "any": return this.anyOf(a.map(of));
             case "parameter": return each(a, (value) => this.parameter(value, b, c));
@@ -143,6 +144,8 @@ export class Evaluator {
     }
 
     each(value, step) { return value?.anyOf ? this.anyOf(value.anyOf.map(step)) : step(value); }
+
+    narrowed(value, before) { return value?.node ? { ...value, before } : before ?? value; }
 
     with(value, args) { return value && args ? { ...value, args } : value; }
 
@@ -241,6 +244,7 @@ export class Evaluator {
         if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
         const found = this.memberOfClass(held, name);
         if (found !== undefined) return found;
+        if (held.before) return this.member(held.before, name);
         const outside = this.outsideParent(held);
         return outside ? this.member(outside, name) : OUTSIDE;
     }

@@ -19,6 +19,7 @@
  *   ["at", of, position]        a value of a tuple
  *   ["with", of, [types]]       a type or function with type arguments
  *   ["promise", of]             a promise of the type; ["awaited", of] is what it gives
+ *   ["narrowed", of, before]    a value that is found to be of the type `of`, and still is what it was before
  *   ["first", [terms], isType]  the first term that leads somewhere, or the first that leads to a type
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there
@@ -56,6 +57,7 @@ export class Terms {
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
     instance(of) { return this.step("new", of); }
+    narrowed(of, before) { return before == null ? this.instance(of) : of == null ? before : this.add(["narrowed", of, before]); }
     classOf(of) { return this.step("class", of); }
     item(of) { return this.step("item", of); }
     at(of, position) { return this.step("at", of, position); }

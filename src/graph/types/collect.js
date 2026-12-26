@@ -84,14 +84,16 @@ class Scope {
  */
 function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMethods }, isCall) {
     let isOuter = false;
+    const holds = ({ start, end }) => (end ? start <= position && position < end : isOuter || start <= position);
     for (let scope = from; scope; scope = scope.parent) {
         let bindings = scope.names.get(name);
         if (bindings && scope.kind === "class" && (scope !== from || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter);
         if (isCall) bindings = bindings?.filter((b) => (callsOnlyMethods ? b.isDefinition || b.isAlias : !b.isData));
         if (bindings?.length) {
-            const known = isOuter ? bindings.at(-1) : bindings.findLast((b) => b.start <= position);
+            const known = bindings.findLast(holds);
             if (known) return known;
-            if (sharesNames || scope.kind === "module") return bindings[0];
+            const later = bindings.find(({ end }) => !end);
+            if (later && (sharesNames || scope.kind === "module")) return later;
         }
         if (scope.kind === "function") isOuter = true;
     }
@@ -143,6 +145,9 @@ class Declare {
         const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
         (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value, isData });
     }
+
+    /** Within `place`, or from there on when it has no end, a test such as `x instanceof User` gives a variable another type. */
+    narrow(name, value, { startIndex: start, endIndex: end = Infinity }) { this.scope.bind(name.text, { start, end, value, scope: this.scope }); }
 
     typeParameter(name, bound = UNKNOWN) {
         if (!name) return;
