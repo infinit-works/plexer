@@ -316,3 +316,18 @@ SEXP shop_width(SEXP x);
 SEXP shop_width(SEXP x) { return x; }
 SEXP shop_height(SEXP call, SEXP op, SEXP args, SEXP env) { return shop_width(args); }    // -> src/shop.c#shop_width
 SEXP height(SEXP x) { return x; }
+-- R/lazy.R --
+last <- function(x) x[[length(x)]]
+join <- function(x, sep = sub(",", "", last), last = ", and ") paste(x, sep, last)
+-- tests/testthat/test-order.R --
+with_locale("de", {
+  show_it <- function(x) x
+  show_it(1)    # -> show_it
+})
+with_locale("en", {
+  show_it <- function(x) show_twice(x)    # -> show_twice~2
+  show_it(2)    # -> show_it~2
+  show_twice <- function(x) c(x, x)
+  show_twice(3)    # -> show_twice
+  show_twice <- function(x) show_it(x)    # -> show_it~2
+})

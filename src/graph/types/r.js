@@ -219,6 +219,7 @@ export const r = {
     returned: (node) => returnedValues(field(node, "body")),
     visibleSpaces: () => [""],
     sharesVariables: true,
+    definesInOrder: true,
     isLoadedWith: (path, other) => /(?:^|\/)R\/[^/]*$/.test(path) && posix.dirname(path) === posix.dirname(other),
 
     /** The files in `R/` are loaded for a whole project, and those with these names for their directory. */
@@ -261,8 +262,10 @@ export const r = {
         function_definition(node, declare) {
             const of = declareMethod(node, declare);
             named(field(node, "parameters")).filter((child) => child.type === "parameter").forEach((parameter, i) => {
-                const name = field(parameter, "name"), collection = i === 0 && mappedBy(node), value = field(parameter, "default");
-                declare.parameter(name.type === "identifier" ? name : null, (t) => (of && i === 0 ? instanceOf(of, t) : collection ? t.item(t.of(collection)) : t.of(value)));
+                const { scope } = declare, name = field(parameter, "name"), collection = i === 0 && mappedBy(node), value = field(parameter, "default");
+                declare.label(name);
+                // A default value is only read when the function runs, so it sees all parameters.
+                scope.bind(name.text, { start: 0, scope, value: (t) => (of && i === 0 ? instanceOf(of, t) : collection ? t.item(t.of(collection)) : t.of(value)) });
             });
         },
         unary_operator(node, declare) {

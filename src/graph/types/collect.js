@@ -76,6 +76,7 @@
  *   isClosed         (node) → whether a function or class does not see the local variables around it
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
  *   isDynamic        whether code can call a method that only the subclasses of a type have
+ *   definesInOrder   whether the name of a function is a variable that gets its value where the function is written
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
  *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
  *   sharesVariables  whether other files see variables of the file that are no definitions
@@ -365,7 +366,7 @@ class Collector extends Terms {
         scope.isPart = Boolean(typeof language.hasParts === "function" ? language.hasParts(node) : language.hasParts && kind === "class");
         if (name) {
             this.declared.add(name);
-            if (language.names.has(name.type) && !(language.headers && outer.isSpace)) outer.bind(name.text, { start: 0, isDefinition: true, isClass: kind === "class", suffix, scope: outer, value: (t) => (kind === "function" ? t.signature(scope) : null) });
+            if (language.names.has(name.type) && !(language.headers && outer.isSpace)) outer.bind(name.text, { start: language.definesInOrder ? node.endIndex : 0, isDefinition: true, isClass: kind === "class", suffix, scope: outer, value: (t) => (kind === "function" ? t.signature(scope) : null) });
             else if (outer.kind === "class") (outer.fieldNames ??= new Set()).add(name.text);
         }
         return scope;
