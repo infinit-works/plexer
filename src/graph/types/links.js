@@ -287,7 +287,7 @@ class Repository {
     /** What a file can only mean although it sees no declaration, such as a type that it declares without a body. */
     unseen(file, nodes = []) {
         const found = nodes.filter((node) => this.isShared(node) && reachable(file.path, node.path));
-        return new Set(found.map(({ path }) => path)).size === 1 ? { node: found[0], overloads: found, isInferred: true } : null;
+        return new Set(found.map(({ path }) => path)).size === 1 ? { node: found[0], overloads: found, isInferred: true, isUnseen: true } : null;
     }
 
     /** The same for a bare name. The names of the C library are single words, or start like their header: `pthread_create`. */
@@ -650,6 +650,9 @@ export function linkUses(records, resolution, options, { emit, guess }) {
     /** The calls on values that nothing is known about, and the names of members that values of outside types have. */
     const unknown = [], outsideNames = new Set();
 
+    /** A type that a header declares without a body is certain for code that also sees the body. */
+    const isGuess = (value, file) => value?.isInferred && (value.isGuess || !value.isUnseen || !repository.includes(file, value.node.path));
+
     /** The parents come first in `uses`, so a call of a parent such as `Base()` adds nothing to them. */
     function link(value, { path, source, flags, line, parents, file, term }) {
         const node = value?.isInstance || value?.isResult ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
@@ -669,7 +672,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             const targets = !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
             // Of several overloads that fit, only one is called.
             const isUnclear = targets.length > 1 && (value.overloads || ((count !== undefined || file.language.hasExactArity) && !isClass(node)));
-            const confidence = value.isInferred || value.receiver?.isInferred || isUnclear ? "inferred" : "extracted";
+            const confidence = isGuess(value, file) || isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
