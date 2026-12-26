@@ -179,7 +179,7 @@ export class Evaluator {
             }
             case "mapped": return each(a, (value) => (value?.isOutside && !value.isDeclared ? { isOutside: true, name: value.from?.name && c, args: [of(b)] } : value));
             case "new": return each(a, (value) => (b ? this.exactly(value) : this.instance(value)));
-            case "guess": return each(a, (value) => (value?.isOutside ? null : guessed(value, true)));
+            case "guess": return b ? this.oneOf(of(a)?.anyOf ?? [of(a)]) : each(a, (value) => (value?.isOutside ? null : guessed(value, true)));
             case "item": return each(a, (value) => (c != null && isFunction(value) ? this.with(value, [of(c)]) : this.item(value, file, b)));
             case "at": return each(a, (value) => this.at(value, b));
             case "class": return each(a, (value) => { const type = this.unaliased(this.held(value)); return type && { ...type, isInstance: false }; });
@@ -378,13 +378,23 @@ export class Evaluator {
         if (value.node && !value.isInstance) {
             if (value.node.kind === "file") return OUTSIDE;
             if (isClass(value.node)) return { ...this.instance(this.inferred({ ...value, isItself: false })), isExact: !value.isSelf };
-            const [node] = this.overloads(value, count);
+            const [node, ...others] = this.overloads(value, count), { choosesByTypes } = this.index.file(value.node.path).language;
+            if (others.length && !choosesByTypes) return this.oneOf([node, ...others].map((one) => this.result({ ...value, node: one, overloads: [one] }, count)));
             if (!node) return this.index.file(value.node.path).language.hasExactArity ? null : OUTSIDE;
             value = this.inferred({ ...value, node });
             if (!FUNCTION_KINDS.has(value.node.kind)) return this.result(this.held(value), count);
         }
-        const [signature] = this.signaturesOf(value), given = signature && this.substitute(this.evaluate(signature.file, signature.result), signature);
-        return !signature ? this.result(this.callMember(value), count) : given?.isOutside ? { ...given, isDeclared: true } : given;
+        const signatures = this.signaturesOf(value), all = signatures.length > 1 ? signatures.filter(({ params }) => params.length === count) : [];
+        const given = this.oneOf((all.length ? all : signatures).map((one) => this.substitute(this.evaluate(one.file, one.result), one)));
+        return !signatures.length ? this.result(this.callMember(value), count) : given?.isOutside ? { ...given, isDeclared: true } : given;
+    }
+
+    /** One of the results of several overloads. That is a guess, unless all have the same type. */
+    oneOf(values) {
+        if (values.length < 2) return values[0] ?? null;
+        const all = values.flatMap((value) => value?.anyOf ?? value ?? []), isSame = (a, b) => a === b || (a.node ? a.node === b.node : Boolean(a.isOutside && b.isOutside));
+        const types = all.filter((value, i) => !all.some((other, j) => j < i && isSame(other, value)));
+        return types.length > 1 ? this.each(this.anyOf(types), (value) => guessed(value, true)) : this.anyOf(types);
     }
 
     /** The member that runs when an instance is called, or null. */

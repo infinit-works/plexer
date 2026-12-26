@@ -19,7 +19,7 @@ const unquoted = (text) => text.replace(/^(['"`])(.*)\1$/s, "$2");
 
 /** The definition whose value a function or class is: `const run = () => 1`, `run = memo(() => 1)`, `exports.User = class {}`. */
 function definitionOf(node) {
-    if (node.type === "function_signature") return implementationOf(node);
+    if (node.type === "function_signature" || (node.type === "method_signature" && node.parent.type === "class_body")) return implementationOf(node);
     if (!VALUES.has(node.type)) return node;
     let value = node;
     while (value.parent?.type === "arguments" && FUNCTION_WRAPPERS.test(field(value.parent.parent, "function")?.text)) value = value.parent.parent;
@@ -33,7 +33,7 @@ function implementationOf(signature) {
     for (let next = (isExported ? signature.parent : signature).nextNamedSibling; next; next = next.nextNamedSibling) {
         const of = field(next, "declaration") ?? next;
         if (field(of, "name")?.text !== name) break;
-        if (of.type !== "function_signature") return of;
+        if (of.type !== signature.type) return of;
     }
     return signature;
 }
@@ -271,7 +271,7 @@ export const typescript = {
             else if (object.type === "this") declare.field(field(left, "property").text, value);
             else if (left.text === "module.exports") {
                 // `const app = module.exports = {}` can get members by its other name.
-                declare.export("default", (t) => t.extended(t.of(nameOf(node) ?? right), scope.exports.filter(([, , isMember]) => isMember)));
+                declare.export("default", (t) => t.extended(t.of(nameOf(node) ?? right), scope.exports.filter(({ isMember }) => isMember).map(({ name, value }) => [name, value])));
                 for (const part of right.type === "object" ? right.namedChildren : []) {
                     const name = field(part, "key") ?? part;
                     if (part.type === "pair" || part.type === "shorthand_property_identifier") declare.export(unquoted(name.text), (t) => t.of(field(part, "value") ?? part));
@@ -279,8 +279,8 @@ export const typescript = {
             }
             else if (EXPORTS.test(object.text)) {
                 const suffix = declare.suffixOf(node), isName = /^(?:identifier|member_expression)$/.test(right.type);
-                if (suffix !== undefined) declare.typed(suffix, value);
-                declare.export(field(left, "property").text, suffix === undefined ? value : (t) => t.first([isName ? value(t) : null, t.def(suffix)]), true);
+                const own = (t) => t.first([isName ? value(t) : null, t.def(suffix)]);
+                declare.export(field(left, "property").text, suffix === undefined ? value : own, { isMember: true, type: { suffix, value } });
             }
             else declare.member(prototypeOf(object) ?? object, field(left, "property").text, value);
         },
@@ -307,12 +307,12 @@ export const typescript = {
         ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type"].map((type) => [type, inner]),
         ...["string", "template_string", "number", "regex", "true", "false", "literal_type", "template_literal_type", "unary_expression"].map((type) => [type, literal]),
         ...["object", "object_type"].map((type) => [type, members]),
+        ...["this", "this_type"].map((type) => [type, (node, t) => t.self(node.scope)]),
+        ...["conditional_type", "ternary_expression"].map((type) => [type, (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))])]),
         ...["union_type", "intersection_type"].map((type) => [type, (node, t) => t.any(node.namedChildren.map((part) => t.of(part)))]),
         ...["as_expression", "satisfies_expression"].map((type) => [type, (node, t) => (node.namedChildren[1] ? t.type(node.namedChildren[1]) : inner(node, t))]),
         ...["array", "array_type"].map((type) => [type, (node, t) => t.with(t.literal(), node.namedChildren[0] ? [inner(node, t)] : [])]),
     ].concat(Object.entries({
-        this: (node, t) => t.self(node.scope),
-        this_type: (node, t) => t.self(node.scope),
         super: (node, t) => t.super(node.scope),
         predefined_type: (node, t) => (/^(?:any|unknown)$/.test(node.text) ? null : t.literal()),
         generic_type(node, t) {
@@ -325,8 +325,6 @@ export const typescript = {
         },
         await_expression: (node, t) => t.awaited(inner(node, t)),
         tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
-        conditional_type: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
-        ternary_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         lookup_type: (node, t) => (node.namedChildren[1]?.type === "literal_type" ? t.get(inner(node, t), unquoted(node.namedChildren[1].text)) : null),
         assignment_expression: (node, t) => t.of(field(node, "right")),
         type_query: (node, t) => t.itself(inner(node, t)),

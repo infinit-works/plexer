@@ -368,11 +368,11 @@ class Declare {
         this.collector.pending.push({ node: use, name: use, value: (t) => t.named(name, scope, startIndex, false, isCall), source: this.source, isType: false, isCall });
     }
 
-    /** A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole. */
-    export(name, value, isMember) { (this.scope.exports ??= []).push([name, value, isMember]); }
-
-    /** The value of a definition that is neither a variable nor a field. */
-    typed(suffix, value) { this.collector.typed.push([suffix, value]); }
+    /**
+     * A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole. `type` is the value
+     * of a definition that is no variable.
+     */
+    export(name, value, { isMember = false, type = null } = {}) { (this.scope.exports ??= []).push({ name, value, isMember, type }); }
 
     /** A way to call the values of a type, such as `(event: Event): void` in an interface. */
     signature(scope, value) { (scope.signatures ??= []).push(value); }
@@ -393,7 +393,6 @@ class Collector extends Terms {
         this.declared = new Set();
         this.pending = [];
         this.fields = [];
-        this.typed = [];
         this.implementations = [];
         this.stars = [];
         this.globalStars = [];
@@ -733,8 +732,9 @@ class Collector extends Terms {
             set(scope.suffix, "isPart", scope.isPart || null);
             set(scope.suffix, "home", this.ask(scope.home, this));
         }
+        const overloads = Map.groupBy(known.filter(({ node }) => /^(?:function|method)_signature$/.test(node?.type)), ({ suffix }) => suffix);
         for (const scope of known.filter((s) => s.kind === "function")) {
-            set(scope.suffix, "type", this.result(scope));
+            set(scope.suffix, "type", overloads.has(scope.suffix) ? this.guess(this.any(overloads.get(scope.suffix).map((one) => this.result(one))), 1) : this.result(scope));
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "isConst", this.language.isConst?.(scope.node) || null);
@@ -754,8 +754,9 @@ class Collector extends Terms {
             set(scope.suffix, "virtual", scope.virtual && [...scope.virtual]);
             set(scope.suffix, "initializer", this.ask(scope.initializer, this));
             set(scope.suffix, "signatures", scope.signatures?.map((value) => this.ask(value, this)));
-            for (const [name, value] of scope.exports ?? []) {
+            for (const { name, value, type } of scope.exports ?? []) {
                 const term = this.ask(value, this);
+                if (type?.suffix !== undefined && !functions.has(type.suffix)) set(type.suffix, "type", this.ask(type.value, this));
                 if (term != null) keep(of(scope.suffix).exports ??= {}, name, term);
             }
             this.nameFacts(scope, set, of, functions);
@@ -774,7 +775,6 @@ class Collector extends Terms {
             if (versions.length > 1 || (versions.length && versions[0] !== name)) set(name, "versions", versions);
         }
         for (const [suffix, key, value] of this.placed) set(suffix, key, value);
-        for (const [suffix, value] of this.typed) if (!functions.has(suffix)) set(suffix, "type", this.ask(value, this));
         return Object.fromEntries(facts);
     }
 

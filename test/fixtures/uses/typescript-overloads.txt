@@ -1,0 +1,47 @@
+-- package.json --
+{ "name": "app", "type": "module" }
+-- src/load.ts --
+export class A { go() {} a() {} }
+export class B { go() {} b() {} }
+export function load(x: string): A;    // -> A
+export function load(x: number): B;    // -> B
+export function load(x: any): any { return x; }
+export function two(x: number): A;    // -> A
+export function two(x: number, y: number): B;    // -> B
+export function two(x: any, y?: any): any { return x; }
+export function el(name: "a"): A;    // -> A
+export function el(name: "b"): B;    // -> B
+export function el(name: string): any { return name; }
+export function of(x: A): B;    // -> A, B
+export function of(x: B): A;    // -> A, B
+export function of(x: any): any { return x; }
+export interface Box { get(x: string): A; get(x: number): B; pick(x: number): A; pick(x: number, y: number): B }    // -> A, B
+export interface Call { (x: string): A; (x: number): B }    // -> A, B
+export class Store {
+    find(x: string): A;    // -> A
+    find(x: number): B;    // -> B
+    find(x: any): any { return x; }
+}
+declare function plain(x: string): A;    // -> A
+declare function plain(x: number): B;    // -> B
+plain(1).go();    // -> B.go, plain~2
+-- src/use.ts --
+import { load, two, el, of, A, B, Box, Call, Store } from "./load";
+load(1).go();    // -> A.go, B.go, load
+load("x").go();    // -> A.go, B.go, load
+load(1).b();    // -> B.b, load
+load(`x`).a();    // -> A.a, load
+two(1).go();    // -> A.go, B.go, two
+two(1, 2).go();    // -> A.go, B.go, two
+el("b").go();    // -> A.go, B.go, el
+el("a").go();    // -> A.go, B.go, el
+of(new B()).go();    // -> A.go, B.go, B, of
+function use(box: Box, call: Call, store: Store, a: A, n: number, u) {    // -> A, Box, Call, Store
+    box.get(1).go();    // -> A.go, B.go, Box.get, Box.get~2
+    box.pick(1, 2).go();    // -> A.go, B.go, Box.pick, Box.pick~2
+    call(1).go();    // -> A.go, B.go
+    store.find(1).go();    // -> A.go, B.go, Store.find~3
+    of(a).go();    // -> A.go, B.go, of
+    load(n).go();    // -> A.go, B.go, load
+    load(u).go();    // -> A.go, B.go, load
+}

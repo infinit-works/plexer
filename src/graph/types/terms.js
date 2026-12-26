@@ -86,7 +86,8 @@ export class Terms {
     except(of, type) { return of == null || type == null ? of : this.add(["except", of, type]); }
     classOf(of) { return this.step("class", of); }
     exactly(of) { return this.step("new", of, 1); }
-    guess(of) { return this.step("guess", of); }
+    /** With `isOne`, only when it is one of several. */
+    guess(of, isOne) { return this.step("guess", of, isOne); }
     item(of, part, type) { return this.step("item", of, ...(type != null ? [part ?? null, type] : part ? [part] : [])); }
     at(of, position) { return this.step("at", of, position); }
     with(of, types, isSwapped) { return types.length ? this.step("with", of, types, ...(isSwapped ? [true] : [])) : of; }
