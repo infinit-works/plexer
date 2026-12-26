@@ -1,5 +1,6 @@
 /** How Go names, types and calls things. */
 import { posix } from "node:path";
+import { goImportSpecifier } from "../extract/go.js";
 import { child, named } from "./nodes.js";
 
 const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression", "type_assertion_expression", "keyed_element", "generic_type"]);
@@ -60,6 +61,11 @@ export const go = {
     resultOf: (node) => node.childForFieldName("result"),
 
     declare: {
+        import_declaration(node, declare) {
+            for (const spec of node.namedChildren.flatMap((one) => (one.type === "import_spec" ? one : one.namedChildren))) {
+                if (child(spec, "dot")) declare.star((t) => t.module(goImportSpecifier(spec)));
+            }
+        },
         type_parameter_declaration(node, declare) {
             const bound = node.childForFieldName("type");
             for (const name of node.childrenForFieldName("name")) declare.typeParameter(name, (t) => t.of(bound));
@@ -173,10 +179,14 @@ export const go = {
 
     /** A type satisfies an interface without naming it. */
     isStructural: true,
+    replaces: () => "interface",
 
-    /** Files of the same directory share their names. Those of tests are only visible to tests. */
-    isVisible: (from, to) => posix.dirname(from) === posix.dirname(to) && (!to.endsWith("_test.go") || from.endsWith("_test.go")),
-    seesMember: (from, to) => !to.endsWith("_test.go") || go.isVisible(from, to),
+    /** Files of a package share their names. Those of tests are only visible to tests. */
+    isVisible(from, to, index) {
+        const { packageName } = index.file(from);
+        return go.seesMember(from, to) && posix.dirname(from) === posix.dirname(to) && (!packageName || packageName === index.file(to).packageName);
+    },
+    seesMember: (from, to) => !to.endsWith("_test.go") || from.endsWith("_test.go"),
 
     /** A program can't be imported, and may be a script beside a package. */
     packageName: (root) => /^(?!main$|.*_test$).+/.exec(child(child(root, "package_clause"), "package_identifier")?.text)?.[0],

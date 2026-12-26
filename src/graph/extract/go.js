@@ -4,7 +4,7 @@
 import { emitExtractedDefNode } from "./core.js";
 import * as H from "./lang-helpers.js";
 
-const goImportSpecifier = (node) =>
+export const goImportSpecifier = (node) =>
     (node.childForFieldName("path") ?? node.namedChildren.at(-1))?.text.replace(/^["`]|["`]$/g, "") ?? null;
 
 function collectGoImportedPackages(root) {
