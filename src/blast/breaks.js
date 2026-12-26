@@ -4,6 +4,7 @@ import { areGrammarsLoaded, warmGrammarsFor } from "../graph/extract-any.js";
 import { readKnownFiles } from "../graph/extract-cache.js";
 import { reachable } from "../graph/languages.js";
 import { openSqliteStore } from "../storage/sqlite-store.js";
+import { notChecked } from "../util/confidence.js";
 import { tryFsCall } from "../util/fs.js";
 import { contextDirFor, isTestPath } from "../util/paths.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
@@ -25,13 +26,13 @@ export function whenReady(edits, then) {
     return areGrammarsLoaded(paths) ? then() : warmGrammarsFor(paths).then(then);
 }
 
-/** What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`. */
+/** What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`, with the number of `unchecked` files when there are too many. */
 export function breaksOf(edit, options) {
     if (!edit) return [];
     const causes = new Map(), file = edit.path;
     for (const { symbol, reason, ...caller } of findBrokenUses(edit, options)) {
         const cause = `${symbol} ${reason}`, place = { file: caller.file, line: caller.line };
-        if (!causes.has(cause)) causes.set(cause, { symbol, reason, file, callers: [] });
+        if (!causes.has(cause)) causes.set(cause, { symbol, reason, file, callers: [], ...(edit.project.unchecked && { unchecked: edit.project.unchecked }) });
         const { callers } = causes.get(cause);
         if (!callers.some((one) => one.file === place.file && one.line === place.line)) callers.push(place);
     }
@@ -70,9 +71,9 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
 export function formatBreaks(breaks, { maxBytes = 420 } = {}) {
     const lines = [];
     let left = maxBytes;
-    for (const { symbol, reason, callers } of breaks) {
+    for (const { symbol, reason, callers, unchecked } of breaks) {
         const places = callers.map(({ file, line }) => `${file}:L${line}`);
-        const moreThan = (count) => (count < places.length ? ` and ${places.length - count} more` : "");
+        const moreThan = (count) => (count < places.length ? ` and ${places.length - count} more` : "") + notChecked(unchecked);
         const withPlaces = (count) => `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${moreThan(count)}`;
         let count = places.length;
         while (count > 1 && Buffer.byteLength(withPlaces(count)) > left) count--;

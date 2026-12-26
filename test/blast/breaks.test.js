@@ -128,6 +128,63 @@ test("a private helper breaks nothing when its callers changed with it", async (
     assert.deepEqual(await breaksOf(files, before, "function add(a, b) {\n    return a + b;\n}\nexport function cost(a) {\n    return add(a, 1);\n}\n"), []);
 });
 
+test("a break says how many files were not checked", async () => {
+    const buyers = Array.from({ length: 160 }, (_, i) => [`buyer${i}.js`, 'import { cost } from "./price.js";\ncost(1);\n']);
+    const [found] = await breaksOf(Object.fromEntries(buyers), "export function cost(a) {}\n", "export function price(a) {}\n");
+    assert.match(found, /^cost is gone -> .* \(10 more files not checked\)$/);
+});
+
+/** Another type for the parameter of a function: what its callers pass, the old and new type, and whether that breaks. */
+const RETYPED = {
+    "price.go": {
+        code: (type) => `package price\n\nfunc Cost(a ${type}) {}\n`,
+        user: (arg) => ["shop/shop.go", `package shop\n\nimport "price"\n\nconst limit = 500\n\nfunc run() {\n\tprice.Cost(${arg})\n}\n`],
+        fits: [["limit", "int", "int64"], ["-1", "int", "int64"], ["2 * 5", "int", "float64"], ["'a'", "byte", "rune"], ["limit", "byte", "uint8"], ["nil", "[]string", "func()"]],
+        breaks: [["5", "int", "string"], ['"a"', "string", "bool"]],
+    },
+    "price.py": {
+        code: (type) => `def cost(a: ${type}):\n    return a\n`,
+        user: (arg) => ["shop.py", `from price import cost\n\nlimit = 3\ndata = b"a"\ncost(${arg})\n`],
+        fits: [["limit", "float", "int"], ["data", "str", "bytes"], ["3", "int", "float"], ["True", "bool", "int"], ['b"a"', "str", "bytes"]],
+        breaks: [['"a"', "str", "int"], ["3", "int", "bytes"], ['"a"', "str", "bytes"]],
+    },
+    "price.ts": {
+        code: (type) => `export function cost(a: ${type}) {}\n`,
+        user: (arg) => ["shop.ts", `import { cost } from "./price";\n\nconst limit: any = 3;\ncost(${arg});\n`],
+        fits: [["limit", "string", "number"], ["1 as any", "number", "string"], ["[]", "string[]", "[]"]],
+        breaks: [["3", "number", "string"], ["`a`", "string", "symbol"], ["[1]", "number[]", "boolean"], ["() => 1", "() => number", "string"], ["-1", "number", "string"]],
+    },
+    "price.luau": {
+        code: (type) => `local Price = {}\nfunction Price.cost(a: ${type}) end\nreturn Price\n`,
+        user: (arg) => ["shop.luau", `local Price = require("./price")\nlocal limit: any = 3\nPrice.cost(${arg})\n`],
+        fits: [["limit", "string", "number"], ["limit :: any", "string", "number"]],
+        breaks: [["3", "number", "string"], ['"a"', "string", "boolean"]],
+    },
+    "src/price.rs": {
+        code: (type) => `pub fn cost(a: ${type}) {}\n`,
+        user: (arg) => ["src/shop.rs", `use crate::price::cost;\npub fn run(id: u8) {\n    let limit = 5;\n    cost(${arg});\n}\n`],
+        fits: [["limit", "u32", "u64"], ["id.into()", "u32", "u64"], ["-1", "i32", "i64"], ['"4".parse().unwrap()', "u32", "i64"], ["b'a'", "u8", "u16"]],
+        breaks: [["5", "u32", "&str"], ['"a"', "&str", "bool"]],
+    },
+};
+
+test("another type breaks a call only when the argument is surely none of it", async () => {
+    const settings = { "go.mod": "module price\n", "Cargo.toml": '[package]\nname = "price"\n', "src/lib.rs": "pub mod price;\npub mod shop;\n" };
+    for (const [name, { code, user, fits, breaks }] of Object.entries(RETYPED)) {
+        for (const one of [...fits, ...breaks]) {
+            const [arg, from, to] = one, [file, text] = user(arg), found = await breaksOf({ ...settings, [file]: text }, code(from), code(to), name);
+            assert.equal(found.length, Number(breaks.includes(one)), `${name}: ${arg} from ${from} to ${to} gives ${found}`);
+        }
+    }
+});
+
+test("a new parameter that JavaScript code does not use yet breaks nothing", async () => {
+    const files = { "buyer.js": 'import { cost } from "./price.js";\ncost(1);\n' }, before = "export function cost(a) {\n    return a;\n}\n";
+    const unused = "export function cost(a, options) {\n    return a;\n}\n", used = "export function cost(a, options) {\n    return a * options.rate;\n}\n";
+    assert.deepEqual(await breaksOf(files, before, unused), []);
+    assert.deepEqual(await breaksOf(files, unused, used), ["cost needs `options` -> buyer.js:L2"]);
+});
+
 /** `[file, before, after, what breaks in the file itself]`. */
 const OWN = [
     ["price.js", "function add(a) {\n    return a;\n}\nadd(1);\n", "function add(a, b) {\n    return a + b;\n}\nadd(1);\n", ["add needs `b` -> price.js:L4"]],

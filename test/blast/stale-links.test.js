@@ -13,7 +13,7 @@ const README = '# Checker\n\n## Usage\n\nRun `node scripts/check.js --strict-aud
 const workflow = (command) => `name: CI\non: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${command}\n`;
 const PLAIN = workflow('node scripts/check.js'), STRICT = workflow('node scripts/check.js --strict-audit');
 
-const PRICE = 'function round(base) {\n    return base;\n}\nexport function cost(base) {\n    return round(base);\n}\n';
+const PRICE = 'const tax = 0;\nfunction round(base) {\n    return base + tax;\n}\nexport function cost(base) {\n    return round(base) + tax;\n}\n';
 const BUYER = 'import { cost } from "./price.js";\nconsole.log(cost(2));\n';
 
 const ROUTES = 'export function register(app) {\n    app.post("/api/orders", (req, res) => res.json({}));\n}\n';

@@ -144,7 +144,8 @@ function lostUses(edit, user) {
         if (!name || (missing && from && isOpen(linkers[1], from) && !isOpen(linkers[0], from))) return;
         const { isFound, node, hidden: wasHidden } = stateAt(0);
         if (!isFound || wasHidden || isReady(name) || (isInherited && canInherit(linkers[0], files[0], node))) return;
-        report(line, name, suffixOf(node?.id ?? "") || name, hidden ? HIDDEN : GONE, { holder, passedAs });
+        const suffix = suffixOf(node?.id ?? ""), isCase = node && node.id === holder?.id; // What `Mode::Fast` names is a `Mode`.
+        report(line, name, isCase ? `${suffix}.${name}` : suffix || name, hidden ? HIDDEN : GONE, { holder, passedAs });
     };
     for (const { line, isCall, count, term } of usesIn(files[0])) {
         compare(line, (at) => stateOf(linkers[at], files[at], term));

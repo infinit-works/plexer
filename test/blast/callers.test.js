@@ -27,7 +27,7 @@ function check(cases) {
 }
 const write = (file, text) => (repo) => repo.write(file, text);
 const edit = (file, before, after) => (repo) => repo.edit(file, before, after);
-const addRate = (file = 'price.js') => edit(file, 'cost(base)', 'cost(base, rate)');
+const addRate = (file = 'price.js') => edit(file, 'cost(base) {\n    return base', 'cost(base, rate) {\n    return rate * base');
 
 describe('a call through the whole module', () => {
     const lib = 'function cost(base) {\n    return base;\n}\nfunction tax(base) {\n    return base;\n}\n';
@@ -184,7 +184,7 @@ describe('every way to import a file is still followed', () => {
 describe('a call on another object in a file that loads the module', () => {
     const config = 'const cache = new Map();\nexport function get(key) {\n    return cache.get(key);\n}\n';
     const loader = (call) => `const headers = new Map();\nexport async function main() {\n    const config = await import("./config.js");\n    headers.get("x");\n    return ${call};\n}\n`;
-    const addFallback = edit('config.js', 'get(key) {', 'get(key, fallback) {');
+    const addFallback = edit('config.js', 'get(key) {\n    return cache.get(key)', 'get(key, fallback) {\n    return cache.get(key) ?? fallback()');
     check([
         ['is not a call to the export', { 'config.js': config, 'app.js': loader('config.get("A", "b")') }, addFallback],
         ['does not hide the real call', { 'config.js': config, 'app.js': loader('config.get("A")') }, addFallback, /⚠.*app\.js:L5/],
@@ -198,9 +198,9 @@ describe('a module value that is used on the spot', () => {
     const logger = (args) => ({ 'log.js': factory, 'app.js': `const log = require("./log")(${args});\n\nlog("start");\nlog.info("start");\n` });
     const needsTwo = (line) => new RegExp(`needs \`\\w+\` -> (?:\\S+ )*app\\.js:L${line}`);
     check([
-        ['what a factory returns is not the module', logger('"app"'), edit('log.js', 'info(message)', 'info(message, level)')],
-        ['what a factory returns is not the factory', logger('"app", {}'), edit('log.js', '(name)', '(name, options)')],
-        ['the call to the factory', logger('"app"'), edit('log.js', '(name)', '(name, options)'), needsTwo(1)],
+        ['what a factory returns is not the module', logger('"app"'), edit('log.js', 'info(message) {', 'info(message, level) {\n    level.trim();')],
+        ['what a factory returns is not the factory', logger('"app", {}'), edit('log.js', '(name) {', '(name, options) {\n    options.level.trim();')],
+        ['the call to the factory', logger('"app"'), edit('log.js', '(name) {', '(name, options) {\n    options.level.trim();'), needsTwo(1)],
         ['a member of require', { 'price.js': cjs, 'app.js': 'const { log } = console;\nlog(require("./price").cost(2));\n' }, addRate(), needsTwo(2)],
         ['a member of require, removed', { 'price.js': cjs, 'app.js': 'const { log } = console;\nlog(require("./price").cost(2));\n' }, edit('price.js', '{ cost, tax }', '{ tax }'), /cost is gone -> (?:\S+ )*app\.js:L2/],
         ['a member of an awaited import', { 'price.js': PRICE, 'app.js': 'export async function run() {\n    return (await import("./price.js")).cost(2);\n}\n' }, addRate(), /⚠.*app\.js:L2/],

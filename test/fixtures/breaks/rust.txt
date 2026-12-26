@@ -88,7 +88,7 @@ breaks src/main_use.rs:8 Mode needs `Lazy`
 == src/store.rs: a case goes
 -     Fast,
 +     Quick,
-breaks src/main_use.rs:9 Mode is gone, src/main_use.rs:12 Mode is gone, src/main_use.rs:8 Mode needs `Quick`
+breaks src/main_use.rs:9 Mode.Fast is gone, src/main_use.rs:12 Mode.Fast is gone, src/main_use.rs:8 Mode needs `Quick`
 == src/store.rs: a trait asks for more
 -     fn load(&self, id: &str) -> String;
 +     fn load(&self, id: &str) -> String;

@@ -59,13 +59,42 @@ const PARAMETERS = {
     },
 };
 
-/** The types whose values are never of another one of them. */
-const NUMBERS = "int|float|complex|number|bigint|byte|rune|[iuf](?:8|16|32|64|128)|[iu]size|u?int(?:8|16|32|64)|float(?:32|64)";
-const PLAIN = new RegExp(`^(?:${NUMBERS}|string|str|String|&str|char|boolean|bool|symbol|bytes|error|buffer|thread)$`);
-/** The types that also take values of others. */
-const TAKES = { complex: ["int", "float", "bool"], float: ["int", "bool"], int: ["bool"] };
-const KINDS = { array_type: "a list", tuple_type: "a list", slice_type: "a list", function_type: "a function" };
-const kindOf = (type) => (type && PLAIN.test(type.text) ? type.text : KINDS[type?.type] ?? null);
+/** Plain types by what they take: these literals, or none of them. */
+const PLAIN = {
+    number: /^(?:int|float|complex|number|bigint|byte|rune|[iuf](?:8|16|32|64|128)|[iu]size|u?int(?:8|16|32|64)|float(?:32|64))$/,
+    string: /^(?:string|str|String|&str)$/,
+    boolean: /^bool(?:ean)?$/,
+    nothing: /^(?:symbol|bytes|char|error|buffer|thread)$/,
+};
+const KINDS = { array_type: "list", tuple_type: "list", slice_type: "list", function_type: "function" };
+const LITERALS = {
+    number: /^(?:number|integer|float|(?:int|integer|float)_literal)$/,
+    string: /^(?:string|template_string|(?:interpreted_|raw_)?string_literal)$/,
+    boolean: /^(?:true|false|boolean|boolean_literal)$/,
+    list: /^array$/,
+    function: /^(?:arrow_function|function_expression|function_definition)$/,
+};
+const keyFor = (table, text) => Object.keys(table).find((key) => table[key].test(text)) ?? null;
+
+/** What a type takes, by the name in `LITERALS`, "nothing" for none of them. Null when that is not known. */
+function takenBy(type) {
+    const taken = type && (KINDS[type.type] ?? keyFor(PLAIN, type.text));
+    return taken === "nothing" && type.type === "type_identifier" && type.text !== "error" ? null : taken; // A project can have such a name of its own.
+}
+
+/** The kind of a literal, null for all other code. Python writes `b"…"` for bytes. */
+function literalKind(node) {
+    if (/^unary_/.test(node.type)) return literalKind(node.namedChildren[0]) === "number" ? "number" : null;
+    return /^[bB][rR]?["']|^[rR][bB]/.test(node.text) ? null : keyFor(LITERALS, node.type);
+}
+
+/** Whether an argument is surely of the old type and surely not of the new one. In Python, `True` is a number too. */
+function isOfOldType(arg, was, is) {
+    const kind = literalKind(arg), [old, now] = [was, is].map(({ type }) => takenBy(type));
+    return kind !== null && kind === old && now !== null && now !== kind && !(kind === "boolean" && now === "number");
+}
+
+const nameOfType = (type) => (KINDS[type.type] ? `a ${KINDS[type.type]}` : type.text);
 
 function readParameters(list, isMethod) {
     const places = [], onlyByName = [], signature = { places, onlyByName, isOpen: false, takesNames: false };
@@ -207,7 +236,8 @@ const throwsWithout = (name, body) => new RegExp(`\\bif\\s*\\(\\s*!\\s*${name}\\
  */
 function isNeeded(name, { body, code, all }, depth = 0) {
     const isUsed = new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(body);
-    if (!isUsed || throwsWithout(name, body)) return true; // Its use can come with the next edit.
+    if (!isUsed) return false; // The edit that uses it breaks the calls.
+    if (throwsWithout(name, body)) return true;
     if (!code || isChecked(name, body)) return false;
     const isUse = (node) => {
         const { parent } = node, isOptional = parent.children.some(({ type }) => type === "optional_chain");
@@ -287,11 +317,7 @@ export function wrongUse(before, now, call, isEdited) {
         const needed = ([parameter, fn]) => new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
         const [missing] = arg.type === "object" ? missingIn(arg, ...[[was, before], [is, now]].map(needed)) : [];
         if (missing) return `needs \`${missing}\` in its argument`;
-        const [oldKind, kind] = [kindOf(was.type), kindOf(is.type)];
-        if (isEdited || !oldKind || !kind || oldKind === kind || TAKES[kind]?.includes(oldKind) || /\bany\b/.test(arg.text)) continue;
-        // `cost(1)` fits any kind of number.
-        if (/^(?:int|integer|float)_literal$/.test(arg.type) && /^(?:[iuf]\d|u?int|float|byte|rune|.size)/.test(kind)) continue;
-        return `takes ${kind} for \`${is.name}\`, not ${oldKind}`;
+        if (isOfOldType(arg, was, is)) return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
     }
     return null;
 }

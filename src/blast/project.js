@@ -68,7 +68,7 @@ function factsFor(root, known) {
 
 export class Project {
     constructor(files, options, { texts = new Map(), store = null, known = null, facts = new Map() } = {}) {
-        Object.assign(this, { files, options, texts, store, known, facts, versions: new Map(), users: [], loads: [] });
+        Object.assign(this, { files, options, texts, store, known, facts, versions: new Map(), users: [], unchecked: 0, loads: [] });
     }
 
     /** A project that has read none of its files yet. Null without an index. */
@@ -111,7 +111,7 @@ export class Project {
         const isNear = (suffix) => suffix && [...names].some((name) => name === suffix || name.startsWith(`${suffix}.`) || suffix.startsWith(`${name}.`));
         const isUser = (user, suffixes) => user !== path && known.has(user) && (names.has("") || suffixes.some(isNear) || isNamed(this.text(user)));
         const found = [...links].filter(([user, suffixes]) => isUser(user, suffixes)).map(([user]) => user);
-        const users = [...new Set([...others, ...loaders, ...found])].filter((user) => user !== path && known.has(user)).slice(0, MAX_USERS);
+        const all = [...new Set([...others, ...loaders, ...found])].filter((user) => user !== path && known.has(user)), users = all.slice(0, MAX_USERS);
         const near = new Set([...users, ...(path.endsWith(".rs") ? this.modulesAround(path) : []), ...edited].filter((one) => one !== path));
         const wanted = new Set([path, ...near]);
         for (const one of wanted) {
@@ -120,6 +120,7 @@ export class Project {
         this.take([...wanted]);
         for (const one of near) this.refresh(one);
         this.users = users;
+        this.unchecked = all.length - users.length;
         const written = (one) => withKnownLoads(this.text(one), one, path, (file) => known.has(file));
         this.loads = users.filter((one) => COMPUTED_LOAD.test(this.text(one))).map((one) => [one, written(one)]).filter(([one, text]) => text !== this.text(one));
     }

@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import { resolveEdit } from '../../src/hooks/engine/post-tool/before-text.js';
 import { makeRepo } from '../helpers/hook-repo.js';
 
-const PRICE = 'export function cost(base) {\n    return base * 2;\n}\n';
+const PRICE = 'const rate = 2, cur = 1;\nexport function cost(base) {\n    return base * rate * cur;\n}\n';
 const BUYER = 'import { cost } from "./price.js";\n\nexport function checkout(cart) {\n    return cost(cart.total);\n}\n';
 const SHOP = { 'src/price.js': PRICE, 'src/buyer.js': BUYER };
 
@@ -242,7 +242,7 @@ describe('what the messages say', () => {
 
     test('a caller that is also a linked file is listed once', async (t) => {
         const repo = await makeRepo(t, {
-            'scripts/check.js': 'export function cost(base) {\n    return base;\n}\n',
+            'scripts/check.js': PRICE,
             'scripts/buy.js': 'import { cost } from "./check.js";\nconsole.log(cost(2));\nconst lazy = () => import("./check.js");\n',
         });
         repo.edit('scripts/check.js', 'cost(base)', 'cost(base, rate)');
@@ -274,7 +274,7 @@ describe('what the messages say', () => {
         const repo = await makeRepo(t, { 'src/price.js': code, ...Object.fromEntries(names.map((name) => [
             `src/${name.repeat(40)}.js`, `import { ${name} } from "./price.js";\nexport const run = () => ${name}(1);\n`,
         ])) });
-        const note = repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)'));
+        const note = repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)').replaceAll('return x;', 'return x * y;'));
         assert.match(note, /contract break: bbb .*src\/(bbb)+\.js:L2/);
         assert.match(note, /calls ← .*src\/(ccc)+\.js:L2/);
         assert.doesNotMatch(note, /← .*src\/(bbb)+\.js/);
@@ -298,7 +298,7 @@ describe('what the messages say', () => {
             const repo = await makeRepo(t, { 'src/price.js': code, ...Object.fromEntries(['orders', 'invoices', 'subscriptions'].map((dir) => [
                 `src/features/${dir}/components/checkout/summary-panel.js`, caller,
             ])) });
-            repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)'));
+            repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)').replaceAll('return x;', 'return x * y;'));
             const lines = issues(repo), more = cut ? Number(/^(\d+) more$/.exec(lines.pop())?.[1]) : 0;
             assert.ok(lines.every((line) => line.endsWith(' needs `y` (changed in src/price.js)')));
             assert.equal(lines.length + more, names.length * 3);

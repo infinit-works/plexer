@@ -118,7 +118,12 @@ export function buildConfidenceTiers({
 }
 
 /** What an edit broke and where, as `cost is gone -> buyer.js:L4, shop.js:L2`. */
-export const describeBreak = ({ symbol, reason, callers }) => `${symbol} ${reason} -> ${callers.map(({ file, line }) => `${file}:L${line}`).join(", ")}`;
+export const describeBreak = ({ symbol, reason, callers, unchecked }) => (
+    `${symbol} ${reason} -> ${callers.map(({ file, line }) => `${file}:L${line}`).join(", ")}${notChecked(unchecked)}`
+);
+
+/** What to add when more files use something than a check reads. */
+export const notChecked = (count) => (count ? ` (${count} more files not checked)` : "");
 
 export const uncheckedNote = (paths) => `The diff is too large to check all of it for broken callers. Not checked: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
 

@@ -897,14 +897,14 @@ describe('Pillar 2: PostToolUse buildPostEditGuardAdvisory integration', () => {
             assert.equal((safeRes.advisory || '').includes('⚠ contract break:'), false);
 
             // 2. Breaking arity edit (adding required 2nd param) -> surfaces ⚠ contract break:
-            const arityBilling = initialBilling.replace('computeTotal(price)', 'computeTotal(price, taxRate)');
+            const arityBilling = initialBilling.replace('computeTotal(price) {\n  return price * 1.1', 'computeTotal(price, taxRate) {\n  return price * taxRate');
             writeFileSync(billingPath, arityBilling);
             const arityRes = buildPostEditGuardAdvisory(
                 repo,
                 billingPath,
                 'src/billing.js',
                 emptyAgySession(),
-                { old_string: 'export function computeTotal(price) {', new_string: 'export function computeTotal(price, taxRate) {' },
+                { old_string: 'computeTotal(price) {\n  return price * 1.1', new_string: 'computeTotal(price, taxRate) {\n  return price * taxRate' },
                 { getGraph: () => graph, warmContracts: false },
             );
             assert.equal(arityRes.contractBreaks.length, 1);
