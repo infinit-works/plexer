@@ -22,6 +22,8 @@ const isMethod = (node) => node.type === "method" || node.type === "singleton_me
 const isAssigned = (node) => node.fieldName === "left" && node.parent.type === "assignment";
 const isSymbol = (node) => node?.type === "simple_symbol";
 const symbolName = (node) => node.text.slice(1).replace(/^"|"$/g, "");
+/** The symbols in a list of arguments, also those in `if: :paid?` or `unless: [:sent?, :paid?]`. */
+const symbolsIn = (nodes) => nodes.flatMap((node) => (isSymbol(node) ? node : node.type === "pair" ? symbolsIn([field(node, "value")]) : node.type === "array" ? symbolsIn(named(node)) : []));
 const argumentsOf = (call) => named(field(call, "arguments"));
 const methodName = (call) => field(call, "method")?.text;
 const methodAround = (scope) => scope.closest((s) => s.node && isMethod(s.node));
@@ -329,6 +331,8 @@ export const ruby = {
             if (!receiver && (name === "new" || ruby.builtins.has(name))) declare.label(method);
             if (name === "extend" && receiver) declareExtension(node, declare);
             if (isSymbol(argument) && SENDS.test(name)) declare.use(argument, (t) => t.get(of(t), symbolName(argument)));
+            // In the body of a class, a symbol often names a method that is called later: `before_save :set_slug, if: :fresh?`.
+            if (!receiver && !ruby.builtins.has(name) && node.scope.enclosingFunction.kind === "class") for (const symbol of symbolsIn(argumentsOf(node))) declare.use(symbol, (t) => t.get(t.instance(t.self(node.scope)), symbolName(symbol)));
             const passed = argumentsOf(node).at(-1);
             if (passed?.type !== "block_argument") return;
             const [block] = passed.namedChildren;

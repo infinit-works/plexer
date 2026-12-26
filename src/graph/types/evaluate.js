@@ -327,7 +327,7 @@ export class Evaluator {
         if (value.isAccessor) return this.instance(this.held(value));
         if (value.node && !value.isInstance) {
             if (value.node.kind === "file") return OUTSIDE;
-            if (isClass(value.node)) return { ...this.instance(this.inferred(this.unaliased({ ...value, isItself: false }))), isExact: true };
+            if (isClass(value.node)) return { ...this.instance(this.inferred(this.unaliased({ ...value, isItself: false }))), isExact: !value.isSelf };
             const [node] = this.overloads(value, count);
             if (!node) return this.index.file(value.node.path).language.hasExactArity ? null : OUTSIDE;
             value = this.inferred({ ...value, node });
