@@ -273,7 +273,11 @@ export const typescript = {
                     if (part.type === "pair" || part.type === "shorthand_property_identifier") declare.export(unquoted(name.text), (t) => t.of(field(part, "value") ?? part));
                 }
             }
-            else if (EXPORTS.test(object.text)) declare.export(field(left, "property").text, value, true);
+            else if (EXPORTS.test(object.text)) {
+                const suffix = declare.suffixOf(node), isName = /^(?:identifier|member_expression)$/.test(right.type);
+                if (suffix !== undefined) declare.typed(suffix, value);
+                declare.export(field(left, "property").text, suffix === undefined ? value : (t) => t.first([isName ? value(t) : null, t.def(suffix)]), true);
+            }
             else declare.member(prototypeOf(object) ?? object, field(left, "property").text, value);
         },
         export_statement(node, declare) {

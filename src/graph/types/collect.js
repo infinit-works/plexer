@@ -371,6 +371,9 @@ class Declare {
     /** A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole. */
     export(name, value, isMember) { (this.scope.exports ??= []).push([name, value, isMember]); }
 
+    /** The value of a definition that is neither a variable nor a field. */
+    typed(suffix, value) { this.collector.typed.push([suffix, value]); }
+
     /** A way to call the values of a type, such as `(event: Event): void` in an interface. */
     signature(scope, value) { (scope.signatures ??= []).push(value); }
 
@@ -390,6 +393,7 @@ class Collector extends Terms {
         this.declared = new Set();
         this.pending = [];
         this.fields = [];
+        this.typed = [];
         this.implementations = [];
         this.stars = [];
         this.globalStars = [];
@@ -769,6 +773,7 @@ class Collector extends Terms {
             if (versions.length > 1 || (versions.length && versions[0] !== name)) set(name, "versions", versions);
         }
         for (const [suffix, key, value] of this.placed) set(suffix, key, value);
+        for (const [suffix, value] of this.typed) if (!functions.has(suffix)) set(suffix, "type", this.ask(value, this));
         return Object.fromEntries(facts);
     }
 
