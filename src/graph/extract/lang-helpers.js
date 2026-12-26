@@ -22,11 +22,11 @@ export function walkAst(node, visit, depth = 0) {
     for (const child of node.namedChildren) walkAst(child, visit, depth + 1);
 }
 
-/** The first node of a type in a tree, the tree itself included. */
-export function findDescendant(node, type) {
-    if (!node || node.type === type) return node ?? null;
+/** The first node of one of these types in a tree, the tree itself included. */
+export function findDescendant(node, ...types) {
+    if (!node || types.includes(node.type)) return node ?? null;
     for (const child of node.namedChildren) {
-        const found = findDescendant(child, type);
+        const found = findDescendant(child, ...types);
         if (found) return found;
     }
     return null;
@@ -40,14 +40,9 @@ export function descendants(node, type) {
 
 export const unquote = (text) => text.replace(/^["'`]|["'`]$/g, "").trim();
 
-export function collectImports(root, types, onNode) {
+export function collectImports(root, type, onNode) {
     const out = new Map();
-    const match = Array.isArray(types) ? (t) => types.includes(t) : (t) => t === types;
-    walkAst(root, (node) => {
-        if (!match(node.type)) return;
-        onNode(node, out);
-        return false;
-    });
+    for (const node of descendants(root, type)) onNode(node, out);
     return out;
 }
 

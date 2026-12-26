@@ -54,7 +54,7 @@ const OWNERS = {
     proto: [/^service$/, (node) => findDescendant(node, "service_name")?.text],
     // `class << User` adds to the class that it names, and `class << self` to the one around it.
     ruby: [/^(?:class|module|singleton_class)$/, (node) => /(?:^|::)(\p{Lu}[\p{L}\w]*)$/u.exec((field(node, "name") ?? field(node, "value"))?.text)?.[1]],
-    rust: [/^(?:impl|trait)_item$/, (node) => name(node) ?? (findDescendant(field(node, "type"), "type_identifier") ?? findDescendant(field(node, "type"), "primitive_type"))?.text],
+    rust: [/^(?:impl|trait)_item$/, (node) => name(node) ?? findDescendant(field(node, "type"), "type_identifier", "primitive_type")?.text],
     scala: [/^(?:class|object|trait|enum)_definition$/],
     solidity: [/^(?:contract|interface|library)_declaration$/],
     zig: [/^(?:struct|enum|union)_declaration$/, (node) => (node.parent.type === "variable_declaration" ? firstName(node.parent) : null)],

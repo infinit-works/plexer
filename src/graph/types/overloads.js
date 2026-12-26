@@ -151,13 +151,13 @@ export class Overloads {
 
     /** Whether two functions have the same parameters, as one of `SAME`. */
     compare(node, one) {
-        const { evaluator } = this, { file, params = [], labels, isConst } = evaluator.facts(node) ?? {}, { choosesByTypes, countsTypes, replacesByName } = file?.language ?? {}, other = evaluator.facts(one);
+        const { evaluator } = this, { file, params = [], labels, isConst } = evaluator.facts(node) ?? {}, { choosesByTypes, countsTypes } = file?.language ?? {}, other = evaluator.facts(one);
         const hasShape = (other?.params?.length ?? 0) === params.length && String(other?.labels) === String(labels) && other?.isConst === isConst;
         if (!hasShape || (countsTypes && evaluator.sizeOf(one) !== evaluator.sizeOf(node))) return SAME.NO_SHAPE;
         // Whether two types are the same does not depend on what a value of the one can be.
         const language = choosesByTypes && { ...file.language, hasExactTypes: false };
         let same = SAME.YES;
-        for (let i = 0; choosesByTypes && !replacesByName && i < params.length; i++) {
+        for (let i = 0; choosesByTypes && !file.language.replacesByName && i < params.length; i++) {
             const a = evaluator.evaluate(other.file, other.params[i]), b = evaluator.evaluate(file, params[i]);
             if (a?.reference !== b?.reference) return SAME.NO;
             for (const fit of [this.fit(a, b, language), this.fit(b, a, language)]) {
@@ -174,12 +174,13 @@ export class Overloads {
     /** Whether a method adds a member to the type of a value from outside. */
     takesReceiver(method, { name, args }) { return this.fit(this.evaluator.homeType(method), { isOutside: true, name, args }, this.evaluator.facts(method).file.language) > FIT.UNKNOWN; }
 
-    /** Whether a call on a value from outside means a method that the repository adds to its type. In Rust, the type can have others from other traits. */
-    isSurely({ overloads: [node, ...others] }, given, count) {
-        const { index } = this.evaluator, [found, ...more] = this.fitting([node, ...others], { given }, count) ?? [node];
-        if (!index.file(node.path).language.replacesByName) return true;
-        const isOwn = index.named(node.name).some((one) => index.container(one)?.kind === "interface");
-        return isOwn ? more.length < 2 : !more.length && (count === 0 || Boolean(given && this.fitOf(found, null, given) >= FIT.SUBTYPE * count));
+    /** What the repository adds to a type from outside, if a call surely means it. In Rust, traits from outside can add the same name. */
+    added(extension, given, count) {
+        const { index } = this.evaluator, all = extension.overloads, [found, ...more] = this.fitting(all, { given }, count) ?? all;
+        if (!index.file(found.path).language.replacesByName) return extension;
+        const isOwn = index.named(found.name).some((one) => index.container(one)?.kind === "interface");
+        const isSure = !more.length && (count === 0 || (given && this.fitOf(found, null, given) >= FIT.SUBTYPE * count));
+        return isSure || (isOwn && more.length < 2) ? extension : null;
     }
 
     /** A method that can change its receiver is not for one that can't be changed, and comes first for others. */

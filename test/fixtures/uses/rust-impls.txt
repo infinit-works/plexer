@@ -8,6 +8,8 @@ pub mod convert;
 pub mod inherent;
 pub mod outside;
 pub mod values;
+pub mod flags;
+pub mod keys;
 -- src/convert.rs --
 use std::ops::Sub;
 
@@ -111,3 +113,12 @@ pub fn all(s: &str, all: Vec<&str>, p: Plain, r: Rep<u8>) -> usize {    // -> Pl
 pub struct Meters;
 impl From<u8> for Meters { fn from(_: u8) -> Meters { Meters } }    // -> Meters
 impl From<u16> for Meters { fn from(_: u16) -> Meters { Meters } }    // -> Meters
+-- src/flags.rs --
+bitflags! {
+    pub struct Mods: u8 {
+        const SHIFT = 1;
+    }
+}
+-- src/keys.rs --
+use crate::flags::Mods;
+fn is_shift(m: Mods) -> bool { m == Mods::SHIFT }    // -> Mods, Mods.SHIFT

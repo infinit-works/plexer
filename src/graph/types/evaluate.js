@@ -579,7 +579,8 @@ export class Evaluator {
 
     memberOutside(held, name, file) {
         const extension = this.index.extension(this, held, name, file);
-        if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called: ({ given }, count) => (this.choice.isSurely(extension, given, count) ? extension : null) }; // `list.Count` is another member than `list.Count()`.
+        const called = ({ given }, count) => this.choice.added(extension, given, count);
+        if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called }; // `list.Count` is another member than `list.Count()`.
         if (extension && !extension.isInferred) return extension;
         return extension === undefined ? this.definedOutside(held, name, file) : this.memberOfArgs(held, name) ?? extension;
     }

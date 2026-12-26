@@ -1,11 +1,11 @@
 /** How Rust names, types and calls things. */
+import { descendants } from "../extract/lang-helpers.js";
 import { child, field, named, positionOf } from "./nodes.js";
-import { COMMON_MEMBERS, each, element, elements, mapped, nothing, others, pairs, same } from "./outside.js";
+import { always, COMMON_MEMBERS, each, element, elements, mapped, nothing, others, pairs, same } from "./outside.js";
 
 const inner = (node, t) => t.of(node.namedChildren.find((child) => child.type !== "mutable_specifier" && child.type !== "lifetime"));
 const literal = (_node, t) => t.literal();
 const typeArguments = (node) => named(field(node, "type_arguments")).filter(({ type }) => type !== "lifetime");
-const definition = (node, t) => t.definition(node);
 /** A name that starts with a capital is a type or a constant, never a variable. */
 const isUpper = (text) => /^[A-Z]/.test(text);
 
@@ -18,7 +18,6 @@ const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::new$/;
 const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(?:Cell|Mutex|OnceCell|RefCell|RwLock)::new$/;
 /** Methods that a type mostly gets without a line of code, and that return the type itself. */
 const KEEPS_TYPE = /(?:\.(?:as_mut|as_ref|borrow|borrow_mut|by_ref|clone|to_owned)|::(?:default|from|new))$/;
-const RUNTIME_TYPES = new Set(["tuple_struct_pattern", "struct_pattern"]);
 /** An `Option`, which `unwrap` opens. The guard of a lock and the entry of a map can also be the value itself. */
 const opened = (value) => ({ ...elements(value), canBeElement: true });
 /** The error of a `Result` comes before its value. See `generic_type`. */
@@ -54,7 +53,7 @@ export function parseMacroCalls(parse, source) {
 
 /** Reads each macro that is left in the tree by itself: those between items or in braces, and all when one was no call. */
 function parseMacros(parse, root) {
-    for (const node of root ? nodesOf(root, "macro_invocation") : []) {
+    for (const node of descendants(root, "macro_invocation")) {
         const { startIndex, endIndex, parent } = node, text = `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)")};`;
         let call = parse(text.replace(MACRO_CALL, asCall));
         if (call?.hasError) call = parse(text.replace(FIRST_CALL, asCall));
@@ -75,12 +74,6 @@ function move(node, parent, by) {
     return node;
 }
 
-function nodesOf(node, type, found = []) {
-    if (node.type === type) found.push(node);
-    else for (const child of node.children) nodesOf(child, type, found);
-    return found;
-}
-
 /** The types among the arguments of a macro that are no expressions, without those that it defines. */
 function typesIn(tree) {
     return tree.children.flatMap((one, i, { [i - 1]: before }) => {
@@ -92,7 +85,7 @@ function typesIn(tree) {
 const moduleScope = (scope) => scope.closest((s) => s.kind === "module");
 
 /** What `super` names so many `steps` further out: a module of this file, or the file around it. */
-function outerModule(scope, steps, t) {
+function outerModule(scope, t, steps = 0) {
     let outside = 0;
     for (scope = moduleScope(scope); steps > 0; steps--) {
         if (scope.parent) scope = moduleScope(scope.parent);
@@ -100,8 +93,6 @@ function outerModule(scope, steps, t) {
     }
     return outside ? t.module(Array(outside).fill("super").join("::")) : t.def(scope.suffix);
 }
-
-const isOuter = (node) => /^(?:super::)*super$/.test(node.text);
 
 /** `name` in a path. Without a path, as in `::serde`, it is a crate. */
 const within = (path, name, t) => (path ? t.get(t.of(path), name) : t.module(name));
@@ -126,7 +117,7 @@ function pathInUse(steps, use, t) {
     const { scope } = use, names = steps.filter((step) => !/^(?:crate|self|super)$/.test(step)), [first] = names;
     const from = (start, rest = names) => rest.reduce((of, name) => t.get(of, name), start);
     if (steps[0] === "crate") return from(t.module("crate"));
-    if (steps[0] !== first) return from(outerModule(scope, steps.filter((step) => step === "super").length, t));
+    if (steps[0] !== first) return from(outerModule(scope, t, steps.filter((step) => step === "super").length));
     const known = t.lookup(first, scope, use.startIndex, { isType: names.length > 1 });
     return from(known && known.use !== use ? t.bound(known) : t.module(rust.rootModule(first) ?? first), names.slice(1));
 }
@@ -176,10 +167,10 @@ function closureParameter(closure, at, t) {
 }
 
 /** What a type parameter must implement, beside its name or after `where`. */
-function boundsOf(parameter) {
+function boundOf(parameter, t) {
     const { text } = field(parameter, "name"), where = parameter.parent.parent?.namedChildren.find((c) => c.type === "where_clause");
     const later = named(where).filter((c) => field(c, "left")?.text === text);
-    return [parameter, ...later].flatMap((of) => named(field(of, "bounds")));
+    return t.any([parameter, ...later].flatMap((of) => named(field(of, "bounds"))).map((bound) => t.of(bound)));
 }
 
 function declareVariant(node, declare) {
@@ -196,13 +187,6 @@ function block(node, t) {
     const last = named(node).at(-1);
     if (last?.type === "expression_statement") return last.text.endsWith(";") ? null : inner(last, t);
     return last && last.type !== "let_declaration" ? t.of(last) : null;
-}
-
-const either = (first, second) => (node, t) => t.any([t.of(field(node, first)), t.of(field(node, second))]);
-
-function declareValue(node, declare) {
-    const type = field(node, "type");
-    declare.variable(field(node, "name"), (t) => t.type(type), { isTyped: true });
 }
 
 export const rust = {
@@ -224,12 +208,12 @@ export const rust = {
     choosesByTypes: true,
     replacesByName: true,
     /** What a module has for itself can also be used in the modules below it, and with `pub(super)` in all of the one around it. */
-    seesMember(from, { path, exported, signature }) {
+    seesMember(from, { path, exported, signature, kind }) {
         const module = path.replace(/(?:\/(?:lib|main|mod))?\.rs$/, "/"), isOuter = /^pub\(super\)/.test(signature);
-        return (exported && !isOuter) || from === path || from.startsWith(isOuter ? module.replace(/[^/]+\/$/, "") : module);
+        return kind !== "method" || (exported && !isOuter) || from === path || from.startsWith(isOuter ? module.replace(/[^/]+\/$/, "") : module);
     },
     replaces: (node) => (field(node.parent.parent, "trait") ? "interface" : "nothing"),
-    isType: (node) => (node.fieldName === "type" && !RUNTIME_TYPES.has(node.parent.type)) || node.fieldName === "return_type" || node.type === "type_parameters" || node.type === "where_clause",
+    isType: (node) => (node.fieldName === "type" && !/struct_pattern$/.test(node.parent.type)) || node.fieldName === "return_type" || node.type === "type_parameters" || node.type === "where_clause",
     resultOf: (node) => field(node, "return_type"),
     returned: (node) => (node.type === "closure_expression" ? [field(node, "body")] : []),
 
@@ -276,9 +260,10 @@ export const rust = {
             if (trait) declare.label(nameIn(trait));
             if (trait) declare.implement(trait, self, (t) => t.of(trait));
             if (target) declare.implement(target, self, (t) => t.of(field(target, "type")), null);
-            const parameters = new Set(named(field(node, "type_parameters")).map((parameter) => field(parameter, "name")?.text));
+            const parameters = named(field(node, "type_parameters"));
             typeArguments(type).forEach((argument, i) => {
-                if (parameters.has(argument.text)) scope.bind(argument.text, { start: 0, scope, isTypeParameter: true, value: (t) => t.param(i, boundOf(named(field(node, "type_parameters")).find((p) => field(p, "name").text === argument.text), t)) });
+                const parameter = parameters.find((one) => field(one, "name")?.text === argument.text);
+                if (parameter) scope.bind(argument.text, { start: 0, scope, isTypeParameter: true, value: (t) => t.param(i, boundOf(parameter, t)) });
             });
         },
         trait_item(node, declare) {
@@ -326,31 +311,38 @@ export const rust = {
         associated_type: (node, declare) => declare.field(field(node, "name").text, (t) => t.instance(boundOf(node, t))),
         type_binding: (node, declare) => declare.label(field(node, "name")), // `Item` in `Iterator<Item = User>`.
         type_item: (node, declare) => declare.alias((t) => t.of(field(node, "type"))),
-        const_item: declareValue,
-        static_item: declareValue,
+        ...always("const_item static_item", (node, declare) => {
+            declare.variable(field(node, "name"), (t) => t.type(field(node, "type")), { isTyped: true });
+        }),
     },
 
-    terms: Object.fromEntries([
-        ...["function_item", "function_signature_item", "closure_expression", "struct_item", "enum_item", "trait_item"].map((type) => [type, definition]),
-        ...["reference_type", "pointer_type", "dynamic_type", "abstract_type", "parenthesized_expression", "await_expression", "reference_expression", "unary_expression", "removed_trait_bound", "higher_ranked_trait_bound", "unsafe_block", "async_block", "else_clause"].map((type) => [type, inner]),
-        ...["char_literal", "boolean_literal", "integer_literal", "float_literal", "unit_type", "unit_expression", "never_type", "binary_expression", "range_expression", "macro_invocation"].map((type) => [type, literal]),
-        ...["string_literal", "raw_string_literal"].map((type) => [type, (node, t) => t.literal(/^b/.test(node.text) ? "[]" : "str")]),
-        ...["array_type", "array_expression"].map((type) => [type, (node, t) => t.with(t.literal("[]"), node.namedChildren[0] ? [inner(node, t)] : [])]),
-        ...["tuple_type", "tuple_expression"].map((type) => [type, (node, t) => (/[^,\s]\s*\)$/.test(node.text) && node.namedChildren.length === 1 ? inner(node, t) : t.tuple(node.namedChildren.map((part) => t.of(part))))]),
-    ].concat(Object.entries({
+    terms: {
+        ...always("function_item function_signature_item closure_expression struct_item enum_item trait_item", (node, t) => t.definition(node)),
+        ...always("reference_type pointer_type dynamic_type abstract_type removed_trait_bound higher_ranked_trait_bound", inner),
+        ...always("parenthesized_expression await_expression reference_expression unary_expression unsafe_block async_block else_clause", inner),
+        ...always("char_literal boolean_literal integer_literal float_literal binary_expression range_expression macro_invocation", literal),
+        ...always("unit_type unit_expression never_type", literal),
+        ...always("string_literal raw_string_literal", (node, t) => t.literal(/^b/.test(node.text) ? "[]" : "str")),
+        ...always("array_type array_expression", (node, t) => t.with(t.literal("[]"), node.namedChildren[0] ? [inner(node, t)] : [])),
+        ...always("tuple_type tuple_expression", (node, t) => {
+            const isGrouped = node.namedChildren.length === 1 && /[^,\s]\s*\)$/.test(node.text);
+            return isGrouped ? inner(node, t) : t.tuple(node.namedChildren.map((part) => t.of(part)));
+        }),
         primitive_type: (node, t) => t.literal(node.text),
         crate: (_node, t) => t.module("crate"),
-        super: (node, t) => outerModule(node.scope, 1, t),
-        self: (node, t) => (node.parent.type === "field_expression" || node.fieldName !== "path" ? t.self(node.scope) : outerModule(node.scope, 0, t)),
+        super: (node, t) => outerModule(node.scope, t, 1),
+        self: (node, t) => (node.parent.type === "field_expression" || node.fieldName !== "path" ? t.self(node.scope) : outerModule(node.scope, t)),
         field_expression: (node, t) => t.get(t.of(field(node, "value")), t.callOf(node) ? field(node, "field").text : fieldName(field(node, "field"))),
-        scoped_identifier: (node, t) => (isOuter(node) ? outerModule(node.scope, node.text.split("::").length, t) : within(field(node, "path"), field(node, "name").text, t)),
-        generic_type(node, t) {
-            const type = field(node, "type"), args = typeArguments(node);
-            if (WRAPPERS.test(type.text)) return t.of(args[0]);
+        scoped_identifier: (node, t) => (/^(?:super::)*super$/.test(node.text)
+            ? outerModule(node.scope, t, node.text.split("::").length)
+            : within(field(node, "path"), field(node, "name").text, t)),
+        ...always("generic_type generic_type_with_turbofish", (node, t) => {
+            const type = field(node, "type");
+            const args = typeArguments(node).map((one) => (one.type === "integer_literal" ? t.literal(one.text) : t.of(one)));
+            if (WRAPPERS.test(type.text)) return args[0];
             // The last argument is what a holder gives, so the error of a `Result` comes first.
-            return t.with(t.of(type), args.map((arg) => (arg.type === "integer_literal" ? t.literal(arg.text) : t.of(arg))), /Result$/.test(type.text));
-        },
-        generic_type_with_turbofish: (node, t) => rust.terms.generic_type(node, t),
+            return t.with(t.of(type), args, /Result$/.test(type.text));
+        }),
         /** `parse::<User>()` gives something with a user, and `collect::<Vec<_>>()` the same elements as before. */
         generic_function(node, t) {
             const called = t.of(field(node, "function"));
@@ -371,16 +363,15 @@ export const rust = {
             if (args.length && MAKES_WRAPPER.test(called.text)) return t.of(args[0]);
             if (called.type === "field_expression" && field(called, "field").text === "enumerate") return t.with(t.literal(), [t.tuple([t.literal(), t.item(t.of(field(called, "value")))])]);
             if (args.length && MAKES_HOLDER.test(called.text)) return t.with(t.literal(), [t.of(args[0])]);
-            const result = mapped(t.call(t.calledWith(t.of(called), node), args.length), field(called, "field")?.text, args[0], t), of = KEEPS_TYPE.test(called.text) && (field(called, "value") ?? field(called, "path"));
+            const result = mapped(t.call(t.calledWith(t.of(called), node), args.length), field(called, "field")?.text, args[0], t);
+            const of = KEEPS_TYPE.test(called.text) && (field(called, "value") ?? field(called, "path"));
             return of ? t.otherwise(result, t.type(of)) : result;
         },
         block,
-        if_expression: either("consequence", "alternative"),
+        if_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         match_expression: (node, t) => t.any(named(field(node, "body")).map((arm) => t.of(field(arm, "value")))),
-    }))),
+    },
 };
-
-const boundOf = (parameter, t) => t.any(boundsOf(parameter).map((bound) => t.of(bound)));
 
 function declareSelf(scope) {
     scope.bind("Self", { start: 0, scope, isTypeParameter: true, value: (t) => t.self(scope) });
@@ -388,9 +379,8 @@ function declareSelf(scope) {
 
 /** The attributes above an item, one per line. */
 function attributesOf(node) {
-    const lines = [];
-    for (let above = node.previousNamedSibling; above?.type === "attribute_item"; above = above.previousNamedSibling) lines.push(above.text);
-    return lines.join("\n");
+    const above = node.previousNamedSibling;
+    return above?.type === "attribute_item" ? `${above.text}\n${attributesOf(above)}` : "";
 }
 
 /** The file in `#[path = "file.rs"]` above a module. */

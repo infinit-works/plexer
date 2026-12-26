@@ -565,8 +565,9 @@ class Repository {
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);
-        const root = file.language.rootModule?.(name);
-        return this.visible(evaluator, file, name, namespace) ?? this.fromStars(evaluator, file, name, undefined, namespace) ?? (root ? this.module(evaluator, file, root) : file.language.rootModule ? outside(name) : OUTSIDE);
+        const { rootModule } = file.language, root = rootModule?.(name);
+        return this.visible(evaluator, file, name, namespace) ?? this.fromStars(evaluator, file, name, undefined, namespace)
+            ?? (root ? this.module(evaluator, file, root) : rootModule ? outside(name) : OUTSIDE);
     }
 
     /** The file that `crate` or `super` names: the one that a chain of `mod` leads from, or the one above. */
@@ -641,9 +642,11 @@ class Repository {
         seen.add(step);
         if (module) return evaluator.field(file, module, name) ?? this.fromStars(evaluator, file, name, seen, module);
         if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen);
-        const all = this.variants(this.node(key)).filter((one) => !evaluator.facts(one).isInner), ofKind = (kind) => all.find((one) => one.kind === kind); // Ids leave out the modules inside a file.
-        const node = ofKind("module") ?? all[0], versions = node && evaluator.facts(node).versions;
-        if (node?.kind === "module") return { node, called: () => (ofKind("function") ? { node: ofKind("function") } : evaluator.field(file, "", name)) };
+        // Ids leave out the modules inside a file.
+        const all = this.variants(this.node(key)).filter((one) => !evaluator.facts(one).isInner);
+        const [inside, called] = ["module", "function"].map((kind) => all.find((one) => one.kind === kind));
+        const node = inside ?? all[0], versions = node && evaluator.facts(node).versions;
+        if (node?.kind === "module") return { node, called: () => (called ? { node: called } : evaluator.field(file, "", name)) };
         if (node) return versions ? evaluator.anyOf(versions.map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) }))) : { node };
         const variable = evaluator.field(file, "", name), [added] = file.language.facadeOf ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path) : [];
         if (variable || added) return variable ?? { node: added.node };
@@ -692,7 +695,8 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // Without arguments that tell, a name most likely means the function of its own file.
             const targets = !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
             // Of several overloads that fit, only one is called.
-            const isUnclear = targets.length > 1 && (value.overloads || ((count !== undefined || file.language.hasExactArity || file.language.replacesByName) && !isClass(node)));
+            const { hasExactArity, replacesByName } = file.language, isOne = count !== undefined || hasExactArity || replacesByName;
+            const isUnclear = targets.length > 1 && (value.overloads || (isOne && !isClass(node)));
             const confidence = isGuess(value, file) || isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
@@ -715,10 +719,10 @@ export function linkUses(records, resolution, options, { emit, guess }) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
                 // Its line in `impl Show for Top` can be in a module that has the type from around it.
                 const [type] = (!suffix && flags & USE.IMPLEMENTS && file.parents.find(([, parent, at]) => parent === term && at === line)) || [];
-                const owner = type === undefined ? null : evaluator.evaluate(file, type)?.node;
+                const owner = type === undefined ? null : evaluator.evaluate(file, type)?.node, from = owner?.path === path ? owner.id : source;
                 const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
                 if (value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS))) continue; // One of several that a variable holds.
-                for (const one of called?.anyOf ?? [called]) link(one, { path, source: owner?.path === path ? owner.id : source, flags, line, parents, file, term });
+                for (const one of called?.anyOf ?? [called]) link(one, { path, source: from, flags, line, parents, file, term });
             }
         }
     }
