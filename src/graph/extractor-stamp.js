@@ -30,6 +30,7 @@ export const EXTRACTOR_FILES = [
 ];
 /** Reached by the build's imports, but unable to change what it stores. */
 export const NOT_EXTRACTOR_FILES = new Map([
+    ["util/lap.js", "times for developers"],
     ["util/session.js", "hook session state, re-exported by util/spans.js"],
 ]);
 const PARSER_PACKAGES = ["tree-sitter-wasm", "web-tree-sitter"];

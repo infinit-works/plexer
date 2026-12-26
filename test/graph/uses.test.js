@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
-import { extractAnyFile, warmGrammarsFor } from "../../src/graph/extract-any.js";
+import { extractAnyFile } from "../../src/graph/extract-any.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
 import { damaged, randomNumbers, readProjects } from "../helpers/uses.js";
 
@@ -56,7 +57,7 @@ for (const { name, files, expected } of readProjects()) {
 
 test("a file in the middle of an edit is still read, in every language", async () => {
     const files = readProjects().flatMap(({ files }) => [...files]);
-    await warmGrammarsFor(files.map(([path]) => path));
+    await warmGrammars(files.map(([path]) => path));
     const random = randomNumbers(1);
     for (const [path, text] of files) {
         const lines = text.split("\n");

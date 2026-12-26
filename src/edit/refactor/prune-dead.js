@@ -2,8 +2,8 @@
  * Fixed-point `prune-dead` structural refactor (`src/edit/refactor/prune-dead.js`).
  */
 import { readFileSync } from "node:fs";
-import { warmAstGuardGrammars } from "../../graph/ast-guard.js";
-import { parseAstSync, warmHealthGrammars } from "../../health/ast-slop.js";
+import { parseAstSync } from "../../health/ast-slop.js";
+import { warmGrammars } from "../../graph/grammars.js";
 import { expandLineRemoval } from "../../health/autofix.js";
 import { classifyZone } from "../../health/store.js";
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS } from "../../util/fs.js";
@@ -413,10 +413,7 @@ export async function runPruneDead(absRoot, realRoot, ctxDir, opts) {
     const graphIndex = buildPruneDeadGraphIndex(graph);
     const candidateFiles = collectPruneCandidateFiles(graph, absRoot, realRoot, prefixes);
 
-    await Promise.all([
-        warmHealthGrammars(candidateFiles.map((f) => f.abs)),
-        warmAstGuardGrammars(candidateFiles.map((f) => f.abs)),
-    ]);
+    await warmGrammars(candidateFiles.map((f) => f.abs));
 
     const originalBytesByRel = new Map();
     const originalContents = new Map();

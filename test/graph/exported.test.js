@@ -1,7 +1,8 @@
 /** What counts as usable from outside, in each language. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extractAnyFile, warmGrammarsFor } from "../../src/graph/extract-any.js";
+import { extractAnyFile } from "../../src/graph/extract-any.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 
 const CASES = [
     ["a.ts", "export function yes() {}\nfunction no() {}\nexport class Yes2 { m() {} }\nexport { late as yes3 };\nfunction late() {}\nexport default () => 1;", "yes Yes2 Yes2.m late default"],
@@ -27,7 +28,7 @@ const CASES = [
     ["a.m", "@implementation A\n- (void)x {}\n@end\nstatic int no(void) { return 1; }\nint yes(void) { return 1; }", "A A.x yes"],
 ];
 
-await warmGrammarsFor(CASES.map(([file]) => file));
+await warmGrammars(CASES.map(([file]) => file));
 
 for (const [file, source, expected] of CASES) {
     test(`${file.slice(2)}: what code elsewhere can use`, () => {

@@ -4,7 +4,8 @@
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { dirname, isAbsolute, posix, relative, resolve } from "node:path";
 import { invalidateGraphCaches, loadGraphCached } from "../../context/graph-store.js";
-import { checkSyntaxDeltaSync, warmAstGuardGrammars } from "../../graph/ast-guard.js";
+import { checkSyntaxDeltaSync } from "../../graph/ast-guard.js";
+import { warmGrammars } from "../../graph/grammars.js";
 import { ensureFreshGraph } from "../../graph/refresh.js";
 import { formatImpactTestResult, runImpactTests } from "../../test-runner/impact-test.js";
 import { tryLstatSync, tryRealpath, tryUnlinkSync, writeFileAtomic } from "../../util/fs.js";
@@ -1140,7 +1141,7 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
     // 1. Tree-sitter post-parse syntax guard on EVERY planned edit
     let syntaxChecked = !opts.skipSyntaxGuard;
     if (!opts.skipSyntaxGuard) {
-        await warmAstGuardGrammars(edits.map((e) => e.abs));
+        await warmGrammars(edits.map((e) => e.abs));
         const syntaxFailures = [];
         for (const e of edits) {
             const beforeText = e.isNewFile ? "" : e.before;

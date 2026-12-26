@@ -11,7 +11,8 @@ import { runCli } from "../../src/cli/cli-main.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { buildGraph } from "../../src/index.js";
-import { checkFileAstSlop, warmHealthGrammars } from "../../src/health/ast-slop.js";
+import { checkFileAstSlop } from "../../src/health/ast-slop.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { runHealthCli } from "../../src/health/cli.js";
 import { formatHealthSarif } from "../../src/health/format.js";
 import { importHealthReview } from "../../src/health/review.js";
@@ -186,7 +187,7 @@ describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {
     });
 
     it("Q7: `debug_log` applies CLI_OUTPUT_PATH_RE parity in fastGuard while always flagging `debugger`", async () => {
-        await warmHealthGrammars(["src/cli/tool.js", "bin/run.js", "src/core/service.js", "test/unit.test.js"]);
+        await warmGrammars(["src/cli/tool.js", "bin/run.js", "src/core/service.js", "test/unit.test.js"]);
 
         const consoleOnly = [
             "export function run() {",

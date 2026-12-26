@@ -3,7 +3,8 @@ import { relative, resolve } from 'node:path';
 import { loadGraphCached } from '../context/graph-store.js';
 import { ensureFreshGraph } from '../graph/refresh.js';
 import { checkSyntaxDelta, findAstIdentifierRanges } from '../graph/ast-guard.js';
-import { parseAstSync, warmHealthGrammars } from '../health/ast-slop.js';
+import { parseAstSync } from '../health/ast-slop.js';
+import { warmGrammars } from '../graph/grammars.js';
 import { fuseLspReferencesForSymbol } from '../lsp/fuse.js';
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS, tryLstatSync, tryRealpath, writeFileAtomic } from '../util/fs.js';
 import { qualifiedName } from '../util/graph-types.js';
@@ -681,7 +682,7 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     }
     if (planned.length === 0) return { ok: false, error: `Found definition for "${oldSym}" but 0 replaceable AST identifier occurrences.` };
 
-    await warmHealthGrammars(planned.map((p) => p.abs));
+    await warmGrammars(planned.map((p) => p.abs));
     const collisionFile = findSameScopeCollision(graph, renameCtx, planned, newSym);
     if (collisionFile) {
         return { ok: false, collision: true, file: collisionFile, error: `Rename collision: symbol "${newSym}" already exists in ${collisionFile} (same scope). Zero files were written.` };

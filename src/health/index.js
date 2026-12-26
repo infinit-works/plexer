@@ -21,8 +21,9 @@ import { checkLuauRobloxFile, isRobloxAdapterActive } from "./adapters/luau-robl
 import {
     barePackageName, checkFileAstSlop, checkGraphFileAbstractions, checkSyntaxErrors,
     collectDeclaredNpmDeps, extractJsTsImportSpecifiers, isCliOutputPath, isSidecarPath,
-    isVirtualOrHostDep, parseAstSync, warmHealthGrammars,
+    isVirtualOrHostDep, parseAstSync,
 } from "./ast-slop.js";
+import { warmGrammars } from "../graph/grammars.js";
 import { applyHealthFixes } from "./autofix.js";
 import { detectAstClones, extractSubBlockShingles, findFastHelperReinvention } from "./clones.js";
 import { detectEnvVarDrift, detectFloatingPromises, runFileHealthDetectorsCached, runGraphHealthDetectors } from "./detectors.js";
@@ -466,7 +467,7 @@ export async function runHealthScan(repoRoot, opts = {}) {
             }
         }
     } else if (uncached.length > 0) {
-        await warmHealthGrammars(uncached.map((u) => u.relPath));
+        await warmGrammars(uncached.map((u) => u.relPath));
         for (const item of uncached) {
             analyzeSingleFileInProcess(item, { absRoot, robloxActive, noCache: Boolean(opts.noCache) }, state);
             const diskEntry = state.nextAstCache[item.relPath];
@@ -686,7 +687,7 @@ async function analyzeCheckFileSet(absRoot, items, { graph, robloxActive, noCach
         } else uncached.push(enriched);
     }
     if (uncached.length > 0 && !(await analyzeCheckFilesInWorkers(absRoot, uncached, ctx))) {
-        await warmHealthGrammars(uncached.map((u) => u.relPath));
+        await warmGrammars(uncached.map((u) => u.relPath));
         for (const item of uncached) {
             persistCheckAstResult(item, analyzeSingleCheckFile(absRoot, item, ctx), ctx);
         }
@@ -740,7 +741,7 @@ function extractDiffTouchedLines(ranges) {
 }
 
 async function checkPureDeletionSyntax(relPath, content, rawFindings) {
-    await warmHealthGrammars([relPath]);
+    await warmGrammars([relPath]);
     const root = parseAstSync(relPath, content)?.root ?? null;
     try { if (root) checkSyntaxErrors(relPath, root, null, rawFindings); }
     finally { root?._tree?.delete?.(); }
@@ -782,7 +783,7 @@ function collectAnalyzedCheckFindings(activeItems, analyzedPost, rawFindings) {
 
 async function runCheckReinventionPass(contextDir, reinventionItems, rawFindings) {
     if (reinventionItems.length === 0 || reinventionItems.length > 32) return;
-    await warmHealthGrammars(reinventionItems.map((it) => it.relPath));
+    await warmGrammars(reinventionItems.map((it) => it.relPath));
     const store = openSqliteStore(contextDir, { create: false, readOnly: true });
     if (!store) return;
     for (const item of reinventionItems) {

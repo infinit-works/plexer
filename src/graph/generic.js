@@ -6,8 +6,8 @@ import { extractImports } from "./breadth/imports.js";
 import { defScope, enclosingDef, extractLeadingSummary, fileNode, KIND } from "./extract/ast.js";
 import { childText, descendants, findChild, findDescendant, unquote, walkAst } from "./extract/lang-helpers.js";
 import { isExported } from "./extract/visibility.js";
-import { compileQuery, loadGrammar, parsePlain } from "./grammars.js";
-import { GENERIC_LANGS, genericLangOf } from "./languages.js";
+import { compileQuery, grammarOf, parsePlain } from "./grammars.js";
+import { genericLangOf } from "./languages.js";
 import { extractLuau } from "./luau/extract-calls.js";
 import { normalizeLuauForParse } from "./luau/normalize.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
@@ -19,31 +19,18 @@ import { field, named } from "./types/nodes.js";
 import { parseMacroCalls } from "./types/rust.js";
 import { contentHash, mintId } from "../util/id.js";
 
-const loaded = new Map();
-
-export const hasGenericGrammar = (name) => loaded.has(name);
-
-export async function warmGenericGrammars(names = GENERIC_LANGS.map(({ name }) => name)) {
-    const wanted = new Set(names);
-    if (wanted.has("c")) wanted.add("cpp"); // A file that ends in ".h" can be C++.
-    await Promise.all(GENERIC_LANGS.filter(({ name }) => wanted.has(name) && !loaded.has(name)).map(async ({ name }) => {
-        const language = await loadGrammar(name);
-        if (language) loaded.set(name, { language });
-    }));
-}
-
 /** The syntax tree of a file in one of these languages, or null. */
 export function genericTree(path, source) {
-    const { name } = genericLangOf(path) ?? {}, grammar = loaded.get(name);
-    const parse = (text) => parsePlain(grammar.language, text, { name });
+    const { name } = genericLangOf(path) ?? {}, grammar = grammarOf(name), parse = (text) => parsePlain(grammar, text, { name });
     return !grammar ? null : name === "rust" ? parseMacroCalls(parse, source) : parse(name === "luau" ? normalizeLuauForParse(source) : source);
 }
 
-/** A grammar with its query. To compile one takes up to 60 ms, so only a file that needs it does that. */
-function grammarOf(name) {
-    const grammar = loaded.get(name);
-    if (grammar && !DEFINITIONS[name]) grammar.query ??= compileQuery(grammar.language, readFileSync(new URL(`queries/${name}.scm`, import.meta.url), "utf8"));
-    return grammar;
+const QUERIES = new Map();
+
+/** The query that lists the definitions of a language. To compile one takes up to 60 ms, so only a file that needs it does that. */
+function queryOf(name) {
+    if (!QUERIES.has(name)) QUERIES.set(name, compileQuery(grammarOf(name), readFileSync(new URL(`queries/${name}.scm`, import.meta.url), "utf8")));
+    return QUERIES.get(name);
 }
 
 // ── What a definition belongs to ─────────────────────────────────────────────
@@ -202,16 +189,17 @@ function importsOf(root, language, source, rel, edges) {
 }
 
 export function extractGeneric(rel, source, language = genericLangOf(rel)?.name, options = null) {
-    if (language === "luau") return extractLuau(rel, source, grammarOf("luau"), options ?? {});
-    if (language === "lua" && options?.luauMode && loaded.has("luau")) {
-        const result = extractLuau(rel, source, grammarOf("luau"), options ?? {});
+    const asLuau = () => extractLuau(rel, source, grammarOf("luau"), grammarOf("luau") && queryOf("luau"), options ?? {});
+    if (language === "luau") return asLuau();
+    if (language === "lua" && options?.luauMode && grammarOf("luau")) {
+        const result = asLuau();
         result.nodes[0].luauMode = true;
         return result;
     }
-    if (language === "c" && loaded.has("cpp") && isCppHeader(rel, source)) language = "cpp";
+    if (language === "c" && grammarOf("cpp") && isCppHeader(rel, source)) language = "cpp";
     const lines = source.split("\n"), edges = [], failure = {}, grammar = grammarOf(language);
     const nodes = [fileNode(rel, source)];
-    const parse = (text) => parsePlain(grammar.language, text, { query: grammar.query, failure, name: language });
+    const parse = (text) => parsePlain(grammar, text, { query: DEFINITIONS[language] ? null : queryOf(language), failure, name: language });
     const root = !grammar ? null : language === "rust" ? parseMacroCalls(parse, source) : parse(source);
     const warning = failure.timeoutMs ? formatParseTimeoutWarning(rel, failure.timeoutMs) : failure.error ? `${rel}: ${failure.error}` : null;
     if (warning || !root) return { nodes, rawEdges: edges, ...(warning ? { warning } : {}) };

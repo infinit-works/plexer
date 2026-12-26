@@ -6,26 +6,14 @@ import { extractLeadingSummary, fileNode } from "./ast.js";
 import { MAX_AST_DEPTH } from "./lang-helpers.js";
 import { isExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
-import { loadGrammar, parsePlain } from "../grammars.js";
+import { grammarOf, parsePlain } from "../grammars.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
-const DEPTH_GRAMMARS = new Map();
 const HEADER_STOP_TYPES = new Set([
     "=", "{", "type_initializer", "computed_getter", "willset_didset_block", "property_delegate", "getter", "setter",
 ]);
-export const hasDepthGrammar = (lang) => DEPTH_GRAMMARS.has(lang);
-
-export async function warmDepthGrammars(langs = EXTENSIONS.map((e) => e.grammar)) {
-    const need = [...new Set(langs)].filter((lang) => lang && !DEPTH_GRAMMARS.has(lang));
-    if (!need.length) return;
-    await Promise.all(need.map(async (lang) => {
-        const language = await loadGrammar(lang);
-        if (language) DEPTH_GRAMMARS.set(lang, language);
-    }));
-}
-
 /** The syntax tree of a file in one of these languages, or null. */
-export const depthTree = (path, source) => { const name = languageOf(path), grammar = DEPTH_GRAMMARS.get(name); return grammar ? parsePlain(grammar, source, { name }) : null; };
+export const depthTree = (path, source) => { const name = languageOf(path), grammar = grammarOf(name); return grammar && parsePlain(grammar, source, { name }); };
 
 export const astLine = (node) => (node?.startPosition ? node.startPosition.row + 1 : undefined);
 
@@ -139,7 +127,7 @@ function walk(node, ctx, out, edges, minted, spec, depth = 0) {
 
 export function createDepthExtractor(specsByLang) {
     return function extractFile(rel, source, lang = languageOf(rel), opts = null) {
-        const grammar = DEPTH_GRAMMARS.get(lang);
+        const grammar = grammarOf(lang);
         const failure = {};
         const root = grammar ? parsePlain(grammar, source, { failure, name: lang }) : null;
         const spec = root ? specsByLang[lang] : null;

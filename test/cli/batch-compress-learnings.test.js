@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { resolveEdges } from "../../src/graph/resolve.js";
-import { checkSyntaxDeltaSync, warmAstGuardGrammars } from "../../src/graph/ast-guard.js";
+import { checkSyntaxDeltaSync } from "../../src/graph/ast-guard.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { compileTaskPack } from "../../src/graph/pack.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { applyPlexerPatch, applyMultiFilePatch } from "../../src/edit/patch.js";
@@ -214,7 +215,7 @@ test("Wave 2A: resolveEdges monotonically upgrades confidence and ast-guard reje
     assert.equal(callEdge.confidence, "extracted");
     assert.deepEqual(callEdge.sites, [2, 3, 4]);
 
-    await warmAstGuardGrammars();
+    await warmGrammars(["src/test.js"]);
     const beforeBroken = "export function a() {\n  const x = (1 + ;\n  return 1;\n}\n";
     const afterDifferentBroken = "export function a() {\n  return 1;\n}\nexport function b( {\n  return 2;\n}\n";
     const delta = checkSyntaxDeltaSync("src/test.js", beforeBroken, afterDifferentBroken);

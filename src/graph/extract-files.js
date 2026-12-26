@@ -6,7 +6,8 @@ import { contentHash } from "../util/id.js";
 import { compareUtf16, pathUnderPrefix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { hasAstCasDir, isAstCasEnabled, shareExtraction } from "./ast-cas.js";
-import { AGAIN, extractFromDisk, warmGrammarsFor } from "./extract-any.js";
+import { AGAIN, extractFromDisk } from "./extract-any.js";
+import { warmGrammars } from "./grammars.js";
 import { extractorStamp } from "./extractor-stamp.js";
 import { languageLabelOf } from "./languages.js";
 
@@ -57,7 +58,7 @@ function startWorker(items, options, children) {
 }
 
 async function extractHere(items, options) {
-    await warmGrammarsFor(items.map(({ rel }) => rel), items.some(({ isLuau }) => isLuau));
+    await warmGrammars(items.map(({ rel }) => rel), items.some(({ isLuau }) => isLuau));
     const results = items.map((item) => extractFromDisk(item, options));
     shareExtraction(items, results, options);
     return results;

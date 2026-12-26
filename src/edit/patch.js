@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { loadGraphCached } from '../context/graph-store.js';
-import { extractAnyFile, warmGrammarsFor } from '../graph/extract-any.js';
+import { extractAnyFile } from '../graph/extract-any.js';
 import { ensureFreshGraph } from '../graph/refresh.js';
-import { checkSyntaxDelta, warmAstGuardGrammars } from '../graph/ast-guard.js';
+import { checkSyntaxDelta } from '../graph/ast-guard.js';
+import { warmGrammars } from '../graph/grammars.js';
 import { diagnosticFingerprint, filterDeltaDiagnostics } from '../lsp/format.js';
 import { isFileLikeNode, tryLstatSync, tryRealpath, tryStatSync, writeFileAtomic } from '../util/fs.js';
 import { qualifiedName } from '../util/graph-types.js';
@@ -325,7 +326,7 @@ export function resolvePatchTargetFile(absRoot, realRoot, graph, filePart) {
 async function extractLiveFileNodes(rel, source) {
     if (!rel || typeof source !== 'string') return null;
     try {
-        await warmGrammarsFor([rel]);
+        await warmGrammars([rel]);
         return extractAnyFile(rel, source)?.nodes ?? null;
     } catch (err) {
         if (process.env.PLEXER_DEBUG) {
@@ -818,7 +819,7 @@ function buildStagedPatchDiffs(stagedFiles) {
 }
 
 async function verifyPatchSyntaxGuards(stagedFiles) {
-    await warmAstGuardGrammars(stagedFiles.map((f) => f.abs));
+    await warmGrammars(stagedFiles.map((f) => f.abs));
     const syntaxFailures = [];
     for (const f of stagedFiles) {
         const guard = await checkSyntaxDelta(f.abs, f.beforeText, f.afterText);

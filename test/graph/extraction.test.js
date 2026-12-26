@@ -14,12 +14,11 @@ import { detectActiveAdapters } from "../../src/graph/adapters.js";
 import { ask } from "../../src/ask/ask.js";
 import { classifyZone } from "../../src/health/store.js";
 import { runGraphMetrics } from "../../src/health/graph-metrics.js";
-import { getWarmedWasmGrammar, inspectSyntaxErrorsSync, warmAstGuardGrammars } from "../../src/graph/ast-guard.js";
-import { extractGeneric, warmGenericGrammars } from "../../src/graph/generic.js";
-import { parseWasm } from "../../src/graph/grammars.js";
+import { inspectSyntaxErrorsSync } from "../../src/graph/ast-guard.js";
+import { extractGeneric } from "../../src/graph/generic.js";
+import { grammarOf, parseWasm, warmGrammars } from "../../src/graph/grammars.js";
 import { extractFile } from "../../src/graph/extract.js";
-import { warmDepthGrammars } from "../../src/graph/extract/core.js";
-import { extractContainer, warmContainerGrammars } from "../../src/graph/container.js";
+import { extractContainer } from "../../src/graph/container.js";
 import { outsideNames } from "../../src/graph/types/names.js";
 import { languageLabelOf, languageOf } from "../../src/graph/languages.js";
 import { DEFAULT_PARSE_TIMEOUT_MS, formatParseTimeoutWarning, parseTreeWithTimeout, resolveParseTimeoutMs } from "../../src/graph/parse-timeout.js";
@@ -33,8 +32,8 @@ import { resolveEdges } from "../../src/graph/resolve.js";
 
 describe("extraction: generic multi-language graph", () => {
 test("syntax checks release each WASM tree once, including trees with errors", async (t) => {
-    await warmAstGuardGrammars(["sample.ts"]);
-    const root = parseWasm(getWarmedWasmGrammar("typescript"), "const x = 1;");
+    await warmGrammars(["sample.ts"]);
+    const root = parseWasm(grammarOf("typescript"), "const x = 1;");
     assert.ok(root);
     const tree = root.tree;
     try {
@@ -633,14 +632,14 @@ test("6. Go (0-import same-package, go.work, go:embed dir), Rust (Cargo bins/lib
 
 test("languages without types: a call on a value is at most a guess", async () => {
     const files = { "lib/a.dart": "class Cart { void addItem(int i) {} }\nvoid run(Cart cart) { cart.addItem(1); }", "a.lua": "local util = {}\nfunction util.trim(s) end\nfunction run() util.trim(1) end" };
-    await warmGenericGrammars(["dart", "lua"]);
+    await warmGrammars(["dart", "lua"]);
     const all = Object.entries(files).map(([path, source]) => extractGeneric(path, source));
     const links = resolveEdges(all.flatMap(({ nodes }) => nodes), all.flatMap(({ rawEdges }) => rawEdges)).map((edge) => `${edge.target} ${edge.confidence}`);
     assert.deepEqual(links.sort(), ["a.lua#trim extracted", "lib/a.dart#Cart.addItem inferred"]);
 });
 
 test("c++: the class of a function, declarations without a body, and headers named .h", async () => {
-    await warmGenericGrammars(["c", "cpp"]);
+    await warmGrammars(["c", "cpp"]);
     const nodes = (path, source, language = "cpp") => extractGeneric(path, source, language).nodes.filter((node) => node.kind !== "file");
     const owners = (source) => nodes("src/a.cpp", source).filter((node) => node.name === "weight").map((node) => node.owner);
     assert.deepEqual(owners("int garage::core::Wheel::weight() const { return 1; }"), ["Wheel"]);
@@ -829,9 +828,7 @@ test("8. Ecosystem adapter isolation: Roblox and AI-harness rules activate ONLY 
 
 describe("extraction: language coverage matrix", () => {
 test("36-language extraction & cross-file resolution coverage", async (t) => {
-    await warmDepthGrammars();
-    await warmContainerGrammars(["vue", "svelte", "astro"]);
-    await warmGenericGrammars();
+    await warmGrammars();
 
     await t.test("Depth tier: TS/JSX/CJS, Python, Go, Java, Kotlin, Swift, PHP, R", () => {
         // 1. TS/JSX/CJS
@@ -1174,13 +1171,13 @@ describe("parse-timeout guard", () => {
 
 describe("Luau .d.luau ambient declaration normalization", () => {
     it("reads a function type with a type pack after other parameters", async () => {
-        await warmGenericGrammars(["luau"]);
+        await warmGrammars(["luau"]);
         const { hasError } = syntaxTree("src/Signal.luau", "export type Signal<T...> = {\n    fire: (id: number, T...) -> (),\n    connect: (fn: (T...) -> ()) -> (),\n}");
         assert.equal(hasError, false);
     });
 
     it("normalizes declare extern type, declare class, and nested-paren declare function with exact line preservation", async () => {
-        await warmGenericGrammars(["luau"]);
+        await warmGrammars(["luau"]);
         const src = [
             "type ContentId = string",
             "declare extern type EnumItem with",
@@ -1218,7 +1215,7 @@ describe("Luau .d.luau ambient declaration normalization", () => {
     });
 
     it("parses large multi-hundred-block .d.luau files linearly without timing out", async () => {
-        await warmGenericGrammars(["luau"]);
+        await warmGrammars(["luau"]);
         const blocks = [];
         for (let i = 0; i < 400; i++) {
             blocks.push(

@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { compressCommandOutput, FAILURE_BUDGET_FLOOR_BYTES, shouldAutoCompressCommand } from '../../src/exec/compress.js';
-import { checkSyntaxDeltaSync, warmAstGuardGrammars } from '../../src/graph/ast-guard.js';
+import { checkSyntaxDeltaSync } from '../../src/graph/ast-guard.js';
+import { warmGrammars } from '../../src/graph/grammars.js';
 import { handleAgyPreTool, handleHostPreTool } from '../../src/hooks/dispatch.js';
 import { handleAgyPostTool } from '../../src/hooks/engine/post-tool.js';
 import { makeRepo } from '../helpers/hook-repo.js';
@@ -336,7 +337,7 @@ describe('file reads are never blocked or cut short by mistake', async () => {
 });
 
 describe('syntax check of an edit', () => {
-    before(() => warmAstGuardGrammars(['a.js', 'a.ts', 'a.py', 'a.go']));
+    before(() => warmGrammars(['a.js', 'a.ts', 'a.py', 'a.go']));
 
     for (const [name, file, original, edited] of [
         ['a missing closing brace in JavaScript', 'a.js', 'export function calc(x) {\n  return x + 1;\n}\n', 'export function calc(x) {\n  return x + 1;\n'],

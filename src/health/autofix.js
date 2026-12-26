@@ -3,13 +3,14 @@
  */
 import { accessSync, constants as fsConstants, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkSyntaxDeltaSync, warmAstGuardGrammars } from "../graph/ast-guard.js";
+import { checkSyntaxDeltaSync } from "../graph/ast-guard.js";
 import { formatImpactTestResult, runImpactTests } from "../test-runner/impact-test.js";
 import { tryRealpath, writeFileAtomic } from "../util/fs.js";
 import { resolveSafeRepoFile } from "../util/spans.js";
 import { isRobloxAdapterActive, LUAU_ROBLOX_FIXERS } from "./adapters/luau-roblox.js";
 import { BLOCK_TYPES, COMMENT_TYPES, getExecutableStatements, TERMINATOR_TYPES } from "./ast-cursor.js";
-import { extractCommentOnlyLines, normalizeAstNodeText, parseAstSync, warmHealthGrammars } from "./ast-slop.js";
+import { extractCommentOnlyLines, normalizeAstNodeText, parseAstSync } from "./ast-slop.js";
+import { warmGrammars } from "../graph/grammars.js";
 import { classifyZone, normPath } from "./store.js";
 
 const DEBUG_FIX_CALLEE_RE = /^console\.(?:log|debug|trace)$/;
@@ -704,7 +705,7 @@ export async function applyHealthFixes(
         list.push(f);
     }
     const touchedFiles = [...byFile.keys()];
-    await Promise.all([warmHealthGrammars(touchedFiles), warmAstGuardGrammars(touchedFiles)]);
+    await warmGrammars(touchedFiles);
     const selectedIds = new Set(selected.map((s) => s.id));
     const adapterFixers = isRobloxAdapterActive(absRoot) ? LUAU_ROBLOX_FIXERS.filter((af) => selectedIds.has(af.id)) : [];
     const changes = [], staged = [], skippedSyntaxErrors = [], warnings = [], realRoot = tryRealpath(absRoot) || absRoot;

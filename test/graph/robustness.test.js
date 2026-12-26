@@ -8,9 +8,9 @@ import { ask, buildGraph, checkGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { extractFile } from "../../src/graph/extract.js";
-import { warmDepthGrammars } from "../../src/graph/extract/core.js";
-import { extractGeneric, warmGenericGrammars } from "../../src/graph/generic.js";
-import { extractContainer, warmContainerGrammars } from "../../src/graph/container.js";
+import { extractGeneric } from "../../src/graph/generic.js";
+import { extractContainer } from "../../src/graph/container.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, openSqliteStore, readGraphFromSqlite, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
@@ -75,11 +75,7 @@ after(() => {
 
 describe("Fuzzing & Concurrency Stress Suite", () => {
     it("fuzzes depth, breadth, and container extractors on truncated, malformed, and deeply nested inputs without crashing or hanging", async () => {
-        await Promise.all([
-            warmDepthGrammars(["typescript", "tsx", "python", "go", "java"]),
-            warmGenericGrammars(["rust", "luau"]),
-            warmContainerGrammars(["vue", "svelte"]),
-        ]);
+        await warmGrammars(["python", "go", "java", "rust", "luau", "vue", "svelte"]);
 
         const deepBlocks = `${"{".repeat(260)} const x = 1; ${"}".repeat(260)}`;
         const deepCalls = `function deep() { return ${"fn(".repeat(260)}1${")".repeat(260)}; }`;

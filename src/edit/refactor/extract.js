@@ -2,7 +2,8 @@
  * AST-guarded `extract` function structural refactor (`src/edit/refactor/extract.js`).
  */
 import { readFileSync } from "node:fs";
-import { parseAstSync, warmHealthGrammars } from "../../health/ast-slop.js";
+import { parseAstSync } from "../../health/ast-slop.js";
+import { warmGrammars } from "../../graph/grammars.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { isFileLikeNode } from "../../util/fs.js";
 import { escapeRegExp, parseNodeSpan } from "../../util/spans.js";
@@ -780,7 +781,7 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
         return { ok: false, op: "extract", error: `Range L${startLine}-L${endLine} out of bounds for ${rel} (${effectiveLineCount} lines).`, warnings };
     }
 
-    await warmHealthGrammars([abs]);
+    await warmGrammars([abs]);
     const parsed = parseAstSync(rel, before);
     let enclosing = null;
     let scope = null;

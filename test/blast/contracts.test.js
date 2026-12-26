@@ -14,7 +14,7 @@ import { patchStats } from "../../src/util/state.js";
 import { contractTask } from "../../src/hooks/engine/contract-checks.js";
 import { promptDigest } from "../../src/hooks/session.js";
 import { buildGraph } from "../../src/graph/build.js";
-import { warmGrammarsFor } from "../../src/graph/extract-any.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { buildConstantIndex, collectMountedRouterPrefixes, diffCodeContractSnapshots, extractArtifactEnvKeys, extractGatewayRoutes } from "../../src/graph/contract-facts.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { findCoverageEntry, isCoverageRevisionFresh } from "../../src/ask/coverage.js";
@@ -101,7 +101,7 @@ async function fixture(t) {
     write('price.js', before);
     write('buyer.js', call);
     await buildGraph(root);
-    await warmGrammarsFor(['price.js']);
+    await warmGrammars(['price.js']);
     write('price.js', after);
     const graph = loadGraphCached(contextDirFor(root));
     const opts = { sessionStore: new Map(), captureStdout: true, getGraph: () => graph, warmContracts: false, envFlags: {} };

@@ -9,7 +9,8 @@ import { join, resolve } from "node:path";
 
 import { buildGraph } from "../../src/graph/build.js";
 import { contextDirFor } from "../../src/util/paths.js";
-import { checkFileAstSlop, warmHealthGrammars } from "../../src/health/ast-slop.js";
+import { checkFileAstSlop } from "../../src/health/ast-slop.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { computeHealthCasKey } from "../../src/health/health-cas.js";
 import { runHealthCheck, runHealthScan } from "../../src/health/index.js";
 import { runHealthCli } from "../../src/health/cli.js";
@@ -95,7 +96,7 @@ describe("Phase 2B — Health v2 fixes", () => {
             gitCommitAll(repo, "init");
             await buildGraph(repo, { graphOnly: true });
 
-            await warmHealthGrammars(["src/transport.ts"]);
+            await warmGrammars(["src/transport.ts"]);
             const rawAstOnly = checkFileAstSlop("src/transport.ts", ifaceSrc, {
                 graph: { nodes: [{ id: "src/transport.ts#Transport", path: "src/transport.ts", name: "Transport", kind: "interface", span: "L1-L3" }], edges: [] },
             });
@@ -720,8 +721,8 @@ describe("Phase 3 — MCP & Types fixes", () => {
     });
 
     it("exempts Python __all__ and pure relative re-export facades from unused_import while flagging dead stdlib imports", async () => {
-        const { checkFileAstSlop, warmHealthGrammars } = await import("../../src/health/ast-slop.js");
-        await warmHealthGrammars(["python"]);
+        const { checkFileAstSlop } = await import("../../src/health/ast-slop.js");
+        await warmGrammars(["python"]);
         const repo = makeTempDir("plexer-py-facade-");
         try {
             const facadeCode = [

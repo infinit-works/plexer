@@ -4,9 +4,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { loadGrammar, parseWasm } from "../graph/grammars.js";
+import { grammarNameOf, grammarOf, parseWasm } from "../graph/grammars.js";
 import { normalizeLuauForParse } from "../graph/luau/normalize.js";
-import { getWarmedWasmGrammar, wasmGrammarForFile } from "../graph/ast-guard.js";
 import {
     analyzeFunctionBodyMetrics, BLOCK_TYPES, COMMENT_TYPES, extractCommentOnlyLines,
     extractJsTsImportSpecifiers, FN_TYPES, getExecutableStatements, getFnName,
@@ -18,7 +17,6 @@ import { classifyZone, normPath } from "./store.js";
 
 export { COMMENT_TYPES, extractCommentOnlyLines, extractJsTsImportSpecifiers };
 
-const WARMED_HEALTH_LANGS = new Map();
 const BUILTIN_NODE_MODULES = new Set(builtinModules.flatMap((m) => (m.startsWith("node:") ? [m, m.slice(5)] : [m, `node:${m}`])));
 const VIRTUAL_SPEC_RE = /^(?:node:|bun:|deno:|virtual:|cloudflare:|jsr:|npm:|https?:)/i;
 const SIDECAR_HOST_MODULES = new Set(["sidecar_sdk"]);
@@ -39,24 +37,11 @@ export function isVirtualOrHostDep(spec, pkg, filePath) {
         || (SIDECAR_HOST_MODULES.has(pkg) && isSidecarPath(filePath));
 }
 
-const resolveWasmName = (filePath, lang) => (lang ? (LANG_ALIASES[String(lang).toLowerCase()] ?? String(lang).toLowerCase()) : wasmGrammarForFile(filePath));
-
-export async function warmHealthGrammars(filePathsOrLangs = []) {
-    const needed = new Set();
-    for (const item of filePathsOrLangs) {
-        if (!item) continue;
-        const w = item.includes(".") || item.includes("/") ? wasmGrammarForFile(item) : resolveWasmName("", item);
-        if (w && !WARMED_HEALTH_LANGS.has(w)) needed.add(w);
-    }
-    if (needed.size === 0) return;
-    await Promise.all([...needed].map(async (w) => {
-        try { const lang = await loadGrammar(w); if (lang) WARMED_HEALTH_LANGS.set(w, lang); } catch { /* unavailable */ }
-    }));
-}
+const resolveWasmName = (filePath, lang) => (lang ? (LANG_ALIASES[String(lang).toLowerCase()] ?? String(lang).toLowerCase()) : grammarNameOf(filePath));
 
 export function parseAstSync(filePath, content, langOverride = null) {
     const wasm = resolveWasmName(filePath, langOverride);
-    const language = wasm ? (WARMED_HEALTH_LANGS.get(wasm) ?? getWarmedWasmGrammar(wasm)) : null;
+    const language = grammarOf(wasm);
     if (!language) return null;
     const root = parseWasm(language, wasm === "luau" ? normalizeLuauForParse(content) : content, wasm);
     return root ? { root, wasm } : null;
@@ -80,12 +65,6 @@ function normalizeTouchedLines(touchedLines) {
     return set.size > 0 ? set : null;
 }
 
-function spanTouchesLines(startLine, endLine, touchedSet) {
-    if (!touchedSet) return true;
-    for (let ln = startLine; ln <= endLine; ln++) if (touchedSet.has(ln)) return true;
-    return false;
-}
-
 const HASH_COMMENT_LANGS = new Set(["python", "ruby", "bash", "sh", "yaml", "toml", "dockerfile", "r", "perl", "elixir"]);
 const HASH_COMMENT_EXT_RE = /\.(?:py|pyi|rb|sh|bash|zsh|fish|ya?ml|toml|r|pl|pm|ex|exs|mk|conf|ini)$/i;
 const DASH_COMMENT_LANGS = new Set(["lua", "luau", "sql", "haskell", "ada", "elm"]);
@@ -101,6 +80,12 @@ const VALID_NPM_PKG_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]
 
 function singleLineCommentReForLang(filePath, wasm) {
     const w = String(wasm || "").toLowerCase();
+function spanTouchesLines(startLine, endLine, touchedSet) {
+    if (!touchedSet) return true;
+    for (let ln = startLine; ln <= endLine; ln++) if (touchedSet.has(ln)) return true;
+    return false;
+}
+
     if (HASH_COMMENT_LANGS.has(w) || (!w && HASH_COMMENT_EXT_RE.test(filePath || ""))) return /^#(?!!)/;
     if (DASH_COMMENT_LANGS.has(w) || (!w && DASH_COMMENT_EXT_RE.test(filePath || ""))) return /^--/;
     return /^\/\//;

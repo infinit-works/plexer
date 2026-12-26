@@ -2,7 +2,8 @@
  * AST-guarded `change-signature` structural refactor (`src/edit/refactor/change-signature.js`).
  */
 import { readFileSync } from "node:fs";
-import { parseAstSync, warmHealthGrammars } from "../../health/ast-slop.js";
+import { parseAstSync } from "../../health/ast-slop.js";
+import { warmGrammars } from "../../graph/grammars.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS } from "../../util/fs.js";
 import { qualifiedName } from "../../util/graph-types.js";
@@ -999,7 +1000,7 @@ export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opt
     if (defDecoded.error) return { ok: false, op: "change-signature", error: defDecoded.error, warnings };
     const defBefore = defDecoded.text;
 
-    await warmHealthGrammars([defAbs]);
+    await warmGrammars([defAbs]);
 
     const defNode = defNodes[0];
     const span = parseNodeSpan(defNode);
@@ -1056,7 +1057,7 @@ export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opt
         const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { noSymlinks: true });
         if (safe) candidateAbsList.push(safe.realFile);
     }
-    if (candidateAbsList.length > 0) await warmHealthGrammars(candidateAbsList);
+    if (candidateAbsList.length > 0) await warmGrammars(candidateAbsList);
 
     const plannedRaw = [];
     let callSitesUpdated = 0;

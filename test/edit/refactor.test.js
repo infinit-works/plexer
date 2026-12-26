@@ -9,7 +9,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
 import { applyMultiFilePatch, applyPlexerPatch } from "../../src/edit/patch.js";
 import { applyPlexerRename } from "../../src/edit/rename.js";
-import { warmAstGuardGrammars } from "../../src/graph/ast-guard.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
 import { MAX_COMMITS_INDEXED, MAX_FILES_PER_COMMIT, MIN_COCHANGE_COMMITS, MIN_COCHANGE_SCORE, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { contextDirFor } from "../../src/context/node-file.js";
@@ -131,7 +131,7 @@ describe('AST-Folded View, AST-Guarded Patch/Rename, and PostToolUse Syntax Guar
             const file = join(repo, 'src', 'broken.js');
             writeFileSync(file, 'export function ok() { return 1; }\n', 'utf8');
             await buildGraph(repo, { force: true });
-            await warmAstGuardGrammars([file]);
+            await warmGrammars([file]);
 
             // Write broken JS syntax and trigger PostToolUse recordEditBlastForAgy
             writeFileSync(file, 'export function ok( { return (((1; }\n', 'utf8');

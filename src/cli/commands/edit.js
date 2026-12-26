@@ -207,13 +207,13 @@ function collectWarmMoveGrammarPaths(graph, srcArg) {
 export async function executeMoveAction(ctx, srcArg, dstArg, opts) {
     const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: [srcArg] });
-    const [{ loadGraphCached }, { moveFileOrDir, warmMoveGrammars }] = await Promise.all([
-        import("../../context/graph-store.js"), import("../../edit/move.js"),
+    const [{ loadGraphCached }, { moveFileOrDir }, { warmGrammars }] = await Promise.all([
+        import("../../context/graph-store.js"), import("../../edit/move.js"), import("../../graph/grammars.js"),
     ]);
     const contextDir = contextDirFor(root, globalDir);
     const graph = loadGraphCached(contextDir);
     if (!graph?.nodes?.length) { ctx.errLine(`✗ no graph found at ${contextDir} — run \`plexer build\` first`); ctx.exit(1); return; }
-    await warmMoveGrammars(collectWarmMoveGrammarPaths(graph, srcArg));
+    await warmGrammars(collectWarmMoveGrammarPaths(graph, srcArg));
     let res;
     try {
         res = moveFileOrDir(root, graph, srcArg, dstArg, { dryRun: Boolean(opts.dryRun), contextDir: globalDir, rebuildGraph: opts.refresh !== false });

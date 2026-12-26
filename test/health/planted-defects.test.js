@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { inspectSyntaxErrorsSync, warmAstGuardGrammars } from '../../src/graph/ast-guard.js';
+import { inspectSyntaxErrorsSync } from '../../src/graph/ast-guard.js';
 import { buildGraph } from '../../src/graph/build.js';
-import { warmHealthGrammars } from '../../src/health/ast-slop.js';
+import { warmGrammars } from '../../src/graph/grammars.js';
 import { runHealthCheck, runHealthFix, runHealthScan } from '../../src/health/index.js';
 import { checkoutFixture, readFixture, writeFiles } from '../helpers/fixture.js';
 import { initGitCommit, makeTrackedTempDir } from '../helpers/git-fixture.js';
@@ -57,7 +57,7 @@ async function scan(root, options) {
 async function checkout(t, name) {
     const root = checkoutFixture(t, name);
     initGitCommit(root);
-    await warmHealthGrammars(['a.js', 'a.ts', 'a.py', 'a.luau']);
+    await warmGrammars(['a.js', 'a.ts', 'a.py', 'a.luau']);
     return root;
 }
 
@@ -97,7 +97,7 @@ test('automatic fixes improve the score and leave every file parsable', async (t
     const { totalEdits } = await runHealthFix(root, { apply: true });
     assert.ok(totalEdits > 0);
     const sources = Object.keys(readFixture(DEFECTIVE)).filter((path) => /\.(js|ts|py|luau)$/.test(path));
-    await warmAstGuardGrammars(sources);
+    await warmGrammars(sources);
     for (const path of sources) {
         assert.equal(inspectSyntaxErrorsSync(path, readFileSync(join(root, path), 'utf8')).errorCount, 0, path);
     }

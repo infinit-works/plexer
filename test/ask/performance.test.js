@@ -17,7 +17,8 @@ import { runHealthScan } from "../../src/health/index.js";
 import { classifyZone } from "../../src/health/store.js";
 import { checkLuauRobloxFile } from "../../src/health/adapters/luau-roblox.js";
 import { checkHollowTestsInFile } from "../../src/health/integrity.js";
-import { checkFileAstSlop, warmHealthGrammars } from "../../src/health/ast-slop.js";
+import { checkFileAstSlop } from "../../src/health/ast-slop.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { createCliContext } from "../../src/cli/commands/context.js";
 import { getWarmGraphIfCached, invalidateGraphCaches, loadGraphCached, registerGraphLoadedHook, resolveFastQueryMode } from "../../src/context/graph-store.js";
 import { resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
@@ -349,7 +350,7 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
 describe("performance: AST slop and context optimizations", () => {
 describe("v4.0 Phase 2 real-repo Health v2 FP fixes, daemon session isolation, and glob rewrites", () => {
     it("does not flag Python `from collections.abc import Sequence` as unused_import `abc`", async () => {
-        await warmHealthGrammars(["sample.py"]);
+        await warmGrammars(["sample.py"]);
         const src = [
             "from collections.abc import Sequence",
             "",
@@ -362,7 +363,7 @@ describe("v4.0 Phase 2 real-repo Health v2 FP fixes, daemon session isolation, a
     });
 
     it("recognizes Python unittest self.assertEqual / assertTrue / assertRaises in hollow_test", async () => {
-        await warmHealthGrammars(["test_sample.py"]);
+        await warmGrammars(["test_sample.py"]);
         const src = [
             "import unittest",
             "",
@@ -380,7 +381,7 @@ describe("v4.0 Phase 2 real-repo Health v2 FP fixes, daemon session isolation, a
     });
 
     it("suppresses known tree-sitter grammar false syntax_error on JSX `&` text and Rust `&raw` variable", async () => {
-        await warmHealthGrammars(["App.jsx", "loader.rs"]);
+        await warmGrammars(["App.jsx", "loader.rs"]);
         const jsx = "export function Modal() { return <h3>Date & Time</h3>; }\n";
         const jsxFindings = checkFileAstSlop("src/App.jsx", jsx, { repoRoot: process.cwd() });
         assert.equal(jsxFindings.filter((f) => f.rule === "syntax_error").length, 0);

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { findDiffBreaks } from "../../src/blast/breaks.js";
 import { changedFiles } from "../../src/blast/diff.js";
 import { buildGraph } from "../../src/graph/build.js";
-import { warmGrammarsFor } from "../../src/graph/extract-any.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { describeBreak } from "../../src/util/confidence.js";
 import { breaksAfter } from "../helpers/breaks.js";
@@ -41,7 +41,7 @@ async function projectAfter(edit) {
     edit(root, (name, from, to) => writeFileSync(join(root, name), PROJECT[name].replace(from, to)));
     git("add", "-N", ".");
     await buildGraph(root);
-    await warmGrammarsFor(["a.ts"]);
+    await warmGrammars(["a.ts"]);
     return root;
 }
 

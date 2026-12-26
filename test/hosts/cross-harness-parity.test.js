@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { buildGraph } from '../../src/graph/build.js';
 import { dispatchHostEvent } from '../../src/hooks/dispatch.js';
 import { classifyExecFilterKind, compressCommandOutput, isCompoundShellCommand } from '../../src/exec/compress.js';
-import { warmAstGuardGrammars } from '../../src/graph/ast-guard.js';
+import { warmGrammars } from '../../src/graph/grammars.js';
 import { allHostIds } from '../../src/hosts/registry.js';
 import { planInit } from '../../src/hosts/plan.js';
 import { changed, runRetract } from '../../src/hosts/retract.js';
@@ -92,7 +92,7 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
 
     it('delivers Turn-0 dossier, opt-in terse, context-only Claude PreToolUse, exec-wrap elsewhere, PostToolUse WASM syntaxGuard, and post-compact anchor across Claude, Codex, Gemini, and Cursor', async () => {
         const repo = makeTempRepo('plexer-cross-host-');
-        await warmAstGuardGrammars([join(repo, 'src', 'billing.js')]);
+        await warmGrammars([join(repo, 'src', 'billing.js')]);
         try {
             await buildGraph(repo, { outDir: join(repo, 'plexer') });
             const runTag = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;

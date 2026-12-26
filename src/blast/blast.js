@@ -8,7 +8,8 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { collectCoupledEdges, computeInDegree, isArtifactNode } from "../context/symbol-query.js";
 import { canonicalFileStem } from "../context/test-links.js";
-import { extractAnyFile, warmGrammarsFor } from "../graph/extract-any.js";
+import { extractAnyFile } from "../graph/extract-any.js";
+import { warmGrammars } from "../graph/grammars.js";
 import { reachable } from "../graph/languages.js";
 import { outsideNames } from "../graph/types/names.js";
 import { artifactLinksForTarget, collectTransitiveIncomingArtifactLinks, impactOfMany, parseWalkDepth } from "../graph/traverse.js";
@@ -1002,7 +1003,7 @@ function collectLayerViolations(graph, changed, rules) {
 export async function warmBlastGrammars(files, graph) {
     const changed = files.filter((f) => f.status !== "added").map((f) => f.oldPath ?? f.path);
     const oneOfEachType = new Map(graph.nodes.filter((n) => n.kind === "file").map((n) => [posix.extname(n.path), n.path])).values();
-    await warmGrammarsFor([...changed, ...[...oneOfEachType].filter((path) => changed.some((from) => reachable(path, from)))]);
+    await warmGrammars([...changed, ...[...oneOfEachType].filter((path) => changed.some((from) => reachable(path, from)))]);
 }
 
 function blastRadiusFromDir(dir, rawOpts) {

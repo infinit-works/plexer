@@ -9,7 +9,8 @@ import { buildGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { getHealthFindings, openSqliteStore } from "../../src/storage/sqlite-store.js";
-import { checkFileAstSlop, parseAstSync, warmHealthGrammars } from "../../src/health/ast-slop.js";
+import { checkFileAstSlop, parseAstSync } from "../../src/health/ast-slop.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { applyHealthFixes, listAvailableFixers } from "../../src/health/autofix.js";
 import { parseHealthArgs, runHealthCli } from "../../src/health/cli.js";
 import { buildHealthSummaryFromSqlite, buildHealthTreemapFromSqlite, runHealthCheck, runHealthFix, runHealthReview, runHealthScan, runHealthTree } from "../../src/health/index.js";
@@ -48,7 +49,7 @@ function initGitRepo(dir) {
 
 describe("review-fix-health regressions (Findings #4, #5, #28, #29, #30, #31, #68, #69)", () => {
     it("Finding #4: JS/TS #private fields, template literals, and C #define do not trigger commented_code and autofix preserves them", async () => {
-        await warmHealthGrammars(["src/client.js", "src/client.ts", "src/native.c"]);
+        await warmGrammars(["src/client.js", "src/client.ts", "src/native.c"]);
 
         const privateFieldsCode = [
             "export class PoolClient {",
@@ -845,7 +846,7 @@ test("waivers: .plexerignore and inline plexer-ignore[rule]: reason mark waived 
 });
 
 test("AST Anti-AI-Slop rules + Anti-Goodhart complexity counter-check", async () => {
-    await warmHealthGrammars(["sample.js", "sample.ts"]);
+    await warmGrammars(["sample.js", "sample.ts"]);
 
     const sloppyJs = `
 import { unusedHelper, usedHelper } from "./helpers.js";
@@ -1015,7 +1016,7 @@ export function brokenBlock() {
 
         const ctxDir = contextDirFor(root);
         await buildGraph(root, { outDir: ctxDir, graphOnly: true });
-        await warmHealthGrammars(["src/edited.js"]);
+        await warmGrammars(["src/edited.js"]);
 
         const store = openSqliteStore(ctxDir, { create: false });
         const editedContent = readFileSync(join(root, "src/edited.js"), "utf8");
@@ -1110,7 +1111,7 @@ test("graph metrics: strictly ignores interface_dispatch/inferred edges and dete
 });
 
 test("AST clones: detects sub-block duplicates (>=10 statements) and git clone_drift", async () => {
-    await warmHealthGrammars(["a.js", "b.js"]);
+    await warmGrammars(["a.js", "b.js"]);
     const blockBody = [
         "let total = 0;",
         "const items = [];",
@@ -1379,7 +1380,7 @@ test("pluggable Roblox/Luau adapter stays dormant on generic repos and activates
 });
 
 test("security & fidelity regressions: root-jail review/waivers, non-inflating --only, treemap persisted score, and AST comment stripping", async () => {
-    await warmHealthGrammars(["src/a.js"]);
+    await warmGrammars(["src/a.js"]);
 
     // 1. AST comment stripping must NOT truncate regex literals containing `//` or URL strings
     const regexAndUrlSrc = [

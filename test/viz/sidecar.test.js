@@ -26,7 +26,8 @@ import { VIEWER_ESM_ORDER } from "../../src/viz/viewer-assets.js";
 import { VIEWER_ESM_ORDER as EXPORT_VIEWER_ESM_ORDER, stripModuleDirectives } from "../../src/viz/export.js";
 import { runHealthCheck, runHealthScan } from "../../src/health/index.js";
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
-import { checkFileAstSlop, isCliOutputPath, isSidecarPath, warmHealthGrammars } from "../../src/health/ast-slop.js";
+import { checkFileAstSlop, isCliOutputPath, isSidecarPath } from "../../src/health/ast-slop.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { runHealthCli } from "../../src/health/cli.js";
 import { runGraphMetrics } from "../../src/health/graph-metrics.js";
 import { computeHealthCasKey, readHealthCasEntry, writeHealthCasEntry } from "../../src/health/health-cas.js";
@@ -637,7 +638,7 @@ describe("Worker 5 — Finding #14 + Q12: AST/CAS path flags & live phantom_dep"
     it("preserves standalone checkFileAstSlop phantom_dep default and supports skipPhantomDeps opt-out", async () => {
         await withTempDirAsync("plexer-ast-skip-phantom-", async (repo) => {
             writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "demo", dependencies: {} }));
-            await warmHealthGrammars(["src/app.js"]);
+            await warmGrammars(["src/app.js"]);
             const src = 'import missingPkg from "missing-pkg";\nimport { unused } from "./local.js";\nexport const x = missingPkg;\n';
 
             const standalone = checkFileAstSlop("src/app.js", src, { repoRoot: repo });

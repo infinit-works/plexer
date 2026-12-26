@@ -462,12 +462,12 @@ function finalizeLuauRawEdges(luauCtx) {
     }
 }
 
-export function extractLuau(rel, rawSource, entry, { onTree } = {}) {
+export function extractLuau(rel, rawSource, grammar, query, { onTree } = {}) {
     const lines = rawSource.split("\n");
     const nodes = [fileNode(rel, rawSource)], [file] = nodes, rawEdges = [];
-    if (!entry) return { nodes, rawEdges };
+    if (!grammar) return { nodes, rawEdges };
     const masked = maskLuauProtectedSpans(rawSource), typeofReqs = extractTypeofRequires(masked.text, masked.saved, masked.re), failure = {};
-    const root = parsePlain(entry.language, normalizeLuauForParse(rawSource, masked), { query: entry.query, failure });
+    const root = parsePlain(grammar, normalizeLuauForParse(rawSource, masked), { query: query, failure });
     if (!root) return { nodes, rawEdges, ...(failure.timeoutMs ? { warning: formatParseTimeoutWarning(rel, failure.timeoutMs) } : {}) };
     onTree?.(root);
     const luauCtx = buildLuauExtractContext(rel, lines, file, nodes, rawEdges, root);
@@ -478,7 +478,7 @@ export function extractLuau(rel, rawSource, entry, { onTree } = {}) {
     for (const tr of typeofReqs) {
         let spec = tr.spec;
         if (!spec && tr.argExpr) {
-            const call = parsePlain(entry.language, `return require(${tr.argExpr})`)?.namedChild(0)?.namedChild(0)?.namedChild(0);
+            const call = parsePlain(grammar, `return require(${tr.argExpr})`)?.namedChild(0)?.namedChild(0)?.namedChild(0);
             spec = call ? extractRequireSpec(call, luauCtx.instancePaths, luauCtx.isBarrelTarget) : null;
         }
         if (!spec) continue;

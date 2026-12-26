@@ -3,8 +3,8 @@
  */
 import { readFileSync } from "node:fs";
 import { basename, extname, posix } from "node:path";
-import { warmAstGuardGrammars } from "../../graph/ast-guard.js";
-import { parseAstSync, warmHealthGrammars } from "../../health/ast-slop.js";
+import { parseAstSync } from "../../health/ast-slop.js";
+import { warmGrammars } from "../../graph/grammars.js";
 import { expandLineRemoval } from "../../health/autofix.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { tryLstatSync } from "../../util/fs.js";
@@ -1122,7 +1122,7 @@ export async function runSplitFile(absRoot, realRoot, ctxDir, posArgs, opts) {
     const srcBefore = srcDec.text;
     const eol = srcBefore.includes("\r\n") ? "\r\n" : "\n";
 
-    await Promise.all([warmHealthGrammars([srcAbs]), warmAstGuardGrammars([srcAbs])]);
+    await warmGrammars([srcAbs]);
     const topLevel = isPy ? parsePySplitFileTopLevel(srcRel, srcBefore) : parseSplitFileTopLevel(srcRel, srcBefore);
     if (!topLevel) {
         return { ok: false, op: "split-file", error: `Failed to parse AST for ${srcRel}.`, warnings };

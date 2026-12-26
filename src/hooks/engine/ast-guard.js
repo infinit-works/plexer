@@ -2,7 +2,8 @@
  * Fast `<30ms` post-edit AST syntax + anti-slop guard (`src/hooks/engine/ast-guard.js`).
  */
 import { extname, isAbsolute, relative, resolve } from 'node:path';
-import { checkSyntaxDeltaSync, getWarmedWasmGrammar, warmAstGuardGrammars, wasmGrammarForFile } from '../../graph/ast-guard.js';
+import { checkSyntaxDeltaSync } from '../../graph/ast-guard.js';
+import { grammarNameOf, grammarOf, warmGrammars } from '../../graph/grammars.js';
 
 const MAX_GUARD_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_ADVISORY_FINDINGS = 4;
@@ -19,7 +20,6 @@ const EXT_TO_LANG = Object.freeze({
 
 let healthAstSlopFn = null;
 let testAstSlopOverride = null;
-let healthWarmGrammarsFn = null;
 let healthAstSlopPromise = null;
 
 export function warmAstSlopModule() {
@@ -27,7 +27,6 @@ export function warmAstSlopModule() {
     healthAstSlopPromise = import('../../health/ast-slop.js')
         .then((mod) => {
             if (typeof mod?.checkFileAstSlop === 'function') healthAstSlopFn = mod.checkFileAstSlop;
-            if (typeof mod?.warmHealthGrammars === 'function') healthWarmGrammarsFn = mod.warmHealthGrammars;
             return healthAstSlopFn;
         })
         .catch(() => healthAstSlopFn);
@@ -137,7 +136,7 @@ export function runPostEditAstGuard(filePath, content, opts = {}) {
     const beforeText = typeof opts.beforeText === 'string' ? opts.beforeText : null;
     const warmGrammarsBg = () => {
         if (opts.warmGrammars === false) return;
-        setImmediate(() => { void warmAstGuardGrammars([filePath]); if (healthWarmGrammarsFn) void healthWarmGrammarsFn([filePath]); });
+        setImmediate(() => { void warmGrammars([filePath]); });
     };
 
     let hasNewSyntaxError = false;
@@ -159,8 +158,7 @@ export function runPostEditAstGuard(filePath, content, opts = {}) {
 
     const checker = typeof opts.checkFileAstSlop === 'function' ? opts.checkFileAstSlop : (testAstSlopOverride ?? healthAstSlopFn);
     const isCustom = typeof opts.checkFileAstSlop === 'function' || Boolean(testAstSlopOverride);
-    const wasmName = wasmGrammarForFile(filePath);
-    const grammarReady = Boolean(isCustom || (wasmName && getWarmedWasmGrammar(wasmName)));
+    const grammarReady = Boolean(isCustom || grammarOf(grammarNameOf(filePath)));
     const touchedArr = touchedSet ? [...touchedSet].sort((a, b) => a - b) : undefined;
     const checkerPath = (opts.repoRoot && isAbsolute(filePath)) ? relative(resolve(opts.repoRoot), resolve(filePath)).replace(/\\/g, '/') : filePath;
     let slopRaw = [];

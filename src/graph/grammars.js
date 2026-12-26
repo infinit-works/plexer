@@ -1,12 +1,15 @@
 /** Loads the grammars and parses with them. */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { CONTAINER_LANGS, containerLangOf, DEPTH_EXTENSIONS, GENERIC_LANGS, genericLangOf, languageOf } from "./languages.js";
 import { rewrite } from "./rewrites.js";
 import { parseBest, parserFor, parseSyntax } from "./syntax-tree.js";
 
 const require = createRequire(import.meta.url);
 const OWN_GRAMMARS = new URL("../../grammars/", import.meta.url);
-const missing = new Set();
+const ALL = [...DEPTH_EXTENSIONS.map(({ grammar }) => grammar), ...[...GENERIC_LANGS, ...CONTAINER_LANGS].map(({ name }) => name)];
+/** The loaded grammars by name. Null for one that is not installed or can't be loaded. */
+const loaded = new Map(), loading = new Map();
 let treeSitter = null, starting = null;
 
 async function start() {
@@ -28,16 +31,43 @@ function clearScannerMemory(bytes) {
     if (at >= 0) bytes[at + 1] = 1;
 }
 
-/** The grammar with this name, or null when it is not installed or can't be loaded. */
-export async function loadGrammar(name) {
-    if (missing.has(name)) return null;
+async function load(name) {
     await start();
     const bytes = grammarBytes(name);
     if (bytes && name === "swift") clearScannerMemory(bytes);
-    const language = bytes ? await treeSitter.Language.load(bytes).catch(() => null) : null;
-    if (!language) missing.add(name);
-    return language;
+    loaded.set(name, bytes ? await treeSitter.Language.load(bytes).catch(() => null) : null);
 }
+
+/** The name of the grammar for the code of a file, or null. */
+export const grammarNameOf = (path) => languageOf(path) ?? genericLangOf(path)?.name ?? null;
+
+/** The names of all grammars that these files need, or grammars given by name. */
+function namesFor(filesOrNames, isLuau) {
+    const names = new Set(isLuau ? ["luau"] : []);
+    for (const one of filesOrNames) {
+        const name = containerLangOf(one)?.name ?? grammarNameOf(one) ?? (ALL.includes(one) ? one : null);
+        if (name) names.add(name);
+        if (name === "c") names.add("cpp"); // A file that ends in ".h" can be C++.
+        if (CONTAINER_LANGS.some((language) => language.name === name)) names.add("typescript").add("tsx");
+    }
+    return [...names];
+}
+
+/**
+ * Loads what these files need. Until then, a file has no definitions and no syntax errors. With `isLuau`, a `.lua` file is Luau.
+ * Grammars can also be given by name, and without arguments all are loaded.
+ */
+export async function warmGrammars(filesOrNames = ALL, isLuau = false) {
+    await Promise.all(namesFor(filesOrNames, isLuau).filter((name) => !loaded.has(name)).map((name) => {
+        if (!loading.has(name)) loading.set(name, load(name).finally(() => loading.delete(name)));
+        return loading.get(name);
+    }));
+}
+
+export const areGrammarsLoaded = (files) => namesFor(files).every((name) => loaded.has(name));
+
+/** A loaded grammar, or null. */
+export const grammarOf = (name) => loaded.get(name) ?? null;
 
 export const compileQuery = (language, text) => new treeSitter.Query(language, text);
 

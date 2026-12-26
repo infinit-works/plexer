@@ -74,8 +74,8 @@ function loadRuntimeMods() {
         import('../hooks/session.js'), import('../util/spans.js'), import('../cli/batch.js'),
         import('../context/graph-store.js'), import('../context/node-file.js'), import('../graph/fingerprint.js'),
         import('../graph/refresh.js'), import('../graph/root.js'), import('../hooks/agy-context.js'),
-        import('../storage/sqlite-store.js'), import('../graph/ast-guard.js'),
-    ]).then(([agySess, agySpans, cliBatch, graphStore, nodeFile, fp, refresh, root, agyCtx, sqliteStore, astGuard]) => (runtimeMods = {
+        import('../storage/sqlite-store.js'), import('../graph/grammars.js'),
+    ]).then(([agySess, agySpans, cliBatch, graphStore, nodeFile, fp, refresh, root, agyCtx, sqliteStore, grammars]) => (runtimeMods = {
         readAgySession: agySess.readAgySession, writeAgySession: agySess.writeAgySession,
         mergeSpan: agySpans.mergeSpan, decodeBatchPayload: cliBatch.decodeBatchPayload,
         loadGraphCached: graphStore.loadGraphCached, invalidateGraphCaches: graphStore.invalidateGraphCaches,
@@ -83,7 +83,7 @@ function loadRuntimeMods() {
         ensureFreshGraph: refresh.ensureFreshGraph, nearestPlexerRoot: root.nearestPlexerRoot,
         resolveHostSessionId: agyCtx.resolveHostSessionId, sqliteHasGraph: sqliteStore.sqliteHasGraph,
         sqliteStoreExists: sqliteStore.sqliteStoreExists, recordFrictionEvent: sqliteStore.recordFrictionEvent,
-        warmAstGuardGrammars: astGuard.warmAstGuardGrammars,
+        warmGrammars: grammars.warmGrammars,
     })));
 }
 
@@ -239,7 +239,7 @@ export function runSerializedForSession(state, sid, fn) {
 }
 
 function warmRepoPrimaryGrammarsAsync(state, rt, repoRoot, graph) {
-    if (!repoRoot || !graph?.nodes?.length || !rt?.warmAstGuardGrammars || state.closing || state.draining) return;
+    if (!repoRoot || !graph?.nodes?.length || !rt?.warmGrammars || state.closing || state.draining) return;
     const absRoot = resolve(repoRoot);
     if (state.warmedRepos.has(absRoot)) return;
     if (state.warmedRepos.size >= 64) state.warmedRepos.delete(state.warmedRepos.values().next().value);
@@ -257,7 +257,7 @@ function warmRepoPrimaryGrammarsAsync(state, rt, repoRoot, graph) {
     if (samples.length) {
         unrefTimer(setTimeout(() => {
             if (!state.closing && !state.draining) {
-                void rt.warmAstGuardGrammars(samples).catch((err) => debugDaemonError('grammar warm', err));
+                void rt.warmGrammars(samples).catch((err) => debugDaemonError('grammar warm', err));
             }
         }, 150));
     }

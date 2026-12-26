@@ -1,28 +1,17 @@
 import { extractFile } from "./extract.js";
 import { fileNode } from "./extract/ast.js";
-import { astLine, warmDepthGrammars, withSite } from "./extract/core.js";
+import { astLine, withSite } from "./extract/core.js";
 import { walkAst } from "./extract/lang-helpers.js";
-import { loadGrammar, parsePlain } from "./grammars.js";
+import { grammarOf, parsePlain } from "./grammars.js";
 import { USE } from "./types/collect.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { CONTAINER_LANGS, containerLangOf } from "./languages.js";
 
-const loaded = new Map();
 const NON_JS_SCRIPT_TYPES = new Set(["application/ld+json", "application/json", "importmap", "speculationrules", "text/html", "text/template", "text/x-template", "text/plain", "text/css", "x-shader/x-vertex", "x-shader/x-fragment"]);
 const WEB_ASSET_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|wasm)$/i;
 const CODE_SCRIPT_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 const ASSET_LINK_RELS = new Set(["stylesheet", "icon", "shortcut", "apple-touch-icon", "manifest", "preload", "modulepreload", "prefetch", "mask-icon"]);
 const TEMPLATE_EXPR_NODE_TYPES = new Set(["raw_text_expr", "attribute_js_expr", "interpolation", "html_interpolation"]);
-
-export const hasContainerGrammar = (name) => loaded.has(name);
-
-export async function warmContainerGrammars(langNames) {
-    for (const { name } of CONTAINER_LANGS.filter(({ name }) => langNames.includes(name) && !loaded.has(name))) {
-        await warmDepthGrammars(["typescript", "tsx"]);
-        const language = await loadGrammar(name);
-        if (language) loaded.set(name, language);
-    }
-}
 
 function readTagAttribute(tagNode, attrName) {
     const wanted = attrName.toLowerCase();
@@ -204,7 +193,7 @@ function asAssetLink(edge) {
 export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const langSpec = typeof lang === "string" ? CONTAINER_LANGS.find((l) => l.name === lang) : lang;
     const nodes = [], rawEdges = [], warnings = [], failure = {};
-    const language = langSpec ? loaded.get(langSpec.name) : null;
+    const language = langSpec && grammarOf(langSpec.name);
     if (langSpec && !language) warnings.push(`container grammar not warmed: ${langSpec.name}`);
     const root = language ? parsePlain(language, source, { failure }) : null;
     if (failure.timeoutMs) warnings.push(formatParseTimeoutWarning(rel, failure.timeoutMs));

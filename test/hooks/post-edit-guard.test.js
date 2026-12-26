@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { buildGraph } from '../../src/graph/build.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { contextDirFor } from '../../src/util/paths.js';
-import { warmAstGuardGrammars } from '../../src/graph/ast-guard.js';
+import { warmGrammars } from '../../src/graph/grammars.js';
 import { warmAstSlopModule } from '../../src/hooks/engine/ast-guard.js';
 import { closeSqliteStores, openSqliteStore } from '../../src/storage/sqlite-store.js';
 import {
@@ -362,7 +362,7 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
             assert.equal(out3Raw, '');
 
             // 5g. Contract B (<30ms AST guard): touchedLines-only, never re-warns pre-existing debt, NO 64KB syntax-error cap!
-            await warmAstGuardGrammars([billingFile]);
+            await warmGrammars([billingFile]);
             const bigFile = join(tmp, 'src', 'large.js');
             const padding = Array.from({ length: 2200 }, (_, i) => `export const PAD_${i} = ${i}; // padding line for >64KB test`).join('\n');
             const bigBefore = `${padding}\nexport function preExistingSlop() {\n  try { work(); } catch (e) {}\n}\nexport function okFn() {\n  return 1;\n}\n`;
@@ -471,7 +471,7 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
             writeFileSync(editedFile, beforeService, 'utf8');
 
             await buildGraph(tmp, { graphOnly: true });
-            await warmAstGuardGrammars(['src/service.js']);
+            await warmGrammars(['src/service.js']);
             await warmAstSlopModule();
 
             const afterService = [

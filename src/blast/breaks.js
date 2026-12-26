@@ -1,6 +1,6 @@
 /** What an edit broke in other files, by its cause, for the notes after an edit, the check at the end of a turn, and the reports. */
 import { extname, join, posix } from "node:path";
-import { areGrammarsLoaded, warmGrammarsFor } from "../graph/extract-any.js";
+import { areGrammarsLoaded, warmGrammars } from "../graph/grammars.js";
 import { readKnownFiles } from "../graph/extract-cache.js";
 import { reachable } from "../graph/languages.js";
 import { openSqliteStore } from "../storage/sqlite-store.js";
@@ -23,7 +23,7 @@ function filesToRead({ root, file }) {
 /** Runs `then` when the grammars to check edits of these files are loaded: at once if they are, otherwise as a promise. */
 export function whenReady(edits, then) {
     const paths = [...new Set(edits.flatMap(filesToRead))];
-    return areGrammarsLoaded(paths) ? then() : warmGrammarsFor(paths).then(then);
+    return areGrammarsLoaded(paths) ? then() : warmGrammars(paths).then(then);
 }
 
 /** What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`, with the number of `unchecked` files when there are too many. */

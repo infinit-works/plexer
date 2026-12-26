@@ -10,7 +10,8 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { isArtifactNode } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
-import { extractAnyFile, warmGrammarsFor } from "../graph/extract-any.js";
+import { extractAnyFile } from "../graph/extract-any.js";
+import { warmGrammars } from "../graph/grammars.js";
 import { isCodeSourceFile } from "../graph/source-files.js";
 import { parseWalkDepth } from "../graph/traverse.js";
 import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
@@ -398,7 +399,7 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         if (f.status !== "deleted") postPaths.push(f.path);
     }
 
-    await warmGrammarsFor(allPaths);
+    await warmGrammars(allPaths);
     if (activeGraph) await warmBlastGrammars(diff.files, activeGraph);
     const preImageMap = effectiveBaseRef ? readPreImageFilesBatch(absRoot, effectiveBaseRef, prePaths) : new Map();
     const postImageMap = base !== undefined ? readPreImageFilesBatch(absRoot, "HEAD", postPaths) : null;

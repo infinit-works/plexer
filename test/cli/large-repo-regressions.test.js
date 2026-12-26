@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { buildGraph } from '../../src/graph/build.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { extractFile } from '../../src/graph/extract.js';
-import { warmDepthGrammars } from '../../src/graph/extract/core.js';
+import { warmGrammars } from '../../src/graph/grammars.js';
 import { languageOf } from '../../src/graph/languages.js';
 import { resolveEdges } from '../../src/graph/resolve.js';
 import { pinnedHits, resolveNamedDefinitions } from '../../src/hooks/prompt/claude-pin.js';
@@ -24,7 +24,7 @@ import { computeReadPreToolWidening, evaluateAgyPreTool, evaluateSearchAndGatePr
 
 describe('Track A Regressions & Large-Repo Fixes', () => {
     it('extracts Python class signals/fields, dotted bindings, chained attribute refs, and pins callers', async () => {
-        await warmDepthGrammars([languageOf('a.py')]);
+        await warmGrammars([languageOf('a.py')]);
         const tmp = mkdtempSync(join(tmpdir(), 'plexer-py-sig-'));
         try {
             mkdirSync(join(tmp, 'pkg'), { recursive: true });
@@ -73,7 +73,7 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
     });
 
     it('extracts and pins multi-segment CommonJS namespace methods like SocketUser.reset.send', async () => {
-        await warmDepthGrammars([languageOf('a.js')]);
+        await warmGrammars([languageOf('a.js')]);
         const ex = extractFile(
             'src/socket.io/user.js',
             [
@@ -96,7 +96,7 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
     });
 
     it('emits contiguous verbatim slices on editEnvelope without mid-body omitted gaps', async () => {
-        await warmDepthGrammars([languageOf('a.ts')]);
+        await warmGrammars([languageOf('a.ts')]);
         const tmp = mkdtempSync(join(tmpdir(), 'plexer-edit-slice-'));
         try {
             mkdirSync(join(tmp, 'src'), { recursive: true });

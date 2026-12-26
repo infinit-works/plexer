@@ -10,8 +10,8 @@ import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSites
 import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
 import { analyzeGitHistoryUnified, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { extractFile } from "../../src/graph/extract.js";
-import { warmDepthGrammars } from "../../src/graph/extract/core.js";
-import { extractGeneric, warmGenericGrammars } from "../../src/graph/generic.js";
+import { extractGeneric } from "../../src/graph/generic.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
 import { enclosingDef, extractLeadingSummary } from "../../src/graph/extract/ast.js";
 import { probeDrift, readFingerprint } from "../../src/graph/fingerprint.js";
@@ -474,8 +474,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
     });
 
     it("fixes TS reexports/CJS/arrow-methods/signatures, C/C++ headers/preproc, Python/PHP isolation, Go generics, Luau rules, Elixir @ignore, and Nix dedup", async () => {
-        await warmDepthGrammars(["typescript", "tsx", "python", "go", "php", "java", "kotlin", "swift", "r"]);
-        await warmGenericGrammars(["c", "cpp", "elixir", "nix", "luau"]);
+        await warmGrammars();
 
         // 1. TS export { x } from "./y" must NOT emit star: true; CJS module.exports = fn/ident; class arrow field
         const tsExt = extractFile("src/mod.ts", [
@@ -813,7 +812,7 @@ test("links between code and other files after edits", async () => {
 });
 
 test("Kotlin extension return types and Go NewX() cross-file interface factory upgrade", async () => {
-    await warmDepthGrammars(["kotlin", "go"]);
+    await warmGrammars(["kotlin", "go"]);
 
     // Kotlin extension function receiver must NOT be treated as return type
     const ktSrc = [
@@ -1117,7 +1116,7 @@ test("incremental new symbol-less file and dynamic_load prefix invalidation", as
 });
 
 test("Python relative importlib, CJS non-export require, Java visibility, and isWithinRoot symlink escape", async () => {
-    await warmDepthGrammars(["python", "typescript", "java"]);
+    await warmGrammars(["python", "typescript", "java"]);
 
     // Python relative importlib.import_module ascends package levels
     const pySrc = [
@@ -1573,7 +1572,7 @@ test("modules.js drops dead hasConcepts/labelOf scaffolding and PHP require/incl
     assert.equal(parentDir("src/blast/"), "src/");
     assert.equal(shortLabel("  src/blast/  "), "src/blast/");
 
-    await warmDepthGrammars(["php"]);
+    await warmGrammars(["php"]);
     const phpSrc = [
         "<?php",
         "require_once './boot.php';",

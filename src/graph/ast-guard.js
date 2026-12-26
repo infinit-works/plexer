@@ -1,9 +1,6 @@
-import { extname } from "node:path";
-import { genericLangOf, languageOf } from "./languages.js";
-import { loadGrammar, parseWasm } from "./grammars.js";
+import { grammarNameOf, grammarOf, parseWasm, warmGrammars } from "./grammars.js";
 import { normalizeLuauForParse } from "./luau/normalize.js";
 
-const WARMED_LANGS = new Map();
 const IDENT_TYPES = new Set([
     "identifier", "property_identifier", "shorthand_property_identifier",
     "shorthand_property_identifier_pattern", "type_identifier", "field_identifier",
@@ -56,26 +53,6 @@ const PARAM_CONTAINER_TYPES = new Set(["parameters", "formal_parameters", "param
 const SIMPLE_IDENT_BIND_TYPES = new Set(["identifier", "shorthand_property_identifier_pattern", "name", "simple_identifier"]);
 const LUA_LOCAL_DECL_RE = /^local\b/;
 
-export const getWarmedWasmGrammar = (wasm) => (wasm ? (WARMED_LANGS.get(wasm) ?? null) : null);
-
-export function wasmGrammarForFile(filePath) {
-    const ext = extname(String(filePath || "")).toLowerCase();
-    return languageOf(filePath) ?? genericLangOf(filePath)?.name ?? (ext === ".luau" ? "luau" : ext === ".lua" ? "lua" : null);
-}
-
-export async function warmAstGuardGrammars(filePaths = []) {
-    const needed = [...new Set(filePaths.map(wasmGrammarForFile).filter((w) => w && !WARMED_LANGS.has(w)))];
-    if (!needed.length) return;
-    await Promise.all(needed.map(async (w) => {
-        try {
-            const lang = await loadGrammar(w);
-            if (lang) WARMED_LANGS.set(w, lang);
-        } catch (err) {
-            if (process.env.PLEXER_DEBUG) process.emitWarning(`ast-guard failed loading ${w}: ${err.message}`);
-        }
-    }));
-}
-
 function inspectTreeErrors(root) {
     if (!root || (typeof root.hasError === "boolean" && !root.hasError)) {
         return { errorCount: 0, firstErrorLine: null, firstErrorSnippet: "", errors: [] };
@@ -108,7 +85,7 @@ function inspectTreeErrors(root) {
 }
 
 export function inspectSyntaxErrorsSync(filePath, sourceText) {
-    const wasm = wasmGrammarForFile(filePath), lang = wasm ? WARMED_LANGS.get(wasm) : null;
+    const wasm = grammarNameOf(filePath), lang = grammarOf(wasm);
     if (!lang) return null;
     const root = parseWasm(lang, wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText, wasm);
     if (!root) return null;
@@ -116,7 +93,7 @@ export function inspectSyntaxErrorsSync(filePath, sourceText) {
 }
 
 export async function inspectSyntaxErrors(filePath, sourceText) {
-    await warmAstGuardGrammars([filePath]);
+    await warmGrammars([filePath]);
     return inspectSyntaxErrorsSync(filePath, sourceText);
 }
 
@@ -149,7 +126,7 @@ export function checkSyntaxDeltaSync(filePath, beforeText, afterText) {
 }
 
 export async function checkSyntaxDelta(filePath, beforeText, afterText) {
-    await warmAstGuardGrammars([filePath]);
+    await warmGrammars([filePath]);
     return checkSyntaxDeltaSync(filePath, beforeText, afterText)
         ?? { ok: true, checked: false, beforeErrors: 0, afterErrors: 0, delta: 0, firstErrorLine: null };
 }
@@ -353,8 +330,8 @@ function collectScopeDirectBindings(scopeNode, targetName, isRoot, rootId) {
 }
 
 export async function findAstIdentifierRanges(filePath, sourceText, targetName) {
-    await warmAstGuardGrammars([filePath]);
-    const wasm = wasmGrammarForFile(filePath), lang = wasm ? WARMED_LANGS.get(wasm) : null;
+    await warmGrammars([filePath]);
+    const wasm = grammarNameOf(filePath), lang = grammarOf(wasm);
     if (!lang || !targetName) return null;
     const parseInput = wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText;
     if (parseInput.length !== sourceText.length) return null;

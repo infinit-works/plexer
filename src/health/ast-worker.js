@@ -3,7 +3,8 @@
  */
 import { parentPort, workerData } from "node:worker_threads";
 import { checkLuauRobloxFile } from "./adapters/luau-roblox.js";
-import { checkFileAstSlop, extractJsTsImportSpecifiers, parseAstSync, warmHealthGrammars } from "./ast-slop.js";
+import { checkFileAstSlop, extractJsTsImportSpecifiers, parseAstSync } from "./ast-slop.js";
+import { warmGrammars } from "../graph/grammars.js";
 import { extractSubBlockShingles } from "./clones.js";
 import { checkHollowTestsInFile } from "./integrity.js";
 import { classifyZone } from "./store.js";
@@ -12,7 +13,7 @@ const JS_TS_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i;
 
 async function run() {
     const { items, repoRoot, robloxActive } = workerData;
-    await warmHealthGrammars(items.map((it) => it.relPath));
+    await warmGrammars(items.map((it) => it.relPath));
     parentPort.postMessage(items.map(({ relPath, content, h }) => {
         const z = classifyZone(relPath);
         const root = parseAstSync(relPath, content)?.root ?? null;

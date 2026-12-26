@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBrokenUses, readEdit } from "../../src/blast/broken-uses.js";
 import { buildGraph } from "../../src/graph/build.js";
-import { warmGrammarsFor } from "../../src/graph/extract-any.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/breaks/", import.meta.url));
@@ -47,7 +47,7 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))
                     writeFileSync(join(root, name), content);
                 }
                 await buildGraph(root);
-                await warmGrammarsFor(files.keys());
+                await warmGrammars(files.keys());
             }
             const before = files.get(path);
             assert.equal(before.split(old).length, 2, "the edit fits one place");

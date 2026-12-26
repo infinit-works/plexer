@@ -649,8 +649,8 @@ async function editMove(root, args, dirOverride, seenSpans, dryRun) {
     if (!fromArg || !toArg) return { text: "plexer_edit move requires string `from` and `to` paths", isError: true };
     const ctxDir = contextDirFor(root, dirOverride), graph = loadGraphCached(ctxDir);
     if (!graph?.nodes?.length) return { text: NO_GRAPH, isError: true };
-    const { moveFileOrDir, warmMoveGrammars } = await import("../edit/move.js");
-    await warmMoveGrammars(graph.nodes.filter((n) => n.kind === "file" && n.path).map((n) => n.path));
+    const [{ moveFileOrDir }, { warmGrammars }] = await Promise.all([import("../edit/move.js"), import("../graph/grammars.js")]);
+    await warmGrammars(graph.nodes.filter((n) => n.kind === "file" && n.path).map((n) => n.path));
     let res;
     try { res = moveFileOrDir(root, graph, fromArg, toArg, { dryRun, contextDir: ctxDir, rebuildGraph: true }); }
     catch (err) {

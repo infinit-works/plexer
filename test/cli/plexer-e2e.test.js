@@ -19,8 +19,8 @@ import {
     exportViz,
 } from "../../src/index.js";
 import { extractFile } from "../../src/graph/extract.js";
-import { warmDepthGrammars } from "../../src/graph/extract/core.js";
-import { warmGenericGrammars, extractGeneric } from "../../src/graph/generic.js";
+import { extractGeneric } from "../../src/graph/generic.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { callTool } from "../../src/mcp/tools.js";
@@ -37,8 +37,7 @@ import { needlesForName, parseSpan, plural, spanRange, spanStart } from "../../s
 
 describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
     it("extracts TypeScript, Python, Go, Rust, C, and Luau symbols via WASM without native addons", async () => {
-        await warmDepthGrammars();
-        await warmGenericGrammars(["rust", "c", "luau"]);
+        await warmGrammars();
 
         const ts = extractFile("src/app.ts", "export function greet(name: string): string { return name; }\n");
         assert.ok(ts);
@@ -69,7 +68,7 @@ describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
     });
 
     it("normalizes 2024-2026 Luau syntax while preserving exact line count", async () => {
-        await warmGenericGrammars(["luau"]);
+        await warmGrammars(["luau"]);
         const src = [
             "--!strict",
             "const MAX_ITEMS = 100",
@@ -520,8 +519,7 @@ describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolut
     });
 
     it("extracts leading doc comments into node.summary across TS, Python, Rust, and Luau", async () => {
-        await warmDepthGrammars();
-        await warmGenericGrammars(["rust", "luau"]);
+        await warmGrammars();
 
         const ts = extractFile(
             "src/doc.ts",
