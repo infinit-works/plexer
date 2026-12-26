@@ -135,9 +135,3 @@ export function stemCounts(tokenMap, targetMap = null) {
     }
     return m;
 }
-
-export function counts(tokens, targetMap = null) {
-    const m = targetMap ? (targetMap.clear(), targetMap) : new Map();
-    for (const t of tokens) m.set(t, (m.get(t) ?? 0) + 1);
-    return m;
-}

@@ -383,12 +383,6 @@ export function checkpointSqliteStore(outDir, mode = "TRUNCATE") {
 
 export const getSqliteMeta = (store, key) => prepareStmt(store, "SELECT value FROM meta WHERE key = ?").get(String(key))?.value ?? null;
 
-export function getAllSqliteMeta(store) {
-    const out = {};
-    for (const r of prepareStmt(store, "SELECT key, value FROM meta").all()) out[r.key] = r.value;
-    return out;
-}
-
 export const setSqliteMeta = (store, key, value) => {
     prepareStmt(store, "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)").run(String(key), String(value));
 };

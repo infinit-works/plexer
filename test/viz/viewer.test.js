@@ -91,7 +91,7 @@ function loadViewerSpatialHarness() {
   vm.runInContext(
     `${combined}\n` +
       `globalThis.__api = {\n` +
-      `  state, dirGroupOf, createSoABuffers, syncSoAPositionsFromNodes, shouldUseBundledEdges, computeHighwayMix,\n` +
+      `  state, dirGroupOf, createSoABuffers, syncSoAPositionsFromNodes, computeHighwayMix,\n` +
       `  computePortAnchoredCubic, computePortSlotBias, ensureEdgeCubicGeom, evalCubic, splitCubicPrefix, splitCubicSubcurve, setCameraTarget,\n` +
       `  layoutGraph, buildHierarchyTree,\n` +
       `  buildSpatialQuadtree, assignLabelZoomThresholds, buildBundledEdges, syncNodeVisualTargets,\n` +
@@ -310,7 +310,7 @@ describe("plexer viz nested circle file grouping", () => {
     api.state.soa.hh.fill(10);
     api.syncSoAPositionsFromNodes();
     assert.ok(api.state.soa.hw[0] > api.state.soa.hh[0] && api.state.soa.hw[0] === nodes[0].hw, "syncSoAPositionsFromNodes must keep rectangular card hw/hh in SoA");
-    assert.equal(api.shouldUseBundledEdges(edges.length, 0.14, false), true, "macro highways must remain active at overview zoom while focus springs settle");
+    assert.equal(api.computeHighwayMix(edges.length, 0.14, false).highwayAlpha > 0.02, true, "macro highways must remain active at overview zoom while focus springs settle");
   });
 
   it("concatenates all VIEWER_ESM_ORDER modules cleanly in exportViz with zero top-level syntax/redeclaration errors", async () => {

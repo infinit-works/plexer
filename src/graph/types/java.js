@@ -34,7 +34,6 @@ const parents = (relation) => (node, declare) => {
 
 const switchAround = (label) => { let node = label; while (node.type !== "switch_expression") node = node.parent; return node; };
 const isInferred = (type) => type?.type === "type_identifier" && type.text === "var";
-const typed = (node, declare, name = field(node, "name")) => declare.variable(name, (t) => t.type(field(node, "type")), { isTyped: true });
 const inner = (node, t) => t.of(node.namedChildren[0]);
 
 export const java = {

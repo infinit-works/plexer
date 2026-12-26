@@ -61,28 +61,6 @@ function readJsonSafe(absPath, useJsonc = false) {
     }
 }
 
-export function globToRegexBody(glob) {
-    let out = "";
-    for (let i = 0; i < glob.length; i++) {
-        const ch = glob[i];
-        if (ch === "*" && glob[i + 1] === "*") {
-            let j = i + 2;
-            while (glob[j] === "/" && glob[j + 1] === "*" && glob[j + 2] === "*") j += 3;
-            const slash = glob[j] === "/";
-            out += slash ? "(?:[^/]+/)*" : ".*";
-            i = slash ? j : j - 1;
-        }
-        else if (ch === "*") {
-            while (glob[i + 1] === "*") i++;
-            out += "[^/]*";
-        }
-        else if (ch === "?") out += "[^/]";
-        else if ("\\^$.|+()[]{}".includes(ch)) out += `\\${ch}`;
-        else out += ch;
-    }
-    return out;
-}
-
 const hasDeniedSegment = (rel, extraDenied = null) => rel.split("/").some((s) => NEVER_AUTO_INCLUDE_SEGMENTS.has(s) || (extraDenied && s === extraDenied));
 const crossesSkippedSegment = (rel) => rel.split("/").filter(Boolean).some((s) => s.startsWith(".") || SKIP_DIRS.has(s));
 const hasDependencySegment = (rel) => rel.split("/").filter(Boolean).some((s) => DEP_DIR_SEGMENTS.has(s.toLowerCase()));

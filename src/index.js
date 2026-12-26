@@ -171,7 +171,6 @@ export class Plexer {
             contextDir: opts.contextDir ?? this.cfg.contextDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs: opts.onlyDirs,
             cards: opts.cards, graphOnly: opts.graphOnly, exportWiring: opts.exportWiring,
             includeFixtures: opts.includeFixtures, includeDocs: opts.includeDocs, lockTimeoutMs: opts.lockTimeoutMs,
-            onProgress: opts.onProgress,
         });
     }
     /** Retrieves ranked symbol hits and optional inline source excerpts for one or more queries. */

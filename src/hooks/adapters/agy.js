@@ -17,7 +17,6 @@ import { lazyTurn0 } from './claude.js';
 export { handleAgyPostEdit, handleAgyPostTool, handleAgyStop };
 export const handleAgyPreInvocation = lazyTurn0('handleAgyPreInvocation');
 export const handleAgySessionStart = lazyTurn0('handleAgySessionStart');
-export const handlePreCompactHook = lazyTurn0('handlePreCompactHook');
 
 export function handleAgyPreTool(input, opts = {}) {
     if (isEarlyIsolatedBenchCall(input, opts)) return emitHookPayload('{"decision":"allow"}\n', opts);

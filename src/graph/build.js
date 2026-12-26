@@ -914,7 +914,7 @@ export async function buildGraph(dir, opts = {}) {
         const known = opts.reuse === false ? null : readKnownFiles(sqliteStore), isIncremental = known !== null;
         const { isLuau, key: luauKey } = luauMode(walkCfg.manifestMounts), pre = {};
         const extraction = await extractSourceFiles(files, known, {
-            reuse: opts.reuse, onProgress: opts.onProgress, countWords: true, isLuau, luauChanged: dbMeta.luauKey !== luauKey,
+            reuse: opts.reuse, countWords: true, isLuau, luauChanged: dbMeta.luauKey !== luauKey,
             changed: knownDrift ? new Set([...knownDrift.changed, ...knownDrift.added]) : undefined,
             meanwhile: () => {
                 if (canDeferWalk) return;

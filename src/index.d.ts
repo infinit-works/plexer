@@ -102,13 +102,6 @@ export interface WiringGraph {
     _outEdges?: Map<string, GraphEdge[]>;
 }
 
-export interface BuildProgressEvent {
-    phase: string;
-    index: number;
-    total: number;
-    file: string;
-}
-
 /** Options controlling how `buildGraph` discovers, parses, and persists a repository graph. */
 export interface BuildGraphOptions {
     contextDir?: string;
@@ -121,7 +114,6 @@ export interface BuildGraphOptions {
     includeFixtures?: boolean;
     includeDocs?: boolean;
     lockTimeoutMs?: number;
-    onProgress?: (event: BuildProgressEvent) => void;
 }
 
 export interface BuildGraphResult {

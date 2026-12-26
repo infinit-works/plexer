@@ -84,21 +84,21 @@ async function extractAll(items, options, meanwhile) {
  *   isLuau        whether `.lua` files are Luau, as a function of the path, and with `luauChanged` whether that is new
  */
 export async function extractSourceFiles(files, known, opts = {}) {
-    const { reuse = true, changed, countWords, isLuau, luauChanged, onProgress, meanwhile } = opts, trustStat = (opts.trustStat ?? true) && process.env.PLEXER_REFRESH !== "hash";
+    const { reuse = true, changed, countWords, isLuau, luauChanged, meanwhile } = opts, trustStat = (opts.trustStat ?? true) && process.env.PLEXER_REFRESH !== "hash";
     const stamp = isAstCasEnabled() ? opts.casStamp ?? extractorStamp() : null, options = { readStamp: reuse && hasAstCasDir() ? stamp : null, writeStamp: stamp, countWords };
     const clean = new Set(), statUpdates = [], items = [];
-    files.forEach(({ rel, abs, size, mtimeMs }, index) => {
-        onProgress?.({ phase: "parse", index, total: files.length, file: rel });
+    for (const { rel, abs, size, mtimeMs } of files) {
         const before = known?.get(rel), isLua = /\.lua$/i.test(rel);
         if (before?.hash && !(isLua && luauChanged)) {
-            if (trustStat && (changed ? !changed.has(rel) : before.size === size && before.mtimeMs === mtimeMs)) return clean.add(rel);
-            if (contentOf(abs) === before.hash) {
-                statUpdates.push({ rel, size, mtimeMs, hash: before.hash });
-                return clean.add(rel);
+            const isUntouched = trustStat && (changed ? !changed.has(rel) : before.size === size && before.mtimeMs === mtimeMs);
+            if (isUntouched || contentOf(abs) === before.hash) {
+                clean.add(rel);
+                if (!isUntouched) statUpdates.push({ rel, size, mtimeMs, hash: before.hash });
+                continue;
             }
         }
-        return items.push({ rel, abs, size, mtimeMs, isLuau: isLua && Boolean(isLuau?.(rel)) });
-    });
+        items.push({ rel, abs, size, mtimeMs, isLuau: isLua && Boolean(isLuau?.(rel)) });
+    }
     const results = items.length ? await extractAll(items, options, meanwhile) : [];
     const entries = {}, nodes = [], rawEdges = [], errors = [], words = countWords ? new Map() : undefined;
     for (const { rel, error, warning, isShared, words: found, ...entry } of results) {

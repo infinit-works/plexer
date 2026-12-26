@@ -273,9 +273,6 @@ export function computeHighwayMix(edgeCount, k, isNeutral) {
   return { highwayAlpha, detailAlpha };
 }
 
-const shouldUseBundledEdges = (edgeCount, k, isNeutral) =>
-  computeHighwayMix(edgeCount, k, isNeutral).highwayAlpha > 0.02;
-
 export function parseSpanRange(span) {
   if (!span || typeof span !== "string") return null;
   const m = /^[Ll]?(\d+)(?:[-:][Ll]?(\d+))?/.exec(span.trim());

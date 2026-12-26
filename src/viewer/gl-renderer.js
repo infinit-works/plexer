@@ -395,22 +395,6 @@ export function initWebGL2Renderer() {
 
 export const isWebGL2Active = () => glState.available && !glState.lost && glState.gl !== null;
 
-export function disposeWebGL2() {
-  const gl = glState.gl;
-  if (gl && !glState.lost) {
-    for (const key of ["quadVbo", "edgeQuadVbo", "containerVbo", "detailEdgeVbo", "nodeStaticVbo", "nodeVisVbo"]) {
-      if (glState[key]) { gl.deleteBuffer(glState[key]); glState[key] = null; }
-    }
-    for (const key of ["containerVao", "detailEdgeVao", "nodeVao"]) {
-      if (glState[key]) { gl.deleteVertexArray(glState[key]); glState[key] = null; }
-    }
-    for (const key of ["containerProg", "edgeProg", "nodeProg"]) {
-      if (glState[key]?.prog) { gl.deleteProgram(glState[key].prog); glState[key] = null; }
-    }
-  }
-  glState.gl = null; glState.available = false; glState.initialized = false; glState.lastFrameKey = "";
-}
-
 function ensureGlFloatBuf(key, needed, minLen) {
   if (!glState[key] || glState[key].length < needed) glState[key] = new Float32Array(Math.max(needed, minLen));
   return glState[key];

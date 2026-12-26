@@ -94,10 +94,8 @@ export async function executeBuildCommand(ctx, dir, opts) {
         const g = await buildGraph(buildRoot, {
             contextDir: buildGlobalDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs,
             cards: Boolean(opts.cards), exportWiring: Boolean(opts.exportWiring),
-            onProgress: ({ index, total, file }) => ctx.writeErr(`\rparsing ${index + 1}/${total}: ${file.slice(0, 50).padEnd(50)}`),
         });
         const fmt = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(", ");
-        ctx.writeErr("\n");
         ctx.outLine(`✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`);
         ctx.outLine(`  parsed: ${g.parsed} of ${g.files} files (${g.reused} replayed from cache)`);
         if (g.seededFrom) ctx.outLine(`  seeded: copied a starting graph from ${g.seededFrom} (git worktree)`);
