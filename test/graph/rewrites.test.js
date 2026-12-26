@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { loadGraphCached } from "../../src/context/graph-store.js";
+import { inspectSyntaxErrors } from "../../src/graph/ast-guard.js";
 import { buildGraph } from "../../src/graph/build.js";
 
 /** Code that the grammars don't know, with the definitions that must be found in it. */
@@ -88,4 +89,9 @@ test("definitions and calls are found in code that a grammar does not know", asy
         const found = edges.filter((e) => e.relation === "calls").map((e) => `${short(e.source)} > ${short(e.target)}`);
         for (const call of calls) assert.ok(found.includes(call), `${path}: ${call} is missing from ${found}`);
     }
+});
+
+test("swift: a raw string is no error, also in the files after the first", async () => {
+    const source = 'let list = [1, 2, 3]\n'.repeat(50) + 'let text = #"a "quoted" word"#\n';
+    for (let i = 0; i < 3; i++) assert.equal((await inspectSyntaxErrors("Text.swift", source)).errorCount, 0);
 });

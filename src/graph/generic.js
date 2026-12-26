@@ -79,11 +79,21 @@ function loadQuery(name) {
     return null;
 }
 
+/**
+ * The scanner of the Swift grammar starts with `calloc(0, 4)`: memory that still holds what was there before. It then takes most code
+ * after the first file for a raw string, with errors that are none and 10 times the time. This makes it `calloc(1, 4)`.
+ */
+function clearScannerMemory(bytes) {
+    const at = bytes.indexOf(Buffer.from([0x41, 0, 0x41, 4, 0x10]));
+    if (at >= 0) bytes[at + 1] = 1;
+}
+
 export async function loadWasmLanguage(wasm) {
     if (failedWasm.has(wasm)) return null;
     await ensureWasmInit();
     const bytes = requireWasm(wasm);
     if (!bytes) { failedWasm.add(wasm); return null; }
+    if (wasm === "swift") clearScannerMemory(bytes);
     try { return await tsMod.Language.load(bytes); }
     catch (err) {
         if (err instanceof Error) { failedWasm.add(wasm); return null; }
