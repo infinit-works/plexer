@@ -8,6 +8,8 @@ const blank = (text) => text.replace(/\S/g, " ");
 const CONDITIONS = [/^[ \t]*#[ \t]*(?:if|elif|elseif|else|endif)\b.*$/gm, blank];
 /** A member of a type can end without a mark, but the grammar can't tell when the next line starts with "<". */
 const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
+/** A variable with the name `using`, which the grammar only knows from `using file = open()`. */
+const USING = [/\busing\b(?!\s+[\w$])/g, "_sing"];
 
 /**
  * `NOINLINE Lexeme next()`, `static _Thread_local state_t state` and `class API Lexer {` mislead the parser, which takes the
@@ -57,8 +59,8 @@ const REWRITES = {
     ],
     // `#expect(…)` becomes a call of `expect`.
     swift: [CONDITIONS, [/#(?:un)?available\([^)]*\)/g, (text) => "true".padEnd(text.length)], [/#(?=[A-Za-z])/g, " "]],
-    tsx: [TYPE_MEMBERS],
-    typescript: [TYPE_MEMBERS],
+    tsx: [TYPE_MEMBERS, USING],
+    typescript: [TYPE_MEMBERS, USING],
 };
 
 /** The source for the parser. `isBroken` says that the grammar could not read all of it. */

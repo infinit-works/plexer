@@ -10,7 +10,6 @@ import { compileQuery, loadGrammar, parsePlain } from "./grammars.js";
 import { GENERIC_LANGS, genericExtensions, genericLangOf } from "./languages.js";
 import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
-import { rewrite } from "./rewrites.js";
 import { collectTypes, Definitions } from "./types/collect.js";
 import { calledName } from "./types/elixir.js";
 import { TYPE_LANGUAGES } from "./types/languages.js";
@@ -180,7 +179,7 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
         id: rel, name: rel.split("/").pop(), kind: "file", path: rel, span: `L1-L${lines.length}`, signature: null, exported: true,
         origin: "generic", body_hash: contentHash(source), chars: source.length, summary_state: "pending", summary: null, crux: null,
     }];
-    const parse = (text) => parsePlain(grammar.language, text, { query: grammar.query, failure, rewrite: (code, isBroken) => rewrite(code, language, isBroken) });
+    const parse = (text) => parsePlain(grammar.language, text, { query: grammar.query, failure, name: language });
     const root = !grammar ? null : language === "rust" ? parseMacroCalls(parse, source) : parse(source);
     const warning = failure.timeoutMs ? formatParseTimeoutWarning(rel, failure.timeoutMs) : failure.error ? `${rel}: ${failure.error}` : null;
     if (warning || !root) return { nodes, rawEdges: edges, ...(warning ? { warning } : {}) };

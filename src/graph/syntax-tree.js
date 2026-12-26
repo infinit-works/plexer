@@ -122,7 +122,7 @@ function brokenLines(node) {
 }
 
 /** The tree of `source`, or of a rewritten one when that has fewer lines that can't be parsed. */
-function parseBest(parser, source, rewrite) {
+export function parseBest(parser, source, rewrite) {
     const text = rewrite(source, false), first = parseTreeWithTimeout(parser, text), fixed = first.tree?.rootNode.hasError ? rewrite(source, true) : text;
     const second = fixed === text ? null : parseTreeWithTimeout(parser, fixed);
     if (!second?.tree) return first;

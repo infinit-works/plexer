@@ -58,7 +58,7 @@ export function parseAstSync(filePath, content, langOverride = null) {
     const wasm = resolveWasmName(filePath, langOverride);
     const language = wasm ? (WARMED_HEALTH_LANGS.get(wasm) ?? getWarmedWasmGrammar(wasm)) : null;
     if (!language) return null;
-    const root = parseWasm(language, wasm === "luau" ? normalizeLuauForParse(content) : content);
+    const root = parseWasm(language, wasm === "luau" ? normalizeLuauForParse(content) : content, wasm);
     return root ? { root, wasm } : null;
 }
 

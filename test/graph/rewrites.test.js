@@ -101,6 +101,11 @@ actual class Path internal actual constructor(internal actual val bytes: Bytes) 
 `, ["Bytes", "Bytes.data", "Bytes.digit", "Bytes.first", "Path", "Path.bytes", "Path.digits"], ["Bytes.digit > Bytes.first", "Path.digits > Bytes.first"]],
 };
 
+CASES["search.ts"] = [`const using = new Set<string>();
+export function used(path: string) { return using.has(path); }
+export function all(paths: string[]) { return paths.filter((path) => used(path)); }
+`, ["all", "used"], ["all > used"]];
+
 test("definitions and calls are found in code that a grammar does not know", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "plexer-rewrites-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -115,6 +120,10 @@ test("definitions and calls are found in code that a grammar does not know", asy
         const found = edges.filter((e) => e.relation === "calls").map((e) => `${short(e.source)} > ${short(e.target)}`);
         for (const call of calls) assert.ok(found.includes(call), `${path}: ${call} is missing from ${found}`);
     }
+});
+
+test("code that only the grammar does not know is no syntax error", async () => {
+    for (const path of ["search.ts", "Writer.cs"]) assert.equal((await inspectSyntaxErrors(path, CASES[path][0])).errorCount, 0, path);
 });
 
 test("swift: a raw string is no error, also in the files after the first", async () => {

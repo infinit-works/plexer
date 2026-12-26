@@ -1,8 +1,8 @@
 /** Loads the grammars and parses with them. */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { parseTreeWithTimeout } from "./parse-timeout.js";
-import { parserFor, parseSyntax } from "./syntax-tree.js";
+import { rewrite } from "./rewrites.js";
+import { parseBest, parserFor, parseSyntax } from "./syntax-tree.js";
 
 const require = createRequire(import.meta.url);
 const OWN_GRAMMARS = new URL("../../grammars/", import.meta.url);
@@ -41,14 +41,17 @@ export async function loadGrammar(name) {
 
 export const compileQuery = (language, text) => new treeSitter.Query(language, text);
 
-/** Parses into plain objects. Returns null and sets `error` or `timeoutMs` on `failure` when the source can't be parsed. */
+/** Replaces what the grammar `name` does not know, see `rewrites.js`. */
+const rewriterOf = (name) => (code, isBroken) => rewrite(code, name, isBroken);
+
+/** Parses into plain objects, with the rewrites for the grammar `name`. Returns null and sets `error` or `timeoutMs` on `failure` when the source can't be parsed. */
 export function parsePlain(language, source, options = {}) {
-    try { return parseSyntax(treeSitter, language, source, options); }
+    try { return parseSyntax(treeSitter, language, source, { ...options, rewrite: rewriterOf(options.name) }); }
     catch (error) { if (options.failure) options.failure.error = error.message; return null; }
 }
 
-/** Parses into the nodes of the parser. The caller deletes `_tree` when it is done with them. */
-export function parseWasm(language, source) {
-    const { tree } = treeSitter ? parseTreeWithTimeout(parserFor(treeSitter, language), source) : {};
+/** Parses into the nodes of the parser. The caller deletes `_tree` when it is done with them. Without a `name`, all text stays the same. */
+export function parseWasm(language, source, name) {
+    const { tree } = treeSitter ? parseBest(parserFor(treeSitter, language), source, rewriterOf(name)) : {};
     return tree ? Object.assign(tree.rootNode, { _tree: tree }) : null;
 }

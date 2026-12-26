@@ -115,7 +115,7 @@ function inspectTreeErrors(root) {
 export function inspectSyntaxErrorsSync(filePath, sourceText) {
     const wasm = wasmGrammarForFile(filePath), lang = wasm ? WARMED_LANGS.get(wasm) : null;
     if (!lang) return null;
-    const root = parseWasm(lang, wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText);
+    const root = parseWasm(lang, wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText, wasm);
     if (!root) return null;
     try { return inspectTreeErrors(root); } finally { root._tree?.delete?.(); }
 }
