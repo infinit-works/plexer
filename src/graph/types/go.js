@@ -24,8 +24,8 @@ function literalTypeNode(body) {
     return outer ? field(around, "value") ?? field(around, "element") : field(body.parent, "type");
 }
 
-function declareValues(node, names, values, type, declare) {
-    const after = { after: node };
+function bindAll(node, names, values, declare) {
+    const type = field(node, "type"), after = { after: node };
     names.forEach((name, i) => {
         if (name.type !== "identifier" || name.text === "_") return;
         if (type) declare.variable(name, (t) => t.type(type), { isTyped: true, ...after });
@@ -84,10 +84,8 @@ export const go = {
             const type = field(node, "type");
             declare.parameter(field(node, "name"), (t) => t.with(t.literal(), [t.of(type)]));
         },
-        ...always("var_spec const_spec", (node, declare) => {
-            declareValues(node, node.childrenForFieldName("name"), named(field(node, "value")), field(node, "type"), declare);
-        }),
-        short_var_declaration: (node, declare) => declareValues(node, named(field(node, "left")), named(field(node, "right")), null, declare),
+        ...always("var_spec const_spec", (node, declare) => bindAll(node, node.childrenForFieldName("name"), named(field(node, "value")), declare)),
+        short_var_declaration: (node, declare) => bindAll(node, named(field(node, "left")), named(field(node, "right")), declare),
         range_clause(node, declare) {
             const [key, value] = named(field(node, "left")), over = field(node, "right");
             if (node.children.every((c) => c.type !== ":=")) return;
@@ -95,7 +93,7 @@ export const go = {
             declare.variable(value, (t) => t.item(t.of(over)), { after: node });
         },
         receive_statement(node, declare) {
-            if (node.children.some((c) => c.type === ":=")) declareValues(node, named(field(node, "left")), [field(node, "right")], null, declare);
+            if (node.children.some((c) => c.type === ":=")) bindAll(node, named(field(node, "left")), [field(node, "right")], declare);
         },
         type_case(node, declare) {
             const alias = named(field(node.parent, "alias"))[0], types = node.childrenForFieldName("type");

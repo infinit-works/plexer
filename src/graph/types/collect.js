@@ -602,6 +602,8 @@ class Collector extends Terms {
     }
 
     meaning(name, binding, scope, isType, isCall, position) {
+        // `fun User(name: String) = User(name.length)` can make an imported `User`.
+        if (isCall && binding?.isDefinition) binding = binding.scope.names.get(name).find((b) => b.isAlias) ?? binding;
         if (binding) {
             const isFunction = this.language.sharesNames && binding.isDefinition && binding.kind !== "class";
             const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.valueOf(name, binding, position, isType);
