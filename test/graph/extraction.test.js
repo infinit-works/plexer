@@ -24,6 +24,7 @@ import { outsideNames } from "../../src/graph/types/names.js";
 import { languageLabelOf, languageOf } from "../../src/graph/languages.js";
 import { DEFAULT_PARSE_TIMEOUT_MS, formatParseTimeoutWarning, parseTreeWithTimeout, resolveParseTimeoutMs } from "../../src/graph/parse-timeout.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
+import { syntaxTree } from "../../src/graph/extract-any.js";
 import { extractSourceFiles } from "../../src/graph/extract-files.js";
 import { ARTIFACT_RELATION_PRECEDENCE, extractAndResolveArtifactLinks, inspectArtifactLinks, inspectManifestDependencies, inspectRepoScripts } from "../../src/graph/artifact-links.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
@@ -1172,6 +1173,12 @@ describe("parse-timeout guard", () => {
 });
 
 describe("Luau .d.luau ambient declaration normalization", () => {
+    it("reads a function type with a type pack after other parameters", async () => {
+        await warmGenericGrammars(["luau"]);
+        const { hasError } = syntaxTree("src/Signal.luau", "export type Signal<T...> = {\n    fire: (id: number, T...) -> (),\n    connect: (fn: (T...) -> ()) -> (),\n}");
+        assert.equal(hasError, false);
+    });
+
     it("normalizes declare extern type, declare class, and nested-paren declare function with exact line preservation", async () => {
         await warmGenericGrammars(["luau"]);
         const src = [

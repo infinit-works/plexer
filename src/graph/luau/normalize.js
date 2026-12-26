@@ -195,7 +195,7 @@ export function normalizeLuauForParse(src, preMasked = null) {
         .replace(/<<[^\r\n>]+(?:>[^\r\n>]+)*>>(?=\s*[\(\{"'`])/g, "");
     normalized = normalizeGenericStringLiterals(normalized, saved, open, close)
         .replace(/<([^>\n]*\.\.\.[^>\n]*)>/g, "")
-        .replace(/\(\s*[A-Za-z_]\w*\.\.\.\s*\)/g, "(...any)")
+        .replace(/([(,]\s*)[A-Za-z_]\w*\.\.\.(?=\s*\))/g, "$1...any")
         .replace(/(->|\)\s*:)\s*(?:[A-Za-z_]\w*\.\.\.|\.\.\.\s*[A-Za-z_]\w*)/g, "$1 any")
         .replace(/\.\.\.\s*:\s*[A-Za-z_]\w*\.\.\./g, "...: any")
         .replace(/\(\s*([A-Za-z_]\w*)\s*,\s*\1\s*:\s*any\s*\)/g, "($1, $1)")
