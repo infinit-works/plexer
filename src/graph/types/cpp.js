@@ -1,5 +1,7 @@
 /** How C++ names, types and calls things, beside what it shares with C. */
+import { NO_CODE } from "../rewrites.js";
 import { c, declaredValue, functionIn, inner, nameIn, specifier } from "./c.js";
+import { isMacroMember } from "../breadth/cpp.js";
 import { field, named, positionOf } from "./nodes.js";
 
 const CLASSES = ["class_specifier", "struct_specifier", "union_specifier"];
@@ -31,6 +33,22 @@ function scopeBefore(node) {
 function lastName(node) {
     while (AROUND_NAME.has(node?.type)) node = field(node, "name") ?? node.namedChildren[0];
     return node;
+}
+
+const BRACES = new RegExp(String.raw`^[ \t]*#[ \t]*(if|el|endif)|R"([^\s(]*)\([^]*?\)\2"|'[{}]'|${NO_CODE}|(\binline\s+)?\bnamespace\s+([\w:]*)\s*\{|[{}]`, "gm");
+
+/** The namespaces of a file by their braces, the inner ones first: `{ name, start, end }`. Each part of an `#if` starts with the same open braces. */
+function namespacesIn(source) {
+    const found = [], conditions = [];
+    let open = [];
+    for (const { 0: token, 1: condition, 3: isInline, 4: name, index: start } of source.matchAll(BRACES)) {
+        if (condition === "if") conditions.push([...open]);
+        else if (condition === "el") open = [...conditions.at(-1) ?? open];
+        else if (condition) conditions.pop();
+        else if (token === "}") found.push({ ...open.pop(), end: start });
+        else if (token === "{" || name !== undefined) open.push({ start, name: [open.at(-1)?.name, isInline ? "" : name?.replaceAll("::", ".")].filter(Boolean).join(".") });
+    }
+    return [...found, ...open.reverse()];
 }
 
 const typeArguments = (node, t) => named(field(node, "arguments")).map((part) => t.of(part));
@@ -126,7 +144,7 @@ function argument(node, declare) {
 export const cpp = {
     ...c,
     scopes: {
-        ...c.scopes, class_specifier: c.scopes.struct_specifier, field_declaration: c.scopes.declaration,
+        ...c.scopes, class_specifier: c.scopes.struct_specifier, declaration: (node) => (isMacroMember(node) ? null : c.scopes.declaration(node)), field_declaration: c.scopes.declaration,
         namespace_definition: "namespace", lambda_expression: "function",
         ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
     },
@@ -140,6 +158,7 @@ export const cpp = {
     returned: (node) => returnedIn(field(node, "body")),
     argumentsOf: (call) => (call.type === "field_initializer" ? named(call.namedChildren[1]) : c.argumentsOf(call)),
     namespaceOf: (node) => (node.children.some((child) => child.type === "inline") ? "" : field(node, "name")?.text.replace(/\s*::\s*/g, ".")),
+    namespacesIn,
     /** `a.b` sees its own names, those of `a` and those of no namespace. */
     visibleSpaces: (namespace) => { const parts = namespace ? namespace.split(".") : []; return [...parts.map((_part, i) => parts.slice(0, parts.length - i).join(".")), ""]; },
     implicitSelf: true,
@@ -168,6 +187,12 @@ export const cpp = {
             if (call?.type === "call_expression") declareMacroBody(field(call, "function"), c.argumentsOf(call), declare);
         },
         declaration(node, declare) {
+            if (isMacroMember(node)) {
+                const name = nameIn(field(node, "declarator"));
+                declare.label(name);
+                declare.useInText(name, 0, name.text, true);
+                return;
+            }
             const isVariable = declare.scope.node !== node;
             if (!isVariable) { declareMethod(node, declare); return; }
             for (const declarator of node.childrenForFieldName("declarator")) {

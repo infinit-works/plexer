@@ -16,10 +16,22 @@ const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
  */
 const TYPE = String.raw`(?!const\b|volatile\b)[A-Za-z_]\w*(?:::\w+)*(?:<(?:[^<>;{}()]|<[^<>;{}()]*>)*>)?`;
 const BEFORE_TYPE = String.raw`\b(?:[A-Z][A-Z\d_]{2,}|_Thread_local|__[a-z]+(?:__)?)(?=\s+(?:(?:const|volatile)\s+)*${TYPE}(?:\s+const)?[\s*&]+[A-Za-z_~])`;
-const BEFORE_CLASS_NAME = String.raw`(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]{2,}(?=\s+\w+(?:\s+final)?\s*[:{])`;
+const BEFORE_CLASS_NAME = String.raw`(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]{2,}(?=\s+\w+(?:\s+final)?(?:\s|\/\/.*)*[:{])`;
 const BEFORE_BODY = String.raw`(?<=\)\s*)[A-Z][A-Z\d_]{2,}\([^(){};]*\)(?=\s*\{)`;
-const NO_CODE = String.raw`^[ \t]*#(?:.*\\\r?\n)*.*|\/\*[^]*?\*\/|\/\/.*|"(?:\\[^]|[^"\\\n])*"`;
+export const NO_CODE = String.raw`^[ \t]*#(?:.*\\\r?\n)*.*|\/\*[^]*?\*\/|\/\/.*|"(?:\\[^]|[^"\\\n])*"`;
 const MACROS = [new RegExp(`${NO_CODE}|(${BEFORE_TYPE}|${BEFORE_CLASS_NAME}|${BEFORE_BODY})`, "gm"), (all, macro) => (macro ? blank(macro) : all)];
+
+/**
+ * In C++, `FIELD(first, 0)` on a line of its own stands for members or a statement, and `Q_OBJECT` for something else. The parser
+ * takes `unsigned(a) < b` for a template, does not know `this->*run`, and ends the text of a macro at a comment.
+ */
+const MACRO_LINE = /^([ \t]*[A-Z][A-Z\d_]+\((?:[^(){};]|\((?:[^(){};]|\([^(){};]*\))*\))*\)[ \t]*)\r?\n(?=\s*[\w#}~/])/gm;
+const MACRO_WORD = /^[ \t]*[A-Z][A-Z\d_]{2,}(?=[ \t]*\r?\n)(?<=(?:[;{}]|^[ \t]*(?:#|\/\/).*)\s*\n.*)/gm;
+const CAST = /\b(?:unsigned|signed|int|long|short|char|float|double|bool|offsetof)(?=\()/g;
+const CPP = [
+    [MACRO_WORD, blank], [MACRO_LINE, "$1;"], [CAST, (type) => "_".repeat(type.length)], [/(?:->|\.)\*(?=\w)/g, (text) => "+".padEnd(text.length)],
+    [/^[ \t]*#[ \t]*define(?:.*\\\r?\n)+/gm, (macro) => macro.replace(/\/\*[^]*?\*\//g, (comment) => comment.replace(/[^\s\\]/g, " "))],
+];
 
 /** `@Inject constructor` on a line of its own, in Kotlin. */
 const CONSTRUCTOR_BELOW = /(\bclass\s+\w+(?:<[^{}()]*>)?)(\s*\n(?:\s|@[\w.]+(?:\([^()]*\))?|\/\*(?:(?!\*\/)[^])*\*\/|\/\/.*|\b(?:actual|internal|private|protected|public)\b)*\bconstructor)(?=\s*\()/g;
@@ -36,6 +48,8 @@ const MISREAD = {
 /** What a grammar can't read. This only counts when fewer lines are left that can't be parsed. */
 const REWRITES = {
     c_sharp: [CONDITIONS],
+    cpp: CPP,
+    cuda: CPP,
     kotlin: [
         [/\bfun(?=\s+interface\s+\w)|\b(?:actual|expect)(?=\s+(?:(?!class\b|interface\b|object\b)\w+\s+)*(?:val|var|constructor)\b)/g, blank],
         [CONSTRUCTOR_BELOW, (_all, start, below) => start + blank(below)],

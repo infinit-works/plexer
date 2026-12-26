@@ -20,8 +20,8 @@ struct Item { int price() const; };
 struct Cart { int add(int n); Item last; };  // -> Item
 struct Row {
   static const int width = 1;
-  COLUMN(first, 0)  // -> ? COLUMN
-  COLUMN(second, 1)  // -> ? COLUMN
+  COLUMN(first, 0)  // -> COLUMN
+  COLUMN(second, 1)  // -> COLUMN
   static const int height = 3;
 };
 struct Counter {
@@ -57,7 +57,45 @@ SCENARIO_WITH(BigDesk, "two")  // -> BigDesk, SCENARIO_WITH
 SCENARIO("three")  // -> SCENARIO
 {
   run(1, 2, 3);  // -> run
-  Row row; show(1.0).price() + row.width;  // -> ? Item.price, ? Row, ? show
+  Row row; show(1.0).price() + row.width;  // -> Item.price, Row, show
 }
 LIBRARY_SCENARIO(BigDesk, Named) { run("z"); find(3).price(); }  // -> BigDesk, BigDesk.find, Desk.run, Item.price
 SCENARIO_FOR(Cart, BigDesk) { run("z"); find(3).price(); }  // -> BigDesk, BigDesk.find, Cart, Desk.run, Item.price
+-- broken.hpp --
+#pragma once
+#include "check.hpp"
+namespace broken {
+struct Node { int kind; Node* next; };
+bool same(Node* a, Node* b);  // -> Node
+bool similar(Node* a, Node* b)  // -> Node
+{
+#define CASE(k) else if (a->kind == k)
+    if (false) return false;
+    CASE(1)  // -> CASE
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            if (a->kind != b->kind)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    CASE(2) { return same(a, b); }  // -> CASE, same
+    else
+    {
+        EXPECT(!"unknown {");  // -> EXPECT
+        return false;
+    }
+#undef CASE
+}
+static int warn(Node* node) { return node->kind; }  // -> Node
+struct Pass {
+    int check(Node* node) {  // -> Node
+        return warn(node) + same(node, node);  // -> same, warn
+    }
+};
+namespace inside { int within(Node* node) { return warn(node); } }  // -> Node, warn
+}
+int after(broken::Node* node) { return broken::warn(node) + broken::inside::within(node) + warn(node); }  // -> Node, broken, inside, warn, within

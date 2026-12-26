@@ -39,6 +39,32 @@ APP_API State* state_new(int size);
 static APP_NOINLINE int state_size(const State* state) { return state->size; }
 int state_twice(const State* state) { return 2 * state_size(state); }
 `, ["State", "state_new", "state_size", "state_twice"], ["state_twice > state_size"]],
+    "store.hpp": [`#define EACH(count) \\
+    /* until { */ \\
+    for (int i = 0; i < count; i++)
+class API Store // of values
+{
+    Q_OBJECT
+public:
+    FIELD(first, 0)
+    FIELD(second, sizeof(int))
+    int run(int from) { return (this->*step)(from); }
+    int next(int n);
+    int (Store::*step)(int) = nullptr;
+};
+bool isDigit(int c) {
+    while (unsigned(c - '0') < unsigned(10))
+    {
+        if (!c)
+        {
+            return true;
+        }
+        c++;
+    }
+    return false;
+}
+int later(Store& store) { return store.run(offsetof(Store, step.size)); }
+`, ["EACH", "Store", "Store.next", "Store.run", "isDigit", "later"], ["later > Store.run"]],
     "Session.swift": [`#if canImport(Network)
 import Network
 #endif

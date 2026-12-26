@@ -21,6 +21,13 @@ export function extractIncludes(root, rel, rawEdges) {
     });
 }
 
+/** `FIELD(first, 0);` in a class calls a macro. It looks like a constructor, but that has the name of the class. */
+export function isMacroMember(node) {
+    const name = node.childForFieldName("declarator")?.childForFieldName("declarator"), around = node.parent;
+    if (node.type !== "declaration" || around.type !== "field_declaration_list" || node.childForFieldName("type") || name?.type !== "identifier") return false;
+    return name.text !== around.parent.childForFieldName("name")?.text.replace(/<[^]*/, "").trim();
+}
+
 /** Whether a function has its body here ("def") or not ("proto", "abstract"), or null for what is no function. */
 export function classifyCCppFnNode(node) {
     if (node?.type === "preproc_function_def") return "def";
@@ -28,7 +35,7 @@ export function classifyCCppFnNode(node) {
         if (cur.type === "function_definition") return "def";
         if (cur.type === "compound_statement" || cur.type === "parameter_declaration" || cur.type === "type_definition") return null;
         // In a function, `Wheel spare(size);` declares a variable. `virtual void stop() = 0;` has no other definition.
-        if (cur.type === "declaration") return cur.parent.type === "compound_statement" ? null : "proto";
+        if (cur.type === "declaration") return cur.parent.type === "compound_statement" || isMacroMember(cur) ? null : "proto";
         if (cur.type === "field_declaration") return cur.childForFieldName("default_value") ? "abstract" : "proto";
     }
     return null;

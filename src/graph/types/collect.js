@@ -29,6 +29,7 @@
  *                    gets. Otherwise the result is unknown, and the first value counts.
  *   hasExports       whether another file sees only what this one exports
  *   namespaceOf      (node) → the name of the namespace that a "namespace" scope is for
+ *   namespacesIn     (source) → the namespaces by their place in the text, for a file with syntax errors, which can end one too early
  *   visibleSpaces    (namespace, isType) → the namespaces whose names can be used there without an import
  *   isGlobal         node types of definitions that belong to no namespace, such as macros
  *   headers          the paths of files to include. A file then sees the names of the files it includes and of no others,
@@ -387,7 +388,15 @@ class Collector extends Terms {
         const access = this.accessOf(node), name = access ? access.name : language.names.has(type) && !language.builtins.has(node.text) ? node : null;
         if (name && !this.declared.has(name)) this.pending.push({ node, name, source, isType });
         const children = language.readsComments ? node.children.filter((child) => child.isNamed || child.type === "comment") : node.namedChildren;
-        for (const child of children) if (!access || child !== name) this.visit(child, scope, source, isType);
+        for (const child of children) if (!access || child !== name) this.visit(child, this.spaceOf(child, scope), source, isType);
+    }
+
+    /** The scope of the namespace that a node is in by the braces. */
+    spaceOf({ startIndex }, scope) {
+        if (!this.ranges || !scope.isSpace) return scope;
+        const { name } = this.ranges.find(({ start, end = Infinity }) => start < startIndex && startIndex < end) ?? { name: "" };
+        if (name === scope.namespace) return scope;
+        return this.scopes.find((one) => one.isSpace && one.namespace === name) ?? Object.assign(this.open("namespace", this.scopes[0]), { namespace: name });
     }
 
     /** Notes on which side of its class a member is, and its class if its id names another one of the same name. */
@@ -735,6 +744,7 @@ export class Definitions {
 
 export function collectTypes(root, language, definitions, imports) {
     const collector = new Collector(language, definitions, imports);
+    collector.ranges = root.hasError ? language.namespacesIn?.(root.tree.source) : null;
     collector.visit(root, collector.open("module", null, ""), "", false);
     const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();
     for (const [, parent, line, relation] of parents) if (relation) (uses[""] ??= []).unshift(line, relation, parent);
