@@ -94,7 +94,6 @@ function mappedBy(fn) {
     return MAPS_LIST.test(name) ? given[0] : MAPS_FUNCTION.test(name) ? given[1] : null;
 }
 
-
 /** The last value of a body and those of `return`. Without those that say that there is no value. */
 function returnedValues(node) {
     if (!node || node.type === "null" || calledName(node) === "stop") return [];

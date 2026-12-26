@@ -10,7 +10,7 @@
  *   { param, bound }          a type parameter, or a value of it with `isInstance`
  *   { signature, file }       a function type or a function without a definition of its own, with the `owner` or the function (`passedTo`)
  *                             whose type arguments it uses
- *   { tuple }, { members }    values inside values
+ *   { tuple }, { members }    values inside values. A list with members can also have the `name` of an outside class.
  *   { anyOf }                 one of several values
  *   { node, called }          a definition, and a function for what a call of the same name means if that is something else
  *

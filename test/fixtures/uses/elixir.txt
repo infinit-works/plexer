@@ -388,6 +388,12 @@ defmodule Web.Reader do
   end
   def about, do: "v" <> version()    # -> Web.Reader.version, Web.Reader.version~2
 end
+-- lib/web/failure.ex --
+defmodule Web.Failure do
+  def reraise(conn, reason), do: reraise(conn, reason, [])    # -> Web.Failure.reraise~2
+  def reraise(_conn, reason, stack), do: :erlang.raise(:error, reason, stack)
+  def fail(conn), do: reraise(conn, "no", [], [])
+end
 -- lib/web/steps.ex --
 defmodule Web.Steps do
   defmacro __using__(_opts) do

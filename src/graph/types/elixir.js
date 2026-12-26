@@ -7,7 +7,7 @@ const FUNCTIONS = new Set(["def", "defp", "defdelegate", "defguard", "defguardp"
 /** Words that look like calls. */
 const KEYWORDS = new Set([
     ...MODULES, ...FUNCTIONS, "defstruct", "defexception", "defoverridable", "alias", "import", "require", "use",
-    "case", "cond", "for", "if", "quote", "raise", "receive", "reraise", "super", "throw", "try", "unless", "unquote", "unquote_splicing", "with",
+    "case", "cond", "for", "if", "quote", "receive", "super", "try", "unless", "unquote", "unquote_splicing", "with",
 ]);
 const TYPE_ATTRIBUTES = /^(?:spec|type|typep|opaque|callback|macrocallback)$/;
 /** Functions that return their third argument when they find nothing: `Keyword.get(opts, :repo, App.Repo)`. */
@@ -184,7 +184,7 @@ export const elixir = {
     builtins: new Set([
         "abs", "apply", "binding", "byte_size", "div", "elem", "exit", "get_in", "hd", "inspect", "is_atom", "is_binary", "is_boolean", "is_float", "is_function",
         "is_integer", "is_list", "is_map", "is_nil", "is_number", "is_pid", "is_struct", "is_tuple", "length", "make_ref", "map_size", "max", "min", "node", "not",
-        "put_elem", "put_in", "rem", "round", "self", "send", "spawn", "spawn_link", "tl", "to_string", "trunc", "tuple_size", "update_in", "__MODULE__",
+        "put_elem", "put_in", "raise", "rem", "reraise", "round", "self", "send", "spawn", "spawn_link", "throw", "tl", "to_string", "trunc", "tuple_size", "update_in", "__MODULE__",
     ]),
     hasExactArity: true,
     runsAlone: (path) => path.endsWith("_test.exs"),
