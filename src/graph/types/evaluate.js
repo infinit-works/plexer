@@ -383,6 +383,7 @@ export class Evaluator {
 
     item(value) {
         const type = this.unaliased(this.held(value)), of = type?.node && !type.args?.length ? this.outsideParent(type) ?? type : type;
+        if (of?.tuple) return this.anyOf(of.tuple.map((one) => this.instance(one)));
         if (of?.args?.length) return this.instance(of.args.at(-1));
         return of?.isOutside || (of && !of.isInstance) ? of : null;
     }
