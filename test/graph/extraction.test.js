@@ -906,9 +906,11 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             "  public function __construct(private Repo $repo) {}",
             "  public function handle() { $this->repo->save(); }",
             "}",
+            "class Repo { public function save() {} }",
+            "class Draft { public function save() {} }",
         ].join("\n"), "php");
         assert.ok(php.rawEdges.some((e) => e.relation === "imports" && e.specifier === "./boot.php"));
-        assert.ok(php.rawEdges.some((e) => e.relation === "calls" && e.name === "save" && e.recvType === "Repo"));
+        assert.deepEqual(linksOf(php).filter((link) => link.startsWith("calls")), ["calls Ctrl.handle -> Repo.save"]);
 
         const r = extractFile("R/app.R", [
             "Svc <- R6::R6Class('Svc', public = list(run = function() {}))",

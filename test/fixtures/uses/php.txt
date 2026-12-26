@@ -1,0 +1,437 @@
+-- composer.json --
+{ "name": "acme/app", "autoload": { "psr-4": { "App\\": "src/" }, "files": ["src/helpers.php", "src/Support/functions.php"] } }
+-- src/helpers.php --
+<?php
+function money(int $cents): string { return '$' . $cents / 100; }
+
+function banner(string $text): string {
+    return strtoupper($text) . money(1);    // -> money
+}
+-- src/Support/functions.php --
+<?php
+namespace App\Support;
+
+const LIMIT = 10;
+
+function count(array $items): int { return \count($items); }
+
+function plain(string $text): string {
+    return strtolower(trim($text)) . count([]);    // -> count
+}
+-- src/Support/Sluggable.php --
+<?php
+namespace App\Support;
+
+trait Sluggable {
+    private string $glue = '-';
+    abstract public function label(): string;
+    public function slug(): string {
+        $label = $this->label();    // -> Admin.label, Sluggable.label, User.label
+        return plain($label) . $this->glue . LIMIT;    // -> plain
+    }
+}
+-- src/Support/Clock.php --
+<?php
+namespace App\Support;
+
+class Clock {
+    public const ZONE = 'UTC';
+    private static ?self $shared = null;
+    public static function shared(): self { return self::$shared ??= new self(); }    // -> Clock
+    public function now(): \DateTimeImmutable {
+        return new \DateTimeImmutable('now', new \DateTimeZone(self::ZONE));
+    }
+    public function format(): string { return $this->now()->format('c'); }    // -> Clock.now
+}
+-- src/Model/Entity.php --
+<?php
+namespace App\Model;
+
+interface HasLabel {
+    public function label(): string;
+}
+
+abstract class Entity implements HasLabel {    // -> HasLabel
+    public const PREFIX = 'id-';
+    public function __construct(protected int $id) {}
+    public static function make(int $id): static { return new static($id); }    // -> Entity
+    public function title(): string {
+        return self::PREFIX . $this->label();    // -> Admin.label, HasLabel.label, User.label, {anonymous}.label
+    }
+    public function slug(): string { return static::PREFIX . $this->id; }
+    public function save(): static { return $this; }
+}
+-- src/Model/Role.php --
+<?php
+namespace App\Model;
+
+enum Role: string implements HasLabel {    // -> HasLabel
+    case Guest = 'guest';
+    case Editor = 'editor';
+    const FALLBACK = self::Guest;
+
+    public static function parse(string $value): self {
+        return self::tryFrom($value) ?? self::FALLBACK;
+    }
+    public function label(): string {
+        return match ($this) {
+            self::Guest => 'Guest',
+            self::Editor => ucfirst($this->value),
+        };
+    }
+}
+-- src/Model/User.php --
+<?php
+namespace App\Model;
+
+use App\Support\{Clock, Sluggable as Slugs};
+
+class User extends Entity {    // -> Entity
+    use Slugs;    // -> Sluggable
+
+    public ?self $boss = null;
+    private $clock;
+
+    public function __construct(int $id, public Role $role = Role::Guest) {    // -> Role
+        parent::__construct($id);    // -> Entity.__construct
+        $this->clock = new Clock();    // -> Clock
+    }
+    public function label(): string { return $this->role->label(); }    // -> Role.label
+    public function save(): static {
+        $this->clock->now();    // -> Clock.now
+        return parent::save();    // -> Entity.save
+    }
+    public function rename(string $name): self { return $this; }
+}
+-- src/Model/Admin.php --
+<?php
+namespace App\Model;
+
+final class Admin extends User {    // -> User
+    public function label(): string {
+        return parent::label() . '*';    // -> User.label
+    }
+    public function path(): string { return '/' . $this->slug(); }    // -> Sluggable.slug
+    public function grant(Role ...$roles): void {    // -> Role
+        foreach ($roles as $role) $role->label();    // -> Role.label
+    }
+}
+-- src/Model/Event.php --
+<?php
+namespace App\Model;
+
+class Event {
+    public function __construct(public readonly User $user) {}    // -> User
+    public function name(): string { return $this->user->title(); }    // -> Entity.title
+}
+-- src/Store/Event.php --
+<?php
+namespace App\Store;
+
+class Event {
+    public function name(): string { return __CLASS__; }
+}
+-- src/Store/Cache.php --
+<?php
+namespace App\Store;
+
+use App\Model\User;
+
+class Cache {
+    /** @var User[] */
+    private array $users = [];
+
+    public function get(int $id): ?User { return $this->users[$id] ?? null; }    // -> User
+    public function put(int $id, User $user): self {    // -> User
+        $this->users[$id] = $user;
+        return $this;
+    }
+    public function flush(): void {
+        foreach ($this->users as $user) {
+            $user->rename('')->save();    // -> User.rename, User.save
+        }
+    }
+}
+-- src/Store/NotFound.php --
+<?php
+namespace App\Store;
+
+class NotFound extends \RuntimeException {
+    public static function user(int $id): self { return new self("no user $id"); }    // -> NotFound
+}
+-- src/Store/UserRepo.php --
+<?php
+namespace App\Store;
+
+use App\Model as M;
+use App\Model\User;
+
+class UserRepo {
+    private $cache;
+
+    public function __construct(Cache $cache) {    // -> Cache
+        $this->cache = $cache;
+    }
+    public function find(int $id): User {    // -> User
+        $user = $this->cache->get($id);    // -> Cache.get
+        if ($user === null) throw NotFound::user($id);    // -> NotFound, NotFound.user
+        return $user;
+    }
+    public function add(User|M\Admin $user): Event {    // -> Admin, User, src/Store/Event.php#Event
+        $this->cache->put(1, $user)->flush();    // -> Cache.flush, Cache.put
+        return new Event();    // -> src/Store/Event.php#Event
+    }
+    public function each(callable $visit): void { $visit($this->find(1)); }    // -> UserRepo.find
+}
+-- src/Http/Route.php --
+<?php
+namespace App\Http;
+
+#[\Attribute]
+class Route {
+    public function __construct(public string $path) {}
+}
+-- src/Http/UserController.php --
+<?php
+namespace App\Http;
+
+use App\Model\{Admin, Entity, HasLabel, Role, User};
+use App\Model\Event as UserEvent;
+use App\Store\{NotFound, UserRepo};
+use App\Support;
+use Lib\Cache;
+use Lib\Http\Response;
+use function App\Support\plain;
+use function Lib\banner;
+use const App\Support\LIMIT;
+
+#[Route('/users')]    // -> Route
+class UserController {
+    public function __construct(private UserRepo $repo, private Cache $cache) {}    // -> UserRepo
+
+    #[Route('/users/show')]    // -> Route
+    public function show(int $id): Response {
+        $this->cache->get('a')->save();
+        Cache::get('b');
+        $user = $this->repo->find($id);    // -> UserRepo.find
+        $user->save()->rename('x');    // -> User.rename, User.save
+        $user->boss?->boss?->title();    // -> Entity.title
+        return new Response(plain($user->slug()));    // -> Sluggable.slug, plain
+    }
+    public function names(array $rows): array {
+        $this->repo->each(function (User $user) { $user->title(); });    // -> Entity.title, User, UserRepo.each
+        $long = array_filter($rows, fn (HasLabel $row) => $row->label() !== '');    // -> Admin.label, HasLabel, HasLabel.label, Role.label, User.label, {anonymous}.label
+        $names = array_map($this->describe(...), [new Admin(8)]);    // -> Admin, UserController.describe
+        array_map(strlen(...), $names);
+        return array_map(plain(...), $names);    // -> plain
+    }
+    private function describe(Entity $entity): string {    // -> Entity
+        if ($entity instanceof Admin) $entity->grant();    // -> Admin, Admin.grant
+        if (count([1]) > LIMIT) return banner('x');
+        return $entity->label() . money(5);    // -> Admin.label, HasLabel.label, User.label, money, {anonymous}.label
+    }
+    public function events(): void {
+        $event = $this->repo->add(new Admin(1));    // -> Admin, UserRepo.add
+        $event->name();    // -> src/Store/Event.php#Event.name
+        $event = new UserEvent(User::make(2));    // -> Entity.make, User, src/Model/Event.php#Event
+        $event->name();    // -> src/Model/Event.php#Event.name
+        array_map(fn (Role $event) => $event->label(), Role::cases());    // -> Role, Role.label
+        $event->user->rename('y');    // -> User.rename
+    }
+    public function guard(?string $role): string {
+        try {
+            return Role::parse($role ?? 'guest')->label();    // -> Role, Role.label, Role.parse
+        } catch (NotFound $error) {    // -> NotFound
+            $error->getMessage();
+        }
+        return Role::from('guest')->label();    // -> Role, Role.label
+    }
+    public function clock(): string {
+        $time = Support\Clock::shared()->format();    // -> Clock, Clock.format, Clock.shared
+        return $time . Support\Clock::ZONE . Role::Editor->label();    // -> Clock, Role, Role.label
+    }
+}
+-- public/index.php --
+<?php
+require __DIR__ . '/../vendor/autoload.php';
+
+use App\Http\UserController;
+use App\Model\{Entity, User};
+use App\Store\UserRepo;
+
+$repo = new UserRepo(new \App\Store\Cache());    // -> Cache, UserRepo
+$repo->add(new User(3));    // -> User, UserRepo.add
+$page = new UserController($repo, new Lib\Cache());    // -> UserController
+$page->show(1)->save();    // -> UserController.show
+$guest = new class(7) extends Entity {    // -> Entity
+    public function label(): string { return banner('guest'); }    // -> banner
+};
+$guest->title();    // -> Entity.title
+$find = fn (int $id): User => $repo->find($id);    // -> User, UserRepo.find
+$find(1)->title();    // -> Entity.title, find
+$all = [new User(4), new User(5)];    // -> User
+foreach ($all as $one) $one->rename('z');    // -> User.rename
+$app = new Lib\Container();
+$app->bind(UserRepo::class, fn () => $repo);    // -> UserRepo
+-- src/Shop/Sink.php --
+<?php
+namespace App\Shop;
+
+use Lib\Outside;
+use function Lib\helper as aid;
+
+function h(): Sink { return new Sink(); }    // -> Sink
+
+class Sink { public function write($text) {} }
+class Part { public ?Sink $sink = null; public function go(): int { return 1; } }    // -> Sink
+interface Shape { public function area(): float; }
+
+trait Logs {
+    public function log(string $text): static { $this->area(); $this->nowhere(); return $this; }    // -> Shelf.area
+    public function code() { return static::class; }
+}
+
+class Base {
+    public function code() {}
+    public function hid() {}
+    public static function d(): static { return new static(); }    // -> Base
+    public function me() { return $this; }
+}
+-- src/Shop/Shelf.php --
+<?php
+namespace App\Shop;
+
+/** @property-read Part $magic */
+class Shelf extends Base implements Shape {    // -> Base, Shape
+    use Logs { code as protected plainCode; Logs::log as note; }    // -> Logs
+
+    private $sink;
+    private $part;
+    /** @var array<string, Sink> */
+    private array $all = [];
+    private array $made = [];
+
+    /** @param Sink $sink where it goes */
+    public function __construct($sink, Part $part, private readonly ?Sink $own = null) {    // -> Part, Sink
+        $this->sink = $sink;
+        $this->part = $part;
+        $this->made[] = $part;
+    }
+    public function area(): float { return 1; }
+
+    public function run(Part $part, Shape ...$shapes) {    // -> Part, Shape
+        $this->sink->write(1);    // -> Sink.write
+        $this->code();    // -> Logs.code
+        $this->plainCode();    // -> Logs.code
+        $this->note('x');    // -> Logs.log
+        $this->log('x')->hid();    // -> Base.hid, Logs.log
+        $this->part->sink?->write(2);    // -> Sink.write
+        $this->own?->write(3);    // -> Sink.write
+        $this->magic->go();    // -> Part.go
+        $this->all['x']->write(4);    // -> Sink.write
+        foreach ($this->all as $key => $one) $one->write($key);    // -> Sink.write
+        foreach ($this->made as $one) $one->go();    // -> Part.go
+        foreach ($shapes as $shape) $shape->area();    // -> Shape.area, Shelf.area
+        Shelf::d()->area();    // -> Base.d, Shelf, Shelf.area
+        $this->me()->area();    // -> Base.me, Shelf.area
+        return $part;
+    }
+    public function names(Part $part) {    // -> Part
+        \Lib\h();
+        aid();
+        h();    // -> h
+        \App\Shop\h()->write(1);    // -> Sink.write, h
+        namespace\h();    // -> h
+        Outside::h();
+        (new Outside())->write(1);
+        $inside = new class($this->sink) extends Base {    // -> Base
+            public function twice() { $this->hid(); }    // -> Base.hid
+        };
+        $inside->hid();    // -> Base.hid
+        array_map([$this, 'area'], [self::class, 'd']);    // -> Base.d, Shelf.area
+        $short = fn () => $part->go();    // -> Part.go
+        $long = function () use ($part) { $part->go(); };    // -> Part.go
+        $blind = function () { $part->go(); };
+        $short();    // -> Shelf.names.short
+    }
+    public function lists() {
+        [$first, [, $second]] = [new Part(), [1, $this->own]];    // -> Part
+        $first->go();    // -> Part.go
+        $second->write(1);    // -> Sink.write
+        ['key' => $third] = $this->all;
+        $third->write(1);    // -> Sink.write
+        array_map(fn ($one) => $one->go(), $this->made);    // -> Part.go
+        usort($this->made, function ($a, $b) { return $a->go() <=> $b->go(); });    // -> Part.go
+        foreach (array_filter($this->made) as $one) $one->go();    // -> Part.go
+        end($this->made)->go();    // -> Part.go
+        (clone $this->part)->go();    // -> Part.go
+    }
+}
+-- src/Shop/tests.php --
+<?php
+namespace App\Shop;
+
+class Oops extends \Exception { public function tell() {} }
+
+function known($value, Base $base) {    // -> Base
+    if ($value instanceof Shelf && $value->area()) {    // -> Shelf, Shelf.area
+        $value->lists();    // -> Shelf.lists
+    }
+    if ($base instanceof Shape) {    // -> Shape
+        $base->area();    // -> Shape.area, Shelf.area
+        $base->hid();    // -> Base.hid
+    }
+    if (!$value instanceof Part) return;    // -> Part
+    $value->go();    // -> Part.go
+    if ($value->sink instanceof Sink) $value->sink->write(1);    // -> Sink, Sink.write
+    (new Shelf(1, $value))->run($value)->go();    // -> Part.go, Shelf, Shelf.run
+    /** @var Sink $found */
+    $found = unknown();
+    $found->write(1);    // -> Sink.write
+    try { $value->go(); } catch (Outside | Oops $error) { $error->tell(); }    // -> Oops, Oops.tell, Part.go
+    assert($checked instanceof Sink);    // -> Sink
+    $checked->write(1);    // -> Sink.write
+    if ($value->go()) {    // -> Part.go
+        assert($base instanceof Shape);    // -> Shape
+        $base->area();    // -> Shape.area, Shelf.area
+    }
+    $base->area();    // -> Shelf.area
+    static $memo;
+    $memo ??= new Sink();    // -> Sink
+    $memo->write(1);    // -> Sink.write
+    $either = $value ?? new Sink();    // -> Sink
+    match (true) {
+        $either instanceof Sink => $either->write(1),    // -> Sink, Sink.write
+        default => null,
+    };
+    echo "a {$found->write(1)} b";    // -> Sink.write
+}
+-- src/two.php --
+<?php
+namespace One { class Page { function open() {} } function make() { return new Page(); } }    // -> Page
+namespace Two {
+    use One\Page as Other;
+    class Page { function open() {} }
+    function make() { \One\make()->open(); }    // -> Page.open, make
+    (new Page())->open();    // -> Page.open~2, Page~2
+    (new Other())->open();    // -> Page, Page.open
+}
+-- src/Shop/One.php --
+<?php
+namespace App\Shop;
+
+class One {
+    private static $instance;
+    private $sink;
+    public static function get() { return self::$instance ??= new self(); }    // -> One
+    public static function old() {
+        if (static::$instance === null) static::$instance = new static();    // -> One
+        return static::$instance;
+    }
+    public function sink() {
+        $this->sink ??= new Sink();    // -> Sink
+        return $this->sink;
+    }
+}
+One::get()->sink()->write(1);    // -> One, One.get, One.sink, Sink.write
+One::old()->sink();    // -> One, One.old, One.sink

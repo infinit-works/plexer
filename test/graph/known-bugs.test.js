@@ -60,7 +60,7 @@ describe('calls to external packages', () => {
         assert.deepEqual(await targets({ ...PY_GET, ...pyMain('requests') }, 'app/main.py#run', 'calls'), []);
     });
 
-    test('php: an external function does not link to a repo function', { todo: 'A function imported from an external PHP namespace links to an unrelated repo function of the same name.' }, async () => {
+    test('php: an external function does not link to a repo function', async () => {
         assert.deepEqual(await targets({ ...PHP_FN, ...phpMain('GuzzleHttp') }, 'app/main.php#run', 'calls'), []);
     });
 

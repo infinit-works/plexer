@@ -36,7 +36,10 @@
     { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "build", "owner": "CacheBuilder" }, "callSiteLines": [6] },
     { "relation": "calls", "source": { "path": "src/Runner.php", "name": "fn", "owner": "runPipeline" }, "target": { "path": "src/Boot.php", "name": "bootHelper" }, "callSiteLines": [7] },
     { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/Contracts.php", "name": "put", "owner": "CacheDriver" }, "callSiteLines": [9] },
-    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "put", "owner": "RedisCache" }, "callSiteLines": [6, 9] }
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "put", "owner": "RedisCache" }, "callSiteLines": [6, 9] },
+    { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/Runner.php", "name": "fn" } },
+    { "relation": "references", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/Contracts.php", "name": "CacheDriver" } },
+    { "relation": "references", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/RedisCache.php", "name": "CacheBuilder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/Runner.php", "name": "runPipeline" }, "target": { "path": "src/DecoyCache.php", "name": "put", "owner": "DecoyCache" }, "reason": "unrelated DecoyCache->put must not link" },
