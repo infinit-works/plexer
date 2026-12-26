@@ -301,7 +301,7 @@ class Collector extends Terms {
 
     named(name, scope, position, isType, isCall) {
         const binding = this.lookup(name, scope, position), value = this.meaning(name, binding, scope, isType, isCall);
-        return this.language.implicitSelf ? this.first([...this.implicit(name, scope, binding, position), value]) : value;
+        return this.language.implicitSelf ? this.first([...this.implicit(name, scope, binding, position), value], isType) : value;
     }
 
     meaning(name, binding, scope, isType, isCall) {

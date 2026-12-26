@@ -100,7 +100,7 @@ export class Evaluator {
             case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
             case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
             case "with": return this.with(of(a), b.map(of));
-            case "first": return this.firstOf(a.map(of));
+            case "first": return b ? this.firstType(a.map(of)) : this.firstOf(a.map(of));
             case "any": return this.anyOf(a.map(of));
             case "parameter": return each(a, (value) => this.parameter(value, b, c));
             case "module": return this.index.module(this, file, a, b);
@@ -123,6 +123,12 @@ export class Evaluator {
         if (fits(value.node)) return value;
         const node = this.index.variants(value.node).find(fits);
         return node ? { node } : value;
+    }
+
+    /** The same for a name in the place of a type, which is no member with the name of its type: `Tag Tag { get; }`. */
+    firstType(values) {
+        const types = values.filter((value) => value && !value.isInstance && (!value.node || isClass(value.node)));
+        return types.find((type) => !type.isOutside) ?? types.at(-1) ?? null;
     }
 
     firstOf(values) { return values.find((v) => v && !v.isOutside) ?? values.find((v) => v) ?? null; }

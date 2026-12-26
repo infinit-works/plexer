@@ -15,7 +15,7 @@
  *   ["at", of, position]        a value of a tuple
  *   ["with", of, [types]]       a type or function with type arguments
  *   ["promise", of]             a promise of the type; ["awaited", of] is what it gives
- *   ["first", [terms]]          the first term that leads somewhere
+ *   ["first", [terms], isType]  the first term that leads somewhere, or the first that leads to a type
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there
  *   ["module", path, isDefault] another file, or what it exports as a whole: `require("./a")`
@@ -60,11 +60,11 @@ export class Terms {
     function(params, result) { return this.add(["function", params, result]); }
     object(members) { return this.add(["object", Object.fromEntries(members)]); }
 
-    first(terms) { return this.choice("first", terms); }
+    first(terms, isType) { return isType ? this.choice("first", terms, 1) : this.choice("first", terms); }
     any(terms) { return this.choice("any", terms); }
 
-    choice(op, terms) {
+    choice(op, terms, ...rest) {
         const known = [...new Set(terms.filter((t) => t != null))];
-        return known.length > 1 ? this.add([op, known]) : known[0] ?? null;
+        return known.length > 1 ? this.add([op, known, ...rest]) : known[0] ?? null;
     }
 }
