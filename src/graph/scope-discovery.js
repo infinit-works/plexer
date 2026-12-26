@@ -299,6 +299,6 @@ export function discoverWorkspaceChildren(root, contextDir) {
             throw err;
     }
     return entries
-        .filter((e) => e.isDirectory() && !shouldSkipDir(e.name, includes) && existsSync(join(absRoot, e.name, ".git")))
+        .filter((e) => e.isDirectory() && !shouldSkipDir(absRoot, e.name, includes) && existsSync(join(absRoot, e.name, ".git")))
         .map((e) => e.name);
 }

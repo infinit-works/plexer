@@ -172,7 +172,7 @@ function collectWalkedDirs(rootDir, outDir) {
             const rel = relPosix(absRoot, full);
             if (!rel || rel === "." || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\")) continue;
             const relPosixStr = toPosixPath(rel);
-            const mode = dirVisitMode(relPosixStr, item.name, includeDirs, parentMode);
+            const mode = dirVisitMode(absRoot, relPosixStr, item.name, includeDirs, parentMode);
             if (mode === "skip" || isGitignored(relPosixStr, true)) continue;
             dirSet.add(rel);
             walk(full, mode);
@@ -370,7 +370,7 @@ function detectChangedFingerprintDirs(plan, fp, absRoot) {
     return { changedDirs, nextDirs };
 }
 
-function scanSingleChangedDir(cd, fp, absOut, extSet, onlyDirs, isGitignored, includeDirs) {
+function scanSingleChangedDir(absRoot, cd, fp, absOut, extSet, onlyDirs, isGitignored, includeDirs) {
     let entries;
     try { entries = readdirSync(cd.absDir, { withFileTypes: true }); } catch { return null; }
     let docsDirTouched = cd.relDir === "." || cd.relDir === "docs" || cd.relDir.startsWith("docs/");
@@ -379,7 +379,7 @@ function scanSingleChangedDir(cd, fp, absOut, extSet, onlyDirs, isGitignored, in
     for (const item of entries) {
         const relPath = cd.relDir === "." ? item.name : `${cd.relDir}/${item.name}`;
         if (item.isDirectory()) {
-            if (relPath in fp.dirs || join(cd.absDir, item.name) === absOut || dirVisitMode(relPath, item.name, includeDirs) === "skip" || isGitignored(relPath, true)) continue;
+            if (relPath in fp.dirs || join(cd.absDir, item.name) === absOut || dirVisitMode(absRoot, relPath, item.name, includeDirs) === "skip" || isGitignored(relPath, true)) continue;
             return null;
         }
         if (!item.isFile()) continue;
@@ -522,7 +522,7 @@ function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
     let artifactsTouched = false;
     for (const cd of changedDirs) {
         changedDirNames.add(cd.relDir);
-        const res = scanSingleChangedDir(cd, fp, absOut, extSet, onlyDirs, isGitignored, includeDirs);
+        const res = scanSingleChangedDir(absRoot, cd, fp, absOut, extSet, onlyDirs, isGitignored, includeDirs);
         if (!res) return null;
         if (res.docsDirTouched) docsDirTouched = true;
         if (res.artifactsTouched) artifactsTouched = true;
@@ -531,6 +531,7 @@ function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
     const state = { seen: new Set(), seenDrift: new Set(), drift, sourceStats: [], heals: createHealBuckets(canHeal, fp) };
     probeChangedDirFiles(plan.fileItems, changedDirNames, scannedByDir, state);
     state.metaClean = checkAllMetaSnapshots(absRoot, fp, drift, state.seenDrift, state.heals);
+    if (drift.removed.some((rel) => isResolverConfigFilename(basename(rel)))) return null; // A folder `build` beside it can be code now.
     checkUntrackedMetaEntries(absRoot, outDir, fp, state, { configs: false, docs: docsDirTouched, artifacts: artifactsTouched });
     drift.changed.sort(); drift.added.sort(); drift.removed.sort();
     attachDriftMetaProps(drift, {

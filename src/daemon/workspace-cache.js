@@ -61,12 +61,7 @@ export function collectWatchedDirsFromGraph(absRoot, graph, outDir = null, maxDi
         const cmpDir = normCmp(absDir);
         if (cmpDir === normCmp(defaultOut) || cmpDir.startsWith(defaultOutPrefix)) return;
         if (cmpDir !== normCmp(root) && !cmpDir.startsWith(rootPrefix)) return;
-        if (relPosix && relPosix !== ".") {
-            const segs = relPosix.split("/").filter(Boolean);
-            for (const seg of segs) {
-                if (seg === ".." || seg === ".plexer" || shouldSkipDir(seg, includeDirs)) return;
-            }
-        }
+        if (shouldSkipDir(root, relPosix, includeDirs)) return;
         if (tryStatSync(absDir)?.isDirectory()) dirs.add(absDir);
     };
 
@@ -141,7 +136,7 @@ export function createWorkspaceWatcher(opts = {}) {
         const absTarget = join(watchedDir, name);
         const cmpTarget = normCmp(absTarget);
         if (cmpTarget === entry.defaultOutDirCmp || cmpTarget.startsWith(entry.outDirPrefix)) return true;
-        if (shouldSkipDir(name, entry.includeDirs)) {
+        if (shouldSkipDir(entry.absRoot, toPosixPath(relative(entry.absRoot, absTarget)), entry.includeDirs)) {
             const st = tryStatSync(absTarget);
             if (!st || st.isDirectory()) return true;
         }
@@ -155,10 +150,7 @@ export function createWorkspaceWatcher(opts = {}) {
         if (cmpDir.startsWith(entry.gitDirPrefix)) return false;
         const relPosix = toPosixPath(relative(entry.absRoot, absDir));
         if (!relPosix || relPosix === ".." || relPosix.startsWith("../") || relPosix.startsWith("..\\")) return false;
-        for (const seg of relPosix.split("/").filter(Boolean)) {
-            if (seg === ".." || seg === ".plexer" || VCS_DIRS.has(seg) || shouldSkipDir(seg, entry.includeDirs)) return false;
-        }
-        return Boolean(tryLstatSync(absDir)?.isDirectory());
+        return !shouldSkipDir(entry.absRoot, relPosix, entry.includeDirs) && Boolean(tryLstatSync(absDir)?.isDirectory());
     }
 
     function attachSourceDirWatcher(entry, dir) {
@@ -191,9 +183,7 @@ export function createWorkspaceWatcher(opts = {}) {
             let children;
             try { children = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
             for (const child of children) {
-                if (!child.isDirectory()) continue;
-                if (child.name === ".plexer" || VCS_DIRS.has(child.name) || shouldSkipDir(child.name, entry.includeDirs)) continue;
-                queue.push(join(dir, child.name));
+                if (child.isDirectory()) queue.push(join(dir, child.name));
             }
         }
     }
@@ -282,8 +272,6 @@ export function createWorkspaceWatcher(opts = {}) {
         const gitDir = resolveGitDirPath(entry.absRoot);
         if (!gitDir) return true;
         try {
-        const exclude = resolveGitExcludePath(entry.absRoot);
-        if (exclude && !attachGitRefDirTree(entry, dirname(exclude))) return false;
             const watcher = unrefHandle(watchFn(gitDir, { persistent: false }, (ev, fn) => handleGitEvent(entry, false, gitDir, ev, fn)));
             watcher?.on?.("error", () => degradeToFallback(entry));
             entry.gitWatchers.push(watcher);
@@ -294,6 +282,8 @@ export function createWorkspaceWatcher(opts = {}) {
         }
         const refsHeads = join(gitDir, "refs", "heads");
         if (tryStatSync(refsHeads)?.isDirectory() && !attachGitRefDirTree(entry, refsHeads)) return false;
+        const exclude = resolveGitExcludePath(entry.absRoot);
+        if (exclude && !attachGitRefDirTree(entry, dirname(exclude))) return false;
         const logsDir = join(gitDir, "logs");
         if (tryStatSync(logsDir)?.isDirectory() && entry.gitWatchedDirs.size < MAX_GIT_REF_DIRS) {
             try {
