@@ -671,19 +671,18 @@ function commitPartOfGraph(ctx, write, { dirtyPaths, markdownDocs, docsDigest, a
     });
 }
 
-/** After an edit of files, with the same settings and docs. Null when it can matter to the whole project. */
+/** After an edit inside of definitions, with the same settings and docs. Null when it can matter to other files. */
 function runEditBuild(ctx) {
     const { root, outDir, sqliteStore, extraction, clean, dirtyPaths, manifestMounts, dbMeta, statUpdates } = ctx, seen = readFingerprint(outDir);
     if (!seen || !dbMeta.searchReady) return null;
     stampDependencyNodes(extraction.nodes, manifestMounts);
-    const hasSameScopes = (nodes, { discoveredScopes, scopes }) => isSameScopes(applyMinSubstanceGuard(discoveredScopes, nodes), scopes);
-    const update = findUpdate({ root, store: sqliteStore, edited: new Map(Object.entries(extraction.entries)), clean, artifacts: Object.keys({ ...seen.docs, ...seen.artifacts }), hasSameScopes });
-    lap("link what the edit can affect");
+    const update = findUpdate({ root, store: sqliteStore, edited: new Map(Object.entries(extraction.entries)), clean });
+    lap("link the edited files");
     if (!update) return null;
     const { outsideNames, ...part } = update;
     const built = commitPartOfGraph(ctx, (store) => {
         setSqliteMetaMany(store, { outside_names: JSON.stringify(outsideNames) });
-        return replaceCodeInSqlite(store, { paths: dirtyPaths, relations: CODE_RELATIONS, ...part });
+        return replaceCodeInSqlite(store, { relations: CODE_RELATIONS, ...part });
     }, { dirtyPaths, docsDigest: dbMeta.docsHash, artifactsDigest: dbMeta.artifactsHash });
     lap("write the changes");
     const changed = [...Object.entries(extraction.entries).map(([rel, entry]) => ({ rel, ...entry })), ...statUpdates];

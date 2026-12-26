@@ -194,6 +194,12 @@ class Repository {
         this.partsOf.set(node, parts);
     }
 
+    /** The definitions with the name of one that is not inside of a class, in the same namespace. */
+    inSameSpace({ id, path }) {
+        const suffix = id.slice(path.length + 1), [space] = Object.entries(this.file(path).namespaces ?? {}).find(([, suffixes]) => suffixes.includes(suffix)) ?? [];
+        return this.byFullName.get([space, suffix.replace(/~\d+$/, "")].filter(Boolean).join("."));
+    }
+
     /** The definitions with the same full name, or with the same name in the same place. */
     alike(node) { return this.byFullName.get(this.fullNames.get(node)) ?? this.variants(node); }
 
@@ -641,7 +647,10 @@ class Repository {
         return node.kind === "file" || Boolean(file?.language.isModuleTree) && file.defs[node.id.slice(node.path.length + 1)]?.alias === undefined;
     }
 
-    inModule(evaluator, { id, path }, name, seen) { return this.exported(evaluator, this.file(path), name, seen, id.slice(path.length + 1)); }
+    inModule(evaluator, { id, path }, name, seen) {
+        const file = this.file(path); // none for a component without a script
+        return file ? this.exported(evaluator, file, name, seen, id.slice(path.length + 1)) : null;
+    }
 
     /** What `name` is when another file reads it from `file`, or from a module inside it. */
     exported(evaluator, file, name, seen = new Set(), module = "") {

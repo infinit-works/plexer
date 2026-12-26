@@ -717,12 +717,14 @@ function commitUpdate(store) {
     return { ...counts, version: commitGraphMetaVersion(store, { ...readGraphMetaFromSqlite(store), nodeCount, edgeCount }) };
 }
 
-/** Replaces the definitions of the files `paths`, and all links with these relations that start in one of `files`. */
-export function replaceCodeInSqlite(store, { paths, files, relations, nodes, edges }) {
+/** Replaces the definitions of some files, and all links with these relations that start in them. */
+export function replaceCodeInSqlite(store, { files, relations, nodes, edges }) {
     const removeNodes = prepareStmt(store, "DELETE FROM graph_nodes WHERE path = ?");
     const removeEdges = prepareStmt(store, `DELETE FROM graph_edges WHERE (source = ? OR (source >= ? || '#' AND source < ? || '$')) AND relation IN (${placeholders(relations)})`);
-    for (const path of paths) removeNodes.run(path);
-    for (const path of files) removeEdges.run(path, path, path, ...relations);
+    for (const path of files) {
+        removeNodes.run(path);
+        removeEdges.run(path, path, path, ...relations);
+    }
     insertInto(store, nodes, edges);
     return commitUpdate(store);
 }

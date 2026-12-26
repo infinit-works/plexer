@@ -13,7 +13,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { readPairs, readSearchDocs } from "../../src/ask/search-index.js";
 import { closeSqliteStores, getSqliteMeta, openSqliteStore, queryAstShingles, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
-import { readResolveOptions } from "../../src/graph/extract-cache.js";
+import { readResolveOptions, writeResolveOptions } from "../../src/graph/extract-cache.js";
 import { readFixture } from "../helpers/fixture.js";
 import { damaged, randomNumbers, readProjects } from "../helpers/uses.js";
 
@@ -58,6 +58,11 @@ const EDITS = {
         lines.splice(random(lines.length), 1 + random(12));
         return { [path]: lines.join("\n") };
     },
+    /** Mostly one more statement inside a function, which others do not see. */
+    repeatLine(files, path, random) {
+        const lines = files.get(path).split("\n"), i = random(lines.length);
+        return { [path]: lines.toSpliced(i, 0, lines[i]).join("\n") };
+    },
     addLine: (files, path, random) => ({ [path]: `${files.get(path)}\n${pick(files.get(path).split("\n"), random)}\n` }),
     empty: (files, path) => ({ [path]: "\n" }),
     remove: (files, path) => (files.size > 1 ? { [path]: null } : {}),
@@ -94,6 +99,18 @@ async function index(root, update = buildGraph) {
     return [...facts, ...SETTINGS.map((key) => ({ [key]: getSqliteMeta(store, key) }))].map((fact) => JSON.stringify(fact).replaceAll(root, "")).sort();
 }
 
+/** Updates an index, and says whether it linked only the edited files. All others store the options again, without the mark. */
+async function updated(root) {
+    const store = () => openSqliteStore(join(root, "plexer"), { create: false });
+    writeResolveOptions(store(), { ...readResolveOptions(store(), root), isMarked: true });
+    await ensureFreshGraph(root, { graphOnly: true });
+    const { isMarked, ...options } = readResolveOptions(store(), root);
+    if (isMarked) writeResolveOptions(store(), options);
+    return { facts: await index(root, () => {}), isPart: Boolean(isMarked) };
+}
+
+let parts = 0;
+
 const linkedFiles = { name: "links to docs and settings", files: new Map(Object.entries(readFixture("linked-files"))) };
 /** Luau has its own linker, also for `.lua` files in a Luau project. The TypeScript has some of the same names. */
 const luau = {
@@ -117,34 +134,87 @@ for (const [i, { name, files: original }] of [...readProjects(), linkedFiles, lu
         write(root, Object.fromEntries(files));
         await index(root);
         for (let round = 0; round < ROUNDS; round++) {
-            const kind = pick(Object.keys(EDITS), random), path = pick([...files.keys()], random);
+            const kind = random(3) ? pick(Object.keys(EDITS), random) : "repeatLine", path = pick([...files.keys()], random);
             // Going back to the first text brings back what the last edits removed.
             const undo = round % 4 === 3, change = undo ? Object.fromEntries([...files.keys(), ...original.keys()].map((one) => [one, original.get(one) ?? null])) : EDITS[kind](files, path, random);
             write(root, change);
             files = new Map([...new Map([...files, ...Object.entries(change)])].filter(([, text]) => text !== null));
             const fresh = mkdtempSync(join(parent, "new-"));
             write(fresh, Object.fromEntries(files));
-            const updated = await index(root, ensureFreshGraph), built = await index(fresh);
+            const { facts, isPart } = await updated(root), built = await index(fresh);
+            if (isPart) parts++;
             closeSqliteStores();
             rmSync(fresh, { recursive: true, force: true });
-            const has = new Set(updated), wants = new Set(built);
-            assert.deepEqual({ missing: built.filter((row) => !has.has(row)), extra: updated.filter((row) => !wants.has(row)) }, { missing: [], extra: [] }, `round ${round}: ${undo ? "undo all" : `${kind} ${path}`}`);
+            const has = new Set(facts), wants = new Set(built);
+            assert.deepEqual({ missing: built.filter((row) => !has.has(row)), extra: facts.filter((row) => !wants.has(row)) }, { missing: [], extra: [] }, `round ${round}: ${undo ? "undo all" : `${kind} ${path}`}`);
         }
         rmSync(root, { recursive: true, force: true });
     });
 }
 
-test("an edit matters to who uses the edited definition through another one in its file", async () => {
-    const root = mkdtempSync(join(parent, "chain-")), store = (type) => `import { Cart, Order } from "./types";\nfunction inner() { return new ${type}(); }\nexport function make() { return inner(); }\n`;
-    const types = "export class Cart { total() { return 1; } }\nexport class Order { total() { return 2; } }\n", user = "import { make } from \"./store\";\nexport const sum = make().total();\n";
-    const others = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`src/other${i}.ts`, `export const other${i} = ${i};\n`]));
-    const linked = async () => (await index(root, ensureFreshGraph)).filter((row) => row.includes('"relation":"calls"') && row.includes("user.ts") && row.includes("total"));
-    write(root, { "src/types.ts": types, "src/store.ts": store("Cart"), "src/user.ts": user, ...others });
-    await index(root);
-    write(root, { "src/store.ts": store("Order") });
-    const rows = await linked();
-    assert.equal(rows.length, 1);
-    assert.match(rows[0], /types\.ts#Order\.total/);
+test("many of these edits linked only the edited files", () => assert.ok(parts > ROUNDS * 10, `only ${parts} did`));
+
+const PY_TYPES = { "goods.py": "class Cart:\n    def total(self):\n        return 1\nclass Order:\n    def total(self):\n        return 2\n" };
+const TS_TYPES = { "goods.ts": "export class Cart { total() { return 1; } }\nexport class Order { total() { return 2; } }\n" };
+const OTHERS = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`others/n${i}.ts`, `export const n${i} = ${i};\n`]));
+const JS_TYPES = "class Cart { total() { return 1; } }\nclass Order { total() { return 2; } }\n";
+/** Edits of files, as `[files, edit, another edit]`, that change what other files mean, or that others say something about. */
+const FAR = {
+    "through another definition of the same file": [
+        { ...TS_TYPES, "store.ts": "import { Cart, Order } from \"./goods\";\nfunction inner() { return new Cart(); }\nexport function make() { return inner(); }\n", "user.ts": "import { make } from \"./store\";\nexport const sum = make().total();\n" },
+        { "store.ts": "import { Cart, Order } from \"./goods\";\nfunction inner() { return new Order(); }\nexport function make() { return inner(); }\n" },
+    ],
+    "through a member that nobody names": [
+        { ...PY_TYPES, "store.py": "from goods import Cart, Order\ndef inner():\n    return Cart()\nclass Shelf:\n    def __getitem__(self, i):\n        return inner()\n", "user.py": "from store import Shelf\ndef use(s: Shelf):\n    return s[0].total()\n" },
+        { "store.py": "from goods import Cart, Order\ndef inner():\n    return Order()\nclass Shelf:\n    def __getitem__(self, i):\n        return inner()\n" },
+    ],
+    "what a file exports as a whole": [
+        { "a.js": `${JS_TYPES}module.exports = new Cart();\n`, "b.js": "export { default as cart } from \"./a\";\n", "c.js": "import { cart } from \"./b\";\nexport const x = cart.total();\n" },
+        { "a.js": `${JS_TYPES}module.exports = new Order();\n` },
+    ],
+    "one of two imports": [
+        { ...PY_TYPES, "fast.py": "from goods import Cart, Order\ndef quick():\n    return Cart()\n", "slow.py": "from goods import Cart\ndef plain():\n    return Cart()\n", "user.py": "try:\n    from fast import quick as run\nexcept ImportError:\n    from slow import plain as run\nrun().total()\n" },
+        { "fast.py": "from goods import Cart, Order\ndef quick():\n    return Order()\n" }, { "fast.py": "from goods import Cart, Order\ndef quick2():\n    return Order()\n" },
+    ],
+    "a comment about a name that another file has too": [
+        { "a.ts": "/** @see helper */\nexport function helper() { return 1; }\n", "b.ts": "export function helper() { return 1; }\n" }, { "a.ts": "/** @see helper */\nexport function other() { return 1; }\n" },
+    ],
+    "a comment in one edited file about a name in another": [
+        { "a.ts": "/** @see helper */\nexport const a = 1;\n", "b.ts": "export function helper() { return 1; }\n" }, { "a.ts": "/** @see helper */\nexport const a = 2;\n", "b.ts": "export function helper2() { return 1; }\n" },
+    ],
+    "a class for a table": [{ "db/schema.sql": "CREATE TABLE categories (id INT);\n", "a.ts": "export class CategoryRepository { find() { return 1; } }\n" }, { "a.ts": "export class Thing { find() { return 1; } }\n" }],
+    "imports on other lines": [{ "x.css": "a{}\n", "a.ts": "import \"./x.css\";\nexport const a = 1;\n" }, { "a.ts": "\nimport \"./x.css\";\nexport const a = 1;\n" }],
+    "static members in a small file": [{ "q.js": "export class Q { static make() {} static limit = 5; }\n" }, { "q.js": "export class Q {  static make() {} static limit = 5; }\n" }, { "q.js": "export class Q {  static make() {} static limit = 6; }\n" }],
+    "a default argument in a header that the file does not include": [
+        { "core.h": "namespace garage {\nstruct Wheel { int w; };\nint helper(int a, int b = 2);\nint helper(const Wheel& w);\n}\n", "core.cpp": "#include \"core.h\"\nnamespace garage {\nint twice() { return helper(1); }\nint helper(int a, int b) { return a; }\nint helper(const Wheel& w) { return 1; }\n}\n", "use.cpp": "int use_it() {\n    return garage::helper(1);\n}\n" },
+        { "use.cpp": "int use_it() {\n    int x = 1;\n    return garage::helper(1);\n}\n" },
+    ],
+};
+
+for (const [name, [first, ...changes]] of Object.entries(FAR)) {
+    test(`an update sees ${name}`, async () => {
+        const root = mkdtempSync(join(parent, "far-")), files = { ...OTHERS, ...first };
+        write(root, files);
+        await index(root);
+        for (const change of changes) {
+            const fresh = mkdtempSync(join(parent, "new-"));
+            write(root, change);
+            write(fresh, Object.assign(files, change));
+            assert.deepEqual((await updated(root)).facts, await index(fresh));
+            closeSqliteStores();
+        }
+    });
+}
+
+test("a statement inside a function links only that file, in each language", async () => {
+    const body = { "a.ts": "export function a() {\n    b();\n}\nfunction b() {}\n", "a.py": "def a():\n    b()\ndef b():\n    pass\n", "a.go": "package a\n\nfunc A() {\n\tb()\n}\nfunc b() {}\n", "a.rs": "pub fn a() {\n    b();\n}\nfn b() {}\n", "a.cpp": "int b() { return 1; }\nint a() {\n    b();\n    return 1;\n}\n", "A.java": "class A {\n    void a() {\n        b();\n    }\n    void b() {}\n}\n", "a.rb": "def b\nend\ndef a\n    b()\nend\n", "a.kt": "fun a() {\n    b()\n}\nfun b() {}\n" };
+    for (const [path, text] of Object.entries(body)) {
+        const root = mkdtempSync(join(parent, "inside-"));
+        write(root, { ...OTHERS, [path]: text });
+        await index(root);
+        write(root, { [path]: text.replace(/^( +|\t+)(b\(\);?)$/m, "$1$2\n$1$2") });
+        assert.equal((await updated(root)).isPart, true, path);
+    }
 });
 
 test("Luau files keep their links after a small edit", async () => {
@@ -156,6 +226,13 @@ test("Luau files keep their links after a small edit", async () => {
     assert.deepEqual(calls(await index(root, ensureFreshGraph)), before);
     write(root, { "web/price.ts": luau.files.get("web/price.ts").replaceAll("price", "total") });
     assert.deepEqual(calls(await index(root, ensureFreshGraph)).filter((row) => row.includes(".luau#")), before.filter((row) => row.includes(".luau#")));
+});
+
+test("a component without a script has no members", async () => {
+    const root = mkdtempSync(join(parent, "component-")), files = Object.fromEntries(["svelte", "vue", "astro"].flatMap((ext) => [[`A.${ext}`, "<p>hi</p>\n"], [`${ext}.ts`, `import A from "./A.${ext}";\nexport const c = A.render();\n`]]));
+    write(root, files);
+    const imports = (await index(root)).map((row) => JSON.parse(row)).filter(({ relation }) => relation === "imports");
+    assert.deepEqual(imports.map(({ target }) => target).sort(), ["A.astro", "A.svelte", "A.vue"]);
 });
 
 test("comments in a schema link to nothing, with and without an index", async () => {

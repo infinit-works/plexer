@@ -769,6 +769,12 @@ export class Evaluator {
         return names?.map((name) => find(name, type, receiver) ?? null);
     }
 
+    /** The definitions and declarations with the name of a function, in the same class or namespace. */
+    sameNamed(node) {
+        const owner = this.facts(node)?.home != null ? this.home(node) : this.index.container(node);
+        return (owner ? this.withHome(node.name).get(owner) : this.index.inSameSpace(node)) ?? [];
+    }
+
     /** The definitions of a member, such as its overloads. Those with a body come before mere declarations. */
     ownMembers(owner, name) {
         const known = this.members.get(owner) ?? new Map();

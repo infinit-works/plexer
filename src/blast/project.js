@@ -156,7 +156,8 @@ export class Project {
             const { size, mtimeMs } = statSync(abs);
             if (known?.size === size && known.mtimeMs === mtimeMs) return;
             this.texts.delete(path);
-            this.files.set(path, this.extract(path, this.text(path)));
+            const file = this.extract(path, this.text(path));
+            if (file.nodes) this.files.set(path, file); // Settings and docs have no definitions.
         } catch { this.files.delete(path); }
     }
 

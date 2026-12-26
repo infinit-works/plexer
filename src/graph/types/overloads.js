@@ -23,7 +23,6 @@ const isSame = (type, other) => (type.node ? type.node === other.node : Boolean(
 export class Overloads {
     constructor(evaluator) {
         this.evaluator = evaluator;
-        this.declarations = new Map();
         this.others = new Map();
         this.sameness = new Map();
         this.choices = new Map();
@@ -136,21 +135,21 @@ export class Overloads {
 
     /** The other definitions of the same function: a declaration in C, or in Kotlin the `expect` of an `actual` and what a method overrides. */
     twins(node) {
-        const { evaluator } = this, declaration = this.declarations.get(node), known = declaration ? [declaration] : this.others.get(node);
-        if (known) return known;
+        const { evaluator } = this;
+        if (this.others.has(node)) return this.others.get(node);
         const { index } = evaluator, names = evaluator.facts(node)?.names, owner = names && index.container(node);
         const twins = names ? index.parts(node).filter((one) => one !== node && String(evaluator.facts(one)?.names) === String(names)) : [];
+        if (!node.declaration && index.file(node.path)?.language.headers) {
+            const all = evaluator.sameNamed(node), bodies = all.filter((one) => !one.declaration);
+            twins.push(...all.filter((one) => one.declaration && index.includes(index.file(node.path), one.path) && this.withParametersOf(one, bodies).includes(node)));
+        }
         if (owner) evaluator.inherited({ node: owner, isInstance: true, skipsOwn: true }, (type) => { twins.push(...this.withParametersOf(node, evaluator.membersOf(type, node.name))); });
         this.others.set(node, twins);
         return twins;
     }
 
-    /** Whether a declaration is for one of the definitions. Its default arguments then count for the definition too. */
-    declares(declaration, bodies) {
-        const same = this.withParametersOf(declaration, bodies);
-        for (const node of same) this.declarations.set(node, declaration);
-        return same.length > 0;
-    }
+    /** Whether a declaration is for one of the definitions. */
+    declares(declaration, bodies) { return this.withParametersOf(declaration, bodies).length > 0; }
 
     /** The functions with the same parameters as `node`. Types from outside can have several names, so they only matter for a choice. */
     withParametersOf(node, functions) {

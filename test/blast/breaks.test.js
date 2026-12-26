@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findDiffBreaks } from "../../src/blast/breaks.js";
+import { findBreaks, findDiffBreaks } from "../../src/blast/breaks.js";
 import { changedFiles } from "../../src/blast/diff.js";
 import { Project } from "../../src/blast/project.js";
 import { buildGraph } from "../../src/graph/build.js";
@@ -221,4 +221,10 @@ test("a text that took too long to parse is read again the next time", async () 
     process.env.PLEXER_PARSE_TIMEOUT_MS = "1";
     try { assert.match(read().warning, /timed out/); } finally { delete process.env.PLEXER_PARSE_TIMEOUT_MS; }
     assert.equal(read().warning, undefined);
+});
+
+test("settings and docs that changed in the same prompt do not hide a break", async () => {
+    const root = await projectAfter(() => {}), before = PROJECT["price.ts"], now = before.replace(/\bcost\b/g, "costs");
+    const found = findBreaks(root, "price.ts", before, now, { edited: ["price.ts", "package.json", "notes.md", "gone.ts"] });
+    assert.deepEqual(found.map(describeBreak), ["cost is gone -> buyer.ts:L1, buyer.ts:L3"]);
 });
