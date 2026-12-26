@@ -47,14 +47,3 @@ export function pushHeritageEdge(defs, rawEdges, rel, node, relation, targetName
     const owner = enclosingContainerDef(defs, node.startIndex);
     rawEdges.push({ source: owner ? owner.id : rel, relation, file: rel, name, line: node.startPosition.row + 1 });
 }
-
-export function resolveBreadthNodeBindings(node, ctx, fnTypeA, fnTypeB, collectFn) {
-    let fn = node?.parent;
-    while (fn && fn.type !== fnTypeA && fn.type !== fnTypeB) fn = fn.parent;
-    if (!fn) return null;
-    // The parser wraps a syntax node in a new object on each access. Only its id stays the same.
-    if (ctx.fnBindingsCache.has(fn.id)) return ctx.fnBindingsCache.get(fn.id);
-    const map = collectFn(fn, ctx);
-    ctx.fnBindingsCache.set(fn.id, map);
-    return map;
-}

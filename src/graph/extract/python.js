@@ -3,9 +3,9 @@
  */
 import { emitExtractedDefNode } from "./core.js";
 import { typeAliasName } from "../types/python.js";
-import { sameSyntaxNode } from "./shadow.js";
 import * as H from "./lang-helpers.js";
 
+const KINDS = { class_definition: "class", function_definition: "function" };
 const pyAttrNode = (n) => n.childForFieldName("attribute") ?? n.namedChildren.at(-1);
 const pyImportModNode = (node) => node.childForFieldName("module_name") ?? H.findChild(node, "dotted_name", "relative_import");
 const pyImportSpecifier = (node) => pyImportModNode(node)?.text ?? null;
@@ -22,7 +22,7 @@ function pythonFromImportItems(node) {
     const items = [];
     const modNode = pyImportModNode(node);
     for (const child of node.namedChildren) {
-        if (sameSyntaxNode(child, modNode) || child.type === "wildcard_import") continue;
+        if (child === modNode || child.type === "wildcard_import") continue;
         if (child.type === "aliased_import") {
             const { orig, alias } = pyAliased(child);
             if (orig) items.push({ name: orig, local: alias || orig });
@@ -84,7 +84,7 @@ function describePy(node, ctx) {
         if (inClass) return hasType || isUpper || expr.childForFieldName("right")?.type === "call" ? { name, nameNode: left, kind: "field", headerEnd: expr.endIndex, hashNode: node } : null;
         return hasType || isUpper ? { name, nameNode: left, kind: isUpper ? "constant" : "variable", headerEnd: expr.endIndex, hashNode: node } : null;
     }
-    const mapped = ctx.kinds[node.type];
+    const mapped = KINDS[node.type];
     const name = mapped ? node.childForFieldName("name")?.text : null;
     return name ? { name, kind: mapped === "function" && ctx.enclosingKind === "class" ? "method" : mapped, headerEnd: H.bodyStartOrEnd(node), hashNode: node } : null;
 }
@@ -175,8 +175,7 @@ function emitPyImportEdges(node, ctx, edges) {
 }
 
 export const pythonSpec = H.buildSpec({
-    kinds: { class_definition: "class", function_definition: "function" },
-    callTypes: ["call"],
+    callTypes: new Set(["call"]),
     typeKinds: ["class"],
     importTypes: ["import_statement", "import_from_statement"],
     describe: describePy,

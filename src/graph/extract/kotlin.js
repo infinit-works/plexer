@@ -47,10 +47,6 @@ function describeKotlin(node, ctx) {
 }
 
 export const kotlinSpec = H.buildSpec({
-    kinds: {
-        class_declaration: "class", object_declaration: "class", function_declaration: "function",
-        secondary_constructor: "method", type_alias: "type", property_declaration: "variable",
-    },
     typeKinds: KOTLIN_TYPE_KINDS,
     importTypes: "import_header",
     importSpec: (node) => H.childText(node, "identifier"),

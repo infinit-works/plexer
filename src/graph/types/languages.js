@@ -15,5 +15,5 @@ import { swift } from "./swift.js";
 import { typescript } from "./typescript.js";
 
 export const TYPE_LANGUAGES = {
-    c, cpp, c_sharp: csharp, elixir, go, java, kotlin, php, python, r, ruby, rust, swift, typescript, tsx: typescript, javascript: typescript,
+    c, cpp, c_sharp: csharp, elixir, go, java, kotlin, php, python, r, ruby, rust, swift, typescript, tsx: typescript, javascript: typescript, cuda: cpp,
 };

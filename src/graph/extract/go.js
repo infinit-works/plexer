@@ -3,7 +3,6 @@
  */
 import { contentHash } from "../../util/id.js";
 import { emitExtractedDefNode } from "./core.js";
-import { goReceiverTypeOf } from "./bindings.js";
 import * as H from "./lang-helpers.js";
 
 const goImportSpecifier = (node) =>
@@ -19,6 +18,13 @@ function collectGoImportedPackages(root) {
     });
 }
 
+/** `Store` in `func (s *Store[T]) Get()`. */
+function receiverType(node) {
+    let type = H.findChild(node.childForFieldName("receiver"), "parameter_declaration")?.childForFieldName("type");
+    while (type && type.type !== "type_identifier") type = type.type === "generic_type" ? type.childForFieldName("type") : type.namedChildren.at(-1);
+    return type?.text ?? null;
+}
+
 function describeGo(node, ctx) {
     const t = node.type;
     if (t === "function_declaration" || t === "method_declaration") {
@@ -26,7 +32,7 @@ function describeGo(node, ctx) {
         if (!name) return null;
         const headerEnd = H.bodyStartOrEnd(node);
         if (t === "function_declaration") return { name, kind: "function", headerEnd, hashNode: node };
-        const recv = goReceiverTypeOf(node);
+        const recv = receiverType(node);
         return { name, idName: recv ? `${recv}.${name}` : name, ...(recv ? { owner: recv } : {}), kind: "method", headerEnd, hashNode: node };
     }
     if (t === "type_spec") {
@@ -52,12 +58,9 @@ function describeGo(node, ctx) {
 }
 
 export const goSpec = H.buildSpec({
-    kinds: { function_declaration: "function", method_declaration: "method" },
-    callTypes: ["call_expression"],
     typeKinds: ["struct", "interface", "type"],
     importTypes: "import_spec",
     importSpec: goImportSpecifier,
-    typeParamOpts: { field: "type_parameters", containerType: "type_parameter_list", paramType: "type_parameter_declaration", idType: "identifier", allIds: true },
     describe: describeGo,
     collectImportedSymbols: collectGoImportedPackages,
     handleCustomWalk: (node, ctx, out, edges, minted) => {

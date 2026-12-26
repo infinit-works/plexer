@@ -1387,40 +1387,6 @@ describe("Wave 1 Graph Precision: CHA, Global Fallbacks, Dynamic Loaders, Mount 
         );
     });
 
-    it("Task 1b: gates CHA subtypes by multi-scope workspace reachability", () => {
-        const nodes = [
-            { id: "packages/a/src/iface.ts", path: "packages/a/src/iface.ts", kind: "file", name: "iface.ts", exported: true },
-            { id: "packages/a/src/iface.ts#Runner", path: "packages/a/src/iface.ts", kind: "interface", name: "Runner", exported: true },
-            { id: "packages/a/src/iface.ts#Runner.run", path: "packages/a/src/iface.ts", kind: "method", name: "run", owner: "Runner", exported: true },
-            { id: "packages/a/src/implA.ts", path: "packages/a/src/implA.ts", kind: "file", name: "implA.ts", exported: true },
-            { id: "packages/a/src/implA.ts#ImplA", path: "packages/a/src/implA.ts", kind: "class", name: "ImplA", exported: true },
-            { id: "packages/a/src/implA.ts#ImplA.run", path: "packages/a/src/implA.ts", kind: "method", name: "run", owner: "ImplA", exported: true },
-            { id: "packages/a/src/caller.ts", path: "packages/a/src/caller.ts", kind: "file", name: "caller.ts", exported: true },
-            { id: "packages/a/src/caller.ts#exec", path: "packages/a/src/caller.ts", kind: "function", name: "exec", exported: true },
-            { id: "packages/b/src/implB.ts", path: "packages/b/src/implB.ts", kind: "file", name: "implB.ts", exported: true },
-            { id: "packages/b/src/implB.ts#ImplB", path: "packages/b/src/implB.ts", kind: "class", name: "ImplB", exported: true },
-            { id: "packages/b/src/implB.ts#ImplB.run", path: "packages/b/src/implB.ts", kind: "method", name: "run", owner: "ImplB", exported: true },
-        ];
-        const rawEdges = [
-            { source: "packages/a/src/implA.ts#ImplA", relation: "implements", name: "Runner", file: "packages/a/src/implA.ts" },
-            { source: "packages/b/src/implB.ts#ImplB", relation: "implements", name: "Runner", file: "packages/b/src/implB.ts" },
-            { source: "packages/a/src/caller.ts", relation: "imports", specifier: "./iface", file: "packages/a/src/caller.ts" },
-            { source: "packages/a/src/caller.ts#exec", relation: "calls", name: "run", viaMember: true, recvType: "Runner", file: "packages/a/src/caller.ts" },
-        ];
-        const edges = resolveEdges(nodes, rawEdges, {
-            scopes: [{ prefix: "packages/a" }, { prefix: "packages/b" }],
-        });
-        assert.ok(
-            edges.some((e) => e.source === "packages/a/src/caller.ts#exec" && e.target === "packages/a/src/implA.ts#ImplA.run" && e.confidence === "interface_dispatch"),
-            "same-scope subtype ImplA.run should be dispatched",
-        );
-        assert.equal(
-            edges.some((e) => e.source === "packages/a/src/caller.ts#exec" && e.target === "packages/b/src/implB.ts#ImplB.run"),
-            false,
-            "unrelated-scope subtype ImplB.run must not be dispatched",
-        );
-    });
-
     it("Task 2: restricts cross-file inferred fallbacks to exported same-workspace symbols and blocks src -> bench/test/fixtures", () => {
         const nodes = [
             { id: "src/app.js", path: "src/app.js", kind: "file", name: "app.js", exported: true },

@@ -8,8 +8,6 @@ const IMPORT_EXTS = [
 ];
 const MAX_BARREL_HOPS = 6;
 export const C_EXT = /\.(c|h|cc|cpp|cxx|hpp|hh|hxx|inl|ipp|tpp|ixx|c\+\+|h\+\+|m|mm|cu|cuh)$/i;
-const C_SOURCE_EXT = /\.(c|cc|cpp|cxx|c\+\+|m|mm|cu)$/i;
-const C_HEADER_EXT = /\.(h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i;
 export const PY_EXT = /\.pyi?$/i;
 export const SWIFT_EXT = /\.swift$/i;
 export const BREADTH_IMPORT_EXT = /\.(?:rb|cs|scala|sc|ex|exs|dart|lua|clj|cljc|cljs|bb|nix|sol|ml|mli|zig|sh|bash|zsh|tf|tfvars|hcl|proto|hs|gleam|sql|graphql|gql)$/i;
@@ -48,128 +46,30 @@ export function lookupPerFileNodes(perFileName, file, name) {
     return hits ?? undefined;
 }
 
-function addGoPackageFiles(set, filePath, goFilesByDir, seenDirs = null) {
-    if (!filePath?.endsWith(".go") || !goFilesByDir?.size) return;
-    const dir = posix.dirname(fastPosix(filePath));
-    if (seenDirs) {
-        if (seenDirs.has(dir)) return;
-        seenDirs.add(dir);
-    }
-    for (const pf of goFilesByDir.get(dir) ?? []) {
-        if (!pf.endsWith("_test.go")) set.add(pf);
-    }
-}
-
-function collectDirectImports(rawEdges, resIdx, opts, hasLua = true) {
-    const directImports = new Map();
-    const goDirImports = new Map();
-    const { byId, goFilesByDir, cHeaderImpls, csNamespaceFiles } = resIdx;
-    for (let i = 0; i < rawEdges.length; i++) {
-        const e = rawEdges[i];
-        if (e.relation !== "imports" || !e.specifier || !e.file) continue;
-        if (hasLua && isLuauModeEdge(e, byId)) continue;
+/** The files whose definitions a file can know: those it imports, what they import and re-export, and its own Go package. */
+export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua) {
+    const { byId, goFilesByDir, reexportsByFile } = resIdx, imports = new Map(), known = new Map();
+    // All files of a Go package see the same files.
+    const unitOf = (file) => (file.endsWith(".go") ? posix.dirname(fastPosix(file)) : file);
+    const filesOf = (file) => (file.endsWith(".go") ? goFilesByDir.get(unitOf(file)).filter((one) => !one.endsWith("_test.go")) : [file]);
+    for (const files of goFilesByDir.values()) imports.set(unitOf(files[0]), new Set(filesOf(files[0])));
+    for (const e of rawEdges) {
+        if (e.relation !== "imports" || !e.specifier || !e.file || (hasLua && isLuauModeEdge(e, byId))) continue;
         const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod, e.isRustInclude);
-        if (e.optionalSubmodule && !byId.has(target)) continue;
-        if (!byId.has(target)) continue;
-        const set = ensureMapSet(directImports, e.file);
-        set.add(target);
-        if (goFilesByDir.size && e.file.endsWith(".go")) {
-            ensureMapSet(goDirImports, posix.dirname(fastPosix(e.file))).add(target);
-        }
-        if (C_SOURCE_EXT.test(e.file) && C_HEADER_EXT.test(target) &&
-            posix.basename(e.file, posix.extname(e.file)) === posix.basename(target, posix.extname(target))) {
-            ensureMapSet(cHeaderImpls, target).add(e.file);
-        }
-        if (e.file.endsWith(".cs") && csNamespaceFiles?.has(e.specifier)) {
-            for (const csFile of csNamespaceFiles.get(e.specifier)) set.add(csFile);
-        }
+        if (byId.has(target)) for (const file of filesOf(target)) ensureMapSet(imports, unitOf(e.file)).add(file);
     }
-    // Share one non-test sibling set per Go package directory to avoid O(P^3) expansion.
-    const goPkgSetByDir = new Map();
-    for (const [dir, pkgFiles] of goFilesByDir) {
-        const nonTest = new Set();
-        for (const pf of pkgFiles) if (!pf.endsWith("_test.go")) nonTest.add(pf);
-        const imported = goDirImports.get(dir);
-        if (imported) {
-            const seenDirs = new Set([dir]);
-            for (const t of imported) {
-                nonTest.add(t);
-                addGoPackageFiles(nonTest, t, goFilesByDir, seenDirs);
-            }
+    for (const [unit, direct] of imports) {
+        const all = new Set(direct);
+        let from = [...direct];
+        for (const file of direct) for (const next of imports.get(unitOf(file)) ?? []) all.add(next);
+        for (let hops = 0; hops < MAX_BARREL_HOPS && from.length; hops++) {
+            const next = from.flatMap((file) => (reexportsByFile.get(file) ?? []).map((e) => resolveImportTargetForFile(e.specifier, file, resIdx, opts)));
+            from = [...new Set(next)].filter((file) => byId.has(file) && (!hops || !all.has(file)));
+            for (const file of from) all.add(file);
         }
-        goPkgSetByDir.set(dir, nonTest);
+        known.set(unit, all);
     }
-    return { directImports, goPkgSetByDir };
-}
-
-function expandBarrelImportBfs(directSet, closure, resIdx, opts) {
-    const { byId, goFilesByDir, reexportsByFile, cHeaderImpls } = resIdx;
-    const queue = [], visited = new Set(), seenGoDirs = new Set();
-    for (const imp of directSet) if (reexportsByFile.has(imp)) { queue.push({ path: imp, hops: 0 }); visited.add(imp); }
-    for (let head = 0; head < queue.length; head++) {
-        const { path: cur, hops } = queue[head];
-        if (hops >= MAX_BARREL_HOPS) continue;
-        for (const r of reexportsByFile.get(cur) ?? []) {
-            const next = resolveImportTargetForFile(r.specifier, cur, resIdx, opts);
-            if (!byId.has(next)) continue;
-            closure.add(next);
-            if (goFilesByDir.size) addGoPackageFiles(closure, next, goFilesByDir, seenGoDirs);
-            for (const impl of cHeaderImpls?.get(next) ?? []) closure.add(impl);
-            if (!visited.has(next)) { visited.add(next); queue.push({ path: next, hops: hops + 1 }); }
-        }
-    }
-}
-
-export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua = true) {
-    const { directImports, goPkgSetByDir } = collectDirectImports(rawEdges, resIdx, opts, hasLua);
-    const { goFilesByDir, reexportsByFile, cHeaderImpls } = resIdx;
-    const closureByFile = new Map();
-    const goClosureByDir = new Map();
-    for (const [dir, pkgSet] of goPkgSetByDir) {
-        const closure = new Set(pkgSet);
-        const seenDirs = new Set([dir]);
-        for (const imp of pkgSet) {
-            const oneHop = directImports.get(imp);
-            if (oneHop) {
-                for (const h of oneHop) {
-                    closure.add(h);
-                    if (h.endsWith(".go")) addGoPackageFiles(closure, h, goFilesByDir, seenDirs);
-                }
-            }
-        }
-        goClosureByDir.set(dir, closure);
-    }
-    for (const [dir, pkgFiles] of goFilesByDir) {
-        const shared = goClosureByDir.get(dir);
-        if (!shared?.size) continue;
-        for (const f of pkgFiles) closureByFile.set(f, shared);
-    }
-    for (const [file, directSet] of directImports) {
-        if (file.endsWith(".go") && goClosureByDir.has(posix.dirname(fastPosix(file)))) {
-            const base = goClosureByDir.get(posix.dirname(fastPosix(file)));
-            let needBfs = false;
-            for (const imp of directSet) if (reexportsByFile.has(imp)) { needBfs = true; break; }
-            if (!needBfs) { closureByFile.set(file, base); continue; }
-            const closure = new Set(base);
-            expandBarrelImportBfs(directSet, closure, resIdx, opts);
-            closureByFile.set(file, closure);
-            continue;
-        }
-        let closure = null, needBfs = false;
-        const ensure = () => (closure ??= new Set(directSet));
-        const seenGoDirs = goFilesByDir.size ? new Set() : null;
-        for (const imp of directSet) {
-            if (seenGoDirs && imp.endsWith(".go")) addGoPackageFiles(ensure(), imp, goFilesByDir, seenGoDirs);
-            const oneHop = directImports.get(imp);
-            if (oneHop) for (const h of oneHop) ensure().add(h);
-            const paired = cHeaderImpls?.get(imp);
-            if (paired) for (const impl of paired) ensure().add(impl);
-            if (reexportsByFile.has(imp)) needBfs = true;
-        }
-        if (needBfs) expandBarrelImportBfs(directSet, ensure(), resIdx, opts);
-        closureByFile.set(file, closure ?? directSet);
-    }
-    return closureByFile;
+    return { get: (file) => known.get(unitOf(file)) };
 }
 
 export function resolveImportTargetForFile(spec, file, resIdx, opts, isRustMod = false, isRustInclude = false) {

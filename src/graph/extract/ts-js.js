@@ -1,12 +1,12 @@
 /**
  * TypeScript / JavaScript / TSX / JSX depth-tier extraction module.
  */
-import { DEF_KIND, withSite } from "./core.js";
-import { FN_VALUE_TYPES } from "./bindings.js";
+import { withSite } from "./core.js";
 import { MAX_AST_DEPTH, pushSyntheticNode } from "./lang-helpers.js";
 import { tsDefaultExported } from "./visibility.js";
 import { contentHash } from "../../util/id.js";
 
+const FN_VALUE_TYPES = new Set(["arrow_function", "function", "function_expression", "generator_function"]);
 const TS_KINDS = {
     class_declaration: "class",
     abstract_class_declaration: "class",
@@ -183,12 +183,6 @@ function tsCallDynamicImportInfo(node) {
 const unwrapCallExpression = (node) =>
     node?.type === "call_expression" ? node : (node?.type === "await_expression" && node.namedChildren[0]?.type === "call_expression" ? node.namedChildren[0] : null);
 
-function isRequireDeclarator(node) {
-    if (node.type !== "variable_declarator") return false;
-    const call = unwrapCallExpression(node.childForFieldName("value"));
-    return Boolean(call && tsCallDynamicImportInfo(call)?.specifier);
-}
-
 function collectTsImportBindings(node, specifier, out, stmtTypeOnly = false) {
     const typeFlag = stmtTypeOnly ? { typeOnly: true } : {};
     if (node.type === "import_clause") {
@@ -328,7 +322,7 @@ function describeTsAssignment(node, ctx) {
     const isDirectExport = objText === "exports" || objText === "module.exports";
     const allowedLocal = isDirectExport || objText === "this" || (ctx.scope.length === 1 && ctx.scope[0] === "default" && Boolean(objText && /^[A-Z][A-Za-z0-9_$]*$/.test(objText)))
         || Boolean(objText?.startsWith("exports.") || objText?.startsWith("module.exports.") || objText?.endsWith(".prototype"));
-    if ((ctx.enclosingKind === DEF_KIND.FUNCTION || ctx.enclosingKind === DEF_KIND.METHOD) && !allowedLocal) return null;
+    if ((ctx.enclosingKind === "function" || ctx.enclosingKind === "method") && !allowedLocal) return null;
     if (!FN_VALUE_TYPES.has(right.type)) {
         return (isDirectExport && ctx.enclosingKind === null && right.type !== "call_expression")
             ? { name: prop, kind: /^[A-Z][A-Z0-9_]*$/.test(prop) ? "constant" : "variable", headerEnd: right.startIndex, hashNode: node, exported: true } : null;
@@ -376,7 +370,7 @@ function describeTs(node, ctx) {
         if (cmd) return cmd;
     }
     if (t === "function_signature" && !(ctx.rel.endsWith(".d.ts") || node.parent?.type === "ambient_declaration" || ctx.enclosingKind === "module")) return null;
-    const mapped = ctx.kinds[t];
+    const mapped = TS_KINDS[t];
     const name = mapped ? node.childForFieldName("name")?.text : null;
     if (!name) return null;
     const body = node.childForFieldName("body") ?? (t === "type_alias_declaration" ? node.childForFieldName("value") : null);
@@ -524,9 +518,7 @@ function emitTsCallExtras(node, ctx, edges) {
 }
 
 export const tsJsSpec = {
-    kinds: TS_KINDS,
     callTypes: TS_CALL_TYPES,
-    isRequireDeclarator,
     isTypeDecl: (kind) => TS_TYPE_KINDS.has(kind),
     isDefaultExportNode: tsDefaultExported,
     describe: describeTs,

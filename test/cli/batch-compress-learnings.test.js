@@ -205,10 +205,10 @@ test("Wave 2A: resolveEdges monotonically upgrades confidence and ast-guard reje
         { id: "src/b.js", path: "src/b.js", name: "b.js", kind: "file", span: "L1-L5", exported: false },
         { id: "src/b.js#target", path: "src/b.js", name: "target", kind: "function", span: "L1-L5", exported: true },
     ];
-    // Unqualified global call emits `inferred` first, then imported specifier call emits `extracted` on the same edge -> must upgrade to `extracted`
+    // The same link first by its name only, then through an import, and by its name again.
     const resolved = resolveEdges(nodes, [
         { source: "src/a.js#caller", file: "src/a.js", relation: "calls", name: "target", line: 2 },
-        { source: "src/a.js#caller", file: "src/a.js", relation: "calls", name: "target", specifier: "./b.js", line: 3 },
+        { source: "src/a.js#caller", file: "src/a.js", relation: "calls", name: "target", viaAlias: "./b.js", line: 3 },
         { source: "src/a.js#caller", file: "src/a.js", relation: "calls", name: "target", line: 4 },
     ]);
     const callEdge = resolved.find((e) => e.source === "src/a.js#caller" && e.target === "src/b.js#target" && e.relation === "calls");

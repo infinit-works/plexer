@@ -3,8 +3,7 @@ import { describe, it, test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BREADTH_UNQUOTE, collectBreadthDesc, CONTAINER_DEF_KINDS, enclosingContainerDef, firstBreadthDesc, pushHeritageEdge, resolveBreadthNodeBindings } from "../../src/graph/breadth/shared.js";
-import { collectBindings, goReceiverTypeOf, goReceiverVarOf, phpClosureName, R_ASSIGN_OPS, R_RIGHT_ASSIGN_OPS, resolveRecvFactory, resolveRecvType } from "../../src/graph/extract/bindings.js";
+import { BREADTH_UNQUOTE, collectBreadthDesc, CONTAINER_DEF_KINDS, enclosingContainerDef, firstBreadthDesc, pushHeritageEdge } from "../../src/graph/breadth/shared.js";
 import { exprContainsRequire, extractAccessChain, extractParamNames, extractStringLiteral, findChunkReturnedFunctionParam, findReturnedTableName, isChunkReturnedFunction, isInitLuau, isInsideChunkReturnedFunction, isInsideNestedFunction, isInsideRequireCall, isLuauAstTypeContext, nodeLine, tableWrapperArg0, unwrapExpr, unwrapFunctionDef, unwrapTableConstructor } from "../../src/graph/luau/ast-utils.js";
 import { lruMapSet } from "../../src/util/fs.js";
 import { isSpanCovered, normalizeRelFile } from "../../src/util/spans.js";
@@ -15,7 +14,6 @@ import { contextDirFor } from "../../src/util/paths.js";
 /**
  * Focused unit tests for core hub modules and shared utilities:
  *  - src/graph/breadth/shared.js
- *  - src/graph/extract/bindings.js
  *  - src/graph/luau/ast-utils.js
  *  - src/util/fs.js (lruMapSet) & src/util/spans.js helpers
  */
@@ -85,7 +83,7 @@ describe("src/graph/breadth/shared.js", () => {
         assert.deepEqual(pruned.map((n) => n.text), ["kept"]);
     });
 
-    it("resolves narrowest enclosingContainerDef, records heritage edges, and caches bindings", () => {
+    it("resolves narrowest enclosingContainerDef, and records heritage edges", () => {
         assert.ok(CONTAINER_DEF_KINDS.has("class"));
         const defs = [
             { id: "src/a.ts#Outer", kind: "class", startIndex: 0, endIndex: 200 },
@@ -105,81 +103,6 @@ describe("src/graph/breadth/shared.js", () => {
             { source: "src/a.ts#Outer.Inner", relation: "extends", file: "src/a.ts", name: "BaseClass", line: 10 },
             { source: "src/a.ts", relation: "implements", file: "src/a.ts", name: "IFoo", line: 21 },
         ]);
-
-        // The parser hands out a new object for the same method on each access.
-        const leaf = Object.defineProperty(mkNode("call_expression"), "parent", { get: () => mkNode("method_declaration", { id: 7 }) });
-        let calls = 0;
-        const ctx = { fnBindingsCache: new Map() };
-        const collectFn = () => {
-            calls += 1;
-            return new Map([["x", "Widget"]]);
-        };
-        const first = resolveBreadthNodeBindings(leaf, ctx, "function_declaration", "method_declaration", collectFn);
-        const second = resolveBreadthNodeBindings(leaf, ctx, "function_declaration", "method_declaration", collectFn);
-        assert.equal(first, second);
-        assert.equal(first.get("x"), "Widget");
-        assert.equal(calls, 1);
-        assert.equal(resolveBreadthNodeBindings(mkNode("method_declaration"), ctx, "function_declaration", "method_declaration", collectFn), null);
-    });
-});
-
-describe("src/graph/extract/bindings.js", () => {
-    it("exposes R assignment sets and extracts Go pointer/generic receiver info", () => {
-        assert.ok(R_ASSIGN_OPS.has("<-"));
-        assert.ok(R_RIGHT_ASSIGN_OPS.has("->"));
-
-        const typeId = mkNode("type_identifier", { text: "Worker" });
-        const genericType = mkNode("generic_type", { fields: { type: typeId } });
-        const ptrType = mkNode("pointer_type", { namedChildren: [genericType] });
-        const paramName = mkNode("identifier", { text: "w" });
-        const paramDecl = mkNode("parameter_declaration", { fields: { name: paramName, type: ptrType } });
-        const recvList = mkNode("parameter_list", { namedChildren: [paramDecl] });
-        const methodDecl = mkNode("method_declaration", { fields: { receiver: recvList } });
-
-        assert.equal(goReceiverVarOf(methodDecl), "w");
-        assert.equal(goReceiverTypeOf(methodDecl), "Worker");
-    });
-
-    it("resolves PHP closure names from LHS variable assignments or falls back to {closure}", () => {
-        const rhs = mkNode("anonymous_function", { id: 901 });
-        const lhs = mkNode("variable_name", { text: "$handler" });
-        mkNode("assignment_expression", { fields: { left: lhs, right: rhs } });
-        assert.equal(phpClosureName(rhs), "handler");
-
-        const standalone = mkNode("anonymous_function", { id: 902 });
-        assert.equal(phpClosureName(standalone), "{closure}");
-    });
-
-    it("collects bindings and resolves receiver types, chains, and factories", () => {
-        const emptyRoot = mkNode("program");
-        const bindings = collectBindings(emptyRoot, "typescript");
-        bindings.set("Service", "self.repo", "Repo");
-        bindings.set("", "Repo.store", "Store");
-        bindings.set("Service.run", "client", "ApiClient");
-        bindings.setFactory("Service.run", "self.loader", { callee: "makeLoader" });
-        bindings.setFactory("Service.run", "conn", { callee: "openConn" });
-
-        const ctx = {
-            lang: "typescript",
-            scope: ["Service", "run"],
-            enclosingClass: "Service",
-            rSuperClass: "BaseService",
-            bindings,
-        };
-        assert.equal(resolveRecvType("this", ctx), "Service");
-        assert.equal(resolveRecvType("super", ctx), "BaseService");
-        assert.equal(resolveRecvType("client", ctx), "ApiClient");
-        assert.equal(resolveRecvType("this.repo", ctx), "Repo");
-        assert.equal(resolveRecvType("this.repo.store", ctx), "Store");
-        assert.deepEqual(resolveRecvFactory("this.loader", ctx), { callee: "makeLoader" });
-        assert.deepEqual(resolveRecvFactory("conn", ctx), { callee: "openConn" });
-        assert.equal(resolveRecvFactory("this", ctx), undefined);
-
-        const goCtx = { lang: "go", scope: ["Worker.Run"], enclosingClass: "Worker", goReceiverVar: "w", bindings };
-        assert.equal(resolveRecvType("w", goCtx), "Worker");
-
-        const phpCtx = { lang: "php", scope: [], enclosingClass: null, bindings };
-        assert.equal(resolveRecvType("AuthFacade", phpCtx), "AuthFacade");
     });
 });
 

@@ -892,21 +892,6 @@ test("ensureFreshChildren returns per-child drift and refreshNote avoids double-
     }
 });
 
-test("untyped calls consider dotted and exact methods together and ignore fields", () => {
-    const file = "lib.ts", name = "calculateBalance";
-    const caller = { id: file + "#main", path: file, kind: "function", name: "main" };
-    const field = { id: file + "#Record." + name, path: file, kind: "field", name, owner: "Record" };
-    const dotted = { ...field, id: file + "#Account." + name, kind: "method", name: "Account." + name, owner: "Account" };
-    const exact = { ...field, id: file + "#Ledger." + name, kind: "method", owner: "Ledger" };
-    const edge = { relation: "calls", viaMember: true, file, name, source: caller.id };
-    const nodes = [{ id: file, path: file, kind: "file", name: file }, caller, field];
-    const targets = (...methods) => resolveEdges([...nodes, ...methods], [edge]).map((e) => e.target);
-    assert.deepEqual(targets(), []);
-    assert.deepEqual(targets(dotted), [dotted.id]);
-    assert.deepEqual(targets(exact), [exact.id]);
-    assert.deepEqual(targets(exact, dotted), []);
-});
-
 test("CHA subtype reachability enforces fixture/bench isolation in monorepos and root+1-subpackage scopes", () => {
     const nodes = [
         { id: "packages/a/src/base.js", path: "packages/a/src/base.js", kind: "file", name: "base.js", span: "L1-L5", exported: true },

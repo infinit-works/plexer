@@ -169,3 +169,25 @@ test("c#: a class with several outside parents gives what the one with a type ar
     };
     assert.deepEqual(await calls(files, "src/Token.cs#Use.Run"), ["Token.Read"]);
 });
+
+test("a call on an interface stays inside its workspace package, and out of benchmarks and fixtures", async () => {
+    const files = {
+        "package.json": '{ "workspaces": ["packages/*"] }\n', "packages/a/package.json": '{ "name": "a" }\n', "packages/b/package.json": '{ "name": "b" }\n',
+        "packages/a/src/runner.ts": "export interface Runner { run(): void }\n",
+        "packages/a/src/fast.ts": 'import { Runner } from "./runner";\nexport class Fast implements Runner { run() {} }\n',
+        "packages/a/src/main.ts": 'import { Runner } from "./runner";\nexport function main(runner: Runner) { runner.run(); }\n',
+        "packages/a/bench/fake.ts": 'import { Runner } from "../src/runner";\nexport class Fake implements Runner { run() {} }\n',
+        "packages/b/src/other.ts": 'interface Runner { run(): void }\nexport class Other implements Runner { run() {} }\n',
+    };
+    assert.deepEqual(await calls(files, "packages/a/src/main.ts#main"), ["Fast.run", "Runner.run"]);
+});
+
+test("a call on an unknown value means the only method with that name, and never a field", async () => {
+    const main = "export function main(item) { item.calculateBalance(); }\n", ledger = "export class Ledger { calculateBalance() {} }\n";
+    const account = "export function Account() {}\nAccount.prototype.calculateBalance = function () {};\n";
+    const called = (source) => calls({ "lib.js": main + source }, "lib.js#main");
+    assert.deepEqual(await called("export class Record { calculateBalance = 1 }\n"), []);
+    assert.deepEqual(await called(ledger), ["Ledger.calculateBalance"]);
+    assert.deepEqual(await called(account), ["Account.calculateBalance"]);
+    assert.deepEqual(await called(ledger + account), []);
+});

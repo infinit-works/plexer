@@ -1,14 +1,12 @@
 import { posix } from "node:path";
-import { ensureMapSet, isCompoundIdentifierName } from "../../util/id.js";
+import { isCompoundIdentifierName } from "../../util/id.js";
 import { isTestPath, pushMap, toPosixPath } from "../../util/paths.js";
 import { familyOf } from "../languages.js";
 import { BREADTH_IMPORT_EXT, buildImportedFilesClosure, C_EXT, isLuauModeEdge, SWIFT_EXT } from "./imports.js";
 
 export { lookupPerFileNodes } from "./imports.js";
 
-const MAX_GO_STRUCTURAL_MATCHES = 24;
 const SCHEMA_NODE_EXT_RE = /\.(?:proto|graphql|gql|sql)$/i;
-const REPO_TYPE_KINDS = new Set(["class", "interface", "struct", "trait", "enum", "type", "module"]);
 const FIXTURE_PATH_RE = /(?:^|\/)(?:__fixtures__|fixtures|testdata|__testdata__|__mocks__)\//i;
 const BENCH_PATH_RE = /(?:^|\/)(?:bench|benchmarks)\//i;
 const SQL_TYPE_SUFFIXES = ["repository", "repo", "store", "dao", "model", "entity", "table"];
@@ -27,7 +25,7 @@ function memoize(map, key, compute) {
     return val;
 }
 
-export function cachedScopePrefix(path, resIdx) {
+function cachedScopePrefix(path, resIdx) {
     if (!path) return "";
     return memoize(resIdx?.scopeByFile, path, () => {
         const p = fastPosix(path);
@@ -36,7 +34,7 @@ export function cachedScopePrefix(path, resIdx) {
     });
 }
 
-export function crossesFixtureOrBenchBoundary(file, candidatePath) {
+function crossesFixtureOrBenchBoundary(file, candidatePath) {
     if (!file || !candidatePath || file === candidatePath) return false;
     const cf = isFixturePath(file), df = isFixturePath(candidatePath);
     if (cf !== df) return true;
@@ -77,87 +75,17 @@ function indexPathSuffixes(map, path) {
     for (let i = 0; i < parts.length; i++) pushMap(map, parts.slice(i).join("/"), path);
 }
 
-function addTypeHierarchyEdge(typeHierarchy, childName, parentName) {
-    if (!childName || !parentName || childName === parentName) return;
-    ensureMapSet(typeHierarchy.parents, childName).add(parentName);
-    ensureMapSet(typeHierarchy.children, parentName).add(childName);
-}
-
-// ── Go Structural Interface Satisfaction ─────────────────────────────────────
-
-function matchGoInterfaceCandidates(ifaceKey, req, concreteByMethod, goConcreteMethods, goOwnerDir) {
-    let rarest = null;
-    for (const m of req) {
-        const b = concreteByMethod.get(m);
-        if (!b?.size) return [];
-        if (!rarest || b.size < rarest.size) rarest = b;
-    }
-    if (!rarest) return [];
-    const matches = [...rarest].filter((c) => {
-        const has = goConcreteMethods.get(c);
-        return has && has.size >= req.size && [...req].every((m) => has.has(m));
-    });
-    if (matches.length <= MAX_GO_STRUCTURAL_MATCHES) return matches;
-    const ifaceDir = goOwnerDir.get(ifaceKey);
-    const samePkg = matches.filter((m) => goOwnerDir.get(m) === ifaceDir);
-    if (samePkg.length >= 1 && samePkg.length <= MAX_GO_STRUCTURAL_MATCHES) return samePkg;
-    matches.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    return matches.slice(0, MAX_GO_STRUCTURAL_MATCHES);
-}
-
-function buildGoStructuralHierarchy(goNodes, typeHierarchy) {
-    const goInterfaces = new Map(), goConcreteMethods = new Map(), goConcreteTypes = new Set(), goOwnerDir = new Map(), goOwnerName = new Map();
-    for (const n of goNodes) {
-        const dir = posix.dirname(fastPosix(n.path));
-        if (n.kind === "interface") {
-            const key = `${dir}\0${n.name}`;
-            if (!goInterfaces.has(key)) goInterfaces.set(key, new Set());
-            goOwnerDir.set(key, dir);
-            goOwnerName.set(key, n.name);
-        } else if (n.kind === "struct" || n.kind === "type") {
-            const key = `${dir}\0${n.name}`;
-            goConcreteTypes.add(key);
-            goOwnerDir.set(key, dir);
-            goOwnerName.set(key, n.name);
-        } else if (n.kind === "method") {
-            const owner = n.owner ?? ownerFromMethodId(n.id);
-            if (!owner) continue;
-            const key = `${dir}\0${owner}`;
-            if (!goOwnerDir.has(key)) { goOwnerDir.set(key, dir); goOwnerName.set(key, owner); }
-            (goInterfaces.get(key) ?? ensureMapSet(goConcreteMethods, key)).add(n.name);
-        }
-    }
-    if (!goInterfaces.size) return;
-    for (const [ownerKey, mset] of goConcreteMethods) {
-        const iface = goInterfaces.get(ownerKey);
-        if (iface) { for (const m of mset) iface.add(m); goConcreteMethods.delete(ownerKey); }
-        else goConcreteTypes.add(ownerKey);
-    }
-    const concreteByMethod = new Map();
-    for (const cKey of goConcreteTypes) {
-        for (const m of goConcreteMethods.get(cKey) ?? []) ensureMapSet(concreteByMethod, m).add(cKey);
-    }
-    for (const [ifaceKey, req] of goInterfaces) {
-        if (!req.size) continue;
-        const ifaceName = goOwnerName.get(ifaceKey);
-        for (const cKey of matchGoInterfaceCandidates(ifaceKey, req, concreteByMethod, goConcreteMethods, goOwnerDir)) {
-            addTypeHierarchyEdge(typeHierarchy, goOwnerName.get(cKey), ifaceName);
-        }
-    }
-}
-
 // ── Language Detection & Resolution Index Builder ────────────────────────────
 
 export function detectRawEdgeLanguages(rawEdges) {
-    const langs = { hasGo: false, hasJava: false, hasC: false, hasPhp: false, hasSwift: false, hasRust: false, hasBreadth: false, hasLua: false };
+    const langs = { hasJava: false, hasC: false, hasPhp: false, hasSwift: false, hasRust: false, hasBreadth: false, hasLua: false };
     for (let i = 0; i < rawEdges.length; i++) {
         const e = rawEdges[i];
         let p = e.file;
         if (!p && typeof e.source === "string") { const h = e.source.indexOf("#"); p = h >= 0 ? e.source.slice(0, h) : e.source; }
         if (!p) continue;
         const pl = p.toLowerCase();
-        if (pl.endsWith(".go")) langs.hasGo = true;
-        else if (pl.endsWith(".java") || pl.endsWith(".kt") || pl.endsWith(".kts")) langs.hasJava = true;
+        if (pl.endsWith(".java") || pl.endsWith(".kt") || pl.endsWith(".kts")) langs.hasJava = true;
         else if (C_EXT.test(pl)) langs.hasC = true;
         else if (pl.endsWith(".php")) langs.hasPhp = true;
         else if (SWIFT_EXT.test(pl)) langs.hasSwift = true;
@@ -195,7 +123,6 @@ function indexFileNode(n, resIdx, edgeLangs) {
 }
 
 function indexSymbolNode(n, resIdx) {
-    if (n.kind === "interface" || n.kind === "trait") resIdx.interfaceTypes.add(n.name);
     if (n.defaultExport || n.name === "default") pushMap(resIdx.defaultExportsByFile, n.path, n);
     pushMap(resIdx.globalName, n.name, n);
     const curFile = resIdx.perFileName.get(n.path);
@@ -210,48 +137,13 @@ function indexSymbolNode(n, resIdx) {
         }
     }
     if (n.kind === "method") { const owner = n.owner ?? ownerFromMethodId(n.id); if (owner) pushMap(resIdx.ownerMethod, `${owner}.${n.name}`, n); }
-    else if (n.kind === "field" && n.owner) pushMap(resIdx.ownerField, `${n.owner}.${n.name}`, n);
     if (n.kind === "method" || n.kind === "function") {
         // Exact names already live in globalName. Only dotted aliases need another index.
         const dot = n.name.lastIndexOf(".");
         if (dot >= 0 && dot + 1 < n.name.length) pushMap(resIdx.callableBySuffix, n.name.slice(dot + 1), n);
     }
-    if (n.typeParams?.length) resIdx.typeParamsByName.set(n.name, n.typeParams);
-    if (n.companionName) pushMap(resIdx.companionByOwner, n.name, { name: n.companionName, path: n.path });
     if (n.kind === "module" && n.path.endsWith(".cs")) pushMap(resIdx.csNamespaceFiles, n.name, n.path);
     if (SCHEMA_NODE_EXT_RE.test(n.path)) resIdx.schemaNodes.push(n);
-}
-
-function resolveRepoParentTypeName(raw, resIdx) {
-    if (!raw || typeof raw !== "string") return null;
-    if (resIdx.repoTypeNames?.has(raw)) return raw;
-    const sep = Math.max(raw.lastIndexOf("."), raw.lastIndexOf("::"));
-    if (sep >= 0) {
-        const tail = raw.slice(sep + (raw[sep] === ":" ? 2 : 1));
-        if (tail && resIdx.repoTypeNames?.has(tail)) return tail;
-    }
-    return null;
-}
-
-function indexHierarchyAndReexports(rawEdges, resIdx, hasLua) {
-    for (const e of rawEdges) {
-        if (hasLua && isLuauModeEdge(e, resIdx.byId)) continue;
-        if (e.relation === "extends" && e.name) {
-            const own = resIdx.byId.get(e.source)?.name;
-            if (!own) continue;
-            pushMap(resIdx.classParents, own, e.name);
-            const p = resolveRepoParentTypeName(e.name, resIdx);
-            if (p) addTypeHierarchyEdge(resIdx.typeHierarchy, own, p);
-        } else if (e.relation === "implements" && e.name) {
-            const own = e.ownerName ?? resIdx.byId.get(e.source)?.name;
-            if (!own) continue;
-            const p = resolveRepoParentTypeName(e.name, resIdx);
-            if (p) addTypeHierarchyEdge(resIdx.typeHierarchy, own, p);
-            if (e.file?.endsWith(".php") || e.file?.endsWith(".rb")) pushMap(resIdx.classTraits, own, e.name);
-        } else if (e.relation === "reexports" && e.specifier) {
-            pushMap(resIdx.reexportsByFile, e.source, e);
-        }
-    }
 }
 
 export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRawEdgeLanguages(rawEdges)) {
@@ -260,28 +152,20 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
         : [];
     const sortedScopes = [...new Set(normScopes.filter(Boolean))].sort((a, b) => b.length - a.length);
     const resIdx = {
-        byId: new Map(), globalName: new Map(), perFileName: new Map(), ownerMethod: new Map(), ownerField: new Map(),
+        byId: new Map(), globalName: new Map(), perFileName: new Map(), ownerMethod: new Map(),
         callableBySuffix: new Map(), goFilesByDir: new Map(), javaFilesBySuffix: new Map(), cFilesBySuffix: new Map(),
         cIncludeDirSet: new Set(opts.cIncludeDirs ?? []), cIncludeDirs: [],
         rustCrateRoots: [...(opts.cargoCrateRoots ?? [])], rustCrateRootFiles: new Set(opts.cargoCrateRootFiles ?? []),
         phpFilesBySuffix: new Map(), breadthFilesBySuffix: new Map(), filesByDir: new Map(), defaultExportsByFile: new Map(),
-        interfaceTypes: new Set(), repoTypeNames: new Set(), repoTypePathsByName: new Map(),
-        typeHierarchy: { parents: new Map(), children: new Map() }, classParents: new Map(), classTraits: new Map(),
         reexportsByFile: new Map(), hasGoModules: Boolean(opts.goModules?.length), importedFilesByFile: null,
         importTargetCache: new Map(), rustModTargetCache: new Map(), familyByFile: new Map(), testByFile: new Map(),
         scopeByFile: new Map(), sortedScopes, hasMultiScopes: sortedScopes.length > 1 || (sortedScopes.length === 1 && normScopes.includes("")),
-        cHeaderImpls: new Map(), csNamespaceFiles: new Map(), typeParamsByName: new Map(), companionByOwner: new Map(),
+        csNamespaceFiles: new Map(),
         schemaNodes: [], fileIds: [], hasLuaNode: false,
     };
-    const goNodes = edgeLangs.hasGo ? [] : null;
     for (const n of nodes) {
         resIdx.byId.set(n.id, n);
         if (n.kind === "file") { resIdx.fileIds.push(n.id); indexFileNode(n, resIdx, edgeLangs); continue; }
-        if (REPO_TYPE_KINDS.has(n.kind) && n.name) {
-            resIdx.repoTypeNames.add(n.name);
-            if (n.path) ensureMapSet(resIdx.repoTypePathsByName, n.name).add(n.path);
-        }
-        if (goNodes && n.path?.endsWith(".go")) goNodes.push(n);
         indexSymbolNode(n, resIdx);
     }
     for (const files of resIdx.goFilesByDir.values()) {
@@ -290,8 +174,7 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
     if (resIdx.cIncludeDirSet.size) resIdx.cIncludeDirs = [...resIdx.cIncludeDirSet].sort();
     if (resIdx.rustCrateRoots.length) resIdx.rustCrateRoots = [...new Set(resIdx.rustCrateRoots)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
     const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
-    indexHierarchyAndReexports(rawEdges, resIdx, hasLua);
-    if (goNodes?.length) buildGoStructuralHierarchy(goNodes, resIdx.typeHierarchy);
+    for (const e of rawEdges) if (e.relation === "reexports" && e.specifier && !(hasLua && isLuauModeEdge(e, resIdx.byId))) pushMap(resIdx.reexportsByFile, e.source, e);
     resIdx.importedFilesByFile = buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua);
     return resIdx;
 }

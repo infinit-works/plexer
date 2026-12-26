@@ -18,7 +18,7 @@ function describeJava(node, ctx) {
         const hashNode = node.type === "variable_declarator" ? node.parent : node;
         return name ? { name, kind: "field", headerEnd: hashNode.endIndex, hashNode, owner: ctx.enclosingClass } : null;
     }
-    const mapped = ctx.kinds[node.type];
+    const mapped = JAVA_KINDS[node.type];
     const name = mapped ? node.childForFieldName("name")?.text : null;
     if (!name) return null;
     return { name, kind: mapped, headerEnd: H.bodyStartOrEnd(node), hashNode: node };
@@ -38,7 +38,6 @@ function anonymousClass(node, ctx, out, edges, minted) {
 }
 
 export const javaSpec = H.buildSpec({
-    kinds: JAVA_KINDS,
     typeKinds: JAVA_TYPE_KINDS,
     importTypes: "import_declaration",
     importSpec: (node) => H.childText(node, "scoped_identifier", "identifier"),
