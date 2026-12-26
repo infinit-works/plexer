@@ -37,26 +37,13 @@ export function resolveExtendedTsConfigTarget(configFile, extRaw, absRoot = null
     const norm = extRaw.replace(/\$\{configDir\}/g, ".");
     if (!norm.startsWith(".") && !norm.startsWith("/")) return null;
     const cand = resolve(dirname(configFile), norm);
-    let target = null;
-    if (tryStatSync(cand)?.isFile()) target = cand;
-    else if (existsSync(`${cand}.json`)) target = `${cand}.json`;
-    else {
-        const nested = join(cand, "tsconfig.json");
-        if (existsSync(nested)) target = nested;
-    }
-    if (!target) return null;
-    if (absRoot) {
-        const rootAbs = resolve(absRoot);
-        const targetAbs = resolve(target);
-        if (!isLexicallyWithin(rootAbs, targetAbs)) return null;
-        const nmAbs = join(rootAbs, "node_modules");
-        if (!isLexicallyWithin(nmAbs, targetAbs)) {
-            const realRoot = tryRealpath(rootAbs) ?? rootAbs;
-            const realTarget = tryRealpath(targetAbs);
-            if (realTarget && !isLexicallyWithin(realRoot, realTarget)) return null;
-        }
-    }
-    return target;
+    const target = [cand, `${cand}.json`, join(cand, "tsconfig.json")].find((path) => tryStatSync(path)?.isFile());
+    if (!target || !absRoot) return target ?? null;
+    const root = resolve(absRoot);
+    if (!isLexicallyWithin(root, target)) return null;
+    // A package can be a link to a folder elsewhere.
+    const realTarget = isLexicallyWithin(join(root, "node_modules"), target) ? null : tryRealpath(target);
+    return realTarget && !isLexicallyWithin(tryRealpath(root) ?? root, realTarget) ? null : target;
 }
 
 function mergeTsConfigExtends(abs, exts, parsedCache, resolvedCache, absRoot, visited) {
@@ -86,9 +73,7 @@ function resolveTsConfigChain(filePath, parsedCache, resolvedCache, absRoot = nu
     }
     if (!parsed || typeof parsed !== "object") { visited.delete(abs); return null; }
 
-    const exts = typeof parsed.extends === "string"
-        ? [parsed.extends]
-        : (Array.isArray(parsed.extends) ? parsed.extends.filter((x) => typeof x === "string") : []);
+    const exts = [parsed.extends].flat().filter((x) => typeof x === "string");
     const inh = mergeTsConfigExtends(abs, exts, parsedCache, resolvedCache, absRoot, visited);
     visited.delete(abs);
 
@@ -96,12 +81,8 @@ function resolveTsConfigChain(filePath, parsedCache, resolvedCache, absRoot = nu
     const ownBase = typeof parsed.compilerOptions?.baseUrl === "string" ? expandConfigDir(parsed.compilerOptions.baseUrl) : null;
     const absBaseUrl = ownBase !== null ? resolve(cfgDir, ownBase) : inh.baseAbs;
     const anchor = absBaseUrl ?? cfgDir;
-    let mergedPaths = inh.paths ? rebaseTsConfigPathsMap(inh.paths, inh.pathsBaseAbs ?? cfgDir, anchor) : null;
-    if (parsed.compilerOptions?.paths && typeof parsed.compilerOptions.paths === "object") {
-        const own = rebaseTsConfigPathsMap(parsed.compilerOptions.paths, cfgDir, anchor);
-        mergedPaths = mergedPaths ? { ...mergedPaths, ...own } : own;
-    }
-    const result = { absBaseUrl, baseUrl: absBaseUrl ? (relPosix(cfgDir, absBaseUrl) || ".") : null, paths: mergedPaths };
+    const inherited = rebaseTsConfigPathsMap(inh.paths, inh.pathsBaseAbs ?? cfgDir, anchor), own = rebaseTsConfigPathsMap(parsed.compilerOptions?.paths, cfgDir, anchor);
+    const result = { absBaseUrl, baseUrl: absBaseUrl ? (relPosix(cfgDir, absBaseUrl) || ".") : null, paths: inherited || own ? { ...inherited, ...own } : null };
     resolvedCache.set(abs, result);
     return result;
 }

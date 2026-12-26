@@ -112,13 +112,10 @@ function collectImportedSymbols(root) {
     const out = new Map(), pending = [root];
     while (pending.length) {
         const node = pending.pop(), specifier = /^import_(?:statement|alias)$/.test(node.type) ? specifierOf(node) : null;
-        if (node.type === "import_statement") {
-            const local = findChild(findChild(node, "import_require_clause"), "identifier")?.text;
+        if (specifier) {
+            const local = findChild(node.type === "import_alias" ? node : findChild(node, "import_require_clause"), "identifier")?.text;
             if (local) out.set(local, { name: "default", local, specifier, isDefault: true });
-            else if (specifier) collectImportClause(node, specifier, out);
-        } else if (node.type === "import_alias") {
-            const local = findChild(node, "identifier")?.text;
-            if (local && specifier) out.set(local, { name: "default", local, specifier, isDefault: true });
+            else collectImportClause(node, specifier, out);
         } else {
             if (node.type === "variable_declarator") collectRequired(node, out);
             if (!FUNCTIONS.has(node.type) && !CLASSES.has(node.type) && node.type !== "method_definition") pending.push(...node.namedChildren.toReversed());
@@ -173,8 +170,7 @@ const isExportedVariable = (node) => node.parent.parent?.type === "export_statem
 function describeVariable(node, ctx) {
     const target = field(node, "name"), value = field(node, "value"), name = target.text, run = functionIn(value);
     if (target.type !== "identifier") return null;
-    if (run) return { name, kind: "function", headerEnd: headerBefore(run, node), hashNode: node };
-    if (value?.type === "class") return { name, kind: "class", headerEnd: headerBefore(value, node), hashNode: node };
+    if (run || value?.type === "class") return { name, kind: run ? "function" : "class", headerEnd: headerBefore(run ?? value, node), hashNode: node };
     const isNamed = ctx.enclosingKind === null && !requiredBy(value) && (ctx.exportedNames.has(name) || ctx.defaultExportNames.has(name));
     return isNamed || isExportedVariable(node) ? { name, kind: kindOfValue(name), headerEnd: value?.startIndex ?? node.endIndex, hashNode: node, exported: true } : null;
 }
