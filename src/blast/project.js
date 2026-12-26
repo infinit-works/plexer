@@ -19,6 +19,8 @@ import { withKnownLoads } from "./written-paths.js";
 /** Past this many files, what a user builds on is taken for something from outside. Nothing is certain about that. */
 const MAX_FILES = 250;
 const MAX_USERS = 150;
+/** How many characters of source the versions that are kept for the next edit have together. Their trees take up to 100 bytes for each. */
+const MAX_KEPT_TEXT = 500_000;
 /** `import(url)` or `import_module(f"plugins.{name}")`: a load whose argument is not only a string. */
 const COMPUTED_LOAD = /\b(?:import|require|import_module)\s*\(\s*(?!(["'])[^"'\n]*\1\s*[,)])/;
 
@@ -56,26 +58,28 @@ function usersOfFolder(store, folder) {
     return prepareStmt(store, query).all(folder).map(({ source }) => fileOf(source));
 }
 
-/** The last project's files as the index had them, with their syntax trees, for the next edit in the background service. */
-let last = { root: null, facts: new Map() };
+/** The files of the last project, for the next edit in the background service: as the index had them, and the versions that were read. */
+let last = { root: null, facts: new Map(), versions: new Map() };
 
-function factsFor(root, known) {
-    const isSame = ([path, { hash, mtimeMs }]) => known.get(path)?.hash === hash && known.get(path).mtimeMs === mtimeMs;
-    const kept = last.root === root && last.facts.size <= MAX_FILES ? [...last.facts].filter(isSame) : [];
-    last = { root, facts: new Map(kept) };
-    return last.facts;
+function keptFor(root, known) {
+    const isSame = ([path, { hash, mtimeMs }]) => known.get(path)?.hash === hash && known.get(path).mtimeMs === mtimeMs, isSameRoot = last.root === root;
+    let size = 0;
+    const facts = isSameRoot && last.facts.size <= MAX_FILES ? [...last.facts].filter(isSame) : [];
+    const versions = isSameRoot ? [...last.versions].reverse().filter(([, file]) => (size += file.source.length) <= MAX_KEPT_TEXT).reverse() : [];
+    last = { root, facts: new Map(facts), versions: new Map(versions) };
+    return last;
 }
 
 export class Project {
-    constructor(files, options, { texts = new Map(), store = null, known = null, facts = new Map() } = {}) {
-        Object.assign(this, { files, options, texts, store, known, facts, versions: new Map(), users: [], unchecked: 0, loads: [] });
+    constructor(files, options, { texts = new Map(), store = null, known = null, facts = new Map(), versions = new Map() } = {}) {
+        Object.assign(this, { files, options, texts, store, known, facts, versions, users: [], unchecked: 0, loads: [] });
     }
 
     /** A project that has read none of its files yet. Null without an index. */
     static open(root) {
         const store = openSqliteStore(contextDirFor(root), { create: false, readOnly: true });
         const known = store && readKnownFiles(store), options = known && readResolveOptions(store, root);
-        return options ? new Project(new Map(), options, { store, known, facts: factsFor(root, known) }) : null;
+        return options ? new Project(new Map(), options, { store, known, ...keptFor(root, known) }) : null;
     }
 
     /** The same project before it read its files, for the next search. What it knows about them stays. */
@@ -164,13 +168,18 @@ export class Project {
     /** What a file with this text says. */
     extract(path, source) {
         const hash = contentHash(source), version = `${path} ${hash}`, known = this.facts.get(path) ?? this.files.get(path);
-        if (known?.hash === hash) return known;
-        if (this.versions.has(version)) return this.versions.get(version);
+        const read = this.versions.get(version) ?? (known?.hash === hash ? null : this.parse(path, source, hash, known));
+        if (!read) return known;
+        this.versions.delete(version);
+        this.versions.set(version, read); // the one used last stays longest
+        return read;
+    }
+
+    parse(path, source, hash, known) {
         const isLuau = known?.nodes.some(({ luauMode }) => luauMode);
         let root = null;
-        const file = { hash, rawEdges: [], ...extractAnyFile(path, source, { hash, isLuau, onTree: (tree) => { root = tree; } }) };
+        const file = { hash, source, rawEdges: [], ...extractAnyFile(path, source, { hash, isLuau, onTree: (tree) => { root = tree; } }) };
         if (root) TREES.set(file, root);
-        this.versions.set(version, file);
         return file;
     }
 
@@ -183,7 +192,7 @@ export class Project {
     /** The same project with another version of one file, and with what its users load by a path that they put together. */
     with(path, source) {
         const texts = new Map([...this.loads, [path, source]]), files = [...texts].map(([one, text]) => [one, this.extract(one, text)]);
-        return new Project(new Map([...this.files, ...files]), this.options, { texts: new Map([...this.texts, ...texts]), known: this.known });
+        return new Project(new Map([...this.files, ...files]), this.options, { texts: new Map([...this.texts, ...texts]), known: this.known, versions: this.versions });
     }
 
     get nodes() { return this.all ??= [...this.files.values()].flatMap(({ nodes }) => nodes); }

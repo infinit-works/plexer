@@ -149,9 +149,14 @@ function isAsync(node) {
 /** `get text() {…}` runs without a call. In `page.text("a")`, the call is that of its result. */
 const isGetter = (node) => node.children.some(({ type }) => type === "get");
 
+const FUNCTIONS = new WeakMap();
+
 /** The functions of a file, as `{ name, line, signature, … }`. */
 export function functionsOf(path, root) {
+    if (!root) return [];
+    if (FUNCTIONS.has(root)) return FUNCTIONS.get(root);
     const found = [];
+    FUNCTIONS.set(root, found);
     const visit = (node) => {
         const list = field(node, "parameters") ?? field(node, "parameter"), name = list && nameOfFunction(node);
         if (name && !isGetter(node)) {
@@ -165,7 +170,7 @@ export function functionsOf(path, root) {
         }
         node.namedChildren.forEach(visit);
     };
-    if (root) visit(root);
+    visit(root);
     return found;
 }
 

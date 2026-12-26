@@ -18,8 +18,17 @@ export function headerAt(lines, start) {
     return text;
 }
 
+/** Remembers what `read` makes of a file. After an edit, the text before the next one is known. */
+function remembered(read) {
+    const known = new WeakMap();
+    return (file, source) => {
+        if (!known.has(file)) known.set(file, read(file, source));
+        return known.get(file);
+    };
+}
+
 /** The definitions of a file as others see them, by name: `[kind, exported, text]`. Of the code in a function, only its checks count. */
-function declarations({ nodes }, source) {
+function readDeclarations({ nodes }, source) {
     const shapes = new Map(), lines = source.split("\n"), isChecking = nodes.length > 0 && hasDemands(nodes[0].path);
     for (const { id, kind, exported, signature, span } of nodes) {
         if (!id.includes("#")) continue;
@@ -33,8 +42,8 @@ function declarations({ nodes }, source) {
 }
 
 /** The same with what types say about the definitions, such as the result of a function, and with the exports and imports. */
-function outline(file, source) {
-    const { rawEdges } = file, shapes = declarations(file, source), record = typesOf(rawEdges) ?? { terms: [], defs: {} };
+function readOutline(file, source) {
+    const { rawEdges } = file, shapes = readDeclarations(file, source), record = typesOf(rawEdges) ?? { terms: [], defs: {} };
     const expand = (value, depth = 0) => {
         const [op, ...rest] = record.terms[value] ?? [];
         return depth > 6 ? op : [op, ...rest.map((part) => inTerm(op, part, depth))];
@@ -50,10 +59,11 @@ function outline(file, source) {
     return shapes;
 }
 
-function differing(before, after) {
-    const textOf = (all = []) => JSON.stringify(all.map((one) => JSON.stringify(one)).sort());
-    return new Set([...before.keys(), ...after.keys()].filter((suffix) => textOf(before.get(suffix)) !== textOf(after.get(suffix))));
-}
+/** The same as one text for each name, to compare. */
+const asTexts = (shapes) => new Map([...shapes].map(([suffix, all]) => [suffix, JSON.stringify(all.map((one) => JSON.stringify(one)).sort())]));
+
+const declarations = remembered((...file) => asTexts(readDeclarations(...file))), outline = remembered((...file) => asTexts(readOutline(...file)));
+const differing = (before, after) => new Set([...before.keys(), ...after.keys()].filter((suffix) => before.get(suffix) !== after.get(suffix)));
 
 /** The names of what can be different for others after an edit. "" stands for the imports and exports. */
 export const changedNames = (old, now) => differing(outline(...old), outline(...now));

@@ -1098,7 +1098,7 @@ describe("parse-timeout guard", () => {
                 resetCalled = true;
             },
         };
-        const res = parseTreeWithTimeout(fakeParser, "source", 16384, 1);
+        const res = parseTreeWithTimeout(fakeParser, "source", null, 1);
         assert.equal(res.timedOut, true);
         assert.equal(res.tree, null);
         assert.equal(res.timeoutMs, 1);

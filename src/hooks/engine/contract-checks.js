@@ -64,9 +64,20 @@ function recheckBreaks({ root, file, before, users }, edited) {
     return beforeText === null || afterText === null ? null : findBreaks(root, file, beforeText, afterText, { edited, users: [...users, ...edited] });
 }
 
-/** How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. */
-export const contractDelta = (root, file, beforeText, afterText, mountPrefixes = []) =>
-    diffCodeContractSnapshots(beforeText, afterText, file, { rootDir: root, skipBeforeDiskDeps: true, mountPrefixes });
+/** The lines in which two texts differ, with one more around them. */
+function changedLines(beforeText, afterText) {
+    const [before, after] = [beforeText, afterText].map((text) => text.split('\n')), shorter = Math.min(before.length, after.length);
+    let start = 0, end = 0;
+    while (start < shorter && before[start] === after[start]) start++;
+    while (end < shorter - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+    return [before, after].flatMap((lines) => lines.slice(Math.max(0, start - 1), lines.length - end + 1)).join('\n');
+}
+
+/** How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. All of them are strings, except for env vars. */
+export function contractDelta(root, file, beforeText, afterText, mountPrefixes = []) {
+    if (!/["'`]|env/i.test(changedLines(beforeText, afterText))) return null;
+    return diffCodeContractSnapshots(beforeText, afterText, file, { rootDir: root, skipBeforeDiskDeps: true, mountPrefixes });
+}
 
 const countWildcardPaths = (text) => text.match(/["'`]\/[^"'`\s]*\*/g)?.length ?? 0;
 

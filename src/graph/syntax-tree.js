@@ -4,7 +4,7 @@
  * extraction uses, and is always the same object. Comments are among its `children`, but not among the named ones: they can stand
  * anywhere, and would move the parts of a list.
  */
-import { parseTreeWithTimeout } from "./parse-timeout.js";
+import { parseTree } from "./last-trees.js";
 
 const NONE = Object.freeze([]);
 const PARSERS = new WeakMap();
@@ -123,8 +123,8 @@ function brokenLines(node) {
 
 /** The tree of `source`, or of a rewritten one when that has fewer lines that can't be parsed. */
 export function parseBest(parser, source, rewrite) {
-    const text = rewrite(source, false), first = parseTreeWithTimeout(parser, text), fixed = first.tree?.rootNode.hasError ? rewrite(source, true) : text;
-    const second = fixed === text ? null : parseTreeWithTimeout(parser, fixed);
+    const text = rewrite(source, false), first = parseTree(parser, text), fixed = first.tree?.rootNode.hasError ? rewrite(source, true) : text;
+    const second = fixed === text ? null : parseTree(parser, fixed);
     if (!second?.tree) return first;
     const [kept, dropped] = brokenLines(second.tree.rootNode) < brokenLines(first.tree.rootNode) ? [second, first] : [first, second];
     dropped.tree.delete();

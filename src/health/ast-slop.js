@@ -9,7 +9,7 @@ import { normalizeLuauForParse } from "../graph/luau/normalize.js";
 import {
     analyzeFunctionBodyMetrics, BLOCK_TYPES, COMMENT_TYPES, extractCommentOnlyLines,
     extractJsTsImportSpecifiers, FN_TYPES, getExecutableStatements, getFnName,
-    IDENT_REF_TYPES, nodeSlice, recordCommentRange, TERMINATOR_TYPES, walkTreeCursor,
+    IDENT_REF_TYPES, nodeSlice, recordCommentRange, spanTouchesLines, TERMINATOR_TYPES, walkTreeCursor,
 } from "./ast-cursor.js";
 import { findFastHelperReinvention } from "./clones.js";
 import { isStrictExtractedEdge } from "./graph-metrics.js";
@@ -80,12 +80,6 @@ const VALID_NPM_PKG_RE = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]
 
 function singleLineCommentReForLang(filePath, wasm) {
     const w = String(wasm || "").toLowerCase();
-function spanTouchesLines(startLine, endLine, touchedSet) {
-    if (!touchedSet) return true;
-    for (let ln = startLine; ln <= endLine; ln++) if (touchedSet.has(ln)) return true;
-    return false;
-}
-
     if (HASH_COMMENT_LANGS.has(w) || (!w && HASH_COMMENT_EXT_RE.test(filePath || ""))) return /^#(?!!)/;
     if (DASH_COMMENT_LANGS.has(w) || (!w && DASH_COMMENT_EXT_RE.test(filePath || ""))) return /^--/;
     return /^\/\//;

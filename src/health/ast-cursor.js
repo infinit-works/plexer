@@ -50,6 +50,12 @@ export function getExecutableStatements(blockNode) {
     return out;
 }
 
+export function spanTouchesLines(startLine, endLine, touchedSet) {
+    if (!touchedSet) return true;
+    for (let ln = startLine; ln <= endLine; ln++) if (touchedSet.has(ln)) return true;
+    return false;
+}
+
 export function walkTreeCursor(root, onEnter, onExit = null) {
     const cursor = root.walk();
     try {

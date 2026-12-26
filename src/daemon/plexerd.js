@@ -11,6 +11,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import { MUTATING_BATCH_OPS } from '../cli/batch.js';
 import { isDagBatchPayload, parseDagSteps } from '../cli/dag-batch.js';
+import { keepLastTrees } from '../graph/last-trees.js';
 import { readCurrentVersion } from '../util/cli-meta.js';
 import { resolveGitDirPath, tryCloseSync, tryLstatSync, tryReadFileSync, tryStatSync, tryUnlinkSync } from '../util/fs.js';
 import { contextDirFor } from '../util/paths.js';
@@ -1234,6 +1235,7 @@ async function acquireDaemonBindLock(socketPath, timeoutMs = 2000) {
 }
 
 export async function startDaemon(opts = {}) {
+    keepLastTrees();
     const socketPath = opts.socketPath || resolveDaemonSocketPath();
     const pkgRoot = opts.pkgRoot || PKG_ROOT;
     const version = opts.version || readCurrentVersion(import.meta.url);

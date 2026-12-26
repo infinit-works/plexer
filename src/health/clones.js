@@ -2,7 +2,7 @@
  * Normalized AST-shingle clone & sub-block duplicate detector (`src/health/clones.js`).
  */
 import { computeNormalizedShingles, queryAstShingles } from "../storage/sqlite-store.js";
-import { COMMENT_TYPES, FN_TYPES, getFnName, nodeSlice, walkTreeCursor } from "./ast-cursor.js";
+import { COMMENT_TYPES, FN_TYPES, getFnName, nodeSlice, spanTouchesLines, walkTreeCursor } from "./ast-cursor.js";
 import { classifyZone } from "./store.js";
 
 const DEFAULT_FN_THRESHOLD = 0.85;
@@ -137,14 +137,10 @@ function extractAstFunctionSlices(root, touchedLines = null) {
     while (stack.length > 0) {
         const node = stack.pop();
         if (!node) continue;
+        const startLine = node.startPosition.row + 1, endLine = node.endPosition.row + 1;
+        if (touchedLines?.size && !spanTouchesLines(startLine, endLine, touchedLines)) continue;
         if (FN_TYPES.has(node.type)) {
-            const startLine = (node.startPosition?.row ?? 0) + 1;
-            const endLine = (node.endPosition?.row ?? 0) + 1;
-            let overlaps = !touchedLines || touchedLines.size === 0;
-            if (!overlaps) {
-                for (const ln of touchedLines) if (ln >= startLine && ln <= endLine) { overlaps = true; break; }
-            }
-            if (overlaps && endLine - startLine >= 3) {
+            if (endLine - startLine >= 3) {
                 out.push({ name: getFnName(node) ?? `fn@L${startLine}`, startLine, endLine, text: node.text || "" });
             }
         }
