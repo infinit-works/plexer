@@ -34,6 +34,7 @@ class Repository {
         this.byFullName = new Map();
         this.fullNames = new Map();
         this.partsOf = new Map();
+        this.replacedBy = new Map();
         this.main = new Map();
         this.methodsOf = new Map();
         this.variables = new Map();
@@ -84,7 +85,17 @@ class Repository {
                 }
             }
         }
+        for (const nodes of this.byFullName.values()) if (nodes.length > 1) this.readReplaced(nodes);
         this.readParts();
+    }
+
+    /** Of several definitions of a name in files that are loaded one after the other, the last one counts for all of them. */
+    readReplaced(nodes) {
+        const { isLoadedWith } = this.file(nodes[0].path).language;
+        for (const node of isLoadedWith ? nodes : []) {
+            const last = nodes.filter(({ path }) => isLoadedWith(node.path, path)).reduce((best, one) => (one.path < best.path ? best : one), node);
+            if (last.path !== node.path) this.replacedBy.set(node, last);
+        }
     }
 
     /**
@@ -169,7 +180,7 @@ class Repository {
     }
 
     /** The one of them that stands for all. */
-    whole(node) { return this.parts(node)[0]; }
+    whole(node) { return this.replacedBy.get(node) ?? this.parts(node)[0]; }
 
     /** What a full name such as `com.acme.User` means in a file. */
     global(evaluator, file, path) {
@@ -258,7 +269,7 @@ class Repository {
     }
 
     /** Whether a file sees the names of another without an import. */
-    sees({ path: from, language: { isVisible } }, to) { return from === to || (reachable(from, to) && (!isVisible || isVisible(from, to, this))); }
+    sees({ path: from, language: { isVisible, runsAlone } }, to) { return from === to || (reachable(from, to) && !runsAlone?.(to) && (!isVisible || isVisible(from, to, this))); }
 
     /** Of several definitions with one full name, that of the same file or else the nearest directory. */
     closest(file, nodes) {
@@ -462,6 +473,13 @@ class Repository {
         return file ? { space: "", file } : OUTSIDE;
     }
 
+    /** The nearest functions in another language with this name. C can define one for each platform. */
+    foreign(evaluator, file, name) {
+        const found = this.named(name).filter((node) => node.kind === "function" && !node.declaration && !reachable(file.path, node.path));
+        const steps = ({ path }) => posix.relative(file.path, path).split("/").length, least = Math.min(...found.map(steps)), nearest = found.filter((node) => steps(node) === least);
+        return evaluator.anyOf(nearest.map((node) => ({ node, isInferred: nearest.length > 1 })));
+    }
+
     /**
      * The files that can run in one environment with a file, for a language whose `source("setup.R")` runs another file in
      * place: those that lead to it, and all that these run.
@@ -604,7 +622,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
             const targets = isClass(node) ? repository.mainParts(node) : evaluator.overloads(value, count);
             // Of several overloads that fit, only one is called.
-            const confidence = value.isInferred || (count !== undefined && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
+            const confidence = value.isInferred || ((count !== undefined || file.language.hasExactArity) && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);

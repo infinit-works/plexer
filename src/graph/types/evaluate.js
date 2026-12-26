@@ -10,7 +10,7 @@
  *   { param, bound }          a type parameter, or a value of it with `isInstance`
  *   { signature, file }       a function type or a function without a definition of its own, with the `owner` or the function (`passedTo`)
  *                             whose type arguments it uses
- *   { tuple }, { members }    values inside values
+ *   { tuple }, { members }    values inside values. A list with members can also have the `name` of an outside class.
  *   { anyOf }                 one of several values
  *   { node, called }          a definition, and a function for what a call of the same name means if that is something else
  *
@@ -132,6 +132,7 @@ export class Evaluator {
             case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
             case "methods": return b === undefined ? this.anyOf(this.index.methods(file, a).map(({ node }) => ({ node }))) : each(b, (value) => this.methodFor(this.index.methods(file, a), this.held(value)));
             case "package": return this.index.package(a);
+            case "foreign": return this.index.foreign(this, file, a);
             case "param": return { param: a, bound: of(b) };
             case "literal": return a ? { isOutside: true, name: a, ...(b ? { isConstant: true } : {}) } : OUTSIDE;
             case "get": return each(a, (value) => this.sized(file, this.memberFor(file, value, b)));
@@ -154,6 +155,7 @@ export class Evaluator {
             case "narrowed": return this.narrowed(this.instance(of(a)), of(b));
             case "first": return c ? this.firstType(a.map(of)) : this.firstOf(a.map(of), b);
             case "otherwise": return this.otherwise(of(a), () => of(b));
+            case "classed": { const value = of(a), type = of(b); return value?.members ? { ...value, name: type?.name } : type; }
             case "constant": { const type = of(b)?.node; return type?.kind === "enum" && this.termsOf(type, "fields", c).length ? { node: type } : of(a); }
             case "any": return this.anyOf(a.map(of));
             case "parameter": return each(a, (value) => this.parameter(value, b, c));
@@ -594,9 +596,9 @@ export class Evaluator {
 
     /** Of the methods of a generic function, the one for the class of a value or for its nearest parent. */
     methodFor(methods, type) {
-        const isFor = (home, of) => (of.isOutside ? home?.isOutside && home.name === of.name : home?.node === of.node);
+        const isFor = (home, of) => (of.name ? home?.isOutside && home.name === of.name : home?.node === of.node);
         const forClass = (of) => methods.find(({ file, of: term }) => isFor(this.evaluate(file, term), of));
-        const found = type?.isOutside ? type.name && forClass(type) : type?.node && isClass(type.node) ? this.inherited(type, forClass) : null;
+        const found = type?.name ? forClass(type) : type?.node && isClass(type.node) ? this.inherited(type, forClass) : null;
         return found ? { node: found.node } : null;
     }
 

@@ -276,3 +276,66 @@ source("analysis/plot.R")
 finish <- function() plot_sales()    # -> plot_sales
 -- analysis/alone.R --
 load_sales()
+-- R/clock.R --
+clock <- local({
+  pretty <- function(ms) paste(ms, "ms")
+  structure(list(pretty = pretty), class = c("shop_clock", "clock"))    # -> pretty
+})
+print.shop_clock <- function(x, ...) cat("clock")
+pretty_time <- clock$pretty    # -> pretty
+
+stamp <- function(x) {
+  clock$pretty(x)    # -> pretty
+  pretty_time(x)    # -> pretty
+  print(clock)    # -> shop_clock.print
+}
+
+pen <- function(color) {
+  write <- function(text) paste(color, text)
+  structure(write, class = "pen")    # -> pen.write
+}
+print.pen <- function(x, ...) cat("pen")
+sign <- function() print(pen("red"))    # -> pen, pen.print
+-- R/aaa.R --
+pad <- function(n) strrep(" ", n)
+indent <- function(n, text) paste0(pad(n), text)    # -> R/pad.R#pad
+-- R/pad.R --
+pad <- function(n, fill = " ") rep(fill, n)
+-- R/boxed.R --
+boxed <- function(text) indent(2, pad(3))    # -> R/pad.R#pad, indent
+-- tests/testthat/test-pad.R --
+test_that("pads", expect_length(pad(3), 3))    # -> R/pad.R#pad
+-- R/native.R --
+width <- function(x) .Call(shop_width, x)    # -> src/shop.c#shop_width
+height <- function(x) .External2("shop_height", x)    # -> shop_height
+depth <- function(x) .Call(`_shop_depth`, x)
+area <- function(x, dll) .Call(dll$shop_area, x)    # -> shop_area, shop_area~2
+-- src/shop.h --
+SEXP shop_width(SEXP x);
+-- src/shop.c --
+#include "shop.h"
+SEXP shop_width(SEXP x) { return x; }
+SEXP shop_height(SEXP call, SEXP op, SEXP args, SEXP env) { return shop_width(args); }    // -> src/shop.c#shop_width
+SEXP height(SEXP x) { return x; }
+#ifdef _WIN32
+SEXP shop_area(SEXP x) { return R_NilValue; }
+#else
+SEXP shop_area(SEXP x) { return x; }
+#endif
+-- examples/plugin/src/shop.c --
+SEXP shop_width(SEXP x) { return x; }
+-- R/lazy.R --
+last <- function(x) x[[length(x)]]
+join <- function(x, sep = sub(",", "", last), last = ", and ") paste(x, sep, last)
+-- tests/testthat/test-order.R --
+with_locale("de", {
+  show_it <- function(x) x
+  show_it(1)    # -> show_it
+})
+with_locale("en", {
+  show_it <- function(x) show_twice(x)    # -> show_twice~2
+  show_it(2)    # -> show_it~2
+  show_twice <- function(x) c(x, x)
+  show_twice(3)    # -> show_twice
+  show_twice <- function(x) show_it(x)    # -> show_it~2
+})

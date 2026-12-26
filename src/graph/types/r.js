@@ -1,4 +1,5 @@
 /** How R names, types and calls things: plain functions, S3 and S4 methods, R6 and reference classes. */
+import { posix } from "node:path";
 import { field, named } from "./nodes.js";
 
 const LEFT_ASSIGN = new Set(["<-", "<<-", "="]);
@@ -93,7 +94,6 @@ function mappedBy(fn) {
     return MAPS_LIST.test(name) ? given[0] : MAPS_FUNCTION.test(name) ? given[1] : null;
 }
 
-
 /** The last value of a body and those of `return`. Without those that say that there is no value. */
 function returnedValues(node) {
     if (!node || node.type === "null" || calledName(node) === "stop") return [];
@@ -158,9 +158,16 @@ const CALLS = {
         const name = textOf(argument(node, "Class", 0));
         if (name) declare.use(field(node, "function"), (t) => classNamed(name, t));
     },
+    ...Object.fromEntries([".C", ".Call", ".External", ".External2"].map((name) => [name, callNative])),
     "do.call": (node, declare) => useNamed(argument(node, "what", 0), node, declare),
     "match.fun": (node, declare) => useNamed(argument(node, "FUN", 0), node, declare),
 };
+
+/** `.Call(shop_width, x)`, `.Call("shop_width", x)` and `.Call(dll$shop_width, x)` run a function of the C or C++ code. */
+function callNative(node, declare) {
+    const symbol = argument(node, ".NAME", 0), name = textOf(symbol) ?? (field(symbol, "rhs") ?? symbol)?.text.replaceAll("`", "");
+    if (name) declare.use(field(node, "function"), (t) => t.foreign(name));
+}
 
 function useNamed(name, call, declare) {
     if (name?.type === "string") declare.use(field(call, "function"), (t) => t.named(textOf(name), call.scope, call.startIndex, false, true));
@@ -211,6 +218,8 @@ export const r = {
     returned: (node) => returnedValues(field(node, "body")),
     visibleSpaces: () => [""],
     sharesVariables: true,
+    definesInOrder: true,
+    isLoadedWith: (path, other) => /(?:^|\/)R\/[^/]*$/.test(path) && posix.dirname(path) === posix.dirname(other),
 
     /** The files in `R/` are loaded for a whole project, and those with these names for their directory. */
     isVisible(from, to, repository) {
@@ -252,8 +261,10 @@ export const r = {
         function_definition(node, declare) {
             const of = declareMethod(node, declare);
             named(field(node, "parameters")).filter((child) => child.type === "parameter").forEach((parameter, i) => {
-                const name = field(parameter, "name"), collection = i === 0 && mappedBy(node), value = field(parameter, "default");
-                declare.parameter(name.type === "identifier" ? name : null, (t) => (of && i === 0 ? instanceOf(of, t) : collection ? t.item(t.of(collection)) : t.of(value)));
+                const { scope } = declare, name = field(parameter, "name"), collection = i === 0 && mappedBy(node), value = field(parameter, "default");
+                declare.label(name);
+                // A default value is only read when the function runs, so it sees all parameters.
+                scope.bind(name.text, { start: 0, scope, value: (t) => (of && i === 0 ? instanceOf(of, t) : collection ? t.item(t.of(collection)) : t.of(value)) });
             });
         },
         unary_operator(node, declare) {
@@ -292,7 +303,7 @@ function valueOfCall(node, t) {
     if (called.type === "extract_operator" && field(called, "rhs")?.text === "clone") return t.of(field(called, "lhs"));
     if (isClass(node)) return t.definition(node);
     if (name === "new") return instanceOf(textOf(argument(node, "Class", 0)), t);
-    if (name === "structure") return instanceOf(textOf(strings(argument(node, "class"))[0]), t) ?? t.of(given[0]);
+    if (name === "structure") return t.classed(t.of(given[0]), instanceOf(textOf(strings(argument(node, "class"))[0]), t));
     if (name === "list") {
         const members = args.filter((one) => one.name).map((one) => [one.name, t.of(one.value)]), items = [t.any(values(args).map((value) => t.of(value)))];
         return t.with(members.length ? t.object(members) : t.literal(), items);
