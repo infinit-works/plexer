@@ -1149,8 +1149,7 @@ export async function handleTurn0Hook(hostKind, input, opts = {}) {
         saveAgyContext(sid, agyState, opts);
         return emitHookPayload(formatHostTurn0Output(hostKind, ''), opts);
     }
-    const workspaceDirs = resolveHostTurn0WorkspaceDirs(rawDir, root, input, agyState, opts)
-        .filter((d) => !hooksAreOff(opts.envFlags));
+    const workspaceDirs = resolveHostTurn0WorkspaceDirs(rawDir, root, input, agyState, opts);
     if (!needsPendingContext(agyState, canEmitPendingPlanHandoff(agyState, rawPrompt, true), opts)
         && beginLocalDocumentTask(agyState, workspaceDirs, rawPrompt, input)) {
         const notice = takePendingNotices(agyState).join('\n\n');
