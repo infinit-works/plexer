@@ -2,7 +2,7 @@
  * Kotlin depth-tier extraction module.
  */
 import { headerEndBeforeAssignOrBrace } from "./core.js";
-import { isNodeExported } from "./visibility.js";
+import { isExported } from "./visibility.js";
 import * as H from "./lang-helpers.js";
 
 const KOTLIN_TYPE_KINDS = new Set(["class", "interface", "enum"]);
@@ -62,7 +62,7 @@ export const kotlinSpec = H.buildSpec({
             const nameNode = H.findChild(parameter, "simple_identifier"), name = nameNode.text;
             H.pushSyntheticNode(out, edges, minted, childCtx, {
                 name, nameNode, kind: "field", node: parameter, signature: parameter.text.replace(/\s+/g, " ").trim(),
-                exported: isNodeExported(parameter, name, childCtx), bodyHash: "", owner: desc.name, parentId: id,
+                exported: isExported("kotlin", parameter, name), bodyHash: "", owner: desc.name, parentId: id,
             });
         }
     },

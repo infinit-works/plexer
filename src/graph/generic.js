@@ -7,7 +7,7 @@ import { defScope, enclosingDef, extractLeadingSummary, KIND } from "./extract/a
 import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning, parseTreeWithTimeout } from "./parse-timeout.js";
 import { parserFor, parseSyntax } from "./syntax-tree.js";
-import { genericExported } from "./extract/visibility.js";
+import { isExported } from "./extract/visibility.js";
 import { GENERIC_LANGS, genericExtensions, genericLangOf } from "./languages.js";
 import { BREADTH_UNQUOTE, collectBreadthDesc, enclosingContainerDef, firstBreadthDesc, pushHeritageEdge, walkBreadth } from "./breadth/shared.js";
 import { extractRustImports } from "./breadth/rust.js";
@@ -17,7 +17,7 @@ import { rewrite } from "./rewrites.js";
 import { parseMacroCalls } from "./types/rust.js";
 import { classifyCCppFnNode, cppEnclosingOwner, extractIncludes, isCppHeader, isForwardTypedef } from "./breadth/cpp.js";
 import { extractCSharpImports } from "./breadth/csharp.js";
-import { collectRubyVisibility, extractRubyAttributes, extractRubyImports, rubyNodeConstName } from "./breadth/ruby.js";
+import { extractRubyAttributes, extractRubyImports, rubyNodeConstName } from "./breadth/ruby.js";
 import { extractElixirImports, extractElixirStructs } from "./breadth/elixir.js";
 
 export { GENERIC_LANGS, genericExtensions, genericLangOf };
@@ -598,7 +598,6 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     const lines = source.split("\n"), defs = [], minted = new Set([rel]), spanSeen = new Set();
     const isHeader = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i.test(rel), isCpp = C_LANGS.has(langName);
     const typeLanguage = TYPE_LANGUAGES[langName], definitions = typeLanguage ? new Definitions() : null;
-    const visibilityCtx = langName === "ruby" ? collectRubyVisibility(root) : null;
     const mkDef = (name, kind, whole, owner = null, extraMeta = null) => {
         if (spanSeen.has(whole.startIndex)) return;
         spanSeen.add(whole.startIndex);
@@ -607,7 +606,7 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
         const node = {
             id, name, kind: effKind, path: rel, span: `L${startRow + 1}-L${whole.endPosition.row + 1}`,
             signature: (lines[startRow] ?? "").trim().replace(/\s*\{?\s*$/, "") || null,
-            exported: genericExported(langName, whole, name, visibilityCtx), origin: "generic",
+            exported: isExported(langName, whole, name), origin: "generic",
             body_hash: contentHash(rawSlice), summary_state: "pending",
             summary: extractLeadingSummary(lines, startRow, rawSlice, langName), crux: null,
             ...(owner ? { owner } : {}), ...(extraMeta?.declaration ? { declaration: true } : {}),

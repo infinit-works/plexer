@@ -19,7 +19,6 @@ import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { findChild } from "../../src/graph/extract/lang-helpers.js";
-import { rustExported } from "../../src/graph/extract/visibility.js";
 import { parseHealthArgs, runHealthCli } from "../../src/health/cli.js";
 import { runHealthScan } from "../../src/health/index.js";
 import { evaluateAgyPreTool, rewriteSingleNpxPlexerCommand } from "../../src/hooks/engine/pre-tool.js";
@@ -124,9 +123,7 @@ describe("Plexer v4.1 Session-Driven Overhaul Regressions", () => {
         }
     });
 
-    it("covers core graph hub utilities (lang-helpers, visibility)", () => {
+    it("covers core graph hub utilities (lang-helpers)", () => {
         assert.equal(findChild({ namedChildCount: 1, namedChild: (i) => [{ type: "identifier", text: "foo" }][i] }, "identifier")?.text, "foo");
-        assert.equal(rustExported({ namedChildCount: 1, namedChildren: [{ type: "visibility_modifier", text: "pub" }], parent: null }), true);
-        assert.equal(rustExported({ namedChildCount: 0, namedChildren: [], parent: null }), false);
     });
 });

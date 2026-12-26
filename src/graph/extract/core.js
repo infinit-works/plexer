@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import { contentHash, mintId } from "../../util/id.js";
 import { extractLeadingSummary } from "./ast.js";
 import { MAX_AST_DEPTH } from "./lang-helpers.js";
-import { isNodeExported } from "./visibility.js";
+import { isExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
 import { loadWasmLanguage, parsePlain } from "../generic.js";
 import { rewrite } from "../rewrites.js";
@@ -92,7 +92,7 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         : undefined;
     const nodeText = desc.hashNode.text;
     const isDefaultExp = Boolean(desc.isDefaultExport || spec.isDefaultExportNode?.(node));
-    const exported = typeof desc.exported === "boolean" ? desc.exported : (isDefaultExp || isNodeExported(node, desc.name, ctx));
+    const exported = typeof desc.exported === "boolean" ? desc.exported : (isDefaultExp || isExported(ctx.lang, node, desc.name, ctx));
 
     out.push({
         id,

@@ -201,7 +201,7 @@ function describeAssignment(node, ctx) {
         return isExport && ctx.enclosingKind === null && right.type !== "call_expression" ? { name, kind: kindOfValue(name), headerEnd: right.startIndex, hashNode: node, exported: true } : null;
     }
     const owner = isExport ? "" : object.replace(/^(?:module\.)?exports\.|\.prototype$/g, "");
-    return { name, ...(/^(?!(?:this|exports|module)$)[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? { idName: `${owner}.${name}`, owner, kind: "method" } : { kind: "function" }), headerEnd, hashNode: node };
+    return { name, ...(isExport ? { exported: true } : {}), ...(/^(?!(?:this|exports|module)$)[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? { idName: `${owner}.${name}`, owner, kind: "method" } : { kind: "function" }), headerEnd, hashNode: node };
 }
 
 /** `program.command("sync <dir>").action(() => …)` */
