@@ -15,7 +15,8 @@
  *   ["literal", type, isConstant]   a value from outside the repository, such as a string. A constant can be of another type: `1` is a Long too.
  *   ["shorthand", name]         a member of the type that its place asks for, such as `.free` in Swift
  *   ["get", of, name]           a member
- *   ["call", of, count]         the result of a call with that many arguments
+ *   ["call", of, count, isNew]  the result of a call with that many arguments. With `isNew`, that of `new`, which also makes something of a function.
+ *   ["extended", of, { name: term }]   a value that gets more members after it is made: `app.start = () => …`
  *   ["given", of, [args], [labels]]   what a call means by its arguments. They can choose one of several functions and decide its
  *                               type parameters.
  *   ["mapped", of, by]          the result of a call, or a list of what the function `by` gives when the call goes outside
@@ -30,6 +31,7 @@
  *   ["referred", of, by]        a reference to a value, "&" or "&&". An argument that is a place in memory is a "&".
  *   ["promise", of]             a promise of the type; ["awaited", of] is what it gives
  *   ["narrowed", of, before]    a value that is found to be of the type `of`, and still is what it was before
+ *   ["except", of, type]        a value that is found not to be of the type, as after `if (x instanceof User) return`
  *   ["first", [terms], count, isType]  the first term that leads somewhere, or the first that leads to a type. With a count, one
  *                               that a call with so many arguments can mean, or no function for `NO_CALL`.
  *   ["otherwise", of, instead]  the first, unless it is unknown or from outside the repository
@@ -75,10 +77,12 @@ export class Terms {
     shorthand(name) { return this.add(["shorthand", name]); }
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
+    made(of, count) { return this.step("call", of, count, 1); }
     given(of, args, labels) { return args.some((arg) => arg != null) || labels?.length ? this.step("given", of, args, ...(labels ? [labels] : [])) : of; }
     mapped(of, by) { return this.step("mapped", of, by); }
     instance(of) { return this.step("new", of); }
     narrowed(of, before) { return before == null ? this.instance(of) : of == null ? before : this.add(["narrowed", of, before]); }
+    except(of, type) { return of == null || type == null ? of : this.add(["except", of, type]); }
     classOf(of) { return this.step("class", of); }
     exactly(of) { return this.step("new", of, 1); }
     guess(of) { return this.step("guess", of); }
@@ -97,6 +101,11 @@ export class Terms {
     /** `self` is the receiver of the function, and `labels` are what a call can or must name its arguments. */
     function(params, result, more) { return this.add(more ? ["function", params, result, more] : ["function", params, result]); }
     object(members) { return this.add(["object", Object.fromEntries(members)]); }
+    /** `members` are pairs of a name and a function for its term. */
+    extended(of, members) {
+        const known = members.map(([name, value]) => [name, this.ask(value, this)]).filter(([, term]) => term != null);
+        return known.length ? this.add(["extended", of, Object.fromEntries(known)]) : of;
+    }
 
     otherwise(of, instead) { return of == null || instead == null ? of ?? instead : this.add(["otherwise", of, instead]); }
 

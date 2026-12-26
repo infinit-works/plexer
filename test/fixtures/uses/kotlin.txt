@@ -691,3 +691,11 @@ class Checks {
 }
 object Routes { val home = ::mapped }  // -> mapped
 fun outside(all: List<String>) = all.filter(::valid)  // -> valid
+-- src/app/Basin.kt --
+package app
+interface Outlet { fun drain() }
+class Basin {
+    val outlet = object : Outlet { override fun drain() {} }  // -> Outlet
+    fun outlet(): Outlet = outlet  // -> Outlet, Basin.outlet
+}
+fun drain(basin: Basin) { basin.outlet.drain() }  // -> Basin, Basin.outlet, Basin.outlet.drain
