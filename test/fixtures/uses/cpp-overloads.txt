@@ -62,3 +62,38 @@ struct Bits {
 };
 namespace std { template<> struct hash<Bits> { int operator()(const Bits& bits) const { return bits.begin().step().value(); } }; }  // -> Bits, Bits.begin, iterator.step
 inline void go(Table<int>& table, std::vector<Bits>& all) { table.begin().next(); all[0].begin().step(); }  // -> Bits, Bits.begin, Table, Table.begin, iterator.next, iterator.step
+-- types.hpp --
+#pragma once
+#include <optional>
+namespace types {
+struct Shape { int kind; };
+struct Pack { int kind; };
+using ShapeId = const Shape*;  // -> Shape
+using PackId = const Pack*;  // -> Pack
+ShapeId follow(ShapeId shape);
+PackId follow(PackId pack);
+template<typename T> const T* get(ShapeId shape);
+template<typename T> const T* get(PackId pack);
+}
+-- optional.hpp --
+#include "types.hpp"
+namespace types {
+template<typename Id> std::optional<Id> follow(std::optional<Id> id) { return id; }
+template<typename T, typename Id> const T* get(std::optional<Id> id) { return nullptr; }
+}
+-- types.cpp --
+#include "optional.hpp"
+namespace types {
+ShapeId follow(ShapeId shape) { return shape; }  // -> Shape
+void run(ShapeId shape, PackId pack, std::optional<ShapeId> maybe) {  // -> Pack, Shape
+  follow(shape);  // -> types.cpp#follow
+  follow(pack);  // -> follow~2
+  follow(maybe);  // -> optional.hpp#follow
+  get<Shape>(shape);  // -> Shape, types.hpp#get
+  get<Shape>(pack);  // -> Shape, get~2
+  get<Shape>(maybe);  // -> Shape, optional.hpp#get
+}
+void all(const std::vector<PackId>& packs, const std::vector<std::vector<Pack>>& nested) {  // -> Pack
+  follow(packs.at(0)); follow(&nested.back().front());  // -> follow~2
+}
+}

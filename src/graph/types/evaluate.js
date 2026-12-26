@@ -423,7 +423,7 @@ export class Evaluator {
         if (inside || extension === null) return inside || null;
         const { outsideMembers, outsideTypes } = file?.language ?? {}, result = own(outsideMembers, name)?.(held);
         if (result) return { ...(result.node ? this.instance(result) : result), isResult: true, from: held };
-        if (!outsideMembers) return passedOn(held);
+        if (!outsideMembers || !outsideTypes) return passedOn(held);
         // Most members of a string give a string, but a member of a `UIView` can be anything.
         return passedOn(!own(outsideTypes, held.name) ? { ...held, name: undefined } : held.isPassedOn ? held : { ...held, from: held });
     }
@@ -663,7 +663,8 @@ export class Evaluator {
             return isOther ? FIT.OTHER : type.name === given.name ? FIT.SAME : FIT.OTHER_OUTSIDE;
         }
         const [inside, outside] = type?.node ? [type, given] : [given, type];
-        if (!inside?.node || !outside?.name || outside.args) return FIT.UNKNOWN;
+        // A class can convert to a `list<User>`, but it does not say what `T` is in a `list<T>`.
+        if (!inside?.node || !outside?.name || (outside.args && !this.hasParameter(outside))) return FIT.UNKNOWN;
         // An outside type can have an interface of the repository, and a class of the repository an outside parent.
         return inside === type ? (type.node.kind === "interface" ? FIT.UNKNOWN : FIT.OTHER) : this.outsideParents(given).length ? FIT.UNKNOWN : FIT.OTHER;
     }

@@ -15,6 +15,10 @@ const KEEPS_VALUE = /^std::(?:move|forward|as_const|ref|cref)\b/;
 /** Calls that give a pointer or an optional, whose own members are not those of the value in it. */
 const MAKES_HOLDER = /^(?:make_(?:unique|shared|optional)|(?:static|dynamic)_pointer_cast)$/;
 
+const element = ({ args, isPassedOn }) => (isPassedOn ? null : args?.at(-1)), size = () => ({ isOutside: true, name: "size_t" });
+/** What members of the standard types give, where these are not only passed on. */
+const OUTSIDE_MEMBERS = { at: element, back: element, front: element, top: element, count: size, empty: size, length: size, size };
+
 /** In the body of a macro: a class with a parent, a call that is all of it, and the arguments of that. */
 const PARENT = /\b(?:class|struct)\s+[\w#\s]+:\s*(?:(?:public|protected|private|virtual)\s+)*(\w+)\s*[{,]/;
 const CALL = /^\s*(\w+)\s*\(([^]*)\)\s*;?\s*$/, ARGUMENT = /(?:[^,()]|\((?:[^()]|\([^()]*\))*\))+/g;
@@ -166,6 +170,7 @@ export const cpp = {
     choosesByTypes: true,
     builtins: new Set([...c.builtins, "std"]), // Also where a file adds to `namespace std`.
     hasVirtual: true,
+    outsideMembers: OUTSIDE_MEMBERS,
 
     declare: {
         ...c.declare,
