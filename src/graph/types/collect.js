@@ -86,6 +86,8 @@ export const USE = Object.freeze({ CALL: 1, MEMBER: 2, TYPE: 4, EXTENDS: 8, IMPL
 /** The flags of a call also hold the number of its arguments plus one, from this bit on. */
 export const ARGUMENTS_SHIFT = 8;
 const UNKNOWN = () => null;
+/** A field that gets very many different values, as the one for all results in a generated parser, can hold anything. */
+const MAX_VALUES = 24;
 
 /** Keeps the first value of a key. A name in the code can be that of an inherited property, such as `constructor`. */
 function keep(object, key, value) { if (!Object.hasOwn(object, key)) object[key] = value; }
@@ -663,8 +665,8 @@ class Collector extends Terms {
         for (const scope of this.scopes) if (scope.kind === "namespace") this.nameFacts(scope, set, of, functions);
         const fields = Map.groupBy(this.fields.filter(({ owner }) => owner.suffix !== undefined), ({ owner, name }) => `${owner.suffix}.${name}`);
         for (const [own, all] of fields) {
-            const [{ owner, name }] = all, terms = all.map(({ value }) => this.ask(value, this)).filter((term) => term != null);
-            const term = (this.language.mergesValues ? this.any(terms) : terms[0]) ?? null;
+            const [{ owner, name }] = all, terms = [...new Set(all.map(({ value }) => this.ask(value, this)))].filter((term) => term != null);
+            const term = (!this.language.mergesValues ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
             if (this.definitions.suffixes.has(own)) set(own, "type", term);
             else keep(of(owner.suffix).fields ??= {}, name, term);
         }

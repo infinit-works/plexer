@@ -128,3 +128,47 @@ money[0]    # -> Money.[]
 text = "a" + "b" << "c"
 text == money
 anything + money
+-- lib/press.rb --
+class Options
+  def finish = 1
+end
+
+class Press
+  def initialize
+    @options = Options.new    # -> Options
+  end
+
+  def run
+    @options.finish    # -> Options.finish
+  end
+
+  def with_defaults
+    original = @options.dup
+    @options = Options.new    # -> Options
+    original.finish    # -> Options.finish
+    @options = original
+  end
+
+  def kept = @kept = @kept || Options.new    # -> Options
+
+  def finish_kept = kept.finish    # -> Options.finish, Press.kept
+end
+
+class Walker
+  def build(depth)
+    return build(depth - 1) if depth > 0    # -> Walker.build
+
+    Options.new    # -> Options
+  end
+
+  def even(depth) = depth.zero? ? Options.new : odd(depth - 1)    # -> Options, Walker.odd
+
+  def odd(depth) = depth.zero? ? Walker.new : even(depth - 1)    # -> Walker, Walker.even
+
+  def go
+    build(2).finish    # -> Options.finish, Walker.build
+    even(2).finish    # -> Options.finish, Walker.even
+    odd(2).go    # -> Walker.go, Walker.odd
+    odd(3).finish    # -> Options.finish, Walker.odd
+  end
+end
