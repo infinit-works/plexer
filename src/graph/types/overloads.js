@@ -72,7 +72,7 @@ export class Overloads {
             return Math.min(...conditions?.map((type, i) => (type ? this.fit(type, args[i], language) : FIT.SAME)) ?? [FIT.UNKNOWN]);
         });
         const most = Math.max(...fits);
-        return members.filter((member, i) => fits[i] === most || (fits[i] > FIT.OTHER && FUNCTION_KINDS.has(member.kind)));
+        return members.filter((member, i) => fits[i] === most || (fits[i] > FIT.OTHER_OUTSIDE && FUNCTION_KINDS.has(member.kind)));
     }
 
     /** A private method is not for a call in another class. */
@@ -169,7 +169,7 @@ export class Overloads {
         // Whether two types are the same does not depend on what a value of the one can be.
         const language = choosesByTypes && { ...file.language, hasExactTypes: false };
         let same = SAME.YES;
-        for (let i = 0; choosesByTypes && i < params.length; i++) {
+        for (let i = 0; choosesByTypes && !file.language.replacesByName && i < params.length; i++) {
             const a = evaluator.evaluate(other.file, other.params[i]), b = evaluator.evaluate(file, params[i]);
             if (a?.reference !== b?.reference) return SAME.NO;
             for (const fit of [this.fit(a, b, language), this.fit(b, a, language)]) {
@@ -185,6 +185,15 @@ export class Overloads {
 
     /** Whether a method adds a member to the type of a value from outside. */
     takesReceiver(method, { name, args }) { return this.fit(this.evaluator.homeType(method), { isOutside: true, name, args }, this.evaluator.facts(method).file.language) > FIT.UNKNOWN; }
+
+    /** What the repository adds to a type from outside, if a call surely means it. In Rust, traits from outside can add the same name. */
+    added(extension, given, count) {
+        const { index } = this.evaluator, all = extension.overloads, [found, ...more] = this.fitting(all, { given }, count) ?? all;
+        if (!index.file(found.path).language.replacesByName) return extension;
+        const isOwn = index.named(found.name).some((one) => index.container(one)?.kind === "interface");
+        const isSure = !more.length && (count === 0 || (given && this.fitOf(found, null, given) >= FIT.SUBTYPE * count));
+        return isSure || (isOwn && more.length < 2) ? extension : null;
+    }
 
     /** A method that can change its receiver is not for one that can't be changed, and comes first for others. */
     fitOfReceiver(node, owner) {

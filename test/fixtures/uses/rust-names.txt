@@ -4,10 +4,17 @@ name = "names"
 version = "0.1.0"
 edition = "2021"
 -- src/lib.rs --
+pub mod agent;
 pub mod ast;
 pub mod parse;
+pub mod price;
+pub mod report;
 pub mod user;
 pub mod view;
+
+use agent::Agent;
+pub fn agent() -> Agent { Agent }    // -> Agent
+pub fn hire() { agent().run(); agent::fire(agent()); }    // -> agent~2, Agent.run, agent, fire
 
 pub mod prelude {
     pub use crate::user::{top_level, User};
@@ -78,4 +85,45 @@ pub fn show(user: &User) {    // -> User
     user.save();    // -> User.save
     top_level();    // -> top_level
     digits().all();    // -> Parser.all, digits
+}
+-- src/agent.rs --
+pub struct Agent;
+impl Agent { pub fn run(&self) { crate::agent().run() } }    // -> agent~2, Agent.run
+pub fn fire(_: Agent) {}    // -> Agent
+-- src/price.rs --
+use crate::user::{self, *};
+use crate::{prelude::{*}, agent};
+pub struct Tax;
+impl Tax { pub fn add(&self) {} }
+
+pub fn total(t: Tax, u: User) { t.add(); own(); u.hi(); top_level(); user::top_level(); digits(); agent().run() }    // -> Tax, User, Tax.add, own, User.hi, top_level, user, digits, agent~2, Agent.run
+fn own() {}
+
+mod tests {
+    use super::{super::*, own, Tax};
+    fn all(t: Tax) { own(); t.add(); agent::fire(agent()) }    // -> Tax, own, Tax.add, agent, fire, agent~2
+}
+-- src/report.rs --
+use std::ops::Deref;
+
+pub trait Diag { fn code(&self) -> u8; }
+pub struct Bug;
+impl Diag for Bug { fn code(&self) -> u8 { 1 } }    // -> Diag
+pub struct Report(Box<dyn Diag>);    // -> Diag
+impl Deref for Report {
+    type Target = dyn Diag + 'static;    // -> Diag
+    fn deref(&self) -> &(dyn Diag + 'static) { &*self.0 }    // -> Diag
+}
+impl Report { fn show(&self) { self.code(); } }    // -> Diag.code, ? Bug.code
+pub struct Bugs(Vec<Bug>);    // -> Bug
+impl Deref for Bugs { type Target = Vec<Bug>; fn deref(&self) -> &Vec<Bug> { &self.0 } }    // -> Bug
+fn each(all: Bugs) { for bug in all.iter() { bug.code(); } }    // -> Bug.code, Bugs
+fn plain(d: &(dyn Diag)) { d.code(); }    // -> Diag, Bug.code, Bugs.code, Diag.code
+fn sent(d: &(dyn Diag + Send + 'static)) { d.code(); }    // -> Diag, Bug.code, Bugs.code, Diag.code
+
+mod more {
+    use super::*;
+    pub trait Loud { fn loud(&self); }
+    impl Loud for Report { fn loud(&self) { self.show(); } }    // -> Loud, Report, Report.show
+    impl super::Diag for super::Bugs { fn code(&self) -> u8 { 2 } }    // -> Diag
 }

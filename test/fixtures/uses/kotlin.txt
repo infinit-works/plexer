@@ -699,3 +699,10 @@ class Basin {
     fun outlet(): Outlet = outlet  // -> Outlet, Basin.outlet
 }
 fun drain(basin: Basin) { basin.outlet.drain() }  // -> Basin, Basin.outlet, Basin.outlet.drain
+-- src/tide/Tide.kt --
+package tide
+class Tide(val low: Int)
+-- src/shore/Shore.kt --
+package shore
+import tide.Tide
+fun Tide(low: String): Tide = Tide(low.length)  // -> src/tide/Tide.kt#Tide

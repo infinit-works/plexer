@@ -122,7 +122,7 @@ fn main() -> Result<(), String> {
     let v = vec![Circle::new(1.0)];    // -> Circle, Circle.new
     v[0].area();    // -> Circle.area
     Msg::Draw(Circle::new(2.0)).run();    // -> Circle, Circle.new, Msg, Msg.run
-    shapes::keep(ONE.clone()).tag();    // -> ONE, keep, shapes, ? Circle.tag
+    shapes::keep(ONE.clone()).tag();    // -> ONE, keep, shapes, Circle.tag
     let f = shapes::sq;    // -> shapes, sq
     f(1.0);
     app::helper();    // -> helper

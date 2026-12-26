@@ -4,7 +4,7 @@
 import { emitExtractedDefNode } from "./core.js";
 import * as H from "./lang-helpers.js";
 
-const goImportSpecifier = (node) =>
+export const goImportSpecifier = (node) =>
     (node.childForFieldName("path") ?? node.namedChildren.at(-1))?.text.replace(/^["`]|["`]$/g, "") ?? null;
 
 function collectGoImportedPackages(root) {
@@ -16,21 +16,14 @@ function collectGoImportedPackages(root) {
     });
 }
 
-/** `Store` in `func (s *Store[T]) Get()`. */
-function receiverType(node) {
-    let type = H.findChild(node.childForFieldName("receiver"), "parameter_declaration")?.childForFieldName("type");
-    while (type && type.type !== "type_identifier") type = type.type === "generic_type" ? type.childForFieldName("type") : type.namedChildren.at(-1);
-    return type?.text ?? null;
-}
-
 function describeGo(node) {
     const t = node.type, name = t === "method_elem" ? H.childText(node, "field_identifier") : node.childForFieldName("name")?.text;
     if (!name) return null;
-    if (t === "function_declaration") return { name, kind: "function", headerEnd: H.bodyStartOrEnd(node), hashNode: node };
     if (t === "method_elem") return { name, kind: "method", headerEnd: node.endIndex, hashNode: node };
-    if (t === "method_declaration") {
-        const recv = receiverType(node);
-        return { name, idName: recv ? `${recv}.${name}` : name, ...(recv ? { owner: recv } : {}), kind: "method", headerEnd: H.bodyStartOrEnd(node), hashNode: node };
+    if (t === "function_declaration" || t === "method_declaration") {
+        const owner = H.findDescendant(node.childForFieldName("receiver"), "type_identifier")?.text; // `Store` in `(s *Store[T])`.
+        const kind = t === "method_declaration" ? "method" : "function";
+        return { name, ...(owner ? { idName: `${owner}.${name}`, owner } : {}), kind, headerEnd: H.bodyStartOrEnd(node), hashNode: node };
     }
     if (t === "type_spec" || t === "type_alias") {
         const type = node.childForFieldName("type"), kind = type?.type === "struct_type" ? "struct" : type?.type === "interface_type" ? "interface" : "type";

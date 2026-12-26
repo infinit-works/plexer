@@ -65,6 +65,43 @@ import (
 )
 
 func open() { shop.Open(nil) }    // -> Open
+
+var rand = shop.Req{}    // -> Req
+-- random_test.go --
+package shop
+
+import (
+	"crypto/rand"
+	"testing"
+)
+
+func fill(b []byte, t *testing.T) { rand.Read(b) }
+-- list/list.go --
+package list
+
+type Chain struct{ size int }
+
+var Empty = Start()    // -> Start
+
+func Start() *Chain { return &Chain{} }    // -> Chain
+
+func (l *Chain) Push(i int) {}    // -> Chain
+-- list/list_test.go --
+package list_test
+
+import . "example.com/go-shop/list"
+
+func fill() { Start().Push(1) }    // -> Start, Chain.Push
+-- stack/stack.go --
+package stack
+
+import . "example.com/go-shop/list"
+
+type Stack struct{ *Chain }    // -> Chain
+
+func (s *Stack) Push(i int) { s.Chain.Push(i) }    // -> Chain.Push, Stack
+
+func Make() *Chain { Empty.Push(1); return Start() }    // -> Empty, Chain, Chain.Push, Start
 -- internal/store-kit/kit.go --
 package kit
 
