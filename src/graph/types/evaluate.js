@@ -617,8 +617,8 @@ export class Evaluator {
     /** The member of the one type argument that has it, for a value that can be of that type. */
     memberOfArgs({ args, isPassedOn, canBeElement }, name) {
         const typeOf = (arg) => { const held = this.instance(arg); return held?.param === undefined ? held : this.instance(held.bound); };
-        const hasScopes = ({ path }) => Boolean(this.index.file(path).language.mixins); // `User.active.search("a")` in Rails
-        const ofClass = (type) => this.memberOfClass(type, name) ?? (hasScopes(type.node) ? this.memberOfClass({ ...type, isInstance: false }, name) : null);
+        const isScope = ({ path }) => Boolean(this.index.file(path).language.mixins); // `User.active.search("a")` in Rails
+        const ofClass = (type) => this.memberOfClass(type, name) ?? (isScope(type.node) && this.memberOfClass({ ...type, isInstance: false }, name));
         const memberOf = (type) => (type?.node && isClass(type.node) ? ofClass(type) : type?.members || type?.node?.kind === "file" ? this.member(type, name) : null);
         const found = isPassedOn || canBeElement ? args.map((arg) => this.each(typeOf(arg), memberOf)).filter(Boolean) : [];
         return found.length === 1 ? guessed(found[0], true) : null;

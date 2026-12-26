@@ -44,8 +44,9 @@ export class Overloads {
     }
 
     choose(nodes, { owner, given, typeCount }, count) {
-        const { evaluator } = this, accepts = (node) => this.accepts(node, count + this.receiverCount(node, owner), given) && this.acceptsTypes(node, typeCount);
-        const fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && accepts(node) && this.isSeen(node, given));
+        const { evaluator } = this, countFor = (node) => count + this.receiverCount(node, owner);
+        const isFit = (node) => this.accepts(node, countFor(node), given) && this.acceptsTypes(node, typeCount) && this.isSeen(node, given);
+        const fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && isFit(node));
         if (!fit.length) return undefined;
         const { choosesByTypes, hasExactTypes, isConst, isVisible } = evaluator.facts(fit[0]).file.language;
         if (!choosesByTypes || (hasExactTypes ? !given : fit.length < 2)) return fit;
@@ -57,8 +58,8 @@ export class Overloads {
         // In a library for several platforms, only one of them can have the overload with fewer parameters, if nothing tells what a file sees.
         const isApart = hasExactTypes && !isVisible;
         const size = (node) => {
-            const { params = [], arity } = evaluator.facts(node), isInList = arity?.[1] === null && count + this.receiverCount(node, owner) !== params.length;
-            return isInList ? 1000 - params.length : params.length; // Making a list for the last arguments comes last, and one for fewer of them first.
+            const { params = [], arity } = evaluator.facts(node), isInList = arity?.[1] === null && countFor(node) !== params.length;
+            return isInList ? 1000 - params.length : params.length; // To make a list of the last arguments comes last.
         };
         return best.filter((node) => !best.some((other) => size(other) < size(node) && (other.path === node.path || !isApart)));
     }

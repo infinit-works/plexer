@@ -227,8 +227,7 @@ export const cpp = {
             if (declare.scope.node === node) declareMethod(node, declare);
             else c.declare.field_declaration(node, declare);
         },
-        parameter_declaration: argument,
-        optional_parameter_declaration: argument,
+        ...always("optional_parameter_declaration parameter_declaration", argument),
         variadic_parameter_declaration: (node, declare) => { declare.variable(nameIn(field(node, "declarator"))); declare.scope.hasRest = true; },
         for_range_loop(node, declare) {
             const declarator = field(node, "declarator");

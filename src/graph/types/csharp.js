@@ -336,8 +336,9 @@ export const csharp = {
         element_access_expression: (node, t) => t.item(t.of(field(node, "expression"))),
         generic_name(node, t) {
             const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type)), own = t.with(t.of(name), types);
-            if (Object.hasOwn(DELEGATES, name.text)) return t.otherwise(own, t.function(...DELEGATES[name.text](types.map((type) => t.instance(type)), t)));
-            if (name.text === "IGrouping") return t.otherwise(own, t.extended(t.with(t.literal(), types.slice(1)), [["Key", () => t.instance(types[0])]]));
+            const instances = () => types.map((type) => t.instance(type));
+            if (Object.hasOwn(DELEGATES, name.text)) return t.otherwise(own, t.function(...DELEGATES[name.text](instances(), t)));
+            if (name.text === "IGrouping") return t.otherwise(own, t.extended(t.with(t.literal(), types.slice(1)), [["Key", () => instances()[0]]]));
             return /^(?:Value)?Task$/.test(name.text) ? t.promise(types[0]) : own;
         },
         nullable_type: (node, t) => t.nullable(t.of(field(node, "type"))),

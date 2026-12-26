@@ -118,13 +118,11 @@ export const java = {
             if (type) declare.parent(type, (t) => t.of(type), USE.IMPLEMENTS);
             else if (isAnonymous(node)) declare.parent(node, (t) => t.class(node.parent.scope), null);
         },
-        field_declaration: (node, declare) => { for (const one of node.childrenForFieldName("declarator")) declare.variable(field(one, "name"), (t) => t.type(field(node, "type")), { isTyped: true }); },
-        constant_declaration: (node, declare) => java.declare.field_declaration(node, declare),
         enum_constant: (node, declare) => declare.variable(field(node, "name"), (t) => t.instance(t.class(node.scope)), { isTyped: true }),
-        local_variable_declaration(node, declare) {
+        ...always("constant_declaration field_declaration local_variable_declaration", (node, declare) => {
             const type = field(node, "type");
             for (const one of node.childrenForFieldName("declarator")) declare.variable(field(one, "name"), (t) => (isInferred(type) ? t.of(field(one, "value")) : t.type(type)), { isTyped: true });
-        },
+        }),
         resource(node, declare) {
             if (field(node, "name")) declare.variable(field(node, "name"), (t) => (isInferred(field(node, "type")) ? t.of(field(node, "value")) : t.type(field(node, "type"))), { isTyped: true });
         },

@@ -253,8 +253,8 @@ class Repository {
         return found ?? (variable ? evaluator.field(variable, "", path) : null);
     }
 
-    /** Whether code in the file `from` can mean a definition of another file by its name, also without seeing it. */
-    isShared(from, { path, exported, declaration }) { return !declaration && reachable(from, path) && (exported || this.file(path)?.language.headers?.test(path)); }
+    /** Whether other files can mean a definition by its name, also without seeing it. */
+    isShared({ path, exported, declaration }) { return !declaration && (exported || this.file(path)?.language.headers?.test(path)); }
 
     /** What `space::name` means. A namespace can also have names from outside the repository. */
     fromSpace(evaluator, { file, space }, name) {
@@ -286,7 +286,8 @@ class Repository {
         const found = fitting.length ? fitting : seen, bodies = found.filter((node) => !node.declaration), all = [...bodies];
         for (const node of found) {
             if (!node.declaration || evaluator.choice.declares(node, bodies)) continue;
-            const others = nodes.filter((other) => !seen.includes(other) && this.isShared(file.path, other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]));
+            const canBe = (other) => !seen.includes(other) && this.isShared(other) && reachable(file.path, other.path);
+            const others = nodes.filter((other) => canBe(other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]));
             all.push(...(others.length ? closestTo(node, others) : [node]));
         }
         const isFunction = ({ kind }) => FUNCTION_KINDS.has(kind), node = all.find(({ path }) => path === file.path) ?? all.find(isFunction) ?? all[0];
@@ -297,7 +298,7 @@ class Repository {
 
     /** What a file can only mean although it sees no declaration, such as a type that it declares without a body. */
     unseen(file, nodes = []) {
-        const found = nodes.filter((node) => this.isShared(file.path, node));
+        const found = nodes.filter((node) => this.isShared(node) && reachable(file.path, node.path));
         return new Set(found.map(({ path }) => path)).size === 1 ? { node: found[0], overloads: found, isInferred: true, isUnseen: true } : null;
     }
 

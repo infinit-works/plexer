@@ -72,7 +72,7 @@ const RULES = {
         if (node.type !== "function_call") return null;
         const [first, second, third] = named(field(node, "arguments")), called = field(node, "name").text, isLoader = (name) => name === "require" || name === "dofile";
         const path = isLoader(called) ? first : !isLoader(first?.text) ? null : called === "pcall" ? second : called === "xpcall" ? third : null;
-        const module = path?.type === "string" ? textIn(path, "string_content") : null, parent = node.parent.parent; // `local util = require("app.util")`
+        const module = path?.type === "string" ? textIn(path, "string_content") : null, parent = node.parent.parent; // `util = require("app.util")`
         if (module && path === first && parent?.type === "assignment_statement") alias(findChild(parent, "variable_list").text, module);
         return module;
     },
