@@ -55,7 +55,7 @@ function outline({ nodes, rawEdges }, shapes) {
     return { names, kinds, whole: whole.map((one) => JSON.stringify(one)) };
 }
 
-/** What a file says with names: all of its words, and what each of its definitions depends on. */
+/** All words of a file, and what each of its definitions depends on. */
 class Mentions {
     constructor(path, rawEdges) {
         this.path = path;
@@ -104,34 +104,47 @@ function namesFor(suffix, kind, language) {
     return [...words, ...(accessed ? [accessed[0].toLowerCase() + accessed.slice(1)] : []), ...(owner ? wordsOf(owner.replace(/~\d+$/, "")) : [])];
 }
 
+/** What each file says with names. The same record always says the same. */
+const mentions = new WeakMap();
+function mentionsOf(path, rawEdges) {
+    const key = rawEdges.find(({ types }) => types)?.types;
+    if (!key || !mentions.has(key)) {
+        const own = new Mentions(path, rawEdges);
+        if (!key) return own;
+        mentions.set(key, own);
+    }
+    return mentions.get(key);
+}
+
 /**
- * The files whose links can be different after some files changed, or null for all. `edits` have the path, `old` and `now` of each
- * file, and `rawEdges` what all files say now. The files of the edits are not among them.
+ * What can mean something else after some files changed, or null for everything: the `files`, and the `names` that lead to a change. `edits` have
+ * the path of each file, what it said (`old`) and says (`now`), and `others` are the raw edges of all other files.
  */
-export function affectedFiles(edits, rawEdges) {
-    const shapes = new Shapes(), changed = new Set();
-    for (const { path, old, now } of edits) {
+export function affectedBy(edits, others) {
+    const shapes = new Shapes(), names = new Set();
+    for (const { old, now } of edits) {
         const [before, after] = [old, now].map((file) => outline(file, shapes)), language = TYPE_LANGUAGES[now.rawEdges.find(({ types }) => types)?.lang];
         if (before.whole.some((one, i) => one !== after.whole[i])) return null;
         for (const name of new Set([...before.names.keys(), ...after.names.keys()])) {
             if (before.names.get(name) === after.names.get(name)) continue;
-            const names = namesFor(name, after.kinds.get(name) ?? before.kinds.get(name), language);
-            if (!names) return null;
-            for (const one of names) changed.add(one);
+            const own = namesFor(name, after.kinds.get(name) ?? before.kinds.get(name), language);
+            if (!own) return null;
+            for (const one of own) names.add(one);
         }
     }
-    const affected = new Set(), files = changed.size ? [...Map.groupBy(rawEdges, ({ file }) => file)].map(([path, own]) => new Mentions(path, own)) : [];
-    for (let size = -1; size !== changed.size;) {
-        size = changed.size;
+    const affected = new Set(), all = names.size ? [...others, ...edits.flatMap(({ now }) => now.rawEdges)] : [];
+    const files = [...Map.groupBy(all, ({ file }) => file)].map(([path, own]) => mentionsOf(path, own));
+    for (let size = -1; size !== names.size;) {
+        size = names.size;
         for (const file of files) {
-            if (file.words.isDisjointFrom(changed)) continue;
+            if (file.words.isDisjointFrom(names)) continue;
             affected.add(file.path);
             for (const [name, words] of file.definitions) {
-                if (words.isDisjointFrom(changed)) continue;
+                if (words.isDisjointFrom(names)) continue;
                 if (name === PARENTS) return null;
-                for (const word of wordsOf(name.replace(/~\d+$/, "").split(".").at(-1))) changed.add(word);
+                for (const word of wordsOf(name.replace(/~\d+$/, "").split(".").at(-1))) names.add(word);
             }
         }
     }
-    return affected;
+    return { files: affected, names };
 }

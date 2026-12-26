@@ -12,6 +12,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { readPairs, readSearchDocs } from "../../src/ask/search-index.js";
 import { closeSqliteStores, getSqliteMeta, openSqliteStore, queryAstShingles, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
+import { readResolveOptions } from "../../src/graph/extract-cache.js";
 import { readFixture } from "../helpers/fixture.js";
 import { damaged, randomNumbers, readProjects } from "../helpers/uses.js";
 
@@ -43,6 +44,14 @@ const EDITS = {
         const { index, 0: word } = pick(words, random), text = files.get(path);
         return { [path]: text.slice(0, index) + pick(words, random)[0] + text.slice(index + word.length) };
     },
+    /** Uses another definition of the project, such as another type for a result. */
+    swapNames(files, path, random) {
+        const names = [...files.values()].flatMap((text) => [...text.matchAll(DECLARED)].map(([, name]) => name)), text = files.get(path);
+        const uses = names.length ? [...text.matchAll(new RegExp(`\\b(?:${[...new Set(names)].join("|")})\\b`, "g"))] : [];
+        if (!uses.length) return {};
+        const { index, 0: name } = pick(uses, random);
+        return { [path]: text.slice(0, index) + pick(names, random) + text.slice(index + name.length) };
+    },
     dropLines(files, path, random) {
         const lines = files.get(path).split("\n");
         lines.splice(random(lines.length), 1 + random(12));
@@ -67,7 +76,7 @@ function write(root, change) {
 }
 
 /** Settings of an index that depend on the project alone. */
-const SETTINGS = ["docs_hash", "artifacts_hash", "config_hash", "luau_key", "resolve_options"];
+const SETTINGS = ["docs_hash", "artifacts_hash", "config_hash", "luau_key"];
 
 /** All that an index says about a project, as one text for each fact. */
 async function index(root, update = buildGraph) {
@@ -79,9 +88,9 @@ async function index(root, update = buildGraph) {
         return pairs.flatMap((id, i) => (i % 2 ? [] : { term, id: nodeIds.get(id), weight: pairs[i + 1] }));
     });
     const outside = Object.entries(JSON.parse(getSqliteMeta(store, "outside_names"))).map(([path, names]) => ({ path, names: names.sort() }));
-    const counts = { nodes: meta.nodeCount, edges: meta.edgeCount, scopes: meta.scopes, languages: meta.languages };
+    const counts = { nodes: meta.nodeCount, edges: meta.edgeCount, scopes: meta.scopes, languages: meta.languages, options: readResolveOptions(store, root) };
     const facts = [...nodes, ...edges, ...queryAstShingles(store), ...[...nodeIds].map(([id, name]) => ({ name, length: lengths.get(id) })), ...texts, ...words, ...outside, counts];
-    return [...facts, ...SETTINGS.map((key) => ({ [key]: getSqliteMeta(store, key) }))].map((fact) => JSON.stringify(fact)).sort();
+    return [...facts, ...SETTINGS.map((key) => ({ [key]: getSqliteMeta(store, key) }))].map((fact) => JSON.stringify(fact).replaceAll(root, "")).sort();
 }
 
 const linkedFiles = { name: "links to docs and settings", files: new Map(Object.entries(readFixture("linked-files"))) };
@@ -109,3 +118,16 @@ for (const [i, { name, files: original }] of [...readProjects(), linkedFiles].en
         rmSync(root, { recursive: true, force: true });
     });
 }
+
+test("an edit matters to who uses the edited definition through another one in its file", async () => {
+    const root = mkdtempSync(join(parent, "chain-")), store = (type) => `import { Cart, Order } from "./types";\nfunction inner() { return new ${type}(); }\nexport function make() { return inner(); }\n`;
+    const types = "export class Cart { total() { return 1; } }\nexport class Order { total() { return 2; } }\n", user = "import { make } from \"./store\";\nexport const sum = make().total();\n";
+    const others = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`src/other${i}.ts`, `export const other${i} = ${i};\n`]));
+    const linked = async () => (await index(root, ensureFreshGraph)).filter((row) => row.includes('"relation":"calls"') && row.includes("user.ts") && row.includes("total"));
+    write(root, { "src/types.ts": types, "src/store.ts": store("Cart"), "src/user.ts": user, ...others });
+    await index(root);
+    write(root, { "src/store.ts": store("Order") });
+    const rows = await linked();
+    assert.equal(rows.length, 1);
+    assert.match(rows[0], /types\.ts#Order\.total/);
+});
