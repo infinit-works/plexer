@@ -216,6 +216,7 @@ export const r = {
     nameOf: (node) => (assignment(node) ?? (calledName(node) === "setClass" ? null : assignment(node.parent)))?.name,
     resultOf: () => null,
     returned: (node) => returnedValues(field(node, "body")),
+    given: (call, of, t) => t.given(of, values(allArguments(call)).slice(0, 1).map((one) => t.of(one))), // It decides which method of a generic function runs.
     visibleSpaces: () => [""],
     sharesVariables: true,
     definesInOrder: true,
@@ -302,7 +303,7 @@ function valueOfCall(node, t) {
     if (called.type === "return") return t.of(args[0]?.value);
     if (called.type === "extract_operator" && field(called, "rhs")?.text === "clone") return t.of(field(called, "lhs"));
     if (isClass(node)) return t.definition(node);
-    if (name === "new") return instanceOf(textOf(argument(node, "Class", 0)), t);
+    if (name === "new") return t.exactly(instanceOf(textOf(argument(node, "Class", 0)), t));
     if (name === "structure") return t.classed(t.of(given[0]), instanceOf(textOf(strings(argument(node, "class"))[0]), t));
     if (name === "list") {
         const members = args.filter((one) => one.name).map((one) => [one.name, t.of(one.value)]), items = [t.any(values(args).map((value) => t.of(value)))];

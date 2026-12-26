@@ -339,3 +339,36 @@ with_locale("en", {
   show_twice(3)    # -> show_twice
   show_twice <- function(x) show_it(x)    # -> show_it~2
 })
+-- R/shapes.R --
+setClass("Shape", representation(name = "character"))
+setClass("Circle", contains = "Shape", slots = c(r = "numeric"))    # -> Shape
+setClass("Square", contains = "Shape", slots = c(side = "numeric"))    # -> Shape
+setClass("Drawing", slots = c(first = "Shape"))
+setGeneric("surface", function(x) standardGeneric("surface"))
+setMethod("surface", "Circle", function(x) x@r)
+setMethod("surface", "Square", function(x) x@side)
+setGeneric("caption", function(x) standardGeneric("caption"))
+setMethod("caption", "Shape", function(x) x@name)
+setMethod("caption", "Circle", function(x) "o")
+
+measure <- function(drawing, shape) {
+  round <- new("Circle", r = 1)    # -> Circle
+  surface(round)    # -> Circle.surface
+  caption(round)    # -> Circle.caption
+  caption(new("Square"))    # -> Shape.caption, Square
+  surface(shape)    # -> Circle.surface, Square.surface
+  whole <- new("Drawing")    # -> Drawing
+  caption(whole@first)    # -> Circle.caption, Shape.caption
+}
+
+Stack <- function() structure(list(), class = "Stack")
+Line <- function() structure(list(), class = c("Line", "Stack"))
+feed <- function(x, ...) UseMethod("feed")
+feed.Stack <- function(x, ...) x
+feed.Queue <- function(x, ...) x
+feed_all <- function(other) {
+  stack <- Stack()    # -> Stack
+  stack |> feed(1)    # -> Stack.feed, feed
+  feed(other, 1)    # -> Queue.feed, Stack.feed, feed
+  feed(Line(), 1)    # -> Line, Queue.feed, Stack.feed, feed
+}

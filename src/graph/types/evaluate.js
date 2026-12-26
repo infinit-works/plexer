@@ -134,7 +134,10 @@ export class Evaluator {
             case "self": return this.with({ ...this.definition(file, a), isInstance: !b, isSelf: true }, this.conditions(this.index.node(`${file.path}#${a}`)));
             case "super": return { ...this.definition(file, a), isInstance: !b, skipsOwn: true };
             case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
-            case "methods": return b === undefined ? this.anyOf(this.index.methods(file, a).map(({ node }) => ({ node }))) : each(b, (value) => this.methodFor(this.index.methods(file, a), this.held(value)));
+            case "methods": {
+                const all = this.index.methods(file, a), called = ({ given }) => this.anyOf(this.reached(all, given).map((node) => ({ node })));
+                return b === undefined ? this.anyOf(all.map(({ node }) => ({ node, called }))) : each(b, (value) => this.methodFor(all, this.held(value)));
+            }
             case "package": return this.index.package(a);
             case "foreign": return this.index.foreign(this, file, a);
             case "param": return { param: a, bound: of(b) };
@@ -613,6 +616,17 @@ export class Evaluator {
         return found ? { node: found.node } : null;
     }
 
+    /** The methods of a generic function that a call can run: those for the class of its first argument, or any when that is unknown. */
+    reached(methods, given) {
+        const value = given && this.held(this.evaluate(given.file, given.args[0])), nodes = [];
+        for (const type of value?.anyOf ?? [value]) {
+            const found = this.methodFor(methods, type), isBelow = ({ file, of }) => this.lineage(this.evaluate(file, of)).some(({ node }) => node === type.node);
+            if (!found) return methods.map(({ node }) => node);
+            nodes.push(found.node, ...(type.node && !type.isExact ? methods.filter(isBelow).map(({ node }) => node) : []));
+        }
+        return [...new Set(nodes)];
+    }
+
     /** The class of a method that is written outside its class. */
     home(method) {
         const type = this.homeType(method);
@@ -672,7 +686,7 @@ export class Evaluator {
     /** What a call or another use of a function or a member means: all definitions of it, or the overloads for `count` arguments. */
     overloads(value, count) {
         const { node, receiver } = value, all = this.definitions(value), facts = this.facts(node);
-        if (facts?.generic) return [node, ...this.index.methods(facts.file, facts.generic).map((method) => method.node)];
+        if (facts?.generic) return [node, ...this.reached(this.index.methods(facts.file, facts.generic), value.given)];
         if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all : [node];
         // In Java a field and a method can have the same name.
         if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : value.overloads ?? [node];
