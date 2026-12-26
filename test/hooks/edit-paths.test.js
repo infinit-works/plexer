@@ -286,7 +286,7 @@ describe('what the messages say', () => {
             'src/price.js': code,
             'src/buyer.js': `${BUYER.replace('{ cost }', '{ cost, tax }')}\nexport const show = (cart) => tax(cart.total);\n`,
         });
-        const note = repo.edit('src/price.js', code, code.replace('cost(base)', 'cost(base, rate)').replace('return base;', 'return base / 5;'));
+        const note = repo.edit('src/price.js', code, code.replace('cost(base)', 'cost(base, rate)').replace('tax(base)', 'tax(base, rate = 5)'));
         assert.match(note, /contract break: cost .*src\/buyer\.js:L4/);
         assert.match(note, /← show \(src\/buyer\.js:L7\)/);
     });

@@ -7,7 +7,7 @@ export const DEFAULT_MIDDLEWARE_CONFIG = Object.freeze({
     execCompress: true, execMaxBytes: 6000, execCache: true, execCacheTtlMs: 60_000,
     syntaxGuard: true, dossier: true, turn2Starvation: true, antiDoublePayTurn0: true,
     terse: true, qualityProfile: 'auto', exploreEditStage1At: 4,
-    midLoop: false, exploreGuard: false, postEditHubMinCallers: 3,
+    midLoop: false, exploreGuard: false,
     extraPostShellWatch: Object.freeze([]), extraTestRunners: Object.freeze([]),
 });
 
@@ -25,7 +25,6 @@ const MIDDLEWARE_CONFIG_SCHEMA = Object.freeze({
     exploreEditStage1At: { type: 'integer', min: 2, max: 12, envValue: 'PLEXER_EXPLORE_EDIT_STAGE1_AT' },
     midLoop: { type: 'boolean', envEnable: 'PLEXER_MID_LOOP', envDisable: 'PLEXER_NO_MID_LOOP' },
     exploreGuard: { type: 'boolean', envEnable: 'PLEXER_EXPLORE_GUARD', envDisable: 'PLEXER_NO_EXPLORE_GUARD' },
-    postEditHubMinCallers: { type: 'integer', min: 1, max: 20, envValue: 'PLEXER_POST_EDIT_HUB_MIN_CALLERS' },
     extraPostShellWatch: { type: 'stringList', maxItems: 64, maxLen: 160, envValue: 'PLEXER_EXTRA_POST_SHELL_WATCH' },
     extraTestRunners: { type: 'stringList', maxItems: 64, maxLen: 160, envValue: 'PLEXER_EXTRA_TEST_RUNNERS' },
 });

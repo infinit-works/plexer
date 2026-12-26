@@ -8,7 +8,7 @@ import { tryFsCall } from "../util/fs.js";
 import { contextDirFor, isTestPath } from "../util/paths.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import { readSourceFileUncached } from "../util/read-cache.js";
-import { findBrokenUses } from "./broken-uses.js";
+import { findBrokenUses, readEdit } from "./broken-uses.js";
 import { readPreImageFilesBatch } from "./diff.js";
 import { Project } from "./project.js";
 
@@ -26,9 +26,10 @@ export function whenReady(edits, then) {
 }
 
 /** What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`. */
-export function findBreaks(root, file, beforeText, afterText, options) {
-    const causes = new Map();
-    for (const { symbol, reason, ...caller } of findBrokenUses(root, file, beforeText, afterText, options)) {
+export function breaksOf(edit, options) {
+    if (!edit) return [];
+    const causes = new Map(), file = edit.path;
+    for (const { symbol, reason, ...caller } of findBrokenUses(edit, options)) {
         const cause = `${symbol} ${reason}`, place = { file: caller.file, line: caller.line };
         if (!causes.has(cause)) causes.set(cause, { symbol, reason, file, callers: [] });
         const { callers } = causes.get(cause);
@@ -37,6 +38,9 @@ export function findBreaks(root, file, beforeText, afterText, options) {
     for (const { callers } of causes.values()) callers.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
     return [...causes.values()];
 }
+
+/** The same for an edit by its texts. */
+export const findBreaks = (root, file, beforeText, afterText, options) => breaksOf(readEdit(root, file, beforeText, afterText), options);
 
 /** How long the check of a git diff can take, in milliseconds. A command has to answer within 15 seconds. */
 const TIME_LIMIT = 6000;
@@ -56,7 +60,7 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
         const beforeText = old.get(oldPath ?? path), text = status === "deleted" ? "" : textOf(path);
         if (!beforeText || (!text && status !== "deleted") || (text === beforeText && !oldPath)) continue;
         if (performance.now() > end) { unchecked.push(path); continue; }
-        const findIn = (file, now) => findBreaks(root, file, beforeText, now, { ...options, project: project?.again });
+        const findIn = (file, now) => breaksOf(readEdit(root, file, beforeText, now, project?.again), options);
         breaks.push(...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text));
     }
     return { breaks, unchecked };

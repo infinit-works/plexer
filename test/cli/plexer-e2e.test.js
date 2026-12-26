@@ -1319,14 +1319,12 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             const firstPost = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
                 input: hookPayload,
                 encoding: "utf8",
-                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             const firstText = JSON.parse(firstPost).hookSpecificOutput.additionalContext;
             assert.ok(firstText.includes("scheduler.ts"), "first edit should emit blast radius");
             const secondPost = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
                 input: hookPayload,
                 encoding: "utf8",
-                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             assert.equal(secondPost.trim(), "", "second edit to same file in same session should suppress duplicate blast-radius dump");
             const { readAgySession: readAgySess } = await import("../../src/hooks/session.js");
@@ -1944,7 +1942,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { file_path: join(tmp, "src", "pkgA", "index.ts") },
                 }),
                 encoding: "utf8",
-                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             const claudeEditB = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
                 input: JSON.stringify({
@@ -1954,7 +1951,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { file_path: join(tmp, "src", "pkgB", "index.ts") },
                 }),
                 encoding: "utf8",
-                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             assert.ok(claudeEditA.includes("src/pkgA/index.ts"), "first edit to pkgA/index.ts should emit blast radius");
             assert.ok(claudeEditB.includes("src/pkgB/index.ts"), "editing pkgB/index.ts must not collide with pkgA/index.ts basename");
@@ -1967,7 +1963,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { Path: join(tmp, "src", "pkgA", "index.ts") },
                 }),
                 encoding: "utf8",
-                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             execFileSync(process.execPath, [cliPath, "_hook", "agy-post-edit"], {
                 input: JSON.stringify({
@@ -1977,7 +1972,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     tool_input: { Path: join(tmp, "src", "pkgB", "index.ts") },
                 }),
                 encoding: "utf8",
-                env: { ...process.env, PLEXER_POST_EDIT_HUB_MIN_CALLERS: "1" },
             });
             const agySaved = readAgySession(agySid);
             assert.ok(

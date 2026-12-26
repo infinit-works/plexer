@@ -145,8 +145,6 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                 JSON.stringify({ role: "user", step: 1, content: "<USER_REQUEST>Check blast behavior</USER_REQUEST>" }) + "\n",
             );
             writeFileSync(utilFile, "export function computeAnswer(x: number): number { return x + 2; }\n");
-            const prevHubMin = process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS;
-            process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS = "1";
             const postOut = JSON.parse(
                 runHookEvent("agy-post-edit", {
                     sessionId: editSessionId,
@@ -154,8 +152,6 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                     toolCall: { name: "edit_file", args: { Path: JSON.stringify(utilFile) } },
                 }),
             );
-            if (prevHubMin === undefined) delete process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS;
-            else process.env.PLEXER_POST_EDIT_HUB_MIN_CALLERS = prevHubMin;
             assert.deepEqual(postOut, {});
             const stats = readStats(repo);
             assert.equal(stats.dirty, true);

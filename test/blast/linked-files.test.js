@@ -199,14 +199,25 @@ describe('an edit that replaces part of a line is traced to its function', () =>
 
 describe('an edit that no other file depends on gets no note', () => {
     const constant = (name, value) => `const ${name} = ${value};\nexport function apply(n) { return n * ${name}; }\n`;
+    const price = { 'src/price.js': 'export function cost(base) {\n    return base * 2;\n}\nexport function tax(base) {\n    return base;\n}\n' };
+    const users = Object.fromEntries(['cart', 'order', 'invoice', 'refund'].map((name) => [`src/${name}.js`, `import { cost } from './price.js';\nexport const ${name} = (sum) => cost(sum);\n`]));
     for (const [name, files, file, before, after] of [
         ['a private number', { 'src/scale.js': constant('SCALE', 100) }, 'src/scale.js', '100', '1000'],
         ['a private string', { 'src/notes.js': 'const TAG = "note";\nexport function formatNote(s) { return `[${TAG}] ${s}`; }\n' }, 'src/notes.js', '"note"', '"memo"'],
         ['a private helper beside a route with a client', readFixture('linked-repos/private-helper'), 'services/billing/src/routes/invoices.js', '  return String(raw ?? "").trim();', '  return String(raw ?? "").replace(/\\s+/g, " ").trim();'],
+        ['only the code of a function that many files call', { ...price, ...users }, 'src/price.js', 'base * 2', 'base * 3'],
+        ['a parameter of a function that no other file calls', { ...price, ...users }, 'src/price.js', 'tax(base)', 'tax(base, rate = 1)'],
+        ['a parameter of a function that only a test calls', { ...price, 'test/price.test.js': "import { tax } from '../src/price.js';\ntax(1);\n" }, 'src/price.js', 'tax(base)', 'tax(base, rate = 1)'],
         ['a new name for a variable whose old name still works', readFixture('linked-repos/env-alias'), 'services/alerts/src/config/limits.js', 'env?.ALERT_BURST_LIMIT', 'env?.ALERT_BURST_CAP ?? env?.ALERT_BURST_LIMIT'],
     ]) {
         test(name, async (t) => assert.equal((await makeRepo(t, files)).edit(file, before, after), ''));
     }
+
+    test('until it changes something that others see', async (t) => {
+        const repo = await makeRepo(t, { ...price, ...users });
+        assert.match(repo.edit('src/price.js', 'cost(base)', 'cost(base, rate = 1)'), /src\/price\.js:cost[\s\S]*src\/cart\.js:L2/);
+        assert.equal(repo.edit('src/price.js', 'rate = 1', 'rate = 2'), '');
+    });
 });
 
 describe('a prompt that needs no code gets no context', () => {

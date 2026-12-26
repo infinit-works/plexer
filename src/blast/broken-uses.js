@@ -228,24 +228,29 @@ function withoutPassedOn(found, path, luauLinks) {
 }
 
 /**
- * The uses that an edit of `path` broke, as `{ file, line, name, symbol, reason }`. `symbol` and `reason` make a sentence.
+ * An edit of one file, with the `names` of what can be different for others. An edit that leaves an error in the syntax has none, because it is
+ * not done. Null without an index, and for a file with no code. A `project` from an earlier edit saves reading the same files again.
+ */
+export function readEdit(root, path, beforeText, afterText, project = Project.open(root)) {
+    if (!project || !isCodeSourceFile(path)) return null;
+    project.read([path]);
+    const texts = [beforeText, afterText], [old, now] = texts.map((text) => project.extract(path, text));
+    const isUnfinished = hasErrors(now) && !hasErrors(old);
+    return { project, path, texts, old, now, names: isUnfinished ? new Set() : changedNames([old, beforeText], [now, afterText]) };
+}
+
+/**
+ * The uses that an edit broke, as `{ file, line, name, symbol, reason }`. `symbol` and `reason` make a sentence.
  * - `edited`: other files that changed as well.
  * - `users`: files that used this one before.
  * - `isIndexed`: the index already has the new texts of all files. Then any file that has a changed name in it can be a user.
  * - `withOwnFile`: uses in the edited file count as well.
- * - `project`: from an earlier search, to read less again.
  */
-export function findBrokenUses(root, path, beforeText, afterText, options = {}) {
-    const { edited = [], users = [], isIndexed = false, withOwnFile = false, project = Project.open(root) } = options;
-    if (!project || !isCodeSourceFile(path)) return [];
-    project.read([path]);
-    const [old, now] = [beforeText, afterText].map((text) => project.extract(path, text));
-    if ((hasErrors(now) && !hasErrors(old)) || (!withOwnFile && isClosed(path, old, beforeText))) return [];
-    const names = changedNames([old, beforeText], [now, afterText]);
-    if (!names.size) return [];
+export function findBrokenUses({ project, path, texts, old, now, names }, { edited = [], users = [], isIndexed = false, withOwnFile = false } = {}) {
+    if (!names.size || (!withOwnFile && isClosed(path, old, texts[0]))) return [];
     const near = [...(isIndexed ? [] : edited), ...project.newImports(path, old, now)];
     project.readUsers(path, names, near, isIndexed ? project.mentioning(path, names) : users);
-    const texts = [beforeText, afterText], [before, after] = texts.map((text) => project.with(path, text)), isLuau = LUAU.test(path);
+    const [before, after] = texts.map((text) => project.with(path, text)), isLuau = LUAU.test(path);
     const edit = {
         path, before, after, names, edited, changed: changedFunctions(path, [before, after], texts, names),
         types: isLuau ? [] : changedTypes(before, after, path, texts, names),

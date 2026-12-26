@@ -136,8 +136,7 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
             mergeSpan(sess.seenSpans, "src/caller_seen.js", 1, 2);
             writeAgySession(sid, sess);
 
-            // Body-only edit below line 1: emits <=600B symbol-scoped impact, preserves line 1 in seenSpans,
-            // includes unseen caller and omits already-seen caller.
+            // An edit of only the code in a function has nothing for others to look at, and keeps the other lines in seenSpans.
             writeFileSync(core1, [
                 "export function keepTop() { return 1; }",
                 "export function computeTotal(a, b) {",
@@ -151,12 +150,8 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
                 cwd: repo1,
                 tool_name: "replace",
                 tool_input: { file_path: core1, old_string: "    return s;", new_string: "    return s + 10;" },
-            }, { captureStdout: true, postEditHubMinCallers: 1 });
-            const parsedBody = JSON.parse(bodyRes);
-            const bodyCtx = parsedBody.hookSpecificOutput?.additionalContext || "";
-            assert.match(bodyCtx, /post-edit impact for src\/core\.js:computeTotal/);
-            assert.ok(Buffer.byteLength(bodyCtx, "utf8") <= 600, `post-edit impact should stay <=600B, got ${Buffer.byteLength(bodyCtx, "utf8")}B`);
-            assert.match(bodyCtx, /useUnseen/);
+            }, { captureStdout: true });
+            assert.equal(bodyRes.trim(), "");
             const afterBody = readAgySession(sid);
             assert.deepEqual(afterBody.seenSpans["src/core.js"], [[1, 3], [5, 5]], "resolveMinChangedLine preserves unedited lines above and below same-length edit");
 
@@ -177,7 +172,7 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
             }, { captureStdout: true });
             assert.equal(dupOut.trim(), "");
 
-            // Edit #2 introducing a signature change MUST still surface impact even after edit #1 emitted.
+            // Another optional parameter lists the callers.
             writeFileSync(core1, [
                 "export function keepTop() { return 1; }",
                 "export function computeTotal(a, b, c = 0) {",
@@ -192,7 +187,10 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
                 tool_name: "Edit",
                 tool_input: { file_path: core1, old_string: "export function computeTotal(a, b) {", new_string: "export function computeTotal(a, b, c = 0) {" },
             }, { captureStdout: true });
-            assert.match(sigOut, /useUnseen/, "signature-changing edit #2 must bypass once-per-file soft dedup");
+            const sigCtx = JSON.parse(sigOut).hookSpecificOutput.additionalContext;
+            assert.match(sigCtx, /post-edit impact for src\/core\.js:computeTotal/);
+            assert.match(sigCtx, /useUnseen/);
+            assert.ok(Buffer.byteLength(sigCtx, "utf8") <= 600, `post-edit impact should stay <=600B, got ${Buffer.byteLength(sigCtx, "utf8")}B`);
 
             // Same session_id in a different repo must NOT leak emittedImpactKeys across repos.
             const repo2Out = dispatchHostEvent("gemini-after-tool", {

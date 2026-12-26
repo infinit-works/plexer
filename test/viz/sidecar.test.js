@@ -15,7 +15,7 @@ import { agySessionPath, emptyAgySession, writeAgySession } from "../../src/hook
 import { buildAgyContextGraph, findLatestAgySessionForRepo, locateSwarmRoster } from "../../src/hooks/agy/context-graph.js";
 import { dispatchHostEvent, fallbackPayloadForEvent } from "../../src/hooks/dispatch.js";
 import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
-import { buildPostEditGuardAdvisory, handleHostPostTool, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool.js";
+import { handleHostPostTool, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool.js";
 import { runPostEditAstGuard } from "../../src/hooks/engine/ast-guard.js";
 import { formatFastHostHookCommand, installCodexHooks, installCursorHooks, installGeminiHooks } from "../../src/hosts/codex-hooks.js";
 import { packageRootDir } from "../../src/util/claude-paths.js";
@@ -185,7 +185,7 @@ describe('Review fix regressions: hooks, hosts, viewer, viz & sidecar', () => {
         }
     });
 
-    it('#71 & #70: language-aware comment guard rejects code lookalikes, fallback AST guard runs on Write, and Contract C driftLinks obey excludePath', () => {
+    it('#71 & #70: language-aware comment guard rejects code lookalikes, and fallback AST guard runs on Write', () => {
         // #71: non-comment code lines must NEVER be classified as comment-only
         assert.equal(isPureCommentOrWhitespaceEdit([{ oldText: '#cache = 1;', newText: '#cache = 2;' }], 'app.js'), false);
         assert.equal(isPureCommentOrWhitespaceEdit([{ oldText: '--retries;', newText: '--count;' }], 'app.js'), false);
@@ -213,47 +213,6 @@ describe('Review fix regressions: hooks, hosts, viewer, viz & sidecar', () => {
         });
         assert.ok(findings.some((f) => f.rule === 'empty_catch'), `expected empty_catch on full-file Write, got ${JSON.stringify(findings)}`);
         assert.ok(findings.some((f) => f.rule === 'stray_debug_log'), `expected stray_debug_log on full-file Write, got ${JSON.stringify(findings)}`);
-
-        // #70 part 2: Contract C driftLinks honor excludePath for already-seen files
-        const tmp = makeTempDir('plexer-rf-drift-');
-        try {
-            mkdirSync(join(tmp, 'src'), { recursive: true });
-            const edited = join(tmp, 'src', 'a.js');
-            writeFileSync(edited, 'export function a() { return 2; }\n', 'utf8');
-            const agyState = emptyAgySession();
-            agyState.seenSpans = { 'src/seen.js': [[1, 20]] };
-            const fakeGraph = {
-                nodes: [
-                    { id: 'src/a.js', kind: 'file', path: 'src/a.js', name: 'a.js' },
-                    { id: 'src/a.js::a', kind: 'function', path: 'src/a.js', name: 'a', span: 'L1-L1' },
-                ],
-                edges: [],
-            };
-            const res = buildPostEditGuardAdvisory(
-                tmp,
-                edited,
-                'src/a.js',
-                agyState,
-                { old_string: 'return 1;', new_string: 'return 2;' },
-                {
-                    getGraph: () => fakeGraph,
-                    warmContracts: false,
-                    computeSymbolPostEditImpact: () => ({
-                        callers: [],
-                        tests: [],
-                        driftLinks: [
-                            { target: 'src/seen.js', relation: 'dynamic_load', label: 'dynamic_load' },
-                            { target: 'src/unseen.js', relation: 'dynamic_load', label: 'dynamic_load' },
-                        ],
-                    }),
-                },
-            );
-            assert.ok(res.impact, 'expected impact result');
-            assert.equal(res.impact.driftLinks.some((d) => d.target === 'src/seen.js'), false, 'already-seen file must be excluded from Contract C driftLinks');
-            assert.equal(res.impact.driftLinks.some((d) => d.target === 'src/unseen.js'), true, 'unseen file must remain in driftLinks');
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
-        }
     });
 
     it('#35 & #36: codex-hooks preserves both PostToolUse hooks, safely single-quotes shell paths, and emits portable repo configs', () => {

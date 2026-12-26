@@ -44,8 +44,6 @@ export function resolveHookMiddlewareCfg(repoRoot, opts) {
     }
     const editStage1 = clampInt(ef.exploreEditStage1At, 2, 12);
     if (editStage1 !== null) cfg.exploreEditStage1At = editStage1;
-    const hubMinCallers = clampInt(ef.postEditHubMinCallers, 1, 20);
-    if (hubMinCallers !== null) cfg.postEditHubMinCallers = hubMinCallers;
     return cfg;
 }
 

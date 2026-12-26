@@ -13,7 +13,6 @@ import { warmAstSlopModule } from '../../src/hooks/engine/ast-guard.js';
 import { closeSqliteStores, openSqliteStore } from '../../src/storage/sqlite-store.js';
 import {
     COUPLED_RELATION_META,
-    buildPostEditGuardAdvisory,
     collectCoupledArtifacts,
     compressExecOutput,
     dispatchHostEvent,
@@ -28,7 +27,6 @@ import {
     rewriteSingleNpxPlexerCommand,
     runPostEditAstGuard,
     setAstSlopCheckerForTest,
-    setPostEditImpactProviderForTest,
 } from '../../src/hooks/index.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
@@ -261,7 +259,7 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
             writeFileSync(join(tmp, 'public', 'index.html'), '<div data-checkout-widget="v1"></div>\n');
             writeFileSync(join(tmp, 'src', 'widget.js'), 'export function mount() { return document.querySelector("[data-checkout-widget]"); }\n');
 
-            await buildGraph(tmp, { graphOnly: true });
+            await buildGraph(tmp);
             const graph = loadGraphCached(contextDirFor(tmp));
 
             // 5a. dynamic_load (D3) and mount_link (D4) drift links surface in collectCoupledArtifacts
@@ -273,11 +271,11 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
             assert.ok(mountDrift.some((d) => d.path === 'src/widget.js' && d.relation === 'mount_link'),
                 `expected mount_link to src/widget.js, got ${JSON.stringify(mountDrift)}`);
 
-            // 5b. Body-only edit to a Turn-0-known file STILL fires symbol-scoped impact (both old gates removed!)
+            // 5b. Another optional parameter lists the callers, also for a file that the first prompt showed
             const billingFile = join(tmp, 'src', 'billing.js');
             writeFileSync(billingFile, [
-                'export function computeTotal(price, qty) {',
-                '  return price * qty * 1.05;',
+                'export function computeTotal(price, qty, tax = 1.05) {',
+                '  return price * qty;',
                 '}',
                 'export function formatCurrency(val) {',
                 '  return `$${val.toFixed(2)}`;',
@@ -299,19 +297,19 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                 tool_name: 'Edit',
                 tool_input: {
                     file_path: billingFile,
-                    old_string: '  return price * qty;',
-                    new_string: '  return price * qty * 1.05;',
+                    old_string: 'computeTotal(price, qty) {',
+                    new_string: 'computeTotal(price, qty, tax = 1.05) {',
                 },
-            }, { captureStdout: true, sessionStore: store, getGraph: () => graph, postEditHubMinCallers: 1 });
+            }, { captureStdout: true, sessionStore: store, getGraph: () => graph });
             const out1 = JSON.parse(out1Raw)?.hookSpecificOutput?.additionalContext ?? '';
-            assert.match(out1, /post-edit impact for src\/billing\.js:computeTotal/, 'must fire when hub threshold met even when Turn-0 showed file');
+            assert.match(out1, /post-edit impact for src\/billing\.js:computeTotal/, 'must fire even when Turn-0 showed the file');
             assert.match(out1, /src\/checkout\.js:L3/, 'must include exact caller file:Lx');
             assert.match(out1, /billing\.test\.js/, 'must include coupled test file');
 
-            // 5c. Repeating edit on SAME symbol in SAME turn is deduplicated (no spam)
+            // 5c. An edit of only the code in the function has nothing for others to look at
             writeFileSync(billingFile, [
-                'export function computeTotal(price, qty) {',
-                '  return price * qty * 1.08;',
+                'export function computeTotal(price, qty, tax = 1.05) {',
+                '  return price * qty * tax;',
                 '}',
                 'export function formatCurrency(val) {',
                 '  return `$${val.toFixed(2)}`;',
@@ -324,11 +322,11 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                 tool_name: 'Edit',
                 tool_input: {
                     file_path: billingFile,
-                    old_string: '  return price * qty * 1.05;',
-                    new_string: '  return price * qty * 1.08;',
+                    old_string: '  return price * qty;',
+                    new_string: '  return price * qty * tax;',
                 },
             }, { captureStdout: true, sessionStore: store, getGraph: () => graph });
-            assert.equal(out2Raw, '', 'repeat edit to same symbol in same turn must be deduplicated');
+            assert.equal(out2Raw, '', 'an edit of only the code in a function must stay silent');
 
             // 5d. Pure comment-only edit emits nothing
             const outComment = handleHostPostTool('claude', {
@@ -343,10 +341,10 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
             }, { captureStdout: true, sessionStore: store, getGraph: () => graph });
             assert.equal(outComment, '', 'pure comment edit must be skipped');
 
-            // 5e. Editing a DIFFERENT symbol in the same already-advised file deduplicates once-per-file
+            // 5e. Neither has the code of another function
             writeFileSync(billingFile, [
-                'export function computeTotal(price, qty) {',
-                '  return price * qty * 1.08;',
+                'export function computeTotal(price, qty, tax = 1.05) {',
+                '  return price * qty * tax;',
                 '}',
                 'export function formatCurrency(val) {',
                 '  return `USD ${val.toFixed(2)}`;',
@@ -362,32 +360,8 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                     old_string: '  return `$${val.toFixed(2)}`;',
                     new_string: '  return `USD ${val.toFixed(2)}`;',
                 },
-            }, { captureStdout: true, sessionStore: store, getGraph: () => graph, postEditHubMinCallers: 1 });
-            assert.equal(out3Raw, '', 'once-per-file dedup suppresses repeat impact across symbols in same file');
-
-            // 5f. Contract C integration: custom computeSymbolPostEditImpact provider is honored
-            let contractCCalled = false;
-            setPostEditImpactProviderForTest((_g, _root, opts) => {
-                contractCCalled = true;
-                return {
-                    file: opts.file,
-                    symbols: [{ name: 'computeTotal', kind: 'function', span: 'L1-L3' }],
-                    callers: [{ symbol: 'runCheckout', file: 'src/checkout.js', line: 3, snippet: 'computeTotal(...)', relation: 'calls' }],
-                    tests: ['test/billing.test.js'],
-                    driftLinks: [{ target: 'src/loader.js', relation: 'dynamic_load', kind: 'dynamic_load' }],
-                };
-            });
-            try {
-                const freshState = emptyAgySession();
-                const resC = buildPostEditGuardAdvisory(tmp, billingFile, 'src/billing.js', freshState, {
-                    old_string: '  return price * qty;',
-                    new_string: '  return price * qty * 2;',
-                }, { getGraph: () => graph });
-                assert.equal(contractCCalled, true);
-                assert.match(resC.advisory, /src\/loader\.js \(dynamic_load\)/);
-            } finally {
-                setPostEditImpactProviderForTest(null);
-            }
+            }, { captureStdout: true, sessionStore: store, getGraph: () => graph });
+            assert.equal(out3Raw, '');
 
             // 5g. Contract B (<30ms AST guard): touchedLines-only, never re-warns pre-existing debt, NO 64KB syntax-error cap!
             await warmAstGuardGrammars([billingFile]);
@@ -446,8 +420,8 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
 
             // 5h. AGY PostToolUse stages unified advisory into pendingAdvisory
             writeFileSync(billingFile, [
-                'export function computeTotal(price, qty) {',
-                '  return price * qty * 3;',
+                'export function computeTotal(price, qty, tax = 3) {',
+                '  return price * qty * tax;',
                 '}',
                 'export function formatCurrency(val) {',
                 '  return `USD ${val.toFixed(2)}`;',
@@ -463,11 +437,11 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                     name: 'edit_file',
                     args: {
                         Path: billingFile,
-                        Target: '  return price * qty * 1.08;',
-                        Replacement: '  return price * qty * 3;',
+                        Target: 'computeTotal(price, qty) {',
+                        Replacement: 'computeTotal(price, qty, tax = 3) {',
                     },
                 },
-            }, { captureStdout: true, sessionStore: agyStore, getGraph: () => graph, postEditHubMinCallers: 1 });
+            }, { captureStdout: true, sessionStore: agyStore, getGraph: () => graph });
             assert.equal(agyRes.trim(), '{}');
             assert.match(agyStore.get('w3-agy-1')?.pendingAdvisory ?? '', /post-edit impact for src\/billing\.js:computeTotal/);
         } finally {

@@ -240,7 +240,7 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
             const agyState = agyStore.get('agy-drift');
             assert.ok(agyState.pendingAdvisory, 'Post-edit symbol impact + drift nudge must stage in pendingAdvisory');
             assert.ok(Buffer.byteLength(agyState.pendingAdvisory, 'utf8') <= 600, `Post-edit advisory exceeded 600 B: ${agyState.pendingAdvisory}`);
-            assert.ok(agyState.pendingAdvisory.includes('src/billing.js:computeInvoiceTotal'));
+            assert.ok(agyState.pendingAdvisory.includes('post-edit impact for src/billing.js'));
             assert.match(agyState.pendingAdvisory, /\.github\/workflows\/ci\.yml(?::L\d+)? \(workflow\)/);
 
             // Repeat edit on same file in same session -> suppressed (once per edited file per session)

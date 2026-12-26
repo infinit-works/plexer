@@ -2040,8 +2040,7 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
         "PLEXER_ANTI_DOUBLE_PAY", "PLEXER_NO_TERSE", "PLEXER_TERSE",
         "PLEXER_QUALITY_PROFILE", "PLEXER_EXPLORE_EDIT_STAGE1_AT",
         "PLEXER_NO_MID_LOOP", "PLEXER_MID_LOOP",
-        "PLEXER_NO_EXPLORE_GUARD", "PLEXER_EXPLORE_GUARD",
-        "PLEXER_POST_EDIT_HUB_MIN_CALLERS"
+        "PLEXER_NO_EXPLORE_GUARD", "PLEXER_EXPLORE_GUARD"
     };
 
     if (!buf_append_str(req, "{\"id\":1,\"type\":\"hook\",\"close\":true,\"event\":") ||
@@ -2084,7 +2083,6 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     if (!append_env_int_field(req, &first, "exploreEditStage1At", "PLEXER_EXPLORE_EDIT_STAGE1_AT")) return false;
     if (!append_env_bool_field(req, &first, "midLoop", tri_state("PLEXER_NO_MID_LOOP", "PLEXER_MID_LOOP"))) return false;
     if (!append_env_bool_field(req, &first, "exploreGuard", tri_state("PLEXER_NO_EXPLORE_GUARD", "PLEXER_EXPLORE_GUARD"))) return false;
-    if (!append_env_int_field(req, &first, "postEditHubMinCallers", "PLEXER_POST_EDIT_HUB_MIN_CALLERS")) return false;
 
     /* middlewareEnv */
     size_t mw_count = 0;

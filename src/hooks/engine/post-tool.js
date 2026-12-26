@@ -22,7 +22,7 @@ import {
     appendPendingAdvisory, applyEditedFileGuard, buildPostEditGuardAdvisory,
     clearFailedEditSpans, editTargetsByPath, editedFilePath, editedFilePaths, fitAdvisories,
     handlePostEdit, handleStop, isPureCommentOrWhitespaceEdit, readOrientation,
-    recordEditBlastForAgy, recordFileEdit, recordSessionEditedFiles, resolveRepoRel, setPostEditImpactProviderForTest,
+    recordEditBlastForAgy, recordFileEdit, recordSessionEditedFiles, resolveRepoRel,
     triggerBackgroundSync, underPlexer,
 } from './post-tool/edit-blast.js';
 import {
@@ -32,7 +32,6 @@ import {
 
 export {
     drainPendingLspDiagnostics,
-    setPostEditImpactProviderForTest,
     underPlexer,
     editedFilePaths,
     editedFilePath,
@@ -95,7 +94,6 @@ function dispatchAgyEditTools({ agyState, input, toolArgs, targetPath, workspace
         return [];
     }
     agyState.editedInPrompt = true;
-    const batchEditedByRepo = new Map();
     const resolvedEdits = [];
     for (const ep of editTargets) {
         const epRepo = pickRepoForTargetPath(ep, workspaceDirs, repoRoot);
@@ -104,15 +102,11 @@ function dispatchAgyEditTools({ agyState, input, toolArgs, targetPath, workspace
         resolvedEdits.push({ ep, epRepo, loc, prefix });
         if (loc?.rel) {
             recordSessionEditedFiles(agyState, [loc.rel], prefix, epRepo);
-            const repoKey = resolve(epRepo);
-            if (!batchEditedByRepo.has(repoKey)) batchEditedByRepo.set(repoKey, new Set());
-            batchEditedByRepo.get(repoKey).add(loc.rel);
         }
     }
     const warmTargets = [];
     for (const { ep, epRepo, loc } of resolvedEdits) {
-        const batchEditedFiles = batchEditedByRepo.get(resolve(epRepo));
-        recordEditBlastForAgy(labelDirsFor(epRepo), epRepo, ep, agyState, { ...callOpts, batchEditedFiles }, targets.get(ep) ?? toolArgs);
+        recordEditBlastForAgy(labelDirsFor(epRepo), epRepo, ep, agyState, callOpts, targets.get(ep) ?? toolArgs);
         if (loc && callOpts.lspPool && callOpts.awaitWarmLsp !== false && hasWarmPendingLspForFile(agyState, epRepo, loc.rel)) {
             warmTargets.push({ repoRoot: epRepo, rel: loc.rel });
         }
@@ -234,7 +228,7 @@ function handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input,
 
 function handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, opts }) {
     const cmd = extractNormalizedShellCmd(toolInput);
-    const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, rawDir), touchedOnly: hostKind === 'claude' };
+    const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, rawDir) };
     const effects = inspectShellEffects(cmd, root, shellOpts);
     if (!effects && !opts.lspPool) return emitContextIfAny(hostKind, '', opts);
     return whenReady(shellEdits(root, effects), () => finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, input, opts }));
@@ -284,25 +278,18 @@ function finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, 
     const agyState = readEngineSession(sid, opts);
     const advisories = [];
     const warmTargets = [];
-    const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, touchedOnly: hostKind === 'claude', contractTask: contractTask(agyState, input, hostKind),
+    const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, contractTask: contractTask(agyState, input, hostKind),
         ...(isOnlyEdit ? { originalText: input.tool_response?.originalFile, isNewFile: input.tool_response?.type === 'create' } : {}) };
     const resolvedEdits = [];
-    const batchEditedByRepo = new Map();
     for (const edit of edits) {
         const { targetRepo, rel } = edit;
         resolvedEdits.push({ ...edit, prefix: labelPrefixForRepo(resolveHostLabelDirs(input, agyState, targetRepo, opts), targetRepo) });
-        if (rel) {
-            const repoKey = resolve(targetRepo);
-            if (!batchEditedByRepo.has(repoKey)) batchEditedByRepo.set(repoKey, new Set());
-            batchEditedByRepo.get(repoKey).add(rel);
-        }
     }
     for (const { targetRepo, rel, prefix } of resolvedEdits) {
         if (rel) recordSessionEditedFiles(agyState, [rel], prefix, targetRepo);
     }
     for (const { edited, absEdited, targetRepo, rel, prefix } of resolvedEdits) {
-        const batchEditedFiles = batchEditedByRepo.get(resolve(targetRepo));
-        const advisory = applyEditedFileGuard({ agyState, repoRoot: targetRepo, absEdited, rel, prefix, toolArgs: targets.get(edited) ?? toolInput, opts: { ...guardOpts, batchEditedFiles }, clearTrackers: true });
+        const advisory = applyEditedFileGuard({ agyState, repoRoot: targetRepo, absEdited, rel, prefix, toolArgs: targets.get(edited) ?? toolInput, opts: guardOpts, clearTrackers: true });
         if (advisory) advisories.push(advisory);
         if (rel && opts.lspPool && opts.awaitWarmLsp !== false && hasWarmPendingLspForFile(agyState, targetRepo, rel)) {
             warmTargets.push({ repoRoot: targetRepo, rel });

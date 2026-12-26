@@ -259,30 +259,32 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             await buildGraph(repo, { force: true });
 
-            // Body edit emits symbol-scoped post-edit impact (no longer suppressed by signature/Turn-0 gates)
+            // Another optional parameter lists the callers, also of a file that the first prompt showed
+            writeFileSync(calcPath, "export function calc(a, b, c = 0) {\n    const total = a + b;\n    return total;\n}\n");
             const bodyState = { injectedPointers: [], emittedBlastFiles: [], emittedImpactKeys: [] };
             recordEditBlastForAgy(
                 [repo],
                 repo,
                 calcPath,
                 bodyState,
-                { postEditHubMinCallers: 1 },
-                { Target: "    return total;", Replacement: "    return total + 1;", StartLine: 3 },
+                {},
+                { Target: "calc(a, b) {", Replacement: "calc(a, b, c = 0) {", StartLine: 1 },
             );
             assert.match(String(bodyState.pendingAdvisory || ""), /post-edit impact for src\/calc\.js/);
             assert.match(String(bodyState.pendingAdvisory || ""), /runCalc/);
 
-            // Default exception-driven policy stays silent on low-fan-in (<3 callers) body-only edits
-            const quietLowFanState = { injectedPointers: [], emittedBlastFiles: [], emittedImpactKeys: [] };
+            // An edit of only the code in a function stays silent
+            writeFileSync(calcPath, "export function calc(a, b, c = 0) {\n    const total = a + b;\n    return total + 1;\n}\n");
+            const quietState = { injectedPointers: [], emittedBlastFiles: [], emittedImpactKeys: [] };
             recordEditBlastForAgy(
                 [repo],
                 repo,
                 calcPath,
-                quietLowFanState,
+                quietState,
                 {},
                 { Target: "    return total;", Replacement: "    return total + 1;", StartLine: 3 },
             );
-            assert.equal(quietLowFanState.pendingAdvisory ?? null, null, "low-fan-in body-only edit must stay silent by default");
+            assert.equal(quietState.pendingAdvisory ?? null, null, "an edit of only the code must stay silent");
 
             // Pure comment edit stays silent
             const commentState = { injectedPointers: [], emittedBlastFiles: [], emittedImpactKeys: [] };
@@ -296,7 +298,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             assert.equal(commentState.pendingAdvisory ?? null, null, "comment-only edit must stay silent");
 
-            // Repeat edit to same symbol in same turn deduplicates
+            writeFileSync(calcPath, "export function calc(a, b, c = 0) {\n    const total = a + b;\n    return total + 2;\n}\n");
             bodyState.pendingAdvisory = null;
             recordEditBlastForAgy(
                 [repo],
@@ -306,7 +308,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 {},
                 { Target: "    return total + 1;", Replacement: "    return total + 2;", StartLine: 3 },
             );
-            assert.equal(bodyState.pendingAdvisory ?? null, null, "repeat edit to same symbol in same turn must deduplicate");
+            assert.equal(bodyState.pendingAdvisory ?? null, null, "a later edit of only the code must stay silent");
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

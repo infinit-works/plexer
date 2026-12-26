@@ -123,7 +123,8 @@ describe('Claude PreToolUse never changes, approves, or denies a call', () => {
         assert.match(noteFor('claude', quoted), /docs\/billing\.md/);
         assert.match(noteFor('claude', "sed -i 's/return items/if (!cap) throw Error(\"--cap is required\"); return items/' src/billing.js"), /billing\.md|package\.json/);
         assert.equal(noteFor('claude', "sed -i --follow-symlinks 's/sum/total/' src/billing.js"), '');
-        assert.match(noteFor('codex', unrelated), /package\.json|docs\/billing\.md/);
+        assert.equal(noteFor('codex', unrelated), '');
+        assert.match(noteFor('codex', quoted), /docs\/billing\.md/);
         writeFileSync(file, original);
     });
 

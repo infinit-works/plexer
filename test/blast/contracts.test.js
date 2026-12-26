@@ -301,9 +301,7 @@ test('repeat weak signature evidence only warns once and never requests a contin
     const state = {};
     const check = () => buildPostEditGuardAdvisory(root, join(root, 'price.js'), 'price.js', state, {
         old_string: before, new_string: safe,
-    }, { ...opts, computeSymbolPostEditImpact: () => ({
-        callers: [{ file: 'buyer.js', name: 'total', line: 2 }], tests: [], driftLinks: [],
-    }) });
+    }, opts);
     assert.ok(check().impact);
     assert.equal(check().impact, null);
     assert.equal(state.pendingContractChecks, undefined);

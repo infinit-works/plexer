@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findBrokenUses } from "../../src/blast/broken-uses.js";
+import { findBrokenUses, readEdit } from "../../src/blast/broken-uses.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { warmGrammarsFor } from "../../src/graph/extract-any.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
@@ -51,7 +51,7 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))
             }
             const before = files.get(path);
             assert.equal(before.split(old).length, 2, "the edit fits one place");
-            const found = findBrokenUses(root, path, before, before.replace(old, () => text)).map(({ file: user, line, symbol, reason }) => `${user}:${line} ${symbol} ${reason}`);
+            const found = findBrokenUses(readEdit(root, path, before, before.replace(old, () => text))).map(({ file: user, line, symbol, reason }) => `${user}:${line} ${symbol} ${reason}`);
             assert.deepEqual([...new Set(found)].sort(), expected.sort());
         });
     }
