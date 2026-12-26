@@ -71,7 +71,7 @@ export const java = {
         },
         type_parameter(node, declare) {
             const [name, bound] = named(node).filter((child) => !child.type.endsWith("annotation"));
-            declare.typeParameter(name, (t) => t.any(named(bound).map((type) => t.of(type))));
+            declare.typeParameter(name, (t) => (bound ? t.any(named(bound).map((type) => t.of(type))) : t.literal("Object")));
         },
         superclass: parents(USE.EXTENDS),
         super_interfaces: parents(USE.IMPLEMENTS),

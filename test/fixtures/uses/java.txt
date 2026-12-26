@@ -248,3 +248,13 @@ public class Main {
         user.trim();
     }
 }
+-- src/main/java/com/acme/text/Labels.java --
+package com.acme.text;
+
+public class Labels<K> {
+    String getName() { return ""; }
+
+    <T> String of(K key, T value) {
+        return key.getClass().getName() + value.getClass().getName();
+    }
+}
