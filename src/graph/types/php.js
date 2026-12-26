@@ -141,13 +141,20 @@ function declareClass(node, declare) {
     for (const found of tags(node.previousSibling, "property(?:-read|-write)?")) if (found.name) declare.field(found.name, (t) => typeFrom(null, found, t));
 }
 
+/** A call that says that its value is of a type: `assertInstanceOf(Admin::class, $user)` of PHPUnit, or `is_a($user, Admin::class)`. */
+function instanceTest(call) {
+    const [first, second] = argumentsOf(call).map((one) => one.namedChildren.at(-1));
+    return field(call, "name")?.text === "assertInstanceOf" ? [second, first] : field(call, "function")?.text === "is_a" ? [first, second] : [];
+}
+
 /** The variables and properties that a condition gives a type when it holds, or when it does not, as `!$user instanceof Admin`. */
 function* tested(condition, holds) {
-    const left = field(condition, "left"), operator = left?.nextSibling.type;
+    const operator = field(condition, "left")?.nextSibling.type, isCall = /call_expression$/.test(condition?.type);
+    const [left, type] = isCall ? instanceTest(condition) : [field(condition, "left"), field(condition, "right")];
     if (condition?.type === "parenthesized_expression") yield* tested(condition.namedChildren[0], holds);
     else if (condition?.type === "unary_op_expression" && condition.children[0].type === "!") yield* tested(field(condition, "argument"), !holds);
-    else if (operator === "instanceof" && holds && /^(?:variable_name|member_access_expression)$/.test(left.type)) yield [left, field(condition, "right")];
-    else if ((holds ? /^(?:&&|and)$/ : /^(?:\|\||or)$/).test(operator)) for (const part of [left, field(condition, "right")]) yield* tested(part, holds);
+    else if ((isCall || operator === "instanceof") && holds && type && /^(?:variable_name|member_access_expression)$/.test(left.type)) yield [left, type];
+    else if ((holds ? /^(?:&&|and)$/ : /^(?:\|\||or)$/).test(operator)) for (const part of [left, type]) yield* tested(part, holds);
 }
 
 function narrow(condition, holds, place, declare) {
@@ -159,6 +166,11 @@ function restOfBlock(node) {
     let block = node.parent;
     while (!/^(?:compound_statement|colon_block|case_statement|default_statement|program)$/.test(block.type)) block = block.parent;
     return { startIndex: node.endIndex, endIndex: block.endIndex };
+}
+
+/** What an assertion says holds after it. */
+function declareAssertion(node, declare) {
+    if (field(node, "name").text === "assertInstanceOf") narrow(node, true, restOfBlock(node), declare);
 }
 
 const leaves = (node) => LEAVES.test(node?.type) || (/^(?:compound|expression)_statement$|^colon_block$/.test(node?.type) && leaves(node.namedChildren.at(-1)));
@@ -271,6 +283,7 @@ export const php = {
             const [condition, ...others] = field(node, "conditional_expressions").namedChildren;
             if (!others.length) narrow(condition, true, field(node, "return_expression"), declare);
         },
+        scoped_call_expression: declareAssertion, member_call_expression: declareAssertion,
         object_creation_expression(node, declare) { // `new self()` uses the class, other places of `self` do not.
             const [type] = node.namedChildren;
             if (php.builtins.has(type.text)) declare.use(type, (t) => t.of(type));

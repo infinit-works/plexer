@@ -478,6 +478,17 @@ class Watch extends \PHPUnit\Framework\TestCase {
         $kept->write(1);    // -> Sink.write
         $kept->go();
     }
+    public function assertions($part, $sink, $other): void {
+        $part->go();
+        self::assertInstanceOf(Part::class, $part);    // -> Part
+        $part->go();    // -> Part.go
+        $this->assertInstanceOf(Sink::class, $this->found);    // -> Sink
+        $this->found->write(1);    // -> Sink.write
+        if (is_a($sink, Sink::class)) $sink->write(1);    // -> Sink, Sink.write
+        $sink->write(1);
+        $this->assertInstanceOf($other, $sink);
+        $sink->write(1);
+    }
 }
 -- src/Shop/Fault.php --
 <?php
