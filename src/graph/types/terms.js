@@ -43,10 +43,12 @@
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there. A name can
  *                               stand for the position, and -1 is the last one. "this" is the receiver of `(User) -> Unit`.
- *   ["module", path, isDefault] another file, or what it exports as a whole: `require("./a")`
+ *   ["module", path, name]      another file, or what it exports by this name: "module.exports" for `require("./a")`
  *   ["function", [params], result, { self, labels, least }], ["tuple", [terms], [names]], ["object", { name: term }]
  */
 export const NO_CALL = -1;
+/** The name for what a file exports as a whole. An `export default` is only one of its exports. */
+export const WHOLE = "module.exports";
 
 export class Terms {
     constructor() {
@@ -100,7 +102,7 @@ export class Terms {
     promise(of) { return this.step("promise", of); }
     awaited(of) { return this.step("awaited", of); }
     parameter(of, position, inner = null) { return this.step("parameter", of, position, inner); }
-    module(specifier, isDefault) { return this.add(["module", specifier, isDefault]); }
+    module(specifier, name) { return this.add(["module", specifier, name]); }
     tuple(terms, names) { return this.add(names ? ["tuple", terms, names] : ["tuple", terms]); }
     /** `self` is the receiver of the function, and `labels` are what a call can or must name its arguments. */
     function(params, result, more) { return this.add(more ? ["function", params, result, more] : ["function", params, result]); }

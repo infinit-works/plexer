@@ -246,6 +246,16 @@ class UserController {
         }
         return Role::from('guest')->label();    // -> Role, Role.label
     }
+    public function failed(): string {
+        $user = null;
+        try {
+            $user = new Admin(1);    // -> Admin
+            return $user->label();    // -> Admin.label
+        } catch (NotFound $error) {    // -> NotFound
+            $user->label();    // -> Admin.label
+            throw $error;
+        } finally { $user->label(); }    // -> Admin.label
+    }
     public function clock(): string {
         $time = Support\Clock::shared()->format();    // -> Clock, Clock.format, Clock.shared
         return $time . Support\Clock::ZONE . Role::Editor->label();    // -> Clock, Role, Role.label

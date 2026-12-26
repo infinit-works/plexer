@@ -31,3 +31,35 @@ const names = require("./names");
 new names.Foo().go();    // -> Foo, Foo.go
 names.other();    // -> start
 names.bar;    // -> bar
+-- both.js --
+class One { go() {} }
+class Two { go() {} }
+function make() { return new One(); }    // -> One
+exports.make = make;    // -> make
+exports.Two = Two;    // -> Two
+exports.default = make;    // -> make
+-- both-user.js --
+const { make, Two } = require("./both");
+const both = require("./both");
+make().go();    // -> One.go, make
+new Two().go();    // -> Two, Two.go
+both.make().go();    // -> One.go, make
+new both.Two().go();    // -> Two, Two.go
+both.default().go();    // -> One.go, make
+require("./both").default().go();    // -> One.go, make
+-- whole.js --
+class Three { tell() {} }
+module.exports = new Three();    // -> Three
+module.exports.Three = Three;    // -> Three
+module.exports.default = Three;    // -> Three
+-- mixed.mjs --
+import make, { Two } from "./both.js";
+import three from "./whole.js";
+make().go();    // -> One.go, make
+new Two().go();    // -> Two, Two.go
+three.tell();    // -> Three.tell
+-- whole-user.js --
+const three = require("./whole");
+three.tell();    // -> Three.tell
+new three.Three().tell();    // -> Three, Three.tell
+new three.default().tell();    // -> Three, Three.tell

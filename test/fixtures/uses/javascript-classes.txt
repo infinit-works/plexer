@@ -47,3 +47,31 @@ new One().start();    // -> One, One.start
 new Two().start();    // -> Two, Two.start
 class All extends mixed(Object) {}    // -> lib/mixed.js#default, default.Mixed
 new All().add();    // -> All, default.Mixed.add
+-- lib/socket.js --
+class Socket { close() {} }
+class Server { close() {} }
+module.exports = Socket;    // -> Socket
+module.exports.Server = Server;    // -> Server
+-- lib/documented.js --
+const Socket = require("./socket");
+/**
+ * @param {Socket} one
+ * @param {import("./socket").Server|null} [two] the other
+ * @param {Object} options
+ * @returns {?Socket}
+ */
+function open(one, two, options) { one.close(); two.close(); options.close(); }    // -> Server.close, Socket.close
+exports.open = open;    // -> open
+class Pool {
+    /** @type {import("./socket")} */
+    first;
+    constructor() {
+        /** @type {Socket.Server} */
+        this.last = null;
+    }
+    /** @param {Socket} socket */
+    add(socket) { socket.close(); this.first.close(); this.last.close(); }    // -> Server.close, Socket.close
+}
+/** @type {Pool} */
+let pool;
+function use() { pool.add(open()); open().close(); }    // -> Pool.add, Socket.close, open

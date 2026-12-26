@@ -74,6 +74,53 @@ function closure() {
     a.zero();    // -> Other.zero, Plain.zero
 }
 function choose(o) { let a; switch (o) { case 1: a = new Plain(); break; default: a = new Other(); } a.zero(); }    // -> Other, Other.zero, Plain, Plain.zero
+function failed(o) {
+    let a = null;
+    try { a = new Plain(); return a.go(); }    // -> Plain
+    catch { if (o) { a.zero(); throw o; } }    // -> Plain.zero
+    finally { a.zero(); }    // -> Plain.zero
+}
+function skipped(all) {
+    for (const o of all) {
+        let a = new Plain();    // -> Plain
+        if (o.bad) { a = new Other(); continue; }    // -> Other
+        if (o.last) { a = new Third(); break; }    // -> Third
+        a.zero();    // -> Plain.zero
+    }
+}
+function ended(all) {
+    let a = new Plain();    // -> Plain
+    for (const o of all) {
+        a.zero();    // -> Other.zero, Plain.zero
+        if (o.bad) { a = new Other(); continue; }    // -> Other
+        if (o.last) { a = new Third(); break; }    // -> Third
+    }
+    a.zero();    // -> Other.zero, Plain.zero, Third.zero
+}
+function opposite(o) {
+    let a = new Plain();    // -> Plain
+    if (o) { o.log(); } else { a = new Other(); return a; }    // -> Other
+    a.zero();    // -> Plain.zero
+}
+function switched(o) {
+    let a = new Plain();    // -> Plain
+    switch (o) {
+        case 1: if (o.x) { a = new Other(); break; } a.zero();    // -> Other, Plain.zero
+    }
+    a.zero();    // -> Other.zero, Plain.zero
+}
+function looped(all) {
+    let last = null, best;
+    while (!last || last.zero()) last = new Plain();    // -> Plain, Plain.zero
+    for (const o of all) {
+        if (best) best.zero();    // -> Other.zero, Third.zero
+        best = new Plain();    // -> Plain
+        if (o) best = new Other();    // -> Other
+        else best = new Third();    // -> Third
+    }
+    for (const o of all.concat(last.zero())) { last = new Other(); }    // -> Other, Plain.zero
+    do { const o = new Plain(); o.zero(); } while (all);    // -> Plain, Plain.zero
+}
 function next(o) { let a = new Plain(); while (o) { a = a.next(); } a.zero(); }    // -> Plain, Plain.zero
 let kept;
 function keep() { kept = new Plain(); }    // -> Plain
@@ -98,3 +145,27 @@ function first(o) {
     shared = null;
 }
 function last() { shared.zero(); }    // -> Plain.zero
+-- lib/state.mjs --
+import { Plain, Other } from "./plain.js";
+export let open, changed = new Plain();    // -> Plain
+export function start() { open = new Plain(); changed = new Other(); }    // -> Other, Plain, changed, open
+function ping() { open.zero(); changed.zero(); }    // -> Other.zero, Plain.zero, changed, open
+export let one = two || new Plain();    // -> Plain, two
+export let two = one || new Other();    // -> Other, one
+two.zero();    // -> Other.zero, Plain.zero, two
+-- lib/user.mjs --
+import { open, changed } from "./state.mjs";
+open.zero();    // -> Plain.zero, open
+changed.zero();    // -> Other.zero, Plain.zero, changed
+-- lib/module.js --
+const { Plain } = require("./plain");
+(function () {
+    const tools = function () {
+        return {
+            each(all, run) { all.map((one) => run(one)); },
+            pick: (o) => o || tools.make(),    // -> make
+            make() { return new Plain(); },    // -> Plain
+        };
+    }();
+    function run() { tools.pick().zero(); }    // -> Plain.zero
+})();

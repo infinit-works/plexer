@@ -4,6 +4,7 @@ import { bodyStartOrEnd, findChild, pushSyntheticNode } from "./lang-helpers.js"
 import { tsDefaultExported } from "./visibility.js";
 import { contentHash } from "../../util/id.js";
 import { field, named } from "../types/nodes.js";
+import { WHOLE } from "../types/terms.js";
 
 const FUNCTION_VALUES = new Set(["arrow_function", "function", "function_expression", "generator_function"]);
 const CLASSES = new Set(["class", "class_declaration", "abstract_class_declaration"]);
@@ -16,7 +17,6 @@ const KINDS = {
     internal_module: "module", module_declaration: "module",
 };
 const NAME = /^[A-Za-z_$][\w$]*$/;
-const MODULE_EXPORTS = "module.exports";
 
 const hasToken = (node, type) => node.children.some((child) => !child.isNamed && child.type === type);
 const stringIn = (node) => (node?.type === "string" ? findChild(node, "string_fragment")?.text ?? node.text.slice(1, -1) : null);
@@ -133,12 +133,12 @@ function* exportsOf(node) {
             if (name) yield { name, as: field(one, "alias")?.text ?? name, site: one, isTypeOnly: isTypeStatement(node) || isTypeOnlySpecifier(one) };
         }
         if (value?.type === "identifier") yield { name: value.text, as: "default", site: node, isTypeOnly: isTypeStatement(node) };
-    } else if (node.type === "assignment_expression" && field(node, "left").text === MODULE_EXPORTS) {
+    } else if (node.type === "assignment_expression" && field(node, "left").text === WHOLE) {
         const value = field(node, "right");
         if (value.type === "identifier") yield { name: value.text, as: "default", site: node };
         for (const one of value.type === "object" ? value.namedChildren : []) {
-            if (one.type === "shorthand_property_identifier") yield { name: one.text, as: one.text, site: one };
-            else if (field(one, "value")?.type === "identifier") yield { name: field(one, "value").text, as: field(one, "key").text.replace(/^['"]|['"]$/g, ""), site: one };
+            const { type, text } = field(one, "value") ?? one, key = field(one, "key") ?? one;
+            if (/^(?:shorthand_property_)?identifier$/.test(type)) yield { name: text, as: key.text.replace(/^['"]|['"]$/g, ""), site: one };
         }
     }
 }
@@ -186,11 +186,11 @@ function describeField(node, ctx) {
 function describeAssignment(node, ctx) {
     const left = field(node, "left"), right = field(node, "right"), headerEnd = headerBefore(right, node);
     if (left?.type !== "member_expression") return null;
-    if (left.text === MODULE_EXPORTS) {
+    if (left.text === WHOLE) {
         const isClass = CLASSES.has(right.type);
         return isClass || FUNCTIONS.has(right.type) ? { name: field(right, "name")?.text ?? "default", kind: isClass ? "class" : "function", headerEnd, hashNode: node, isDefaultExport: true } : null;
     }
-    const name = field(left, "property").text, object = field(left, "object").text, isExport = object === "exports" || object === MODULE_EXPORTS;
+    const name = field(left, "property").text, object = field(left, "object").text, isExport = object === "exports" || object === WHOLE;
     if (name === "exports" || !NAME.test(name)) return null;
     const isInDefault = ctx.scope.length === 1 && ctx.scope[0] === "default" && /^[A-Z][\w$]*$/.test(object);
     if (/^(?:function|method)$/.test(ctx.enclosingKind) && !isExport && !isInDefault && !/^this$|^(?:module\.)?exports\.|\.prototype$/.test(object)) return null;
@@ -251,7 +251,7 @@ function emitLoad(node, ctx, edges) {
     if (ctx.enclosingKind !== null) return;
     if (parent.type === "call_expression" && field(parent, "function") === node) { pushFileEdge(edges, ctx, "reexports", { specifier, star: true }, node); return; }
     const target = parent.type === "assignment_expression" && field(parent, "right") === node ? field(parent, "left").text : "";
-    if (target === MODULE_EXPORTS) pushFileEdge(edges, ctx, "reexports", { specifier, star: true }, node);
+    if (target === WHOLE) pushFileEdge(edges, ctx, "reexports", { specifier, star: true }, node);
     else if (/^exports\.[\w$]+$|^module\.exports\./.test(target)) pushFileEdge(edges, ctx, "reexports", { specifier, exportedName: target.slice(target.lastIndexOf(".") + 1), star: true }, node);
 }
 

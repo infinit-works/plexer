@@ -27,6 +27,24 @@ export function replaced(error: HttpError | DbError) {    // -> DbError, HttpErr
     }
 }
 export const unknown = (value: unknown) => (value instanceof HttpError ? value.answer() : null);    // -> HttpError, HttpError.answer
+export const isLate = (error: unknown): error is Late => error instanceof Late;    // -> Late
+export function eitherOf(value: unknown, other: unknown) {
+    if (value instanceof HttpError || value instanceof DbError) value.answer();    // -> DbError, DbError.answer, HttpError, HttpError.answer
+    if (!(other instanceof HttpError) && !(other instanceof DbError)) return;    // -> DbError, HttpError
+    other.answer();    // -> DbError.answer, HttpError.answer
+    if (value instanceof DbError || other) value.answer();    // -> DbError
+}
+-- src/predicates.ts --
+import { DbError, HttpError, Late, isLate } from "./errors";
+function isDb(error: Late | DbError, _name?: string): error is DbError { return !isLate(error); }    // -> DbError, Late, isLate
+function isOpen(error: object) { return new HttpError(); }    // -> HttpError
+export function sorted(error: Late | DbError, value: unknown) {    // -> DbError, Late
+    if (isLate(error)) error.answer();    // -> HttpError.answer, isLate
+    if (isOpen(error)) error.answer();    // -> DbError.answer, HttpError.answer, isOpen
+    if (value && isLate(value)) value.answer();    // -> HttpError.answer, isLate
+    if (isDb(error, "a")) return;    // -> isDb
+    error.answer();    // -> HttpError.answer
+}
 -- src/delay.ts --
 export function delay(run: () => void) { return run; }
 export namespace delay { export function cancel() {} }
