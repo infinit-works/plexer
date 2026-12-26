@@ -49,7 +49,7 @@ export class Subtypes {
         if (!this.repository.file(receiver.node.path).language.hasVirtual) return true;
         if (!receiver.isInstance) return false; // `Base::run()`
         const isVirtual = ({ virtual }) => virtual?.includes(member.name);
-        return Boolean(this.evaluator.inherited(receiver, (type) => this.evaluator.allFacts(type.node).some(isVirtual) || undefined));
+        return Boolean(this.evaluator.inherited(receiver, (type) => this.repository.parts(type.node).some((part) => isVirtual(this.evaluator.facts(part) ?? {})) || undefined));
     }
 
     /** The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call means. */
@@ -62,7 +62,7 @@ export class Subtypes {
                 if (seen.has(child)) continue;
                 seen.add(child);
                 queue.push(child);
-                const methods = this.evaluator.ownMembers(child, member.name);
+                const methods = this.evaluator.membersOf({ node: child, isInstance: !this.evaluator.isStatic(member) }, member.name);
                 const replacing = choosesByTypes ? overloads.flatMap((one) => this.evaluator.withParametersOf(one, methods))
                     : methods.filter((method) => count === undefined || this.evaluator.accepts(method, count));
                 for (const method of replacing) if (method !== member) targets.add(method);

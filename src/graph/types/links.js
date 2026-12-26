@@ -32,7 +32,9 @@ class Repository {
         this.parentsOf = new Map();
         this.spaces = new Set();
         this.byFullName = new Map();
+        this.fullNames = new Map();
         this.partsOf = new Map();
+        this.main = new Map();
         this.methodsOf = new Map();
         this.variables = new Map();
         this.facades = new Map();
@@ -76,21 +78,57 @@ class Repository {
         this.readParts();
     }
 
-    /** Finds the parts of types and functions, also of those inside other types. */
+    /**
+     * Finds the parts of types and functions, also of those inside other types. Where the code does not mark them as parts, two
+     * tests can define the same name for themselves.
+     */
     readParts() {
         const byFullName = new Map();
         for (const { path, defs, namespace, namespaces = {} } of this.files.values()) {
             const spaceOf = (suffix) => Object.keys(namespaces).find((space) => namespaces[space].includes(suffix.split(".")[0])) ?? namespace;
             for (const [suffix, { isPart }] of Object.entries(defs)) {
                 const node = isPart ? this.node(`${path}#${suffix}`) : null;
-                if (node) pushMap(byFullName, `${spaceOf(suffix)}.${suffix.replace(/~\d+$/, "")}`, node);
+                if (node) pushMap(byFullName, [spaceOf(suffix), suffix.replace(/~\d+$/, "")].filter(Boolean).join("."), node);
             }
         }
-        for (const parts of byFullName.values()) if (parts.length > 1) for (const node of parts) this.partsOf.set(node, parts);
+        for (const [name, all] of byFullName) {
+            const isMarked = this.file(all[0].path).language.hasParts !== true, inProduct = all.filter(({ path }) => isMarked || !isTestPath(path));
+            for (const parts of inProduct.length ? [inProduct] : Map.groupBy(all, ({ path }) => path).values()) if (parts.length > 1) for (const node of parts) this.partsOf.set(node, parts);
+            for (const node of all) this.fullNames.set(node, name);
+        }
+    }
+
+    /** The definitions whose ids end with a name. A member can also be one of these when `named` knows it by a longer name. */
+    ending(name) {
+        this.byLastName ??= Map.groupBy(this.nodes(), ({ id, path }) => id.slice(Math.max(path.length, id.lastIndexOf(".")) + 1).replace(/~\d+$/, ""));
+        return this.byLastName.get(name) ?? [];
+    }
+
+    /** What a definition is inside of, as its id says it. */
+    container(node) {
+        const around = this.node(node.id.slice(0, node.id.lastIndexOf(".")));
+        return around ? this.whole(around) : null;
     }
 
     /** All definitions of a type or function that is written in several places. */
     parts(node) { return this.partsOf.get(node) ?? [node]; }
+
+    /** The parts that have members of their own. The others only put something else inside the type. */
+    mainParts(node) {
+        const parts = this.parts(node);
+        if (parts.length < 2) return parts;
+        if (!this.main.has(parts)) {
+            const main = parts.filter(({ id, path }) => this.nodes(path).some((other) => other.id.startsWith(`${id.replace(/~\d+$/, "")}.`)));
+            this.main.set(parts, main.length ? main : parts.slice(0, 1));
+        }
+        return this.main.get(parts);
+    }
+
+    /** The types inside another one whose ids do not say so. */
+    nested(owner, name) {
+        const inside = this.byFullName.get(`${this.fullNames.get(owner)}.${name}`) ?? [];
+        return [...new Set(inside.map((node) => this.whole(node)))];
+    }
 
     /** The one of them that stands for all. */
     whole(node) { return this.parts(node)[0]; }
@@ -111,7 +149,7 @@ class Repository {
 
     /** A definition of a namespace, or a namespace inside it. */
     inSpace(evaluator, file, space, name, isType) {
-        const path = space ? `${space}.${name}` : name, all = this.byFullName.get(path) ?? [];
+        const path = space ? `${space}.${name}` : name, all = file.language.openTypes?.has(path) ? [] : this.byFullName.get(path) ?? [];
         if (file.language.headers) return this.inHeaders(evaluator, file, path, all, isType);
         const node = this.closest(file, all);
         if (!node) return this.spaces.has(path) ? { space: path, file } : this.facades.has(path) ? { node: this.node(this.facades.get(path)) } : null;
@@ -193,13 +231,15 @@ class Repository {
     }
 
     /**
-     * A function that the repository adds to an outside type, as with `fun String.slug()` in Kotlin. One for another
+     * A function that the repository adds to an outside type, as with `fun String.slug()` in Kotlin or `class String` in Ruby. One for another
      * outside type can be meant too: a `List` is an `Iterable`. That is null, for unknown.
      */
     extension(evaluator, receiver, name) {
         const { name: type } = receiver;
         const all = this.named(name).filter((node) => evaluator.homeType(node)?.isOutside), node = type && all.find((one) => evaluator.homeType(one).name === type);
-        return node ? evaluator.with({ node }, evaluator.typesOfReceiver(node, receiver)) : all.length ? null : undefined;
+        if (node) return evaluator.with({ node }, evaluator.typesOfReceiver(node, receiver));
+        const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];
+        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length ? null : undefined);
     }
 
     /** Whether a function is written outside the type that it adds a member to. Its id can still look like that of a member. */
@@ -385,7 +425,7 @@ class Repository {
         const { visibleSpaces, headers } = file.language;
         if (visibleSpaces) {
             const found = this.fromSpaces(evaluator, file, name, isType, namespace) ?? (headers ? null : this.variable(evaluator, file, name))
-                ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) ? { space: name, file } : null);
+                ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) && !this.byFullName.has(name) ? { space: name, file } : null);
             return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? outside(name);
         }
         const imported = file.imports.get(name);
@@ -479,7 +519,7 @@ const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) => !i
 export function linkUses(records, resolution, options, { emit, guess }) {
     const repository = new Repository(records, resolution, options), evaluator = new Evaluator(repository);
     repository.readImplementations(evaluator);
-    const subtypes = new Subtypes(repository, evaluator);
+    const subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
 
     /** The parents come first in `uses`, so a call of a parent such as `Base()` adds nothing to them. */
     function link(value, { path, source, flags, line, parents, file, term }) {
@@ -492,13 +532,13 @@ export function linkUses(records, resolution, options, { emit, guess }) {
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
-            const targets = isClass(node) ? repository.parts(node) : evaluator.overloads(value, count);
+            const targets = isClass(node) ? repository.mainParts(node) : evaluator.overloads(value, count);
             // Of several overloads that fit, only one is called.
             const confidence = value.isInferred || (count !== undefined && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             const inside = isCall && HOLDER_KINDS.has(node.kind) && !value.isAccessor ? evaluator.callMember(value) : null;
             if (inside) link(inside, { path, source, flags, line, parents, file, term });
-            if (!isCall || !value.receiver || !reachesOverrides(value.receiver)) return;
+            if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (!value && isCall && flags & USE.MEMBER) {
             const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null, isOpen = evaluator.isOpen(receiver);

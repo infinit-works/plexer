@@ -32,7 +32,9 @@
     { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/mem_store.rb", "name": "build", "owner": "StoreBuilder" }, "callSiteLines": [10] },
     { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/mem_store.rb", "name": "save", "owner": "MemStore" }, "callSiteLines": [10] },
     { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/app.rb", "name": "run_with_block" }, "callSiteLines": [11] },
-    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/app.rb", "name": "normalize_key" }, "callSiteLines": [11] }
+    { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/app.rb", "name": "normalize_key" }, "callSiteLines": [11] },
+    { "relation": "references", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/mem_store.rb", "name": "StoreBuilder" } },
+    { "relation": "calls", "source": { "path": "lib/mem_store.rb", "name": "save", "owner": "MemStore" }, "target": { "path": "lib/contracts.rb", "name": "save", "owner": "BaseStore" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "lib/app.rb", "name": "execute" }, "target": { "path": "lib/decoy.rb", "name": "save", "owner": "DecoyStore" }, "reason": "untyped unknown_dep.save must not link to DecoyStore" },

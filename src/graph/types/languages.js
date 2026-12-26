@@ -9,9 +9,10 @@ import { kotlin } from "./kotlin.js";
 import { php } from "./php.js";
 import { python } from "./python.js";
 import { r } from "./r.js";
+import { ruby } from "./ruby.js";
 import { rust } from "./rust.js";
 import { typescript } from "./typescript.js";
 
 export const TYPE_LANGUAGES = {
-    c, cpp, c_sharp: csharp, elixir, go, java, kotlin, php, python, r, rust, typescript, tsx: typescript, javascript: typescript,
+    c, cpp, c_sharp: csharp, elixir, go, java, kotlin, php, python, r, ruby, rust, typescript, tsx: typescript, javascript: typescript,
 };

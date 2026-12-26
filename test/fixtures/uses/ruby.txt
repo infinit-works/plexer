@@ -1,0 +1,427 @@
+-- lib/helpers.rb --
+def banner(text)
+  puts text.center(20, "=")
+end
+-- lib/core_ext/string.rb --
+class String
+  def shout = upcase + "!"
+end
+-- lib/money.rb --
+module Money
+  module_function
+
+  def format(cents)
+    Kernel.format("%.2f", dollars(cents))    # -> Money.dollars
+  end
+
+  def dollars(cents) = cents / 100.0
+end
+-- lib/mixins.rb --
+module Loggable
+  def log(text)
+    puts "#{log_name}: #{text}"    # -> Loggable.log_name, Repo.log_name
+  end
+
+  def log_name = "app"
+end
+
+module Registry
+  def register(name)
+    registry[name] = self    # -> Registry.registry
+  end
+
+  def registry = @registry ||= {}
+end
+-- lib/shop.rb --
+require_relative "mixins"
+require "logger"
+
+module Shop
+  class NotFound < StandardError; end
+
+  class Conf
+    LIMIT = 10
+    attr_reader :path
+    attr_accessor :size
+
+    class << self
+      def load(path) = new(path)
+
+      def current
+        @current ||= load("shop.yml")    # -> lib/shop.rb#Conf.load
+      end
+    end
+
+    def initialize(path)
+      @path = path
+      self.size = LIMIT    # -> Conf.size
+    end
+
+    def label = "#{path} (#{size})"    # -> Conf.path, Conf.size
+  end
+
+  class Repo
+    include Loggable    # -> Loggable
+    include Enumerable
+    extend Registry    # -> Registry
+    attr_reader :conf
+
+    def initialize(conf = Conf.current)    # -> Conf.current, lib/shop.rb#Conf
+      @conf = conf
+      @items = []
+      @logger = Logger.new($stderr)
+    end
+
+    def each(&block) = @items.each(&block)
+
+    def save(item)
+      validate(item)    # -> Repo.validate
+      @items << item
+      log("saved")    # -> Loggable.log
+      @logger.info("saved")
+      self
+    end
+
+    def log_name = "repo #{conf.path}"    # -> Conf.path, Repo.conf
+
+    def close = @items.clear
+
+    private
+
+    def validate(item)
+      raise NotFound, "no item" if item.nil?    # -> NotFound
+    end
+  end
+
+  class CachedRepo < Repo    # -> Repo
+    def save(item)
+      cache[item] = super    # -> CachedRepo.cache, Repo.save
+      self
+    end
+
+    private
+
+    def cache = @cache ||= {}
+  end
+
+  def self.open(cached)
+    cached ? CachedRepo.new : Repo.new    # -> CachedRepo, Repo
+  end
+
+  def self.with_repo
+    yield Repo.new    # -> Repo
+  end
+end
+-- lib/mail.rb --
+module Mail
+  class Conf
+    attr_reader :host
+
+    def self.load(host) = new(host)
+
+    def initialize(host)
+      @host = host
+    end
+
+    def label = host.upcase    # -> Conf.host
+  end
+
+  class Logger
+    def info(text) = puts(text)
+  end
+
+  class Sender
+    def initialize
+      @conf = Conf.load("localhost")    # -> lib/mail.rb#Conf, lib/mail.rb#Conf.load
+      @logger = Logger.new    # -> Logger
+    end
+
+    def deliver(text)
+      @logger.info(text)    # -> Logger.info
+      @conf.label    # -> lib/mail.rb#Conf.label
+      Shop::Conf.current.label    # -> Conf.current, Shop, lib/shop.rb#Conf, lib/shop.rb#Conf.label
+    end
+  end
+end
+-- lib/gateway.rb --
+module Timed
+  def charge(cents)
+    started = Time.now
+    result = super    # -> Gateway.charge
+    puts Time.now - started
+    result
+  end
+end
+
+class Gateway
+  prepend Timed    # -> Timed
+
+  def charge(cents) = Money.format(cents)    # -> Money, Money.format
+end
+-- lib/report.rb --
+class Report
+  Total = Struct.new(:name, :cents)
+
+  class Line < Struct.new(:name, :cents)
+    def to_text = "#{name} #{Money.format(cents)}"    # -> Money, Money.format
+  end
+
+  def initialize
+    @lines = [Line.new("start", 0)]    # -> Line
+  end
+
+  def lines = @lines
+
+  def add(name, cents)
+    lines << Line.new(name, cents)    # -> Line, Report.lines
+    self
+  end
+
+  def total = Total.new("total", lines.sum { |line| line.cents })    # -> Report.lines
+
+  def to_text
+    banner(total.name)    # -> Report.total, banner
+    lines.map(&:to_text).join("\n")    # -> Line.to_text, Report.lines
+  end
+end
+-- lib/report_export.rb --
+require_relative "report"
+
+class Report
+  def export(path)
+    File.write(path, to_text)    # -> Report.to_text
+    self
+  end
+end
+-- app/models/user.rb --
+class User < ApplicationRecord
+  ROLES = %w[guest member].freeze
+  attr_accessor :name
+
+  def initialize(name)
+    @name = name
+  end
+
+  def greet = "Hi #{name}, #{role}"    # -> Admin.role, User.name, User.role
+
+  def role = ROLES.first
+
+  def repo = @repo ||= Shop::Repo.new    # -> Repo, Shop
+
+  def store
+    repo.save(name)    # -> Repo.save, User.name, User.repo
+  end
+end
+-- app/models/admin.rb --
+class Admin < User    # -> User
+  def role = "admin and #{super}"    # -> User.role
+
+  def rename(name)
+    self.name = name    # -> User.name
+    greet    # -> User.greet
+  end
+end
+-- app/services/checkout.rb --
+class Checkout
+  def self.call(...) = new(...).run    # -> Checkout.run
+
+  def initialize(user: User.new("guest"), gateway: Gateway.new)    # -> Gateway, User
+    @user = user
+    @gateway = gateway
+    @repo = Shop::CachedRepo.new    # -> CachedRepo, Shop
+  end
+
+  def run
+    @repo.save(1)    # -> CachedRepo.save
+    @repo.first.succ
+    @user&.greet    # -> User.greet
+    @gateway.charge(500)    # -> Timed.charge
+    users.each { |user| user.store }    # -> Checkout.users, User.store
+    users.map(&method(:describe))    # -> Checkout.describe, Checkout.users
+    Shop.with_repo { |repo| repo.log("x") }    # -> Loggable.log, Shop, Shop.with_repo
+    Shop.open(true).save(2).close    # -> CachedRepo.save, Repo.close, Repo.save, Shop, Shop.open
+    open(File::NULL).close
+    format("%d", 1)
+  rescue Shop::NotFound => error    # -> NotFound, Shop
+    error.message
+  end
+
+  private
+
+  def users = [User.new("a"), Admin.new("b")]    # -> Admin, User
+
+  def describe(user)
+    case user
+    when Admin then user.rename("c")    # -> Admin, Admin.rename
+    else "nobody"
+    end
+  end
+end
+-- bin/run.rb --
+require "logger"
+require_relative "../lib/shop"
+require_relative "../lib/report_export"
+
+banner("start".shout)    # -> String.shout, banner
+Checkout.call(user: Admin.new("root"))    # -> Admin, Checkout, Checkout.call
+Logger.new($stderr).info("x")
+conf = Shop::Conf.load("a.yml")    # -> Shop, lib/shop.rb#Conf, lib/shop.rb#Conf.load
+puts conf.label, Shop::Conf::LIMIT    # -> Shop, lib/shop.rb#Conf, lib/shop.rb#Conf.label
+conf = Mail::Conf.load("example.com")    # -> Mail, lib/mail.rb#Conf, lib/mail.rb#Conf.load
+conf.label    # -> lib/mail.rb#Conf.label
+[Mail::Sender.new].each { |conf| conf.deliver("hi") }    # -> Mail, Sender, Sender.deliver
+conf.host    # -> Conf.host
+report = Report.new    # -> lib/report.rb#Report, lib/report_export.rb#Report
+report.add("tea", 250).export(File::NULL)    # -> Report.add, Report.export
+{ a: User.new("ann") }.each { |key, user| user.greet }    # -> User, User.greet
+build = -> { User.new("zoe") }    # -> User
+build.call.store    # -> User.store
+Shop::CachedRepo.register(:cached)    # -> CachedRepo, Registry.register, Shop
+puts Money.dollars(5)    # -> Money, Money.dollars
+-- lib/engine/tracking.rb --
+module Tracking
+  def self.included(base)
+    base.extend(ClassMethods)    # -> ClassMethods
+  end
+
+  module ClassMethods
+    def track(event) = events << event    # -> ClassMethods.events
+
+    def events = @events ||= []
+  end
+
+  def summary
+    describe_order(total_price)    # -> Order.describe_order, Order.total_price
+  end
+end
+-- lib/engine/order.rb --
+class Order
+  include Tracking    # -> Tracking
+  track :created    # -> ClassMethods.track
+
+  attr_writer :rank
+
+  def rank = @rank || 0
+
+  def total_price = 5
+
+  def describe_order(price) = "#{price}: #{rank}"    # -> Order.rank
+  alias_method :to_text, :describe_order
+  alias full_text describe_order
+
+  def bump
+    self.rank = rank + 1    # -> Order.rank, Order.rank=
+    self.class.track(:bumped)    # -> ClassMethods.track
+    dup.bump    # -> Order.bump, Rush.bump
+  end
+
+  def self.build(...)
+    order = new(...)
+    order.bump    # -> Order.bump
+    order
+  end
+
+  Line = Struct.new(:name, :price) do
+    def rank = 3
+
+    def heavy? = rank > 2    # -> Order.rank~2
+  end
+
+  def lines
+    first = Line.new("tea", 2)
+    first.heavy?    # -> Order.heavy?
+    first.name
+    [first].select(&:heavy?)    # -> Order.heavy?
+  end
+
+  class Rush < self    # -> Order
+    def bump
+      super    # -> Order.bump
+      track
+    end
+  end
+end
+-- lib/engine/handlers.rb --
+class JsonHandler
+  def self.create = new
+
+  def handle(text) = text
+end
+
+class XmlHandler
+  def self.create = new
+
+  def handle(text) = text
+end
+
+class Dispatcher
+  HANDLERS = { "json" => JsonHandler, "xml" => XmlHandler }.freeze    # -> JsonHandler, XmlHandler
+
+  def initialize(strict)
+    @backup = strict ? JsonHandler.new : nil    # -> JsonHandler
+    @seen = Hash.new { |all, key| all[key] = Order.new }    # -> Order
+  end
+
+  def dispatch(kind, text)
+    HANDLERS[kind].new.handle(text)    # -> JsonHandler, JsonHandler.handle, XmlHandler, XmlHandler.handle
+    HANDLERS.fetch(kind).create.handle(text)    # -> JsonHandler.create, JsonHandler.handle, XmlHandler.create, XmlHandler.handle
+    [JsonHandler, XmlHandler].each { |type| type.create }    # -> JsonHandler, JsonHandler.create, XmlHandler, XmlHandler.create
+    @backup.handle(text)    # -> JsonHandler.handle, XmlHandler.handle
+    @seen[kind].bump    # -> Order.bump
+    @seen[kind].to_text(1)    # -> Order.describe_order
+    Order.track(:sent)    # -> ClassMethods.track, Order
+    Order.summary    # -> Order
+    unknown(kind).then { |x| x.first }
+  end
+
+  def reset(order)
+    @backup = XmlHandler.new    # -> XmlHandler
+    order&.full_text(2)    # -> Order.full_text
+  end
+
+  def [](kind) = HANDLERS[kind].create    # -> JsonHandler.create, XmlHandler.create
+
+  def self.main = new(false)["json"].handle("x")    # -> Dispatcher.[], JsonHandler.handle, XmlHandler.handle
+end
+-- lib/engine/nested.rb --
+class Engine::Nested::Runner < Order    # -> Order
+  NAMES = Array.new(3)
+
+  def go(value)
+    bump    # -> Order.bump
+    if value.is_a?(JsonHandler)    # -> JsonHandler
+      value.handle("a")    # -> JsonHandler.handle
+    end
+    value.handle("b")
+    result = begin
+      Order.build    # -> Order, Order.build
+    rescue ArgumentError => error
+      error.message
+    end
+    result.lines    # -> Order.lines
+    return Order.new if value    # -> Order
+
+    XmlHandler.new    # -> XmlHandler
+  end
+
+  def after
+    go(1).lines    # -> Order.lines, Runner.go
+    go(1).handle("c")    # -> Runner.go, XmlHandler.handle
+    method(:go).call(1)    # -> Runner.go
+    send(:after)
+    each_name { |name| name.rank }    # -> Order.rank, Runner.each_name
+  end
+
+  def each_name(&block)
+    return to_enum unless block
+
+    all_names(&block)    # -> Runner.all_names
+  end
+
+  def all_names
+    yield Order.new    # -> Order
+  end
+end
+
+String.new("x").shout    # -> String.shout
+String.new("x").strip

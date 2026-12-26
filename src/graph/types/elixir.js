@@ -219,7 +219,7 @@ export const elixir = {
             if (TYPE_ATTRIBUTES.test(name)) for (const call of inside(value, "call")) declare.label(nameIn(call));
             if (name === "behaviour" && value.type === "alias" && scope.enclosingFunction.kind === "class") {
                 declare.label(value);
-                declare.parent(value, (t) => t.of(value), USE.IMPLEMENTS, true);
+                declare.parent(value, (t) => t.of(value), USE.IMPLEMENTS, null);
             }
             scope.bind(`@${name}`, { start: node.endIndex, scope, value: (t) => t.of(value) ?? t.literal() });
         },

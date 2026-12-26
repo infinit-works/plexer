@@ -1,0 +1,314 @@
+/** How Ruby names, types and calls things. */
+import { isTestPath } from "../../util/paths.js";
+import { USE } from "./collect.js";
+import { field, named } from "./nodes.js";
+
+/** The classes of the language that a project can add methods to. */
+const CORE = "Array BasicObject Class Comparable Data Date DateTime Dir Enumerable Enumerator Exception FalseClass File Float Hash IO Integer Kernel MatchData Math Method Module NilClass Numeric Object Proc Process Range Rational Regexp Set StandardError String Struct Symbol Thread Time TrueClass";
+/** Methods that are used like keywords. */
+const KEYWORDS = "alias_method attr_accessor attr_reader attr_writer autoload block_given? define_method extend include lambda loop module_function prepend private private_class_method private_constant proc protected public raise require require_relative";
+/** Methods that every object has and that return the object itself. */
+const KEEPS_OBJECT = /^(?:clone|dup|freeze|itself|tap)$/;
+/** Methods of a collection that return what the block makes of its elements. */
+const MAPS = /^(?:collect|collect_concat|each_with_object|filter_map|flat_map|map|sum|to_h)$/;
+const SENDS = /^(?:method|instance_method|__send__|public_send|send)$/;
+const COMPARISON = /^(?:[=!]=|===|[<>]=?|=~|!~|<=>)$/;
+const CLASS_NAME = /(?:^|::)[A-Z]\w*[a-z]\w*$/;
+const isConstant = (name) => /^[A-Z]/.test(name);
+const isMethod = (node) => node.type === "method" || node.type === "singleton_method";
+const isAssigned = (node) => node.fieldName === "left" && node.parent.type === "assignment";
+const isSymbol = (node) => node?.type === "simple_symbol";
+const symbolName = (node) => node.text.slice(1).replace(/^"|"$/g, "");
+const argumentsOf = (call) => named(field(call, "arguments"));
+const methodName = (call) => field(call, "method")?.text;
+const methodAround = (scope) => scope.closest((s) => s.node && isMethod(s.node));
+
+const literal = (name) => (_node, t) => t.literal(name);
+const collection = (t, name, element) => (element == null ? t.literal(name) : t.with(t.literal(name), [t.itself(element)]));
+const list = (t, element) => collection(t, "Array", element);
+const inner = (node, t) => t.of(node.namedChildren[0]);
+
+/** Whether a name is that of a local variable, and so no call. */
+function isVariable(name, scope, t) {
+    const known = t.lookup(name.text, scope, name.startIndex);
+    return Boolean(known) && known.suffix === undefined;
+}
+
+/** The class of `self` in a method, which can be a subclass of the one around it. */
+function classOf(scope, t) {
+    const suffix = scope.enclosingClass?.suffix;
+    return suffix === undefined ? null : t.add(["self", suffix, 1]);
+}
+
+/** Whether a block is the body of a class without a name, as in `Row = Struct.new(:width) do … end`. */
+const isClassBody = ({ parent: call }) => methodName(call) === "new" && /^(?:Class|Module|Struct)$/.test(field(call, "receiver")?.text);
+const blockScope = (node) => (isClassBody(node) ? "class" : "block");
+const membersOf = (scope, t) => t.object([...scope.names].filter(([, [{ isDefinition }]]) => isDefinition).map(([name, [{ suffix }]]) => [name, t.def(suffix)]));
+
+/** The value of the last expression, which is the result of the whole. */
+const last = (node, t) => t.of(named(node).findLast((child) => !/^(?:comment|empty_statement|ensure|heredoc_body|rescue|else)$/.test(child.type)));
+/** The values of the branches. */
+const either = (...fields) => (node, t) => t.any(fields.flatMap((name) => node.childrenForFieldName(name)).map((branch) => t.of(branch)));
+
+/** The method of the parents with the same name. */
+function superMethod(node, t) {
+    const method = methodAround(node.scope);
+    return method && t.get(t.super(node.scope), field(method.node, "name").text);
+}
+
+/** What a call gives to parameter `i` of its block. */
+function blockParameter(call, i, t) {
+    const receiver = field(call, "receiver"), name = methodName(call), [argument] = argumentsOf(call);
+    if (receiver && /^(?:tap|then|yield_self)$/.test(name)) return t.of(receiver);
+    if (receiver && name === "new") return t.parameter(t.get(t.instance(t.of(receiver)), "initialize"), 0, i);
+    if (name === "each_with_object" && i === 1) return t.of(argument);
+    const given = t.parameter(t.called(call), 0, i);
+    if (!receiver || CLASS_NAME.test(receiver.text)) return given;
+    const item = t.item(t.of(receiver)), isWhole = i === 0 && (/_with_/.test(name) || named(field(field(call, "block"), "parameters")).length < 2);
+    return t.first([given, isWhole ? item : t.at(item, i)]);
+}
+
+/** Notes what a method gives to its block, as the only parameter that counts. */
+function declareYield(scope, value) {
+    const method = methodAround(scope);
+    if (method && !method.params.length) method.params.push(value);
+}
+
+function declareParameters(node, declare, valueOf = () => () => null) {
+    named(node).forEach((parameter, i) => {
+        if (parameter.type === "destructured_parameter") named(parameter).forEach((part, j) => declare.variable(part, (t) => t.at(valueOf(i)(t), j)));
+        else {
+            const name = parameter.type === "identifier" ? parameter : field(parameter, "name"), value = field(parameter, "value");
+            declare.variable(name, (t) => (value ? t.of(value) : valueOf(i)(t)));
+        }
+    });
+}
+
+/** Binds what is on the left of `=` to its part of the value. */
+function assign(target, value, node, declare) {
+    switch (target.type) {
+        case "identifier":
+            if (isVariable(target, declare.scope, declare.collector)) declare.assign(target, value, { after: node });
+            else declare.variable(target, value, { after: node });
+            break;
+        case "instance_variable": case "class_variable": declare.field(target.text, value); break;
+        case "constant":
+            declare.label(target);
+            if (declare.scope.enclosingClass) declare.field(target.text, value);
+            else declare.imported(target.text, value);
+            break;
+        case "left_assignment_list": case "destructured_left_assignment": named(target).forEach((part, i) => assign(part, (t) => t.at(value(t), i), node, declare)); break;
+    }
+}
+
+/** In this part of the code the variable is known to be of a type, as after `when User`. */
+function narrow(variable, types, part, declare) {
+    if (variable?.type !== "identifier" || !part || !types.length) return;
+    const { scope } = declare, known = declare.collector.lookup(variable.text, scope, variable.startIndex);
+    if (!isVariable(variable, scope, declare.collector)) return;
+    scope.bind(variable.text, { ...known, term: undefined, start: part.startIndex, value: (t) => t.any(types.map((type) => t.type(type))) });
+    scope.bind(variable.text, { ...known, start: part.endIndex });
+}
+
+/** The module in `include Loggable`. It can't be one that the class only has through the same mixins. */
+function mixin(node, t) {
+    if (node.type === "scope_resolution" && field(node, "scope")) return t.get(mixin(field(node, "scope"), t), field(node, "name").text);
+    if (node.type !== "constant") return t.of(node);
+    const places = [];
+    for (let around = node.scope.enclosingClass; around; around = around.parent.enclosingClass) places.push(t.name(node.text, false, around.fullName));
+    return t.first([...places, t.name(node.text)]);
+}
+
+/** The mixins of a class come before its parent class, the last one first. */
+function declareParents(node, declare) {
+    const calls = named(field(node, "body")).flatMap((child) => (child.type === "singleton_class" ? named(field(child, "body")).map((inside) => [inside, "metatypes"]) : [[child, "parents"]]));
+    for (const [call, role] of calls.reverse()) {
+        const name = call.type === "call" && !field(call, "receiver") ? methodName(call) : call.text;
+        if (name === "module_function") declare.parent(call, (t) => t.class(call.scope), null, "metatypes");
+        if (!/^(?:include|extend|prepend)$/.test(name)) continue;
+        for (const module of argumentsOf(call)) {
+            const value = (t) => mixin(module, t);
+            if (module.text === "ActiveSupport::Concern") declare.parent(module, (t) => t.get(t.class(call.scope), "ClassMethods"), null, "userMetatypes");
+            declare.parent(module, value, USE.IMPLEMENTS, name === "extend" ? "metatypes" : name === "prepend" ? "wrappers" : role);
+            // `super` in a prepended module goes on with the class.
+            if (name === "prepend") declare.implement(module, value, (t) => t.class(call.scope), null);
+        }
+    }
+    const superclass = field(node, "superclass")?.namedChildren[0], outside = declare.scope.parent;
+    if (superclass) declare.parent(superclass, (t) => (superclass.type === "self" ? t.self(outside) : t.of(superclass)));
+}
+
+/** What a module gives to the classes that include it: `base.extend(ClassMethods)` in `self.included(base)`. */
+function declareExtension(call, declare) {
+    const method = methodAround(declare.scope)?.node, [base] = named(field(method, "parameters"));
+    if (method?.type !== "singleton_method" || field(method, "name").text !== "included" || base?.text !== field(call, "receiver")?.text) return;
+    for (const module of argumentsOf(call)) declare.parent(module, (t) => mixin(module, t), null, "userMetatypes");
+}
+
+function declareClass(node, declare) {
+    const name = field(node, "name");
+    declare.fullName(name.text.replace(/^::/, "").replaceAll("::", "."));
+    if (name.type === "scope_resolution") declare.label(field(name, "name"));
+    if (!field(node, "body")) declare.scope.bodyStart = node.endIndex; // `class NotFound < StandardError; end`
+    declareParents(node, declare);
+}
+
+function declareClassBody(node, declare) {
+    if (isClassBody(node)) declare.scope.self = (t) => membersOf(node.opens, t);
+}
+
+/** The other name stands for the method itself. */
+function declareAlias(alias, name, node, declare) {
+    declare.field(alias, (t) => t.get(ruby.isStatic(node) ? t.self(node.scope) : t.instance(t.self(node.scope)), name));
+}
+
+/** The values that a method can return: those after `return`, and the last one. */
+function returnedValues(node) {
+    if (/^initialize$|=$/.test(field(node, "name")?.text)) return [];
+    const body = field(node, "body"), values = [body], pending = [body];
+    for (const child of pending) {
+        if (!child || isMethod(child) || child.type === "class" || child.type === "lambda") continue;
+        if (child.type === "return") values.push(child.namedChildren[0]?.namedChildren.length === 1 ? child.namedChildren[0].namedChildren[0] : child.namedChildren[0]);
+        else pending.push(...child.namedChildren);
+    }
+    return values.filter((value) => value && value.type !== "nil");
+}
+
+function call(node, t) {
+    const receiver = field(node, "receiver"), name = methodName(node), of = t.of(receiver), block = field(node, "block"), [argument] = argumentsOf(node);
+    if (block?.opens.kind === "class") return t.function([], membersOf(block.opens, t));
+    if (name === "class") return receiver?.type === "self" ? classOf(node.scope, t) : null;
+    if ((name === "call" || name === undefined) && t.list[of]?.[0] === "function") return t.call(of);
+    if (name === "new" && /^(?:Array|Hash|Set)$/.test(receiver?.text)) return collection(t, receiver.text, t.of(block)); // `Hash.new { |users, id| users[id] = User.new }`
+    const result = t.call(t.called(node));
+    if (KEEPS_OBJECT.test(name)) return t.first([result, receiver ? of : t.self(node.scope)]);
+    if (receiver?.type === "constant" && name === "instance") return t.first([result, t.instance(of)]); // `include Singleton`
+    if (MAPS.test(name)) {
+        const element = block ? t.of(block) : isSymbol(argument?.namedChildren[0]) ? t.call(t.get(t.parameter(t.called(node), 0, 0), symbolName(argument.namedChildren[0]))) : null;
+        return t.first([list(t, element), result]);
+    }
+    return result;
+}
+
+export const ruby = {
+    scopes: { class: "class", module: "class", method: "function", singleton_method: "function", lambda: "function", block: blockScope, do_block: blockScope },
+    names: new Set(["identifier", "constant"]),
+    access: { scope_resolution: ["scope", "name"] },
+    sends: { call: ["receiver", "method"], identifier: [], super: [], element_reference: [] },
+    callees: {
+        call(node, t) {
+            if (field(node, "method")?.type === "super") return superMethod(node, t);
+            if (methodName(node) === "new") return t.of(field(node, "receiver")) ?? t.self(node.scope);
+            if (!isAssigned(node)) return null;
+            // `user.name = "Ann"` calls `name=`, which can come from `attr_accessor :name`.
+            const of = t.of(field(node, "receiver")), setter = `${methodName(node)}=`;
+            return of === null ? t.add(["get", null, setter]) : t.first([t.get(of, setter), t.get(of, methodName(node))]);
+        },
+        identifier: (node, t) => (node.text === "new" ? t.self(node.scope) : null),
+        super: superMethod,
+        element_reference: (node, t) => t.get(t.of(field(node, "object")), isAssigned(node) ? "[]=" : "[]"),
+    },
+    calls: { call: (node) => (methodName(node) === "new" ? field(node, "receiver") : field(node, "method")) },
+    skip: new Set(["comment"]),
+    builtins: new Set(KEYWORDS.split(" ")),
+    isType: () => false,
+    resultOf: () => null,
+    returned: returnedValues,
+    mergesValues: true,
+    isStatic(node) {
+        while (node && !/^(?:singleton_method|singleton_class|class|module)$/.test(node.type)) node = node.parent;
+        return /^singleton/.test(node?.type);
+    },
+    bodyIsStatic: true,
+    mixins: "module",
+    isClosed: (node) => /class|method|module/.test(node.type),
+    visibleSpaces: (space) => [space],
+    isVisible: (from, to) => isTestPath(from) || !isTestPath(to),
+    hasParts: true,
+    openTypes: new Set(CORE.split(" ")),
+    implicitSelf: isConstant,
+
+    declare: {
+        class: declareClass,
+        module: declareClass,
+        method(_node, declare) {
+            const around = declare.scope.parent.enclosingClass;
+            if (around && around.suffix === undefined) declare.home((t) => t.literal());
+        },
+        method_parameters: (node, declare) => declareParameters(node, declare),
+        do_block: declareClassBody,
+        block: declareClassBody,
+        lambda_parameters: (node, declare) => declareParameters(node, declare),
+        block_parameters: (node, declare) => declareParameters(node, declare, (i) => (t) => blockParameter(node.parent.parent, i, t)),
+        assignment(node, declare) {
+            const right = field(node, "right");
+            assign(field(node, "left"), (t) => t.of(right), node, declare);
+        },
+        operator_assignment: (node, declare) => ruby.declare.assignment(node, declare),
+        for: (node, declare) => assign(field(node, "pattern"), (t) => t.item(inner(field(node, "value"), t)), field(node, "value"), declare),
+        exception_variable(node, declare) {
+            const types = named(field(node.parent, "exceptions"));
+            declare.variable(node.namedChildren[0], (t) => t.any(types.map((type) => t.type(type))));
+        },
+        when: (node, declare) => narrow(field(node.parent, "value"), node.childrenForFieldName("pattern").map((pattern) => pattern.namedChildren[0]), field(node, "body"), declare),
+        if(node, declare) {
+            const condition = field(node, "condition");
+            if (condition.type === "call" && /^(?:is_a|kind_of|instance_of)\?$/.test(methodName(condition))) narrow(field(condition, "receiver"), argumentsOf(condition), field(node, "consequence"), declare);
+        },
+        identifier: (node, declare) => node.text === "new" && declare.label(node),
+        setter: (node, declare) => declare.label(node.namedChildren[0]),
+        alias(node, declare) {
+            const [name, alias] = [field(node, "name"), field(node, "alias")];
+            declare.label(name);
+            declare.label(alias);
+            declareAlias(alias.text, name.text, node, declare);
+        },
+        yield: (node, declare) => declareYield(declare.scope, (t) => t.function(named(node.namedChildren[0]).map((value) => t.of(value)), null)),
+        call(node, declare) {
+            const receiver = field(node, "receiver"), method = field(node, "method"), name = method?.text, [argument] = argumentsOf(node), of = (t) => (receiver ? t.of(receiver) : t.self(node.scope));
+            if (/^attr_(?:accessor|reader)$/.test(name)) for (const attribute of argumentsOf(node).filter(isSymbol)) declare.field(symbolName(attribute), (t) => t.function([], t.get(t.self(node.scope), `@${symbolName(attribute)}`)));
+            if (name === "alias_method" && argumentsOf(node).every(isSymbol)) declareAlias(...argumentsOf(node).map(symbolName), node, declare);
+            if (!receiver && (name === "new" || ruby.builtins.has(name))) declare.label(method);
+            if (name === "extend" && receiver) declareExtension(node, declare);
+            if (isSymbol(argument) && SENDS.test(name)) declare.use(argument, (t) => t.get(of(t), symbolName(argument)));
+            const passed = argumentsOf(node).at(-1);
+            if (passed?.type !== "block_argument") return;
+            const [block] = passed.namedChildren;
+            if (isSymbol(block)) declare.use(block, (t) => t.get(blockParameter(node, 0, t), symbolName(block)));
+            else declareYield(declare.scope, (t) => t.parameter(t.called(node), 0));
+        },
+    },
+
+    terms: Object.fromEntries([
+        ...["then", "else", "begin", "block", "do_block", "block_body", "body_statement", "parenthesized_statements"].map((type) => [type, last]),
+        ...["integer", "float", "true", "false", "symbol", "simple_symbol", "regex", "range", "unary", "method", "singleton_method"].map((type) => [type, literal()]),
+        ...["string", "chained_string", "heredoc_beginning", "subshell", "character"].map((type) => [type, literal("String")]),
+        ...["if", "unless", "conditional", "elsif"].map((type) => [type, either("consequence", "alternative")]),
+        ...["if_modifier", "unless_modifier", "rescue_modifier"].map((type) => [type, either("body")]),
+        ...["string_array", "symbol_array"].map((type) => [type, (_node, t) => list(t, t.literal("String"))]),
+        ...["instance_variable", "class_variable"].map((type) => [type, (node, t) => t.get(t.self(node.scope), node.text)]),
+    ].concat(Object.entries({
+        call,
+        identifier(node, t) {
+            if (isVariable(node, node.scope, t)) return t.named(node.text, node.scope, node.startIndex);
+            return KEEPS_OBJECT.test(node.text) ? t.first([t.call(t.called(node)), t.self(node.scope)]) : t.call(t.called(node));
+        },
+        super: (node, t) => t.call(t.called(node)),
+        self: (node, t) => t.self(node.scope),
+        scope_resolution: (node, t) => (field(node, "scope") ? t.get(t.of(field(node, "scope")), field(node, "name").text) : t.name(field(node, "name").text)),
+        lambda: (node, t) => t.signature(node.opens),
+        right_assignment_list: (node, t) => t.tuple(node.namedChildren.map((value) => t.of(value))),
+        array: (node, t) => list(t, t.any(node.namedChildren.map((element) => t.of(element)))),
+        hash: (node, t) => t.with(t.literal("Hash"), [t.literal(), t.itself(t.any(node.namedChildren.map((pair) => t.of(field(pair, "value")))))]),
+        element_reference: (node, t) => t.first([t.call(t.called(node)), t.item(t.of(field(node, "object")))]),
+        assignment: (node, t) => t.of(field(node, "right")),
+        operator_assignment: (node, t) => t.any([t.of(field(node, "left")), t.of(field(node, "right"))]),
+        binary(node, t) {
+            const operator = field(node, "operator").text, left = t.of(field(node, "left")), right = t.of(field(node, "right"));
+            if (/^(?:\|\||or)$/.test(operator)) return t.any([left, right]);
+            if (/^(?:&&|and)$/.test(operator)) return right;
+            return COMPARISON.test(operator) ? t.literal() : t.call(t.get(left, operator));
+        },
+        case: (node, t) => t.any(node.namedChildren.filter((child) => child.type === "when" || child.type === "else").map((branch) => t.of(branch.type === "when" ? field(branch, "body") : branch))),
+    }))),
+};
