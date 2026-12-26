@@ -1,0 +1,28 @@
+-- app/a.py --
+class Team:
+    def nm(self): ...
+class User:
+    def nm(self): ...
+    def save(self): ...
+    def strip(self): ...
+    def append(self, x): ...
+    def clear(self): ...
+    def next(self): ...
+def f(users: list[User], by: dict[str, User], lead: dict[Team, User], d: dict[str, list[User]], x):    # -> User, Team
+    users[0].save()    # -> User.save
+    by["a"].save()    # -> User.save
+    by.get("a").save()    # -> User.save
+    users.pop().save()    # -> User.save
+    for u in users: u.save()    # -> User.save
+    for u in by.values(): u.save()    # -> User.save
+    for k, u in by.items(): u.save()    # -> User.save
+    for t, _ in lead.items(): t.nm()    # -> Team.nm
+    [t.nm() for t, _ in lead.items()]    # -> Team.nm
+    [u.nm() for u in users]    # -> User.nm
+    for t in lead: t.nm()    # -> Team.nm
+    for t in lead.keys(): t.nm()    # -> Team.nm
+    for k in by: k.strip()
+    d.setdefault("k", []).append(x)
+    d.get("k").append(x)
+    users.copy().clear()
+    users.sort(key=lambda u: u.nm())    # -> ?User.nm

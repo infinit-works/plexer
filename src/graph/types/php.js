@@ -1,6 +1,7 @@
 /** How PHP names, types and calls things. Variables and properties keep their `$`, which tells them from functions and methods. */
 import { USE } from "./collect.js";
 import { field, named, positionOf } from "./nodes.js";
+import { COMMON_MEMBERS, each, elements } from "./outside.js";
 
 const NAME = /^(?:qualified_|relative_)?name$/;
 const LEAVES = /^(?:return|continue|break|exit)_statement$|^throw_expression$/;
@@ -253,6 +254,7 @@ export const php = {
     },
     returned: returnedValues,
     /** A function that the namespace does not have is one of the top level. That does not go for a class. */
+    outsideMembers: { ...COMMON_MEMBERS, ...each("all getArrayCopy getIterator toArray", elements) },
     visibleSpaces: (namespace, isType) => (isType || !namespace ? [namespace] : [namespace, ""]),
     isDynamic: true,
     callMember: "__invoke",

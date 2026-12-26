@@ -2,6 +2,7 @@
 import { isTestPath } from "../../util/paths.js";
 import { USE } from "./collect.js";
 import { field, named } from "./nodes.js";
+import { COMMON_MEMBERS, each, element, elements, nothing, others, same } from "./outside.js";
 
 /** The classes of the language that a project can add methods to. */
 const CORE = "Array BasicObject Class Comparable Data Date DateTime Dir Enumerable Enumerator Exception FalseClass File Float Hash IO Integer Kernel MatchData Math Method Module NilClass Numeric Object Proc Process Range Rational Regexp Set StandardError String Struct Symbol Thread Time TrueClass";
@@ -266,7 +267,11 @@ export const ruby = {
     visibleSpaces: (space) => [space],
     isVisible: (from, to) => isTestPath(from) || !isTestPath(to),
     hasParts: true,
-    outsideMembers: Object.fromEntries(NO_ELEMENTS.map((name) => [name, () => ({ isOutside: true })])),
+    outsideMembers: {
+        ...COMMON_MEMBERS, ...each("detect fetch max_by min_by sample", element),
+        ...each("compact each each_with_index each_with_object freeze reject reverse_each rotate select shuffle sort_by to_a uniq with_index", same), ...each("each_value", elements), ...each("group_by", others),
+        ...Object.fromEntries(NO_ELEMENTS.map((name) => [name, nothing])),
+    },
     openTypes: new Set(CORE.split(" ")),
     implicitSelf: isConstant,
 

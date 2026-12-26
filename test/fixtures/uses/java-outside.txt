@@ -1,0 +1,79 @@
+-- src/lib/Team.java --
+package lib;
+public class Team {
+    public String getName() { return "t"; }
+    public String name() { return "t"; }
+}
+-- src/lib/User.java --
+package lib;
+public class User {
+    public Team getTeam() { return null; }  // -> Team
+    public String getName() { return ""; }
+    public String name() { return ""; }
+    public boolean isEmpty() { return false; }
+    public long count() { return 0; }
+    public int size() { return 0; }
+    public void add(User u) {}  // -> User
+    public Object getKey() { return null; }
+    public User next() { return this; }  // -> User
+    public void save() {}
+    public int compareTo(User u) { return 0; }  // -> User
+}
+-- src/lib/Main.java --
+package lib;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.*;
+public class Main {
+    Map<Team, User> lead = new HashMap<>();  // -> Team, User
+    void run(Function<Team, User> f) {}  // -> Team, User
+    void known(List<User> users, Map<String, List<User>> m, Optional<User> o, CompletableFuture<User> cf) {  // -> User
+        users.get(0).save();  // -> User.save
+        users.forEach(u -> u.save());  // -> User.save
+        users.stream().filter(u -> u.isEmpty()).forEach(u -> u.save());  // -> User.isEmpty, User.save
+        users.stream().filter(User::isEmpty).findFirst().get().save();  // -> User, User.isEmpty, User.save
+        o.orElse(null).save();  // -> User.save
+        o.ifPresent(u -> u.save());  // -> User.save
+        cf.thenAccept(u -> u.save());  // -> User.save
+        cf.join().save();  // -> User.save
+        for (User u : lead.values()) u.save();  // -> Main.lead, User, User.save
+        for (var u : lead.values()) u.save();  // -> Main.lead, User.save
+        lead.values().iterator().next().save();  // -> Main.lead, User.save
+        m.get("a").get(0).save();  // -> User.save
+        users.sort((a, b) -> a.compareTo(b));  // -> User.compareTo
+        var x = new ArrayList<User>();  // -> User
+        x.get(0).save();  // -> User.save
+        for (var u : x) u.save();  // -> User.save
+        users.stream().sorted(Comparator.comparing(User::getName)).toList().get(0).save();  // -> User, User.getName, User.save
+        users.stream().map(User::getTeam).map(t -> t.getName());  // -> User, User.getTeam, Team.getName
+        users.stream().map(u -> u.getTeam()).forEach(t -> t.getName());  // -> User.getTeam, Team.getName
+        o.map(User::getTeam).get().getName();  // -> User, User.getTeam, Team.getName
+        for (var e : lead.entrySet()) e.getValue().save();  // -> Main.lead, User.save
+        lead.entrySet().stream().filter(e -> e.getValue().isEmpty()).forEach(e -> e.getKey().name());  // -> Main.lead, User.isEmpty, Team.name
+        lead.forEach((t, u) -> u.save());  // -> Main.lead, User.save
+        users.stream().max(User::compareTo).get().save();  // -> User, User.compareTo, User.save
+    }
+    long outside(List<User> users, Map<String, List<User>> m, User u) {  // -> User
+        users.stream().map(User::getName).filter(n -> n.isEmpty());  // -> User, User.getName
+        for (var e : lead.entrySet()) e.getKey();  // -> Main.lead
+        users.iterator().next();
+        var x = new ArrayList<User>();  // -> User
+        x.add(u);
+        x.size();
+        m.get("a").add(u);
+        m.computeIfAbsent("a", k -> new ArrayList<>()).add(u);
+        users.stream().toList().isEmpty();
+        lead.values().size();  // -> Main.lead
+        return users.stream().count();
+    }
+    void positions() {
+        lead.forEach((t, u) -> t.name());  // -> Main.lead, Team.name
+        for (Map.Entry<Team, User> e : lead.entrySet()) e.getKey().name();  // -> Main.lead, Team, User, Team.name
+        lead.keySet().forEach(t -> t.name());  // -> Main.lead, Team.name
+        for (var t : lead.keySet()) t.name();  // -> Main.lead, Team.name
+        Function<Team, User> y = t -> { t.name(); return null; };  // -> Team, User, Team.name
+        BiConsumer<Team, User> z = (t, u) -> t.name();  // -> Team, User, Team.name
+        BiConsumer<Team, User> w = (t, u) -> u.name();  // -> Team, User, User.name
+        run(t -> { t.name(); return null; });  // -> Main.run, Team.name
+    }
+}

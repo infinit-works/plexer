@@ -1,0 +1,48 @@
+-- A.cs --
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+namespace Shop;
+public class Team { public string Title() => ""; public string Name { get; set; } }
+public class User
+{
+    public Team Team { get; set; }    // -> Team
+    public string Title() => "";
+    public void Save() {}
+    public int Count() => 0;
+    public void Clear() {}
+    public User First() => this;    // -> User
+}
+public class Main
+{
+    public async Task Go(List<User> users, Dictionary<string, User> by, Dictionary<Team, User> lead, Task<User> task, IRepo<User> repo)    // -> User, Team
+    {
+        users[0].Save();    // -> User.Save
+        users.First().Save();    // -> User.Save
+        users.FirstOrDefault(u => u.Title() == "")?.Save();    // -> User.Title, User.Save
+        users.Where(u => u.Title() == "").ToList().ForEach(u => u.Save());    // -> User.Title, User.Save
+        users.OrderBy(u => u.Title()).Last().Save();    // -> User.Title, User.Save
+        foreach (var u in users.Where(u => u.Title() == "")) u.Save();    // -> User.Title, User.Save
+        foreach (var u in by.Values) u.Save();    // -> User.Save
+        foreach (var kv in by) kv.Value.Save();    // -> User.Save
+        foreach (var kv in lead) kv.Key.Title();    // -> Team.Title
+        foreach (var t in lead.Keys) t.Title();    // -> Team.Title
+        by["a"].Save();    // -> User.Save
+        if (by.TryGetValue("a", out var one)) one.Save();    // -> User.Save
+        users.Select(u => u.Team).First().Title();    // -> User.Team, Team.Title
+        foreach (var t in users.Select(u => u.Team)) t.Title();    // -> User.Team, Team.Title
+        by.Where(kv => kv.Value.Title() == "");    // -> User.Title
+        (await task).Save();    // -> User.Save
+        (await task.ConfigureAwait(false)).Save();    // -> User.Save
+        users.Where(u => true).Count();
+        by.Values.ToList().Clear();
+        (await repo.GetAsync(1)).Save();    // -> User.Save
+        repo.Save();
+        var x = new List<User>();    // -> User
+        x.Clear();
+        x[0].Save();    // -> User.Save
+        users.Any(u => u.Title() == "");    // -> User.Title
+        users.GroupBy(u => u.Title());    // -> User.Title
+        users.Max(u => u.Count());    // -> User.Count
+    }
+}

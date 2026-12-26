@@ -2,6 +2,7 @@
 import { USE } from "./collect.js";
 import { TRAILING } from "./overloads.js";
 import { field, named } from "./nodes.js";
+import { COMMON_MEMBERS, each as forAll, element, others, same } from "./outside.js";
 import { isTestPath } from "../../util/paths.js";
 
 const LITERALS = {
@@ -26,14 +27,18 @@ const each = (names, result) => Object.fromEntries(names.map((name) => [name, re
 const elementOf = ({ args }) => (args?.length === 1 ? args[0] : null);
 /** What common members of lists, maps and strings give. */
 const OUTSIDE_MEMBERS = {
+    ...COMMON_MEMBERS,
     ...each(["count", "hashValue"], () => outside("Int")),
     ...each(["isEmpty", "contains", "allSatisfy"], () => outside("Bool")),
     ...each(["description", "debugDescription", "joined", "uppercased", "lowercased"], () => outside("String")),
-    ...each(["filter", "sorted", "reversed", "shuffled", "prefix", "suffix", "dropFirst", "dropLast"], (list) => ({ ...list, isPassedOn: false })),
+    ...each(["filter", "sorted", "reversed", "shuffled", "prefix", "suffix", "dropFirst", "dropLast"], (list) => list),
     ...each(["first", "last", "min", "max", "randomElement", "popLast", "removeFirst", "removeLast"], elementOf),
     ...each(["current", "default", "main", "shared", "standard"], ({ name }) => (name ? outside(name) : null)),
     enumerated: (list) => elementOf(list) && outside("Array", { tuple: [null, elementOf(list)] }),
     values: ({ args }) => (args?.length === 2 ? outside("Array", args[1]) : null),
+    ...forAll("compactMap", others), ...forAll("fromOpaque passRetained passUnretained", same), ...forAll("takeRetainedValue takeUnretainedValue", element),
+    ...forAll("compactMapValues failure mapValues", ({ args }) => ({ isOutside: true, takes: args.slice(-1) })),
+    get: ({ args }) => args?.[0], // Of a `Result`.
     keys: ({ args }) => (args?.length === 2 ? outside("Array", args[0]) : null),
 };
 /** Functions of the standard library that give a list of what their closure returns. */
@@ -362,7 +367,7 @@ export const swift = {
         if_statement: conditions,
         guard_statement: conditions,
         while_statement: conditions,
-        for_statement: (node, declare) => bind(field(node, "item").children, (t) => t.item(t.of(field(node, "collection"))), declare, true),
+        for_statement: (node, declare) => bind(field(node, "item").children, (t) => t.item(t.of(field(node, "collection")), "pair"), declare, true),
         switch_pattern(node, declare) {
             const subject = field(node.parent.parent, "expr");
             bind(node.namedChildren[0].children, (t) => t.of(subject), declare);

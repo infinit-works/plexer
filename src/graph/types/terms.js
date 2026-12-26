@@ -18,9 +18,9 @@
  *   ["call", of, count]         the result of a call with that many arguments
  *   ["given", of, [args], [labels]]   what a call means by its arguments. They can choose one of several functions and decide its
  *                               type parameters.
- *   ["mapped", of, by]          the result of a call, or a list of what the function `by` gives when the call goes outside
+ *   ["mapped", of, by, type]    the result of a call, or a list of what the function `by` gives when the call goes outside
  *   ["new", of, isExact]        a value of the type, or of exactly that type and no subtype; ["class", of] is the type of a value
- *   ["item", of]                an element of a collection
+ *   ["item", of, part]          an element of a collection. Of a map that is a value, or what a loop over it gives: the "key" or the "pair".
  *   ["at", of, position]        a value of a tuple
  *   ["with", of, [types]]       a type or function with type arguments
  *   ["itself", of]              a value where a type could stand, as in the list `[User, Admin]`: here a class is not its instance
@@ -75,12 +75,12 @@ export class Terms {
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
     given(of, args, labels) { return args.some((arg) => arg != null) || labels?.length ? this.step("given", of, args, ...(labels ? [labels] : [])) : of; }
-    mapped(of, by) { return this.step("mapped", of, by); }
+    mapped(of, by, type = "Array") { return this.step("mapped", of, by, type); }
     instance(of) { return this.step("new", of); }
     narrowed(of, before) { return before == null ? this.instance(of) : of == null ? before : this.add(["narrowed", of, before]); }
     classOf(of) { return this.step("class", of); }
     exactly(of) { return this.step("new", of, 1); }
-    item(of) { return this.step("item", of); }
+    item(of, part) { return this.step("item", of, ...(part ? [part] : [])); }
     at(of, position) { return this.step("at", of, position); }
     with(of, types) { return types.length ? this.step("with", of, types) : of; }
     nullable(of) { return this.step("nullable", of); }

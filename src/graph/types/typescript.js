@@ -1,6 +1,7 @@
 /** How TypeScript and JavaScript name, type and call things. */
 import { USE } from "./collect.js";
 import { field, named, positionOf } from "./nodes.js";
+import { COMMON_MEMBERS, each, mapped } from "./outside.js";
 
 const FUNCTIONS = ["function_declaration", "generator_function_declaration", "method_definition", "arrow_function", "function_expression", "generator_function", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"];
 const CLASSES = ["class_declaration", "abstract_class_declaration", "class", "interface_declaration", "enum_declaration", "type_alias_declaration"];
@@ -147,6 +148,12 @@ export const typescript = {
     calls: { call_expression: "function", new_expression: "constructor" },
     skip: new Set(["import_statement", "jsx_closing_element"]),
     builtins: new Set(),
+    outsideMembers: {
+        ...COMMON_MEMBERS,
+        ...each("forEach", ({ args }) => ({ isOutside: true, takes: args.length === 2 ? args.toReversed() : args })),
+        ...each("catch finally", (value) => ({ ...value, takes: [] })),
+        ...each("then", ({ args }) => ({ isOutside: true, isPromise: true, args: [null], takes: args })),
+    },
     hasExports: true,
     isType: (node) => TYPES.has(node.type),
     definitionOf,
@@ -240,8 +247,7 @@ export const typescript = {
         predefined_type: (node, t) => (/^(?:any|unknown)$/.test(node.text) ? null : t.literal()),
         generic_type(node, t) {
             const name = field(node, "name"), args = named(field(node, "type_arguments"));
-            if (WRAPPERS.test(name.text)) return t.of(args[0]);
-            return /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type)));
+            return WRAPPERS.test(name.text) ? t.of(args[0]) : typed(name, args, t);
         },
         await_expression: (node, t) => t.awaited(inner(node, t)),
         tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
@@ -249,7 +255,7 @@ export const typescript = {
         ternary_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         lookup_type: (node, t) => (node.namedChildren[1]?.type === "literal_type" ? t.get(inner(node, t), unquoted(node.namedChildren[1].text)) : null),
         assignment_expression: (node, t) => t.of(field(node, "right")),
-        new_expression: (node, t) => t.call(t.with(t.of(field(node, "constructor")), named(field(node, "type_arguments")).map((type) => t.of(type))), named(field(node, "arguments")).length),
+        new_expression: (node, t) => t.exactly(t.call(typed(field(node, "constructor"), named(field(node, "type_arguments")), t), named(field(node, "arguments")).length)),
         binary_expression(node, t) {
             const operator = field(node, "operator").text;
             if (!/^(?:\?\?|\|\||&&)$/.test(operator)) return t.literal();
@@ -262,10 +268,14 @@ export const typescript = {
         call_expression(node, t) {
             const specifier = loadedModule(node);
             if (specifier !== null) return t.module(specifier, field(node, "function").text === "require");
-            return t.call(t.with(t.of(field(node, "function")), named(field(node, "type_arguments")).map((type) => t.of(type))), named(field(node, "arguments")).length);
+            const called = field(node, "function"), args = named(field(node, "arguments")), result = t.call(t.with(t.of(called), named(field(node, "type_arguments")).map((type) => t.of(type))), args.length);
+            return mapped(result, field(called, "property")?.text, args[0], t);
         },
     }))),
 };
+
+/** A type with type arguments. */
+const typed = (name, args, t) => (args.length && /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type))));
 
 /** A name in `{ name: value }` is a use of that member of the type that the code expects there. */
 function key(name, object, declare) {

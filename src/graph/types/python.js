@@ -1,5 +1,6 @@
 /** How Python names, types and calls things. */
 import { named } from "./nodes.js";
+import { COMMON_MEMBERS, each, element } from "./outside.js";
 
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
 const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_parameter", "tuple", "list", "binary_operator", "union_type"]);
@@ -97,6 +98,7 @@ export const python = {
     resultOf: (node) => node.childForFieldName("return_type"),
     nameOf: (node) => (node.type === "type_alias_statement" ? typeAliasName(node) : node.childForFieldName("name")),
     returned: returnedValues,
+    outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element) },
     submodule: (specifier, name) => (specifier.endsWith(".") ? `${specifier}${name}` : `${specifier}.${name}`),
 
     declare: {
@@ -122,8 +124,8 @@ export const python = {
             bind(node.childForFieldName("left"), type ? (t) => typeOf(type, t) : (t) => t.of(right), declare, { isTyped: Boolean(type), after: node });
         },
         named_expression: (node, declare) => declare.variable(node.childForFieldName("name"), (t) => t.of(node.childForFieldName("value"))),
-        for_statement: (node, declare) => bind(node.childForFieldName("left"), (t) => t.item(t.of(node.childForFieldName("right"))), declare),
-        for_in_clause: (node, declare) => bind(node.childForFieldName("left"), (t) => t.item(t.of(node.childForFieldName("right"))), declare),
+        for_statement: (node, declare) => bind(node.childForFieldName("left"), (t) => t.item(t.of(node.childForFieldName("right")), "key"), declare),
+        for_in_clause: (node, declare) => bind(node.childForFieldName("left"), (t) => t.item(t.of(node.childForFieldName("right")), "key"), declare),
         as_pattern(node, declare) {
             const isException = node.parent.type === "except_clause", [value] = node.namedChildren;
             bind(node.childForFieldName("alias"), (t) => (isException ? t.type(value.type === "tuple" ? null : value) : t.of(value)), declare);

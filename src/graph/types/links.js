@@ -623,7 +623,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
 
     /** The parents come first in `uses`, so a call of a parent such as `Base()` adds nothing to them. */
     function link(value, { path, source, flags, line, parents, file, term }) {
-        const node = value?.isInstance ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
+        const node = value?.isInstance || value?.isResult ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
         const args = flags >> ARGUMENTS_SHIFT, count = args ? args - 1 : undefined;
         const inside = isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor)) ? evaluator.callMember(value) : null;
         if (inside) link(inside, { path, source, flags, line, parents, file, term });

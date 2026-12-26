@@ -1,5 +1,6 @@
 /** How Rust names, types and calls things. */
 import { field, named, positionOf } from "./nodes.js";
+import { COMMON_MEMBERS, each, element, elements, mapped, nothing, others, pairs, same } from "./outside.js";
 
 const inner = (node, t) => t.of(node.namedChildren.find((child) => child.type !== "mutable_specifier" && child.type !== "lifetime"));
 const literal = (_node, t) => t.literal();
@@ -14,6 +15,22 @@ const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(?:Cell|Mutex|OnceCell|RefCell|RwLoc
 /** Methods that a type mostly gets without a line of code, and that return the type itself. */
 const KEEPS_TYPE = /(?:\.(?:as_mut|as_ref|borrow|borrow_mut|by_ref|clone|to_owned)|::default)$/;
 const RUNTIME_TYPES = new Set(["tuple_struct_pattern", "struct_pattern"]);
+/** An `Option`, which `unwrap` opens. The guard of a lock and the entry of a map can also be the value itself. */
+const opened = (value) => ({ ...elements(value), canBeElement: true });
+/** The error of a `Result` comes before its value. See `generic_type`. */
+const errorOf = ({ args }) => args.slice(0, -1);
+/** What members of the standard library give beside the common names. */
+const OUTSIDE_MEMBERS = {
+    ...COMMON_MEMBERS,
+    ...each("borrow borrow_mut expect into_inner or_default or_insert or_insert_with remove swap_remove unwrap unwrap_or unwrap_or_default", element),
+    ...each("find first first_mut get get_mut insert last last_mut lock max max_by max_by_key min min_by min_by_key ok peek peek_mut pop pop_back pop_front read write", opened),
+    ...each("next next_back nth", (value) => ({ ...pairs(value), canBeElement: true })), ...each("values_mut", elements), ...each("drain into_iter iter iter_mut", pairs),
+    ...each("as_deref as_deref_mut as_mut as_ref by_ref chain cloned collect copied cycle default entry from fuse inspect into_values new or peekable rev skip_while step_by take take_while with_capacity", same),
+    ...each("and_then filter_map map", (value) => ({ ...others(), takes: [element(value)] })), ...each("and_modify", (value) => ({ ...same(value), takes: [element(value)] })),
+    ...each("expect_err unwrap_err", (value) => errorOf(value)[0] ?? null), ...each("map_err or_else", (value) => ({ ...same(value), takes: errorOf(value) })),
+    ...each("unwrap_or_else", (value) => ({ ...element(value), takes: errorOf(value) })),
+    ...each("contains_key is_empty is_err is_none is_ok is_some len", nothing),
+};
 
 /**
  * The arguments of a macro are plain tokens to the parser. Mostly they are expressions, so `assert!(a.b())` is read as the
@@ -121,7 +138,7 @@ function bind(pattern, value, declare, options) {
         case "tuple_pattern": each(named(pattern), (i) => (t) => t.at(value(t), i)); break;
         case "tuple_struct_pattern": {
             const [type, ...parts] = named(pattern);
-            if (type.text === "Some" || type.text === "Ok") each(parts, () => (t) => t.item(value(t)));
+            if (type.text === "Some" || type.text === "Ok") each(parts, () => (t) => t.call(t.get(value(t), "unwrap")));
             else each(parts, (i) => (t) => t.parameter(t.of(type), i));
             break;
         }
@@ -188,6 +205,7 @@ export const rust = {
     carriers: { generic_function: "function" },
     skip: new Set(["use_declaration", "extern_crate_declaration", "macro_rule", "attribute_item", "inner_attribute_item", "token_tree"]),
     builtins: new Set(),
+    outsideMembers: OUTSIDE_MEMBERS,
     isType: (node) => (node.fieldName === "type" && !RUNTIME_TYPES.has(node.parent.type)) || node.fieldName === "return_type" || node.type === "type_parameters" || node.type === "where_clause",
     resultOf: (node) => field(node, "return_type"),
     returned: (node) => (node.type === "closure_expression" ? [field(node, "body")] : []),
@@ -255,7 +273,7 @@ export const rust = {
             bind(field(node, "pattern"), (t) => (type ? t.type(type) : t.of(value)), declare, { isTyped: Boolean(type), after: node });
         },
         let_condition: (node, declare) => bind(field(node, "pattern"), (t) => t.of(field(node, "value")), declare, { after: node }),
-        for_expression: (node, declare) => bind(field(node, "pattern"), (t) => t.item(t.of(field(node, "value"))), declare, { after: field(node, "value") }),
+        for_expression: (node, declare) => bind(field(node, "pattern"), (t) => t.item(t.of(field(node, "value")), "pair"), declare, { after: field(node, "value") }),
         match_arm: (node, declare) => bind(field(node, "pattern"), (t) => t.of(field(node.parent.parent, "value")), declare),
         assignment_expression(node, declare) {
             const left = field(node, "left");
@@ -310,7 +328,7 @@ export const rust = {
             if (args.length && MAKES_WRAPPER.test(called.text)) return t.of(args[0]);
             if (called.type === "field_expression" && field(called, "field").text === "enumerate") return t.with(t.literal(), [t.tuple([t.literal(), t.item(t.of(field(called, "value")))])]);
             if (args.length && MAKES_HOLDER.test(called.text)) return t.with(t.literal(), [t.of(args[0])]);
-            const result = t.call(t.of(called), args.length), of = KEEPS_TYPE.test(called.text) && (field(called, "value") ?? field(called, "path"));
+            const result = mapped(t.call(t.of(called), args.length), field(called, "field")?.text, args[0], t), of = KEEPS_TYPE.test(called.text) && (field(called, "value") ?? field(called, "path"));
             return of ? t.first([result, t.type(of)]) : result;
         },
         block,
