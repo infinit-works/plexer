@@ -41,6 +41,8 @@
  *                    definition is a part of all with its full name
  *   openTypes        names of outside types that the repository can add members to as if it defined them
  *   choosesByTypes   whether the types of the arguments decide between overloads that take as many
+ *   countsTypes      whether a name with another number of type arguments means another type or function: `Result` and `Result<T>`.
+ *                    A call names all of them, or its arguments tell them.
  *   infersExactly    whether a type parameter takes exactly the type of the argument, and so fits better than a parent of that type
  *   takesNull        (type) → whether a value of the type can be null without `?`. By default, none can.
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
@@ -396,7 +398,7 @@ class Collector extends Terms {
     place(suffix, node, { kind, suffix: owner }) {
         if (kind !== "class" || owner === undefined) return;
         if (this.language.isStatic?.(node)) this.placed.push([suffix, "isStatic", 1]);
-        if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.def(owner)]);
+        if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
     }
 
     /** The term of an expression or a type. */

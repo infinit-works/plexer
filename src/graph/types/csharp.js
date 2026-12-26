@@ -25,7 +25,7 @@ const outside = (name) => ({ isOutside: true, name });
 const OUTSIDE_MEMBERS = {
     ...each(["ToString", "Substring", "Trim", "Replace", "ToLower", "ToUpper"], () => outside("string")),
     ...each(["Length", "Count"], () => outside("int")),
-    ...each(["Empty", "MaxValue", "MinValue", "NaN", "Zero", "Now", "UtcNow", "Parse", "Format", "Join", "Concat"], ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? outside(name) : null)),
+    ...each(["Empty", "MaxValue", "MinValue", "NaN", "PositiveInfinity", "NegativeInfinity", "NewGuid", "Zero", "Now", "UtcNow", "Parse", "Format", "Join", "Concat"], ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? outside(name) : null)),
     ...each(["Value", "GetValueOrDefault"], present),
 };
 const TYPES = /^(?:class|struct|record|interface|enum|delegate)_declaration$/;
@@ -206,6 +206,7 @@ export const csharp = {
     argumentsOf: (call) => named(field(call, "arguments") ?? child(call, "argument_list")).filter(({ type }) => type === "argument"),
     given,
     choosesByTypes: true,
+    countsTypes: true,
     infersExactly: true,
     outsideTypes: OUTSIDE_TYPES,
     outsideMembers: OUTSIDE_MEMBERS,
@@ -283,7 +284,10 @@ export const csharp = {
         tuple_element: (node, declare) => declare.label(field(node, "name")),
         labeled_statement: (node, declare) => declare.label(node.namedChildren[0]),
         goto_statement: (node, declare) => declare.label(node.namedChildren[0]),
-        generic_name: (node, declare) => { if (field(node.parent, "name") === node) declare.label(bare(node)); },
+        generic_name(node, declare) {
+            declare.label(bare(node));
+            if (field(node.parent, "name") !== node) declare.use(bare(node), (t) => t.of(node));
+        },
         implicit_object_creation_expression: (node, declare) => declare.use(node, (t) => t.classOf(expected(node, t))),
         assignment_expression(node, declare) {
             const left = field(node, "left");

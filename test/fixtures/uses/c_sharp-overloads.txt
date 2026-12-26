@@ -104,3 +104,51 @@ public static class Joins
     public static string Join(this string one, string other) => one;
     public static string Join(this string one, int times) => one;
 }
+-- Box.cs --
+namespace Desk.Boxes;
+
+public class Box { public string Mark; public static Box Any; }    // -> Box
+public class Box<T> : Box { public T Inside; public static Box<T> Of(T one) => new Box<T>(); }    // -> Box, Box~2
+public delegate void Done();
+public delegate void Done<T>(T value);
+public static class Open
+{
+    public static object Up(string mark) => null;
+    public static T Up<T>(string mark) => default(T);
+    public static T Up<T>(string mark, params int[] all) => default(T);
+    public static void Take<T>(T one) { }
+    public static void Take<T, U>(T one) { }
+    public static void Run(Done done) { }    // -> Done
+    public static void Run<T>(Done<T> done) { }    // -> Done~2
+}
+-- Shelf.cs --
+using Desk.Boxes;
+
+namespace Desk;
+
+public partial class Shelf { public int Low; }
+public partial class Shelf<T> { public T High; }
+public partial class Shelf { public int Lower; }
+public class CardBox : Box<Card> { }    // -> Box~2, Card
+public class Store
+{
+    void Run(Box plain, Box<Card> typed, CardBox cards, Shelf<Dot> dots)    // -> Box, Box~2, Card, CardBox, Dot, Shelf~2
+    {
+        plain.Mark = "x";    // -> Box.Mark
+        typed.Inside.Title = typed.Mark;    // -> Box.Mark, Box.Inside, Sheet.Title
+        cards.Inside.Title = "x";    // -> Box.Inside, Sheet.Title
+        dots.High.Next();    // -> Dot.Next, Shelf.High
+        Open.Up<Card>("x").Title = "y";    // -> Card, Open, Open.Up~2, Sheet.Title
+        Open.Up("x");    // -> Open, Open.Up
+        var card = Open.Up<Card>("x");    // -> Card, Open, Open.Up~2
+        card.Title = "z";    // -> Sheet.Title
+        Open.Take<Card, Dot>(card);    // -> Card, Dot, Open, Open.Take~2
+        Open.Take(card);    // -> Open, Open.Take
+        Box.Any.Mark = Box<Card>.Of(card).Mark;    // -> Box, Box.Any, Box.Mark, Box~2, Box.Of, Card
+        var all = new List<Box<Card>>();    // -> Box~2, Card
+        Desk.Boxes.Box<Dot> last = null;    // -> Box~2, Dot
+        Box old = null;    // -> Box
+        Make<Card>("x").Title = "x";    // -> Card, Sheet.Title, Store.Make
+    }
+    static T Make<T>(string text) => default(T);
+}

@@ -80,6 +80,7 @@ class Repository {
                 for (const suffix of suffixes) {
                     const node = this.node(`${path}#${suffix}`), name = [space, suffix.replace(/~\d+$/, "")].filter(Boolean).join(".");
                     if (node) pushMap(this.byFullName, name, node);
+                    if (node && language.countsTypes) this.fullNames.set(node, name);
                 }
             }
         }
@@ -92,17 +93,17 @@ class Repository {
      */
     readParts() {
         const byFullName = new Map();
-        for (const { path, defs, namespace, namespaces = {} } of this.files.values()) {
+        for (const { path, defs, namespace, namespaces = {}, language } of this.files.values()) {
             const spaceOf = (suffix) => Object.keys(namespaces).find((space) => namespaces[space].includes(suffix.split(".")[0])) ?? namespace;
-            for (const [suffix, { isPart }] of Object.entries(defs)) {
-                const node = isPart ? this.node(`${path}#${suffix}`) : null;
-                if (node) pushMap(byFullName, [spaceOf(suffix), suffix.replace(/~\d+$/, "")].filter(Boolean).join("."), node);
+            for (const [suffix, { isPart, typeParams }] of Object.entries(defs)) {
+                const node = isPart ? this.node(`${path}#${suffix}`) : null, size = language.countsTypes && typeParams ? `<${typeParams.length}>` : "";
+                if (node) pushMap(byFullName, [spaceOf(suffix), suffix.replace(/~\d+$/, "")].filter(Boolean).join(".") + size, node);
             }
         }
         for (const [name, all] of byFullName) {
             const isMarked = this.file(all[0].path).language.hasParts !== true, inProduct = all.filter(({ path }) => isMarked || !isTestPath(path));
             for (const parts of inProduct.length ? [inProduct] : Map.groupBy(all, ({ path }) => path).values()) if (parts.length > 1) for (const node of parts) this.partsOf.set(node, parts);
-            for (const node of all) this.fullNames.set(node, name);
+            for (const node of all) if (!this.fullNames.has(node)) this.fullNames.set(node, name);
         }
     }
 
@@ -143,6 +144,9 @@ class Repository {
         this.partsOf.set(type, parts);
         this.partsOf.set(node, parts);
     }
+
+    /** The definitions with the same full name, or with the same name in the same place. */
+    alike(node) { return this.byFullName.get(this.fullNames.get(node)) ?? this.variants(node); }
 
     /** All definitions of a type or function that is written in several places. */
     parts(node) { return this.partsOf.get(node) ?? [node]; }
