@@ -219,6 +219,7 @@ export class Evaluator {
             if (value.node.kind === "file") return OUTSIDE;
             if (isClass(value.node)) return { ...this.instance(this.unaliased(value)), isExact: true };
             value = { ...value, node: this.overloads(value, count)[0] };
+            if (!value.node) return null;
             if (!FUNCTION_KINDS.has(value.node.kind)) return this.result(this.held(value), count);
         }
         const [signature] = this.signaturesOf(value);
@@ -370,7 +371,7 @@ export class Evaluator {
         // In Java a field and a method can have the same name.
         if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : [node];
         const fitting = (nodes) => { const fit = nodes.filter((one) => FUNCTION_KINDS.has(one.kind) && this.accepts(one, count + this.receiverCount(one, owner))); return fit.length ? fit : undefined; };
-        return fitting(all) ?? (receiver && this.inherited(receiver, (type) => fitting(this.ownMembers(type.node, node.name)))) ?? all;
+        return fitting(all) ?? (receiver && this.inherited(receiver, (type) => fitting(this.ownMembers(type.node, node.name)))) ?? (this.index.file(node.path).language.hasExactArity ? [] : all);
     }
 
     /** 1 when the value that a method is called on fills its first parameter, as with `this User user` in C#. */

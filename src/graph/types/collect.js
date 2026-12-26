@@ -27,6 +27,7 @@
  *   argumentsOf      (call) → its arguments. With this, a call only means the overloads that take as many.
  *   hasParts         whether types with the same full name are one type, as with partial classes, or (node) → whether that one is
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
+ *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
  *   implicitSelf     whether a bare name can be a member of the enclosing class
  *   callsOnlyMethods whether a call of a bare name never means a variable
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
