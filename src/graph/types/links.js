@@ -131,7 +131,8 @@ class Repository {
 
     /** What a definition is inside of, as its id says it. */
     container(node) {
-        const around = this.node(node.id.slice(0, node.id.lastIndexOf(".")));
+        const all = this.variants(this.node(node.id.slice(0, node.id.lastIndexOf("."))));
+        const around = all.find(({ kind }) => !HOLDER_KINDS.has(kind)) ?? all[0]; // `exports.User = User` has the name of `function User() {}` too.
         return around ? this.whole(around) : null;
     }
 

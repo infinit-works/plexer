@@ -1,0 +1,68 @@
+-- package.json --
+{ "name": "app", "type": "module" }
+-- src/errors.ts --
+export class HttpError extends Error { answer() {} }
+export class DbError extends Error { answer() {} }
+export class Late extends HttpError {}    // -> HttpError
+export function handle(error: HttpError | DbError) {    // -> DbError, HttpError
+    if (error instanceof HttpError) return error.answer();    // -> HttpError, HttpError.answer
+    error.answer();    // -> DbError.answer
+}
+export function one(error: Late | DbError) {    // -> DbError, Late
+    if (error instanceof HttpError) error.answer();    // -> HttpError, HttpError.answer
+    else error.answer();    // -> DbError.answer
+    error.answer();    // -> DbError.answer, HttpError.answer
+}
+export function caught(run: () => void) {
+    try { run(); } catch (error) {
+        if (error instanceof HttpError && error.answer()) return;    // -> HttpError, HttpError.answer
+        if (!(error instanceof DbError)) { throw error; }    // -> DbError
+        error.answer();    // -> DbError.answer
+    }
+}
+export function replaced(error: HttpError | DbError) {    // -> DbError, HttpError
+    if (error instanceof HttpError) {    // -> HttpError
+        error = new DbError();    // -> DbError
+        error.answer();    // -> DbError.answer, HttpError.answer
+    }
+}
+export const unknown = (value: unknown) => (value instanceof HttpError ? value.answer() : null);    // -> HttpError, HttpError.answer
+-- src/delay.ts --
+export function delay(run: () => void) { return run; }
+export namespace delay { export function cancel() {} }
+delay(() => {});    // -> delay
+delay.cancel();    // -> delay, delay.cancel
+let kept = new Map<string, Pool>();    // -> Pool
+class Pool { get size() { return kept.size; } drain() {} }
+export function forget() { kept = new Map(); }
+export function drain(name: string) {
+    let pool = kept.get(name);
+    if (!pool) { pool = new Pool(); kept.set(name, pool); }    // -> Pool
+    pool.drain();    // -> Pool.drain
+}
+-- src/view.tsx --
+import React, { createContext, useContext, useMemo, useRef, useState } from "react";
+import { delay } from "./delay";
+class Session { login() {} }
+class Other { login() {} }
+interface Value { session: Session }    // -> Session
+interface Props { start: (session: Session) => void; login: () => void }    // -> Session
+const Context = createContext<Value | undefined>(undefined);    // -> Value
+export function useSession() {
+    const value = useContext(Context);
+    if (!value) throw new Error();
+    return value;
+}
+function Button({ start, login }: Props) { return null; }    // -> Props
+export function View() {
+    useSession().session.login();    // -> Session.login, useSession
+    const memo = useMemo(() => new Session(), []), ref = useRef(new Session());    // -> Session
+    memo.login();    // -> Session.login
+    ref.current.login();    // -> Session.login
+    const [state, setState] = useState(() => new Session()), [other] = React.useState(new Other());    // -> Other, Session
+    state.login();    // -> Session.login
+    other.login();    // -> Other.login
+    const login = () => {};
+    import("./delay").then(({ delay }) => { delay.cancel(); });    // -> delay, delay.cancel
+    return <Button start={(session) => session.login()} {...{ login }} />;    // -> Button, Session.login, View.login
+}

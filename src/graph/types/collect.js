@@ -165,13 +165,14 @@ class Declare {
      * `value` gets the terms of the file and returns the term of the variable. Up to the end of `after`, the name still means
      * what it did before, as in `let x = x.trim()`. With `isData`, a call of the name looks further outwards for a function.
      * With `isInitial`, only the code that creates an instance sees it, and with `end` only the code before that position.
+     * With `isAlias`, it is a definition of another file, as an import gives it, and with `suffix` one of this file.
      */
-    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, isData = false, isInitial = false, after = null, end } = {}) {
+    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, isData = false, isInitial = false, isAlias = false, after = null, end, suffix = this.collector.definitions.byName.get(name) } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
         const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
-        scope.bind(name.text, { start, end, value, isTyped, isTypeParameter, isData, isInitial, scope, suffix: this.collector.definitions.byName.get(name) });
+        scope.bind(name.text, { start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
     }
 
     /** The name for a definition of another file, as an import gives it. */
@@ -205,11 +206,12 @@ class Declare {
 
     /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
     assign(name, value, { after = null, isData = false } = {}) {
-        const known = this.collector.lookup(name.text, this.scope, name.startIndex, { isNarrowed: false });
+        for (let test; (test = this.known(name))?.isNarrowed;) test.end = name.startIndex; // What a test said is over.
+        const known = this.known(name);
         if (!known) { this.variable(name, value, { after, isData }); return; }
         if (known.isTyped || known.suffix !== undefined) return;
         const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
-        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value, isData });
+        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value, isData, members: null });
     }
 
     /** In this scope, between `startIndex` and `endIndex`, a test such as `x instanceof User` gives a variable a more specific type. */
@@ -224,12 +226,29 @@ class Declare {
     /** The order of type parameters that are declared elsewhere. */
     typeParameters(names) { (this.scope.typeParams ??= []).push(...names); }
 
-    /** A field of the enclosing class. The first value with a type counts. */
+    /** A field of the enclosing class, or of what a function makes. The first value with a type counts. */
     field(name, value) {
-        const owner = this.scope.enclosingClass;
+        const owner = this.scope.enclosingClass ?? this.scope.closest((s) => s.maker)?.maker;
         if (!owner) return;
         (owner.fieldNames ??= new Set()).add(name);
         this.collector.fields.push({ owner, name, value });
+    }
+
+    known(name) { return name && this.collector.lookup(name.text, this.scope, name.startIndex); }
+
+    /** What a variable or function without a declared type holds gets one more member, as with `app.start = () => …`. */
+    member(of, name, value) {
+        const known = this.known(of);
+        if (!known || known.isTyped) return;
+        if (known.suffix !== undefined) this.collector.fields.push({ owner: known, name, value });
+        if (known.isDefinition || known.members) known.members?.push([name, value]);
+        else {
+            const { value: before } = known, members = known.members = [[name, value]];
+            known.value = (t) => {
+                known.term = before(t); // A new member can use the value as it was.
+                return known.term = t.extended(known.term, members);
+            };
+        }
     }
 
     /** A method that subclasses can replace. */
@@ -286,8 +305,11 @@ class Declare {
         if (scope) scope.generic = name;
     }
 
-    /** What `this` is in a function. It can be nothing, as in a lambda for a function that nobody knows yet. */
-    receiver(value, { isCertain = true } = {}) { Object.assign(this.scope, { self: value, isSelfCertain: isCertain }); }
+    /**
+     * What `this` is in a function. It can be nothing, as in a lambda for a function that nobody knows yet. With `maker`, a function
+     * with a `suffix`, it is what `new` makes of that one.
+     */
+    receiver(value, { isCertain = true, maker } = {}) { Object.assign(this.scope, { self: value, isSelfCertain: isCertain, maker }); }
 
     /** The function adds a member to a type, as with `fun User.badge()`. */
     extend(type, { isPrivate = false } = {}) {
@@ -312,8 +334,8 @@ class Declare {
         this.collector.pending.push({ node: use, name: use, value: (t) => t.named(name, scope, startIndex, false, isCall), source: this.source, isType: false, isCall });
     }
 
-    /** A name that other files can import. */
-    export(name, value) { (this.scope.exports ??= []).push([name, value]); }
+    /** A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole. */
+    export(name, value, isMember) { (this.scope.exports ??= []).push([name, value, isMember]); }
 
     /** A way to call the values of a type, such as `(event: Event): void` in an interface. */
     signature(scope, value) { (scope.signatures ??= []).push(value); }
@@ -672,10 +694,11 @@ class Collector extends Terms {
             this.nameFacts(scope, set, of, functions);
         }
         for (const scope of this.scopes) if (scope.kind === "namespace") this.nameFacts(scope, set, of, functions);
-        const fields = Map.groupBy(this.fields.filter(({ owner }) => owner.suffix !== undefined), ({ owner, name }) => `${owner.suffix}.${name}`);
+        const fields = Map.groupBy(this.fields.filter(({ owner }) => owner.suffix !== undefined && (!owner.members || functions.has(owner.suffix))), ({ owner, name }) => `${owner.suffix}.${name}`);
         for (const [own, all] of fields) {
             const [{ owner, name }] = all, terms = [...new Set(all.map(({ value }) => this.ask(value, this)))].filter((term) => term != null);
-            const term = (!this.language.mergesValues ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
+            const term = (!this.language.mergesValues && !functions.has(owner.suffix) ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
+            if (functions.has(own)) continue; // Its type is what it returns.
             if (this.definitions.suffixes.has(own)) set(own, "type", term);
             else keep(of(owner.suffix).fields ??= {}, name, term);
         }

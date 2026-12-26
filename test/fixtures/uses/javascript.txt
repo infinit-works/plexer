@@ -1,0 +1,74 @@
+-- package.json --
+{ "name": "app" }
+-- lib/db.js --
+class Pool { take() {} run() {} }
+class Row { cells() {} run() {} }
+function Db(url) {
+    this.pool = new Pool(url);    // -> Pool
+    this.last = null;
+    this.open();    // -> Db.open
+}
+Db.prototype.open = function () { var self = this; setTimeout(function () { self.run(1); }); };    // -> Db, Db.run
+Db.prototype.query = function (text) { return this.run(text); };    // -> Db, Db.run
+Db.prototype.run = function (text) {    // -> Db
+    this.pool.take();    // -> Pool.take
+    this.last = new Row();    // -> Row
+    this.last.cells();    // -> Row.cells
+    return this.last;
+};
+Db.create = (url) => new Db(url);    // -> Db
+Db.defaults = new Row();    // -> Db, Row
+module.exports = Db;    // -> Db
+-- lib/packer.js --
+let Packer = (module.exports = function (options) { this.start(); });    // -> Packer.start
+Packer.prototype.start = function () { this.stop(); };    // -> Packer.stop, default
+Packer.prototype.stop = function () {};    // -> default
+-- lib/utils.js --
+const utils = {}, own = {};
+utils.parse = function () { this.trim(); };    // -> utils, utils.trim
+utils.trim = () => {};    // -> utils
+own.go = function () {};
+own.go();    // -> own.go
+utils.parse();    // -> utils, utils.parse
+module.exports = utils;    // -> utils
+-- lib/app.js --
+var app = (module.exports = {});
+app.init = function init() { this.start(); };    // -> app.start
+app.start = function () { app.stop(); };    // -> app.stop
+app.stop = () => {};
+-- lib/auth.js --
+module.exports = function auth() {};
+module.exports.required = function required() {};
+-- lib/many.js --
+exports.Decoder = Decoder;    // -> Decoder~2
+function Decoder(isText) { this.end = isText ? textEnd : null; }    // -> textEnd
+Decoder.prototype.write = function () { this.end(); };    // -> Decoder~2, textEnd
+function textEnd() {}
+const box = { size() { return this.parts().length; }, parts() { return []; } };    // -> parts
+box.size();    // -> size
+-- lib/es.mjs --
+export function find() {}
+-- main.js --
+const Db = require("./lib/db"), Packer = require("./lib/packer"), utils = require("./lib/utils"), app = require("./lib/app"), auth = require("./lib/auth");
+const { Decoder } = require("./lib/many");
+const db = new Db("a");    // -> Db
+db.run("b").cells();    // -> Db.run, Row.cells
+db.pool.run();    // -> Pool.run
+Db.create("c").query("d");    // -> Db, Db.create, Db.query
+Db.defaults.cells();    // -> Db, Row.cells
+Db.prototype.open.call(db);    // -> Db, Db.open
+new Packer().stop();    // -> Packer.stop, default
+utils.parse();    // -> utils, utils.parse
+app.init();    // -> app.init
+auth();    // -> auth
+auth.required();    // -> auth, required
+new Decoder(true).write();    // -> Decoder.write, Decoder~2
+function later() {
+    const { trim } = require("./lib/utils"), open = require("./lib/db");
+    trim();    // -> utils.trim
+    new open("e");    // -> Db
+    import("./lib/es.mjs").then(({ find }) => {    // -> find
+        find();
+    });
+    import("./lib/es.mjs").then((es) => es.find());    // -> find
+}
