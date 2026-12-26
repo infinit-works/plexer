@@ -19,6 +19,7 @@
  *   isType      (node) → whether everything below is a type annotation, which has no effect at run time
  *   builtins    names of the language itself
  *   skip        node types without uses, such as imports
+ *   hidden      (source) → `{ index, name, isCall }` of each name in the text that the tree has no node for, such as some macros
  *   readsComments    whether comments tell types, as in PHP
  *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit. The result can also be a term.
  *   sourceOf    (node) → the definition that the uses in a node belong to, such as the function below a decorator
@@ -269,7 +270,7 @@ class Declare {
         Object.assign(this.scope, { home: value, takesReceiver: isParameter, membersFrom: from?.endIndex });
     }
 
-    /** The file can use all names of another one, and of the files that one includes. */
+    /** The file can use all names of another one, and of the files that one includes. The path is written as "store.h" or <store.h>. */
     includeFile(specifier) { this.collector.includes.add(specifier); }
 
     /** A full name of a definition, where its id does not say it. `t.global` finds the definition by this name. */
@@ -409,6 +410,10 @@ class Collector extends Terms {
         this.declare.scope = scope;
         this.declare.source = source;
         this.declare.isType = isType;
+        while (this.hidden[0]?.index < node.startIndex) {
+            const { index, name, isCall } = this.hidden.shift();
+            this.declare.useInText(node, index - node.startIndex, name, isCall);
+        }
         this.ask(language.declare[type], node, this.declare);
         const access = this.accessOf(node), name = access ? access.name : language.names.has(type) && !language.builtins.has(node.text) ? node : null;
         if (name && !this.declared.has(name)) this.pending.push({ node, name, source, isType });
@@ -792,6 +797,7 @@ export class Definitions {
 export function collectTypes(root, language, definitions, imports) {
     const collector = new Collector(language, definitions, imports);
     collector.hasErrors = root.hasError;
+    collector.hidden = language.hidden?.(root.tree.source) ?? [];
     collector.ranges = root.hasError ? language.namespacesIn?.(root.tree.source) : null;
     collector.visit(root, Object.assign(collector.open("module", null, ""), { node: root }), "", false);
     const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();

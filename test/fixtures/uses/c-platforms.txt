@@ -1,0 +1,106 @@
+-- include/port.h --
+#pragma once
+#include <pthread.h>
+#include <stddef.h>
+#ifdef _WIN32
+typedef struct { void *handle; } gate_t;
+typedef int link_t;
+#define PATH_MARK ';'
+#define shut(s) close_link(s)
+char *copy_text(const char *text, size_t size);
+#else
+typedef struct { int number; } gate_t;
+typedef long link_t;
+#define PATH_MARK ':'
+#define shut(s) close(s)
+#define copy_text strndup
+#endif
+void gate_open(gate_t *gate);    // -> gate_t, gate_t~2
+typedef struct wire wire_t;    // -> wire, wire~2
+void wire_test(const struct wire *wire);    // -> wire, wire~2
+int native_open(const char *path);
+int native_close(int number);
+-- src/port.c --
+#include "port.h"
+#ifdef _WIN32
+char *copy_text(const char *text, size_t size) { return 0; }
+#endif
+int pthread_mutex_lock(pthread_mutex_t *mutex) { return 0; }
+int stat(const char *path, struct stat *out) { return 0; }
+int is_file(const char *path) { struct stat info; return stat(path, &info); }    // -> stat
+-- src/wire.c --
+#include "port.h"
+#ifdef _WIN32
+struct wire { void *handle; };
+#else
+struct wire { int number; };
+#endif
+void wire_test(const struct wire *wire) {}    // -> wire, wire~2
+-- src/main.c --
+#include "port.h"
+struct bag { gate_t gate; link_t link; };    // -> gate_t, gate_t~2, link_t, link_t~2
+int use(struct bag *bag) {    // -> bag
+    shut(bag->link);    // -> shut, shut~2
+    copy_text("one", 3);    // -> copy_text~2, src/port.c#copy_text
+    wire_test(0);    // -> src/wire.c#wire_test
+    pthread_mutex_lock(0);
+    return PATH_MARK;    // -> PATH_MARK, PATH_MARK~2
+}
+int both(void) { return native_close(native_open("a")); }    // -> src/native_posix.c#native_close, src/native_posix.c#native_open, src/native_windows.c#native_close, src/native_windows.c#native_open
+-- src/native_posix.c --
+#ifndef _WIN32
+#include "port.h"
+int native_open(const char *path) { return 1; }
+int native_close(int number) { return 0; }
+#endif
+-- src/native_windows.c --
+#ifdef _WIN32
+#include "port.h"
+int native_open(const char *path) { return 2; }
+int native_close(int number) { return 0; }
+#endif
+-- src/words.c --
+#define LOCAL _Thread_local
+#define HOT __attribute__((hot))
+#define CHECKED(at) __attribute__((format(printf, at, 0)))
+#define HEAD "a"
+#define BODY "b"
+#define TAIL "c"
+static LOCAL char buffer[8];    // -> LOCAL
+HOT static void go(void) { buffer[0] = 1; }    // -> HOT
+static void print(const char *format, ...) CHECKED(1) {    // -> CHECKED
+    static LOCAL int count;    // -> LOCAL
+    go();    // -> go
+}
+static const char text[] = HEAD    // -> HEAD
+    BODY TAIL;    // -> BODY, TAIL
+-- src/names.c --
+#include <windows.h>
+typedef void *handle_t;
+typedef float row_t[4];
+typedef char *(*make_fn)(int);
+typedef BOOL(WINAPI *copy_fn)(DWORD, PSID, handle_t);    // -> handle_t
+typedef BOOL (WINAPI *open_fn)(PSID, BOOL);
+typedef struct { handle_t handle; row_t row; make_fn make; copy_fn copy; open_fn open; } api_t;    // -> copy_fn, handle_t, make_fn, open_fn, row_t
+typedef struct node { struct node *next; } *node_ptr;
+BOOL run(api_t *api, PSID one, struct node *node) { return api->copy(8, one, 0); }    // -> api_t, node
+-- src/heads.c --
+#include <sys/stat.h>
+static int count(const char *path) { return path[0]; }
+static int is_dir(const char *path) {
+    struct stat state;
+#ifndef _WIN32
+    if (lstat(path, &state) != 0) {
+#else
+    if (stat(path, &state) != 0) {
+#endif
+        return 0;
+    }
+#ifdef DEBUG
+    count("debug");    // -> count
+#else
+    count("release");    // -> count
+#endif
+    return count(path);    // -> count
+}
+int check(const char *path) { return is_dir(path); }    // -> is_dir

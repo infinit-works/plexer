@@ -77,16 +77,17 @@ async function withGraphLock(outDir, fn, lockWaitMs = LOCK_WAIT_MS) {
 async function autoBuildMissingGraph(dir, outDir, opts, seed) {
     if (opts.autoBuild !== false && isAutoBuildableRepo(dir)) {
         const res = await withGraphLock(outDir, async (_, token) => {
+            let errors = [];
             if (!hasBuiltGraph(outDir)) {
                 const [{ buildGraph }, { detectGitWorktree }] = await Promise.all([loadBuildMod(), import("../storage/worktree.js")]);
                 const isWt = detectGitWorktree(dir).isWorktree;
-                await buildGraph(dir, {
+                ({ errors } = await buildGraph(dir, {
                     contextDir: opts.contextDir, _lockToken: token,
                     ...(isWt ? { graphOnly: true, skipAggregateCounts: true } : {}),
-                });
+                }));
             }
             invalidateGraphCaches(outDir);
-            return { refreshed: true, note: `indexed repo into ${outDir}` };
+            return { refreshed: true, note: `indexed repo into ${outDir}${errors.length ? ` (with ${plural(errors.length, "warning")}: ${errors[0]}${errors.length > 1 ? ", …" : ""})` : ""}` };
         });
         if (res.acquired) return res.value;
     }

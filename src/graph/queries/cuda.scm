@@ -3,7 +3,7 @@
 (union_specifier name: (type_identifier) @name body: (_)) @definition.class
 (class_specifier name: (type_identifier) @name body: (_)) @definition.class
 (enum_specifier name: (type_identifier) @name body: (_)) @definition.enum
-(type_definition declarator: (type_identifier) @name) @definition.type
+(type_definition declarator: (_) @name) @definition.type
 (preproc_def name: (identifier) @name) @definition.constant
 (preproc_function_def name: (identifier) @name) @definition.function
 (namespace_definition name: (namespace_identifier) @name) @definition.module

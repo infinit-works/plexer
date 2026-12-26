@@ -2,7 +2,7 @@
 import { posix } from "node:path";
 import { containerLangOf, reachable } from "../languages.js";
 import { ARGUMENTS_SHIFT, USE } from "./collect.js";
-import { Evaluator, HOLDER_KINDS, isClass, OUTSIDE } from "./evaluate.js";
+import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE } from "./evaluate.js";
 import { Subtypes } from "./subtypes.js";
 import { TYPE_LANGUAGES } from "./languages.js";
 import { resolveImportTargetForFile } from "../resolve/imports.js";
@@ -14,13 +14,13 @@ const isComponent = (path) => Boolean(containerLangOf(path));
 
 const outside = (name) => ({ isOutside: true, name });
 
-/** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. */
+/** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. Several can be for one platform each. */
 function closestTo({ path }, nodes) {
     const stem = (of) => posix.basename(of, posix.extname(of)), shared = (of) => { let i = 0; while (path[i] === of[i]) i++; return path.lastIndexOf("/", i); };
     const rank = (of) => [isTestPath(of) === isTestPath(path), stem(of) === stem(path), shared(of)].map(Number);
-    const isBetter = (one, other) => { const [a, b] = [rank(one), rank(other)], i = a.findIndex((value, at) => value !== b[at]); return i >= 0 && a[i] > b[i]; };
-    const file = nodes.map((node) => node.path).reduce((best, one) => (isBetter(one, best) ? one : best));
-    return nodes.filter((node) => node.path === file);
+    const compare = (one, other) => { const [a, b] = [rank(one.path), rank(other.path)], i = a.findIndex((value, at) => value !== b[at]); return i < 0 ? 0 : a[i] - b[i]; };
+    const best = nodes.reduce((one, other) => (compare(other, one) > 0 ? other : one));
+    return nodes.filter((node) => compare(node, best) === 0);
 }
 
 /** The definitions of the repository and what each file says about them. */
@@ -225,19 +225,23 @@ class Repository {
         return found ?? (file.language.headers ? this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)) ?? outside(name) : null);
     }
 
-    /** Whether a file includes another one, directly or through others. */
-    includes(file, path) {
+    /** The files that a file includes, directly or through others, and the names of headers from outside. */
+    includesOf(file) {
         if (!file.included) {
-            file.included = new Set([file.path]);
-            for (const from of file.included) {
+            const paths = new Set([file.path]), outside = new Set();
+            for (const from of paths) {
                 for (const specifier of this.file(from).includes ?? []) {
-                    const target = this.target(this.file(from), specifier);
-                    if (target) file.included.add(target.path);
+                    const name = specifier.slice(1, -1).trim(), target = this.target(this.file(from), name);
+                    if (target) paths.add(target.path);
+                    else if (specifier.startsWith("<")) outside.add(posix.basename(name, posix.extname(name)));
                 }
             }
+            file.included = { paths, outside };
         }
-        return file.included.has(path);
+        return file.included;
     }
+
+    includes(file, path) { return this.includesOf(file).paths.has(path); }
 
     /** What a name means in a file with includes: a definition that the file sees, or the one that a declaration it sees stands for. */
     declared(evaluator, file, nodes, isType) {
@@ -248,19 +252,21 @@ class Repository {
             const others = nodes.filter((other) => !seen.includes(other) && this.isShared(other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]));
             all.push(...(others.length ? closestTo(node, others) : [node]));
         }
-        const node = all.find(({ path }) => path === file.path) ?? all[0];
-        return all.length > 1 && !isClass(node) ? { node, overloads: [...new Set(all)] } : node ? { node } : null;
+        const isFunction = ({ kind }) => FUNCTION_KINDS.has(kind), node = all.find(({ path }) => path === file.path) ?? all.find(isFunction) ?? all[0];
+        if (!node) return null;
+        // Several headers can repeat a type or a macro, but in one file each is for another `#if`.
+        return { node, overloads: [...new Set(isFunction(node) ? all : all.filter(({ path }) => path === node.path))] };
     }
 
     /** What a file can only mean although it sees no declaration, such as a type that it declares without a body. */
     unseen(file, nodes = []) {
         const found = nodes.filter((node) => this.isShared(node) && reachable(file.path, node.path));
-        return found.length === 1 ? { node: found[0], isInferred: true } : null;
+        return new Set(found.map(({ path }) => path)).size === 1 ? { node: found[0], overloads: found, isInferred: true } : null;
     }
 
-    /** The same for a bare name. The names of the C library are single words. */
+    /** The same for a bare name. The names of the C library are single words, or start like their header: `pthread_create`. */
     unseenName(file, name, isType, spaces) {
-        if (!isType) return isCompoundIdentifierName(name) ? this.unseen(file, this.named(name).filter((node) => node.kind === "function")) : null;
+        if (!isType) return isCompoundIdentifierName(name) && !this.includesOf(file).outside.has(name.split("_")[0]) ? this.unseen(file, this.named(name).filter((node) => node.kind === "function")) : null;
         for (const space of spaces) {
             const found = this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)?.filter(isClass));
             if (found) return found;
@@ -620,9 +626,12 @@ export function linkUses(records, resolution, options, { emit, guess }) {
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
-            const targets = isClass(node) ? repository.mainParts(node) : evaluator.overloads(value, count);
+            const all = isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
+            // Without arguments that tell, a name most likely means the function of its own file.
+            const targets = !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
             // Of several overloads that fit, only one is called.
-            const confidence = value.isInferred || ((count !== undefined || file.language.hasExactArity) && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
+            const isUnclear = targets.length > 1 && (value.overloads || ((count !== undefined || file.language.hasExactArity) && !isClass(node)));
+            const confidence = value.isInferred || isUnclear ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);

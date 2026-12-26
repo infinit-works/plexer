@@ -1,4 +1,5 @@
 /** How C names, types and calls things. `cpp.js` adds the rest of C++. */
+import { hiddenMacros } from "../rewrites.js";
 import { field, named } from "./nodes.js";
 
 const LITERALS = { char_literal: "char", number_literal: "int", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
@@ -34,18 +35,16 @@ function definitionOf(node) {
     return node;
 }
 
-/** The declarator that gives a `typedef` its definition. The other names in it are only types. */
-const typedefIn = (node) => node.childrenForFieldName("declarator").find(({ type }) => type === "type_identifier" || type === "function_declarator");
-
+/** The first name of a `typedef` is that of its definition. */
 function nameOf(node) {
-    if (node.type === "type_definition") return nameIn(typedefIn(node));
     if (/_specifier$/.test(node.type)) return field(node, "name") ?? (node.parent.type === "type_definition" ? nameOf(node.parent) : null);
     return nameIn(field(node, "declarator"));
 }
 
-/** `struct store` names a type. The members of a struct without a name belong to the one around it. */
+/** `struct stat` names a type and never the function `stat`. The members of a struct without a name belong to the one around it. */
 export function specifier(node, t) {
-    if (!hasBody(node)) return t.of(field(node, "name"));
+    const name = field(node, "name"), named = hasBody(node) ? null : t.of(name);
+    if (!hasBody(node)) return named === null ? null : t.first([t.literal(name.text), named], { isType: true });
     return nameOf(node) ? t.definition(node) : t.class(node.scope);
 }
 
@@ -92,7 +91,7 @@ export const c = {
     scopes: {
         function_definition: "function", preproc_function_def: "function", declaration: (node) => (isFunction(node) ? "function" : null),
         ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, (node) => (hasBody(node) && nameOf(node) ? "class" : null)])),
-        type_definition: (node) => (!hasBody(field(node, "type")) && typedefIn(node) ? "class" : null),
+        type_definition: (node) => (!hasBody(field(node, "type")) ? "class" : null),
         ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
     },
     names: new Set(["identifier", "type_identifier"]),
@@ -108,12 +107,13 @@ export const c = {
     resultOf: (node) => field(node, "type"),
     argumentsOf: (call) => named(field(call, "arguments")),
     visibleSpaces: () => [""],
+    hidden: hiddenMacros,
     headers: /\.(?:h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i,
 
     declare: {
         preproc_include(node, declare) {
             const path = field(node, "path");
-            if (/^(?:string_literal|system_lib_string)$/.test(path?.type)) declare.includeFile(path.text.slice(1, -1).trim());
+            if (/^(?:string_literal|system_lib_string)$/.test(path?.type)) declare.includeFile(path.text);
         },
         preproc_def: declareMacro,
         preproc_function_def: declareMacro,
@@ -122,8 +122,10 @@ export const c = {
             if (first?.type === "preproc_def" && field(first, "name").text === name.text) declare.label(name); // The guard of a header.
         },
         struct_specifier(node, declare) {
-            const isForward = !hasBody(node) && (node.fieldName !== "type" || (node.parent.type === "field_declaration" && !field(node.parent, "declarator")));
-            if (isForward) declare.label(field(node, "name")); // `struct store;`
+            const isForward = node.fieldName !== "type" || (node.parent.type === "field_declaration" && !field(node.parent, "declarator")), name = field(node, "name");
+            if (hasBody(node) || name?.type !== "type_identifier") return;
+            declare.label(name);
+            if (!isForward) declare.use(name, (t) => specifier(node, t)); // Not in `struct store;`.
         },
         declaration: (node, declare) => { if (!isFunction(node)) declareVariables(node, declare); },
         parameter_declaration(node, declare) {

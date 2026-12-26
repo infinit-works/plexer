@@ -868,14 +868,15 @@ async function finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguag
 function createWalkController(root, walkCfg, onlyDirs, opts) {
     let walked = Array.isArray(opts.walked) && (opts.artifactsUnchanged !== false || opts.knownDrift?._walkedFull === true) ? opts.walked : null;
     let repoFiles = walked ? filterByOnlyDirs(walked, root, onlyDirs) : null;
+    const leftOut = [];
     const ensureWalked = () => {
         if (!walked) {
-            walked = walkDir(root, walkCfg.includeDirs, { followSubmodules: walkCfg.followSubmodules, followNestedRepos: walkCfg.followNestedRepos });
+            walked = walkDir(root, walkCfg.includeDirs, { followSubmodules: walkCfg.followSubmodules, followNestedRepos: walkCfg.followNestedRepos, leftOut });
             repoFiles = filterByOnlyDirs(walked, root, onlyDirs);
         }
         return { walked, repoFiles };
     };
-    return { ensureWalked, getWalked: () => walked };
+    return { ensureWalked, getWalked: () => walked, leftOut };
 }
 
 function selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty) {
@@ -926,6 +927,7 @@ export async function buildGraph(dir, opts = {}) {
             },
         });
         const { errors, clean, statUpdates } = extraction, paths = new Set(files.map(({ rel }) => rel));
+        errors.push(...walker.leftOut.map(([abs, message]) => `${relPosix(root, abs)}: ${message}`));
         const dirtyPaths = new Set(Object.keys(extraction.entries)), deletedPaths = [...known?.keys() ?? []].filter((path) => !paths.has(path));
         const prior = isIncremental ? loadPriorGraphSummary(outDir, sqliteStore, dbMeta) : null;
         const sortedLanguages = [...new Set(files.map(({ rel }) => languageLabelOf(rel)).filter(Boolean))].sort(compareUtf16);

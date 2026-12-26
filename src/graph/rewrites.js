@@ -6,6 +6,11 @@ const blank = (text) => text.replace(/\S/g, " ");
 
 /** Both sides of an `#if` stay. */
 const CONDITIONS = [/^[ \t]*#[ \t]*(?:if|elif|elseif|else|endif)\b.*$/gm, blank];
+/** Only one side of an `#if` stays where each has the start of the same block, as in `#if A`, `if (a) {`, `#else`, `if (b) {`, `#endif`. */
+const SPLIT_BLOCKS = [/^[ \t]*#[ \t]*if.*\n(?:(?![ \t]*#[ \t]*(?:if|endif)).*\n)*[ \t]*#[ \t]*endif\b.*/gm, (group) => {
+    const [head] = /^.*/.exec(group), end = group.search(/^[ \t]*#[ \t]*el/m), side = group.slice(head.length, end);
+    return end < 0 || side.split("{").length === side.split("}").length ? group : blank(head) + side + blank(group.slice(end));
+}];
 /** A member of a type can end without a mark, but the grammar can't tell when the next line starts with "<". */
 const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
 /** A variable with the name `using`, which the grammar only knows from `using file = open()`. */
@@ -14,14 +19,18 @@ const USING = [/\busing\b(?!\s+[\w$])/g, "_sing"];
 /**
  * `NOINLINE Lexeme next()`, `static _Thread_local state_t state` and `class API Lexer {` mislead the parser, which takes the
  * first word for a type. Spaces take its place, unless it is the type itself, as in `HANDLE file`. The parser also gives up
- * on a macro between the parameters and the body, as in `void print(char *format, ...) PRINTF_LIKE(1, 2) {`.
+ * on a macro between the parameters and the body, as in `void print(char *format, ...) PRINTF_LIKE(1, 2) {`, and in `(CALLBACK *run)(int)`.
  */
 const TYPE = String.raw`(?!const\b|volatile\b)[A-Za-z_]\w*(?:::\w+)*(?:<(?:[^<>;{}()]|<[^<>;{}()]*>)*>)?`;
 const BEFORE_TYPE = String.raw`\b(?:[A-Z][A-Z\d_]{2,}|_Thread_local|__[a-z]+(?:__)?)(?=\s+(?:(?:const|volatile)\s+)*${TYPE}(?:\s+const)?[\s*&]+[A-Za-z_~])`;
 const BEFORE_CLASS_NAME = String.raw`(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]{2,}(?=\s+\w+(?:\s+final)?(?:\s|\/\/.*)*[:{])`;
 const BEFORE_BODY = String.raw`(?<=\)\s*)[A-Z][A-Z\d_]{2,}\([^(){};]*\)(?=\s*\{)`;
+const BEFORE_POINTER = String.raw`(?<=\(\s*)[A-Z][A-Z\d_]{2,}(?=\s*\*\s*\w+\s*\)\s*\()`;
 export const NO_CODE = String.raw`^[ \t]*#(?:.*\\\r?\n)*.*|\/\*[^]*?\*\/|\/\/.*|"(?:\\[^]|[^"\\\n])*"`;
-const MACROS = [new RegExp(`${NO_CODE}|(${BEFORE_TYPE}|${BEFORE_CLASS_NAME}|${BEFORE_BODY})`, "gm"), (all, macro) => (macro ? blank(macro) : all)];
+const MACROS = [new RegExp(`${NO_CODE}|(${BEFORE_TYPE}|${BEFORE_CLASS_NAME}|${BEFORE_BODY}|${BEFORE_POINTER})`, "gm"), (all, macro) => (macro ? blank(macro) : all)];
+
+/** The macros that spaces take the place of: `{ index, name, isCall }`. The tree has no nodes for them. */
+export const hiddenMacros = (source) => [...source.matchAll(MACROS[0])].filter(([, macro]) => macro).map(({ index, 0: text }) => ({ index, name: /^\w+/.exec(text)[0], isCall: text.endsWith(")") }));
 
 /**
  * In C++, `FIELD(first, 0)` on a line of its own stands for members or a statement, and `Q_OBJECT` for something else. The parser
@@ -31,6 +40,7 @@ const MACRO_LINE = /^([ \t]*[A-Z][A-Z\d_]+\((?:[^(){};]|\((?:[^(){};]|\([^(){};]
 const MACRO_WORD = /^[ \t]*[A-Z][A-Z\d_]{2,}(?=[ \t]*\r?\n)(?<=(?:[;{}]|^[ \t]*(?:#|\/\/).*)\s*\n.*)/gm;
 const CAST = /\b(?:unsigned|signed|int|long|short|char|float|double|bool|offsetof)(?=\()/g;
 const CPP = [
+    SPLIT_BLOCKS,
     [MACRO_WORD, blank], [MACRO_LINE, "$1;"], [CAST, (type) => "_".repeat(type.length)], [/(?:->|\.)\*(?=\w)/g, (text) => "+".padEnd(text.length)],
     [/^[ \t]*#[ \t]*define(?:.*\\\r?\n)+/gm, (macro) => macro.replace(/\/\*[^]*?\*\//g, (comment) => comment.replace(/[^\s\\]/g, " "))],
 ];
@@ -49,6 +59,7 @@ const MISREAD = {
 
 /** What a grammar can't read. This only counts when fewer lines are left that can't be parsed. */
 const REWRITES = {
+    c: [SPLIT_BLOCKS],
     c_sharp: [CONDITIONS],
     cpp: CPP,
     cuda: CPP,
