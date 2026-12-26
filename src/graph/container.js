@@ -233,7 +233,7 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const nodes = [], rawEdges = [], warnings = [], failure = {};
     const language = langSpec ? loaded.get(langSpec.name) : null;
     if (langSpec && !language) warnings.push(`container grammar not warmed: ${langSpec.name}`);
-    const root = language ? parsePlain(language, source, failure) : null;
+    const root = language ? parsePlain(language, source, { failure }) : null;
     if (failure.timeoutMs) warnings.push(formatParseTimeoutWarning(rel, failure.timeoutMs));
     if (root) {
         const blocks = extractScriptBlocks(root, langSpec);

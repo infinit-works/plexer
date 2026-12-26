@@ -114,11 +114,11 @@ export function parserFor(treeSitter, language) {
 }
 
 /**
- * Parses `source` and returns the root node. With a query, `root.matches` lists the captures of each match. Returns null
- * when parsing took too long, and then sets `timeoutMs` on `failure`.
+ * Parses `text` and returns the root node, with the text and the lines of `source`. With a query, `root.matches` lists the
+ * captures of each match. Returns null when parsing took too long, and then sets `timeoutMs` on `failure`.
  */
-export function parseSyntax(treeSitter, language, source, { query = null, failure = {} } = {}) {
-    const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(parserFor(treeSitter, language), source);
+export function parseSyntax(treeSitter, language, text, { query = null, failure = {}, source = text } = {}) {
+    const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(parserFor(treeSitter, language), text);
     if (timedOut) failure.timeoutMs = timeoutMs;
     if (!tree) return null;
     try {

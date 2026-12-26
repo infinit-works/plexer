@@ -13,6 +13,7 @@ import { MAX_AST_DEPTH, MAX_MEMBER_CHAIN_DEPTH } from "./lang-helpers.js";
 import { isNodeExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
 import { loadWasmLanguage, parsePlain } from "../generic.js";
+import { parseRewritten } from "../rewrites.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
 const EMPTY_SET = new Set();
@@ -458,24 +459,11 @@ function makeFileNode(rel, source, endLine, opts) {
     };
 }
 
-/**
- * The TypeScript grammar can't tell that a type member ends when the next line starts with "<", and may give up on the
- * rest of the file. A ";" before that line says so without moving anything.
- */
-function parseTypeScript(grammar, source, failure) {
-    const root = parsePlain(grammar, source, failure);
-    if (!root?.hasError) return root;
-    const separated = source.replace(/[ \t](?=<)(?<=\n[ \t]*)/g, ";");
-    const retried = separated === source ? null : parsePlain(grammar, separated);
-    return retried && !retried.hasError ? retried : root;
-}
-
 export function createDepthExtractor(specsByLang) {
     return function extractFile(rel, source, lang = languageOf(rel), opts = null) {
         const grammar = DEPTH_GRAMMARS.get(lang);
         const failure = {};
-        const parse = lang === "typescript" || lang === "tsx" ? parseTypeScript : parsePlain;
-        const root = grammar ? parse(grammar, source, failure) : null;
+        const root = grammar ? parseRewritten((text, original) => parsePlain(grammar, text, { failure, source: original }), source, lang) : null;
         const spec = root ? specsByLang[lang] : null;
         if (!root || !spec) {
             return {
