@@ -38,6 +38,7 @@
  *                               that a call with so many arguments can mean, or no function for `NO_CALL`.
  *   ["otherwise", of, instead]  the first, unless it is unknown or from outside the repository
  *   ["classed", of, class]      a list keeps its members when it gets a class: `structure(list(…), class = "user")`
+ *   ["under", of, ending]       the type, if the name of one of its outside parents ends like this
  *   ["constant", of, type, name]   the type, if it is an enum with this constant, or else the value: `Mode.On` where `Mode` is also a member
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there. A name can
@@ -115,6 +116,7 @@ export class Terms {
     classed(of, type) { return of == null || type == null ? of ?? type : this.add(["classed", of, type]); }
 
     first(terms, { count, isType } = {}) { return this.choice("first", terms, ...(isType ? [count ?? null, 1] : count === undefined ? [] : [count])); }
+    under(of, ending) { return this.step("under", of, ending); }
     constant(of, type, name) { return this.add(["constant", of, type, name]); }
     any(terms) { return this.choice("any", terms); }
 

@@ -314,8 +314,10 @@ export const csharp = {
         real_literal: (node, t) => t.literal(SUFFIXES[node.text.at(-1).toLowerCase()] ?? "double"),
         predefined_type: (node, t) => (node.parent.type === "member_access_expression" ? t.classOf(t.literal(node.text)) : t.literal(node.text)),
         attribute(node, t) {
-            const name = field(node, "name"); // `[Audited]` means `AuditedAttribute`, also where there is a class `Audited`.
-            return name.type === "identifier" ? t.named(name.text.replace(/(?:Attribute)?$/, "Attribute"), node.scope, node.startIndex, true) : t.of(name);
+            const name = field(node, "name"), known = (text) => t.named(text, node.scope, node.startIndex, true);
+            if (name.type !== "identifier") return t.of(name);
+            // `[Audited]` means `AuditedAttribute`, also where there is a class `Audited`, unless that is an attribute itself.
+            return t.first([known(name.text.replace(/(?:Attribute)?$/, "Attribute")), t.under(known(name.text), "Attribute")]);
         },
         /** `Mode.On` can mean the enum `Mode` where there also is a property with this name. */
         identifier(node, t) {

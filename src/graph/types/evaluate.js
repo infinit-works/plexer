@@ -204,6 +204,7 @@ export class Evaluator {
             case "first": return c ? this.firstType(a.map(of)) : this.firstOf(a.map(of), b);
             case "otherwise": return this.otherwise(of(a), () => of(b));
             case "classed": { const value = of(a), type = of(b); return value?.members ? { ...value, name: type?.name } : type; }
+            case "under": return each(a, (value) => (value?.node && this.outsideParents(value).some(({ name }) => name?.endsWith(b)) ? value : null));
             case "constant": { const type = of(b)?.node; return type?.kind === "enum" && this.termsOf(type, "fields", c).length ? { node: type } : of(a); }
             case "any": return this.anyOf(a.map(of));
             case "parameter": return this.each(of(a), (value) => guessed(this.parameter(value, b, c), value?.isGuess || value?.from?.isPassedOn));
