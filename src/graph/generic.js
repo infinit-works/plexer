@@ -10,7 +10,7 @@ import { compileQuery, loadGrammar, parsePlain } from "./grammars.js";
 import { GENERIC_LANGS, genericLangOf } from "./languages.js";
 import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
-import { collectTypes, Definitions } from "./types/collect.js";
+import { Definitions, readUses } from "./types/collect.js";
 import { nameIn } from "./types/c.js";
 import { calledName } from "./types/elixir.js";
 import { TYPE_LANGUAGES } from "./types/languages.js";
@@ -198,7 +198,10 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
     const aliases = importsOf(root, language, source, rel, edges) ?? new Map(), defineMore = MORE_DEFINITIONS[language];
     for (const captures of root.matches) defineMatch(captures, language, rel, define);
     if (defineMore) walkAst(root, (node) => defineMore(node, define, defs));
-    if (types) edges.push({ source: rel, relation: "uses", file: rel, lang: language, types: collectTypes(root, types, definitions, new Map()) });
-    else emitUses(root, language, rel, defs, aliases, edges);
+    if (types) {
+        const { edge, ...rest } = readUses(root, language, types, definitions, new Map());
+        return { nodes, rawEdges: [...edges, edge], ...rest };
+    }
+    emitUses(root, language, rel, defs, aliases, edges);
     return { nodes, rawEdges: edges };
 }
