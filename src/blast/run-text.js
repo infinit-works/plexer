@@ -23,7 +23,8 @@ function codeRuns(text) {
         if (/^run/.test(m[2]) && m[1] && m[1] !== "vm") return [{ code: m[1], at: m.index, sees: args.slice(0, 1) }];
         const code = isFunction ? args.at(-1) : args[0];
         if (!code) return [];
-        return [{ code, at: isFunction ? text.lastIndexOf(code, close) : text.indexOf(code, open), sees: isFunction ? args.slice(0, -1) : /^runIn(?:New)?Context$/.test(m[2]) ? args.slice(1, 2) : [] }];
+        if (isFunction) return [{ code, at: text.lastIndexOf(code, close), sees: args.slice(0, -1) }];
+        return [{ code, at: text.indexOf(code, open), sees: /^runIn(?:New)?Context$/.test(m[2]) ? args.slice(1, 2) : [] }];
     });
 }
 
@@ -85,9 +86,9 @@ export function findUseInRunText(text, file, target, name, read) {
     const together = runs.filter((run) => holders.includes(run) || run.sees.some((seen) => contexts.has(seen)));
     const member = `(?<![\\w$.])(?:${[...contexts, "globalThis"].map(escapeRegExp).join("|")})\\s*\\.\\s*${escapeRegExp(name)}`;
     const declares = new RegExp(`(?:function\\s*\\*?|class|const|let|var)\\s+${id}|${member}\\s*=(?!=)`);
-    const isProvided = new RegExp(`${member}\\s*=(?!=)`).test(text) || together.some(({ value, sees, at }) => outerLiterals(value.text).some((literal) => declares.test(literal.text.replace(/\\[nrt]/g, "  ")))
-        || sees.some((seen) => word.test(trace(seen, at).text)));
-    if (isProvided) return null;
+    const isDeclaredIn = ({ value }) => outerLiterals(value.text).some((literal) => declares.test(literal.text.replace(/\\[nrt]/g, "  ")));
+    const isGivenTo = ({ sees, at }) => sees.some((seen) => word.test(trace(seen, at).text));
+    if (new RegExp(`${member}\\s*=(?!=)`).test(text) || together.some((run) => isDeclaredIn(run) || isGivenTo(run))) return null;
 
     for (const { value } of together) {
         const at = findInCode(value, id);
@@ -95,6 +96,8 @@ export function findUseInRunText(text, file, target, name, read) {
     }
     // A declaration in the text becomes a member of the context it runs in.
     const owners = [...contexts].map(escapeRegExp).join("|");
-    const at = owners ? text.search(new RegExp(`(?<![\\w$.])(?:${owners})\\s*\\.\\s*${escapeRegExp(name)}\\s*\\(|\\{[^{}=]*${id}[^{}=]*\\}\\s*=\\s*(?:${owners})\\s*(?:;|$)`, "m")) : -1;
+    if (!owners) return null;
+    const call = `(?<![\\w$.])(?:${owners})\\s*\\.\\s*${escapeRegExp(name)}\\s*\\(`, taken = `\\{[^{}=]*${id}[^{}=]*\\}\\s*=\\s*(?:${owners})\\s*(?:;|$)`;
+    const at = text.search(new RegExp(`${call}|${taken}`, "m"));
     return at < 0 ? null : lineAt(text, at);
 }

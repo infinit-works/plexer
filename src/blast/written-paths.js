@@ -68,7 +68,8 @@ export function writtenFolders(value, file) {
 
 /** Whether a file name that is written in a value, next to its folder, can only be the target. `isFile` says which files there are. */
 export function leadsTo(target, value, file, names, isFile) {
-    const wanted = names.filter((name) => target === posix.normalize(name) || target.endsWith(`/${posix.basename(name)}`)), folders = wanted.length ? writtenFolders(value, file) : [];
+    const wanted = names.filter((name) => target === posix.normalize(name) || target.endsWith(`/${posix.basename(name)}`));
+    const folders = wanted.length ? writtenFolders(value, file) : [];
     // A name can be in any of the folders, so all of them must agree.
     return wanted.some((name) => {
         const paths = [...new Set(folders.map((dir) => posix.join(dir, name)))];
@@ -99,11 +100,13 @@ function loadsModule(argument, file, target) {
 
 /** The code of a file where each computed path to the target is written out, on the same lines. Links then say what the loaded module is used for. */
 export function withKnownLoads(text, file, target, isFile) {
-    const isPython = file.endsWith(".py"), written = isPython ? target.replace(/(?:\/__init__)?\.py$/, "").replaceAll("/", ".") : posix.relative(posix.dirname(file), target).replace(/^(?!\.)/, "./");
+    const isPython = file.endsWith(".py"), module = target.replace(/(?:\/__init__)?\.py$/, "").replaceAll("/", ".");
+    const written = isPython ? module : posix.relative(posix.dirname(file), target).replace(/^(?!\.)/, "./");
+    const loads = (argument, at) => (isPython ? loadsModule(argument, file, target) : loadsTarget(argument, at, trace ??= valueTracer(text), file, target, isFile));
     let trace = null, done = 0, code = "";
     for (const { index, 0: { length } } of text.matchAll(isPython ? /\bimport_module\s*\(/g : /(?<![\w$.])(?:import|require)\s*\(/g)) {
         const start = index + length, end = findBalancedClose(text, start - 1), argument = text.slice(start, end);
-        if (end < 0 || !(isPython ? loadsModule(argument, file, target) : loadsTarget(argument, start, trace ??= valueTracer(text), file, target, isFile))) continue;
+        if (end < 0 || !loads(argument, start)) continue;
         code += `${text.slice(done, start)}"${written}"${"\n".repeat(argument.split("\n").length - 1)}`;
         done = end;
     }

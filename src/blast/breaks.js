@@ -46,8 +46,10 @@ const TIME_LIMIT = 6000;
  * for. `before` can give the old texts by path. With `postRef`, the new ones come from there and not from the disk.
  */
 export function findDiffBreaks(root, changed, { baseRef = null, before = null, postRef = null } = {}) {
-    const files = changed.filter(({ path, status }) => path && status !== "added").sort((a, b) => isTestPath(a.path) - isTestPath(b.path)), old = before ?? readPreImageFilesBatch(root, baseRef || "HEAD", files.map(({ path, oldPath }) => oldPath ?? path));
-    const now = postRef ? readPreImageFilesBatch(root, postRef, files.map(({ path }) => path)) : null, textOf = (path) => (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
+    const files = changed.filter(({ path, status }) => path && status !== "added").sort((a, b) => isTestPath(a.path) - isTestPath(b.path));
+    const old = before ?? readPreImageFilesBatch(root, baseRef || "HEAD", files.map(({ path, oldPath }) => oldPath ?? path));
+    const now = postRef ? readPreImageFilesBatch(root, postRef, files.map(({ path }) => path)) : null;
+    const textOf = (path) => (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
     const options = { edited: changed.map(({ path }) => path), isIndexed: true, withOwnFile: true }, project = Project.open(root);
     const breaks = [], unchecked = [], end = performance.now() + TIME_LIMIT;
     for (const { path, oldPath, status } of files) {
@@ -66,7 +68,8 @@ export function formatBreaks(breaks, { maxBytes = 420 } = {}) {
     let left = maxBytes;
     for (const { symbol, reason, callers } of breaks) {
         const places = callers.map(({ file, line }) => `${file}:L${line}`);
-        const withPlaces = (count) => `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${count < places.length ? ` and ${places.length - count} more` : ""}`;
+        const moreThan = (count) => (count < places.length ? ` and ${places.length - count} more` : "");
+        const withPlaces = (count) => `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${moreThan(count)}`;
         let count = places.length;
         while (count > 1 && Buffer.byteLength(withPlaces(count)) > left) count--;
         const line = truncateUtf8Bytes(withPlaces(count), maxBytes);

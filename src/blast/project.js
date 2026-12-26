@@ -45,14 +45,20 @@ function inText(names) {
 }
 
 /** The files that read or load something from a folder by a path that they put together. */
-const usersOfFolder = (store, folder) => prepareStmt(store, "SELECT DISTINCT source FROM graph_edges WHERE target IN (?1, ?1 || '/') AND relation IN ('asset_link', 'dynamic_load')").all(folder).map(({ source }) => fileOf(source));
+function usersOfFolder(store, folder) {
+    const query = "SELECT DISTINCT source FROM graph_edges WHERE target IN (?1, ?1 || '/') AND relation IN ('asset_link', 'dynamic_load')";
+    return prepareStmt(store, query).all(folder).map(({ source }) => fileOf(source));
+}
 
 export class Project {
-    constructor(files, options, { texts = new Map(), store = null, known = null, facts = new Map() } = {}) { Object.assign(this, { files, options, texts, store, known, facts, users: [], loads: [] }); }
+    constructor(files, options, { texts = new Map(), store = null, known = null, facts = new Map() } = {}) {
+        Object.assign(this, { files, options, texts, store, known, facts, users: [], loads: [] });
+    }
 
     /** A project that has read none of its files yet. Null without an index. */
     static open(root) {
-        const store = openSqliteStore(contextDirFor(root), { create: false, readOnly: true }), known = store && readKnownFiles(store), options = known && readResolveOptions(store, root);
+        const store = openSqliteStore(contextDirFor(root), { create: false, readOnly: true });
+        const known = store && readKnownFiles(store), options = known && readResolveOptions(store, root);
         return options ? new Project(new Map(), options, { store, known }) : null;
     }
 
@@ -77,7 +83,10 @@ export class Project {
         return [...this.known.keys()].filter((one) => one !== path && reachable(one, path) && isNamed(this.text(one)));
     }
 
-    /** Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other files that can have changed, `others` users that the index may not know. */
+    /**
+     * Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other files that can have
+     * changed, `others` users that the index may not know.
+     */
     readUsers(path, names, edited, others) {
         const links = new Map(), isNamed = inText(names), { store, known } = this;
         for (const { own, other } of linksOf(store, path, "target", "source")) pushMap(links, fileOf(other), own === path ? "" : suffixOf(own));
@@ -87,26 +96,35 @@ export class Project {
         const isUser = (user, suffixes) => user !== path && known.has(user) && (names.has("") || suffixes.some(isNear) || isNamed(this.text(user)));
         const found = [...links].filter(([user, suffixes]) => isUser(user, suffixes)).map(([user]) => user);
         const users = [...new Set([...others, ...loaders, ...found])].filter((user) => user !== path && known.has(user)).slice(0, MAX_USERS);
-        const near = new Set([...users, ...(path.endsWith(".rs") ? this.modulesAround(path) : []), ...edited].filter((one) => one !== path)), wanted = new Set([path, ...near]);
-        for (const one of wanted) for (const { other } of linksOf(store, one, "source", "target")) if (wanted.size < MAX_FILES && known.has(fileOf(other))) wanted.add(fileOf(other));
+        const near = new Set([...users, ...(path.endsWith(".rs") ? this.modulesAround(path) : []), ...edited].filter((one) => one !== path));
+        const wanted = new Set([path, ...near]);
+        for (const one of wanted) {
+            for (const { other } of linksOf(store, one, "source", "target")) if (wanted.size < MAX_FILES && known.has(fileOf(other))) wanted.add(fileOf(other));
+        }
         this.take([...wanted]);
         for (const one of near) this.refresh(one);
         this.users = users;
-        this.loads = users.filter((one) => COMPUTED_LOAD.test(this.text(one))).map((one) => [one, withKnownLoads(this.text(one), one, path, (file) => known.has(file))]).filter(([one, text]) => text !== this.text(one));
+        const written = (one) => withKnownLoads(this.text(one), one, path, (file) => known.has(file));
+        this.loads = users.filter((one) => COMPUTED_LOAD.test(this.text(one))).map((one) => [one, written(one)]).filter(([one, text]) => text !== this.text(one));
     }
 
     /** In Rust, the files with `mod store;` for this one, and those with a `mod` for them, up to the root. They say which names lead here. */
     modulesAround(path) {
         const all = new Set([path]);
-        for (const file of all) for (const { own, other } of linksOf(this.store, file, "target", "source")) if (own === file && other === fileOf(other) && moduleOf(file).startsWith(moduleOf(other)) && this.known.has(other)) all.add(other);
+        for (const file of all) {
+            const above = linksOf(this.store, file, "target", "source").filter(({ own, other }) => own === file && other === fileOf(other)).map(({ other }) => other);
+            for (const one of above) if (moduleOf(file).startsWith(moduleOf(one)) && this.known.has(one)) all.add(one);
+        }
         return all;
     }
 
     /** The files that a new version of a file imports and the old one did not. */
     newImports(path, old, now) {
-        const specifiers = ({ rawEdges }) => new Set(rawEdges.map(({ specifier }) => specifier).filter(Boolean)), known = specifiers(old), added = [...specifiers(now)].filter((one) => !known.has(one));
+        const specifiers = ({ rawEdges }) => new Set(rawEdges.map(({ specifier }) => specifier).filter(Boolean)), known = specifiers(old);
+        const added = [...specifiers(now)].filter((one) => !known.has(one));
         if (!added.length) return [];
-        const files = [...this.known.keys()].filter((one) => reachable(path, one)).map((one) => ({ id: one, path: one, kind: "file" })), index = buildResolutionIndex(files, [], this.options);
+        const files = [...this.known.keys()].filter((one) => reachable(path, one)).map((one) => ({ id: one, path: one, kind: "file" }));
+        const index = buildResolutionIndex(files, [], this.options);
         return added.map((specifier) => resolveImportTargetForFile(specifier, path, index, this.options)).filter((one) => this.known.has(one));
     }
 
@@ -152,14 +170,15 @@ export class Project {
     get rawEdges() { return [...this.files.values()].flatMap(({ rawEdges }) => rawEdges); }
 
     get linker() {
-        return this.linking ??= new Linker(this.rawEdges.filter(({ types }) => types), buildResolutionIndex(this.nodes, this.rawEdges, this.options), this.options);
+        const { rawEdges, options } = this;
+        return this.linking ??= new Linker(rawEdges.filter(({ types }) => types), buildResolutionIndex(this.nodes, rawEdges, options), options);
     }
 
     /** The links of the Luau files, as `{ source, target, relation, line }`. */
     get luauLinks() {
         if (this.luau) return this.luau;
-        this.luau = [];
-        resolveLuauEdges(this.nodes, this.rawEdges, (source, target, relation, _confidence, _isType, line) => { this.luau.push({ source, target, relation, line }); }, this.options);
-        return this.luau;
+        const links = [];
+        resolveLuauEdges(this.nodes, this.rawEdges, (source, target, relation, _confidence, _isType, line) => { links.push({ source, target, relation, line }); }, this.options);
+        return this.luau = links;
     }
 }
