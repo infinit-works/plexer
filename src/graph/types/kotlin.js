@@ -1,6 +1,6 @@
 /** How Kotlin names, types and calls things. */
 import { USE } from "./collect.js";
-import { named, part } from "./nodes.js";
+import { named } from "./nodes.js";
 
 const LITERALS = {
     string_literal: "String", character_literal: "Char", integer_literal: "Int", hex_literal: "Int", bin_literal: "Int", long_literal: "Long", unsigned_literal: "UInt", real_literal: "Double",
@@ -29,8 +29,7 @@ const typeIn = (node) => named(node).find(({ type }) => TYPES.has(type));
 const hasToken = (node, type) => node.children.some((one) => one.type === type);
 const hasModifier = (node, text) => named(child(node, "modifiers")).some((one) => one.text === text);
 const isForPlatforms = (node) => Boolean(node) && (hasModifier(node, "expect") || hasModifier(node, "actual") || isForPlatforms(node.parent));
-const isComment = ({ type }) => type.endsWith("comment");
-const last = (node) => named(node).filter((one) => !isComment(one)).at(-1);
+const last = (node) => named(node).at(-1);
 const inner = (node, t) => t.of(node.namedChildren[0]);
 const upper = (name) => name.charAt(0).toUpperCase() + name.slice(1);
 
@@ -38,7 +37,7 @@ const upper = (name) => name.charAt(0).toUpperCase() + name.slice(1);
 function propertyOf(accessor) {
     if (accessor.parent.type === "property_declaration") return accessor.parent;
     let node = accessor.previousNamedSibling;
-    while (node && (ACCESSORS.has(node.type) || isComment(node))) node = node.previousNamedSibling;
+    while (node && ACCESSORS.has(node.type)) node = node.previousNamedSibling;
     return node;
 }
 
@@ -230,7 +229,7 @@ export const kotlin = {
     access: { navigation_expression: [0, memberName], callable_reference: [0, -1] },
     sends: { infix_expression: [0, 1] },
     calls: { call_expression: 0 },
-    skip: new Set(["package_header", "import_header", "line_comment", "multiline_comment", "navigation_suffix", "label"]),
+    skip: new Set(["package_header", "import_header", "navigation_suffix", "label"]),
     builtins: new Set(["this"]),
     definitionOf: (node) => (node.type === "getter" ? propertyOf(node) : node.type === "object_literal" && node.parent.type === "property_declaration" ? node.parent : node),
     nameOf,

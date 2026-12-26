@@ -19,6 +19,7 @@
  *   isType      (node) → whether everything below is a type annotation, which has no effect at run time
  *   builtins    names of the language itself
  *   skip        node types without uses, such as imports
+ *   readsComments    whether comments tell types, as in PHP
  *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit
  *   sourceOf    (node) → the definition that the uses in a node belong to, such as the function below a decorator
  *   declaredType  (function node) → the function type that is declared for it elsewhere, as in `const run: Handler = …`
@@ -361,7 +362,7 @@ class Collector extends Terms {
     visit(node, scope, source, isType) {
         const { language } = this, { type } = node;
         node.scope = scope;
-        if (language.skip.has(type)) {
+        if (language.skip?.has(type)) {
             this.declare.scope = scope;
             language.declare[type]?.(node, this.declare);
             return;
@@ -385,7 +386,8 @@ class Collector extends Terms {
         language.declare[type]?.(node, this.declare);
         const access = this.accessOf(node), name = access ? access.name : language.names.has(type) && !language.builtins.has(node.text) ? node : null;
         if (name && !this.declared.has(name)) this.pending.push({ node, name, source, isType });
-        for (const child of node.namedChildren) if (!access || child !== name) this.visit(child, scope, source, isType);
+        const children = language.readsComments ? node.children.filter((child) => child.isNamed || child.type === "comment") : node.namedChildren;
+        for (const child of children) if (!access || child !== name) this.visit(child, scope, source, isType);
     }
 
     /** Notes on which side of its class a member is, and its class if its id names another one of the same name. */

@@ -15,12 +15,12 @@ const HAS_DEFAULT = /^(?:Application\.(?:get|compile)_env|(?:Keyword|Map)\.get)$
 
 const operator = (node) => field(node, "operator")?.text;
 const child = (node, type) => named(node).find((one) => one.type === type);
-const statements = (block) => named(block).filter((node) => !/comment|_block$/.test(node.type));
+const statements = (block) => named(block).filter((node) => !node.type.endsWith("_block"));
 const inside = (node, type) => [...(node.type === type ? [node] : []), ...node.namedChildren.flatMap((one) => inside(one, type))];
 
 /** The name in a call without a module. */
 export const calledName = (call) => { const target = field(call, "target"); return target?.type === "identifier" ? target.text : null; };
-const argumentsIn = (call) => named(child(call, "arguments")).filter((node) => node.type !== "comment");
+const argumentsIn = (call) => named(child(call, "arguments"));
 const keyOf = (pair) => field(pair, "key").text.replace(/:\s*$/, "");
 
 /** The value of `as:` in `alias App.Store, as: DB`. */
@@ -167,7 +167,6 @@ export const elixir = {
         binary_operator: (node) => (isCapture(node) ? field(node, "left") : operator(node) === "|>" ? field(node, "right") : null),
         arguments: atomIn, tuple: atomIn,
     },
-    skip: new Set(["comment"]),
     builtins: new Set([
         "abs", "apply", "binding", "byte_size", "div", "elem", "exit", "get_in", "hd", "inspect", "is_atom", "is_binary", "is_boolean", "is_float", "is_function",
         "is_integer", "is_list", "is_map", "is_nil", "is_number", "is_pid", "is_struct", "is_tuple", "length", "make_ref", "map_size", "max", "min", "node", "not",

@@ -191,3 +191,21 @@ test("a call on an unknown value means the only method with that name, and never
     assert.deepEqual(await called(account), ["Account.calculateBalance"]);
     assert.deepEqual(await called(ledger + account), []);
 });
+
+/** Each has a list with a comment, which must not count as one of its parts. */
+const COMMENTED = {
+    "a.py": ["def main():\n    x, y = (\n        A(),\n        # why\n        B(),\n    )\n    y.run()\nclass A: pass\nclass B:\n    def run(self): pass\n", "main"],
+    "a.rs": ["struct A; struct B;\nimpl B { fn run(&self) {} }\nfn pair() -> (A, /* why */ B) { (A, B) }\nfn main() { let (x, y) = pair(); y.run(); }\n", "main"],
+    "a.php": ["<?php\nclass A {}\nclass B { function run() {} }\nfunction main() {\n    [$x, $y] = [new A(), /* why */ new B()];\n    $y->run();\n}\n", "main"],
+    "a.cs": ["class A {}\nclass B { public void Run() {} }\nclass M {\n    (A, /* why */ B) Pair() { return (new A(), new B()); }\n    void Main() { var (x, y) = Pair(); y.Run(); }\n}\n", "M.Main"],
+    "a.kt": ["class A\nclass B { fun run() {} }\nfun each(f: (A, B) -> Unit) {}\nfun main() { each { a, /* why */ b -> b.run() } }\n", "main"],
+    "a.swift": ["class A {}\nclass B { func run() {} }\nfunc each(_ f: (A, B) -> Void) {}\nfunc main() { each { a, /* why */ b in b.run() } }\n", "main"],
+    "a.rb": ["class A; end\nclass B\n  def run; end\nend\ndef main\n  x, y = A.new,\n    # why\n    B.new\n  y.run\nend\n", "main"],
+};
+
+test("a comment in a list does not move what comes after it", async () => {
+    for (const [path, [source, main]] of Object.entries(COMMENTED)) {
+        const found = await calls({ [path]: source }, `${path}#${main}`);
+        assert.ok(found.some((name) => /^B\.run$/i.test(name)), `${path}: ${found}`);
+    }
+});

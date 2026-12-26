@@ -144,7 +144,7 @@ export const typescript = {
     typeNames: new Set(["type_identifier"]),
     access: { member_expression: ["object", "property"], nested_identifier: ["object", "property"], nested_type_identifier: ["module", "name"] },
     calls: { call_expression: "function", new_expression: "constructor" },
-    skip: new Set(["import_statement", "comment", "jsx_closing_element"]),
+    skip: new Set(["import_statement", "jsx_closing_element"]),
     builtins: new Set(),
     hasExports: true,
     isType: (node) => TYPES.has(node.type),

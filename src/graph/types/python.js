@@ -88,7 +88,7 @@ export const python = {
     access: { attribute: ["object", "attribute"] },
     calls: { call: "function" },
     carriers: { subscript: "value" },
-    skip: new Set(["import_statement", "import_from_statement", "future_import_statement", "comment"]),
+    skip: new Set(["import_statement", "import_from_statement", "future_import_statement"]),
     builtins: new Set(["object", "str", "bytes", "int", "float", "bool", "len", "isinstance", "getattr", "hasattr", "print", "range", "Exception", "ValueError", "TypeError"]),
     sharesNames: true,
     seesClassBody: true,

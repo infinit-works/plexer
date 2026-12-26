@@ -1,5 +1,5 @@
 /** How C++ names, types and calls things, beside what it shares with C. */
-import { c, declaredType, declaredValue, functionIn, inner, nameIn, specifier } from "./c.js";
+import { c, declaredValue, functionIn, inner, nameIn, specifier } from "./c.js";
 import { field, named, positionOf } from "./nodes.js";
 
 const CLASSES = ["class_specifier", "struct_specifier", "union_specifier"];

@@ -37,7 +37,7 @@ function rExported(node, name, ctx) {
     if (ctx?.rR6Access != null) return ctx.rR6Access !== "private";
     let sawRoxygen = false;
     let exported = false;
-    for (let sib = node?.previousNamedSibling; sib?.type === "comment"; sib = sib.previousNamedSibling) {
+    for (let sib = node?.previousSibling; sib?.type === "comment"; sib = sib.previousSibling) {
         const text = sib.text.trim();
         if (!text.startsWith("#'")) break;
         sawRoxygen = true;
@@ -66,7 +66,6 @@ export function rustExported(node) {
     if (rustHasPub(node)) return true;
     if (node.type === "macro_definition") {
         for (let prev = node.previousNamedSibling; prev; prev = prev.previousNamedSibling) {
-            if (prev.type === "line_comment" || prev.type === "block_comment") continue;
             if (prev.type !== "attribute_item") break;
             if (/\bmacro_export\b/.test(prev.text)) return true;
         }

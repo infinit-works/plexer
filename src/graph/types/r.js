@@ -93,12 +93,11 @@ function mappedBy(fn) {
     return MAPS_LIST.test(name) ? given[0] : MAPS_FUNCTION.test(name) ? given[1] : null;
 }
 
-const statements = (block) => block.namedChildren.filter((node) => node.type !== "comment");
 
 /** The last value of a body and those of `return`. Without those that say that there is no value. */
 function returnedValues(node) {
     if (!node || node.type === "null" || calledName(node) === "stop") return [];
-    if (node.type === "braced_expression") return [...statements(node).slice(0, -1).flatMap(returnCalls), ...returnedValues(statements(node).at(-1))];
+    if (node.type === "braced_expression") return [...node.namedChildren.slice(0, -1).flatMap(returnCalls), ...returnedValues(node.namedChildren.at(-1))];
     if (node.type === "if_statement") return [field(node, "consequence"), field(node, "alternative")].flatMap(returnedValues);
     return returnCalls(node).length ? returnCalls(node) : [node];
 }
@@ -184,7 +183,7 @@ function declareMethod(node, declare) {
 }
 
 const literal = (_node, t) => t.literal();
-const inner = (node, t) => t.of(statements(node).at(-1));
+const inner = (node, t) => t.of(node.namedChildren.at(-1));
 
 export const r = {
     scopes: {
@@ -197,7 +196,6 @@ export const r = {
     access: { extract_operator: ["lhs", (node) => field(node, isNew(node) ? "lhs" : "rhs")], namespace_operator: ["lhs", "rhs"] },
     calls: { call: "function" },
     carriers: { extract_operator: (node) => (isNew(node) ? field(node, "lhs") : null) },
-    skip: new Set(["comment"]),
     builtins: new Set([
         "c", "list", "invisible", "is.null", "library", "new.env", "paste", "paste0", "require", "R6Class", "setClass", "setGeneric", "setMethod",
         "source", "standardGeneric", "stop", "stopifnot", "structure", "UseMethod", "T", "F", "_",

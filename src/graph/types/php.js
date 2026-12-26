@@ -48,7 +48,7 @@ function tags(comment, tag) {
 }
 
 /** The same for the comment before a definition or a statement. */
-const documented = (node, tag, name) => tags(node.previousNamedSibling, tag).find((one) => !name || one.name === name || (tag === "var" && !one.name));
+const documented = (node, tag, name) => tags(node.previousSibling, tag).find((one) => !name || one.name === name || (tag === "var" && !one.name));
 
 function documentedType({ type: text, comment }, t) {
     const parts = (of, separator) => of.match(new RegExp(`(?:[^${separator}<({]|${INSIDE_BRACKETS})+`, "g")) ?? [];
@@ -129,7 +129,7 @@ function declareClass(node, declare) {
     declareParents(namesIn(child(node, "class_interface_clause")), USE.IMPLEMENTS);
     const meanings = { self: (t) => t.class(scope), static: (t) => t.class(scope, true), parent: (t) => t.of(extended[0]) };
     for (const [name, value] of Object.entries(meanings)) scope.bind(name, { start: 0, scope, isTypeParameter: true, isAlias: true, value });
-    for (const found of tags(node.previousNamedSibling, "property(?:-read|-write)?")) if (found.name) declare.field(found.name, (t) => typeFrom(null, found, t));
+    for (const found of tags(node.previousSibling, "property(?:-read|-write)?")) if (found.name) declare.field(found.name, (t) => typeFrom(null, found, t));
 }
 
 /** The variables and properties that a condition gives a type when it holds, or when it does not, as `!$user instanceof Admin`. */
@@ -192,6 +192,7 @@ export const php = {
     sends: { member_call_expression: ["object", methodName], nullsafe_member_call_expression: ["object", methodName], scoped_call_expression: ["scope", methodName] },
     calls: { function_call_expression: "function", object_creation_expression: 0 },
     skip: new Set(["variable_name", "qualified_name", "relative_name", "namespace_use_declaration", "comment"]),
+    readsComments: true,
     builtins: new Set(["self", "static", "parent"]),
     namespaceOf: (node) => field(node, "name")?.text.replaceAll("\\", ".") ?? "",
     definitionOf: (node) => (node.type === "declaration_list" ? node.parent : node),

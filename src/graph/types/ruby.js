@@ -46,7 +46,7 @@ const blockScope = (node) => (isClassBody(node) ? "class" : "block");
 const membersOf = (scope, t) => t.object([...scope.names].filter(([, [{ isDefinition }]]) => isDefinition).map(([name, [{ suffix }]]) => [name, t.def(suffix)]));
 
 /** The value of the last expression, which is the result of the whole. */
-const last = (node, t) => t.of(named(node).findLast((child) => !/^(?:comment|empty_statement|ensure|heredoc_body|rescue|else)$/.test(child.type)));
+const last = (node, t) => t.of(named(node).findLast((child) => !/^(?:empty_statement|ensure|heredoc_body|rescue|else)$/.test(child.type)));
 /** The values of the branches. */
 const either = (...fields) => (node, t) => t.any(fields.flatMap((name) => node.childrenForFieldName(name)).map((branch) => t.of(branch)));
 
@@ -206,7 +206,6 @@ export const ruby = {
         element_reference: (node, t) => t.get(t.of(field(node, "object")), isAssigned(node) ? "[]=" : "[]"),
     },
     calls: { call: (node) => (methodName(node) === "new" ? field(node, "receiver") : field(node, "method")) },
-    skip: new Set(["comment"]),
     builtins: new Set(KEYWORDS.split(" ")),
     isType: () => false,
     resultOf: () => null,

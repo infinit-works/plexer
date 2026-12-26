@@ -150,7 +150,7 @@ export const csharp = {
     sends: { implicit_object_creation_expression: [] }, // `new()` is a call without a name.
     calls: { invocation_expression: "function", object_creation_expression: "type" },
     carriers: { generic_name: 0, conditional_access_expression: -1 },
-    skip: new Set(["using_directive", "file_scoped_namespace_declaration", "comment"]),
+    skip: new Set(["using_directive", "file_scoped_namespace_declaration"]),
     builtins: new Set(["_", "global", "nameof"]),
     namespaceOf: (node) => field(node, "name").text,
     isType: (node) => (node.fieldName === "type" && !RUNTIME_TYPES.has(node.parent.type)) || node.fieldName === "returns" || node.type === "type_parameter_constraints_clause",

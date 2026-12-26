@@ -1,7 +1,8 @@
 /**
  * The parsed syntax tree as plain objects. Each access to a tree-sitter node crosses into WASM memory and returns a new
  * object, so extraction copies the tree once and then reads properties. A node has the tree-sitter names that
- * extraction uses, and is always the same object.
+ * extraction uses, and is always the same object. Comments are among its `children`, but not among the named ones: they can stand
+ * anywhere, and would move the parts of a list.
  */
 import { parseTreeWithTimeout } from "./parse-timeout.js";
 
@@ -15,7 +16,7 @@ class SyntaxNode {
         this.parent = parent;
         this.type = cursor.nodeType;
         this.fieldName = cursor.currentFieldName;
-        this.isNamed = cursor.nodeIsNamed;
+        this.isNamed = cursor.nodeIsNamed && !this.type.endsWith("comment");
         this.startIndex = cursor.startIndex;
         this.endIndex = cursor.endIndex;
         this.children = NONE;

@@ -248,7 +248,7 @@ export const swift = {
         additive_expression: "rhs", multiplicative_expression: "rhs",
         prefix_expression: (node) => (isShorthand(node) ? null : field(node, "target")),
     },
-    skip: new Set(["import_declaration", "identifier", "comment", "multiline_comment", "operator_declaration", "precedence_group_declaration", "directive", "value_argument_label"]),
+    skip: new Set(["import_declaration", "identifier", "operator_declaration", "precedence_group_declaration", "directive", "value_argument_label"]),
     builtins: new Set([...STANDARD, "self", "Self", "defer", "_", ...Array.from({ length: 10 }, (_, i) => `$${i}`)]),
     nameOf: (node) => (isExtension(node) || node.type === "init_declaration" ? null : field(node, "name")),
     isType: (node) => node.type.endsWith("_type") && !/^(?:constructor|as|check)_expression$/.test(node.parent.type),

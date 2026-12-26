@@ -182,7 +182,7 @@ export const rust = {
     access: { field_expression: ["value", "field"], scoped_identifier: ["path", "name"], scoped_type_identifier: ["path", "name"] },
     calls: { call_expression: "function" },
     carriers: { generic_function: "function" },
-    skip: new Set(["use_declaration", "extern_crate_declaration", "macro_rule", "attribute_item", "inner_attribute_item", "line_comment", "block_comment", "token_tree"]),
+    skip: new Set(["use_declaration", "extern_crate_declaration", "macro_rule", "attribute_item", "inner_attribute_item", "token_tree"]),
     builtins: new Set(),
     isType: (node) => (node.fieldName === "type" && !RUNTIME_TYPES.has(node.parent.type)) || node.fieldName === "return_type" || node.type === "type_parameters" || node.type === "where_clause",
     resultOf: (node) => field(node, "return_type"),
@@ -324,9 +324,7 @@ function declareSelf(scope) {
 /** The attributes above an item, one per line. */
 function attributesOf(node) {
     const lines = [];
-    for (let above = node.previousNamedSibling; above?.type === "attribute_item" || /_comment$/.test(above?.type); above = above.previousNamedSibling) {
-        if (above.type === "attribute_item") lines.push(above.text);
-    }
+    for (let above = node.previousNamedSibling; above?.type === "attribute_item"; above = above.previousNamedSibling) lines.push(above.text);
     return lines.join("\n");
 }
 
