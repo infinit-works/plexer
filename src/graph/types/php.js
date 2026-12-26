@@ -216,9 +216,9 @@ function returnedValues(node) {
 
 function send(node, t) {
     const name = methodName(node)?.text, of = field(node, "scope") ?? field(node, "object");
-    if (name === "bindTo") return t.of(of); // The same closure, as from `Closure::bind($read, …)`.
     if (/^\\?Closure$/.test(of.text) && /^(?:bind|fromCallable)$/.test(name)) return t.of(argumentsOf(node)[0]);
-    return !name ? null : isReference(node) ? t.called(node) : t.call(t.called(node));
+    const result = !name ? null : isReference(node) ? t.called(node) : t.call(t.called(node));
+    return name === "bindTo" ? t.first([result, t.of(of)]) : result; // Both ways of binding give the same closure back.
 }
 
 /** The type that a test gives to more than a variable, as in `$this->owner instanceof Admin`. */

@@ -498,6 +498,12 @@ class Watch extends \PHPUnit\Framework\TestCase {
         $read->bindTo(null, Shelf::class)($shelf)->go();    // -> Part.go, Shelf, Watch.bound.{closure}
     }
 }
+class Knot {
+    public function bindTo(): Part { return new Part(); }    // -> Part, Part
+    public function go(): void {}
+}
+class Rope { public function bindTo(): void {} }
+(new Knot())->bindTo()->go();    // -> Knot, Knot.bindTo, Part.go
 -- src/Shop/Fault.php --
 <?php
 namespace App\Shop;
