@@ -27,8 +27,6 @@
  *   declaredType  (function node) → the function type that is declared for it elsewhere, as in `const run: Handler = …`
  *   bodyOf      (class node) → the part that sees the members of the class, where the grammar has no field for it
  *   returned    (function node) → the nodes of the values it returns, for a function without a declared result
- *   mergesValues     whether a function that returns several of these can return any of them, and a field can hold any value it
- *                    gets. Otherwise the result is unknown, and the first value counts.
  *   hasExports       whether another file sees only what this one exports
  *   namespaceOf      (node) → the name of the namespace that a "namespace" scope is for
  *   namespacesIn     (source) → the namespaces by their place in the text, for a file with syntax errors, which can end one too early
@@ -76,7 +74,8 @@
  *   indexer          the member that `items[0]` calls
  *   iterators        the member that a loop calls, and the member of its result that gives each element
  *   isStatic         (node) → whether a definition belongs to its class itself. With this, a class and its instances have
- *                    different members. In a mixin it can be "users": the classes with the mixin have it themselves.
+ *                    different members. In a mixin it can be "users": the classes with the mixin have it themselves. Null
+ *                    for a member that both can have, as `Shape.draw = …` in JavaScript.
  *   mixins           the kind of types that give members to the instances of a class, and none to the class itself
  *   runsOnNew        the outside parents whose classes pass a call of an unknown member on to a new instance
  *   bodyIsStatic     whether code in the body of a class, outside its methods, runs on the class itself
@@ -98,6 +97,8 @@ export const USE = Object.freeze({ CALL: 1, MEMBER: 2, TYPE: 4, EXTENDS: 8, IMPL
 /** The flags of a call also hold the number of its arguments plus one, from this bit on. */
 export const ARGUMENTS_SHIFT = 8;
 const UNKNOWN = () => null;
+/** The values that have no members. */
+const NOTHING = /^(?:nil|none|null|null_literal|undefined)$/;
 /** A field that gets very many different values, as the one for all results in a generated parser, can hold anything. */
 const MAX_VALUES = 24;
 /** One in so many levels of a deep tree is worked out before the levels above it. */
@@ -169,6 +170,36 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
     return null;
 }
 
+const isInside = (position, { startIndex, endIndex }) => startIndex <= position && position < endIndex;
+/** Whether a node is a part of a condition, a loop or a `try` that the code can pass by, or a function, which runs another time. */
+const isBranch = (node) => node.opens?.kind === "function" || /^(?:case_|catch|default_|else|except|rescue|switch_(?:case|default)|when)/.test(node.type)
+    || (/^(?:alternative|body|consequence)$/.test(node.fieldName) && /^(?:elsif|for|if|try|unless|while)/.test(node.parent.type));
+
+const isLooped = (node, scope) => Boolean(node) && node.opens !== scope && (/^(?:do_|for|until|while)/.test(node.type) || isLooped(node.parent, scope));
+
+/**
+ * The bindings of a variable whose values can be there at `position`, where `last` is the nearest one before it. Those in a branch around
+ * the position or in each branch of an `if` hide what comes before them.
+ */
+function reaching(last, all, position) {
+    const found = [], given = new Map();
+    for (const binding of all.slice(0, all.indexOf(last) + 1).slice(-MAX_VALUES).reverse()) {
+        let isSure = true, isReached = true;
+        for (let { node } = binding; node && node.opens !== binding.scope; node = node.parent) {
+            if (!isBranch(node)) continue;
+            if (isInside(position, node)) break;
+            const { parent } = node, others = /^(?:elsif|if|unless)/.test(parent.type) ? parent.childrenForFieldName("alternative") : [], isOther = /^(?:elsif|if|switch|unless)/.test(parent.type) && isInside(position, parent);
+            // Another branch of one `if` only ran before in a loop or an earlier call. What follows a `return` is code outside the function.
+            isReached = node.opens?.kind === "function" || (isReached && !/^(?:raise|return|throw)/.test(node.namedChildren.at(-1)?.type) && (!isOther || binding.start > position || isLooped(parent, binding.scope)));
+            if (isSure && isReached) given.set(parent, (given.get(parent) ?? new Set()).add(node));
+            isSure &&= others.length > 0 && !/^el(?:if|se_if)/.test(others.at(-1).type) && given.get(parent)?.size > others.length;
+        }
+        if (isReached) found.unshift(binding);
+        if (isReached && isSure) break;
+    }
+    return found;
+}
+
 /** What a language table sees while it declares names: `declare.variable(node.childForFieldName("name"), …)`. */
 class Declare {
     constructor(collector) { this.collector = collector; }
@@ -184,7 +215,7 @@ class Declare {
         this.collector.declared.add(name);
         const scope = this.scopeOf(name.text);
         const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
-        scope.bind(name.text, { start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
+        scope.bind(name.text, { node: name, start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
     }
 
     /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it, up to `end`. */
@@ -209,9 +240,9 @@ class Declare {
     label(name) { this.collector.declared.add(name); }
 
     /** A parameter counts for the type of its function, even without a name. */
-    parameter(name, value = UNKNOWN, { isOptional = false, isRest = false, isInitial = false, label } = {}) {
+    parameter(name, value = UNKNOWN, { isTyped = true, isOptional = false, isRest = false, isInitial = false, label } = {}) {
         const { scope } = this;
-        this.variable(name, value, { isTyped: true, isInitial });
+        this.variable(name, value, { isTyped, isInitial });
         scope.params.push(value);
         if (this.collector.language.hasNamedArguments) (scope.paramNames ??= []).push(name?.text ?? null);
         if (label) (scope.labels ??= []).push(label);
@@ -225,8 +256,7 @@ class Declare {
         for (let test; (test = this.collector.lookup(name.text, this.scope, end))?.isNarrowed;) test.end = end; // What a test said is over.
         if (!known) { this.variable(name, value, { after, isData }); return; }
         if (known.isTyped || known.suffix !== undefined) return;
-        const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
-        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value, isData, members: null });
+        known.scope.bind(name.text, { ...known, node: name, start: after ? after.endIndex : name.startIndex, value, isData, members: null });
     }
 
     /** In this scope, between `startIndex` and `endIndex`, a test such as `x instanceof User` gives a variable a more specific type. */
@@ -241,12 +271,12 @@ class Declare {
     /** The order of type parameters that are declared elsewhere. */
     typeParameters(names) { (this.scope.typeParams ??= []).push(...names); }
 
-    /** A field of the enclosing class, or of what a function makes. The first value with a type counts. */
-    field(name, value) {
+    /** A field of the enclosing class, or of what a function makes. It can hold any value that it gets, unless its type is declared. */
+    field(name, value, { isTyped = false } = {}) {
         const owner = this.scope.enclosingClass ?? this.scope.closest((s) => s.maker)?.maker;
         if (!owner) return;
         (owner.fieldNames ??= new Set()).add(name);
-        this.collector.fields.push({ owner, name, value });
+        this.collector.fields.push({ owner, name, value, isTyped });
     }
 
     known(name) { return name && this.collector.lookup(name.text, this.scope, name.startIndex); }
@@ -352,8 +382,11 @@ class Declare {
         this.collector.pending.push({ node: use, name: use, value: (t) => t.named(name, scope, startIndex, false, isCall), source: this.source, isType: false, isCall });
     }
 
-    /** A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole. */
-    export(name, value, isMember) { (this.scope.exports ??= []).push([name, value, isMember]); }
+    /**
+     * A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole. `type` is the value
+     * of a definition that is no variable.
+     */
+    export(name, value, { isMember = false, type = null } = {}) { (this.scope.exports ??= []).push({ name, value, isMember, type }); }
 
     /** A way to call the values of a type, such as `(event: Event): void` in an interface. */
     signature(scope, value) { (scope.signatures ??= []).push(value); }
@@ -487,6 +520,7 @@ class Collector extends Terms {
     place(suffix, node, { kind, suffix: owner }) {
         const isStatic = this.language.isStatic?.(node);
         if (isStatic) this.placed.push([suffix, "isStatic", isStatic === true ? 1 : isStatic]);
+        if (isStatic === null) this.placed.push([suffix, "isAnySide", 1]);
         if (kind !== "class" || owner === undefined) return;
         if (this.language.replaces) this.placed.push([suffix, "replaces", this.language.replaces(node)]);
         if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
@@ -567,7 +601,7 @@ class Collector extends Terms {
         if (isCall && binding?.isDefinition) binding = binding.scope.names.get(name).find((b) => b.isAlias) ?? binding;
         if (binding) {
             const isFunction = this.language.sharesNames && binding.isDefinition && !binding.isClass;
-            const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.bound(binding, isType);
+            const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.valueOf(name, binding, position, isType);
             if (binding.scope.kind !== "module") return known;
             // `try: import x` and then `x = None`.
             if (known === null && this.imports.has(name)) return this.name(name, isType);
@@ -617,6 +651,12 @@ class Collector extends Terms {
     }
 
     get namespace() { return this.scopes[0].namespace; }
+
+    /** What a variable holds at a place, where each branch of an `if` can give it another value. */
+    valueOf(name, binding, position, isType) {
+        if (!binding.node || binding.isTyped || binding.isNarrowed || binding.suffix !== undefined) return this.bound(binding, isType);
+        return this.any(reaching(binding, binding.scope.names.get(name).filter((one) => !one.isNarrowed), position).map((one) => this.bound(one, isType)));
+    }
 
     bound(binding, isType) {
         if (binding.suffix !== undefined) return this.def(binding.suffix, isType);
@@ -676,14 +716,13 @@ class Collector extends Terms {
 
     params(scope) { return scope.params.map((value) => this.ask(value, this)); }
 
-    /** The declared result of a function, or the one value that all its returns give. */
+    /** The declared result of a function, or any of the values that its returns give. That is a guess if one of them is unknown. */
     result(scope) {
         const { language } = this, { node } = scope;
         const declared = this.ask(language.resultOf, node, this);
         if (declared != null) return typeof declared === "number" ? this.instance(declared) : this.type(declared);
-        const returned = language.returned?.(node) ?? [];
-        const terms = new Set(returned.map((value) => this.of(value)));
-        return terms.size === 1 || language.mergesValues ? this.any([...terms]) : null;
+        const terms = (language.returned?.(node) ?? []).filter((value) => value && !NOTHING.test(value.type)).map((value) => this.of(value)), known = this.any(terms);
+        return terms.includes(null) ? this.guess(known) : known;
     }
 
     /**
@@ -713,8 +752,9 @@ class Collector extends Terms {
             set(scope.suffix, "isPart", scope.isPart || null);
             set(scope.suffix, "home", this.ask(scope.home, this));
         }
+        const overloads = Map.groupBy(known.filter(({ node }) => /^(?:function|method)_signature$/.test(node?.type)), ({ suffix }) => suffix);
         for (const scope of known.filter((s) => s.kind === "function")) {
-            set(scope.suffix, "type", this.result(scope));
+            set(scope.suffix, "type", overloads.has(scope.suffix) ? this.guess(this.any(overloads.get(scope.suffix).map((one) => this.result(one))), 1) : this.result(scope));
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "isConst", this.language.isConst?.(scope.node) || null);
@@ -735,8 +775,9 @@ class Collector extends Terms {
             set(scope.suffix, "initializer", this.ask(scope.initializer, this));
             set(scope.suffix, "stars", scope.stars?.map((value) => this.ask(value, this)));
             set(scope.suffix, "signatures", scope.signatures?.map((value) => this.ask(value, this)));
-            for (const [name, value] of scope.exports ?? []) {
+            for (const { name, value, type } of scope.exports ?? []) {
                 const term = this.ask(value, this);
+                if (type?.suffix !== undefined && !functions.has(type.suffix)) set(type.suffix, "type", this.ask(type.value, this));
                 if (term != null) keep(of(scope.suffix).exports ??= {}, name, term);
             }
             this.nameFacts(scope, set, of, functions);
@@ -744,8 +785,8 @@ class Collector extends Terms {
         for (const scope of this.scopes) if (scope.kind === "namespace") this.nameFacts(scope, set, of, functions);
         const fields = Map.groupBy(this.fields.filter(({ owner }) => owner.suffix !== undefined && (!owner.members || functions.has(owner.suffix))), ({ owner, name }) => `${owner.suffix}.${name}`);
         for (const [own, all] of fields) {
-            const [{ owner, name }] = all, terms = [...new Set(all.map(({ value }) => this.ask(value, this)))].filter((term) => term != null);
-            const term = (!this.language.mergesValues && !functions.has(owner.suffix) ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
+            const [{ owner, name }] = all, values = all.map(({ value, isTyped }) => ({ isTyped, term: this.ask(value, this) })).filter(({ term }) => term != null);
+            const declared = values.find(({ isTyped }) => isTyped), terms = new Set(values.map(({ term }) => term)), term = declared ? declared.term : terms.size <= MAX_VALUES ? this.any([...terms]) : null;
             if (owner.kind !== "class" && functions.has(own)) continue; // The value is that function, and its type what it returns.
             if (this.definitions.suffixes.has(own)) set(own, "type", term);
             else keep(of(owner.suffix).fields ??= {}, name, term);
@@ -770,7 +811,7 @@ class Collector extends Terms {
             if (!binding || binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
             if (this.language.isModuleTree && scope.kind === "module" && scope.parent && binding.suffix !== undefined) keep(of(suffix).fields ??= {}, name, this.def(binding.suffix));
             if (binding.isDefinition) continue;
-            const term = this.ask(binding.value, this);
+            const term = binding.suffix === undefined ? this.valueOf(name, binding, Infinity) : this.ask(binding.value, this);
             if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
             else if (term != null) keep(of(suffix).fields ??= {}, space + name, term);
         }
@@ -808,7 +849,7 @@ class Collector extends Terms {
                 const binding = this.lookup(name.text, node.scope, node.startIndex, { isCall: Boolean(this.callOf(node)), isNarrowed: false, isType: this.isTypeName(node) });
                 if (this.isLocal(binding)) {
                     const call = this.language.callMember && this.callOf(node), count = call && this.language.argumentsOf(call).length;
-                    const term = call && this.first([this.instance(this.bound(binding)), this.outer(name.text, binding, node.startIndex, call)], { count });
+                    const term = call && this.first([this.instance(this.valueOf(name.text, binding, node.startIndex)), this.outer(name.text, binding, node.startIndex, call)], { count });
                     if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call, count), this.calledWith(term, call));
                     continue;
                 }

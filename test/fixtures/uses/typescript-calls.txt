@@ -1,0 +1,20 @@
+-- package.json --
+{ "name": "app", "type": "module" }
+-- src/stream.ts --
+export class Sink<T> { next(value: T) {} }
+class Decoy { next() {} code() {} go() {} }
+export class Row { go() {} }
+export class Stream<T> {
+    constructor(private run?: (this: Stream<T>, sink: Sink<T>) => void) {}    // -> Sink, Stream
+}
+export class Special extends Stream<Row> {}    // -> Row, Stream
+export class Each<T> { constructor(visit: (item: T) => void) {} }
+new Stream<number>((sink) => { sink.next(1); });    // -> Sink.next, Stream
+new Special((sink) => sink.next(new Row()));    // -> Row, Sink.next, Special
+new Each<Row>((row) => row.go());    // -> Each, Row, Row.go
+new Promise<Row>((resolve) => resolve(new Row())).then((row) => row.go());    // -> Row, Row.go
+-- src/rules.ts --
+import { Row, Sink } from "./stream";
+interface Rule { code(sink: Sink<Row>): void; row: Row }    // -> Row, Sink
+const rule: Rule = { code(sink) { sink.next(new Row()); }, row: new Row() };    // -> Row, Rule, Rule.code, Sink.next
+const rules: Rule[] = [{ code(sink) { sink.next(new Row()); }, row: new Row() }];    // -> Row, Rule, Rule.code, Sink.next

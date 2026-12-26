@@ -1,0 +1,33 @@
+-- e.js --
+exports.MAX = 5;
+exports.opts = { a: 1 };
+exports.run = () => 1;
+module.exports.Low = 1;
+const t = exports.t = {};
+t.x = 1;    // -> t
+exports.both = t;    // -> t
+-- all.js --
+exports = module.exports = {};
+class Box { open() {} }
+exports.names = { a: 1 };
+exports.box = new Box();    // -> Box
+let made = exports.made = 0;
+made = new Box();    // -> Box, made
+-- user.js --
+const { MAX, opts, run, Low, t } = require("./e");
+const e = require("./e");
+const all = require("./all");
+function one() { run(); return MAX + opts.a + Low; }    // -> Low, MAX, opts, run
+function two() { e.run(); return e.MAX + e.opts.a + e.t.x; }    // -> MAX, opts, run, t
+function three() { all.box.open(); return all.names.a; }    // -> Box.open, box, names
+-- names.js --
+class Foo { go() {} }
+function start() {}
+exports.Foo = Foo;    // -> Foo
+exports.other = start;    // -> start
+exports.bar = Foo.nothing;    // -> Foo
+-- names-user.js --
+const names = require("./names");
+new names.Foo().go();    // -> Foo, Foo.go
+names.other();    // -> start
+names.bar;    // -> bar

@@ -101,7 +101,7 @@ function bind(target, value, declare, { isTyped = false, after = null } = {}) {
     else if (SEQUENCES.has(target.type)) named(target).forEach((part, i) => bind(part, (t) => t.at(value(t), i), declare, { after }));
     else if (target.type === "list_splat_pattern") bind(target.namedChildren[0], () => null, declare);
     else if (target.type === "as_pattern_target" || target.type === "parenthesized_expression") bind(target.namedChildren[0], value, declare);
-    else if (target.type === "attribute" && /^(?:self|cls)$/.test(target.childForFieldName("object").text)) declare.field(target.childForFieldName("attribute").text, value);
+    else if (target.type === "attribute" && /^(?:self|cls)$/.test(target.childForFieldName("object").text)) declare.field(target.childForFieldName("attribute").text, value, { isTyped });
 }
 
 const decorators = ({ parent }) => (parent.type === "decorated_definition" ? named(parent).filter((c) => c.type === "decorator").map((c) => c.text) : []);

@@ -441,3 +441,16 @@ def first_of(step)
     step.before
   end
 end
+-- lib/lists.rb --
+class Stall; def pitch; end; end
+class Tent; def pitch; end; end
+class Lists
+  def both(x)
+    return x.other if x
+    [Stall.new, 1]    # -> Stall
+  end
+  def use
+    stall, _count = both(1)    # -> Lists.both
+    stall.pitch    # -> Stall.pitch
+  end
+end

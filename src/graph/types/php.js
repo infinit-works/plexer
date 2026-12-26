@@ -87,7 +87,7 @@ function variable(node, t, scope = node.scope) {
     if (node.text === "$this") return t.self(scope);
     const binding = t.lookup(node.text, scope, node.startIndex);
     const home = scope.closest((one) => one === binding?.scope || one.node?.type !== "arrow_function");
-    return binding?.scope === home ? t.bound(binding) : null;
+    return binding?.scope === home ? t.valueOf(node.text, binding, node.startIndex) : null;
 }
 
 /** Gives a variable a value. One that a closure takes by reference, as with `use (&$found)`, can have it outside of the closure too. */
@@ -142,7 +142,7 @@ function declareParameter(node, declare) {
     const found = documented(node, "var") ?? documented(list.parent, "param", name.text);
     const value = (t) => typeFrom(field(node, "type"), found, t) ?? passedTo(scope.node, list.namedChildren.indexOf(node), t);
     declare.parameter(name, node.type === "variadic_parameter" ? (t) => listOf(value(t), t) : value);
-    if (node.type === "property_promotion_parameter") declare.field(name.text, value);
+    if (node.type === "property_promotion_parameter") declare.field(name.text, value, { isTyped: true });
 }
 
 const namesIn = (node) => named(node).filter(({ type }) => NAME.test(type));
@@ -274,7 +274,7 @@ export const php = {
             if (alias.type === "name") declare.field(alias.text, (t) => (method.type === "name" ? t.first(traits.map((trait) => t.get(t.of(trait), method.text))) : t.of(method)));
         },
         const_element: (node, declare) => declare.field(node.namedChildren[0].text, (t) => t.of(node.namedChildren[1])),
-        property_element: (node, declare) => declare.field(field(node, "name").text, (t) => typeFrom(field(node.parent, "type"), documented(node.parent, "var", field(node, "name").text), t)),
+        property_element: (node, declare) => declare.field(field(node, "name").text, (t) => typeFrom(field(node.parent, "type"), documented(node.parent, "var", field(node, "name").text), t), { isTyped: true }),
         simple_parameter: declareParameter, variadic_parameter: declareParameter, property_promotion_parameter: declareParameter,
         anonymous_function_use_clause(node, declare) {
             const { scope } = declare;

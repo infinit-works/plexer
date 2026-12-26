@@ -7,7 +7,7 @@ const FUNCTIONS = ["function_declaration", "generator_function_declaration", "me
 const CLASSES = ["class_declaration", "abstract_class_declaration", "class", "interface_declaration", "enum_declaration", "type_alias_declaration"];
 const BLOCKS = ["statement_block", "for_in_statement", "for_statement", "catch_clause", "switch_body", "mapped_type_clause", "conditional_type"];
 const TYPES = new Set(["type_annotation", "type_arguments", "type_parameters", "interface_declaration", "type_alias_declaration", "implements_clause"]);
-const FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "generator_function"]);
+const VALUES = new Set(["arrow_function", "class", "function_expression", "generator_function"]);
 /** Types of the language that have the members of their first argument. */
 const WRAPPERS = /^(?:Awaited|NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
 const FUNCTION_WRAPPERS = /(?:^|\.)(?:memo|forwardRef)$/;
@@ -17,10 +17,10 @@ const kindsOf = (kind, types) => types.map((type) => [type, kind]);
 const literal = (_node, t) => t.literal();
 const unquoted = (text) => text.replace(/^(['"`])(.*)\1$/s, "$2");
 
-/** The definition whose value a function is: `const run = () => 1`, `run = memo(() => 1)`. */
+/** The definition whose value a function or class is: `const run = () => 1`, `run = memo(() => 1)`, `exports.User = class {}`. */
 function definitionOf(node) {
-    if (node.type === "function_signature") return implementationOf(node);
-    if (!FUNCTION_VALUES.has(node.type)) return node;
+    if (node.type === "function_signature" || (node.type === "method_signature" && node.parent.type === "class_body")) return implementationOf(node);
+    if (!VALUES.has(node.type)) return node;
     let value = node;
     while (value.parent?.type === "arguments" && FUNCTION_WRAPPERS.test(field(value.parent.parent, "function")?.text)) value = value.parent.parent;
     const { parent } = value, isValue = value.fieldName === "value" || value.fieldName === "right";
@@ -33,7 +33,7 @@ function implementationOf(signature) {
     for (let next = (isExported ? signature.parent : signature).nextNamedSibling; next; next = next.nextNamedSibling) {
         const of = field(next, "declaration") ?? next;
         if (field(of, "name")?.text !== name) break;
-        if (of.type !== "function_signature") return of;
+        if (of.type !== signature.type) return of;
     }
     return signature;
 }
@@ -109,16 +109,23 @@ function bind(target, value, declare, options) {
     }
 }
 
+/** What gets the arguments of a call or of `new`. */
+const taker = (call, t) => (call.type === "new_expression" ? t.get(madeBy(call, t), "constructor") : t.of(field(call, "function")));
+
 /** The type that the code around an expression asks for, such as the declared type of the variable it is assigned to. */
 function expected(node, t) {
     const { parent } = node;
     switch (parent?.type) {
         case "parenthesized_expression": case "ternary_expression": case "await_expression": case "jsx_expression": return expected(parent, t);
         case "jsx_attribute": return attribute(parent, t);
-        case "arguments": return t.parameter(t.of(field(parent.parent, "function") ?? field(parent.parent, "constructor")), parent.namedChildren.indexOf(node));
+        case "arguments": return t.parameter(taker(parent.parent, t), parent.namedChildren.indexOf(node));
+        case "object": return t.get(expected(parent, t), unquoted(field(node, "name").text));
         case "variable_declarator": case "public_field_definition": case "required_parameter": case "optional_parameter": return t.type(field(parent, "type"));
         case "as_expression": case "satisfies_expression": return t.type(parent.namedChildren[1]);
-        case "assignment_expression": return t.of(field(parent, "left"));
+        case "assignment_expression": {
+            const left = field(parent, "left"), known = left.type === "identifier" && t.lookup(left.text, node.scope, left.startIndex);
+            return known && !known.isTyped ? null : t.of(left); // One value says nothing about the next.
+        }
         case "pair": return t.get(expected(parent.parent, t), unquoted(field(parent, "key").text));
         case "array": return t.item(expected(parent, t));
         case "return_statement": return t.result(node.scope.closest((scope) => scope.kind === "function"));
@@ -134,19 +141,19 @@ function declareParameter(node, declare) {
     const isRest = pattern.type === "rest_pattern", at = named(node.parent).filter((p) => field(p, "pattern")?.type !== "this").indexOf(node);
     const of = (t) => (type ? t.type(type) : t.of(value) ?? parameterOf(scope.node, at, t));
     const target = isRest ? pattern.namedChildren[0] : pattern;
-    if (target.type === "identifier") declare.parameter(target, of);
+    if (target.type === "identifier") declare.parameter(target, of, { isTyped: Boolean(type) });
     else {
-        bind(target, of, declare, { isTyped: true });
+        bind(target, of, declare, { isTyped: Boolean(type) });
         scope.params.push(of);
     }
-    if (node.namedChildren.some((c) => c.type === "accessibility_modifier" || c.type === "override_modifier") || /^readonly\b/.test(node.text)) declare.field(pattern.text, of);
+    if (node.namedChildren.some((c) => c.type === "accessibility_modifier" || c.type === "override_modifier") || /^readonly\b/.test(node.text)) declare.field(pattern.text, of, { isTyped: Boolean(type) });
 }
 
 /** What a function without parameter types gets for one of them, from the place where it is written. */
 function parameterOf(node, at, t) {
     const { parent } = node;
     if (parent?.type !== "arguments") return t.parameter(expected(node, t), at);
-    return t.parameter(t.of(field(parent.parent, "function") ?? field(parent.parent, "constructor")), parent.namedChildren.indexOf(node), at);
+    return t.parameter(taker(parent.parent, t), parent.namedChildren.indexOf(node), at);
 }
 
 function returned(node) {
@@ -182,7 +189,7 @@ const parents = (relation) => (node, declare) => {
 };
 
 export const typescript = {
-    scopes: Object.fromEntries([...kindsOf("class", CLASSES), ...kindsOf("function", FUNCTIONS), ...kindsOf("block", BLOCKS), ["internal_module", "module"], ["module", "module"]]),
+    scopes: Object.fromEntries([...kindsOf("class", CLASSES), ...kindsOf("function", FUNCTIONS), ...kindsOf("block", BLOCKS), ["class_static_block", "function"], ["internal_module", "module"], ["module", "module"]]),
     names: new Set(["identifier", "type_identifier", "shorthand_property_identifier"]),
     typeNames: new Set(["type_identifier"]),
     access: { member_expression: ["object", "property"], nested_identifier: ["object", "property"], nested_type_identifier: ["module", "name"] },
@@ -205,6 +212,10 @@ export const typescript = {
         return next;
     },
     resultOf: (node) => field(node, "return_type") ?? (/^construct/.test(node.type) ? field(node, "type") : null),
+    isStatic(node) {
+        const member = definitionOf(node);
+        return member.type === "class_static_block" || (member.parent.type === "class_body" ? member.children.some(({ type }) => type === "static") : null);
+    },
     declaredType(node) {
         const definition = definitionOf(node);
         return definition === node ? null : field(definition, "type");
@@ -215,7 +226,9 @@ export const typescript = {
         variable_declarator(node, declare) {
             const name = field(node, "name"), type = field(node, "type"), value = field(node, "value");
             const suffix = name.type === "identifier" ? declare.suffixOf(withoutParentheses(value)) : undefined; // `const User = exports.User = class {}`
-            bind(name, type ? (t) => t.type(type) : (t) => t.of(value), declare, { isTyped: Boolean(type), isAlias: loadedModule(value) !== null, suffix });
+            const isVar = node.parent.type === "variable_declaration";
+            if (isVar) declare.scope = declare.scope.enclosingFunction;
+            bind(name, type ? (t) => t.type(type) : (t) => t.of(value), declare, { isTyped: Boolean(type), isAlias: loadedModule(value) !== null, suffix, after: isVar ? node : null });
         },
         required_parameter: declareParameter,
         optional_parameter: declareParameter,
@@ -229,7 +242,7 @@ export const typescript = {
         function_expression: declareThis,
         arrow_function(node, declare) {
             const name = field(node, "parameter");
-            if (name) declare.parameter(name, (t) => parameterOf(node, 0, t));
+            if (name) declare.parameter(name, (t) => parameterOf(node, 0, t), { isTyped: false });
         },
         for_in_statement: (node, declare) => bind(field(node, "left"), (t) => (field(node, "operator").text === "of" ? t.item(t.of(field(node, "right")), "pair") : t.literal()), declare),
         catch_clause: (node, declare) => bind(field(node, "parameter"), () => null, declare),
@@ -242,7 +255,7 @@ export const typescript = {
         implements_clause: parents(USE.IMPLEMENTS),
         public_field_definition(node, declare) {
             const type = field(node, "type"), value = field(node, "value");
-            declare.field(field(node, "name").text, (t) => (type ? t.type(type) : t.of(value)));
+            declare.field(field(node, "name").text, (t) => (type ? t.type(type) : t.of(value)), { isTyped: Boolean(type) });
         },
         property_signature(node, declare) {
             if (node.parent.type === "interface_body") declare.field(unquoted(field(node, "name").text), (t) => t.type(field(node, "type")));
@@ -253,22 +266,22 @@ export const typescript = {
             const left = field(node, "left"), right = field(node, "right"), value = (t) => t.of(right), object = field(left, "object"), { scope } = declare;
             const isNew = object?.type === "this" ? scope.closest((s) => s.maker) : object && (prototypeOf(object) || (declare.known(object)?.suffix !== undefined && declare.suffixOf(node) !== undefined));
             if (isNew) declare.label(field(left, "property")); // It gets its first value here.
-            if (left.type === "identifier") {
-                // A variable keeps its type, so another function only gives it one that it did not have.
-                const known = declare.known(left), isLocal = known?.scope.enclosingFunction === scope.enclosingFunction;
-                declare.assign(left, !known || isLocal ? value : (t) => t.first([t.bound(known), value(t)]));
-            }
+            if (left.type === "identifier") declare.assign(left, value, { after: node });
             else if (left.type !== "member_expression") return;
             else if (object.type === "this") declare.field(field(left, "property").text, value);
             else if (left.text === "module.exports") {
                 // `const app = module.exports = {}` can get members by its other name.
-                declare.export("default", (t) => t.extended(t.of(nameOf(node) ?? right), scope.exports.filter(([, , isMember]) => isMember)));
+                declare.export("default", (t) => t.extended(t.of(nameOf(node) ?? right), scope.exports.filter(({ isMember }) => isMember).map(({ name, value }) => [name, value])));
                 for (const part of right.type === "object" ? right.namedChildren : []) {
                     const name = field(part, "key") ?? part;
                     if (part.type === "pair" || part.type === "shorthand_property_identifier") declare.export(unquoted(name.text), (t) => t.of(field(part, "value") ?? part));
                 }
             }
-            else if (EXPORTS.test(object.text)) declare.export(field(left, "property").text, value, true);
+            else if (EXPORTS.test(object.text)) {
+                const suffix = declare.suffixOf(node), isName = /^(?:identifier|member_expression)$/.test(right.type);
+                const own = (t) => t.first([isName ? value(t) : null, t.def(suffix)]);
+                declare.export(field(left, "property").text, suffix === undefined ? value : own, { isMember: true, type: { suffix, value } });
+            }
             else declare.member(prototypeOf(object) ?? object, field(left, "property").text, value);
         },
         export_statement(node, declare) {
@@ -291,15 +304,15 @@ export const typescript = {
     terms: Object.fromEntries([
         ...FUNCTIONS.map((type) => [type, (node, t) => t.definition(node)]),
         ...CLASSES.map((type) => [type, (node, t) => t.definition(node)]),
-        ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type", "type_query"].map((type) => [type, inner]),
+        ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type"].map((type) => [type, inner]),
         ...["string", "template_string", "number", "regex", "true", "false", "literal_type", "template_literal_type", "unary_expression"].map((type) => [type, literal]),
         ...["object", "object_type"].map((type) => [type, members]),
+        ...["this", "this_type"].map((type) => [type, (node, t) => t.self(node.scope)]),
+        ...["conditional_type", "ternary_expression"].map((type) => [type, (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))])]),
         ...["union_type", "intersection_type"].map((type) => [type, (node, t) => t.any(node.namedChildren.map((part) => t.of(part)))]),
         ...["as_expression", "satisfies_expression"].map((type) => [type, (node, t) => (node.namedChildren[1] ? t.type(node.namedChildren[1]) : inner(node, t))]),
         ...["array", "array_type"].map((type) => [type, (node, t) => t.with(t.literal(), node.namedChildren[0] ? [inner(node, t)] : [])]),
     ].concat(Object.entries({
-        this: (node, t) => t.self(node.scope),
-        this_type: (node, t) => t.self(node.scope),
         super: (node, t) => t.super(node.scope),
         predefined_type: (node, t) => (/^(?:any|unknown)$/.test(node.text) ? null : t.literal()),
         generic_type(node, t) {
@@ -312,11 +325,10 @@ export const typescript = {
         },
         await_expression: (node, t) => t.awaited(inner(node, t)),
         tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
-        conditional_type: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
-        ternary_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         lookup_type: (node, t) => (node.namedChildren[1]?.type === "literal_type" ? t.get(inner(node, t), unquoted(node.namedChildren[1].text)) : null),
         assignment_expression: (node, t) => t.of(field(node, "right")),
-        new_expression: (node, t) => t.exactly(t.made(typed(field(node, "constructor"), named(field(node, "type_arguments")), t), named(field(node, "arguments")).length)),
+        type_query: (node, t) => t.itself(inner(node, t)),
+        new_expression: (node, t) => t.exactly(madeBy(node, t)),
         binary_expression(node, t) {
             const operator = field(node, "operator").text;
             if (!/^(?:\?\?|\|\||&&)$/.test(operator)) return t.literal();
@@ -340,6 +352,8 @@ export const typescript = {
 
 /** A type with type arguments. */
 const typed = (name, args, t) => (args.length && /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type))));
+
+const madeBy = (node, t) => t.made(typed(field(node, "constructor"), named(field(node, "type_arguments")), t), named(field(node, "arguments")).length);
 
 /** A name in `{ name: value }` is a use of that member of the type that the code expects there. */
 function key(name, object, declare) {

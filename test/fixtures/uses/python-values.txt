@@ -191,3 +191,78 @@ def help_me(): pass
 -- scripts/run.py --
 import helper
 helper.help_me()    # -> help_me
+-- pets/flow.py --
+from pets.animals import Animal, Cat, Dog
+
+def find(o):
+    if not o: return None
+    return Dog()    # -> Dog
+
+def test(o):
+    if not o: return False
+    return Dog()    # -> Dog
+
+def as_dog(o):
+    if isinstance(o, Dog): return o    # -> Dog
+    return Dog()    # -> Dog
+
+def given(o):
+    if o: return o
+    return Dog()    # -> Dog
+
+def use():
+    find(1).speak()    # -> Dog.speak, find
+    test(1).speak()    # -> Dog.speak, test
+    as_dog(1).speak()    # -> Dog.speak, as_dog
+    given(1).speak()    # -> Dog.speak, given
+
+class Walk:
+    def __init__(self, big):
+        self.last = None
+        if big: self.pet = Dog()    # -> Dog
+        else: self.pet = Cat()    # -> Cat
+        self.last = self.pet
+        self.any: Animal = Dog()    # -> Animal, Dog
+    def go(self):
+        self.pet.speak()    # -> Cat.speak, Dog.speak
+        self.last.speak()    # -> Cat.speak, Dog.speak
+        self.any.sleep()    # -> Animal.sleep
+
+def both(o):
+    pet = Animal()    # -> Animal
+    if o == 1:
+        pet = Dog()    # -> Dog
+        pet.speak()    # -> Dog.speak
+    elif o:
+        pet.sleep()    # -> Animal.sleep
+        pet = Cat()    # -> Cat
+    else: pet = Dog()    # -> Dog
+    pet.speak()    # -> Cat.speak, Dog.speak
+    pet = Cat()    # -> Cat
+    pet.speak()    # -> Cat.speak
+
+def tried(o):
+    pet = None
+    try: pet = Dog()    # -> Dog
+    except KeyError: pet = Cat()    # -> Cat
+    pet.speak()    # -> Cat.speak, Dog.speak
+    if o:
+        pet = Cat()    # -> Cat
+        return pet
+    for _ in o: pet = pet.kin()
+    pet.run()    # -> Dog.run
+
+def again(all):
+    last = None
+    for one in all:
+        if one: last = Dog()    # -> Dog
+        else: last.speak()    # -> Dog.speak
+
+Lazy = None
+def load(name):
+    global Lazy
+    if name == "Lazy":
+        from pets.zoo import Zoo as found
+        Lazy = Dog    # -> Dog
+        return Lazy    # -> Dog
+def later(): return Lazy().speak()    # -> Dog, Dog.speak
