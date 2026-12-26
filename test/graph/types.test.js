@@ -224,3 +224,16 @@ test("an update after an edit gives the links of a new index, also when several 
     writeFileSync(join(root, "Writer.cs"), "public partial class Writer { public void Now() {} public void Other() {} }\n");
     assert.deepEqual(await links(), await links({ reuse: false }));
 });
+
+test("a call on an unknown value means the only definition of the repository with that name", async () => {
+    const files = {
+        "lib/node.rb": "class Node\n  attr_reader :file_name\n  def full_name = 'node'\n  def path(parent) = parent.full_name\nend\n",
+        "lib/top.rb": "class Top\n  def full_name = 'top'\n  def tool_version = 1\nend\n",
+        "lib/policy.rb": "def check(spec)\n  spec.tool_version\n  spec.file_name\n  spec.full_name\nend\n",
+        "src/Request.php": "<?php\nclass Request implements \\Lib\\Message {\n    public function getHeader() {}\n    public function wasRetried() {}\n}\n",
+        "src/send.php": "<?php\nfunction send(\\Lib\\Message $message, $handler) {\n    $message->getHeader();\n    $answer = $handler($message);\n    $answer->getHeader();\n    $answer->wasRetried();\n}\n",
+    };
+    assert.deepEqual(await calls(files, "lib/policy.rb#check"), ["Node.file_name", "Top.tool_version"]);
+    assert.deepEqual(await calls(files, "lib/node.rb#Node.path"), []); // Both classes have a `full_name`.
+    assert.deepEqual(await calls(files, "src/send.php#send"), ["Request.wasRetried"]); // Values of an outside type have a `getHeader` too.
+});
