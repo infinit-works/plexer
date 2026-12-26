@@ -1,0 +1,74 @@
+-- Store.cs --
+namespace Shop;
+
+public interface ICloser
+{
+    void Close();
+}
+
+public class Store : ICloser
+{
+    public const int Limit = 10;
+    public int Size { get; set; }
+    public Store(string root) {}
+    public string Load(string id, int from = 0) { return id; }
+    public void Save(string id, string text) {}
+    public void Close() {}
+}
+
+public class Failure : System.Exception
+{
+    public void Show() {}
+    public override string ToString() { return ""; }
+}
+-- Main.cs --
+namespace Shop;
+
+public class Main
+{
+    public void Run(Failure failure)
+    {
+        var store = new Store("a");
+        store.Load("a");
+        store.Save("a", "b");
+        System.Console.WriteLine(store.Size + Store.Limit);
+        failure.Show();
+        failure.ToString();
+    }
+}
+
+public class Other : ICloser
+{
+    public void Close() {}
+}
+== Store.cs: rename a method
+-     public void Save(string id, string text) {}
++     public void Write(string id, string text) {}
+breaks Main.cs:9 Save is gone
+== Store.cs: make a method private
+-     public void Save(string id, string text) {}
++     private void Save(string id, string text) {}
+breaks Main.cs:9 Save is hidden
+== Store.cs: another parameter
+-     public void Save(string id, string text) {}
++     public void Save(string id, string text, int mode) {}
+breaks Main.cs:9 needs 3 arguments, not 2
+== Store.cs: another optional parameter
+-     public void Save(string id, string text) {}
++     public void Save(string id, string text, int mode = 0) {}
+breaks nothing
+== Store.cs: a method goes from a class with a parent from outside
+-     public void Show() {}
+breaks Main.cs:11 Show is gone
+== Store.cs: an override goes
+-     public override string ToString() { return ""; }
+breaks nothing
+== Store.cs: a property and a constant go
+-     public const int Limit = 10;
+-     public int Size { get; set; }
+breaks Main.cs:10 Limit is gone, Main.cs:10 Size is gone
+== Store.cs: an interface asks for more
+-     void Close();
++     void Close();
++     void Open();
+breaks Main.cs:16 `Other` lacks `Open`

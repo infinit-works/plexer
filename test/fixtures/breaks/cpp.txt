@@ -1,0 +1,46 @@
+-- store.h --
+#pragma once
+#include <string>
+#define LIMIT 10
+
+class Store {
+public:
+    explicit Store(const std::string& root);
+    std::string load(const std::string& id, int from = 0);
+    void save(const std::string& id, const std::string& text);
+    int size = 0;
+};
+
+void copy_to(const std::string& from, const std::string& to);
+-- main.cpp --
+#include "store.h"
+
+int main() {
+    Store store("a");
+    store.load("a");
+    store.save("a", "b");
+    copy_to("a", "b");
+    return store.size + LIMIT;
+}
+== store.h: rename a method
+-     void save(const std::string& id, const std::string& text);
++     void write(const std::string& id, const std::string& text);
+breaks main.cpp:6 save is gone
+== store.h: rename a function
+- void copy_to(const std::string& from, const std::string& to);
++ void clone_to(const std::string& from, const std::string& to);
+breaks main.cpp:7 copy_to is gone
+== store.h: another parameter
+- void copy_to(const std::string& from, const std::string& to);
++ void copy_to(const std::string& from, const std::string& to, int size);
+breaks main.cpp:7 needs 3 arguments, not 2
+== store.h: another optional parameter
+- void copy_to(const std::string& from, const std::string& to);
++ void copy_to(const std::string& from, const std::string& to, int size = 0);
+breaks nothing
+== store.h: a field goes
+-     int size = 0;
+breaks main.cpp:8 size is gone
+== store.h: a macro goes
+- #define LIMIT 10
+breaks main.cpp:8 LIMIT is gone

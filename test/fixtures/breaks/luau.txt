@@ -1,0 +1,51 @@
+-- src/Store.luau --
+--!strict
+local Store = {}
+Store.LIMIT = 10
+
+export type Options = { name: string }
+
+function Store.load(id: string, from: number?): string return id end
+function Store.save(id: string, text: string) end
+function Store:close() end
+
+return Store
+-- src/init.luau --
+local Store = require("@self/Store")
+export type Options = Store.Options
+return { load = Store.load }
+-- main.luau --
+local Store = require("./src/Store")
+local Shop = require("./src")
+Store.load("a")
+Store.save("a", "b")
+Store:close()
+Shop.load("a")
+== src/Store.luau: rename a function
+- function Store.save(id: string, text: string) end
++ function Store.write(id: string, text: string) end
+breaks main.luau:4 save is gone
+== src/Store.luau: rename a function that another file passes on
+- function Store.load(id: string, from: number?): string return id end
++ function Store.read(id: string, from: number?): string return id end
+breaks src/init.luau:3 load is gone
+== src/Store.luau: change only the code in a function
+- function Store.load(id: string, from: number?): string return id end
++ function Store.load(id: string, from: number?): string return id .. "" end
+breaks nothing
+== src/Store.luau: another required parameter
+- function Store.save(id: string, text: string) end
++ function Store.save(id: string, text: string, mode: string) end
+breaks main.luau:4 needs `mode`
+== src/Store.luau: another optional parameter
+- function Store.save(id: string, text: string) end
++ function Store.save(id: string, text: string, mode: string?) end
+breaks nothing
+== src/Store.luau: swap parameters
+- function Store.save(id: string, text: string) end
++ function Store.save(text: string, id: string) end
+breaks main.luau:4 takes `text` where it took `id`
+== src/Store.luau: no longer export a type
+- export type Options = { name: string }
++ type Options = { name: string }
+breaks src/init.luau:2 Options is hidden

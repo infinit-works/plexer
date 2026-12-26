@@ -1,0 +1,16 @@
+-- R/store.R --
+load_store <- function(id, from = 0) id
+save_store <- function(id, text) NULL
+-- R/main.R --
+run <- function() {
+  load_store("a")
+  save_store("a", "b")
+}
+== R/store.R: rename a function
+- save_store <- function(id, text) NULL
++ write_store <- function(id, text) NULL
+breaks R/main.R:3 save_store is gone
+== R/store.R: change only the code in a function
+- save_store <- function(id, text) NULL
++ save_store <- function(id, text) id
+breaks nothing

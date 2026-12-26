@@ -1,0 +1,109 @@
+-- Cargo.toml --
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+pub mod store;
+pub mod memory;
+pub mod main_use;
+pub use store::Files;
+-- src/store.rs --
+#[derive(Clone, Debug)]
+pub struct Files {
+    pub root: String,
+    pub size: u32,
+}
+pub enum Mode {
+    Fast,
+    Slow(u8),
+}
+pub trait Store {
+    fn load(&self, id: &str) -> String;
+}
+impl Files {
+    pub fn new(root: &str) -> Files { Files { root: root.to_string(), size: 0 } }
+    pub fn close(&self) {}
+}
+pub fn copy(from: &str, to: &str, size: u32) {}
+-- src/memory.rs --
+use crate::store::Store;
+pub struct Memory;
+impl Store for Memory {
+    fn load(&self, id: &str) -> String { id.to_string() }
+}
+-- src/main_use.rs --
+use crate::store::{copy, Files, Mode};
+pub fn run(mode: Mode) -> u32 {
+    let files = Files::new("a");
+    files.close();
+    copy("a", "b", 1);
+    let other = Files { root: String::new(), size: 1 };
+    let more = Files { size: 2, ..other.clone() };
+    match mode {
+        Mode::Fast => 1,
+        Mode::Slow(size) => size as u32,
+    };
+    match mode { Mode::Fast => 1, _ => 2 };
+    crate::store::copy("a", "b", 2);
+    files.size
+}
+== src/store.rs: rename a function
+- pub fn copy(from: &str, to: &str, size: u32) {}
++ pub fn clone_to(from: &str, to: &str, size: u32) {}
+breaks src/main_use.rs:1 copy is gone, src/main_use.rs:5 copy is gone, src/main_use.rs:13 copy is gone
+== src/store.rs: no longer public
+- pub fn copy(from: &str, to: &str, size: u32) {}
++ fn copy(from: &str, to: &str, size: u32) {}
+breaks src/main_use.rs:1 copy is hidden, src/main_use.rs:5 copy is hidden, src/main_use.rs:13 copy is hidden
+== src/store.rs: public in the crate
+- pub fn copy(from: &str, to: &str, size: u32) {}
++ pub(crate) fn copy(from: &str, to: &str, size: u32) {}
+breaks nothing
+== src/store.rs: rename a method
+-     pub fn close(&self) {}
++     pub fn stop(&self) {}
+breaks src/main_use.rs:4 close is gone
+== src/store.rs: change only the code in a function
+-     pub fn close(&self) {}
++     pub fn close(&self) { println!("closed"); }
+breaks nothing
+== src/store.rs: another field
+-     pub size: u32,
+- }
++     pub size: u32,
++     pub mode: u32,
++ }
+breaks src/main_use.rs:6 lacks `mode`
+== src/store.rs: a field goes
+-     pub size: u32,
+- }
++ }
+breaks src/main_use.rs:6 size is gone, src/main_use.rs:7 size is gone, src/main_use.rs:14 size is gone
+== src/store.rs: another case
+-     Slow(u8),
++     Slow(u8),
++     Lazy,
+breaks src/main_use.rs:8 lacks `Lazy`
+== src/store.rs: a case goes
+-     Fast,
++     Quick,
+breaks src/main_use.rs:9 Fast is gone, src/main_use.rs:12 Fast is gone, src/main_use.rs:8 lacks `Quick`
+== src/store.rs: a trait asks for more
+-     fn load(&self, id: &str) -> String;
++     fn load(&self, id: &str) -> String;
++     fn save(&self, id: &str);
+breaks src/memory.rs:2 `Memory` lacks `save`
+== src/store.rs: a trait has more with code
+-     fn load(&self, id: &str) -> String;
++     fn load(&self, id: &str) -> String;
++     fn save(&self, id: &str) {}
+breaks nothing
+== src/store.rs: one parameter less
+- pub fn copy(from: &str, to: &str, size: u32) {}
++ pub fn copy(from: &str, to: &str) {}
+breaks src/main_use.rs:5 takes 2 arguments, not 3, src/main_use.rs:13 takes 2 arguments, not 3
+== src/store.rs: swap parameters
+- pub fn copy(from: &str, to: &str, size: u32) {}
++ pub fn copy(to: &str, from: &str, size: u32) {}
+breaks src/main_use.rs:5 takes `to` where it took `from`, src/main_use.rs:13 takes `to` where it took `from`

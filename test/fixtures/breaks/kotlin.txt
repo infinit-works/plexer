@@ -1,0 +1,68 @@
+-- shop/Store.kt --
+package shop
+
+interface Closer {
+    fun close()
+}
+
+class Store(val root: String) : Closer {
+    var size = 0
+    fun load(id: String, from: Int = 0): String = id
+    fun save(id: String, text: String) {}
+    override fun close() {}
+}
+
+fun copy(from: String, to: String) {}
+const val LIMIT = 10
+-- app/Main.kt --
+package app
+
+import shop.Closer
+import shop.LIMIT
+import shop.Store
+import shop.copy
+
+class Other : Closer {
+    override fun close() {}
+}
+
+fun run() {
+    val store = Store("a")
+    store.load("a")
+    store.save("a", "b")
+    copy("a", "b")
+    println(store.size + LIMIT)
+}
+== shop/Store.kt: rename a method
+-     fun save(id: String, text: String) {}
++     fun write(id: String, text: String) {}
+breaks app/Main.kt:15 save is gone
+== shop/Store.kt: make a method private
+-     fun save(id: String, text: String) {}
++     private fun save(id: String, text: String) {}
+breaks app/Main.kt:15 save is hidden
+== shop/Store.kt: rename a function
+- fun copy(from: String, to: String) {}
++ fun clone(from: String, to: String) {}
+breaks app/Main.kt:16 copy is gone
+== shop/Store.kt: another parameter
+- fun copy(from: String, to: String) {}
++ fun copy(from: String, to: String, size: Int) {}
+breaks app/Main.kt:16 needs 3 arguments, not 2
+== shop/Store.kt: another optional parameter
+- fun copy(from: String, to: String) {}
++ fun copy(from: String, to: String, size: Int = 0) {}
+breaks nothing
+== shop/Store.kt: an interface asks for more
+-     fun close()
++     fun close()
++     fun open()
+breaks app/Main.kt:8 `Other` lacks `open`
+== shop/Store.kt: an interface has more with code
+-     fun close()
++     fun close()
++     fun open() {}
+breaks nothing
+== shop/Store.kt: a field goes
+-     var size = 0
+breaks app/Main.kt:17 size is gone

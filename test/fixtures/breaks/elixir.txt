@@ -1,0 +1,35 @@
+-- lib/store.ex --
+defmodule Shop.Store do
+  def load(id, from \\ 0), do: id
+  def save(id, text), do: helper(id, text)
+  defp helper(id, _text), do: id
+end
+-- lib/main.ex --
+defmodule Shop.Main do
+  alias Shop.Store
+
+  def run do
+    Store.load("a")
+    Store.save("a", "b")
+  end
+end
+== lib/store.ex: rename a function
+-   def save(id, text), do: helper(id, text)
++   def write(id, text), do: helper(id, text)
+breaks lib/main.ex:6 save is gone
+== lib/store.ex: make a function private
+-   def save(id, text), do: helper(id, text)
++   defp save(id, text), do: helper(id, text)
+breaks lib/main.ex:6 save is hidden
+== lib/store.ex: change only the code in a function
+-   def save(id, text), do: helper(id, text)
++   def save(id, text), do: helper(text, id)
+breaks nothing
+== lib/store.ex: another parameter
+-   def save(id, text), do: helper(id, text)
++   def save(id, text, _mode), do: helper(id, text)
+breaks lib/main.ex:6 needs 3 arguments, not 2
+== lib/store.ex: another optional parameter
+-   def save(id, text), do: helper(id, text)
++   def save(id, text, _mode \\ 1), do: helper(id, text)
+breaks nothing

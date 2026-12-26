@@ -1,0 +1,74 @@
+-- src/Store.php --
+<?php
+namespace Shop;
+
+class Store implements Closer
+{
+    const LIMIT = 10;
+    public $size = 0;
+    public function __construct($root) {}
+    public function load($id, $from = 0) { return $id; }
+    public static function open($root) { return new Store($root); }
+    public function close() {}
+}
+-- src/Closer.php --
+<?php
+namespace Shop;
+
+interface Closer
+{
+    public function close();
+}
+-- src/Magic.php --
+<?php
+namespace Shop;
+
+class Magic
+{
+    public function known() {}
+    public function __call($name, $args) {}
+}
+-- src/main.php --
+<?php
+namespace Shop;
+
+function run(Magic $magic)
+{
+    $store = new Store('a');
+    $store->load('a');
+    Store::open('a');
+    echo $store->size, Store::LIMIT;
+    $magic->known();
+}
+class Other implements Closer
+{
+    public function close() {}
+}
+== src/Store.php: rename a method
+-     public function load($id, $from = 0) { return $id; }
++     public function read($id, $from = 0) { return $id; }
+breaks src/main.php:7 load is gone
+== src/Store.php: make a method private
+-     public function load($id, $from = 0) { return $id; }
++     private function load($id, $from = 0) { return $id; }
+breaks src/main.php:7 load is hidden
+== src/Store.php: another required parameter
+-     public function load($id, $from = 0) { return $id; }
++     public function load($id, $from) { return $id; }
+breaks src/main.php:7 needs `from`
+== src/Store.php: another optional parameter
+-     public function load($id, $from = 0) { return $id; }
++     public function load($id, $from = 0, $mode = 'r') { return $id; }
+breaks nothing
+== src/Store.php: another constructor
+-     public function __construct($root) {}
++     public function __construct($root, $mode) {}
+breaks src/main.php:6 needs `mode`
+== src/Closer.php: an interface asks for more
+-     public function close();
++     public function close();
++     public function flush();
+breaks src/main.php:12 `Other` lacks `flush`, src/Store.php:4 `Store` lacks `flush`
+== src/Magic.php: a class that answers any call
+-     public function known() {}
+breaks nothing

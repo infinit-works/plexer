@@ -1,0 +1,37 @@
+-- store.h --
+#ifndef STORE_H
+#define STORE_H
+struct store { int size; const char *root; };
+static inline void store_save(struct store *store, const char *id) {}
+int store_load(struct store *store, const char *id);
+#endif
+-- store.c --
+#include "store.h"
+int store_load(struct store *store, const char *id) { return 0; }
+-- main.c --
+#include "store.h"
+int main(void) {
+    struct store store = { 0 };
+    store_save(&store, "a");
+    return store_load(&store, "a") + store.size;
+}
+== store.h: rename a function
+- static inline void store_save(struct store *store, const char *id) {}
++ static inline void store_write(struct store *store, const char *id) {}
+breaks main.c:4 store_save is gone
+== store.h: another parameter
+- static inline void store_save(struct store *store, const char *id) {}
++ static inline void store_save(struct store *store, const char *id, int mode) {}
+breaks main.c:4 needs 3 arguments, not 2
+== store.h: rename a parameter
+- static inline void store_save(struct store *store, const char *id) {}
++ static inline void store_save(struct store *store, const char *key) {}
+breaks nothing
+== store.h: a field goes
+- struct store { int size; const char *root; };
++ struct store { const char *root; };
+breaks main.c:5 size is gone
+== store.c: change only the code in a function
+- int store_load(struct store *store, const char *id) { return 0; }
++ int store_load(struct store *store, const char *id) { return 1; }
+breaks nothing

@@ -1,0 +1,138 @@
+-- store.ts --
+export interface Options {
+    name: string;
+    limit?: number;
+}
+export interface Store {
+    load(id: string): string;
+}
+export type Mode = "fast" | "slow";
+export class Files implements Store {
+    root = "";
+    size = 0;
+    constructor(root: string) { this.root = root; }
+    load(id: string) { return id; }
+    static open(path: string) { return new Files(path); }
+}
+export function save(id: string, text: string) { return id + text; }
+export function open(options: Options) { return options.name; }
+export function count(items: string[]): number { return items.length; }
+export const LIMIT = 10;
+export default function start(id: string) {}
+-- index.ts --
+export { save, LIMIT as MAX } from "./store";
+export * from "./store";
+-- main.ts --
+import start, { Files, open, save, count, type Options, type Mode } from "./store";
+const files = new Files("/tmp");
+files.load("a");
+files.size.toFixed();
+save("a", "b");
+open({ name: "a" });
+const options: Options = { name: "a" };
+const mode: Mode = "fast";
+Files.open("a");
+const lazy = [save];
+count(["a"]).toFixed();
+start("a");
+open({ ...options });
+-- memory.ts --
+import type { Store } from "./store";
+export class Memory implements Store {
+    load(id: string) { return id; }
+}
+-- through.ts --
+import { save, MAX } from "./index";
+import * as store from "./store";
+save("a", "b");
+store.save("a", "b");
+store.LIMIT.toFixed(MAX);
+-- loose.js --
+import { save } from "./store";
+save("a", "b");
+== store.ts: rename a function
+- export function save(id: string, text: string) { return id + text; }
++ export function write(id: string, text: string) { return id + text; }
+breaks index.ts:1 save is gone, main.ts:1 save is gone, main.ts:5 save is gone, main.ts:10 save is gone, through.ts:4 save is gone, loose.js:1 save is gone, loose.js:2 save is gone
+== store.ts: change only the code in a function
+- export function save(id: string, text: string) { return id + text; }
++ export function save(id: string, text: string) { return text + id; }
+breaks nothing
+== store.ts: rename a method
+-     load(id: string) { return id; }
++     read(id: string) { return id; }
+breaks main.ts:3 load is gone
+== store.ts: remove a field
+-     size = 0;
+breaks main.ts:4 size is gone
+== store.ts: remove a constant that another file passes on
+- export const LIMIT = 10;
+breaks index.ts:1 LIMIT is gone, through.ts:5 LIMIT is gone
+== store.ts: no longer export a function
+- export function count(items: string[]): number { return items.length; }
++ function count(items: string[]): number { return items.length; }
+breaks main.ts:1 count is hidden, main.ts:11 count is hidden
+== store.ts: make a method private
+-     static open(path: string) { return new Files(path); }
++     private static open(path: string) { return new Files(path); }
+breaks main.ts:9 open is hidden
+== store.ts: another required parameter
+- export function save(id: string, text: string) { return id + text; }
++ export function save(id: string, text: string, mode: Mode) { return id + text + mode; }
+breaks main.ts:5 needs `mode`, through.ts:3 needs `mode`, through.ts:4 needs `mode`, loose.js:2 needs `mode`
+== store.ts: another optional parameter
+- export function save(id: string, text: string) { return id + text; }
++ export function save(id: string, text: string, mode?: Mode) { return id + text + mode; }
+breaks nothing
+== store.ts: one parameter less
+- export function save(id: string, text: string) { return id + text; }
++ export function save(id: string) { return id; }
+breaks main.ts:5 takes at most 1 argument, through.ts:3 takes at most 1 argument, through.ts:4 takes at most 1 argument
+== store.ts: rename a parameter
+- export function save(id: string, text: string) { return id + text; }
++ export function save(key: string, text: string) { return key + text; }
+breaks nothing
+== store.ts: swap parameters
+- export function save(id: string, text: string) { return id + text; }
++ export function save(text: string, id: string) { return id + text; }
+breaks main.ts:5 takes `text` where it took `id`, through.ts:3 takes `text` where it took `id`, through.ts:4 takes `text` where it took `id`, loose.js:2 takes `text` where it took `id`
+== store.ts: another kind of argument
+- export function count(items: string[]): number { return items.length; }
++ export function count(items: number): number { return items; }
+breaks main.ts:11 takes number for `items`, not a list
+== store.ts: another constructor
+-     constructor(root: string) { this.root = root; }
++     constructor(root: string, size: number) { this.root = root; this.size = size; }
+breaks main.ts:2 needs `size`
+== store.ts: a function becomes async
+- export function count(items: string[]): number { return items.length; }
++ export async function count(items: string[]): Promise<number> { return items.length; }
+breaks main.ts:11 has to be awaited
+== store.ts: another required field
+-     limit?: number;
++     limit: number;
+breaks main.ts:6 needs `limit` in its argument, main.ts:7 lacks `limit`
+== store.ts: another optional field
+-     limit?: number;
++     limit?: number; path?: string;
+breaks nothing
+== store.ts: an interface asks for more
+-     load(id: string): string;
++     load(id: string): string; close(): void;
+breaks memory.ts:2 `Memory` lacks `close`
+== store.ts: an interface has something optional
+-     load(id: string): string;
++     load(id: string): string; close?(): void;
+breaks nothing
+== store.ts: the default export goes
+- export default function start(id: string) {}
++ export function start(id: string) {}
+breaks main.ts:1 default is gone, main.ts:12 default is gone
+== store.ts: move a function to another place in the file
+- export const LIMIT = 10;
++ export const LIMIT: number = 5 + 5;
+breaks nothing
+== store.ts: code that does not parse yet
+- export function save(id: string, text: string) { return id + text; }
++ export function save(id: string, text: string { return id + text; }
+breaks nothing

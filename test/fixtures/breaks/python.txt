@@ -1,0 +1,130 @@
+-- shop/__init__.py --
+from .store import Store, load, LIMIT
+from .lazy import maybe
+-- shop/lazy.py --
+def maybe(): pass
+def __getattr__(name): return name
+-- shop/store.py --
+from json import dumps
+
+LIMIT = 10
+
+class Base:
+    def close(self): pass
+
+class Store(Base):
+    kind = "file"
+    def __init__(self, path, mode="r"):
+        self.path = path
+        self.size = 0
+    def load(self, key, *, strict=False): return key
+    @staticmethod
+    def open(path): return Store(path)
+    @property
+    def name(self): return self.path
+
+class Outside(Exception):
+    def show(self): pass
+
+def load(store, key, default=None): return store.load(key)
+def copy(source, target): pass
+def each(*names, **rest): pass
+-- shop/main.py --
+from shop import load
+from shop.store import Store, Outside, copy, each, LIMIT
+from . import store as module
+from shop.lazy import anything
+
+store = Store("a", mode="w")
+store.load("k", strict=True)
+store.close()
+print(store.size, store.kind, store.name)
+load(store, "a", default=1)
+copy("a", target="b")
+module.copy("a", "b")
+Store.open("a")
+each(1, 2, a=3)
+Outside().show()
+copy(*["a", "b"])
+print(LIMIT)
+-- shop/child.py --
+from shop.store import Store
+try:
+    from shop.store import copy
+except ImportError:
+    copy = None
+
+class Child(Store):
+    def run(self):
+        self.load("a")
+        self.size += 1
+        self.other()
+== shop/store.py: rename a function
+- def copy(source, target): pass
++ def clone(source, target): pass
+breaks shop/main.py:2 copy is gone, shop/main.py:11 copy is gone, shop/main.py:12 copy is gone, shop/main.py:16 copy is gone
+== shop/store.py: rename a function that the package passes on
+- def load(store, key, default=None): return store.load(key)
++ def read(store, key, default=None): return store.load(key)
+breaks shop/__init__.py:1 load is gone
+== shop/store.py: change only the code in a function
+- def copy(source, target): pass
++ def copy(source, target): return source
+breaks nothing
+== shop/store.py: rename a method
+-     def load(self, key, *, strict=False): return key
++     def read(self, key, *, strict=False): return key
+breaks shop/main.py:7 load is gone, shop/child.py:9 load is gone
+== shop/store.py: a method goes that a class from outside can have
+-     def show(self): pass
++     def look(self): pass
+breaks nothing
+== shop/store.py: a method moves to a parent
+-     kind = "file"
+-     def __init__(self, path, mode="r"):
++     def __init__(self, path, mode="r"):
+breaks shop/main.py:9 kind is gone
+== shop/store.py: a field goes
+-         self.size = 0
++         self.length = 0
+breaks shop/main.py:9 size is gone, shop/child.py:10 size is gone
+== shop/store.py: a constant goes
+- LIMIT = 10
++ MOST = 10
+breaks shop/__init__.py:1 LIMIT is gone, shop/main.py:2 LIMIT is gone, shop/main.py:17 LIMIT is gone
+== shop/store.py: another required parameter
+- def copy(source, target): pass
++ def copy(source, target, mode): pass
+breaks shop/main.py:11 needs `mode`, shop/main.py:12 needs `mode`
+== shop/store.py: another optional parameter
+- def copy(source, target): pass
++ def copy(source, target, mode=None): pass
+breaks nothing
+== shop/store.py: rename a parameter
+- def copy(source, target): pass
++ def copy(source, to): pass
+breaks shop/main.py:11 has no parameter `target`
+== shop/store.py: swap parameters
+- def copy(source, target): pass
++ def copy(target, source): pass
+breaks shop/main.py:12 takes `target` where it took `source`, shop/main.py:11 needs `source`
+== shop/store.py: a parameter only by name
+- def load(store, key, default=None): return store.load(key)
++ def load(store, *, key, default=None): return store.load(key)
+breaks shop/main.py:10 takes at most 1 argument
+== shop/store.py: another constructor
+-     def __init__(self, path, mode="r"):
++     def __init__(self, path):
+breaks shop/main.py:6 has no parameter `mode`
+== shop/store.py: a static method takes more
+-     def open(path): return Store(path)
++     def open(path, mode): return Store(path, mode)
+breaks shop/main.py:13 needs `mode`
+== shop/store.py: a function becomes async
+- def copy(source, target): pass
++ async def copy(source, target): pass
+breaks shop/main.py:11 has to be awaited, shop/main.py:12 has to be awaited, shop/main.py:16 has to be awaited
+== shop/lazy.py: a module that answers for any name
+- def maybe(): pass
++ def other(): pass
+breaks nothing
