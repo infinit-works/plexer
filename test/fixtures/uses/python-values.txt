@@ -252,6 +252,32 @@ def tried(o):
     for _ in o: pet = pet.kin()
     pet.run()    # -> Dog.run
 
+def failed(o):
+    pet = None
+    try:
+        pet = Dog()    # -> Dog
+        if o: return pet.run()    # -> Dog.run
+        return pet
+    except KeyError:
+        if pet is not None: pet.speak()    # -> Dog.speak
+        raise
+    finally: pet.run()    # -> Dog.run
+
+def looped(all):
+    last = best = None
+    while last is None or not last.run(): last = Dog()    # -> Dog, Dog.run
+    for one in all:
+        if best is not None: best.speak()    # -> Dog.speak
+        if one:
+            best = Cat()    # -> Cat
+            break
+        elif all: pass
+        else:
+            best = Animal()    # -> Animal
+            return best
+        best = Dog()    # -> Dog
+    best.speak()    # -> Cat.speak, Dog.speak
+
 def again(all):
     last = None
     for one in all:

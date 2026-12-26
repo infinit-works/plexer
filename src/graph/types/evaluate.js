@@ -326,12 +326,13 @@ export class Evaluator {
         return this.hasParameter(value) ? { ...value, args: value.args.map((arg) => this.substitute(arg, { owner, receiver, called })) } : value;
     }
 
-    /** What a definition holds: the value of a variable, or the result of a property. */
-    held(value, depth = 0) {
+    /** What a definition holds: the value of a variable, or the result of a property. That can be another variable, also one `before` it. */
+    held(value, before = []) {
+        if (value?.anyOf && before.length) return this.each(value, (one) => this.held(one, before));
         if (!value?.node || value.isInstance || value.node.kind === "file" || isClass(value.node)) return value;
-        const facts = depth < MAX_ALIAS_STEPS ? this.facts(value.node) : null;
+        const facts = before.length < MAX_ALIAS_STEPS && !before.includes(value.node) ? this.facts(value.node) : null;
         const held = facts ? reshaped(this.substitute(this.evaluate(facts.file, facts.type), value), { isConst: value.receiver?.isConst }) : null;
-        return FUNCTION_KINDS.has(held?.node?.kind) ? held : this.held(held, depth + 1); // A variable can hold the value of another one.
+        return FUNCTION_KINDS.has(held?.node?.kind) ? held : this.held(held, [...before, value.node]);
     }
 
     /** Replaces a type by the type it is another name for. */

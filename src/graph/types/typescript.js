@@ -1,6 +1,6 @@
 /** How TypeScript and JavaScript name, type and call things. */
 import { USE } from "./collect.js";
-import { field, inner, named, positionOf, returnedIn } from "./nodes.js";
+import { exitOf, field, inner, named, positionOf, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, mapped } from "./outside.js";
 
 const FUNCTIONS = ["function_declaration", "generator_function_declaration", "method_definition", "arrow_function", "function_expression", "generator_function", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"];
@@ -79,13 +79,11 @@ function narrow(condition, holds, place, declare) {
     if (place) for (const [name, value] of tested(condition, holds)) declare.narrow(name.text, value, place);
 }
 
-const leaves = (node) => /^(?:return|throw|break|continue)_statement$/.test(node?.type) || (node?.type === "statement_block" && leaves(node.namedChildren.at(-1)));
-
 /** An `if`, also without an `else` when the code after it is only reached without its body, or `x ? y : z`. */
 function declareTest(node, declare) {
     const condition = field(node, "condition"), body = field(node, "consequence");
     narrow(condition, true, body, declare);
-    narrow(condition, false, field(node, "alternative") ?? (leaves(body) ? { startIndex: node.endIndex, endIndex: node.parent.endIndex } : null), declare);
+    narrow(condition, false, field(node, "alternative") ?? (exitOf(body) ? { startIndex: node.endIndex, endIndex: node.parent.endIndex } : null), declare);
 }
 
 /** Whether `import("./a")` is a value and no type, as in `import("./a").User`. */

@@ -90,7 +90,7 @@
  *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its path is.
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
-import { part } from "./nodes.js";
+import { exitOf, part } from "./nodes.js";
 import { NO_CALL, Terms } from "./terms.js";
 
 export const USE = Object.freeze({ CALL: 1, MEMBER: 2, TYPE: 4, EXTENDS: 8, IMPLEMENTS: 16 });
@@ -170,34 +170,47 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
     return null;
 }
 
+const NOWHERE = {};
 const isInside = (position, { startIndex, endIndex }) => startIndex <= position && position < endIndex;
 /** Whether a node is a part of a condition, a loop or a `try` that the code can pass by, or a function, which runs another time. */
 const isBranch = (node) => node.opens?.kind === "function" || /^(?:case_|catch|default_|else|except|rescue|switch_(?:case|default)|when)/.test(node.type)
     || (/^(?:alternative|body|consequence)$/.test(node.fieldName) && /^(?:elsif|for|if|try|unless|while)/.test(node.parent.type));
 
-const isLooped = (node, scope) => Boolean(node) && node.opens !== scope && (/^(?:do_|for|until|while)/.test(node.type) || isLooped(node.parent, scope));
+/** What a `break` and a `continue` end. */
+const ENDS = { break: /^(?:case_|default|do_|for|switch_|until|while)/, continue: /^(?:do_|for|until|while)/ };
+
+/** The loops around a binding, within its scope, that can come back to `position`. What a `for` goes through is only read once. */
+function* loopsAround({ node, scope }, position) {
+    for (; node && node.opens !== scope; node = node.parent) {
+        if (ENDS.continue.test(node.type) && isInside(position, node) && !isInside(position, node.childForFieldName("right") ?? NOWHERE)) yield node;
+    }
+}
 
 /**
- * The bindings of a variable whose values can be there at `position`, where `last` is the nearest one before it. Those in a branch around
- * the position or in each branch of an `if` hide what comes before them.
+ * Of the bindings before `position`, or in a loop that ends there, those whose values can still be there. The code of a branch does not
+ * come to the other branches, nor past its `return`, except from a `try` body. A value in each branch of an `if` hides what was before.
  */
-function reaching(last, all, position) {
+function reaching(bindings, position, loop) {
     const found = [], given = new Map();
-    for (const binding of all.slice(0, all.indexOf(last) + 1).slice(-MAX_VALUES).reverse()) {
-        let isSure = true, isReached = true;
-        for (let { node } = binding; node && node.opens !== binding.scope; node = node.parent) {
-            if (!isBranch(node)) continue;
-            if (isInside(position, node)) break;
-            const { parent } = node, others = /^(?:elsif|if|unless)/.test(parent.type) ? parent.childrenForFieldName("alternative") : [], isOther = /^(?:elsif|if|switch|unless)/.test(parent.type) && isInside(position, parent);
-            // Another branch of one `if` only ran before in a loop or an earlier call. What follows a `return` is code outside the function.
-            isReached = node.opens?.kind === "function" || (isReached && !/^(?:raise|return|throw)/.test(node.namedChildren.at(-1)?.type) && (!isOther || binding.start > position || isLooped(parent, binding.scope)));
-            if (isSure && isReached) given.set(parent, (given.get(parent) ?? new Set()).add(node));
-            isSure &&= others.length > 0 && !/^el(?:if|se_if)/.test(others.at(-1).type) && given.get(parent)?.size > others.length;
+    for (const binding of bindings.slice(-MAX_VALUES).reverse()) {
+        let isSure = true, exit;
+        for (let { node } = binding; node && node.parent !== loop && node.opens !== binding.scope; node = node.parent) {
+            const { parent } = node, isAround = isInside(position, node);
+            if (isBranch(node)) {
+                if (isAround) break;
+                const others = /^(?:elsif|if|unless)/.test(parent.type) ? parent.childrenForFieldName("alternative") : [];
+                exit ??= exitOf(node) ?? (/^(?:elsif|if|switch|unless)/.test(parent.type) && isInside(position, parent) && binding.start <= position ? "other" : undefined);
+                if (node.opens?.kind === "function" || (node.fieldName === "body" && /^try/.test(parent.type))) exit = undefined;
+                if (isSure && !exit) given.set(parent, (given.get(parent) ?? new Set()).add(node));
+                isSure &&= others.length > 0 && !/^el(?:if|se_if)/.test(others.at(-1).type) && given.get(parent)?.size > others.length;
+            }
+            if (!isAround && ENDS[exit]?.test(node.type)) exit = undefined;
         }
-        if (isReached) found.unshift(binding);
-        if (isReached && isSure) break;
+        if (exit && !(loop && exit === "continue")) continue;
+        found.unshift(binding);
+        if (isSure) return { found, start: binding.node?.startIndex };
     }
-    return found;
+    return { found };
 }
 
 /** What a language table sees while it declares names: `declare.variable(node.childForFieldName("name"), …)`. */
@@ -255,7 +268,7 @@ class Declare {
         const known = this.collector.lookup(name.text, this.scope, name.startIndex, { isNarrowed: false }), end = name.parent.endIndex;
         for (let test; (test = this.collector.lookup(name.text, this.scope, end))?.isNarrowed;) test.end = end; // What a test said is over.
         if (!known) { this.variable(name, value, { after, isData }); return; }
-        if (known.isTyped || known.suffix !== undefined) return;
+        if (known.isTyped || known.isDefinition) return;
         known.scope.bind(name.text, { ...known, node: name, start: after ? after.endIndex : name.startIndex, value, isData, members: null });
     }
 
@@ -416,6 +429,7 @@ class Collector extends Terms {
         this.names = {};
         this.implementing = [];
         this.placed = [];
+        this.later = new Map();
         this.scopes = [];
         this.declare = new Declare(this);
     }
@@ -652,10 +666,26 @@ class Collector extends Terms {
 
     get namespace() { return this.scopes[0].namespace; }
 
-    /** What a variable holds at a place, where each branch of an `if` can give it another value. */
+    /**
+     * What a variable holds at a place, where each branch of an `if` can give it another value. One from further down in a loop can depend
+     * on this one, so the term gets it at the end.
+     */
     valueOf(name, binding, position, isType) {
         if (!binding.node || binding.isTyped || binding.isNarrowed || binding.suffix !== undefined) return this.bound(binding, isType);
-        return this.any(reaching(binding, binding.scope.names.get(name).filter((one) => !one.isNarrowed), position).map((one) => this.bound(one, isType)));
+        const all = binding.scope.names.get(name).filter((one) => !one.isNarrowed), next = all.indexOf(binding) + 1;
+        const { found, start = -1 } = reaching(all.slice(0, next), position), known = found.map((one) => this.bound(one, isType));
+        const loops = new Set([binding, all[next] ?? NOWHERE].flatMap((one) => [...loopsAround(one, position)]).filter((loop) => start < loop.startIndex));
+        const later = new Set([...loops].flatMap((loop) => reaching(all.filter(({ node }) => isInside(node?.startIndex, loop)), loop.endIndex, loop).found));
+        for (const one of found) later.delete(one);
+        if (!later.size) return this.any(known);
+        const term = this.add(["any", known.filter((one) => one != null), [...later].map((one) => one.start)]);
+        this.later.set(term, later);
+        return term;
+    }
+
+    /** Adds the values from further down in loops. */
+    closeLoops() {
+        for (const [term, later] of this.later) this.list[term] = ["any", [...this.list[term][1], ...[...later].map((one) => this.bound(one))].filter((one) => one != null)];
     }
 
     bound(binding, isType) {
@@ -811,7 +841,7 @@ class Collector extends Terms {
             if (!binding || binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
             if (this.language.isModuleTree && scope.kind === "module" && scope.parent && binding.suffix !== undefined) keep(of(suffix).fields ??= {}, name, this.def(binding.suffix));
             if (binding.isDefinition) continue;
-            const term = binding.suffix === undefined ? this.valueOf(name, binding, Infinity) : this.ask(binding.value, this);
+            const isVariable = binding.suffix === undefined, term = isVariable ? this.valueOf(name, binding, Infinity) : this.any(reaching(bindings, Infinity).found.map(({ value }) => this.ask(value, this)));
             if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
             else if (term != null) keep(of(suffix).fields ??= {}, space + name, term);
         }
@@ -932,6 +962,7 @@ function collectTypes(root, collector) {
     const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();
     for (const [, parent, line, relation] of parents) if (relation) (uses[""] ??= []).unshift(line, relation, parent);
     const [stars, globalStars, shared] = [collector.stars, collector.globalStars, collector.shared].map((values) => values.map((value) => collector.ask(value, collector)).filter((term) => term != null));
+    collector.closeLoops();
     return {
         terms: collector.list, defs, uses,
         ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(globalStars.length ? { globalStars } : {}), ...(shared.length ? { shared } : {}),
