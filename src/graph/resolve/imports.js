@@ -278,41 +278,21 @@ function resolveJavaImport(spec, filesBySuffix) {
     return probe(spec) ?? (dot > 0 ? probe(spec.slice(0, dot)) : null) ?? spec;
 }
 
-function resolveCInclude(spec, file, byId, bySuffix, cIncludeDirs = null) {
-    const relJoin = posix.normalize(posix.join(posix.dirname(fastPosix(file)), spec));
-    if (byId.has(relJoin)) return relJoin;
+function resolveCInclude(spec, file, byId, bySuffix, includeDirs) {
     const cleaned = spec.replace(/^\.?\//, "");
-    if (byId.has(cleaned)) return cleaned;
-    for (const incDir of cIncludeDirs ?? []) {
-        const cand = incDir && incDir !== "." ? `${incDir}/${cleaned}` : cleaned;
-        if (byId.has(cand)) return cand;
-    }
-    const hits = bySuffix.get(cleaned);
-    if (hits?.length === 1) return hits[0];
-    const incHits = hits?.filter((h) => h.startsWith("include/") || h.includes("/include/")) ?? [];
-    return incHits.length === 1 ? incHits[0] : spec;
+    const found = [posix.dirname(fastPosix(file)), "", ...includeDirs].map((dir) => posix.join(dir, spec)).find((path) => byId.has(path));
+    const hits = bySuffix.get(cleaned) ?? [], [only, other] = hits.length > 1 ? hits.filter((hit) => `/${hit}`.includes("/include/")) : hits;
+    return found ?? (only && !other ? only : spec);
 }
 
 const TF_EXT_RE = /\.(?:tf|tfvars|hcl)$/i;
 
+/** A Swift module is a folder of files. Its first file stands for it. */
 function resolveSwiftImport(spec, resIdx, swiftTargets) {
-    const modName = spec.split(".")[0], targetDir = swiftTargets?.get?.(modName);
-    if (targetDir) {
-        const files = (resIdx.filesByDir.get(targetDir) ?? []).filter((f) => SWIFT_EXT.test(f));
-        if (files.length) return files.sort(compareUtf16)[0];
-        for (const [d, list] of resIdx.filesByDir) {
-            if (!pathUnderPrefix(d, targetDir)) continue;
-            const sw = list.filter((f) => SWIFT_EXT.test(f));
-            if (sw.length) return sw.sort(compareUtf16)[0];
-        }
-    }
-    for (const [d, list] of resIdx.filesByDir) {
-        if (d !== `Sources/${modName}` && !d.endsWith(`/Sources/${modName}`)) continue;
-        const sw = list.filter((f) => SWIFT_EXT.test(f));
-        if (sw.length) return sw.sort(compareUtf16)[0];
-    }
-    const cand = resIdx.breadthFilesBySuffix.get(`${modName}.swift`);
-    return cand?.length === 1 ? cand[0] : spec;
+    const [name] = spec.split("."), target = swiftTargets?.get(name);
+    const first = (isModule) => [...resIdx.filesByDir].flatMap(([dir, files]) => (isModule(dir) ? files.filter((file) => SWIFT_EXT.test(file)) : [])).sort(compareUtf16)[0];
+    return (target ? first((dir) => dir === target) ?? first((dir) => pathUnderPrefix(dir, target)) : null)
+        ?? first((dir) => `/${dir}`.endsWith(`/Sources/${name}`)) ?? pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${name}.swift`]) ?? spec;
 }
 
 const resolveScala = (spec, resIdx) => {
@@ -344,32 +324,18 @@ const BREADTH_SUFFIX_RESOLVERS = {
         return uniq.length === 1 ? uniq[0] : null;
     },
     ".lua": (spec, resIdx) => {
-        const s = spec.replace(/\./g, "/");
-        for (const suf of [`${s}.lua`, `${s}/init.lua`, `lua/${s}.lua`]) {
-            if (resIdx.byId.has(suf)) return suf;
-            const hits = resIdx.breadthFilesBySuffix.get(suf);
-            if (hits?.length === 1) return hits[0];
-        }
-        return null;
+        const s = spec.replace(/\./g, "/"), paths = [`${s}.lua`, `${s}/init.lua`, `lua/${s}.lua`];
+        return paths.find((path) => resIdx.byId.has(path)) ?? pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, paths);
     },
     ".rb": (spec, resIdx) => {
         const z = spec.includes("::") ? spec.split("::").map(camelToSnakePath).join("/") : spec;
         return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [spec.endsWith(".rb") ? spec : `${spec}.rb`, `lib/${z}.rb`, `${z}.rb`]);
     },
     ".cs": (spec, resIdx) => {
-        const ns = resIdx.csNamespaceFiles?.get(spec);
-        if (ns?.length) return ns.length === 1 ? ns[0] : [...ns].sort(compareUtf16)[0];
-        const mods = (resIdx.globalName.get(spec) ?? []).filter((n) => n.path.endsWith(".cs") && (n.kind === "module" || n.kind === "class"));
-        if (mods.length === 1) return mods[0].path;
-        if (mods.length > 1) return null;
-        const s = spec.replace(/\./g, "/");
-        const dirMatches = [];
-        for (const [d, list] of resIdx.filesByDir) {
-            if (d === s || d.endsWith(`/${s}`)) for (const x of list) if (x.endsWith(".cs")) dirMatches.push(x);
-        }
-        if (dirMatches.length === 1) return dirMatches[0];
-        if (dirMatches.length > 1) return null;
-        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${s}.cs`]);
+        const files = resIdx.csNamespaceFiles.get(spec), path = spec.replace(/\./g, "/");
+        if (files) return [...files].sort(compareUtf16)[0];
+        const inFolder = [...resIdx.filesByDir].flatMap(([dir, all]) => (`/${dir}`.endsWith(`/${path}`) ? all.filter((file) => file.endsWith(".cs")) : []));
+        return inFolder.length > 1 ? null : inFolder[0] ?? pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${path}.cs`]);
     },
     ".ex": resolveElixir, ".exs": resolveElixir,
     ".ml": resolveOcaml, ".mli": resolveOcaml,
@@ -377,10 +343,9 @@ const BREADTH_SUFFIX_RESOLVERS = {
     ".sol": (spec, resIdx, opts) => {
         for (const rm of opts?.foundryRemappings ?? []) {
             if (!spec.startsWith(rm.prefix)) continue;
-            const mapped = `${rm.target.replace(/\/$/, "")}/${spec.slice(rm.prefix.length)}`;
-            if (resIdx.byId.has(mapped)) return mapped;
-            const hits = resIdx.breadthFilesBySuffix.get(mapped);
-            if (hits?.length === 1) return hits[0];
+            const mapped = posix.join(rm.target, spec.slice(rm.prefix.length));
+            const hit = resIdx.byId.has(mapped) ? mapped : pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [mapped]);
+            if (hit) return hit;
         }
         return null;
     },
@@ -422,39 +387,32 @@ function resolvePhpUse(spec, file, byId, bySuffix, composerPsr4) {
     for (const entry of composerPsr4 ?? []) {
         if (!spec.startsWith(entry.prefix)) continue;
         const rest = spec.slice(entry.prefix.length).replace(/\\/g, "/");
-        const cand = entry.dir && entry.dir !== "." ? `${entry.dir.replace(/\/$/, "")}/${rest}.php` : `${rest}.php`;
+        const cand = posix.join(entry.dir ?? "", `${rest}.php`);
         if (byId.has(cand)) return cand;
     }
     const parts = spec.split("\\").filter(Boolean);
-    for (let i = 0; i < parts.length; i++) {
-        const hits = bySuffix.get(`${parts.slice(i).join("/")}.php`);
-        if (hits?.length === 1) return hits[0];
-        if (hits?.length > 1) break;
-    }
-    return spec;
+    const hits = parts.map((_, i) => bySuffix.get(`${parts.slice(i).join("/")}.php`)).find(Boolean);
+    return hits?.length === 1 ? hits[0] : spec;
 }
 
-function rustModuleDirForFile(fpath, crateRootFiles = null) {
-    const dir = posix.dirname(fpath) === "." ? "" : posix.dirname(fpath), base = posix.basename(fpath);
-    if (base === "mod.rs" || base === "lib.rs" || base === "main.rs" || crateRootFiles?.has?.(fpath) ||
-        /^(?:.*\/)?(?:src\/bin|examples|tests)\/[^/]+\.rs$/.test(fpath)) return dir;
-    const stem = base.replace(/\.rs$/i, "");
-    return dir ? `${dir}/${stem}` : stem;
+/** The folder of the modules that a Rust file declares. The root of a crate and `mod.rs` have them beside themselves. */
+function rustModuleDirForFile(path, crateRootFiles) {
+    const dir = posix.dirname(path), isRoot = /(?:^|\/)(?:mod|lib|main)\.rs$|(?:^|\/)(?:src\/bin|examples|tests)\/[^/]+\.rs$/.test(path) || crateRootFiles.has(path);
+    return under(dir, isRoot ? "" : posix.basename(path, ".rs"));
 }
 
-function resolveRustModuleCandidates(baseDir, segs, rootFallbackRels, byId) {
-    const candFor = (rel) => (baseDir === "" ? rel : `${baseDir}/${rel}`);
+/** `path` in the folder `dir`, where "" and "." both are the repository itself. */
+function under(dir, path) {
+    const joined = posix.join(dir, path);
+    return joined === "." ? "" : joined;
+}
+
+function resolveRustModuleCandidates(baseDir, segs, rootFiles, byId) {
     for (let k = segs.length; k >= 1; k--) {
-        const modPath = segs.slice(0, k).join("/");
-        const hits = [`${modPath}.rs`, `${modPath}/mod.rs`].map(candFor).filter((c) => byId.has(c));
-        if (hits.length === 1) return hits[0];
-        if (hits.length > 1) return null;
+        const path = under(baseDir, segs.slice(0, k).join("/")), hits = [`${path}.rs`, `${path}/mod.rs`].filter((file) => byId.has(file));
+        if (hits.length) return hits.length === 1 ? hits[0] : null;
     }
-    if (segs.length <= 1 && rootFallbackRels.length) {
-        const hit = rootFallbackRels.find((c) => byId.has(c)); // The library comes before the program.
-        if (hit) return hit;
-    }
-    return null;
+    return segs.length <= 1 ? rootFiles.find((file) => byId.has(file)) ?? null : null; // The library comes before the program.
 }
 
 function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFiles) {
@@ -469,9 +427,7 @@ function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFile
         }
         idx++;
     }
-    const fallbacks = owningRoot !== null && cur === owningRoot
-        ? [cur ? `${cur}/lib.rs` : "lib.rs", cur ? `${cur}/main.rs` : "main.rs"]
-        : cur ? [`${cur}.rs`, `${cur}/mod.rs`] : ["lib.rs", "main.rs", "mod.rs"];
+    const fallbacks = cur === "" || cur === owningRoot ? ["lib.rs", "main.rs", "mod.rs"].map((file) => under(cur, file)) : [`${cur}.rs`, `${cur}/mod.rs`];
     return resolveRustModuleCandidates(cur, parts.slice(idx), fallbacks, byId) ?? fallback;
 }
 
@@ -481,9 +437,8 @@ function resolveRustUse(spec, file, byId, crateRoots, cargoCrates, crateRootFile
     if (/^(?:self|super)(?:\/|$)/.test(normSpec)) return resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFiles);
     const firstSeg = normSpec.split("/")[0];
     if (firstSeg && firstSeg !== "crate" && cargoCrates?.get?.(firstSeg) !== undefined) {
-        const info = cargoCrates.get(firstSeg);
-        const tRoot = typeof info === "string" ? info : info.dir, custom = typeof info === "object" ? info.libFile : null;
-        const wsHit = resolveRustModuleCandidates(tRoot, normSpec.split("/").slice(1), [...(custom ? [custom] : []), tRoot ? `${tRoot}/lib.rs` : "lib.rs", tRoot ? `${tRoot}/main.rs` : "main.rs"], byId);
+        const info = cargoCrates.get(firstSeg), root = info.dir ?? info;
+        const wsHit = resolveRustModuleCandidates(root, normSpec.split("/").slice(1), [info.libFile, under(root, "lib.rs"), under(root, "main.rs")], byId);
         if (wsHit) return wsHit;
     }
     if (firstSeg && firstSeg !== "crate") {
@@ -495,27 +450,14 @@ function resolveRustUse(spec, file, byId, crateRoots, cargoCrates, crateRootFile
     }
     const full = normSpec.replace(/^crate\/?/, ""), fallback = full === "" ? "crate" : `crate::${full.replace(/\//g, "::")}`;
     if (owningRoot === null) return fallback;
-    const custom = crateRootFiles ? [...crateRootFiles].filter((rf) => posix.dirname(rf) === (owningRoot || ".")) : [];
-    const rootFiles = [...new Set([...custom, owningRoot ? `${owningRoot}/lib.rs` : "lib.rs", owningRoot ? `${owningRoot}/main.rs` : "main.rs"])];
+    const rootFiles = [...[...crateRootFiles].filter((path) => under(posix.dirname(path), "") === owningRoot), under(owningRoot, "lib.rs"), under(owningRoot, "main.rs")];
     return resolveRustModuleCandidates(owningRoot, full === "" ? [] : full.split("/"), rootFiles, byId) ?? fallback;
 }
 
+/** The longest module path, or replacement in a `go.mod`, that the import starts with decides. */
 function resolveGoImport(spec, modules, filesByDir) {
-    let best = null;
-    const consider = (hit) => {
-        const matchLen = spec.length - hit.subpath.length;
-        if (!best || matchLen > best.matchLen) best = { ...hit, matchLen };
-    };
-    for (const mod of modules) {
-        if (spec === mod.module || spec.startsWith(`${mod.module}/`)) {
-            consider({ mod, subpath: spec === mod.module ? "" : spec.slice(mod.module.length + 1), baseDir: mod.dir });
-        }
-        for (const rep of mod.replaces ?? []) {
-            if (spec === rep.old || spec.startsWith(`${rep.old}/`)) {
-                consider({ mod, subpath: spec === rep.old ? "" : spec.slice(rep.old.length + 1), baseDir: posix.normalize(posix.join(mod.dir, rep.local)) });
-            }
-        }
-    }
-    const files = best ? filesByDir.get(posix.normalize(posix.join(best.baseDir, best.subpath))) : null;
-    return files?.length ? (files.find((f) => !f.endsWith("_test.go")) ?? files[0]) : spec;
+    const known = modules.flatMap(({ module, dir, replaces = [] }) => [[module, dir], ...replaces.map((one) => [one.old, posix.join(dir, one.local)])]);
+    const [best] = known.filter(([path]) => pathUnderPrefix(spec, path)).sort(([a], [b]) => b.length - a.length);
+    const files = best ? filesByDir.get(posix.join(best[1], spec.slice(best[0].length))) : null;
+    return files?.length ? files.find((file) => !file.endsWith("_test.go")) ?? files[0] : spec;
 }
