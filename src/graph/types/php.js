@@ -206,6 +206,7 @@ export const php = {
     /** A function that the namespace does not have is one of the top level. That does not go for a class. */
     visibleSpaces: (namespace, isType) => (isType || !namespace ? [namespace] : [namespace, ""]),
     isDynamic: true,
+    callMember: "__invoke",
     sharesNames: true,
 
     declare: {

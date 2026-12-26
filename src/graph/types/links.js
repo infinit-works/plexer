@@ -581,6 +581,8 @@ export function linkUses(records, resolution, options, { emit, guess }) {
     function link(value, { path, source, flags, line, parents, file, term }) {
         const node = value?.isInstance ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
         const args = flags >> ARGUMENTS_SHIFT, count = args ? args - 1 : undefined;
+        const inside = isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor)) ? evaluator.callMember(value) : null;
+        if (inside) link(inside, { path, source, flags, line, parents, file, term });
         if (flags & (USE.EXTENDS | USE.IMPLEMENTS)) {
             if (!node || node.id === source) return;
             parents.add(node.id);
@@ -592,8 +594,6 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // Of several overloads that fit, only one is called.
             const confidence = value.isInferred || (count !== undefined && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
-            const inside = isCall && HOLDER_KINDS.has(node.kind) && !value.isAccessor ? evaluator.callMember(value) : null;
-            if (inside) link(inside, { path, source, flags, line, parents, file, term });
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (isCall && flags & USE.MEMBER) {

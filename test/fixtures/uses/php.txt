@@ -435,3 +435,23 @@ class One {
 }
 One::get()->sink()->write(1);    // -> One, One.get, One.sink, Sink.write
 One::old()->sink();    // -> One, One.old, One.sink
+-- src/Shop/Till.php --
+<?php
+namespace App\Shop;
+
+class Till {
+    private $next;
+    public function __construct(callable $next) { $this->next = $next; }
+    public function __invoke(Part $part): Sink {    // -> Part, Sink
+        return $part->go() ? $this($part) : ($this->next)($part);    // -> Part.go, Till.__invoke
+    }
+}
+class Desk {
+    public function __construct(private Till $till) {}    // -> Till
+    public function pay(): void {
+        ($this->till)(new Part())->write(1);    // -> Part, Sink.write, Till.__invoke
+        (new Till('h'))(new Part());    // -> Part, Till, Till.__invoke
+        $till = new Till('h');    // -> Till
+        $till(new Part())->write(1);    // -> Part, Sink.write, Till.__invoke
+    }
+}
