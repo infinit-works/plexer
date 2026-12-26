@@ -266,3 +266,49 @@ def load(name):
         Lazy = Dog    # -> Dog
         return Lazy    # -> Dog
 def later(): return Lazy().speak()    # -> Dog, Dog.speak
+-- pets/kin.py --
+from pets.animals import Cat, Dog
+
+class Den:
+    def shut(self): pass
+class Cave(Den):    # -> Den
+    def shut(self): pass
+    def dig(self): pass
+class Tunnel:
+    def dig(self): pass
+
+class Home:
+    den: Den    # -> Den
+    spare: Den    # -> Den
+    other: Den    # -> Den
+    def __init__(self, dog: Dog):    # -> Dog
+        self.one = self.two = dog
+        self.three = four = Cat()    # -> Cat
+        four.speak()    # -> Cat.speak
+    def go(self):
+        self.one.run()    # -> Dog.run
+        self.two.run()    # -> Dog.run
+        self.three.speak()    # -> Cat.speak
+        self.den.shut()    # -> Cave.shut, Den.shut, Home.den
+
+class Tag:
+    def __init__(self, dog: Dog): self.dog = dog    # -> Dog
+    @property
+    def owner(self) -> Dog: ...    # -> Dog
+    @property
+    def first(self): return self.owner    # -> Tag.owner
+    @property
+    def second(self): return self.first    # -> Tag.first
+    def call(self): return self.second    # -> Tag.second
+    def go(self):
+        self.first.speak()    # -> Dog.speak, Tag.first
+        self.second.speak()    # -> Dog.speak, Tag.second
+        self.call().speak()    # -> Dog.speak, Tag.call
+-- pets/shared.py --
+from pets.animals import Cat, Dog
+last: Dog | None = None    # -> Dog
+def keep():
+    global last    # -> last
+    if not last:    # -> last
+        last = Dog()    # -> Dog
+    return last    # -> last
