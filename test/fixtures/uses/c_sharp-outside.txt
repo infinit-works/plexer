@@ -46,3 +46,91 @@ public class Main
         users.Max(u => u.Count());    // -> User.Count
     }
 }
+-- B.cs --
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using AutoMapper;
+using Microsoft.EntityFrameworkCore;
+using Shop.Tools;
+namespace Shop.Data;
+public class Line { public int Count { get; set; } public void Remove() {} }
+public class Order
+{
+    public int Id { get; set; }
+    public string Customer { get; set; }
+    public decimal Total { get; set; }
+    public List<Line> Lines { get; set; }    // -> Line
+    public void Pay() {}
+    public void Add(int id) {}
+}
+public class Store : DbContext
+{
+    public DbSet<Order> Orders { get; set; }    // -> Order
+    protected override void OnModelCreating(ModelBuilder b)
+    {
+        b.Entity<Order>(e =>    // -> Order
+        {
+            e.HasKey(o => o.Id);    // -> Order.Id
+            e.HasMany(o => o.Lines).WithOne();    // -> Order.Lines
+        });
+        b.Entity<Order>().HasKey(o => o.Id);    // -> Order, Order.Id
+    }
+}
+public class Orders
+{
+    private readonly Store _db;    // -> Store
+    private readonly IMapper _mapper;
+    private readonly IRepository<Order, int> _repo;    // -> Order
+    private readonly Dictionary<string, Order> _cache;    // -> Order
+    private readonly List<Order> _all;    // -> Order
+    public async Task Chains(int id, Result<Order> result)    // -> Order
+    {
+        var a = await _db.Orders.Include(o => o.Lines).AsNoTracking().FirstOrDefaultAsync(o => o.Id == id);    // -> Orders._db, Store.Orders, Order.Lines, Order.Id
+        a.Pay();    // -> Order.Pay
+        (await _db.Orders.AsNoTracking().FirstOrDefaultAsync(o => o.Id == id)).Pay();    // -> Orders._db, Store.Orders, Order.Id, Order.Pay
+        _repo.FirstOrDefault(o => o.Id == 1).Pay();    // -> Orders._repo, Order.Id, Order.Pay
+        (await _repo.GetAsync(1)).Pay();    // -> Orders._repo, Order.Pay
+        _repo.Pay();    // -> Orders._repo
+        result.Data.Add(1);    // -> Order.Add
+    }
+    public void Groups()
+    {
+        _cache.OrderBy(kv => kv.Value.Total).First().Value.Pay();    // -> Orders._cache, Order.Total, Order.Pay
+        _cache.First().Value.Pay();    // -> Orders._cache, Order.Pay
+        _cache.Where(kv => kv.Value.Total > 1).ToList()[0].Value.Pay();    // -> Orders._cache, Order.Total, Order.Pay
+        _cache.Values.First().Pay();    // -> Orders._cache, Order.Pay
+        foreach (var kv in _cache.Where(kv => kv.Value.Total > 1)) kv.Value.Pay();    // -> Orders._cache, Order.Total, Order.Pay
+        _all.GroupBy(x => x.Customer).Select(g => new { g.Key, Sum = g.Sum(y => y.Total) });    // -> Orders._all, Order.Customer, Order.Total
+        _all.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.Sum(y => y.Total));    // -> Orders._all, Order.Id, Order.Total
+        foreach (var g in _all.GroupBy(x => x.Id)) foreach (var o in g) o.Pay();    // -> Orders._all, Order.Id, Order.Pay
+        _all.GroupBy(x => x.Id, x => x.Lines).First().First().Pay();    // -> Orders._all, Order.Id, Order.Lines
+        new LinkedList<Order>().First.Value.Pay();    // -> Order, Order.Pay
+    }
+    public void Added(Order order, PropertyInfo prop)    // -> Order
+    {
+        order.Send(order);    // -> Functions.Send
+        _all.Add(order);    // -> Orders._all
+        prop.GetValue(order);    // -> Functions.GetValue
+        _mapper.Map<Line>(order);    // -> Orders._mapper, Line
+    }
+}
+public class Lines : List<Line>    // -> Line
+{
+    public void Go() => Changed(ChangeAction.Merge, ChangeAction.Remove, 1);
+}
+-- C.cs --
+using AutoMapper;
+namespace Shop.Other;
+public class Unseen { public void Go(IMapper mapper) { mapper.Send(1); } }
+-- D.cs --
+using System;
+namespace Shop.Tools;
+public static class Functions
+{
+    public static TOut Map<TIn, TOut>(this TIn value, Func<TIn, TOut> f) => f(value);
+    public static T Send<T>(this T value, object to) => value;
+    public static object GetValue(this object value, object of) => value;
+    public static void Add<T>(this T value, object to) {}
+}
