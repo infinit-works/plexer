@@ -52,6 +52,8 @@
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
  *   replaces         (node) → what a method can stand for: that of a parent "class", an "interface", or "nothing" but itself. With
  *                    "interface only", a value of the class does not have it.
+ *   replacesByName   whether that goes by the name and the number of parameters alone, as for a trait of Rust. The methods that a type
+ *                    has without an interface then come before the others.
  *   extension        the kind of definitions that add members to the type in their `alias`
  *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null. That can have a function
  *                    `byArgument`, for a call whose first argument decides, or `takes`: what the function gets that is passed to
@@ -86,7 +88,7 @@
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
  *   runsAlone        (path) → whether no other file sees what this one defines, as for a file of tests
  *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
- *   seesMember       (path, other) → whether a file sees the members that another one defines, where it does not see all
+ *   seesMember       (path, node) → whether a file sees a member, where it does not see all
  *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its path is.
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
@@ -524,9 +526,9 @@ class Collector extends Terms {
         const isStatic = this.language.isStatic?.(node);
         if (isStatic) this.placed.push([suffix, "isStatic", isStatic === true ? 1 : isStatic]);
         if (isStatic === null) this.placed.push([suffix, "isAnySide", 1]);
-        if (kind !== "class" || owner === undefined) return;
+        if (kind !== "class") return;
         if (this.language.replaces) this.placed.push([suffix, "replaces", this.language.replaces(node)]);
-        if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
+        if (owner !== undefined && !suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
     }
 
     /** The term of an expression or a type. */

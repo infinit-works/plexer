@@ -579,7 +579,7 @@ export class Evaluator {
 
     memberOutside(held, name, file) {
         const extension = this.index.extension(this, held, name, file);
-        if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called: () => extension }; // `list.Count` is another member than `list.Count()`.
+        if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called: ({ given }, count) => (this.choice.isSurely(extension, given, count) ? extension : null) }; // `list.Count` is another member than `list.Count()`.
         if (extension && !extension.isInferred) return extension;
         return extension === undefined ? this.definedOutside(held, name, file) : this.memberOfArgs(held, name) ?? extension;
     }
@@ -623,7 +623,7 @@ export class Evaluator {
      * one of a parent: `self.debug = True` can call the setter of a parent.
      */
     memberOfClass(type, name, file) {
-        const { isDefined, isStored } = this.index.namesOfMembers(name), isSeen = file?.language.seesMember && (({ path }) => file.language.seesMember(file.path, path));
+        const { isDefined, isStored } = this.index.namesOfMembers(name), isSeen = file?.language.seesMember && ((node) => file.language.seesMember(file.path, node));
         const definition = isDefined || isStored ? this.definitionOf(type, name, isSeen) : null;
         if (definition) return definition;
         const stored = !isStored ? undefined : this.inherited(type, (owner) => {
@@ -737,7 +737,8 @@ export class Evaluator {
 
     homeType(method) {
         const facts = this.facts(method);
-        return facts?.home == null ? null : this.evaluate(facts.file, facts.home);
+        const type = facts?.home == null ? null : this.evaluate(facts.file, facts.home);
+        return facts?.file.language.isModuleTree ? this.unaliased(type) : type;
     }
 
     /** The type arguments that a method gets from the value it is called on, as in `Each<T>(this List<T> all)`. */
@@ -752,9 +753,10 @@ export class Evaluator {
         const known = this.members.get(owner) ?? new Map();
         if (!known.size) this.members.set(owner, known);
         if (!known.has(name)) {
+            const rank = (node) => (this.facts(node).replaces === "interface" ? 2 : Number(FUNCTION_KINDS.has(node.kind)));
             const isConstructor = name === owner.name && this.index.file(owner.path)?.language.hasNamedConstructors;
             const found = this.defined(isConstructor ? [] : [...new Set([...this.withHome(name).get(owner) ?? [], ...this.index.nested(owner, name)])]);
-            known.set(name, found.sort((a, b) => FUNCTION_KINDS.has(a.kind) - FUNCTION_KINDS.has(b.kind)));
+            known.set(name, found.sort((a, b) => rank(a) - rank(b)));
         }
         return known.get(name);
     }
@@ -803,7 +805,12 @@ export class Evaluator {
         return this.accepting(value, count)?.concat(value.overloads?.filter((one) => HOLDER_KINDS.has(one.kind)) ?? []) ?? (isRefused() ? [] : all);
     }
 
-    definitions({ node, owner, receiver, overloads }) { return overloads ?? (receiver ? this.membersOf(owner, node.name) : [...new Set(this.index.parts(node).flatMap((part) => this.index.variants(part)))]); }
+    definitions({ node, owner, receiver, overloads }) {
+        if (overloads) return overloads;
+        const { replacesByName } = this.index.file(node.path).language, isLike = (one) => this.facts(one).replaces === this.facts(node).replaces;
+        if (receiver) return this.membersOf(owner, node.name).filter((one) => !replacesByName || isLike(one));
+        return replacesByName ? [node] : [...new Set(this.index.parts(node).flatMap((part) => this.index.variants(part)))];
+    }
 
     /** The overloads that take `count` arguments, of the class and its parents, or else of another file. */
     accepting(value, count) {
@@ -814,7 +821,7 @@ export class Evaluator {
     candidates(value) {
         const { node, receiver, overloads } = value;
         if (overloads || !receiver) return this.definitions(value);
-        const key = [receiver.node.id, value.owner.node.id, receiver.isInstance, receiver.skipsOwn, node.name].join();
+        const key = [receiver.node.id, value.owner.node.id, receiver.isInstance, receiver.skipsOwn, node.id].join();
         if (!this.known.has(key)) {
             const all = [...this.definitions(value)];
             const isNew = (one) => !all.includes(one) && !this.choice.withParametersOf(one, all.filter(({ kind }) => FUNCTION_KINDS.has(kind))).length;

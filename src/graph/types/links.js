@@ -566,7 +566,7 @@ class Repository {
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);
         const root = file.language.rootModule?.(name);
-        return this.visible(evaluator, file, name, namespace) ?? this.fromStars(evaluator, file, name, undefined, namespace) ?? (root ? this.module(evaluator, file, root) : OUTSIDE);
+        return this.visible(evaluator, file, name, namespace) ?? this.fromStars(evaluator, file, name, undefined, namespace) ?? (root ? this.module(evaluator, file, root) : file.language.rootModule ? outside(name) : OUTSIDE);
     }
 
     /** The file that `crate` or `super` names: the one that a chain of `mod` leads from, or the one above. */
@@ -692,7 +692,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // Without arguments that tell, a name most likely means the function of its own file.
             const targets = !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
             // Of several overloads that fit, only one is called.
-            const isUnclear = targets.length > 1 && (value.overloads || ((count !== undefined || file.language.hasExactArity) && !isClass(node)));
+            const isUnclear = targets.length > 1 && (value.overloads || ((count !== undefined || file.language.hasExactArity || file.language.replacesByName) && !isClass(node)));
             const confidence = isGuess(value, file) || isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;

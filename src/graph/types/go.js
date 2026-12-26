@@ -184,9 +184,9 @@ export const go = {
     /** Files of a package share their names. Those of tests are only visible to tests. */
     isVisible(from, to, index) {
         const { packageName } = index.file(from);
-        return go.seesMember(from, to) && posix.dirname(from) === posix.dirname(to) && (!packageName || packageName === index.file(to).packageName);
+        return go.seesMember(from, { path: to }) && posix.dirname(from) === posix.dirname(to) && (!packageName || packageName === index.file(to).packageName);
     },
-    seesMember: (from, to) => !to.endsWith("_test.go") || from.endsWith("_test.go"),
+    seesMember: (from, { path }) => !path.endsWith("_test.go") || from.endsWith("_test.go"),
 
     /** A program can't be imported, and may be a script beside a package. */
     packageName: (root) => /^(?!main$|.*_test$).+/.exec(child(child(root, "package_clause"), "package_identifier")?.text)?.[0],

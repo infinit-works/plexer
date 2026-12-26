@@ -1,0 +1,113 @@
+-- Cargo.toml --
+[package]
+name = "impls"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+pub mod convert;
+pub mod inherent;
+pub mod outside;
+pub mod values;
+-- src/convert.rs --
+use std::ops::Sub;
+
+pub struct Meter(pub i32);
+pub struct Foot(pub i32);
+pub struct Len;
+impl From<Meter> for Len { fn from(_: Meter) -> Len { Len } }    // -> Meter, Len
+impl From<Foot> for Len { fn from(_: Foot) -> Len { Len } }    // -> Foot, Len
+impl From<String> for Len { fn from(_: String) -> Len { Len } }    // -> Len
+impl From<u8> for Len { fn from(_: u8) -> Len { Len } }    // -> Len
+
+pub fn choose(m: Meter, n: u8) {    // -> Meter
+    Len::from(m);    // -> Len, Len.from
+    Len::from(Foot(1));    // -> Foot, Len, Len.from~2
+    Len::from(String::new());    // -> Len, Len.from~3
+    Len::from(n);    // -> Len, Len.from~4
+}
+
+impl Sub<Meter> for Len { type Output = Len; fn sub(self, _: Meter) -> Len { self } }    // -> Len, Meter
+impl Sub<Len> for Len { type Output = Meter; fn sub(self, _: Len) -> Meter { Meter(1) } }    // -> Len, Meter
+impl Len { fn wide(&self) {} }
+impl Meter { fn deep(&self) {} }
+pub fn less(a: Len, b: Len, m: Meter) {    // -> Len, Meter
+    a.sub(b).deep();    // -> Len.sub~2, Meter.deep
+    a.sub(m).wide();    // -> Len.wide, Len.sub
+}
+
+pub struct Fixed<const N: usize>;
+impl Fixed<1> { fn step(&self) {} pub fn go(&self) { self.step() } }    // -> Fixed.step
+impl Fixed<2> { fn step(&self) {} pub fn go(&self) { self.step() } }    // -> Fixed.step~2
+-- src/inherent.rs --
+pub trait Store { fn len(&self) -> usize; fn clear(&self) { self.len(); } }    // -> Mem.len~2, Disk.len~2, Store.len
+pub struct Mem;
+impl Mem { pub fn len(&self) -> usize { 0 } }
+impl Store for Mem { fn len(&self) -> usize { self.len() } }    // -> Store, Mem.len
+pub struct Disk;
+impl Disk { fn len(&self) -> usize { 0 } }
+impl Store for Disk { fn len(&self) -> usize { self.len() } }    // -> Store, Disk.len
+pub fn use_mem(m: &Mem, s: &dyn Store) -> usize {    // -> Mem, Store
+    s.len();    // -> Disk.len~2, Mem.len~2, Store.len
+    m.len()    // -> Mem.len
+}
+-- src/outside.rs --
+use crate::inherent::{Disk, Mem, Store};
+pub trait Num { fn low(self) -> u8; fn make(i: u8) -> Self; fn both(self) -> u8; }
+impl Num for u32 {    // -> Num
+    fn low(self) -> u8 { 1 }
+    fn make(i: u8) -> Self { 1 }
+    fn both(self) -> u8 { Self::make(1); self.low() }    // -> u32.make, u32.low
+}
+impl Num for u16 {    // -> Num
+    fn low(self) -> u8 { 1 }
+    fn make(i: u8) -> Self { 1 }
+    fn both(self) -> u8 { Self::make(1); self.low() }    // -> u16.make, u16.low
+}
+pub fn low(x: u32, y: u16, d: &Disk) -> u8 {    // -> Disk
+    y.low();    // -> u16.low
+    u32::make(1);    // -> u32.make
+    d.len();    // -> Disk.len~2
+    x.low()    // -> u32.low
+}
+impl From<Disk> for String { fn from(_: Disk) -> String { String::from("disk") } }    // -> Disk
+pub fn text(s: &str, d: Disk) {    // -> Disk
+    String::from(s).len();
+    String::from(d);    // -> String.from
+    d.len();    // -> Disk.len~2
+}
+pub trait Src { fn read(&self) -> Mem; }    // -> Mem
+impl Src for String { fn read(&self) -> Mem { Mem } }    // -> Mem, Src
+impl Src for [u8] { fn read(&self) -> Mem { Mem } }    // -> Mem, Src
+pub fn read(b: &[u8]) { String::from("a").read().len(); b.read().len(); }    // -> String.read, u8.read, Mem.len
+-- src/values.rs --
+pub struct Cap;
+impl Cap { pub fn ops(&self) {} }
+pub struct Fail;
+impl Fail { pub fn kind(&self) -> u8 { 1 } }
+pub struct Rep<T>(T);
+impl<T> Rep<T> {
+    pub fn new(inner: T) -> Rep<T> { Rep(inner) }    // -> Rep
+    pub fn into_inner(self) -> T { self.0 }
+}
+impl std::str::FromStr for Cap { type Err = Fail; fn from_str(_: &str) -> Result<Cap, Fail> { Err(Fail) } }    // -> Cap, Fail
+type Plain = Rep<u8>;    // -> Rep
+impl Plain { pub fn plain(&self) {} }
+fn make<T: Default>() -> T { T::default() }
+fn load() -> Result<Cap, Fail> { Ok(Cap) }    // -> Cap, Fail
+
+pub fn all(s: &str, all: Vec<&str>, p: Plain, r: Rep<u8>) -> usize {    // -> Plain, Rep
+    s.parse::<Cap>().unwrap().ops();    // -> Cap, Cap.ops
+    make::<Cap>().ops();    // -> Cap, Cap.ops, make
+    Rep::new(Cap).into_inner().ops();    // -> Cap, ? Cap.ops, Rep, Rep.into_inner, Rep.new
+    p.plain();    // -> Plain.plain
+    r.plain();    // -> Plain.plain
+    all.iter().map(Meters::from);    // -> Meters, Meters.from, Meters.from~2
+    match load() {    // -> load
+        Err(ref e) if e.kind() == 1 => 1,    // -> Fail.kind
+        Err(e) => e.kind() as usize,    // -> Fail.kind
+        Ok(c) => { c.ops(); 2 }    // -> Cap.ops
+    }
+}
+pub struct Meters;
+impl From<u8> for Meters { fn from(_: u8) -> Meters { Meters } }    // -> Meters
+impl From<u16> for Meters { fn from(_: u16) -> Meters { Meters } }    // -> Meters

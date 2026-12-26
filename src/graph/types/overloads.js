@@ -66,7 +66,7 @@ export class Overloads {
             return Math.min(...conditions?.map((type, i) => (type ? this.fit(type, args[i], language) : FIT.SAME)) ?? [FIT.UNKNOWN]);
         });
         const most = Math.max(...fits);
-        return members.filter((member, i) => fits[i] === most || (fits[i] > FIT.OTHER && FUNCTION_KINDS.has(member.kind)));
+        return members.filter((member, i) => fits[i] === most || (fits[i] > FIT.OTHER_OUTSIDE && FUNCTION_KINDS.has(member.kind)));
     }
 
     /** Whether a function takes these arguments. Its default values can be at another definition of it. */
@@ -151,13 +151,13 @@ export class Overloads {
 
     /** Whether two functions have the same parameters, as one of `SAME`. */
     compare(node, one) {
-        const { evaluator } = this, { file, params = [], labels, isConst } = evaluator.facts(node) ?? {}, { choosesByTypes, countsTypes } = file?.language ?? {}, other = evaluator.facts(one);
+        const { evaluator } = this, { file, params = [], labels, isConst } = evaluator.facts(node) ?? {}, { choosesByTypes, countsTypes, replacesByName } = file?.language ?? {}, other = evaluator.facts(one);
         const hasShape = (other?.params?.length ?? 0) === params.length && String(other?.labels) === String(labels) && other?.isConst === isConst;
         if (!hasShape || (countsTypes && evaluator.sizeOf(one) !== evaluator.sizeOf(node))) return SAME.NO_SHAPE;
         // Whether two types are the same does not depend on what a value of the one can be.
         const language = choosesByTypes && { ...file.language, hasExactTypes: false };
         let same = SAME.YES;
-        for (let i = 0; choosesByTypes && i < params.length; i++) {
+        for (let i = 0; choosesByTypes && !replacesByName && i < params.length; i++) {
             const a = evaluator.evaluate(other.file, other.params[i]), b = evaluator.evaluate(file, params[i]);
             if (a?.reference !== b?.reference) return SAME.NO;
             for (const fit of [this.fit(a, b, language), this.fit(b, a, language)]) {
@@ -173,6 +173,14 @@ export class Overloads {
 
     /** Whether a method adds a member to the type of a value from outside. */
     takesReceiver(method, { name, args }) { return this.fit(this.evaluator.homeType(method), { isOutside: true, name, args }, this.evaluator.facts(method).file.language) > FIT.UNKNOWN; }
+
+    /** Whether a call on a value from outside means a method that the repository adds to its type. In Rust, the type can have others from other traits. */
+    isSurely({ overloads: [node, ...others] }, given, count) {
+        const { index } = this.evaluator, [found, ...more] = this.fitting([node, ...others], { given }, count) ?? [node];
+        if (!index.file(node.path).language.replacesByName) return true;
+        const isOwn = index.named(node.name).some((one) => index.container(one)?.kind === "interface");
+        return isOwn ? more.length < 2 : !more.length && (count === 0 || Boolean(given && this.fitOf(found, null, given) >= FIT.SUBTYPE * count));
+    }
 
     /** A method that can change its receiver is not for one that can't be changed, and comes first for others. */
     fitOfReceiver(node, owner) {
