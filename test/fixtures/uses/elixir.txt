@@ -439,3 +439,46 @@ defmodule Web.BasketTest do
   use ExUnit.Case
   test "size", do: assert Web.Sized.size([]) == 0    # -> lib/web/sized.ex#Web.Sized, lib/web/sized.ex#Web.Sized.size, lib/web/sizes.ex#Web.Sized.size
 end
+-- lib/web/router.ex --
+defmodule Web.Router do
+  use Phoenix.Router
+  import Web.Auth, only: [fetch_user: 2]
+
+  pipeline :browser do
+    plug :accepts, ["html"]
+    plug :fetch_user    # -> Web.Auth.fetch_user
+    plug :secure, mode: :strict    # -> Web.Router.secure
+  end
+
+  scope "/", Web do    # -> Web
+    pipe_through [:browser, :api]
+    get "/users/:id", UserController, :show    # -> Web.UserController, Web.UserController.show
+    resources "/users", UserController, only: [:show]    # -> Web.UserController
+    scope "/admin", Admin do
+      live "/cart", CartLive    # -> Web.Admin.CartLive
+      get "/top", Web.UserController, :show    # -> Web.UserController, Web.UserController.show
+    end
+  end
+
+  def secure(conn, _opts), do: conn
+end
+defmodule Web.Auth do
+  def fetch_user(conn, _opts), do: conn
+end
+defmodule Web.UserController do
+  plug :load when action in [:show]    # -> Web.UserController.load
+  field :load, :string
+  defstruct [:show]
+  def show(conn, _params), do: render(conn, :show)
+  defp load(conn, _opts), do: conn
+end
+defmodule Web.Admin.CartLive do
+end
+-- test/setup_test.exs --
+defmodule Web.SetupTest do
+  use ExUnit.Case
+  setup :make_user    # -> Web.SetupTest.make_user
+  setup [:make_user, :make_cart]    # -> Web.SetupTest.make_cart, Web.SetupTest.make_user
+  defp make_user(_context), do: :ok
+  defp make_cart(_context), do: :ok
+end
