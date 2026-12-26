@@ -119,6 +119,25 @@ test("c: only a definition that a file includes, or the one behind a declaration
     assert.deepEqual(from("src/last.c#last"), []);
 });
 
+test("c++: a type that a header only declares is certain for code that includes its definition", async () => {
+    const files = {
+        "renderer.h": "#include <memory>\nclass Shader;\nclass Pen;\nnamespace gl { class Buffer; struct Page { Pen* pen; }; }\nclass Renderer {\npublic:\n  void draw();\n  void hold(Shader* other) { shader_ = other; }\n  Shader* get() { return shader_; }\n  Shader* shader_;\n  std::unique_ptr<gl::Buffer> buffer_;\n};\n",
+        "shader.h": "class Shader { public: void bind(); };\nnamespace gl { class Buffer { public: void fill(); }; class Pen { public: void draw(); }; }\n",
+        "pen.h": "class Pen { public: void draw(); };\n",
+        "renderer.cpp": "#include \"renderer.h\"\n#include \"shader.h\"\nvoid Renderer::draw() { shader_->bind(); buffer_->fill(); }\nvoid twice(Renderer& one) { one.get()->bind(); }\nvoid either(gl::Page& page) { page.pen->draw(); }\n",
+        "blind.cpp": "#include \"renderer.h\"\nvoid blind(Renderer& one) { one.get()->bind(); }\n",
+    };
+    const root = project(files);
+    await buildGraph(root);
+    const { edges } = readGraphFromSqlite(join(root, "plexer")).graph;
+    const from = (source) => edges.filter((e) => /^(?:calls|references)$/.test(e.relation) && e.source === source && e.target.startsWith("shader.h")).map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
+    assert.deepEqual(from("renderer.cpp#Renderer.draw"), ["Buffer.fill extracted", "Shader.bind extracted"]);
+    assert.deepEqual(from("renderer.cpp#twice"), ["Shader.bind extracted"]);
+    assert.deepEqual(from("renderer.cpp#either"), ["Pen.draw inferred"]);
+    assert.deepEqual(from("blind.cpp#blind"), ["Shader.bind inferred"]);
+    assert.deepEqual(from("renderer.h#Renderer.hold"), ["Shader inferred"]);
+});
+
 test("a value whose type is only a type parameter can be called", async () => {
     const files = {
         "each.cpp": "void done();\nvoid done() {}\ntemplate <class F> void each(F visit) { visit([](auto item) { item.run(); }); done(); }\n",
@@ -228,6 +247,7 @@ test("what a class gets from its parent outside, a symbol in its body and the on
     };
     assert.deepEqual(await confidences("a.rb", "class Order < ActiveRecord::Base\n  def total = 1\nend\ndef run = Order.find(1).total\n"), ["Order extracted", "Order.total inferred"]);
     assert.deepEqual(await confidences("a.rb", "class Order\n  before_save :tidy\n  def tidy = 1\nend\n"), ["Order.tidy inferred"]);
+    assert.deepEqual(await confidences("a.rb", "class NoteMailer < ApplicationMailer\n  def welcome = 1\nend\ndef run = NoteMailer.welcome\n"), ["NoteMailer extracted", "NoteMailer.welcome inferred"]);
     assert.deepEqual(await confidences("a.swift", "extension View { func card() -> some View { self } }\nfunc run() { Text(\"a\").bold().card() }\n"), ["View.card inferred"]);
 });
 

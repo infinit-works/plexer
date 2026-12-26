@@ -78,3 +78,27 @@ void numbers(Sink& sink, bool is) {  // -> Sink
   sink.put(0x1p3);  // -> Sink.put~2
   sink.put(3UL);  // -> Sink.put~3
 }
+-- table.h --
+#pragma once
+struct Row { int id; void run(); static Row make(); };    // -> Row
+class Table {
+    using Cell = Row;    // -> Row
+    typedef Row Old;    // -> Row
+    Cell* find(int i);    // -> Row
+    void take(Cell c, Old o);    // -> Old, Row
+    Cell held;    // -> Row
+    void go();
+    int size;
+};
+-- table.cpp --
+#include "table.h"
+void Row::run() {}
+void Table::go() {
+    Cell c;    // -> Row
+    c.run();    // -> table.cpp#Row.run
+    held.run();    // -> table.cpp#Row.run
+    static_cast<Cell*>(find(1))->run();    // -> Row, Table.find, table.cpp#Row.run
+    Cell::make();    // -> Row, Row.make
+    size = 1;
+}
+struct Wide : Table { void row() { Cell c; c.run(); } };    // -> Row, Table, table.cpp#Row.run

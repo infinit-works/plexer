@@ -12,6 +12,8 @@ const KEYWORDS = new Set([
 const TYPE_ATTRIBUTES = /^(?:spec|type|typep|opaque|callback|macrocallback)$/;
 /** Functions that return their third argument when they find nothing: `Keyword.get(opts, :repo, App.Repo)`. */
 const HAS_DEFAULT = /^(?:Application\.(?:get|compile)_env|(?:Keyword|Map)\.get)$/;
+/** What takes the names of functions. For all others, as in `field :age`, an atom names something new. */
+const TAKES_FUNCTION = /^(?:on_load|pipe_through|plug|setup|setup_all)$/;
 
 const operator = (node) => field(node, "operator")?.text;
 const statements = (block) => named(block).filter((node) => !node.type.endsWith("_block"));
@@ -67,13 +69,10 @@ const textOf = (atom) => atom.text.replace(/^:/, "");
 /** Whether a node is an argument of a call without a module in the body of a module, where a macro can use it later. */
 const isInBody = (node) => calledName(node.parent) && !KEYWORDS.has(calledName(node.parent)) && node.scope.enclosingFunction.kind === "class";
 
-/**
- * The atoms that name functions there: `:show` in `get "/", UserController, :show`, `:load` in `plug :load when …` and both in `setup [:a, :b]`.
- * With a type after it, an atom names something new: `field :age, :integer`.
- */
+/** The atoms that name functions there: `:show` in `get "/", UserController, :show`, `:load` in `plug :load when …` and both in `setup [:a, :b]`. */
 function namedLater(list) {
-    const [first, second] = list.namedChildren.map((node) => (operator(node) === "when" ? field(node, "left") : node)), named = first?.type === "list" ? first.namedChildren : [first];
-    const own = /^(?:atom|alias)$/.test(second?.type) ? [] : named.filter((node) => node?.type === "atom");
+    const [first] = list.namedChildren.map((node) => (operator(node) === "when" ? field(node, "left") : node)), named = first?.type === "list" ? first.namedChildren : [first];
+    const own = TAKES_FUNCTION.test(calledName(list.parent)) ? named.filter((node) => node?.type === "atom") : [];
     return [...own.map((atom) => [null, atom]), ...list.namedChildren.filter((node, i, all) => node.type === "atom" && isModule(all[i - 1])).map((atom) => [atom.previousNamedSibling, atom])];
 }
 
