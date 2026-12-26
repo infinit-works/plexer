@@ -447,8 +447,15 @@ class Collector extends Terms {
         const binding = this.lookup(name, scope, position, { isCall: Boolean(call), isNarrowed }), value = this.meaning(name, binding, scope, isType, Boolean(call));
         if (!this.language.implicitSelf) return value;
         const count = call?.type ? this.language.argumentsOf?.(call).length : !call && this.language.readsNoFunctions ? NO_CALL : undefined;
-        return this.first([...this.implicit(name, scope, binding, position, isType), value], { count, isType });
+        return this.first([...this.implicit(name, scope, binding, position, isType), value, this.outer(name, binding, position, call)], { count, isType });
     }
+
+    /** What the call of a local variable means if its value can't be called, where functions have names of their own. */
+    outer(name, binding, position, call) {
+        return call && this.language.callMember && this.isLocal(binding) ? this.named(name, binding.scope.parent, position, false, call) : null;
+    }
+
+    isLocal(binding) { return Boolean(binding) && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias; }
 
     meaning(name, binding, scope, isType, isCall) {
         // In Rust, a module and an imported function can have the same name.
@@ -672,9 +679,10 @@ class Collector extends Terms {
             const isSend = this.language.sends?.[node.type] && !value, isMember = isSend ? Boolean(this.accessOf(node).of) : node !== name;
             if (!isMember && !value) {
                 const binding = this.lookup(name.text, node.scope, node.startIndex, { isCall: Boolean(this.callOf(node)), isNarrowed: false });
-                if (binding && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias) {
-                    const { callMember } = this.language, call = callMember && this.callOf(node), term = call && this.get(this.of(node), callMember);
-                    if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call), term);
+                if (this.isLocal(binding)) {
+                    const call = this.language.callMember && this.callOf(node), count = call && this.language.argumentsOf(call).length;
+                    const term = call && this.first([this.instance(this.bound(binding)), this.outer(name.text, binding, node.startIndex, call)], { count });
+                    if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call, count), this.calledWith(term, call));
                     continue;
                 }
             }

@@ -579,3 +579,25 @@ fun lists(texts: List<Text>, other: Text) {  // -> Text
 open class Reader { open fun read(text: Text) {}; open fun read(text: String) {} }  // -> Text
 class Loud : Reader() { override fun read(text: Text) {}; override fun read(text: String) {} }  // -> Reader, Text
 fun read(reader: Reader) = reader.read("x")  // -> Loud.read~2, Reader, Reader.read~2
+-- src/app/Names.kt --
+package app
+
+class Meter {
+    private var ticks = 0L
+    fun ticks() = Tick()  // -> Tick
+    val step = 2
+    fun step(size: Int) = Tick()  // -> Tick
+    val listener: (Int) -> Unit = {}
+    fun run(ticks: Long, action: () -> Tick) {  // -> Tick
+        ticks().show()  // -> Meter.ticks~2, Tick.show
+        step(1).show()  // -> Meter.step~2, Tick.show
+        val step = step(step)  // -> Meter.step, Meter.step~2
+        step(3).show()  // -> Meter.step~2, Tick.show
+        action().show()  // -> Tick.show
+        listener(1)  // -> Meter.listener
+    }
+}
+class Tick { fun show() {} }
+fun read(meter: Meter, name: String) = meter.ticks().show()  // -> Meter, Meter.ticks~2, Tick.show
+fun name() = Tick()  // -> Tick
+fun named(name: String) = name().show()  // -> Tick.show, src/app/Names.kt#name

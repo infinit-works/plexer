@@ -385,7 +385,8 @@ export class Evaluator {
 
     /** Whether a member can't be what the call `use` with `count` arguments means. What adds to a type that `has` such a member must surely fit. */
     fitsNot(member, { given }, count, has) {
-        return HOLDER_KINDS.has(member.node.kind) ? !this.isCallable(member) : this.refuses({ ...member, given: given && { ...given, isSure: has?.isResult } }, count);
+        const use = { ...member, given: given && { ...given, isSure: has?.isResult } };
+        return HOLDER_KINDS.has(member.node.kind) ? !this.isCallable(member) && !this.accepting(use, count) : this.refuses(use, count);
     }
 
     /** The type that a function adds a member to. */
@@ -661,11 +662,12 @@ export class Evaluator {
     /** Whether a call with `count` arguments, or a use without a call, can't mean this function or property. */
     refuses(value, count) {
         const { node, isInstance } = value;
-        if (count == null || !node || isInstance) return false;
+        if (count == null || !node) return false;
+        if (isInstance) return count !== NO_CALL && Boolean(this.index.file(node.path).language.callMember) && !this.callMember(value);
         if (count === NO_CALL) return FUNCTION_KINDS.has(node.kind);
         const instead = this.insteadOf(value, count);
         if (instead) return Boolean(instead.isOutside);
-        if (HOLDER_KINDS.has(node.kind)) return Boolean(this.index.file(node.path).language.callMember) && !this.isCallable(value);
+        if (HOLDER_KINDS.has(node.kind)) return Boolean(this.index.file(node.path).language.callMember) && !this.isCallable(value) && !this.accepting(value, count);
         return FUNCTION_KINDS.has(node.kind) && !this.accepting(value, count);
     }
 

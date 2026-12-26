@@ -598,6 +598,9 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             if (inside) link(inside, { path, source, flags, line, parents, file, term });
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
+        } else if (value?.isInstance && isCall) {
+            const inside = evaluator.callMember(value);
+            if (inside) link(inside, { path, source, flags, line, parents, file, term });
         } else if (!value && isCall && flags & USE.MEMBER) {
             const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null, isOpen = evaluator.isOpen(receiver);
             const found = isOpen ? subtypes.overrides({ node: { name }, receiver }, [], count, path) : op === "get" ? [guess(name, path, source)] : [];
