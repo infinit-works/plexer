@@ -3,9 +3,11 @@ import { wordsOfFile } from "../ask/words.js";
 import { contentHash } from "../util/id.js";
 import { readSourceFileUncached } from "../util/read-cache.js";
 import { readAstCasEntry } from "./ast-cas.js";
-import { containerLangOf, extractContainer, warmContainerGrammars } from "./container.js";
-import { extractFile, languageOf, warmDepthGrammars } from "./extract.js";
-import { extractGeneric, genericLangOf, warmGenericGrammars } from "./generic.js";
+import { extractContainer, warmContainerGrammars } from "./container.js";
+import { extractFile } from "./extract.js";
+import { warmDepthGrammars } from "./extract/core.js";
+import { extractGeneric, warmGenericGrammars } from "./generic.js";
+import { containerLangOf, genericLangOf, languageOf } from "./languages.js";
 
 /** Loads what `extractAnyFile` needs for these files. Without it, a file of a language that is not loaded yet has no definitions. */
 export async function warmGrammarsFor(paths, isLuau = false) {

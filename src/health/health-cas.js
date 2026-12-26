@@ -10,7 +10,7 @@ import {
     transformObjectFields,
     writeShardedCasJson,
 } from "../util/cas.js";
-import { isCliOutputPath as matchCliOutputPath, isSidecarPath as matchSidecarPath } from "./ast-slop.js";
+import { isCliOutputPath, isSidecarPath } from "./ast-slop.js";
 
 const HEALTH_CAS_FORMAT_VERSION = 1;
 export const HEALTH_CAS_PATH_SENTINEL = "__PLEXER_HCAS_PATH__";
@@ -32,26 +32,10 @@ const posixRel = (relPath) => (typeof relPath === "string" ? relPath.replace(/\\
 
 const healthCasRelExt = (relPath) => casRelExt(relPath, DOUBLE_DTS_RE);
 
-export function computeHealthCasKey({
-    version, relPath = "", relExt = null, zone = "production", robloxActive = false, isIndexFile = null,
-    isCliOutputPath = null, isSidecarPath = null, contentHash = null, hash = null,
-} = {}) {
-    const ch = contentHash ?? hash;
-    if (!version || !ch) return null;
-    const normRel = posixRel(relPath);
-    const ext = relExt !== null && relExt !== undefined ? String(relExt) : healthCasRelExt(relPath);
-    const indexFlag = isIndexFile !== null && isIndexFile !== undefined
-        ? Boolean(isIndexFile)
-        : INDEX_FILE_RE.test(normRel);
-    const cliFlag = isCliOutputPath !== null && isCliOutputPath !== undefined
-        ? Boolean(isCliOutputPath)
-        : matchCliOutputPath(normRel);
-    const sidecarFlag = isSidecarPath !== null && isSidecarPath !== undefined
-        ? Boolean(isSidecarPath)
-        : matchSidecarPath(normRel);
-    return createHash("sha256")
-        .update(`${version}\0${ext}\0${String(zone || "production")}\0${robloxActive ? "1" : "0"}\0${indexFlag ? "1" : "0"}\0${cliFlag ? "1" : "0"}\0${sidecarFlag ? "1" : "0"}\0${ch}`)
-        .digest("hex");
+export function computeHealthCasKey({ version, relPath = "", relExt = healthCasRelExt(relPath), zone, robloxActive, contentHash }) {
+    if (!version || !contentHash) return null;
+    const rel = posixRel(relPath), flags = [robloxActive, INDEX_FILE_RE.test(rel), isCliOutputPath(rel), isSidecarPath(rel)].map((flag) => (flag ? "1" : "0"));
+    return createHash("sha256").update([version, relExt, zone, ...flags, contentHash].join("\0")).digest("hex");
 }
 
 const canRebasePath = (relPath) => { const p = posixRel(relPath); return p.length > 0 && !p.includes(HEALTH_CAS_PATH_SENTINEL); };
@@ -82,30 +66,15 @@ function rebaseHealthCasPayload(payload, targetRelPath) {
     };
 }
 
-export function readHealthCasEntry({
-    version, relPath, relExt = null, zone = "production", robloxActive = false, isIndexFile = null,
-    isCliOutputPath = null, isSidecarPath = null, contentHash = null, hash = null, casDir = null,
-} = {}) {
-    if (!isHealthCasEnabled() || !canRebasePath(relPath)) return null;
-    const dir = resolveHealthCasDir(casDir);
-    const key = computeHealthCasKey({ version, relPath, relExt, zone, robloxActive, isIndexFile, isCliOutputPath, isSidecarPath, contentHash, hash });
-    if (!dir || !key) return null;
-    return rebaseHealthCasPayload(readShardedCasJson(dir, key), relPath);
+export function readHealthCasEntry({ casDir, ...entry }) {
+    if (!isHealthCasEnabled() || !canRebasePath(entry.relPath)) return null;
+    const dir = resolveHealthCasDir(casDir), key = computeHealthCasKey(entry);
+    return dir && key ? rebaseHealthCasPayload(readShardedCasJson(dir, key), entry.relPath) : null;
 }
 
-export function writeHealthCasEntry({
-    version, relPath, relExt = null, zone = "production", robloxActive = false, isIndexFile = null,
-    isCliOutputPath = null, isSidecarPath = null, contentHash = null, hash = null,
-    findings = undefined, imports = undefined, subblocks = undefined, f = undefined, im = undefined, sb = undefined,
-    casDir = null,
-} = {}) {
-    if (!isHealthCasEnabled() || !canRebasePath(relPath)) return false;
-    const rawFindings = findings !== undefined ? findings : (f !== undefined ? f : []);
-    const rawImports = imports !== undefined ? imports : (im !== undefined ? im : null);
-    const rawSubblocks = subblocks !== undefined ? subblocks : (sb !== undefined ? sb : []);
-    if (!Array.isArray(rawFindings) || !Array.isArray(rawSubblocks)) return false;
-    const dir = resolveHealthCasDir(casDir);
-    const key = computeHealthCasKey({ version, relPath, relExt, zone, robloxActive, isIndexFile, isCliOutputPath, isSidecarPath, contentHash, hash });
+export function writeHealthCasEntry({ findings, imports, subblocks, casDir, ...entry }) {
+    if (!isHealthCasEnabled() || !canRebasePath(entry.relPath)) return false;
+    const dir = resolveHealthCasDir(casDir), key = computeHealthCasKey(entry);
     if (!dir || !key) return false;
-    return writeShardedCasJson(dir, key, () => normalizeHealthCasPayload(relPath, rawFindings, rawImports, rawSubblocks), LIMITS);
+    return writeShardedCasJson(dir, key, () => normalizeHealthCasPayload(entry.relPath, findings, imports, subblocks), LIMITS);
 }

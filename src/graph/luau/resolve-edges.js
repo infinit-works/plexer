@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { getRobloxLoaderFallbacks } from "../adapters.js";
 import { moduleStem } from "../../context/symbol-query.js";
 import { ensureMapSet, GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../../util/id.js";
-import { isDependencyPath, isTestPath, pathUnderPrefix, pushMap } from "../../util/paths.js";
+import { compareUtf16, isDependencyPath, isTestPath, pathUnderPrefix, pushMap } from "../../util/paths.js";
 import { discoverManifestMounts } from "../manifest-mounts.js";
 import { isInitLuau } from "./ast-utils.js";
 import {
@@ -12,10 +12,7 @@ import {
 import { LUAU_PRIMITIVE_TYPES, LUAU_STDLIB_TABLES } from "./normalize.js";
 
 const PRIMITIVE_RETURN_TYPES = new Set([...LUAU_PRIMITIVE_TYPES, "void"]);
-const isPosInt = (v) => typeof v === "number" && Number.isInteger(v) && v > 0;
-const edgeSitesOf = (e) => [...(Array.isArray(e?.sites) ? e.sites.filter(isPosInt) : []), ...(isPosInt(e?.line) ? [e.line] : [])];
 const isTestLuauPath = (p) => isTestPath(String(p || "").replace(/\\/g, "/"));
-const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isDepLuauPath = (p, depPrefixes = []) => { const n = String(p || "").replace(/\\/g, "/"); return isDependencyPath(n) || depPrefixes.some((pf) => pathUnderPrefix(n, pf)); };
 const isLuauNodePath = (p, set) => Boolean(p && (p.endsWith(".luau") || set?.has(p)));
 
@@ -61,7 +58,7 @@ function buildLuauResolutionIndex(nodes, opts, luauFileSet) {
     const barrelRoutes = new Map(), barrelInstancePaths = new Map(), barrelFileSet = new Set(), barrelTableNames = new Set();
     const fileNodes = nodes.filter((n) => n.kind === "file").sort((a, b) => {
         const ar = isInitLuau(a.path) && a.path.split("/").length <= 2 ? 0 : 1, br = isInitLuau(b.path) && b.path.split("/").length <= 2 ? 0 : 1;
-        return ar - br || a.path.length - b.path.length || cmpStr(a.path, b.path);
+        return ar - br || a.path.length - b.path.length || compareUtf16(a.path, b.path);
     });
     for (const n of fileNodes) {
         const isLuau = n.path.endsWith(".luau") || n.luauMode;
@@ -126,7 +123,7 @@ function resolveLuauInstanceRefs(luauRaw, idx, direct, emit) {
         if (e.relation !== "instance_ref" || !e.specifier) continue;
         const rel = stripInst(e.specifier, e.file);
         if (!rel) continue;
-        const sites = edgeSitesOf(e), mapped = matchBarrelInstanceRoute(rel, idx.barrelInstancePaths);
+        const sites = e.line, mapped = matchBarrelInstanceRoute(rel, idx.barrelInstancePaths);
         let candRel = rel;
         if (mapped) {
             candRel = stripInst(mapped.spec, mapped.fromFile) ?? rel;
@@ -150,7 +147,7 @@ function resolveLuauImportsPass(luauRaw, idx, factoryClasses, emit) {
     const direct = new Map();
     const recImp = (from, to) => { if (from && to && from !== to) ensureMapSet(direct, from).add(to); };
     for (const e of luauRaw) {
-        const sites = edgeSitesOf(e);
+        const sites = e.line;
         if (e.relation === "imports" && e.specifier) {
             const target = resolveSpec(e.specifier, e.file, idx);
             if (idx.byId.has(target)) { emit(e.source, target, "imports", "extracted", Boolean(e.typeOnly), sites); recImp(e.file, target); }
@@ -285,7 +282,7 @@ function resolveLuauTypeRefEdge(e, sites, idx, emit) {
 }
 
 function resolveLuauCallOrRefEdge(e, idx, factoryClasses, emit) {
-    const sites = edgeSitesOf(e);
+    const sites = e.line;
     if (e.relation === "references" && e.name) { resolveLuauTypeRefEdge(e, sites, idx, emit); return; }
     if (e.relation !== "calls" || !e.name) return;
     const callKinds = ["function", "method"];
@@ -319,14 +316,9 @@ export function resolveLuauEdges(nodes, rawEdges, addEdge, opts = {}) {
     const luauFileSet = new Set(nodes.filter((n) => n.kind === "file" && (n.path.endsWith(".luau") || n.luauMode)).map((n) => n.path));
     const luauRaw = rawEdges.filter((e) => e.file && (e.file.endsWith(".luau") || luauFileSet.has(e.file)));
     if (!luauRaw.length) return;
-    const idx = buildLuauResolutionIndex(nodes, opts, luauFileSet), factoryClasses = new Map(), pending = new Map();
-    const emit = (source, target, relation, confidence, typeOnly = false, sites = null) => {
-        if (!source || !target || source === target) return;
-        const key = `${source}\0${target}\0${relation}`;
-        let entry = pending.get(key);
-        if (!entry) pending.set(key, (entry = { source, target, relation, confidence, typeOnly: Boolean(typeOnly), sites: new Set() }));
-        else { if (!typeOnly) entry.typeOnly = false; if (confidence === "extracted") entry.confidence = "extracted"; }
-        for (const ln of isPosInt(sites) ? [sites] : (Array.isArray(sites) || sites instanceof Set ? sites : [])) if (isPosInt(ln)) entry.sites.add(ln);
+    const idx = buildLuauResolutionIndex(nodes, opts, luauFileSet), factoryClasses = new Map();
+    const emit = (source, target, relation, confidence, typeOnly, line) => {
+        if (source && target && source !== target) addEdge(source, target, relation, confidence, Boolean(typeOnly), line);
     };
     resolveLuauImportsPass(luauRaw, idx, factoryClasses, emit);
     const emitsByCh = new Map(), listensByCh = new Map();
@@ -339,7 +331,7 @@ export function resolveLuauEdges(nodes, rawEdges, addEdge, opts = {}) {
         if (!listeners?.length) continue;
         const conf = ch.startsWith("@root/") ? "extracted" : "inferred";
         for (const em of emitters) {
-            const sites = edgeSitesOf(em);
+            const sites = em.line;
             for (const ls of listeners) if (em.file !== ls.file || em.source !== ls.source) emit(em.source, ls.source, "references", conf, false, sites);
         }
     }
@@ -349,8 +341,4 @@ export function resolveLuauEdges(nodes, rawEdges, addEdge, opts = {}) {
         if (base && idx.byId.has(base) && base !== fn.path) emit(fn.path, base, "extends", "extracted", false, fn.delegateLine);
     }
     for (const e of luauRaw) resolveLuauCallOrRefEdge(e, idx, factoryClasses, emit);
-    for (const edge of pending.values()) {
-        const sites = edge.sites.size ? [...edge.sites].sort((a, b) => a - b) : undefined;
-        addEdge(edge.source, edge.target, edge.relation, edge.confidence, Boolean(edge.typeOnly), sites);
-    }
 }

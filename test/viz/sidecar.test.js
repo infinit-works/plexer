@@ -645,7 +645,7 @@ async function indexRepo(repoDir) {
 }
 
 describe("Worker 5 — Finding #14 + Q12: AST/CAS path flags & live phantom_dep", () => {
-    it("separates Health CAS keys by isCliOutputPath and isSidecarPath (derived and explicit)", () => {
+    it("separates Health CAS keys by isCliOutputPath and isSidecarPath", () => {
         const base = {
             version: HEALTH_AST_CACHE_VERSION,
             relPath: "src/tool.js",
@@ -661,13 +661,9 @@ describe("Worker 5 — Finding #14 + Q12: AST/CAS path flags & live phantom_dep"
         const kPlain = computeHealthCasKey(base);
         const kCli = computeHealthCasKey({ ...base, relPath: "src/cli/tool.js" });
         const kSidecar = computeHealthCasKey({ ...base, relPath: "sidecars/app/entry.js" });
-        const kExplicitCli = computeHealthCasKey({ ...base, isCliOutputPath: true });
-        const kExplicitSidecar = computeHealthCasKey({ ...base, isSidecarPath: true });
 
         assert.notEqual(kPlain, kCli, "CLI output path must not collide with regular production path");
         assert.notEqual(kPlain, kSidecar, "sidecar path must not collide with regular production path");
-        assert.equal(kCli, kExplicitCli, "explicit isCliOutputPath override must match derived CLI path key");
-        assert.equal(kSidecar, kExplicitSidecar, "explicit isSidecarPath override must match derived sidecar path key");
 
         withTempDir("plexer-cas-flags-", (tmp) => {
             const casDir = join(tmp, "cas");

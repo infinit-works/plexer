@@ -11,27 +11,23 @@ export const DEPTH_EXTENSIONS = [
 ];
 
 export const GENERIC_LANGS = [
-    { name: "rust", exts: [".rs"], wasm: "rust" },
-    { name: "c", exts: [".c", ".h"], wasm: "c" },
-    { name: "cpp", exts: [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h++", ".c++", ".inl", ".ipp", ".tpp", ".ixx"], wasm: "cpp" },
-    { name: "ruby", exts: [".rb"], wasm: "ruby" }, { name: "c_sharp", exts: [".cs"], wasm: "c_sharp" },
-    { name: "scala", exts: [".scala", ".sc"], wasm: "scala" }, { name: "elixir", exts: [".ex", ".exs"], wasm: "elixir" },
-    { name: "solidity", exts: [".sol"], wasm: "solidity" }, { name: "ocaml", exts: [".ml"], wasm: "ocaml" },
-    { name: "ocaml_interface", exts: [".mli"], wasm: "ocaml_interface" }, { name: "zig", exts: [".zig"], wasm: "zig" },
-    { name: "dart", exts: [".dart"], wasm: "dart" }, { name: "clojure", exts: [".clj", ".cljs", ".cljc", ".bb"], wasm: "clojure" },
-    { name: "nix", exts: [".nix"], wasm: "nix" }, { name: "lua", exts: [".lua"], wasm: "lua" },
-    { name: "luau", exts: [".luau"], wasm: "luau" }, { name: "bash", exts: [".sh", ".bash", ".zsh"], wasm: "bash" },
-    { name: "sql", exts: [".sql"], wasm: "sql" }, { name: "hcl", exts: [".tf", ".tfvars", ".hcl"], wasm: "hcl" },
-    { name: "proto", exts: [".proto"], wasm: "proto" }, { name: "graphql", exts: [".graphql", ".gql"], wasm: "graphql" },
-    { name: "objc", exts: [".m", ".mm"], wasm: "objc" }, { name: "haskell", exts: [".hs"], wasm: "haskell" },
-    { name: "gleam", exts: [".gleam"], wasm: "gleam" }, { name: "cuda", exts: [".cu", ".cuh"], wasm: "cuda" },
+    { name: "rust", exts: [".rs"] },
+    { name: "c", exts: [".c", ".h"] },
+    { name: "cpp", exts: [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h++", ".c++", ".inl", ".ipp", ".tpp", ".ixx"] },
+    { name: "ruby", exts: [".rb"] }, { name: "c_sharp", exts: [".cs"] },
+    { name: "scala", exts: [".scala", ".sc"] }, { name: "elixir", exts: [".ex", ".exs"] },
+    { name: "solidity", exts: [".sol"] }, { name: "ocaml", exts: [".ml"] },
+    { name: "ocaml_interface", exts: [".mli"] }, { name: "zig", exts: [".zig"] },
+    { name: "dart", exts: [".dart"] }, { name: "clojure", exts: [".clj", ".cljs", ".cljc", ".bb"] },
+    { name: "nix", exts: [".nix"] }, { name: "lua", exts: [".lua"] },
+    { name: "luau", exts: [".luau"] }, { name: "bash", exts: [".sh", ".bash", ".zsh"] },
+    { name: "sql", exts: [".sql"] }, { name: "hcl", exts: [".tf", ".tfvars", ".hcl"] },
+    { name: "proto", exts: [".proto"] }, { name: "graphql", exts: [".graphql", ".gql"] },
+    { name: "objc", exts: [".m", ".mm"] }, { name: "haskell", exts: [".hs"] },
+    { name: "gleam", exts: [".gleam"] }, { name: "cuda", exts: [".cu", ".cuh"] },
 ];
 
-export const CONTAINER_LANGS = [
-    { name: "vue", exts: [".vue"], wasm: "vue", block: "script_element", body: "raw_text", inner: "typescript", warmInner: ["typescript", "tsx"] },
-    { name: "svelte", exts: [".svelte"], wasm: "svelte", block: "script_element", body: "raw_text", inner: "typescript", warmInner: ["typescript", "tsx"] },
-    { name: "astro", exts: [".astro"], wasm: "astro", block: "script_element", body: "raw_text", frontmatterBlock: "frontmatter", frontmatterBody: "frontmatter_js_block", inner: "typescript", warmInner: ["typescript", "tsx"] },
-];
+export const CONTAINER_LANGS = [{ name: "vue", exts: [".vue"] }, { name: "svelte", exts: [".svelte"] }, { name: "astro", exts: [".astro"] }];
 
 const GENERIC_EXTS_SORTED = GENERIC_LANGS.flatMap((l) => l.exts.map((e) => [e, l])).sort((a, b) => b[0].length - a[0].length);
 const CONTAINER_EXTS = CONTAINER_LANGS.flatMap((l) => l.exts.map((e) => [e, l]));
@@ -55,7 +51,7 @@ export function languageLabelOf(path) {
 }
 
 export function familyOf(path) {
-    const lang = languageOf(path) ?? containerLangOf(path)?.inner ?? genericLangOf(path)?.name ?? null;
+    const lang = languageOf(path) ?? (containerLangOf(path) && "typescript") ?? genericLangOf(path)?.name ?? null;
     return lang ? (FAMILY_OF.get(lang) ?? lang) : null;
 }
 

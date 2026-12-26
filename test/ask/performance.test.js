@@ -22,7 +22,7 @@ import { createCliContext } from "../../src/cli/commands/context.js";
 import { getWarmGraphIfCached, invalidateGraphCaches, loadGraphCached, registerGraphLoadedHook, resolveFastQueryMode } from "../../src/context/graph-store.js";
 import { resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
 import { openSqliteStore, prepareStmt, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
-import { getSqliteNodeCount, LARGE_REPO_HYDRATION_THRESHOLD, queryFileBlastSqlite, queryFileNodesSqlite, queryIncomingEdgesSqlite, queryInDegreeSqlite, queryIndexedFilesSqlite, queryMultiHopCallersSqlite, queryNodeByIdSqlite, queryNodesByIdsSqlite, queryNodesByNameSqlite, queryOutgoingEdgesSqlite, shouldUseZeroHydration } from "../../src/storage/sqlite-query.js";
+import { getSqliteNodeCount, LARGE_REPO_HYDRATION_THRESHOLD, queryFileNodesSqlite, queryIncomingEdgesSqlite, queryInDegreeSqlite, queryIndexedFilesSqlite, queryMultiHopCallersSqlite, queryNodesByIdsSqlite, queryNodesByNameSqlite, queryOutgoingEdgesSqlite, shouldUseZeroHydration } from "../../src/storage/sqlite-query.js";
 import { skeleton } from "../../src/ask/skeleton.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { runGrepCommand } from "../../src/search/grep-cli.js";
@@ -666,11 +666,6 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
                 assert.deepStrictEqual(queryFileNodesSqlite(outDir, relPath), expected);
             }
 
-            // queryNodeByIdSqlite & queryNodesByIdsSqlite
-            for (const n of graph.nodes) {
-                assert.deepStrictEqual(queryNodeByIdSqlite(outDir, n.id), n);
-            }
-            assert.equal(queryNodeByIdSqlite(outDir, "no/such/file.js#nope"), null);
             const subsetIds = [...graph.nodes.map((n) => n.id), "missing#id"];
             const byIdsMap = queryNodesByIdsSqlite(outDir, subsetIds);
             assert.equal(byIdsMap.size, graph.nodes.length);
@@ -735,26 +730,6 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             }
             const truncWalk = queryMultiHopCallersSqlite(outDir, [computeNode.id], { depth: 3, maxNodes: 1 });
             assert.equal(truncWalk.truncated, true);
-
-            // queryFileBlastSqlite (depth 1 and 2)
-            for (const depth of [1, 2]) {
-                const blastSql = queryFileBlastSqlite(outDir, ["src/core/math.js"], { depth });
-                const expectedTouched = sortNodesLikeSqliteQuery(graph.nodes.filter((n) => n.path === "src/core/math.js"));
-                const refSeedIds = [...new Set(["src/core/math.js", ...expectedTouched.map((n) => n.id)])];
-                const refWalk = referenceMultiHopBfs(graph, refSeedIds, { depth, relations: WALK_RELATIONS });
-                const expFiles = new Set();
-                const expTests = new Set();
-                for (const e of refWalk.edges) {
-                    const srcPath = refWalk.nodesById.get(e.source)?.path ?? e.source.split("#")[0];
-                    if (!srcPath || srcPath === "src/core/math.js") continue;
-                    if (isTestPath(srcPath)) expTests.add(srcPath);
-                    else expFiles.add(srcPath);
-                }
-                assert.deepStrictEqual(blastSql.touchedNodes, expectedTouched);
-                assert.deepStrictEqual(blastSql.impactedFiles, [...expFiles].sort());
-                assert.deepStrictEqual(blastSql.impactedTests, [...expTests].sort());
-                assert.deepStrictEqual(blastSql.edges, refWalk.edges);
-            }
         });
     });
 
@@ -768,7 +743,7 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             const nodes = [];
             for (let i = 0; i < files.length; i++) {
                 const p = files[i];
-                nodes.push({ id: p, path: p, kind: "file", name: p.split("/").pop(), span: "L1-L200", exported: false, origin: "ast" });
+                nodes.push({ id: p, path: p, kind: "file", name: p.split("/").pop(), span: "L1-L200", exported: false });
                 for (let s = 0; s < 16; s++) {
                     const start = 5 + s * 10;
                     const symName = s % 4 === 0 ? `shared_fn_${s}` : `sym_${i}_${s}`;
@@ -782,7 +757,6 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
                         span: `L${start}-L${start + 6}`,
                         signature: `function ${symName}(a)`,
                         exported: rng() > 0.4,
-                        origin: "ast",
                         ...(owner ? { owner } : {}),
                         ...(rng() > 0.5 ? { summary: `Summary for ${symName}` } : {}),
                         ...(rng() > 0.7 ? { defaultExport: true } : {}),
@@ -834,11 +808,11 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             }
 
             // WAL invalidation: mutate SQLite with a new node and verify LRU immediately updates
-            const extraNode = { id: "src/new_file.js#freshFn", path: "src/new_file.js", kind: "function", name: "freshFn", span: "L1-L3", exported: true, origin: "ast" };
+            const extraNode = { id: "src/new_file.js#freshFn", path: "src/new_file.js", kind: "function", name: "freshFn", span: "L1-L3", exported: true };
             const rwStore = openSqliteStore(outDir, { create: false, readOnly: false });
             writeGraphToSqlite(rwStore, { meta: { root: dir, languages: ["javascript"] }, nodes: [...nodes, extraNode], edges });
             assert.equal(getSqliteNodeCount(outDir), nodes.length + 1);
-            assert.equal(queryNodeByIdSqlite(outDir, extraNode.id)?.name, "freshFn");
+            assert.equal(queryNodesByIdsSqlite(outDir, [extraNode.id]).get(extraNode.id)?.name, "freshFn");
             assert.ok(queryIndexedFilesSqlite(outDir).includes("src/new_file.js"));
         });
     });

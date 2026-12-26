@@ -124,6 +124,6 @@ describe("Plexer v4.1 Session-Driven Overhaul Regressions", () => {
     });
 
     it("covers core graph hub utilities (lang-helpers)", () => {
-        assert.equal(findChild({ namedChildCount: 1, namedChild: (i) => [{ type: "identifier", text: "foo" }][i] }, "identifier")?.text, "foo");
+        assert.equal(findChild({ namedChildren: [{ type: "identifier", text: "foo" }] }, "identifier")?.text, "foo");
     });
 });

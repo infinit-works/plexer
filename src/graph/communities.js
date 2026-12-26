@@ -8,7 +8,7 @@
  */
 import { computeInDegree } from "../context/symbol-query.js";
 import { isFileLikeNode } from "../util/fs.js";
-import { isTestPath } from "../util/paths.js";
+import { compareUtf16, isTestPath } from "../util/paths.js";
 
 const CLUSTER_EDGE_WEIGHTS = Object.freeze({
     calls: 3,
@@ -19,7 +19,6 @@ const CLUSTER_EDGE_WEIGHTS = Object.freeze({
     mount_link: 2,
 });
 
-const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function fileOfNode(id, nodeById) {
     const n = nodeById.get(id);
@@ -38,7 +37,7 @@ function dominantDirLabel(files) {
     }
     let best = "(root)", bestN = -1;
     for (const [k, n] of counts) {
-        if (n > bestN || (n === bestN && cmpUtf16(k, best) < 0)) { best = k; bestN = n; }
+        if (n > bestN || (n === bestN && compareUtf16(k, best) < 0)) { best = k; bestN = n; }
     }
     return best;
 }
@@ -56,7 +55,7 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
     for (const n of nodes) {
         if (n?.kind === "file" && n.path && !isTestPath(n.path)) prodFiles.add(n.path);
     }
-    const sortedFiles = [...prodFiles].sort(cmpUtf16);
+    const sortedFiles = [...prodFiles].sort(compareUtf16);
     if (sortedFiles.length < minFiles) return { clusters: [], bridges: [], totalClusteredFiles: 0 };
 
     // Build undirected weighted file adjacency map for community affinity + directed counts for bridges.
@@ -97,7 +96,7 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
             }
             let bestLabel = cur, bestScore = -1;
             for (const [lbl, sc] of scores) {
-                if (sc > bestScore || (sc === bestScore && cmpUtf16(lbl, bestLabel) < 0)) {
+                if (sc > bestScore || (sc === bestScore && compareUtf16(lbl, bestLabel) < 0)) {
                     bestLabel = lbl;
                     bestScore = sc;
                 }
@@ -127,7 +126,7 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
     const usedIds = new Map();
     const groups = [...membersByLabel.values()]
         .filter((files) => files.length >= minFiles)
-        .sort((a, b) => b.length - a.length || cmpUtf16(a[0], b[0]))
+        .sort((a, b) => b.length - a.length || compareUtf16(a[0], b[0]))
         .slice(0, clusterCap);
 
     for (const files of groups) {
@@ -148,9 +147,9 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
             .flatMap((f) => symsByFile.get(f) ?? [])
             .map((n) => ({ name: n.name, path: n.path, inDegree: inDeg.get(n.id) ?? 0 }))
             .filter((h) => h.inDegree > 0)
-            .sort((a, b) => b.inDegree - a.inDegree || cmpUtf16(a.name, b.name) || cmpUtf16(a.path, b.path))
+            .sort((a, b) => b.inDegree - a.inDegree || compareUtf16(a.name, b.name) || compareUtf16(a.path, b.path))
             .slice(0, 3);
-        const dirs = [...new Set(files.map((f) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "(root)")))].sort(cmpUtf16);
+        const dirs = [...new Set(files.map((f) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "(root)")))].sort(compareUtf16);
         rawClusters.push({ id, files: files.length, cohesion, dirs: dirs.slice(0, 4), hubs, sampleFiles: files.slice(0, 4) });
         for (const f of files) fileToClusterId.set(f, id);
     }
@@ -164,7 +163,7 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
     }
     const bridges = [...bridgeCounts.entries()]
         .map(([k, weight]) => { const [from, to] = k.split("\0"); return { from, to, weight }; })
-        .sort((a, b) => b.weight - a.weight || cmpUtf16(a.from, b.from) || cmpUtf16(a.to, b.to))
+        .sort((a, b) => b.weight - a.weight || compareUtf16(a.from, b.from) || compareUtf16(a.to, b.to))
         .slice(0, 12);
 
     return {

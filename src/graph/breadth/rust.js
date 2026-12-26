@@ -42,9 +42,9 @@ export function extractRustImports(root, rel, edges) {
             }
         } else if (node.type === "macro_invocation") {
             const specifier = includedPath(node);
-            if (specifier) push({ relation: "imports", specifier, isRustInclude: true });
+            if (specifier) push({ relation: "imports", specifier });
         } else if (node.type === "mod_item" && !field(node, "body")) {
-            push({ relation: "imports", specifier: modulePath(node) ?? [...modules, field(node, "name").text].join("/"), isRustMod: true, ...(modules.length ? { rustModPrefix: modules } : {}) });
+            push({ relation: "imports", specifier: modulePath(node) ?? [...modules, field(node, "name").text].join("/"), isRustMod: true });
         } else {
             const inside = node.type === "mod_item" ? [...modules, field(node, "name").text] : modules;
             for (const child of node.namedChildren) visit(child, inside, depth + 1);

@@ -79,11 +79,6 @@ describe("Phase 2B — Health v2 fixes", () => {
         assert.notEqual(kIndex, kBarrel, "index.js and barrel.js with identical content must not share a CAS key");
         assert.equal(kIndex, kOtherIndex, "two index.js files with identical content should share a CAS key");
         assert.equal(kBarrel, kOtherBarrel, "two non-index files with identical content should share a CAS key");
-        assert.notEqual(
-            computeHealthCasKey({ ...base, relPath: "src/pkg/barrel.js", isIndexFile: true }),
-            kBarrel,
-            "explicit isIndexFile override must affect CAS key",
-        );
     });
 
     it("keeps checkGraphFileAbstractions outside per-file AST/CAS cache so cross-file graph changes take effect immediately", async () => {

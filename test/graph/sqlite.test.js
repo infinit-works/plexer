@@ -10,7 +10,7 @@ import { buildGraph } from "../../src/index.js";
 import { ask } from "../../src/ask/ask.js";
 import { checkGraph } from "../../src/graph/check.js";
 import { seedGraph } from "../../src/graph/seed.js";
-import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, listHealthRuns, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
 import { createTempTracker, initGitCommit, makeShortSocketDir } from "../helpers/git-fixture.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { invalidateGraphCaches, loadGraphCached } from "../../src/context/graph-store.js";
@@ -620,10 +620,6 @@ test("Task 2a: encodeRawEdges / decodeRawEdges deflate compression & legacy JSON
 
     // Legacy uncompressed JSON string fallback
     assert.deepEqual(decodeRawEdges(rawJson), sampleEdges);
-
-    // PXZ1: base64 text prefix fallback
-    const b64Payload = `PXZ1:${Buffer.from(encoded.subarray(4)).toString("base64")}`;
-    assert.deepEqual(decodeRawEdges(b64Payload), sampleEdges);
 });
 
 test("Task 2b: new SQLite tables (ast_shingles, health_runs, health_findings, friction_events ring buffer) & canonical getRepoCounts", async () => {
@@ -720,7 +716,6 @@ test("Task 2b: new SQLite tables (ast_shingles, health_runs, health_findings, fr
         assert.equal(latestRun.id, runId);
         assert.equal(latestRun.objectiveScore, 91.5);
         assert.equal(latestRun.dimScores.clones, 83);
-        assert.equal(listHealthRuns(store, 5).length, 1);
         assert.equal(getHealthFindings(store, runId).length, 2);
         assert.equal(getHealthFindings(store, runId, { waived: true }).length, 1);
         assert.equal(getHealthFindings(store, runId, { rule: "clone_pair" }).length, 1);

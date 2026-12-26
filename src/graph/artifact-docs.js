@@ -6,11 +6,11 @@ import { extname, posix } from "node:path";
 import { isCompoundIdentifierName } from "../util/id.js";
 import {
     GENERIC_ENV_VARS,
-    normalizeRouteLiteral,
     resolvePreferredOwners,
     SQL_KEYWORD_SKIP,
 } from "./artifact-code-links.js";
 import { parseLightweightYaml } from "./artifact-manifests.js";
+import { normalizeRoutePath } from "./contract-facts.js";
 import {
     dirnameRel,
     emitShellCommandPaths,
@@ -291,7 +291,7 @@ function emitDocContractCliFlag(state, sourceRel, flag, lineNum, refKind) {
 }
 
 function emitDocContractRoute(state, sourceRel, rawRoute, lineNum, refKind) {
-    const norm = normalizeRouteLiteral(rawRoute);
+    const norm = normalizeRoutePath(rawRoute);
     if (!norm) return false;
     const owners = resolvePreferredOwners(state.codeContracts?.routeDefs?.get(norm), 3);
     if (owners.length === 0) return false;
@@ -360,9 +360,7 @@ function extractFenceCodeLine(mdCtx, rawLine, lineNum, fenceState) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("--")) return;
     if (trimmed.includes("./") || trimmed.includes("../")) {
-        FENCE_IMPORT_RE.lastIndex = 0;
-        let m;
-        while ((m = FENCE_IMPORT_RE.exec(rawLine)) !== null) resolveFenceImportPath(state, sourceRel, sourceDir, m[1], lineNum);
+        for (const m of rawLine.matchAll(FENCE_IMPORT_RE)) resolveFenceImportPath(state, sourceRel, sourceDir, m[1], lineNum);
     }
     if (fenceState.lang === "py" || fenceState.lang === "python") {
         const pyM = FENCE_PY_IMPORT_RE.exec(rawLine);
@@ -387,9 +385,7 @@ function extractFenceCodeLine(mdCtx, rawLine, lineNum, fenceState) {
         }
     };
     if (rawLine.includes("import") && rawLine.includes("{")) {
-        FENCE_NAMED_IMPORT_RE.lastIndex = 0;
-        let m;
-        while ((m = FENCE_NAMED_IMPORT_RE.exec(rawLine)) !== null) {
+        for (const m of rawLine.matchAll(FENCE_NAMED_IMPORT_RE)) {
             for (const part of m[1].split(",")) {
                 const name = part.trim().split(/\s+as\s+/i)[0]?.replace(/^type\s+/, "").trim();
                 if (name && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) trySym(name);
@@ -397,9 +393,7 @@ function extractFenceCodeLine(mdCtx, rawLine, lineNum, fenceState) {
         }
     }
     if (rawLine.includes("(")) {
-        FENCE_SYMBOL_CALL_RE.lastIndex = 0;
-        let m;
-        while ((m = FENCE_SYMBOL_CALL_RE.exec(rawLine)) !== null) trySym(m[1]);
+        for (const m of rawLine.matchAll(FENCE_SYMBOL_CALL_RE)) trySym(m[1]);
     }
 }
 
@@ -409,9 +403,7 @@ function extractFenceConfigLine(mdCtx, rawLine, lineNum) {
         for (const m of rawLine.matchAll(ENV_IDENT_RE)) emitDocContractEnv(state, sourceRel, m[1], lineNum, "md_fence_env");
     }
     if (rawLine.includes("/")) {
-        ROUTE_TOKEN_RE.lastIndex = 0;
-        let m;
-        while ((m = ROUTE_TOKEN_RE.exec(rawLine)) !== null) emitDocContractRoute(state, sourceRel, m[1], lineNum, "md_fence_route");
+        for (const m of rawLine.matchAll(ROUTE_TOKEN_RE)) emitDocContractRoute(state, sourceRel, m[1], lineNum, "md_fence_route");
     }
 }
 

@@ -47,9 +47,7 @@ const ROUTE_DEF_RE = /(?:(?:([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete
 export function matchRouteDefsOnLine(line, isPy = false) {
     const out = [];
     if (!line || (!line.includes("(") && !line.includes("@"))) return out;
-    ROUTE_DEF_RE.lastIndex = 0;
-    let m;
-    while ((m = ROUTE_DEF_RE.exec(line)) !== null) {
+    for (const m of line.matchAll(ROUTE_DEF_RE)) {
         const recv = m[1] ?? "";
         const verb = m[2] || m[3] || "";
         // Go's `http.HandleFunc`/`http.Handle` define routes, whereas `http.Get`/`http.Post` are HTTP client calls.
@@ -190,11 +188,9 @@ function extractFileConstantEntries(relPath, content) {
         if (m) pending.push({ name: m[1], kind: "concat", lhs: m[2], rhs: m[3] });
     }
     if (!isPy && content.includes("return")) {
-        JS_FN_RETURN_LIT_RE.lastIndex = 0;
         let fm;
-        while ((fm = JS_FN_RETURN_LIT_RE.exec(content)) !== null) consts.set(`${fm[1]}()`, fm[2]);
-        JS_FN_RETURN_TMPL_RE.lastIndex = 0;
-        while ((fm = JS_FN_RETURN_TMPL_RE.exec(content)) !== null) {
+        for (const fm of content.matchAll(JS_FN_RETURN_LIT_RE)) consts.set(`${fm[1]}()`, fm[2]);
+        for (const fm of content.matchAll(JS_FN_RETURN_TMPL_RE)) {
             pending.push({ name: `${fm[1]}()`, kind: "tmpl", raw: fm[2], isPy: false });
         }
     }
@@ -314,18 +310,14 @@ export function collectMountedRouterPrefixes(codeFiles, constIdx) {
         if (!imports || imports.size === 0) continue;
 
         if (content.includes(".use(")) {
-            jsUseRe.lastIndex = 0;
-            let m;
-            while ((m = jsUseRe.exec(content)) !== null) {
+            for (const m of content.matchAll(jsUseRe)) {
                 const pfx = resolveExprValue(m[1], consts, false);
                 const ref = imports.get(m[2]);
                 if (pfx && ref?.file) addPrefix(ref.file, pfx);
             }
         }
         if (content.includes("include_router(") || content.includes("register_blueprint(")) {
-            pyMountRe.lastIndex = 0;
-            let m;
-            while ((m = pyMountRe.exec(content)) !== null) {
+            for (const m of content.matchAll(pyMountRe)) {
                 const ref = imports.get(m[1]);
                 const pfx = resolveExprValue(m[2], consts, true);
                 if (pfx && ref?.file) addPrefix(ref.file, pfx);
@@ -357,13 +349,10 @@ export function extractArtifactEnvKeys(content) {
     for (let i = 0; i < lines.length; i++) {
         const line = stripHashCommentOutsideQuotes(lines[i]);
         if (!line.trim()) continue;
-        subRe.lastIndex = 0;
-        let m;
-        while ((m = subRe.exec(line)) !== null) {
+        for (const m of line.matchAll(subRe)) {
             if (m[1].includes("_") && !keys.has(m[1])) keys.set(m[1], i + 1);
         }
-        assignRe.lastIndex = 0;
-        while ((m = assignRe.exec(line)) !== null) {
+        for (const m of line.matchAll(assignRe)) {
             if (m[1].includes("_") && !keys.has(m[1])) keys.set(m[1], i + 1);
         }
     }
@@ -489,9 +478,7 @@ function collectSnapshotEnvKeys(src, consts, isPy = false) {
         if (m[1].includes("_")) envKeys.add(m[1]);
     }
     if (consts?.size > 0) {
-        ENV_EXPR_LOOKUP_RE.lastIndex = 0;
-        let m;
-        while ((m = ENV_EXPR_LOOKUP_RE.exec(src)) !== null) {
+        for (const m of src.matchAll(ENV_EXPR_LOOKUP_RE)) {
             const expr = m[1] || m[2];
             const val = resolveExprValue(expr, consts, isPy);
             if (val && /^[A-Z][A-Z0-9_]{3,}$/.test(val) && val.includes("_")) envKeys.add(val);
@@ -568,9 +555,8 @@ export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
         if (v) consts.set(tm[1], v);
     }
     if (!isPy && src.includes("return")) {
-        JS_FN_RETURN_TMPL_RE.lastIndex = 0;
         let fm;
-        while ((fm = JS_FN_RETURN_TMPL_RE.exec(src)) !== null) {
+        for (const fm of src.matchAll(JS_FN_RETURN_TMPL_RE)) {
             const v = interpolateTemplate(fm[2], consts, false);
             if (v) consts.set(`${fm[1]}()`, v);
         }

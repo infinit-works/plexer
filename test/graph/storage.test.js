@@ -6,10 +6,11 @@ import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { buildGraph, checkGraph, Plexer, resolveSymbol } from "../../src/index.js";
 import { invalidateGraphCaches, loadGraphCached, statOf } from "../../src/context/graph-store.js";
-import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, encodeSitesBlob, flushWiringJsonIfDirty, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, listHealthRuns, openSqliteStore, prepareArrayStmt, prepareStmt, queryAstShingles, queryNodesByPathFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, encodeSitesBlob, flushWiringJsonIfDirty, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, openSqliteStore, prepareArrayStmt, prepareStmt, queryAstShingles, queryNodesByPathFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
 import { analyzeGitHistoryUnified, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
-import { extractFile, warmDepthGrammars } from "../../src/graph/extract.js";
+import { extractFile } from "../../src/graph/extract.js";
+import { warmDepthGrammars } from "../../src/graph/extract/core.js";
 import { extractGeneric, warmGenericGrammars } from "../../src/graph/generic.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
 import { enclosingDef, extractLeadingSummary } from "../../src/graph/extract/ast.js";
@@ -996,7 +997,6 @@ test("RO->RW handle upgrade with create:false, read-only safety of older v4 data
         const ro = openSqliteStore(outDir, { create: false, readOnly: true });
         assert.deepEqual(queryAstShingles(ro), []);
         assert.equal(getLatestHealthRun(ro), null);
-        assert.deepEqual(listHealthRuns(ro), []);
         assert.deepEqual(getHealthFindings(ro, 1), []);
         assert.deepEqual(listFrictionEvents(ro), []);
 

@@ -9,7 +9,7 @@ import {
     SKIP_DIRS, tryReadFileSync, tryRealpath, tryStatSync,
 } from "../util/fs.js";
 import { parseJsonc } from "../util/jsonc.js";
-import { fileUriToPath, isLexicallyWithin, pathUnderPrefix, toPosixPath } from "../util/paths.js";
+import { compareUtf16, fileUriToPath, isLexicallyWithin, pathUnderPrefix, toPosixPath } from "../util/paths.js";
 import { parseLightweightToml, parseLightweightYaml } from "./artifact-manifests.js";
 
 const MAX_FILES_PER_MOUNT = 500;
@@ -22,7 +22,6 @@ const MAX_TSCONFIG_BFS_DEPTH = 16;
 const MAX_TSCONFIG_BFS_NODES = 256;
 
 const isFsErr = (err) => Boolean(err && typeof err === "object" && "code" in err);
-const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 const NEVER_AUTO_INCLUDE_SEGMENTS = new Set([
     "node_modules", ".git", ".hg", ".svn", "__pycache__", "venv", ".venv",
@@ -199,7 +198,7 @@ function extractRojoProjectMounts(absRoot, state) {
     const projectFiles = entries
         .filter((e) => e.isFile() && e.name.endsWith(".project.json"))
         .map((e) => e.name)
-        .sort((a, b) => (a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : cmpUtf16(a, b)));
+        .sort((a, b) => (a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : compareUtf16(a, b)));
     if (!projectFiles.length)
         return;
     state.hasRojoProject = true;

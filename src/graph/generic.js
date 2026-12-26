@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { extractRustImports } from "./breadth/rust.js";
 import { classifyCCppFnNode, cppEnclosingOwner, extractIncludes, isCppHeader, isForwardTypedef } from "./breadth/cpp.js";
 import { extractImports } from "./breadth/imports.js";
-import { defScope, enclosingDef, extractLeadingSummary, KIND } from "./extract/ast.js";
+import { defScope, enclosingDef, extractLeadingSummary, fileNode, KIND } from "./extract/ast.js";
 import { childText, descendants, findChild, findDescendant, unquote, walkAst } from "./extract/lang-helpers.js";
 import { isExported } from "./extract/visibility.js";
 import { compileQuery, loadGrammar, parsePlain } from "./grammars.js";
-import { GENERIC_LANGS, genericExtensions, genericLangOf } from "./languages.js";
+import { GENERIC_LANGS, genericLangOf } from "./languages.js";
 import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { collectTypes, Definitions } from "./types/collect.js";
@@ -18,15 +18,13 @@ import { field, named } from "./types/nodes.js";
 import { parseMacroCalls } from "./types/rust.js";
 import { contentHash, mintId } from "../util/id.js";
 
-export { GENERIC_LANGS, genericExtensions, genericLangOf };
-
 const loaded = new Map();
 
 export async function warmGenericGrammars(names = GENERIC_LANGS.map(({ name }) => name)) {
     const wanted = new Set(names);
     if (wanted.has("c")) wanted.add("cpp"); // A file that ends in ".h" can be C++.
-    await Promise.all(GENERIC_LANGS.filter(({ name }) => wanted.has(name) && !loaded.has(name)).map(async ({ name, wasm }) => {
-        const language = await loadGrammar(wasm);
+    await Promise.all(GENERIC_LANGS.filter(({ name }) => wanted.has(name) && !loaded.has(name)).map(async ({ name }) => {
+        const language = await loadGrammar(name);
         if (language) loaded.set(name, { language, query: compileQuery(language, readFileSync(new URL(`queries/${name}.scm`, import.meta.url), "utf8")) });
     }));
 }
@@ -177,10 +175,7 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
     }
     if (language === "c" && loaded.has("cpp") && isCppHeader(rel, source)) language = "cpp";
     const lines = source.split("\n"), edges = [], failure = {}, grammar = loaded.get(language);
-    const nodes = [{
-        id: rel, name: rel.split("/").pop(), kind: "file", path: rel, span: `L1-L${lines.length}`, signature: null, exported: true,
-        origin: "generic", body_hash: contentHash(source), chars: source.length, summary_state: "pending", summary: null, crux: null,
-    }];
+    const nodes = [fileNode(rel, source)];
     const parse = (text) => parsePlain(grammar.language, text, { query: grammar.query, failure, name: language });
     const root = !grammar ? null : language === "rust" ? parseMacroCalls(parse, source) : parse(source);
     const warning = failure.timeoutMs ? formatParseTimeoutWarning(rel, failure.timeoutMs) : failure.error ? `${rel}: ${failure.error}` : null;
@@ -193,8 +188,8 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
         const id = mintId(`${rel}#${owner ? `${owner}.${name}` : name}`, ids), row = whole.startPosition.row, body = source.slice(whole.startIndex, whole.endIndex);
         nodes.push({
             id, name, kind: owner && kind === "function" ? "method" : kind, path: rel, span: `L${row + 1}-L${whole.endPosition.row + 1}`,
-            signature: lines[row].trim().replace(/\s*\{?\s*$/, "") || null, exported: isExported(language, whole, name), origin: "generic",
-            body_hash: contentHash(body), summary_state: "pending", summary: extractLeadingSummary(lines, row, body, language), crux: null,
+            signature: lines[row].trim().replace(/\s*\{?\s*$/, "") || null, exported: isExported(language, whole, name),
+            body_hash: contentHash(body), summary: extractLeadingSummary(lines, row, body, language),
             ...(owner ? { owner } : {}), ...(declaration ? { declaration: true } : {}),
         });
         definitions.add(id, whole, nameNode);

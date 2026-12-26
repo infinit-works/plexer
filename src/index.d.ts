@@ -52,13 +52,10 @@ export interface GraphNode {
     span: string;
     owner?: string;
     qualified?: string;
-    origin?: string;
     chars?: number;
     exported?: boolean;
     signature?: string | null;
     summary?: string | null;
-    summary_state?: string;
-    crux?: string | null;
     body_hash?: string;
 }
 

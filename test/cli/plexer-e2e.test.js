@@ -18,7 +18,8 @@ import {
     buildRepoMap,
     exportViz,
 } from "../../src/index.js";
-import { extractFile, warmDepthGrammars } from "../../src/graph/extract.js";
+import { extractFile } from "../../src/graph/extract.js";
+import { warmDepthGrammars } from "../../src/graph/extract/core.js";
 import { warmGenericGrammars, extractGeneric } from "../../src/graph/generic.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
@@ -28,7 +29,7 @@ import { contextDirFor, envTruthy, readGraph, wiringPath } from "../../src/conte
 import { scopeLabel, scopeOf, scopesHereClause } from "../../src/context/scopes.js";
 import { WALK_RELATIONS, computeInDegree } from "../../src/context/symbol-query.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../src/graph/root.js";
-import { writeGraph } from "../../src/storage/wiring-io.js";
+import { writeSerializedGraph } from "../../src/storage/wiring-io.js";
 import { BIN_LAUNCH, isPlexerEntry, mergeJsonKey, readJsonObject, writeOwned } from "../../src/util/config-write.js";
 import { contentHash } from "../../src/util/id.js";
 import { normalizePathPrefix, pathUnderPrefix, pushMap, relPosix, stripTrailingSlashes, toPosixPath } from "../../src/util/paths.js";
@@ -994,9 +995,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     });
 
     it("enforces disjoint tier extensions, labels breadth/container languages in buildRepoMap, and resolves package version", async () => {
-        const { depthExtensions, languageLabelOf } = await import("../../src/graph/extract.js");
-        const { genericExtensions } = await import("../../src/graph/generic.js");
-        const { containerExtensions } = await import("../../src/graph/container.js");
+        const { depthExtensions, languageLabelOf, genericExtensions, containerExtensions } = await import("../../src/graph/languages.js");
         const { readCurrentVersion } = await import("../../src/util/cli-meta.js");
         const { isPlexerAllowEntry } = await import("../../src/claude/settings-merge.js");
 
@@ -1402,10 +1401,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(pathUnderPrefix("packages/web/a.ts", "packages/web"), true);
             assert.equal(pathUnderPrefix("packages/web-extra/a.ts", "packages/web"), false);
 
-            const gPath = writeGraph(
-                { meta: { version: 1 }, nodes: [{ id: "n1", name: "n1" }], edges: [] },
-                join(tmp, "plexer"),
-            );
+            const gPath = writeSerializedGraph(JSON.stringify({ meta: { version: 1 }, nodes: [{ id: "n1", name: "n1" }], edges: [] }), join(tmp, "plexer"));
             assert.equal(gPath, wiringPath(join(tmp, "plexer")));
             const loadedG = readGraph(gPath);
             assert.equal(loadedG.nodes[0].id, "n1");

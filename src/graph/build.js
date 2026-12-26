@@ -448,13 +448,10 @@ function exportWiringToDisk(sqliteStore, outDir, graph) {
     withSqliteTransaction(sqliteStore, () => setSqliteMetaMany(sqliteStore, { wiring_dirty: "0", graph_hash: graphHash }));
 }
 
-function saveBuildFingerprint(ctx, fpEntries, extra = null) {
-    const cb = extra?.configBundle ?? ctx.configBundle;
-    writeFingerprint(ctx.outDir, fpEntries, ctx.onlyDirs, ctx.root, ctx.extensions, ctx.preWalkDirMtimes, {
-        configFiles: cb.configFiles, configContents: cb.configContents, configSnapshots: cb.configSnapshots,
-        docSnapshots: ctx.docsBundle.docSnapshots, artifactSnapshots: ctx.artifactBundle.artifactSnapshots,
-        configHash: extra?.configHash ?? ctx.configHash,
-        ...extra?.fpOpts,
+function saveBuildFingerprint(ctx, entries, { configBundle = ctx.configBundle, configHash = ctx.configHash } = {}) {
+    writeFingerprint(ctx.outDir, entries, {
+        root: ctx.root, onlyDirs: ctx.onlyDirs, extensions: ctx.extensions, dirMtimes: ctx.preWalkDirMtimes, configHash,
+        configs: configBundle.configSnapshots, docs: ctx.docsBundle.docSnapshots, artifacts: ctx.artifactBundle.artifactSnapshots,
     });
 }
 
@@ -707,8 +704,6 @@ function runResolutionBuild(ctx) {
         adapters: artifactBundle?.adapters, ...ecoManifests,
     }).sort(edgeOrder);
 
-    const fileSizeByRel = new Map();
-    for (const file of ctx.files) fileSizeByRel.set(file.rel, file.size);
     // Reuse decoded source while scanning links. Files outside that scan's size
     // limit or beyond the buffer allowance still stream into SQLite directly.
     const shingles = { pending: groupShingleTargetsByPath(codeNodes, ctx.isIncremental ? ctx.dirtyPaths : null), rows: [] };
@@ -726,7 +721,7 @@ function runResolutionBuild(ctx) {
     const art = extractAndResolveArtifactLinks(root, codeNodes, {
         artifactFiles: artifactBundle.files, repoFileSet: artifactBundle.repoFileSet,
         repoDirSet: artifactBundle.repoDirSet, adapters: artifactBundle.adapters,
-        existingEdges: codeEdges, fileSizeByRel, onCodeFileRead, outDir,
+        existingEdges: codeEdges, onCodeFileRead, outDir,
     });
     const nodes = art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
     const edges = art.edges.length > 0 ? dedupeAndSortEdges(codeEdges, art.edges) : codeEdges;

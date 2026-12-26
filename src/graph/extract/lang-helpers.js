@@ -5,22 +5,10 @@ import { mintId } from "../../util/id.js";
 export const MAX_AST_DEPTH = 256;
 
 export function findChild(node, ...types) {
-    if (!node?.namedChildCount) return null;
-    for (let i = 0; i < node.namedChildCount; i++) {
-        const c = node.namedChild(i);
-        if (c && types.includes(c.type)) return c;
-    }
-    return null;
-}
-function findLastChild(node, type) {
-    for (let i = (node?.namedChildCount ?? 0) - 1; i >= 0; i--) {
-        const c = node.namedChild(i);
-        if (c?.type === type) return c;
-    }
-    return null;
+    return node?.namedChildren.find(({ type }) => types.includes(type)) ?? null;
 }
 export const childText = (node, ...types) => findChild(node, ...types)?.text ?? null;
-export const lastChildText = (node, type) => findLastChild(node, type)?.text ?? null;
+export const lastChildText = (node, type) => node?.namedChildren.findLast((one) => one.type === type)?.text ?? null;
 
 export const bodyStartOrEnd = (node) => node.childForFieldName("body")?.startIndex ?? node.endIndex;
 export const headerEndBefore = (node, ...types) => findChild(node, ...types)?.startIndex ?? node.endIndex;
@@ -31,8 +19,7 @@ export const emitImportEdge = (spec, node, ctx, edges) => {
 
 export function walkAst(node, visit, depth = 0) {
     if (!node || depth > MAX_AST_DEPTH || visit(node) === false) return;
-    const count = node.namedChildCount ?? 0;
-    for (let i = 0; i < count; i++) walkAst(node.namedChild(i), visit, depth + 1);
+    for (const child of node.namedChildren) walkAst(child, visit, depth + 1);
 }
 
 /** The first node of a type in a tree, the tree itself included. */
@@ -77,9 +64,9 @@ export function pushSyntheticNode(out, edges, minted, ctx, opts) {
     out.push({
         id, name: opts.name, kind: opts.kind, path: ctx.rel,
         span: `L${opts.node.startPosition.row + 1}-L${(opts.endRow ?? opts.node.endPosition.row) + 1}`,
-        signature: opts.signature, exported: opts.exported, origin: "ast",
-        body_hash: opts.bodyHash, summary_state: "pending",
-        summary: opts.summary ?? null, crux: null, ...(opts.owner ? { owner: opts.owner } : {}),
+        signature: opts.signature, exported: opts.exported,
+        body_hash: opts.bodyHash,
+        summary: opts.summary ?? null, ...(opts.owner ? { owner: opts.owner } : {}),
     });
     ctx.definitions.add(id, opts.node, opts.nameNode);
     pushEdge(edges, { source: opts.parentId ?? ctx.parentId, relation: "contains", targetId: id, file: ctx.rel }, opts.node);

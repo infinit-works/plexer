@@ -79,7 +79,3 @@ export function writeGraphStreaming(graph, outDir, opts = {}) {
     }
 }
 
-export function writeGraph(graph, outDir, opts = {}) {
-    if (typeof opts?.serializedJson === "string") return writeSerializedGraph(opts.serializedJson, outDir);
-    return writeSerializedGraph(serializeGraph(graph, opts).json, outDir);
-}

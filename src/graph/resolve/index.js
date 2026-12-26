@@ -1,20 +1,19 @@
 import { posix } from "node:path";
 import { isCompoundIdentifierName } from "../../util/id.js";
-import { isTestPath, pushMap, toPosixPath } from "../../util/paths.js";
-import { familyOf } from "../languages.js";
-import { BREADTH_IMPORT_EXT, buildImportedFilesClosure, C_EXT, isLuauModeEdge, packageOf, SWIFT_EXT } from "./imports.js";
+import { isTestPath, pushMap } from "../../util/paths.js";
+import { buildImportedFilesClosure, C_EXT, isLuauModeEdge, packageOf } from "./imports.js";
 
-export { lookupPerFileNodes } from "./imports.js";
-
+const LUA_EXT = /\.luau?$/;
+/** The languages that find a file by the end of its path. */
+const SUFFIX_EXT = /\.(?!(?:[cm]?[jt]sx?|pyi?|r|vue|svelte|astro|go|rs|luau)$)\w+(?:\+\+)?$/i;
 const SCHEMA_NODE_EXT_RE = /\.(?:proto|graphql|gql|sql)$/i;
 const FIXTURE_PATH_RE = /(?:^|\/)(?:__fixtures__|fixtures|testdata|__testdata__|__mocks__)\//i;
 const BENCH_PATH_RE = /(?:^|\/)(?:bench|benchmarks)\//i;
 const SQL_TYPE_SUFFIXES = ["repository", "repo", "store", "dao", "model", "entity", "table"];
 
-const fastPosix = (p) => (p && p.includes("\\") ? toPosixPath(p) : p);
-const isFixturePath = (p) => Boolean(p && FIXTURE_PATH_RE.test(fastPosix(p)));
-const isBenchPath = (p) => Boolean(p && BENCH_PATH_RE.test(fastPosix(p)));
-const fixtureRootPrefix = (p) => /^((?:.*\/)?(?:__fixtures__|fixtures|testdata|__testdata__|__mocks__)\/[^/]+)\//i.exec(fastPosix(p))?.[1] ?? null;
+const isFixturePath = (p) => Boolean(p && FIXTURE_PATH_RE.test(p));
+const isBenchPath = (p) => Boolean(p && BENCH_PATH_RE.test(p));
+const fixtureRootPrefix = (p) => /^((?:.*\/)?(?:__fixtures__|fixtures|testdata|__testdata__|__mocks__)\/[^/]+)\//i.exec(p)?.[1] ?? null;
 
 function memoize(map, key, compute) {
     if (!map) return compute();
@@ -28,7 +27,7 @@ function memoize(map, key, compute) {
 function cachedScopePrefix(path, resIdx) {
     if (!path) return "";
     return memoize(resIdx?.scopeByFile, path, () => {
-        const p = fastPosix(path);
+        const p = path;
         for (const pref of resIdx?.sortedScopes ?? []) if (pref && (p === pref || p.startsWith(`${pref}/`))) return pref;
         return "";
     });
@@ -59,83 +58,30 @@ function ownerFromMethodId(id) {
     return segs.length >= 2 ? segs[segs.length - 2] : undefined;
 }
 
-const cachedFamilyOf = (path, resIdx) => (path ? memoize(resIdx?.familyByFile, path, () => familyOf(path)) : null);
-
-export function cachedReachable(file, candidatePath, resIdx) {
-    const from = cachedFamilyOf(file, resIdx);
-    if (from === null) return true;
-    const to = cachedFamilyOf(candidatePath, resIdx);
-    return to === null ? true : from === to;
-}
-
 export const cachedIsTestPath = (path, resIdx) => (path ? memoize(resIdx?.testByFile, path, () => isTestPath(path)) : false);
 
 function indexPathSuffixes(map, path) {
-    const parts = fastPosix(path).split("/");
+    const parts = path.split("/");
     for (let i = 0; i < parts.length; i++) pushMap(map, parts.slice(i).join("/"), path);
 }
 
 // ── Language Detection & Resolution Index Builder ────────────────────────────
 
-export function detectRawEdgeLanguages(rawEdges) {
-    const langs = { hasJava: false, hasC: false, hasPhp: false, hasSwift: false, hasRust: false, hasBreadth: false, hasLua: false };
-    for (let i = 0; i < rawEdges.length; i++) {
-        const e = rawEdges[i];
-        let p = e.file;
-        if (!p && typeof e.source === "string") { const h = e.source.indexOf("#"); p = h >= 0 ? e.source.slice(0, h) : e.source; }
-        if (!p) continue;
-        const pl = p.toLowerCase();
-        if (pl.endsWith(".java") || pl.endsWith(".kt") || pl.endsWith(".kts")) langs.hasJava = true;
-        else if (C_EXT.test(pl)) langs.hasC = true;
-        else if (pl.endsWith(".php")) langs.hasPhp = true;
-        else if (SWIFT_EXT.test(pl)) langs.hasSwift = true;
-        else if (pl.endsWith(".rs")) langs.hasRust = true;
-        else if (pl.endsWith(".lua") || pl.endsWith(".luau")) langs.hasLua = true;
-        if (BREADTH_IMPORT_EXT.test(pl)) langs.hasBreadth = true;
-    }
-    return langs;
-}
-
-function indexFileNode(n, resIdx, edgeLangs) {
-    const p = fastPosix(n.path);
-    if (n.luauMode || p.endsWith(".luau") || p.endsWith(".lua")) resIdx.hasLuaNode = true;
-    if (packageOf(p) !== p) pushMap(resIdx.filesByPackage, packageOf(p), n.id);
-    if (edgeLangs.hasJava && (p.endsWith(".java") || p.endsWith(".kt") || p.endsWith(".kts"))) indexPathSuffixes(resIdx.javaFilesBySuffix, n.id);
-    if (edgeLangs.hasC && C_EXT.test(p)) {
-        indexPathSuffixes(resIdx.cFilesBySuffix, n.id);
-        const incDir = posix.dirname(p);
-        if (incDir === "include" || incDir.endsWith("/include") || incDir.includes("/include/")) {
-            resIdx.cIncludeDirSet.add(incDir === "include" ? "include" : incDir.slice(0, incDir.indexOf("/include") + 8));
-        }
-    }
-    if (edgeLangs.hasPhp && p.endsWith(".php")) indexPathSuffixes(resIdx.phpFilesBySuffix, n.id);
-    if ((edgeLangs.hasBreadth || edgeLangs.hasSwift) && (BREADTH_IMPORT_EXT.test(p) || p.endsWith(".swift"))) {
-        indexPathSuffixes(resIdx.breadthFilesBySuffix, n.id);
-        pushMap(resIdx.filesByDir, posix.dirname(p), n.id);
-    }
-    if (edgeLangs.hasRust && p.endsWith(".rs")) {
-        if (p === "lib.rs" || p === "main.rs") { resIdx.rustCrateRoots.push(""); resIdx.rustCrateRootFiles.add(p); }
-        else if (p.endsWith("/lib.rs") || p.endsWith("/main.rs") || /^(?:.*\/)?(?:src\/bin|examples|tests)\/[^/]+\.rs$/.test(p)) {
-            resIdx.rustCrateRootFiles.add(p);
-            resIdx.rustCrateRoots.push(posix.dirname(p));
-        }
+function indexFileNode({ id, path, luauMode }, resIdx) {
+    const dir = posix.dirname(path);
+    if (luauMode || LUA_EXT.test(path)) resIdx.hasLua = true;
+    if (packageOf(path) !== path) pushMap(resIdx.filesByPackage, packageOf(path), id);
+    if (SUFFIX_EXT.test(path)) indexPathSuffixes(resIdx.filesBySuffix, id);
+    pushMap(resIdx.filesByDir, dir, id);
+    if (C_EXT.test(path) && `/${dir}/`.includes("/include/")) resIdx.cIncludeDirSet.add(dir.slice(0, `/${dir}/`.indexOf("/include/") + 7));
+    if (/^(?:.*\/)?(?:lib|main|(?:src\/bin|examples|tests)\/[^/]+)\.rs$/.test(path)) {
+        resIdx.rustCrateRootFiles.add(path);
+        resIdx.rustCrateRoots.push(dir === "." ? "" : dir);
     }
 }
 
 function indexSymbolNode(n, resIdx) {
-    if (n.defaultExport || n.name === "default") pushMap(resIdx.defaultExportsByFile, n.path, n);
     pushMap(resIdx.globalName, n.name, n);
-    const curFile = resIdx.perFileName.get(n.path);
-    if (!curFile) resIdx.perFileName.set(n.path, [n]);
-    else if (!Array.isArray(curFile)) pushMap(curFile, n.name, n);
-    else {
-        curFile.push(n);
-        if (curFile.length > 24) {
-            const fm = new Map();
-            for (const x of curFile) pushMap(fm, x.name, x);
-            resIdx.perFileName.set(n.path, fm);
-        }
-    }
     if (n.kind === "method") { const owner = n.owner ?? ownerFromMethodId(n.id); if (owner) pushMap(resIdx.ownerMethod, `${owner}.${n.name}`, n); }
     if (n.kind === "method" || n.kind === "function") {
         // Exact names already live in globalName. Only dotted aliases need another index.
@@ -146,26 +92,25 @@ function indexSymbolNode(n, resIdx) {
     if (SCHEMA_NODE_EXT_RE.test(n.path)) resIdx.schemaNodes.push(n);
 }
 
-export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRawEdgeLanguages(rawEdges)) {
+export function buildResolutionIndex(nodes, rawEdges, opts) {
     const normScopes = Array.isArray(opts.scopes)
-        ? opts.scopes.map((s) => fastPosix(String(typeof s === "string" ? s : s?.prefix ?? "")).replace(/^\/+|\/+$/g, ""))
+        ? opts.scopes.map((s) => String(typeof s === "string" ? s : s?.prefix ?? "").replace(/^\/+|\/+$/g, ""))
         : [];
     const sortedScopes = [...new Set(normScopes.filter(Boolean))].sort((a, b) => b.length - a.length);
     const resIdx = {
-        byId: new Map(), globalName: new Map(), perFileName: new Map(), ownerMethod: new Map(),
-        callableBySuffix: new Map(), filesByPackage: new Map(), javaFilesBySuffix: new Map(), cFilesBySuffix: new Map(),
+        byId: new Map(), globalName: new Map(), ownerMethod: new Map(),
+        callableBySuffix: new Map(), filesByPackage: new Map(), filesBySuffix: new Map(), filesByDir: new Map(),
         cIncludeDirSet: new Set(opts.cIncludeDirs ?? []), cIncludeDirs: [],
         rustCrateRoots: [...(opts.cargoCrateRoots ?? [])], rustCrateRootFiles: new Set(opts.cargoCrateRootFiles ?? []),
-        phpFilesBySuffix: new Map(), breadthFilesBySuffix: new Map(), filesByDir: new Map(), defaultExportsByFile: new Map(),
         reexportsByFile: new Map(), hasGoModules: Boolean(opts.goModules?.length), importedFilesByFile: null,
-        importTargetCache: new Map(), rustModTargetCache: new Map(), familyByFile: new Map(), testByFile: new Map(),
+        importTargetCache: new Map(), rustModTargetCache: new Map(), testByFile: new Map(),
         scopeByFile: new Map(), sortedScopes, hasMultiScopes: sortedScopes.length > 1 || (sortedScopes.length === 1 && normScopes.includes("")),
         csNamespaceFiles: new Map(),
-        schemaNodes: [], fileIds: [], hasLuaNode: false,
+        schemaNodes: [], fileIds: [], hasLua: false,
     };
     for (const n of nodes) {
         resIdx.byId.set(n.id, n);
-        if (n.kind === "file") { resIdx.fileIds.push(n.id); indexFileNode(n, resIdx, edgeLangs); continue; }
+        if (n.kind === "file") { resIdx.fileIds.push(n.id); indexFileNode(n, resIdx); continue; }
         indexSymbolNode(n, resIdx);
     }
     for (const files of resIdx.filesByPackage.values()) {
@@ -173,7 +118,7 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
     }
     if (resIdx.cIncludeDirSet.size) resIdx.cIncludeDirs = [...resIdx.cIncludeDirSet].sort();
     if (resIdx.rustCrateRoots.length) resIdx.rustCrateRoots = [...new Set(resIdx.rustCrateRoots)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
-    const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
+    const { hasLua } = resIdx;
     for (const e of rawEdges) if (e.relation === "reexports" && e.specifier && !(hasLua && isLuauModeEdge(e, resIdx.byId))) pushMap(resIdx.reexportsByFile, e.source, e);
     resIdx.importedFilesByFile = buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua);
     return resIdx;

@@ -4,7 +4,7 @@
  */
 import { isFileLikeNode } from '../util/fs.js';
 import { ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isArtifactNode, qualifiedName } from '../util/graph-types.js';
-import { isTestPath } from '../util/paths.js';
+import { compareUtf16, isTestPath } from '../util/paths.js';
 import { normalizeRelFile, parseNodeSpan } from '../util/spans.js';
 
 const ENTRYPOINT_PATH_RE = /(?:^|\/)(?:bin|cli|commands?|routes?|endpoints?|handlers?|controllers?|api|pages|app|main|index)\b/i;
@@ -14,7 +14,6 @@ const SINK_NAME_RE = /(?:write|save|delete|remove|insert|update|exec|spawn|fetch
 const CALL_RELATIONS = new Set([...WALK_RELATIONS].filter((r) => r !== 'dynamic_load' && r !== 'schema_link'));
 const ARTIFACT_RELATIONS = new Set(['dynamic_load', ...ARTIFACT_LINK_RELATIONS]);
 const EDGE_RANK = (r) => (r === 'calls' ? 0 : (ARTIFACT_RELATIONS.has(r) ? 1 : (r === 'implements' || r === 'extends' ? 2 : 3)));
-const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const MAX_VISITS_PER_NODE = 2;
 const MAX_EXPANDED = 2000;
 
@@ -128,7 +127,7 @@ export function resolveTraceTargetNodes(graph, rawTarget, prebuiltIdx = null) {
     if (exact.length) {
         const nonDts = exact.filter((n) => !/\.d\.[cm]?ts$/i.test(normalizeRelFile(n.path || n.file || '')));
         const pool = nonDts.length ? nonDts : exact;
-        pool.sort((a, b) => (Number(Boolean(b.exported)) - Number(Boolean(a.exported))) || ((idx.inEdges.get(b.id)?.length || 0) - (idx.inEdges.get(a.id)?.length || 0)) || cmpUtf16(String(a.id), String(b.id)));
+        pool.sort((a, b) => (Number(Boolean(b.exported)) - Number(Boolean(a.exported))) || ((idx.inEdges.get(b.id)?.length || 0) - (idx.inEdges.get(a.id)?.length || 0)) || compareUtf16(String(a.id), String(b.id)));
         return pool.slice(0, 4);
     }
     return [];
@@ -153,8 +152,8 @@ function collectDirectionChains(idx, seedNode, { dir, maxDepth, maxPaths, maxExp
         // Sort higher-signal edges first: direct calls & runtime artifacts before generic imports.
         nextEdges.sort((a, b) => (
             EDGE_RANK(a.relation) - EDGE_RANK(b.relation)
-            || cmpUtf16(String(dir === 'up' ? a.source : a.target), String(dir === 'up' ? b.source : b.target))
-            || cmpUtf16(a.relation, b.relation)
+            || compareUtf16(String(dir === 'up' ? a.source : a.target), String(dir === 'up' ? b.source : b.target))
+            || compareUtf16(a.relation, b.relation)
         ));
 
         let expandedProd = false;
@@ -254,8 +253,8 @@ function collectDirectionChains(idx, seedNode, { dir, maxDepth, maxPaths, maxExp
     // Prioritize meaningful endpoints (entrypoints/sinks/artifacts) and keep test chains separate from production quota.
     const rolePriority = { entrypoint: 0, sink: 0, artifact: 1, root: 2, leaf: 2, depth_cap: 3, test: 4 };
     const chainSig = (c) => c.nodes.map((n) => n.id).join('->');
-    prodChains.sort((a, b) => (rolePriority[a.terminalRole] ?? 5) - (rolePriority[b.terminalRole] ?? 5) || a.nodes.length - b.nodes.length || cmpUtf16(chainSig(a), chainSig(b)));
-    testChains.sort((a, b) => a.nodes.length - b.nodes.length || cmpUtf16(chainSig(a), chainSig(b)));
+    prodChains.sort((a, b) => (rolePriority[a.terminalRole] ?? 5) - (rolePriority[b.terminalRole] ?? 5) || a.nodes.length - b.nodes.length || compareUtf16(chainSig(a), chainSig(b)));
+    testChains.sort((a, b) => a.nodes.length - b.nodes.length || compareUtf16(chainSig(a), chainSig(b)));
 
     const out = [];
     const seenSig = new Set();

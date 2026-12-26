@@ -98,7 +98,7 @@ function emitImportEdges(node, ctx, edges) {
     if (H.findChild(node, "wildcard_import")) { push({ relation: "reexports", specifier, star: true }); return; }
     for (const { name, local } of namesIn(node)) {
         const submodule = `${specifier}${isBare ? "" : "."}${name}`;
-        if (isPackage || ctx.allNames.has(local)) push({ relation: "reexports", specifier: isBare ? submodule : specifier, ...(isBare ? { fallbackSpecifier: specifier } : {}), exportedName: local, localName: name });
+        if (isPackage || ctx.allNames.has(local)) push({ relation: "reexports", specifier: isBare ? submodule : specifier, exportedName: local, localName: name });
         else push({ relation: "imports", specifier: submodule, optionalSubmodule: true });
     }
 }

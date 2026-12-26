@@ -790,8 +790,7 @@ const CMAKE_SKIP_FIRST = new Set(["add_executable", "add_library", "target_inclu
 function extractCMakeLinks(state, relPath, content) {
     const baseDir = dirnameRel(relPath);
     const cmdRe = /\b(add_subdirectory|include_directories|target_include_directories|add_executable|add_library|include)\s*\(([^)]*)\)/gi;
-    let m;
-    while ((m = cmdRe.exec(content)) !== null) {
+    for (const m of content.matchAll(cmdRe)) {
         const dir = m[1].toLowerCase();
         const lineNum = content.slice(0, m.index).split(/\r?\n/).length;
         const tokens = m[2].replace(/#.*$/gm, "").trim().split(/\s+/).map(stripQuotes).filter(Boolean);

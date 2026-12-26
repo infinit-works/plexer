@@ -14,7 +14,7 @@ export function extractIncludes(root, rel, edges) {
         const path = node.type === "preproc_include" ? field(node, "path")?.text : null;
         if (seen.has(path) || !/^<.+>$|^".+"$/.test(path)) return;
         seen.add(path);
-        edges.push({ source: rel, relation: "imports", specifier: path.slice(1, -1).trim(), ...(path[0] === "<" ? { angleInclude: true, optionalSubmodule: true } : {}), file: rel, line: node.startPosition.row + 1 });
+        edges.push({ source: rel, relation: "imports", specifier: path.slice(1, -1).trim(), ...(path[0] === "<" ? { optionalSubmodule: true } : {}), file: rel, line: node.startPosition.row + 1 });
     });
 }
 

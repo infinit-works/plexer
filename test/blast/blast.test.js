@@ -1188,7 +1188,7 @@ describe('Pillar 2: PostToolUse buildPostEditGuardAdvisory integration', () => {
     });
 
     it('RA-050 & RA-053: blast uses languageOf for generic fallback and emits BlastCoChange schema', async () => {
-        const { languageOf } = await import('../../src/graph/extract.js');
+        const { languageOf } = await import('../../src/graph/languages.js');
         const { blastRadiusIn } = await import('../../src/blast/blast.js');
         const { loadGraphCached } = await import('../../src/context/graph-store.js');
         assert.equal(languageOf('src/notes.unknownext'), null);

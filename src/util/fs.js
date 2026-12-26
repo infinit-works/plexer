@@ -172,14 +172,14 @@ function applyGitignoreRulesToRel(relFromScope, baseName, isDir, rules) {
     return ignored;
 }
 
-export function createGitignoreMatcher(absRoot) {
+/** `exclude`: the rules of `.git/info/exclude`, which a `.gitignore` can take back. */
+export function createGitignoreMatcher(absRoot, exclude = "") {
     const rulesByDir = new Map();
     const loadDirRules = (relDir) => {
         const cached = rulesByDir.get(relDir);
         if (cached !== undefined) return cached;
         const p = relDir ? join(absRoot, relDir, ".gitignore") : join(absRoot, ".gitignore");
-        const raw = tryReadFileSync(p, "utf8");
-        const rules = raw ? compileGitignoreText(raw) : [];
+        const rules = compileGitignoreText([relDir ? "" : exclude, tryReadFileSync(p, "utf8") ?? ""].join("\n"));
         rulesByDir.set(relDir, rules);
         return rules;
     };

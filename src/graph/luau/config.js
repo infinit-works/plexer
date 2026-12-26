@@ -2,14 +2,13 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, posix, resolve } from "node:path";
 import { isWithinRoot } from "../../util/fs.js";
 import { parseJsonc } from "../../util/jsonc.js";
-import { relPosix } from "../../util/paths.js";
+import { compareUtf16, relPosix } from "../../util/paths.js";
 import { isInitLuau } from "./ast-utils.js";
 
 const WALLY_FOLDERS = [["dependencies", "Packages"], ["server-dependencies", "ServerPackages"], ["dev-dependencies", "DevPackages"]];
 const PESDE_ROOTS = ["roblox_packages", "luau_packages", "roblox_server_packages", "pesde", "Packages"];
 const PESDE_SECTIONS = ["dependencies", "dev_dependencies", "peer_dependencies"];
 const MAX_ROJO_DEPTH = 16;
-const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function readLuauConfigJson(absPath, rootDir = null) {
     if (rootDir && !isWithinRoot(absPath, rootDir, { allowEqual: false })) return null;
@@ -77,7 +76,7 @@ function findWallyIndexTarget(rootDir, base, pkgFolder, spec, cache) {
     if (!entries) {
         entries = [];
         if (existsSync(idxDir)) {
-            try { entries = readdirSync(idxDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(cmpStr); } catch { /* ignore */ }
+            try { entries = readdirSync(idxDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(compareUtf16); } catch { /* ignore */ }
         }
         cache.set(idxDir, entries);
     }
@@ -155,7 +154,7 @@ function collectProjectDirs(allDirs) {
         const parts = d.split("/");
         for (let i = 1; i <= Math.min(parts.length, 3); i++) dirs.add(parts.slice(0, i).join("/"));
     }
-    return [...dirs].sort((a, b) => a.split("/").length - b.split("/").length || cmpStr(a, b));
+    return [...dirs].sort((a, b) => a.split("/").length - b.split("/").length || compareUtf16(a, b));
 }
 
 function configDirsForFilename(rootDir, configFiles, filename) {
@@ -274,7 +273,7 @@ export function readRojoMounts(extraRoot, allDirs, configFiles = null) {
                 try {
                     const names = readdirSync(dirRel ? join(rootDir, dirRel) : rootDir, { withFileTypes: true })
                         .filter((e) => e.isFile() && e.name.endsWith(".project.json")).map((e) => e.name)
-                        .sort((a, b) => (a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : cmpStr(a, b)));
+                        .sort((a, b) => (a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : compareUtf16(a, b)));
                     for (const name of names) files.push({ dirRel, fileRel: dirRel ? `${dirRel}/${name}` : name });
                 } catch { /* skip unreadable */ }
             }
@@ -305,7 +304,7 @@ function probeWithRojoMounts(joined, rojoMounts, probeFn) {
     if (!rojoMounts?.size) return null;
     const norm = posix.normalize(joined).replace(/^\.\//, "").replace(/\/+$/, "");
     // Prefer longest virtual mount prefix so nested mounts override parent mounts deterministically.
-    const entries = [...rojoMounts.entries()].sort((a, b) => b[0].length - a[0].length || cmpStr(a[0], b[0]));
+    const entries = [...rojoMounts.entries()].sort((a, b) => b[0].length - a[0].length || compareUtf16(a[0], b[0]));
     for (const [virt, phys] of entries) {
         if (norm === virt) { const hit = probeFn(phys); if (hit) return hit; }
         else if (norm.startsWith(`${virt}/`)) { const hit = probeFn(`${phys}/${norm.slice(virt.length + 1)}`); if (hit) return hit; }

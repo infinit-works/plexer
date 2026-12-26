@@ -1,27 +1,14 @@
 /**
  * Universal, portable cross-artifact link extractor and non-pruned file catalog.
  */
-import { compareUtf16 } from "../util/paths.js";
+import { compareUtf16, pushMap } from "../util/paths.js";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { isWithinRoot, SKIP_DIRS } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { detectActiveAdapters } from "./adapters.js";
-import { buildConstantIndex, collectMountedRouterPrefixes } from "./contract-facts.js";
-import {
-    collectEventChannels,
-    collectHttpRoutes,
-    collectSqlSchemaTables,
-    emitEventChannelLinks,
-    emitHttpRouteLinks,
-    emitSqlSchemaLinks,
-    extractCodeAndScriptArtifactLinks,
-    hasEventBusIndicator,
-    hasHttpRouteIndicator,
-    hasSqlSchemaIndicator,
-    scanSingleSourceForArtifactLinks,
-} from "./artifact-code-links.js";
+import { extractCodeAndScriptArtifactLinks } from "./artifact-code-links.js";
 import {
     extractAsciidocLinks,
     extractCssLinks,
@@ -35,7 +22,6 @@ import {
     createGitignoreMatcher,
     detectDocsSites,
     detectSelfRepoSlugs,
-    hasCodeArtifactFastIndicator,
     makeArtifactNode,
     MAX_ARTIFACT_BYTES,
     MAX_NON_CODE_ARTIFACTS,
@@ -55,11 +41,6 @@ const INSPECT_RELATION_SET = new Set(INSPECT_RELATIONS);
 const SCRIPT_PATH_RE = /(?:^|\/)(?:scripts|bin)\/[^/]+$/i;
 const SCRIPT_REF_RELATIONS = new Set([...INSPECT_RELATIONS, "imports", "dynamic_load"]);
 
-const pushMapList = (map, key, val) => {
-    const arr = map.get(key);
-    if (!arr) map.set(key, [val]);
-    else arr.push(val);
-};
 const objKeys = (obj) => (obj && typeof obj === "object" ? Object.keys(obj) : []);
 
 const isFsErr = (err) => Boolean(err && typeof err === "object" && "code" in err);
@@ -139,10 +120,10 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
         if (!n.path || !n.name) continue;
         let fileSyms = symbolsByFile.get(n.path);
         if (!fileSyms) symbolsByFile.set(n.path, (fileSyms = new Map()));
-        pushMapList(fileSyms, n.name, n);
-        pushMapList(allByName, n.name, n);
-        if (n.exported) pushMapList(exportedByName, n.name, n);
-        if (n.owner) pushMapList(ownerMemberByKey, `${n.owner}.${n.name}`, n);
+        pushMap(fileSyms, n.name, n);
+        pushMap(allByName, n.name, n);
+        if (n.exported) pushMap(exportedByName, n.name, n);
+        if (n.owner) pushMap(ownerMemberByKey, `${n.owner}.${n.name}`, n);
     }
     const uniqueEntries = (m) => new Map([...m].filter(([, list]) => list.length === 1).map(([k, list]) => [k, list[0]]));
 
@@ -340,71 +321,12 @@ export function extractAndResolveArtifactLinks(repoRoot, codeNodes, opts = {}) {
     repoDirSet ??= src?.repoDirSet ?? src?.dirSet;
     adapters ??= src?.adapters;
 
-    const nodesArr = codeNodes ?? [];
-    const onCodeFileRead = typeof opts.onCodeFileRead === "function" ? opts.onCodeFileRead : null;
-    let matchedCode = null;
-    if (artifactFiles.length === 0) {
-        const hasExistingAsset = Array.isArray(opts.existingEdges)
-            && opts.existingEdges.some((e) => (e?.relation === "asset_link" || e?.relation === "manifest_link") && !e.broken && e.target);
-        matchedCode = [];
-        const fileSizeByRel = opts.fileSizeByRel instanceof Map ? opts.fileSizeByRel : null;
-        const seen = new Set();
-        for (const n of nodesArr) {
-            if (n?.kind !== "file" || !n.path || seen.has(n.path)) continue;
-            seen.add(n.path);
-            let content = null;
-            if (fileSizeByRel) {
-                const knownSize = fileSizeByRel.get(n.path);
-                if (knownSize !== undefined && knownSize > MAX_ARTIFACT_BYTES) continue;
-                try {
-                    const absPath = join(absRoot, n.path);
-                    if (!isWithinRoot(absPath, absRoot, { allowEqual: false })) continue;
-                    content = readFileSync(absPath, "utf8");
-                }
-                catch (err) { if (isFsErr(err)) continue; throw err; }
-            }
-            else if ((content = readSmallText(join(absRoot, n.path), MAX_ARTIFACT_BYTES)) === null) continue;
-            if (onCodeFileRead) onCodeFileRead(n.path, content);
-            if (hasCodeArtifactFastIndicator(content) || hasHttpRouteIndicator(content) || hasEventBusIndicator(content) || hasSqlSchemaIndicator(content) || /\.(?:graphql|gql|proto)$/i.test(n.path)) matchedCode.push({ relPath: n.path, content });
-        }
-        if (matchedCode.length === 0 && !hasExistingAsset) return { nodes: [], edges: [] };
-        matchedCode.sort((a, b) => compareUtf16(a.relPath, b.relPath));
-    }
-
-    const state = buildResolverState(absRoot, nodesArr, artifactFiles, { repoFileSet, repoDirSet, adapters, outDir: opts.outDir });
-    if (matchedCode) {
-        const routeDefs = new Map(), routeDefsByMethod = new Map(), routeDefsAny = new Map(), routeCalls = new Map();
-        const eventEmitters = new Map(), eventListeners = new Map();
-        const sqlDefs = new Map(), sqlDefLines = new Map(), sqlRefs = new Map();
-        const envOwners = new Map(), cliFlags = new Map(), i18nCalls = new Map(), jsonSchemaRefs = new Map();
-        const schemaSourceTexts = [];
-        const codeFiles = matchedCode.filter((m) => !/\.(?:graphql|gql|proto)$/i.test(m.relPath));
-        const constIdx = buildConstantIndex(codeFiles);
-        const mountedPrefixes = collectMountedRouterPrefixes(codeFiles, constIdx);
-        for (const m of matchedCode) {
-            if (/\.(?:graphql|gql|proto)$/i.test(m.relPath)) {
-                schemaSourceTexts.push(m);
-                continue;
-            }
-            const consts = constIdx.constsByFile.get(m.relPath) ?? null;
-            scanSingleSourceForArtifactLinks(state, m.relPath, m.content, { isWorkflowScript: false });
-            collectHttpRoutes(routeDefs, routeCalls, m.relPath, m.content, { consts, mountedPrefixes, routeDefsByMethod, routeDefsAny });
-            collectEventChannels(eventEmitters, eventListeners, m.relPath, m.content, { consts });
-            collectSqlSchemaTables(sqlDefs, sqlRefs, m.relPath, m.content, sqlDefLines);
-        }
-        state.codeContracts = { envOwners, routeDefs, routeDefsByMethod, routeDefsAny, sqlDefs, cliFlags, i18nCalls, jsonSchemaRefs, schemaSourceTexts };
-        if (routeDefs.size > 0 && routeCalls.size > 0) emitHttpRouteLinks(state, routeDefs, routeCalls, routeDefsByMethod, routeDefsAny);
-        if (eventEmitters.size > 0 && eventListeners.size > 0) emitEventChannelLinks(state, eventEmitters, eventListeners);
-        if (sqlDefs.size > 0 && sqlRefs.size > 0) emitSqlSchemaLinks(state, sqlDefs, sqlRefs, sqlDefLines);
-        if (schemaSourceTexts.length > 0) extractSchemaAndI18nArtifactLinks(state, []);
-    }
-    else {
-        for (const af of artifactFiles) if (af.kind === "web") dispatchArtifactExtractor(state, af);
-        extractCodeAndScriptArtifactLinks(state, artifactFiles, onCodeFileRead);
-        for (const af of artifactFiles) if (af.kind !== "web") dispatchArtifactExtractor(state, af);
-        emitCliBinConsumerLinks(state, artifactFiles);
-        extractSchemaAndI18nArtifactLinks(state, artifactFiles);
-    }
+    const state = buildResolverState(absRoot, codeNodes ?? [], artifactFiles, { repoFileSet, repoDirSet, adapters, outDir: opts.outDir });
+    for (const af of artifactFiles) if (af.kind === "web") dispatchArtifactExtractor(state, af);
+    extractCodeAndScriptArtifactLinks(state, artifactFiles, opts.onCodeFileRead);
+    for (const af of artifactFiles) if (af.kind !== "web") dispatchArtifactExtractor(state, af);
+    emitCliBinConsumerLinks(state, artifactFiles);
+    extractSchemaAndI18nArtifactLinks(state, artifactFiles);
     return finalizeArtifactResult(state, opts.existingEdges);
 }
 
@@ -514,7 +436,7 @@ export function inspectRepoScripts(repoRoot, graphOrNodes = null, opts = {}) {
     const refsByTarget = new Map();
     for (const e of edges) {
         if (e && !e.broken && SCRIPT_REF_RELATIONS.has(e.relation) && e.target)
-            pushMapList(refsByTarget, e.target, { source: e.source, relation: e.relation });
+            pushMap(refsByTarget, e.target, { source: e.source, relation: e.relation });
     }
     const scriptFiles = [];
     const orphanScripts = [];

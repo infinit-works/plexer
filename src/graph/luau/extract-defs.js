@@ -158,8 +158,8 @@ export function appendLuauDef(luauCtx, name, kind, whole, exported = true) {
     const retMeta = (kind === "function" || kind === "method") ? inspectFnNodeReturnMetadata(whole, isPrimaryTable) : null;
     const nodeObj = {
         id, name, kind, path: rel, span: `L${startRow + 1}-L${endRow + 1}`, signature: sigLine || null,
-        exported, origin: "generic", body_hash: contentHash(rawSlice),
-        summary_state: "pending", summary: extractLeadingSummary(lines, startRow, rawSlice), crux: null, ...(retMeta ?? {}),
+        exported, body_hash: contentHash(rawSlice),
+        summary: extractLeadingSummary(lines, startRow, rawSlice), ...(retMeta ?? {}),
     };
     nodes.push(nodeObj);
     defs.push({ id, name, kind, exported, inNestedFn: isInsideNestedFunction(whole), startIndex: whole.startIndex, endIndex: whole.endIndex });
@@ -235,5 +235,5 @@ export function exportLuauLocalAlias(luauCtx, fullKey, targetName, siteNode) {
     const aliasId = mintId(`${rel}#${fullKey}`, minted), line = nodeLine(siteNode);
     nodes.push({ ...matchedTargetNode, id: aliasId, name: fullKey, exported: true, aliasOf: matchedTargetNode.id, summary: fieldSummary ?? matchedTargetNode.summary });
     defs.push({ id: aliasId, name: fullKey, kind: matchedTargetNode.kind, exported: true, aliasOf: matchedTargetNode.id, inNestedFn: false, startIndex: matchedTargetDef?.startIndex ?? siteNode.startIndex, endIndex: matchedTargetDef?.endIndex ?? siteNode.endIndex });
-    rawEdges.push({ source: aliasId, relation: "calls", file: rel, name: targetName, sameFileOnly: true, ...(line ? { line, sites: [line] } : {}) });
+    rawEdges.push({ source: aliasId, relation: "calls", file: rel, name: targetName, sameFileOnly: true, ...(line ? { line } : {}) });
 }

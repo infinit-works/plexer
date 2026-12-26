@@ -4,6 +4,7 @@
  */
 import { extname, join, posix } from "node:path";
 import { compareUtf16, globToRegExp, isTestPath } from "../util/paths.js";
+import { ensureMapSet } from "../util/id.js";
 import {
     buildConstantIndex,
     collectMountedRouterPrefixes,
@@ -161,9 +162,7 @@ function resolveGlobRepoTargets(state, sourceRel, sourceDir, rawGlob) {
 
 function extractMultiArgPathJoins(line, constMap) {
     let out = null;
-    MULTI_ARG_PATH_JOIN_RE.lastIndex = 0;
-    let m;
-    while ((m = MULTI_ARG_PATH_JOIN_RE.exec(line)) !== null) {
+    for (const m of line.matchAll(MULTI_ARG_PATH_JOIN_RE)) {
         const parts = m[1].split(",").map((s) => s.trim()).filter(Boolean);
         if (parts.length < 2 || parts.length > 5) continue;
         const segs = [];
@@ -185,12 +184,12 @@ function extractMultiArgPathJoins(line, constMap) {
 
 function extractFileIoTargetsOnLine(line, constMap, flags) {
     const hasParen = line.includes("(");
-    const mayGoEmbed = flags ? flags.hasGoEmbed : line.includes("go:embed");
+    const mayGoEmbed = flags.hasGoEmbed;
     if (!hasParen && !mayGoEmbed) return null;
 
     let out = null;
 
-    if (hasParen && (!flags || flags.hasRustInclude)
+    if (hasParen && flags.hasRustInclude
         && (line.includes("include_str!") || line.includes("include_bytes!") || line.includes("include!("))) {
         for (const m of line.matchAll(RUST_INCLUDE_STD_RE)) (out ??= []).push({ raw: m[1], refKind: "rust_include" });
         for (const m of line.matchAll(RUST_INCLUDE_RAW_RE)) (out ??= []).push({ raw: m[2], refKind: "rust_include" });
@@ -204,7 +203,7 @@ function extractFileIoTargetsOnLine(line, constMap, flags) {
             }
         }
     }
-    if (hasParen && (!flags || flags.hasDynLoader)) {
+    if (hasParen && flags.hasDynLoader) {
         if (line.includes("import.meta.glob") || line.includes("require.context")) {
             for (const m of line.matchAll(DYN_LOADER_RE)) {
                 const spec = m[2].trim();
@@ -216,22 +215,20 @@ function extractFileIoTargetsOnLine(line, constMap, flags) {
             for (const m of line.matchAll(IMPORT_META_URL_RE)) (out ??= []).push({ raw: m[1], refKind: "code_io", nonCodeOnly: true });
         }
     }
-    if (hasParen && (!flags || flags.hasIoCall) && IO_CALL_QUICK_RE.test(line)) {
-        IO_CALL_RE.lastIndex = 0;
-        let m;
-        while ((m = IO_CALL_RE.exec(line)) !== null) {
+    if (hasParen && flags.hasIoCall && IO_CALL_QUICK_RE.test(line)) {
+        for (const m of line.matchAll(IO_CALL_RE)) {
             const isDir = DIR_CALL_RE.test(m[0]);
             const raw = m[1] || (m[2] && constMap.get(m[2]));
             if (raw) (out ??= []).push({ raw, refKind: isDir ? "code_dir_io" : "code_io", allowDir: isDir });
         }
     }
-    if (hasParen && (!flags || flags.hasPathParent) && line.includes("Path(") && line.includes("/")) {
+    if (hasParen && flags.hasPathParent && line.includes("Path(") && line.includes("/")) {
         for (const m of line.matchAll(PATH_PARENT_RE)) (out ??= []).push({ raw: m[1], refKind: "code_io", allowDir: false });
     }
-    if (hasParen && (!flags || flags.hasDirGlob) && line.includes("Dir.glob")) {
+    if (hasParen && flags.hasDirGlob && line.includes("Dir.glob")) {
         for (const m of line.matchAll(DIR_GLOB_RE)) (out ??= []).push({ raw: m[1], refKind: "code_dir_io", isGlob: GLOB_CHAR_RE.test(m[1]), allowDir: true });
     }
-    if (hasParen && (!flags || flags.hasPathJoin) && (line.includes("join(") || line.includes("resolve(") || line.includes("Join("))) {
+    if (hasParen && flags.hasPathJoin && (line.includes("join(") || line.includes("resolve(") || line.includes("Join("))) {
         const joinedTargets = extractMultiArgPathJoins(line, constMap);
         if (joinedTargets) (out ??= []).push(...joinedTargets);
     }
@@ -383,19 +380,15 @@ function collectCodeEnvVars(envOwners, relPath, content, consts = null) {
     const isPy = /\.pyi?$/i.test(relPath);
     const addOwner = (key) => {
         if (!key || GENERIC_ENV_VARS.has(key) || !key.includes("_")) return;
-        let set = envOwners.get(key);
-        if (!set) envOwners.set(key, (set = new Set()));
+        const set = ensureMapSet(envOwners, key);
         if (set.size <= 8) set.add(relPath);
     };
     if (content.includes("env") || content.includes("Env") || content.includes("environ")) {
-        CODE_ENV_VAR_RE.lastIndex = 0;
-        let m;
-        while ((m = CODE_ENV_VAR_RE.exec(content)) !== null) {
+        for (const m of content.matchAll(CODE_ENV_VAR_RE)) {
             addOwner(m[1] || m[2] || m[3] || m[4] || m[5] || m[6] || m[7]);
         }
         if (consts && consts.size > 0) {
-            CODE_ENV_EXPR_RE.lastIndex = 0;
-            while ((m = CODE_ENV_EXPR_RE.exec(content)) !== null) {
+            for (const m of content.matchAll(CODE_ENV_EXPR_RE)) {
                 const resolved = resolveExprValue(m[1] || m[2], consts, isPy);
                 if (typeof resolved === "string" && COMPOSED_ENV_KEY_RE.test(resolved)) addOwner(resolved);
             }
@@ -405,13 +398,10 @@ function collectCodeEnvVars(envOwners, relPath, content, consts = null) {
 
 function collectCodeCliFlags(cliFlags, relPath, content) {
     if (!hasCliFlagIndicator(content)) return;
-    CLI_FLAG_LITERAL_RE.lastIndex = 0;
-    let m;
-    while ((m = CLI_FLAG_LITERAL_RE.exec(content)) !== null) {
+    for (const m of content.matchAll(CLI_FLAG_LITERAL_RE)) {
         const flag = m[1];
         if (!flag || GENERIC_CLI_FLAGS.has(flag)) continue;
-        let set = cliFlags.get(flag);
-        if (!set) cliFlags.set(flag, (set = new Set()));
+        const set = ensureMapSet(cliFlags, flag);
         if (set.size <= 8) set.add(relPath);
     }
 }
@@ -432,17 +422,13 @@ function collectCodeI18nCalls(i18nCalls, relPath, content, consts = null) {
             }
         };
         if (line.includes("t(") || line.includes("translate(")) {
-            I18N_T_CALL_RE.lastIndex = 0;
-            let m;
-            while ((m = I18N_T_CALL_RE.exec(line)) !== null) {
+            for (const m of line.matchAll(I18N_T_CALL_RE)) {
                 const resolved = resolveExprValue(m[1], consts, isPy);
                 if (resolved && /^[A-Za-z0-9_.-]{3,120}$/.test(resolved)) record(resolved);
             }
         }
         if (line.includes("formatMessage")) {
-            I18N_FMT_MSG_RE.lastIndex = 0;
-            let m;
-            while ((m = I18N_FMT_MSG_RE.exec(line)) !== null) record(m[1]);
+            for (const m of line.matchAll(I18N_FMT_MSG_RE)) record(m[1]);
         }
     }
 }
@@ -453,9 +439,7 @@ function collectCodeJsonSchemaRefs(schemaRefs, relPath, content) {
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (!line.includes(".json")) continue;
-        JSON_SCHEMA_REF_RE.lastIndex = 0;
-        let m;
-        while ((m = JSON_SCHEMA_REF_RE.exec(line)) !== null) {
+        for (const m of line.matchAll(JSON_SCHEMA_REF_RE)) {
             const raw = m[1].trim();
             if (!raw || raw.includes("://") || hasExternalSchemeOrPlaceholder(raw)) continue;
             const base = posix.basename(raw.replace(/\\/g, "/")).toLowerCase();
@@ -499,9 +483,7 @@ function emitEnvContractLinksForArtifacts(state, artifactFiles, envOwners) {
         for (let li = 0; li < lines.length; li++) {
             const line = lines[li];
             if (!line || !line.includes("_")) continue;
-            envTokenRe.lastIndex = 0;
-            let m;
-            while ((m = envTokenRe.exec(line)) !== null) {
+            for (const m of line.matchAll(envTokenRe)) {
                 const tok = m[0];
                 if (!emittedKeys.has(tok) && !firstLineByKey.has(tok) && specificKeys.has(tok)) {
                     firstLineByKey.set(tok, li + 1);
@@ -544,10 +526,6 @@ function scanFetchMethodInWindow(lines, startLineIdx, startCol) {
     return null;
 }
 
-export function normalizeRouteLiteral(raw) {
-    return normalizeRoutePath(raw);
-}
-
 export function hasHttpRouteIndicator(content) {
     return Boolean(content && /(?:\/api\/|\/v\d+\/|\.route\(|HandleFunc\(|@(?:app|router|bp|blueprint)\.|(?:\.(?:get|post|put|patch|delete|del|all|handle|GET|POST|PUT|PATCH|DELETE)\s*\(\s*["'`]\/)|fetch(?:er)?\(|axios\.|got(?:\.\w+)?\(|superagent\.|ky\.|requests\.|httpx\.|http\.NewRequest\()/.test(content));
 }
@@ -560,12 +538,11 @@ export function collectHttpRoutes(routeDefs, routeCalls, relPath, content, opts 
     if (!mounted?.size && !hasHttpRouteIndicator(content)) return;
     const isPy = /\.pyi?$/i.test(relPath);
     const addToSet = (map, key) => {
-        let set = map.get(key);
-        if (!set) map.set(key, (set = new Set()));
+        const set = ensureMapSet(map, key);
         if (set.size <= 3) set.add(relPath);
     };
     const addDef = (rawPath, methods) => {
-        const norm = normalizeRouteLiteral(rawPath);
+        const norm = normalizeRoutePath(rawPath);
         if (!norm || norm.split("/").filter(Boolean).length < 2) return;
         addToSet(routeDefs, norm);
         const list = Array.isArray(methods) ? methods.filter(Boolean) : (methods ? [methods] : []);
@@ -580,7 +557,7 @@ export function collectHttpRoutes(routeDefs, routeCalls, relPath, content, opts 
     };
     const addCall = (rawPath, line, method) => {
         const origin = /^https?:\/\/[^/]+/.exec(rawPath)?.[0] ?? "", stripped = String(rawPath || "").slice(origin.length);
-        const norm = normalizeRouteLiteral(stripped);
+        const norm = normalizeRoutePath(stripped);
         if (!norm || norm.split("/").filter(Boolean).length < 2) return;
         let list = routeCalls.get(norm);
         if (!list) routeCalls.set(norm, (list = []));
@@ -590,9 +567,7 @@ export function collectHttpRoutes(routeDefs, routeCalls, relPath, content, opts 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         const callRanges = [];
-        ROUTE_CALL_RE.lastIndex = 0;
-        let m;
-        while ((m = ROUTE_CALL_RE.exec(line)) !== null) {
+        for (const m of line.matchAll(ROUTE_CALL_RE)) {
             callRanges.push([m.index, m.index + m[0].length]);
             const callee = m[1] || "";
             const isFetch = callee === "fetch" || callee === "fetcher";
@@ -691,9 +666,7 @@ export function collectEventChannels(emitters, listeners, relPath, content, opts
     const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        EVENT_EMIT_RE.lastIndex = 0;
-        let m;
-        while ((m = EVENT_EMIT_RE.exec(line)) !== null) {
+        for (const m of line.matchAll(EVENT_EMIT_RE)) {
             const raw = (m[1] ? resolveExprValue(m[1], consts, isPy) : (m[2] || m[3] || ""))?.trim() || "";
             if (!raw || raw.length < 3 || GENERIC_EVENT_NAMES.has(raw.toLowerCase())) continue;
             if (m[0].includes(".add(")) {
@@ -704,12 +677,10 @@ export function collectEventChannels(emitters, listeners, relPath, content, opts
             if (!list) emitters.set(raw, (list = []));
             if (list.length < 24) list.push({ relPath, line: i + 1, raw });
         }
-        EVENT_LISTEN_RE.lastIndex = 0;
-        while ((m = EVENT_LISTEN_RE.exec(line)) !== null) {
+        for (const m of line.matchAll(EVENT_LISTEN_RE)) {
             const raw = (m[1] ? resolveExprValue(m[1], consts, isPy) : (m[2] || ""))?.trim() || "";
             if (!raw || raw.length < 3 || GENERIC_EVENT_NAMES.has(raw.toLowerCase())) continue;
-            let set = listeners.get(raw);
-            if (!set) listeners.set(raw, (set = new Set()));
+            const set = ensureMapSet(listeners, raw);
             if (set.size <= 8) set.add(relPath);
         }
     }
@@ -719,8 +690,7 @@ function emitEventArtifactLinks(state, artifactFiles, emitters, listeners) {
     const ownersByTopic = new Map();
     const addOwner = (topic, rel) => {
         if (!topic || (!topic.includes(".") && !topic.includes(":"))) return;
-        let set = ownersByTopic.get(topic);
-        if (!set) ownersByTopic.set(topic, (set = new Set()));
+        const set = ensureMapSet(ownersByTopic, topic);
         if (set.size <= 6) set.add(rel);
     };
     for (const [topic, list] of emitters) for (const item of list) addOwner(topic, item.relPath);
@@ -774,8 +744,7 @@ export function collectSqlSchemaTables(tableDefs, tableRefs, relPath, content, t
     const isSql = /\.(?:sql|prisma)$/i.test(relPath);
     if (!isPrisma && !hasSqlSchemaIndicator(content)) return;
     const recordDef = (key, lineNum) => {
-        let set = tableDefs.get(key);
-        if (!set) tableDefs.set(key, (set = new Set()));
+        const set = ensureMapSet(tableDefs, key);
         if (set.size <= 12) set.add(relPath);
         if (tableDefLines) {
             let lm = tableDefLines.get(key);
@@ -794,9 +763,7 @@ export function collectSqlSchemaTables(tableDefs, tableRefs, relPath, content, t
         const line = lines[i];
         const trimmed = line.trim();
         if (!trimmed || /^(?:\/\/|--|#|\/\*|\*)/.test(trimmed)) continue;
-        SQL_TABLE_DEF_RE.lastIndex = 0;
-        let m;
-        while ((m = SQL_TABLE_DEF_RE.exec(line)) !== null) {
+        for (const m of line.matchAll(SQL_TABLE_DEF_RE)) {
             if (m[4] && !isPrisma) continue;
             const raw = (m[1] || m[2] || m[3] || m[4] || "").trim();
             const key = raw.toLowerCase();
@@ -804,8 +771,7 @@ export function collectSqlSchemaTables(tableDefs, tableRefs, relPath, content, t
             recordDef(key, i + 1);
         }
         if (/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(line)) {
-            SQL_INDEX_ON_RE.lastIndex = 0;
-            while ((m = SQL_INDEX_ON_RE.exec(line)) !== null) {
+            for (const m of line.matchAll(SQL_INDEX_ON_RE)) {
                 const raw = (m[1] || "").trim();
                 const key = raw.toLowerCase();
                 if (key && !SQL_KEYWORD_SKIP.has(key)) recordRef(key, raw, i + 1);
@@ -813,8 +779,7 @@ export function collectSqlSchemaTables(tableDefs, tableRefs, relPath, content, t
         }
         if (/\b(?:SELECT|INSERT|UPDATE|DELETE|JOIN|FROM|ALTER\s+TABLE)\b/i.test(line)) {
             const refRe = isSql || SQL_QUERY_CTX_RE.test(line) ? SQL_TABLE_REF_RE : SQL_TABLE_REF_UPPER_RE;
-            refRe.lastIndex = 0;
-            while ((m = refRe.exec(line)) !== null) {
+            for (const m of line.matchAll(refRe)) {
                 const raw = (m[1] || "").trim();
                 const key = raw.toLowerCase();
                 if (!key || SQL_KEYWORD_SKIP.has(key)) continue;
@@ -877,7 +842,6 @@ export function extractCodeAndScriptArtifactLinks(state, artifactFiles, onCodeFi
         scannedWorkflowScripts.add(af.relPath);
         scanSingleSourceForArtifactLinks(state, af.relPath, af.content, { isWorkflowScript: true });
     }
-    const needEnv = artifactFiles.length > 0;
     const scannedCodeFiles = [];
     for (const relPath of [...state.codeFilePaths].sort(compareUtf16)) {
         if (scannedWorkflowScripts.has(relPath)) continue;
@@ -898,7 +862,7 @@ export function extractCodeAndScriptArtifactLinks(state, artifactFiles, onCodeFi
         const consts = constIdx.constsByFile.get(relPath) ?? null;
         scanSingleSourceForArtifactLinks(state, relPath, content, { isWorkflowScript: false });
         emitDomMountLinksForCodeFile(state, relPath, content);
-        if (needEnv) collectCodeEnvVars(envOwners, relPath, content, consts);
+        collectCodeEnvVars(envOwners, relPath, content, consts);
         collectHttpRoutes(routeDefs, routeCalls, relPath, content, { consts, mountedPrefixes, routeDefsByMethod, routeDefsAny });
         collectEventChannels(eventEmitters, eventListeners, relPath, content, { consts });
         collectSqlSchemaTables(sqlDefs, sqlRefs, relPath, content, sqlDefLines);
@@ -909,22 +873,10 @@ export function extractCodeAndScriptArtifactLinks(state, artifactFiles, onCodeFi
     state.codeContracts = {
         envOwners, routeDefs, routeDefsByMethod, routeDefsAny, sqlDefs, cliFlags, i18nCalls, jsonSchemaRefs, schemaSourceTexts,
     };
-    if (envOwners.size > 0 && Array.isArray(artifactFiles) && artifactFiles.length > 0) {
-        emitEnvContractLinksForArtifacts(state, artifactFiles, envOwners);
-    }
-    if (routeDefs.size > 0 && routeCalls.size > 0) {
-        emitHttpRouteLinks(state, routeDefs, routeCalls, routeDefsByMethod, routeDefsAny);
-    }
-    if (routeDefs.size > 0 && Array.isArray(artifactFiles) && artifactFiles.length > 0) {
-        emitGatewayRouteLinksForArtifacts(state, artifactFiles, routeDefs);
-    }
-    if (eventEmitters.size > 0 && eventListeners.size > 0) {
-        emitEventChannelLinks(state, eventEmitters, eventListeners);
-    }
-    if ((eventEmitters.size > 0 || eventListeners.size > 0) && Array.isArray(artifactFiles) && artifactFiles.length > 0) {
-        emitEventArtifactLinks(state, artifactFiles, eventEmitters, eventListeners);
-    }
-    if (sqlDefs.size > 0 && sqlRefs.size > 0) {
-        emitSqlSchemaLinks(state, sqlDefs, sqlRefs, sqlDefLines);
-    }
+    emitEnvContractLinksForArtifacts(state, artifactFiles, envOwners);
+    emitHttpRouteLinks(state, routeDefs, routeCalls, routeDefsByMethod, routeDefsAny);
+    emitGatewayRouteLinksForArtifacts(state, artifactFiles, routeDefs);
+    emitEventChannelLinks(state, eventEmitters, eventListeners);
+    emitEventArtifactLinks(state, artifactFiles, eventEmitters, eventListeners);
+    emitSqlSchemaLinks(state, sqlDefs, sqlRefs, sqlDefLines);
 }

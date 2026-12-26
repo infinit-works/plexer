@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { ensureMapSet } from "../../util/id.js";
-import { compareUtf16, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
+import { compareUtf16, pathUnderPrefix } from "../../util/paths.js";
 
 const IMPORT_EXTS = [
     ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".d.ts",
@@ -21,7 +21,6 @@ const BREADTH_REL_EXT_MAP = {
     ".sql": [".sql"], ".graphql": [".graphql", ".gql"], ".gql": [".gql", ".graphql"],
 };
 
-const fastPosix = (p) => (p && p.includes("\\") ? toPosixPath(p) : p);
 const camelToSnakePath = (name) => name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase();
 
 export function isLuauModeEdge(e, byId) {
@@ -34,13 +33,8 @@ export function preferConcreteDefs(list) {
     return concrete.length ? concrete : list;
 }
 
-export function lookupPerFileNodes(perFileName, file, name) {
-    const entry = perFileName.get(file) ?? [];
-    return Array.isArray(entry) ? entry.filter((n) => n.name === name) : entry.get(name) ?? [];
-}
-
 /** Files that see each other without an import: a Go package, by its folder, and a Terraform module. Otherwise a file is on its own. */
-export const packageOf = (file) => (file.endsWith(".go") ? posix.dirname(fastPosix(file)) : file.endsWith(".tf") ? `${posix.dirname(fastPosix(file))}/*.tf` : file);
+export const packageOf = (file) => (file.endsWith(".go") ? posix.dirname(file) : file.endsWith(".tf") ? `${posix.dirname(file)}/*.tf` : file);
 
 /** The files whose definitions a file can know: those it imports, what they import and re-export, and its own package. */
 export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua) {
@@ -49,7 +43,7 @@ export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua) {
     for (const files of filesByPackage.values()) imports.set(packageOf(files[0]), new Set(filesOf(files[0])));
     for (const e of rawEdges) {
         if (e.relation !== "imports" || !e.specifier || !e.file || (hasLua && isLuauModeEdge(e, byId))) continue;
-        const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod, e.isRustInclude);
+        const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod);
         if (byId.has(target)) for (const file of filesOf(target)) ensureMapSet(imports, packageOf(e.file)).add(file);
     }
     for (const [unit, direct] of imports) {
@@ -66,28 +60,21 @@ export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua) {
     return { get: (file) => known.get(packageOf(file)) };
 }
 
-export function resolveImportTargetForFile(spec, file, resIdx, opts, isRustMod = false, isRustInclude = false) {
-    const cache = isRustInclude ? null : (isRustMod ? resIdx.rustModTargetCache : resIdx.importTargetCache);
-    let fileCache = cache?.get(file);
-    if (fileCache) {
-        const hit = fileCache.get(spec);
-        if (hit !== undefined) return hit;
-    }
-    const result = dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod, isRustInclude);
-    if (cache) {
-        if (!fileCache) { fileCache = new Map(); cache.set(file, fileCache); }
-        fileCache.set(spec, result);
-    }
-    return result;
+export function resolveImportTargetForFile(spec, file, resIdx, opts, isRustMod = false) {
+    const cache = isRustMod ? resIdx.rustModTargetCache : resIdx.importTargetCache;
+    if (!cache.has(file)) cache.set(file, new Map());
+    const known = cache.get(file);
+    if (!known.has(spec)) known.set(spec, dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod));
+    return known.get(spec);
 }
 
-function dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod, isRustInclude) {
+function dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod) {
     if (resIdx.hasGoModules && file.endsWith(".go")) return resolveGoImport(spec, opts.goModules, resIdx.filesByPackage);
-    if (file.endsWith(".java") || file.endsWith(".kt") || file.endsWith(".kts")) return resolveJavaImport(spec, resIdx.javaFilesBySuffix);
-    if (C_EXT.test(file)) return resolveCInclude(spec, file, resIdx.byId, resIdx.cFilesBySuffix, resIdx.cIncludeDirs);
+    if (file.endsWith(".java") || file.endsWith(".kt") || file.endsWith(".kts")) return resolveJavaImport(spec, resIdx.filesBySuffix);
+    if (C_EXT.test(file)) return resolveCInclude(spec, file, resIdx.byId, resIdx.filesBySuffix, resIdx.cIncludeDirs);
     if (file.endsWith(".rs")) {
-        if (isRustInclude || spec.startsWith("./") || spec.startsWith("../")) {
-            const relDir = posix.dirname(fastPosix(file));
+        if (spec.startsWith("./") || spec.startsWith("../")) {
+            const relDir = posix.dirname(file);
             const clean = posix.normalize(relDir === "." ? spec : posix.join(relDir, spec)).replace(/^\.\//, "");
             return resIdx.byId.has(clean) ? clean : spec;
         }
@@ -95,55 +82,10 @@ function dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod, isRus
         const hit = resolveRustUse(effective, file, resIdx.byId, resIdx.rustCrateRoots, opts?.cargoCrates, resIdx.rustCrateRootFiles);
         return isRustMod && hit === effective ? spec : hit;
     }
-    if (file.endsWith(".php")) return resolvePhpUse(spec, file, resIdx.byId, resIdx.phpFilesBySuffix, opts?.composerPsr4);
+    if (file.endsWith(".php")) return resolvePhpUse(spec, file, resIdx.byId, resIdx.filesBySuffix, opts?.composerPsr4);
     if (SWIFT_EXT.test(file)) return resolveSwiftImport(spec, resIdx, opts?.swiftTargets);
     if (BREADTH_IMPORT_EXT.test(file)) return resolveBreadthImport(spec, file, resIdx, opts);
     return resolveJsOrPyImport(spec, file, resIdx.byId, opts);
-}
-
-function resolveReexportedSymbol(reexports, targetFile, name, kinds, resIdx, opts, nextVisited, matchDefault) {
-    const wanted = matchDefault ? "default" : name;
-    for (const r of reexports) {
-        if (r.exportedName !== wanted) continue;
-        const nextFile = resolveImportTargetForFile(r.specifier, targetFile, resIdx, opts);
-        if (!resIdx.byId.has(nextFile)) continue;
-        if (r.star) {
-            const fNode = resIdx.byId.get(nextFile);
-            if (fNode) return { node: fNode, typeOnly: Boolean(r.typeOnly) };
-            continue;
-        }
-        const hit = resolveExportedSymbolInFile(nextFile, r.localName || wanted, kinds, resIdx, opts, nextVisited, Boolean(r.isDefault || r.localName === "default"));
-        if (hit) return { node: hit.node, typeOnly: Boolean(r.typeOnly || hit.typeOnly) };
-    }
-    if (matchDefault) return null;
-    const starHits = new Map();
-    for (const r of reexports) {
-        if (!r.star || r.exportedName) continue;
-        const nextFile = resolveImportTargetForFile(r.specifier, targetFile, resIdx, opts);
-        if (!resIdx.byId.has(nextFile)) continue;
-        const hit = resolveExportedSymbolInFile(nextFile, name, kinds, resIdx, opts, nextVisited, false);
-        if (!hit) continue;
-        const prev = starHits.get(hit.node.id), combinedTypeOnly = Boolean(r.typeOnly || hit.typeOnly);
-        if (!prev || (prev.typeOnly && !combinedTypeOnly)) starHits.set(hit.node.id, { node: hit.node, typeOnly: combinedTypeOnly });
-    }
-    return starHits.size === 1 ? [...starHits.values()][0] : null;
-}
-
-export function resolveExportedSymbolInFile(targetFile, name, kinds, resIdx, opts, visited = new Set(), isDefault = false) {
-    if (visited.size >= MAX_BARREL_HOPS || visited.has(targetFile) || !resIdx.byId.has(targetFile)) return null;
-    const matchDefault = isDefault || name === "default";
-    const allInFile = preferConcreteDefs(matchDefault
-        ? resIdx.defaultExportsByFile.get(targetFile) ?? []
-        : lookupPerFileNodes(resIdx.perFileName, targetFile, name));
-    let cands = kinds ? allInFile.filter((n) => kinds.includes(n.kind)) : allInFile;
-    if (cands.length === 0 && allInFile.length === 1) cands = allInFile;
-    if (cands.length === 1) return { node: cands[0], typeOnly: false };
-    if (cands.length > 1) return null;
-    const reexports = resIdx.reexportsByFile?.get(targetFile);
-    if (!reexports?.length) return null;
-    const nextVisited = new Set(visited);
-    nextVisited.add(targetFile);
-    return resolveReexportedSymbol(reexports, targetFile, name, kinds, resIdx, opts, nextVisited, matchDefault);
 }
 
 // ── JS/TS/Python Import Resolution ───────────────────────────────────────────
@@ -247,7 +189,7 @@ function resolveSelfPackageExport(spec, byId, packageConfigs) {
 }
 
 export function resolveJsOrPyImport(spec, file, byId, opts = {}) {
-    const posixFile = fastPosix(file);
+    const posixFile = file;
     if (PY_EXT.test(posixFile)) return resolvePythonImportSpec(spec, posixFile, byId, opts);
     const [clean] = spec.split(spec.startsWith("#") ? "?" : /[?#]/);
     if (!clean) return spec;
@@ -280,7 +222,7 @@ function resolveJavaImport(spec, filesBySuffix) {
 
 function resolveCInclude(spec, file, byId, bySuffix, includeDirs) {
     const cleaned = spec.replace(/^\.?\//, "");
-    const found = [posix.dirname(fastPosix(file)), "", ...includeDirs].map((dir) => posix.join(dir, spec)).find((path) => byId.has(path));
+    const found = [posix.dirname(file), "", ...includeDirs].map((dir) => posix.join(dir, spec)).find((path) => byId.has(path));
     const hits = bySuffix.get(cleaned) ?? [], [only, other] = hits.length > 1 ? hits.filter((hit) => `/${hit}`.includes("/include/")) : hits;
     return found ?? (only && !other ? only : spec);
 }
@@ -292,22 +234,22 @@ function resolveSwiftImport(spec, resIdx, swiftTargets) {
     const [name] = spec.split("."), target = swiftTargets?.get(name);
     const first = (isModule) => [...resIdx.filesByDir].flatMap(([dir, files]) => (isModule(dir) ? files.filter((file) => SWIFT_EXT.test(file)) : [])).sort(compareUtf16)[0];
     return (target ? first((dir) => dir === target) ?? first((dir) => pathUnderPrefix(dir, target)) : null)
-        ?? first((dir) => `/${dir}`.endsWith(`/Sources/${name}`)) ?? pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${name}.swift`]) ?? spec;
+        ?? first((dir) => `/${dir}`.endsWith(`/Sources/${name}`)) ?? pickUniqueSuffixMatch(resIdx.filesBySuffix, [`${name}.swift`]) ?? spec;
 }
 
 const resolveScala = (spec, resIdx) => {
     const s = spec.replace(/\./g, "/");
-    return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${s}.scala`, `${s}.sc`, `${s}/package.scala`]);
+    return pickUniqueSuffixMatch(resIdx.filesBySuffix, [`${s}.scala`, `${s}.sc`, `${s}/package.scala`]);
 };
 const resolveElixir = (spec, resIdx) => {
     const mods = (resIdx.globalName.get(spec) ?? []).filter((n) => n.kind === "module" && (n.path.endsWith(".ex") || n.path.endsWith(".exs")));
     if (mods.length === 1) return mods[0].path;
     const snake = spec.split(".").map(camelToSnakePath).join("/");
-    return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`lib/${snake}.ex`, `${snake}.ex`]);
+    return pickUniqueSuffixMatch(resIdx.filesBySuffix, [`lib/${snake}.ex`, `${snake}.ex`]);
 };
 const resolveOcaml = (spec, resIdx) => {
     const head = spec.split(".")[0], lower = head ? `${head[0].toLowerCase()}${head.slice(1)}` : "";
-    return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${lower}.ml`, `${lower}.mli`, `${head}.ml`, `${head}.mli`]);
+    return pickUniqueSuffixMatch(resIdx.filesBySuffix, [`${lower}.ml`, `${lower}.mli`, `${head}.ml`, `${head}.mli`]);
 };
 
 const BREADTH_SUFFIX_RESOLVERS = {
@@ -317,25 +259,25 @@ const BREADTH_SUFFIX_RESOLVERS = {
         if (slash <= 0) return null;
         const pkgDir = opts?.dartPackages?.get?.(rest.slice(0, slash)), sub = rest.slice(slash + 1);
         if (pkgDir !== undefined) {
-            const hit = pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [pkgDir && pkgDir !== "." ? `${pkgDir}/lib/${sub}` : `lib/${sub}`]);
+            const hit = pickUniqueSuffixMatch(resIdx.filesBySuffix, [pkgDir && pkgDir !== "." ? `${pkgDir}/lib/${sub}` : `lib/${sub}`]);
             if (hit) return hit;
         }
-        const uniq = [...new Set([...(resIdx.breadthFilesBySuffix.get(`lib/${sub}`) ?? []), ...(resIdx.breadthFilesBySuffix.get(sub) ?? [])])];
+        const uniq = [...new Set([...(resIdx.filesBySuffix.get(`lib/${sub}`) ?? []), ...(resIdx.filesBySuffix.get(sub) ?? [])])];
         return uniq.length === 1 ? uniq[0] : null;
     },
     ".lua": (spec, resIdx) => {
         const s = spec.replace(/\./g, "/"), paths = [`${s}.lua`, `${s}/init.lua`, `lua/${s}.lua`];
-        return paths.find((path) => resIdx.byId.has(path)) ?? pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, paths);
+        return paths.find((path) => resIdx.byId.has(path)) ?? pickUniqueSuffixMatch(resIdx.filesBySuffix, paths);
     },
     ".rb": (spec, resIdx) => {
         const z = spec.includes("::") ? spec.split("::").map(camelToSnakePath).join("/") : spec;
-        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [spec.endsWith(".rb") ? spec : `${spec}.rb`, `lib/${z}.rb`, `${z}.rb`]);
+        return pickUniqueSuffixMatch(resIdx.filesBySuffix, [spec.endsWith(".rb") ? spec : `${spec}.rb`, `lib/${z}.rb`, `${z}.rb`]);
     },
     ".cs": (spec, resIdx) => {
         const files = resIdx.csNamespaceFiles.get(spec), path = spec.replace(/\./g, "/");
         if (files) return [...files].sort(compareUtf16)[0];
         const inFolder = [...resIdx.filesByDir].flatMap(([dir, all]) => (`/${dir}`.endsWith(`/${path}`) ? all.filter((file) => file.endsWith(".cs")) : []));
-        return inFolder.length > 1 ? null : inFolder[0] ?? pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`${path}.cs`]);
+        return inFolder.length > 1 ? null : inFolder[0] ?? pickUniqueSuffixMatch(resIdx.filesBySuffix, [`${path}.cs`]);
     },
     ".ex": resolveElixir, ".exs": resolveElixir,
     ".ml": resolveOcaml, ".mli": resolveOcaml,
@@ -344,19 +286,19 @@ const BREADTH_SUFFIX_RESOLVERS = {
         for (const rm of opts?.foundryRemappings ?? []) {
             if (!spec.startsWith(rm.prefix)) continue;
             const mapped = posix.join(rm.target, spec.slice(rm.prefix.length));
-            const hit = resIdx.byId.has(mapped) ? mapped : pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [mapped]);
+            const hit = resIdx.byId.has(mapped) ? mapped : pickUniqueSuffixMatch(resIdx.filesBySuffix, [mapped]);
             if (hit) return hit;
         }
         return null;
     },
-    ".hs": (spec, resIdx) => { const s = spec.replace(/\./g, "/"); return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`src/${s}.hs`, `${s}.hs`]); },
-    ".gleam": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [`src/${spec}.gleam`, `${spec}.gleam`]),
-    ".proto": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [spec]),
-    ".zig": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [spec.endsWith(".zig") ? spec : `${spec}.zig`]),
+    ".hs": (spec, resIdx) => { const s = spec.replace(/\./g, "/"); return pickUniqueSuffixMatch(resIdx.filesBySuffix, [`src/${s}.hs`, `${s}.hs`]); },
+    ".gleam": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.filesBySuffix, [`src/${spec}.gleam`, `${spec}.gleam`]),
+    ".proto": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.filesBySuffix, [spec]),
+    ".zig": (spec, resIdx) => pickUniqueSuffixMatch(resIdx.filesBySuffix, [spec.endsWith(".zig") ? spec : `${spec}.zig`]),
 };
 
 function resolveBreadthImport(spec, file, resIdx, opts) {
-    const dir = posix.dirname(fastPosix(file)), ext = posix.extname(file).toLowerCase(), clean = spec.trim();
+    const dir = posix.dirname(file), ext = posix.extname(file).toLowerCase(), clean = spec.trim();
     if (clean.startsWith(".") || clean.includes("/") || ext === ".sol") {
         const relJoin = posix.normalize(posix.join(dir, clean));
         if (resIdx.byId.has(relJoin)) return relJoin;
@@ -370,16 +312,16 @@ function resolveBreadthImport(spec, file, resIdx, opts) {
     }
     if (CLJ_EXTS.includes(ext)) {
         const s = clean.replace(/\./g, "/").replace(/-/g, "_");
-        return pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, CLJ_EXTS.map((e) => `${s}${e}`)) ?? clean;
+        return pickUniqueSuffixMatch(resIdx.filesBySuffix, CLJ_EXTS.map((e) => `${s}${e}`)) ?? clean;
     }
     const hit = BREADTH_SUFFIX_RESOLVERS[ext]?.(clean, resIdx, opts)
-        ?? (BREADTH_RAW_PATH_EXTS.has(ext) ? pickUniqueSuffixMatch(resIdx.breadthFilesBySuffix, [clean.replace(/^\.?\//, "")]) : null);
+        ?? (BREADTH_RAW_PATH_EXTS.has(ext) ? pickUniqueSuffixMatch(resIdx.filesBySuffix, [clean.replace(/^\.?\//, "")]) : null);
     return hit ?? clean;
 }
 
 function resolvePhpUse(spec, file, byId, bySuffix, composerPsr4) {
     if (spec.endsWith(".php") || spec.startsWith(".")) {
-        const norm = posix.normalize(posix.join(posix.dirname(fastPosix(file)), spec));
+        const norm = posix.normalize(posix.join(posix.dirname(file), spec));
         if (byId.has(norm)) return norm;
         const hit = pickUniqueSuffixMatch(bySuffix, [spec.replace(/^\.?\//, "")]);
         if (hit) return hit;
@@ -432,7 +374,7 @@ function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFile
 }
 
 function resolveRustUse(spec, file, byId, crateRoots, cargoCrates, crateRootFiles) {
-    const normSpec = spec.trim().replace(/::/g, "/").replace(/\/+$/, ""), fpath = fastPosix(file);
+    const normSpec = spec.trim().replace(/::/g, "/").replace(/\/+$/, ""), fpath = file;
     const owningRoot = crateRoots.find((r) => pathUnderPrefix(fpath, r)) ?? null;
     if (/^(?:self|super)(?:\/|$)/.test(normSpec)) return resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFiles);
     const firstSeg = normSpec.split("/")[0];

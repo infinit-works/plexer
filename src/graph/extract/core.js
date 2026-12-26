@@ -1,9 +1,8 @@
 /** Extracts the definitions, imports and uses of a file with the table of its language. */
 import { Definitions, collectTypes } from "../types/collect.js";
 import { TYPE_LANGUAGES } from "../types/languages.js";
-import { basename } from "node:path";
 import { contentHash, mintId } from "../../util/id.js";
-import { extractLeadingSummary } from "./ast.js";
+import { extractLeadingSummary, fileNode } from "./ast.js";
 import { MAX_AST_DEPTH } from "./lang-helpers.js";
 import { isExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
@@ -29,7 +28,6 @@ export function withSite(edge, nodeOrLine) {
     const line = typeof nodeOrLine === "number" ? nodeOrLine : astLine(nodeOrLine);
     if (typeof line === "number" && Number.isFinite(line) && line > 0) {
         edge.line = line;
-        edge.sites = [line];
     }
     return edge;
 }
@@ -101,11 +99,8 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         span: `L${desc.hashNode.startPosition.row + 1}-L${desc.hashNode.endPosition.row + 1}`,
         signature: clean(ctx.source.slice(desc.hashNode.startIndex, desc.headerEnd)),
         exported,
-        origin: "ast",
         body_hash: contentHash(nodeText),
-        summary_state: "pending",
         summary: extractLeadingSummary(ctx.lines, desc.hashNode.startPosition.row, spec.docstringText?.(node, nodeText) ?? "", ctx.lang),
-        crux: null,
         ...(owner !== undefined ? { owner } : {}),
         ...(desc.declaration ? { declaration: true } : {}),
         ...(isDefaultExp ? { defaultExport: true } : {}),
@@ -134,26 +129,7 @@ function walk(node, ctx, out, edges, minted, spec, depth = 0) {
     if (desc) { emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec); return; }
     if (spec.isImport?.(node)) { spec.emitImportEdges(node, ctx, edges); return; }
     if (!spec.emitSpecialStatementEdges?.(node, ctx, edges) && spec.callTypes?.has(node.type)) spec.onCallNode(node, ctx, edges);
-    const count = node.namedChildCount ?? 0;
-    for (let i = 0; i < count; i++) walk(node.namedChild(i), ctx, out, edges, minted, spec, depth + 1);
-}
-
-function makeFileNode(rel, source, endLine, opts) {
-    return {
-        id: rel,
-        name: basename(rel),
-        kind: "file",
-        path: rel,
-        span: `L1-L${endLine}`,
-        signature: null,
-        exported: true,
-        origin: "ast",
-        body_hash: opts?.bodyHash ?? contentHash(source),
-        chars: source.length,
-        summary_state: "pending",
-        summary: null,
-        crux: null,
-    };
+    for (const child of node.namedChildren) walk(child, ctx, out, edges, minted, spec, depth + 1);
 }
 
 export function createDepthExtractor(specsByLang) {
@@ -164,7 +140,7 @@ export function createDepthExtractor(specsByLang) {
         const spec = root ? specsByLang[lang] : null;
         if (!root || !spec) {
             return {
-                nodes: [makeFileNode(rel, source, Math.max(1, source.split("\n").length), opts)],
+                nodes: [fileNode(rel, source, opts?.bodyHash)],
                 rawEdges: [],
                 ...(failure.timeoutMs ? { warning: formatParseTimeoutWarning(rel, failure.timeoutMs) } : {}),
                 ...(failure.error ? { warning: `${rel}: ${failure.error}` } : {}),
@@ -172,7 +148,7 @@ export function createDepthExtractor(specsByLang) {
         }
         const definitions = new Definitions();
         const importedSymbols = spec.collectImportedSymbols(root, lang, source);
-        const nodes = [makeFileNode(rel, source, root.endPosition.row + 1, opts)];
+        const nodes = [fileNode(rel, source, opts?.bodyHash)];
         const rawEdges = [];
         const ctx = {
             rel, source, lines: source.split("\n"), lang,

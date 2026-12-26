@@ -253,7 +253,7 @@ function fitPrimaryCodeWithinBudget(code, state, { lines, s, effStart, effEnd, h
 
 export function inlinePrimaryHitSpan(h, hitIdx, hits, state) {
     const { srcIdx, readLines, shownPointers, qTerms, qStems, full, isMultiQuery, editEnvelope, wantsCallSites, maxHitsToInline, maxTotalBytes, primaryMeta, deferredFourthHits } = state;
-    const { cruxByPointer, fileSpanByPath, nodeByPointer, nodesByPath } = srcIdx;
+    const { fileSpanByPath, nodeByPointer, nodesByPath } = srcIdx;
     const node = nodeByPointer.get(h.pointer), nodeFileLike = isFileLikeNode(node);
     if (node && !nodeFileLike && !h.related) populateHitRelationsAndCallSites(h, hitIdx, node, srcIdx, readLines, wantsCallSites, isMultiQuery);
     if (shownPointers.has(h.pointer)) { if (hitIdx === 0) state.inlinedHitCount++; return; }
@@ -261,17 +261,6 @@ export function inlinePrimaryHitSpan(h, hitIdx, hits, state) {
     if (state.inlinedHitCount >= effMaxHits || state.totalInlinedBytes >= maxTotalBytes) return;
     const rawSpan = parseSpan(h.pointer) ?? (fileSpanByPath.has(h.pointer) ? parseSpan(`${h.pointer}:${fileSpanByPath.get(h.pointer)}`) : null);
     if (!rawSpan) return;
-    if (!full && !editEnvelope) {
-        const crux = cruxByPointer.get(h.pointer);
-        if (crux) {
-            const cruxCode = `${crux}\n… (excerpt — full definition at ${h.pointer}; rerun with --full)`;
-            const cBytes = Buffer.byteLength(cruxCode, "utf8");
-            if (state.inlinedHitCount === 0 || state.totalInlinedBytes + cBytes <= maxTotalBytes) {
-                h.code = cruxCode; state.totalInlinedBytes += cBytes; shownPointers.add(h.pointer); state.inlinedHitCount++;
-            }
-            return;
-        }
-    }
     const origPointer = h.pointer;
     const lines = readLines(rawSpan.path);
     const { s, spanLen, effStart, effEnd } = resolveEditEnvelopePrimarySpan(h, node, rawSpan, lines, nodesByPath, editEnvelope);

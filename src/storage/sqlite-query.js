@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { WALK_RELATIONS, isArtifactNode, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { isFileLikeNode, lruMapSet, registerGraphCacheClearer } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
-import { isTestPath, normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../util/paths.js";
+import { compareUtf16, normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { spanStart } from "../util/spans.js";
 import {
     SQLITE_SCHEMA_VERSION,
@@ -35,7 +35,7 @@ const MAX_NODES_BY_NAME_CACHE = 128;
 const MAX_IN_DEGREE_CACHE = 512;
 const VALID_MEMO_TTL_MS = 25;
 
-const NODE_COLS_SQL = "id, path, kind, name, span, signature, exported, origin, owner, body_hash, chars, summary, extra_json";
+const NODE_COLS_SQL = "id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json";
 const EDGE_COLS_SQL = "source, relation, target, confidence, type_only, sites_blob, meta_json";
 const FILE_LIKE_KINDS_SQL = "'file','doc','manifest','workflow','web','asset','config','other'";
 const WALK_NO_DISPATCH_RELATIONS_SQL = "'calls','references','imports','dynamic_load','implements','extends','reexports','schema_link'";
@@ -43,20 +43,13 @@ const WALK_ALL_RELATIONS_SQL = "'calls','references','imports','dynamic_load','i
 
 const dirCaches = new Map();
 
-registerGraphCacheClearer((outDir) => {
-    if (outDir !== undefined && outDir !== null) dirCaches.delete(resolve(outDir));
-    else dirCaches.clear();
-});
-registerSqliteQueryCacheInvalidator((outDir) => {
-    if (outDir !== undefined && outDir !== null) dirCaches.delete(resolve(outDir));
-    else dirCaches.clear();
-});
+const clearDirCache = (outDir) => { if (outDir != null) dirCaches.delete(resolve(outDir)); else dirCaches.clear(); };
+registerGraphCacheClearer(clearDirCache);
+registerSqliteQueryCacheInvalidator(clearDirCache);
 
-
-const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const escapeSqlLike = (s) => String(s).replace(/[\\%_]/g, "\\$&");
 
-const decodeNodeObj = (r) => decodeNodeRow(r.id, r.path, r.kind, r.name, r.span, r.signature, r.exported, r.origin, r.owner, r.body_hash, r.chars, r.summary, r.extra_json);
+const decodeNodeObj = (r) => decodeNodeRow(r.id, r.path, r.kind, r.name, r.span, r.signature, r.exported, r.owner, r.body_hash, r.chars, r.summary, r.extra_json);
 
 const queryDecodedNodes = (store, sql, args) => queryDecodedRows(
     store, sql, args,
@@ -73,11 +66,11 @@ function sortFileNodes(nodes) {
     return nodes.sort((a, b) =>
         spanStart(a.span, 0) - spanStart(b.span, 0)
         || (a.kind === "file" ? -1 : b.kind === "file" ? 1 : 0)
-        || cmpStr(a.id, b.id));
+        || compareUtf16(a.id, b.id));
 }
 
 function sortEdgesDeterministic(edges) {
-    return edges.sort((a, b) => cmpStr(a.source, b.source) || cmpStr(a.relation, b.relation) || cmpStr(a.target, b.target));
+    return edges.sort((a, b) => compareUtf16(a.source, b.source) || compareUtf16(a.relation, b.relation) || compareUtf16(a.target, b.target));
 }
 
 function createEmptyDirCache(rev) {
@@ -94,10 +87,6 @@ function createEmptyDirCache(rev) {
         nodesByName: new Map(),
         inDegree: new Map(),
     };
-}
-
-function isSameSqliteRevision(a, b) {
-    return sameWalRevision(a, b);
 }
 
 function getValidStoreAndCache(outDir) {
@@ -125,7 +114,7 @@ function getValidStoreAndCache(outDir) {
     const rev = sqliteWalRevision(absDir, store);
     if (!rev) return null;
     let cache = dirCaches.get(absDir);
-    if (!cache || !isSameSqliteRevision(cache.rev, rev)) {
+    if (!cache || !sameWalRevision(cache.rev, rev)) {
         cache = createEmptyDirCache(rev);
         lruMapSet(dirCaches, absDir, cache, MAX_CACHED_DIRS);
     } else {
@@ -213,21 +202,6 @@ export function queryFileNodesSqlite(outDir, relPath) {
     lruMapSet(ctx.cache.fileNodes, relPath, rows, MAX_FILE_NODES_CACHE);
     for (const n of rows) lruMapSet(ctx.cache.nodeById, n.id, n, MAX_NODE_BY_ID_CACHE);
     return rows.slice();
-}
-
-export function queryNodeByIdSqlite(outDir, id) {
-    if (!id || typeof id !== "string") return null;
-    const ctx = getValidStoreAndCache(outDir);
-    if (!ctx) return null;
-    if (ctx.cache.nodeById.has(id)) {
-        const hit = ctx.cache.nodeById.get(id);
-        lruMapSet(ctx.cache.nodeById, id, hit, MAX_NODE_BY_ID_CACHE);
-        return hit;
-    }
-    const row = prepareStmt(ctx.store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE id = ?`).get(id);
-    const decoded = row ? decodeNodeObj(row) : null;
-    lruMapSet(ctx.cache.nodeById, id, decoded, MAX_NODE_BY_ID_CACHE);
-    return decoded;
 }
 
 export function queryNodesByIdsSqlite(outDir, ids) {
@@ -402,7 +376,7 @@ export function queryNodesByNameSqlite(outDir, name, { pathPrefix = null, limit 
         matched = matched.filter((n) => pathUnderPrefix(n.path, normPrefix));
     }
     if (matched.length > 1) {
-        matched.sort((a, b) => Number(Boolean(b.exported)) - Number(Boolean(a.exported)) || cmpStr(a.id, b.id));
+        matched.sort((a, b) => Number(Boolean(b.exported)) - Number(Boolean(a.exported)) || compareUtf16(a.id, b.id));
     }
     const finalList = Number.isFinite(cap) && matched.length > cap ? matched.slice(0, cap) : matched;
     lruMapSet(ctx.cache.nodesByName, cacheKey, finalList, MAX_NODES_BY_NAME_CACHE);
@@ -570,54 +544,4 @@ export function queryMultiHopCallersSqlite(outDir, seedIds, { depth = 2, relatio
 
     const nodesById = queryNodesByIdsSqlite(outDir, visited);
     return { edges: sortEdgesDeterministic(collectedEdges), nodesById, truncated };
-}
-
-export function queryFileBlastSqlite(outDir, changedRelPaths, { depth = 1, maxNodes = 400 } = {}) {
-    const rawPaths = typeof changedRelPaths === "string" ? [changedRelPaths] : (changedRelPaths ? [...changedRelPaths] : []);
-    const changedList = [...new Set(rawPaths.map((p) => toPosixPath(String(p ?? "")).replace(/^\.\//, "").replace(/^\/+/, "")).filter(Boolean))].sort();
-    if (changedList.length === 0) return { touchedNodes: [], impactedFiles: [], impactedTests: [], edges: [], truncated: false };
-    const ctx = getValidStoreAndCache(outDir);
-    if (!ctx) return { touchedNodes: [], impactedFiles: [], impactedTests: [], edges: [], truncated: false };
-
-    const changedSet = new Set(changedList);
-    const touchedNodes = [];
-    const seedIds = new Set();
-    for (const rel of changedList) {
-        seedIds.add(rel);
-        const nodes = queryFileNodesSqlite(outDir, rel);
-        for (const n of nodes) {
-            touchedNodes.push(n);
-            seedIds.add(n.id);
-        }
-    }
-
-    const walk = queryMultiHopCallersSqlite(outDir, seedIds, {
-        depth,
-        relations: WALK_RELATIONS,
-        maxNodes,
-        direction: "in",
-        confidence: "all",
-    });
-
-    const impactedFileSet = new Set();
-    const impactedTestSet = new Set();
-    for (const e of walk.edges) {
-        const srcNode = walk.nodesById.get(e.source);
-        let srcPath = srcNode?.path;
-        if (!srcPath && typeof e.source === "string") {
-            const hashIdx = e.source.indexOf("#");
-            srcPath = hashIdx > 0 ? e.source.slice(0, hashIdx) : e.source;
-        }
-        if (!srcPath || changedSet.has(srcPath)) continue;
-        if (isTestPath(srcPath)) impactedTestSet.add(srcPath);
-        else impactedFileSet.add(srcPath);
-    }
-
-    return {
-        touchedNodes,
-        impactedFiles: [...impactedFileSet].sort(),
-        impactedTests: [...impactedTestSet].sort(),
-        edges: walk.edges,
-        truncated: walk.truncated,
-    };
 }

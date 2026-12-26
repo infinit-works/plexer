@@ -17,13 +17,13 @@ import { loadGraphCached } from "../../src/context/graph-store.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { collectWatchedDirsFromGraph, createWorkspaceWatcher } from "../../src/daemon/workspace-cache.js";
 import { buildGraph } from "../../src/graph/build.js";
-import { resolveExtendedTsConfigTarget } from "../../src/graph/fingerprint.js";
+import { resolveExtendedTsConfigTarget } from "../../src/graph/resolve/configs.js";
 import { HEALTH_MCP_ACTIONS, MCP_HEALTH_MAX_BYTES } from "../../src/mcp/health-tool.js";
 import { mcpInstructions } from "../../src/mcp/instructions.js";
 import { callTool, CODE_MODE_TOOLS, TOOLS } from "../../src/mcp/tools.js";
 import { grepGraph } from "../../src/search/grep.js";
 import { findIgnoredMatchDirs } from "../../src/search/user-regexp.js";
-import { queryNodeByIdSqlite } from "../../src/storage/sqlite-query.js";
+import { queryNodesByIdsSqlite } from "../../src/storage/sqlite-query.js";
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { readGitFilePointer } from "../../src/util/git.js";
 import { contextDirFor, isLexicallyWithin } from "../../src/util/paths.js";
@@ -311,8 +311,8 @@ test("storage/sqlite-store.js & sqlite-query.js: readOnly WAL open and memoized 
 
         const ro = openSqliteStore(outDir, { create: false, readOnly: true });
         assert.ok(ro && ro.readOnly);
-        const n1 = queryNodeByIdSqlite(outDir, "src/a.js");
-        const n2 = queryNodeByIdSqlite(outDir, "src/a.js");
+        const n1 = queryNodesByIdsSqlite(outDir, ["src/a.js"]).get("src/a.js");
+        const n2 = queryNodesByIdsSqlite(outDir, ["src/a.js"]).get("src/a.js");
         assert.equal(n1?.path, "src/a.js");
         assert.equal(n2?.path, "src/a.js");
     } finally {

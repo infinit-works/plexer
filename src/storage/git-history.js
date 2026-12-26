@@ -38,7 +38,6 @@ export {
     hasGitRepo,
     resolveGitRoot,
     untouchedCoChanges,
-    untouchedCoChanges as untouchedCoChangesUnified,
 };
 
 const SCHEMA_REV = "2";

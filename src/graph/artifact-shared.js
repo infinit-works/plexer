@@ -362,10 +362,10 @@ export function makeArtifactNode(relPath, kind, content = null, opts = {}) {
     return {
         id: relPath, path: relPath, kind, name: basename(relPath),
         span: `L1-L${isText ? Math.max(1, lineCount) : 1}`,
-        signature: null, exported: false, origin: "artifact", artifact: true,
+        signature: null, exported: false, artifact: true,
         body_hash: opts.hash ?? contentHash(isText ? content : `${relPath}:${chars}`),
         chars, ...(isText ? { lineCount } : {}),
-        summary_state: "pending", summary: null, crux: null,
+        summary: null,
     };
 }
 

@@ -637,9 +637,14 @@ class Collector extends Terms {
         const facts = new Map(), of = (suffix) => facts.get(suffix) ?? facts.set(suffix, {}).get(suffix);
         const set = (suffix, key, value) => { if (value != null && value?.length !== 0) of(suffix)[key] ??= value; };
         const known = this.scopes.filter((scope) => scope.suffix !== undefined), functions = new Set(known.filter((s) => s.kind === "function").map((s) => s.suffix));
+        for (const scope of known) {
+            set(scope.suffix, "params", this.params(scope));
+            set(scope.suffix, "names", scope.paramNames);
+            set(scope.suffix, "typeParams", scope.typeParams);
+            set(scope.suffix, "isPart", scope.isPart || null);
+        }
         for (const scope of known.filter((s) => s.kind === "function")) {
             set(scope.suffix, "type", this.result(scope));
-            if (scope.params.length) set(scope.suffix, "params", this.params(scope));
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "home", this.ask(scope.home, this));
@@ -647,22 +652,15 @@ class Collector extends Terms {
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
             set(scope.suffix, "generic", scope.generic);
             set(scope.suffix, "extends", this.ask(scope.extends, this));
-            set(scope.suffix, "names", scope.paramNames);
             set(scope.suffix, "isPrivate", scope.isPrivate || null);
-            set(scope.suffix, "isPart", scope.isPart || null);
-            set(scope.suffix, "typeParams", scope.typeParams);
             set(scope.suffix, "signature", this.of(this.language.declaredType?.(scope.node)));
         }
         for (const scope of known.filter((s) => s.kind !== "function")) {
-            set(scope.suffix, "typeParams", scope.typeParams);
             for (const { value, role } of scope.parents ?? []) {
                 const term = role && this.ask(value, this);
                 if (term != null) (of(scope.suffix)[role] ??= []).push(term);
             }
             set(scope.suffix, "alias", this.ask(scope.alias, this));
-            set(scope.suffix, "isPart", scope.isPart || null);
-            set(scope.suffix, "params", this.params(scope));
-            set(scope.suffix, "names", scope.paramNames);
             if (scope.companion) set(scope.suffix, "companion", this.def(scope.companion.suffix));
             set(scope.suffix, "virtual", scope.virtual && [...scope.virtual]);
             set(scope.suffix, "initializer", this.ask(scope.initializer, this));

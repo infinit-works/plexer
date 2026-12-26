@@ -1,6 +1,13 @@
 /**
  * Shared AST definition scoping, enclosing container lookup, and leading doc-comment extraction.
  */
+import { contentHash } from "../../util/id.js";
+
+export const fileNode = (path, source, hash = contentHash(source)) => ({
+    id: path, name: path.split("/").pop(), kind: "file", path, span: `L1-L${source.split("\n").length}`,
+    signature: null, exported: true, body_hash: hash, chars: source.length, summary: null,
+});
+
 export const KIND = {
     function: "function",
     method: "method",
@@ -21,7 +28,6 @@ const PREPROC_DIRECTIVE_RE = /^#\s*(?:include|define|ifdef|ifndef|if|elif|else|e
 const C_PREPROC_LANGS = new Set(["c", "cpp", "c_sharp", "objc"]);
 const IGNORE_COMMENT_RE = /^(@\w+|eslint-|prettier-|ts-|nolint|noinspection|luacheck:|selene:|!strict|!nocheck|!native|!optimize|TODO\b|FIXME\b)/i;
 const PY_DOCSTRING_RE = /^[ \t]*(?:async\s+)?(?:def|class)\s+[^\n]+:\s*\n[ \t]*r?(?:"""([\s\S]*?)"""|'''([\s\S]*?)''')/;
-const ENCLOSING_DEF_INDEX = new WeakMap();
 const DEF_CONTAINER = /(definition|declaration|specifier|declarator|_item)$/;
 const TYPE_CONTAINER = /^(struct|enum|union|opaque|class|interface|trait|module)_(declaration|definition)$/;
 
@@ -118,71 +124,11 @@ export function extractLeadingSummary(lines, startRow, bodyText = "", lang = "")
     return null;
 }
 
-function buildEnclosingSegments(defs) {
-    const points = new Set();
-    const starts = new Map();
-    const ends = new Map();
-    for (let i = 0; i < defs.length; i++) {
-        const d = defs[i];
-        if (d.startIndex >= d.endIndex) continue;
-        points.add(d.startIndex);
-        points.add(d.endIndex);
-        const item = { def: d, span: d.endIndex - d.startIndex, idx: i };
-        let s = starts.get(d.startIndex);
-        if (!s) starts.set(d.startIndex, (s = []));
-        s.push(item);
-        let e = ends.get(d.endIndex);
-        if (!e) ends.set(d.endIndex, (e = []));
-        e.push(item);
-    }
-    const coords = [...points].sort((a, b) => a - b);
-    if (coords.length < 2) return [];
-    const active = new Set();
-    const segments = [];
-    for (let i = 0; i < coords.length - 1; i++) {
-        const pos = coords[i];
-        for (const item of ends.get(pos) ?? []) active.delete(item);
-        for (const item of starts.get(pos) ?? []) active.add(item);
-        let best = null;
-        for (const item of active) {
-            if (!best || item.span < best.span || (item.span === best.span && item.idx < best.idx)) best = item;
-        }
-        if (!best) continue;
-        const nextPos = coords[i + 1];
-        const prev = segments[segments.length - 1];
-        if (prev && prev.end === pos && prev.def === best.def) prev.end = nextPos;
-        else segments.push({ start: pos, end: nextPos, def: best.def });
-    }
-    return segments;
-}
-
+/** The smallest definition around a position. */
 export function enclosingDef(defs, at) {
-    if (!defs?.length) return undefined;
-    if (defs.length <= 16) {
-        let best;
-        let bestSpan = Infinity;
-        for (const d of defs) {
-            if (d.startIndex <= at && at < d.endIndex) {
-                const span = d.endIndex - d.startIndex;
-                if (span < bestSpan) { bestSpan = span; best = d; }
-            }
-        }
-        return best;
-    }
-    let cached = ENCLOSING_DEF_INDEX.get(defs);
-    if (!cached || cached.length !== defs.length) {
-        cached = { length: defs.length, segments: buildEnclosingSegments(defs) };
-        ENCLOSING_DEF_INDEX.set(defs, cached);
-    }
-    const segs = cached.segments;
-    for (let lo = 0, hi = segs.length - 1; lo <= hi;) {
-        const mid = (lo + hi) >>> 1;
-        const seg = segs[mid];
-        if (at < seg.start) hi = mid - 1;
-        else if (at >= seg.end) lo = mid + 1;
-        else return seg.def;
-    }
-    return undefined;
+    let best;
+    for (const def of defs) if (def.startIndex <= at && at < def.endIndex && !(best?.endIndex - best?.startIndex <= def.endIndex - def.startIndex)) best = def;
+    return best;
 }
 
 export function defScope(node, langName) {
@@ -192,34 +138,7 @@ export function defScope(node, langName) {
         if (isOcaml && OCAML_BINDING_NODES.has(n.type)) break;
         n = n.parent;
     }
-    if (langName !== "dart") return n;
-    let body = "nextNamedSibling" in n ? (n.nextNamedSibling ?? null) : null;
-    if (!body && n.parent?.namedChild) {
-        const count = n.parent.namedChildCount ?? 0;
-        for (let i = 0; i < count - 1; i++) {
-            const c = n.parent.namedChild(i);
-            if (c && c.startIndex === n.startIndex && c.endIndex === n.endIndex) {
-                body = n.parent.namedChild(i + 1);
-                break;
-            }
-        }
-    }
+    const body = langName === "dart" ? n.nextNamedSibling : null;
     if (body?.type !== "function_body") return n;
-    return {
-        type: n.type,
-        text: n.text,
-        startIndex: n.startIndex,
-        endIndex: body.endIndex,
-        startPosition: n.startPosition,
-        endPosition: body.endPosition,
-        parent: n.parent,
-        get childCount() { return n.childCount ?? 0; },
-        get namedChildCount() { return n.namedChildCount ?? 0; },
-        get namedChildren() { return n.namedChildren ?? []; },
-        get nextNamedSibling() { return body.nextNamedSibling ?? null; },
-        child: (i) => n.child?.(i) ?? null,
-        namedChild: (i) => n.namedChild?.(i) ?? null,
-        childForFieldName: (f) => n.childForFieldName?.(f) ?? null,
-        childrenForFieldName: (f) => n.childrenForFieldName?.(f) ?? [],
-    };
+    return { startIndex: n.startIndex, endIndex: body.endIndex, startPosition: n.startPosition, endPosition: body.endPosition, parent: n.parent };
 }

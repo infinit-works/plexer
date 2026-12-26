@@ -6,9 +6,9 @@
 import { posix } from "node:path";
 import { isCompoundIdentifierName } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
-import { compareUtf16, isTestPath } from "../util/paths.js";
-import { normalizeRouteLiteral, resolvePreferredOwners } from "./artifact-code-links.js";
-import { routeMethodKey } from "./contract-facts.js";
+import { compareUtf16, isTestPath, pushMap } from "../util/paths.js";
+import { resolvePreferredOwners } from "./artifact-code-links.js";
+import { normalizeRoutePath, routeMethodKey } from "./contract-facts.js";
 import { parseLightweightYaml } from "./artifact-manifests.js";
 import { findValueLine, recordLink } from "./artifact-shared.js";
 
@@ -31,12 +31,6 @@ const MAX_I18N_KEYS_PER_FILE = 500;
 const MAX_I18N_LINKS_PER_FILE = 64;
 
 const normIdent = (s) => String(s || "").replace(/_/g, "").toLowerCase();
-
-function pushMap(map, key, val) {
-    const arr = map.get(key);
-    if (!arr) map.set(key, [val]);
-    else arr.push(val);
-}
 
 function pickUniqueNode(list) {
     if (!list || list.length === 0) return null;
@@ -91,7 +85,7 @@ function findHierarchicalKeyLine(lines, keyPath) {
 }
 
 function emitOpenApiPathLinks(state, relPath, rawPath, pathItem, lineNum, { routeDefs, routeDefsByMethod, routeDefsAny }) {
-    const normPath = normalizeRouteLiteral(rawPath);
+    const normPath = normalizeRoutePath(rawPath);
     if (!normPath) return;
     const declaredMethods = OPENAPI_METHODS.filter((m) => pathItem[m] && typeof pathItem[m] === "object");
     if (declaredMethods.length > 0 && routeDefsByMethod?.size) {

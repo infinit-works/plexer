@@ -1,12 +1,11 @@
-import { contentHash } from "../util/id.js";
-import { extractFile, warmDepthGrammars } from "./extract.js";
-import { astLine, withSite } from "./extract/core.js";
+import { extractFile } from "./extract.js";
+import { fileNode } from "./extract/ast.js";
+import { astLine, warmDepthGrammars, withSite } from "./extract/core.js";
+import { walkAst } from "./extract/lang-helpers.js";
 import { loadGrammar, parsePlain } from "./grammars.js";
 import { USE } from "./types/collect.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
-import { CONTAINER_LANGS, containerExtensions, containerLangOf } from "./languages.js";
-
-export { CONTAINER_LANGS, containerExtensions, containerLangOf };
+import { CONTAINER_LANGS, containerLangOf } from "./languages.js";
 
 const loaded = new Map();
 const NON_JS_SCRIPT_TYPES = new Set(["application/ld+json", "application/json", "importmap", "speculationrules", "text/html", "text/template", "text/x-template", "text/plain", "text/css", "x-shader/x-vertex", "x-shader/x-fragment"]);
@@ -16,12 +15,9 @@ const ASSET_LINK_RELS = new Set(["stylesheet", "icon", "shortcut", "apple-touch-
 const TEMPLATE_EXPR_NODE_TYPES = new Set(["raw_text_expr", "attribute_js_expr", "interpolation", "html_interpolation"]);
 
 export async function warmContainerGrammars(langNames) {
-    for (const name of new Set(langNames)) {
-        if (loaded.has(name)) continue;
-        const row = CONTAINER_LANGS.find((l) => l.name === name);
-        if (!row) continue;
-        await warmDepthGrammars(row.warmInner ?? [row.inner]);
-        const language = await loadGrammar(row.wasm);
+    for (const { name } of CONTAINER_LANGS.filter(({ name }) => langNames.includes(name) && !loaded.has(name))) {
+        await warmDepthGrammars(["typescript", "tsx"]);
+        const language = await loadGrammar(name);
         if (language) loaded.set(name, language);
     }
 }
@@ -48,41 +44,18 @@ function isLocalAssetSpec(raw) {
 const pushAsset = (rawEdges, rel, spec, refKind, line, extra = null) =>
     rawEdges.push(withSite({ source: rel, relation: "asset_link", specifier: spec, rawRef: spec, refKind, file: rel, ...extra }, line));
 
-function extractScriptBlocks(root, lang) {
+/** The scripts of a file. The frontmatter of an Astro file is one, in TypeScript. */
+function extractScriptBlocks(root) {
     const out = [];
-    const walk = (node) => {
-        if (!node || node.type === "style_element") return;
-        const isFront = Boolean(lang.frontmatterBlock && node.type === lang.frontmatterBlock);
-        if (node.type === lang.block || isFront) {
-            const st = isFront ? null : node.namedChildren?.find((c) => c.type === "start_tag");
-            const typeVal = readTagAttribute(st, "type")?.value?.split(";")[0].trim().toLowerCase();
-            if (typeVal && NON_JS_SCRIPT_TYPES.has(typeVal)) return;
-            const langRaw = isFront ? "ts" : readTagAttribute(st, "lang")?.value?.toLowerCase();
-            const innerLang = langRaw === "tsx" || langRaw === "jsx" ? "tsx" : ["ts", "typescript", "js", "javascript"].includes(langRaw) ? "typescript" : lang.inner;
-            const bodyType = isFront ? lang.frontmatterBody : lang.body;
-            for (const body of node.namedChildren ?? []) if (body.type === bodyType && body.endIndex > body.startIndex) out.push({ body, innerLang });
-            return;
-        }
-        for (let i = 0; i < (node.namedChildCount ?? 0); i++) walk(node.namedChild(i));
-    };
-    walk(root);
+    walkAst(root, (node) => {
+        if (!/^(?:script_element|frontmatter)$/.test(node.type)) return node.type !== "style_element";
+        const tag = node.namedChildren.find((c) => c.type === "start_tag"), type = readTagAttribute(tag, "type")?.value.split(";")[0].trim().toLowerCase();
+        if (NON_JS_SCRIPT_TYPES.has(type)) return false;
+        const isTsx = /^[jt]sx$/i.test(readTagAttribute(tag, "lang")?.value);
+        for (const body of node.namedChildren) if (/^(?:raw_text|frontmatter_js_block)$/.test(body.type) && body.endIndex > body.startIndex) out.push({ body, isTsx });
+        return false;
+    });
     return out;
-}
-
-function lineNumberAt(offsets, pos) {
-    let lo = 0, hi = offsets.length - 1;
-    while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (offsets[mid] <= pos) lo = mid;
-        else hi = mid - 1;
-    }
-    return lo + 1;
-}
-
-function buildLineOffsets(text) {
-    const offsets = [0];
-    for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) offsets.push(i + 1);
-    return offsets;
 }
 
 function stripJsStringLiterals(expr) {
@@ -108,13 +81,11 @@ function collectStyleCssImports(styleNode, source, rel, rawEdges) {
     for (const body of styleNode.namedChildren ?? []) {
         if (body.type !== "raw_text" || body.endIndex <= body.startIndex) continue;
         const cssText = source.slice(body.startIndex, body.endIndex).replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "));
-        const offsets = buildLineOffsets(cssText);
-        const baseRow = body.startPosition.row;
         const importSpans = [];
         if (/@(?:import|use|forward)\b/i.test(cssText)) {
             for (const m of cssText.matchAll(/@(import|use|forward)\s+(?:url\(\s*(?:(['"])([^'"]+)\2|([^)\s'"]+))\s*\)|(['"])([^'"]+)\5)/gi)) {
                 const spec = (m[3] ?? m[4] ?? m[6] ?? "").trim();
-                const ln = baseRow + lineNumberAt(offsets, m.index);
+                const ln = body.tree.positionAt(body.startIndex + m.index).row + 1;
                 if (isLocalAssetSpec(spec)) pushAsset(rawEdges, rel, spec, `css_${m[1].toLowerCase()}`, ln);
                 if (m[1].toLowerCase() === "import" && /\burl\(/i.test(m[0])) importSpans.push([m.index, m.index + m[0].length]);
             }
@@ -123,7 +94,7 @@ function collectStyleCssImports(styleNode, source, rel, rawEdges) {
             for (const m of cssText.matchAll(/\burl\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)/gi)) {
                 if (importSpans.some(([s, e]) => m.index >= s && m.index < e)) continue;
                 const spec = (m[2] ?? m[3] ?? "").trim();
-                const ln = baseRow + lineNumberAt(offsets, m.index);
+                const ln = body.tree.positionAt(body.startIndex + m.index).row + 1;
                 if (spec && !spec.startsWith("data:") && !spec.startsWith("var(") && isLocalAssetSpec(spec)) pushAsset(rawEdges, rel, spec, "css_url", ln);
             }
         }
@@ -236,9 +207,9 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
     const root = language ? parsePlain(language, source, { failure }) : null;
     if (failure.timeoutMs) warnings.push(formatParseTimeoutWarning(rel, failure.timeoutMs));
     if (root) {
-        const blocks = extractScriptBlocks(root, langSpec);
+        const blocks = extractScriptBlocks(root);
         if (blocks.length) {
-            const script = extractFile(rel, scriptsOnly(source, blocks), blocks.some((b) => b.innerLang === "tsx") ? "tsx" : blocks[0].innerLang);
+            const script = extractFile(rel, scriptsOnly(source, blocks), blocks.some(({ isTsx }) => isTsx) ? "tsx" : "typescript");
             if (script.warning) warnings.push(script.warning);
             nodes.push(...script.nodes.slice(1));
             rawEdges.push(...script.rawEdges.map(asAssetLink));
@@ -247,10 +218,6 @@ export function extractContainer(rel, source, lang = containerLangOf(rel)) {
         }
         collectContainerAssetLinks(root, source, rel, rawEdges);
     }
-    nodes.unshift({
-        id: rel, name: rel.split("/").pop() ?? rel, kind: "file", path: rel, span: `L1-L${Math.max(1, source.split("\n").length)}`,
-        signature: null, exported: true, origin: "ast", body_hash: contentHash(source), chars: source.length,
-        summary_state: "pending", summary: null, crux: null,
-    });
+    nodes.unshift(fileNode(rel, source));
     return { nodes, rawEdges, ...(warnings.length ? { warning: warnings[0] } : {}) };
 }

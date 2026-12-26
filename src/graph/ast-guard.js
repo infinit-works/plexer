@@ -65,7 +65,7 @@ export const getWarmedWasmGrammar = (wasm) => (wasm ? (WARMED_LANGS.get(wasm) ??
 
 export function wasmGrammarForFile(filePath) {
     const ext = extname(String(filePath || "")).toLowerCase();
-    return languageOf(filePath) ?? genericLangOf(filePath)?.wasm ?? (ext === ".luau" ? "luau" : ext === ".lua" ? "lua" : null);
+    return languageOf(filePath) ?? genericLangOf(filePath)?.name ?? (ext === ".luau" ? "luau" : ext === ".lua" ? "lua" : null);
 }
 
 export async function warmAstGuardGrammars(filePaths = []) {

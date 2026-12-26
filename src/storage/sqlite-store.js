@@ -26,7 +26,7 @@ function loadNodeSqlite() {
 export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
-export const SQLITE_SCHEMA_VERSION = 10;
+export const SQLITE_SCHEMA_VERSION = 11;
 const GRAPH_RELATIONS_LIST = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS files (
 );
 CREATE TABLE IF NOT EXISTS graph_nodes (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
-  span TEXT NOT NULL, signature TEXT, exported INTEGER NOT NULL, origin TEXT, owner TEXT,
+  span TEXT NOT NULL, signature TEXT, exported INTEGER NOT NULL, owner TEXT,
   body_hash TEXT, chars INTEGER, summary TEXT, extra_json TEXT
 );
 CREATE TABLE IF NOT EXISTS graph_edges (
@@ -246,12 +246,8 @@ export function openSqliteStore(outDir, opts = {}) {
         }
     }
     if (openStores.size >= MAX_OPEN_STORES) {
-        let evictCount = 0;
         for (const [k, e] of openStores.entries()) {
-            if (e.txDepth === 0) { closeEntry(k, e, true); evictCount++; break; }
-        }
-        if (evictCount === 0 && openStores.size >= MAX_OPEN_STORES) {
-            // All cached handles are currently inside transactions; avoid killing active handles.
+            if (e.txDepth === 0) { closeEntry(k, e, true); break; }
         }
     }
     if (!diskSig && !create) return null;
@@ -396,14 +392,14 @@ export function setSqliteMetaMany(store, entries) {
 
 const NODE_BASE_KEYS = new Set([
     "id", "path", "kind", "name", "span", "signature", "exported",
-    "origin", "owner", "body_hash", "chars", "summary",
+    "owner", "body_hash", "chars", "summary",
 ]);
 
 function encodeNodeExtraJson(node) {
     let extra = null;
     for (const k in node) {
         const v = node[k];
-        if (NODE_BASE_KEYS.has(k) || v === undefined || (k === "summary_state" && v === "pending") || (k === "crux" && v === null)) continue;
+        if (NODE_BASE_KEYS.has(k) || v === undefined) continue;
         (extra ??= {})[k] = v;
     }
     return extra ? JSON.stringify(extra) : null;
@@ -415,16 +411,14 @@ const CANON_NODE_KIND = new Map([
     "workflow", "web", "asset", "config", "other",
 ].map((x) => [x, x]));
 const CANON_EDGE_REL = new Map(GRAPH_RELATIONS_LIST.map((x) => [x, x]));
-const CANON_ORIGIN = new Map(["ast", "doc", "dep", "artifact"].map((x) => [x, x]));
 const CANON_CONF = new Map(["extracted", "inferred", "ambiguous", "interface_dispatch"].map((x) => [x, x]));
 
-export function decodeNodeRow(id, path, kind, name, span, signature, exported, origin, owner, body_hash, chars, summary, extra_json) {
+export function decodeNodeRow(id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json) {
     const node = {
         id, path, kind: CANON_NODE_KIND.get(kind) ?? kind, name, span,
-        exported: Boolean(exported), summary_state: "pending", summary: summary ?? null, crux: null,
+        exported: Boolean(exported), summary: summary ?? null,
     };
     if (signature != null) node.signature = signature;
-    if (origin != null) node.origin = CANON_ORIGIN.get(origin) ?? origin;
     if (owner != null) node.owner = owner;
     if (body_hash != null) node.body_hash = body_hash;
     if (chars != null) node.chars = Number(chars);
@@ -545,13 +539,13 @@ export function readGraphMetaFromSqlite(store) {
     return parseJsonSafe(getSqliteMeta(store, "graph_meta_json"), null);
 }
 
-const NODE_COLS_SQL = "id, path, kind, name, span, signature, exported, origin, owner, body_hash, chars, summary, extra_json";
+const NODE_COLS_SQL = "id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json";
 const EDGE_COLS_SQL = "source, relation, target, confidence, type_only, sites_blob, meta_json";
 const SELECT_GRAPH_NODES_SQL = `SELECT ${NODE_COLS_SQL} FROM graph_nodes ORDER BY id`;
 const SELECT_GRAPH_EDGES_SQL = `SELECT ${EDGE_COLS_SQL} FROM graph_edges ORDER BY source, relation, target`;
 
 const decodeNodeArrayRow = (r) => decodeNodeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]);
-const decodeNodeObjectRow = (r) => decodeNodeRow(r.id, r.path, r.kind, r.name, r.span, r.signature, r.exported, r.origin, r.owner, r.body_hash, r.chars, r.summary, r.extra_json);
+const decodeNodeObjectRow = (r) => decodeNodeRow(r.id, r.path, r.kind, r.name, r.span, r.signature, r.exported, r.owner, r.body_hash, r.chars, r.summary, r.extra_json);
 const decodeEdgeArrayRow = (r) => decodeEdgeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
 const decodeEdgeObjectRow = (r) => decodeEdgeRow(r.source, r.relation, r.target, r.confidence, r.type_only, r.sites_blob, r.meta_json);
 
@@ -653,10 +647,10 @@ const REPLACE_NODES_PREFIX = `INSERT OR REPLACE INTO graph_nodes(${NODE_COLS_SQL
 const INSERT_EDGES_PREFIX = `INSERT INTO graph_edges(${EDGE_COLS_SQL})`;
 const REPLACE_EDGES_PREFIX = `INSERT OR REPLACE INTO graph_edges(${EDGE_COLS_SQL})`;
 
-function pushNodeCols(pushFn, n, defaultKind = "symbol", defaultOrigin = null) {
+function pushNodeCols(pushFn, n, defaultKind = "symbol") {
     pushFn(
         n.id, n.path ?? "", n.kind ?? defaultKind, n.name ?? "", n.span ?? "", n.signature ?? null,
-        n.exported ? 1 : 0, n.origin ?? defaultOrigin, n.owner ?? null, n.body_hash ?? null,
+        n.exported ? 1 : 0, n.owner ?? null, n.body_hash ?? null,
         n.chars ?? null, n.summary ?? null, encodeNodeExtraJson(n),
     );
 }
@@ -692,7 +686,7 @@ export function writeGraphToSqlite(store, graph) {
             DELETE FROM graph_edges; DELETE FROM graph_nodes;
         `);
     }
-    const nodeBatch = createBatchInserter(store, INSERT_NODES_PREFIX, 13, 600);
+    const nodeBatch = createBatchInserter(store, INSERT_NODES_PREFIX, 12, 600);
     for (const n of graph.nodes) pushNodeCols(nodeBatch.push, n);
     nodeBatch.flush();
     writeGraphEdgesBatch(store, INSERT_EDGES_PREFIX, graph.edges, 900);
@@ -742,8 +736,8 @@ export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges) {
         for (const id of removedArtIds) delTgt.run(id);
     }
     if (nodesList.length > 0) {
-        const nodeBatch = createBatchInserter(store, REPLACE_NODES_PREFIX, 13, Math.min(256, nodesList.length));
-        for (const n of nodesList) pushNodeCols(nodeBatch.push, n, "asset", "artifact");
+        const nodeBatch = createBatchInserter(store, REPLACE_NODES_PREFIX, 12, Math.min(256, nodesList.length));
+        for (const n of nodesList) pushNodeCols(nodeBatch.push, n, "asset");
         nodeBatch.flush();
     }
     writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edgesList, 256);
@@ -767,7 +761,6 @@ export function flushWiringJsonIfDirty(outDir) {
 }
 
 const RAW_EDGES_MAGIC = [0x50, 0x58, 0x5a, 0x01]; // PXZ\x01
-const RAW_EDGES_TEXT_PREFIX = "PXZ1:";
 
 export function encodeRawEdges(rawEdges) {
     const json = JSON.stringify(rawEdges ?? []);
@@ -783,19 +776,8 @@ export function encodeRawEdges(rawEdges) {
 
 export function decodeRawEdges(stored) {
     if (stored == null) return [];
-    if (stored instanceof Uint8Array || Buffer.isBuffer(stored)) {
-        const view = stored instanceof Uint8Array ? stored : new Uint8Array(stored);
-        if (view.byteLength >= 4 && RAW_EDGES_MAGIC.every((b, i) => view[i] === b)) {
-            return JSON.parse(inflateRawSync(Buffer.from(view.buffer, view.byteOffset + 4, view.byteLength - 4)).toString("utf8"));
-        }
-        return JSON.parse(Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString("utf8"));
-    }
-    const text = String(stored);
-    if (!text) return [];
-    if (text.startsWith(RAW_EDGES_TEXT_PREFIX)) {
-        return JSON.parse(inflateRawSync(Buffer.from(text.slice(RAW_EDGES_TEXT_PREFIX.length), "base64")).toString("utf8"));
-    }
-    return JSON.parse(text);
+    if (typeof stored === "string") return stored ? JSON.parse(stored) : [];
+    return JSON.parse(inflateRawSync(stored.subarray(RAW_EDGES_MAGIC.length)).toString("utf8"));
 }
 
 const SHINGLE_KEYWORDS = new Set([
@@ -1094,15 +1076,6 @@ export function getLatestHealthRun(store, scope = null) {
             ? prepareStmt(store, "SELECT * FROM health_runs WHERE scope = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(scope)
             : prepareStmt(store, "SELECT * FROM health_runs ORDER BY created_at DESC, id DESC LIMIT 1").get(),
     ), null);
-}
-
-export function listHealthRuns(store, limit = 20) {
-    if (!store) return [];
-    const cap = Math.max(1, Math.min(200, Number(limit) || 20));
-    return withMissingTableFallback(
-        () => prepareStmt(store, "SELECT * FROM health_runs ORDER BY created_at DESC, id DESC LIMIT ?").all(cap).map(decodeHealthRunRow),
-        [],
-    );
 }
 
 export function insertHealthFindingsBatch(store, runId, findings) {

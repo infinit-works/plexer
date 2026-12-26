@@ -50,7 +50,6 @@ function buildLazyInlineSourceIndex(graph, byId, nodesByPath) {
     return {
         byId, nodesByPath,
         nodeByPointer: { has: (p) => findByPtr(p) !== undefined, get: findByPtr },
-        cruxByPointer: { has: (p) => Boolean(findByPtr(p)?.crux?.code), get: (p) => findByPtr(p)?.crux?.code },
         fileSpanByPath: {
             has: (p) => (nodesByPath.get(p) ?? []).some(isFileLikeNode),
             get: (p) => (nodesByPath.get(p) ?? []).find(isFileLikeNode)?.span,
@@ -84,7 +83,7 @@ const createLayeredMapView = (baseMap, extraMap) =>
 export function getOrBuildInlineSourceIndex(graph, extraNodes = null) {
     if (!graph) {
         return {
-            cruxByPointer: new Map(), fileSpanByPath: new Map(), nodeByPointer: new Map(), byId: new Map(),
+            fileSpanByPath: new Map(), nodeByPointer: new Map(), byId: new Map(),
             outCallsById: new Map(), inCallsById: new Map(), inCallEdgesById: new Map(), nodesByPath: new Map(),
         };
     }
@@ -95,14 +94,13 @@ export function getOrBuildInlineSourceIndex(graph, extraNodes = null) {
         if (graph._nodesByPath && graph._byId && "_outEdges" in graph && "_inEdges" in graph) {
             baseIdx = buildLazyInlineSourceIndex(graph, byId, graph._nodesByPath);
         } else {
-            const cruxByPointer = new Map(), fileSpanByPath = new Map(), nodeByPointer = new Map();
+            const fileSpanByPath = new Map(), nodeByPointer = new Map();
             const outCallsById = new Map(), inCallsById = new Map(), inCallEdgesById = new Map(), nodesByPath = new Map();
             for (const n of graph.nodes) {
                 if (!byId.has(n.id)) byId.set(n.id, n);
                 const fl = isFileLikeNode(n);
                 const ptr = fl ? n.path : `${n.path}:${n.span}`;
                 if (!nodeByPointer.has(ptr) || !fl) nodeByPointer.set(ptr, n);
-                if (n.crux?.code) cruxByPointer.set(`${n.path}:${n.span}`, n.crux.code);
                 if (fl && n.span) fileSpanByPath.set(n.path, n.span);
                 if (!fl && n.path) pushMap(nodesByPath, n.path, n);
             }
@@ -112,7 +110,7 @@ export function getOrBuildInlineSourceIndex(graph, extraNodes = null) {
                 pushMap(inCallsById, e.target, e.source);
                 pushMap(inCallEdgesById, e.target, e);
             }
-            baseIdx = { cruxByPointer, fileSpanByPath, nodeByPointer, byId, outCallsById, inCallsById, inCallEdgesById, nodesByPath };
+            baseIdx = { fileSpanByPath, nodeByPointer, byId, outCallsById, inCallsById, inCallEdgesById, nodesByPath };
         }
         Object.defineProperty(graph, "_inlineSourceIndex", {
             value: { ...graphCacheStamp(graph), ...baseIdx }, enumerable: false, configurable: true, writable: true,
