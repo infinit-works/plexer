@@ -915,5 +915,12 @@ final class Model: ObservableObject {
     private func load() throws { Task { @MainActor in user = try await loader().first } }    // -> Model.loader, Model.user
 }
 
+struct Leaflet {
+    var tags: [Int]
+    func changing<T>(_ path: WritableKeyPath<Leaflet, T>, to value: T) -> Leaflet { self }    // -> Leaflet
+}
+extension Text { var tags: Int { 0 } }
+func change(leaflet: Leaflet) { leaflet.changing(\.tags, to: []) }    // -> Leaflet, Leaflet.changing, Leaflet.tags
+
 func reload() {}
 func outer() { reload(); User.init(name: "a").touch() }    // -> Shared/Model.swift#User, User.touch, reload

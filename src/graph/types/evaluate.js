@@ -445,7 +445,7 @@ export class Evaluator {
     memberOutside(held, name, file) {
         const extension = this.index.extension(this, held, name, file);
         if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called: () => extension }; // `list.Count` is another member than `list.Count()`.
-        return extension === undefined ? this.definedOutside(held, name, file) : extension;
+        return extension || (extension === null ? (held.isPassedOn && this.memberOfArgs(held, name)) || null : this.definedOutside(held, name, file));
     }
 
     definedOutside(of, name, file) {
