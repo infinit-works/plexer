@@ -47,7 +47,8 @@ const OWNERS = {
     objc: [/^(?:class_interface|class_implementation|protocol_declaration)$/, firstName],
     ocaml: [/^class(?:_type)?_binding$/, (node) => (findDescendant(node, "class_name") ?? findDescendant(node, "class_type_name")).text],
     proto: [/^service$/, (node) => findDescendant(node, "service_name")?.text],
-    ruby: [/^(?:class|module)$/, (node) => field(node, "name")?.text.split("::").pop()],
+    // `class << User` adds to the class that it names, and `class << self` to the one around it.
+    ruby: [/^(?:class|module|singleton_class)$/, (node) => /(?:^|::)(\p{Lu}[\p{L}\w]*)$/u.exec((field(node, "name") ?? field(node, "value"))?.text)?.[1]],
     rust: [/^(?:impl|trait)_item$/, (node) => name(node) ?? findDescendant(field(node, "type"), "type_identifier")?.text],
     scala: [/^(?:class|object|trait|enum)_definition$/],
     solidity: [/^(?:contract|interface|library)_declaration$/],

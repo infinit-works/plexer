@@ -420,8 +420,8 @@ class Collector extends Terms {
 
     /** Notes on which side of its class a member is, and its class if its id names another one of the same name. */
     place(suffix, node, { kind, suffix: owner }) {
-        if (kind !== "class" || owner === undefined) return;
         if (this.language.isStatic?.(node)) this.placed.push([suffix, "isStatic", 1]);
+        if (kind !== "class" || owner === undefined) return;
         if (this.language.replaces) this.placed.push([suffix, "replaces", this.language.replaces(node)]);
         if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
     }

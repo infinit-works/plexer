@@ -154,6 +154,22 @@ function declareClassBody(node, declare) {
     if (isClassBody(node)) declare.scope.self = (t) => membersOf(node.opens, t);
 }
 
+/** What decides where a method belongs. */
+function holderOf(node) {
+    while (node && !/^(?:singleton_method|singleton_class|class|module)$/.test(node.type)) node = node.parent;
+    return node;
+}
+
+/** `def User.load` and the methods in `class << User` belong to `User`, wherever they are. */
+function declareMethod(node, declare) {
+    const around = declare.scope.parent.enclosingClass, holder = holderOf(node), owner = holder && (field(holder, "object") ?? field(holder, "value"));
+    if (around && around.suffix === undefined) declare.home((t) => t.literal());
+    else if (/^(?:constant|scope_resolution)$/.test(owner?.type) && owner.text !== around?.fullName) {
+        declare.home((t) => t.of(owner));
+        declare.receiver((t) => t.of(owner));
+    }
+}
+
 /** The other name stands for the method itself. */
 function declareAlias(alias, name, node, declare) {
     declare.field(alias, (t) => t.get(ruby.isStatic(node) ? t.self(node.scope) : t.instance(t.self(node.scope)), name));
@@ -211,10 +227,7 @@ export const ruby = {
     resultOf: () => null,
     returned: returnedValues,
     mergesValues: true,
-    isStatic(node) {
-        while (node && !/^(?:singleton_method|singleton_class|class|module)$/.test(node.type)) node = node.parent;
-        return /^singleton/.test(node?.type);
-    },
+    isStatic: (node) => /^singleton/.test(holderOf(node)?.type),
     bodyIsStatic: true,
     mixins: "module",
     isClosed: (node) => /class|method|module/.test(node.type),
@@ -227,10 +240,8 @@ export const ruby = {
     declare: {
         class: declareClass,
         module: declareClass,
-        method(_node, declare) {
-            const around = declare.scope.parent.enclosingClass;
-            if (around && around.suffix === undefined) declare.home((t) => t.literal());
-        },
+        method: declareMethod,
+        singleton_method: declareMethod,
         method_parameters: (node, declare) => declareParameters(node, declare),
         do_block: declareClassBody,
         block: declareClassBody,

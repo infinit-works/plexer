@@ -1,0 +1,130 @@
+-- lib/app.rb --
+module App
+  def self.settings
+    @settings ||= {}
+  end
+
+  class << App
+    def setup = settings    # -> App.settings
+
+    private def prepare = setup    # -> App.setup
+  end
+
+  class Tool
+    def run = 1
+  end
+
+  class Pump
+    def self.start = new
+  end
+
+  class << Tool    # -> Tool
+    def twice
+      2.times { build.run }    # -> Tool.build, Tool.run
+    end
+  end
+end
+-- lib/app/run.rb --
+module App
+  class Run
+    def go
+      App.settings    # -> App.settings, lib/app.rb#App
+      App.setup    # -> App.setup, lib/app.rb#App
+    end
+  end
+end
+
+def App.restart    # -> lib/app.rb#App
+  setup    # -> App.setup
+  App::Pump.start    # -> Pump, Pump.start, lib/app.rb#App
+end
+
+class << App::Tool    # -> Tool, lib/app.rb#App
+  def build = new
+
+  def again = twice    # -> Tool.twice
+end
+
+App.restart    # -> lib/app.rb#App, restart
+App::Tool.build.run    # -> Tool, Tool.build, Tool.run, lib/app.rb#App
+App::Tool.again    # -> Tool, Tool.again, lib/app.rb#App
+App::Tool.new.build    # -> Tool, lib/app.rb#App
+-- lib/version.rb --
+class Version
+  def self.new(text)
+    super
+  end
+
+  def initialize(text)
+    @text = text
+  end
+
+  def self.parse(text)
+    new(text)    # -> Version.new
+  end
+
+  def bump
+    self.class.new("2")    # -> Version, Version.new
+  end
+end
+
+class Writer
+  class << self
+    def new(io)
+      writer = super
+      writer.finish    # -> Writer.finish
+      writer
+    end
+  end
+
+  def finish = self
+end
+
+class LogWriter < Writer    # -> Writer
+  def self.new(path)
+    super(File.new(path)).flush    # -> LogWriter.flush, Writer.new
+  end
+
+  def flush = 1
+end
+
+Version.new("1").bump    # -> Version, Version.bump, Version.new
+LogWriter.new("a.log").finish    # -> LogWriter, LogWriter.new, Writer.finish
+-- lib/money.rb --
+class Money
+  attr_reader :cents
+
+  def initialize(cents)
+    @cents = cents
+  end
+
+  def +(other) = Money.new(cents + other.cents)    # -> Money, Money.cents
+
+  def <=>(other) = 0
+
+  def ==(other) = !(self <=> other)    # -> Money.<=>
+
+  def =~(text) = false
+
+  def -@ = Money.new(-cents)    # -> Money, Money.cents
+
+  def <<(part) = self
+
+  def [](position) = 1
+end
+
+money = Money.new(1)    # -> Money
+sum = money + money    # -> Money.+
+sum <=> money    # -> Money.<=>
+money == 1 && money    # -> Money.==
+money != 1    # -> Money.==
+money !~ /1/    # -> Money.=~
+(-money).cents    # -> Money.-@, Money.cents
+sum += money    # -> Money.+
+sum.cents    # -> Money.cents
+money <<    # -> Money.<<
+  Money.new(2)    # -> Money
+money[0]    # -> Money.[]
+text = "a" + "b" << "c"
+text == money
+anything + money
