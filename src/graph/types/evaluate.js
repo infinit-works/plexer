@@ -744,8 +744,8 @@ export class Evaluator {
     }
 
     /** The members that a class has itself, or those that its instances have, where a language tells them apart. */
-    membersOf({ node, args, ...type }, name, isAny) {
-        const all = this.ownMembers(node, name).filter((member) => this.isOnSide(member, type) && (isAny || this.facts(member)?.replaces !== "interface only"));
+    membersOf(type, name, isAny) {
+        const { args } = type, all = this.ownMembers(type.node, name).filter((member) => this.isOnSide(member, type) && (isAny || this.facts(member)?.replaces !== "interface only"));
         return args && all.length > 1 ? this.choice.fittingConditions(all, args) : all;
     }
 
