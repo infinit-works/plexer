@@ -633,6 +633,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             emit(source, node.id, flags & USE.EXTENDS ? "extends" : "implements", "extracted", false, line);
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
+            if (value.isStored && !isCall) return; // `task.status` names a field, not the constant that it got first.
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
             const all = isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
             // Without arguments that tell, a name most likely means the function of its own file.
