@@ -555,9 +555,8 @@ export class Evaluator {
         const ofNew = !held.isInstance && outside.some((type) => runsOnNew?.test(type.name)) ? this.definitionOf({ ...held, isInstance: true }, name) : null;
         if (ofNew) return guessed(ofNew, true);
         // What a function makes can get members from anywhere.
-        const isMixin = held.isOfUsers && !held.isInstance; // It has what the classes that take it have from outside.
-        if (all.includes(null) || (!outside.length && !isMixin)) return this.orForAll(all.length || FUNCTION_KINDS.has(held.node.kind) || this.isOpen(held) ? null : OUTSIDE, held, name, file);
-        const member = { ...(isMixin ? { isOutside: true, name: held.node.name } : this.memberOutside(outside[0], name, file)), isRead: false }; // Without a receiver, the name can also be that of a type.
+        if (all.includes(null) || !outside.length) return this.orForAll(all.length || FUNCTION_KINDS.has(held.node.kind) || this.isOpen(held) ? null : OUTSIDE, held, name, file);
+        const member = { ...this.memberOutside(outside[0], name, file), isRead: false }; // Without a receiver, the name can also be that of a type.
         // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of the class.
         const isMaker = !held.isInstance && member.isOutside && !member.isResult;
         return this.orForAll(isMaker ? { result: passedOn({ isOutside: true, args: [guessed(this.instance(held), true)] }), ...member } : member, held, name, file);
@@ -608,6 +607,7 @@ export class Evaluator {
 
     /** The types from outside that a class builds on, as `List<User>` in `class Users : List<User>`. Those with type arguments say most. */
     outsideParents(type) {
+        if (type.isOfUsers && !type.isInstance) return [{ isOutside: true, name: type.node.name }]; // Those of the classes that take the mixin.
         const outside = (type.args ? null : this.outsides.get(type.node)) ?? this.lineage(type).filter((one) => one.isOutside).map((one) => this.instance(one)).sort((a, b) => Boolean(b.args) - Boolean(a.args));
         if (!type.args) this.outsides.set(type.node, outside);
         return outside;
@@ -616,8 +616,9 @@ export class Evaluator {
     /** The member of the one type argument that has it, for a value that can be of that type. */
     memberOfArgs({ args, isPassedOn, canBeElement }, name) {
         const typeOf = (arg) => { const held = this.instance(arg); return held?.param === undefined ? held : this.instance(held.bound); };
-        const ofClass = (type) => (this.index.file(type.node.path).language.mixins ? this.memberOfClass({ ...type, isInstance: false }, name) : null); // `User.active.search("a")` in Rails
-        const memberOf = (type) => (type?.node && isClass(type.node) ? this.memberOfClass(type, name) ?? ofClass(type) : type?.members || type?.node?.kind === "file" ? this.member(type, name) : null);
+        const hasScopes = ({ path }) => Boolean(this.index.file(path).language.mixins); // `User.active.search("a")` in Rails
+        const ofClass = (type) => this.memberOfClass(type, name) ?? (hasScopes(type.node) ? this.memberOfClass({ ...type, isInstance: false }, name) : null);
+        const memberOf = (type) => (type?.node && isClass(type.node) ? ofClass(type) : type?.members || type?.node?.kind === "file" ? this.member(type, name) : null);
         const found = isPassedOn || canBeElement ? args.map((arg) => this.each(typeOf(arg), memberOf)).filter(Boolean) : [];
         return found.length === 1 ? guessed(found[0], true) : null;
     }

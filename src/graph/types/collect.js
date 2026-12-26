@@ -688,8 +688,8 @@ class Collector extends Terms {
         let member = null;
         for (let inner = scope; inner.kind !== "class"; inner = inner.parent) if (inner.kind === "function") member = inner.node;
         const { isStatic, bodyIsStatic } = this.language;
-        const isOfClass = member ? isStatic?.(member) : bodyIsStatic;
-        return isOfClass ? [...term, isOfClass === "users" ? isOfClass : 1] : term;
+        const side = member ? isStatic?.(member) : bodyIsStatic;
+        return side ? [...term, side === "users" ? side : 1] : term;
     }
 
     /** The enclosing class. With `isSelf`, the class that the method runs for: `cls` in Python, `static` in PHP. */

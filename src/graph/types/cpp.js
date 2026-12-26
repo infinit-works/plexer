@@ -3,7 +3,7 @@ import { NO_CODE } from "../rewrites.js";
 import { c, declaredType, declaredValue, functionIn, isConst, nameIn, specifier } from "./c.js";
 import { isMacroMember } from "../breadth/cpp.js";
 import { field, inner, named, positionOf, returnedIn } from "./nodes.js";
-import { each, key, same } from "./outside.js";
+import { always, each, key, same } from "./outside.js";
 
 const CLASSES = ["class_specifier", "struct_specifier", "union_specifier"];
 const LITERALS = ["raw_string_literal", "user_defined_literal", "nullptr"];
@@ -264,13 +264,12 @@ export const cpp = {
     terms: {
         ...c.terms,
         ...Object.fromEntries(LITERALS.map((type) => [type, (_node, t) => t.literal()])),
-        ...Object.fromEntries(["identifier", "type_identifier", "field_identifier", "namespace_identifier"].map((type) => [type, name])),
-        ...Object.fromEntries(["qualified_identifier", "dependent_type"].map((type) => [type, (node, t) => t.of(field(node, "name") ?? node.namedChildren[0])])),
-        ...Object.fromEntries(["template_type", "template_function"].map((type) => [type, (node, t) => t.with(t.of(field(node, "name")), typeArguments(node, t))])),
+        ...always("identifier type_identifier field_identifier namespace_identifier", name),
+        ...always("qualified_identifier dependent_type", (node, t) => t.of(field(node, "name") ?? node.namedChildren[0])),
+        ...always("template_type template_function", (node, t) => t.with(t.of(field(node, "name")), typeArguments(node, t))),
         class_specifier: specifier,
         preproc_arg: parentIn,
-        dependent_name: inner,
-        decltype: inner,
+        ...always("decltype dependent_name", inner),
         this: (node, t) => t.shaped(t.self(node.scope), 1),
         new_expression: (node, t) => t.shaped(t.exactly(t.of(field(node, "type"))), 1),
         lambda_expression: (node, t) => t.signature(node.opens),

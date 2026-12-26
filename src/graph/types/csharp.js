@@ -258,8 +258,7 @@ export const csharp = {
                 else declareParts(one.namedChildren[0], value, declare);
             }
         },
-        property_declaration: declareTyped,
-        event_declaration: declareTyped,
+        ...always("catch_declaration event_declaration property_declaration", declareTyped),
         enum_member_declaration: (node, declare) => declare.variable(field(node, "name"), (t) => t.instance(t.class(node.scope)), { isTyped: true }),
         accessor_declaration(node, declare) {
             const { scope } = declare; // `value` in a setter.
@@ -286,7 +285,6 @@ export const csharp = {
             const [name, pattern] = node.namedChildren;
             if (pattern && name.type === "identifier") declareKey(name, declare);
         },
-        catch_declaration: declareTyped,
         from_clause: declareInQuery, join_clause: declareInQuery, let_clause: declareInQuery,
         attribute(node, declare) {
             const name = field(node, "name");
@@ -295,10 +293,8 @@ export const csharp = {
             declare.use(name, (t) => t.of(node));
         },
         attribute_argument: (node, declare) => { if (field(node, "name")) declareKey(field(node, "name"), declare); },
-        argument: (node, declare) => declare.label(field(node, "name")),
-        tuple_element: (node, declare) => declare.label(field(node, "name")),
-        labeled_statement: (node, declare) => declare.label(node.namedChildren[0]),
-        goto_statement: (node, declare) => declare.label(node.namedChildren[0]),
+        ...always("argument tuple_element", (node, declare) => declare.label(field(node, "name"))),
+        ...always("goto_statement labeled_statement", (node, declare) => declare.label(node.namedChildren[0])),
         generic_name(node, declare) {
             declare.label(bare(node));
             if (field(node.parent, "name") !== node) declare.use(bare(node), (t) => t.of(node));
@@ -335,17 +331,15 @@ export const csharp = {
         qualified_name: memberOf((node, t) => t.of(field(node, "qualifier"))),
         alias_qualified_name: (node, t) => (field(node, "alias").text === "global" ? t.global(field(node, "name").text) : t.get(t.of(field(node, "alias")), field(node, "name").text)),
         element_binding_expression: (node, t) => t.item(t.of(field(node.parent, "condition"))),
-        conditional_access_expression: inner,
         element_access_expression: (node, t) => t.item(t.of(field(node, "expression"))),
         generic_name(node, t) {
-            const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type)), delegate = Object.hasOwn(DELEGATES, name.text) ? DELEGATES[name.text] : null;
-            if (delegate) return t.otherwise(t.with(t.of(name), types), t.function(...delegate(types.map((type) => t.instance(type)), t)));
-            if (name.text === "IGrouping") return t.otherwise(t.with(t.of(name), types), t.extended(t.with(t.literal(), types.slice(1)), [["Key", () => t.instance(types[0])]]));
-            return /^(?:Value)?Task$/.test(name.text) ? t.promise(types[0]) : t.with(t.of(name), types);
+            const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type)), own = t.with(t.of(name), types);
+            if (Object.hasOwn(DELEGATES, name.text)) return t.otherwise(own, t.function(...DELEGATES[name.text](types.map((type) => t.instance(type)), t)));
+            if (name.text === "IGrouping") return t.otherwise(own, t.extended(t.with(t.literal(), types.slice(1)), [["Key", () => t.instance(types[0])]]));
+            return /^(?:Value)?Task$/.test(name.text) ? t.promise(types[0]) : own;
         },
         nullable_type: (node, t) => t.nullable(t.of(field(node, "type"))),
-        ref_type: (node, t) => t.of(field(node, "type")),
-        scoped_type: (node, t) => t.of(field(node, "type")),
+        ...always("array_creation_expression ref_type scoped_type", (node, t) => t.of(field(node, "type"))),
         array_type: (node, t) => t.with(t.literal("Array"), [t.of(field(node, "type"))]),
         tuple_type: (node, t) => t.tuple(named(node).map((one) => t.of(field(one, "type"))), namesOf(node)),
         invocation_expression(node, t) {
@@ -363,13 +357,9 @@ export const csharp = {
             return t.object(members);
         },
         implicit_array_creation_expression: (node, t) => t.with(t.literal("Array"), [t.of(child(node, "initializer_expression")?.namedChildren[0])]),
-        array_creation_expression: (node, t) => t.of(field(node, "type")),
         await_expression: (node, t) => t.awaited(inner(node, t)),
-        parenthesized_expression: inner,
+        ...always("argument arrow_expression_clause checked_expression conditional_access_expression parenthesized_expression", inner),
         postfix_unary_expression: (node, t) => t.of(node.children[0]), // `boss!`
-        argument: inner,
-        checked_expression: inner,
-        arrow_expression_clause: inner,
         assignment_expression: (node, t) => t.of(field(node, "left")),
         conditional_expression: (node, t) => t.first([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         switch_expression: (node, t) => t.first(named(node).slice(1).map((arm) => t.of(arm.namedChildren.at(-1)))),
@@ -378,14 +368,12 @@ export const csharp = {
             return type === "??" ? t.first([left, right]) : TESTS.has(type) ? t.literal("bool") : left === t.literal("string") ? left : left === right || right === t.literal("string") ? right : null;
         },
         prefix_unary_expression: (node, t) => t.of(node.children[1]),
-        cast_expression: typed,
-        default_expression: typed,
+        ...always("cast_expression default_expression", typed),
         as_expression: (node, t) => t.type(field(node, "right")),
         recursive_pattern: (node, t) => (field(node, "type") ? typed(node, t) : matched(node, t)),
         with_expression: (node, t) => t.of(node.namedChildren[0]),
         query_expression: (node, t) => t.with(t.literal(), [t.of(child(node, "select_clause")?.namedChildren[0])]),
         tuple_expression: (node, t) => t.tuple(named(node).map((one) => t.of(one)), namesOf(node)),
-        lambda_expression: (node, t) => t.signature(node.opens),
-        anonymous_method_expression: (node, t) => t.signature(node.opens),
+        ...always("anonymous_method_expression lambda_expression", (node, t) => t.signature(node.opens)),
     },
 };

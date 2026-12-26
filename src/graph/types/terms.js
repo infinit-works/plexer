@@ -6,7 +6,8 @@
  *   ["name", text, isType, ns]  a name that this file does not define, used in the namespace `ns` if that is not the file's
  *   ["global", "a.b.C"]         a definition by its full name, or a namespace
  *   ["self", suffix, isClass]   an instance of the class whose method is running, or that class, which can be a subclass of the one
- *                               in the code. ["super", suffix, isClass] skips the members of its own.
+ *                               in the code. For what a mixin gives to the class itself, that says "users".
+ *                               ["super", suffix, isClass] skips the members of its own.
  *   ["above", of]               the same as "super" for a class that is not in this file
  *   ["methods", name, of]       the methods of a generic function, or the one for the class of the value `of`
  *   ["package", name]           a package of the repository, by the name in its manifest

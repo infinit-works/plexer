@@ -1,7 +1,7 @@
 /** How Java names, types and calls things. */
 import { USE } from "./collect.js";
 import { field, inner, named, part, positionOf } from "./nodes.js";
-import { COMMON_MEMBERS, each, element, guessed, key, mapped, pairs, same } from "./outside.js";
+import { always, COMMON_MEMBERS, each, element, guessed, key, mapped, pairs, same } from "./outside.js";
 
 const LITERALS = { string_literal: "String", character_literal: "char", decimal_integer_literal: "int", decimal_floating_point_literal: "double", true: "boolean", false: "boolean" };
 /** What members of lists, maps and optional values have here beside the common names. */
@@ -112,8 +112,7 @@ export const java = {
             declare.typeParameter(name, (t) => (bound ? t.any(named(bound).map((type) => t.of(type))) : t.literal("Object")));
         },
         superclass: parents(USE.EXTENDS),
-        super_interfaces: parents(USE.IMPLEMENTS),
-        extends_interfaces: parents(USE.IMPLEMENTS),
+        ...always("extends_interfaces super_interfaces", parents(USE.IMPLEMENTS)),
         class_body(node, declare) {
             const type = isAnonymous(node) && field(node.parent, "type");
             if (type) declare.parent(type, (t) => t.of(type), USE.IMPLEMENTS);
@@ -192,11 +191,9 @@ export const java = {
             return node.children.at(-1).type === "new" ? t.of(of) : t.otherwise(t.get(t.of(of), name.text), isOfType(of) ? t.guess(t.get(lambdaParameter(node, 0, t), name.text)) : null);
         },
         generic_type: (node, t) => t.with(inner(node, t), named(node.namedChildren.at(-1)).map((type) => t.of(type))),
-        wildcard: (node, t) => t.of(node.namedChildren.at(-1)),
-        annotated_type: (node, t) => t.of(node.namedChildren.at(-1)),
+        ...always("annotated_type wildcard", (node, t) => t.of(node.namedChildren.at(-1))),
         array_type: (node, t) => t.with(t.literal(), [t.of(field(node, "element"))]),
-        integral_type: (node, t) => t.literal(node.text),
-        floating_point_type: (node, t) => t.literal(node.text),
+        ...always("floating_point_type integral_type", (node, t) => t.literal(node.text)),
         boolean_type: (_node, t) => t.literal("boolean"),
         void_type: (_node, t) => t.literal("void"),
         array_access: (node, t) => t.item(t.of(field(node, "array"))),

@@ -1,6 +1,7 @@
 /** How C names, types and calls things. `cpp.js` adds the rest of C++. */
 import { hiddenMacros } from "../rewrites.js";
 import { field, inner, named } from "./nodes.js";
+import { always } from "./outside.js";
 
 const LITERALS = { char_literal: "char", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
 const BLOCKS = ["compound_statement", "for_statement", "while_statement", "switch_statement", "case_statement"];
@@ -96,7 +97,7 @@ function declareVariables(node, declare) {
 export const c = {
     scopes: {
         function_definition: "function", preproc_function_def: "function", declaration: (node) => (isFunction(node) ? "function" : null),
-        ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, (node) => (hasBody(node) && nameOf(node) ? "class" : null)])),
+        ...always("struct_specifier union_specifier enum_specifier", (node) => (hasBody(node) && nameOf(node) ? "class" : null)),
         type_definition: (node) => (!hasBody(field(node, "type")) ? "class" : null),
         ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
     },
@@ -121,8 +122,7 @@ export const c = {
             const path = field(node, "path");
             if (/^(?:string_literal|system_lib_string)$/.test(path?.type)) declare.includeFile(path.text);
         },
-        preproc_def: declareMacro,
-        preproc_function_def: declareMacro,
+        ...always("preproc_def preproc_function_def", declareMacro),
         preproc_ifdef(node, declare) {
             const [name, first] = node.namedChildren;
             if (first?.type === "preproc_def" && field(first, "name").text === name.text) declare.label(name); // The guard of a header.
@@ -162,10 +162,10 @@ export const c = {
     },
 
     terms: {
-        ...Object.fromEntries(["string_literal", "concatenated_string"].map((type) => [type, (_node, t) => t.shaped(t.literal("char"), 1, true)])),
+        ...always("string_literal concatenated_string", (_node, t) => t.shaped(t.literal("char"), 1, true)),
         ...Object.fromEntries(Object.entries(LITERALS).map(([literal, type]) => [literal, (_node, t) => t.literal(type)])),
-        ...Object.fromEntries(["primitive_type", "sized_type_specifier"].map((type) => [type, (node, t) => t.literal(node.text)])),
-        ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, specifier])),
+        ...always("primitive_type sized_type_specifier", (node, t) => t.literal(node.text)),
+        ...always("struct_specifier union_specifier enum_specifier", specifier),
         number_literal: (node, t) => t.literal(typeOfNumber(node.text)),
         parenthesized_expression: inner,
         call_expression: (node, t) => t.call(t.of(field(node, "function")), c.argumentsOf(node).length),

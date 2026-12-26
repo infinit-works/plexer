@@ -77,7 +77,7 @@ export class Overloads {
     /** A private method is not for a call in another class. */
     isSeen(node, given) {
         const { index } = this.evaluator, { isPrivate, file } = this.evaluator.facts(node);
-        return !isPrivate || !given || given.file === file || index.parts(index.container(node)).some(({ path }) => path === given.file.path);
+        return !isPrivate || !given || given.file === file || index.parts(index.container(node)).some((part) => part?.path === given.file.path);
     }
 
     /** Whether a function takes these arguments. Its default values can be at another definition of it. */
