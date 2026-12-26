@@ -26,6 +26,7 @@
  *   ["itself", of]              a value where a type could stand, as in the list `[User, Admin]`: here a class is not its instance
  *   ["nullable", of]            the type that also has the value null: `int?`
  *   ["shaped", of, pointers, isConst]   with so many more pointers to it, and as something that can't be changed
+ *   ["referred", of, by]        a reference to a value, "&" or "&&". An argument that is a place in memory is a "&".
  *   ["promise", of]             a promise of the type; ["awaited", of] is what it gives
  *   ["narrowed", of, before]    a value that is found to be of the type `of`, and still is what it was before
  *   ["first", [terms], count, isType]  the first term that leads somewhere, or the first that leads to a type. With a count, one
@@ -84,6 +85,7 @@ export class Terms {
     with(of, types) { return types.length ? this.step("with", of, types) : of; }
     nullable(of) { return this.step("nullable", of); }
     itself(of) { return this.step("itself", of); }
+    referred(of, by) { return by ? this.step("referred", of, by) : of; }
     shaped(of, pointers, isConst) { return pointers || isConst ? this.step("shaped", of, pointers, ...(isConst ? [1] : [])) : of; }
     promise(of) { return this.step("promise", of); }
     awaited(of) { return this.step("awaited", of); }

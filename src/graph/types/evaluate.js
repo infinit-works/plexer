@@ -49,9 +49,9 @@ export const own = (object, key) => (object && Object.hasOwn(object, key) ? obje
 const passedOn = (value) => (value.args ? { ...value, isPassedOn: true } : value);
 
 /** The same with the pointers of another value too. What a pointer points to can be changed, also when the pointer can't. */
-function reshaped(value, { pointers, isConst } = {}) {
-    if (!value || !(pointers || isConst)) return value;
-    return { ...value, pointers: (value.pointers ?? 0) + (pointers || 0), isConst: value.isConst || (isConst && !value.pointers) };
+function reshaped(value, { pointers, isConst, reference } = {}) {
+    if (!value || !(pointers || isConst || reference)) return value;
+    return { ...value, pointers: (value.pointers ?? 0) + (pointers || 0), isConst: value.isConst || (isConst && !value.pointers), reference: reference ?? value.reference };
 }
 
 /** The term of a parameter. A single one can be there for all arguments, as in `(...args)`. */
@@ -155,6 +155,7 @@ export class Evaluator {
             case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
             case "nullable": return each(a, (value) => value && { ...value, isNullable: true });
             case "itself": return each(a, (value) => (value?.node && !value.isInstance ? { ...value, isItself: true } : value));
+            case "referred": return each(a, (value) => { const held = this.held(value); return held?.isInstance || held?.isOutside ? reshaped(held, { reference: b }) : value; });
             case "shaped": return each(a, (value) => this.shaped(value, b, Boolean(c)));
             case "with": return this.with(this.sized(file, of(a), b.length), b.map(of));
             case "narrowed": return this.narrowed(this.instance(of(a)), of(b));

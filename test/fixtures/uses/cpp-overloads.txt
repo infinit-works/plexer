@@ -146,3 +146,28 @@ void stay(const std::shared_ptr<Crate>& shared, const std::vector<Crate>& all, c
   std::unordered_map<Tool, Crate, Hash> crates; crates.at(3).find(1); crates[3].find(1);  // -> Box.find, Crate, Hash, Tool
 }
 }
+-- moves.cpp --
+#include <utility>
+struct Row { int id; };
+template<typename T> struct Rows {
+  void add(const T& row) {}
+  void add(T&& row) { add(std::move(row)); }  // -> Rows.add~2
+  void copy(T&& row) { add(row); }  // -> Rows.add
+};
+struct Board {
+  void put(const Row& row) { rows.add(row); }  // -> Row, Rows.add
+  void put(Row&& row) { rows.add(std::move(row)); }  // -> Row, Rows.add~2
+  void put(Row& row, int at) {}  // -> Row
+  void put(Row&& row, int at) {}  // -> Row
+  Rows<Row> rows;  // -> Row, Rows
+};
+template<typename T> void pass(Board& board, T&& row) {}  // -> Board
+Row make() { return Row(); }  // -> Row
+void fill(Board& board, Row row, const Row& other, Row* last) {  // -> Row, Board
+  board.put(row); board.put(other); board.put(*last);  // -> Board.put
+  board.put(make()); board.put(Row{1}); board.put(std::move(row));  // -> Row, Board.put~2, make
+  pass(board, row); pass(board, make());  // -> make, pass
+  board.put(row, 1);  // -> Board.put~3
+  board.put(Row{1}, 1);  // -> Row, Board.put~4
+  board.put({1}, 1);  // -> Board.put~4
+}

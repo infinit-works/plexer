@@ -133,7 +133,7 @@ export class Overloads {
         const language = { ...file.language, hasExactTypes: false }, canBeSame = [FIT.SAME, FIT.UNKNOWN, FIT.INFERRED, ...(all.length === 1 ? [FIT.OTHER_OUTSIDE] : [])];
         return all.filter((one) => {
             const other = evaluator.facts(one), pairs = params.map((param, i) => [evaluator.evaluate(other.file, other.params[i]), evaluator.evaluate(file, param)]);
-            return pairs.every(([a, b]) => canBeSame.includes(this.fit(a, b, language)) && canBeSame.includes(this.fit(b, a, language)));
+            return pairs.every(([a, b]) => a?.reference === b?.reference && canBeSame.includes(this.fit(a, b, language)) && canBeSame.includes(this.fit(b, a, language)));
         });
     }
 
@@ -157,7 +157,7 @@ export class Overloads {
             const rest = arity?.[2] ?? last, isRest = arity?.[1] === null && place >= rest && (rest === last || i < given.args.length - 1);
             return { isRest, param: evaluator.substitute(evaluator.evaluate(file, params[isRest ? rest : place]), { owner }), value: evaluator.evaluate(given.file, given.args[i]) };
         });
-        const fit = (param, value) => this.fit(param, value, file.language), inferred = new Map();
+        const { typeParams } = facts, fit = (param, value) => this.fit(param, value, file.language), inferred = new Map();
         /** A type parameter stands for the type of the argument that the others fit best, or for nothing known. */
         const typeFor = ({ param: name }) => {
             const values = pairs.filter(({ param }) => param?.param === name).map(({ value }) => value), least = (type) => Math.min(...values.map((value) => fit(type, value)));
@@ -165,6 +165,7 @@ export class Overloads {
             return least(best) === FIT.UNKNOWN ? null : best;
         };
         return pairs.reduce((sum, { isRest, param, value }) => {
+            if (param?.reference && !typeParams?.includes(param.param) && !this.fitsReference(param, value)) return sum + FIT.OTHER;
             const direct = fit(param, value);
             if (isRest && param?.args) return sum + Math.max(direct, fit(evaluator.instance(param.args[0]), value) - IN_LIST);
             if (direct !== FIT.INFERRED) return sum + direct;
@@ -179,9 +180,10 @@ export class Overloads {
         const { evaluator } = this, [type, given] = [param, value].map((of) => evaluator.unaliased(evaluator.held(of))), { takesNull, infersExactly } = language;
         if (!type || !given || given.isPassedOn || (given.from && !given.isResult) || (given.isOutside && !given.name) || (type.isOutside && !type.name)) return FIT.UNKNOWN;
         if (!this.fitsShape(type, given)) return FIT.OTHER;
+        const asConst = type.isConst && !type.isExact && !given.isConst ? AS_CONST : 0;
         if (type.param !== undefined) {
             const bound = type.bound ? this.fit(evaluator.instance(type.bound), given, language, depth) : FIT.SAME;
-            return bound <= FIT.OTHER ? bound : infersExactly ? FIT.INFERRED : FIT.UNKNOWN;
+            return bound <= FIT.OTHER ? bound : infersExactly ? FIT.INFERRED : FIT.UNKNOWN - asConst;
         }
         if (Boolean(type.isNullable) !== Boolean(given.isNullable) && !takesNull?.(type)) {
             return given.isNullable ? FIT.NONE : this.fit({ ...type, isNullable: false }, given, language, depth) - AS_NULLABLE;
@@ -199,7 +201,7 @@ export class Overloads {
         if (!found) return !ANY.has(type.name) ? this.fitOfOther(type, given, types, language) : language.hasExactTypes ? FIT.SUBTYPE : FIT.UNKNOWN - AS_ANYTHING;
         const worst = found.args && depth < MAX_NESTING ? Math.min(...(type.args ?? []).map((arg, i) => this.fit(arg, found.args[i], language, depth + 1))) : Infinity;
         if (worst <= FIT.OTHER) return worst;
-        const isLess = found.args && !type.args ? WITHOUT_ARGS : type.isConst && !type.isExact && !given.isConst ? AS_CONST : 0;
+        const isLess = found.args && !type.args ? WITHOUT_ARGS : asConst;
         return (steps ? nearer(steps) : FIT.SAME) - isLess;
     }
 
@@ -229,6 +231,9 @@ export class Overloads {
         const canBe = type.node ? given.isOutside && (type.node.kind === "interface" || given.args) : isOpen || (converts && type.args && !this.evaluator.hasParameter(type));
         return canBe ? FIT.UNKNOWN : FIT.OTHER;
     }
+
+    /** A place in memory does not go to `T&&`, and a new value does not go to `T&`. */
+    fitsReference(type, given) { return given?.reference === "&" ? type.reference !== "&&" : type.reference !== "&" || type.isConst || !given?.isExact; }
 
     /** A pointer is no value, and what can't be changed only goes to a copy or where nothing changes it. */
     fitsShape(type, given) {

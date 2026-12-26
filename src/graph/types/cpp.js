@@ -115,6 +115,11 @@ function parentIn(node, t) {
     return name ? t.call(t.given(t.named(name, node.scope, node.startIndex, false, true), passed), passed.length) : null;
 }
 
+/** Whether an expression is a place in memory that others can still read. What only this expression has can be moved. */
+const isPlace = ({ type, text }) => /^(?:identifier|qualified_identifier|field_expression|subscript_expression)$/.test(type) || (type === "pointer_expression" && text.startsWith("*"));
+/** `{ 1, 2 }` is a new value of any type. */
+const argumentIn = (node, t) => (node.type === "initializer_list" ? t.exactly(t.literal()) : t.referred(t.of(node), isPlace(node) ? "&" : ""));
+
 const isAuto = (type) => type?.type === "placeholder_type_specifier";
 
 /** The type of a value, or with `auto` the value itself. `Wheel spare(size);` looks like a function. */
@@ -178,6 +183,7 @@ export const cpp = {
     implicitSelf: true,
     hasNamedConstructors: true,
     choosesByTypes: true,
+    given: (call, of, t) => t.given(of, cpp.argumentsOf(call).map((node) => argumentIn(node, t))),
     converts: true,
     builtins: new Set([...c.builtins, "std"]), // Also where a file adds to `namespace std`.
     hasVirtual: true,

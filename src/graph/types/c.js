@@ -64,8 +64,8 @@ export function declaredType(type, declarator, t, called) {
 
 /** A value of a declared type. Without a pointer or a reference it is of no subtype. */
 export function declaredValue(type, declarator, t) {
-    const of = declaredType(type, declarator, t);
-    return declarators(declarator).some((part) => /^(?:abstract_)?(?:pointer|reference)_declarator$/.test(part.type)) ? t.instance(of) : t.exactly(of);
+    const of = declaredType(type, declarator, t), part = declarators(declarator).find((one) => /^(?:abstract_)?(?:pointer|reference)_declarator$/.test(one.type));
+    return part ? t.referred(t.instance(of), /^&{0,2}/.exec(part.text)[0]) : t.exactly(of);
 }
 
 /** The body of a macro is plain text to the parser. Its parameters can stand for types. */
