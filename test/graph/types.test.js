@@ -23,11 +23,14 @@ function project(files) {
     return root;
 }
 
-async function calls(files, source) {
+/** The calls of a definition, each with how certain it is. */
+async function links(files, source) {
     const root = project(files);
     await buildGraph(root);
-    return readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => e.target.split("#")[1]).sort();
+    return readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
 }
+
+const calls = async (files, source) => (await links(files, source)).map((link) => link.split(" ")[0]);
 
 test("a new variable can use the one with the same name before it", async () => {
     const files = {
@@ -330,4 +333,19 @@ test("what an unknown member of an outside type gives is at most a guess, and so
     const from = (source) => edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
     assert.deepEqual(from("app.ts#guessed"), ["Lead.sign inferred", "User.lead inferred"]);
     assert.deepEqual(from("app.ts#known"), ["Lead.sign extracted", "User.lead extracted", "User.save extracted"]);
+});
+
+test("a function that adds a member to every type is only a guess for a type from outside", async () => {
+    const files = {
+        "Order.cs": "namespace Shop;\npublic class Order { public void Pay() {} }\n",
+        "Functions.cs": "namespace Shop.Tools;\npublic static class Functions { public static T Send<T>(this T value) => value; }\n",
+        "Main.cs": "using Lib;\nusing Shop.Tools;\nnamespace Shop;\npublic class Main\n{\n    void Own(Order order) { order.Send().Pay(); }\n    void Other(IMediator lib) { lib.Send(); }\n}\n",
+        "Unseen.cs": "using Lib;\nnamespace Shop;\npublic class Unseen { void Other(IMediator lib) { lib.Send(); } }\n",
+        "Order.kt": "package shop\nimport lib.Mediator\nclass Order\nfun <T> T.send() {}\nfun own(order: Order) { order.send() }\nfun other(lib: Mediator) { lib.send() }\n",
+    };
+    assert.deepEqual(await links(files, "Main.cs#Main.Own"), ["Functions.Send extracted", "Order.Pay extracted"]);
+    assert.deepEqual(await links(files, "Main.cs#Main.Other"), ["Functions.Send inferred"]);
+    assert.deepEqual(await links(files, "Unseen.cs#Unseen.Other"), []);
+    assert.deepEqual(await links(files, "Order.kt#own"), ["T.send extracted"]);
+    assert.deepEqual(await links(files, "Order.kt#other"), ["T.send inferred"]);
 });

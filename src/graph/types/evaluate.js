@@ -24,6 +24,7 @@
  */
 import { pushMap } from "../../util/paths.js";
 import { Overloads } from "./overloads.js";
+import { guessed } from "./outside.js";
 import { NO_CALL } from "./terms.js";
 
 export const OUTSIDE = Object.freeze({ isOutside: true });
@@ -50,8 +51,6 @@ const isFunction = (value) => Boolean(value?.node) && !value.isInstance && FUNCT
 
 /** What an unknown member of a list, a map or a promise from outside gives can be a value of one of its type arguments. */
 const passedOn = (value) => (value.args ? { ...value, isPassedOn: true } : value);
-/** An element of something from outside that may be there. What comes out of it is a guess too. */
-const guessed = (value, isGuess) => (isGuess && value && !value.isGuess ? { ...value, isGuess: true, isInferred: true } : value);
 
 /** A field or variable of the repository with a value from outside, such as `int width;`. It hides other things with that name. */
 const asField = (value) => (value?.isOutside ? { ...value, isField: true } : value);
@@ -368,7 +367,7 @@ export class Evaluator {
     /** The result of a call. Calling a class creates an instance. */
     result(value, count) {
         const instead = value?.called?.(value, count);
-        if (instead) return this.result(instead, count);
+        if (instead) return guessed(this.result(instead, count), instead.isGuess);
         if (!value || value.isResult) return value?.byArgument && value.given ? value.byArgument(this.held(this.evaluate(value.given.file, value.given.args[0]))) : value?.result === null ? null : value;
         // `ArrayList<User>()` is a list, but `inject<User>()` can be a user.
         if (value.isOutside) return value.result ?? (value.from || !/^\p{Lu}/u.test(value.name) ? passedOn(this.instance(value)) : this.instance(value));
@@ -513,7 +512,7 @@ export class Evaluator {
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
         if (held.package) return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
-        if (held.isOutside) return this.orForAll(this.memberOutside(held, name, file), held, name);
+        if (held.isOutside) return this.orForAll(this.memberOutside(held, name, file), held, name, file);
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         // In Java, the component of a record is `user` inside and `user()` outside.
@@ -530,25 +529,27 @@ export class Evaluator {
         const outside = this.outsideParents(held), all = added(), at = all.findIndex(Boolean);
         if (at >= 0) return this.memberOutside(outside[at], name, file);
         // What a function makes can get members from anywhere.
-        if (all.includes(null) || !outside.length) return this.orForAll(all.length || FUNCTION_KINDS.has(held.node.kind) || this.isOpen(held) ? null : OUTSIDE, held, name);
+        if (all.includes(null) || !outside.length) return this.orForAll(all.length || FUNCTION_KINDS.has(held.node.kind) || this.isOpen(held) ? null : OUTSIDE, held, name, file);
         const member = this.memberOutside(outside[0], name, file);
         // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of the class.
         const isMaker = !held.isInstance && member?.isOutside && !member.isResult;
-        return this.orForAll(isMaker ? { result: passedOn({ isOutside: true, args: [guessed(this.instance(held), true)] }), ...member } : member, held, name);
+        return this.orForAll(isMaker ? { result: passedOn({ isOutside: true, args: [guessed(this.instance(held), true)] }), ...member } : member, held, name, file);
     }
 
-    /** A member that is not in the repository, or for a call that fits it a function that adds one to every type: `Also<T>(this T value)`. */
-    orForAll(member, value, name) {
-        if (member?.node || member?.called) return member;
+    /** A member from outside, or for a call that fits it a function that adds one to every type: `Also<T>(this T value)`. That is a guess where a type can have its own. */
+    orForAll(member, value, name, file) {
+        if (member?.node || member?.called || member?.isResult) return member;
         if (!this.forAll) {
             const isForAll = (type) => (type?.param !== undefined ? !type.bound : type?.name === "object");
             this.forAll = new Map(); // To find them can itself ask for a member.
             for (const node of this.index.receiving()) if (isForAll(this.homeType(node))) pushMap(this.forAll, node.name, node);
         }
-        const all = this.forAll.get(name);
-        if (!all) return member;
-        const added = this.with({ node: all[0], overloads: all }, this.typesOfReceiver(all[0], value));
-        return { ...member ?? OUTSIDE, called: ({ given }, count) => (count === undefined || this.accepting({ ...added, given }, count) ? added : null) };
+        const isSeen = (type) => file?.path === type.path || (file && this.index.free(this, file, type.name, true)?.node === type);
+        const all = this.forAll.get(name) ?? [], isOwn = value.node && !this.outsideParents(value).length;
+        const seen = all.filter((node) => isSeen(this.index.container(node))), nodes = seen.length || !isOwn ? seen : all;
+        if (!nodes.length) return member;
+        const added = guessed(this.with({ node: nodes[0], overloads: nodes }, this.typesOfReceiver(nodes[0], value)), !isOwn || !seen.length);
+        return { ...member ?? OUTSIDE, called: ({ given, typeCount }, count) => (count === undefined || this.accepting({ ...added, given, typeCount }, count) ? added : null) };
     }
 
     memberOutside(held, name, file) {
@@ -560,7 +561,7 @@ export class Evaluator {
 
     /** The members of a list are not those of its elements. Only what an unknown member gives can be an element, or a list again. */
     definedOutside(of, name, file) {
-        const held = { ...this.instance(of), called: undefined, isField: undefined, takes: undefined };
+        const held = { ...this.instance(of), called: undefined, isField: undefined, takes: undefined, typeCount: undefined };
         const { outsideMembers, outsideTypes, hasExactTypes } = file?.language ?? {}, known = own(outsideMembers, name)?.(held);
         if (known) return this.each(this.instance(known), (one) => ({ ...reshaped(one, { isConst: held.isConst }), isResult: true, from: held }));
         const inside = this.memberOfArgs(held, name);

@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { containerLangOf, reachable } from "../languages.js";
 import { ARGUMENTS_SHIFT, USE } from "./collect.js";
 import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE, own } from "./evaluate.js";
-import { outside } from "./outside.js";
+import { guessed, outside } from "./outside.js";
 import { Subtypes } from "./subtypes.js";
 import { TYPE_LANGUAGES } from "./languages.js";
 import { resolveImportTargetForFile } from "../resolve/imports.js";
@@ -372,8 +372,8 @@ class Repository {
     }
 
     /**
-     * A function that a file sees as a member of a value, for its own type or else the nearest parent. A value of an unknown
-     * outside type likely has the type that the only one is for. When there are several, the result can still be known. Null means unknown.
+     * A function that a file sees as a member of a value, for its own type or else the nearest parent. An unknown outside type can have its own
+     * member instead of one for `Any`, and a value of it likely has the type that the only one is for. When there are several, the result can still be known. Null means unknown.
      */
     added(evaluator, file, value, name) {
         const imported = file.imports.get(name), starred = (file.stars ?? []).map((star) => file.terms[star][1]);
@@ -388,8 +388,9 @@ class Repository {
         if (!seen.length) return undefined;
         const types = evaluator.lineage(value), { outsideTypes } = file.language, distances = new Map(seen.map((node) => [node, evaluator.distance(types, node)]));
         const least = Math.min(...distances.values()), nearest = seen.filter((node) => distances.get(node) === least);
-        if (least < Infinity) return evaluator.extending(value, this.closest(file, nearest), nearest);
-        if (!types.some((type) => type.isOutside && !own(outsideTypes, type.name))) return undefined;
+        const isOpen = types.some((type) => type.isOutside && !own(outsideTypes, type.name));
+        if (least < Infinity) return guessed(evaluator.extending(value, this.closest(file, nearest), nearest), isOpen && least === types.length);
+        if (!isOpen) return undefined;
         const possible = seen.filter((node) => evaluator.extendedType(node)?.isOutside), node = this.closest(file, possible);
         if (node && new Set(possible.map((one) => evaluator.extendedType(one).name)).size === 1) return { node, others: possible, isInferred: true };
         const results = possible.map((one) => evaluator.result({ node: one })), [first] = results;

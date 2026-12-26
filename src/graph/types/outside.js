@@ -5,6 +5,8 @@
 /** A value of a type from outside, or the type itself. */
 export const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });
 export const listOf = (...args) => ({ isOutside: true, args });
+/** An element of something from outside that may be there. What comes out of it is a guess too. */
+export const guessed = (value, isGuess) => (isGuess && value && !value.isGuess ? { ...value, isGuess: true, isInferred: true } : value);
 const NOTHING = { isOutside: true }, UNKNOWN = { isOutside: true, result: null };
 
 /** The same rule for several names. */
