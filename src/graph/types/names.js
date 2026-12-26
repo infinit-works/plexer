@@ -13,8 +13,9 @@ function typeName(terms, index) {
 
 const lastName = (path) => path.slice(path.lastIndexOf(".") + 1);
 
-/** A bare name that can also be a member of the class around it ends with the name itself. */
-const plain = (terms, term) => (term?.[0] === "first" ? terms[term[1].at(-1)] : term);
+const ADDS = new Set(["given", "with", "constant", "otherwise"]);
+/** The term without what a call adds to it. A bare name that can also be a member of the class around it ends with the name itself. */
+const plain = (terms, term) => (term?.[0] === "first" ? plain(terms, terms[term[1].at(-1)]) : ADDS.has(term?.[0]) ? plain(terms, terms[term[1]]) : term);
 
 export function* outsideNames({ file, types: { terms, imports, uses } }) {
     for (const [suffix, list] of Object.entries(uses)) {

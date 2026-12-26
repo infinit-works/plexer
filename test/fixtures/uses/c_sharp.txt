@@ -189,7 +189,7 @@ public class Service(UserRepo repo)    // -> Data/UserRepo.Queries.cs#UserRepo, 
         bosses[0].Close();    // -> User.Close
         bosses.Add(user);
         repo.Each(one => one.Tag.Copy());    // -> Repo.Each, Tag.Copy, User.Tag
-        repo.Map(one => one.Boss)[0]?.Close();    // -> Repo.Map, User.Boss, ? User.Close
+        repo.Map(one => one.Boss)[0]?.Close();    // -> Repo.Map, User.Boss, User.Close
         repo.Each(Describe);    // -> Repo.Each, Service.Describe
         var entry = new Repo<User>.Entry { Value = user };    // -> Entry, Entry.Value, Repo, User
         entry.Value.Close();    // -> Entry.Value, User.Close

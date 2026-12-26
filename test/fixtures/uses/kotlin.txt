@@ -356,7 +356,7 @@ fun each(times: Int = 1, step: (Dog, Int) -> Unit) {}  // -> Dog
 fun generics(dogs: List<Puppy>) {  // -> Puppy
     loudest(dogs).id()  // -> Puppy.id, loudest
     once { Dog("a") }.name()  // -> Dog, Dog.name, once
-    Dog("b").also2 { speak() }.name()  // -> Dog, Dog.name, T.also2
+    Dog("b").also2 { speak() }.name()  // -> Dog, Dog.name, Dog.speak, T.also2
     build { clean(); rooms.size }.clean()  // -> Home.clean, Home.rooms, build
     each { dog, i -> dog.name() }  // -> Dog.name, each
     each(3) { dog, _ -> dog.name() }  // -> Dog.name, each

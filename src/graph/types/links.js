@@ -80,6 +80,7 @@ class Repository {
                 for (const suffix of suffixes) {
                     const node = this.node(`${path}#${suffix}`), name = [space, suffix.replace(/~\d+$/, "")].filter(Boolean).join(".");
                     if (node) pushMap(this.byFullName, name, node);
+                    if (node && language.countsTypes) this.fullNames.set(node, name);
                 }
             }
         }
@@ -92,17 +93,17 @@ class Repository {
      */
     readParts() {
         const byFullName = new Map();
-        for (const { path, defs, namespace, namespaces = {} } of this.files.values()) {
+        for (const { path, defs, namespace, namespaces = {}, language } of this.files.values()) {
             const spaceOf = (suffix) => Object.keys(namespaces).find((space) => namespaces[space].includes(suffix.split(".")[0])) ?? namespace;
-            for (const [suffix, { isPart }] of Object.entries(defs)) {
-                const node = isPart ? this.node(`${path}#${suffix}`) : null;
-                if (node) pushMap(byFullName, [spaceOf(suffix), suffix.replace(/~\d+$/, "")].filter(Boolean).join("."), node);
+            for (const [suffix, { isPart, typeParams }] of Object.entries(defs)) {
+                const node = isPart ? this.node(`${path}#${suffix}`) : null, size = language.countsTypes && typeParams ? `<${typeParams.length}>` : "";
+                if (node) pushMap(byFullName, [spaceOf(suffix), suffix.replace(/~\d+$/, "")].filter(Boolean).join(".") + size, node);
             }
         }
         for (const [name, all] of byFullName) {
             const isMarked = this.file(all[0].path).language.hasParts !== true, inProduct = all.filter(({ path }) => isMarked || !isTestPath(path));
             for (const parts of inProduct.length ? [inProduct] : Map.groupBy(all, ({ path }) => path).values()) if (parts.length > 1) for (const node of parts) this.partsOf.set(node, parts);
-            for (const node of all) this.fullNames.set(node, name);
+            for (const node of all) if (!this.fullNames.has(node)) this.fullNames.set(node, name);
         }
     }
 
@@ -143,6 +144,9 @@ class Repository {
         this.partsOf.set(type, parts);
         this.partsOf.set(node, parts);
     }
+
+    /** The definitions with the same full name, or with the same name in the same place. */
+    alike(node) { return this.byFullName.get(this.fullNames.get(node)) ?? this.variants(node); }
 
     /** All definitions of a type or function that is written in several places. */
     parts(node) { return this.partsOf.get(node) ?? [node]; }
@@ -271,10 +275,11 @@ class Repository {
     extension(evaluator, receiver, name, file) {
         const { name: type } = receiver, extended = type && this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
         if (extended !== undefined) return extended;
-        const all = this.named(name).filter((node) => evaluator.homeType(node)?.isOutside), node = type && all.find((one) => evaluator.homeType(one).name === type);
-        if (node) return evaluator.with({ node }, evaluator.typesOfReceiver(node, receiver));
+        const all = receiver.isInstance === false ? [] : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside); // `string.Join` has no receiver.
+        const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.takesReceiver(one, receiver)) : [];
+        if (overloads.length) return { ...evaluator.with({ node: overloads[0], overloads }, evaluator.typesOfReceiver(overloads[0], receiver)), isAdded: true };
         const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];
-        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length ? null : undefined);
+        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length && !(isKnown && Object.hasOwn(file?.language.outsideTypes ?? {}, type)) ? null : undefined);
     }
 
     /**
@@ -480,7 +485,7 @@ class Repository {
         if (visibleSpaces) {
             const found = this.fromSpaces(evaluator, file, name, isType, namespace) ?? (headers ? null : this.variable(evaluator, file, name))
                 ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) && !this.byFullName.has(name) ? { space: name, file } : null);
-            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? outside(name);
+            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? { ...outside(name), isInstance: false };
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);

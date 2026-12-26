@@ -1,0 +1,159 @@
+-- Pen.cs --
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace Desk;
+
+public enum Ink { Blue, Red }
+public struct Dot { public int X; public Dot Next() => this; }    // -> Dot
+public class Sheet { public string Title; }
+public class Card : Sheet { }    // -> Sheet
+
+public class Pen
+{
+    public virtual void Put(string text) { }
+    public virtual void Put(int number) { }
+    public virtual void Put(int? number) { }
+    public virtual void Put(long number) { }
+    public virtual void Put(char letter) { }
+    public virtual void Put(double number) { }
+    public virtual void Put(decimal number) { }
+    public virtual void Put(byte[] bytes) { }
+    public virtual void Put(object value) { }
+    public virtual void Put(Ink ink) { }    // -> Ink
+    public virtual void Put(Dot? dot) { }    // -> Dot
+    public virtual void Put(Sheet sheet) { }    // -> Sheet
+    public virtual void Put(List<Card> cards) { }    // -> Card
+}
+
+public class Marker : Pen    // -> Pen
+{
+    public override void Put(string text) => base.Put(text);    // -> Pen.Put
+    public override void Put(int? number) { Put(number.Value); Put(number.GetValueOrDefault()); }    // -> Pen.Put~2
+    public override void Put(double number) => Put((long)number);    // -> Pen.Put~4
+}
+
+public class Blank : Pen { public override void Put(object value) { } }    // -> Pen
+
+public class Use
+{
+    private readonly byte[] _bytes = new byte[4];
+
+    public void Run(Pen pen, Marker marker, int? maybe, Dot dot, dynamic any, DateTime today, StringReader reader)    // -> Dot, Marker, Pen
+    {
+        pen.Put("x");    // -> Marker.Put, Pen.Put
+        pen.Put($"x{maybe}");    // -> Marker.Put, Pen.Put
+        pen.Put(1);    // -> Pen.Put~2
+        pen.Put(-1);    // -> Pen.Put~2
+        pen.Put(maybe);    // -> Marker.Put~2, Pen.Put~3
+        pen.Put((int?)1);    // -> Marker.Put~2, Pen.Put~3
+        pen.Put(1L);    // -> Pen.Put~4
+        pen.Put((uint)1);    // -> Pen.Put~4
+        pen.Put((short)1);    // -> Pen.Put~2
+        pen.Put('x');    // -> Pen.Put~5
+        pen.Put(1.0);    // -> Marker.Put~3, Pen.Put~6
+        pen.Put(1.0f);    // -> Marker.Put~3, Pen.Put~6
+        pen.Put(1m);    // -> Pen.Put~7
+        pen.Put(_bytes);    // -> Pen.Put~8, Use._bytes
+        pen.Put(new byte[] { 1 });    // -> Pen.Put~8
+        pen.Put(true);    // -> Blank.Put, Pen.Put~9
+        pen.Put(1 == 2);    // -> Blank.Put, Pen.Put~9
+        pen.Put(!true);    // -> Blank.Put, Pen.Put~9
+        pen.Put(pen);    // -> Blank.Put, Pen.Put~9
+        pen.Put(Ink.Red);    // -> Ink, Pen.Put~10
+        pen.Put(dot);    // -> Pen.Put~11
+        pen.Put(dot.Next());    // -> Dot.Next, Pen.Put~11
+        pen.Put(new Card());    // -> Card, Pen.Put~12
+        pen.Put(new List<Card>());    // -> Card, Pen.Put~13
+        pen.Put(1.ToString());    // -> Marker.Put, Pen.Put
+        pen.Put("a" + 1);    // -> Marker.Put, Pen.Put
+        pen.Put("abc".Length);    // -> Pen.Put~2
+        pen.Put(string.Empty);    // -> Marker.Put, Pen.Put
+        pen.Put(long.MaxValue);    // -> Pen.Put~4
+        marker.Put(2);    // -> Pen.Put~2
+        marker.Put("y");    // -> Marker.Put
+        Of(1, 2);    // -> Use.Of~2
+        Of("a", "b");    // -> Use.Of~2
+        Of(1, "b");    // -> Use.Of
+        Say("a");    // -> Use.Say
+        Say("a", "b");    // -> Use.Say~2
+        Say("a", 1, 2);    // -> Use.Say~2
+        Say("a", new Sheet());    // -> Sheet, Use.Say~3
+        Say("a", new object[] { 1 });    // -> Use.Say~2
+        "a".Join("b");    // -> Joins.Join
+        "a".Join(1);    // -> Joins.Join~2
+        Of(1, today.Month);    // -> Use.Of, Use.Of~2
+        Of(today, TimeSpan.FromDays(1));    // -> Use.Of, Use.Of~2
+        Set(Convert.ToInt32(any));    // -> Use.Set, Use.Set~2
+        Read(reader);    // -> Use.Read~2
+        Pick(new Card()).Title = "t";    // -> Card, Sheet.Title, Use.Pick
+        Pick("a").Next();    // -> Dot.Next, Use.Pick~2
+    }
+
+    private void Of(object one, object other) { }
+    private void Of<T>(T one, T other) { }
+    private void Say(string text) { }
+    private void Say(string text, params object[] all) { }
+    private void Say(string text, Sheet sheet) { }    // -> Sheet
+    private void Set(int number) { }
+    private void Set(int? number) { }
+    private void Read(Stream stream) { }
+    private void Read(TextReader reader) { }
+    private Sheet Pick(Sheet sheet) => sheet;    // -> Sheet
+    private Dot Pick(string text) => new Dot();    // -> Dot
+}
+
+public static class Joins
+{
+    public static string Join(this string one, string other) => one;
+    public static string Join(this string one, int times) => one;
+}
+-- Box.cs --
+namespace Desk.Boxes;
+
+public class Box { public string Mark; public static Box Any; }    // -> Box
+public class Box<T> : Box { public T Inside; public static Box<T> Of(T one) => new Box<T>(); }    // -> Box, Box~2
+public delegate void Done();
+public delegate void Done<T>(T value);
+public static class Open
+{
+    public static object Up(string mark) => null;
+    public static T Up<T>(string mark) => default(T);
+    public static T Up<T>(string mark, params int[] all) => default(T);
+    public static void Take<T>(T one) { }
+    public static void Take<T, U>(T one) { }
+    public static void Run(Done done) { }    // -> Done
+    public static void Run<T>(Done<T> done) { }    // -> Done~2
+}
+-- Shelf.cs --
+using Desk.Boxes;
+
+namespace Desk;
+
+public partial class Shelf { public int Low; }
+public partial class Shelf<T> { public T High; }
+public partial class Shelf { public int Lower; }
+public class CardBox : Box<Card> { }    // -> Box~2, Card
+public class Store
+{
+    void Run(Box plain, Box<Card> typed, CardBox cards, Shelf<Dot> dots)    // -> Box, Box~2, Card, CardBox, Dot, Shelf~2
+    {
+        plain.Mark = "x";    // -> Box.Mark
+        typed.Inside.Title = typed.Mark;    // -> Box.Mark, Box.Inside, Sheet.Title
+        cards.Inside.Title = "x";    // -> Box.Inside, Sheet.Title
+        dots.High.Next();    // -> Dot.Next, Shelf.High
+        Open.Up<Card>("x").Title = "y";    // -> Card, Open, Open.Up~2, Sheet.Title
+        Open.Up("x");    // -> Open, Open.Up
+        var card = Open.Up<Card>("x");    // -> Card, Open, Open.Up~2
+        card.Title = "z";    // -> Sheet.Title
+        Open.Take<Card, Dot>(card);    // -> Card, Dot, Open, Open.Take~2
+        Open.Take(card);    // -> Open, Open.Take
+        Box.Any.Mark = Box<Card>.Of(card).Mark;    // -> Box, Box.Any, Box.Mark, Box~2, Box.Of, Card
+        var all = new List<Box<Card>>();    // -> Box~2, Card
+        Desk.Boxes.Box<Dot> last = null;    // -> Box~2, Dot
+        Box old = null;    // -> Box
+        Make<Card>("x").Title = "x";    // -> Card, Sheet.Title, Store.Make
+    }
+    static T Make<T>(string text) => default(T);
+}
