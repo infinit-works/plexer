@@ -350,6 +350,7 @@ module Sweeps
     def sweep = pick(1)    # -> Sweeps.pick
     def pick(count) = count
     def rest = nil
+    def since(day) = where(created_at: day..)
   end
 
   def self.setup = nil
@@ -359,8 +360,15 @@ end
 class Team < ApplicationRecord
   include Sweeps    # -> Sweeps
   has_many :users
+  scope :active, -> { where(active: true) }
+
+  def self.oldest = order(:created_at)
 
   def go
+    Team.since(1).first.go    # -> Sweeps.since, Team, Team.go
+    Team.since(1).each { |team| team.tidy }    # -> Sweeps.since, Sweeps.tidy, Team
+    Team.active.since(1)    # -> Sweeps.since, Team
+    Team.where(id: 1).oldest.first.go    # -> Team, Team.go, Team.oldest
     Team.sweep    # -> Sweeps.sweep, Team
     self.class.sweep    # -> Sweeps.sweep
     rest    # -> Sweeps.rest~2

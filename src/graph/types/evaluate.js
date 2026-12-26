@@ -167,7 +167,7 @@ export class Evaluator {
             case "def": return this.sized(file, this.sharing(file, this.definition(file, a), b));
             case "name": return this.sized(file, this.sharing(file, this.index.free(this, file, a, b, c), b));
             case "global": return this.sized(file, this.index.global(this, file, a));
-            case "self": return this.with({ ...this.definition(file, a), isInstance: !b, isSelf: true }, this.conditions(this.index.node(`${file.path}#${a}`)));
+            case "self": return this.with({ ...this.definition(file, a), isInstance: !b, isSelf: true, isOfUsers: b === "users" }, this.conditions(this.index.node(`${file.path}#${a}`)));
             case "super": return { ...this.definition(file, a), isInstance: !b, skipsOwn: true };
             case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
             case "methods": {
@@ -555,8 +555,9 @@ export class Evaluator {
         const ofNew = !held.isInstance && outside.some((type) => runsOnNew?.test(type.name)) ? this.definitionOf({ ...held, isInstance: true }, name) : null;
         if (ofNew) return guessed(ofNew, true);
         // What a function makes can get members from anywhere.
-        if (all.includes(null) || !outside.length) return this.orForAll(all.length || FUNCTION_KINDS.has(held.node.kind) || this.isOpen(held) ? null : OUTSIDE, held, name, file);
-        const member = { ...this.memberOutside(outside[0], name, file), isRead: false }; // Without a receiver, the name can also be that of a type.
+        const isMixin = held.isOfUsers && !held.isInstance; // It has what the classes that take it have from outside.
+        if (all.includes(null) || (!outside.length && !isMixin)) return this.orForAll(all.length || FUNCTION_KINDS.has(held.node.kind) || this.isOpen(held) ? null : OUTSIDE, held, name, file);
+        const member = { ...(isMixin ? { isOutside: true, name: held.node.name } : this.memberOutside(outside[0], name, file)), isRead: false }; // Without a receiver, the name can also be that of a type.
         // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of the class.
         const isMaker = !held.isInstance && member.isOutside && !member.isResult;
         return this.orForAll(isMaker ? { result: passedOn({ isOutside: true, args: [guessed(this.instance(held), true)] }), ...member } : member, held, name, file);
@@ -615,7 +616,8 @@ export class Evaluator {
     /** The member of the one type argument that has it, for a value that can be of that type. */
     memberOfArgs({ args, isPassedOn, canBeElement }, name) {
         const typeOf = (arg) => { const held = this.instance(arg); return held?.param === undefined ? held : this.instance(held.bound); };
-        const memberOf = (type) => (type?.node && isClass(type.node) ? this.memberOfClass(type, name) : type?.members || type?.node?.kind === "file" ? this.member(type, name) : null);
+        const ofClass = (type) => (this.index.file(type.node.path).language.mixins ? this.memberOfClass({ ...type, isInstance: false }, name) : null); // `User.active.search("a")` in Rails
+        const memberOf = (type) => (type?.node && isClass(type.node) ? this.memberOfClass(type, name) ?? ofClass(type) : type?.members || type?.node?.kind === "file" ? this.member(type, name) : null);
         const found = isPassedOn || canBeElement ? args.map((arg) => this.each(typeOf(arg), memberOf)).filter(Boolean) : [];
         return found.length === 1 ? guessed(found[0], true) : null;
     }
