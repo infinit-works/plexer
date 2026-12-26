@@ -522,7 +522,7 @@ export class Evaluator {
         // In Java, the component of a record is `user` inside and `user()` outside.
         if (held.signature?.params.length === 0) return this.member(this.evaluate(held.file, held.signature.result), name, file);
         if (!held.node) return OUTSIDE;
-        if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
+        if (this.index.isModule(held.node)) return this.index.inModule(this, held.node, name);
         const found = this.memberOfClass(held, name, file);
         // A call can't mean a property such as `Count`, but the extension `Count()`.
         const added = () => this.outsideParents(held).map((type) => this.index.extension(this, type, name, file));

@@ -228,12 +228,12 @@ export const rust = {
         macro_definition(node, declare) {
             const { scope } = declare, name = field(node, "name");
             declare.label(name);
-            scope.bind(name.text + MACRO_MARK, { start: 0, scope, isDefinition: true, suffix: declare.suffixOf(node) });
+            scope.bind(name.text + MACRO_MARK, { start: node.endIndex, end: Infinity, scope, isDefinition: true, suffix: declare.suffixOf(node) });
             if (/#\[\s*macro_export/.test(attributesOf(node))) declare.share((t) => t.def(declare.suffixOf(node)));
         },
         mod_item(node, declare) {
             if (/#\[\s*macro_use/.test(attributesOf(node))) declare.share((t) => t.def(declare.suffixOf(node)));
-            if (field(node, "body")) { declare.alias((t) => t.def("")); return; } // Ids leave out the modules inside a file.
+            if (field(node, "body")) { declare.namespace(declare.suffixOf(node)); return; }
             const path = modulePath(node), outer = [];
             for (let scope = moduleScope(declare.scope.parent); scope.parent; scope = moduleScope(scope.parent)) outer.unshift(field(scope.node, "name").text);
             declare.alias((t) => t.module(path ?? ["self", ...outer, field(node, "name").text, "self"].join("::")));

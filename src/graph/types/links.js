@@ -455,9 +455,11 @@ class Repository {
     }
 
     /** A name of another file that needs no import, as in a Go package. */
-    visible(evaluator, file, name) {
+    visible(evaluator, file, name, namespace = "") {
         const { isVisible, macroName } = file.language, macro = macroName?.(name);
         if (macro) {
+            const used = evaluator.unaliased(evaluator.field(file, namespace, macro))?.node;
+            if (used && isMacro(used)) return { node: used };
             const root = ({ path }) => this.around(this.file(path), "crate"), own = root(file);
             const found = this.named(macro).filter((node) => this.sharedMacros(evaluator).has(node)), near = found.filter((node) => root(node) === own);
             return near.length === 1 ? { node: near[0] } : found.length === 1 ? { node: found[0] } : null;
@@ -469,9 +471,8 @@ class Repository {
 
     sharedMacros(evaluator) {
         if (!this.macros) {
-            const isMacro = (node) => node.signature?.startsWith("macro_rules!");
             const shared = [...this.files.values()].flatMap((file) => (file.shared ?? []).map((term) => evaluator.unaliased(evaluator.evaluate(file, term))?.node));
-            this.macros = new Set(shared.flatMap((node) => (node?.kind === "file" ? this.nodes(node.path).filter(isMacro) : node ?? [])));
+            this.macros = new Set(shared.flatMap((node) => (node && this.isModule(node) ? this.nodes(node.path).filter(isMacro) : node ?? [])));
         }
         return this.macros;
     }
@@ -488,16 +489,14 @@ class Repository {
         return this.withGlobalStars.filter((file) => file.language === language && path.startsWith(file.path.slice(0, file.path.lastIndexOf("/") + 1)));
     }
 
-    fromStars(evaluator, file, name, seen = new Set()) {
-        const globals = this.globalStarsFor(file).flatMap((from) => from.globalStars.map((star) => [from, star]));
-        for (const [from, star] of [...(file.stars ?? []).map((star) => [file, star]), ...globals]) {
-            const module = evaluator.evaluate(from, star), of = evaluator.unaliased(module);
-            // A module inside a file has the names of its own `pub use` too.
-            const used = module?.node?.kind === "module" ? evaluator.field(this.file(module.node.path), module.node.id.slice(module.node.path.length + 1), name) : null;
-            const value = used ?? (of?.node?.kind === "file" ? this.exported(evaluator, this.file(of.node.path), name, seen) : of && !of.isOutside && evaluator.member(of, name));
+    fromStars(evaluator, file, name, seen = new Set(), module = "") {
+        const globals = this.globalStarsFor(file).flatMap((from) => from.globalStars.map((star) => [from, star])), stars = module ? file.defs[module]?.stars : file.stars;
+        for (const [from, star] of [...(stars ?? []).map((star) => [file, star]), ...globals]) {
+            const of = evaluator.unaliased(evaluator.evaluate(from, star));
+            const value = of?.node && this.isModule(of.node) ? this.inModule(evaluator, of.node, name, seen) : of && !of.isOutside && evaluator.member(of, name);
             if (value && (!value.isOutside || value.isField)) return value;
         }
-        if (file.stars) return null;
+        if (stars || module) return null;
         for (const target of this.starred(file)) {
             const value = this.exported(evaluator, target, name, seen);
             if (value) return value;
@@ -568,7 +567,7 @@ class Repository {
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);
         const root = file.language.rootModule?.(name);
-        return this.visible(evaluator, file, name) ?? this.fromStars(evaluator, file, name) ?? (root ? this.module(evaluator, file, root) : OUTSIDE);
+        return this.visible(evaluator, file, name, namespace) ?? this.fromStars(evaluator, file, name, undefined, namespace) ?? (root ? this.module(evaluator, file, root) : OUTSIDE);
     }
 
     /** The file that `crate` or `super` names: the one that a chain of `mod` leads from, or the one above. */
@@ -627,15 +626,24 @@ class Repository {
         return node ? { node } : name === "default" ? null : evaluator.field(file, "", name) ?? this.fromStars(evaluator, file, name, seen);
     }
 
-    /** What `name` is when another file reads it from `file`. */
-    exported(evaluator, file, name, seen = new Set()) {
-        const key = `${file.path}#${name}`;
-        if (seen.has(key)) return null;
-        seen.add(key);
+    /** Whether a definition is a file, or in Rust a module inside of one. A module in a file of its own is another name for that. */
+    isModule(node) {
+        const file = node.kind === "module" ? this.file(node.path) : null;
+        return node.kind === "file" || Boolean(file?.language.isModuleTree) && file.defs[node.id.slice(node.path.length + 1)]?.alias === undefined;
+    }
+
+    inModule(evaluator, { id, path }, name, seen) { return this.exported(evaluator, this.file(path), name, seen, id.slice(path.length + 1)); }
+
+    /** What `name` is when another file reads it from `file`, or from a module inside it. */
+    exported(evaluator, file, name, seen = new Set(), module = "") {
+        const key = `${file.path}#${name}`, step = `${key} ${module}`;
+        if (seen.has(step)) return null;
+        seen.add(step);
+        if (module) return evaluator.field(file, module, name) ?? this.fromStars(evaluator, file, name, seen, module);
         if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen);
-        const node = this.node(key);
+        const node = this.variants(this.node(key)).find((one) => !evaluator.facts(one).isInner), versions = node && evaluator.facts(node).versions; // Ids leave out the modules inside a file.
         if (node?.kind === "module") return { node, called: () => evaluator.field(file, "", name) };
-        if (node) return evaluator.anyOf((evaluator.facts(node)?.versions ?? [name]).map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) })));
+        if (node) return versions ? evaluator.anyOf(versions.map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) }))) : { node };
         const variable = evaluator.field(file, "", name), [added] = file.language.facadeOf ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path) : [];
         if (variable || added) return variable ?? { node: added.node };
         const imported = file.imports.get(name);
@@ -651,6 +659,7 @@ function calledTerm(file, term) {
 }
 
 /** `User.create()` runs the method of that class. `Shape.area(x)` runs that of another type when `Shape` is an interface or a protocol. */
+const isMacro = (node) => node.signature?.startsWith("macro_rules!");
 const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) => !isExact && !skipsOwn && Boolean(isInstance || isSelf || ["interface", "trait", "module"].includes(node?.kind));
 
 /** `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
