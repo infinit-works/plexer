@@ -164,10 +164,10 @@ const CALLS = {
     "match.fun": (node, declare) => useNamed(argument(node, "FUN", 0), node, declare),
 };
 
-/** `.Call(shop_width, x)` and `.Call("shop_width", x)` run a function of the C or C++ code. */
+/** `.Call(shop_width, x)`, `.Call("shop_width", x)` and `.Call(dll$shop_width, x)` run a function of the C or C++ code. */
 function callNative(node, declare) {
-    const name = argument(node, ".NAME", 0);
-    if (name?.type === "string" || name?.type === "identifier") declare.use(field(node, "function"), (t) => t.foreign(textOf(name) ?? name.text.replaceAll("`", "")));
+    const symbol = argument(node, ".NAME", 0), name = textOf(symbol) ?? (field(symbol, "rhs") ?? symbol)?.text.replaceAll("`", "");
+    if (name) declare.use(field(node, "function"), (t) => t.foreign(name));
 }
 
 function useNamed(name, call, declare) {

@@ -309,6 +309,7 @@ test_that("pads", expect_length(pad(3), 3))    # -> R/pad.R#pad
 width <- function(x) .Call(shop_width, x)    # -> src/shop.c#shop_width
 height <- function(x) .External2("shop_height", x)    # -> shop_height
 depth <- function(x) .Call(`_shop_depth`, x)
+area <- function(x, dll) .Call(dll$shop_area, x)    # -> shop_area, shop_area~2
 -- src/shop.h --
 SEXP shop_width(SEXP x);
 -- src/shop.c --
@@ -316,6 +317,13 @@ SEXP shop_width(SEXP x);
 SEXP shop_width(SEXP x) { return x; }
 SEXP shop_height(SEXP call, SEXP op, SEXP args, SEXP env) { return shop_width(args); }    // -> src/shop.c#shop_width
 SEXP height(SEXP x) { return x; }
+#ifdef _WIN32
+SEXP shop_area(SEXP x) { return R_NilValue; }
+#else
+SEXP shop_area(SEXP x) { return x; }
+#endif
+-- examples/plugin/src/shop.c --
+SEXP shop_width(SEXP x) { return x; }
 -- R/lazy.R --
 last <- function(x) x[[length(x)]]
 join <- function(x, sep = sub(",", "", last), last = ", and ") paste(x, sep, last)

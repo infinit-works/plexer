@@ -132,7 +132,7 @@ export class Evaluator {
             case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
             case "methods": return b === undefined ? this.anyOf(this.index.methods(file, a).map(({ node }) => ({ node }))) : each(b, (value) => this.methodFor(this.index.methods(file, a), this.held(value)));
             case "package": return this.index.package(a);
-            case "foreign": return this.index.foreign(file, a);
+            case "foreign": return this.index.foreign(this, file, a);
             case "param": return { param: a, bound: of(b) };
             case "literal": return a ? { isOutside: true, name: a, ...(b ? { isConstant: true } : {}) } : OUTSIDE;
             case "get": return each(a, (value) => this.sized(file, this.memberFor(file, value, b)));

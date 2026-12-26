@@ -473,10 +473,11 @@ class Repository {
         return file ? { space: "", file } : OUTSIDE;
     }
 
-    /** The function that code in another language can call by this name, if there is only one. */
-    foreign({ path }, name) {
-        const found = this.named(name).filter((node) => node.kind === "function" && !node.declaration && !reachable(path, node.path));
-        return found.length === 1 ? { node: found[0] } : null;
+    /** The nearest functions in another language with this name. C can define one for each platform. */
+    foreign(evaluator, file, name) {
+        const found = this.named(name).filter((node) => node.kind === "function" && !node.declaration && !reachable(file.path, node.path));
+        const steps = ({ path }) => posix.relative(file.path, path).split("/").length, least = Math.min(...found.map(steps)), nearest = found.filter((node) => steps(node) === least);
+        return evaluator.anyOf(nearest.map((node) => ({ node, isInferred: nearest.length > 1 })));
     }
 
     /**
