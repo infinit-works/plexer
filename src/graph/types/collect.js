@@ -46,6 +46,8 @@
  *   infersExactly    whether a type parameter takes exactly the type of the argument, and so fits better than a parent of that type
  *   takesNull        (type) → whether a value of the type can be null without `?`. By default, none can.
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
+ *   replaces         (node) → what a method can stand for: that of a parent "class", an "interface", or "nothing" but itself. With
+ *                    "interface only", a value of the class does not have it.
  *   extension        the kind of definitions that add members to the type in their `alias`
  *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
@@ -398,6 +400,7 @@ class Collector extends Terms {
     place(suffix, node, { kind, suffix: owner }) {
         if (kind !== "class" || owner === undefined) return;
         if (this.language.isStatic?.(node)) this.placed.push([suffix, "isStatic", 1]);
+        if (this.language.replaces) this.placed.push([suffix, "replaces", this.language.replaces(node)]);
         if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
     }
 

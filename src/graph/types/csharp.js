@@ -1,8 +1,8 @@
 /** How C# names, types and calls things. */
 import { field, named, positionOf } from "./nodes.js";
 
-const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", boolean_literal: "bool", typeof_expression: "Type" };
-/** The type that the end of a number tells: `1L`, `2.5m`. */
+const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", boolean_literal: "bool", typeof_expression: "Type", is_expression: "bool", is_pattern_expression: "bool" };
+/** The type that the end of a number tells: `1L`. */
 const SUFFIXES = { u: "uint", l: "long", ul: "ulong", lu: "ulong", f: "float", m: "decimal", d: "double" };
 const TESTS = new Set(["==", "!=", "<", ">", "<=", ">=", "&&", "||", "is"]);
 /** The types of the standard library, with those that a value of them can become, nearest first. */
@@ -32,7 +32,14 @@ const TYPES = /^(?:class|struct|record|interface|enum|delegate)_declaration$/;
 /** Types that are written like an annotation but count when the code runs. */
 const RUNTIME_TYPES = new Set(["object_creation_expression", "cast_expression", "typeof_expression", "declaration_pattern", "recursive_pattern"]);
 
+/** The parameters and the result of the delegates of the standard library. */
+const DELEGATES = {
+    Func: (types) => [types.slice(0, -1), types.at(-1)], Action: (types) => [types, null], Predicate: (types, t) => [types, t.literal("bool")],
+    EventHandler: (types) => [[null, ...types], null], Expression: ([type], t) => { const [, params, result] = t.list[type] ?? []; return [params ?? [], result]; },
+};
+
 const child = (node, type) => named(node).find((one) => one.type === type);
+const hasModifier = (node, text) => named(node).some((one) => one.type === "modifier" && one.text === text);
 const isInferred = (type) => type?.type === "implicit_type";
 const inner = (node, t) => t.of(node.children.at(-1).type === ")" ? node.namedChildren[0] : node.children.at(-1));
 /** The name in `Repo<User>`. */
@@ -69,7 +76,7 @@ function declaredType(node, t) {
 function expected(node, t) {
     const { parent } = node;
     if (parent.parent.type === "argument_list") return t.parameter(called(parent.parent.parent, t), named(parent.parent).indexOf(parent));
-    if (parent.type === "assignment_expression") return t.of(field(parent, "left"));
+    if (parent.type === "assignment_expression") return parent.parent.type === "initializer_expression" ? memberOfKey(field(parent, "left"), t) : t.of(field(parent, "left"));
     return t.instance(declaredType(node, t));
 }
 
@@ -150,7 +157,7 @@ function declareParameter(node, declare) {
     const { scope } = declare, name = field(node, "name"), type = field(node, "type");
     const isOptional = node.children.some((one) => one.type === "=");
     declare.parameter(name, (t) => (type ? t.type(type) : lambdaParameter(scope.node, node.parent.namedChildren.indexOf(node), t)), { isOptional });
-    if (named(node).some((one) => one.type === "modifier" && one.text === "this")) declare.home((t) => t.of(type), { isParameter: true });
+    if (hasModifier(node, "this")) declare.home((t) => t.of(type), { isParameter: true });
 }
 
 function declareParameters(node, declare) {
@@ -216,7 +223,8 @@ export const csharp = {
     visibleSpaces: (namespace) => namespace.split(".").map((_, i, names) => names.slice(0, names.length - i).join(".")).concat(namespace ? "" : []),
     implicitSelf: true,
     hasNamedConstructors: true,
-    hasParts: (node) => named(node).some(({ type, text }) => type === "modifier" && text === "partial"),
+    hasParts: (node) => hasModifier(node, "partial"),
+    replaces: (node) => (hasModifier(node, "override") ? "class" : child(node, "explicit_interface_specifier") ? "interface only" : hasModifier(node, "new") ? "nothing" : "interface"),
 
     declare: {
         file_scoped_namespace_declaration: (node, declare) => declare.namespace(field(node, "name").text),
@@ -301,10 +309,17 @@ export const csharp = {
         ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name)])),
         integer_literal: (node, t) => t.literal(SUFFIXES[/[ul]*$/i.exec(node.text)[0].toLowerCase()] ?? "int"),
         real_literal: (node, t) => t.literal(SUFFIXES[node.text.at(-1).toLowerCase()] ?? "double"),
-        predefined_type: (node, t) => t.literal(node.text),
+        predefined_type: (node, t) => (node.parent.type === "member_access_expression" ? t.classOf(t.literal(node.text)) : t.literal(node.text)),
         attribute(node, t) {
-            const name = field(node, "name"); // `[Audited]` can mean `AuditedAttribute`.
-            return name.type === "identifier" ? t.first([name.text, `${name.text}Attribute`].map((text) => t.named(text, node.scope, node.startIndex, true)), { isType: true }) : t.of(name);
+            const name = field(node, "name"); // `[Audited]` means `AuditedAttribute`, also where there is a class `Audited`.
+            return name.type === "identifier" ? t.named(name.text.replace(/(?:Attribute)?$/, "Attribute"), node.scope, node.startIndex, true) : t.of(name);
+        },
+        /** `Mode.On` can mean the enum `Mode` where there also is a property with this name. */
+        identifier(node, t) {
+            const { parent } = node, of = t.meant(node);
+            if (parent.type !== "member_access_expression" || node.fieldName !== "expression" || !/^\p{Lu}/u.test(node.text)) return of;
+            const type = t.named(node.text, node.scope, node.startIndex, true);
+            return type === of || of === null ? type : t.constant(of, type, field(parent, "name").text);
         },
         this: (node, t) => t.self(node.parent.scope),
         base: (node, t) => t.super(node.parent.scope),
@@ -316,7 +331,8 @@ export const csharp = {
         conditional_access_expression: inner,
         element_access_expression: (node, t) => t.item(t.of(field(node, "expression"))),
         generic_name(node, t) {
-            const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type));
+            const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type)), delegate = Object.hasOwn(DELEGATES, name.text) ? DELEGATES[name.text] : null;
+            if (delegate) return t.otherwise(t.with(t.of(name), types), t.function(...delegate(types.map((type) => t.instance(type)), t)));
             return /^(?:Value)?Task$/.test(name.text) ? t.promise(types[0]) : t.with(t.of(name), types);
         },
         nullable_type: (node, t) => t.nullable(t.of(field(node, "type"))),
@@ -351,8 +367,6 @@ export const csharp = {
             return type === "??" ? t.first([left, right]) : TESTS.has(type) ? t.literal("bool") : left === t.literal("string") ? left : left === right || right === t.literal("string") ? right : null;
         },
         prefix_unary_expression: (node, t) => t.of(node.children[1]),
-        is_expression: (_node, t) => t.literal("bool"),
-        is_pattern_expression: (_node, t) => t.literal("bool"),
         cast_expression: typed,
         default_expression: typed,
         as_expression: (node, t) => t.type(field(node, "right")),

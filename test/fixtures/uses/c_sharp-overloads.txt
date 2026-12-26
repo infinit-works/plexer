@@ -40,7 +40,7 @@ public class Use
 {
     private readonly byte[] _bytes = new byte[4];
 
-    public void Run(Pen pen, Marker marker, int? maybe, Dot dot, dynamic any, StringReader reader)    // -> Dot, Marker, Pen
+    public void Run(Pen pen, Marker marker, int? maybe, Dot dot, dynamic any, DateTime today, StringReader reader)    // -> Dot, Marker, Pen
     {
         pen.Put("x");    // -> Marker.Put, Pen.Put
         pen.Put($"x{maybe}");    // -> Marker.Put, Pen.Put
@@ -83,6 +83,9 @@ public class Use
         Say("a", new object[] { 1 });    // -> Use.Say~2
         "a".Join("b");    // -> Joins.Join
         "a".Join(1);    // -> Joins.Join~2
+        Of(1, today.Month);    // -> Use.Of, Use.Of~2
+        Of(today, TimeSpan.FromDays(1));    // -> Use.Of, Use.Of~2
+        Set(Convert.ToInt32(any));    // -> Use.Set, Use.Set~2
         Read(reader);    // -> Use.Read~2
         Pick(new Card()).Title = "t";    // -> Card, Sheet.Title, Use.Pick
         Pick("a").Next();    // -> Dot.Next, Use.Pick~2
@@ -93,6 +96,8 @@ public class Use
     private void Say(string text) { }
     private void Say(string text, params object[] all) { }
     private void Say(string text, Sheet sheet) { }    // -> Sheet
+    private void Set(int number) { }
+    private void Set(int? number) { }
     private void Read(Stream stream) { }
     private void Read(TextReader reader) { }
     private Sheet Pick(Sheet sheet) => sheet;    // -> Sheet

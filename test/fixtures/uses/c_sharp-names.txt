@@ -1,0 +1,130 @@
+-- Core.cs --
+using System;
+using System.IO;
+using System.Collections.Generic;
+
+namespace Lab;
+
+public enum Mode { Off, On }
+public class Probe { public string Name; public bool Done; public static Probe First; }    // -> Probe
+
+public class NoteAttribute : Attribute { public bool Must { get; set; } public NoteAttribute(string text = null) { } }
+
+public class Rig
+{
+    private Mode _mode;    // -> Mode
+    public override string ToString() => "";
+    public Mode Mode    // -> Mode
+    {
+        get { return _mode; }    // -> Rig._mode
+        set { if (value < Mode.On) return; _mode = value; }    // -> Mode, Rig._mode
+    }
+    public Probe Probe { get; set; }    // -> Probe
+    public Action<Probe> Seen;    // -> Probe
+    public event EventHandler<Probe> Moved;    // -> Probe
+    public Func<Probe, bool> Test { get; set; }    // -> Probe
+    public void Reset() { _mode = Mode.Off; Probe.Name = "x"; }    // -> Mode, Probe.Name, Rig.Probe, Rig._mode
+    public bool IsOff() => Mode == Mode.Off;    // -> Mode, Rig.Mode
+}
+-- Notes/Note.cs --
+namespace Lab.Notes;
+
+public class Note { public bool Must { get; set; } }
+
+[Note(Must = true)]    // -> NoteAttribute, NoteAttribute.Must
+public class Page { }
+
+[Serializable]
+public class Serializable { }
+-- Parents.cs --
+namespace Lab;
+
+public interface ICheck { int Plain(int a); }
+public abstract class Base : ICheck    // -> ICheck
+{
+    private static int Check(object o) => 1;
+    public int Plain(int a) => a;
+    public virtual int Virt(int a) => a;
+    public abstract int Must(int a);
+    public static Base Load(string s) => null;    // -> Base
+    public void Run() { Check(null); Must(1); }    // -> Base.Check, Base.Must, Child.Must
+}
+public class Child : Base    // -> Base
+{
+    private int Check(object o) => 2;
+    public new int Plain(int a) => a;
+    public override int Virt(int a) => a;
+    public override int Must(int a) => a;
+    public new static Child Load(string s) => null;    // -> Child
+}
+public interface IBag { void Add(object one); }
+public class Bag : IBag    // -> IBag
+{
+    public void Add(string one) => ((IBag)this).Add(one);    // -> Bag.Add~2, IBag, IBag.Add
+    void IBag.Add(object one) { }    // -> IBag
+}
+public class User
+{
+    void Go(Base b, ICheck c)    // -> Base, ICheck
+    {
+        b.Plain(1);    // -> Base.Plain
+        b.Virt(2);    // -> Base.Virt, Child.Virt
+        Base.Load("");    // -> Base, Base.Load
+        new Bag().Add("x");    // -> Bag, Bag.Add
+        ((IBag)new Bag()).Add(b);    // -> Bag, Bag.Add~2, IBag, IBag.Add
+        c.Plain(1);    // -> Base.Plain, ICheck.Plain
+    }
+}
+-- Added.cs --
+using System;
+using System.IO;
+using System.Collections.Generic;
+
+namespace Lab;
+
+public static class Added
+{
+    public static U Convert<U>(this Token token) => default(U);    // -> Token
+    public static bool Some<T>(this IEnumerable<T> source) => true;
+    public static bool Some<T>(this IEnumerable<T> source, Func<T, bool> test) => true;
+    public static bool Some<T>(this IEnumerable<T> source, Func<T, int, bool> test) => true;
+    public static int Count<T>(this IEnumerable<T> source) => 0;
+    public static T[] Pack<T>(this IEnumerable<T> source) => null;
+}
+public class Token { }
+public class Number : Token    // -> Token
+{
+    public long ToInt64(IFormatProvider p) => 1;
+    long Get(object o) { return Convert.ToInt64(o); }
+    int Own() => this.Convert<int>();    // -> Added.Convert
+}
+public interface IPile<T> : IEnumerable<T> { }
+public struct Crate<T> : IPile<T> { public Crate<T> Only() => this; }    // -> Crate, IPile
+public class Use
+{
+    void Run(IEnumerable<Probe> all, List<Probe> list, Probe[] array, MemoryStream stream, Rig rig, Dictionary<string, Probe> map, Crate<Probe> crate)    // -> Crate, Probe, Rig
+    {
+        all.Some(one => one.Done);    // -> Added.Some~2, Probe.Done
+        list.Some(one => one.Done);    // -> Added.Some~2, Probe.Done
+        array.Some(one => one.Done);    // -> Added.Some~2, Probe.Done
+        list.Some((one, at) => one.Done);    // -> Added.Some~3, Probe.Done
+        map.Some();    // -> Added.Some
+        list.Pack()[0].Done = true;    // -> Added.Pack, Probe.Done
+        stream.Pack();
+        if (list.Count == list.Count()) list.Count();    // -> Added.Count
+        if (list.Count == 1) return;
+        if (list.Count.CompareTo(1) == 0) return;
+        crate.Count();    // -> Added.Count
+        crate.Some(one => one.Done);    // -> Added.Some~2, Probe.Done
+        crate.Only().Pack<Probe>();    // -> Added.Pack, Crate.Only, Probe
+        string.Pack();
+        String.Pack();
+        Console.Pack();
+        rig.Moved += (sender, one) => { one.Done = true; };    // -> Probe.Done
+        rig.Seen = one => one.Done = true;    // -> Probe.Done, Rig.Seen
+        rig.Test = one => one.Done;    // -> Probe.Done, Rig.Test
+        var other = new Rig { Seen = one => one.Done = true };    // -> Probe.Done, Rig, Rig.Seen
+        Action<Probe> local = one => one.Done = true;    // -> Probe, Probe.Done
+        rig.Mode.ToString();    // -> Rig.Mode
+    }
+}

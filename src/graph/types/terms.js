@@ -28,6 +28,7 @@
  *   ["first", [terms], count, isType]  the first term that leads somewhere, or the first that leads to a type. With a count, one
  *                               that a call with so many arguments can mean, or no function for `NO_CALL`.
  *   ["otherwise", of, instead]  the first, unless it is unknown or from outside the repository
+ *   ["constant", of, type, name]   the type, if it is an enum with this constant, or else the value: `Mode.On` where `Mode` is also a member
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there. A name can
  *                               stand for the position, and -1 is the last one. "this" is the receiver of `(User) -> Unit`.
@@ -89,6 +90,7 @@ export class Terms {
     otherwise(of, instead) { return of == null || instead == null ? of ?? instead : this.add(["otherwise", of, instead]); }
 
     first(terms, { count, isType } = {}) { return this.choice("first", terms, ...(isType ? [count ?? null, 1] : count === undefined ? [] : [count])); }
+    constant(of, type, name) { return this.add(["constant", of, type, name]); }
     any(terms) { return this.choice("any", terms); }
 
     choice(op, terms, ...rest) {

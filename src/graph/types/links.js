@@ -275,10 +275,11 @@ class Repository {
     extension(evaluator, receiver, name, file) {
         const { name: type } = receiver, extended = type && this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
         if (extended !== undefined) return extended;
-        const all = this.named(name).filter((node) => evaluator.homeType(node)?.isOutside), node = type && all.find((one) => evaluator.homeType(one).name === type);
-        if (node) return evaluator.with({ node }, evaluator.typesOfReceiver(node, receiver));
+        const all = receiver.isInstance === false ? [] : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside); // `string.Join` has no receiver.
+        const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.takesReceiver(one, receiver)) : [];
+        if (overloads.length) return { ...evaluator.with({ node: overloads[0], overloads }, evaluator.typesOfReceiver(overloads[0], receiver)), isAdded: true };
         const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];
-        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length ? null : undefined);
+        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length && !(isKnown && Object.hasOwn(file?.language.outsideTypes ?? {}, type)) ? null : undefined);
     }
 
     /**
@@ -484,7 +485,7 @@ class Repository {
         if (visibleSpaces) {
             const found = this.fromSpaces(evaluator, file, name, isType, namespace) ?? (headers ? null : this.variable(evaluator, file, name))
                 ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) && !this.byFullName.has(name) ? { space: name, file } : null);
-            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? outside(name);
+            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? { ...outside(name), isInstance: false };
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);
