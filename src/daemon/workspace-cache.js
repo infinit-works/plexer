@@ -8,7 +8,7 @@
  */
 import { readdirSync, watch as fsWatch } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { isFileLikeNode, resolveGitDirPath, shouldSkipDir, tryLstatSync, tryStatSync, VCS_DIRS } from "../util/fs.js";
+import { isFileLikeNode, resolveGitDirPath, resolveGitExcludePath, shouldSkipDir, tryLstatSync, tryStatSync, VCS_DIRS } from "../util/fs.js";
 import { readWalkConfig } from "../graph/walk-config.js";
 import { contextDirFor, toPosixPath } from "../util/paths.js";
 import { invalidateFileCache, invalidateRepoFileCache } from "../util/read-cache.js";
@@ -282,6 +282,8 @@ export function createWorkspaceWatcher(opts = {}) {
         const gitDir = resolveGitDirPath(entry.absRoot);
         if (!gitDir) return true;
         try {
+        const exclude = resolveGitExcludePath(entry.absRoot);
+        if (exclude && !attachGitRefDirTree(entry, dirname(exclude))) return false;
             const watcher = unrefHandle(watchFn(gitDir, { persistent: false }, (ev, fn) => handleGitEvent(entry, false, gitDir, ev, fn)));
             watcher?.on?.("error", () => degradeToFallback(entry));
             entry.gitWatchers.push(watcher);

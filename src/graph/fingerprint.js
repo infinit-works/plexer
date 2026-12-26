@@ -504,6 +504,8 @@ function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
     const extSet = Array.isArray(fp.extensions) && fp.extensions.length > 0
         ? new Set(fp.extensions.map((e) => { const t = String(e).trim().toLowerCase(); return t.startsWith(".") ? t : `.${t}`; }))
         : null;
+    const ignoreFiles = Object.entries(fp.configs ?? {}).filter(([rel]) => basename(rel) === ".gitignore" || rel === ".git/info/exclude");
+    if (!checkConfigSnapshots(absRoot, Object.fromEntries(ignoreFiles), null)) return null; // Any folder can have other files now.
     const plan = getOrBuildDeltaProbePlan(fp, absRoot);
     const dirCheck = detectChangedFingerprintDirs(plan, fp, absRoot);
     if (!dirCheck) return null;
