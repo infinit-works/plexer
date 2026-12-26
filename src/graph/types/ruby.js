@@ -11,6 +11,8 @@ const KEYWORDS = "alias_method attr_accessor attr_reader attr_writer autoload bl
 const KEEPS_OBJECT = /^(?:clone|dup|freeze|itself|tap)$/;
 /** Methods of a collection that return what the block makes of its elements. */
 const MAPS = /^(?:collect|collect_concat|each_with_object|filter_map|flat_map|map|sum|to_h)$/;
+/** Methods that put a value into a collection. */
+const ADDS = /^(?:add|append|prepend|push|unshift)$/;
 const SENDS = /^(?:method|instance_method|__send__|public_send|send)$/;
 const COMPARISON = /^(?:[=!]=|===|[<>]=?|=~|!~|<=>)$/;
 const CLASS_NAME = /(?:^|::)[A-Z]\w*[a-z]\w*$/;
@@ -93,6 +95,28 @@ function declareParameters(node, declare, valueOf = () => () => null) {
             declare.variable(name, (t) => (value ? t.of(value) : valueOf(i)(t)));
         }
     });
+}
+
+/** All values that the code puts into the collection of a variable, whatever it holds at that time. */
+function valuesAdded(variable, { scope }) {
+    const holder = /^@/.test(variable.text) ? scope.enclosingClass : scope.enclosingFunction, all = (holder ?? scope).added ??= new Map();
+    if (!all.has(variable.text)) all.set(variable.text, []);
+    return all.get(variable.text);
+}
+
+function add(variable, values, declare) {
+    if (/^(?:identifier|instance_variable|class_variable)$/.test(variable?.type)) valuesAdded(variable, declare).push(...values);
+}
+
+/** An array, a hash or a set that is made here also has the elements that it gets later. */
+function filled(value, variable, declare) {
+    const added = valuesAdded(variable, declare);
+    return (t) => {
+        const of = t.of(value), [op, name, types = []] = t.list[of] ?? [];
+        if (op !== "with" && (op !== "literal" || !/^(?:Array|Hash|Set)$/.test(name))) return of;
+        const element = t.any([types.at(-1), ...added.map((one) => t.itself(t.of(one)))]);
+        return element === null ? of : t.with(op === "with" ? name : of, [...types.slice(0, -1), element]);
+    };
 }
 
 /** Binds what is on the left of `=` to its part of the value. */
@@ -260,14 +284,20 @@ export const ruby = {
         lambda_parameters: (node, declare) => declareParameters(node, declare),
         block_parameters: (node, declare) => declareParameters(node, declare, (i) => (t) => blockParameter(node.parent.parent, i, t)),
         assignment(node, declare) {
-            const right = field(node, "right");
-            assign(field(node, "left"), (t) => t.of(right), node, declare);
+            const left = field(node, "left"), right = field(node, "right");
+            // A hash with keys such as `:name` is a record, whose values have little in common.
+            if (left.type === "element_reference" && !/^(?:simple_symbol|string)$/.test(left.namedChildren[1]?.type)) add(field(left, "object"), [right], declare);
+            assign(left, filled(right, left, declare), node, declare);
         },
         operator_assignment(node, declare) {
             ruby.declare.assignment(node, declare);
             declareOperator(node, declare, field(node, "left"), field(node, "operator").text.slice(0, -1));
         },
-        binary: (node, declare) => declareOperator(node, declare, field(node, "left"), field(node, "operator").text),
+        binary(node, declare) {
+            const left = field(node, "left"), operator = field(node, "operator").text;
+            if (operator === "<<") add(left, [field(node, "right")], declare);
+            declareOperator(node, declare, left, operator);
+        },
         unary: (node, declare) => declareOperator(node, declare, field(node, "operand"), `${field(node, "operator").text}@`),
         for: (node, declare) => assign(field(node, "pattern"), (t) => t.item(inner(field(node, "value"), t)), field(node, "value"), declare),
         exception_variable(node, declare) {
@@ -290,6 +320,7 @@ export const ruby = {
         yield: (node, declare) => declareYield(declare.scope, (t) => t.function(named(node.namedChildren[0]).map((value) => t.of(value)), null)),
         call(node, declare) {
             const receiver = field(node, "receiver"), method = field(node, "method"), name = method?.text, [argument] = argumentsOf(node), of = (t) => (receiver ? t.of(receiver) : t.self(node.scope));
+            if (ADDS.test(name)) add(receiver, argumentsOf(node), declare);
             if (/^attr_(?:accessor|reader)$/.test(name)) for (const attribute of argumentsOf(node).filter(isSymbol)) declare.field(symbolName(attribute), (t) => t.function([], t.get(t.self(node.scope), `@${symbolName(attribute)}`)));
             if (name === "alias_method" && argumentsOf(node).every(isSymbol)) declareAlias(...argumentsOf(node).map(symbolName), node, declare);
             // `new` calls the own `new` of the class too, when it has one.

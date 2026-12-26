@@ -202,3 +202,60 @@ class LinkStep < DiskStep    # -> DiskStep
 
   def sources = parts    # -> LinkStep.parts
 end
+-- lib/basket.rb --
+class Item
+  def weigh = 1
+end
+
+class Gift
+  def weigh = 2
+
+  def wrap = 3
+end
+
+class Basket
+  def initialize(log)
+    @items = []
+    @gifts = [Gift.new]    # -> Gift
+    @by_name = {}
+    @log = log
+  end
+
+  def fill(name)
+    @items << Item.new    # -> Item
+    @gifts.push(Gift.new, Item.new)    # -> Gift, Item
+    @by_name[name] = Item.new    # -> Item
+    @by_name[name.upcase] ||= Gift.new    # -> Gift
+    @log << Gift.new    # -> Gift
+    @options = {}
+    @options[:gift] = Gift.new    # -> Gift
+    @options[:size].weigh
+  end
+
+  def use
+    @items.each { |item| item.weigh }    # -> Item.weigh
+    @gifts.first.weigh    # -> Gift.weigh, Item.weigh
+    @by_name["a"].weigh    # -> Gift.weigh, Item.weigh
+    @by_name.each { |name, item| item.weigh }    # -> Gift.weigh, Item.weigh
+    @log.last.weigh
+    @log.each { |gift| gift.weigh }
+  end
+
+  def pack(names)
+    found = []
+    seen = Set.new
+    names.each { |name| found << Item.new }    # -> Item
+    seen.add(Gift.new)    # -> Gift
+    found.first.weigh    # -> Item.weigh
+    seen.map { |gift| gift.weigh }    # -> Gift.weigh
+    found
+  end
+
+  def packed = pack(%w[a]).last.weigh    # -> Basket.pack, Item.weigh
+
+  def other
+    found = Gift.new    # -> Gift
+    found << Item.new    # -> Item
+    found.wrap    # -> Gift.wrap
+  end
+end
