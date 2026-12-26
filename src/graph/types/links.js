@@ -156,9 +156,16 @@ class Repository {
         return reexports.filter((r) => r.star && !r.exportedName).map((r) => this.target(file, r.specifier)).filter(Boolean);
     }
 
+    /** The files with names for their whole directory, as after `global using Shop.Models` in C#. */
+    globalStarsFor({ path, language }) {
+        this.withGlobalStars ??= [...this.files.values()].filter((file) => file.globalStars);
+        return this.withGlobalStars.filter((file) => file.language === language && path.startsWith(file.path.slice(0, file.path.lastIndexOf("/") + 1)));
+    }
+
     fromStars(evaluator, file, name, seen = new Set()) {
-        for (const star of file.stars ?? []) {
-            const of = evaluator.unaliased(evaluator.evaluate(file, star));
+        const globals = this.globalStarsFor(file).flatMap((from) => from.globalStars.map((star) => [from, star]));
+        for (const [from, star] of [...(file.stars ?? []).map((star) => [file, star]), ...globals]) {
+            const of = evaluator.unaliased(evaluator.evaluate(from, star));
             const value = of?.node?.kind === "file" ? this.exported(evaluator, this.file(of.node.path), name, seen) : of && !of.isOutside && evaluator.member(of, name);
             if (value && !value.isOutside) return value;
         }

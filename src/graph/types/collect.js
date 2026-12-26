@@ -169,8 +169,8 @@ class Declare {
     /** A macro, or a module with macros, that is not only for its own file. */
     share(value) { this.collector.shared.push(value); }
 
-    /** All names of `value` can be used in this file, as with `use shapes::*`. */
-    star(value) { this.collector.stars.push(value); }
+    /** All names of `value` can be used in this file, as with `use shapes::*`. With `isGlobal`, in the whole project. */
+    star(value, { isGlobal = false } = {}) { (isGlobal ? this.collector.globalStars : this.collector.stars).push(value); }
 
     suffixOf(node) { return this.collector.definitions.byDeclaration.get(node); }
 
@@ -203,6 +203,7 @@ class Collector extends Terms {
         this.fields = [];
         this.implementations = [];
         this.stars = [];
+        this.globalStars = [];
         this.shared = [];
         this.reopened = new Set();
         this.scopes = [];
@@ -521,10 +522,10 @@ export function collectTypes(root, language, definitions, imports) {
     collector.visit(root, collector.open("module", null, ""), "", false);
     const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses();
     for (const [, parent, line] of parents) (uses[""] ??= []).unshift(line, USE.IMPLEMENTS, parent);
-    const [stars, shared] = [collector.stars, collector.shared].map((values) => values.map((value) => value(collector)).filter((term) => term != null));
+    const [stars, globalStars, shared] = [collector.stars, collector.globalStars, collector.shared].map((values) => values.map((value) => value(collector)).filter((term) => term != null));
     return {
         ...(language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {}),
         terms: collector.list, defs, imports: Object.fromEntries(imports), uses,
-        ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(shared.length ? { shared } : {}),
+        ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(globalStars.length ? { globalStars } : {}), ...(shared.length ? { shared } : {}),
     };
 }
