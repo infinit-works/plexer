@@ -354,9 +354,10 @@ class Collector extends Terms {
         return owner.suffix === undefined ? known() : this.add(["self", owner.suffix]);
     }
 
-    class(scope) {
+    /** The enclosing class. With `isSelf`, the class that the method runs for: `cls` in Python, `static` in PHP. */
+    class(scope, isSelf) {
         const suffix = scope.enclosingClass?.suffix;
-        return suffix === undefined ? null : this.def(suffix);
+        return suffix === undefined ? null : isSelf ? this.add(["self", suffix, 1]) : this.def(suffix);
     }
 
     super(scope) {

@@ -292,7 +292,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // Of several overloads that fit, only one is called.
             const confidence = count !== undefined && targets.length > 1 && !CLASS_KINDS.has(node.kind) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
-            if (!isCall || !value.receiver || value.receiver.isExact || value.receiver.skipsOwn) return;
+            if (!isCall || !(value.receiver?.isInstance || value.receiver?.isSelf) || value.receiver.isExact || value.receiver.skipsOwn) return;
             for (const { id } of subtypes.overrides(value, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (!value && isCall && flags & USE.MEMBER) {
             const guessed = guess(name, path, source);

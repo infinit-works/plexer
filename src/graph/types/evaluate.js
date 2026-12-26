@@ -88,7 +88,7 @@ export class Evaluator {
             case "def": return this.sharing(file, this.definition(file, a), b);
             case "name": return this.sharing(file, this.index.free(this, file, a, b, c), b);
             case "global": return this.index.global(this, file, a);
-            case "self": return { ...this.definition(file, a), isInstance: true, isSelf: true };
+            case "self": return { ...this.definition(file, a), isInstance: !b, isSelf: true };
             case "super": return { ...this.definition(file, a), isInstance: true, skipsOwn: true };
             case "param": return { param: a, bound: of(b) };
             case "literal": return a ? { isOutside: true, name: a } : OUTSIDE;
@@ -97,6 +97,7 @@ export class Evaluator {
             case "new": return each(a, (value) => this.instance(value));
             case "item": return each(a, (value) => this.item(value));
             case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
+            case "class": return each(a, (value) => value && { ...value, isInstance: false });
             case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
             case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
             case "with": return this.with(of(a), b.map(of));
@@ -165,7 +166,7 @@ export class Evaluator {
     substitute(value, { owner, receiver, called } = {}) {
         if (!value) return null;
         if (value.anyOf) return this.each(value, (one) => this.substitute(one, { owner, receiver, called }));
-        if (value.isSelf && receiver) return { ...receiver, isInstance: true, skipsOwn: false };
+        if (value.isSelf && receiver) return { ...receiver, isInstance: value.isInstance, skipsOwn: false };
         if (value.param !== undefined) {
             const argument = (of) => of?.args?.[typeof value.param === "number" ? value.param : this.facts(of.node)?.typeParams?.indexOf(value.param)];
             return argument(called) ?? argument(owner) ?? argument(owner?.owner) ?? value;
@@ -222,7 +223,7 @@ export class Evaluator {
         const held = this.held(value);
         if (!held) return null;
         if (held.anyOf) return this.each(held, (one) => this.member(one, name));
-        if (held.param !== undefined) return this.member(held.bound, name);
+        if (held.param !== undefined) return this.member(this.instance(held.bound), name);
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.inSpace(held.file, held.space, name);
         if (held.isOutside) {
@@ -255,7 +256,7 @@ export class Evaluator {
     /** The member of a type argument of an outside type. */
     memberOfArgs({ args }, name, depth = 0) {
         for (const arg of depth < MAX_NESTING && args ? args.toReversed() : []) {
-            const type = this.held(arg);
+            const type = this.instance(arg);
             const found = type?.node && isClass(type.node) ? this.memberOfClass(type, name) : type?.isOutside ? this.memberOfArgs(type, name, depth + 1) : null;
             if (found) return found;
         }

@@ -51,7 +51,7 @@ function receiver(method) {
     const { parent } = method, marks = parent.type === "decorated_definition" ? named(parent).filter((c) => c.type === "decorator").map((c) => c.text) : [];
     if (marks.some((mark) => mark.startsWith("@staticmethod"))) return null;
     const isOfClass = marks.some((mark) => mark.startsWith("@classmethod")) || /^__(?:new|init_subclass|class_getitem)__$/.test(method.childForFieldName("name").text);
-    return isOfClass ? (t) => t.class(method.opens) : (t) => t.self(method.opens);
+    return isOfClass ? (t) => t.class(method.opens, true) : (t) => t.self(method.opens);
 }
 
 function declareParameter(node, declare) {

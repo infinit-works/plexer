@@ -5,12 +5,13 @@
  *   ["def", suffix, isType]     a definition of this file, by the part of its id after "#" ("" is the file)
  *   ["name", text, isType, ns]  a name that this file does not define, used in the namespace `ns` if that is not the file's
  *   ["global", "a.b.C"]         a definition by its full name, or a namespace
- *   ["self", suffix]            an instance of the class whose method is running; ["super", suffix] skips the class itself
+ *   ["self", suffix, isClass]   an instance of the class whose method is running, or that class, which can be a subclass of the one
+ *                               in the code; ["super", suffix] skips the class itself
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
  *   ["literal", type]           a value from outside the repository, such as a string
  *   ["get", of, name]           a member
  *   ["call", of, count]         the result of a call with that many arguments
- *   ["new", of]                 a value of the type
+ *   ["new", of]                 a value of the type; ["class", of] is the type of a value
  *   ["item", of]                an element of a collection
  *   ["at", of, position]        a value of a tuple
  *   ["with", of, [types]]       a type or function with type arguments
@@ -49,6 +50,7 @@ export class Terms {
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
     instance(of) { return this.step("new", of); }
+    classOf(of) { return this.step("class", of); }
     item(of) { return this.step("item", of); }
     at(of, position) { return this.step("at", of, position); }
     with(of, types) { return types.length ? this.step("with", of, types) : of; }
