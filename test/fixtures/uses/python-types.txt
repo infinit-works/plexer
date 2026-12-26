@@ -154,6 +154,9 @@ def quoted(a: "Optional[Red]", b: "List[Red]", c: "Dict[str, Pot[Blue]] | None",
     d.shine()    # -> Blue.shine, Red.shine
     quoted(a, b, c, d).shine()    # -> Green.shine, quoted
 
+def odd(a: "][", b: "Red[", c: "@0 | Red", d: "[]", e: "", f: "Red]"):    # -> Red
+    c.shine()    # -> Red.shine
+
 def inside():
     from collections import deque
     reds: deque[Red] = deque()    # -> Red

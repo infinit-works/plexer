@@ -336,6 +336,8 @@ def go(dogs: list[Dog], cats: list[Cat], by_name: dict[str, Dog], unknown):    #
     sorted(by_name.items(), key=lambda pair: pair[1].speak())    # -> Dog.speak
     groupby(dogs, key=lambda d: d.run())    # -> Dog.run
     itertools.groupby(dogs, lambda d: d.run())    # -> Dog.run
+    for name, group in groupby(dogs, len): group.pop().run()    # -> Dog.run
+    for one in map(Cat, dogs): one.speak()    # -> Cat, Cat.speak
     unknown.sort(key=lambda d: d.speak())
     partial(lambda d: d.speak(), dogs)
 -- pets/shared.py --
