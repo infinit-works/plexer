@@ -35,6 +35,14 @@ function functionName(node) {
     return name?.type === "identifier" ? name : null;
 }
 
+/** The kind and the name of what a call defines. */
+export function definedBy(call) {
+    const defines = call.type === "call" ? calledName(call) : null;
+    if (FUNCTIONS.has(defines)) return ["function", functionName(call)];
+    const [name] = MODULES.has(defines) ? argumentsIn(call) : [];
+    return name?.type === "alias" ? [defines === "defimpl" ? "class" : "module", name] : [];
+}
+
 /** `trim` in `trim(name)`, `Mod.trim(name)`, `Mod.trim` and `&@mod.trim/1`, but nothing in `user.name`, which reads a field. */
 function nameIn(call) {
     const target = field(call, "target");

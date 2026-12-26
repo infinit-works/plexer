@@ -12,6 +12,8 @@ const FIT = Object.freeze({ NONE: -100_000, OTHER: 0, OTHER_OUTSIDE: 100, UNKNOW
 const nearer = (steps) => FIT.SUBTYPE + Math.max(0, 50 - steps);
 /** What makes a parameter fit a bit worse: that the call has to make a list for it, or a value that can be missing. */
 const IN_LIST = 1, AS_CONST = 1, WITHOUT_ARGS = 1, AS_NULLABLE = 5, AS_ANYTHING = 1;
+/** Whether the parameters of two functions are the same: not even as many, no, likely if there is no other function to choose, and yes. */
+const SAME = Object.freeze({ NO_SHAPE: 0, NO: 1, LIKELY: 2, YES: 3 });
 /** Types that all others belong to. */
 const ANY = new Set(["Any", "Object", "object"]);
 
@@ -23,10 +25,25 @@ export class Overloads {
         this.evaluator = evaluator;
         this.declarations = new Map();
         this.others = new Map();
+        this.sameness = new Map();
+        this.choices = new Map();
     }
 
     /** The functions that a call can mean, or undefined: those that fit the types of its arguments best, and of these the ones with the fewest parameters. */
-    fitting(nodes, { owner, given, typeCount }, count) {
+    fitting(nodes, value, count) {
+        const { owner, given } = value;
+        if (!given || !nodes.length) return this.choose(nodes, value, count);
+        const typeCount = this.evaluator.facts(nodes[0]).file.language.countsTypes ? value.typeCount : null;
+        // One call asks this several times: whether each value fits it, what it gives, and what it links to.
+        if (!this.choices.has(given.args)) this.choices.set(given.args, []);
+        const known = this.choices.get(given.args), isSame = (one) => one.owner === owner && one.count === count && one.typeCount === typeCount && one.isSure === given.isSure
+            && one.nodes.length === nodes.length && one.nodes.every((node, i) => node === nodes[i]);
+        const same = known.find(isSame);
+        if (same) return same.found;
+        return this.evaluator.settled(() => this.choose(nodes, value, count), (found) => known.push({ nodes, owner, count, typeCount, isSure: given.isSure, found }));
+    }
+
+    choose(nodes, { owner, given, typeCount }, count) {
         const { evaluator } = this, fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && this.accepts(node, count + this.receiverCount(node, owner), given) && this.acceptsTypes(node, typeCount));
         if (!fit.length) return undefined;
         const { choosesByTypes, hasExactTypes, isConst, isVisible } = evaluator.facts(fit[0]).file.language;
@@ -125,16 +142,30 @@ export class Overloads {
 
     /** The functions with the same parameters as `node`. Types from outside can have several names, so they only matter for a choice. */
     withParametersOf(node, functions) {
-        const { evaluator } = this, { file, params = [], labels, isConst } = evaluator.facts(node) ?? {}, { choosesByTypes, countsTypes } = file?.language ?? {};
-        const fits = (facts) => (facts?.params?.length ?? 0) === params.length && String(facts?.labels) === String(labels) && facts?.isConst === isConst;
-        const all = functions.filter((one) => fits(evaluator.facts(one)) && (!countsTypes || evaluator.sizeOf(one) === evaluator.sizeOf(node)));
-        if (!choosesByTypes) return all;
+        if (!functions.length) return [];
+        if (!this.sameness.has(node)) this.sameness.set(node, new Map());
+        const known = this.sameness.get(node), found = functions.map((one) => this.evaluator.once(known, one, () => this.compare(node, one)));
+        const least = found.filter((same) => same !== SAME.NO_SHAPE).length === 1 ? SAME.LIKELY : SAME.YES;
+        return functions.filter((_one, i) => found[i] >= least);
+    }
+
+    /** Whether two functions have the same parameters, as one of `SAME`. */
+    compare(node, one) {
+        const { evaluator } = this, { file, params = [], labels, isConst } = evaluator.facts(node) ?? {}, { choosesByTypes, countsTypes } = file?.language ?? {}, other = evaluator.facts(one);
+        const hasShape = (other?.params?.length ?? 0) === params.length && String(other?.labels) === String(labels) && other?.isConst === isConst;
+        if (!hasShape || (countsTypes && evaluator.sizeOf(one) !== evaluator.sizeOf(node))) return SAME.NO_SHAPE;
         // Whether two types are the same does not depend on what a value of the one can be.
-        const language = { ...file.language, hasExactTypes: false }, canBeSame = [FIT.SAME, FIT.UNKNOWN, FIT.INFERRED, ...(all.length === 1 ? [FIT.OTHER_OUTSIDE] : [])];
-        return all.filter((one) => {
-            const other = evaluator.facts(one), pairs = params.map((param, i) => [evaluator.evaluate(other.file, other.params[i]), evaluator.evaluate(file, param)]);
-            return pairs.every(([a, b]) => a?.reference === b?.reference && canBeSame.includes(this.fit(a, b, language)) && canBeSame.includes(this.fit(b, a, language)));
-        });
+        const language = choosesByTypes && { ...file.language, hasExactTypes: false };
+        let same = SAME.YES;
+        for (let i = 0; choosesByTypes && i < params.length; i++) {
+            const a = evaluator.evaluate(other.file, other.params[i]), b = evaluator.evaluate(file, params[i]);
+            if (a?.reference !== b?.reference) return SAME.NO;
+            for (const fit of [this.fit(a, b, language), this.fit(b, a, language)]) {
+                if (fit === FIT.OTHER_OUTSIDE) same = SAME.LIKELY;
+                else if (fit !== FIT.SAME && fit !== FIT.UNKNOWN && fit !== FIT.INFERRED) return SAME.NO;
+            }
+        }
+        return same;
     }
 
     /** 1 when the value that a method is called on fills its first parameter, as with `this User user` in C#. */

@@ -14,6 +14,8 @@ const WORKER = fileURLToPath(new URL("./extract-worker.js", import.meta.url));
 const MIN_FILES_FOR_WORKERS = 64;
 const MIN_FILES_PER_WORKER = 32;
 const MAX_WORKERS = 8;
+/** A worker with less source than this is done before the machine code that V8 optimizes for the parsers pays. */
+const MIN_BYTES_TO_OPTIMIZE = 1024 * 1024;
 const MAX_STDERR = 16 * 1024;
 
 function workerCount(files) {
@@ -37,7 +39,8 @@ function split(items, count) {
 function startWorker(items, options, children) {
     // Without NODE_TEST_CONTEXT, or a worker under `node --test` would write test results.
     const { NODE_TEST_CONTEXT, ...env } = process.env;
-    const child = fork(WORKER, [], { execArgv: ["--v8-pool-size=2"], serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"], env });
+    const isShort = items.reduce((sum, { size }) => sum + size, 0) < MIN_BYTES_TO_OPTIMIZE;
+    const child = fork(WORKER, [], { execArgv: ["--v8-pool-size=2", ...(isShort ? ["--liftoff-only"] : [])], serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"], env });
     let stderr = "";
     children.push(child);
     return new Promise((resolve, reject) => {

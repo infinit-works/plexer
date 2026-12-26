@@ -141,6 +141,13 @@ class Repository {
         return this.byLastName.get(name) ?? [];
     }
 
+    /** Whether anything in the repository defines a member with this name, and whether anything has a value of that name. Most names are neither. */
+    namesOfMembers(name) {
+        this.stored ??= new Set([...this.files.values()].flatMap(({ defs }) => Object.values(defs).flatMap(({ fields }) => (fields ? Object.keys(fields) : []))));
+        this.lastNames ??= new Set([...this.byFullName.keys()].map((path) => path.slice(path.lastIndexOf(".") + 1)));
+        return { isDefined: this.ending(name).length > 0 || this.lastNames.has(name) || name.includes("."), isStored: this.stored.has(name) };
+    }
+
     /** What a definition is inside of, as its id says it. */
     container(node) {
         const around = this.node(node.id.slice(0, node.id.lastIndexOf(".")));

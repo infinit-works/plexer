@@ -135,8 +135,10 @@ export function extractImports(language, root, source, rel, edges) {
         seen.add(specifier);
         edges.push({ source: rel, relation: "imports", specifier, file: rel, line });
     };
+    const alias = (name, module) => { if (name) aliases.set(name, module); };
     if (rule) walkAst(root, (node) => {
-        for (const specifier of [rule(node, (name, module) => { if (name) aliases.set(name, module); })].flat()) push(specifier, node.startPosition.row + 1);
+        const imported = rule(node, alias);
+        for (const specifier of Array.isArray(imported) ? imported : imported ? [imported] : []) push(specifier, node.startPosition.row + 1);
         const asset = language === "hcl" ? readFile(node) : null;
         if (asset) edges.push({ source: rel, relation: "asset_link", ...asset, file: rel, line: node.startPosition.row + 1 });
     });

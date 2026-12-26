@@ -139,7 +139,7 @@ function parseFileImports(relPath, content, fileSet) {
 
 const JS_HOLE_RE = /\$\{([A-Za-z_]\w*)\}/g, PY_HOLE_RE = /\{([A-Za-z_]\w*)\}/g;
 
-/** A template with the values of its names. A name without a value can only be a part of a path: `/users/:param`. */
+/** A template with the values of its names. A name without a value can only be a part of a path: `/orders/:param`. */
 function interpolateTemplate(raw, consts, holes) {
     let unresolved = false;
     const out = raw.replace(holes, (_, name) => {

@@ -1,4 +1,4 @@
-/** Extraction for the languages whose definitions a query in `queries/` lists. */
+/** Extraction for the languages whose definitions a query in `queries/` lists, or that `DEFINITIONS` below reads. */
 import { readFileSync } from "node:fs";
 import { extractRustImports } from "./breadth/rust.js";
 import { classifyCCppFnNode, cppEnclosingOwner, extractIncludes, isCppHeader, isForwardTypedef } from "./breadth/cpp.js";
@@ -12,7 +12,7 @@ import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { Definitions, readUses } from "./types/collect.js";
 import { nameIn } from "./types/c.js";
-import { calledName } from "./types/elixir.js";
+import { calledName, definedBy } from "./types/elixir.js";
 import { TYPE_LANGUAGES } from "./types/languages.js";
 import { field, named } from "./types/nodes.js";
 import { parseMacroCalls } from "./types/rust.js";
@@ -25,8 +25,15 @@ export async function warmGenericGrammars(names = GENERIC_LANGS.map(({ name }) =
     if (wanted.has("c")) wanted.add("cpp"); // A file that ends in ".h" can be C++.
     await Promise.all(GENERIC_LANGS.filter(({ name }) => wanted.has(name) && !loaded.has(name)).map(async ({ name }) => {
         const language = await loadGrammar(name);
-        if (language) loaded.set(name, { language, query: compileQuery(language, readFileSync(new URL(`queries/${name}.scm`, import.meta.url), "utf8")) });
+        if (language) loaded.set(name, { language });
     }));
+}
+
+/** A grammar with its query. To compile one takes up to 60 ms, so only a file that needs it does that. */
+function grammarOf(name) {
+    const grammar = loaded.get(name);
+    if (grammar && !DEFINITIONS[name]) grammar.query ??= compileQuery(grammar.language, readFileSync(new URL(`queries/${name}.scm`, import.meta.url), "utf8"));
+    return grammar;
 }
 
 // ── What a definition belongs to ─────────────────────────────────────────────
@@ -99,6 +106,14 @@ const PARENTS = {
     graphql: (node) => (node.type === "implements_interfaces" ? [["implements", descendants(node, "named_type")]] : []),
 };
 
+/** The definitions of a language without a query. */
+const DEFINITIONS = {
+    elixir(node, define) {
+        const [kind, name] = definedBy(node);
+        if (name) define(name.text, kind, node, ownerOf("elixir", kind, node, node), { nameNode: name });
+    },
+};
+
 // ── Definitions that a query can't name ──────────────────────────────────────
 
 const HCL_KINDS = { module: "module", variable: "variable", output: "constant" };
@@ -168,14 +183,14 @@ function importsOf(root, language, source, rel, edges) {
 }
 
 export function extractGeneric(rel, source, language = genericLangOf(rel)?.name, options = null) {
-    if (language === "luau") return extractLuau(rel, source, loaded.get("luau"));
+    if (language === "luau") return extractLuau(rel, source, grammarOf("luau"));
     if (language === "lua" && options?.luauMode && loaded.has("luau")) {
-        const result = extractLuau(rel, source, loaded.get("luau"));
+        const result = extractLuau(rel, source, grammarOf("luau"));
         result.nodes[0].luauMode = true;
         return result;
     }
     if (language === "c" && loaded.has("cpp") && isCppHeader(rel, source)) language = "cpp";
-    const lines = source.split("\n"), edges = [], failure = {}, grammar = loaded.get(language);
+    const lines = source.split("\n"), edges = [], failure = {}, grammar = grammarOf(language);
     const nodes = [fileNode(rel, source)];
     const parse = (text) => parsePlain(grammar.language, text, { query: grammar.query, failure, name: language });
     const root = !grammar ? null : language === "rust" ? parseMacroCalls(parse, source) : parse(source);
@@ -197,7 +212,8 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
         defs.push({ id, startIndex: whole.startIndex, endIndex: whole.endIndex, name, kind });
     };
     const aliases = importsOf(root, language, source, rel, edges) ?? new Map(), defineMore = MORE_DEFINITIONS[language];
-    for (const captures of root.matches) defineMatch(captures, language, rel, define);
+    if (DEFINITIONS[language]) walkAst(root, (node) => DEFINITIONS[language](node, define));
+    else for (const captures of root.matches) defineMatch(captures, language, rel, define);
     if (defineMore) walkAst(root, (node) => defineMore(node, define, defs));
     if (types) {
         const { edge, ...rest } = readUses(root, language, types, definitions, new Map());

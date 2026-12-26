@@ -83,6 +83,7 @@ export class Evaluator {
         this.homes = new Map();
         this.outsides = new Map();
         this.known = new Map();
+        this.relatives = new Map(ROLES.map((role) => [role, new Map()]));
         this.factsOf = new Map();
         this.choice = new Overloads(this);
     }
@@ -134,6 +135,19 @@ export class Evaluator {
         this.evaluate(deep.file, deep.term);
         this.waiting.pop();
         return this.evaluate(file, term);
+    }
+
+    /** What `work` gives, from `cache` when it has that. */
+    once(cache, key, work) { return cache.get(key) ?? this.settled(work, (value) => cache.set(key, value)); }
+
+    /** What `work` gives. `keep` gets it too, unless a part of it is not known yet. */
+    settled(work, keep) {
+        const around = this.cycle;
+        this.cycle = Infinity;
+        const value = work();
+        if (this.cycle === Infinity) keep(value);
+        this.cycle = Math.min(this.cycle, around);
+        return value;
     }
 
     forget(start) { for (const [file, term] of this.partial.splice(start)) file.values[term] = undefined; }
@@ -583,9 +597,9 @@ export class Evaluator {
      * one of a parent: `self.debug = True` can call the setter of a parent.
      */
     memberOfClass(type, name) {
-        const definition = this.definitionOf(type, name);
+        const { isDefined, isStored } = this.index.namesOfMembers(name), definition = isDefined || isStored ? this.definitionOf(type, name) : null;
         if (definition) return definition;
-        const stored = this.inherited(type, (owner) => {
+        const stored = !isStored ? undefined : this.inherited(type, (owner) => {
             const [field] = this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
             // Another name for a method is on the same side of the class as the method.
             return value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) && !this.isOnSide(value.node, type) ? undefined : asField(reshaped(value, { isConst: type.isConst }));
@@ -642,11 +656,14 @@ export class Evaluator {
         return found === undefined ? through(this.parents(node), isInstance, seen) : found;
     }
 
-    parents(node) { return [...this.related(node, "parents"), ...this.index.implemented(node).flatMap((value) => value?.anyOf ?? [value])]; }
+    parents(node) {
+        const own = this.related(node, "parents"), implemented = this.index.implemented(node);
+        return implemented.length ? [...own, ...implemented.flatMap((value) => value?.anyOf ?? [value])] : own;
+    }
 
     /** The types with a role for a class. See `Declare.parent`. */
     related(node, role) {
-        return this.termsOf(node, role).flatMap(({ file, term }) => { const value = this.evaluate(file, term); return value?.anyOf ?? [value]; });
+        return this.once(this.relatives.get(role), node, () => this.termsOf(node, role).flatMap(({ file, term }) => { const value = this.evaluate(file, term); return value?.anyOf ?? [value]; }));
     }
 
     /** The members with a name, by their type. That is the one that they name themselves, or else the one in their id. */
