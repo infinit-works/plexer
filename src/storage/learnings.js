@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import { openSqliteStore, prepareStmt, sqliteStorePath, withSqliteTransaction } from "./sqlite-store.js";
 import { normalizeRelFile } from "../util/spans.js";
 
-export const MAX_GRAPH_LEARNINGS = 200;
+const MAX_GRAPH_LEARNINGS = 200;
 const VALID_KINDS = new Set(["invariant", "decision", "pitfall", "note"]);
 const MAX_NOTE_LEN = 240;
 const MAX_SCOPE_LEN = 200;

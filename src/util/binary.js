@@ -12,7 +12,7 @@ export function isContainedWithinRoot(candidatePath, rootDir) {
     return isWithinRoot(candidatePath, rootDir, { allowEqual: true });
 }
 
-export function isExecutableFile(candidate) {
+function isExecutableFile(candidate) {
     if (!candidate || typeof candidate !== "string") return false;
     try {
         const st = tryStatSync(candidate);
@@ -25,12 +25,12 @@ export function isExecutableFile(candidate) {
     }
 }
 
-export function winPathExts(env = process.env) {
+function winPathExts(env = process.env) {
     const raw = env?.PATHEXT || ".COM;.EXE;.BAT;.CMD";
     return raw.split(";").map((s) => s.trim()).filter(Boolean);
 }
 
-export function checkCandidateWithExts(basePath, env = process.env) {
+function checkCandidateWithExts(basePath, env = process.env) {
     if (isExecutableFile(basePath)) return basePath;
     if (process.platform === "win32" && !extname(basePath)) {
         for (const ext of winPathExts(env)) {

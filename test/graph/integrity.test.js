@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { describe, it } from "node:test";
 import { invalidateGraphCaches, loadGraphCached } from "../../src/context/graph-store.js";
-import { ALL_ARTIFACT_LINK_RELATIONS, ARTIFACT_LINK_RELATIONS, resolveSymbol, RUNTIME_ARTIFACT_RELATIONS, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { ALL_ARTIFACT_LINK_RELATIONS, ARTIFACT_LINK_RELATIONS, resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
 import { parseLightweightToml, parseLightweightYaml } from "../../src/graph/artifact-manifests.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { checkGraph } from "../../src/graph/check.js";
@@ -761,8 +761,6 @@ test("v44: code-only repo with GraphQL/Proto (0 non-code artifacts) still emits 
 test("v44: multi-hop barrel re-exports (depth 4), 2-hop cross-artifact blast closure, and root README/CHANGELOG FP cap", () => {
     assert.equal(ALL_ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
     assert.equal(ALL_ARTIFACT_LINK_RELATIONS.has("schema_link"), true);
-    assert.equal(RUNTIME_ARTIFACT_RELATIONS.has("mount_link"), true);
-    assert.equal(RUNTIME_ARTIFACT_RELATIONS.has("schema_link"), true);
     assert.equal(WALK_RELATIONS.has("schema_link"), true);
     assert.equal(ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
 

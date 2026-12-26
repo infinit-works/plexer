@@ -15,7 +15,7 @@ import { invalidateFileCache, invalidateRepoFileCache } from "../util/read-cache
 
 export const MAX_WATCHED_DIRS = 512;
 export const MAX_WATCHED_REPOS = 8;
-export const MAX_GIT_REF_DIRS = 64;
+const MAX_GIT_REF_DIRS = 64;
 export const DEBOUNCE_MS = 150;
 
 const IS_WIN32 = process.platform === "win32";

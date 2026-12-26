@@ -19,7 +19,7 @@ function resolvePackageJsonPath(moduleUrl = import.meta.url) {
 
 const PKG_VERSION_CACHE = new Map();
 
-export function readPackageVersion(moduleUrl = import.meta.url) {
+function readPackageVersion(moduleUrl = import.meta.url) {
 	const key = String(moduleUrl || "");
 	if (PKG_VERSION_CACHE.has(key))
 		return PKG_VERSION_CACHE.get(key);

@@ -91,7 +91,7 @@ const DOM_ID_MATCHERS = [
     ["querySelector", /\bquerySelector(?:All)?\s*\(\s*["'][^"']*#([A-Za-z][A-Za-z0-9_-]{3,})\b[^"']*["']/g],
 ];
 
-export function emitDomMountLinksForCodeFile(state, codeRel, content) {
+function emitDomMountLinksForCodeFile(state, codeRel, content) {
     const hasData = Boolean(state.htmlDataMounts?.size);
     const hasId = Boolean(state.htmlIdMounts?.size);
     if ((!hasData && !hasId) || !JS_TS_WEB_EXT_RE.test(codeRel)) return;

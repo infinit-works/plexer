@@ -36,7 +36,7 @@ import {
     createAstShinglesBatchWriter, deleteAstShinglesOfFiles, getSqliteMeta,
     openSqliteStore, queryCodeAssetEdgesFromSqlite,
     readGraphCountsFromSqlite, readGraphEdgesFromSqlite, readGraphMetaFromSqlite, readGraphNodesFromSqlite,
-    replaceArtifactsInSqlite, setSqliteMeta, setSqliteMetaMany, sqliteHasGraph, withSqliteTransaction, writeGraphToSqlite,
+    replaceArtifactsInSqlite, setSqliteMetaMany, sqliteHasGraph, withSqliteTransaction, writeGraphToSqlite,
 } from "../storage/sqlite-store.js";
 import { prepareWorktreeDeltaIndex } from "../storage/worktree.js";
 
@@ -350,7 +350,7 @@ function readAllManifestInputs(root, repoFiles) {
     };
 }
 
-export function resolverConfigHash(root, repoFiles, scopes, goModules, opts = {}) {
+function resolverConfigHash(root, repoFiles, scopes, goModules, opts = {}) {
     const bundle = opts.bundle ?? readResolverConfigBundle(root, repoFiles, scopes, opts.outDir);
     return contentHash(JSON.stringify({ schema: RESOLVER_SCHEMA_VERSION, scopes, goModules, configFiles: bundle.hashParts }));
 }

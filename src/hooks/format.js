@@ -342,7 +342,7 @@ function coversSourceRange(code, range) {
     return !numbered && code.trimEnd().split('\n').length >= range.end - range.start + 1;
 }
 
-export function completeShortBody(h, maxLines = 60) {
+function completeShortBody(h, maxLines = 60) {
     if (typeof h?.code !== 'string' || h.completeSpan === false) return null;
     const [primary] = splitSourceBlocks(h.code);
     const range = parsePointerRange(h.pointer);

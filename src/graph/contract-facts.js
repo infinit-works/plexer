@@ -30,7 +30,7 @@ const GENERIC_ROUTE_PATHS = new Set(["/health/check", "/api/health", "/api/statu
 const HTTP_METHOD_MAP = Object.freeze({
     get: "GET", post: "POST", put: "PUT", patch: "PATCH", delete: "DELETE", del: "DELETE", all: "ALL", head: "HEAD", options: "OPTIONS",
 });
-export const HTTP_CLIENT_RECEIVERS = new Set([
+const HTTP_CLIENT_RECEIVERS = new Set([
     "axios", "got", "requests", "httpx", "client", "http", "https", "api", "fetcher",
     "superagent", "ky", "agent", "undici", "urllib", "session", "rest", "fetch",
 ]);

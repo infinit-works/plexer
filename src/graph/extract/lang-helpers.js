@@ -12,7 +12,7 @@ export function findChild(node, ...types) {
     }
     return null;
 }
-export function findLastChild(node, type) {
+function findLastChild(node, type) {
     for (let i = (node?.namedChildCount ?? 0) - 1; i >= 0; i--) {
         const c = node.namedChild(i);
         if (c?.type === type) return c;

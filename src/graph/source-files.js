@@ -13,7 +13,7 @@ import {
 import { readWalkConfig } from "./walk-config.js";
 
 export { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, isNestedFixtureSubprojectPath };
-export const DEFAULT_MAX_NON_CODE_FILES = 5000;
+const DEFAULT_MAX_NON_CODE_FILES = 5000;
 
 const DOC_EXT_RE = /\.(?:md|mdx|rst|adoc|asciidoc)$/i;
 const WEB_EXT_RE = /\.(?:html?|css|scss|sass|less|styl|pcss)$/i;
@@ -50,13 +50,13 @@ const normExt = (e) => {
     return t.startsWith(".") ? t : `.${t}`;
 };
 
-export function isWorkflowFilePath(relPosixPath) {
+function isWorkflowFilePath(relPosixPath) {
     if (!relPosixPath)
         return false;
     return WORKFLOW_LOWER_RE.test(relPosixPath.toLowerCase()) || /^\.husky\/[^/_][^/]*$/.test(relPosixPath);
 }
 
-export function isManifestFileName(fileName, adapters = null) {
+function isManifestFileName(fileName, adapters = null) {
     if (!fileName)
         return false;
     const base = basename(fileName);

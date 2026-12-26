@@ -32,7 +32,7 @@ export function isWorkspaceBuildRoot(root, override) {
     return Boolean(readWorkspaceMeta(root, override)) || (!existsSync(join(root, ".git")) && discoverWorkspaceChildren(root).length >= 2);
 }
 
-export function clearParentPlexer(root, override) {
+function clearParentPlexer(root, override) {
     removeCacheFiles(root, contextDirFor(root, override), { keepConfig: true });
 }
 
@@ -64,7 +64,7 @@ export function loadWorkspaceGraphs(root, override, childCtxDir = undefined) {
     return { loaded, missing };
 }
 
-export function coverageNote(g) {
+function coverageNote(g) {
     const loadedCount = Array.isArray(g.loaded) ? g.loaded.length : (g.loadedCount ?? 0);
     return g.missing.length === 0 ? "" : `${loadedCount} of ${loadedCount + g.missing.length} workspace repos have graphs; run plexer build to cover ${g.missing.join(", ")}`;
 }

@@ -55,7 +55,7 @@ export function filePathToUri(absFile) {
     return pathToFileURL(resolve(str)).href;
 }
 
-export function uriToFilePath(uri) {
+function uriToFilePath(uri) {
     return fileUriToPath(uri) || '';
 }
 

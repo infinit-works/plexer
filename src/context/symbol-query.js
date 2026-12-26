@@ -8,8 +8,7 @@ import { assertPrefixIndexed } from "./scopes.js";
 export { WALK_RELATIONS, ALL_ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge };
 /** @deprecated Use NON_SCHEMA_ARTIFACT_LINK_RELATIONS from ../util/graph-types.js */
 export const ARTIFACT_LINK_RELATIONS = NON_SCHEMA_ARTIFACT_LINK_RELATIONS;
-export const RUNTIME_ARTIFACT_RELATIONS = new Set(["manifest_link", "workflow_link", "asset_link", "mount_link", "schema_link"]);
-export const COUPLED_LINK_RELATIONS = new Set([...WALK_RELATIONS, ...NON_SCHEMA_ARTIFACT_LINK_RELATIONS]);
+const COUPLED_LINK_RELATIONS = new Set([...WALK_RELATIONS, ...NON_SCHEMA_ARTIFACT_LINK_RELATIONS]);
 export const ARTIFACT_NODE_KINDS = NON_CODE_FILE_NODE_KINDS;
 
 const EXTENSIONLESS_MANIFEST_NAMES = new Set(["makefile", "dockerfile", "justfile", "codeowners", "procfile", "gemfile", "rakefile", "vagrantfile", "jenkinsfile", "brewfile"]);
@@ -121,7 +120,7 @@ function matchLuauDottedSymbol(nodes, norm, edges, graph) {
     return hits.length > 0 ? unwrapLuauReexportHits(hits, nodes, edges, graph) : [];
 }
 
-export function matchLuauSymbol(nodes, lowerQuery, edges, graph) {
+function matchLuauSymbol(nodes, lowerQuery, edges, graph) {
     const rawNorm = lowerQuery.replace(/:/g, ".");
     const barrels = new Set(nodes.filter((n) => n.kind === "file" && n.barrelTable).map((n) => n.barrelTable.toLowerCase()));
     const candidates = [rawNorm];

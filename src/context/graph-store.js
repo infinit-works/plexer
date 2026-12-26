@@ -1,5 +1,5 @@
 import { basename, dirname, join, resolve } from "node:path";
-import { isFileLikeNode, registerGraphCacheClearer, runGraphCacheClearers, statOf, tryStatSync } from "../util/fs.js";
+import { isFileLikeNode, registerGraphCacheClearer, runGraphCacheClearers, statOf } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { contextDirFor } from "../util/paths.js";
 import { openSqliteStore, queryNodesByPathFromSqlite, readGraphFromSqlite, sameWalRevision, sqliteHasGraph, sqliteWalRevision } from "../storage/sqlite-store.js";
@@ -228,21 +228,4 @@ export function readWiring(projectDir, overrideDir) {
         if (loaded?.graph) return loaded.graph;
     }
     return readGraph(join(ctxDir, ".graph", "wiring.json"));
-}
-
-export function readGraphRevision(projectDir, overrideDir) {
-    const ctxDir = contextDirFor(projectDir, overrideDir);
-    if (sqliteHasGraph(ctxDir)) {
-        const rev = sqliteWalRevision(ctxDir);
-        if (rev) {
-            return {
-                source: "sqlite",
-                graphVersion: Number(rev.graphVersion ?? 0) || 0,
-                dataVersion: Number(rev.dataVersion ?? 0) || 0,
-                stamp: `sql:v${rev.graphVersion || 0}:d${rev.dataVersion ?? 0}`,
-            };
-        }
-    }
-    const legacy = tryStatSync(join(ctxDir, ".graph", "wiring.json"));
-    return legacy ? { source: "wiring_json", graphVersion: 0, dataVersion: 0, stamp: `json:${legacy.ino}:${legacy.size}:${Math.round(legacy.mtimeMs)}` } : null;
 }

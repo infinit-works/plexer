@@ -23,7 +23,7 @@ const CLI_FLAG_RE = /(?:^|[\s"'`])--[a-z][\w-]+(?![\w-]*\s*:)/;
  * Whether an edit changes a command-line flag, which scripts and docs repeat without naming the code behind it.
  * In a shell command only quoted text and heredocs count, because the command has flags of its own.
  */
-export function changesCliFlag(text, { isCommand = false } = {}) {
+function changesCliFlag(text, { isCommand = false } = {}) {
     if (!isCommand) return CLI_FLAG_RE.test(text);
     const [command, ...heredocs] = String(text).split('<<');
     return [...(command.match(/'[^']*'|"(?:\\.|[^"\\])*"/g) ?? []), ...heredocs].some((part) => CLI_FLAG_RE.test(part));

@@ -10,7 +10,6 @@ const IDENT_TYPES = new Set([
     "name", "constant", "simple_identifier", "package_identifier",
 ]);
 
-const WARM_ERRORS = new Map();
 const PROPERTY_IDENT_TYPES = new Set(["property_identifier", "field_identifier"]);
 const PROPERTY_FIELD_PARENT_TYPES = new Map([
     ["member_expression", "property"],
@@ -62,8 +61,6 @@ const PARAM_CONTAINER_TYPES = new Set(["parameters", "formal_parameters", "param
 const SIMPLE_IDENT_BIND_TYPES = new Set(["identifier", "shorthand_property_identifier_pattern", "name", "simple_identifier"]);
 const LUA_LOCAL_DECL_RE = /^local\b/;
 
-export const getAstGuardWarmError = (wasm) => (wasm ? (WARM_ERRORS.get(wasm) ?? null) : null);
-
 export const getWarmedWasmGrammar = (wasm) => (wasm ? (WARMED_LANGS.get(wasm) ?? null) : null);
 
 export function wasmGrammarForFile(filePath) {
@@ -77,10 +74,9 @@ export async function warmAstGuardGrammars(filePaths = []) {
     await Promise.all(needed.map(async (w) => {
         try {
             const lang = await loadGrammar(w);
-            if (lang) { WARMED_LANGS.set(w, lang); WARM_ERRORS.delete(w); }
+            if (lang) WARMED_LANGS.set(w, lang);
         } catch (err) {
-            WARM_ERRORS.set(w, err instanceof Error ? err.message : String(err));
-            if (process.env.PLEXER_DEBUG) process.emitWarning(`ast-guard failed loading ${w}: ${WARM_ERRORS.get(w)}`);
+            if (process.env.PLEXER_DEBUG) process.emitWarning(`ast-guard failed loading ${w}: ${err.message}`);
         }
     }));
 }

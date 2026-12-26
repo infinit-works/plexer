@@ -13,7 +13,7 @@ import { seedGraph } from "../../src/graph/seed.js";
 import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, listHealthRuns, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
 import { createTempTracker, initGitCommit, makeShortSocketDir } from "../helpers/git-fixture.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
-import { invalidateGraphCaches, loadGraphCached, readGraphRevision } from "../../src/context/graph-store.js";
+import { invalidateGraphCaches, loadGraphCached } from "../../src/context/graph-store.js";
 import { wiringPath } from "../../src/context/node-file.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { serializeGraph, writeGraphStreaming } from "../../src/storage/wiring-io.js";
@@ -969,7 +969,7 @@ test("Task 4: daemon awaitPendingRepoBuildForCli awaits read-only CLI bounded to
     }
 });
 
-test("Task 5: graphRevStamp and readGraphRevision use live SQLite graph_version with legacy wiring.json fallback", async () => {
+test("Task 5: graphRevStamp uses the live SQLite graph_version with legacy wiring.json fallback", async () => {
     const root = makeTempDir("revstamp");
     try {
         writeFiles(root, { "src/app.js": "export function start() { return 1; }\n" });
@@ -978,18 +978,13 @@ test("Task 5: graphRevStamp and readGraphRevision use live SQLite graph_version 
         assert.equal(existsSync(join(outDir, ".graph", "wiring.json")), false);
 
         const rev1 = graphRevStamp(outDir);
-        const stateRev1 = readGraphRevision(root);
         assert.ok(rev1.startsWith("sql:v"), `expected sqlite graph_version rev stamp, got ${rev1}`);
-        assert.equal(stateRev1.source, "sqlite");
-        assert.equal(stateRev1.graphVersion, 1);
 
         // Edit file and refresh -> graph_version bumps and rev stamp changes without wiring.json
         writeFileSync(join(root, "src/app.js"), "export function start() { return 2; }\n", "utf8");
         await ensureFreshGraph(root);
         const rev2 = graphRevStamp(outDir);
-        const stateRev2 = readGraphRevision(root);
         assert.notEqual(rev1, rev2);
-        assert.equal(stateRev2.graphVersion, 2);
 
         // Legacy fallback when only .graph/wiring.json exists
         const legacyRoot = makeTempDir("rev-legacy");
@@ -999,8 +994,6 @@ test("Task 5: graphRevStamp and readGraphRevision use live SQLite graph_version 
             writeFileSync(join(legacyCtx, ".graph", "wiring.json"), JSON.stringify({ meta: { version: 1 }, nodes: [], edges: [] }), "utf8");
             const lRev = graphRevStamp(legacyCtx);
             assert.ok(!lRev.startsWith("sql:") && lRev !== "missing");
-            const lState = readGraphRevision(legacyRoot);
-            assert.equal(lState.source, "wiring_json");
         }
         finally {
             rmSync(legacyRoot, { recursive: true, force: true });

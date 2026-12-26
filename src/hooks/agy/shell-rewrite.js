@@ -180,7 +180,7 @@ export function tokenizeShellSegment(seg) {
     return tokens;
 }
 
-export function unwrapEnvCommandTokens(tokens) {
+function unwrapEnvCommandTokens(tokens) {
     if (!tokens || tokens[0] !== 'env') return { envCwd: null, hasEnvVars: false, rest: tokens };
     let envCwd = null, hasEnvVars = false, i = 1;
     while (i < tokens.length) {

@@ -21,7 +21,7 @@ import { computeSymbolPostEditImpact } from "../../src/blast/blast.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { ARTIFACT_LINK_RELATIONS, collectCoupledEdges, computeInDegree, RUNTIME_ARTIFACT_RELATIONS, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { ARTIFACT_LINK_RELATIONS, collectCoupledEdges, computeInDegree, WALK_RELATIONS } from "../../src/context/symbol-query.js";
 import { formatGrepResult } from "../../src/search/grep-cli.js";
 import { runPruneDead } from "../../src/edit/refactor/prune-dead.js";
 import { runSplitFile } from "../../src/edit/refactor/split-file.js";
@@ -1075,7 +1075,6 @@ describe("Wave 2: Zero-dep CLI, read-spans, symbol-query, rename/move, and symbo
     it("Task 1d & 3: callers excludes interface_dispatch unless --all, supports --limit & variadic --in, and symbol-query wires dynamic_load & mount_link", async () => {
         assert.equal(WALK_RELATIONS.has("dynamic_load"), true);
         assert.equal(ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
-        assert.equal(RUNTIME_ARTIFACT_RELATIONS.has("mount_link"), true);
 
         const synthGraph = {
             nodes: [

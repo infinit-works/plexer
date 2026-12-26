@@ -13,7 +13,7 @@ import { renderMatchBlock } from "../../src/graph/traverse-cli.js";
 import { blastRadius } from "../../src/blast/blast.js";
 import { markdownReport, textReport } from "../../src/blast/render.js";
 import { invalidateGraphCaches, loadGraphCached, readWiring } from "../../src/context/graph-store.js";
-import { ARTIFACT_LINK_RELATIONS, isArtifactNode, resolveSymbol, RUNTIME_ARTIFACT_RELATIONS, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { ARTIFACT_LINK_RELATIONS, isArtifactNode, resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { fileReader } from "../../src/util/spans.js";
 import { ask } from "../../src/ask/ask.js";
@@ -51,10 +51,6 @@ test("schema constants strictly segregate artifact link relations from WALK_RELA
         assert.equal(WALK_RELATIONS.has(rel), false, `${rel} must NOT be in WALK_RELATIONS`);
         assert.equal(ARTIFACT_LINK_RELATIONS.has(rel), true, `${rel} must be in ARTIFACT_LINK_RELATIONS`);
     }
-    assert.equal(RUNTIME_ARTIFACT_RELATIONS.has("doc_link"), false);
-    assert.equal(RUNTIME_ARTIFACT_RELATIONS.has("manifest_link"), true);
-    assert.equal(RUNTIME_ARTIFACT_RELATIONS.has("workflow_link"), true);
-    assert.equal(RUNTIME_ARTIFACT_RELATIONS.has("asset_link"), true);
 });
 
 test("markdown docs: relative links, backtick paths, line bounds, symbols, and false-positive guards", async () => {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 export const contentHash = (input) => createHash("sha256").update(input).digest("hex");
-export const stripOrdinals = (idTail) => idTail.replace(/~\d+(?=\.|$)/g, "");
+const stripOrdinals = (idTail) => idTail.replace(/~\d+(?=\.|$)/g, "");
 
 export function mintId(base, minted) {
     let id = base, k = 2;

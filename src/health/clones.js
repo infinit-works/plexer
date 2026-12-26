@@ -109,9 +109,7 @@ export function queryPrefixIndex(index, queryHashes, threshold, skipFn = null) {
 }
 
 const shingleIndexCache = new Map();
-let skippedHighDfPostingsTotal = 0;
 
-export const getCloneIndexStats = () => ({ skippedHighDfPostings: skippedHighDfPostingsTotal });
 
 function getCachedRepoShingleIndex(store, threshold = DEFAULT_REINVENTION_THRESHOLD, minTokens = 28) {
     if (!store) return null;
@@ -234,7 +232,7 @@ function collectCandidateIndices(index, i, threshold) {
     for (let k = 0; k < pLen; k++) {
         const list = index.postings.get(ordered[k]);
         if (!list) continue;
-        if (list.length > 120) { skippedHighDfPostingsTotal++; continue; }
+        if (list.length > 120) continue;
         for (let j = 0; j < list.length; j++) if (list[j] > i) candidates.add(list[j]);
     }
     return candidates;

@@ -317,7 +317,7 @@ function beginLocalDocumentTask(agyState, workspaceDirs, rawPrompt, input) {
     return true;
 }
 
-export function appendScopedLearningHints(txt, targetDirs, targetFiles, hits) {
+function appendScopedLearningHints(txt, targetDirs, targetFiles, hits) {
     if (!hits?.length) return txt;
     const targetSymbols = [...new Set(hits.map((h) => String(h.name ?? h.symbol ?? '').trim()).filter(Boolean))];
     const learningRows = [];
