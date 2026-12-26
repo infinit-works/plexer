@@ -6,7 +6,7 @@ import { contentHash } from "../util/id.js";
 import { compareUtf16, pathUnderPrefix } from "../util/paths.js";
 import { readSourceFile } from "../util/source.js";
 import { hasAstCasDir, isAstCasEnabled, shareExtraction } from "./ast-cas.js";
-import { extractFromDisk, warmGrammarsFor } from "./extract-any.js";
+import { AGAIN, extractFromDisk, warmGrammarsFor } from "./extract-any.js";
 import { extractorStamp } from "./extractor-stamp.js";
 import { languageLabelOf } from "./languages.js";
 
@@ -53,18 +53,20 @@ function startWorker(items, options, children) {
     });
 }
 
+async function extractHere(items, options) {
+    await warmGrammarsFor(items.map(({ rel }) => rel), items.some(({ isLuau }) => isLuau));
+    const results = items.map((item) => extractFromDisk(item, options));
+    shareExtraction(items, results, options);
+    return results;
+}
+
 /** The results in the order of the files. `meanwhile` runs while other processes work. */
 async function extractAll(items, options, meanwhile) {
     const count = workerCount(items.length);
-    if (count < 2) {
-        await warmGrammarsFor(items.map(({ rel }) => rel), items.some(({ isLuau }) => isLuau));
-        const results = items.map((item) => extractFromDisk(item, options));
-        shareExtraction(items, results, options);
-        return results;
-    }
+    if (count < 2) return extractHere(items, options);
     const children = [];
     try {
-        const running = Promise.all(split(items, count).map((part) => startWorker(part, options, children)));
+        const running = Promise.all(split(items, count).map((part) => startWorker(part, options, children).catch(() => extractHere(part, options))));
         running.catch(() => {}); // Reported below, after `meanwhile`.
         meanwhile?.();
         const byPath = new Map((await running).flat().map((result) => [result.rel, result]));
@@ -90,14 +92,14 @@ export async function extractSourceFiles(files, known, opts = {}) {
     for (const { rel, abs, size, mtimeMs } of files) {
         const before = known?.get(rel), isLua = /\.lua$/i.test(rel);
         if (before?.hash && !(isLua && luauChanged)) {
-            const isUntouched = trustStat && (changed ? !changed.has(rel) : before.size === size && before.mtimeMs === mtimeMs);
+            const isUntouched = trustStat && (changed ? !changed.has(rel) : before.size === size && before.mtimeMs === mtimeMs && !before.hash.startsWith(AGAIN));
             if (isUntouched || contentOf(abs) === before.hash) {
                 clean.add(rel);
                 if (!isUntouched) statUpdates.push({ rel, size, mtimeMs, hash: before.hash });
                 continue;
             }
         }
-        items.push({ rel, abs, size, mtimeMs, isLuau: isLua && Boolean(isLuau?.(rel)) });
+        items.push({ rel, abs, size, mtimeMs, isLuau: isLua && Boolean(isLuau?.(rel)), before: before?.hash });
     }
     const results = items.length ? await extractAll(items, options, meanwhile) : [];
     const entries = {}, nodes = [], rawEdges = [], errors = [], words = countWords ? new Map() : undefined;
