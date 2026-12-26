@@ -28,6 +28,7 @@
  *   hasParts         whether types with the same full name are one type, as with partial classes, or (node) → whether that one is
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   implicitSelf     whether a bare name can be a member of the enclosing class
+ *   callsOnlyMethods whether a call of a bare name never means a variable
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
  *   sharesVariables  whether other files see variables of the file that are no definitions
@@ -81,12 +82,12 @@ class Scope {
  * Finds the binding of a name for a use at `position`. A closure can run later, so it sees the last value. With
  * `sharesNames`, a use before the first value still means that variable.
  */
-function lookup(name, from, position, { sharesNames, seesClassBody }, isCall) {
+function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMethods }, isCall) {
     let isOuter = false;
     for (let scope = from; scope; scope = scope.parent) {
         let bindings = scope.names.get(name);
         if (bindings && scope.kind === "class" && (scope !== from || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter);
-        if (isCall) bindings = bindings?.filter((b) => !b.isData);
+        if (isCall) bindings = bindings?.filter((b) => (callsOnlyMethods ? b.isDefinition || b.isAlias : !b.isData));
         if (bindings?.length) {
             const known = isOuter ? bindings.at(-1) : bindings.findLast((b) => b.start <= position);
             if (known) return known;

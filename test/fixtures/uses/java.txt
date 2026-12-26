@@ -252,12 +252,24 @@ public class Main {
 package com.acme.text;
 
 import com.acme.wire.Struct;
+import java.net.URI;
 import static com.acme.check.Check.that;
 
 public class Labels<K> {
     Object build() { return Struct.uniquelyNamed().toString() + that(1).uniquelyNamed(); }
 
     static String uniquelyNamed() { return ""; }
+
+    static final Labels<String> URI = new Labels<>();  // -> Labels
+
+    URI address(URI uri) { return new URI(uri.toString()); }
+
+    String reader(String text) { return text; }
+
+    String read() {
+        String reader = reader("a");  // -> Labels.reader
+        return reader(reader);  // -> Labels.reader
+    }
 
     String getName() { return ""; }
 

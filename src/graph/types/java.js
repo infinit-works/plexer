@@ -61,6 +61,8 @@ export const java = {
     visibleSpaces: (namespace) => [namespace],
     implicitSelf: true,
     hasNamedConstructors: true,
+    callsOnlyMethods: true,
+    isTypeName: (node) => node.type === "type_identifier",
 
     declare: {
         package_declaration: (node, declare) => declare.namespace(node.namedChildren.at(-1).text),
