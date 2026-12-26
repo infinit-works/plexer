@@ -90,3 +90,5 @@ function rules(o) {
     if (o) rule = { Block() {} };
     return rule;
 }
+class Rules { forEach() {} }
+function visit(o) { o.items.forEach(() => {}); }

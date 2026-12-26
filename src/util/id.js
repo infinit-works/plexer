@@ -22,6 +22,7 @@ export function stripNodeOrdinals(n) {
 export const GENERIC_MEMBER_NAMES = new Set([
     "get", "set", "has", "add", "delete", "clear", "run", "start", "stop", "open", "close",
     "read", "write", "send", "emit", "on", "off", "once", "map", "filter", "reduce", "find",
+    "fill", "findindex", "findlast", "findlastindex", "flat", "flatmap", "foreach", "lastindexof", "reduceright",
     "some", "every", "includes", "indexof", "push", "pop", "shift", "unshift", "slice", "splice",
     "concat", "join", "split", "trim", "replace", "match", "exec", "test", "tostring", "valueof",
     "clone", "copy", "equals", "hash", "init", "new", "load", "save", "update", "create", "remove",

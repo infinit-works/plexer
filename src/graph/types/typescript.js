@@ -109,13 +109,17 @@ function bind(target, value, declare, options) {
     }
 }
 
+/** What gets the arguments of a call or of `new`. */
+const taker = (call, t) => (call.type === "new_expression" ? t.get(madeBy(call, t), "constructor") : t.of(field(call, "function")));
+
 /** The type that the code around an expression asks for, such as the declared type of the variable it is assigned to. */
 function expected(node, t) {
     const { parent } = node;
     switch (parent?.type) {
         case "parenthesized_expression": case "ternary_expression": case "await_expression": case "jsx_expression": return expected(parent, t);
         case "jsx_attribute": return attribute(parent, t);
-        case "arguments": return t.parameter(t.of(field(parent.parent, "function") ?? field(parent.parent, "constructor")), parent.namedChildren.indexOf(node));
+        case "arguments": return t.parameter(taker(parent.parent, t), parent.namedChildren.indexOf(node));
+        case "object": return t.get(expected(parent, t), unquoted(field(node, "name").text));
         case "variable_declarator": case "public_field_definition": case "required_parameter": case "optional_parameter": return t.type(field(parent, "type"));
         case "as_expression": case "satisfies_expression": return t.type(parent.namedChildren[1]);
         case "assignment_expression": {
@@ -149,7 +153,7 @@ function declareParameter(node, declare) {
 function parameterOf(node, at, t) {
     const { parent } = node;
     if (parent?.type !== "arguments") return t.parameter(expected(node, t), at);
-    return t.parameter(t.of(field(parent.parent, "function") ?? field(parent.parent, "constructor")), parent.namedChildren.indexOf(node), at);
+    return t.parameter(taker(parent.parent, t), parent.namedChildren.indexOf(node), at);
 }
 
 function returned(node) {
@@ -317,7 +321,7 @@ export const typescript = {
         ternary_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         lookup_type: (node, t) => (node.namedChildren[1]?.type === "literal_type" ? t.get(inner(node, t), unquoted(node.namedChildren[1].text)) : null),
         assignment_expression: (node, t) => t.of(field(node, "right")),
-        new_expression: (node, t) => t.exactly(t.made(typed(field(node, "constructor"), named(field(node, "type_arguments")), t), named(field(node, "arguments")).length)),
+        new_expression: (node, t) => t.exactly(madeBy(node, t)),
         binary_expression(node, t) {
             const operator = field(node, "operator").text;
             if (!/^(?:\?\?|\|\||&&)$/.test(operator)) return t.literal();
@@ -341,6 +345,8 @@ export const typescript = {
 
 /** A type with type arguments. */
 const typed = (name, args, t) => (args.length && /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type))));
+
+const madeBy = (node, t) => t.made(typed(field(node, "constructor"), named(field(node, "type_arguments")), t), named(field(node, "arguments")).length);
 
 /** A name in `{ name: value }` is a use of that member of the type that the code expects there. */
 function key(name, object, declare) {
