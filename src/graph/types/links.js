@@ -34,6 +34,7 @@ class Repository {
         this.byFullName = new Map();
         this.fullNames = new Map();
         this.partsOf = new Map();
+        this.replacedBy = new Map();
         this.main = new Map();
         this.methodsOf = new Map();
         this.variables = new Map();
@@ -84,7 +85,17 @@ class Repository {
                 }
             }
         }
+        for (const nodes of this.byFullName.values()) if (nodes.length > 1) this.readReplaced(nodes);
         this.readParts();
+    }
+
+    /** Of several definitions of a name in files that are loaded one after the other, the last one counts for all of them. */
+    readReplaced(nodes) {
+        const { isLoadedWith } = this.file(nodes[0].path).language;
+        for (const node of isLoadedWith ? nodes : []) {
+            const last = nodes.filter(({ path }) => isLoadedWith(node.path, path)).reduce((best, one) => (one.path < best.path ? best : one), node);
+            if (last.path !== node.path) this.replacedBy.set(node, last);
+        }
     }
 
     /**
@@ -169,7 +180,7 @@ class Repository {
     }
 
     /** The one of them that stands for all. */
-    whole(node) { return this.parts(node)[0]; }
+    whole(node) { return this.replacedBy.get(node) ?? this.parts(node)[0]; }
 
     /** What a full name such as `com.acme.User` means in a file. */
     global(evaluator, file, path) {

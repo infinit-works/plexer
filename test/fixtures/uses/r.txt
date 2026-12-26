@@ -296,3 +296,12 @@ pen <- function(color) {
 }
 print.pen <- function(x, ...) cat("pen")
 sign <- function() print(pen("red"))    # -> pen, pen.print
+-- R/aaa.R --
+pad <- function(n) strrep(" ", n)
+indent <- function(n, text) paste0(pad(n), text)    # -> R/pad.R#pad
+-- R/pad.R --
+pad <- function(n, fill = " ") rep(fill, n)
+-- R/boxed.R --
+boxed <- function(text) indent(2, pad(3))    # -> R/pad.R#pad, indent
+-- tests/testthat/test-pad.R --
+test_that("pads", expect_length(pad(3), 3))    # -> R/pad.R#pad

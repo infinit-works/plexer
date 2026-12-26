@@ -1,4 +1,5 @@
 /** How R names, types and calls things: plain functions, S3 and S4 methods, R6 and reference classes. */
+import { posix } from "node:path";
 import { field, named } from "./nodes.js";
 
 const LEFT_ASSIGN = new Set(["<-", "<<-", "="]);
@@ -211,6 +212,7 @@ export const r = {
     returned: (node) => returnedValues(field(node, "body")),
     visibleSpaces: () => [""],
     sharesVariables: true,
+    isLoadedWith: (path, other) => /(?:^|\/)R\/[^/]*$/.test(path) && posix.dirname(path) === posix.dirname(other),
 
     /** The files in `R/` are loaded for a whole project, and those with these names for their directory. */
     isVisible(from, to, repository) {

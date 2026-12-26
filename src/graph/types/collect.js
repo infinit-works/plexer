@@ -77,6 +77,7 @@
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
  *   isDynamic        whether code can call a method that only the subclasses of a type have
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
+ *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
 import { part } from "./nodes.js";
