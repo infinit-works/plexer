@@ -20,7 +20,7 @@
  *   builtins    names of the language itself
  *   skip        node types without uses, such as imports
  *   readsComments    whether comments tell types, as in PHP
- *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit
+ *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit. The result can also be a term.
  *   sourceOf    (node) → the definition that the uses in a node belong to, such as the function below a decorator
  *   declaredType  (function node) → the function type that is declared for it elsewhere, as in `const run: Handler = …`
  *   bodyOf      (class node) → the part that sees the members of the class, where the grammar has no field for it
@@ -42,6 +42,7 @@
  *                    definition is a part of all with its full name
  *   openTypes        names of outside types that the repository can add members to as if it defined them
  *   choosesByTypes   whether the types of the arguments decide between overloads that take as many
+ *   isConst          (node) → whether a method leaves its receiver as it is. Calls on a value that can't change mean such a method.
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
  *   extension        the kind of definitions that add members to the type in their `alias`
  *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null
@@ -518,6 +519,11 @@ class Collector extends Terms {
 
     /** The value of `this` at a place, or the instance of the class at `scope` as code in `from` sees it. */
     self(scope, from = scope) {
+        const { isConst } = this.language, method = isConst && from?.closest((s) => s.kind === "class" || (s.node && isConst(s.node)));
+        return this.shaped(this.receiverAt(scope, from), 0, method && method.kind !== "class");
+    }
+
+    receiverAt(scope, from) {
         const owner = scope?.closest((s) => s.kind === "class" || s.self || s.membersFrom !== undefined);
         if (!owner) return null;
         if (owner.membersFrom !== undefined) return this.instance(owner.home(this));
@@ -559,8 +565,8 @@ class Collector extends Terms {
     /** The declared result of a function, or the one value that all its returns give. */
     result(scope) {
         const { language } = this, { node } = scope;
-        const declared = language.resultOf(node);
-        if (declared) return this.type(declared);
+        const declared = language.resultOf(node, this);
+        if (declared != null) return typeof declared === "number" ? this.instance(declared) : this.type(declared);
         const returned = language.returned?.(node) ?? [];
         const terms = new Set(returned.map((value) => this.of(value)));
         return terms.size === 1 || language.mergesValues ? this.any([...terms]) : null;
@@ -592,6 +598,7 @@ class Collector extends Terms {
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, scope.hasRest ? null : scope.params.length]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "home", scope.home?.(this));
+            set(scope.suffix, "isConst", this.language.isConst?.(scope.node) || null);
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
             set(scope.suffix, "generic", scope.generic);
             set(scope.suffix, "extends", scope.extends?.(this));

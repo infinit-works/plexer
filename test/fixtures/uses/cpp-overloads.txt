@@ -97,3 +97,50 @@ void all(const std::vector<PackId>& packs, const std::vector<std::vector<Pack>>&
   follow(packs.at(0)); follow(&nested.back().front());  // -> follow~2
 }
 }
+-- shapes.cpp --
+#include "optional.hpp"
+#include <string>
+namespace types {
+struct Tool { int size; };
+struct Bolt { int size; Tool own; Tool* other; };  // -> Tool
+struct Box {
+  Bolt* find(int id) { return nullptr; }  // -> Bolt
+  const Bolt* find(int id) const { return nullptr; }  // -> Bolt
+  template<typename T> T* as() { return nullptr; }
+  template<typename T> const T* as() const { return nullptr; }
+  void look() const { find(1); this->find(2); }  // -> Box.find~2
+  void change() { find(1); this->find(2); }  // -> Box.find
+};
+struct Crate : Box { Box inner; Box* outer; };  // -> Box
+using BoltId = const Bolt*;  // -> Bolt
+std::string print(const Bolt& bolt) { return ""; }  // -> Bolt
+std::string print(BoltId bolt) { return ""; }
+void take(const Tool& tool) {}  // -> Tool
+void take(Tool& tool) {}  // -> Tool
+void put(char one) {}
+void put(const std::string& all) {}
+BoltId first() { return nullptr; }
+Bolt* second() { return nullptr; }  // -> Bolt
+void point(Bolt bolt, Bolt* pointer, BoltId id, Bolt** many, std::vector<BoltId>& list) {  // -> Bolt
+  print(bolt); print(*pointer); print(*id); print(**many); print(*list[0]); print(*first());  // -> print, first
+  print(&bolt); print(pointer); print(id); print(*many); print(many[0]); print(list[0]);  // -> print~2
+  print(first()); print(second());  // -> print~2, first, second
+  for (const auto& one : list) print(one);  // -> print~2
+  put("all"); put(std::string("all"));  // -> put~2
+  put('a');  // -> put
+}
+void change(Crate& crate, const Crate& fixed, const Crate* held, Bolt& bolt, const Bolt& still) {  // -> Bolt, Crate
+  crate.find(1)->size; crate.as<Bolt>();  // -> Box.find, Box.as, Bolt
+  crate.inner.find(1); fixed.outer->find(1);  // -> Box.find
+  fixed.find(1); held->find(1); fixed.inner.find(1);  // -> Box.find~2
+  held->as<Bolt>(); const auto& same = crate; same.find(1);  // -> Box.as~2, Box.find~2, Bolt
+  take(bolt.own); take(*bolt.other); take(*still.other);  // -> take~2
+  take(still.own);  // -> take
+}
+void stay(const std::shared_ptr<Crate>& shared, const std::vector<Crate>& all, const std::optional<BoltId>& maybe, std::optional<std::string>& word) {  // -> Crate
+  shared->find(1); (*shared).find(1);  // -> Box.find
+  all[0].find(1); all.front().find(1); for (auto& one : all) one.find(1);  // -> Box.find~2
+  follow(maybe);  // -> optional.hpp#follow
+  put(*word); put(std::to_string(3)); put(word->c_str());  // -> put~2
+}
+}

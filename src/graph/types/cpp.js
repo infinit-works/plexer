@@ -1,6 +1,6 @@
 /** How C++ names, types and calls things, beside what it shares with C. */
 import { NO_CODE } from "../rewrites.js";
-import { c, declaredValue, functionIn, inner, nameIn, specifier } from "./c.js";
+import { c, declaredType, declaredValue, functionIn, inner, isConst, nameIn, specifier } from "./c.js";
 import { isMacroMember } from "../breadth/cpp.js";
 import { field, named, positionOf } from "./nodes.js";
 
@@ -12,12 +12,13 @@ const AROUND_NAME = new Set(["template_type", "template_function", "template_met
 
 const CASTS = /^(?:static|dynamic|reinterpret|const|bit)_cast$/;
 const KEEPS_VALUE = /^std::(?:move|forward|as_const|ref|cref)\b/;
+const MAKES_STRING = /^(?:to_)?(string(?:_view)?)$/;
 /** Calls that give a pointer or an optional, whose own members are not those of the value in it. */
 const MAKES_HOLDER = /^(?:make_(?:unique|shared|optional)|(?:static|dynamic)_pointer_cast)$/;
 
-const element = ({ args, isPassedOn }) => (isPassedOn ? null : args?.at(-1)), size = () => ({ isOutside: true, name: "size_t" });
+const element = ({ args, isPassedOn }) => (isPassedOn ? null : args?.at(-1)), size = () => ({ isOutside: true, name: "size_t" }), text = () => ({ isOutside: true, name: "char", pointers: 1, isConst: true });
 /** What members of the standard types give, where these are not only passed on. */
-const OUTSIDE_MEMBERS = { at: element, back: element, front: element, top: element, count: size, empty: size, length: size, size };
+const OUTSIDE_MEMBERS = { at: element, back: element, front: element, top: element, c_str: text, count: size, empty: size, length: size, size };
 
 /** In the body of a macro: a class with a parent, a call that is all of it, and the arguments of that. */
 const PARENT = /\b(?:class|struct)\s+[\w#\s]+:\s*(?:(?:public|protected|private|virtual)\s+)*(\w+)\s*[{,]/;
@@ -60,6 +61,7 @@ const typeArguments = (node, t) => named(field(node, "arguments")).map((part) =>
 function name(node, t) {
     const before = scopeBefore(node);
     if (before === undefined) return t.named(node.text, node.scope, node.startIndex, cpp.typeNames.has(node.type), t.callOf(node));
+    if (/^(?:::\s*)?std\b/.test(before?.text)) return t.literal(cpp.typeNames.has(node.type) ? node.text : MAKES_STRING.exec(node.text)?.[1]);
     return before ? t.get(t.of(before), node.text) : t.global(node.text);
 }
 
@@ -112,7 +114,7 @@ function parentIn(node, t) {
 const isAuto = (type) => type?.type === "placeholder_type_specifier";
 
 /** The type of a value, or with `auto` the value itself. `Wheel spare(size);` looks like a function. */
-const valueOf = (node, declarator, value) => (t) => (isAuto(field(node, "type")) ? value(t) : declaredValue(field(node, "type"), functionIn(declarator) ? null : declarator, t));
+const valueOf = (node, declarator, value) => (t) => (isAuto(field(node, "type")) ? t.shaped(value(t), 0, isConst(node)) : declaredValue(field(node, "type"), functionIn(declarator) ? null : declarator, t));
 
 function declareValue(declarator, value, declare) {
     const introduced = nameIn(declarator);
@@ -158,7 +160,11 @@ export const cpp = {
     calls: { ...c.calls, new_expression: "type", field_initializer: 0 },
     carriers: { ...c.carriers, qualified_identifier: "name", template_type: "name", template_function: "name", template_method: "name", dependent_name: 0 },
     skip: new Set([...c.skip, "using_declaration", "namespace_alias_definition", "destructor_name", "access_specifier", "raw_string_literal"]),
-    resultOf: (node) => (node.type === "preproc_function_def" ? field(node, "value") : trailingType(node) ?? (isAuto(field(node, "type")) ? null : field(node, "type"))),
+    resultOf(node, t) {
+        const type = field(node, "type"), declarator = field(node, "declarator"), written = node.type === "preproc_function_def" ? field(node, "value") : trailingType(node);
+        return written ? t.of(written) : !type || isAuto(type) ? null : declaredType(type, declarator, t, functionIn(declarator));
+    },
+    isConst: (node) => isConst(functionIn(field(node, "declarator"))),
     returned: (node) => returnedIn(field(node, "body")),
     argumentsOf: (call) => (call.type === "field_initializer" ? named(call.namedChildren[1]) : c.argumentsOf(call)),
     namespaceOf: (node) => (node.children.some((child) => child.type === "inline") ? "" : field(node, "name")?.text.replace(/\s*::\s*/g, ".")),
@@ -252,8 +258,8 @@ export const cpp = {
         preproc_arg: parentIn,
         dependent_name: inner,
         decltype: inner,
-        this: (node, t) => t.self(node.scope),
-        new_expression: (node, t) => t.exactly(t.of(field(node, "type"))),
+        this: (node, t) => t.shaped(t.self(node.scope), 1),
+        new_expression: (node, t) => t.shaped(t.exactly(t.of(field(node, "type"))), 1),
         lambda_expression: (node, t) => t.signature(node.opens),
         field_expression(node, t) {
             const of = t.of(field(node, "argument")), member = field(node, "field"), { text } = lastName(member);
