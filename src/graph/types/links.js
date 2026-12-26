@@ -603,7 +603,7 @@ class Repository {
         if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen);
         const node = this.node(key);
         if (node?.kind === "module") return { node, called: () => evaluator.field(file, "", name) };
-        if (node) return { node };
+        if (node) return evaluator.anyOf((evaluator.facts(node)?.versions ?? [name]).map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) })));
         const variable = evaluator.field(file, "", name), [added] = file.language.facadeOf ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path) : [];
         if (variable || added) return variable ?? { node: added.node };
         const imported = file.imports.get(name);
@@ -641,6 +641,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             emit(source, node.id, flags & USE.EXTENDS ? "extends" : "implements", "extracted", false, line);
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
+            if (value.isStored && !isCall) return; // `task.status` names a field, not the constant that it got first.
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
             const all = isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
             // Without arguments that tell, a name most likely means the function of its own file.

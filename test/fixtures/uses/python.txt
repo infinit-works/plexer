@@ -94,7 +94,7 @@ def main(session: Session, callback=load):    # -> load
     Order2().close()
     callback("a")
     if isinstance(order, Rush):    # -> Rush
-        order.close()    # -> Order.close, Rush.close
+        order.close()    # -> Rush.close
     [one.root for one in order.items]    # -> Item.root
     lambda o: o.close()
 

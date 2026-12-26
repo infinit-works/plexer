@@ -564,7 +564,8 @@ export class Evaluator {
             // Another name for a method is on the same side of the class as the method.
             return value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) && !this.isOnSide(value.node, type) ? undefined : asField(reshaped(value, { isConst: type.isConst }));
         });
-        if (stored !== undefined) return stored;
+        // A class can hold another name of a class: `Shop::Error`.
+        if (stored !== undefined) return this.each(stored, (value) => (value?.node && isClass(value.node) && !type.isInstance ? value : this.adding(value, { isStored: true })));
         const ofUsers = type.isSelf ? this.memberOfUsers(type, name) : null;
         if (ofUsers) return ofUsers;
         const target = this.unaliased(type);

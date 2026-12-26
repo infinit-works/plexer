@@ -1,0 +1,193 @@
+-- pets/__init__.py --
+-- pets/animals.py --
+from enum import Enum
+
+class Mood(Enum):
+    CALM = 1
+    WILD = 2
+
+    def label(self): return self.name
+
+DEFAULT_AGE = 3
+
+class Animal:
+    mood = Mood.CALM    # -> Mood, Mood.CALM
+
+    def __init__(self):
+        self.age = DEFAULT_AGE    # -> DEFAULT_AGE
+        self.on_wake = None
+
+    def listen(self):
+        self.on_wake = wake    # -> wake
+
+    def sleep(self):
+        self.mood = Mood.CALM    # -> Mood, Mood.CALM
+        self.on_wake = None
+        return self.age
+
+    def rise(self):
+        self.on_wake()    # -> wake
+        return self.mood.label()    # -> Mood.label
+
+def wake(): pass
+
+class Dog(Animal):    # -> Animal
+    def speak(self): pass
+    def run(self): pass
+
+class Cat(Animal):    # -> Animal
+    def speak(self): pass
+
+class Kennel:
+    def __enter__(self) -> Dog: ...    # -> Dog
+    def speak(self): pass
+-- pets/comprehensions.py --
+from pets.animals import Cat, Dog
+
+def go(pet: Dog, cats: list[Cat]):    # -> Cat, Dog
+    [pet.speak() for pet in cats]    # -> Cat.speak
+    pet.speak()    # -> Dog.speak
+    any(pet.speak() for pet in cats if pet.speak())    # -> Cat.speak
+    return pet.speak()    # -> Dog.speak
+
+def twice(cats: list[Cat], dogs: dict[str, Dog]):    # -> Cat, Dog
+    a = {x.speak() for x in cats}    # -> Cat.speak
+    b = {k: x.speak() for k, x in dogs.items()}    # -> Dog.speak
+    [last := x for x in cats]
+    last.speak()    # -> Cat.speak
+
+class Pack:
+    NAMES = ["a"]
+    UPPER = [name.upper() for name in NAMES]    # -> Pack.NAMES
+-- pets/tests.py --
+from typing import Optional, Union
+import typing as t
+from pets.animals import Animal, Cat, Dog
+
+def one(pet: Dog | Cat):    # -> Cat, Dog
+    if isinstance(pet, Dog):    # -> Dog
+        pet.speak()    # -> Dog.speak
+    elif isinstance(pet, Cat):    # -> Cat
+        pet.speak()    # -> Cat.speak
+    pet.speak()    # -> Cat.speak, Dog.speak
+
+def early(pet: Animal):    # -> Animal
+    if not isinstance(pet, Dog):    # -> Dog
+        return pet.sleep()    # -> Animal.sleep
+        # Nothing else can.
+    pet.speak()    # -> Dog.speak
+    return pet.sleep()    # -> Animal.sleep
+
+def other(pet: Animal, pets: list[Animal], unknown):    # -> Animal
+    isinstance(pet, Dog) and pet.run()    # -> Dog, Dog.run
+    pet.speak() if isinstance(pet, Cat) else pet.sleep()    # -> Animal.sleep, Cat, Cat.speak
+    [one.speak() for one in pets if isinstance(one, Dog)]    # -> Dog, Dog.speak
+    if isinstance(unknown, (Dog, Cat)):    # -> Cat, Dog
+        unknown.speak()    # -> Cat.speak, Dog.speak
+    assert isinstance(unknown, Cat)    # -> Cat
+    unknown.speak()    # -> Cat.speak
+
+def unions(a: Union[Dog, Cat], b: Union[Dog, None], c: Optional[t.Union["Dog", "Cat"]]):    # -> Cat, Dog
+    a.speak()    # -> Cat.speak, Dog.speak
+    b.speak()    # -> Dog.speak
+    c.speak()    # -> Cat.speak, Dog.speak
+-- pets/loops.py --
+from contextlib import asynccontextmanager, contextmanager
+from typing import AsyncIterator, Generator
+from pets.animals import Cat, Dog, Kennel
+
+def loops(dogs: list[Dog], cats: list[Cat], by_name: dict[str, Dog]):    # -> Cat, Dog
+    for i, d in enumerate(dogs): d.speak()    # -> Dog.speak
+    for d, c in zip(reversed(dogs), cats): c.speak(); d.run()    # -> Cat.speak, Dog.run
+    for d in sorted(filter(None, dogs), key=len): d.speak()    # -> Dog.speak
+    for name, d in sorted(by_name.items()): d.speak()    # -> Dog.speak
+    next(d for d in dogs).speak()    # -> Dog.speak
+    max(dogs, key=lambda d: d.age).speak()    # -> Dog.speak
+    list(cats)[0].speak()    # -> Cat.speak
+
+@contextmanager
+def borrowed() -> Generator[Dog, None, None]:    # -> Dog
+    yield Dog()    # -> Dog
+
+@asynccontextmanager
+async def found() -> AsyncIterator[Cat]:    # -> Cat
+    yield Cat()    # -> Cat
+
+async def use():
+    with borrowed() as d, Kennel() as k:    # -> Kennel, borrowed
+        d.speak()    # -> Dog.speak
+        k.speak()    # -> Dog.speak
+    async with found() as c:    # -> found
+        c.speak()    # -> Cat.speak
+
+class Leash:
+    def __enter__(self): return self
+    def pull(self): raise KeyError
+    def tangled(self): pass
+
+class Lock(asynccontextmanager):
+    def turn(self): pass
+
+class Tangle(Exception):
+    def undo(self): pass
+
+def walk():
+    with Leash() as leash, Lock() as lock:    # -> Leash, Lock
+        leash.pull()    # -> Leash.pull
+        lock.turn()    # -> Lock.turn
+    try: pass
+    except (KeyError, Tangle) as e:    # -> Tangle
+        e.undo()    # -> Tangle.undo
+
+def shadowed(dogs: list[Dog]):    # -> Dog
+    def sorted(all) -> Cat: ...    # -> Cat
+    sorted(dogs).speak()    # -> Cat.speak, shadowed.sorted
+-- pets/subprocess.py --
+def run(): pass
+class Popen:
+    def wait(self): pass
+-- pets/fork.py --
+class Popen:
+    def wait(self): pass
+-- pets/start.py --
+import subprocess
+from pets import subprocess as own
+
+def start(kind):
+    subprocess.run()
+    own.run()    # -> run
+
+def by_fork():
+    from .fork import Popen
+    Popen().wait()    # -> pets/fork.py#Popen, pets/fork.py#Popen.wait
+
+def by_name(Popen=None):
+    if Popen is None:
+        from .subprocess import Popen
+    Popen().wait()    # -> pets/subprocess.py#Popen, pets/subprocess.py#Popen.wait
+-- pets/versions.py --
+import sys
+
+if sys.platform == "win32":
+    def clear(): pass
+else:
+    def clear(): pass
+    clear()    # -> clear~2
+
+def beep(): pass
+def beep(): pass
+
+def redraw():
+    beep()    # -> beep~2
+    clear()    # -> clear, clear~2
+-- pets/screen.py --
+from pets.versions import beep, clear
+
+def show():
+    beep()    # -> beep~2
+    clear()    # -> clear, clear~2
+-- scripts/helper.py --
+def help_me(): pass
+-- scripts/run.py --
+import helper
+helper.help_me()    # -> help_me
