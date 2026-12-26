@@ -30,6 +30,7 @@
  *   implicitSelf     whether a bare name can be a member of the enclosing class
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
+ *   sharesVariables  whether other files see variables of the file that are no definitions
  */
 import { part } from "./nodes.js";
 import { Terms } from "./terms.js";

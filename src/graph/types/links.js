@@ -23,6 +23,7 @@ class Repository {
         this.byFullName = new Map();
         this.partsOf = new Map();
         this.methodsOf = new Map();
+        this.variables = new Map();
         for (const record of records) {
             this.files.set(record.file, {
                 ...record.types, path: record.file, language: TYPE_LANGUAGES[record.lang],
@@ -38,6 +39,7 @@ class Repository {
             for (const [generic, methods] of Object.entries(file.methods ?? {})) {
                 for (const [suffix, of] of methods) pushMap(this.methodsOf, generic, { node: this.node(`${file.path}#${suffix}`), file, of });
             }
+            for (const name of file.language.sharesVariables ? Object.keys(file.defs[""]?.fields ?? {}) : []) pushMap(this.variables, name, file);
         }
     }
 
@@ -207,6 +209,12 @@ class Repository {
         return null;
     }
 
+    /** A variable of another file that is no definition. */
+    variable(evaluator, file, name) {
+        const from = this.variables.get(name)?.find(({ path }) => this.sees(file, path));
+        return from ? evaluator.field(from, "", name) : null;
+    }
+
     /** A package of the repository, whose names are those that any of its files sees. */
     package(name) {
         const dir = this.options.packageDirs?.get(name);
@@ -214,10 +222,33 @@ class Repository {
         return file ? { space: "", file } : OUTSIDE;
     }
 
+    /**
+     * The files that can run in one environment with a file, for a language whose `source("setup.R")` runs another file in
+     * place: those that lead to it, and all that these run.
+     */
+    runWith(path) {
+        this.environments ??= new Map();
+        this.runs ??= this.readRuns();
+        const follow = (paths, next) => { const seen = new Set(paths); for (const one of seen) for (const other of next.get(one) ?? []) seen.add(other); return seen; };
+        if (!this.environments.has(path)) this.environments.set(path, follow(follow([path], this.runs.from), this.runs.to));
+        return this.environments.get(path);
+    }
+
+    readRuns() {
+        const runs = { from: new Map(), to: new Map() };
+        for (const file of this.files.values()) {
+            for (const [op, specifier] of (file.stars ?? []).map((star) => file.terms[star])) {
+                const target = op === "module" ? this.target(file, specifier) : null;
+                if (target) { pushMap(runs.to, file.path, target.path); pushMap(runs.from, target.path, file.path); }
+            }
+        }
+        return runs;
+    }
+
     /** What a name stands for that its file does not define. */
     free(evaluator, file, name, isType, namespace) {
         if (file.language.visibleSpaces) {
-            return this.fromSpaces(file, name, isType, namespace) ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) ? { space: name, file } : outside(name));
+            return this.fromSpaces(file, name, isType, namespace) ?? this.variable(evaluator, file, name) ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) ? { space: name, file } : outside(name));
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);
