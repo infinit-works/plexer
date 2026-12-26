@@ -13,8 +13,13 @@ const TEXTS = [...LISTS, "StringProtocol"];
 const NUMBERS = ["Numeric", "SignedNumeric", "Comparable", "Strideable"];
 const FRACTIONS = [...NUMBERS, "FloatingPoint", "BinaryFloatingPoint"];
 const OUTSIDE_TYPES = {
-    Bool: [], Array: LISTS, Set: LISTS, Dictionary: LISTS, String: TEXTS, Substring: TEXTS,
-    Int: [...NUMBERS, "BinaryInteger", "FixedWidthInteger", "SignedInteger"], Double: FRACTIONS, CGFloat: FRACTIONS,
+    Bool: [], Sequence: [], Collection: ["Sequence"], Array: LISTS, Set: LISTS, Dictionary: LISTS, String: TEXTS, Substring: TEXTS,
+    Int: [...NUMBERS, "BinaryInteger", "FixedWidthInteger", "SignedInteger"], Double: FRACTIONS, CGFloat: ["Double", ...FRACTIONS],
+};
+/** A type with one of these parents can be written as a literal of another one. */
+const LITERAL_PARENTS = {
+    ExpressibleByStringLiteral: ["String"], ExpressibleByStringInterpolation: ["String"], ExpressibleByIntegerLiteral: ["Int"], ExpressibleByFloatLiteral: ["Double", "Int"],
+    ExpressibleByBooleanLiteral: ["Bool"], ExpressibleByArrayLiteral: ["Array"], OptionSet: ["Array"], ExpressibleByDictionaryLiteral: ["Dictionary"],
 };
 const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });
 const each = (names, result) => Object.fromEntries(names.map((name) => [name, result]));
@@ -63,6 +68,11 @@ function argumentsOf(call) {
     const own = named(suffixOf(call)).flatMap((part) => (part.type === "value_arguments" ? part.namedChildren.filter(({ type }) => type === "value_argument") : part.type === "lambda_literal" ? [part] : []));
     return call.parent.type === "call_expression" && isContinued(call.parent) ? [...own, ...argumentsOf(call.parent)] : own;
 }
+/** The start of a chain: `.free` in `.free.renamed("a")`. */
+function rootOf(node) {
+    while (/^(?:navigation|call)_expression$/.test(node?.type)) node = node.namedChildren[0];
+    return node;
+}
 const valueOf = (argument) => (argument.type === "lambda_literal" ? argument : field(argument, "value"));
 
 function labelOf(argument) {
@@ -73,18 +83,20 @@ function labelOf(argument) {
 
 const wholeCall = (call) => (isContinued(call) ? call.namedChildren[0] : call);
 const calleeTerm = (call, t) => (isEach(call) ? t.named("each", call.scope, call.startIndex) : t.of(call.namedChildren[0]));
-const given = (call, callee, t) => t.given(callee, argumentsOf(call).map((argument) => t.of(valueOf(argument))), argumentsOf(call).map(labelOf));
-
-/** Whether the type of an expression follows from its place, as for a closure or `.free`. */
-function isOpen(node) {
-    while (/^(?:navigation|call)_expression$/.test(node?.type)) node = node.namedChildren[0];
-    return node?.type === "lambda_literal" || (node?.type === "prefix_expression" && isShorthand(node));
+/** What is passed. `\.name` can be a function, and `.free` can be of any type that has it. */
+function passed(node, t) {
+    const root = rootOf(node), isKeyPath = root?.type === "key_path_expression";
+    return root?.type === "prefix_expression" && isShorthand(root) ? t.shorthand(field(root, "target").text) : isKeyPath ? t.function([], t.of(node)) : t.of(node);
 }
+const given = (call, callee, t) => t.given(callee, argumentsOf(call).map((argument) => passed(valueOf(argument), t)), argumentsOf(call).map(labelOf));
+
+/** The same without what follows from the place of a function. */
+const withoutPlace = (node, t) => (/^(?:lambda_literal|key_path_expression)$/.test(rootOf(node)?.type) ? t.function([], null) : passed(node, t));
 
 /** What a call means without the arguments whose type depends on that. */
 function calledFor(call, t) {
     const all = argumentsOf(call);
-    return t.given(calleeTerm(call, t), all.map((argument) => (isOpen(valueOf(argument)) ? null : t.of(valueOf(argument)))), all.map(labelOf));
+    return t.given(calleeTerm(call, t), all.map((argument) => withoutPlace(valueOf(argument), t)), all.map(labelOf));
 }
 
 /** `items.reduce(Total()) { … }` gives what it starts with, also to its closure. */
@@ -265,7 +277,8 @@ export const swift = {
     extension: "module",
     indexer: "subscript",
     choosesByTypes: true,
-    outsideTypes: OUTSIDE_TYPES,
+    hasExactTypes: true,
+    outsideTypes: { ...OUTSIDE_TYPES, ...LITERAL_PARENTS },
     outsideMembers: OUTSIDE_MEMBERS,
 
     declare: {
@@ -314,7 +327,9 @@ export const swift = {
             const { children } = node.parent, after = children[children.indexOf(node) + 1]?.type, name = node.namedChildren.findLast(({ type }) => type === "simple_identifier");
             const label = node.parent.type === "subscript_declaration" ? "_" : node.namedChildren[0].text, isRest = after === "..." || node.children.at(-1).type === "...";
             declare.label(node.namedChildren[0]);
-            declare.parameter(name, (t) => (isRest ? t.with(t.literal("Array"), [t.of(typeOf(node))]) : t.type(typeOf(node))), { isRest, isOptional: after === "=", label: isRest ? `${label}...` : label });
+            const type = typeOf(node), isAuto = /@autoclosure\b/.test(node.text); // A call gives what this function returns.
+            if (isAuto) declare.variable(name, (t) => t.type(type), { isTyped: true });
+            declare.parameter(isAuto ? null : name, (t) => (isRest ? t.with(t.literal("Array"), [t.of(type)]) : t.type(isAuto ? typeOf(type) : type)), { isRest, isOptional: after === "=", label: isRest ? `${label}...` : label });
         },
         lambda_parameter(node, declare) {
             const closure = declare.scope.node, position = node.parent.namedChildren.indexOf(node), type = typeOf(node);
@@ -348,7 +363,7 @@ export const swift = {
     },
 
     terms: {
-        ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name)])),
+        ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name, true)])),
         simple_identifier(node, t) {
             if (/^\$\d+$/.test(node.text)) return closureParameter(node.scope.closest(({ kind }) => kind === "function")?.node, Number(node.text.slice(1)), t);
             if (isProjected(node.text)) return t.named(node.text.slice(1), node.scope, node.startIndex);
@@ -394,12 +409,12 @@ export const swift = {
             const values = argumentsOf(node).map(valueOf), result = t.call(given(node, of, t), values.length);
             if (isReduce(node)) return t.first([result, t.of(values[0])]);
             const isMap = callee.type === "navigation_expression" && MAPS.has(nameOfSuffix(callee)) && values.length === 1;
-            return isMap ? t.mapped(result, values[0].type === "navigation_expression" ? t.of(values[0]) : t.call(t.of(values[0]))) : result;
+            return isMap ? t.mapped(result, t.call(passed(values[0], t))) : result;
         },
         constructor_expression: (node, t) => t.call(given(node, t.of(node.namedChildren[0]), t), argumentsOf(node).length),
         lambda_literal: (node, t) => t.signature(node.opens),
-        array_literal: (node, t) => t.with(t.literal("Array"), node.namedChildren.slice(0, 1).map((item) => t.of(item))),
-        dictionary_literal: (node, t) => t.with(t.literal("Dictionary"), node.namedChildren.slice(0, 2).map((item) => t.of(item))),
+        array_literal: (node, t) => t.with(t.literal("Array", true), node.namedChildren.slice(0, 1).map((item) => t.of(item))),
+        dictionary_literal: (node, t) => t.with(t.literal("Dictionary", true), node.namedChildren.slice(0, 2).map((item) => t.of(item))),
         tuple_expression(node, t) {
             const values = node.namedChildren.filter(({ fieldName }) => fieldName === "value");
             return values.length === 1 ? t.of(values[0]) : t.tuple(values.map((value) => t.of(value)));

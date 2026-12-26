@@ -12,6 +12,7 @@
  *   ["package", name]           a package of the repository, by the name in its manifest
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
  *   ["literal", type, isConstant]   a value from outside the repository, such as a string. A constant can be of another type: `1` is a Long too.
+ *   ["shorthand", name]         a member of the type that its place asks for, such as `.free` in Swift
  *   ["get", of, name]           a member
  *   ["call", of, count]         the result of a call with that many arguments
  *   ["given", of, [args], [labels]]   what a call means by its arguments. They can choose one of several functions and decide its
@@ -66,6 +67,7 @@ export class Terms {
     methods(name, of) { return this.add(of === undefined ? ["methods", name] : ["methods", name, of]); }
     package(name) { return this.add(["package", name]); }
     literal(type, isConstant) { return this.add(type ? ["literal", type, ...(isConstant ? [1] : [])] : ["literal"]); }
+    shorthand(name) { return this.add(["shorthand", name]); }
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
     given(of, args, labels) { return args.some((arg) => arg != null) || labels?.length ? this.step("given", of, args, ...(labels ? [labels] : [])) : of; }

@@ -1,0 +1,70 @@
+-- Loader.swift --
+import Foundation
+
+protocol Place {}
+protocol Job {}
+extension String: Place {}    // -> Place
+extension Array: Job where Element == Step {}    // -> Job, Step
+struct Step: Job {    // -> Job
+    static let home = Step()    // -> Step
+    var count = 0
+}
+enum Speed: Sendable { case slow, fast }
+struct Tag: ExpressibleByStringLiteral { init(stringLiteral value: String) {} }
+
+final class Loader {
+    func open(_ place: any Place, speed: Int = 0, tries: Int = 0) {}    // -> Place
+    func open(_ job: any Job, again: Bool = true) {}    // -> Job
+    func load(_ place: any Place) {}    // -> Place
+    func load(_ step: Step) {}    // -> Step
+    func play(_ speed: Speed) {}    // -> Speed
+    func play(_ step: Step) {}    // -> Step
+    func mark(_ tag: Tag, size: Double) {}    // -> Tag
+    func mark(_ count: Int, size: CGFloat) {}
+    func only(_ step: Step) {}    // -> Step
+}
+final class Guarded<Value> {
+    func write<Result>(_ change: (inout Value) -> Result) {}
+    func write(_ value: Value) {}
+    func read<Result>(_ use: (Value) -> Result) -> Result { fatalError() }
+}
+final class Cell: Guarded<Step> {}    // -> Guarded, Step
+
+func open(loader: Loader, text: String, step: Step, steps: [Step], url: URL) {    // -> Loader, Step
+    loader.open(text)    // -> Loader.open
+    loader.open("a")    // -> Loader.open
+    loader.open(step)    // -> Loader.open~2
+    loader.open(steps)    // -> Loader.open~2
+    loader.open(url)    // -> Loader.open, Loader.open~2
+}
+func choose(loader: Loader, width: CGFloat, height: Double) {    // -> Loader
+    loader.load(.home)    // -> Loader.load~2, Step.home
+    loader.play(.fast)    // -> Loader.play
+    loader.play(.home)    // -> Loader.play~2, Step.home
+    loader.mark("a", size: 1)    // -> Loader.mark
+    loader.mark(1, size: height)    // -> Loader.mark~2
+    loader.mark("a", size: width)    // -> Loader.mark
+}
+func write(state: Guarded<Step>, cell: Cell, change: (inout Step) -> Void) {    // -> Cell, Guarded, Step
+    state.write { $0.count += 1 }    // -> Guarded.write, Step.count
+    state.write { step in step.count += 1 }    // -> Guarded.write, Step.count
+    state.write(change)    // -> Guarded.write
+    state.write(Step())    // -> Guarded.write~2, Step
+    state.write(.home)    // -> Guarded.write~2, Step.home
+    cell.write { $0.count += 1 }    // -> Guarded.write, Step.count
+    cell.write(.init())    // -> Guarded.write~2, Step
+}
+
+final class Done {
+    init(_ name: String, count: Int = 1, step: Step? = nil, then: ((Step) -> Void)? = nil) {}    // -> Step
+    init(_ step: Step, speed: Speed) {}    // -> Speed, Step
+}
+struct Pair { var first = Speed.slow; var second: Step? }    // -> Speed, Step
+func finish(_ name: String, count: Int = 1, step: Step? = nil) {}    // -> Step
+func finish() {
+    _ = Done("a", step: .home)    // -> Done, Step.home
+    _ = Done("a") { print($0.count) }    // -> Done, Step.count
+    _ = Done(.home, speed: .fast)    // -> Done, Step.home
+    _ = Pair(second: .home)    // -> Pair, Step.home
+    finish("a", step: .home)    // -> Step.home, finish
+}

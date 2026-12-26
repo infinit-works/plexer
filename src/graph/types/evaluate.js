@@ -134,13 +134,14 @@ export class Evaluator {
             case "package": return this.index.package(a);
             case "param": return { param: a, bound: of(b) };
             case "literal": return a ? { isOutside: true, name: a, ...(b ? { isConstant: true } : {}) } : OUTSIDE;
+            case "shorthand": return { shorthand: a };
             case "get": return each(a, (value) => this.sized(file, this.memberFor(file, value, b)));
             case "call": return each(a, (value) => this.result(value, b));
             case "given": {
                 const [inner, all, count, isType] = file.terms[a], give = (value) => this.adding(value, { given: { file, args: b, labels: c } });
                 return inner === "first" && !isType ? this.firstOf(all.map((term) => each(term, give)), count) : each(a, give);
             }
-            case "mapped": return each(a, (value) => (value?.isOutside ? { isOutside: true, name: "Array", args: [of(b)] } : value));
+            case "mapped": return each(a, (value) => (value?.isOutside ? { isOutside: true, name: value.from?.name && "Array", args: [of(b)] } : value));
             case "new": return each(a, (value) => (b ? this.exactly(value) : this.instance(value)));
             case "item": return each(a, (value) => this.item(value, file));
             case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
@@ -353,7 +354,7 @@ export class Evaluator {
 
     /** What a type parameter stands for when `value` is passed where the type `asked` is asked for. */
     matching(param, asked, value, depth = 0) {
-        if (!asked || !value || depth > MAX_NESTING) return null;
+        if (!asked || !value || value.shorthand || depth > MAX_NESTING) return null;
         if (asked.param !== undefined) return asked.param === param ? reshaped(this.instance({ ...value, isItself: false }), { pointers: -asked.pointers }) : null;
         if (asked.signature) return this.matching(param, this.evaluate(asked.file, asked.signature.result), this.result(value), depth + 1);
         if (!this.hasParameter(asked)) return null;
@@ -372,10 +373,10 @@ export class Evaluator {
         const type = this.unaliased(value);
         const found = type?.node && this.inherited(type, (owner) => {
             const [node] = this.choice.fitting(this.withHome(owner.node.name).get(owner.node) ?? [], { owner, given }, given.labels.length) ?? [];
-            return node && { node, owner };
+            return node && { node, owner, given, overloads: [node] };
         });
         const facts = type?.node ? this.facts(type.node) : null;
-        return found || (facts?.initializer === undefined ? type : { ...this.evaluate(facts.file, facts.initializer), owner: type });
+        return found || (facts?.initializer === undefined ? type : { ...this.evaluate(facts.file, facts.initializer), owner: type, given });
     }
 
     /** The types of a value, from its own to those of its distant parents. */
@@ -391,6 +392,7 @@ export class Evaluator {
                 types.push(type);
                 if (type.node) queue.push(...this.parents(type.node).map((parent) => this.substitute(parent, { owner: type })));
                 else if (type.isPassedOn) queue.push(...type.args.toReversed().map((arg) => (arg?.isOutside ? passedOn(arg) : arg)));
+                else queue.push(...this.index.conformances(type).flatMap(({ node }) => this.parents(node)));
             }
         }
         return types;
@@ -481,7 +483,7 @@ export class Evaluator {
         const { outsideMembers, outsideTypes, hasExactTypes } = file?.language ?? {}, result = own(outsideMembers, name)?.(held);
         if (result) return { ...reshaped(result.node ? this.instance(result) : result, { isConst: held.isConst }), isResult: true, from: held };
         if (!outsideMembers || !outsideTypes) return passedOn(held);
-        if (hasExactTypes) return passedOn({ isOutside: true, args: held.args, from: held.args ? held : { isOutside: true, args: [outsideMembers.get(held)] } });
+        if (hasExactTypes) return passedOn({ isOutside: true, args: held.args, from: held.args ? held : { isOutside: true, args: [outsideMembers.get?.(held)] } });
         // Most members of a string give a string, but a member of a `UIView` can be anything.
         return passedOn(!own(outsideTypes, held.name) ? { ...held, name: undefined } : held.isPassedOn ? held : { ...held, from: held });
     }
