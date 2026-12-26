@@ -1,37 +1,21 @@
 /** Checks `test/fixtures/uses`: every line links to the definitions that its comment names, and to nothing else. */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { extractAnyFile, warmGrammarsFor } from "../../src/graph/extract-any.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
+import { damaged, randomNumbers, readProjects } from "../helpers/uses.js";
 
-const FIXTURES = fileURLToPath(new URL("../fixtures/uses/", import.meta.url));
 const USES = new Set(["calls", "references", "extends", "implements"]);
-const EXPECTED = /\s*(?:\/\/|#|--|%|;|\/\*|<!--)\s*->\s*(.*?)\s*(?:\*\/|-->)?$/;
 const roots = [];
 
 after(() => {
     closeSqliteStores();
     for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
-
-/** Files after `-- path --` lines, and what each of their lines uses. */
-function readProject(text) {
-    const files = new Map(), expected = new Map();
-    for (const part of text.split(/^-- (?=\S+ --$)/m).slice(1)) {
-        const [head, ...lines] = part.split("\n"), path = head.slice(0, -" --".length);
-        files.set(path, lines.map((line, i) => {
-            const [comment, targets] = EXPECTED.exec(line) ?? [];
-            if (targets) expected.set(`${path}:${i + 1}`, targets.split(/,\s*/));
-            return comment ? line.slice(0, -comment.length) : line;
-        }).join("\n"));
-    }
-    return { files, expected };
-}
 
 async function usesByLine(files) {
     const root = mkdtempSync(join(tmpdir(), "plexer-uses-"));
@@ -56,9 +40,8 @@ async function usesByLine(files) {
     return uses;
 }
 
-for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))) {
-    test(`${basename(file, ".txt")}: every line links to what it uses`, async () => {
-        const { files, expected } = readProject(readFileSync(join(FIXTURES, file), "utf8"));
+for (const { name, files, expected } of readProjects()) {
+    test(`${name}: every line links to what it uses`, async () => {
         const uses = await usesByLine(files), wrong = [];
         for (const at of new Set([...expected.keys(), ...uses.keys()])) {
             const found = [...uses.get(at) ?? []], listed = expected.get(at) ?? [];
@@ -71,22 +54,10 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))
     });
 }
 
-/** The text with some words removed, repeated or cut off, as in the middle of an edit. */
-function damaged(text, random) {
-    for (let step = 1 + random(4); step--;) {
-        const words = [...text.matchAll(/\w+|[^\w\s]/g)];
-        if (!words.length) return text;
-        const [a, b] = [words[random(words.length)], words[random(words.length)]].sort((x, y) => x.index - y.index), end = a.index + a[0].length;
-        text = [text.slice(0, a.index) + text.slice(end), text.slice(0, a.index) + text.slice(Math.min(b.index, a.index + 200)), text.slice(0, end), `${text.slice(0, a.index)}${b[0]} ${text.slice(a.index)}`][random(4)];
-    }
-    return text;
-}
-
 test("a file in the middle of an edit is still read, in every language", async () => {
-    const files = readdirSync(FIXTURES).filter((name) => name.endsWith(".txt")).flatMap((file) => [...readProject(readFileSync(join(FIXTURES, file), "utf8")).files]);
+    const files = readProjects().flatMap(({ files }) => [...files]);
     await warmGrammarsFor(files.map(([path]) => path));
-    let state = 1;
-    const random = (below) => (state = (state * 48271) % 2147483647) % below; // The same every time.
+    const random = randomNumbers(1);
     for (const [path, text] of files) {
         const lines = text.split("\n");
         for (let round = 0; round < 25; round++) {

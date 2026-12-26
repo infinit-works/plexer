@@ -8,6 +8,7 @@ import { assertCacheTarget } from "../util/cache-target.js";
 import { CACHE_DIR, contextDirFor, ensureGitignored, ensureSearchable, wiringPath } from "../context/node-file.js";
 import { peekGraphCache, registerExternalNodesLookup, registerGraphCacheClearer, registerGraphLoadedHook } from "../context/graph-store.js";
 import { contentHash } from "../util/id.js";
+import { lap } from "../util/lap.js";
 import { compareUtf16, isDependencyPath, pathUnderPrefix, relPosix } from "../util/paths.js";
 import { acquireLockIn, patchStats, readJson, releaseLockIn, resolveGitExcludePath } from "../util/state.js";
 import { readWalkConfig } from "./walk-config.js";
@@ -692,6 +693,7 @@ function runResolutionBuild(ctx) {
     const { outDir, exportWiring, discoveredScopes, root, goModules, tsConfigs, packageConfigs, ecoManifests, configBundle, artifactBundle, manifestMounts } = ctx;
     const walked = ctx.walked ?? ctx.ensureWalked().walked;
     const { codeNodes, rawEdges, entries, fpEntries } = gatherExtraction(ctx);
+    lap("read facts of unchanged files");
     stampDependencyNodes(codeNodes, manifestMounts);
     const finalScopes = applyMinSubstanceGuard(discoveredScopes, codeNodes);
     const sameScopes = finalScopes.length === ctx.scopes.length && finalScopes.every((s, i) => s.prefix === ctx.scopes[i].prefix);
@@ -704,6 +706,7 @@ function runResolutionBuild(ctx) {
         dependencyPrefixes: manifestMounts?.dependencyPrefixes, ...ecoManifests,
     };
     const codeEdges = resolveEdges(codeNodes, rawEdges, { ...ctx.resolveOptions, repoFileSet: artifactBundle?.repoFileSet, adapters: artifactBundle?.adapters }).sort(edgeOrder);
+    lap("link code");
 
     // Reuse decoded source while scanning links. Files outside that scan's size
     // limit or beyond the buffer allowance still stream into SQLite directly.
@@ -724,11 +727,13 @@ function runResolutionBuild(ctx) {
         repoDirSet: artifactBundle.repoDirSet, adapters: artifactBundle.adapters,
         existingEdges: codeEdges, onCodeFileRead, outDir,
     });
+    lap("link docs, settings and routes");
     const nodes = art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
     const edges = art.edges.length > 0 ? dedupeAndSortEdges(codeEdges, art.edges) : codeEdges;
     const nodeCount = nodes.length, edgeCount = edges.length;
     const graph = { meta: buildGraphMeta(nodeCount, edgeCount, ctx, finalScopes, finalConfigHash, buildManifestMountsMeta(manifestMounts)), nodes, edges };
     const nextGraphVersion = persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingles);
+    lap("write index");
     finalizeBuildPostCommit(ctx, {
         graph, checkpoint: !ctx.graphOnly, cleanLegacy: !ctx.isIncremental, shrinkDb: true,
         nextGraphVersion, nodes, fpEntries,
@@ -901,6 +906,7 @@ export async function buildGraph(dir, opts = {}) {
         if (!opts.graphOnly) ensureGitignored(root, outDir);
 
         const sqliteStore = openSqliteStore(outDir, { create: true }), dbMeta = readBuildDbMeta(sqliteStore);
+        lap("find files, open index");
         const known = opts.reuse === false ? null : readKnownFiles(sqliteStore), isIncremental = known !== null;
         const { isLuau, key: luauKey } = luauMode(walkCfg.manifestMounts), pre = {};
         const extraction = await extractSourceFiles(files, known, {
@@ -915,12 +921,14 @@ export async function buildGraph(dir, opts = {}) {
                 Object.assign(pre, readAllManifestInputs(root, walked));
             },
         });
+        lap("extract changed files");
         const { errors, clean, statUpdates } = extraction, paths = new Set(files.map(({ rel }) => rel));
         errors.push(...walker.leftOut.map(([abs, message]) => `${relPosix(root, abs)}: ${message}`));
         const dirtyPaths = new Set(Object.keys(extraction.entries)), deletedPaths = [...known?.keys() ?? []].filter((path) => !paths.has(path));
         const prior = isIncremental ? loadPriorGraphSummary(outDir, sqliteStore, dbMeta) : null;
         const sortedLanguages = [...new Set(files.map(({ rel }) => languageLabelOf(rel)).filter(Boolean))].sort(compareUtf16);
         const env = resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
+        lap("read settings and docs");
         const artifactsDirty = dbMeta.artifactsHash !== env.artifactBundle.artifactsDigest;
         const isCodeUnchanged = isIncremental && dirtyPaths.size === 0 && deletedPaths.length === 0 && dbMeta.searchReady && prior !== null && prior.meta?.config_hash === env.configHash;
         const buildCtx = {
@@ -932,6 +940,7 @@ export async function buildGraph(dir, opts = {}) {
         };
         const built = selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty);
         const { cardsWritten, byKind, byRelation } = await finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguages);
+        lap("finish");
         return {
             contextDir: outDir, graphPath: built.graphPath, cards: cardsWritten, files: files.length,
             parsed: dirtyPaths.size - extraction.shared, reused: clean.size + extraction.shared, seededFrom: seed.from, nodes: built.nodeCount ?? built.nodes.length,

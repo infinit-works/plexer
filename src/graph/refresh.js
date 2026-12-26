@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { lap } from "../util/lap.js";
 import { plural } from "../util/spans.js";
 import { CACHE_DIR, contextDirFor, envTruthy, wiringPath } from "../context/node-file.js";
 import { sqliteHasGraph } from "../storage/sqlite-store.js";
@@ -114,6 +115,7 @@ async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts)
         }
         const fp = readFingerprint(outDir);
         const { buildGraph } = await loadBuildMod();
+        lap("load the build code");
         const needWalked = !(activeDrift?._configsUnchanged && activeDrift?._docsUnchanged && activeDrift?._artifactsUnchanged && activeDrift?._noFileAddRemove);
         await buildGraph(dir, {
             contextDir: opts.contextDir, graphOnly: true, skipAggregateCounts: true,
@@ -139,6 +141,7 @@ async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts)
  */
 export async function ensureFreshGraph(root, opts = {}) {
     if (opts.disabled || envTruthy("PLEXER_NO_REFRESH")) return CLEAN;
+    lap("start");
     try {
         const dir = resolve(root), outDir = contextDirFor(dir, opts.contextDir);
         const offload = typeof opts.coldBuild === "function" && !opts.contextDir;
@@ -162,6 +165,7 @@ export async function ensureFreshGraph(root, opts = {}) {
         }
         const seedNote = seededFrom ? `copied the graph from the main checkout (${seededFrom})` : undefined;
         const drift = (opts.probeDrift ?? probeDrift)(dir, outDir);
+        lap("find changes");
         if (drift && isClean(drift)) return seedNote ? { refreshed: false, note: seedNote } : CLEAN;
         if (drift === null && offload) {
             // A caller that already waited for a running refresh wants the current graph.
