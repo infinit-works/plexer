@@ -277,3 +277,12 @@ public class Labels<K> {
         return key.getClass().getName() + value.getClass().getName();
     }
 }
+-- src/main/java/com/acme/keep/Keeper.java --
+package com.acme.keep;
+
+interface Keeps { void keep(int id); }
+class KeeperBase { public void keep(int id) {} }
+class Keeper extends KeeperBase implements Keeps {}    // -> KeeperBase, Keeps
+class Keepers {
+    void run(Keeps keeper) { keeper.keep(1); }    // -> KeeperBase.keep, Keeps, Keeps.keep
+}

@@ -52,6 +52,12 @@ export class Subtypes {
         return Boolean(this.evaluator.inherited(receiver, (type) => this.repository.parts(type.node).some((part) => isVirtual(this.evaluator.facts(part) ?? {})) || undefined));
     }
 
+    /** What a class has for an interface from its base class: `class Books : Store, IStore {}`. */
+    fromBase(type, name) {
+        const owner = this.evaluator.definitionOf(type, name)?.owner;
+        return owner && owner.node.kind !== "interface" ? this.evaluator.membersOf(owner, name, true) : [];
+    }
+
     /** The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call means. */
     overrides(value, overloads, count, caller) {
         if (!this.isOpen(value)) return [];
@@ -63,7 +69,8 @@ export class Subtypes {
                 if (seen.has(child)) continue;
                 seen.add(child);
                 queue.push(child);
-                const methods = this.evaluator.membersOf({ node: child, isInstance: !this.evaluator.isStatic(member) }, member.name, true).filter(canReplace);
+                const type = { node: child, isInstance: !this.evaluator.isStatic(member) }, own = this.evaluator.membersOf(type, member.name, true);
+                const methods = (own.length || receiver.node.kind !== "interface" ? own : this.fromBase(type, member.name)).filter(canReplace);
                 const replacing = choosesByTypes ? overloads.flatMap((one) => this.evaluator.choice.withParametersOf(one, methods))
                     : methods.filter((method) => count === undefined || this.evaluator.choice.accepts(method, count, given));
                 for (const method of replacing) if (method !== member) targets.add(method);
