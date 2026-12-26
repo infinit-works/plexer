@@ -74,6 +74,7 @@ export class Evaluator {
         this.homes = new Map();
         this.outsides = new Map();
         this.known = new Map();
+        this.factsOf = new Map();
     }
 
     /** The value of a use, or null when it is unknown or too deep to follow. */
@@ -233,8 +234,12 @@ export class Evaluator {
 
     /** What is known about a definition: `{ file, type, params, parents, … }`, with the terms of its own file. */
     facts(node) {
-        const file = this.index.file(node.path);
-        return file ? { file, ...own(file.defs, node.id.slice(node.path.length + 1)) } : null;
+        let facts = this.factsOf.get(node);
+        if (facts === undefined) {
+            const file = this.index.file(node.path);
+            this.factsOf.set(node, facts = file ? { file, ...own(file.defs, node.id.slice(node.path.length + 1)) } : null);
+        }
+        return facts;
     }
 
     hasParameter({ args }, depth = 0) {
