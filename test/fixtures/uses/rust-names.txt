@@ -1,0 +1,81 @@
+-- Cargo.toml --
+[package]
+name = "names"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+pub mod ast;
+pub mod parse;
+pub mod user;
+pub mod view;
+
+pub mod prelude {
+    pub use crate::user::{top_level, User};
+    pub use crate::parse::*;
+}
+-- src/ast.rs --
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+impl Span {
+    pub fn start(&self) -> usize { self.start }
+    pub fn end(&self) -> usize { self.end }
+    pub fn len(&self) -> usize { self.end - self.start }
+    pub fn size(&self) -> usize { self.end() - self.start() }    // -> Span.end, Span.start
+    pub fn close(&mut self) { self.end = 3; }
+}
+
+pub struct Item(pub Span);    // -> Span
+impl Item {
+    pub fn span(&self) -> &Span { &self.0 }    // -> Span
+}
+
+pub fn walk(_: &Span) {}    // -> Span
+-- src/parse.rs --
+use crate::ast::{self, Item};
+
+pub trait Parser {
+    fn next(&mut self) -> Option<usize>;
+    fn all(&mut self) { self.next(); }    // -> Digits.next, Parser.next
+}
+impl Parser for Box<dyn Parser> {    // -> ? Parser
+    fn next(&mut self) -> Option<usize> { (**self).next() }    // -> Digits.next, Parser.next
+}
+impl<P: Parser> Parser for &mut P {    // -> Parser
+    fn next(&mut self) -> Option<usize> { (**self).next() }    // -> Digits.next, Parser.next
+}
+
+pub struct Digits;
+impl Parser for Digits {    // -> Parser
+    fn next(&mut self) -> Option<usize> { None }
+}
+
+pub fn digits() -> impl Parser { Digits }    // -> Digits, Parser
+
+pub fn run(ast: &ast::Span) -> usize {    // -> Span, ast
+    digits().next();    // -> Digits.next, Parser.next, digits
+    ast::walk(ast);    // -> walk, ast
+    ast.len()    // -> Span.len
+}
+
+pub fn sizes<I: IntoIterator<Item = usize>>(all: I) -> usize { all.into_iter().sum() }
+pub fn spans<I: Iterator<Item = Item>>(all: I) -> usize { all.map(|item| item.span().len()).sum() }    // -> Item, Item.span, Span.len
+-- src/user.rs --
+pub struct User {
+    pub save: fn(&User) -> usize,
+}
+impl User {
+    pub fn hi(&self) {}
+    pub fn save(&self) -> usize { (self.save)(self) }
+}
+pub fn top_level() {}
+-- src/view.rs --
+use crate::prelude::*;
+
+pub fn show(user: &User) {    // -> User
+    user.hi();    // -> User.hi
+    user.save();    // -> User.save
+    top_level();    // -> top_level
+    digits().all();    // -> Parser.all, digits
+}

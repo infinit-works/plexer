@@ -615,8 +615,10 @@ export class Evaluator {
 
     /** The class of a method that is written outside its class. */
     home(method) {
-        const type = this.homeType(method);
-        return (type?.param === undefined ? type : type.bound)?.node ?? null;
+        const type = this.homeType(method), node = (type?.param === undefined ? type : type.bound)?.node ?? null;
+        // A second `area` of the trait `Shape` is that of `impl Shape for Box<dyn Shape>`, so of the box and not of each shape.
+        const isOfHolder = node?.kind === "interface" && !type.isSelf && !this.facts(method).takesReceiver && this.index.node(`${node.id}.${method.name}`);
+        return isOfHolder ? null : node;
     }
 
     homeType(method) {
