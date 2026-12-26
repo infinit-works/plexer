@@ -1,6 +1,6 @@
 import { extname } from "node:path";
-import { languageOf } from "./languages.js";
-import { genericLangOf, loadWasmLanguage, parseWasm } from "./generic.js";
+import { genericLangOf, languageOf } from "./languages.js";
+import { loadGrammar, parseWasm } from "./grammars.js";
 import { normalizeLuauForParse } from "./luau/normalize.js";
 
 const WARMED_LANGS = new Map();
@@ -76,7 +76,7 @@ export async function warmAstGuardGrammars(filePaths = []) {
     if (!needed.length) return;
     await Promise.all(needed.map(async (w) => {
         try {
-            const lang = await loadWasmLanguage(w);
+            const lang = await loadGrammar(w);
             if (lang) { WARMED_LANGS.set(w, lang); WARM_ERRORS.delete(w); }
         } catch (err) {
             WARM_ERRORS.set(w, err instanceof Error ? err.message : String(err));

@@ -1,7 +1,3 @@
-; Rust tags — standard tree-sitter tags convention (@definition.<kind> + @name + @reference.call).
-; Vendored for plexer's generic breadth tier. Predicates like (#strip! ...) are
-; sanitized out at load time by generic.js.
-
 (function_item (identifier) @name) @definition.function
 
 (function_signature_item (identifier) @name) @definition.function
@@ -23,19 +19,3 @@
 (const_item (identifier) @name) @definition.constant
 
 (static_item (identifier) @name) @definition.constant
-
-; associated functions / methods inside impl blocks are function_item too,
-; already captured above; call sites below:
-
-(call_expression
-  function: [
-    (identifier) @name
-    (field_expression field: (field_identifier) @name)
-    (scoped_identifier name: (identifier) @name)
-  ]) @reference.call
-
-(macro_invocation
-  macro: [
-    (identifier) @name
-    (scoped_identifier name: (identifier) @name)
-  ]) @reference.call

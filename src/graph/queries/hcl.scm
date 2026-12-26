@@ -1,9 +1,9 @@
-; Terraform / HCL tags
-; resource / data / module / variable / output / locals handled with type+label extras in generic.js where needed;
-; keep structural captures here for calls and attribute references.
-(function_call
-  (identifier) @name) @reference.call
+; Blocks are defined in `generic.js`, because a query can't join their labels.
+
+(function_call (identifier) @name) @reference.call
 
 (expression
-  (variable_expr (identifier) @name)
-  (get_attr)) @reference.class
+  (variable_expr (identifier) @ignore)
+  .
+  (get_attr (identifier) @name)
+  (#any-of? @ignore "var" "local" "module")) @reference.class

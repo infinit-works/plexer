@@ -1,7 +1,7 @@
 import { contentHash } from "../../util/id.js";
 import { enclosingDef } from "../extract/ast.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
-import { parseSyntax } from "../syntax-tree.js";
+import { parsePlain } from "../grammars.js";
 import {
     evalInstancePath, evalLuauCallPath, extractAccessChain, extractLuauAssignmentVars, extractParamNames, extractRequireSpec,
     extractStringLiteral, instancePathToSpec, isInsideNestedFunction, isInsideRequireCall,
@@ -463,7 +463,7 @@ function finalizeLuauRawEdges(luauCtx) {
     }
 }
 
-export function extractLuau(rel, rawSource, entry, tsMod) {
+export function extractLuau(rel, rawSource, entry) {
     const lines = rawSource.split("\n");
     const fileNode = {
         id: rel, name: rel.split("/").pop() ?? rel, kind: "file", path: rel, span: `L1-L${Math.max(1, lines.length)}`,
@@ -471,9 +471,9 @@ export function extractLuau(rel, rawSource, entry, tsMod) {
         summary_state: "pending", summary: null, crux: null,
     };
     const nodes = [fileNode], rawEdges = [];
-    if (!entry || !tsMod) return { nodes, rawEdges };
+    if (!entry) return { nodes, rawEdges };
     const masked = maskLuauProtectedSpans(rawSource), typeofReqs = extractTypeofRequires(masked.text, masked.saved, masked.re), failure = {};
-    const root = parseSyntax(tsMod, entry.language, normalizeLuauForParse(rawSource, masked), { query: entry.query, failure });
+    const root = parsePlain(entry.language, normalizeLuauForParse(rawSource, masked), { query: entry.query, failure });
     if (!root) return { nodes, rawEdges, ...(failure.timeoutMs ? { warning: formatParseTimeoutWarning(rel, failure.timeoutMs) } : {}) };
     const luauCtx = buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, root);
     extractLuauQueryDefs(luauCtx, root);
@@ -483,7 +483,7 @@ export function extractLuau(rel, rawSource, entry, tsMod) {
     for (const tr of typeofReqs) {
         let spec = tr.spec;
         if (!spec && tr.argExpr) {
-            const call = parseSyntax(tsMod, entry.language, `return require(${tr.argExpr})`)?.namedChild(0)?.namedChild(0)?.namedChild(0);
+            const call = parsePlain(entry.language, `return require(${tr.argExpr})`)?.namedChild(0)?.namedChild(0)?.namedChild(0);
             spec = call ? extractRequireSpec(call, luauCtx.instancePaths, luauCtx.isBarrelTarget) : null;
         }
         if (!spec) continue;

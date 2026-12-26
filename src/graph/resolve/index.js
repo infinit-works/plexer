@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { isCompoundIdentifierName } from "../../util/id.js";
 import { isTestPath, pushMap, toPosixPath } from "../../util/paths.js";
 import { familyOf } from "../languages.js";
-import { BREADTH_IMPORT_EXT, buildImportedFilesClosure, C_EXT, isLuauModeEdge, SWIFT_EXT } from "./imports.js";
+import { BREADTH_IMPORT_EXT, buildImportedFilesClosure, C_EXT, isLuauModeEdge, packageOf, SWIFT_EXT } from "./imports.js";
 
 export { lookupPerFileNodes } from "./imports.js";
 
@@ -99,7 +99,7 @@ export function detectRawEdgeLanguages(rawEdges) {
 function indexFileNode(n, resIdx, edgeLangs) {
     const p = fastPosix(n.path);
     if (n.luauMode || p.endsWith(".luau") || p.endsWith(".lua")) resIdx.hasLuaNode = true;
-    if (p.endsWith(".go")) pushMap(resIdx.goFilesByDir, posix.dirname(p), n.id);
+    if (packageOf(p) !== p) pushMap(resIdx.filesByPackage, packageOf(p), n.id);
     if (edgeLangs.hasJava && (p.endsWith(".java") || p.endsWith(".kt") || p.endsWith(".kts"))) indexPathSuffixes(resIdx.javaFilesBySuffix, n.id);
     if (edgeLangs.hasC && C_EXT.test(p)) {
         indexPathSuffixes(resIdx.cFilesBySuffix, n.id);
@@ -153,7 +153,7 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
     const sortedScopes = [...new Set(normScopes.filter(Boolean))].sort((a, b) => b.length - a.length);
     const resIdx = {
         byId: new Map(), globalName: new Map(), perFileName: new Map(), ownerMethod: new Map(),
-        callableBySuffix: new Map(), goFilesByDir: new Map(), javaFilesBySuffix: new Map(), cFilesBySuffix: new Map(),
+        callableBySuffix: new Map(), filesByPackage: new Map(), javaFilesBySuffix: new Map(), cFilesBySuffix: new Map(),
         cIncludeDirSet: new Set(opts.cIncludeDirs ?? []), cIncludeDirs: [],
         rustCrateRoots: [...(opts.cargoCrateRoots ?? [])], rustCrateRootFiles: new Set(opts.cargoCrateRootFiles ?? []),
         phpFilesBySuffix: new Map(), breadthFilesBySuffix: new Map(), filesByDir: new Map(), defaultExportsByFile: new Map(),
@@ -168,7 +168,7 @@ export function buildResolutionIndex(nodes, rawEdges, opts, edgeLangs = detectRa
         if (n.kind === "file") { resIdx.fileIds.push(n.id); indexFileNode(n, resIdx, edgeLangs); continue; }
         indexSymbolNode(n, resIdx);
     }
-    for (const files of resIdx.goFilesByDir.values()) {
+    for (const files of resIdx.filesByPackage.values()) {
         files.sort((a, b) => (a.endsWith("_test.go") ? 1 : 0) - (b.endsWith("_test.go") ? 1 : 0) || (a < b ? -1 : a > b ? 1 : 0));
     }
     if (resIdx.cIncludeDirSet.size) resIdx.cIncludeDirs = [...resIdx.cIncludeDirSet].sort();

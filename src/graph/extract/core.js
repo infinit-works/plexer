@@ -7,7 +7,7 @@ import { extractLeadingSummary } from "./ast.js";
 import { MAX_AST_DEPTH } from "./lang-helpers.js";
 import { isExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
-import { loadWasmLanguage, parsePlain } from "../generic.js";
+import { loadGrammar, parsePlain } from "../grammars.js";
 import { rewrite } from "../rewrites.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
@@ -19,7 +19,7 @@ export async function warmDepthGrammars(langs = EXTENSIONS.map((e) => e.grammar)
     const need = [...new Set(langs)].filter((lang) => lang && !DEPTH_GRAMMARS.has(lang));
     if (!need.length) return;
     await Promise.all(need.map(async (lang) => {
-        const language = await loadWasmLanguage(lang);
+        const language = await loadGrammar(lang);
         if (language) DEPTH_GRAMMARS.set(lang, language);
     }));
 }

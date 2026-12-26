@@ -3,7 +3,6 @@ import { describe, it, test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BREADTH_UNQUOTE, collectBreadthDesc, CONTAINER_DEF_KINDS, enclosingContainerDef, firstBreadthDesc, pushHeritageEdge } from "../../src/graph/breadth/shared.js";
 import { exprContainsRequire, extractAccessChain, extractParamNames, extractStringLiteral, findChunkReturnedFunctionParam, findReturnedTableName, isChunkReturnedFunction, isInitLuau, isInsideChunkReturnedFunction, isInsideNestedFunction, isInsideRequireCall, isLuauAstTypeContext, nodeLine, tableWrapperArg0, unwrapExpr, unwrapFunctionDef, unwrapTableConstructor } from "../../src/graph/luau/ast-utils.js";
 import { lruMapSet } from "../../src/util/fs.js";
 import { isSpanCovered, normalizeRelFile } from "../../src/util/spans.js";
@@ -13,7 +12,6 @@ import { contextDirFor } from "../../src/util/paths.js";
 
 /**
  * Focused unit tests for core hub modules and shared utilities:
- *  - src/graph/breadth/shared.js
  *  - src/graph/luau/ast-utils.js
  *  - src/util/fs.js (lruMapSet) & src/util/spans.js helpers
  */
@@ -60,51 +58,6 @@ function mkNode(type, opts = {}) {
     }
     return node;
 }
-
-describe("src/graph/breadth/shared.js", () => {
-    it("unquotes literals and traverses breadth AST descriptors with stopAt pruning", () => {
-        assert.equal(BREADTH_UNQUOTE('" hello "'), "hello");
-        assert.equal(BREADTH_UNQUOTE("`pkg/mod`"), "pkg/mod");
-        assert.equal(BREADTH_UNQUOTE("'single'"), "single");
-
-        const innerSkipId = mkNode("identifier", { text: "skipped" });
-        const nestedFn = mkNode("function_declaration", { namedChildren: [innerSkipId] });
-        const keepId = mkNode("identifier", { text: "kept" });
-        const root = mkNode("block", { namedChildren: [keepId, nestedFn] });
-
-        assert.equal(firstBreadthDesc(root, "identifier"), keepId);
-        assert.equal(firstBreadthDesc(root, "missing_type"), null);
-        assert.equal(firstBreadthDesc(null, "identifier"), null);
-
-        const all = collectBreadthDesc(root, "identifier");
-        assert.deepEqual(all.map((n) => n.text), ["kept", "skipped"]);
-
-        const pruned = collectBreadthDesc(root, "identifier", [], new Set(["function_declaration"]));
-        assert.deepEqual(pruned.map((n) => n.text), ["kept"]);
-    });
-
-    it("resolves narrowest enclosingContainerDef, and records heritage edges", () => {
-        assert.ok(CONTAINER_DEF_KINDS.has("class"));
-        const defs = [
-            { id: "src/a.ts#Outer", kind: "class", startIndex: 0, endIndex: 200 },
-            { id: "src/a.ts#Outer.Inner", kind: "struct", startIndex: 40, endIndex: 120 },
-            { id: "src/a.ts#fn", kind: "function", startIndex: 50, endIndex: 100 },
-        ];
-        assert.equal(enclosingContainerDef(defs, 80)?.id, "src/a.ts#Outer.Inner");
-        assert.equal(enclosingContainerDef(defs, 150)?.id, "src/a.ts#Outer");
-        assert.equal(enclosingContainerDef(defs, 250), null);
-
-        const rawEdges = [];
-        const heritageNode = mkNode("type_identifier", { startIndex: 80, startPosition: { row: 9, column: 2 } });
-        pushHeritageEdge(defs, rawEdges, "src/a.ts", heritageNode, "extends", " BaseClass ");
-        pushHeritageEdge(defs, rawEdges, "src/a.ts", heritageNode, "implements", "   ");
-        pushHeritageEdge(defs, rawEdges, "src/a.ts", mkNode("type_identifier", { startIndex: 300, startPosition: { row: 20, column: 0 } }), "implements", "IFoo");
-        assert.deepEqual(rawEdges, [
-            { source: "src/a.ts#Outer.Inner", relation: "extends", file: "src/a.ts", name: "BaseClass", line: 10 },
-            { source: "src/a.ts", relation: "implements", file: "src/a.ts", name: "IFoo", line: 21 },
-        ]);
-    });
-});
 
 describe("src/graph/luau/ast-utils.js", () => {
     it("identifies init modules, nodeLine, unwrapExpr, and access chains", () => {

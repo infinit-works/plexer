@@ -104,7 +104,7 @@ function resolveQualified(owner, name, file, resIdx) {
 }
 
 function resolveReferenceEdge(e, resIdx, emit, rawSites) {
-    const kinds = ["class", "interface", "struct", "enum", "type", "module", "function"];
+    const kinds = ["class", "interface", "struct", "enum", "type", "module", "function", "variable"];
     const hit = resolveName(e.name, e.file, kinds, resIdx);
     if (hit && hit.id !== e.source) emit(e.source, hit.id, "references", hit.confidence, false, rawSites);
 }

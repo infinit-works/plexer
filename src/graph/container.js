@@ -1,7 +1,7 @@
 import { contentHash } from "../util/id.js";
 import { extractFile, warmDepthGrammars } from "./extract.js";
 import { astLine, withSite } from "./extract/core.js";
-import { loadWasmLanguage, parsePlain } from "./generic.js";
+import { loadGrammar, parsePlain } from "./grammars.js";
 import { USE } from "./types/collect.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { CONTAINER_LANGS, containerExtensions, containerLangOf } from "./languages.js";
@@ -21,7 +21,7 @@ export async function warmContainerGrammars(langNames) {
         const row = CONTAINER_LANGS.find((l) => l.name === name);
         if (!row) continue;
         await warmDepthGrammars(row.warmInner ?? [row.inner]);
-        const language = await loadWasmLanguage(row.wasm);
+        const language = await loadGrammar(row.wasm);
         if (language) loaded.set(name, language);
     }
 }

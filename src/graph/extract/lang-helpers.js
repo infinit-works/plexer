@@ -35,6 +35,24 @@ export function walkAst(node, visit, depth = 0) {
     for (let i = 0; i < count; i++) walkAst(node.namedChild(i), visit, depth + 1);
 }
 
+/** The first node of a type in a tree, the tree itself included. */
+export function findDescendant(node, type) {
+    if (!node || node.type === type) return node ?? null;
+    for (const child of node.namedChildren) {
+        const found = findDescendant(child, type);
+        if (found) return found;
+    }
+    return null;
+}
+
+export function descendants(node, type) {
+    const found = [];
+    walkAst(node, (one) => { if (one.type === type) found.push(one); });
+    return found;
+}
+
+export const unquote = (text) => text.replace(/^["'`]|["'`]$/g, "").trim();
+
 export function collectImports(root, types, onNode) {
     const out = new Map();
     const match = Array.isArray(types) ? (t) => types.includes(t) : (t) => t === types;

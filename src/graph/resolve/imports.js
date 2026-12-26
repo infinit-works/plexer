@@ -40,22 +40,23 @@ export function lookupPerFileNodes(perFileName, file, name) {
     return Array.isArray(entry) ? entry.filter((n) => n.name === name) : entry.get(name) ?? [];
 }
 
-/** The files whose definitions a file can know: those it imports, what they import and re-export, and its own Go package. */
+/** Files that see each other without an import: a Go package, by its folder, and a Terraform module. Otherwise a file is on its own. */
+export const packageOf = (file) => (file.endsWith(".go") ? posix.dirname(fastPosix(file)) : file.endsWith(".tf") ? `${posix.dirname(fastPosix(file))}/*.tf` : file);
+
+/** The files whose definitions a file can know: those it imports, what they import and re-export, and its own package. */
 export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua) {
-    const { byId, goFilesByDir, reexportsByFile } = resIdx, imports = new Map(), known = new Map();
-    // All files of a Go package see the same files.
-    const unitOf = (file) => (file.endsWith(".go") ? posix.dirname(fastPosix(file)) : file);
-    const filesOf = (file) => (file.endsWith(".go") ? goFilesByDir.get(unitOf(file)).filter((one) => !one.endsWith("_test.go")) : [file]);
-    for (const files of goFilesByDir.values()) imports.set(unitOf(files[0]), new Set(filesOf(files[0])));
+    const { byId, filesByPackage, reexportsByFile } = resIdx, imports = new Map(), known = new Map();
+    const filesOf = (file) => filesByPackage.get(packageOf(file))?.filter((one) => !one.endsWith("_test.go")) ?? [file];
+    for (const files of filesByPackage.values()) imports.set(packageOf(files[0]), new Set(filesOf(files[0])));
     for (const e of rawEdges) {
         if (e.relation !== "imports" || !e.specifier || !e.file || (hasLua && isLuauModeEdge(e, byId))) continue;
         const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod, e.isRustInclude);
-        if (byId.has(target)) for (const file of filesOf(target)) ensureMapSet(imports, unitOf(e.file)).add(file);
+        if (byId.has(target)) for (const file of filesOf(target)) ensureMapSet(imports, packageOf(e.file)).add(file);
     }
     for (const [unit, direct] of imports) {
         const all = new Set(direct);
         let from = [...direct];
-        for (const file of direct) for (const next of imports.get(unitOf(file)) ?? []) all.add(next);
+        for (const file of direct) for (const next of imports.get(packageOf(file)) ?? []) all.add(next);
         for (let hops = 0; hops < MAX_BARREL_HOPS && from.length; hops++) {
             const next = from.flatMap((file) => (reexportsByFile.get(file) ?? []).map((e) => resolveImportTargetForFile(e.specifier, file, resIdx, opts)));
             from = [...new Set(next)].filter((file) => byId.has(file) && (!hops || !all.has(file)));
@@ -63,7 +64,7 @@ export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua) {
         }
         known.set(unit, all);
     }
-    return { get: (file) => known.get(unitOf(file)) };
+    return { get: (file) => known.get(packageOf(file)) };
 }
 
 export function resolveImportTargetForFile(spec, file, resIdx, opts, isRustMod = false, isRustInclude = false) {
@@ -82,7 +83,7 @@ export function resolveImportTargetForFile(spec, file, resIdx, opts, isRustMod =
 }
 
 function dispatchLanguageImportTarget(spec, file, resIdx, opts, isRustMod, isRustInclude) {
-    if (resIdx.hasGoModules && file.endsWith(".go")) return resolveGoImport(spec, opts.goModules, resIdx.goFilesByDir);
+    if (resIdx.hasGoModules && file.endsWith(".go")) return resolveGoImport(spec, opts.goModules, resIdx.filesByPackage);
     if (file.endsWith(".java") || file.endsWith(".kt") || file.endsWith(".kts")) return resolveJavaImport(spec, resIdx.javaFilesBySuffix);
     if (C_EXT.test(file)) return resolveCInclude(spec, file, resIdx.byId, resIdx.cFilesBySuffix, resIdx.cIncludeDirs);
     if (file.endsWith(".rs")) {

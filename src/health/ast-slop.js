@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { loadWasmLanguage, parseWasm } from "../graph/generic.js";
+import { loadGrammar, parseWasm } from "../graph/grammars.js";
 import { normalizeLuauForParse } from "../graph/luau/normalize.js";
 import { getWarmedWasmGrammar, wasmGrammarForFile } from "../graph/ast-guard.js";
 import {
@@ -50,7 +50,7 @@ export async function warmHealthGrammars(filePathsOrLangs = []) {
     }
     if (needed.size === 0) return;
     await Promise.all([...needed].map(async (w) => {
-        try { const lang = await loadWasmLanguage(w); if (lang) WARMED_HEALTH_LANGS.set(w, lang); } catch { /* unavailable */ }
+        try { const lang = await loadGrammar(w); if (lang) WARMED_HEALTH_LANGS.set(w, lang); } catch { /* unavailable */ }
     }));
 }
 

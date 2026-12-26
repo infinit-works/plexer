@@ -272,3 +272,14 @@ test("rust: a path with a leading `::` starts at a crate", async () => {
     };
     assert.deepEqual(await calls(files, "app/src/lib.rs#run"), ["Page.go", "save"]);
 });
+
+test("terraform: `var`, `local` and `module` are linked to what they name, from the resource around them", async () => {
+    const root = project({
+        "main.tf": "module \"net\" { source = \"./net\" }\nresource \"aws_vm\" \"web\" {\n  region = var.region\n  size = local.size\n  net = module.net.id\n  init = file(\"${path.module}/init.sh\")\n}\n",
+        "vars.tf": "variable \"region\" {}\nlocals {\n  size = 1\n}\n", "init.sh": "echo\n",
+    });
+    await buildGraph(root);
+    const { edges } = readGraphFromSqlite(join(root, "plexer")).graph, web = edges.filter((e) => e.source.includes("aws_vm") && e.relation === "references");
+    assert.deepEqual(web.map((e) => e.target).sort(), ["main.tf#net", "vars.tf#region", "vars.tf#size"]);
+    assert.ok(edges.some((e) => e.source === "main.tf" && e.target === "init.sh"));
+});
