@@ -642,7 +642,7 @@ class Collector extends Terms {
 
     /** The call of an expression, or null when something else happens with it. */
     callOf(node) {
-        const { sends, carriers = {}, calls } = this.language, isPart = (table) => part(node.parent, table[node.parent?.type]) === node;
+        const { sends, carriers = {}, calls } = this.language, isPart = (table) => { const key = table[node.parent?.type]; return key !== undefined && part(node.parent, key) === node; };
         if (sends?.[node.type]) return node;
         while (isPart(carriers)) node = node.parent;
         return isPart(calls) ? node.parent : null;
