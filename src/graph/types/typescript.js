@@ -273,13 +273,10 @@ export const typescript = {
         extends_clause: parents(),
         extends_type_clause: parents(),
         implements_clause: parents(USE.IMPLEMENTS),
-        public_field_definition(node, declare) {
-            const type = field(node, "type"), value = field(node, "value");
-            declare.field(field(node, "name").text, given(node, type, value), { isTyped: Boolean(type) });
-        },
-        property_signature(node, declare) {
-            if (node.parent.type === "interface_body") declare.field(unquoted(field(node, "name").text), (t) => t.type(field(node, "type")));
-        },
+        public_field_definition: (node, declare) =>
+            declare.field(field(node, "name").text, given(node, field(node, "type"), field(node, "value")), { isTyped: Boolean(field(node, "type")) }),
+        property_signature: (node, declare) =>
+            node.parent.type === "interface_body" && declare.field(unquoted(field(node, "name").text), (t) => t.type(field(node, "type"))),
         call_signature(node, declare) { if (node.parent.type === "interface_body") declare.signature(node.parent.scope, (t) => t.signature(node.opens)); },
         type_alias_declaration: (node, declare) => declare.alias((t) => t.of(field(node, "value"))),
         assignment_expression(node, declare) {
@@ -353,8 +350,8 @@ export const typescript = {
             return t.any([operator === "&&" ? null : t.of(field(node, "left")), t.of(field(node, "right"))]);
         },
         subscript_expression(node, t) {
-            const index = field(node, "index");
-            return index.type === "string" ? t.get(t.of(field(node, "object")), unquoted(index.text)) : t.item(t.of(field(node, "object")));
+            const of = t.of(field(node, "object")), index = field(node, "index");
+            return index.type === "string" ? t.get(of, unquoted(index.text)) : t.item(of);
         },
         call_expression(node, t) {
             const specifier = loadedModule(node), of = field(node, "function");

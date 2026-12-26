@@ -209,12 +209,12 @@ class Declare {
      * With `isInitial`, only the code that creates an instance sees it, and with `end` only the code before that position.
      * With `isAlias`, it is a definition of another file, as an import gives it, and with `suffix` one of this file.
      */
-    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, isData = false, isInitial = false, isAlias = false, after = null, end, suffix = this.collector.definitions.byName.get(name) } = {}) {
+    variable(name, value = UNKNOWN, { after, suffix = this.collector.definitions.byName.get(name), ...options } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scopeOf(name.text);
-        const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
-        scope.bind(name.text, { node: name, start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
+        const start = options.isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
+        scope.bind(name.text, { node: name, start, value, scope, suffix, ...options });
     }
 
     /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it, up to `end`. */
@@ -646,7 +646,7 @@ class Collector extends Terms {
         }
         if (!later.size) return this.any(known);
         const term = this.add(["any", known, [...later].map((one) => one.start)]);
-        this.later.set(term, () => [...known, ...[...later].map((one) => this.bound(one))].filter(isSome));
+        this.later.set(term, () => ["any", [...known, ...[...later].map((one) => this.bound(one))].filter(isSome)]);
         return term;
     }
 
@@ -700,10 +700,12 @@ class Collector extends Terms {
         return suffix === undefined ? node.opens?.kind === "function" ? this.signature(node.opens) : null : this.def(suffix);
     }
 
-    /** `least` is the number of arguments that it needs, as for a lambda with an `it` that nobody has to mention. */
+    /** `least` is the number of arguments it needs, as for a lambda that can leave out `it`. A result that depends on the function comes later. */
     signature(scope) {
-        const params = this.params(scope), least = scope.required ?? 0;
-        return this.function(params, this.result(scope), this.language.choosesByTypes && least < params.length ? { least } : undefined);
+        const params = this.params(scope), least = scope.required ?? 0, more = this.language.choosesByTypes && least < params.length ? [{ least }] : [];
+        const term = this.add(["function", params, `${scope.node.startIndex}`, ...more]);
+        this.later.set(term, () => ["function", params, this.result(scope), ...more]);
+        return term;
     }
 
     params(scope) { return this.askAll(scope.params); }
@@ -908,7 +910,7 @@ function collectTypes(root, collector) {
     for (const { generic, suffix, of } of collector.implementing) (methods[generic] ??= []).push([suffix, collector.ask(of, collector)]);
     for (const [, parent, line, relation] of parents) if (relation) (uses[""] ??= []).unshift(line, relation, parent);
     const [stars, globalStars, shared] = ["stars", "globalStars", "shared"].map((key) => collector.askAll(collector[key]).filter(isSome));
-    for (const [term, values] of collector.later) collector.list[term] = ["any", values()];
+    for (const [term, read] of collector.later) collector.list[term] = read();
     const some = {
         parents: parents.map((one) => one.slice(0, 2)), stars, globalStars, shared, methods,
         names: collector.names, includes: [...collector.includes],

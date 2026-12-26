@@ -157,3 +157,15 @@ two.zero();    // -> Other.zero, Plain.zero, two
 import { open, changed } from "./state.mjs";
 open.zero();    // -> Plain.zero, open
 changed.zero();    // -> Other.zero, Plain.zero, changed
+-- lib/module.js --
+const { Plain } = require("./plain");
+(function () {
+    const tools = function () {
+        return {
+            each(all, run) { all.map((one) => run(one)); },
+            pick: (o) => o || tools.make(),    // -> make
+            make() { return new Plain(); },    // -> Plain
+        };
+    }();
+    function run() { tools.pick().zero(); }    // -> Plain.zero
+})();
