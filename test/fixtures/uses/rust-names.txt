@@ -4,10 +4,16 @@ name = "names"
 version = "0.1.0"
 edition = "2021"
 -- src/lib.rs --
+pub mod agent;
 pub mod ast;
 pub mod parse;
+pub mod price;
 pub mod user;
 pub mod view;
+
+use agent::Agent;
+pub fn agent() -> Agent { Agent }    // -> Agent
+pub fn hire() { agent().run(); agent::fire(agent()); }    // -> agent~2, Agent.run, agent, fire
 
 pub mod prelude {
     pub use crate::user::{top_level, User};
@@ -78,4 +84,21 @@ pub fn show(user: &User) {    // -> User
     user.save();    // -> User.save
     top_level();    // -> top_level
     digits().all();    // -> Parser.all, digits
+}
+-- src/agent.rs --
+pub struct Agent;
+impl Agent { pub fn run(&self) { crate::agent().run() } }    // -> agent~2, Agent.run
+pub fn fire(_: Agent) {}    // -> Agent
+-- src/price.rs --
+use crate::user::{self, *};
+use crate::{prelude::{*}, agent};
+pub struct Tax;
+impl Tax { pub fn add(&self) {} }
+
+pub fn total(t: Tax, u: User) { t.add(); own(); u.hi(); top_level(); user::top_level(); digits(); agent().run() }    // -> Tax, User, Tax.add, own, User.hi, top_level, user, digits, agent~2, Agent.run
+fn own() {}
+
+mod tests {
+    use super::{super::*, own, Tax};
+    fn all(t: Tax) { own(); t.add(); agent::fire(agent()) }    // -> Tax, own, Tax.add, agent, fire, agent~2
 }

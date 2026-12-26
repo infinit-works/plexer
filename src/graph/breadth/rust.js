@@ -1,24 +1,9 @@
 /** The files that a Rust file names: `use`, `mod` and `include!`. */
 import { descendants, findDescendant, MAX_AST_DEPTH } from "../extract/lang-helpers.js";
-import { modulePath } from "../types/rust.js";
-import { field, named } from "../types/nodes.js";
+import { modulePath, pathsIn } from "../types/rust.js";
+import { field } from "../types/nodes.js";
 
 const STANDARD_CRATES = new Set(["std", "core", "alloc", "proc_macro", "test"]);
-
-const stepsOf = (path) => (path ? path.text.split("::").map((step) => step.trim()).filter(Boolean) : []);
-
-/** The paths in `a::{self, b as c, d::*}`: the steps, the name that it gets, and whether it stands for all names. */
-function pathsIn(node, prefix = [], as = null) {
-    switch (node?.type) {
-        case "scoped_use_list": return named(field(node, "list")).flatMap((one) => pathsIn(one, [...prefix, ...stepsOf(field(node, "path"))]));
-        case "use_list": return node.namedChildren.flatMap((one) => pathsIn(one, prefix));
-        case "use_as_clause": return pathsIn(field(node, "path"), prefix, field(node, "alias").text);
-        case "use_wildcard": return [{ steps: [...prefix, ...stepsOf(node.namedChildren[0])], star: true }];
-        case "self": return [{ steps: prefix, as }];
-        case "scoped_identifier": case "identifier": case "crate": case "super": return [{ steps: [...prefix, ...stepsOf(node)], as }];
-        default: return [];
-    }
-}
 
 /** The path in `include!("gen.rs")`. */
 function includedPath(node) {

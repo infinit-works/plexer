@@ -641,8 +641,9 @@ class Repository {
         seen.add(step);
         if (module) return evaluator.field(file, module, name) ?? this.fromStars(evaluator, file, name, seen, module);
         if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen);
-        const node = this.variants(this.node(key)).find((one) => !evaluator.facts(one).isInner), versions = node && evaluator.facts(node).versions; // Ids leave out the modules inside a file.
-        if (node?.kind === "module") return { node, called: () => evaluator.field(file, "", name) };
+        const all = this.variants(this.node(key)).filter((one) => !evaluator.facts(one).isInner), ofKind = (kind) => all.find((one) => one.kind === kind); // Ids leave out the modules inside a file.
+        const node = ofKind("module") ?? all[0], versions = node && evaluator.facts(node).versions;
+        if (node?.kind === "module") return { node, called: () => (ofKind("function") ? { node: ofKind("function") } : evaluator.field(file, "", name)) };
         if (node) return versions ? evaluator.anyOf(versions.map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) }))) : { node };
         const variable = evaluator.field(file, "", name), [added] = file.language.facadeOf ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path) : [];
         if (variable || added) return variable ?? { node: added.node };

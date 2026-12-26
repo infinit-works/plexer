@@ -90,11 +90,10 @@ function typesIn(tree) {
 
 const moduleScope = (scope) => scope.closest((s) => s.kind === "module");
 
-/** What `super::super` names: a module of this file, or the file around it. */
-function outerModule(node, t) {
-    const steps = node.text.split("::").length;
-    let scope = moduleScope(node.scope), outside = 0;
-    for (let i = 0; i < steps; i++) {
+/** What `super` names so many `steps` further out: a module of this file, or the file around it. */
+function outerModule(scope, steps, t) {
+    let outside = 0;
+    for (scope = moduleScope(scope); steps > 0; steps--) {
         if (scope.parent) scope = moduleScope(scope.parent);
         else outside++;
     }
@@ -104,43 +103,38 @@ function outerModule(node, t) {
 const isOuter = (node) => /^(?:super::)*super$/.test(node.text);
 
 /** `name` in a path. Without a path, as in `::serde`, it is a crate. */
-const within = (path, name, t, valueOf = (node) => t.of(node)) => (path ? t.get(valueOf(path, t), name) : t.module(name));
+const within = (path, name, t) => (path ? t.get(t.of(path), name) : t.module(name));
 
-/** The start of the path in a `use`. It never means the name that the same `use` declares. */
-function pathInUse(node, t) {
-    if (node.type === "scoped_identifier" && !isOuter(node)) return within(field(node, "path"), field(node, "name").text, t, pathInUse);
-    if (node.type !== "identifier") return t.of(node);
-    const known = t.lookup(node.text, node.scope, node.startIndex);
-    return known && known.use !== useOf(node) ? t.bound(known) : t.module(rust.rootModule(node.text) ?? node.text);
+const stepsOf = (path) => (path ? path.text.split("::").map((step) => step.trim()).filter(Boolean) : []);
+
+/** The paths in `a::{self, b as c, d::*}`: the steps, the name that it gets, and whether it stands for all names. */
+export function pathsIn(node, prefix = [], as = null) {
+    switch (node?.type) {
+        case "scoped_use_list": return named(field(node, "list")).flatMap((one) => pathsIn(one, [...prefix, ...stepsOf(field(node, "path"))]));
+        case "use_list": return node.namedChildren.flatMap((one) => pathsIn(one, prefix));
+        case "use_as_clause": return pathsIn(field(node, "path"), prefix, field(node, "alias").text);
+        case "use_wildcard": return [{ steps: [...prefix, ...stepsOf(node.namedChildren[0])], star: true }];
+        case "self": return [{ steps: prefix, as }];
+        case "scoped_identifier": case "identifier": case "crate": case "super": return [{ steps: [...prefix, ...stepsOf(node)], as }];
+        default: return [];
+    }
 }
 
-function useOf(node) {
-    while (node.type !== "use_declaration") node = node.parent;
-    return node;
+/** What a path in a `use` names. Its start never means the name that the same `use` declares. */
+function pathInUse(steps, use, t) {
+    const { scope } = use, names = steps.filter((step) => !/^(?:crate|self|super)$/.test(step)), [first] = names;
+    const from = (start, rest = names) => rest.reduce((of, name) => t.get(of, name), start);
+    if (steps[0] === "crate") return from(t.module("crate"));
+    if (steps[0] !== first) return from(outerModule(scope, steps.filter((step) => step === "super").length, t));
+    const known = t.lookup(first, scope, use.startIndex, { isType: names.length > 1 });
+    return from(known && known.use !== use ? t.bound(known) : t.module(rust.rootModule(first) ?? first), names.slice(1));
 }
 
-/** Declares the names of a `use`. `prefix` is the path in front of a list. */
-function declareUse(node, prefix, declare) {
-    const { scope } = declare, path = (part) => (t) => {
-        for (let below = part; below; below = field(below, "path")) below.scope = scope;
-        if (!prefix) return pathInUse(part, t);
-        const steps = part.text.split("::");
-        return steps.reduce((of, name) => (name === "self" ? of : t.get(of, name)), prefix(t));
-    };
-    const bind = (name, value) => {
-        if (name && name !== "_") scope.bind(name, { start: 0, scope, value, use: useOf(node), isAlias: true });
-    };
-    switch (node.type) {
-        case "scoped_use_list": {
-            const of = field(node, "path");
-            for (const part of named(field(node, "list"))) declareUse(part, of ? path(of) : prefix, declare);
-            break;
-        }
-        case "use_list": for (const part of named(node)) declareUse(part, prefix, declare); break;
-        case "use_as_clause": bind(field(node, "alias").text, path(field(node, "path"))); break;
-        case "use_wildcard": declare.star(path(node.namedChildren[0])); break;
-        case "self": bind(field(node.parent.parent, "path")?.text.split("::").at(-1), prefix ?? (() => null)); break;
-        case "identifier": case "scoped_identifier": bind(node.text.split("::").at(-1), path(node));
+function declareUse(use, declare) {
+    for (const { steps, as, star } of pathsIn(field(use, "argument"))) {
+        const { scope } = declare, name = as ?? steps.at(-1), value = (t) => pathInUse(steps, use, t);
+        if (star) declare.star(value);
+        else if (name !== "_") scope.bind(name, { start: 0, scope, value, use, isAlias: true });
     }
 }
 
@@ -234,7 +228,7 @@ export const rust = {
     macroName: (name) => (name.endsWith(MACRO_MARK) ? name.slice(0, -1) : null),
 
     declare: {
-        use_declaration: (node, declare) => declareUse(field(node, "argument"), null, declare),
+        use_declaration: declareUse,
         extern_crate_declaration(node, declare) {
             const { scope } = declare, name = field(node, "name").text;
             scope.bind((field(node, "alias") ?? field(node, "name")).text, { start: 0, scope, isAlias: true, value: (t) => t.name(name) });
@@ -331,10 +325,10 @@ export const rust = {
         ...["tuple_type", "tuple_expression"].map((type) => [type, (node, t) => t.tuple(node.namedChildren.map((part) => t.of(part)))]),
     ].concat(Object.entries({
         crate: (_node, t) => t.module("crate"),
-        super: outerModule,
-        self: (node, t) => (node.parent.type === "field_expression" || node.fieldName !== "path" ? t.self(node.scope) : t.def(moduleScope(node.scope).suffix)),
+        super: (node, t) => outerModule(node.scope, 1, t),
+        self: (node, t) => (node.parent.type === "field_expression" || node.fieldName !== "path" ? t.self(node.scope) : outerModule(node.scope, 0, t)),
         field_expression: (node, t) => t.get(t.of(field(node, "value")), t.callOf(node) ? field(node, "field").text : fieldName(field(node, "field"))),
-        scoped_identifier: (node, t) => (isOuter(node) ? outerModule(node, t) : within(field(node, "path"), field(node, "name").text, t)),
+        scoped_identifier: (node, t) => (isOuter(node) ? outerModule(node.scope, node.text.split("::").length, t) : within(field(node, "path"), field(node, "name").text, t)),
         generic_type(node, t) {
             const type = field(node, "type"), args = named(field(node, "type_arguments")).filter((c) => c.type !== "lifetime");
             if (WRAPPERS.test(type.text)) return t.of(args[0]);

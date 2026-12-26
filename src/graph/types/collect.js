@@ -156,6 +156,9 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
         // In `def add(dogs: list[dogs.Dog])`, the type is from the module `dogs`.
         if (sharesNames && scope.kind === "function" && position < scope.bodyStart) bindings = bindings?.filter((b) => b.isTypeParameter);
         if (isOutOfSight) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias);
+        // In Rust, a module and a function can have the same name.
+        const fitting = isModuleTree ? bindings?.filter(({ kind }) => (isType ? /^(?:class|module)$/.test(kind) : kind !== "module")) : null;
+        if (fitting?.length) bindings = fitting;
         if (bindings?.length) {
             const known = bindings.findLast(holds);
             if (known) return known;
@@ -445,7 +448,7 @@ class Collector extends Terms {
         scope.isPart = Boolean(typeof language.hasParts === "function" ? language.hasParts(node) : language.hasParts && kind === "class");
         if (name) {
             this.declared.add(name);
-            if (language.names.has(name.type) && !(language.headers && outer.isSpace)) outer.bind(name.text, { start: language.definesInOrder ? node.endIndex : 0, isDefinition: true, isClass: kind === "class", block: language.sourceOf?.(node.parent) === node ? node.parent.parent : node.parent, suffix, scope: outer, value: (t) => (kind === "function" ? t.signature(scope) : null) });
+            if (language.names.has(name.type) && !(language.headers && outer.isSpace)) outer.bind(name.text, { start: language.definesInOrder ? node.endIndex : 0, isDefinition: true, kind, block: language.sourceOf?.(node.parent) === node ? node.parent.parent : node.parent, suffix, scope: outer, value: (t) => (kind === "function" ? t.signature(scope) : null) });
             else if (outer.kind === "class") (outer.fieldNames ??= new Set()).add(name.text);
         }
         return scope;
@@ -590,17 +593,15 @@ class Collector extends Terms {
      * one, and code in such a branch means its own. In one block, the last one counts.
      */
     versions(name, { names, node }, position) {
-        const all = names.get(name)?.filter((b) => b.isDefinition && !b.isClass && b.suffix !== undefined) ?? [];
+        const all = names.get(name)?.filter((b) => b.isDefinition && b.kind !== "class" && b.suffix !== undefined) ?? [];
         const versions = [...new Map(all.map((b) => [b.block, b.suffix]))];
         const around = versions.filter(([block]) => block !== node && block.parent !== node && block.startIndex <= position && position < block.endIndex);
         return (around.length ? around.slice(-1) : versions).map(([, suffix]) => suffix);
     }
 
     meaning(name, binding, scope, isType, isCall, position) {
-        // In Rust, a module and an imported function can have the same name.
-        if (isCall && binding?.isDefinition) binding = binding.scope.names.get(name).find((b) => b.isAlias) ?? binding;
         if (binding) {
-            const isFunction = this.language.sharesNames && binding.isDefinition && !binding.isClass;
+            const isFunction = this.language.sharesNames && binding.isDefinition && binding.kind !== "class";
             const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.valueOf(name, binding, position, isType);
             if (binding.scope.kind !== "module") return known;
             // `try: import x` and then `x = None`.
@@ -646,7 +647,7 @@ class Collector extends Terms {
 
     /** The members of a class that need no instance. */
     statics(owner, name) {
-        const { companion } = owner, isStatic = owner.names.get(name)?.some((b) => b.isClass) || owner.fieldNames?.has(name);
+        const { companion } = owner, isStatic = owner.names.get(name)?.some((b) => b.kind === "class") || owner.fieldNames?.has(name);
         return [isStatic ? owner : null, companion?.parents || companion?.has(name) ? companion : null].map((of) => of && this.get(this.self(of), name));
     }
 
