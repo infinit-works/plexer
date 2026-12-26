@@ -32,7 +32,8 @@ export class Overloads {
         const { choosesByTypes, hasExactTypes, isConst, isVisible } = evaluator.facts(fit[0]).file.language;
         if (!choosesByTypes || (hasExactTypes ? !given : fit.length < 2)) return fit;
         const fits = fit.map((node) => (given ? this.fitOf(node, owner, given) : 0) + (isConst ? this.fitOfReceiver(node, owner) : 0));
-        const most = Math.max(...fits), best = fit.filter((_node, i) => fits[i] === most);
+        const most = Math.max(...fits), all = fit.filter((_node, i) => fits[i] === most), known = hasExactTypes ? all.filter((node) => this.tellsTypes(node, given)) : all;
+        const best = known.length ? known : all;
         if (hasExactTypes && most < (given.isSure ? FIT.SUBTYPE * count : 0)) return undefined;
         if (hasExactTypes && most <= FIT.UNKNOWN * count) return best;
         // In a library for several platforms, only one of them can have the overload with fewer parameters, if nothing tells what a file sees.
@@ -67,6 +68,13 @@ export class Overloads {
         const { file, typeParams = [], params = [] } = this.evaluator.facts(node);
         if (!file.language.countsTypes || count === null) return true;
         return count === undefined ? typeParams.every((name) => params.some((param) => this.mentions(this.evaluator.evaluate(file, param), name))) : typeParams.length === count;
+    }
+
+    /** Whether a call can know the type parameters of a function. It can't when only parameters without an argument have them. */
+    tellsTypes(node, given) {
+        const { file, typeParams = [], params = [], type, ...facts } = this.evaluator.facts(node), places = this.places({ ...facts, file, params }, given) ?? [];
+        const has = (term, name) => this.mentions(this.evaluator.evaluate(file, term), name);
+        return typeParams.every((name) => !params.some((param) => has(param, name)) || has(type, name) || places.some((i) => has(params[i], name)));
     }
 
     mentions(type, name, depth = 0) {

@@ -77,3 +77,22 @@ func steps(name: String, all: [Step]) throws {    // -> Step
     let two = try XCTUnwrap(step(for: name))    // -> step
     print(one.count, two.count)    // -> Step.count
 }
+
+class Mail {
+    typealias Check = (Int, String) -> Bool
+    func send(_ to: String, body: Int? = nil) -> Mail { self }    // -> Mail
+    func send<Body: Encodable>(_ to: String, body: Body? = nil) -> Mail { self }    // -> Mail
+    func check(_ check: @escaping Check) -> Mail { self }    // -> Mail, Mail.Check
+}
+extension Mail {
+    func check(with error: any Error) -> Mail { self }    // -> Mail
+    func sendAll() {
+        send("a").check { _, text in text.isEmpty }    // -> Mail.check, Mail.send
+        send("a", body: "text").check(with: CancellationError())    // -> Mail.check~2, Mail.send~2
+    }
+}
+
+struct Price { var name = "" }
+func show(_ price: Price) {}    // -> Price
+func show(_ count: Int) { show(count * 2) }    // -> show~2
+func showAll(price: Price) { show(price * 2) }    // -> Price, show

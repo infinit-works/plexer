@@ -14,10 +14,8 @@ const NUMBERS = ["Numeric", "SignedNumeric", "Comparable", "Strideable"];
 const FRACTIONS = [...NUMBERS, "FloatingPoint", "BinaryFloatingPoint"];
 const OUTSIDE_TYPES = {
     Bool: [], Sequence: [], Collection: ["Sequence"], Array: LISTS, Set: LISTS, Dictionary: LISTS, String: TEXTS, Substring: TEXTS,
-    Int: [...NUMBERS, "BinaryInteger", "FixedWidthInteger", "SignedInteger"], Double: FRACTIONS, CGFloat: ["Double", ...FRACTIONS],
-};
-/** A type with one of these parents can be written as a literal of another one. */
-const LITERAL_PARENTS = {
+    Int: [...NUMBERS, "BinaryInteger", "FixedWidthInteger", "SignedInteger"], Double: FRACTIONS, CGFloat: ["Double", ...FRACTIONS], Error: [],
+    // A type with one of these parents can be written as a literal.
     ExpressibleByStringLiteral: ["String"], ExpressibleByStringInterpolation: ["String"], ExpressibleByIntegerLiteral: ["Int"], ExpressibleByFloatLiteral: ["Double", "Int"],
     ExpressibleByBooleanLiteral: ["Bool"], ExpressibleByArrayLiteral: ["Array"], OptionSet: ["Array"], ExpressibleByDictionaryLiteral: ["Dictionary"],
 };
@@ -50,6 +48,8 @@ const typeOf = (node) => named(node).findLast(({ type }) => type.endsWith("_type
 const isExtension = (node) => node.type === "class_declaration" && node.children.some(({ type }) => type === "extension");
 const isBody = (node) => node.type.endsWith("class_body") || node.type === "protocol_body";
 const inner = (name) => (node, t) => t.of(field(node, name));
+/** `price * 2` is a price. */
+const operand = (node, t) => t.of(field(node, LITERALS[field(node, "rhs").type] ? "lhs" : "rhs"));
 const only = (node, t) => t.of(node.namedChildren[0]);
 
 function isStatic(node) {
@@ -94,13 +94,10 @@ function passed(node, t) {
 }
 const given = (call, callee, t) => t.given(callee, argumentsOf(call).map((argument) => passed(valueOf(argument), t)), argumentsOf(call).map(labelOf));
 
-/** The same without what follows from the place of a function. */
-const withoutPlace = (node, t) => (/^(?:lambda_literal|key_path_expression)$/.test(rootOf(node)?.type) ? t.function([], null) : passed(node, t));
-
 /** What a call means without the arguments whose type depends on that. */
 function calledFor(call, t) {
-    const all = argumentsOf(call);
-    return t.given(calleeTerm(call, t), all.map((argument) => withoutPlace(valueOf(argument), t)), all.map(labelOf));
+    const all = argumentsOf(call), isOpen = (argument) => /^(?:lambda_literal|key_path_expression)$/.test(rootOf(valueOf(argument))?.type);
+    return t.given(calleeTerm(call, t), all.map((argument) => (isOpen(argument) ? t.function([], null) : passed(valueOf(argument), t))), all.map(labelOf));
 }
 
 /** `items.reduce(Total()) { … }` gives what it starts with, also to its closure. */
@@ -288,7 +285,7 @@ export const swift = {
     indexer: "subscript",
     choosesByTypes: true,
     hasExactTypes: true,
-    outsideTypes: { ...OUTSIDE_TYPES, ...LITERAL_PARENTS },
+    outsideTypes: OUTSIDE_TYPES,
     outsideMembers: OUTSIDE_MEMBERS,
 
     declare: {
@@ -444,8 +441,8 @@ export const swift = {
         await_expression: inner("expr"),
         postfix_expression: inner("target"),
         directly_assignable_expression: only,
-        additive_expression: inner("rhs"),
-        multiplicative_expression: inner("rhs"),
+        additive_expression: operand,
+        multiplicative_expression: operand,
         nil_coalescing_expression: (node, t) => t.first([t.of(field(node, "value")), t.of(field(node, "if_nil"))]),
         ternary_expression: (node, t) => t.first([t.of(field(node, "if_true")), t.of(field(node, "if_false"))]),
     },
