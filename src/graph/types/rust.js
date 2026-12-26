@@ -104,7 +104,7 @@ function declareUse(node, prefix, declare) {
         }
         case "use_list": for (const part of named(node)) declareUse(part, prefix, declare); break;
         case "use_as_clause": bind(field(node, "alias").text, path(field(node, "path"))); break;
-        case "use_wildcard": if (node.namedChildren.length) declare.star(path(node.namedChildren[0])); break;
+        case "use_wildcard": declare.star(path(node.namedChildren[0])); break;
         case "self": bind(field(node.parent.parent, "path")?.text.split("::").at(-1), prefix ?? (() => null)); break;
         case "identifier": case "scoped_identifier": bind(node.text.split("::").at(-1), path(node));
     }
@@ -142,8 +142,8 @@ function nameIn(type) {
 /** The function type that is asked for where a closure is written: `run(|request| …)`. */
 function closureParameter(closure, at, t) {
     const { parent } = closure;
-    if (parent?.type === "arguments") return t.parameter(t.of(field(parent.parent, "function")), parent.namedChildren.indexOf(closure), at);
-    return parent?.type === "let_declaration" ? t.parameter(t.type(field(parent, "type")), at) : null;
+    if (parent.type === "arguments") return t.parameter(t.of(field(parent.parent, "function")), parent.namedChildren.indexOf(closure), at);
+    return parent.type === "let_declaration" ? t.parameter(t.type(field(parent, "type")), at) : null;
 }
 
 /** What a type parameter must implement, beside its name or after `where`. */

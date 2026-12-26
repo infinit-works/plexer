@@ -70,7 +70,7 @@ function expected(node, t) {
         case "variable_declarator": case "public_field_definition": case "required_parameter": case "optional_parameter": return t.type(field(parent, "type"));
         case "as_expression": case "satisfies_expression": return t.type(parent.namedChildren[1]);
         case "assignment_expression": return t.instance(t.of(field(parent, "left")));
-        case "pair": return t.get(expected(parent.parent, t), unquoted(field(parent, "key")?.text ?? ""));
+        case "pair": return t.get(expected(parent.parent, t), unquoted(field(parent, "key").text));
         case "array": return t.item(expected(parent, t));
         case "return_statement": return t.result(node.scope.closest((scope) => scope.kind === "function"));
         case "arrow_function": return t.result(parent.opens);
@@ -95,7 +95,6 @@ function declareParameter(node, declare) {
 
 /** What a function without parameter types gets for one of them, from the place where it is written. */
 function parameterOf(node, at, t) {
-    if (!node) return null;
     const { parent } = node;
     if (parent?.type !== "arguments") return t.parameter(expected(node, t), at);
     return t.parameter(t.of(field(parent.parent, "function") ?? field(parent.parent, "constructor")), parent.namedChildren.indexOf(node), at);
@@ -216,7 +215,7 @@ export const typescript = {
         import_alias(node, declare) { if (node.namedChildren[1]?.type !== "import_require_clause") declare.variable(node.namedChildren[0], (t) => t.of(node.namedChildren[1])); },
         jsx_attribute(node, declare) {
             const [name] = node.namedChildren, element = field(node.parent, "name");
-            declare.use(name, (t) => (!element || /^[a-z]/.test(element.text) ? null : t.get(t.parameter(t.of(element), 0), name.text)));
+            declare.use(name, (t) => (/^[a-z]/.test(element.text) ? null : t.get(t.parameter(t.of(element), 0), name.text)));
         },
         pair: (node, declare) => key(field(node, "key"), node.parent, declare),
         shorthand_property_identifier: (node, declare) => key(node, node.parent, declare),

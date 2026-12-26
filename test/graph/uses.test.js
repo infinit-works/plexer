@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGraph } from "../../src/graph/build.js";
+import { extractAnyFile, warmGrammarsFor } from "../../src/graph/extract-any.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
 
 const FIXTURES = fileURLToPath(new URL("../fixtures/uses/", import.meta.url));
@@ -69,3 +70,28 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))
         assert.deepEqual(wrong.sort(), []);
     });
 }
+
+/** The text with some words removed, repeated or cut off, as in the middle of an edit. */
+function damaged(text, random) {
+    for (let step = 1 + random(4); step--;) {
+        const words = [...text.matchAll(/\w+|[^\w\s]/g)];
+        if (!words.length) return text;
+        const [a, b] = [words[random(words.length)], words[random(words.length)]].sort((x, y) => x.index - y.index), end = a.index + a[0].length;
+        text = [text.slice(0, a.index) + text.slice(end), text.slice(0, a.index) + text.slice(Math.min(b.index, a.index + 200)), text.slice(0, end), `${text.slice(0, a.index)}${b[0]} ${text.slice(a.index)}`][random(4)];
+    }
+    return text;
+}
+
+test("a file in the middle of an edit is still read, in every language", async () => {
+    const files = readdirSync(FIXTURES).filter((name) => name.endsWith(".txt")).flatMap((file) => [...readProject(readFileSync(join(FIXTURES, file), "utf8")).files]);
+    await warmGrammarsFor(files.map(([path]) => path));
+    let state = 1;
+    const random = (below) => (state = (state * 48271) % 2147483647) % below; // The same every time.
+    for (const [path, text] of files) {
+        const lines = text.split("\n");
+        for (let round = 0; round < 25; round++) {
+            const start = random(lines.length), broken = damaged(lines.slice(start, start + 5 + random(60)).join("\n"), random);
+            assert.doesNotThrow(() => extractAnyFile(path, broken), `${path}\n${broken}`);
+        }
+    }
+});

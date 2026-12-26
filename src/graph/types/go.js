@@ -7,8 +7,8 @@ const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression"
 /** The type of a literal in braces. An inner literal can leave it out: `[]Point{{1, 2}}`. */
 function literalType(body, t) {
     const { parent } = body;
-    if (parent?.type === "composite_literal") return t.of(parent.childForFieldName("type"));
-    const outer = parent?.type === "keyed_element" ? parent.parent : parent?.parent?.type === "keyed_element" ? parent.parent.parent : parent?.parent;
+    if (parent.type === "composite_literal") return t.of(parent.childForFieldName("type"));
+    const outer = parent.type === "keyed_element" ? parent.parent : parent.parent?.type === "keyed_element" ? parent.parent.parent : parent.parent;
     return outer?.type === "literal_value" ? t.item(literalType(outer, t)) : null;
 }
 

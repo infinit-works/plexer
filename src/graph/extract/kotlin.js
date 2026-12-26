@@ -58,8 +58,8 @@ export const kotlinSpec = H.buildSpec({
     }),
     postWalkDefNode: (node, desc, id, childCtx, out, edges, minted) => {
         for (const parameter of H.findChild(node, "primary_constructor")?.namedChildren ?? []) {
-            if (!H.findChild(parameter, "binding_pattern_kind")) continue;
-            const nameNode = H.findChild(parameter, "simple_identifier"), name = nameNode.text;
+            const nameNode = H.findChild(parameter, "simple_identifier"), name = nameNode?.text;
+            if (!name || !H.findChild(parameter, "binding_pattern_kind")) continue;
             H.pushSyntheticNode(out, edges, minted, childCtx, {
                 name, nameNode, kind: "field", node: parameter, signature: parameter.text.replace(/\s+/g, " ").trim(),
                 exported: isExported("kotlin", parameter, name), bodyHash: "", owner: desc.name, parentId: id,
