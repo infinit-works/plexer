@@ -18,6 +18,17 @@ const inner = (node, t) => t.of(node.namedChildren.at(-1));
 const right = (node, t) => t.of(field(node, "right"));
 const either = (node, t) => t.any([t.of(field(node, "left")), right(node, t)]);
 const listOf = (item, t) => (item == null ? null : t.with(t.literal(), [item]));
+
+/** An array whose keys are known, as pairs of a key and a value: each has a type of its own. */
+function arrayOf(pairs, t) {
+    const known = pairs.filter(([key, value]) => key != null && value != null);
+    return known.length ? t.with(t.object(known), [t.any(known.map(([, value]) => value))]) : null;
+}
+
+/** The text of a key such as `'user'`, or undefined. */
+const keyOf = (node) => (/string$/.test(node?.type) ? node.text.slice(1, -1) : undefined);
+const valueAt = (of, index, t) => (index?.type === "integer" ? t.at(of, Number(index.text)) : keyOf(index) === undefined ? t.item(of) : t.at(of, keyOf(index)));
+
 const argumentsOf = (call) => named(field(call, "arguments"));
 /** `save(...)` is the function itself, not a call of it. */
 const isReference = (call) => argumentsOf(call)[0]?.type === "variadic_placeholder";
@@ -50,12 +61,17 @@ function tags(comment, tag) {
 /** The same for the comment before a definition or a statement. */
 const documented = (node, tag, name) => tags(node.previousSibling, tag).find((one) => !name || one.name === name || (tag === "var" && !one.name));
 
+/** A part of `array{user: User, role?: Role}`. Parts without a name go by their position. */
+const SHAPE_PART = /^[\s*]*(?:["']?([\w-]+)["']?\??:)?(.+)$/s;
+
 function documentedType({ type: text, comment }, t) {
     const parts = (of, separator) => of.match(new RegExp(`(?:[^${separator}<({]|${INSIDE_BRACKETS})+`, "g")) ?? [];
     const read = (part) => documentedType({ type: part.trim(), comment }, t), union = parts(text, "|");
     if (union.length > 1) return t.any(union.map(read));
     if (text.endsWith("[]")) return listOf(read(text.slice(0, -2)), t);
     if (text.startsWith("(")) return read(text.slice(1, -1));
+    const [, shape] = /^\??(?:array|list)\{(.*)\}$/s.exec(text) ?? [];
+    if (shape !== undefined) return arrayOf(parts(shape, ",").map((part) => SHAPE_PART.exec(part)).filter(Boolean).map(([, key, type], i) => [key ?? String(i), read(type)]), t);
     const [, name, inside] = /^\??(\$this|[\w\\-]+)(?:<(.+)>)?$/s.exec(text) ?? [];
     const types = inside ? parts(inside, ",").map(read) : [];
     if (!name || WITHOUT_MEMBERS.test(name)) return listOf(types.at(-1), t);
@@ -74,22 +90,34 @@ function variable(node, t, scope = node.scope) {
     return binding?.scope === home ? t.bound(binding) : null;
 }
 
+/** Gives a variable a value. One that a closure takes by reference, as with `use (&$found)`, can have it outside of the closure too. */
+function setVariable(name, value, declare, after) {
+    declare.variable(name, value, { after });
+    for (let { scope } = declare; scope.references?.has(name.text); scope = scope.parent) {
+        const before = scope.parent.names.get(name.text)?.findLast((one) => !one.isNarrowed);
+        scope.parent.bind(name.text, { start: name.startIndex, scope: scope.parent, value: (t) => t.any([before && t.bound(before), value(t)]) });
+    }
+}
+
 /** Gives what is on the left of `=`, or after `as` in a loop, its part of the value. */
 function bind(target, value, declare, after) {
     const [first] = target.namedChildren;
     switch (target.type) {
-        case "variable_name": declare.variable(target, value, { after }); break;
+        case "variable_name": setVariable(target, value, declare, after); break;
         case "by_ref": bind(first, value, declare, after); break;
         case "member_access_expression": if (first.text === "$this") declare.field(`$${field(target, "name").text}`, value); break;
         case "scoped_property_access_expression": if (/^(?:self|static)$/.test(first.text)) declare.field(field(target, "name").text, value); break;
         case "subscript_expression": { // `$users[] = $user`
-            const list = (t) => listOf(value(t), t);
-            bind(first, first.type === "variable_name" ? (t) => t.first([t.of(first), list(t)]) : list, declare, after);
+            const key = keyOf(target.namedChildren[1]), list = (t) => (key === undefined ? listOf(value(t), t) : arrayOf([[key, value(t)]], t));
+            const both = (t) => { const values = [t.of(first), list(t)]; return key === undefined ? t.first(values) : t.any(values); };
+            bind(first, first.type === "variable_name" ? both : list, declare, after);
             break;
         }
         case "list_literal": {
-            const hasKeys = target.children.some(({ type }) => type === "=>");
-            for (const one of target.namedChildren) bind(one, (t) => (hasKeys ? t.item(value(t)) : t.at(value(t), positionOf(one))), declare, after);
+            for (const one of target.namedChildren) {
+                const sign = one.previousSibling, hasKey = sign?.type === "=>";
+                bind(one, (t) => (hasKey ? valueAt(value(t), sign.previousSibling, t) : t.at(value(t), positionOf(one))), declare, after);
+            }
         }
     }
 }
@@ -123,7 +151,9 @@ const namesIn = (node) => named(node).filter(({ type }) => NAME.test(type));
 function declareClass(node, declare) {
     const { scope } = declare, extended = namesIn(child(node, "base_clause"));
     const traits = named(field(node, "body")).filter(({ type }) => type === "use_declaration").flatMap(namesIn);
-    const declareParents = (names, relation) => { for (const name of names) declare.parent(name, (t) => t.of(name), relation); };
+    // A comment can tell what the values of a parent are: `@implements \IteratorAggregate<int, User>`.
+    const said = tags(node.previousSibling, "(?:extends|implements|use)"), typeOf = (name) => said.find(({ type }) => type.startsWith(`${name.text}<`));
+    const declareParents = (names, relation) => { for (const name of names) declare.parent(name, (t) => (typeOf(name) ? documentedType(typeOf(name), t) : t.of(name)), relation); };
     declareParents(traits, USE.IMPLEMENTS);
     declareParents(extended, USE.EXTENDS);
     declareParents(namesIn(child(node, "class_interface_clause")), USE.IMPLEMENTS);
@@ -132,13 +162,20 @@ function declareClass(node, declare) {
     for (const found of tags(node.previousSibling, "property(?:-read|-write)?")) if (found.name) declare.field(found.name, (t) => typeFrom(null, found, t));
 }
 
+/** A call that says that its value is of a type: `assertInstanceOf(Admin::class, $user)` of PHPUnit, or `is_a($user, Admin::class)`. */
+function instanceTest(call) {
+    const [first, second] = argumentsOf(call).map((one) => one.namedChildren.at(-1));
+    return field(call, "name")?.text === "assertInstanceOf" ? [second, first] : field(call, "function")?.text === "is_a" ? [first, second] : [];
+}
+
 /** The variables and properties that a condition gives a type when it holds, or when it does not, as `!$user instanceof Admin`. */
 function* tested(condition, holds) {
-    const left = field(condition, "left"), operator = left?.nextSibling.type;
+    const operator = field(condition, "left")?.nextSibling.type, isCall = /call_expression$/.test(condition?.type);
+    const [left, type] = isCall ? instanceTest(condition) : [field(condition, "left"), field(condition, "right")];
     if (condition?.type === "parenthesized_expression") yield* tested(condition.namedChildren[0], holds);
     else if (condition?.type === "unary_op_expression" && condition.children[0].type === "!") yield* tested(field(condition, "argument"), !holds);
-    else if (operator === "instanceof" && holds && /^(?:variable_name|member_access_expression)$/.test(left.type)) yield [left, field(condition, "right")];
-    else if ((holds ? /^(?:&&|and)$/ : /^(?:\|\||or)$/).test(operator)) for (const part of [left, field(condition, "right")]) yield* tested(part, holds);
+    else if ((isCall || operator === "instanceof") && holds && type && /^(?:variable_name|(?:member_access|subscript)_expression)$/.test(left.type)) yield [left, type];
+    else if ((holds ? /^(?:&&|and)$/ : /^(?:\|\||or)$/).test(operator)) for (const part of [left, type]) yield* tested(part, holds);
 }
 
 function narrow(condition, holds, place, declare) {
@@ -150,6 +187,11 @@ function restOfBlock(node) {
     let block = node.parent;
     while (!/^(?:compound_statement|colon_block|case_statement|default_statement|program)$/.test(block.type)) block = block.parent;
     return { startIndex: node.endIndex, endIndex: block.endIndex };
+}
+
+/** What an assertion says holds after it. */
+function declareAssertion(node, declare) {
+    if (field(node, "name").text === "assertInstanceOf") narrow(node, true, restOfBlock(node), declare);
 }
 
 const leaves = (node) => LEAVES.test(node?.type) || (/^(?:compound|expression)_statement$|^colon_block$/.test(node?.type) && leaves(node.namedChildren.at(-1)));
@@ -172,13 +214,20 @@ function returnedValues(node) {
     return values;
 }
 
-const send = (node, t) => (!methodName(node) ? null : isReference(node) ? t.called(node) : t.call(t.called(node)));
-
-function property(node, t) {
-    const tested = t.lookup(node.text, node.scope, node.startIndex); // `$this->owner instanceof Admin`
-    if (tested) return t.bound(tested);
-    return methodName(node) ? t.get(t.of(field(node, "object")), `$${field(node, "name").text}`) : null;
+function send(node, t) {
+    const name = methodName(node)?.text, of = field(node, "scope") ?? field(node, "object");
+    if (/^\\?Closure$/.test(of.text) && /^(?:bind|fromCallable)$/.test(name)) return t.of(argumentsOf(node)[0]);
+    const result = !name ? null : isReference(node) ? t.called(node) : t.call(t.called(node));
+    return name === "bindTo" ? t.first([result, t.of(of)]) : result; // Both ways of binding give the same closure back.
 }
+
+/** The type that a test gives to more than a variable, as in `$this->owner instanceof Admin`. */
+function testedAt(node, t) {
+    const binding = t.lookup(node.text, node.scope, node.startIndex);
+    return binding && t.bound(binding);
+}
+
+const property = (node, t) => testedAt(node, t) ?? (methodName(node) ? t.get(t.of(field(node, "object")), `$${field(node, "name").text}`) : null);
 
 export const php = {
     scopes: {
@@ -206,6 +255,7 @@ export const php = {
     /** A function that the namespace does not have is one of the top level. That does not go for a class. */
     visibleSpaces: (namespace, isType) => (isType || !namespace ? [namespace] : [namespace, ""]),
     isDynamic: true,
+    callMember: "__invoke",
     sharesNames: true,
 
     declare: {
@@ -241,6 +291,7 @@ export const php = {
             for (const one of node.namedChildren) {
                 const name = one.type === "by_ref" ? one.namedChildren[0] : one;
                 declare.variable(name, (t) => variable(name, t, scope.parent));
+                if (name !== one) (scope.references ??= new Set()).add(name.text);
             }
         },
         assignment_expression: assign, reference_assignment_expression: assign,
@@ -248,7 +299,8 @@ export const php = {
         static_variable_declaration: (node, declare) => declare.variable(field(node, "name"), (t) => t.of(field(node, "value"))),
         foreach_statement(node, declare) {
             const [list, target] = node.namedChildren, one = target.type === "pair" ? target.namedChildren[1] : target, found = documented(node, "var", one.text);
-            bind(one, (t) => (found ? typeFrom(null, found, t) : t.item(t.of(list))), declare);
+            const each = (t) => t.first([t.item(t.call(t.get(t.of(list), "getIterator"))), t.item(t.of(list))]);
+            bind(one, (t) => (found ? typeFrom(null, found, t) : each(t)), declare);
         },
         catch_clause: (node, declare) => { if (field(node, "name")) declare.variable(field(node, "name"), (t) => t.any(named(field(node, "type")).map((type) => t.type(type)))); },
         comment(node, declare) { // `/** @var User $user */` at the top of a template.
@@ -260,6 +312,7 @@ export const php = {
             const [condition, ...others] = field(node, "conditional_expressions").namedChildren;
             if (!others.length) narrow(condition, true, field(node, "return_expression"), declare);
         },
+        scoped_call_expression: declareAssertion, member_call_expression: declareAssertion,
         object_creation_expression(node, declare) { // `new self()` uses the class, other places of `self` do not.
             const [type] = node.namedChildren;
             if (php.builtins.has(type.text)) declare.use(type, (t) => t.of(type));
@@ -310,15 +363,15 @@ export const php = {
         anonymous_function: (node, t) => t.definition(node),
         arrow_function: (node, t) => t.definition(node),
         array_creation_expression(node, t) {
-            const items = node.namedChildren.map((one) => t.of(one)), hasKeys = node.namedChildren.some((one) => one.namedChildren.length > 1);
+            const items = node.namedChildren.map((one) => t.of(one)), keys = node.namedChildren.map(({ namedChildren: [key, value] }) => value && key);
             if (new Set(items).size < 2) return listOf(items[0], t);
-            return hasKeys ? null : t.tuple(items);
+            return keys.some(Boolean) ? arrayOf(items.map((item, i) => [keyOf(keys[i]), item]), t) : t.tuple(items);
         },
         array_element_initializer: inner,
         variadic_unpacking: (node, t) => t.item(inner(node, t)),
         subscript_expression(node, t) {
             const [of, index] = node.namedChildren;
-            return index?.type === "integer" ? t.at(t.of(of), Number(index.text)) : t.item(t.of(of));
+            return testedAt(node, t) ?? valueAt(t.of(of), index, t);
         },
         argument: inner,
         by_ref: inner,

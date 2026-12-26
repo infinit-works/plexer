@@ -719,6 +719,7 @@ export class Evaluator {
         const of = this.unaliased(this.held(value));
         if (of?.tuple) return this.instance(of.tuple[position]);
         if (of?.members) return this.instance(this.member(of, String(position)));
+        if (typeof position === "string") return this.item(value); // The key of a map whose values have one type.
         if (of?.args?.length === 1 && of.isOutside) return (of.isPassedOn && this.component(of.args[0], position)) ?? this.instance(of.args[0]);
         return this.component(of, position) ?? (of?.isOutside ? of : null);
     }

@@ -435,3 +435,119 @@ class One {
 }
 One::get()->sink()->write(1);    // -> One, One.get, One.sink, Sink.write
 One::old()->sink();    // -> One, One.old, One.sink
+-- src/Shop/Till.php --
+<?php
+namespace App\Shop;
+
+class Till {
+    private $next;
+    public function __construct(callable $next) { $this->next = $next; }
+    public function __invoke(Part $part): Sink {    // -> Part, Sink
+        return $part->go() ? $this($part) : ($this->next)($part);    // -> Part.go, Till.__invoke
+    }
+}
+class Desk {
+    public function __construct(private Till $till) {}    // -> Till
+    public function pay(): void {
+        ($this->till)(new Part())->write(1);    // -> Part, Sink.write, Till.__invoke
+        (new Till('h'))(new Part());    // -> Part, Till, Till.__invoke
+        $till = new Till('h');    // -> Till
+        $till(new Part())->write(1);    // -> Part, Sink.write, Till.__invoke
+    }
+}
+-- src/Shop/Watch.php --
+<?php
+namespace App\Shop;
+
+class Watch extends \PHPUnit\Framework\TestCase {
+    public function closures(callable $run): void {
+        $seen = null;
+        $sink = new Sink();    // -> Sink
+        $kept = new Sink();    // -> Sink
+        $all = [];
+        $run(function (Part $part) use (&$seen, &$all, &$sink, $kept) {    // -> Part
+            $seen = $part;
+            $seen->go();    // -> Part.go
+            $all[] = $part;
+            $sink = $kept = $part;
+        });
+        $seen->go();    // -> Part.go
+        $all[0]->go();    // -> Part.go
+        $sink->go();    // -> Part.go
+        $sink->write(1);    // -> Sink.write
+        $kept->write(1);    // -> Sink.write
+        $kept->go();
+    }
+    public function assertions($part, $sink, $other): void {
+        $part->go();
+        self::assertInstanceOf(Part::class, $part);    // -> Part
+        $part->go();    // -> Part.go
+        $this->assertInstanceOf(Sink::class, $this->found);    // -> Sink
+        $this->found->write(1);    // -> Sink.write
+        if (is_a($sink, Sink::class)) $sink->write(1);    // -> Sink, Sink.write
+        $sink->write(1);
+        $this->assertInstanceOf($other, $sink);
+        $sink->write(1);
+        if (!$other['part'] instanceof Part) throw new \LogicException();    // -> Part
+        $other['part']->go();    // -> Part.go
+        $other['sink']->write(1);
+    }
+    public function bound(Shelf $shelf): void {    // -> Shelf
+        $read = \Closure::bind(static function (Shelf $shelf): Part { return $shelf->part; }, null, Shelf::class);    // -> Part, Shelf
+        $read($shelf)->go();    // -> Part.go, Watch.bound.{closure}
+        $read->bindTo(null, Shelf::class)($shelf)->go();    // -> Part.go, Shelf, Watch.bound.{closure}
+    }
+}
+class Knot {
+    public function bindTo(): Part { return new Part(); }    // -> Part, Part
+    public function go(): void {}
+}
+class Rope { public function bindTo(): void {} }
+(new Knot())->bindTo()->go();    // -> Knot, Knot.bindTo, Part.go
+-- src/Shop/Fault.php --
+<?php
+namespace App\Shop;
+
+class Fault extends \RuntimeException {
+    public static function of(int $code): self { return new HttpFault('x', $code); }    // -> HttpFault
+}
+class HttpFault extends Fault {    // -> Fault
+    public function answer(): string { return $this->getMessage() . parent::getFile(); }
+    public function getFile(): string { return ''; }
+}
+class Reply { public function answer(): string { return ''; } }
+Fault::of(404)->answer();    // -> Fault, Fault.of, HttpFault.answer
+Fault::of(404)->getTrace();    // -> Fault, Fault.of
+Fault::answer();    // -> Fault
+-- src/Shop/Rack.php --
+<?php
+namespace App\Shop;
+
+/** @extends \IteratorAggregate<int, Part> */
+interface Parts extends \IteratorAggregate {}
+
+/** @implements \ArrayAccess<string, Sink> */
+abstract class Rack implements \IteratorAggregate, \ArrayAccess {
+    /** @var list<array{first: Part, sinks?: Sink[], size: int}> */
+    private array $rows = [];
+    /** @return \ArrayIterator<int, Part> */
+    public function getIterator(): \ArrayIterator { return new \ArrayIterator([]); }
+
+    public function shapes(): void {
+        foreach ($this->rows as $row) $row['first']->go();    // -> Part.go
+        $this->rows[0]['sinks'][1]->write(1);    // -> Sink.write
+        $this->rows[0]['size']->go();
+        ['first' => $first, 'sinks' => [$sink]] = $this->rows[0];
+        $first->go();    // -> Part.go
+        $sink->write(1);    // -> Sink.write
+        $both = ['a' => new Part(), 'b' => new Sink()];    // -> Part, Sink
+        $both['a']->go();    // -> Part.go
+        $both['b']->write(1);    // -> Sink.write
+        foreach ($both as $one) $one->write(1);    // -> Sink.write
+    }
+}
+function parts(Parts $parts, Rack $rack): void {    // -> Parts, Rack
+    foreach ($parts as $part) $part->go();    // -> Part.go
+    foreach ($rack as $part) $part->go();    // -> Part.go
+    $rack['x']->write(1);    // -> Sink.write
+}

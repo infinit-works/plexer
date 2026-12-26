@@ -574,11 +574,15 @@ export function linkUses(records, resolution, options, { emit, guess }) {
     const repository = new Repository(records, resolution, options), evaluator = new Evaluator(repository);
     repository.readImplementations(evaluator);
     const subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
+    /** The calls on values that nothing is known about, and the names of members that values of outside types have. */
+    const unknown = [], outsideNames = new Set();
 
     /** The parents come first in `uses`, so a call of a parent such as `Base()` adds nothing to them. */
     function link(value, { path, source, flags, line, parents, file, term }) {
         const node = value?.isInstance ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
         const args = flags >> ARGUMENTS_SHIFT, count = args ? args - 1 : undefined;
+        const inside = isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor)) ? evaluator.callMember(value) : null;
+        if (inside) link(inside, { path, source, flags, line, parents, file, term });
         if (flags & (USE.EXTENDS | USE.IMPLEMENTS)) {
             if (!node || node.id === source) return;
             parents.add(node.id);
@@ -590,14 +594,15 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // Of several overloads that fit, only one is called.
             const confidence = value.isInferred || (count !== undefined && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
-            const inside = isCall && HOLDER_KINDS.has(node.kind) && !value.isAccessor ? evaluator.callMember(value) : null;
-            if (inside) link(inside, { path, source, flags, line, parents, file, term });
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
-        } else if (!value && isCall && flags & USE.MEMBER) {
-            const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null, isOpen = evaluator.isOpen(receiver);
-            const found = isOpen ? subtypes.overrides({ node: { name }, receiver }, [], count, path) : op === "get" ? [guess(name, path, source)] : [];
-            for (const target of found) if (target) emit(source, target.id, "calls", isOpen ? "interface_dispatch" : "inferred", isType, line);
+        } else if (isCall && flags & USE.MEMBER) {
+            const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null;
+            // A method that no class of the repository above this one has can still be one of a subclass.
+            if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
+                for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
+            } else if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) outsideNames.add(name); }
+            else if (op === "get") unknown.push({ name, path, source, flags, line, parents, file, term });
         }
     }
 
@@ -610,5 +615,9 @@ export function linkUses(records, resolution, options, { emit, guess }) {
                 for (const one of value?.anyOf ?? [(flags & USE.CALL && value?.called?.()) || value]) link(one, { path, source, flags, line, parents, file, term });
             }
         }
+    }
+    for (const { name, ...use } of unknown) {
+        const node = outsideNames.has(name) ? null : guess(name, use.path, use.source);
+        if (node) link({ node, isInferred: true }, use);
     }
 }

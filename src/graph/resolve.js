@@ -20,19 +20,6 @@ const STRICT_NOMINAL_METHOD_EXT = /\.(?:go|java|cs|swift|kt|scala|rs|c|h|cc|cpp|
 const NON_CODE_MANIFEST_IMPORT_EXT_RE = /\.(?:json|jsonc|toml|ya?ml)$/i;
 const NON_CODE_DOC_IMPORT_EXT_RE = /\.(?:md|mdx)$/i;
 const NON_CODE_ASSET_IMPORT_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|wasm|pdf|html?|txt)$/i;
-const ALL_GENERIC_MEMBER_NAMES = new Set([
-    ...GENERIC_MEMBER_NAMES,
-    "startswith", "endswith", "tolowercase", "touppercase", "setheader", "getheader",
-    "preventdefault", "stoppropagation", "queryselector", "queryselectorall",
-    "addeventlistener", "removeeventlistener", "readfilesync", "writefilesync",
-    "bytelength", "charcodeat", "codepointat", "padstart", "padend", "repeat",
-    "trimstart", "trimend", "flatmap", "findindex", "findlast", "lastindexof",
-    "localecompare", "normalize", "substring", "fromcharcode", "isarray",
-    "defineproperty", "getownpropertynames", "assign", "freeze", "stringify",
-    "createelement", "appendchild", "removechild", "getattribute", "setattribute",
-    "getelementbyid", "requestanimationframe", "cancelanimationframe",
-    "settimeout", "cleartimeout", "setinterval", "clearinterval", "json", "text", "blob", "arraybuffer",
-]);
 
 const fastPosix = (p) => (p && p.includes("\\") ? toPosixPath(p) : p);
 const fileDirPrefix = (p) => posix.dirname(fastPosix(p));
@@ -78,21 +65,17 @@ const linesOf = ({ line, sites = [] }) => (line > 0 ? [line, ...sites] : sites);
 
 const isNestedInnerFn = (n) => Boolean(n && n.kind === "function" && typeof n.id === "string" && n.id.includes("#") && n.id.indexOf(".", n.id.indexOf("#") + 1) >= 0);
 
-/** The only method with a name, for a call on something of an unknown type. */
+/** The only definition with a name, for a call on something of an unknown type. */
 function resolveUniqueUntypedMember(name, file, source, resIdx) {
     if (!name || name.length < 4 || GENERIC_MEMBER_NAMES.has(name.toLowerCase())) return null;
-    const strictMethods = STRICT_NOMINAL_METHOD_EXT.test(file), callerIsTest = cachedIsTestPath(file, resIdx);
-    const candidates = [...resIdx.globalName.get(name) ?? [], ...resIdx.callableBySuffix.get(name) ?? []].filter((c) =>
-        (c.kind === "method" || (c.kind === "function" && !strictMethods)) &&
-        c.id !== source && cachedReachable(file, c.path, resIdx) &&
-        (callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
-        (c.path === file ? c.kind === "method" || c.owner : !crossesBoundaryOrFixture(file, c.path, resIdx, true) && !isNestedInnerFn(c)),
-    );
-    const imported = resIdx.importedFilesByFile.get(file), seen = candidates.filter((c) => c.path === file || imported?.has(c.path));
-    if (seen.length === 1) return seen[0];
-    if (seen.length || !isCompoundIdentifierName(name) || ALL_GENERIC_MEMBER_NAMES.has(name.toLowerCase())) return null;
-    const anywhere = candidates.filter((c) => c.kind === "method" || c.owner || c.exported);
-    return anywhere.length === 1 ? anywhere[0] : null;
+    const callerIsTest = cachedIsTestPath(file, resIdx), all = [...resIdx.globalName.get(name) ?? [], ...resIdx.callableBySuffix.get(name) ?? []].filter((c) =>
+        cachedReachable(file, c.path, resIdx) && (callerIsTest || !cachedIsTestPath(c.path, resIdx)) && !crossesBoundaryOrFixture(file, c.path, resIdx, true));
+    const [found] = all, first = (id) => id.replace(/~\d+$/, "");
+    if (new Set(all.map(({ id }) => first(id))).size !== 1 || first(found.id) === first(source)) return null;
+    const isFunction = found.kind === "function" && !STRICT_NOMINAL_METHOD_EXT.test(file) && (found.owner || (found.exported && found.path !== file && !isNestedInnerFn(found)));
+    if (found.kind !== "method" && found.kind !== "property" && !isFunction) return null;
+    const isSeen = found.path === file || resIdx.importedFilesByFile.get(file)?.has(found.path);
+    return isSeen || isCompoundIdentifierName(name) ? found : null;
 }
 
 /** `Store.get()`, by the name of the owner. */
