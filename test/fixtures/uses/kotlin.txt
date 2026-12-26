@@ -463,3 +463,24 @@ class Pipe {
     }
 }
 fun drain(pipe: Pipe) = pipe.source.buffer().again()  // -> Buffered.again, Pipe, Pipe.source, Source.buffer
+-- src/app/Overloads.kt --
+package app
+
+interface Sink {
+    fun put(text: String): Sink  // -> Sink
+    fun put(text: String, from: Int): Sink  // -> Sink
+    fun flush(isLast: Boolean = false, times: Int)
+}
+open class Memory : Sink {  // -> Sink
+    override fun put(text: String): Memory = this  // -> Memory
+    override fun put(text: String, from: Int): Memory = this  // -> Memory
+    override fun flush(isLast: Boolean, times: Int) {}
+    fun flush() {}
+}
+class Counted : Memory() { override fun flush(isLast: Boolean, times: Int) {} }  // -> Memory
+fun fill(memory: Memory, counted: Counted) {  // -> Counted, Memory
+    memory.put("x")  // -> Memory.put
+    memory.put("y", 1)  // -> Memory.put~2
+    counted.flush(times = 2)  // -> Counted.flush
+    counted.flush()  // -> Memory.flush~2
+}

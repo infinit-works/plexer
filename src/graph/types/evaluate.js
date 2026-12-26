@@ -669,18 +669,23 @@ export class Evaluator {
     }
 
     /** Whether a function takes these arguments. Its default values can be at another definition of it. */
-    accepts(node, count, given) { return [node, ...this.twins(node)].some((one) => this.takes(this.facts(one), count, given)); }
+    accepts(node, count, given) {
+        const takes = (one) => this.takes(this.facts(one), count, given);
+        return takes(node) || this.twins(node).some(takes);
+    }
 
     takes(facts, count, given) {
         const size = facts?.params?.length ?? 0, [min, max] = facts?.arity ?? [size, size];
         return count >= min && (max === null || count <= max) && (!given?.labels || this.places(facts, given) !== null);
     }
 
-    /** The other definitions of the same function: a declaration in C, or the `expect` of an `actual`. */
+    /** The other definitions of the same function: a declaration in C, or in Kotlin the `expect` of an `actual` and what a method overrides. */
     twins(node) {
-        const declaration = this.declarations.get(node), names = this.facts(node)?.names;
+        const declaration = this.declarations.get(node), names = this.facts(node)?.names, owner = names && this.index.container(node);
         if (declaration) return [declaration];
-        return names ? this.index.parts(node).filter((one) => one !== node && String(this.facts(one)?.names) === String(names)) : [];
+        const twins = names ? this.index.parts(node).filter((one) => one !== node && String(this.facts(one)?.names) === String(names)) : [];
+        if (owner) this.inherited({ node: owner, isInstance: true, skipsOwn: true }, (type) => { twins.push(...this.withParametersOf(node, this.membersOf(type, node.name))); });
+        return twins;
     }
 
     /** The position of the parameter that takes each argument, or null when the label of one fits nowhere. */

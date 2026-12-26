@@ -304,9 +304,7 @@ export const kotlin = {
             const name = child(node, "simple_identifier"), type = typeIn(node);
             if (node.parent.type === "function_type_parameters") { declare.label(name); return; }
             const list = node.parent.children, at = list.indexOf(node), isRest = /\bvararg\b/.test(list[at - 1]?.text);
-            // The method that this one overrides has the default values.
-            const isOptional = list[at + 1]?.type === "=" || hasModifier(node.parent.parent, "override");
-            declare.parameter(name, (t) => (isRest ? t.with(t.literal("Array"), [t.of(type)]) : t.type(type)), { isOptional, isRest });
+            declare.parameter(name, (t) => (isRest ? t.with(t.literal("Array"), [t.of(type)]) : t.type(type)), { isOptional: list[at + 1]?.type === "=", isRest });
         },
         function_declaration(node, declare) {
             const type = extendedType(node);
