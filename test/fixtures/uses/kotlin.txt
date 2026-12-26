@@ -706,3 +706,11 @@ class Tide(val low: Int)
 package shore
 import tide.Tide
 fun Tide(low: String): Tide = Tide(low.length)  // -> src/tide/Tide.kt#Tide
+-- src/dice/Dice.kt --
+package dice
+abstract class Dice {
+    fun roll() = 1
+    companion object Fair : Dice()  // -> Dice
+}
+fun play() = Dice.roll()  // -> Dice, Dice.roll
+fun cheat() = Dice.promote()  // -> Dice

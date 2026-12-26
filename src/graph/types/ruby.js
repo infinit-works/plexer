@@ -27,7 +27,8 @@ const symbolName = (node) => node.text.slice(1).replace(/^"|"$/g, "");
 /** The symbols in a list of arguments, also those in `if: :paid?` or `unless: [:sent?, :paid?]`. */
 const symbolsIn = (nodes) => nodes.flatMap((node) => (isSymbol(node) ? node : node.type === "pair" ? symbolsIn([field(node, "value")]) : node.type === "array" ? symbolsIn(named(node)) : []));
 const argumentsOf = (call) => named(field(call, "arguments"));
-const methodName = (call) => field(call, "method")?.text;
+/** The name of the called method, which is `call` for `format.(text)`. */
+const methodName = (call) => field(call, "method")?.text ?? (field(call, "receiver") ? "call" : undefined);
 const methodAround = (scope) => scope.closest((s) => s.node && isMethod(s.node));
 
 const literal = (name) => (_node, t) => t.literal(name);
@@ -334,6 +335,7 @@ export const ruby = {
         yield: (node, declare) => declareYield(declare.scope, (t) => t.function(named(node.namedChildren[0]).map((value) => t.of(value)), null)),
         call(node, declare) {
             const receiver = field(node, "receiver"), method = field(node, "method"), name = method?.text, [argument] = argumentsOf(node), of = (t) => (receiver ? t.of(receiver) : t.self(node.scope));
+            if (!method && receiver) declare.use(node, (t) => t.get(of(t), "call"), { count: argumentsOf(node).length });
             if (receiver && ADDS.test(name)) valuesAdded(receiver, declare).push(...argumentsOf(node));
             if (/^attr_(?:accessor|reader)$/.test(name)) for (const attribute of argumentsOf(node).filter(isSymbol)) declare.field(symbolName(attribute), (t) => t.function([], t.get(t.self(node.scope), `@${symbolName(attribute)}`)));
             if (name === "alias_method" && argumentsOf(node).every(isSymbol)) declareAlias(...argumentsOf(node).map(symbolName), node, declare);

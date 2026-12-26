@@ -80,7 +80,7 @@ export class Terms {
     foreign(name) { return this.add(["foreign", name]); }
     literal(type, isConstant) { return this.add(type ? ["literal", type, ...(isConstant ? [1] : [])] : ["literal"]); }
     shorthand(name) { return this.add(["shorthand", name]); }
-    get(of, name) { return this.step("get", of, name); }
+    get(of, name) { return name == null ? null : this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
     made(of, count) { return this.step("call", of, count, 1); }
     given(of, args, labels) { return args.some((arg) => arg != null) || labels?.length ? this.step("given", of, args, ...(labels ? [labels] : [])) : of; }

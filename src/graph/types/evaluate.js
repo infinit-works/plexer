@@ -543,7 +543,10 @@ export class Evaluator {
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         // In Java, the component of a record is `user` inside and `user()` outside.
-        if (held.signature?.params.length === 0) return this.member(this.evaluate(held.file, held.signature.result), name, file);
+        if (held.signature?.params.length === 0) {
+            const result = this.evaluate(held.file, held.signature.result);
+            return result?.signature === held.signature ? null : this.member(result, name, file);
+        }
         if (!held.node) return OUTSIDE;
         if (this.index.isModule(held.node)) return this.index.inModule(this, held.node, name);
         const found = this.memberOfClass(held, name, file);
@@ -574,7 +577,7 @@ export class Evaluator {
             this.forAll = new Map(); // To find them can itself ask for a member.
             for (const node of this.index.receiving()) if (isForAll(this.homeType(node))) pushMap(this.forAll, node.name, node);
         }
-        const isSeen = (type) => file?.path === type.path || (file && this.index.free(this, file, type.name, true)?.node === type);
+        const isSeen = (type) => type && (file?.path === type.path || (file && this.index.free(this, file, type.name, true)?.node === type));
         const all = this.forAll.get(name) ?? [], isOwn = value.node && !this.outsideParents(value).length;
         const seen = all.filter((node) => isSeen(this.index.container(node))), nodes = seen.length || !isOwn ? seen : all;
         if (!nodes.length) return member;
@@ -635,7 +638,7 @@ export class Evaluator {
     memberOfClass(type, name, file) {
         const { isDefined, isStored } = this.index.namesOfMembers(name), isSeen = file?.language.seesMember && ((node) => file.language.seesMember(file.path, node));
         const definition = isDefined || isStored ? this.definitionOf(type, name, isSeen) : null;
-        if (definition && (definition.node.kind !== "field" || !this.facts(definition.node).file.language.refinesFields)) return definition;
+        if (definition && (definition.node?.kind !== "field" || !this.facts(definition.node).file.language.refinesFields)) return definition;
         const stored = !isStored ? undefined : this.inherited(type, (owner) => {
             if (owner.node === definition?.owner.node) return null;
             const [field] = owner.isForUsers ? [] : this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
@@ -647,10 +650,15 @@ export class Evaluator {
         if (stored !== undefined) return this.each(stored, (value) => (value?.node && isClass(value.node) && !type.isInstance ? value : this.adding(value, { isStored: true })));
         const ofUsers = type.isSelf ? this.memberOfUsers(type, name) : null;
         if (ofUsers) return ofUsers;
-        const target = this.aliased(type), step = `${type.node.id}.${name}`;
-        if (target === undefined || this.expanding.has(step)) return undefined;
-        this.expanding.add(step); // `type Tree = Leaf | Tree[]` contains itself.
-        try { return this.member(target, name, file ?? this.index.file(type.node.path)); }
+        const target = this.aliased(type);
+        return target === undefined ? undefined : this.unlessInside(`${type.node.id}.${name}`, () => this.member(target, name, file ?? this.index.file(type.node.path)));
+    }
+
+    /** Looks for something, but not again inside that search: `type Tree = Leaf | Tree[]` contains itself, and so does `companion object : Dice()`. */
+    unlessInside(step, find) {
+        if (this.expanding.has(step)) return undefined;
+        this.expanding.add(step);
+        try { return find(); }
         finally { this.expanding.delete(step); }
     }
 
@@ -659,7 +667,7 @@ export class Evaluator {
         const found = this.inherited(type, (owner) => {
             const node = this.membersOf(owner, name).find(isFit), facts = this.facts(owner.node);
             if (node) return this.with({ node, owner, receiver: type }, this.typesOfReceiver(node, type));
-            return facts?.companion === undefined ? undefined : this.memberOfClass(this.evaluate(facts.file, facts.companion), name);
+            return facts?.companion === undefined ? undefined : this.unlessInside(`${owner.node.id}.${name}`, () => this.memberOfClass(this.evaluate(facts.file, facts.companion), name));
         });
         const isMethod = FUNCTION_KINDS.has(found?.node?.kind) && this.index.file(found.node.path).language.hidesByKind;
         const property = isMethod ? this.definitionOf(type, name, ({ kind }) => HOLDER_KINDS.has(kind)) : null;

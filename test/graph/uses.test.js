@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { extractAnyFile } from "../../src/graph/extract-any.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
+import { resolveEdges } from "../../src/graph/resolve.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
 import { damaged, randomNumbers, readProjects } from "../helpers/uses.js";
 
@@ -64,6 +65,20 @@ test("a file in the middle of an edit is still read, in every language", async (
         for (let round = 0; round < 25; round++) {
             const start = random(lines.length), broken = damaged(lines.slice(start, start + 5 + random(60)).join("\n"), random);
             assert.doesNotThrow(() => extractAnyFile(path, broken), `${path}\n${broken}`);
+        }
+    }
+});
+
+test("a project with such a file is still linked, in every language", async () => {
+    const projects = readProjects(), random = randomNumbers(2);
+    await warmGrammars(projects.flatMap(({ files }) => [...files.keys()]));
+    for (const { files } of projects) {
+        const read = new Map([...files].map(([path, text]) => [path, extractAnyFile(path, text)]).filter(([, file]) => file));
+        for (const path of read.keys()) {
+            for (let round = 0; round < 5; round++) {
+                const broken = damaged(files.get(path), random), all = [...new Map([...read, [path, extractAnyFile(path, broken)]]).values()];
+                assert.doesNotThrow(() => resolveEdges(all.flatMap(({ nodes }) => nodes), all.flatMap(({ rawEdges }) => rawEdges), { scopes: [], configFiles: [] }), `${path}\n${broken}`);
+            }
         }
     }
 });

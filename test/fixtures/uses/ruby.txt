@@ -454,3 +454,9 @@ class Lists
     stall.pitch    # -> Stall.pitch
   end
 end
+-- lib/stamp.rb --
+class Stamp
+  def call(text) = text
+end
+stamp = Stamp.new    # -> Stamp
+stamp.("a")    # -> Stamp.call
