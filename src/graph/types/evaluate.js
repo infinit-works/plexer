@@ -151,6 +151,7 @@ export class Evaluator {
             }
             case "mapped": return each(a, (value) => (value?.isOutside ? { isOutside: true, name: value.from?.name && "Array", args: [of(b)] } : value));
             case "new": return each(a, (value) => (b ? this.exactly(value) : this.instance(value)));
+            case "guess": return each(a, (value) => value && { ...value, isInferred: true });
             case "item": return each(a, (value) => this.item(value, file));
             case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
             case "class": return each(a, (value) => { const type = this.unaliased(this.held(value)); return type && { ...type, isInstance: false }; });

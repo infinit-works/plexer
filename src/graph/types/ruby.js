@@ -331,8 +331,8 @@ export const ruby = {
             if (!receiver && (name === "new" || ruby.builtins.has(name))) declare.label(method);
             if (name === "extend" && receiver) declareExtension(node, declare);
             if (isSymbol(argument) && SENDS.test(name)) declare.use(argument, (t) => t.get(of(t), symbolName(argument)));
-            // In the body of a class, a symbol often names a method that is called later: `before_save :set_slug, if: :fresh?`.
-            if (!receiver && !ruby.builtins.has(name) && node.scope.enclosingFunction.kind === "class") for (const symbol of symbolsIn(argumentsOf(node))) declare.use(symbol, (t) => t.get(t.instance(t.self(node.scope)), symbolName(symbol)));
+            // In the body of a class, a symbol likely names a method that is called later: `before_save :set_slug, if: :fresh?`.
+            if (!receiver && !ruby.builtins.has(name) && node.scope.enclosingFunction.kind === "class") for (const symbol of symbolsIn(argumentsOf(node))) declare.use(symbol, (t) => t.guess(t.get(t.instance(t.self(node.scope)), symbolName(symbol))));
             const passed = argumentsOf(node).at(-1);
             if (passed?.type !== "block_argument") return;
             const [block] = passed.namedChildren;
