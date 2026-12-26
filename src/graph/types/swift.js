@@ -45,6 +45,7 @@ const MAPS = new Set(["map", "compactMap", "flatMap"]);
 const STANDARD = ["Any", "Bool", "Character", "Double", "Float", "Int", "Int64", "Never", "String", "UInt", "Void"];
 
 const child = (node, ...types) => named(node).find(({ type }) => types.includes(type));
+const before = (node) => node.parent.namedChildren[node.parent.namedChildren.indexOf(node) - 1];
 const typeOf = (node) => named(node).findLast(({ type }) => type.endsWith("_type"));
 const isExtension = (node) => node.type === "class_declaration" && node.children.some(({ type }) => type === "extension");
 const isBody = (node) => node.type.endsWith("class_body") || node.type === "protocol_body";
@@ -80,8 +81,8 @@ const valueOf = (argument) => (argument.type === "lambda_literal" ? argument : f
 
 function labelOf(argument) {
     if (argument.type === "value_argument") return child(argument, "value_argument_label")?.text ?? "_";
-    const { namedChildren } = argument.parent, before = namedChildren[namedChildren.indexOf(argument) - 1];
-    return before?.type === "simple_identifier" ? before.text : TRAILING;
+    const label = before(argument);
+    return label?.type === "simple_identifier" ? label.text : TRAILING;
 }
 
 const wholeCall = (call) => (isContinued(call) ? call.namedChildren[0] : call);
@@ -299,7 +300,7 @@ export const swift = {
             const is = (keyword) => node.children.some(({ type }) => type === keyword);
             if (isExtension(node)) {
                 for (const name of field(node, "name").namedChildren) if (name.type === "type_identifier") declare.reopen(name);
-                for (const name of parametersOf(node)) declare.typeParameter({ text: name, startIndex: 0 }, (t) => t.any(bounds(node, name, t)));
+                for (const name of parametersOf(node)) declare.typeParameter({ text: name, startIndex: 0 }, (t) => t.any([...bounds(node, name, t), name === "Failure" ? t.literal("Error") : null]));
                 declare.alias((t) => extended(node, t));
             }
             if (is("struct")) declare.initializer((t) => memberwise(field(node, "body"), t));
@@ -324,7 +325,7 @@ export const swift = {
             node.namedChildren.forEach((name, i) => {
                 if (name.fieldName !== "name") return;
                 const payload = node.namedChildren[i + 1]?.type === "enum_type_parameters" ? node.namedChildren[i + 1] : null, types = named(payload).filter(({ type }) => type.endsWith("_type"));
-                const labels = types.map((type) => { const before = payload.namedChildren[payload.namedChildren.indexOf(type) - 1]; return before?.type === "simple_identifier" ? before.text : "_"; });
+                const labels = types.map((type) => (before(type)?.type === "simple_identifier" ? before(type).text : "_"));
                 declare.label(name);
                 for (const label of named(payload)) if (label.type === "simple_identifier") declare.label(label);
                 declare.field(name.text, (t) => (payload ? t.function(types.map((type) => t.type(type)), self(t), { labels }) : self(t)));
@@ -386,11 +387,12 @@ export const swift = {
             return node.text === "Self" ? t.class(node.scope) : nameOf(node, t);
         },
         type_identifier(node, t) {
-            const { namedChildren } = node.parent, before = node.parent.type === "user_type" ? namedChildren[namedChildren.indexOf(node) - 1] : null;
-            if (before) return node.text === "Type" ? t.itself(t.of(before)) : t.get(t.of(before), node.text);
+            const outer = node.parent.type === "user_type" ? before(node) : null;
+            if (outer) return node.text === "Type" ? t.itself(t.of(outer)) : t.get(t.of(outer), node.text);
             return isSelfType(node) ? t.self(node.scope) : nameOf(node, t);
         },
-        user_type: (node, t) => t.with(t.of(node.namedChildren.findLast(({ type }) => type === "type_identifier")), named(child(node, "type_arguments")).map((type) => t.of(type))),
+        user_type: (node, t) => t.of(node.namedChildren.at(-1)),
+        type_arguments: (node, t) => t.with(t.of(before(node)), node.namedChildren.map((type) => t.of(type))),
         optional_type: inner("wrapped"),
         opaque_type: only,
         existential_type: only,

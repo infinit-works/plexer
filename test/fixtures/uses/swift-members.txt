@@ -75,6 +75,9 @@ extension Wrapped where Value: Pet { var names: Item { .one } }    // -> Item, I
 extension Wrapped where Value == [Dog] { var names: Note { Note() } }    // -> Dog, Note
 protocol Wrappable {}
 extension Wrappable { var own: Wrapped<Self> { Wrapped(base: self) } }    // -> Wrapped
+extension Wrappable { static var kind: Wrapped<Self>.Type { Wrapped<Self>.self } }    // -> Wrapped
+extension Wrapped where Value == Dog { static var first: Item { .one }; struct Part { let note: Note } }    // -> Dog, Item, Item.one, Note
+func kinds(part: Wrapped<Dog>.Part) { print(Dog.kind.first.name, part.note.text) }    // -> Dog, Item.name, Note.text, Wrappable.kind, Wrapped, Wrapped.Part, Wrapped.Part.note, Wrapped.first
 extension Dog: Wrappable {}    // -> Wrappable
 extension Array: Wrappable {}    // -> Wrappable
 func names(dog: Wrapped<Dog>, cat: Wrapped<Cat>, dogs: Wrapped<[Dog]>) {    // -> Cat, Dog, Wrapped
@@ -92,6 +95,7 @@ struct Bag: Sequence, ExpressibleByArrayLiteral {
     subscript(name: String) -> Note? { nil }    // -> Note
 }
 func text() -> Int? { Result { 1 }.success }    // -> Result.success
+func fault() -> Bool? { Result { try load().get() }.failure?.asFault?.isFatal }    // -> Error.asFault, Fault.isFatal, Result.failure, load
 func each(bag: Bag) {    // -> Bag
     for item in bag { print(item.name) }    // -> ? Item.name
     bag.forEach { print($0.name) }    // -> ? Item.name
