@@ -31,7 +31,7 @@ const ACTIVE = Symbol("active");
 /** Terms inside terms, before the stack of JavaScript ends. What is deeper is worked out by itself first. */
 const MAX_DEPTH = 200;
 class TooDeep { constructor(file, term) { Object.assign(this, { file, term }); } }
-export const CLASS_KINDS = new Set(["class", "struct", "interface", "trait", "enum", "type", "object", "module"]);
+const CLASS_KINDS = new Set(["class", "struct", "interface", "trait", "enum", "type", "object", "module"]);
 export const FUNCTION_KINDS = new Set(["function", "method"]);
 export const HOLDER_KINDS = new Set(["field", "variable", "constant"]);
 const MAX_ALIAS_STEPS = 8;

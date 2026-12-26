@@ -50,7 +50,7 @@ export function languageLabelOf(path) {
     return gen === "ocaml_interface" ? "ocaml" : gen ?? null;
 }
 
-export function familyOf(path) {
+function familyOf(path) {
     const lang = languageOf(path) ?? (containerLangOf(path) && "typescript") ?? genericLangOf(path)?.name ?? null;
     return lang ? (FAMILY_OF.get(lang) ?? lang) : null;
 }

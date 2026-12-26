@@ -280,7 +280,7 @@ function extractDocCommentLinksOnLine(state, sourceRel, sourceDir, trimmed, line
     }
 }
 
-export function scanSingleSourceForArtifactLinks(state, sourceRel, content, opts = {}) {
+function scanSingleSourceForArtifactLinks(state, sourceRel, content, opts = {}) {
     if (!content || !hasCodeArtifactFastIndicator(content)) return;
     const flags = {
         hasRustInclude: content.includes("include_str!") || content.includes("include_bytes!") || content.includes("include!("),
@@ -526,7 +526,7 @@ function scanFetchMethodInWindow(lines, startLineIdx, startCol) {
     return null;
 }
 
-export function hasHttpRouteIndicator(content) {
+function hasHttpRouteIndicator(content) {
     return Boolean(content && /(?:\/api\/|\/v\d+\/|\.route\(|HandleFunc\(|@(?:app|router|bp|blueprint)\.|(?:\.(?:get|post|put|patch|delete|del|all|handle|GET|POST|PUT|PATCH|DELETE)\s*\(\s*["'`]\/)|fetch(?:er)?\(|axios\.|got(?:\.\w+)?\(|superagent\.|ky\.|requests\.|httpx\.|http\.NewRequest\()/.test(content));
 }
 
@@ -600,7 +600,7 @@ export function collectHttpRoutes(routeDefs, routeCalls, relPath, content, opts 
     }
 }
 
-export function emitHttpRouteLinks(state, routeDefs, routeCalls, routeDefsByMethod = null, routeDefsAny = null) {
+function emitHttpRouteLinks(state, routeDefs, routeCalls, routeDefsByMethod = null, routeDefsAny = null) {
     for (const [normRoute, calls] of routeCalls) {
         const fallbackHandlers = routeDefs.get(normRoute);
         const anyHandlers = routeDefsAny?.get(normRoute) ?? null;
@@ -653,13 +653,13 @@ const GENERIC_EVENT_NAMES = new Set([
     "warning", "pipe", "unpipe", "readable", "pause", "resume", "listening", "connection", "request", "response",
 ]);
 
-export function hasEventBusIndicator(content) {
+function hasEventBusIndicator(content) {
     return Boolean(content && /\.(?:emit|publish|subscribe|consume|addEventListener|on|once|add|OnServerEvent|OnClientEvent)\b|:Fire(?:Server|Client|AllClients)?\b|CustomEvent\s*\(/.test(content));
 }
 
 const GENERIC_ADD_RECEIVER_RE = /(?:^|[^A-Za-z0-9_$])(?:set|seen|visited|ids|keys|items|cache|map|list|tags|errors|warnings|results|out|added|removed|changed|matched|allowed|blocked|files|paths|names|nodes|edges)\s*\.add\s*\(/i;
 
-export function collectEventChannels(emitters, listeners, relPath, content, opts = null) {
+function collectEventChannels(emitters, listeners, relPath, content, opts = null) {
     if (!hasEventBusIndicator(content)) return;
     const consts = opts?.consts ?? null;
     const isPy = /\.pyi?$/i.test(relPath);
@@ -724,7 +724,7 @@ function emitMappedTargetLinks(state, sourceMap, targetMap, { relation, refKind,
     }
 }
 
-export function emitEventChannelLinks(state, emitters, listeners) {
+function emitEventChannelLinks(state, emitters, listeners) {
     emitMappedTargetLinks(state, emitters, listeners, { relation: "mount_link", refKind: "event_channel", maxTargets: 8 });
 }
 
@@ -735,11 +735,11 @@ const SQL_INDEX_ON_RE = /\bCREATE\s+(?:UNIQUE\s+)?INDEX\b[^;\n]*?\bON\s+(?:["'`[
 const SQL_QUERY_CTX_RE = /["'`].*\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM|JOIN|CREATE\s+INDEX)\b|\b(?:exec|execute|query|prepare|cursor|sql)\b/i;
 export const SQL_KEYWORD_SKIP = new Set(["select", "values", "where", "table", "index", "temp", "dual", "null", "true", "false", "this", "self", "only", "each", "both", "leading", "trailing"]);
 
-export function hasSqlSchemaIndicator(content) {
+function hasSqlSchemaIndicator(content) {
     return Boolean(content && /\b(?:CREATE\s+(?:TEMP(?:ORARY)?\s+)?(?:TABLE|VIEW|INDEX)|ALTER\s+TABLE|pgTable|sqliteTable|mysqlTable|__tablename__|this\.table\s*=|SELECT\b[\s\S]{0,80}\bFROM\b|INSERT\s+INTO\b|UPDATE\s+[A-Za-z_]|DELETE\s+FROM\b)/i.test(content));
 }
 
-export function collectSqlSchemaTables(tableDefs, tableRefs, relPath, content, tableDefLines = null) {
+function collectSqlSchemaTables(tableDefs, tableRefs, relPath, content, tableDefLines = null) {
     const isPrisma = relPath.endsWith(".prisma");
     const isSql = /\.(?:sql|prisma)$/i.test(relPath);
     if (!isPrisma && !hasSqlSchemaIndicator(content)) return;
@@ -791,7 +791,7 @@ export function collectSqlSchemaTables(tableDefs, tableRefs, relPath, content, t
 
 const isSqlOrPrismaFile = (p) => /\.(?:sql|prisma)$/i.test(p);
 
-export function emitSqlSchemaLinks(state, tableDefs, tableRefs, tableDefLines = null) {
+function emitSqlSchemaLinks(state, tableDefs, tableRefs, tableDefLines = null) {
     emitMappedTargetLinks(state, tableRefs, tableDefs, {
         relation: "schema_link",
         refKind: "sql_table",
