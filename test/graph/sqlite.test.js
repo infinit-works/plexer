@@ -567,6 +567,16 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
 });
 
 describe("sqlite: storage speed paths", () => {
+    it("shrinks the log again after a large build", () => {
+        const store = openSqliteStore(makeTempDir()), log = () => statSync(`${sqliteStorePath(store.outDir)}-wal`).size, sizes = [];
+        for (const bytes of [12_000_000, 10]) {
+            store.db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('large', ?)").run("x".repeat(bytes));
+            sizes.push(log());
+        }
+        assert.ok(sizes[0] > 12_000_000 && sizes[1] <= 4_000_000, String(sizes));
+        closeSqliteStores(store.outDir);
+    });
+
 function makeTempDir(prefix) {
     return mkdtempSync(join(tmpdir(), `plexer-w1ss-${prefix}-`));
 }

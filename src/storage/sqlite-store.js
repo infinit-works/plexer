@@ -146,12 +146,15 @@ export function cleanupLegacyCacheFiles(outDir) {
     }
 }
 
+/** The log of SQLite grows with each build, and without a limit it keeps the size of the largest. */
+const MAX_LOG_BYTES = 4_000_000;
+
 function configurePragmas(db, readOnly = false) {
     db.exec("PRAGMA busy_timeout = 5000;");
     if (!readOnly) {
         const mode = db.prepare("PRAGMA journal_mode;").get()?.journal_mode;
         if (String(mode || "").toLowerCase() !== "wal") db.exec("PRAGMA journal_mode = WAL;");
-        db.exec("PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 4000;");
+        db.exec(`PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = ${MAX_LOG_BYTES};`);
     }
     db.exec("PRAGMA foreign_keys = ON; PRAGMA cache_size = -2000; PRAGMA mmap_size = 0; PRAGMA temp_store = MEMORY;");
 }
