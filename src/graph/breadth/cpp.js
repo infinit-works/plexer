@@ -22,7 +22,13 @@ export function extractIncludes(root, rel, edges) {
 export function isMacroMember(node) {
     const name = node.childForFieldName("declarator")?.childForFieldName("declarator"), around = node.parent;
     if (node.type !== "declaration" || around.type !== "field_declaration_list" || node.childForFieldName("type") || name?.type !== "identifier") return false;
-    return name.text !== around.parent.childForFieldName("name")?.text.replace(/<[^]*/, "").trim();
+    return name.text !== lastPart(field(around.parent, "name"))?.text.replace(/<[^]*/, "").trim();
+}
+
+/** `Impl` in `Window::Impl`. */
+function lastPart(name) {
+    while (name?.type === "qualified_identifier") name = field(name, "name");
+    return name;
 }
 
 /** Whether a function has its body here ("def") or not ("proto", "abstract"), or null for what is no function. */
@@ -52,7 +58,7 @@ export function cppEnclosingOwner(node, whole) {
     const owner = name?.childForFieldName("scope")?.text.replace(/<[^]*/, "").trim();
     if (owner) return owner;
     for (let around = whole.parent; around && around.type !== "function_definition" && around.type !== "lambda_expression"; around = around.parent) {
-        if (around.type === "class_specifier" || around.type === "struct_specifier") return field(around, "name")?.text ?? null;
+        if (around.type === "class_specifier" || around.type === "struct_specifier") return lastPart(field(around, "name"))?.text ?? null;
     }
     return null;
 }

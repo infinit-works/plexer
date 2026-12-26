@@ -69,7 +69,7 @@ function name(node, t) {
     return before ? t.get(t.of(before), node.text) : t.global(node.text);
 }
 
-/** A path in a `using`, which has no syntax nodes that uses are read from. */
+/** A path in a `using`, which has no syntax nodes that uses are read from, or one that is looked up from another scope. */
 const path = (node, scope) => (t) => {
     const [first, ...rest] = node.text.replace(/<[^]*>|\s/g, "").replace(/^::/, "").split("::");
     return rest.reduce((of, part) => t.get(of, part), t.named(first, scope, node.startIndex, true));
@@ -84,9 +84,21 @@ function declareTypeParameters(node, declare) {
     }
 }
 
+/** The class that `shop::Cart::add` or `Cart::Row` belongs to. The code there also sees the names of what is around that. */
+function declareHome(written, declare, options) {
+    const { scope } = declare, home = [];
+    for (let part = written; part?.type === "qualified_identifier"; part = field(part, "name")) if (field(part, "scope")) home.unshift(field(part, "scope"));
+    if (home.length) declare.home((t) => t.of(lastName(home[0])), options);
+    for (const { startIndex, endIndex } of scope.kind === "class" ? home : home.slice(1)) {
+        declare.include(path({ text: written.text.slice(0, endIndex - written.startIndex), startIndex }, scope.parent));
+    }
+    return home;
+}
+
 function declareClass(node, declare) {
-    if (field(node, "body")) declareTypeParameters(node, declare);
-    else c.declare.struct_specifier(node, declare);
+    if (!field(node, "body")) { c.declare.struct_specifier(node, declare); return; }
+    declareTypeParameters(node, declare);
+    declareHome(field(node, "name"), declare);
 }
 
 function declareMethod(node, declare) {
@@ -193,16 +205,10 @@ export const cpp = {
         ...c.declare,
         ...Object.fromEntries(CLASSES.map((type) => [type, declareClass])),
         function_definition(node, declare) {
-            const written = nameIn(field(node, "declarator"));
+            const declarator = field(node, "declarator"), written = nameIn(declarator);
             declareMethod(node, declare);
-            if (isMacroCall(node)) declareMacroBody(written, named(field(functionIn(field(node, "declarator")), "parameters")).map((parameter) => field(parameter, "type")), declare);
-            if (written?.type !== "qualified_identifier") return;
-            const home = [];
-            for (let part = written; part?.type === "qualified_identifier"; part = field(part, "name")) if (field(part, "scope")) home.push(lastName(field(part, "scope")));
-            for (const part of home) declare.label(part);
-            if (!home.length) return;
-            declare.home((t) => t.of(home.at(-1)), { from: written });
-            declare.namespace([declare.scope.namespace, ...home.slice(0, -1).map((part) => part.text)].filter(Boolean).join("."));
+            if (isMacroCall(node)) declareMacroBody(written, named(field(functionIn(declarator), "parameters")).map((parameter) => field(parameter, "type")), declare);
+            for (const part of declareHome(written, declare, { from: written })) declare.label(lastName(part));
         },
         compound_statement(node, declare) {
             const before = declare.scope.parent.isSpace ? node.previousNamedSibling : null, call = before?.type === "expression_statement" ? before.namedChildren[0] : null;
@@ -262,7 +268,7 @@ export const cpp = {
     terms: {
         ...c.terms,
         ...Object.fromEntries(LITERALS.map((type) => [type, (_node, t) => t.literal()])),
-        ...Object.fromEntries(["identifier", "type_identifier", "namespace_identifier"].map((type) => [type, name])),
+        ...Object.fromEntries(["identifier", "type_identifier", "field_identifier", "namespace_identifier"].map((type) => [type, name])),
         ...Object.fromEntries(["qualified_identifier", "dependent_type"].map((type) => [type, (node, t) => t.of(field(node, "name") ?? node.namedChildren[0])])),
         ...Object.fromEntries(["template_type", "template_function"].map((type) => [type, (node, t) => t.with(t.of(field(node, "name")), typeArguments(node, t))])),
         class_specifier: specifier,
@@ -273,7 +279,8 @@ export const cpp = {
         new_expression: (node, t) => t.shaped(t.exactly(t.of(field(node, "type"))), 1),
         lambda_expression: (node, t) => t.signature(node.opens),
         field_expression(node, t) {
-            const of = t.of(field(node, "argument")), member = field(node, "field"), { text } = lastName(member);
+            const of = t.of(field(node, "argument")), member = field(node, "field"), last = lastName(member), { text } = last;
+            if (member.type === "qualified_identifier") return t.of(last); // `user.Base::save()`
             const value = node.children[1].type === "->" ? t.first([t.get(of, text), t.get(t.item(of), text)]) : t.get(of, text);
             return t.with(value, typeArguments(member, t));
         },

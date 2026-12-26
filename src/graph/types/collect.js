@@ -642,12 +642,12 @@ class Collector extends Terms {
             set(scope.suffix, "names", scope.paramNames);
             set(scope.suffix, "typeParams", scope.typeParams);
             set(scope.suffix, "isPart", scope.isPart || null);
+            set(scope.suffix, "home", this.ask(scope.home, this));
         }
         for (const scope of known.filter((s) => s.kind === "function")) {
             set(scope.suffix, "type", this.result(scope));
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
-            set(scope.suffix, "home", this.ask(scope.home, this));
             set(scope.suffix, "isConst", this.language.isConst?.(scope.node) || null);
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
             set(scope.suffix, "generic", scope.generic);
@@ -769,6 +769,7 @@ class Collector extends Terms {
         const spaces = new Map(), add = (space, suffix) => { if (suffix !== undefined) (spaces.get(space) ?? spaces.set(space, new Set()).get(space)).add(suffix); };
         for (const { isSpace, namespace, names, definitions, fullName, suffix } of this.scopes) {
             if (fullName) add(fullName.slice(0, Math.max(0, fullName.lastIndexOf("."))), suffix);
+            if (isSpace && namespace && !spaces.has(namespace)) spaces.set(namespace, new Set()); // It can have nothing but names for other types.
             if (isSpace) for (const one of [...definitions, ...[...names.values()].flat().map((binding) => binding.suffix)]) add(namespace, one);
         }
         return Object.fromEntries([...spaces].map(([name, suffixes]) => [name, [...suffixes]]));

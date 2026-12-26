@@ -455,7 +455,7 @@ class Repository {
         for (const [from, star] of [...(file.stars ?? []).map((star) => [file, star]), ...globals]) {
             const of = evaluator.unaliased(evaluator.evaluate(from, star));
             const value = of?.node?.kind === "file" ? this.exported(evaluator, this.file(of.node.path), name, seen) : of && !of.isOutside && evaluator.member(of, name);
-            if (value && !value.isOutside) return value;
+            if (value && (!value.isOutside || value.isField)) return value;
         }
         if (file.stars) return null;
         for (const target of this.starred(file)) {

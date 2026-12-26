@@ -2,7 +2,7 @@
 import { hiddenMacros } from "../rewrites.js";
 import { field, named } from "./nodes.js";
 
-const LITERALS = { char_literal: "char", number_literal: "int", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
+const LITERALS = { char_literal: "char", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
 const BLOCKS = ["compound_statement", "for_statement", "while_statement", "switch_statement", "case_statement"];
 const NAME = /^(?:(?:field_|type_|qualified_)?identifier|operator_name|operator_cast|destructor_name|template_function|structured_binding_declarator)$/;
 const TOKENS = /"(?:\\[^]|[^"\\])*"|'(?:\\.|[^'\\])+'|\/\*[^]*?\*\/|\/\/.*|(?:\.|->|#)\s*\w+|\b\d\w*|([A-Za-z_]\w*)(\s*\()?/g;
@@ -22,6 +22,13 @@ function declarators(declarator) {
 
 /** The node of the name that a declarator introduces. */
 export const nameIn = (declarator) => declarators(declarator).find((part) => NAME.test(part.type)) ?? null;
+
+/** The type of a number, as `1.5f` and `3UL` say it. */
+function typeOfNumber(text) {
+    if ((/^0x/i.test(text) ? /p/i : /[.e]/i).test(text)) return /f$/i.test(text) ? "float" : "double";
+    const [suffix] = /[ul]*$/i.exec(text), size = "long ".repeat(suffix.replace(/u/i, "").length).trim() || "int";
+    return /u/i.test(suffix) ? `unsigned ${size}` : size;
+}
 
 /** The declarator with the parameters of a function or a lambda, but not of a pointer to a function. */
 export const functionIn = (declarator) => declarators(declarator).find(({ type }, i, parts) => type === "abstract_function_declarator" || (type === "function_declarator" && NAME.test(parts[i + 1]?.type))) ?? null;
@@ -125,7 +132,8 @@ export const c = {
             const isForward = node.fieldName !== "type" || (node.parent.type === "field_declaration" && !field(node.parent, "declarator")), name = field(node, "name");
             if (hasBody(node) || name?.type !== "type_identifier") return;
             declare.label(name);
-            if (!isForward) declare.use(name, (t) => specifier(node, t)); // Not in `struct store;`.
+            if (isForward) declare.field(name.text, () => null); // A class can have its body elsewhere: `class Window::Impl { … }`.
+            else declare.use(name, (t) => specifier(node, t));
         },
         declaration: (node, declare) => { if (!isFunction(node)) declareVariables(node, declare); },
         parameter_declaration(node, declare) {
@@ -159,6 +167,7 @@ export const c = {
         ...Object.fromEntries(Object.entries(LITERALS).map(([literal, type]) => [literal, (_node, t) => t.literal(type)])),
         ...Object.fromEntries(["primitive_type", "sized_type_specifier"].map((type) => [type, (node, t) => t.literal(node.text)])),
         ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, specifier])),
+        number_literal: (node, t) => t.literal(typeOfNumber(node.text)),
         parenthesized_expression: inner,
         call_expression: (node, t) => t.call(t.of(field(node, "function")), c.argumentsOf(node).length),
         type_descriptor: (node, t) => declaredType(field(node, "type"), field(node, "declarator"), t),
