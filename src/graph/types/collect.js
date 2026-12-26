@@ -90,6 +90,7 @@
  *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its path is.
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
+import { pushMap } from "../../util/paths.js";
 import { exitOf, part } from "./nodes.js";
 import { NO_CALL, Terms } from "./terms.js";
 
@@ -101,6 +102,7 @@ const UNKNOWN = () => null;
 const NOTHING = /^(?:nil|none|null|null_literal|undefined)$/;
 /** A field that gets very many different values, as the one for all results in a generated parser, can hold anything. */
 const MAX_VALUES = 24;
+const isSome = (value) => value != null && value !== false && value.length !== 0;
 /** One in so many levels of a deep tree is worked out before the levels above it. */
 const DEEP = 200;
 
@@ -109,22 +111,11 @@ function keep(object, key, value) { if (!Object.hasOwn(object, key)) object[key]
 
 class Scope {
     constructor(kind, parent, suffix) {
-        this.kind = kind;
-        this.parent = parent;
-        this.suffix = suffix;
-        this.names = new Map();
-        this.params = [];
-        this.self = null;
-        this.definitions = [];
-        this.namespace = parent ? parent.namespace : "";
+        Object.assign(this, { kind, parent, suffix, names: new Map(), params: [], self: null, definitions: [], namespace: parent?.namespace ?? "" });
     }
 
     /** The nearest scope that satisfies the test, starting here. */
-    closest(test) {
-        let scope = this;
-        while (scope && !test(scope)) scope = scope.parent;
-        return scope;
-    }
+    closest(test) { return test(this) ? this : this.parent?.closest(test) ?? null; }
 
     get isSpace() { return this.kind === "module" || this.kind === "namespace"; }
     get enclosingClass() { return this.closest((s) => s.kind === "class"); }
@@ -133,11 +124,7 @@ class Scope {
     /** Whether a name is a member that this class has in this file. Another file can add more to one with `hasParts`. */
     has(name) { return this.names.has(name) || Boolean(this.fieldNames?.has(name)); }
 
-    bind(name, binding) {
-        const known = this.names.get(name);
-        if (known) known.push(binding);
-        else this.names.set(name, [binding]);
-    }
+    bind(name, binding) { pushMap(this.names, name, binding); }
 }
 
 /**
@@ -170,19 +157,17 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
     return null;
 }
 
-const NOWHERE = {};
-const isInside = (position, { startIndex, endIndex }) => startIndex <= position && position < endIndex;
+const isInside = (position, node) => node?.startIndex <= position && position < node.endIndex;
 /** Whether a node is a part of a condition, a loop or a `try` that the code can pass by, or a function, which runs another time. */
 const isBranch = (node) => node.opens?.kind === "function" || /^(?:case_|catch|default_|else|except|rescue|switch_(?:case|default)|when)/.test(node.type)
     || (/^(?:alternative|body|consequence)$/.test(node.fieldName) && /^(?:elsif|for|if|try|unless|while)/.test(node.parent.type));
-
 /** What a `break` and a `continue` end. */
 const ENDS = { break: /^(?:case_|default|do_|for|switch_|until|while)/, continue: /^(?:do_|for|until|while)/ };
 
-/** The loops around a binding, within its scope, that can come back to `position`. What a `for` goes through is only read once. */
-function* loopsAround({ node, scope }, position) {
+/** The loops around a binding, in its scope, that can come back to `position`. What a `for` goes through is only read once. */
+function* loopsAround({ node, scope } = {}, position) {
     for (; node && node.opens !== scope; node = node.parent) {
-        if (ENDS.continue.test(node.type) && isInside(position, node) && !isInside(position, node.childForFieldName("right") ?? NOWHERE)) yield node;
+        if (ENDS.continue.test(node.type) && isInside(position, node) && !isInside(position, node.childForFieldName("right"))) yield node;
     }
 }
 
@@ -198,9 +183,10 @@ function reaching(bindings, position, loop) {
             const { parent } = node, isAround = isInside(position, node);
             if (isBranch(node)) {
                 if (isAround) break;
-                const others = /^(?:elsif|if|unless)/.test(parent.type) ? parent.childrenForFieldName("alternative") : [];
-                exit ??= exitOf(node) ?? (/^(?:elsif|if|switch|unless)/.test(parent.type) && isInside(position, parent) && binding.start <= position ? "other" : undefined);
+                const others = parent.childrenForFieldName("alternative");
+                const isOther = /^(?:elsif|if|switch|unless)/.test(parent.type) && isInside(position, parent);
                 if (node.opens?.kind === "function" || (node.fieldName === "body" && /^try/.test(parent.type))) exit = undefined;
+                else exit ??= exitOf(node) ?? (isOther && binding.start <= position ? "other" : undefined);
                 if (isSure && !exit) given.set(parent, (given.get(parent) ?? new Set()).add(node));
                 isSure &&= others.length > 0 && !/^el(?:if|se_if)/.test(others.at(-1).type) && given.get(parent)?.size > others.length;
             }
@@ -414,23 +400,10 @@ class Declare {
 class Collector extends Terms {
     constructor(language, definitions, imports) {
         super();
-        this.language = language;
-        this.definitions = definitions;
-        this.imports = imports;
-        this.declared = new Set();
-        this.pending = [];
-        this.fields = [];
-        this.implementations = [];
-        this.stars = [];
-        this.globalStars = [];
-        this.shared = [];
-        this.includes = new Set();
-        this.reopened = new Set();
-        this.names = {};
-        this.implementing = [];
-        this.placed = [];
-        this.later = new Map();
-        this.scopes = [];
+        Object.assign(this, {
+            language, definitions, imports, scopes: [], names: {}, declared: new Set(), reopened: new Set(), includes: new Set(), later: new Map(),
+            pending: [], fields: [], placed: [], stars: [], globalStars: [], shared: [], implementations: [], implementing: [],
+        });
         this.declare = new Declare(this);
     }
 
@@ -474,6 +447,8 @@ class Collector extends Terms {
         }
     }
 
+    askAll(rules) { return rules?.map((rule) => this.ask(rule, this)); }
+
     /** Visits all nodes in the order of the text. A sum of a thousand strings is a deeper tree than the stack of JavaScript allows. */
     walk(root, module) {
         const next = [{ node: root, scope: module, source: "", isType: false, depth: 1 }], deep = [];
@@ -489,16 +464,11 @@ class Collector extends Terms {
     visit({ node, scope, source, isType, depth }, next) {
         const { language } = this, { type } = node;
         node.scope = scope = this.spaceOf(node, scope);
-        if (language.skip?.has(type)) {
-            this.declare.scope = scope;
-            this.ask(language.declare[type], node, this.declare);
-            return;
-        }
         const suffix = this.definitions.byDeclaration.get(language.sourceOf?.(node) ?? node);
         if (suffix !== undefined) {
             source = suffix;
             this.place(suffix, node, scope);
-            if (language.isModuleTree && scope.kind !== "class" && scope.parent) this.placed.push([suffix, "isInner", 1]);
+            if (language.isModuleTree && scope.kind !== "class" && scope.parent) this.placed.push([suffix, { isInner: 1 }]);
         }
         const space = language.isGlobal?.has(type) ? this.scopes[0] : scope;
         if (language.headers && suffix !== undefined && space.isSpace) space.definitions.push(suffix);
@@ -508,14 +478,13 @@ class Collector extends Terms {
             scope = this.openFor(node, kind, scope);
             node.opens = scope;
         }
-        this.declare.scope = scope;
-        this.declare.source = source;
-        this.declare.isType = isType;
+        Object.assign(this.declare, { scope, source, isType });
         while (this.hidden[0]?.index < node.startIndex) {
             const { index, name, isCall } = this.hidden.shift();
             this.declare.useInText(node, index - node.startIndex, name, isCall);
         }
         this.ask(language.declare[type], node, this.declare);
+        if (language.skip?.has(type)) return;
         const access = this.accessOf(node), name = access ? access.name : language.names.has(type) && !language.builtins.has(node.text) ? node : null;
         if (name && !this.declared.has(name)) this.pending.push({ node, name, source, isType });
         const children = language.readsComments ? node.children.filter((child) => child.isNamed || child.type === "comment") : node.namedChildren;
@@ -532,12 +501,9 @@ class Collector extends Terms {
 
     /** Notes on which side of its class a member is, and its class if its id names another one of the same name. */
     place(suffix, node, { kind, suffix: owner }) {
-        const isStatic = this.language.isStatic?.(node);
-        if (isStatic) this.placed.push([suffix, "isStatic", isStatic === true ? 1 : isStatic]);
-        if (isStatic === null) this.placed.push([suffix, "isAnySide", 1]);
-        if (kind !== "class" || owner === undefined) return;
-        if (this.language.replaces) this.placed.push([suffix, "replaces", this.language.replaces(node)]);
-        if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
+        const side = this.language.isStatic?.(node), isMember = kind === "class" && owner !== undefined;
+        const home = isMember && !suffix.startsWith(`${owner}.`) && this.add(["self", owner]), replaces = isMember && this.language.replaces?.(node);
+        this.placed.push([suffix, { isStatic: side === true ? 1 : side, isAnySide: side === null, replaces, home }]);
     }
 
     /** The term of an expression or a type. */
@@ -672,20 +638,16 @@ class Collector extends Terms {
      */
     valueOf(name, binding, position, isType) {
         if (!binding.node || binding.isTyped || binding.isNarrowed || binding.suffix !== undefined) return this.bound(binding, isType);
-        const all = binding.scope.names.get(name).filter((one) => !one.isNarrowed), next = all.indexOf(binding) + 1;
+        const all = binding.scope.names.get(name).filter((one) => !one.isNarrowed), next = all.indexOf(binding) + 1, later = new Set();
         const { found, start = -1 } = reaching(all.slice(0, next), position), known = found.map((one) => this.bound(one, isType));
-        const loops = new Set([binding, all[next] ?? NOWHERE].flatMap((one) => [...loopsAround(one, position)]).filter((loop) => start < loop.startIndex));
-        const later = new Set([...loops].flatMap((loop) => reaching(all.filter(({ node }) => isInside(node?.startIndex, loop)), loop.endIndex, loop).found));
-        for (const one of found) later.delete(one);
+        for (const loop of new Set([binding, all[next]].flatMap((one) => [...loopsAround(one, position)]))) {
+            const inside = start < loop.startIndex ? all.filter(({ node }) => isInside(node?.startIndex, loop)) : [];
+            for (const one of reaching(inside, loop.endIndex, loop).found) if (!found.includes(one)) later.add(one);
+        }
         if (!later.size) return this.any(known);
-        const term = this.add(["any", known.filter((one) => one != null), [...later].map((one) => one.start)]);
-        this.later.set(term, later);
+        const term = this.add(["any", known, [...later].map((one) => one.start)]);
+        this.later.set(term, () => [...known, ...[...later].map((one) => this.bound(one))].filter(isSome));
         return term;
-    }
-
-    /** Adds the values from further down in loops. */
-    closeLoops() {
-        for (const [term, later] of this.later) this.list[term] = ["any", [...this.list[term][1], ...[...later].map((one) => this.bound(one))].filter((one) => one != null)];
     }
 
     bound(binding, isType) {
@@ -744,7 +706,7 @@ class Collector extends Terms {
         return this.function(params, this.result(scope), this.language.choosesByTypes && least < params.length ? { least } : undefined);
     }
 
-    params(scope) { return scope.params.map((value) => this.ask(value, this)); }
+    params(scope) { return this.askAll(scope.params); }
 
     /** The declared result of a function, or any of the values that its returns give. That is a guess if one of them is unknown. */
     result(scope) {
@@ -773,41 +735,36 @@ class Collector extends Terms {
 
     facts() {
         const facts = new Map(), of = (suffix) => facts.get(suffix) ?? facts.set(suffix, {}).get(suffix);
-        const set = (suffix, key, value) => { if (value != null && value?.length !== 0) of(suffix)[key] ??= value; };
+        const set = (suffix, values) => { for (const key in values) if (isSome(values[key])) of(suffix)[key] ??= values[key]; };
         const known = this.scopes.filter((scope) => scope.suffix !== undefined), functions = new Set(known.filter((s) => s.kind === "function").map((s) => s.suffix));
         for (const scope of known) {
-            set(scope.suffix, "params", this.params(scope));
-            set(scope.suffix, "names", scope.paramNames);
-            set(scope.suffix, "typeParams", scope.typeParams);
-            set(scope.suffix, "isPart", scope.isPart || null);
-            set(scope.suffix, "home", this.ask(scope.home, this));
+            const { paramNames: names, typeParams, isPart, home } = scope;
+            set(scope.suffix, { params: this.params(scope), names, typeParams, isPart, home: this.ask(home, this) });
         }
         const overloads = Map.groupBy(known.filter(({ node }) => /^(?:function|method)_signature$/.test(node?.type)), ({ suffix }) => suffix);
         for (const scope of known.filter((s) => s.kind === "function")) {
-            set(scope.suffix, "type", overloads.has(scope.suffix) ? this.guess(this.any(overloads.get(scope.suffix).map((one) => this.result(one))), 1) : this.result(scope));
-            if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
-            if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
-            set(scope.suffix, "isConst", this.language.isConst?.(scope.node) || null);
-            set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
-            set(scope.suffix, "generic", scope.generic);
-            set(scope.suffix, "extends", this.ask(scope.extends, this));
-            set(scope.suffix, "isPrivate", scope.isPrivate || null);
-            set(scope.suffix, "signature", this.of(this.language.declaredType?.(scope.node)));
+            const { suffix, node, params, required = 0, hasRest, rest, labels, takesReceiver, generic, isPrivate } = scope;
+            set(suffix, {
+                type: overloads.has(suffix) ? this.guess(this.any(overloads.get(suffix).map((one) => this.result(one))), 1) : this.result(scope),
+                arity: hasRest ? [required, null, rest] : required < params.length && [required, params.length],
+                labels: labels?.some((label) => label !== "_") && labels,
+                isConst: this.language.isConst?.(node), signature: this.of(this.language.declaredType?.(node)),
+                extends: this.ask(scope.extends, this), takesReceiver, generic, isPrivate,
+            });
         }
         for (const scope of known.filter((s) => s.kind !== "function")) {
             for (const { value, role } of scope.parents ?? []) {
                 const term = role && this.ask(value, this);
                 if (term != null) (of(scope.suffix)[role] ??= []).push(term);
             }
-            set(scope.suffix, "alias", this.ask(scope.alias, this));
-            if (scope.companion) set(scope.suffix, "companion", this.def(scope.companion.suffix));
-            set(scope.suffix, "virtual", scope.virtual && [...scope.virtual]);
-            set(scope.suffix, "initializer", this.ask(scope.initializer, this));
-            set(scope.suffix, "stars", scope.stars?.map((value) => this.ask(value, this)));
-            set(scope.suffix, "signatures", scope.signatures?.map((value) => this.ask(value, this)));
+            const { alias, initializer, companion, virtual, stars, signatures } = scope;
+            set(scope.suffix, {
+                alias: this.ask(alias, this), initializer: this.ask(initializer, this), companion: companion && this.def(companion.suffix),
+                virtual: virtual && [...virtual], stars: this.askAll(stars), signatures: this.askAll(signatures),
+            });
             for (const { name, value, type } of scope.exports ?? []) {
                 const term = this.ask(value, this);
-                if (type?.suffix !== undefined && !functions.has(type.suffix)) set(type.suffix, "type", this.ask(type.value, this));
+                if (type?.suffix !== undefined && !functions.has(type.suffix)) set(type.suffix, { type: this.ask(type.value, this) });
                 if (term != null) keep(of(scope.suffix).exports ??= {}, name, term);
             }
             this.nameFacts(scope, set, of, functions);
@@ -818,14 +775,14 @@ class Collector extends Terms {
             const [{ owner, name }] = all, values = all.map(({ value, isTyped }) => ({ isTyped, term: this.ask(value, this) })).filter(({ term }) => term != null);
             const declared = values.find(({ isTyped }) => isTyped), terms = new Set(values.map(({ term }) => term)), term = declared ? declared.term : terms.size <= MAX_VALUES ? this.any([...terms]) : null;
             if (owner.kind !== "class" && functions.has(own)) continue; // The value is that function, and its type what it returns.
-            if (this.definitions.suffixes.has(own)) set(own, "type", term);
+            if (this.definitions.suffixes.has(own)) set(own, { type: term });
             else keep(of(owner.suffix).fields ??= {}, name, term);
         }
         for (const name of this.language.sharesNames ? this.scopes[0].names.keys() : []) {
             const versions = this.versions(name, this.scopes[0]);
-            if (versions.length > 1 || (versions.length && versions[0] !== name)) set(name, "versions", versions);
+            if (versions.length > 1 || (versions.length && versions[0] !== name)) set(name, { versions });
         }
-        for (const [suffix, key, value] of this.placed) set(suffix, key, value);
+        for (const [suffix, values] of this.placed) set(suffix, values);
         return Object.fromEntries(facts);
     }
 
@@ -841,9 +798,10 @@ class Collector extends Terms {
             if (!binding || binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
             if (this.language.isModuleTree && scope.kind === "module" && scope.parent && binding.suffix !== undefined) keep(of(suffix).fields ??= {}, name, this.def(binding.suffix));
             if (binding.isDefinition) continue;
-            const isVariable = binding.suffix === undefined, term = isVariable ? this.valueOf(name, binding, Infinity) : this.any(reaching(bindings, Infinity).found.map(({ value }) => this.ask(value, this)));
-            if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
-            else if (term != null) keep(of(suffix).fields ??= {}, space + name, term);
+            const found = binding.isTyped || binding.isAlias ? [binding] : reaching(bindings, Infinity).found;
+            const term = this.any(found.map((one) => (one.suffix === undefined ? this.bound(one) : this.ask(one.value, this))));
+            if (binding.suffix === undefined && term != null) keep(of(suffix).fields ??= {}, space + name, term);
+            else if (binding.suffix !== undefined && !functions.has(binding.suffix)) set(binding.suffix, { type: term });
         }
     }
 
@@ -895,16 +853,6 @@ class Collector extends Terms {
         return Object.fromEntries(uses);
     }
 
-    /** The methods of each function, as pairs of a definition and its class. */
-    methodsByGeneric() {
-        const methods = {};
-        for (const { generic, suffix, of } of this.implementing) {
-            keep(methods, generic, []);
-            methods[generic].push([suffix, this.ask(of, this)]);
-        }
-        return methods;
-    }
-
     /** Whether a term is a definition of this file, or one inside it. */
     isOwn(term) {
         const [op, of] = this.list[term];
@@ -928,12 +876,7 @@ class Collector extends Terms {
  * name.
  */
 export class Definitions {
-    constructor(path) {
-        this.path = path;
-        this.byDeclaration = new Map();
-        this.byName = new Map();
-        this.suffixes = new Set();
-    }
+    constructor(path) { Object.assign(this, { path, byDeclaration: new Map(), byName: new Map(), suffixes: new Set() }); }
 
     add(id, node, name) {
         const suffix = id.slice(this.path.length + 1);
@@ -945,12 +888,14 @@ export class Definitions {
 
 /** The types and uses of a file, as an edge of its result. When they can't be read, other files still find its definitions. */
 export function readUses(root, lang, language, definitions, imports) {
-    const collector = new Collector(language, definitions, imports), { path } = definitions, failed = { terms: [], defs: {}, uses: {} };
-    let types, warning;
+    const collector = new Collector(language, definitions, imports), { path } = definitions, result = {};
+    let types = { terms: [], defs: {}, uses: {} };
     try { types = collectTypes(root, collector); }
-    catch (error) { [types, warning] = [failed, `${path}: indexed without its uses — ${error.message}`]; }
-    const spaces = language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {};
-    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, ...(language.packageName ? { packageName: language.packageName(root) ?? null } : {}), imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
+    catch (error) { result.warning = `${path}: indexed without its uses — ${error.message}`; }
+    if (language.visibleSpaces) Object.assign(types, { namespace: collector.namespace, namespaces: collector.namespaces() });
+    if (language.packageName) types.packageName = language.packageName(root) ?? null;
+    types.imports = Object.fromEntries(imports);
+    return { ...result, edge: { source: path, relation: "uses", file: path, lang, types } };
 }
 
 function collectTypes(root, collector) {
@@ -959,14 +904,14 @@ function collectTypes(root, collector) {
     collector.hidden = language.hidden?.(root.tree.source) ?? [];
     collector.ranges = root.hasError ? language.namespacesIn?.(root.tree.source) : null;
     collector.walk(root, Object.assign(collector.open("module", null, ""), { node: root }));
-    const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();
+    const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = Object.create(null);
+    for (const { generic, suffix, of } of collector.implementing) (methods[generic] ??= []).push([suffix, collector.ask(of, collector)]);
     for (const [, parent, line, relation] of parents) if (relation) (uses[""] ??= []).unshift(line, relation, parent);
-    const [stars, globalStars, shared] = [collector.stars, collector.globalStars, collector.shared].map((values) => values.map((value) => collector.ask(value, collector)).filter((term) => term != null));
-    collector.closeLoops();
-    return {
-        terms: collector.list, defs, uses,
-        ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(globalStars.length ? { globalStars } : {}), ...(shared.length ? { shared } : {}),
-        ...(collector.implementing.length ? { methods } : {}), ...(Object.keys(collector.names).length ? { names: collector.names } : {}),
-        ...(collector.includes.size ? { includes: [...collector.includes] } : {}),
+    const [stars, globalStars, shared] = ["stars", "globalStars", "shared"].map((key) => collector.askAll(collector[key]).filter(isSome));
+    for (const [term, values] of collector.later) collector.list[term] = ["any", values()];
+    const some = {
+        parents: parents.map((one) => one.slice(0, 2)), stars, globalStars, shared, methods,
+        names: collector.names, includes: [...collector.includes],
     };
+    return { terms: collector.list, defs, uses, ...Object.fromEntries(Object.entries(some).filter(([, values]) => Object.keys(values).length)) };
 }

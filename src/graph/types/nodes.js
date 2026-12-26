@@ -11,10 +11,11 @@ export const inner = (node, t) => t.of(node.namedChildren[0]);
 /** A child by its field, by its position among the named children where the grammar gives it no field, or by a function. */
 export const part = (node, key) => (typeof key === "function" ? key(node) : typeof key === "number" ? node?.namedChildren.at(key) : node?.childForFieldName(key)) ?? null;
 
-/** The statement at the end of a block or a branch with which the code leaves it: "return" for `{ log(); return user; }`. */
+const BLOCK = /block$|clause$|_list$|^case_|^(?:compound|expression)_statement$|^(?:body|else|switch|then|when)/;
+/** How the code leaves a block or a branch at its end: "return" for `{ log(); return user; }`. */
 export function exitOf(node) {
     const [exit] = /^(?:break|continue|raise|return|throw)/.exec(node?.type) ?? [];
-    return exit ?? (/block$|clause$|_list$|^case_|^(?:compound|expression)_statement$|^(?:body|else|switch|then|when)/.test(node?.type) ? exitOf(node.namedChildren.at(-1)) : undefined);
+    return exit ?? (BLOCK.test(node?.type) ? exitOf(node.namedChildren.at(-1)) : undefined);
 }
 
 /** The place of a node in a list with commas. A part without a name counts, as in `const [, second] = pair`. */

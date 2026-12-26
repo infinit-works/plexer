@@ -252,6 +252,12 @@ def tried(o):
     for _ in o: pet = pet.kin()
     pet.run()    # -> Dog.run
 
+def chained(o):
+    pet = Cat()    # -> Cat
+    if o == 1: pet = Dog()    # -> Dog
+    elif o: pet = Dog()    # -> Dog
+    pet.speak()    # -> Cat.speak, Dog.speak
+
 def failed(o):
     pet = None
     try:
