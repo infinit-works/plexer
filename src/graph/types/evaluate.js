@@ -167,7 +167,7 @@ export class Evaluator {
             case "new": return each(a, (value) => (b ? this.exactly(value) : this.instance(value)));
             case "guess": return each(a, (value) => guessed(value, true));
             case "item": return each(a, (value) => (c != null && isFunction(value) ? this.with(value, [of(c)]) : this.item(value, file, b)));
-            case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
+            case "at": return each(a, (value) => this.at(value, b));
             case "class": return each(a, (value) => { const type = this.unaliased(this.held(value)); return type && { ...type, isInstance: false }; });
             case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
             case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
@@ -801,14 +801,6 @@ export class Evaluator {
         if (of?.args?.length) return reshaped(this.instance(of.args.at(-1)), { isConst: of.isConst && !of.name?.endsWith("_ptr") });
         const { outsideMembers } = (of?.isOutside && file?.language) || {};
         return outsideMembers?.get?.(of) ?? (of?.isOutside || (of && !of.isInstance) ? of : null);
-    }
-
-    /** The key or the value when a loop goes over a map: `for (const [key, value] of users)`. */
-    entry(file, term, position) {
-        const [op, of] = file.terms[term];
-        if (op === "shaped") return this.entry(file, of, position);
-        const map = op === "item" ? this.unaliased(this.held(this.evaluate(file, of))) : null;
-        return map?.isOutside && map.args?.length === 2 ? this.instance(map.args[position]) : null;
     }
 
     at(value, position) {

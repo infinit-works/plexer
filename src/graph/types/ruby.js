@@ -73,16 +73,16 @@ function declareOperator(node, declare, of, name) {
     if (!/^(?:&&|\|\||and|or)$/.test(name)) declare.use(field(node, "operator"), (t) => t.get(t.of(of), name.replace(/^!/, "=")), { count: 1 });
 }
 
-/** What a call gives to parameter `i` of its block. */
-function blockParameter(call, i, t) {
+/** What a call gives to parameter `i` of its block. For one such as `(id, user)`, the `part` of a hash is a "pair". */
+function blockParameter(call, i, t, part) {
     const receiver = field(call, "receiver"), name = methodName(call), [argument] = argumentsOf(call);
     if (receiver && /^(?:tap|then|yield_self)$/.test(name)) return t.of(receiver);
     if (receiver && name === "new") return t.parameter(t.get(t.instance(t.of(receiver)), "initialize"), 0, i);
     if (name === "each_with_object" && i === 1) return t.of(argument);
     const given = t.parameter(t.called(call), 0, i);
     if (!receiver || CLASS_NAME.test(receiver.text)) return given;
-    const item = t.item(t.of(receiver)), isWhole = i === 0 && (/_with_/.test(name) || named(field(field(call, "block"), "parameters")).length < 2);
-    return t.otherwise(given, isWhole ? item : t.at(item, i));
+    const isWhole = i === 0 && (/_with_/.test(name) || named(field(field(call, "block"), "parameters")).length < 2);
+    return t.otherwise(given, isWhole ? t.item(t.of(receiver), part) : t.at(t.item(t.of(receiver), "pair"), i));
 }
 
 /** Notes what a method gives to its block, as the only parameter that counts. */
@@ -93,7 +93,7 @@ function declareYield(scope, value) {
 
 function declareParameters(node, declare, valueOf = () => () => null) {
     named(node).forEach((parameter, i) => {
-        if (parameter.type === "destructured_parameter") named(parameter).forEach((part, j) => declare.variable(part, (t) => t.at(valueOf(i)(t), j)));
+        if (parameter.type === "destructured_parameter") named(parameter).forEach((part, j) => declare.variable(part, (t) => t.at(valueOf(i, "pair")(t), j)));
         else {
             const name = parameter.type === "identifier" ? parameter : field(parameter, "name"), value = field(parameter, "value");
             declare.variable(name, (t) => (value ? t.of(value) : valueOf(i)(t)));
@@ -286,7 +286,7 @@ export const ruby = {
         do_block: declareClassBody,
         block: declareClassBody,
         lambda_parameters: (node, declare) => declareParameters(node, declare),
-        block_parameters: (node, declare) => declareParameters(node, declare, (i) => (t) => blockParameter(node.parent.parent, i, t)),
+        block_parameters: (node, declare) => declareParameters(node, declare, (i, part) => (t) => blockParameter(node.parent.parent, i, t, part)),
         assignment(node, declare) {
             const left = field(node, "left"), right = field(node, "right");
             // A hash with keys such as `:name` is a record, whose values have little in common.
@@ -303,7 +303,7 @@ export const ruby = {
             declareOperator(node, declare, left, operator);
         },
         unary: (node, declare) => declareOperator(node, declare, field(node, "operand"), `${field(node, "operator").text}@`),
-        for: (node, declare) => assign(field(node, "pattern"), (t) => t.item(inner(field(node, "value"), t)), field(node, "value"), declare),
+        for: (node, declare) => assign(field(node, "pattern"), (t) => t.item(inner(field(node, "value"), t), "pair"), field(node, "value"), declare),
         exception_variable(node, declare) {
             const types = named(field(node.parent, "exceptions"));
             declare.variable(node.namedChildren[0], (t) => t.any(types.map((type) => t.type(type))));

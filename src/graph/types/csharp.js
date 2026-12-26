@@ -277,7 +277,7 @@ export const csharp = {
                 if (!isInferred(field(node, "type"))) return typed(node, t);
                 if (list.type === "argument_list") return expected(node, t);
                 const isLoop = list.parent.type === "foreach_statement", of = t.of(field(list.parent, "right")); // `(var id, User user) = …`
-                return t.at(isLoop ? t.item(of) : of, named(list).indexOf(parent));
+                return t.at(isLoop ? t.item(of, "pair") : of, named(list).indexOf(parent));
             };
             declare.variable(field(node, "name"), value, { isTyped: true });
         },

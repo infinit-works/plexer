@@ -80,7 +80,7 @@ export const go = {
         range_clause(node, declare) {
             const [key, value] = named(node.childForFieldName("left")), over = node.childForFieldName("right");
             if (node.children.every((c) => c.type !== ":=")) return;
-            declare.variable(key, (t) => t.at(t.item(t.of(over)), 0), { after: node });
+            declare.variable(key, (t) => t.at(t.item(t.of(over), "pair"), 0), { after: node });
             declare.variable(value, (t) => t.item(t.of(over)), { after: node });
         },
         receive_statement(node, declare) {

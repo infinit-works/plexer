@@ -239,7 +239,7 @@ export const typescript = {
             const name = field(node, "parameter");
             if (name) declare.parameter(name, (t) => parameterOf(node, 0, t));
         },
-        for_in_statement: (node, declare) => bind(field(node, "left"), (t) => (field(node, "operator").text === "of" ? t.item(t.of(field(node, "right"))) : t.literal()), declare),
+        for_in_statement: (node, declare) => bind(field(node, "left"), (t) => (field(node, "operator").text === "of" ? t.item(t.of(field(node, "right")), "pair") : t.literal()), declare),
         catch_clause: (node, declare) => bind(field(node, "parameter"), () => null, declare),
         type_parameter: (node, declare) => declare.typeParameter(field(node, "name"), (t) => t.of(field(node, "constraint")?.namedChildren[0])),
         infer_type: (node, declare) => declare.variable(node.namedChildren[0]),

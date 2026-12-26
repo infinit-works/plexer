@@ -151,7 +151,7 @@ function declareValue(declarator, value, declare) {
 function lambdaParameter(lambda, position, t) {
     const call = lambda.parent.parent, called = field(call, "function"), args = named(lambda.parent);
     if (lambda.parent.type !== "argument_list" || !called) return null;
-    return /^std::/.test(called.text) ? t.item(t.of(args[0])) : t.parameter(t.of(called), args.indexOf(lambda), position);
+    return /^std::/.test(called.text) ? t.item(t.of(args[0]), "pair") : t.parameter(t.of(called), args.indexOf(lambda), position);
 }
 
 function returnedIn(node, found = []) {
