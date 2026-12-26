@@ -482,3 +482,32 @@ defmodule Web.SetupTest do
   defp make_user(_context), do: :ok
   defp make_cart(_context), do: :ok
 end
+-- lib/web/order.ex --
+defmodule Web.Order do
+  use Ecto.Schema
+  @required [:total, :tags]
+  @enforce_keys [:amount]
+  @on_load :read_rates    # -> Web.Order.read_rates
+  schema "orders" do
+    field :total, :decimal
+    field :tags, {:array, :string}
+    field :note
+    has_many :lines, through: [:parts, :lines]
+  end
+  slot :header, required: true
+  object :product do
+    field :price, non_null(:integer)
+  end
+  telemetry :start
+  plug :note, :short    # -> Web.Order.note
+  def total(order), do: order
+  def tags(order), do: order
+  def amount(order), do: order
+  def note(conn, _opts), do: conn
+  def lines(order), do: order
+  def header(assigns), do: assigns
+  def product(order), do: order
+  def price(order), do: order
+  def start(order), do: order
+  defp read_rates, do: :ok
+end
