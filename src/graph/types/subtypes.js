@@ -55,7 +55,7 @@ export class Subtypes {
     /** The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call means. */
     overrides(value, overloads, count, caller) {
         if (!this.isOpen(value)) return [];
-        const { node: member, receiver } = value, { choosesByTypes } = this.repository.file(receiver.node.path).language;
+        const { node: member, receiver, given } = value, { choosesByTypes } = this.repository.file(receiver.node.path).language;
         const targets = new Set(), queue = [receiver.node], seen = new Set(queue);
         for (const type of queue) {
             for (const child of this.children.get(type.id) ?? []) {
@@ -64,7 +64,7 @@ export class Subtypes {
                 queue.push(child);
                 const methods = this.evaluator.membersOf({ node: child, isInstance: !this.evaluator.isStatic(member) }, member.name);
                 const replacing = choosesByTypes ? overloads.flatMap((one) => this.evaluator.withParametersOf(one, methods))
-                    : methods.filter((method) => count === undefined || this.evaluator.accepts(method, count));
+                    : methods.filter((method) => count === undefined || this.evaluator.accepts(method, count, given));
                 for (const method of replacing) if (method !== member) targets.add(method);
             }
         }

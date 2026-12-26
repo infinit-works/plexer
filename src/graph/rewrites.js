@@ -37,7 +37,7 @@ const MISREAD = {
 const REWRITES = {
     c_sharp: [CONDITIONS],
     kotlin: [
-        [/\bfun(?=\s+interface\s+\w)|\b(?:actual|expect)(?=\s+(?:\w+\s+)*(?:val|var|constructor)\b)/g, blank],
+        [/\bfun(?=\s+interface\s+\w)|\b(?:actual|expect)(?=\s+(?:(?!class\b|interface\b|object\b)\w+\s+)*(?:val|var|constructor)\b)/g, blank],
         [CONSTRUCTOR_BELOW, (_all, start, below) => start + blank(below)],
         [/\n(?=[ \t]*!?in\b[^\n]*->)/g, ";"], // Otherwise a branch such as `in 1..9 ->` continues the expression before it.
     ],

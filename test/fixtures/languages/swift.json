@@ -40,7 +40,11 @@
     { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/App.swift", "name": "applyClosure" }, "callSiteLines": [12] },
     { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/App.swift", "name": "formatTag" }, "callSiteLines": [12] },
     { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Contracts.swift", "name": "send", "owner": "Transport" }, "callSiteLines": [13] },
-    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [13] }
+    { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [13] },
+    { "relation": "references", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Contracts.swift", "name": "Transport" } },
+    { "relation": "references", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/HttpTransport.swift", "name": "Builder" } },
+    { "relation": "references", "source": { "path": "Sources/Contracts.swift", "name": "unwrap", "owner": "Box" }, "target": { "path": "Sources/Contracts.swift", "name": "item", "owner": "Box" } },
+    { "relation": "references", "source": { "path": "Sources/HttpTransport.swift", "name": "withRetry", "owner": "Builder" }, "target": { "path": "Sources/HttpTransport.swift", "name": "Builder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "Sources/App.swift", "name": "runApp" }, "target": { "path": "Sources/Decoy.swift", "name": "send", "owner": "DecoyTransport" }, "reason": "unrelated DecoyTransport.send must not link" },

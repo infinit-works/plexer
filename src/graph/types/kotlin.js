@@ -391,7 +391,7 @@ export const kotlin = {
         user_type: (node, t) => t.with(pathOf(node, t).at(-1)[1], projections(child(node, "type_arguments"), t)),
         function_type(node, t) {
             const receiver = child(node, "type_identifier"), parameters = named(child(node, "function_type_parameters")).map((one) => (TYPES.has(one.type) ? one : typeIn(one)));
-            return t.function(parameters.map((type) => t.of(type)), t.type(last(node)), receiver && t.with(t.of(receiver), projections(child(node, "type_arguments"), t)));
+            return t.function(parameters.map((type) => t.of(type)), t.type(last(node)), { self: receiver && t.with(t.of(receiver), projections(child(node, "type_arguments"), t)) });
         },
         navigation_expression(node, t) {
             const name = memberName(node);
@@ -403,7 +403,7 @@ export const kotlin = {
         },
         call_expression(node, t) {
             const args = argumentsOf(node), name = calledName(node);
-            const result = t.call(t.with(t.of(calleeOf(node)), typeArguments(node, t)), args.length, args.map((one) => (isNamed(one) ? null : t.of(valueOf(one)))));
+            const called = t.with(t.of(calleeOf(node)), typeArguments(node, t)), result = t.call(t.given(called, args.map((one) => (isNamed(one) ? null : t.of(valueOf(one))))), args.length);
             const standard = standardResult(node, name, args, t);
             return standard == null ? result : t.otherwise(result, standard);
         },

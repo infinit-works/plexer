@@ -206,7 +206,7 @@ export const cpp = {
             if (type && CASTS.test(last.text)) return t.type(type);
             if (type && MAKES_HOLDER.test(last.text)) return t.with(t.literal(), [t.of(type)]);
             if (args.length === 1 && KEEPS_VALUE.test(called.text)) return t.of(args[0]);
-            return t.call(t.chosen(t.of(called), node), args.length, args.map((part) => t.of(part)));
+            return t.call(t.calledWith(t.of(called), node), args.length);
         },
     },
 };

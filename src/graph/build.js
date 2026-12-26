@@ -225,10 +225,12 @@ const ECOSYSTEM_MANIFEST_PARSERS = {
     },
     "pyproject.toml": parsePyprojectManifest,
     "Package.swift": (raw, dirPrefix, out) => {
-        for (const tm of raw.matchAll(/\.(?:executableT|t)arget\s*\(\s*name\s*:\s*"([^"]+)"([^)]*)\)/g)) {
-            const relT = /path\s*:\s*"([^"]+)"/.exec(tm[2])?.[1] ?? `Sources/${tm[1]}`;
-            const norm = joinRelDir(dirPrefix, relT);
-            if (norm) out.swiftTargets.set(tm[1], norm);
+        // The path comes after the dependencies, which have parentheses of their own.
+        const target = /\.(executableT|testT|t)arget\s*\(\s*name\s*:\s*"([^"]+)"((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g;
+        for (const [, kind, name, rest] of raw.matchAll(target)) {
+            const path = /path\s*:\s*"([^"]+)"/.exec(rest.replace(/\((?:[^()]|\([^()]*\))*\)/g, ""))?.[1] ?? `${kind === "testT" ? "Tests" : "Sources"}/${name}`;
+            const norm = joinRelDir(dirPrefix, path);
+            if (norm) out.swiftTargets.set(name, norm);
         }
     },
     "pubspec.yaml": (raw, dirPrefix, out) => {

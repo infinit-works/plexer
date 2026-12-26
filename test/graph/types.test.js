@@ -136,3 +136,36 @@ test("all parts of a class count that is written for each platform, also those w
     };
     assert.deepEqual(await calls(files, "src/commonMain/kotlin/Lost.kt#find"), ["Lost", "Lost", "Lost"]);
 });
+
+test("swift: a call with other labels means the method of the base class from outside", async () => {
+    const files = {
+        "Sources/App/User.swift": "import Fluent\nclass User: Model {\n    func save() {}\n    static func find(name: String) -> User { User() }\n}\nclass Plain { func store() {} }\n",
+        "Sources/App/Run.swift": "func run(user: User, plain: Plain) {\n    user.save(on: 1).store()\n    User.find(1, on: 2).save()\n}\nfunc both(user: User) {\n    user.save()\n    User.find(name: \"x\").save()\n}\n",
+    };
+    assert.deepEqual(await calls(files, "Sources/App/Run.swift#run"), []);
+    assert.deepEqual(await calls(files, "Sources/App/Run.swift#both"), ["User.find", "User.save"]);
+});
+
+test("typescript: a type that contains itself has an end", async () => {
+    const files = {
+        "src/tree.ts": "class Leaf { size() { return 1; } }\ntype Tree = Leaf | Branch;\ntype Branch = Tree | Tree[];\nexport function run(tree: Tree, branch: Branch) { tree.size(); branch.missing(); }\n",
+    };
+    assert.deepEqual(await calls(files, "src/tree.ts#run"), ["Leaf.size"]);
+});
+
+test("kotlin: the default values of an `expect` function count for each `actual`", async () => {
+    const write = (keyword, value) => `package io\n${keyword} open class Files\ninternal ${keyword} constructor(${keyword === "actual" ? "actual " : ""}val root: String) {\n    ${keyword} fun write(path: String, isNew: Boolean${value}, run: () -> Unit)${keyword === "actual" ? " { run() }" : ""}\n}\n`;
+    const files = {
+        "src/commonMain/kotlin/Files.kt": write("expect", " = false"),
+        "src/jvmMain/kotlin/Files.kt": write("actual", ""),
+        "src/jvmTest/kotlin/FilesTest.kt": "package io\nfun check(files: Files) { files.write(\"a\") { } }\n",
+    };
+    assert.deepEqual(await calls(files, "src/jvmTest/kotlin/FilesTest.kt#check"), ["Files.write", "Files.write"]);
+});
+
+test("c#: a class with several outside parents gives what the one with a type argument contains", async () => {
+    const files = {
+        "src/Token.cs": "using System.Collections.Generic;\nnamespace App {\n    public class Token : System.ICloneable, IEnumerable<Token> {\n        public void Read() {}\n    }\n    public class Use {\n        void Run(Token token) { foreach (var one in token) one.Read(); }\n    }\n}\n",
+    };
+    assert.deepEqual(await calls(files, "src/Token.cs#Use.Run"), ["Token.Read"]);
+});

@@ -39,13 +39,20 @@ class Repository {
         this.variables = new Map();
         this.facades = new Map();
         this.additions = null;
+        this.outsideExtensions = new Map();
+        this.conforming = new Map();
         for (const record of records) {
             this.files.set(record.file, {
                 ...record.types, path: record.file, language: TYPE_LANGUAGES[record.lang],
                 imports: new Map(Object.entries(record.types.imports)), values: [], depths: [],
             });
         }
+        for (const language of new Set([...this.files.values()].map((file) => file.language))) {
+            const files = [...this.files.values()].filter((file) => file.language === language), spaces = language.spacesOf?.(files.map(({ path }) => path), options);
+            for (const file of spaces ? files : []) file.namespace = spaces.get(file.path);
+        }
         this.readNamespaces();
+        for (const isInside of [false, true]) this.joinExtensions(isInside);
         this.readSharedNames();
     }
 
@@ -67,7 +74,8 @@ class Repository {
             for (const [name, suffix] of Object.entries(names)) pushMap(this.byFullName, name, this.node(`${path}#${suffix}`));
             addSpace(namespace);
             if (language.facadeOf) this.facades.set([namespace, language.facadeOf(path)].filter(Boolean).join("."), path);
-            for (const [space, suffixes] of Object.entries(namespaces)) {
+            for (const [own, suffixes] of Object.entries(namespaces)) {
+                const space = language.spacesOf ? namespace : own;
                 addSpace(space);
                 for (const suffix of suffixes) {
                     const node = this.node(`${path}#${suffix}`), name = [space, suffix.replace(/~\d+$/, "")].filter(Boolean).join(".");
@@ -110,13 +118,39 @@ class Repository {
         return around ? this.whole(around) : null;
     }
 
+    /** Extensions become parts of their type, those of types inside other types last: such a type can itself be in an extension. */
+    joinExtensions(isInside) {
+        const evaluator = new Evaluator(this);
+        for (const file of this.files.values()) {
+            for (const [suffix, { alias }] of file.language.extension ? Object.entries(file.defs) : []) {
+                const node = this.node(`${file.path}#${suffix}`);
+                if (node?.kind !== file.language.extension || alias === undefined || (file.terms[alias][0] === "get") !== isInside) continue;
+                const type = evaluator.unaliased(evaluator.valueOf(file, alias));
+                if (type?.node) this.join(type.node, node);
+                else if (type?.name) {
+                    const addition = { node, type: type.name, args: type.args };
+                    this.outsideExtensions.set(node, addition);
+                    if (file.defs[suffix].parents) pushMap(this.conforming, type.name, addition);
+                }
+            }
+        }
+    }
+
+    join(type, node) {
+        const parts = this.partsOf.get(type) ?? [type];
+        parts.push(node);
+        this.main.set(parts, [type]);
+        this.partsOf.set(type, parts);
+        this.partsOf.set(node, parts);
+    }
+
     /** All definitions of a type or function that is written in several places. */
     parts(node) { return this.partsOf.get(node) ?? [node]; }
 
     /** The parts that have members of their own, where every class with the same name is a part. The others only put something else inside it. */
     mainParts(node) {
         const parts = this.parts(node);
-        if (parts.length < 2 || this.file(node.path).language.hasParts !== true) return parts;
+        if (parts.length < 2 || (this.file(node.path).language.hasParts !== true && !this.main.has(parts))) return parts;
         if (!this.main.has(parts)) {
             const main = parts.filter(({ id, path }) => this.nodes(path).some((other) => other.id.startsWith(`${id.replace(/~\d+$/, "")}.`)));
             this.main.set(parts, main.length ? main : parts.slice(0, 1));
@@ -234,13 +268,33 @@ class Repository {
      * A function that the repository adds to an outside type, as with `fun String.slug()` in Kotlin or `class String` in Ruby. One for another
      * outside type can be meant too: a `List` is an `Iterable`. That is null, for unknown.
      */
-    extension(evaluator, receiver, name) {
-        const { name: type } = receiver;
+    extension(evaluator, receiver, name, file) {
+        const { name: type } = receiver, extended = type && this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
+        if (extended !== undefined) return extended;
         const all = this.named(name).filter((node) => evaluator.homeType(node)?.isOutside), node = type && all.find((one) => evaluator.homeType(one).name === type);
         if (node) return evaluator.with({ node }, evaluator.typesOfReceiver(node, receiver));
         const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];
         return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length ? null : undefined);
     }
+
+    /**
+     * The same for `extension String { … }`, which can also add to what is outside, but for some type arguments only. Null means
+     * that the type can have an unknown parent with this member, as `UIButton` can after `extension UIView`.
+     */
+    extended(evaluator, { name: type, args }, name, file) {
+        const known = file?.language.outsideTypes, parents = known && Object.hasOwn(known, type) ? known[type] : null, types = [type, ...parents ?? []];
+        const differ = (one, other) => one?.node && other?.node && one.node !== other.node, found = new Map(), all = this.extensionsWith(evaluator, name);
+        for (const one of new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])) {
+            if (!types.includes(one.type) || differ(one.args?.at(-1), args?.at(-1))) continue;
+            const { node, owner } = evaluator.definitionOf({ node: one.node, isInstance: true }, name) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
+            if (node) found.set(node, { node, owner });
+        }
+        if (found.size) return found.get(file ? this.closest(file, [...found.keys()]) : [...found.keys()][0]) ?? null;
+        return known && !parents && all.some((one) => one.type !== type && !Object.hasOwn(known, one.type)) ? null : undefined;
+    }
+
+    /** The extensions of outside types that have a member with this name. */
+    extensionsWith(evaluator, name) { return [...evaluator.withHome(name).keys()].map((node) => this.outsideExtensions.get(node)).filter(Boolean); }
 
     /** Whether a function is written outside the type that it adds a member to. Its id can still look like that of a member. */
     isAddition(node) { return this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.extends !== undefined; }
@@ -509,7 +563,7 @@ class Repository {
 /** The term of a called member without what the call adds to it: `user.find` in `user.find<Admin>(id)`. */
 function calledTerm(file, term) {
     const [op, of] = file.terms[term];
-    return op === "with" || op === "chosen" ? calledTerm(file, of) : op === "first" ? calledTerm(file, of[0]) : file.terms[term];
+    return op === "with" || op === "given" ? calledTerm(file, of) : op === "first" ? calledTerm(file, of[0]) : file.terms[term];
 }
 
 /** `User.create()` runs the method of that class. `Shape.area(x)` runs that of another type when `Shape` is an interface or a protocol. */

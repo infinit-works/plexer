@@ -7,14 +7,16 @@
  *   { node, isInstance }      a value whose type is that class
  *   { isOutside }             something from outside the repository, with its `name` where that is known
  *   { space, file }           a namespace, as `file` sees it, with a `node` where it has a definition
- *   { param, bound }          a type parameter
+ *   { param, bound }          a type parameter, or a value of it with `isInstance`
  *   { signature, file }       a function type or a function without a definition of its own
  *   { tuple }, { members }    values inside values
  *   { anyOf }                 one of several values
  *   { node, called }          a definition, and a function for what a call of the same name means if that is something else
  *
- * Classes and outside types can carry `args`, their type arguments. `null` means unknown: a caller may still guess by name,
- * but not for something from outside the repository.
+ * Classes and outside types can carry `args`, their type arguments, and what is called can carry `given`, the arguments of the
+ * call. A member of an outside value has `from`, that value, and `isResult` when it is known what a call of the member gives.
+ *
+ * `null` means unknown: a caller may still guess by name, but not for something from outside the repository.
  */
 import { pushMap } from "../../util/paths.js";
 import { NO_CALL } from "./terms.js";
@@ -31,6 +33,9 @@ const MAX_ALIAS_STEPS = 8;
 const MAX_NESTING = 4;
 /** What a mixin of very many classes expects from them says nothing about who is called. */
 const MAX_USERS = 24;
+
+/** The label of a closure after the parentheses of a call. It goes to the next parameter that takes a function. */
+export const TRAILING = "{}";
 
 /** What a type can have other types for. See `Declare.parent`. */
 const ROLES = ["parents", "wrappers", "metatypes", "userMetatypes"];
@@ -62,6 +67,7 @@ export class Evaluator {
         this.declarations = new Map();
         this.wholes = new Map();
         this.homes = new Map();
+        this.outsides = new Map();
     }
 
     /** The value of a use, or null when it is unknown or too deep to follow. */
@@ -122,12 +128,13 @@ export class Evaluator {
             case "param": return { param: a, bound: of(b) };
             case "literal": return a ? { isOutside: true, name: a } : OUTSIDE;
             case "get": return each(a, (value) => this.memberFor(file, value, b));
-            case "call": return each(a, (value) => this.result(value, b, c && (() => c.map(of))));
-            case "chosen": return each(a, (value) => this.chosen(value, () => b.map(of)));
+            case "call": return each(a, (value) => this.result(value, b));
+            case "given": return each(a, (value) => value && { ...value, given: { file, args: b, labels: c } });
+            case "mapped": return each(a, (value) => (value?.isOutside ? { isOutside: true, name: "Array", args: [of(b)] } : value));
             case "new": return each(a, (value) => (b ? this.exactly(value) : this.instance(value)));
             case "item": return each(a, (value) => this.item(value));
             case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
-            case "class": return each(a, (value) => value && { ...value, isInstance: false });
+            case "class": return each(a, (value) => { const type = this.unaliased(this.held(value)); return type && { ...type, isInstance: false }; });
             case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
             case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
             case "itself": return each(a, (value) => (value?.node && !value.isInstance ? { ...value, isItself: true } : value));
@@ -138,7 +145,7 @@ export class Evaluator {
             case "any": return this.anyOf(a.map(of));
             case "parameter": return each(a, (value) => this.parameter(value, b, c));
             case "module": return this.index.module(this, file, a, b);
-            case "function": return { signature: { params: a, result: b, self: c }, file };
+            case "function": return { signature: { params: a, result: b, ...c }, file };
             case "tuple": return { tuple: a.map(of), names: b };
             case "object": return { members: a, file };
         }
@@ -255,43 +262,30 @@ export class Evaluator {
         return (type?.node || type?.param !== undefined) && !type.isInstance && !type.isItself ? { ...type, isInstance: true } : type;
     }
 
-    /** The result of a call whose arguments give its type arguments: `first(users)` with `first<T>(items: T[]): T`. */
-    inferred(called, result, args) {
-        if (!called?.node || !result || (result.param === undefined && !this.hasParameter(result)) || !args()) return result;
-        const names = this.facts(called.node)?.typeParams ?? [], found = [], [{ file, params } = {}] = this.signaturesOf(called);
-        const match = (type, value, depth) => {
-            const known = this.unaliased(this.held(value));
-            if (type?.param !== undefined) found[names.indexOf(type.param)] ??= known;
-            else if (depth < MAX_NESTING) type?.args?.forEach((arg, i) => match(arg, known?.args?.[i], depth + 1));
-        };
-        params?.forEach((param, i) => match(this.evaluate(file, param), args()[i], 0));
-        return this.substitute(result, { called: { node: called.node, args: found } });
-    }
-
     exactly(value) {
         const instance = this.instance(value);
         return instance?.isInstance ? { ...instance, isExact: true } : instance;
     }
 
-    /** The result of a call. Calling a class creates an instance. `given` returns the values of the arguments. */
-    result(value, count, given) {
-        if (!value) return null;
+    /** The result of a call. Calling a class creates an instance. */
+    result(value, count) {
+        if (!value || value.isResult) return value;
         if (value.isOutside) return passedOn(value);
         const called = value.called?.();
-        if (called) return this.result(called, count, given);
-        if (value.anyOf) return this.each(value, (one) => this.result(one, count, given));
-        if (value.param !== undefined) return this.result(value.bound, count, given);
+        if (called) return this.result(called, count);
+        if (value.anyOf) return this.each(value, (one) => this.result(one, count));
+        if (value.param !== undefined) return this.result(value.bound, count);
         if (value.isAccessor) return this.instance(this.held(value));
         if (value.node && !value.isInstance) {
             if (value.node.kind === "file") return OUTSIDE;
-            if (isClass(value.node)) return { ...this.instance(this.withInferred(this.unaliased({ ...value, isItself: false }), given)), isExact: true };
+            if (isClass(value.node)) return { ...this.instance(this.inferred(this.unaliased({ ...value, isItself: false }))), isExact: true };
             const [node] = this.overloads(value, count);
-            if (!node) return null;
-            value = this.withInferred({ ...value, node }, given);
+            if (!node) return this.index.file(value.node.path).language.hasExactArity ? null : OUTSIDE;
+            value = this.inferred({ ...value, node });
             if (!FUNCTION_KINDS.has(value.node.kind)) return this.result(this.held(value), count);
         }
         const [signature] = this.signaturesOf(value);
-        return signature ? this.substitute(this.evaluate(signature.file, signature.result), signature) : this.result(this.callMember(value), count, given);
+        return signature ? this.substitute(this.evaluate(signature.file, signature.result), signature) : this.result(this.callMember(value), count);
     }
 
     /** The member that runs when an instance is called, or null. */
@@ -309,32 +303,50 @@ export class Evaluator {
     /** Whether what a variable or property holds can be called. */
     isCallable(value) { return this.signaturesOf(this.held(value)).length > 0 || Boolean(this.callMember(value)); }
 
-    /** A function or class with the type arguments that its arguments ask for: `twice { User() }` for `fun <T> twice(block: () -> T)`. */
-    withInferred(value, given) {
-        const facts = given && value?.node && !value.args ? this.facts(value.node) : null;
-        if (!facts?.typeParams || !facts.params) return value;
-        const asked = facts.params.map((term) => this.evaluate(facts.file, term)), values = given();
-        // A function that is passed last can come after parameters that were left out.
-        const pairs = values.map((one, i) => [one?.signature && i === values.length - 1 ? asked.at(-1) : asked[i], one]);
-        const args = facts.typeParams.map((param) => this.firstOf(pairs.map(([type, one]) => this.inferred(param, type, one))));
+    /** A generic function or class with the type arguments that a call asks for: `twice { User() }` for `fun <T> twice(block: () -> T)`. */
+    inferred(value) {
+        const { given } = value ?? {}, names = given && value.node && !value.args ? this.facts(value.node)?.typeParams : null;
+        const [signature] = names ? this.signaturesOf(this.meant(value)) : [], places = signature && this.places(signature, given);
+        if (!places) return value;
+        const pairs = places.map((place, i) => [this.evaluate(signature.file, signature.params[place]), this.evaluate(given.file, given.args[i])]);
+        const args = names.map((name) => this.firstOf(pairs.map(([asked, one]) => this.matching(name, asked, one))));
         return args.some(Boolean) ? { ...value, args } : value;
     }
 
     /** What a type parameter stands for when `value` is passed where the type `asked` is asked for. */
-    inferred(param, asked, value, depth = 0) {
+    matching(param, asked, value, depth = 0) {
         if (!asked || !value || depth > MAX_NESTING) return null;
-        if (asked.param !== undefined) return asked.param === param ? value : null;
-        if (asked.signature) return this.inferred(param, this.evaluate(asked.file, asked.signature.result), this.result(value), depth + 1);
+        if (asked.param !== undefined) return asked.param === param ? this.instance({ ...value, isItself: false }) : null;
+        if (asked.signature) return this.matching(param, this.evaluate(asked.file, asked.signature.result), this.result(value), depth + 1);
         if (!this.hasParameter(asked)) return null;
         const type = this.lineage(value).find((one) => one.args && (asked.node ? one.node === asked.node : one.isOutside));
-        return type ? this.firstOf(asked.args.map((arg, i) => this.inferred(param, arg, type.args[i], depth + 1))) : null;
+        return type ? this.firstOf(asked.args.map((arg, i) => this.matching(param, arg, type.args[i], depth + 1))) : null;
+    }
+
+    /** The function that runs in a call with labels: an overload, or a constructor of a class. */
+    meant(value) {
+        const { given } = value;
+        if (!given?.labels || !value.node || value.isInstance) return value;
+        if (!isClass(value.node)) {
+            const [node] = this.overloads(value, given.labels.length);
+            return node ? { ...value, node, overloads: [node] } : OUTSIDE;
+        }
+        const type = this.unaliased(value);
+        const found = type?.node && this.inherited(type, (owner) => {
+            const [node] = this.fitting(this.withHome(owner.node.name).get(owner.node) ?? [], owner, given.labels.length, given) ?? [];
+            return node && { node, owner };
+        });
+        const facts = type?.node ? this.facts(type.node) : null;
+        return found || (facts?.initializer === undefined ? type : { ...this.evaluate(facts.file, facts.initializer), owner: type });
     }
 
     /** The types of a value, from its own to those of its distant parents. */
     lineage(value) {
-        const types = [], queue = [value];
+        const types = [], queue = [value], seen = new Set();
         for (const one of queue) {
-            const type = this.unaliased(this.held(one));
+            const held = this.held(one), type = this.unaliased(held);
+            if (held?.node && seen.has(held.node)) continue; // `type Tree = Leaf | Tree[]` contains itself.
+            seen.add(held?.node);
             if (type?.anyOf) queue.push(...type.anyOf);
             else if (type?.param !== undefined) queue.push(type.bound);
             else if (type && !types.some((known) => (type.node ? known.node === type.node : known.name === type.name))) {
@@ -348,10 +360,10 @@ export class Evaluator {
 
     /** The member as code in `file` sees it, which can know it by another name or import it from elsewhere. */
     memberFor(file, value, name) {
-        const { accessors, hasExtensions } = file.language, found = this.member(value, name);
+        const { accessors, hasExtensions } = file.language, found = this.member(value, name, file);
         if (accessors && value && (!found || found.isOutside || this.isForeign(file, found))) {
             for (const other of accessors(name)) {
-                const accessor = this.member(value, other);
+                const accessor = this.member(value, other, file);
                 if (accessor?.owner && this.isForeign(file, accessor)) return { ...accessor, isAccessor: true };
             }
         }
@@ -379,33 +391,41 @@ export class Evaluator {
     /** One of these functions as a member of `value`. Type parameters can stand for a part of that: `fun <T> List<T>.second(): T`. */
     extending(value, node, others) {
         const { typeParams } = this.facts(node);
-        return { node, others, ...(typeParams ? { args: typeParams.map((param) => this.inferred(param, this.extendedType(node), value)) } : {}) };
+        return { node, others, ...(typeParams ? { args: typeParams.map((param) => this.matching(param, this.extendedType(node), value)) } : {}) };
     }
 
     isForeign(file, { owner }) { return Boolean(owner) && this.index.file(owner.node.path).language !== file.language; }
 
-    member(value, name) {
+    member(value, name, file) {
         const held = this.held(value);
         if (!held) return null;
-        if (held.anyOf) return this.each(held, (one) => this.member(one, name));
-        if (held.param !== undefined) return this.member(this.instance(held.bound), name);
+        if (held.anyOf) return this.each(held, (one) => this.member(one, name, file));
+        if (held.param !== undefined) return this.member(held.isInstance ? this.instance(held.bound) : held.bound, name, file);
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
-        if (held.isOutside) {
-            const extension = this.index.extension(this, held, name);
-            return extension || (held.isPassedOn && this.memberOfArgs(held, name)) || (extension === null ? null : passedOn(held));
-        }
+        if (held.isOutside) return this.memberOutside(held, name, file);
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         // In Java, the component of a record is `user` inside and `user()` outside.
-        if (held.signature?.params.length === 0) return this.member(this.evaluate(held.file, held.signature.result), name);
+        if (held.signature?.params.length === 0) return this.member(this.evaluate(held.file, held.signature.result), name, file);
         if (!held.node) return OUTSIDE;
         if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
         const found = this.memberOfClass(held, name);
         if (found !== undefined) return found;
-        if (held.before) return this.member(held.before, name);
-        const outside = this.outsideParent(held);
-        return outside ? this.member(outside, name) : this.isOpen(held) ? null : OUTSIDE;
+        if (held.before) return this.member(held.before, name, file);
+        const outside = this.outsideParents(held), added = outside.map((type) => this.index.extension(this, type, name, file));
+        if (added.some((one) => one !== undefined)) return added.find(Boolean) ?? null;
+        return outside.length ? this.memberOutside(outside[0], name, file) : this.isOpen(held) ? null : OUTSIDE;
+    }
+
+    memberOutside(held, name, file) {
+        const extension = this.index.extension(this, held, name, file), inside = extension || (held.isPassedOn && this.memberOfArgs(held, name));
+        if (inside || extension === null) return inside || null;
+        const { outsideMembers, outsideTypes } = file?.language ?? {}, result = own(outsideMembers, name)?.(held);
+        if (result) return { ...(result.node ? this.instance(result) : result), isResult: true, from: held };
+        if (!outsideMembers) return passedOn(held);
+        // Most members of a string give a string, but a member of a `UIView` can be anything.
+        return passedOn(!own(outsideTypes, held.name) ? { ...held, name: undefined } : held.isPassedOn ? held : { ...held, from: held });
     }
 
     /** Whether a value can have members that only the subclasses of its type have, or the classes that take a trait. */
@@ -414,21 +434,18 @@ export class Evaluator {
         return (value.isSelf && value.node.kind === "trait") || Boolean(this.index.file(value.node.path)?.language.isDynamic);
     }
 
-    /** The first type from outside that a class builds on, as `List<User>` in `class Users : List<User>`. */
-    outsideParent(type, seen = new Set()) {
-        if (seen.has(type.node)) return null;
-        seen.add(type.node);
-        for (const parent of this.parents(type.node)) {
-            const base = this.unaliased(this.substitute(parent, { owner: type })), outside = base?.node && isClass(base.node) ? this.outsideParent(base, seen) : base;
-            if (outside?.isOutside) return outside;
-        }
-        return null;
+    /** The types from outside that a class builds on, as `List<User>` in `class Users : List<User>`. Those with type arguments say most. */
+    outsideParents(type) {
+        const outside = (type.args ? null : this.outsides.get(type.node)) ?? this.lineage(type).filter((one) => one.isOutside).sort((a, b) => Boolean(b.args) - Boolean(a.args));
+        if (!type.args) this.outsides.set(type.node, outside);
+        return outside;
     }
 
     /** The member of a type argument of an outside type. */
     memberOfArgs({ args }, name, depth = 0) {
         for (const arg of depth < MAX_NESTING && args ? args.toReversed() : []) {
             const held = this.instance(arg), type = held?.param === undefined ? held : this.instance(held.bound);
+            if (type?.tuple) return this.memberOfArgs({ args: type.tuple }, name, depth + 1);
             if (type?.anyOf) return this.each(type, (one) => this.memberOfArgs({ args: [one] }, name, depth + 1));
             const found = type?.node && isClass(type.node) ? this.memberOfClass(type, name) : type?.isOutside ? this.memberOfArgs(type, name, depth + 1) : null;
             if (found) return found;
@@ -441,11 +458,7 @@ export class Evaluator {
      * one of a parent: `self.debug = True` can call the setter of a parent.
      */
     memberOfClass(type, name) {
-        const definition = this.inherited(type, (owner) => {
-            const [node] = this.membersOf(owner, name), facts = this.facts(owner.node);
-            if (node) return this.with({ node, owner, receiver: type }, this.typesOfReceiver(node, type));
-            return facts?.companion === undefined ? undefined : this.memberOfClass(this.evaluate(facts.file, facts.companion), name);
-        });
+        const definition = this.definitionOf(type, name);
         if (definition) return definition;
         const stored = this.inherited(type, (owner) => {
             const [field] = this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
@@ -459,17 +472,26 @@ export class Evaluator {
         const step = `${type.node.id}.${name}`;
         if (target?.node === type.node || this.expanding.has(step)) return undefined;
         this.expanding.add(step); // `type Tree = Leaf | Tree[]` contains itself.
-        try { return this.member(target, name); }
+        try { return this.member(target, name, this.index.file(type.node.path)); }
         finally { this.expanding.delete(step); }
     }
 
-    /** The first result of `find` for a class and then its parents, or undefined. */
+    /** The member that a class or one of its parents defines. */
+    definitionOf(type, name) {
+        return this.inherited(type, (owner) => {
+            const [node] = this.membersOf(owner, name), facts = this.facts(owner.node);
+            if (node) return this.with({ node, owner, receiver: type }, this.typesOfReceiver(node, type));
+            return facts?.companion === undefined ? undefined : this.memberOfClass(this.evaluate(facts.file, facts.companion), name);
+        });
+    }
+
     /** A mixin can call the members of the classes that use it. */
     memberOfUsers({ node, isInstance }, name) {
         const users = this.index.file(node.path).language.mixins === node.kind ? [...this.subtypes?.children.get(node.id) ?? []] : [];
         return users.length <= MAX_USERS ? this.anyOf(users.map((user) => this.memberOfClass({ node: user, isInstance }, name))) : null;
     }
 
+    /** The first result of `find` for a class and then its parents, or undefined. */
     inherited(type, find, seen = new Set()) {
         if (seen.has(type.node)) return undefined;
         seen.add(type.node);
@@ -566,10 +588,11 @@ export class Evaluator {
 
     /** The functions with the same parameters as `node`. Types from outside can have several names, so they only matter for a choice. */
     withParametersOf(node, functions) {
-        const { file, params = [] } = this.facts(node) ?? {}, all = functions.filter((one) => (this.facts(one)?.params?.length ?? 0) === params.length);
+        const { file, params = [], labels } = this.facts(node) ?? {};
+        const all = functions.filter((one) => { const facts = this.facts(one); return (facts?.params?.length ?? 0) === params.length && String(facts?.labels) === String(labels); });
         if (!this.index.file(node.path)?.language.choosesByTypes) return all;
         const isSame = (fit) => fit === FIT.SAME || fit === FIT.UNKNOWN || (fit === FIT.OTHER_OUTSIDE && all.length === 1);
-        return all.filter((one) => this.fitOf(one, params.map((param) => this.evaluate(file, param))).every(isSame));
+        return all.filter((one) => { const other = this.facts(one); return params.every((param, i) => isSame(this.fit(this.evaluate(other.file, other.params[i]), this.evaluate(file, param)))); });
     }
     /** The members that a class has itself, or those that its instances have, where a language tells them apart. */
     membersOf({ node, isInstance }, name) {
@@ -582,6 +605,7 @@ export class Evaluator {
     }
 
     isStatic(member) { return Boolean(this.facts(member)?.isStatic); }
+
     /** What a call or another use of a function or a member means: all definitions of it, or the overloads for `count` arguments. */
     overloads(value, count) {
         const { node, receiver } = value, all = this.definitions(value), facts = this.facts(node);
@@ -589,17 +613,27 @@ export class Evaluator {
         if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all : [node];
         // In Java a field and a method can have the same name.
         if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : [node];
-        return this.accepting(value, count) ?? (this.index.file(node.path).language.hasExactArity ? [] : all);
+        // `user.save(on: db)` can mean the `save(on:)` of a base class from a library, although `User` has a `save()`.
+        const canBeOutside = value.given?.labels && receiver && FUNCTION_KINDS.has(node.kind) && this.outsideParents(value.owner).length;
+        return this.accepting(value, count) ?? (canBeOutside || this.index.file(node.path).language.hasExactArity ? [] : all);
     }
 
     definitions({ node, owner, receiver, overloads }) { return overloads ?? (receiver ? this.membersOf(owner, node.name) : [...new Set(this.index.parts(node).flatMap((part) => this.index.variants(part)))]); }
 
     /** The overloads that take `count` arguments, of the class itself, or else of a parent or another file. */
     accepting(value, count) {
-        const { node, owner, receiver, others = [] } = value;
-        const accepts = (one) => FUNCTION_KINDS.has(one.kind) && this.accepts(one, count + this.receiverCount(one, owner));
-        const fitting = (nodes) => { const fit = nodes.filter(accepts); return fit.length ? fit : undefined; };
+        const { node, owner, receiver, others = [], given } = value, fitting = (nodes) => this.fitting(nodes, owner, count, given);
         return fitting(this.definitions(value)) ?? (receiver && this.inherited(receiver, (type) => fitting(this.membersOf(type, node.name)))) ?? fitting(others);
+    }
+
+    /** The functions that a call can mean, or undefined: those that fit the types of its arguments best, and of these the ones with the fewest parameters. */
+    fitting(nodes, owner, count, given) {
+        const fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && this.accepts(node, count + this.receiverCount(node, owner), given));
+        if (!fit.length) return undefined;
+        if (fit.length < 2 || !given || !this.index.file(fit[0].path).language.choosesByTypes) return fit;
+        const fits = fit.map((node) => this.fitOf(node, given)), most = Math.max(...fits), best = fit.filter((_node, i) => fits[i] === most);
+        const size = (node) => this.facts(node).params?.length ?? 0, fewest = Math.min(...best.map(size));
+        return best.filter((node) => size(node) === fewest);
     }
 
     /** Whether a call with `count` arguments, or a use without a call, can't mean this function or property. */
@@ -613,37 +647,63 @@ export class Evaluator {
 
     /** 1 when the value that a method is called on fills its first parameter, as with `this User user` in C#. */
     receiverCount(node, owner) { return this.facts(node)?.takesReceiver && (!owner || this.home(node) === owner.node) ? 1 : 0; }
-    /** Of several overloads for a call, those whose parameters fit the types of its arguments best. */
-    chosen(value, args) {
-        if (!value?.node || value.isInstance || !FUNCTION_KINDS.has(value.node.kind)) return value;
-        const values = args(), all = this.overloads(value, values.length);
-        if (all.length < 2) return value;
-        const fits = all.map((node) => this.fitOf(node, values).reduce((sum, fit) => sum + fit, 0)), best = Math.max(...fits);
-        const overloads = all.filter((_node, i) => fits[i] === best);
-        return { ...value, node: overloads[0], overloads };
+
+    /** How well the arguments of a call fit the parameters of a function. */
+    fitOf(node, given) {
+        const facts = this.facts(node);
+        return this.places(facts, given).reduce((sum, place, i) => sum + this.fit(this.evaluate(facts.file, facts.params?.[place]), this.evaluate(given.file, given.args[i])), 0);
     }
 
-    fitOf(node, values) {
-        const { file, params = [] } = this.facts(node) ?? {};
-        return values.map((value, i) => this.fit(this.evaluate(file, params[i]), value));
-    }
-
-    fit(param, value) {
+    fit(param, value, depth = 0) {
         const [type, given] = [param, value].map((of) => this.unaliased(this.held(of)));
         if (type?.node && given?.node) return type.node === given.node ? FIT.SAME : this.inherited(given, (parent) => parent.node === type.node || undefined) ? FIT.SUBTYPE : FIT.OTHER;
-        if (type?.isOutside && given?.isOutside) return !type.name || !given.name ? FIT.UNKNOWN : type.name === given.name ? FIT.SAME : FIT.OTHER_OUTSIDE;
+        if (type?.isOutside && given?.isOutside) {
+            if (!type.name || !given.name || given.isPassedOn) return FIT.UNKNOWN;
+            const isOther = type.args && given.args && depth < MAX_NESTING && type.args.some((arg, i) => this.fit(arg, given.args[i], depth + 1) === FIT.OTHER);
+            return isOther ? FIT.OTHER : type.name === given.name ? FIT.SAME : FIT.OTHER_OUTSIDE;
+        }
         const [inside, outside] = type?.node ? [type, given] : [given, type];
-        return inside?.node && outside?.name && !outside.args ? FIT.OTHER : FIT.UNKNOWN;
+        if (!inside?.node || !outside?.name || outside.args) return FIT.UNKNOWN;
+        // An outside type can have an interface of the repository, and a class of the repository an outside parent.
+        return inside === type ? (type.node.kind === "interface" ? FIT.UNKNOWN : FIT.OTHER) : this.outsideParents(given).length ? FIT.UNKNOWN : FIT.OTHER;
     }
-    accepts(node, count) {
-        const facts = this.facts(node), [min, max] = facts?.arity ?? [facts?.params?.length ?? 0, facts?.params?.length ?? 0];
-        if (count >= min && (max === null || count <= max)) return true;
-        const declaration = this.declarations.get(node);
-        return Boolean(declaration) && this.accepts(declaration, count);
+
+    /** Whether a function takes these arguments. Its default values can be at another definition of it. */
+    accepts(node, count, given) { return [node, ...this.twins(node)].some((one) => this.takes(this.facts(one), count, given)); }
+
+    takes(facts, count, given) {
+        const size = facts?.params?.length ?? 0, [min, max] = facts?.arity ?? [size, size];
+        return count >= min && (max === null || count <= max) && (!given?.labels || this.places(facts, given) !== null);
+    }
+
+    /** The other definitions of the same function: a declaration in C, or the `expect` of an `actual`. */
+    twins(node) {
+        const declaration = this.declarations.get(node), names = this.facts(node)?.names;
+        if (declaration) return [declaration];
+        return names ? this.index.parts(node).filter((one) => one !== node && String(this.facts(one)?.names) === String(names)) : [];
+    }
+
+    /** The position of the parameter that takes each argument, or null when the label of one fits nowhere. */
+    places({ file, params = [], labels = params.map(() => "_") }, given) {
+        const isLastFunction = (arg, i) => i === given.args.length - 1 && this.evaluate(given.file, arg)?.signature;
+        // A function that is passed last can come after parameters that were left out.
+        if (!given.labels) return given.args.map((arg, i) => (isLastFunction(arg, i) ? params.length - 1 : i));
+        const places = [], isRest = (i) => Boolean(labels[i]?.endsWith("..."));
+        for (const label of given.labels) {
+            const last = places.at(-1) ?? -1, isNext = (i) => i > last || (i === last && isRest(i));
+            const at = labels.findIndex((own, i) => (label === TRAILING ? i > last && this.signaturesOf(this.evaluate(file, params[i])).length > 0
+                : (i > last && own.replace("...", "") === label) || (label === "_" && i === last && isRest(i))));
+            const place = at < 0 && label === TRAILING ? labels.length - 1 : at;
+            if (!isNext(place)) return null;
+            places.push(place);
+        }
+        return places;
     }
 
     item(value) {
-        const type = this.unaliased(this.held(value)), of = type?.node && !type.args?.length ? this.outsideParent(type) ?? type : type;
+        const type = this.unaliased(this.held(value)), of = type?.node && !type.args?.length ? this.outsideParents(type)[0] ?? type : type;
+        const { indexer } = (type?.node && this.index.file(type.node.path)?.language) ?? {}, own = indexer && type.isInstance ? this.memberOfClass(type, indexer) : null;
+        if (own) return this.result(own);
         if (of?.tuple) return this.anyOf(of.tuple.map((one) => this.instance(one)));
         if (of?.args?.length) return this.instance(of.args.at(-1));
         return of?.isOutside || (of && !of.isInstance) ? of : null;
@@ -658,6 +718,7 @@ export class Evaluator {
     at(value, position) {
         const of = this.unaliased(this.held(value));
         if (of?.tuple) return this.instance(of.tuple[position]);
+        if (of?.members) return this.instance(this.member(of, String(position)));
         if (of?.args?.length === 1 && of.isOutside) return (of.isPassedOn && this.component(of.args[0], position)) ?? this.instance(of.args[0]);
         return this.component(of, position) ?? (of?.isOutside ? of : null);
     }
@@ -673,15 +734,17 @@ export class Evaluator {
     /** Parameter `position` of a function, or parameter `inner` of the function that is passed there. */
     parameter(value, position, inner) {
         if (!value) return null;
-        value = value.called?.() || value;
-        const isReceiver = position === "this" || inner === "this";
+        const { from } = value, isReceiver = position === "this" || inner === "this";
+        if (from) return from.args?.length === 1 && !from.isPassedOn ? this.instance(from.args[0]) ?? OUTSIDE : passedOn(from);
+        value = this.meant(this.inferred(value.called?.() || value));
         if (value.isPassedOn) return isReceiver ? null : value;
         const isFunction = value.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind);
         if (value.node?.kind === "interface" && !value.isInstance && inner !== null) return this.parameter(this.instance(value), inner, null); // `Handler { it.run() }`
         const signatures = isFunction ? this.definitions(value).flatMap((node) => this.signaturesOf({ ...value, node })) : this.signaturesOf(value);
         if (!signatures.length) signatures.push(...this.signaturesOf(this.onlyMethod(value)));
-        for (const { file, params, names, self, ...context } of signatures) {
-            const term = parameterAt(position, params, names, self);
+        for (const { file, params, names, labels, self, ...context } of signatures) {
+            const at = value.given?.labels ? this.places({ file, params, labels }, value.given)?.[position] : position;
+            const term = at === undefined ? null : parameterAt(at, params, names, self);
             if (term == null) continue;
             const type = this.substitute(this.evaluate(file, term), context);
             const found = inner === null ? this.instance(type) : this.parameter(this.instance(type), inner, null);
@@ -698,7 +761,7 @@ export class Evaluator {
             const facts = this.facts(type.node), declared = facts?.signature === undefined ? [] : this.signaturesOf(this.evaluate(facts.file, facts.signature), depth + 1);
             if (declared.length) return declared;
             const start = this.receiverCount(type.node, type.owner), params = facts?.params?.slice(start) ?? [], names = facts?.names?.slice(start);
-            return facts ? [{ file: facts.file, params, names, result: facts.type, owner: type.owner, receiver: type.receiver, called: type }] : [];
+            return facts ? [{ file: facts.file, params, names, labels: facts.labels, result: facts.type, owner: type.owner, receiver: type.receiver, called: type }] : [];
         }
         if (type?.signature) return [{ ...type.signature, file: type.file, owner: type.owner, receiver: type.receiver }];
         if (type?.param !== undefined) return depth < MAX_NESTING ? this.signaturesOf(type.bound, depth + 1) : [];

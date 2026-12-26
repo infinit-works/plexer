@@ -1,0 +1,919 @@
+-- Package.swift --
+// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(name: "Shop", targets: [
+    .target(name: "Shop"),
+    .testTarget(name: "ShopTests", dependencies: ["Shop"]),
+    .target(name: "Core", dependencies: [.product(name: "Logging", package: "swift-log")], path: "Libraries/Core"),
+    .target(name: "Web", dependencies: [.target(name: "Core")]),
+    .target(name: "Engine"),
+    .target(name: "Assets"),
+    .executableTarget(name: "Game", dependencies: ["Engine", "Assets"]),
+    .testTarget(name: "EngineTests", dependencies: ["Engine"]),
+])
+-- Sources/Shop/Models.swift --
+import Foundation
+
+let maxItems = 10
+
+protocol Priced {
+    func price() -> Int
+    func label(prefix: String) -> String
+}
+
+extension Priced {
+    func label(prefix: String) -> String { prefix + String(price()) }    // -> Item.price, Order.price, Priced.price, Rush.price
+    func label() -> String { label(prefix: "$") }    // -> Item.label, Priced.label, Priced.label~2
+}
+
+final class Item: Priced {    // -> Priced
+    let name: String
+    var parent: Item?    // -> Item
+    static let free = Item(name: "free")    // -> Item
+
+    init(name: String, parent: Item? = nil) {    // -> Item
+        self.name = name    // -> Item.name
+        self.parent = parent    // -> Item.parent
+    }
+    static func make(_ name: String) -> Item { Item(name: name) }    // -> Item
+    func price() -> Int { 1 }
+    func label(prefix: String) -> String { prefix + name }    // -> Item.name
+    func root() -> Item { parent?.root() ?? self }    // -> Item, Item.parent, Item.root
+    func save() { log("saved") }    // -> log
+}
+
+struct Address {
+    let city: String
+    func line() -> String { city.uppercased() }    // -> Address.city
+}
+
+final class User {
+    enum Status {
+        case active, blocked(reason: String)
+        static let initial = Status.active    // -> User.Status
+        func text() -> String {
+            switch self {
+            case .active: return "ok"
+            case .blocked(let reason): return reason.slug()    // -> String.slug
+            }
+        }
+    }
+    let name: String
+    var home: Address?    // -> Address
+    private(set) var status: Status = .initial    // -> User.Status, User.Status.initial
+
+    init(name: String) { self.name = name }    // -> Sources/Shop/Models.swift#User.name
+    func update(_ status: Status) { self.status = status }    // -> User.Status, User.status
+}
+
+class Order: Priced {    // -> Priced
+    enum Status { case open, closed }
+    var items: [Item] = []    // -> Item
+    var status = Status.open    // -> Order.Status
+    let user: User    // -> Sources/Shop/Models.swift#User
+    var isFull: Bool { items.count >= maxItems }    // -> Order.items, maxItems
+
+    init(user: User) { self.user = user }    // -> Order.user, Sources/Shop/Models.swift#User
+    @discardableResult
+    func add(_ item: Item) -> Order {    // -> Item, Order
+        items.append(item)    // -> Order.items
+        return self
+    }
+    @discardableResult
+    func add(_ item: Item, count: Int) -> Order {    // -> Item, Order
+        for _ in 0..<count { add(item) }    // -> Order.add
+        return self
+    }
+    func price() -> Int { items.reduce(0) { $0 + $1.price() } }    // -> Item.price, Order.items
+    func close() { status = .closed }    // -> Order.status
+    func finish() { self.close() }    // -> Order.close, Rush.close
+}
+
+final class Rush: Order {    // -> Order
+    override func price() -> Int { super.price() * 2 }    // -> Order.price
+    override func close() {
+        super.close()    // -> Order.close
+        add(.free)    // -> Item.free, Order.add
+    }
+}
+-- Sources/Shop/Repo.swift --
+import Foundation
+
+struct Box<T> {
+    let value: T
+    func get() -> T { value }    // -> Box.value
+    func map<U>(_ transform: (T) -> U) -> Box<U> { Box<U>(value: transform(value)) }    // -> Box, Box.value
+}
+
+class Repo<T: Priced> {    // -> Priced
+    private var rows: [T] = []
+    var byName: [String: T] = [:]
+
+    func all() -> [T] { rows }    // -> Repo.rows
+    func first() -> T? { rows.first }    // -> Repo.rows
+    func each(_ visit: (T) -> Void) { rows.forEach(visit) }    // -> Repo.rows
+    func find(_ name: String) -> T? { byName[name] }    // -> Repo.byName
+    func find(_ name: String, or other: T) -> T { find(name) ?? other }    // -> Repo.find
+    func save() {}
+}
+
+final class OrderRepo: Repo<Order> {    // -> Order, Repo
+    override func save() {
+        super.save()    // -> Repo.save
+        each { $0.close() }    // -> Order.close, Repo.each, Rush.close
+    }
+    func open() -> [Order] { all().filter { $0.status == .open } }    // -> Order, Order.status, Repo.all
+}
+
+extension String {
+    var trimmed: String { trimmingCharacters(in: .whitespaces) }
+    func slug() -> String { trimmed.lowercased() }    // -> Sources/Shop/Repo.swift#String.trimmed
+}
+
+extension Array where Element == Item {    // -> Item
+    func names() -> [String] { map { $0.name } }    // -> Item.name
+}
+-- Sources/Shop/Session.swift --
+import Foundation
+
+typealias Handler = (User) -> Void    // -> Sources/Shop/Models.swift#User
+
+protocol SessionDelegate: AnyObject {
+    func didReset(_ session: Session)    // -> Session
+}
+
+struct Operation { func cancel() {} }
+
+final class Clock { func now() -> Date { Date() } }
+
+final class Session {
+    static let shared = Session()    // -> Session
+    weak var delegate: SessionDelegate?    // -> SessionDelegate
+    var current: User?    // -> Sources/Shop/Models.swift#User
+    private let repo = OrderRepo()    // -> OrderRepo
+    private lazy var clock = Clock()    // -> Sources/Shop/Session.swift#Clock
+
+    func reset() { delegate?.didReset(self) }    // -> App.didReset, Session.delegate, SessionDelegate.didReset
+    func load(_ done: ([Order]) -> Void) { done(repo.open()) }    // -> Order, OrderRepo.open, Session.repo
+    func login(name: String) throws -> User {    // -> Sources/Shop/Models.swift#User
+        let user = User(name: name)    // -> Sources/Shop/Models.swift#User
+        current = user    // -> Session.current
+        print(clock.now().description)    // -> Session.clock, Sources/Shop/Session.swift#Clock.now
+        return user
+    }
+}
+-- Sources/Shop/App.swift --
+import Foundation
+
+func log(_ message: String) { print(message) }
+func log(_ message: String, level: Int) { print(level, message) }
+
+final class App: SessionDelegate {    // -> SessionDelegate
+    let session: Session    // -> Session
+
+    init(session: Session = .shared) { self.session = session }    // -> App.session, Session, Session.shared
+
+    func didReset(_ session: Session) { log("reset", level: 1) }    // -> Session, log~2
+    private func show(_ item: Item) { log(item.name) }    // -> Item, Item.name, log
+
+    func run(priced: Priced, handler: Handler) {    // -> Handler, Priced
+        URLSession.shared.reset {}
+        Session.shared.reset()    // -> Session, Session.reset, Session.shared
+        Foundation.Operation().cancel()
+        Operation().cancel()    // -> Operation, Operation.cancel
+        session.load { orders in    // -> App.session, Session.load
+            orders.forEach { $0.close() }    // -> Order.close, Rush.close
+            orders.first?.add(.free, count: 2)    // -> Item.free, Order.add~2
+        }
+        guard let user = session.current else { return }    // -> App.session, Session.current
+        if let home = user.home { log(home.line()) }    // -> Address.line, User.home, log
+        handler(user)
+        user.update(.blocked(reason: "late"))    // -> User.update
+        print(user.status.text(), user.home?.line().count ?? 0)    // -> Address.line, User.Status.text, User.home, User.status
+        print(priced.price(), priced.label())    // -> Item.price, Order.price, Priced.label~3, Priced.price, Rush.price
+        if let rush = priced as? Rush { rush.close() }    // -> Rush, Rush.close
+    }
+
+    func boxes() throws {
+        let box = Box(value: Item.make("pen"))    // -> Box, Item, Item.make
+        box.get().save()    // -> Box.get, Item.save
+        print(box.map { $0.name }.value.slug())    // -> Box.map, Box.value, Item.name, String.slug
+        let user = try session.login(name: "Ann")    // -> App.session, Session.login
+        let order = Order(user: user).add(box.value)    // -> Box.value, Order, Order.add
+        for item in order.items { show(item.root()) }    // -> App.show, Item.root, Order.items
+        order.items.forEach(show)    // -> App.show, Order.items
+        print(order.items.names().count)    // -> Array.names, Order.items
+        let repo: Repo<Order> = OrderRepo()    // -> Order, OrderRepo, Repo
+        repo.save()    // -> OrderRepo.save, Repo.save
+        repo.byName["a"]?.finish()    // -> Order.finish, Repo.byName
+        repo.find("a", or: order).finish()    // -> Order.finish, Repo.find~2
+        repo.each { box in box.finish() }    // -> Order.finish, Repo.each
+        box.value.save()    // -> Box.value, Item.save
+        if let order = repo.first()?.items.first { order.save() }    // -> Item.save, Order.items, Repo.first
+    }
+}
+-- Tests/ShopTests/OrderTests.swift --
+import XCTest
+@testable import Shop
+
+final class Clock { func now() -> Int { 0 } }
+
+final class OrderTests: XCTestCase {
+    private let clock = Clock()    // -> Tests/ShopTests/OrderTests.swift#Clock
+
+    func testClose() {
+        let order = Rush(user: User(name: "Ann"))    // -> Rush, Sources/Shop/Models.swift#User
+        order.close()    // -> Rush.close
+        XCTAssertEqual(order.items.count, clock.now() + 1)    // -> Order.items, OrderTests.clock, Tests/ShopTests/OrderTests.swift#Clock.now
+        let status = User.Status.initial    // -> Sources/Shop/Models.swift#User, User.Status, User.Status.initial
+        order.user.update(status)    // -> Order.user, User.update
+        XCTAssertTrue(order.status == Order.Status.closed)    // -> Order, Order.Status, Order.status
+    }
+}
+-- Libraries/Core/Config.swift --
+import Foundation
+
+public struct Config {
+    public var name: String
+    public var retries = 3
+    var level: Level = .low    // -> Level, Level.low
+
+    public init(name: String) { self.name = name }    // -> Config.name
+
+    public static func load(from path: String) -> Config { Config(name: path) }    // -> Config
+}
+
+public struct Level: Equatable {
+    let value: Int
+    public static let low = Level(value: 1)    // -> Level
+    public static let high = Level(value: 2)    // -> Level
+    public static func custom(_ value: Int) -> Level { Level(value: value) }    // -> Level
+    public func next() -> Level { Level.custom(value + 1) }    // -> Level, Level.custom, Level.value
+}
+
+public protocol Store {
+    associatedtype Element
+    var items: [Element] { get }
+    func fetch(id: Int) -> Element?
+    func reset()
+}
+
+extension Store {
+    public func fetchAll(ids: [Int]) -> [Element] { ids.compactMap { fetch(id: $0) } }    // -> MemoryStore.fetch, Store.fetch
+    public func reset() {}
+}
+
+public extension String {
+    var isBlank: Bool { trimmingCharacters(in: .whitespaces).isEmpty }
+    func padded(to width: Int) -> String { self }
+}
+
+extension Collection {
+    public var isNotEmpty: Bool { !isEmpty }
+    public func chunked(by size: Int) -> [[Element]] { [] }
+}
+-- Libraries/Core/Internal.swift --
+struct Cache { func clear() {} }
+
+extension String {
+    func trimmed() -> String { self }
+}
+
+func debug(_ text: String) { print(text.trimmed()) }    // -> Libraries/Core/Internal.swift#String.trimmed
+-- Sources/Web/Cache.swift --
+import Core
+import Foundation
+
+final class Cache {
+    private var entries: [String: Entry] = [:]    // -> Cache.Entry
+
+    struct Entry {
+        let page: Page    // -> Page
+        var hits = 0
+        mutating func touch() { hits += 1 }    // -> Cache.Entry.hits
+    }
+
+    subscript(key: String) -> Page? { entries[key]?.page }    // -> Cache.Entry.page, Cache.entries, Page
+
+    func clear() { entries.removeAll() }    // -> Cache.entries
+
+    func touch(_ key: String) {
+        entries[key]?.touch()    // -> Cache.Entry.touch, Cache.entries
+        if var entry = entries[key] {    // -> Cache.entries
+            entry.touch()    // -> Cache.Entry.touch
+            entries[key] = entry    // -> Cache.entries
+        }
+        for (_, entry) in entries where entry.hits > 0 { entry.page.render() }    // -> ArticlePage.render, Cache.Entry.hits, Cache.Entry.page, Cache.entries, Page.render
+        for entry in entries.values { entry.page.render(title: "x") }    // -> Cache.Entry.page, Cache.entries, Page.render~2
+        entries.values.map(\.page).first?.render()    // -> ArticlePage.render, Cache.Entry.page, Cache.entries, Page.render
+    }
+}
+
+extension String {
+    func trimmed() -> String { self }
+}
+-- Sources/Web/Page.swift --
+import Core
+
+class Page {
+    let config: Config    // -> Config
+    weak var parent: Page?    // -> Page
+    lazy var cache: Cache = {    // -> Sources/Web/Cache.swift#Cache
+        let cache = Cache()    // -> Sources/Web/Cache.swift#Cache
+        cache.clear()    // -> Sources/Web/Cache.swift#Cache.clear
+        return cache
+    }()
+    var title: String {
+        get { config.name.trimmed() }    // -> Config.name, Page.config, Sources/Web/Cache.swift#String.trimmed
+        set { log(newValue.isBlank) }    // -> Page.log, String.isBlank
+    }
+    var state: State = .idle {    // -> Page.State
+        didSet { oldValue.leave(); state.enter() }    // -> Page.State.enter, Page.State.leave
+    }
+
+    enum State {
+        case idle
+        case loading(Task, progress: Double)
+        case failed(PageError)    // -> PageError
+
+        func enter() {}
+        func leave() {}
+        var isDone: Bool {
+            switch self {
+            case .loading(let task, _): return task.isCancelled
+            case .failed(let error): return error.isFatal    // -> PageError.isFatal
+            default: return false
+            }
+        }
+    }
+
+    init(config: Config, parent: Page? = nil) {    // -> Config, Page
+        self.config = config    // -> Page.config
+        self.parent = parent    // -> Page.parent
+    }
+
+    convenience init(named name: String) {
+        self.init(config: Config(name: name))    // -> Config
+    }
+
+    func render() { render(title: title) }    // -> Page.render~2, Page.title
+    func render(title: String, level: Level = .low) {    // -> Level, Level.low
+        parent?.render()    // -> ArticlePage.render, Page.parent, Page.render
+    }
+    func log(_ flag: Bool) {}
+
+    func load(completion: @escaping (Result<Page, PageError>) -> Void) {    // -> Page, PageError
+        state = .failed(.missing(path: "a"))    // -> Page.state
+        completion(.success(self))
+    }
+
+    func reload() {
+        load { [weak self] result in    // -> Page.load
+            guard let self else { return }
+            switch result {
+            case .success(let page): page.render()    // -> ArticlePage.render, Page.render
+            case .failure(let error): self.log(error.isFatal)    // -> Page.log, PageError.isFatal
+            }
+            self.state = .idle    // -> Page.state
+        }
+    }
+}
+
+enum PageError: Error {
+    case missing(path: String)
+    case timeout
+    var isFatal: Bool { self == .timeout }
+}
+
+final class ArticlePage: Page {    // -> Page
+    override init(config: Config, parent: Page?) {    // -> Config, Page
+        super.init(config: config, parent: parent)
+    }
+    override func render() {
+        super.render()    // -> Page.render
+        super.render(title: "a", level: .custom(3))    // -> Level.custom, Page.render~2
+        super.render(title: "a", level: .high.next())    // -> Level.high, Level.next, Page.render~2
+    }
+    static func make() -> Self { Self(config: .load(from: "x"), parent: nil) }    // -> Config.load
+}
+-- Sources/Web/Stores.swift --
+import Core
+
+struct MemoryStore: Store {    // -> Store
+    var items: [Page] = []    // -> Page
+    func fetch(id: Int) -> Page? { items[id] }    // -> MemoryStore.items, Page
+}
+
+final class Loader<S: Store> where S.Element == Page {    // -> Page, Store
+    let store: S
+    init(store: S) { self.store = store }    // -> Loader.store
+    func run() {
+        store.reset()    // -> Loader.store, Store.reset, Store.reset~2
+        store.fetch(id: 1)    // -> Loader.store, MemoryStore.fetch, Store.fetch
+    }
+}
+
+func start() {
+    let store = MemoryStore()    // -> MemoryStore
+    store.fetchAll(ids: [1]).count    // -> Store.fetchAll
+    store.reset()    // -> Store.reset, Store.reset~2
+    if store.items.isNotEmpty { store.items.chunked(by: 2) }    // -> Collection.chunked, Collection.isNotEmpty, MemoryStore.items
+    let page = ArticlePage.make()    // -> ArticlePage, ArticlePage.make
+    page.render()    // -> ArticlePage.render
+    page.title.padded(to: 3)    // -> Page.title, String.padded
+    Page(named: "x").cache["k"]?.render()    // -> ArticlePage.render, Page, Page.cache, Page.render
+    let config = Core.Config.load(from: "p")    // -> Config, Config.load
+    print(config.name.count, config.level.next().value)    // -> Config.level, Config.name, Level.next, Level.value
+}
+-- App/Models/Task.swift --
+import Foundation
+
+struct TodoItem: Identifiable, Codable {
+    let id: UUID
+    var title: String
+    var isDone = false
+    var subtasks: [Subtask] = []    // -> Subtask
+    var due: Date?
+    var progress: Double { Double(subtasks.filter(\.isDone).count) }    // -> Subtask.isDone, TodoItem.subtasks
+
+    mutating func toggle() { isDone.toggle() }    // -> TodoItem.isDone
+    func renamed(_ title: String) -> TodoItem {    // -> TodoItem
+        var copy = self
+        copy.title = title    // -> TodoItem.title
+        return copy
+    }
+}
+
+struct Subtask { var isDone: Bool; let count: Int }
+
+typealias TodoList = [TodoItem]    // -> TodoItem
+
+extension TodoItem {
+    static let sample = TodoItem(id: UUID(), title: "x")    // -> TodoItem
+    enum Priority: Int, CaseIterable { case low, high; var label: String { "\(self)" } }
+    func matches(_ query: String) -> Bool { title.contains(query) || subtasks.isEmpty }    // -> TodoItem.subtasks, TodoItem.title
+}
+
+extension TodoItem: Comparable {
+    static func < (lhs: TodoItem, rhs: TodoItem) -> Bool { lhs.title < rhs.title }    // -> TodoItem, TodoItem.title
+}
+-- App/Services/API.swift --
+import Foundation
+
+enum APIError: Error { case status(Int), decoding }
+
+protocol APIClient {
+    func send<T: Decodable>(_ request: Request<T>) async throws -> T    // -> Request
+    func cancel(_ id: Int)
+}
+
+struct Request<Response: Decodable> {
+    let path: String
+    var method: Method = .get    // -> Request.Method
+    enum Method: String { case get, post }
+}
+
+extension Request where Response == [TodoItem] {    // -> TodoItem
+    static func todos() -> Request { Request(path: "/todos") }    // -> Request
+}
+
+actor LiveClient: APIClient {    // -> APIClient
+    static let shared = LiveClient()    // -> LiveClient
+    private var running: [Int: Task<Void, Never>] = [:]
+
+    func send<T: Decodable>(_ request: Request<T>) async throws -> T {    // -> Request
+        let (data, response) = try await URLSession.shared.data(for: request.url)    // -> Request.url
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw APIError.status(1) }    // -> APIError
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+    func cancel(_ id: Int) { running[id]?.cancel(); running[id] = nil }    // -> LiveClient.running
+    func cancel(all: Bool, reason: String = "") { running.values.forEach { $0.cancel() } }    // -> LiveClient.running
+}
+
+extension Request {
+    var url: URLRequest { URLRequest(url: URL(string: path)!) }    // -> Request.path
+}
+-- App/Services/TodoStore.swift --
+import Foundation
+import Combine
+
+@MainActor
+final class TodoStore: ObservableObject {
+    @Published private(set) var items: TodoList = []    // -> TodoList
+    @Published var selected: TodoItem?    // -> TodoItem
+    private let client: any APIClient    // -> APIClient
+    private var cancellables = Set<AnyCancellable>()
+    var onChange: ((TodoItem) -> Void)?    // -> TodoItem
+
+    init(client: any APIClient = LiveClient.shared) { self.client = client }    // -> APIClient, LiveClient, LiveClient.shared, TodoStore.client
+
+    func load() async {
+        do {
+            let loaded: [TodoItem] = try await client.send(.todos())    // -> APIClient.send, LiveClient.send, Request.todos, TodoItem, TodoStore.client
+            items = loaded.sorted()    // -> TodoStore.items
+            select(items.first)    // -> TodoStore.items, TodoStore.select
+        } catch let error as APIError {    // -> APIError
+            handle(error)    // -> TodoStore.handle
+        } catch {
+            handle(error)    // -> TodoStore.handle
+        }
+    }
+    func select(_ item: TodoItem?) {    // -> TodoItem
+        selected = item    // -> TodoStore.selected
+        item.map { onChange?($0) }    // -> TodoStore.onChange
+        if let item { onChange?(item.renamed("x")) }    // -> TodoItem.renamed, TodoStore.onChange
+        client.cancel(3)    // -> APIClient.cancel, LiveClient.cancel, TodoStore.client
+    }
+    func update(at index: Int, with change: (inout TodoItem) -> Void) { change(&items[index]) }    // -> TodoItem, TodoStore.items
+    private func handle(_ error: Error) {}
+
+    func bind() {
+        $selected    // -> TodoStore.selected
+            .compactMap { $0 }
+            .sink { [weak self] item in self?.select(item) }    // -> TodoStore.select
+            .store(in: &cancellables)    // -> TodoStore.cancellables
+        update(at: 0) { $0.toggle() }    // -> TodoItem.toggle, TodoStore.update
+        update(at: 0) { item in    // -> TodoStore.update
+            item.toggle()    // -> TodoItem.toggle
+        }
+        items.indices.forEach { items[$0].toggle() }    // -> TodoItem.toggle, TodoStore.items
+        items[0].subtasks[1].isDone = true    // -> Subtask.isDone, TodoItem.subtasks, TodoStore.items
+        let open = items.filter { !$0.isDone }.map { $0.renamed("a") }    // -> TodoItem.isDone, TodoItem.renamed, TodoStore.items
+        open.last?.matches("b")    // -> TodoItem.matches
+        items.map(\.title).first?.count    // -> TodoItem.title, TodoStore.items
+        let first = items.first { $0.matches("x") }    // -> TodoItem.matches, TodoStore.items
+        first?.toggle()    // -> TodoItem.toggle
+        let grouped = Dictionary(grouping: items, by: { $0.isDone })    // -> TodoItem.isDone, TodoStore.items
+        for (index, item) in items.enumerated() { print(index, item.title) }    // -> TodoItem.title, TodoStore.items
+        DispatchQueue.main.async { self.items.removeAll() }    // -> TodoStore.items
+        Task { await load() }    // -> TodoStore.load
+        Task { [weak self] in await self?.load() }    // -> TodoStore.load
+    }
+}
+-- App/Views/TodoView.swift --
+import SwiftUI
+
+struct TodoView: View {
+    @StateObject private var store = TodoStore()    // -> TodoStore
+    @State private var priority: TodoItem.Priority = .low    // -> TodoItem, TodoItem.Priority
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.items) { item in    // -> TodoStore.items, TodoView.store
+                    TodoRow(item: item) { store.select(item) }    // -> TodoRow, TodoStore.select, TodoView.store
+                        .onTapGesture { store.selected = item }    // -> TodoStore.selected, TodoView.store
+                }
+                ForEach(TodoItem.Priority.allCases, id: \.self) { Text($0.label) }    // -> TodoItem, TodoItem.Priority, TodoItem.Priority.label
+            }
+            .task { await store.load() }    // -> TodoStore.load, TodoView.store
+            header(title: priority.label)    // -> TodoItem.Priority.label, TodoView.header, TodoView.priority
+        }
+        .cardStyle(radius: 3)    // -> View.cardStyle
+    }
+
+    @ViewBuilder
+    private func header(title: String) -> some View {
+        Text(title).cardStyle()    // -> View.cardStyle
+    }
+}
+
+struct TodoRow: View {
+    let item: TodoItem    // -> TodoItem
+    var onSelect: () -> Void = {}
+
+    var body: some View {
+        Button(action: onSelect) { Text(item.title) }    // -> TodoItem.title, TodoRow.item, TodoRow.onSelect
+        Button("Go") { onSelect() }    // -> TodoRow.onSelect
+    }
+}
+
+struct Card: ViewModifier {
+    var radius: Double = 1
+    func body(content: Content) -> some View { content.padding(radius) }    // -> Card.radius
+}
+
+extension View {
+    func cardStyle(radius: Double = 2) -> some View { modifier(Card(radius: radius)) }    // -> Card
+}
+
+#Preview { TodoRow(item: .sample) }    // -> TodoItem.sample, TodoRow
+-- App/Legacy/ListController.swift --
+import UIKit
+
+class BaseController: UIViewController {
+    var isLoaded = false
+    func setUp() {}
+    override func viewDidLoad() { super.viewDidLoad(); setUp() }    // -> BaseController.setUp, ListController.setUp
+}
+
+final class ListController: BaseController, UITableViewDelegate {    // -> BaseController
+    private let table = UITableView()
+    private lazy var button: UIButton = {
+        let button = UIButton()
+        button.addTarget(self, action: #selector(tap), for: .touchUpInside)    // -> ListController.tap
+        button.attach(to: view)    // -> UIView.attach
+        return button
+    }()
+    var store: TodoStore!    // -> TodoStore
+
+    override func setUp() {
+        super.setUp()    // -> BaseController.setUp
+        view.addSubview(button)    // -> ListController.button
+        embed(button)    // -> ListController.button, UIViewController.embed
+        table.delegate = self    // -> ListController.table
+        store.onChange = { item in print(item.title) }    // -> ListController.store, TodoItem.title, TodoStore.onChange
+        store.onChange = { print($0.title) }    // -> ListController.store, TodoItem.title, TodoStore.onChange
+    }
+    @objc private func tap() { isLoaded = !isLoaded }    // -> BaseController.isLoaded
+}
+
+extension UIView {
+    func attach(to other: UIView) { translatesAutoresizingMaskIntoConstraints = false }
+}
+
+extension UIViewController {
+    func embed(_ view: UIView) { self.view.addSubview(view); view.attach(to: self.view) }    // -> UIView.attach
+}
+-- Sources/Assets/Assets.swift --
+public final class Loader {
+    public static let main = Loader()    // -> Sources/Assets/Assets.swift#Loader
+    public func load(_ name: String) -> Texture { Texture(name: name) }    // -> Texture
+}
+public struct Texture { let name: String; public func bind() {} }
+struct Point { func assetsOnly() {} }
+-- Sources/Engine/Geometry.swift --
+public struct Point {
+    public var x: Double, y: Double
+    public static let zero = Point(x: 0, y: 0)    // -> Sources/Engine/Geometry.swift#Point
+    public static func + (a: Point, b: Point) -> Point { Point(x: a.x + b.x, y: 0) }    // -> Point.x, Sources/Engine/Geometry.swift#Point
+    public func moved(by other: Point) -> Point { self + other }    // -> Sources/Engine/Geometry.swift#Point
+    public func moved(x: Double = 0, y: Double = 0) -> Point { self }    // -> Sources/Engine/Geometry.swift#Point
+    public func length() -> Double { x }    // -> Point.x
+}
+-- Sources/Engine/Node.swift --
+public protocol Drawable: AnyObject {
+    func draw(in context: Context)    // -> Context
+}
+public protocol Updatable {
+    mutating func update(_ delta: Double)
+}
+public typealias Entity = Drawable & Updatable    // -> Drawable, Updatable
+
+public final class Context {
+    var stack: [Point] = []    // -> Sources/Engine/Geometry.swift#Point
+    func push(_ point: Point = .zero) { stack.append(point) }    // -> Context.stack, Point.zero, Sources/Engine/Geometry.swift#Point
+    func pop() -> Point? { stack.popLast() }    // -> Context.stack, Sources/Engine/Geometry.swift#Point
+    func with(_ point: Point, _ body: (Context) throws -> Void) rethrows {    // -> Context, Sources/Engine/Geometry.swift#Point
+        push(point)    // -> Context.push
+        defer { _ = pop() }    // -> Context.pop
+        try body(self)
+    }
+    static func push() {}
+    static func reset() { push() }    // -> Context.push~2
+    class Layer { var depth = 0; func flush() {} }
+}
+
+open class Node: Drawable {    // -> Drawable
+    public private(set) var children: [Node] = []    // -> Node
+    public weak var parent: Node?    // -> Node
+    var position = Point.zero    // -> Point.zero, Sources/Engine/Geometry.swift#Point
+    var size: (width: Double, origin: Point) { (1, position) }    // -> Node.position, Sources/Engine/Geometry.swift#Point
+    class var name: String { "node" }
+    var handler: ((Node, Context) -> Void)?    // -> Context, Node
+
+    public init(children: Node...) {    // -> Node
+        self.children = children    // -> Node.children
+        children.forEach { $0.parent = self }    // -> Node.parent
+    }
+    @discardableResult
+    public func add(_ child: Node, at index: Int? = nil) -> Self {    // -> Node
+        children.append(child)    // -> Node.children
+        child.parent = self    // -> Node.parent
+        return self
+    }
+    public func add(_ children: [Node]) { children.forEach { add($0) } }    // -> Node, Node.add
+    public func draw(in context: Context) {    // -> Context
+        context.with(position) { context in    // -> Context.with, Node.position
+            for child in children { child.draw(in: context) }    // -> Node.children, Node.draw, Sprite.draw
+        }
+    }
+    func visit(_ visitor: (Node) -> Bool) {    // -> Node
+        func step(_ node: Node) {    // -> Node
+            guard visitor(node) else { return }
+            node.children.forEach(step)    // -> Node.children
+        }
+        step(self)    // -> Node.visit.step
+    }
+    func measure() -> (width: Double, node: Node?) { (size.origin.length(), parent) }    // -> Node, Node.parent, Node.size, Point.length
+    func use() {
+        let (width, node) = measure()    // -> Node.measure
+        node?.visit { $0.children.isEmpty }    // -> Node.children, Node.visit
+        measure().node?.add(self).add([])    // -> Node.add, Node.add~2, Node.measure
+        handler?(self, Context())    // -> Context, Node.handler
+        handler = { node, context in    // -> Node.handler
+            node.draw(in: context)    // -> Node.draw, Sprite.draw
+            context.push()    // -> Context.push
+        }
+        Context.push()    // -> Context, Context.push~2
+        let layer = Context.Layer()    // -> Context, Context.Layer
+        layer.flush()    // -> Context.Layer.flush
+        print(Self.name, type(of: self).name, width)    // -> Node.name
+    }
+}
+
+extension Context.Layer {
+    enum Mode { case on, off; static var standard: Mode { .on } }    // -> Layer.Mode
+    func apply(_ mode: Mode = .standard) { flush(); depth += 1 }    // -> Context.Layer.depth, Context.Layer.flush, Layer.Mode, Layer.Mode.standard
+}
+-- Sources/Engine/Sprite.swift --
+import Assets
+
+public final class Sprite: Node {    // -> Node
+    let texture: Texture    // -> Texture
+    var layer: Context.Layer?    // -> Context, Context.Layer
+    var frame: Int = 0 {
+        willSet { print(newValue) }
+    }
+
+    public init(named name: String, loader: Assets.Loader = .main) {    // -> Loader.main, Sources/Assets/Assets.swift#Loader
+        texture = loader.load(name)    // -> Loader.load, Sprite.texture
+        super.init()
+    }
+    public override func draw(in context: Context) {    // -> Context
+        super.draw(in: context)    // -> Node.draw
+        texture.bind()    // -> Sprite.texture, Texture.bind
+        layer?.apply(.off)    // -> Layer.apply, Sprite.layer
+        let next = position.moved(by: .zero)    // -> Node.position, Point.moved, Point.zero
+        position = next.moved(y: 3)    // -> Node.position, Point.moved~2
+        (next + position).length()    // -> Node.position, Point.length
+    }
+}
+-- Sources/Game/main.swift --
+import Engine
+import Assets
+
+final class Loader {
+    var entity: Entity?    // -> Entity
+    func run(_ step: Int) throws -> Result<Sprite, Error> {    // -> Sprite
+        entity?.draw(in: Context())    // -> Context, Drawable.draw, Loader.entity, Node.draw, Sprite.draw
+        entity?.update(1)    // -> Loader.entity, Updatable.update
+        throw Failure.missing    // -> Failure
+    }
+}
+enum Failure: Error { case missing }
+
+let loader = Loader()    // -> Sources/Game/main.swift#Loader
+do {
+    let result = try loader.run(1)    // -> Sources/Game/main.swift#Loader.run, loader
+    if case .success(let sprite) = result { sprite.add(Node(), at: 0) }    // -> Node, Node.add
+    let sprite = try result.get()
+    sprite.frame += 1    // -> Sprite.frame
+} catch Failure.missing {    // -> Failure
+    print("x")
+}
+let sprites = ["a", "b"].map { Sprite(named: $0) }    // -> Sprite
+let all = ["a", "b"].map(Sprite.init)    // -> Sprite
+sprites.last?.draw(in: Context())    // -> Context, Sprite.draw, sprites
+all.first!.texture.bind()    // -> Sprite.texture, Texture.bind, all
+async let root = Node(children: sprites[0], Sprite(named: "z"))    // -> Node, Sprite, sprites
+let biggest = sprites.max { $0.position.length() < $1.position.length() }    // -> Node.position, Point.length, sprites
+biggest?.visit { node in node.draw(in: Context()); return true }    // -> Context, Node.draw, Node.visit, Sprite.draw, biggest
+-- Tests/EngineTests/NodeTests.swift --
+import XCTest
+@testable import Engine
+
+private final class Probe: Drawable { func draw(in context: Context) {} }    // -> Context, Drawable
+
+final class NodeTests: XCTestCase {
+    var sut: Node!    // -> Node
+
+    override func setUp() { super.setUp(); sut = makeNode() }    // -> NodeTests.makeNode, NodeTests.sut
+    private func makeNode(count: Int = 2) -> Node { Node(children: Node()) }    // -> Node
+
+    func testAdd() {
+        sut.add(Node())    // -> Node, Node.add, NodeTests.sut
+        let probe: Drawable = Probe()    // -> Drawable, Probe
+        probe.draw(in: Context())    // -> Context, Drawable.draw, Node.draw, Probe.draw, Sprite.draw
+        XCTAssertEqual(sut.children.count, 2)    // -> Node.children, NodeTests.sut
+        XCTAssertNil(sut.parent?.children.first?.position.x)    // -> Node.children, Node.parent, Node.position, NodeTests.sut, Point.x
+    }
+}
+-- iOS/ContentView.swift --
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject var model: Model    // -> Model
+    @State private var path = [Route]()    // -> Route
+    var body: some View {
+        let title = model.title(for: .home)    // -> ContentView.model, Model.title
+        Group {
+            if let user = model.user, user.isAdmin { AdminView(user: user) }    // -> AdminView, ContentView.model, Model.user, User.isAdmin
+            else { Text(title) }
+        }
+        .onAppear(perform: refresh)    // -> iOS/ContentView.swift#ContentView.refresh
+        .onChange(of: model.user) { newValue in newValue?.touch() }    // -> ContentView.model, Model.user, User.touch
+        .navigationDestination(for: Route.self) { route in    // -> Route
+            switch route {
+            case .home: Text("x")
+            case .detail(let user, let note): AdminView(user: user, note: note)    // -> AdminView
+            }
+        }
+        .sheet(item: $path) { _ in EmptyView() }    // -> ContentView.path
+    }
+    private func refresh() { model.reload(); path = [] }    // -> ContentView.model, ContentView.path, Model.reload
+}
+
+enum Route: Hashable { case home, detail(User, note: String) }    // -> Shared/Model.swift#User
+
+struct AdminView: View {
+    let user: User    // -> Shared/Model.swift#User
+    var note: String?
+    var body: some View { Text(user.name).refresh() }    // -> AdminView.user, Shared/Model.swift#User.name
+}
+-- macOS/ContentView.swift --
+import SwiftUI
+
+struct ContentView: View {
+    var body: some View { Text("mac").onAppear(perform: refresh) }    // -> macOS/ContentView.swift#ContentView.refresh
+    private func refresh() {}
+}
+-- Shared/Model.swift --
+import Foundation
+import Combine
+
+struct User: Hashable {
+    let name: String
+    var isAdmin = false
+    var friends: [String: User] = [:]    // -> Shared/Model.swift#User
+    func touch() {}
+    func first() -> User { self }    // -> Shared/Model.swift#User
+    func reload() {}
+    static func reload() {}
+}
+
+final class Model: ObservableObject {
+    @Published var user: User?    // -> Shared/Model.swift#User
+    var users: Set<User> = []    // -> Shared/Model.swift#User
+    var name = "model"
+    var loader: () async throws -> [User] = { [] }    // -> Shared/Model.swift#User
+    let queue = DispatchQueue(label: "x")
+
+    func title(for route: Route) -> String { name }    // -> Model.name, Route
+    func reload() {
+        let name = user?.name ?? self.name    // -> Model.name, Model.user, Shared/Model.swift#User.name
+        print(name.count)
+        let user = User(name: name)    // -> Shared/Model.swift#User
+        user.touch()    // -> User.touch
+        user.reload()    // -> User.reload
+        User.reload()    // -> Shared/Model.swift#User, User.reload~2
+        [user].first?.touch()    // -> User.touch
+        user.first().touch()    // -> User.first, User.touch
+        users.first?.reload()    // -> Model.users, User.reload
+        users.insert(user)    // -> Model.users
+        user.friends["a"]?.friends.values.first?.touch()    // -> User.friends, User.touch
+        for (name, friend) in user.friends { print(name); friend.touch() }    // -> User.friends, User.touch
+        user.friends.forEach { key, value in value.touch() }    // -> User.friends, User.touch
+        user.friends.mapValues { $0.name }    // -> Shared/Model.swift#User.name, User.friends
+        queue.async { self.reload() }    // -> Model.queue, Model.reload
+        queue.reload()    // -> Model.queue
+        URLCache.shared.reload()
+        NotificationCenter.default.publisher(for: .init("x")).sink { $0.reload() }
+        let cell = UITableViewCell()
+        cell.reload()
+        cell.textLabel?.touch()
+        JSONDecoder().first()
+        users = Set(users.filter { $0.name.isEmpty == false })    // -> Model.users, Shared/Model.swift#User.name
+        users.map(\.name).first?.reload()    // -> Model.users, Shared/Model.swift#User.name
+        users.map { $0.name }.sorted().first?.touch()    // -> Model.users, Shared/Model.swift#User.name
+        users.sorted { $0.name < $1.name }.first?.touch()    // -> Model.users, Shared/Model.swift#User.name, User.touch
+        users.min(by: { $0.name < $1.name })?.touch()    // -> Model.users, Shared/Model.swift#User.name, User.touch
+        users.reduce(User(name: "")) { best, next in best.first() }.touch()    // -> Model.users, Shared/Model.swift#User, User.first, User.touch
+        users.reduce(into: [String: User]()) { $0[$1.name] = $1 }    // -> Model.users, Shared/Model.swift#User, Shared/Model.swift#User.name
+        let pairs = zip(users, users).map { ($0, $1) }    // -> Model.users
+        (user as Any as? Model)?.reload()    // -> Model, Model.reload
+        let isSame = user == .init(name: "x")    // -> Shared/Model.swift#User
+        let old = isSame ? user : User.init(name: "z")    // -> Shared/Model.swift#User
+        old.touch()    // -> User.touch
+        do { try load() } catch { log(error); error.touch() }    // -> Model.load, Model.log
+        let f = user.touch    // -> User.touch
+        f()
+        let g: (User) -> Void = { $0.touch() }    // -> Shared/Model.swift#User, User.touch
+        g(user)
+        let make = { User(name: "q") }    // -> Shared/Model.swift#User
+        make().touch()    // -> User.touch
+        let (a, b) = (user, self)
+        a.touch(); b.reload()    // -> Model.reload, User.touch
+        let array: [Int] = .init(repeating: 0, count: 3)
+        array.first?.touch()
+        Mirror(reflecting: user).children.first?.value
+    }
+    var error: Error?
+    func log(_ error: Error) {}
+    private func load() throws { Task { @MainActor in user = try await loader().first } }    // -> Model.loader, Model.user
+}
+
+func reload() {}
+func outer() { reload(); User.init(name: "a").touch() }    // -> Shared/Model.swift#User, User.touch, reload

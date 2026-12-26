@@ -32,12 +32,17 @@
  *   isGlobal         node types of definitions that belong to no namespace, such as macros
  *   headers          the paths of files to include. A file then sees the names of the files it includes and of no others,
  *                    and a declaration that it sees stands for the definition elsewhere.
+ *   spacesOf         (paths, options) → a map of each path to the namespace of the file, for a language where the folder tells it
  *   argumentsOf      (call) → its arguments. With this, a call only means the overloads that take as many.
+ *   given            (call, term, terms) → the term of what is called together with the arguments, if these have labels. With this,
+ *                    a call only means the overloads whose parameters have these labels in this order, "_" for none.
  *   hasParts         whether types with the same full name are one type, as with the classes of Ruby, or (node) → whether that
  *                    definition is a part of all with its full name
  *   openTypes        names of outside types that the repository can add members to as if it defined them
  *   choosesByTypes   whether the types of the arguments decide between overloads that take as many
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
+ *   extension        the kind of definitions that add members to the type in their `alias`
+ *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
  *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether also of the classes around that
@@ -47,10 +52,11 @@
  *   hasNamedArguments      whether an argument can name its parameter
  *   callMember       the member that runs when an instance is called: `load(id)` for `load.invoke(id)`
  *   readsNoFunctions whether a bare name only means a function in a call, as other uses are written `::save`
- *   outsideTypes     the types of the standard library with the names of their parents
+ *   outsideTypes     the types of the standard library with the names of their parents. Those of other types are unknown.
  *   hasExtensions    whether functions outside a type can add members to it, for the files that import them
  *   facadeOf         (path) → the name of a class that stands for the file in other languages
  *   accessors        (name) → other names of a member that is defined in another language
+ *   indexer          the member that `items[0]` calls
  *   isStatic         (node) → whether a definition belongs to its class itself. With this, a class and its instances have
  *                    different members.
  *   mixins           the kind of types that give members to the instances of a class, and none to the class itself
@@ -166,12 +172,13 @@ class Declare {
     label(name) { this.collector.declared.add(name); }
 
     /** A parameter counts for the type of its function, even without a name. */
-    parameter(name, value = UNKNOWN, { isOptional = false, isRest = false, isInitial = false } = {}) {
+    parameter(name, value = UNKNOWN, { isOptional = false, isRest = false, isInitial = false, label } = {}) {
         const { scope } = this;
         this.variable(name, value, { isTyped: true, isInitial });
         scope.params.push(value);
         if (this.collector.language.hasNamedArguments) (scope.paramNames ??= []).push(name?.text ?? null);
-        if (!isOptional && !isRest) scope.required = scope.params.length;
+        if (label) (scope.labels ??= []).push(label);
+        if (!isOptional && !isRest) scope.required = (scope.required ?? 0) + 1;
         if (isRest) scope.hasRest = true;
     }
 
@@ -295,6 +302,9 @@ class Declare {
 
     /** A way to call the values of a type, such as `(event: Event): void` in an interface. */
     signature(scope, value) { (scope.signatures ??= []).push(value); }
+
+    /** The function that makes a value of the enclosing class when it defines none itself. */
+    initializer(value) { this.scope.initializer = value; }
 
     /** The type that the enclosing definition is another name for. */
     alias(value) { this.scope.alias = value; }
@@ -476,7 +486,7 @@ class Collector extends Terms {
      * The header of a class, with its parents, does not see its members.
      */
     implicit(name, scope, binding, position, isType) {
-        const members = [], { hasExtensions, isInner, implicitSelf } = this.language;
+        const members = [], { hasExtensions, extension, isInner, implicitSelf } = this.language;
         let hasInstance = true, from = scope;
         for (let owner = scope; owner && owner !== binding?.scope; owner = owner.parent) {
             if (owner.kind !== "class") {
@@ -485,7 +495,7 @@ class Collector extends Terms {
                 continue;
             }
             if (!hasInstance || position < owner.bodyStart) members.push(...(isInner ? this.statics(owner, name) : []));
-            else if (owner.isPart || (hasExtensions && !isType) || owner.parents || owner.has(name)) members.push(this.get(this.self(owner, from), name));
+            else if (owner.isPart || extension || (hasExtensions && !isType) || owner.parents || owner.has(name)) members.push(this.get(this.self(owner, from), name));
             hasInstance &&= !isInner || isInner(owner.node);
             if (typeof implicitSelf === "function" && !implicitSelf(name)) break;
             from = owner.parent;
@@ -584,6 +594,7 @@ class Collector extends Terms {
             set(scope.suffix, "type", this.result(scope));
             if (scope.params.length) set(scope.suffix, "params", this.params(scope));
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, scope.hasRest ? null : scope.params.length]);
+            if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "home", scope.home?.(this));
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
             set(scope.suffix, "generic", scope.generic);
@@ -606,6 +617,7 @@ class Collector extends Terms {
             set(scope.suffix, "names", scope.paramNames);
             if (scope.companion) set(scope.suffix, "companion", this.def(scope.companion.suffix));
             set(scope.suffix, "virtual", scope.virtual && [...scope.virtual]);
+            set(scope.suffix, "initializer", scope.initializer?.(this));
             set(scope.suffix, "signatures", scope.signatures?.map((value) => value(this)));
             for (const [name, value] of scope.exports ?? []) {
                 const term = value(this);
@@ -649,10 +661,10 @@ class Collector extends Terms {
         return isPart(calls) ? node.parent : null;
     }
 
-    /** The called function `of`, as far as the arguments of the call tell its overloads apart. */
-    chosen(of, call) {
-        const args = this.language.choosesByTypes ? this.language.argumentsOf(call).map((node) => this.of(node)) : [];
-        return args.some((arg) => arg !== null) ? this.step("chosen", of, args) : of;
+    /** What a call means by its arguments, where these choose between overloads. */
+    calledWith(of, call) {
+        const { given, choosesByTypes, argumentsOf } = this.language;
+        return given ? given(call, of, this) : choosesByTypes ? this.given(of, argumentsOf(call).map((node) => this.of(node))) : of;
     }
 
     callFlags(call, count = call && this.language.argumentsOf?.(call).length) {
@@ -679,8 +691,8 @@ class Collector extends Terms {
             }
             const call = node.type ? this.callOf(node) : null, term = value ? value(this) : isSend ? this.called(node) : !isMember && this.refined(node) != null ? this.meant(node) : this.of(node);
             // An unknown receiver still leaves the name of the called method to go by.
-            const known = (call ? this.chosen(term, call) : term) ?? (isMember && call ? this.add(["get", null, name.text]) : null);
-            if (known == null || (this.reopened.has(name) && this.list[known][0] === "def")) continue;
+            const named = term ?? (isMember && call ? this.add(["get", null, name.text]) : null), known = call ? this.calledWith(named, call) : named;
+            if (known == null || (this.reopened.has(name) && this.isOwn(known))) continue;
             const flags = (isCall ? USE.CALL : this.callFlags(call, count)) | (isMember ? USE.MEMBER : 0) | (isType ? USE.TYPE : 0);
             add(source, name.startPosition.row + 1, flags, known);
         }
@@ -695,6 +707,12 @@ class Collector extends Terms {
             methods[generic].push([suffix, of(this)]);
         }
         return methods;
+    }
+
+    /** Whether a term is a definition of this file, or one inside it. */
+    isOwn(term) {
+        const [op, of] = this.list[term];
+        return op === "get" ? of !== null && this.isOwn(of) : op === "def";
     }
 
     /** The definitions of each namespace of the file. */

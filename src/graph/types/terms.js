@@ -13,8 +13,10 @@
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
  *   ["literal", type]           a value from outside the repository, such as a string
  *   ["get", of, name]           a member
- *   ["call", of, count, [args]] the result of a call with that many arguments. Their values can decide its type parameters.
- *   ["chosen", of, [args]]      of the overloads of a function, those whose parameters fit these arguments best
+ *   ["call", of, count]         the result of a call with that many arguments
+ *   ["given", of, [args], [labels]]   what a call means by its arguments. They can choose one of several functions and decide its
+ *                               type parameters.
+ *   ["mapped", of, by]          the result of a call, or a list of what the function `by` gives when the call goes outside
  *   ["new", of, isExact]        a value of the type, or of exactly that type and no subtype; ["class", of] is the type of a value
  *   ["item", of]                an element of a collection
  *   ["at", of, position]        a value of a tuple
@@ -29,7 +31,7 @@
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there. A name can
  *                               stand for the position, and -1 is the last one. "this" is the receiver of `(User) -> Unit`.
  *   ["module", path, isDefault] another file, or what it exports as a whole: `require("./a")`
- *   ["function", [params], result, receiver], ["tuple", [terms], [names]], ["object", { name: term }]
+ *   ["function", [params], result, { self, labels }], ["tuple", [terms], [names]], ["object", { name: term }]
  */
 export const NO_CALL = -1;
 
@@ -62,7 +64,9 @@ export class Terms {
     package(name) { return this.add(["package", name]); }
     literal(type) { return this.add(type ? ["literal", type] : ["literal"]); }
     get(of, name) { return this.step("get", of, name); }
-    call(of, count, args) { return args?.some((arg) => arg != null) ? this.step("call", of, count, args) : this.step("call", of, count); }
+    call(of, count) { return this.step("call", of, count); }
+    given(of, args, labels) { return args.some((arg) => arg != null) || labels?.length ? this.step("given", of, args, ...(labels ? [labels] : [])) : of; }
+    mapped(of, by) { return this.step("mapped", of, by); }
     instance(of) { return this.step("new", of); }
     narrowed(of, before) { return before == null ? this.instance(of) : of == null ? before : this.add(["narrowed", of, before]); }
     classOf(of) { return this.step("class", of); }
@@ -76,7 +80,8 @@ export class Terms {
     parameter(of, position, inner = null) { return this.step("parameter", of, position, inner); }
     module(specifier, isDefault) { return this.add(["module", specifier, isDefault]); }
     tuple(terms, names) { return this.add(names ? ["tuple", terms, names] : ["tuple", terms]); }
-    function(params, result, receiver) { return this.add(receiver == null ? ["function", params, result] : ["function", params, result, receiver]); }
+    /** `self` is the receiver of the function, and `labels` are what a call can or must name its arguments. */
+    function(params, result, { self, labels } = {}) { return this.add(self == null && !labels ? ["function", params, result] : ["function", params, result, { self, labels }]); }
     object(members) { return this.add(["object", Object.fromEntries(members)]); }
 
     otherwise(of, instead) { return of == null || instead == null ? of ?? instead : this.add(["otherwise", of, instead]); }
