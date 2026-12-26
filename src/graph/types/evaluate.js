@@ -81,8 +81,9 @@ export class Evaluator {
     }
 
     /**
-     * The value of a term, or null when it is unknown. Each term is worked out once. A term that depends on itself is what it is without that: `x = x.next || first`. For the
-     * others on such a circle a part is missing until the first one is known, so they are worked out again when asked for.
+     * The value of a term, or null when it is unknown. Each term is worked out once. A term that depends on itself is what it
+     * is without that: `x = x.next || first`. For the others on such a circle a part is missing until the first one is known,
+     * so they are worked out again when asked for.
      */
     evaluate(file, term) {
         if (term == null) return null;
