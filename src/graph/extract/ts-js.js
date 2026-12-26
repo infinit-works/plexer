@@ -9,7 +9,7 @@ const FUNCTION_VALUES = new Set(["arrow_function", "function", "function_express
 const CLASSES = new Set(["class", "class_declaration", "abstract_class_declaration"]);
 const FUNCTIONS = new Set([...FUNCTION_VALUES, "function_declaration", "generator_function_declaration"]);
 const KINDS = {
-    class_declaration: "class", abstract_class_declaration: "class",
+    class_declaration: "class", abstract_class_declaration: "class", class: "class",
     function_declaration: "function", generator_function_declaration: "function", function_signature: "function",
     method_definition: "method", method_signature: "method", abstract_method_signature: "method",
     interface_declaration: "interface", type_alias_declaration: "type", enum_declaration: "enum",
@@ -174,6 +174,7 @@ function describeVariable(node, ctx) {
     const target = field(node, "name"), value = field(node, "value"), name = target.text, run = functionIn(value);
     if (target.type !== "identifier") return null;
     if (run) return { name, kind: "function", headerEnd: headerBefore(run, node), hashNode: node };
+    if (value?.type === "class") return { name, kind: "class", headerEnd: headerBefore(value, node), hashNode: node };
     const isNamed = ctx.enclosingKind === null && !requiredBy(value) && (ctx.exportedNames.has(name) || ctx.defaultExportNames.has(name));
     return isNamed || isExportedVariable(node) ? { name, kind: kindOfValue(name), headerEnd: value?.startIndex ?? node.endIndex, hashNode: node, exported: true } : null;
 }
@@ -197,6 +198,7 @@ function describeAssignment(node, ctx) {
     if (name === "exports" || !NAME.test(name)) return null;
     const isInDefault = ctx.scope.length === 1 && ctx.scope[0] === "default" && /^[A-Z][\w$]*$/.test(object);
     if (/^(?:function|method)$/.test(ctx.enclosingKind) && !isExport && !isInDefault && !/^this$|^(?:module\.)?exports\.|\.prototype$/.test(object)) return null;
+    if (isExport && right.type === "class") return { name, kind: "class", headerEnd, hashNode: node, exported: true };
     if (!FUNCTION_VALUES.has(right.type)) {
         return isExport && ctx.enclosingKind === null && right.type !== "call_expression" ? { name, kind: kindOfValue(name), headerEnd: right.startIndex, hashNode: node, exported: true } : null;
     }
@@ -212,7 +214,7 @@ function describe(node, ctx) {
     if (type === "variable_declarator") return describeVariable(node, ctx);
     if (type === "public_field_definition") return describeField(node, ctx);
     if (type === "assignment_expression") return describeAssignment(node, ctx);
-    if (!KINDS[type] || !name) return null;
+    if (!KINDS[type] || !name || (type === "class" && ctx.definitions.byDeclaration.has(parent))) return null;
     if (type === "function_signature" && !ctx.rel.endsWith(".d.ts") && parent.type !== "ambient_declaration" && ctx.enclosingKind !== "module") return null;
     const body = field(node, "body") ?? (type === "type_alias_declaration" ? field(node, "value") : null);
     return { name, kind: KINDS[type], headerEnd: body?.startIndex ?? node.endIndex, hashNode: node, declaration: type.endsWith("_signature") };

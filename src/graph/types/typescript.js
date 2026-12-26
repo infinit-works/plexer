@@ -7,7 +7,7 @@ const FUNCTIONS = ["function_declaration", "generator_function_declaration", "me
 const CLASSES = ["class_declaration", "abstract_class_declaration", "class", "interface_declaration", "enum_declaration", "type_alias_declaration"];
 const BLOCKS = ["statement_block", "for_in_statement", "for_statement", "catch_clause", "switch_body", "mapped_type_clause", "conditional_type"];
 const TYPES = new Set(["type_annotation", "type_arguments", "type_parameters", "interface_declaration", "type_alias_declaration", "implements_clause"]);
-const FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "generator_function"]);
+const VALUES = new Set(["arrow_function", "class", "function_expression", "generator_function"]);
 /** Types of the language that have the members of their first argument. */
 const WRAPPERS = /^(?:Awaited|NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
 const FUNCTION_WRAPPERS = /(?:^|\.)(?:memo|forwardRef)$/;
@@ -17,10 +17,10 @@ const kindsOf = (kind, types) => types.map((type) => [type, kind]);
 const literal = (_node, t) => t.literal();
 const unquoted = (text) => text.replace(/^(['"`])(.*)\1$/s, "$2");
 
-/** The definition whose value a function is: `const run = () => 1`, `run = memo(() => 1)`. */
+/** The definition whose value a function or class is: `const run = () => 1`, `run = memo(() => 1)`, `exports.User = class {}`. */
 function definitionOf(node) {
     if (node.type === "function_signature") return implementationOf(node);
-    if (!FUNCTION_VALUES.has(node.type)) return node;
+    if (!VALUES.has(node.type)) return node;
     let value = node;
     while (value.parent?.type === "arguments" && FUNCTION_WRAPPERS.test(field(value.parent.parent, "function")?.text)) value = value.parent.parent;
     const { parent } = value, isValue = value.fieldName === "value" || value.fieldName === "right";

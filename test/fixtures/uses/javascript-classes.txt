@@ -1,0 +1,49 @@
+-- package.json --
+{ "name": "app" }
+-- lib/cursor.js --
+class Decoy { one() {} move() {} run() {} push() {} }
+module.exports = class Cursor {
+    one() { return this.move(); }    // -> Cursor.move, Skip.move
+    move() {}
+};
+-- lib/skip.js --
+const Cursor = require("./cursor");
+module.exports = class Skip extends Cursor {    // -> Cursor
+    move() { return super.move(); }    // -> Cursor.move
+};
+new Cursor().one();    // -> Cursor, Cursor.one
+-- lib/unnamed.js --
+class Items { push() {} }
+module.exports = class {
+    items = new Items();    // -> Items
+    go() { this.items.push(); this.stop(); }    // -> Items.push, default.items, default.stop
+    stop() {}
+};
+-- lib/named.js --
+exports.One = class One { start() { this.halt(); } halt() {} };    // -> One.halt
+exports.Two = class { start() { this.halt(); } halt() {} };    // -> Two.halt
+const Three = class Three { start() { this.halt(); } halt() {} };    // -> Three.halt
+const Four = exports.Four = class { start() {} };
+new Three().start();    // -> Three, Three.start
+new Four().start();    // -> Four, Four.start
+-- lib/mixed.js --
+class Queue { push() {} }
+module.exports = (base) => class Mixed extends base {
+    #queue = new Queue();    // -> Queue
+    add() { this.#queue.push(); this.flush(); }    // -> Queue.push, default.Mixed.#queue, default.Mixed.flush
+    flush() {}
+};
+-- lib/made.js --
+function make() {
+    return class Five { ring() { this.end(); } end() {} };    // -> make.Five.end
+}
+const Five = make();    // -> make
+new Five().ring();    // -> make.Five.ring, make.Five
+-- main.js --
+const Skip = require("./lib/skip"), Unnamed = require("./lib/unnamed"), mixed = require("./lib/mixed"), { One, Two } = require("./lib/named");
+new Skip().one();    // -> Cursor.one, Skip
+new Unnamed().go();    // -> lib/unnamed.js#default, default.go
+new One().start();    // -> One, One.start
+new Two().start();    // -> Two, Two.start
+class All extends mixed(Object) {}    // -> lib/mixed.js#default, default.Mixed
+new All().add();    // -> All, default.Mixed.add
