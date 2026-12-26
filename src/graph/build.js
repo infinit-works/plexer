@@ -8,13 +8,12 @@ import { assertCacheTarget } from "../util/cache-target.js";
 import { CACHE_DIR, contextDirFor, ensureGitignored, ensureSearchable, wiringPath } from "../context/node-file.js";
 import { peekGraphCache, registerExternalNodesLookup, registerGraphCacheClearer, registerGraphLoadedHook } from "../context/graph-store.js";
 import { contentHash } from "../util/id.js";
-import { isDependencyPath, pathUnderPrefix, relPosix } from "../util/paths.js";
+import { compareUtf16, isDependencyPath, pathUnderPrefix, relPosix } from "../util/paths.js";
 import { acquireLockIn, patchStats, readJson, releaseLockIn, resolveGitExcludePath } from "../util/state.js";
 import { readWalkConfig } from "./walk-config.js";
-import {
-    emptyExtractCache, extractSourceFilesIncremental, extractorStamp, loadExtractCacheFiles,
-    syncExtractStatsRevision, writeExtractCache, writeExtractCacheIncremental,
-} from "./extract-cache.js";
+import { readExtraction, readKnownFiles, writeExtraction } from "./extract-cache.js";
+import { extractSourceFiles, luauMode } from "./extract-files.js";
+import { languageLabelOf } from "./languages.js";
 import {
     collectResolverConfigPaths, isResolverConfigFilename, readFingerprint,
     snapshotDirMtimes, writeFingerprint,
@@ -24,7 +23,7 @@ import { resolveGitDirs, seedGraph } from "./seed.js";
 import { filterByOnlyDirs, listSourceStats } from "./source-files.js";
 import { resolveEdges } from "./resolve.js";
 import { isTsOrJsConfigName, readPackageConfigs, readTsConfigs } from "./resolve/configs.js";
-import { compareUtf16, edgeOrder, writeGraphStreaming } from "../storage/wiring-io.js";
+import { edgeOrder, writeGraphStreaming } from "../storage/wiring-io.js";
 import { extractAndResolveArtifactLinks, readArtifactFilesBundle } from "./artifact-links.js";
 import { buildSearchIndex } from "../ask/build-index.js";
 import { collectMarkdownDocFiles } from "../ask/docs-md.js";
@@ -440,14 +439,10 @@ function buildGraphMeta(nodeCount, edgeCount, ctx, scopes, configHash, mountsMet
 }
 
 function finalizeBuildPostCommit(ctx, opts) {
-    const { sqliteStore, outDir, exportWiring, dbMeta } = ctx;
+    const { sqliteStore, outDir, exportWiring } = ctx;
     if (exportWiring) exportWiringToDisk(sqliteStore, outDir, opts.graph);
     if (opts.checkpoint) checkpointSqliteStore(outDir, "PASSIVE");
-    if (opts.cleanLegacy && !dbMeta.legacyCleaned) {
-        cleanupLegacyCacheFiles(outDir);
-        if (opts.markLegacyMeta) withSqliteTransaction(sqliteStore, () => setSqliteMeta(sqliteStore, "legacy_cleaned", "1"));
-    }
-    if (opts.syncStats) syncExtractStatsRevision(outDir);
+    if (opts.cleanLegacy) cleanupLegacyCacheFiles(outDir);
     if (opts.shrinkDb) tryExecSqlitePragma(sqliteStore.db, "PRAGMA cache_size = -2000; PRAGMA shrink_memory;");
     saveBuildFingerprint(ctx, opts.fpEntries, opts.fpExtra);
     setCachedPriorNodes(outDir, opts.nextGraphVersion, opts.nodes);
@@ -496,28 +491,25 @@ function dedupeAndSortEdges(primaryEdges, secondaryEdges) {
 }
 
 function readBuildDbMeta(sqliteStore) {
-    const empty = { searchReady: false, stampMatch: false, docsHash: null, artifactsHash: null, graphHash: null, graphVersion: 0, wiringDirty: false, legacyCleaned: false };
+    const empty = { searchReady: false, docsHash: null, artifactsHash: null, graphHash: null, graphVersion: 0, wiringDirty: false, luauKey: null };
     try {
         return {
             searchReady: getSqliteMeta(sqliteStore, "search_ready") === "1",
-            stampMatch: getSqliteMeta(sqliteStore, "extractor_stamp") === (extractorStamp() ?? ""),
             docsHash: getSqliteMeta(sqliteStore, "docs_hash"),
             artifactsHash: getSqliteMeta(sqliteStore, "artifacts_hash"),
             graphHash: getSqliteMeta(sqliteStore, "graph_hash"),
             graphVersion: Number(getSqliteMeta(sqliteStore, "graph_version") ?? 0),
             wiringDirty: getSqliteMeta(sqliteStore, "wiring_dirty") === "1",
-            legacyCleaned: getSqliteMeta(sqliteStore, "legacy_cleaned") === "1",
+            luauKey: getSqliteMeta(sqliteStore, "luau_key"),
         };
     } catch { return empty; }
 }
 
-function buildInMemoryFingerprintEntries(existingFp, upserts, mtimeUpdates, deletedPaths) {
-    if (!existingFp?.files || typeof existingFp.files !== "object") return null;
-    const out = { ...existingFp.files };
-    for (const del of deletedPaths ?? []) delete out[del];
-    for (const u of mtimeUpdates ?? []) if (u?.rel) out[u.rel] = [u.size ?? 0, u.mtimeMs ?? 0, u.hash ?? ""];
-    for (const [rel, entry] of Object.entries(upserts ?? {})) if (entry) out[rel] = [entry.size ?? 0, entry.mtimeMs ?? 0, entry.hash ?? ""];
-    return out;
+const fingerprintEntry = ({ size, mtimeMs, hash }) => [size, mtimeMs, hash];
+
+function withStatUpdates(fingerprint, statUpdates) {
+    if (!fingerprint?.files || typeof fingerprint.files !== "object") return null;
+    return { ...fingerprint.files, ...Object.fromEntries(statUpdates.map((file) => [file.rel, fingerprintEntry(file)])) };
 }
 
 // ── AST Shingles ─────────────────────────────────────────────────────────────
@@ -581,15 +573,13 @@ function scanShingleTargets(root, targets, emit) {
 // ── Fast Paths: Unchanged & Artifact-Only Refresh ────────────────────────────
 
 function runUnchangedSqliteBuild(ctx) {
-    const { prior, sqliteStore, dbMeta, exportWiring, outDir, docsDirty, mtimeDirty, mtimeUpdates, configHash, extensions } = ctx;
+    const { prior, sqliteStore, dbMeta, exportWiring, outDir, docsDirty, statUpdates, configHash, extensions } = ctx;
     if ((exportWiring || !ctx.graphOnly) && prior.edges === null) prior.edges = readGraphEdgesFromSqlite(sqliteStore) ?? [];
     if (docsDirty) {
         if (prior.edges === null) prior.edges = [];
         tryWriteSearchIndex(ctx, prior, { dirtyPaths: [], deletedPaths: [] });
     }
-    if (mtimeDirty && mtimeUpdates.length > 0) {
-        writeExtractCacheIncremental(outDir, { updateStats: mtimeUpdates, skipLegacyCleanup: dbMeta.legacyCleaned });
-    }
+    if (statUpdates.length) writeExtraction(sqliteStore, { statUpdates });
     if (exportWiring) {
         let diskMatches = false;
         if (dbMeta.graphHash) {
@@ -602,9 +592,9 @@ function runUnchangedSqliteBuild(ctx) {
     }
     const existingFp = readFingerprint(outDir);
     const sortedExt = (arr) => JSON.stringify([...(arr ?? [])].sort(compareUtf16));
-    const fpStale = mtimeDirty || docsDirty || !existingFp?.dirs || !existingFp?.docs || !existingFp?.artifacts ||
+    const fpStale = statUpdates.length > 0 || docsDirty || !existingFp?.dirs || !existingFp?.docs || !existingFp?.artifacts ||
         existingFp?.configHash !== configHash || sortedExt(existingFp?.extensions) !== sortedExt(extensions);
-    if (fpStale) saveBuildFingerprint(ctx, buildInMemoryFingerprintEntries(existingFp, null, mtimeUpdates, null));
+    if (fpStale) saveBuildFingerprint(ctx, withStatUpdates(existingFp, statUpdates));
     if (prior.edges === null) {
         const counts = readGraphCountsFromSqlite(sqliteStore);
         return { nodes: prior.nodes, edges: null, ...counts, graph: prior, graphPath: wiringPath(outDir) };
@@ -613,7 +603,7 @@ function runUnchangedSqliteBuild(ctx) {
 }
 
 function runArtifactOnlyRefreshBuild(ctx) {
-    const { prior, sqliteStore, dbMeta, exportWiring, outDir, root, docsDirty, mtimeDirty, mtimeUpdates, artifactBundle } = ctx;
+    const { prior, sqliteStore, dbMeta, exportWiring, outDir, root, docsDirty, statUpdates, artifactBundle } = ctx;
     const codeNodes = prior.nodes.filter((n) => !isArtifactNode(n));
     const art = extractAndResolveArtifactLinks(root, codeNodes, {
         artifactFiles: artifactBundle.files, repoFileSet: artifactBundle.repoFileSet,
@@ -635,13 +625,12 @@ function runArtifactOnlyRefreshBuild(ctx) {
         });
         if (docsDirty) tryWriteSearchIndex(ctx, { meta: nextMeta, nodes, edges: [] }, { dirtyPaths: [], deletedPaths: [] });
     });
-    if (mtimeDirty && mtimeUpdates.length > 0)
-        writeExtractCacheIncremental(outDir, { updateStats: mtimeUpdates, skipLegacyCleanup: dbMeta.legacyCleaned });
+    if (statUpdates.length) writeExtraction(sqliteStore, { statUpdates });
     const edges = (exportWiring || !ctx.graphOnly) ? (readGraphEdgesFromSqlite(sqliteStore) ?? []) : null;
     const graph = { meta: nextMeta, nodes, edges: edges ?? [] };
     finalizeBuildPostCommit(ctx, {
         graph, checkpoint: true, nextGraphVersion, nodes,
-        fpEntries: buildInMemoryFingerprintEntries(readFingerprint(outDir), null, mtimeUpdates, null),
+        fpEntries: withStatUpdates(readFingerprint(outDir), statUpdates),
     });
     return {
         nodes, edges, nodeCount: counts?.nodeCount ?? nodes.length, edgeCount: counts?.edgeCount ?? (edges?.length ?? 0),
@@ -665,38 +654,26 @@ function buildManifestMountsMeta(manifestMounts) {
 // ── Build From Changed Sources ───────────────────────────────────────────────
 
 /** The definitions and raw edges of all files, extracted now or kept from the last build. */
-function gatherExtraction(outDir, extractRes, cleanPaths) {
-    const { nodes, rawEdges, entries } = extractRes;
-    const fpEntries = {};
-    const add = (rel, entry) => { fpEntries[rel] = [entry.size ?? 0, entry.mtimeMs ?? 0, entry.hash ?? ""]; };
-    for (const [rel, entry] of Object.entries(entries)) if (entry) add(rel, entry);
-    if (extractRes.mode === "sqlite") {
-        for (const [rel, entry] of loadExtractCacheFiles(outDir, [...cleanPaths])) {
-            for (const node of entry.nodes ?? []) nodes.push(node);
-            for (const edge of entry.rawEdges ?? []) rawEdges.push(edge);
-            add(rel, entry);
-        }
+function gatherExtraction({ sqliteStore, extraction, clean }) {
+    const { nodes, rawEdges, entries } = extraction, fpEntries = {};
+    for (const [rel, entry] of Object.entries(entries)) fpEntries[rel] = fingerprintEntry(entry);
+    for (const [rel, entry] of readExtraction(sqliteStore, clean)) {
+        for (const node of entry.nodes) nodes.push(node);
+        for (const edge of entry.rawEdges) rawEdges.push(edge);
+        fpEntries[rel] = fingerprintEntry(entry);
     }
-    Object.assign(extractRes, { nodes: [], rawEdges: [], entries: {} });
-    return { codeNodes: nodes.sort((a, b) => compareUtf16(a.id, b.id)), rawEdges, changedEntries: entries, fpEntries };
+    Object.assign(extraction, { nodes: [], rawEdges: [], entries: {} });
+    return { codeNodes: nodes.sort((a, b) => compareUtf16(a.id, b.id)), rawEdges, entries, fpEntries };
 }
 
-function persistToSqlite(ctx, graph, codeNodes, changedEntries, finalConfigHash, shingles) {
-    const { sqliteStore, outDir, isIncremental, mtimeUpdates, dbMeta, dirtyPaths, deletedPaths, artifactBundle, manifestMounts } = ctx;
+function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingles) {
+    const { sqliteStore, isIncremental, statUpdates, dbMeta, dirtyPaths, deletedPaths, artifactBundle } = ctx;
     const { edges } = graph;
     let nextGraphVersion = dbMeta.graphVersion;
     tryExecSqlitePragma(sqliteStore.db, "PRAGMA cache_size = -2000;");
     withSqliteTransaction(sqliteStore, () => {
-        if (isIncremental) {
-            writeExtractCacheIncremental(outDir, {
-                upsertEntries: changedEntries, updateStats: mtimeUpdates, deletePaths: deletedPaths, skipLegacyCleanup: dbMeta.legacyCleaned, skipNodesJson: true,
-            });
-        } else {
-            writeExtractCache(outDir, { ...emptyExtractCache(), files: changedEntries }, {
-                skipLegacyCleanup: dbMeta.legacyCleaned, skipCheckpoint: true, skipNodesJson: true,
-            });
-        }
-        for (const path of Object.keys(changedEntries)) delete changedEntries[path];
+        writeExtraction(sqliteStore, { entries, statUpdates, deleted: deletedPaths, replaceAll: !isIncremental });
+        for (const path of Object.keys(entries)) delete entries[path];
         nextGraphVersion = writeGraphToSqlite(sqliteStore, graph);
         if (ctx.graphOnly && !ctx.exportWiring) edges.length = 0;
         if (isIncremental) deleteAstShinglesOfFiles(sqliteStore, [...dirtyPaths, ...deletedPaths]);
@@ -710,22 +687,20 @@ function persistToSqlite(ctx, graph, codeNodes, changedEntries, finalConfigHash,
         tryWriteSearchIndex(ctx, graph, {
             dirtyPaths: canUpdateWords ? dirtyPaths : undefined,
             deletedPaths: canUpdateWords ? deletedPaths : undefined,
-            words: ctx.extractRes.words,
+            words: ctx.extraction.words,
         });
         setSqliteMetaMany(sqliteStore, {
             config_hash: finalConfigHash, artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
-            rojo_lua_mode: manifestMounts?.hasRojoProject ? "1" : "0",
-            git_head: ctx.gitHead ?? "",
-            ...(!dbMeta.legacyCleaned ? { legacy_cleaned: "1" } : {}),
+            luau_key: ctx.luauKey, git_head: ctx.gitHead ?? "",
         });
     });
     return nextGraphVersion;
 }
 
 function runResolutionBuild(ctx) {
-    const { outDir, exportWiring, extractRes, cleanPaths, discoveredScopes, root, goModules, tsConfigs, packageConfigs, ecoManifests, configBundle, artifactBundle, manifestMounts } = ctx;
+    const { outDir, exportWiring, discoveredScopes, root, goModules, tsConfigs, packageConfigs, ecoManifests, configBundle, artifactBundle, manifestMounts } = ctx;
     const walked = ctx.walked ?? ctx.ensureWalked().walked;
-    const { codeNodes, rawEdges, changedEntries, fpEntries } = gatherExtraction(outDir, extractRes, cleanPaths);
+    const { codeNodes, rawEdges, entries, fpEntries } = gatherExtraction(ctx);
     stampDependencyNodes(codeNodes, manifestMounts);
     const finalScopes = applyMinSubstanceGuard(discoveredScopes, codeNodes);
     const sameScopes = finalScopes.length === ctx.scopes.length && finalScopes.every((s, i) => s.prefix === ctx.scopes[i].prefix);
@@ -764,9 +739,9 @@ function runResolutionBuild(ctx) {
     const edges = art.edges.length > 0 ? dedupeAndSortEdges(codeEdges, art.edges) : codeEdges;
     const nodeCount = nodes.length, edgeCount = edges.length;
     const graph = { meta: buildGraphMeta(nodeCount, edgeCount, ctx, finalScopes, finalConfigHash, buildManifestMountsMeta(manifestMounts)), nodes, edges };
-    const nextGraphVersion = persistToSqlite(ctx, graph, codeNodes, changedEntries, finalConfigHash, shingles);
+    const nextGraphVersion = persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingles);
     finalizeBuildPostCommit(ctx, {
-        graph, checkpoint: !ctx.graphOnly, cleanLegacy: true, syncStats: true, shrinkDb: true,
+        graph, checkpoint: !ctx.graphOnly, cleanLegacy: !ctx.isIncremental, shrinkDb: true,
         nextGraphVersion, nodes, fpEntries,
         fpExtra: { configBundle: finalBundle, configHash: finalConfigHash },
         envOverrides: { scopes: finalScopes, configBundle: finalBundle, configHash: finalConfigHash },
@@ -829,7 +804,7 @@ function resolveSeedAndDrift(root, outDir, opts) {
     return { seed, knownDrift };
 }
 
-function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, ensureWalked, pre) {
+function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, ensureWalked, pre) {
     const cachedEnv = resolvedEnvCache.get(resolve(outDir));
     if (opts.configsUnchanged && opts.docsUnchanged && opts.artifactsUnchanged && opts.noFileAddRemove && opts.includeDocs !== false &&
         prior && cachedEnv?.artifactBundle && cachedEnv.graphVersion === dbMeta.graphVersion && prior.meta?.config_hash === cachedEnv.configHash) {
@@ -839,11 +814,8 @@ function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, en
     const discoveredScopes = pre.discoveredScopes ?? discoverScopes(root, w.repoFiles, opts.contextDir);
     const docsBundle = pre.docsBundle ?? readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
     const artifactBundle = pre.artifactBundle ?? readArtifactFilesBundle(root, { outDir, walked: w.walked });
-    const deletedSet = extractRes.deletedPaths instanceof Set ? extractRes.deletedPaths : new Set(extractRes.deletedPaths);
-    const scopeNodes = discoveredScopes.length > 1 && extractRes.mode === "sqlite"
-        ? [...(prior?.nodes ?? []).filter((n) => !isArtifactNode(n) && !extractRes.dirtyPaths.has(n.path) && !deletedSet.has(n.path)), ...extractRes.nodes]
-        : extractRes.nodes;
-    const scopes = applyMinSubstanceGuard(discoveredScopes, scopeNodes);
+    const kept = discoveredScopes.length > 1 ? (prior?.nodes ?? []).filter((n) => !isArtifactNode(n) && extraction.clean.has(n.path)) : [];
+    const scopes = applyMinSubstanceGuard(discoveredScopes, [...kept, ...extraction.nodes]);
     const goModules = pre.goModules ?? readGoModules(root, w.walked);
     const tsConfigs = pre.tsConfigs ?? readTsConfigs(root, w.walked);
     const packageConfigs = pre.packageConfigs ?? readPackageConfigs(root, w.walked);
@@ -853,13 +825,10 @@ function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, en
     return { walked: w.walked, discoveredScopes, docsBundle, artifactBundle, scopes, goModules, tsConfigs, packageConfigs, ecoManifests, configBundle, configHash };
 }
 
-function loadPriorGraphSummary({ outDir, sqliteStore, dbMeta, extractRes, langs, reuse, seedFrom, allowSeededPrior = false }) {
-    if (reuse === false || (seedFrom && !allowSeededPrior)) return null;
+function loadPriorGraphSummary(outDir, sqliteStore, dbMeta) {
     const sqlMeta = readGraphMetaFromSqlite(sqliteStore);
     if (!sqlMeta) return null;
-    const nodes = getOrLoadCachedPriorNodes(outDir, sqliteStore, dbMeta.graphVersion);
-    if (extractRes.usedKnownDrift && Array.isArray(sqlMeta.languages)) for (const l of sqlMeta.languages) langs.add(l);
-    return { meta: sqlMeta, nodes, edges: null };
+    return { meta: sqlMeta, nodes: getOrLoadCachedPriorNodes(outDir, sqliteStore, dbMeta.graphVersion), edges: null };
 }
 
 function writeBuildStatsAndHistory(root, outDir, built, sortedLanguages) {
@@ -928,7 +897,6 @@ export async function buildGraph(dir, opts = {}) {
     } else if (!await waitForBuildLock(lockCache, token, opts.lockTimeoutMs ?? 5000)) {
         throw new Error(`timed out waiting for graph build lock: ${lockCache}`);
     }
-    let extractRes = null;
     try {
         const preWalkDirMtimes = opts.dirMtimes && typeof opts.dirMtimes === "object" ? opts.dirMtimes : snapshotDirMtimes(root, outDir);
         const walkCfg = readWalkConfig(root, opts.contextDir);
@@ -942,43 +910,32 @@ export async function buildGraph(dir, opts = {}) {
         const { seed, knownDrift } = resolveSeedAndDrift(root, outDir, opts);
         if (!opts.graphOnly) ensureGitignored(root, outDir);
 
-        let sqliteStore = null, dbMeta = null, workerInitErr = null;
-        const pre = {};
-        extractRes = await extractSourceFilesIncremental(files, outDir, {
-            reuse: opts.reuse, onProgress: opts.onProgress, hasRojoProject: walkCfg.manifestMounts?.hasRojoProject,
-            rojoMountPrefixes: walkCfg.manifestMounts?.rojoMountPrefixes, knownDrift, countWords: true,
-            onWorkersStarted: () => {
-                try {
-                    sqliteStore = openSqliteStore(outDir, { create: true });
-                    dbMeta = readBuildDbMeta(sqliteStore);
-                    if (!canDeferWalk) {
-                        const w = walker.ensureWalked();
-                        pre.discoveredScopes = discoverScopes(root, w.repoFiles, opts.contextDir);
-                        pre.docsBundle = readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
-                        pre.artifactBundle = readArtifactFilesBundle(root, { outDir, walked: w.walked });
-                        Object.assign(pre, readAllManifestInputs(root, w.walked));
-                    }
-                } catch (err) {
-                    workerInitErr = err;
-                    throw err;
-                }
+        const sqliteStore = openSqliteStore(outDir, { create: true }), dbMeta = readBuildDbMeta(sqliteStore);
+        const known = opts.reuse === false ? null : readKnownFiles(sqliteStore), isIncremental = known !== null;
+        const { isLuau, key: luauKey } = luauMode(walkCfg.manifestMounts), pre = {};
+        const extraction = await extractSourceFiles(files, known, {
+            reuse: opts.reuse, onProgress: opts.onProgress, countWords: true, isLuau, luauChanged: dbMeta.luauKey !== luauKey,
+            changed: knownDrift ? new Set([...knownDrift.changed, ...knownDrift.added]) : undefined,
+            meanwhile: () => {
+                if (canDeferWalk) return;
+                const { walked, repoFiles } = walker.ensureWalked();
+                pre.discoveredScopes = discoverScopes(root, repoFiles, opts.contextDir);
+                pre.docsBundle = readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked });
+                pre.artifactBundle = readArtifactFilesBundle(root, { outDir, walked });
+                Object.assign(pre, readAllManifestInputs(root, walked));
             },
         });
-        if (workerInitErr) throw workerInitErr;
-        if (extractRes.workerInitError) throw new Error(extractRes.workerInitError);
-        const { langs, errors, parsed, reused, mtimeDirty, dirtyPaths, deletedPaths, cleanPaths, mtimeUpdates } = extractRes;
-        if (!sqliteStore) { sqliteStore = openSqliteStore(outDir, { create: true }); dbMeta = readBuildDbMeta(sqliteStore); }
-        if (!dbMeta) throw new Error("Failed to read SQLite build metadata");
-        const prior = loadPriorGraphSummary({ outDir, sqliteStore, dbMeta, extractRes, langs, reuse: opts.reuse, seedFrom: seed.from, allowSeededPrior: Boolean(seed.worktreeSqliteSeed) });
-        const sortedLanguages = [...langs].sort(compareUtf16);
-        const env = resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extractRes, walker.ensureWalked, pre);
+        const { errors, clean, statUpdates } = extraction, paths = new Set(files.map(({ rel }) => rel));
+        const dirtyPaths = new Set(Object.keys(extraction.entries)), deletedPaths = [...known?.keys() ?? []].filter((path) => !paths.has(path));
+        const prior = isIncremental ? loadPriorGraphSummary(outDir, sqliteStore, dbMeta) : null;
+        const sortedLanguages = [...new Set(files.map(({ rel }) => languageLabelOf(rel)).filter(Boolean))].sort(compareUtf16);
+        const env = resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
         const artifactsDirty = dbMeta.artifactsHash !== env.artifactBundle.artifactsDigest;
-        const isIncremental = opts.reuse !== false && (!seed.from || seed.worktreeSqliteSeed) && extractRes.mode === "sqlite" && dbMeta.stampMatch;
-        const isCodeUnchanged = isIncremental && parsed === 0 && deletedPaths.length === 0 && dbMeta.searchReady && prior !== null && prior.meta?.config_hash === env.configHash;
+        const isCodeUnchanged = isIncremental && dirtyPaths.size === 0 && deletedPaths.length === 0 && dbMeta.searchReady && prior !== null && prior.meta?.config_hash === env.configHash;
         const buildCtx = {
             root, outDir, gitHead: readGitHeadSha(root), walked: env.walked ?? walker.getWalked(), ensureWalked: walker.ensureWalked,
-            files, ...env, preWalkDirMtimes, extractRes, sortedLanguages, prior, sqliteStore, dbMeta,
-            isIncremental, docsDirty: dbMeta.docsHash !== env.docsBundle.docsDigest, artifactsDirty, mtimeDirty, dirtyPaths, deletedPaths, cleanPaths, mtimeUpdates,
+            files, ...env, preWalkDirMtimes, extraction, clean, statUpdates, luauKey, sortedLanguages, prior, sqliteStore, dbMeta,
+            isIncremental, docsDirty: dbMeta.docsHash !== env.docsBundle.docsDigest, artifactsDirty, dirtyPaths, deletedPaths,
             graphOnly: Boolean(opts.graphOnly), exportWiring: Boolean(opts.exportWiring),
             manifestMounts: walkCfg.manifestMounts, onlyDirs, extensions: opts.extensions, errors,
         };
@@ -986,7 +943,7 @@ export async function buildGraph(dir, opts = {}) {
         const { cardsWritten, byKind, byRelation } = await finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguages);
         return {
             contextDir: outDir, graphPath: built.graphPath, cards: cardsWritten, files: files.length,
-            parsed, reused, seededFrom: seed.from, nodes: built.nodeCount ?? built.nodes.length,
+            parsed: dirtyPaths.size - extraction.shared, reused: clean.size + extraction.shared, seededFrom: seed.from, nodes: built.nodeCount ?? built.nodes.length,
             edges: built.edgeCount ?? (built.edges?.length ?? 0), byKind, byRelation, languages: sortedLanguages, errors,
         };
     } finally {

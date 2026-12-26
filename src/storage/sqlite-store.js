@@ -26,7 +26,7 @@ function loadNodeSqlite() {
 export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
-export const SQLITE_SCHEMA_VERSION = 8;
+export const SQLITE_SCHEMA_VERSION = 9;
 const GRAPH_RELATIONS_LIST = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",
@@ -68,7 +68,7 @@ const SCHEMA_TABLES_DDL = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files (
   path TEXT PRIMARY KEY, mtime_ms REAL NOT NULL, size INTEGER NOT NULL,
-  content_hash TEXT NOT NULL, nodes_json TEXT NOT NULL, raw_edges_json TEXT NOT NULL
+  content_hash TEXT NOT NULL, raw_edges BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS graph_nodes (
   id TEXT PRIMARY KEY, path TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,

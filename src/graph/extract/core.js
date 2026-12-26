@@ -176,7 +176,7 @@ export function createDepthExtractor(specsByLang) {
         const nodes = [makeFileNode(rel, source, root.endPosition.row + 1, opts)];
         const rawEdges = [];
         const ctx = {
-            rel, source, lines: source.split("\n"), lang, adapters: opts?.adapters ?? null,
+            rel, source, lines: source.split("\n"), lang,
             definitions, scope: [], enclosingKind: null, parentId: rel, enclosingClass: null,
             importedSymbols, exportedNames: new Set(), defaultExportNames: new Set(),
             walkFn: (n, c, o, e, m) => walk(n, c, o, e, m, spec),

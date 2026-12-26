@@ -6,12 +6,9 @@ import { closeSync, constants as fsConstants, fsyncSync, mkdirSync, openSync, re
 import { dirname, join } from "node:path";
 import { tryCloseSync, tryRmSync, writeAllSync, writeFileAtomic } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
+import { compareUtf16 } from "../util/paths.js";
 
 let writeSeq = 0;
-
-export function compareUtf16(a, b) {
-    return a < b ? -1 : a > b ? 1 : 0;
-}
 
 export function edgeOrder(a, b) {
     return compareUtf16(a.source, b.source) || compareUtf16(a.relation, b.relation) || compareUtf16(a.target, b.target);

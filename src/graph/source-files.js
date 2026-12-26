@@ -4,7 +4,7 @@
 import { existsSync, statSync } from "node:fs";
 import { basename, extname, posix, resolve, sep } from "node:path";
 import { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, takeCachedStat, walkDir } from "../util/fs.js";
-import { isNestedFixtureSubprojectPath, pathUnderPrefix, relPosix } from "../util/paths.js";
+import { compareUtf16, isNestedFixtureSubprojectPath, pathUnderPrefix, relPosix } from "../util/paths.js";
 import { detectActiveAdapters, isAdapterManifestFilename } from "./adapters.js";
 import {
     containerExtensions, containerLangOf, depthExtensions,
@@ -45,7 +45,6 @@ const CONFIG_BASENAMES = new Set([
 ]);
 const NON_CODE_CAP_PRIORITY = ["workflow", "manifest", "doc", "web", "config", "asset", "other"];
 
-const compareUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const normExt = (e) => {
     const t = e.trim().toLowerCase();
     return t.startsWith(".") ? t : `.${t}`;

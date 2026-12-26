@@ -5,8 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { parseJsonc } from "../../util/jsonc.js";
 import { tryRealpath, tryStatSync } from "../../util/fs.js";
-import { isLexicallyWithin, relPosix } from "../../util/paths.js";
-import { compareUtf16 } from "../../storage/wiring-io.js";
+import { compareUtf16, isLexicallyWithin, relPosix } from "../../util/paths.js";
 
 const TS_CONFIG_PRIORITY = new Map([
     ["tsconfig.json", 0], ["tsconfig.app.json", 1], ["jsconfig.json", 2],

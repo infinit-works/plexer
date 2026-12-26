@@ -1,0 +1,127 @@
+/** Extracts the files of a repository that changed since the last build, with several processes when there are many. */
+import { fork } from "node:child_process";
+import { availableParallelism } from "node:os";
+import { fileURLToPath } from "node:url";
+import { contentHash } from "../util/id.js";
+import { compareUtf16, pathUnderPrefix } from "../util/paths.js";
+import { readSourceFile } from "../util/source.js";
+import { hasAstCasDir, isAstCasEnabled, shareExtraction } from "./ast-cas.js";
+import { extractFromDisk, warmGrammarsFor } from "./extract-any.js";
+import { extractorStamp } from "./extractor-stamp.js";
+import { languageLabelOf } from "./languages.js";
+
+const WORKER = fileURLToPath(new URL("./extract-worker.js", import.meta.url));
+const MIN_FILES_FOR_WORKERS = 64;
+const MIN_FILES_PER_WORKER = 32;
+const MAX_WORKERS = 8;
+const MAX_STDERR = 16 * 1024;
+
+function workerCount(files) {
+    if (files < MIN_FILES_FOR_WORKERS || process.env.PLEXER_NO_WORKERS === "1") return 0;
+    const wanted = Number.parseInt(process.env.PLEXER_WORKERS ?? "", 10);
+    return Math.min(wanted >= 1 ? wanted : MAX_WORKERS, wanted >= 1 ? Infinity : Math.max(1, availableParallelism() - 1), Math.floor(files / MIN_FILES_PER_WORKER));
+}
+
+/** Parts with about as many bytes each. Files of one language stay together, so that few processes have to load its grammar. */
+function split(items, count) {
+    const sorted = items.toSorted((a, b) => compareUtf16(languageLabelOf(a.rel) ?? "", languageLabelOf(b.rel) ?? "") || compareUtf16(a.rel, b.rel));
+    const total = items.reduce((sum, { size }) => sum + size, 0) || 1, parts = Array.from({ length: count }, () => []);
+    let before = 0;
+    for (const item of sorted) {
+        parts[Math.min(count - 1, Math.floor((before / total) * count))].push(item);
+        before += item.size;
+    }
+    return parts.filter((part) => part.length);
+}
+
+function startWorker(items, options, children) {
+    // Without NODE_TEST_CONTEXT, or a worker under `node --test` would write test results.
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const child = fork(WORKER, [], { execArgv: ["--v8-pool-size=2"], serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"], env });
+    let stderr = "";
+    children.push(child);
+    return new Promise((resolve, reject) => {
+        child.stderr.on("data", (text) => { stderr = `${stderr}${text}`.slice(0, MAX_STDERR); });
+        child.once("message", ({ results, fatal }) => {
+            for (const handle of [child, child.channel, child.stderr]) handle?.unref(); // It still writes for other checkouts.
+            if (fatal) reject(new Error(fatal));
+            else resolve(results);
+        });
+        child.once("error", reject);
+        child.once("close", (code) => reject(new Error(`extract-worker closed with code ${code}${stderr ? `: ${stderr.trim()}` : ""}`)));
+        child.send({ items, options });
+    });
+}
+
+/** The results in the order of the files. `meanwhile` runs while other processes work. */
+async function extractAll(items, options, meanwhile) {
+    const count = workerCount(items.length);
+    if (count < 2) {
+        await warmGrammarsFor(items.map(({ rel }) => rel), items.some(({ isLuau }) => isLuau));
+        const results = items.map((item) => extractFromDisk(item, options));
+        shareExtraction(items, results, options);
+        return results;
+    }
+    const children = [];
+    try {
+        const running = Promise.all(split(items, count).map((part) => startWorker(part, options, children)));
+        running.catch(() => {}); // Reported below, after `meanwhile`.
+        meanwhile?.();
+        const byPath = new Map((await running).flat().map((result) => [result.rel, result]));
+        return items.map(({ rel }) => byPath.get(rel));
+    } catch (error) {
+        for (const child of children) child.kill();
+        throw error;
+    }
+}
+
+/**
+ * `known` has `{ size, mtimeMs, hash }` for each file of the last build, by path, if there is one. Only the other files are extracted, and what
+ * is in `entries`, `nodes` and `rawEdges` is theirs. `clean` are the paths of the files that are still the same.
+ *
+ *   trustStat     whether a file with the same size and time is the same
+ *   changed       the paths that can have changed, if that is known. The others count as the same.
+ *   isLuau        whether `.lua` files are Luau, as a function of the path, and with `luauChanged` whether that is new
+ */
+export async function extractSourceFiles(files, known, opts = {}) {
+    const { reuse = true, changed, countWords, isLuau, luauChanged, onProgress, meanwhile } = opts, trustStat = (opts.trustStat ?? true) && process.env.PLEXER_REFRESH !== "hash";
+    const stamp = isAstCasEnabled() ? opts.casStamp ?? extractorStamp() : null, options = { readStamp: reuse && hasAstCasDir() ? stamp : null, writeStamp: stamp, countWords };
+    const clean = new Set(), statUpdates = [], items = [];
+    files.forEach(({ rel, abs, size, mtimeMs }, index) => {
+        onProgress?.({ phase: "parse", index, total: files.length, file: rel });
+        const before = known?.get(rel), isLua = /\.lua$/i.test(rel);
+        if (before?.hash && !(isLua && luauChanged)) {
+            if (trustStat && (changed ? !changed.has(rel) : before.size === size && before.mtimeMs === mtimeMs)) return clean.add(rel);
+            if (contentOf(abs) === before.hash) {
+                statUpdates.push({ rel, size, mtimeMs, hash: before.hash });
+                return clean.add(rel);
+            }
+        }
+        return items.push({ rel, abs, size, mtimeMs, isLuau: isLua && Boolean(isLuau?.(rel)) });
+    });
+    const results = items.length ? await extractAll(items, options, meanwhile) : [];
+    const entries = {}, nodes = [], rawEdges = [], errors = [], words = countWords ? new Map() : undefined;
+    for (const { rel, error, warning, isShared, words: found, ...entry } of results) {
+        entries[rel] = entry;
+        for (const node of entry.nodes) nodes.push(node);
+        for (const edge of entry.rawEdges) rawEdges.push(edge);
+        if (error ?? warning) errors.push(error ?? warning);
+        if (found) words.set(rel, found);
+    }
+    return { nodes, rawEdges, entries, errors, words, clean, statUpdates, shared: results.filter(({ isShared }) => isShared).length };
+}
+
+function contentOf(abs) {
+    try {
+        const source = readSourceFile(abs);
+        return source === null ? null : contentHash(source);
+    } catch { return null; }
+}
+
+/** Whether `.lua` files of a Rojo project are Luau, as a function of the path, and a key for what that depends on. */
+export function luauMode({ hasRojoProject = false, rojoMountPrefixes = [] } = {}) {
+    return {
+        isLuau: (rel) => hasRojoProject || rojoMountPrefixes.some((prefix) => pathUnderPrefix(rel, prefix)),
+        key: `${hasRojoProject ? "1" : "0"}:${rojoMountPrefixes.toSorted().join("\0")}`,
+    };
+}

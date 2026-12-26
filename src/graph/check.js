@@ -7,26 +7,16 @@ import {
     prepareArrayStmt, prepareStmt, readGraphMetaFromSqlite,
 } from "../storage/sqlite-store.js";
 import { walkDir } from "../util/fs.js";
-import { contentHash } from "../util/id.js";
 import { invalidateRepoFileCache } from "../util/read-cache.js";
 import { readWalkConfig } from "./walk-config.js";
 import { computeRepoConfigHash } from "./build.js";
 import { extractorStamp } from "./extractor-stamp.js";
 import { listSourceStats } from "./source-files.js";
-import { emptyExtractCache, extractSourceFiles, readExtractCache, readExtractCacheStats } from "./extract-cache.js";
+import { readKnownFiles } from "./extract-cache.js";
+import { extractSourceFiles, luauMode } from "./extract-files.js";
 import { isClean, probeDrift, readFingerprint } from "./fingerprint.js";
 
 const NON_CODE_KINDS_SQL = [...NON_CODE_FILE_NODE_KINDS].map((k) => `'${k}'`).join(", ");
-
-function isGraphHashAligned(fromSqlite, outDir, roStore, wiringRaw) {
-    if (fromSqlite) return true;
-    const store = roStore ?? openSqliteStore(outDir, { create: false, readOnly: true });
-    if (!store || !wiringRaw) return false;
-    try {
-        const h = getSqliteMeta(store, "graph_hash");
-        return Boolean(h && h === contentHash(wiringRaw));
-    } catch { return false; }
-}
 
 function tryFastFingerprintCleanCheck(root, outDir, roStore, fp, opts) {
     if (!roStore || !fp?.dirs || opts.extensions) return null;
@@ -50,56 +40,15 @@ function loadCommittedGraphForCheck(outDir, roStore) {
                 const rows = arrStmt
                     ? arrStmt.all().map((r) => ({ id: r[0], path: r[1], kind: r[2], body_hash: r[3] }))
                     : prepareStmt(roStore, sql).all().map((r) => ({ id: r.id, path: r.path, kind: r.kind, body_hash: r.body_hash }));
-                return { committed: { meta: sqlMeta, nodes: rows.filter((n) => !isArtifactNode(n)) }, fromSqlite: true, wiringRaw: null };
+                return { committed: { meta: sqlMeta, nodes: rows.filter((n) => !isArtifactNode(n)) }, fromSqlite: true };
             }
         } catch { /* fall through to wiring.json */ }
     }
     try {
-        const wiringRaw = readFileSync(wiringPath(outDir), "utf8");
-        const parsed = JSON.parse(wiringRaw);
+        const parsed = JSON.parse(readFileSync(wiringPath(outDir), "utf8"));
         if (Array.isArray(parsed?.nodes)) parsed.nodes = parsed.nodes.filter((n) => !isArtifactNode(n));
-        return { committed: parsed, fromSqlite: false, wiringRaw };
-    } catch { return { committed: null, fromSqlite: false, wiringRaw: null }; }
-}
-
-async function tryFastIncrementalCheck(committed, sourceStats, outDir, roStore, fromSqlite, wiringRaw, walkCfg, fp, opts) {
-    if (!fp || opts.extensions?.length) return null;
-    const stamp = extractorStamp();
-    if (!roStore || !stamp || getSqliteMeta(roStore, "extractor_stamp") !== stamp) return null;
-    if (committed.meta?.config_hash && fp.configHash !== committed.meta.config_hash) return null;
-    const statsInfo = readExtractCacheStats(outDir);
-    if (statsInfo.source !== "sqlite" || !isGraphHashAligned(fromSqlite, outDir, roStore, wiringRaw)) return null;
-    const seenPaths = new Set();
-    let hasDirty = false;
-    for (const f of sourceStats) {
-        seenPaths.add(f.rel);
-        const st = statsInfo.stats.get(f.rel);
-        if (!st?.hash || st.size !== f.size || st.mtimeMs !== f.mtimeMs) hasDirty = true;
-    }
-    const committedByPath = new Map();
-    let allPathsMatch = !hasDirty;
-    for (const n of committed.nodes) {
-        if (!n?.path) continue;
-        if (allPathsMatch && !seenPaths.has(n.path)) allPathsMatch = false;
-        let list = committedByPath.get(n.path);
-        if (!list) committedByPath.set(n.path, (list = []));
-        list.push(n);
-    }
-    if (allPathsMatch && committedByPath.size === seenPaths.size) return { fastClean: true, extractedNodes: null };
-
-    const dirtyCheck = [], cleanNodes = [];
-    for (const f of sourceStats) {
-        const st = statsInfo.stats.get(f.rel);
-        if (st?.hash && st.size === f.size && st.mtimeMs === f.mtimeMs && committedByPath.has(f.rel)) cleanNodes.push(...committedByPath.get(f.rel));
-        else dirtyCheck.push(f);
-    }
-    const dirtyExtracted = dirtyCheck.length
-        ? (await extractSourceFiles(dirtyCheck, emptyExtractCache(), {
-            trustStat: false, hasRojoProject: walkCfg.manifestMounts?.hasRojoProject,
-            rojoMountPrefixes: walkCfg.manifestMounts?.rojoMountPrefixes,
-        })).nodes
-        : [];
-    return { fastClean: false, extractedNodes: [...cleanNodes, ...dirtyExtracted] };
+        return { committed: parsed, fromSqlite: false };
+    } catch { return { committed: null, fromSqlite: false }; }
 }
 
 function checkConfigStale(result, committed, root, nodes, opts, onlyDirs, walked) {
@@ -122,24 +71,16 @@ export async function checkGraph(dir, opts = {}) {
         const fastFp = tryFastFingerprintCleanCheck(root, outDir, roStore, fp, opts);
         if (fastFp) return Object.assign(result, fastFp);
     }
-    const { committed, fromSqlite, wiringRaw } = loadCommittedGraphForCheck(outDir, roStore);
+    const { committed, fromSqlite } = loadCommittedGraphForCheck(outDir, roStore);
     if (!Array.isArray(committed?.nodes)) { result.missing = true; return result; }
     const onlyDirs = fp?.onlyDirs?.length > 0 ? new Set(fp.onlyDirs) : undefined;
     const extensions = opts.extensions ?? (fp?.extensions?.length > 0 ? fp.extensions : undefined);
     const walkCfg = readWalkConfig(root, opts.contextDir);
     const walked = walkDir(root, walkCfg.includeDirs, { followSubmodules: walkCfg.followSubmodules, followNestedRepos: walkCfg.followNestedRepos });
     const sourceStats = listSourceStats(root, outDir, walked, onlyDirs, extensions);
-    const fast = !strict ? await tryFastIncrementalCheck(committed, sourceStats, outDir, roStore, fromSqlite, wiringRaw, walkCfg, fp, opts) : null;
-    if (fast?.fastClean) {
-        result.nodes = committed.nodes.length;
-        checkConfigStale(result, committed, root, committed.nodes, opts, onlyDirs, walked);
-        result.ok = !result.configStale;
-        return result;
-    }
-    const extractedNodes = fast?.extractedNodes ?? (await extractSourceFiles(sourceStats, readExtractCache(outDir), {
-        trustStat: false, hasRojoProject: walkCfg.manifestMounts?.hasRojoProject,
-        rojoMountPrefixes: walkCfg.manifestMounts?.rojoMountPrefixes,
-    })).nodes;
+    const { isLuau, key } = luauMode(walkCfg.manifestMounts), known = fromSqlite ? readKnownFiles(roStore) : null;
+    const extraction = await extractSourceFiles(sourceStats, known, { trustStat: !strict, isLuau, luauChanged: known && getSqliteMeta(roStore, "luau_key") !== key });
+    const extractedNodes = [...committed.nodes.filter((n) => extraction.clean.has(n.path)), ...extraction.nodes];
     const current = new Map(extractedNodes.map((n) => [n.id, n.body_hash]));
     const committedById = new Map(committed.nodes.map((n) => [n.id, n]));
     result.nodes = committedById.size;

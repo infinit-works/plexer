@@ -9,6 +9,9 @@ export function codexHome(home) {
     return custom?.trim() && resolve(home) === resolve(homedir()) ? resolve(custom) : join(home, ".codex");
 }
 
+/** Text in the order of its UTF-16 code units, the same on every computer. */
+export const compareUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 export const CACHE_DIR = ".cache";
 export const toPosixPath = (p) => (sep === "/" ? p : p.split(sep).join("/"));
 export function relPosix(from, to) {

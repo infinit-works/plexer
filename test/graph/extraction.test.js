@@ -23,8 +23,7 @@ import { outsideNames } from "../../src/graph/types/names.js";
 import { languageLabelOf, languageOf } from "../../src/graph/languages.js";
 import { DEFAULT_PARSE_TIMEOUT_MS, formatParseTimeoutWarning, parseTreeWithTimeout, resolveParseTimeoutMs } from "../../src/graph/parse-timeout.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
-import { emptyExtractCache, extractSourceFiles } from "../../src/graph/extract-cache.js";
-import { contentHash } from "../../src/util/id.js";
+import { extractSourceFiles } from "../../src/graph/extract-files.js";
 import { ARTIFACT_RELATION_PRECEDENCE, extractAndResolveArtifactLinks, inspectArtifactLinks, inspectManifestDependencies, inspectRepoScripts } from "../../src/graph/artifact-links.js";
 import { resolveEdges } from "../../src/graph/resolve.js";
 
@@ -1197,92 +1196,40 @@ describe("Luau .d.luau ambient declaration normalization", () => {
 });
 });
 
-describe("extraction: worker input validation", () => {
-test("workers reuse checked edits and read deferred or over-budget files from disk", { timeout: 30000 }, async (t) => {
-    const root = mkdtempSync(join(tmpdir(), "plexer-worker-input-"));
-    const cas = join(root, "cas");
-    const env = { PLEXER_NO_WORKERS: "0", PLEXER_NO_WORKER_POOL: "0", PLEXER_WORKERS: "2", PLEXER_AST_CAS_DIR: cas, PLEXER_NO_AST_CAS: "0" };
-    for (const [key, value] of Object.entries(env)) {
-        const prior = process.env[key];
-        process.env[key] = value;
-        t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
-    }
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-
-    const batches = [], completed = [];
-    const fork = childProcess.fork;
-    const wrapped = t.mock.method(childProcess, "fork", (...args) => {
-        const child = fork(...args);
-        child.on("message", () => completed.push(child));
-        const send = child.send.bind(child);
-        child.send = (message, ...opts) => {
-            if (Array.isArray(message.items)) {
-                batches.push(message);
-                // A second disk read for a prepared item must fail this test.
-                for (const item of message.items) if (item.prepared) item.abs = join(root, "absent", item.rel);
-            }
-            return send(message, ...opts);
+describe("extraction with several processes", () => {
+    it("reads each file as it is now, and keeps what did not change", { timeout: 30000 }, async (t) => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-workers-"));
+        for (const [key, value] of Object.entries({ PLEXER_NO_WORKERS: "0", PLEXER_WORKERS: "2" })) {
+            const prior = process.env[key];
+            process.env[key] = value;
+            t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+        }
+        t.after(() => rmSync(root, { recursive: true, force: true }));
+        const write = (rel, content) => {
+            const abs = join(root, rel);
+            writeFileSync(abs, content);
+            const { size, mtimeMs } = statSync(abs);
+            return { abs, rel, size, mtimeMs };
         };
-        return child;
-    });
-    syncBuiltinESMExports();
-    t.after(() => { wrapped.mock.restore(); syncBuiltinESMExports(); });
-    const write = (rel, text) => {
-        const abs = join(root, rel);
-        writeFileSync(abs, text);
-        const { size, mtimeMs } = statSync(abs);
-        return { abs, rel, size, mtimeMs };
-    };
-    const initial = Array.from({ length: 66 }, (_, i) => write(`item${i}.ts`, `export function old${i}() {}\n`));
-    const cold = await extractSourceFiles(initial, emptyExtractCache(), { casStamp: "" });
-    assert.equal(cold.parsed, initial.length);
-    assert.equal(batches.length, 2);
-    assert.ok(batches.every(b => b.items.every(it => !it.prepared)));
-    mkdirSync(cas, { recursive: true });
-    let files = initial, cache = { files: cold.entries };
-    for (const casStamp of ["", "read-enabled"]) {
-        batches.length = 0;
-        const edited = files.slice(0, 65).map(({ rel }, i) => {
-            const padding = " ".repeat(i === 0 ? 70000 : 12000);
-            return write(rel, `export function fresh${i}() { return "葉${casStamp}"; }\n${padding}`);
-        });
-        files = [...edited, initial[65]];
-        const result = await extractSourceFiles(files, cache, { casStamp, trustStat: false });
-        assert.deepEqual(result.errors, []);
-        assert.equal(result.reused, 1);
-        assert.equal(result.parsed, edited.length);
-        assert.equal(batches.length, 2);
-        for (const { items, casReadStamp } of batches) {
-            assert.equal(Boolean(casReadStamp), Boolean(casStamp));
-            const prepared = items.filter(it => it.prepared);
-            assert.ok(prepared.length > 0);
-            assert.ok(prepared.reduce((sum, it) => sum + it.prepared.source.length * 2, 0) <= 512 * 1024);
-            assert.ok(items.some(it => it.size < 32000 && !it.prepared));
-            for (const it of prepared) {
-                assert.notEqual(it.rel, "item0.ts");
-                assert.equal(it.prepared.hash, contentHash(it.prepared.source));
-            }
-        }
-        for (const [i, file] of edited.entries()) {
-            assert.ok(result.entries[file.rel].nodes.some(node => node.name === `fresh${i}`));
-        }
-        cache = { files: result.entries };
-    }
+        const forked = t.mock.method(childProcess, "fork");
+        syncBuiltinESMExports();
+        t.after(() => { forked.mock.restore(); syncBuiltinESMExports(); });
 
-    // The oldest idle worker disconnects while a newer fallback is still usable.
-    const python = Array.from({ length: 66 }, (_, i) => write(`sample${i}.py`,
-        Buffer.from(`\ufeffdef sample${i}():\n    return "葉"\n`, "utf16le")));
-    const [older, newer] = completed.slice(-2);
-    if (older.connected) older.disconnect();
-    batches.length = 0;
-    const switched = await extractSourceFiles(python, emptyExtractCache(), { casStamp: "" });
-    assert.equal(batches.length, 2);
-    assert.ok(completed.slice(-2).includes(newer));
-    assert.deepEqual(switched.errors, []);
-    for (const [i, file] of python.entries()) {
-        assert.ok(switched.entries[file.rel].nodes.some(node => node.name === `sample${i}`));
-    }
-});
+        const files = Array.from({ length: 66 }, (_, i) => write(`item${i}.ts`, `export function old${i}() {}\n`));
+        const before = await extractSourceFiles(files, null, { casStamp: "" });
+        assert.equal(forked.mock.callCount(), 2);
+        assert.deepEqual(Object.keys(before.entries), files.map(({ rel }) => rel));
+
+        const edited = files.slice(0, 65).map(({ rel }, i) => write(rel, `export function fresh${i}() { return "葉"; }\n${" ".repeat(i ? 12000 : 70000)}`));
+        // UTF-16 with a byte order mark.
+        const added = write("sample.py", Buffer.from('\ufeffdef sample():\n    return "葉"\n', "utf16le"));
+        const after = await extractSourceFiles([...edited, files[65], added], new Map(Object.entries(before.entries)), { casStamp: "", trustStat: false });
+        assert.equal(forked.mock.callCount(), 4);
+        assert.deepEqual(after.errors, []);
+        assert.deepEqual([...after.clean], ["item65.ts"]);
+        for (const [i, { rel }] of edited.entries()) assert.ok(after.entries[rel].nodes.some(({ name }) => name === `fresh${i}`));
+        assert.ok(after.entries["sample.py"].nodes.some(({ name }) => name === "sample"));
+    });
 });
 
 describe("extraction: edge precision", () => {

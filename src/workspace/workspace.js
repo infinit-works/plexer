@@ -16,7 +16,7 @@ import { getReadSnapshot } from "../ask/read-delta.js";
 import { poolReadBlocksToBudget } from "../ask/read-spans.js";
 import { grepGraph } from "../search/grep.js";
 import { fileReader } from "../util/spans.js";
-import { normalizePathPrefix } from "../util/paths.js";
+import { compareUtf16, normalizePathPrefix } from "../util/paths.js";
 import { writeJsonAtomic } from "../util/state.js";
 import { readWorkspaceMeta, workspacePath } from "../context/workspace-path.js";
 
@@ -35,8 +35,6 @@ export function isWorkspaceBuildRoot(root, override) {
 export function clearParentPlexer(root, override) {
     removeCacheFiles(root, contextDirFor(root, override), { keepConfig: true });
 }
-
-const compareUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 export function listWorkspaceRepos(root, override, childCtxDir = undefined) {
     const ws = readWorkspaceMeta(root, override);

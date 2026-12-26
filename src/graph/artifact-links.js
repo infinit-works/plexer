@@ -1,6 +1,7 @@
 /**
  * Universal, portable cross-artifact link extractor and non-pruned file catalog.
  */
+import { compareUtf16 } from "../util/paths.js";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { isWithinRoot, SKIP_DIRS } from "../util/fs.js";
@@ -31,7 +32,6 @@ import {
 import { extractManifestLinks, parseLightweightToml } from "./artifact-manifests.js";
 import { extractSchemaAndI18nArtifactLinks } from "./artifact-schemas.js";
 import {
-    compareUtf16,
     createGitignoreMatcher,
     detectDocsSites,
     detectSelfRepoSlugs,

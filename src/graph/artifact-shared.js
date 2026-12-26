@@ -6,7 +6,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, posix } from "node:path";
 import { createGitignoreMatcher, isWithinRoot, resolveGitDirPath } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
-import { toPosixPath } from "../util/paths.js";
+import { compareUtf16, toPosixPath } from "../util/paths.js";
 import {
     detectActiveAdapters,
     detectAdapterDocsSites,
@@ -72,7 +72,6 @@ const DOCS_FRAMEWORK_MARKERS = [
     ["site/docs", "site/docs", ["site/static", "site/public", "public"]],
 ];
 
-export const compareUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 export const stripQuotes = (s) => s.replace(/^['"]|['"]$/g, "");
 export const unquoteMatching = (s) => s.replace(/^(['"])(.*)\1$/, "$2");
 export const dirnameRel = (relPath) => {

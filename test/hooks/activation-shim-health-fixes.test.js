@@ -91,6 +91,7 @@ describe("Phase 2B — Health v2 fixes", () => {
         const casDir = makeTempDir("plexer-h-cas-");
         const prevCasDir = process.env.PLEXER_HEALTH_CAS_DIR;
         process.env.PLEXER_HEALTH_CAS_DIR = casDir;
+        process.env.PLEXER_NO_HEALTH_CAS = '0';
         try {
             initGitRepo(repo);
             mkdirSync(join(repo, "src"), { recursive: true });
@@ -129,6 +130,7 @@ describe("Phase 2B — Health v2 fixes", () => {
         } finally {
             if (prevCasDir === undefined) delete process.env.PLEXER_HEALTH_CAS_DIR;
             else process.env.PLEXER_HEALTH_CAS_DIR = prevCasDir;
+            process.env.PLEXER_NO_HEALTH_CAS = '1';
             rmSync(repo, { recursive: true, force: true });
             rmSync(casDir, { recursive: true, force: true });
         }

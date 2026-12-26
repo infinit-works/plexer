@@ -14,7 +14,7 @@ import { extractGeneric, warmGenericGrammars } from "../../src/graph/generic.js"
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
 import { enclosingDef, extractLeadingSummary } from "../../src/graph/extract/ast.js";
 import { probeDrift, readFingerprint } from "../../src/graph/fingerprint.js";
-import { readExtractCacheStats } from "../../src/graph/extract-cache.js";
+import { readKnownFiles } from "../../src/graph/extract-cache.js";
 import { extractorStamp } from "../../src/graph/extractor-stamp.js";
 import { seedGraph } from "../../src/graph/seed.js";
 import { federateAsk, federateCallers, federateGrep, writeWorkspace } from "../../src/workspace/workspace.js";
@@ -429,9 +429,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.ok(fp?.configs?.["src/game/.luaurc"], "fingerprint should track nested .luaurc");
         assert.ok(fp?.configs?.[".git/info/exclude"], "fingerprint should track .git/info/exclude");
 
-        const statsInfo = readExtractCacheStats(join(origin, "plexer"));
-        assert.equal(statsInfo.source, "sqlite");
-        assert.ok(statsInfo.stats.has("src/app.ts"));
+        assert.ok(readKnownFiles(openSqliteStore(join(origin, "plexer"))).has("src/app.ts"));
         assert.ok(extractorStamp()?.length === 16);
 
         // Same-size/same-mtime edit is skipped on fast checkGraph() and caught on checkGraph({ strict: true })

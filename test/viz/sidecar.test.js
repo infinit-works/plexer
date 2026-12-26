@@ -671,9 +671,11 @@ describe("Worker 5 — Finding #14 + Q12: AST/CAS path flags & live phantom_dep"
 
         withTempDir("plexer-cas-flags-", (tmp) => {
             const casDir = join(tmp, "cas");
+            process.env.PLEXER_NO_HEALTH_CAS = "0";
             assert.equal(writeHealthCasEntry({ ...base, relPath: "src/cli/tool.js", findings: [], casDir }), true);
             assert.equal(readHealthCasEntry({ ...base, relPath: "src/tool.js", casDir }), null, "non-CLI file must not hit CLI-exempt CAS entry");
             assert.notEqual(readHealthCasEntry({ ...base, relPath: "src/cli/other.js", casDir }), null, "another CLI file should still hit CAS");
+            process.env.PLEXER_NO_HEALTH_CAS = "1";
         });
     });
 

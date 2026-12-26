@@ -3,7 +3,7 @@
  * Precision invariant: NEVER emits `broken: true` from code literals.
  */
 import { extname, join, posix } from "node:path";
-import { globToRegExp, isTestPath } from "../util/paths.js";
+import { compareUtf16, globToRegExp, isTestPath } from "../util/paths.js";
 import {
     buildConstantIndex,
     collectMountedRouterPrefixes,
@@ -17,7 +17,6 @@ import {
     routeMethodKey,
 } from "./contract-facts.js";
 import {
-    compareUtf16,
     dirnameRel,
     hasCodeArtifactFastIndicator,
     hasExternalSchemeOrPlaceholder,

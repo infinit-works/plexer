@@ -1,11 +1,15 @@
 /** Extraction by file name, for every supported language. */
+import { wordsOfFile } from "../ask/words.js";
+import { contentHash } from "../util/id.js";
+import { readSourceFileUncached } from "../util/read-cache.js";
+import { readAstCasEntry } from "./ast-cas.js";
 import { containerLangOf, extractContainer, warmContainerGrammars } from "./container.js";
 import { extractFile, languageOf, warmDepthGrammars } from "./extract.js";
 import { extractGeneric, genericLangOf, warmGenericGrammars } from "./generic.js";
 
 /** Loads what `extractAnyFile` needs for these files. Without it, a file of a language that is not loaded yet has no definitions. */
-export async function warmGrammarsFor(paths) {
-    const containers = new Set(), depth = new Set(), generic = new Set();
+export async function warmGrammarsFor(paths, isLuau = false) {
+    const containers = new Set(), depth = new Set(), generic = new Set(isLuau ? ["luau"] : []);
     for (const path of paths) {
         const container = containerLangOf(path), language = container ? null : languageOf(path);
         if (container) containers.add(container.name);
@@ -19,10 +23,28 @@ export async function warmGrammarsFor(paths) {
     ]);
 }
 
-/** The nodes and raw edges of a file, or null when no grammar covers it. */
-export function extractAnyFile(path, source) {
+/** The nodes and raw edges of a file, or null when no grammar covers it. With `isLuau`, a `.lua` file is Luau. */
+export function extractAnyFile(path, source, { hash, isLuau } = {}) {
     if (containerLangOf(path)) return extractContainer(path, source);
-    if (languageOf(path)) return extractFile(path, source);
-    if (genericLangOf(path)) return extractGeneric(path, source);
+    if (languageOf(path)) return extractFile(path, source, languageOf(path), hash ? { bodyHash: hash } : null);
+    if (genericLangOf(path)) return extractGeneric(path, source, genericLangOf(path).name, isLuau ? { luauMode: true } : null);
     return null;
+}
+
+/**
+ * Reads and extracts a file for the index. `isShared` says that another checkout already did it. A file that can't be read or
+ * parsed has an `error` instead of definitions, and one that is not text has neither.
+ */
+export function extractFromDisk({ rel, abs, size, mtimeMs, isLuau }, { readStamp, countWords }) {
+    const result = { rel, size, mtimeMs, hash: "", nodes: [], rawEdges: [] };
+    let source;
+    try { source = readSourceFileUncached(abs); }
+    catch (error) { return { ...result, error: `${rel}: ${error.message}` }; }
+    if (source === null) return { ...result, hash: `skip:${size}:${mtimeMs}` };
+    result.hash = contentHash(source);
+    try {
+        const shared = readStamp ? readAstCasEntry({ stamp: readStamp, relPath: rel, hash: result.hash, isLuau }) : null;
+        const { nodes, rawEdges, warning } = shared ?? extractAnyFile(rel, source, { hash: result.hash, isLuau }) ?? result;
+        return { ...result, nodes, rawEdges, isShared: Boolean(shared), ...(warning ? { warning } : {}), ...(countWords ? { words: wordsOfFile(nodes, source) } : {}) };
+    } catch (error) { return { ...result, error: `${rel}: parse failed — ${error.message}` }; }
 }

@@ -204,16 +204,6 @@ function describeAssignment(node, ctx) {
     return { name, ...(isExport ? { exported: true } : {}), ...(/^(?!(?:this|exports|module)$)[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? { idName: `${owner}.${name}`, owner, kind: "method" } : { kind: "function" }), headerEnd, hashNode: node };
 }
 
-/** `program.command("sync <dir>").action(() => …)` */
-function describeCommand(node, ctx) {
-    const called = field(node, "function"), run = argumentsOf(node).find(({ type }) => FUNCTION_VALUES.has(type));
-    if (node.parent.type !== "expression_statement" || ctx.scope.length || !run || !/^(?:action|handler)$/.test(field(called, "property")?.text)) return null;
-    let call = field(called, "object");
-    while (call?.type === "call_expression" && field(field(call, "function"), "property")?.text !== "command") call = field(field(call, "function"), "object");
-    const name = call?.type === "call_expression" ? /^[A-Za-z][\w-]*/.exec(stringIn(argumentsOf(call)[0])?.trim() ?? "")?.[0] : null;
-    return name ? { name, idName: `Command.${name}`, owner: "Command", kind: "method", headerEnd: headerBefore(run, node), hashNode: node } : null;
-}
-
 function describe(node, ctx) {
     const { type, parent } = node, isClass = CLASSES.has(type), name = field(node, "name")?.text;
     if (!name && (isClass || FUNCTIONS.has(type)) && parent.type === "export_statement" && hasToken(parent, "default")) {
@@ -222,7 +212,6 @@ function describe(node, ctx) {
     if (type === "variable_declarator") return describeVariable(node, ctx);
     if (type === "public_field_definition") return describeField(node, ctx);
     if (type === "assignment_expression") return describeAssignment(node, ctx);
-    if (type === "call_expression" && ctx.adapters?.cli) return describeCommand(node, ctx);
     if (!KINDS[type] || !name) return null;
     if (type === "function_signature" && !ctx.rel.endsWith(".d.ts") && parent.type !== "ambient_declaration" && ctx.enclosingKind !== "module") return null;
     const body = field(node, "body") ?? (type === "type_alias_declaration" ? field(node, "value") : null);

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { emptyExtractCache, extractSourceFiles } from "../../src/graph/extract-cache.js";
+import { extractSourceFiles } from "../../src/graph/extract-files.js";
 
 function tempRepo(t) {
     const root = mkdtempSync(join(tmpdir(), "plexer-startup-"));
@@ -93,8 +93,7 @@ test("serial extraction hashes a source once for the cache and the file node", a
     const expected = createHash("sha256").update(source).digest("hex");
     const prototype = Object.getPrototypeOf(createHash("sha256"));
     const update = t.mock.method(prototype, "update");
-    const result = await extractSourceFiles([{ abs, rel, size, mtimeMs }], emptyExtractCache(), { reuse: false, casStamp: "" });
-    assert.equal(result.parsed, 1);
+    const result = await extractSourceFiles([{ abs, rel, size, mtimeMs }], null, { reuse: false, casStamp: "" });
     assert.deepEqual(result.errors, []);
     assert.equal(result.entries[rel].hash, expected);
     assert.equal(result.nodes.find((n) => n.kind === "file").body_hash, expected);

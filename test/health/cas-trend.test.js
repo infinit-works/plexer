@@ -3,9 +3,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { computeHealthCasKey, HEALTH_CAS_PATH_SENTINEL, isHealthCasEnabled, pruneHealthCas, readHealthCasEntry, resolveHealthCasDir, writeHealthCasEntry } from "../../src/health/health-cas.js";
+import { computeHealthCasKey, HEALTH_CAS_PATH_SENTINEL, isHealthCasEnabled, readHealthCasEntry, resolveHealthCasDir, writeHealthCasEntry } from "../../src/health/health-cas.js";
 import { HEALTH_AST_CACHE_VERSION, loadHealthAstCache, loadHealthTrend, rankFindingsByRisk, RULE_CATEGORY_MAP, saveHealthAstCache, saveHealthAstCacheDelta, saveHealthRun } from "../../src/health/store.js";
 import { closeSqliteStores, openSqliteStore, setSqliteMeta, withSqliteTransaction } from "../../src/storage/sqlite-store.js";
+
+process.env.PLEXER_NO_HEALTH_CAS = "0"; // Each test has its own folder.
 
 function withTempDir(fn) {
     const dir = mkdtempSync(join(tmpdir(), "plexer-hcas-"));
@@ -241,64 +243,6 @@ describe("Workstream H1 — Health AST CAS", () => {
             assert.equal(readHealthCasEntry({ ...base, zone: "test", casDir }), null);
             assert.equal(readHealthCasEntry({ ...base, robloxActive: true, casDir }), null);
             assert.equal(readHealthCasEntry({ ...base, relPath: "src/mod.ts", casDir }), null);
-        });
-    });
-
-    it("evicts oldest entries under LRU maxEntries and maxBytes caps and fails open on disk errors", () => {
-        withTempDir((tmp) => {
-            const casDir = join(tmp, "cas-lru");
-            const makeEntry = (i) => ({
-                version: "v1",
-                relPath: `src/f${i}.js`,
-                zone: "production",
-                robloxActive: false,
-                contentHash: `hash-${i}`,
-                findings: [{ id: `src/f${i}.js:1:debug_log`, rule: "debug_log", file: `src/f${i}.js`, line: 1, message: "x".repeat(180) }],
-                imports: [],
-                subblocks: [],
-                casDir,
-            });
-
-            const written = [];
-            for (let i = 0; i < 5; i++) {
-                const e = makeEntry(i);
-                assert.equal(writeHealthCasEntry({ ...e, pruneInterval: 100 }), true);
-                const key = computeHealthCasKey(e);
-                const fp = join(casDir, key.slice(0, 2), `${key}.json`);
-                const t = new Date(Date.now() - (10 - i) * 10_000);
-                utimesSync(fp, t, t);
-                written.push(e);
-            }
-
-            const stats = pruneHealthCas(casDir, { maxEntries: 3 });
-            assert.equal(stats.scanned, 5);
-            assert.equal(stats.evicted, 2);
-            assert.equal(stats.remainingEntries, 3);
-            assert.equal(readHealthCasEntry(written[0]), null);
-            assert.equal(readHealthCasEntry(written[1]), null);
-            assert.notEqual(readHealthCasEntry(written[2]), null);
-            assert.notEqual(readHealthCasEntry(written[3]), null);
-            assert.notEqual(readHealthCasEntry(written[4]), null);
-
-            // Immediate prune when custom maxBytes cap is passed on write
-            assert.equal(writeHealthCasEntry({ ...makeEntry(5), maxBytes: 500, maxEntries: 10 }), true);
-            assert.ok(collectCasFiles(casDir).length <= 2, "custom maxBytes cap must trigger immediate eviction");
-
-            // Fail-open when CAS dir is a regular file (ENOTDIR) or read-only
-            const blocker = join(tmp, "blocker-file");
-            writeFileSync(blocker, "nope", "utf8");
-            assert.equal(writeHealthCasEntry({ ...makeEntry(99), casDir: blocker }), false);
-            assert.equal(readHealthCasEntry({ ...makeEntry(99), casDir: blocker }), null);
-
-            if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
-                const roDir = join(tmp, "ro-cas");
-                mkdirSync(roDir, { mode: 0o500 });
-                try {
-                    assert.equal(writeHealthCasEntry({ ...makeEntry(98), casDir: roDir }), false);
-                } finally {
-                    chmodSync(roDir, 0o700);
-                }
-            }
         });
     });
 });

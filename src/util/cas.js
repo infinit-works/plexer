@@ -2,20 +2,19 @@
  * Shared private sharded Content-Addressed Store (CAS) primitives (`src/util/cas.js`).
  * Used by both AST extraction CAS (`src/graph/ast-cas.js`) and Health AST CAS (`src/health/health-cas.js`).
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { tryLstatSync, tryUnlinkSync } from "./fs.js";
 
 const IS_WIN32 = process.platform === "win32";
-const HEX_SHARD_RE = /^[0-9a-f]{2}$/i;
+const SHARDS = 256;
 const VALID_CAS_KEY_RE = /^[0-9a-f]{4,128}$/i;
-const DEFAULT_PRUNE_INTERVAL = 4096;
 const STALE_TMP_MS = 60 * 60 * 1000;
 const ensuredDirs = new Set();
 let tmpSeq = 0;
 
-export const isValidCasKey = (key) => typeof key === "string" && VALID_CAS_KEY_RE.test(key);
+const isValidCasKey = (key) => typeof key === "string" && VALID_CAS_KEY_RE.test(key);
 
 export function readShardedCasJson(dir, key) {
     if (!dir || !isValidCasKey(key)) return null;
@@ -24,56 +23,28 @@ export function readShardedCasJson(dir, key) {
     catch { return null; }
 }
 
-export function writeShardedCasJson(dir, key, payload, { maxBytes, maxEntries, defaultMaxBytes, defaultMaxEntries, pruneInterval = null, state, onPrune }) {
+export function writeShardedCasJson(dir, key, payload, limits) {
     if (!dir || !isValidCasKey(key)) return false;
-    const filePath = casEntryPath(dir, key);
-    const hasCustomCap = maxBytes !== defaultMaxBytes || maxEntries !== defaultMaxEntries;
-    if (!hasCustomCap && existsSync(filePath)) return true;
-    const shardDir = join(dir, key.slice(0, 2));
+    const filePath = casEntryPath(dir, key), shardDir = join(dir, key.slice(0, 2));
+    if (existsSync(filePath)) return true;
     const tmpPath = join(shardDir, `.${key}.${process.pid}.${++tmpSeq}.tmp`);
     try {
-        ensurePrivateCasDir(dir);
-        ensurePrivateCasDir(shardDir);
-        // Avoid rebasing entire ASTs when another worker has already stored this key.
-        const json = JSON.stringify(typeof payload === "function" ? payload() : payload);
-        if (Buffer.byteLength(json, "utf8") > maxBytes) return false;
-        try {
+        const json = JSON.stringify(payload());
+        if (Buffer.byteLength(json, "utf8") > limits.maxBytes) return false;
+        const write = () => {
+            ensurePrivateCasDir(dir);
+            ensurePrivateCasDir(shardDir);
             writeFileSync(tmpPath, json, { encoding: "utf8", mode: 0o600, flag: "wx" });
-        } catch (err) {
-            if (err?.code === "ENOENT") {
-                ensuredDirs.delete(dir);
-                ensuredDirs.delete(shardDir);
-                ensurePrivateCasDir(dir);
-                ensurePrivateCasDir(shardDir);
-                writeFileSync(tmpPath, json, { encoding: "utf8", mode: 0o600, flag: "wx" });
-            } else throw err;
+        };
+        try { write(); }
+        catch (error) {
+            if (error?.code !== "ENOENT") throw error;
+            for (const known of [dir, shardDir]) ensuredDirs.delete(known);
+            write();
         }
         renameSync(tmpPath, filePath);
-        const capSig = `${maxBytes}:${maxEntries}`;
-        const capTightened = hasCustomCap && state.lastCapSig !== capSig;
-        if (hasCustomCap) state.lastCapSig = capSig;
-        const interval = Number.isInteger(pruneInterval) && pruneInterval >= 1
-            ? pruneInterval
-            : (hasCustomCap ? Math.min(DEFAULT_PRUNE_INTERVAL, Math.max(16, Math.floor(maxEntries / 4) || 16)) : DEFAULT_PRUNE_INTERVAL);
-        if (capTightened && !pruneInterval) {
-            state.writesSincePrune = 0;
-            onPrune(dir, { maxBytes, maxEntries });
-        } else if (++state.writesSincePrune >= interval) {
-            state.writesSincePrune = 0;
-            if (hasCustomCap || pruneInterval) {
-                onPrune(dir, { maxBytes, maxEntries });
-            } else {
-                const timers = (state.pendingAsyncPrunes ??= new Map());
-                if (!timers.has(dir)) {
-                    const timer = setTimeout(() => {
-                        timers.delete(dir);
-                        onPrune(dir, { maxBytes, maxEntries });
-                    }, 50);
-                    if (typeof timer.unref === "function") timer.unref();
-                    timers.set(dir, timer);
-                }
-            }
-        }
+        // Keys are hashes, so this is one write in 16, also when each process writes only one entry.
+        if (key[2] === "0") pruneShard(shardDir, limits);
         return true;
     } catch {
         tryUnlinkSync(tmpPath);
@@ -147,51 +118,21 @@ export function transformObjectFields(obj, fieldNames, transformFn) {
     return out;
 }
 
-export function pruneShardedCasDir(dir, { maxBytes, maxEntries }) {
-    if (!dir) return { scanned: 0, evicted: 0, remainingBytes: 0, remainingEntries: 0 };
-    try {
-        if (!existsSync(dir)) return { scanned: 0, evicted: 0, remainingBytes: 0, remainingEntries: 0 };
-        const entries = [];
-        const now = Date.now();
-        let totalBytes = 0;
-        for (const shard of readdirSync(dir, { withFileTypes: true })) {
-            if (!shard.isDirectory() || !HEX_SHARD_RE.test(shard.name)) continue;
-            const shardDir = join(dir, shard.name);
-            let files;
-            try { files = readdirSync(shardDir); } catch { continue; }
-            for (const name of files) {
-                const fp = join(shardDir, name);
-                if (name.endsWith(".tmp")) {
-                    try {
-                        const st = lstatSync(fp);
-                        if (st.isFile() && now - st.mtimeMs > STALE_TMP_MS) tryUnlinkSync(fp);
-                    } catch { /* ignore vanished */ }
-                    continue;
-                }
-                if (!name.endsWith(".json")) continue;
-                try {
-                    const st = lstatSync(fp);
-                    if (!st.isFile()) continue;
-                    entries.push({ fp, size: st.size, mtimeMs: st.mtimeMs });
-                    totalBytes += st.size;
-                } catch { /* ignore vanished */ }
-            }
-        }
-        let evicted = 0;
-        if (totalBytes > maxBytes || entries.length > maxEntries) {
-            entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
-            let remainingEntries = entries.length;
-            for (const item of entries) {
-                if (totalBytes <= maxBytes && remainingEntries <= maxEntries) break;
-                tryUnlinkSync(item.fp);
-                totalBytes = Math.max(0, totalBytes - item.size);
-                remainingEntries--;
-                evicted++;
-            }
-            return { scanned: entries.length, evicted, remainingBytes: totalBytes, remainingEntries };
-        }
-        return { scanned: entries.length, evicted: 0, remainingBytes: totalBytes, remainingEntries: entries.length };
-    } catch {
-        return { scanned: 0, evicted: 0, remainingBytes: 0, remainingEntries: 0 };
+/** Deletes the oldest entries of a shard until the rest fits in its part of the limits. The newest one always stays. */
+function pruneShard(shardDir, { maxBytes, maxEntries }) {
+    const entries = [], now = Date.now();
+    let bytes = 0;
+    for (const name of readdirSync(shardDir)) {
+        const path = join(shardDir, name), stat = tryLstatSync(path);
+        if (name.endsWith(".tmp") && now - stat?.mtimeMs > STALE_TMP_MS) tryUnlinkSync(path);
+        if (!stat || !name.endsWith(".json")) continue;
+        entries.push({ path, size: stat.size, mtimeMs: stat.mtimeMs });
+        bytes += stat.size;
+    }
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    while (entries.length > 1 && (bytes > maxBytes / SHARDS || entries.length > maxEntries / SHARDS)) {
+        const { path, size } = entries.shift();
+        tryUnlinkSync(path);
+        bytes -= size;
     }
 }

@@ -1,12 +1,11 @@
 import test, { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, fork } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { once } from "node:events";
 import { buildGraph } from "../../src/index.js";
 import { ask } from "../../src/ask/ask.js";
 import { checkGraph } from "../../src/graph/check.js";
@@ -21,12 +20,13 @@ import { serializeGraph, writeGraphStreaming } from "../../src/storage/wiring-io
 import { awaitPendingRepoBuildForCli, maybeRecordDaemonCliFriction, READ_ONLY_REFRESH_AWAIT_MS, startDaemon } from "../../src/daemon/plexerd.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
 import { runCli } from "../../src/cli/cli-main.js";
-import { emptyExtractCache, extractSourceFiles, loadExtractCacheFiles } from "../../src/graph/extract-cache.js";
+import { readExtraction } from "../../src/graph/extract-cache.js";
+import { extractSourceFiles } from "../../src/graph/extract-files.js";
 import { collectWorktreeGitDelta, detectGitWorktree, prepareWorktreeDeltaIndex, resolveWorktreeBase } from "../../src/storage/worktree.js";
 import { graphRevStamp } from "../../src/viz/serve.js";
 import * as canonicalSpans from "../../src/util/spans.js";
 import { detectCompactionReset } from "../../src/hooks/session.js";
-import { CAS_PATH_SENTINEL, computeAstCasKey, normalizeCasPayload, pruneAstCas, readAstCasEntry, rebaseCasPayload, writeAstCasEntry } from "../../src/graph/ast-cas.js";
+import { CAS_PATH_SENTINEL, normalizeCasPayload, rebaseCasPayload } from "../../src/graph/ast-cas.js";
 import { createWorkingCapsuleStore } from "../../src/daemon/working-capsule.js";
 import { clearReadSnapshots, computeGuardedReadDelta, recordReadSnapshot } from "../../src/ask/read-delta.js";
 import { formatReadSpans, readSpans } from "../../src/ask/read-spans.js";
@@ -657,9 +657,7 @@ test("Task 2b: new SQLite tables (ast_shingles, health_runs, health_findings, fr
 
         const store = openSqliteStore(outDir);
 
-        // Verify compressed raw_edges_json roundtrips via extract-cache
-        const loadedCache = loadExtractCacheFiles(outDir, ["src/math.js"], { rawEdgesOnly: true });
-        assert.ok(loadedCache.has("src/math.js"));
+        assert.ok(readExtraction(store, ["src/math.js"]).has("src/math.js"));
 
         // Canonical getRepoCounts accepts store, raw DatabaseSync, and outDir
         const fromStore = getRepoCounts(store);
@@ -1097,35 +1095,21 @@ async function withEnv(overrides, fn) {
     }
 }
 
-it("counts the same words for files that come from the deferred parse cache", async () => {
+it("counts the same words for files that another checkout extracted", async () => {
     await withTempDirAsync(async (dir) => {
-        const source = 'export function label() { return "cedar-orchard"; }\n';
-        const items = Array.from({ length: 65 }, (_, i) => ({
-            ...makeFileStat(dir, `label-${i}.ts`, source), lang: "typescript",
-        }));
-        const extract = async (stamps) => {
-            const worker = fork(new URL("../../src/graph/extract-worker.js", import.meta.url), [], {
-                execArgv: [], serialization: "advanced", timeout: 20000,
-                env: { ...process.env, PLEXER_AST_CAS_DIR: join(dir, "cas"), PLEXER_NO_AST_CAS: "0" },
-            });
-            try {
-                const exit = once(worker, "exit");
-                const reply = once(worker, "message");
-                worker.send({ items, countWords: true, ...stamps });
-                const [batch] = await Promise.race([reply, exit]);
-                worker.send({ shutdown: true });
-                assert.equal((await exit)[0], 0);
-                assert.ok(batch?.results?.length, batch?.fatal ?? "missing results");
-                return batch.results;
-            } finally {
-                if (worker.exitCode === null) worker.kill();
-            }
-        };
-        const [parsed] = await extract({ casWriteStamp: "deferred" });
-        assert.ok(["cedar", "orchard"].every((word) => parsed.words.terms.split("\n").includes(word)));
-        const [cached] = await extract({ casReadStamp: "deferred" });
-        assert.equal(cached.casHit, true);
-        assert.deepEqual(cached.words, parsed.words);
+        const source = 'export function label() { return "cedar-orchard"; }\n', cas = join(dir, "cas");
+        const files = Array.from({ length: 65 }, (_, i) => makeFileStat(dir, `label-${i}.ts`, `${source}// ${i}\n`));
+        await withEnv({ PLEXER_AST_CAS_DIR: cas, PLEXER_NO_AST_CAS: undefined, PLEXER_NO_WORKERS: undefined, PLEXER_WORKERS: "2" }, async () => {
+            const parsed = await extractSourceFiles(files, null, { countWords: true });
+            assert.equal(parsed.shared, 0);
+            assert.ok(["cedar", "orchard"].every((word) => parsed.words.get("label-0.ts").terms.split("\n").includes(word)));
+            // The workers store the results after they have answered.
+            for (let i = 0; i < 200 && (!existsSync(cas) || collectCasJsonFiles(cas).length < files.length); i++) await new Promise((done) => setTimeout(done, 50));
+            const shared = await extractSourceFiles(files, null, { countWords: true });
+            assert.equal(shared.shared, files.length);
+            assert.deepEqual(shared.words, parsed.words);
+            assert.deepEqual(shared.entries, parsed.entries);
+        });
     });
 });
 
@@ -1210,19 +1194,16 @@ describe("Pillar 3.1 — Bounded Private Global AST CAS", () => {
             let resFresh;
 
             await withEnv({ PLEXER_AST_CAS_DIR: casDir, PLEXER_NO_AST_CAS: undefined }, async () => {
-                resA = await extractSourceFiles(filesA, emptyExtractCache());
-                assert.equal(resA.parsed, 3);
-                assert.equal(resA.casHits, 0);
+                resA = await extractSourceFiles(filesA);
+                assert.equal(resA.shared, 0);
 
-                resB = await extractSourceFiles(filesB, emptyExtractCache());
-                assert.equal(resB.casHits, 3, "worktree B should hit CAS for all 3 files");
-                assert.equal(resB.parsed, 0, "worktree B should skip Tree-sitter parsing completely");
+                resB = await extractSourceFiles(filesB);
+                assert.equal(resB.shared, 3, "worktree B should hit CAS for all 3 files");
             });
 
             await withEnv({ PLEXER_AST_CAS_DIR: casDir, PLEXER_NO_AST_CAS: "1" }, async () => {
-                resFresh = await extractSourceFiles(filesFresh, emptyExtractCache());
-                assert.equal(resFresh.casHits, 0, "PLEXER_NO_AST_CAS=1 must disable CAS");
-                assert.equal(resFresh.parsed, 3);
+                resFresh = await extractSourceFiles(filesFresh);
+                assert.equal(resFresh.shared, 0, "PLEXER_NO_AST_CAS=1 must disable CAS");
             });
 
             assert.deepEqual(resB.nodes, resFresh.nodes, "CAS-hydrated nodes must be deep-equal to fresh Tree-sitter extraction");
@@ -1253,16 +1234,14 @@ describe("Pillar 3.1 — Bounded Private Global AST CAS", () => {
             let resMoved;
             let resFresh;
             await withEnv({ PLEXER_AST_CAS_DIR: casDir, PLEXER_NO_AST_CAS: undefined }, async () => {
-                const resA = await extractSourceFiles(filesA, emptyExtractCache());
-                assert.equal(resA.parsed, 1);
+                const resA = await extractSourceFiles(filesA);
 
-                resMoved = await extractSourceFiles(filesMoved, emptyExtractCache());
-                assert.equal(resMoved.casHits, 1, "moved path with identical bytes should hit CAS");
-                assert.equal(resMoved.parsed, 0);
+                resMoved = await extractSourceFiles(filesMoved);
+                assert.equal(resMoved.shared, 1, "moved path with identical bytes should hit CAS");
             });
 
             await withEnv({ PLEXER_AST_CAS_DIR: casDir, PLEXER_NO_AST_CAS: "1" }, async () => {
-                resFresh = await extractSourceFiles(filesFresh, emptyExtractCache());
+                resFresh = await extractSourceFiles(filesFresh);
             });
 
             assert.deepEqual(resMoved.nodes, resFresh.nodes, "rebased nodes across relPaths must be deep-equal to fresh parse");
@@ -1323,22 +1302,19 @@ describe("Pillar 3.1 — Bounded Private Global AST CAS", () => {
         });
     });
 
-    it("reuses deferred source reads when only one parser is available or the dirty subset is small", async () => {
+    it("shares what one process extracted, also for a single file", async () => {
         await withTempDirAsync(async (tmp) => {
             const files = Array.from({ length: 72 }, (_, i) => makeFileStat(join(tmp, "repo"), `src/part${i}.ts`, SAMPLE_TS));
             await withEnv({ PLEXER_AST_CAS_DIR: join(tmp, "cas"), PLEXER_NO_AST_CAS: undefined, PLEXER_NO_WORKERS: undefined, PLEXER_WORKERS: "1" }, async () => {
-                const first = await extractSourceFiles(files, emptyExtractCache());
-                const warm = await extractSourceFiles(files, emptyExtractCache());
-                assert.equal(warm.casHits, files.length);
-                assert.equal(warm.parsed, 0);
+                const first = await extractSourceFiles(files);
+                const warm = await extractSourceFiles(files);
+                assert.equal(warm.shared, files.length);
                 assert.deepEqual(warm.nodes, first.nodes);
-                const partial = { ...emptyExtractCache(), files: { ...warm.entries } };
-                delete partial.files[files.at(-1).rel];
-                const one = await extractSourceFiles(files, partial);
-                assert.equal(one.casHits, 1);
-                assert.equal(one.reused, files.length);
-                assert.equal(one.parsed, 0);
-                assert.deepEqual(one.rawEdges, warm.rawEdges);
+                const known = new Map(Object.entries(warm.entries).slice(1));
+                const one = await extractSourceFiles(files, known);
+                assert.equal(one.shared, 1);
+                assert.equal(one.clean.size, files.length - 1);
+                assert.deepEqual(one.entries, { [files[0].rel]: warm.entries[files[0].rel] });
             });
         });
     });
@@ -1351,84 +1327,21 @@ describe("Pillar 3.1 — Bounded Private Global AST CAS", () => {
             const files = [makeFileStat(repo, "src/order.ts", SAMPLE_TS)];
 
             await withEnv({ PLEXER_AST_CAS_DIR: casDir, PLEXER_NO_AST_CAS: undefined }, async () => {
-                const r1 = await extractSourceFiles(files, emptyExtractCache(), { casStamp: "stamp-v1" });
-                assert.equal(r1.parsed, 1);
-                assert.equal(r1.casHits, 0);
+                const r1 = await extractSourceFiles(files, undefined, { casStamp: "stamp-v1" });
+                assert.equal(r1.shared, 0);
 
-                const r2 = await extractSourceFiles(files, emptyExtractCache(), { casStamp: "stamp-v1" });
-                assert.equal(r2.casHits, 1);
-                assert.equal(r2.parsed, 0);
+                const r2 = await extractSourceFiles(files, undefined, { casStamp: "stamp-v1" });
+                assert.equal(r2.shared, 1);
 
-                const r3 = await extractSourceFiles(files, emptyExtractCache(), { casStamp: "stamp-v2" });
-                assert.equal(r3.casHits, 0, "bumped extractorStamp must invalidate CAS hit");
-                assert.equal(r3.parsed, 1);
+                const r3 = await extractSourceFiles(files, undefined, { casStamp: "stamp-v2" });
+                assert.equal(r3.shared, 0, "bumped extractorStamp must invalidate CAS hit");
             });
 
             await withEnv({ PLEXER_AST_CAS_DIR: noCasDir, PLEXER_NO_AST_CAS: "1" }, async () => {
-                const r = await extractSourceFiles(files, emptyExtractCache());
-                assert.equal(r.parsed, 1);
-                assert.equal(r.casHits, 0);
+                const r = await extractSourceFiles(files);
+                assert.equal(r.shared, 0);
                 assert.throws(() => statSync(noCasDir), "PLEXER_NO_AST_CAS=1 must not create CAS directory");
             });
-        });
-    });
-
-    it("enforces bounded LRU eviction cap by mtime and handles unwritable dirs gracefully", () => {
-        withTempDir((tmp) => {
-            const casDir = join(tmp, "cas-lru");
-            const makePayload = (i) => ({
-                stamp: "s1",
-                relPath: `src/f${i}.ts`,
-                hash: contentHash(`content-${i}`),
-                langKey: "depth:typescript",
-                nodes: [{ id: `src/f${i}.ts`, path: `src/f${i}.ts`, kind: "file", name: `f${i}.ts`, summary: "x".repeat(200) }],
-                rawEdges: [],
-                casDir,
-            });
-
-            // Write 5 entries with strictly increasing mtimes, then prune to maxEntries=3
-            const keys = [];
-            for (let i = 0; i < 5; i++) {
-                const p = makePayload(i);
-                assert.equal(writeAstCasEntry({ ...p, pruneInterval: 100 }), true);
-                const key = computeAstCasKey(p);
-                keys.push({ key, p });
-                const fp = join(casDir, key.slice(0, 2), `${key}.json`);
-                const t = new Date(Date.now() - (10 - i) * 10_000);
-                utimesSync(fp, t, t);
-            }
-
-            const stats = pruneAstCas(casDir, { maxEntries: 3 });
-            assert.equal(stats.evicted, 2);
-            assert.equal(stats.remainingEntries, 3);
-
-            // Oldest 2 (i=0,1) evicted; newest 3 (i=2,3,4) retained
-            assert.equal(readAstCasEntry(keys[0].p), null);
-            assert.equal(readAstCasEntry(keys[1].p), null);
-            assert.notEqual(readAstCasEntry(keys[2].p), null);
-            assert.notEqual(readAstCasEntry(keys[3].p), null);
-            assert.notEqual(readAstCasEntry(keys[4].p), null);
-
-            // Also verify automatic pruning on write with tight maxBytes cap
-            const ok = writeAstCasEntry({ ...makePayload(5), maxBytes: 500, maxEntries: 10 });
-            assert.equal(ok, true);
-            assert.ok(collectCasJsonFiles(casDir).length <= 2, "byte cap should evict older entries on write");
-
-            // Graceful skip when CAS dir is a regular file (ENOTDIR) or read-only
-            const badPath = join(tmp, "not-a-dir");
-            writeFileSync(badPath, "blocker", "utf8");
-            assert.equal(writeAstCasEntry({ ...makePayload(99), casDir: badPath }), false);
-            assert.equal(readAstCasEntry({ ...makePayload(99), casDir: badPath }), null);
-
-            if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
-                const roDir = join(tmp, "readonly-cas");
-                mkdirSync(roDir, { mode: 0o500 });
-                try {
-                    assert.equal(writeAstCasEntry({ ...makePayload(98), casDir: roDir }), false);
-                } finally {
-                    chmodSync(roDir, 0o700);
-                }
-            }
         });
     });
 });

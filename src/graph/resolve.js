@@ -1,8 +1,7 @@
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
-import { compareUtf16 } from "../storage/wiring-io.js";
 import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
-import { toPosixPath } from "../util/paths.js";
+import { compareUtf16, toPosixPath } from "../util/paths.js";
 import { resolveLuauEdges } from "./luau/resolve-edges.js";
 import { linkUses } from "./types/links.js";
 import {

@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { compareUtf16 } from "../../src/util/paths.js";
 import {
-    compareUtf16,
     detectDocsSites,
     detectSelfRepoSlugs,
     dirnameRel,

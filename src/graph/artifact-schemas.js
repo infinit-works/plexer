@@ -6,11 +6,11 @@
 import { posix } from "node:path";
 import { isCompoundIdentifierName } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
-import { isTestPath } from "../util/paths.js";
+import { compareUtf16, isTestPath } from "../util/paths.js";
 import { normalizeRouteLiteral, resolvePreferredOwners } from "./artifact-code-links.js";
 import { routeMethodKey } from "./contract-facts.js";
 import { parseLightweightYaml } from "./artifact-manifests.js";
-import { compareUtf16, findValueLine, recordLink } from "./artifact-shared.js";
+import { findValueLine, recordLink } from "./artifact-shared.js";
 
 const SCHEMA_CODE_EXT_RE = /\.(?:sql|prisma|graphql|gql|proto)$/i;
 const GRAPHQL_EXT_RE = /\.(?:graphql|gql)$/i;

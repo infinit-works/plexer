@@ -1,7 +1,6 @@
 import { posix } from "node:path";
-import { compareUtf16 } from "../../storage/wiring-io.js";
 import { ensureMapSet } from "../../util/id.js";
-import { pathUnderPrefix, toPosixPath } from "../../util/paths.js";
+import { compareUtf16, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
 
 const IMPORT_EXTS = [
     ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".d.ts",

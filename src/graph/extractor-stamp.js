@@ -18,8 +18,8 @@ export const EXTRACTOR_FILES = [
     ...["graph-store", "node-file", "scopes", "symbol-query"].map((f) => `context/${f}.js`),
     ...[
         "adapters", "artifact-code-links", "artifact-docs", "artifact-links", "artifact-manifests", "artifact-schemas", "artifact-shared",
-        "artifact-workflows", "ast-cas", "build", "cards", "communities", "container", "contract-facts", "extract", "extract-cache",
-        "extract-worker", "extractor-stamp", "fingerprint", "generic", "grammars", "languages", "manifest-mounts", "map", "parse-timeout", "resolve", "rewrites", "syntax-tree",
+        "artifact-workflows", "ast-cas", "build", "cards", "communities", "container", "contract-facts", "extract", "extract-any", "extract-cache",
+        "extract-files", "extract-worker", "extractor-stamp", "fingerprint", "generic", "grammars", "languages", "manifest-mounts", "map", "parse-timeout", "resolve", "rewrites", "syntax-tree",
         "scope-discovery", "seed", "source-files", "walk-config",
     ].map((f) => `graph/${f}.js`),
     ...["git-history", "sqlite-query", "sqlite-store", "wiring-io", "worktree"].map((f) => `storage/${f}.js`),
