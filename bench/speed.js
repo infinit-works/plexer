@@ -124,7 +124,7 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
     for (const s of state) if (s.tool.speed.after) exec(s, s.tool.speed.after);
     const out = {};
     for (const s of state) {
-        out[s.id] = { build: { ...summarize(s.build), mb: s.mb }, ask: summarize(s.ask), fresh: summarize(s.fresh), served: summarize(await served(s.tool, s.root, questions)), ...(s.tool.speed.hook ? { hook: summarize(hookRuns(s, file, lang, called, rounds * 4)) } : {}) };
+        out[s.id] = { build: { ...summarize(s.build), mb: s.mb }, ask: summarize(s.ask), fresh: summarize(s.fresh), served: summarize(await served(s.tool, s.root, questions)), ...(s.tool.speed.hook ? hookTimes(s, file, lang, called, rounds * 4) : {}) };
     }
     return out;
 }
@@ -143,13 +143,22 @@ function localCall({ definitions, refs, files, names, functions }, root) {
     throw new Error("no function to call");
 }
 
+function hookTimes(state, file, lang, called, count) {
+    const added = (text, n) => [text.slice(-60), text.slice(-60) + CALL[lang](called, 100 + n)];
+    const renamed = (text, n) => {
+        const now = `${called}${n}`, line = text.split("\n").find((one) => new RegExp(`(?:function|def|func|fn|const) (?:${called}|${called}\\d+)\\b`).test(one));
+        return [line, line.replace(new RegExp(`\\b${called}\\d*\\b`), now)];
+    };
+    return { hook: summarize(hookRuns(state, file, added, count)), rename: summarize(hookRuns(state, file, renamed, count)) };
+}
+
 /** Edits a file repeatedly and times the registered hook command, with the background service it starts by itself. */
-function hookRuns({ tool, root }, file, lang, called, count) {
+function hookRuns({ tool, root }, file, edit, count) {
     const path = join(root, file), env = { ...tool.env, ...tool.speed.serverEnv }, runs = [];
     for (let n = 0; n <= count; n++) {
-        const before = readFileSync(path, "utf8"), added = CALL[lang](called, 100 + n), tail = before.slice(-60);
-        writeFileSync(path, before + added);
-        const input = JSON.stringify({ session_id: `speed-${n}`, prompt_id: "p1", cwd: root, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: path, old_string: tail, new_string: tail + added }, tool_response: { filePath: path, oldString: tail, newString: tail + added, originalFile: before } });
+        const before = readFileSync(path, "utf8"), [oldString, newString] = edit(before, n);
+        writeFileSync(path, before.replace(oldString, () => newString));
+        const input = JSON.stringify({ session_id: `speed-${n}`, prompt_id: "p1", cwd: root, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: path, old_string: oldString, new_string: newString }, tool_response: { filePath: path, oldString, newString, originalFile: before } });
         const { ms } = timed(tool.speed.hook, { cwd: root, env, input });
         if (n) runs.push({ ms }); // the first call starts the service
     }
