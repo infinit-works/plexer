@@ -13,10 +13,9 @@ const KEEPS_OBJECT = /^(?:clone|dup|freeze|itself|tap)$/;
 const MAPS = /^(?:collect|collect_concat|each_with_object|filter_map|flat_map|map|sum|to_h)$/;
 /** Methods that put a value into a collection. */
 const ADDS = /^(?:add|append|prepend|push|unshift)$/;
-/** Methods of a collection that give none of its elements. */
-const COUNTS = ["count", "hash", "index", "inspect", "join", "keys", "length", "size", "to_s"];
+/** Methods and operators that give nothing of what a collection holds. */
+const NO_ELEMENTS = "count hash index inspect join keys length size to_s == === != =~ !~ < <= > >= <=>".split(" ");
 const SENDS = /^(?:method|instance_method|__send__|public_send|send)$/;
-const COMPARISON = /^(?:[=!]=|===|[<>]=?|=~|!~|<=>)$/;
 const CLASS_NAME = /(?:^|::)[A-Z]\w*[a-z]\w*$/;
 const isConstant = (name) => /^[A-Z]/.test(name);
 const isMethod = (node) => node.type === "method" || node.type === "singleton_method";
@@ -267,7 +266,7 @@ export const ruby = {
     visibleSpaces: (space) => [space],
     isVisible: (from, to) => isTestPath(from) || !isTestPath(to),
     hasParts: true,
-    outsideMembers: Object.fromEntries(COUNTS.map((name) => [name, () => ({ isOutside: true })])),
+    outsideMembers: Object.fromEntries(NO_ELEMENTS.map((name) => [name, () => ({ isOutside: true })])),
     openTypes: new Set(CORE.split(" ")),
     implicitSelf: isConstant,
 
@@ -366,7 +365,7 @@ export const ruby = {
             const operator = field(node, "operator").text, left = t.of(field(node, "left")), right = t.of(field(node, "right"));
             if (/^(?:\|\||or)$/.test(operator)) return t.any([left, right]);
             if (/^(?:&&|and)$/.test(operator)) return right;
-            return COMPARISON.test(operator) ? t.literal() : t.call(t.get(left, operator));
+            return t.call(t.get(left, operator));
         },
         case: (node, t) => t.any(node.namedChildren.filter((child) => child.type === "when" || child.type === "else").map((branch) => t.of(branch.type === "when" ? field(branch, "body") : branch))),
     }))),
