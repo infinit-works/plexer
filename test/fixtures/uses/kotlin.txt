@@ -599,6 +599,7 @@ class Meter {
 }
 class Tick { fun show() {} }
 fun read(meter: Meter, name: String) = meter.ticks().show()  // -> Meter, Meter.ticks~2, Tick.show
+fun Meter.shown(ticks: Long) = ticks().show()  // -> Meter, Meter.ticks~2, Tick.show
 fun name() = Tick()  // -> Tick
 fun named(name: String) = name().show()  // -> Tick.show, src/app/Names.kt#name
 -- src/app/Generic.kt --

@@ -452,7 +452,9 @@ class Collector extends Terms {
 
     /** What the call of a local variable means if its value can't be called, where functions have names of their own. */
     outer(name, binding, position, call) {
-        return call && this.language.callMember && this.isLocal(binding) ? this.named(name, binding.scope.parent, position, false, call) : null;
+        if (!call || !this.language.callMember || !this.isLocal(binding)) return null;
+        const { scope } = binding, own = this.implicit(name, scope, { scope: scope.parent }, position), outside = this.named(name, scope.parent, position, false, call);
+        return this.first([...own, outside], { count: this.language.argumentsOf(call).length });
     }
 
     isLocal(binding) { return Boolean(binding) && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias; }
