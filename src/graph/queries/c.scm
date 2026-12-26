@@ -8,11 +8,6 @@
 
 (function_declarator declarator: (identifier) @name) @definition.function
 
-(type_definition declarator: (type_identifier) @name) @definition.type
-
-(type_definition
-  declarator: (function_declarator
-    declarator: (parenthesized_declarator
-      (pointer_declarator declarator: (type_identifier) @name)))) @definition.type
+(type_definition declarator: (_) @name) @definition.type
 
 (enum_specifier name: (type_identifier) @name body: (_)) @definition.type

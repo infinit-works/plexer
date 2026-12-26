@@ -214,19 +214,23 @@ class Repository {
         return found ?? (file.language.headers ? this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)) ?? outside(name) : null);
     }
 
-    /** Whether a file includes another one, directly or through others. */
-    includes(file, path) {
+    /** The files that a file includes, directly or through others, and the names of headers from outside. */
+    includesOf(file) {
         if (!file.included) {
-            file.included = new Set([file.path]);
-            for (const from of file.included) {
+            const paths = new Set([file.path]), outside = new Set();
+            for (const from of paths) {
                 for (const specifier of this.file(from).includes ?? []) {
-                    const target = this.target(this.file(from), specifier);
-                    if (target) file.included.add(target.path);
+                    const name = specifier.slice(1, -1).trim(), target = this.target(this.file(from), name);
+                    if (target) paths.add(target.path);
+                    else if (specifier.startsWith("<")) outside.add(posix.basename(name, posix.extname(name)));
                 }
             }
+            file.included = { paths, outside };
         }
-        return file.included.has(path);
+        return file.included;
     }
+
+    includes(file, path) { return this.includesOf(file).paths.has(path); }
 
     /** What a name means in a file with includes: a definition that the file sees, or the one that a declaration it sees stands for. */
     declared(evaluator, file, nodes, isType) {
@@ -249,9 +253,9 @@ class Repository {
         return new Set(found.map(({ path }) => path)).size === 1 ? { node: found[0], overloads: found, isInferred: true } : null;
     }
 
-    /** The same for a bare name. The names of the C library are single words. */
+    /** The same for a bare name. The names of the C library are single words, or start like their header: `pthread_create`. */
     unseenName(file, name, isType, spaces) {
-        if (!isType) return isCompoundIdentifierName(name) ? this.unseen(file, this.named(name).filter((node) => node.kind === "function")) : null;
+        if (!isType) return isCompoundIdentifierName(name) && !this.includesOf(file).outside.has(name.split("_")[0]) ? this.unseen(file, this.named(name).filter((node) => node.kind === "function")) : null;
         for (const space of spaces) {
             const found = this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)?.filter(isClass));
             if (found) return found;

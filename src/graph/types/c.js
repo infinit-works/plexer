@@ -1,4 +1,5 @@
 /** How C names, types and calls things. `cpp.js` adds the rest of C++. */
+import { hiddenMacros } from "../rewrites.js";
 import { field, named } from "./nodes.js";
 
 const LITERALS = { char_literal: "char", number_literal: "int", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
@@ -34,11 +35,8 @@ function definitionOf(node) {
     return node;
 }
 
-/** The declarator that gives a `typedef` its definition. The other names in it are only types. */
-const typedefIn = (node) => node.childrenForFieldName("declarator").find(({ type }) => type === "type_identifier" || type === "function_declarator");
-
+/** The first name of a `typedef` is that of its definition. */
 function nameOf(node) {
-    if (node.type === "type_definition") return nameIn(typedefIn(node));
     if (/_specifier$/.test(node.type)) return field(node, "name") ?? (node.parent.type === "type_definition" ? nameOf(node.parent) : null);
     return nameIn(field(node, "declarator"));
 }
@@ -93,7 +91,7 @@ export const c = {
     scopes: {
         function_definition: "function", preproc_function_def: "function", declaration: (node) => (isFunction(node) ? "function" : null),
         ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, (node) => (hasBody(node) && nameOf(node) ? "class" : null)])),
-        type_definition: (node) => (!hasBody(field(node, "type")) && typedefIn(node) ? "class" : null),
+        type_definition: (node) => (!hasBody(field(node, "type")) ? "class" : null),
         ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
     },
     names: new Set(["identifier", "type_identifier"]),
@@ -109,12 +107,13 @@ export const c = {
     resultOf: (node) => field(node, "type"),
     argumentsOf: (call) => named(field(call, "arguments")),
     visibleSpaces: () => [""],
+    hidden: hiddenMacros,
     headers: /\.(?:h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i,
 
     declare: {
         preproc_include(node, declare) {
             const path = field(node, "path");
-            if (/^(?:string_literal|system_lib_string)$/.test(path?.type)) declare.includeFile(path.text.slice(1, -1).trim());
+            if (/^(?:string_literal|system_lib_string)$/.test(path?.type)) declare.includeFile(path.text);
         },
         preproc_def: declareMacro,
         preproc_function_def: declareMacro,

@@ -43,6 +43,7 @@ int use(struct bag *bag) {    // -> bag
     shut(bag->link);    // -> shut, shut~2
     copy_text("one", 3);    // -> copy_text~2, src/port.c#copy_text
     wire_test(0);    // -> src/wire.c#wire_test
+    pthread_mutex_lock(0);
     return PATH_MARK;    // -> PATH_MARK, PATH_MARK~2
 }
 int both(void) { return native_close(native_open("a")); }    // -> src/native_posix.c#native_close, src/native_posix.c#native_open, src/native_windows.c#native_close, src/native_windows.c#native_open
@@ -58,3 +59,28 @@ int native_close(int number) { return 0; }
 int native_open(const char *path) { return 2; }
 int native_close(int number) { return 0; }
 #endif
+-- src/words.c --
+#define LOCAL _Thread_local
+#define HOT __attribute__((hot))
+#define CHECKED(at) __attribute__((format(printf, at, 0)))
+#define HEAD "a"
+#define BODY "b"
+#define TAIL "c"
+static LOCAL char buffer[8];    // -> LOCAL
+HOT static void go(void) { buffer[0] = 1; }    // -> HOT
+static void print(const char *format, ...) CHECKED(1) {    // -> CHECKED
+    static LOCAL int count;    // -> LOCAL
+    go();    // -> go
+}
+static const char text[] = HEAD    // -> HEAD
+    BODY TAIL;    // -> BODY, TAIL
+-- src/names.c --
+#include <windows.h>
+typedef void *handle_t;
+typedef float row_t[4];
+typedef char *(*make_fn)(int);
+typedef BOOL(WINAPI *copy_fn)(DWORD, PSID, handle_t);    // -> handle_t
+typedef BOOL (WINAPI *open_fn)(PSID, BOOL);
+typedef struct { handle_t handle; row_t row; make_fn make; copy_fn copy; open_fn open; } api_t;    // -> copy_fn, handle_t, make_fn, open_fn, row_t
+typedef struct node { struct node *next; } *node_ptr;
+BOOL run(api_t *api, PSID one, struct node *node) { return api->copy(8, one, 0); }    // -> api_t, node

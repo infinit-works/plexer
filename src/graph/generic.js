@@ -12,6 +12,7 @@ import { extractLuau } from "./luau/extract-calls.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { rewrite } from "./rewrites.js";
 import { collectTypes, Definitions } from "./types/collect.js";
+import { nameIn } from "./types/c.js";
 import { calledName } from "./types/elixir.js";
 import { TYPE_LANGUAGES } from "./types/languages.js";
 import { field, named } from "./types/nodes.js";
@@ -132,7 +133,8 @@ const nodeOf = (captures, name) => captures.find((one) => one.name === name)?.no
 
 /** Defines what a match of the query names. */
 function defineMatch(captures, language, rel, define) {
-    const match = captures.find((one) => one.name.startsWith("definition.")), nameNode = nodeOf(captures, "name");
+    const match = captures.find((one) => one.name.startsWith("definition.")), name = nodeOf(captures, "name");
+    const nameNode = name?.fieldName === "declarator" && C_LANGS.has(language) ? nameIn(name) : name; // `row_t` in `typedef float row_t[4];`.
     if (!match || !nameNode) return;
     const { node } = match, kind = KIND[match.name.slice("definition.".length)], isFunction = kind === "function" || kind === "method";
     const role = C_LANGS.has(language) && isFunction ? classifyCCppFnNode(node) : "def";

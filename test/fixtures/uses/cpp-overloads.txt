@@ -10,7 +10,7 @@ struct Visitor {
   virtual bool visit(Call* node) { return visit(static_cast<Node*>(node)); }  // -> Call, Node, Visitor.visit
   virtual bool visit(Name* node) { return visit(static_cast<Node*>(node)); }  // -> Name, Node, Visitor.visit
 };
-class API Printer : public Visitor {  // -> Visitor, ? API
+class API Printer : public Visitor {  // -> API, Visitor
  public:
   bool visit(Call* node) override;  // -> Call
   void write(std::string_view text);
@@ -22,7 +22,7 @@ class API Printer : public Visitor {  // -> Visitor, ? API
 };
 -- tree.cpp --
 #include "tree.h"
-API bool Printer::visit(Call* node) {  // -> Call, ? API
+API bool Printer::visit(Call* node) {  // -> API, Call
   write('('); write("call"); write(std::to_string(node->line));  // -> tree.cpp#Printer.write, tree.cpp#Printer.write~2
   report(node->line, "wrong"); report(node->line, "%s %s", "a", "b");  // -> tree.cpp#Printer.report~2
   open()->write(')');  // -> tree.cpp#Printer.open~2, tree.cpp#Printer.write~2

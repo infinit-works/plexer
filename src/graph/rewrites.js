@@ -12,14 +12,18 @@ const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
 /**
  * `NOINLINE Lexeme next()`, `static _Thread_local state_t state` and `class API Lexer {` mislead the parser, which takes the
  * first word for a type. Spaces take its place, unless it is the type itself, as in `HANDLE file`. The parser also gives up
- * on a macro between the parameters and the body, as in `void print(char *format, ...) PRINTF_LIKE(1, 2) {`.
+ * on a macro between the parameters and the body, as in `void print(char *format, ...) PRINTF_LIKE(1, 2) {`, and in `(CALLBACK *run)(int)`.
  */
 const TYPE = String.raw`(?!const\b|volatile\b)[A-Za-z_]\w*(?:::\w+)*(?:<(?:[^<>;{}()]|<[^<>;{}()]*>)*>)?`;
 const BEFORE_TYPE = String.raw`\b(?:[A-Z][A-Z\d_]{2,}|_Thread_local|__[a-z]+(?:__)?)(?=\s+(?:(?:const|volatile)\s+)*${TYPE}(?:\s+const)?[\s*&]+[A-Za-z_~])`;
 const BEFORE_CLASS_NAME = String.raw`(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]{2,}(?=\s+\w+(?:\s+final)?(?:\s|\/\/.*)*[:{])`;
 const BEFORE_BODY = String.raw`(?<=\)\s*)[A-Z][A-Z\d_]{2,}\([^(){};]*\)(?=\s*\{)`;
+const BEFORE_POINTER = String.raw`(?<=\(\s*)[A-Z][A-Z\d_]{2,}(?=\s*\*\s*\w+\s*\)\s*\()`;
 export const NO_CODE = String.raw`^[ \t]*#(?:.*\\\r?\n)*.*|\/\*[^]*?\*\/|\/\/.*|"(?:\\[^]|[^"\\\n])*"`;
-const MACROS = [new RegExp(`${NO_CODE}|(${BEFORE_TYPE}|${BEFORE_CLASS_NAME}|${BEFORE_BODY})`, "gm"), (all, macro) => (macro ? blank(macro) : all)];
+const MACROS = [new RegExp(`${NO_CODE}|(${BEFORE_TYPE}|${BEFORE_CLASS_NAME}|${BEFORE_BODY}|${BEFORE_POINTER})`, "gm"), (all, macro) => (macro ? blank(macro) : all)];
+
+/** The macros that spaces take the place of: `{ index, name, isCall }`. The tree has no nodes for them. */
+export const hiddenMacros = (source) => [...source.matchAll(MACROS[0])].filter(([, macro]) => macro).map(({ index, 0: text }) => ({ index, name: /^\w+/.exec(text)[0], isCall: text.endsWith(")") }));
 
 /**
  * In C++, `FIELD(first, 0)` on a line of its own stands for members or a statement, and `Q_OBJECT` for something else. The parser
