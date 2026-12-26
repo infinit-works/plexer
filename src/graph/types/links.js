@@ -473,6 +473,12 @@ class Repository {
         return file ? { space: "", file } : OUTSIDE;
     }
 
+    /** The function that code in another language can call by this name, if there is only one. */
+    foreign({ path }, name) {
+        const found = this.named(name).filter((node) => node.kind === "function" && !node.declaration && !reachable(path, node.path));
+        return found.length === 1 ? { node: found[0] } : null;
+    }
+
     /**
      * The files that can run in one environment with a file, for a language whose `source("setup.R")` runs another file in
      * place: those that lead to it, and all that these run.

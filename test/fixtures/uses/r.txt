@@ -305,3 +305,14 @@ pad <- function(n, fill = " ") rep(fill, n)
 boxed <- function(text) indent(2, pad(3))    # -> R/pad.R#pad, indent
 -- tests/testthat/test-pad.R --
 test_that("pads", expect_length(pad(3), 3))    # -> R/pad.R#pad
+-- R/native.R --
+width <- function(x) .Call(shop_width, x)    # -> src/shop.c#shop_width
+height <- function(x) .External2("shop_height", x)    # -> shop_height
+depth <- function(x) .Call(`_shop_depth`, x)
+-- src/shop.h --
+SEXP shop_width(SEXP x);
+-- src/shop.c --
+#include "shop.h"
+SEXP shop_width(SEXP x) { return x; }
+SEXP shop_height(SEXP call, SEXP op, SEXP args, SEXP env) { return shop_width(args); }    // -> src/shop.c#shop_width
+SEXP height(SEXP x) { return x; }

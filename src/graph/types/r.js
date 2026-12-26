@@ -159,9 +159,16 @@ const CALLS = {
         const name = textOf(argument(node, "Class", 0));
         if (name) declare.use(field(node, "function"), (t) => classNamed(name, t));
     },
+    ...Object.fromEntries([".C", ".Call", ".External", ".External2"].map((name) => [name, callNative])),
     "do.call": (node, declare) => useNamed(argument(node, "what", 0), node, declare),
     "match.fun": (node, declare) => useNamed(argument(node, "FUN", 0), node, declare),
 };
+
+/** `.Call(shop_width, x)` and `.Call("shop_width", x)` run a function of the C or C++ code. */
+function callNative(node, declare) {
+    const name = argument(node, ".NAME", 0);
+    if (name?.type === "string" || name?.type === "identifier") declare.use(field(node, "function"), (t) => t.foreign(textOf(name) ?? name.text.replaceAll("`", "")));
+}
 
 function useNamed(name, call, declare) {
     if (name?.type === "string") declare.use(field(call, "function"), (t) => t.named(textOf(name), call.scope, call.startIndex, false, true));

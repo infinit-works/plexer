@@ -10,6 +10,7 @@
  *   ["above", of]               the same as "super" for a class that is not in this file
  *   ["methods", name, of]       the methods of a generic function, or the one for the class of the value `of`
  *   ["package", name]           a package of the repository, by the name in its manifest
+ *   ["foreign", name]           a function in another language: `.Call(shop_width, x)` in R
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
  *   ["literal", type, isConstant]   a value from outside the repository, such as a string. A constant can be of another type: `1` is a Long too.
  *   ["get", of, name]           a member
@@ -66,6 +67,7 @@ export class Terms {
     above(of) { return this.step("above", of); }
     methods(name, of) { return this.add(of === undefined ? ["methods", name] : ["methods", name, of]); }
     package(name) { return this.add(["package", name]); }
+    foreign(name) { return this.add(["foreign", name]); }
     literal(type, isConstant) { return this.add(type ? ["literal", type, ...(isConstant ? [1] : [])] : ["literal"]); }
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
