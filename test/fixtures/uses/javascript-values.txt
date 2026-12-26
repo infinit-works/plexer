@@ -92,3 +92,9 @@ function rules(o) {
 }
 class Rules { forEach() {} }
 function visit(o) { o.items.forEach(() => {}); }
+let shared = null;
+function first(o) {
+    if (o) { shared = new Plain(); return shared; }    // -> Plain
+    shared = null;
+}
+function last() { shared.zero(); }    // -> Plain.zero

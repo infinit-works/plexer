@@ -257,3 +257,12 @@ def again(all):
     for one in all:
         if one: last = Dog()    # -> Dog
         else: last.speak()    # -> Dog.speak
+
+Lazy = None
+def load(name):
+    global Lazy
+    if name == "Lazy":
+        from pets.zoo import Zoo as found
+        Lazy = Dog    # -> Dog
+        return Lazy    # -> Dog
+def later(): return Lazy().speak()    # -> Dog, Dog.speak

@@ -177,12 +177,12 @@ function reaching(last, all, position) {
     const found = [], given = new Map();
     for (const binding of all.slice(0, all.indexOf(last) + 1).slice(-MAX_VALUES).reverse()) {
         let isSure = true, isReached = true;
-        for (let { node } = binding; isReached && node && node.opens !== binding.scope; node = node.parent) {
+        for (let { node } = binding; node && node.opens !== binding.scope; node = node.parent) {
             if (!isBranch(node)) continue;
             if (isInside(position, node)) break;
             const { parent } = node, others = /^(?:elsif|if|unless)/.test(parent.type) ? parent.childrenForFieldName("alternative") : [], isOther = /^(?:elsif|if|switch|unless)/.test(parent.type) && isInside(position, parent);
-            // Another branch of the same `if` can only have run before in a loop, or when a function runs again.
-            isReached = !/^(?:raise|return|throw)/.test(node.namedChildren.at(-1)?.type) && (!isOther || binding.start > position || isLooped(parent, binding.scope));
+            // Another branch of one `if` only ran before in a loop or an earlier call. What follows a `return` is code outside the function.
+            isReached = node.opens?.kind === "function" || (isReached && !/^(?:raise|return|throw)/.test(node.namedChildren.at(-1)?.type) && (!isOther || binding.start > position || isLooped(parent, binding.scope)));
             if (isSure && isReached) given.set(parent, (given.get(parent) ?? new Set()).add(node));
             isSure &&= others.length > 0 && !/^el(?:if|se_if)/.test(others.at(-1).type) && given.get(parent)?.size > others.length;
         }
