@@ -295,7 +295,7 @@ class Repository {
      * outside type can be meant too: a `List` is an `Iterable`. That is null, for unknown.
      */
     extension(evaluator, receiver, name, file) {
-        const { name: type } = receiver, extended = type && this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
+        const { name: type } = receiver, extended = this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
         if (extended !== undefined) return extended;
         const all = receiver.isInstance === false ? [] : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside && !evaluator.isStatic(node)); // `string.Join` has no receiver.
         const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.choice.takesReceiver(one, receiver)) : [];
@@ -305,19 +305,22 @@ class Repository {
     }
 
     /**
-     * The same for `extension String { … }`, which can also add to what is outside, but for some type arguments only. Null means
-     * that the type can have an unknown parent with this member, as `UIButton` can after `extension UIView`.
+     * The same for `extension String { … }`, which can also add to what is outside, but for some type arguments only. A type can have
+     * an unknown parent with this member, as `UIButton` can after `extension UIView`. That is a guess if only one has it, and else null.
      */
     extended(evaluator, receiver, name, file) {
         const { name: type, args, isInstance } = receiver;
-        const known = file?.language.outsideTypes, parents = known && Object.hasOwn(known, type) ? known[type] : null, types = [type, ...parents ?? []];
+        const known = file?.language.extension && file.language.outsideTypes, parents = known && Object.hasOwn(known, type) ? known[type] : null, types = [type, ...parents ?? []];
         const found = new Map(), all = this.extensionsWith(evaluator, name);
-        for (const one of [...new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])].filter((one) => types.includes(one.type) && isFor(one, args))) {
+        const add = (one, more) => {
             const { node, owner } = (isInstance ?? true ? evaluator.definitionOf({ node: one.node, isInstance: true }, name) : null) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
-            if (node) found.set(node, { node, owner: { ...owner, ...(owner.node === one.node ? { args } : {}), isFor: receiver } });
-        }
+            if (node) found.set(node, { node, owner: { ...owner, ...(owner.node === one.node ? { args } : {}), isFor: receiver }, ...more });
+        };
+        for (const one of [...new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])].filter((one) => types.includes(one.type) && isFor(one, args))) add(one);
+        const isPossible = known && !parents && all.some((one) => one.type !== type && !Object.hasOwn(known, one.type));
+        if (!found.size && isPossible && all.length === 1) add(all[0], { isInferred: true });
         if (found.size) return found.get(file ? this.closest(file, [...found.keys()]) : [...found.keys()][0]) ?? null;
-        return known && !parents && all.some((one) => one.type !== type && !Object.hasOwn(known, one.type)) ? null : undefined;
+        return isPossible && type ? null : undefined;
     }
 
     /** The extensions that give parents to a type from outside. */
@@ -639,7 +642,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             const targets = !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
             // Of several overloads that fit, only one is called.
             const isUnclear = targets.length > 1 && (value.overloads || ((count !== undefined || file.language.hasExactArity) && !isClass(node)));
-            const confidence = value.isInferred || isUnclear ? "inferred" : "extracted";
+            const confidence = value.isInferred || value.receiver?.isInferred || isUnclear ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);

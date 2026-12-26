@@ -208,7 +208,7 @@ export class Evaluator {
 
     firstOf(values, count) {
         const fitting = values.filter((value) => value && !this.refuses(value, count));
-        return fitting.find((v) => !v.isOutside) ?? fitting.find((v) => v.name || v.from?.args?.some((arg) => arg && !arg.isOutside)) ?? fitting.find((v) => v.args) ?? fitting[0] ?? values.find((v) => v) ?? null;
+        return fitting.find((v) => !v.isOutside && !v.isInferred) ?? fitting.find((v) => !v.isOutside) ?? fitting.find((v) => v.name || v.from?.args?.some((arg) => arg && !arg.isOutside)) ?? fitting.find((v) => v.args) ?? fitting[0] ?? values.find((v) => v) ?? null;
     }
 
     otherwise(value, instead) { return value && (!value.isOutside || value.isDeclared) ? value : instead() ?? value; }
@@ -483,7 +483,8 @@ export class Evaluator {
     memberOutside(held, name, file) {
         const extension = this.index.extension(this, held, name, file);
         if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called: () => extension }; // `list.Count` is another member than `list.Count()`.
-        return extension || (extension === null ? (held.isPassedOn && this.memberOfArgs(held, name)) || null : this.definedOutside(held, name, file));
+        if (extension && !extension.isInferred) return extension;
+        return (held.isPassedOn && this.memberOfArgs(held, name)) || (extension === undefined ? this.definedOutside(held, name, file) : extension);
     }
 
     definedOutside(of, name, file) {
