@@ -328,6 +328,9 @@ class Repository {
     }
 }
 
+/** The term of a member without its type arguments: `user.find` in `user.find<Admin>()`. */
+const withoutTypes = (file, term) => (file.terms[term][0] === "with" ? withoutTypes(file, file.terms[term][1]) : file.terms[term]);
+
 /** `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
 export function linkUses(records, resolution, options, { emit, guess }) {
     const repository = new Repository(records, resolution, options), evaluator = new Evaluator(repository);
@@ -335,7 +338,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
     const subtypes = new Subtypes(repository, evaluator);
 
     /** The parents come first in `uses`, so a call of a parent such as `Base()` adds nothing to them. */
-    function link(value, { path, source, flags, line, name, parents }) {
+    function link(value, { path, source, flags, line, parents, file, term }) {
         const node = value?.isInstance ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
         const args = flags >> ARGUMENTS_SHIFT, count = args ? args - 1 : undefined;
         if (flags & (USE.EXTENDS | USE.IMPLEMENTS)) {
@@ -351,8 +354,9 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             if (!isCall || !(value.receiver?.isInstance || value.receiver?.isSelf) || value.receiver.isExact || value.receiver.skipsOwn) return;
             for (const { id } of subtypes.overrides(value, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (!value && isCall && flags & USE.MEMBER) {
-            const guessed = guess(name, path, source);
-            if (guessed) emit(source, guessed.id, "calls", "inferred", isType, line);
+            const [op, of, name] = withoutTypes(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null, isOpen = evaluator.isOpen(receiver);
+            const found = isOpen ? subtypes.overrides({ node: { name }, receiver }, count, path) : op === "get" ? [guess(name, path, source)] : [];
+            for (const target of found) if (target) emit(source, target.id, "calls", isOpen ? "interface_dispatch" : "inferred", isType, line);
         }
     }
 
@@ -362,7 +366,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
             for (let i = 0; i < uses.length; i += 3) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.valueOf(file, term);
-                for (const one of value?.anyOf ?? [(flags & USE.CALL && value?.called?.()) || value]) link(one, { path, source, flags, line, name: file.terms[term][2], parents });
+                for (const one of value?.anyOf ?? [(flags & USE.CALL && value?.called?.()) || value]) link(one, { path, source, flags, line, parents, file, term });
             }
         }
     }

@@ -246,7 +246,13 @@ export class Evaluator {
         if (found !== undefined) return found;
         if (held.before) return this.member(held.before, name);
         const outside = this.outsideParent(held);
-        return outside ? this.member(outside, name) : OUTSIDE;
+        return outside ? this.member(outside, name) : this.isOpen(held) ? null : OUTSIDE;
+    }
+
+    /** Whether a value can have members that only the subclasses of its type have, or the classes that take a trait. */
+    isOpen(value) {
+        if (!value?.node || !isClass(value.node)) return false;
+        return (value.isSelf && value.node.kind === "trait") || Boolean(this.index.file(value.node.path)?.language.isDynamic);
     }
 
     /** The first type from outside that a class builds on, as `List<User>` in `class Users : List<User>`. */
