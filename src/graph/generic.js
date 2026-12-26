@@ -181,7 +181,7 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
     const warning = failure.timeoutMs ? formatParseTimeoutWarning(rel, failure.timeoutMs) : failure.error ? `${rel}: ${failure.error}` : null;
     if (warning || !root) return { nodes, rawEdges: edges, ...(warning ? { warning } : {}) };
 
-    const types = TYPE_LANGUAGES[language], definitions = new Definitions(), defs = [], ids = new Set([rel]), starts = new Set();
+    const types = TYPE_LANGUAGES[language], definitions = new Definitions(rel), defs = [], ids = new Set([rel]), starts = new Set();
     const define = (name, kind, whole, owner, { declaration, nameNode } = {}) => {
         if (starts.has(whole.startIndex)) return;
         starts.add(whole.startIndex);

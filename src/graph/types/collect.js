@@ -780,14 +780,15 @@ class Collector extends Terms {
  * name.
  */
 export class Definitions {
-    constructor() {
+    constructor(path) {
+        this.path = path;
         this.byDeclaration = new Map();
         this.byName = new Map();
         this.suffixes = new Set();
     }
 
     add(id, node, name) {
-        const suffix = id.slice(id.indexOf("#") + 1);
+        const suffix = id.slice(this.path.length + 1);
         this.suffixes.add(suffix);
         if (!this.byDeclaration.has(node)) this.byDeclaration.set(node, suffix);
         if (name) this.byName.set(name, suffix);

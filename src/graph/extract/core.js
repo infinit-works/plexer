@@ -146,7 +146,7 @@ export function createDepthExtractor(specsByLang) {
                 ...(failure.error ? { warning: `${rel}: ${failure.error}` } : {}),
             };
         }
-        const definitions = new Definitions();
+        const definitions = new Definitions(rel);
         const importedSymbols = spec.collectImportedSymbols(root, lang, source);
         const nodes = [fileNode(rel, source, opts?.bodyHash)];
         const rawEdges = [];
