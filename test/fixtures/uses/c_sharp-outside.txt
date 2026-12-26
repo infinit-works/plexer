@@ -106,6 +106,13 @@ public class Orders
         _all.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.Sum(y => y.Total));    // -> Orders._all, Order.Id, Order.Total
         foreach (var g in _all.GroupBy(x => x.Id)) foreach (var o in g) o.Pay();    // -> Orders._all, Order.Id, Order.Pay
         _all.GroupBy(x => x.Id, x => x.Lines).First().First().Pay();    // -> Orders._all, Order.Id, Order.Lines
+        void Written(IEnumerable<IGrouping<string, Order>> all, IGrouping<Order, Line> lines)    // -> Line, Order
+        {
+            foreach (var g in all) g.First().Pay();    // -> Order.Pay
+            foreach (var line in lines) line.Remove();    // -> Line.Remove
+            lines.Where(line => line.Count > 1).ToList()[0].Remove();    // -> Line.Count, Line.Remove
+            lines.Key.Pay();    // -> Order.Pay
+        }
         new LinkedList<Order>().First.Value.Pay();    // -> Order, Order.Pay
     }
     public void Added(Order order, PropertyInfo prop)    // -> Order

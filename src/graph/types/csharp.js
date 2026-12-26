@@ -340,6 +340,7 @@ export const csharp = {
         generic_name(node, t) {
             const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type)), delegate = Object.hasOwn(DELEGATES, name.text) ? DELEGATES[name.text] : null;
             if (delegate) return t.otherwise(t.with(t.of(name), types), t.function(...delegate(types.map((type) => t.instance(type)), t)));
+            if (name.text === "IGrouping") return t.otherwise(t.with(t.of(name), types), t.extended(t.with(t.literal(), types.slice(1)), [["Key", () => t.instance(types[0])]]));
             return /^(?:Value)?Task$/.test(name.text) ? t.promise(types[0]) : t.with(t.of(name), types);
         },
         nullable_type: (node, t) => t.nullable(t.of(field(node, "type"))),
