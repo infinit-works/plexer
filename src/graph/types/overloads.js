@@ -40,6 +40,17 @@ export class Overloads {
         return best.filter((node) => !best.some((other) => size(other) < size(node) && (other.path === node.path || !isApart)));
     }
 
+    /** The members whose extensions are for these type arguments. A property comes from the extension that fits them best. */
+    fittingConditions(members, args) {
+        const { evaluator } = this, { language } = evaluator.facts(members[0]).file;
+        const fits = members.map((member) => {
+            const home = evaluator.homeType(member), conditions = home ? home.args : evaluator.conditions(evaluator.index.node(member.id.slice(0, member.id.lastIndexOf("."))));
+            return Math.min(...conditions?.map((type, i) => (type ? this.fit(type, args[i], language) : FIT.SAME)) ?? [FIT.UNKNOWN]);
+        });
+        const most = Math.max(...fits);
+        return members.filter((member, i) => fits[i] === most || (fits[i] > FIT.OTHER && FUNCTION_KINDS.has(member.kind)));
+    }
+
     /** Whether a function takes these arguments. Its default values can be at another definition of it. */
     accepts(node, count, given) {
         const takes = (one) => this.takes(this.evaluator.facts(one), count, given);

@@ -58,6 +58,7 @@
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
  *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether also of the classes around that
+ *   hidesByKind      whether a method hides the methods of a parent with its name, but no property
  *   callsOnlyMethods whether a call of a bare name never means a variable
  *   isInner          (class node) → whether its code has an instance of the class around it. With this, the header of a class
  *                    and a class inside it see its companion and nested types.
@@ -678,7 +679,8 @@ class Collector extends Terms {
      */
     nameFacts(scope, set, of, functions) {
         const suffix = scope.suffix ?? "", space = scope.kind === "namespace" && scope.namespace ? `${scope.namespace}.` : "";
-        for (const [name, all] of scope.names) {
+        // Members can share a name, as a static one and one of the instances in Swift.
+        for (const [name, all] of [...scope.names].flatMap(([name, all]) => [...Map.groupBy(all, (b) => b.suffix).values()].map((some) => [name, some]))) {
             const bindings = all.filter((b) => !b.isNarrowed), binding = bindings.findLast((b) => b.isTyped || b.isAlias) ?? bindings.at(-1);
             if (!binding || binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
             if (binding.isDefinition) continue;

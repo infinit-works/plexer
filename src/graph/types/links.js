@@ -16,8 +16,7 @@ const outside = (name) => ({ isOutside: true, name });
 
 /** Whether an extension of an outside type is for one with these type arguments, as far as known. */
 function isFor(extension, args) {
-    const [asked, given] = [extension.args, args].map((all) => all?.at(-1)?.node);
-    return !asked || !given || asked === given;
+    return !extension.args?.some((asked, i) => asked?.node && args?.[i]?.node && asked.node !== args[i].node);
 }
 
 /** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. */
@@ -292,12 +291,13 @@ class Repository {
      * The same for `extension String { … }`, which can also add to what is outside, but for some type arguments only. Null means
      * that the type can have an unknown parent with this member, as `UIButton` can after `extension UIView`.
      */
-    extended(evaluator, { name: type, args }, name, file) {
+    extended(evaluator, receiver, name, file) {
+        const { name: type, args, isInstance } = receiver;
         const known = file?.language.outsideTypes, parents = known && Object.hasOwn(known, type) ? known[type] : null, types = [type, ...parents ?? []];
         const found = new Map(), all = this.extensionsWith(evaluator, name);
         for (const one of [...new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])].filter((one) => types.includes(one.type) && isFor(one, args))) {
-            const { node, owner } = evaluator.definitionOf({ node: one.node, isInstance: true }, name) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
-            if (node) found.set(node, { node, owner });
+            const { node, owner } = (isInstance ?? true ? evaluator.definitionOf({ node: one.node, isInstance: true }, name) : null) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
+            if (node) found.set(node, { node, owner: { ...owner, ...(owner.node === one.node ? { args } : {}), isFor: receiver } });
         }
         if (found.size) return found.get(file ? this.closest(file, [...found.keys()]) : [...found.keys()][0]) ?? null;
         return known && !parents && all.some((one) => one.type !== type && !Object.hasOwn(known, one.type)) ? null : undefined;

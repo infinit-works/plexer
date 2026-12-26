@@ -21,6 +21,8 @@ const LITERAL_PARENTS = {
     ExpressibleByStringLiteral: ["String"], ExpressibleByStringInterpolation: ["String"], ExpressibleByIntegerLiteral: ["Int"], ExpressibleByFloatLiteral: ["Double", "Int"],
     ExpressibleByBooleanLiteral: ["Bool"], ExpressibleByArrayLiteral: ["Array"], OptionSet: ["Array"], ExpressibleByDictionaryLiteral: ["Dictionary"],
 };
+/** The names that an extension has for the type arguments of these types. */
+const OUTSIDE_PARAMETERS = { ...Object.fromEntries(["Array", "Set", "Collection", "Sequence"].map((name) => [name, ["Element"]])), Dictionary: ["Key", "Value"], Result: ["Success", "Failure"] };
 const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });
 const each = (names, result) => Object.fromEntries(names.map((name) => [name, result]));
 const elementOf = ({ args }) => (args?.length === 1 ? args[0] : null);
@@ -31,6 +33,7 @@ const OUTSIDE_MEMBERS = {
     ...each(["description", "debugDescription", "joined", "uppercased", "lowercased"], () => outside("String")),
     ...each(["filter", "sorted", "reversed", "shuffled", "prefix", "suffix", "dropFirst", "dropLast"], (list) => ({ ...list, isPassedOn: false })),
     ...each(["first", "last", "min", "max", "randomElement", "popLast", "removeFirst", "removeLast"], elementOf),
+    ...each(["current", "default", "main", "shared", "standard"], ({ name }) => (name ? outside(name) : null)),
     enumerated: (list) => elementOf(list) && outside("Array", { tuple: [null, elementOf(list)] }),
     values: ({ args }) => (args?.length === 2 ? outside("Array", args[1]) : null),
     keys: ({ args }) => (args?.length === 2 ? outside("Array", args[0]) : null),
@@ -223,13 +226,18 @@ function memberwise(body, t) {
     return t.function(names.map((name) => t.type(name)), null, { labels: names.map((name) => name.text) });
 }
 
-const bounds = (node, name, t) => {
-    const constraints = named(child(node, "type_constraints")).flatMap((one) => one.namedChildren).filter((one) => field(one, "constrained_type")?.text === name);
-    return constraints.map((one) => t.of(typeOf(one)));
-};
+/** The conditions after `where`. */
+const constrained = (node) => named(child(node, "type_constraints")).flatMap((one) => one.namedChildren).filter((one) => field(one, "constrained_type"));
+const bounds = (node, name, t) => constrained(node).filter((one) => field(one, "constrained_type").text === name).map((one) => t.of(typeOf(one)));
+
+/** The type arguments that an extension has names for: all those of a type from outside, or the ones in its conditions. */
+const parametersOf = (node) => OUTSIDE_PARAMETERS[field(node, "name").text] ?? [...new Set(constrained(node).map((one) => field(one, "constrained_type").text))];
 
 /** `[T]` for an extension with `where Element == T`. */
-const extended = (node, t) => t.with(t.of(field(node, "name")), bounds(node, "Element", t).filter((term) => term != null));
+function extended(node, t) {
+    const types = parametersOf(node).map((name) => t.any(bounds(node, name, t))), of = t.of(field(node, "name"));
+    return types.some((term) => term != null) ? t.with(of, types) : of;
+}
 
 /** `$path` gives a binding for the property `path`. */
 const isProjected = (name) => /^\$\D/.test(name);
@@ -273,6 +281,7 @@ export const swift = {
     visibleSpaces: (module) => [module],
     spacesOf: modulesOf,
     implicitSelf: true,
+    hidesByKind: true,
     hasNamedConstructors: true,
     extension: "module",
     indexer: "subscript",
@@ -290,6 +299,7 @@ export const swift = {
             const is = (keyword) => node.children.some(({ type }) => type === keyword);
             if (isExtension(node)) {
                 for (const name of field(node, "name").namedChildren) if (name.type === "type_identifier") declare.reopen(name);
+                for (const name of parametersOf(node)) declare.typeParameter({ text: name, startIndex: 0 }, (t) => t.any(bounds(node, name, t)));
                 declare.alias((t) => extended(node, t));
             }
             if (is("struct")) declare.initializer((t) => memberwise(field(node, "body"), t));
@@ -320,7 +330,13 @@ export const swift = {
                 declare.field(name.text, (t) => (payload ? t.function(types.map((type) => t.type(type)), self(t), { labels }) : self(t)));
             });
         },
-        subscript_declaration: (node, declare) => { const { scope } = declare; declare.field("subscript", (t) => t.signature(scope)); },
+        subscript_declaration(node, declare) {
+            const { scope } = declare, [label] = named(child(node, "parameter"));
+            declare.field("subscript", (t) => t.signature(scope));
+            // With `subscript(dynamicMember: KeyPath<Item, …>)`, the type also has the members of an `Item`.
+            const path = label?.text === "dynamicMember" ? child(child(node, "parameter").namedChildren.at(-1), "type_arguments") : null;
+            if (path) declare.parent(node, (t) => t.of(path.namedChildren[0]), null);
+        },
         property_declaration: variables,
         protocol_property_declaration: (node, declare) => declare.variable(field(field(node, "name"), "bound_identifier"), (t) => t.type(typeOf(child(node, "type_annotation"))), { isTyped: true }),
         parameter(node, declare) {
@@ -344,7 +360,7 @@ export const swift = {
         },
         call_suffix: (node, declare) => { for (const label of node.namedChildren) if (label.type === "simple_identifier") declare.label(label); },
         tuple_expression: (node, declare) => { for (const label of node.namedChildren) if (label.fieldName === "name") declare.label(label); },
-        tuple_type_item: (node, declare) => { if (node.namedChildren.length > 1) declare.label(node.namedChildren[0]); },
+        tuple_type_item: (node, declare) => { for (const label of node.namedChildren) if (label.type === "simple_identifier") declare.label(label); },
         if_statement: conditions,
         guard_statement: conditions,
         while_statement: conditions,
