@@ -14,6 +14,11 @@ const isComponent = (path) => Boolean(containerLangOf(path));
 
 const outside = (name) => ({ isOutside: true, name });
 
+/** Whether an extension of an outside type is for one with these type arguments, as far as known. */
+function isFor(extension, args) {
+    return !extension.args?.some((asked, i) => asked?.node && args?.[i]?.node && asked.node !== args[i].node);
+}
+
 /** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. Several can be for one platform each. */
 function closestTo({ path }, nodes) {
     const stem = (of) => posix.basename(of, posix.extname(of)), shared = (of) => { let i = 0; while (path[i] === of[i]) i++; return path.lastIndexOf("/", i); };
@@ -303,17 +308,20 @@ class Repository {
      * The same for `extension String { … }`, which can also add to what is outside, but for some type arguments only. Null means
      * that the type can have an unknown parent with this member, as `UIButton` can after `extension UIView`.
      */
-    extended(evaluator, { name: type, args }, name, file) {
+    extended(evaluator, receiver, name, file) {
+        const { name: type, args, isInstance } = receiver;
         const known = file?.language.outsideTypes, parents = known && Object.hasOwn(known, type) ? known[type] : null, types = [type, ...parents ?? []];
-        const differ = (one, other) => one?.node && other?.node && one.node !== other.node, found = new Map(), all = this.extensionsWith(evaluator, name);
-        for (const one of new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])) {
-            if (!types.includes(one.type) || differ(one.args?.at(-1), args?.at(-1))) continue;
-            const { node, owner } = evaluator.definitionOf({ node: one.node, isInstance: true }, name) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
-            if (node) found.set(node, { node, owner });
+        const found = new Map(), all = this.extensionsWith(evaluator, name);
+        for (const one of [...new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])].filter((one) => types.includes(one.type) && isFor(one, args))) {
+            const { node, owner } = (isInstance ?? true ? evaluator.definitionOf({ node: one.node, isInstance: true }, name) : null) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
+            if (node) found.set(node, { node, owner: { ...owner, ...(owner.node === one.node ? { args } : {}), isFor: receiver } });
         }
         if (found.size) return found.get(file ? this.closest(file, [...found.keys()]) : [...found.keys()][0]) ?? null;
         return known && !parents && all.some((one) => one.type !== type && !Object.hasOwn(known, one.type)) ? null : undefined;
     }
+
+    /** The extensions that give parents to a type from outside. */
+    conformances({ name, args }) { return (this.conforming.get(name) ?? []).filter((one) => isFor(one, args)); }
 
     /** The extensions of outside types that have a member with this name. */
     extensionsWith(evaluator, name) { return [...evaluator.withHome(name).keys()].map((node) => this.outsideExtensions.get(node)).filter(Boolean); }

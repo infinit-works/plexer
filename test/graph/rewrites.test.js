@@ -35,10 +35,11 @@ const CASES = {
 }
 `, ["App", "Writer", "Writer.Close", "Writer.Depth"], ["Writer.Close > Writer.Depth"]],
     "state.h": [`typedef struct State { int size; } State;
+typedef __attribute__((aligned(1))) State LooseState;
 APP_API State* state_new(int size);
 static APP_NOINLINE int state_size(const State* state) { return state->size; }
 int state_twice(const State* state) { return 2 * state_size(state); }
-`, ["State", "state_new", "state_size", "state_twice"], ["state_twice > state_size"]],
+`, ["LooseState", "State", "state_new", "state_size", "state_twice"], ["state_twice > state_size"]],
     "store.hpp": [`#define EACH(count) \\
     /* until { */ \\
     for (int i = 0; i < count; i++)

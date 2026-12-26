@@ -15,6 +15,7 @@ const IN_LIST = 1, AS_CONST = 1, WITHOUT_ARGS = 1, AS_NULLABLE = 5, AS_ANYTHING 
 /** Types that all others belong to. */
 const ANY = new Set(["Any", "Object", "object"]);
 
+const isFunction = (value) => Boolean(value.signature || (value.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind)));
 const isSame = (type, other) => (type.node ? type.node === other.node : Boolean(other.isOutside) && type.name === other.name);
 
 export class Overloads {
@@ -28,15 +29,27 @@ export class Overloads {
     fitting(nodes, { owner, given, typeCount }, count) {
         const { evaluator } = this, fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && this.accepts(node, count + this.receiverCount(node, owner), given) && this.acceptsTypes(node, typeCount));
         if (!fit.length) return undefined;
-        const { choosesByTypes, hasExactTypes, isConst } = evaluator.facts(fit[0]).file.language;
+        const { choosesByTypes, hasExactTypes, isConst, isVisible } = evaluator.facts(fit[0]).file.language;
         if (!choosesByTypes || (hasExactTypes ? !given : fit.length < 2)) return fit;
         const fits = fit.map((node) => (given ? this.fitOf(node, owner, given) : 0) + (isConst ? this.fitOfReceiver(node, owner) : 0));
-        const most = Math.max(...fits), best = fit.filter((_node, i) => fits[i] === most);
+        const most = Math.max(...fits), all = fit.filter((_node, i) => fits[i] === most), known = hasExactTypes ? all.filter((node) => this.tellsTypes(node, given)) : all;
+        const best = known.length ? known : all;
         if (hasExactTypes && most < (given.isSure ? FIT.SUBTYPE * count : 0)) return undefined;
         if (hasExactTypes && most <= FIT.UNKNOWN * count) return best;
-        // In a library for several platforms, only one of them can have the overload with fewer parameters.
-        const size = (node) => evaluator.facts(node).params?.length ?? 0;
-        return best.filter((node) => !best.some((other) => size(other) < size(node) && (other.path === node.path || !hasExactTypes)));
+        // In a library for several platforms, only one of them can have the overload with fewer parameters, if nothing tells what a file sees.
+        const size = (node) => evaluator.facts(node).params?.length ?? 0, isApart = hasExactTypes && !isVisible;
+        return best.filter((node) => !best.some((other) => size(other) < size(node) && (other.path === node.path || !isApart)));
+    }
+
+    /** The members whose extensions are for these type arguments. A property comes from the extension that fits them best. */
+    fittingConditions(members, args) {
+        const { evaluator } = this, { language } = evaluator.facts(members[0]).file;
+        const fits = members.map((member) => {
+            const home = evaluator.homeType(member), conditions = home ? home.args : evaluator.conditions(evaluator.index.node(member.id.slice(0, member.id.lastIndexOf("."))));
+            return Math.min(...conditions?.map((type, i) => (type ? this.fit(type, args[i], language) : FIT.SAME)) ?? [FIT.UNKNOWN]);
+        });
+        const most = Math.max(...fits);
+        return members.filter((member, i) => fits[i] === most || (fits[i] > FIT.OTHER && FUNCTION_KINDS.has(member.kind)));
     }
 
     /** Whether a function takes these arguments. Its default values can be at another definition of it. */
@@ -55,6 +68,13 @@ export class Overloads {
         const { file, typeParams = [], params = [] } = this.evaluator.facts(node);
         if (!file.language.countsTypes || count === null) return true;
         return count === undefined ? typeParams.every((name) => params.some((param) => this.mentions(this.evaluator.evaluate(file, param), name))) : typeParams.length === count;
+    }
+
+    /** Whether a call can know the type parameters of a function. It can't when only parameters without an argument have them. */
+    tellsTypes(node, given) {
+        const { file, typeParams = [], params = [], type, ...facts } = this.evaluator.facts(node), places = this.places({ ...facts, file, params }, given) ?? [];
+        const has = (term, name) => this.mentions(this.evaluator.evaluate(file, term), name);
+        return typeParams.every((name) => !params.some((param) => has(param, name)) || has(type, name) || places.some((i) => has(params[i], name)));
     }
 
     mentions(type, name, depth = 0) {
@@ -135,7 +155,7 @@ export class Overloads {
         // The labels can be those of another definition of the function.
         const pairs = (this.places({ ...facts, file, params }, given) ?? []).map((place, i) => {
             const rest = arity?.[2] ?? last, isRest = arity?.[1] === null && place >= rest && (rest === last || i < given.args.length - 1);
-            return { isRest, param: evaluator.evaluate(file, params[isRest ? rest : place]), value: evaluator.evaluate(given.file, given.args[i]) };
+            return { isRest, param: evaluator.substitute(evaluator.evaluate(file, params[isRest ? rest : place]), { owner }), value: evaluator.evaluate(given.file, given.args[i]) };
         });
         const fit = (param, value) => this.fit(param, value, file.language), inferred = new Map();
         /** A type parameter stands for the type of the argument that the others fit best, or for nothing known. */
@@ -166,6 +186,11 @@ export class Overloads {
         if (Boolean(type.isNullable) !== Boolean(given.isNullable) && !takesNull?.(type)) {
             return given.isNullable ? FIT.NONE : this.fit({ ...type, isNullable: false }, given, language, depth) - AS_NULLABLE;
         }
+        if (language.hasExactTypes && (type.signature || isFunction(value))) {
+            if (this.isNoFunction(type.signature ? value : type, language)) return FIT.NONE;
+            if (!given.signature) return FIT.UNKNOWN;
+        }
+        if (given.shorthand) return type.node && evaluator.memberOfClass({ ...type, isInstance: false }, given.shorthand) ? FIT.SAME : FIT.UNKNOWN;
         // A lambda only fits a function type, and one with as many parameters.
         const { params = [], least = params.length } = given.signature ?? {}, asked = params.length ? evaluator.signaturesOf(type)[0]?.params.length : null;
         if (params.length && (asked === undefined ? own(language.outsideTypes, type.name) : asked < least || asked > params.length)) return FIT.NONE;
@@ -176,6 +201,13 @@ export class Overloads {
         if (worst <= FIT.OTHER) return worst;
         const isLess = found.args && !type.args ? WITHOUT_ARGS : type.isConst && !type.isExact && !given.isConst ? AS_CONST : 0;
         return (steps ? nearer(steps) : FIT.SAME) - isLess;
+    }
+
+    /** Whether a value surely can't be called, also not through the one method of its type or as a type that it belongs to. */
+    isNoFunction(value, { outsideTypes }) {
+        const { evaluator } = this;
+        if (!(value.shorthand || value.node || own(outsideTypes, value.name)) || isFunction(value) || evaluator.onlyMethod(value)) return false;
+        return !evaluator.lineage(value).some((type) => evaluator.signaturesOf(type).length);
     }
 
     /** The types that a value of this one belongs to, the nearest first, and null for each one whose parents are not known. */

@@ -5,6 +5,7 @@ import { headerEndBeforeAssignOrBrace } from "./core.js";
 import * as H from "./lang-helpers.js";
 
 const TYPE_KINDS = new Set(["class", "struct", "enum", "interface", "module"]);
+const SUGAR = { array_type: "Array", dictionary_type: "Dictionary" };
 const KEYWORD_KINDS = { class: "class", actor: "class", struct: "struct", enum: "enum", extension: "module" };
 
 /** The backticks of a name such as `default` in `static let \`default\`` are no part of it. */
@@ -16,7 +17,7 @@ function describe(node, ctx) {
     switch (type) {
         case "class_declaration": {
             const keyword = node.children.find((child) => KEYWORD_KINDS[child.type])?.type;
-            return definition(keyword === "extension" ? H.lastChildText(name, "type_identifier") : name?.text, KEYWORD_KINDS[keyword] ?? "class", "class_body", "enum_class_body");
+            return definition(keyword === "extension" ? SUGAR[name?.type] ?? H.lastChildText(name, "type_identifier") : name?.text, KEYWORD_KINDS[keyword] ?? "class", "class_body", "enum_class_body");
         }
         case "protocol_declaration": return definition(name?.text, "interface", "protocol_body");
         case "typealias_declaration": return { name: name.text, kind: "type", headerEnd: headerEndBeforeAssignOrBrace(node), hashNode: node };

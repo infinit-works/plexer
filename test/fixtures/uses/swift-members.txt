@@ -1,0 +1,103 @@
+-- Shapes.swift --
+import Foundation
+
+struct Item { var name = ""; static let one = Item() }    // -> Item
+struct Fault: Error { var isFatal = true }
+struct Note { var text = "" }
+
+// A method does not hide a property with its name.
+class Base { var reply: Item? { nil }; func size() -> Item { .one } }    // -> Item, Item.one
+class Kid: Base {    // -> Base
+    var size: Note { Note() }    // -> Note
+    func reply(to queue: Int) -> Self { self }
+    func finish() -> String? { self.reply?.name }    // -> Base.reply, Item.name
+    func start() { reply(to: 1).finish() }    // -> Kid.finish, Kid.reply
+    func restart() { Kid().reply(to: 1).start() }    // -> Kid, Kid.reply, Kid.start
+    func last() { Last().reply(to: 1).end() }    // -> Kid.reply, Last, Last.end
+    func both() { print(size.text, size().name) }    // -> Base.size, Item.name, Kid.size, Note.text
+}
+class Last: Kid { func end() {} }    // -> Kid
+
+// What has no member of its own can have those of another type.
+@dynamicMemberLookup
+final class Capture<Value> {
+    var value: Value
+    init(_ value: Value) { self.value = value }    // -> Capture.value
+    subscript<Property>(dynamicMember path: KeyPath<Value, Property>) -> Property { value[keyPath: path] }    // -> Capture.value
+}
+struct Reply { var code = 0; var note: Note; var value = 1 }    // -> Note
+func captured(reply: Reply) {    // -> Reply
+    let captured = Capture<Reply>(reply)    // -> Capture, Reply
+    print(captured.code, captured.note.text)    // -> Note.text, Reply.code, Reply.note
+    print(captured.value.note)    // -> Capture.value, Reply.note
+}
+-- Outside.swift --
+import Foundation
+
+extension Result {
+    var success: Success? { nil }
+    var failure: Failure? { nil }
+    func value(or other: Success) -> Success { success ?? other }    // -> Result.success
+}
+extension Error { var asFault: Fault? { self as? Fault } }    // -> Fault
+extension Array { var middle: Element? { nil } }
+extension Dictionary { func anyValue() -> Value? { nil } }
+extension URLSessionConfiguration {
+    static var tag: Item { .one }    // -> Item, Item.one
+    var tag: Note { Note() }    // -> Note
+}
+func load() -> Result<Int, Error> { .success(1) }
+func number(_ result: Result<Int, Error>) -> Int? {
+    if case let .success(value) = result { return value }
+    switch result {
+    case .failure: return result.success    // -> Result.success
+    case .success(let value): return value
+    }
+}
+func tags(session: URLSession) { print(URLSessionConfiguration.tag.name, session.configuration.tag, URLSessionConfiguration.default.tag) }    // -> Item.name, URLSessionConfiguration.tag, URLSessionConfiguration.tag~2
+func parts(result: Result<Item, Fault>, other: Result<Item, any Error>) {    // -> Fault, Item
+    print(result.success?.name, result.failure?.isFatal)    // -> Fault.isFatal, Item.name, Result.failure, Result.success
+    print(other.failure?.asFault?.isFatal)    // -> Error.asFault, Fault.isFatal, Result.failure
+    print(result.value(or: .one).name)    // -> Item.name, Item.one, Result.value
+}
+func inside(items: [Item], byName: [String: Item]) {    // -> Item
+    print(items.middle?.name, byName.anyValue()?.name)    // -> Array.middle, Dictionary.anyValue, Item.name
+}
+-- Extensions.swift --
+struct Dog { var bark = 1 }
+struct Cat {}
+protocol Pet {}
+extension Cat: Pet {}    // -> Pet
+struct Wrapped<Value> { let base: Value }
+extension Wrapped { func unwrap() -> Value { base } }    // -> Wrapped.base
+extension Wrapped where Value == Dog { var names: Int { base.bark } }    // -> Dog, Dog.bark, Wrapped.base
+extension Wrapped where Value: Pet { var names: Item { .one } }    // -> Item, Item.one, Pet
+extension Wrapped where Value == [Dog] { var names: Note { Note() } }    // -> Dog, Note
+protocol Wrappable {}
+extension Wrappable { var own: Wrapped<Self> { Wrapped(base: self) } }    // -> Wrapped
+extension Wrappable { static var kind: Wrapped<Self>.Type { Wrapped<Self>.self } }    // -> Wrapped
+extension Wrapped where Value == Dog { static var first: Item { .one }; struct Part { let note: Note } }    // -> Dog, Item, Item.one, Note
+func kinds(part: Wrapped<Dog>.Part) { print(Dog.kind.first.name, part.note.text) }    // -> Dog, Item.name, Note.text, Wrappable.kind, Wrapped, Wrapped.Part, Wrapped.Part.note, Wrapped.first
+extension Dog: Wrappable {}    // -> Wrappable
+extension Array: Wrappable {}    // -> Wrappable
+func names(dog: Wrapped<Dog>, cat: Wrapped<Cat>, dogs: Wrapped<[Dog]>) {    // -> Cat, Dog, Wrapped
+    print(dog.names, dog.unwrap().bark)    // -> Dog.bark, Wrapped.names, Wrapped.unwrap
+    print(cat.names.name)    // -> Item.name, Wrapped.names~2
+    print(dogs.names.text)    // -> Note.text, Wrapped.names~3
+}
+func through(dog: Dog, dogs: [Dog]) { print(dog.own.names, dogs.own.names.text) }    // -> Dog, Note.text, Wrappable.own, Wrapped.names, Wrapped.names~3
+
+extension [Item] { func names() -> [String] { map { $0.name } } }    // -> Item, Item.name
+func list(items: [Item]) { print(items.names()) }    // -> Array.names, Item
+struct Bag: Sequence, ExpressibleByArrayLiteral {
+    init(arrayLiteral elements: Item...) {}    // -> Item
+    func makeIterator() -> IndexingIterator<[Item]> { fatalError() }    // -> Item
+    subscript(name: String) -> Note? { nil }    // -> Note
+}
+func text() -> Int? { Result { 1 }.success }    // -> Result.success
+func fault() -> Bool? { Result { try load().get() }.failure?.asFault?.isFatal }    // -> Error.asFault, Fault.isFatal, Result.failure, load
+func each(bag: Bag) {    // -> Bag
+    for item in bag { print(item.name) }    // -> ? Item.name
+    bag.forEach { print($0.name) }    // -> ? Item.name
+    print(bag["a"]?.text)    // -> Note.text
+}
