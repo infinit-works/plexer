@@ -163,12 +163,12 @@ function resetSchema(db) {
 }
 
 function ensureSchema(db) {
-    const hasTable = (name) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
-    const hasCol = (tbl, col) => Boolean(db.prepare(`SELECT 1 FROM pragma_table_info('${tbl}') WHERE name = ?`).get(col));
-    if (!hasTable("meta")) return resetSchema(db);
-    const ver = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get();
-    if (!ver || String(ver.value) !== String(SQLITE_SCHEMA_VERSION) || !hasCol("graph_edges", "sites_blob") || !hasCol("graph_edges", "confidence")) {
-        return resetSchema(db);
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get()) return resetSchema(db);
+    const version = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value;
+    if (version !== String(SQLITE_SCHEMA_VERSION)) {
+        resetSchema(db);
+        try { db.exec("VACUUM;"); } catch { /* Another process reads the file, so it keeps its size. */ }
+        return;
     }
     db.exec(WAVE1_ADDITIVE_TABLES_DDL);
     db.exec("CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));");

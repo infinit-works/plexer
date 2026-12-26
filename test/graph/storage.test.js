@@ -75,7 +75,8 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
                 `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);` +
                 `CREATE TABLE graph_edges (source TEXT NOT NULL, target TEXT NOT NULL, relation TEXT NOT NULL, confidence TEXT, weight REAL, data_json TEXT, PRIMARY KEY (source, target, relation));` +
                 `CREATE TABLE ask_embeddings (node_id TEXT PRIMARY KEY, vector BLOB NOT NULL);` +
-                `INSERT INTO meta VALUES ('schema_version', '${legacyVer}'), ('stale_key', 'old');`,
+                `INSERT INTO meta VALUES ('schema_version', '${legacyVer}'), ('stale_key', 'old');` +
+                `INSERT INTO ask_embeddings VALUES ('a', zeroblob(1000000));`,
             );
             rawDb.close();
 
@@ -88,6 +89,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
             const edgeCols = upgraded.db.prepare("PRAGMA table_info(graph_edges)").all().map((c) => c.name);
             assert.ok(edgeCols.includes("sites_blob"), "v4 graph_edges must include sites_blob");
             assert.equal(prepareStmt(upgraded, "SELECT name FROM sqlite_master WHERE name = 'ask_embeddings'").get(), undefined, "vectors of the removed semantic search must be dropped");
+            assert.ok(upgraded.db.prepare("PRAGMA page_count").get().page_count < 100, "the file gives back the space of the old tables");
         }
 
         // Verify full buildGraph auto-rebuilds a repo containing a legacy v3 index.sqlite without crashing
