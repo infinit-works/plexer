@@ -152,7 +152,7 @@ function declareClass(node, declare) {
     const { scope } = declare, extended = namesIn(child(node, "base_clause"));
     const traits = named(field(node, "body")).filter(({ type }) => type === "use_declaration").flatMap(namesIn);
     // A comment can tell what the values of a parent are: `@implements \IteratorAggregate<int, User>`.
-    const documented = tags(node.previousSibling, "(?:extends|implements|use)"), typeOf = (name) => documented.find(({ type }) => type.startsWith(`${name.text}<`));
+    const said = tags(node.previousSibling, "(?:extends|implements|use)"), typeOf = (name) => said.find(({ type }) => type.startsWith(`${name.text}<`));
     const declareParents = (names, relation) => { for (const name of names) declare.parent(name, (t) => (typeOf(name) ? documentedType(typeOf(name), t) : t.of(name)), relation); };
     declareParents(traits, USE.IMPLEMENTS);
     declareParents(extended, USE.EXTENDS);
@@ -174,7 +174,7 @@ function* tested(condition, holds) {
     const [left, type] = isCall ? instanceTest(condition) : [field(condition, "left"), field(condition, "right")];
     if (condition?.type === "parenthesized_expression") yield* tested(condition.namedChildren[0], holds);
     else if (condition?.type === "unary_op_expression" && condition.children[0].type === "!") yield* tested(field(condition, "argument"), !holds);
-    else if ((isCall || operator === "instanceof") && holds && type && /^(?:variable_name|member_access_expression)$/.test(left.type)) yield [left, type];
+    else if ((isCall || operator === "instanceof") && holds && type && /^(?:variable_name|(?:member_access|subscript)_expression)$/.test(left.type)) yield [left, type];
     else if ((holds ? /^(?:&&|and)$/ : /^(?:\|\||or)$/).test(operator)) for (const part of [left, type]) yield* tested(part, holds);
 }
 
@@ -214,13 +214,20 @@ function returnedValues(node) {
     return values;
 }
 
-const send = (node, t) => (!methodName(node) ? null : isReference(node) ? t.called(node) : t.call(t.called(node)));
-
-function property(node, t) {
-    const tested = t.lookup(node.text, node.scope, node.startIndex); // `$this->owner instanceof Admin`
-    if (tested) return t.bound(tested);
-    return methodName(node) ? t.get(t.of(field(node, "object")), `$${field(node, "name").text}`) : null;
+function send(node, t) {
+    const name = methodName(node)?.text, of = field(node, "scope") ?? field(node, "object");
+    if (name === "bindTo") return t.of(of); // The same closure, as from `Closure::bind($read, …)`.
+    if (/^\\?Closure$/.test(of.text) && /^(?:bind|fromCallable)$/.test(name)) return t.of(argumentsOf(node)[0]);
+    return !name ? null : isReference(node) ? t.called(node) : t.call(t.called(node));
 }
+
+/** The type that a test gives to more than a variable, as in `$this->owner instanceof Admin`. */
+function testedAt(node, t) {
+    const binding = t.lookup(node.text, node.scope, node.startIndex);
+    return binding && t.bound(binding);
+}
+
+const property = (node, t) => testedAt(node, t) ?? (methodName(node) ? t.get(t.of(field(node, "object")), `$${field(node, "name").text}`) : null);
 
 export const php = {
     scopes: {
@@ -364,7 +371,7 @@ export const php = {
         variadic_unpacking: (node, t) => t.item(inner(node, t)),
         subscript_expression(node, t) {
             const [of, index] = node.namedChildren;
-            return valueAt(t.of(of), index, t);
+            return testedAt(node, t) ?? valueAt(t.of(of), index, t);
         },
         argument: inner,
         by_ref: inner,

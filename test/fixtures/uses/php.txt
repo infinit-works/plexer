@@ -488,6 +488,14 @@ class Watch extends \PHPUnit\Framework\TestCase {
         $sink->write(1);
         $this->assertInstanceOf($other, $sink);
         $sink->write(1);
+        if (!$other['part'] instanceof Part) throw new \LogicException();    // -> Part
+        $other['part']->go();    // -> Part.go
+        $other['sink']->write(1);
+    }
+    public function bound(Shelf $shelf): void {    // -> Shelf
+        $read = \Closure::bind(static function (Shelf $shelf): Part { return $shelf->part; }, null, Shelf::class);    // -> Part, Shelf
+        $read($shelf)->go();    // -> Part.go, Watch.bound.{closure}
+        $read->bindTo(null, Shelf::class)($shelf)->go();    // -> Part.go, Shelf, Watch.bound.{closure}
     }
 }
 -- src/Shop/Fault.php --
