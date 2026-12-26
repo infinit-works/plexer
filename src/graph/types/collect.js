@@ -185,6 +185,18 @@ class Declare {
         this.scope.takesReceiver = isParameter;
     }
 
+    /** A full name of a definition, where its id does not say it. `t.global` finds the definition by this name. */
+    global(name, suffix) { if (suffix !== undefined) keep(this.collector.names, name, suffix); }
+
+    /** A definition that a call of the function `generic` reaches for a value of the class `of`. */
+    method(generic, suffix, of) { if (suffix !== undefined) this.collector.implementing.push({ generic, suffix, of }); }
+
+    /** The enclosing function calls one of its methods, which can be anywhere: `UseMethod("print")` in R. */
+    generic(name) {
+        const scope = this.scope.closest((s) => s.kind === "function" && s.suffix !== undefined);
+        if (scope) scope.generic = name;
+    }
+
     /** The use of a name that `terms` can't work out from its place in the tree, such as a key in a literal. */
     use(name, value) {
         this.collector.pending.push({ node: name, name, value, source: this.source, isType: false });
@@ -214,6 +226,8 @@ class Collector extends Terms {
         this.globalStars = [];
         this.shared = [];
         this.reopened = new Set();
+        this.names = {};
+        this.implementing = [];
         this.scopes = [];
         this.declare = new Declare(this);
     }
@@ -412,6 +426,7 @@ class Collector extends Terms {
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, scope.hasRest ? null : scope.params.length]);
             set(scope.suffix, "home", scope.home?.(this));
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
+            set(scope.suffix, "generic", scope.generic);
             set(scope.suffix, "typeParams", scope.typeParams);
             set(scope.suffix, "signature", this.of(this.language.declaredType?.(scope.node)));
         }
@@ -502,6 +517,16 @@ class Collector extends Terms {
         return Object.fromEntries(uses);
     }
 
+    /** The methods of each function, as pairs of a definition and its class. */
+    methodsByGeneric() {
+        const methods = {};
+        for (const { generic, suffix, of } of this.implementing) {
+            keep(methods, generic, []);
+            methods[generic].push([suffix, of(this)]);
+        }
+        return methods;
+    }
+
     /** The definitions of each namespace of the file. */
     namespaces() {
         const spaces = new Map();
@@ -539,12 +564,13 @@ export class Definitions {
 export function collectTypes(root, language, definitions, imports) {
     const collector = new Collector(language, definitions, imports);
     collector.visit(root, collector.open("module", null, ""), "", false);
-    const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses();
+    const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();
     for (const [, parent, line] of parents) (uses[""] ??= []).unshift(line, USE.IMPLEMENTS, parent);
     const [stars, globalStars, shared] = [collector.stars, collector.globalStars, collector.shared].map((values) => values.map((value) => value(collector)).filter((term) => term != null));
     return {
         ...(language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {}),
         terms: collector.list, defs, imports: Object.fromEntries(imports), uses,
         ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(globalStars.length ? { globalStars } : {}), ...(shared.length ? { shared } : {}),
+        ...(collector.implementing.length ? { methods } : {}), ...(Object.keys(collector.names).length ? { names: collector.names } : {}),
     };
 }

@@ -22,6 +22,7 @@ class Repository {
         this.spaces = new Set();
         this.byFullName = new Map();
         this.partsOf = new Map();
+        this.methodsOf = new Map();
         for (const record of records) {
             this.files.set(record.file, {
                 ...record.types, path: record.file, language: TYPE_LANGUAGES[record.lang],
@@ -29,10 +30,23 @@ class Repository {
             });
         }
         this.readNamespaces();
+        this.readSharedNames();
     }
 
+    readSharedNames() {
+        for (const file of this.files.values()) {
+            for (const [generic, methods] of Object.entries(file.methods ?? {})) {
+                for (const [suffix, of] of methods) pushMap(this.methodsOf, generic, { node: this.node(`${file.path}#${suffix}`), file, of });
+            }
+        }
+    }
+
+    /** The methods that a function has anywhere in the repository, as far as a file sees them. */
+    methods(file, generic) { return (this.methodsOf.get(generic) ?? []).filter(({ node }) => this.sees(file, node.path)); }
+
     readNamespaces() {
-        for (const { path, namespaces = {} } of this.files.values()) {
+        for (const { path, namespaces = {}, names = {} } of this.files.values()) {
+            for (const [name, suffix] of Object.entries(names)) pushMap(this.byFullName, name, this.node(`${path}#${suffix}`));
             for (const [space, suffixes] of Object.entries(namespaces)) {
                 for (let name = space; name; name = name.slice(0, Math.max(0, name.lastIndexOf(".")))) this.spaces.add(name);
                 for (const suffix of suffixes) {
@@ -55,6 +69,8 @@ class Repository {
 
     /** What a full name such as `com.acme.User` means in a file. */
     global(evaluator, file, path) {
+        const known = this.inSpace(file, "", path);
+        if (known) return known;
         const names = path.split(".");
         let at = names.length;
         while (at > 0 && !this.spaces.has(names.slice(0, at).join("."))) at--;
@@ -71,10 +87,12 @@ class Repository {
         return node ? { node: this.whole(node) } : this.spaces.has(path) ? { space: path, file } : null;
     }
 
+    /** Whether a file sees the names of another without an import. */
+    sees({ path: from, language: { isVisible } }, to) { return from === to || (reachable(from, to) && (!isVisible || isVisible(from, to, this))); }
+
     /** Of several definitions with one full name, that of the same file or else the nearest directory. */
     closest(file, nodes) {
-        const { isVisible } = file.language;
-        const seen = nodes.filter(({ path }) => path === file.path || (reachable(file.path, path) && (!isVisible || isVisible(file.path, path, this))));
+        const seen = nodes.filter(({ path }) => this.sees(file, path));
         if (seen.length < 2) return seen[0] ?? null;
         const shared = ({ path }) => { let i = 0; while (i < path.length && path[i] === file.path[i]) i++; return path === file.path ? Infinity : path.lastIndexOf("/", i); };
         return seen.reduce((best, node) => (shared(node) > shared(best) ? node : best));
@@ -140,7 +158,7 @@ class Repository {
             return near.length === 1 ? { node: near[0] } : found.length === 1 ? { node: found[0] } : null;
         }
         if (!isVisible) return null;
-        const node = this.named(name).find(({ id, path }) => path !== file.path && id === `${path}#${name}` && reachable(file.path, path) && isVisible(file.path, path));
+        const node = this.named(name).find(({ id, path }) => path !== file.path && id === `${path}#${name}` && reachable(file.path, path) && isVisible(file.path, path, this));
         return node ? { node } : null;
     }
 

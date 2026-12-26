@@ -90,6 +90,8 @@ export class Evaluator {
             case "global": return this.index.global(this, file, a);
             case "self": return { ...this.definition(file, a), isInstance: !b, isSelf: true };
             case "super": return { ...this.definition(file, a), isInstance: true, skipsOwn: true };
+            case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
+            case "methods": return b === undefined ? this.anyOf(this.index.methods(file, a).map(({ node }) => ({ node }))) : each(b, (value) => this.methodFor(this.index.methods(file, a), this.held(value)));
             case "param": return { param: a, bound: of(b) };
             case "literal": return a ? { isOutside: true, name: a } : OUTSIDE;
             case "get": return each(a, (value) => this.member(value, b));
@@ -306,6 +308,14 @@ export class Evaluator {
         return [...own, ...this.index.implemented(node)].flatMap((value) => value?.anyOf ?? [value]);
     }
 
+    /** Of the methods of a generic function, the one for the class of a value or for its nearest parent. */
+    methodFor(methods, type) {
+        const isFor = (home, of) => (of.isOutside ? home?.isOutside && home.name === of.name : home?.node === of.node);
+        const forClass = (of) => methods.find(({ file, of: term }) => isFor(this.evaluate(file, term), of));
+        const found = type?.isOutside ? type.name && forClass(type) : type?.node && isClass(type.node) ? this.inherited(type, forClass) : null;
+        return found ? { node: found.node } : null;
+    }
+
     /** The class of a method that is written outside its class. */
     home(method) {
         const type = this.homeType(method);
@@ -343,7 +353,8 @@ export class Evaluator {
 
     /** What a call or another use of a function or a member means: all definitions of it, or the overloads for `count` arguments. */
     overloads({ node, owner, receiver }, count) {
-        const all = receiver ? this.ownMembers(owner.node, node.name) : this.index.variants(node);
+        const all = receiver ? this.ownMembers(owner.node, node.name) : this.index.variants(node), facts = this.facts(node);
+        if (facts?.generic) return [node, ...this.index.methods(facts.file, facts.generic).map((method) => method.node)];
         if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all : [node];
         // In Java a field and a method can have the same name.
         if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : [node];
