@@ -52,7 +52,7 @@ const META_KEYS = ["configs", "docs", "artifacts"];
 const SCOPE_MARKER_FILENAMES = new Set([
     "package.json", "pnpm-workspace.yaml", "go.mod", "go.work", "pyproject.toml", "setup.py",
     "Cargo.toml", "composer.json", "pom.xml", "build.gradle", "build.gradle.kts",
-    "Package.swift", "pubspec.yaml", "foundry.toml", "remappings.txt", "build.zig",
+    "Package.swift", "pubspec.yaml", "foundry.toml", "remappings.txt", "build.zig", "DESCRIPTION",
 ]);
 const ROOT_DOT_RESOLVER_CONFIGS = [
     ".luaurc", ".jsconfig", ".gitignore", "tsconfig.json", "tsconfig.base.json", "tsconfig.app.json",

@@ -92,6 +92,7 @@ export class Evaluator {
             case "super": return { ...this.definition(file, a), isInstance: true, skipsOwn: true };
             case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
             case "methods": return b === undefined ? this.anyOf(this.index.methods(file, a).map(({ node }) => ({ node }))) : each(b, (value) => this.methodFor(this.index.methods(file, a), this.held(value)));
+            case "package": return this.index.package(a);
             case "param": return { param: a, bound: of(b) };
             case "literal": return a ? { isOutside: true, name: a } : OUTSIDE;
             case "get": return each(a, (value) => this.member(value, b));

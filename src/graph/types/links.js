@@ -207,6 +207,13 @@ class Repository {
         return null;
     }
 
+    /** A package of the repository, whose names are those that any of its files sees. */
+    package(name) {
+        const dir = this.options.packageDirs?.get(name);
+        const file = dir === undefined ? null : [...this.files.values()].find(({ path }) => path.startsWith(dir));
+        return file ? { space: "", file } : OUTSIDE;
+    }
+
     /** What a name stands for that its file does not define. */
     free(evaluator, file, name, isType, namespace) {
         if (file.language.visibleSpaces) {

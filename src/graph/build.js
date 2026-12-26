@@ -235,6 +235,10 @@ const ECOSYSTEM_MANIFEST_PARSERS = {
         const m = /^\s*name\s*:\s*([A-Za-z0-9_]+)\s*$/m.exec(raw);
         if (m) out.dartPackages.set(m[1], dirPrefix || ".");
     },
+    DESCRIPTION: (raw, dirPrefix, out) => {
+        const name = /^Package:\s*([\w.]+)/m.exec(raw)?.[1];
+        if (name) out.packageDirs.set(name, posix.join(dirPrefix, "R/"));
+    },
     "remappings.txt": (raw, dirPrefix, out) => {
         for (const line of raw.split(/\r?\n/)) {
             const eq = line.indexOf("=");
@@ -258,7 +262,7 @@ const ECOSYSTEM_MANIFEST_PARSERS = {
 const emptyEcoManifests = () => ({
     cargoCrates: new Map(), cargoCrateRoots: [], cargoCrateRootFiles: new Set(),
     composerPsr4: [], pythonRoots: [], swiftTargets: new Map(),
-    dartPackages: new Map(), foundryRemappings: [], cIncludeDirs: [],
+    dartPackages: new Map(), packageDirs: new Map(), foundryRemappings: [], cIncludeDirs: [],
 });
 
 function readEcosystemManifests(root, repoFiles) {

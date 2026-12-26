@@ -9,6 +9,7 @@
  *                               in the code; ["super", suffix] skips the class itself
  *   ["above", of]               the same as "super" for a class that is not in this file
  *   ["methods", name, of]       the methods of a generic function, or the one for the class of the value `of`
+ *   ["package", name]           a package of the repository, by the name in its manifest
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
  *   ["literal", type]           a value from outside the repository, such as a string
  *   ["get", of, name]           a member
@@ -50,6 +51,7 @@ export class Terms {
     param(name, bound = null) { return this.add(["param", name, bound]); }
     above(of) { return this.step("above", of); }
     methods(name, of) { return this.add(of === undefined ? ["methods", name] : ["methods", name, of]); }
+    package(name) { return this.add(["package", name]); }
     literal(type) { return this.add(type ? ["literal", type] : ["literal"]); }
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
