@@ -372,7 +372,7 @@ class Collector extends Terms {
         scope.isPart = Boolean(typeof language.hasParts === "function" ? language.hasParts(node) : language.hasParts && kind === "class");
         if (name) {
             this.declared.add(name);
-            if (language.names.has(name.type) && !(language.headers && outer.isSpace)) outer.bind(name.text, { start: language.definesInOrder ? node.endIndex : 0, isDefinition: true, isClass: kind === "class", suffix, scope: outer, value: (t) => (kind === "function" ? t.signature(scope) : null) });
+            if (language.names.has(name.type) && !(language.headers && outer.isSpace)) outer.bind(name.text, { start: language.definesInOrder ? node.endIndex : 0, isDefinition: true, isClass: kind === "class", block: language.sourceOf?.(node.parent) === node ? node.parent.parent : node.parent, suffix, scope: outer, value: (t) => (kind === "function" ? t.signature(scope) : null) });
             else if (outer.kind === "class") (outer.fieldNames ??= new Set()).add(name.text);
         }
         return scope;
@@ -483,7 +483,7 @@ class Collector extends Terms {
 
     /** What a name means at a place. `call` is the node that calls it, or true for a call whose arguments nobody can count. */
     named(name, scope, position, isType, call, isNarrowed) {
-        const binding = this.lookup(name, scope, position, { isCall: Boolean(call), isNarrowed }), value = this.meaning(name, binding, scope, isType, Boolean(call));
+        const binding = this.lookup(name, scope, position, { isCall: Boolean(call), isNarrowed }), value = this.meaning(name, binding, scope, isType, Boolean(call), position);
         if (!this.language.implicitSelf) return value;
         const count = call?.type ? this.language.argumentsOf?.(call).length : !call && this.language.readsNoFunctions ? NO_CALL : undefined;
         return this.first([...this.implicit(name, scope, binding, position, isType), value, this.outer(name, binding, position, call)], { count, isType });
@@ -498,11 +498,23 @@ class Collector extends Terms {
 
     isLocal(binding) { return Boolean(binding) && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias; }
 
-    meaning(name, binding, scope, isType, isCall) {
+    /**
+     * The functions that a name can mean at a place, where a variable belongs to its whole function. Each branch of an `if` can define
+     * one, and code in such a branch means its own. In one block, the last one counts.
+     */
+    versions(name, { names, node }, position) {
+        const all = names.get(name)?.filter((b) => b.isDefinition && !b.isClass && b.suffix !== undefined) ?? [];
+        const versions = [...new Map(all.map((b) => [b.block, b.suffix]))];
+        const around = versions.filter(([block]) => block !== node && block.parent !== node && block.startIndex <= position && position < block.endIndex);
+        return (around.length ? around.slice(-1) : versions).map(([, suffix]) => suffix);
+    }
+
+    meaning(name, binding, scope, isType, isCall, position) {
         // In Rust, a module and an imported function can have the same name.
         if (isCall && binding?.isDefinition) binding = binding.scope.names.get(name).find((b) => b.isAlias) ?? binding;
         if (binding) {
-            const known = this.bound(binding, isType);
+            const isFunction = this.language.sharesNames && binding.isDefinition && !binding.isClass;
+            const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.bound(binding, isType);
             // `try: import x` and then `x = None`.
             return known === null && binding.scope.kind === "module" && this.imports.has(name) ? this.name(name, isType) : known;
         }
@@ -678,6 +690,10 @@ class Collector extends Terms {
             const term = (!this.language.mergesValues ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
             if (this.definitions.suffixes.has(own)) set(own, "type", term);
             else keep(of(owner.suffix).fields ??= {}, name, term);
+        }
+        for (const name of this.language.sharesNames ? this.scopes[0].names.keys() : []) {
+            const versions = this.versions(name, this.scopes[0]);
+            if (versions.length > 1 || (versions.length && versions[0] !== name)) set(name, "versions", versions);
         }
         for (const [suffix, key, value] of this.placed) set(suffix, key, value);
         return Object.fromEntries(facts);

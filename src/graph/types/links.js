@@ -595,7 +595,7 @@ class Repository {
         if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen);
         const node = this.node(key);
         if (node?.kind === "module") return { node, called: () => evaluator.field(file, "", name) };
-        if (node) return { node };
+        if (node) return evaluator.anyOf((evaluator.facts(node)?.versions ?? [name]).map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) })));
         const variable = evaluator.field(file, "", name), [added] = file.language.facadeOf ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path) : [];
         if (variable || added) return variable ?? { node: added.node };
         const imported = file.imports.get(name);
