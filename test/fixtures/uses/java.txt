@@ -344,3 +344,24 @@ class Keeper extends KeeperBase implements Keeps {}    // -> KeeperBase, Keeps
 class Keepers {
     void run(Keeps keeper) { keeper.keep(1); }    // -> KeeperBase.keep, Keeps, Keeps.keep
 }
+-- src/main/java/com/acme/nest/Nest.java --
+package com.acme.nest;
+
+public class Nest {
+    public class Egg { public Egg(int size) {} public void hatch() {} }
+    public class Basket<T> { public T first() { return null; } }
+}
+class Tree extends Nest {    // -> Nest
+    Egg lay() { return this.new Egg(1); }    // -> Nest.Egg
+}
+-- src/main/java/com/acme/nest/Bird.java --
+package com.acme.nest;
+
+class Bird {
+    void sit(Nest nest, Tree tree) {    // -> Nest, Tree
+        Object egg = nest.new Egg(1);    // -> Nest.Egg
+        tree.new Egg(2).hatch();    // -> Nest.Egg, Nest.Egg.hatch
+        new Nest().new Basket<Bird>().first().sit(nest, tree);    // -> Bird, Bird.sit, Nest, Nest.Basket, Nest.Basket.first
+        other().new Egg(3);
+    }
+}

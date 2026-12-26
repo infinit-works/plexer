@@ -162,6 +162,11 @@ export const java = {
 
     terms: {
         ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name)])),
+        /** `Inner` in `outer.new Inner()` belongs to the class of `outer`. */
+        type_identifier(node, t) {
+            const creation = node.parent.type === "generic_type" ? node.parent.parent : node.parent;
+            return creation.type === "object_creation_expression" && creation.children[0].type !== "new" ? t.get(t.classOf(t.of(creation.namedChildren[0])), node.text) : t.meant(node);
+        },
         object_creation_expression: (node, t) => t.call(t.of(field(node, "type")), java.argumentsOf(node).length),
         method_invocation: (node, t) => mapped(t.call(t.called(node), java.argumentsOf(node).length), field(node, "name").text, java.argumentsOf(node)[0], t),
         this: (node, t) => t.self(node.scope),
