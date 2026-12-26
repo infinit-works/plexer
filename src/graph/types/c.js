@@ -1,7 +1,7 @@
 /** How C names, types and calls things. `cpp.js` adds the rest of C++. */
 import { field, named } from "./nodes.js";
 
-const LITERALS = { string_literal: "char", concatenated_string: "char", char_literal: "char", number_literal: "int", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
+const LITERALS = { char_literal: "char", number_literal: "int", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
 const BLOCKS = ["compound_statement", "for_statement", "while_statement", "switch_statement", "case_statement"];
 const NAME = /^(?:(?:field_|type_|qualified_)?identifier|operator_name|operator_cast|destructor_name|template_function|structured_binding_declarator)$/;
 const TOKENS = /"(?:\\[^]|[^"\\])*"|'(?:\\.|[^'\\])+'|\/\*[^]*?\*\/|\/\/.*|(?:\.|->|#)\s*\w+|\b\d\w*|([A-Za-z_]\w*)(\s*\()?/g;
@@ -49,11 +49,15 @@ export function specifier(node, t) {
     return nameOf(node) ? t.definition(node) : t.class(node.scope);
 }
 
-/** The type of a declared name. A pointer counts as what it points to, and `Item items[2]` is a list of items. */
-export function declaredType(type, declarator, t) {
-    let of = t.of(type);
+export const isConst = (node) => named(node).some(({ type, text }) => type === "type_qualifier" && text === "const");
+
+/** The type of a declared name, or of what the function `called` returns. `Item items[2]` is a list of items. */
+export function declaredType(type, declarator, t, called) {
+    let of = t.shaped(t.of(type), 0, isConst(type.parent));
     for (const part of declarators(declarator)) {
-        if (/array_declarator$/.test(part.type)) of = t.with(t.literal(), [of]);
+        if (part === called) break;
+        if (/pointer_declarator$/.test(part.type)) of = t.shaped(of, 1);
+        else if (/array_declarator$/.test(part.type)) of = t.with(t.literal(), [of]);
         else if (/function_declarator$/.test(part.type)) of = t.function(named(field(part, "parameters")).map((node) => t.of(field(node, "type"))), t.instance(of));
     }
     return of;
@@ -65,11 +69,15 @@ export function declaredValue(type, declarator, t) {
     return declarators(declarator).some((part) => /^(?:abstract_)?(?:pointer|reference)_declarator$/.test(part.type)) ? t.instance(of) : t.exactly(of);
 }
 
-/** The body of a macro is plain text to the parser. */
+/** The body of a macro is plain text to the parser. Its parameters can stand for types. */
 function declareMacro(node, declare) {
-    const body = field(node, "value"), parameters = new Set(named(field(node, "parameters")).map((name) => name.text));
+    const body = field(node, "value"), names = field(node, "parameters"), parameters = new Set(named(names).map((name) => name.text));
     declare.label(field(node, "name"));
-    for (const name of named(field(node, "parameters"))) declare.label(name);
+    for (const name of named(names)) {
+        declare.typeParameter(name);
+        declare.parameter(null, (t) => t.param(name.text));
+    }
+    if (names?.text.includes("...")) declare.scope.hasRest = true;
     for (const { index, 1: name, 2: isCall } of body?.text.matchAll(TOKENS) ?? []) {
         if (name && !parameters.has(name)) declare.useInText(body, index, name, Boolean(isCall));
     }
@@ -82,7 +90,7 @@ function declareVariables(node, declare) {
 
 export const c = {
     scopes: {
-        function_definition: "function", declaration: (node) => (isFunction(node) ? "function" : null),
+        function_definition: "function", preproc_function_def: "function", declaration: (node) => (isFunction(node) ? "function" : null),
         ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, (node) => (hasBody(node) && nameOf(node) ? "class" : null)])),
         type_definition: (node) => (!hasBody(field(node, "type")) && typedefIn(node) ? "class" : null),
         ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
@@ -145,6 +153,7 @@ export const c = {
     },
 
     terms: {
+        ...Object.fromEntries(["string_literal", "concatenated_string"].map((type) => [type, (_node, t) => t.shaped(t.literal("char"), 1, true)])),
         ...Object.fromEntries(Object.entries(LITERALS).map(([literal, type]) => [literal, (_node, t) => t.literal(type)])),
         ...Object.fromEntries(["primitive_type", "sized_type_specifier"].map((type) => [type, (node, t) => t.literal(node.text)])),
         ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, specifier])),
@@ -155,11 +164,11 @@ export const c = {
         compound_literal_expression: (node, t) => t.exactly(t.of(field(node, "type"))),
         pointer_expression(node, t) {
             const of = t.of(field(node, "argument"));
-            return node.children[0].type === "*" ? t.first([of, t.item(of)]) : of;
+            return node.children[0].type === "*" ? t.first([t.shaped(of, -1), t.item(of)]) : t.shaped(of, 1);
         },
         subscript_expression(node, t) {
             const of = t.of(field(node, "argument"));
-            return t.first([t.item(of), of]);
+            return t.first([t.item(of), t.shaped(of, -1), of]);
         },
         assignment_expression: (node, t) => t.of(field(node, "left")),
         conditional_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),

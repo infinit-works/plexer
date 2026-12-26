@@ -1,5 +1,7 @@
 /** How C++ names, types and calls things, beside what it shares with C. */
-import { c, declaredValue, functionIn, inner, nameIn, specifier } from "./c.js";
+import { NO_CODE } from "../rewrites.js";
+import { c, declaredType, declaredValue, functionIn, inner, isConst, nameIn, specifier } from "./c.js";
+import { isMacroMember } from "../breadth/cpp.js";
 import { field, named, positionOf } from "./nodes.js";
 
 const CLASSES = ["class_specifier", "struct_specifier", "union_specifier"];
@@ -10,8 +12,17 @@ const AROUND_NAME = new Set(["template_type", "template_function", "template_met
 
 const CASTS = /^(?:static|dynamic|reinterpret|const|bit)_cast$/;
 const KEEPS_VALUE = /^std::(?:move|forward|as_const|ref|cref)\b/;
+const MAKES_STRING = /^(?:to_)?(string(?:_view)?)$/;
 /** Calls that give a pointer or an optional, whose own members are not those of the value in it. */
 const MAKES_HOLDER = /^(?:make_(?:unique|shared|optional)|(?:static|dynamic)_pointer_cast)$/;
+
+const element = ({ args, isPassedOn }) => (isPassedOn ? null : args?.at(-1)), size = () => ({ isOutside: true, name: "size_t" }), text = () => ({ isOutside: true, name: "char", pointers: 1, isConst: true });
+/** What members of the standard types give, where these are not only passed on. */
+const OUTSIDE_MEMBERS = { at: element, back: element, front: element, top: element, c_str: text, count: size, empty: size, length: size, size };
+
+/** In the body of a macro: a class with a parent, a call that is all of it, and the arguments of that. */
+const PARENT = /\b(?:class|struct)\s+[\w#\s]+:\s*(?:(?:public|protected|private|virtual)\s+)*(\w+)\s*[{,]/;
+const CALL = /^\s*(\w+)\s*\(([^]*)\)\s*;?\s*$/, ARGUMENT = /(?:[^,()]|\((?:[^()]|\([^()]*\))*\))+/g;
 
 /** The path that a name is part of and what comes before it there: `a::b` for `C` in `a::b::C<T>`. */
 function scopeBefore(node) {
@@ -29,11 +40,32 @@ function lastName(node) {
     return node;
 }
 
-const typeArguments = (node, t) => named(field(node, "arguments")).map((part) => t.of(part));
+const BRACES = new RegExp(String.raw`^[ \t]*#[ \t]*(if|el|endif)|R"([^\s(]*)\([^]*?\)\2"|'[{}]'|${NO_CODE}|(\binline\s+)?\bnamespace\s+([\w:]*)\s*\{|[{}]`, "gm");
+
+/** The namespaces of a file by their braces, the inner ones first: `{ name, start, end }`. Each part of an `#if` starts with the same open braces. */
+function namespacesIn(source) {
+    const found = [], conditions = [];
+    let open = [];
+    for (const { 0: token, 1: condition, 3: isInline, 4: name, index: start } of source.matchAll(BRACES)) {
+        if (condition === "if") conditions.push([...open]);
+        else if (condition === "el") open = [...conditions.at(-1) ?? open];
+        else if (condition) conditions.pop();
+        else if (token === "}") found.push({ ...open.pop(), end: start });
+        else if (token === "{" || name !== undefined) open.push({ start, name: [open.at(-1)?.name, isInline ? "" : name?.replaceAll("::", ".")].filter(Boolean).join(".") });
+    }
+    return [...found, ...open.reverse()];
+}
+
+/** The type arguments, but not how a type of the standard library compares or allocates what is in it. */
+function typeArguments(node, t) {
+    const [isContainer, isMap] = /^(?:(\w*map)|\w*set|vector|deque|list|unique_ptr)$/.exec(field(node, "name")?.text) ?? [];
+    return named(field(node, "arguments")).slice(0, isMap ? 2 : isContainer ? 1 : undefined).map((part) => t.of(part));
+}
 
 function name(node, t) {
     const before = scopeBefore(node);
     if (before === undefined) return t.named(node.text, node.scope, node.startIndex, cpp.typeNames.has(node.type), t.callOf(node));
+    if (/^(?:::\s*)?std\b/.test(before?.text)) return t.literal(cpp.typeNames.has(node.type) ? node.text : MAKES_STRING.exec(node.text)?.[1]);
     return before ? t.get(t.of(before), node.text) : t.global(node.text);
 }
 
@@ -64,10 +96,29 @@ function declareMethod(node, declare) {
     if (/\b(?:virtual|override|final)\b/.test(head)) declare.virtual(nameIn(field(node, "declarator")).text);
 }
 
+/** `SCENARIO(Shop, "opens") { … }` is a method of a class derived from `Shop`. The macro says which parent it has, and else it is an argument. */
+function declareMacroBody(name, args, declare) {
+    declare.receiver((t) => {
+        const types = args.map((arg) => t.of(arg));
+        return t.first([t.call(t.given(t.of(name), types), types.length), ...types.map((type) => t.instance(type))]);
+    });
+}
+
+/** `SCENARIO_FOR(Shop, opens) { … }` looks like a function without a type. */
+const isMacroCall = (node) => node?.type === "function_definition" && !field(node, "type") && nameIn(field(node, "declarator"))?.type === "identifier" && node.parent.type !== "field_declaration_list";
+
+/** The parameter that the body of a macro uses as the parent of a class, also through another macro. */
+function parentIn(node, t) {
+    const text = node.text.replace(/\\\r?\n|\/\*[^]*?\*\//g, " "), [, parent] = PARENT.exec(text) ?? [], [, name, args] = CALL.exec(text) ?? [];
+    if (parent) return t.named(parent, node.scope, node.startIndex, true);
+    const passed = (args?.match(ARGUMENT) ?? []).map((arg) => (/^\w+$/.test(arg.trim()) ? t.named(arg.trim(), node.scope, node.startIndex, true) : null));
+    return name ? t.call(t.given(t.named(name, node.scope, node.startIndex, false, true), passed), passed.length) : null;
+}
+
 const isAuto = (type) => type?.type === "placeholder_type_specifier";
 
 /** The type of a value, or with `auto` the value itself. `Wheel spare(size);` looks like a function. */
-const valueOf = (node, declarator, value) => (t) => (isAuto(field(node, "type")) ? value(t) : declaredValue(field(node, "type"), functionIn(declarator) ? null : declarator, t));
+const valueOf = (node, declarator, value) => (t) => (isAuto(field(node, "type")) ? t.shaped(value(t), 0, isConst(node)) : declaredValue(field(node, "type"), functionIn(declarator) ? null : declarator, t));
 
 function declareValue(declarator, value, declare) {
     const introduced = nameIn(declarator);
@@ -94,6 +145,7 @@ const trailingType = (node) => named(functionIn(field(node, "declarator"))).find
 
 function argument(node, declare) {
     const declarator = field(node, "declarator"), type = field(node, "type"), { scope } = declare;
+    if (isMacroCall(scope.node)) return;
     if (node.parent.parent?.type === "catch_clause") { declareValue(declarator, (t) => declaredValue(type, declarator, t), declare); return; }
     if (scope.node?.type !== "lambda_expression" || !isAuto(type) || node.parent.parent !== field(scope.node, "declarator")) { c.declare.parameter_declaration(node, declare); return; }
     declare.parameter(nameIn(declarator), (t) => lambdaParameter(scope.node, named(node.parent).indexOf(node), t));
@@ -102,7 +154,7 @@ function argument(node, declare) {
 export const cpp = {
     ...c,
     scopes: {
-        ...c.scopes, class_specifier: c.scopes.struct_specifier, field_declaration: c.scopes.declaration,
+        ...c.scopes, class_specifier: c.scopes.struct_specifier, declaration: (node) => (isMacroMember(node) ? null : c.scopes.declaration(node)), field_declaration: c.scopes.declaration,
         namespace_definition: "namespace", lambda_expression: "function",
         ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
     },
@@ -112,17 +164,24 @@ export const cpp = {
     calls: { ...c.calls, new_expression: "type", field_initializer: 0 },
     carriers: { ...c.carriers, qualified_identifier: "name", template_type: "name", template_function: "name", template_method: "name", dependent_name: 0 },
     skip: new Set([...c.skip, "using_declaration", "namespace_alias_definition", "destructor_name", "access_specifier", "raw_string_literal"]),
-    resultOf: (node) => trailingType(node) ?? (isAuto(field(node, "type")) ? null : field(node, "type")),
+    resultOf(node, t) {
+        const type = field(node, "type"), declarator = field(node, "declarator"), written = node.type === "preproc_function_def" ? field(node, "value") : trailingType(node);
+        return written ? t.of(written) : !type || isAuto(type) ? null : declaredType(type, declarator, t, functionIn(declarator));
+    },
+    isConst: (node) => isConst(functionIn(field(node, "declarator"))),
     returned: (node) => returnedIn(field(node, "body")),
     argumentsOf: (call) => (call.type === "field_initializer" ? named(call.namedChildren[1]) : c.argumentsOf(call)),
     namespaceOf: (node) => (node.children.some((child) => child.type === "inline") ? "" : field(node, "name")?.text.replace(/\s*::\s*/g, ".")),
+    namespacesIn,
     /** `a.b` sees its own names, those of `a` and those of no namespace. */
     visibleSpaces: (namespace) => { const parts = namespace ? namespace.split(".") : []; return [...parts.map((_part, i) => parts.slice(0, parts.length - i).join(".")), ""]; },
     implicitSelf: true,
     hasNamedConstructors: true,
     choosesByTypes: true,
+    converts: true,
     builtins: new Set([...c.builtins, "std"]), // Also where a file adds to `namespace std`.
     hasVirtual: true,
+    outsideMembers: OUTSIDE_MEMBERS,
 
     declare: {
         ...c.declare,
@@ -130,6 +189,7 @@ export const cpp = {
         function_definition(node, declare) {
             const written = nameIn(field(node, "declarator"));
             declareMethod(node, declare);
+            if (isMacroCall(node)) declareMacroBody(written, named(field(functionIn(field(node, "declarator")), "parameters")).map((parameter) => field(parameter, "type")), declare);
             if (written?.type !== "qualified_identifier") return;
             const home = [];
             for (let part = written; part?.type === "qualified_identifier"; part = field(part, "name")) if (field(part, "scope")) home.push(lastName(field(part, "scope")));
@@ -138,7 +198,17 @@ export const cpp = {
             declare.home((t) => t.of(home.at(-1)), { from: written });
             declare.namespace([declare.scope.namespace, ...home.slice(0, -1).map((part) => part.text)].filter(Boolean).join("."));
         },
+        compound_statement(node, declare) {
+            const before = declare.scope.parent.isSpace ? node.previousNamedSibling : null, call = before?.type === "expression_statement" ? before.namedChildren[0] : null;
+            if (call?.type === "call_expression") declareMacroBody(field(call, "function"), c.argumentsOf(call), declare);
+        },
         declaration(node, declare) {
+            if (isMacroMember(node)) {
+                const name = nameIn(field(node, "declarator"));
+                declare.label(name);
+                declare.useInText(name, 0, name.text, true);
+                return;
+            }
             const isVariable = declare.scope.node !== node;
             if (!isVariable) { declareMethod(node, declare); return; }
             for (const declarator of node.childrenForFieldName("declarator")) {
@@ -190,10 +260,11 @@ export const cpp = {
         ...Object.fromEntries(["qualified_identifier", "dependent_type"].map((type) => [type, (node, t) => t.of(field(node, "name") ?? node.namedChildren[0])])),
         ...Object.fromEntries(["template_type", "template_function"].map((type) => [type, (node, t) => t.with(t.of(field(node, "name")), typeArguments(node, t))])),
         class_specifier: specifier,
+        preproc_arg: parentIn,
         dependent_name: inner,
         decltype: inner,
-        this: (node, t) => t.self(node.scope),
-        new_expression: (node, t) => t.exactly(t.of(field(node, "type"))),
+        this: (node, t) => t.shaped(t.self(node.scope), 1),
+        new_expression: (node, t) => t.shaped(t.exactly(t.of(field(node, "type"))), 1),
         lambda_expression: (node, t) => t.signature(node.opens),
         field_expression(node, t) {
             const of = t.of(field(node, "argument")), member = field(node, "field"), { text } = lastName(member);

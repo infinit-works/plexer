@@ -1,0 +1,101 @@
+-- check.hpp --
+#pragma once
+#define JOIN2(a, b) a##b
+#define JOIN(a, b) JOIN2(a, b)  // -> JOIN2
+#define SCENARIO_IN(type, base, func) namespace { struct type : public base { void play(); }; } static void func() { type t; t.play(); } inline void type::play()
+#define SCENARIO_WITH(base, text) SCENARIO_IN(JOIN(S, __LINE__), base, JOIN(F, __LINE__))  // -> JOIN, SCENARIO_IN
+#define SCENARIO_FOR(kind, base) SCENARIO_IN(kind, base, run_##kind)  // -> SCENARIO_IN
+#define SCENARIO(text) static void JOIN(F, __LINE__)()  // -> JOIN
+#define EXPECT(...) do { if (!(__VA_ARGS__)) fail(__LINE__); } while (0)  // -> fail
+#define DOUBLE(x) ((x) * 2)
+#define LIMIT 5
+void fail(int line);
+int run(int a, int b, int c);
+-- shop.hpp --
+#pragma once
+#include "check.hpp"
+#define COLUMN(name, index) int name() const { return index; }
+namespace shop {
+struct Item { int price() const; };
+struct Cart { int add(int n); Item last; };  // -> Item
+struct Row {
+  static const int width = 1;
+  COLUMN(first, 0)  // -> COLUMN
+  COLUMN(second, 1)  // -> COLUMN
+  static const int height = 3;
+};
+struct Counter {
+  int inside(int x) { return DOUBLE(x) + DOUBLE(x + 1) + LIMIT; }  // -> DOUBLE, LIMIT
+  int outside(int x);
+};
+Item show(double value);  // -> Item
+}
+-- shop.test.cpp --
+#include "shop.hpp"
+using namespace shop;
+struct Desk {
+  Cart cart;  // -> Cart
+  int run(const char* text) { return cart.add(1); }  // -> Cart.add
+};
+struct BigDesk : Desk { Item find(int n) { return cart.last; } };  // -> Desk, Item
+int Counter::outside(int x) { return DOUBLE(x) + LIMIT; }  // -> DOUBLE, LIMIT
+SCENARIO_WITH(Desk, "one")  // -> Desk, SCENARIO_WITH
+{
+  cart.add(2);  // -> Cart.add
+  int n = run("x");  // -> Desk.run
+  EXPECT(cart.add(3) == n);  // -> Cart.add, EXPECT
+}
+namespace deep {
+SCENARIO_WITH(BigDesk, "two")  // -> BigDesk, SCENARIO_WITH
+{
+  Item item = find(1);  // -> BigDesk.find, Item
+  item.price();  // -> Item.price
+  for (int i = 0; i < 2; i++) find(2).price();  // -> BigDesk.find, Item.price
+  run("y");  // -> Desk.run
+}
+}
+SCENARIO("three")  // -> SCENARIO
+{
+  run(1, 2, 3);  // -> run
+  Row row; show(1.0).price() + row.width;  // -> Item.price, Row, show
+}
+LIBRARY_SCENARIO(BigDesk, Named) { run("z"); find(3).price(); }  // -> BigDesk, BigDesk.find, Desk.run, Item.price
+SCENARIO_FOR(Cart, BigDesk) { run("z"); find(3).price(); }  // -> BigDesk, BigDesk.find, Cart, Desk.run, Item.price
+-- broken.hpp --
+#pragma once
+#include "check.hpp"
+namespace broken {
+struct Node { int kind; Node* next; };
+bool same(Node* a, Node* b);  // -> Node
+bool similar(Node* a, Node* b)  // -> Node
+{
+#define CASE(k) else if (a->kind == k)
+    if (false) return false;
+    CASE(1)  // -> CASE
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            if (a->kind != b->kind)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    CASE(2) { return same(a, b); }  // -> CASE, same
+    else
+    {
+        EXPECT(!"unknown {");  // -> EXPECT
+        return false;
+    }
+#undef CASE
+}
+static int warn(Node* node) { return node->kind; }  // -> Node
+struct Pass {
+    int check(Node* node) {  // -> Node
+        return warn(node) + same(node, node);  // -> same, warn
+    }
+};
+namespace inside { int within(Node* node) { return warn(node); } }  // -> Node, warn
+}
+int after(broken::Node* node) { return broken::warn(node) + broken::inside::within(node) + warn(node); }  // -> Node, broken, inside, warn, within

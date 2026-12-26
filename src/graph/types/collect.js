@@ -20,7 +20,7 @@
  *   builtins    names of the language itself
  *   skip        node types without uses, such as imports
  *   readsComments    whether comments tell types, as in PHP
- *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit
+ *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit. The result can also be a term.
  *   sourceOf    (node) → the definition that the uses in a node belong to, such as the function below a decorator
  *   declaredType  (function node) → the function type that is declared for it elsewhere, as in `const run: Handler = …`
  *   bodyOf      (class node) → the part that sees the members of the class, where the grammar has no field for it
@@ -29,6 +29,7 @@
  *                    gets. Otherwise the result is unknown, and the first value counts.
  *   hasExports       whether another file sees only what this one exports
  *   namespaceOf      (node) → the name of the namespace that a "namespace" scope is for
+ *   namespacesIn     (source) → the namespaces by their place in the text, for a file with syntax errors, which can end one too early
  *   visibleSpaces    (namespace, isType) → the namespaces whose names can be used there without an import
  *   isGlobal         node types of definitions that belong to no namespace, such as macros
  *   headers          the paths of files to include. A file then sees the names of the files it includes and of no others,
@@ -46,6 +47,8 @@
  *   infersExactly    whether a type parameter takes exactly the type of the argument, and so fits better than a parent of that type
  *   takesNull        (type) → whether a value of the type can be null without `?`. By default, none can.
  *   hasExactTypes    whether an argument of another type is an error, so that a call never means a function that asks for one
+ *   converts         whether an argument can become a value of an outside type that a parameter asks for, without a sign in the code
+ *   isConst          (node) → whether a method leaves its receiver as it is. Calls on a value that can't change mean such a method.
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
  *   replaces         (node) → what a method can stand for: that of a parent "class", an "interface", or "nothing" but itself. With
  *                    "interface only", a value of the class does not have it.
@@ -395,7 +398,15 @@ class Collector extends Terms {
         const access = this.accessOf(node), name = access ? access.name : language.names.has(type) && !language.builtins.has(node.text) ? node : null;
         if (name && !this.declared.has(name)) this.pending.push({ node, name, source, isType });
         const children = language.readsComments ? node.children.filter((child) => child.isNamed || child.type === "comment") : node.namedChildren;
-        for (const child of children) if (!access || child !== name) this.visit(child, scope, source, isType);
+        for (const child of children) if (!access || child !== name) this.visit(child, this.spaceOf(child, scope), source, isType);
+    }
+
+    /** The scope of the namespace that a node is in by the braces. */
+    spaceOf({ startIndex }, scope) {
+        if (!this.ranges || !scope.isSpace) return scope;
+        const { name } = this.ranges.find(({ start, end = Infinity }) => start < startIndex && startIndex < end) ?? { name: "" };
+        if (name === scope.namespace) return scope;
+        return this.scopes.find((one) => one.isSpace && one.namespace === name) ?? Object.assign(this.open("namespace", this.scopes[0]), { namespace: name });
     }
 
     /** Notes on which side of its class a member is, and its class if its id names another one of the same name. */
@@ -527,6 +538,11 @@ class Collector extends Terms {
 
     /** The value of `this` at a place, or the instance of the class at `scope` as code in `from` sees it. */
     self(scope, from = scope) {
+        const { isConst } = this.language, method = isConst && from?.closest((s) => s.kind === "class" || (s.node && isConst(s.node)));
+        return this.shaped(this.receiverAt(scope, from), 0, method && method.kind !== "class");
+    }
+
+    receiverAt(scope, from) {
         const owner = scope?.closest((s) => s.kind === "class" || s.self || s.membersFrom !== undefined);
         if (!owner) return null;
         if (owner.membersFrom !== undefined) return this.instance(owner.home(this));
@@ -569,8 +585,8 @@ class Collector extends Terms {
     result(scope) {
         if (!scope) return null;
         const { language } = this, { node } = scope;
-        const declared = language.resultOf(node);
-        if (declared) return this.type(declared);
+        const declared = language.resultOf(node, this);
+        if (declared != null) return typeof declared === "number" ? this.instance(declared) : this.type(declared);
         const returned = language.returned?.(node) ?? [];
         const terms = new Set(returned.map((value) => this.of(value)));
         return terms.size === 1 || language.mergesValues ? this.any([...terms]) : null;
@@ -602,6 +618,7 @@ class Collector extends Terms {
             if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "home", scope.home?.(this));
+            set(scope.suffix, "isConst", this.language.isConst?.(scope.node) || null);
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
             set(scope.suffix, "generic", scope.generic);
             set(scope.suffix, "extends", scope.extends?.(this));
@@ -755,6 +772,7 @@ export class Definitions {
 
 export function collectTypes(root, language, definitions, imports) {
     const collector = new Collector(language, definitions, imports);
+    collector.ranges = root.hasError ? language.namespacesIn?.(root.tree.source) : null;
     collector.visit(root, Object.assign(collector.open("module", null, ""), { node: root }), "", false);
     const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();
     for (const [, parent, line, relation] of parents) if (relation) (uses[""] ??= []).unshift(line, relation, parent);
