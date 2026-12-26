@@ -1,5 +1,6 @@
 /** Methods that a call can reach because the value may be of a more specific type than the one in the code. */
 import { posix } from "node:path";
+import { ensureMapSet } from "../../util/id.js";
 import { isTestPath } from "../../util/paths.js";
 
 /** Past this, an interface such as "has a String method" says nothing about who is called. */
@@ -14,15 +15,10 @@ export class Subtypes {
         for (const node of repository.classes()) if (repository.whole(node) === node) this.addParents(node);
     }
 
-    add(parent, child) {
-        const known = this.children.get(parent.id);
-        if (!known) this.children.set(parent.id, new Set([child]));
-        else known.add(child);
-    }
-
     addParents(node) {
-        for (const parent of this.evaluator.parents(node)) if (parent?.node && parent.node !== node) this.add(parent.node, node);
-        if (node.kind === "interface" && this.repository.file(node.path).language.isStructural) for (const type of this.satisfying(node)) this.add(node, type);
+        const add = (parent, child) => ensureMapSet(this.children, parent.id).add(child);
+        for (const parent of this.evaluator.parents(node)) if (parent?.node && parent.node !== node) add(parent.node, node);
+        if (node.kind === "interface" && this.repository.file(node.path).language.isStructural) for (const type of this.satisfying(node)) add(node, type);
     }
 
     /** In Go, a type satisfies an interface by having its methods. Many interfaces can ask for the same ones. */

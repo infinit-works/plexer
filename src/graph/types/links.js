@@ -18,10 +18,17 @@ function isFor(extension, args) {
     return !extension.args?.some((asked, i) => asked?.node && args?.[i]?.node && asked.node !== args[i].node);
 }
 
+/** How much of its folder a path has in common with another one. */
+function sharedFolder(path, other) {
+    let i = 0;
+    while (i < path.length && path[i] === other[i]) i++;
+    return path.lastIndexOf("/", i);
+}
+
 /** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. Several can be for one platform each. */
 function closestTo({ path }, nodes) {
-    const stem = (of) => posix.basename(of, posix.extname(of)), shared = (of) => { let i = 0; while (path[i] === of[i]) i++; return path.lastIndexOf("/", i); };
-    const rank = (of) => [isTestPath(of) === isTestPath(path), stem(of) === stem(path), shared(of)].map(Number);
+    const stem = (of) => posix.basename(of, posix.extname(of));
+    const rank = (of) => [isTestPath(of) === isTestPath(path), stem(of) === stem(path), sharedFolder(path, of)].map(Number);
     const compare = (one, other) => { const [a, b] = [rank(one.path), rank(other.path)], i = a.findIndex((value, at) => value !== b[at]); return i < 0 ? 0 : a[i] - b[i]; };
     const best = nodes.reduce((one, other) => (compare(other, one) > 0 ? other : one));
     return nodes.filter((node) => compare(node, best) === 0);
@@ -293,7 +300,7 @@ class Repository {
     closest(file, nodes) {
         const seen = nodes.filter(({ path }) => this.sees(file, path));
         if (seen.length < 2) return seen[0] ?? null;
-        const shared = ({ path }) => { let i = 0; while (i < path.length && path[i] === file.path[i]) i++; return path === file.path ? Infinity : path.lastIndexOf("/", i); };
+        const shared = ({ path }) => (path === file.path ? Infinity : sharedFolder(path, file.path));
         return seen.reduce((best, node) => (shared(node) > shared(best) ? node : best));
     }
 
