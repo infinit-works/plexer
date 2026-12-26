@@ -59,6 +59,13 @@ save("a", "b");
 -- greet.ts --
 import type { Page } from "./store";
 export const greet = (page: Page) => page.text("a");
+-- maker.ts --
+export class Maker { build(id: string) {} }
+export function maker(): Maker { return JSON.parse("{}"); }
+-- made.ts --
+import { maker } from "./maker";
+maker().build("a");
+
 == store.ts: rename a function
 - export function save(id: string, text: string) { return id + text; }
 + export function write(id: string, text: string) { return id + text; }
@@ -174,3 +181,10 @@ breaks nothing
 -     limit?: number;
 +     limit: number;
 breaks main.ts:7 Options needs `limit`, main.ts:6 open needs `limit` in its argument
+
+== maker.ts: a method needs more, and what returns its class no longer says so
+- export class Maker { build(id: string) {} }
+- export function maker(): Maker { return JSON.parse("{}"); }
++ export class Maker { build(id: string, mode: string) {} }
++ export function maker() { return JSON.parse("{}"); }
+breaks made.ts:2 Maker.build needs `mode`

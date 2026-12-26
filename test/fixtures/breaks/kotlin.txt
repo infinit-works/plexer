@@ -33,6 +33,25 @@ fun run() {
     copy("a", "b")
     println(store.size + LIMIT)
 }
+-- src/commonMain/kotlin/shop/Bytes.kt --
+package shop
+
+expect class Bytes {
+    fun copyInto(target: String, offset: Int = 0, count: Int = 1)
+}
+-- src/jvmMain/kotlin/shop/Bytes.kt --
+package shop
+
+actual class Bytes {
+    actual fun copyInto(target: String, offset: Int, count: Int) {}
+}
+-- src/commonMain/kotlin/shop/Copier.kt --
+package shop
+
+fun copy(bytes: Bytes) {
+    bytes.copyInto("a")
+}
+
 == shop/Store.kt: rename a method
 -     fun save(id: String, text: String) {}
 +     fun write(id: String, text: String) {}
@@ -66,3 +85,8 @@ breaks nothing
 == shop/Store.kt: a field goes
 -     var size = 0
 breaks app/Main.kt:17 Store.size is gone
+
+== src/commonMain/kotlin/shop/Bytes.kt: the declaration with the default values goes
+-     fun copyInto(target: String, offset: Int = 0, count: Int = 1)
++     fun copyTo(target: String, offset: Int = 0, count: Int = 1)
+breaks src/commonMain/kotlin/shop/Copier.kt:4 Bytes.copyInto needs 3 arguments, not 1
