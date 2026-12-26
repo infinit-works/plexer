@@ -320,12 +320,14 @@ class Repository {
      */
     added(evaluator, file, value, name) {
         const imported = file.imports.get(name), starred = (file.stars ?? []).map((star) => file.terms[star][1]);
-        const isSeen = ({ node, home }) => {
-            if (node.path === file.path) return true;
-            const isInScope = home === file.namespace || starred.includes(home) || imported?.specifier === `${home}.${node.name}`;
-            return isInScope && !evaluator.facts(node).isPrivate && reachable(file.path, node.path);
+        const all = this.additionsNamed(imported?.name ?? name), isImported = ({ node, home }) => imported?.specifier === `${home}.${node.name}`;
+        const isFromOutside = imported && !all.some(isImported);
+        const isSeen = (one) => {
+            if (one.node.path === file.path) return true;
+            const isInScope = isImported(one) || (!isFromOutside && (one.home === file.namespace || starred.includes(one.home)));
+            return isInScope && !evaluator.facts(one.node).isPrivate && reachable(file.path, one.node.path);
         };
-        const seen = this.additionsNamed(imported?.name ?? name).filter(isSeen).map(({ node }) => node);
+        const seen = all.filter(isSeen).map(({ node }) => node);
         if (!seen.length) return undefined;
         const types = evaluator.lineage(value), { outsideTypes } = file.language, distances = new Map(seen.map((node) => [node, evaluator.distance(types, node)]));
         const least = Math.min(...distances.values()), nearest = seen.filter((node) => distances.get(node) === least);

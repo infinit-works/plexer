@@ -626,3 +626,47 @@ fun generic(handle: Handle, all: List<Handle>, holder: Holder<Handle>) {  // -> 
     val made = Holder(handle)  // -> Holder
     made.map { it.size() }  // -> Handle.size, Holder.map
 }
+-- src/app/Contracts.kt --
+package app
+
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+open class Figure
+class Round : Figure() {  // -> Figure
+    val radius = 1
+}
+fun required(figure: Figure): Int {  // -> Figure
+    require(figure is Round && figure.radius > 0) { "not round" }  // -> Round, Round.radius
+    return figure.radius  // -> Round.radius
+}
+fun checked(figure: Figure): Int {  // -> Figure
+    check(figure is Round)  // -> Round
+    return figure.radius  // -> Round.radius
+}
+fun cast(figure: Figure): Int {  // -> Figure
+    figure as Round  // -> Round
+    return figure.radius  // -> Round.radius
+}
+fun repeated(start: Figure) {  // -> Figure
+    var figure = start
+    while (figure is Round) {  // -> Round
+        figure.radius  // -> Round.radius
+    }
+}
+fun optional(figure: Figure) {  // -> Figure
+    if (figure is Round || check(figure is Round) == Unit) {}  // -> Round
+    figure.radius
+}
+class Waiter(private val lock: ReentrantLock) {
+    fun outside() = lock.withLock { 1 }  // -> Waiter.lock
+}
+-- src/app/Locks.kt --
+package app
+
+import java.util.concurrent.locks.ReentrantLock
+
+fun <T> ReentrantLock.withLock(action: () -> T): T = action()
+class Keeper(private val lock: ReentrantLock) {
+    fun inside() = lock.withLock { 1 }  // -> Keeper.lock, ReentrantLock.withLock
+}

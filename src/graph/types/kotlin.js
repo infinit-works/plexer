@@ -42,6 +42,7 @@ const WITHOUT_IT = new Set([...WITH_THIS, "async", "buildList", "buildString", "
 const GIVES_RECEIVER = new Set(["also", "apply", "onEach", "takeIf", "takeUnless"]);
 const GIVES_RESULT = new Set(["coroutineScope", "let", "run", "runBlocking", "supervisorScope", "synchronized", "use", "with", "withContext"]);
 const HOLDS_RESULT = { async: "Deferred", flatMap: "List", lazy: "Lazy", map: "List", mapIndexed: "List", mapNotNull: "List", runCatching: "Result" };
+const CHECKS = new Set(["check", "require"]);
 const GIVES_ARGUMENT = new Set(["checkNotNull", "maxOf", "minOf", "requireNotNull"]);
 /** Functions such as `listOf(user)` and `mutableStateOf(user)` return something that holds their arguments. */
 const HOLDS_ARGUMENTS = /Of(?:NotNull)?$|^Mutable(?:State|Shared)Flow$/;
@@ -383,11 +384,20 @@ export const kotlin = {
             else if (name && types.length && types.length === conditions.length) declare.narrow(name, (t) => t.any(types.map((type) => t.type(type))));
         },
         control_structure_body(node, declare) {
-            if (node.parent.type === "if_expression") narrow(node.parent.namedChildren[0], node === child(node.parent, "control_structure_body"), declare);
+            if (["if_expression", "while_statement"].includes(node.parent.type)) narrow(node.parent.namedChildren[0], node === child(node.parent, "control_structure_body"), declare);
         },
         if_expression(node, declare) {
             const [condition, body, other] = named(node);
             if (!other && isLeaving(body)) narrow(condition, false, declare, node.endIndex);
+        },
+        // What comes after `require(…)`, `check(…)` or `x as User` is only reached when that is true.
+        call_expression(node, declare) {
+            const [first] = node.parent.type === "statements" && CHECKS.has(calledName(node)) ? argumentsOf(node) : [];
+            if (first) narrow(valueOf(first), true, declare, node.endIndex);
+        },
+        as_expression(node, declare) {
+            const [value, type] = node.namedChildren;
+            if (node.parent.type === "statements" && value.type === "simple_identifier" && !hasToken(node, "as?")) declare.narrow(value.text, (t) => t.type(type), { startIndex: node.endIndex });
         },
         conjunction_expression: (node, declare) => narrow(node.namedChildren[0], true, declare, last(node).startIndex),
         disjunction_expression: (node, declare) => narrow(node.namedChildren[0], false, declare, last(node).startIndex),
