@@ -109,3 +109,15 @@ def test_main():
     store.load("a").close()    # -> Order.close, Rush.close, load
     shop.Order([Product("a")]).total()    # -> Item, Order, Order.total
     shop.store.main(None)    # -> main
+
+-- plugins/mail/send.py --
+def deliver(): pass
+class Sender:
+    def go(self): pass
+-- plugins/run.py --
+import os.path
+import plugins.mail.send
+def run():
+    plugins.mail.send.deliver()  # -> deliver
+    plugins.mail.send.Sender().go()  # -> Sender, Sender.go
+    os.path.join("a").go()

@@ -5,7 +5,7 @@
  *                             With `overloads`, the function is one of several that the name can mean. A member also
  *                             has `owner`, the class it was found on, and `receiver`, the value it was read from.
  *   { node, isInstance }      a value whose type is that class
- *   { isOutside }             something from outside the repository, with its `name` where that is known
+ *   { isOutside }             something from outside the repository, with its `name` where that is known, or a `package` that is only a folder
  *   { space, file }           a namespace, as `file` sees it, with a `node` where it has a definition
  *   { param, bound }          a type parameter, or a value of it with `isInstance`
  *   { signature, file }       a function type or a function without a definition of its own, with the `owner` or the function (`passedTo`)
@@ -447,6 +447,7 @@ export class Evaluator {
         if (held.param !== undefined) return this.member(held.isInstance ? this.instance(held.bound) : held.bound, name, file);
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
+        if (held.package) return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
         if (held.isOutside) return this.memberOutside(held, name, file);
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);

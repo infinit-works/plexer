@@ -528,7 +528,8 @@ class Repository {
         if (around) return { node: this.node(around.path) };
         const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options), target = this.files.get(path);
         if (isComponent(path)) return { node: this.node(path) };
-        if (!target) return OUTSIDE;
+        // In Python, `import app.store` makes `app` a package, also without a file for it.
+        if (!target) return file.language.submodule ? { isOutside: true, package: specifier, file } : OUTSIDE;
         return (isDefault && this.exported(evaluator, target, "default", seen)) || { node: this.node(path) };
     }
 
