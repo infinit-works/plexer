@@ -39,7 +39,7 @@ async function usesByLine(files) {
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), content);
     }
-    await buildGraph(root);
+    assert.deepEqual((await buildGraph(root)).errors, []);
     const { nodes, edges } = readGraphFromSqlite(join(root, "plexer")).graph;
     const nameOf = (id) => (id.includes("#") ? id.slice(id.indexOf("#") + 1) : undefined);
     const names = Map.groupBy(nodes, ({ id }) => nameOf(id)), uses = new Map();
