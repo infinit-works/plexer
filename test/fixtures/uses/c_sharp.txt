@@ -398,11 +398,12 @@ public class Volume
         new Volume().Also(volume => volume.Open());    // -> Things.Also, Volume, Volume.Open
         this.Also(volume => volume.Open()).Open();    // -> Things.Also, Volume.Open
         count.In(1, 2);    // -> Things.In
-        all.ToJson().Trim();    // -> Things.ToJson
         this.ToJson();    // -> Things.ToJson
         all.ToString();
         count.ToString("x");
         shelf.Put(1);    // -> IShelf.Put, ShelfBase.Put
         shelf.Drop();    // -> IShelf.Drop, ShelfBase.Drop, ToyShelf.Drop
     }
+
+    public void Write(List<Volume> all) => all.ToJson().Trim();    // -> Volume, Things.ToJson
 }

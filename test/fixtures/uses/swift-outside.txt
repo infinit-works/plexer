@@ -27,3 +27,21 @@ func go(users: [User], by: [String: User], lead: [Team: User], repo: Repo<User>)
     repo.fetch().save()    // -> User.save
     repo.query().first()
 }
+-- Sources/B/Song.swift --
+import Combine
+struct SongError: Error {}
+final class Song {
+    func play() {}
+}
+final class Player {
+    let songs: AnyPublisher<Song, Never>    // -> Song
+    let failing: AnyPublisher<Song, SongError>    // -> Song, SongError
+    let subject = PassthroughSubject<Song, Never>()    // -> Song
+    func go() {
+        songs.sink { $0.play() }    // -> Player.songs, Song.play
+        songs.receive(on: .main).sink { $0.play() }    // -> Player.songs, Song.play
+        songs.receive(on: .main).removeDuplicates().sink { song in song.play() }    // -> Player.songs, Song.play
+        failing.map { $0 }.sink { $0.play() }    // -> Player.failing, Song.play
+        subject.sink { $0.play() }    // -> Player.subject, Song.play
+    }
+}

@@ -43,3 +43,44 @@ fun f(users: List<User>, by: Map<String, User>, lead: Map<Team, User>, box: org.
     box.unwrapIt().save()  // -> User.save
     box.save()
 }
+-- src/b/Usr.kt --
+package b
+import org.data.JpaRepository
+class Usr {
+    val ok = true
+    val team = ""
+    fun greet() {}
+    fun send() {}
+}
+interface Users : JpaRepository<Usr, Long>  // -> Usr
+interface Api {
+    suspend fun one(): retrofit2.Response<Usr>  // -> Usr
+    suspend fun list(): retrofit2.Response<List<Usr>>  // -> Usr
+}
+fun <T> T.send(to: Int) {}
+fun kept(all: List<Usr>, groups: Map<String, List<Usr>>) {  // -> Usr
+    groups.values.flatten().forEach { it.greet() }  // -> Usr.greet
+    groups.flatMap { it.value }.forEach { it.greet() }  // -> Usr.greet
+    all.groupBy { it.team }.values.forEach { l -> l.first().greet() }  // -> Usr.team, Usr.greet
+    all.groupBy { it.team }["a"]?.first()?.greet()  // -> Usr.team, Usr.greet
+    all.reduce { a, b -> if (a.ok) a else b }.greet()  // -> Usr.ok, Usr.greet
+    all.fold(Usr()) { a, b -> if (b.ok) a else b }.greet()  // -> Usr, Usr.ok, Usr.greet
+    all.zip(all).forEach { (a, b) -> a.greet() }  // -> Usr.greet
+    all.zip(all).forEach { p -> p.first.greet() }  // -> Usr.greet
+    all.zip(all) { a, b -> a.team }.forEach { it.greet() }  // -> Usr.team
+    all.chunked(2).forEach { it.first().greet() }  // -> Usr.greet
+    all.withIndex().forEach { (i, u) -> u.greet() }  // -> Usr.greet
+    all.withIndex().forEach { it.value.greet() }  // -> Usr.greet
+    for ((i, u) in all.withIndex()) u.greet()  // -> Usr.greet
+    val (yes, no) = all.partition { it.ok }  // -> Usr.ok
+    yes.forEach { it.greet() }  // -> Usr.greet
+    no.first().greet()  // -> Usr.greet
+}
+suspend fun chains(items: org.flow.Flow<Usr>, users: Users, api: Api) {  // -> Usr, Users, Api
+    items.debounce(300).onEach { it.greet() }  // -> Usr.greet
+    items.distinctUntilChanged().debounce(300).onEach { it.greet() }  // -> Usr.greet
+    items.flowOn(io).collect { it.greet() }  // -> Usr.greet
+    users.findAll().map { it.greet() }  // -> Usr.greet
+    api.one().body()!!.greet()  // -> Api.one, Usr.greet
+    api.list().body()!!.forEach { it.greet() }  // -> Api.list, Usr.greet
+}

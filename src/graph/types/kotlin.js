@@ -1,7 +1,7 @@
 /** How Kotlin names, types and calls things. */
 import { USE } from "./collect.js";
 import { child, inner, named } from "./nodes.js";
-import { always, COMMON_MEMBERS, each, element, key, outside, same } from "./outside.js";
+import { always, COMMON_MEMBERS, each, element, entry, grouped, guessed, key, listOf, nothing, others, outside, pairs, parts, same } from "./outside.js";
 
 const LITERALS = {
     string_literal: "String", character_literal: "Char", integer_literal: "Int", hex_literal: "Int", bin_literal: "Int", long_literal: "Long", unsigned_literal: "UInt", real_literal: "Double",
@@ -24,6 +24,10 @@ const OUTSIDE_MEMBERS = {
     ...COMMON_MEMBERS,
     ...each("await firstOrNull getAndSet getOrElse getOrNull getOrPut getOrThrow getValue lastOrNull maxBy maxByOrNull minBy minByOrNull random removeAt removeFirst removeLast second single singleOrNull", element),
     ...each("asIterable asReversed asSequence toMutableMap toMutableSet toSet", same), ...each("first", (value) => (value.args.length === 2 ? key(value) : element(value))),
+    ...each("chunked windowed", parts), ...each("groupBy", grouped((value) => outside("Map", null, pairs(value)))), ...each("partition", (value) => outside("Pair", pairs(value), pairs(value))), ...each("forEachIndexed mapIndexed", (value) => ({ ...nothing(), takes: [outside("Int"), entry(value)] })),
+    ...each("flatten", ({ args: [list] }) => (list?.isOutside && list.args ? listOf(list.args.at(-1)) : null)), ...each("withIndex", (value) => listOf(listOf(outside("Int"), entry(value)))),
+    ...each("zip", (value) => ({ ...others(), byArgument: (other) => listOf(outside("Pair", element(value), other?.args?.at(-1) ?? null)) })),
+    ...each("reduce", (value) => ({ ...entry(value), takes: [entry(value), entry(value)] })), ...each("fold", (value) => ({ ...nothing(), takes: [null, entry(value)], byArgument: (first) => guessed(first, true) })),
     ...table([...NUMBERS, "ByteArray", "Char", "String"].map((name) => `to${name}`), (name) => () => outside(name.slice(2))),
     ...always("code compareTo hashCode length", () => outside("Int")),
     ...always("count indexOf lastIndex lastIndexOf size", ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name) ? outside("Int") : null)),
@@ -44,7 +48,7 @@ const WITH_THIS = new Set(["apply", "run", "with"]);
 const WITHOUT_IT = new Set([...WITH_THIS, "async", "buildList", "buildString", "coroutineScope", "launch", "lazy", "runBlocking", "runCatching", "supervisorScope", "synchronized", "withContext"]);
 const GIVES_RECEIVER = new Set(["also", "apply", "onEach", "takeIf", "takeUnless"]);
 const GIVES_RESULT = new Set(["coroutineScope", "let", "run", "runBlocking", "supervisorScope", "synchronized", "use", "with", "withContext"]);
-const HOLDS_RESULT = { async: "Deferred", flatMap: "List", lazy: "Lazy", map: "List", mapIndexed: "List", mapNotNull: "List", runCatching: "Result" };
+const HOLDS_RESULT = { async: "Deferred", flatMap: "List", lazy: "Lazy", map: "List", mapIndexed: "List", mapNotNull: "List", runCatching: "Result", zip: "List" };
 const CHECKS = new Set(["check", "require"]);
 const GIVES_ARGUMENT = new Set(["checkNotNull", "maxOf", "minOf", "requireNotNull"]);
 /** Functions such as `listOf(user)` and `mutableStateOf(user)` return something that holds their arguments. */
@@ -207,7 +211,7 @@ function standardResult(call, name, args, t) {
     const passed = args.length ? valueOf(args.at(-1)) : null, isFunction = passed && (FUNCTIONS.has(passed.type) || passed.type === "callable_reference");
     if (isFunction && GIVES_RECEIVER.has(name)) return receiverOf(call, t);
     if (isFunction && GIVES_RESULT.has(name)) return resultOfPassed(passed, t);
-    if (isFunction && Object.hasOwn(HOLDS_RESULT, name)) return t.with(t.literal(HOLDS_RESULT[name]), [resultOfPassed(passed, t)]);
+    if (isFunction && Object.hasOwn(HOLDS_RESULT, name)) return t.with(t.literal(HOLDS_RESULT[name]), [name === "flatMap" ? t.item(resultOfPassed(passed, t)) : resultOfPassed(passed, t)]);
     if (GIVES_ARGUMENT.has(name)) return args.length ? t.of(valueOf(args[0])) : null;
     if (!HOLDS_ARGUMENTS.test(name)) return null;
     const types = typeArguments(call, t), values = args.map((one) => t.of(valueOf(one))), of = t.literal(upper(name.replace(/Of(?:NotNull)?$/, "")));

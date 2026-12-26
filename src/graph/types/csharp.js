@@ -1,6 +1,6 @@
 /** How C# names, types and calls things. */
 import { child, field, named, positionOf } from "./nodes.js";
-import { always, each, element, key, mapped, nothing, others, outside, same } from "./outside.js";
+import { always, each, element, entry, grouped, key, listOf, mapped, nothing, others, outside, pairs, parts, same } from "./outside.js";
 
 const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", boolean_literal: "bool", typeof_expression: "Type", is_expression: "bool", is_pattern_expression: "bool" };
 /** The type that the end of a number tells: `1L`. */
@@ -21,17 +21,18 @@ const VALUES = new Set(["DateTime", "DateTimeOffset", "TimeSpan", "Guid", ...Obj
 /** What `maybe.Value` gives for an `int? maybe`. */
 const present = (value) => (value.isNullable ? { ...value, isNullable: false } : null);
 /** A list of the same elements. For a type that is not of the standard library, that can be another one. */
-const sequence = ({ name, args }, type) => ({ isOutside: true, args, name: Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? type : undefined });
+const sequence = (value, type) => ({ ...pairs(value), name: Object.hasOwn(OUTSIDE_TYPES, value.name ?? "") ? type : undefined });
 /** What common members of the standard library give. */
 const OUTSIDE_MEMBERS = {
     ...always("ToString Substring Trim Replace ToLower ToUpper", () => outside("string")),
     ...always("Length Count", () => outside("int")),
     ...always("Empty MaxValue MinValue NaN PositiveInfinity NegativeInfinity NewGuid Zero Now UtcNow Parse Format Join Concat", ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? outside(name) : null)),
-    ...each("Current Dequeue ElementAt ElementAtOrDefault Find First FirstOrDefault GetOrAdd Last LastOrDefault MaxBy MinBy Peek Pop Result Single SingleOrDefault", element),
+    ...each("Dequeue Find GetOrAdd Peek Pop Result", element), ...each("Current ElementAt ElementAtOrDefault FirstOrDefault LastOrDefault MaxBy MinBy Single SingleOrDefault", entry),
+    ...each("First Last", (value) => (value.name === "LinkedList" ? { ...value, isPassedOn: true } : entry(value))), // `list.First` has the element, `list.First()` is it.
     ...each("Append AsEnumerable Cast Distinct DistinctBy Except Intersect OfType OrderBy OrderByDescending Prepend Reverse Skip SkipWhile Take TakeWhile ThenBy ThenByDescending Union Where", (value) => sequence(value, "IEnumerable")),
     ...each("ToArray", (value) => sequence(value, "Array")), ...each("ToHashSet", (value) => sequence(value, "HashSet")), ...each("ToList", (value) => sequence(value, "List")),
-    ...each("ConfigureAwait GetEnumerator", same), ...each("Key", key), ...each("Keys", ({ name, args }) => sequence({ name, args: args.slice(0, 1) }, "IEnumerable")), ...each("Values", ({ name, args }) => sequence({ name, args: args.slice(-1) }, "IEnumerable")),
-    ...each("GroupBy Select SelectMany", others), ...each("Add AddRange All Any Clear Contains ContainsKey ForEach Insert Remove", nothing),
+    ...each("ConfigureAwait GetEnumerator", same), ...each("Key", key), ...each("Keys", (map) => sequence({ ...map, args: map.args.slice(0, 1) }, "IEnumerable")), ...each("Values", (map) => sequence({ ...map, args: map.args.slice(-1) }, "IEnumerable")),
+    ...each("GroupBy", grouped(parts)), ...each("Select SelectMany", others), ...each("Add AddRange All Any Clear Contains ContainsKey ForEach Insert Remove", nothing),
     ...always("Value GetValueOrDefault", (value) => present(value) ?? (value.args ? element(value) : null)),
 };
 const TYPES = /^(?:class|struct|record|interface|enum|delegate)_declaration$/;

@@ -2,7 +2,7 @@
 import { isTestPath } from "../../util/paths.js";
 import { USE } from "./collect.js";
 import { field, inner, named } from "./nodes.js";
-import { COMMON_MEMBERS, each, element, elements, nothing, others, same } from "./outside.js";
+import { COMMON_MEMBERS, each, element, elements, listOf, nothing, pairs, parts, same } from "./outside.js";
 
 /** The classes of the language that a project can add methods to. */
 const CORE = "Array BasicObject Class Comparable Data Date DateTime Dir Enumerable Enumerator Exception FalseClass File Float Hash IO Integer Kernel MatchData Math Method Module NilClass Numeric Object Proc Process Range Rational Regexp Set StandardError String Struct Symbol Thread Time TrueClass";
@@ -12,6 +12,7 @@ const KEYWORDS = "alias_method attr_accessor attr_reader attr_writer autoload bl
 const KEEPS_OBJECT = /^(?:clone|dup|freeze|itself|tap)$/;
 /** Methods of a collection that return what the block makes of its elements. */
 const MAPS = /^(?:collect|collect_concat|each_with_object|filter_map|flat_map|map|sum|to_h)$/;
+const REDUCES = /^(?:inject|reduce)$/;
 /** Methods that put a value into a collection. */
 const ADDS = /^(?:add|append|prepend|push|unshift)$/;
 /** Methods and operators that give nothing of what a collection holds. */
@@ -72,12 +73,17 @@ function declareOperator(node, declare, of, name) {
     if (!/^(?:&&|\|\||and|or)$/.test(name)) declare.use(field(node, "operator"), (t) => t.get(t.of(of), name.replace(/^!/, "=")), { count: 1 });
 }
 
+/** What `reduce` starts with: its argument, or else the first element. */
+const started = (call, t) => (argumentsOf(call).length ? t.of(argumentsOf(call)[0]) : t.item(t.of(field(call, "receiver")), "pair"));
+
 /** What a call gives to parameter `i` of its block. For one such as `(id, user)`, the `part` of a hash is a "pair". */
 function blockParameter(call, i, t, part) {
     const receiver = field(call, "receiver"), name = methodName(call), [argument] = argumentsOf(call);
     if (receiver && /^(?:tap|then|yield_self)$/.test(name)) return t.of(receiver);
     if (receiver && name === "new") return t.parameter(t.get(t.instance(t.of(receiver)), "initialize"), 0, i);
     if (name === "each_with_object" && i === 1) return t.of(argument);
+    if (receiver && REDUCES.test(name) && i === 0) return started(call, t);
+    if (receiver && /^each_(?:cons|slice)$/.test(name) && i === 0) return t.item(t.called(call));
     const given = t.parameter(t.called(call), 0, i);
     if (!receiver || CLASS_NAME.test(receiver.text)) return given;
     const isWhole = i === 0 && (/_with_/.test(name) || named(field(field(call, "block"), "parameters")).length < 2);
@@ -232,6 +238,7 @@ function call(node, t) {
     const result = t.call(t.called(node));
     if (KEEPS_OBJECT.test(name)) return t.first([result, receiver ? of : t.self(node.scope)]);
     if (receiver?.type === "constant" && name === "instance") return t.first([result, t.instance(of)]); // `include Singleton`
+    if (receiver && block && REDUCES.test(name)) return t.first([result, t.guess(started(node, t))]);
     if (MAPS.test(name)) {
         const element = block ? t.of(block) : isSymbol(argument?.namedChildren[0]) ? t.call(t.get(t.parameter(t.called(node), 0, 0), symbolName(argument.namedChildren[0]))) : null;
         return t.first([list(t, element), result]);
@@ -273,7 +280,8 @@ export const ruby = {
     hasParts: true,
     outsideMembers: {
         ...COMMON_MEMBERS, ...each("detect fetch max_by min_by sample", element),
-        ...each("compact each each_with_index each_with_object freeze joins order reject reverse_each rotate select shuffle sort_by to_a uniq where with_index", same), ...each("each_value", elements), ...each("group_by", others),
+        ...each("compact each each_with_index each_with_object freeze joins order reject reverse_each rotate select shuffle sort_by to_a uniq where with_index", same), ...each("each_value", elements), ...each("group_by", (value) => listOf(null, pairs(value))),
+        ...each("each_cons each_slice partition", parts), ...each("append insert prepend push unshift", same),
         ...Object.fromEntries(NO_ELEMENTS.map((name) => [name, nothing])),
     },
     openTypes: new Set(CORE.split(" ")),

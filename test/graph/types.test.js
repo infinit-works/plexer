@@ -23,11 +23,14 @@ function project(files) {
     return root;
 }
 
-async function calls(files, source) {
+/** The calls of a definition, each with how certain it is. */
+async function links(files, source) {
     const root = project(files);
     await buildGraph(root);
-    return readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => e.target.split("#")[1]).sort();
+    return readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
 }
+
+const calls = async (files, source) => (await links(files, source)).map((link) => link.split(" ")[0]);
 
 test("a new variable can use the one with the same name before it", async () => {
     const files = {
@@ -363,4 +366,31 @@ test("what an unknown member of an outside type gives is at most a guess, and so
     const from = (source) => edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
     assert.deepEqual(from("app.ts#guessed"), ["Lead.sign inferred", "User.lead inferred"]);
     assert.deepEqual(from("app.ts#known"), ["Lead.sign extracted", "User.lead extracted", "User.save extracted"]);
+});
+
+test("a function that adds a member to every type is only a guess for a type from outside", async () => {
+    const files = {
+        "Order.cs": "namespace Shop;\npublic class Order { public void Pay() {} }\n",
+        "Functions.cs": "namespace Shop.Tools;\npublic static class Functions { public static T Send<T>(this T value) => value; }\n",
+        "Main.cs": "using Lib;\nusing Shop.Tools;\nnamespace Shop;\npublic class Main\n{\n    void Own(Order order) { order.Send().Pay(); }\n    void Other(IMediator lib) { lib.Send(); }\n}\n",
+        "Unseen.cs": "using Lib;\nnamespace Shop;\npublic class Unseen { void Other(IMediator lib) { lib.Send(); } }\n",
+        "Order.kt": "package shop\nimport lib.Mediator\nclass Order\nfun <T> T.send() {}\nfun own(order: Order) { order.send() }\nfun other(lib: Mediator) { lib.send() }\n",
+    };
+    assert.deepEqual(await links(files, "Main.cs#Main.Own"), ["Functions.Send extracted", "Order.Pay extracted"]);
+    assert.deepEqual(await links(files, "Main.cs#Main.Other"), ["Functions.Send inferred"]);
+    assert.deepEqual(await links(files, "Unseen.cs#Unseen.Other"), []);
+    assert.deepEqual(await links(files, "Order.kt#own"), ["T.send extracted"]);
+    assert.deepEqual(await links(files, "Order.kt#other"), ["T.send inferred"]);
+});
+
+test("a value stays a guess through several unknown members, and what is known about a list stays certain", async () => {
+    const files = {
+        "Order.java": "package shop;\npublic class Order { public void pay() {} public void add(int x) {} }\n",
+        "Orders.java": "package shop;\nimport lib.JpaRepository;\npublic interface Orders extends JpaRepository<Order, Long> {}\n",
+        "Main.java": "package shop;\nimport java.util.*;\nimport lib.*;\nclass Main {\n  void chain(Flux<Order> all) { all.log().publish().subscribe(o -> o.pay()); }\n  void repository(Orders orders) { orders.findById(1).get().pay(); }\n  void body(Response<Order> one) { one.getBody().add(1); }\n  void known(Map<String, List<Order>> all) { all.get(1).get(0).pay(); all.merge(1, null, (a, b) -> { a.get(0).add(1); return b; }); }\n}\n",
+    };
+    assert.deepEqual(await links(files, "Main.java#Main.chain"), ["Order.pay inferred"]);
+    assert.deepEqual(await links(files, "Main.java#Main.repository"), ["Order.pay inferred"]);
+    assert.deepEqual(await links(files, "Main.java#Main.body"), ["Order.add inferred"]);
+    assert.deepEqual(await links(files, "Main.java#Main.known"), ["Order.add extracted", "Order.pay extracted"]);
 });

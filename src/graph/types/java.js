@@ -1,7 +1,7 @@
 /** How Java names, types and calls things. */
 import { USE } from "./collect.js";
 import { field, inner, named, part, positionOf } from "./nodes.js";
-import { COMMON_MEMBERS, each, element, key, mapped, pairs, same } from "./outside.js";
+import { COMMON_MEMBERS, each, element, guessed, key, mapped, pairs, same } from "./outside.js";
 
 const LITERALS = { string_literal: "String", character_literal: "char", decimal_integer_literal: "int", decimal_floating_point_literal: "double", true: "boolean", false: "boolean" };
 /** What members of lists, maps and optional values have here beside the common names. */
@@ -12,7 +12,8 @@ const OUTSIDE_MEMBERS = {
     ...each("entrySet", pairs), ...each("keySet", COMMON_MEMBERS.keys), ...each("getKey", key),
     ...each("peek", (value) => (/(?:Deque|List|Queue|Stack)$/.test(value.name) ? element(value) : same(value))),
     // The function that a map gets has parameters for the key and the value.
-    ...each("compute computeIfAbsent computeIfPresent forEach replaceAll", (value) => ({ ...element(value), takes: value.args })),
+    ...each("compute computeIfAbsent computeIfPresent forEach replaceAll", (value) => ({ ...element(value), takes: value.args })), ...each("merge", (value) => (value.args.length === 2 ? { ...element(value), takes: [element(value), element(value)] } : null)),
+    ...each("reduce", (value) => ({ ...same(value), isPassedOn: true, takes: [guessed(element(value), true), element(value)] })), // An optional value, or with a start the value itself.
 };
 const isAnonymous = (node) => node.type === "class_body" && (node.parent.type === "object_creation_expression" || node.parent.type === "enum_constant");
 const bodyOfClass = (node) => (isAnonymous(node) ? "class" : null);
@@ -33,10 +34,19 @@ function expected(node, t) {
 
 const calledBy = (call, t) => (call.type === "method_invocation" ? t.called(call) : t.of(field(call, "type")));
 
-/** A parameter of a lambda without its type, from the call that the lambda is passed to. */
+const isOfType = (node) => !node || /^\p{Lu}/u.test(node.text);
+/** A parameter of a lambda without its type, from the call that the lambda is passed to. That can itself make a function, as `Collectors.groupingBy(user -> …)` does. */
 function lambdaParameter(lambda, position, t) {
     const { parent } = lambda;
-    return parent.type === "argument_list" ? t.parameter(calledBy(parent.parent, t), named(parent).indexOf(lambda), position) : t.parameter(expected(lambda, t), position);
+    if (parent.type !== "argument_list") return t.parameter(expected(lambda, t), position);
+    const call = parent.parent, own = t.parameter(calledBy(call, t), named(parent).indexOf(lambda), position);
+    return call.type === "method_invocation" && call.parent.type === "argument_list" && isOfType(field(call, "object")) ? t.otherwise(own, t.guess(lambdaParameter(call, position, t))) : own;
+}
+
+/** What `collect(Collectors.groupingBy(…))` gives: a map of lists. */
+function grouped(call, t) {
+    const [by] = field(call, "name").text === "collect" ? java.argumentsOf(call) : [], isGroup = by?.type === "method_invocation" && /^(?:groupingBy|partitioningBy)$/.test(field(by, "name").text);
+    return isGroup && java.argumentsOf(by).length === 1 ? t.with(t.literal("Map"), [t.literal(), t.with(t.literal("List"), [t.item(t.of(field(call, "object")))])]) : null;
 }
 
 const parents = (relation) => (node, declare) => {
@@ -168,7 +178,7 @@ export const java = {
             return creation.type === "object_creation_expression" && creation.children[0].type !== "new" ? t.get(t.classOf(t.of(creation.namedChildren[0])), node.text) : t.meant(node);
         },
         object_creation_expression: (node, t) => t.call(t.of(field(node, "type")), java.argumentsOf(node).length),
-        method_invocation: (node, t) => mapped(t.call(t.called(node), java.argumentsOf(node).length), field(node, "name").text, java.argumentsOf(node)[0], t),
+        method_invocation: (node, t) => t.otherwise(mapped(t.call(t.called(node), java.argumentsOf(node).length), field(node, "name").text, java.argumentsOf(node)[0], t), grouped(node, t)),
         this: (node, t) => t.self(node.scope),
         super: (node, t) => t.super(node.scope),
         field_access(node, t) {
@@ -178,7 +188,8 @@ export const java = {
         },
         method_reference(node, t) {
             const [of] = node.namedChildren, name = part(node, -1);
-            return node.children.at(-1).type === "new" ? t.of(of) : t.get(t.of(of), name.text);
+            // `Map.Entry::getValue` can be that member of what the function gets.
+            return node.children.at(-1).type === "new" ? t.of(of) : t.otherwise(t.get(t.of(of), name.text), isOfType(of) ? t.guess(t.get(lambdaParameter(node, 0, t), name.text)) : null);
         },
         generic_type: (node, t) => t.with(inner(node, t), named(node.namedChildren.at(-1)).map((type) => t.of(type))),
         wildcard: (node, t) => t.of(node.namedChildren.at(-1)),
