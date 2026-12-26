@@ -321,8 +321,8 @@ class Collector extends Terms {
 
     read(node) {
         const { language } = this;
-        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex, language.isTypeName?.(node) ?? language.typeNames?.has(node.type), this.isCalled(node));
         if (language.terms[node.type]) return language.terms[node.type](node, this) ?? null;
+        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex, language.isTypeName?.(node) ?? language.typeNames?.has(node.type), this.isCalled(node));
         if (language.sends?.[node.type]) return this.call(this.called(node), language.argumentsOf?.(node).length);
         const access = this.accessOf(node);
         return access && this.get(this.of(access.of), access.name?.text);
