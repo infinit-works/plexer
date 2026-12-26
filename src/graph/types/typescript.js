@@ -329,10 +329,10 @@ export const typescript = {
             return index.type === "string" ? t.get(t.of(field(node, "object")), unquoted(index.text)) : t.item(t.of(field(node, "object")));
         },
         call_expression(node, t) {
-            const specifier = loadedModule(node);
-            if (specifier !== null) return field(node, "function").text === "require" ? t.module(specifier, true) : isPromise(node) ? t.promise(t.itself(t.module(specifier))) : t.module(specifier);
-            const called = t.of(field(node, "function")), args = named(field(node, "arguments")), types = named(field(node, "type_arguments")).map((type) => t.of(type));
-            const result = t.call(t.with(called, types), args.length), [value] = !types.length && HOOKS.test(field(node, "function").text) ? args.map((arg) => t.of(arg)) : [];
+            const specifier = loadedModule(node), of = field(node, "function");
+            if (specifier !== null) return of.text === "require" ? t.module(specifier, true) : isPromise(node) ? t.promise(t.itself(t.module(specifier))) : t.module(specifier);
+            const called = t.of(of), args = named(field(node, "arguments")), types = named(field(node, "type_arguments")).map((type) => t.of(type));
+            const result = t.call(t.with(called, types), args.length), [value] = !types.length && HOOKS.test(of.text) ? args.map((arg) => t.of(arg)) : [];
             return value == null ? result : t.otherwise(result, t.call(t.with(called, [t.otherwise(t.call(value, 0), value)]), args.length));
         },
     }))),
