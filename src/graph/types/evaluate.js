@@ -484,7 +484,7 @@ export class Evaluator {
         if (inside) return inside;
         const { outsideMembers, outsideTypes, hasExactTypes } = file?.language ?? {}, result = own(outsideMembers, name)?.(held);
         if (result) return { ...reshaped(result.node ? this.instance(result) : result, { isConst: held.isConst }), isResult: true, from: held };
-        if (!outsideMembers || !outsideTypes) return passedOn(held);
+        if (!outsideMembers || !outsideTypes) return passedOn({ ...held, from: undefined });
         if (hasExactTypes) return passedOn({ isOutside: true, args: held.args, from: held.args ? held : { isOutside: true, args: [outsideMembers.get(held)] } });
         // Most members of a string give a string, but a member of a `UIView` can be anything.
         return passedOn(!own(outsideTypes, held.name) ? { ...held, name: undefined } : held.isPassedOn ? held : { ...held, from: held });

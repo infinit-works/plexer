@@ -57,7 +57,8 @@
  *                    `byArgument`, for a call whose first argument decides.
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
- *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether also of the classes around that
+ *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether it goes by the place in the code:
+ *                    a member of any class around it, whatever `this` is
  *   callsOnlyMethods whether a call of a bare name never means a variable
  *   isInner          (class node) → whether its code has an instance of the class around it. With this, the header of a class
  *                    and a class inside it see its companion and nested types.
@@ -514,17 +515,18 @@ class Collector extends Terms {
      */
     implicit(name, scope, binding, position, isType) {
         const members = [], { hasExtensions, extension, isInner, implicitSelf } = this.language;
+        const isLexical = typeof implicitSelf === "function" && implicitSelf(name);
         let hasInstance = true, from = scope;
         for (let owner = scope; owner && owner !== binding?.scope; owner = owner.parent) {
             if (owner.kind !== "class") {
-                if (owner.self && !isType) members.push(this.get(this.ask(owner.self, this), name));
+                if (owner.self && !isType && !isLexical) members.push(this.get(this.ask(owner.self, this), name));
                 else if (position >= owner.membersFrom) members.push(this.get(this.self(owner), name));
                 continue;
             }
             if (!hasInstance || position < owner.bodyStart) members.push(...(isInner ? this.statics(owner, name) : []));
             else if (owner.isPart || extension || (hasExtensions && !isType) || owner.parents || owner.has(name)) members.push(this.get(this.self(owner, from), name));
             hasInstance &&= !isInner || isInner(owner.node);
-            if (typeof implicitSelf === "function" && !implicitSelf(name)) break;
+            if (implicitSelf !== true && !isLexical) break;
             from = owner.parent;
         }
         return members;

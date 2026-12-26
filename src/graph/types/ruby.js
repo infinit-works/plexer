@@ -14,7 +14,7 @@ const MAPS = /^(?:collect|collect_concat|each_with_object|filter_map|flat_map|ma
 /** Methods that put a value into a collection. */
 const ADDS = /^(?:add|append|prepend|push|unshift)$/;
 /** Methods of a collection that give none of its elements. */
-const COUNTS = ["count", "hash", "index", "inspect", "join", "length", "size", "to_s"];
+const COUNTS = ["count", "hash", "index", "inspect", "join", "keys", "length", "size", "to_s"];
 const SENDS = /^(?:method|instance_method|__send__|public_send|send)$/;
 const COMPARISON = /^(?:[=!]=|===|[<>]=?|=~|!~|<=>)$/;
 const CLASS_NAME = /(?:^|::)[A-Z]\w*[a-z]\w*$/;
@@ -80,7 +80,7 @@ function blockParameter(call, i, t) {
     const given = t.parameter(t.called(call), 0, i);
     if (!receiver || CLASS_NAME.test(receiver.text)) return given;
     const item = t.item(t.of(receiver)), isWhole = i === 0 && (/_with_/.test(name) || named(field(field(call, "block"), "parameters")).length < 2);
-    return t.first([given, isWhole ? item : t.at(item, i)]);
+    return t.otherwise(given, isWhole ? item : t.at(item, i));
 }
 
 /** Notes what a method gives to its block, as the only parameter that counts. */

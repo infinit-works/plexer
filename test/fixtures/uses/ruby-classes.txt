@@ -36,7 +36,7 @@ end
 
 def App.restart    # -> lib/app.rb#App
   setup    # -> App.setup
-  App::Pump.start    # -> Pump, Pump.start, lib/app.rb#App
+  App::Pump.start    # -> Pump.start, lib/app.rb#App, lib/app.rb#Pump
 end
 
 class << App::Tool    # -> Tool, lib/app.rb#App
@@ -45,6 +45,21 @@ class << App::Tool    # -> Tool, lib/app.rb#App
   def again = twice    # -> Tool.twice
 end
 
+class Pump
+  def self.run = 1
+end
+
+def App.pumped = Pump.run    # -> Pump.run, lib/app.rb#App, lib/app/run.rb#Pump
+
+DateLike = Object.new
+def DateLike.===(value)
+  Date === value
+end
+
+def DateLike.ago(value) = value
+
+App.pumped.ago    # -> lib/app.rb#App, pumped
+"text".ago(1)
 App.restart    # -> lib/app.rb#App, restart
 App::Tool.build.run    # -> Tool, Tool.build, Tool.run, lib/app.rb#App
 App::Tool.again    # -> Tool, Tool.again, lib/app.rb#App
@@ -129,6 +144,11 @@ money <<    # -> Money.<<
 money[0]    # -> Money.[]
 [money].first == 1    # -> Money.==
 [money].length == 1
+prices = { "one" => money }
+prices.keys.first == 1
+prices.keys.sort.each { |name| name == 1 }
+prices.each { |name, price| name == 1 }
+prices.each { |name, price| price == 1 }    # -> Money.==
 [money].count { |one| one.cents } == 1    # -> Money.cents
 [money].map(&:cents).join == "1"    # -> Money.cents
 [money].sort.last == 1    # -> Money.==
