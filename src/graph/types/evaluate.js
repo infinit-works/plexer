@@ -67,6 +67,7 @@ export class Evaluator {
         this.index = index;
         this.depth = 0;
         this.cycle = Infinity;
+        this.partial = [];
         this.expanding = new Set();
         this.members = new Map();
         this.wholes = new Map();
@@ -84,42 +85,45 @@ export class Evaluator {
             if (error !== TOO_DEEP) throw error;
             this.depth = 0;
             this.cycle = Infinity;
+            this.forget(0);
             return null;
         }
     }
 
     /**
-     * Each term is worked out once. A term that depends on itself is unknown, and so is every term on that circle.
-     * Otherwise the answer would depend on which of them was asked for first.
+     * Each term is worked out once. A term that depends on itself is what it is without that: `x = x.next || first`. For the
+     * others on such a circle a part is missing until the first one is known, so they are worked out again when asked for.
      */
     evaluate(file, term) {
         if (term == null) return null;
         const known = file.values[term];
-        if (known === ACTIVE) {
+        if (known !== undefined) {
             this.cycle = Math.min(this.cycle, file.depths[term]);
-            return null;
+            return known === ACTIVE ? null : known;
         }
-        if (known !== undefined) return known;
         if (this.depth >= MAX_DEPTH) throw TOO_DEEP;
         file.values[term] = ACTIVE;
         file.depths[term] = this.depth++;
         const around = this.cycle; // A circle that an earlier part of the same term is on says nothing about this part.
         this.cycle = Infinity;
+        const start = this.partial.length;
         let value;
         try { value = this.read(file, file.terms[term]) ?? null; }
         catch (error) {
             file.values[term] = undefined;
             throw error;
         }
-        this.depth--;
-        if (this.cycle <= this.depth) {
-            value = null;
-            if (this.cycle === this.depth) this.cycle = Infinity;
-        }
-        this.cycle = Math.min(this.cycle, around);
+        if (this.cycle >= --this.depth) {
+            this.cycle = Infinity;
+            this.forget(start);
+        } else this.partial.push([file, term]);
         file.values[term] = value;
+        file.depths[term] = this.cycle; // Whoever reads a value with a missing part is on that circle too.
+        this.cycle = Math.min(this.cycle, around);
         return value;
     }
+
+    forget(start) { for (const [file, term] of this.partial.splice(start)) file.values[term] = undefined; }
 
     read(file, [op, a, b, c]) {
         const of = (term) => this.evaluate(file, term), each = (term, step) => this.each(of(term), step);
@@ -482,7 +486,7 @@ export class Evaluator {
         if (inside) return inside;
         const { outsideMembers, outsideTypes, hasExactTypes } = file?.language ?? {}, result = own(outsideMembers, name)?.(held);
         if (result) return { ...reshaped(result.node ? this.instance(result) : result, { isConst: held.isConst }), isResult: true, from: held };
-        if (!outsideMembers || !outsideTypes) return passedOn(held);
+        if (!outsideMembers || !outsideTypes) return passedOn({ ...held, from: undefined });
         if (hasExactTypes) return passedOn({ isOutside: true, args: held.args, from: held.args ? held : { isOutside: true, args: [outsideMembers.get(held)] } });
         // Most members of a string give a string, but a member of a `UIView` can be anything.
         return passedOn(!own(outsideTypes, held.name) ? { ...held, name: undefined } : held.isPassedOn ? held : { ...held, from: held });
@@ -545,10 +549,11 @@ export class Evaluator {
         });
     }
 
-    /** A mixin can call the members of the classes that use it. */
-    memberOfUsers({ node, isInstance }, name) {
-        const users = this.index.file(node.path).language.mixins === node.kind ? [...this.subtypes?.children.get(node.id) ?? []] : [];
-        return users.length <= MAX_USERS ? this.anyOf(users.map((user) => this.memberOfClass({ node: user, isInstance }, name))) : null;
+    /** A mixin can call the members of the classes that use it, and a parent those of its subclasses. */
+    memberOfUsers({ node, isInstance }, name, depth = 0) {
+        const users = this.index.file(node.path).language.mixins && depth < MAX_NESTING ? [...this.subtypes?.children.get(node.id) ?? []] : [];
+        const memberOf = (type) => this.memberOfClass(type, name) ?? this.memberOfUsers(type, name, depth + 1);
+        return users.length <= MAX_USERS ? this.anyOf(users.map((user) => memberOf({ node: user, isInstance }))) : null;
     }
 
     /** The first result of `find` for a class and then its parents, or undefined. */

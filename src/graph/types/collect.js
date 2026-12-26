@@ -57,7 +57,8 @@
  *                    `byArgument`, for a call whose first argument decides.
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
- *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether also of the classes around that
+ *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether it goes by the place in the code:
+ *                    a member of any class around it, whatever `this` is
  *   callsOnlyMethods whether a call of a bare name never means a variable
  *   isInner          (class node) → whether its code has an instance of the class around it. With this, the header of a class
  *                    and a class inside it see its companion and nested types.
@@ -89,6 +90,8 @@ export const USE = Object.freeze({ CALL: 1, MEMBER: 2, TYPE: 4, EXTENDS: 8, IMPL
 /** The flags of a call also hold the number of its arguments plus one, from this bit on. */
 export const ARGUMENTS_SHIFT = 8;
 const UNKNOWN = () => null;
+/** A field that gets very many different values, as the one for all results in a generated parser, can hold anything. */
+const MAX_VALUES = 24;
 
 /** Keeps the first value of a key. A name in the code can be that of an inherited property, such as `constructor`. */
 function keep(object, key, value) { if (!Object.hasOwn(object, key)) object[key] = value; }
@@ -423,8 +426,8 @@ class Collector extends Terms {
 
     /** Notes on which side of its class a member is, and its class if its id names another one of the same name. */
     place(suffix, node, { kind, suffix: owner }) {
-        if (kind !== "class" || owner === undefined) return;
         if (this.language.isStatic?.(node)) this.placed.push([suffix, "isStatic", 1]);
+        if (kind !== "class" || owner === undefined) return;
         if (this.language.replaces) this.placed.push([suffix, "replaces", this.language.replaces(node)]);
         if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);
     }
@@ -515,17 +518,18 @@ class Collector extends Terms {
      */
     implicit(name, scope, binding, position, isType) {
         const members = [], { hasExtensions, extension, isInner, implicitSelf } = this.language;
+        const isLexical = typeof implicitSelf === "function" && implicitSelf(name);
         let hasInstance = true, from = scope;
         for (let owner = scope; owner && owner !== binding?.scope; owner = owner.parent) {
             if (owner.kind !== "class") {
-                if (owner.self && !isType) members.push(this.get(this.ask(owner.self, this), name));
+                if (owner.self && !isType && !isLexical) members.push(this.get(this.ask(owner.self, this), name));
                 else if (position >= owner.membersFrom) members.push(this.get(this.self(owner), name));
                 continue;
             }
             if (!hasInstance || position < owner.bodyStart) members.push(...(isInner ? this.statics(owner, name) : []));
             else if (owner.isPart || extension || (hasExtensions && !isType) || owner.parents || owner.has(name)) members.push(this.get(this.self(owner, from), name));
             hasInstance &&= !isInner || isInner(owner.node);
-            if (typeof implicitSelf === "function" && !implicitSelf(name)) break;
+            if (implicitSelf !== true && !isLexical) break;
             from = owner.parent;
         }
         return members;
@@ -666,8 +670,8 @@ class Collector extends Terms {
         for (const scope of this.scopes) if (scope.kind === "namespace") this.nameFacts(scope, set, of, functions);
         const fields = Map.groupBy(this.fields.filter(({ owner }) => owner.suffix !== undefined), ({ owner, name }) => `${owner.suffix}.${name}`);
         for (const [own, all] of fields) {
-            const [{ owner, name }] = all, terms = all.map(({ value }) => this.ask(value, this)).filter((term) => term != null);
-            const term = (this.language.mergesValues ? this.any(terms) : terms[0]) ?? null;
+            const [{ owner, name }] = all, terms = [...new Set(all.map(({ value }) => this.ask(value, this)))].filter((term) => term != null);
+            const term = (!this.language.mergesValues ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
             if (this.definitions.suffixes.has(own)) set(own, "type", term);
             else keep(of(owner.suffix).fields ??= {}, name, term);
         }

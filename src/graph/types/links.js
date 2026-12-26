@@ -286,7 +286,7 @@ class Repository {
     extension(evaluator, receiver, name, file) {
         const { name: type } = receiver, extended = type && this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
         if (extended !== undefined) return extended;
-        const all = receiver.isInstance === false ? [] : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside); // `string.Join` has no receiver.
+        const all = receiver.isInstance === false ? [] : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside && !evaluator.isStatic(node)); // `string.Join` has no receiver.
         const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.choice.takesReceiver(one, receiver)) : [];
         if (overloads.length) return { ...evaluator.with({ node: overloads[0], overloads }, evaluator.typesOfReceiver(overloads[0], receiver)), isAdded: true };
         const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];

@@ -11,8 +11,11 @@ const KEYWORDS = "alias_method attr_accessor attr_reader attr_writer autoload bl
 const KEEPS_OBJECT = /^(?:clone|dup|freeze|itself|tap)$/;
 /** Methods of a collection that return what the block makes of its elements. */
 const MAPS = /^(?:collect|collect_concat|each_with_object|filter_map|flat_map|map|sum|to_h)$/;
+/** Methods that put a value into a collection. */
+const ADDS = /^(?:add|append|prepend|push|unshift)$/;
+/** Methods and operators that give nothing of what a collection holds. */
+const NO_ELEMENTS = "count hash index inspect join keys length size to_s == === != =~ !~ < <= > >= <=>".split(" ");
 const SENDS = /^(?:method|instance_method|__send__|public_send|send)$/;
-const COMPARISON = /^(?:[=!]=|===|[<>]=?|=~|!~|<=>)$/;
 const CLASS_NAME = /(?:^|::)[A-Z]\w*[a-z]\w*$/;
 const isConstant = (name) => /^[A-Z]/.test(name);
 const isMethod = (node) => node.type === "method" || node.type === "singleton_method";
@@ -56,6 +59,17 @@ function superMethod(node, t) {
     return method && t.get(t.super(node.scope), field(method.node, "name").text);
 }
 
+/** What `super` gives. Above the own `new` of a class is the one that makes the object. */
+function superValue(node, t) {
+    const result = t.call(t.called(node)), method = methodAround(node.scope)?.node;
+    return ruby.isStatic(method) && field(method, "name").text === "new" ? t.first([result, t.instance(t.self(node.scope))]) : result;
+}
+
+/** An operator is a method of what is on its left. Without one for `!=`, the opposite of `==` counts. */
+function declareOperator(node, declare, of, name) {
+    if (!/^(?:&&|\|\||and|or)$/.test(name)) declare.use(field(node, "operator"), (t) => t.get(t.of(of), name.replace(/^!/, "=")), { count: 1 });
+}
+
 /** What a call gives to parameter `i` of its block. */
 function blockParameter(call, i, t) {
     const receiver = field(call, "receiver"), name = methodName(call), [argument] = argumentsOf(call);
@@ -65,7 +79,7 @@ function blockParameter(call, i, t) {
     const given = t.parameter(t.called(call), 0, i);
     if (!receiver || CLASS_NAME.test(receiver.text)) return given;
     const item = t.item(t.of(receiver)), isWhole = i === 0 && (/_with_/.test(name) || named(field(field(call, "block"), "parameters")).length < 2);
-    return t.first([given, isWhole ? item : t.at(item, i)]);
+    return t.otherwise(given, isWhole ? item : t.at(item, i));
 }
 
 /** Notes what a method gives to its block, as the only parameter that counts. */
@@ -82,6 +96,23 @@ function declareParameters(node, declare, valueOf = () => () => null) {
             declare.variable(name, (t) => (value ? t.of(value) : valueOf(i)(t)));
         }
     });
+}
+
+/** All values that the code puts into what a variable holds. */
+function valuesAdded({ text }, { scope }) {
+    const added = ((/^@/.test(text) ? scope.enclosingClass : scope.enclosingFunction) ?? scope).added ??= new Map();
+    return added.get(text) ?? added.set(text, []).get(text);
+}
+
+/** An array, a hash or a set that is made here also has the elements that it gets later. */
+function filled(value, variable, declare) {
+    const added = valuesAdded(variable, declare);
+    return (t) => {
+        const of = t.of(value), [op, name, types = []] = t.list[of] ?? [];
+        if (op !== "with" && (op !== "literal" || !/^(?:Array|Hash|Set)$/.test(name))) return of;
+        const element = t.any([types.at(-1), ...added.map((one) => t.itself(t.of(one)))]);
+        return element === null ? of : t.with(op === "with" ? name : of, [...types.slice(0, -1), element]);
+    };
 }
 
 /** Binds what is on the left of `=` to its part of the value. */
@@ -154,6 +185,22 @@ function declareClassBody(node, declare) {
     if (isClassBody(node)) declare.scope.self = (t) => membersOf(node.opens, t);
 }
 
+/** What decides where a method belongs. */
+function holderOf(node) {
+    while (node && !/^(?:singleton_method|singleton_class|class|module)$/.test(node.type)) node = node.parent;
+    return node;
+}
+
+/** `def User.load` and the methods in `class << User` belong to `User`, wherever they are. */
+function declareMethod(node, declare) {
+    const around = declare.scope.parent.enclosingClass, holder = holderOf(node), owner = holder && (field(holder, "object") ?? field(holder, "value"));
+    if (around && around.suffix === undefined) declare.home((t) => t.literal());
+    else if (/^(?:constant|scope_resolution)$/.test(owner?.type) && owner.text !== around?.fullName) {
+        declare.home((t) => t.of(owner));
+        declare.receiver((t) => t.of(owner));
+    }
+}
+
 /** The other name stands for the method itself. */
 function declareAlias(alias, name, node, declare) {
     declare.field(alias, (t) => t.get(ruby.isStatic(node) ? t.self(node.scope) : t.instance(t.self(node.scope)), name));
@@ -177,6 +224,7 @@ function call(node, t) {
     if (name === "class") return receiver?.type === "self" ? classOf(node.scope, t) : null;
     if ((name === "call" || name === undefined) && t.list[of]?.[0] === "function") return t.call(of);
     if (name === "new" && /^(?:Array|Hash|Set)$/.test(receiver?.text)) return collection(t, receiver.text, t.of(block)); // `Hash.new { |users, id| users[id] = User.new }`
+    if (name === "super") return superValue(node, t);
     const result = t.call(t.called(node));
     if (KEEPS_OBJECT.test(name)) return t.first([result, receiver ? of : t.self(node.scope)]);
     if (receiver?.type === "constant" && name === "instance") return t.first([result, t.instance(of)]); // `include Singleton`
@@ -211,36 +259,43 @@ export const ruby = {
     resultOf: () => null,
     returned: returnedValues,
     mergesValues: true,
-    isStatic(node) {
-        while (node && !/^(?:singleton_method|singleton_class|class|module)$/.test(node.type)) node = node.parent;
-        return /^singleton/.test(node?.type);
-    },
+    isStatic: (node) => /^singleton/.test(holderOf(node)?.type),
     bodyIsStatic: true,
     mixins: "module",
     isClosed: (node) => /class|method|module/.test(node.type),
     visibleSpaces: (space) => [space],
     isVisible: (from, to) => isTestPath(from) || !isTestPath(to),
     hasParts: true,
+    outsideMembers: Object.fromEntries(NO_ELEMENTS.map((name) => [name, () => ({ isOutside: true })])),
     openTypes: new Set(CORE.split(" ")),
     implicitSelf: isConstant,
 
     declare: {
         class: declareClass,
         module: declareClass,
-        method(_node, declare) {
-            const around = declare.scope.parent.enclosingClass;
-            if (around && around.suffix === undefined) declare.home((t) => t.literal());
-        },
+        method: declareMethod,
+        singleton_method: declareMethod,
         method_parameters: (node, declare) => declareParameters(node, declare),
         do_block: declareClassBody,
         block: declareClassBody,
         lambda_parameters: (node, declare) => declareParameters(node, declare),
         block_parameters: (node, declare) => declareParameters(node, declare, (i) => (t) => blockParameter(node.parent.parent, i, t)),
         assignment(node, declare) {
-            const right = field(node, "right");
-            assign(field(node, "left"), (t) => t.of(right), node, declare);
+            const left = field(node, "left"), right = field(node, "right");
+            // A hash with keys such as `:name` is a record, whose values have little in common.
+            if (left.type === "element_reference" && !/^(?:simple_symbol|string)$/.test(left.namedChildren[1]?.type)) valuesAdded(field(left, "object"), declare).push(right);
+            assign(left, filled(right, left, declare), node, declare);
         },
-        operator_assignment: (node, declare) => ruby.declare.assignment(node, declare),
+        operator_assignment(node, declare) {
+            ruby.declare.assignment(node, declare);
+            declareOperator(node, declare, field(node, "left"), field(node, "operator").text.slice(0, -1));
+        },
+        binary(node, declare) {
+            const left = field(node, "left"), operator = field(node, "operator").text;
+            if (operator === "<<") valuesAdded(left, declare).push(field(node, "right"));
+            declareOperator(node, declare, left, operator);
+        },
+        unary: (node, declare) => declareOperator(node, declare, field(node, "operand"), `${field(node, "operator").text}@`),
         for: (node, declare) => assign(field(node, "pattern"), (t) => t.item(inner(field(node, "value"), t)), field(node, "value"), declare),
         exception_variable(node, declare) {
             const types = named(field(node.parent, "exceptions"));
@@ -251,7 +306,11 @@ export const ruby = {
             const condition = field(node, "condition");
             if (condition.type === "call" && /^(?:is_a|kind_of|instance_of)\?$/.test(methodName(condition))) narrow(field(condition, "receiver"), argumentsOf(condition), field(node, "consequence"), declare);
         },
-        identifier: (node, declare) => node.text === "new" && declare.label(node),
+        identifier(node, declare) {
+            if (node.text !== "new" || declare.collector.declared.has(node)) return;
+            declare.label(node);
+            declare.use(node, (t) => t.get(t.self(node.scope), "new"), { count: 0 });
+        },
         setter: (node, declare) => declare.label(node.namedChildren[0]),
         alias(node, declare) {
             const [name, alias] = [field(node, "name"), field(node, "alias")];
@@ -262,8 +321,11 @@ export const ruby = {
         yield: (node, declare) => declareYield(declare.scope, (t) => t.function(named(node.namedChildren[0]).map((value) => t.of(value)), null)),
         call(node, declare) {
             const receiver = field(node, "receiver"), method = field(node, "method"), name = method?.text, [argument] = argumentsOf(node), of = (t) => (receiver ? t.of(receiver) : t.self(node.scope));
+            if (receiver && ADDS.test(name)) valuesAdded(receiver, declare).push(...argumentsOf(node));
             if (/^attr_(?:accessor|reader)$/.test(name)) for (const attribute of argumentsOf(node).filter(isSymbol)) declare.field(symbolName(attribute), (t) => t.function([], t.get(t.self(node.scope), `@${symbolName(attribute)}`)));
             if (name === "alias_method" && argumentsOf(node).every(isSymbol)) declareAlias(...argumentsOf(node).map(symbolName), node, declare);
+            // `new` calls the own `new` of the class too, when it has one.
+            if (name === "new") declare.use(method, (t) => t.get(of(t), name), { count: argumentsOf(node).length });
             if (!receiver && (name === "new" || ruby.builtins.has(name))) declare.label(method);
             if (name === "extend" && receiver) declareExtension(node, declare);
             if (isSymbol(argument) && SENDS.test(name)) declare.use(argument, (t) => t.get(of(t), symbolName(argument)));
@@ -289,7 +351,7 @@ export const ruby = {
             if (isVariable(node, node.scope, t)) return t.named(node.text, node.scope, node.startIndex);
             return KEEPS_OBJECT.test(node.text) ? t.first([t.call(t.called(node)), t.self(node.scope)]) : t.call(t.called(node));
         },
-        super: (node, t) => t.call(t.called(node)),
+        super: superValue,
         self: (node, t) => t.self(node.scope),
         scope_resolution: (node, t) => (field(node, "scope") ? t.get(t.of(field(node, "scope")), field(node, "name").text) : t.name(field(node, "name").text)),
         lambda: (node, t) => t.signature(node.opens),
@@ -303,7 +365,7 @@ export const ruby = {
             const operator = field(node, "operator").text, left = t.of(field(node, "left")), right = t.of(field(node, "right"));
             if (/^(?:\|\||or)$/.test(operator)) return t.any([left, right]);
             if (/^(?:&&|and)$/.test(operator)) return right;
-            return COMPARISON.test(operator) ? t.literal() : t.call(t.get(left, operator));
+            return t.call(t.get(left, operator));
         },
         case: (node, t) => t.any(node.namedChildren.filter((child) => child.type === "when" || child.type === "else").map((branch) => t.of(branch.type === "when" ? field(branch, "body") : branch))),
     }))),

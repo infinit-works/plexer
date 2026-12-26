@@ -1,0 +1,288 @@
+-- lib/app.rb --
+module App
+  def self.settings
+    @settings ||= {}
+  end
+
+  class << App
+    def setup = settings    # -> App.settings
+
+    private def prepare = setup    # -> App.setup
+  end
+
+  class Tool
+    def run = 1
+  end
+
+  class Pump
+    def self.start = new
+  end
+
+  class << Tool    # -> Tool
+    def twice
+      2.times { build.run }    # -> Tool.build, Tool.run
+    end
+  end
+end
+-- lib/app/run.rb --
+module App
+  class Run
+    def go
+      App.settings    # -> App.settings, lib/app.rb#App
+      App.setup    # -> App.setup, lib/app.rb#App
+    end
+  end
+end
+
+def App.restart    # -> lib/app.rb#App
+  setup    # -> App.setup
+  App::Pump.start    # -> Pump.start, lib/app.rb#App, lib/app.rb#Pump
+end
+
+class << App::Tool    # -> Tool, lib/app.rb#App
+  def build = new
+
+  def again = twice    # -> Tool.twice
+end
+
+class Pump
+  def self.run = 1
+end
+
+def App.pumped = Pump.run    # -> Pump.run, lib/app.rb#App, lib/app/run.rb#Pump
+
+DateLike = Object.new
+def DateLike.===(value)
+  Date === value
+end
+
+def DateLike.ago(value) = value
+
+App.pumped.ago    # -> lib/app.rb#App, pumped
+"text".ago(1)
+App.restart    # -> lib/app.rb#App, restart
+App::Tool.build.run    # -> Tool, Tool.build, Tool.run, lib/app.rb#App
+App::Tool.again    # -> Tool, Tool.again, lib/app.rb#App
+App::Tool.new.build    # -> Tool, lib/app.rb#App
+-- lib/version.rb --
+class Version
+  def self.new(text)
+    super
+  end
+
+  def initialize(text)
+    @text = text
+  end
+
+  def self.parse(text)
+    new(text)    # -> Version.new
+  end
+
+  def self.latest = new    # -> Version.new
+
+  def bump
+    self.class.new("2")    # -> Version, Version.new
+  end
+end
+
+class Writer
+  class << self
+    def new(io)
+      writer = super
+      writer.finish    # -> Writer.finish
+      writer
+    end
+  end
+
+  def finish = self
+end
+
+class LogWriter < Writer    # -> Writer
+  def self.new(path)
+    super(File.new(path)).flush    # -> LogWriter.flush, Writer.new
+  end
+
+  def flush = 1
+end
+
+Version.new("1").bump    # -> Version, Version.bump, Version.new
+LogWriter.new("a.log").finish    # -> LogWriter, LogWriter.new, Writer.finish
+-- lib/money.rb --
+class Money
+  attr_reader :cents
+
+  def initialize(cents)
+    @cents = cents
+  end
+
+  def +(other) = Money.new(cents + other.cents)    # -> Money, Money.cents
+
+  def <=>(other) = 0
+
+  def ==(other) = !(self <=> other)    # -> Money.<=>
+
+  def =~(text) = false
+
+  def -@ = Money.new(-cents)    # -> Money, Money.cents
+
+  def <<(part) = self
+
+  def [](position) = 1
+end
+
+money = Money.new(1)    # -> Money
+sum = money + money    # -> Money.+
+sum <=> money    # -> Money.<=>
+money == 1 && money    # -> Money.==
+money != 1    # -> Money.==
+money !~ /1/    # -> Money.=~
+puts(-money)    # -> Money.-@
+sum += money    # -> Money.+
+sum.cents    # -> Money.cents
+money <<    # -> Money.<<
+  Money.new(2)    # -> Money
+money[0]    # -> Money.[]
+[money].first == 1    # -> Money.==
+[money].length == 1
+prices = { "one" => money }
+prices.keys.first == 1
+prices.keys.sort.each { |name| name == 1 }
+prices.each { |name, price| name == 1 }
+prices.each { |name, price| price == 1 }    # -> Money.==
+[money].count { |one| one.cents } == 1    # -> Money.cents
+[money].map(&:cents).join == "1"    # -> Money.cents
+[money].sort.last == 1    # -> Money.==
+text = "a" + "b" << "c"
+text == money
+anything + money
+-- lib/press.rb --
+class Options
+  def finish = 1
+end
+
+class Press
+  def initialize
+    @options = Options.new    # -> Options
+  end
+
+  def run
+    @options.finish    # -> Options.finish
+  end
+
+  def with_defaults
+    original = @options.dup
+    @options = Options.new    # -> Options
+    original.finish    # -> Options.finish
+    @options = original
+  end
+
+  def kept = @kept = @kept || Options.new    # -> Options
+
+  def finish_kept = kept.finish    # -> Options.finish, Press.kept
+end
+
+class Walker
+  def build(depth)
+    return build(depth - 1) if depth > 0    # -> Walker.build
+
+    Options.new    # -> Options
+  end
+
+  def even(depth) = depth.zero? ? Options.new : odd(depth - 1)    # -> Options, Walker.odd
+
+  def odd(depth) = depth.zero? ? Walker.new : even(depth - 1)    # -> Walker, Walker.even
+
+  def go
+    build(2).finish    # -> Options.finish, Walker.build
+    even(2).finish    # -> Options.finish, Walker.even
+    odd(2).go    # -> Walker.go, Walker.odd
+    odd(3).finish    # -> Options.finish, Walker.odd
+  end
+end
+-- lib/step.rb --
+class Step
+  def show
+    parts.size    # -> CopyStep.parts, LinkStep.parts
+    self.title    # -> CopyStep.title
+    puts "done"
+  end
+
+  def self.build = make    # -> CopyStep.make
+
+  def self.named(text) = title
+end
+
+class CopyStep < Step    # -> Step
+  def parts = []
+
+  def title = "copy"
+
+  def self.make = new
+end
+
+class DiskStep < Step    # -> Step
+  def run = sources    # -> LinkStep.sources
+end
+
+class LinkStep < DiskStep    # -> DiskStep
+  def parts = [1]
+
+  def sources = parts    # -> LinkStep.parts
+end
+-- lib/basket.rb --
+class Item
+  def weigh = 1
+end
+
+class Gift
+  def weigh = 2
+
+  def wrap = 3
+end
+
+class Basket
+  def initialize(log)
+    @items = []
+    @gifts = [Gift.new]    # -> Gift
+    @by_name = {}
+    @log = log
+  end
+
+  def fill(name)
+    @items << Item.new    # -> Item
+    @gifts.push(Gift.new, Item.new)    # -> Gift, Item
+    @by_name[name] = Item.new    # -> Item
+    @by_name[name.upcase] ||= Gift.new    # -> Gift
+    @log << Gift.new    # -> Gift
+    @options = {}
+    @options[:gift] = Gift.new    # -> Gift
+    @options[:size].weigh
+  end
+
+  def use
+    @items.each { |item| item.weigh }    # -> Item.weigh
+    @gifts.first.weigh    # -> Gift.weigh, Item.weigh
+    @by_name["a"].weigh    # -> Gift.weigh, Item.weigh
+    @by_name.each { |name, item| item.weigh }    # -> Gift.weigh, Item.weigh
+    @log.last.weigh
+    @log.each { |gift| gift.weigh }
+  end
+
+  def pack(names)
+    found = []
+    seen = Set.new
+    names.each { |name| found << Item.new }    # -> Item
+    seen.add(Gift.new)    # -> Gift
+    found.first.weigh    # -> Item.weigh
+    seen.map { |gift| gift.weigh }    # -> Gift.weigh
+    found
+  end
+
+  def packed = pack(%w[a]).last.weigh    # -> Basket.pack, Item.weigh
+
+  def other
+    found = Gift.new    # -> Gift
+    found << Item.new    # -> Item
+    found.wrap    # -> Gift.wrap
+  end
+end
